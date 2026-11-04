@@ -41,7 +41,7 @@ CLI 和 worker 之间没有会随 worker 消失的管道：CLI 在独立进程�
 | agy | Senate `daemon/engine/external_stream.go` | 复制并精简 |
 | Claude | 无 | 按 stream-json 格式新写，不带 multica 代码 |
 | 进程管理、stderr 尾部、行读取 | 无 | 新写，理由同上 |
-| 解析原生会话（阶段 4） | AgentsView `internal/parser`（MIT） | 复制 `claude.go`、`codex.go`、`antigravity_cli.go` 及必需的辅助代码，保留许可声明，记录来源提交 |
+| 解析原生会话（阶段 2） | AgentsView `internal/parser`（MIT） | 复制 `claude.go`、`codex.go`、`antigravity_cli.go` 及必需的辅助代码，保留许可声明，记录来源提交 |
 
 herdr 没有需要复制的代码。它的屏幕识别和 hook 都不采用。
 
@@ -59,29 +59,25 @@ multica 不是纯 Apache-2.0，附加条款限制托管服务和商业嵌入，�
 
 - 本地 ID：24 位十六进制。跨机器地址是 `machine:id`。
 - `native_id`：CLI 自己的会话 ID，续聊时使用。
-- `origin`：`managed`、`manual`、`bot`。目前只有 `managed`。
 - `status`：
   - 托管 session：`starting`、`working`、`idle`、`failed`、`stopped`，以及预留的 `blocked`。`stopped` 不能再 `send`。
-  - 非托管 session（阶段 4）：`active`（归档 10 分钟内有更新）、`quiet`，不声称它正在工作。
+  - 非托管 session（阶段 2）：`active`（归档 10 分钟内有更新）、`quiet`，不声称它正在工作。
 - `resumed_from`：接管时记录来源 session。接管就是新开一个托管 session。
 
 判断 worker 是否存活靠它持有的文件锁：进程一死，内核就释放锁，不会被残留的 PID 或 socket 误导。
 
-## 4. 采集与过滤（阶段 4）
+## 4. 采集与过滤（阶段 2）
 
 ```toml
-[collect]
-bot_dirs = ["~/.senta/agents"]     # 标记为 origin=bot
-exclude_dirs = ["~/private"]       # 不索引、不上报
+[database]
+url = "postgres://..."
 
-[report]
-origins = ["managed"]              # 默认只上报托管 session
+[collect]
+exclude_dirs = ["~/private"]       # 不索引、不入库
 ```
 
-- `list` 默认只显示 `managed`，其他来源用 `--origin manual,bot` 或 `--all` 查看。
-- 判定优先级：本工具启动记录 > `exclude_dirs` > `bot_dirs` > `manual`。
-- 按 realpath 和目录边界匹配 `cwd`。`cwd` 缺失时不上报。
-- 第一版用 JSON 文件做本地索引，不引入 SQLite。
+- 采集读 CLI 自己的会话文件，不区分 session 由谁启动。
+- 按 realpath 和目录边界匹配 `cwd`。`cwd` 缺失时不入库。
 
 ## 5. 命令
 
@@ -99,7 +95,7 @@ stop S
 
 - `read` 返回 `next_cursor`，下次传给 `--after` 只取新内容。
 - `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮，只有 Codex 支持）、`queued`（当前这一轮结束后执行）、`started`（session 原本空闲，开始新一轮）。
-- `--resume` 遇到本工具正在运行的同一原生 session 时拒绝。可能仍在运行的手动 session 到阶段 4 才能判断。
+- `--resume` 遇到本工具正在运行的同一原生 session 时拒绝。可能仍在运行的手动 session 到阶段 2 才能判断。
 
 ## 6. 审批
 
@@ -117,25 +113,25 @@ stop S
 2. **agy 运行中追加输入：** Senate 的 agy 有输入流模式，目前没有带过来，`send` 排队到下一轮。
 3. **接管的边界：** worker 恰好死在 CLI 启动后、PID 落盘前，这个 CLI 无法被找到，这一轮会重跑。Codex 如果在发出 `turn/start` 之前被杀，这一轮失败，需要重新 `send`。
 4. **Codex 结束方式：** 由于 stdin 不会 EOF，这一轮完成 1 秒后用 SIGTERM 结束 app-server，需要用真实 CLI 确认会话已完整落盘，下一轮能续上。
-5. **运行中的手动 session（阶段 4）：** 进程存活判断的准确度待验证，判断不了就按仍在运行处理。
+5. **运行中的手动 session（阶段 2）：** 进程存活判断的准确度待验证，判断不了就按仍在运行处理。
 6. **开源前：** 确认从 Senate 复制的 Codex、agy 代码没有未标注的 multica 来源，并选定许可证。
 
 ## 8. 分期
 
 一期范围：Codex、Claude、agy 三个引擎；session 管理；多机；采集到远程数据库。
 
-以下做法待确认：
+已确认的做法：
 
 - 每台机器跑 `oneagent daemon`，直连同一个 Postgres，不单独做服务端，也不开入站端口。
+- 采集不区分 session 由谁启动：只要是这台机器上 agent CLI 的 session 都入库，只有 `exclude_dirs` 里的目录除外。
 - 查询：`list`、`show`、`read` 加 `--remote` 直接查数据库。
 - 跨机器操作：`run`、`send`、`stop` 加 `--machine M`，把命令写进数据库，由目标机器的 daemon 取走并在本机执行。
-- 数据按机器隔离：主键带 `machine`，事件按 `(machine, session, turn, seq)` 幂等写入，断网重连后重传不会重复。
+- 数据按机器隔离：主键带 `machine`，事件幂等写入，断网重连后重传不会重复。
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | 1 | 本机六个命令、三个引擎、worker 接管 | 三个引擎都能启动、查状态、读内容、续聊；杀掉 worker 后能接管 |
-| 2 | daemon 把托管 session 同步到 Postgres，`--remote` 查询 | 两台真实机器都能查到；断网重连后不丢不重 |
+| 2 | 采集三家 CLI 的原生 session，daemon 写入 Postgres，`--remote` 查询 | 手动和 `oneagent` 启动的 session 都能从两台真实机器查到；被排除的不进数据库；断网重连后不丢不重 |
 | 3 | `--machine` 跨机器 `run`、`send`、`stop` | 从 A 机在 B 机启动、追加、停止 session |
-| 4 | 采集手动和 bot session：复制解析器、标记、目录排除 | 默认不列出；被排除的不进数据库 |
 
 一期之后：Senate 接入、权限、客户端查看和接管。
