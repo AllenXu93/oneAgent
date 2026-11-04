@@ -1,6 +1,6 @@
 # oneAgent
 
-用一套命令启动 Claude、Codex、agy，查看它们的状态和内容。支持 macOS 和 Linux。
+用一套命令启动 Claude、Codex、pi、agy，查看它们的状态和内容。支持 macOS 和 Linux。
 
 ```sh
 go build -o oneagent ./cmd/oneagent
@@ -21,6 +21,7 @@ go build -o oneagent ./cmd/oneagent
 ```sh
 go build -o oneagent ./cmd/oneagent
 scripts/smoke.sh claude codex agy        # 只写这台机器装了的
+scripts/smoke-pi.sh                      # pi 用本地假模型服务，不消耗额度，也不碰 ~/.pi
 MODEL=haiku scripts/smoke.sh claude      # 指定模型
 ```
 

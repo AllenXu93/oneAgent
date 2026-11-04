@@ -39,6 +39,18 @@ var fixtures = map[string]fixture{
 {"timestamp":"2024-01-01T10:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"hi"}]}}
 `},
 	},
+	"pi": {
+		model: "fake/" + fakeModel, rejects: true, takeover: true, sessionID: "pi-1", types: "user text tool_use tool_result text",
+		session: map[string]string{"--work--/2024-01-01T10-00-00-000Z_pi-1.jsonl": `{"type":"session","version":3,"id":"pi-1","timestamp":"2024-01-01T10:00:00.000Z","cwd":"/work"}
+{"type":"model_change","id":"a","parentId":null,"timestamp":"2024-01-01T10:00:00.100Z","provider":"fake","modelId":"m"}
+{"type":"message","id":"b","parentId":"a","timestamp":"2024-01-01T10:00:00.200Z","message":{"role":"system","content":"","sections":{"preamble":"x"}}}
+{"type":"message","id":"c","parentId":"b","timestamp":"2024-01-01T10:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}
+{"type":"message","id":"d","parentId":"c","timestamp":"2024-01-01T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"let me look"},{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"ls"}}],"stopReason":"toolUse"}}
+{"type":"message","id":"e","parentId":"d","timestamp":"2024-01-01T10:00:03.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"files"}]}}
+{"type":"usage","id":"f","parentId":"e","timestamp":"2024-01-01T10:00:03.500Z","kind":"cache_warm","usage":{}}
+{"type":"message","id":"g","parentId":"f","timestamp":"2024-01-01T10:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}
+`},
+	},
 	"agy": {
 		takeover: true, sessionID: "a1", types: "user text",
 		session: map[string]string{"brain/a1/.system_generated/logs/transcript.jsonl": `{"source":"USER_EXPLICIT","created_at":"2024-01-01T10:00:00Z","content":"hello"}

@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// rpcConn is JSON-RPC with a long-lived CLI, one object per line.
+// rpcConn talks to a long-lived CLI, one JSON object per line. A rpcCodec says how
+// requests and replies look: Codex speaks JSON-RPC, pi has its own commands.
 //
 // With a Dir, its stdin is a FIFO the server itself also holds open for writing, so a
 // killed worker causes no EOF and the next worker can open the FIFO and keep talking.
@@ -20,6 +21,7 @@ import (
 // Without a Dir, its stdin is a plain pipe.
 type rpcConn struct {
 	name    string
+	codec   rpcCodec
 	proc    *proc
 	stdin   *os.File
 	writeMu sync.Mutex
@@ -35,12 +37,82 @@ type rpcError struct {
 }
 
 func (e *rpcError) Error() string {
+	if e.Code == 0 {
+		return fmt.Sprintf("%s: %s", e.name, e.Message)
+	}
 	return fmt.Sprintf("%s rpc %d: %s", e.name, e.Code, e.Message)
 }
 
 type rpcResponse struct {
 	result json.RawMessage
 	err    error
+}
+
+// What one line from the server is.
+type rpcKind int
+
+const (
+	rpcIgnore  rpcKind = iota
+	rpcRequest         // the server asks us something, such as an approval
+	rpcNotify          // an event
+	rpcReply           // the answer to one of our calls
+)
+
+// rpcIncoming is one classified line from the server.
+type rpcIncoming struct {
+	kind   rpcKind
+	id     json.RawMessage // rpcRequest: what to answer
+	callID int64           // rpcReply: the call it answers
+	method string
+	params json.RawMessage
+	result json.RawMessage
+	err    *rpcError
+}
+
+// rpcCodec is the wire format of one CLI.
+type rpcCodec struct {
+	request func(id int64, method string, params any) any // what to write for a call
+	notice  func(method string, params any) any           // what to write for a call that gets no reply
+	parse   func(line []byte) rpcIncoming
+	refuse  func(id json.RawMessage) any // the answer to an rpcRequest
+}
+
+// jsonRPC is the codec of Codex's app-server.
+var jsonRPC = rpcCodec{
+	request: func(id int64, method string, params any) any {
+		return map[string]any{"id": id, "method": method, "params": params}
+	},
+	notice: func(method string, params any) any {
+		return map[string]any{"method": method, "params": params}
+	},
+	parse: func(line []byte) rpcIncoming {
+		var env struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+			Result json.RawMessage `json:"result"`
+			Error  *rpcError       `json:"error"`
+		}
+		if json.Unmarshal(line, &env) != nil {
+			return rpcIncoming{}
+		}
+		switch {
+		case env.Method != "" && len(env.ID) > 0:
+			return rpcIncoming{kind: rpcRequest, id: env.ID, method: env.Method}
+		case env.Method != "":
+			return rpcIncoming{kind: rpcNotify, method: env.Method, params: env.Params}
+		case len(env.ID) > 0:
+			var id int64
+			if json.Unmarshal(env.ID, &id) != nil {
+				return rpcIncoming{}
+			}
+			return rpcIncoming{kind: rpcReply, callID: id, result: env.Result, err: env.Error}
+		}
+		return rpcIncoming{}
+	},
+	refuse: func(id json.RawMessage) any {
+		return map[string]any{"id": id, "error": rpcError{Code: -32601, Message: "not supported by oneagent"}}
+	},
 }
 
 // rpcHandlers receive what the server sends on its own. They run on the reading goroutine.
@@ -73,8 +145,8 @@ func rpcStdin(req Request) (child, writer *os.File, err error) {
 	return child, writer, nil
 }
 
-func startRPC(ctx context.Context, name string, req Request, sink Sink, args []string, handlers rpcHandlers) (*rpcConn, error) {
-	conn := &rpcConn{name: name, pending: map[int64]chan rpcResponse{}}
+func startRPC(ctx context.Context, name string, codec rpcCodec, req Request, sink Sink, args []string, handlers rpcHandlers) (*rpcConn, error) {
+	conn := &rpcConn{name: name, codec: codec, pending: map[int64]chan rpcResponse{}}
 	if req.Adopt != nil {
 		// Replayed output holds responses to earlier IDs; never reuse one.
 		conn.nextID.Store(time.Now().UnixNano())
@@ -97,35 +169,21 @@ func startRPC(ctx context.Context, name string, req Request, sink Sink, args []s
 }
 
 func (r *rpcConn) receive(line []byte, handlers rpcHandlers) {
-	var env struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-		Result json.RawMessage `json:"result"`
-		Error  *rpcError       `json:"error"`
-	}
-	if json.Unmarshal(line, &env) != nil {
-		return
-	}
-	switch {
-	case env.Method != "" && len(env.ID) > 0:
-		// A request from the server, such as an approval. Answer so the turn cannot
-		// hang silently.
-		handlers.request(env.Method)
-		reply := map[string]any{"id": env.ID, "error": rpcError{Code: -32601, Message: "not supported by oneagent"}}
+	in := r.codec.parse(line)
+	switch in.kind {
+	case rpcRequest:
+		// Answer so the turn cannot hang silently.
+		handlers.request(in.method)
+		reply := r.codec.refuse(in.id)
 		go func() { _ = r.send(reply) }()
-	case env.Method != "":
-		handlers.notify(env.Method, append(json.RawMessage(nil), env.Params...), append(json.RawMessage(nil), line...))
-	case len(env.ID) > 0:
-		var id int64
-		if json.Unmarshal(env.ID, &id) != nil {
-			return
-		}
-		if env.Error != nil {
-			env.Error.name = r.name
-			r.response(id, rpcResponse{err: env.Error})
+	case rpcNotify:
+		handlers.notify(in.method, append(json.RawMessage(nil), in.params...), append(json.RawMessage(nil), line...))
+	case rpcReply:
+		if in.err != nil {
+			in.err.name = r.name
+			r.response(in.callID, rpcResponse{err: in.err})
 		} else {
-			r.response(id, rpcResponse{result: append(json.RawMessage(nil), env.Result...)})
+			r.response(in.callID, rpcResponse{result: append(json.RawMessage(nil), in.result...)})
 		}
 	}
 }
@@ -152,7 +210,7 @@ func (r *rpcConn) call(ctx context.Context, method string, params, out any) erro
 		delete(r.pending, id)
 		r.mu.Unlock()
 	}
-	if err := r.send(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+	if err := r.send(r.codec.request(id, method, params)); err != nil {
 		forget()
 		return err
 	}
@@ -191,4 +249,9 @@ func firstErr(errs ...error) error {
 		}
 	}
 	return nil
+}
+
+// notify sends a message that gets no reply.
+func (r *rpcConn) notify(method string, params any) error {
+	return r.send(r.codec.notice(method, params))
 }

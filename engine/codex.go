@@ -227,7 +227,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string)
 		args = slices.Concat(probeArgs, noTools.args, args)
 		models, cleanup = noTools.models, noTools.cleanup
 	}
-	rpc, err := startRPC(ctx, "codex app-server", req, sink, args, rpcHandlers{
+	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, req, sink, args, rpcHandlers{
 		notify: func(method string, params, raw json.RawMessage) {
 			switch method {
 			case "turn/started", "item/started", "item/completed", "turn/completed":
@@ -319,7 +319,7 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	if err := rpc.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "oneagent", "version": "1"}}, nil); err != nil {
 		return fmt.Errorf("codex app-server initialize: %w", err)
 	}
-	if err := rpc.send(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
+	if err := rpc.notify("initialized", map[string]any{}); err != nil {
 		return err
 	}
 	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "danger-full-access"}

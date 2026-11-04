@@ -1,0 +1,110 @@
+package engine
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// piSessions reads pi's session files: <root>/--<path>--/<timestamp>_<id>.jsonl. The
+// root is the sessions directory itself. A file may hold several branches (/tree),
+// and they are read in file order.
+type piSessions struct{ plainFiles }
+
+func (piSessions) DefaultRoot() string {
+	if dir := os.Getenv("PI_CODING_AGENT_SESSION_DIR"); dir != "" {
+		return dir
+	}
+	if dir := os.Getenv("PI_CODING_AGENT_DIR"); dir != "" {
+		return filepath.Join(dir, "sessions")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".pi", "agent", "sessions")
+}
+
+func (piSessions) Discover(root string) ([]SessionFile, error) {
+	paths, err := filepath.Glob(filepath.Join(root, "*", "*.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	files := make([]SessionFile, 0, len(paths))
+	for _, path := range paths {
+		// The timestamp has no underscore, and the ID may.
+		_, id, ok := strings.Cut(strings.TrimSuffix(filepath.Base(path), ".jsonl"), "_")
+		if ok && id != "" {
+			files = append(files, SessionFile{NativeID: id, Path: path})
+		}
+	}
+	return files, nil
+}
+
+// ParseLine keeps the conversation. System messages hold the prompt and tools, and
+// usage, custom and label entries are bookkeeping, so none of them are events.
+func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
+	var row struct {
+		Type      string          `json:"type"`
+		Timestamp string          `json:"timestamp"`
+		CWD       string          `json:"cwd"`
+		Message   json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal(line, &row) != nil {
+		return nil, time.Time{}
+	}
+	at := parseTime(row.Timestamp)
+	switch row.Type {
+	case "session":
+		meta.CWD = row.CWD
+		return nil, at
+	case "message":
+	default:
+		return nil, at
+	}
+	var m struct {
+		Role         string          `json:"role"`
+		Content      json.RawMessage `json:"content"`
+		ToolCallID   string          `json:"toolCallId"`
+		ToolName     string          `json:"toolName"`
+		StopReason   string          `json:"stopReason"`
+		ErrorMessage string          `json:"errorMessage"`
+	}
+	if json.Unmarshal(row.Message, &m) != nil {
+		return nil, at
+	}
+	switch m.Role {
+	case "user":
+		var text []string
+		for _, block := range piBlocks(m.Content) {
+			if block.Type == "text" {
+				text = append(text, block.Text)
+			}
+		}
+		if joined := strings.Join(text, ""); strings.TrimSpace(joined) != "" {
+			return []Event{{Type: "user", Text: joined}}, at
+		}
+	case "assistant":
+		var events []Event
+		for _, block := range piBlocks(m.Content) {
+			switch block.Type {
+			case "thinking":
+				if strings.TrimSpace(block.Thinking) != "" {
+					events = append(events, Event{Type: "thinking", Text: block.Thinking})
+				}
+			case "text":
+				if strings.TrimSpace(block.Text) != "" {
+					events = append(events, Event{Type: "text", Text: block.Text})
+				}
+			case "toolCall":
+				events = append(events, Event{Type: "tool_use", Tool: block.Name, CallID: block.ID, Input: block.Arguments})
+			}
+		}
+		if m.StopReason == "error" && m.ErrorMessage != "" {
+			events = append(events, Event{Type: "error", Text: m.ErrorMessage})
+		}
+		return events, at
+	case "toolResult":
+		return []Event{{Type: "tool_result", Tool: m.ToolName, CallID: m.ToolCallID, Output: flexibleText(m.Content)}}, at
+	}
+	return nil, at
+}

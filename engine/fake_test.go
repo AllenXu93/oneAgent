@@ -25,7 +25,7 @@ import (
 //	noresult  a process message, then a clean exit with no terminal result
 //	reject    the CLI refuses the ID to resume
 //	tools     a Codex probe model request that lists a tool
-var fakeCLIs = map[string]func(){"claude": fakeClaude, "codex": fakeCodex, "agy": fakeAgy}
+var fakeCLIs = map[string]func(){"claude": fakeClaude, "codex": fakeCodex, "agy": fakeAgy, "pi": fakePi}
 
 const (
 	fakeReply   = "final answer"
@@ -134,6 +134,73 @@ func fakeAgy() {
 		fakePrint(result)
 	default:
 		fakePrint(init, text, tool, result)
+	}
+}
+
+// fakePi speaks pi's RPC on stdin and stdout. Like the real one it stays up after the
+// turn settles, until stdin closes or it is signaled.
+func fakePi() {
+	args := os.Args[1:]
+	fakeLog("args %q", args)
+	if fakeMode() == "crash" {
+		fakeCrash()
+	}
+	id := fakeNewID
+	if resume := fakeArg(args, "--session"); resume != "" {
+		id = resume
+		if fakeMode() == "reject" {
+			fmt.Fprintf(os.Stderr, "No session found matching '%s'\n", id)
+			os.Exit(1)
+		}
+	}
+	if fork := fakeArg(args, "--fork"); fork != "" {
+		id = fakeForkID
+	}
+	assistant := func(text, stop, errText string) string {
+		return fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","provider":"fake","model":%q,"stopReason":%q,"errorMessage":%q,"content":[{"type":"text","text":%q}]}}`, fakeModel, stop, errText, text)
+	}
+	reply := func(command json.RawMessage, name, data string) {
+		fakePrint(fmt.Sprintf(`{"id":%s,"type":"response","command":%q,"success":true,"data":%s}`, command, name, data))
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(nil, 1<<20)
+	for scanner.Scan() {
+		fakeLog("rpc %s", scanner.Text())
+		var command struct {
+			ID   json.RawMessage `json:"id"`
+			Type string          `json:"type"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &command) != nil {
+			continue
+		}
+		switch command.Type {
+		case "get_state":
+			reply(command.ID, "get_state", fmt.Sprintf(`{"sessionId":%q,"model":{"id":%q,"provider":"fake"}}`, id, fakeModel))
+		case "steer":
+			reply(command.ID, "steer", `{"disposition":"queued"}`)
+		case "prompt":
+			if fakeMode() == "handled" {
+				reply(command.ID, "prompt", `{"disposition":"handled"}`)
+				continue
+			}
+			reply(command.ID, "prompt", `{"disposition":"started"}`)
+			// Like pi, keep reading commands while the run goes on.
+			go func() {
+				fakePrint(`{"type":"agent_start"}`, assistant(fakeProcess, "toolUse", ""))
+				switch fakeMode() {
+				case "noresult":
+					os.Exit(0)
+				case "fail":
+					fakePrint(assistant("", "error", "boom"), `{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"boom"}`, `{"type":"agent_settled","aborted":false}`)
+					return
+				case "hold":
+					fakeWaitGate()
+				}
+				fakePrint(`{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"ls"}}`,
+					`{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"files"}]},"isError":false}`,
+					assistant(fakeReply, "stop", ""), `{"type":"agent_end","messages":[],"willRetry":false}`, `{"type":"agent_settled","aborted":false}`)
+			}()
+		}
 	}
 }
 

@@ -1,0 +1,403 @@
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+func init() { Register(piDriver{}) }
+
+// piDriver runs `pi --mode rpc`. Pi's RPC has a real steer command, and one process
+// serves one turn, as with Codex. The turn ends at agent_settled, not agent_end:
+// retries, compaction and queued messages can still follow agent_end. Event handling
+// follows Senate daemon/engine/pi_rpc.go and pi_events.go.
+type piDriver struct{}
+
+func (piDriver) ID() string          { return "pi" }
+func (piDriver) DisplayName() string { return "Pi" }
+func (piDriver) Command() string     { return "pi" }
+
+func (piDriver) Capabilities() Capabilities {
+	return Capabilities{
+		Steer:        SteerNative,
+		Fork:         true,
+		SystemPrompt: true,
+		NoTools:      true,
+		Images:       true,
+		// Pi clamps a level the chosen model cannot do.
+		Efforts:     []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
+		ModelSwitch: true,
+	}
+}
+
+func (piDriver) Models(context.Context, string, []string) Catalog {
+	return Catalog{Source: "unavailable"}
+}
+
+func (piDriver) Sessions() SessionFiles { return piSessions{} }
+
+// piTurn is the state of one turn, written by the reading goroutine.
+type piTurn struct {
+	sink Sink
+	mu   sync.Mutex
+	// native is the session ID. A taken-over turn gets it from Request.Resume.
+	native   string
+	model    string
+	reply    string // the last assistant text
+	failure  string // the last assistant message's error, cleared when a later one succeeds
+	running  bool   // a run is active, so input can be steered into it
+	settled  bool
+	aborted  bool
+	done     chan struct{}
+	doneOnce sync.Once
+}
+
+func (t *piTurn) finish() { t.doneOnce.Do(func() { close(t.done) }) }
+
+// piContent reads a message's content: a string, or a list of typed blocks.
+type piBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+func piBlocks(raw json.RawMessage) []piBlock {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return []piBlock{{Type: "text", Text: text}}
+	}
+	var blocks []piBlock
+	_ = json.Unmarshal(raw, &blocks)
+	return blocks
+}
+
+// handle reads one event. Events are the same in every turn, so a worker that takes
+// over and replays the output produces the same events in the same order.
+func (t *piTurn) handle(raw json.RawMessage) {
+	var e struct {
+		Type       string          `json:"type"`
+		Aborted    bool            `json:"aborted"`
+		Message    json.RawMessage `json:"message"`
+		ToolCallID string          `json:"toolCallId"`
+		ToolName   string          `json:"toolName"`
+		Args       json.RawMessage `json:"args"`
+		Result     json.RawMessage `json:"result"`
+		Attempt    int             `json:"attempt"`
+		Max        int             `json:"maxAttempts"`
+		Error      string          `json:"errorMessage"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return
+	}
+	emit := func(event Event) {
+		event.Raw = raw
+		t.sink.Event(event)
+	}
+	switch e.Type {
+	case "agent_start":
+		t.mu.Lock()
+		t.running = true
+		t.mu.Unlock()
+	case "message_end":
+		t.message(e.Message, emit)
+	case "tool_execution_start":
+		emit(Event{Type: "tool_use", Tool: e.ToolName, CallID: e.ToolCallID, Input: e.Args})
+	case "tool_execution_end":
+		emit(Event{Type: "tool_result", Tool: e.ToolName, CallID: e.ToolCallID, Output: flexibleText(e.Result)})
+	case "auto_retry_start":
+		emit(Event{Type: "status", Text: fmt.Sprintf("pi 重试 %d/%d: %s", e.Attempt, e.Max, e.Error)})
+	case "agent_settled":
+		t.mu.Lock()
+		t.running, t.settled, t.aborted = false, true, e.Aborted
+		t.mu.Unlock()
+		t.finish()
+	}
+}
+
+// message handles a finished message. The user's own messages are recorded by whoever
+// sent them, and system messages carry the prompt and tools, so neither is an event.
+func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
+	var m struct {
+		Role         string          `json:"role"`
+		Content      json.RawMessage `json:"content"`
+		Provider     string          `json:"provider"`
+		Model        string          `json:"model"`
+		StopReason   string          `json:"stopReason"`
+		ErrorMessage string          `json:"errorMessage"`
+	}
+	if json.Unmarshal(raw, &m) != nil || m.Role != "assistant" {
+		return
+	}
+	var text []string
+	for _, block := range piBlocks(m.Content) {
+		switch block.Type {
+		case "thinking":
+			if strings.TrimSpace(block.Thinking) != "" {
+				emit(Event{Type: "thinking", Text: block.Thinking})
+			}
+		case "text":
+			text = append(text, block.Text)
+		}
+	}
+	joined := strings.Join(text, "")
+	if strings.TrimSpace(joined) != "" {
+		emit(Event{Type: "text", Text: joined})
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if m.Model != "" {
+		t.model = piModelName(m.Provider, m.Model)
+	}
+	if m.StopReason == "error" || m.StopReason == "aborted" {
+		t.failure = m.ErrorMessage
+		if t.failure == "" {
+			t.failure = "pi turn " + m.StopReason
+		}
+		return
+	}
+	t.failure = ""
+	if strings.TrimSpace(joined) != "" {
+		t.reply = joined
+	}
+}
+
+func piModelName(provider, model string) string {
+	if provider == "" {
+		return model
+	}
+	return provider + "/" + model
+}
+
+// outcome is nil only for a turn that settled without an error.
+func (t *piTurn) outcome(procErr error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case !t.settled:
+		return firstErr(procErr, errors.New("pi exited before the turn settled"))
+	case t.aborted:
+		return errors.New("pi turn aborted")
+	case t.failure != "":
+		return errors.New(t.failure)
+	}
+	return nil
+}
+
+func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	if err := checkRequest(d.ID(), d.Capabilities(), req); err != nil {
+		return nil, err
+	}
+	images, err := piImages(req.Images)
+	if err != nil {
+		return nil, err
+	}
+	sink = sink.withDefaults()
+	t := &piTurn{sink: sink, native: req.Resume, done: make(chan struct{})}
+	args := []string{"--mode", "rpc"}
+	switch {
+	case req.Fork:
+		args = append(args, "--fork", req.Resume)
+	case req.Resume != "":
+		args = append(args, "--session", req.Resume)
+	}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
+	if req.Effort != "" {
+		args = append(args, "--thinking", req.Effort)
+	}
+	if req.SystemPrompt != "" {
+		args = append(args, "--system-prompt", req.SystemPrompt)
+	}
+	if req.NoTools {
+		args = append(args, "--no-tools")
+	}
+	rpc, err := startRPC(ctx, "pi", piCodec, req, sink, args, rpcHandlers{
+		notify: func(_ string, _, raw json.RawMessage) { t.handle(raw) },
+		// Only an extension's dialog gets here, and nobody is there to answer it.
+		request: func(method string) { sink.Event(Event{Type: "status", Text: "pi 未处理的扩展请求: " + method}) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	p := rpc.proc
+	if req.Adopt == nil {
+		if err = t.begin(ctx, rpc, req, images); err != nil {
+			p.kill()
+			<-p.done
+			_ = rpc.stdin.Close()
+			return nil, err
+		}
+	}
+	done := make(chan Result, 1)
+	go func() {
+		select {
+		case <-t.done:
+			// Attached, this EOF asks pi to exit. With a FIFO it changes nothing.
+			_ = rpc.stdin.Close()
+			select {
+			case <-p.done:
+			case <-time.After(finishGrace):
+				p.terminate()
+				<-p.done
+			}
+		case <-p.done:
+		}
+		_ = rpc.stdin.Close()
+		done <- t.result(req, p.err)
+	}()
+	steer := func(steerCtx context.Context, text string) error {
+		t.mu.Lock()
+		running := t.running && !t.settled
+		t.mu.Unlock()
+		// A worker taking over learns that a run is active from the replay. Until then
+		// the input is queued instead of being sent to a pi that may be idle.
+		if !running {
+			return errors.New("pi has no active run")
+		}
+		return rpc.call(steerCtx, "steer", map[string]any{"message": text}, nil)
+	}
+	return &Turn{Steer: steer, Done: done}, nil
+}
+
+func (t *piTurn) result(req Request, procErr error) Result {
+	err := t.outcome(procErr)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	result := Result{Err: err, NativeID: t.native, Model: t.model, Effort: req.Effort}
+	if err == nil {
+		result.Output = t.reply
+	}
+	return result
+}
+
+// begin reads the session ID and sends the prompt. Cold startup is bounded; a caller's
+// cancellation still ends it sooner.
+func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []map[string]string) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	var state struct {
+		SessionID string `json:"sessionId"`
+		Model     struct {
+			ID       string `json:"id"`
+			Provider string `json:"provider"`
+		} `json:"model"`
+	}
+	if err := rpc.call(ctx, "get_state", nil, &state); err != nil {
+		// Only this exact refusal proves the ID is unusable. Other failures leave it valid.
+		if req.Resume != "" && !req.Fork && strings.Contains(err.Error(), "No session found matching") {
+			err = sessionInvalid{err}
+		}
+		return fmt.Errorf("pi get_state: %w", err)
+	}
+	t.mu.Lock()
+	if state.SessionID != "" {
+		t.native = state.SessionID
+	}
+	if state.Model.ID != "" {
+		t.model = piModelName(state.Model.Provider, state.Model.ID)
+	}
+	native := t.native
+	t.mu.Unlock()
+	t.sink.NativeID(native)
+	params := map[string]any{"message": req.Prompt}
+	if len(images) > 0 {
+		params["images"] = images
+	}
+	var prompted struct {
+		Disposition string `json:"disposition"`
+	}
+	if err := rpc.call(ctx, "prompt", params, &prompted); err != nil {
+		return fmt.Errorf("pi prompt: %w", err)
+	}
+	if prompted.Disposition == "handled" {
+		// An extension consumed the prompt, so no run starts and nothing will settle.
+		t.mu.Lock()
+		t.settled = true
+		t.mu.Unlock()
+		t.finish()
+	}
+	return nil
+}
+
+// piCodec is pi's RPC: a command is {"id","type",...fields} and its answer is a
+// "response" record. Every other record is an event.
+var piCodec = rpcCodec{
+	request: func(id int64, method string, params any) any {
+		command := map[string]any{}
+		if fields, ok := params.(map[string]any); ok {
+			for key, value := range fields {
+				command[key] = value
+			}
+		}
+		command["id"], command["type"] = strconv.FormatInt(id, 10), method
+		return command
+	},
+	notice: func(method string, params any) any { return map[string]any{"type": method} },
+	parse: func(line []byte) rpcIncoming {
+		var env struct {
+			ID      string          `json:"id"`
+			Type    string          `json:"type"`
+			Method  string          `json:"method"`
+			Success bool            `json:"success"`
+			Error   string          `json:"error"`
+			Data    json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(line, &env) != nil {
+			return rpcIncoming{}
+		}
+		switch env.Type {
+		case "response":
+			id, err := strconv.ParseInt(env.ID, 10, 64)
+			if err != nil {
+				return rpcIncoming{}
+			}
+			in := rpcIncoming{kind: rpcReply, callID: id, result: env.Data}
+			if !env.Success {
+				in.err = &rpcError{Message: env.Error}
+			}
+			return in
+		case "extension_ui_request":
+			switch env.Method {
+			case "select", "confirm", "input", "editor":
+				id, _ := json.Marshal(env.ID)
+				return rpcIncoming{kind: rpcRequest, id: id, method: env.Method}
+			}
+			return rpcIncoming{}
+		}
+		return rpcIncoming{kind: rpcNotify, method: env.Type}
+	},
+	refuse: func(id json.RawMessage) any {
+		return map[string]any{"type": "extension_ui_response", "id": id, "cancelled": true}
+	},
+}
+
+// piImages reads image files into the form pi's prompt takes.
+func piImages(paths []string) ([]map[string]string, error) {
+	types := map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+	var images []map[string]string
+	for _, path := range paths {
+		mime := types[strings.ToLower(filepath.Ext(path))]
+		if mime == "" {
+			return nil, fmt.Errorf("%w: pi 不支持的图片类型 %s", ErrUnsupported, path)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, map[string]string{"type": "image", "data": base64.StdEncoding.EncodeToString(data), "mimeType": mime})
+	}
+	return images, nil
+}
