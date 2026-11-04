@@ -42,6 +42,8 @@ type worker struct {
 	turn  int
 	seq   int
 	skip  int
+	// logged counts inputs already in the transcript that became queued turns.
+	logged map[string]int
 
 	mu       sync.Mutex
 	active   *engine.Turn
@@ -272,7 +274,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, native string, ac
 	w.logMu.Lock()
 	w.turn, w.seq, w.skip = active.N, 0, skip
 	w.logMu.Unlock()
-	if req.Adopt == nil {
+	if req.Adopt == nil && !w.takeLogged(active.Prompt) {
 		w.event(engine.Event{Type: "user", Text: active.Prompt})
 	}
 	if err == nil {
@@ -318,6 +320,25 @@ func (w *worker) runTurn(ctx context.Context, session Session, native string, ac
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(w.stderr, "清理这一轮的文件:", err)
 	}
+}
+
+func (w *worker) takeLogged(text string) bool {
+	w.logMu.Lock()
+	defer w.logMu.Unlock()
+	if w.logged[text] == 0 {
+		return false
+	}
+	w.logged[text]--
+	return true
+}
+
+func (w *worker) markLogged(text string) {
+	w.logMu.Lock()
+	defer w.logMu.Unlock()
+	if w.logged == nil {
+		w.logged = map[string]int{}
+	}
+	w.logged[text]++
 }
 
 func (w *worker) save(what string, change func(*Session)) {
@@ -418,12 +439,15 @@ func (w *worker) input(text string) reply {
 	}
 	turn := w.active
 	w.mu.Unlock()
+	logged := false
 	if turn != nil && turn.Steer != nil {
+		// Record it first, or the CLI's answer can land in the transcript before it.
+		w.event(engine.Event{Type: "user", Text: text})
+		logged = true
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		err := turn.Steer(ctx, text)
 		cancel()
 		if err == nil {
-			w.event(engine.Event{Type: "user", Text: text})
 			return reply{Mode: "steered"}
 		}
 	}
@@ -432,6 +456,9 @@ func (w *worker) input(text string) reply {
 	defer w.mu.Unlock()
 	if w.closing {
 		return reply{Retry: true}
+	}
+	if logged {
+		w.markLogged(text)
 	}
 	if _, err := update(w.root, w.id, func(s *Session) error {
 		s.Queue = append(s.Queue, text)

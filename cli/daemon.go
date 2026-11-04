@@ -304,6 +304,7 @@ type remoteCommand struct {
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
 	Resume string `json:"resume,omitempty"`
+	Force  bool   `json:"force,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
 	ID     string `json:"id,omitempty"`
@@ -326,6 +327,9 @@ func (c remoteCommand) args(root string) ([]string, error) {
 		}
 		if c.Resume != "" {
 			args = append(args, "--resume", c.Resume)
+		}
+		if c.Force {
+			args = append(args, "--force")
 		}
 		if c.Name != "" {
 			args = append(args, "--name", c.Name)

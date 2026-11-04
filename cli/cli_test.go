@@ -20,6 +20,10 @@ import (
 // The CLI spawns os.Executable, which is this test binary.
 func TestMain(m *testing.M) {
 	OpenStore = func(ctx context.Context, url string) (Store, error) { return postgres.Open(ctx, url) }
+	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+		fakeCodex()
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "embedded" {
 		SelfArgs = []string{"embedded"}
 		os.Exit(Main(os.Args[2:], os.Stdout, os.Stderr))
@@ -366,6 +370,72 @@ func TestEffortIsPassedOnEveryTurn(t *testing.T) {
 	}
 	if out, code = h.cli("run", "--engine", "claude", "--bin", h.fake, "--effort", "extreme", "--", "x"); code == 0 {
 		t.Fatalf("bad effort accepted: %s", out)
+	}
+}
+
+func TestResumeRefusedWhenFileWasJustWritten(t *testing.T) {
+	h := newHarness(t)
+	claudeDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	path := filepath.Join(claudeDir, "projects", "p", "manual-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"run", "--engine", "claude", "--bin", h.fake, "--resume", "manual-1"}
+	out, code := h.cli(append(args, "--", "x")...)
+	if code == 0 || !strings.Contains(out, "--force") {
+		t.Fatalf("recent file accepted: %s", out)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	out, code = h.cli(append(args, "--", "fail")...)
+	if code != 0 {
+		t.Fatalf("quiet file refused: %s", out)
+	}
+	var first Session
+	if err := json.Unmarshal([]byte(out), &first); err != nil {
+		t.Fatal(err)
+	}
+	finished := h.waitFor(first.ID, statusFailed)
+	// Our own finished session now owns its native ID, so a fresh write is no reason
+	// to refuse. The fake CLI answers with its own ID, as a resumed Claude can.
+	nativePath := filepath.Join(filepath.Dir(path), finished.NativeID+".jsonl")
+	if err := os.WriteFile(nativePath, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, code = h.cli("run", "--engine", "claude", "--bin", h.fake, "--resume", finished.NativeID, "--", "fail")
+	if code != 0 {
+		t.Fatalf("own finished session refused: %s", out)
+	}
+	var second Session
+	if err := json.Unmarshal([]byte(out), &second); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(second.ID, statusFailed)
+	if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h2 := newHarness(t)
+	out, code = h2.cli(append([]string{"run", "--engine", "claude", "--bin", h2.fake, "--resume", "manual-1", "--force"}, "--", "fail")...)
+	if code != 0 {
+		t.Fatalf("--force refused: %s", out)
+	}
+	var third Session
+	if err := json.Unmarshal([]byte(out), &third); err != nil {
+		t.Fatal(err)
+	}
+	h2.waitFor(third.ID, statusFailed)
+}
+
+func TestVersion(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"version"}, &stdout, &stderr); code != 0 || !strings.HasPrefix(stdout.String(), "oneagent ") {
+		t.Fatalf("version: %d %s %s", code, stdout.String(), stderr.String())
 	}
 }
 

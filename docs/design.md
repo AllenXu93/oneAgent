@@ -1,6 +1,6 @@
 # oneAgent 设计
 
-状态：阶段 1 到 3 已写完。Claude Code 已用真实 CLI 和本地 Postgres 验证；Codex、agy 和真实多机尚未验证。日期：2026-11-04。
+状态：阶段 1 到 3 已写完。Claude Code 已用真实 CLI 和本地 Postgres 验证；Codex、agy 只用假 CLI 测过，真实多机尚未验证。验证方法见 README。日期：2026-11-04。
 
 一个二进制同时负责管理和采集：用一套命令启动 Claude、Codex、agy，采集本机 session，由 daemon 写入远程数据库，CLI 查询本机或远程。它是独立工具，代码不依赖 Senate；Senate 通过它的命令或 API 使用它。
 
@@ -87,7 +87,7 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 ## 5. 命令
 
 ```sh
-run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID] [--name NAME]
+run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]] [--name NAME]
     [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
 list
 show S
@@ -103,7 +103,7 @@ daemon
 
 - `read` 返回 `next_cursor`，下次传给 `--after` 只取新内容。
 - `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮，只有 Codex 支持）、`queued`（当前这一轮结束后执行）、`started`（session 原本空闲，开始新一轮）。
-- `--resume` 遇到本工具正在运行的同一原生 session 时拒绝。可能仍在运行的手动 session 到阶段 2 才能判断。
+- `--resume` 遇到本工具正在运行的同一原生 session 时拒绝。手动启动的 session 只能靠猜：它的会话文件 2 分钟内有写入就拒绝，确认后加 `--force`。
 
 `--effort` 是统一的思考强度：`low`、`medium`、`high`、`xhigh`、`max`，不写就用 CLI 的默认值，整个 session 的每一轮都生效。Codex 没有 `max`，按 `xhigh` 运行。
 
@@ -130,7 +130,7 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 2. **agy 运行中追加输入：** Senate 的 agy 有输入流模式，目前没有带过来，`send` 排队到下一轮。
 3. **接管的边界：** worker 恰好死在 CLI 启动后、PID 落盘前，这个 CLI 无法被找到，这一轮会重跑。Codex 如果在发出 `turn/start` 之前被杀，这一轮失败，需要重新 `send`。
 4. **Codex 结束方式：** 由于 stdin 不会 EOF，这一轮完成 1 秒后用 SIGTERM 结束 app-server，需要用真实 CLI 确认会话已完整落盘，下一轮能续上。
-5. **运行中的手动 session：** `--resume` 目前只能拒绝本工具正在运行的 session，手动启动且仍在运行的判断不了，同时写入可能造成冲突。
+5. **运行中的手动 session：** `--resume` 靠文件写入时间判断，长时间思考、没有写入的 session 判断不出来，同时写入可能造成冲突。
 6. **agy 覆盖范围：** 只采集有 brain transcript 的会话；只有加密流或 SQLite 的会话采集不到。
 7. **Claude 子 agent：** `subagents/` 下的文件没有采集。
 8. **开源前：** 确认从 Senate 复制的 Codex、agy 代码没有未标注的 multica 来源，并选定许可证。

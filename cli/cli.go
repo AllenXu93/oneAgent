@@ -13,12 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
@@ -29,11 +31,14 @@ const (
 	startWait = 8 * time.Second
 	// remoteWait bounds a query or a command sent to another machine.
 	remoteWait = 30 * time.Second
+	// resumeQuietPeriod is how long a session file must be still before we assume
+	// no other process is writing to it.
+	resumeQuietPeriod = 2 * time.Minute
 )
 
 const help = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/Linux）
 
-  oneagent run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID]
+  oneagent run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]]
                [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
   oneagent list [--remote [--machine M] [--limit N]]
   oneagent show [--remote] S
@@ -41,6 +46,7 @@ const help = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/L
   oneagent send [--machine M] S TEXT
   oneagent stop [--machine M] S
   oneagent daemon
+  oneagent version
 
 --effort 是统一的思考强度：low、medium、high、xhigh、max，不写就用 CLI 的默认值。
 Codex 没有 max，会按 xhigh 运行。
@@ -95,6 +101,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		err = stopCommand(rest, opts, stdout)
 	case "daemon":
 		err = daemonCommand(rest, opts, stderr)
+	case "version":
+		fmt.Fprintln(stdout, version())
 	case "__worker":
 		err = workerCommand(rest, opts, stderr)
 	default:
@@ -145,6 +153,7 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	approval := fs.String("approval", "bypass", "目前只支持 bypass")
 	promptFile := fs.String("prompt-file", "", "任务文本文件")
 	machine := fs.String("machine", "", "在这台机器上运行")
+	force := fs.Bool("force", false, "即使原生 Session 刚有写入也继续")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -171,7 +180,7 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 		if !filepath.IsAbs(*cwd) {
 			return errors.New("--machine 需要 --cwd，且必须是对方机器上的绝对路径")
 		}
-		return dispatch(*machine, remoteCommand{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Name: *name, Prompt: prompt}, opts, stdout)
+		return dispatch(*machine, remoteCommand{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Force: *force, Name: *name, Prompt: prompt}, opts, stdout)
 	}
 	dir, err := resolveDir(*cwd)
 	if err != nil {
@@ -185,14 +194,14 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *resume != "" {
-		if err = refuseLiveResume(root, *engineName, *resume); err != nil {
-			return err
-		}
-	}
 	cfg, err := config.Load(opts.config)
 	if err != nil {
 		return err
+	}
+	if *resume != "" {
+		if err = refuseLiveResume(root, cfg, *engineName, *resume, *force); err != nil {
+			return err
+		}
 	}
 	session := Session{
 		Machine: cfg.Machine, Origin: originManaged, Name: *name, Engine: *engineName,
@@ -289,19 +298,55 @@ func resolveBinary(engineName, bin string) (string, error) {
 	return filepath.Abs(path)
 }
 
-// refuseLiveResume stops a second process from writing into a conversation that one
-// of our workers is still running. Unmanaged sessions are checked once collection exists.
-func refuseLiveResume(root, engineName, native string) error {
+// refuseLiveResume stops a second process from writing into a conversation that is
+// still running. One of our workers is certain and cannot be overridden. A session
+// started by hand can only be guessed at from how recently its file changed.
+func refuseLiveResume(root string, cfg config.Config, engineName, native string, force bool) error {
 	sessions, err := allSessions(root)
 	if err != nil {
 		return err
 	}
 	for _, s := range sessions {
-		if s.Engine == engineName && s.NativeID == native && (s.Status == statusWorking || s.Status == statusStarting) {
+		if s.Engine != engineName || s.NativeID != native {
+			continue
+		}
+		if s.Status == statusWorking || s.Status == statusStarting {
 			return fmt.Errorf("原生 Session %s 正在 %s 中运行；用 send 追加任务", native, s.ID)
+		}
+		// Our own session has finished, so a recent write means nothing.
+		return nil
+	}
+	if force {
+		return nil
+	}
+	sources, err := collect.Discover(cfg)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if source.Engine != engineName || source.NativeID != native {
+			continue
+		}
+		info, err := os.Stat(source.Path)
+		if err == nil && time.Since(info.ModTime()) < resumeQuietPeriod {
+			return fmt.Errorf("原生 Session %s 在 %v 内有写入，可能仍在别处运行；确认后加 --force", native, resumeQuietPeriod)
 		}
 	}
 	return nil
+}
+
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "oneagent unknown"
+	}
+	text := "oneagent " + info.Main.Version
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" {
+			text += " " + setting.Value
+		}
+	}
+	return text
 }
 
 func spawnWorker(root, id string) error {

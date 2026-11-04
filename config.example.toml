@@ -1,0 +1,13 @@
+# ~/.config/oneagent/config.toml
+
+machine = "gpu-1"                  # defaults to the hostname
+
+[database]
+url = "postgres://user:pass@db.example.com/oneagent"
+
+[collect]
+exclude_dirs = ["~/private"]       # sessions under these directories are not collected
+# claude_dir, codex_dir and agy_dir override where each CLI keeps its sessions.
+
+[remote]
+accept_commands = false            # true lets anyone with database access start agents here

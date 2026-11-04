@@ -361,6 +361,11 @@ func (codexEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 		if finished {
 			return errors.New("codex turn already finished")
 		}
+		// A worker taking over learns the turn ID from the replay. Until then the input
+		// is queued instead of being sent with no turn to apply to.
+		if turn == "" {
+			return errors.New("codex turn not ready")
+		}
 		return rpc.call(steerCtx, "turn/steer", map[string]any{
 			"threadId": thread, "expectedTurnId": turn,
 			"input": codexInput(text), "clientUserMessageId": messageID(),
