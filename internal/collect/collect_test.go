@@ -1,0 +1,206 @@
+package collect
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+
+	"oneagent/internal/config"
+)
+
+const claudeSample = `{"type":"user","timestamp":"2024-01-01T10:00:00Z","message":{"content":"Fix the login bug"},"cwd":"/work/app"}
+{"type":"assistant","timestamp":"2024-01-01T10:00:05Z","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"Looking"},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.ts"}}]}}
+{"type":"user","timestamp":"2024-01-01T10:00:06Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"body"}]}]}}
+{"type":"user","isMeta":true,"timestamp":"2024-01-01T10:00:07Z","message":{"content":"caveat"}}
+{"type":"assistant","isSidechain":true,"timestamp":"2024-01-01T10:00:08Z","message":{"content":[{"type":"text","text":"sub agent"}]}}
+{"type":"summary","summary":"ignored"}
+`
+
+const codexSample = `{"timestamp":"2024-01-01T10:00:00Z","type":"session_meta","payload":{"id":"x","cwd":"/work/codex"}}
+{"timestamp":"2024-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}
+{"timestamp":"2024-01-01T10:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Run tests"}]}}
+{"timestamp":"2024-01-01T10:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"dup"}}
+{"timestamp":"2024-01-01T10:00:04Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c1","arguments":"{\"cmd\":\"ls\"}"}}
+{"timestamp":"2024-01-01T10:00:05Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":{"content":"a.txt"}}}
+{"timestamp":"2024-01-01T10:00:06Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}
+`
+
+const agySample = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2024-01-01T10:00:00Z","content":"hello"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2024-01-01T10:00:01Z","content":"hi","thinking":"t","tool_calls":[{"name":"view","args":{"p":"a"}}]}
+{"step_index":2,"source":"SYSTEM","type":"VIEW_FILE","status":"DONE","created_at":"2024-01-01T10:00:02Z","content":"file body"}
+`
+
+func types(records []Record) string {
+	parts := make([]string, len(records))
+	for i, record := range records {
+		parts[i] = record.Event.Type
+	}
+	return strings.Join(parts, " ")
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadClaude(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	writeFile(t, path, claudeSample)
+	var meta Meta
+	records, next, err := Read(Source{Engine: "claude", Path: path}, 0, 100, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := types(records); got != "user thinking text tool_use tool_result" {
+		t.Fatalf("types = %s", got)
+	}
+	if records[4].Event.Output != "body" || records[3].Event.Tool != "Read" {
+		t.Fatalf("records = %+v", records)
+	}
+	if meta.CWD != "/work/app" || meta.Title != "Fix the login bug" || meta.Started.IsZero() {
+		t.Fatalf("meta = %+v", meta)
+	}
+	if next != int64(len(claudeSample)) {
+		t.Fatalf("next = %d", next)
+	}
+}
+
+func TestReadCodex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	writeFile(t, path, codexSample)
+	var meta Meta
+	records, _, err := Read(Source{Engine: "codex", Path: path}, 0, 100, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := types(records); got != "user tool_use tool_result text" {
+		t.Fatalf("types = %s", got)
+	}
+	if string(records[1].Event.Input) != `{"cmd":"ls"}` || records[2].Event.Output != "a.txt" {
+		t.Fatalf("records = %+v", records)
+	}
+	if meta.CWD != "/work/codex" || meta.Title != "Run tests" {
+		t.Fatalf("meta = %+v", meta)
+	}
+}
+
+func TestReadAgy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	writeFile(t, path, agySample)
+	meta := Meta{}
+	records, _, err := Read(Source{Engine: "agy", Path: path, CWD: "/work/agy"}, 0, 100, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := types(records); got != "user thinking text tool_use status" {
+		t.Fatalf("types = %s", got)
+	}
+	if meta.CWD != "/work/agy" {
+		t.Fatalf("meta = %+v", meta)
+	}
+}
+
+func TestReadIsIncrementalAndLeavesPartialLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	first := `{"type":"user","message":{"content":"one"}}` + "\n"
+	writeFile(t, path, first+`{"type":"user","mess`)
+	var meta Meta
+	source := Source{Engine: "claude", Path: path}
+	records, next, err := Read(source, 0, 100, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || next != int64(len(first)) {
+		t.Fatalf("records = %+v, next = %d", records, next)
+	}
+	writeFile(t, path, first+`{"type":"user","message":{"content":"two"}}`+"\n")
+	records, _, err = Read(source, next, 100, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].Event.Text != "two" || records[0].Offset != next {
+		t.Fatalf("records = %+v", records)
+	}
+}
+
+func TestReadLimitStopsAtALine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	writeFile(t, path, claudeSample)
+	var meta Meta
+	records, next, err := Read(Source{Engine: "claude", Path: path}, 0, 1, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || next != int64(strings.Index(claudeSample, "\n")+1) {
+		t.Fatalf("records = %+v, next = %d", records, next)
+	}
+}
+
+func TestReadCompressedKeepsOffsets(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl.zst")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder, err := zstd.NewWriter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = encoder.Write([]byte(codexSample)); err != nil {
+		t.Fatal(err)
+	}
+	if err = encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	offset := int64(strings.Index(codexSample, "\n") + 1)
+	var meta Meta
+	records, next, err := Read(Source{Engine: "codex", Path: path}, offset, 100, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := types(records); got != "user tool_use tool_result text" || next != int64(len(codexSample)) {
+		t.Fatalf("types = %s, next = %d", got, next)
+	}
+}
+
+func TestDiscover(t *testing.T) {
+	root := t.TempDir()
+	var cfg config.Config
+	cfg.Collect.ClaudeDir = filepath.Join(root, "claude")
+	cfg.Collect.CodexDir = filepath.Join(root, "codex")
+	cfg.Collect.AgyDir = filepath.Join(root, "agy")
+	uuid := "019a0000-0000-7000-8000-000000000001"
+	writeFile(t, filepath.Join(cfg.Collect.ClaudeDir, "projects", "p", "c1.jsonl"), claudeSample)
+	writeFile(t, filepath.Join(cfg.Collect.ClaudeDir, "projects", "p", "c1", "subagents", "agent.jsonl"), claudeSample)
+	day := filepath.Join(cfg.Collect.CodexDir, "sessions", "2024", "01", "01")
+	writeFile(t, filepath.Join(day, "rollout-2024-01-01T10-00-00-"+uuid+".jsonl"), codexSample)
+	writeFile(t, filepath.Join(day, "rollout-2024-01-01T10-00-00-"+uuid+".jsonl.zst"), "x")
+	writeFile(t, filepath.Join(cfg.Collect.AgyDir, "brain", "a1", ".system_generated", "logs", "transcript.jsonl"), agySample)
+	writeFile(t, filepath.Join(cfg.Collect.AgyDir, "history.jsonl"), `{"conversationId":"a1","workspace":"/old"}`+"\n")
+	writeFile(t, filepath.Join(cfg.Collect.AgyDir, "cache", "last_conversations.json"), `{"/new":"a1"}`)
+	sources, err := Discover(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) != 3 {
+		t.Fatalf("sources = %+v", sources)
+	}
+	if sources[0].NativeID != "c1" || sources[1].NativeID != uuid || strings.HasSuffix(sources[1].Path, ".zst") {
+		t.Fatalf("sources = %+v", sources)
+	}
+	if sources[2].NativeID != "a1" || sources[2].CWD != "/new" {
+		t.Fatalf("agy = %+v", sources[2])
+	}
+}

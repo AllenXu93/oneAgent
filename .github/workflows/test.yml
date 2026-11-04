@@ -40,3 +40,39 @@ jobs:
           git add check.log
           git commit -qm "$GITHUB_SHA $JOB_STATUS"
           git push -qf origin HEAD
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test with Postgres
+        shell: bash
+        env:
+          ONEAGENT_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
+        run: |
+          go test -race -count=1 -timeout 5m -v -run 'TestCollect|TestSync|TestReplaced|TestDirty|TestRunOnAnother|TestRemote' ./internal/cli 2>&1 | tee "$RUNNER_TEMP/check.log"
+      - name: Publish log
+        if: always() && github.event_name == 'push'
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          git config user.name ci
+          git config user.email ci@users.noreply.github.com
+          git checkout -q --orphan ci-log-postgres
+          git rm -rfq .
+          cp "$RUNNER_TEMP/check.log" check.log
+          git add check.log
+          git commit -qm "$GITHUB_SHA $JOB_STATUS"
+          git push -qf origin HEAD

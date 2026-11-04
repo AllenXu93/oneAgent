@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,30 +20,38 @@ import (
 	"time"
 
 	"oneagent/internal/engine"
+	"oneagent/internal/store"
 )
 
 const (
 	maxPrompt = 1 << 20
 	startWait = 8 * time.Second
+	// remoteWait bounds a query or a command sent to another machine.
+	remoteWait = 30 * time.Second
 )
 
 const help = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/Linux）
 
   oneagent run --engine claude|codex|agy [--cwd DIR] [--model M] [--resume ID]
                [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
-  oneagent list
-  oneagent show S
-  oneagent read [--tail N] [--after CURSOR] S
-  oneagent send S TEXT
-  oneagent stop S
+  oneagent list [--remote [--machine M] [--limit N]]
+  oneagent show [--remote] S
+  oneagent read [--remote] [--tail N] [--after CURSOR] S
+  oneagent send [--machine M] S TEXT
+  oneagent stop [--machine M] S
+  oneagent daemon
 
-每个命令都接受 --json 和 --state-dir DIR，选项须写在位置参数之前。
+--remote 查共享数据库，S 写成 machine:engine:native_id。
+--machine 让那台机器的 daemon 执行命令，S 是 managed_id；run 必须带 --cwd，不能用 --bin。
+
+每个命令都接受 --json、--state-dir DIR 和 --config PATH，选项须写在位置参数之前。
 以 - 开头的任务文本写在 -- 之后。
 `
 
 type options struct {
-	state string
-	json  bool
+	state  string
+	config string
+	json   bool
 }
 
 // Main runs the CLI and returns the process exit code.
@@ -71,6 +80,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		err = sendCommand(rest, opts, stdout)
 	case "stop":
 		err = stopCommand(rest, opts, stdout)
+	case "daemon":
+		err = daemonCommand(rest, opts, stderr)
 	case "__worker":
 		err = workerCommand(rest, opts, stderr)
 	default:
@@ -96,6 +107,7 @@ func newFlags(name string, opts *options) *flag.FlagSet {
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	fs.StringVar(&opts.state, "state-dir", "", "状态目录")
+	fs.StringVar(&opts.config, "config", "", "配置文件")
 	fs.BoolVar(&opts.json, "json", false, "紧凑 JSON 输出")
 	return fs
 }
@@ -108,19 +120,6 @@ func output(value any, opts *options, stdout io.Writer) error {
 	return enc.Encode(value)
 }
 
-// oneSession parses a command that takes only S and returns the state root and ID.
-func oneSession(name string, args []string, opts *options) (string, string, error) {
-	fs := newFlags(name, opts)
-	if err := fs.Parse(args); err != nil {
-		return "", "", err
-	}
-	if fs.NArg() != 1 {
-		return "", "", fmt.Errorf("%s 需要且仅接受一个 Session ID", name)
-	}
-	root, err := stateDir(opts.state)
-	return root, fs.Arg(0), err
-}
-
 func runCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("run", opts)
 	engineName := fs.String("engine", "", "claude|codex|agy")
@@ -131,6 +130,7 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	bin := fs.String("bin", "", "CLI 二进制")
 	approval := fs.String("approval", "bypass", "目前只支持 bypass")
 	promptFile := fs.String("prompt-file", "", "任务文本文件")
+	machine := fs.String("machine", "", "在这台机器上运行")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -146,6 +146,15 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	prompt, err := readPrompt(fs.Args(), *promptFile)
 	if err != nil {
 		return err
+	}
+	if *machine != "" {
+		if *bin != "" {
+			return errors.New("--machine 不能和 --bin 一起用：对方只运行自己 PATH 上的 CLI")
+		}
+		if !filepath.IsAbs(*cwd) {
+			return errors.New("--machine 需要 --cwd，且必须是对方机器上的绝对路径")
+		}
+		return dispatch(*machine, remoteCommand{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Resume: *resume, Name: *name, Prompt: prompt}, opts, stdout)
 	}
 	dir, err := resolveDir(*cwd)
 	if err != nil {
@@ -164,9 +173,9 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 			return err
 		}
 	}
-	machine, _ := os.Hostname()
+	host, _ := os.Hostname()
 	session := Session{
-		Machine: machine, Origin: originManaged, Name: *name, Engine: *engineName,
+		Machine: host, Origin: originManaged, Name: *name, Engine: *engineName,
 		CWD: dir, Binary: binary, Model: *model, NativeID: *resume, ResumedFrom: *resume,
 		Status: statusStarting, Queue: []string{prompt},
 	}
@@ -300,11 +309,18 @@ func spawnWorker(root, id string) error {
 }
 
 func workerCommand(args []string, opts *options, stderr io.Writer) error {
-	root, id, err := oneSession("__worker", args, opts)
+	fs := newFlags("__worker", opts)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("__worker 需要一个 Session ID")
+	}
+	root, err := stateDir(opts.state)
 	if err != nil {
 		return err
 	}
-	return runWorker(root, id, stderr)
+	return runWorker(root, fs.Arg(0), stderr)
 }
 
 func allSessions(root string) ([]Session, error) {
@@ -329,11 +345,20 @@ func allSessions(root string) ([]Session, error) {
 
 func listCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("list", opts)
+	remote := fs.Bool("remote", false, "查数据库")
+	machine := fs.String("machine", "", "只看这台机器（配合 --remote）")
+	limit := fs.Int("limit", 100, "最多多少条（配合 --remote）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("list 不接受位置参数")
+	}
+	if *machine != "" && !*remote {
+		return errors.New("--machine 需要配合 --remote")
+	}
+	if *remote {
+		return listRemote(*machine, *limit, opts, stdout)
 	}
 	root, err := stateDir(opts.state)
 	if err != nil {
@@ -355,11 +380,37 @@ func listCommand(args []string, opts *options, stdout io.Writer) error {
 }
 
 func showCommand(args []string, opts *options, stdout io.Writer) error {
-	root, id, err := oneSession("show", args, opts)
+	fs := newFlags("show", opts)
+	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("show 需要且仅接受一个 Session ID")
+	}
+	if *remote {
+		ref, err := store.ParseRef(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), remoteWait)
+		defer cancel()
+		db, _, err := openStore(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		session, err := db.GetSession(ctx, ref)
+		if err != nil {
+			return err
+		}
+		return output(session, opts, stdout)
+	}
+	root, err := stateDir(opts.state)
 	if err != nil {
 		return err
 	}
-	session, err := inspect(root, id)
+	session, err := inspect(root, fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -370,17 +421,36 @@ func readCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("read", opts)
 	tail := fs.Int("tail", 0, "只看最后 N 条")
 	after := fs.Int64("after", 0, "从上次的 next_cursor 继续")
+	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
 		return errors.New("read 需要且仅接受一个 Session ID")
 	}
+	id := fs.Arg(0)
+	if *remote {
+		ref, err := store.ParseRef(id)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), remoteWait)
+		defer cancel()
+		db, _, err := openStore(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		got, err := remoteTranscript(ctx, db, ref, *after, *tail)
+		if err != nil {
+			return err
+		}
+		return printTranscript(got, opts, stdout)
+	}
 	root, err := stateDir(opts.state)
 	if err != nil {
 		return err
 	}
-	id := fs.Arg(0)
 	session, err := inspect(root, id)
 	if err != nil {
 		return err
@@ -393,25 +463,35 @@ func readCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return printTranscript(transcript{Session: id, Status: session.Status, Events: events, Next: next}, opts, stdout)
+}
+
+func listRemote(machine string, limit int, opts *options, stdout io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), remoteWait)
+	defer cancel()
+	db, _, err := openStore(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	sessions, err := db.ListSessions(ctx, machine, limit)
+	if err != nil {
+		return err
+	}
 	if opts.json {
-		return output(transcript{Session: id, Status: session.Status, Events: events, Next: next}, opts, stdout)
+		return output(sessions, opts, stdout)
 	}
-	for _, event := range events {
-		text := event.Text
-		switch event.Type {
-		case "tool_use":
-			text = event.Tool + " " + string(event.Input)
-		case "tool_result":
-			text = event.Output
-		}
-		fmt.Fprintf(stdout, "[%s] %s\n", event.Type, text)
+	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "ADDRESS\tSTATUS\tUPDATED\tMANAGED\tCWD\tTITLE")
+	for _, s := range sessions {
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Address, s.Status, s.Updated.Local().Format("01-02 15:04"), s.ManagedID, s.CWD, s.Title)
 	}
-	fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", session.Status, next)
-	return nil
+	return table.Flush()
 }
 
 func sendCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("send", opts)
+	machine := fs.String("machine", "", "在这台机器上执行")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -421,6 +501,9 @@ func sendCommand(args []string, opts *options, stdout io.Writer) error {
 	id, text := fs.Arg(0), fs.Arg(1)
 	if err := checkText(text); err != nil {
 		return err
+	}
+	if *machine != "" {
+		return dispatch(*machine, remoteCommand{Kind: "send", ID: id, Text: text}, opts, stdout)
 	}
 	root, err := stateDir(opts.state)
 	if err != nil {
@@ -460,7 +543,19 @@ func sendCommand(args []string, opts *options, stdout io.Writer) error {
 }
 
 func stopCommand(args []string, opts *options, stdout io.Writer) error {
-	root, id, err := oneSession("stop", args, opts)
+	fs := newFlags("stop", opts)
+	machine := fs.String("machine", "", "在这台机器上执行")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("stop 需要且仅接受一个 Session ID")
+	}
+	id := fs.Arg(0)
+	if *machine != "" {
+		return dispatch(*machine, remoteCommand{Kind: "stop", ID: id}, opts, stdout)
+	}
+	root, err := stateDir(opts.state)
 	if err != nil {
 		return err
 	}

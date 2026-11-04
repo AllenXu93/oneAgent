@@ -14,4 +14,30 @@ go build -o oneagent ./cmd/oneagent
 
 所有 Session 都免审批运行：引擎可以不经确认就执行命令和修改文件。
 
+## 多机
+
+每台机器写好 `~/.config/oneagent/config.toml`，然后运行 `oneagent daemon`：
+
+```toml
+machine = "gpu-1"                  # 默认是主机名
+
+[database]
+url = "postgres://user:pass@db.example.com/oneagent"
+
+[collect]
+exclude_dirs = ["~/private"]       # 这些目录下的 session 不入库
+
+[remote]
+accept_commands = true             # 允许其他机器在这里启动 session，默认关闭
+```
+
+```sh
+./oneagent list --remote
+./oneagent read --remote gpu-1:codex:019a...
+./oneagent run --machine gpu-1 --engine claude --cwd /repo "修复失败的测试"
+./oneagent send --machine gpu-1 MANAGED_ID "顺便更新 README"
+```
+
+开启 `accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。
+
 设计和分期见 [docs/design.md](docs/design.md)。

@@ -17,8 +17,11 @@ import (
 
 // The CLI spawns os.Executable, which is this test binary.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "__worker" {
-		os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "__worker", "run", "send", "stop":
+			os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr))
+		}
 	}
 	os.Exit(m.Run())
 }

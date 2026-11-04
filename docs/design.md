@@ -1,6 +1,6 @@
 # oneAgent 设计
 
-状态：阶段 1 已写完，等待运行验证。日期：2026-11-04。
+状态：阶段 1 到 3 已写完，CI 用假 CLI 和真实 Postgres 验证；真实 CLI 和真实多机尚未验证。日期：2026-11-04。
 
 一个二进制同时负责管理和采集：用一套命令启动 Claude、Codex、agy，采集本机 session，由 daemon 写入远程数据库，CLI 查询本机或远程。它是独立工具，代码不依赖 Senate；Senate 通过它的命令或 API 使用它。
 
@@ -41,15 +41,13 @@ CLI 和 worker 之间没有会随 worker 消失的管道：CLI 在独立进程�
 | agy | Senate `daemon/engine/external_stream.go` | 复制并精简 |
 | Claude | 无 | 按 stream-json 格式新写，不带 multica 代码 |
 | 进程管理、stderr 尾部、行读取 | 无 | 新写，理由同上 |
-| 解析原生会话（阶段 2） | AgentsView `internal/parser`（MIT） | 复制 `claude.go`、`codex.go`、`antigravity_cli.go` 及必需的辅助代码，保留许可声明，记录来源提交 |
+| 读取原生会话 | 无 | 每家一个小读取器，格式对照 AgentsView `internal/parser`（MIT）及其测试样本，没有复制代码 |
 
 herdr 没有需要复制的代码。它的屏幕识别和 hook 都不采用。
 
-### 复制解析器的限制
+### 为什么没有复制 AgentsView 的解析器
 
-- 这三个文件共约 8700 行，和 `parser` 包内其他代码有耦合，需要用桩函数切断定价、导出等依赖。
-- 上游使用 `encoding/json/v2`，要求 Go 1.27.3。需要升级 Go，或把这部分改回 `encoding/json`。
-- 设上限：如果某个解析器切不干净，就只为这个引擎手写最小读取器（元数据、消息、工具调用），并复用上游测试样本。
+它的解析器和 provider、定价、导出、SQLite 耦合很深，还要处理分叉、压缩等我们用不到的情况。我们只需要元数据和逐条内容，三家又都是只追加的 JSONL，所以手写更小，也更容易维护。代价是 CLI 改格式时要自己跟进。
 
 ### 不复制 multica
 
@@ -76,8 +74,15 @@ url = "postgres://..."
 exclude_dirs = ["~/private"]       # 不索引、不入库
 ```
 
-- 采集读 CLI 自己的会话文件，不区分 session 由谁启动。
-- 按 realpath 和目录边界匹配 `cwd`。`cwd` 缺失时不入库。
+- 采集读 CLI 自己的会话文件，不区分 session 由谁启动：Claude 的 `projects/*/*.jsonl`，Codex 的 `sessions`、`archived_sessions`（含 `.jsonl.zst`），agy 的 `brain/<id>/.system_generated/logs/transcript.jsonl`。
+- 按 realpath 和目录边界匹配 `cwd`。`cwd` 未知时不入库。排除规则后加的，下次文件变化时删除已入库的数据。
+- 进度按文件字节偏移记录，提交成功后才前进；事件以（机器、引擎、原生 ID、偏移、序号）为键，重传不重复。
+
+## 4.1 安全
+
+- 开启 `[remote] accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。默认关闭。跨机器命令只接受结构化字段，不能指定二进制或任意参数。
+- 数据库里是完整的会话内容，可能含代码和密钥。
+- 配置文件里的数据库账号，同一用户下运行的 agent 也读得到。环境变量 `ONEAGENT_*` 不会传给 agent，文件做不到这一点。
 
 ## 5. 命令
 
@@ -89,7 +94,10 @@ show S
 read [--tail N] [--after CURSOR] S
 send S TEXT
 stop S
+daemon
 ```
+
+跨机器：`list`、`show`、`read` 加 `--remote` 查数据库，S 写成 `machine:engine:native_id`；`run`、`send`、`stop` 加 `--machine M` 由对方 daemon 执行，S 是 `managed_id`。手动启动的 session 要接管，用 `run --machine M --resume NATIVE_ID`。
 
 全部支持 `--json` 和 `--state-dir`，选项写在位置参数之前。
 
@@ -113,8 +121,10 @@ stop S
 2. **agy 运行中追加输入：** Senate 的 agy 有输入流模式，目前没有带过来，`send` 排队到下一轮。
 3. **接管的边界：** worker 恰好死在 CLI 启动后、PID 落盘前，这个 CLI 无法被找到，这一轮会重跑。Codex 如果在发出 `turn/start` 之前被杀，这一轮失败，需要重新 `send`。
 4. **Codex 结束方式：** 由于 stdin 不会 EOF，这一轮完成 1 秒后用 SIGTERM 结束 app-server，需要用真实 CLI 确认会话已完整落盘，下一轮能续上。
-5. **运行中的手动 session（阶段 2）：** 进程存活判断的准确度待验证，判断不了就按仍在运行处理。
-6. **开源前：** 确认从 Senate 复制的 Codex、agy 代码没有未标注的 multica 来源，并选定许可证。
+5. **运行中的手动 session：** `--resume` 目前只能拒绝本工具正在运行的 session，手动启动且仍在运行的判断不了，同时写入可能造成冲突。
+6. **agy 覆盖范围：** 只采集有 brain transcript 的会话；只有加密流或 SQLite 的会话采集不到。
+7. **Claude 子 agent：** `subagents/` 下的文件没有采集。
+8. **开源前：** 确认从 Senate 复制的 Codex、agy 代码没有未标注的 multica 来源，并选定许可证。
 
 ## 8. 分期
 
