@@ -165,11 +165,10 @@ type Catalog struct {
 命令：
 
 ```sh
-oneagent engines [--json]                  # 已安装的 CLI、版本、能力
-oneagent models --engine pi [--json]
+oneagent cli models pi [--json]
 ```
 
-daemon 定期（10 分钟）刷新这份信息，写入本地库并上传，所以可以用 `oneagent engines --remote --machine M` 查看其他机器。
+daemon 定期（10 分钟）刷新 CLI 列表和模型目录，写入本地库并上传，所以可以用 `oneagent cli list --remote --machine M` 查看其他机器。
 
 ### 采集 session 用的模型
 
@@ -185,8 +184,8 @@ daemon 定期（10 分钟）刷新这份信息，写入本地库并上传，所�
 ### 切换
 
 ```sh
-oneagent send --model M --effort E S TEXT   # 这条消息起生效
-oneagent set --model M --effort E S         # 不发消息，下一轮起生效
+oneagent session send --model M --effort E S TEXT   # 这条消息起生效
+oneagent session set --model M --effort E S         # 不发消息，下一轮起生效
 ```
 
 - 切换写入 session 的 `meta.json`，之后每一轮都用新值，也会写入 `status` 事件。
@@ -263,9 +262,9 @@ cli.RunDaemon(ctx, cli.DaemonOptions{
 oneagent daemon          # 没有 [database]：只同步到本地
                          # 有 [database]：再上传到 Postgres，连不上时持续重试
 oneagent sync            # 不想常驻时，跑一次采集和上传后退出
-oneagent list            # 托管 session
-oneagent list --all      # 再加上本地库里采集到的 session
-oneagent read claude:ID  # 读本地库里采集到的 session
+oneagent session list            # 托管 session
+oneagent session list --all      # 再加上本地库里采集到的 session；没有 daemon 时先采集一次
+oneagent session read claude:ID  # 读本地库里采集到的 session
 ```
 
 `--remote` 和 `--machine` 的行为不变。
@@ -306,7 +305,110 @@ machine host
 - 原生压缩（`*_compact*`，约 1000 行）和所在连接绑定，是替换前必须解决的部分。做法是在 `Turn` 上加可选的 `AfterTurn`，把 Senate 的实现迁过来。这部分代码没有 multica 标注，可以直接迁移。
 - 切换顺序：一次一个引擎，先 agy，再 pi、codex，最后 claude。每个引擎切换时删掉它的旧代码，不保留两条路径。
 
-## 9. 分期
+## 9. 命令结构
+
+```sh
+oneagent run --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--force]] [--name N] (TEXT | --prompt-file PATH)
+
+oneagent session list [--all] [--remote [--machine M] [--limit N]]
+oneagent session show S
+oneagent session read [--tail N] [--after CURSOR] S
+oneagent session send [--model M] [--effort X] S TEXT
+oneagent session set [--model M] [--effort X] S
+oneagent session stop S
+oneagent session compact S
+
+oneagent cli list [--all] [--check] [--remote --machine M]
+oneagent cli install [--dry-run] NAME
+oneagent cli upgrade [--dry-run] [NAME]
+oneagent cli models NAME
+oneagent cli usage [NAME]
+
+oneagent daemon
+oneagent sync
+```
+
+旧的顶层 `list`、`show`、`read`、`send`、`stop` 去掉，不留别名。`--machine` 的 `run` 和 `session send|stop|compact` 行为不变。宿主嵌入时把 `session` 当作普通子命令传给 `cli.Main`。
+
+## 10. Session 状态
+
+`session list` 始终显示工作目录和状态。托管和采集的 session 用同一套词：
+
+| 状态 | 含义 | 托管 session | 采集的 session |
+|---|---|---|---|
+| `starting` | 启动中 | 有 | 无 |
+| `working` | 执行中 | 这一轮在运行 | 最后是用户消息或未结束的工具调用，文件 10 分钟内有更新 |
+| `waiting` | 等待用户输入 | CLI 明确提问或请求审批 | 最后一个未结束的工具调用是提问类工具（如 `AskUserQuestion`） |
+| `done` | 这一轮完成 | 替代原来的 `idle`，可以继续 `send` | 最后是这一轮的终态 |
+| `interrupted` | 没有正常结束 | 无 | 同 `working` 的条件，但文件超过 10 分钟没有更新 |
+| `failed` | 失败 | 有 | 文件里有失败终态 |
+| `stopped` | 已停止 | 有 | 无 |
+
+采集的状态由驱动的 `ParseLine` 写入 `SessionMeta.State`（`open`、`asking`、`done`、`failed`），查询时结合文件时间得出。手动 session 只能从文件推断，所以 `working` 和 `interrupted` 是推断结果，不是事实。
+
+## 11. CLI 管理
+
+可选接口，驱动实现后 `cli install` 和 `cli upgrade` 才可用：
+
+```go
+type Installer interface {
+    InstallCommand() []string  // argv
+    UpgradeCommand() []string
+    LatestVersion(ctx) (string, error)  // 查不到时返回错误，只影响 --check
+}
+```
+
+| CLI | 安装 | 升级 | 最新版本 |
+|---|---|---|---|
+| claude | `curl -fsSL https://claude.ai/install.sh \| bash` | `claude update` | npm `@anthropic-ai/claude-code` |
+| codex | `npm install -g @openai/codex` | `codex update` | npm `@openai/codex` |
+| pi | `npm install -g @earendil-works/pi-coding-agent` | `pi update` | npm 同名包 |
+| agy | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | 重新运行安装命令 | 无 |
+
+- `cli list` 显示已安装的 CLI、版本、路径，不访问网络。`--all` 加上没安装的，并显示安装命令。`--check` 查最新版本。
+- `install`、`upgrade` 先打印要执行的命令，`--dry-run` 只打印。输出直接接到终端。
+- 缺少 npm 时报错并说明需要先装 Node，不替用户装。
+- 升级不影响运行中的 session，下一轮才用新版本。
+- Windows 上这组命令不可用，和 `cli` 包的平台范围一致。
+
+## 12. Usage
+
+可选接口，`Usage(ctx, bin, env) (Usage, error)`，返回套餐、若干额度窗口（名称、已用百分比、重置时间）和 CLI 的原文。
+
+| CLI | 来源 |
+|---|---|
+| claude | `claude -p /usage --output-format json`。不调用模型、不消耗额度，也不读凭证文件。输出是文本，解析不了的部分保留原文 |
+| codex | app-server 的 `account/rateLimits/read`（`primary`、`secondary` 窗口，`usedPercent`、`resetsAt`） |
+| pi、agy | 暂不支持，`cli usage` 显示“不支持” |
+
+`cli usage` 不带名字时列出所有已安装 CLI，某一家失败不影响其他家。
+
+## 13. 压缩
+
+可选接口，`Capabilities.Compact` 声明：
+
+```go
+type Compactor interface {
+    Compact(ctx context.Context, req Request, sink Sink) (*Turn, error)  // Resume 必填
+}
+```
+
+| CLI | 做法 |
+|---|---|
+| claude | `--resume ID`，prompt 是 `/compact`；确认 `compact_boundary` 和成功终态 |
+| codex | `thread/resume` 后 `thread/compact/start` |
+| pi | `--session ID --mode rpc`，发 `{"type":"compact"}` |
+| agy | CLI 有 `/compact`，headless 未验证，先不声明支持 |
+
+`session compact S` 是队列里的一种工作：这一轮在运行时排到它之后，不和用户消息并发。结果写入 `status` 事件，能拿到时带上压缩前后的 token 数。没有原生 ID 时报错。
+
+Senate 里的自动压缩策略（何时触发、journal、安全判断）留在 Senate，执行部分改为调用 `Compactor`。这部分代码刚在 `feature/agent-voice` 上改过（默认开启），迁移时以那个分支为准。
+
+## 14. 只记录，暂不实现
+
+**harness 和模型解耦。** 参考 HarnessRouter：把“用哪个 CLI”和“用哪个模型、哪家供应商”分开配置，比如 `[models.fast]` 指定供应商、地址和模型 ID，由驱动转成各 CLI 的环境变量或参数（Claude 的 `ANTHROPIC_BASE_URL`、pi 的 `models.json`、Codex 的 `model_providers`）。这样同一个 CLI 可以换后端。优先级低，等这版用下来再说。
+
+## 15. 分期
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
@@ -315,4 +417,5 @@ machine host
 | C | 统一强度、模型目录、session 的模型记录、切换命令 | 换模型后下一轮生效，transcript 里能看到 |
 | D | 本地库、collector、uploader、Sink、`sync`、`list --all`、`owner` | 断开 Postgres 后采集继续，恢复后补传，无重复 |
 | E | Claude 的 stream-json 追加 | 真实 Claude 运行中 `send` 回执 `steered`；杀 worker 后接管仍通过 |
+| G | 命令分层（第 9 节）、状态（第 10 节）、CLI 管理（第 11 节）、Usage（第 12 节）、压缩（第 13 节） | 每个命令有测试；真实 Claude 上 `usage`、`compact` 可用 |
 | F | Senate：Sink 和后台同步、驱动替换、原生压缩迁移 | 另行编译和测试，本机不构建 Senate |
