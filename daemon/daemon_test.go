@@ -1,11 +1,12 @@
 //go:build darwin || linux
 
-package cli
+package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,41 +15,49 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/internal/fakecli"
+	"github.com/AllenXu93/oneAgent/internal/storetest"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/store/postgres"
 )
 
-// These tests need a real Postgres, which CI provides. They reset the database.
-func openTestStore(t *testing.T) (*postgres.Store, string) {
-	t.Helper()
-	url := os.Getenv("ONEAGENT_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("ONEAGENT_TEST_DATABASE_URL not set")
+// A worker started by a session manager is this test binary run again.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 5 && os.Args[1] == "__worker" {
+		err := session.ServeWorker(context.Background(), session.WorkerParams{StateDir: os.Args[3], ID: os.Args[4], Log: os.Stderr})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
-	ctx := context.Background()
-	db, err := postgres.Open(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	if err = postgres.ResetForTest(ctx, url); err != nil {
-		t.Fatal(err)
-	}
-	if db, err = postgres.Open(ctx, url); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(db.Close)
-	return db, url
+	os.Exit(m.Run())
 }
 
 type machine struct {
-	t    *testing.T
-	d    *daemon
-	root string
-	cfg  config.Config
+	t     *testing.T
+	db    store.Store
+	d     *daemon
+	state string
+	cfg   config.Config
 }
 
-func newMachine(t *testing.T, db Backend, name string) *machine {
+// newDaemon starts a daemon over the machine's state, like a restart.
+func (m *machine) newDaemon() *daemon {
+	m.t.Helper()
+	sessions, err := session.NewManager(session.Options{StateDir: m.state, WorkerArgs: []string{"__worker"}, Config: m.cfg})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	d, err := newDaemon(Options{Config: m.cfg, StateDir: m.state, WorkerArgs: []string{"__worker"}, Sink: m.db, Log: io.Discard}, sessions)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return d
+}
+
+func newMachine(t *testing.T, db store.Store, name string) *machine {
 	t.Helper()
 	base, err := os.MkdirTemp("", "oa")
 	if err != nil {
@@ -60,15 +69,10 @@ func newMachine(t *testing.T, db Backend, name string) *machine {
 	cfg.Collect.Dirs = map[string]string{"claude": filepath.Join(base, "claude"), "codex": filepath.Join(base, "codex"), "agy": filepath.Join(base, "agy")}
 	cfg.Collect.ExcludeDirs = []string{"/private-work"}
 	cfg.Remote.AcceptCommands = true
-	root, err := stateDir(filepath.Join(base, "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, err := newDaemon(cfg, root, db, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &machine{t: t, d: d, root: root, cfg: cfg}
+	state := filepath.Join(base, "state")
+	m := &machine{t: t, db: db, state: state, cfg: cfg}
+	m.d = m.newDaemon()
+	return m
 }
 
 func (m *machine) writeClaude(id, content string) string {
@@ -94,7 +98,7 @@ func claudeLine(cwd, text string) string {
 	return `{"type":"user","timestamp":"2024-01-01T10:00:00Z","cwd":"` + cwd + `","message":{"content":"` + text + `"}}` + "\n"
 }
 
-func eventTexts(t *testing.T, db *postgres.Store, ref store.Ref) []string {
+func eventTexts(t *testing.T, db store.Store, ref store.Ref) []string {
 	t.Helper()
 	events, _, err := db.ReadEvents(context.Background(), ref, 0, 0)
 	if err != nil {
@@ -108,7 +112,10 @@ func eventTexts(t *testing.T, db *postgres.Store, ref store.Ref) []string {
 }
 
 func TestCollectFromTwoMachines(t *testing.T) {
-	db, _ := openTestStore(t)
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) { testCollectFromTwoMachines(t, db) })
+}
+
+func testCollectFromTwoMachines(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	a, b := newMachine(t, db, "a"), newMachine(t, db, "b")
 	a.writeClaude("s1", claudeLine("/work", "from a"))
@@ -145,7 +152,10 @@ func TestCollectFromTwoMachines(t *testing.T) {
 }
 
 func TestSyncIsIncrementalAndSurvivesRestart(t *testing.T) {
-	db, _ := openTestStore(t)
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) { testSyncIsIncrementalAndSurvivesRestart(t, db) })
+}
+
+func testSyncIsIncrementalAndSurvivesRestart(t *testing.T, db store.Store) {
 	a := newMachine(t, db, "a")
 	path := a.writeClaude("s1", claudeLine("/work", "one"))
 	a.sync()
@@ -167,10 +177,7 @@ func TestSyncIsIncrementalAndSurvivesRestart(t *testing.T) {
 	a.d.files["claude/s1"].Offset = 0
 	a.d.files["claude/s1"].Size = 0
 	a.sync()
-	restarted, err := newDaemon(a.cfg, a.root, db, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := a.newDaemon()
 	if restarted.files["claude/s1"] == nil {
 		t.Fatal("state was not saved")
 	}
@@ -191,7 +198,10 @@ func TestSyncIsIncrementalAndSurvivesRestart(t *testing.T) {
 }
 
 func TestReplacedFileAndNewExclusionClearRows(t *testing.T) {
-	db, _ := openTestStore(t)
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) { testReplacedFileAndNewExclusionClearRows(t, db) })
+}
+
+func testReplacedFileAndNewExclusionClearRows(t *testing.T, db store.Store) {
 	a := newMachine(t, db, "a")
 	a.writeClaude("s1", claudeLine("/work", "a much longer first version")+claudeLine("/work", "second line"))
 	a.sync()
@@ -213,8 +223,9 @@ func TestReplacedFileAndNewExclusionClearRows(t *testing.T) {
 	}
 }
 
+// Postgres rejects NUL in text, which is why the real store cleans it.
 func TestDirtyTextIsStored(t *testing.T) {
-	db, _ := openTestStore(t)
+	db, _ := storetest.Postgres(t)
 	a := newMachine(t, db, "a")
 	a.writeClaude("s1", `{"type":"user","cwd":"/work","message":{"content":"nul\u0000here"}}`+"\n")
 	a.sync()
@@ -224,110 +235,81 @@ func TestDirtyTextIsStored(t *testing.T) {
 	}
 }
 
-// runRemote runs a CLI command while a daemon loop serves the commands it enqueues.
-func runRemote(t *testing.T, m *machine, url string, args ...string) (string, int) {
-	t.Helper()
-	t.Setenv("ONEAGENT_DATABASE_URL", url)
-	stop := make(chan struct{})
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(50 * time.Millisecond):
-				_ = m.d.commandsOnce(context.Background())
+// Commands from other machines run through the session manager, and the daemon does
+// not execute its own binary.
+func TestRemoteCommands(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+		fake := filepath.Join(t.TempDir(), "claude")
+		if err := os.WriteFile(fake, []byte(fakecli.Claude), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FAKE_ARGS", filepath.Join(t.TempDir(), "args"))
+		// The daemon finds "claude" on PATH: remote commands cannot name a binary.
+		t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		m := newMachine(t, db, "b")
+		m.sync()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		stop := make(chan struct{})
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(20 * time.Millisecond):
+					_ = m.d.commandsOnce(context.Background())
+				}
+			}
+		}()
+		defer func() {
+			close(stop)
+			<-finished
+		}()
+		dispatch := func(command store.Command) (string, error) { return fleet.Dispatch(ctx, db, "b", command) }
+
+		out, err := dispatch(store.Command{Kind: "run", Engine: "claude", CWD: filepath.Dir(fake), Prompt: "first"})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		var started session.Session
+		if err = json.Unmarshal([]byte(out), &started); err != nil {
+			t.Fatalf("output %q: %v", out, err)
+		}
+		if started.Machine != "b" {
+			t.Fatalf("machine = %q", started.Machine)
+		}
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			got, err := m.d.sessions.Get(ctx, started.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status == session.StatusDone {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("never done: %+v", got)
 			}
 		}
-	}()
-	defer func() {
-		close(stop)
-		<-finished
-	}()
-	var stdout, stderr bytes.Buffer
-	code := Main(args, &stdout, &stderr)
-	return stdout.String() + stderr.String(), code
-}
-
-func TestRunOnAnotherMachine(t *testing.T) {
-	db, url := openTestStore(t)
-	h := newHarness(t)
-	// The daemon finds "claude" on PATH: remote commands cannot name a binary.
-	t.Setenv("PATH", filepath.Dir(h.fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	m := newMachine(t, db, "b")
-	m.sync()
-
-	out, code := runRemote(t, m, url, "run", "--machine", "b", "--json", "--engine", "claude", "--cwd", filepath.Dir(h.fake), "--", "first")
-	if code != 0 {
-		t.Fatalf("run: %s", out)
-	}
-	var session Session
-	if err := json.Unmarshal([]byte(out), &session); err != nil {
-		t.Fatalf("output %q: %v", out, err)
-	}
-	waiter := &harness{t: t, state: m.root}
-	waiter.waitFor(session.ID, statusDone)
-
-	out, code = runRemote(t, m, url, "session", "send", "--machine", "b", "--json", session.ID, "second")
-	if code != 0 || !strings.Contains(out, session.ID) {
-		t.Fatalf("send: %s", out)
-	}
-	out, code = runRemote(t, m, url, "session", "stop", "--machine", "b", "--json", session.ID)
-	if code != 0 || !strings.Contains(out, statusStopped) {
-		t.Fatalf("stop: %s", out)
-	}
-	out, code = runRemote(t, m, url, "session", "stop", "--machine", "b", "--json", "not-a-valid-id")
-	if code == 0 {
-		t.Fatalf("bad id accepted: %s", out)
-	}
-	out, code = runRemote(t, m, url, "run", "--machine", "b", "--bin", "/bin/sh", "--engine", "claude", "--cwd", "/", "--", "x")
-	if code == 0 {
-		t.Fatalf("remote --bin accepted: %s", out)
-	}
-	out, code = runRemote(t, m, url, "session", "list", "--machine", "offline", "--remote", "--json")
-	if code != 0 {
-		t.Fatalf("list: %s", out)
-	}
-	out, code = runRemote(t, m, url, "run", "--machine", "offline", "--engine", "claude", "--cwd", "/", "--", "x")
-	if code == 0 || !strings.Contains(out, "不在线") {
-		t.Fatalf("offline: %s", out)
-	}
-}
-
-func TestRemoteQueries(t *testing.T) {
-	db, url := openTestStore(t)
-	a := newMachine(t, db, "a")
-	a.writeClaude("s1", claudeLine("/work", "hello"))
-	a.sync()
-	t.Setenv("ONEAGENT_DATABASE_URL", url)
-	call := func(args ...string) string {
-		t.Helper()
-		var stdout, stderr bytes.Buffer
-		if code := Main(args, &stdout, &stderr); code != 0 {
-			t.Fatalf("%v: %s", args, stderr.String())
+		if out, err = dispatch(store.Command{Kind: "send", ID: started.ID, Text: "second"}); err != nil || !strings.Contains(out, started.ID) {
+			t.Fatalf("send: %s %v", out, err)
 		}
-		return stdout.String()
-	}
-	if out := call("session", "list", "--remote", "--json"); !strings.Contains(out, `"address":"a:claude:s1"`) {
-		t.Fatalf("list: %s", out)
-	}
-	if out := call("session", "show", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"cwd":"/work"`) {
-		t.Fatalf("show: %s", out)
-	}
-	if out := call("session", "read", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"text":"hello"`) {
-		t.Fatalf("read: %s", out)
-	}
-}
-
-func TestParseRef(t *testing.T) {
-	ref, err := store.ParseRef("host:1:codex:abc")
-	if err != nil || ref.Machine != "host:1" || ref.Engine != "codex" || ref.NativeID != "abc" {
-		t.Fatalf("ref = %+v, %v", ref, err)
-	}
-	for _, bad := range []string{"", "a:b", ":b:c", "a::c", "a:b:"} {
-		if _, err = store.ParseRef(bad); err == nil {
-			t.Fatalf("%q accepted", bad)
+		if out, err = dispatch(store.Command{Kind: "stop", ID: started.ID}); err != nil || !strings.Contains(out, session.StatusStopped) {
+			t.Fatalf("stop: %s %v", out, err)
 		}
-	}
+		if out, err = dispatch(store.Command{Kind: "stop", ID: "not-a-valid-id"}); err == nil {
+			t.Fatalf("bad id accepted: %s", out)
+		}
+		if out, err = dispatch(store.Command{Kind: "run", Engine: "claude", Prompt: "x"}); err == nil || !strings.Contains(err.Error(), "--cwd") {
+			t.Fatalf("run without cwd: %s %v", out, err)
+		}
+		if out, err = dispatch(store.Command{Kind: "exec"}); err == nil {
+			t.Fatalf("unknown command accepted: %s", out)
+		}
+		_, err = fleet.Dispatch(ctx, db, "offline", store.Command{Kind: "run", Engine: "claude", CWD: "/", Prompt: "x"})
+		if !errors.Is(err, fleet.ErrOffline) || !strings.Contains(err.Error(), "不在线") {
+			t.Fatalf("offline: %v", err)
+		}
+	})
 }

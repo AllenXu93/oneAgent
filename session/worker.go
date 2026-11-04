@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package cli
+package session
 
 import (
 	"bytes"
@@ -67,7 +67,26 @@ func agentEnv() []string {
 	return env
 }
 
-func runWorker(root, id string, stderr io.Writer) error {
+// WorkerParams says which session a worker process serves.
+type WorkerParams struct {
+	StateDir string
+	ID       string
+	// Log receives the worker's diagnostics.
+	Log io.Writer
+}
+
+// ServeWorker is the body of a worker process: it runs the session's queued turns and
+// returns when the queue is empty. The entry point starts it for the arguments in
+// Options.WorkerArgs. A second worker for the same session returns at once.
+func ServeWorker(ctx context.Context, p WorkerParams) error {
+	root, err := stateDir(p.StateDir)
+	if err != nil {
+		return err
+	}
+	id, stderr := p.ID, p.Log
+	if stderr == nil {
+		stderr = io.Discard
+	}
 	dir, err := sessionDir(root, id)
 	if err != nil {
 		return err
@@ -81,11 +100,11 @@ func runWorker(root, id string, stderr io.Writer) error {
 		// Another worker is alive and drains the same queue.
 		return nil
 	}
-	if err = serve(root, id, dir, stderr); err != nil {
+	if err = serve(ctx, root, id, dir, stderr); err != nil {
 		// Leave Active in place: a later send starts a worker that can still adopt it.
 		_, _ = update(root, id, func(s *Session) error {
-			if s.Status != statusStopped {
-				s.Status, s.Error = statusFailed, err.Error()
+			if s.Status != StatusStopped {
+				s.Status, s.Error = StatusFailed, err.Error()
 			}
 			return nil
 		})
@@ -93,7 +112,7 @@ func runWorker(root, id string, stderr io.Writer) error {
 	return err
 }
 
-func serve(root, id, dir string, stderr io.Writer) error {
+func serve(parent context.Context, root, id, dir string, stderr io.Writer) error {
 	session, err := readSession(root, id)
 	if err != nil {
 		return err
@@ -126,7 +145,7 @@ func serve(root, id, dir string, stderr io.Writer) error {
 	if err = os.Chmod(path, 0600); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	w := &worker{root: root, id: id, dir: dir, stderr: stderr, engine: eng, cancel: cancel, done: make(chan struct{}), log: log}
 
@@ -226,9 +245,9 @@ func (w *worker) next() (active *ActiveTurn, native string, err error) {
 	_, err = update(w.root, w.id, func(s *Session) error {
 		native = s.NativeID
 		switch {
-		case w.stopping || s.Status == statusStopped:
+		case w.stopping || s.Status == StatusStopped:
 			w.stopping = true
-			s.Status, s.Error, s.Queue, s.Active = statusStopped, "", nil, nil
+			s.Status, s.Error, s.Queue, s.Active = StatusStopped, "", nil, nil
 		case s.Active != nil:
 			turn := *s.Active
 			active = &turn
@@ -239,15 +258,15 @@ func (w *worker) next() (active *ActiveTurn, native string, err error) {
 			s.Active = &turn
 			copied := turn
 			active = &copied
-		case w.ran || s.Status == statusWorking || s.Status == statusStarting:
+		case w.ran || s.Status == StatusWorking || s.Status == StatusStarting:
 			if w.lastErr != nil {
-				s.Status, s.Error = statusFailed, w.lastErr.Error()
+				s.Status, s.Error = StatusFailed, w.lastErr.Error()
 			} else {
-				s.Status, s.Error = statusDone, ""
+				s.Status, s.Error = StatusDone, ""
 			}
 		}
 		if active != nil {
-			s.Status, s.Error = statusWorking, ""
+			s.Status, s.Error = StatusWorking, ""
 			s.WorkerPID = os.Getpid()
 		}
 		return nil

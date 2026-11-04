@@ -1,0 +1,97 @@
+// Package fleet reaches other machines through the shared database: it lists and reads
+// their sessions (--remote) and sends their daemons commands (--machine). Nothing here
+// prints, reads os.Args or exits.
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+// Timeout is how long a caller should allow a query or a command sent to another
+// machine. Dispatch gives up when its context ends and names this value in the error.
+const Timeout = 30 * time.Second
+
+// ErrOffline means the machine's daemon has not sent a heartbeat recently.
+var ErrOffline = errors.New("fleet: machine offline")
+
+type offline struct{ machine string }
+
+func (e offline) Error() string {
+	return fmt.Sprintf("机器 %s 不在线：它的 daemon 超过 %v 没有心跳", e.machine, store.OfflineAfter)
+}
+
+func (offline) Is(target error) bool { return target == ErrOffline }
+
+// ListParams selects sessions: Machine empty means all machines.
+type ListParams struct {
+	Machine string
+	Limit   int
+}
+
+// List returns the sessions the machines' daemons collected, newest first.
+func List(ctx context.Context, db store.Store, p ListParams) ([]store.Session, error) {
+	return db.ListSessions(ctx, p.Machine, p.Limit)
+}
+
+// Get returns one collected session.
+func Get(ctx context.Context, db store.Store, ref store.Ref) (store.Session, error) {
+	return db.GetSession(ctx, ref)
+}
+
+// ReadParams selects events: those after a cursor, or only the last Tail of them.
+type ReadParams struct {
+	Ref   store.Ref
+	After int64
+	Tail  int
+}
+
+// Read returns a page of a collected session's transcript.
+func Read(ctx context.Context, db store.Store, p ReadParams) (store.Transcript, error) {
+	session, err := db.GetSession(ctx, p.Ref)
+	if err != nil {
+		return store.Transcript{}, err
+	}
+	events, next, err := db.ReadEvents(ctx, p.Ref, p.After, p.Tail)
+	if err != nil {
+		return store.Transcript{}, err
+	}
+	return store.Transcript{Session: session.Address, Status: session.Status, Events: events, Next: next}, nil
+}
+
+// Dispatch sends a command to a machine's daemon and returns its output once it has
+// run. A failure on that machine comes back as the error.
+func Dispatch(ctx context.Context, db store.Store, machine string, command store.Command) (string, error) {
+	online, err := db.Online(ctx, machine)
+	if err != nil {
+		return "", err
+	}
+	if !online {
+		return "", offline{machine}
+	}
+	id, err := db.Enqueue(ctx, machine, command)
+	if err != nil {
+		return "", err
+	}
+	for {
+		output, failure, done, err := db.Result(ctx, id)
+		if errors.Is(err, context.DeadlineExceeded) || (err == nil && !done && ctx.Err() != nil) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if done {
+			if failure != "" {
+				return "", errors.New(failure)
+			}
+			return output, nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return "", fmt.Errorf("命令 %d 在 %v 内没有结果，可能仍会执行；对方需要开启 [remote] accept_commands", id, Timeout)
+}

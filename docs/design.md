@@ -112,7 +112,8 @@ daemon
 oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 
 - 拉起：宿主把子命令的参数交给 `cli.Main(args, stdout, stderr)`，并设置 `cli.SelfArgs`，让 worker 能回到宿主的这个子命令。
-- 采集：宿主在常驻进程里调用 `cli.RunDaemon(ctx, cfg, stateDir, backend, stderr)`。`backend` 是宿主对 `cli.Backend` 的实现，比如把数据发给自己的服务端，这样机器不用直连数据库。`cli` 不依赖数据库驱动：Postgres 在 `store/postgres`，由 `oneagent` 命令接入。
+- 采集：宿主在常驻进程里调用 `daemon.Run(ctx, daemon.Options{...})`。`Sink` 是宿主对 `store.Sink` 的实现，比如把数据发给自己的服务端，这样机器不用直连数据库；只有同时实现 `store.CommandSource`，才能开启 `accept_commands`。`WorkerArgs` 是宿主回到自己这个子命令的参数，和 `cli.SelfArgs` 加 `__worker` 一致。库不依赖数据库驱动：Postgres 在 `store/postgres`，由 `oneagent` 命令接入。
+- 分层：命令的逻辑在 `session`（托管 session 和 worker）、`fleet`（`--remote`、`--machine`）、`daemon`，`cli` 只解析参数和打印。`internal/layers` 的测试检查依赖方向。
 
 ## 6. 审批
 

@@ -10,21 +10,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/fakecli"
+	sess "github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/postgres"
 )
 
 // The CLI spawns os.Executable, which is this test binary.
 func TestMain(m *testing.M) {
-	OpenStore = func(ctx context.Context, url string) (Store, error) { return postgres.Open(ctx, url) }
-	if len(os.Args) > 1 && os.Args[1] == "app-server" {
-		fakeCodex()
-		return
-	}
+	OpenStore = func(ctx context.Context, url string) (store.Store, error) { return postgres.Open(ctx, url) }
 	if len(os.Args) > 2 && os.Args[1] == "embedded" {
 		SelfArgs = []string{"embedded"}
 		os.Exit(Main(os.Args[2:], os.Stdout, os.Stderr))
@@ -37,24 +34,6 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(m.Run())
 }
-
-// fakeClaude records its argv, answers with the prompt, and sleeps on "hang".
-const fakeClaude = `#!/bin/sh
-echo "$@" >> "$FAKE_ARGS"
-prompt=$(cat)
-echo '{"type":"system","subtype":"init","session_id":"native-1"}'
-if [ "$prompt" = "hang" ]; then exec sleep 60; fi
-if [ "$prompt" = "slow" ]; then
-  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part one"}]}}'
-  sleep 1
-  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part two"}]}}'
-  echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
-  exit 0
-fi
-if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
-printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
-echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
-`
 
 type harness struct {
 	t           *testing.T
@@ -71,11 +50,19 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	h := &harness{t: t, state: filepath.Join(dir, "state"), args: filepath.Join(dir, "args"), fake: filepath.Join(dir, "claude")}
-	if err = os.WriteFile(h.fake, []byte(fakeClaude), 0700); err != nil {
+	if err = os.WriteFile(h.fake, []byte(fakecli.Claude), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_ARGS", h.args)
 	return h
+}
+
+// main runs a command exactly as written, with no added options.
+func (h *harness) main(args ...string) (string, int) {
+	h.t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := Main(args, &stdout, &stderr)
+	return stdout.String() + stderr.String(), code
 }
 
 func (h *harness) cli(args ...string) (string, int) {
@@ -90,20 +77,20 @@ func (h *harness) cli(args ...string) (string, int) {
 	return stdout.String() + stderr.String(), code
 }
 
-func (h *harness) run(prompt string) Session {
+func (h *harness) run(prompt string) sess.Session {
 	h.t.Helper()
 	out, code := h.cli("run", "--engine", "claude", "--bin", h.fake, "--cwd", filepath.Dir(h.fake), "--", prompt)
 	if code != 0 {
 		h.t.Fatalf("run: %s", out)
 	}
-	var session Session
+	var session sess.Session
 	if err := json.Unmarshal([]byte(out), &session); err != nil {
 		h.t.Fatalf("run output %q: %v", out, err)
 	}
 	return session
 }
 
-func (h *harness) waitFor(id, status string) Session {
+func (h *harness) waitFor(id, status string) sess.Session {
 	h.t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	var last string
@@ -112,7 +99,7 @@ func (h *harness) waitFor(id, status string) Session {
 		if code != 0 {
 			h.t.Fatalf("show: %s", out)
 		}
-		var session Session
+		var session sess.Session
 		if err := json.Unmarshal([]byte(out), &session); err != nil {
 			h.t.Fatal(err)
 		}
@@ -123,16 +110,16 @@ func (h *harness) waitFor(id, status string) Session {
 		time.Sleep(20 * time.Millisecond)
 	}
 	h.t.Fatalf("session never reached %s, last: %s", status, last)
-	return Session{}
+	return sess.Session{}
 }
 
-func (h *harness) transcript(id string) transcript {
+func (h *harness) transcript(id string) store.Transcript {
 	h.t.Helper()
 	out, code := h.cli("session", "read", id)
 	if code != 0 {
 		h.t.Fatalf("read: %s", out)
 	}
-	var got transcript
+	var got store.Transcript
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		h.t.Fatal(err)
 	}
@@ -142,7 +129,7 @@ func (h *harness) transcript(id string) transcript {
 func TestRunReadSendResume(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("first")
-	finished := h.waitFor(session.ID, statusDone)
+	finished := h.waitFor(session.ID, sess.StatusDone)
 	if finished.NativeID != "native-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
@@ -179,9 +166,9 @@ func TestRunReadSendResume(t *testing.T) {
 func TestStopEndsRunningTurn(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
-	h.waitFor(session.ID, statusWorking)
+	h.waitFor(session.ID, sess.StatusWorking)
 	out, code := h.cli("session", "stop", session.ID)
-	if code != 0 || !strings.Contains(out, statusStopped) {
+	if code != 0 || !strings.Contains(out, sess.StatusStopped) {
 		t.Fatalf("stop: %s", out)
 	}
 	if out, code = h.cli("session", "send", session.ID, "more"); code == 0 {
@@ -192,18 +179,12 @@ func TestStopEndsRunningTurn(t *testing.T) {
 func TestSendWhileWorkingIsQueued(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
-	h.waitFor(session.ID, statusWorking)
-	var out string
-	var code int
-	// The worker may not be listening at the first attempt; keep this bounded.
-	for i := 0; i < 100; i++ {
-		if conn, err := connect(h.state, session.ID); err == nil {
-			_ = conn.Close()
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	h.waitFor(session.ID, sess.StatusWorking)
+	// The worker listens before it records its PID, so this send reaches it.
+	for i := 0; i < 500 && h.waitFor(session.ID, sess.StatusWorking).WorkerPID == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
 	}
-	out, code = h.cli("session", "send", session.ID, "later")
+	out, code := h.cli("session", "send", session.ID, "later")
 	if code != 0 || !strings.Contains(out, "queued") {
 		t.Fatalf("send: %s", out)
 	}
@@ -215,7 +196,7 @@ func TestSendWhileWorkingIsQueued(t *testing.T) {
 func TestFailedTurnIsReported(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("fail")
-	failed := h.waitFor(session.ID, statusFailed)
+	failed := h.waitFor(session.ID, sess.StatusFailed)
 	if failed.Error != "boom" {
 		t.Fatalf("error = %q", failed.Error)
 	}
@@ -224,7 +205,7 @@ func TestFailedTurnIsReported(t *testing.T) {
 func TestResumeRefusedWhileLive(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
-	h.waitFor(session.ID, statusWorking)
+	h.waitFor(session.ID, sess.StatusWorking)
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		out, _ := h.cli("session", "show", session.ID)
@@ -255,98 +236,13 @@ func (h *harness) waitForText(id, text string) {
 	h.t.Fatalf("transcript never showed %q", text)
 }
 
-func (h *harness) killWorker(id string) {
-	h.t.Helper()
-	root, err := stateDir(h.state)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	session, err := readSession(root, id)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if session.WorkerPID == 0 {
-		h.t.Fatal("no worker pid recorded")
-	}
-	if err = syscall.Kill(session.WorkerPID, syscall.SIGKILL); err != nil {
-		h.t.Fatal(err)
-	}
-	dir, err := sessionDir(root, id)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	for i := 0; i < 500 && workerLive(dir); i++ {
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestKilledWorkerIsTakenOver(t *testing.T) {
-	h := newHarness(t)
-	session := h.run("slow")
-	h.waitForText(session.ID, "part one")
-	h.killWorker(session.ID)
-
-	// show starts the new worker; the CLI finishes under it.
-	finished := h.waitFor(session.ID, statusDone)
-	if finished.Active != nil {
-		t.Fatalf("active = %+v", finished.Active)
-	}
-	counts := map[string]int{}
-	for _, event := range h.transcript(session.ID).Events {
-		counts[event.Text]++
-	}
-	if counts["slow"] != 1 || counts["part one"] != 1 || counts["part two"] != 1 {
-		t.Fatalf("transcript counts = %v", counts)
-	}
-	args, err := os.ReadFile(h.args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lines := strings.Split(strings.TrimSpace(string(args)), "\n"); len(lines) != 1 {
-		t.Fatalf("CLI ran %d times: %q", len(lines), args)
-	}
-}
-
-func TestStopKillsOrphanedCLI(t *testing.T) {
-	h := newHarness(t)
-	session := h.run("hang")
-	root, err := stateDir(h.state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var proc engine.Proc
-	for i := 0; i < 500 && proc.PID == 0; i++ {
-		current, err := readSession(root, session.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if current.Active != nil {
-			proc = current.Active.Proc
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !proc.Alive() {
-		t.Fatalf("CLI not running: %+v", proc)
-	}
-	h.killWorker(session.ID)
-	if !proc.Alive() {
-		t.Fatal("CLI should outlive its worker")
-	}
-	if out, code := h.cli("session", "stop", session.ID); code != 0 || !strings.Contains(out, statusStopped) {
-		t.Fatalf("stop: %s", out)
-	}
-	if proc.Alive() {
-		t.Fatal("stop left the CLI running")
-	}
-}
-
 // A host passes its subcommand's arguments to Main; workers must find their way back.
 func TestEmbeddedInAnotherProgram(t *testing.T) {
 	SelfArgs = []string{"embedded"}
 	defer func() { SelfArgs = nil }()
 	h := newHarness(t)
 	session := h.run("first")
-	if finished := h.waitFor(session.ID, statusDone); finished.NativeID != "native-1" {
+	if finished := h.waitFor(session.ID, sess.StatusDone); finished.NativeID != "native-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
 }
@@ -357,11 +253,11 @@ func TestEffortIsPassedOnEveryTurn(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run: %s", out)
 	}
-	var session Session
+	var session sess.Session
 	if err := json.Unmarshal([]byte(out), &session); err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor(session.ID, statusDone)
+	h.waitFor(session.ID, sess.StatusDone)
 	if out, code = h.cli("session", "send", session.ID, "second"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
@@ -402,11 +298,11 @@ func TestResumeRefusedWhenFileWasJustWritten(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("quiet file refused: %s", out)
 	}
-	var first Session
+	var first sess.Session
 	if err := json.Unmarshal([]byte(out), &first); err != nil {
 		t.Fatal(err)
 	}
-	finished := h.waitFor(first.ID, statusFailed)
+	finished := h.waitFor(first.ID, sess.StatusFailed)
 	// Our own finished session now owns its native ID, so a fresh write is no reason
 	// to refuse. The fake CLI answers with its own ID, as a resumed Claude can.
 	nativePath := filepath.Join(filepath.Dir(path), finished.NativeID+".jsonl")
@@ -417,11 +313,11 @@ func TestResumeRefusedWhenFileWasJustWritten(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("own finished session refused: %s", out)
 	}
-	var second Session
+	var second sess.Session
 	if err := json.Unmarshal([]byte(out), &second); err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor(second.ID, statusFailed)
+	h.waitFor(second.ID, sess.StatusFailed)
 	if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -430,11 +326,11 @@ func TestResumeRefusedWhenFileWasJustWritten(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--force refused: %s", out)
 	}
-	var third Session
+	var third sess.Session
 	if err := json.Unmarshal([]byte(out), &third); err != nil {
 		t.Fatal(err)
 	}
-	h2.waitFor(third.ID, statusFailed)
+	h2.waitFor(third.ID, sess.StatusFailed)
 }
 
 func TestVersion(t *testing.T) {
@@ -448,25 +344,6 @@ func TestApprovalOnlyAcceptsBypass(t *testing.T) {
 	h := newHarness(t)
 	if out, code := h.cli("run", "--engine", "claude", "--bin", h.fake, "--approval", "ask", "--", "x"); code == 0 {
 		t.Fatalf("approval accepted: %s", out)
-	}
-}
-
-func TestInspectReportsLostWorker(t *testing.T) {
-	h := newHarness(t)
-	root, err := stateDir(h.state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := Session{Engine: "claude", Status: statusWorking}
-	if err = createSession(root, &session); err != nil {
-		t.Fatal(err)
-	}
-	got, err := inspect(root, session.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != statusFailed {
-		t.Fatalf("status = %s", got.Status)
 	}
 }
 

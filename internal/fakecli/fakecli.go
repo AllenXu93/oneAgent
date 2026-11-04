@@ -1,0 +1,137 @@
+// Package fakecli holds stand-ins for agent CLIs, for tests of the packages that drive
+// them. A test sets FAKE_ARGS to a file that receives each call.
+package fakecli
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+)
+
+// Claude is a shell script that records its argv to FAKE_ARGS, answers with the prompt, and sleeps on "hang".
+const Claude = `#!/bin/sh
+echo "$@" >> "$FAKE_ARGS"
+prompt=$(cat)
+echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+if [ "$prompt" = "hang" ]; then exec sleep 60; fi
+if [ "$prompt" = "slow" ]; then
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part one"}]}}'
+  sleep 1
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part two"}]}}'
+  echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+  exit 0
+fi
+if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
+echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+`
+
+// Agy is a shell script that prints agy's stream-json and logs its argv to FAKE_ARGS.
+const Agy = `#!/bin/sh
+echo "$@" >> "$FAKE_ARGS"
+echo '{"event":"init","init":{"conversation_id":"conv-1"}}'
+echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"hel"}}'
+echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"lo"}}'
+echo '{"event":"result","result":{"conversation_id":"conv-1","response":"hello","status":"SUCCESS"}}'
+`
+
+// Codex speaks enough of `codex app-server` over stdio to run real turns. A test binary
+// re-enters here because the engine runs it as `<bin> app-server ...`. It logs each call
+// to the file named by FAKE_ARGS.
+func Codex() {
+	var mu sync.Mutex
+	write := func(value map[string]any) {
+		data, _ := json.Marshal(value)
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = os.Stdout.Write(append(data, '\n'))
+	}
+	notify := func(method string, params map[string]any) { write(map[string]any{"method": method, "params": params}) }
+	logCall := func(text string) {
+		f, err := os.OpenFile(os.Getenv("FAKE_ARGS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err == nil {
+			fmt.Fprintln(f, text)
+			_ = f.Close()
+		}
+	}
+	logCall("app-server started")
+	thread, turn := "thr-1", "turn-1"
+	refuseSteer := 0
+	message := func(text string) {
+		notify("item/completed", map[string]any{"threadId": thread, "turnId": turn, "item": map[string]any{"type": "agentMessage", "text": text}})
+	}
+	complete := func() {
+		notify("turn/completed", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn, "status": "completed"}})
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				ThreadID string `json:"threadId"`
+				Effort   string `json:"effort"`
+				Input    []struct {
+					Text string `json:"text"`
+				} `json:"input"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &req) != nil {
+			continue
+		}
+		text := ""
+		if len(req.Params.Input) > 0 {
+			text = req.Params.Input[0].Text
+		}
+		logCall(req.Method + " thread=" + req.Params.ThreadID + " effort=" + req.Params.Effort)
+		switch req.Method {
+		case "initialize":
+			write(map[string]any{"id": req.ID, "result": map[string]any{"userAgent": "fake"}})
+		case "thread/start":
+			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
+		case "thread/resume":
+			thread = req.Params.ThreadID
+			write(map[string]any{"id": req.ID, "result": map[string]any{}})
+		case "turn/start":
+			write(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turn}}})
+			notify("turn/started", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn}})
+			// A subthread's traffic shares this connection and must be ignored.
+			notify("item/completed", map[string]any{"threadId": "child", "turnId": "turn-9", "item": map[string]any{"type": "agentMessage", "text": "child noise"}})
+			switch text {
+			case "hang":
+				// Waits for turn/steer.
+				message("ready")
+			case "hang-no-steer":
+				message("ready")
+				refuseSteer = 1
+			case "slow":
+				message("part one")
+				go func() {
+					time.Sleep(time.Second)
+					message("part two")
+					complete()
+				}()
+			default:
+				message("echo " + text)
+				complete()
+			}
+		case "turn/steer":
+			// The first refusal mimics a turn that moved on; the next steer ends the turn.
+			if refuseSteer == 1 {
+				refuseSteer = 2
+				write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32600, "message": "turn is not steerable"}})
+				continue
+			}
+			write(map[string]any{"id": req.ID, "result": map[string]any{}})
+			if refuseSteer == 2 {
+				complete()
+				continue
+			}
+			message("steered " + text)
+			complete()
+		}
+	}
+}

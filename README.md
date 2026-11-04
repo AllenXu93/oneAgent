@@ -60,8 +60,8 @@ WantedBy=default.target
 cli.SelfArgs = []string{"agent"}
 os.Exit(cli.Main(os.Args[2:], os.Stdout, os.Stderr))
 
-// 在常驻进程里采集；backend 实现 cli.Backend，比如发给自己的服务端；不带数据库驱动
-err := cli.RunDaemon(ctx, cfg, "", backend, os.Stderr)
+// 在常驻进程里采集；Sink 实现 store.Sink，比如发给自己的服务端；不带数据库驱动
+err := daemon.Run(ctx, daemon.Options{Config: cfg, WorkerArgs: []string{"agent", "__worker"}, Sink: sink, Log: os.Stderr})
 ```
 
 仓库是私有的，引用方需要设置 `GOPRIVATE=github.com/AllenXu93/oneAgent`。

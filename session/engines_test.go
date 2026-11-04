@@ -1,128 +1,34 @@
 //go:build darwin || linux
 
-package cli
+package session
 
 import (
-	"bufio"
-	"encoding/json"
-	"fmt"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-)
 
-// fakeCodex speaks enough of `codex app-server` over stdio to run real turns. The test
-// binary re-enters here because the engine runs it as `<bin> app-server ...`.
-func fakeCodex() {
-	var mu sync.Mutex
-	write := func(value map[string]any) {
-		data, _ := json.Marshal(value)
-		mu.Lock()
-		defer mu.Unlock()
-		_, _ = os.Stdout.Write(append(data, '\n'))
-	}
-	notify := func(method string, params map[string]any) { write(map[string]any{"method": method, "params": params}) }
-	logCall := func(text string) {
-		f, err := os.OpenFile(os.Getenv("FAKE_ARGS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-		if err == nil {
-			fmt.Fprintln(f, text)
-			_ = f.Close()
-		}
-	}
-	logCall("app-server started")
-	thread, turn := "thr-1", "turn-1"
-	refuseSteer := 0
-	message := func(text string) {
-		notify("item/completed", map[string]any{"threadId": thread, "turnId": turn, "item": map[string]any{"type": "agentMessage", "text": text}})
-	}
-	complete := func() {
-		notify("turn/completed", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn, "status": "completed"}})
-	}
-	scanner := bufio.NewScanner(os.Stdin)
-	for scanner.Scan() {
-		var req struct {
-			ID     int64  `json:"id"`
-			Method string `json:"method"`
-			Params struct {
-				ThreadID string `json:"threadId"`
-				Effort   string `json:"effort"`
-				Input    []struct {
-					Text string `json:"text"`
-				} `json:"input"`
-			} `json:"params"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &req) != nil {
-			continue
-		}
-		text := ""
-		if len(req.Params.Input) > 0 {
-			text = req.Params.Input[0].Text
-		}
-		logCall(req.Method + " thread=" + req.Params.ThreadID + " effort=" + req.Params.Effort)
-		switch req.Method {
-		case "initialize":
-			write(map[string]any{"id": req.ID, "result": map[string]any{"userAgent": "fake"}})
-		case "thread/start":
-			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
-		case "thread/resume":
-			thread = req.Params.ThreadID
-			write(map[string]any{"id": req.ID, "result": map[string]any{}})
-		case "turn/start":
-			write(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turn}}})
-			notify("turn/started", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn}})
-			// A subthread's traffic shares this connection and must be ignored.
-			notify("item/completed", map[string]any{"threadId": "child", "turnId": "turn-9", "item": map[string]any{"type": "agentMessage", "text": "child noise"}})
-			switch text {
-			case "hang":
-				// Waits for turn/steer.
-				message("ready")
-			case "hang-no-steer":
-				message("ready")
-				refuseSteer = 1
-			case "slow":
-				message("part one")
-				go func() {
-					time.Sleep(time.Second)
-					message("part two")
-					complete()
-				}()
-			default:
-				message("echo " + text)
-				complete()
-			}
-		case "turn/steer":
-			// The first refusal mimics a turn that moved on; the next steer ends the turn.
-			if refuseSteer == 1 {
-				refuseSteer = 2
-				write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32600, "message": "turn is not steerable"}})
-				continue
-			}
-			write(map[string]any{"id": req.ID, "result": map[string]any{}})
-			if refuseSteer == 2 {
-				complete()
-				continue
-			}
-			message("steered " + text)
-			complete()
-		}
-	}
-}
+	"github.com/AllenXu93/oneAgent/internal/fakecli"
+)
 
 func (h *harness) runEngine(engineName, bin string, flags []string, prompt string) Session {
 	h.t.Helper()
-	args := append([]string{"run", "--engine", engineName, "--bin", bin, "--cwd", filepath.Dir(h.fake)}, flags...)
-	out, code := h.cli(append(args, "--", prompt)...)
-	if code != 0 {
-		h.t.Fatalf("run: %s", out)
+	p := RunParams{Engine: engineName, Bin: bin, CWD: filepath.Dir(h.fake), Prompt: prompt}
+	for i := 0; i < len(flags); i += 2 {
+		switch flags[i] {
+		case "--effort":
+			p.Effort = flags[i+1]
+		case "--model":
+			p.Model = flags[i+1]
+		}
 	}
-	var session Session
-	if err := json.Unmarshal([]byte(out), &session); err != nil {
-		h.t.Fatalf("run output %q: %v", out, err)
+	started, err := h.manager.Run(context.Background(), p)
+	if err != nil {
+		h.t.Fatalf("run: %v", err)
 	}
-	return session
+	return started
 }
 
 func (h *harness) texts(id string) []string {
@@ -136,12 +42,8 @@ func (h *harness) texts(id string) []string {
 
 func (h *harness) waitForSocket(id string) {
 	h.t.Helper()
-	root, err := stateDir(h.state)
-	if err != nil {
-		h.t.Fatal(err)
-	}
 	for i := 0; i < 500; i++ {
-		if conn, err := connect(root, id); err == nil {
+		if conn, err := connect(h.manager.root, id); err == nil {
 			_ = conn.Close()
 			return
 		}
@@ -171,18 +73,18 @@ func testBinary(t *testing.T) string {
 func TestCodexTurnsAndResume(t *testing.T) {
 	h := newHarness(t)
 	session := h.runEngine("codex", testBinary(t), []string{"--effort", "max"}, "first")
-	finished := h.waitFor(session.ID, statusDone)
+	finished := h.waitFor(session.ID, StatusDone)
 	if finished.NativeID != "thr-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
 	if got := strings.Join(h.texts(session.ID), ","); got != "first,echo first" {
 		t.Fatalf("texts = %s", got)
 	}
-	if out, code := h.cli("session", "send", session.ID, "second"); code != 0 || !strings.Contains(out, "started") {
-		t.Fatalf("send: %s", out)
+	if sent, err := h.send(session.ID, "second"); err != nil || sent.Mode != "started" {
+		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForText(session.ID, "echo second")
-	h.waitFor(session.ID, statusDone)
+	h.waitFor(session.ID, StatusDone)
 	calls := h.calls()
 	if !strings.Contains(calls, "thread/resume thread=thr-1") {
 		t.Fatalf("calls = %s", calls)
@@ -199,11 +101,11 @@ func TestCodexSendSteersRunningTurn(t *testing.T) {
 	h.waitForText(session.ID, "ready")
 	// The turn becomes steerable just after its first event; input before that queues.
 	time.Sleep(500 * time.Millisecond)
-	out, code := h.cli("session", "send", session.ID, "go on")
-	if code != 0 || !strings.Contains(out, "steered") {
-		t.Fatalf("send: %s", out)
+	sent, err := h.send(session.ID, "go on")
+	if err != nil || sent.Mode != "steered" {
+		t.Fatalf("send: %+v %v", sent, err)
 	}
-	h.waitFor(session.ID, statusDone)
+	h.waitFor(session.ID, StatusDone)
 	if got := strings.Join(h.texts(session.ID), ","); got != "hang,ready,go on,steered go on" {
 		t.Fatalf("texts = %s", got)
 	}
@@ -225,7 +127,7 @@ func TestCodexSurvivesKilledWorker(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "slow")
 	h.waitForText(session.ID, "part one")
 	h.killWorker(session.ID)
-	h.waitFor(session.ID, statusDone)
+	h.waitFor(session.ID, StatusDone)
 	if got := strings.Join(h.texts(session.ID), ","); got != "slow,part one,part two" {
 		t.Fatalf("texts = %s", got)
 	}
@@ -240,18 +142,18 @@ func TestCodexCanBeSteeredAfterTakeover(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "hang")
 	h.waitForText(session.ID, "ready")
 	h.killWorker(session.ID)
-	if out, code := h.cli("session", "show", session.ID); code != 0 {
-		t.Fatalf("show: %s", out)
+	if _, err := h.manager.Get(context.Background(), session.ID); err != nil {
+		t.Fatalf("show: %v", err)
 	}
 	h.waitForSocket(session.ID)
 	// Long enough for the new worker to replay the output and find the turn.
 	time.Sleep(500 * time.Millisecond)
-	out, code := h.cli("session", "send", session.ID, "wake")
-	if code != 0 || !strings.Contains(out, "steered") {
-		t.Fatalf("send: %s", out)
+	sent, err := h.send(session.ID, "wake")
+	if err != nil || sent.Mode != "steered" {
+		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForText(session.ID, "steered wake")
-	h.waitFor(session.ID, statusDone)
+	h.waitFor(session.ID, StatusDone)
 	if n := strings.Count(h.calls(), "app-server started"); n != 1 {
 		t.Fatalf("server started %d times", n)
 	}
@@ -266,12 +168,12 @@ func TestFailedSteerIsQueuedAndLoggedOnce(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "hang-no-steer")
 	h.waitForText(session.ID, "ready")
 	time.Sleep(500 * time.Millisecond)
-	out, code := h.cli("session", "send", session.ID, "later")
-	if code != 0 || !strings.Contains(out, "queued") {
-		t.Fatalf("send: %s", out)
+	sent, err := h.send(session.ID, "later")
+	if err != nil || sent.Mode != "queued" {
+		t.Fatalf("send: %+v %v", sent, err)
 	}
-	if out, code = h.cli("session", "send", session.ID, "finish"); code != 0 {
-		t.Fatalf("send: %s", out)
+	if sent, err = h.send(session.ID, "finish"); err != nil {
+		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForText(session.ID, "echo later")
 	counts := map[string]int{}
@@ -283,34 +185,25 @@ func TestFailedSteerIsQueuedAndLoggedOnce(t *testing.T) {
 	}
 }
 
-// fakeAgy prints agy's stream-json, joining nothing itself.
-const fakeAgy = `#!/bin/sh
-echo "$@" >> "$FAKE_ARGS"
-echo '{"event":"init","init":{"conversation_id":"conv-1"}}'
-echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"hel"}}'
-echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"lo"}}'
-echo '{"event":"result","result":{"conversation_id":"conv-1","response":"hello","status":"SUCCESS"}}'
-`
-
 func TestAgyTurnsAndResume(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(filepath.Dir(h.fake), "agy")
-	if err := os.WriteFile(bin, []byte(fakeAgy), 0700); err != nil {
+	if err := os.WriteFile(bin, []byte(fakecli.Agy), 0700); err != nil {
 		t.Fatal(err)
 	}
 	session := h.runEngine("agy", bin, []string{"--effort", "high", "--model", "m1"}, "first")
-	finished := h.waitFor(session.ID, statusDone)
+	finished := h.waitFor(session.ID, StatusDone)
 	if finished.NativeID != "conv-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
 	if got := strings.Join(h.texts(session.ID), ","); got != "first,hello" {
 		t.Fatalf("texts = %s", got)
 	}
-	if out, code := h.cli("session", "send", session.ID, "second"); code != 0 {
-		t.Fatalf("send: %s", out)
+	if sent, err := h.send(session.ID, "second"); err != nil {
+		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForSocketGone(session.ID)
-	h.waitFor(session.ID, statusDone)
+	h.waitFor(session.ID, StatusDone)
 	lines := strings.Split(strings.TrimSpace(h.calls()), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[1], "--conversation conv-1") || !strings.Contains(lines[1], "--effort high") {
 		t.Fatalf("argv = %q", lines)

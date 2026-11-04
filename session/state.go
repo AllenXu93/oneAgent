@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package cli
+package session
 
 // Private state directories and worker sockets. Copied from Senate runner/state.go.
 
@@ -70,10 +70,13 @@ func checkPrivateDir(path, kind string) error {
 
 func sessionDir(root, id string) (string, error) {
 	if !validID.MatchString(id) {
-		return "", fmt.Errorf("无效 Session ID: %q", id)
+		return "", fail(ErrInvalid, "无效 Session ID: %q", id)
 	}
 	path := filepath.Join(root, id)
 	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", kindError{err, ErrNotFound}
+	}
 	if err != nil {
 		return "", err
 	}

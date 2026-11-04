@@ -1,6 +1,9 @@
 //go:build darwin || linux
 
-package cli
+// Package daemon is the background task of a machine: it collects the sessions of every
+// agent CLI into a sink and runs the commands other machines send. Nothing here prints,
+// reads os.Args or exits.
+package daemon
 
 import (
 	"bytes"
@@ -10,15 +13,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -39,67 +40,39 @@ type fileState struct {
 	Excluded bool         `json:"excluded,omitempty"`
 }
 
-// Backend is where a daemon sends its data. store/postgres is one implementation. A
-// host with its own server, such as Senate, can implement this instead of giving every
-// machine database access. Claim and Finish are used only with accept_commands.
-type Backend interface {
-	Heartbeat(ctx context.Context, machine string) error
-	WriteBatch(ctx context.Context, row store.Session, events []store.Event) error
-	DeleteSession(ctx context.Context, ref store.Ref) error
-	SetManaged(ctx context.Context, ref store.Ref, managedID, status string) error
-	Claim(ctx context.Context, machine string) (int64, []byte, error)
-	Finish(ctx context.Context, id int64, output, failure string) error
+// Options configures a daemon.
+type Options struct {
+	Config config.Config
+	// StateDir is the state directory. Empty means the default one.
+	StateDir string
+	// WorkerArgs is passed to session.Options for the sessions this daemon starts.
+	WorkerArgs []string
+	// Sink receives the collected sessions. If it is also a store.CommandSource,
+	// accept_commands can use it.
+	Sink store.Sink
+	// Log receives progress and failures.
+	Log io.Writer
 }
 
 type daemon struct {
-	cfg    config.Config
-	root   string
-	store  Backend
-	stderr io.Writer
-	path   string
-	files  map[string]*fileState
+	cfg      config.Config
+	root     string
+	sink     store.Sink
+	commands store.CommandSource
+	sessions *session.Manager
+	log      io.Writer
+	path     string
+	files    map[string]*fileState
 }
 
-// Store is everything the standalone tool needs from its shared database.
-type Store interface {
-	Backend
-	ListSessions(ctx context.Context, machine string, limit int) ([]store.Session, error)
-	GetSession(ctx context.Context, ref store.Ref) (store.Session, error)
-	ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error)
-	Online(ctx context.Context, machine string) (bool, error)
-	Enqueue(ctx context.Context, machine string, payload any) (int64, error)
-	Result(ctx context.Context, id int64) (output, failure string, done bool, err error)
-	Close()
-}
-
-// OpenStore connects to the shared database for the daemon, --remote and --machine.
-// The oneagent command sets it to Postgres. Keeping this a variable means a host that
-// embeds this package does not link a database driver.
-var OpenStore func(ctx context.Context, url string) (Store, error)
-
-func daemonCommand(args []string, opts *options, stderr io.Writer) error {
-	fs := newFlags("daemon", opts)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	db, cfg, err := openStore(ctx, opts)
+// Run collects this machine's sessions into the sink and serves its commands until ctx
+// ends. A host embedding oneagent calls this from its own long-running process.
+func Run(ctx context.Context, opts Options) error {
+	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, WorkerArgs: opts.WorkerArgs, Config: opts.Config})
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	return RunDaemon(ctx, cfg, opts.state, db, stderr)
-}
-
-// RunDaemon collects this machine's sessions into backend and serves its commands
-// until ctx ends. An empty stateDirectory means the default one. A host embedding
-// oneagent calls this from its own long-running process.
-func RunDaemon(ctx context.Context, cfg config.Config, stateDirectory string, backend Backend, stderr io.Writer) error {
-	root, err := stateDir(stateDirectory)
-	if err != nil {
-		return err
-	}
+	root := sessions.Root()
 	lock, err := os.OpenFile(filepath.Join(root, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -108,17 +81,28 @@ func RunDaemon(ctx context.Context, cfg config.Config, stateDirectory string, ba
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return errors.New("这个状态目录已有 daemon 在运行")
 	}
-	d, err := newDaemon(cfg, root, backend, stderr)
+	d, err := newDaemon(opts, sessions)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stderr, "oneagent daemon: machine=%s accept_commands=%v\n", cfg.Machine, cfg.Remote.AcceptCommands)
+	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands)
 	d.run(ctx)
 	return nil
 }
 
-func newDaemon(cfg config.Config, root string, db Backend, stderr io.Writer) (*daemon, error) {
-	d := &daemon{cfg: cfg, root: root, store: db, stderr: stderr, path: filepath.Join(root, "collect.json"), files: map[string]*fileState{}}
+func newDaemon(opts Options, sessions *session.Manager) (*daemon, error) {
+	d := &daemon{cfg: opts.Config, root: sessions.Root(), sink: opts.Sink, sessions: sessions, log: opts.Log, files: map[string]*fileState{}}
+	if d.log == nil {
+		d.log = io.Discard
+	}
+	d.path = filepath.Join(d.root, "collect.json")
+	if opts.Config.Remote.AcceptCommands {
+		source, ok := opts.Sink.(store.CommandSource)
+		if !ok {
+			return nil, errors.New("accept_commands 需要一个能队列命令的后端")
+		}
+		d.commands = source
+	}
 	data, err := os.ReadFile(d.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -144,22 +128,22 @@ func (d *daemon) run(ctx context.Context) {
 			return
 		case <-sync.C:
 			if err := d.syncOnce(ctx); err != nil && ctx.Err() == nil {
-				fmt.Fprintln(d.stderr, "同步:", err)
+				fmt.Fprintln(d.log, "同步:", err)
 			}
 			sync.Reset(syncEvery)
 		case <-commands.C:
-			if !d.cfg.Remote.AcceptCommands {
+			if d.commands == nil {
 				continue
 			}
 			if err := d.commandsOnce(ctx); err != nil && ctx.Err() == nil {
-				fmt.Fprintln(d.stderr, "跨机器命令:", err)
+				fmt.Fprintln(d.log, "跨机器命令:", err)
 			}
 		}
 	}
 }
 
 func (d *daemon) syncOnce(ctx context.Context) error {
-	if err := d.store.Heartbeat(ctx, d.cfg.Machine); err != nil {
+	if err := d.sink.Heartbeat(ctx, d.cfg.Machine); err != nil {
 		return err
 	}
 	sources, err := collect.Discover(d.cfg)
@@ -200,7 +184,7 @@ func (d *daemon) syncFile(ctx context.Context, source collect.Source) error {
 	// A plain file shorter than our offset was replaced, so start over. Compressed
 	// sizes say nothing about the offset, and compression keeps the same bytes.
 	if source.Path == state.Path && info.Size() < state.Offset && !source.Compressed {
-		if err = d.store.DeleteSession(ctx, ref); err != nil {
+		if err = d.sink.DeleteSession(ctx, ref); err != nil {
 			return err
 		}
 		*state = fileState{}
@@ -223,7 +207,7 @@ func (d *daemon) syncFile(ctx context.Context, source collect.Source) error {
 			return nil
 		}
 		if d.cfg.Excluded(meta.CWD) {
-			if err = d.store.DeleteSession(ctx, ref); err != nil {
+			if err = d.sink.DeleteSession(ctx, ref); err != nil {
 				return err
 			}
 			*state = fileState{Excluded: true, Meta: collect.Meta{CWD: meta.CWD}}
@@ -238,7 +222,7 @@ func (d *daemon) syncFile(ctx context.Context, source collect.Source) error {
 			started := meta.Started
 			row.Started = &started
 		}
-		if err = d.store.WriteBatch(ctx, row, events); err != nil {
+		if err = d.sink.WriteBatch(ctx, row, events); err != nil {
 			return err
 		}
 		done := next == state.Offset
@@ -279,7 +263,7 @@ func (d *daemon) saveFiles() error {
 // syncManaged adds what only oneagent knows: which sessions it runs, and their exact
 // status. allSessions also recovers any session whose worker has died.
 func (d *daemon) syncManaged(ctx context.Context) error {
-	sessions, err := allSessions(d.root)
+	sessions, err := d.sessions.List(ctx)
 	if err != nil {
 		return err
 	}
@@ -288,66 +272,18 @@ func (d *daemon) syncManaged(ctx context.Context) error {
 			continue
 		}
 		ref := store.Ref{Machine: d.cfg.Machine, Engine: session.Engine, NativeID: session.NativeID}
-		if err = d.store.SetManaged(ctx, ref, session.ID, session.Status); err != nil {
+		if err = d.sink.SetManaged(ctx, ref, session.ID, session.Status); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// remoteCommand is what a daemon accepts. It deliberately has no binary path or free
-// arguments: database access must not mean running an arbitrary program.
-type remoteCommand struct {
-	Kind   string `json:"kind"` // run, send, stop
-	Engine string `json:"engine,omitempty"`
-	CWD    string `json:"cwd,omitempty"`
-	Model  string `json:"model,omitempty"`
-	Effort string `json:"effort,omitempty"`
-	Resume string `json:"resume,omitempty"`
-	Force  bool   `json:"force,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Prompt string `json:"prompt,omitempty"`
-	ID     string `json:"id,omitempty"`
-	Text   string `json:"text,omitempty"`
-}
-
-func (c remoteCommand) args(root string) ([]string, error) {
-	base := func(words ...string) []string { return append(words, "--state-dir", root, "--json") }
-	switch c.Kind {
-	case "run":
-		if c.CWD == "" {
-			return nil, errors.New("跨机器 run 需要 --cwd")
-		}
-		args := append(base("run"), "--engine", c.Engine, "--cwd", c.CWD)
-		if c.Model != "" {
-			args = append(args, "--model", c.Model)
-		}
-		if c.Effort != "" {
-			args = append(args, "--effort", c.Effort)
-		}
-		if c.Resume != "" {
-			args = append(args, "--resume", c.Resume)
-		}
-		if c.Force {
-			args = append(args, "--force")
-		}
-		if c.Name != "" {
-			args = append(args, "--name", c.Name)
-		}
-		return append(args, "--", c.Prompt), nil
-	case "send":
-		return append(base("session", "send"), "--", c.ID, c.Text), nil
-	case "stop":
-		return append(base("session", "stop"), "--", c.ID), nil
-	}
-	return nil, fmt.Errorf("不支持的跨机器命令: %q", c.Kind)
-}
-
-// commandsOnce runs pending commands through this same binary, so a remote command
-// behaves exactly like a local one.
+// commandsOnce runs pending commands through the same session manager that the local
+// commands use, so a remote command behaves exactly like a local one.
 func (d *daemon) commandsOnce(ctx context.Context) error {
 	for {
-		id, payload, err := d.store.Claim(ctx, d.cfg.Machine)
+		id, payload, err := d.commands.Claim(ctx, d.cfg.Machine)
 		if err != nil {
 			return err
 		}
@@ -355,125 +291,45 @@ func (d *daemon) commandsOnce(ctx context.Context) error {
 			return nil
 		}
 		output, failure := d.execute(ctx, payload)
-		if err = d.store.Finish(ctx, id, output, failure); err != nil {
+		if err = d.commands.Finish(ctx, id, output, failure); err != nil {
 			return err
 		}
 	}
 }
 
+// execute returns the command's result as the JSON the matching local command prints.
 func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure string) {
-	var command remoteCommand
+	var command store.Command
 	if err := json.Unmarshal(payload, &command); err != nil {
-		return "", err.Error()
-	}
-	args, err := command.args(d.root)
-	if err != nil {
-		return "", err.Error()
-	}
-	exe, err := os.Executable()
-	if err != nil {
 		return "", err.Error()
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, selfArgs(args...)...)
-	cmd.Env = append(os.Environ(), "ONEAGENT_MACHINE="+d.cfg.Machine)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err = cmd.Run(); err != nil {
-		var report struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(stderr.Bytes(), &report) == nil && report.Error != "" {
-			return "", report.Error
-		}
-		return "", fmt.Sprintf("%v: %s", err, stderr.String())
-	}
-	return stdout.String(), ""
-}
-
-func openStore(ctx context.Context, opts *options) (Store, config.Config, error) {
-	cfg, err := config.Load(opts.config)
-	if err != nil {
-		return nil, cfg, err
-	}
-	if OpenStore == nil {
-		return nil, cfg, errors.New("这个程序没有接入共享数据库")
-	}
-	db, err := OpenStore(ctx, cfg.Database.URL)
-	return db, cfg, err
-}
-
-// dispatch sends a command to another machine's daemon and waits for its result.
-func dispatch(machine string, command remoteCommand, opts *options, stdout io.Writer) error {
-	ctx, cancel := context.WithTimeout(context.Background(), remoteWait)
-	defer cancel()
-	db, _, err := openStore(ctx, opts)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	online, err := db.Online(ctx, machine)
-	if err != nil {
-		return err
-	}
-	if !online {
-		return fmt.Errorf("机器 %s 不在线：它的 daemon 超过 %v 没有心跳", machine, store.OfflineAfter)
-	}
-	id, err := db.Enqueue(ctx, machine, command)
-	if err != nil {
-		return err
-	}
-	for {
-		output, failure, done, err := db.Result(ctx, id)
-		if errors.Is(err, context.DeadlineExceeded) || (err == nil && !done && ctx.Err() != nil) {
+	var result any
+	var err error
+	switch command.Kind {
+	case "run":
+		if command.CWD == "" {
+			err = errors.New("跨机器 run 需要 --cwd")
 			break
 		}
-		if err != nil {
-			return err
-		}
-		if done {
-			if failure != "" {
-				return errors.New(failure)
-			}
-			_, err = io.WriteString(stdout, output)
-			return err
-		}
-		time.Sleep(200 * time.Millisecond)
+		result, err = d.sessions.Run(ctx, session.RunParams{
+			Engine: command.Engine, CWD: command.CWD, Model: command.Model, Effort: command.Effort,
+			Resume: command.Resume, Force: command.Force, Name: command.Name, Prompt: command.Prompt,
+		})
+	case "send":
+		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text})
+	case "stop":
+		result, err = d.sessions.Stop(ctx, command.ID)
+	default:
+		err = fmt.Errorf("不支持的跨机器命令: %q", command.Kind)
 	}
-	return fmt.Errorf("命令 %d 在 %v 内没有结果，可能仍会执行；对方需要开启 [remote] accept_commands", id, remoteWait)
-}
-
-func remoteTranscript(ctx context.Context, db Store, ref store.Ref, after int64, tail int) (transcript, error) {
-	session, err := db.GetSession(ctx, ref)
 	if err != nil {
-		return transcript{}, err
+		return "", err.Error()
 	}
-	events, next, err := db.ReadEvents(ctx, ref, after, tail)
-	if err != nil {
-		return transcript{}, err
+	var out bytes.Buffer
+	if err = json.NewEncoder(&out).Encode(result); err != nil {
+		return "", err.Error()
 	}
-	return transcript{Session: session.Address, Status: session.Status, Events: events, Next: next}, nil
-}
-
-func printTranscript(got transcript, opts *options, stdout io.Writer) error {
-	if opts.json {
-		return output(got, opts, stdout)
-	}
-	for _, event := range got.Events {
-		fmt.Fprintf(stdout, "[%s] %s\n", event.Type, eventText(event))
-	}
-	fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
-	return nil
-}
-
-func eventText(event engine.Event) string {
-	switch event.Type {
-	case "tool_use":
-		return event.Tool + " " + string(event.Input)
-	case "tool_result":
-		return event.Output
-	}
-	return event.Text
+	return out.String(), ""
 }

@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package cli
+package session
 
 import (
 	"bytes"
@@ -19,15 +19,18 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 )
 
+// Session statuses.
 const (
-	statusStarting = "starting"
-	statusWorking  = "working"
-	statusDone     = "done"
-	statusFailed   = "failed"
-	statusStopped  = "stopped"
-	// statusBlocked is reserved for a session waiting on an approval.
-	statusBlocked = "blocked"
+	StatusStarting = "starting"
+	StatusWorking  = "working"
+	StatusDone     = "done"
+	StatusFailed   = "failed"
+	StatusStopped  = "stopped"
+	// StatusBlocked is reserved for a session waiting on an approval.
+	StatusBlocked = "blocked"
+)
 
+const (
 	originManaged = "managed"
 
 	startingGrace = 15 * time.Second
@@ -113,6 +116,9 @@ func readSession(root, id string) (Session, error) {
 		return session, err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "metadata.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return session, kindError{err, ErrNotFound}
+	}
 	if err != nil {
 		return session, err
 	}
@@ -150,55 +156,6 @@ func update(root, id string, change func(*Session) error) (Session, error) {
 	return session, writeSession(root, session)
 }
 
-// workerLive reports whether a worker holds this session's lock. The kernel drops a
-// flock when its holder dies, so this cannot be fooled by a stale PID or socket.
-func workerLive(dir string) bool {
-	f, err := os.OpenFile(filepath.Join(dir, "worker.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.Is(err, syscall.EWOULDBLOCK)
-	}
-	return false
-}
-
-// inspect returns the session. If its worker died with work left, it starts a new one
-// to take over, so any command that looks at a session also recovers it. Duplicates
-// are harmless: only one worker can hold the lock.
-func inspect(root, id string) (Session, error) {
-	session, err := readSession(root, id)
-	if err != nil {
-		return session, err
-	}
-	if session.Status != statusWorking && session.Status != statusStarting {
-		return session, nil
-	}
-	dir, err := sessionDir(root, id)
-	if err != nil {
-		return session, err
-	}
-	if workerLive(dir) {
-		return session, nil
-	}
-	// A worker finishing normally writes its final state before releasing the lock.
-	if session, err = readSession(root, id); err != nil {
-		return session, err
-	}
-	lost := session.Status == statusWorking ||
-		(session.Status == statusStarting && time.Since(session.Updated) > startingGrace)
-	if lost && (session.Active != nil || len(session.Queue) > 0) && spawnWorker(root, id) == nil {
-		session.Status = statusWorking
-		return session, nil
-	}
-	if lost {
-		session.Status = statusFailed
-		session.Error = "worker 意外退出，查看 worker.log；可用 send 重试"
-	}
-	return session, nil
-}
-
 type message struct {
 	Type string `json:"type"` // input, stop
 	Text string `json:"text,omitempty"`
@@ -234,13 +191,6 @@ func exchange(conn net.Conn, req message) (reply, error) {
 		return resp, errors.New(resp.Error)
 	}
 	return resp, nil
-}
-
-type transcript struct {
-	Session string         `json:"session"`
-	Status  string         `json:"status"`
-	Events  []engine.Event `json:"events"`
-	Next    int64          `json:"next_cursor"`
 }
 
 // readEvents returns complete events after a byte cursor. Only one worker writes the

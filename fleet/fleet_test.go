@@ -1,0 +1,48 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+func TestListGetRead(t *testing.T) {
+	ctx := context.Background()
+	db := memstore.New()
+	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+	row := store.Session{Ref: ref, CWD: "/work", Updated: time.Now()}
+	if err := db.WriteBatch(ctx, row, []store.Event{{Event: engine.Event{Type: "user", Text: "hello"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := List(ctx, db, ListParams{Machine: "b", Limit: 10}); err != nil || len(got) != 0 {
+		t.Fatalf("other machine: %+v %v", got, err)
+	}
+	if got, err := List(ctx, db, ListParams{Limit: 10}); err != nil || len(got) != 1 || got[0].Address != "a:claude:s1" {
+		t.Fatalf("list: %+v %v", got, err)
+	}
+	if got, err := Get(ctx, db, ref); err != nil || got.CWD != "/work" {
+		t.Fatalf("get: %+v %v", got, err)
+	}
+	got, err := Read(ctx, db, ReadParams{Ref: ref})
+	if err != nil || got.Session != "a:claude:s1" || len(got.Events) != 1 || got.Events[0].Text != "hello" {
+		t.Fatalf("read: %+v %v", got, err)
+	}
+	if again, _ := Read(ctx, db, ReadParams{Ref: ref, After: got.Next}); len(again.Events) != 0 {
+		t.Fatalf("after the cursor: %+v", again)
+	}
+	if _, err = Read(ctx, db, ReadParams{Ref: store.Ref{Machine: "a", Engine: "claude", NativeID: "none"}}); err == nil {
+		t.Fatal("missing session read")
+	}
+}
+
+func TestDispatchOffline(t *testing.T) {
+	_, err := Dispatch(context.Background(), memstore.New(), "gone", store.Command{Kind: "stop", ID: "x"})
+	if !errors.Is(err, ErrOffline) {
+		t.Fatalf("err = %v", err)
+	}
+}

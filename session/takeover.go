@@ -1,0 +1,89 @@
+//go:build darwin || linux
+
+package session
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// spawnWorker starts a detached worker for the session. The worker is this program
+// run again with Options.WorkerArgs, which must reach ServeWorker.
+func (m *Manager) spawnWorker(id string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := sessionDir(m.root, id)
+	if err != nil {
+		return err
+	}
+	diagnostics, err := os.OpenFile(filepath.Join(dir, "worker.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	defer diagnostics.Close()
+	args := append(append([]string{}, m.opts.WorkerArgs...), "--state-dir", m.root, id)
+	cmd := exec.Command(exe, args...)
+	cmd.Stdout = diagnostics
+	cmd.Stderr = diagnostics
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// workerLive reports whether a worker holds this session's lock. The kernel drops a
+// flock when its holder dies, so this cannot be fooled by a stale PID or socket.
+func workerLive(dir string) bool {
+	f, err := os.OpenFile(filepath.Join(dir, "worker.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
+	return false
+}
+
+// inspect returns the session. If its worker died with work left, it starts a new one
+// to take over, so any command that looks at a session also recovers it. Duplicates
+// are harmless: only one worker can hold the lock.
+func (m *Manager) inspect(id string) (Session, error) {
+	root := m.root
+	session, err := readSession(root, id)
+	if err != nil {
+		return session, err
+	}
+	if session.Status != StatusWorking && session.Status != StatusStarting {
+		return session, nil
+	}
+	dir, err := sessionDir(root, id)
+	if err != nil {
+		return session, err
+	}
+	if workerLive(dir) {
+		return session, nil
+	}
+	// A worker finishing normally writes its final state before releasing the lock.
+	if session, err = readSession(root, id); err != nil {
+		return session, err
+	}
+	lost := session.Status == StatusWorking ||
+		(session.Status == StatusStarting && time.Since(session.Updated) > startingGrace)
+	if lost && (session.Active != nil || len(session.Queue) > 0) && m.spawnWorker(id) == nil {
+		session.Status = StatusWorking
+		return session, nil
+	}
+	if lost {
+		session.Status = StatusFailed
+		session.Error = "worker 意外退出，查看 worker.log；可用 send 重试"
+	}
+	return session, nil
+}
