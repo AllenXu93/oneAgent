@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"oneagent/internal/collect"
-	"oneagent/internal/config"
-	"oneagent/internal/engine"
-	"oneagent/internal/store"
+	"github.com/AllenXu93/oneAgent/collect"
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 const (
@@ -39,10 +39,22 @@ type fileState struct {
 	Excluded bool         `json:"excluded,omitempty"`
 }
 
+// Backend is where a daemon sends its data. *store.Store is the Postgres backend. A
+// host with its own server, such as Senate, can implement this instead of giving every
+// machine database access. Claim and Finish are used only with accept_commands.
+type Backend interface {
+	Heartbeat(ctx context.Context, machine string) error
+	WriteBatch(ctx context.Context, row store.Session, events []store.Event) error
+	DeleteSession(ctx context.Context, ref store.Ref) error
+	SetManaged(ctx context.Context, ref store.Ref, managedID, status string) error
+	Claim(ctx context.Context, machine string) (int64, []byte, error)
+	Finish(ctx context.Context, id int64, output, failure string) error
+}
+
 type daemon struct {
 	cfg    config.Config
 	root   string
-	store  *store.Store
+	store  Backend
 	stderr io.Writer
 	path   string
 	files  map[string]*fileState
@@ -52,18 +64,6 @@ func daemonCommand(args []string, opts *options, stderr io.Writer) error {
 	fs := newFlags("daemon", opts)
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	root, err := stateDir(opts.state)
-	if err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(filepath.Join(root, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.New("这个状态目录已有 daemon 在运行")
 	}
 	cfg, err := config.Load(opts.config)
 	if err != nil {
@@ -76,7 +76,26 @@ func daemonCommand(args []string, opts *options, stderr io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	d, err := newDaemon(cfg, root, db, stderr)
+	return RunDaemon(ctx, cfg, opts.state, db, stderr)
+}
+
+// RunDaemon collects this machine's sessions into backend and serves its commands
+// until ctx ends. An empty stateDirectory means the default one. A host embedding
+// oneagent calls this from its own long-running process.
+func RunDaemon(ctx context.Context, cfg config.Config, stateDirectory string, backend Backend, stderr io.Writer) error {
+	root, err := stateDir(stateDirectory)
+	if err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(root, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.New("这个状态目录已有 daemon 在运行")
+	}
+	d, err := newDaemon(cfg, root, backend, stderr)
 	if err != nil {
 		return err
 	}
@@ -85,7 +104,7 @@ func daemonCommand(args []string, opts *options, stderr io.Writer) error {
 	return nil
 }
 
-func newDaemon(cfg config.Config, root string, db *store.Store, stderr io.Writer) (*daemon, error) {
+func newDaemon(cfg config.Config, root string, db Backend, stderr io.Writer) (*daemon, error) {
 	d := &daemon{cfg: cfg, root: root, store: db, stderr: stderr, path: filepath.Join(root, "collect.json"), files: map[string]*fileState{}}
 	data, err := os.ReadFile(d.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -270,6 +289,7 @@ type remoteCommand struct {
 	Engine string `json:"engine,omitempty"`
 	CWD    string `json:"cwd,omitempty"`
 	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 	Resume string `json:"resume,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
@@ -287,6 +307,9 @@ func (c remoteCommand) args(root string) ([]string, error) {
 		args := append(base("run"), "--engine", c.Engine, "--cwd", c.CWD)
 		if c.Model != "" {
 			args = append(args, "--model", c.Model)
+		}
+		if c.Effort != "" {
+			args = append(args, "--effort", c.Effort)
 		}
 		if c.Resume != "" {
 			args = append(args, "--resume", c.Resume)
@@ -336,7 +359,8 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := exec.CommandContext(ctx, exe, selfArgs(args...)...)
+	cmd.Env = append(os.Environ(), "ONEAGENT_MACHINE="+d.cfg.Machine)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

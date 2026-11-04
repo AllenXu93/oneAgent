@@ -146,3 +146,18 @@ func TestTailLinesWaitsForWholeLines(t *testing.T) {
 		t.Fatalf("lines = %q", lines)
 	}
 }
+
+func TestEffortReachesEachEngine(t *testing.T) {
+	req := Request{Effort: "max"}
+	for name, args := range map[string][]string{"claude": claudeArgs(req), "agy": agyArgs(req)} {
+		if args[len(args)-2] != "--effort" || args[len(args)-1] != "max" {
+			t.Fatalf("%s args = %q", name, args)
+		}
+	}
+	if codexEffort("max") != "xhigh" || codexEffort("low") != "low" || codexEffort("") != "" {
+		t.Fatal("codex effort mapping")
+	}
+	if !ValidEffort("") || !ValidEffort("xhigh") || ValidEffort("extreme") {
+		t.Fatal("ValidEffort")
+	}
+}

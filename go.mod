@@ -1,4 +1,4 @@
-module oneagent
+module github.com/AllenXu93/oneAgent
 
 go 1.26.0
 

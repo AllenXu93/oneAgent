@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"oneagent/internal/engine"
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 const (
@@ -51,6 +51,7 @@ type Session struct {
 	CWD         string   `json:"cwd"`
 	Binary      string   `json:"binary"`
 	Model       string   `json:"model,omitempty"`
+	Effort      string   `json:"effort,omitempty"`
 	NativeID    string   `json:"native_id,omitempty"`
 	ResumedFrom string   `json:"resumed_from,omitempty"`
 	Status      string   `json:"status"`

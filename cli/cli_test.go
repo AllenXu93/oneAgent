@@ -12,11 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"oneagent/internal/engine"
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 // The CLI spawns os.Executable, which is this test binary.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "embedded" {
+		SelfArgs = []string{"embedded"}
+		os.Exit(Main(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "__worker", "run", "send", "stop":
@@ -321,6 +325,44 @@ func TestStopKillsOrphanedCLI(t *testing.T) {
 	}
 	if proc.Alive() {
 		t.Fatal("stop left the CLI running")
+	}
+}
+
+// A host passes its subcommand's arguments to Main; workers must find their way back.
+func TestEmbeddedInAnotherProgram(t *testing.T) {
+	SelfArgs = []string{"embedded"}
+	defer func() { SelfArgs = nil }()
+	h := newHarness(t)
+	session := h.run("first")
+	if idle := h.waitFor(session.ID, statusIdle); idle.NativeID != "native-1" {
+		t.Fatalf("native id = %q", idle.NativeID)
+	}
+}
+
+func TestEffortIsPassedOnEveryTurn(t *testing.T) {
+	h := newHarness(t)
+	out, code := h.cli("run", "--engine", "claude", "--bin", h.fake, "--effort", "xhigh", "--", "first")
+	if code != 0 {
+		t.Fatalf("run: %s", out)
+	}
+	var session Session
+	if err := json.Unmarshal([]byte(out), &session); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(session.ID, statusIdle)
+	if out, code = h.cli("send", session.ID, "second"); code != 0 {
+		t.Fatalf("send: %s", out)
+	}
+	h.waitForText(session.ID, "echo second")
+	args, err := os.ReadFile(h.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(args), "--effort xhigh") != 2 {
+		t.Fatalf("argv = %q", args)
+	}
+	if out, code = h.cli("run", "--engine", "claude", "--bin", h.fake, "--effort", "extreme", "--", "x"); code == 0 {
+		t.Fatalf("bad effort accepted: %s", out)
 	}
 }
 

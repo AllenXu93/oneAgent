@@ -20,8 +20,8 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"oneagent/internal/config"
-	"oneagent/internal/engine"
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 const titleLimit = 300

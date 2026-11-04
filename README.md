@@ -40,4 +40,17 @@ accept_commands = true             # 允许其他机器在这里启动 session�
 
 开启 `accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。
 
+## 嵌入其他 Go 程序
+
+```go
+// myhost session ...
+cli.SelfArgs = []string{"session"}
+os.Exit(cli.Main(os.Args[2:], os.Stdout, os.Stderr))
+
+// 在常驻进程里采集；backend 可以是 *store.Store，也可以自己实现 cli.Backend
+err := cli.RunDaemon(ctx, cfg, "", backend, os.Stderr)
+```
+
+仓库是私有的，引用方需要设置 `GOPRIVATE=github.com/AllenXu93/oneAgent`。
+
 设计和分期见 [docs/design.md](docs/design.md)。

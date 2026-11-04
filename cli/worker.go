@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"oneagent/internal/engine"
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 const (
@@ -261,7 +261,7 @@ func (w *worker) next() (active *ActiveTurn, native string, err error) {
 
 func (w *worker) runTurn(ctx context.Context, session Session, native string, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
-	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Resume: native, Prompt: active.Prompt, Env: agentEnv(), Dir: dir}
+	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: native, Prompt: active.Prompt, Env: agentEnv(), Dir: dir}
 	skip := 0
 	var err error
 	if active.Proc.PID != 0 {

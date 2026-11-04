@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"oneagent/internal/config"
-	"oneagent/internal/store"
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 // These tests need a real Postgres, which CI provides. They reset the database.

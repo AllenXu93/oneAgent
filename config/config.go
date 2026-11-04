@@ -50,6 +50,9 @@ func Load(path string) (Config, error) {
 	if url := os.Getenv("ONEAGENT_DATABASE_URL"); url != "" {
 		cfg.Database.URL = url
 	}
+	if name := os.Getenv("ONEAGENT_MACHINE"); name != "" {
+		cfg.Machine = name
+	}
 	if cfg.Machine == "" {
 		if cfg.Machine, err = os.Hostname(); err != nil {
 			return cfg, err

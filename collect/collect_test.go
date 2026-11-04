@@ -8,7 +8,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"oneagent/internal/config"
+	"github.com/AllenXu93/oneAgent/config"
 )
 
 const claudeSample = `{"type":"user","timestamp":"2024-01-01T10:00:00Z","message":{"content":"Fix the login bug"},"cwd":"/work/app"}

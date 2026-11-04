@@ -1,6 +1,6 @@
 # oneAgent 设计
 
-状态：阶段 1 到 3 已写完，CI 用假 CLI 和真实 Postgres 验证；真实 CLI 和真实多机尚未验证。日期：2026-11-04。
+状态：阶段 1 到 3 已写完。Claude Code 已用真实 CLI 和本地 Postgres 验证；Codex、agy 和真实多机尚未验证。日期：2026-11-04。
 
 一个二进制同时负责管理和采集：用一套命令启动 Claude、Codex、agy，采集本机 session，由 daemon 写入远程数据库，CLI 查询本机或远程。它是独立工具，代码不依赖 Senate；Senate 通过它的命令或 API 使用它。
 
@@ -87,7 +87,7 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 ## 5. 命令
 
 ```sh
-run --engine claude|codex|agy [--cwd DIR] [--model M] [--resume ID] [--name NAME]
+run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID] [--name NAME]
     [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
 list
 show S
@@ -104,6 +104,15 @@ daemon
 - `read` 返回 `next_cursor`，下次传给 `--after` 只取新内容。
 - `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮，只有 Codex 支持）、`queued`（当前这一轮结束后执行）、`started`（session 原本空闲，开始新一轮）。
 - `--resume` 遇到本工具正在运行的同一原生 session 时拒绝。可能仍在运行的手动 session 到阶段 2 才能判断。
+
+`--effort` 是统一的思考强度：`low`、`medium`、`high`、`xhigh`、`max`，不写就用 CLI 的默认值，整个 session 的每一轮都生效。Codex 没有 `max`，按 `xhigh` 运行。
+
+## 5.1 嵌入其他程序
+
+oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
+
+- 拉起：宿主把子命令的参数交给 `cli.Main(args, stdout, stderr)`，并设置 `cli.SelfArgs`，让 worker 能回到宿主的这个子命令。
+- 采集：宿主在常驻进程里调用 `cli.RunDaemon(ctx, cfg, stateDir, backend, stderr)`。`backend` 可以是 `*store.Store`，也可以是宿主自己的实现，比如把数据发给自己的服务端，这样机器不用直连数据库。
 
 ## 6. 审批
 

@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"oneagent/internal/cli"
+	"github.com/AllenXu93/oneAgent/cli"
 )
 
 func main() {

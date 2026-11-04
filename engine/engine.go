@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type Request struct {
 	Bin    string
 	CWD    string
 	Model  string
+	Effort string
 	Resume string
 	Prompt string
 	Env    []string
@@ -60,6 +62,14 @@ type Turn struct {
 // approval mode belongs in an optional interface, the way Steer is optional.
 type Engine interface {
 	Start(ctx context.Context, req Request, sink Sink) (*Turn, error)
+}
+
+// Efforts is the one scale of reasoning effort across engines, weakest first.
+var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// ValidEffort reports whether effort is empty, meaning the CLI's default, or on the scale.
+func ValidEffort(effort string) bool {
+	return effort == "" || slices.Contains(Efforts, effort)
 }
 
 // Lookup returns the engine for a CLI name.

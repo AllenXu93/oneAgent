@@ -19,8 +19,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"oneagent/internal/engine"
-	"oneagent/internal/store"
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 const (
@@ -32,7 +33,7 @@ const (
 
 const help = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/Linux）
 
-  oneagent run --engine claude|codex|agy [--cwd DIR] [--model M] [--resume ID]
+  oneagent run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID]
                [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
   oneagent list [--remote [--machine M] [--limit N]]
   oneagent show [--remote] S
@@ -41,6 +42,8 @@ const help = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/L
   oneagent stop [--machine M] S
   oneagent daemon
 
+--effort 是统一的思考强度：low、medium、high、xhigh、max，不写就用 CLI 的默认值。
+Codex 没有 max，会按 xhigh 运行。
 --remote 查共享数据库，S 写成 machine:engine:native_id。
 --machine 让那台机器的 daemon 执行命令，S 是 managed_id；run 必须带 --cwd，不能用 --bin。
 
@@ -54,7 +57,17 @@ type options struct {
 	json   bool
 }
 
-// Main runs the CLI and returns the process exit code.
+// SelfArgs is what comes before a command when this program runs itself. A host that
+// embeds oneagent as a subcommand sets it once at startup, for example to
+// []string{"session"} when it passes "myhost session ..." to Main.
+var SelfArgs []string
+
+func selfArgs(args ...string) []string {
+	return append(append([]string{}, SelfArgs...), args...)
+}
+
+// Main runs the CLI and returns the process exit code. A host calls it with the
+// arguments after its own subcommand.
 func Main(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stdout, help)
@@ -125,6 +138,7 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	engineName := fs.String("engine", "", "claude|codex|agy")
 	cwd := fs.String("cwd", "", "工作目录")
 	model := fs.String("model", "", "模型")
+	effort := fs.String("effort", "", "思考强度")
 	resume := fs.String("resume", "", "原生 Session ID")
 	name := fs.String("name", "", "名称")
 	bin := fs.String("bin", "", "CLI 二进制")
@@ -140,6 +154,9 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	if _, err := engine.Lookup(*engineName); err != nil {
 		return err
 	}
+	if !engine.ValidEffort(*effort) {
+		return fmt.Errorf("不支持的思考强度 %q，可选 %s", *effort, strings.Join(engine.Efforts, "、"))
+	}
 	if strings.HasPrefix(*resume, "-") || strings.HasPrefix(*model, "-") {
 		return errors.New("--resume 和 --model 不能以 - 开头")
 	}
@@ -154,7 +171,7 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 		if !filepath.IsAbs(*cwd) {
 			return errors.New("--machine 需要 --cwd，且必须是对方机器上的绝对路径")
 		}
-		return dispatch(*machine, remoteCommand{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Resume: *resume, Name: *name, Prompt: prompt}, opts, stdout)
+		return dispatch(*machine, remoteCommand{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Name: *name, Prompt: prompt}, opts, stdout)
 	}
 	dir, err := resolveDir(*cwd)
 	if err != nil {
@@ -173,10 +190,13 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 			return err
 		}
 	}
-	host, _ := os.Hostname()
+	cfg, err := config.Load(opts.config)
+	if err != nil {
+		return err
+	}
 	session := Session{
-		Machine: host, Origin: originManaged, Name: *name, Engine: *engineName,
-		CWD: dir, Binary: binary, Model: *model, NativeID: *resume, ResumedFrom: *resume,
+		Machine: cfg.Machine, Origin: originManaged, Name: *name, Engine: *engineName,
+		CWD: dir, Binary: binary, Model: *model, Effort: *effort, NativeID: *resume, ResumedFrom: *resume,
 		Status: statusStarting, Queue: []string{prompt},
 	}
 	if err = createSession(root, &session); err != nil {
@@ -298,7 +318,7 @@ func spawnWorker(root, id string) error {
 		return err
 	}
 	defer diagnostics.Close()
-	cmd := exec.Command(exe, "__worker", "--state-dir", root, id)
+	cmd := exec.Command(exe, selfArgs("__worker", "--state-dir", root, id)...)
 	cmd.Stdout = diagnostics
 	cmd.Stderr = diagnostics
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

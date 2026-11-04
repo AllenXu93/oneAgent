@@ -414,11 +414,22 @@ func (t *codexTurn) begin(ctx context.Context, rpc *codexRPC, req Request) error
 	thread := t.threadID
 	t.mu.Unlock()
 	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt), "cwd": req.CWD, "clientUserMessageId": messageID()}
+	if effort := codexEffort(req.Effort); effort != "" {
+		turnParams["effort"] = effort
+	}
 	if err := rpc.call(ctx, "turn/start", turnParams, &started); err != nil {
 		return fmt.Errorf("codex app-server turn/start: %w", err)
 	}
 	t.setTurn(started.Turn.ID)
 	return nil
+}
+
+// Codex's scale stops at xhigh.
+func codexEffort(effort string) string {
+	if effort == "max" {
+		return "xhigh"
+	}
+	return effort
 }
 
 func codexInput(text string) []map[string]any {
