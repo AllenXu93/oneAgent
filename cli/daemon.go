@@ -199,7 +199,7 @@ func (d *daemon) syncFile(ctx context.Context, source collect.Source) error {
 	ref := store.Ref{Machine: d.cfg.Machine, Engine: source.Engine, NativeID: source.NativeID}
 	// A plain file shorter than our offset was replaced, so start over. Compressed
 	// sizes say nothing about the offset, and compression keeps the same bytes.
-	if source.Path == state.Path && info.Size() < state.Offset && filepath.Ext(source.Path) != ".zst" {
+	if source.Path == state.Path && info.Size() < state.Offset && !source.Compressed {
 		if err = d.store.DeleteSession(ctx, ref); err != nil {
 			return err
 		}

@@ -122,7 +122,7 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 
 - `run --approval` 目前只接受 `bypass`。
 - `status` 预留 `blocked`。
-- 审批以可选能力接入引擎，和 `Turn.Steer` 一样，不改 `Engine` 接口。Codex 发来的未处理请求已经会写入 transcript 并回错误，不会静默卡住。
+- 审批以可选能力接入引擎，和 `Turn.Steer` 一样，不改 `Driver` 接口。Codex 发来的未处理请求已经会写入 transcript 并回错误，不会静默卡住。
 
 ## 7. 待处理
 

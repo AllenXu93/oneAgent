@@ -1,0 +1,170 @@
+package engine
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+type codexSessions struct{}
+
+func (codexSessions) DefaultRoot() string {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".codex")
+}
+
+var codexUUID = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func (codexSessions) Discover(root string) ([]SessionFile, error) {
+	byID := map[string]SessionFile{}
+	for _, dir := range []string{"sessions", "archived_sessions"} {
+		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return nil
+			}
+			name := entry.Name()
+			compressed := strings.HasSuffix(name, ".jsonl.zst")
+			if !compressed && !strings.HasSuffix(name, ".jsonl") {
+				return nil
+			}
+			stem := strings.TrimSuffix(strings.TrimSuffix(name, ".zst"), ".jsonl")
+			id := codexUUID.FindString(stem)
+			if id == "" {
+				id = stem
+			}
+			// Codex prefers the plain form while both exist.
+			if existing, ok := byID[id]; !ok || (existing.Compressed && !compressed) {
+				byID[id] = SessionFile{NativeID: id, Path: path, Compressed: compressed}
+			}
+			return nil
+		})
+	}
+	files := make([]SessionFile, 0, len(byID))
+	for _, file := range byID {
+		files = append(files, file)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].NativeID < files[j].NativeID })
+	return files, nil
+}
+
+type zstdFile struct {
+	io.ReadCloser
+	file *os.File
+}
+
+func (z zstdFile) Close() error {
+	_ = z.ReadCloser.Close()
+	return z.file.Close()
+}
+
+// Open decompresses old rollouts. Offsets count decompressed bytes, which stay valid
+// when Codex compresses a rollout.
+func (codexSessions) Open(path string) (io.ReadCloser, error) {
+	f, err := os.Open(path)
+	if err != nil || !strings.HasSuffix(path, ".zst") {
+		return f, err
+	}
+	decoder, err := zstd.NewReader(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return zstdFile{decoder.IOReadCloser(), f}, nil
+}
+
+// Codex adds these to the user role itself; they are not what the user typed.
+var codexInjected = []string{"<environment_context>", "<user_instructions>", "<permissions instructions>", "# AGENTS.md instructions"}
+
+func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
+	var row struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Payload   struct {
+			Type    string `json:"type"`
+			CWD     string `json:"cwd"`
+			Role    string `json:"role"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			Summary []struct {
+				Text string `json:"text"`
+			} `json:"summary"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+			Input     json.RawMessage `json:"input"`
+			CallID    string          `json:"call_id"`
+			Output    json.RawMessage `json:"output"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &row) != nil {
+		return nil, time.Time{}
+	}
+	at := parseTime(row.Timestamp)
+	p := row.Payload
+	switch row.Type {
+	case "session_meta", "turn_context":
+		if p.CWD != "" {
+			meta.CWD = p.CWD
+		}
+		return nil, at
+	case "response_item":
+	default:
+		return nil, at
+	}
+	switch p.Type {
+	case "message":
+		var text strings.Builder
+		for _, block := range p.Content {
+			text.WriteString(block.Text)
+		}
+		value := text.String()
+		switch {
+		case value == "":
+		case p.Role == "assistant":
+			return []Event{{Type: "text", Text: value}}, at
+		case p.Role == "user":
+			for _, prefix := range codexInjected {
+				if strings.HasPrefix(strings.TrimSpace(value), prefix) {
+					return nil, at
+				}
+			}
+			return []Event{{Type: "user", Text: value}}, at
+		}
+	case "reasoning":
+		parts := make([]string, 0, len(p.Summary))
+		for _, part := range p.Summary {
+			parts = append(parts, part.Text)
+		}
+		if len(parts) > 0 {
+			return []Event{{Type: "thinking", Text: strings.Join(parts, "\n")}}, at
+		}
+	case "function_call", "custom_tool_call":
+		input := p.Arguments
+		if len(input) == 0 {
+			input = p.Input
+		}
+		return []Event{{Type: "tool_use", Tool: p.Name, CallID: p.CallID, Input: codexToolInput(input)}}, at
+	case "function_call_output", "custom_tool_call_output":
+		return []Event{{Type: "tool_result", CallID: p.CallID, Output: flexibleText(p.Output)}}, at
+	}
+	return nil, at
+}
+
+// Codex stores function arguments as a JSON document inside a JSON string.
+func codexToolInput(raw json.RawMessage) json.RawMessage {
+	var text string
+	if json.Unmarshal(raw, &text) == nil && json.Valid([]byte(text)) {
+		return json.RawMessage(text)
+	}
+	return raw
+}

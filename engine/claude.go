@@ -1,16 +1,39 @@
-//go:build darwin || linux
-
 package engine
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
+	"fmt"
+	"slices"
+	"strings"
 )
 
-type claudeEngine struct{}
+func init() { Register(claudeDriver{}) }
+
+type claudeDriver struct{}
+
+func (claudeDriver) ID() string          { return "claude" }
+func (claudeDriver) DisplayName() string { return "Claude Code" }
+func (claudeDriver) Command() string     { return "claude" }
+
+func (claudeDriver) Capabilities() Capabilities {
+	return Capabilities{
+		Steer:        SteerQueued, // becomes native with stream-json input
+		Fork:         true,
+		SystemPrompt: true,
+		NoTools:      true,
+		Images:       true,
+		Efforts:      slices.Clone(Efforts),
+		ModelSwitch:  true,
+	}
+}
+
+func (claudeDriver) Models(context.Context, string, []string) Catalog {
+	return Catalog{Source: "unavailable"}
+}
+
+func (claudeDriver) Sessions() SessionFiles { return claudeSessions{} }
 
 func claudeArgs(req Request) []string {
 	args := []string{
@@ -24,6 +47,15 @@ func claudeArgs(req Request) []string {
 	if req.Resume != "" {
 		args = append(args, "--resume", req.Resume)
 	}
+	if req.Fork {
+		args = append(args, "--fork-session")
+	}
+	if req.SystemPrompt != "" {
+		args = append(args, "--system-prompt", req.SystemPrompt)
+	}
+	if req.NoTools {
+		args = append(args, "--tools", "", "--strict-mcp-config")
+	}
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
@@ -33,72 +65,70 @@ func claudeArgs(req Request) []string {
 	return args
 }
 
-func (claudeEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	// The prompt goes through stdin: it may be long, or start with a dash. A file
-	// rather than a pipe, so the CLI does not depend on this worker.
-	var stdin *os.File
-	if req.Adopt == nil {
-		path := filepath.Join(req.Dir, "prompt")
-		if err := os.WriteFile(path, []byte(req.Prompt), 0600); err != nil {
-			return nil, err
-		}
-		var err error
-		if stdin, err = os.Open(path); err != nil {
-			return nil, err
-		}
-		defer stdin.Close()
+// Claude Code takes local images through its Read tool, so the prompt names them.
+func claudePrompt(req Request) string {
+	if len(req.Images) == 0 {
+		return req.Prompt
 	}
-	p, err := launch(req, sink, claudeArgs(req), stdin)
-	if err != nil {
+	return req.Prompt + "\n\nLocal image files, to read with the Read tool:\n- " + strings.Join(req.Images, "\n- ")
+}
+
+func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	if err := checkRequest(d.ID(), d.Capabilities(), req); err != nil {
 		return nil, err
 	}
-	var parser claudeParser
-	p.follow(ctx, func(line []byte) {
-		events, native := parser.feed(line)
-		if native != "" {
-			sink.NativeID(native)
-		}
-		for _, event := range events {
-			sink.Event(event)
-		}
-	})
-	done := make(chan Result, 1)
-	go func() {
-		<-p.done
-		done <- Result{Err: parser.outcome(p.err)}
-	}()
-	return &Turn{Done: done}, nil
+	if req.NoTools && len(req.Images) > 0 {
+		return nil, fmt.Errorf("%w: claude 读图片要用 Read 工具，不能和无工具模式一起用", ErrUnsupported)
+	}
+	return oneShot(ctx, req, sink, claudeArgs(req), claudePrompt(req), &claudeParser{resume: req.Resume})
 }
 
 // claudeParser reads `claude -p --output-format stream-json` lines.
 type claudeParser struct {
+	resume    string
 	sawResult bool
 	failure   string
+	rejected  bool
+	output    string
+	model     string
 }
 
-// outcome prefers the CLI's reported failure, since it also exits nonzero on one
+// Finish prefers the CLI's reported failure, since it also exits nonzero on one
 // and "exit status 1" says less.
-func (c *claudeParser) outcome(procErr error) error {
-	if c.failure != "" {
-		return errors.New(c.failure)
+func (c *claudeParser) Finish(procErr error) Result {
+	result := Result{Output: c.output, Model: c.model}
+	switch {
+	case c.failure != "":
+		result.Err = errors.New(c.failure)
+	case procErr != nil:
+		result.Err = procErr
+		c.rejected = c.rejected || c.rejects(procErr.Error())
+	case !c.sawResult:
+		result.Err = errors.New("claude 没有输出 result 事件")
 	}
-	if procErr != nil {
-		return procErr
+	if c.rejected {
+		result.Err = sessionInvalid{result.Err}
 	}
-	if !c.sawResult {
-		return errors.New("claude 没有输出 result 事件")
-	}
-	return nil
+	return result
 }
 
-func (c *claudeParser) feed(line []byte) (events []Event, native string) {
+// rejects reports whether text is the CLI refusing the ID this turn resumes. Checked
+// against claude 2.1.318, which reports it in the result's errors and on stderr.
+func (c *claudeParser) rejects(text string) bool {
+	return c.resume != "" && strings.Contains(text, "No conversation found with session ID: "+c.resume)
+}
+
+func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 	var msg struct {
-		Type      string `json:"type"`
-		Subtype   string `json:"subtype"`
-		SessionID string `json:"session_id"`
-		Result    string `json:"result"`
-		IsError   bool   `json:"is_error"`
+		Type      string   `json:"type"`
+		Subtype   string   `json:"subtype"`
+		SessionID string   `json:"session_id"`
+		Model     string   `json:"model"`
+		Result    string   `json:"result"`
+		IsError   bool     `json:"is_error"`
+		Errors    []string `json:"errors"`
 		Message   struct {
+			Model   string `json:"model"`
 			Content []struct {
 				Type      string          `json:"type"`
 				Text      string          `json:"text"`
@@ -116,7 +146,14 @@ func (c *claudeParser) feed(line []byte) (events []Event, native string) {
 	}
 	native = msg.SessionID
 	switch msg.Type {
+	case "system":
+		if msg.Model != "" {
+			c.model = msg.Model
+		}
 	case "assistant", "user":
+		if msg.Message.Model != "" {
+			c.model = msg.Message.Model
+		}
 		for _, block := range msg.Message.Content {
 			switch block.Type {
 			case "text":
@@ -135,12 +172,14 @@ func (c *claudeParser) feed(line []byte) (events []Event, native string) {
 		}
 	case "result":
 		c.sawResult = true
-		c.failure = ""
+		c.failure, c.output, c.rejected = "", msg.Result, false
 		if msg.IsError {
+			c.output = ""
 			c.failure = msg.Result
 			if c.failure == "" {
 				c.failure = "claude turn failed: " + msg.Subtype
 			}
+			c.rejected = c.rejects(strings.Join(msg.Errors, "\n"))
 			events = append(events, Event{Type: "error", Text: c.failure})
 		}
 	}
@@ -163,13 +202,4 @@ func claudeResultText(raw json.RawMessage) string {
 		return text
 	}
 	return string(raw)
-}
-
-func firstErr(errs ...error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

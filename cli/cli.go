@@ -36,9 +36,9 @@ const (
 	resumeQuietPeriod = 2 * time.Minute
 )
 
-const help = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/Linux）
+const helpFormat = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/Linux）
 
-  oneagent run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]]
+  oneagent run --engine %s [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]]
                [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
   oneagent list [--remote [--machine M] [--limit N]]
   oneagent show [--remote] S
@@ -56,6 +56,10 @@ Codex 没有 max，会按 xhigh 运行。
 每个命令都接受 --json、--state-dir DIR 和 --config PATH，选项须写在位置参数之前。
 以 - 开头的任务文本写在 -- 之后。
 `
+
+func help() string {
+	return fmt.Sprintf(helpFormat, strings.Join(engine.IDs(), "|"))
+}
 
 type options struct {
 	state  string
@@ -76,12 +80,12 @@ func selfArgs(args ...string) []string {
 // arguments after its own subcommand.
 func Main(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stdout, help)
+		fmt.Fprint(stdout, help())
 		return 0
 	}
 	command, rest := args[0], args[1:]
 	if command == "help" || command == "--help" || command == "-h" {
-		fmt.Fprint(stdout, help)
+		fmt.Fprint(stdout, help())
 		return 0
 	}
 	opts := &options{}
@@ -109,7 +113,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		err = fmt.Errorf("未知命令 %q；运行 oneagent help", command)
 	}
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(stdout, help)
+		fmt.Fprint(stdout, help())
 		return 0
 	}
 	if err != nil {
@@ -143,7 +147,7 @@ func output(value any, opts *options, stdout io.Writer) error {
 
 func runCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("run", opts)
-	engineName := fs.String("engine", "", "claude|codex|agy")
+	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
 	cwd := fs.String("cwd", "", "工作目录")
 	model := fs.String("model", "", "模型")
 	effort := fs.String("effort", "", "思考强度")
@@ -288,14 +292,11 @@ func resolveDir(path string) (string, error) {
 }
 
 func resolveBinary(engineName, bin string) (string, error) {
-	if bin == "" {
-		bin = engineName
-	}
-	path, err := exec.LookPath(bin)
+	driver, err := engine.Lookup(engineName)
 	if err != nil {
-		return "", fmt.Errorf("找不到 %s CLI（可用 --bin 指定）: %w", engineName, err)
+		return "", err
 	}
-	return filepath.Abs(path)
+	return engine.Binary(driver, bin)
 }
 
 // refuseLiveResume stops a second process from writing into a conversation that is

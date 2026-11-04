@@ -178,18 +178,17 @@ func TestReadCompressedKeepsOffsets(t *testing.T) {
 func TestDiscover(t *testing.T) {
 	root := t.TempDir()
 	var cfg config.Config
-	cfg.Collect.ClaudeDir = filepath.Join(root, "claude")
-	cfg.Collect.CodexDir = filepath.Join(root, "codex")
-	cfg.Collect.AgyDir = filepath.Join(root, "agy")
+	claudeDir, codexDir, agyDir := filepath.Join(root, "claude"), filepath.Join(root, "codex"), filepath.Join(root, "agy")
+	cfg.Collect.Dirs = map[string]string{"claude": claudeDir, "codex": codexDir, "agy": agyDir}
 	uuid := "019a0000-0000-7000-8000-000000000001"
-	writeFile(t, filepath.Join(cfg.Collect.ClaudeDir, "projects", "p", "c1.jsonl"), claudeSample)
-	writeFile(t, filepath.Join(cfg.Collect.ClaudeDir, "projects", "p", "c1", "subagents", "agent.jsonl"), claudeSample)
-	day := filepath.Join(cfg.Collect.CodexDir, "sessions", "2024", "01", "01")
+	writeFile(t, filepath.Join(claudeDir, "projects", "p", "c1.jsonl"), claudeSample)
+	writeFile(t, filepath.Join(claudeDir, "projects", "p", "c1", "subagents", "agent.jsonl"), claudeSample)
+	day := filepath.Join(codexDir, "sessions", "2024", "01", "01")
 	writeFile(t, filepath.Join(day, "rollout-2024-01-01T10-00-00-"+uuid+".jsonl"), codexSample)
 	writeFile(t, filepath.Join(day, "rollout-2024-01-01T10-00-00-"+uuid+".jsonl.zst"), "x")
-	writeFile(t, filepath.Join(cfg.Collect.AgyDir, "brain", "a1", ".system_generated", "logs", "transcript.jsonl"), agySample)
-	writeFile(t, filepath.Join(cfg.Collect.AgyDir, "history.jsonl"), `{"conversationId":"a1","workspace":"/old"}`+"\n")
-	writeFile(t, filepath.Join(cfg.Collect.AgyDir, "cache", "last_conversations.json"), `{"/new":"a1"}`)
+	writeFile(t, filepath.Join(agyDir, "brain", "a1", ".system_generated", "logs", "transcript.jsonl"), agySample)
+	writeFile(t, filepath.Join(agyDir, "history.jsonl"), `{"conversationId":"a1","workspace":"/old"}`+"\n")
+	writeFile(t, filepath.Join(agyDir, "cache", "last_conversations.json"), `{"/new":"a1"}`)
 	sources, err := Discover(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -197,10 +196,26 @@ func TestDiscover(t *testing.T) {
 	if len(sources) != 3 {
 		t.Fatalf("sources = %+v", sources)
 	}
-	if sources[0].NativeID != "c1" || sources[1].NativeID != uuid || strings.HasSuffix(sources[1].Path, ".zst") {
+	byEngine := map[string]Source{}
+	for _, source := range sources {
+		byEngine[source.Engine] = source
+	}
+	if byEngine["claude"].NativeID != "c1" || byEngine["codex"].NativeID != uuid || strings.HasSuffix(byEngine["codex"].Path, ".zst") {
 		t.Fatalf("sources = %+v", sources)
 	}
-	if sources[2].NativeID != "a1" || sources[2].CWD != "/new" {
-		t.Fatalf("agy = %+v", sources[2])
+	if byEngine["agy"].NativeID != "a1" || byEngine["agy"].CWD != "/new" {
+		t.Fatalf("agy = %+v", byEngine["agy"])
+	}
+	if err = os.Remove(byEngine["codex"].Path); err != nil {
+		t.Fatal(err)
+	}
+	sources, err = Discover(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range sources {
+		if source.Engine == "codex" && !source.Compressed {
+			t.Fatalf("codex = %+v", source)
+		}
 	}
 }

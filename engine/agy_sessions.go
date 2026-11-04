@@ -1,0 +1,105 @@
+package engine
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type agySessions struct{ plainFiles }
+
+func (agySessions) DefaultRoot() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".gemini", "antigravity-cli")
+}
+
+// agy encrypts its conversation stream. Its brain transcript is the plaintext record;
+// the workspace comes from two index files, the cache being newer.
+func (agySessions) Discover(root string) ([]SessionFile, error) {
+	entries, err := os.ReadDir(filepath.Join(root, "brain"))
+	if err != nil {
+		return nil, nil
+	}
+	workspaces := agyWorkspaces(root)
+	var files []SessionFile
+	for _, entry := range entries {
+		path := filepath.Join(root, "brain", entry.Name(), ".system_generated", "logs", "transcript.jsonl")
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, SessionFile{NativeID: entry.Name(), Path: path, CWD: workspaces[entry.Name()]})
+	}
+	return files, nil
+}
+
+func agyWorkspaces(root string) map[string]string {
+	out := map[string]string{}
+	if f, err := os.Open(filepath.Join(root, "history.jsonl")); err == nil {
+		defer f.Close()
+		reader := bufio.NewReader(f)
+		for {
+			line, err := reader.ReadBytes('\n')
+			var row struct {
+				ConversationID string `json:"conversationId"`
+				Workspace      string `json:"workspace"`
+			}
+			if json.Unmarshal(line, &row) == nil && row.ConversationID != "" && row.Workspace != "" {
+				out[row.ConversationID] = row.Workspace
+			}
+			if err != nil {
+				break
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "cache", "last_conversations.json")); err == nil {
+		var byWorkspace map[string]string
+		if json.Unmarshal(data, &byWorkspace) == nil {
+			for workspace, id := range byWorkspace {
+				out[id] = workspace
+			}
+		}
+	}
+	return out
+}
+
+func (agySessions) ParseLine(line []byte, _ *SessionMeta) ([]Event, time.Time) {
+	var row struct {
+		Source    string `json:"source"`
+		Type      string `json:"type"`
+		CreatedAt string `json:"created_at"`
+		Content   string `json:"content"`
+		Thinking  string `json:"thinking"`
+		ToolCalls []struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		} `json:"tool_calls"`
+	}
+	if json.Unmarshal(line, &row) != nil {
+		return nil, time.Time{}
+	}
+	at := parseTime(row.CreatedAt)
+	var events []Event
+	switch row.Source {
+	case "USER_EXPLICIT":
+		if row.Content != "" {
+			events = append(events, Event{Type: "user", Text: row.Content})
+		}
+	case "MODEL":
+		if row.Thinking != "" {
+			events = append(events, Event{Type: "thinking", Text: row.Thinking})
+		}
+		if row.Content != "" {
+			events = append(events, Event{Type: "text", Text: row.Content})
+		}
+		for _, call := range row.ToolCalls {
+			events = append(events, Event{Type: "tool_use", Tool: call.Name, Input: call.Args})
+		}
+	case "SYSTEM":
+		if row.Content != "" {
+			events = append(events, Event{Type: "status", Tool: row.Type, Text: row.Content})
+		}
+	}
+	return events, at
+}

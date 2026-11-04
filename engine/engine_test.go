@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package engine
 
 import (
@@ -11,28 +9,28 @@ import (
 
 func TestClaudeParser(t *testing.T) {
 	var p claudeParser
-	if err := p.outcome(nil); err == nil {
+	if err := p.Finish(nil).Err; err == nil {
 		t.Fatal("no result must be a failure")
 	}
-	_, native := p.feed([]byte(`{"type":"system","subtype":"init","session_id":"s1"}`))
+	_, native := p.Feed([]byte(`{"type":"system","subtype":"init","session_id":"s1"}`))
 	if native != "s1" {
 		t.Fatalf("native = %q", native)
 	}
-	events, _ := p.feed([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"ls"}}]}}`))
+	events, _ := p.Feed([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"ls"}}]}}`))
 	if len(events) != 2 || events[0].Text != "hi" || events[1].Tool != "Bash" {
 		t.Fatalf("assistant events = %+v", events)
 	}
-	events, _ = p.feed([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"a.txt"}]}]}}`))
+	events, _ = p.Feed([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"a.txt"}]}]}}`))
 	if len(events) != 1 || events[0].Output != "a.txt" {
 		t.Fatalf("tool result events = %+v", events)
 	}
-	p.feed([]byte(`not json`))
-	p.feed([]byte(`{"type":"result","subtype":"success","session_id":"s2","result":"hi"}`))
-	if err := p.outcome(nil); err != nil {
+	p.Feed([]byte(`not json`))
+	p.Feed([]byte(`{"type":"result","subtype":"success","session_id":"s2","result":"hi"}`))
+	if err := p.Finish(nil).Err; err != nil {
 		t.Fatal(err)
 	}
-	events, _ = p.feed([]byte(`{"type":"result","is_error":true,"result":"boom"}`))
-	if err := p.outcome(nil); err == nil || err.Error() != "boom" || len(events) != 1 {
+	events, _ = p.Feed([]byte(`{"type":"result","is_error":true,"result":"boom"}`))
+	if err := p.Finish(nil).Err; err == nil || err.Error() != "boom" || len(events) != 1 {
 		t.Fatalf("outcome = %v, events = %+v", err, events)
 	}
 }
@@ -50,7 +48,7 @@ func TestAgyParserJoinsDeltas(t *testing.T) {
 	var all []Event
 	native := ""
 	for _, line := range lines {
-		events, id := p.feed([]byte(line))
+		events, id := p.Feed([]byte(line))
 		all = append(all, events...)
 		if id != "" {
 			native = id
@@ -62,11 +60,11 @@ func TestAgyParserJoinsDeltas(t *testing.T) {
 	if len(all) != 3 || all[0].Text != "hello" || all[1].Type != "tool_use" || all[2].Type != "tool_result" {
 		t.Fatalf("events = %+v", all)
 	}
-	if err := p.outcome(nil); err != nil {
+	if err := p.Finish(nil).Err; err != nil {
 		t.Fatal(err)
 	}
-	p.feed([]byte(`{"event":"result","result":{"status":"ERROR","error":"bad"}}`))
-	if err := p.outcome(nil); err == nil || err.Error() != "bad" {
+	p.Feed([]byte(`{"event":"result","result":{"status":"ERROR","error":"bad"}}`))
+	if err := p.Finish(nil).Err; err == nil || err.Error() != "bad" {
 		t.Fatalf("outcome = %v", err)
 	}
 }
@@ -87,7 +85,7 @@ func TestCodexTurnFiltersOtherTurns(t *testing.T) {
 		done:     make(chan struct{}),
 	}
 	note := func(method, params string) codexNotification {
-		return codexNotification{method, json.RawMessage(params)}
+		return codexNotification{method: method, params: json.RawMessage(params)}
 	}
 	// This arrives before turn/start returns and must not be lost.
 	turn.notify(note("item/completed", `{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","text":"early"}}`))
@@ -117,7 +115,7 @@ func TestCodexAdoptFindsTurnFromReplay(t *testing.T) {
 		done:     make(chan struct{}),
 	}
 	note := func(method, params string) codexNotification {
-		return codexNotification{method, json.RawMessage(params)}
+		return codexNotification{method: method, params: json.RawMessage(params)}
 	}
 	turn.notify(note("turn/started", `{"threadId":"child","turn":{"id":"u9"}}`))
 	turn.notify(note("turn/started", `{"threadId":"t1","turn":{"id":"u1"}}`))

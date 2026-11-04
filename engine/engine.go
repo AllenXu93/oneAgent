@@ -1,10 +1,13 @@
 // Package engine runs one agent turn through an installed CLI and normalizes its events.
+// Everything specific to one CLI lives in its driver files; see registry.go.
 package engine
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"time"
 )
@@ -22,6 +25,9 @@ type Event struct {
 	CallID string          `json:"call_id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
 	Output string          `json:"output,omitempty"`
+	// Raw is the CLI's line this event came from. It is for a host's live callback
+	// and never reaches the transcript.
+	Raw json.RawMessage `json:"-"`
 }
 
 // Request describes one turn. Resume is the CLI's native session ID.
@@ -33,23 +39,49 @@ type Request struct {
 	Resume string
 	Prompt string
 	Env    []string
-	// Dir is an existing private directory for this turn's process files.
+	// Dir is an existing private directory for this turn's process files. Empty means
+	// attached mode: plain pipes, no process files, no takeover.
 	Dir string
 	// Adopt, when set, takes over a turn an earlier worker started in Dir.
-	Adopt *Proc
+	Adopt        *Proc
+	SystemPrompt string
+	Images       []string
+	// NoTools and Fork fail before the CLI starts if the driver cannot honor them.
+	NoTools bool
+	Fork    bool // branch from Resume into a new native session
 }
 
-// Sink receives a running turn's output.
+// Sink receives a running turn's output. Unset callbacks are skipped.
 type Sink struct {
 	Event    func(Event)
 	NativeID func(string)
-	// Proc records the started process, so a later worker can take it over.
+	// Proc records the started process, so a later worker can take it over. Attached
+	// mode has nothing to take over and does not call it.
 	Proc func(Proc)
+}
+
+func (s Sink) withDefaults() Sink {
+	if s.Event == nil {
+		s.Event = func(Event) {}
+	}
+	if s.NativeID == nil {
+		s.NativeID = func(string) {}
+	}
+	if s.Proc == nil {
+		s.Proc = func(Proc) {}
+	}
+	return s
 }
 
 // Result is a turn's terminal value. Canceling the context ends the turn.
 type Result struct {
-	Err error
+	Err error // wraps ErrSessionInvalid when the CLI rejected the resumed ID
+	// Output is the final reply from the CLI's terminal result. It is empty when there
+	// was none or the turn failed, and is never assembled from process text.
+	Output   string
+	NativeID string
+	Model    string // the model the CLI reports, empty when it reports none
+	Effort   string // the effort after mapping to this CLI's scale
 }
 
 // Turn is a started turn. Steer is nil when the CLI cannot take input mid-turn.
@@ -58,10 +90,66 @@ type Turn struct {
 	Done  <-chan Result
 }
 
-// Engine adapts one agent CLI. All engines run without approvals for now. A later
+var (
+	// ErrSessionInvalid means the CLI explicitly rejected the ID to resume. Transport
+	// and turn failures never wrap it, so a host can safely drop the ID on this error.
+	ErrSessionInvalid = errors.New("engine: resumed session is invalid")
+	// ErrUnsupported means the driver cannot honor the request. No CLI was started.
+	ErrUnsupported = errors.New("engine: not supported")
+)
+
+// sessionInvalid marks a CLI's rejection without changing its message.
+type sessionInvalid struct{ error }
+
+func (e sessionInvalid) Unwrap() error { return e.error }
+
+func (sessionInvalid) Is(target error) bool { return target == ErrSessionInvalid }
+
+// SteerMode says what happens to input sent while a turn runs.
+type SteerMode string
+
+const (
+	SteerNative SteerMode = "native" // joins the running turn
+	SteerQueued SteerMode = "queued" // runs as the next turn
+	SteerNone   SteerMode = "none"
+)
+
+// Capabilities declares what a driver can do.
+type Capabilities struct {
+	Steer        SteerMode
+	Fork         bool
+	SystemPrompt bool
+	NoTools      bool
+	Images       bool
+	Efforts      []string // the reasoning efforts this CLI accepts
+	ModelSwitch  bool     // the next turn of a session can use another model
+}
+
+// Model is one entry of a Catalog.
+type Model struct {
+	ID      string
+	Name    string
+	Efforts []string // empty when unknown
+	Images  bool
+}
+
+// Catalog lists the models a CLI offers. Source is cli, config, builtin or unavailable.
+type Catalog struct {
+	Models  []Model
+	Default string
+	Source  string
+}
+
+// Driver adapts one agent CLI. All drivers run without approvals for now. A later
 // approval mode belongs in an optional interface, the way Steer is optional.
-type Engine interface {
+type Driver interface {
+	ID() string // "claude"
+	DisplayName() string
+	Command() string // the default binary name
+	Capabilities() Capabilities
 	Start(ctx context.Context, req Request, sink Sink) (*Turn, error)
+	Models(ctx context.Context, bin string, env []string) Catalog
+	Sessions() SessionFiles // nil when the CLI keeps no session files
 }
 
 // Efforts is the one scale of reasoning effort across engines, weakest first.
@@ -72,15 +160,25 @@ func ValidEffort(effort string) bool {
 	return effort == "" || slices.Contains(Efforts, effort)
 }
 
-// Lookup returns the engine for a CLI name.
-func Lookup(name string) (Engine, error) {
-	switch name {
-	case "claude":
-		return claudeEngine{}, nil
-	case "codex":
-		return codexEngine{}, nil
-	case "agy":
-		return agyEngine{}, nil
+// checkRequest refuses what a driver cannot honor. Every Start calls it first, so
+// nothing runs without the restriction the host asked for.
+func checkRequest(id string, caps Capabilities, req Request) error {
+	refuse := func(what string) error { return fmt.Errorf("%w: %s 不支持%s", ErrUnsupported, id, what) }
+	switch {
+	case req.NoTools && !caps.NoTools:
+		return refuse("无工具模式")
+	case req.Fork && !caps.Fork:
+		return refuse("分叉")
+	case req.Fork && req.Resume == "":
+		return fmt.Errorf("%w: 分叉需要 Resume", ErrUnsupported)
+	case req.SystemPrompt != "" && !caps.SystemPrompt:
+		return refuse("系统提示词")
+	case len(req.Images) > 0 && !caps.Images:
+		return refuse("图片")
+	case req.Adopt != nil && req.Dir == "":
+		return fmt.Errorf("%w: 附着模式不能接管", ErrUnsupported)
+	case req.Dir != "" && runtime.GOOS == "windows":
+		return fmt.Errorf("%w: Windows 只支持附着模式", ErrUnsupported)
 	}
-	return nil, fmt.Errorf("不支持的引擎: %s（可选 claude、codex、agy）", name)
+	return nil
 }

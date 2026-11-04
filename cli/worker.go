@@ -33,7 +33,7 @@ const (
 type worker struct {
 	root, id, dir string
 	stderr        io.Writer
-	engine        engine.Engine
+	engine        engine.Driver
 	cancel        context.CancelFunc
 	done          chan struct{}
 

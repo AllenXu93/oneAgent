@@ -1,0 +1,473 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// A driver joins this contract by adding a fixture. A registered driver without one
+// fails the test, so a new CLI cannot skip it.
+type fixture struct {
+	model     string // what Result.Model should say, empty when the CLI does not report one
+	rejects   bool   // the CLI's refusal of a resumed ID is recognized
+	takeover  bool
+	session   map[string]string // sample session files, by path relative to the root
+	sessionID string
+	types     string // the event types the sample gives
+}
+
+var fixtures = map[string]fixture{
+	"claude": {
+		model: fakeModel, rejects: true, takeover: true, sessionID: "c1", types: "user text",
+		session: map[string]string{"projects/p/c1.jsonl": `{"type":"user","timestamp":"2024-01-01T10:00:00Z","cwd":"/work","message":{"content":"hello"}}
+{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","message":{"content":[{"type":"text","text":"hi"}]}}
+`},
+	},
+	"codex": {
+		model: fakeModel, rejects: true, takeover: true, sessionID: "019a0000-0000-7000-8000-000000000001", types: "user text",
+		session: map[string]string{"sessions/2024/01/01/rollout-2024-019a0000-0000-7000-8000-000000000001.jsonl": `{"timestamp":"2024-01-01T10:00:00Z","type":"session_meta","payload":{"cwd":"/work"}}
+{"timestamp":"2024-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"hello"}]}}
+{"timestamp":"2024-01-01T10:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"hi"}]}}
+`},
+	},
+	"agy": {
+		takeover: true, sessionID: "a1", types: "user text",
+		session: map[string]string{"brain/a1/.system_generated/logs/transcript.jsonl": `{"source":"USER_EXPLICIT","created_at":"2024-01-01T10:00:00Z","content":"hello"}
+{"source":"MODEL","created_at":"2024-01-01T10:00:01Z","content":"hi"}
+`},
+	},
+}
+
+func TestMain(m *testing.M) {
+	if kind := os.Getenv("FAKE_CLI"); kind != "" {
+		if run := fakeCLIs[kind]; run != nil {
+			run()
+		} else if slices.Contains(os.Args, "--version") {
+			os.Stdout.WriteString("fake 1.2\nmore\n")
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// harness runs one fake CLI.
+type harness struct {
+	t      *testing.T
+	driver Driver
+	log    string
+	gate   string
+	cwd    string
+	env    []string
+}
+
+func newHarness(t *testing.T, d Driver, mode string) *harness {
+	t.Helper()
+	root := t.TempDir()
+	h := &harness{t: t, driver: d, log: filepath.Join(root, "log"), gate: filepath.Join(root, "gate"), cwd: t.TempDir()}
+	h.env = append(os.Environ(), "FAKE_CLI="+d.ID(), "FAKE_MODE="+mode, "FAKE_LOG="+h.log, "FAKE_GATE="+h.gate)
+	return h
+}
+
+func (h *harness) request(managed bool) Request {
+	h.t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req := Request{Bin: bin, CWD: h.cwd, Env: h.env, Prompt: "hello", Effort: "high"}
+	if managed {
+		req.Dir = h.t.TempDir()
+	}
+	return req
+}
+
+func (h *harness) logged() string {
+	data, _ := os.ReadFile(h.log)
+	return string(data)
+}
+
+// outcome is what a host sees of one turn.
+type outcome struct {
+	mu      sync.Mutex // the takeover test reads a turn that is still running
+	result  Result
+	turn    *Turn
+	events  []Event
+	natives []string
+	procs   []Proc
+}
+
+func (o *outcome) sink(onEvent func()) Sink {
+	return Sink{
+		Event: func(e Event) {
+			o.mu.Lock()
+			o.events = append(o.events, e)
+			o.mu.Unlock()
+			if onEvent != nil {
+				onEvent()
+			}
+		},
+		NativeID: func(id string) {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			o.natives = append(o.natives, id)
+		},
+		Proc: func(p Proc) {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			o.procs = append(o.procs, p)
+		},
+	}
+}
+
+func waitResult(t *testing.T, turn *Turn) Result {
+	t.Helper()
+	select {
+	case result := <-turn.Done:
+		return result
+	case <-time.After(30 * time.Second):
+		t.Fatal("turn did not finish")
+		return Result{}
+	}
+}
+
+// run gives an error from Start as Result.Err: a CLI's failure can surface either way,
+// depending on whether it came before the turn began.
+func (h *harness) run(req Request) *outcome {
+	h.t.Helper()
+	o := &outcome{}
+	turn, err := h.driver.Start(context.Background(), req, o.sink(nil))
+	if err != nil {
+		o.result.Err = err
+		return o
+	}
+	o.turn = turn
+	o.result = waitResult(h.t, turn)
+	return o
+}
+
+func (o *outcome) hasText(text string) bool {
+	return slices.ContainsFunc(o.events, func(e Event) bool { return e.Type == "text" && e.Text == text })
+}
+
+// TestContract runs one table against every registered driver, attached and managed.
+func TestContract(t *testing.T) {
+	cases := []struct {
+		name   string
+		mode   string
+		resume string
+		check  func(t *testing.T, f fixture, h *harness, o *outcome)
+	}{
+		{name: "start", mode: "ok", check: func(t *testing.T, f fixture, h *harness, o *outcome) {
+			if o.result.Err != nil {
+				t.Fatal(o.result.Err)
+			}
+			if o.result.Output != fakeReply {
+				t.Fatalf("Output = %q, want only the terminal result", o.result.Output)
+			}
+			if o.result.NativeID != fakeNewID || !slices.Contains(o.natives, fakeNewID) {
+				t.Fatalf("NativeID = %q, sink got %q", o.result.NativeID, o.natives)
+			}
+			if o.result.Model != f.model {
+				t.Fatalf("Model = %q, want %q", o.result.Model, f.model)
+			}
+			if o.result.Effort != "high" {
+				t.Fatalf("Effort = %q", o.result.Effort)
+			}
+			if !o.hasText(fakeProcess) {
+				t.Fatalf("events = %+v", o.events)
+			}
+			for _, event := range o.events {
+				if !json.Valid(event.Raw) {
+					t.Fatalf("Raw = %q", event.Raw)
+				}
+				data, _ := json.Marshal(event)
+				event.Raw = nil
+				without, _ := json.Marshal(event)
+				if string(data) != string(without) {
+					t.Fatalf("Raw reached the transcript: %s", data)
+				}
+			}
+			if (h.driver.Capabilities().Steer == SteerNative) != (o.turn.Steer != nil) {
+				t.Fatalf("Steer capability %q, Turn.Steer set: %v", h.driver.Capabilities().Steer, o.turn.Steer != nil)
+			}
+		}},
+		{name: "resume", mode: "ok", resume: "old-session", check: func(t *testing.T, _ fixture, h *harness, o *outcome) {
+			if o.result.Err != nil {
+				t.Fatal(o.result.Err)
+			}
+			if o.result.NativeID != "old-session" || !strings.Contains(h.logged(), "old-session") {
+				t.Fatalf("NativeID = %q, log:\n%s", o.result.NativeID, h.logged())
+			}
+		}},
+		{name: "failure", mode: "fail", resume: "old-session", check: func(t *testing.T, _ fixture, _ *harness, o *outcome) {
+			if o.result.Err == nil || !strings.Contains(o.result.Err.Error(), "boom") {
+				t.Fatalf("Err = %v", o.result.Err)
+			}
+			if errors.Is(o.result.Err, ErrSessionInvalid) {
+				t.Fatal("a failed turn must not condemn the session ID")
+			}
+			if o.result.Output != "" {
+				t.Fatalf("Output = %q", o.result.Output)
+			}
+		}},
+		{name: "crash keeps stderr", mode: "crash", check: func(t *testing.T, _ fixture, _ *harness, o *outcome) {
+			if o.result.Err == nil || !strings.Contains(o.result.Err.Error(), "kaput") {
+				t.Fatalf("Err = %v", o.result.Err)
+			}
+		}},
+		{name: "no terminal result", mode: "noresult", check: func(t *testing.T, _ fixture, _ *harness, o *outcome) {
+			if o.result.Err == nil {
+				t.Fatal("a turn with no terminal result must fail")
+			}
+			if o.result.Output != "" {
+				t.Fatalf("Output = %q, must not come from process text", o.result.Output)
+			}
+			if !o.hasText(fakeProcess) {
+				t.Fatalf("the process text should still be an event: %+v", o.events)
+			}
+		}},
+		{name: "rejected resume", mode: "reject", resume: "old-session", check: func(t *testing.T, f fixture, _ *harness, o *outcome) {
+			if o.result.Err == nil || o.result.Output != "" {
+				t.Fatalf("result = %+v", o.result)
+			}
+			if errors.Is(o.result.Err, ErrSessionInvalid) != f.rejects {
+				t.Fatalf("Err = %v, ErrSessionInvalid expected: %v", o.result.Err, f.rejects)
+			}
+		}},
+	}
+	for _, d := range All() {
+		f, ok := fixtures[d.ID()]
+		if !ok {
+			t.Fatalf("driver %s has no contract fixture", d.ID())
+		}
+		t.Run(d.ID(), func(t *testing.T) {
+			for _, managed := range []bool{false, true} {
+				if managed && runtime.GOOS == "windows" {
+					continue
+				}
+				name := "attached"
+				if managed {
+					name = "managed"
+				}
+				for _, c := range cases {
+					t.Run(name+"/"+c.name, func(t *testing.T) {
+						h := newHarness(t, d, c.mode)
+						req := h.request(managed)
+						req.Resume = c.resume
+						o := h.run(req)
+						c.check(t, f, h, o)
+						if !managed {
+							if len(o.procs) != 0 {
+								t.Fatalf("attached mode recorded a process: %+v", o.procs)
+							}
+							if entries, _ := os.ReadDir(h.cwd); len(entries) != 0 {
+								t.Fatalf("attached mode left files: %v", entries)
+							}
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestContractCancelEndsTurn(t *testing.T) {
+	for _, d := range All() {
+		t.Run(d.ID(), func(t *testing.T) {
+			h := newHarness(t, d, "hold")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			o := &outcome{}
+			turn, err := d.Start(ctx, h.request(false), o.sink(cancel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := waitResult(t, turn); result.Err == nil || result.Output != "" {
+				t.Fatalf("result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestContractTakeover(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed mode is macOS and Linux only")
+	}
+	for _, d := range All() {
+		if !fixtures[d.ID()].takeover {
+			continue
+		}
+		t.Run(d.ID(), func(t *testing.T) {
+			h := newHarness(t, d, "hold")
+			req := h.request(true)
+			seen := make(chan struct{})
+			first := &outcome{}
+			turn, err := d.Start(context.Background(), req, first.sink(func() {
+				select {
+				case <-seen:
+				default:
+					close(seen)
+				}
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-seen
+			first.mu.Lock()
+			procs, natives := slices.Clone(first.procs), slices.Clone(first.natives)
+			first.mu.Unlock()
+			if len(procs) != 1 || len(natives) == 0 {
+				t.Fatalf("procs = %+v, natives = %q", procs, natives)
+			}
+			// A new worker takes over from what the first one saved. The first turn keeps
+			// running only to reap the process, as init would after a killed worker.
+			req.Adopt = &procs[0]
+			req.Resume = natives[0]
+			second := &outcome{}
+			adopted, err := d.Start(context.Background(), req, second.sink(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(h.gate, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result := waitResult(t, adopted)
+			waitResult(t, turn)
+			if result.Err != nil || result.Output != fakeReply {
+				t.Fatalf("result = %+v", result)
+			}
+			if !second.hasText(fakeProcess) {
+				t.Fatalf("the replay lost the first events: %+v", second.events)
+			}
+			if result.NativeID != req.Resume {
+				t.Fatalf("NativeID = %q, want %q", result.NativeID, req.Resume)
+			}
+		})
+	}
+}
+
+func TestContractUnsupportedStartsNoCLI(t *testing.T) {
+	requests := []struct {
+		name      string
+		supported func(Capabilities) bool
+		change    func(*Request)
+	}{
+		{"NoTools", func(c Capabilities) bool { return c.NoTools }, func(r *Request) { r.NoTools = true }},
+		{"Fork", func(c Capabilities) bool { return c.Fork }, func(r *Request) { r.Fork, r.Resume = true, "old" }},
+		{"SystemPrompt", func(c Capabilities) bool { return c.SystemPrompt }, func(r *Request) { r.SystemPrompt = "be brief" }},
+		{"Images", func(c Capabilities) bool { return c.Images }, func(r *Request) { r.Images = []string{"a.png"} }},
+	}
+	for _, d := range All() {
+		for _, request := range requests {
+			if request.supported(d.Capabilities()) {
+				continue
+			}
+			t.Run(d.ID()+"/"+request.name, func(t *testing.T) {
+				h := newHarness(t, d, "ok")
+				req := h.request(false)
+				request.change(&req)
+				if _, err := d.Start(context.Background(), req, Sink{}); !errors.Is(err, ErrUnsupported) {
+					t.Fatalf("err = %v", err)
+				}
+				if h.logged() != "" {
+					t.Fatalf("a CLI started:\n%s", h.logged())
+				}
+			})
+		}
+		t.Run(d.ID()+"/Fork without Resume", func(t *testing.T) {
+			h := newHarness(t, d, "ok")
+			req := h.request(false)
+			req.Fork = true
+			if _, err := d.Start(context.Background(), req, Sink{}); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("err = %v", err)
+			}
+			if h.logged() != "" {
+				t.Fatalf("a CLI started:\n%s", h.logged())
+			}
+		})
+		t.Run(d.ID()+"/attached cannot be adopted", func(t *testing.T) {
+			h := newHarness(t, d, "ok")
+			req := h.request(false)
+			req.Adopt = &Proc{PID: 1}
+			if _, err := d.Start(context.Background(), req, Sink{}); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestContractDeclarations(t *testing.T) {
+	for _, d := range All() {
+		t.Run(d.ID(), func(t *testing.T) {
+			if d.DisplayName() == "" || d.Command() == "" {
+				t.Fatal("name or command is empty")
+			}
+			caps := d.Capabilities()
+			if caps.Steer == "" || len(caps.Efforts) == 0 {
+				t.Fatalf("capabilities = %+v", caps)
+			}
+			if catalog := d.Models(context.Background(), "", nil); catalog.Source == "" {
+				t.Fatalf("catalog = %+v", catalog)
+			}
+		})
+	}
+}
+
+func TestContractSessions(t *testing.T) {
+	for _, d := range All() {
+		f := fixtures[d.ID()]
+		files := d.Sessions()
+		if files == nil {
+			continue
+		}
+		t.Run(d.ID(), func(t *testing.T) {
+			if files.DefaultRoot() == "" {
+				t.Fatal("no default root")
+			}
+			root := t.TempDir()
+			for name, content := range f.session {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			found, err := files.Discover(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(found) != 1 || found[0].NativeID != f.sessionID {
+				t.Fatalf("found = %+v", found)
+			}
+			input, err := files.Open(found[0].Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			data := make([]byte, 1<<16)
+			n, _ := input.Read(data)
+			var meta SessionMeta
+			var types []string
+			for _, line := range strings.SplitAfter(string(data[:n]), "\n") {
+				events, _ := files.ParseLine([]byte(line), &meta)
+				for _, event := range events {
+					types = append(types, event.Type)
+				}
+			}
+			if got := strings.Join(types, " "); got != f.types {
+				t.Fatalf("types = %q, want %q", got, f.types)
+			}
+		})
+	}
+}

@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package engine
 
 import (
@@ -9,12 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -26,90 +21,33 @@ const (
 	finishGrace = time.Second
 )
 
+func init() { Register(codexDriver{}) }
+
 // codex app-server is the only Codex CLI transport with same-turn input (turn/steer).
 // One process lives for one turn; the thread ID carries the conversation between
 // turns. Adapted from Senate daemon/engine/codex_appserver.go.
-//
-// Its stdin is a FIFO the server itself also holds open for writing, so a killed
-// worker causes no EOF and the next worker can open the FIFO and keep talking. The
-// cost is that EOF cannot ask it to exit; a finished turn ends with SIGTERM.
-type codexEngine struct{}
+type codexDriver struct{}
 
-type codexRPC struct {
-	proc    *proc
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	nextID  atomic.Int64
-	pending map[int64]chan rpcResponse
-}
+func (codexDriver) ID() string          { return "codex" }
+func (codexDriver) DisplayName() string { return "Codex CLI" }
+func (codexDriver) Command() string     { return "codex" }
 
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func (e *rpcError) Error() string {
-	return fmt.Sprintf("codex app-server rpc %d: %s", e.Code, e.Message)
-}
-
-type rpcResponse struct {
-	result json.RawMessage
-	err    error
-}
-
-func (r *codexRPC) send(value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	r.writeMu.Lock()
-	defer r.writeMu.Unlock()
-	_, err = r.proc.stdin.Write(append(data, '\n'))
-	return err
-}
-
-func (r *codexRPC) call(ctx context.Context, method string, params, out any) error {
-	id := r.nextID.Add(1)
-	ch := make(chan rpcResponse, 1)
-	r.mu.Lock()
-	r.pending[id] = ch
-	r.mu.Unlock()
-	forget := func() {
-		r.mu.Lock()
-		delete(r.pending, id)
-		r.mu.Unlock()
-	}
-	if err := r.send(map[string]any{"id": id, "method": method, "params": params}); err != nil {
-		forget()
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		forget()
-		return ctx.Err()
-	case <-r.proc.done:
-		forget()
-		return firstErr(r.proc.err, errors.New("codex app-server closed"))
-	case resp := <-ch:
-		if resp.err != nil {
-			return resp.err
-		}
-		if out != nil && len(resp.result) > 0 {
-			return json.Unmarshal(resp.result, out)
-		}
-		return nil
+func (codexDriver) Capabilities() Capabilities {
+	return Capabilities{
+		Steer:        SteerNative,
+		SystemPrompt: true,
+		NoTools:      true,
+		Images:       true,
+		Efforts:      []string{"low", "medium", "high", "xhigh"},
+		ModelSwitch:  true,
 	}
 }
 
-func (r *codexRPC) response(id int64, resp rpcResponse) {
-	r.mu.Lock()
-	ch := r.pending[id]
-	delete(r.pending, id)
-	r.mu.Unlock()
-	if ch != nil {
-		ch <- resp
-	}
+func (codexDriver) Models(context.Context, string, []string) Catalog {
+	return Catalog{Source: "unavailable"}
 }
+
+func (codexDriver) Sessions() SessionFiles { return codexSessions{} }
 
 // codexTurn holds the state of one turn. Notifications can race ahead of the
 // turn/start response, so they wait in queued until turnID is known.
@@ -123,6 +61,8 @@ type codexTurn struct {
 	queued   []codexNotification
 	status   string
 	failure  string
+	reply    string // the last agent message
+	model    string
 	started  chan struct{}
 	done     chan struct{}
 	doneOnce sync.Once
@@ -131,6 +71,7 @@ type codexTurn struct {
 type codexNotification struct {
 	method string
 	params json.RawMessage
+	raw    json.RawMessage
 }
 
 func (t *codexTurn) notify(n codexNotification) {
@@ -210,23 +151,24 @@ func (t *codexTurn) handle(n codexNotification) {
 	case "item/started":
 		if p.Item.Type == "commandExecution" {
 			input, _ := json.Marshal(map[string]string{"command": p.Item.Command})
-			t.sink.Event(Event{Type: "tool_use", Tool: "shell", CallID: p.Item.ID, Input: input})
+			t.emit(n, Event{Type: "tool_use", Tool: "shell", CallID: p.Item.ID, Input: input})
 		}
 	case "item/completed":
 		switch p.Item.Type {
 		case "agentMessage":
 			if strings.TrimSpace(p.Item.Text) != "" {
-				t.sink.Event(Event{Type: "text", Text: p.Item.Text})
+				t.reply = p.Item.Text
+				t.emit(n, Event{Type: "text", Text: p.Item.Text})
 			}
 		case "reasoning":
 			if len(p.Item.Summary) > 0 {
-				t.sink.Event(Event{Type: "thinking", Text: strings.Join(p.Item.Summary, "\n")})
+				t.emit(n, Event{Type: "thinking", Text: strings.Join(p.Item.Summary, "\n")})
 			}
 		case "commandExecution":
-			t.sink.Event(Event{Type: "tool_result", Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput})
+			t.emit(n, Event{Type: "tool_result", Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput})
 		case "userMessage":
 		default:
-			t.sink.Event(Event{Type: "status", Text: "codex " + p.Item.Type})
+			t.emit(n, Event{Type: "status", Text: "codex " + p.Item.Type})
 		}
 	case "turn/completed":
 		t.status = p.Turn.Status
@@ -235,6 +177,11 @@ func (t *codexTurn) handle(n codexNotification) {
 		}
 		t.doneOnce.Do(func() { close(t.done) })
 	}
+}
+
+func (t *codexTurn) emit(n codexNotification, event Event) {
+	event.Raw = n.raw
+	t.sink.Event(event)
 }
 
 func (t *codexTurn) outcome(procErr error) error {
@@ -257,76 +204,50 @@ func (t *codexTurn) outcome(procErr error) error {
 	return nil
 }
 
-func (codexEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	if err := checkRequest(d.ID(), d.Capabilities(), req); err != nil {
+		return nil, err
+	}
+	return startCodex(ctx, req, sink, nil)
+}
+
+// startCodex runs a turn. probeArgs is set only by the tool-less capability probe,
+// which must not start another probe.
+func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string) (*Turn, error) {
+	sink = sink.withDefaults()
 	t := &codexTurn{sink: sink, adopting: req.Adopt != nil, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
-	rpc := &codexRPC{pending: map[int64]chan rpcResponse{}}
-	fifo := filepath.Join(req.Dir, "stdin.fifo")
-	var childIn *os.File
-	if req.Adopt == nil {
-		if err := syscall.Mkfifo(fifo, 0600); err != nil && !errors.Is(err, os.ErrExist) {
+	args := []string{"app-server", "--listen", "stdio://"}
+	var models map[string]bool
+	cleanup := func() {}
+	if req.NoTools && req.Adopt == nil {
+		noTools, err := prepareCodexNoTools(ctx, req, probeArgs == nil)
+		if err != nil {
 			return nil, err
 		}
-		var err error
-		if childIn, err = os.OpenFile(fifo, os.O_RDWR, 0); err != nil {
-			return nil, err
-		}
-		defer childIn.Close()
-	} else {
-		// Replayed output holds responses to earlier IDs; never reuse one.
-		rpc.nextID.Store(time.Now().UnixNano())
+		args = slices.Concat(probeArgs, noTools.args, args)
+		models, cleanup = noTools.models, noTools.cleanup
 	}
-	// O_RDWR never blocks, even if the server is already gone.
-	writer, err := os.OpenFile(fifo, os.O_RDWR, 0)
-	if err != nil {
-		return nil, err
-	}
-	p, err := launch(req, sink, []string{"app-server", "--listen", "stdio://"}, childIn)
-	if err != nil {
-		_ = writer.Close()
-		return nil, err
-	}
-	p.stdin = writer
-	rpc.proc = p
-	p.follow(ctx, func(line []byte) {
-		var env struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-			Result json.RawMessage `json:"result"`
-			Error  *rpcError       `json:"error"`
-		}
-		if json.Unmarshal(line, &env) != nil {
-			return
-		}
-		switch {
-		case env.Method != "" && len(env.ID) > 0:
-			// A request from the server, such as an approval. approvalPolicy never
-			// should prevent these. Answer anyway so the turn cannot hang silently.
-			sink.Event(Event{Type: "status", Text: "codex 未处理的请求: " + env.Method})
-			reply := map[string]any{"id": env.ID, "error": rpcError{Code: -32601, Message: "not supported by oneagent"}}
-			go func() { _ = rpc.send(reply) }()
-		case env.Method != "":
-			switch env.Method {
+	rpc, err := startRPC(ctx, "codex app-server", req, sink, args, rpcHandlers{
+		notify: func(method string, params, raw json.RawMessage) {
+			switch method {
 			case "turn/started", "item/started", "item/completed", "turn/completed":
-				t.notify(codexNotification{env.Method, append(json.RawMessage(nil), env.Params...)})
+				t.notify(codexNotification{method, params, raw})
 			}
-		case len(env.ID) > 0:
-			var id int64
-			if json.Unmarshal(env.ID, &id) != nil {
-				return
-			}
-			if env.Error != nil {
-				rpc.response(id, rpcResponse{err: env.Error})
-			} else {
-				rpc.response(id, rpcResponse{result: append(json.RawMessage(nil), env.Result...)})
-			}
-		}
+		},
+		// approvalPolicy never should prevent these.
+		request: func(method string) { sink.Event(Event{Type: "status", Text: "codex 未处理的请求: " + method}) },
 	})
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	p := rpc.proc
 	if req.Adopt == nil {
-		if err = t.begin(ctx, rpc, req); err != nil {
+		if err = t.begin(ctx, rpc, req, models); err != nil {
 			p.kill()
 			<-p.done
-			_ = writer.Close()
+			_ = rpc.stdin.Close()
+			cleanup()
 			return nil, err
 		}
 	} else {
@@ -343,6 +264,8 @@ func (codexEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 	go func() {
 		select {
 		case <-t.done:
+			// Attached, this EOF asks the server to exit. With a FIFO it changes nothing.
+			_ = rpc.stdin.Close()
 			select {
 			case <-p.done:
 			case <-time.After(finishGrace):
@@ -351,8 +274,9 @@ func (codexEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 			}
 		case <-p.done:
 		}
-		_ = writer.Close()
-		done <- Result{Err: t.outcome(p.err)}
+		_ = rpc.stdin.Close()
+		cleanup()
+		done <- t.result(req, p.err)
 	}()
 	steer := func(steerCtx context.Context, text string) error {
 		t.mu.Lock()
@@ -368,15 +292,28 @@ func (codexEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 		}
 		return rpc.call(steerCtx, "turn/steer", map[string]any{
 			"threadId": thread, "expectedTurnId": turn,
-			"input": codexInput(text), "clientUserMessageId": messageID(),
+			"input": codexInput(text, nil), "clientUserMessageId": messageID(),
 		}, nil)
 	}
 	return &Turn{Steer: steer, Done: done}, nil
 }
 
+// result reads the turn's terminal state. Output is the last agent message of a turn
+// that completed, and nothing otherwise.
+func (t *codexTurn) result(req Request, procErr error) Result {
+	err := t.outcome(procErr)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	result := Result{Err: err, NativeID: t.threadID, Model: t.model, Effort: codexEffort(req.Effort)}
+	if err == nil {
+		result.Output = t.reply
+	}
+	return result
+}
+
 // begin runs the handshake and starts the turn. Cold startup is bounded; a caller's
-// cancellation still ends it sooner.
-func (t *codexTurn) begin(ctx context.Context, rpc *codexRPC, req Request) error {
+// cancellation still ends it sooner. noToolsModels is set for a tool-less turn.
+func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noToolsModels map[string]bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if err := rpc.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "oneagent", "version": "1"}}, nil); err != nil {
@@ -386,11 +323,26 @@ func (t *codexTurn) begin(ctx context.Context, rpc *codexRPC, req Request) error
 		return err
 	}
 	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "danger-full-access"}
-	if req.Model != "" {
-		params["model"] = req.Model
+	model := req.Model
+	switch {
+	case req.NoTools:
+		var err error
+		if model, err = codexNoToolsModel(ctx, rpc, model, noToolsModels); err != nil {
+			return err
+		}
+		params["sandbox"] = "read-only"
+		if req.SystemPrompt != "" {
+			params["baseInstructions"] = req.SystemPrompt
+		}
+	case req.SystemPrompt != "":
+		params["developerInstructions"] = req.SystemPrompt
+	}
+	if model != "" {
+		params["model"] = model
 	}
 	if req.Resume == "" {
 		var started struct {
+			Model  string `json:"model"`
 			Thread struct {
 				ID string `json:"id"`
 			} `json:"thread"`
@@ -399,15 +351,27 @@ func (t *codexTurn) begin(ctx context.Context, rpc *codexRPC, req Request) error
 			return fmt.Errorf("codex app-server thread/start: %w", err)
 		}
 		t.mu.Lock()
-		t.threadID = started.Thread.ID
+		t.threadID, t.model = started.Thread.ID, started.Model
 		t.mu.Unlock()
 		t.sink.NativeID(started.Thread.ID)
 	} else {
+		var resumed struct {
+			Model string `json:"model"`
+		}
 		params["threadId"] = req.Resume
 		params["excludeTurns"] = true
-		if err := rpc.call(ctx, "thread/resume", params, nil); err != nil {
+		if err := rpc.call(ctx, "thread/resume", params, &resumed); err != nil {
+			// Only this exact response proves the ID is unusable. Other RPC errors,
+			// auth failures and timeouts leave it valid.
+			var rpcErr *rpcError
+			if errors.As(err, &rpcErr) && rpcErr.Code == -32600 && rpcErr.Message == "no rollout found for thread id "+req.Resume {
+				err = sessionInvalid{err}
+			}
 			return fmt.Errorf("codex app-server thread/resume: %w", err)
 		}
+		t.mu.Lock()
+		t.model = resumed.Model
+		t.mu.Unlock()
 		t.sink.NativeID(req.Resume)
 	}
 	var started struct {
@@ -418,7 +382,7 @@ func (t *codexTurn) begin(ctx context.Context, rpc *codexRPC, req Request) error
 	t.mu.Lock()
 	thread := t.threadID
 	t.mu.Unlock()
-	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt), "cwd": req.CWD, "clientUserMessageId": messageID()}
+	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt, req.Images), "cwd": req.CWD, "clientUserMessageId": messageID()}
 	if effort := codexEffort(req.Effort); effort != "" {
 		turnParams["effort"] = effort
 	}
@@ -437,8 +401,12 @@ func codexEffort(effort string) string {
 	return effort
 }
 
-func codexInput(text string) []map[string]any {
-	return []map[string]any{{"type": "text", "text": text}}
+func codexInput(text string, images []string) []map[string]any {
+	input := []map[string]any{{"type": "text", "text": text}}
+	for _, path := range images {
+		input = append(input, map[string]any{"type": "localImage", "path": path})
+	}
+	return input
 }
 
 func messageID() string {

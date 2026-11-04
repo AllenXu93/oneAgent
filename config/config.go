@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,9 +23,9 @@ type Config struct {
 		// Running `oneagent daemon` is already an explicit choice to collect.
 		Enabled     bool     `toml:"enabled"`
 		ExcludeDirs []string `toml:"exclude_dirs"`
-		ClaudeDir   string   `toml:"claude_dir"`
-		CodexDir    string   `toml:"codex_dir"`
-		AgyDir      string   `toml:"agy_dir"`
+		// Dirs overrides where a CLI keeps its sessions, by engine ID. In the file each
+		// is a key named <engine>_dir.
+		Dirs map[string]string `toml:"-"`
 	} `toml:"collect"`
 	Remote struct {
 		// AcceptCommands lets anyone with database access start agents here.
@@ -50,6 +51,9 @@ func Load(path string) (Config, error) {
 	if _, err = toml.DecodeFile(path, &cfg); err != nil && (explicit || !errors.Is(err, os.ErrNotExist)) {
 		return cfg, err
 	}
+	if err = loadSessionDirs(path, &cfg); err != nil && (explicit || !errors.Is(err, os.ErrNotExist)) {
+		return cfg, err
+	}
 	if url := os.Getenv("ONEAGENT_DATABASE_URL"); url != "" {
 		cfg.Database.URL = url
 	}
@@ -61,29 +65,50 @@ func Load(path string) (Config, error) {
 			return cfg, err
 		}
 	}
-	if cfg.Collect.ClaudeDir == "" {
-		cfg.Collect.ClaudeDir = firstNonEmpty(os.Getenv("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude"))
-	}
-	if cfg.Collect.CodexDir == "" {
-		cfg.Collect.CodexDir = firstNonEmpty(os.Getenv("CODEX_HOME"), filepath.Join(home, ".codex"))
-	}
-	if cfg.Collect.AgyDir == "" {
-		cfg.Collect.AgyDir = filepath.Join(home, ".gemini", "antigravity-cli")
-	}
-	cfg.Collect.ClaudeDir = expand(cfg.Collect.ClaudeDir, home)
-	cfg.Collect.CodexDir = expand(cfg.Collect.CodexDir, home)
-	cfg.Collect.AgyDir = expand(cfg.Collect.AgyDir, home)
 	for i, dir := range cfg.Collect.ExcludeDirs {
 		cfg.Collect.ExcludeDirs[i] = expand(dir, home)
 	}
 	return cfg, nil
 }
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
+// loadSessionDirs reads the <engine>_dir keys. They are found by name so that a new CLI
+// needs no change here.
+func loadSessionDirs(path string, cfg *Config) error {
+	var file struct {
+		Collect map[string]any `toml:"collect"`
 	}
-	return b
+	if _, err := toml.DecodeFile(path, &file); err != nil {
+		return err
+	}
+	for key, value := range file.Collect {
+		id, ok := strings.CutSuffix(key, "_dir")
+		if !ok {
+			continue
+		}
+		dir, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("%s: collect.%s 必须是字符串", path, key)
+		}
+		if cfg.Collect.Dirs == nil {
+			cfg.Collect.Dirs = map[string]string{}
+		}
+		cfg.Collect.Dirs[id] = dir
+	}
+	return nil
+}
+
+// SessionRoot is where a CLI keeps its sessions: the configured directory, or fallback,
+// the driver's own default.
+func (c Config) SessionRoot(engineID, fallback string) string {
+	root := c.Collect.Dirs[engineID]
+	if root == "" {
+		root = fallback
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return root
+	}
+	return expand(root, home)
 }
 
 func expand(path, home string) string {

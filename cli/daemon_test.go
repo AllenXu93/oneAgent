@@ -57,9 +57,7 @@ func newMachine(t *testing.T, db Backend, name string) *machine {
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	var cfg config.Config
 	cfg.Machine = name
-	cfg.Collect.ClaudeDir = filepath.Join(base, "claude")
-	cfg.Collect.CodexDir = filepath.Join(base, "codex")
-	cfg.Collect.AgyDir = filepath.Join(base, "agy")
+	cfg.Collect.Dirs = map[string]string{"claude": filepath.Join(base, "claude"), "codex": filepath.Join(base, "codex"), "agy": filepath.Join(base, "agy")}
 	cfg.Collect.ExcludeDirs = []string{"/private-work"}
 	cfg.Remote.AcceptCommands = true
 	root, err := stateDir(filepath.Join(base, "state"))
@@ -75,7 +73,7 @@ func newMachine(t *testing.T, db Backend, name string) *machine {
 
 func (m *machine) writeClaude(id, content string) string {
 	m.t.Helper()
-	path := filepath.Join(m.cfg.Collect.ClaudeDir, "projects", "p", id+".jsonl")
+	path := filepath.Join(m.cfg.Collect.Dirs["claude"], "projects", "p", id+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		m.t.Fatal(err)
 	}

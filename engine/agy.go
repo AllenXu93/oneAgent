@@ -1,16 +1,42 @@
-//go:build darwin || linux
-
 package engine
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
-type agyEngine struct{}
+func init() { Register(agyDriver{}) }
+
+type agyDriver struct{}
+
+func (agyDriver) ID() string          { return "agy" }
+func (agyDriver) DisplayName() string { return "Antigravity CLI" }
+func (agyDriver) Command() string     { return "agy" }
+
+// SystemPrompt is off: agy has no argument for it, and writing it into the prompt would
+// not be a system prompt. Only the tool-less agent file below can carry one.
+func (agyDriver) Capabilities() Capabilities {
+	return Capabilities{
+		Steer:       SteerQueued,
+		NoTools:     true,
+		Efforts:     slices.Clone(Efforts),
+		ModelSwitch: true,
+	}
+}
+
+func (agyDriver) Models(context.Context, string, []string) Catalog {
+	return Catalog{Source: "unavailable"}
+}
+
+func (agyDriver) Sessions() SessionFiles { return agySessions{} }
 
 func agyArgs(req Request) []string {
 	prompt := req.Prompt
@@ -19,7 +45,12 @@ func agyArgs(req Request) []string {
 	if strings.HasPrefix(prompt, "-") {
 		prompt = " " + prompt
 	}
-	args := []string{"--print", prompt, "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions"}
+	args := []string{"--print", prompt, "--output-format", "stream-json"}
+	if req.NoTools {
+		args = append(args, "--agent", agyAgentName(req.SystemPrompt), "--disable-slash-commands")
+	} else {
+		args = append(args, "--mode", "accept-edits", "--dangerously-skip-permissions")
+	}
 	if req.Resume != "" {
 		args = append(args, "--conversation", req.Resume)
 	}
@@ -32,27 +63,55 @@ func agyArgs(req Request) []string {
 	return args
 }
 
-func (agyEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	p, err := launch(req, sink, agyArgs(req), nil)
-	if err != nil {
+func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	caps := d.Capabilities()
+	caps.SystemPrompt = req.NoTools
+	if err := checkRequest(d.ID(), caps, req); err != nil {
 		return nil, err
 	}
-	parser := agyParser{started: map[int]bool{}}
-	p.follow(ctx, func(line []byte) {
-		events, native := parser.feed(line)
-		if native != "" {
-			sink.NativeID(native)
+	if req.NoTools && req.Adopt == nil {
+		if err := writeAgyAgent(req); err != nil {
+			return nil, err
 		}
-		for _, event := range events {
-			sink.Event(event)
-		}
-	})
-	done := make(chan Result, 1)
-	go func() {
-		<-p.done
-		done <- Result{Err: parser.outcome(p.err)}
-	}()
-	return &Turn{Done: done}, nil
+	}
+	return oneShot(ctx, req, sink, agyArgs(req), "", &agyParser{started: map[int]bool{}})
+}
+
+func agyAgentName(system string) string {
+	return fmt.Sprintf("oneagent-notools-%x", sha256.Sum256([]byte(system)))
+}
+
+// writeAgyAgent gives a tool-less turn its native custom agent, which holds the system
+// role and an empty tool list. It stays in CWD/.agents/agents, so a host should use a
+// private CWD. Each distinct system prompt keeps its own immutable file, because
+// concurrent turns may share a directory.
+func writeAgyAgent(req Request) error {
+	if req.CWD == "" {
+		return errors.New("agy 无工具模式需要 CWD")
+	}
+	dir := filepath.Join(req.CWD, ".agents", "agents")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	name := agyAgentName(req.SystemPrompt)
+	path := filepath.Join(dir, name+".md")
+	body := []byte("---\nname: " + name + "\ndescription: oneagent turn without tools\nmainAgent: true\nsubagent: false\ntools: []\nmcpServers: []\ninheritMcp: false\ninheritCustomizations: false\n---\n" + req.SystemPrompt + "\n")
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, body) {
+		return nil
+	}
+	f, err := os.CreateTemp(dir, ".agent-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(body)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // agyParser reads `agy --print --output-format stream-json` lines. Text arrives in
@@ -63,19 +122,20 @@ type agyParser struct {
 	sawText   bool
 	sawResult bool
 	failure   string
+	output    string
 }
 
-func (a *agyParser) outcome(procErr error) error {
-	if a.failure != "" {
-		return errors.New(a.failure)
+func (a *agyParser) Finish(procErr error) Result {
+	result := Result{Output: a.output}
+	switch {
+	case a.failure != "":
+		result.Err = errors.New(a.failure)
+	case procErr != nil:
+		result.Err = procErr
+	case !a.sawResult:
+		result.Err = errors.New("agy 没有输出 result 事件")
 	}
-	if procErr != nil {
-		return procErr
-	}
-	if !a.sawResult {
-		return errors.New("agy 没有输出 result 事件")
-	}
-	return nil
+	return result
 }
 
 func (a *agyParser) flush(events []Event) []Event {
@@ -88,7 +148,7 @@ func (a *agyParser) flush(events []Event) []Event {
 	return events
 }
 
-func (a *agyParser) feed(line []byte) (events []Event, native string) {
+func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 	var msg struct {
 		Event          string `json:"event"`
 		ConversationID string `json:"conversation_id"`
@@ -152,8 +212,9 @@ func (a *agyParser) feed(line []byte) (events []Event, native string) {
 		if !a.sawText && msg.Result.Response != "" {
 			events = append(events, Event{Type: "text", Text: msg.Result.Response})
 		}
-		a.failure = ""
+		a.failure, a.output = "", msg.Result.Response
 		if msg.Result.Status != "SUCCESS" {
+			a.output = ""
 			a.failure = msg.Result.Error
 			if a.failure == "" {
 				a.failure = "agy turn " + msg.Result.Status
