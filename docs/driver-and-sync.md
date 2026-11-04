@@ -12,17 +12,36 @@
 
 ## 2. 分层
 
+`cli` 只是入口：解析参数、调用库、打印结果，不含业务逻辑。其他程序（Senate、以后的 dashboard 和 HTTP API）调用的是和 `cli` 完全相同的库。
+
 ```text
-oneagent 命令 / Senate
-   │
-cli        托管 session、worker、接管、daemon        依赖 store/local
-   │
-store      Sink 接口；local（SQLite）；postgres       只有 oneagent 命令链接 postgres
-   │
-engine     Driver、注册表、解析、模型、原生会话读取    不依赖数据库
+入口     cmd/oneagent → cli         以后：api（HTTP）、dashboard、Senate
+           │ 只调用下面的库，自己不实现能力
+能力     session    托管 session：Run、List、Get、Read、Send、Set、Stop、Compact；worker
+         daemon     后台任务：collector、uploader、跨机器命令
+         fleet      跨机器查询和下发（--remote、--machine）
+         clis       CLI 管理：List、Install、Upgrade、Models、Usage
+           │
+数据     store      Sink 等接口和共用类型；store/local（SQLite）；store/postgres
+           │
+驱动     engine     Driver、注册表、解析、模型、原生会话读取；不依赖数据库
 ```
 
-Senate 的 runner 只 import `engine`。Senate 的 machine host 额外 import `cli`，用来跑后台同步。
+依赖只能向下。规则：
+
+- 能力层的函数接收 `context` 和参数结构，返回带 JSON 标签的结构和 `error`。不读 `os.Args`、不用 `flag`、不向 stdout/stderr 打印、不调用 `os.Exit`。需要输出进度时接收 `io.Writer` 或回调。这些结构同时是 `--json` 的输出和以后 API 的响应。
+- 错误用可判断的类型（`errors.Is`，比如 `session.ErrNotFound`、`session.ErrStopped`），入口决定怎么显示，API 决定状态码。
+- worker 是 `session` 的一部分。它要重新执行当前程序，所以 `session.Options.WorkerArgs` 由入口提供；`cli` 提供隐藏的 worker 子命令，调用 `session.ServeWorker`。`daemon` 直接调用 `session.Manager` 执行跨机器命令，不再执行自身二进制。
+- `cli` 是唯一 import 能力层全部包的地方，能力层不 import `cli`。用一个测试检查这些依赖方向，违反时测试失败。
+
+嵌入方式：
+
+| 使用者 | import |
+|---|---|
+| Senate runner | `engine` |
+| Senate machine host | `daemon` |
+| `senate session ...` | `cli.Main`，或直接用 `session` |
+| 以后的 API、dashboard | `session`、`clis`、`fleet` |
 
 ## 3. Driver
 
@@ -248,7 +267,7 @@ type CommandSource interface {
 
 ```go
 // sink 为 nil 表示只同步到本地。open 失败会重试，不影响本地采集。
-cli.RunDaemon(ctx, cli.DaemonOptions{
+daemon.Run(ctx, daemon.Options{
     Config:   cfg,
     StateDir: "",
     Open:     func(ctx context.Context) (store.Sink, error) { ... },
