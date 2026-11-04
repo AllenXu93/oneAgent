@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,10 +14,12 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store/postgres"
 )
 
 // The CLI spawns os.Executable, which is this test binary.
 func TestMain(m *testing.M) {
+	OpenStore = func(ctx context.Context, url string) (Store, error) { return postgres.Open(ctx, url) }
 	if len(os.Args) > 2 && os.Args[1] == "embedded" {
 		SelfArgs = []string{"embedded"}
 		os.Exit(Main(os.Args[2:], os.Stdout, os.Stderr))

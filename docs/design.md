@@ -112,7 +112,7 @@ daemon
 oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 
 - 拉起：宿主把子命令的参数交给 `cli.Main(args, stdout, stderr)`，并设置 `cli.SelfArgs`，让 worker 能回到宿主的这个子命令。
-- 采集：宿主在常驻进程里调用 `cli.RunDaemon(ctx, cfg, stateDir, backend, stderr)`。`backend` 可以是 `*store.Store`，也可以是宿主自己的实现，比如把数据发给自己的服务端，这样机器不用直连数据库。
+- 采集：宿主在常驻进程里调用 `cli.RunDaemon(ctx, cfg, stateDir, backend, stderr)`。`backend` 是宿主对 `cli.Backend` 的实现，比如把数据发给自己的服务端，这样机器不用直连数据库。`cli` 不依赖数据库驱动：Postgres 在 `store/postgres`，由 `oneagent` 命令接入。
 
 ## 6. 审批
 

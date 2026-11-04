@@ -39,7 +39,7 @@ type fileState struct {
 	Excluded bool         `json:"excluded,omitempty"`
 }
 
-// Backend is where a daemon sends its data. *store.Store is the Postgres backend. A
+// Backend is where a daemon sends its data. store/postgres is one implementation. A
 // host with its own server, such as Senate, can implement this instead of giving every
 // machine database access. Claim and Finish are used only with accept_commands.
 type Backend interface {
@@ -60,18 +60,31 @@ type daemon struct {
 	files  map[string]*fileState
 }
 
+// Store is everything the standalone tool needs from its shared database.
+type Store interface {
+	Backend
+	ListSessions(ctx context.Context, machine string, limit int) ([]store.Session, error)
+	GetSession(ctx context.Context, ref store.Ref) (store.Session, error)
+	ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error)
+	Online(ctx context.Context, machine string) (bool, error)
+	Enqueue(ctx context.Context, machine string, payload any) (int64, error)
+	Result(ctx context.Context, id int64) (output, failure string, done bool, err error)
+	Close()
+}
+
+// OpenStore connects to the shared database for the daemon, --remote and --machine.
+// The oneagent command sets it to Postgres. Keeping this a variable means a host that
+// embeds this package does not link a database driver.
+var OpenStore func(ctx context.Context, url string) (Store, error)
+
 func daemonCommand(args []string, opts *options, stderr io.Writer) error {
 	fs := newFlags("daemon", opts)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg, err := config.Load(opts.config)
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	db, err := store.Open(ctx, cfg.Database.URL)
+	db, cfg, err := openStore(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -376,12 +389,15 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 	return stdout.String(), ""
 }
 
-func openStore(ctx context.Context, opts *options) (*store.Store, config.Config, error) {
+func openStore(ctx context.Context, opts *options) (Store, config.Config, error) {
 	cfg, err := config.Load(opts.config)
 	if err != nil {
 		return nil, cfg, err
 	}
-	db, err := store.Open(ctx, cfg.Database.URL)
+	if OpenStore == nil {
+		return nil, cfg, errors.New("这个程序没有接入共享数据库")
+	}
+	db, err := OpenStore(ctx, cfg.Database.URL)
 	return db, cfg, err
 }
 
@@ -425,7 +441,7 @@ func dispatch(machine string, command remoteCommand, opts *options, stdout io.Wr
 	return fmt.Errorf("命令 %d 在 %v 内没有结果，可能仍会执行；对方需要开启 [remote] accept_commands", id, remoteWait)
 }
 
-func remoteTranscript(ctx context.Context, db *store.Store, ref store.Ref, after int64, tail int) (transcript, error) {
+func remoteTranscript(ctx context.Context, db Store, ref store.Ref, after int64, tail int) (transcript, error) {
 	session, err := db.GetSession(ctx, ref)
 	if err != nil {
 		return transcript{}, err

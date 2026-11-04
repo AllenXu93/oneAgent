@@ -47,7 +47,7 @@ accept_commands = true             # 允许其他机器在这里启动 session�
 cli.SelfArgs = []string{"session"}
 os.Exit(cli.Main(os.Args[2:], os.Stdout, os.Stderr))
 
-// 在常驻进程里采集；backend 可以是 *store.Store，也可以自己实现 cli.Backend
+// 在常驻进程里采集；backend 实现 cli.Backend，比如发给自己的服务端；不带数据库驱动
 err := cli.RunDaemon(ctx, cfg, "", backend, os.Stderr)
 ```
 

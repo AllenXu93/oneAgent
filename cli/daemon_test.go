@@ -15,25 +15,26 @@ import (
 
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/postgres"
 )
 
 // These tests need a real Postgres, which CI provides. They reset the database.
-func openTestStore(t *testing.T) (*store.Store, string) {
+func openTestStore(t *testing.T) (*postgres.Store, string) {
 	t.Helper()
 	url := os.Getenv("ONEAGENT_TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("ONEAGENT_TEST_DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	db, err := store.Open(ctx, url)
+	db, err := postgres.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
-	if err = store.ResetForTest(ctx, url); err != nil {
+	if err = postgres.ResetForTest(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	if db, err = store.Open(ctx, url); err != nil {
+	if db, err = postgres.Open(ctx, url); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
@@ -47,7 +48,7 @@ type machine struct {
 	cfg  config.Config
 }
 
-func newMachine(t *testing.T, db *store.Store, name string) *machine {
+func newMachine(t *testing.T, db Backend, name string) *machine {
 	t.Helper()
 	base, err := os.MkdirTemp("", "oa")
 	if err != nil {
@@ -95,7 +96,7 @@ func claudeLine(cwd, text string) string {
 	return `{"type":"user","timestamp":"2024-01-01T10:00:00Z","cwd":"` + cwd + `","message":{"content":"` + text + `"}}` + "\n"
 }
 
-func eventTexts(t *testing.T, db *store.Store, ref store.Ref) []string {
+func eventTexts(t *testing.T, db *postgres.Store, ref store.Ref) []string {
 	t.Helper()
 	events, _, err := db.ReadEvents(context.Background(), ref, 0, 0)
 	if err != nil {

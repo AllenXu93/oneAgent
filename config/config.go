@@ -18,6 +18,9 @@ type Config struct {
 		URL string `toml:"url"`
 	} `toml:"database"`
 	Collect struct {
+		// Enabled is for hosts that embed collection and leave it off by default.
+		// Running `oneagent daemon` is already an explicit choice to collect.
+		Enabled     bool     `toml:"enabled"`
 		ExcludeDirs []string `toml:"exclude_dirs"`
 		ClaudeDir   string   `toml:"claude_dir"`
 		CodexDir    string   `toml:"codex_dir"`
