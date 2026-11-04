@@ -243,7 +243,7 @@ func (w *worker) next() (active *ActiveTurn, native string, err error) {
 			if w.lastErr != nil {
 				s.Status, s.Error = statusFailed, w.lastErr.Error()
 			} else {
-				s.Status, s.Error = statusIdle, ""
+				s.Status, s.Error = statusDone, ""
 			}
 		}
 		if active != nil {

@@ -40,11 +40,13 @@ const helpFormat = `oneagent — 用一套命令管理 Agent CLI 的 Session（m
 
   oneagent run --engine %s [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]]
                [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
-  oneagent list [--remote [--machine M] [--limit N]]
-  oneagent show [--remote] S
-  oneagent read [--remote] [--tail N] [--after CURSOR] S
-  oneagent send [--machine M] S TEXT
-  oneagent stop [--machine M] S
+
+  oneagent session list [--remote [--machine M] [--limit N]]
+  oneagent session show [--remote] S
+  oneagent session read [--remote] [--tail N] [--after CURSOR] S
+  oneagent session send [--machine M] S TEXT
+  oneagent session stop [--machine M] S
+
   oneagent daemon
   oneagent version
 
@@ -93,16 +95,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	switch command {
 	case "run":
 		err = runCommand(rest, opts, stdout)
-	case "list":
-		err = listCommand(rest, opts, stdout)
-	case "show":
-		err = showCommand(rest, opts, stdout)
-	case "read":
-		err = readCommand(rest, opts, stdout)
-	case "send":
-		err = sendCommand(rest, opts, stdout)
-	case "stop":
-		err = stopCommand(rest, opts, stdout)
+	case "session":
+		err = sessionCommand(rest, opts, stdout)
 	case "daemon":
 		err = daemonCommand(rest, opts, stderr)
 	case "version":
@@ -125,6 +119,27 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// sessionCommand runs the commands that act on one session or list them.
+func sessionCommand(args []string, opts *options, stdout io.Writer) error {
+	if len(args) == 0 {
+		return flag.ErrHelp
+	}
+	name, rest := args[0], args[1:]
+	switch name {
+	case "list":
+		return listCommand(rest, opts, stdout)
+	case "show":
+		return showCommand(rest, opts, stdout)
+	case "read":
+		return readCommand(rest, opts, stdout)
+	case "send":
+		return sendCommand(rest, opts, stdout)
+	case "stop":
+		return stopCommand(rest, opts, stdout)
+	}
+	return fmt.Errorf("未知命令 session %q；运行 oneagent help", name)
 }
 
 func newFlags(name string, opts *options) *flag.FlagSet {
@@ -410,7 +425,7 @@ func allSessions(root string) ([]Session, error) {
 }
 
 func listCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("list", opts)
+	fs := newFlags("session list", opts)
 	remote := fs.Bool("remote", false, "查数据库")
 	machine := fs.String("machine", "", "只看这台机器（配合 --remote）")
 	limit := fs.Int("limit", 100, "最多多少条（配合 --remote）")
@@ -446,7 +461,7 @@ func listCommand(args []string, opts *options, stdout io.Writer) error {
 }
 
 func showCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("show", opts)
+	fs := newFlags("session show", opts)
 	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -484,7 +499,7 @@ func showCommand(args []string, opts *options, stdout io.Writer) error {
 }
 
 func readCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("read", opts)
+	fs := newFlags("session read", opts)
 	tail := fs.Int("tail", 0, "只看最后 N 条")
 	after := fs.Int64("after", 0, "从上次的 next_cursor 继续")
 	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
@@ -556,7 +571,7 @@ func listRemote(machine string, limit int, opts *options, stdout io.Writer) erro
 }
 
 func sendCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("send", opts)
+	fs := newFlags("session send", opts)
 	machine := fs.String("machine", "", "在这台机器上执行")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -609,7 +624,7 @@ func sendCommand(args []string, opts *options, stdout io.Writer) error {
 }
 
 func stopCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("stop", opts)
+	fs := newFlags("session stop", opts)
 	machine := fs.String("machine", "", "在这台机器上执行")
 	if err := fs.Parse(args); err != nil {
 		return err

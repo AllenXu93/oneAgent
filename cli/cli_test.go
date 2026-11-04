@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "__worker", "run", "send", "stop":
+		case "__worker", "run", "session":
 			os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr))
 		}
 	}
@@ -80,7 +81,11 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) cli(args ...string) (string, int) {
 	h.t.Helper()
 	var stdout, stderr bytes.Buffer
-	full := append([]string{args[0], "--state-dir", h.state, "--json"}, args[1:]...)
+	words := 1
+	if args[0] == "session" {
+		words = 2
+	}
+	full := append(append(slices.Clone(args[:words]), "--state-dir", h.state, "--json"), args[words:]...)
 	code := Main(full, &stdout, &stderr)
 	return stdout.String() + stderr.String(), code
 }
@@ -103,7 +108,7 @@ func (h *harness) waitFor(id, status string) Session {
 	deadline := time.Now().Add(15 * time.Second)
 	var last string
 	for time.Now().Before(deadline) {
-		out, code := h.cli("show", id)
+		out, code := h.cli("session", "show", id)
 		if code != 0 {
 			h.t.Fatalf("show: %s", out)
 		}
@@ -123,7 +128,7 @@ func (h *harness) waitFor(id, status string) Session {
 
 func (h *harness) transcript(id string) transcript {
 	h.t.Helper()
-	out, code := h.cli("read", id)
+	out, code := h.cli("session", "read", id)
 	if code != 0 {
 		h.t.Fatalf("read: %s", out)
 	}
@@ -137,22 +142,22 @@ func (h *harness) transcript(id string) transcript {
 func TestRunReadSendResume(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("first")
-	idle := h.waitFor(session.ID, statusIdle)
-	if idle.NativeID != "native-1" {
-		t.Fatalf("native id = %q", idle.NativeID)
+	finished := h.waitFor(session.ID, statusDone)
+	if finished.NativeID != "native-1" {
+		t.Fatalf("native id = %q", finished.NativeID)
 	}
 	got := h.transcript(session.ID)
 	if len(got.Events) != 2 || got.Events[0].Text != "first" || got.Events[1].Text != "echo first" {
 		t.Fatalf("events = %+v", got.Events)
 	}
 
-	if out, code := h.cli("send", session.ID, "second"); code != 0 || !strings.Contains(out, "started") {
+	if out, code := h.cli("session", "send", session.ID, "second"); code != 0 || !strings.Contains(out, "started") {
 		t.Fatalf("send: %s", out)
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	var after []byte
 	for time.Now().Before(deadline) {
-		out, _ := h.cli("read", "--after", jsonInt(got.Next), session.ID)
+		out, _ := h.cli("session", "read", "--after", jsonInt(got.Next), session.ID)
 		if strings.Contains(out, "echo second") {
 			after = []byte(out)
 			break
@@ -175,11 +180,11 @@ func TestStopEndsRunningTurn(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
 	h.waitFor(session.ID, statusWorking)
-	out, code := h.cli("stop", session.ID)
+	out, code := h.cli("session", "stop", session.ID)
 	if code != 0 || !strings.Contains(out, statusStopped) {
 		t.Fatalf("stop: %s", out)
 	}
-	if out, code = h.cli("send", session.ID, "more"); code == 0 {
+	if out, code = h.cli("session", "send", session.ID, "more"); code == 0 {
 		t.Fatalf("send after stop succeeded: %s", out)
 	}
 }
@@ -198,11 +203,11 @@ func TestSendWhileWorkingIsQueued(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	out, code = h.cli("send", session.ID, "later")
+	out, code = h.cli("session", "send", session.ID, "later")
 	if code != 0 || !strings.Contains(out, "queued") {
 		t.Fatalf("send: %s", out)
 	}
-	if _, code = h.cli("stop", session.ID); code != 0 {
+	if _, code = h.cli("session", "stop", session.ID); code != 0 {
 		t.Fatal("stop failed")
 	}
 }
@@ -222,7 +227,7 @@ func TestResumeRefusedWhileLive(t *testing.T) {
 	h.waitFor(session.ID, statusWorking)
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		out, _ := h.cli("show", session.ID)
+		out, _ := h.cli("session", "show", session.ID)
 		if strings.Contains(out, "native-1") {
 			break
 		}
@@ -232,7 +237,7 @@ func TestResumeRefusedWhileLive(t *testing.T) {
 	if code == 0 || !strings.Contains(out, session.ID) {
 		t.Fatalf("resume: %s", out)
 	}
-	_, _ = h.cli("stop", session.ID)
+	_, _ = h.cli("session", "stop", session.ID)
 }
 
 // waitForText polls until a transcript event carries the text.
@@ -282,9 +287,9 @@ func TestKilledWorkerIsTakenOver(t *testing.T) {
 	h.killWorker(session.ID)
 
 	// show starts the new worker; the CLI finishes under it.
-	idle := h.waitFor(session.ID, statusIdle)
-	if idle.Active != nil {
-		t.Fatalf("active = %+v", idle.Active)
+	finished := h.waitFor(session.ID, statusDone)
+	if finished.Active != nil {
+		t.Fatalf("active = %+v", finished.Active)
 	}
 	counts := map[string]int{}
 	for _, event := range h.transcript(session.ID).Events {
@@ -327,7 +332,7 @@ func TestStopKillsOrphanedCLI(t *testing.T) {
 	if !proc.Alive() {
 		t.Fatal("CLI should outlive its worker")
 	}
-	if out, code := h.cli("stop", session.ID); code != 0 || !strings.Contains(out, statusStopped) {
+	if out, code := h.cli("session", "stop", session.ID); code != 0 || !strings.Contains(out, statusStopped) {
 		t.Fatalf("stop: %s", out)
 	}
 	if proc.Alive() {
@@ -341,8 +346,8 @@ func TestEmbeddedInAnotherProgram(t *testing.T) {
 	defer func() { SelfArgs = nil }()
 	h := newHarness(t)
 	session := h.run("first")
-	if idle := h.waitFor(session.ID, statusIdle); idle.NativeID != "native-1" {
-		t.Fatalf("native id = %q", idle.NativeID)
+	if finished := h.waitFor(session.ID, statusDone); finished.NativeID != "native-1" {
+		t.Fatalf("native id = %q", finished.NativeID)
 	}
 }
 
@@ -356,8 +361,8 @@ func TestEffortIsPassedOnEveryTurn(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &session); err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor(session.ID, statusIdle)
-	if out, code = h.cli("send", session.ID, "second"); code != 0 {
+	h.waitFor(session.ID, statusDone)
+	if out, code = h.cli("session", "send", session.ID, "second"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
 	h.waitForText(session.ID, "echo second")
@@ -468,4 +473,18 @@ func TestInspectReportsLostWorker(t *testing.T) {
 func jsonInt(n int64) string {
 	data, _ := json.Marshal(n)
 	return string(data)
+}
+
+func TestSessionCommandLayout(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"session"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "oneagent session list") {
+		t.Fatalf("session without a command: %d %s", code, stdout.String())
+	}
+	// The old top-level commands are gone, with no alias.
+	for _, args := range [][]string{{"list"}, {"show", "x"}, {"read", "x"}, {"send", "x", "y"}, {"stop", "x"}, {"session", "nope"}} {
+		stderr.Reset()
+		if code := Main(args, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "未知命令") {
+			t.Fatalf("%v accepted: %d %s", args, code, stderr.String())
+		}
+	}
 }

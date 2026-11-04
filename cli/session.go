@@ -22,7 +22,7 @@ import (
 const (
 	statusStarting = "starting"
 	statusWorking  = "working"
-	statusIdle     = "idle"
+	statusDone     = "done"
 	statusFailed   = "failed"
 	statusStopped  = "stopped"
 	// statusBlocked is reserved for a session waiting on an approval.
@@ -41,7 +41,7 @@ type ActiveTurn struct {
 }
 
 // Session is one conversation. The worker process exists only while turns run, so
-// an idle session costs nothing and survives anything but its files being removed.
+// a session between turns costs nothing and survives anything but its files being removed.
 type Session struct {
 	ID          string   `json:"id"`
 	Machine     string   `json:"machine"`

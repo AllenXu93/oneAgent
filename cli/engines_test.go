@@ -171,18 +171,18 @@ func testBinary(t *testing.T) string {
 func TestCodexTurnsAndResume(t *testing.T) {
 	h := newHarness(t)
 	session := h.runEngine("codex", testBinary(t), []string{"--effort", "max"}, "first")
-	idle := h.waitFor(session.ID, statusIdle)
-	if idle.NativeID != "thr-1" {
-		t.Fatalf("native id = %q", idle.NativeID)
+	finished := h.waitFor(session.ID, statusDone)
+	if finished.NativeID != "thr-1" {
+		t.Fatalf("native id = %q", finished.NativeID)
 	}
 	if got := strings.Join(h.texts(session.ID), ","); got != "first,echo first" {
 		t.Fatalf("texts = %s", got)
 	}
-	if out, code := h.cli("send", session.ID, "second"); code != 0 || !strings.Contains(out, "started") {
+	if out, code := h.cli("session", "send", session.ID, "second"); code != 0 || !strings.Contains(out, "started") {
 		t.Fatalf("send: %s", out)
 	}
 	h.waitForText(session.ID, "echo second")
-	h.waitFor(session.ID, statusIdle)
+	h.waitFor(session.ID, statusDone)
 	calls := h.calls()
 	if !strings.Contains(calls, "thread/resume thread=thr-1") {
 		t.Fatalf("calls = %s", calls)
@@ -199,11 +199,11 @@ func TestCodexSendSteersRunningTurn(t *testing.T) {
 	h.waitForText(session.ID, "ready")
 	// The turn becomes steerable just after its first event; input before that queues.
 	time.Sleep(500 * time.Millisecond)
-	out, code := h.cli("send", session.ID, "go on")
+	out, code := h.cli("session", "send", session.ID, "go on")
 	if code != 0 || !strings.Contains(out, "steered") {
 		t.Fatalf("send: %s", out)
 	}
-	h.waitFor(session.ID, statusIdle)
+	h.waitFor(session.ID, statusDone)
 	if got := strings.Join(h.texts(session.ID), ","); got != "hang,ready,go on,steered go on" {
 		t.Fatalf("texts = %s", got)
 	}
@@ -225,7 +225,7 @@ func TestCodexSurvivesKilledWorker(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "slow")
 	h.waitForText(session.ID, "part one")
 	h.killWorker(session.ID)
-	h.waitFor(session.ID, statusIdle)
+	h.waitFor(session.ID, statusDone)
 	if got := strings.Join(h.texts(session.ID), ","); got != "slow,part one,part two" {
 		t.Fatalf("texts = %s", got)
 	}
@@ -240,18 +240,18 @@ func TestCodexCanBeSteeredAfterTakeover(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "hang")
 	h.waitForText(session.ID, "ready")
 	h.killWorker(session.ID)
-	if out, code := h.cli("show", session.ID); code != 0 {
+	if out, code := h.cli("session", "show", session.ID); code != 0 {
 		t.Fatalf("show: %s", out)
 	}
 	h.waitForSocket(session.ID)
 	// Long enough for the new worker to replay the output and find the turn.
 	time.Sleep(500 * time.Millisecond)
-	out, code := h.cli("send", session.ID, "wake")
+	out, code := h.cli("session", "send", session.ID, "wake")
 	if code != 0 || !strings.Contains(out, "steered") {
 		t.Fatalf("send: %s", out)
 	}
 	h.waitForText(session.ID, "steered wake")
-	h.waitFor(session.ID, statusIdle)
+	h.waitFor(session.ID, statusDone)
 	if n := strings.Count(h.calls(), "app-server started"); n != 1 {
 		t.Fatalf("server started %d times", n)
 	}
@@ -266,11 +266,11 @@ func TestFailedSteerIsQueuedAndLoggedOnce(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "hang-no-steer")
 	h.waitForText(session.ID, "ready")
 	time.Sleep(500 * time.Millisecond)
-	out, code := h.cli("send", session.ID, "later")
+	out, code := h.cli("session", "send", session.ID, "later")
 	if code != 0 || !strings.Contains(out, "queued") {
 		t.Fatalf("send: %s", out)
 	}
-	if out, code = h.cli("send", session.ID, "finish"); code != 0 {
+	if out, code = h.cli("session", "send", session.ID, "finish"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
 	h.waitForText(session.ID, "echo later")
@@ -299,18 +299,18 @@ func TestAgyTurnsAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := h.runEngine("agy", bin, []string{"--effort", "high", "--model", "m1"}, "first")
-	idle := h.waitFor(session.ID, statusIdle)
-	if idle.NativeID != "conv-1" {
-		t.Fatalf("native id = %q", idle.NativeID)
+	finished := h.waitFor(session.ID, statusDone)
+	if finished.NativeID != "conv-1" {
+		t.Fatalf("native id = %q", finished.NativeID)
 	}
 	if got := strings.Join(h.texts(session.ID), ","); got != "first,hello" {
 		t.Fatalf("texts = %s", got)
 	}
-	if out, code := h.cli("send", session.ID, "second"); code != 0 {
+	if out, code := h.cli("session", "send", session.ID, "second"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
 	h.waitForSocketGone(session.ID)
-	h.waitFor(session.ID, statusIdle)
+	h.waitFor(session.ID, statusDone)
 	lines := strings.Split(strings.TrimSpace(h.calls()), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[1], "--conversation conv-1") || !strings.Contains(lines[1], "--effort high") {
 		t.Fatalf("argv = %q", lines)

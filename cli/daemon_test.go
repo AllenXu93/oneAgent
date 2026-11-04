@@ -267,17 +267,17 @@ func TestRunOnAnotherMachine(t *testing.T) {
 		t.Fatalf("output %q: %v", out, err)
 	}
 	waiter := &harness{t: t, state: m.root}
-	waiter.waitFor(session.ID, statusIdle)
+	waiter.waitFor(session.ID, statusDone)
 
-	out, code = runRemote(t, m, url, "send", "--machine", "b", "--json", session.ID, "second")
+	out, code = runRemote(t, m, url, "session", "send", "--machine", "b", "--json", session.ID, "second")
 	if code != 0 || !strings.Contains(out, session.ID) {
 		t.Fatalf("send: %s", out)
 	}
-	out, code = runRemote(t, m, url, "stop", "--machine", "b", "--json", session.ID)
+	out, code = runRemote(t, m, url, "session", "stop", "--machine", "b", "--json", session.ID)
 	if code != 0 || !strings.Contains(out, statusStopped) {
 		t.Fatalf("stop: %s", out)
 	}
-	out, code = runRemote(t, m, url, "stop", "--machine", "b", "--json", "not-a-valid-id")
+	out, code = runRemote(t, m, url, "session", "stop", "--machine", "b", "--json", "not-a-valid-id")
 	if code == 0 {
 		t.Fatalf("bad id accepted: %s", out)
 	}
@@ -285,7 +285,7 @@ func TestRunOnAnotherMachine(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("remote --bin accepted: %s", out)
 	}
-	out, code = runRemote(t, m, url, "list", "--machine", "offline", "--remote", "--json")
+	out, code = runRemote(t, m, url, "session", "list", "--machine", "offline", "--remote", "--json")
 	if code != 0 {
 		t.Fatalf("list: %s", out)
 	}
@@ -309,13 +309,13 @@ func TestRemoteQueries(t *testing.T) {
 		}
 		return stdout.String()
 	}
-	if out := call("list", "--remote", "--json"); !strings.Contains(out, `"address":"a:claude:s1"`) {
+	if out := call("session", "list", "--remote", "--json"); !strings.Contains(out, `"address":"a:claude:s1"`) {
 		t.Fatalf("list: %s", out)
 	}
-	if out := call("show", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"cwd":"/work"`) {
+	if out := call("session", "show", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"cwd":"/work"`) {
 		t.Fatalf("show: %s", out)
 	}
-	if out := call("read", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"text":"hello"`) {
+	if out := call("session", "read", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"text":"hello"`) {
 		t.Fatalf("read: %s", out)
 	}
 }

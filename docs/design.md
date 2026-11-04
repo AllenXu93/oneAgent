@@ -9,7 +9,7 @@
 ## 1. 结构
 
 ```text
-oneagent run/list/show/read/send/stop
+oneagent run / session list|show|read|send|stop
     │ 读写状态目录，运行中的 session 走 unix socket
     ▼
 worker（每个运行中的 session 一个进程）   一轮接一轮地跑 CLI，队列空了就退出
@@ -58,7 +58,7 @@ multica 不是纯 Apache-2.0，附加条款限制托管服务和商业嵌入，�
 - 本地 ID：24 位十六进制。跨机器地址是 `machine:id`。
 - `native_id`：CLI 自己的会话 ID，续聊时使用。
 - `status`：
-  - 托管 session：`starting`、`working`、`idle`、`failed`、`stopped`，以及预留的 `blocked`。`stopped` 不能再 `send`。
+  - 托管 session：`starting`、`working`、`done`、`failed`、`stopped`，以及预留的 `blocked`。`stopped` 不能再 `send`。
   - 非托管 session（阶段 2）：`active`（归档 10 分钟内有更新）、`quiet`，不声称它正在工作。
 - `resumed_from`：接管时记录来源 session。接管就是新开一个托管 session。
 
@@ -89,15 +89,15 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 ```sh
 run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]] [--name NAME]
     [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
-list
-show S
-read [--tail N] [--after CURSOR] S
-send S TEXT
-stop S
+session list
+session show S
+session read [--tail N] [--after CURSOR] S
+session send S TEXT
+session stop S
 daemon
 ```
 
-跨机器：`list`、`show`、`read` 加 `--remote` 查数据库，S 写成 `machine:engine:native_id`；`run`、`send`、`stop` 加 `--machine M` 由对方 daemon 执行，S 是 `managed_id`。手动启动的 session 要接管，用 `run --machine M --resume NATIVE_ID`。
+跨机器：`session list`、`show`、`read` 加 `--remote` 查数据库，S 写成 `machine:engine:native_id`；`run`、`session send`、`session stop` 加 `--machine M` 由对方 daemon 执行，S 是 `managed_id`。手动启动的 session 要接管，用 `run --machine M --resume NATIVE_ID`。
 
 全部支持 `--json` 和 `--state-dir`，选项写在位置参数之前。
 

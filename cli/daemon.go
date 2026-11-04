@@ -312,7 +312,7 @@ type remoteCommand struct {
 }
 
 func (c remoteCommand) args(root string) ([]string, error) {
-	base := func(kind string) []string { return []string{kind, "--state-dir", root, "--json"} }
+	base := func(words ...string) []string { return append(words, "--state-dir", root, "--json") }
 	switch c.Kind {
 	case "run":
 		if c.CWD == "" {
@@ -336,9 +336,9 @@ func (c remoteCommand) args(root string) ([]string, error) {
 		}
 		return append(args, "--", c.Prompt), nil
 	case "send":
-		return append(base("send"), "--", c.ID, c.Text), nil
+		return append(base("session", "send"), "--", c.ID, c.Text), nil
 	case "stop":
-		return append(base("stop"), "--", c.ID), nil
+		return append(base("session", "stop"), "--", c.ID), nil
 	}
 	return nil, fmt.Errorf("不支持的跨机器命令: %q", c.Kind)
 }

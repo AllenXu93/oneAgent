@@ -6,10 +6,10 @@
 go build -o oneagent ./cmd/oneagent
 
 ./oneagent run --engine codex --cwd /repo "修复失败的测试"
-./oneagent list
-./oneagent read --tail 20 S
-./oneagent send S "顺便更新 README"
-./oneagent stop S
+./oneagent session list
+./oneagent session read --tail 20 S
+./oneagent session send S "顺便更新 README"
+./oneagent session stop S
 ```
 
 所有 Session 都免审批运行：引擎可以不经确认就执行命令和修改文件。
@@ -31,10 +31,10 @@ MODEL=haiku scripts/smoke.sh claude      # 指定模型
 每台机器参照 [config.example.toml](config.example.toml) 写好 `~/.config/oneagent/config.toml`，然后运行 `oneagent daemon`。
 
 ```sh
-./oneagent list --remote
-./oneagent read --remote gpu-1:codex:019a...
+./oneagent session list --remote
+./oneagent session read --remote gpu-1:codex:019a...
 ./oneagent run --machine gpu-1 --engine claude --cwd /repo "修复失败的测试"
-./oneagent send --machine gpu-1 MANAGED_ID "顺便更新 README"
+./oneagent session send --machine gpu-1 MANAGED_ID "顺便更新 README"
 ```
 
 daemon 需要一直运行。Linux 上可以用 systemd 用户服务：
@@ -56,8 +56,8 @@ WantedBy=default.target
 ## 嵌入其他 Go 程序
 
 ```go
-// myhost session ...
-cli.SelfArgs = []string{"session"}
+// myhost agent ...，Main 收到的是 run、session ... 这些命令
+cli.SelfArgs = []string{"agent"}
 os.Exit(cli.Main(os.Args[2:], os.Stdout, os.Stderr))
 
 // 在常驻进程里采集；backend 实现 cli.Backend，比如发给自己的服务端；不带数据库驱动

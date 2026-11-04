@@ -28,6 +28,7 @@ trap cleanup EXIT
 ok() { printf '  ok    %s\n' "$1"; }
 bad() { printf '  FAIL  %s\n' "$1"; FAILED=$((FAILED + 1)); }
 oa() { "$BIN" "$1" --state-dir "$STATE" --json "${@:2}"; }
+sess() { "$BIN" session "$1" --state-dir "$STATE" --json "${@:2}"; }
 field() { sed -n 's/.*"'"$2"'":\("\{0,1\}\)\([^",}]*\)\1[,}].*/\2/p' <<<"$1" | head -1; }
 
 # wait_for ID STATUS... prints the status reached, or fails after 3 minutes.
@@ -35,7 +36,7 @@ wait_for() {
   local id=$1 status i
   shift
   for i in $(seq 1 180); do
-    status=$(field "$(oa show "$id")" status)
+    status=$(field "$(sess show "$id")" status)
     for want in "$@"; do
       [ "$status" = "$want" ] && { echo "$status"; return 0; }
     done
@@ -55,30 +56,30 @@ check_engine() {
   out=$(oa run --engine "$engine" --cwd "$DIR" --effort low "${model_flag[@]+"${model_flag[@]}"}" -- \
     "Reply with exactly the word PONG. Do not use any tools.") || { bad "run: $out"; return; }
   id=$(field "$out" id)
-  status=$(wait_for "$id" idle failed)
-  if [ "$status" != idle ]; then
-    bad "first turn ended as $status: $(field "$(oa show "$id")" error)"
+  status=$(wait_for "$id" done failed)
+  if [ "$status" != done ]; then
+    bad "first turn ended as $status: $(field "$(sess show "$id")" error)"
     return
   fi
   ok "first turn finished"
-  oa read "$id" | grep -q PONG && ok "transcript has the reply" || bad "transcript has no PONG"
-  native=$(field "$(oa show "$id")" native_id)
+  sess read "$id" | grep -q PONG && ok "transcript has the reply" || bad "transcript has no PONG"
+  native=$(field "$(sess show "$id")" native_id)
   [ -n "$native" ] && ok "native session id $native" || bad "no native session id"
 
-  oa send "$id" "Reply with exactly the word SECOND. Do not use any tools." >/dev/null || bad "send"
+  sess send "$id" "Reply with exactly the word SECOND. Do not use any tools." >/dev/null || bad "send"
   sleep 1
-  status=$(wait_for "$id" idle failed)
-  if [ "$status" = idle ] && oa read "$id" | grep -q SECOND; then
+  status=$(wait_for "$id" done failed)
+  if [ "$status" = done ] && sess read "$id" | grep -q SECOND; then
     ok "send continued the conversation"
   else
-    bad "second turn: status $status: $(field "$(oa show "$id")" error)"
+    bad "second turn: status $status: $(field "$(sess show "$id")" error)"
   fi
-  [ "$(field "$(oa show "$id")" native_id)" != "" ] || bad "lost native id after send"
+  [ "$(field "$(sess show "$id")" native_id)" != "" ] || bad "lost native id after send"
 
-  oa send "$id" "Run the shell command: sleep 20 && echo TAKEOVER-OK. Then reply with exactly the word FINISHED." >/dev/null
+  sess send "$id" "Run the shell command: sleep 20 && echo TAKEOVER-OK. Then reply with exactly the word FINISHED." >/dev/null
   local worker="" cli="" i info
   for i in $(seq 1 30); do
-    info=$(oa show "$id")
+    info=$(sess show "$id")
     worker=$(field "$info" worker_pid)
     cli=$(sed -n 's/.*"proc":{"pid":\([0-9]*\).*/\1/p' <<<"$info")
     [ -n "$cli" ] && break
@@ -91,11 +92,11 @@ check_engine() {
     kill -9 "$worker" 2>/dev/null
     sleep 1
     kill -0 "$cli" 2>/dev/null && ok "CLI survived a killed worker" || bad "CLI died with its worker"
-    status=$(wait_for "$id" idle failed)
-    [ "$status" = idle ] && ok "new worker finished the turn" || bad "after takeover: $status: $(field "$(oa show "$id")" error)"
+    status=$(wait_for "$id" done failed)
+    [ "$status" = done ] && ok "new worker finished the turn" || bad "after takeover: $status: $(field "$(sess show "$id")" error)"
     # The turn must be recorded once, or the replay wrote duplicates.
     local replies
-    replies=$(oa read "$id" | grep -o '"text":"FINISHED"' | wc -l | tr -d ' ')
+    replies=$(sess read "$id" | grep -o '"text":"FINISHED"' | wc -l | tr -d ' ')
     [ "$replies" = 1 ] && ok "no duplicate events after takeover" || bad "FINISHED appears $replies times"
   fi
 
@@ -103,7 +104,7 @@ check_engine() {
     "Run the shell command: sleep 60. Then reply DONE.")
   id=$(field "$out" id)
   sleep 5
-  status=$(field "$(oa stop "$id")" status)
+  status=$(field "$(sess stop "$id")" status)
   [ "$status" = stopped ] && ok "stop ended a running turn" || bad "stop: status $status"
 }
 
@@ -118,7 +119,7 @@ if [ -n "${ONEAGENT_DATABASE_URL:-}" ]; then
   DAEMON=$!
   sleep 20
   for engine in "$@"; do
-    [ -n "$("$BIN" list --remote --json --machine "$ONEAGENT_MACHINE" --limit 100000 | grep -o "\"engine\":\"$engine\"" | head -1)" ] \
+    [ -n "$("$BIN" session list --remote --json --machine "$ONEAGENT_MACHINE" --limit 100000 | grep -o "\"engine\":\"$engine\"" | head -1)" ] \
       && ok "$engine sessions reached the database" || bad "no $engine sessions in the database; see $WORK/daemon.log"
   done
 fi
