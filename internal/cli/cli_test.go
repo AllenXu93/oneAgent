@@ -1,0 +1,243 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The CLI spawns os.Executable, which is this test binary.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "__worker" {
+		os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeClaude records its argv, answers with the prompt, and sleeps on "hang".
+const fakeClaude = `#!/bin/sh
+echo "$@" >> "$FAKE_ARGS"
+prompt=$(cat)
+echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+if [ "$prompt" = "hang" ]; then exec sleep 60; fi
+if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
+echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+`
+
+type harness struct {
+	t           *testing.T
+	state, args string
+	fake        string
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	// The socket directory comes from TMPDIR, so keep it short.
+	dir, err := os.MkdirTemp("", "oa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	h := &harness{t: t, state: filepath.Join(dir, "state"), args: filepath.Join(dir, "args"), fake: filepath.Join(dir, "claude")}
+	if err = os.WriteFile(h.fake, []byte(fakeClaude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ARGS", h.args)
+	return h
+}
+
+func (h *harness) cli(args ...string) (string, int) {
+	h.t.Helper()
+	var stdout, stderr bytes.Buffer
+	full := append([]string{args[0], "--state-dir", h.state, "--json"}, args[1:]...)
+	code := Main(full, &stdout, &stderr)
+	return stdout.String() + stderr.String(), code
+}
+
+func (h *harness) run(prompt string) Session {
+	h.t.Helper()
+	out, code := h.cli("run", "--engine", "claude", "--bin", h.fake, "--cwd", filepath.Dir(h.fake), "--", prompt)
+	if code != 0 {
+		h.t.Fatalf("run: %s", out)
+	}
+	var session Session
+	if err := json.Unmarshal([]byte(out), &session); err != nil {
+		h.t.Fatalf("run output %q: %v", out, err)
+	}
+	return session
+}
+
+func (h *harness) waitFor(id, status string) Session {
+	h.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		out, code := h.cli("show", id)
+		if code != 0 {
+			h.t.Fatalf("show: %s", out)
+		}
+		var session Session
+		if err := json.Unmarshal([]byte(out), &session); err != nil {
+			h.t.Fatal(err)
+		}
+		if session.Status == status {
+			return session
+		}
+		last = out
+		time.Sleep(20 * time.Millisecond)
+	}
+	h.t.Fatalf("session never reached %s, last: %s", status, last)
+	return Session{}
+}
+
+func (h *harness) transcript(id string) transcript {
+	h.t.Helper()
+	out, code := h.cli("read", id)
+	if code != 0 {
+		h.t.Fatalf("read: %s", out)
+	}
+	var got transcript
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		h.t.Fatal(err)
+	}
+	return got
+}
+
+func TestRunReadSendResume(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("first")
+	idle := h.waitFor(session.ID, statusIdle)
+	if idle.NativeID != "native-1" {
+		t.Fatalf("native id = %q", idle.NativeID)
+	}
+	got := h.transcript(session.ID)
+	if len(got.Events) != 2 || got.Events[0].Text != "first" || got.Events[1].Text != "echo first" {
+		t.Fatalf("events = %+v", got.Events)
+	}
+
+	if out, code := h.cli("send", session.ID, "second"); code != 0 || !strings.Contains(out, "started") {
+		t.Fatalf("send: %s", out)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var after []byte
+	for time.Now().Before(deadline) {
+		out, _ := h.cli("read", "--after", jsonInt(got.Next), session.ID)
+		if strings.Contains(out, "echo second") {
+			after = []byte(out)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if after == nil {
+		t.Fatal("second turn never appeared after the cursor")
+	}
+	args, err := os.ReadFile(h.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(args)), "\n"); len(lines) != 2 || !strings.Contains(lines[1], "--resume native-1") {
+		t.Fatalf("argv = %q", args)
+	}
+}
+
+func TestStopEndsRunningTurn(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("hang")
+	h.waitFor(session.ID, statusWorking)
+	out, code := h.cli("stop", session.ID)
+	if code != 0 || !strings.Contains(out, statusStopped) {
+		t.Fatalf("stop: %s", out)
+	}
+	if out, code = h.cli("send", session.ID, "more"); code == 0 {
+		t.Fatalf("send after stop succeeded: %s", out)
+	}
+}
+
+func TestSendWhileWorkingIsQueued(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("hang")
+	h.waitFor(session.ID, statusWorking)
+	var out string
+	var code int
+	// The worker may not be listening at the first attempt; keep this bounded.
+	for i := 0; i < 100; i++ {
+		if conn, err := connect(h.state, session.ID); err == nil {
+			_ = conn.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	out, code = h.cli("send", session.ID, "later")
+	if code != 0 || !strings.Contains(out, "queued") {
+		t.Fatalf("send: %s", out)
+	}
+	if _, code = h.cli("stop", session.ID); code != 0 {
+		t.Fatal("stop failed")
+	}
+}
+
+func TestFailedTurnIsReported(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("fail")
+	failed := h.waitFor(session.ID, statusFailed)
+	if failed.Error != "boom" {
+		t.Fatalf("error = %q", failed.Error)
+	}
+}
+
+func TestResumeRefusedWhileLive(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("hang")
+	h.waitFor(session.ID, statusWorking)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		out, _ := h.cli("show", session.ID)
+		if strings.Contains(out, "native-1") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	out, code := h.cli("run", "--engine", "claude", "--bin", h.fake, "--resume", "native-1", "--", "x")
+	if code == 0 || !strings.Contains(out, session.ID) {
+		t.Fatalf("resume: %s", out)
+	}
+	_, _ = h.cli("stop", session.ID)
+}
+
+func TestApprovalOnlyAcceptsBypass(t *testing.T) {
+	h := newHarness(t)
+	if out, code := h.cli("run", "--engine", "claude", "--bin", h.fake, "--approval", "ask", "--", "x"); code == 0 {
+		t.Fatalf("approval accepted: %s", out)
+	}
+}
+
+func TestInspectReportsLostWorker(t *testing.T) {
+	h := newHarness(t)
+	root, err := stateDir(h.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := Session{Engine: "claude", Status: statusWorking}
+	if err = createSession(root, &session); err != nil {
+		t.Fatal(err)
+	}
+	got, err := inspect(root, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != statusFailed {
+		t.Fatalf("status = %s", got.Status)
+	}
+}
+
+func jsonInt(n int64) string {
+	data, _ := json.Marshal(n)
+	return string(data)
+}
