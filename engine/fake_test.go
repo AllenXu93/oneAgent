@@ -74,6 +74,11 @@ func fakeCrash() {
 
 func fakeClaude() {
 	args := os.Args[1:]
+	if slices.Contains(args, "/usage") {
+		fakeLog("args %q", args)
+		fakePrint(`{"type":"result","is_error":false,"local_command":"usage","result":"You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 35% used · resets Nov 5, 11:39am (Asia/Singapore)"}`)
+		return
+	}
 	stdin, _ := io.ReadAll(os.Stdin)
 	fakeLog("args %q", args)
 	fakeLog("stdin %s", stdin)
@@ -87,6 +92,17 @@ func fakeClaude() {
 	system := fmt.Sprintf(`{"type":"system","subtype":"init","session_id":%q,"model":%q}`, id, fakeModel)
 	assistant := fmt.Sprintf(`{"type":"assistant","message":{"model":%q,"content":[{"type":"text","text":%q}]}}`, fakeModel, fakeProcess)
 	result := fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"result":%q}`, id, fakeReply)
+	if strings.TrimSpace(string(stdin)) == "/compact" {
+		boundary := `{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":1000,"post_tokens":100}}`
+		switch fakeMode() {
+		case "ok":
+			fakePrint(system, boundary, fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"result":""}`, id))
+			return
+		case "noboundary":
+			fakePrint(system, fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"result":""}`, id))
+			return
+		}
+	}
 	switch fakeMode() {
 	case "crash":
 		fakeCrash()
@@ -189,6 +205,15 @@ func fakePi() {
 			reply(command.ID, "get_state", fmt.Sprintf(`{"sessionId":%q,"model":{"id":%q,"provider":"fake"}}`, id, fakeModel))
 		case "steer":
 			reply(command.ID, "steer", `{"disposition":"queued"}`)
+		case "compact":
+			fakePrint(`{"type":"compaction_start","reason":"manual"}`)
+			if fakeMode() == "fail" {
+				fakePrint(`{"type":"compaction_end","reason":"manual","aborted":false,"willRetry":false,"errorMessage":"boom"}`,
+					fmt.Sprintf(`{"id":%s,"type":"response","command":"compact","success":false,"error":"boom"}`, command.ID))
+				continue
+			}
+			fakePrint(`{"type":"compaction_end","reason":"manual","result":{"tokensBefore":1000,"estimatedTokensAfter":100},"aborted":false,"willRetry":false}`)
+			reply(command.ID, "compact", `{"tokensBefore":1000,"estimatedTokensAfter":100}`)
 		case "prompt":
 			if fakeMode() == "handled" {
 				reply(command.ID, "prompt", `{"disposition":"handled"}`)
@@ -263,6 +288,8 @@ func fakeCodex() {
 		switch req.Method {
 		case "initialize":
 			reply(req.ID, `{}`)
+		case "account/rateLimits/read":
+			reply(req.ID, `{"rateLimits":{"planType":"plus","primary":{"usedPercent":42,"windowDurationMins":300,"resetsAt":1793850000},"secondary":{"usedPercent":7,"resetsAt":null}}}`)
 		case "config/read":
 			reply(req.ID, fmt.Sprintf(`{"config":{"model":%q}}`, fakeModel))
 		case "thread/start":
@@ -275,6 +302,15 @@ func fakeCodex() {
 				continue
 			}
 			reply(req.ID, fmt.Sprintf(`{"model":%q}`, fakeModel))
+		case "thread/compact/start":
+			reply(req.ID, `{}`)
+			fakePrint(fmt.Sprintf(`{"method":"turn/started","params":{"threadId":%q,"turn":{"id":"turn-1"}}}`, thread))
+			if fakeMode() == "fail" {
+				complete(`{"id":"turn-1","status":"failed","error":{"message":"boom"}}`)
+				continue
+			}
+			notify("item/completed", `"item":{"type":"contextCompaction"}`)
+			complete(`{"id":"turn-1","status":"completed"}`)
 		case "turn/start":
 			reply(req.ID, `{"turn":{"id":"turn-1"}}`)
 			fakePrint(fmt.Sprintf(`{"method":"turn/started","params":{"threadId":%q,"turn":{"id":"turn-1"}}}`, thread))

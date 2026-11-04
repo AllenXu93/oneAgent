@@ -31,15 +31,21 @@ const helpFormat = `oneagent — 用一套命令管理 Agent CLI 的 Session（m
   oneagent session read [--remote] [--tail N] [--after CURSOR] S
   oneagent session send [--machine M] [--model M] [--effort E] S TEXT
   oneagent session set [--model M] [--effort E] S
+  oneagent session compact [--machine M] S
   oneagent session stop [--machine M] S
 
+  oneagent cli list [--all] [--check]
+  oneagent cli install [--dry-run] NAME
+  oneagent cli upgrade [--dry-run] [NAME]
   oneagent cli models NAME
+  oneagent cli usage [NAME]
 
   oneagent daemon
   oneagent version
 
 --effort 是统一的思考强度：off、minimal、low、medium、high、xhigh、max，不写就用 CLI 的默认值。
 CLI 不支持的档位向下取最近的，没有更低的就向上取；off 不支持就报错。Codex 没有 max，会按 xhigh 运行。
+compact 把压缩排在这一轮之后，结果写在 transcript 的 status 事件里。
 set 和 send 带 --model 或 --effort 时，从下一轮起生效；send 带它们时不会注入正在运行的这一轮，回执是 queued。
 --remote 查共享数据库，S 写成 machine:engine:native_id。
 --machine 让那台机器的 daemon 执行命令，S 是 managed_id；run 必须带 --cwd，不能用 --bin。
@@ -105,7 +111,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "session":
 		err = sessionCommand(rest, opts, stdout)
 	case "cli":
-		err = cliCommand(rest, opts, stdout)
+		err = cliCommand(rest, opts, stdout, stderr)
 	case "daemon":
 		err = daemonCommand(rest, opts, stderr)
 	case "version":

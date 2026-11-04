@@ -33,13 +33,16 @@ func (claudeSessions) Discover(root string) ([]SessionFile, error) {
 func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
 		Type        string `json:"type"`
+		Subtype     string `json:"subtype"`
 		Timestamp   string `json:"timestamp"`
 		CWD         string `json:"cwd"`
 		IsSidechain bool   `json:"isSidechain"`
 		IsMeta      bool   `json:"isMeta"`
+		APIError    bool   `json:"isApiErrorMessage"`
 		Message     struct {
-			Model   string          `json:"model"`
-			Content json.RawMessage `json:"content"`
+			Model      string          `json:"model"`
+			StopReason string          `json:"stop_reason"`
+			Content    json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(line, &row) != nil {
@@ -49,6 +52,9 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		meta.CWD = row.CWD
 	}
 	at := parseTime(row.Timestamp)
+	if row.Type == "system" && row.Subtype == "turn_duration" && meta.State == StateOpen {
+		meta.State = StateDone
+	}
 	if row.IsSidechain || row.IsMeta || (row.Type != "user" && row.Type != "assistant") {
 		return nil, at
 	}
@@ -56,16 +62,45 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	if row.Message.Model != "" && row.Message.Model != "<synthetic>" {
 		meta.Model = row.Message.Model
 	}
+	events := claudeEvents(row.Type, row.Message.Content)
+	meta.State = claudeState(row.Type, row.APIError, row.Message.StopReason, events)
+	return events, at
+}
+
+// claudeState says where a message leaves the conversation: a tool call or result means
+// more is coming, the end of a turn ends it, an API error fails it, and a question
+// waits for the user.
+func claudeState(kind string, apiError bool, stop string, events []Event) string {
+	state := StateOpen
+	for _, e := range events {
+		switch {
+		case e.Type == "tool_use" && e.Tool == "AskUserQuestion":
+			return StateAsking
+		case e.Type == "user" && strings.HasPrefix(e.Text, "[Request interrupted"):
+			state = StateDone
+		}
+	}
+	switch {
+	case kind != "assistant":
+	case apiError:
+		state = StateFailed
+	case stop == "end_turn" || stop == "stop_sequence":
+		state = StateDone
+	}
+	return state
+}
+
+func claudeEvents(kind string, content json.RawMessage) []Event {
 	textType := "text"
-	if row.Type == "user" {
+	if kind == "user" {
 		textType = "user"
 	}
 	var text string
-	if json.Unmarshal(row.Message.Content, &text) == nil {
+	if json.Unmarshal(content, &text) == nil {
 		if text == "" {
-			return nil, at
+			return nil
 		}
-		return []Event{{Type: textType, Text: text}}, at
+		return []Event{{Type: textType, Text: text}}
 	}
 	var blocks []struct {
 		Type      string          `json:"type"`
@@ -77,8 +112,8 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		ToolUseID string          `json:"tool_use_id"`
 		Content   json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal(row.Message.Content, &blocks) != nil {
-		return nil, at
+	if json.Unmarshal(content, &blocks) != nil {
+		return nil
 	}
 	var events []Event
 	for _, block := range blocks {
@@ -97,5 +132,5 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 			events = append(events, Event{Type: "tool_result", CallID: block.ToolUseID, Output: flexibleText(block.Content)})
 		}
 	}
-	return events, at
+	return events
 }

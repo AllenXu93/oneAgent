@@ -346,3 +346,83 @@ func TestSendWithSwitchIsQueuedNotSteered(t *testing.T) {
 func (h *harness) send2(p SendParams) (SendResult, error) {
 	return h.manager.Send(context.Background(), p)
 }
+
+func TestCompactRunsAsAJobOfItsOwn(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	first := h.run("first")
+	h.waitFor(first.ID, StatusDone)
+	queued, err := h.manager.Compact(ctx, first.ID)
+	if err != nil || queued.Mode != "started" {
+		t.Fatalf("compact: %+v %v", queued, err)
+	}
+	h.waitForText(first.ID, "压缩完成: 900 → 90 tokens")
+	finished := h.waitFor(first.ID, StatusDone)
+	if len(finished.Queue) != 0 || finished.Active != nil {
+		t.Fatalf("session = %+v", finished)
+	}
+	lines := h.argvLines()
+	if len(lines) != 2 || !strings.Contains(lines[1], "--resume native-1") {
+		t.Fatalf("argv = %q", lines)
+	}
+	got := h.transcript(first.ID)
+	var texts []string
+	for _, e := range got.Events {
+		texts = append(texts, e.Type+":"+e.Text)
+	}
+	// The compaction is not a message from the user; its result is a status event.
+	if want := "user:first,text:echo first,status:压缩完成: 900 → 90 tokens"; strings.Join(texts, ",") != want {
+		t.Fatalf("events = %q, want %q", texts, want)
+	}
+}
+
+// While a turn runs, compaction waits for it: the CLI is never asked to do both.
+func TestCompactWaitsForTheRunningTurn(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	slow := h.run("slow")
+	h.waitFor(slow.ID, StatusWorking)
+	// The worker listens, and the CLI has told its session ID.
+	for i := 0; i < 500; i++ {
+		if got := h.waitFor(slow.ID, StatusWorking); got.WorkerPID != 0 && got.NativeID != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	queued, err := h.manager.Compact(ctx, slow.ID)
+	if err != nil || queued.Mode != "queued" {
+		t.Fatalf("compact: %+v %v", queued, err)
+	}
+	h.waitForText(slow.ID, "压缩完成: 900 → 90 tokens")
+	var order []string
+	for _, e := range h.transcript(slow.ID).Events {
+		order = append(order, e.Text)
+	}
+	if want := "slow,part one,part two,压缩完成: 900 → 90 tokens"; strings.Join(order, ",") != want {
+		t.Fatalf("order = %q", order)
+	}
+}
+
+func TestCompactRefusals(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	create := func(s Session) string {
+		t.Helper()
+		if err := createSession(h.manager.root, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	if _, err := h.manager.Compact(ctx, create(Session{Engine: "claude", Status: StatusDone})); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("no native ID: %v", err)
+	}
+	if _, err := h.manager.Compact(ctx, create(Session{Engine: "agy", NativeID: "x", Status: StatusDone})); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an engine that cannot compact: %v", err)
+	}
+	if _, err := h.manager.Compact(ctx, create(Session{Engine: "claude", NativeID: "x", Status: StatusStopped})); !errors.Is(err, ErrStopped) {
+		t.Fatalf("stopped: %v", err)
+	}
+	if _, err := h.manager.Compact(ctx, strings.Repeat("b", 24)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}

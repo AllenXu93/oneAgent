@@ -230,7 +230,7 @@ func probeCodexNoTools(ctx context.Context, req Request, model string) error {
 }
 
 func runCodexProbeTurn(ctx context.Context, req Request, args []string) (Result, error) {
-	turn, err := startCodex(ctx, req, Sink{}, args)
+	turn, err := startCodex(ctx, req, Sink{}, args, false)
 	if err != nil {
 		return Result{}, err
 	}

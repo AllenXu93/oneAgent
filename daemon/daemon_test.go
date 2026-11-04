@@ -304,6 +304,9 @@ func TestRemoteCommands(t *testing.T) {
 		if got, err := m.d.sessions.Get(ctx, started.ID); err != nil || got.Model != "haiku" || got.Effort != "high" {
 			t.Fatalf("after the switch: %+v %v", got, err)
 		}
+		if out, err = dispatch(store.Command{Kind: "compact", ID: started.ID}); err != nil || !strings.Contains(out, started.ID) {
+			t.Fatalf("compact: %s %v", out, err)
+		}
 		if out, err = dispatch(store.Command{Kind: "stop", ID: started.ID}); err != nil || !strings.Contains(out, session.StatusStopped) {
 			t.Fatalf("stop: %s %v", out, err)
 		}
@@ -319,6 +322,34 @@ func TestRemoteCommands(t *testing.T) {
 		_, err = fleet.Dispatch(ctx, db, "offline", store.Command{Kind: "run", Engine: "claude", CWD: "/", Prompt: "x"})
 		if !errors.Is(err, fleet.ErrOffline) || !strings.Contains(err.Error(), "不在线") {
 			t.Fatalf("offline: %v", err)
+		}
+	})
+}
+
+// The daemon uploads the state the driver read, and the listing turns it into a status
+// using the file's age.
+func TestCollectedStatusReachesTheListing(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+		a := newMachine(t, db, "a")
+		const asking = `{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{}}]}}` + "\n"
+		const finished = `{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}` + "\n"
+		const running = `{"type":"user","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"content":"go"}}` + "\n"
+		a.writeClaude("asking", asking)
+		a.writeClaude("finished", finished)
+		fresh := a.writeClaude("fresh", running)
+		stale := a.writeClaude("stale", running)
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(stale, old, old); err != nil {
+			t.Fatal(err)
+		}
+		_ = fresh
+		a.sync()
+		want := map[string]string{"asking": "waiting", "finished": "done", "fresh": "working", "stale": "interrupted"}
+		for id, status := range want {
+			got, err := db.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: id})
+			if err != nil || got.Status != status {
+				t.Errorf("%s: status %q, want %q (%v)", id, got.Status, status, err)
+			}
 		}
 	})
 }

@@ -36,8 +36,41 @@ func ParseRef(text string) (Ref, error) {
 	return Ref{}, fmt.Errorf("远程 Session 的写法是 machine:engine:native_id，收到 %q", text)
 }
 
+// ActiveWindow is how recently a session file must have changed for an unfinished
+// conversation to count as working.
+const ActiveWindow = 10 * time.Minute
+
+// Status words of a collected session, besides those of a managed session.
+const (
+	StatusWorking     = "working"
+	StatusWaiting     = "waiting"
+	StatusDone        = "done"
+	StatusInterrupted = "interrupted"
+	StatusFailed      = "failed"
+)
+
+// CollectedStatus is the status of a session that oneagent does not run, from the state
+// its CLI's driver read from the file and how long ago the file changed. An open
+// conversation is working only while the file is fresh, so working and interrupted are
+// inferences about someone else's process, not facts.
+func CollectedStatus(state string, updated, now time.Time) string {
+	switch state {
+	case engine.StateAsking:
+		return StatusWaiting
+	case engine.StateFailed:
+		return StatusFailed
+	case engine.StateOpen:
+		if now.Sub(updated) <= ActiveWindow {
+			return StatusWorking
+		}
+		return StatusInterrupted
+	}
+	// Done, or a file that shows nothing to the contrary.
+	return StatusDone
+}
+
 // Session is a session row. Status is the managed status when oneagent runs the
-// session, otherwise active or quiet from how recently its file changed.
+// session, otherwise CollectedStatus of State.
 type Session struct {
 	Ref
 	Address   string     `json:"address"`
@@ -46,7 +79,9 @@ type Session struct {
 	Started   *time.Time `json:"started_at,omitempty"`
 	Updated   time.Time  `json:"updated_at"`
 	ManagedID string     `json:"managed_id,omitempty"`
-	Status    string     `json:"status"`
+	// State is what the driver read from the file; see engine.SessionMeta.
+	State  string `json:"state,omitempty"`
+	Status string `json:"status"`
 }
 
 // Event is an event with its position in the session's file.
@@ -97,7 +132,7 @@ type Transcript struct {
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
-	Kind   string `json:"kind"` // run, send, stop
+	Kind   string `json:"kind"` // run, send, compact, stop
 	Engine string `json:"engine,omitempty"`
 	CWD    string `json:"cwd,omitempty"`
 	Model  string `json:"model,omitempty"`

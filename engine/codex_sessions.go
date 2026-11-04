@@ -127,6 +127,17 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			}
 		}
 		return nil, at
+	case "event_msg":
+		// Codex's own markers of a turn's end are surer than a lone assistant message.
+		switch p.Type {
+		case "task_started":
+			meta.State = StateOpen
+		case "task_complete", "turn_aborted":
+			meta.State = StateDone
+		case "error":
+			meta.State = StateFailed
+		}
+		return nil, at
 	case "response_item":
 	default:
 		return nil, at
@@ -141,6 +152,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		switch {
 		case value == "":
 		case p.Role == "assistant":
+			meta.State = StateDone
 			return []Event{{Type: "text", Text: value}}, at
 		case p.Role == "user":
 			for _, prefix := range codexInjected {
@@ -148,6 +160,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 					return nil, at
 				}
 			}
+			meta.State = StateOpen
 			return []Event{{Type: "user", Text: value}}, at
 		}
 	case "reasoning":
@@ -156,6 +169,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			parts = append(parts, part.Text)
 		}
 		if len(parts) > 0 {
+			meta.State = StateOpen
 			return []Event{{Type: "thinking", Text: strings.Join(parts, "\n")}}, at
 		}
 	case "function_call", "custom_tool_call":
@@ -163,8 +177,13 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		if len(input) == 0 {
 			input = p.Input
 		}
+		meta.State = StateOpen
+		if p.Name == "request_user_input" {
+			meta.State = StateAsking
+		}
 		return []Event{{Type: "tool_use", Tool: p.Name, CallID: p.CallID, Input: codexToolInput(input)}}, at
 	case "function_call_output", "custom_tool_call_output":
+		meta.State = StateOpen
 		return []Event{{Type: "tool_result", CallID: p.CallID, Output: flexibleText(p.Output)}}, at
 	}
 	return nil, at

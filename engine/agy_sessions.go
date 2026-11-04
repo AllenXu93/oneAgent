@@ -64,7 +64,7 @@ func agyWorkspaces(root string) map[string]string {
 	return out
 }
 
-func (agySessions) ParseLine(line []byte, _ *SessionMeta) ([]Event, time.Time) {
+func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
 		Source    string `json:"source"`
 		Type      string `json:"type"`
@@ -83,10 +83,16 @@ func (agySessions) ParseLine(line []byte, _ *SessionMeta) ([]Event, time.Time) {
 	var events []Event
 	switch row.Source {
 	case "USER_EXPLICIT":
+		meta.State = StateOpen
 		if row.Content != "" {
 			events = append(events, Event{Type: "user", Text: row.Content})
 		}
 	case "MODEL":
+		// A reply with words and no tool call ends the turn.
+		meta.State = StateOpen
+		if row.Content != "" && len(row.ToolCalls) == 0 {
+			meta.State = StateDone
+		}
 		if row.Thinking != "" {
 			events = append(events, Event{Type: "thinking", Text: row.Thinking})
 		}
@@ -97,6 +103,7 @@ func (agySessions) ParseLine(line []byte, _ *SessionMeta) ([]Event, time.Time) {
 			events = append(events, Event{Type: "tool_use", Tool: call.Name, Input: call.Args})
 		}
 	case "SYSTEM":
+		meta.State = StateOpen
 		if row.Content != "" {
 			events = append(events, Event{Type: "status", Tool: row.Type, Text: row.Content})
 		}

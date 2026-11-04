@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ func (codexDriver) Capabilities() Capabilities {
 		Images:       true,
 		Efforts:      []string{"low", "medium", "high", "xhigh"},
 		ModelSwitch:  true,
+		Compact:      true,
 	}
 }
 
@@ -85,11 +87,74 @@ func (codexDriver) Models(ctx context.Context, bin string, env []string) Catalog
 
 func (codexDriver) Sessions() SessionFiles { return codexSessions{} }
 
+// Usage asks a short-lived app-server for the account's rate limits. The primary and
+// secondary windows are the short and the long one.
+func (codexDriver) Usage(ctx context.Context, bin string, env []string) (Usage, error) {
+	if bin == "" {
+		return Usage{}, exec.ErrNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, usageWait)
+	defer cancel()
+	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, Request{Bin: bin, Env: env}, Sink{}.withDefaults(), []string{"app-server", "--listen", "stdio://"}, rpcHandlers{
+		notify:  func(string, json.RawMessage, json.RawMessage) {},
+		request: func(string) {},
+	})
+	if err != nil {
+		return Usage{}, err
+	}
+	defer func() {
+		cancel()
+		<-rpc.proc.done
+		_ = rpc.stdin.Close()
+	}()
+	if err = rpc.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "oneagent", "version": "1"}}, nil); err != nil {
+		return Usage{}, fmt.Errorf("codex app-server initialize: %w", err)
+	}
+	if err = rpc.notify("initialized", map[string]any{}); err != nil {
+		return Usage{}, err
+	}
+	var raw json.RawMessage
+	if err = rpc.call(ctx, "account/rateLimits/read", nil, &raw); err != nil {
+		return Usage{}, fmt.Errorf("codex account/rateLimits/read: %w", err)
+	}
+	var answer struct {
+		RateLimits struct {
+			PlanType  string       `json:"planType"`
+			Primary   *codexWindow `json:"primary"`
+			Secondary *codexWindow `json:"secondary"`
+		} `json:"rateLimits"`
+	}
+	if err = json.Unmarshal(raw, &answer); err != nil {
+		return Usage{}, fmt.Errorf("codex account/rateLimits/read: %w", err)
+	}
+	usage := Usage{Plan: answer.RateLimits.PlanType, Windows: []UsageWindow{}, Raw: string(raw)}
+	for _, w := range []struct {
+		name   string
+		window *codexWindow
+	}{{"primary", answer.RateLimits.Primary}, {"secondary", answer.RateLimits.Secondary}} {
+		if w.window == nil {
+			continue
+		}
+		window := UsageWindow{Name: w.name, UsedPercent: w.window.UsedPercent}
+		if w.window.ResetsAt != nil {
+			window.ResetsAt = time.Unix(*w.window.ResetsAt, 0).UTC()
+		}
+		usage.Windows = append(usage.Windows, window)
+	}
+	return usage, nil
+}
+
+type codexWindow struct {
+	UsedPercent float64 `json:"usedPercent"`
+	ResetsAt    *int64  `json:"resetsAt"`
+}
+
 // codexTurn holds the state of one turn. Notifications can race ahead of the
 // turn/start response, so they wait in queued until turnID is known.
 type codexTurn struct {
 	sink     Sink
 	adopting bool
+	compact  bool // the turn is a compaction, which thread/compact/start begins
 	mu       sync.Mutex
 	threadID string
 	turnID   string
@@ -203,6 +268,8 @@ func (t *codexTurn) handle(n codexNotification) {
 		case "commandExecution":
 			t.emit(n, Event{Type: "tool_result", Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput})
 		case "userMessage":
+		case "contextCompaction":
+			t.emit(n, Event{Type: "status", Text: "已压缩上下文"})
 		default:
 			t.emit(n, Event{Type: "status", Text: "codex " + p.Item.Type})
 		}
@@ -245,14 +312,25 @@ func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, 
 	if err != nil {
 		return nil, err
 	}
-	return startCodex(ctx, req, sink, nil)
+	return startCodex(ctx, req, sink, nil, false)
+}
+
+// Compact resumes the thread and starts a compaction, which Codex runs as a turn of its
+// own. The server does not report token counts for it.
+func (d codexDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	req, err := checkCompact(d, req)
+	if err != nil {
+		return nil, err
+	}
+	return startCodex(ctx, req, sink, nil, true)
 }
 
 // startCodex runs a turn. probeArgs is set only by the tool-less capability probe,
-// which must not start another probe.
-func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string) (*Turn, error) {
+// which must not start another probe. A compaction has no turn ID until the server
+// announces the turn, so it reads it from turn/started like a turn that is taken over.
+func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string, compact bool) (*Turn, error) {
 	sink = sink.withDefaults()
-	t := &codexTurn{sink: sink, adopting: req.Adopt != nil, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
+	t := &codexTurn{sink: sink, adopting: req.Adopt != nil || compact, compact: compact, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
 	args := []string{"app-server", "--listen", "stdio://"}
 	var models map[string]bool
 	cleanup := func() {}
@@ -332,6 +410,9 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string)
 			"input": codexInput(text, nil), "clientUserMessageId": messageID(),
 		}, nil)
 	}
+	if compact {
+		steer = nil
+	}
 	return &Turn{Steer: steer, Done: done}, nil
 }
 
@@ -410,6 +491,12 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 		t.model = resumed.Model
 		t.mu.Unlock()
 		t.sink.NativeID(req.Resume)
+	}
+	if t.compact {
+		if err := rpc.call(ctx, "thread/compact/start", map[string]any{"threadId": req.Resume}, nil); err != nil {
+			return fmt.Errorf("codex app-server thread/compact/start: %w", err)
+		}
+		return nil
 	}
 	var started struct {
 		Turn struct {

@@ -217,7 +217,7 @@ func (d *daemon) syncFile(ctx context.Context, source collect.Source) error {
 		for i, record := range records {
 			events[i] = store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event}
 		}
-		row := store.Session{Ref: ref, CWD: meta.CWD, Title: meta.Title, Updated: info.ModTime().UTC()}
+		row := store.Session{Ref: ref, CWD: meta.CWD, Title: meta.Title, State: meta.State, Updated: info.ModTime().UTC()}
 		if !meta.Started.IsZero() {
 			started := meta.Started
 			row.Started = &started
@@ -319,6 +319,8 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 		})
 	case "send":
 		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text, Model: command.Model, Effort: command.Effort})
+	case "compact":
+		result, err = d.sessions.Compact(ctx, command.ID)
 	case "stop":
 		result, err = d.sessions.Stop(ctx, command.ID)
 	default:

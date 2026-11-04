@@ -24,6 +24,11 @@ if [ "$prompt" = "slow" ]; then
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
   exit 0
 fi
+if [ "$prompt" = "/compact" ]; then
+  echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":900,"post_tokens":90}}'
+  echo '{"type":"result","subtype":"success","session_id":"native-1","result":""}'
+  exit 0
+fi
 if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
 echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'

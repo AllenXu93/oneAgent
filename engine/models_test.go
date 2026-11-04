@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -187,5 +188,53 @@ func TestRealCodexModels(t *testing.T) {
 			t.Fatalf("model = %+v", m)
 		}
 		t.Logf("%s %v images=%v", m.ID, m.Efforts, m.Images)
+	}
+}
+
+func TestInstallers(t *testing.T) {
+	want := map[string]string{
+		"claude": "sh -c curl -fsSL https://claude.ai/install.sh | bash|claude update",
+		"codex":  "npm install -g @openai/codex|codex update",
+		"pi":     "npm install -g @earendil-works/pi-coding-agent|pi update",
+		"agy":    "sh -c curl -fsSL https://antigravity.google/cli/install.sh | bash|sh -c curl -fsSL https://antigravity.google/cli/install.sh | bash",
+	}
+	for _, d := range All() {
+		installer, ok := d.(Installer)
+		if !ok {
+			t.Fatalf("%s cannot be installed", d.ID())
+		}
+		got := strings.Join(installer.InstallCommand(), " ") + "|" + strings.Join(installer.UpgradeCommand(), " ")
+		if got != want[d.ID()] {
+			t.Errorf("%s: %s", d.ID(), got)
+		}
+	}
+	agy, _ := Lookup("agy")
+	if _, err := agy.(Installer).LatestVersion(context.Background()); !errors.Is(err, ErrNoLatest) {
+		t.Fatalf("agy latest: %v", err)
+	}
+}
+
+func TestNpmLatest(t *testing.T) {
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/@openai%2Fcodex/latest":
+			_, _ = w.Write([]byte(`{"name":"@openai/codex","version":"0.170.1"}`))
+		case "/empty/latest":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer registry.Close()
+	previous := npmRegistry
+	npmRegistry = registry.URL
+	defer func() { npmRegistry = previous }()
+	if v, err := npmLatest(context.Background(), "@openai/codex"); err != nil || v != "0.170.1" {
+		t.Fatalf("codex = %q, %v", v, err)
+	}
+	for _, pkg := range []string{"missing", "empty"} {
+		if v, err := npmLatest(context.Background(), pkg); err == nil {
+			t.Errorf("%s gave %q", pkg, v)
+		}
 	}
 }

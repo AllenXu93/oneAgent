@@ -270,6 +270,10 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
 	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: engine.AgentEnv(), Dir: dir}
+	compact := active.Prompt == compactJob
+	if compact {
+		req.Prompt = ""
+	}
 	skip := 0
 	var err error
 	if active.Proc.PID != 0 {
@@ -280,7 +284,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.logMu.Lock()
 	w.turn, w.seq, w.skip = active.N, 0, skip
 	w.logMu.Unlock()
-	if req.Adopt == nil && !w.takeLogged(active.Prompt) {
+	if req.Adopt == nil && !compact && !w.takeLogged(active.Prompt) {
 		w.event(engine.Event{Type: "user", Text: active.Prompt})
 	}
 	if err == nil {
@@ -303,7 +307,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 				})
 			},
 		}
-		turn, err := w.engine.Start(ctx, req, sink)
+		turn, err := w.start(ctx, compact, req, sink)
 		if err != nil {
 			result.Err = err
 		} else {
@@ -325,7 +329,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	var used string
 	w.save("结束这一轮", func(s *Session) {
 		s.Active = nil
-		if result.Err == nil {
+		if result.Err == nil && !compact {
 			used = s.noteUsed(session.Model, session.Effort, result)
 		}
 	})
@@ -335,6 +339,18 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(w.stderr, "清理这一轮的文件:", err)
 	}
+}
+
+// start begins the turn: a compaction, or the model's reply to the prompt.
+func (w *worker) start(ctx context.Context, compact bool, req engine.Request, sink engine.Sink) (*engine.Turn, error) {
+	if !compact {
+		return w.engine.Start(ctx, req, sink)
+	}
+	compactor, ok := w.engine.(engine.Compactor)
+	if !ok {
+		return nil, fmt.Errorf("%s 不支持压缩", w.engine.ID())
+	}
+	return compactor.Compact(ctx, req, sink)
 }
 
 func (w *worker) takeLogged(text string) bool {

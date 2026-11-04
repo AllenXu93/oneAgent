@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	status     text,
 	PRIMARY KEY (machine, engine, native_id)
 );
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS events (
 	id          bigserial PRIMARY KEY,
 	machine     text NOT NULL,
@@ -123,14 +124,15 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, title, started_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO sessions (machine, engine, native_id, cwd, title, started_at, updated_at, state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = EXCLUDED.cwd,
+			state = EXCLUDED.state,
 			title = CASE WHEN sessions.title = '' THEN EXCLUDED.title ELSE sessions.title END,
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
-		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Title), row.Started, row.Updated)
+		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Title), row.Started, row.Updated, row.State)
 	if err != nil {
 		return err
 	}
@@ -197,13 +199,16 @@ func (s *Store) Online(ctx context.Context, machine string) (bool, error) {
 	return online, err
 }
 
-const sessionColumns = `machine, engine, native_id, cwd, title, started_at, updated_at, COALESCE(managed_id, ''),
-	COALESCE(status, CASE WHEN updated_at > now() - interval '10 minutes' THEN 'active' ELSE 'quiet' END)`
+// The status of a session nobody manages is worked out after the query, from its state.
+const sessionColumns = `machine, engine, native_id, cwd, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, '')`
 
 func scanSession(row pgx.Row) (store.Session, error) {
 	var out store.Session
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.Status)
+	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status)
 	out.Address = out.Ref.String()
+	if out.Status == "" {
+		out.Status = store.CollectedStatus(out.State, out.Updated, time.Now())
+	}
 	return out, err
 }
 

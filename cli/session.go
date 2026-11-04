@@ -35,6 +35,8 @@ func sessionCommand(args []string, opts *options, stdout io.Writer) error {
 		return sendCommand(rest, opts, stdout)
 	case "set":
 		return setCommand(rest, opts, stdout)
+	case "compact":
+		return compactCommand(rest, opts, stdout)
 	case "stop":
 		return stopCommand(rest, opts, stdout)
 	}
@@ -241,6 +243,30 @@ func setCommand(args []string, opts *options, stdout io.Writer) error {
 		return err
 	}
 	return output(changed, opts, stdout)
+}
+
+func compactCommand(args []string, opts *options, stdout io.Writer) error {
+	fs := newFlags("session compact", opts)
+	machine := fs.String("machine", "", "在这台机器上执行")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("compact 需要且仅接受一个 Session ID")
+	}
+	id := fs.Arg(0)
+	if *machine != "" {
+		return dispatch(*machine, store.Command{Kind: "compact", ID: id}, opts, stdout)
+	}
+	manager, err := newManager(opts, false)
+	if err != nil {
+		return err
+	}
+	queued, err := manager.Compact(context.Background(), id)
+	if err != nil {
+		return err
+	}
+	return output(queued, opts, stdout)
 }
 
 func stopCommand(args []string, opts *options, stdout io.Writer) error {

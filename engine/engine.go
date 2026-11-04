@@ -122,6 +122,7 @@ type Capabilities struct {
 	Images       bool
 	Efforts      []string // the reasoning efforts this CLI accepts
 	ModelSwitch  bool     // the next turn of a session can use another model
+	Compact      bool     // the driver implements Compactor
 }
 
 // Model is one entry of a Catalog.
@@ -137,6 +138,22 @@ type Catalog struct {
 	Models  []Model `json:"models"`
 	Default string  `json:"default,omitempty"` // empty means the CLI's own default
 	Source  string  `json:"source"`
+}
+
+// Compactor is optional: a driver implements it, and declares Capabilities.Compact, when
+// its CLI can compact a session's context by itself. Resume is required. The turn's
+// events say how it went, with the token counts where the CLI reports them.
+type Compactor interface {
+	Compact(ctx context.Context, req Request, sink Sink) (*Turn, error)
+}
+
+// checkCompact is checkRequest for a compaction, which needs a session to compact.
+func checkCompact(d Driver, req Request) (Request, error) {
+	if req.Resume == "" {
+		return req, fmt.Errorf("%w: 压缩需要 Resume", ErrUnsupported)
+	}
+	req.NoTools, req.Fork, req.SystemPrompt, req.Images = false, false, "", nil
+	return checkRequest(d, d.Capabilities(), req)
 }
 
 // Driver adapts one agent CLI. All drivers run without approvals for now. A later

@@ -36,7 +36,7 @@ func newRealPi(t *testing.T) *realPi {
 	server := httptest.NewServer((&fakemodel.Server{}).Handler())
 	t.Cleanup(server.Close)
 	agent := t.TempDir()
-	models := fmt.Sprintf(`{"providers":{"fake":{"baseUrl":%q,"api":"openai-completions","apiKey":"x","models":[{"id":"fake-model","name":"Fake","reasoning":false,"input":["text"],"contextWindow":32000,"maxTokens":4096}]}}}`, server.URL+"/v1")
+	models := fmt.Sprintf(`{"providers":{"fake":{"baseUrl":%q,"api":"openai-completions","apiKey":"x","models":[{"id":"fake-model","name":"Fake","reasoning":false,"input":["text"],"contextWindow":200000,"maxTokens":4096}]}}}`, server.URL+"/v1")
 	if err := os.WriteFile(filepath.Join(agent, "models.json"), []byte(models), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -199,5 +199,53 @@ func TestRealPiModels(t *testing.T) {
 	}
 	if m := catalog.Models[0]; m.Images || len(m.Efforts) != 1 || m.Efforts[0] != "off" {
 		t.Fatalf("model = %+v", m)
+	}
+}
+
+func TestRealPiCompact(t *testing.T) {
+	p := newRealPi(t)
+	// pi refuses a session too small to compact, so give it some bulk.
+	filler := strings.Repeat("padding for the context ", 1700)
+	first, _ := p.turn(p.request("Reply with exactly the word ONE. " + filler))
+	for i := 0; i < 5; i++ {
+		req := p.request("Reply with exactly the word NEXT. " + filler)
+		req.Resume = first.result.NativeID
+		if next, _ := p.turn(req); next.result.Err != nil {
+			t.Fatal(next.result.Err)
+		}
+	}
+
+	req := p.request("")
+	req.Resume = first.result.NativeID
+	o := &outcome{}
+	turn, err := p.driver.(Compactor).Compact(context.Background(), req, o.sink(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitResult(t, turn)
+	if result.Err != nil || result.NativeID != first.result.NativeID {
+		t.Fatalf("result = %+v", result)
+	}
+	var status []string
+	for _, e := range o.events {
+		if e.Type == "status" {
+			status = append(status, e.Text)
+		}
+	}
+	if len(status) != 1 || !strings.HasPrefix(status[0], "压缩完成: ") {
+		t.Fatalf("events = %+v", o.events)
+	}
+	// The file pi wrote has the compaction entry.
+	found, _ := piSessions{}.Discover(filepath.Join(p.agent, "sessions"))
+	data, err := os.ReadFile(found[0].Path)
+	if err != nil || !strings.Contains(string(data), `"type":"compaction"`) {
+		t.Fatalf("no compaction entry in the session file (%v)", err)
+	}
+	t.Log(status[0])
+
+	// A session that does not exist is refused, and the ID is condemned.
+	req.Resume = "no-such-session"
+	if _, err = p.driver.(Compactor).Compact(context.Background(), req, Sink{}); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("unknown session: %v", err)
 	}
 }

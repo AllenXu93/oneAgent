@@ -44,7 +44,19 @@ type SessionMeta struct {
 	// reads the file records a change as a status event.
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
+	// State is where the conversation stands at the latest line: open (the model or a
+	// tool is expected to go on), asking (a tool waits for the user's answer), done or
+	// failed. Who reads it adds the file's age to say whether open is still working.
+	State string `json:"state,omitempty"`
 }
+
+// The values of SessionMeta.State.
+const (
+	StateOpen   = "open"
+	StateAsking = "asking"
+	StateDone   = "done"
+	StateFailed = "failed"
+)
 
 // plainFiles is Open for CLIs that do not compress.
 type plainFiles struct{}

@@ -367,43 +367,75 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	if err := p.Validate(); err != nil {
 		return SendResult{}, err
 	}
-	session, err := readSession(m.root, p.ID)
+	switching := p.Model != "" || p.Effort != ""
+	if switching {
+		if _, err := m.applySwitch(p.ID, p.Model, p.Effort); err != nil {
+			return SendResult{}, err
+		}
+	}
+	return m.enqueue(p.ID, p.Text, switching)
+}
+
+// compactJob is the queue entry that stands for a compaction. A message cannot hold a
+// NUL, so it can never be one.
+const compactJob = "\x00compact"
+
+// Compact compacts the session's context through its CLI. It is a job in the queue like
+// a message: when a turn is running it waits for that turn, and never runs beside it.
+// The result is a status event in the transcript, with the token counts where the CLI
+// reports them.
+func (m *Manager) Compact(ctx context.Context, id string) (SendResult, error) {
+	session, err := readSession(m.root, id)
+	if err != nil {
+		return SendResult{}, err
+	}
+	driver, err := engine.Lookup(session.Engine)
+	if err != nil {
+		return SendResult{}, err
+	}
+	if !driver.Capabilities().Compact {
+		return SendResult{}, fail(ErrInvalid, "%s 不支持压缩", session.Engine)
+	}
+	if session.NativeID == "" {
+		return SendResult{}, fail(ErrInvalid, "Session 还没有原生 ID，无法压缩；等第一轮开始后再试")
+	}
+	return m.enqueue(id, compactJob, true)
+}
+
+// enqueue adds a job to the session's queue. A running worker takes it; text joins the
+// running turn unless queueOnly. With no worker, a new one starts.
+func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
+	session, err := readSession(m.root, id)
 	if err != nil {
 		return SendResult{}, err
 	}
 	if session.Status == StatusStopped {
 		return SendResult{}, fail(ErrStopped, "Session 已停止；用 run --resume 开新 Session 继续这段对话")
 	}
-	switching := p.Model != "" || p.Effort != ""
-	if switching {
-		if _, err = m.applySwitch(p.ID, p.Model, p.Effort); err != nil {
-			return SendResult{}, err
-		}
-	}
 	mode := ""
-	if resp, err := request(m.root, p.ID, message{Type: "input", Text: p.Text, Queue: switching}); err == nil {
+	if resp, err := request(m.root, id, message{Type: "input", Text: text, Queue: queueOnly}); err == nil {
 		mode = resp.Mode
 	}
 	if mode == "" {
 		// No worker is running, or the one we reached is exiting. A new worker
 		// waits for the old one's lock, then drains the queue.
-		if _, err = update(m.root, p.ID, func(s *Session) error {
+		if _, err = update(m.root, id, func(s *Session) error {
 			if s.Status == StatusStopped {
 				return fail(ErrStopped, "Session 已停止")
 			}
-			s.Queue = append(s.Queue, p.Text)
+			s.Queue = append(s.Queue, text)
 			s.Status = StatusStarting
 			s.Error = ""
 			return nil
 		}); err != nil {
 			return SendResult{}, err
 		}
-		if err = m.spawnWorker(p.ID); err != nil {
+		if err = m.spawnWorker(id); err != nil {
 			return SendResult{}, err
 		}
 		mode = "started"
 	}
-	return SendResult{ID: p.ID, Mode: mode}, nil
+	return SendResult{ID: id, Mode: mode}, nil
 }
 
 // Stop ends the session's running turn and its CLI. A stopped session cannot be sent to.

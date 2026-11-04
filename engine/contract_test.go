@@ -483,3 +483,88 @@ func TestContractSessions(t *testing.T) {
 		})
 	}
 }
+
+// A driver that declares Compact compacts the session it is given, reports how it went in
+// its events, and refuses to start without one.
+func TestContractCompact(t *testing.T) {
+	found := 0
+	for _, d := range All() {
+		compactor, ok := d.(Compactor)
+		if ok != d.Capabilities().Compact {
+			t.Fatalf("%s: Compactor %v, Capabilities.Compact %v", d.ID(), ok, d.Capabilities().Compact)
+		}
+		if !ok {
+			continue
+		}
+		found++
+		for _, managed := range []bool{false, true} {
+			if managed && runtime.GOOS == "windows" {
+				continue
+			}
+			name := d.ID() + "/attached"
+			if managed {
+				name = d.ID() + "/managed"
+			}
+			t.Run(name+"/ok", func(t *testing.T) {
+				h := newHarness(t, d, "ok")
+				req := h.request(managed)
+				req.Resume = "old-session"
+				o := &outcome{}
+				turn, err := compactor.Compact(context.Background(), req, o.sink(nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := waitResult(t, turn)
+				if result.Err != nil || result.Output != "" || result.NativeID != "old-session" {
+					t.Fatalf("result = %+v", result)
+				}
+				if turn.Steer != nil {
+					t.Fatal("a compaction cannot take input")
+				}
+				if !slices.ContainsFunc(o.events, func(e Event) bool { return e.Type == "status" && strings.Contains(e.Text, "压缩") }) {
+					t.Fatalf("no status event about the compaction: %+v", o.events)
+				}
+			})
+			t.Run(name+"/failure", func(t *testing.T) {
+				h := newHarness(t, d, "fail")
+				req := h.request(managed)
+				req.Resume = "old-session"
+				turn, err := compactor.Compact(context.Background(), req, Sink{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result := waitResult(t, turn); result.Err == nil || !strings.Contains(result.Err.Error(), "boom") {
+					t.Fatalf("result = %+v", result)
+				}
+			})
+		}
+		t.Run(d.ID()+"/needs a session", func(t *testing.T) {
+			h := newHarness(t, d, "ok")
+			if _, err := compactor.Compact(context.Background(), h.request(false), Sink{}); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("err = %v", err)
+			}
+			if h.logged() != "" {
+				t.Fatalf("a CLI started:\n%s", h.logged())
+			}
+		})
+	}
+	if found < 3 {
+		t.Fatalf("only %d drivers compact", found)
+	}
+}
+
+// Claude says a compaction worked by printing a compact_boundary; a clean exit without
+// one is not proof.
+func TestClaudeCompactNeedsTheBoundary(t *testing.T) {
+	d, _ := Lookup("claude")
+	h := newHarness(t, d, "noboundary")
+	req := h.request(false)
+	req.Resume = "old-session"
+	turn, err := d.(Compactor).Compact(context.Background(), req, Sink{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitResult(t, turn); result.Err == nil || !strings.Contains(result.Err.Error(), "压缩") {
+		t.Fatalf("result = %+v", result)
+	}
+}

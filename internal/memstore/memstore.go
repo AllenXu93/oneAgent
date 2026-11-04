@@ -109,13 +109,10 @@ func (s *Store) SetManaged(_ context.Context, ref store.Ref, managedID, status s
 	return nil
 }
 
-// withStatus fills the status of a session nobody manages, like the Postgres query.
+// withStatus fills the status of a session nobody manages, like store/postgres.
 func withStatus(row store.Session) store.Session {
 	if row.Status == "" {
-		row.Status = "quiet"
-		if time.Since(row.Updated) < 10*time.Minute {
-			row.Status = "active"
-		}
+		row.Status = store.CollectedStatus(row.State, row.Updated, time.Now())
 	}
 	return row
 }

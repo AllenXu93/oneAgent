@@ -427,3 +427,93 @@ func TestCLIModelsCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFromTheCommandLine(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("first")
+	h.waitFor(session.ID, sess.StatusDone)
+	out, code := h.cli("session", "compact", session.ID)
+	if code != 0 || !strings.Contains(out, "started") {
+		t.Fatalf("compact: %s", out)
+	}
+	h.waitForText(session.ID, "压缩完成: 900 → 90 tokens")
+	if out, code = h.cli("session", "compact"); code == 0 {
+		t.Fatalf("compact without a session: %s", out)
+	}
+	if out, code = h.cli("session", "compact", "not-a-valid-id"); code == 0 {
+		t.Fatalf("compact of nothing: %s", out)
+	}
+}
+
+// fakeTools puts fake CLIs on a PATH of their own and returns it. A fake npm leaves a
+// mark when it is run, which no dry run may do.
+func fakeTools(t *testing.T, tools map[string]string) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	for name, body := range tools {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	return dir
+}
+
+func TestCLIListInstallUpgradeUsage(t *testing.T) {
+	marks := filepath.Join(t.TempDir(), "marks")
+	t.Setenv("MARKS", marks)
+	fakeTools(t, map[string]string{
+		"npm":    `echo "$@" >> "$MARKS"`,
+		"pi":     `if [ "$1" = "--version" ]; then echo "pi 1.5.0"; else echo "$0 $@" >> "$MARKS"; fi`,
+		"claude": `if [ "$1" = "--version" ]; then echo "claude 2.1"; exit 0; fi; printf '%s\n' '{"is_error":false,"result":"You are currently using your subscription to power it\n\nCurrent session: 35% used · resets Nov 5, 11:39am (Asia/Singapore)"}'`,
+	})
+	call := func(args ...string) (string, int) {
+		var stdout, stderr bytes.Buffer
+		code := Main(args, &stdout, &stderr)
+		return stdout.String() + stderr.String(), code
+	}
+	marked := func() string { data, _ := os.ReadFile(marks); return string(data) }
+
+	out, code := call("cli", "list")
+	if code != 0 || !strings.Contains(out, "pi") || strings.Contains(out, "codex") {
+		t.Fatalf("list: %s", out)
+	}
+	if out, code = call("cli", "list", "--all"); code != 0 || !strings.Contains(out, "未安装") || !strings.Contains(out, "npm install -g @openai/codex") || !strings.Contains(out, "claude 2.1") {
+		t.Fatalf("list --all: %s", out)
+	}
+
+	// A dry run says what it would do and does nothing.
+	if out, code = call("cli", "install", "--dry-run", "codex"); code != 0 || !strings.Contains(out, "运行: npm install -g @openai/codex") || marked() != "" {
+		t.Fatalf("install --dry-run: %s (marks %q)", out, marked())
+	}
+	if out, code = call("cli", "upgrade", "--dry-run", "pi"); code != 0 || !strings.Contains(out, "运行: pi update") || marked() != "" {
+		t.Fatalf("upgrade --dry-run: %s (marks %q)", out, marked())
+	}
+	if out, code = call("cli", "install", "--dry-run", "pi"); code == 0 || !strings.Contains(out, "已安装") {
+		t.Fatalf("installing an installed CLI: %s", out)
+	}
+	// For real, the command runs and its output reaches the terminal.
+	if out, code = call("cli", "install", "codex"); code != 0 || !strings.Contains(out, "运行: npm install -g @openai/codex") || marked() != "install -g @openai/codex\n" {
+		t.Fatalf("install: %s (marks %q)", out, marked())
+	}
+	if out, code = call("cli", "install", "--json", "--dry-run", "codex"); code != 0 || !strings.Contains(out, `"dry_run":true`) || strings.Contains(out, "运行:") {
+		t.Fatalf("install --json: %s", out)
+	}
+
+	out, code = call("cli", "usage")
+	if code != 0 || !strings.Contains(out, "claude: subscription") || !strings.Contains(out, "Current session: 已用 35%") || !strings.Contains(out, "pi: 不支持") {
+		t.Fatalf("usage: %s", out)
+	}
+	if out, code = call("cli", "usage", "--json", "claude"); code != 0 || !strings.Contains(out, `"used_percent":35`) {
+		t.Fatalf("usage --json: %s", out)
+	}
+	if out, code = call("cli", "usage", "codex"); code != 0 || !strings.Contains(out, "失败: 没有安装") {
+		t.Fatalf("usage of a missing CLI: %s", out)
+	}
+
+	// Without npm there is nothing to install with, and the message says why.
+	fakeTools(t, nil)
+	if out, code = call("cli", "install", "--dry-run", "pi"); code == 0 || !strings.Contains(out, "Node.js") {
+		t.Fatalf("no npm: %s", out)
+	}
+}

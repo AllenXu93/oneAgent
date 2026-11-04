@@ -94,6 +94,7 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 	}
 	switch m.Role {
 	case "user":
+		meta.State = StateOpen
 		var text []string
 		for _, block := range piBlocks(m.Content) {
 			if block.Type == "text" {
@@ -104,6 +105,7 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 			return []Event{{Type: "user", Text: joined}}, at
 		}
 	case "assistant":
+		meta.State = piState(m.StopReason)
 		var events []Event
 		for _, block := range piBlocks(m.Content) {
 			switch block.Type {
@@ -124,7 +126,20 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 		}
 		return events, at
 	case "toolResult":
+		meta.State = StateOpen
 		return []Event{{Type: "tool_result", Tool: m.ToolName, CallID: m.ToolCallID, Output: flexibleText(m.Content)}}, at
 	}
 	return nil, at
+}
+
+// piState is what an assistant message's stop reason leaves: a tool call goes on, an
+// error fails, and anything else (stop, length, aborted) ends the turn.
+func piState(stopReason string) string {
+	switch stopReason {
+	case "toolUse":
+		return StateOpen
+	case "error":
+		return StateFailed
+	}
+	return StateDone
 }

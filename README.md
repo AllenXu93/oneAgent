@@ -10,9 +10,16 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent session read --tail 20 S
 ./oneagent session send S "顺便更新 README"
 ./oneagent session set --model gpt-5.5 --effort high S   # 下一轮起换模型和思考强度
+./oneagent session compact S                              # 排在这一轮之后压缩上下文
 ./oneagent cli models pi                                 # 这个 CLI 能用的模型
+./oneagent cli list --all --check                        # 装了哪些 CLI、版本、有没有新版本
+./oneagent cli install --dry-run pi                      # 只打印要执行的命令
+./oneagent cli upgrade                                   # 升级所有已安装的
+./oneagent cli usage                                     # 各家的额度窗口
 ./oneagent session stop S
 ```
+
+`session list` 显示工作目录和状态。托管 session 的状态是 `starting working done failed stopped`；daemon 采集的、不是我们启动的 session 由文件推断：`working`（文件 10 分钟内有更新）、`interrupted`（没有正常结束且超过 10 分钟没更新）、`waiting`（在等回答）、`done`、`failed`。`working` 和 `interrupted` 是推断，不是事实。
 
 `--effort` 用统一的档位 `off minimal low medium high xhigh max`，各 CLI 不支持的档位向下取最近的，实际生效的档位记在 transcript 的 `status` 事件里；`off` 不支持就报错。
 

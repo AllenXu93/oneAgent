@@ -31,6 +31,7 @@ func (claudeDriver) Capabilities() Capabilities {
 		Images:       true,
 		Efforts:      []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch:  true,
+		Compact:      true,
 	}
 }
 
@@ -187,8 +188,21 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 	return oneShot(ctx, req, sink, claudeArgs(req), claudePrompt(req), &claudeParser{resume: req.Resume})
 }
 
+// Compact resumes the session with the prompt /compact. Claude Code 2.1.318 prints a
+// compact_boundary with the token counts, then a successful result.
+func (d claudeDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	req, err := checkCompact(d, req)
+	if err != nil {
+		return nil, err
+	}
+	req.Prompt = "/compact"
+	return oneShot(ctx, req, sink, claudeArgs(req), req.Prompt, &claudeParser{resume: req.Resume, compact: true})
+}
+
 // claudeParser reads `claude -p --output-format stream-json` lines.
 type claudeParser struct {
+	compact   bool // the turn is /compact, which must show a compact_boundary
+	boundary  bool
 	resume    string
 	sawResult bool
 	failure   string
@@ -209,6 +223,8 @@ func (c *claudeParser) Finish(procErr error) Result {
 		c.rejected = c.rejected || c.rejects(procErr.Error())
 	case !c.sawResult:
 		result.Err = errors.New("claude 没有输出 result 事件")
+	case c.compact && !c.boundary:
+		result.Err = errors.New("claude 没有完成压缩")
 	}
 	if c.rejected {
 		result.Err = sessionInvalid{result.Err}
@@ -231,7 +247,11 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		Result    string   `json:"result"`
 		IsError   bool     `json:"is_error"`
 		Errors    []string `json:"errors"`
-		Message   struct {
+		Compact   struct {
+			Before int `json:"pre_tokens"`
+			After  int `json:"post_tokens"`
+		} `json:"compact_metadata"`
+		Message struct {
 			Model   string `json:"model"`
 			Content []struct {
 				Type      string          `json:"type"`
@@ -253,6 +273,10 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 	case "system":
 		if msg.Model != "" {
 			c.model = msg.Model
+		}
+		if msg.Subtype == "compact_boundary" {
+			c.boundary = true
+			events = append(events, Event{Type: "status", Text: fmt.Sprintf("压缩完成: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
 		}
 	case "assistant", "user":
 		if msg.Message.Model != "" {
