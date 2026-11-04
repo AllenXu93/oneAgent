@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -46,15 +47,21 @@ type ActiveTurn struct {
 // Session is one conversation. The worker process exists only while turns run, so
 // a session between turns costs nothing and survives anything but its files being removed.
 type Session struct {
-	ID          string   `json:"id"`
-	Machine     string   `json:"machine"`
-	Origin      string   `json:"origin"`
-	Name        string   `json:"name,omitempty"`
-	Engine      string   `json:"engine"`
-	CWD         string   `json:"cwd"`
-	Binary      string   `json:"binary"`
-	Model       string   `json:"model,omitempty"`
-	Effort      string   `json:"effort,omitempty"`
+	ID      string `json:"id"`
+	Machine string `json:"machine"`
+	Origin  string `json:"origin"`
+	Name    string `json:"name,omitempty"`
+	Engine  string `json:"engine"`
+	CWD     string `json:"cwd"`
+	Binary  string `json:"binary"`
+	// Model and Effort are what every later turn asks for. run, set and send --model
+	// change them. Effort is on the unified scale.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	// ModelUsed and EffortUsed are what the last successful turn ran with: the model
+	// the CLI reported, and the effort after mapping to the CLI's scale.
+	ModelUsed   string   `json:"model_used,omitempty"`
+	EffortUsed  string   `json:"effort_used,omitempty"`
 	NativeID    string   `json:"native_id,omitempty"`
 	ResumedFrom string   `json:"resumed_from,omitempty"`
 	Status      string   `json:"status"`
@@ -67,6 +74,31 @@ type Session struct {
 	WorkerPID int         `json:"worker_pid,omitempty"`
 	Created   time.Time   `json:"created_at"`
 	Updated   time.Time   `json:"updated_at"`
+}
+
+// noteUsed records what a turn ran with and returns a line for the transcript when it
+// differs from the turn before. A CLI that reports no model ran the one asked for.
+func (s *Session) noteUsed(askedModel, askedEffort string, result engine.Result) string {
+	model := result.Model
+	if model == "" {
+		model = askedModel
+	}
+	if model == s.ModelUsed && result.Effort == s.EffortUsed {
+		return ""
+	}
+	s.ModelUsed, s.EffortUsed = model, result.Effort
+	var parts []string
+	if model != "" {
+		parts = append(parts, "模型: "+model)
+	}
+	if result.Effort != "" {
+		part := "思考强度: " + result.Effort
+		if askedEffort != result.Effort {
+			part += "（请求 " + askedEffort + "）"
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "，")
 }
 
 func createSession(root string, session *Session) error {
@@ -159,6 +191,9 @@ func update(root, id string, change func(*Session) error) (Session, error) {
 type message struct {
 	Type string `json:"type"` // input, stop
 	Text string `json:"text,omitempty"`
+	// Queue says the input must not join the running turn: it asks for another model
+	// or effort, which only a later turn can have.
+	Queue bool `json:"queue,omitempty"`
 }
 
 type reply struct {

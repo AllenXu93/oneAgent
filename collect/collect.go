@@ -89,9 +89,17 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 			}
 			return records, offset, err
 		}
+		model, effort := meta.Model, meta.Effort
 		events, at := files.ParseLine(line, meta)
 		if meta.Started.IsZero() {
 			meta.Started = at
+		}
+		// A change is a status event before the line's own events: model first.
+		if meta.Effort != effort {
+			events = append([]engine.Event{{Type: "status", Text: "思考强度: " + meta.Effort}}, events...)
+		}
+		if meta.Model != model {
+			events = append([]engine.Event{{Type: "status", Text: "模型: " + meta.Model}}, events...)
 		}
 		for index, event := range events {
 			event.Time = at

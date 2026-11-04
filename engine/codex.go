@@ -43,8 +43,44 @@ func (codexDriver) Capabilities() Capabilities {
 	}
 }
 
-func (codexDriver) Models(context.Context, string, []string) Catalog {
-	return Catalog{Source: "unavailable"}
+// Models asks `codex debug models`, which refreshes from the network, and falls back to
+// the catalog bundled with the binary when that fails.
+func (codexDriver) Models(ctx context.Context, bin string, env []string) Catalog {
+	data, err := runCatalog(ctx, bin, env, "debug", "models")
+	if err != nil {
+		if data, err = runCatalog(ctx, bin, env, "debug", "models", "--bundled"); err != nil {
+			return unavailable
+		}
+	}
+	var list struct {
+		Models []struct {
+			Slug       string `json:"slug"`
+			Name       string `json:"display_name"`
+			Visibility string `json:"visibility"`
+			Levels     []struct {
+				Effort string `json:"effort"`
+			} `json:"supported_reasoning_levels"`
+			Modalities []string `json:"input_modalities"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(data, &list) != nil {
+		return unavailable
+	}
+	catalog := Catalog{Source: "cli"}
+	for _, m := range list.Models {
+		if m.Slug == "" || m.Visibility == "hide" {
+			continue
+		}
+		var levels []string
+		for _, level := range m.Levels {
+			levels = append(levels, level.Effort)
+		}
+		catalog.Models = append(catalog.Models, Model{ID: m.Slug, Name: m.Name, Efforts: onScale(levels), Images: slices.Contains(m.Modalities, "image")})
+	}
+	if len(catalog.Models) == 0 {
+		return unavailable
+	}
+	return catalog
 }
 
 func (codexDriver) Sessions() SessionFiles { return codexSessions{} }
@@ -205,7 +241,8 @@ func (t *codexTurn) outcome(procErr error) error {
 }
 
 func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	if err := checkRequest(d.ID(), d.Capabilities(), req); err != nil {
+	req, err := checkRequest(d, d.Capabilities(), req)
+	if err != nil {
 		return nil, err
 	}
 	return startCodex(ctx, req, sink, nil)
@@ -304,7 +341,7 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 	err := t.outcome(procErr)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	result := Result{Err: err, NativeID: t.threadID, Model: t.model, Effort: codexEffort(req.Effort)}
+	result := Result{Err: err, NativeID: t.threadID, Model: t.model, Effort: req.Effort}
 	if err == nil {
 		result.Output = t.reply
 	}
@@ -383,22 +420,14 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	thread := t.threadID
 	t.mu.Unlock()
 	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt, req.Images), "cwd": req.CWD, "clientUserMessageId": messageID()}
-	if effort := codexEffort(req.Effort); effort != "" {
-		turnParams["effort"] = effort
+	if req.Effort != "" {
+		turnParams["effort"] = req.Effort
 	}
 	if err := rpc.call(ctx, "turn/start", turnParams, &started); err != nil {
 		return fmt.Errorf("codex app-server turn/start: %w", err)
 	}
 	t.setTurn(started.Turn.ID)
 	return nil
-}
-
-// Codex's scale stops at xhigh.
-func codexEffort(effort string) string {
-	if effort == "max" {
-		return "xhigh"
-	}
-	return effort
 }
 
 func codexInput(text string, images []string) []map[string]any {

@@ -33,6 +33,8 @@ func sessionCommand(args []string, opts *options, stdout io.Writer) error {
 		return readCommand(rest, opts, stdout)
 	case "send":
 		return sendCommand(rest, opts, stdout)
+	case "set":
+		return setCommand(rest, opts, stdout)
 	case "stop":
 		return stopCommand(rest, opts, stdout)
 	}
@@ -194,18 +196,20 @@ func readCommand(args []string, opts *options, stdout io.Writer) error {
 func sendCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("session send", opts)
 	machine := fs.String("machine", "", "在这台机器上执行")
+	model := fs.String("model", "", "从这条消息起换模型")
+	effort := fs.String("effort", "", "从这条消息起换思考强度")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 2 {
-		return errors.New("用法: send S TEXT")
+		return errors.New("用法: send [--model M] [--effort X] S TEXT")
 	}
-	params := session.SendParams{ID: fs.Arg(0), Text: fs.Arg(1)}
+	params := session.SendParams{ID: fs.Arg(0), Text: fs.Arg(1), Model: *model, Effort: *effort}
 	if err := params.Validate(); err != nil {
 		return err
 	}
 	if *machine != "" {
-		return dispatch(*machine, store.Command{Kind: "send", ID: params.ID, Text: params.Text}, opts, stdout)
+		return dispatch(*machine, store.Command{Kind: "send", ID: params.ID, Text: params.Text, Model: *model, Effort: *effort}, opts, stdout)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
@@ -216,6 +220,27 @@ func sendCommand(args []string, opts *options, stdout io.Writer) error {
 		return err
 	}
 	return output(sent, opts, stdout)
+}
+
+func setCommand(args []string, opts *options, stdout io.Writer) error {
+	fs := newFlags("session set", opts)
+	model := fs.String("model", "", "下一轮起用的模型")
+	effort := fs.String("effort", "", "下一轮起用的思考强度")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("用法: set [--model M] [--effort X] S")
+	}
+	manager, err := newManager(opts, false)
+	if err != nil {
+		return err
+	}
+	changed, err := manager.Set(context.Background(), session.SetParams{ID: fs.Arg(0), Model: *model, Effort: *effort})
+	if err != nil {
+		return err
+	}
+	return output(changed, opts, stdout)
 }
 
 func stopCommand(args []string, opts *options, stdout io.Writer) error {

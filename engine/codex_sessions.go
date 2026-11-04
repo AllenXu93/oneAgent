@@ -92,6 +92,8 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		Payload   struct {
 			Type    string `json:"type"`
 			CWD     string `json:"cwd"`
+			Model   string `json:"model"`
+			Effort  string `json:"effort"`
 			Role    string `json:"role"`
 			Content []struct {
 				Text string `json:"text"`
@@ -115,6 +117,14 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	case "session_meta", "turn_context":
 		if p.CWD != "" {
 			meta.CWD = p.CWD
+		}
+		if row.Type == "turn_context" {
+			if p.Model != "" {
+				meta.Model = p.Model
+			}
+			if p.Effort != "" {
+				meta.Effort = p.Effort
+			}
 		}
 		return nil, at
 	case "response_item":

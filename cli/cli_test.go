@@ -365,3 +365,65 @@ func TestSessionCommandLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestSetAndSendSwitchFromTheCommandLine(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("first")
+	h.waitFor(session.ID, sess.StatusDone)
+
+	if out, code := h.cli("session", "set", session.ID); code == 0 {
+		t.Fatalf("set with nothing to set: %s", out)
+	}
+	out, code := h.cli("session", "set", "--model", "haiku", "--effort", "high", session.ID)
+	var set sess.Session
+	if code != 0 || json.Unmarshal([]byte(out), &set) != nil || set.Model != "haiku" || set.Effort != "high" {
+		t.Fatalf("set: %d %s", code, out)
+	}
+	if out, code = h.cli("session", "send", "--model", "sonnet", session.ID, "second"); code != 0 || !strings.Contains(out, "started") {
+		t.Fatalf("send: %s", out)
+	}
+	h.waitForText(session.ID, "echo second")
+	lines := strings.Split(strings.TrimSpace(h.argv()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], "--model sonnet") || !strings.Contains(lines[1], "--effort high") {
+		t.Fatalf("argv = %q", lines)
+	}
+	if out, code = h.cli("session", "send", "--effort", "extreme", session.ID, "third"); code == 0 {
+		t.Fatalf("bad effort accepted: %s", out)
+	}
+}
+
+func (h *harness) argv() string {
+	data, err := os.ReadFile(h.args)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestCLIModelsCommand(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"cli", "models", "--json", "claude"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("models: %s", stderr.String())
+	}
+	var got struct {
+		CLI    string `json:"cli"`
+		Source string `json:"source"`
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.CLI != "claude" || got.Source != "builtin" || len(got.Models) != 4 || got.Models[0].ID != "opus" {
+		t.Fatalf("models = %s (%v)", stdout.String(), err)
+	}
+	stdout.Reset()
+	if code := Main([]string{"cli", "models", "claude"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "来源: builtin") || !strings.Contains(stdout.String(), "haiku") {
+		t.Fatalf("table: %s", stdout.String())
+	}
+	for _, args := range [][]string{{"cli", "models"}, {"cli", "models", "nope"}, {"cli", "nope"}} {
+		stderr.Reset()
+		if code := Main(args, &stdout, &stderr); code == 0 {
+			t.Fatalf("%v accepted", args)
+		}
+	}
+}

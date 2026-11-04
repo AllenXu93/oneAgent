@@ -238,3 +238,111 @@ func TestErrorKinds(t *testing.T) {
 		t.Fatalf("send after stop: %v", err)
 	}
 }
+
+func (h *harness) argvLines() []string {
+	h.t.Helper()
+	data, err := os.ReadFile(h.args)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func statuses(got store.Transcript) []string {
+	var texts []string
+	for _, e := range got.Events {
+		if e.Type == "status" {
+			texts = append(texts, e.Text)
+		}
+	}
+	return texts
+}
+
+// set changes the next turn without sending anything; the switch shows in the
+// transcript once the turn has run with it.
+func TestSetChangesTheNextTurn(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	first := h.run("first")
+	h.waitFor(first.ID, StatusDone)
+	set, err := h.manager.Set(ctx, SetParams{ID: first.ID, Model: "haiku", Effort: "minimal"})
+	if err != nil || set.Model != "haiku" || set.Effort != "minimal" {
+		t.Fatalf("set: %+v %v", set, err)
+	}
+	if got := h.argvLines(); len(got) != 1 {
+		t.Fatalf("set must not run a turn: %q", got)
+	}
+	if sent, err := h.send(first.ID, "second"); err != nil || sent.Mode != "started" {
+		t.Fatalf("send: %+v %v", sent, err)
+	}
+	h.waitForText(first.ID, "echo second")
+	h.waitFor(first.ID, StatusDone)
+	lines := h.argvLines()
+	// Claude has no minimal, so the effort that ran is the nearest above.
+	if len(lines) != 2 || strings.Contains(lines[0], "--model") || !strings.Contains(lines[1], "--model haiku") || !strings.Contains(lines[1], "--effort low") {
+		t.Fatalf("argv = %q", lines)
+	}
+	done := h.waitFor(first.ID, StatusDone)
+	if done.ModelUsed != "haiku" || done.EffortUsed != "low" {
+		t.Fatalf("session = %+v", done)
+	}
+	if got := statuses(h.transcript(first.ID)); len(got) != 1 || got[0] != "模型: haiku，思考强度: low（请求 minimal）" {
+		t.Fatalf("status events = %q", got)
+	}
+}
+
+func TestSetRefusals(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	first := h.run("hang")
+	h.waitFor(first.ID, StatusWorking)
+	for name, p := range map[string]SetParams{
+		"nothing":     {ID: first.ID},
+		"bad effort":  {ID: first.ID, Effort: "extreme"},
+		"off":         {ID: first.ID, Effort: "off"}, // claude cannot turn thinking off
+		"dash model":  {ID: first.ID, Model: "-x"},
+		"missing one": {ID: strings.Repeat("a", 24), Model: "m"},
+	} {
+		if _, err := h.manager.Set(ctx, p); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if got, _ := h.manager.Get(ctx, first.ID); got.Model != "" || got.Effort != "" {
+		t.Fatalf("a refused set changed the session: %+v", got)
+	}
+	if _, err := h.manager.Stop(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.manager.Set(ctx, SetParams{ID: first.ID, Model: "m"}); !errors.Is(err, ErrStopped) {
+		t.Fatalf("set after stop: %v", err)
+	}
+}
+
+// A message that switches model cannot join the running turn, even where the CLI
+// could steer: it is queued for the turn that has the new model.
+func TestSendWithSwitchIsQueuedNotSteered(t *testing.T) {
+	h := newHarness(t)
+	session := h.runEngine("codex", testBinary(t), nil, "hang")
+	h.waitForText(session.ID, "ready")
+	time.Sleep(500 * time.Millisecond)
+	sent, err := h.send2(SendParams{ID: session.ID, Text: "go on", Model: "gpt-x"})
+	if err != nil || sent.Mode != "queued" {
+		t.Fatalf("send: %+v %v", sent, err)
+	}
+	if got, _ := h.manager.Get(context.Background(), session.ID); got.Model != "gpt-x" {
+		t.Fatalf("session = %+v", got)
+	}
+	// Without a switch the same turn still takes steering.
+	if sent, err = h.send(session.ID, "now"); err != nil || sent.Mode != "steered" {
+		t.Fatalf("plain send: %+v %v", sent, err)
+	}
+	h.waitFor(session.ID, StatusDone)
+	h.waitForText(session.ID, "echo go on")
+	if !strings.Contains(h.calls(), "thread/resume") {
+		t.Fatalf("the queued turn did not resume the thread:\n%s", h.calls())
+	}
+}
+
+func (h *harness) send2(p SendParams) (SendResult, error) {
+	return h.manager.Send(context.Background(), p)
+}

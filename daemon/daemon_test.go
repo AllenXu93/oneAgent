@@ -295,6 +295,15 @@ func TestRemoteCommands(t *testing.T) {
 		if out, err = dispatch(store.Command{Kind: "send", ID: started.ID, Text: "second"}); err != nil || !strings.Contains(out, started.ID) {
 			t.Fatalf("send: %s %v", out, err)
 		}
+		if got, err := m.d.sessions.Get(ctx, started.ID); err != nil || got.Model != "" {
+			t.Fatalf("before the switch: %+v %v", got, err)
+		}
+		if out, err = dispatch(store.Command{Kind: "send", ID: started.ID, Text: "third", Model: "haiku", Effort: "high"}); err != nil || !strings.Contains(out, started.ID) {
+			t.Fatalf("send with switch: %s %v", out, err)
+		}
+		if got, err := m.d.sessions.Get(ctx, started.ID); err != nil || got.Model != "haiku" || got.Effort != "high" {
+			t.Fatalf("after the switch: %+v %v", got, err)
+		}
 		if out, err = dispatch(store.Command{Kind: "stop", ID: started.ID}); err != nil || !strings.Contains(out, session.StatusStopped) {
 			t.Fatalf("stop: %s %v", out, err)
 		}

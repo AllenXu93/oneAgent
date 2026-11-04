@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,8 +40,57 @@ func (piDriver) Capabilities() Capabilities {
 	}
 }
 
-func (piDriver) Models(context.Context, string, []string) Catalog {
-	return Catalog{Source: "unavailable"}
+// Models reads `pi --list-models`, a table that some versions print to stderr. A model
+// is named provider/model, which is what --model takes. The table says only whether a
+// model thinks, and pi clamps a level the model cannot do, so a thinking model lists
+// every level.
+func (piDriver) Models(ctx context.Context, bin string, env []string) Catalog {
+	data, err := runCatalog(ctx, bin, env, "--list-models")
+	if err != nil {
+		return unavailable
+	}
+	catalog := Catalog{Source: "cli"}
+	header := false
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if !header {
+			header = len(fields) >= 6 && fields[0] == "provider" && fields[1] == "model"
+			continue
+		}
+		if len(fields) < 6 {
+			continue
+		}
+		model := Model{ID: fields[0] + "/" + fields[1], Images: fields[5] == "yes", Efforts: []string{"off"}}
+		if fields[4] == "yes" {
+			model.Efforts = slices.Clone(Efforts)
+		}
+		catalog.Models = append(catalog.Models, model)
+	}
+	if len(catalog.Models) == 0 {
+		return unavailable
+	}
+	catalog.Default = piDefaultModel(env)
+	return catalog
+}
+
+// piDefaultModel is the startup model in pi's settings.json, if it names one.
+func piDefaultModel(env []string) string {
+	dir := envValue(env, "PI_CODING_AGENT_DIR")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".pi", "agent")
+	}
+	var settings struct {
+		Provider string `json:"defaultProvider"`
+		Model    string `json:"defaultModel"`
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
+		_ = json.Unmarshal(data, &settings)
+	}
+	if settings.Model == "" {
+		return ""
+	}
+	return piModelName(settings.Provider, settings.Model)
 }
 
 func (piDriver) Sessions() SessionFiles { return piSessions{} }
@@ -196,7 +246,8 @@ func (t *piTurn) outcome(procErr error) error {
 }
 
 func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	if err := checkRequest(d.ID(), d.Capabilities(), req); err != nil {
+	req, err := checkRequest(d, d.Capabilities(), req)
+	if err != nil {
 		return nil, err
 	}
 	images, err := piImages(req.Images)

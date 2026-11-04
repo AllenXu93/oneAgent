@@ -9,8 +9,12 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent session list
 ./oneagent session read --tail 20 S
 ./oneagent session send S "顺便更新 README"
+./oneagent session set --model gpt-5.5 --effort high S   # 下一轮起换模型和思考强度
+./oneagent cli models pi                                 # 这个 CLI 能用的模型
 ./oneagent session stop S
 ```
+
+`--effort` 用统一的档位 `off minimal low medium high xhigh max`，各 CLI 不支持的档位向下取最近的，实际生效的档位记在 transcript 的 `status` 事件里；`off` 不支持就报错。
 
 所有 Session 都免审批运行：引擎可以不经确认就执行命令和修改文件。
 

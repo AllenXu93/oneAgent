@@ -1,0 +1,191 @@
+package engine
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func modelIDs(c Catalog) string {
+	ids := make([]string, len(c.Models))
+	for i, m := range c.Models {
+		ids[i] = m.ID
+	}
+	return strings.Join(ids, ",")
+}
+
+func TestMapEffort(t *testing.T) {
+	driver := func(id string) Driver {
+		d, err := Lookup(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	cases := []struct{ engine, in, want string }{
+		{"claude", "high", "high"},
+		{"claude", "minimal", "low"}, // nothing lower, so the nearest above
+		{"codex", "max", "xhigh"},    // the nearest below
+		{"codex", "minimal", "low"},
+		{"pi", "off", "off"},
+		{"pi", "minimal", "minimal"},
+		{"claude", "", ""},
+	}
+	for _, c := range cases {
+		got, err := MapEffort(driver(c.engine), c.in)
+		if err != nil || got != c.want {
+			t.Errorf("%s %q -> %q, %v; want %q", c.engine, c.in, got, err, c.want)
+		}
+	}
+	for _, name := range []string{"claude", "codex", "agy"} {
+		if _, err := MapEffort(driver(name), "off"); err == nil {
+			t.Errorf("%s accepted off, which it cannot honor", name)
+		}
+	}
+	if _, err := MapEffort(driver("claude"), "extreme"); err == nil {
+		t.Error("a level off the scale was accepted")
+	}
+}
+
+// The mapped level is what runs and what the result reports.
+func TestMappedEffortReachesTheCLI(t *testing.T) {
+	d, _ := Lookup("claude")
+	h := newHarness(t, d, "ok")
+	req := h.request(false)
+	req.Effort = "minimal"
+	o := h.run(req)
+	if o.result.Err != nil || o.result.Effort != "low" || !strings.Contains(h.logged(), `"--effort" "low"`) {
+		t.Fatalf("result = %+v\nlog:\n%s", o.result, h.logged())
+	}
+	req.Effort = "off"
+	if o = h.run(req); o.result.Err == nil {
+		t.Fatal("off was quietly turned into something else")
+	}
+}
+
+func TestModelsFromEachCLI(t *testing.T) {
+	ctx := context.Background()
+	claude, _ := Lookup("claude")
+	h := newHarness(t, claude, "ok")
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := func(id string) Catalog {
+		d, err := Lookup(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Models(ctx, bin, append(h.env, "FAKE_CLI="+id))
+	}
+
+	codex := catalog("codex")
+	if codex.Source != "cli" || modelIDs(codex) != fakeModel {
+		t.Fatalf("codex = %+v", codex)
+	}
+	// ultra is not on the unified scale, and a hidden model is not offered.
+	if m := codex.Models[0]; m.Name != "Fake" || !m.Images || !slices.Equal(m.Efforts, []string{"low", "high"}) {
+		t.Fatalf("codex model = %+v", m)
+	}
+
+	pi := catalog("pi")
+	if pi.Source != "cli" || modelIDs(pi) != "fake/fake-model,fake/deep-model" {
+		t.Fatalf("pi = %+v", pi)
+	}
+	if !slices.Equal(pi.Models[0].Efforts, []string{"off"}) || pi.Models[0].Images || len(pi.Models[1].Efforts) != 7 || !pi.Models[1].Images {
+		t.Fatalf("pi models = %+v", pi.Models)
+	}
+
+	if agy := catalog("agy"); agy.Source != "cli" || modelIDs(agy) != "fast,deep" || agy.Models[0].Name != "Fast model" {
+		t.Fatalf("agy = %+v", agy)
+	}
+
+	// A CLI that is not installed has no catalog.
+	d, _ := Lookup("codex")
+	if got := d.Models(ctx, "", nil); got.Source != "unavailable" || len(got.Models) != 0 {
+		t.Fatalf("no binary: %+v", got)
+	}
+}
+
+func TestPiDefaultModelComesFromSettings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"defaultProvider":"fake","defaultModel":"deep-model"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	claude, _ := Lookup("claude")
+	h := newHarness(t, claude, "ok")
+	bin, _ := os.Executable()
+	d, _ := Lookup("pi")
+	got := d.Models(context.Background(), bin, append(h.env, "FAKE_CLI=pi", "PI_CODING_AGENT_DIR="+dir))
+	if got.Default != "fake/deep-model" {
+		t.Fatalf("default = %q", got.Default)
+	}
+}
+
+func TestClaudeModels(t *testing.T) {
+	ctx := context.Background()
+	d, _ := Lookup("claude")
+	dir := t.TempDir()
+	env := []string{"CLAUDE_CONFIG_DIR=" + dir}
+
+	builtin := d.Models(ctx, "", env)
+	if builtin.Source != "builtin" || modelIDs(builtin) != "opus,sonnet,haiku,fable" || builtin.Default != "" {
+		t.Fatalf("builtin = %+v", builtin)
+	}
+
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer secret" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"glm-5","display_name":"GLM"},{"id":"kimi"}]}`))
+	}))
+	defer gateway.Close()
+	settings := `{"model":"glm-5","env":{"ANTHROPIC_BASE_URL":"` + gateway.URL + `","ANTHROPIC_AUTH_TOKEN":"secret"}}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := d.Models(ctx, "", env)
+	if got.Source != "config" || modelIDs(got) != "glm-5,kimi" || got.Default != "glm-5" || got.Models[0].Name != "GLM" {
+		t.Fatalf("gateway = %+v", got)
+	}
+
+	// A gateway that does not answer falls back to the aliases but keeps the default.
+	gateway.Close()
+	if got = d.Models(ctx, "", env); got.Source != "builtin" || got.Default != "glm-5" {
+		t.Fatalf("dead gateway = %+v", got)
+	}
+
+	// Credentials go only to this machine.
+	remote := `{"model":"x","env":{"ANTHROPIC_BASE_URL":"https://example.invalid","ANTHROPIC_AUTH_TOKEN":"secret"}}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(remote), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got = d.Models(ctx, "", env); got.Source != "builtin" {
+		t.Fatalf("remote base = %+v", got)
+	}
+}
+
+// ONEAGENT_REAL_CODEX is the codex binary. Its bundled catalog needs no login.
+func TestRealCodexModels(t *testing.T) {
+	bin := os.Getenv("ONEAGENT_REAL_CODEX")
+	if bin == "" {
+		t.Skip("ONEAGENT_REAL_CODEX not set")
+	}
+	d, _ := Lookup("codex")
+	catalog := d.Models(context.Background(), bin, nil)
+	if catalog.Source != "cli" || len(catalog.Models) == 0 {
+		t.Fatalf("catalog = %+v", catalog)
+	}
+	for _, m := range catalog.Models {
+		if m.ID == "" || len(m.Efforts) == 0 || !m.Images {
+			t.Fatalf("model = %+v", m)
+		}
+		t.Logf("%s %v images=%v", m.ID, m.Efforts, m.Images)
+	}
+}

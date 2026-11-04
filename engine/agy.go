@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -27,13 +26,29 @@ func (agyDriver) Capabilities() Capabilities {
 	return Capabilities{
 		Steer:       SteerQueued,
 		NoTools:     true,
-		Efforts:     slices.Clone(Efforts),
+		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 	}
 }
 
-func (agyDriver) Models(context.Context, string, []string) Catalog {
-	return Catalog{Source: "unavailable"}
+// Models reads `agy models`, one model per line as ID and name separated by a tab. That
+// layout comes from Senate's adapter; it has not been checked against a real agy.
+func (agyDriver) Models(ctx context.Context, bin string, env []string) Catalog {
+	data, err := runCatalog(ctx, bin, env, "models")
+	if err != nil {
+		return unavailable
+	}
+	catalog := Catalog{Source: "cli"}
+	for _, line := range strings.Split(string(data), "\n") {
+		id, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if ok && id != "" {
+			catalog.Models = append(catalog.Models, Model{ID: id, Name: strings.TrimSpace(name)})
+		}
+	}
+	if len(catalog.Models) == 0 {
+		return unavailable
+	}
+	return catalog
 }
 
 func (agyDriver) Sessions() SessionFiles { return agySessions{} }
@@ -66,7 +81,8 @@ func agyArgs(req Request) []string {
 func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	caps := d.Capabilities()
 	caps.SystemPrompt = req.NoTools
-	if err := checkRequest(d.ID(), caps, req); err != nil {
+	req, err := checkRequest(d, caps, req)
+	if err != nil {
 		return nil, err
 	}
 	if req.NoTools && req.Adopt == nil {

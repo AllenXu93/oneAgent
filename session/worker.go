@@ -53,20 +53,6 @@ type worker struct {
 	lastErr  error
 }
 
-// agentEnv hides this tool's and Senate's service credentials from agent CLIs.
-// CLAUDECODE is dropped because Claude refuses to start inside another Claude.
-func agentEnv() []string {
-	env := []string{}
-	for _, value := range os.Environ() {
-		if strings.HasPrefix(value, "SENATE_") || strings.HasPrefix(value, "SENTA_") ||
-			strings.HasPrefix(value, "ONEAGENT_") || strings.HasPrefix(value, "CLAUDECODE=") {
-			continue
-		}
-		env = append(env, value)
-	}
-	return env
-}
-
 // WorkerParams says which session a worker process serves.
 type WorkerParams struct {
 	StateDir string
@@ -167,7 +153,7 @@ func serve(parent context.Context, root, id, dir string, stderr io.Writer) error
 	}()
 
 	for {
-		active, native, err := w.next()
+		active, current, err := w.next()
 		if err != nil {
 			fmt.Fprintln(stderr, "保存状态:", err)
 			break
@@ -175,7 +161,7 @@ func serve(parent context.Context, root, id, dir string, stderr io.Writer) error
 		if active == nil {
 			break
 		}
-		w.runTurn(ctx, session, native, *active)
+		w.runTurn(ctx, current, *active)
 	}
 	close(w.done)
 	_ = listener.Close()
@@ -239,11 +225,10 @@ func lastSeq(path string, turn int) (int, error) {
 // next returns the turn to run: one a dead worker left behind, or the next in the
 // queue. With nothing left it writes the resting state. It holds w.mu so that input
 // either queues before this check or is told to retry after it.
-func (w *worker) next() (active *ActiveTurn, native string, err error) {
+func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, err = update(w.root, w.id, func(s *Session) error {
-		native = s.NativeID
 		switch {
 		case w.stopping || s.Status == StatusStopped:
 			w.stopping = true
@@ -269,20 +254,22 @@ func (w *worker) next() (active *ActiveTurn, native string, err error) {
 			s.Status, s.Error = StatusWorking, ""
 			s.WorkerPID = os.Getpid()
 		}
+		// The turn runs with what the session says now, so a switch between turns applies.
+		current = *s
 		return nil
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, current, err
 	}
 	if active == nil {
 		w.closing = true
 	}
-	return active, native, nil
+	return active, current, nil
 }
 
-func (w *worker) runTurn(ctx context.Context, session Session, native string, active ActiveTurn) {
+func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
-	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: native, Prompt: active.Prompt, Env: agentEnv(), Dir: dir}
+	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: engine.AgentEnv(), Dir: dir}
 	skip := 0
 	var err error
 	if active.Proc.PID != 0 {
@@ -335,7 +322,16 @@ func (w *worker) runTurn(ctx context.Context, session Session, native string, ac
 	if result.Err != nil && !stopping {
 		w.event(engine.Event{Type: "error", Text: result.Err.Error()})
 	}
-	w.save("结束这一轮", func(s *Session) { s.Active = nil })
+	var used string
+	w.save("结束这一轮", func(s *Session) {
+		s.Active = nil
+		if result.Err == nil {
+			used = s.noteUsed(session.Model, session.Effort, result)
+		}
+	})
+	if used != "" {
+		w.event(engine.Event{Type: "status", Text: used})
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(w.stderr, "清理这一轮的文件:", err)
 	}
@@ -432,7 +428,7 @@ func (w *worker) handle(conn net.Conn) {
 	var resp reply
 	switch req.Type {
 	case "input":
-		resp = w.input(req.Text)
+		resp = w.input(req.Text, req.Queue)
 	case "stop":
 		w.stop()
 		select {
@@ -450,7 +446,7 @@ func (w *worker) handle(conn net.Conn) {
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-func (w *worker) input(text string) reply {
+func (w *worker) input(text string, queueOnly bool) reply {
 	w.mu.Lock()
 	if w.closing {
 		w.mu.Unlock()
@@ -459,7 +455,7 @@ func (w *worker) input(text string) reply {
 	turn := w.active
 	w.mu.Unlock()
 	logged := false
-	if turn != nil && turn.Steer != nil {
+	if turn != nil && turn.Steer != nil && !queueOnly {
 		// Record it first, or the CLI's answer can land in the transcript before it.
 		w.event(engine.Event{Type: "user", Text: text})
 		logged = true

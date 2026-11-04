@@ -40,6 +40,10 @@ type SessionMeta struct {
 	CWD     string    `json:"cwd,omitempty"`
 	Title   string    `json:"title,omitempty"`
 	Started time.Time `json:"started,omitzero"`
+	// Model and Effort are the latest the file shows, as the CLI names them. Whoever
+	// reads the file records a change as a status event.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 }
 
 // plainFiles is Open for CLIs that do not compress.

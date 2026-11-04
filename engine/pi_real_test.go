@@ -190,3 +190,14 @@ func TestRealPiReportsProviderFailure(t *testing.T) {
 		t.Fatalf("result = %+v", o.result)
 	}
 }
+
+func TestRealPiModels(t *testing.T) {
+	p := newRealPi(t)
+	catalog := p.driver.Models(context.Background(), p.bin, p.env)
+	if catalog.Source != "cli" || len(catalog.Models) != 1 || catalog.Models[0].ID != "fake/fake-model" {
+		t.Fatalf("catalog = %+v", catalog)
+	}
+	if m := catalog.Models[0]; m.Images || len(m.Efforts) != 1 || m.Efforts[0] != "off" {
+		t.Fatalf("model = %+v", m)
+	}
+}

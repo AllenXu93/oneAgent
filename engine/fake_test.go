@@ -111,6 +111,10 @@ func fakeClaude() {
 
 func fakeAgy() {
 	args := os.Args[1:]
+	if slices.Contains(args, "models") {
+		fakePrint("fast\tFast model", "deep\tDeep model", "")
+		return
+	}
 	fakeLog("args %q", args)
 	id := fakeNewID
 	if resume := fakeArg(args, "--conversation"); resume != "" {
@@ -141,6 +145,13 @@ func fakeAgy() {
 // turn settles, until stdin closes or it is signaled.
 func fakePi() {
 	args := os.Args[1:]
+	if slices.Contains(args, "--list-models") {
+		// Some pi versions print the table to stderr.
+		fmt.Fprintln(os.Stderr, "provider  model       context  max-out  thinking  images")
+		fmt.Fprintln(os.Stderr, "fake      fake-model  32K      4.1K     no        no")
+		fmt.Fprintln(os.Stderr, "fake      deep-model  200K     8K       yes       yes")
+		return
+	}
 	fakeLog("args %q", args)
 	if fakeMode() == "crash" {
 		fakeCrash()
@@ -213,7 +224,7 @@ func fakeCodex() {
 		return
 	}
 	if slices.Contains(args, "debug") {
-		fmt.Printf(`{"models":[{"slug":%q}]}`+"\n", fakeModel)
+		fmt.Printf(`{"models":[{"slug":%q,"display_name":"Fake","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"ultra"}],"input_modalities":["text","image"]},{"slug":"internal","visibility":"hide"}]}`+"\n", fakeModel)
 		return
 	}
 	fakeLog("args %q", args)

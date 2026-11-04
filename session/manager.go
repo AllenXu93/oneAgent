@@ -79,11 +79,15 @@ type RunParams struct {
 
 // Validate checks what does not depend on this machine's files.
 func (p RunParams) Validate() error {
-	if _, err := engine.Lookup(p.Engine); err != nil {
+	driver, err := engine.Lookup(p.Engine)
+	if err != nil {
 		return kindError{err, ErrInvalid}
 	}
 	if !engine.ValidEffort(p.Effort) {
 		return fail(ErrInvalid, "不支持的思考强度 %q，可选 %s", p.Effort, strings.Join(engine.Efforts, "、"))
+	}
+	if _, err = engine.MapEffort(driver, p.Effort); err != nil {
+		return kindError{err, ErrInvalid}
 	}
 	if strings.HasPrefix(p.Resume, "-") || strings.HasPrefix(p.Model, "-") {
 		return fail(ErrInvalid, "--resume 和 --model 不能以 - 开头")
@@ -266,14 +270,90 @@ func (m *Manager) Read(ctx context.Context, p ReadParams) (store.Transcript, err
 	return store.Transcript{Session: p.ID, Status: session.Status, Events: events, Next: next}, nil
 }
 
-// SendParams is a message for a session.
+// SendParams is a message for a session. A Model or Effort changes the session from
+// this message on, as Set does, and then the message cannot join a running turn.
 type SendParams struct {
-	ID   string
-	Text string
+	ID     string
+	Text   string
+	Model  string
+	Effort string
 }
 
-// Validate checks the message.
-func (p SendParams) Validate() error { return CheckText(p.Text) }
+// Validate checks the message and what it switches.
+func (p SendParams) Validate() error {
+	if err := checkSwitch(p.Model, p.Effort); err != nil {
+		return err
+	}
+	return CheckText(p.Text)
+}
+
+// checkSwitch checks a model and effort without looking at the session's engine.
+func checkSwitch(model, effort string) error {
+	if strings.HasPrefix(model, "-") {
+		return fail(ErrInvalid, "--model 不能以 - 开头")
+	}
+	if !engine.ValidEffort(effort) {
+		return fail(ErrInvalid, "不支持的思考强度 %q，可选 %s", effort, strings.Join(engine.Efforts, "、"))
+	}
+	return nil
+}
+
+// checkSwitchFor checks that the session's engine can take the change.
+func checkSwitchFor(session Session, model, effort string) error {
+	driver, err := engine.Lookup(session.Engine)
+	if err != nil {
+		return err
+	}
+	if model != "" && !driver.Capabilities().ModelSwitch {
+		return fail(ErrInvalid, "%s 不能在同一个 Session 里换模型", session.Engine)
+	}
+	if _, err = engine.MapEffort(driver, effort); err != nil {
+		return kindError{err, ErrInvalid}
+	}
+	return nil
+}
+
+// SetParams changes the model or effort of the session's later turns. The unified
+// effort scale is engine.Efforts.
+type SetParams struct {
+	ID     string
+	Model  string
+	Effort string
+}
+
+// Set changes what the next turn and every one after it asks for. It sends no message.
+// Another engine cannot take over a native session, so there is no way to change that.
+func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
+	if p.Model == "" && p.Effort == "" {
+		return Session{}, fail(ErrInvalid, "需要 --model 或 --effort")
+	}
+	if err := checkSwitch(p.Model, p.Effort); err != nil {
+		return Session{}, err
+	}
+	return m.applySwitch(p.ID, p.Model, p.Effort)
+}
+
+func (m *Manager) applySwitch(id, model, effort string) (Session, error) {
+	current, err := readSession(m.root, id)
+	if err != nil {
+		return Session{}, err
+	}
+	if err = checkSwitchFor(current, model, effort); err != nil {
+		return Session{}, err
+	}
+	return update(m.root, id, func(s *Session) error {
+		if s.Status == StatusStopped {
+			return fail(ErrStopped, "Session 已停止；用 run --resume 开新 Session 继续这段对话")
+		}
+		if model != "" {
+			s.Model = model
+		}
+		if effort != "" {
+			s.Effort = effort
+		}
+		return nil
+	})
+}
 
 // SendResult says what became of a message: steered into the running turn, queued as
 // the next one, or started because no worker was running.
@@ -294,8 +374,14 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	if session.Status == StatusStopped {
 		return SendResult{}, fail(ErrStopped, "Session 已停止；用 run --resume 开新 Session 继续这段对话")
 	}
+	switching := p.Model != "" || p.Effort != ""
+	if switching {
+		if _, err = m.applySwitch(p.ID, p.Model, p.Effort); err != nil {
+			return SendResult{}, err
+		}
+	}
 	mode := ""
-	if resp, err := request(m.root, p.ID, message{Type: "input", Text: p.Text}); err == nil {
+	if resp, err := request(m.root, p.ID, message{Type: "input", Text: p.Text, Queue: switching}); err == nil {
 		mode = resp.Mode
 	}
 	if mode == "" {

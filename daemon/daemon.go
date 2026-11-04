@@ -318,7 +318,7 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 			Resume: command.Resume, Force: command.Force, Name: command.Name, Prompt: command.Prompt,
 		})
 	case "send":
-		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text})
+		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text, Model: command.Model, Effort: command.Effort})
 	case "stop":
 		result, err = d.sessions.Stop(ctx, command.ID)
 	default:

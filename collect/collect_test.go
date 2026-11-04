@@ -219,3 +219,52 @@ func TestDiscover(t *testing.T) {
 		}
 	}
 }
+
+// A change of model or effort is a status event, so the switch history is in the
+// transcript. An unchanged value says nothing more.
+func TestModelAndEffortChangesAreStatusEvents(t *testing.T) {
+	samples := map[string]string{
+		"claude": `{"type":"user","timestamp":"2024-01-01T10:00:00Z","cwd":"/w","message":{"content":"hi"}}
+{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","message":{"model":"claude-a","content":[{"type":"text","text":"1"}]}}
+{"type":"assistant","timestamp":"2024-01-01T10:00:02Z","message":{"model":"claude-a","content":[{"type":"text","text":"2"}]}}
+{"type":"assistant","timestamp":"2024-01-01T10:00:03Z","message":{"model":"<synthetic>","content":[{"type":"text","text":"3"}]}}
+{"type":"assistant","timestamp":"2024-01-01T10:00:04Z","message":{"model":"claude-b","content":[{"type":"text","text":"4"}]}}
+`,
+		"codex": `{"timestamp":"2024-01-01T10:00:00Z","type":"session_meta","payload":{"cwd":"/w"}}
+{"timestamp":"2024-01-01T10:00:01Z","type":"turn_context","payload":{"model":"claude-a","effort":"low"}}
+{"timestamp":"2024-01-01T10:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"1"}]}}
+{"timestamp":"2024-01-01T10:00:03Z","type":"turn_context","payload":{"model":"claude-a","effort":"low"}}
+{"timestamp":"2024-01-01T10:00:04Z","type":"turn_context","payload":{"model":"claude-b","effort":"high"}}
+`,
+		"pi": `{"type":"session","timestamp":"2024-01-01T10:00:00Z","cwd":"/w"}
+{"type":"model_change","timestamp":"2024-01-01T10:00:01Z","provider":"p","modelId":"claude-a"}
+{"type":"thinking_level_change","timestamp":"2024-01-01T10:00:02Z","thinkingLevel":"low"}
+{"type":"message","timestamp":"2024-01-01T10:00:03Z","message":{"role":"assistant","provider":"p","model":"claude-a","thinkingLevel":"low","content":[{"type":"text","text":"1"}]}}
+{"type":"model_change","timestamp":"2024-01-01T10:00:04Z","provider":"p","modelId":"claude-b"}
+{"type":"thinking_level_change","timestamp":"2024-01-01T10:00:05Z","thinkingLevel":"high"}
+`,
+	}
+	want := map[string][]string{
+		"claude": {"模型: claude-a", "模型: claude-b"},
+		"codex":  {"模型: claude-a", "思考强度: low", "模型: claude-b", "思考强度: high"},
+		"pi":     {"模型: p/claude-a", "思考强度: low", "模型: p/claude-b", "思考强度: high"},
+	}
+	for name, sample := range samples {
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		writeFile(t, path, sample)
+		var meta Meta
+		records, _, err := Read(Source{Engine: name, Path: path}, 0, 100, &meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range records {
+			if r.Event.Type == "status" {
+				got = append(got, r.Event.Text)
+			}
+		}
+		if strings.Join(got, "|") != strings.Join(want[name], "|") {
+			t.Errorf("%s status events = %q, want %q", name, got, want[name])
+		}
+	}
+}

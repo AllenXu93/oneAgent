@@ -38,6 +38,7 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		IsSidechain bool   `json:"isSidechain"`
 		IsMeta      bool   `json:"isMeta"`
 		Message     struct {
+			Model   string          `json:"model"`
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
@@ -50,6 +51,10 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	at := parseTime(row.Timestamp)
 	if row.IsSidechain || row.IsMeta || (row.Type != "user" && row.Type != "assistant") {
 		return nil, at
+	}
+	// The file does not record the effort. A synthetic message is Claude's own, not a model's.
+	if row.Message.Model != "" && row.Message.Model != "<synthetic>" {
+		meta.Model = row.Message.Model
 	}
 	textType := "text"
 	if row.Type == "user" {

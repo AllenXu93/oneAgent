@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 func init() { Register(claudeDriver{}) }
@@ -24,13 +29,111 @@ func (claudeDriver) Capabilities() Capabilities {
 		SystemPrompt: true,
 		NoTools:      true,
 		Images:       true,
-		Efforts:      slices.Clone(Efforts),
+		Efforts:      []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch:  true,
 	}
 }
 
-func (claudeDriver) Models(context.Context, string, []string) Catalog {
-	return Catalog{Source: "unavailable"}
+// Models reads the user's own choices first: a local gateway's list, with the default
+// from settings.json. Without a gateway it is the aliases the CLI always accepts.
+func (claudeDriver) Models(ctx context.Context, _ string, env []string) Catalog {
+	settings := claudeSettings(env)
+	setting := func(key string) string {
+		if value := envValue(env, key); value != "" {
+			return value
+		}
+		return settings.Env[key]
+	}
+	catalog := Catalog{Default: firstNonEmpty(setting("ANTHROPIC_MODEL"), settings.Model), Source: "builtin"}
+	if base := setting("ANTHROPIC_BASE_URL"); isLoopbackURL(base) {
+		if models := gatewayModels(ctx, base, setting("ANTHROPIC_AUTH_TOKEN"), setting("ANTHROPIC_API_KEY")); len(models) > 0 {
+			catalog.Models, catalog.Source = models, "config"
+			return catalog
+		}
+	}
+	for _, name := range []string{"opus", "sonnet", "haiku", "fable"} {
+		catalog.Models = append(catalog.Models, Model{ID: name, Name: strings.ToUpper(name[:1]) + name[1:], Images: true})
+	}
+	return catalog
+}
+
+type claudeSettingsFile struct {
+	Model string            `json:"model"`
+	Env   map[string]string `json:"env"`
+}
+
+// claudeSettings reads settings.json from the config directory the CLI would use. A
+// missing or broken file is no settings.
+func claudeSettings(env []string) claudeSettingsFile {
+	dir := envValue(env, "CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".claude")
+	}
+	var settings claudeSettingsFile
+	if data, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
+		_ = json.Unmarshal(data, &settings)
+	}
+	return settings
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
+}
+
+// gatewayModels lists a local gateway's models. Only a loopback address is asked, so
+// the credentials never leave this machine.
+func gatewayModels(ctx context.Context, base, token, key string) []Model {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/v1/models", nil)
+	if err != nil {
+		return nil
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if key != "" {
+		req.Header.Set("x-api-key", key)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	var list struct {
+		Data []struct {
+			ID   string `json:"id"`
+			Name string `json:"display_name"`
+		} `json:"data"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&list) != nil {
+		return nil
+	}
+	var models []Model
+	for _, m := range list.Data {
+		if m.ID != "" {
+			models = append(models, Model{ID: m.ID, Name: m.Name})
+		}
+	}
+	return models
 }
 
 func (claudeDriver) Sessions() SessionFiles { return claudeSessions{} }
@@ -74,7 +177,8 @@ func claudePrompt(req Request) string {
 }
 
 func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	if err := checkRequest(d.ID(), d.Capabilities(), req); err != nil {
+	req, err := checkRequest(d, d.Capabilities(), req)
+	if err != nil {
 		return nil, err
 	}
 	if req.NoTools && len(req.Images) > 0 {

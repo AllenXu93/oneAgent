@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"slices"
 	"time"
 )
 
@@ -127,17 +126,17 @@ type Capabilities struct {
 
 // Model is one entry of a Catalog.
 type Model struct {
-	ID      string
-	Name    string
-	Efforts []string // empty when unknown
-	Images  bool
+	ID      string   `json:"id"`
+	Name    string   `json:"name,omitempty"`
+	Efforts []string `json:"efforts,omitempty"` // empty when unknown
+	Images  bool     `json:"images,omitempty"`
 }
 
 // Catalog lists the models a CLI offers. Source is cli, config, builtin or unavailable.
 type Catalog struct {
-	Models  []Model
-	Default string
-	Source  string
+	Models  []Model `json:"models"`
+	Default string  `json:"default,omitempty"` // empty means the CLI's own default
+	Source  string  `json:"source"`
 }
 
 // Driver adapts one agent CLI. All drivers run without approvals for now. A later
@@ -152,33 +151,32 @@ type Driver interface {
 	Sessions() SessionFiles // nil when the CLI keeps no session files
 }
 
-// Efforts is the one scale of reasoning effort across engines, weakest first.
-var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
-
-// ValidEffort reports whether effort is empty, meaning the CLI's default, or on the scale.
-func ValidEffort(effort string) bool {
-	return effort == "" || slices.Contains(Efforts, effort)
-}
-
-// checkRequest refuses what a driver cannot honor. Every Start calls it first, so
-// nothing runs without the restriction the host asked for.
-func checkRequest(id string, caps Capabilities, req Request) error {
+// checkRequest refuses what a driver cannot honor and returns the request with its
+// effort mapped to the driver's scale. Every Start calls it first, so nothing runs
+// without the restriction the host asked for.
+func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
+	id := d.ID()
 	refuse := func(what string) error { return fmt.Errorf("%w: %s 不支持%s", ErrUnsupported, id, what) }
+	var err error
 	switch {
 	case req.NoTools && !caps.NoTools:
-		return refuse("无工具模式")
+		err = refuse("无工具模式")
 	case req.Fork && !caps.Fork:
-		return refuse("分叉")
+		err = refuse("分叉")
 	case req.Fork && req.Resume == "":
-		return fmt.Errorf("%w: 分叉需要 Resume", ErrUnsupported)
+		err = fmt.Errorf("%w: 分叉需要 Resume", ErrUnsupported)
 	case req.SystemPrompt != "" && !caps.SystemPrompt:
-		return refuse("系统提示词")
+		err = refuse("系统提示词")
 	case len(req.Images) > 0 && !caps.Images:
-		return refuse("图片")
+		err = refuse("图片")
 	case req.Adopt != nil && req.Dir == "":
-		return fmt.Errorf("%w: 附着模式不能接管", ErrUnsupported)
+		err = fmt.Errorf("%w: 附着模式不能接管", ErrUnsupported)
 	case req.Dir != "" && runtime.GOOS == "windows":
-		return fmt.Errorf("%w: Windows 只支持附着模式", ErrUnsupported)
+		err = fmt.Errorf("%w: Windows 只支持附着模式", ErrUnsupported)
 	}
-	return nil
+	if err != nil {
+		return req, err
+	}
+	req.Effort, err = MapEffort(d, req.Effort)
+	return req, err
 }

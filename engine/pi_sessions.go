@@ -47,6 +47,9 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 		Type      string          `json:"type"`
 		Timestamp string          `json:"timestamp"`
 		CWD       string          `json:"cwd"`
+		Provider  string          `json:"provider"`
+		ModelID   string          `json:"modelId"`
+		Level     string          `json:"thinkingLevel"`
 		Message   json.RawMessage `json:"message"`
 	}
 	if json.Unmarshal(line, &row) != nil {
@@ -57,6 +60,12 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 	case "session":
 		meta.CWD = row.CWD
 		return nil, at
+	case "model_change":
+		meta.Model = piModelName(row.Provider, row.ModelID)
+		return nil, at
+	case "thinking_level_change":
+		meta.Effort = row.Level
+		return nil, at
 	case "message":
 	default:
 		return nil, at
@@ -66,11 +75,22 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 		Content      json.RawMessage `json:"content"`
 		ToolCallID   string          `json:"toolCallId"`
 		ToolName     string          `json:"toolName"`
+		Provider     string          `json:"provider"`
+		Model        string          `json:"model"`
+		Level        string          `json:"thinkingLevel"`
 		StopReason   string          `json:"stopReason"`
 		ErrorMessage string          `json:"errorMessage"`
 	}
 	if json.Unmarshal(row.Message, &m) != nil {
 		return nil, at
+	}
+	if m.Role == "assistant" {
+		if m.Model != "" {
+			meta.Model = piModelName(m.Provider, m.Model)
+		}
+		if m.Level != "" {
+			meta.Effort = m.Level
+		}
 	}
 	switch m.Role {
 	case "user":

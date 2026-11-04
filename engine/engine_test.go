@@ -152,8 +152,14 @@ func TestEffortReachesEachEngine(t *testing.T) {
 			t.Fatalf("%s args = %q", name, args)
 		}
 	}
-	if codexEffort("max") != "xhigh" || codexEffort("low") != "low" || codexEffort("") != "" {
-		t.Fatal("codex effort mapping")
+	codex, err := Lookup("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for effort, want := range map[string]string{"max": "xhigh", "low": "low", "": ""} {
+		if got, err := MapEffort(codex, effort); err != nil || got != want {
+			t.Fatalf("codex %q -> %q, %v; want %q", effort, got, err, want)
+		}
 	}
 	if !ValidEffort("") || !ValidEffort("xhigh") || ValidEffort("extreme") {
 		t.Fatal("ValidEffort")
