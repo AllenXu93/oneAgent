@@ -1,7 +1,11 @@
 name: test
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: write
 
 jobs:
   test:
@@ -18,11 +22,21 @@ jobs:
       - name: Vet and test
         shell: bash
         run: |
-          go vet ./... 2>&1 | tee check.log
-          go test -race -count=1 -timeout 5m ./... 2>&1 | tee -a check.log
-      # Annotations can be read without signing in, unlike logs.
-      - name: Annotate failures
-        if: failure()
+          go vet ./... 2>&1 | tee "$RUNNER_TEMP/check.log"
+          go test -race -count=1 -timeout 5m ./... 2>&1 | tee -a "$RUNNER_TEMP/check.log"
+      # The log goes to a branch so it can be read with git alone. Pushes made with
+      # GITHUB_TOKEN do not start another workflow run.
+      - name: Publish log
+        if: always() && github.event_name == 'push'
         shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: |
-          grep -E -- '--- FAIL|panic:|DATA RACE|\.go:[0-9]+' check.log | head -9 | sed 's/^/::error::/'
+          git config user.name ci
+          git config user.email ci@users.noreply.github.com
+          git checkout -q --orphan "ci-log-${{ matrix.os }}"
+          git rm -rfq .
+          cp "$RUNNER_TEMP/check.log" check.log
+          git add check.log
+          git commit -qm "$GITHUB_SHA $JOB_STATUS"
+          git push -qf origin HEAD
