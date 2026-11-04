@@ -145,6 +145,7 @@ func (t *piTurn) handle(raw json.RawMessage) {
 		ToolName   string          `json:"toolName"`
 		Args       json.RawMessage `json:"args"`
 		Result     json.RawMessage `json:"result"`
+		IsError    bool            `json:"isError"`
 		Attempt    int             `json:"attempt"`
 		Max        int             `json:"maxAttempts"`
 		Error      string          `json:"errorMessage"`
@@ -166,7 +167,7 @@ func (t *piTurn) handle(raw json.RawMessage) {
 	case "tool_execution_start":
 		emit(Event{Type: "tool_use", Tool: e.ToolName, CallID: e.ToolCallID, Input: e.Args})
 	case "tool_execution_end":
-		emit(Event{Type: "tool_result", Tool: e.ToolName, CallID: e.ToolCallID, Output: flexibleText(e.Result)})
+		emit(Event{Type: "tool_result", Tool: e.ToolName, CallID: e.ToolCallID, Output: flexibleText(e.Result), IsError: e.IsError})
 	case "auto_retry_start":
 		emit(Event{Type: "status", Text: fmt.Sprintf("pi 重试 %d/%d: %s", e.Attempt, e.Max, e.Error)})
 	case "agent_settled":

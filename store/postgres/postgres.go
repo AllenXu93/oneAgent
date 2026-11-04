@@ -18,7 +18,9 @@ import (
 )
 
 const (
-	maxText = 64 << 10
+	// maxText leaves room for engine.Trim, which keeps up to 64 KiB of a message and
+	// adds a marker.
+	maxText = 128 << 10
 	// commandTTL keeps a machine that comes back online from running old commands.
 	commandTTL = "5 minutes"
 )

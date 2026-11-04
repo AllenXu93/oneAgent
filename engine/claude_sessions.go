@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type claudeSessions struct{ plainFiles }
@@ -76,7 +78,7 @@ func claudeState(kind string, apiError bool, stop string, events []Event) string
 		switch {
 		case e.Type == "tool_use" && e.Tool == "AskUserQuestion":
 			return StateAsking
-		case e.Type == "user" && strings.HasPrefix(e.Text, "[Request interrupted"):
+		case e.Type == "status" && strings.HasPrefix(e.Text, "[Request interrupted"):
 			state = StateDone
 		}
 	}
@@ -91,16 +93,20 @@ func claudeState(kind string, apiError bool, stop string, events []Event) string
 }
 
 func claudeEvents(kind string, content json.RawMessage) []Event {
-	textType := "text"
-	if kind == "user" {
-		textType = "user"
-	}
-	var text string
-	if json.Unmarshal(content, &text) == nil {
-		if text == "" {
+	// text is one piece of what was said. A user's words go through claudeUserText,
+	// which drops what Claude Code wrote into the user role itself.
+	text := func(value string) []Event {
+		if value == "" {
 			return nil
 		}
-		return []Event{{Type: textType, Text: text}}
+		if kind != "user" {
+			return []Event{{Type: "text", Text: value}}
+		}
+		return claudeUserText(value)
+	}
+	var plain string
+	if json.Unmarshal(content, &plain) == nil {
+		return text(plain)
 	}
 	var blocks []struct {
 		Type      string          `json:"type"`
@@ -111,6 +117,7 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 		Input     json.RawMessage `json:"input"`
 		ToolUseID string          `json:"tool_use_id"`
 		Content   json.RawMessage `json:"content"`
+		IsError   bool            `json:"is_error"`
 	}
 	if json.Unmarshal(content, &blocks) != nil {
 		return nil
@@ -119,9 +126,7 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
-			if block.Text != "" {
-				events = append(events, Event{Type: textType, Text: block.Text})
-			}
+			events = append(events, text(block.Text)...)
 		case "thinking":
 			if block.Thinking != "" {
 				events = append(events, Event{Type: "thinking", Text: block.Thinking})
@@ -129,8 +134,77 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 		case "tool_use":
 			events = append(events, Event{Type: "tool_use", Tool: block.Name, CallID: block.ID, Input: block.Input})
 		case "tool_result":
-			events = append(events, Event{Type: "tool_result", CallID: block.ToolUseID, Output: flexibleText(block.Content)})
+			events = append(events, Event{Type: "tool_result", CallID: block.ToolUseID, Output: flexibleText(block.Content), IsError: block.IsError})
 		}
 	}
 	return events
+}
+
+var (
+	claudeCommandName = regexp.MustCompile(`<command-name>([^<]+)</command-name>`)
+	claudeCommandMsg  = regexp.MustCompile(`<command-message>([^<]+)</command-message>`)
+	claudeCommandArgs = regexp.MustCompile(`<command-args>([^<]*)</command-args>`)
+	claudeCommandTags = regexp.MustCompile(`<command-(?:name|message|args)>[^<]*</command-(?:name|message|args)>`)
+	claudeSummaryTag  = regexp.MustCompile(`(?s)<summary>(.*?)</summary>`)
+)
+
+// claudeUserText decides what a text in the user role is. Claude Code puts its own
+// things there too, and what is dropped or turned into a status follows AgentsView's
+// parser (MIT, github.com/kenn-io/agentsview, internal/parser/claude.go):
+//
+//   - leading <system-reminder> blocks go, and what follows them is the user's
+//   - a slash command's envelope becomes "/name args"
+//   - <local-command-...> output and standalone IDE tags go
+//   - a continuation summary, an interruption and a task notification are not the
+//     user's words but explain the conversation, so they become status events
+func claudeUserText(text string) []Event {
+	trimmed := strings.TrimLeftFunc(text, func(r rune) bool { return r == '\uFEFF' || unicode.IsSpace(r) })
+	for strings.HasPrefix(trimmed, "<system-reminder>") {
+		end := strings.Index(trimmed, "</system-reminder>")
+		if end < 0 {
+			break
+		}
+		trimmed = strings.TrimLeftFunc(trimmed[end+len("</system-reminder>"):], unicode.IsSpace)
+		text = trimmed
+		if trimmed == "" {
+			return nil
+		}
+	}
+	switch {
+	case strings.HasPrefix(trimmed, "This session is being continued"):
+		return []Event{{Type: "status", Text: "会话从摘要继续"}}
+	case strings.HasPrefix(trimmed, "[Request interrupted"):
+		return []Event{{Type: "status", Text: oneLine(trimmed)}}
+	case strings.HasPrefix(trimmed, "<task-notification>"):
+		note := ""
+		if m := claudeSummaryTag.FindStringSubmatch(trimmed); m != nil {
+			note = oneLine(m[1])
+		}
+		return []Event{{Type: "status", Text: strings.TrimSpace("任务通知: " + note)}}
+	case strings.HasPrefix(trimmed, "<local-command-"):
+		return nil
+	case isStandaloneTag(trimmed, "ide_opened_file"), isStandaloneTag(trimmed, "ide_selection"):
+		return nil
+	case strings.HasPrefix(trimmed, "<command-message>") || strings.HasPrefix(trimmed, "<command-name>"):
+		if strings.TrimSpace(claudeCommandTags.ReplaceAllString(trimmed, "")) != "" {
+			break // prose follows the tags, so it is the user's
+		}
+		if m := claudeCommandName.FindStringSubmatch(trimmed); m != nil {
+			name := "/" + strings.TrimPrefix(m[1], "/")
+			if a := claudeCommandArgs.FindStringSubmatch(trimmed); a != nil && strings.TrimSpace(a[1]) != "" {
+				name += " " + strings.TrimSpace(a[1])
+			}
+			return []Event{{Type: "user", Text: name}}
+		}
+		if m := claudeCommandMsg.FindStringSubmatch(trimmed); m != nil {
+			return []Event{{Type: "user", Text: "/" + m[1]}}
+		}
+		return nil
+	}
+	return []Event{{Type: "user", Text: text}}
+}
+
+// isStandaloneTag reports whether text is one <tag>...</tag> element and nothing else.
+func isStandaloneTag(text, tag string) bool {
+	return strings.HasPrefix(text, "<"+tag+">") && strings.HasSuffix(strings.TrimSpace(text), "</"+tag+">")
 }

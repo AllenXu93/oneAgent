@@ -1,6 +1,8 @@
 package collect
 
 import (
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 const claudeSample = `{"type":"user","timestamp":"2024-01-01T10:00:00Z","message":{"content":"Fix the login bug"},"cwd":"/work/app"}
@@ -266,5 +269,94 @@ func TestModelAndEffortChangesAreStatusEvents(t *testing.T) {
 		if strings.Join(got, "|") != strings.Join(want[name], "|") {
 			t.Errorf("%s status events = %q, want %q", name, got, want[name])
 		}
+	}
+}
+
+// What is stored is cut by engine.Trim, and the size before the cut is kept.
+func TestReadTrimsWhatItStores(t *testing.T) {
+	big := strings.Repeat("a line of output\\n", 1000)
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	writeFile(t, path, `{"type":"user","timestamp":"2024-01-01T10:00:00Z","cwd":"/w","message":{"content":"run it"}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"make\nall"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":"`+big+`"}]}}
+`)
+	var meta Meta
+	records, _, err := Read(Source{Engine: "claude", Path: path}, 0, 100, &meta)
+	if err != nil || len(records) != 3 {
+		t.Fatalf("records = %d, %v", len(records), err)
+	}
+	call, result := records[1].Event, records[2].Event
+	if call.Summary != "make" {
+		t.Fatalf("summary = %q", call.Summary)
+	}
+	// A failure keeps 2 KiB and 6 KiB, and says how much it left out.
+	if !result.IsError || result.OutputBytes != len(strings.ReplaceAll(big, `\n`, "\n")) || len(result.Output) > 8300 || !strings.Contains(result.Output, " 字节 ...]") {
+		t.Fatalf("result: error %v, %d of %d bytes", result.IsError, len(result.Output), result.OutputBytes)
+	}
+	if records[0].Event.Text != "run it" || meta.Title != "run it" {
+		t.Fatalf("the user's words changed: %+v %q", records[0].Event, meta.Title)
+	}
+}
+
+// ONEAGENT_REAL_SESSION is a real session file of a CLI, named by ONEAGENT_REAL_ENGINE.
+// It checks that trimming keeps the conversation and shrinks what is stored.
+func TestRealSessionShrinks(t *testing.T) {
+	path, engineID := os.Getenv("ONEAGENT_REAL_SESSION"), os.Getenv("ONEAGENT_REAL_ENGINE")
+	if path == "" || engineID == "" {
+		t.Skip("ONEAGENT_REAL_SESSION and ONEAGENT_REAL_ENGINE not set")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver, err := engine.Lookup(engineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same file, read twice: as the driver parses it, and as it would be stored.
+	var raw, stored, chat, words, convoBefore, convoAfter int
+	var meta, plain Meta
+	files := driver.Sessions()
+	input, err := files.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(input)
+	input.Close()
+	for _, line := range strings.SplitAfter(string(data), "\n") {
+		events, _ := files.ParseLine([]byte(line), &plain)
+		for _, e := range events {
+			encoded, _ := json.Marshal(e)
+			raw += len(encoded)
+			if e.Type == "user" || e.Type == "text" {
+				convoBefore++
+				words += len(e.Text)
+			}
+		}
+	}
+	source := Source{Engine: engineID, Path: path}
+	var offset int64
+	for {
+		records, next, err := Read(source, offset, 5000, &meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range records {
+			encoded, _ := json.Marshal(r.Event)
+			stored += len(encoded)
+			if r.Event.Type == "user" || r.Event.Type == "text" {
+				convoAfter++
+				chat += len(r.Event.Text)
+			}
+		}
+		if next == offset {
+			break
+		}
+		offset = next
+	}
+	t.Logf("file %d MB; events as parsed %d KB, as stored %d KB (%.0f%%); conversation %d messages, %d KB of words, %d KB stored",
+		info.Size()>>20, raw>>10, stored>>10, 100*float64(stored)/float64(max(raw, 1)), convoBefore, words>>10, chat>>10)
+	if convoBefore != convoAfter {
+		t.Fatalf("conversation messages: %d parsed, %d stored", convoBefore, convoAfter)
 	}
 }

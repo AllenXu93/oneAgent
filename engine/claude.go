@@ -262,6 +262,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 				Input     json.RawMessage `json:"input"`
 				ToolUseID string          `json:"tool_use_id"`
 				Content   json.RawMessage `json:"content"`
+				IsError   bool            `json:"is_error"`
 			} `json:"content"`
 		} `json:"message"`
 	}
@@ -295,7 +296,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			case "tool_use":
 				events = append(events, Event{Type: "tool_use", Tool: block.Name, CallID: block.ID, Input: block.Input})
 			case "tool_result":
-				events = append(events, Event{Type: "tool_result", CallID: block.ToolUseID, Output: claudeResultText(block.Content)})
+				events = append(events, Event{Type: "tool_result", CallID: block.ToolUseID, Output: claudeResultText(block.Content), IsError: block.IsError})
 			}
 		}
 	case "result":

@@ -24,6 +24,11 @@ type Event struct {
 	CallID string          `json:"call_id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
 	Output string          `json:"output,omitempty"`
+	// OutputBytes is the size of the tool's output before Trim cut it, IsError says the
+	// tool failed, and Summary is the tool call's one line. See Trim and Summary.
+	OutputBytes int    `json:"output_bytes,omitempty"`
+	IsError     bool   `json:"is_error,omitempty"`
+	Summary     string `json:"summary,omitempty"`
 	// Raw is the CLI's line this event came from. It is for a host's live callback
 	// and never reaches the transcript.
 	Raw json.RawMessage `json:"-"`

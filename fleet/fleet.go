@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -48,11 +49,13 @@ type ReadParams struct {
 	Ref   store.Ref
 	After int64
 	Tail  int
+	View  session.View
 }
 
-// Read returns a page of a collected session's transcript.
+// Read returns a page of a collected session's transcript in a view. Tail counts the
+// stored events, before the view leaves some out.
 func Read(ctx context.Context, db store.Store, p ReadParams) (store.Transcript, error) {
-	session, err := db.GetSession(ctx, p.Ref)
+	row, err := db.GetSession(ctx, p.Ref)
 	if err != nil {
 		return store.Transcript{}, err
 	}
@@ -60,7 +63,7 @@ func Read(ctx context.Context, db store.Store, p ReadParams) (store.Transcript, 
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	return store.Transcript{Session: session.Address, Status: session.Status, Events: events, Next: next}, nil
+	return session.Project(store.Transcript{Session: row.Address, Status: row.Status, Events: events, Next: next}, p.View), nil
 }
 
 // Dispatch sends a command to a machine's daemon and returns its output once it has

@@ -82,8 +82,53 @@ func (codexSessions) Open(path string) (io.ReadCloser, error) {
 	return zstdFile{decoder.IOReadCloser(), f}, nil
 }
 
-// Codex adds these to the user role itself; they are not what the user typed.
-var codexInjected = []string{"<environment_context>", "<user_instructions>", "<permissions instructions>", "# AGENTS.md instructions"}
+// Codex adds these to the user role itself; they are not what the user typed. What is
+// dropped follows AgentsView's parser (MIT, github.com/kenn-io/agentsview,
+// internal/parser/codex.go). A complete envelope at the start of a message goes and any
+// prompt after it stays; a message that is only one of the others goes whole.
+var codexEnvelopes = []struct{ open, close string }{
+	{"# AGENTS.md", "</INSTRUCTIONS>"},
+	{"<environment_context>", "</environment_context>"},
+	{"<INSTRUCTIONS>", "</INSTRUCTIONS>"},
+}
+
+var codexInjected = []string{"<user_instructions>", "<permissions instructions>", "<skill>", "<goal_context>", "<codex_internal_context"}
+
+// codexUserText returns what the user wrote in a message of the user role: nothing when
+// Codex wrote it, or a status for an aborted turn.
+func codexUserText(text string) []Event {
+	rest, changed := strings.TrimLeft(text, "\r\n "), false
+	for stripped := true; stripped; {
+		stripped = false
+		for _, envelope := range codexEnvelopes {
+			if after, ok := strings.CutPrefix(rest, envelope.open); ok {
+				if _, tail, found := strings.Cut(after, envelope.close); found {
+					rest, stripped, changed = strings.TrimLeft(tail, "\r\n "), true, true
+				}
+			}
+		}
+	}
+	if rest == "" {
+		return nil
+	}
+	for _, prefix := range codexInjected {
+		if strings.HasPrefix(rest, prefix) {
+			return nil
+		}
+	}
+	if strings.HasPrefix(rest, "<turn_aborted>") {
+		return []Event{{Type: "status", Text: "这一轮被中断"}}
+	}
+	for _, envelope := range codexEnvelopes {
+		if strings.HasPrefix(rest, envelope.open) {
+			return nil // an envelope that never closes is still not the user's
+		}
+	}
+	if !changed {
+		rest = text
+	}
+	return []Event{{Type: "user", Text: rest}}
+}
 
 func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
@@ -155,15 +200,14 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			meta.State = StateDone
 			return []Event{{Type: "text", Text: value}}, at
 		case p.Role == "user":
-			for _, prefix := range codexInjected {
-				if strings.HasPrefix(strings.TrimSpace(value), prefix) {
-					return nil, at
-				}
+			events := codexUserText(value)
+			if len(events) > 0 && events[0].Type == "user" {
+				meta.State = StateOpen
 			}
-			meta.State = StateOpen
-			return []Event{{Type: "user", Text: value}}, at
+			return events, at
 		}
 	case "reasoning":
+		// Only the summary is readable; the reasoning itself is encrypted and dropped.
 		parts := make([]string, 0, len(p.Summary))
 		for _, part := range p.Summary {
 			parts = append(parts, part.Text)
@@ -184,7 +228,8 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		return []Event{{Type: "tool_use", Tool: p.Name, CallID: p.CallID, Input: codexToolInput(input)}}, at
 	case "function_call_output", "custom_tool_call_output":
 		meta.State = StateOpen
-		return []Event{{Type: "tool_result", CallID: p.CallID, Output: flexibleText(p.Output)}}, at
+		output := flexibleText(p.Output)
+		return []Event{{Type: "tool_result", CallID: p.CallID, Output: output, IsError: codexFailed(p.Output, output)}}, at
 	}
 	return nil, at
 }
@@ -196,4 +241,27 @@ func codexToolInput(raw json.RawMessage) json.RawMessage {
 		return json.RawMessage(text)
 	}
 	return raw
+}
+
+var codexExitCode = regexp.MustCompile(`(?m)^(?:Exit code: |Process exited with code )(\d+)`)
+
+// codexFailed reads a command's failure from its output: the exit code Codex prints in
+// the text, or the metadata of an older rollout.
+func codexFailed(raw json.RawMessage, text string) bool {
+	var object struct {
+		Metadata struct {
+			ExitCode *int `json:"exit_code"`
+		} `json:"metadata"`
+		Success *bool `json:"success"`
+	}
+	if json.Unmarshal(raw, &object) == nil {
+		if object.Success != nil && !*object.Success {
+			return true
+		}
+		if code := object.Metadata.ExitCode; code != nil && *code != 0 {
+			return true
+		}
+	}
+	m := codexExitCode.FindStringSubmatch(text)
+	return m != nil && m[1] != "0"
 }

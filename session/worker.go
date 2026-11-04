@@ -12,7 +12,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,7 +20,6 @@ import (
 )
 
 const (
-	maxEventText = 64 << 10
 	// lockWait covers a previous worker that is finishing its last connections.
 	lockWait = 15 * time.Second
 	stopWait = 10 * time.Second
@@ -405,12 +403,7 @@ func (w *worker) event(event engine.Event) {
 func (w *worker) writeLocked(event engine.Event) {
 	event.Time = time.Now().UTC()
 	event.Turn = w.turn
-	event.Text = clip(event.Text)
-	event.Output = clip(event.Output)
-	if len(event.Input) > maxEventText {
-		event.Input = nil
-	}
-	data, err := json.Marshal(event)
+	data, err := json.Marshal(engine.Trim(event))
 	if err != nil {
 		fmt.Fprintln(w.stderr, "编码事件:", err)
 		return
@@ -418,13 +411,6 @@ func (w *worker) writeLocked(event engine.Event) {
 	if _, err = w.log.Write(append(data, '\n')); err != nil {
 		fmt.Fprintln(w.stderr, "写入事件:", err)
 	}
-}
-
-func clip(text string) string {
-	if len(text) <= maxEventText {
-		return text
-	}
-	return strings.ToValidUTF8(text[:maxEventText], "") + "\n[已截断]"
 }
 
 func (w *worker) stop() {

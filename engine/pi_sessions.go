@@ -75,6 +75,7 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 		Content      json.RawMessage `json:"content"`
 		ToolCallID   string          `json:"toolCallId"`
 		ToolName     string          `json:"toolName"`
+		IsError      bool            `json:"isError"`
 		Provider     string          `json:"provider"`
 		Model        string          `json:"model"`
 		Level        string          `json:"thinkingLevel"`
@@ -127,7 +128,7 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 		return events, at
 	case "toolResult":
 		meta.State = StateOpen
-		return []Event{{Type: "tool_result", Tool: m.ToolName, CallID: m.ToolCallID, Output: flexibleText(m.Content)}}, at
+		return []Event{{Type: "tool_result", Tool: m.ToolName, CallID: m.ToolCallID, Output: flexibleText(m.Content), IsError: m.IsError}}, at
 	}
 	return nil, at
 }

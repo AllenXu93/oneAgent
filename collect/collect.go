@@ -106,7 +106,8 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 			if meta.Title == "" && event.Type == "user" {
 				meta.Title = title(event.Text)
 			}
-			records = append(records, Record{Offset: offset, Index: index, Event: event})
+			// Only the cut content is stored; the full text stays in the CLI's file.
+			records = append(records, Record{Offset: offset, Index: index, Event: engine.Trim(event)})
 		}
 		offset += int64(len(line))
 	}

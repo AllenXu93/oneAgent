@@ -175,24 +175,36 @@ func readCommand(args []string, opts *options, stdout io.Writer) error {
 	tail := fs.Int("tail", 0, "只看最后 N 条")
 	after := fs.Int64("after", 0, "从上次的 next_cursor 继续")
 	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
+	chat := fs.Bool("chat", false, "只看对话")
+	full := fs.Bool("full", false, "所有已存内容，含 thinking 和工具的输入输出")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
 		return errors.New("read 需要且仅接受一个 Session ID")
 	}
+	if *chat && *full {
+		return errors.New("--chat 和 --full 只能选一个")
+	}
+	view := session.ViewDefault
+	switch {
+	case *chat:
+		view = session.ViewChat
+	case *full:
+		view = session.ViewFull
+	}
 	if *remote {
-		return readRemote(fs.Arg(0), *after, *tail, opts, stdout)
+		return readRemote(fs.Arg(0), *after, *tail, view, opts, stdout)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
 		return err
 	}
-	got, err := manager.Read(context.Background(), session.ReadParams{ID: fs.Arg(0), After: *after, Tail: *tail})
+	got, err := manager.Read(context.Background(), session.ReadParams{ID: fs.Arg(0), After: *after, Tail: *tail, View: view})
 	if err != nil {
 		return err
 	}
-	return printTranscript(got, opts, stdout)
+	return printTranscript(got, view, opts, stdout)
 }
 
 func sendCommand(args []string, opts *options, stdout io.Writer) error {

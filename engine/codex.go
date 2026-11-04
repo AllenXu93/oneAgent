@@ -229,6 +229,8 @@ func (t *codexTurn) handle(n codexNotification) {
 			Summary          []string `json:"summary"`
 			Command          string   `json:"command"`
 			AggregatedOutput string   `json:"aggregatedOutput"`
+			Status           string   `json:"status"`
+			ExitCode         *int     `json:"exitCode"`
 		} `json:"item"`
 		Turn struct {
 			ID     string `json:"id"`
@@ -266,7 +268,8 @@ func (t *codexTurn) handle(n codexNotification) {
 				t.emit(n, Event{Type: "thinking", Text: strings.Join(p.Item.Summary, "\n")})
 			}
 		case "commandExecution":
-			t.emit(n, Event{Type: "tool_result", Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput})
+			failed := p.Item.Status == "failed" || (p.Item.ExitCode != nil && *p.Item.ExitCode != 0)
+			t.emit(n, Event{Type: "tool_result", Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
 		case "userMessage":
 		case "contextCompaction":
 			t.emit(n, Event{Type: "status", Text: "已压缩上下文"})

@@ -8,6 +8,7 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent run --engine codex --cwd /repo "修复失败的测试"
 ./oneagent session list
 ./oneagent session read --tail 20 S
+./oneagent session read --chat S                          # 只看对话；--full 看全部已存内容
 ./oneagent session send S "顺便更新 README"
 ./oneagent session set --model gpt-5.5 --effort high S   # 下一轮起换模型和思考强度
 ./oneagent session compact S                              # 排在这一轮之后压缩上下文
@@ -18,6 +19,8 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent cli usage                                     # 各家的额度窗口
 ./oneagent session stop S
 ```
+
+`session read` 默认只显示对话和每个工具调用的一行摘要（失败的才带输出）；`--chat` 只显示对话，`--full` 显示所有已存内容，含 thinking 和工具的输入输出。存下来的内容已按固定规则裁剪：工具输出超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 留 2 KiB 加 6 KiB，图片和 base64 换成 `[image, N KB]`，完整内容只在 CLI 自己的文件里。
 
 `session list` 显示工作目录和状态。托管 session 的状态是 `starting working done failed stopped`；daemon 采集的、不是我们启动的 session 由文件推断：`working`（文件 10 分钟内有更新）、`interrupted`（没有正常结束且超过 10 分钟没更新）、`waiting`（在等回答）、`done`、`failed`。`working` 和 `interrupted` 是推断，不是事实。
 

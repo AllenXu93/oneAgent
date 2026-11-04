@@ -24,6 +24,16 @@ if [ "$prompt" = "slow" ]; then
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
   exit 0
 fi
+if [ "$prompt" = "tools" ]; then
+  printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git log --oneline\nsecond line"}}]}}'
+  big=$(yes 'a line of the tool output\n' | head -n 400 | tr -d '\n')
+  printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"%s"}]}}\n' "$big"
+  echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"docs/x.md"}}]}}'
+  printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"--- FAIL: TestX\nexit status 1"}]}}'
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"all done"}]}}'
+  echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+  exit 0
+fi
 if [ "$prompt" = "/compact" ]; then
   echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":900,"post_tokens":90}}'
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":""}'

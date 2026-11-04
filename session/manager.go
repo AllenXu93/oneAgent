@@ -246,11 +246,13 @@ func (m *Manager) list() ([]Session, error) {
 // Get returns one session.
 func (m *Manager) Get(ctx context.Context, id string) (Session, error) { return m.inspect(id) }
 
-// ReadParams selects events: those after a cursor, or only the last Tail of them.
+// ReadParams selects events: those after a cursor, or only the last Tail of them in the
+// view, so a Tail of a chat is that many lines of chat.
 type ReadParams struct {
 	ID    string
 	After int64
 	Tail  int
+	View  View
 }
 
 // Read returns a page of the session's transcript and the cursor to continue from.
@@ -263,9 +265,13 @@ func (m *Manager) Read(ctx context.Context, p ReadParams) (store.Transcript, err
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	events, next, err := readEvents(filepath.Join(dir, "events.jsonl"), p.After, p.Tail)
+	events, next, err := readEvents(filepath.Join(dir, "events.jsonl"), p.After, 0)
 	if err != nil {
 		return store.Transcript{}, err
+	}
+	events = project(events, p.View)
+	if p.Tail > 0 && len(events) > p.Tail {
+		events = events[len(events)-p.Tail:]
 	}
 	return store.Transcript{Session: p.ID, Status: session.Status, Events: events, Next: next}, nil
 }

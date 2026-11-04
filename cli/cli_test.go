@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -515,5 +516,70 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	fakeTools(t, nil)
 	if out, code = call("cli", "install", "--dry-run", "pi"); code == 0 || !strings.Contains(out, "Node.js") {
 		t.Fatalf("no npm: %s", out)
+	}
+}
+
+func TestReadViewsFromTheCommandLine(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("tools")
+	h.waitFor(session.ID, sess.StatusDone)
+	read := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		full := append([]string{"session", "read", "--state-dir", h.state}, args...)
+		if code := Main(append(full, session.ID), &stdout, &stderr); code != 0 {
+			t.Fatalf("read %v: %s", args, stderr.String())
+		}
+		return stdout.String()
+	}
+
+	out := read()
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) < 6 || !strings.Contains(lines[0], "用户  tools") {
+		t.Fatalf("default view:\n%s", out)
+	}
+	if !strings.Contains(out, "工具  Bash") || !strings.Contains(out, "git log --oneline") || !regexp.MustCompile(`ok  \d+\.\d KB`).MatchString(out) {
+		t.Fatalf("a call that worked is one line with its size:\n%s", out)
+	}
+	if !regexp.MustCompile(`工具  Read\s+docs/x\.md\s+失败  29 B`).MatchString(out) {
+		t.Fatalf("a failed call says so:\n%s", out)
+	}
+	// Only the failure shows output, indented under its line.
+	if !strings.Contains(out, "\n                  --- FAIL: TestX\n                  exit status 1\n") || strings.Contains(out, "a line of the tool output") {
+		t.Fatalf("output:\n%s", out)
+	}
+	if !strings.Contains(out, "助手  all done") || strings.Contains(out, "hm") || !strings.HasSuffix(out, "\n") || !strings.Contains(lines[len(lines)-1], "-- status=done next_cursor=") {
+		t.Fatalf("default view:\n%s", out)
+	}
+
+	chat := read("--chat")
+	if strings.Contains(chat, "工具") || !strings.Contains(chat, "用户  tools") || !strings.Contains(chat, "助手  all done") {
+		t.Fatalf("chat view:\n%s", chat)
+	}
+	if tail := read("--chat", "--tail", "1"); !strings.Contains(tail, "助手  all done") || strings.Contains(tail, "用户") {
+		t.Fatalf("chat tail:\n%s", tail)
+	}
+	full := read("--full")
+	for _, want := range []string{"[thinking] hm", "[tool_use] Bash {", "[tool_result] a line of the tool output", "[tool_result] --- FAIL: TestX"} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("full view lacks %q:\n%s", want, full)
+		}
+	}
+
+	// JSON takes the view too, and the default carries no input, thinking or output of
+	// a call that worked.
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"session", "read", "--json", "--state-dir", h.state, session.ID}, &stdout, &stderr); code != 0 {
+		t.Fatal(stderr.String())
+	}
+	if strings.Contains(stdout.String(), `"input"`) || strings.Contains(stdout.String(), "thinking") || strings.Contains(stdout.String(), "a line of the tool output") || !strings.Contains(stdout.String(), `"summary":"git log --oneline"`) {
+		t.Fatalf("json default: %s", stdout.String())
+	}
+	stdout.Reset()
+	if code := Main([]string{"session", "read", "--json", "--full", "--state-dir", h.state, session.ID}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), `"input"`) {
+		t.Fatalf("json full: %d %s", code, stdout.String())
+	}
+	if out, code := h.main("session", "read", "--chat", "--full", "--state-dir", h.state, session.ID); code == 0 {
+		t.Fatalf("--chat with --full: %s", out)
 	}
 }

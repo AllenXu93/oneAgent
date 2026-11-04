@@ -3,11 +3,13 @@ package fleet
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -44,5 +46,42 @@ func TestDispatchOffline(t *testing.T) {
 	_, err := Dispatch(context.Background(), memstore.New(), "gone", store.Command{Kind: "stop", ID: "x"})
 	if !errors.Is(err, ErrOffline) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A remote transcript is shown in the same views as a local one.
+func TestReadViews(t *testing.T) {
+	ctx := context.Background()
+	db := memstore.New()
+	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+	events := []store.Event{
+		{Index: 0, Event: engine.Event{Type: "user", Text: "go"}},
+		{Index: 1, Event: engine.Event{Type: "thinking", Text: "hm"}},
+		{Index: 2, Event: engine.Event{Type: "tool_use", Tool: "Bash", CallID: "t", Input: []byte(`{"command":"ls"}`)}},
+		{Index: 3, Event: engine.Event{Type: "tool_result", CallID: "t", Output: "files", OutputBytes: 5}},
+		{Index: 4, Event: engine.Event{Type: "text", Text: "done"}},
+	}
+	if err := db.WriteBatch(ctx, store.Session{Ref: ref, CWD: "/w", Updated: time.Now()}, events); err != nil {
+		t.Fatal(err)
+	}
+	kinds := func(view session.View) string {
+		got, err := Read(ctx, db, ReadParams{Ref: ref, View: view})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parts []string
+		for _, e := range got.Events {
+			parts = append(parts, e.Type)
+		}
+		return strings.Join(parts, " ")
+	}
+	if got := kinds(session.ViewDefault); got != "user tool text" {
+		t.Fatalf("default = %s", got)
+	}
+	if got := kinds(session.ViewChat); got != "user text" {
+		t.Fatalf("chat = %s", got)
+	}
+	if got := kinds(session.ViewFull); got != "user thinking tool_use tool_result text" {
+		t.Fatalf("full = %s", got)
 	}
 }
