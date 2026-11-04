@@ -423,11 +423,74 @@ type Compactor interface {
 
 Senate 里的自动压缩策略（何时触发、journal、安全判断）留在 Senate，执行部分改为调用 `Compactor`。这部分代码刚在 `feature/agent-voice` 上改过（默认开启），迁移时以那个分支为准。
 
-## 14. 只记录，暂不实现
+## 14. 只看有用的内容：采集和 read
+
+实测：一个真实 Claude session 的 65 条事件共 250 KB，其中工具输出 71%、工具输入 24%，用户消息和回复只占 3%。一个 28 MB 的原生文件里，用户实际写的文字只有 95 KB。
+
+### 采集时丢弃
+
+这些不是对话内容，不进 transcript 和数据库。写在各驱动的 `ParseLine` 里，判断规则参考 AgentsView：
+
+| CLI | 丢弃 |
+|---|---|
+| claude | `api-request*`、`attachment`、`file-history-snapshot`、`queue-operation`、`last-prompt`、`permission-mode`、`isMeta`；开头的 `<system-reminder>` 块；纯 `<command-*>`、`<local-command-*>` 包裹（`<command-name>` 还原成 `/name`） |
+| codex | `<environment_context>`、`# AGENTS.md`、`<INSTRUCTIONS>`、`<skill>` 开头的注入消息；加密 reasoning |
+| pi | `role: system` 的消息、`usage`、`custom`、`label` 条目 |
+| agy | 只保留用户、模型文本和工具步骤 |
+
+`<task-notification>`、“会话从摘要继续”、`[Request interrupted` 这类不是用户写的，但影响理解过程，记为 `status`。
+
+### 采集时裁剪
+
+- **工具输出：** 保留开头和结尾各 2 KiB，中间写明省略了多少字节。
+- **工具输入：** 字符串值超过 1 KiB 的裁剪（如 `Write` 的文件内容），JSON 保持合法。
+- **用户消息、回复、thinking：** 不裁剪（上限仍是 64 KiB）。
+- **新增字段：** `Summary`（一行工具摘要，见下）、`IsError`、`OutputBytes`（原始大小）。
+- 完整内容仍在 CLI 自己的文件里。本地库和数据库只存裁剪后的内容。
+
+### Summary
+
+工具调用的一行摘要，由 `engine` 统一生成，新工具不认识时取第一个字符串参数：
+
+| 工具 | Summary |
+|---|---|
+| Bash、shell | 命令第一行 |
+| Read、Write、Edit | 文件路径 |
+| Grep、Glob | 搜索内容和路径 |
+| 其他 | 工具名 + 第一个字符串参数 |
+
+### read 的三个视图
+
+```sh
+oneagent session read S            # 默认：对话和工具摘要
+oneagent session read --chat S     # 只有对话
+oneagent session read --full S     # 所有已存内容，含 thinking 和工具输入输出
+```
+
+默认视图把工具调用和结果合并成一行，失败才显示输出：
+
+```text
+11-05 01:48 用户  实现阶段 A ...
+11-05 01:48 工具  Bash  git log --oneline | head -10            ok  1.2 KB
+11-05 01:48 工具  Read  docs/driver-and-sync.md                 ok  12 KB
+11-05 01:50 工具  Bash  go test ./...                           失败  3.1 KB
+                  --- FAIL: TestContract/codex ...
+11-05 02:10 助手  阶段 A 已完成并提交 ...
+-- status=done next_cursor=325121
+```
+
+`--json` 输出结构化事件，`--chat`、`--full` 同样生效，默认不含 `input`、`output` 和 `thinking`。这和以后 API 的响应一致。
+
+### 不做
+
+- 不按内容判断工具输出是否有用。
+- 不做摘要，不调用模型。
+
+## 15. 只记录，暂不实现
 
 **harness 和模型解耦。** 参考 HarnessRouter：把“用哪个 CLI”和“用哪个模型、哪家供应商”分开配置，比如 `[models.fast]` 指定供应商、地址和模型 ID，由驱动转成各 CLI 的环境变量或参数（Claude 的 `ANTHROPIC_BASE_URL`、pi 的 `models.json`、Codex 的 `model_providers`）。这样同一个 CLI 可以换后端。优先级低，等这版用下来再说。
 
-## 15. 分期
+## 16. 分期
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
@@ -436,5 +499,6 @@ Senate 里的自动压缩策略（何时触发、journal、安全判断）留在
 | C | 统一强度、模型目录、session 的模型记录、切换命令 | 换模型后下一轮生效，transcript 里能看到 |
 | D | 本地库、collector、uploader、Sink、`sync`、`list --all`、`owner` | 断开 Postgres 后采集继续，恢复后补传，无重复 |
 | E | Claude 的 stream-json 追加 | 真实 Claude 运行中 `send` 回执 `steered`；杀 worker 后接管仍通过 |
+| H | 采集和 read 精简（第 14 节） | 真实 28 MB session 的存储量和默认 read 输出明显减少，对话内容不丢 |
 | G | 命令分层（第 9 节）、状态（第 10 节）、CLI 管理（第 11 节）、Usage（第 12 节）、压缩（第 13 节） | 每个命令有测试；真实 Claude 上 `usage`、`compact` 可用 |
 | F | Senate：Sink 和后台同步、驱动替换、原生压缩迁移 | 另行编译和测试，本机不构建 Senate |
