@@ -472,7 +472,7 @@ func stopCommand(args []string, opts *options, stdout io.Writer) error {
 		return output(session, opts, stdout)
 	}
 	resp, err := request(root, id, message{Type: "stop"})
-	if err == nil && resp.Session != nil {
+	if err == nil && resp.Session != nil && resp.Session.Status == statusStopped {
 		return output(*resp.Session, opts, stdout)
 	}
 	dir, dirErr := sessionDir(root, id)
@@ -485,9 +485,15 @@ func stopCommand(args []string, opts *options, stdout io.Writer) error {
 		}
 		return fmt.Errorf("无法联系运行中的 worker: %w", err)
 	}
-	// No worker is alive, so writing the state is enough.
+	// No worker is alive, but its CLI may be.
+	if session, err = readSession(root, id); err != nil {
+		return err
+	}
+	if session.Active != nil {
+		session.Active.Proc.Kill()
+	}
 	session, err = update(root, id, func(s *Session) error {
-		s.Status, s.Error, s.Queue = statusStopped, "", nil
+		s.Status, s.Error, s.Queue, s.Active = statusStopped, "", nil, nil
 		return nil
 	})
 	if err != nil {

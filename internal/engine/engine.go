@@ -10,7 +10,11 @@ import (
 
 // Event is one normalized entry in a session transcript.
 type Event struct {
-	Time   time.Time       `json:"ts"`
+	Time time.Time `json:"ts"`
+	Turn int       `json:"turn,omitempty"`
+	// Seq counts this turn's parsed CLI events. Parsing is deterministic, so a worker
+	// taking over replays the CLI's output and skips the Seqs already written.
+	Seq    int             `json:"seq,omitempty"`
 	Type   string          `json:"type"` // user, text, thinking, tool_use, tool_result, status, error
 	Text   string          `json:"text,omitempty"`
 	Tool   string          `json:"tool,omitempty"`
@@ -27,12 +31,18 @@ type Request struct {
 	Resume string
 	Prompt string
 	Env    []string
+	// Dir is an existing private directory for this turn's process files.
+	Dir string
+	// Adopt, when set, takes over a turn an earlier worker started in Dir.
+	Adopt *Proc
 }
 
 // Sink receives a running turn's output.
 type Sink struct {
 	Event    func(Event)
 	NativeID func(string)
+	// Proc records the started process, so a later worker can take it over.
+	Proc func(Proc)
 }
 
 // Result is a turn's terminal value. Canceling the context ends the turn.

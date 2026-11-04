@@ -30,8 +30,12 @@ func agyArgs(req Request) []string {
 }
 
 func (agyEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	p, err := launch(req, sink, agyArgs(req), nil)
+	if err != nil {
+		return nil, err
+	}
 	parser := agyParser{started: map[int]bool{}}
-	p, err := spawn(ctx, req, agyArgs(req), func(line []byte) {
+	p.follow(ctx, func(line []byte) {
 		events, native := parser.feed(line)
 		if native != "" {
 			sink.NativeID(native)
@@ -40,10 +44,6 @@ func (agyEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, erro
 			sink.Event(event)
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
-	_ = p.stdin.Close()
 	done := make(chan Result, 1)
 	go func() {
 		<-p.done

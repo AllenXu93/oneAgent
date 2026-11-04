@@ -6,7 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"os"
+	"path/filepath"
 )
 
 type claudeEngine struct{}
@@ -30,8 +31,26 @@ func claudeArgs(req Request) []string {
 }
 
 func (claudeEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
+	// The prompt goes through stdin: it may be long, or start with a dash. A file
+	// rather than a pipe, so the CLI does not depend on this worker.
+	var stdin *os.File
+	if req.Adopt == nil {
+		path := filepath.Join(req.Dir, "prompt")
+		if err := os.WriteFile(path, []byte(req.Prompt), 0600); err != nil {
+			return nil, err
+		}
+		var err error
+		if stdin, err = os.Open(path); err != nil {
+			return nil, err
+		}
+		defer stdin.Close()
+	}
+	p, err := launch(req, sink, claudeArgs(req), stdin)
+	if err != nil {
+		return nil, err
+	}
 	var parser claudeParser
-	p, err := spawn(ctx, req, claudeArgs(req), func(line []byte) {
+	p.follow(ctx, func(line []byte) {
 		events, native := parser.feed(line)
 		if native != "" {
 			sink.NativeID(native)
@@ -40,14 +59,6 @@ func (claudeEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, e
 			sink.Event(event)
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
-	// The prompt goes through stdin: it may be long, or start with a dash.
-	go func() {
-		_, _ = io.WriteString(p.stdin, req.Prompt)
-		_ = p.stdin.Close()
-	}()
 	done := make(chan Result, 1)
 	go func() {
 		<-p.done

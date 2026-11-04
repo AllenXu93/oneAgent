@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -27,19 +27,25 @@ const (
 	stopWait = 10 * time.Second
 )
 
-// worker drains a session's queue, one CLI turn at a time, then exits.
+// worker drains a session's queue, one CLI turn at a time, then exits. It handles no
+// signals on purpose: killing it leaves the CLI running for the next worker to take
+// over. The only way to end a CLI is the stop command.
 type worker struct {
-	root, id string
-	stderr   io.Writer
-	engine   engine.Engine
-	cancel   context.CancelFunc
-	done     chan struct{}
+	root, id, dir string
+	stderr        io.Writer
+	engine        engine.Engine
+	cancel        context.CancelFunc
+	done          chan struct{}
 
 	logMu sync.Mutex
 	log   *os.File
+	turn  int
+	seq   int
+	skip  int
 
 	mu       sync.Mutex
-	turn     *engine.Turn
+	active   *engine.Turn
+	ran      bool
 	stopping bool
 	closing  bool
 	lastErr  error
@@ -73,6 +79,19 @@ func runWorker(root, id string, stderr io.Writer) error {
 		// Another worker is alive and drains the same queue.
 		return nil
 	}
+	if err = serve(root, id, dir, stderr); err != nil {
+		// Leave Active in place: a later send starts a worker that can still adopt it.
+		_, _ = update(root, id, func(s *Session) error {
+			if s.Status != statusStopped {
+				s.Status, s.Error = statusFailed, err.Error()
+			}
+			return nil
+		})
+	}
+	return err
+}
+
+func serve(root, id, dir string, stderr io.Writer) error {
 	session, err := readSession(root, id)
 	if err != nil {
 		return err
@@ -81,7 +100,11 @@ func runWorker(root, id string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	log, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	logPath := filepath.Join(dir, "events.jsonl")
+	if err = repairLog(logPath); err != nil {
+		return err
+	}
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
@@ -103,18 +126,8 @@ func runWorker(root, id string, stderr io.Writer) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w := &worker{root: root, id: id, stderr: stderr, engine: eng, cancel: cancel, done: make(chan struct{}), log: log}
+	w := &worker{root: root, id: id, dir: dir, stderr: stderr, engine: eng, cancel: cancel, done: make(chan struct{}), log: log}
 
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	defer signal.Stop(signals)
-	go func() {
-		select {
-		case <-signals:
-			w.stop()
-		case <-w.done:
-		}
-	}()
 	var handlers sync.WaitGroup
 	acceptDone := make(chan struct{})
 	go func() {
@@ -132,24 +145,16 @@ func runWorker(root, id string, stderr io.Writer) error {
 		}
 	}()
 
-	if _, err = update(root, id, func(s *Session) error {
-		if s.Status != statusStopped {
-			s.Status = statusWorking
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
 	for {
-		prompt, native, more, err := w.next()
+		active, native, err := w.next()
 		if err != nil {
 			fmt.Fprintln(stderr, "保存状态:", err)
 			break
 		}
-		if !more {
+		if active == nil {
 			break
 		}
-		w.runTurn(ctx, session, native, prompt)
+		w.runTurn(ctx, session, native, *active)
 	}
 	close(w.done)
 	_ = listener.Close()
@@ -172,83 +177,182 @@ func acquire(lock *os.File) bool {
 	}
 }
 
-// next pops the next prompt, or writes the session's resting state. It holds w.mu so
-// that handle either queues input before this check or is told to retry after it.
-func (w *worker) next() (prompt, native string, more bool, err error) {
+// repairLog drops a line cut off by a killed worker, so appends start on a new line.
+func repairLog(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	end := bytes.LastIndexByte(data, '\n') + 1
+	if end == len(data) {
+		return nil
+	}
+	return os.Truncate(path, int64(end))
+}
+
+// lastSeq finds how many of a turn's parsed events are already in the transcript.
+func lastSeq(path string, turn int) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	last := 0
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var event engine.Event
+		if err = json.Unmarshal(line, &event); err != nil {
+			return 0, err
+		}
+		if event.Turn == turn && event.Seq > last {
+			last = event.Seq
+		}
+	}
+	return last, nil
+}
+
+// next returns the turn to run: one a dead worker left behind, or the next in the
+// queue. With nothing left it writes the resting state. It holds w.mu so that input
+// either queues before this check or is told to retry after it.
+func (w *worker) next() (active *ActiveTurn, native string, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, err = update(w.root, w.id, func(s *Session) error {
 		native = s.NativeID
-		if w.stopping || s.Status == statusStopped {
+		switch {
+		case w.stopping || s.Status == statusStopped:
 			w.stopping = true
-			s.Status = statusStopped
-			s.Error = ""
-			s.Queue = nil
-			return nil
+			s.Status, s.Error, s.Queue, s.Active = statusStopped, "", nil, nil
+		case s.Active != nil:
+			turn := *s.Active
+			active = &turn
+		case len(s.Queue) > 0:
+			s.Turns++
+			turn := ActiveTurn{N: s.Turns, Prompt: s.Queue[0]}
+			s.Queue = s.Queue[1:]
+			s.Active = &turn
+			copied := turn
+			active = &copied
+		case w.ran || s.Status == statusWorking || s.Status == statusStarting:
+			if w.lastErr != nil {
+				s.Status, s.Error = statusFailed, w.lastErr.Error()
+			} else {
+				s.Status, s.Error = statusIdle, ""
+			}
 		}
-		if len(s.Queue) > 0 {
-			prompt, s.Queue = s.Queue[0], s.Queue[1:]
-			s.Status = statusWorking
-			s.Error = ""
-			more = true
-			return nil
-		}
-		if w.lastErr != nil {
-			s.Status = statusFailed
-			s.Error = w.lastErr.Error()
-		} else {
-			s.Status = statusIdle
-			s.Error = ""
+		if active != nil {
+			s.Status, s.Error = statusWorking, ""
+			s.WorkerPID = os.Getpid()
 		}
 		return nil
 	})
 	if err != nil {
-		return "", "", false, err
+		return nil, "", err
 	}
-	if !more {
+	if active == nil {
 		w.closing = true
 	}
-	return prompt, native, more, nil
+	return active, native, nil
 }
 
-func (w *worker) runTurn(ctx context.Context, session Session, native, prompt string) {
-	w.event(engine.Event{Type: "user", Text: prompt})
-	sink := engine.Sink{
-		Event: w.event,
-		NativeID: func(id string) {
-			_, err := update(w.root, w.id, func(s *Session) error {
-				s.NativeID = id
-				return nil
-			})
-			if err != nil {
-				fmt.Fprintln(w.stderr, "保存原生 ID:", err)
-			}
-		},
+func (w *worker) runTurn(ctx context.Context, session Session, native string, active ActiveTurn) {
+	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
+	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Resume: native, Prompt: active.Prompt, Env: agentEnv(), Dir: dir}
+	skip := 0
+	var err error
+	if active.Proc.PID != 0 {
+		proc := active.Proc
+		req.Adopt = &proc
+		skip, err = lastSeq(w.log.Name(), active.N)
 	}
-	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Resume: native, Prompt: prompt, Env: agentEnv()}
+	w.logMu.Lock()
+	w.turn, w.seq, w.skip = active.N, 0, skip
+	w.logMu.Unlock()
+	if req.Adopt == nil {
+		w.event(engine.Event{Type: "user", Text: active.Prompt})
+	}
+	if err == nil {
+		err = os.MkdirAll(dir, 0700)
+	}
 	var result engine.Result
-	turn, err := w.engine.Start(ctx, req, sink)
 	if err != nil {
 		result.Err = err
 	} else {
-		w.mu.Lock()
-		w.turn = turn
-		w.mu.Unlock()
-		result = <-turn.Done
+		sink := engine.Sink{
+			Event: w.parsedEvent,
+			NativeID: func(id string) {
+				w.save("保存原生 ID", func(s *Session) { s.NativeID = id })
+			},
+			Proc: func(proc engine.Proc) {
+				w.save("保存进程", func(s *Session) {
+					if s.Active != nil {
+						s.Active.Proc = proc
+					}
+				})
+			},
+		}
+		turn, err := w.engine.Start(ctx, req, sink)
+		if err != nil {
+			result.Err = err
+		} else {
+			w.mu.Lock()
+			w.active = turn
+			w.mu.Unlock()
+			result = <-turn.Done
+		}
 	}
 	w.mu.Lock()
-	w.turn = nil
+	w.active = nil
+	w.ran = true
 	stopping := w.stopping
 	w.lastErr = result.Err
 	w.mu.Unlock()
 	if result.Err != nil && !stopping {
 		w.event(engine.Event{Type: "error", Text: result.Err.Error()})
 	}
+	w.save("结束这一轮", func(s *Session) { s.Active = nil })
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(w.stderr, "清理这一轮的文件:", err)
+	}
 }
 
-// event appends to the transcript. A write failure must not end a running turn.
+func (w *worker) save(what string, change func(*Session)) {
+	_, err := update(w.root, w.id, func(s *Session) error {
+		change(s)
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintln(w.stderr, what+":", err)
+	}
+}
+
+// parsedEvent numbers a CLI event and skips those an earlier worker already wrote.
+func (w *worker) parsedEvent(event engine.Event) {
+	w.logMu.Lock()
+	defer w.logMu.Unlock()
+	w.seq++
+	if w.seq <= w.skip {
+		return
+	}
+	event.Seq = w.seq
+	w.writeLocked(event)
+}
+
+// event writes an entry that does not come from parsing CLI output.
 func (w *worker) event(event engine.Event) {
+	w.logMu.Lock()
+	defer w.logMu.Unlock()
+	w.writeLocked(event)
+}
+
+// writeLocked appends to the transcript. A write failure must not end a running turn.
+func (w *worker) writeLocked(event engine.Event) {
 	event.Time = time.Now().UTC()
+	event.Turn = w.turn
 	event.Text = clip(event.Text)
 	event.Output = clip(event.Output)
 	if len(event.Input) > maxEventText {
@@ -259,8 +363,6 @@ func (w *worker) event(event engine.Event) {
 		fmt.Fprintln(w.stderr, "编码事件:", err)
 		return
 	}
-	w.logMu.Lock()
-	defer w.logMu.Unlock()
 	if _, err = w.log.Write(append(data, '\n')); err != nil {
 		fmt.Fprintln(w.stderr, "写入事件:", err)
 	}
@@ -314,7 +416,7 @@ func (w *worker) input(text string) reply {
 		w.mu.Unlock()
 		return reply{Retry: true}
 	}
-	turn := w.turn
+	turn := w.active
 	w.mu.Unlock()
 	if turn != nil && turn.Steer != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

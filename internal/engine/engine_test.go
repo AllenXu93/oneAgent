@@ -4,6 +4,8 @@ package engine
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -81,6 +83,7 @@ func TestCodexTurnFiltersOtherTurns(t *testing.T) {
 	turn := &codexTurn{
 		sink:     Sink{Event: func(e Event) { got = append(got, e) }},
 		threadID: "t1",
+		started:  make(chan struct{}),
 		done:     make(chan struct{}),
 	}
 	note := func(method, params string) codexNotification {
@@ -99,7 +102,47 @@ func TestCodexTurnFiltersOtherTurns(t *testing.T) {
 	default:
 		t.Fatal("turn should be done")
 	}
-	if err := turn.outcome(); err == nil || err.Error() != "nope" {
+	if err := turn.outcome(nil); err == nil || err.Error() != "nope" {
 		t.Fatalf("outcome = %v", err)
+	}
+}
+
+func TestCodexAdoptFindsTurnFromReplay(t *testing.T) {
+	var got []Event
+	turn := &codexTurn{
+		sink:     Sink{Event: func(e Event) { got = append(got, e) }},
+		adopting: true,
+		threadID: "t1",
+		started:  make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	note := func(method, params string) codexNotification {
+		return codexNotification{method, json.RawMessage(params)}
+	}
+	turn.notify(note("turn/started", `{"threadId":"child","turn":{"id":"u9"}}`))
+	turn.notify(note("turn/started", `{"threadId":"t1","turn":{"id":"u1"}}`))
+	turn.notify(note("item/completed", `{"threadId":"t1","turnId":"u1","item":{"type":"agentMessage","text":"hi"}}`))
+	turn.notify(note("turn/completed", `{"threadId":"t1","turn":{"id":"u1","status":"completed"}}`))
+	if len(got) != 1 || got[0].Text != "hi" {
+		t.Fatalf("events = %+v", got)
+	}
+	if err := turn.outcome(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTailLinesWaitsForWholeLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out")
+	if err := os.WriteFile(path, []byte("a\nb\npart"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	close(exited)
+	var lines []string
+	if err := tailLines(path, exited, func(line []byte) { lines = append(lines, string(line)) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 3 || lines[0] != "a\n" || lines[2] != "part" {
+		t.Fatalf("lines = %q", lines)
 	}
 }

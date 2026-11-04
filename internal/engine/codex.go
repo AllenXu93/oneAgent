@@ -9,15 +9,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+)
+
+const (
+	// adoptWait bounds how long a taken-over server may go without showing a turn.
+	// The earlier worker may have died before it sent turn/start.
+	adoptWait = 10 * time.Second
+	// finishGrace lets the server flush its thread after the turn completes.
+	finishGrace = time.Second
 )
 
 // codex app-server is the only Codex CLI transport with same-turn input (turn/steer).
 // One process lives for one turn; the thread ID carries the conversation between
 // turns. Adapted from Senate daemon/engine/codex_appserver.go.
+//
+// Its stdin is a FIFO the server itself also holds open for writing, so a killed
+// worker causes no EOF and the next worker can open the FIFO and keep talking. The
+// cost is that EOF cannot ask it to exit; a finished turn ends with SIGTERM.
 type codexEngine struct{}
 
 type codexRPC struct {
@@ -100,6 +115,7 @@ func (r *codexRPC) response(id int64, resp rpcResponse) {
 // turn/start response, so they wait in queued until turnID is known.
 type codexTurn struct {
 	sink     Sink
+	adopting bool
 	mu       sync.Mutex
 	threadID string
 	turnID   string
@@ -107,6 +123,7 @@ type codexTurn struct {
 	queued   []codexNotification
 	status   string
 	failure  string
+	started  chan struct{}
 	done     chan struct{}
 	doneOnce sync.Once
 }
@@ -119,6 +136,21 @@ type codexNotification struct {
 func (t *codexTurn) notify(n codexNotification) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if !t.ready && t.adopting {
+		// No turn/start response to wait for: the replayed turn/started names the
+		// turn. One server runs one turn, and child threads have other thread IDs.
+		var p struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if n.method == "turn/started" && json.Unmarshal(n.params, &p) == nil && p.ThreadID == t.threadID {
+			t.setTurnLocked(p.Turn.ID)
+			t.handle(n)
+		}
+		return
+	}
 	if !t.ready {
 		t.queued = append(t.queued, n)
 		return
@@ -129,8 +161,13 @@ func (t *codexTurn) notify(n codexNotification) {
 func (t *codexTurn) setTurn(id string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.setTurnLocked(id)
+}
+
+func (t *codexTurn) setTurnLocked(id string) {
 	t.turnID = id
 	t.ready = true
+	close(t.started)
 	for _, n := range t.queued {
 		t.handle(n)
 	}
@@ -200,11 +237,14 @@ func (t *codexTurn) handle(n codexNotification) {
 	}
 }
 
-func (t *codexTurn) outcome() error {
+func (t *codexTurn) outcome(procErr error) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch t.status {
 	case "":
+		if procErr != nil {
+			return procErr
+		}
 		return errors.New("codex app-server closed before turn completion")
 	case "failed":
 		if t.failure != "" {
@@ -218,9 +258,36 @@ func (t *codexTurn) outcome() error {
 }
 
 func (codexEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	t := &codexTurn{sink: sink, threadID: req.Resume, done: make(chan struct{})}
+	t := &codexTurn{sink: sink, adopting: req.Adopt != nil, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
 	rpc := &codexRPC{pending: map[int64]chan rpcResponse{}}
-	p, err := spawn(ctx, req, []string{"app-server", "--listen", "stdio://"}, func(line []byte) {
+	fifo := filepath.Join(req.Dir, "stdin.fifo")
+	var childIn *os.File
+	if req.Adopt == nil {
+		if err := syscall.Mkfifo(fifo, 0600); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		var err error
+		if childIn, err = os.OpenFile(fifo, os.O_RDWR, 0); err != nil {
+			return nil, err
+		}
+		defer childIn.Close()
+	} else {
+		// Replayed output holds responses to earlier IDs; never reuse one.
+		rpc.nextID.Store(time.Now().UnixNano())
+	}
+	// O_RDWR never blocks, even if the server is already gone.
+	writer, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	p, err := launch(req, sink, []string{"app-server", "--listen", "stdio://"}, childIn)
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+	p.stdin = writer
+	rpc.proc = p
+	p.follow(ctx, func(line []byte) {
 		var env struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
@@ -255,32 +322,37 @@ func (codexEngine) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 			}
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
-	rpc.proc = p
-	if err = t.begin(ctx, rpc, req); err != nil {
-		p.kill()
-		<-p.done
-		return nil, err
+	if req.Adopt == nil {
+		if err = t.begin(ctx, rpc, req); err != nil {
+			p.kill()
+			<-p.done
+			_ = writer.Close()
+			return nil, err
+		}
+	} else {
+		go func() {
+			select {
+			case <-t.started:
+			case <-p.done:
+			case <-time.After(adoptWait):
+				p.kill()
+			}
+		}()
 	}
 	done := make(chan Result, 1)
 	go func() {
 		select {
 		case <-t.done:
-			// Close stdin only after the terminal notification, then give the
-			// server a moment to exit by itself.
-			_ = p.stdin.Close()
 			select {
 			case <-p.done:
-			case <-time.After(drainGrace):
-				p.kill()
+			case <-time.After(finishGrace):
+				p.terminate()
 				<-p.done
 			}
-			done <- Result{Err: t.outcome()}
 		case <-p.done:
-			done <- Result{Err: firstErr(p.err, t.outcome())}
 		}
+		_ = writer.Close()
+		done <- Result{Err: t.outcome(p.err)}
 	}()
 	steer := func(steerCtx context.Context, text string) error {
 		t.mu.Lock()

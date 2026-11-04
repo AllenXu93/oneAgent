@@ -33,24 +33,36 @@ const (
 	startingGrace = 15 * time.Second
 )
 
+// ActiveTurn is a turn that a worker has taken from the queue.
+type ActiveTurn struct {
+	N      int         `json:"n"`
+	Prompt string      `json:"prompt"`
+	Proc   engine.Proc `json:"proc"`
+}
+
 // Session is one conversation. The worker process exists only while turns run, so
 // an idle session costs nothing and survives anything but its files being removed.
 type Session struct {
-	ID          string    `json:"id"`
-	Machine     string    `json:"machine"`
-	Origin      string    `json:"origin"`
-	Name        string    `json:"name,omitempty"`
-	Engine      string    `json:"engine"`
-	CWD         string    `json:"cwd"`
-	Binary      string    `json:"binary"`
-	Model       string    `json:"model,omitempty"`
-	NativeID    string    `json:"native_id,omitempty"`
-	ResumedFrom string    `json:"resumed_from,omitempty"`
-	Status      string    `json:"status"`
-	Error       string    `json:"error,omitempty"`
-	Queue       []string  `json:"queue,omitempty"`
-	Created     time.Time `json:"created_at"`
-	Updated     time.Time `json:"updated_at"`
+	ID          string   `json:"id"`
+	Machine     string   `json:"machine"`
+	Origin      string   `json:"origin"`
+	Name        string   `json:"name,omitempty"`
+	Engine      string   `json:"engine"`
+	CWD         string   `json:"cwd"`
+	Binary      string   `json:"binary"`
+	Model       string   `json:"model,omitempty"`
+	NativeID    string   `json:"native_id,omitempty"`
+	ResumedFrom string   `json:"resumed_from,omitempty"`
+	Status      string   `json:"status"`
+	Error       string   `json:"error,omitempty"`
+	Queue       []string `json:"queue,omitempty"`
+	Turns       int      `json:"turns,omitempty"`
+	// Active is the turn in progress, saved so a new worker can take over from a
+	// killed one. Proc is empty until the CLI has started.
+	Active    *ActiveTurn `json:"active,omitempty"`
+	WorkerPID int         `json:"worker_pid,omitempty"`
+	Created   time.Time   `json:"created_at"`
+	Updated   time.Time   `json:"updated_at"`
 }
 
 func createSession(root string, session *Session) error {
@@ -151,7 +163,9 @@ func workerLive(dir string) bool {
 	return false
 }
 
-// inspect returns the session and reports a crashed worker as failed.
+// inspect returns the session. If its worker died with work left, it starts a new one
+// to take over, so any command that looks at a session also recovers it. Duplicates
+// are harmless: only one worker can hold the lock.
 func inspect(root, id string) (Session, error) {
 	session, err := readSession(root, id)
 	if err != nil {
@@ -173,6 +187,10 @@ func inspect(root, id string) (Session, error) {
 	}
 	lost := session.Status == statusWorking ||
 		(session.Status == statusStarting && time.Since(session.Updated) > startingGrace)
+	if lost && (session.Active != nil || len(session.Queue) > 0) && spawnWorker(root, id) == nil {
+		session.Status = statusWorking
+		return session, nil
+	}
 	if lost {
 		session.Status = statusFailed
 		session.Error = "worker 意外退出，查看 worker.log；可用 send 重试"

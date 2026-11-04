@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"oneagent/internal/engine"
 )
 
 // The CLI spawns os.Executable, which is this test binary.
@@ -26,6 +29,13 @@ echo "$@" >> "$FAKE_ARGS"
 prompt=$(cat)
 echo '{"type":"system","subtype":"init","session_id":"native-1"}'
 if [ "$prompt" = "hang" ]; then exec sleep 60; fi
+if [ "$prompt" = "slow" ]; then
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part one"}]}}'
+  sleep 1
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part two"}]}}'
+  echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+  exit 0
+fi
 if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
 echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
@@ -209,6 +219,106 @@ func TestResumeRefusedWhileLive(t *testing.T) {
 		t.Fatalf("resume: %s", out)
 	}
 	_, _ = h.cli("stop", session.ID)
+}
+
+// waitForText polls until a transcript event carries the text.
+func (h *harness) waitForText(id, text string) {
+	h.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, event := range h.transcript(id).Events {
+			if event.Text == text {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	h.t.Fatalf("transcript never showed %q", text)
+}
+
+func (h *harness) killWorker(id string) {
+	h.t.Helper()
+	root, err := stateDir(h.state)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	session, err := readSession(root, id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if session.WorkerPID == 0 {
+		h.t.Fatal("no worker pid recorded")
+	}
+	if err = syscall.Kill(session.WorkerPID, syscall.SIGKILL); err != nil {
+		h.t.Fatal(err)
+	}
+	dir, err := sessionDir(root, id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for i := 0; i < 500 && workerLive(dir); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestKilledWorkerIsTakenOver(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("slow")
+	h.waitForText(session.ID, "part one")
+	h.killWorker(session.ID)
+
+	// show starts the new worker; the CLI finishes under it.
+	idle := h.waitFor(session.ID, statusIdle)
+	if idle.Active != nil {
+		t.Fatalf("active = %+v", idle.Active)
+	}
+	counts := map[string]int{}
+	for _, event := range h.transcript(session.ID).Events {
+		counts[event.Text]++
+	}
+	if counts["slow"] != 1 || counts["part one"] != 1 || counts["part two"] != 1 {
+		t.Fatalf("transcript counts = %v", counts)
+	}
+	args, err := os.ReadFile(h.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(args)), "\n"); len(lines) != 1 {
+		t.Fatalf("CLI ran %d times: %q", len(lines), args)
+	}
+}
+
+func TestStopKillsOrphanedCLI(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("hang")
+	root, err := stateDir(h.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proc engine.Proc
+	for i := 0; i < 500 && proc.PID == 0; i++ {
+		current, err := readSession(root, session.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Active != nil {
+			proc = current.Active.Proc
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !proc.Alive() {
+		t.Fatalf("CLI not running: %+v", proc)
+	}
+	h.killWorker(session.ID)
+	if !proc.Alive() {
+		t.Fatal("CLI should outlive its worker")
+	}
+	if out, code := h.cli("stop", session.ID); code != 0 || !strings.Contains(out, statusStopped) {
+		t.Fatalf("stop: %s", out)
+	}
+	if proc.Alive() {
+		t.Fatal("stop left the CLI running")
+	}
 }
 
 func TestApprovalOnlyAcceptsBypass(t *testing.T) {
