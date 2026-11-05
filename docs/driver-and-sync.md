@@ -557,3 +557,4 @@ Senate 的 `docs/design/oneagent-driver.md`（#73）基于旧版 oneAgent，有�
 - harness 和模型解耦（第 15 节）。
 - #73 里的 `Request.MCP`：把 Senate 的工具面通过 MCP 传给 CLI，取代 shim 和 IPC。改动大，驱动切完后单独做。
 - #73 里的切换语义：换模型不能沿用原会话时，封存旧会话再另起一个。驱动通过 `Capabilities` 暴露，封存逻辑在 Senate 实现。
+- `session search --remote` 的查询下推：`searchRemote` 不带 limit 调 `SearchSessions`，取回全部结果再截断，而且 SQL 要逐条扫描事件正文和工具输出。数据量大时再改成在 SQL 里加 `LIMIT` 并单独计数，等开始考虑 remote 时一起看。
