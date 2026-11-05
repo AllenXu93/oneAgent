@@ -154,6 +154,22 @@ func (s *Store) ListSessions(_ context.Context, machine string, limit int) ([]st
 	return out, nil
 }
 
+func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error) {
+	rows, err := s.ListSessions(ctx, q.Machine, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
+		return (q.Active && !row.IsActive()) || (q.Managed && row.ManagedID == "") ||
+			(q.Engine != "" && row.Engine != q.Engine) || !store.UnderDir(row.CWD, q.CWD)
+	})
+	total := len(rows)
+	if q.Limit > 0 && len(rows) > q.Limit {
+		rows = rows[:q.Limit]
+	}
+	return rows, total, nil
+}
+
 func (s *Store) GetSession(_ context.Context, ref store.Ref) (store.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

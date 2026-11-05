@@ -17,7 +17,7 @@ import (
 )
 
 // A native session that oneagent runs is one row, with the managed ID and live status.
-func TestListAllMergesManagedAndCollected(t *testing.T) {
+func TestListMergedJoinsManagedAndCollected(t *testing.T) {
 	dir, err := os.MkdirTemp("", "oa")
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestListAllMergesManagedAndCollected(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := m.ListAll(context.Background(), db, 10)
+	got, _, err := m.ListMerged(context.Background(), db, ListOptions{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,58 @@ func TestListAllMergesManagedAndCollected(t *testing.T) {
 	if row := by["/"+starting.ID]; row.Status != StatusInProgress || row.Title != "new" {
 		t.Fatalf("managed-only row = %+v", row)
 	}
-	if got, err = m.ListAll(context.Background(), db, 1); err != nil || len(got) != 1 {
+	if got, _, err = m.ListMerged(context.Background(), db, ListOptions{Limit: 1}); err != nil || len(got) != 1 {
 		t.Fatalf("limited = %+v, %v", got, err)
+	}
+}
+
+// Active is what runs or waits for an answer. A conversation abandoned long ago is
+// incomplete too, but it is not active.
+func TestActiveLeavesOutAbandonedSessions(t *testing.T) {
+	dir, err := os.MkdirTemp("", "oa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	m, err := NewManager(Options{StateDir: filepath.Join(dir, "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := memstore.New()
+	now := time.Now().UTC()
+	stale := now.Add(-2 * store.ActiveWindow)
+	for native, row := range map[string]store.Session{
+		"working":   {Updated: now, State: engine.StateOpen},
+		"asking":    {Updated: stale, State: engine.StateAsking},
+		"abandoned": {Updated: stale, State: engine.StateOpen},
+		"finished":  {Updated: now, State: engine.StateDone},
+	} {
+		row.Ref = store.Ref{Machine: "m", Engine: "claude", NativeID: native}
+		if err = db.WriteBatch(context.Background(), row, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, total, err := m.ListMerged(context.Background(), db, ListOptions{Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, row := range rows {
+		got[row.NativeID] = true
+	}
+	if total != 2 || !got["working"] || !got["asking"] {
+		t.Fatalf("active = %+v, total %d", rows, total)
+	}
+}
+
+// The reason belongs to the status, so a live status replaces both.
+func TestMergeDropsTheCollectedReason(t *testing.T) {
+	collected := store.Session{
+		Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: "n1"}, Status: store.StatusIncomplete, IncompleteReason: "interrupted",
+	}
+	got := mergeManaged([]store.Session{collected}, []Session{{ID: "x", Engine: "claude", NativeID: "n1", Status: StatusCompleted}})
+	if len(got) != 1 || got[0].Status != StatusCompleted || got[0].IncompleteReason != "" {
+		t.Fatalf("merged = %+v", got)
 	}
 }
 
@@ -108,7 +158,7 @@ func TestIdleStatusReadsAsCompleted(t *testing.T) {
 	if read, err := m.Read(ctx, ReadParams{ID: old.ID}); err != nil || read.Status != StatusCompleted {
 		t.Fatalf("read: %+v, %v", read, err)
 	}
-	all, err := m.ListAll(ctx, memstore.New(), 10)
+	all, _, err := m.ListMerged(ctx, memstore.New(), ListOptions{Limit: 10})
 	if err != nil || len(all) != 1 || all[0].Status != StatusCompleted {
 		t.Fatalf("list --all: %+v, %v", all, err)
 	}

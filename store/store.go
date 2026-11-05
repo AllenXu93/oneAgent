@@ -49,6 +49,9 @@ const (
 	StatusFailed     = "failed"
 )
 
+// ReasonInputRequired is the IncompleteReason of a session waiting for an answer.
+const ReasonInputRequired = "input_required"
+
 // CollectedStatus is the status of a session that oneagent does not run, from the state
 // its CLI's driver read from the file and how long ago the file changed. An open
 // conversation is in progress only while the file is fresh, so in_progress and
@@ -74,7 +77,7 @@ func CollectedStatus(state string, updated, now time.Time) string {
 func CollectedReason(state string, updated, now time.Time) string {
 	switch state {
 	case engine.StateAsking:
-		return "input_required"
+		return ReasonInputRequired
 	case engine.StateOpen:
 		if now.Sub(updated) > ActiveWindow {
 			return "interrupted"
@@ -97,6 +100,22 @@ func NormalizeStatus(status string) string {
 		return StatusIncomplete
 	}
 	return status
+}
+
+// StoredWords lists every word a status can be stored as, today's and earlier versions'.
+// It is NormalizeStatus the other way round, for a query that filters stored rows.
+func StoredWords(status string) []string {
+	switch status {
+	case StatusCompleted:
+		return []string{status, "idle", "done"}
+	case StatusInProgress:
+		return []string{status, "working", "starting"}
+	case StatusIncomplete:
+		return []string{status, "waiting", "interrupted", "blocked"}
+	case "cancelled":
+		return []string{status, "stopped"}
+	}
+	return []string{status}
 }
 
 // Session is a session row. Status is the managed status when oneagent runs the
@@ -123,6 +142,24 @@ type Session struct {
 	// Owner names the host that keeps this session's content itself, such as "senate".
 	// A Sink gets the row and no events for an owned session.
 	Owner string `json:"owner,omitempty"`
+}
+
+// IsActive reports whether the session is running or waiting for an answer. An incomplete
+// session that is not waiting, such as an abandoned conversation, is not active.
+func (s Session) IsActive() bool {
+	return s.Status == StatusInProgress || s.Status == StatusIncomplete && s.IncompleteReason == ReasonInputRequired
+}
+
+// SessionQuery selects sessions: Machine empty means all machines, and Limit zero means
+// all rows. Active keeps those for which Session.IsActive holds, Managed those oneagent
+// runs, Engine those of one engine, and CWD that directory and everything below it.
+type SessionQuery struct {
+	Machine string
+	Limit   int
+	Active  bool
+	Managed bool
+	Engine  string
+	CWD     string
 }
 
 // ParseLocalRef reads engine:native_id, the way a session collected on this machine is
@@ -221,6 +258,9 @@ type Store interface {
 	Sink
 	CommandSource
 	Reader
+	// QuerySessions returns the matching sessions, newest first, at most q.Limit of them,
+	// and how many matched before the limit.
+	QuerySessions(ctx context.Context, q SessionQuery) ([]Session, int, error)
 	ReadMachine(ctx context.Context, machine string) (MachineInfo, error)
 	Online(ctx context.Context, machine string) (bool, error)
 	Enqueue(ctx context.Context, machine string, payload any) (int64, error)

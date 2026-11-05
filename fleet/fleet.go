@@ -18,6 +18,9 @@ import (
 // machine. Dispatch gives up when its context ends and names this value in the error.
 const Timeout = 30 * time.Second
 
+// chatOverfetch is how many stored events Read first asks for per chat entry wanted.
+const chatOverfetch = 8
+
 // ErrOffline means the machine's daemon has not sent a heartbeat recently.
 var ErrOffline = errors.New("fleet: machine offline")
 
@@ -29,19 +32,14 @@ func (e offline) Error() string {
 
 func (offline) Is(target error) bool { return target == ErrOffline }
 
-// ListParams selects sessions: Machine empty means all machines.
-type ListParams struct {
-	Machine string
-	Limit   int
+// List returns the sessions the machines' daemons collected, newest first, and how many
+// matched before the limit.
+func List(ctx context.Context, db store.Store, q store.SessionQuery) ([]store.Session, int, error) {
+	return db.QuerySessions(ctx, q)
 }
 
-// List, Get and Read take any store.Reader, so they also serve the sessions collected
-// on this machine from its local store.
-
-// List returns the sessions the machines' daemons collected, newest first.
-func List(ctx context.Context, db store.Reader, p ListParams) ([]store.Session, error) {
-	return db.ListSessions(ctx, p.Machine, p.Limit)
-}
+// Get and Read take any store.Reader, so they also serve the sessions collected on this
+// machine from its local store.
 
 // Machine returns what a machine's daemon last reported about its CLIs and their models.
 func Machine(ctx context.Context, db store.Store, machine string) (store.MachineInfo, error) {
@@ -53,7 +51,9 @@ func Get(ctx context.Context, db store.Reader, ref store.Ref) (store.Session, er
 	return db.GetSession(ctx, ref)
 }
 
-// ReadParams selects events: those after a cursor, or only the last Tail of them.
+// ReadParams selects events: those after a cursor, or only the last Tail of them. After
+// and Tail cannot be combined: the cursor returned moves past everything, so what Tail cut
+// could never be read.
 type ReadParams struct {
 	Ref   store.Ref
 	After int64
@@ -65,20 +65,41 @@ type ReadParams struct {
 // Read returns a page of a collected session's transcript in a view, or its stored
 // events when Raw is set. Tail counts the entries after the view has merged them.
 func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript, error) {
+	if p.After > 0 && p.Tail > 0 {
+		return store.Transcript{}, errors.New("a tail cannot be combined with a cursor")
+	}
 	row, err := db.GetSession(ctx, p.Ref)
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	events, next, err := db.ReadEvents(ctx, p.Ref, p.After, 0)
-	if err != nil {
-		return store.Transcript{}, err
+	got := store.Transcript{Session: row.Address, Status: row.Status}
+	// The fewest stored events that can fill the page. The chat view drops most events, so
+	// it starts wider and grows. The default view joins a call to its result, and a result
+	// needs its call however far back it is, so it reads everything.
+	fetch := 0
+	switch {
+	case p.Tail > 0 && (p.Raw || p.View == session.ViewFull):
+		fetch = p.Tail
+	case p.Tail > 0 && p.View == session.ViewChat:
+		fetch = p.Tail * chatOverfetch
 	}
-	for i := range events {
-		events[i].Type = engine.NormalizeType(events[i].Type)
-	}
-	got := store.Transcript{Session: row.Address, Status: row.Status, Events: events, Next: next}
-	if !p.Raw {
-		got = session.Project(got, p.View)
+	for {
+		events, next, err := db.ReadEvents(ctx, p.Ref, p.After, fetch)
+		if err != nil {
+			return store.Transcript{}, err
+		}
+		for i := range events {
+			events[i].Type = engine.NormalizeType(events[i].Type)
+		}
+		got.Events, got.Next = events, next
+		if !p.Raw {
+			got = session.Project(got, p.View)
+		}
+		// Fewer events than asked for means there are no more.
+		if fetch == 0 || len(got.Events) >= p.Tail || len(events) < fetch {
+			break
+		}
+		fetch *= 2
 	}
 	if p.Tail > 0 && len(got.Events) > p.Tail {
 		got.Events = got.Events[len(got.Events)-p.Tail:]

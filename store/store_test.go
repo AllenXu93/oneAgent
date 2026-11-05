@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -36,6 +37,22 @@ func TestCollectedStatus(t *testing.T) {
 	} {
 		if got := CollectedStatus(c.state, c.updated, now); got != c.want {
 			t.Errorf("%q updated %v ago: %s, want %s", c.state, now.Sub(c.updated), got, c.want)
+		}
+	}
+}
+
+// A query that filters stored rows must find every word that reads as the status.
+func TestStoredWordsReadBackAsTheStatus(t *testing.T) {
+	for _, status := range []string{StatusCompleted, StatusInProgress, StatusIncomplete, StatusFailed, "cancelled"} {
+		for _, word := range StoredWords(status) {
+			if got := NormalizeStatus(word); got != status {
+				t.Errorf("%s reads as %s, want %s", word, got, status)
+			}
+		}
+	}
+	for _, old := range []string{"idle", "done", "working", "starting", "stopped", "waiting", "interrupted", "blocked"} {
+		if !slices.Contains(StoredWords(NormalizeStatus(old)), old) {
+			t.Errorf("StoredWords misses %s", old)
 		}
 	}
 }

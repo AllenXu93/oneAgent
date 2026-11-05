@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -159,14 +158,6 @@ type listFilters struct {
 	CWD     string
 }
 
-// keep reports whether a row passes the filters.
-func (f listFilters) keep(s store.Session) bool {
-	return (!f.Active || session.IsActive(s.Status)) &&
-		(!f.Managed || s.ManagedID != "") &&
-		(f.Engine == "" || s.Engine == f.Engine) &&
-		(f.CWD == "" || store.UnderDir(s.CWD, f.CWD))
-}
-
 // searchRemote searches the shared database, where every machine's sessions are.
 func searchRemote(machine string, limit int, query, engineName, dir string, opts *options, stdout io.Writer) error {
 	return withStore(opts, func(ctx context.Context, db store.Store) error {
@@ -191,15 +182,11 @@ func searchRemote(machine string, limit int, query, engineName, dir string, opts
 
 func listRemote(machine string, limit int, filters listFilters, opts *options, stdout io.Writer) error {
 	return withStore(opts, func(ctx context.Context, db store.Store) error {
-		// Fetch everything so the filters and the total are exact; sessions are small rows.
-		rows, err := fleet.List(ctx, db, fleet.ListParams{Machine: machine})
+		rows, total, err := fleet.List(ctx, db, store.SessionQuery{
+			Machine: machine, Limit: limit, Active: filters.Active, Managed: filters.Managed, Engine: filters.Engine, CWD: filters.CWD,
+		})
 		if err != nil {
 			return err
-		}
-		rows = slices.DeleteFunc(rows, func(s store.Session) bool { return !filters.keep(s) })
-		total := len(rows)
-		if limit > 0 && len(rows) > limit {
-			rows = rows[:limit]
 		}
 		return printSessionRows(rows, total, true, true, "", opts, stdout)
 	})

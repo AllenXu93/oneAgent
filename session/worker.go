@@ -238,13 +238,16 @@ func lastSeq(path string, turn int) (int, error) {
 func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var dropped int
 	_, err = update(w.root, w.id, func(s *Session) error {
 		switch {
 		case w.stopping || s.Status == StatusCancelled:
 			w.stopping = true
-			dropped = len(s.Queue)
-			s.Status, s.Error, s.Queue, s.Active, s.Phase = StatusCancelled, "", nil, nil, ""
+			// Written before the status is saved: a reader that sees the session
+			// cancelled and then reads the transcript must find this.
+			if dropped := len(s.Queue); dropped > 0 {
+				w.event(engine.Event{Type: engine.TypeNotice, Text: droppedNotice(dropped)})
+			}
+			s.cancel()
 		case s.Active != nil:
 			if s.Active.ID == "" {
 				// A turn saved before turns had IDs.
@@ -255,8 +258,8 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 			active = &turn
 		case len(s.Queue) > 0:
 			s.Turns++
-			turn := ActiveTurn{N: s.Turns, ID: newTurnID(), Prompt: s.Queue[0]}
-			s.Queue = s.Queue[1:]
+			turn := ActiveTurn{N: s.Turns, ID: newTurnID(), Prompt: s.Queue[0], Send: s.ImportPrompt}
+			s.Queue, s.ImportPrompt = s.Queue[1:], ""
 			s.Active = &turn
 			s.TurnID = turn.ID
 			copied := turn
@@ -279,9 +282,6 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 	if err != nil {
 		return nil, current, err
 	}
-	if dropped > 0 {
-		w.event(engine.Event{Type: engine.TypeNotice, Text: fmt.Sprintf("stopped; %d queued message(s) dropped", dropped)})
-	}
 	if active == nil {
 		w.closing = true
 	}
@@ -292,8 +292,11 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
 	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: engine.AgentEnv(), Dir: dir}
 	compact := active.Prompt == compactJob
-	if compact {
+	switch {
+	case compact:
 		req.Prompt = ""
+	case active.Send != "":
+		req.Prompt = active.Send
 	}
 	skip := 0
 	var err error

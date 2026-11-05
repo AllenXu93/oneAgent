@@ -46,10 +46,13 @@ const (
 
 // ActiveTurn is a turn that a worker has taken from the queue.
 type ActiveTurn struct {
-	N      int         `json:"n"`
-	ID     string      `json:"id,omitempty"`
-	Prompt string      `json:"prompt"`
-	Proc   engine.Proc `json:"proc"`
+	N      int    `json:"n"`
+	ID     string `json:"id,omitempty"`
+	Prompt string `json:"prompt"`
+	// Send is what the CLI receives instead of Prompt, when the turn opens with an
+	// imported conversation. The transcript records only Prompt.
+	Send string      `json:"send,omitempty"`
+	Proc engine.Proc `json:"proc"`
 }
 
 // Session is one conversation. The worker process exists only while turns run, so
@@ -76,6 +79,9 @@ type Session struct {
 	// ImportedFrom names the session whose conversation this one opened with. The
 	// copied messages are marked imported in the transcript.
 	ImportedFrom string `json:"imported_from,omitempty"`
+	// ImportPrompt is the first queued task with the imported conversation rendered
+	// ahead of it. The first turn takes it as ActiveTurn.Send.
+	ImportPrompt string `json:"import_prompt,omitempty"`
 	Status       string `json:"status"`
 	// Phase is PhaseStarting while a worker has not taken the first turn yet.
 	Phase string `json:"phase,omitempty"`
@@ -121,6 +127,15 @@ func (s *Session) noteUsed(askedModel, askedEffort string, result engine.Result)
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// cancel puts the session in its final cancelled state, with nothing left to run.
+func (s *Session) cancel() {
+	s.Status, s.Error, s.Queue, s.ImportPrompt, s.Active, s.Phase = StatusCancelled, "", nil, "", nil, ""
+}
+
+func droppedNotice(n int) string {
+	return fmt.Sprintf("stopped; %d queued message(s) dropped", n)
 }
 
 func createSession(root string, session *Session) error {

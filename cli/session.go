@@ -177,7 +177,7 @@ func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("session list", opts)
 	all := fs.Bool("all", false, "show history: up to 100 rows (or --limit)")
 	managed := fs.Bool("managed", false, "only sessions started by oneagent")
-	active := fs.Bool("active", false, "only running sessions")
+	active := fs.Bool("active", false, "only sessions running or waiting for an answer")
 	remote := fs.Bool("remote", false, "read the database")
 	machine := fs.String("machine", "", "only this machine (with --remote)")
 	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
@@ -207,14 +207,8 @@ func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if *limit <= 0 {
 		return errors.New("--limit must be positive")
 	}
-	limitSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "limit" {
-			limitSet = true
-		}
-	})
 	rows := *limit
-	if *all && !limitSet {
+	if *all && !flagSet(fs, "limit") {
 		rows = 100
 	}
 	filters := listFilters{Active: *active, Managed: *managed, Engine: *engineName, CWD: dir}
@@ -294,6 +288,13 @@ func searchCommand(args []string, opts *options, stdout, stderr io.Writer) error
 	return printSessionRows(rows, total, false, false, "raise --limit to see more", opts, stdout)
 }
 
+// flagSet reports whether the flag was given on the command line.
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
+}
+
 // printSessionRows writes the list table. The first columns are the name, the status and
 // the engine; remote rows are named by their full address. hint replaces the default
 // note below the table when some rows were left out.
@@ -366,7 +367,7 @@ func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	chat := fs.Bool("chat", false, "only the conversation (default)")
 	full := fs.Bool("full", false, "everything stored, including thinking and tool input and output")
 	raw := fs.Bool("raw", false, "the stored events as JSON")
-	limit := fs.Int("limit", 50, "show at most N entries (0 = all)")
+	limit := fs.Int("limit", 50, "show the most recent N entries (0 = all); not with --after")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -384,6 +385,14 @@ func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	}
 	if *limit < 0 {
 		return errors.New("--limit cannot be negative")
+	}
+	// next_cursor moves past everything read, so a limit on a page after a cursor would
+	// lose what it cut. Paging reads all that is new.
+	if flagSet(fs, "after") {
+		if flagSet(fs, "limit") && *limit > 0 {
+			return errors.New("--limit keeps the most recent entries and would skip the rest; it cannot be combined with --after")
+		}
+		*limit = 0
 	}
 	view := session.ViewChat
 	if *full {

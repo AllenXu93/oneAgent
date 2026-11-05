@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -299,6 +300,51 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 		query += fmt.Sprintf(` LIMIT $%d`, len(args)+1)
 		args = append(args, opts.Limit)
 	}
+	return s.querySessions(ctx, query, args)
+}
+
+// QuerySessions filters and limits in the database, so a list of a few rows from a large
+// fleet stays small. The active clause is store.Session.IsActive over stored columns:
+// a stored status wins, and a session without one takes its status from its state.
+func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error) {
+	var args []any
+	arg := func(value any) string {
+		args = append(args, value)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	where := `TRUE`
+	if q.Machine != "" {
+		where += ` AND machine = ` + arg(q.Machine)
+	}
+	if q.Engine != "" {
+		where += ` AND engine = ` + arg(q.Engine)
+	}
+	if q.CWD != "" {
+		dir := path.Clean(q.CWD)
+		where += ` AND (cwd = ` + arg(dir) + ` OR starts_with(cwd, ` + arg(strings.TrimSuffix(dir, "/")+"/") + `))`
+	}
+	if q.Managed {
+		where += ` AND managed_id IS NOT NULL`
+	}
+	if q.Active {
+		where += ` AND (status = ANY(` + arg(store.StoredWords(store.StatusInProgress)) + `)
+			OR (state = ` + arg(engine.StateAsking) + ` AND (COALESCE(status, '') = '' OR status = ANY(` + arg(store.StoredWords(store.StatusIncomplete)) + `)))
+			OR (COALESCE(status, '') = '' AND state = ` + arg(engine.StateOpen) + ` AND updated_at >= ` + arg(time.Now().Add(-store.ActiveWindow)) + `))`
+	}
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM sessions WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE ` + where + ` ORDER BY updated_at DESC`
+	if q.Limit > 0 {
+		query += ` LIMIT ` + arg(q.Limit)
+	}
+	sessions, err := s.querySessions(ctx, query, args)
+	return sessions, total, err
+}
+
+// querySessions runs a query that selects sessionColumns.
+func (s *Store) querySessions(ctx context.Context, query string, args []any) ([]store.Session, error) {
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err

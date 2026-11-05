@@ -52,7 +52,7 @@ const helpFormat = `oneagent — manage Agent CLI sessions (macOS/Linux)
 
 read prints the conversation; --full adds thinking and tool input and output, --raw prints the
 stored events as JSON. All three keep the most recent --limit entries (50 by default,
-0 for all).
+0 for all). With --after they show everything after the cursor, and --limit is refused.
 follow previews each message (12 lines or 800 characters) and starts at the last user message;
 --all starts at the beginning.
 --effort is one scale for every CLI: off, minimal, low, medium, high, xhigh, max. Without it the CLI
@@ -63,7 +63,7 @@ set and send with --model or --effort take effect from the next turn; send does 
 a running turn and answers queued.
 list merges the sessions oneagent runs with those collected on this machine, newest first,
 20 rows by default; --all shows a longer history, --limit sets the number, --active keeps
-only running sessions and --managed only those oneagent started. --cwd keeps a directory and
+sessions running or waiting for an answer and --managed only those oneagent started. --cwd keeps a directory and
 everything below it, --engine one CLI. It collects once when no daemon is running. show and
 read take engine:native_id for a collected session.
 search looks without case through session titles, message text and tool output; it takes the

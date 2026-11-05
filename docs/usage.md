@@ -120,7 +120,7 @@ demo  completed  claude  11-05 12:07  5b3bfe0b974a78a5b1ded047  /tmp/demo
 
 第一列是名称：`--name` 指定的值；没指定时用第一段任务的第一行（`title`）。第二、三列是状态和引擎。
 
-默认把两类 session 合在一起，按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 放开到 100 行（`--limit N` 自己定），`--active` 只看运行中的，`--managed` 只看 oneagent 拉起的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎：
+默认把两类 session 合在一起，按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 放开到 100 行（`--limit N` 自己定），`--active` 只看运行中或在等回答的（放弃的旧会话不算），`--managed` 只看 oneagent 拉起的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎：
 
 ```sh
 oneagent session list --cwd ~/work --engine claude
@@ -194,7 +194,7 @@ $ oneagent session read --raw 5b3bfe0b974a78a5b1ded047
 {"session":"5b3bfe0b974a78a5b1ded047","status":"completed","events":[{"type":"user","text":"创建文件 hello.txt，..."},...],"next":1004}
 ```
 
-`--limit N` 对三种模式都生效，默认 50 条，超过时取最近的 N 条，`--limit 0` 显示全部。输出最后一行的 `next_cursor` 传给 `--after`，下次只取新内容。
+`--limit N` 对三种模式都生效，默认 50 条，超过时取最近的 N 条，`--limit 0` 显示全部。输出最后一行的 `next_cursor` 传给 `--after`，下次取到游标之后的全部新内容；`--after` 不能和 `--limit N` 同时用，否则被裁掉的内容再也读不到。
 
 工具输出存储时会裁剪：超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 时留开头 2 KiB 和结尾 6 KiB。完整内容在 CLI 自己的文件里。
 

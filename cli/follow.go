@@ -25,11 +25,6 @@ type exitStatus struct {
 
 func (e exitStatus) Error() string { return e.msg }
 
-func isTerminal(status string) bool {
-	return status == session.StatusCompleted || status == session.StatusFailed ||
-		status == session.StatusIncomplete || status == session.StatusCancelled
-}
-
 func exitFor(status string) error {
 	switch status {
 	case session.StatusCompleted:
@@ -119,11 +114,14 @@ func followCommand(args []string, opts *options, stdout io.Writer) error {
 			return err
 		}
 		cursor = got.Next
-		if isTerminal(got.Status) {
+		if session.Terminal(got.Status) {
 			if opts.json {
-				return output(map[string]any{"session": id, "status": got.Status, "next_cursor": got.Next}, opts, stdout)
+				if err = output(map[string]any{"session": id, "status": got.Status, "next_cursor": got.Next}, opts, stdout); err != nil {
+					return err
+				}
+			} else {
+				fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
 			}
-			fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
 			return exitFor(got.Status)
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
@@ -186,7 +184,10 @@ func waitCommand(args []string, opts *options, stdout io.Writer) error {
 	if *timeout > 0 {
 		deadline = time.Now().Add(*timeout)
 	}
+	// The reply of the latest turn only: a turn that ends without one has no result, and
+	// an earlier turn's reply or an imported one must not pass for it.
 	var last string
+	turn := 0
 	cursor := int64(0)
 	for {
 		got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: cursor})
@@ -194,16 +195,24 @@ func waitCommand(args []string, opts *options, stdout io.Writer) error {
 			return err
 		}
 		for _, event := range got.Events {
+			if event.Imported {
+				continue
+			}
+			// Notices written with no worker running have no turn, hence the comparison.
+			if event.Turn > turn || event.Type == engine.TypeUser {
+				turn, last = max(turn, event.Turn), ""
+			}
 			if event.Type == engine.TypeAssistant {
 				last = event.Text
 			}
 		}
 		cursor = got.Next
-		if isTerminal(got.Status) {
+		if session.Terminal(got.Status) {
 			if opts.json {
-				return output(map[string]any{"session": id, "status": got.Status, "text": last, "next_cursor": got.Next}, opts, stdout)
-			}
-			if last != "" {
+				if err = output(map[string]any{"session": id, "status": got.Status, "text": last, "next_cursor": got.Next}, opts, stdout); err != nil {
+					return err
+				}
+			} else if last != "" {
 				fmt.Fprintln(stdout, last)
 			}
 			return exitFor(got.Status)

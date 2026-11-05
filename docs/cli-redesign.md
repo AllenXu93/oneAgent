@@ -86,7 +86,7 @@ oneagent session send "$id" "顺便更新 README"
 | `--raw` | 存储的原始事件 JSON，忽略视图过滤 | 不裁剪 |
 | `--json` | 当前视图 JSON（默认 chat，可配 `--full`） | 不裁剪 |
 
-`--limit N` 对三种模式都生效，默认 50 条，`--limit 0` 显示全部。`--chat`、`--full`、`--raw` 不能同时用。
+`--limit N` 对三种模式都生效，默认 50 条，`--limit 0` 显示全部。带 `--after` 时默认不限条数，且不能再传 `--limit N`：`next_cursor` 总是指向末尾，裁掉的内容再也读不到。`--chat`、`--full`、`--raw` 不能同时用。
 
 `follow` 仍用默认预览视图（user/assistant/error + 工具一行 + notice），可配 `--chat` / `--full`。
 

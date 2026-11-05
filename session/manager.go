@@ -135,40 +135,32 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 			return Session{}, err
 		}
 	}
-	title := engine.Title(p.Prompt)
 	var opening []engine.Event
-	importedFrom := ""
+	importedFrom, importPrompt := "", ""
 	if p.Import != nil {
-		var notice string
-		p.Prompt, opening, notice = prepareImport(*p.Import, p.Prompt)
+		rendered, events, notice := prepareImport(*p.Import, p.Prompt)
+		opening = events
 		if len(opening) > 0 {
-			importedFrom = p.Import.From
+			importedFrom, importPrompt = p.Import.From, rendered
 		}
 		if notice != "" {
 			opening = append(opening, engine.Event{
 				Time: time.Now().UTC(), Turn: 0, Type: engine.TypeNotice, Text: notice, Imported: true,
 			})
 		}
-		if err = CheckText(p.Prompt); err != nil {
+		if err = CheckText(rendered); err != nil {
 			return Session{}, err
 		}
 	}
 	session := Session{
-		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: title, Engine: p.Engine,
+		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: engine.Title(p.Prompt), Engine: p.Engine,
 		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: p.Resume, ResumedFrom: p.Resume,
-		ImportedFrom: importedFrom, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
+		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
 	}
 	if err = createSession(m.root, &session); err != nil {
 		return Session{}, err
 	}
-	if err = writeImported(m.root, session.ID, opening); err != nil {
-		return Session{}, err
-	}
-	if err = m.spawnWorker(session.ID); err != nil {
-		_, _ = update(m.root, session.ID, func(s *Session) error {
-			s.Status, s.Error, s.Queue = StatusFailed, err.Error(), nil
-			return nil
-		})
+	if err = m.launch(session.ID, opening); err != nil {
 		return Session{}, err
 	}
 	deadline := time.Now().Add(startWait)
@@ -187,6 +179,23 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		}
 	}
 	return Session{}, fmt.Errorf("session %s was not ready within 8 seconds; see show and worker.log", session.ID)
+}
+
+// launch writes a new session's opening events and starts its worker. On failure the
+// session is marked failed with its queue emptied: the caller reports the error, so a
+// later look at the session must not start the task after all.
+func (m *Manager) launch(id string, opening []engine.Event) error {
+	err := writeImported(m.root, id, opening)
+	if err == nil {
+		err = m.spawnWorker(id)
+	}
+	if err != nil {
+		_, _ = update(m.root, id, func(s *Session) error {
+			s.Status, s.Error, s.Queue, s.ImportPrompt, s.Phase = StatusFailed, err.Error(), nil, "", ""
+			return nil
+		})
+	}
+	return err
 }
 
 func resolveDir(path string) (string, error) {
@@ -275,7 +284,8 @@ func (m *Manager) list() ([]Session, error) {
 func (m *Manager) Get(ctx context.Context, id string) (Session, error) { return m.inspect(id) }
 
 // ReadParams selects events: those after a cursor, or only the last Tail of them in the
-// view, so a Tail of a chat is that many lines of chat.
+// view, so a Tail of a chat is that many lines of chat. After and Tail cannot be combined:
+// the cursor returned moves past everything, so what Tail cut could never be read.
 type ReadParams struct {
 	ID    string
 	After int64
@@ -290,6 +300,9 @@ type ReadParams struct {
 
 // Read returns a page of the session's transcript and the cursor to continue from.
 func (m *Manager) Read(ctx context.Context, p ReadParams) (store.Transcript, error) {
+	if p.After > 0 && p.Tail > 0 {
+		return store.Transcript{}, fail(ErrInvalid, "a tail cannot be combined with a cursor")
+	}
 	session, err := m.inspect(p.ID)
 	if err != nil {
 		return store.Transcript{}, err
@@ -490,14 +503,16 @@ func Terminal(status string) bool {
 	return false
 }
 
-// Stop ends the session's running turn and its CLI. A session already at a terminal
-// state is returned unchanged: cancel is a request, and an ended turn stays ended.
+// Stop ends the session's running turn and its CLI. A session at a terminal state with
+// nothing left to run is returned unchanged: cancel is a request, and an ended turn stays
+// ended. A failed session can still hold a live CLI, since a worker that fails leaves
+// Active for the next one to adopt, so that one is stopped like any other.
 func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	session, err := readSession(m.root, id)
 	if err != nil {
 		return Session{}, err
 	}
-	if Terminal(session.Status) {
+	if Terminal(session.Status) && session.Active == nil && len(session.Queue) == 0 {
 		return session, nil
 	}
 	resp, err := request(m.root, id, message{Type: "stop"})
@@ -521,18 +536,15 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	if session.Active != nil {
 		session.Active.Proc.Kill()
 	}
-	dropped := len(session.Queue)
-	session, err = update(m.root, id, func(s *Session) error {
-		s.Status, s.Error, s.Queue, s.Active, s.Phase = StatusCancelled, "", nil, nil, ""
+	return update(m.root, id, func(s *Session) error {
+		// Written before the status is saved: a reader that sees the session cancelled
+		// and then reads the transcript must find this.
+		if dropped := len(s.Queue); dropped > 0 {
+			appendNotice(m.root, id, droppedNotice(dropped))
+		}
+		s.cancel()
 		return nil
 	})
-	if err != nil {
-		return Session{}, err
-	}
-	if dropped > 0 {
-		appendNotice(m.root, id, fmt.Sprintf("stopped; %d queued message(s) dropped", dropped))
-	}
-	return session, nil
 }
 
 // appendNotice adds a transcript entry when no worker is running to write it.

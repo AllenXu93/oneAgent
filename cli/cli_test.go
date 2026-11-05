@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -763,5 +764,127 @@ func TestNewFromImportsTheConversation(t *testing.T) {
 	}
 	if out, code = h.main("new", "--state-dir", h.state, "--engine", "claude", "--bin", h.fake, "--cwd", filepath.Dir(h.fake), "--from", first.ID, "--resume", "x", "--", "t"); code == 0 {
 		t.Fatalf("--from with --resume accepted: %s", out)
+	}
+}
+
+// --json changes the format, not the exit code.
+func TestFollowAndWaitJSONExitWithTheStatus(t *testing.T) {
+	h := newHarness(t)
+	failed := h.run("fail")
+	h.waitFor(failed.ID, sess.StatusFailed)
+	cancelled := h.run("hang")
+	if _, code := h.cli("session", "stop", cancelled.ID); code != 0 {
+		t.Fatal("stop failed")
+	}
+	done := h.run("first")
+	h.waitFor(done.ID, sess.StatusCompleted)
+	for _, command := range []string{"follow", "wait"} {
+		for id, want := range map[string]int{failed.ID: 1, cancelled.ID: 130, done.ID: 0} {
+			var stdout, stderr bytes.Buffer
+			code := Main([]string{"session", command, "--json", "--state-dir", h.state, "--timeout", "10s", id}, &stdout, &stderr)
+			if code != want || !strings.Contains(stdout.String(), `"status":"`) {
+				t.Fatalf("%s %s = %d, want %d: %s %s", command, id, code, want, stdout.String(), stderr.String())
+			}
+		}
+	}
+}
+
+// wait reports the latest turn: a turn that failed before replying has no result, even
+// when an earlier turn or the imported conversation has a reply.
+func TestWaitIgnoresRepliesOfOtherTurns(t *testing.T) {
+	h := newHarness(t)
+	wait := func(id string) (string, int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := Main([]string{"session", "wait", "--state-dir", h.state, "--timeout", "10s", id}, &stdout, &stderr)
+		return stdout.String(), code
+	}
+	first := h.run("first")
+	h.waitFor(first.ID, sess.StatusCompleted)
+	if out, code := wait(first.ID); code != 0 || !strings.Contains(out, "first") {
+		t.Fatalf("first turn: %d %q", code, out)
+	}
+	// The fake CLI answers the rendered prompt, so this one fails by exiting at once.
+	broken := filepath.Join(filepath.Dir(h.fake), "broken")
+	if err := os.WriteFile(broken, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := h.cli("new", "--engine", "claude", "--bin", broken, "--cwd", filepath.Dir(h.fake), "--from", first.ID, "--", "next"); code != 0 {
+		t.Fatalf("new --from: %s", out)
+	} else {
+		var imported sess.Session
+		if err := json.Unmarshal([]byte(out), &imported); err != nil {
+			t.Fatal(err)
+		}
+		h.waitFor(imported.ID, sess.StatusFailed)
+		if out, code := wait(imported.ID); code != 1 || out != "" {
+			t.Fatalf("imported reply passed as the result: %d %q", code, out)
+		}
+		// A worker can fail before it writes the task, leaving only the imported events.
+		path := filepath.Join(h.state, imported.ID, "events.jsonl")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept []byte
+		for _, line := range bytes.SplitAfter(data, []byte("\n")) {
+			if bytes.Contains(line, []byte(`"imported":true`)) {
+				kept = append(kept, line...)
+			}
+		}
+		if !bytes.Contains(kept, []byte(`"type":"assistant"`)) {
+			t.Fatalf("no imported reply in %s", data)
+		}
+		if err = os.WriteFile(path, kept, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := wait(imported.ID); code != 1 || out != "" {
+			t.Fatalf("imported reply passed as the result with no task: %d %q", code, out)
+		}
+	}
+	if out, code := h.cli("session", "send", first.ID, "fail"); code != 0 {
+		t.Fatalf("send: %s", out)
+	}
+	h.waitFor(first.ID, sess.StatusFailed)
+	if out, code := wait(first.ID); code != 1 || out != "" {
+		t.Fatalf("earlier reply passed as the result: %d %q", code, out)
+	}
+}
+
+// Reading on from a cursor loses nothing, however much arrived since.
+func TestReadAfterACursorHasNoDefaultLimit(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("first")
+	h.waitFor(session.ID, sess.StatusCompleted)
+	path := filepath.Join(h.state, session.ID, "events.jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const added = 120
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < added; i++ {
+		fmt.Fprintf(f, `{"type":"assistant","text":"line %d"}`+"\n", i)
+	}
+	f.Close()
+	out, code := h.cli("session", "read", "--after", jsonInt(info.Size()), session.ID)
+	if code != 0 {
+		t.Fatalf("read: %s", out)
+	}
+	var got store.Transcript
+	if err = json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Events) != added || got.Events[0].Text != "line 0" {
+		t.Fatalf("read %d events after the cursor, first %+v", len(got.Events), got.Events[0])
+	}
+	if out, code = h.cli("session", "read", "--after", "0", "--limit", "5", session.ID); code == 0 || !strings.Contains(out, "--after") {
+		t.Fatalf("--limit with --after: %d %s", code, out)
+	}
+	if out, code = h.cli("session", "read", "--after", "0", "--limit", "0", session.ID); code != 0 {
+		t.Fatalf("--limit 0 with --after: %s", out)
 	}
 }

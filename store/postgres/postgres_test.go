@@ -67,3 +67,106 @@ func TestSyncOpenIsIdempotent(t *testing.T) {
 		db.Close()
 	}
 }
+
+// Filtering in the database gives the same rows as store.Session.IsActive on what is read
+// back, for every status word that can be stored.
+func TestQuerySessions(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, url string) {
+		ctx := context.Background()
+		now := time.Now().UTC()
+		stale := now.Add(-2 * store.ActiveWindow)
+		cases := []struct {
+			native, status, state string
+			updated               time.Time
+			managed, active       bool
+		}{
+			{native: "fresh-open", state: engine.StateOpen, updated: now, active: true},
+			{native: "stale-open", state: engine.StateOpen, updated: stale},
+			{native: "asking", state: engine.StateAsking, updated: stale, active: true},
+			{native: "done", state: engine.StateDone, updated: now},
+			{native: "failed", state: engine.StateFailed, updated: now},
+			{native: "managed-running", status: store.StatusInProgress, state: engine.StateDone, updated: stale, managed: true, active: true},
+			{native: "managed-done", status: store.StatusCompleted, state: engine.StateAsking, updated: now, managed: true},
+			{native: "managed-open", status: store.StatusCompleted, state: engine.StateOpen, updated: now, managed: true},
+			{native: "old-working", status: "working", state: engine.StateDone, updated: stale, managed: true, active: true},
+			{native: "old-waiting", status: "waiting", state: engine.StateAsking, updated: stale, managed: true, active: true},
+			{native: "old-interrupted", status: "interrupted", state: engine.StateOpen, updated: stale, managed: true},
+		}
+		for i, c := range cases {
+			row := store.Session{Ref: store.Ref{Machine: "a", Engine: "claude", NativeID: c.native}, Updated: c.updated.Add(time.Duration(i) * time.Millisecond), State: c.state, Status: c.status}
+			if c.managed {
+				row.ManagedID = "m-" + c.native
+			}
+			if err := db.WriteBatch(ctx, row, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		other := store.Session{Ref: store.Ref{Machine: "b", Engine: "claude", NativeID: "other"}, Updated: now, State: engine.StateOpen}
+		if err := db.WriteBatch(ctx, other, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		names := func(rows []store.Session) map[string]bool {
+			out := map[string]bool{}
+			for _, row := range rows {
+				out[row.NativeID] = true
+			}
+			return out
+		}
+		rows, total, err := db.QuerySessions(ctx, store.SessionQuery{Machine: "a", Active: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := names(rows)
+		wantActive := 0
+		for _, c := range cases {
+			if c.active {
+				wantActive++
+			}
+			if got[c.native] != c.active {
+				t.Errorf("%s: active = %v, want %v", c.native, got[c.native], c.active)
+			}
+		}
+		if total != wantActive {
+			t.Errorf("active total = %d, want %d", total, wantActive)
+		}
+		for _, row := range rows {
+			if !row.IsActive() {
+				t.Errorf("not active once read back: %+v", row)
+			}
+		}
+
+		if rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Limit: 2}); err != nil || len(rows) != 2 || total != len(cases)+1 {
+			t.Fatalf("limit: %d rows, total %d, %v", len(rows), total, err)
+		}
+		if rows[0].Updated.Before(rows[1].Updated) {
+			t.Fatalf("not newest first: %+v", rows)
+		}
+		if rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "a", Managed: true, Limit: 1}); err != nil || len(rows) != 1 || total != 6 || rows[0].ManagedID == "" {
+			t.Fatalf("managed: %+v, total %d, %v", rows, total, err)
+		}
+		if rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "none"}); err != nil || len(rows) != 0 || total != 0 {
+			t.Fatalf("other machine: %+v, total %d, %v", rows, total, err)
+		}
+
+		// A directory matches itself and what is below it, not a sibling with the same prefix.
+		for native, cwd := range map[string]string{"dir": "/work/app", "below": "/work/app/sub", "sibling": "/work/app2"} {
+			row := store.Session{Ref: store.Ref{Machine: "c", Engine: "codex", NativeID: native}, CWD: cwd, Updated: now, State: engine.StateDone}
+			if err = db.WriteBatch(ctx, row, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, dir := range []string{"/work/app", "/work/app/"} {
+			rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "c", CWD: dir})
+			if got = names(rows); err != nil || total != 2 || !got["dir"] || !got["below"] {
+				t.Fatalf("cwd %s: %+v, total %d, %v", dir, rows, total, err)
+			}
+		}
+		if rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Engine: "codex"}); err != nil || total != 3 || len(rows) != 3 {
+			t.Fatalf("engine: %+v, total %d, %v", rows, total, err)
+		}
+		if _, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "c", Engine: "claude"}); err != nil || total != 0 {
+			t.Fatalf("machine and engine: total %d, %v", total, err)
+		}
+	})
+}

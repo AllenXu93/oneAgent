@@ -23,17 +23,11 @@ type ListOptions struct {
 	CWD string
 }
 
-// ListAll returns the managed sessions together with the sessions collected into reader,
-// newest first, at most limit of them. A native session that oneagent runs is one row
-// with the managed session's ID and its live status. The status of the others is worked
-// out when the reader gives them.
-func (m *Manager) ListAll(ctx context.Context, collected store.Reader, limit int) ([]store.Session, error) {
-	rows, _, err := m.ListMerged(ctx, collected, ListOptions{Limit: limit})
-	return rows, err
-}
-
-// ListMerged is ListAll with filters. It also returns how many sessions matched before
-// Limit was applied, so a caller can say how many were left out.
+// ListMerged returns the managed sessions together with the sessions collected into
+// collected, newest first. A native session that oneagent runs is one row with the managed
+// session's ID and its live status. The status of the others is worked out when the reader
+// gives them. It also returns how many sessions matched before Limit was applied, so a
+// caller can say how many were left out.
 func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts ListOptions) ([]store.Session, int, error) {
 	managed, err := m.list()
 	if err != nil {
@@ -51,7 +45,7 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 		rows = mergeManaged(rows, managed)
 	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
-		return (opts.Active && !IsActive(row.Status)) ||
+		return (opts.Active && !row.IsActive()) ||
 			(opts.Engine != "" && row.Engine != opts.Engine) ||
 			(opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD))
 	})
@@ -61,15 +55,6 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 		rows = rows[:opts.Limit]
 	}
 	return rows, total, nil
-}
-
-// IsActive reports whether a status means the session is running or waiting for input.
-func IsActive(status string) bool {
-	switch status {
-	case StatusInProgress, StatusIncomplete:
-		return true
-	}
-	return false
 }
 
 // mergeManaged joins the managed sessions into the collected rows. A managed session
@@ -90,7 +75,8 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 			continue
 		}
 		row := &rows[i]
-		row.ManagedID, row.Status = s.ID, s.Status
+		// The reason belongs to the status: what the native file suggested no longer applies.
+		row.ManagedID, row.Status, row.IncompleteReason = s.ID, s.Status, s.IncompleteReason
 		row.Title = firstOf(s.Name, s.Title, row.Title)
 		row.Effort = firstOf(row.Effort, s.EffortUsed, s.Effort)
 		if s.Updated.After(row.Updated) {
@@ -106,7 +92,7 @@ func rowOf(s Session) store.Session {
 		Ref: store.Ref{Machine: s.Machine, Engine: s.Engine, NativeID: s.NativeID},
 		CWD: s.CWD, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
 		Model: firstOf(s.ModelUsed, s.Model), Effort: firstOf(s.EffortUsed, s.Effort),
-		ManagedID: s.ID, Status: s.Status,
+		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,
 	}
 	row.Address = row.Ref.String()
 	return row

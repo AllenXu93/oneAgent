@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,10 +22,10 @@ func TestListGetRead(t *testing.T) {
 	if err := db.WriteBatch(ctx, row, []store.Event{{Event: engine.Event{Type: "user", Text: "hello"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := List(ctx, db, ListParams{Machine: "b", Limit: 10}); err != nil || len(got) != 0 {
+	if got, _, err := List(ctx, db, store.SessionQuery{Machine: "b", Limit: 10}); err != nil || len(got) != 0 {
 		t.Fatalf("other machine: %+v %v", got, err)
 	}
-	if got, err := List(ctx, db, ListParams{Limit: 10}); err != nil || len(got) != 1 || got[0].Address != "a:claude:s1" {
+	if got, _, err := List(ctx, db, store.SessionQuery{Limit: 10}); err != nil || len(got) != 1 || got[0].Address != "a:claude:s1" {
 		t.Fatalf("list: %+v %v", got, err)
 	}
 	if got, err := Get(ctx, db, ref); err != nil || got.CWD != "/work" {
@@ -104,5 +105,72 @@ func TestReadNormalizesOldEventNames(t *testing.T) {
 	}
 	if len(got.Events) != 2 || got.Events[0].Type != engine.TypeAssistant || got.Events[1].Type != engine.TypeNotice {
 		t.Fatalf("events = %+v", got.Events)
+	}
+}
+
+// recordingReader remembers how many events each read asked for.
+type recordingReader struct {
+	store.Reader
+	asked []int
+}
+
+func (r *recordingReader) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
+	r.asked = append(r.asked, tail)
+	return r.Reader.ReadEvents(ctx, ref, after, tail)
+}
+
+// A tail reads only what can fill the page, and the page is the same as a full read's.
+func TestReadTailFetchesLittle(t *testing.T) {
+	ctx := context.Background()
+	db := memstore.New()
+	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+	var events []store.Event
+	// One chat message per 100 events, so the first window cannot fill a page of 5.
+	const total = 2000
+	for i := 0; i < total; i++ {
+		kind, text := engine.TypeThinking, "hm"
+		if i%100 == 0 {
+			kind, text = engine.TypeAssistant, fmt.Sprintf("reply %d", i)
+		}
+		events = append(events, store.Event{Index: i, Event: engine.Event{Type: kind, Text: text}})
+	}
+	if err := db.WriteBatch(ctx, store.Session{Ref: ref, Updated: time.Now()}, events); err != nil {
+		t.Fatal(err)
+	}
+	whole, err := Read(ctx, db, ReadParams{Ref: ref, Raw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		p     ReadParams
+		first int // the most events the first read may ask for
+		last  string
+		count int
+	}{
+		{"raw", ReadParams{Ref: ref, Tail: 5, Raw: true}, 5, "hm", 5},
+		{"full", ReadParams{Ref: ref, Tail: 5, View: session.ViewFull}, 5, "hm", 5},
+		{"chat", ReadParams{Ref: ref, Tail: 5, View: session.ViewChat}, 5 * chatOverfetch, "reply 1900", 5},
+		{"chat larger than the session", ReadParams{Ref: ref, Tail: 500, View: session.ViewChat}, 500 * chatOverfetch, "reply 1900", 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &recordingReader{Reader: db}
+			got, err := Read(ctx, reader, tc.p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Events) != tc.count || got.Events[len(got.Events)-1].Text != tc.last {
+				t.Fatalf("%d events, last %+v", len(got.Events), got.Events[len(got.Events)-1])
+			}
+			if got.Next != whole.Next {
+				t.Fatalf("next = %d, want %d", got.Next, whole.Next)
+			}
+			if reader.asked[0] == 0 || reader.asked[0] > tc.first {
+				t.Fatalf("first read asked for %d events", reader.asked[0])
+			}
+		})
+	}
+	if _, err = Read(ctx, db, ReadParams{Ref: ref, After: 1, Tail: 1}); err == nil {
+		t.Fatal("a tail after a cursor was accepted")
 	}
 }
