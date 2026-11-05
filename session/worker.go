@@ -327,7 +327,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		sink := engine.Sink{
 			Event: w.parsedEvent,
 			NativeID: func(id string) {
-				w.save("save native ID", func(s *Session) { s.NativeID = id })
+				w.save("save native ID", func(s *Session) { s.setNativeID(id) })
 			},
 			Proc: func(proc engine.Proc) {
 				w.save("save process", func(s *Session) {

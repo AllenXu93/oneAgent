@@ -53,7 +53,7 @@ func newCommand(opts *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "new (TEXT | --prompt-file PATH)",
 		Short: "start a session",
-		Long:  "Put task text that starts with - after --.",
+		Long:  "start a session\n\nPut task text that starts with - after --.",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
@@ -81,7 +81,7 @@ func newCommand(opts *options) *cobra.Command {
 				if !filepath.IsAbs(params.CWD) {
 					return errors.New("--machine needs --cwd, an absolute path on the other machine")
 				}
-				command := store.Command{Version: store.CommandVersion, Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Model, Effort: params.Effort, Resume: params.Resume, Fork: params.Fork, Force: params.Force, Name: params.Name, Prompt: prompt} // Kind is the cross-machine protocol and stays "run".
+				command := store.Command{Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Model, Effort: params.Effort, Resume: params.Resume, Fork: params.Fork, Force: params.Force, Name: params.Name, Prompt: prompt} // Kind is the cross-machine protocol and stays "run".
 				if opts.json {
 					return dispatch(machine, command, opts, stdout)
 				}
@@ -444,16 +444,19 @@ func sendCommand(opts *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "send S TEXT",
 		Short: "send a message and print its receipt",
-		Long:  "Put TEXT that starts with - after --.",
-		Args:  cobra.ExactArgs(2),
+		Long:  "send a message and print its receipt\n\nOptions go before S. Everything after S is the message, even text that starts with -.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			return cobra.ExactArgs(2)(cmd, dropDashAfterID(args))
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			args = dropDashAfterID(args)
 			stdout := cmd.OutOrStdout()
 			params := session.SendParams{ID: args[0], Text: args[1], Model: model, Effort: effort}
 			if err := params.Validate(); err != nil {
 				return err
 			}
 			if machine != "" {
-				command := store.Command{Version: store.CommandVersion, Kind: "send", ID: params.ID, Text: params.Text, Model: model, Effort: effort}
+				command := store.Command{Kind: "send", ID: params.ID, Text: params.Text, Model: model, Effort: effort}
 				if opts.json {
 					return dispatch(machine, command, opts, stdout)
 				}
@@ -478,9 +481,18 @@ func sendCommand(opts *options) *cobra.Command {
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
 	flags.StringVar(&model, "model", "", "switch model from the next turn")
 	flags.StringVar(&effort, "effort", "", "switch effort from the next turn: "+strings.Join(engine.Efforts, "|"))
-	// Flags end at S, so TEXT may contain anything; a TEXT that starts with - follows --.
+	// Flags end at S, so TEXT may contain anything.
 	flags.SetInterspersed(false)
 	return cmd
+}
+
+// dropDashAfterID removes a -- between S and TEXT. Parsing has already stopped at S, so
+// it arrives as an argument, and people write it out of habit before dash-leading text.
+func dropDashAfterID(args []string) []string {
+	if len(args) == 3 && args[1] == "--" {
+		return []string{args[0], args[2]}
+	}
+	return args
 }
 
 func setCommand(opts *options) *cobra.Command {
@@ -517,7 +529,7 @@ func compactCommand(opts *options) *cobra.Command {
 			stdout := cmd.OutOrStdout()
 			id := args[0]
 			if machine != "" {
-				return dispatch(machine, store.Command{Version: store.CommandVersion, Kind: "compact", ID: id}, opts, stdout)
+				return dispatch(machine, store.Command{Kind: "compact", ID: id}, opts, stdout)
 			}
 			manager, err := newManager(opts, false)
 			if err != nil {
@@ -544,7 +556,7 @@ func stopCommand(opts *options) *cobra.Command {
 			stdout := cmd.OutOrStdout()
 			id := args[0]
 			if machine != "" {
-				return dispatch(machine, store.Command{Version: store.CommandVersion, Kind: "stop", ID: id}, opts, stdout)
+				return dispatch(machine, store.Command{Kind: "stop", ID: id}, opts, stdout)
 			}
 			manager, err := newManager(opts, false)
 			if err != nil {

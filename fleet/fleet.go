@@ -117,6 +117,7 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 	if !online {
 		return "", offline{machine}
 	}
+	command.Version = command.RequiredVersion()
 	id, err := db.Enqueue(ctx, machine, command)
 	if err != nil {
 		return "", err

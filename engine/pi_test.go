@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -117,5 +118,60 @@ func TestPiSessionReaderKeepsOnlyTheConversation(t *testing.T) {
 	}
 	if meta.CWD != "/work" {
 		t.Fatalf("meta = %+v", meta)
+	}
+}
+
+// A fork's source is not its own session, even if pi does not say what is.
+func TestPiForkWithoutAnIDNeverReportsItsSource(t *testing.T) {
+	h := newHarness(t, piDriverForTest(t), "noid")
+	req := h.request(false)
+	req.Resume, req.Fork = "old-session", true
+	o := h.run(req)
+	if o.result.Err != nil || o.result.NativeID != "" || slices.Contains(o.natives, "old-session") {
+		t.Fatalf("result = %+v, natives = %q", o.result, o.natives)
+	}
+}
+
+// A worker that died before saving a fork's ID leaves the next one to ask for it, or the
+// next turn would branch from the source again and lose this one.
+func TestPiAdoptedForkReportsItsOwnID(t *testing.T) {
+	d := piDriverForTest(t)
+	h := newHarness(t, d, "hold")
+	req := h.request(true)
+	req.Resume, req.Fork = "old-session", true
+	seen := make(chan struct{})
+	first := &outcome{}
+	turn, err := d.Start(context.Background(), req, first.sink(func() {
+		select {
+		case <-seen:
+		default:
+			close(seen)
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-seen
+	first.mu.Lock()
+	procs := slices.Clone(first.procs)
+	first.mu.Unlock()
+	req.Adopt = &procs[0]
+	second := &outcome{}
+	adopted, err := d.Start(context.Background(), req, second.sink(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(h.gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := waitResult(t, adopted)
+	waitResult(t, turn)
+	if result.Err != nil || result.NativeID != fakeForkID {
+		t.Fatalf("result = %+v", result)
+	}
+	second.mu.Lock()
+	defer second.mu.Unlock()
+	if !slices.Contains(second.natives, fakeForkID) {
+		t.Fatalf("natives = %q", second.natives)
 	}
 }

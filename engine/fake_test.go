@@ -253,7 +253,11 @@ func fakePi() {
 		}
 		switch command.Type {
 		case "get_state":
-			reply(command.ID, "get_state", fmt.Sprintf(`{"sessionId":%q,"model":{"id":%q,"provider":"fake"}}`, id, fakeModel))
+			state := id
+			if fakeMode() == "noid" {
+				state = ""
+			}
+			reply(command.ID, "get_state", fmt.Sprintf(`{"sessionId":%q,"model":{"id":%q,"provider":"fake"}}`, state, fakeModel))
 		case "steer":
 			reply(command.ID, "steer", `{"disposition":"queued"}`)
 		case "compact":

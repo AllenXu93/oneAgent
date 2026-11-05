@@ -174,7 +174,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	session := Session{
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: engine.Title(p.Prompt), Engine: p.Engine,
 		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: nativeID,
-		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom,
+		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
 	}
 	if err = createSession(m.root, &session); err != nil {
@@ -247,6 +247,7 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 	if err != nil {
 		return err
 	}
+	ours := false
 	for _, s := range sessions {
 		if s.Engine != engineName || s.NativeID != native {
 			continue
@@ -254,10 +255,10 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 		if s.Status == StatusInProgress {
 			return fail(ErrBusy, "native session %s is already running in %s; wait for it to finish or use send to add a task", native, s.ID)
 		}
-		// Our own session has finished, so a recent write means nothing.
-		return nil
+		ours = true
 	}
-	if force {
+	// All of ours have finished, so a recent write means nothing.
+	if ours || force {
 		return nil
 	}
 	sources, err := collect.Discover(m.opts.Config)
@@ -492,6 +493,17 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 		mode = resp.Mode
 	}
 	if mode == "" {
+		// A fork without a native ID branches again on this turn, so its source gets the
+		// same check as when the fork was made.
+		if session.NativeID == "" && session.ForkedFrom != "" {
+			err = m.refuseLiveResume(session.Engine, session.ForkedFrom, session.ForkForced)
+			if errors.Is(err, ErrBusy) {
+				return SendResult{}, fail(ErrBusy, "cannot branch from native session %s again while it is in use; try again later", session.ForkedFrom)
+			}
+			if err != nil {
+				return SendResult{}, err
+			}
+		}
 		// No worker is running, or the one we reached is exiting. A new worker
 		// waits for the old one's lock, then drains the queue.
 		if _, err = update(m.root, id, func(s *Session) error {

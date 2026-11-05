@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	sess "github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -984,5 +985,55 @@ func TestReadAfterACursorHasNoDefaultLimit(t *testing.T) {
 	}
 	if out, code = h.cli("session", "read", "--after", "0", "--limit", "0", session.ID); code != 0 {
 		t.Fatalf("--limit 0 with --after: %s", out)
+	}
+}
+
+// Everything after S is the message, with or without a -- in front of it.
+func TestSendTakesDashAfterTheSession(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("first")
+	h.waitFor(session.ID, sess.StatusCompleted)
+	for _, args := range [][]string{{session.ID, "--", "-x"}, {session.ID, "--", "--"}, {"--", session.ID, "-y"}, {session.ID, "--json"}} {
+		if out, code := h.main(append([]string{"session", "send", "--state-dir", h.state}, args...)...); code != 0 {
+			t.Fatalf("send %q: %s", args, out)
+		}
+		h.waitFor(session.ID, sess.StatusCompleted)
+		want := "echo " + args[len(args)-1]
+		deadline := time.Now().Add(15 * time.Second)
+		for !slices.ContainsFunc(h.transcript(session.ID).Events, func(e engine.Event) bool { return e.Text == want }) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%q never arrived: %+v", want, h.transcript(session.ID).Events)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if out, code := h.main("session", "send", "--state-dir", h.state, session.ID, "--", "a", "b"); code == 0 || !strings.Contains(out, "usage:") {
+		t.Fatalf("too many arguments: %d %s", code, out)
+	}
+}
+
+// A note in Long must not push out what the command does.
+func TestHelpKeepsTheDescription(t *testing.T) {
+	h := newHarness(t)
+	for args, want := range map[string]string{"new": "start a session", "session send": "send a message and print its receipt"} {
+		out, code := h.main(append(strings.Fields(args), "--help")...)
+		if code != 0 || !strings.HasPrefix(out, want) {
+			t.Fatalf("%s --help: %d %s", args, code, out)
+		}
+	}
+}
+
+func TestGroupHelpRefusesAnUnknownTopic(t *testing.T) {
+	h := newHarness(t)
+	for _, group := range []string{"session", "cli"} {
+		if out, code := h.main(group, "help", "bogus"); code == 0 || !strings.Contains(out, "unknown help topic") {
+			t.Fatalf("%s help bogus: %d %s", group, code, out)
+		}
+		if out, code := h.main(group, "help"); code != 0 {
+			t.Fatalf("%s help: %d %s", group, code, out)
+		}
+	}
+	if out, code := h.main("session", "help", "send"); code != 0 || !strings.Contains(out, "send a message") {
+		t.Fatalf("session help send: %d %s", code, out)
 	}
 }

@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -172,5 +173,29 @@ func TestReadTailFetchesLittle(t *testing.T) {
 	}
 	if _, err = Read(ctx, db, ReadParams{Ref: ref, After: 1, Tail: 1}); err == nil {
 		t.Fatal("a tail after a cursor was accepted")
+	}
+}
+
+// The queued command says the version it needs, so an old daemon can tell.
+func TestDispatchStampsTheVersion(t *testing.T) {
+	db := memstore.New()
+	if err := db.Heartbeat(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command store.Command
+		want    int
+	}{{store.Command{Kind: "stop", ID: "x"}, 1}, {store.Command{Kind: "run", Fork: true}, 2}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		_, _ = Dispatch(ctx, db, "m", tc.command)
+		cancel()
+		_, payload, err := db.Claim(context.Background(), "m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got store.Command
+		if err = json.Unmarshal(payload, &got); err != nil || got.Version != tc.want {
+			t.Fatalf("%s: %s, %v", tc.command.Kind, payload, err)
+		}
 	}
 }

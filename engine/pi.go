@@ -269,6 +269,10 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		held = newPiHeld()
 	}
 	t := &piTurn{held: held, sink: sink, native: req.Resume, done: make(chan struct{})}
+	if req.Fork {
+		// Resume names the source here. The fork's own ID comes from get_state.
+		t.native = ""
+	}
 	args := []string{"--mode", "rpc"}
 	switch {
 	case req.Fork:
@@ -316,6 +320,8 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 			_ = rpc.stdin.Close()
 			return nil, err
 		}
+	} else if req.Fork {
+		t.adoptForkID(ctx, rpc)
 	}
 	done := make(chan Result, 1)
 	go func() {
@@ -386,6 +392,24 @@ func (t *piTurn) result(req Request, procErr error) Result {
 
 // begin reads the session ID and sends the prompt. Cold startup is bounded; a caller's
 // cancellation still ends it sooner.
+// adoptForkID asks for the ID of a fork whose first worker died before saving it. Without
+// it the next turn would branch from the source again and lose this turn. Failing here
+// must not end a turn that is running well, so that is the worst it costs.
+func (t *piTurn) adoptForkID(ctx context.Context, rpc *rpcConn) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var state struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := rpc.call(ctx, "get_state", nil, &state); err != nil || state.SessionID == "" {
+		return
+	}
+	t.mu.Lock()
+	t.native = state.SessionID
+	t.mu.Unlock()
+	t.sink.NativeID(state.SessionID)
+}
+
 func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []map[string]string) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -421,7 +445,9 @@ func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []
 		}
 		t.held.setSession(state.SessionID, state.Model.ID, state.Model.ContextWindow)
 	}
-	t.sink.NativeID(native)
+	if native != "" {
+		t.sink.NativeID(native)
+	}
 	params := map[string]any{"message": req.Prompt}
 	if len(images) > 0 {
 		params["images"] = images

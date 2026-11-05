@@ -56,3 +56,15 @@ func TestStoredWordsReadBackAsTheStatus(t *testing.T) {
 		}
 	}
 }
+
+// Only what needs a newer daemon asks for one.
+func TestCommandRequiredVersion(t *testing.T) {
+	for _, kind := range []string{"run", "send", "compact", "stop"} {
+		if got := (Command{Kind: kind}).RequiredVersion(); got != 1 {
+			t.Errorf("%s = %d", kind, got)
+		}
+	}
+	if got := (Command{Kind: "run", Fork: true}).RequiredVersion(); got != 2 || got > CommandVersion {
+		t.Errorf("fork = %d, newest = %d", got, CommandVersion)
+	}
+}

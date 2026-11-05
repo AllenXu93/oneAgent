@@ -631,3 +631,79 @@ func TestFailedForkTurnForksAgain(t *testing.T) {
 		}
 	}
 }
+
+// A finished session on a native ID must not hide a later one that is still running.
+func TestResumeRefusedBehindAFinishedSession(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	params := func(prompt string) RunParams {
+		return RunParams{Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Resume: "native-1", Prompt: prompt}
+	}
+	finished, err := h.manager.Run(ctx, params("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(finished.ID, StatusCompleted)
+	running, err := h.manager.Run(ctx, params("hang"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = h.manager.Stop(ctx, running.ID) })
+	if _, err = h.manager.Run(ctx, params("third")); !errors.Is(err, ErrBusy) {
+		t.Fatalf("err = %v", err)
+	}
+	fork := params("fork")
+	fork.Fork = true
+	if _, err = h.manager.Run(ctx, fork); !errors.Is(err, ErrBusy) {
+		t.Fatalf("fork: err = %v", err)
+	}
+}
+
+// Branching again after a failed first turn checks the source like the first time did.
+func TestForkRetryChecksTheSource(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	failing := filepath.Join(filepath.Dir(h.fake), "claude-failing")
+	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := h.manager.Run(ctx, RunParams{Engine: "claude", Bin: failing, CWD: filepath.Dir(failing), Resume: "native-1", Fork: true, Prompt: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(fork.ID, StatusFailed)
+	running, err := h.manager.Run(ctx, RunParams{Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Resume: "native-1", Prompt: "hang"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.send(fork.ID, "second"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("retry while the source runs: %v", err)
+	}
+	if got, err := h.manager.Get(ctx, fork.ID); err != nil || len(got.Queue) != 0 || got.Status != StatusFailed {
+		t.Fatalf("a refused retry changed the session: %+v, %v", got, err)
+	}
+	if _, err = h.manager.Stop(ctx, running.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.send(fork.ID, "second"); err != nil {
+		t.Fatalf("retry once the source is idle: %v", err)
+	}
+	h.waitFor(fork.ID, StatusFailed)
+}
+
+// A fork never takes its source's ID as its own, whatever a driver reports.
+func TestForkIgnoresItsSourcesID(t *testing.T) {
+	s := Session{ForkedFrom: "parent"}
+	for _, id := range []string{"parent", ""} {
+		if s.setNativeID(id); s.NativeID != "" {
+			t.Fatalf("after %q: %q", id, s.NativeID)
+		}
+	}
+	if s.setNativeID("own"); s.NativeID != "own" {
+		t.Fatalf("own ID not saved: %q", s.NativeID)
+	}
+	plain := Session{}
+	if plain.setNativeID("n"); plain.NativeID != "n" {
+		t.Fatalf("plain session: %q", plain.NativeID)
+	}
+}

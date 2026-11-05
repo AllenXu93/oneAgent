@@ -210,7 +210,7 @@ in_progress ──► completed
 
 - 持久化实体带 `version`（整数，从 1 开始）：`metadata.json`、`store.Command`。transcript 的版本由 `metadata.json` 决定。
 - 读到**高于**本机的版本：拒绝（`oa_unsupported_version`），不得猜字段。**低于**：按已知规则升级（`NormalizeType` / `NormalizeStatus` 是这类规则）。
-- 加字段兼容；改语义、单位、枚举值是破坏性变更，必须升版本。`store.Command` 版本 2 增加 `fork`：旧 daemon 必须拒绝这条命令，否则会把分叉当成普通续聊、写进原会话。
+- 加字段兼容；改语义、单位、枚举值是破坏性变更，必须升版本。`store.Command` 版本 2 增加 `fork`：旧 daemon 必须拒绝这条命令，否则会把分叉当成普通续聊、写进原会话。只有带 `fork` 的命令标记版本 2，其余仍是 1，所以滚动升级期间旧 daemon 还能执行 `stop` 等命令。
 - 若将来有 HTTP 传输，协议版本与数据版本分开编号，并在每条响应里回显。
 
 ## 7. 幂等与并发

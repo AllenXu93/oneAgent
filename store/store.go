@@ -282,9 +282,19 @@ type Transcript struct {
 	Pending []engine.Event `json:"pending,omitempty"`
 }
 
-// CommandVersion is the format of Command. A daemon refuses a higher one. Version 2
-// added Fork; an older daemon would silently run the command as a plain resume.
+// CommandVersion is the newest format of Command this program understands. A daemon
+// refuses a higher one. Version 2 added Fork; an older daemon would silently run the
+// command as a plain resume.
 const CommandVersion = 2
+
+// RequiredVersion is the lowest format that can carry this command. A command says this
+// rather than CommandVersion, so an older daemon still takes what it can run correctly.
+func (c Command) RequiredVersion() int {
+	if c.Fork {
+		return 2
+	}
+	return 1
+}
 
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.

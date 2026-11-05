@@ -46,9 +46,12 @@ func addGroupHelp(group *cobra.Command) {
 		Short:  "help about any command",
 		Hidden: true,
 		RunE: func(_ *cobra.Command, args []string) error {
-			target, _, err := group.Find(args)
+			target, rest, err := group.Find(args)
 			if err != nil {
 				return err
+			}
+			if len(rest) > 0 {
+				return fmt.Errorf("unknown help topic %q for %q", rest[0], target.CommandPath())
 			}
 			// Running the group's own -h initializes this; reaching it through "help"
 			// does not, and its help would then differ by the -h flag.
