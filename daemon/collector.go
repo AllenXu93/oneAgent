@@ -62,6 +62,13 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		return err
 	}
 	if have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) {
+		// The title can change without the file: agy names a conversation in a side
+		// database when a turn ends, which would otherwise wait for the next turn.
+		if !have.Excluded && source.Title != "" && source.Title != have.Meta.Title {
+			have.Meta.Title = source.Title
+			step := local.Step{Path: source.Path, Offset: have.Offset, Meta: have.Meta, Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime()}
+			return d.db.Commit(ctx, key, step)
+		}
 		return nil
 	}
 	if have.Excluded && d.cfg.Excluded(have.Meta.CWD) {

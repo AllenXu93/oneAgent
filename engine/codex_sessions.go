@@ -49,12 +49,72 @@ func (codexSessions) Discover(root string) ([]SessionFile, error) {
 			return nil
 		})
 	}
+	titles := codexTitles(root)
+	for id, file := range byID {
+		file.Title = titles[id]
+		byID[id] = file
+	}
 	files := make([]SessionFile, 0, len(byID))
 	for _, file := range byID {
 		files = append(files, file)
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].NativeID < files[j].NativeID })
 	return files, nil
+}
+
+// codexTitles reads the name codex gives a thread. The desktop app keeps its current
+// catalog in sqlite/codex*.db; older versions kept a name and the first message in
+// state_*.sqlite. Either store may be missing, and a title is a nicety: any failure
+// means no name, and the first user message names the session instead.
+func codexTitles(root string) map[string]string {
+	out := map[string]string{}
+	states, _ := filepath.Glob(filepath.Join(root, "state_*.sqlite"))
+	for _, path := range states {
+		db, err := openEngineDB(path)
+		if err != nil {
+			continue
+		}
+		rows, err := db.Query(`SELECT id, coalesce(name, ''), title FROM threads`)
+		if err != nil {
+			rows, err = db.Query(`SELECT id, '', title FROM threads`)
+		}
+		if err == nil {
+			for rows.Next() {
+				var id, name, title string
+				if rows.Scan(&id, &name, &title) != nil || id == "" {
+					continue
+				}
+				if name != "" {
+					title = name
+				}
+				if title != "" {
+					out[id] = Title(title)
+				}
+			}
+			rows.Close()
+		}
+		_ = db.Close()
+	}
+	// The catalog is newer, so its name replaces the older store's.
+	catalogs, _ := filepath.Glob(filepath.Join(root, "sqlite", "codex*.db"))
+	for _, path := range catalogs {
+		db, err := openEngineDB(path)
+		if err != nil {
+			continue
+		}
+		rows, err := db.Query(`SELECT thread_id, display_title FROM local_thread_catalog`)
+		if err == nil {
+			for rows.Next() {
+				var id, title string
+				if rows.Scan(&id, &title) == nil && id != "" && title != "" {
+					out[id] = Title(title)
+				}
+			}
+			rows.Close()
+		}
+		_ = db.Close()
+	}
+	return out
 }
 
 type zstdFile struct {

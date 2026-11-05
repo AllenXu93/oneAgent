@@ -54,6 +54,10 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 	if source.CWD != "" {
 		meta.CWD = source.CWD
 	}
+	// The name the CLI keeps for the session outranks a title read from its file.
+	if source.Title != "" {
+		meta.Title = source.Title
+	}
 	driver, err := engine.Lookup(source.Engine)
 	if err != nil {
 		return nil, offset, err

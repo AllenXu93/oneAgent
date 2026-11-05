@@ -111,6 +111,26 @@ func TestReadAgy(t *testing.T) {
 	}
 }
 
+// The name the CLI keeps for a session outranks a title read from its file, and a read
+// without one leaves the name it already gave.
+func TestReadPrefersTheSourceTitle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	writeFile(t, path, agySample)
+	var meta Meta
+	if _, _, err := Read(Source{Engine: "agy", Path: path, Title: "Casual Greeting"}, 0, 100, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Title != "Casual Greeting" {
+		t.Fatalf("title = %q", meta.Title)
+	}
+	if _, _, err := Read(Source{Engine: "agy", Path: path}, 0, 100, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Title != "Casual Greeting" {
+		t.Fatalf("title after a read without one = %q", meta.Title)
+	}
+}
+
 func TestReadIsIncrementalAndLeavesPartialLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	first := `{"type":"user","message":{"content":"one"}}` + "\n"

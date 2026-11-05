@@ -24,15 +24,52 @@ func (agySessions) Discover(root string) ([]SessionFile, error) {
 		return nil, nil
 	}
 	workspaces := agyWorkspaces(root)
+	titles := agyTitles(root)
 	var files []SessionFile
 	for _, entry := range entries {
 		path := filepath.Join(root, "brain", entry.Name(), ".system_generated", "logs", "transcript.jsonl")
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		files = append(files, SessionFile{NativeID: entry.Name(), Path: path, CWD: workspaces[entry.Name()]})
+		id := entry.Name()
+		files = append(files, SessionFile{NativeID: id, Path: path, CWD: workspaces[id], Title: titles[id]})
 	}
 	return files, nil
+}
+
+// agyTitles reads the name agy gives each conversation. Its summaries database is the
+// only place a session has one; a title appears after the first turn ends, so a session
+// may have none yet, and an aborted one keeps only the preview agy recorded from the
+// first request.
+func agyTitles(root string) map[string]string {
+	out := map[string]string{}
+	path := filepath.Join(root, "conversation_summaries.db")
+	if _, err := os.Stat(path); err != nil {
+		return out
+	}
+	db, err := openEngineDB(path)
+	if err != nil {
+		return out
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT conversation_id, title, preview FROM conversation_summaries`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, title, preview string
+		if rows.Scan(&id, &title, &preview) != nil {
+			continue
+		}
+		if title == "" {
+			title = preview
+		}
+		if id != "" && title != "" {
+			out[id] = Title(title)
+		}
+	}
+	return out
 }
 
 func agyWorkspaces(root string) map[string]string {

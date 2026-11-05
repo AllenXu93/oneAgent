@@ -31,6 +31,9 @@ type SessionFile struct {
 	Path     string
 	// CWD is set when it comes from outside the session file.
 	CWD string
+	// Title is the name the CLI gives the session outside the session file, when it
+	// keeps one. A title read from the file is the fallback.
+	Title string
 	// Compressed means the file's size says nothing about offsets into its content.
 	Compressed bool
 }
