@@ -160,6 +160,7 @@ func dispatchValue(machine string, command store.Command, opts *options, target 
 type listFilters struct {
 	Active    bool
 	Managed   bool
+	Archived  bool
 	Engine    string
 	CWD       string
 	Workspace string
@@ -183,20 +184,20 @@ func searchRemote(machine string, limit int, query, engineName, dir string, opts
 		if len(rows) > limit {
 			rows = rows[:limit]
 		}
-		return printSessionRows(rows, total, false, true, "raise --limit to see more", opts, stdout)
+		return printSessionRows(rows, total, false, false, true, "raise --limit to see more", opts, stdout)
 	})
 }
 
-func listRemote(machine string, limit int, filters listFilters, opts *options, stdout io.Writer) error {
+func listRemote(machine string, limit int, filters listFilters, all bool, opts *options, stdout io.Writer) error {
 	return withStore(opts, func(ctx context.Context, db store.Store) error {
 		rows, total, err := fleet.List(ctx, db, store.SessionQuery{
 			Machine: machine, Limit: limit, Active: filters.Active, Managed: filters.Managed, Engine: filters.Engine, CWD: filters.CWD,
-			Workspace: filters.Workspace,
+			Workspace: filters.Workspace, Archived: filters.Archived,
 		})
 		if err != nil {
 			return err
 		}
-		return printSessionRows(rows, total, true, true, "", opts, stdout)
+		return printSessionRows(rows, total, all, filters.Archived, true, "", opts, stdout)
 	})
 }
 
@@ -280,12 +281,12 @@ func listAll(limit int, filters listFilters, all bool, opts *options, stdout, st
 	defer db.Close()
 	rows, total, err := manager.ListMerged(context.Background(), db, session.ListOptions{
 		Limit: limit, Active: filters.Active, Engine: filters.Engine, CWD: filters.CWD,
-		Workspace: filters.Workspace,
+		Workspace: filters.Workspace, Archived: filters.Archived,
 	})
 	if err != nil {
 		return err
 	}
-	return printSessionRows(rows, total, all, false, "", opts, stdout)
+	return printSessionRows(rows, total, all, filters.Archived, false, "", opts, stdout)
 }
 
 func showLocal(name string, opts *options, stdout, stderr io.Writer) error {

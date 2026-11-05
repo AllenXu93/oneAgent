@@ -67,7 +67,10 @@ type Session struct {
 	CWD     string `json:"cwd"`
 	// Workspace is the named workspace this session was started in, if any.
 	Workspace string `json:"workspace,omitempty"`
-	Binary    string `json:"binary"`
+	// Archived keeps the session out of lists until --archived asks for it. Its files
+	// stay where they are.
+	Archived bool   `json:"archived,omitempty"`
+	Binary   string `json:"binary"`
 	// Model and Effort are what every later turn asks for. run, set and send --model
 	// change them. Effort is on the unified scale.
 	Model  string `json:"model,omitempty"`

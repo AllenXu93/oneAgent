@@ -165,6 +165,45 @@ func TestIdleStatusReadsAsCompleted(t *testing.T) {
 }
 
 // ListMerged keeps one engine and one directory tree, judged by the CWD each row records.
+// Archiving hides a session from the normal lists; asking for archived ones brings it
+// back, whether it is managed or collected.
+func TestListMergedHidesArchived(t *testing.T) {
+	dir, err := os.MkdirTemp("", "oa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	m, err := NewManager(Options{StateDir: filepath.Join(dir, "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := Session{Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work", NativeID: "n1", Status: StatusCompleted}
+	if err = createSession(m.root, &shown); err != nil {
+		t.Fatal(err)
+	}
+	put := Session{Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work", NativeID: "n2", Status: StatusCompleted, Archived: true}
+	if err = createSession(m.root, &put); err != nil {
+		t.Fatal(err)
+	}
+	db := memstore.New()
+	collected := store.Session{
+		Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: "n3"}, CWD: "/work",
+		Status: store.StatusCompleted, Archived: true, Updated: time.Now().UTC(),
+	}
+	if err = db.WriteBatch(context.Background(), collected, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, _, err := m.ListMerged(context.Background(), db, ListOptions{Limit: 10})
+	if err != nil || len(rows) != 1 || rows[0].NativeID != "n1" {
+		t.Fatalf("list: %+v, %v", rows, err)
+	}
+	rows, _, err = m.ListMerged(context.Background(), db, ListOptions{Limit: 10, Archived: true})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("list --archived: %+v, %v", rows, err)
+	}
+}
+
 func TestListMergedFiltersOnEngineAndDirectory(t *testing.T) {
 	dir, err := os.MkdirTemp("", "oa")
 	if err != nil {

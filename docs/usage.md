@@ -120,7 +120,7 @@ demo  completed  claude  11-05 12:07  5b3bfe0b974a78a5b1ded047  /tmp/demo
 
 第一列是名称：`--name` 指定的值；没指定时用第一段任务的第一行（`title`）。第二、三列是状态和引擎。
 
-默认把两类 session 合在一起，按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 放开到 100 行（`--limit N` 自己定），`--active` 只看运行中或在等回答的（放弃的旧会话不算），`--managed` 只看 oneagent 拉起的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎：
+默认把两类 session 合在一起，只显示运行中或在等回答的（放弃的旧会话不算），按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 显示所有状态，最多 100 行（`--limit N` 自己定），`--managed` 只看 oneagent 拉起的，`--archived` 只看归档过的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎：
 
 ```sh
 oneagent session list --cwd ~/work --engine claude
@@ -146,6 +146,17 @@ oneagent session search --cwd ~/work --engine codex "panic"
 | `cancelled` | 已取消，不能再 `send`；续聊用 `new --resume` |
 
 `stop` 对已经结束的 session 是 no-op：终态不会被改写。
+
+想从列表里收起来又不想删的，用 `session archive`。归档只改可见性：默认列表和 `--all` 都不再显示它，`session list --archived` 可以再看到，`session unarchive` 放回列表；会话文件、事件和状态都不动，也不会停止正在跑的会话。S 可以是托管 ID，也可以是 `engine:native_id`：
+
+```sh
+oneagent session archive 5b3bfe0b974a78a5b1ded047
+oneagent session archive claude:c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf
+oneagent session list --archived
+oneagent session unarchive 5b3bfe0b974a78a5b1ded047
+```
+
+归档标记会随会话行同步到共享库（有 uploader 时），所以 `session list --remote --archived` 看到的结果一致。
 
 ### 查看详情
 

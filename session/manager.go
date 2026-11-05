@@ -542,6 +542,22 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 	return SendResult{ID: id, Mode: mode}, nil
 }
 
+// Archive puts a session away, or brings it back: an archived session stays out of the
+// lists until --archived asks for it, but nothing is stopped or deleted.
+func (m *Manager) Archive(ctx context.Context, id string, archived bool) (Session, error) {
+	session, err := readSession(m.root, id)
+	if err != nil {
+		return Session{}, err
+	}
+	if session.Archived != archived {
+		session.Archived = archived
+		if err = writeSession(m.root, session); err != nil {
+			return Session{}, err
+		}
+	}
+	return session, nil
+}
+
 // Terminal reports whether a status is the end of a turn: it never changes again.
 func Terminal(status string) bool {
 	switch status {

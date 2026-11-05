@@ -19,6 +19,7 @@ import (
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
 )
 
 // sessionCommand is the group of commands that act on one session or list them.
@@ -42,6 +43,8 @@ func sessionCommand(opts *options) *cobra.Command {
 		setCommand(opts),
 		compactCommand(opts),
 		stopCommand(opts),
+		archiveCommand(opts, false),
+		archiveCommand(opts, true),
 	)
 	addGroupHelp(cmd)
 	return cmd
@@ -186,12 +189,12 @@ func readPrompt(args []string, file string) (string, error) {
 }
 
 func listCommand(opts *options) *cobra.Command {
-	var all, managed, active, remote bool
+	var all, managed, archived, remote bool
 	var machine, engineName, cwd, workspaceName string
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "list recent sessions",
+		Short: "list active sessions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
@@ -207,9 +210,6 @@ func listCommand(opts *options) *cobra.Command {
 					return err
 				}
 			}
-			if all && remote {
-				return errors.New("pass either --all or --remote")
-			}
 			if limit <= 0 {
 				return errors.New("--limit must be positive")
 			}
@@ -217,9 +217,15 @@ func listCommand(opts *options) *cobra.Command {
 			if all && !cmd.Flags().Changed("limit") {
 				rows = 100
 			}
-			filters := listFilters{Active: active, Managed: managed, Engine: engineName, CWD: dir, Workspace: workspaceName}
+			// Running sessions are what a bare list shows; --all lifts that. --archived
+			// is about the archive as a whole, so it does not narrow to running sessions
+			// on its own.
+			filters := listFilters{
+				Active: !all && !archived, Managed: managed, Archived: archived,
+				Engine: engineName, CWD: dir, Workspace: workspaceName,
+			}
 			if remote {
-				return listRemote(machine, rows, filters, opts, stdout)
+				return listRemote(machine, rows, filters, all, opts, stdout)
 			}
 			if filters.Managed {
 				manager, err := newManager(opts, false)
@@ -228,20 +234,20 @@ func listCommand(opts *options) *cobra.Command {
 				}
 				found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{
 					Limit: rows, Active: filters.Active, Managed: true, Engine: filters.Engine, CWD: filters.CWD,
-					Workspace: filters.Workspace,
+					Workspace: filters.Workspace, Archived: filters.Archived,
 				})
 				if err != nil {
 					return err
 				}
-				return printSessionRows(found, total, all, false, "", opts, stdout)
+				return printSessionRows(found, total, all, filters.Archived, false, "", opts, stdout)
 			}
 			return listAll(rows, filters, all, opts, stdout, stderr)
 		},
 	}
 	flags := cmd.Flags()
-	flags.BoolVar(&all, "all", false, "show history: up to 100 rows (or --limit)")
+	flags.BoolVar(&all, "all", false, "show every status, not just running sessions")
 	flags.BoolVar(&managed, "managed", false, "only sessions started by oneagent")
-	flags.BoolVar(&active, "active", false, "only sessions running or waiting for an answer")
+	flags.BoolVar(&archived, "archived", false, "only sessions that were put away with session archive")
 	flags.BoolVar(&remote, "remote", false, "read the database")
 	flags.StringVar(&machine, "machine", "", "only this machine (with --remote)")
 	flags.StringVar(&engineName, "engine", "", strings.Join(engine.IDs(), "|"))
@@ -305,7 +311,7 @@ func searchCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printSessionRows(rows, total, false, false, "raise --limit to see more", opts, stdout)
+			return printSessionRows(rows, total, false, false, false, "raise --limit to see more", opts, stdout)
 		},
 	}
 	flags := cmd.Flags()
@@ -320,7 +326,7 @@ func searchCommand(opts *options) *cobra.Command {
 // printSessionRows writes the list table. The first columns are the name, the status and
 // the engine; remote rows are named by their full address. hint replaces the default
 // note below the table when some rows were left out.
-func printSessionRows(rows []store.Session, total int, all, remote bool, hint string, opts *options, stdout io.Writer) error {
+func printSessionRows(rows []store.Session, total int, all, archived, remote bool, hint string, opts *options, stdout io.Writer) error {
 	if opts.json {
 		return output(rows, opts, stdout)
 	}
@@ -357,13 +363,16 @@ func printSessionRows(rows []store.Session, total int, all, remote bool, hint st
 		table = append(table, row)
 	}
 	printTable(stdout, header, table)
+	if len(rows) == 0 && !all && !archived && hint == "" {
+		fmt.Fprintln(stdout, "-- no active sessions; use --all to include finished ones")
+	}
 	if total > len(rows) {
 		if hint != "" {
 			fmt.Fprintf(stdout, "-- showing %d of %d sessions; %s\n", len(rows), total, hint)
-		} else if all {
+		} else if all || archived {
 			fmt.Fprintf(stdout, "-- showing %d of %d sessions; raise --limit to see more\n", len(rows), total)
 		} else {
-			fmt.Fprintf(stdout, "-- showing %d of %d sessions; use --all for history, --active for running, --managed for sessions started by oneagent\n", len(rows), total)
+			fmt.Fprintf(stdout, "-- showing %d of %d sessions; use --all for every status, --managed for sessions started by oneagent\n", len(rows), total)
 		}
 	}
 	return nil
@@ -598,6 +607,54 @@ func stopCommand(opts *options) *cobra.Command {
 	return cmd
 }
 
+// archiveCommand builds archive and unarchive. Archiving only hides a session from the
+// lists; nothing is stopped or deleted. S is a managed ID or engine:native_id.
+func archiveCommand(opts *options, undo bool) *cobra.Command {
+	use, short := "archive S", "put a session away; it stays out of the lists"
+	if undo {
+		use, short = "unarchive S", "bring an archived session back to the lists"
+	}
+	return &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			ctx := context.Background()
+			id := args[0]
+			manager, db, err := openLocal(opts, stderr)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			if store.IsLocalRef(id) {
+				ref, err := store.ParseLocalRef(id)
+				if err != nil {
+					return err
+				}
+				if err = db.SetArchived(ctx, local.Key{Engine: ref.Engine, NativeID: ref.NativeID}, !undo); err != nil {
+					return err
+				}
+				row, err := db.GetSession(ctx, ref)
+				if err != nil {
+					return err
+				}
+				return output(row, opts, stdout)
+			}
+			found, err := manager.Archive(ctx, id, !undo)
+			if err != nil {
+				return err
+			}
+			// A managed session may also have a collected row; keep it in step so the
+			// shared database knows too. A session never collected has no row.
+			if found.NativeID != "" {
+				_ = db.SetArchived(ctx, local.Key{Engine: found.Engine, NativeID: found.NativeID}, !undo)
+			}
+			return printSession(found, opts, stdout)
+		},
+	}
+}
+
 // printSession shows one session as labeled lines. --json gives the whole structure.
 func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	if opts.json {
@@ -614,6 +671,9 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	line("title", s.Title)
 	line("engine", s.Engine)
 	line("status", s.Status)
+	if s.Archived {
+		line("archived", "true")
+	}
 	line("cwd", s.CWD)
 	line("workspace", s.Workspace)
 	line("model", firstNonEmpty(s.ModelUsed, s.Model))

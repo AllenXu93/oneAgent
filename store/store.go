@@ -145,6 +145,9 @@ type Session struct {
 	// Owner names the host that keeps this session's content itself, such as "senate".
 	// A Sink gets the row and no events for an owned session.
 	Owner string `json:"owner,omitempty"`
+	// Archived keeps the session out of the lists until it is asked for by name. The
+	// session and its events are kept.
+	Archived bool `json:"archived,omitempty"`
 }
 
 // IsActive reports whether the session is running or waiting for an answer. An incomplete
@@ -156,6 +159,7 @@ func (s Session) IsActive() bool {
 // SessionQuery selects sessions: Machine empty means all machines, and Limit zero means
 // all rows. Active keeps those for which Session.IsActive holds, Managed those oneagent
 // runs, Engine those of one engine, and CWD that directory and everything below it.
+// Archived keeps only archived sessions; without it they are left out.
 type SessionQuery struct {
 	Machine   string
 	Limit     int
@@ -164,6 +168,7 @@ type SessionQuery struct {
 	Engine    string
 	CWD       string
 	Workspace string
+	Archived  bool
 }
 
 // ParseLocalRef reads engine:native_id, the way a session collected on this machine is

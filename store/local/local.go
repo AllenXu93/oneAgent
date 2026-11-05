@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	excluded     INTEGER NOT NULL DEFAULT 0,
 	cwd          TEXT NOT NULL DEFAULT '',
 	workspace    TEXT NOT NULL DEFAULT '',
+	archived     INTEGER NOT NULL DEFAULT 0,
 	title        TEXT NOT NULL DEFAULT '',
 	model        TEXT NOT NULL DEFAULT '',
 	effort       TEXT NOT NULL DEFAULT '',
@@ -116,8 +117,12 @@ func Open(dir, machine string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
-	// A database written before workspaces existed gets the column here.
+	// A database written before workspaces or archives existed gets the columns here.
 	if err = ensureColumn(db, "sessions", "workspace", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	if err = ensureColumn(db, "sessions", "archived", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -357,6 +362,25 @@ func (s *Store) RecordManaged(ctx context.Context, key Key, managedID, status st
 	return err
 }
 
+// SetArchived puts a session away or brings it back and marks the row for upload, so the
+// Sink sees the new flag. A session that was never collected cannot be archived here.
+func (s *Store) SetArchived(ctx context.Context, key Key, archived bool) error {
+	tag, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET archived = ?, row_dirty = row_dirty + 1 WHERE engine = ? AND native_id = ?`,
+		archived, key.Engine, key.NativeID)
+	if err != nil {
+		return err
+	}
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("no session %s:%s in the local store", key.Engine, key.NativeID)
+	}
+	return nil
+}
+
 // SetOwner marks a session's content as kept by a host, such as "senate", which calls
 // it once it has the session's native ID. From then on the Sink gets the session's row
 // and no events. What was uploaded before is removed through the outbox, which also
@@ -386,17 +410,19 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	})
 }
 
-const sessionColumns = `engine, native_id, cwd, title, started, updated, model, effort, managed_id, state, status, owner, workspace`
+const sessionColumns = `engine, native_id, cwd, title, started, updated, model, effort, managed_id, state, status, owner, workspace, archived`
 
 type scanner interface{ Scan(...any) error }
 
 func (s *Store) scan(row scanner) (store.Session, error) {
 	var out store.Session
 	var started, updated int64
-	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace)
+	var archived int
+	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &archived)
 	if err != nil {
 		return out, err
 	}
+	out.Archived = archived != 0
 	out.Machine = s.machine
 	out.Address = out.Ref.String()
 	out.Status = store.NormalizeStatus(out.Status)
@@ -601,10 +627,12 @@ func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
 	for rows.Next() {
 		var d Dirty
 		var started, updated int64
+		var archived int
 		r := &d.Row
-		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &d.Uploaded, &d.Gen); err != nil {
+		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &archived, &d.Uploaded, &d.Gen); err != nil {
 			return nil, err
 		}
+		r.Archived = archived != 0
 		r.Machine, r.Address, r.Updated = s.machine, r.Ref.String(), fromNano(updated)
 		r.Status = store.NormalizeStatus(r.Status)
 		if started != 0 {

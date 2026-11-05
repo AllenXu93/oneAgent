@@ -160,7 +160,7 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 		return nil, 0, err
 	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
-		return (q.Active && !row.IsActive()) || (q.Managed && row.ManagedID == "") ||
+		return (q.Active && !row.IsActive()) || (q.Archived != row.Archived) || (q.Managed && row.ManagedID == "") ||
 			(q.Engine != "" && row.Engine != q.Engine) || !store.UnderDir(row.CWD, q.CWD) ||
 			(q.Workspace != "" && row.Workspace != q.Workspace)
 	})

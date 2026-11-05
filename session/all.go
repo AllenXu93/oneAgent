@@ -24,6 +24,8 @@ type ListOptions struct {
 	CWD string
 	// Workspace keeps only sessions that belong to this named workspace.
 	Workspace string
+	// Archived keeps only archived sessions; without it they are left out.
+	Archived bool
 }
 
 // ListMerged returns the managed sessions together with the sessions collected into
@@ -64,6 +66,7 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
 		return (opts.Active && !row.IsActive()) ||
+			(opts.Archived != row.Archived) ||
 			(opts.Engine != "" && row.Engine != opts.Engine) ||
 			(opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD)) ||
 			(opts.Workspace != "" && row.Workspace != opts.Workspace)
@@ -96,6 +99,8 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 		row := &rows[i]
 		// The reason belongs to the status: what the native file suggested no longer applies.
 		row.ManagedID, row.Status, row.IncompleteReason = s.ID, s.Status, s.IncompleteReason
+		// Either side can have put it away; only clearing both brings it back.
+		row.Archived = row.Archived || s.Archived
 		row.Title = firstOf(s.Name, s.Title, row.Title)
 		row.Effort = firstOf(row.Effort, s.EffortUsed, s.Effort)
 		if s.Workspace != "" {
@@ -115,6 +120,7 @@ func rowOf(s Session) store.Session {
 		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
 		Model: firstOf(s.ModelUsed, s.Model), Effort: firstOf(s.EffortUsed, s.Effort),
 		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,
+		Archived: s.Archived,
 	}
 	row.Address = row.Ref.String()
 	return row

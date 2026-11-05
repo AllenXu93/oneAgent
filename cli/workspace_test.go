@@ -76,7 +76,7 @@ func TestNewInWorkspace(t *testing.T) {
 		t.Fatalf("started in %q (workspace %q), want %q in w", started.CWD, started.Workspace, realPath(t, dir))
 	}
 
-	out, code = h.cli("session", "list", "--workspace", "w")
+	out, code = h.cli("session", "list", "--all", "--workspace", "w")
 	var rows []store.Session
 	if code != 0 || json.Unmarshal([]byte(out), &rows) != nil {
 		t.Fatalf("list: %d %s", code, out)

@@ -49,7 +49,7 @@ func useStore(t *testing.T, db store.Store, url string) {
 func TestRemoteQueries(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db store.Store, url string) {
 		ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
-		row := store.Session{Ref: ref, CWD: "/work", Updated: time.Now().UTC()}
+		row := store.Session{Ref: ref, CWD: "/work", Status: store.StatusInProgress, Updated: time.Now().UTC()}
 		events := []store.Event{{Event: engine.Event{Type: "user", Text: "hello"}}}
 		if err := db.WriteBatch(context.Background(), row, events); err != nil {
 			t.Fatal(err)
@@ -57,6 +57,13 @@ func TestRemoteQueries(t *testing.T) {
 		other := store.Session{Ref: store.Ref{Machine: "a", Engine: "codex", NativeID: "s2"}, CWD: "/elsewhere", Updated: time.Now().UTC()}
 		events = []store.Event{{Event: engine.Event{Type: "tool", Output: "Postgres refused"}}}
 		if err := db.WriteBatch(context.Background(), other, events); err != nil {
+			t.Fatal(err)
+		}
+		put := store.Session{
+			Ref: store.Ref{Machine: "a", Engine: "codex", NativeID: "s3"}, CWD: "/elsewhere",
+			Status: store.StatusCompleted, Archived: true, Updated: time.Now().UTC(),
+		}
+		if err := db.WriteBatch(context.Background(), put, nil); err != nil {
 			t.Fatal(err)
 		}
 		useStore(t, db, url)
@@ -68,8 +75,15 @@ func TestRemoteQueries(t *testing.T) {
 			}
 			return stdout.String()
 		}
-		if out := call("session", "list", "--remote", "--json"); !strings.Contains(out, `"address":"a:claude:s1"`) {
+		// The bare list shows running sessions; --all adds the finished one.
+		if out := call("session", "list", "--remote", "--json"); !strings.Contains(out, `"address":"a:claude:s1"`) || strings.Contains(out, `a:codex:s2`) {
 			t.Fatalf("list: %s", out)
+		}
+		if out := call("session", "list", "--remote", "--all", "--json"); !strings.Contains(out, `"address":"a:claude:s1"`) || !strings.Contains(out, `a:codex:s2`) || strings.Contains(out, `a:codex:s3`) {
+			t.Fatalf("list --all: %s", out)
+		}
+		if out := call("session", "list", "--remote", "--archived", "--json"); !strings.Contains(out, `"address":"a:codex:s3"`) || strings.Contains(out, `a:codex:s2`) {
+			t.Fatalf("list --archived: %s", out)
 		}
 		if out := call("session", "show", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"cwd":"/work"`) {
 			t.Fatalf("show: %s", out)
@@ -80,7 +94,7 @@ func TestRemoteQueries(t *testing.T) {
 		if out := call("session", "list", "--remote", "--json", "--cwd", "/work"); !strings.Contains(out, `"address":"a:claude:s1"`) || strings.Contains(out, `a:codex:s2`) {
 			t.Fatalf("list --cwd: %s", out)
 		}
-		if out := call("session", "list", "--remote", "--json", "--engine", "codex"); !strings.Contains(out, `"address":"a:codex:s2"`) || strings.Contains(out, `a:claude:s1`) {
+		if out := call("session", "list", "--remote", "--all", "--json", "--engine", "codex"); !strings.Contains(out, `"address":"a:codex:s2"`) || strings.Contains(out, `a:claude:s1`) {
 			t.Fatalf("list --engine: %s", out)
 		}
 		if out := call("session", "search", "--remote", "--json", "hello"); !strings.Contains(out, `"address":"a:claude:s1"`) || strings.Contains(out, `a:codex:s2`) {

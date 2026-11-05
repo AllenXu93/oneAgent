@@ -45,6 +45,7 @@
 | `x-oa-origin` | `managed` / collected |
 | `x-oa-error` | 失败原因（仅 `failed`） |
 | `x-oa-next-cursor` | 最近一次读取的续读位置（列表用） |
+| `x-oa-archived` | 已归档：默认列表不含它，`session list --archived` 才显示；内容保留 |
 
 ### 1.3 Turn（UHP Response）
 
@@ -62,7 +63,7 @@
 | `model` / `effort` | 本轮实际使用 |
 | `usage` | token 用量；CLI 不报告时为 `null`，不得伪造 0 |
 | `error` | 仅 `failed` |
-| `incomplete_details.reason` | 仅 `incomplete`：`input_required` / `timeout` / `budget` / `interrupted` |
+| `incomplete_details.reason` | 仅 `incomplete`：`input_required` / `timeout` / `max_steps` / `interrupted` |
 | `created_at` / `completed_at` | `completed_at` 在运行中或未知时为 `null` |
 
 事件从属于 Turn，带 `turn_id`。Turn 的全量状态可由 transcript 推导；`metadata.json` 只保存最近 N 轮的摘要（`x-oa-turns`），transcript 是真相。
@@ -145,7 +146,7 @@ UHP 词表，**终态不可再迁移**：
 ```
 in_progress ──► completed
             ├──► failed
-            ├──► incomplete（input_required / timeout / budget / interrupted）
+            ├──► incomplete（input_required / timeout / max_steps / interrupted）
             └──► cancelled
 ```
 

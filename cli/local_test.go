@@ -60,14 +60,15 @@ func TestListShowsBothSources(t *testing.T) {
 	if len(header) < 3 || header[0] != "NAME" || header[1] != "STATUS" || header[2] != "ENGINE" {
 		t.Fatalf("header = %v", header)
 	}
-	if !strings.Contains(out, "Fix the login bug") || !strings.Contains(out, started.ID) {
+	// Both sessions have finished, so the bare list leaves them out and says how to see them.
+	if strings.Contains(out, "Fix the login bug") || strings.Contains(out, started.ID) || !strings.Contains(out, "use --all") {
 		t.Fatalf("list = %s", out)
 	}
-	if out, code = run("session", "list", "--managed"); code != 0 || !strings.Contains(out, started.ID) || strings.Contains(out, "Fix the login bug") {
-		t.Fatalf("list --managed = %s", out)
+	if out, code = run("session", "list", "--all"); code != 0 || !strings.Contains(out, "Fix the login bug") || !strings.Contains(out, started.ID) {
+		t.Fatalf("list --all = %s", out)
 	}
-	if out, code = run("session", "list", "--active"); code != 0 || strings.Contains(out, "Fix the login bug") || strings.Contains(out, started.ID) {
-		t.Fatalf("list --active = %s", out)
+	if out, code = run("session", "list", "--managed", "--all"); code != 0 || !strings.Contains(out, started.ID) || strings.Contains(out, "Fix the login bug") {
+		t.Fatalf("list --managed --all = %s", out)
 	}
 	if out, code = run("session", "list", "--limit", "0"); code == 0 {
 		t.Fatalf("--limit 0 accepted: %s", out)
@@ -91,8 +92,53 @@ func TestListAllShowsCollectedSessions(t *testing.T) {
 	if out, code = h.cli("session", "list", "--all"); code != 0 || !strings.Contains(out, started.ID) || !strings.Contains(out, `"native_id":"abc"`) {
 		t.Fatalf("list --all with a managed session: %d %s", code, out)
 	}
-	if out, code = h.main("session", "list", "--all", "--remote"); code == 0 {
-		t.Fatalf("--all with --remote accepted: %s", out)
+}
+
+// Archive hides a session from both the plain and the all-status lists; --archived
+// shows it again, and unarchive puts it back.
+func TestArchiveAndUnarchive(t *testing.T) {
+	withHome(t)
+	h := newHarness(t)
+	started := h.run("hello")
+	h.waitFor(started.ID, "completed")
+
+	put := func(args ...string) string {
+		t.Helper()
+		out, code := h.cli(args...)
+		if code != 0 {
+			t.Fatalf("%v: %s", args, out)
+		}
+		return out
+	}
+	if out := put("session", "archive", started.ID); !strings.Contains(out, `"archived":true`) {
+		t.Fatalf("archive: %s", out)
+	}
+	if out := put("session", "list", "--all"); strings.Contains(out, started.ID) {
+		t.Fatalf("archived session listed: %s", out)
+	}
+	if out := put("session", "list", "--archived"); !strings.Contains(out, started.ID) {
+		t.Fatalf("list --archived: %s", out)
+	}
+	if out := put("session", "unarchive", started.ID); strings.Contains(out, `"archived":true`) {
+		t.Fatalf("unarchive: %s", out)
+	}
+	if out := put("session", "list", "--all"); !strings.Contains(out, started.ID) {
+		t.Fatalf("unarchived session missing: %s", out)
+	}
+
+	// The same by native ID, for a session oneagent did not start.
+	if out := put("session", "archive", "claude:abc"); !strings.Contains(out, `"archived":true`) {
+		t.Fatalf("archive collected: %s", out)
+	}
+	if out := put("session", "list", "--all"); strings.Contains(out, `"native_id":"abc"`) {
+		t.Fatalf("archived collected session listed: %s", out)
+	}
+	if out := put("session", "list", "--archived"); !strings.Contains(out, `"native_id":"abc"`) {
+		t.Fatalf("list --archived collected: %s", out)
+	}
+	put("session", "unarchive", "claude:abc")
+	if out := put("session", "list", "--all"); !strings.Contains(out, `"native_id":"abc"`) {
+		t.Fatalf("collected session not restored: %s", out)
 	}
 }
 
@@ -195,15 +241,15 @@ func TestListFiltersAndSearch(t *testing.T) {
 	started := h.run("hello")
 	h.waitFor(started.ID, "completed")
 
-	out, code := h.cli("session", "list", "--cwd", "/work")
+	out, code := h.cli("session", "list", "--all", "--cwd", "/work")
 	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) || strings.Contains(out, started.ID) {
 		t.Fatalf("list --cwd: %d %s", code, out)
 	}
-	out, code = h.cli("session", "list", "--engine", "codex")
+	out, code = h.cli("session", "list", "--all", "--engine", "codex")
 	if code != 0 || strings.Contains(out, `"native_id":"abc"`) || strings.Contains(out, started.ID) {
 		t.Fatalf("list --engine codex: %d %s", code, out)
 	}
-	out, code = h.cli("session", "list", "--engine", "claude")
+	out, code = h.cli("session", "list", "--all", "--engine", "claude")
 	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) || !strings.Contains(out, started.ID) {
 		t.Fatalf("list --engine claude: %d %s", code, out)
 	}

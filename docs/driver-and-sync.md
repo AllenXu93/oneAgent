@@ -283,8 +283,8 @@ daemon.Run(ctx, daemon.Options{
 oneagent daemon          # 没有 [database]：只同步到本地
                          # 有 [database]：再上传到 Postgres，连不上时持续重试
 oneagent sync            # 不想常驻时，跑一次采集和上传后退出
-oneagent session list            # 托管 + 本地库采集到的，最近 20 条；没有 daemon 时先增量采集
-oneagent session list --all      # 更长历史（--limit 调整）
+oneagent session list            # 托管 + 本地库采集到的运行中会话，最多 20 条；没有 daemon 时先增量采集
+oneagent session list --all      # 所有状态，含已完成的（最多 100 条，--limit 调整）
 oneagent session read claude:ID  # 读本地库里采集到的 session
 ```
 
@@ -332,7 +332,8 @@ machine host
 oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--fork] [--force]] [--name N] (TEXT | --prompt-file PATH)
 
 oneagent attach [--terminal] [--bin PATH] S
-oneagent session list [--all] [--managed] [--active] [--cwd DIR] [--engine E] [--limit N] [--remote --machine M]
+oneagent session list [--all] [--managed] [--archived] [--cwd DIR] [--engine E] [--limit N] [--remote --machine M]
+oneagent session archive|unarchive S
 oneagent session search [--cwd DIR] [--engine E] [--limit N] [--remote --machine M] QUERY
 oneagent session show S
 oneagent session read [--after CURSOR] [--chat|--full|--raw] [--limit N] S
