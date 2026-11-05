@@ -102,13 +102,9 @@ turns   1
 ### 查看列表
 
 ```console
-$ oneagent session list --all --limit 5
-SESSION                                      STATUS       UPDATED      MODEL              CWD                              TITLE
-claude:c46c56bc-17e0-4c9c-8ed0-2e66c9dee1c4  working      11-05 12:07  claude-opus-5-5    /home/ubuntu/workspace/senate    https://github.com/herdrdev 调研下
-claude:76e5bafe-5b68-4ab9-8c90-d9e863563e2d  working      11-05 12:06  claude-haiku-5-5   /tmp/oneagent-try.JplAhy/work    创建文件 hello.txt，内容是 hi
-claude:20a096a4-a909-49ce-a324-d10b05d71f65  done         11-05 12:02                     /home/ubuntu/workspace/oneagent  /usage
-claude:bf4509bf-d603-4385-bbc0-61f4a5a8af76  done         11-05 12:01  claude-sonnet-5-5  /home/ubuntu/workspace/oneagent  Implement in this repository (oneAgen
-claude:9427b385-44a8-4184-b40b-d164a0ed0fa4  interrupted  11-05 11:57  claude-haiku-5-5   /tmp/oa.dRbXFT/work              Run the shell command: sleep 60. Then
+$ oneagent session list
+ID                        ENGINE  STATUS  UPDATED      NAME  CWD
+5b3bfe0b974a78a5b1ded047  claude  done    11-05 12:07  demo  /tmp/demo
 ```
 
 状态的含义：
