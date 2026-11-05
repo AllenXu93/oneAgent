@@ -14,14 +14,27 @@ import (
 // Claude is a shell script that records its argv to FAKE_ARGS, answers with the prompt, and sleeps on "hang".
 const Claude = `#!/bin/sh
 echo "$@" >> "$FAKE_ARGS"
-prompt=$(cat)
+# Like Claude with stream-json input, a turn's prompt is the first line of stdin, it
+# echoes that message back, and after its result it waits for more input until stdin
+# closes or it is signaled. /compact is given on plain stdin.
+case "$*" in
+*--input-format*)
+  stream=1
+  read -r line
+  prompt=$(printf '%s' "$line" | sed 's/.*"content":"\([^"]*\)".*/\1/')
+  ;;
+*) prompt=$(cat) ;;
+esac
+idle() { [ -z "$stream" ] || cat >/dev/null; }
 echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+[ -z "$stream" ] || printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"native-1","isReplay":true}\n' "$prompt"
 if [ "$prompt" = "hang" ]; then exec sleep 60; fi
 if [ "$prompt" = "slow" ]; then
   echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part one"}]}}'
   sleep 1
   echo '{"type":"assistant","message":{"content":[{"type":"text","text":"part two"}]}}'
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+  idle
   exit 0
 fi
 if [ "$prompt" = "tools" ]; then
@@ -32,16 +45,19 @@ if [ "$prompt" = "tools" ]; then
   printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"--- FAIL: TestX\nexit status 1"}]}}'
   echo '{"type":"assistant","message":{"content":[{"type":"text","text":"all done"}]}}'
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+  idle
   exit 0
 fi
 if [ "$prompt" = "/compact" ]; then
   echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":900,"post_tokens":90}}'
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":""}'
+  idle
   exit 0
 fi
 if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
 echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+idle
 `
 
 // Agy is a shell script that prints agy's stream-json and logs its argv to FAKE_ARGS.

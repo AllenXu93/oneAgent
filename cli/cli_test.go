@@ -177,7 +177,9 @@ func TestStopEndsRunningTurn(t *testing.T) {
 	}
 }
 
-func TestSendWhileWorkingIsQueued(t *testing.T) {
+// Claude takes a message into the running turn, unless the message switches the model:
+// that can only apply to the next turn.
+func TestSendWhileWorkingIsSteeredOrQueued(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
 	h.waitFor(session.ID, sess.StatusWorking)
@@ -185,9 +187,20 @@ func TestSendWhileWorkingIsQueued(t *testing.T) {
 	for i := 0; i < 500 && h.waitFor(session.ID, sess.StatusWorking).WorkerPID == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
-	out, code := h.cli("session", "send", session.ID, "later")
-	if code != 0 || !strings.Contains(out, "queued") {
+	// The turn takes steers once the CLI has printed its first line, which names the session.
+	for i := 0; i < 500; i++ {
+		if out, _ := h.cli("session", "show", session.ID); strings.Contains(out, "native-1") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	out, code := h.cli("session", "send", session.ID, "now")
+	if code != 0 || !strings.Contains(out, "steered") {
 		t.Fatalf("send: %s", out)
+	}
+	out, code = h.cli("session", "send", "--model", "haiku", session.ID, "later")
+	if code != 0 || !strings.Contains(out, "queued") {
+		t.Fatalf("send with a model: %s", out)
 	}
 	if _, code = h.cli("session", "stop", session.ID); code != 0 {
 		t.Fatal("stop failed")

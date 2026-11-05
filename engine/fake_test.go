@@ -79,7 +79,17 @@ func fakeClaude() {
 		fakePrint(`{"type":"result","is_error":false,"local_command":"usage","result":"You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 35% used · resets Nov 5, 11:39am (Asia/Singapore)"}`)
 		return
 	}
-	stdin, _ := io.ReadAll(os.Stdin)
+	// Started with stream-json input, Claude reads one message per line and stays up
+	// after its result until stdin closes or it is signaled.
+	stream := slices.Contains(args, "--input-format")
+	input := bufio.NewReader(os.Stdin)
+	var stdin []byte
+	if stream {
+		line, _ := input.ReadString('\n')
+		stdin = []byte(line)
+	} else {
+		stdin, _ = io.ReadAll(input)
+	}
 	fakeLog("args %q", args)
 	fakeLog("stdin %s", stdin)
 	id := fakeNewID
@@ -92,6 +102,28 @@ func fakeClaude() {
 	system := fmt.Sprintf(`{"type":"system","subtype":"init","session_id":%q,"model":%q}`, id, fakeModel)
 	assistant := fmt.Sprintf(`{"type":"assistant","message":{"model":%q,"content":[{"type":"text","text":%q}]}}`, fakeModel, fakeProcess)
 	result := fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"result":%q}`, id, fakeReply)
+	echo := func(text string) string {
+		return fmt.Sprintf(`{"type":"user","message":{"role":"user","content":%q},"session_id":%q,"isReplay":true}`, text, id)
+	}
+	// message is the text of a stream-json user message.
+	message := func(line string) string {
+		var m struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		}
+		_ = json.Unmarshal([]byte(line), &m)
+		return m.Message.Content
+	}
+	if stream {
+		system += "\n" + echo(message(string(stdin)))
+	}
+	// idle is where Claude waits after a result, when the CLI has not quit by itself.
+	idle := func() {
+		if stream {
+			_, _ = io.Copy(io.Discard, input)
+		}
+	}
 	if strings.TrimSpace(string(stdin)) == "/compact" {
 		boundary := `{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":1000,"post_tokens":100}}`
 		switch fakeMode() {
@@ -120,8 +152,27 @@ func fakeClaude() {
 		fakePrint(system, assistant)
 		fakeWaitGate()
 		fakePrint(result)
+		idle()
+	case "steer":
+		// The result waits for a steer, which Claude takes into the turn.
+		fakePrint(system, assistant)
+		line, _ := input.ReadString('\n')
+		text := message(line)
+		fakePrint(echo(text), fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"text","text":%q}]}}`, "steered: "+text),
+			fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"result":%q}`, id, "answer with "+text))
+		idle()
+	case "late":
+		// A result comes before the steer is taken, so a second turn answers it.
+		fakePrint(system, assistant)
+		fakeWaitGate()
+		fakePrint(result)
+		line, _ := input.ReadString('\n')
+		text := message(line)
+		fakePrint(echo(text), fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"result":%q}`, id, "second answer to "+text))
+		idle()
 	default:
 		fakePrint(system, assistant, result)
+		idle()
 	}
 }
 

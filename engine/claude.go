@@ -24,7 +24,7 @@ func (claudeDriver) Command() string     { return "claude" }
 
 func (claudeDriver) Capabilities() Capabilities {
 	return Capabilities{
-		Steer:        SteerQueued, // becomes native with stream-json input
+		Steer:        SteerNative,
 		Fork:         true,
 		SystemPrompt: true,
 		NoTools:      true,
@@ -185,7 +185,7 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 	if req.NoTools && len(req.Images) > 0 {
 		return nil, fmt.Errorf("%w: claude 读图片要用 Read 工具，不能和无工具模式一起用", ErrUnsupported)
 	}
-	return oneShot(ctx, req, sink, claudeArgs(req), claudePrompt(req), &claudeParser{resume: req.Resume})
+	return claudeStream(ctx, req, sink, claudePrompt(req), &claudeParser{resume: req.Resume})
 }
 
 // Compact resumes the session with the prompt /compact. Claude Code 2.1.318 prints a
@@ -209,6 +209,10 @@ type claudeParser struct {
 	rejected  bool
 	output    string
 	model     string
+	// replayed counts the user messages Claude echoed back, which is how a message sent
+	// on stdin is known to have been taken. results counts the result events.
+	replayed int
+	results  int
 }
 
 // Finish prefers the CLI's reported failure, since it also exits nonzero on one
@@ -246,24 +250,16 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		Model     string   `json:"model"`
 		Result    string   `json:"result"`
 		IsError   bool     `json:"is_error"`
+		IsReplay  bool     `json:"isReplay"`
 		Errors    []string `json:"errors"`
 		Compact   struct {
 			Before int `json:"pre_tokens"`
 			After  int `json:"post_tokens"`
 		} `json:"compact_metadata"`
 		Message struct {
-			Model   string `json:"model"`
-			Content []struct {
-				Type      string          `json:"type"`
-				Text      string          `json:"text"`
-				Thinking  string          `json:"thinking"`
-				ID        string          `json:"id"`
-				Name      string          `json:"name"`
-				Input     json.RawMessage `json:"input"`
-				ToolUseID string          `json:"tool_use_id"`
-				Content   json.RawMessage `json:"content"`
-				IsError   bool            `json:"is_error"`
-			} `json:"content"`
+			Model string `json:"model"`
+			// A string for a message typed by a person, a list of blocks otherwise.
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(line, &msg) != nil {
@@ -283,7 +279,24 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		if msg.Message.Model != "" {
 			c.model = msg.Message.Model
 		}
-		for _, block := range msg.Message.Content {
+		if msg.IsReplay {
+			// The host wrote this one itself and has it in the transcript already.
+			c.replayed++
+			break
+		}
+		var blocks []struct {
+			Type      string          `json:"type"`
+			Text      string          `json:"text"`
+			Thinking  string          `json:"thinking"`
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			Input     json.RawMessage `json:"input"`
+			ToolUseID string          `json:"tool_use_id"`
+			Content   json.RawMessage `json:"content"`
+			IsError   bool            `json:"is_error"`
+		}
+		_ = json.Unmarshal(msg.Message.Content, &blocks)
+		for _, block := range blocks {
 			switch block.Type {
 			case "text":
 				if msg.Type == "assistant" && block.Text != "" {
@@ -301,6 +314,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 	case "result":
 		c.sawResult = true
+		c.results++
 		c.failure, c.output, c.rejected = "", msg.Result, false
 		if msg.IsError {
 			c.output = ""
