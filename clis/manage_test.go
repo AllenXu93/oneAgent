@@ -149,11 +149,13 @@ func TestInstall(t *testing.T) {
 
 func TestInstallWithoutNodeSaysSo(t *testing.T) {
 	environment(t)
-	for _, dry := range []bool{true, false} {
-		_, err := Install(context.Background(), RunParams{Name: "toolnpm", DryRun: dry})
-		if !errors.Is(err, ErrNoNode) || !strings.Contains(err.Error(), "Node.js") {
-			t.Fatalf("dry=%v: %v", dry, err)
-		}
+	_, err := Install(context.Background(), RunParams{Name: "toolnpm"})
+	if !errors.Is(err, ErrNoNode) || !strings.Contains(err.Error(), "Node.js") {
+		t.Fatal(err)
+	}
+	// A dry run only says what would run, so it works before Node is installed.
+	if _, err = Install(context.Background(), RunParams{Name: "toolnpm", DryRun: true}); err != nil {
+		t.Fatal(err)
 	}
 }
 

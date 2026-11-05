@@ -300,6 +300,12 @@ func TestRowCarriesModelAndManaged(t *testing.T) {
 func TestMachineInfoUploadsOnChange(t *testing.T) {
 	sink := newFlaky()
 	a := newMachine(t, sink, "a")
+	// CI machines have no agent CLI, and the info lists what is installed.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho 1.0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ctx := context.Background()
 	if err := a.d.refreshMachine(ctx); err != nil {
 		t.Fatal(err)

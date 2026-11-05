@@ -69,7 +69,7 @@ jobs:
         env:
           ONEAGENT_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
         run: |
-          go test -race -count=1 -timeout 5m -v -run 'TestCollect|TestSync|TestReplaced|TestDirty|TestRunOnAnother|TestRemote' ./... 2>&1 | tee "$RUNNER_TEMP/check.log"
+          go test -p 1 -race -count=1 -timeout 5m -v -run 'TestCollect|TestSync|TestReplaced|TestDirty|TestRunOnAnother|TestRemote' ./... 2>&1 | tee "$RUNNER_TEMP/check.log"
       - name: Publish log
         if: always() && github.event_name == 'push'
         shell: bash

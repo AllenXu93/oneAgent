@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -90,7 +91,7 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return output(started, opts, stdout)
+	return printSession(started, opts, stdout)
 }
 
 func readPrompt(args []string, file string) (string, error) {
@@ -177,7 +178,7 @@ func showCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return output(found, opts, stdout)
+	return printSession(found, opts, stdout)
 }
 
 func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
@@ -246,7 +247,7 @@ func sendCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return output(sent, opts, stdout)
+	return printReceipt(sent.ID, sent.Mode, opts, stdout, sent)
 }
 
 func setCommand(args []string, opts *options, stdout io.Writer) error {
@@ -267,7 +268,7 @@ func setCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return output(changed, opts, stdout)
+	return printSession(changed, opts, stdout)
 }
 
 func compactCommand(args []string, opts *options, stdout io.Writer) error {
@@ -291,7 +292,7 @@ func compactCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return output(queued, opts, stdout)
+	return printReceipt(queued.ID, queued.Mode, opts, stdout, queued)
 }
 
 func stopCommand(args []string, opts *options, stdout io.Writer) error {
@@ -315,5 +316,55 @@ func stopCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return output(stopped, opts, stdout)
+	return printSession(stopped, opts, stdout)
+}
+
+// printSession shows one session as labeled lines. --json gives the whole structure.
+func printSession(s session.Session, opts *options, stdout io.Writer) error {
+	if opts.json {
+		return output(s, opts, stdout)
+	}
+	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	line := func(label, value string) {
+		if value != "" {
+			fmt.Fprintf(table, "%s\t%s\n", label, value)
+		}
+	}
+	line("id", s.ID)
+	line("name", s.Name)
+	line("engine", s.Engine)
+	line("status", s.Status)
+	line("cwd", s.CWD)
+	line("model", firstNonEmpty(s.ModelUsed, s.Model))
+	line("effort", firstNonEmpty(s.EffortUsed, s.Effort))
+	if s.Model != "" && s.ModelUsed != "" && s.Model != s.ModelUsed {
+		line("model_set", s.Model)
+	}
+	if s.Effort != "" && s.EffortUsed != "" && s.Effort != s.EffortUsed {
+		line("effort_next", s.Effort)
+	}
+	line("native_id", s.NativeID)
+	line("turns", strconv.Itoa(s.Turns))
+	if len(s.Queue) > 0 {
+		line("queued", strconv.Itoa(len(s.Queue)))
+	}
+	return table.Flush()
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// printReceipt says what happened to a message: steered, queued or started.
+func printReceipt(id, mode string, opts *options, stdout io.Writer, value any) error {
+	if opts.json {
+		return output(value, opts, stdout)
+	}
+	_, err := fmt.Fprintln(stdout, id, mode)
+	return err
 }

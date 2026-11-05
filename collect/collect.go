@@ -103,7 +103,8 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 		}
 		for index, event := range events {
 			event.Time = at
-			if meta.Title == "" && event.Type == "user" {
+			// A slash command says little, so the first real message replaces it.
+			if event.Type == "user" && (meta.Title == "" || (strings.HasPrefix(meta.Title, "/") && !strings.HasPrefix(event.Text, "/"))) {
 				meta.Title = title(event.Text)
 			}
 			// Only the cut content is stored; the full text stays in the CLI's file.

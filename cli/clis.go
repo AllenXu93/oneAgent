@@ -107,7 +107,7 @@ func cliListCommand(args []string, opts *options, stdout io.Writer) error {
 	for _, info := range infos {
 		version, path := info.Version, info.Path
 		if !info.Installed {
-			version, path = "未安装", "-"
+			version, path = "-", "-"
 		}
 		row := info.CLI + "\t" + version + "\t" + path
 		if *check {
@@ -118,7 +118,7 @@ func cliListCommand(args []string, opts *options, stdout io.Writer) error {
 			row += "\t" + latest
 		}
 		if *all {
-			row += "\t" + info.Install
+			row += "\t" + strings.TrimPrefix(info.Install, "sh -c ")
 		}
 		fmt.Fprintln(table, row)
 	}

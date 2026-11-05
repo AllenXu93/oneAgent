@@ -174,9 +174,16 @@ func installable(name string) (engine.Driver, engine.Installer, error) {
 	return driver, installer, nil
 }
 
-// run starts the command with its output on p.Out and p.Err, unless it is a dry run.
+// run starts the command with its output on p.Out and p.Err. A dry run only reports it,
+// even when the command could not run here yet.
 func run(ctx context.Context, id string, argv []string, p RunParams) (Action, error) {
 	action := Action{CLI: id, Command: argv, DryRun: p.DryRun}
+	if p.DryRun {
+		if p.Planned != nil {
+			p.Planned(action)
+		}
+		return action, nil
+	}
 	if _, err := exec.LookPath(argv[0]); err != nil {
 		if argv[0] == "npm" {
 			err = fail(ErrNoNode, "需要先安装 Node.js（带 npm）才能装 %s；oneagent 不会替你安装", id)
@@ -186,9 +193,6 @@ func run(ctx context.Context, id string, argv []string, p RunParams) (Action, er
 	}
 	if p.Planned != nil {
 		p.Planned(action)
-	}
-	if p.DryRun {
-		return action, nil
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr = p.Out, p.Err

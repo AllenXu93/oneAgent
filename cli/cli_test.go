@@ -492,7 +492,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "pi") || strings.Contains(out, "codex") {
 		t.Fatalf("list: %s", out)
 	}
-	if out, code = call("cli", "list", "--all"); code != 0 || !strings.Contains(out, "未安装") || !strings.Contains(out, "npm install -g @openai/codex") || !strings.Contains(out, "claude 2.1") {
+	if out, code = call("cli", "list", "--all"); code != 0 || !strings.Contains(out, "npm install -g @openai/codex") || !strings.Contains(out, "claude 2.1") {
 		t.Fatalf("list --all: %s", out)
 	}
 
