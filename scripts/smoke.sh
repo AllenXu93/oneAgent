@@ -53,7 +53,7 @@ check_engine() {
   "$engine" --version 2>&1 | head -1 | sed 's/^/  version: /'
   [ -n "${MODEL:-}" ] && model_flag=(--model "$MODEL")
 
-  out=$(oa run --engine "$engine" --cwd "$DIR" --effort low "${model_flag[@]+"${model_flag[@]}"}" -- \
+  out=$(oa new --json --engine "$engine" --cwd "$DIR" --effort low "${model_flag[@]+"${model_flag[@]}"}" -- \
     "Reply with exactly the word PONG. Do not use any tools.") || { bad "run: $out"; return; }
   id=$(field "$out" id)
   status=$(wait_for "$id" done failed)
@@ -62,14 +62,14 @@ check_engine() {
     return
   fi
   ok "first turn finished"
-  sess read "$id" | grep -q PONG && ok "transcript has the reply" || bad "transcript has no PONG"
+  sess read "$id" | grep -q '"type":"assistant","text":"PONG' && ok "transcript has the reply" || bad "transcript has no PONG"
   native=$(field "$(sess show "$id")" native_id)
   [ -n "$native" ] && ok "native session id $native" || bad "no native session id"
 
   sess send "$id" "Reply with exactly the word SECOND. Do not use any tools." >/dev/null || bad "send"
   sleep 1
   status=$(wait_for "$id" done failed)
-  if [ "$status" = done ] && sess read "$id" | grep -q SECOND; then
+  if [ "$status" = done ] && sess read "$id" | grep -q '"type":"assistant","text":"SECOND'; then
     ok "send continued the conversation"
   else
     bad "second turn: status $status: $(field "$(sess show "$id")" error)"
@@ -96,11 +96,11 @@ check_engine() {
     [ "$status" = done ] && ok "new worker finished the turn" || bad "after takeover: $status: $(field "$(sess show "$id")" error)"
     # The turn must be recorded once, or the replay wrote duplicates.
     local replies
-    replies=$(sess read "$id" | grep -o '"text":"FINISHED"' | wc -l | tr -d ' ')
+    replies=$(sess read "$id" | grep -o '"type":"assistant","text":"FINISHED' | wc -l | tr -d ' ')
     [ "$replies" = 1 ] && ok "no duplicate events after takeover" || bad "FINISHED appears $replies times"
   fi
 
-  out=$(oa run --engine "$engine" --cwd "$DIR" "${model_flag[@]+"${model_flag[@]}"}" -- \
+  out=$(oa new --json --engine "$engine" --cwd "$DIR" "${model_flag[@]+"${model_flag[@]}"}" -- \
     "Run the shell command: sleep 60. Then reply DONE.")
   id=$(field "$out" id)
   sleep 5

@@ -273,7 +273,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 		if msg.Subtype == "compact_boundary" {
 			c.boundary = true
-			events = append(events, Event{Type: "status", Text: fmt.Sprintf("压缩完成: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
+			events = append(events, Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
 		}
 	case "assistant", "user":
 		if msg.Message.Model != "" {
@@ -300,16 +300,16 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			switch block.Type {
 			case "text":
 				if msg.Type == "assistant" && block.Text != "" {
-					events = append(events, Event{Type: "text", Text: block.Text})
+					events = append(events, Event{Type: TypeAssistant, Text: block.Text})
 				}
 			case "thinking":
 				if block.Thinking != "" {
-					events = append(events, Event{Type: "thinking", Text: block.Thinking})
+					events = append(events, Event{Type: TypeThinking, Text: block.Thinking})
 				}
 			case "tool_use":
-				events = append(events, Event{Type: "tool_use", Tool: block.Name, CallID: block.ID, Input: block.Input})
+				events = append(events, Event{Type: TypeToolUse, Tool: block.Name, CallID: block.ID, Input: block.Input})
 			case "tool_result":
-				events = append(events, Event{Type: "tool_result", CallID: block.ToolUseID, Output: claudeResultText(block.Content), IsError: block.IsError})
+				events = append(events, Event{Type: TypeToolResult, CallID: block.ToolUseID, Output: claudeResultText(block.Content), IsError: block.IsError})
 			}
 		}
 	case "result":
@@ -323,7 +323,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 				c.failure = "claude turn failed: " + msg.Subtype
 			}
 			c.rejected = c.rejects(strings.Join(msg.Errors, "\n"))
-			events = append(events, Event{Type: "error", Text: c.failure})
+			events = append(events, Event{Type: TypeError, Text: c.failure})
 		}
 	}
 	return events, native

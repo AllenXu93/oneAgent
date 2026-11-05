@@ -166,7 +166,7 @@ func TestRealClaudeCompact(t *testing.T) {
 	}
 	var status string
 	for _, e := range o.events {
-		if e.Type == "status" && strings.HasPrefix(e.Text, "压缩完成") {
+		if e.Type == TypeNotice && strings.HasPrefix(e.Text, "compacted") {
 			status = e.Text
 		}
 	}

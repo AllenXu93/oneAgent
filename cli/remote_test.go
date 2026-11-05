@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,7 +95,7 @@ func TestRunOnAnotherMachine(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 
-		out, code := h.main("run", "--machine", "b", "--json", "--engine", "claude", "--cwd", filepath.Dir(h.fake), "--", "first")
+		out, code := h.main("new", "--machine", "b", "--json", "--engine", "claude", "--cwd", filepath.Dir(h.fake), "--", "first")
 		if code != 0 {
 			t.Fatalf("run: %s", out)
 		}
@@ -108,6 +109,11 @@ func TestRunOnAnotherMachine(t *testing.T) {
 		if code != 0 || !strings.Contains(out, started.ID) {
 			t.Fatalf("send: %s", out)
 		}
+		out, code = h.main("session", "send", "--machine", "b", started.ID, "third")
+		fields := strings.Fields(out)
+		if code != 0 || len(fields) != 2 || fields[0] != started.ID || !slices.Contains([]string{"started", "queued", "steered"}, fields[1]) {
+			t.Fatalf("remote send without --json: %d %q", code, out)
+		}
 		out, code = h.main("session", "stop", "--machine", "b", "--json", started.ID)
 		if code != 0 || !strings.Contains(out, sess.StatusStopped) {
 			t.Fatalf("stop: %s", out)
@@ -116,11 +122,11 @@ func TestRunOnAnotherMachine(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("bad id accepted: %s", out)
 		}
-		out, code = h.main("run", "--machine", "b", "--bin", "/bin/sh", "--engine", "claude", "--cwd", "/", "--", "x")
+		out, code = h.main("new", "--machine", "b", "--bin", "/bin/sh", "--engine", "claude", "--cwd", "/", "--", "x")
 		if code == 0 {
 			t.Fatalf("remote --bin accepted: %s", out)
 		}
-		out, code = h.main("run", "--machine", "b", "--engine", "claude", "--cwd", "relative", "--", "x")
+		out, code = h.main("new", "--machine", "b", "--engine", "claude", "--cwd", "relative", "--", "x")
 		if code == 0 || !strings.Contains(out, "绝对路径") {
 			t.Fatalf("relative cwd accepted: %s", out)
 		}
@@ -128,7 +134,7 @@ func TestRunOnAnotherMachine(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("list: %s", out)
 		}
-		out, code = h.main("run", "--machine", "offline", "--engine", "claude", "--cwd", "/", "--", "x")
+		out, code = h.main("new", "--machine", "offline", "--engine", "claude", "--cwd", "/", "--", "x")
 		if code == 0 || !strings.Contains(out, "不在线") {
 			t.Fatalf("offline: %s", out)
 		}

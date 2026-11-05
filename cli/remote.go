@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -134,6 +135,18 @@ func dispatch(machine string, command store.Command, opts *options, stdout io.Wr
 		}
 		_, err = io.WriteString(stdout, out)
 		return err
+	})
+}
+
+// dispatchValue runs a command on another machine and decodes its JSON result, so the
+// local command can print the same text it would print locally.
+func dispatchValue(machine string, command store.Command, opts *options, target any) error {
+	return withStore(opts, func(ctx context.Context, db store.Store) error {
+		out, err := fleet.Dispatch(ctx, db, machine, command)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(out), target)
 	})
 }
 
@@ -305,14 +318,47 @@ func printTranscript(got store.Transcript, view session.View, opts *options, std
 		if view == session.ViewFull {
 			fmt.Fprintf(stdout, "[%s] %s\n", event.Type, eventText(event))
 		} else {
-			printListed(event, stdout)
+			printListed(event, stdout, true)
 		}
 	}
 	fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
 	return nil
 }
 
-var roleNames = map[string]string{"user": "用户", "text": "助手", "tool": "工具", "status": "状态", "error": "错误"}
+var roleNames = map[string]string{
+	engine.TypeUser: "user", engine.TypeAssistant: "assistant",
+	session.ToolEvent: "tool", engine.TypeNotice: "notice", engine.TypeError: "error",
+}
+
+// A message is previewed on its own: 12 lines or 800 characters, whichever comes first.
+const (
+	previewLines  = 12
+	previewChars  = 800
+	previewSuffix = "… (%d chars omitted, use --full)"
+)
+
+func previewText(text string) string {
+	lines := strings.Split(text, "\n")
+	end := len([]rune(text))
+	if len(lines) > previewLines {
+		n := 0
+		for _, line := range lines[:previewLines] {
+			n += len([]rune(line)) + 1
+		}
+		if n < end {
+			end = n
+		}
+	}
+	if end > previewChars {
+		end = previewChars
+	}
+	runes := []rune(text)
+	if end >= len(runes) {
+		return text
+	}
+	body := strings.TrimRight(string(runes[:end]), "\n")
+	return body + "\n" + fmt.Sprintf(previewSuffix, len(runes)-end)
+}
 
 // listIndent lines continuation lines up under the text: the time, a space, and the
 // role with two spaces after it.
@@ -322,7 +368,9 @@ const listIndent = "                  "
 //
 //	11-05 01:50 工具  Bash  go test ./...            失败  3.1 KB
 //	                  --- FAIL: TestContract/codex ...
-func printListed(event engine.Event, stdout io.Writer) {
+//
+// preview shortens each long message on its own; it is not a budget for the whole page.
+func printListed(event engine.Event, stdout io.Writer, preview bool) {
 	at := "           "
 	if !event.Time.IsZero() {
 		at = event.Time.Local().Format("01-02 15:04")
@@ -332,8 +380,14 @@ func printListed(event engine.Event, stdout io.Writer) {
 		role = event.Type
 	}
 	body := event.Text
+	if preview {
+		switch event.Type {
+		case engine.TypeUser, engine.TypeAssistant, engine.TypeError:
+			body = previewText(body)
+		}
+	}
 	var detail string
-	if event.Type == "tool" {
+	if event.Type == session.ToolEvent {
 		body = fmt.Sprintf("%-6s %-44s %s", event.Tool, event.Summary, toolOutcome(event))
 		body = strings.TrimRight(body, " ")
 		detail = lastLines(event.Output, 15)
@@ -358,7 +412,7 @@ func toolOutcome(event engine.Event) string {
 	case session.ToolPending:
 		return "…"
 	case session.ToolFailed:
-		return "失败  " + byteSize(event.OutputBytes)
+		return "failed  " + byteSize(event.OutputBytes)
 	}
 	return "ok  " + byteSize(event.OutputBytes)
 }
@@ -385,9 +439,9 @@ func lastLines(text string, n int) string {
 
 func eventText(event engine.Event) string {
 	switch event.Type {
-	case "tool_use":
+	case engine.TypeToolUse:
 		return event.Tool + " " + string(event.Input)
-	case "tool_result":
+	case engine.TypeToolResult:
 		return event.Output
 	}
 	return event.Text

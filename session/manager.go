@@ -253,6 +253,11 @@ type ReadParams struct {
 	After int64
 	Tail  int
 	View  View
+	// Raw skips the view and returns the stored events as they are.
+	Raw bool
+	// Pending is the previous page's Transcript.Pending, so a tool result on this
+	// page joins its call from an earlier one.
+	Pending []engine.Event
 }
 
 // Read returns a page of the session's transcript and the cursor to continue from.
@@ -269,11 +274,14 @@ func (m *Manager) Read(ctx context.Context, p ReadParams) (store.Transcript, err
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	events = project(events, p.View)
+	var pending []engine.Event
+	if !p.Raw {
+		events, pending = ProjectWith(events, p.View, p.Pending)
+	}
 	if p.Tail > 0 && len(events) > p.Tail {
 		events = events[len(events)-p.Tail:]
 	}
-	return store.Transcript{Session: p.ID, Status: session.Status, Events: events, Next: next}, nil
+	return store.Transcript{Session: p.ID, Status: session.Status, Events: events, Next: next, Pending: pending}, nil
 }
 
 // SendParams is a message for a session. A Model or Effort changes the session from

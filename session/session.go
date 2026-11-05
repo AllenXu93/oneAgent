@@ -90,16 +90,16 @@ func (s *Session) noteUsed(askedModel, askedEffort string, result engine.Result)
 	s.ModelUsed, s.EffortUsed = model, result.Effort
 	var parts []string
 	if model != "" {
-		parts = append(parts, "模型: "+model)
+		parts = append(parts, "model: "+model)
 	}
 	if result.Effort != "" {
-		part := "思考强度: " + result.Effort
+		part := "effort: " + result.Effort
 		if askedEffort != result.Effort {
-			part += "（请求 " + askedEffort + "）"
+			part += " (requested " + askedEffort + ")"
 		}
 		parts = append(parts, part)
 	}
-	return strings.Join(parts, "，")
+	return strings.Join(parts, ", ")
 }
 
 func createSession(root string, session *Session) error {
@@ -262,6 +262,7 @@ func readEvents(path string, after int64, tail int) ([]engine.Event, int64, erro
 		if err = json.Unmarshal(line, &event); err != nil {
 			return nil, 0, err
 		}
+		event.Type = engine.NormalizeType(event.Type)
 		events = append(events, event)
 	}
 	if tail > 0 && len(events) > tail {

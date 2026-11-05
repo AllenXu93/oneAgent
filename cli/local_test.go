@@ -71,7 +71,7 @@ func TestShowAndReadByEngineAndNativeID(t *testing.T) {
 		t.Fatalf("read: %d %s", code, out)
 	}
 	out, code = h.main("session", "read", "--chat", "--state-dir", h.state, "claude:abc")
-	if code != 0 || !strings.Contains(out, "用户  Fix the login bug") || !strings.Contains(out, "助手  Fixed") {
+	if code != 0 || !strings.Contains(out, "user  Fix the login bug") || !strings.Contains(out, "assistant  Fixed") {
 		t.Fatalf("read --chat: %d %s", code, out)
 	}
 	if out, code = h.cli("session", "read", "claude:nope"); code == 0 {

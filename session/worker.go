@@ -283,7 +283,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.turn, w.seq, w.skip = active.N, 0, skip
 	w.logMu.Unlock()
 	if req.Adopt == nil && !compact && !w.takeLogged(active.Prompt) {
-		w.event(engine.Event{Type: "user", Text: active.Prompt})
+		w.event(engine.Event{Type: engine.TypeUser, Text: active.Prompt})
 	}
 	if err == nil {
 		err = os.MkdirAll(dir, 0700)
@@ -322,7 +322,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.lastErr = result.Err
 	w.mu.Unlock()
 	if result.Err != nil && !stopping {
-		w.event(engine.Event{Type: "error", Text: result.Err.Error()})
+		w.event(engine.Event{Type: engine.TypeError, Text: result.Err.Error()})
 	}
 	var used string
 	w.save("结束这一轮", func(s *Session) {
@@ -332,7 +332,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		}
 	})
 	if used != "" {
-		w.event(engine.Event{Type: "status", Text: used})
+		w.event(engine.Event{Type: engine.TypeNotice, Text: used})
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(w.stderr, "清理这一轮的文件:", err)
@@ -459,7 +459,7 @@ func (w *worker) input(text string, queueOnly bool) reply {
 	logged := false
 	if turn != nil && turn.Steer != nil && !queueOnly {
 		// Record it first, or the CLI's answer can land in the transcript before it.
-		w.event(engine.Event{Type: "user", Text: text})
+		w.event(engine.Event{Type: engine.TypeUser, Text: text})
 		logged = true
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		err := turn.Steer(ctx, text)

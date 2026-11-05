@@ -7,6 +7,9 @@ import (
 
 func TestModels(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	for _, key := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"} {
+		t.Setenv(key, "")
+	}
 	list, err := Models(context.Background(), ModelsParams{Name: "claude"})
 	if err != nil || list.CLI != "claude" || list.Source != "builtin" || len(list.Models) == 0 {
 		t.Fatalf("list = %+v, %v", list, err)

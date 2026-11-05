@@ -165,11 +165,11 @@ func (t *piTurn) handle(raw json.RawMessage) {
 	case "message_end":
 		t.message(e.Message, emit)
 	case "tool_execution_start":
-		emit(Event{Type: "tool_use", Tool: e.ToolName, CallID: e.ToolCallID, Input: e.Args})
+		emit(Event{Type: TypeToolUse, Tool: e.ToolName, CallID: e.ToolCallID, Input: e.Args})
 	case "tool_execution_end":
-		emit(Event{Type: "tool_result", Tool: e.ToolName, CallID: e.ToolCallID, Output: flexibleText(e.Result), IsError: e.IsError})
+		emit(Event{Type: TypeToolResult, Tool: e.ToolName, CallID: e.ToolCallID, Output: flexibleText(e.Result), IsError: e.IsError})
 	case "auto_retry_start":
-		emit(Event{Type: "status", Text: fmt.Sprintf("pi 重试 %d/%d: %s", e.Attempt, e.Max, e.Error)})
+		emit(Event{Type: TypeNotice, Text: fmt.Sprintf("pi retry %d/%d: %s", e.Attempt, e.Max, e.Error)})
 	case "agent_settled":
 		t.mu.Lock()
 		t.running, t.settled, t.aborted = false, true, e.Aborted
@@ -197,7 +197,7 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 		switch block.Type {
 		case "thinking":
 			if strings.TrimSpace(block.Thinking) != "" {
-				emit(Event{Type: "thinking", Text: block.Thinking})
+				emit(Event{Type: TypeThinking, Text: block.Thinking})
 			}
 		case "text":
 			text = append(text, block.Text)
@@ -205,7 +205,7 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 	}
 	joined := strings.Join(text, "")
 	if strings.TrimSpace(joined) != "" {
-		emit(Event{Type: "text", Text: joined})
+		emit(Event{Type: TypeAssistant, Text: joined})
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -280,7 +280,9 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	rpc, err := startRPC(ctx, "pi", piCodec, req, sink, args, rpcHandlers{
 		notify: func(_ string, _, raw json.RawMessage) { t.handle(raw) },
 		// Only an extension's dialog gets here, and nobody is there to answer it.
-		request: func(method string) { sink.Event(Event{Type: "status", Text: "pi 未处理的扩展请求: " + method}) },
+		request: func(method string) {
+			sink.Event(Event{Type: TypeNotice, Text: "pi unhandled extension request: " + method})
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -563,7 +565,7 @@ func (c *piCompaction) complete(done piCompacted, raw json.RawMessage) {
 	if raw == nil {
 		raw, _ = json.Marshal(done)
 	}
-	c.sink.Event(Event{Type: "status", Text: fmt.Sprintf("压缩完成: %d → 约 %d tokens", done.Before, done.After), Raw: raw})
+	c.sink.Event(Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → ~%d tokens", done.Before, done.After), Raw: raw})
 	close(c.done)
 }
 

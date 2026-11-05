@@ -248,10 +248,30 @@ func (h *harness) argvLines() []string {
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
+// Transcripts written before the rename stored "text" and "status"; readers see the
+// current names without rewriting the file.
+func TestOldEventNamesAreReadAsNewOnes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	body := `{"type":"text","text":"hi"}` + "\n" + `{"type":"status","text":"模型: m"}` + "\n" + `{"type":"assistant","text":"again"}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	events, next, err := readEvents(path, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || next != int64(len(body)) {
+		t.Fatalf("events = %+v, next = %d", events, next)
+	}
+	if events[0].Type != engine.TypeAssistant || events[1].Type != engine.TypeNotice || events[2].Type != engine.TypeAssistant {
+		t.Fatalf("types = %s %s %s", events[0].Type, events[1].Type, events[2].Type)
+	}
+}
+
 func statuses(got store.Transcript) []string {
 	var texts []string
 	for _, e := range got.Events {
-		if e.Type == "status" {
+		if e.Type == engine.TypeNotice {
 			texts = append(texts, e.Text)
 		}
 	}
@@ -286,7 +306,7 @@ func TestSetChangesTheNextTurn(t *testing.T) {
 	if done.ModelUsed != "haiku" || done.EffortUsed != "low" {
 		t.Fatalf("session = %+v", done)
 	}
-	if got := statuses(h.transcript(first.ID)); len(got) != 1 || got[0] != "模型: haiku，思考强度: low（请求 minimal）" {
+	if got := statuses(h.transcript(first.ID)); len(got) != 1 || got[0] != "model: haiku, effort: low (requested minimal)" {
 		t.Fatalf("status events = %q", got)
 	}
 }
@@ -356,7 +376,7 @@ func TestCompactRunsAsAJobOfItsOwn(t *testing.T) {
 	if err != nil || queued.Mode != "started" {
 		t.Fatalf("compact: %+v %v", queued, err)
 	}
-	h.waitForText(first.ID, "压缩完成: 900 → 90 tokens")
+	h.waitForText(first.ID, "compacted: 900 → 90 tokens")
 	finished := h.waitFor(first.ID, StatusDone)
 	if len(finished.Queue) != 0 || finished.Active != nil {
 		t.Fatalf("session = %+v", finished)
@@ -370,8 +390,8 @@ func TestCompactRunsAsAJobOfItsOwn(t *testing.T) {
 	for _, e := range got.Events {
 		texts = append(texts, e.Type+":"+e.Text)
 	}
-	// The compaction is not a message from the user; its result is a status event.
-	if want := "user:first,text:echo first,status:压缩完成: 900 → 90 tokens"; strings.Join(texts, ",") != want {
+	// The compaction is not a message from the user; its result is a notice event.
+	if want := "user:first,assistant:echo first,notice:compacted: 900 → 90 tokens"; strings.Join(texts, ",") != want {
 		t.Fatalf("events = %q, want %q", texts, want)
 	}
 }
@@ -393,12 +413,12 @@ func TestCompactWaitsForTheRunningTurn(t *testing.T) {
 	if err != nil || queued.Mode != "queued" {
 		t.Fatalf("compact: %+v %v", queued, err)
 	}
-	h.waitForText(slow.ID, "压缩完成: 900 → 90 tokens")
+	h.waitForText(slow.ID, "compacted: 900 → 90 tokens")
 	var order []string
 	for _, e := range h.transcript(slow.ID).Events {
 		order = append(order, e.Text)
 	}
-	if want := "slow,part one,part two,压缩完成: 900 → 90 tokens"; strings.Join(order, ",") != want {
+	if want := "slow,part one,part two,compacted: 900 → 90 tokens"; strings.Join(order, ",") != want {
 		t.Fatalf("order = %q", order)
 	}
 }

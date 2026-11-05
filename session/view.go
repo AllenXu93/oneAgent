@@ -26,31 +26,52 @@ const (
 	ToolPending = "pending" // no result yet
 )
 
+// ToolEvent is the view event kind that joins a call and its result.
+const ToolEvent = "tool"
+
 // Project shows a transcript in a view. A "tool" event has the call's Tool, CallID and
 // Summary, Text for how it went, OutputBytes for the size of its output, and Output
 // only when it failed. The transcript's cursor is unchanged.
 func Project(t store.Transcript, view View) store.Transcript {
-	t.Events = project(t.Events, view)
+	t.Events, _ = ProjectWith(t.Events, view, nil)
 	return t
 }
 
-func project(events []engine.Event, view View) []engine.Event {
+// ProjectWith projects a page of events and returns the tool calls still waiting for
+// their result. Passing that list as pending to the next page lets a result that lands
+// on a later page join its call instead of showing up as an anonymous tool event.
+func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]engine.Event, []engine.Event) {
 	if view == ViewFull {
-		return events
+		return events, nil
 	}
 	out := make([]engine.Event, 0, len(events))
-	// Calls waiting for their result, by ID. A CLI that gives no ID (agy) is matched in order.
-	byID := map[string]int{}
-	var anonymous []int
+	// A call waiting for its result. Index is where it was written in out, or -1 when
+	// an earlier page already showed it. A CLI that gives no ID (agy) is matched in order.
+	type call struct {
+		event engine.Event
+		index int
+		done  bool
+	}
+	byID := map[string]*call{}
+	var anonymous, order []*call
+	for _, e := range pending {
+		c := &call{event: e, index: -1}
+		order = append(order, c)
+		if e.CallID != "" {
+			byID[e.CallID] = c
+		} else {
+			anonymous = append(anonymous, c)
+		}
+	}
 	for _, e := range events {
 		switch e.Type {
-		case "user", "text", "error":
+		case engine.TypeUser, engine.TypeAssistant, engine.TypeError:
 			out = append(out, e)
-		case "status":
+		case engine.TypeNotice:
 			if view == ViewDefault {
 				out = append(out, e)
 			}
-		case "tool_use":
+		case engine.TypeToolUse:
 			if view != ViewDefault {
 				continue
 			}
@@ -58,38 +79,57 @@ func project(events []engine.Event, view View) []engine.Event {
 			if summary == "" {
 				summary = engine.Summary(e.Tool, e.Input)
 			}
-			call := engine.Event{Time: e.Time, Turn: e.Turn, Type: "tool", Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
+			shown := engine.Event{Time: e.Time, Turn: e.Turn, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
+			c := &call{event: shown, index: len(out)}
+			order = append(order, c)
 			if e.CallID != "" {
-				byID[e.CallID] = len(out)
+				byID[e.CallID] = c
 			} else {
-				anonymous = append(anonymous, len(out))
+				anonymous = append(anonymous, c)
 			}
-			out = append(out, call)
-		case "tool_result":
+			out = append(out, shown)
+		case engine.TypeToolResult:
 			if view != ViewDefault {
 				continue
 			}
-			index, found := byID[e.CallID]
-			if found {
-				delete(byID, e.CallID)
-			} else if e.CallID == "" && len(anonymous) > 0 {
-				index, found, anonymous = anonymous[0], true, anonymous[1:]
+			var c *call
+			if e.CallID != "" {
+				c, byID[e.CallID] = byID[e.CallID], nil
+			} else if len(anonymous) > 0 {
+				c, anonymous = anonymous[0], anonymous[1:]
 			}
-			if !found {
-				// The call is outside this page of the transcript.
-				index = len(out)
-				out = append(out, engine.Event{Time: e.Time, Turn: e.Turn, Type: "tool", Tool: e.Tool, CallID: e.CallID})
-			}
-			call := &out[index]
-			call.Text, call.IsError = ToolOK, e.IsError
-			call.OutputBytes = e.OutputBytes
-			if call.OutputBytes == 0 {
-				call.OutputBytes = len(e.Output)
+			done := engine.Event{Time: e.Time, Turn: e.Turn, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Text: ToolOK, IsError: e.IsError}
+			done.OutputBytes = e.OutputBytes
+			if done.OutputBytes == 0 {
+				done.OutputBytes = len(e.Output)
 			}
 			if e.IsError {
-				call.Text, call.Output = ToolFailed, e.Output
+				done.Text, done.Output = ToolFailed, e.Output
 			}
+			if c != nil {
+				c.done = true
+			}
+			if c != nil && c.index >= 0 {
+				// The call is on this page: fill in the event already written for it.
+				s := &out[c.index]
+				s.Text, s.IsError, s.OutputBytes, s.Output = done.Text, done.IsError, done.OutputBytes, done.Output
+				continue
+			}
+			if c != nil {
+				// The call was shown on an earlier page.
+				if done.Tool == "" {
+					done.Tool = c.event.Tool
+				}
+				done.Summary = c.event.Summary
+			}
+			out = append(out, done)
 		}
 	}
-	return out
+	var waiting []engine.Event
+	for _, c := range order {
+		if !c.done {
+			waiting = append(waiting, c.event)
+		}
+	}
+	return out, waiting
 }

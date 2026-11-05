@@ -67,7 +67,7 @@ func Trim(e Event) Event {
 var (
 	base64URI  = regexp.MustCompile(`data:[A-Za-z0-9.+/-]+;base64,[A-Za-z0-9+/=_-]+`)
 	base64Run  = regexp.MustCompile(`[A-Za-z0-9+/]{1000,}={0,2}`)
-	omittedTag = regexp.MustCompile(`\[\.\.\. 省略 [\d,]+ 字节 \.\.\.\]`)
+	omittedTag = regexp.MustCompile(`\[\.\.\. (?:省略 [\d,]+ 字节|[\d,]+ bytes omitted) \.\.\.\]`)
 )
 
 // dropBase64 replaces data URIs and long base64 runs, which are images or blobs.
@@ -103,7 +103,7 @@ func cut(text string, limit, head, tail int) string {
 	for tailStart < len(text) && !utf8.RuneStart(text[tailStart]) {
 		tailStart++
 	}
-	marker := "[... 省略 " + thousands(tailStart-headEnd) + " 字节 ...]"
+	marker := "[... " + thousands(tailStart-headEnd) + " bytes omitted ...]"
 	if atLine {
 		marker += "\n"
 	}

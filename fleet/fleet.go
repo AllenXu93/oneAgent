@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -70,6 +71,9 @@ func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript,
 	events, next, err := db.ReadEvents(ctx, p.Ref, p.After, p.Tail)
 	if err != nil {
 		return store.Transcript{}, err
+	}
+	for i := range events {
+		events[i].Type = engine.NormalizeType(events[i].Type)
 	}
 	return session.Project(store.Transcript{Session: row.Address, Status: row.Status, Events: events, Next: next}, p.View), nil
 }

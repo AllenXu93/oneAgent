@@ -254,27 +254,27 @@ func (t *codexTurn) handle(n codexNotification) {
 	case "item/started":
 		if p.Item.Type == "commandExecution" {
 			input, _ := json.Marshal(map[string]string{"command": p.Item.Command})
-			t.emit(n, Event{Type: "tool_use", Tool: "shell", CallID: p.Item.ID, Input: input})
+			t.emit(n, Event{Type: TypeToolUse, Tool: "shell", CallID: p.Item.ID, Input: input})
 		}
 	case "item/completed":
 		switch p.Item.Type {
 		case "agentMessage":
 			if strings.TrimSpace(p.Item.Text) != "" {
 				t.reply = p.Item.Text
-				t.emit(n, Event{Type: "text", Text: p.Item.Text})
+				t.emit(n, Event{Type: TypeAssistant, Text: p.Item.Text})
 			}
 		case "reasoning":
 			if len(p.Item.Summary) > 0 {
-				t.emit(n, Event{Type: "thinking", Text: strings.Join(p.Item.Summary, "\n")})
+				t.emit(n, Event{Type: TypeThinking, Text: strings.Join(p.Item.Summary, "\n")})
 			}
 		case "commandExecution":
 			failed := p.Item.Status == "failed" || (p.Item.ExitCode != nil && *p.Item.ExitCode != 0)
-			t.emit(n, Event{Type: "tool_result", Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
+			t.emit(n, Event{Type: TypeToolResult, Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
 		case "userMessage":
 		case "contextCompaction":
-			t.emit(n, Event{Type: "status", Text: "已压缩上下文"})
+			t.emit(n, Event{Type: TypeNotice, Text: "context compacted"})
 		default:
-			t.emit(n, Event{Type: "status", Text: "codex " + p.Item.Type})
+			t.emit(n, Event{Type: TypeNotice, Text: "codex " + p.Item.Type})
 		}
 	case "turn/completed":
 		t.status = p.Turn.Status
@@ -353,7 +353,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 			}
 		},
 		// approvalPolicy never should prevent these.
-		request: func(method string) { sink.Event(Event{Type: "status", Text: "codex 未处理的请求: " + method}) },
+		request: func(method string) { sink.Event(Event{Type: TypeNotice, Text: "codex unhandled request: " + method}) },
 	})
 	if err != nil {
 		cleanup()

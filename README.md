@@ -7,8 +7,10 @@
 ```sh
 go build -o oneagent ./cmd/oneagent
 
-./oneagent run --engine codex --cwd /repo "修复失败的测试"
+./oneagent new --engine codex --cwd /repo "修复失败的测试"   # 拉起，打印 Session ID
 ./oneagent session list
+./oneagent session follow S                               # 跟随到结束；默认从最后一条用户消息开始
+./oneagent session wait S                                 # 只等结果，输出最后一条回复
 ./oneagent session read --tail 20 S
 ./oneagent session read --chat S                          # 只看对话；--full 看全部已存内容
 ./oneagent session send S "顺便更新 README"
@@ -22,11 +24,11 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent session stop S
 ```
 
-`session read` 默认只显示对话和每个工具调用的一行摘要（失败的才带输出）；`--chat` 只显示对话，`--full` 显示所有已存内容，含 thinking 和工具的输入输出。存下来的内容已按固定规则裁剪：工具输出超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 留 2 KiB 加 6 KiB，图片和 base64 换成 `[image, N KB]`，完整内容只在 CLI 自己的文件里。
+`session read` 和 `session follow` 默认只显示对话和每个工具调用的一行摘要（失败的才带输出），并且每条消息截到 12 行或 800 字符；`--chat` 只显示对话，`--full` 显示所有已存内容，含 thinking 和工具的输入输出，不做预览裁剪。`--json` 输出视图 JSON，`--json --raw` 输出原始事件。存下来的内容已按固定规则裁剪：工具输出超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 留 2 KiB 加 6 KiB，图片和 base64 换成 `[image, N KB]`，完整内容只在 CLI 自己的文件里。
 
 `session list` 显示工作目录和状态。托管 session 的状态是 `starting working done failed stopped`；daemon 采集的、不是我们启动的 session 由文件推断：`working`（文件 10 分钟内有更新）、`interrupted`（没有正常结束且超过 10 分钟没更新）、`waiting`（在等回答）、`done`、`failed`。`working` 和 `interrupted` 是推断，不是事实。
 
-`--effort` 用统一的档位 `off minimal low medium high xhigh max`，各 CLI 不支持的档位向下取最近的，实际生效的档位记在 transcript 的 `status` 事件里；`off` 不支持就报错。
+`--effort` 用统一的档位 `off minimal low medium high xhigh max`，各 CLI 不支持的档位向下取最近的，实际生效的档位记在 transcript 的 `notice` 事件里；`off` 不支持就报错。
 
 所有 Session 都免审批运行：引擎可以不经确认就执行命令和修改文件。
 
@@ -50,7 +52,7 @@ MODEL=haiku scripts/smoke.sh claude      # 指定模型
 ```sh
 ./oneagent session list --remote
 ./oneagent session read --remote gpu-1:codex:019a...
-./oneagent run --machine gpu-1 --engine claude --cwd /repo "修复失败的测试"
+./oneagent new --machine gpu-1 --engine claude --cwd /repo "修复失败的测试"
 ./oneagent session send --machine gpu-1 MANAGED_ID "顺便更新 README"
 ```
 

@@ -85,7 +85,7 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 	case "USER_EXPLICIT":
 		meta.State = StateOpen
 		if row.Content != "" {
-			events = append(events, Event{Type: "user", Text: row.Content})
+			events = append(events, Event{Type: TypeUser, Text: row.Content})
 		}
 	case "MODEL":
 		// A reply with words and no tool call ends the turn.
@@ -94,18 +94,18 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 			meta.State = StateDone
 		}
 		if row.Thinking != "" {
-			events = append(events, Event{Type: "thinking", Text: row.Thinking})
+			events = append(events, Event{Type: TypeThinking, Text: row.Thinking})
 		}
 		if row.Content != "" {
-			events = append(events, Event{Type: "text", Text: row.Content})
+			events = append(events, Event{Type: TypeAssistant, Text: row.Content})
 		}
 		for _, call := range row.ToolCalls {
-			events = append(events, Event{Type: "tool_use", Tool: call.Name, Input: call.Args})
+			events = append(events, Event{Type: TypeToolUse, Tool: call.Name, Input: call.Args})
 		}
 	case "SYSTEM":
 		meta.State = StateOpen
 		if row.Content != "" {
-			events = append(events, Event{Type: "status", Tool: row.Type, Text: row.Content})
+			events = append(events, Event{Type: TypeNotice, Tool: row.Type, Text: row.Content})
 		}
 	}
 	return events, at

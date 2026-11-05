@@ -27,20 +27,20 @@ type fixture struct {
 
 var fixtures = map[string]fixture{
 	"claude": {
-		model: fakeModel, rejects: true, takeover: true, sessionID: "c1", types: "user text",
+		model: fakeModel, rejects: true, takeover: true, sessionID: "c1", types: "user assistant",
 		session: map[string]string{"projects/p/c1.jsonl": `{"type":"user","timestamp":"2024-01-01T10:00:00Z","cwd":"/work","message":{"content":"hello"}}
 {"type":"assistant","timestamp":"2024-01-01T10:00:01Z","message":{"content":[{"type":"text","text":"hi"}]}}
 `},
 	},
 	"codex": {
-		model: fakeModel, rejects: true, takeover: true, sessionID: "019a0000-0000-7000-8000-000000000001", types: "user text",
+		model: fakeModel, rejects: true, takeover: true, sessionID: "019a0000-0000-7000-8000-000000000001", types: "user assistant",
 		session: map[string]string{"sessions/2024/01/01/rollout-2024-019a0000-0000-7000-8000-000000000001.jsonl": `{"timestamp":"2024-01-01T10:00:00Z","type":"session_meta","payload":{"cwd":"/work"}}
 {"timestamp":"2024-01-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"hello"}]}}
 {"timestamp":"2024-01-01T10:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"hi"}]}}
 `},
 	},
 	"pi": {
-		model: "fake/" + fakeModel, rejects: true, takeover: true, sessionID: "pi-1", types: "user text tool_use tool_result text",
+		model: "fake/" + fakeModel, rejects: true, takeover: true, sessionID: "pi-1", types: "user assistant tool_use tool_result assistant",
 		session: map[string]string{"--work--/2024-01-01T10-00-00-000Z_pi-1.jsonl": `{"type":"session","version":3,"id":"pi-1","timestamp":"2024-01-01T10:00:00.000Z","cwd":"/work"}
 {"type":"model_change","id":"a","parentId":null,"timestamp":"2024-01-01T10:00:00.100Z","provider":"fake","modelId":"m"}
 {"type":"message","id":"b","parentId":"a","timestamp":"2024-01-01T10:00:00.200Z","message":{"role":"system","content":"","sections":{"preamble":"x"}}}
@@ -52,7 +52,7 @@ var fixtures = map[string]fixture{
 `},
 	},
 	"agy": {
-		takeover: true, sessionID: "a1", types: "user text",
+		takeover: true, sessionID: "a1", types: "user assistant",
 		session: map[string]string{"brain/a1/.system_generated/logs/transcript.jsonl": `{"source":"USER_EXPLICIT","created_at":"2024-01-01T10:00:00Z","content":"hello"}
 {"source":"MODEL","created_at":"2024-01-01T10:00:01Z","content":"hi"}
 `},
@@ -167,7 +167,7 @@ func (h *harness) run(req Request) *outcome {
 }
 
 func (o *outcome) hasText(text string) bool {
-	return slices.ContainsFunc(o.events, func(e Event) bool { return e.Type == "text" && e.Text == text })
+	return slices.ContainsFunc(o.events, func(e Event) bool { return e.Type == TypeAssistant && e.Text == text })
 }
 
 // TestContract runs one table against every registered driver, attached and managed.
@@ -521,7 +521,7 @@ func TestContractCompact(t *testing.T) {
 				if turn.Steer != nil {
 					t.Fatal("a compaction cannot take input")
 				}
-				if !slices.ContainsFunc(o.events, func(e Event) bool { return e.Type == "status" && strings.Contains(e.Text, "压缩") }) {
+				if !slices.ContainsFunc(o.events, func(e Event) bool { return e.Type == TypeNotice && strings.Contains(e.Text, "compact") }) {
 					t.Fatalf("no status event about the compaction: %+v", o.events)
 				}
 			})

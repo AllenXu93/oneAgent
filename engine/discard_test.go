@@ -45,9 +45,9 @@ func TestClaudeUserTextRules(t *testing.T) {
 		{"ide file", "<ide_opened_file>The user opened a.go</ide_opened_file>", ""},
 		{"ide selection", "<ide_selection>x</ide_selection>", ""},
 		{"ide tag with a question after", "<ide_opened_file>a.go</ide_opened_file> what is this?", "user:<ide_opened_file>a.go</ide_opened_file> what is this?"},
-		{"continuation", "This session is being continued from a previous conversation...\nSummary:...", "status:会话从摘要继续"},
-		{"interruption", "[Request interrupted by user for tool use]", "status:[Request interrupted by user for tool use]"},
-		{"task notification", "<task-notification>\n<task-id>b1</task-id>\n<summary>Background command \"sleep 5\" completed (exit code 0)</summary>\n</task-notification>", "status:任务通知: Background command \"sleep 5\" completed (exit code 0)"},
+		{"continuation", "This session is being continued from a previous conversation...\nSummary:...", "notice:session continued from a summary"},
+		{"interruption", "[Request interrupted by user for tool use]", "notice:[Request interrupted by user for tool use]"},
+		{"task notification", "<task-notification>\n<task-id>b1</task-id>\n<summary>Background command \"sleep 5\" completed (exit code 0)</summary>\n</task-notification>", "notice:task notification: Background command \"sleep 5\" completed (exit code 0)"},
 	}
 	for _, c := range cases {
 		content, _ := jsonString(c.text)
@@ -62,7 +62,7 @@ func TestClaudeUserTextRules(t *testing.T) {
 		}
 	}
 	// Claude's own words are never filtered.
-	if got := describe(eventsOf(t, "claude", `{"type":"assistant","message":{"content":[{"type":"text","text":"<system-reminder> is a tag"}]}}`)); got != "text:<system-reminder> is a tag" {
+	if got := describe(eventsOf(t, "claude", `{"type":"assistant","message":{"content":[{"type":"text","text":"<system-reminder> is a tag"}]}}`)); got != "assistant:<system-reminder> is a tag" {
 		t.Errorf("assistant text = %q", got)
 	}
 	// Rows that are not conversation make no events at all.
@@ -94,7 +94,7 @@ func TestCodexUserTextRules(t *testing.T) {
 		{"skill", "<skill>\n<name>x</name>\n</skill>", ""},
 		{"goal", "<goal_context>keep going</goal_context>", ""},
 		{"user instructions", "<user_instructions>x</user_instructions>", ""},
-		{"aborted", "<turn_aborted>The user interrupted</turn_aborted>", "status:这一轮被中断"},
+		{"aborted", "<turn_aborted>The user interrupted</turn_aborted>", "notice:turn interrupted"},
 		{"unclosed envelope", "<environment_context>never closed", ""},
 	}
 	for _, c := range cases {

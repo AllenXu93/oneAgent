@@ -185,6 +185,9 @@ type Transcript struct {
 	Status  string         `json:"status"`
 	Events  []engine.Event `json:"events"`
 	Next    int64          `json:"next_cursor"`
+	// Pending lists tool calls in Events that have no result yet. Pass it back in a
+	// later Read's After request so the result joins the call across page boundaries.
+	Pending []engine.Event `json:"pending,omitempty"`
 }
 
 // Command is what a daemon accepts from another machine. It deliberately has no binary

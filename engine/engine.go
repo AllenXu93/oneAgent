@@ -11,6 +11,30 @@ import (
 	"time"
 )
 
+// The standard event types. Every driver converts its CLI's raw output to these, so
+// the display layer never needs to know which CLI produced a transcript.
+const (
+	TypeUser       = "user"
+	TypeAssistant  = "assistant"
+	TypeThinking   = "thinking"
+	TypeToolUse    = "tool_use"
+	TypeToolResult = "tool_result"
+	TypeNotice     = "notice" // a system message: model switch, compaction, interruption
+	TypeError      = "error"  // the turn failed
+)
+
+// NormalizeType maps a transcript's event type to the current standard name. Older
+// transcripts used "text" for assistant replies and "status" for notices.
+func NormalizeType(t string) string {
+	switch t {
+	case "text":
+		return TypeAssistant
+	case "status":
+		return TypeNotice
+	}
+	return t
+}
+
 // Event is one normalized entry in a session transcript.
 type Event struct {
 	Time time.Time `json:"ts"`
@@ -18,7 +42,7 @@ type Event struct {
 	// Seq counts this turn's parsed CLI events. Parsing is deterministic, so a worker
 	// taking over replays the CLI's output and skips the Seqs already written.
 	Seq    int             `json:"seq,omitempty"`
-	Type   string          `json:"type"` // user, text, thinking, tool_use, tool_result, status, error
+	Type   string          `json:"type"` // one of the Type constants above
 	Text   string          `json:"text,omitempty"`
 	Tool   string          `json:"tool,omitempty"`
 	CallID string          `json:"call_id,omitempty"`

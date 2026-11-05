@@ -108,10 +108,13 @@ else
 	MODEL_ARGS=()
 	[ -n "$MODEL" ] && MODEL_ARGS=(--model "$MODEL")
 
-	show run --state-dir "$STATE" --engine "$ENGINE" --cwd "$CWD" "${MODEL_ARGS[@]}" --effort low --name demo "创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么"
-	check "run" succeeded
-	SESSION=$(oa session list --state-dir "$STATE" --json | grep -o '"id":"[a-f0-9]*"' | head -1 | cut -d'"' -f4)
+	show new --state-dir "$STATE" --engine "$ENGINE" --cwd "$CWD" "${MODEL_ARGS[@]}" --effort low --name demo "创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么"
+	check "new" succeeded
+	# new prints nothing but the session ID, so it can be captured directly.
+	SESSION=$(printf '%s\n' "$OUTPUT" | tail -1)
 	check "拿到 session ID" test -n "$SESSION"
+	show session follow --state-dir "$STATE" --timeout 3m "$SESSION"
+	check "follow 跟到结束" says "status=done"
 	check "这一轮完成" wait_until "done failed"
 	check "状态是 done" test "$(status)" = done
 	check "CLI 确实创建了文件" test -f "$CWD/hello.txt"
@@ -123,15 +126,17 @@ else
 	check "show" succeeded
 
 	show session read --state-dir "$STATE" "$SESSION"
-	check "read 默认视图有工具摘要" says "工具"
+	check "read 默认视图有工具摘要" says "tool"
 	show session read --state-dir "$STATE" --chat "$SESSION"
 	check "read --chat 只有对话" succeeded
-	if says "工具"; then check "read --chat 不含工具" false; fi
+	if says "tool"; then check "read --chat 不含工具" false; fi
 	show session read --state-dir "$STATE" --full "$SESSION"
 	check "read --full" succeeded
 
 	show session send --state-dir "$STATE" "$SESSION" "用一句话回答：hello.txt 里是什么"
 	check "send" succeeded
+	show session wait --state-dir "$STATE" --timeout 3m "$SESSION"
+	check "wait 等到结束" succeeded
 	check "第二轮完成" wait_until "done failed"
 	show session read --state-dir "$STATE" --chat --tail 2 "$SESSION"
 	check "第二轮记得上下文" says "hi"
@@ -151,7 +156,7 @@ else
 		check "compact" succeeded
 		check "压缩完成" wait_until "done failed"
 		show session read --state-dir "$STATE" --full --tail 3 "$SESSION"
-		check "transcript 记录了压缩结果" says "压缩"
+		check "transcript 记录了压缩结果" says "compacted"
 	fi
 
 	show session stop --state-dir "$STATE" "$SESSION"

@@ -62,7 +62,7 @@ func TestReadClaude(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := types(records); got != "user thinking text tool_use tool_result" {
+	if got := types(records); got != "user thinking assistant tool_use tool_result" {
 		t.Fatalf("types = %s", got)
 	}
 	if records[4].Event.Output != "body" || records[3].Event.Tool != "Read" {
@@ -84,7 +84,7 @@ func TestReadCodex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := types(records); got != "user tool_use tool_result text" {
+	if got := types(records); got != "user tool_use tool_result assistant" {
 		t.Fatalf("types = %s", got)
 	}
 	if string(records[1].Event.Input) != `{"cmd":"ls"}` || records[2].Event.Output != "a.txt" {
@@ -103,7 +103,7 @@ func TestReadAgy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := types(records); got != "user thinking text tool_use status" {
+	if got := types(records); got != "user thinking assistant tool_use notice" {
 		t.Fatalf("types = %s", got)
 	}
 	if meta.CWD != "/work/agy" {
@@ -173,7 +173,7 @@ func TestReadCompressedKeepsOffsets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := types(records); got != "user tool_use tool_result text" || next != int64(len(codexSample)) {
+	if got := types(records); got != "user tool_use tool_result assistant" || next != int64(len(codexSample)) {
 		t.Fatalf("types = %s, next = %d", got, next)
 	}
 }
@@ -182,7 +182,9 @@ func TestDiscover(t *testing.T) {
 	root := t.TempDir()
 	var cfg config.Config
 	claudeDir, codexDir, agyDir := filepath.Join(root, "claude"), filepath.Join(root, "codex"), filepath.Join(root, "agy")
-	cfg.Collect.Dirs = map[string]string{"claude": claudeDir, "codex": codexDir, "agy": agyDir}
+	// Every engine that has session files needs a directory here, or Discover
+	// would scan the real ~/.pi on the machine running the tests.
+	cfg.Collect.Dirs = map[string]string{"claude": claudeDir, "codex": codexDir, "agy": agyDir, "pi": filepath.Join(root, "pi")}
 	uuid := "019a0000-0000-7000-8000-000000000001"
 	writeFile(t, filepath.Join(claudeDir, "projects", "p", "c1.jsonl"), claudeSample)
 	writeFile(t, filepath.Join(claudeDir, "projects", "p", "c1", "subagents", "agent.jsonl"), claudeSample)
@@ -248,9 +250,9 @@ func TestModelAndEffortChangesAreStatusEvents(t *testing.T) {
 `,
 	}
 	want := map[string][]string{
-		"claude": {"模型: claude-a", "模型: claude-b"},
-		"codex":  {"模型: claude-a", "思考强度: low", "模型: claude-b", "思考强度: high"},
-		"pi":     {"模型: p/claude-a", "思考强度: low", "模型: p/claude-b", "思考强度: high"},
+		"claude": {"model: claude-a", "model: claude-b"},
+		"codex":  {"model: claude-a", "effort: low", "model: claude-b", "effort: high"},
+		"pi":     {"model: p/claude-a", "effort: low", "model: p/claude-b", "effort: high"},
 	}
 	for name, sample := range samples {
 		path := filepath.Join(t.TempDir(), "s.jsonl")
@@ -262,7 +264,7 @@ func TestModelAndEffortChangesAreStatusEvents(t *testing.T) {
 		}
 		var got []string
 		for _, r := range records {
-			if r.Event.Type == "status" {
+			if r.Event.Type == engine.TypeNotice {
 				got = append(got, r.Event.Text)
 			}
 		}
@@ -290,7 +292,7 @@ func TestReadTrimsWhatItStores(t *testing.T) {
 		t.Fatalf("summary = %q", call.Summary)
 	}
 	// A failure keeps 2 KiB and 6 KiB, and says how much it left out.
-	if !result.IsError || result.OutputBytes != len(strings.ReplaceAll(big, `\n`, "\n")) || len(result.Output) > 8300 || !strings.Contains(result.Output, " 字节 ...]") {
+	if !result.IsError || result.OutputBytes != len(strings.ReplaceAll(big, `\n`, "\n")) || len(result.Output) > 8300 || !strings.Contains(result.Output, " bytes omitted ...]") {
 		t.Fatalf("result: error %v, %d of %d bytes", result.IsError, len(result.Output), result.OutputBytes)
 	}
 	if records[0].Event.Text != "run it" || meta.Title != "run it" {
@@ -328,7 +330,7 @@ func TestRealSessionShrinks(t *testing.T) {
 		for _, e := range events {
 			encoded, _ := json.Marshal(e)
 			raw += len(encoded)
-			if e.Type == "user" || e.Type == "text" {
+			if e.Type == engine.TypeUser || e.Type == engine.TypeAssistant {
 				convoBefore++
 				words += len(e.Text)
 			}
@@ -344,7 +346,7 @@ func TestRealSessionShrinks(t *testing.T) {
 		for _, r := range records {
 			encoded, _ := json.Marshal(r.Event)
 			stored += len(encoded)
-			if r.Event.Type == "user" || r.Event.Type == "text" {
+			if r.Event.Type == engine.TypeUser || r.Event.Type == engine.TypeAssistant {
 				convoAfter++
 				chat += len(r.Event.Text)
 			}

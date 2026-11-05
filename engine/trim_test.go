@@ -22,7 +22,7 @@ func TestTrimToolOutput(t *testing.T) {
 	big := pad("x", 10000)
 	got := Trim(Event{Type: "tool_result", Output: big})
 	// 2 KiB from each end and the marker with the 5,904 bytes left out.
-	if want := pad("x", 2048) + "[... 省略 5,904 字节 ...]" + pad("x", 2048); got.Output != want {
+	if want := pad("x", 2048) + "[... 5,904 bytes omitted ...]" + pad("x", 2048); got.Output != want {
 		t.Fatalf("success cut = %d bytes: %.60q", len(got.Output), got.Output)
 	}
 	if got.OutputBytes != 10000 {
@@ -34,7 +34,7 @@ func TestTrimToolOutput(t *testing.T) {
 		t.Fatalf("a failure up to 8 KiB is kept: %d", len(kept.Output))
 	}
 	failed := Trim(Event{Type: "tool_result", Output: pad("h", 3000) + pad("m", 9000) + pad("e", 7000), IsError: true})
-	if !strings.HasPrefix(failed.Output, pad("h", 2048)+"[... 省略 ") || !strings.HasSuffix(failed.Output, " 字节 ...]"+pad("e", 6144)) {
+	if !strings.HasPrefix(failed.Output, pad("h", 2048)+"[... ") || !strings.HasSuffix(failed.Output, " bytes omitted ...]"+pad("e", 6144)) {
 		t.Fatalf("failure cut: %.30q ... %.30q", failed.Output, failed.Output[len(failed.Output)-30:])
 	}
 	if failed.OutputBytes != 19000 || !failed.IsError {
@@ -52,8 +52,8 @@ func TestTrimCutsOnCharactersAndLines(t *testing.T) {
 	// With lines, the cut falls at a line end near it, and the marker has a line to itself.
 	text := lines(2000, "0123456789 0123456789 0123456789")
 	got = Trim(Event{Type: "tool_result", Output: text})
-	head, rest, _ := strings.Cut(got.Output, "[... 省略 ")
-	_, tail, _ := strings.Cut(rest, " 字节 ...]\n")
+	head, rest, _ := strings.Cut(got.Output, "[... ")
+	_, tail, _ := strings.Cut(rest, " bytes omitted ...]\n")
 	if !strings.HasSuffix(head, "\n") || !strings.HasPrefix(tail, "0123456789") || !strings.HasSuffix(tail, "\n") {
 		t.Fatalf("cut not on lines: head ends %q, tail starts %.12q", head[len(head)-3:], tail)
 	}
@@ -76,16 +76,16 @@ func TestTrimIsDeterministicAndOnlyCutsOnce(t *testing.T) {
 
 func TestTrimMessages(t *testing.T) {
 	ok := pad("w", 65536)
-	for _, kind := range []string{"user", "text", "thinking"} {
+	for _, kind := range []string{TypeUser, TypeAssistant, TypeThinking} {
 		if got := Trim(Event{Type: kind, Text: ok}); got.Text != ok {
 			t.Fatalf("%s at 64 KiB was cut", kind)
 		}
 		got := Trim(Event{Type: kind, Text: pad("a", 48*1024) + pad("m", 40000) + pad("z", 16*1024)})
-		if !strings.HasPrefix(got.Text, pad("a", 48*1024)+"[... 省略 40,000 字节 ...]") || !strings.HasSuffix(got.Text, pad("z", 16*1024)) {
+		if !strings.HasPrefix(got.Text, pad("a", 48*1024)+"[... 40,000 bytes omitted ...]") || !strings.HasSuffix(got.Text, pad("z", 16*1024)) {
 			t.Fatalf("%s cut = %d bytes", kind, len(got.Text))
 		}
 	}
-	if got := Trim(Event{Type: "status", Text: "模型: x"}); got.Text != "模型: x" {
+	if got := Trim(Event{Type: TypeNotice, Text: "模型: x"}); got.Text != "模型: x" {
 		t.Fatal("a short status changed")
 	}
 }
@@ -109,11 +109,11 @@ func TestTrimToolInputKeepsJSONValid(t *testing.T) {
 		t.Fatalf("a short value changed: %v", out)
 	}
 	content := out["content"].(string)
-	if !strings.HasPrefix(content, pad("c", 512)+"[... 省略 3,976 字节 ...]") || !strings.HasSuffix(content, pad("c", 512)) || len(content) > 1100 {
+	if !strings.HasPrefix(content, pad("c", 512)+"[... 3,976 bytes omitted ...]") || !strings.HasSuffix(content, pad("c", 512)) || len(content) > 1100 {
 		t.Fatalf("content = %d bytes", len(content))
 	}
 	list := out["nested"].(map[string]any)["list"].([]any)
-	if list[0] != "short" || list[2] != true || list[3] != nil || !strings.Contains(list[1].(string), "省略") {
+	if list[0] != "short" || list[2] != true || list[3] != nil || !strings.Contains(list[1].(string), "omitted") {
 		t.Fatalf("list = %.80v", list)
 	}
 	// The keys come out in the order they went in.
@@ -168,7 +168,7 @@ func TestTrimBase64(t *testing.T) {
 	blob := strings.Repeat("QUJD", 8192) // 32 KiB of base64
 	for _, event := range []Event{
 		{Type: "tool_result", Output: "before " + blob + " after"},
-		{Type: "text", Text: "an image: data:image/png;base64," + blob[:2000] + " done"},
+		{Type: TypeAssistant, Text: "an image: data:image/png;base64," + blob[:2000] + " done"},
 	} {
 		got := Trim(event)
 		text := got.Output + got.Text
@@ -186,7 +186,7 @@ func TestTrimBase64(t *testing.T) {
 	}
 	// Ordinary long words are not images.
 	prose := strings.Repeat("word ", 500)
-	if got = Trim(Event{Type: "text", Text: prose}); got.Text != prose {
+	if got = Trim(Event{Type: TypeAssistant, Text: prose}); got.Text != prose {
 		t.Fatal("prose changed")
 	}
 }

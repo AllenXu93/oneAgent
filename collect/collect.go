@@ -96,10 +96,10 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 		}
 		// A change is a status event before the line's own events: model first.
 		if meta.Effort != effort {
-			events = append([]engine.Event{{Type: "status", Text: "思考强度: " + meta.Effort}}, events...)
+			events = append([]engine.Event{{Type: engine.TypeNotice, Text: "effort: " + meta.Effort}}, events...)
 		}
 		if meta.Model != model {
-			events = append([]engine.Event{{Type: "status", Text: "模型: " + meta.Model}}, events...)
+			events = append([]engine.Event{{Type: engine.TypeNotice, Text: "model: " + meta.Model}}, events...)
 		}
 		for index, event := range events {
 			event.Time = at

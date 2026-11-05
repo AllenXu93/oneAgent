@@ -23,12 +23,14 @@ import (
 
 const helpFormat = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/Linux）
 
-  oneagent run --engine %s [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]]
+  oneagent new --engine %s [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]]
                [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
 
   oneagent session list [--all | --remote [--machine M]] [--limit N]
   oneagent session show [--remote] S
-  oneagent session read [--remote] [--chat | --full] [--tail N] [--after CURSOR] S
+  oneagent session read [--remote] [--tail N] [--after CURSOR] [--chat | --full] [--json [--raw]] S
+  oneagent session follow [--all | --after CURSOR] [--chat | --full] [--json [--raw]] [--timeout 5m] S
+  oneagent session wait [--timeout 5m] S
   oneagent session send [--machine M] [--model M] [--effort E] S TEXT
   oneagent session set [--model M] [--effort E] S
   oneagent session compact [--machine M] S
@@ -44,15 +46,17 @@ const helpFormat = `oneagent — 用一套命令管理 Agent CLI 的 Session（m
   oneagent sync
   oneagent version
 
+read 和 follow 默认给每条消息的预览（12 行或 800 字符）；--full 不裁剪并显示 thinking 和工具的输入输出。
+follow 默认从最后一条用户消息开始，--all 从头；--json 输出视图 JSON，--json --raw 输出原始事件。
 --effort 是统一的思考强度：off、minimal、low、medium、high、xhigh、max，不写就用 CLI 的默认值。
 CLI 不支持的档位向下取最近的，没有更低的就向上取；off 不支持就报错。Codex 没有 max，会按 xhigh 运行。
-compact 把压缩排在这一轮之后，结果写在 transcript 的 status 事件里。
+compact 把压缩排在这一轮之后，结果写在 transcript 的 notice 事件里。
 set 和 send 带 --model 或 --effort 时，从下一轮起生效；send 带它们时不会注入正在运行的这一轮，回执是 queued。
 list --all 在托管的 session 之外，加上本机采集到的 session；没有 daemon 在运行时，先采集一次。
 show 和 read 的 S 写成 engine:native_id，就读本机采集到的 session。
 --remote 查共享数据库，S 写成 machine:engine:native_id。
 daemon 没有 [database] 时只同步到本地库；有就再上传，连不上时持续重试。sync 只跑一次采集和上传。
---machine 让那台机器的 daemon 执行命令，S 是 managed_id；run 必须带 --cwd，不能用 --bin。
+--machine 让那台机器的 daemon 执行命令，S 是 managed_id；new 必须带 --cwd，不能用 --bin。
 
 每个命令都接受 --json、--state-dir DIR 和 --config PATH，选项须写在位置参数之前。
 以 - 开头的任务文本写在 -- 之后。
@@ -110,8 +114,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	opts := &options{}
 	var err error
 	switch command {
-	case "run":
-		err = runCommand(rest, opts, stdout)
+	case "new":
+		err = newCommand(rest, opts, stdout)
 	case "session":
 		err = sessionCommand(rest, opts, stdout, stderr)
 	case "cli":
@@ -132,6 +136,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if err != nil {
+		var status exitStatus
+		if errors.As(err, &status) {
+			if status.msg != "" {
+				fmt.Fprintln(stderr, "错误:", status.msg)
+			}
+			return status.code
+		}
 		if opts.json {
 			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()})
 		} else {

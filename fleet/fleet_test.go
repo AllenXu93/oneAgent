@@ -55,11 +55,11 @@ func TestReadViews(t *testing.T) {
 	db := memstore.New()
 	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
 	events := []store.Event{
-		{Index: 0, Event: engine.Event{Type: "user", Text: "go"}},
-		{Index: 1, Event: engine.Event{Type: "thinking", Text: "hm"}},
-		{Index: 2, Event: engine.Event{Type: "tool_use", Tool: "Bash", CallID: "t", Input: []byte(`{"command":"ls"}`)}},
-		{Index: 3, Event: engine.Event{Type: "tool_result", CallID: "t", Output: "files", OutputBytes: 5}},
-		{Index: 4, Event: engine.Event{Type: "text", Text: "done"}},
+		{Index: 0, Event: engine.Event{Type: engine.TypeUser, Text: "go"}},
+		{Index: 1, Event: engine.Event{Type: engine.TypeThinking, Text: "hm"}},
+		{Index: 2, Event: engine.Event{Type: engine.TypeToolUse, Tool: "Bash", CallID: "t", Input: []byte(`{"command":"ls"}`)}},
+		{Index: 3, Event: engine.Event{Type: engine.TypeToolResult, CallID: "t", Output: "files", OutputBytes: 5}},
+		{Index: 4, Event: engine.Event{Type: engine.TypeAssistant, Text: "done"}},
 	}
 	if err := db.WriteBatch(ctx, store.Session{Ref: ref, CWD: "/w", Updated: time.Now()}, events); err != nil {
 		t.Fatal(err)
@@ -75,13 +75,34 @@ func TestReadViews(t *testing.T) {
 		}
 		return strings.Join(parts, " ")
 	}
-	if got := kinds(session.ViewDefault); got != "user tool text" {
+	if got := kinds(session.ViewDefault); got != "user tool assistant" {
 		t.Fatalf("default = %s", got)
 	}
-	if got := kinds(session.ViewChat); got != "user text" {
+	if got := kinds(session.ViewChat); got != "user assistant" {
 		t.Fatalf("chat = %s", got)
 	}
-	if got := kinds(session.ViewFull); got != "user thinking tool_use tool_result text" {
+	if got := kinds(session.ViewFull); got != "user thinking tool_use tool_result assistant" {
 		t.Fatalf("full = %s", got)
+	}
+}
+
+// Rows written before the rename still read as the current event names.
+func TestReadNormalizesOldEventNames(t *testing.T) {
+	ctx := context.Background()
+	db := memstore.New()
+	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "old"}
+	events := []store.Event{
+		{Index: 0, Event: engine.Event{Type: "text", Text: "hi"}},
+		{Index: 1, Event: engine.Event{Type: "status", Text: "模型: m"}},
+	}
+	if err := db.WriteBatch(ctx, store.Session{Ref: ref, Updated: time.Now()}, events); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(ctx, db, ReadParams{Ref: ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Events) != 2 || got.Events[0].Type != engine.TypeAssistant || got.Events[1].Type != engine.TypeNotice {
+		t.Fatalf("events = %+v", got.Events)
 	}
 }

@@ -77,9 +77,9 @@ func claudeState(kind string, apiError bool, stop string, events []Event) string
 	state := StateOpen
 	for _, e := range events {
 		switch {
-		case e.Type == "tool_use" && e.Tool == "AskUserQuestion":
+		case e.Type == TypeToolUse && e.Tool == "AskUserQuestion":
 			return StateAsking
-		case e.Type == "status" && strings.HasPrefix(e.Text, "[Request interrupted"):
+		case e.Type == TypeNotice && strings.HasPrefix(e.Text, "[Request interrupted"):
 			state = StateDone
 		}
 	}
@@ -101,7 +101,7 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 			return nil
 		}
 		if kind != "user" {
-			return []Event{{Type: "text", Text: value}}
+			return []Event{{Type: TypeAssistant, Text: value}}
 		}
 		return claudeUserText(value)
 	}
@@ -130,12 +130,12 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 			events = append(events, text(block.Text)...)
 		case "thinking":
 			if block.Thinking != "" {
-				events = append(events, Event{Type: "thinking", Text: block.Thinking})
+				events = append(events, Event{Type: TypeThinking, Text: block.Thinking})
 			}
 		case "tool_use":
-			events = append(events, Event{Type: "tool_use", Tool: block.Name, CallID: block.ID, Input: block.Input})
+			events = append(events, Event{Type: TypeToolUse, Tool: block.Name, CallID: block.ID, Input: block.Input})
 		case "tool_result":
-			events = append(events, Event{Type: "tool_result", CallID: block.ToolUseID, Output: flexibleText(block.Content), IsError: block.IsError})
+			events = append(events, Event{Type: TypeToolResult, CallID: block.ToolUseID, Output: flexibleText(block.Content), IsError: block.IsError})
 		}
 	}
 	return events
@@ -173,15 +173,15 @@ func claudeUserText(text string) []Event {
 	}
 	switch {
 	case strings.HasPrefix(trimmed, "This session is being continued"):
-		return []Event{{Type: "status", Text: "会话从摘要继续"}}
+		return []Event{{Type: TypeNotice, Text: "session continued from a summary"}}
 	case strings.HasPrefix(trimmed, "[Request interrupted"):
-		return []Event{{Type: "status", Text: oneLine(trimmed)}}
+		return []Event{{Type: TypeNotice, Text: oneLine(trimmed)}}
 	case strings.HasPrefix(trimmed, "<task-notification>"):
 		note := ""
 		if m := claudeSummaryTag.FindStringSubmatch(trimmed); m != nil {
 			note = oneLine(m[1])
 		}
-		return []Event{{Type: "status", Text: strings.TrimSpace("任务通知: " + note)}}
+		return []Event{{Type: TypeNotice, Text: strings.TrimSpace("task notification: " + note)}}
 	case strings.HasPrefix(trimmed, "<local-command-"):
 		return nil
 	case isStandaloneTag(trimmed, "ide_opened_file"), isStandaloneTag(trimmed, "ide_selection"):
@@ -195,14 +195,14 @@ func claudeUserText(text string) []Event {
 			if a := claudeCommandArgs.FindStringSubmatch(trimmed); a != nil && strings.TrimSpace(a[1]) != "" {
 				name += " " + strings.TrimSpace(a[1])
 			}
-			return []Event{{Type: "user", Text: name}}
+			return []Event{{Type: TypeUser, Text: name}}
 		}
 		if m := claudeCommandMsg.FindStringSubmatch(trimmed); m != nil {
-			return []Event{{Type: "user", Text: "/" + m[1]}}
+			return []Event{{Type: TypeUser, Text: "/" + m[1]}}
 		}
 		return nil
 	}
-	return []Event{{Type: "user", Text: text}}
+	return []Event{{Type: TypeUser, Text: text}}
 }
 
 // isStandaloneTag reports whether text is one <tag>...</tag> element and nothing else.

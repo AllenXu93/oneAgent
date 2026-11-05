@@ -228,11 +228,11 @@ func TestRealPiCompact(t *testing.T) {
 	}
 	var status []string
 	for _, e := range o.events {
-		if e.Type == "status" {
+		if e.Type == TypeNotice {
 			status = append(status, e.Text)
 		}
 	}
-	if len(status) != 1 || !strings.HasPrefix(status[0], "压缩完成: ") {
+	if len(status) != 1 || !strings.HasPrefix(status[0], "compacted: ") {
 		t.Fatalf("events = %+v", o.events)
 	}
 	// The file pi wrote has the compaction entry.

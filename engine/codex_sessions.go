@@ -117,7 +117,7 @@ func codexUserText(text string) []Event {
 		}
 	}
 	if strings.HasPrefix(rest, "<turn_aborted>") {
-		return []Event{{Type: "status", Text: "这一轮被中断"}}
+		return []Event{{Type: TypeNotice, Text: "turn interrupted"}}
 	}
 	for _, envelope := range codexEnvelopes {
 		if strings.HasPrefix(rest, envelope.open) {
@@ -127,7 +127,7 @@ func codexUserText(text string) []Event {
 	if !changed {
 		rest = text
 	}
-	return []Event{{Type: "user", Text: rest}}
+	return []Event{{Type: TypeUser, Text: rest}}
 }
 
 func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
@@ -198,7 +198,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		case value == "":
 		case p.Role == "assistant":
 			meta.State = StateDone
-			return []Event{{Type: "text", Text: value}}, at
+			return []Event{{Type: TypeAssistant, Text: value}}, at
 		case p.Role == "user":
 			events := codexUserText(value)
 			if len(events) > 0 && events[0].Type == "user" {
@@ -214,7 +214,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		}
 		if len(parts) > 0 {
 			meta.State = StateOpen
-			return []Event{{Type: "thinking", Text: strings.Join(parts, "\n")}}, at
+			return []Event{{Type: TypeThinking, Text: strings.Join(parts, "\n")}}, at
 		}
 	case "function_call", "custom_tool_call":
 		input := p.Arguments
@@ -225,11 +225,11 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		if p.Name == "request_user_input" {
 			meta.State = StateAsking
 		}
-		return []Event{{Type: "tool_use", Tool: p.Name, CallID: p.CallID, Input: codexToolInput(input)}}, at
+		return []Event{{Type: TypeToolUse, Tool: p.Name, CallID: p.CallID, Input: codexToolInput(input)}}, at
 	case "function_call_output", "custom_tool_call_output":
 		meta.State = StateOpen
 		output := flexibleText(p.Output)
-		return []Event{{Type: "tool_result", CallID: p.CallID, Output: output, IsError: codexFailed(p.Output, output)}}, at
+		return []Event{{Type: TypeToolResult, CallID: p.CallID, Output: output, IsError: codexFailed(p.Output, output)}}, at
 	}
 	return nil, at
 }

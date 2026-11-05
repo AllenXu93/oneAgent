@@ -103,7 +103,7 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 			}
 		}
 		if joined := strings.Join(text, ""); strings.TrimSpace(joined) != "" {
-			return []Event{{Type: "user", Text: joined}}, at
+			return []Event{{Type: TypeUser, Text: joined}}, at
 		}
 	case "assistant":
 		meta.State = piState(m.StopReason)
@@ -112,23 +112,23 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 			switch block.Type {
 			case "thinking":
 				if strings.TrimSpace(block.Thinking) != "" {
-					events = append(events, Event{Type: "thinking", Text: block.Thinking})
+					events = append(events, Event{Type: TypeThinking, Text: block.Thinking})
 				}
 			case "text":
 				if strings.TrimSpace(block.Text) != "" {
-					events = append(events, Event{Type: "text", Text: block.Text})
+					events = append(events, Event{Type: TypeAssistant, Text: block.Text})
 				}
 			case "toolCall":
-				events = append(events, Event{Type: "tool_use", Tool: block.Name, CallID: block.ID, Input: block.Arguments})
+				events = append(events, Event{Type: TypeToolUse, Tool: block.Name, CallID: block.ID, Input: block.Arguments})
 			}
 		}
 		if m.StopReason == "error" && m.ErrorMessage != "" {
-			events = append(events, Event{Type: "error", Text: m.ErrorMessage})
+			events = append(events, Event{Type: TypeError, Text: m.ErrorMessage})
 		}
 		return events, at
 	case "toolResult":
 		meta.State = StateOpen
-		return []Event{{Type: "tool_result", Tool: m.ToolName, CallID: m.ToolCallID, Output: flexibleText(m.Content), IsError: m.IsError}}, at
+		return []Event{{Type: TypeToolResult, Tool: m.ToolName, CallID: m.ToolCallID, Output: flexibleText(m.Content), IsError: m.IsError}}, at
 	}
 	return nil, at
 }

@@ -20,11 +20,11 @@ claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude
 
 ```console
 $ oneagent cli list --all
-CLI     VERSION                PATH                            INSTALL
-agy     -                      -                               curl -fsSL https://antigravity.google/cli/install.sh | bash
+CLI     VERSION        PATH                            INSTALL
+agy     not installed  -                               curl -fsSL https://antigravity.google/cli/install.sh | bash
 claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude  
-codex   -                      -                               npm install -g @openai/codex
-pi      -                      -                               npm install -g @earendil-works/pi-coding-agent
+codex   not installed  -                               npm install -g @openai/codex
+pi      not installed  -                               npm install -g @earendil-works/pi-coding-agent
 ```
 
 `--check` 再查一次最新版本，需要联网：
@@ -32,10 +32,10 @@ pi      -                      -                               npm install -g @e
 ```console
 $ oneagent cli list --all --check
 CLI     VERSION                PATH                            LATEST   INSTALL
-agy     -                      -                                        curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy     not installed          -                               1.2.3    curl -fsSL https://antigravity.google/cli/install.sh | bash
 claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude  2.1.318  
-codex   -                      -                                        npm install -g @openai/codex
-pi      -                      -                                        npm install -g @earendil-works/pi-coding-agent
+codex   not installed          -                               ?        npm install -g @openai/codex
+pi      not installed          -                               0.9.4    npm install -g @earendil-works/pi-coding-agent
 ```
 
 ### 安装和升级
@@ -44,12 +44,12 @@ pi      -                      -                                        npm inst
 
 ```console
 $ oneagent cli install --dry-run pi
-运行: npm install -g @earendil-works/pi-coding-agent
+run: npm install -g @earendil-works/pi-coding-agent
 ```
 
 ```console
 $ oneagent cli upgrade --dry-run claude
-运行: claude update
+run: claude update
 ```
 
 不带名字的 `cli upgrade` 升级所有已安装的 CLI。没有 npm 时，`cli install pi` 会报错说明需要先装 Node.js，不会替你装。
@@ -58,7 +58,7 @@ $ oneagent cli upgrade --dry-run claude
 
 ```console
 $ oneagent cli models claude
-来源: builtin
+source: builtin
 MODEL   NAME    EFFORTS  IMAGES
 opus    Opus             yes
 sonnet  Sonnet           yes
@@ -73,8 +73,8 @@ fable   Fable            yes
 ```console
 $ oneagent cli usage
 claude: subscription
-  Current session: 已用 33%  重置 11-05 16:40
-  Current week (all models): 已用 4%  重置 11-12 10:00
+  Current session: 33% used, resets 11-05 16:40
+  Current week (all models): 4% used, resets 11-12 10:00
 ```
 
 Claude 和 Codex 支持。`claude -p /usage` 不调用模型，不消耗额度。pi 和 agy 显示“不支持”。
@@ -84,15 +84,26 @@ Claude 和 Codex 支持。`claude -p /usage` 不调用模型，不消耗额度�
 ### 启动
 
 ```console
-$ oneagent run --engine claude --cwd /tmp/demo --model haiku --effort low --name demo 创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
-id      5b3bfe0b974a78a5b1ded047
-name    demo
-engine  claude
-status  working
-cwd     /tmp/demo
-model   haiku
-effort  low
-turns   1
+$ oneagent new --engine claude --cwd /tmp/demo --model haiku --effort low --name demo 创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
+5b3bfe0b974a78a5b1ded047
+```
+
+`new` 只负责启动，文本输出只有 Session ID，可以直接 `id=$(oneagent new ...)`。进度用 `session follow` 跟到结束，结果用 `session wait` 等，详情用 `session show`。
+
+```console
+$ oneagent session follow 5b3bfe0b974a78a5b1ded047
+11-05 12:07 user  创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
+11-05 12:07 tool  Bash  printf 'hi' > hello.txt && cat hello.txt     ok  2 B
+11-05 12:07 assistant  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
+11-05 12:07 notice  model: claude-haiku-5-5, effort: low
+-- status=done next_cursor=1004
+```
+
+`follow` 默认从最后一条用户消息开始，`--all` 从头。`--timeout 5m` 超时退出码 124。`session wait` 不打印过程，只输出最后一条回复：
+
+```console
+$ oneagent session wait 5b3bfe0b974a78a5b1ded047
+我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
 ```
 
 `--model` 和 `--effort` 可选，不写就用 CLI 的默认值。`--effort` 的档位是 `off minimal low medium high xhigh max`，CLI 不支持的档位就近映射；只有 `off` 不支持时直接报错。
@@ -141,10 +152,10 @@ turns      1
 
 ```console
 $ oneagent session read 5b3bfe0b974a78a5b1ded047
-11-05 12:07 用户  创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
-11-05 12:07 工具  Bash   printf 'hi' > hello.txt && cat hello.txt     ok  2 B
-11-05 12:07 助手  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
-11-05 12:07 状态  模型: claude-haiku-5-5，思考强度: low
+11-05 12:07 user  创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
+11-05 12:07 tool  Bash   printf 'hi' > hello.txt && cat hello.txt     ok  2 B
+11-05 12:07 assistant  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
+11-05 12:07 notice  model: claude-haiku-5-5, effort: low
 -- status=done next_cursor=1004
 ```
 
@@ -152,8 +163,8 @@ $ oneagent session read 5b3bfe0b974a78a5b1ded047
 
 ```console
 $ oneagent session read --chat 5b3bfe0b974a78a5b1ded047
-11-05 12:07 用户  创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
-11-05 12:07 助手  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
+11-05 12:07 user  创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
+11-05 12:07 assistant  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
 -- status=done next_cursor=1004
 ```
 
@@ -164,8 +175,8 @@ $ oneagent session read --full 5b3bfe0b974a78a5b1ded047
 [user] 创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
 [tool_use] Bash {"command":"printf 'hi' \u003e hello.txt \u0026\u0026 cat hello.txt","description":"Create hello.txt with content hi in work directory"}
 [tool_result] hi
-[text] 我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
-[status] 模型: claude-haiku-5-5，思考强度: low
+[assistant] 我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
+[notice] model: claude-haiku-5-5, effort: low
 -- status=done next_cursor=1004
 ```
 
@@ -190,8 +201,8 @@ $ oneagent session send 5b3bfe0b974a78a5b1ded047 用一句话回答：hello.txt 
 
 ```console
 $ oneagent session read --chat --tail 2 5b3bfe0b974a78a5b1ded047
-11-05 12:07 用户  用一句话回答：hello.txt 里是什么
-11-05 12:07 助手  hello.txt 里的内容是 `hi`。
+11-05 12:07 user  用一句话回答：hello.txt 里是什么
+11-05 12:07 assistant  hello.txt 里的内容是 `hi`。
 -- status=done next_cursor=1234
 ```
 
@@ -218,10 +229,10 @@ turns        2
 
 ```console
 $ oneagent session read --full --tail 4 5b3bfe0b974a78a5b1ded047
-[text] hello.txt 里的内容是 `hi`。
+[assistant] hello.txt 里的内容是 `hi`。
 [user] 只回答 OK
-[text] OK
-[status] 模型: claude-haiku-5-5，思考强度: medium
+[assistant] OK
+[notice] model: claude-haiku-5-5, effort: medium
 -- status=done next_cursor=1524
 ```
 
@@ -238,9 +249,9 @@ $ oneagent session compact 5b3bfe0b974a78a5b1ded047
 
 ```console
 $ oneagent session read --full --tail 3 5b3bfe0b974a78a5b1ded047
-[text] OK
-[status] 模型: claude-haiku-5-5，思考强度: medium
-[status] 压缩完成: 20992 → 5210 tokens
+[assistant] OK
+[notice] model: claude-haiku-5-5, effort: medium
+[notice] compacted: 20992 → 5210 tokens
 -- status=done next_cursor=1642
 ```
 
@@ -266,7 +277,7 @@ turns      4
 
 ```console
 $ oneagent session send 5b3bfe0b974a78a5b1ded047 不应该成功
-错误: Session 已停止；用 run --resume 开新 Session 继续这段对话
+错误: Session 已停止；用 new --resume 开新 Session 继续这段对话
 ```
 
 ## 采集所有 session
@@ -314,13 +325,13 @@ url = "postgres://..."
 exclude_dirs = ["~/private"]   # 不采集、不入库
 
 [remote]
-accept_commands = true         # 接受其他机器发来的 run、send、stop
+accept_commands = true         # 接受其他机器发来的 new、send、stop
 ```
 
 ```sh
 oneagent session list --remote [--machine M] [--limit N]
 oneagent session read --remote machine:claude:NATIVE_ID
-oneagent run --machine M --engine claude --cwd /repo "任务"
+oneagent new --machine M --engine claude --cwd /repo "任务"
 oneagent session send --machine M S "继续"
 oneagent cli list --remote --machine M
 ```

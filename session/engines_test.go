@@ -78,7 +78,7 @@ func TestCodexTurnsAndResume(t *testing.T) {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
 	// The mapped effort is in the transcript, once: the next turn runs the same.
-	if got := strings.Join(h.texts(session.ID), ","); got != "first,echo first,思考强度: xhigh（请求 max）" {
+	if got := strings.Join(h.texts(session.ID), ","); got != "first,echo first,effort: xhigh (requested max)" {
 		t.Fatalf("texts = %s", got)
 	}
 	if sent, err := h.send(session.ID, "second"); err != nil || sent.Mode != "started" {
@@ -197,7 +197,7 @@ func TestAgyTurnsAndResume(t *testing.T) {
 	if finished.NativeID != "conv-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
-	if got := strings.Join(h.texts(session.ID), ","); got != "first,hello,模型: m1，思考强度: high" {
+	if got := strings.Join(h.texts(session.ID), ","); got != "first,hello,model: m1, effort: high" {
 		t.Fatalf("texts = %s", got)
 	}
 	if sent, err := h.send(session.ID, "second"); err != nil {

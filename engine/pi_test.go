@@ -112,7 +112,7 @@ func TestPiSessionReaderKeepsOnlyTheConversation(t *testing.T) {
 			got = append(got, e.Type)
 		}
 	}
-	if want := "user thinking text tool_use error tool_result"; strings.Join(got, " ") != want {
+	if want := "user thinking assistant tool_use error tool_result"; strings.Join(got, " ") != want {
 		t.Fatalf("types = %v, want %s", got, want)
 	}
 	if meta.CWD != "/work" {

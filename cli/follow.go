@@ -1,0 +1,215 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/session"
+)
+
+// followPoll is how often follow and wait look for new events.
+const followPoll = 200 * time.Millisecond
+
+// exitStatus ends a command with a specific code without the usual "错误:" prefix.
+type exitStatus struct {
+	code int
+	msg  string
+}
+
+func (e exitStatus) Error() string { return e.msg }
+
+func isTerminal(status string) bool {
+	return status == session.StatusDone || status == session.StatusFailed || status == session.StatusStopped
+}
+
+func exitFor(status string) error {
+	switch status {
+	case session.StatusDone:
+		return nil
+	case session.StatusStopped:
+		return exitStatus{code: 130}
+	default:
+		return exitStatus{code: 1}
+	}
+}
+
+// readView picks the view shared by read, follow and wait.
+func readView(chat, full bool) (session.View, error) {
+	if chat && full {
+		return "", errors.New("--chat 和 --full 只能选一个")
+	}
+	switch {
+	case chat:
+		return session.ViewChat, nil
+	case full:
+		return session.ViewFull, nil
+	}
+	return session.ViewDefault, nil
+}
+
+// followCommand streams a session's transcript until it reaches a terminal status.
+func followCommand(args []string, opts *options, stdout io.Writer) error {
+	fs := newFlags("session follow", opts)
+	after := fs.Int64("after", -1, "从游标之后开始")
+	all := fs.Bool("all", false, "从第一条开始")
+	chat := fs.Bool("chat", false, "只看对话")
+	full := fs.Bool("full", false, "全部内容，不裁剪")
+	raw := fs.Bool("raw", false, "JSON 输出原始事件")
+	timeout := fs.Duration("timeout", 0, "最多跟随多久")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("用法: session follow [--after CURSOR|--all] [--chat|--full] [--json [--raw]] [--timeout 5m] S")
+	}
+	view, err := readView(*chat, *full)
+	if err != nil {
+		return err
+	}
+	if *raw && !opts.json {
+		return errors.New("--raw 需要和 --json 一起用")
+	}
+	manager, err := newManager(opts, false)
+	if err != nil {
+		return err
+	}
+	id := fs.Arg(0)
+
+	cursor := int64(0)
+	var pending []engine.Event
+	switch {
+	case *after >= 0:
+		cursor = *after
+	case !*all:
+		// Start where the current or most recent task starts. Reading raw events is
+		// required to find the last user message; the view is applied after the cut.
+		got, err := manager.Read(context.Background(), session.ReadParams{ID: id, Raw: true})
+		if err != nil {
+			return err
+		}
+		events := got.Events[lastTurnStart(got.Events):]
+		if !*raw {
+			events, pending = session.ProjectWith(events, view, nil)
+		}
+		if err = printFollowEvents(events, view, opts, stdout); err != nil {
+			return err
+		}
+		cursor = got.Next
+	}
+
+	deadline := time.Time{}
+	if *timeout > 0 {
+		deadline = time.Now().Add(*timeout)
+	}
+	for {
+		got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: cursor, View: view, Raw: *raw, Pending: pending})
+		if err != nil {
+			return err
+		}
+		pending = got.Pending
+		if err = printFollowEvents(got.Events, view, opts, stdout); err != nil {
+			return err
+		}
+		cursor = got.Next
+		if isTerminal(got.Status) {
+			if opts.json {
+				return output(map[string]any{"session": id, "status": got.Status, "next_cursor": got.Next}, opts, stdout)
+			}
+			fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
+			return exitFor(got.Status)
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return exitStatus{code: 124, msg: fmt.Sprintf("%s 内 Session 没有结束", *timeout)}
+		}
+		time.Sleep(followPoll)
+	}
+}
+
+// lastTurnStart is the index of the last user event, or 0 when there is none.
+func lastTurnStart(events []engine.Event) int {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type == engine.TypeUser {
+			return i
+		}
+	}
+	return 0
+}
+
+// printFollowEvents prints one page of events in the selected output format.
+func printFollowEvents(events []engine.Event, view session.View, opts *options, stdout io.Writer) error {
+	if opts.json {
+		enc := json.NewEncoder(stdout)
+		for _, event := range events {
+			if err := enc.Encode(event); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if view == session.ViewFull {
+		for _, event := range events {
+			fmt.Fprintf(stdout, "[%s] %s\n", event.Type, eventText(event))
+		}
+		return nil
+	}
+	for _, event := range events {
+		printListed(event, stdout, true)
+	}
+	return nil
+}
+
+// waitCommand waits for a session to reach a terminal status without printing the
+// transcript. It writes the last assistant reply to stdout.
+func waitCommand(args []string, opts *options, stdout io.Writer) error {
+	fs := newFlags("session wait", opts)
+	timeout := fs.Duration("timeout", 0, "最多等待多久")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("用法: session wait [--timeout 5m] S")
+	}
+	manager, err := newManager(opts, false)
+	if err != nil {
+		return err
+	}
+	id := fs.Arg(0)
+	deadline := time.Time{}
+	if *timeout > 0 {
+		deadline = time.Now().Add(*timeout)
+	}
+	var last string
+	cursor := int64(0)
+	for {
+		got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: cursor})
+		if err != nil {
+			return err
+		}
+		for _, event := range got.Events {
+			if event.Type == engine.TypeAssistant {
+				last = event.Text
+			}
+		}
+		cursor = got.Next
+		if isTerminal(got.Status) {
+			if opts.json {
+				return output(map[string]any{"session": id, "status": got.Status, "text": last, "next_cursor": got.Next}, opts, stdout)
+			}
+			if last != "" {
+				fmt.Fprintln(stdout, last)
+			}
+			return exitFor(got.Status)
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return exitStatus{code: 124, msg: fmt.Sprintf("%s 内 Session 没有结束", *timeout)}
+		}
+		time.Sleep(followPoll)
+	}
+}

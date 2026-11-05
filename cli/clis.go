@@ -50,9 +50,9 @@ func modelsCommand(args []string, opts *options, stdout io.Writer) error {
 	if opts.json {
 		return output(list, opts, stdout)
 	}
-	fmt.Fprintf(stdout, "来源: %s", list.Source)
+	fmt.Fprintf(stdout, "source: %s", list.Source)
 	if list.Default != "" {
-		fmt.Fprintf(stdout, "  默认: %s", list.Default)
+		fmt.Fprintf(stdout, "  default: %s", list.Default)
 	}
 	fmt.Fprintln(stdout)
 	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
@@ -107,7 +107,7 @@ func cliListCommand(args []string, opts *options, stdout io.Writer) error {
 	for _, info := range infos {
 		version, path := info.Version, info.Path
 		if !info.Installed {
-			version, path = "-", "-"
+			version, path = "not installed", "-"
 		}
 		row := info.CLI + "\t" + version + "\t" + path
 		if *check {
@@ -134,7 +134,7 @@ func runParams(name string, dryRun bool, opts *options, stdout, stderr io.Writer
 	}
 	p.Planned = func(a clis.Action) {
 		if !opts.json {
-			fmt.Fprintln(stdout, "运行:", strings.Join(a.Command, " "))
+			fmt.Fprintln(stdout, "run:", strings.Join(a.Command, " "))
 		}
 	}
 	return p
@@ -203,9 +203,9 @@ func usageCommand(args []string, opts *options, stdout io.Writer) error {
 	for _, r := range reports {
 		switch {
 		case !r.Supported:
-			fmt.Fprintf(stdout, "%s: 不支持\n", r.CLI)
+			fmt.Fprintf(stdout, "%s: unsupported\n", r.CLI)
 		case r.Error != "":
-			fmt.Fprintf(stdout, "%s: 失败: %s\n", r.CLI, r.Error)
+			fmt.Fprintf(stdout, "%s: failed: %s\n", r.CLI, r.Error)
 		default:
 			fmt.Fprintf(stdout, "%s: %s\n", r.CLI, r.Usage.Plan)
 			for _, w := range r.Usage.Windows {
@@ -213,7 +213,7 @@ func usageCommand(args []string, opts *options, stdout io.Writer) error {
 				if !w.ResetsAt.IsZero() {
 					resets = w.ResetsAt.Local().Format("01-02 15:04")
 				}
-				fmt.Fprintf(stdout, "  %s: 已用 %.0f%%  重置 %s\n", w.Name, w.UsedPercent, resets)
+				fmt.Fprintf(stdout, "  %s: %.0f%% used, resets %s\n", w.Name, w.UsedPercent, resets)
 			}
 		}
 	}

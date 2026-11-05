@@ -32,6 +32,10 @@ func sessionCommand(args []string, opts *options, stdout, stderr io.Writer) erro
 		return showCommand(rest, opts, stdout, stderr)
 	case "read":
 		return readCommand(rest, opts, stdout, stderr)
+	case "follow":
+		return followCommand(rest, opts, stdout)
+	case "wait":
+		return waitCommand(rest, opts, stdout)
 	case "send":
 		return sendCommand(rest, opts, stdout)
 	case "set":
@@ -44,8 +48,8 @@ func sessionCommand(args []string, opts *options, stdout, stderr io.Writer) erro
 	return fmt.Errorf("未知命令 session %q；运行 oneagent help", name)
 }
 
-func runCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("run", opts)
+func newCommand(args []string, opts *options, stdout io.Writer) error {
+	fs := newFlags("new", opts)
 	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
 	cwd := fs.String("cwd", "", "工作目录")
 	model := fs.String("model", "", "模型")
@@ -81,7 +85,16 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 		if !filepath.IsAbs(*cwd) {
 			return errors.New("--machine 需要 --cwd，且必须是对方机器上的绝对路径")
 		}
-		return dispatch(*machine, store.Command{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Force: *force, Name: *name, Prompt: prompt}, opts, stdout)
+		command := store.Command{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Force: *force, Name: *name, Prompt: prompt} // Kind 是跨机器协议，仍是 run
+		if opts.json {
+			return dispatch(*machine, command, opts, stdout)
+		}
+		var started session.Session
+		if err := dispatchValue(*machine, command, opts, &started); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, started.ID)
+		return nil
 	}
 	manager, err := newManager(opts, true)
 	if err != nil {
@@ -91,7 +104,13 @@ func runCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return printSession(started, opts, stdout)
+	// new only launches: the text output is the id, so it can be used as
+	// id=$(oneagent new ...). Progress and results have their own commands.
+	if opts.json {
+		return output(started, opts, stdout)
+	}
+	fmt.Fprintln(stdout, started.ID)
+	return nil
 }
 
 func readPrompt(args []string, file string) (string, error) {
@@ -188,6 +207,7 @@ func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
 	chat := fs.Bool("chat", false, "只看对话")
 	full := fs.Bool("full", false, "所有已存内容，含 thinking 和工具的输入输出")
+	raw := fs.Bool("raw", false, "JSON 输出原始事件")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -196,6 +216,9 @@ func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	}
 	if *chat && *full {
 		return errors.New("--chat 和 --full 只能选一个")
+	}
+	if *raw && !opts.json {
+		return errors.New("--raw 需要和 --json 一起用")
 	}
 	view := session.ViewDefault
 	switch {
@@ -214,7 +237,7 @@ func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	got, err := manager.Read(context.Background(), session.ReadParams{ID: fs.Arg(0), After: *after, Tail: *tail, View: view})
+	got, err := manager.Read(context.Background(), session.ReadParams{ID: fs.Arg(0), After: *after, Tail: *tail, View: view, Raw: *raw})
 	if err != nil {
 		return err
 	}
@@ -237,7 +260,15 @@ func sendCommand(args []string, opts *options, stdout io.Writer) error {
 		return err
 	}
 	if *machine != "" {
-		return dispatch(*machine, store.Command{Kind: "send", ID: params.ID, Text: params.Text, Model: *model, Effort: *effort}, opts, stdout)
+		command := store.Command{Kind: "send", ID: params.ID, Text: params.Text, Model: *model, Effort: *effort}
+		if opts.json {
+			return dispatch(*machine, command, opts, stdout)
+		}
+		var sent session.SendResult
+		if err := dispatchValue(*machine, command, opts, &sent); err != nil {
+			return err
+		}
+		return printReceipt(params.ID, sent.Mode, opts, stdout, sent)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {

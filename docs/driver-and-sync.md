@@ -154,7 +154,7 @@ off < minimal < low < medium < high < xhigh < max
 - 不支持，向下取最近的支持档位；没有更低的，向上取最近的（比如 Claude 的 `minimal` 取 `low`）。
 - `off` 例外：驱动不支持就报错。用户明确要关闭思考时，不能悄悄打开。
 
-映射结果写进 `status` 事件和 session 记录，所以看得到实际生效的档位。
+映射结果写进 `notice` 事件和 session 记录，所以看得到实际生效的档位。
 
 ### 模型目录
 
@@ -198,7 +198,7 @@ daemon 定期（10 分钟）刷新 CLI 列表和模型目录，写入本地库�
 | pi | `model_change`、assistant 的 `model` | `thinking_level_change`、assistant 的 `thinkingLevel` |
 | agy | 文件里没有 | 文件里没有 |
 
-记录最新值，变化时写一条 `status` 事件，这样切换历史也在 transcript 里。
+记录最新值，变化时写一条 `notice` 事件，这样切换历史也在 transcript 里。
 
 ### 切换
 
@@ -207,7 +207,7 @@ oneagent session send --model M --effort E S TEXT   # 这条消息起生效
 oneagent session set --model M --effort E S         # 不发消息，下一轮起生效
 ```
 
-- 切换写入 session 的 `meta.json`，之后每一轮都用新值，也会写入 `status` 事件。
+- 切换写入 session 的 `meta.json`，之后每一轮都用新值，也会写入 `notice` 事件。
 - `send` 带切换参数时，即使这一轮在运行也不注入，而是排队到下一轮，回执是 `queued`。
 - 换引擎（Claude 换成 Codex）没有原生续聊的办法，这版不做，直接报错。
 
@@ -329,11 +329,13 @@ machine host
 ## 9. 命令结构
 
 ```sh
-oneagent run --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--force]] [--name N] (TEXT | --prompt-file PATH)
+oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--force]] [--name N] (TEXT | --prompt-file PATH)
 
 oneagent session list [--all] [--remote [--machine M] [--limit N]]
 oneagent session show S
-oneagent session read [--tail N] [--after CURSOR] S
+oneagent session read [--tail N] [--after CURSOR] [--chat|--full] [--json [--raw]] S
+oneagent session follow [--all|--after CURSOR] [--chat|--full] [--json [--raw]] [--timeout 5m] S
+oneagent session wait [--timeout 5m] S
 oneagent session send [--model M] [--effort X] S TEXT
 oneagent session set [--model M] [--effort X] S
 oneagent session stop S
@@ -349,7 +351,7 @@ oneagent daemon
 oneagent sync
 ```
 
-旧的顶层 `list`、`show`、`read`、`send`、`stop` 去掉，不留别名。`--machine` 的 `run` 和 `session send|stop|compact` 行为不变。宿主嵌入时把 `session` 当作普通子命令传给 `cli.Main`。
+旧的顶层 `list`、`show`、`read`、`send`、`stop` 去掉，不留别名。`--machine` 的 `new` 和 `session send|stop|compact` 行为不变。宿主嵌入时把 `session` 当作普通子命令传给 `cli.Main`。
 
 ## 10. Session 状态
 
@@ -421,7 +423,7 @@ type Compactor interface {
 | pi | `--session ID --mode rpc`，发 `{"type":"compact"}` |
 | agy | CLI 有 `/compact`，headless 未验证，先不声明支持 |
 
-`session compact S` 是队列里的一种工作：这一轮在运行时排到它之后，不和用户消息并发。结果写入 `status` 事件，能拿到时带上压缩前后的 token 数。没有原生 ID 时报错。
+`session compact S` 是队列里的一种工作：这一轮在运行时排到它之后，不和用户消息并发。结果写入 `notice` 事件，能拿到时带上压缩前后的 token 数。没有原生 ID 时报错。
 
 Senate 里的自动压缩策略（何时触发、journal、安全判断）留在 Senate，执行部分改为调用 `Compactor`。这部分代码刚在 `feature/agent-voice` 上改过（默认开启），迁移时以那个分支为准。
 
@@ -440,7 +442,7 @@ Senate 里的自动压缩策略（何时触发、journal、安全判断）留在
 | pi | `role: system` 的消息、`usage`、`custom`、`label` 条目 |
 | agy | 只保留用户、模型文本和工具步骤 |
 
-`<task-notification>`、“会话从摘要继续”、`[Request interrupted` 这类不是用户写的，但影响理解过程，记为 `status`。
+`<task-notification>`、“session continued from a summary”、`[Request interrupted` 这类不是用户写的，但影响理解过程，记为 `notice`。
 
 ### 采集时裁剪
 
@@ -454,7 +456,7 @@ Senate 里的自动压缩策略（何时触发、journal、安全判断）留在
 | 图片和其他 base64 | 替换成 `[image, 123 KB]`，不保留内容 |
 | 用户消息、回复、thinking | 超过 64 KiB 才裁剪，保留开头 48 KiB + 结尾 16 KiB |
 
-- 中间替换成 `[... 省略 7,343 字节 ...]`。切点落在 UTF-8 字符边界上，并尽量落在换行处。
+- 中间替换成 `[... 7,343 bytes omitted ...]`（同时识别旧版的中文标记，避免重复裁剪）。切点落在 UTF-8 字符边界上，并尽量落在换行处。
 - `OutputBytes` 记录裁剪前的大小，`IsError` 记录是否失败，`Summary` 是工具的一行摘要。
 - 完整内容只留在 CLI 自己的文件里。本地库和数据库只存裁剪后的内容，CLI 清理旧文件后就找不回来。
 - 规则以后调整时，只影响之后采集的内容，已入库的不重新处理。
@@ -481,12 +483,12 @@ oneagent session read --full S     # 所有已存内容，含 thinking 和工具
 默认视图把工具调用和结果合并成一行，失败才显示输出：
 
 ```text
-11-05 01:48 用户  实现阶段 A ...
-11-05 01:48 工具  Bash  git log --oneline | head -10            ok  1.2 KB
-11-05 01:48 工具  Read  docs/driver-and-sync.md                 ok  12 KB
-11-05 01:50 工具  Bash  go test ./...                           失败  3.1 KB
+11-05 01:48 user  实现阶段 A ...
+11-05 01:48 tool  Bash  git log --oneline | head -10            ok  1.2 KB
+11-05 01:48 tool  Read  docs/driver-and-sync.md                 ok  12 KB
+11-05 01:50 tool  Bash  go test ./...                           failed  3.1 KB
                   --- FAIL: TestContract/codex ...
-11-05 02:10 助手  阶段 A 已完成并提交 ...
+11-05 02:10 assistant  阶段 A 已完成并提交 ...
 -- status=done next_cursor=325121
 ```
 

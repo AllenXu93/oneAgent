@@ -158,7 +158,7 @@ func (a *agyParser) flush(events []Event) []Event {
 	if a.text.Len() == 0 {
 		return events
 	}
-	events = append(events, Event{Type: "text", Text: a.text.String()})
+	events = append(events, Event{Type: TypeAssistant, Text: a.text.String()})
 	a.text.Reset()
 	a.sawText = true
 	return events
@@ -208,7 +208,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		}
 		events = a.flush(events)
 		if step.Type != "tool" {
-			return append(events, Event{Type: "status", Text: "agy " + step.Type + " " + step.State}), native
+			return append(events, Event{Type: TypeNotice, Text: "agy " + step.Type + " " + step.State}), native
 		}
 		name := step.ToolName
 		if name == "" {
@@ -217,16 +217,16 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		callID := fmt.Sprintf("step-%d", step.Index)
 		if !a.started[step.Index] {
 			a.started[step.Index] = true
-			events = append(events, Event{Type: "tool_use", Tool: name, CallID: callID, Input: step.ToolInfo.Parameters})
+			events = append(events, Event{Type: TypeToolUse, Tool: name, CallID: callID, Input: step.ToolInfo.Parameters})
 		}
 		if step.State == "DONE" {
-			events = append(events, Event{Type: "tool_result", Tool: name, CallID: callID})
+			events = append(events, Event{Type: TypeToolResult, Tool: name, CallID: callID})
 		}
 	case "result":
 		a.sawResult = true
 		events = a.flush(events)
 		if !a.sawText && msg.Result.Response != "" {
-			events = append(events, Event{Type: "text", Text: msg.Result.Response})
+			events = append(events, Event{Type: TypeAssistant, Text: msg.Result.Response})
 		}
 		a.failure, a.output = "", msg.Result.Response
 		if msg.Result.Status != "SUCCESS" {
@@ -235,7 +235,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			if a.failure == "" {
 				a.failure = "agy turn " + msg.Result.Status
 			}
-			events = append(events, Event{Type: "error", Text: a.failure})
+			events = append(events, Event{Type: TypeError, Text: a.failure})
 		}
 	}
 	return events, native

@@ -9,7 +9,7 @@
 ## 1. 结构
 
 ```text
-oneagent run / session list|show|read|send|stop
+oneagent new / session list|show|read|follow|wait|send|stop
     │ 读写状态目录，运行中的 session 走 unix socket
     ▼
 worker（每个运行中的 session 一个进程）   一轮接一轮地跑 CLI，队列空了就退出
@@ -86,18 +86,22 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 
 ## 5. 命令
 
+`new` 只拉起并打印 ID；看过程和等结果是独立的 `session follow` / `session wait`。讨论过程见 [cli-redesign.md](cli-redesign.md)。
+
 ```sh
-run --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]] [--name NAME]
+new --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]] [--name NAME]
     [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
 session list
 session show S
-session read [--tail N] [--after CURSOR] S
+session read [--tail N] [--after CURSOR] [--chat|--full] [--json [--raw]] S
+session follow [--all|--after CURSOR] [--chat|--full] [--json [--raw]] [--timeout 5m] S
+session wait [--timeout 5m] S
 session send S TEXT
 session stop S
 daemon
 ```
 
-跨机器：`session list`、`show`、`read` 加 `--remote` 查数据库，S 写成 `machine:engine:native_id`；`run`、`session send`、`session stop` 加 `--machine M` 由对方 daemon 执行，S 是 `managed_id`。手动启动的 session 要接管，用 `run --machine M --resume NATIVE_ID`。
+跨机器：`session list`、`show`、`read` 加 `--remote` 查数据库，S 写成 `machine:engine:native_id`；`new`、`session send`、`session stop` 加 `--machine M` 由对方 daemon 执行，S 是 `managed_id`。手动启动的 session 要接管，用 `new --machine M --resume NATIVE_ID`。
 
 全部支持 `--json` 和 `--state-dir`，选项写在位置参数之前。
 
@@ -121,7 +125,7 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 
 留的口子：
 
-- `run --approval` 目前只接受 `bypass`。
+- `new --approval` 目前只接受 `bypass`。
 - `status` 预留 `blocked`。
 - 审批以可选能力接入引擎，和 `Turn.Steer` 一样，不改 `Driver` 接口。Codex 发来的未处理请求已经会写入 transcript 并回错误，不会静默卡住。
 
@@ -145,13 +149,13 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 - 每台机器跑 `oneagent daemon`，直连同一个 Postgres，不单独做服务端，也不开入站端口。
 - 采集不区分 session 由谁启动：只要是这台机器上 agent CLI 的 session 都入库，只有 `exclude_dirs` 里的目录除外。
 - 查询：`list`、`show`、`read` 加 `--remote` 直接查数据库。
-- 跨机器操作：`run`、`send`、`stop` 加 `--machine M`，把命令写进数据库，由目标机器的 daemon 取走并在本机执行。
+- 跨机器操作：`new`、`send`、`stop` 加 `--machine M`，把命令写进数据库，由目标机器的 daemon 取走并在本机执行。
 - 数据按机器隔离：主键带 `machine`，事件幂等写入，断网重连后重传不会重复。
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | 1 | 本机六个命令、三个引擎、worker 接管 | 三个引擎都能启动、查状态、读内容、续聊；杀掉 worker 后能接管 |
 | 2 | 采集三家 CLI 的原生 session，daemon 写入 Postgres，`--remote` 查询 | 手动和 `oneagent` 启动的 session 都能从两台真实机器查到；被排除的不进数据库；断网重连后不丢不重 |
-| 3 | `--machine` 跨机器 `run`、`send`、`stop` | 从 A 机在 B 机启动、追加、停止 session |
+| 3 | `--machine` 跨机器 `new`、`send`、`stop` | 从 A 机在 B 机启动、追加、停止 session |
 
 一期之后：Senate 接入、权限、客户端查看和接管。
