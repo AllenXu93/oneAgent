@@ -37,6 +37,31 @@ func TestPiArguments(t *testing.T) {
 	}
 }
 
+// A new pi session takes the name; a resumed one keeps the name it has.
+func TestPiSessionName(t *testing.T) {
+	h := newHarness(t, piDriverForTest(t), "ok")
+	req := h.request(false)
+	req.Name = "fix login"
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatal(o.result.Err)
+	}
+	args := h.logged()
+	if !strings.Contains(args, `"--name"`) || !strings.Contains(args, "fix login") {
+		t.Fatalf("name missing from:\n%s", args)
+	}
+
+	h = newHarness(t, piDriverForTest(t), "ok")
+	req = h.request(false)
+	req.Name, req.Model, req.SystemPrompt, req.NoTools = "fix login", "fake/m", "be brief", true
+	req.Resume = "old-session"
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatal(o.result.Err)
+	}
+	if args = h.logged(); strings.Contains(args, `"--name"`) {
+		t.Fatalf("a resumed session was renamed:\n%s", args)
+	}
+}
+
 // A prompt that pi's extensions consumed starts no run, so nothing will settle.
 func TestPiHandledPromptEndsTheTurn(t *testing.T) {
 	h := newHarness(t, piDriverForTest(t), "handled")

@@ -290,7 +290,7 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
-	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: engine.AgentEnv(), Dir: dir}
+	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: engine.AgentEnv(), Dir: dir, Name: session.Name}
 	compact := active.Prompt == compactJob
 	switch {
 	case compact:

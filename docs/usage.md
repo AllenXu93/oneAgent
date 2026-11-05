@@ -118,7 +118,7 @@ NAME  STATUS  ENGINE  UPDATED      ID                        CWD
 demo  completed  claude  11-05 12:07  5b3bfe0b974a78a5b1ded047  /tmp/demo
 ```
 
-第一列是名称：`--name` 指定的值；没指定时用第一段任务的第一行（`title`）。第二、三列是状态和引擎。
+第一列是名称：`--name` 指定的值；没指定时用第一段任务的第一行（`title`）。`--name` 在 claude 和 pi 上还会传给 CLI 自己（claude 的 `--name`、pi 的 `--name`），所以 CLI 的 resume 列表和终端标题也一致；codex/agy 没有对应的启动参数，名字只存在 oneagent 里。第二、三列是状态和引擎。
 
 默认把两类 session 合在一起，只显示运行中或在等回答的（放弃的旧会话不算），按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 显示所有状态，最多 100 行（`--limit N` 自己定），`--managed` 只看 oneagent 拉起的，`--archived` 只看归档过的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎：
 
@@ -251,7 +251,10 @@ $ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047
 
 `session set` 从下一轮起生效，不发消息。`session send --model M --effort E` 从这条消息起生效。
 
+`session set --name N` 给 session 改名（折叠空白、截到 300 字节），只改 oneagent 自己列表和搜索里的名字，已停止的 session 也能改；CLI 自己的会话名不会变（claude/pi 只在 `new` 时通过 `--name` 写入，codex/agy 没有对应参数）。
+
 ```console
+$ oneagent session set --name "登录修复" 5b3bfe0b974a78a5b1ded047
 $ oneagent session set --effort medium 5b3bfe0b974a78a5b1ded047
 id           5b3bfe0b974a78a5b1ded047
 name         demo

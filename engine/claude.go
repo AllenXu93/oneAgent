@@ -262,6 +262,11 @@ func claudeArgs(req Request) []string {
 	if req.Resume != "" {
 		args = append(args, "--resume", req.Resume)
 	}
+	if req.Name != "" && (req.Resume == "" || req.Fork) {
+		// Claude Code shows the name in its own picker and terminal title, and writes
+		// it into the transcript as a custom-title row.
+		args = append(args, "--name", req.Name)
+	}
 	if req.Fork {
 		args = append(args, "--fork-session")
 	}

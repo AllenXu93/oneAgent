@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -142,6 +143,28 @@ func TestTailLinesWaitsForWholeLines(t *testing.T) {
 	}
 	if len(lines) != 3 || lines[0] != "a\n" || lines[2] != "part" {
 		t.Fatalf("lines = %q", lines)
+	}
+}
+
+// A name given at creation reaches Claude Code, which shows it in its own picker.
+// Continuing an existing session keeps the name that session already has.
+func TestClaudeSessionName(t *testing.T) {
+	name := func(args []string) bool {
+		i := slices.Index(args, "--name")
+		return i >= 0 && i+1 < len(args) && args[i+1] == "fix login"
+	}
+	if !name(claudeArgs(Request{Name: "fix login"})) {
+		t.Fatalf("new session without its name: %q", claudeArgs(Request{Name: "fix login"}))
+	}
+	if name(claudeArgs(Request{Name: "fix login", Resume: "s"})) {
+		t.Fatal("a resumed session was renamed")
+	}
+	// A fork is a new native session, so it may take the name.
+	if !name(claudeArgs(Request{Name: "fix login", Resume: "s", Fork: true})) {
+		t.Fatal("a fork without its name")
+	}
+	if name(claudeArgs(Request{})) {
+		t.Fatal("an unnamed session got --name")
 	}
 }
 

@@ -205,6 +205,7 @@ daemon 定期（10 分钟）刷新 CLI 列表和模型目录，写入本地库�
 ```sh
 oneagent session send --model M --effort E S TEXT   # 这条消息起生效
 oneagent session set --model M --effort E S         # 不发消息，下一轮起生效
+oneagent session set --name N S                     # 改 oneagent 里的 session 名
 ```
 
 - 切换写入 session 的 `meta.json`，之后每一轮都用新值，也会写入 `notice` 事件。
@@ -340,7 +341,7 @@ oneagent session read [--after CURSOR] [--chat|--full|--raw] [--limit N] S
 oneagent session follow [--all|--after CURSOR] [--chat|--full] [--json [--raw]] [--timeout 5m] S
 oneagent session wait [--timeout 5m] S
 oneagent session send [--model M] [--effort X] S TEXT
-oneagent session set [--model M] [--effort X] S
+oneagent session set [--name N] [--model M] [--effort X] S
 oneagent session stop S
 oneagent session compact S
 

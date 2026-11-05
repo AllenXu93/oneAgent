@@ -73,6 +73,9 @@ type Request struct {
 	Resume string
 	Prompt string
 	Env    []string
+	// Name is the session's display name. A driver whose CLI can name a new session
+	// passes it on; the others keep it in oneagent only, and nothing fails.
+	Name string
 	// Dir is an existing private directory for this turn's process files. Empty means
 	// attached mode: plain pipes, no process files, no takeover.
 	Dir string

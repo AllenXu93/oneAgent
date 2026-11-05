@@ -136,7 +136,7 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&params.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
 	flags.StringVar(&params.Resume, "resume", "", "continue the CLI's own session by its native ID")
 	flags.BoolVar(&params.Fork, "fork", false, "branch the resumed session instead of continuing it (claude, pi)")
-	flags.StringVar(&params.Name, "name", "", "name")
+	flags.StringVar(&params.Name, "name", "", "name; also shown in the CLI itself (claude, pi)")
 	flags.StringVar(&params.Bin, "bin", "", "CLI binary (default: the CLI on PATH)")
 	flags.StringVar(&approval, "approval", "bypass", "reserved; bypass is the only mode")
 	flags.StringVar(&promptFile, "prompt-file", "", "file with the task text")
@@ -530,17 +530,17 @@ func dropDashAfterID(args []string) []string {
 }
 
 func setCommand(opts *options) *cobra.Command {
-	var model, effort string
+	var name, model, effort string
 	cmd := &cobra.Command{
 		Use:   "set S",
-		Short: "change the model or effort for the next turn",
+		Short: "change the name, model or effort for the next turn",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			manager, err := newManager(opts, false)
 			if err != nil {
 				return err
 			}
-			changed, err := manager.Set(context.Background(), session.SetParams{ID: args[0], Model: model, Effort: effort})
+			changed, err := manager.Set(context.Background(), session.SetParams{ID: args[0], Name: name, Model: model, Effort: effort})
 			if err != nil {
 				return err
 			}
@@ -548,6 +548,7 @@ func setCommand(opts *options) *cobra.Command {
 		},
 	}
 	flags := cmd.Flags()
+	flags.StringVar(&name, "name", "", "new name for the session")
 	flags.StringVar(&model, "model", "", "model for the next turn")
 	flags.StringVar(&effort, "effort", "", "effort for the next turn: "+strings.Join(engine.Efforts, "|"))
 	return cmd

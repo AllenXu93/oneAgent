@@ -41,6 +41,10 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		IsSidechain bool   `json:"isSidechain"`
 		IsMeta      bool   `json:"isMeta"`
 		APIError    bool   `json:"isApiErrorMessage"`
+		// Claude Code names a session in its own transcript: custom-title when someone
+		// sets the name (--name, /rename), ai-title when it generates one.
+		CustomTitle string `json:"customTitle"`
+		AITitle     string `json:"aiTitle"`
 		Message     struct {
 			Model      string          `json:"model"`
 			StopReason string          `json:"stop_reason"`
@@ -54,6 +58,19 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		meta.CWD = row.CWD
 	}
 	at := parseTime(row.Timestamp)
+	switch row.Type {
+	case "custom-title":
+		if row.CustomTitle != "" {
+			meta.Title, meta.TitleNamed = Title(row.CustomTitle), true
+		}
+		return nil, at
+	case "ai-title":
+		// A generated name replaces one derived from a message, but never a chosen one.
+		if row.AITitle != "" && !meta.TitleNamed {
+			meta.Title = Title(row.AITitle)
+		}
+		return nil, at
+	}
 	// A local command such as /usage answers without a model, so no turn ends it.
 	if row.Type == "system" && (row.Subtype == "turn_duration" || row.Subtype == "local_command") && meta.State == StateOpen {
 		meta.State = StateDone

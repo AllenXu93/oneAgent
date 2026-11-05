@@ -312,6 +312,31 @@ func TestSetChangesTheNextTurn(t *testing.T) {
 	}
 }
 
+// set --name renames the session. The name is display metadata, so it may change even
+// after the session stopped, which a model or effort change may not.
+func TestSetRenamesTheSession(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	first := h.run("first")
+	h.waitFor(first.ID, StatusCompleted)
+	renamed, err := h.manager.Set(ctx, SetParams{ID: first.ID, Name: "  fix   the login bug "})
+	if err != nil || renamed.Name != "fix the login bug" {
+		t.Fatalf("rename: %+v %v", renamed, err)
+	}
+	if list, err := h.manager.List(ctx); err != nil || len(list) != 1 || list[0].Name != "fix the login bug" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if _, err = h.manager.Set(ctx, SetParams{ID: first.ID, Name: "   "}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty name accepted: %v", err)
+	}
+	if _, err = h.manager.Stop(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if renamed, err = h.manager.Set(ctx, SetParams{ID: first.ID, Name: "after stop"}); err != nil || renamed.Name != "after stop" {
+		t.Fatalf("rename after stop: %+v %v", renamed, err)
+	}
+}
+
 func TestSetRefusals(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()

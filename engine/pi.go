@@ -285,6 +285,10 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	case req.Resume != "":
 		args = append(args, "--session", req.Resume)
 	}
+	if req.Name != "" && (req.Resume == "" || req.Fork) {
+		// pi keeps the display name as a session_info entry in the session file.
+		args = append(args, "--name", req.Name)
+	}
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}

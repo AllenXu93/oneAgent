@@ -190,7 +190,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		resumedFrom, forkedFrom, nativeID = "", p.Resume, ""
 	}
 	session := Session{
-		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: engine.Title(p.Prompt), Engine: p.Engine,
+		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Prompt), Engine: p.Engine,
 		CWD: dir, Workspace: workspaceName, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: nativeID,
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
@@ -418,27 +418,36 @@ func checkSwitchFor(session Session, model, effort string) error {
 	return nil
 }
 
-// SetParams changes the model or effort of the session's later turns. The unified
-// effort scale is engine.Efforts.
+// SetParams changes the name, model or effort of the session's later turns. The
+// unified effort scale is engine.Efforts.
 type SetParams struct {
 	ID     string
+	Name   string
 	Model  string
 	Effort string
 }
 
 // Set changes what the next turn and every one after it asks for. It sends no message.
 // Another engine cannot take over a native session, so there is no way to change that.
+// A name is display metadata, so it may change even after the session stopped.
 func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
-	if p.Model == "" && p.Effort == "" {
-		return Session{}, fail(ErrInvalid, "need --model or --effort")
+	if p.Name == "" && p.Model == "" && p.Effort == "" {
+		return Session{}, fail(ErrInvalid, "need --name, --model or --effort")
 	}
 	if err := checkSwitch(p.Model, p.Effort); err != nil {
 		return Session{}, err
 	}
-	return m.applySwitch(p.ID, p.Model, p.Effort)
+	name := ""
+	if p.Name != "" {
+		name = engine.Title(p.Name)
+		if name == "" {
+			return Session{}, fail(ErrInvalid, "the name is empty")
+		}
+	}
+	return m.applySwitch(p.ID, name, p.Model, p.Effort)
 }
 
-func (m *Manager) applySwitch(id, model, effort string) (Session, error) {
+func (m *Manager) applySwitch(id, name, model, effort string) (Session, error) {
 	current, err := readSession(m.root, id)
 	if err != nil {
 		return Session{}, err
@@ -447,8 +456,11 @@ func (m *Manager) applySwitch(id, model, effort string) (Session, error) {
 		return Session{}, err
 	}
 	return update(m.root, id, func(s *Session) error {
-		if s.Status == StatusCancelled {
+		if s.Status == StatusCancelled && (model != "" || effort != "") {
 			return fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
+		}
+		if name != "" {
+			s.Name = name
 		}
 		if model != "" {
 			s.Model = model
@@ -486,7 +498,7 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	}
 	switching := p.Model != "" || p.Effort != ""
 	if switching {
-		if _, err = m.applySwitch(p.ID, p.Model, p.Effort); err != nil {
+		if _, err = m.applySwitch(p.ID, "", p.Model, p.Effort); err != nil {
 			return SendResult{}, err
 		}
 	}

@@ -488,6 +488,12 @@ func TestSetAndSendSwitchFromTheCommandLine(t *testing.T) {
 	if out, code := h.cli("session", "set", session.ID); code == 0 {
 		t.Fatalf("set with nothing to set: %s", out)
 	}
+	if out, code := h.cli("session", "set", "--name", "renamed", session.ID); code != 0 || !strings.Contains(out, `"name":"renamed"`) {
+		t.Fatalf("set --name: %s", out)
+	}
+	if out, code := h.cli("session", "list", "--all"); code != 0 || !strings.Contains(out, `"title":"renamed"`) {
+		t.Fatalf("list after rename: %s", out)
+	}
 	out, code := h.cli("session", "set", "--model", "haiku", "--effort", "high", session.ID)
 	var set sess.Session
 	if code != 0 || json.Unmarshal([]byte(out), &set) != nil || set.Model != "haiku" || set.Effort != "high" {
@@ -667,6 +673,26 @@ func TestNewPrintsOnlyTheID(t *testing.T) {
 		t.Fatalf("send stdout is not one receipt: %q", stdout.String())
 	}
 	h.waitFor(id, sess.StatusCompleted)
+}
+
+// --name names the session in oneagent, and reaches a CLI that can show a name itself.
+func TestNewName(t *testing.T) {
+	h := newHarness(t)
+	out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--cwd", filepath.Dir(h.fake), "--name", "my job", "--", "hello")
+	if code != 0 {
+		t.Fatalf("new: %s", out)
+	}
+	var started sess.Session
+	if err := json.Unmarshal([]byte(out), &started); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	h.waitFor(started.ID, sess.StatusCompleted)
+	if argv := strings.Split(strings.TrimSpace(h.argv()), "\n"); !strings.Contains(argv[0], "--name my job") {
+		t.Fatalf("argv = %q", argv)
+	}
+	if out, code = h.cli("session", "show", started.ID); code != 0 || !strings.Contains(out, `"name":"my job"`) {
+		t.Fatalf("show: %s", out)
+	}
 }
 
 func TestFollowStreamsUntilDone(t *testing.T) {
