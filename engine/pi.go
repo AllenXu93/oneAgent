@@ -107,6 +107,8 @@ type piTurn struct {
 	failure  string // the last assistant message's error, cleared when a later one succeeds
 	running  bool   // a run is active, so input can be steered into it
 	settled  bool
+	inflight int     // steers not answered yet; the turn stays open for them
+	held     *piHeld // set when the turn is held open
 	aborted  bool
 	done     chan struct{}
 	doneOnce sync.Once
@@ -173,8 +175,11 @@ func (t *piTurn) handle(raw json.RawMessage) {
 	case "agent_settled":
 		t.mu.Lock()
 		t.running, t.settled, t.aborted = false, true, e.Aborted
+		ready := t.inflight == 0
 		t.mu.Unlock()
-		t.finish()
+		if ready {
+			t.finish()
+		}
 	}
 }
 
@@ -257,7 +262,13 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		return nil, err
 	}
 	sink = sink.withDefaults()
-	t := &piTurn{sink: sink, native: req.Resume, done: make(chan struct{})}
+	gate := &outputGate{}
+	var held *piHeld
+	if req.Hold {
+		sink = gate.wrap(sink)
+		held = newPiHeld()
+	}
+	t := &piTurn{held: held, sink: sink, native: req.Resume, done: make(chan struct{})}
 	args := []string{"--mode", "rpc"}
 	switch {
 	case req.Fork:
@@ -275,10 +286,17 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		args = append(args, "--system-prompt", req.SystemPrompt)
 	}
 	if req.NoTools {
-		args = append(args, "--no-tools")
+		// A judgment reads messages and answers. Nothing else may load, and its sessions
+		// stay apart from the ones the agent works in.
+		args = append(args, "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--offline", "--no-approve", "--session-dir", filepath.Join(req.CWD, "pi-sessions"))
 	}
 	rpc, err := startRPC(ctx, "pi", piCodec, req, sink, args, rpcHandlers{
-		notify: func(_ string, _, raw json.RawMessage) { t.handle(raw) },
+		notify: func(_ string, _, raw json.RawMessage) {
+			if held != nil {
+				held.observe(raw)
+			}
+			t.handle(raw)
+		},
 		// Only an extension's dialog gets here, and nobody is there to answer it.
 		request: func(method string) {
 			sink.Event(Event{Type: TypeNotice, Text: "pi unhandled extension request: " + method})
@@ -288,6 +306,9 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		return nil, err
 	}
 	p := rpc.proc
+	if held != nil {
+		held.rpc, held.closeFn = rpc, closeHeld(rpc.stdin, p)
+	}
 	if req.Adopt == nil {
 		if err = t.begin(ctx, rpc, req, images); err != nil {
 			p.kill()
@@ -300,6 +321,11 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	go func() {
 		select {
 		case <-t.done:
+			if held != nil {
+				gate.close()
+				done <- t.result(req, nil)
+				return
+			}
 			// Attached, this EOF asks pi to exit. With a FIFO it changes nothing.
 			_ = rpc.stdin.Close()
 			select {
@@ -316,15 +342,35 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	steer := func(steerCtx context.Context, text string) error {
 		t.mu.Lock()
 		running := t.running && !t.settled
+		if running {
+			t.inflight++
+		}
 		t.mu.Unlock()
 		// A worker taking over learns that a run is active from the replay. Until then
 		// the input is queued instead of being sent to a pi that may be idle.
 		if !running {
 			return errors.New("pi has no active run")
 		}
-		return rpc.call(steerCtx, "steer", map[string]any{"message": text}, nil)
+		if held != nil {
+			held.markSteered()
+		}
+		err := rpc.call(steerCtx, "steer", map[string]any{"message": text}, nil)
+		// The run may have settled meanwhile. Closing before this answer could lose input
+		// the caller is about to be told was taken.
+		t.mu.Lock()
+		t.inflight--
+		ready := t.settled && t.inflight == 0
+		t.mu.Unlock()
+		if ready {
+			t.finish()
+		}
+		return err
 	}
-	return &Turn{Steer: steer, Done: done}, nil
+	turn := &Turn{Steer: steer, Done: done}
+	if held != nil {
+		turn.Held = held
+	}
+	return turn, nil
 }
 
 func (t *piTurn) result(req Request, procErr error) Result {
@@ -346,8 +392,9 @@ func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []
 	var state struct {
 		SessionID string `json:"sessionId"`
 		Model     struct {
-			ID       string `json:"id"`
-			Provider string `json:"provider"`
+			ID            string `json:"id"`
+			Provider      string `json:"provider"`
+			ContextWindow int    `json:"contextWindow"`
 		} `json:"model"`
 	}
 	if err := rpc.call(ctx, "get_state", nil, &state); err != nil {
@@ -366,6 +413,14 @@ func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []
 	}
 	native := t.native
 	t.mu.Unlock()
+	if t.held != nil {
+		// Maintenance must reach the session the host asked for, so this refuses before
+		// the user's turn starts.
+		if state.SessionID == "" || (req.Resume != "" && req.Resume != state.SessionID) {
+			return errors.New("pi native session identity mismatch; user turn not started")
+		}
+		t.held.setSession(state.SessionID, state.Model.ID, state.Model.ContextWindow)
+	}
 	t.sink.NativeID(native)
 	params := map[string]any{"message": req.Prompt}
 	if len(images) > 0 {

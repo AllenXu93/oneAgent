@@ -26,12 +26,12 @@ func TestPiArguments(t *testing.T) {
 		t.Fatal(o.result.Err)
 	}
 	args := h.logged()
-	for _, want := range []string{"--mode", "rpc", "--fork", "old-session", "--model", "fake/m", "--thinking", "high", "--system-prompt", "be brief", "--no-tools"} {
+	for _, want := range []string{"--mode", "rpc", "--fork", "old-session", "--model", "fake/m", "--thinking", "high", "--system-prompt", "be brief", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files", "--session-dir"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("%q missing from:\n%s", want, args)
 		}
 	}
-	if strings.Contains(args, "--session") {
+	if strings.Contains(args, `"--session"`) {
 		t.Fatalf("a fork must not also resume:\n%s", args)
 	}
 }

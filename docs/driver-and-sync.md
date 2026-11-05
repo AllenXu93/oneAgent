@@ -517,13 +517,21 @@ oneagent session read --full S     # 所有已存内容，含 thinking 和工具
 
 ## 17. 当前状态和待办（2026-11-05）
 
-阶段 A 到 E、G、H 已完成，在 `feature/driver-sync`，没有合并到 `main`。阶段 F 完成了一部分：Senate 的 `feature/agent-sessions`（`6481094e`）接入了后台同步和归属标记，只有 agy 切到了 oneAgent 驱动。
+阶段 A 到 E、G、H 已完成，已在 `main`。阶段 F 进行中：Senate 的 `feature/agent-sessions` 接入了后台同步和归属标记，claude、codex、pi、agy 都切到了 oneAgent 驱动，模型目录除 agy 外仍用 Senate 自己的。
 
 ### 已验证
 
 - 真实 Claude：`scripts/try.sh` 35 项全部通过，`scripts/smoke.sh`、运行中追加（包括杀掉 worker 后）、`compact`、`usage` 都通过。
 - 真实 pi 1.5.0 配本地假模型：smoke 8 项全部通过。
 - CI 在 `bae37d3` 上通过：ubuntu、macOS、Postgres。
+
+### 留住连接做压缩（Hold）
+
+`Request.Hold` 让 CLI 在这一轮的结果发出后继续活着，`Turn.Held` 提供 `Boundary`、`Compact`、`Close`。这样宿主可以在同一个连接上压缩，而不是另起一轮 `--resume`。只有附着模式、声明了 `Compact` 的驱动可用，`NoTools` 和 `Fork` 都拒绝。
+
+- 分工：要不要压缩（阈值、冷却、记忆门禁、账本）是宿主的；怎么压缩、怎么确认生命周期在 `engine/*_hold.go`，从 Senate 的 `*_compact.go` 迁来。
+- 结果发出之后的输出不再进 `Sink`。
+- `Request.ExtraArgs` 给宿主自己才知道的参数（Claude 的 `--system-prompt-snapshot`、pi 的 `--extension`），只来自宿主代码，不进跨机器命令。
 
 ### 待决定
 
@@ -537,7 +545,6 @@ Senate 的 `docs/design/oneagent-driver.md`（#73）基于旧版 oneAgent，有�
 
 另外还要决定：
 
-- `feature/driver-sync` 是否合并到 `main`。Senate 现在固定的提交只在这个分支上，分支不能删。
 - Senate 的路由判定 session 是否标记归属。现在开启采集后，它们会当作普通 session 上传。
 
 ### 没有验证
@@ -549,7 +556,7 @@ Senate 的 `docs/design/oneagent-driver.md`（#73）基于旧版 oneAgent，有�
 
 ### 待办
 
-1. 原生压缩（Senate 的 `feature/native-compact-default`）合并并验证后，把 claude、codex、pi 切到 oneAgent，移植原生压缩，再删除 Senate 的旧适配器。
+1. 用真实 CLI 验证 Hold 下的压缩：只用假 CLI 测过。
 2. 把本文合回 `docs/design.md`。
 
 ### 只记录，暂不做

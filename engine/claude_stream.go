@@ -57,6 +57,18 @@ func (s *claudeInput) send(text string) error {
 	return err
 }
 
+// write sends a message outside the turn's count, for maintenance on a held turn.
+func (s *claudeInput) write(text string) error {
+	data, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.stdin.Write(append(data, '\n'))
+	return err
+}
+
 func appendLine(path string) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
@@ -105,8 +117,22 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 		_ = writer.Close()
 		return nil, err
 	}
+	var held *claudeHeld
+	gate := &outputGate{}
+	if req.Hold {
+		sink = gate.wrap(sink)
+		held = newClaudeHeld(req.Resume)
+		held.input, held.proc, held.closeFn = input, p, closeHeld(writer, p)
+	}
+	// A held turn keeps reading after its result, so the result is read under this lock.
+	var parsing sync.Mutex
 	var native string
 	p.follow(ctx, func(line []byte) {
+		if held != nil {
+			held.observe(line)
+		}
+		parsing.Lock()
+		defer parsing.Unlock()
 		results := parser.results
 		events, id := parser.Feed(line)
 		if id != "" {
@@ -118,7 +144,7 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 			event.Raw = raw
 			sink.Event(event)
 		}
-		if parser.results > results {
+		if parser.results > results && parser.queued == 0 {
 			input.over(parser.replayed)
 		}
 	})
@@ -136,6 +162,19 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 		select {
 		case <-input.done:
 			finished = true
+			if req.Hold {
+				gate.close()
+				parsing.Lock()
+				result := parser.Finish(nil)
+				result.NativeID = native
+				parsing.Unlock()
+				if result.Err != nil {
+					result.Output = ""
+				}
+				result.Effort = req.Effort
+				done <- result
+				return
+			}
 			// Attached, this EOF asks Claude to exit. With a FIFO it changes nothing.
 			_ = writer.Close()
 			select {
@@ -159,5 +198,13 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 		result.NativeID, result.Effort = native, req.Effort
 		done <- result
 	}()
-	return &Turn{Steer: func(_ context.Context, text string) error { return input.send(text) }, Done: done}, nil
+	turn := &Turn{Steer: func(_ context.Context, text string) error { return input.send(text) }, Done: done}
+	if held != nil {
+		turn.Held = held
+		turn.Steer = func(_ context.Context, text string) error {
+			held.markSteered()
+			return input.send(text)
+		}
+	}
+	return turn, nil
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -76,7 +77,7 @@ func launch(req Request, sink Sink, args []string, stdin io.Reader) (*proc, erro
 		}()
 		return p, nil
 	}
-	cmd := exec.Command(req.Bin, args...)
+	cmd := exec.Command(req.Bin, slices.Concat(args, req.ExtraArgs)...)
 	cmd.Dir = req.CWD
 	cmd.Env = req.Env
 	cmd.Stdin = stdin

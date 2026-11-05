@@ -154,7 +154,8 @@ type codexWindow struct {
 type codexTurn struct {
 	sink     Sink
 	adopting bool
-	compact  bool // the turn is a compaction, which thread/compact/start begins
+	compact  bool       // the turn is a compaction, which thread/compact/start begins
+	held     *codexHeld // set when the turn is held open
 	mu       sync.Mutex
 	threadID string
 	turnID   string
@@ -210,6 +211,9 @@ func (t *codexTurn) setTurnLocked(id string) {
 	t.turnID = id
 	t.ready = true
 	close(t.started)
+	if t.held != nil {
+		t.held.setMainTurn(t.threadID, id)
+	}
 	for _, n := range t.queued {
 		t.handle(n)
 	}
@@ -242,6 +246,9 @@ func (t *codexTurn) handle(n codexNotification) {
 	}
 	if json.Unmarshal(n.params, &p) != nil {
 		return
+	}
+	if t.held != nil {
+		t.held.observe(n.method, n.params)
 	}
 	turn := p.TurnID
 	if n.method == "turn/started" || n.method == "turn/completed" {
@@ -305,7 +312,7 @@ func (t *codexTurn) outcome(procErr error) error {
 		}
 		return errors.New("codex turn failed")
 	case "interrupted", "cancelled":
-		return errors.New("codex turn " + t.status)
+		return interrupted("codex turn " + t.status)
 	}
 	return nil
 }
@@ -333,7 +340,13 @@ func (d codexDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn
 // announces the turn, so it reads it from turn/started like a turn that is taken over.
 func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string, compact bool) (*Turn, error) {
 	sink = sink.withDefaults()
-	t := &codexTurn{sink: sink, adopting: req.Adopt != nil || compact, compact: compact, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
+	gate := &outputGate{}
+	var held *codexHeld
+	if req.Hold {
+		sink = gate.wrap(sink)
+		held = newCodexHeld()
+	}
+	t := &codexTurn{held: held, sink: sink, adopting: req.Adopt != nil || compact, compact: compact, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
 	args := []string{"app-server", "--listen", "stdio://"}
 	var models map[string]bool
 	cleanup := func() {}
@@ -348,7 +361,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, req, sink, args, rpcHandlers{
 		notify: func(method string, params, raw json.RawMessage) {
 			switch method {
-			case "turn/started", "item/started", "item/completed", "turn/completed":
+			case "turn/started", "item/started", "item/completed", "turn/completed", "thread/tokenUsage/updated":
 				t.notify(codexNotification{method, params, raw})
 			}
 		},
@@ -360,6 +373,9 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		return nil, err
 	}
 	p := rpc.proc
+	if held != nil {
+		held.rpc, held.closeFn = rpc, closeHeld(rpc.stdin, p)
+	}
 	if req.Adopt == nil {
 		if err = t.begin(ctx, rpc, req, models); err != nil {
 			p.kill()
@@ -382,6 +398,11 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 	go func() {
 		select {
 		case <-t.done:
+			if held != nil {
+				gate.close()
+				done <- t.result(req, nil)
+				return
+			}
 			// Attached, this EOF asks the server to exit. With a FIFO it changes nothing.
 			_ = rpc.stdin.Close()
 			select {
@@ -408,6 +429,9 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		if turn == "" {
 			return errors.New("codex turn not ready")
 		}
+		if held != nil {
+			held.markSteered()
+		}
 		return rpc.call(steerCtx, "turn/steer", map[string]any{
 			"threadId": thread, "expectedTurnId": turn,
 			"input": codexInput(text, nil), "clientUserMessageId": messageID(),
@@ -416,7 +440,11 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 	if compact {
 		steer = nil
 	}
-	return &Turn{Steer: steer, Done: done}, nil
+	turn := &Turn{Steer: steer, Done: done}
+	if held != nil {
+		turn.Held = held
+	}
+	return turn, nil
 }
 
 // result reads the turn's terminal state. Output is the last agent message of a turn
@@ -512,6 +540,8 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt, req.Images), "cwd": req.CWD, "clientUserMessageId": messageID()}
 	if req.Effort != "" {
 		turnParams["effort"] = req.Effort
+	} else if req.NoTools {
+		turnParams["effort"] = "low" // a tool-less turn is a short judgment
 	}
 	if err := rpc.call(ctx, "turn/start", turnParams, &started); err != nil {
 		return fmt.Errorf("codex app-server turn/start: %w", err)

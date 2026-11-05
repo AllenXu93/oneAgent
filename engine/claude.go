@@ -213,6 +213,7 @@ type claudeParser struct {
 	// on stdin is known to have been taken. results counts the result events.
 	replayed int
 	results  int
+	queued   int // the turns Claude says are still queued behind this result
 }
 
 // Finish prefers the CLI's reported failure, since it also exits nonzero on one
@@ -252,7 +253,11 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		IsError   bool     `json:"is_error"`
 		IsReplay  bool     `json:"isReplay"`
 		Errors    []string `json:"errors"`
-		Compact   struct {
+		// TerminalReason says why the turn ended, without relying on the CLI's prose.
+		TerminalReason string  `json:"terminal_reason"`
+		Parent         *string `json:"parent_tool_use_id"`
+		Queued         int     `json:"queued_turn_count"`
+		Compact        struct {
 			Before int `json:"pre_tokens"`
 			After  int `json:"post_tokens"`
 		} `json:"compact_metadata"`
@@ -313,10 +318,22 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			}
 		}
 	case "result":
+		if msg.Parent != nil && *msg.Parent != "" {
+			break // a subagent's result, not this turn's
+		}
 		c.sawResult = true
 		c.results++
+		c.queued = msg.Queued
 		c.failure, c.output, c.rejected = "", msg.Result, false
-		if msg.IsError {
+		if msg.TerminalReason == "prompt_too_long" {
+			// Compaction failed and the turn ended on a message that may not set is_error.
+			c.output = ""
+			c.failure = "claude ended the turn with terminal_reason=prompt_too_long: the session's context window is exhausted and compaction could not recover it"
+			if detail := strings.TrimSpace(msg.Result); detail != "" {
+				c.failure += " (" + detail + ")"
+			}
+			events = append(events, Event{Type: TypeError, Text: c.failure})
+		} else if msg.IsError {
 			c.output = ""
 			c.failure = msg.Result
 			if c.failure == "" {

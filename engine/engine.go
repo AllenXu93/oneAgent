@@ -83,6 +83,13 @@ type Request struct {
 	// NoTools and Fork fail before the CLI starts if the driver cannot honor them.
 	NoTools bool
 	Fork    bool // branch from Resume into a new native session
+	// ExtraArgs go after the driver's own arguments. They come from a host's code, for a
+	// flag only that host knows about, and never from a cross-machine command.
+	ExtraArgs []string
+	// Hold keeps the CLI alive after the turn's result, with Turn.Held as the way to
+	// reach it. It needs attached mode and a driver that declares Compact, and refuses
+	// NoTools and Fork.
+	Hold bool
 }
 
 // Sink receives a running turn's output. Unset callbacks are skipped.
@@ -122,6 +129,7 @@ type Result struct {
 type Turn struct {
 	Steer func(context.Context, string) error
 	Done  <-chan Result
+	Held  Held // set only when Request.Hold was
 }
 
 var (
@@ -130,7 +138,17 @@ var (
 	ErrSessionInvalid = errors.New("engine: resumed session is invalid")
 	// ErrUnsupported means the driver cannot honor the request. No CLI was started.
 	ErrUnsupported = errors.New("engine: not supported")
+	// ErrInterrupted means the CLI reports the turn as interrupted or cancelled, which
+	// is not a failure of the turn's work.
+	ErrInterrupted = errors.New("engine: turn interrupted")
 )
+
+// interrupted marks a CLI's report of an interrupted turn without changing its message.
+type interrupted string
+
+func (e interrupted) Error() string { return string(e) }
+
+func (interrupted) Is(target error) bool { return target == ErrInterrupted }
 
 // sessionInvalid marks a CLI's rejection without changing its message.
 type sessionInvalid struct{ error }
@@ -187,7 +205,7 @@ func checkCompact(d Driver, req Request) (Request, error) {
 	if req.Resume == "" {
 		return req, fmt.Errorf("%w: compaction needs Resume", ErrUnsupported)
 	}
-	req.NoTools, req.Fork, req.SystemPrompt, req.Images = false, false, "", nil
+	req.NoTools, req.Fork, req.SystemPrompt, req.Images, req.Hold = false, false, "", nil, false
 	return checkRequest(d, d.Capabilities(), req)
 }
 
@@ -221,6 +239,8 @@ func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 		err = refuse("system prompts")
 	case len(req.Images) > 0 && !caps.Images:
 		err = refuse("images")
+	case req.Hold && (!caps.Compact || req.Dir != "" || req.NoTools || req.Fork):
+		err = refuse("holding this turn open")
 	case req.Adopt != nil && req.Dir == "":
 		err = fmt.Errorf("%w: attach mode cannot take over", ErrUnsupported)
 	case req.Dir != "" && runtime.GOOS == "windows":
