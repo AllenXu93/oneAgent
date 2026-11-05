@@ -54,7 +54,8 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		meta.CWD = row.CWD
 	}
 	at := parseTime(row.Timestamp)
-	if row.Type == "system" && row.Subtype == "turn_duration" && meta.State == StateOpen {
+	// A local command such as /usage answers without a model, so no turn ends it.
+	if row.Type == "system" && (row.Subtype == "turn_duration" || row.Subtype == "local_command") && meta.State == StateOpen {
 		meta.State = StateDone
 	}
 	if row.IsSidechain || row.IsMeta || (row.Type != "user" && row.Type != "assistant") {

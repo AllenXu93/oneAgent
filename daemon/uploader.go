@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -28,7 +29,9 @@ func (d *daemon) upload(ctx context.Context) error {
 	if sink == nil || err != nil {
 		return err
 	}
-	if err = d.push(ctx, sink); err != nil {
+	err = d.push(ctx, sink)
+	var refused sessionsRefused
+	if err != nil && !errors.As(err, &refused) {
 		if ctx.Err() == nil {
 			d.drop(true)
 		}
@@ -37,8 +40,12 @@ func (d *daemon) upload(ctx context.Context) error {
 	d.mu.Lock()
 	d.wait = 0
 	d.mu.Unlock()
-	return nil
+	return err
 }
+
+// sessionsRefused means the Sink is healthy but refused some sessions. They are retried
+// on the next pass, and the Sink stays open for everything else.
+type sessionsRefused struct{ error }
 
 // connect returns the open Sink, opening it if needed. It returns neither a Sink nor an
 // error while waiting out a failure.
@@ -131,19 +138,36 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 	if err != nil {
 		return err
 	}
+	// One session the Sink refuses must not hold back the others. If the Sink itself is
+	// gone, the heartbeat fails too and the pass ends.
+	var rejected []error
 	for _, item := range dirty {
 		if err = d.pushSession(ctx, sink, item); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			if beatErr := sink.Heartbeat(ctx, d.cfg.Machine); beatErr != nil {
+				return errors.Join(err, beatErr)
+			}
+			rejected = append(rejected, fmt.Errorf("%s/%s: %w", item.Key.Engine, item.Key.NativeID, err))
 		}
 	}
 	info, text, err := d.db.PendingInfo(ctx)
-	if err != nil || text == "" {
+	if err != nil {
 		return err
 	}
-	if err = sink.WriteMachine(ctx, d.cfg.Machine, info); err != nil {
-		return err
+	if text != "" {
+		if err = sink.WriteMachine(ctx, d.cfg.Machine, info); err != nil {
+			return err
+		}
+		if err = d.db.InfoUploaded(ctx, text); err != nil {
+			return err
+		}
 	}
-	return d.db.InfoUploaded(ctx, text)
+	if len(rejected) > 0 {
+		return sessionsRefused{errors.Join(rejected...)}
+	}
+	return nil
 }
 
 // pushSession sends a session's row with its new events, a batch at a time. A session

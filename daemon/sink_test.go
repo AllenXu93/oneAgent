@@ -184,9 +184,10 @@ func TestSyncInterruptedSink(t *testing.T) {
 			}
 		}
 	}
-	// Two failed opens, two refused writes and one lost acknowledgement.
-	if failures != 5 {
-		t.Errorf("%d failed passes, want 5", failures)
+	// Two failed opens, then one pass in which the refused writes and the lost
+	// acknowledgement all happen: the Sink is healthy, so that pass tries every session.
+	if failures != 3 {
+		t.Errorf("%d failed passes, want 3", failures)
 	}
 	checkSink(t, sink, "a", want)
 	resent := 0
@@ -368,4 +369,37 @@ func TestSyncInterruptedSinkOnRealSessions(t *testing.T) {
 	if len(sink.delivered) != total {
 		t.Errorf("sink took %d distinct events, local store has %d", len(sink.delivered), total)
 	}
+}
+
+// refusing is a healthy Sink that always refuses one session.
+type refusing struct {
+	*memstore.Store
+	bad string
+}
+
+func (r refusing) WriteBatch(ctx context.Context, row store.Session, events []store.Event) error {
+	if row.NativeID == r.bad {
+		return errors.New("row refused")
+	}
+	return r.Store.WriteBatch(ctx, row, events)
+}
+
+func TestRefusedSessionDoesNotBlockOthers(t *testing.T) {
+	sink := refusing{Store: memstore.New(), bad: "s0"}
+	a := newMachine(t, sink, "a")
+	want := writeSessions(a, 3, 2)
+	ctx := context.Background()
+	if err := a.d.collect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := a.d.upload(ctx)
+	var refused sessionsRefused
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v", err)
+	}
+	if a.d.sink == nil {
+		t.Fatal("a healthy Sink was dropped")
+	}
+	delete(want, "s0")
+	checkSink(t, sink, "a", want)
 }

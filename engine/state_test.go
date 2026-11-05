@@ -84,3 +84,14 @@ func TestSessionStates(t *testing.T) {
 		})
 	}
 }
+
+// A local command answers without a model, so nothing is still running after it.
+func TestClaudeLocalCommandEndsTheTurn(t *testing.T) {
+	var meta SessionMeta
+	files := claudeSessions{}
+	files.ParseLine([]byte(`{"type":"user","message":{"content":"<command-name>/usage</command-name>"}}`), &meta)
+	files.ParseLine([]byte(`{"type":"system","subtype":"local_command","content":"<local-command-stdout>x</local-command-stdout>"}`), &meta)
+	if meta.State != StateDone {
+		t.Fatalf("State = %q", meta.State)
+	}
+}

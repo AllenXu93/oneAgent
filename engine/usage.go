@@ -46,7 +46,7 @@ func (claudeDriver) Usage(ctx context.Context, bin string, env []string) (Usage,
 	}
 	ctx, cancel := context.WithTimeout(ctx, usageWait)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "-p", "/usage", "--output-format", "json")
+	cmd := exec.CommandContext(ctx, bin, "-p", "/usage", "--output-format", "json", "--no-session-persistence")
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
