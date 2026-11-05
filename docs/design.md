@@ -134,7 +134,7 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 5. **运行中的手动 session：** `--resume` 靠文件写入时间判断，长时间思考、没有写入的 session 判断不出来，同时写入可能造成冲突。
 6. **agy 覆盖范围：** 只采集有 brain transcript 的会话；只有加密流或 SQLite 的会话采集不到。
 7. **Claude 子 agent：** `subagents/` 下的文件没有采集。
-8. **开源前：** 确认从 Senate 复制的 Codex、agy 代码没有未标注的 multica 来源，并选定许可证。
+8. **许可：** oneAgent 不开源。参考或复制的 multica 代码保留其许可要求的署名；如果用途变成托管服务或商业嵌入，要重新确认它的限制。
 
 ## 8. 分期
 

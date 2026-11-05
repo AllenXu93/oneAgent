@@ -513,3 +513,46 @@ oneagent session read --full S     # 所有已存内容，含 thinking 和工具
 | H | 采集和 read 精简（第 14 节） | 真实 28 MB session 的存储量和默认 read 输出明显减少，对话内容不丢 |
 | G | 命令分层（第 9 节）、状态（第 10 节）、CLI 管理（第 11 节）、Usage（第 12 节）、压缩（第 13 节） | 每个命令有测试；真实 Claude 上 `usage`、`compact` 可用 |
 | F | Senate：Sink 和后台同步、驱动替换、原生压缩迁移 | 另行编译和测试，本机不构建 Senate |
+
+## 17. 当前状态和待办（2026-11-05）
+
+阶段 A 到 E、G、H 已完成，在 `feature/driver-sync`，没有合并到 `main`。阶段 F 完成了一部分：Senate 的 `feature/agent-sessions`（`6481094e`）接入了后台同步和归属标记，只有 agy 切到了 oneAgent 驱动。
+
+### 已验证
+
+- 真实 Claude：`scripts/try.sh` 35 项全部通过，`scripts/smoke.sh`、运行中追加（包括杀掉 worker 后）、`compact`、`usage` 都通过。
+- 真实 pi 1.5.0 配本地假模型：smoke 8 项全部通过。
+- CI 在 `bae37d3` 上通过：ubuntu、macOS、Postgres。
+
+### 待决定
+
+Senate 的 `docs/design/oneagent-driver.md`（#73）基于旧版 oneAgent，有三处和本文不同，还没有定：
+
+| 问题 | #73 | 本文 | 建议 |
+|---|---|---|---|
+| 请求了不支持的思考强度 | 报错，不降级 | 就近映射，只有 `off` 不支持时报错 | 保持映射；Senate 想严格时先查 `Capabilities` 再拒绝 |
+| 先切哪个引擎 | claude + worker，run events 逐字段对比验收 | 先切 agy，claude 最后切 | 先切 agy；切 claude 时用 #73 的对比验收 |
+| Senate 模式下的采集 | 关闭或只留本地缓存，run events 是唯一账本 | 开启，Senate 驱动的 session 只传元数据 | 按本文，这样手动 session 也能看到 |
+
+另外还要决定：
+
+- `feature/driver-sync` 是否合并到 `main`。Senate 现在固定的提交只在这个分支上，分支不能删。
+- Senate 的路由判定 session 是否标记归属。现在开启采集后，它们会当作普通 session 上传。
+
+### 没有验证
+
+- 真实 Codex（这台机器没有登录）和真实 agy（没有安装），都只用假 CLI 测过。
+- 真实模型下的 pi。
+- 真实 Windows（只编译过）和两台真实机器。
+- 真正执行 `cli install` 和 `cli upgrade`（只跑过 `--dry-run`）。
+
+### 待办
+
+1. 原生压缩（Senate 的 `feature/native-compact-default`）合并并验证后，把 claude、codex、pi 切到 oneAgent，移植原生压缩，再删除 Senate 的旧适配器。
+2. 把本文合回 `docs/design.md`。
+
+### 只记录，暂不做
+
+- harness 和模型解耦（第 15 节）。
+- #73 里的 `Request.MCP`：把 Senate 的工具面通过 MCP 传给 CLI，取代 shim 和 IPC。改动大，驱动切完后单独做。
+- #73 里的切换语义：换模型不能沿用原会话时，封存旧会话再另起一个。驱动通过 `Capabilities` 暴露，封存逻辑在 Senate 实现。
