@@ -446,7 +446,7 @@ func piImages(paths []string) ([]map[string]string, error) {
 	for _, path := range paths {
 		mime := types[strings.ToLower(filepath.Ext(path))]
 		if mime == "" {
-			return nil, fmt.Errorf("%w: pi 不支持的图片类型 %s", ErrUnsupported, path)
+			return nil, fmt.Errorf("%w: pi does not support image type %s", ErrUnsupported, path)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {

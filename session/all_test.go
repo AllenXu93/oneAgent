@@ -26,11 +26,11 @@ func TestListAllMergesManagedAndCollected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	managed := Session{Machine: "m", Origin: originManaged, Name: "job", Engine: "claude", CWD: "/work", Model: "haiku", NativeID: "n1", Status: StatusDone}
+	managed := Session{Machine: "m", Origin: originManaged, Name: "job", Engine: "claude", CWD: "/work", Model: "haiku", NativeID: "n1", Status: StatusCompleted}
 	if err = createSession(m.root, &managed); err != nil {
 		t.Fatal(err)
 	}
-	starting := Session{Machine: "m", Origin: originManaged, Name: "new", Engine: "claude", CWD: "/work", Status: StatusStarting}
+	starting := Session{Machine: "m", Origin: originManaged, Name: "new", Engine: "claude", CWD: "/work", Status: StatusInProgress, Phase: PhaseStarting}
 	if err = createSession(m.root, &starting); err != nil {
 		t.Fatal(err)
 	}
@@ -56,13 +56,13 @@ func TestListAllMergesManagedAndCollected(t *testing.T) {
 	for _, row := range got {
 		by[row.NativeID+"/"+row.ManagedID] = row
 	}
-	if row := by["n1/"+managed.ID]; row.Status != StatusDone || row.Model != "claude-haiku" || row.Title != "job" {
+	if row := by["n1/"+managed.ID]; row.Status != StatusCompleted || row.Model != "claude-haiku" || row.Title != "job" {
 		t.Fatalf("merged row = %+v", row)
 	}
 	if row := by["n2/"]; row.Status != store.StatusFailed {
 		t.Fatalf("collected row = %+v", row)
 	}
-	if row := by["/"+starting.ID]; row.Status != StatusStarting || row.Title != "new" {
+	if row := by["/"+starting.ID]; row.Status != StatusInProgress || row.Title != "new" {
 		t.Fatalf("managed-only row = %+v", row)
 	}
 	if got, err = m.ListAll(context.Background(), db, 1); err != nil || len(got) != 1 {
@@ -70,8 +70,8 @@ func TestListAllMergesManagedAndCollected(t *testing.T) {
 	}
 }
 
-// A session saved by an earlier version says "idle" where it now says "done".
-func TestIdleStatusShowsAsDone(t *testing.T) {
+// A session saved by an earlier version says "idle" where it now says "completed".
+func TestIdleStatusReadsAsCompleted(t *testing.T) {
 	dir, err := os.MkdirTemp("", "oa")
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestIdleStatusShowsAsDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := Session{Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work", NativeID: "n1", Status: StatusDone}
+	old := Session{Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work", NativeID: "n1", Status: StatusCompleted}
 	if err = createSession(m.root, &old); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestIdleStatusShowsAsDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = bytes.Replace(data, []byte(`"status": "done"`), []byte(`"status": "idle"`), 1)
+	data = bytes.Replace(data, []byte(`"status": "completed"`), []byte(`"status": "idle"`), 1)
 	if !bytes.Contains(data, []byte(`"idle"`)) {
 		t.Fatalf("metadata = %s", data)
 	}
@@ -98,17 +98,17 @@ func TestIdleStatusShowsAsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if got, err := m.Get(ctx, old.ID); err != nil || got.Status != StatusDone {
+	if got, err := m.Get(ctx, old.ID); err != nil || got.Status != StatusCompleted {
 		t.Fatalf("get: %+v, %v", got, err)
 	}
-	if list, err := m.List(ctx); err != nil || len(list) != 1 || list[0].Status != StatusDone {
+	if list, err := m.List(ctx); err != nil || len(list) != 1 || list[0].Status != StatusCompleted {
 		t.Fatalf("list: %+v, %v", list, err)
 	}
-	if read, err := m.Read(ctx, ReadParams{ID: old.ID}); err != nil || read.Status != StatusDone {
+	if read, err := m.Read(ctx, ReadParams{ID: old.ID}); err != nil || read.Status != StatusCompleted {
 		t.Fatalf("read: %+v, %v", read, err)
 	}
 	all, err := m.ListAll(ctx, memstore.New(), 10)
-	if err != nil || len(all) != 1 || all[0].Status != StatusDone {
+	if err != nil || len(all) != 1 || all[0].Status != StatusCompleted {
 		t.Fatalf("list --all: %+v, %v", all, err)
 	}
 }

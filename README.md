@@ -8,10 +8,12 @@
 go build -o oneagent ./cmd/oneagent
 
 ./oneagent new --engine codex --cwd /repo "修复失败的测试"   # 拉起，打印 Session ID
-./oneagent session list
+./oneagent new --engine codex --from S "接着修剩下的"       # 用另一个引擎接着 S 的对话
+./oneagent session list                                   # 最近 20 条：托管的 + 采集到的
+./oneagent session list --all                             # 更多历史；--active 只看运行中
 ./oneagent session follow S                               # 跟随到结束；默认从最后一条用户消息开始
 ./oneagent session wait S                                 # 只等结果，输出最后一条回复
-./oneagent session read --tail 20 S
+./oneagent session read --limit 20 S
 ./oneagent session read --chat S                          # 只看对话；--full 看全部已存内容
 ./oneagent session send S "顺便更新 README"
 ./oneagent session set --model gpt-5.5 --effort high S   # 下一轮起换模型和思考强度
@@ -24,11 +26,13 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent session stop S
 ```
 
-`session read` 和 `session follow` 默认只显示对话和每个工具调用的一行摘要（失败的才带输出），并且每条消息截到 12 行或 800 字符；`--chat` 只显示对话，`--full` 显示所有已存内容，含 thinking 和工具的输入输出，不做预览裁剪。`--json` 输出视图 JSON，`--json --raw` 输出原始事件。存下来的内容已按固定规则裁剪：工具输出超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 留 2 KiB 加 6 KiB，图片和 base64 换成 `[image, N KB]`，完整内容只在 CLI 自己的文件里。
+`session read` 默认是 chat，只看对话，每条消息截到 12 行或 800 字符；`--full` 显示所有已存内容，含 thinking 和工具的输入输出；`--raw` 输出原始事件的 JSON。三者都受 `--limit` 约束（默认 50 条，`--limit 0` 为全部）。`session follow` 默认显示对话和每个工具调用的一行摘要，`--chat` / `--full` 切换视图。存下来的内容已按固定规则裁剪：工具输出超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 留 2 KiB 加 6 KiB，图片和 base64 换成 `[image, N KB]`，完整内容只在 CLI 自己的文件里。
 
-`session list` 显示工作目录和状态。托管 session 的状态是 `starting working done failed stopped`；daemon 采集的、不是我们启动的 session 由文件推断：`working`（文件 10 分钟内有更新）、`interrupted`（没有正常结束且超过 10 分钟没更新）、`waiting`（在等回答）、`done`、`failed`。`working` 和 `interrupted` 是推断，不是事实。
+`session list` 默认把托管和采集到的 session 合在一起，第一列是 name（没传 `--name` 时用第一段任务生成 title），然后是状态和引擎；默认最多 20 行，`--all` 放开历史（默认 100 行，可用 `--limit` 调整），`--active` 只看运行中，`--managed` 只看我们拉起的。托管 session 的状态是 `in_progress completed failed incomplete cancelled`；daemon 采集的、不是我们启动的 session 由文件推断：`in_progress`（文件 10 分钟内有更新）、`incomplete`（没有正常结束且超过 10 分钟没更新，或在等回答，原因记在 `incomplete_reason`）、`completed`、`failed`。推断出来的 `in_progress` 和 `incomplete` 不是事实。
 
 `--effort` 用统一的档位 `off minimal low medium high xhigh max`，各 CLI 不支持的档位向下取最近的，实际生效的档位记在 transcript 的 `notice` 事件里；`off` 不支持就报错。
+
+`new --from S` 把 S 的对话作为新 session 的开头，交给另一个引擎接着做。只复制 user/assistant 文本，不复制工具调用；上限 200 条或 32 KiB，超过就一条都不导入并在 transcript 里写一条 `notice`，不会拒绝任务（与 UHP 的 `input_history` 一致）。导入的消息带 `imported: true`，`session show` 的 `imported_from` 记录来源。不能和 `--resume` 同时用：前者是新的原生会话，后者是续用旧的。
 
 所有 Session 都免审批运行：引擎可以不经确认就执行命令和修改文件。
 

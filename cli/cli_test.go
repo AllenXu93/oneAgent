@@ -116,7 +116,7 @@ func (h *harness) waitFor(id, status string) sess.Session {
 
 func (h *harness) transcript(id string) store.Transcript {
 	h.t.Helper()
-	out, code := h.cli("session", "read", id)
+	out, code := h.cli("session", "read", "--full", id)
 	if code != 0 {
 		h.t.Fatalf("read: %s", out)
 	}
@@ -130,7 +130,7 @@ func (h *harness) transcript(id string) store.Transcript {
 func TestRunReadSendResume(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("first")
-	finished := h.waitFor(session.ID, sess.StatusDone)
+	finished := h.waitFor(session.ID, sess.StatusCompleted)
 	if finished.NativeID != "native-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
@@ -167,9 +167,9 @@ func TestRunReadSendResume(t *testing.T) {
 func TestStopEndsRunningTurn(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
-	h.waitFor(session.ID, sess.StatusWorking)
+	h.waitFor(session.ID, sess.StatusInProgress)
 	out, code := h.cli("session", "stop", session.ID)
-	if code != 0 || !strings.Contains(out, sess.StatusStopped) {
+	if code != 0 || !strings.Contains(out, sess.StatusCancelled) {
 		t.Fatalf("stop: %s", out)
 	}
 	if out, code = h.cli("session", "send", session.ID, "more"); code == 0 {
@@ -182,9 +182,9 @@ func TestStopEndsRunningTurn(t *testing.T) {
 func TestSendWhileWorkingIsSteeredOrQueued(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
-	h.waitFor(session.ID, sess.StatusWorking)
+	h.waitFor(session.ID, sess.StatusInProgress)
 	// The worker listens before it records its PID, so this send reaches it.
-	for i := 0; i < 500 && h.waitFor(session.ID, sess.StatusWorking).WorkerPID == 0; i++ {
+	for i := 0; i < 500 && h.waitFor(session.ID, sess.StatusInProgress).WorkerPID == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// The turn takes steers once the CLI has printed its first line, which names the session.
@@ -219,7 +219,7 @@ func TestFailedTurnIsReported(t *testing.T) {
 func TestResumeRefusedWhileLive(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("hang")
-	h.waitFor(session.ID, sess.StatusWorking)
+	h.waitFor(session.ID, sess.StatusInProgress)
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		out, _ := h.cli("session", "show", session.ID)
@@ -256,7 +256,7 @@ func TestEmbeddedInAnotherProgram(t *testing.T) {
 	defer func() { SelfArgs = nil }()
 	h := newHarness(t)
 	session := h.run("first")
-	if finished := h.waitFor(session.ID, sess.StatusDone); finished.NativeID != "native-1" {
+	if finished := h.waitFor(session.ID, sess.StatusCompleted); finished.NativeID != "native-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
 }
@@ -271,7 +271,7 @@ func TestEffortIsPassedOnEveryTurn(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &session); err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor(session.ID, sess.StatusDone)
+	h.waitFor(session.ID, sess.StatusCompleted)
 	if out, code = h.cli("session", "send", session.ID, "second"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
@@ -368,13 +368,13 @@ func jsonInt(n int64) string {
 
 func TestSessionCommandLayout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := Main([]string{"session"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "oneagent session list") {
+	if code := Main([]string{"session"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "oneagent session — manage sessions") {
 		t.Fatalf("session without a command: %d %s", code, stdout.String())
 	}
 	// The old top-level commands are gone, with no alias.
 	for _, args := range [][]string{{"list"}, {"show", "x"}, {"read", "x"}, {"send", "x", "y"}, {"stop", "x"}, {"session", "nope"}} {
 		stderr.Reset()
-		if code := Main(args, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "未知命令") {
+		if code := Main(args, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "unknown command") {
 			t.Fatalf("%v accepted: %d %s", args, code, stderr.String())
 		}
 	}
@@ -383,7 +383,7 @@ func TestSessionCommandLayout(t *testing.T) {
 func TestSetAndSendSwitchFromTheCommandLine(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("first")
-	h.waitFor(session.ID, sess.StatusDone)
+	h.waitFor(session.ID, sess.StatusCompleted)
 
 	if out, code := h.cli("session", "set", session.ID); code == 0 {
 		t.Fatalf("set with nothing to set: %s", out)
@@ -455,7 +455,7 @@ func TestCLIModelsCommand(t *testing.T) {
 func TestCompactFromTheCommandLine(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("first")
-	h.waitFor(session.ID, sess.StatusDone)
+	h.waitFor(session.ID, sess.StatusCompleted)
 	out, code := h.cli("session", "compact", session.ID)
 	if code != 0 || !strings.Contains(out, "started") {
 		t.Fatalf("compact: %s", out)
@@ -513,7 +513,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	if out, code = call("cli", "upgrade", "--dry-run", "pi"); code != 0 || !strings.Contains(out, "run: pi update") || marked() != "" {
 		t.Fatalf("upgrade --dry-run: %s (marks %q)", out, marked())
 	}
-	if out, code = call("cli", "install", "pi"); code == 0 || !strings.Contains(out, "已安装") {
+	if out, code = call("cli", "install", "pi"); code == 0 || !strings.Contains(out, "already installed") {
 		t.Fatalf("installing an installed CLI: %s", out)
 	}
 	// For real, the command runs and its output reaches the terminal.
@@ -531,7 +531,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	if out, code = call("cli", "usage", "--json", "claude"); code != 0 || !strings.Contains(out, `"used_percent":35`) {
 		t.Fatalf("usage --json: %s", out)
 	}
-	if out, code = call("cli", "usage", "codex"); code != 0 || !strings.Contains(out, "failed: 没有安装") {
+	if out, code = call("cli", "usage", "codex"); code != 0 || !strings.Contains(out, "failed: not installed") {
 		t.Fatalf("usage of a missing CLI: %s", out)
 	}
 
@@ -554,7 +554,7 @@ func TestNewPrintsOnlyTheID(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{24}$`).MatchString(id) {
 		t.Fatalf("stdout is not one id: %q", stdout.String())
 	}
-	h.waitFor(id, sess.StatusDone)
+	h.waitFor(id, sess.StatusCompleted)
 
 	// send answers with the receipt alone, so a script can read the mode.
 	stdout.Reset()
@@ -566,7 +566,7 @@ func TestNewPrintsOnlyTheID(t *testing.T) {
 	if len(fields) != 2 || fields[0] != id || !slices.Contains([]string{"started", "queued", "steered"}, fields[1]) {
 		t.Fatalf("send stdout is not one receipt: %q", stdout.String())
 	}
-	h.waitFor(id, sess.StatusDone)
+	h.waitFor(id, sess.StatusCompleted)
 }
 
 func TestFollowStreamsUntilDone(t *testing.T) {
@@ -575,7 +575,7 @@ func TestFollowStreamsUntilDone(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := Main([]string{"session", "follow", "--state-dir", h.state, "--timeout", "10s", session.ID}, &stdout, &stderr)
 	out := stdout.String()
-	if code != 0 || !strings.Contains(out, "part one") || !strings.Contains(out, "part two") || !strings.Contains(out, "-- status=done") {
+	if code != 0 || !strings.Contains(out, "part one") || !strings.Contains(out, "part two") || !strings.Contains(out, "-- status=completed") {
 		t.Fatalf("follow = %d\n%s\n%s", code, out, stderr.String())
 	}
 
@@ -587,7 +587,7 @@ func TestFollowStreamsUntilDone(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 	var summary map[string]any
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &summary); err != nil || summary["status"] != sess.StatusDone || summary["session"] != session.ID {
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &summary); err != nil || summary["status"] != sess.StatusCompleted || summary["session"] != session.ID {
 		t.Fatalf("summary line = %q, %v", lines[len(lines)-1], err)
 	}
 	if !strings.Contains(stdout.String(), `"type":"assistant"`) {
@@ -599,11 +599,11 @@ func TestFollowStreamsUntilDone(t *testing.T) {
 func TestFollowStartsAtTheLastUserMessage(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("first")
-	h.waitFor(session.ID, sess.StatusDone)
+	h.waitFor(session.ID, sess.StatusCompleted)
 	if out, code := h.cli("session", "send", session.ID, "second"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
-	h.waitFor(session.ID, sess.StatusDone)
+	h.waitFor(session.ID, sess.StatusCompleted)
 
 	follow := func(args ...string) string {
 		t.Helper()
@@ -639,25 +639,34 @@ func TestFollowAndWaitTimeOut(t *testing.T) {
 	for _, command := range []string{"follow", "wait"} {
 		var stdout, stderr bytes.Buffer
 		code := Main([]string{"session", command, "--state-dir", h.state, "--timeout", "100ms", session.ID}, &stdout, &stderr)
-		if code != 124 || !strings.Contains(stderr.String(), "没有结束") {
+		if code != 124 || !strings.Contains(stderr.String(), "did not finish") {
 			t.Fatalf("%s = %d %q", command, code, stderr.String())
 		}
 	}
 }
 
-// --json --raw shows the stored events, with the tool call and its result separate.
+// --raw shows the stored events as JSON, with the tool call and its result separate.
 func TestReadRawJSON(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("tools")
-	h.waitFor(session.ID, sess.StatusDone)
+	h.waitFor(session.ID, sess.StatusCompleted)
 	var stdout, stderr bytes.Buffer
-	code := Main([]string{"session", "read", "--json", "--raw", "--state-dir", h.state, session.ID}, &stdout, &stderr)
+	code := Main([]string{"session", "read", "--raw", "--state-dir", h.state, session.ID}, &stdout, &stderr)
 	out := stdout.String()
 	if code != 0 || !strings.Contains(out, `"type":"tool_use"`) || !strings.Contains(out, `"type":"tool_result"`) || !strings.Contains(out, `"type":"thinking"`) || !strings.Contains(out, `"input"`) {
 		t.Fatalf("raw = %d\n%s\n%s", code, out, stderr.String())
 	}
-	if out, code := h.main("session", "read", "--raw", "--state-dir", h.state, session.ID); code == 0 {
-		t.Fatalf("--raw without --json: %s", out)
+	// The limit counts stored events here too, so one event is the last one only.
+	stdout.Reset()
+	if code = Main([]string{"session", "read", "--raw", "--limit", "1", "--state-dir", h.state, session.ID}, &stdout, &stderr); code != 0 {
+		t.Fatalf("raw limit: %s", stderr.String())
+	}
+	var got store.Transcript
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || len(got.Events) != 1 {
+		t.Fatalf("raw limit = %d events, %v\n%s", len(got.Events), err, stdout.String())
+	}
+	if out, code := h.main("session", "read", "--chat", "--raw", "--state-dir", h.state, session.ID); code == 0 {
+		t.Fatalf("--chat with --raw: %s", out)
 	}
 }
 
@@ -678,7 +687,7 @@ func TestPreviewShortensOneMessageAtATime(t *testing.T) {
 func TestReadViewsFromTheCommandLine(t *testing.T) {
 	h := newHarness(t)
 	session := h.run("tools")
-	h.waitFor(session.ID, sess.StatusDone)
+	h.waitFor(session.ID, sess.StatusCompleted)
 	read := func(args ...string) string {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
@@ -689,22 +698,16 @@ func TestReadViewsFromTheCommandLine(t *testing.T) {
 		return stdout.String()
 	}
 
+	// The default is the conversation: no tool lines and no thinking.
 	out := read()
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) < 6 || !strings.Contains(lines[0], "user  tools") {
+	if len(lines) < 3 || !strings.Contains(lines[0], "user  tools") {
 		t.Fatalf("default view:\n%s", out)
 	}
-	if !strings.Contains(out, "tool  Bash") || !strings.Contains(out, "git log --oneline") || !regexp.MustCompile(`ok  \d+\.\d KB`).MatchString(out) {
-		t.Fatalf("a call that worked is one line with its size:\n%s", out)
+	if strings.Contains(out, "  tool  ") || strings.Contains(out, "hm") || strings.Contains(out, "git log --oneline") {
+		t.Fatalf("default view is not chat only:\n%s", out)
 	}
-	if !regexp.MustCompile(`tool  Read\s+docs/x\.md\s+failed  29 B`).MatchString(out) {
-		t.Fatalf("a failed call says so:\n%s", out)
-	}
-	// Only the failure shows output, indented under its line.
-	if !strings.Contains(out, "\n                  --- FAIL: TestX\n                  exit status 1\n") || strings.Contains(out, "a line of the tool output") {
-		t.Fatalf("output:\n%s", out)
-	}
-	if !strings.Contains(out, "assistant  all done") || strings.Contains(out, "hm") || !strings.HasSuffix(out, "\n") || !strings.Contains(lines[len(lines)-1], "-- status=done next_cursor=") {
+	if !strings.Contains(out, "assistant  all done") || !strings.HasSuffix(out, "\n") || !strings.Contains(lines[len(lines)-1], "-- status=completed next_cursor=") {
 		t.Fatalf("default view:\n%s", out)
 	}
 
@@ -712,8 +715,8 @@ func TestReadViewsFromTheCommandLine(t *testing.T) {
 	if strings.Contains(chat, "  tool  ") || !strings.Contains(chat, "user  tools") || !strings.Contains(chat, "assistant  all done") {
 		t.Fatalf("chat view:\n%s", chat)
 	}
-	if tail := read("--chat", "--tail", "1"); !strings.Contains(tail, "assistant  all done") || strings.Contains(tail, "  user  ") {
-		t.Fatalf("chat tail:\n%s", tail)
+	if one := read("--chat", "--limit", "1"); !strings.Contains(one, "assistant  all done") || strings.Contains(one, "  user  ") {
+		t.Fatalf("chat limit:\n%s", one)
 	}
 	full := read("--full")
 	for _, want := range []string{"[thinking] hm", "[tool_use] Bash {", "[tool_result] a line of the tool output", "[tool_result] --- FAIL: TestX"} {
@@ -728,7 +731,7 @@ func TestReadViewsFromTheCommandLine(t *testing.T) {
 	if code := Main([]string{"session", "read", "--json", "--state-dir", h.state, session.ID}, &stdout, &stderr); code != 0 {
 		t.Fatal(stderr.String())
 	}
-	if strings.Contains(stdout.String(), `"input"`) || strings.Contains(stdout.String(), "thinking") || strings.Contains(stdout.String(), "a line of the tool output") || !strings.Contains(stdout.String(), `"summary":"git log --oneline"`) {
+	if strings.Contains(stdout.String(), `"input"`) || strings.Contains(stdout.String(), `"summary"`) || strings.Contains(stdout.String(), "thinking") || strings.Contains(stdout.String(), "a line of the tool output") || !strings.Contains(stdout.String(), `"text":"all done"`) {
 		t.Fatalf("json default: %s", stdout.String())
 	}
 	stdout.Reset()
@@ -737,5 +740,28 @@ func TestReadViewsFromTheCommandLine(t *testing.T) {
 	}
 	if out, code := h.main("session", "read", "--chat", "--full", "--state-dir", h.state, session.ID); code == 0 {
 		t.Fatalf("--chat with --full: %s", out)
+	}
+}
+
+// new --from opens the target engine with the source session's conversation.
+func TestNewFromImportsTheConversation(t *testing.T) {
+	h := newHarness(t)
+	first := h.run("remember the word pineapple")
+	h.waitFor(first.ID, sess.StatusCompleted)
+
+	out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--cwd", filepath.Dir(h.fake), "--from", first.ID, "--", "what was the word?")
+	if code != 0 {
+		t.Fatalf("new --from: %s", out)
+	}
+	var next sess.Session
+	if err := json.Unmarshal([]byte(out), &next); err != nil || next.ImportedFrom != first.ID {
+		t.Fatalf("session = %s, %v", out, err)
+	}
+	h.waitFor(next.ID, sess.StatusCompleted)
+	if out, code = h.cli("session", "read", next.ID); code != 0 || !strings.Contains(out, `"imported":true`) || !strings.Contains(out, "pineapple") {
+		t.Fatalf("read: %d %s", code, out)
+	}
+	if out, code = h.main("new", "--state-dir", h.state, "--engine", "claude", "--bin", h.fake, "--cwd", filepath.Dir(h.fake), "--from", first.ID, "--resume", "x", "--", "t"); code == 0 {
+		t.Fatalf("--from with --resume accepted: %s", out)
 	}
 }

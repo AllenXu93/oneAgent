@@ -123,7 +123,7 @@ func Install(ctx context.Context, p RunParams) (Action, error) {
 		return Action{}, err
 	}
 	if found, err := engine.Detect(driver, ""); err == nil {
-		return Action{}, fail(ErrInstalled, "%s 已安装（%s）；升级用 cli upgrade %s", driver.ID(), found.Path, driver.ID())
+		return Action{}, fail(ErrInstalled, "%s is already installed (%s); upgrade it with cli upgrade %s", driver.ID(), found.Path, driver.ID())
 	}
 	return run(ctx, driver.ID(), installer.InstallCommand(), p)
 }
@@ -138,7 +138,7 @@ func Upgrade(ctx context.Context, p RunParams) ([]Action, error) {
 			return nil, err
 		}
 		if _, err = engine.Detect(driver, ""); err != nil {
-			return nil, fail(ErrNotInstalled, "%s 没有安装；安装用 cli install %s", driver.ID(), driver.ID())
+			return nil, fail(ErrNotInstalled, "%s is not installed; install it with cli install %s", driver.ID(), driver.ID())
 		}
 		action, err := run(ctx, driver.ID(), installer.UpgradeCommand(), p)
 		return []Action{action}, err
@@ -169,7 +169,7 @@ func installable(name string) (engine.Driver, engine.Installer, error) {
 	}
 	installer, ok := driver.(engine.Installer)
 	if !ok {
-		return nil, nil, fail(ErrUnsupported, "%s 不支持安装和升级", driver.ID())
+		return nil, nil, fail(ErrUnsupported, "%s does not support install or upgrade", driver.ID())
 	}
 	return driver, installer, nil
 }
@@ -186,7 +186,7 @@ func run(ctx context.Context, id string, argv []string, p RunParams) (Action, er
 	}
 	if _, err := exec.LookPath(argv[0]); err != nil {
 		if argv[0] == "npm" {
-			err = fail(ErrNoNode, "需要先安装 Node.js（带 npm）才能装 %s；oneagent 不会替你安装", id)
+			err = fail(ErrNoNode, "installing %s needs Node.js with npm; oneagent does not install it for you", id)
 		}
 		action.Error = err.Error()
 		return action, err
@@ -238,7 +238,7 @@ func Usage(ctx context.Context, p UsageParams) ([]UsageReport, error) {
 		switch {
 		case !ok:
 		case err != nil:
-			report.Error = "没有安装"
+			report.Error = "not installed"
 		default:
 			if usage, err := reporter.Usage(ctx, bin, engine.AgentEnv()); err != nil {
 				report.Error = err.Error()

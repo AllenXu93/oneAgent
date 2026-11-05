@@ -61,7 +61,7 @@ func (m *Manager) inspect(id string) (Session, error) {
 	if err != nil {
 		return session, err
 	}
-	if session.Status != StatusWorking && session.Status != StatusStarting {
+	if session.Status != StatusInProgress {
 		return session, nil
 	}
 	dir, err := sessionDir(root, id)
@@ -75,15 +75,16 @@ func (m *Manager) inspect(id string) (Session, error) {
 	if session, err = readSession(root, id); err != nil {
 		return session, err
 	}
-	lost := session.Status == StatusWorking ||
-		(session.Status == StatusStarting && time.Since(session.Updated) > startingGrace)
+	// A worker that took a turn clears Phase; one that died before that leaves it set.
+	lost := session.Phase != PhaseStarting || time.Since(session.Updated) > startingGrace
 	if lost && (session.Active != nil || len(session.Queue) > 0) && m.spawnWorker(id) == nil {
-		session.Status = StatusWorking
+		session.Status = StatusInProgress
+		session.Phase = ""
 		return session, nil
 	}
 	if lost {
 		session.Status = StatusFailed
-		session.Error = "worker 意外退出，查看 worker.log；可用 send 重试"
+		session.Error = "the worker exited unexpectedly; see worker.log; send can retry"
 	}
 	return session, nil
 }

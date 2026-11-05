@@ -87,7 +87,7 @@ func loadSessionDirs(path string, cfg *Config) error {
 		}
 		dir, ok := value.(string)
 		if !ok {
-			return fmt.Errorf("%s: collect.%s 必须是字符串", path, key)
+			return fmt.Errorf("%s: collect.%s must be a string", path, key)
 		}
 		if cfg.Collect.Dirs == nil {
 			cfg.Collect.Dirs = map[string]string{}

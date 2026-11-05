@@ -73,7 +73,7 @@ func testBinary(t *testing.T) string {
 func TestCodexTurnsAndResume(t *testing.T) {
 	h := newHarness(t)
 	session := h.runEngine("codex", testBinary(t), []string{"--effort", "max"}, "first")
-	finished := h.waitFor(session.ID, StatusDone)
+	finished := h.waitFor(session.ID, StatusCompleted)
 	if finished.NativeID != "thr-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
@@ -85,7 +85,7 @@ func TestCodexTurnsAndResume(t *testing.T) {
 		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForText(session.ID, "echo second")
-	h.waitFor(session.ID, StatusDone)
+	h.waitFor(session.ID, StatusCompleted)
 	calls := h.calls()
 	if !strings.Contains(calls, "thread/resume thread=thr-1") {
 		t.Fatalf("calls = %s", calls)
@@ -106,7 +106,7 @@ func TestCodexSendSteersRunningTurn(t *testing.T) {
 	if err != nil || sent.Mode != "steered" {
 		t.Fatalf("send: %+v %v", sent, err)
 	}
-	h.waitFor(session.ID, StatusDone)
+	h.waitFor(session.ID, StatusCompleted)
 	if got := strings.Join(h.texts(session.ID), ","); got != "hang,ready,go on,steered go on" {
 		t.Fatalf("texts = %s", got)
 	}
@@ -128,7 +128,7 @@ func TestCodexSurvivesKilledWorker(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "slow")
 	h.waitForText(session.ID, "part one")
 	h.killWorker(session.ID)
-	h.waitFor(session.ID, StatusDone)
+	h.waitFor(session.ID, StatusCompleted)
 	if got := strings.Join(h.texts(session.ID), ","); got != "slow,part one,part two" {
 		t.Fatalf("texts = %s", got)
 	}
@@ -154,7 +154,7 @@ func TestCodexCanBeSteeredAfterTakeover(t *testing.T) {
 		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForText(session.ID, "steered wake")
-	h.waitFor(session.ID, StatusDone)
+	h.waitFor(session.ID, StatusCompleted)
 	if n := strings.Count(h.calls(), "app-server started"); n != 1 {
 		t.Fatalf("server started %d times", n)
 	}
@@ -193,7 +193,7 @@ func TestAgyTurnsAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := h.runEngine("agy", bin, []string{"--effort", "high", "--model", "m1"}, "first")
-	finished := h.waitFor(session.ID, StatusDone)
+	finished := h.waitFor(session.ID, StatusCompleted)
 	if finished.NativeID != "conv-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
@@ -204,7 +204,7 @@ func TestAgyTurnsAndResume(t *testing.T) {
 		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForSocketGone(session.ID)
-	h.waitFor(session.ID, StatusDone)
+	h.waitFor(session.ID, StatusCompleted)
 	lines := strings.Split(strings.TrimSpace(h.calls()), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[1], "--conversation conv-1") || !strings.Contains(lines[1], "--effort high") {
 		t.Fatalf("argv = %q", lines)

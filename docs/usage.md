@@ -77,7 +77,7 @@ claude: subscription
   Current week (all models): 4% used, resets 11-12 10:00
 ```
 
-Claude 和 Codex 支持。`claude -p /usage` 不调用模型，不消耗额度。pi 和 agy 显示“不支持”。
+Claude 和 Codex 支持。`claude -p /usage` 不调用模型，不消耗额度。pi 和 agy 显示 `unsupported`。
 
 ## 运行 session
 
@@ -96,7 +96,7 @@ $ oneagent session follow 5b3bfe0b974a78a5b1ded047
 11-05 12:07 tool  Bash  printf 'hi' > hello.txt && cat hello.txt     ok  2 B
 11-05 12:07 assistant  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
 11-05 12:07 notice  model: claude-haiku-5-5, effort: low
--- status=done next_cursor=1004
+-- status=completed next_cursor=1004
 ```
 
 `follow` 默认从最后一条用户消息开始，`--all` 从头。`--timeout 5m` 超时退出码 124。`session wait` 不打印过程，只输出最后一条回复：
@@ -114,21 +114,25 @@ $ oneagent session wait 5b3bfe0b974a78a5b1ded047
 
 ```console
 $ oneagent session list
-ID                        ENGINE  STATUS  UPDATED      NAME  CWD
-5b3bfe0b974a78a5b1ded047  claude  done    11-05 12:07  demo  /tmp/demo
+NAME  STATUS  ENGINE  UPDATED      ID                        CWD
+demo  completed  claude  11-05 12:07  5b3bfe0b974a78a5b1ded047  /tmp/demo
 ```
+
+第一列是名称：`--name` 指定的值；没指定时用第一段任务的第一行（`title`）。第二、三列是状态和引擎。
+
+默认把两类 session 合在一起，按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 放开到 100 行（`--limit N` 自己定），`--active` 只看运行中的，`--managed` 只看 oneagent 拉起的。没有 daemon 在跑时，`list` 会先做一次增量采集；有本地库时这一步通常只要几毫秒。
 
 状态的含义：
 
 | 状态 | 含义 |
 |---|---|
-| `starting` | 启动中 |
-| `working` | 执行中 |
-| `waiting` | 等待用户输入 |
-| `done` | 这一轮完成，可以继续 `send` |
-| `interrupted` | 没有正常结束（只出现在采集到的 session） |
+| `in_progress` | 执行中 |
+| `incomplete` | 没跑完，可以继续；等回答或被打断 |
+| `completed` | 这一轮完成，可以继续 `send` |
 | `failed` | 失败 |
-| `stopped` | 已停止，不能再 `send` |
+| `cancelled` | 已取消，不能再 `send`；续聊用 `new --resume` |
+
+`stop` 对已经结束的 session 是 no-op：终态不会被改写。
 
 ### 查看详情
 
@@ -136,8 +140,9 @@ ID                        ENGINE  STATUS  UPDATED      NAME  CWD
 $ oneagent session show 5b3bfe0b974a78a5b1ded047
 id         5b3bfe0b974a78a5b1ded047
 name       demo
+title      创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
 engine     claude
-status     done
+status     completed
 cwd        /tmp/demo
 model      claude-haiku-5-5
 effort     low
@@ -148,24 +153,13 @@ turns      1
 
 ### 读内容
 
-默认显示对话和每个工具一行，失败的工具才带输出：
+三种模式：默认是 chat（只看对话，每条仍做 12 行 / 800 字符预览），`--full` 看全部已存内容，`--raw` 输出原始事件的 JSON。
 
 ```console
 $ oneagent session read 5b3bfe0b974a78a5b1ded047
 11-05 12:07 user  创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
-11-05 12:07 tool  Bash   printf 'hi' > hello.txt && cat hello.txt     ok  2 B
 11-05 12:07 assistant  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
-11-05 12:07 notice  model: claude-haiku-5-5, effort: low
--- status=done next_cursor=1004
-```
-
-`--chat` 只有对话：
-
-```console
-$ oneagent session read --chat 5b3bfe0b974a78a5b1ded047
-11-05 12:07 user  创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
-11-05 12:07 assistant  我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
--- status=done next_cursor=1004
+-- status=completed next_cursor=1004
 ```
 
 `--full` 是所有已存内容，含 thinking 和工具输入输出：
@@ -177,10 +171,17 @@ $ oneagent session read --full 5b3bfe0b974a78a5b1ded047
 [tool_result] hi
 [assistant] 我在工作目录 `/tmp/demo` 下创建了 `hello.txt`，写入了内容 `hi`（无换行），并用 `cat` 确认文件内容正确。
 [notice] model: claude-haiku-5-5, effort: low
--- status=done next_cursor=1004
+-- status=completed next_cursor=1004
 ```
 
-`--tail N` 只看最后 N 条。输出最后一行的 `next_cursor` 传给 `--after`，下次只取新内容。
+`--raw` 把存储的事件原样输出成 JSON（工具调用和结果分开，含 thinking）：
+
+```console
+$ oneagent session read --raw 5b3bfe0b974a78a5b1ded047
+{"session":"5b3bfe0b974a78a5b1ded047","status":"completed","events":[{"type":"user","text":"创建文件 hello.txt，..."},...],"next":1004}
+```
+
+`--limit N` 对三种模式都生效，默认 50 条，超过时取最近的 N 条，`--limit 0` 显示全部。输出最后一行的 `next_cursor` 传给 `--after`，下次只取新内容。
 
 工具输出存储时会裁剪：超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 时留开头 2 KiB 和结尾 6 KiB。完整内容在 CLI 自己的文件里。
 
@@ -200,10 +201,10 @@ $ oneagent session send 5b3bfe0b974a78a5b1ded047 用一句话回答：hello.txt 
 | `queued` | 排到这一轮之后（agy，或者带了 `--model`、`--effort`） |
 
 ```console
-$ oneagent session read --chat --tail 2 5b3bfe0b974a78a5b1ded047
+$ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047
 11-05 12:07 user  用一句话回答：hello.txt 里是什么
 11-05 12:07 assistant  hello.txt 里的内容是 `hi`。
--- status=done next_cursor=1234
+-- status=completed next_cursor=1234
 ```
 
 ### 切换模型和思考强度
@@ -215,7 +216,7 @@ $ oneagent session set --effort medium 5b3bfe0b974a78a5b1ded047
 id           5b3bfe0b974a78a5b1ded047
 name         demo
 engine       claude
-status       done
+status       completed
 cwd          /tmp/demo
 model        claude-haiku-5-5
 effort       low
@@ -228,15 +229,34 @@ turns        2
 下一轮之后，transcript 里能看到实际生效的值：
 
 ```console
-$ oneagent session read --full --tail 4 5b3bfe0b974a78a5b1ded047
+$ oneagent session read --full --limit 4 5b3bfe0b974a78a5b1ded047
 [assistant] hello.txt 里的内容是 `hi`。
 [user] 只回答 OK
 [assistant] OK
 [notice] model: claude-haiku-5-5, effort: medium
--- status=done next_cursor=1524
+-- status=completed next_cursor=1524
 ```
 
-换引擎（比如 Claude 换 Codex）没有原生续聊的办法，不支持。
+换引擎（比如 Claude 换 Codex）没有原生续聊的办法，要用 `new --from` 导入历史，见下一节。
+
+### 换引擎接着聊
+
+工具调用没法跨 CLI 重放，所以换引擎是**新开一个 session**，把旧对话作为上下文导入：
+
+```sh
+oneagent new --engine codex --cwd /repo --from 5b3bfe0b974a78a5b1ded047 "接着把剩下的测试修完"
+```
+
+只复制旧 session 的 user/assistant 文本（chat 视图），作为新 CLI 的第一条消息；导入的消息在 transcript 开头标 `imported: true`，`session show` 会多一行：
+
+```console
+$ oneagent session show <新 ID>
+...
+imported_from  5b3bfe0b974a78a5b1ded047
+turns          1
+```
+
+上限是 200 条消息或 32 KiB。超过时不导入任何历史（任务照常执行），transcript 里会有一条 `notice` 说明原因；这是 UHP `input_history` 的退化规则。`--from` 不能和 `--resume` 同时用，也不能和 `--machine` 同时用。
 
 ### 压缩
 
@@ -248,11 +268,11 @@ $ oneagent session compact 5b3bfe0b974a78a5b1ded047
 压缩排在当前这一轮之后，结果写在 transcript 里：
 
 ```console
-$ oneagent session read --full --tail 3 5b3bfe0b974a78a5b1ded047
+$ oneagent session read --full --limit 3 5b3bfe0b974a78a5b1ded047
 [assistant] OK
 [notice] model: claude-haiku-5-5, effort: medium
 [notice] compacted: 20992 → 5210 tokens
--- status=done next_cursor=1642
+-- status=completed next_cursor=1642
 ```
 
 Claude、Codex、pi 支持。Codex 拿不到压缩前后的 token 数。
@@ -263,8 +283,9 @@ Claude、Codex、pi 支持。Codex 拿不到压缩前后的 token 数。
 $ oneagent session stop 5b3bfe0b974a78a5b1ded047
 id         5b3bfe0b974a78a5b1ded047
 name       demo
+title      创建文件 hello.txt，内容是 hi，然后用一句话说明你做了什么
 engine     claude
-status     stopped
+status     completed
 cwd        /tmp/demo
 model      claude-haiku-5-5
 effort     medium
@@ -273,11 +294,11 @@ native_id  c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf
 turns      4
 ```
 
-停止后不能再发消息：
+示例里 session 已经完成，所以 `stop` 不会改它的状态。取消一个正在运行的 session 会把它变成 `cancelled`；取消后不能再发消息：
 
 ```console
 $ oneagent session send 5b3bfe0b974a78a5b1ded047 不应该成功
-错误: Session 已停止；用 new --resume 开新 Session 继续这段对话
+error: session is cancelled; start a new one with new --resume to continue this conversation
 ```
 
 ## 采集所有 session
@@ -291,16 +312,16 @@ oneagent sync      # 跑一次采集和上传后退出
 
 ```console
 $ oneagent sync
-已采集到本地库
+collected into the local database
 ```
 
-`session list --all` 把托管和采集到的 session 放在一起。没有 daemon 在运行时，它会先采集一次：
+`session list` 默认把托管和采集到的 session 合在一起。没有 daemon 在运行时，它会先做一次增量采集：
 
 ```console
-$ oneagent session list --all --limit 5
-SESSION                                      STATUS       UPDATED      MODEL              CWD                              TITLE
-claude:76e5bafe-5b68-4ab9-8c90-d9e863563e2d  working      11-05 12:06  claude-haiku-5-5   /tmp/oneagent-try.JplAhy/work    创建文件 hello.txt，内容是 hi
-claude:9427b385-44a8-4184-b40b-d164a0ed0fa4  interrupted  11-05 11:57  claude-haiku-5-5   /tmp/oa.dRbXFT/work              Run the shell command: sleep 60. Then
+$ oneagent session list --limit 5
+NAME                               STATUS       ENGINE  UPDATED      ID                                           CWD
+创建文件 hello.txt，内容是 hi       in_progress  claude  11-05 12:06  claude:76e5bafe-5b68-4ab9-8c90-d9e863563e2d         /tmp/oneagent-try.JplAhy/work
+Run the shell command: sleep 60...  incomplete   claude  11-05 11:57  claude:9427b385-44a8-4184-b40b-d164a0ed0fa4         /tmp/oa.dRbXFT/work
 ```
 
 读采集到的 session，把 S 写成 `引擎:原生ID`：
@@ -309,9 +330,9 @@ claude:9427b385-44a8-4184-b40b-d164a0ed0fa4  interrupted  11-05 11:57  claude-ha
 oneagent session read claude:9427b385-44a8-4184-b40b-d164a0ed0fa4
 ```
 
-只有采集到的 session 的 `working`、`interrupted` 是从文件推断的，不是事实：最后一条是未完成的工作时，10 分钟内有更新算 `working`，否则算 `interrupted`。
+采集到的 session 的 `in_progress`、`incomplete` 是从文件推断的，不是事实：最后一条是未完成的工作时，10 分钟内有更新算 `in_progress`，否则算 `incomplete`（原因是 `interrupted`）；在等回答时是 `incomplete`（原因是 `input_required`）。
 
-本地库在 `~/.local/state/oneagent/oneagent.db`。在这台机器上，124 MB 的原生文件首次采集用 3.5 秒，库 15.8 MB；文件没变化时再跑一次用 8 毫秒。
+本地库在 `~/.local/state/oneagent/oneagent.db`。一台有 2435 个原生 session 的机器首次采集约 80 秒，本地库约 460 MB；之后文件没变化时每次约 1 秒（主要花在检查文件 mtime）。常驻 `oneagent daemon` 可以让 `session list` 直接读库，不再现采。
 
 ## 多台机器
 

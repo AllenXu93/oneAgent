@@ -14,8 +14,6 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 )
 
-const titleLimit = 300
-
 // Source is one session's file.
 type Source = engine.SessionFile
 
@@ -62,7 +60,7 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 	}
 	files := driver.Sessions()
 	if files == nil {
-		return nil, offset, fmt.Errorf("%s 没有原生会话文件", source.Engine)
+		return nil, offset, fmt.Errorf("%s has no native session files", source.Engine)
 	}
 	input, err := files.Open(source.Path)
 	if err != nil {
@@ -105,7 +103,7 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 			event.Time = at
 			// A slash command says little, so the first real message replaces it.
 			if event.Type == "user" && (meta.Title == "" || (strings.HasPrefix(meta.Title, "/") && !strings.HasPrefix(event.Text, "/"))) {
-				meta.Title = title(event.Text)
+				meta.Title = engine.Title(event.Text)
 			}
 			// Only the cut content is stored; the full text stays in the CLI's file.
 			records = append(records, Record{Offset: offset, Index: index, Event: engine.Trim(event)})
@@ -113,12 +111,4 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 		offset += int64(len(line))
 	}
 	return records, offset, nil
-}
-
-func title(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > titleLimit {
-		text = strings.ToValidUTF8(text[:titleLimit], "")
-	}
-	return text
 }

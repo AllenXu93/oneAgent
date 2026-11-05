@@ -62,7 +62,7 @@ func (d *daemon) connect(ctx context.Context) (store.Sink, error) {
 	if err == nil && d.cfg.Remote.AcceptCommands {
 		if _, ok := sink.(store.CommandSource); !ok {
 			closeSink(sink)
-			err = errors.New("accept_commands 需要一个能队列命令的后端")
+			err = errors.New("accept_commands needs a backend that can queue commands")
 		}
 	}
 	if err != nil {

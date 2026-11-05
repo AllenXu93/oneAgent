@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -37,11 +38,47 @@ func withHome(t *testing.T) string {
 	return home
 }
 
+// The plain list shows managed and collected sessions together, newest first, with the
+// name, status and engine up front.
+func TestListShowsBothSources(t *testing.T) {
+	withHome(t)
+	h := newHarness(t)
+	started := h.run("hello")
+	h.waitFor(started.ID, "completed")
+
+	run := func(args ...string) (string, int) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := Main(append(args, "--state-dir", h.state), &stdout, &stderr)
+		return stdout.String() + stderr.String(), code
+	}
+	out, code := run("session", "list")
+	if code != 0 {
+		t.Fatalf("list: %s", out)
+	}
+	header := strings.Fields(strings.Split(out, "\n")[0])
+	if len(header) < 3 || header[0] != "NAME" || header[1] != "STATUS" || header[2] != "ENGINE" {
+		t.Fatalf("header = %v", header)
+	}
+	if !strings.Contains(out, "Fix the login bug") || !strings.Contains(out, started.ID) {
+		t.Fatalf("list = %s", out)
+	}
+	if out, code = run("session", "list", "--managed"); code != 0 || !strings.Contains(out, started.ID) || strings.Contains(out, "Fix the login bug") {
+		t.Fatalf("list --managed = %s", out)
+	}
+	if out, code = run("session", "list", "--active"); code != 0 || strings.Contains(out, "Fix the login bug") || strings.Contains(out, started.ID) {
+		t.Fatalf("list --active = %s", out)
+	}
+	if out, code = run("session", "list", "--limit", "0"); code == 0 {
+		t.Fatalf("--limit 0 accepted: %s", out)
+	}
+}
+
 func TestListAllShowsCollectedSessions(t *testing.T) {
 	withHome(t)
 	h := newHarness(t)
 	out, code := h.cli("session", "list", "--all")
-	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) || !strings.Contains(out, `"status":"done"`) ||
+	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) || !strings.Contains(out, `"status":"completed"`) ||
 		!strings.Contains(out, `"model":"claude-haiku"`) || !strings.Contains(out, `"cwd":"/work/app"`) {
 		t.Fatalf("list --all: %d %s", code, out)
 	}
@@ -50,7 +87,7 @@ func TestListAllShowsCollectedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := h.run("hello")
-	h.waitFor(started.ID, "done")
+	h.waitFor(started.ID, "completed")
 	if out, code = h.cli("session", "list", "--all"); code != 0 || !strings.Contains(out, started.ID) || !strings.Contains(out, `"native_id":"abc"`) {
 		t.Fatalf("list --all with a managed session: %d %s", code, out)
 	}
@@ -67,7 +104,7 @@ func TestShowAndReadByEngineAndNativeID(t *testing.T) {
 		t.Fatalf("show: %d %s", code, out)
 	}
 	out, code = h.cli("session", "read", "claude:abc")
-	if code != 0 || !strings.Contains(out, `"text":"Fix the login bug"`) || !strings.Contains(out, `"text":"Fixed"`) || !strings.Contains(out, `"status":"done"`) {
+	if code != 0 || !strings.Contains(out, `"text":"Fix the login bug"`) || !strings.Contains(out, `"text":"Fixed"`) || !strings.Contains(out, `"status":"completed"`) {
 		t.Fatalf("read: %d %s", code, out)
 	}
 	out, code = h.main("session", "read", "--chat", "--state-dir", h.state, "claude:abc")
@@ -86,7 +123,7 @@ func TestSyncWithoutDatabaseStaysLocal(t *testing.T) {
 	withHome(t)
 	h := newHarness(t)
 	out, code := h.main("sync", "--state-dir", h.state)
-	if code != 0 || !strings.Contains(out, "已采集到本地库") {
+	if code != 0 || !strings.Contains(out, "collected into the local database") {
 		t.Fatalf("sync: %d %s", code, out)
 	}
 	// Collected already, so a reader finds it without another pass.
@@ -101,7 +138,7 @@ func TestSyncUploadsToTheDatabase(t *testing.T) {
 	db := memstore.New()
 	useStore(t, db, "postgres://example/db")
 	out, code := h.main("sync", "--state-dir", h.state)
-	if code != 0 || !strings.Contains(out, "已采集并上传") {
+	if code != 0 || !strings.Contains(out, "collected and uploaded") {
 		t.Fatalf("sync: %d %s", code, out)
 	}
 	got, _, err := db.ReadEvents(context.Background(), store.Ref{Machine: "m", Engine: "claude", NativeID: "abc"}, 0, 0)
@@ -142,7 +179,7 @@ func TestCLIListRemote(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"id":"opus"`) {
 		t.Fatalf("--json: %d %s", code, out)
 	}
-	if out, code = h.main("cli", "list", "--remote", "--machine", "nobody"); code == 0 || !strings.Contains(out, "没有机器") {
+	if out, code = h.main("cli", "list", "--remote", "--machine", "nobody"); code == 0 || !strings.Contains(out, "no information for machine") {
 		t.Fatalf("unknown machine: %d %s", code, out)
 	}
 	if out, code = h.main("cli", "list", "--remote"); code == 0 {

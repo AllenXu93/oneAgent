@@ -3,6 +3,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -145,7 +146,7 @@ func TestKilledWorkerIsTakenOver(t *testing.T) {
 	h.killWorker(session.ID)
 
 	// Get starts the new worker; the CLI finishes under it.
-	finished := h.waitFor(session.ID, StatusDone)
+	finished := h.waitFor(session.ID, StatusCompleted)
 	if finished.Active != nil {
 		t.Fatalf("active = %+v", finished.Active)
 	}
@@ -186,7 +187,7 @@ func TestStopKillsOrphanedCLI(t *testing.T) {
 	if !proc.Alive() {
 		t.Fatal("CLI should outlive its worker")
 	}
-	if stopped, err := h.manager.Stop(context.Background(), session.ID); err != nil || stopped.Status != StatusStopped {
+	if stopped, err := h.manager.Stop(context.Background(), session.ID); err != nil || stopped.Status != StatusCancelled {
 		t.Fatalf("stop: %+v %v", stopped, err)
 	}
 	if proc.Alive() {
@@ -196,7 +197,7 @@ func TestStopKillsOrphanedCLI(t *testing.T) {
 
 func TestInspectReportsLostWorker(t *testing.T) {
 	h := newHarness(t)
-	session := Session{Engine: "claude", Status: StatusWorking}
+	session := Session{Engine: "claude", Status: StatusInProgress}
 	if err := createSession(h.manager.root, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +231,7 @@ func TestErrorKinds(t *testing.T) {
 		t.Fatalf("empty text: %v", err)
 	}
 	session := h.run("hang")
-	h.waitFor(session.ID, StatusWorking)
+	h.waitFor(session.ID, StatusInProgress)
 	if _, err := h.manager.Stop(ctx, session.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +285,7 @@ func TestSetChangesTheNextTurn(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	first := h.run("first")
-	h.waitFor(first.ID, StatusDone)
+	h.waitFor(first.ID, StatusCompleted)
 	set, err := h.manager.Set(ctx, SetParams{ID: first.ID, Model: "haiku", Effort: "minimal"})
 	if err != nil || set.Model != "haiku" || set.Effort != "minimal" {
 		t.Fatalf("set: %+v %v", set, err)
@@ -296,13 +297,13 @@ func TestSetChangesTheNextTurn(t *testing.T) {
 		t.Fatalf("send: %+v %v", sent, err)
 	}
 	h.waitForText(first.ID, "echo second")
-	h.waitFor(first.ID, StatusDone)
+	h.waitFor(first.ID, StatusCompleted)
 	lines := h.argvLines()
 	// Claude has no minimal, so the effort that ran is the nearest above.
 	if len(lines) != 2 || strings.Contains(lines[0], "--model") || !strings.Contains(lines[1], "--model haiku") || !strings.Contains(lines[1], "--effort low") {
 		t.Fatalf("argv = %q", lines)
 	}
-	done := h.waitFor(first.ID, StatusDone)
+	done := h.waitFor(first.ID, StatusCompleted)
 	if done.ModelUsed != "haiku" || done.EffortUsed != "low" {
 		t.Fatalf("session = %+v", done)
 	}
@@ -315,7 +316,7 @@ func TestSetRefusals(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	first := h.run("hang")
-	h.waitFor(first.ID, StatusWorking)
+	h.waitFor(first.ID, StatusInProgress)
 	for name, p := range map[string]SetParams{
 		"nothing":     {ID: first.ID},
 		"bad effort":  {ID: first.ID, Effort: "extreme"},
@@ -356,7 +357,7 @@ func TestSendWithSwitchIsQueuedNotSteered(t *testing.T) {
 	if sent, err = h.send(session.ID, "now"); err != nil || sent.Mode != "steered" {
 		t.Fatalf("plain send: %+v %v", sent, err)
 	}
-	h.waitFor(session.ID, StatusDone)
+	h.waitFor(session.ID, StatusCompleted)
 	h.waitForText(session.ID, "echo go on")
 	if !strings.Contains(h.calls(), "thread/resume") {
 		t.Fatalf("the queued turn did not resume the thread:\n%s", h.calls())
@@ -371,13 +372,13 @@ func TestCompactRunsAsAJobOfItsOwn(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	first := h.run("first")
-	h.waitFor(first.ID, StatusDone)
+	h.waitFor(first.ID, StatusCompleted)
 	queued, err := h.manager.Compact(ctx, first.ID)
 	if err != nil || queued.Mode != "started" {
 		t.Fatalf("compact: %+v %v", queued, err)
 	}
 	h.waitForText(first.ID, "compacted: 900 → 90 tokens")
-	finished := h.waitFor(first.ID, StatusDone)
+	finished := h.waitFor(first.ID, StatusCompleted)
 	if len(finished.Queue) != 0 || finished.Active != nil {
 		t.Fatalf("session = %+v", finished)
 	}
@@ -401,10 +402,10 @@ func TestCompactWaitsForTheRunningTurn(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	slow := h.run("slow")
-	h.waitFor(slow.ID, StatusWorking)
+	h.waitFor(slow.ID, StatusInProgress)
 	// The worker listens, and the CLI has told its session ID.
 	for i := 0; i < 500; i++ {
-		if got := h.waitFor(slow.ID, StatusWorking); got.WorkerPID != 0 && got.NativeID != "" {
+		if got := h.waitFor(slow.ID, StatusInProgress); got.WorkerPID != 0 && got.NativeID != "" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -433,16 +434,160 @@ func TestCompactRefusals(t *testing.T) {
 		}
 		return s.ID
 	}
-	if _, err := h.manager.Compact(ctx, create(Session{Engine: "claude", Status: StatusDone})); !errors.Is(err, ErrInvalid) {
+	if _, err := h.manager.Compact(ctx, create(Session{Engine: "claude", Status: StatusCompleted})); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("no native ID: %v", err)
 	}
-	if _, err := h.manager.Compact(ctx, create(Session{Engine: "agy", NativeID: "x", Status: StatusDone})); !errors.Is(err, ErrInvalid) {
+	if _, err := h.manager.Compact(ctx, create(Session{Engine: "agy", NativeID: "x", Status: StatusCompleted})); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("an engine that cannot compact: %v", err)
 	}
-	if _, err := h.manager.Compact(ctx, create(Session{Engine: "claude", NativeID: "x", Status: StatusStopped})); !errors.Is(err, ErrStopped) {
+	if _, err := h.manager.Compact(ctx, create(Session{Engine: "claude", NativeID: "x", Status: StatusCancelled})); !errors.Is(err, ErrStopped) {
 		t.Fatalf("stopped: %v", err)
 	}
 	if _, err := h.manager.Compact(ctx, strings.Repeat("b", 24)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing: %v", err)
+	}
+}
+
+// A turn has an ID of its own: its events carry it, the session exposes the latest,
+// and the next turn gets a different one.
+func TestTurnIDs(t *testing.T) {
+	h := newHarness(t)
+	first := h.run("one")
+	h.waitFor(first.ID, StatusCompleted)
+	before := h.transcript(first.ID)
+	if !strings.HasPrefix(before.TurnID, "turn_") || len(before.Events) == 0 {
+		t.Fatalf("turn ID = %q, events = %d", before.TurnID, len(before.Events))
+	}
+	for _, event := range before.Events {
+		if event.TurnID != before.TurnID {
+			t.Fatalf("event %q has turn %q, want %q", event.Text, event.TurnID, before.TurnID)
+		}
+	}
+	if _, err := h.send(first.ID, "two"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitForText(first.ID, "echo two")
+	h.waitFor(first.ID, StatusCompleted)
+	after := h.transcript(first.ID)
+	if after.TurnID == "" || after.TurnID == before.TurnID {
+		t.Fatalf("second turn ID = %q, first = %q", after.TurnID, before.TurnID)
+	}
+	var old, now int
+	for _, event := range after.Events {
+		switch event.TurnID {
+		case before.TurnID:
+			old++
+		case after.TurnID:
+			now++
+		}
+	}
+	if old == 0 || now == 0 {
+		t.Fatalf("turn IDs in the transcript: first %d, second %d", old, now)
+	}
+}
+
+// Cancel is a no-op once a turn has ended: a finished session stays completed.
+func TestStopDoesNotRewriteATerminalStatus(t *testing.T) {
+	h := newHarness(t)
+	first := h.run("one")
+	h.waitFor(first.ID, StatusCompleted)
+	stopped, err := h.manager.Stop(context.Background(), first.ID)
+	if err != nil || stopped.Status != StatusCompleted {
+		t.Fatalf("stop: %+v, %v", stopped, err)
+	}
+	// A cancelled session is terminal too.
+	if got, err := h.manager.Stop(context.Background(), first.ID); err != nil || got.Status != StatusCompleted {
+		t.Fatalf("second stop: %+v, %v", got, err)
+	}
+}
+
+// A metadata file from a newer version is refused instead of being misread.
+func TestNewerMetadataIsRefused(t *testing.T) {
+	h := newHarness(t)
+	old := Session{Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work", Status: StatusCompleted}
+	if err := createSession(h.manager.root, &old); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(h.manager.root, old.ID, "metadata.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"version": 1`), []byte(`"version": 99`), 1)
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.manager.Get(context.Background(), old.ID); err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("get: %v", err)
+	}
+}
+
+// A new session can open with another session's conversation. The copied messages
+// come first, marked imported, and the target CLI receives them as context.
+func TestImportOpensWithAnotherConversation(t *testing.T) {
+	h := newHarness(t)
+	first := h.run("remember the word pineapple")
+	h.waitForText(first.ID, "echo remember the word pineapple")
+	h.waitFor(first.ID, StatusCompleted)
+	source := h.transcript(first.ID)
+
+	next, err := h.manager.Run(context.Background(), RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Prompt: "what was the word?",
+		Import: &ImportSpec{From: first.ID, Events: source.Events},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(next.ID, StatusCompleted)
+	got, err := h.manager.Get(context.Background(), next.ID)
+	if err != nil || got.ImportedFrom != first.ID {
+		t.Fatalf("imported_from = %q, %v", got.ImportedFrom, err)
+	}
+	var copied, task, prompt int
+	for _, event := range h.transcript(next.ID).Events {
+		switch {
+		case event.Imported && event.Type != engine.TypeNotice && strings.Contains(event.Text, "pineapple"):
+			copied++
+		case event.Type == engine.TypeUser && strings.Contains(event.Text, "what was the word?"):
+			task++
+		case event.Type == engine.TypeAssistant && strings.Contains(event.Text, "Earlier conversation") && strings.Contains(event.Text, "pineapple"):
+			prompt++
+		}
+	}
+	if copied == 0 || task == 0 || prompt == 0 {
+		t.Fatalf("copied %d, task %d, prompt %d", copied, task, prompt)
+	}
+}
+
+// Over the import limit nothing is copied, the session still runs, and a notice says
+// why. This is the degradation UHP requires.
+func TestImportOverTheLimitCopiesNothing(t *testing.T) {
+	h := newHarness(t)
+	many := make([]engine.Event, 0, MaxImportMessages+1)
+	for i := 0; i <= MaxImportMessages; i++ {
+		many = append(many, engine.Event{Type: engine.TypeUser, Text: "a message"})
+	}
+	started, err := h.manager.Run(context.Background(), RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Prompt: "go",
+		Import: &ImportSpec{From: "old:session", Events: many},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	if got, err := h.manager.Get(context.Background(), started.ID); err != nil || got.ImportedFrom != "" {
+		t.Fatalf("imported_from = %q, %v", got.ImportedFrom, err)
+	}
+	var notice bool
+	for _, event := range h.transcript(started.ID).Events {
+		if event.Imported && event.Type != engine.TypeNotice {
+			t.Fatalf("imported event despite the limit: %+v", event)
+		}
+		if event.Type == engine.TypeNotice && strings.Contains(event.Text, "not imported") {
+			notice = true
+		}
+	}
+	if !notice {
+		t.Fatal("no notice about the import limit")
 	}
 }

@@ -8,6 +8,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -75,6 +76,9 @@ type RunParams struct {
 	Prompt string
 	// Force resumes even if the native session file was just written.
 	Force bool
+	// Import opens the new session with another session's conversation. It cannot
+	// be combined with Resume: importing starts a new native session.
+	Import *ImportSpec
 }
 
 // Validate checks what does not depend on this machine's files.
@@ -84,13 +88,16 @@ func (p RunParams) Validate() error {
 		return kindError{err, ErrInvalid}
 	}
 	if !engine.ValidEffort(p.Effort) {
-		return fail(ErrInvalid, "不支持的思考强度 %q，可选 %s", p.Effort, strings.Join(engine.Efforts, "、"))
+		return fail(ErrInvalid, "unsupported effort %q; choose one of %s", p.Effort, strings.Join(engine.Efforts, ", "))
 	}
 	if _, err = engine.MapEffort(driver, p.Effort); err != nil {
 		return kindError{err, ErrInvalid}
 	}
 	if strings.HasPrefix(p.Resume, "-") || strings.HasPrefix(p.Model, "-") {
-		return fail(ErrInvalid, "--resume 和 --model 不能以 - 开头")
+		return fail(ErrInvalid, "--resume and --model cannot start with -")
+	}
+	if p.Import != nil && p.Resume != "" {
+		return fail(ErrInvalid, "importing a conversation cannot be combined with resume")
 	}
 	return CheckText(p.Prompt)
 }
@@ -98,10 +105,10 @@ func (p RunParams) Validate() error {
 // CheckText refuses an empty or oversized prompt or message.
 func CheckText(text string) error {
 	if strings.TrimSpace(text) == "" {
-		return fail(ErrInvalid, "文本不能为空")
+		return fail(ErrInvalid, "text cannot be empty")
 	}
 	if len(text) > MaxText || strings.ContainsRune(text, 0) {
-		return fail(ErrInvalid, "文本超过 1 MiB 或包含 NUL")
+		return fail(ErrInvalid, "text exceeds 1 MiB or contains NUL")
 	}
 	return nil
 }
@@ -128,12 +135,33 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 			return Session{}, err
 		}
 	}
+	title := engine.Title(p.Prompt)
+	var opening []engine.Event
+	importedFrom := ""
+	if p.Import != nil {
+		var notice string
+		p.Prompt, opening, notice = prepareImport(*p.Import, p.Prompt)
+		if len(opening) > 0 {
+			importedFrom = p.Import.From
+		}
+		if notice != "" {
+			opening = append(opening, engine.Event{
+				Time: time.Now().UTC(), Turn: 0, Type: engine.TypeNotice, Text: notice, Imported: true,
+			})
+		}
+		if err = CheckText(p.Prompt); err != nil {
+			return Session{}, err
+		}
+	}
 	session := Session{
-		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Engine: p.Engine,
+		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: title, Engine: p.Engine,
 		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: p.Resume, ResumedFrom: p.Resume,
-		Status: StatusStarting, Queue: []string{p.Prompt},
+		ImportedFrom: importedFrom, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
 	}
 	if err = createSession(m.root, &session); err != nil {
+		return Session{}, err
+	}
+	if err = writeImported(m.root, session.ID, opening); err != nil {
 		return Session{}, err
 	}
 	if err = m.spawnWorker(session.ID); err != nil {
@@ -149,7 +177,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		if err != nil {
 			return Session{}, err
 		}
-		if current.Status != StatusStarting {
+		if current.Status != StatusInProgress || current.Phase != PhaseStarting {
 			return current, nil
 		}
 		select {
@@ -158,7 +186,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	return Session{}, fmt.Errorf("Session %s 未在 8 秒内就绪，请查看 show 和 worker.log", session.ID)
+	return Session{}, fmt.Errorf("session %s was not ready within 8 seconds; see show and worker.log", session.ID)
 }
 
 func resolveDir(path string) (string, error) {
@@ -177,7 +205,7 @@ func resolveDir(path string) (string, error) {
 		return "", err
 	}
 	if !info.IsDir() {
-		return "", fail(ErrInvalid, "cwd 必须是目录")
+		return "", fail(ErrInvalid, "cwd must be a directory")
 	}
 	return path, nil
 }
@@ -194,8 +222,8 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 		if s.Engine != engineName || s.NativeID != native {
 			continue
 		}
-		if s.Status == StatusWorking || s.Status == StatusStarting {
-			return fail(ErrBusy, "原生 Session %s 正在 %s 中运行；用 send 追加任务", native, s.ID)
+		if s.Status == StatusInProgress {
+			return fail(ErrBusy, "native session %s is already running in %s; use send to add a task", native, s.ID)
 		}
 		// Our own session has finished, so a recent write means nothing.
 		return nil
@@ -213,7 +241,7 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 		}
 		info, err := os.Stat(source.Path)
 		if err == nil && time.Since(info.ModTime()) < resumeQuietPeriod {
-			return fail(ErrBusy, "原生 Session %s 在 %v 内有写入，可能仍在别处运行；确认后加 --force", native, resumeQuietPeriod)
+			return fail(ErrBusy, "native session %s was written within %v and may still run elsewhere; add --force to continue", native, resumeQuietPeriod)
 		}
 	}
 	return nil
@@ -235,7 +263,7 @@ func (m *Manager) list() ([]Session, error) {
 		}
 		session, err := m.inspect(entry.Name())
 		if err != nil {
-			return nil, fmt.Errorf("读取 Session %s: %w", entry.Name(), err)
+			return nil, fmt.Errorf("read session %s: %w", entry.Name(), err)
 		}
 		sessions = append(sessions, session)
 	}
@@ -281,7 +309,7 @@ func (m *Manager) Read(ctx context.Context, p ReadParams) (store.Transcript, err
 	if p.Tail > 0 && len(events) > p.Tail {
 		events = events[len(events)-p.Tail:]
 	}
-	return store.Transcript{Session: p.ID, Status: session.Status, Events: events, Next: next, Pending: pending}, nil
+	return store.Transcript{Session: p.ID, Status: session.Status, TurnID: session.TurnID, Events: events, Next: next, Pending: pending}, nil
 }
 
 // SendParams is a message for a session. A Model or Effort changes the session from
@@ -304,10 +332,10 @@ func (p SendParams) Validate() error {
 // checkSwitch checks a model and effort without looking at the session's engine.
 func checkSwitch(model, effort string) error {
 	if strings.HasPrefix(model, "-") {
-		return fail(ErrInvalid, "--model 不能以 - 开头")
+		return fail(ErrInvalid, "--model cannot start with -")
 	}
 	if !engine.ValidEffort(effort) {
-		return fail(ErrInvalid, "不支持的思考强度 %q，可选 %s", effort, strings.Join(engine.Efforts, "、"))
+		return fail(ErrInvalid, "unsupported effort %q; choose one of %s", effort, strings.Join(engine.Efforts, ", "))
 	}
 	return nil
 }
@@ -319,7 +347,7 @@ func checkSwitchFor(session Session, model, effort string) error {
 		return err
 	}
 	if model != "" && !driver.Capabilities().ModelSwitch {
-		return fail(ErrInvalid, "%s 不能在同一个 Session 里换模型", session.Engine)
+		return fail(ErrInvalid, "%s cannot change models within a session", session.Engine)
 	}
 	if _, err = engine.MapEffort(driver, effort); err != nil {
 		return kindError{err, ErrInvalid}
@@ -339,7 +367,7 @@ type SetParams struct {
 // Another engine cannot take over a native session, so there is no way to change that.
 func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
 	if p.Model == "" && p.Effort == "" {
-		return Session{}, fail(ErrInvalid, "需要 --model 或 --effort")
+		return Session{}, fail(ErrInvalid, "need --model or --effort")
 	}
 	if err := checkSwitch(p.Model, p.Effort); err != nil {
 		return Session{}, err
@@ -356,8 +384,8 @@ func (m *Manager) applySwitch(id, model, effort string) (Session, error) {
 		return Session{}, err
 	}
 	return update(m.root, id, func(s *Session) error {
-		if s.Status == StatusStopped {
-			return fail(ErrStopped, "Session 已停止；用 run --resume 开新 Session 继续这段对话")
+		if s.Status == StatusCancelled {
+			return fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
 		}
 		if model != "" {
 			s.Model = model
@@ -408,10 +436,10 @@ func (m *Manager) Compact(ctx context.Context, id string) (SendResult, error) {
 		return SendResult{}, err
 	}
 	if !driver.Capabilities().Compact {
-		return SendResult{}, fail(ErrInvalid, "%s 不支持压缩", session.Engine)
+		return SendResult{}, fail(ErrInvalid, "%s does not support compaction", session.Engine)
 	}
 	if session.NativeID == "" {
-		return SendResult{}, fail(ErrInvalid, "Session 还没有原生 ID，无法压缩；等第一轮开始后再试")
+		return SendResult{}, fail(ErrInvalid, "the session has no native ID yet; start the first turn before compacting")
 	}
 	return m.enqueue(id, compactJob, true)
 }
@@ -423,8 +451,8 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 	if err != nil {
 		return SendResult{}, err
 	}
-	if session.Status == StatusStopped {
-		return SendResult{}, fail(ErrStopped, "Session 已停止；用 run --resume 开新 Session 继续这段对话")
+	if session.Status == StatusCancelled {
+		return SendResult{}, fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
 	}
 	mode := ""
 	if resp, err := request(m.root, id, message{Type: "input", Text: text, Queue: queueOnly}); err == nil {
@@ -434,11 +462,12 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 		// No worker is running, or the one we reached is exiting. A new worker
 		// waits for the old one's lock, then drains the queue.
 		if _, err = update(m.root, id, func(s *Session) error {
-			if s.Status == StatusStopped {
-				return fail(ErrStopped, "Session 已停止")
+			if s.Status == StatusCancelled {
+				return fail(ErrStopped, "session is cancelled")
 			}
 			s.Queue = append(s.Queue, text)
-			s.Status = StatusStarting
+			s.Status = StatusInProgress
+			s.Phase = PhaseStarting
 			s.Error = ""
 			return nil
 		}); err != nil {
@@ -452,17 +481,27 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 	return SendResult{ID: id, Mode: mode}, nil
 }
 
-// Stop ends the session's running turn and its CLI. A stopped session cannot be sent to.
+// Terminal reports whether a status is the end of a turn: it never changes again.
+func Terminal(status string) bool {
+	switch status {
+	case StatusCompleted, StatusFailed, StatusIncomplete, StatusCancelled:
+		return true
+	}
+	return false
+}
+
+// Stop ends the session's running turn and its CLI. A session already at a terminal
+// state is returned unchanged: cancel is a request, and an ended turn stays ended.
 func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	session, err := readSession(m.root, id)
 	if err != nil {
 		return Session{}, err
 	}
-	if session.Status == StatusStopped {
+	if Terminal(session.Status) {
 		return session, nil
 	}
 	resp, err := request(m.root, id, message{Type: "stop"})
-	if err == nil && resp.Session != nil && resp.Session.Status == StatusStopped {
+	if err == nil && resp.Session != nil && Terminal(resp.Session.Status) {
 		return *resp.Session, nil
 	}
 	dir, dirErr := sessionDir(m.root, id)
@@ -471,9 +510,9 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	}
 	if workerLive(dir) {
 		if err == nil {
-			err = errors.New("worker 未返回状态")
+			err = errors.New("the worker returned no status")
 		}
-		return Session{}, fmt.Errorf("无法联系运行中的 worker: %w", err)
+		return Session{}, fmt.Errorf("cannot reach the running worker: %w", err)
 	}
 	// No worker is alive, but its CLI may be.
 	if session, err = readSession(m.root, id); err != nil {
@@ -482,8 +521,34 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	if session.Active != nil {
 		session.Active.Proc.Kill()
 	}
-	return update(m.root, id, func(s *Session) error {
-		s.Status, s.Error, s.Queue, s.Active = StatusStopped, "", nil, nil
+	dropped := len(session.Queue)
+	session, err = update(m.root, id, func(s *Session) error {
+		s.Status, s.Error, s.Queue, s.Active, s.Phase = StatusCancelled, "", nil, nil, ""
 		return nil
 	})
+	if err != nil {
+		return Session{}, err
+	}
+	if dropped > 0 {
+		appendNotice(m.root, id, fmt.Sprintf("stopped; %d queued message(s) dropped", dropped))
+	}
+	return session, nil
+}
+
+// appendNotice adds a transcript entry when no worker is running to write it.
+func appendNotice(root, id, text string) {
+	dir, err := sessionDir(root, id)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	data, err := json.Marshal(engine.Event{Time: time.Now().UTC(), Type: engine.TypeNotice, Text: text})
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(append(data, '\n'))
 }

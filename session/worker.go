@@ -5,6 +5,8 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,15 @@ const (
 	stopWait = 10 * time.Second
 )
 
+// newTurnID names a turn the way a session is named: 12 random bytes in hex.
+func newTurnID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("turn_%024x", time.Now().UnixNano())
+	}
+	return "turn_" + hex.EncodeToString(b[:])
+}
+
 // worker drains a session's queue, one CLI turn at a time, then exits. It handles no
 // signals on purpose: killing it leaves the CLI running for the next worker to take
 // over. The only way to end a CLI is the stop command.
@@ -35,11 +46,12 @@ type worker struct {
 	cancel        context.CancelFunc
 	done          chan struct{}
 
-	logMu sync.Mutex
-	log   *os.File
-	turn  int
-	seq   int
-	skip  int
+	logMu  sync.Mutex
+	log    *os.File
+	turn   int
+	turnID string
+	seq    int
+	skip   int
 	// logged counts inputs already in the transcript that became queued turns.
 	logged map[string]int
 
@@ -87,7 +99,7 @@ func ServeWorker(ctx context.Context, p WorkerParams) error {
 	if err = serve(ctx, root, id, dir, stderr); err != nil {
 		// Leave Active in place: a later send starts a worker that can still adopt it.
 		_, _ = update(root, id, func(s *Session) error {
-			if s.Status != StatusStopped {
+			if s.Status != StatusCancelled {
 				s.Status, s.Error = StatusFailed, err.Error()
 			}
 			return nil
@@ -153,7 +165,7 @@ func serve(parent context.Context, root, id, dir string, stderr io.Writer) error
 	for {
 		active, current, err := w.next()
 		if err != nil {
-			fmt.Fprintln(stderr, "保存状态:", err)
+			fmt.Fprintln(stderr, "save state:", err)
 			break
 		}
 		if active == nil {
@@ -226,30 +238,38 @@ func lastSeq(path string, turn int) (int, error) {
 func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	var dropped int
 	_, err = update(w.root, w.id, func(s *Session) error {
 		switch {
-		case w.stopping || s.Status == StatusStopped:
+		case w.stopping || s.Status == StatusCancelled:
 			w.stopping = true
-			s.Status, s.Error, s.Queue, s.Active = StatusStopped, "", nil, nil
+			dropped = len(s.Queue)
+			s.Status, s.Error, s.Queue, s.Active, s.Phase = StatusCancelled, "", nil, nil, ""
 		case s.Active != nil:
+			if s.Active.ID == "" {
+				// A turn saved before turns had IDs.
+				s.Active.ID = newTurnID()
+			}
+			s.TurnID = s.Active.ID
 			turn := *s.Active
 			active = &turn
 		case len(s.Queue) > 0:
 			s.Turns++
-			turn := ActiveTurn{N: s.Turns, Prompt: s.Queue[0]}
+			turn := ActiveTurn{N: s.Turns, ID: newTurnID(), Prompt: s.Queue[0]}
 			s.Queue = s.Queue[1:]
 			s.Active = &turn
+			s.TurnID = turn.ID
 			copied := turn
 			active = &copied
-		case w.ran || s.Status == StatusWorking || s.Status == StatusStarting:
+		case w.ran || s.Status == StatusInProgress:
 			if w.lastErr != nil {
 				s.Status, s.Error = StatusFailed, w.lastErr.Error()
 			} else {
-				s.Status, s.Error = StatusDone, ""
+				s.Status, s.Error = StatusCompleted, ""
 			}
 		}
 		if active != nil {
-			s.Status, s.Error = StatusWorking, ""
+			s.Status, s.Error, s.Phase = StatusInProgress, "", ""
 			s.WorkerPID = os.Getpid()
 		}
 		// The turn runs with what the session says now, so a switch between turns applies.
@@ -258,6 +278,9 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 	})
 	if err != nil {
 		return nil, current, err
+	}
+	if dropped > 0 {
+		w.event(engine.Event{Type: engine.TypeNotice, Text: fmt.Sprintf("stopped; %d queued message(s) dropped", dropped)})
 	}
 	if active == nil {
 		w.closing = true
@@ -280,7 +303,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		skip, err = lastSeq(w.log.Name(), active.N)
 	}
 	w.logMu.Lock()
-	w.turn, w.seq, w.skip = active.N, 0, skip
+	w.turn, w.turnID, w.seq, w.skip = active.N, active.ID, 0, skip
 	w.logMu.Unlock()
 	if req.Adopt == nil && !compact && !w.takeLogged(active.Prompt) {
 		w.event(engine.Event{Type: engine.TypeUser, Text: active.Prompt})
@@ -295,10 +318,10 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		sink := engine.Sink{
 			Event: w.parsedEvent,
 			NativeID: func(id string) {
-				w.save("保存原生 ID", func(s *Session) { s.NativeID = id })
+				w.save("save native ID", func(s *Session) { s.NativeID = id })
 			},
 			Proc: func(proc engine.Proc) {
-				w.save("保存进程", func(s *Session) {
+				w.save("save process", func(s *Session) {
 					if s.Active != nil {
 						s.Active.Proc = proc
 					}
@@ -325,7 +348,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		w.event(engine.Event{Type: engine.TypeError, Text: result.Err.Error()})
 	}
 	var used string
-	w.save("结束这一轮", func(s *Session) {
+	w.save("end this turn", func(s *Session) {
 		s.Active = nil
 		if result.Err == nil && !compact {
 			used = s.noteUsed(session.Model, session.Effort, result)
@@ -335,7 +358,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		w.event(engine.Event{Type: engine.TypeNotice, Text: used})
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		fmt.Fprintln(w.stderr, "清理这一轮的文件:", err)
+		fmt.Fprintln(w.stderr, "clean up this turn's files:", err)
 	}
 }
 
@@ -346,7 +369,7 @@ func (w *worker) start(ctx context.Context, compact bool, req engine.Request, si
 	}
 	compactor, ok := w.engine.(engine.Compactor)
 	if !ok {
-		return nil, fmt.Errorf("%s 不支持压缩", w.engine.ID())
+		return nil, fmt.Errorf("%s does not support compaction", w.engine.ID())
 	}
 	return compactor.Compact(ctx, req, sink)
 }
@@ -402,14 +425,14 @@ func (w *worker) event(event engine.Event) {
 // writeLocked appends to the transcript. A write failure must not end a running turn.
 func (w *worker) writeLocked(event engine.Event) {
 	event.Time = time.Now().UTC()
-	event.Turn = w.turn
+	event.Turn, event.TurnID = w.turn, w.turnID
 	data, err := json.Marshal(engine.Trim(event))
 	if err != nil {
-		fmt.Fprintln(w.stderr, "编码事件:", err)
+		fmt.Fprintln(w.stderr, "encode event:", err)
 		return
 	}
 	if _, err = w.log.Write(append(data, '\n')); err != nil {
-		fmt.Fprintln(w.stderr, "写入事件:", err)
+		fmt.Fprintln(w.stderr, "write event:", err)
 	}
 }
 
@@ -436,13 +459,13 @@ func (w *worker) handle(conn net.Conn) {
 		select {
 		case <-w.done:
 		case <-time.After(stopWait):
-			resp.Error = "停止尚未完成，请稍后 show"
+			resp.Error = "stop has not finished; run show later"
 		}
 		if session, err := readSession(w.root, w.id); err == nil {
 			resp.Session = &session
 		}
 	default:
-		resp.Error = "不支持的控制消息"
+		resp.Error = "unsupported control message"
 	}
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	_ = json.NewEncoder(conn).Encode(resp)

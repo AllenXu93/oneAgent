@@ -131,7 +131,7 @@ func TestToolResultsWithoutIDsPairInOrder(t *testing.T) {
 func TestReadAppliesTheViewBeforeTail(t *testing.T) {
 	h := newHarness(t)
 	s := h.run("tools")
-	h.waitFor(s.ID, StatusDone)
+	h.waitFor(s.ID, StatusCompleted)
 	ctx := t.Context()
 	chat, err := h.manager.Read(ctx, ReadParams{ID: s.ID, View: ViewChat, Tail: 1})
 	if err != nil || len(chat.Events) != 1 || chat.Events[0].Text != "all done" {

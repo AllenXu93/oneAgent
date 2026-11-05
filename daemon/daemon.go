@@ -79,7 +79,7 @@ type daemon struct {
 // oneagent calls this from its own long-running process.
 func Run(ctx context.Context, opts Options) error {
 	if opts.Config.Remote.AcceptCommands && opts.Open == nil {
-		return errors.New("accept_commands 需要一个能队列命令的后端：配置 [database]")
+		return errors.New("accept_commands needs a backend that can queue commands: configure [database]")
 	}
 	d, release, err := start(opts)
 	if err != nil {
@@ -88,13 +88,13 @@ func Run(ctx context.Context, opts Options) error {
 	defer release()
 	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil)
 	var loops sync.WaitGroup
-	d.every(ctx, &loops, "采集", syncEvery, d.collect)
+	d.every(ctx, &loops, "collect", syncEvery, d.collect)
 	if d.open != nil {
-		d.every(ctx, &loops, "上传", syncEvery, d.upload)
-		d.every(ctx, &loops, "机器信息", machineEvery, d.refreshMachine)
+		d.every(ctx, &loops, "upload", syncEvery, d.upload)
+		d.every(ctx, &loops, "machine info", machineEvery, d.refreshMachine)
 	}
 	if d.cfg.Remote.AcceptCommands {
-		d.every(ctx, &loops, "跨机器命令", commandEvery, d.commandsOnce)
+		d.every(ctx, &loops, "commands", commandEvery, d.commandsOnce)
 	}
 	loops.Wait()
 	return nil
@@ -135,7 +135,7 @@ func Local(ctx context.Context, opts Options) (*local.Store, error) {
 	defer lock.Close()
 	d := newDaemon(opts, sessions, db)
 	if err = d.collect(ctx); err != nil && ctx.Err() == nil {
-		fmt.Fprintln(d.log, "采集:", err)
+		fmt.Fprintln(d.log, "collect:", err)
 	}
 	return db, ctx.Err()
 }
@@ -185,7 +185,7 @@ func lockState(root string) (*os.File, error) {
 	}
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = lock.Close()
-		return nil, errors.New("这个状态目录已有 daemon 在运行")
+		return nil, errors.New("a daemon is already running in this state directory")
 	}
 	return lock, nil
 }

@@ -242,7 +242,7 @@ machine(key, value, dirty)                      -- engines 和 models
 - **collector：** 读新增内容，把事件和 `read_offset` 放在同一个事务里提交。替代现在的 `collect.json`，旧文件启动时删除。重新采集不会造成重复，因为事件键不变。
 - **uploader：** 对每个有新内容的 session，取 `seq > uploaded_seq` 的事件发给 Sink，成功后才前进。重传由 Sink 按（机器、引擎、原生 ID、偏移、序号）去重。
 - **实现与上面的差别：** `events.offset` 列叫 `file_offset`（`offset` 是 SQL 关键字）；`sessions` 多一列 `excluded`，被排除的 session 只留路径和 stat，用来在文件变化前跳过它；`row_dirty` 是计数，uploader 只在计数没变时才清零，所以上传期间的改动不会丢；`cwd` 为空的行是占位（`SetOwner` 或托管状态先于文件被采集到），列表和上传都跳过它。`events` 多存 `output_bytes`、`is_error`、`summary`，Postgres 同样新增这三列，否则远程的默认视图分不出失败的工具调用。
-- **旧状态：** 以前存下的状态 `idle` 读出来就是 `done`（`store.NormalizeStatus`）。
+- **旧状态：** 以前存下的 `idle`、`done` 读出来是 `completed`，`working`、`starting` 是 `in_progress`，`stopped` 是 `cancelled`，`waiting`、`interrupted`、`blocked` 是 `incomplete`（`store.NormalizeStatus`）。
 - **文件被替换或目录被排除：** 同一个事务里删除本地事件、写一条 `outbox`，uploader 按顺序执行远程删除。
 - **保留：** CLI 清理自己的旧文件后，本地库和远程的内容都保留。只有文件被替换（变短）才算删除，文件消失不算。
 
@@ -283,8 +283,8 @@ daemon.Run(ctx, daemon.Options{
 oneagent daemon          # 没有 [database]：只同步到本地
                          # 有 [database]：再上传到 Postgres，连不上时持续重试
 oneagent sync            # 不想常驻时，跑一次采集和上传后退出
-oneagent session list            # 托管 session
-oneagent session list --all      # 再加上本地库里采集到的 session；没有 daemon 时先采集一次
+oneagent session list            # 托管 + 本地库采集到的，最近 20 条；没有 daemon 时先增量采集
+oneagent session list --all      # 更长历史（--limit 调整）
 oneagent session read claude:ID  # 读本地库里采集到的 session
 ```
 
@@ -331,9 +331,9 @@ machine host
 ```sh
 oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--force]] [--name N] (TEXT | --prompt-file PATH)
 
-oneagent session list [--all] [--remote [--machine M] [--limit N]]
+oneagent session list [--all] [--managed] [--active] [--limit N] [--remote --machine M]
 oneagent session show S
-oneagent session read [--tail N] [--after CURSOR] [--chat|--full] [--json [--raw]] S
+oneagent session read [--after CURSOR] [--chat|--full|--raw] [--limit N] S
 oneagent session follow [--all|--after CURSOR] [--chat|--full] [--json [--raw]] [--timeout 5m] S
 oneagent session wait [--timeout 5m] S
 oneagent session send [--model M] [--effort X] S TEXT
@@ -359,15 +359,13 @@ oneagent sync
 
 | 状态 | 含义 | 托管 session | 采集的 session |
 |---|---|---|---|
-| `starting` | 启动中 | 有 | 无 |
-| `working` | 执行中 | 这一轮在运行 | 最后是用户消息或未结束的工具调用，文件 10 分钟内有更新 |
-| `waiting` | 等待用户输入 | CLI 明确提问或请求审批 | 最后一个未结束的工具调用是提问类工具（如 `AskUserQuestion`） |
-| `done` | 这一轮完成 | 替代原来的 `idle`，可以继续 `send` | 最后是这一轮的终态 |
-| `interrupted` | 没有正常结束 | 无 | 同 `working` 的条件，但文件超过 10 分钟没有更新 |
+| `in_progress` | 执行中 | 这一轮在运行 | 最后是用户消息或未结束的工具调用，文件 10 分钟内有更新 |
+| `incomplete` | 没跑完，可以继续 | 在等回答（`input_required`） | 等回答，或文件超过 10 分钟没有更新（`interrupted`） |
+| `completed` | 这一轮完成 | 可以继续 `send` | 最后是这一轮的终态 |
 | `failed` | 失败 | 有 | 文件里有失败终态 |
-| `stopped` | 已停止 | 有 | 无 |
+| `cancelled` | 已取消 | 有 | 无 |
 
-采集的状态由驱动的 `ParseLine` 写入 `SessionMeta.State`（`open`、`asking`、`done`、`failed`），查询时结合文件时间得出。手动 session 只能从文件推断，所以 `working` 和 `interrupted` 是推断结果，不是事实。
+采集的状态由驱动的 `ParseLine` 写入 `SessionMeta.State`（`open`、`asking`、`done`、`failed`），查询时结合文件时间得出。手动 session 只能从文件推断，所以 `in_progress` 和 `incomplete` 是推断结果，不是事实；`incomplete_reason` 说明是等回答还是被打断。
 
 ## 11. CLI 管理
 
@@ -489,7 +487,7 @@ oneagent session read --full S     # 所有已存内容，含 thinking 和工具
 11-05 01:50 tool  Bash  go test ./...                           failed  3.1 KB
                   --- FAIL: TestContract/codex ...
 11-05 02:10 assistant  阶段 A 已完成并提交 ...
--- status=done next_cursor=325121
+-- status=completed next_cursor=325121
 ```
 
 `--json` 输出结构化事件，`--chat`、`--full` 同样生效，默认不含 `input`、`output` 和 `thinking`。这和以后 API 的响应一致。

@@ -21,14 +21,15 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-const helpFormat = `oneagent — 用一套命令管理 Agent CLI 的 Session（macOS/Linux）
+const helpFormat = `oneagent — manage Agent CLI sessions (macOS/Linux)
 
   oneagent new --engine %s [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]]
-               [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
+               [--from S] [--name NAME] [--bin PATH] [--approval bypass]
+               (TEXT | --prompt-file PATH)
 
-  oneagent session list [--all | --remote [--machine M]] [--limit N]
+  oneagent session list [--all | --remote [--machine M]] [--managed] [--active] [--limit N]
   oneagent session show [--remote] S
-  oneagent session read [--remote] [--tail N] [--after CURSOR] [--chat | --full] [--json [--raw]] S
+  oneagent session read [--remote] [--after CURSOR] [--chat | --full | --raw] [--limit N] S
   oneagent session follow [--all | --after CURSOR] [--chat | --full] [--json [--raw]] [--timeout 5m] S
   oneagent session wait [--timeout 5m] S
   oneagent session send [--machine M] [--model M] [--effort E] S TEXT
@@ -46,20 +47,56 @@ const helpFormat = `oneagent — 用一套命令管理 Agent CLI 的 Session（m
   oneagent sync
   oneagent version
 
-read 和 follow 默认给每条消息的预览（12 行或 800 字符）；--full 不裁剪并显示 thinking 和工具的输入输出。
-follow 默认从最后一条用户消息开始，--all 从头；--json 输出视图 JSON，--json --raw 输出原始事件。
---effort 是统一的思考强度：off、minimal、low、medium、high、xhigh、max，不写就用 CLI 的默认值。
-CLI 不支持的档位向下取最近的，没有更低的就向上取；off 不支持就报错。Codex 没有 max，会按 xhigh 运行。
-compact 把压缩排在这一轮之后，结果写在 transcript 的 notice 事件里。
-set 和 send 带 --model 或 --effort 时，从下一轮起生效；send 带它们时不会注入正在运行的这一轮，回执是 queued。
-list --all 在托管的 session 之外，加上本机采集到的 session；没有 daemon 在运行时，先采集一次。
-show 和 read 的 S 写成 engine:native_id，就读本机采集到的 session。
---remote 查共享数据库，S 写成 machine:engine:native_id。
-daemon 没有 [database] 时只同步到本地库；有就再上传，连不上时持续重试。sync 只跑一次采集和上传。
---machine 让那台机器的 daemon 执行命令，S 是 managed_id；new 必须带 --cwd，不能用 --bin。
+read prints the conversation; --full adds thinking and tool input and output, --raw prints the
+stored events as JSON. All three keep the most recent --limit entries (50 by default,
+0 for all).
+follow previews each message (12 lines or 800 characters) and starts at the last user message;
+--all starts at the beginning.
+--effort is one scale for every CLI: off, minimal, low, medium, high, xhigh, max. Without it the CLI
+uses its default. An unsupported level maps down to the nearest one, or up when there is none below;
+off fails when unsupported. Codex has no max and runs xhigh instead.
+compact runs after the current turn; the result is a notice event in the transcript.
+set and send with --model or --effort take effect from the next turn; send does not inject them into
+a running turn and answers queued.
+list merges the sessions oneagent runs with those collected on this machine, newest first,
+20 rows by default; --all shows a longer history, --limit sets the number, --active keeps
+only running sessions and --managed only those oneagent started. It collects once when no
+daemon is running. show and read take engine:native_id for a collected session.
+--remote reads the shared database; S is machine:engine:native_id.
+Without [database] the daemon only syncs to the local store; with it, it also uploads and keeps
+retrying when the database is unreachable. sync collects and uploads once.
+--machine runs the command on that machine's daemon; S is a managed id; new needs --cwd and rejects --bin.
+new --from S opens a new session with S's conversation as context, so another engine can carry on;
+only the conversation is copied, capped at 200 messages or 32 KiB, and it cannot be combined with --resume.
 
-每个命令都接受 --json、--state-dir DIR 和 --config PATH，选项须写在位置参数之前。
-以 - 开头的任务文本写在 -- 之后。
+Every command accepts --json, --state-dir DIR and --config PATH; options come before positional arguments.
+Put task text that starts with - after --.
+`
+
+const sessionHelp = `oneagent session — manage sessions
+
+  list     list recent sessions (--all for history; --active, --managed, --remote)
+  show     show one session
+  read     print a transcript (--chat default, --full, --raw; --limit N)
+  follow   stream a transcript until the session ends
+  wait     wait for the end and print the last reply
+  send     send a message and print its receipt
+  set      change the model or effort for the next turn
+  compact  compact the context after this turn
+  stop     stop the session
+
+Run "oneagent help" for the full command reference.
+`
+
+const cliHelp = `oneagent cli — manage the Agent CLIs
+
+  list     list installed CLIs (--all includes the missing ones; --check looks up latest versions)
+  install  install one
+  upgrade  upgrade one, or all installed ones
+  models   list the models a CLI offers
+  usage    show subscription usage
+
+Run "oneagent help" for the full command reference.
 `
 
 func help() string {
@@ -115,7 +152,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch command {
 	case "new":
-		err = newCommand(rest, opts, stdout)
+		err = newCommand(rest, opts, stdout, stderr)
 	case "session":
 		err = sessionCommand(rest, opts, stdout, stderr)
 	case "cli":
@@ -129,24 +166,31 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "__worker":
 		err = workerCommand(rest, opts, stderr)
 	default:
-		err = fmt.Errorf("未知命令 %q；运行 oneagent help", command)
+		err = fmt.Errorf("unknown command %q; run oneagent help", command)
 	}
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(stdout, help())
+		switch command {
+		case "session":
+			fmt.Fprint(stdout, sessionHelp)
+		case "cli":
+			fmt.Fprint(stdout, cliHelp)
+		default:
+			fmt.Fprint(stdout, help())
+		}
 		return 0
 	}
 	if err != nil {
 		var status exitStatus
 		if errors.As(err, &status) {
 			if status.msg != "" {
-				fmt.Fprintln(stderr, "错误:", status.msg)
+				fmt.Fprintln(stderr, "error:", status.msg)
 			}
 			return status.code
 		}
 		if opts.json {
 			_ = json.NewEncoder(stderr).Encode(map[string]string{"error": err.Error()})
 		} else {
-			fmt.Fprintln(stderr, "错误:", err)
+			fmt.Fprintln(stderr, "error:", err)
 		}
 		return 1
 	}
@@ -157,9 +201,9 @@ func newFlags(name string, opts *options) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
-	fs.StringVar(&opts.state, "state-dir", "", "状态目录")
-	fs.StringVar(&opts.config, "config", "", "配置文件")
-	fs.BoolVar(&opts.json, "json", false, "紧凑 JSON 输出")
+	fs.StringVar(&opts.state, "state-dir", "", "state directory")
+	fs.StringVar(&opts.config, "config", "", "config file")
+	fs.BoolVar(&opts.json, "json", false, "compact JSON output")
 	return fs
 }
 

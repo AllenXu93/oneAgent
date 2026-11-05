@@ -61,7 +61,7 @@ succeeded() { [ "$CODE" = 0 ]; }
 says() { echo "$OUTPUT" | grep -q -- "$1"; }
 refused() { [ "$CODE" != 0 ]; }
 
-status() { oa session show --state-dir "$STATE" --json "$SESSION" | grep -o '"status":"[a-z]*"' | head -1 | cut -d'"' -f4; }
+status() { oa session show --state-dir "$STATE" --json "$SESSION" | grep -o '"status":"[a-z_]*"' | head -1 | cut -d'"' -f4; }
 
 wait_until() { # wait until status is one of the given values, up to 3 minutes
 	local want=$1 i
@@ -114,22 +114,22 @@ else
 	SESSION=$(printf '%s\n' "$OUTPUT" | tail -1)
 	check "拿到 session ID" test -n "$SESSION"
 	show session follow --state-dir "$STATE" --timeout 3m "$SESSION"
-	check "follow 跟到结束" says "status=done"
-	check "这一轮完成" wait_until "done failed"
-	check "状态是 done" test "$(status)" = done
+	check "follow 跟到结束" says "status=completed"
+	check "这一轮完成" wait_until "completed failed"
+	check "状态是 completed" test "$(status)" = completed
 	check "CLI 确实创建了文件" test -f "$CWD/hello.txt"
 
 	show session list --state-dir "$STATE"
 	check "list 显示工作目录" says "$(basename "$CWD")"
-	check "list 显示状态" says "done"
+	check "list 显示状态" says "completed"
 	show session show --state-dir "$STATE" "$SESSION"
 	check "show" succeeded
 
 	show session read --state-dir "$STATE" "$SESSION"
-	check "read 默认视图有工具摘要" says "tool"
-	show session read --state-dir "$STATE" --chat "$SESSION"
-	check "read --chat 只有对话" succeeded
-	if says "tool"; then check "read --chat 不含工具" false; fi
+	check "read 默认是 chat" succeeded
+	if says "tool"; then check "read 默认不含工具" false; fi
+	show session read --state-dir "$STATE" --raw "$SESSION"
+	check "read --raw 是 JSON" says '"type":"assistant"'
 	show session read --state-dir "$STATE" --full "$SESSION"
 	check "read --full" succeeded
 
@@ -137,34 +137,32 @@ else
 	check "send" succeeded
 	show session wait --state-dir "$STATE" --timeout 3m "$SESSION"
 	check "wait 等到结束" succeeded
-	check "第二轮完成" wait_until "done failed"
-	show session read --state-dir "$STATE" --chat --tail 2 "$SESSION"
+	check "第二轮完成" wait_until "completed failed"
+	show session read --state-dir "$STATE" --chat --limit 2 "$SESSION"
 	check "第二轮记得上下文" says "hi"
 
 	show session set --state-dir "$STATE" --effort medium "$SESSION"
 	check "set 切换思考强度" succeeded
 	show session send --state-dir "$STATE" "$SESSION" "只回答 OK"
 	check "切换后的一轮" succeeded
-	check "这一轮完成" wait_until "done failed"
-	show session read --state-dir "$STATE" --full --tail 4 "$SESSION"
+	check "这一轮完成" wait_until "completed failed"
+	show session read --state-dir "$STATE" --full --limit 4 "$SESSION"
 	check "transcript 记录了新强度" says "medium"
 
 	show session compact --state-dir "$STATE" "$SESSION"
-	if refused && says "不支持"; then
+	if refused && says "does not support"; then
 		echo "  --    $ENGINE 不支持压缩"
 	else
 		check "compact" succeeded
-		check "压缩完成" wait_until "done failed"
-		show session read --state-dir "$STATE" --full --tail 3 "$SESSION"
+		check "压缩完成" wait_until "completed failed"
+		show session read --state-dir "$STATE" --full --limit 3 "$SESSION"
 		check "transcript 记录了压缩结果" says "compacted"
 	fi
 
 	show session stop --state-dir "$STATE" "$SESSION"
 	check "stop" succeeded
-	check "状态是 stopped" test "$(status)" = stopped
-	show session send --state-dir "$STATE" "$SESSION" "不应该成功"
-	check "stopped 之后不能 send" refused
-fi
+	check "stop 对已完成的 session 是 no-op" test "$(status)" = completed
+	fi
 
 echo
 echo "通过 $PASSED，失败 $FAILED"

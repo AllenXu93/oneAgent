@@ -5,7 +5,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -17,10 +16,14 @@ import (
 // cliCommand runs the commands about the agent CLIs themselves.
 func cliCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return flag.ErrHelp
+		fmt.Fprint(stdout, cliHelp)
+		return nil
 	}
 	name, rest := args[0], args[1:]
 	switch name {
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, cliHelp)
+		return nil
 	case "list":
 		return cliListCommand(rest, opts, stdout)
 	case "install":
@@ -32,7 +35,7 @@ func cliCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	case "usage":
 		return usageCommand(rest, opts, stdout)
 	}
-	return fmt.Errorf("未知命令 cli %q；运行 oneagent help", name)
+	return fmt.Errorf("unknown command cli %q; run oneagent help", name)
 }
 
 func modelsCommand(args []string, opts *options, stdout io.Writer) error {
@@ -41,7 +44,7 @@ func modelsCommand(args []string, opts *options, stdout io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("用法: cli models NAME")
+		return errors.New("usage: cli models NAME")
 	}
 	list, err := clis.Models(context.Background(), clis.ModelsParams{Name: fs.Arg(0)})
 	if err != nil {
@@ -69,22 +72,22 @@ func modelsCommand(args []string, opts *options, stdout io.Writer) error {
 
 func cliListCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("cli list", opts)
-	all := fs.Bool("all", false, "也列出没安装的，并显示安装命令")
-	check := fs.Bool("check", false, "查最新版本（要访问网络）")
-	remote := fs.Bool("remote", false, "查另一台机器的 daemon 上报的 CLI 和模型")
-	machine := fs.String("machine", "", "机器名（配合 --remote）")
+	all := fs.Bool("all", false, "also list the CLIs that are not installed, with the install command")
+	check := fs.Bool("check", false, "look up the latest version (network access)")
+	remote := fs.Bool("remote", false, "read the CLIs and models reported by another machine's daemon")
+	machine := fs.String("machine", "", "machine name (with --remote)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("cli list 不接受位置参数")
+		return errors.New("cli list takes no positional arguments")
 	}
 	if *remote || *machine != "" {
 		if !*remote || *machine == "" {
-			return errors.New("--remote 和 --machine 要一起用")
+			return errors.New("--remote and --machine go together")
 		}
 		if *all || *check {
-			return errors.New("--remote 不能和 --all、--check 一起用：对方只上报已安装的 CLI")
+			return errors.New("--remote cannot be combined with --all or --check: the other machine only reports installed CLIs")
 		}
 		return listRemoteCLIs(*machine, opts, stdout)
 	}
@@ -142,12 +145,12 @@ func runParams(name string, dryRun bool, opts *options, stdout, stderr io.Writer
 
 func installCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("cli install", opts)
-	dryRun := fs.Bool("dry-run", false, "只打印要执行的命令")
+	dryRun := fs.Bool("dry-run", false, "print the command without running it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("用法: cli install [--dry-run] NAME")
+		return errors.New("usage: cli install [--dry-run] NAME")
 	}
 	action, err := clis.Install(context.Background(), runParams(fs.Arg(0), *dryRun, opts, stdout, stderr))
 	if err != nil {
@@ -161,12 +164,12 @@ func installCommand(args []string, opts *options, stdout, stderr io.Writer) erro
 
 func upgradeCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("cli upgrade", opts)
-	dryRun := fs.Bool("dry-run", false, "只打印要执行的命令")
+	dryRun := fs.Bool("dry-run", false, "print the command without running it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 1 {
-		return errors.New("用法: cli upgrade [--dry-run] [NAME]")
+		return errors.New("usage: cli upgrade [--dry-run] [NAME]")
 	}
 	name := ""
 	if fs.NArg() == 1 {
@@ -187,7 +190,7 @@ func usageCommand(args []string, opts *options, stdout io.Writer) error {
 		return err
 	}
 	if fs.NArg() > 1 {
-		return errors.New("用法: cli usage [NAME]")
+		return errors.New("usage: cli usage [NAME]")
 	}
 	name := ""
 	if fs.NArg() == 1 {

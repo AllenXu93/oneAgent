@@ -8,7 +8,7 @@
 - `new` 只负责**拉起**：创建 Session、下发第一条任务、打印 id、立即返回。不看消息、不跟随。
 - `send` 只负责**下发**：打印回执（`started` / `queued` / `steered`），立即返回。
 - 跟随和等待是独立命令，不挂在 `new` / `send` 上。因此不需要 `-d`。
-- 不做 Alma `herdr follow` 那套：不接收“完成标准”描述，不向 personal agent 反向通知。oneagent 的 Session 状态是确定的（`done` / `failed` / `stopped`），跟随直接读 transcript，等待直接看终态。
+- 不做 Alma `herdr follow` 那套：不接收“完成标准”描述，不向 personal agent 反向通知。oneagent 的 Session 状态是确定的（`completed` / `failed` / `cancelled`），跟随直接读 transcript，等待直接看终态。
 - 输出分工：stdout 放数据/内容，stderr 只放错误。
 - `new` 的 stdout 是一行 id；`send` 是一行回执。`--json` 时输出完整对象（`new` → Session，`send` → `{id, mode}`）。
 - daemon 内部的 `store.Command.Kind` 仍是 `"run"`：那是跨机器协议，不是命令名。
@@ -26,7 +26,7 @@ oneagent session send "$id" "顺便更新 README"
 
 - 流式打印事件，直到 Session 进入终态；行格式和 `read` 共用。
 - 默认从**最后一条用户消息**开始打印，避免 `send` 之后重放整段历史；`--all` 从头发送；`--after CURSOR` 显式指定起点。
-- 退出码：`0` = done，`1` = failed，`130` = stopped，`124` = 超时。
+- 退出码：`0` = completed，`1` = failed / incomplete，`130` = cancelled，`124` = 超时。
 - Ctrl-C 只是停止观看，不杀 Session；停止仍用 `session stop`。
 - `--timeout 5m`：最多看这么久，超时退出（不改 Session 状态）。
 
@@ -75,19 +75,20 @@ oneagent session send "$id" "顺便更新 README"
 
 `tool` 是 `tool_use` + `tool_result` 按 `call_id` 合并的结果；没有 `call_id` 的 CLI（agy）按顺序配对。合并只在视图层做，驱动不合并。
 
-### 3.3 三种视图（互斥）
+### 3.3 read 的三种模式（互斥）
 
-不再拆“类型过滤 × 内容深度”两个维度，只留三种互斥视图：
+`read` 只留三种互斥模式，默认是 `--chat`：
 
 | 用法 | 显示 | 内容 |
 |---|---|---|
-| 默认 | user/assistant/error + tool + notice | preview |
-| `--chat` | user/assistant/error | preview |
+| 默认（`--chat`） | user/assistant/error | preview |
 | `--full` | 全部，含 thinking、工具输入输出 | 不裁剪 |
-| `--json` | 同默认视图（可配 `--chat`） | 视图 JSON，不裁剪 |
-| `--json --raw` | 原始事件，忽略视图过滤 | 不裁剪 |
+| `--raw` | 存储的原始事件 JSON，忽略视图过滤 | 不裁剪 |
+| `--json` | 当前视图 JSON（默认 chat，可配 `--full`） | 不裁剪 |
 
-`--chat` 和 `--full` 不能同时用（沿用现状）。
+`--limit N` 对三种模式都生效，默认 50 条，`--limit 0` 显示全部。`--chat`、`--full`、`--raw` 不能同时用。
+
+`follow` 仍用默认预览视图（user/assistant/error + 工具一行 + notice），可配 `--chat` / `--full`。
 
 ### 3.4 preview 裁剪规则
 
@@ -101,8 +102,8 @@ preview 是**每条消息**的上限，不是整段输出的上限：
 
 ### 3.5 JSON
 
-- `--json`：输出**标准视图**，工具已合并，按 `--chat` 过滤；**不做 preview 裁剪**。信封沿用 `{session, status, events, next_cursor}`；有工具调用还没拿到结果时多一个 `pending`，把它传回下一次 `--after` 请求即可跨页合并。
-- `--json --raw`：输出存储的原始事件（`tool_use` / `tool_result` 分开，含 thinking），忽略视图过滤。
+- `--json`：输出当前视图（默认 chat），**不做 preview 裁剪**。信封沿用 `{session, status, events, next_cursor}`；有工具调用还没拿到结果时多一个 `pending`，把它传回下一次 `--after` 请求即可跨页合并。
+- `--raw`：输出存储的原始事件（`tool_use` / `tool_result` 分开，含 thinking），忽略视图过滤；它自己就是 JSON，不需要再加 `--json`。
 - `follow --json`：JSONL，每行一个视图项；`--raw` 时每行一个原始事件；最后一行是 `{"session","status","next_cursor"}` 摘要。
 
 用参数而不是两个命令：查询逻辑、分页/跟随、`--after` 都一样，两个命令会让帮助面和实现翻倍；`--json` 已经存在，加一个 `--raw` 即可组合。
@@ -150,11 +151,11 @@ preview 是**每条消息**的上限，不是整段输出的上限：
 
 1. **`cli usage claude` 输出空白。** 文本渲染只看 `Plan` 和 `Windows`（`cli/clis.go:192-207`），claude 两者都空，只剩 `claude: `。建议 windows 为空时回退打 `raw` 摘要（cost、duration、tokens）。
 2. **`stop` 静默丢弃排队消息。** `session/manager.go:478` 直接 `s.Queue = nil`；`send` 曾经回过 `queued`，但 transcript 无记录。建议 stop 返回丢弃条数，或写一条 `notice` 事件。
-3. **`stop` 把 `done` 改写成 `stopped`。** `session/manager.go:448-479` 不区分终态；之后 `compact` 会以“已停止”拒绝。建议 `done`/`failed` 时 stop 为 no-op。
+3. **~~`stop` 把 `done` 改写成 `stopped`。~~ 已改：`stop` 对终态是 no-op，丢弃的排队消息数写进 `notice`。
 4. **`--resume` 后同一对话在列表里出现两条。** 新旧 Session 共享 `native_id`，`session list` 无关联提示，新 Session 的 `read` 也只有续聊后的内容。建议列表标出 `resumed_from` 或按 native_id 分组。
-5. **帮助体系。** 子命令 `--help` 一律打印全局帮助；`oneagent session --help` 报“未知命令”。建议按子命令分节，并在裸 `session` / `cli` 时列子命令。
+5. **帮助体系。** 已改：裸 `session` / `cli` 和它们的 `--help` 只列该组子命令；`-h` 落到组内帮助。仍未做的是每个子命令的 flag 级帮助。
 6. **输出契约不一致。** `show/set/stop` 仍是默认 JSON；建议统一成“默认文本、`--json` 给机器”。
-7. **`session list` 的 NAME 默认为空。** 建议不传 `--name` 时用首条 prompt 自动命名，或加 preview 列（另可考虑模型、轮次）。
+7. **`session list` 的 NAME 默认为空。** 已改：没传 `--name` 时用首条 prompt 生成 `title`，列表第一列显示 name，其次 title。
 8. **没有删除/清理命令。** `~/.local/state/oneagent` 只增不减。建议加 `session rm`（或 `prune --older`）。
 9. **`cli models claude` 的 EFFORTS 整列为空。** 该来源没有 effort 数据，建议整列省略。
 10. **`--approval bypass` 是唯一值且为默认值。** 属于预留参数，建议在帮助里标注“预留”。

@@ -23,14 +23,14 @@ func TestSyncRowFieldsAndMachineInfo(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := db.GetSession(ctx, ref)
-		if err != nil || got.Model != "m1" || got.Effort != "high" || got.Owner != "senate" || got.Status != "done" || got.ManagedID != "" {
+		if err != nil || got.Model != "m1" || got.Effort != "high" || got.Owner != "senate" || got.Status != store.StatusCompleted || got.ManagedID != "" {
 			t.Fatalf("row = %+v, %v", got, err)
 		}
-		row.ManagedID, row.Status, row.Owner, row.Model = "m1d", "working", "", "m2"
+		row.ManagedID, row.Status, row.Owner, row.Model = "m1d", store.StatusInProgress, "", "m2"
 		if err = db.WriteBatch(ctx, row, nil); err != nil {
 			t.Fatal(err)
 		}
-		if got, err = db.GetSession(ctx, ref); err != nil || got.ManagedID != "m1d" || got.Status != "working" || got.Owner != "" || got.Model != "m2" {
+		if got, err = db.GetSession(ctx, ref); err != nil || got.ManagedID != "m1d" || got.Status != store.StatusInProgress || got.Owner != "" || got.Model != "m2" {
 			t.Fatalf("row = %+v, %v", got, err)
 		}
 		read, _, err := db.ReadEvents(ctx, ref, 0, 0)

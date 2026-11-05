@@ -284,15 +284,15 @@ func TestRowCarriesModelAndManaged(t *testing.T) {
 	a.writeClaude("s1", line)
 	a.sync()
 	row, err := sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"})
-	if err != nil || row.Model != "claude-x" || row.State != "done" || row.Status != "done" {
+	if err != nil || row.Model != "claude-x" || row.State != "done" || row.Status != store.StatusCompleted {
 		t.Fatalf("row = %+v, %v", row, err)
 	}
-	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), "m1", "working"); err != nil {
+	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), "m1", store.StatusInProgress); err != nil {
 		t.Fatal(err)
 	}
 	a.sync()
 	row, err = sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"})
-	if err != nil || row.ManagedID != "m1" || row.Status != "working" {
+	if err != nil || row.ManagedID != "m1" || row.Status != store.StatusInProgress {
 		t.Fatalf("row = %+v, %v", row, err)
 	}
 }

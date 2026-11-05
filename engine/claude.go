@@ -183,7 +183,7 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 		return nil, err
 	}
 	if req.NoTools && len(req.Images) > 0 {
-		return nil, fmt.Errorf("%w: claude 读图片要用 Read 工具，不能和无工具模式一起用", ErrUnsupported)
+		return nil, fmt.Errorf("%w: claude reads images with the Read tool and cannot use them in tools-off mode", ErrUnsupported)
 	}
 	return claudeStream(ctx, req, sink, claudePrompt(req), &claudeParser{resume: req.Resume})
 }
@@ -226,9 +226,9 @@ func (c *claudeParser) Finish(procErr error) Result {
 		result.Err = procErr
 		c.rejected = c.rejected || c.rejects(procErr.Error())
 	case !c.sawResult:
-		result.Err = errors.New("claude 没有输出 result 事件")
+		result.Err = errors.New("claude did not emit a result event")
 	case c.compact && !c.boundary:
-		result.Err = errors.New("claude 没有完成压缩")
+		result.Err = errors.New("claude did not finish compaction")
 	}
 	if c.rejected {
 		result.Err = sessionInvalid{result.Err}

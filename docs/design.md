@@ -58,7 +58,7 @@ multica 不是纯 Apache-2.0，附加条款限制托管服务和商业嵌入，�
 - 本地 ID：24 位十六进制。跨机器地址是 `machine:id`。
 - `native_id`：CLI 自己的会话 ID，续聊时使用。
 - `status`：
-  - 托管 session：`starting`、`working`、`done`、`failed`、`stopped`，以及预留的 `blocked`。`stopped` 不能再 `send`。
+  - 托管 session：`in_progress`、`completed`、`failed`、`incomplete`、`cancelled`。内部用 `phase: starting` 区分“worker 还没接手”，对协议仍是 `in_progress`。`cancelled` 不能再 `send`。终态不会再被 `stop` 改写。
   - 非托管 session（阶段 2）：`active`（归档 10 分钟内有更新）、`quiet`，不声称它正在工作。
 - `resumed_from`：接管时记录来源 session。接管就是新开一个托管 session。
 
@@ -93,7 +93,7 @@ new --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID 
     [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
 session list
 session show S
-session read [--tail N] [--after CURSOR] [--chat|--full] [--json [--raw]] S
+session read [--after CURSOR] [--chat|--full|--raw] [--limit N] S
 session follow [--all|--after CURSOR] [--chat|--full] [--json [--raw]] [--timeout 5m] S
 session wait [--timeout 5m] S
 session send S TEXT
@@ -139,6 +139,7 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 6. **agy 覆盖范围：** 只采集有 brain transcript 的会话；只有加密流或 SQLite 的会话采集不到。
 7. **Claude 子 agent：** `subagents/` 下的文件没有采集。
 8. **许可：** oneAgent 不开源。参考或复制的 multica 代码保留其许可要求的署名；如果用途变成托管服务或商业嵌入，要重新确认它的限制。
+9. **内部协议：** 资源、操作、不变量见 [protocol.md](protocol.md)；CLI 是它的投影。与 UHP 的一致性、保留的扩展和实施顺序见 [uhp-alignment.md](uhp-alignment.md)。`turn_id` 已落地（每轮一个 ID，事件与读取结果都带）；状态词表、错误码、版本号、幂等键尚未实现。
 
 ## 8. 分期
 

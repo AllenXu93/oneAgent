@@ -47,7 +47,7 @@ func Lookup(id string) (Driver, error) {
 	d, ok := registry[id]
 	registryMu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("不支持的引擎: %s（可选 %s）", id, strings.Join(IDs(), "、"))
+		return nil, fmt.Errorf("unsupported engine: %s (choose one of %s)", id, strings.Join(IDs(), ", "))
 	}
 	return d, nil
 }
@@ -72,7 +72,7 @@ func Binary(d Driver, override string) (string, error) {
 	}
 	path, err := exec.LookPath(bin)
 	if err != nil {
-		return "", fmt.Errorf("找不到 %s CLI（可用 --bin 指定）: %w", d.ID(), err)
+		return "", fmt.Errorf("cannot find the %s CLI (set --bin to point at one): %w", d.ID(), err)
 	}
 	return filepath.Abs(path)
 }

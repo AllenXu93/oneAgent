@@ -564,7 +564,7 @@ func TestClaudeCompactNeedsTheBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result := waitResult(t, turn); result.Err == nil || !strings.Contains(result.Err.Error(), "压缩") {
+	if result := waitResult(t, turn); result.Err == nil || !strings.Contains(result.Err.Error(), "compaction") {
 		t.Fatalf("result = %+v", result)
 	}
 }

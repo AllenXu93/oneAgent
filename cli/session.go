@@ -15,6 +15,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -22,10 +23,14 @@ import (
 // sessionCommand runs the commands that act on one session or list them.
 func sessionCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return flag.ErrHelp
+		fmt.Fprint(stdout, sessionHelp)
+		return nil
 	}
 	name, rest := args[0], args[1:]
 	switch name {
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, sessionHelp)
+		return nil
 	case "list":
 		return listCommand(rest, opts, stdout, stderr)
 	case "show":
@@ -45,31 +50,38 @@ func sessionCommand(args []string, opts *options, stdout, stderr io.Writer) erro
 	case "stop":
 		return stopCommand(rest, opts, stdout)
 	}
-	return fmt.Errorf("未知命令 session %q；运行 oneagent help", name)
+	return fmt.Errorf("unknown command session %q; run oneagent help", name)
 }
 
-func newCommand(args []string, opts *options, stdout io.Writer) error {
+func newCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("new", opts)
 	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
-	cwd := fs.String("cwd", "", "工作目录")
-	model := fs.String("model", "", "模型")
-	effort := fs.String("effort", "", "思考强度")
-	resume := fs.String("resume", "", "原生 Session ID")
-	name := fs.String("name", "", "名称")
-	bin := fs.String("bin", "", "CLI 二进制")
-	approval := fs.String("approval", "bypass", "目前只支持 bypass")
-	promptFile := fs.String("prompt-file", "", "任务文本文件")
-	machine := fs.String("machine", "", "在这台机器上运行")
-	force := fs.Bool("force", false, "即使原生 Session 刚有写入也继续")
+	cwd := fs.String("cwd", "", "working directory")
+	model := fs.String("model", "", "model")
+	effort := fs.String("effort", "", "effort")
+	resume := fs.String("resume", "", "native session ID")
+	name := fs.String("name", "", "name")
+	bin := fs.String("bin", "", "CLI binary")
+	approval := fs.String("approval", "bypass", "only bypass is supported for now")
+	promptFile := fs.String("prompt-file", "", "file with the task text")
+	from := fs.String("from", "", "open with the conversation of this session (ID or engine:native_id)")
+	machine := fs.String("machine", "", "run on this machine")
+	force := fs.Bool("force", false, "continue even if the native session was just written")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *approval != "bypass" {
-		return fmt.Errorf("暂不支持审批模式 %q，目前只有 bypass", *approval)
+		return fmt.Errorf("approval mode %q is not supported; only bypass is available", *approval)
 	}
 	prompt, err := readPrompt(fs.Args(), *promptFile)
 	if err != nil {
 		return err
+	}
+	if *from != "" && *resume != "" {
+		return errors.New("--from and --resume cannot be combined: importing starts a new native session")
+	}
+	if *from != "" && *machine != "" {
+		return errors.New("--from reads this machine's sessions; it cannot be combined with --machine")
 	}
 	params := session.RunParams{
 		Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume,
@@ -80,12 +92,12 @@ func newCommand(args []string, opts *options, stdout io.Writer) error {
 			return err
 		}
 		if *bin != "" {
-			return errors.New("--machine 不能和 --bin 一起用：对方只运行自己 PATH 上的 CLI")
+			return errors.New("--machine cannot be combined with --bin: the other machine runs the CLI on its PATH")
 		}
 		if !filepath.IsAbs(*cwd) {
-			return errors.New("--machine 需要 --cwd，且必须是对方机器上的绝对路径")
+			return errors.New("--machine needs --cwd, an absolute path on the other machine")
 		}
-		command := store.Command{Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Force: *force, Name: *name, Prompt: prompt} // Kind 是跨机器协议，仍是 run
+		command := store.Command{Version: store.CommandVersion, Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Force: *force, Name: *name, Prompt: prompt} // Kind is the cross-machine protocol and stays "run".
 		if opts.json {
 			return dispatch(*machine, command, opts, stdout)
 		}
@@ -100,6 +112,13 @@ func newCommand(args []string, opts *options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if *from != "" {
+		events, err := importEvents(*from, manager, opts, stderr)
+		if err != nil {
+			return err
+		}
+		params.Import = &session.ImportSpec{From: *from, Events: events}
+	}
 	started, err := manager.Run(context.Background(), params)
 	if err != nil {
 		return err
@@ -113,10 +132,31 @@ func newCommand(args []string, opts *options, stdout io.Writer) error {
 	return nil
 }
 
+// importEvents reads the conversation a new session opens with: the chat view of a
+// managed session, or of a session collected on this machine.
+func importEvents(name string, manager *session.Manager, opts *options, stderr io.Writer) ([]engine.Event, error) {
+	ctx := context.Background()
+	if !store.IsLocalRef(name) {
+		got, err := manager.Read(ctx, session.ReadParams{ID: name, View: session.ViewChat})
+		return got.Events, err
+	}
+	ref, err := store.ParseLocalRef(name)
+	if err != nil {
+		return nil, err
+	}
+	_, db, err := openLocal(opts, stderr)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	got, err := fleet.Read(ctx, db, fleet.ReadParams{Ref: ref, View: session.ViewChat})
+	return got.Events, err
+}
+
 func readPrompt(args []string, file string) (string, error) {
 	switch {
 	case file != "" && len(args) != 0:
-		return "", errors.New("任务文本和 --prompt-file 只能选一个")
+		return "", errors.New("pass either the task text or --prompt-file, not both")
 	case file != "":
 		f, err := os.Open(file)
 		if err != nil {
@@ -128,60 +168,103 @@ func readPrompt(args []string, file string) (string, error) {
 	case len(args) == 1:
 		return args[0], nil
 	}
-	return "", errors.New("需要且仅接受一段任务文本")
+	return "", errors.New("exactly one piece of task text is required")
 }
 
 func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("session list", opts)
-	all := fs.Bool("all", false, "加上本机采集到的 session")
-	remote := fs.Bool("remote", false, "查数据库")
-	machine := fs.String("machine", "", "只看这台机器（配合 --remote）")
-	limit := fs.Int("limit", 100, "最多多少条（配合 --all 或 --remote）")
+	all := fs.Bool("all", false, "show history: up to 100 rows (or --limit)")
+	managed := fs.Bool("managed", false, "only sessions started by oneagent")
+	active := fs.Bool("active", false, "only running sessions")
+	remote := fs.Bool("remote", false, "read the database")
+	machine := fs.String("machine", "", "only this machine (with --remote)")
+	limit := fs.Int("limit", 20, "maximum rows")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("list 不接受位置参数")
+		return errors.New("list takes no positional arguments")
 	}
 	if *machine != "" && !*remote {
-		return errors.New("--machine 需要配合 --remote")
+		return errors.New("--machine needs --remote")
 	}
 	if *all && *remote {
-		return errors.New("--all 和 --remote 只能选一个")
+		return errors.New("pass either --all or --remote")
 	}
-	if *all {
-		return listAll(*limit, opts, stdout, stderr)
+	if *limit <= 0 {
+		return errors.New("--limit must be positive")
+	}
+	limitSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "limit" {
+			limitSet = true
+		}
+	})
+	rows := *limit
+	if *all && !limitSet {
+		rows = 100
 	}
 	if *remote {
-		return listRemote(*machine, *limit, opts, stdout)
+		return listRemote(*machine, rows, *active, *managed, opts, stdout)
 	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
+	if *managed {
+		manager, err := newManager(opts, false)
+		if err != nil {
+			return err
+		}
+		found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{Limit: rows, Active: *active, Managed: true})
+		if err != nil {
+			return err
+		}
+		return printSessionRows(found, total, *all, false, opts, stdout)
 	}
-	sessions, err := manager.List(context.Background())
-	if err != nil {
-		return err
-	}
+	return listAll(rows, *active, *all, opts, stdout, stderr)
+}
+
+// printSessionRows writes the list table. The first columns are the name, the status and
+// the engine; source says whether oneagent runs the session or it was only collected.
+func printSessionRows(rows []store.Session, total int, all, remote bool, opts *options, stdout io.Writer) error {
 	if opts.json {
-		return output(sessions, opts, stdout)
+		return output(rows, opts, stdout)
 	}
-	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "ID\tENGINE\tSTATUS\tUPDATED\tNAME\tCWD")
-	for _, s := range sessions {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Engine, s.Status, s.Updated.Local().Format("01-02 15:04"), s.Name, s.CWD)
+	header := []string{"NAME", "STATUS", "ENGINE", "UPDATED", "ID", "CWD"}
+	var table [][]string
+	for _, s := range rows {
+		id := ""
+		if remote {
+			id = s.Address
+		}
+		if id == "" {
+			id = s.Engine + ":" + s.NativeID
+		}
+		if s.ManagedID != "" {
+			id = s.ManagedID
+		}
+		name := shortenWidth(firstNonEmpty(s.Title, id), 40)
+		table = append(table, []string{
+			name, s.Status, s.Engine,
+			s.Updated.Local().Format("01-02 15:04"), id, shortenMiddleWidth(s.CWD, 40),
+		})
 	}
-	return table.Flush()
+	printTable(stdout, header, table)
+	if total > len(rows) {
+		if all {
+			fmt.Fprintf(stdout, "-- showing %d of %d sessions; raise --limit to see more\n", len(rows), total)
+		} else {
+			fmt.Fprintf(stdout, "-- showing %d of %d sessions; use --all for history, --active for running, --managed for sessions started by oneagent\n", len(rows), total)
+		}
+	}
+	return nil
 }
 
 func showCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("session show", opts)
-	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
+	remote := fs.Bool("remote", false, "read the database; S is machine:engine:native_id")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("show 需要且仅接受一个 Session ID")
+		return errors.New("show takes exactly one session ID")
 	}
 	if *remote {
 		return showRemote(fs.Arg(0), opts, stdout)
@@ -202,42 +285,48 @@ func showCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 
 func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("session read", opts)
-	tail := fs.Int("tail", 0, "只看最后 N 条")
-	after := fs.Int64("after", 0, "从上次的 next_cursor 继续")
-	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
-	chat := fs.Bool("chat", false, "只看对话")
-	full := fs.Bool("full", false, "所有已存内容，含 thinking 和工具的输入输出")
-	raw := fs.Bool("raw", false, "JSON 输出原始事件")
+	after := fs.Int64("after", 0, "continue after the last next_cursor")
+	remote := fs.Bool("remote", false, "read the database; S is machine:engine:native_id")
+	chat := fs.Bool("chat", false, "only the conversation (default)")
+	full := fs.Bool("full", false, "everything stored, including thinking and tool input and output")
+	raw := fs.Bool("raw", false, "the stored events as JSON")
+	limit := fs.Int("limit", 50, "show at most N entries (0 = all)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("read 需要且仅接受一个 Session ID")
+		return errors.New("read takes exactly one session ID")
 	}
-	if *chat && *full {
-		return errors.New("--chat 和 --full 只能选一个")
+	modes := 0
+	for _, on := range []bool{*chat, *full, *raw} {
+		if on {
+			modes++
+		}
 	}
-	if *raw && !opts.json {
-		return errors.New("--raw 需要和 --json 一起用")
+	if modes > 1 {
+		return errors.New("pass only one of --chat, --full, --raw")
 	}
-	view := session.ViewDefault
-	switch {
-	case *chat:
-		view = session.ViewChat
-	case *full:
+	if *limit < 0 {
+		return errors.New("--limit cannot be negative")
+	}
+	view := session.ViewChat
+	if *full {
 		view = session.ViewFull
 	}
+	if *raw {
+		opts.json = true
+	}
 	if *remote {
-		return readRemote(fs.Arg(0), *after, *tail, view, opts, stdout)
+		return readRemote(fs.Arg(0), *after, *limit, view, *raw, opts, stdout)
 	}
 	if store.IsLocalRef(fs.Arg(0)) {
-		return readLocal(fs.Arg(0), *after, *tail, view, opts, stdout, stderr)
+		return readLocal(fs.Arg(0), *after, *limit, view, *raw, opts, stdout, stderr)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
 		return err
 	}
-	got, err := manager.Read(context.Background(), session.ReadParams{ID: fs.Arg(0), After: *after, Tail: *tail, View: view, Raw: *raw})
+	got, err := manager.Read(context.Background(), session.ReadParams{ID: fs.Arg(0), After: *after, Tail: *limit, View: view, Raw: *raw})
 	if err != nil {
 		return err
 	}
@@ -246,21 +335,21 @@ func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 
 func sendCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("session send", opts)
-	machine := fs.String("machine", "", "在这台机器上执行")
-	model := fs.String("model", "", "从这条消息起换模型")
-	effort := fs.String("effort", "", "从这条消息起换思考强度")
+	machine := fs.String("machine", "", "run on this machine")
+	model := fs.String("model", "", "switch model from this message")
+	effort := fs.String("effort", "", "switch effort from this message")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 2 {
-		return errors.New("用法: send [--model M] [--effort X] S TEXT")
+		return errors.New("usage: send [--model M] [--effort X] S TEXT")
 	}
 	params := session.SendParams{ID: fs.Arg(0), Text: fs.Arg(1), Model: *model, Effort: *effort}
 	if err := params.Validate(); err != nil {
 		return err
 	}
 	if *machine != "" {
-		command := store.Command{Kind: "send", ID: params.ID, Text: params.Text, Model: *model, Effort: *effort}
+		command := store.Command{Version: store.CommandVersion, Kind: "send", ID: params.ID, Text: params.Text, Model: *model, Effort: *effort}
 		if opts.json {
 			return dispatch(*machine, command, opts, stdout)
 		}
@@ -283,13 +372,13 @@ func sendCommand(args []string, opts *options, stdout io.Writer) error {
 
 func setCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("session set", opts)
-	model := fs.String("model", "", "下一轮起用的模型")
-	effort := fs.String("effort", "", "下一轮起用的思考强度")
+	model := fs.String("model", "", "model for the next turn")
+	effort := fs.String("effort", "", "effort for the next turn")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("用法: set [--model M] [--effort X] S")
+		return errors.New("usage: set [--model M] [--effort X] S")
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
@@ -304,16 +393,16 @@ func setCommand(args []string, opts *options, stdout io.Writer) error {
 
 func compactCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("session compact", opts)
-	machine := fs.String("machine", "", "在这台机器上执行")
+	machine := fs.String("machine", "", "run on this machine")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("compact 需要且仅接受一个 Session ID")
+		return errors.New("compact takes exactly one session ID")
 	}
 	id := fs.Arg(0)
 	if *machine != "" {
-		return dispatch(*machine, store.Command{Kind: "compact", ID: id}, opts, stdout)
+		return dispatch(*machine, store.Command{Version: store.CommandVersion, Kind: "compact", ID: id}, opts, stdout)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
@@ -328,16 +417,16 @@ func compactCommand(args []string, opts *options, stdout io.Writer) error {
 
 func stopCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("session stop", opts)
-	machine := fs.String("machine", "", "在这台机器上执行")
+	machine := fs.String("machine", "", "run on this machine")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("stop 需要且仅接受一个 Session ID")
+		return errors.New("stop takes exactly one session ID")
 	}
 	id := fs.Arg(0)
 	if *machine != "" {
-		return dispatch(*machine, store.Command{Kind: "stop", ID: id}, opts, stdout)
+		return dispatch(*machine, store.Command{Version: store.CommandVersion, Kind: "stop", ID: id}, opts, stdout)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
@@ -363,6 +452,7 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	}
 	line("id", s.ID)
 	line("name", s.Name)
+	line("title", s.Title)
 	line("engine", s.Engine)
 	line("status", s.Status)
 	line("cwd", s.CWD)
@@ -375,6 +465,7 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 		line("effort_next", s.Effort)
 	}
 	line("native_id", s.NativeID)
+	line("imported_from", s.ImportedFrom)
 	line("turns", strconv.Itoa(s.Turns))
 	if len(s.Queue) > 0 {
 		line("queued", strconv.Itoa(len(s.Queue)))

@@ -27,4 +27,4 @@ func signalKill(pid int) { _ = exec.Command("taskkill", "/T", "/F", "/PID", fmt.
 // Windows has no process group that outlives its leader.
 func killLeftovers(int) {}
 
-func makeFIFO(string) error { return errors.New("FIFO 不支持 Windows") }
+func makeFIFO(string) error { return errors.New("FIFO is not supported on Windows") }

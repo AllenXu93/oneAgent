@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -30,7 +31,7 @@ func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Opti
 		return o, nil
 	}
 	if OpenStore == nil {
-		return o, errors.New("这个程序没有接入共享数据库")
+		return o, errors.New("this program is not connected to the shared database")
 	}
 	o.Open = func(ctx context.Context) (store.Sink, error) {
 		db, err := OpenStore(ctx, cfg.Database.URL)
@@ -66,7 +67,7 @@ func syncCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("sync 不接受位置参数")
+		return errors.New("sync takes no positional arguments")
 	}
 	cfg, err := config.Load(opts.config)
 	if err != nil {
@@ -83,9 +84,9 @@ func syncCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 		return output(map[string]bool{"uploaded": daemonOpts.Open != nil}, opts, stdout)
 	}
 	if daemonOpts.Open == nil {
-		fmt.Fprintln(stdout, "已采集到本地库")
+		fmt.Fprintln(stdout, "collected into the local database")
 	} else {
-		fmt.Fprintln(stdout, "已采集并上传")
+		fmt.Fprintln(stdout, "collected and uploaded")
 	}
 	return nil
 }
@@ -97,7 +98,7 @@ func workerCommand(args []string, opts *options, stderr io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("__worker 需要一个 Session ID")
+		return errors.New("__worker needs a session ID")
 	}
 	return session.ServeWorker(context.Background(), session.WorkerParams{StateDir: opts.state, ID: fs.Arg(0), Log: stderr})
 }
@@ -108,7 +109,7 @@ func openStore(ctx context.Context, opts *options) (store.Store, config.Config, 
 		return nil, cfg, err
 	}
 	if OpenStore == nil {
-		return nil, cfg, errors.New("这个程序没有接入共享数据库")
+		return nil, cfg, errors.New("this program is not connected to the shared database")
 	}
 	db, err := OpenStore(ctx, cfg.Database.URL)
 	return db, cfg, err
@@ -150,21 +151,21 @@ func dispatchValue(machine string, command store.Command, opts *options, target 
 	})
 }
 
-func listRemote(machine string, limit int, opts *options, stdout io.Writer) error {
+func listRemote(machine string, limit int, active, managed bool, opts *options, stdout io.Writer) error {
 	return withStore(opts, func(ctx context.Context, db store.Store) error {
-		sessions, err := fleet.List(ctx, db, fleet.ListParams{Machine: machine, Limit: limit})
+		// Fetch everything so the filters and the total are exact; sessions are small rows.
+		rows, err := fleet.List(ctx, db, fleet.ListParams{Machine: machine})
 		if err != nil {
 			return err
 		}
-		if opts.json {
-			return output(sessions, opts, stdout)
+		rows = slices.DeleteFunc(rows, func(s store.Session) bool {
+			return (active && !session.IsActive(s.Status)) || (managed && s.ManagedID == "")
+		})
+		total := len(rows)
+		if limit > 0 && len(rows) > limit {
+			rows = rows[:limit]
 		}
-		table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(table, "ADDRESS\tSTATUS\tUPDATED\tMANAGED\tCWD\tTITLE")
-		for _, s := range sessions {
-			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Address, s.Status, s.Updated.Local().Format("01-02 15:04"), s.ManagedID, s.CWD, s.Title)
-		}
-		return table.Flush()
+		return printSessionRows(rows, total, true, true, opts, stdout)
 	})
 }
 
@@ -188,7 +189,7 @@ func listRemoteCLIs(machine string, opts *options, stdout io.Writer) error {
 		if err = table.Flush(); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "-- 上报于 %s\n", info.Updated.Local().Format("01-02 15:04"))
+		fmt.Fprintf(stdout, "-- reported at %s\n", info.Updated.Local().Format("01-02 15:04"))
 		return nil
 	})
 }
@@ -207,13 +208,13 @@ func showRemote(address string, opts *options, stdout io.Writer) error {
 	})
 }
 
-func readRemote(address string, after int64, tail int, view session.View, opts *options, stdout io.Writer) error {
+func readRemote(address string, after int64, limit int, view session.View, raw bool, opts *options, stdout io.Writer) error {
 	ref, err := store.ParseRef(address)
 	if err != nil {
 		return err
 	}
 	return withStore(opts, func(ctx context.Context, db store.Store) error {
-		got, err := fleet.Read(ctx, db, fleet.ReadParams{Ref: ref, After: after, Tail: tail, View: view})
+		got, err := fleet.Read(ctx, db, fleet.ReadParams{Ref: ref, After: after, Tail: limit, View: view, Raw: raw})
 		if err != nil {
 			return err
 		}
@@ -240,38 +241,17 @@ func openLocal(opts *options, stderr io.Writer) (*session.Manager, *local.Store,
 	return manager, db, err
 }
 
-func listAll(limit int, opts *options, stdout, stderr io.Writer) error {
+func listAll(limit int, active, all bool, opts *options, stdout, stderr io.Writer) error {
 	manager, db, err := openLocal(opts, stderr)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	rows, err := manager.ListAll(context.Background(), db, limit)
+	rows, total, err := manager.ListMerged(context.Background(), db, session.ListOptions{Limit: limit, Active: active})
 	if err != nil {
 		return err
 	}
-	if opts.json {
-		return output(rows, opts, stdout)
-	}
-	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "SESSION\tSTATUS\tUPDATED\tMODEL\tCWD\tTITLE")
-	for _, s := range rows {
-		name := s.ManagedID
-		if name == "" {
-			name = s.Engine + ":" + s.NativeID
-		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", name, s.Status, s.Updated.Local().Format("01-02 15:04"), s.Model, s.CWD, shorten(s.Title, 50))
-	}
-	return table.Flush()
-}
-
-// shorten keeps the first n characters of a title for a table.
-func shorten(text string, n int) string {
-	runes := []rune(text)
-	if len(runes) <= n {
-		return text
-	}
-	return string(runes[:n]) + "…"
+	return printSessionRows(rows, total, all, false, opts, stdout)
 }
 
 func showLocal(name string, opts *options, stdout, stderr io.Writer) error {
@@ -291,7 +271,7 @@ func showLocal(name string, opts *options, stdout, stderr io.Writer) error {
 	return output(found, opts, stdout)
 }
 
-func readLocal(name string, after int64, tail int, view session.View, opts *options, stdout, stderr io.Writer) error {
+func readLocal(name string, after int64, limit int, view session.View, raw bool, opts *options, stdout, stderr io.Writer) error {
 	ref, err := store.ParseLocalRef(name)
 	if err != nil {
 		return err
@@ -301,7 +281,7 @@ func readLocal(name string, after int64, tail int, view session.View, opts *opti
 		return err
 	}
 	defer db.Close()
-	got, err := fleet.Read(context.Background(), db, fleet.ReadParams{Ref: ref, After: after, Tail: tail, View: view})
+	got, err := fleet.Read(context.Background(), db, fleet.ReadParams{Ref: ref, After: after, Tail: limit, View: view, Raw: raw})
 	if err != nil {
 		return err
 	}
@@ -366,7 +346,7 @@ const listIndent = "                  "
 
 // printListed writes one event of the default or chat view:
 //
-//	11-05 01:50 工具  Bash  go test ./...            失败  3.1 KB
+//	11-05 01:50 tool  Bash  go test ./...            failed  3.1 KB
 //	                  --- FAIL: TestContract/codex ...
 //
 // preview shortens each long message on its own; it is not a budget for the whole page.

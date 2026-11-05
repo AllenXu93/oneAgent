@@ -120,7 +120,7 @@ func (s *Store) ReadMachine(_ context.Context, machine string) (store.MachineInf
 	defer s.mu.Unlock()
 	info, ok := s.machines[machine]
 	if !ok {
-		return info, fmt.Errorf("数据库里没有机器 %s 的信息", machine)
+		return info, fmt.Errorf("no information for machine %s", machine)
 	}
 	return info, nil
 }
@@ -130,6 +130,9 @@ func withStatus(row store.Session) store.Session {
 	row.Status = store.NormalizeStatus(row.Status)
 	if row.Status == "" {
 		row.Status = store.CollectedStatus(row.State, row.Updated, time.Now())
+	}
+	if row.Status == store.StatusIncomplete && row.IncompleteReason == "" {
+		row.IncompleteReason = store.CollectedReason(row.State, row.Updated, time.Now())
 	}
 	return row
 }
@@ -144,7 +147,7 @@ func (s *Store) ListSessions(_ context.Context, machine string, limit int) ([]st
 		}
 	}
 	slices.SortFunc(out, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
-	if len(out) > limit {
+	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
@@ -155,7 +158,7 @@ func (s *Store) GetSession(_ context.Context, ref store.Ref) (store.Session, err
 	defer s.mu.Unlock()
 	row, ok := s.sessions[ref]
 	if !ok {
-		return row, fmt.Errorf("数据库里没有 Session %s", ref)
+		return row, fmt.Errorf("no session %s", ref)
 	}
 	return withStatus(row), nil
 }

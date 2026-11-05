@@ -78,7 +78,7 @@ func TestCommitIsIdempotentAndPartialUntilComplete(t *testing.T) {
 		t.Fatalf("progress = %+v", p)
 	}
 	row, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"})
-	if err != nil || row.Model != "m1" || row.Effort != "high" || row.State != "done" || row.Status != "done" || row.Machine != "m" {
+	if err != nil || row.Model != "m1" || row.Effort != "high" || row.State != "done" || row.Status != store.StatusCompleted || row.Machine != "m" {
 		t.Fatalf("row = %+v, %v", row, err)
 	}
 }
@@ -223,11 +223,11 @@ func TestManagedAndInfo(t *testing.T) {
 	if err := s.Commit(ctx, key, step("/f", 10, true, "a")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordManaged(ctx, key, "m1", "working"); err != nil {
+	if err := s.RecordManaged(ctx, key, "m1", store.StatusInProgress); err != nil {
 		t.Fatal(err)
 	}
 	row, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"})
-	if err != nil || row.ManagedID != "m1" || row.Status != "working" {
+	if err != nil || row.ManagedID != "m1" || row.Status != store.StatusInProgress {
 		t.Fatalf("row = %+v, %v", row, err)
 	}
 	// The next collection keeps it.
@@ -289,13 +289,13 @@ func TestIdleStatusReadsAsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	row, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"})
-	if err != nil || row.Status != "done" {
+	if err != nil || row.Status != store.StatusCompleted {
 		t.Fatalf("row = %+v, %v", row, err)
 	}
-	if rows := must(s.ListSessions(ctx, "", 10)); len(rows) != 1 || rows[0].Status != "done" {
+	if rows := must(s.ListSessions(ctx, "", 10)); len(rows) != 1 || rows[0].Status != store.StatusCompleted {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if dirty := must(s.Dirty(ctx)); len(dirty) != 1 || dirty[0].Row.Status != "done" {
+	if dirty := must(s.Dirty(ctx)); len(dirty) != 1 || dirty[0].Row.Status != store.StatusCompleted {
 		t.Fatalf("dirty = %+v", dirty)
 	}
 }

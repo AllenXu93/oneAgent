@@ -45,6 +45,9 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 	if err := json.Unmarshal(payload, &command); err != nil {
 		return "", err.Error()
 	}
+	if command.Version > store.CommandVersion {
+		return "", fmt.Sprintf("command version %d is newer than this oneagent supports (%d)", command.Version, store.CommandVersion)
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	var result any
@@ -52,7 +55,7 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 	switch command.Kind {
 	case "run":
 		if command.CWD == "" {
-			err = errors.New("跨机器 run 需要 --cwd")
+			err = errors.New("cross-machine run needs --cwd")
 			break
 		}
 		result, err = d.sessions.Run(ctx, session.RunParams{
@@ -66,7 +69,7 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 	case "stop":
 		result, err = d.sessions.Stop(ctx, command.ID)
 	default:
-		err = fmt.Errorf("不支持的跨机器命令: %q", command.Kind)
+		err = fmt.Errorf("unsupported cross-machine command: %q", command.Kind)
 	}
 	if err != nil {
 		return "", err.Error()

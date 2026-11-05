@@ -20,7 +20,7 @@ func TestRegistry(t *testing.T) {
 	if len(All()) != len(ids) {
 		t.Fatalf("All = %d drivers", len(All()))
 	}
-	if _, err := Lookup("nope"); err == nil || !strings.Contains(err.Error(), strings.Join(ids, "、")) {
+	if _, err := Lookup("nope"); err == nil || !strings.Contains(err.Error(), strings.Join(ids, ", ")) {
 		t.Fatalf("err = %v", err)
 	}
 	defer func() {
@@ -193,7 +193,7 @@ func TestCodexNoToolsFailsClosedWhenToolsRemain(t *testing.T) {
 	h := newHarness(t, d, "tools")
 	req := h.request(false)
 	req.NoTools = true
-	if o := h.run(req); !errors.Is(o.result.Err, ErrUnsupported) || !strings.Contains(o.result.Err.Error(), "工具") {
+	if o := h.run(req); !errors.Is(o.result.Err, ErrUnsupported) || !strings.Contains(o.result.Err.Error(), "tools") {
 		t.Fatalf("result = %+v", o.result)
 	}
 	if h.logged() == "" {

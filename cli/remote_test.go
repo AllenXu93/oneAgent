@@ -103,7 +103,7 @@ func TestRunOnAnotherMachine(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &started); err != nil {
 			t.Fatalf("output %q: %v", out, err)
 		}
-		h.waitFor(started.ID, sess.StatusDone)
+		h.waitFor(started.ID, sess.StatusCompleted)
 
 		out, code = h.main("session", "send", "--machine", "b", "--json", started.ID, "second")
 		if code != 0 || !strings.Contains(out, started.ID) {
@@ -114,8 +114,10 @@ func TestRunOnAnotherMachine(t *testing.T) {
 		if code != 0 || len(fields) != 2 || fields[0] != started.ID || !slices.Contains([]string{"started", "queued", "steered"}, fields[1]) {
 			t.Fatalf("remote send without --json: %d %q", code, out)
 		}
+		// Stop is a no-op on a turn that already ended: the status stays completed.
 		out, code = h.main("session", "stop", "--machine", "b", "--json", started.ID)
-		if code != 0 || !strings.Contains(out, sess.StatusStopped) {
+		if code != 0 || !strings.Contains(out, `"status":"`) ||
+			!strings.Contains(out, sess.StatusCompleted) && !strings.Contains(out, sess.StatusCancelled) {
 			t.Fatalf("stop: %s", out)
 		}
 		out, code = h.main("session", "stop", "--machine", "b", "--json", "not-a-valid-id")
@@ -127,7 +129,7 @@ func TestRunOnAnotherMachine(t *testing.T) {
 			t.Fatalf("remote --bin accepted: %s", out)
 		}
 		out, code = h.main("new", "--machine", "b", "--engine", "claude", "--cwd", "relative", "--", "x")
-		if code == 0 || !strings.Contains(out, "绝对路径") {
+		if code == 0 || !strings.Contains(out, "absolute path") {
 			t.Fatalf("relative cwd accepted: %s", out)
 		}
 		out, code = h.main("session", "list", "--machine", "offline", "--remote", "--json")
@@ -135,7 +137,7 @@ func TestRunOnAnotherMachine(t *testing.T) {
 			t.Fatalf("list: %s", out)
 		}
 		out, code = h.main("new", "--machine", "offline", "--engine", "claude", "--cwd", "/", "--", "x")
-		if code == 0 || !strings.Contains(out, "不在线") {
+		if code == 0 || !strings.Contains(out, "offline") {
 			t.Fatalf("offline: %s", out)
 		}
 	})

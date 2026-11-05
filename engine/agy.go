@@ -103,7 +103,7 @@ func agyAgentName(system string) string {
 // concurrent turns may share a directory.
 func writeAgyAgent(req Request) error {
 	if req.CWD == "" {
-		return errors.New("agy 无工具模式需要 CWD")
+		return errors.New("agy needs CWD in tools-off mode")
 	}
 	dir := filepath.Join(req.CWD, ".agents", "agents")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -149,7 +149,7 @@ func (a *agyParser) Finish(procErr error) Result {
 	case procErr != nil:
 		result.Err = procErr
 	case !a.sawResult:
-		result.Err = errors.New("agy 没有输出 result 事件")
+		result.Err = errors.New("agy did not emit a result event")
 	}
 	return result
 }

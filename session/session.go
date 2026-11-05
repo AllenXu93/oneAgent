@@ -21,16 +21,22 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-// Session statuses.
+// Session statuses, the same vocabulary as the protocol.
 const (
-	StatusStarting = "starting"
-	StatusWorking  = "working"
-	StatusDone     = "done"
-	StatusFailed   = "failed"
-	StatusStopped  = "stopped"
-	// StatusBlocked is reserved for a session waiting on an approval.
-	StatusBlocked = "blocked"
+	StatusInProgress = "in_progress"
+	StatusCompleted  = "completed"
+	StatusFailed     = "failed"
+	StatusIncomplete = "incomplete" // a turn stopped short; the reason says why
+	StatusCancelled  = "cancelled"
 )
+
+// PhaseStarting marks a session whose worker has not taken the first turn yet. It
+// is an implementation detail of the local manager, not a status: the session is
+// in_progress either way.
+const PhaseStarting = "starting"
+
+// sessionVersion is the format of metadata.json. A reader refuses a higher one.
+const sessionVersion = 1
 
 const (
 	originManaged = "managed"
@@ -41,6 +47,7 @@ const (
 // ActiveTurn is a turn that a worker has taken from the queue.
 type ActiveTurn struct {
 	N      int         `json:"n"`
+	ID     string      `json:"id,omitempty"`
 	Prompt string      `json:"prompt"`
 	Proc   engine.Proc `json:"proc"`
 }
@@ -52,6 +59,7 @@ type Session struct {
 	Machine string `json:"machine"`
 	Origin  string `json:"origin"`
 	Name    string `json:"name,omitempty"`
+	Title   string `json:"title,omitempty"`
 	Engine  string `json:"engine"`
 	CWD     string `json:"cwd"`
 	Binary  string `json:"binary"`
@@ -61,14 +69,27 @@ type Session struct {
 	Effort string `json:"effort,omitempty"`
 	// ModelUsed and EffortUsed are what the last successful turn ran with: the model
 	// the CLI reported, and the effort after mapping to the CLI's scale.
-	ModelUsed   string   `json:"model_used,omitempty"`
-	EffortUsed  string   `json:"effort_used,omitempty"`
-	NativeID    string   `json:"native_id,omitempty"`
-	ResumedFrom string   `json:"resumed_from,omitempty"`
-	Status      string   `json:"status"`
-	Error       string   `json:"error,omitempty"`
-	Queue       []string `json:"queue,omitempty"`
-	Turns       int      `json:"turns,omitempty"`
+	ModelUsed   string `json:"model_used,omitempty"`
+	EffortUsed  string `json:"effort_used,omitempty"`
+	NativeID    string `json:"native_id,omitempty"`
+	ResumedFrom string `json:"resumed_from,omitempty"`
+	// ImportedFrom names the session whose conversation this one opened with. The
+	// copied messages are marked imported in the transcript.
+	ImportedFrom string `json:"imported_from,omitempty"`
+	Status       string `json:"status"`
+	// Phase is PhaseStarting while a worker has not taken the first turn yet.
+	Phase string `json:"phase,omitempty"`
+	// IncompleteReason says why an incomplete turn stopped short: input_required,
+	// timeout, budget or interrupted.
+	IncompleteReason string   `json:"incomplete_reason,omitempty"`
+	Error            string   `json:"error,omitempty"`
+	Queue            []string `json:"queue,omitempty"`
+	Turns            int      `json:"turns,omitempty"`
+	// Version is the metadata format. Older files have none and are version 1.
+	Version int `json:"version,omitempty"`
+	// TurnID is the most recent turn, running or finished. Events carry the same ID,
+	// so a turn can be read on its own.
+	TurnID string `json:"turn_id,omitempty"`
 	// Active is the turn in progress, saved so a new worker can take over from a
 	// killed one. Proc is empty until the CLI has started.
 	Active    *ActiveTurn `json:"active,omitempty"`
@@ -121,6 +142,9 @@ func writeSession(root string, session Session) error {
 	if err != nil {
 		return err
 	}
+	if session.Version == 0 {
+		session.Version = sessionVersion
+	}
 	data, err := json.MarshalIndent(session, "", "  ")
 	if err != nil {
 		return err
@@ -159,7 +183,13 @@ func readSession(root, id string) (Session, error) {
 		return session, err
 	}
 	if session.ID != id {
-		return session, errors.New("Session 元信息 ID 不匹配")
+		return session, errors.New("session metadata ID does not match")
+	}
+	if session.Version > sessionVersion {
+		return session, fmt.Errorf("session metadata version %d is newer than this oneagent supports (%d)", session.Version, sessionVersion)
+	}
+	if session.Version == 0 {
+		session.Version = sessionVersion
 	}
 	session.Status = store.NormalizeStatus(session.Status)
 	return session, nil
@@ -246,7 +276,7 @@ func readEvents(path string, after int64, tail int) ([]engine.Event, int64, erro
 		return nil, 0, err
 	}
 	if after < 0 || after > info.Size() {
-		return nil, 0, fmt.Errorf("游标超出范围: %d", after)
+		return nil, 0, fmt.Errorf("cursor out of range: %d", after)
 	}
 	data, err := io.ReadAll(io.NewSectionReader(f, after, info.Size()-after))
 	if err != nil {

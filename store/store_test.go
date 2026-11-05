@@ -27,12 +27,12 @@ func TestCollectedStatus(t *testing.T) {
 		updated time.Time
 		want    string
 	}{
-		{engine.StateOpen, fresh, StatusWorking},
-		{engine.StateOpen, stale, StatusInterrupted},
-		{engine.StateAsking, stale, StatusWaiting},
-		{engine.StateDone, fresh, StatusDone},
+		{engine.StateOpen, fresh, StatusInProgress},
+		{engine.StateOpen, stale, StatusIncomplete},
+		{engine.StateAsking, stale, StatusIncomplete},
+		{engine.StateDone, fresh, StatusCompleted},
 		{engine.StateFailed, stale, StatusFailed},
-		{"", stale, StatusDone},
+		{"", stale, StatusCompleted},
 	} {
 		if got := CollectedStatus(c.state, c.updated, now); got != c.want {
 			t.Errorf("%q updated %v ago: %s, want %s", c.state, now.Sub(c.updated), got, c.want)

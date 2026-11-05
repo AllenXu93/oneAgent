@@ -43,11 +43,11 @@ func privateDir(path string) error {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return err
 	}
-	return checkPrivateDir(path, "状态")
+	return checkPrivateDir(path, "state")
 }
 
 func existingPrivateDir(path string) error {
-	return checkPrivateDir(path, "运行时")
+	return checkPrivateDir(path, "runtime")
 }
 
 func checkPrivateDir(path, kind string) error {
@@ -56,21 +56,21 @@ func checkPrivateDir(path, kind string) error {
 		return err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s路径必须是实际目录: %s", kind, path)
+		return fmt.Errorf("%s path must be a real directory: %s", kind, path)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Uid != uint32(os.Getuid()) {
-		return fmt.Errorf("%s目录不属于当前用户: %s", kind, path)
+		return fmt.Errorf("%s directory is not owned by this user: %s", kind, path)
 	}
 	if info.Mode().Perm()&0077 != 0 {
-		return fmt.Errorf("%s目录权限必须为 0700，请选择专用目录: %s", kind, path)
+		return fmt.Errorf("%s directory must have mode 0700; choose a dedicated directory: %s", kind, path)
 	}
 	return nil
 }
 
 func sessionDir(root, id string) (string, error) {
 	if !validID.MatchString(id) {
-		return "", fail(ErrInvalid, "无效 Session ID: %q", id)
+		return "", fail(ErrInvalid, "invalid session ID: %q", id)
 	}
 	path := filepath.Join(root, id)
 	info, err := os.Lstat(path)
@@ -81,18 +81,18 @@ func sessionDir(root, id string) (string, error) {
 		return "", err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("Session 目录无效")
+		return "", errors.New("invalid session directory")
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Uid != uint32(os.Getuid()) || info.Mode().Perm()&0077 != 0 {
-		return "", errors.New("Session 目录权限不安全")
+		return "", errors.New("unsafe session directory permissions")
 	}
 	return path, nil
 }
 
 func socketPath(root, id string) (string, error) {
 	if !validID.MatchString(id) {
-		return "", errors.New("无效 Session ID")
+		return "", errors.New("invalid session ID")
 	}
 	runtimeDir, err := socketRuntimeDir(root)
 	if err != nil {
@@ -105,7 +105,7 @@ func socketPath(root, id string) (string, error) {
 	sum := sha256.Sum256([]byte(canonical + "\x00" + id))
 	path := filepath.Join(runtimeDir, hex.EncodeToString(sum[:20])+".sock")
 	if !unixSocketPathFits(path) {
-		return "", errors.New("控制 socket 路径超过系统限制")
+		return "", errors.New("control socket path exceeds the system limit")
 	}
 	return path, nil
 }
@@ -141,7 +141,7 @@ func socketRuntimeDir(root string) (string, error) {
 	if err = existingPrivateDir(created); err != nil || !unixSocketPathFits(filepath.Join(created, strings.Repeat("a", 40)+".sock")) {
 		_ = os.Remove(created)
 		if err == nil {
-			err = errors.New("控制 socket 路径超过系统限制")
+			err = errors.New("control socket path exceeds the system limit")
 		}
 		return "", err
 	}
@@ -176,10 +176,10 @@ func runtimeParent() (string, error) {
 		if runtimeParentFits(parent) {
 			return parent, nil
 		}
-		last = fmt.Errorf("运行时目录过长，放不下控制 socket: %s", parent)
+		last = fmt.Errorf("runtime directory is too long for a control socket: %s", parent)
 	}
 	if last == nil {
-		last = errors.New("没有足够短的用户运行时目录存放控制 socket")
+		last = errors.New("no user runtime directory is short enough for a control socket")
 	}
 	return "", last
 }
@@ -199,7 +199,7 @@ func runtimeParentCandidates() []string {
 func usableRuntimeParent(path string) (string, error) {
 	cleaned := filepath.Clean(path)
 	if !filepath.IsAbs(cleaned) {
-		return "", fmt.Errorf("运行时目录无效: %s", path)
+		return "", fmt.Errorf("invalid runtime directory: %s", path)
 	}
 	info, err := os.Lstat(cleaned)
 	if err != nil {
@@ -227,7 +227,7 @@ func tempParentOK(path string) error {
 		return err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("运行时目录无效: %s", path)
+		return fmt.Errorf("invalid runtime directory: %s", path)
 	}
 	// A private directory needs no sticky bit. A directory other users can write
 	// must be sticky so they cannot replace the MkdirTemp result.
@@ -235,7 +235,7 @@ func tempParentOK(path string) error {
 		return existingPrivateDir(path)
 	}
 	if info.Mode()&os.ModeSticky == 0 {
-		return fmt.Errorf("运行时目录可被其他用户写入且没有 sticky 位: %s", path)
+		return fmt.Errorf("runtime directory is writable by others and has no sticky bit: %s", path)
 	}
 	return nil
 }
@@ -261,7 +261,7 @@ func readSocketRoot(pointer string) (string, error) {
 		return "", err
 	}
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
-		return "", errors.New("socket 根记录无效")
+		return "", errors.New("invalid socket root record")
 	}
 	data, err := os.ReadFile(pointer)
 	if err != nil {
@@ -269,13 +269,13 @@ func readSocketRoot(pointer string) (string, error) {
 	}
 	dir := strings.TrimSpace(string(data))
 	if !filepath.IsAbs(dir) || strings.ContainsAny(dir, "\r\n\x00") {
-		return "", errors.New("socket 根记录无效")
+		return "", errors.New("invalid socket root record")
 	}
 	if err = existingPrivateDir(dir); err != nil {
 		return "", err
 	}
 	if !unixSocketPathFits(filepath.Join(dir, strings.Repeat("a", 40)+".sock")) {
-		return "", errors.New("控制 socket 路径超过系统限制")
+		return "", errors.New("control socket path exceeds the system limit")
 	}
 	return dir, nil
 }
@@ -310,7 +310,7 @@ func connect(root, id string) (net.Conn, error) {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Uid != uint32(os.Getuid()) || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("控制 socket 权限不安全")
+		return nil, errors.New("unsafe control socket permissions")
 	}
 	return net.DialTimeout("unix", path, time.Second)
 }

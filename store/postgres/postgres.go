@@ -95,7 +95,7 @@ type Store struct {
 // Open connects and creates any missing tables.
 func Open(ctx context.Context, url string) (*Store, error) {
 	if url == "" {
-		return nil, errors.New("没有配置数据库：设置 config.toml 的 [database] url 或 ONEAGENT_DATABASE_URL")
+		return nil, errors.New("no database configured: set [database] url in config.toml or ONEAGENT_DATABASE_URL")
 	}
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
@@ -115,7 +115,7 @@ func (s *Store) Close() { s.pool.Close() }
 func clean(text string) string {
 	text = strings.ToValidUTF8(strings.ReplaceAll(text, "\x00", ""), "�")
 	if len(text) > maxText {
-		text = strings.ToValidUTF8(text[:maxText], "") + "\n[已截断]"
+		text = strings.ToValidUTF8(text[:maxText], "") + "\n[truncated]"
 	}
 	return text
 }
@@ -208,7 +208,7 @@ func (s *Store) ReadMachine(ctx context.Context, machine string) (store.MachineI
 	var updated time.Time
 	err := s.pool.QueryRow(ctx, `SELECT info::text, updated_at FROM machine_info WHERE machine = $1`, machine).Scan(&data, &updated)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return info, fmt.Errorf("数据库里没有机器 %s 的信息：它的 daemon 还没有上报", machine)
+		return info, fmt.Errorf("no information for machine %s: its daemon has not reported yet", machine)
 	}
 	if err == nil {
 		err = json.Unmarshal(data, &info)
@@ -247,13 +247,22 @@ func scanSession(row pgx.Row) (store.Session, error) {
 	if out.Status == "" {
 		out.Status = store.CollectedStatus(out.State, out.Updated, time.Now())
 	}
+	if out.Status == store.StatusIncomplete && out.IncompleteReason == "" {
+		out.IncompleteReason = store.CollectedReason(out.State, out.Updated, time.Now())
+	}
 	return out, err
 }
 
 // ListSessions returns sessions, newest first, optionally for one machine.
 func (s *Store) ListSessions(ctx context.Context, machine string, limit int) ([]store.Session, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+sessionColumns+` FROM sessions
-		WHERE $1 = '' OR machine = $1 ORDER BY updated_at DESC LIMIT $2`, machine, limit)
+	query := `SELECT ` + sessionColumns + ` FROM sessions
+		WHERE $1 = '' OR machine = $1 ORDER BY updated_at DESC`
+	args := []any{machine}
+	if limit > 0 {
+		query += ` LIMIT $2`
+		args = append(args, limit)
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +283,7 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	session, err := scanSession(s.pool.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions
 		WHERE machine = $1 AND engine = $2 AND native_id = $3`, ref.Machine, ref.Engine, ref.NativeID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return session, fmt.Errorf("数据库里没有 Session %s", ref)
+		return session, fmt.Errorf("no session %s in the database", ref)
 	}
 	return session, err
 }

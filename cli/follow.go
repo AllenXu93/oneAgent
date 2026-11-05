@@ -17,7 +17,7 @@ import (
 // followPoll is how often follow and wait look for new events.
 const followPoll = 200 * time.Millisecond
 
-// exitStatus ends a command with a specific code without the usual "错误:" prefix.
+// exitStatus ends a command with a specific code without the usual "error:" prefix.
 type exitStatus struct {
 	code int
 	msg  string
@@ -26,14 +26,15 @@ type exitStatus struct {
 func (e exitStatus) Error() string { return e.msg }
 
 func isTerminal(status string) bool {
-	return status == session.StatusDone || status == session.StatusFailed || status == session.StatusStopped
+	return status == session.StatusCompleted || status == session.StatusFailed ||
+		status == session.StatusIncomplete || status == session.StatusCancelled
 }
 
 func exitFor(status string) error {
 	switch status {
-	case session.StatusDone:
+	case session.StatusCompleted:
 		return nil
-	case session.StatusStopped:
+	case session.StatusCancelled:
 		return exitStatus{code: 130}
 	default:
 		return exitStatus{code: 1}
@@ -43,7 +44,7 @@ func exitFor(status string) error {
 // readView picks the view shared by read, follow and wait.
 func readView(chat, full bool) (session.View, error) {
 	if chat && full {
-		return "", errors.New("--chat 和 --full 只能选一个")
+		return "", errors.New("pass either --chat or --full")
 	}
 	switch {
 	case chat:
@@ -57,24 +58,24 @@ func readView(chat, full bool) (session.View, error) {
 // followCommand streams a session's transcript until it reaches a terminal status.
 func followCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("session follow", opts)
-	after := fs.Int64("after", -1, "从游标之后开始")
-	all := fs.Bool("all", false, "从第一条开始")
-	chat := fs.Bool("chat", false, "只看对话")
-	full := fs.Bool("full", false, "全部内容，不裁剪")
-	raw := fs.Bool("raw", false, "JSON 输出原始事件")
-	timeout := fs.Duration("timeout", 0, "最多跟随多久")
+	after := fs.Int64("after", -1, "start after this cursor")
+	all := fs.Bool("all", false, "start at the first event")
+	chat := fs.Bool("chat", false, "only the conversation")
+	full := fs.Bool("full", false, "everything, not clipped")
+	raw := fs.Bool("raw", false, "print raw events as JSON")
+	timeout := fs.Duration("timeout", 0, "how long to follow at most")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("用法: session follow [--after CURSOR|--all] [--chat|--full] [--json [--raw]] [--timeout 5m] S")
+		return errors.New("usage: session follow [--after CURSOR|--all] [--chat|--full] [--json [--raw]] [--timeout 5m] S")
 	}
 	view, err := readView(*chat, *full)
 	if err != nil {
 		return err
 	}
 	if *raw && !opts.json {
-		return errors.New("--raw 需要和 --json 一起用")
+		return errors.New("--raw needs --json")
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
@@ -126,7 +127,7 @@ func followCommand(args []string, opts *options, stdout io.Writer) error {
 			return exitFor(got.Status)
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
-			return exitStatus{code: 124, msg: fmt.Sprintf("%s 内 Session 没有结束", *timeout)}
+			return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", *timeout)}
 		}
 		time.Sleep(followPoll)
 	}
@@ -169,12 +170,12 @@ func printFollowEvents(events []engine.Event, view session.View, opts *options, 
 // transcript. It writes the last assistant reply to stdout.
 func waitCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("session wait", opts)
-	timeout := fs.Duration("timeout", 0, "最多等待多久")
+	timeout := fs.Duration("timeout", 0, "how long to wait at most")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("用法: session wait [--timeout 5m] S")
+		return errors.New("usage: session wait [--timeout 5m] S")
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
@@ -208,7 +209,7 @@ func waitCommand(args []string, opts *options, stdout io.Writer) error {
 			return exitFor(got.Status)
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
-			return exitStatus{code: 124, msg: fmt.Sprintf("%s 内 Session 没有结束", *timeout)}
+			return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", *timeout)}
 		}
 		time.Sleep(followPoll)
 	}

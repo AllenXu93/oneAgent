@@ -424,7 +424,7 @@ func TestRemoteCommands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Status == session.StatusDone {
+			if got.Status == session.StatusCompleted {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -446,7 +446,7 @@ func TestRemoteCommands(t *testing.T) {
 		if out, err = dispatch(store.Command{Kind: "compact", ID: started.ID}); err != nil || !strings.Contains(out, started.ID) {
 			t.Fatalf("compact: %s %v", out, err)
 		}
-		if out, err = dispatch(store.Command{Kind: "stop", ID: started.ID}); err != nil || !strings.Contains(out, session.StatusStopped) {
+		if out, err = dispatch(store.Command{Kind: "stop", ID: started.ID}); err != nil || !strings.Contains(out, session.StatusCancelled) {
 			t.Fatalf("stop: %s %v", out, err)
 		}
 		if out, err = dispatch(store.Command{Kind: "stop", ID: "not-a-valid-id"}); err == nil {
@@ -459,7 +459,7 @@ func TestRemoteCommands(t *testing.T) {
 			t.Fatalf("unknown command accepted: %s", out)
 		}
 		_, err = fleet.Dispatch(ctx, db, "offline", store.Command{Kind: "run", Engine: "claude", CWD: "/", Prompt: "x"})
-		if !errors.Is(err, fleet.ErrOffline) || !strings.Contains(err.Error(), "不在线") {
+		if !errors.Is(err, fleet.ErrOffline) || !strings.Contains(err.Error(), "offline") {
 			t.Fatalf("offline: %v", err)
 		}
 	})
@@ -482,7 +482,7 @@ func TestCollectedStatusReachesTheListing(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.sync()
-		want := map[string]string{"asking": "waiting", "finished": "done", "fresh": "working", "stale": "interrupted"}
+		want := map[string]string{"asking": "incomplete", "finished": "completed", "fresh": "in_progress", "stale": "incomplete"}
 		for id, status := range want {
 			got, err := db.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: id})
 			if err != nil || got.Status != status {

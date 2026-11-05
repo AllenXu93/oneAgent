@@ -33,47 +33,67 @@ func ParseRef(text string) (Ref, error) {
 			return Ref{Machine: text[:middle], Engine: text[middle+1 : last], NativeID: text[last+1:]}, nil
 		}
 	}
-	return Ref{}, fmt.Errorf("远程 Session 的写法是 machine:engine:native_id，收到 %q", text)
+	return Ref{}, fmt.Errorf("a remote session is machine:engine:native_id, got %q", text)
 }
 
 // ActiveWindow is how recently a session file must have changed for an unfinished
 // conversation to count as working.
 const ActiveWindow = 10 * time.Minute
 
-// Status words of a collected session, besides those of a managed session.
+// Status words of a collected session.
 const (
-	StatusWorking     = "working"
-	StatusWaiting     = "waiting"
-	StatusDone        = "done"
-	StatusInterrupted = "interrupted"
-	StatusFailed      = "failed"
+	StatusInProgress = "in_progress"
+	StatusIncomplete = "incomplete"
+	StatusCompleted  = "completed"
+	StatusFailed     = "failed"
 )
 
 // CollectedStatus is the status of a session that oneagent does not run, from the state
 // its CLI's driver read from the file and how long ago the file changed. An open
-// conversation is working only while the file is fresh, so working and interrupted are
-// inferences about someone else's process, not facts.
+// conversation is in progress only while the file is fresh, so in_progress and
+// incomplete are inferences about someone else's process, not facts.
 func CollectedStatus(state string, updated, now time.Time) string {
 	switch state {
 	case engine.StateAsking:
-		return StatusWaiting
+		return StatusIncomplete
 	case engine.StateFailed:
 		return StatusFailed
 	case engine.StateOpen:
 		if now.Sub(updated) <= ActiveWindow {
-			return StatusWorking
+			return StatusInProgress
 		}
-		return StatusInterrupted
+		return StatusIncomplete
 	}
 	// Done, or a file that shows nothing to the contrary.
-	return StatusDone
+	return StatusCompleted
 }
 
-// NormalizeStatus maps a status stored by an earlier version to today's word: what was
-// "idle" is "done". Whoever reads a stored status passes it through here.
+// CollectedReason says why a collected session is incomplete: it is waiting for an
+// answer, or it stopped without an end. Empty for any other status.
+func CollectedReason(state string, updated, now time.Time) string {
+	switch state {
+	case engine.StateAsking:
+		return "input_required"
+	case engine.StateOpen:
+		if now.Sub(updated) > ActiveWindow {
+			return "interrupted"
+		}
+	}
+	return ""
+}
+
+// NormalizeStatus maps a status stored by an earlier version to today's word.
+// Whoever reads a stored status passes it through here.
 func NormalizeStatus(status string) string {
-	if status == "idle" {
-		return StatusDone
+	switch status {
+	case "idle", "done":
+		return StatusCompleted
+	case "working", "starting":
+		return StatusInProgress
+	case "stopped":
+		return "cancelled"
+	case "waiting", "interrupted", "blocked":
+		return StatusIncomplete
 	}
 	return status
 }
@@ -96,6 +116,9 @@ type Session struct {
 	// State is what the driver read from the file; see engine.SessionMeta.
 	State  string `json:"state,omitempty"`
 	Status string `json:"status"`
+	// IncompleteReason says why an incomplete session stopped short, such as
+	// "input_required" or "interrupted".
+	IncompleteReason string `json:"incomplete_reason,omitempty"`
 	// Owner names the host that keeps this session's content itself, such as "senate".
 	// A Sink gets the row and no events for an owned session.
 	Owner string `json:"owner,omitempty"`
@@ -106,7 +129,7 @@ type Session struct {
 func ParseLocalRef(text string) (Ref, error) {
 	id, native, ok := strings.Cut(text, ":")
 	if !ok || id == "" || native == "" {
-		return Ref{}, fmt.Errorf("采集的 Session 的写法是 engine:native_id，收到 %q", text)
+		return Ref{}, fmt.Errorf("a collected session is engine:native_id, got %q", text)
 	}
 	if _, err := engine.Lookup(id); err != nil {
 		return Ref{}, err
@@ -181,27 +204,34 @@ type Store interface {
 
 // Transcript is a page of a session's events. Next is the cursor to continue from.
 type Transcript struct {
-	Session string         `json:"session"`
-	Status  string         `json:"status"`
-	Events  []engine.Event `json:"events"`
-	Next    int64          `json:"next_cursor"`
+	Session string `json:"session"`
+	Status  string `json:"status"`
+	// TurnID is the session's most recent turn, running or finished. Empty for a
+	// collected session, which has no managed turns.
+	TurnID string         `json:"turn_id,omitempty"`
+	Events []engine.Event `json:"events"`
+	Next   int64          `json:"next_cursor"`
 	// Pending lists tool calls in Events that have no result yet. Pass it back in a
 	// later Read's After request so the result joins the call across page boundaries.
 	Pending []engine.Event `json:"pending,omitempty"`
 }
 
+// CommandVersion is the format of Command. A daemon refuses a higher one.
+const CommandVersion = 1
+
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
-	Kind   string `json:"kind"` // run, send, compact, stop
-	Engine string `json:"engine,omitempty"`
-	CWD    string `json:"cwd,omitempty"`
-	Model  string `json:"model,omitempty"`
-	Effort string `json:"effort,omitempty"`
-	Resume string `json:"resume,omitempty"`
-	Force  bool   `json:"force,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Prompt string `json:"prompt,omitempty"`
-	ID     string `json:"id,omitempty"`
-	Text   string `json:"text,omitempty"`
+	Version int    `json:"version,omitempty"`
+	Kind    string `json:"kind"` // run, send, compact, stop
+	Engine  string `json:"engine,omitempty"`
+	CWD     string `json:"cwd,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Resume  string `json:"resume,omitempty"`
+	Force   bool   `json:"force,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Prompt  string `json:"prompt,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Text    string `json:"text,omitempty"`
 }

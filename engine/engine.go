@@ -39,6 +39,9 @@ func NormalizeType(t string) string {
 type Event struct {
 	Time time.Time `json:"ts"`
 	Turn int       `json:"turn,omitempty"`
+	// TurnID names the turn this event belongs to, so a turn can be read or
+	// referenced on its own. Older transcripts have none.
+	TurnID string `json:"turn_id,omitempty"`
 	// Seq counts this turn's parsed CLI events. Parsing is deterministic, so a worker
 	// taking over replays the CLI's output and skips the Seqs already written.
 	Seq    int             `json:"seq,omitempty"`
@@ -53,6 +56,9 @@ type Event struct {
 	OutputBytes int    `json:"output_bytes,omitempty"`
 	IsError     bool   `json:"is_error,omitempty"`
 	Summary     string `json:"summary,omitempty"`
+	// Imported marks an event copied from another session as this session's opening
+	// context. It ran no model here.
+	Imported bool `json:"imported,omitempty"`
 	// Raw is the CLI's line this event came from. It is for a host's live callback
 	// and never reaches the transcript.
 	Raw json.RawMessage `json:"-"`
@@ -179,7 +185,7 @@ type Compactor interface {
 // checkCompact is checkRequest for a compaction, which needs a session to compact.
 func checkCompact(d Driver, req Request) (Request, error) {
 	if req.Resume == "" {
-		return req, fmt.Errorf("%w: 压缩需要 Resume", ErrUnsupported)
+		return req, fmt.Errorf("%w: compaction needs Resume", ErrUnsupported)
 	}
 	req.NoTools, req.Fork, req.SystemPrompt, req.Images = false, false, "", nil
 	return checkRequest(d, d.Capabilities(), req)
@@ -202,23 +208,23 @@ type Driver interface {
 // without the restriction the host asked for.
 func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 	id := d.ID()
-	refuse := func(what string) error { return fmt.Errorf("%w: %s 不支持%s", ErrUnsupported, id, what) }
+	refuse := func(what string) error { return fmt.Errorf("%w: %s does not support %s", ErrUnsupported, id, what) }
 	var err error
 	switch {
 	case req.NoTools && !caps.NoTools:
-		err = refuse("无工具模式")
+		err = refuse("tools-off mode")
 	case req.Fork && !caps.Fork:
-		err = refuse("分叉")
+		err = refuse("forking")
 	case req.Fork && req.Resume == "":
-		err = fmt.Errorf("%w: 分叉需要 Resume", ErrUnsupported)
+		err = fmt.Errorf("%w: forking needs Resume", ErrUnsupported)
 	case req.SystemPrompt != "" && !caps.SystemPrompt:
-		err = refuse("系统提示词")
+		err = refuse("system prompts")
 	case len(req.Images) > 0 && !caps.Images:
-		err = refuse("图片")
+		err = refuse("images")
 	case req.Adopt != nil && req.Dir == "":
-		err = fmt.Errorf("%w: 附着模式不能接管", ErrUnsupported)
+		err = fmt.Errorf("%w: attach mode cannot take over", ErrUnsupported)
 	case req.Dir != "" && runtime.GOOS == "windows":
-		err = fmt.Errorf("%w: Windows 只支持附着模式", ErrUnsupported)
+		err = fmt.Errorf("%w: Windows only supports attach mode", ErrUnsupported)
 	}
 	if err != nil {
 		return req, err

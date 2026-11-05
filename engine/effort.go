@@ -24,14 +24,14 @@ func MapEffort(d Driver, effort string) (string, error) {
 	}
 	i := slices.Index(Efforts, effort)
 	if i < 0 {
-		return "", fmt.Errorf("不支持的思考强度 %q", effort)
+		return "", fmt.Errorf("unsupported effort %q", effort)
 	}
 	accepted := d.Capabilities().Efforts
 	if slices.Contains(accepted, effort) {
 		return effort, nil
 	}
 	if effort == "off" {
-		return "", fmt.Errorf("%w: %s 不能关闭思考", ErrUnsupported, d.ID())
+		return "", fmt.Errorf("%w: %s cannot turn off thinking", ErrUnsupported, d.ID())
 	}
 	for j := i - 1; j >= 0; j-- {
 		if slices.Contains(accepted, Efforts[j]) {
@@ -43,5 +43,5 @@ func MapEffort(d Driver, effort string) (string, error) {
 			return Efforts[j], nil
 		}
 	}
-	return "", fmt.Errorf("%w: %s 没有可用的思考强度", ErrUnsupported, d.ID())
+	return "", fmt.Errorf("%w: %s has no available effort level", ErrUnsupported, d.ID())
 }

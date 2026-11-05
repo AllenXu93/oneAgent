@@ -49,7 +49,7 @@ type codexNoTools struct {
 // prepareCodexNoTools writes the stripped catalog and gives the arguments that use it.
 func prepareCodexNoTools(ctx context.Context, req Request, verify bool) (*codexNoTools, error) {
 	refuse := func(err error) (*codexNoTools, error) {
-		return nil, fmt.Errorf("%w: codex 无工具模式: %v", ErrUnsupported, err)
+		return nil, fmt.Errorf("%w: codex in tools-off mode: %v", ErrUnsupported, err)
 	}
 	run := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, req.Bin, args...)
@@ -71,7 +71,7 @@ func prepareCodexNoTools(ctx context.Context, req Request, verify bool) (*codexN
 		return refuse(err)
 	}
 	if len(catalog.Models) == 0 {
-		return refuse(errors.New("模型目录为空"))
+		return refuse(errors.New("the model catalog is empty"))
 	}
 	models := map[string]bool{}
 	for _, model := range catalog.Models {
@@ -125,7 +125,7 @@ func codexNoToolsModel(ctx context.Context, rpc *rpcConn, model string, allowed 
 			} `json:"config"`
 		}
 		if err := rpc.call(ctx, "config/read", map[string]any{}, &configured); err != nil {
-			return "", fmt.Errorf("%w: 无法确定 codex 默认模型: %v", ErrUnsupported, err)
+			return "", fmt.Errorf("%w: cannot determine codex's default model: %v", ErrUnsupported, err)
 		}
 		model = configured.Config.Model
 	}
@@ -137,7 +137,7 @@ func codexNoToolsModel(ctx context.Context, rpc *rpcConn, model string, allowed 
 			} `json:"data"`
 		}
 		if err := rpc.call(ctx, "model/list", map[string]any{}, &listed); err != nil {
-			return "", fmt.Errorf("%w: 无法确定 codex 默认模型: %v", ErrUnsupported, err)
+			return "", fmt.Errorf("%w: cannot determine codex's default model: %v", ErrUnsupported, err)
 		}
 		for _, entry := range listed.Data {
 			if entry.IsDefault {
@@ -147,7 +147,7 @@ func codexNoToolsModel(ctx context.Context, rpc *rpcConn, model string, allowed 
 		}
 	}
 	if !allowed[model] {
-		return "", fmt.Errorf("%w: codex 模型 %q 不在无工具目录里", ErrUnsupported, model)
+		return "", fmt.Errorf("%w: codex model %q is not in the no-tools catalog", ErrUnsupported, model)
 	}
 	return model, nil
 }
@@ -171,7 +171,7 @@ func verifyCodexNoTools(ctx context.Context, req Request, fingerprint string, mo
 		names = append(names, name)
 	}
 	if len(names) == 0 {
-		return errors.New("模型目录里没有可用的模型")
+		return errors.New("the model catalog has no usable model")
 	}
 	slices.Sort(names)
 	if err = probeCodexNoTools(ctx, req, names[0]); err != nil {
@@ -210,21 +210,21 @@ func probeCodexNoTools(ctx context.Context, req Request, model string) error {
 	probe := Request{Bin: req.Bin, Env: req.Env, CWD: root, Model: model, NoTools: true, SystemPrompt: "Answer OK.", Prompt: "Answer OK."}
 	first, err := runCodexProbeTurn(ctx, probe, args)
 	if err != nil {
-		return fmt.Errorf("新会话探测失败: %w", err)
+		return fmt.Errorf("new-session probe failed: %w", err)
 	}
 	if first.NativeID == "" || first.Output != codexProbeReply {
-		return fmt.Errorf("新会话探测结果不对: %+v", first)
+		return fmt.Errorf("unexpected new-session probe result: %+v", first)
 	}
 	probe.Resume = first.NativeID
 	second, err := runCodexProbeTurn(ctx, probe, args)
 	if err != nil {
-		return fmt.Errorf("续聊探测失败: %w", err)
+		return fmt.Errorf("resume probe failed: %w", err)
 	}
 	if second.NativeID != first.NativeID || second.Output != codexProbeReply {
-		return fmt.Errorf("续聊探测结果不对: %+v", second)
+		return fmt.Errorf("unexpected resume probe result: %+v", second)
 	}
 	if _, err = os.Stat(canary); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("伪造的工具调用被执行了，或无法确认: %v", err)
+		return fmt.Errorf("a fake tool call ran, or its absence could not be confirmed: %v", err)
 	}
 	return server.verdict()
 }
@@ -256,7 +256,7 @@ func (s *codexProbeServer) verdict() error {
 		return s.failure
 	}
 	if s.requests < 3 {
-		return fmt.Errorf("探测不完整：模型只收到 %d 次请求", s.requests)
+		return fmt.Errorf("incomplete probe: the model received only %d requests", s.requests)
 	}
 	return nil
 }
@@ -273,10 +273,10 @@ func (s *codexProbeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Header.Get("Authorization") != "" {
-		s.failure = errors.New("本地探测意外带上了凭据")
+		s.failure = errors.New("the local probe unexpectedly carried credentials")
 	}
 	if len(body.Tools) != 0 {
-		s.failure = fmt.Errorf("CLI 暴露了 %d 个工具", len(body.Tools))
+		s.failure = fmt.Errorf("the CLI exposed %d tools", len(body.Tools))
 	}
 	s.requests++
 	id := fmt.Sprintf("resp-%d", s.requests)

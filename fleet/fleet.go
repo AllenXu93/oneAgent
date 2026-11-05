@@ -24,7 +24,7 @@ var ErrOffline = errors.New("fleet: machine offline")
 type offline struct{ machine string }
 
 func (e offline) Error() string {
-	return fmt.Sprintf("机器 %s 不在线：它的 daemon 超过 %v 没有心跳", e.machine, store.OfflineAfter)
+	return fmt.Sprintf("machine %s is offline: its daemon has not sent a heartbeat for over %v", e.machine, store.OfflineAfter)
 }
 
 func (offline) Is(target error) bool { return target == ErrOffline }
@@ -59,23 +59,31 @@ type ReadParams struct {
 	After int64
 	Tail  int
 	View  session.View
+	Raw   bool
 }
 
-// Read returns a page of a collected session's transcript in a view. Tail counts the
-// stored events, before the view leaves some out.
+// Read returns a page of a collected session's transcript in a view, or its stored
+// events when Raw is set. Tail counts the entries after the view has merged them.
 func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript, error) {
 	row, err := db.GetSession(ctx, p.Ref)
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	events, next, err := db.ReadEvents(ctx, p.Ref, p.After, p.Tail)
+	events, next, err := db.ReadEvents(ctx, p.Ref, p.After, 0)
 	if err != nil {
 		return store.Transcript{}, err
 	}
 	for i := range events {
 		events[i].Type = engine.NormalizeType(events[i].Type)
 	}
-	return session.Project(store.Transcript{Session: row.Address, Status: row.Status, Events: events, Next: next}, p.View), nil
+	got := store.Transcript{Session: row.Address, Status: row.Status, Events: events, Next: next}
+	if !p.Raw {
+		got = session.Project(got, p.View)
+	}
+	if p.Tail > 0 && len(got.Events) > p.Tail {
+		got.Events = got.Events[len(got.Events)-p.Tail:]
+	}
+	return got, nil
 }
 
 // Dispatch sends a command to a machine's daemon and returns its output once it has
@@ -108,5 +116,5 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return "", fmt.Errorf("命令 %d 在 %v 内没有结果，可能仍会执行；对方需要开启 [remote] accept_commands", id, Timeout)
+	return "", fmt.Errorf("command %d produced no result within %v and may still run; the other machine needs [remote] accept_commands", id, Timeout)
 }

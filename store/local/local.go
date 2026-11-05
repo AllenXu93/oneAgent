@@ -112,7 +112,7 @@ func Open(dir, machine string) (*Store, error) {
 	db.SetMaxOpenConns(8)
 	if _, err = db.Exec(schema); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("打开本地库 %s: %w", path, err)
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
 	return &Store{db: db, machine: machine}, nil
 }
@@ -178,7 +178,7 @@ func (s *Store) Progress(ctx context.Context) (map[Key]Progress, error) {
 		}
 		p.ModTime = fromNano(mtime)
 		if err = json.Unmarshal([]byte(meta), &p.Meta); err != nil {
-			return nil, fmt.Errorf("session %s:%s 的 meta: %w", key.Engine, key.NativeID, err)
+			return nil, fmt.Errorf("meta of session %s:%s: %w", key.Engine, key.NativeID, err)
 		}
 		out[key] = p
 	}
@@ -377,14 +377,23 @@ func withStatus(row store.Session) store.Session {
 	if row.Status == "" {
 		row.Status = store.CollectedStatus(row.State, row.Updated, time.Now())
 	}
+	if row.Status == store.StatusIncomplete && row.IncompleteReason == "" {
+		row.IncompleteReason = store.CollectedReason(row.State, row.Updated, time.Now())
+	}
 	return row
 }
 
 // ListSessions returns the collected sessions, newest first. The machine is ignored:
 // everything here is this machine's.
 func (s *Store) ListSessions(ctx context.Context, _ string, limit int) ([]store.Session, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+sessionColumns+` FROM sessions
-		WHERE excluded = 0 AND cwd <> '' ORDER BY updated DESC LIMIT ?`, limit)
+	query := `SELECT ` + sessionColumns + ` FROM sessions
+		WHERE excluded = 0 AND cwd <> '' ORDER BY updated DESC`
+	args := []any{}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +414,7 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	row, err := s.scan(s.db.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions
 		WHERE excluded = 0 AND cwd <> '' AND engine = ? AND native_id = ?`, ref.Engine, ref.NativeID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return row, fmt.Errorf("本地库里没有 Session %s:%s", ref.Engine, ref.NativeID)
+		return row, fmt.Errorf("no session %s:%s in the local store", ref.Engine, ref.NativeID)
 	}
 	return withStatus(row), err
 }
