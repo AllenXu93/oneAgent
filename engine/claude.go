@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,8 +38,25 @@ func (claudeDriver) Capabilities() Capabilities {
 	}
 }
 
-// Models reads the user's own choices first: a local gateway's list, with the default
-// from settings.json. Without a gateway it is the aliases the CLI always accepts.
+// claudeKnownModels is a snapshot for when nothing better names the models, so a host can
+// check a pinned full ID. It comes from multica's claudeStaticModels() (2026-09-21, see
+// its license for attribution and use terms) by way of Senate. It is not proof that an
+// account can use a model. The aliases are what the CLI always accepts.
+var claudeKnownModels = []string{
+	"claude-sonnet-5", "claude-sonnet-4-6", "claude-fable-5", "claude-opus-5", "claude-opus-4-8",
+	"claude-opus-4-7", "claude-haiku-4-5-20251001", "claude-opus-4-6", "claude-sonnet-4-5",
+	"opus", "sonnet", "haiku", "fable",
+}
+
+// claudeAliasKeys are the settings that point the CLI's aliases at real model names. With
+// them set, those names are all this key can run, and --model takes them directly.
+var claudeAliasKeys = []string{
+	"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+	"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+}
+
+// Models reads the user's own choices first: a local gateway's list, then the models the
+// aliases are set to. Otherwise it is the known names. Claude has no way to list models.
 func (claudeDriver) Models(ctx context.Context, _ string, env []string) Catalog {
 	settings := claudeSettings(env)
 	setting := func(key string) string {
@@ -46,17 +65,53 @@ func (claudeDriver) Models(ctx context.Context, _ string, env []string) Catalog 
 		}
 		return settings.Env[key]
 	}
-	catalog := Catalog{Default: firstNonEmpty(setting("ANTHROPIC_MODEL"), settings.Model), Source: "builtin"}
+	configured := setting("ANTHROPIC_MODEL")
+	// The CLI can leave an argument such as "--help" in settings.json, so the file's model
+	// is trusted only as a name on a list, or as something that is not a flag.
+	var chosen []Model
 	if base := setting("ANTHROPIC_BASE_URL"); isLoopbackURL(base) {
-		if models := gatewayModels(ctx, base, setting("ANTHROPIC_AUTH_TOKEN"), setting("ANTHROPIC_API_KEY")); len(models) > 0 {
-			catalog.Models, catalog.Source = models, "config"
-			return catalog
+		chosen = gatewayModels(ctx, base, setting("ANTHROPIC_AUTH_TOKEN"), setting("ANTHROPIC_API_KEY"))
+	}
+	if len(chosen) == 0 {
+		seen := map[string]bool{}
+		for _, key := range claudeAliasKeys {
+			if id := setting(key); id != "" && !seen[id] {
+				seen[id] = true
+				chosen = append(chosen, Model{ID: id})
+			}
 		}
 	}
-	for _, name := range []string{"opus", "sonnet", "haiku", "fable"} {
-		catalog.Models = append(catalog.Models, Model{ID: name, Name: strings.ToUpper(name[:1]) + name[1:], Images: true})
+	if len(chosen) > 0 {
+		catalog := Catalog{Source: "config", Default: chosen[0].ID}
+		for _, wanted := range []string{configured, settings.Model} {
+			if slices.ContainsFunc(chosen, func(m Model) bool { return m.ID == wanted }) {
+				catalog.Default = wanted
+				break
+			}
+		}
+		for i := range chosen {
+			chosen[i].Images = true // through the Read tool, whichever model runs
+		}
+		catalog.Models = chosen
+		return catalog
+	}
+	catalog := Catalog{Source: "builtin", Default: configured}
+	if catalog.Default == "" && !strings.HasPrefix(settings.Model, "-") {
+		catalog.Default = settings.Model
+	}
+	for _, id := range claudeKnownModels {
+		name := ""
+		if !strings.Contains(id, "-") {
+			name = strings.ToUpper(id[:1]) + id[1:]
+		}
+		catalog.Models = append(catalog.Models, Model{ID: id, Name: name, Images: true})
 	}
 	return catalog
+}
+
+// SkillDirs implements SkillLister.
+func (claudeDriver) SkillDirs(home string) []string {
+	return []string{filepath.Join(home, ".claude", "skills")}
 }
 
 type claudeSettingsFile struct {
@@ -88,24 +143,32 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// isLoopbackURL reports a plain address on this machine. Credentials go nowhere else.
 func isLoopbackURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	switch u.Hostname() {
-	case "localhost", "127.0.0.1", "::1":
-		return true
-	}
-	return false
+	host := strings.ToLower(u.Hostname())
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
-// gatewayModels lists a local gateway's models. Only a loopback address is asked, so
-// the credentials never leave this machine.
+// gatewayModels lists a local gateway's models. Only a loopback address is asked, with no
+// proxy and no redirects, so the credentials never leave this machine.
 func gatewayModels(ctx context.Context, base, token, key string) []Model {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/v1/models", nil)
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil {
+		return nil
+	}
+	if path := strings.TrimRight(u.Path, "/"); path == "/v1" {
+		u.Path = path + "/models"
+	} else {
+		u.Path = path + "/v1/models"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil
 	}
@@ -115,7 +178,11 @@ func gatewayModels(ctx context.Context, base, token, key string) []Model {
 	if key != "" {
 		req.Header.Set("x-api-key", key)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil
 	}
@@ -130,9 +197,11 @@ func gatewayModels(ctx context.Context, base, token, key string) []Model {
 		return nil
 	}
 	var models []Model
+	seen := map[string]bool{}
 	for _, m := range list.Data {
-		if m.ID != "" {
-			models = append(models, Model{ID: m.ID, Name: m.Name})
+		if id := strings.TrimSpace(m.ID); id != "" && !seen[id] {
+			seen[id] = true
+			models = append(models, Model{ID: id, Name: m.Name})
 		}
 	}
 	return models

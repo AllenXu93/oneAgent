@@ -177,9 +177,9 @@ type Catalog struct {
 | codex | `codex debug models`，含 `supported_reasoning_levels`、`input_modalities` |
 | pi | `--list-models` |
 | agy | `agy models` |
-| claude | `~/.claude/settings.json`，本机回环网关的 `/v1/models`，否则别名 `opus`、`sonnet`、`haiku`、`fable` |
+| claude | 本机回环网关的 `/v1/models`，其次 `ANTHROPIC_DEFAULT_*_MODEL`，否则已知名称快照加别名 |
 
-不猜模型 ID。CLI 接受别名和模糊匹配，所以运行时不校验，交给 CLI 报错。Senate 的 `model_presets.go` 和 `model_catalog.go` 标注了 multica 来源，不复制，按上表的格式新写。
+不猜模型 ID。CLI 接受别名和模糊匹配，所以运行时不校验，交给 CLI 报错。Claude 没有枚举接口：本机网关的列表优先，其次是 `ANTHROPIC_DEFAULT_*_MODEL` 指向的真实模型，都没有时用已知名称快照加别名。快照来自 multica（经 Senate），保留署名，宿主用它校验固定的完整模型 ID，不代表账号一定能用。
 
 命令：
 

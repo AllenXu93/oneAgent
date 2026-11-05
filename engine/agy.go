@@ -245,3 +245,8 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 	}
 	return events, native
 }
+
+// SkillDirs implements SkillLister.
+func (agyDriver) SkillDirs(home string) []string {
+	return []string{filepath.Join(home, ".agents", "skills")}
+}

@@ -209,6 +209,12 @@ func checkCompact(d Driver, req Request) (Request, error) {
 	return checkRequest(d, d.Capabilities(), req)
 }
 
+// SkillLister is optional: a driver whose CLI reads skills from conventional directories.
+// Each directory holds one folder per skill, with a SKILL.md in it.
+type SkillLister interface {
+	SkillDirs(home string) []string
+}
+
 // Driver adapts one agent CLI. All drivers run without approvals for now. A later
 // approval mode belongs in an optional interface, the way Steer is optional.
 type Driver interface {

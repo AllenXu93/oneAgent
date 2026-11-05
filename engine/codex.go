@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -567,4 +568,9 @@ func messageID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return "oneagent-" + hex.EncodeToString(b)
+}
+
+// SkillDirs implements SkillLister.
+func (codexDriver) SkillDirs(home string) []string {
+	return []string{filepath.Join(home, ".codex", "skills"), filepath.Join(home, ".agents", "skills")}
 }

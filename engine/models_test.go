@@ -135,8 +135,24 @@ func TestClaudeModels(t *testing.T) {
 	env := []string{"CLAUDE_CONFIG_DIR=" + dir}
 
 	builtin := d.Models(ctx, "", env)
-	if builtin.Source != "builtin" || modelIDs(builtin) != "opus,sonnet,haiku,fable" || builtin.Default != "" {
+	if builtin.Source != "builtin" || !strings.Contains(modelIDs(builtin), "claude-opus-5,") || !strings.HasSuffix(modelIDs(builtin), "opus,sonnet,haiku,fable") || builtin.Default != "" {
 		t.Fatalf("builtin = %+v", builtin)
+	}
+
+	// Aliases set to real names are all this key can run. A flag the CLI left in the
+	// settings file is never the default.
+	aliases := `{"model":"--help","env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"glm-5","ANTHROPIC_DEFAULT_SONNET_MODEL":"kimi","ANTHROPIC_DEFAULT_HAIKU_MODEL":"kimi"}}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(aliases), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Models(ctx, "", env); got.Source != "config" || modelIDs(got) != "kimi,glm-5" || got.Default != "kimi" || !got.Models[0].Images {
+		t.Fatalf("aliases = %+v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"model":"--help"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Models(ctx, "", env); got.Default != "" {
+		t.Fatalf("a flag became the default: %+v", got)
 	}
 
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

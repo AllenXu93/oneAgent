@@ -681,3 +681,8 @@ func (c *piCompaction) result(req Request, procErr error) Result {
 	}
 	return Result{Err: err, NativeID: req.Resume, Effort: req.Effort}
 }
+
+// SkillDirs implements SkillLister.
+func (piDriver) SkillDirs(home string) []string {
+	return []string{filepath.Join(home, ".pi", "skills"), filepath.Join(home, ".pi", "agent", "skills")}
+}
