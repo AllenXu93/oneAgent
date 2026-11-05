@@ -43,6 +43,7 @@ func sessionCommand(opts *options) *cobra.Command {
 		compactCommand(opts),
 		stopCommand(opts),
 	)
+	addGroupHelp(cmd)
 	return cmd
 }
 
@@ -52,6 +53,7 @@ func newCommand(opts *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "new (TEXT | --prompt-file PATH)",
 		Short: "start a session",
+		Long:  "Put task text that starts with - after --.",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
@@ -128,6 +130,9 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&from, "from", "", "open with the conversation of this session (ID or engine:native_id)")
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
 	flags.BoolVar(&params.Force, "force", false, "resume even if the native session was just written")
+	// Flags end at TEXT, so a task that starts with - needs -- rather than being
+	// taken for an option.
+	flags.SetInterspersed(false)
 	return cmd
 }
 
@@ -439,6 +444,7 @@ func sendCommand(opts *options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "send S TEXT",
 		Short: "send a message and print its receipt",
+		Long:  "Put TEXT that starts with - after --.",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout := cmd.OutOrStdout()
@@ -472,6 +478,8 @@ func sendCommand(opts *options) *cobra.Command {
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
 	flags.StringVar(&model, "model", "", "switch model from the next turn")
 	flags.StringVar(&effort, "effort", "", "switch effort from the next turn: "+strings.Join(engine.Efforts, "|"))
+	// Flags end at S, so TEXT may contain anything; a TEXT that starts with - follows --.
+	flags.SetInterspersed(false)
 	return cmd
 }
 

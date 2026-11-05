@@ -291,15 +291,18 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
 	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: engine.AgentEnv(), Dir: dir}
-	// Fork only on the first turn, and only while the native ID is still the one
-	// being branched from. Later turns resume the new session like any other.
-	req.Fork = active.N == 1 && session.ForkedFrom != "" && session.NativeID == session.ForkedFrom
 	compact := active.Prompt == compactJob
 	switch {
 	case compact:
 		req.Prompt = ""
 	case active.Send != "":
 		req.Prompt = active.Send
+	}
+	// A fork's session has no native ID until its CLI reports the new one, so every
+	// turn until then branches from ForkedFrom. A failed first turn therefore forks
+	// again instead of resuming, and can never write into the original session.
+	if !compact && session.NativeID == "" && session.ForkedFrom != "" {
+		req.Resume, req.Fork = session.ForkedFrom, true
 	}
 	skip := 0
 	var err error

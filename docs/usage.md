@@ -4,7 +4,7 @@
 
 想自己跑一遍，用 `scripts/try.sh`，见最后一节。
 
-选项写在位置参数之前。每个命令都接受 `--json`（结构化输出）、`--state-dir DIR`、`--config PATH`。
+选项可以写在位置参数之前或之后；`new` 和 `send` 在第一个位置参数处停止解析，所以任务文本里以 `-` 开头的内容写在 `--` 之后。选项一律用双横线（`--engine`），单横线长选项如 `-engine` 不再支持。每个命令都接受 `--json`（结构化输出）、`--state-dir DIR`、`--config PATH`。
 
 ## 管理 CLI
 
@@ -264,7 +264,7 @@ oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69a
 oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf --fork "换一种思路"
 ```
 
-`--fork` 只在 claude（`--fork-session`）和 pi（`--fork`）上可用，新 session 的 `forked_from` 记录来源，原会话不被修改。只有第一轮才分叉，拿到新的原生 ID 之后就和普通 session 一样续聊。codex 和 agy 没有原生分叉。
+`--fork` 只在 claude（`--fork-session`）和 pi（`--fork`）上可用，新 session 的 `forked_from` 记录来源，原会话不被修改。分叉会一直持续到 CLI 报出新的原生 ID（通常是第一轮）；在那之前就算某轮失败，下一轮也会重新从原会话分叉，不会写回原会话。codex 和 agy 没有原生分叉，要复制对话请改用 `new --from`。
 
 换引擎（比如 Claude 换 Codex）没有原生续聊的办法，要用 `new --from` 导入历史，见下一节。
 

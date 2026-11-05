@@ -33,7 +33,52 @@ func newRoot(opts *options) *cobra.Command {
 		versionCommand(),
 		workerCommand(opts),
 	)
+	usageOnErrors(root)
 	return root
+}
+
+// addGroupHelp gives a group its own "help [COMMAND]" subcommand. Cobra adds one to
+// the root only, so without it "session help" is an unknown command. It stays hidden:
+// the group already prints its help when run without arguments.
+func addGroupHelp(group *cobra.Command) {
+	group.AddCommand(&cobra.Command{
+		Use:    "help [COMMAND]",
+		Short:  "help about any command",
+		Hidden: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			target, _, err := group.Find(args)
+			if err != nil {
+				return err
+			}
+			// Running the group's own -h initializes this; reaching it through "help"
+			// does not, and its help would then differ by the -h flag.
+			target.InitDefaultHelpFlag()
+			return target.Help()
+		},
+	})
+}
+
+// usageOnErrors adds a usage line to argument and flag errors. Errors are printed
+// without the full usage, and for these the syntax is what the user needs.
+func usageOnErrors(root *cobra.Command) {
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return fmt.Errorf("%w\nusage: %s", err, cmd.UseLine())
+	})
+	var wrap func(*cobra.Command)
+	wrap = func(cmd *cobra.Command) {
+		if check := cmd.Args; check != nil {
+			cmd.Args = func(c *cobra.Command, args []string) error {
+				if err := check(c, args); err != nil {
+					return fmt.Errorf("%w\nusage: %s", err, c.UseLine())
+				}
+				return nil
+			}
+		}
+		for _, child := range cmd.Commands() {
+			wrap(child)
+		}
+	}
+	wrap(root)
 }
 
 func versionCommand() *cobra.Command {

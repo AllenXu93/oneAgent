@@ -591,3 +591,43 @@ func TestImportOverTheLimitCopiesNothing(t *testing.T) {
 		t.Fatal("no notice about the import limit")
 	}
 }
+
+// A forked session has no native ID of its own until its CLI reports one. If the first
+// turn fails before that, the next turn must fork again: resuming the parent without
+// --fork-session would write the task into the original conversation.
+func TestFailedForkTurnForksAgain(t *testing.T) {
+	h := newHarness(t)
+	failing := filepath.Join(filepath.Dir(h.fake), "claude-failing")
+	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	started, err := h.manager.Run(context.Background(), RunParams{
+		Engine: "claude", Bin: failing, CWD: filepath.Dir(failing), Resume: "parent-1", Fork: true, Prompt: "first",
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if started.ForkedFrom != "parent-1" || started.NativeID != "" {
+		t.Fatalf("fork provenance: %+v", started)
+	}
+	h.waitFor(started.ID, StatusFailed)
+
+	if _, err = h.send(started.ID, "second"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	h.waitFor(started.ID, StatusFailed)
+
+	data, err := os.ReadFile(h.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("argv = %q", lines)
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "--resume parent-1") || !strings.Contains(line, "--fork-session") {
+			t.Fatalf("a turn would use the original session: %q", lines)
+		}
+	}
+}

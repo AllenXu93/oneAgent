@@ -401,6 +401,16 @@ func TestHelpIsLayered(t *testing.T) {
 	if same, code := h.main("help", "session", "list"); code != 0 || same != leaf {
 		t.Fatalf("help session list: %d %s", code, same)
 	}
+	if same, code := h.main("session", "help"); code != 0 || same != group {
+		t.Fatalf("session help: %d %s", code, same)
+	}
+	if same, code := h.main("session", "help", "list"); code != 0 || same != leaf {
+		t.Fatalf("session help list: %d %s", code, same)
+	}
+	// An argument error says how the command is used.
+	if out, code := h.main("session", "send"); code == 0 || !strings.Contains(out, "usage: oneagent session send S TEXT") {
+		t.Fatalf("send without arguments: %d %s", code, out)
+	}
 	if out, code := h.main("cli", "install", "--help"); code != 0 || !strings.Contains(out, "--dry-run") {
 		t.Fatalf("cli install help: %d %s", code, out)
 	}
@@ -424,9 +434,19 @@ func TestForkBranchesTheNativeSession(t *testing.T) {
 		t.Fatalf("fork provenance: %s", out)
 	}
 	h.waitFor(forked.ID, sess.StatusCompleted)
+
+	// The first turn forks and reports the new native ID; later turns resume it
+	// without forking again.
+	if out, code := h.cli("session", "send", forked.ID, "more"); code != 0 {
+		t.Fatalf("send: %s", out)
+	}
+	h.waitFor(forked.ID, sess.StatusCompleted)
 	lines := strings.Split(strings.TrimSpace(h.argv()), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], "--resume parent-1") || !strings.Contains(lines[0], "--fork-session") {
+	if len(lines) != 2 || !strings.Contains(lines[0], "--resume parent-1") || !strings.Contains(lines[0], "--fork-session") {
 		t.Fatalf("argv = %q", lines)
+	}
+	if !strings.Contains(lines[1], "--resume native-1") || strings.Contains(lines[1], "--fork-session") {
+		t.Fatalf("second turn argv = %q", lines[1])
 	}
 
 	// Forking needs a native session, and an engine that can branch.
@@ -436,6 +456,27 @@ func TestForkBranchesTheNativeSession(t *testing.T) {
 	if out, code := h.cli("new", "--engine", "agy", "--bin", h.fake, "--resume", "x", "--fork", "--", "x"); code == 0 || !strings.Contains(out, "cannot fork") {
 		t.Fatalf("agy fork: %d %s", code, out)
 	}
+}
+
+// A message that starts with - is text, not an option. Without SetInterspersed(false)
+// "send S --help" would print help and exit 0 without sending anything.
+func TestSendTreatsLeadingDashAsText(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("first")
+	h.waitFor(session.ID, sess.StatusCompleted)
+	if out, code := h.cli("session", "send", session.ID, "--help"); code != 0 {
+		t.Fatalf("send: %s", out)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, event := range h.transcript(session.ID).Events {
+			if event.Text == "echo --help" {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("message was not sent: %+v", h.transcript(session.ID).Events)
 }
 
 func TestSetAndSendSwitchFromTheCommandLine(t *testing.T) {

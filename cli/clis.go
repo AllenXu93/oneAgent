@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -31,6 +32,7 @@ func cliCommand(opts *options) *cobra.Command {
 		modelsCommand(opts),
 		usageCommand(opts),
 	)
+	addGroupHelp(cmd)
 	return cmd
 }
 
@@ -78,10 +80,10 @@ func cliListCommand(opts *options) *cobra.Command {
 			stdout := cmd.OutOrStdout()
 			if remote || machine != "" {
 				if !remote || machine == "" {
-					return fmt.Errorf("--remote and --machine go together")
+					return errors.New("--remote and --machine go together")
 				}
 				if all || check {
-					return fmt.Errorf("--remote cannot be combined with --all or --check: the other machine only reports installed CLIs")
+					return errors.New("--remote cannot be combined with --all or --check: the other machine only reports installed CLIs")
 				}
 				return listRemoteCLIs(machine, opts, stdout)
 			}

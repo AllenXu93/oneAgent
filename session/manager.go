@@ -140,9 +140,9 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	// A fork reads the native session but never writes into it, so it may branch
-	// from one that is still running.
-	if p.Resume != "" && !p.Fork {
+	// A fork reads the native session instead of writing into it, but a file that is
+	// being written can still be copied half-finished, so it gets the same checks.
+	if p.Resume != "" {
 		if err = m.refuseLiveResume(p.Engine, p.Resume, p.Force); err != nil {
 			return Session{}, err
 		}
@@ -164,13 +164,16 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 			return Session{}, err
 		}
 	}
-	resumedFrom, forkedFrom := p.Resume, ""
+	// A fork has no native ID of its own until its CLI reports one. Until then the
+	// session must not look like the original: merging, resume checks and compaction
+	// all go by NativeID.
+	resumedFrom, forkedFrom, nativeID := p.Resume, "", p.Resume
 	if p.Fork {
-		resumedFrom, forkedFrom = "", p.Resume
+		resumedFrom, forkedFrom, nativeID = "", p.Resume, ""
 	}
 	session := Session{
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: engine.Title(p.Prompt), Engine: p.Engine,
-		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: p.Resume,
+		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: nativeID,
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
 	}
@@ -249,7 +252,7 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 			continue
 		}
 		if s.Status == StatusInProgress {
-			return fail(ErrBusy, "native session %s is already running in %s; use send to add a task", native, s.ID)
+			return fail(ErrBusy, "native session %s is already running in %s; wait for it to finish or use send to add a task", native, s.ID)
 		}
 		// Our own session has finished, so a recent write means nothing.
 		return nil

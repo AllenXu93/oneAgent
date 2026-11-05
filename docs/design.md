@@ -103,7 +103,7 @@ daemon
 
 跨机器：`session list`、`show`、`read` 加 `--remote` 查数据库，S 写成 `machine:engine:native_id`；`new`、`session send`、`session stop` 加 `--machine M` 由对方 daemon 执行，S 是 `managed_id`。手动启动的 session 要接管，用 `new --machine M --resume NATIVE_ID`。
 
-全部支持 `--json` 和 `--state-dir`，选项写在位置参数之前。
+全部支持 `--json` 和 `--state-dir`。选项可写在位置参数之前或之后；`new` 和 `send` 在第一个位置参数处停止解析，文本以 `-` 开头时放在 `--` 之后。
 
 - `read` 返回 `next_cursor`，下次传给 `--after` 只取新内容。
 - `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮，只有 Codex 支持）、`queued`（当前这一轮结束后执行）、`started`（session 原本空闲，开始新一轮）。
