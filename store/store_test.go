@@ -67,4 +67,13 @@ func TestCommandRequiredVersion(t *testing.T) {
 	if got := (Command{Kind: "run", Fork: true}).RequiredVersion(); got != 2 || got > CommandVersion {
 		t.Errorf("fork = %d, newest = %d", got, CommandVersion)
 	}
+	for _, command := range []Command{
+		{Kind: "run", Workspace: "proj"},
+		{Kind: "run", CreateWorkspace: "proj", CWD: "/srv/proj"},
+		{Kind: "run", Workspace: "proj", Worktree: "feature"},
+	} {
+		if got := command.RequiredVersion(); got != 3 || got > CommandVersion {
+			t.Errorf("%+v = %d, newest = %d", command, got, CommandVersion)
+		}
+	}
 }

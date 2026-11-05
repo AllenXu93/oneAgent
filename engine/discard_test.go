@@ -126,6 +126,9 @@ func TestAgyUserTextRules(t *testing.T) {
 		{"slash command", "<USER_REQUEST>\n/kubectl 看一下\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n@[ITEM]\n</ADDITIONAL_METADATA>", "user:/kubectl 看一下"},
 		{"empty request", "<USER_REQUEST>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>", ""},
 		{"unclosed request", "<USER_REQUEST>\nhello", "user:hello"},
+		{"closing tag in the prompt", "<USER_REQUEST>\nwhy is </USER_REQUEST> lost?\n</USER_REQUEST>", "user:why is </USER_REQUEST> lost?"},
+		{"settings only", "<USER_SETTINGS_CHANGE>\nmodel changed\n</USER_SETTINGS_CHANGE>", ""},
+		{"metadata only", "<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>", ""},
 	}
 	for _, c := range cases {
 		content, _ := jsonString(c.text)
@@ -133,6 +136,12 @@ func TestAgyUserTextRules(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+	// A row of agy's own context is not a turn, so it must not reopen a finished one.
+	meta := &SessionMeta{State: StateDone}
+	(agySessions{}).ParseLine([]byte(`{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<ADDITIONAL_METADATA>time</ADDITIONAL_METADATA>"}`), meta)
+	if meta.State != StateDone {
+		t.Errorf("metadata-only row changed state to %s", meta.State)
 	}
 }
 

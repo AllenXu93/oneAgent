@@ -66,7 +66,10 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		// database when a turn ends, which would otherwise wait for the next turn.
 		if !have.Excluded && source.Title != "" && source.Title != have.Meta.Title {
 			have.Meta.Title = source.Title
-			step := local.Step{Path: source.Path, Offset: have.Offset, Meta: have.Meta, Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime()}
+			step := local.Step{
+				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Updated: info.ModTime().UTC(),
+				Size: info.Size(), ModTime: info.ModTime(), Workspace: resolver.Name(have.Meta.CWD),
+			}
 			return d.db.Commit(ctx, key, step)
 		}
 		return nil

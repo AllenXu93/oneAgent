@@ -88,3 +88,26 @@ func TestListMergedByWorkspace(t *testing.T) {
 		}
 	}
 }
+
+// Registering a workspace or making a worktree happens only once every check that can
+// still refuse the run has passed, so a refused run leaves nothing behind.
+func TestRunRefusedBeforeWorkspaceSideEffects(t *testing.T) {
+	dir := t.TempDir()
+	m, err := NewManager(Options{StateDir: filepath.Join(dir, "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Run(context.Background(), RunParams{
+		Engine: "claude", CWD: dir, Prompt: "hi", CreateWorkspace: "proj", Worktree: "feature",
+	})
+	if err == nil {
+		t.Fatal("a worktree of a plain directory was accepted")
+	}
+	registry, err := workspace.Open(m.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = registry.Get("proj"); err == nil {
+		t.Fatal("the refused run registered the workspace")
+	}
+}

@@ -87,7 +87,7 @@ func TestAttachRefusesARunningSession(t *testing.T) {
 	running := h.run("hang")
 	t.Cleanup(func() { h.cli("session", "stop", running.ID) })
 	out, code := h.main("attach", "--state-dir", h.state, running.ID)
-	if code == 0 || !strings.Contains(out, "still running") || got.calls != 0 {
+	if code == 0 || !strings.Contains(out, "already running") || got.calls != 0 {
 		t.Fatalf("attach a running session: %d %s, %+v", code, out, got)
 	}
 	if out, code = h.main("attach", "--state-dir", h.state, "a:claude:s1"); code == 0 || !strings.Contains(out, "owns the session") {

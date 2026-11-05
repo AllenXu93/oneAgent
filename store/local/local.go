@@ -152,6 +152,11 @@ func ensureColumn(db *sql.DB, table, column, decl string) error {
 		return err
 	}
 	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	// Another process opening the same old database may have added it between the read
+	// above and this ALTER, and that is the outcome we wanted.
+	if err != nil && strings.Contains(err.Error(), "duplicate column name") {
+		return nil
+	}
 	return err
 }
 

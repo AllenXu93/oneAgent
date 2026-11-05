@@ -17,7 +17,6 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
-	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -103,6 +102,10 @@ func attachTargetOf(ctx context.Context, name, bin string, opts *options, stderr
 	if _, err := store.ParseRef(name); err == nil {
 		return attachTarget{}, errors.New("attach runs on the machine that owns the session; run it there")
 	}
+	manager, err := newManager(opts, false)
+	if err != nil {
+		return attachTarget{}, err
+	}
 	if store.IsLocalRef(name) {
 		ref, err := store.ParseLocalRef(name)
 		if err != nil {
@@ -117,18 +120,20 @@ func attachTargetOf(ctx context.Context, name, bin string, opts *options, stderr
 		if err != nil {
 			return attachTarget{}, err
 		}
+		// The row may be a managed session seen through its native ID, so the same
+		// one-writer check applies.
+		if err = manager.NativeInUse(row.Engine, row.NativeID); err != nil {
+			return attachTarget{}, err
+		}
 		return attachTarget{engine: row.Engine, nativeID: row.NativeID, cwd: row.CWD, binary: bin}, nil
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return attachTarget{}, err
 	}
 	found, err := manager.Get(ctx, name)
 	if err != nil {
 		return attachTarget{}, err
 	}
-	if found.Status == session.StatusInProgress {
-		return attachTarget{}, fmt.Errorf("session %s is still running under oneagent; stop it or wait for it to finish", found.ID)
+	// A session still starting has no native ID yet, but it is running all the same.
+	if err = manager.NativeInUse(found.Engine, found.NativeID); err != nil {
+		return attachTarget{}, err
 	}
 	if found.NativeID == "" {
 		return attachTarget{}, fmt.Errorf("session %s has no native session to attach to yet", found.ID)
@@ -137,12 +142,6 @@ func attachTargetOf(ctx context.Context, name, bin string, opts *options, stderr
 		engine: found.Engine, nativeID: found.NativeID, cwd: found.CWD,
 		binary: firstNonEmpty(bin, found.Binary),
 	}, nil
-}
-
-// isTTY reports whether f is a terminal rather than a file or a pipe.
-func isTTY(f *os.File) bool {
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // openInTerminal runs the CLI in a new terminal window, on the session's directory.
@@ -161,7 +160,11 @@ func openInTerminal(cwd, bin string, args []string) error {
 		if _, err := exec.LookPath(candidate[0]); err != nil {
 			continue
 		}
-		return exec.Command(candidate[0], candidate[1:]...).Start()
+		cmd := exec.Command(candidate[0], candidate[1:]...)
+		// The terminal starts the CLI with the environment inherited from here, so the
+		// markers oneagent adds for its own run must not leak into it.
+		cmd.Env = engine.AgentEnv()
+		return cmd.Start()
 	}
 	return errors.New("no terminal program found; run attach inside a terminal")
 }

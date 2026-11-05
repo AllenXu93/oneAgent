@@ -293,12 +293,16 @@ type Transcript struct {
 
 // CommandVersion is the newest format of Command this program understands. A daemon
 // refuses a higher one. Version 2 added Fork; an older daemon would silently run the
-// command as a plain resume.
-const CommandVersion = 2
+// command as a plain resume. Version 3 added the workspace fields; an older daemon would
+// ignore them and run the command in the directory it was given.
+const CommandVersion = 3
 
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Workspace != "" || c.CreateWorkspace != "" || c.Worktree != "" {
+		return 3
+	}
 	if c.Fork {
 		return 2
 	}

@@ -121,8 +121,10 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 	var events []Event
 	switch row.Source {
 	case "USER_EXPLICIT":
-		meta.State = StateOpen
+		// A row that carries only agy's own metadata has no user turn, so it must not
+		// reopen a finished session.
 		if text := agyUserText(row.Content); text != "" {
+			meta.State = StateOpen
 			events = append(events, Event{Type: TypeUser, Text: text})
 		}
 	case "MODEL":
@@ -153,13 +155,31 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 // after it: <ADDITIONAL_METADATA> and <USER_SETTINGS_CHANGE> blocks. Only what is inside
 // the request is the user's words, and agy's own conversation preview keeps just that.
 func agyUserText(content string) string {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(content), "<USER_REQUEST>")
+	text := strings.TrimSpace(content)
+	rest, ok := strings.CutPrefix(text, "<USER_REQUEST>")
 	if !ok {
+		// A row that is only one of the context blocks has no user words. Anything else
+		// is passed through as written.
+		if agyWrapperOnly(text) {
+			return ""
+		}
 		return content
 	}
-	inner, _, found := strings.Cut(rest, "</USER_REQUEST>")
-	if !found {
-		inner = rest
+	// The request is the last block. A prompt that mentions the closing tag itself
+	// stays whole, so cut at the last one rather than the first.
+	if end := strings.LastIndex(rest, "</USER_REQUEST>"); end >= 0 {
+		rest = rest[:end]
 	}
-	return strings.TrimSpace(inner)
+	return strings.TrimSpace(rest)
+}
+
+// agyWrapperOnly reports whether text is one complete context block and nothing else.
+func agyWrapperOnly(text string) bool {
+	for _, tag := range []string{"USER_SETTINGS_CHANGE", "ADDITIONAL_METADATA"} {
+		open, close := "<"+tag+">", "</"+tag+">"
+		if strings.HasPrefix(text, open) && strings.HasSuffix(text, close) {
+			return true
+		}
+	}
+	return false
 }

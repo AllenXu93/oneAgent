@@ -2,6 +2,9 @@ package local
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -353,5 +356,41 @@ func TestSearchSessions(t *testing.T) {
 	}
 	if rows, err := s.SearchSessions(ctx, store.SearchOptions{Query: "nothing"}); err != nil || len(rows) != 0 {
 		t.Fatalf("miss: %v, %v", names(rows), err)
+	}
+}
+
+// A daemon and a CLI open the same upgraded state directory at once. Only one of them
+// adds the new columns; the other must not fail with a duplicate column.
+func TestConcurrentOpenMigratesOnce(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`CREATE TABLE sessions (engine TEXT NOT NULL, native_id TEXT NOT NULL, path TEXT NOT NULL DEFAULT '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := Open(dir, "m")
+			if err == nil {
+				s.Close()
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -144,10 +144,6 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if err := p.Validate(); err != nil {
 		return Session{}, err
 	}
-	dir, workspaceName, err := m.runDir(p)
-	if err != nil {
-		return Session{}, err
-	}
 	driver, err := engine.Lookup(p.Engine)
 	if err != nil {
 		return Session{}, err
@@ -179,6 +175,12 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		if err = CheckText(rendered); err != nil {
 			return Session{}, err
 		}
+	}
+	// Registering a workspace or creating a worktree has side effects, so it comes after
+	// every check that can still refuse the run.
+	dir, workspaceName, err := m.runDir(p)
+	if err != nil {
+		return Session{}, err
 	}
 	// A fork has no native ID of its own until its CLI reports one. Until then the
 	// session must not look like the original: merging, resume checks and compaction
@@ -268,7 +270,10 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 		if s.Engine != engineName || s.NativeID != native {
 			continue
 		}
-		if s.Status == StatusInProgress {
+		if s.Status == StatusInProgress || (s.Active != nil && s.Active.Proc.Alive()) {
+			if native == "" {
+				return fail(ErrBusy, "session %s is already running; wait for it to finish or use send to add a task", s.ID)
+			}
 			return fail(ErrBusy, "native session %s is already running in %s; wait for it to finish or use send to add a task", native, s.ID)
 		}
 		ours = true
@@ -291,6 +296,14 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 		}
 	}
 	return nil
+}
+
+// NativeInUse refuses a second writer for engine:native while oneagent is using it: a
+// running session, or a finished one whose CLI is still alive. Unlike resume it does
+// not guess from a recent file write, since attach is the intended way to take over an
+// idle conversation.
+func (m *Manager) NativeInUse(engineName, native string) error {
+	return m.refuseLiveResume(engineName, native, true)
 }
 
 // List returns every managed session, oldest first. Like Get, it recovers any session
@@ -459,13 +472,35 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	if err := p.Validate(); err != nil {
 		return SendResult{}, err
 	}
+	session, err := readSession(m.root, p.ID)
+	if err != nil {
+		return SendResult{}, err
+	}
+	// A fork without a native ID branches from its source on every turn, whether the
+	// message is queued or starts a worker, so the source is checked here rather than
+	// only in enqueue. It comes before the switch so a refused send changes nothing.
+	if session.NativeID == "" && session.ForkedFrom != "" {
+		if err = m.checkForkSource(session); err != nil {
+			return SendResult{}, err
+		}
+	}
 	switching := p.Model != "" || p.Effort != ""
 	if switching {
-		if _, err := m.applySwitch(p.ID, p.Model, p.Effort); err != nil {
+		if _, err = m.applySwitch(p.ID, p.Model, p.Effort); err != nil {
 			return SendResult{}, err
 		}
 	}
 	return m.enqueue(p.ID, p.Text, switching)
+}
+
+// checkForkSource refuses a turn that would branch from a native session another
+// oneagent session is writing.
+func (m *Manager) checkForkSource(s Session) error {
+	err := m.refuseLiveResume(s.Engine, s.ForkedFrom, s.ForkForced)
+	if errors.Is(err, ErrBusy) {
+		return fail(ErrBusy, "cannot branch from native session %s again while it is in use; try again later", s.ForkedFrom)
+	}
+	return err
 }
 
 // compactJob is the queue entry that stands for a compaction. A message cannot hold a
@@ -512,11 +547,7 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 		// A fork without a native ID branches again on this turn, so its source gets the
 		// same check as when the fork was made.
 		if session.NativeID == "" && session.ForkedFrom != "" {
-			err = m.refuseLiveResume(session.Engine, session.ForkedFrom, session.ForkForced)
-			if errors.Is(err, ErrBusy) {
-				return SendResult{}, fail(ErrBusy, "cannot branch from native session %s again while it is in use; try again later", session.ForkedFrom)
-			}
-			if err != nil {
+			if err = m.checkForkSource(session); err != nil {
 				return SendResult{}, err
 			}
 		}

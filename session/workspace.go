@@ -26,33 +26,34 @@ func (m *Manager) runDir(p RunParams) (dir, name string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	var target workspace.Workspace
+	newWorkspace := false
 	switch {
 	case p.CreateWorkspace != "":
-		created, err := registry.Create(p.CreateWorkspace, p.CWD)
-		if err != nil {
+		if target, err = registry.Create(p.CreateWorkspace, p.CWD); err != nil {
 			return "", "", kindError{err, ErrInvalid}
 		}
-		dir, name = created.Path, created.Name
+		newWorkspace = true
 	case p.Workspace != "":
-		found, err := registry.Get(p.Workspace)
-		if err != nil {
+		if target, err = registry.Get(p.Workspace); err != nil {
 			return "", "", kindError{err, ErrInvalid}
 		}
-		dir, name = found.Path, found.Name
 	default:
 		if dir, err = resolveDir(p.CWD); err != nil {
 			return "", "", err
 		}
-		name = registry.Resolver().Name(dir)
+		return dir, registry.Resolver().Name(dir), nil
 	}
+	dir, name = target.Path, target.Name
 	if p.Worktree == "" {
 		return dir, name, nil
 	}
-	found, err := registry.Get(name)
-	if err != nil {
-		return "", "", kindError{err, ErrInvalid}
-	}
-	if dir, err = found.CreateWorktree(filepath.Join(m.root, "worktrees"), p.Worktree); err != nil {
+	if dir, err = target.CreateWorktree(filepath.Join(m.root, "worktrees"), p.Worktree); err != nil {
+		// The workspace existed only for this run, so a worktree it cannot make must
+		// not leave it registered behind.
+		if newWorkspace {
+			_ = registry.Remove(target.Name)
+		}
 		return "", "", kindError{err, ErrInvalid}
 	}
 	return dir, name, nil

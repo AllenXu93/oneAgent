@@ -691,6 +691,60 @@ func TestForkRetryChecksTheSource(t *testing.T) {
 	h.waitFor(fork.ID, StatusFailed)
 }
 
+// A message queued into a running fork still branches from the source on its next
+// turn, so the source is checked whether a worker took the message or not. A refused
+// send must leave the session, including a --model switch, as it was.
+func TestQueuedForkTurnChecksTheSource(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	marker := filepath.Join(filepath.Dir(h.args), "started")
+	half := filepath.Join(filepath.Dir(h.fake), "claude-half")
+	script := "#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\n" +
+		"if [ -f \"" + marker + "\" ]; then exec sleep 60; fi\n" +
+		"touch \"" + marker + "\"\nexit 1\n"
+	if err := os.WriteFile(half, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude", Bin: half, CWD: filepath.Dir(half), Resume: "native-1", Fork: true, Prompt: "first",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(fork.ID, StatusFailed)
+	if _, err = h.send(fork.ID, "second"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	// Wait for the fork's second invocation, which keeps its worker busy.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		data, _ := os.ReadFile(h.args)
+		if strings.Count(string(data), "\n") >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fork's worker did not start its turn")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	running, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Resume: "native-1", Prompt: "hang",
+	})
+	if err != nil {
+		t.Fatalf("source: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = h.manager.Stop(ctx, running.ID)
+		_, _ = h.manager.Stop(ctx, fork.ID)
+	})
+	if _, err = h.manager.Send(ctx, SendParams{ID: fork.ID, Text: "third", Model: "sonnet"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("queued send while the source runs: %v", err)
+	}
+	if got, err := h.manager.Get(ctx, fork.ID); err != nil || got.Model != "" {
+		t.Fatalf("a refused send switched the model: %+v, %v", got, err)
+	}
+}
+
 // A fork never takes its source's ID as its own, whatever a driver reports.
 func TestForkIgnoresItsSourcesID(t *testing.T) {
 	s := Session{ForkedFrom: "parent"}

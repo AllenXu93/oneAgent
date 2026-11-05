@@ -5,11 +5,13 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // agy names a conversation after the first turn ends without writing its transcript,
@@ -26,7 +28,15 @@ func TestAgyTitleChangesWithoutAFileChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A session whose workspace is unknown is not stored at all.
-	history := `{"conversationId":"s1","workspace":"/work"}` + "\n"
+	work := t.TempDir()
+	registry, err := workspace.Open(a.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = registry.Create("ws", work); err != nil {
+		t.Fatal(err)
+	}
+	history := fmt.Sprintf(`{"conversationId":"s1","workspace":%q}`, work) + "\n"
 	if err := os.WriteFile(filepath.Join(root, "history.jsonl"), []byte(history), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -34,16 +44,16 @@ func TestAgyTitleChangesWithoutAFileChange(t *testing.T) {
 	a.sync()
 	ref := store.Ref{Engine: "agy", NativeID: "s1"}
 	got, err := a.d.db.GetSession(context.Background(), ref)
-	if err != nil || got.Title != "Casual Greeting" {
-		t.Fatalf("title = %q, err = %v", got.Title, err)
+	if err != nil || got.Title != "Casual Greeting" || got.Workspace != "ws" {
+		t.Fatalf("title = %q, workspace = %q, err = %v", got.Title, got.Workspace, err)
 	}
 
 	// Only the summaries database changes; the transcript keeps its size and time.
 	setAgySummary(t, root, "s1", "Learning To Say Hi", "hello")
 	a.sync()
 	got, err = a.d.db.GetSession(context.Background(), ref)
-	if err != nil || got.Title != "Learning To Say Hi" {
-		t.Fatalf("title after a rename = %q, err = %v", got.Title, err)
+	if err != nil || got.Title != "Learning To Say Hi" || got.Workspace != "ws" {
+		t.Fatalf("after a rename: title = %q, workspace = %q, err = %v", got.Title, got.Workspace, err)
 	}
 }
 

@@ -231,7 +231,9 @@ func (w Workspace) CreateWorktree(root, name string) (string, error) {
 	}
 	path := filepath.Join(root, w.Name, name)
 	if top, err := gitOutput(path, "rev-parse", "--show-toplevel"); err == nil {
-		if filepath.Clean(top) == filepath.Clean(path) {
+		// git reports the physical path, so a symlinked state directory or TMPDIR would
+		// otherwise make the worktree look like a different checkout.
+		if samePath(top, path) {
 			return path, nil
 		}
 	}
@@ -248,6 +250,19 @@ func (w Workspace) CreateWorktree(root, name string) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// samePath reports whether two paths name the same directory, following symlinks that
+// exist. A path that cannot be resolved is compared as written.
+func samePath(a, b string) bool {
+	return canonPath(a) == canonPath(b)
+}
+
+func canonPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
 }
 
 func (r *Registry) save() error {

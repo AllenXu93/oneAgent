@@ -105,6 +105,12 @@ func TestGitWorkspaceCoversWorktrees(t *testing.T) {
 	if info, err := os.Stat(worktree); err != nil || !info.IsDir() {
 		t.Fatalf("worktree %s: %v", worktree, err)
 	}
+	// Asking again reuses it rather than failing on the directory git already made.
+	// git reports the physical path, so this also covers a state directory reachable
+	// through a symlink.
+	if again, err := created.CreateWorktree(filepath.Join(state, "worktrees"), "feature"); err != nil || again != worktree {
+		t.Fatalf("second create: %q, %v", again, err)
+	}
 }
 
 // realPath is what git reports for a temp directory on macOS, where /var links to
