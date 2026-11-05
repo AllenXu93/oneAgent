@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -84,8 +85,8 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 	switch row.Source {
 	case "USER_EXPLICIT":
 		meta.State = StateOpen
-		if row.Content != "" {
-			events = append(events, Event{Type: TypeUser, Text: row.Content})
+		if text := agyUserText(row.Content); text != "" {
+			events = append(events, Event{Type: TypeUser, Text: text})
 		}
 	case "MODEL":
 		// A reply with words and no tool call ends the turn.
@@ -109,4 +110,19 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		}
 	}
 	return events, at
+}
+
+// agy records the caller's prompt inside <USER_REQUEST> and appends context of its own
+// after it: <ADDITIONAL_METADATA> and <USER_SETTINGS_CHANGE> blocks. Only what is inside
+// the request is the user's words, and agy's own conversation preview keeps just that.
+func agyUserText(content string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(content), "<USER_REQUEST>")
+	if !ok {
+		return content
+	}
+	inner, _, found := strings.Cut(rest, "</USER_REQUEST>")
+	if !found {
+		inner = rest
+	}
+	return strings.TrimSpace(inner)
 }

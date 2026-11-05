@@ -94,6 +94,9 @@ func TestCodexUserTextRules(t *testing.T) {
 		{"skill", "<skill>\n<name>x</name>\n</skill>", ""},
 		{"goal", "<goal_context>keep going</goal_context>", ""},
 		{"user instructions", "<user_instructions>x</user_instructions>", ""},
+		{"recommended plugins", "<recommended_plugins>\n- Dropbox\n</recommended_plugins>", ""},
+		{"plugins then agents file", "<recommended_plugins>x</recommended_plugins>\n# AGENTS.md instructions\n<INSTRUCTIONS>be nice</INSTRUCTIONS>", ""},
+		{"plugins then prompt", "<recommended_plugins>x</recommended_plugins>\nhello", "user:hello"},
 		{"aborted", "<turn_aborted>The user interrupted</turn_aborted>", "notice:turn interrupted"},
 		{"unclosed envelope", "<environment_context>never closed", ""},
 	}
@@ -110,6 +113,26 @@ func TestCodexUserTextRules(t *testing.T) {
 	}
 	if got := describe(eventsOf(t, "codex", `{"type":"response_item","payload":{"type":"reasoning","summary":[{"text":"I will look"}]}}`)); got != "thinking:I will look" {
 		t.Errorf("summary = %q", got)
+	}
+}
+
+// agy wraps the caller's prompt and adds its own context after it; only the prompt is
+// the user's.
+func TestAgyUserTextRules(t *testing.T) {
+	cases := []struct{ name, text, want string }{
+		{"plain", "hello", "user:hello"},
+		{"request", "<USER_REQUEST>\nhi\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>", "user:hi"},
+		{"request with settings", "<USER_REQUEST>\nrun it\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nmodel changed\n</USER_SETTINGS_CHANGE>", "user:run it"},
+		{"slash command", "<USER_REQUEST>\n/kubectl 看一下\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n@[ITEM]\n</ADDITIONAL_METADATA>", "user:/kubectl 看一下"},
+		{"empty request", "<USER_REQUEST>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>", ""},
+		{"unclosed request", "<USER_REQUEST>\nhello", "user:hello"},
+	}
+	for _, c := range cases {
+		content, _ := jsonString(c.text)
+		got := describe(eventsOf(t, "agy", `{"source":"USER_EXPLICIT","type":"USER_INPUT","content":`+content+`}`))
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

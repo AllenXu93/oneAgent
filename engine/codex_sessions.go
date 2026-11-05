@@ -90,6 +90,7 @@ var codexEnvelopes = []struct{ open, close string }{
 	{"# AGENTS.md", "</INSTRUCTIONS>"},
 	{"<environment_context>", "</environment_context>"},
 	{"<INSTRUCTIONS>", "</INSTRUCTIONS>"},
+	{"<recommended_plugins>", "</recommended_plugins>"},
 }
 
 var codexInjected = []string{"<user_instructions>", "<permissions instructions>", "<skill>", "<goal_context>", "<codex_internal_context"}
