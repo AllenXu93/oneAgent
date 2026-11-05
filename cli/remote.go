@@ -18,21 +18,75 @@ import (
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
 )
+
+// daemonOptions are the options of daemon.Run and daemon.SyncOnce. With a [database]
+// the daemon also uploads there; without one it keeps to the local store.
+func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Options, error) {
+	o := daemon.Options{Config: cfg, StateDir: opts.state, WorkerArgs: selfArgs("__worker"), Log: log}
+	if cfg.Database.URL == "" {
+		return o, nil
+	}
+	if OpenStore == nil {
+		return o, errors.New("这个程序没有接入共享数据库")
+	}
+	o.Open = func(ctx context.Context) (store.Sink, error) {
+		db, err := OpenStore(ctx, cfg.Database.URL)
+		if err != nil {
+			return nil, err
+		}
+		return db, nil
+	}
+	return o, nil
+}
 
 func daemonCommand(args []string, opts *options, stderr io.Writer) error {
 	fs := newFlags("daemon", opts)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	db, cfg, err := openStore(ctx, opts)
+	cfg, err := config.Load(opts.config)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	return daemon.Run(ctx, daemon.Options{Config: cfg, StateDir: opts.state, WorkerArgs: selfArgs("__worker"), Sink: db, Log: stderr})
+	daemonOpts, err := daemonOptions(cfg, opts, stderr)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	return daemon.Run(ctx, daemonOpts)
+}
+
+func syncCommand(args []string, opts *options, stdout, stderr io.Writer) error {
+	fs := newFlags("sync", opts)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("sync 不接受位置参数")
+	}
+	cfg, err := config.Load(opts.config)
+	if err != nil {
+		return err
+	}
+	daemonOpts, err := daemonOptions(cfg, opts, stderr)
+	if err != nil {
+		return err
+	}
+	if err = daemon.SyncOnce(context.Background(), daemonOpts); err != nil {
+		return err
+	}
+	if opts.json {
+		return output(map[string]bool{"uploaded": daemonOpts.Open != nil}, opts, stdout)
+	}
+	if daemonOpts.Open == nil {
+		fmt.Fprintln(stdout, "已采集到本地库")
+	} else {
+		fmt.Fprintln(stdout, "已采集并上传")
+	}
+	return nil
 }
 
 // workerCommand is the hidden command that session.Manager starts for each session.
@@ -101,6 +155,31 @@ func listRemote(machine string, limit int, opts *options, stdout io.Writer) erro
 	})
 }
 
+// listRemoteCLIs shows what a machine's daemon reported: its CLIs and how many models
+// each offers. With --json it is the whole report.
+func listRemoteCLIs(machine string, opts *options, stdout io.Writer) error {
+	return withStore(opts, func(ctx context.Context, db store.Store) error {
+		info, err := fleet.Machine(ctx, db, machine)
+		if err != nil {
+			return err
+		}
+		if opts.json {
+			return output(info, opts, stdout)
+		}
+		table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(table, "CLI\tVERSION\tPATH\tMODELS")
+		for _, c := range info.CLIs {
+			models := info.Models[c.CLI]
+			fmt.Fprintf(table, "%s\t%s\t%s\t%d (%s)\n", c.CLI, c.Version, c.Path, len(models.Models), models.Source)
+		}
+		if err = table.Flush(); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "-- 上报于 %s\n", info.Updated.Local().Format("01-02 15:04"))
+		return nil
+	})
+}
+
 func showRemote(address string, opts *options, stdout io.Writer) error {
 	ref, err := store.ParseRef(address)
 	if err != nil {
@@ -127,6 +206,93 @@ func readRemote(address string, after int64, tail int, view session.View, opts *
 		}
 		return printTranscript(got, view, opts, stdout)
 	})
+}
+
+// openLocal opens the sessions collected on this machine, collecting once first if no
+// daemon runs. The caller closes the store.
+func openLocal(opts *options, stderr io.Writer) (*session.Manager, *local.Store, error) {
+	cfg, err := config.Load(opts.config)
+	if err != nil {
+		return nil, nil, err
+	}
+	daemonOpts, err := daemonOptions(cfg, opts, stderr)
+	if err != nil {
+		return nil, nil, err
+	}
+	manager, err := session.NewManager(session.Options{StateDir: opts.state, WorkerArgs: daemonOpts.WorkerArgs, Config: cfg})
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err := daemon.Local(context.Background(), daemonOpts)
+	return manager, db, err
+}
+
+func listAll(limit int, opts *options, stdout, stderr io.Writer) error {
+	manager, db, err := openLocal(opts, stderr)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := manager.ListAll(context.Background(), db, limit)
+	if err != nil {
+		return err
+	}
+	if opts.json {
+		return output(rows, opts, stdout)
+	}
+	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "SESSION\tSTATUS\tUPDATED\tMODEL\tCWD\tTITLE")
+	for _, s := range rows {
+		name := s.ManagedID
+		if name == "" {
+			name = s.Engine + ":" + s.NativeID
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", name, s.Status, s.Updated.Local().Format("01-02 15:04"), s.Model, s.CWD, shorten(s.Title, 50))
+	}
+	return table.Flush()
+}
+
+// shorten keeps the first n characters of a title for a table.
+func shorten(text string, n int) string {
+	runes := []rune(text)
+	if len(runes) <= n {
+		return text
+	}
+	return string(runes[:n]) + "…"
+}
+
+func showLocal(name string, opts *options, stdout, stderr io.Writer) error {
+	ref, err := store.ParseLocalRef(name)
+	if err != nil {
+		return err
+	}
+	_, db, err := openLocal(opts, stderr)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	found, err := fleet.Get(context.Background(), db, ref)
+	if err != nil {
+		return err
+	}
+	return output(found, opts, stdout)
+}
+
+func readLocal(name string, after int64, tail int, view session.View, opts *options, stdout, stderr io.Writer) error {
+	ref, err := store.ParseLocalRef(name)
+	if err != nil {
+		return err
+	}
+	_, db, err := openLocal(opts, stderr)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	got, err := fleet.Read(context.Background(), db, fleet.ReadParams{Ref: ref, After: after, Tail: tail, View: view})
+	if err != nil {
+		return err
+	}
+	return printTranscript(got, view, opts, stdout)
 }
 
 // printTranscript writes a transcript as JSON, or as text: the full view as one line

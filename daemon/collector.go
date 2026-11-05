@@ -1,0 +1,127 @@
+//go:build darwin || linux
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/AllenXu93/oneAgent/collect"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
+)
+
+// batchLines is how much of a file one transaction takes. A session file can be tens of
+// megabytes, and a write transaction must not stay open for all of it.
+const batchLines = 2000
+
+// collect makes one pass over the session files of every CLI: the new lines of each
+// changed file go into the local store. A file that has not changed costs one stat.
+// One file failing does not stop the others.
+func (d *daemon) collect(ctx context.Context) error {
+	sources, err := collect.Discover(d.cfg)
+	if err != nil {
+		return err
+	}
+	known, err := d.db.Progress(ctx)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, source := range sources {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		key := local.Key{Engine: source.Engine, NativeID: source.NativeID}
+		if err = d.collectFile(ctx, source, key, known[key]); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", source.Path, err))
+		}
+	}
+	if err = d.recordManaged(ctx); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
+}
+
+func (d *daemon) collectFile(ctx context.Context, source collect.Source, key local.Key, have local.Progress) error {
+	info, err := os.Stat(source.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		// Gone since it was listed. A CLI that cleans up its old files does not take
+		// the stored session with them.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) {
+		return nil
+	}
+	if have.Excluded && d.cfg.Excluded(have.Meta.CWD) {
+		have.Path, have.Size, have.ModTime = source.Path, info.Size(), info.ModTime()
+		return d.db.Exclude(ctx, key, have)
+	}
+	// A plain file shorter than the offset was replaced, so start over. Compressed
+	// sizes say nothing about the offset, and compression keeps the same bytes.
+	if have.Path == source.Path && info.Size() < have.Offset && !source.Compressed {
+		if err = d.db.Replace(ctx, key); err != nil {
+			return err
+		}
+		have = local.Progress{}
+	}
+	offset, meta := have.Offset, have.Meta
+	step := local.Step{Path: source.Path, Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime()}
+	for {
+		records, next, err := collect.Read(source, offset, batchLines, &meta)
+		if err != nil {
+			return err
+		}
+		done := next == offset || (!source.Compressed && next >= info.Size())
+		switch {
+		case meta.CWD == "":
+			// The directory is unknown, and it may be an excluded one, so nothing is
+			// stored yet. Note the file's stat to leave it alone until it changes.
+			if len(records) > 0 || done {
+				step.Offset, step.Meta, step.Complete = have.Offset, have.Meta, true
+				return d.db.Commit(ctx, key, step)
+			}
+		case d.cfg.Excluded(meta.CWD):
+			return d.db.Exclude(ctx, key, local.Progress{Path: source.Path, Size: info.Size(), ModTime: info.ModTime(), Meta: meta})
+		default:
+			step.Offset, step.Meta, step.Complete = next, meta, done
+			step.Events = make([]store.Event, len(records))
+			for i, record := range records {
+				step.Events[i] = store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event}
+			}
+			if err = d.db.Commit(ctx, key, step); err != nil {
+				return err
+			}
+		}
+		if done {
+			return nil
+		}
+		offset = next
+	}
+}
+
+// recordManaged notes which sessions oneagent runs, and their status. Listing also
+// recovers any session whose worker has died.
+func (d *daemon) recordManaged(ctx context.Context) error {
+	sessions, err := d.sessions.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range sessions {
+		key := local.Key{Engine: s.Engine, NativeID: s.NativeID}
+		now := [2]string{s.ID, s.Status}
+		if s.NativeID == "" || d.managed[key] == now {
+			continue
+		}
+		if err = d.db.RecordManaged(ctx, key, s.ID, s.Status); err != nil {
+			return err
+		}
+		d.managed[key] = now
+	}
+	return nil
+}

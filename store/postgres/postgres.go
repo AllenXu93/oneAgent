@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 	PRIMARY KEY (machine, engine, native_id)
 );
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS effort text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS events (
 	id          bigserial PRIMARY KEY,
 	machine     text NOT NULL,
@@ -62,7 +65,15 @@ CREATE TABLE IF NOT EXISTS events (
 	output      text NOT NULL DEFAULT '',
 	UNIQUE (machine, engine, native_id, file_offset, idx)
 );
+ALTER TABLE events ADD COLUMN IF NOT EXISTS output_bytes int NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS is_error boolean NOT NULL DEFAULT false;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS summary text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS events_session ON events (machine, engine, native_id, id);
+CREATE TABLE IF NOT EXISTS machine_info (
+	machine    text PRIMARY KEY,
+	info       jsonb NOT NULL,
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS commands (
 	id          bigserial PRIMARY KEY,
 	machine     text NOT NULL,
@@ -126,15 +137,21 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, title, started_at, updated_at, state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO sessions (machine, engine, native_id, cwd, title, started_at, updated_at, state, model, effort, managed_id, status, owner)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11::text, ''), NULLIF($12::text, ''), $13)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = EXCLUDED.cwd,
 			state = EXCLUDED.state,
+			model = EXCLUDED.model,
+			effort = EXCLUDED.effort,
+			managed_id = EXCLUDED.managed_id,
+			status = EXCLUDED.status,
+			owner = EXCLUDED.owner,
 			title = CASE WHEN sessions.title = '' THEN EXCLUDED.title ELSE sessions.title END,
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
-		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Title), row.Started, row.Updated, row.State)
+		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Title), row.Started, row.Updated, row.State,
+		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner))
 	if err != nil {
 		return err
 	}
@@ -142,11 +159,11 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	for _, event := range events {
 		e := event.Event
 		batch.Queue(`
-			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, type, body, tool, call_id, input, output)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			ON CONFLICT (machine, engine, native_id, file_offset, idx) DO NOTHING`,
 			row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Type,
-			clean(e.Text), clean(e.Tool), clean(e.CallID), clean(string(e.Input)), clean(e.Output))
+			clean(e.Text), clean(e.Tool), clean(e.CallID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary))
 	}
 	if batch.Len() > 0 {
 		if err = tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -172,14 +189,32 @@ func (s *Store) DeleteSession(ctx context.Context, ref store.Ref) error {
 	return tx.Commit(ctx)
 }
 
-// SetManaged records that oneagent runs this session, and its current status.
-func (s *Store) SetManaged(ctx context.Context, ref store.Ref, managedID, status string) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE sessions SET managed_id = $4, status = $5
-		WHERE machine = $1 AND engine = $2 AND native_id = $3
-			AND (managed_id IS DISTINCT FROM $4 OR status IS DISTINCT FROM $5)`,
-		ref.Machine, ref.Engine, ref.NativeID, managedID, status)
+// WriteMachine stores what a machine reports about itself.
+func (s *Store) WriteMachine(ctx context.Context, machine string, info store.MachineInfo) error {
+	data, err := json.Marshal(info)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO machine_info (machine, info) VALUES ($1, $2::jsonb)
+		ON CONFLICT (machine) DO UPDATE SET info = EXCLUDED.info, updated_at = now()`, machine, string(data))
 	return err
+}
+
+// ReadMachine returns what a machine last reported.
+func (s *Store) ReadMachine(ctx context.Context, machine string) (store.MachineInfo, error) {
+	var info store.MachineInfo
+	var data []byte
+	var updated time.Time
+	err := s.pool.QueryRow(ctx, `SELECT info::text, updated_at FROM machine_info WHERE machine = $1`, machine).Scan(&data, &updated)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return info, fmt.Errorf("数据库里没有机器 %s 的信息：它的 daemon 还没有上报", machine)
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &info)
+	}
+	info.Updated = updated.UTC()
+	return info, err
 }
 
 // Heartbeat marks the machine online.
@@ -202,12 +237,13 @@ func (s *Store) Online(ctx context.Context, machine string) (bool, error) {
 }
 
 // The status of a session nobody manages is worked out after the query, from its state.
-const sessionColumns = `machine, engine, native_id, cwd, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, '')`
+const sessionColumns = `machine, engine, native_id, cwd, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner`
 
 func scanSession(row pgx.Row) (store.Session, error) {
 	var out store.Session
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status)
+	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner)
 	out.Address = out.Ref.String()
+	out.Status = store.NormalizeStatus(out.Status)
 	if out.Status == "" {
 		out.Status = store.CollectedStatus(out.State, out.Updated, time.Now())
 	}
@@ -252,7 +288,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		limit = "ORDER BY id DESC LIMIT $5"
 		args = append(args, tail)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, type, body, tool, call_id, input, output FROM events
+	rows, err := s.pool.Query(ctx, `SELECT id, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary FROM events
 		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id > $4 `+limit, args...)
 	if err != nil {
 		return nil, after, err
@@ -265,7 +301,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		var at *time.Time
 		var e engine.Event
 		var input string
-		if err = rows.Scan(&id, &at, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output); err != nil {
+		if err = rows.Scan(&id, &at, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary); err != nil {
 			return nil, after, err
 		}
 		if at != nil {

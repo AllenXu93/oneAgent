@@ -13,6 +13,6 @@ func ResetForTest(ctx context.Context, url string) error {
 		return err
 	}
 	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, `TRUNCATE machines, sessions, events, commands RESTART IDENTITY`)
+	_, err = conn.Exec(ctx, `TRUNCATE machines, machine_info, sessions, events, commands RESTART IDENTITY`)
 	return err
 }

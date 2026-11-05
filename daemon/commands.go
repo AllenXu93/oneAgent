@@ -1,0 +1,79 @@
+//go:build darwin || linux
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+// commandsOnce runs pending commands through the same session manager that the local
+// commands use, so a remote command behaves exactly like a local one. It does nothing
+// while the Sink is not open; the uploader opens it.
+func (d *daemon) commandsOnce(ctx context.Context) error {
+	d.mu.Lock()
+	source, _ := d.sink.(store.CommandSource)
+	d.mu.Unlock()
+	if source == nil {
+		return nil
+	}
+	for {
+		id, payload, err := source.Claim(ctx, d.cfg.Machine)
+		if err != nil {
+			return err
+		}
+		if id == 0 {
+			return nil
+		}
+		output, failure := d.execute(ctx, payload)
+		if err = source.Finish(ctx, id, output, failure); err != nil {
+			return err
+		}
+	}
+}
+
+// execute returns the command's result as the JSON the matching local command prints.
+func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure string) {
+	var command store.Command
+	if err := json.Unmarshal(payload, &command); err != nil {
+		return "", err.Error()
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var result any
+	var err error
+	switch command.Kind {
+	case "run":
+		if command.CWD == "" {
+			err = errors.New("跨机器 run 需要 --cwd")
+			break
+		}
+		result, err = d.sessions.Run(ctx, session.RunParams{
+			Engine: command.Engine, CWD: command.CWD, Model: command.Model, Effort: command.Effort,
+			Resume: command.Resume, Force: command.Force, Name: command.Name, Prompt: command.Prompt,
+		})
+	case "send":
+		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text, Model: command.Model, Effort: command.Effort})
+	case "compact":
+		result, err = d.sessions.Compact(ctx, command.ID)
+	case "stop":
+		result, err = d.sessions.Stop(ctx, command.ID)
+	default:
+		err = fmt.Errorf("不支持的跨机器命令: %q", command.Kind)
+	}
+	if err != nil {
+		return "", err.Error()
+	}
+	var out bytes.Buffer
+	if err = json.NewEncoder(&out).Encode(result); err != nil {
+		return "", err.Error()
+	}
+	return out.String(), ""
+}

@@ -1,0 +1,301 @@
+package local
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+var ctx = context.Background()
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(t.TempDir(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func events(texts ...string) []store.Event {
+	out := make([]store.Event, len(texts))
+	for i, text := range texts {
+		out[i] = store.Event{Offset: int64(i * 10), Event: engine.Event{Type: "user", Text: text}}
+	}
+	return out
+}
+
+func step(path string, offset int64, complete bool, texts ...string) Step {
+	return Step{
+		Path: path, Offset: offset, Meta: engine.SessionMeta{CWD: "/w", Title: "t", Model: "m1", Effort: "high", State: engine.StateDone},
+		Updated: time.Unix(100, 0), Events: events(texts...), Complete: complete, Size: 50, ModTime: time.Unix(100, 0),
+	}
+}
+
+var key = Key{Engine: "claude", NativeID: "s"}
+
+func texts(t *testing.T, s *Store) []string {
+	t.Helper()
+	got, _, err := s.ReadEvents(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, e := range got {
+		out = append(out, e.Text)
+	}
+	return out
+}
+
+func TestCommitIsIdempotentAndPartialUntilComplete(t *testing.T) {
+	s := open(t)
+	if err := s.Commit(ctx, key, step("/f", 20, false, "a", "b")); err != nil {
+		t.Fatal(err)
+	}
+	// Until a batch says the file was read to its end, the file still looks changed.
+	p := must(s.Progress(ctx))[key]
+	if p.Offset != 20 || p.Size != 0 || !p.ModTime.IsZero() {
+		t.Fatalf("progress = %+v", p)
+	}
+	// A repeated batch adds nothing.
+	if err := s.Commit(ctx, key, step("/f", 20, false, "a", "b")); err != nil {
+		t.Fatal(err)
+	}
+	next := step("/f", 30, true, "b", "c")
+	next.Events[0].Offset, next.Events[1].Offset = 10, 20
+	if err := s.Commit(ctx, key, next); err != nil {
+		t.Fatal(err)
+	}
+	if got := texts(t, s); len(got) != 3 || got[2] != "c" {
+		t.Fatalf("events = %v", got)
+	}
+	p = must(s.Progress(ctx))[key]
+	if p.Offset != 30 || p.Size != 50 || !p.ModTime.Equal(time.Unix(100, 0)) || p.Meta.Model != "m1" {
+		t.Fatalf("progress = %+v", p)
+	}
+	row, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"})
+	if err != nil || row.Model != "m1" || row.Effort != "high" || row.State != "done" || row.Status != "done" || row.Machine != "m" {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func TestReplaceAndExcludeQueueOneDelete(t *testing.T) {
+	s := open(t)
+	// A session never stored needs no remote delete.
+	if err := s.Exclude(ctx, Key{"claude", "never"}, Progress{Path: "/n", Meta: engine.SessionMeta{CWD: "/x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if out := must(s.Outbox(ctx)); len(out) != 0 {
+		t.Fatalf("outbox = %+v", out)
+	}
+	if err := s.Commit(ctx, key, step("/f", 20, true, "a", "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if out := must(s.Outbox(ctx)); len(out) != 1 || out[0].Key != key {
+		t.Fatalf("outbox = %+v", out)
+	}
+	if got := texts(t, s); len(got) != 0 {
+		t.Fatalf("events = %v", got)
+	}
+	if p := must(s.Progress(ctx))[key]; p.Offset != 0 || p.Size != 0 {
+		t.Fatalf("progress = %+v", p)
+	}
+	// Excluded: hidden everywhere, and only enough kept to skip the file.
+	if err := s.Commit(ctx, key, step("/f", 20, true, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Exclude(ctx, key, Progress{Path: "/f", Size: 7, ModTime: time.Unix(5, 0), Meta: engine.SessionMeta{CWD: "/w", Title: "secret"}}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := must(s.ListSessions(ctx, "", 10)); len(rows) != 0 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if _, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"}); err == nil {
+		t.Fatal("excluded session found")
+	}
+	if p := must(s.Progress(ctx))[key]; !p.Excluded || p.Meta.CWD != "/w" || p.Meta.Title != "" || p.Size != 7 {
+		t.Fatalf("progress = %+v", p)
+	}
+	if dirty := must(s.Dirty(ctx)); len(dirty) != 0 {
+		t.Fatalf("dirty = %+v", dirty)
+	}
+}
+
+// The uploader clears a row's changes only if no more arrived while it uploaded.
+func TestUploadedKeepsChangesMadeMeanwhile(t *testing.T) {
+	s := open(t)
+	if err := s.Commit(ctx, key, step("/f", 10, true, "a")); err != nil {
+		t.Fatal(err)
+	}
+	dirty := must(s.Dirty(ctx))
+	if len(dirty) != 1 {
+		t.Fatalf("dirty = %+v", dirty)
+	}
+	more := step("/f", 20, true, "b")
+	more.Events[0].Offset = 10
+	if err := s.Commit(ctx, key, more); err != nil {
+		t.Fatal(err)
+	}
+	_, last, err := s.EventsAfter(ctx, key, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Uploaded(ctx, dirty[0], last, true); err != nil {
+		t.Fatal(err)
+	}
+	again := must(s.Dirty(ctx))
+	if len(again) != 1 || again[0].Uploaded != last {
+		t.Fatalf("dirty after = %+v", again)
+	}
+	got, last2, err := s.EventsAfter(ctx, key, again[0].Uploaded, 10)
+	if err != nil || len(got) != 1 || got[0].Event.Text != "b" {
+		t.Fatalf("events after = %+v, %v", got, err)
+	}
+	if err = s.Uploaded(ctx, again[0], last2, true); err != nil {
+		t.Fatal(err)
+	}
+	if left := must(s.Dirty(ctx)); len(left) != 0 {
+		t.Fatalf("dirty = %+v", left)
+	}
+}
+
+func TestOwnerQueuesDeleteAndStaysThroughCollection(t *testing.T) {
+	s := open(t)
+	// Before the file is read the row is a placeholder: hidden, and not uploaded.
+	if err := s.SetOwner(ctx, "claude", "s", "senate"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := must(s.ListSessions(ctx, "", 10)); len(rows) != 0 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if dirty := must(s.Dirty(ctx)); len(dirty) != 0 {
+		t.Fatalf("dirty = %+v", dirty)
+	}
+	if err := s.Commit(ctx, key, step("/f", 10, true, "a")); err != nil {
+		t.Fatal(err)
+	}
+	dirty := must(s.Dirty(ctx))
+	if len(dirty) != 1 || dirty[0].Row.Owner != "senate" {
+		t.Fatalf("dirty = %+v", dirty)
+	}
+	// Running a queued delete starts the session over as unuploaded.
+	out := must(s.Outbox(ctx))
+	if len(out) != 1 {
+		t.Fatalf("outbox = %+v", out)
+	}
+	if err := s.Uploaded(ctx, dirty[0], 5, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Deleted(ctx, out[0]); err != nil {
+		t.Fatal(err)
+	}
+	if d := must(s.Dirty(ctx)); len(d) != 1 || d[0].Uploaded != 0 {
+		t.Fatalf("dirty = %+v", d)
+	}
+	// Setting the same owner again changes nothing.
+	if err := s.SetOwner(ctx, "claude", "s", "senate"); err != nil {
+		t.Fatal(err)
+	}
+	if out = must(s.Outbox(ctx)); len(out) != 0 {
+		t.Fatalf("outbox = %+v", out)
+	}
+}
+
+func TestManagedAndInfo(t *testing.T) {
+	s := open(t)
+	if err := s.Commit(ctx, key, step("/f", 10, true, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordManaged(ctx, key, "m1", "working"); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"})
+	if err != nil || row.ManagedID != "m1" || row.Status != "working" {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+	// The next collection keeps it.
+	if err = s.Commit(ctx, key, step("/f", 10, true)); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ = s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"}); row.ManagedID != "m1" {
+		t.Fatalf("row = %+v", row)
+	}
+
+	info := store.MachineInfo{CLIs: []store.CLI{{CLI: "claude", Installed: true}}, Models: map[string]engine.Catalog{"claude": {Source: "builtin"}}}
+	if err = s.SetInfo(ctx, info); err != nil {
+		t.Fatal(err)
+	}
+	got, text, err := s.PendingInfo(ctx)
+	if err != nil || text == "" || len(got.CLIs) != 1 {
+		t.Fatalf("pending = %+v %q %v", got, text, err)
+	}
+	if err = s.InfoUploaded(ctx, text); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetInfo(ctx, info); err != nil {
+		t.Fatal(err)
+	}
+	if _, text, _ = s.PendingInfo(ctx); text != "" {
+		t.Fatal("the same report is pending again")
+	}
+	info.CLIs[0].Version = "2"
+	if err = s.SetInfo(ctx, info); err != nil {
+		t.Fatal(err)
+	}
+	if _, text, _ = s.PendingInfo(ctx); text == "" {
+		t.Fatal("a changed report is not pending")
+	}
+}
+
+func TestReadEventsTailAndCursor(t *testing.T) {
+	s := open(t)
+	if err := s.Commit(ctx, key, step("/f", 30, true, "a", "b", "c")); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.Ref{Engine: "claude", NativeID: "s"}
+	tail, next, err := s.ReadEvents(ctx, ref, 0, 2)
+	if err != nil || len(tail) != 2 || tail[0].Text != "b" || tail[1].Text != "c" {
+		t.Fatalf("tail = %+v, %v", tail, err)
+	}
+	if rest, _, err := s.ReadEvents(ctx, ref, next, 0); err != nil || len(rest) != 0 {
+		t.Fatalf("after the cursor = %+v, %v", rest, err)
+	}
+}
+
+// A status stored by an earlier version reads as today's word.
+func TestIdleStatusReadsAsDone(t *testing.T) {
+	s := open(t)
+	if err := s.Commit(ctx, key, step("/f", 10, true, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE sessions SET status = 'idle'`); err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"})
+	if err != nil || row.Status != "done" {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+	if rows := must(s.ListSessions(ctx, "", 10)); len(rows) != 1 || rows[0].Status != "done" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if dirty := must(s.Dirty(ctx)); len(dirty) != 1 || dirty[0].Row.Status != "done" {
+		t.Fatalf("dirty = %+v", dirty)
+	}
+}

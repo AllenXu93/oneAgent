@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 // Session statuses.
@@ -160,6 +161,7 @@ func readSession(root, id string) (Session, error) {
 	if session.ID != id {
 		return session, errors.New("Session 元信息 ID 不匹配")
 	}
+	session.Status = store.NormalizeStatus(session.Status)
 	return session, nil
 }
 

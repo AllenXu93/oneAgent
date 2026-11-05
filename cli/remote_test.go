@@ -79,7 +79,7 @@ func TestRunOnAnotherMachine(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		stopped := make(chan error, 1)
 		go func() {
-			stopped <- daemon.Run(ctx, daemon.Options{Config: cfg, StateDir: h.state, WorkerArgs: []string{"__worker"}, Sink: db, Log: io.Discard})
+			stopped <- daemon.Run(ctx, daemon.Options{Config: cfg, StateDir: h.state, WorkerArgs: []string{"__worker"}, Open: func(context.Context) (store.Sink, error) { return keepOpen{db}, nil }, Log: io.Discard})
 		}()
 		defer func() {
 			cancel()

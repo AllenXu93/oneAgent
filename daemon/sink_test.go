@@ -1,0 +1,371 @@
+//go:build darwin || linux
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
+)
+
+var errDown = errors.New("sink down")
+
+func localKey(id string) local.Key { return local.Key{Engine: "claude", NativeID: id} }
+
+// flaky is a sink that can be made to fail, and that counts what it took in. before
+// failures are refused up front. after failures are applied and then reported as
+// lost, the way a network drop after a commit looks to the sender.
+type flaky struct {
+	*memstore.Store
+	mu        sync.Mutex
+	opens     int // Open fails this many more times
+	before    int
+	after     int
+	delivered map[string]int // events taken in, by position
+	deletes   []store.Ref
+}
+
+func newFlaky() *flaky {
+	return &flaky{Store: memstore.New(), delivered: map[string]int{}}
+}
+
+func (f *flaky) open(context.Context) (store.Sink, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.opens > 0 {
+		f.opens--
+		return nil, errDown
+	}
+	return keepOpen{f}, nil
+}
+
+func (f *flaky) WriteBatch(ctx context.Context, row store.Session, events []store.Event) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.before > 0 {
+		f.before--
+		return errDown
+	}
+	if err := f.Store.WriteBatch(ctx, row, events); err != nil {
+		return err
+	}
+	for _, e := range events {
+		f.delivered[fmt.Sprint(row.Ref, e.Offset, e.Index)]++
+	}
+	if f.after > 0 {
+		f.after--
+		return errDown
+	}
+	return nil
+}
+
+func (f *flaky) DeleteSession(ctx context.Context, ref store.Ref) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletes = append(f.deletes, ref)
+	return f.Store.DeleteSession(ctx, ref)
+}
+
+func (f *flaky) Claim(ctx context.Context, machine string) (int64, []byte, error) {
+	return f.Store.Claim(ctx, machine)
+}
+
+func (f *flaky) Finish(ctx context.Context, id int64, output, failure string) error {
+	return f.Store.Finish(ctx, id, output, failure)
+}
+
+// pending is whether the local store still has anything for the sink.
+func pending(t *testing.T, d *daemon) bool {
+	t.Helper()
+	dirty, err := d.db.Dirty(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbox, err := d.db.Outbox(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(dirty)+len(outbox) > 0
+}
+
+// writeSessions makes sessions of several sizes and returns every event text by session.
+func writeSessions(m *machine, count, lines int) map[string][]string {
+	want := map[string][]string{}
+	for i := 0; i < count; i++ {
+		id := fmt.Sprint("s", i)
+		var content strings.Builder
+		for j := 0; j < lines+i; j++ {
+			text := fmt.Sprint(id, " line ", j)
+			content.WriteString(claudeLine("/work", text))
+			want[id] = append(want[id], text)
+		}
+		m.writeClaude(id, content.String())
+	}
+	return want
+}
+
+func checkSink(t *testing.T, db store.Reader, machine string, want map[string][]string) {
+	t.Helper()
+	for id, texts := range want {
+		got := eventTexts(t, db, store.Ref{Machine: machine, Engine: "claude", NativeID: id})
+		if strings.Join(got, "\n") != strings.Join(texts, "\n") {
+			t.Errorf("%s: %d events, want %d", id, len(got), len(texts))
+		}
+	}
+}
+
+// A machine with no Sink collects into its local store. Giving it a Sink later uploads
+// everything that was collected.
+func TestSyncLocalOnlyThenSink(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	want := writeSessions(a, 3, uploadBatch/2)
+	a.sync()
+	checkSink(t, a.d.db, "a", want)
+	if !pending(t, a.d) {
+		t.Fatal("nothing waits for a sink")
+	}
+
+	sink := newFlaky()
+	a.sink = sink
+	a.d = a.newDaemon()
+	a.sync()
+	checkSink(t, sink, "a", want)
+	if pending(t, a.d) {
+		t.Fatal("still pending after the upload")
+	}
+	for key, n := range sink.delivered {
+		if n != 1 {
+			t.Errorf("%s delivered %d times", key, n)
+		}
+	}
+	// Idle passes send nothing more.
+	before := len(sink.delivered)
+	a.sync()
+	if len(sink.delivered) != before {
+		t.Fatal("an idle pass uploaded")
+	}
+}
+
+// The Sink going away at any point loses nothing and, apart from the batch whose
+// acknowledgement was lost, sends nothing twice. The daemon keeps collecting meanwhile.
+func TestSyncInterruptedSink(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	// More than one upload batch in a session, so a failure can fall between batches.
+	want := writeSessions(a, 4, uploadBatch+uploadBatch/2)
+	sink.opens, sink.before, sink.after = 2, 2, 1
+
+	ctx := context.Background()
+	if err := a.d.collect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for pass := 0; pending(t, a.d) || a.d.sink == nil; pass++ {
+		if pass > 20 {
+			t.Fatal("the upload never finished")
+		}
+		if err := a.d.upload(ctx); err != nil {
+			failures++
+		}
+		// Collection goes on while the sink is down.
+		if pass == 1 {
+			appendTo(t, a.cfg.Collect.Dirs["claude"]+"/projects/p/s0.jsonl", claudeLine("/work", "late"))
+			want["s0"] = append(want["s0"], "late")
+			if err := a.d.collect(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Two failed opens, two refused writes and one lost acknowledgement.
+	if failures != 5 {
+		t.Errorf("%d failed passes, want 5", failures)
+	}
+	checkSink(t, sink, "a", want)
+	resent := 0
+	for _, n := range sink.delivered {
+		if n > 1 {
+			resent += n - 1
+		}
+	}
+	if resent != uploadBatch {
+		t.Errorf("%d events sent twice, want the %d of the batch whose acknowledgement was lost", resent, uploadBatch)
+	}
+}
+
+// A daemon restarted while the Sink is down picks up from the local store.
+func TestSyncSinkDownAcrossRestart(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	want := writeSessions(a, 2, 30)
+	sink.opens = 1000
+	a.sync2(t)
+	a.d = a.newDaemon()
+	a.sync2(t)
+	sink.opens = 0
+	a.d.retryAt = a.d.retryAt.Add(-1)
+	a.sync()
+	checkSink(t, sink, "a", want)
+}
+
+// sync2 is a pass that expects the upload to fail.
+func (m *machine) sync2(t *testing.T) {
+	t.Helper()
+	if err := m.d.collect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.d.upload(context.Background()); err == nil {
+		t.Fatal("upload to a dead sink succeeded")
+	}
+}
+
+// With an owner the Sink gets the row and no events, and what it had before is removed.
+func TestOwnedSessionUploadsMetadataOnly(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	path := a.writeClaude("s1", claudeLine("/work", "one"))
+	a.writeClaude("s2", claudeLine("/work", "other"))
+	a.sync()
+	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+	if got := eventTexts(t, sink, ref); len(got) != 1 {
+		t.Fatalf("before the owner: %v", got)
+	}
+
+	if err := a.d.db.SetOwner(context.Background(), "claude", "s1", "senate"); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, path, claudeLine("/work", "two"))
+	a.sync()
+	a.sync()
+	row, err := sink.GetSession(context.Background(), ref)
+	if err != nil || row.Owner != "senate" || row.CWD != "/work" {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+	if got := eventTexts(t, sink, ref); len(got) != 0 {
+		t.Fatalf("the owned session's events were uploaded: %v", got)
+	}
+	// Others are untouched, and the owned session stays readable locally.
+	if got := eventTexts(t, sink, store.Ref{Machine: "a", Engine: "claude", NativeID: "s2"}); len(got) != 1 {
+		t.Fatalf("other session: %v", got)
+	}
+	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "one,two" {
+		t.Fatalf("local events = %v", got)
+	}
+
+	// The host may be told about the session before its file has been read.
+	if err = a.d.db.SetOwner(context.Background(), "claude", "s3", "senate"); err != nil {
+		t.Fatal(err)
+	}
+	a.writeClaude("s3", claudeLine("/work", "early"))
+	a.sync()
+	row, err = sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s3"})
+	if err != nil || row.Owner != "senate" {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+	if got := eventTexts(t, sink, store.Ref{Machine: "a", Engine: "claude", NativeID: "s3"}); len(got) != 0 {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+// Managed status and model go out with the row, with no separate call.
+func TestRowCarriesModelAndManaged(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	const line = `{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"model":"claude-x","stop_reason":"end_turn","content":[{"type":"text","text":"hi"}]}}` + "\n"
+	a.writeClaude("s1", line)
+	a.sync()
+	row, err := sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"})
+	if err != nil || row.Model != "claude-x" || row.State != "done" || row.Status != "done" {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), "m1", "working"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	row, err = sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"})
+	if err != nil || row.ManagedID != "m1" || row.Status != "working" {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+}
+
+// The CLI list and models go up when they change, and not otherwise.
+func TestMachineInfoUploadsOnChange(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	ctx := context.Background()
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	first, err := sink.ReadMachine(ctx, "a")
+	if err != nil || len(first.Models) == 0 {
+		t.Fatalf("info = %+v, %v", first, err)
+	}
+	if err = a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, text, err := a.d.db.PendingInfo(ctx); err != nil || text != "" {
+		t.Fatalf("unchanged info is pending: %q %v", text, err)
+	}
+}
+
+// With ONEAGENT_REAL_CLAUDE set to a Claude config directory (read only), the same
+// interruption on real sessions: whatever the local store holds, the sink ends with.
+func TestSyncInterruptedSinkOnRealSessions(t *testing.T) {
+	dir := os.Getenv("ONEAGENT_REAL_CLAUDE")
+	if dir == "" {
+		t.Skip("ONEAGENT_REAL_CLAUDE not set")
+	}
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	a.cfg.Collect.Dirs["claude"] = dir
+	a.d.cfg = a.cfg
+	sink.opens, sink.before, sink.after = 3, 5, 3
+	ctx := context.Background()
+	if err := a.d.collect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	for pass := 0; pending(t, a.d) || a.d.sink == nil; pass++ {
+		if pass > 100 {
+			t.Fatal("the upload never finished")
+		}
+		if a.d.upload(ctx) != nil {
+			failures++
+		}
+	}
+	rows, err := a.d.db.ListSessions(ctx, "", 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, row := range rows {
+		local, _, err := a.d.db.ReadEvents(ctx, localRef(row.NativeID), 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remote, _, err := sink.ReadEvents(ctx, store.Ref{Machine: "a", Engine: "claude", NativeID: row.NativeID}, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(local) != len(remote) {
+			t.Errorf("%s: %d events locally, %d in the sink", row.NativeID, len(local), len(remote))
+		}
+		total += len(local)
+	}
+	resent := 0
+	for _, n := range sink.delivered {
+		resent += n - 1
+	}
+	t.Logf("%d sessions, %d events, %d failed passes, %d events sent twice (lost acknowledgements)", len(rows), total, failures, resent)
+	if len(sink.delivered) != total {
+		t.Errorf("sink took %d distinct events, local store has %d", len(sink.delivered), total)
+	}
+}

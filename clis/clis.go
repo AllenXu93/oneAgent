@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 // ModelsParams names a CLI by its engine ID, such as "pi".
@@ -34,4 +35,24 @@ func Models(ctx context.Context, p ModelsParams) (ModelList, error) {
 		catalog.Models = []engine.Model{}
 	}
 	return ModelList{CLI: driver.ID(), Catalog: catalog}, nil
+}
+
+// Machine is what a daemon reports about this machine: the installed CLIs and the
+// models each one offers. It runs the CLIs, so it is slow, and the daemon calls it
+// only now and then.
+func Machine(ctx context.Context) (store.MachineInfo, error) {
+	infos, err := List(ctx, ListParams{})
+	if err != nil {
+		return store.MachineInfo{}, err
+	}
+	report := store.MachineInfo{CLIs: []store.CLI{}, Models: map[string]engine.Catalog{}}
+	for _, info := range infos {
+		report.CLIs = append(report.CLIs, store.CLI{CLI: info.CLI, Name: info.Name, Installed: info.Installed, Path: info.Path, Version: info.Version})
+		models, err := Models(ctx, ModelsParams{Name: info.CLI})
+		if err != nil {
+			return report, err
+		}
+		report.Models[info.CLI] = models.Catalog
+	}
+	return report, nil
 }

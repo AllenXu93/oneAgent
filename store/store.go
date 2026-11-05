@@ -69,19 +69,70 @@ func CollectedStatus(state string, updated, now time.Time) string {
 	return StatusDone
 }
 
+// NormalizeStatus maps a status stored by an earlier version to today's word: what was
+// "idle" is "done". Whoever reads a stored status passes it through here.
+func NormalizeStatus(status string) string {
+	if status == "idle" {
+		return StatusDone
+	}
+	return status
+}
+
 // Session is a session row. Status is the managed status when oneagent runs the
-// session, otherwise CollectedStatus of State.
+// session, otherwise CollectedStatus of State. A row written to a Sink carries only
+// the managed status, so the reader works out the other from the file's age.
 type Session struct {
 	Ref
-	Address   string     `json:"address"`
-	CWD       string     `json:"cwd"`
-	Title     string     `json:"title,omitempty"`
-	Started   *time.Time `json:"started_at,omitempty"`
-	Updated   time.Time  `json:"updated_at"`
-	ManagedID string     `json:"managed_id,omitempty"`
+	Address string     `json:"address"`
+	CWD     string     `json:"cwd"`
+	Title   string     `json:"title,omitempty"`
+	Started *time.Time `json:"started_at,omitempty"`
+	Updated time.Time  `json:"updated_at"`
+	// Model and Effort are the latest the session's file shows.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	// ManagedID is set when oneagent runs the session.
+	ManagedID string `json:"managed_id,omitempty"`
 	// State is what the driver read from the file; see engine.SessionMeta.
 	State  string `json:"state,omitempty"`
 	Status string `json:"status"`
+	// Owner names the host that keeps this session's content itself, such as "senate".
+	// A Sink gets the row and no events for an owned session.
+	Owner string `json:"owner,omitempty"`
+}
+
+// ParseLocalRef reads engine:native_id, the way a session collected on this machine is
+// named. Its machine is empty.
+func ParseLocalRef(text string) (Ref, error) {
+	id, native, ok := strings.Cut(text, ":")
+	if !ok || id == "" || native == "" {
+		return Ref{}, fmt.Errorf("采集的 Session 的写法是 engine:native_id，收到 %q", text)
+	}
+	if _, err := engine.Lookup(id); err != nil {
+		return Ref{}, err
+	}
+	return Ref{Engine: id, NativeID: native}, nil
+}
+
+// IsLocalRef reports whether text names a collected session, not a managed one: a
+// managed session's ID has no colon.
+func IsLocalRef(text string) bool { return strings.Contains(text, ":") }
+
+// CLI is an agent CLI on a machine.
+type CLI struct {
+	CLI       string `json:"cli"`
+	Name      string `json:"name"`
+	Installed bool   `json:"installed"`
+	Path      string `json:"path,omitempty"`
+	Version   string `json:"version,omitempty"`
+}
+
+// MachineInfo is what a machine reports about itself: its CLIs, and the models each
+// installed CLI offers by engine ID. Updated is set by whoever reads it.
+type MachineInfo struct {
+	CLIs    []CLI                     `json:"clis"`
+	Models  map[string]engine.Catalog `json:"models"`
+	Updated time.Time                 `json:"updated_at,omitzero"`
 }
 
 // Event is an event with its position in the session's file.
@@ -98,7 +149,7 @@ type Sink interface {
 	Heartbeat(ctx context.Context, machine string) error
 	WriteBatch(ctx context.Context, row Session, events []Event) error
 	DeleteSession(ctx context.Context, ref Ref) error
-	SetManaged(ctx context.Context, ref Ref, managedID, status string) error
+	WriteMachine(ctx context.Context, machine string, info MachineInfo) error
 }
 
 // CommandSource is optional for a Sink. Only a backend that queues commands for
@@ -108,13 +159,20 @@ type CommandSource interface {
 	Finish(ctx context.Context, id int64, output, failure string) error
 }
 
+// Reader is what the commands that list and read sessions need. Both the shared
+// database and a machine's local store provide it.
+type Reader interface {
+	ListSessions(ctx context.Context, machine string, limit int) ([]Session, error)
+	GetSession(ctx context.Context, ref Ref) (Session, error)
+	ReadEvents(ctx context.Context, ref Ref, after int64, tail int) ([]engine.Event, int64, error)
+}
+
 // Store is everything the standalone tool needs from its shared database.
 type Store interface {
 	Sink
 	CommandSource
-	ListSessions(ctx context.Context, machine string, limit int) ([]Session, error)
-	GetSession(ctx context.Context, ref Ref) (Session, error)
-	ReadEvents(ctx context.Context, ref Ref, after int64, tail int) ([]engine.Event, int64, error)
+	Reader
+	ReadMachine(ctx context.Context, machine string) (MachineInfo, error)
 	Online(ctx context.Context, machine string) (bool, error)
 	Enqueue(ctx context.Context, machine string, payload any) (int64, error)
 	Result(ctx context.Context, id int64) (output, failure string, done bool, err error)

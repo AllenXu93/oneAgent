@@ -23,6 +23,13 @@ type event struct {
 	event  engine.Event
 }
 
+// position is where an event sits in its session's file.
+type position struct {
+	ref    store.Ref
+	offset int64
+	index  int
+}
+
 type command struct {
 	machine, output, failure string
 	payload                  []byte
@@ -34,13 +41,15 @@ type Store struct {
 	mu       sync.Mutex
 	seen     map[string]time.Time
 	sessions map[store.Ref]store.Session
+	machines map[string]store.MachineInfo
 	events   []event
+	seenAt   map[position]bool
 	commands []*command
 }
 
 // New returns an empty store.
 func New() *Store {
-	return &Store{seen: map[string]time.Time{}, sessions: map[store.Ref]store.Session{}}
+	return &Store{seen: map[string]time.Time{}, sessions: map[store.Ref]store.Session{}, machines: map[string]store.MachineInfo{}, seenAt: map[position]bool{}}
 }
 
 func (s *Store) Close() {}
@@ -73,14 +82,12 @@ func (s *Store) WriteBatch(_ context.Context, row store.Session, events []store.
 		if old.Updated.After(row.Updated) {
 			row.Updated = old.Updated
 		}
-		row.ManagedID, row.Status = old.ManagedID, old.Status
 	}
 	s.sessions[row.Ref] = row
 	for _, e := range events {
-		duplicate := slices.ContainsFunc(s.events, func(have event) bool {
-			return have.ref == row.Ref && have.offset == e.Offset && have.index == e.Index
-		})
-		if !duplicate {
+		key := position{row.Ref, e.Offset, e.Index}
+		if !s.seenAt[key] {
+			s.seenAt[key] = true
 			s.events = append(s.events, event{id: int64(len(s.events) + 1), ref: row.Ref, offset: e.Offset, index: e.Index, event: e.Event})
 		}
 	}
@@ -93,24 +100,34 @@ func (s *Store) DeleteSession(_ context.Context, ref store.Ref) error {
 	delete(s.sessions, ref)
 	for i := range s.events {
 		if s.events[i].ref == ref {
+			delete(s.seenAt, position{ref, s.events[i].offset, s.events[i].index})
 			s.events[i].ref = store.Ref{}
 		}
 	}
 	return nil
 }
 
-func (s *Store) SetManaged(_ context.Context, ref store.Ref, managedID, status string) error {
+func (s *Store) WriteMachine(_ context.Context, machine string, info store.MachineInfo) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if row, ok := s.sessions[ref]; ok {
-		row.ManagedID, row.Status = managedID, status
-		s.sessions[ref] = row
-	}
+	info.Updated = time.Now().UTC()
+	s.machines[machine] = info
 	return nil
+}
+
+func (s *Store) ReadMachine(_ context.Context, machine string) (store.MachineInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info, ok := s.machines[machine]
+	if !ok {
+		return info, fmt.Errorf("数据库里没有机器 %s 的信息", machine)
+	}
+	return info, nil
 }
 
 // withStatus fills the status of a session nobody manages, like store/postgres.
 func withStatus(row store.Session) store.Session {
+	row.Status = store.NormalizeStatus(row.Status)
 	if row.Status == "" {
 		row.Status = store.CollectedStatus(row.State, row.Updated, time.Now())
 	}

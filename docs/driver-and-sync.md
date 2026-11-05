@@ -241,6 +241,8 @@ machine(key, value, dirty)                      -- engines 和 models
 
 - **collector：** 读新增内容，把事件和 `read_offset` 放在同一个事务里提交。替代现在的 `collect.json`，旧文件启动时删除。重新采集不会造成重复，因为事件键不变。
 - **uploader：** 对每个有新内容的 session，取 `seq > uploaded_seq` 的事件发给 Sink，成功后才前进。重传由 Sink 按（机器、引擎、原生 ID、偏移、序号）去重。
+- **实现与上面的差别：** `events.offset` 列叫 `file_offset`（`offset` 是 SQL 关键字）；`sessions` 多一列 `excluded`，被排除的 session 只留路径和 stat，用来在文件变化前跳过它；`row_dirty` 是计数，uploader 只在计数没变时才清零，所以上传期间的改动不会丢；`cwd` 为空的行是占位（`SetOwner` 或托管状态先于文件被采集到），列表和上传都跳过它。`events` 多存 `output_bytes`、`is_error`、`summary`，Postgres 同样新增这三列，否则远程的默认视图分不出失败的工具调用。
+- **旧状态：** 以前存下的状态 `idle` 读出来就是 `done`（`store.NormalizeStatus`）。
 - **文件被替换或目录被排除：** 同一个事务里删除本地事件、写一条 `outbox`，uploader 按顺序执行远程删除。
 - **保留：** CLI 清理自己的旧文件后，本地库和远程的内容都保留。只有文件被替换（变短）才算删除，文件消失不算。
 

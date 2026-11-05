@@ -19,18 +19,18 @@ import (
 )
 
 // sessionCommand runs the commands that act on one session or list them.
-func sessionCommand(args []string, opts *options, stdout io.Writer) error {
+func sessionCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return flag.ErrHelp
 	}
 	name, rest := args[0], args[1:]
 	switch name {
 	case "list":
-		return listCommand(rest, opts, stdout)
+		return listCommand(rest, opts, stdout, stderr)
 	case "show":
-		return showCommand(rest, opts, stdout)
+		return showCommand(rest, opts, stdout, stderr)
 	case "read":
-		return readCommand(rest, opts, stdout)
+		return readCommand(rest, opts, stdout, stderr)
 	case "send":
 		return sendCommand(rest, opts, stdout)
 	case "set":
@@ -111,11 +111,12 @@ func readPrompt(args []string, file string) (string, error) {
 	return "", errors.New("需要且仅接受一段任务文本")
 }
 
-func listCommand(args []string, opts *options, stdout io.Writer) error {
+func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("session list", opts)
+	all := fs.Bool("all", false, "加上本机采集到的 session")
 	remote := fs.Bool("remote", false, "查数据库")
 	machine := fs.String("machine", "", "只看这台机器（配合 --remote）")
-	limit := fs.Int("limit", 100, "最多多少条（配合 --remote）")
+	limit := fs.Int("limit", 100, "最多多少条（配合 --all 或 --remote）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -124,6 +125,12 @@ func listCommand(args []string, opts *options, stdout io.Writer) error {
 	}
 	if *machine != "" && !*remote {
 		return errors.New("--machine 需要配合 --remote")
+	}
+	if *all && *remote {
+		return errors.New("--all 和 --remote 只能选一个")
+	}
+	if *all {
+		return listAll(*limit, opts, stdout, stderr)
 	}
 	if *remote {
 		return listRemote(*machine, *limit, opts, stdout)
@@ -147,7 +154,7 @@ func listCommand(args []string, opts *options, stdout io.Writer) error {
 	return table.Flush()
 }
 
-func showCommand(args []string, opts *options, stdout io.Writer) error {
+func showCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("session show", opts)
 	remote := fs.Bool("remote", false, "查数据库，S 写成 machine:engine:native_id")
 	if err := fs.Parse(args); err != nil {
@@ -158,6 +165,9 @@ func showCommand(args []string, opts *options, stdout io.Writer) error {
 	}
 	if *remote {
 		return showRemote(fs.Arg(0), opts, stdout)
+	}
+	if store.IsLocalRef(fs.Arg(0)) {
+		return showLocal(fs.Arg(0), opts, stdout, stderr)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {
@@ -170,7 +180,7 @@ func showCommand(args []string, opts *options, stdout io.Writer) error {
 	return output(found, opts, stdout)
 }
 
-func readCommand(args []string, opts *options, stdout io.Writer) error {
+func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	fs := newFlags("session read", opts)
 	tail := fs.Int("tail", 0, "只看最后 N 条")
 	after := fs.Int64("after", 0, "从上次的 next_cursor 继续")
@@ -195,6 +205,9 @@ func readCommand(args []string, opts *options, stdout io.Writer) error {
 	}
 	if *remote {
 		return readRemote(fs.Arg(0), *after, *tail, view, opts, stdout)
+	}
+	if store.IsLocalRef(fs.Arg(0)) {
+		return readLocal(fs.Arg(0), *after, *tail, view, opts, stdout, stderr)
 	}
 	manager, err := newManager(opts, false)
 	if err != nil {

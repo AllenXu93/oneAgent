@@ -34,13 +34,21 @@ type ListParams struct {
 	Limit   int
 }
 
+// List, Get and Read take any store.Reader, so they also serve the sessions collected
+// on this machine from its local store.
+
 // List returns the sessions the machines' daemons collected, newest first.
-func List(ctx context.Context, db store.Store, p ListParams) ([]store.Session, error) {
+func List(ctx context.Context, db store.Reader, p ListParams) ([]store.Session, error) {
 	return db.ListSessions(ctx, p.Machine, p.Limit)
 }
 
+// Machine returns what a machine's daemon last reported about its CLIs and their models.
+func Machine(ctx context.Context, db store.Store, machine string) (store.MachineInfo, error) {
+	return db.ReadMachine(ctx, machine)
+}
+
 // Get returns one collected session.
-func Get(ctx context.Context, db store.Store, ref store.Ref) (store.Session, error) {
+func Get(ctx context.Context, db store.Reader, ref store.Ref) (store.Session, error) {
 	return db.GetSession(ctx, ref)
 }
 
@@ -54,7 +62,7 @@ type ReadParams struct {
 
 // Read returns a page of a collected session's transcript in a view. Tail counts the
 // stored events, before the view leaves some out.
-func Read(ctx context.Context, db store.Store, p ReadParams) (store.Transcript, error) {
+func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript, error) {
 	row, err := db.GetSession(ctx, p.Ref)
 	if err != nil {
 		return store.Transcript{}, err

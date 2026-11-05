@@ -71,11 +71,22 @@ func cliListCommand(args []string, opts *options, stdout io.Writer) error {
 	fs := newFlags("cli list", opts)
 	all := fs.Bool("all", false, "也列出没安装的，并显示安装命令")
 	check := fs.Bool("check", false, "查最新版本（要访问网络）")
+	remote := fs.Bool("remote", false, "查另一台机器的 daemon 上报的 CLI 和模型")
+	machine := fs.String("machine", "", "机器名（配合 --remote）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("cli list 不接受位置参数")
+	}
+	if *remote || *machine != "" {
+		if !*remote || *machine == "" {
+			return errors.New("--remote 和 --machine 要一起用")
+		}
+		if *all || *check {
+			return errors.New("--remote 不能和 --all、--check 一起用：对方只上报已安装的 CLI")
+		}
+		return listRemoteCLIs(*machine, opts, stdout)
 	}
 	infos, err := clis.List(context.Background(), clis.ListParams{All: *all, Check: *check})
 	if err != nil {

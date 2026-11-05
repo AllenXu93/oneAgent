@@ -14,12 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/internal/storetest"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
 )
 
 // A worker started by a session manager is this test binary run again.
@@ -37,7 +39,7 @@ func TestMain(m *testing.M) {
 
 type machine struct {
 	t     *testing.T
-	db    store.Store
+	sink  store.Sink // nil: local only
 	d     *daemon
 	state string
 	cfg   config.Config
@@ -50,14 +52,38 @@ func (m *machine) newDaemon() *daemon {
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	d, err := newDaemon(Options{Config: m.cfg, StateDir: m.state, WorkerArgs: []string{"__worker"}, Sink: m.db, Log: io.Discard}, sessions)
+	db, err := local.Open(sessions.Root(), m.cfg.Machine)
 	if err != nil {
 		m.t.Fatal(err)
 	}
+	m.t.Cleanup(db.Close)
+	opts := Options{Config: m.cfg, StateDir: m.state, WorkerArgs: []string{"__worker"}, Log: io.Discard}
+	if m.sink != nil {
+		opts.Open = func(context.Context) (store.Sink, error) { return keepOpen{m.sink}, nil }
+		if f, ok := m.sink.(*flaky); ok {
+			opts.Open = f.open
+		}
+	}
+	d := newDaemon(opts, sessions, db)
+	d.retryMin, d.retryMax = 0, 0
 	return d
 }
 
-func newMachine(t *testing.T, db store.Store, name string) *machine {
+// keepOpen lets a test sink outlive the daemon, which closes the Sink it opened.
+type keepOpen struct{ store.Sink }
+
+func (keepOpen) Close() {}
+
+// Claim and Finish are the CommandSource of the sink that is wrapped, if it has one.
+func (k keepOpen) Claim(ctx context.Context, machine string) (int64, []byte, error) {
+	return k.Sink.(store.CommandSource).Claim(ctx, machine)
+}
+
+func (k keepOpen) Finish(ctx context.Context, id int64, output, failure string) error {
+	return k.Sink.(store.CommandSource).Finish(ctx, id, output, failure)
+}
+
+func newMachine(t *testing.T, sink store.Sink, name string) *machine {
 	t.Helper()
 	base, err := os.MkdirTemp("", "oa")
 	if err != nil {
@@ -66,11 +92,11 @@ func newMachine(t *testing.T, db store.Store, name string) *machine {
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	var cfg config.Config
 	cfg.Machine = name
-	cfg.Collect.Dirs = map[string]string{"claude": filepath.Join(base, "claude"), "codex": filepath.Join(base, "codex"), "agy": filepath.Join(base, "agy")}
+	cfg.Collect.Dirs = map[string]string{"claude": filepath.Join(base, "claude"), "codex": filepath.Join(base, "codex"), "agy": filepath.Join(base, "agy"), "pi": filepath.Join(base, "pi")}
 	cfg.Collect.ExcludeDirs = []string{"/private-work"}
-	cfg.Remote.AcceptCommands = true
+	cfg.Remote.AcceptCommands = sink != nil
 	state := filepath.Join(base, "state")
-	m := &machine{t: t, db: db, state: state, cfg: cfg}
+	m := &machine{t: t, sink: sink, state: state, cfg: cfg}
 	m.d = m.newDaemon()
 	return m
 }
@@ -87,10 +113,31 @@ func (m *machine) writeClaude(id, content string) string {
 	return path
 }
 
+func appendTo(t *testing.T, path, content string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sync is one collection pass and one upload pass.
 func (m *machine) sync() {
 	m.t.Helper()
-	if err := m.d.syncOnce(context.Background()); err != nil {
+	ctx := context.Background()
+	if err := m.d.collect(ctx); err != nil {
 		m.t.Fatal(err)
+	}
+	if m.sink != nil {
+		if err := m.d.upload(ctx); err != nil {
+			m.t.Fatal(err)
+		}
 	}
 }
 
@@ -98,7 +145,7 @@ func claudeLine(cwd, text string) string {
 	return `{"type":"user","timestamp":"2024-01-01T10:00:00Z","cwd":"` + cwd + `","message":{"content":"` + text + `"}}` + "\n"
 }
 
-func eventTexts(t *testing.T, db store.Store, ref store.Ref) []string {
+func eventTexts(t *testing.T, db store.Reader, ref store.Ref) []string {
 	t.Helper()
 	events, _, err := db.ReadEvents(context.Background(), ref, 0, 0)
 	if err != nil {
@@ -110,6 +157,9 @@ func eventTexts(t *testing.T, db store.Store, ref store.Ref) []string {
 	}
 	return texts
 }
+
+// localRef names a session in the machine's own store, which ignores the machine.
+func localRef(id string) store.Ref { return store.Ref{Engine: "claude", NativeID: id} }
 
 func TestCollectFromTwoMachines(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db store.Store, _ string) { testCollectFromTwoMachines(t, db) })
@@ -143,6 +193,9 @@ func testCollectFromTwoMachines(t *testing.T, db store.Store) {
 	if _, err = db.GetSession(ctx, store.Ref{Machine: "a", Engine: "claude", NativeID: "hidden"}); err == nil {
 		t.Fatal("excluded session reached the database")
 	}
+	if _, err = a.d.db.GetSession(ctx, localRef("hidden")); err == nil {
+		t.Fatal("excluded session is in the local store")
+	}
 	if online, err := db.Online(ctx, "a"); err != nil || !online {
 		t.Fatalf("online = %v, %v", online, err)
 	}
@@ -161,35 +214,25 @@ func testSyncIsIncrementalAndSurvivesRestart(t *testing.T, db store.Store) {
 	a.sync()
 	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
 
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.WriteString(claudeLine("/work", "two")); err != nil {
-		t.Fatal(err)
-	}
-	if err = f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	appendTo(t, path, claudeLine("/work", "two"))
 	a.sync()
 	a.sync()
-	// A daemon restarted with an old offset rewrites events; they must not double.
-	a.d.files["claude/s1"].Offset = 0
-	a.d.files["claude/s1"].Size = 0
+	// A restart carries on from the stored offset and uploads nothing twice.
+	a.d = a.newDaemon()
+	appendTo(t, path, claudeLine("/work", "three"))
 	a.sync()
-	restarted := a.newDaemon()
-	if restarted.files["claude/s1"] == nil {
-		t.Fatal("state was not saved")
-	}
-	if got := eventTexts(t, db, ref); strings.Join(got, ",") != "one,two" {
+	if got := eventTexts(t, db, ref); strings.Join(got, ",") != "one,two,three" {
 		t.Fatalf("events = %v", got)
+	}
+	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "one,two,three" {
+		t.Fatalf("local events = %v", got)
 	}
 	// Cursors and tail read the same order.
 	events, next, err := db.ReadEvents(context.Background(), ref, 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Text != "two" {
+	if len(events) != 1 || events[0].Text != "three" {
 		t.Fatalf("tail = %+v", events)
 	}
 	if events, _, err = db.ReadEvents(context.Background(), ref, next, 0); err != nil || len(events) != 0 {
@@ -206,20 +249,116 @@ func testReplacedFileAndNewExclusionClearRows(t *testing.T, db store.Store) {
 	a.writeClaude("s1", claudeLine("/work", "a much longer first version")+claudeLine("/work", "second line"))
 	a.sync()
 	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+	// The file shrank: it was replaced, so the old events go locally and remotely.
 	a.writeClaude("s1", claudeLine("/work", "new"))
 	a.sync()
 	if got := eventTexts(t, db, ref); strings.Join(got, ",") != "new" {
 		t.Fatalf("events = %v", got)
 	}
+	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "new" {
+		t.Fatalf("local events = %v", got)
+	}
+	// An excluded directory behaves the same, once the file changes.
 	a.cfg.Collect.ExcludeDirs = []string{"/work"}
 	a.d.cfg = a.cfg
-	a.d.files["claude/s1"].Size = 0
+	appendTo(t, a.writeClaude("s1", claudeLine("/work", "new")), claudeLine("/work", "more"))
 	a.sync()
 	if got := eventTexts(t, db, ref); len(got) != 0 {
 		t.Fatalf("events = %v", got)
 	}
 	if _, err := db.GetSession(context.Background(), ref); err == nil {
 		t.Fatal("session row remains")
+	}
+	if _, err := a.d.db.GetSession(context.Background(), localRef("s1")); err == nil {
+		t.Fatal("local session row remains")
+	}
+	// Excluded stays excluded when the file grows again, and nothing is uploaded.
+	appendTo(t, a.writeClaude("s1", claudeLine("/work", "new")), claudeLine("/work", "yet more"))
+	a.sync()
+	if got := eventTexts(t, db, ref); len(got) != 0 {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+// A CLI that deletes its old files leaves the stored session alone.
+func TestVanishedFileKeepsItsData(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+		a := newMachine(t, db, "a")
+		path := a.writeClaude("s1", claudeLine("/work", "one"))
+		a.sync()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		a.d = a.newDaemon()
+		a.sync()
+		ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+		if got := eventTexts(t, db, ref); strings.Join(got, ",") != "one" {
+			t.Fatalf("remote events = %v", got)
+		}
+		if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "one" {
+			t.Fatalf("local events = %v", got)
+		}
+	})
+}
+
+// A file whose size and time are as recorded is not opened: one stat is all it costs.
+func TestUnchangedFileIsNotRead(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	path := a.writeClaude("s1", claudeLine("/work", "one"))
+	a.sync()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same size and time, other content: only reading it would show.
+	if err = os.WriteFile(path, []byte(strings.Replace(claudeLine("/work", "one"), "one", "two", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "one" {
+		t.Fatalf("events = %v", got)
+	}
+}
+
+// Sessions with thousands of lines are stored in batches, and a restart in the middle
+// of one carries on from the last committed batch.
+func TestLargeFileIsBatched(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	var content strings.Builder
+	const lines = 3*batchLines + 7
+	for i := 0; i < lines; i++ {
+		content.WriteString(claudeLine("/work", fmt.Sprint("line ", i)))
+	}
+	path := a.writeClaude("big", content.String())
+	// What a daemon killed after its first batch leaves: that batch, not marked complete.
+	source := collect.Source{Engine: "claude", NativeID: "big", Path: path}
+	var meta collect.Meta
+	records, next, err := collect.Read(source, 0, batchLines, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := local.Step{Path: path, Offset: next, Meta: meta, Updated: time.Now()}
+	for _, r := range records {
+		step.Events = append(step.Events, store.Event{Offset: r.Offset, Index: r.Index, Event: r.Event})
+	}
+	if err = a.d.db.Commit(context.Background(), local.Key{Engine: "claude", NativeID: "big"}, step); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	events, _, err := a.d.db.ReadEvents(context.Background(), localRef("big"), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != lines {
+		t.Fatalf("%d events, want %d", len(events), lines)
+	}
+	for i, e := range events {
+		if e.Text != fmt.Sprint("line ", i) {
+			t.Fatalf("event %d = %q", i, e.Text)
+		}
 	}
 }
 
@@ -327,7 +466,7 @@ func TestRemoteCommands(t *testing.T) {
 }
 
 // The daemon uploads the state the driver read, and the listing turns it into a status
-// using the file's age.
+// using the file's age. The same holds for the local store.
 func TestCollectedStatusReachesTheListing(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
 		a := newMachine(t, db, "a")
@@ -336,13 +475,12 @@ func TestCollectedStatusReachesTheListing(t *testing.T) {
 		const running = `{"type":"user","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"content":"go"}}` + "\n"
 		a.writeClaude("asking", asking)
 		a.writeClaude("finished", finished)
-		fresh := a.writeClaude("fresh", running)
+		a.writeClaude("fresh", running)
 		stale := a.writeClaude("stale", running)
 		old := time.Now().Add(-time.Hour)
 		if err := os.Chtimes(stale, old, old); err != nil {
 			t.Fatal(err)
 		}
-		_ = fresh
 		a.sync()
 		want := map[string]string{"asking": "waiting", "finished": "done", "fresh": "working", "stale": "interrupted"}
 		for id, status := range want {
@@ -350,6 +488,30 @@ func TestCollectedStatusReachesTheListing(t *testing.T) {
 			if err != nil || got.Status != status {
 				t.Errorf("%s: status %q, want %q (%v)", id, got.Status, status, err)
 			}
+			got, err = a.d.db.GetSession(context.Background(), localRef(id))
+			if err != nil || got.Status != status {
+				t.Errorf("%s: local status %q, want %q (%v)", id, got.Status, status, err)
+			}
 		}
 	})
+}
+
+// A machine can have thousands of session files. Once they are collected, a pass over
+// them is a listing and a stat each.
+func TestUnchangedPassOverManyFilesIsCheap(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	const files = 2000
+	for i := 0; i < files; i++ {
+		a.writeClaude(fmt.Sprint("s", i), claudeLine("/work", fmt.Sprint("session ", i)))
+	}
+	a.sync()
+	rows, err := a.d.db.ListSessions(context.Background(), "", files+1)
+	if err != nil || len(rows) != files {
+		t.Fatalf("%d sessions, %v", len(rows), err)
+	}
+	start := time.Now()
+	a.sync()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("an unchanged pass over %d files took %v", files, took)
+	}
 }
