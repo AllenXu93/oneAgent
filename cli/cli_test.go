@@ -503,7 +503,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	if out, code = call("cli", "upgrade", "--dry-run", "pi"); code != 0 || !strings.Contains(out, "运行: pi update") || marked() != "" {
 		t.Fatalf("upgrade --dry-run: %s (marks %q)", out, marked())
 	}
-	if out, code = call("cli", "install", "--dry-run", "pi"); code == 0 || !strings.Contains(out, "已安装") {
+	if out, code = call("cli", "install", "pi"); code == 0 || !strings.Contains(out, "已安装") {
 		t.Fatalf("installing an installed CLI: %s", out)
 	}
 	// For real, the command runs and its output reaches the terminal.
@@ -527,7 +527,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 
 	// Without npm there is nothing to install with, and the message says why.
 	fakeTools(t, nil)
-	if out, code = call("cli", "install", "--dry-run", "pi"); code == 0 || !strings.Contains(out, "Node.js") {
+	if out, code = call("cli", "install", "pi"); code == 0 || !strings.Contains(out, "Node.js") {
 		t.Fatalf("no npm: %s", out)
 	}
 }

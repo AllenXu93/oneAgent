@@ -2,6 +2,8 @@
 
 用一套命令启动 Claude、Codex、pi、agy，查看它们的状态和内容。支持 macOS 和 Linux。
 
+完整的命令和实际输出见 [docs/usage.md](docs/usage.md)，`scripts/try.sh` 可以把它们全部跑一遍。
+
 ```sh
 go build -o oneagent ./cmd/oneagent
 
