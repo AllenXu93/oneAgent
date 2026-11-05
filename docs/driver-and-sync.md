@@ -329,7 +329,7 @@ machine host
 ## 9. 命令结构
 
 ```sh
-oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--force]] [--name N] (TEXT | --prompt-file PATH)
+oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--fork] [--force]] [--name N] (TEXT | --prompt-file PATH)
 
 oneagent session list [--all] [--managed] [--active] [--cwd DIR] [--engine E] [--limit N] [--remote --machine M]
 oneagent session search [--cwd DIR] [--engine E] [--limit N] [--remote --machine M] QUERY

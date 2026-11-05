@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"text/tabwriter"
 
+	"github.com/spf13/cobra"
+
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -42,64 +44,68 @@ func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Opti
 	return o, nil
 }
 
-func daemonCommand(args []string, opts *options, stderr io.Writer) error {
-	fs := newFlags("daemon", opts)
-	if err := fs.Parse(args); err != nil {
-		return err
+func daemonCommand(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "daemon",
+		Short: "collect sessions and sync with the shared database",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load(opts.config)
+			if err != nil {
+				return err
+			}
+			daemonOpts, err := daemonOptions(cfg, opts, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			return daemon.Run(ctx, daemonOpts)
+		},
 	}
-	cfg, err := config.Load(opts.config)
-	if err != nil {
-		return err
-	}
-	daemonOpts, err := daemonOptions(cfg, opts, stderr)
-	if err != nil {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	return daemon.Run(ctx, daemonOpts)
 }
 
-func syncCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("sync", opts)
-	if err := fs.Parse(args); err != nil {
-		return err
+func syncCommand(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "sync",
+		Short: "collect and upload once",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			cfg, err := config.Load(opts.config)
+			if err != nil {
+				return err
+			}
+			daemonOpts, err := daemonOptions(cfg, opts, stderr)
+			if err != nil {
+				return err
+			}
+			if err = daemon.SyncOnce(context.Background(), daemonOpts); err != nil {
+				return err
+			}
+			if opts.json {
+				return output(map[string]bool{"uploaded": daemonOpts.Open != nil}, opts, stdout)
+			}
+			if daemonOpts.Open == nil {
+				fmt.Fprintln(stdout, "collected into the local database")
+			} else {
+				fmt.Fprintln(stdout, "collected and uploaded")
+			}
+			return nil
+		},
 	}
-	if fs.NArg() != 0 {
-		return errors.New("sync takes no positional arguments")
-	}
-	cfg, err := config.Load(opts.config)
-	if err != nil {
-		return err
-	}
-	daemonOpts, err := daemonOptions(cfg, opts, stderr)
-	if err != nil {
-		return err
-	}
-	if err = daemon.SyncOnce(context.Background(), daemonOpts); err != nil {
-		return err
-	}
-	if opts.json {
-		return output(map[string]bool{"uploaded": daemonOpts.Open != nil}, opts, stdout)
-	}
-	if daemonOpts.Open == nil {
-		fmt.Fprintln(stdout, "collected into the local database")
-	} else {
-		fmt.Fprintln(stdout, "collected and uploaded")
-	}
-	return nil
 }
 
 // workerCommand is the hidden command that session.Manager starts for each session.
-func workerCommand(args []string, opts *options, stderr io.Writer) error {
-	fs := newFlags("__worker", opts)
-	if err := fs.Parse(args); err != nil {
-		return err
+func workerCommand(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:    "__worker ID",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return session.ServeWorker(context.Background(), session.WorkerParams{StateDir: opts.state, ID: args[0], Log: cmd.ErrOrStderr()})
+		},
 	}
-	if fs.NArg() != 1 {
-		return errors.New("__worker needs a session ID")
-	}
-	return session.ServeWorker(context.Background(), session.WorkerParams{StateDir: opts.state, ID: fs.Arg(0), Log: stderr})
 }
 
 func openStore(ctx context.Context, opts *options) (store.Store, config.Config, error) {

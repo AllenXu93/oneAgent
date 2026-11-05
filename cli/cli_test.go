@@ -369,7 +369,7 @@ func jsonInt(n int64) string {
 
 func TestSessionCommandLayout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := Main([]string{"session"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "oneagent session — manage sessions") {
+	if code := Main([]string{"session"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Available Commands:") {
 		t.Fatalf("session without a command: %d %s", code, stdout.String())
 	}
 	// The old top-level commands are gone, with no alias.
@@ -378,6 +378,63 @@ func TestSessionCommandLayout(t *testing.T) {
 		if code := Main(args, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "unknown command") {
 			t.Fatalf("%v accepted: %d %s", args, code, stderr.String())
 		}
+	}
+}
+
+func TestHelpIsLayered(t *testing.T) {
+	h := newHarness(t)
+	// The root help lists commands, not flags.
+	root, code := h.main("help")
+	if code != 0 || !strings.Contains(root, "list, inspect and control sessions") || strings.Contains(root, "--limit") {
+		t.Fatalf("root help: %d %s", code, root)
+	}
+	// A group lists its subcommands.
+	group, code := h.main("session", "--help")
+	if code != 0 || !strings.Contains(group, "Available Commands:") || strings.Contains(group, "--limit") {
+		t.Fatalf("session help: %d %s", code, group)
+	}
+	// A leaf lists its own flags, and "help <path>" reaches the same page.
+	leaf, code := h.main("session", "list", "-h")
+	if code != 0 || !strings.Contains(leaf, "--limit int") || strings.Contains(leaf, "Available Commands:") {
+		t.Fatalf("session list help: %d %s", code, leaf)
+	}
+	if same, code := h.main("help", "session", "list"); code != 0 || same != leaf {
+		t.Fatalf("help session list: %d %s", code, same)
+	}
+	if out, code := h.main("cli", "install", "--help"); code != 0 || !strings.Contains(out, "--dry-run") {
+		t.Fatalf("cli install help: %d %s", code, out)
+	}
+	// Leaf help is usage and flags only: the long prose lives in the docs.
+	if out, code := h.main("new", "-h"); code != 0 || !strings.Contains(out, "--fork") || strings.Contains(out, "one scale for every CLI") {
+		t.Fatalf("new help: %d %s", code, out)
+	}
+}
+
+func TestForkBranchesTheNativeSession(t *testing.T) {
+	h := newHarness(t)
+	out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--resume", "parent-1", "--fork", "--", "again")
+	if code != 0 {
+		t.Fatalf("fork: %s", out)
+	}
+	var forked sess.Session
+	if err := json.Unmarshal([]byte(out), &forked); err != nil {
+		t.Fatalf("fork output %q: %v", out, err)
+	}
+	if forked.ForkedFrom != "parent-1" || forked.ResumedFrom != "" {
+		t.Fatalf("fork provenance: %s", out)
+	}
+	h.waitFor(forked.ID, sess.StatusCompleted)
+	lines := strings.Split(strings.TrimSpace(h.argv()), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "--resume parent-1") || !strings.Contains(lines[0], "--fork-session") {
+		t.Fatalf("argv = %q", lines)
+	}
+
+	// Forking needs a native session, and an engine that can branch.
+	if out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--fork", "--", "x"); code == 0 {
+		t.Fatalf("fork without --resume accepted: %s", out)
+	}
+	if out, code := h.cli("new", "--engine", "agy", "--bin", h.fake, "--resume", "x", "--fork", "--", "x"); code == 0 || !strings.Contains(out, "cannot fork") {
+		t.Fatalf("agy fork: %d %s", code, out)
 	}
 }
 

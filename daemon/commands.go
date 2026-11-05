@@ -60,7 +60,7 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 		}
 		result, err = d.sessions.Run(ctx, session.RunParams{
 			Engine: command.Engine, CWD: command.CWD, Model: command.Model, Effort: command.Effort,
-			Resume: command.Resume, Force: command.Force, Name: command.Name, Prompt: command.Prompt,
+			Resume: command.Resume, Fork: command.Fork, Force: command.Force, Name: command.Name, Prompt: command.Prompt,
 		})
 	case "send":
 		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text, Model: command.Model, Effort: command.Effort})

@@ -153,7 +153,7 @@ preview 是**每条消息**的上限，不是整段输出的上限：
 2. **`stop` 静默丢弃排队消息。** `session/manager.go:478` 直接 `s.Queue = nil`；`send` 曾经回过 `queued`，但 transcript 无记录。建议 stop 返回丢弃条数，或写一条 `notice` 事件。
 3. **~~`stop` 把 `done` 改写成 `stopped`。~~ 已改：`stop` 对终态是 no-op，丢弃的排队消息数写进 `notice`。
 4. **`--resume` 后同一对话在列表里出现两条。** 新旧 Session 共享 `native_id`，`session list` 无关联提示，新 Session 的 `read` 也只有续聊后的内容。建议列表标出 `resumed_from` 或按 native_id 分组。
-5. **帮助体系。** 已改：裸 `session` / `cli` 和它们的 `--help` 只列该组子命令；`-h` 落到组内帮助。仍未做的是每个子命令的 flag 级帮助。
+5. **~~帮助体系。~~ 已改：** 命令树改用 cobra（`cli/root.go`）。根帮助只列命令，`session` / `cli` 只列子命令，叶子的 flag 说明和默认值由 pflag 从声明处生成，不会再和实现漂移。`oneagent help session list` 等价于 `oneagent session list --help`。注意 pflag 允许选项写在位置参数之后，单横线长选项（`-engine`）不再被接受。
 6. **输出契约不一致。** `show/set/stop` 仍是默认 JSON；建议统一成“默认文本、`--json` 给机器”。
 7. **`session list` 的 NAME 默认为空。** 已改：没传 `--name` 时用首条 prompt 生成 `title`，列表第一列显示 name，其次 title。
 8. **没有删除/清理命令。** `~/.local/state/oneagent` 只增不减。建议加 `session rm`（或 `prune --older`）。

@@ -295,6 +295,7 @@ type Command struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	Resume  string `json:"resume,omitempty"`
+	Fork    bool   `json:"fork,omitempty"`
 	Force   bool   `json:"force,omitempty"`
 	Name    string `json:"name,omitempty"`
 	Prompt  string `json:"prompt,omitempty"`

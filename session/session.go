@@ -76,6 +76,10 @@ type Session struct {
 	EffortUsed  string `json:"effort_used,omitempty"`
 	NativeID    string `json:"native_id,omitempty"`
 	ResumedFrom string `json:"resumed_from,omitempty"`
+	// ForkedFrom names the native session this one branched from. Unlike ResumedFrom,
+	// the original is left untouched. The first turn forks; later turns resume the
+	// new native session normally.
+	ForkedFrom string `json:"forked_from,omitempty"`
 	// ImportedFrom names the session whose conversation this one opened with. The
 	// copied messages are marked imported in the transcript.
 	ImportedFrom string `json:"imported_from,omitempty"`

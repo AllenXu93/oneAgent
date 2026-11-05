@@ -10,6 +10,8 @@ import (
 	"io"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
 )
@@ -51,84 +53,90 @@ func readView(chat, full bool) (session.View, error) {
 }
 
 // followCommand streams a session's transcript until it reaches a terminal status.
-func followCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("session follow", opts)
-	after := fs.Int64("after", -1, "start after this cursor")
-	all := fs.Bool("all", false, "start at the first event")
-	chat := fs.Bool("chat", false, "only the conversation")
-	full := fs.Bool("full", false, "everything, not clipped")
-	raw := fs.Bool("raw", false, "print raw events as JSON")
-	timeout := fs.Duration("timeout", 0, "how long to follow at most")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return errors.New("usage: session follow [--after CURSOR|--all] [--chat|--full] [--json [--raw]] [--timeout 5m] S")
-	}
-	view, err := readView(*chat, *full)
-	if err != nil {
-		return err
-	}
-	if *raw && !opts.json {
-		return errors.New("--raw needs --json")
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	id := fs.Arg(0)
+func followCommand(opts *options) *cobra.Command {
+	var after int64
+	var all, chat, full, raw bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "follow S",
+		Short: "stream a transcript until the session ends",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			view, err := readView(chat, full)
+			if err != nil {
+				return err
+			}
+			if raw && !opts.json {
+				return errors.New("--raw needs --json")
+			}
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
+			}
+			id := args[0]
 
-	cursor := int64(0)
-	var pending []engine.Event
-	switch {
-	case *after >= 0:
-		cursor = *after
-	case !*all:
-		// Start where the current or most recent task starts. Reading raw events is
-		// required to find the last user message; the view is applied after the cut.
-		got, err := manager.Read(context.Background(), session.ReadParams{ID: id, Raw: true})
-		if err != nil {
-			return err
-		}
-		events := got.Events[lastTurnStart(got.Events):]
-		if !*raw {
-			events, pending = session.ProjectWith(events, view, nil)
-		}
-		if err = printFollowEvents(events, view, opts, stdout); err != nil {
-			return err
-		}
-		cursor = got.Next
-	}
-
-	deadline := time.Time{}
-	if *timeout > 0 {
-		deadline = time.Now().Add(*timeout)
-	}
-	for {
-		got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: cursor, View: view, Raw: *raw, Pending: pending})
-		if err != nil {
-			return err
-		}
-		pending = got.Pending
-		if err = printFollowEvents(got.Events, view, opts, stdout); err != nil {
-			return err
-		}
-		cursor = got.Next
-		if session.Terminal(got.Status) {
-			if opts.json {
-				if err = output(map[string]any{"session": id, "status": got.Status, "next_cursor": got.Next}, opts, stdout); err != nil {
+			cursor := int64(0)
+			var pending []engine.Event
+			switch {
+			case after >= 0:
+				cursor = after
+			case !all:
+				// Start where the current or most recent task starts. Reading raw events is
+				// required to find the last user message; the view is applied after the cut.
+				got, err := manager.Read(context.Background(), session.ReadParams{ID: id, Raw: true})
+				if err != nil {
 					return err
 				}
-			} else {
-				fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
+				events := got.Events[lastTurnStart(got.Events):]
+				if !raw {
+					events, pending = session.ProjectWith(events, view, nil)
+				}
+				if err = printFollowEvents(events, view, opts, stdout); err != nil {
+					return err
+				}
+				cursor = got.Next
 			}
-			return exitFor(got.Status)
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", *timeout)}
-		}
-		time.Sleep(followPoll)
+
+			deadline := time.Time{}
+			if timeout > 0 {
+				deadline = time.Now().Add(timeout)
+			}
+			for {
+				got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: cursor, View: view, Raw: raw, Pending: pending})
+				if err != nil {
+					return err
+				}
+				pending = got.Pending
+				if err = printFollowEvents(got.Events, view, opts, stdout); err != nil {
+					return err
+				}
+				cursor = got.Next
+				if session.Terminal(got.Status) {
+					if opts.json {
+						if err = output(map[string]any{"session": id, "status": got.Status, "next_cursor": got.Next}, opts, stdout); err != nil {
+							return err
+						}
+					} else {
+						fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
+					}
+					return exitFor(got.Status)
+				}
+				if !deadline.IsZero() && time.Now().After(deadline) {
+					return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", timeout)}
+				}
+				time.Sleep(followPoll)
+			}
+		},
 	}
+	flags := cmd.Flags()
+	flags.Int64Var(&after, "after", -1, "start after this cursor")
+	flags.BoolVar(&all, "all", false, "start at the first event")
+	flags.BoolVar(&chat, "chat", false, "only the conversation")
+	flags.BoolVar(&full, "full", false, "everything, not clipped")
+	flags.BoolVar(&raw, "raw", false, "print raw events as JSON")
+	flags.DurationVar(&timeout, "timeout", 0, "how long to follow at most")
+	return cmd
 }
 
 // lastTurnStart is the index of the last user event, or 0 when there is none.
@@ -166,60 +174,63 @@ func printFollowEvents(events []engine.Event, view session.View, opts *options, 
 
 // waitCommand waits for a session to reach a terminal status without printing the
 // transcript. It writes the last assistant reply to stdout.
-func waitCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("session wait", opts)
-	timeout := fs.Duration("timeout", 0, "how long to wait at most")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return errors.New("usage: session wait [--timeout 5m] S")
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	id := fs.Arg(0)
-	deadline := time.Time{}
-	if *timeout > 0 {
-		deadline = time.Now().Add(*timeout)
-	}
-	// The reply of the latest turn only: a turn that ends without one has no result, and
-	// an earlier turn's reply or an imported one must not pass for it.
-	var last string
-	turn := 0
-	cursor := int64(0)
-	for {
-		got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: cursor})
-		if err != nil {
-			return err
-		}
-		for _, event := range got.Events {
-			if event.Imported {
-				continue
+func waitCommand(opts *options) *cobra.Command {
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "wait S",
+		Short: "wait for the end and print the last reply",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
 			}
-			// Notices written with no worker running have no turn, hence the comparison.
-			if event.Turn > turn || event.Type == engine.TypeUser {
-				turn, last = max(turn, event.Turn), ""
+			id := args[0]
+			deadline := time.Time{}
+			if timeout > 0 {
+				deadline = time.Now().Add(timeout)
 			}
-			if event.Type == engine.TypeAssistant {
-				last = event.Text
-			}
-		}
-		cursor = got.Next
-		if session.Terminal(got.Status) {
-			if opts.json {
-				if err = output(map[string]any{"session": id, "status": got.Status, "text": last, "next_cursor": got.Next}, opts, stdout); err != nil {
+			// The reply of the latest turn only: a turn that ends without one has no
+			// result, and an earlier turn's reply or an imported one must not pass for it.
+			var last string
+			turn := 0
+			cursor := int64(0)
+			for {
+				got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: cursor})
+				if err != nil {
 					return err
 				}
-			} else if last != "" {
-				fmt.Fprintln(stdout, last)
+				for _, event := range got.Events {
+					if event.Imported {
+						continue
+					}
+					// Notices written with no worker running have no turn, hence the comparison.
+					if event.Turn > turn || event.Type == engine.TypeUser {
+						turn, last = max(turn, event.Turn), ""
+					}
+					if event.Type == engine.TypeAssistant {
+						last = event.Text
+					}
+				}
+				cursor = got.Next
+				if session.Terminal(got.Status) {
+					if opts.json {
+						if err = output(map[string]any{"session": id, "status": got.Status, "text": last, "next_cursor": got.Next}, opts, stdout); err != nil {
+							return err
+						}
+					} else if last != "" {
+						fmt.Fprintln(stdout, last)
+					}
+					return exitFor(got.Status)
+				}
+				if !deadline.IsZero() && time.Now().After(deadline) {
+					return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", timeout)}
+				}
+				time.Sleep(followPoll)
 			}
-			return exitFor(got.Status)
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", *timeout)}
-		}
-		time.Sleep(followPoll)
+		},
 	}
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "how long to wait at most")
+	return cmd
 }

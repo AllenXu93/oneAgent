@@ -250,6 +250,22 @@ $ oneagent session read --full --limit 4 5b3bfe0b974a78a5b1ded047
 -- status=completed next_cursor=1524
 ```
 
+### 续用与分叉原生会话
+
+被 `stop` 取消的 session 不能再 `send`，但可以接着聊。`new --resume N` 用 CLI 自己的原生会话 ID 续聊：
+
+```sh
+oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf "接着做"
+```
+
+这**不是分叉**：新旧两个 session 指向同一份原生对话，任何一边写进去的内容另一边都看得到。要保留原对话、从它分出一条新线，加 `--fork`：
+
+```sh
+oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf --fork "换一种思路"
+```
+
+`--fork` 只在 claude（`--fork-session`）和 pi（`--fork`）上可用，新 session 的 `forked_from` 记录来源，原会话不被修改。只有第一轮才分叉，拿到新的原生 ID 之后就和普通 session 一样续聊。codex 和 agy 没有原生分叉。
+
 换引擎（比如 Claude 换 Codex）没有原生续聊的办法，要用 `new --from` 导入历史，见下一节。
 
 ### 换引擎接着聊

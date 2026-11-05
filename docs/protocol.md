@@ -41,6 +41,7 @@
 | `x-oa-model-used` / `x-oa-effort-used` | 实际生效值（CLI 报告） |
 | `x-oa-native-id` | CLI 原生会话 ID |
 | `x-oa-resumed-from` | 从哪个 native session 续出 |
+| `x-oa-forked-from` | 从哪个 native session 分叉（原会话不受影响） |
 | `x-oa-origin` | `managed` / collected |
 | `x-oa-error` | 失败原因（仅 `failed`） |
 | `x-oa-next-cursor` | 最近一次读取的续读位置（列表用） |
@@ -106,7 +107,7 @@
 | `kind` | `run` / `send` / `compact` / `stop` |
 | `version` | 命令格式版本 |
 | `idempotency_key` | 重试去重 |
-| `engine` `cwd` `model` `effort` `resume` `force` `name` `prompt` `id` `text` | 按 kind 取用 |
+| `engine` `cwd` `model` `effort` `resume` `fork` `force` `name` `prompt` `id` `text` | 按 kind 取用 |
 
 不含二进制路径和自由参数：能写库不等于能执行任意程序。
 

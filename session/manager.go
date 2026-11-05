@@ -71,6 +71,10 @@ type RunParams struct {
 	Model  string
 	Effort string
 	Resume string
+	// Fork branches Resume into a new native session instead of continuing it. The
+	// original stays untouched. It needs Resume and an engine whose Capabilities.Fork
+	// is true.
+	Fork   bool
 	Name   string
 	Bin    string
 	Prompt string
@@ -98,6 +102,12 @@ func (p RunParams) Validate() error {
 	}
 	if p.Import != nil && p.Resume != "" {
 		return fail(ErrInvalid, "importing a conversation cannot be combined with resume")
+	}
+	if p.Fork && p.Resume == "" {
+		return fail(ErrInvalid, "forking needs --resume: name the native session to branch from")
+	}
+	if p.Fork && !driver.Capabilities().Fork {
+		return fail(ErrInvalid, "%s cannot fork a session; use --from to copy its conversation instead", p.Engine)
 	}
 	return CheckText(p.Prompt)
 }
@@ -130,7 +140,9 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	if p.Resume != "" {
+	// A fork reads the native session but never writes into it, so it may branch
+	// from one that is still running.
+	if p.Resume != "" && !p.Fork {
 		if err = m.refuseLiveResume(p.Engine, p.Resume, p.Force); err != nil {
 			return Session{}, err
 		}
@@ -152,9 +164,14 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 			return Session{}, err
 		}
 	}
+	resumedFrom, forkedFrom := p.Resume, ""
+	if p.Fork {
+		resumedFrom, forkedFrom = "", p.Resume
+	}
 	session := Session{
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: engine.Title(p.Prompt), Engine: p.Engine,
-		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: p.Resume, ResumedFrom: p.Resume,
+		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: p.Resume,
+		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
 	}
 	if err = createSession(m.root, &session); err != nil {

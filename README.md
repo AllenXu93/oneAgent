@@ -9,6 +9,7 @@ go build -o oneagent ./cmd/oneagent
 
 ./oneagent new --engine codex --cwd /repo "修复失败的测试"   # 拉起，打印 Session ID
 ./oneagent new --engine codex --from S "接着修剩下的"       # 用另一个引擎接着 S 的对话
+./oneagent new --engine claude --resume N --fork "换个思路"  # 从原生会话 N 分叉，原会话不动
 ./oneagent session list                                   # 最近 20 条：托管的 + 采集到的
 ./oneagent session list --all                             # 更多历史；--active 只看运行中
 ./oneagent session list --cwd ~/work --engine claude     # 按目录（含子目录）和引擎筛选
@@ -33,6 +34,8 @@ go build -o oneagent ./cmd/oneagent
 `session list` 默认把托管和采集到的 session 合在一起，第一列是 name（没传 `--name` 时用第一段任务生成 title），然后是状态和引擎；默认最多 20 行，`--all` 放开历史（默认 100 行，可用 `--limit` 调整），`--active` 只看运行中，`--managed` 只看我们拉起的；`--cwd DIR` 只看这个目录及其子目录（相对路径按当前目录展开），`--engine NAME` 只看一个引擎。`session search QUERY` 在标题、消息正文和工具输出里做不区分大小写的子串匹配，托管和采集到的 session 都会搜，也接受同样的 `--cwd` / `--engine` 过滤；`--remote` 版本直接查共享数据库。托管 session 的状态是 `in_progress completed failed incomplete cancelled`；daemon 采集的、不是我们启动的 session 由文件推断：`in_progress`（文件 10 分钟内有更新）、`incomplete`（没有正常结束且超过 10 分钟没更新，或在等回答，原因记在 `incomplete_reason`）、`completed`、`failed`。推断出来的 `in_progress` 和 `incomplete` 不是事实。
 
 `--effort` 用统一的档位 `off minimal low medium high xhigh max`，各 CLI 不支持的档位向下取最近的，实际生效的档位记在 transcript 的 `notice` 事件里；`off` 不支持就报错。
+
+`new --resume N` 续用 CLI 自己的原生会话：新 session 和原 session 共享同一份原生对话，写进去的内容两边都能看到。`new --resume N --fork` 则是分叉：claude 和 pi 会新开一份原生会话，原会话保持不变，新 session 的 `forked_from` 记录来源。codex 和 agy 没有原生分叉，要用 `--from` 复制对话。
 
 `new --from S` 把 S 的对话作为新 session 的开头，交给另一个引擎接着做。只复制 user/assistant 文本，不复制工具调用；上限 200 条或 32 KiB，超过就一条都不导入并在 transcript 里写一条 `notice`，不会拒绝任务（与 UHP 的 `input_history` 一致）。导入的消息带 `imported: true`，`session show` 的 `imported_from` 记录来源。不能和 `--resume` 同时用：前者是新的原生会话，后者是续用旧的。
 

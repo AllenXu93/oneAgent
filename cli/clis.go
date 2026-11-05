@@ -4,128 +4,130 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/spf13/cobra"
+
 	"github.com/AllenXu93/oneAgent/clis"
 )
 
-// cliCommand runs the commands about the agent CLIs themselves.
-func cliCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	if len(args) == 0 {
-		fmt.Fprint(stdout, cliHelp)
-		return nil
+// cliCommand is the group of commands about the agent CLIs themselves.
+func cliCommand(opts *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "cli",
+		Short: "install, upgrade and inspect the Agent CLIs",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
-	name, rest := args[0], args[1:]
-	switch name {
-	case "help", "-h", "--help":
-		fmt.Fprint(stdout, cliHelp)
-		return nil
-	case "list":
-		return cliListCommand(rest, opts, stdout)
-	case "install":
-		return installCommand(rest, opts, stdout, stderr)
-	case "upgrade":
-		return upgradeCommand(rest, opts, stdout, stderr)
-	case "models":
-		return modelsCommand(rest, opts, stdout)
-	case "usage":
-		return usageCommand(rest, opts, stdout)
-	}
-	return fmt.Errorf("unknown command cli %q; run oneagent help", name)
+	cmd.AddCommand(
+		cliListCommand(opts),
+		installCommand(opts),
+		upgradeCommand(opts),
+		modelsCommand(opts),
+		usageCommand(opts),
+	)
+	return cmd
 }
 
-func modelsCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("cli models", opts)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return errors.New("usage: cli models NAME")
-	}
-	list, err := clis.Models(context.Background(), clis.ModelsParams{Name: fs.Arg(0)})
-	if err != nil {
-		return err
-	}
-	if opts.json {
-		return output(list, opts, stdout)
-	}
-	fmt.Fprintf(stdout, "source: %s", list.Source)
-	if list.Default != "" {
-		fmt.Fprintf(stdout, "  default: %s", list.Default)
-	}
-	fmt.Fprintln(stdout)
-	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "MODEL\tNAME\tEFFORTS\tIMAGES")
-	for _, m := range list.Models {
-		images := "no"
-		if m.Images {
-			images = "yes"
-		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", m.ID, m.Name, strings.Join(m.Efforts, ","), images)
-	}
-	return table.Flush()
-}
-
-func cliListCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("cli list", opts)
-	all := fs.Bool("all", false, "also list the CLIs that are not installed, with the install command")
-	check := fs.Bool("check", false, "look up the latest version (network access)")
-	remote := fs.Bool("remote", false, "read the CLIs and models reported by another machine's daemon")
-	machine := fs.String("machine", "", "machine name (with --remote)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("cli list takes no positional arguments")
-	}
-	if *remote || *machine != "" {
-		if !*remote || *machine == "" {
-			return errors.New("--remote and --machine go together")
-		}
-		if *all || *check {
-			return errors.New("--remote cannot be combined with --all or --check: the other machine only reports installed CLIs")
-		}
-		return listRemoteCLIs(*machine, opts, stdout)
-	}
-	infos, err := clis.List(context.Background(), clis.ListParams{All: *all, Check: *check})
-	if err != nil {
-		return err
-	}
-	if opts.json {
-		return output(infos, opts, stdout)
-	}
-	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	header := "CLI\tVERSION\tPATH"
-	if *check {
-		header += "\tLATEST"
-	}
-	if *all {
-		header += "\tINSTALL"
-	}
-	fmt.Fprintln(table, header)
-	for _, info := range infos {
-		version, path := info.Version, info.Path
-		if !info.Installed {
-			version, path = "not installed", "-"
-		}
-		row := info.CLI + "\t" + version + "\t" + path
-		if *check {
-			latest := info.Latest
-			if info.CheckError != "" {
-				latest = "?"
+func modelsCommand(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "models NAME",
+		Short: "list the models a CLI offers",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			list, err := clis.Models(context.Background(), clis.ModelsParams{Name: args[0]})
+			if err != nil {
+				return err
 			}
-			row += "\t" + latest
-		}
-		if *all {
-			row += "\t" + strings.TrimPrefix(info.Install, "sh -c ")
-		}
-		fmt.Fprintln(table, row)
+			if opts.json {
+				return output(list, opts, stdout)
+			}
+			fmt.Fprintf(stdout, "source: %s", list.Source)
+			if list.Default != "" {
+				fmt.Fprintf(stdout, "  default: %s", list.Default)
+			}
+			fmt.Fprintln(stdout)
+			table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(table, "MODEL\tNAME\tEFFORTS\tIMAGES")
+			for _, m := range list.Models {
+				images := "no"
+				if m.Images {
+					images = "yes"
+				}
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", m.ID, m.Name, strings.Join(m.Efforts, ","), images)
+			}
+			return table.Flush()
+		},
 	}
-	return table.Flush()
+}
+
+func cliListCommand(opts *options) *cobra.Command {
+	var all, check, remote bool
+	var machine string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "list installed CLIs",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			if remote || machine != "" {
+				if !remote || machine == "" {
+					return fmt.Errorf("--remote and --machine go together")
+				}
+				if all || check {
+					return fmt.Errorf("--remote cannot be combined with --all or --check: the other machine only reports installed CLIs")
+				}
+				return listRemoteCLIs(machine, opts, stdout)
+			}
+			infos, err := clis.List(context.Background(), clis.ListParams{All: all, Check: check})
+			if err != nil {
+				return err
+			}
+			if opts.json {
+				return output(infos, opts, stdout)
+			}
+			table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+			header := "CLI\tVERSION\tPATH"
+			if check {
+				header += "\tLATEST"
+			}
+			if all {
+				header += "\tINSTALL"
+			}
+			fmt.Fprintln(table, header)
+			for _, info := range infos {
+				version, path := info.Version, info.Path
+				if !info.Installed {
+					version, path = "not installed", "-"
+				}
+				row := info.CLI + "\t" + version + "\t" + path
+				if check {
+					latest := info.Latest
+					if info.CheckError != "" {
+						latest = "?"
+					}
+					row += "\t" + latest
+				}
+				if all {
+					row += "\t" + strings.TrimPrefix(info.Install, "sh -c ")
+				}
+				fmt.Fprintln(table, row)
+			}
+			return table.Flush()
+		},
+	}
+	flags := cmd.Flags()
+	flags.BoolVar(&all, "all", false, "also list the CLIs that are not installed, with the install command")
+	flags.BoolVar(&check, "check", false, "look up the latest version (network access)")
+	flags.BoolVar(&remote, "remote", false, "read the CLIs and models reported by another machine's daemon")
+	flags.StringVar(&machine, "machine", "", "machine name (with --remote)")
+	return cmd
 }
 
 // runParams prints each command before it runs. With --json the command's own output
@@ -143,82 +145,90 @@ func runParams(name string, dryRun bool, opts *options, stdout, stderr io.Writer
 	return p
 }
 
-func installCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("cli install", opts)
-	dryRun := fs.Bool("dry-run", false, "print the command without running it")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 1 {
-		return errors.New("usage: cli install [--dry-run] NAME")
-	}
-	action, err := clis.Install(context.Background(), runParams(fs.Arg(0), *dryRun, opts, stdout, stderr))
-	if err != nil {
-		return err
-	}
-	if opts.json {
-		return output(action, opts, stdout)
-	}
-	return nil
-}
-
-func upgradeCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("cli upgrade", opts)
-	dryRun := fs.Bool("dry-run", false, "print the command without running it")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() > 1 {
-		return errors.New("usage: cli upgrade [--dry-run] [NAME]")
-	}
-	name := ""
-	if fs.NArg() == 1 {
-		name = fs.Arg(0)
-	}
-	actions, err := clis.Upgrade(context.Background(), runParams(name, *dryRun, opts, stdout, stderr))
-	if opts.json && actions != nil {
-		if outErr := output(actions, opts, stdout); err == nil {
-			err = outErr
-		}
-	}
-	return err
-}
-
-func usageCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("cli usage", opts)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() > 1 {
-		return errors.New("usage: cli usage [NAME]")
-	}
-	name := ""
-	if fs.NArg() == 1 {
-		name = fs.Arg(0)
-	}
-	reports, err := clis.Usage(context.Background(), clis.UsageParams{Name: name})
-	if err != nil {
-		return err
-	}
-	if opts.json {
-		return output(reports, opts, stdout)
-	}
-	for _, r := range reports {
-		switch {
-		case !r.Supported:
-			fmt.Fprintf(stdout, "%s: unsupported\n", r.CLI)
-		case r.Error != "":
-			fmt.Fprintf(stdout, "%s: failed: %s\n", r.CLI, r.Error)
-		default:
-			fmt.Fprintf(stdout, "%s: %s\n", r.CLI, r.Usage.Plan)
-			for _, w := range r.Usage.Windows {
-				resets := w.Resets
-				if !w.ResetsAt.IsZero() {
-					resets = w.ResetsAt.Local().Format("01-02 15:04")
-				}
-				fmt.Fprintf(stdout, "  %s: %.0f%% used, resets %s\n", w.Name, w.UsedPercent, resets)
+func installCommand(opts *options) *cobra.Command {
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "install NAME",
+		Short: "install one",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			action, err := clis.Install(context.Background(), runParams(args[0], dryRun, opts, stdout, stderr))
+			if err != nil {
+				return err
 			}
-		}
+			if opts.json {
+				return output(action, opts, stdout)
+			}
+			return nil
+		},
 	}
-	return nil
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the command without running it")
+	return cmd
+}
+
+func upgradeCommand(opts *options) *cobra.Command {
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "upgrade [NAME]",
+		Short: "upgrade one, or all installed ones",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			actions, err := clis.Upgrade(context.Background(), runParams(name, dryRun, opts, stdout, stderr))
+			if opts.json && actions != nil {
+				if outErr := output(actions, opts, stdout); err == nil {
+					err = outErr
+				}
+			}
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the command without running it")
+	return cmd
+}
+
+func usageCommand(opts *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "usage [NAME]",
+		Short: "show subscription usage",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			reports, err := clis.Usage(context.Background(), clis.UsageParams{Name: name})
+			if err != nil {
+				return err
+			}
+			if opts.json {
+				return output(reports, opts, stdout)
+			}
+			for _, r := range reports {
+				switch {
+				case !r.Supported:
+					fmt.Fprintf(stdout, "%s: unsupported\n", r.CLI)
+				case r.Error != "":
+					fmt.Fprintf(stdout, "%s: failed: %s\n", r.CLI, r.Error)
+				default:
+					fmt.Fprintf(stdout, "%s: %s\n", r.CLI, r.Usage.Plan)
+					for _, w := range r.Usage.Windows {
+						resets := w.Resets
+						if !w.ResetsAt.IsZero() {
+							resets = w.ResetsAt.Local().Format("01-02 15:04")
+						}
+						fmt.Fprintf(stdout, "  %s: %.0f%% used, resets %s\n", w.Name, w.UsedPercent, resets)
+					}
+				}
+			}
+			return nil
+		},
+	}
+	return cmd
 }

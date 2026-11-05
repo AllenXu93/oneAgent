@@ -5,7 +5,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -14,124 +13,122 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/spf13/cobra"
+
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-// sessionCommand runs the commands that act on one session or list them.
-func sessionCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	if len(args) == 0 {
-		fmt.Fprint(stdout, sessionHelp)
-		return nil
+// sessionCommand is the group of commands that act on one session or list them.
+func sessionCommand(opts *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "session",
+		Short: "list, inspect and control sessions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
-	name, rest := args[0], args[1:]
-	switch name {
-	case "help", "-h", "--help":
-		fmt.Fprint(stdout, sessionHelp)
-		return nil
-	case "list":
-		return listCommand(rest, opts, stdout, stderr)
-	case "search":
-		return searchCommand(rest, opts, stdout, stderr)
-	case "show":
-		return showCommand(rest, opts, stdout, stderr)
-	case "read":
-		return readCommand(rest, opts, stdout, stderr)
-	case "follow":
-		return followCommand(rest, opts, stdout)
-	case "wait":
-		return waitCommand(rest, opts, stdout)
-	case "send":
-		return sendCommand(rest, opts, stdout)
-	case "set":
-		return setCommand(rest, opts, stdout)
-	case "compact":
-		return compactCommand(rest, opts, stdout)
-	case "stop":
-		return stopCommand(rest, opts, stdout)
-	}
-	return fmt.Errorf("unknown command session %q; run oneagent help", name)
+	cmd.AddCommand(
+		listCommand(opts),
+		searchCommand(opts),
+		showCommand(opts),
+		readCommand(opts),
+		followCommand(opts),
+		waitCommand(opts),
+		sendCommand(opts),
+		setCommand(opts),
+		compactCommand(opts),
+		stopCommand(opts),
+	)
+	return cmd
 }
 
-func newCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("new", opts)
-	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
-	cwd := fs.String("cwd", "", "working directory")
-	model := fs.String("model", "", "model")
-	effort := fs.String("effort", "", "effort")
-	resume := fs.String("resume", "", "native session ID")
-	name := fs.String("name", "", "name")
-	bin := fs.String("bin", "", "CLI binary")
-	approval := fs.String("approval", "bypass", "only bypass is supported for now")
-	promptFile := fs.String("prompt-file", "", "file with the task text")
-	from := fs.String("from", "", "open with the conversation of this session (ID or engine:native_id)")
-	machine := fs.String("machine", "", "run on this machine")
-	force := fs.Bool("force", false, "continue even if the native session was just written")
-	if err := fs.Parse(args); err != nil {
-		return err
+func newCommand(opts *options) *cobra.Command {
+	var params session.RunParams
+	var approval, promptFile, from, machine string
+	cmd := &cobra.Command{
+		Use:   "new (TEXT | --prompt-file PATH)",
+		Short: "start a session",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if approval != "bypass" {
+				return fmt.Errorf("approval mode %q is not supported; only bypass is available", approval)
+			}
+			prompt, err := readPrompt(args, promptFile)
+			if err != nil {
+				return err
+			}
+			params.Prompt = prompt
+			if from != "" && params.Resume != "" {
+				return errors.New("--from and --resume cannot be combined: importing starts a new native session")
+			}
+			if from != "" && machine != "" {
+				return errors.New("--from reads this machine's sessions; it cannot be combined with --machine")
+			}
+			if machine != "" {
+				if err = params.Validate(); err != nil {
+					return err
+				}
+				if params.Bin != "" {
+					return errors.New("--machine cannot be combined with --bin: the other machine runs the CLI on its PATH")
+				}
+				if !filepath.IsAbs(params.CWD) {
+					return errors.New("--machine needs --cwd, an absolute path on the other machine")
+				}
+				command := store.Command{Version: store.CommandVersion, Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Model, Effort: params.Effort, Resume: params.Resume, Fork: params.Fork, Force: params.Force, Name: params.Name, Prompt: prompt} // Kind is the cross-machine protocol and stays "run".
+				if opts.json {
+					return dispatch(machine, command, opts, stdout)
+				}
+				var started session.Session
+				if err := dispatchValue(machine, command, opts, &started); err != nil {
+					return err
+				}
+				fmt.Fprintln(stdout, started.ID)
+				return nil
+			}
+			manager, err := newManager(opts, true)
+			if err != nil {
+				return err
+			}
+			if from != "" {
+				events, err := importEvents(from, manager, opts, stderr)
+				if err != nil {
+					return err
+				}
+				params.Import = &session.ImportSpec{From: from, Events: events}
+			}
+			started, err := manager.Run(context.Background(), params)
+			if err != nil {
+				return err
+			}
+			// new only launches: the text output is the id, so it can be used as
+			// id=$(oneagent new ...). Progress and results have their own commands.
+			if opts.json {
+				return output(started, opts, stdout)
+			}
+			fmt.Fprintln(stdout, started.ID)
+			return nil
+		},
 	}
-	if *approval != "bypass" {
-		return fmt.Errorf("approval mode %q is not supported; only bypass is available", *approval)
-	}
-	prompt, err := readPrompt(fs.Args(), *promptFile)
-	if err != nil {
-		return err
-	}
-	if *from != "" && *resume != "" {
-		return errors.New("--from and --resume cannot be combined: importing starts a new native session")
-	}
-	if *from != "" && *machine != "" {
-		return errors.New("--from reads this machine's sessions; it cannot be combined with --machine")
-	}
-	params := session.RunParams{
-		Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume,
-		Name: *name, Bin: *bin, Prompt: prompt, Force: *force,
-	}
-	if *machine != "" {
-		if err = params.Validate(); err != nil {
-			return err
-		}
-		if *bin != "" {
-			return errors.New("--machine cannot be combined with --bin: the other machine runs the CLI on its PATH")
-		}
-		if !filepath.IsAbs(*cwd) {
-			return errors.New("--machine needs --cwd, an absolute path on the other machine")
-		}
-		command := store.Command{Version: store.CommandVersion, Kind: "run", Engine: *engineName, CWD: *cwd, Model: *model, Effort: *effort, Resume: *resume, Force: *force, Name: *name, Prompt: prompt} // Kind is the cross-machine protocol and stays "run".
-		if opts.json {
-			return dispatch(*machine, command, opts, stdout)
-		}
-		var started session.Session
-		if err := dispatchValue(*machine, command, opts, &started); err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, started.ID)
-		return nil
-	}
-	manager, err := newManager(opts, true)
-	if err != nil {
-		return err
-	}
-	if *from != "" {
-		events, err := importEvents(*from, manager, opts, stderr)
-		if err != nil {
-			return err
-		}
-		params.Import = &session.ImportSpec{From: *from, Events: events}
-	}
-	started, err := manager.Run(context.Background(), params)
-	if err != nil {
-		return err
-	}
-	// new only launches: the text output is the id, so it can be used as
-	// id=$(oneagent new ...). Progress and results have their own commands.
-	if opts.json {
-		return output(started, opts, stdout)
-	}
-	fmt.Fprintln(stdout, started.ID)
-	return nil
+	flags := cmd.Flags()
+	flags.StringVar(&params.Engine, "engine", "", strings.Join(engine.IDs(), "|"))
+	flags.StringVar(&params.CWD, "cwd", "", "working directory")
+	flags.StringVar(&params.Model, "model", "", "model for the first turn")
+	flags.StringVar(&params.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
+	flags.StringVar(&params.Resume, "resume", "", "continue the CLI's own session by its native ID")
+	flags.BoolVar(&params.Fork, "fork", false, "branch the resumed session instead of continuing it (claude, pi)")
+	flags.StringVar(&params.Name, "name", "", "name")
+	flags.StringVar(&params.Bin, "bin", "", "CLI binary (default: the CLI on PATH)")
+	flags.StringVar(&approval, "approval", "bypass", "reserved; bypass is the only mode")
+	flags.StringVar(&promptFile, "prompt-file", "", "file with the task text")
+	flags.StringVar(&from, "from", "", "open with the conversation of this session (ID or engine:native_id)")
+	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
+	flags.BoolVar(&params.Force, "force", false, "resume even if the native session was just written")
+	return cmd
 }
 
 // importEvents reads the conversation a new session opens with: the chat view of a
@@ -173,62 +170,68 @@ func readPrompt(args []string, file string) (string, error) {
 	return "", errors.New("exactly one piece of task text is required")
 }
 
-func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("session list", opts)
-	all := fs.Bool("all", false, "show history: up to 100 rows (or --limit)")
-	managed := fs.Bool("managed", false, "only sessions started by oneagent")
-	active := fs.Bool("active", false, "only sessions running or waiting for an answer")
-	remote := fs.Bool("remote", false, "read the database")
-	machine := fs.String("machine", "", "only this machine (with --remote)")
-	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
-	cwd := fs.String("cwd", "", "only this directory and its subdirectories")
-	limit := fs.Int("limit", 20, "maximum rows")
-	if err := fs.Parse(args); err != nil {
-		return err
+func listCommand(opts *options) *cobra.Command {
+	var all, managed, active, remote bool
+	var machine, engineName, cwd string
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "list recent sessions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			dir, err := absDir(cwd)
+			if err != nil {
+				return err
+			}
+			if machine != "" && !remote {
+				return errors.New("--machine needs --remote")
+			}
+			if engineName != "" {
+				if _, err := engine.Lookup(engineName); err != nil {
+					return err
+				}
+			}
+			if all && remote {
+				return errors.New("pass either --all or --remote")
+			}
+			if limit <= 0 {
+				return errors.New("--limit must be positive")
+			}
+			rows := limit
+			if all && !cmd.Flags().Changed("limit") {
+				rows = 100
+			}
+			filters := listFilters{Active: active, Managed: managed, Engine: engineName, CWD: dir}
+			if remote {
+				return listRemote(machine, rows, filters, opts, stdout)
+			}
+			if filters.Managed {
+				manager, err := newManager(opts, false)
+				if err != nil {
+					return err
+				}
+				found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{
+					Limit: rows, Active: filters.Active, Managed: true, Engine: filters.Engine, CWD: filters.CWD,
+				})
+				if err != nil {
+					return err
+				}
+				return printSessionRows(found, total, all, false, "", opts, stdout)
+			}
+			return listAll(rows, filters, all, opts, stdout, stderr)
+		},
 	}
-	if fs.NArg() != 0 {
-		return errors.New("list takes no positional arguments")
-	}
-	dir, err := absDir(*cwd)
-	if err != nil {
-		return err
-	}
-	if *machine != "" && !*remote {
-		return errors.New("--machine needs --remote")
-	}
-	if *engineName != "" {
-		if _, err := engine.Lookup(*engineName); err != nil {
-			return err
-		}
-	}
-	if *all && *remote {
-		return errors.New("pass either --all or --remote")
-	}
-	if *limit <= 0 {
-		return errors.New("--limit must be positive")
-	}
-	rows := *limit
-	if *all && !flagSet(fs, "limit") {
-		rows = 100
-	}
-	filters := listFilters{Active: *active, Managed: *managed, Engine: *engineName, CWD: dir}
-	if *remote {
-		return listRemote(*machine, rows, filters, opts, stdout)
-	}
-	if filters.Managed {
-		manager, err := newManager(opts, false)
-		if err != nil {
-			return err
-		}
-		found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{
-			Limit: rows, Active: filters.Active, Managed: true, Engine: filters.Engine, CWD: filters.CWD,
-		})
-		if err != nil {
-			return err
-		}
-		return printSessionRows(found, total, *all, false, "", opts, stdout)
-	}
-	return listAll(rows, filters, *all, opts, stdout, stderr)
+	flags := cmd.Flags()
+	flags.BoolVar(&all, "all", false, "show history: up to 100 rows (or --limit)")
+	flags.BoolVar(&managed, "managed", false, "only sessions started by oneagent")
+	flags.BoolVar(&active, "active", false, "only sessions running or waiting for an answer")
+	flags.BoolVar(&remote, "remote", false, "read the database")
+	flags.StringVar(&machine, "machine", "", "only this machine (with --remote)")
+	flags.StringVar(&engineName, "engine", "", strings.Join(engine.IDs(), "|"))
+	flags.StringVar(&cwd, "cwd", "", "only this directory and its subdirectories")
+	flags.IntVar(&limit, "limit", 20, "maximum rows")
+	return cmd
 }
 
 // absDir turns the empty string into no filter and a relative path into an absolute
@@ -242,57 +245,59 @@ func absDir(dir string) (string, error) {
 
 // searchCommand finds sessions by what was said in them. The query is matched without
 // case in titles, message text and tool output.
-func searchCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("session search", opts)
-	remote := fs.Bool("remote", false, "search the database")
-	machine := fs.String("machine", "", "only this machine (with --remote)")
-	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
-	cwd := fs.String("cwd", "", "only this directory and its subdirectories")
-	limit := fs.Int("limit", 20, "maximum rows")
-	if err := fs.Parse(args); err != nil {
-		return err
+func searchCommand(opts *options) *cobra.Command {
+	var remote bool
+	var machine, engineName, cwd string
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "search QUERY",
+		Short: "find sessions by text in titles, messages and tool output",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			query := strings.Join(args, " ")
+			if strings.TrimSpace(query) == "" {
+				return errors.New("search needs something to look for")
+			}
+			if machine != "" && !remote {
+				return errors.New("--machine needs --remote")
+			}
+			if engineName != "" {
+				if _, err := engine.Lookup(engineName); err != nil {
+					return err
+				}
+			}
+			if limit <= 0 {
+				return errors.New("--limit must be positive")
+			}
+			dir, err := absDir(cwd)
+			if err != nil {
+				return err
+			}
+			if remote {
+				return searchRemote(machine, limit, query, engineName, dir, opts, stdout)
+			}
+			manager, db, err := openLocal(opts, stderr)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			rows, total, err := manager.Search(context.Background(), db, session.SearchOptions{
+				Query: query, Engine: engineName, CWD: dir, Limit: limit,
+			})
+			if err != nil {
+				return err
+			}
+			return printSessionRows(rows, total, false, false, "raise --limit to see more", opts, stdout)
+		},
 	}
-	query := strings.Join(fs.Args(), " ")
-	if strings.TrimSpace(query) == "" {
-		return errors.New("search needs something to look for")
-	}
-	if *machine != "" && !*remote {
-		return errors.New("--machine needs --remote")
-	}
-	if *engineName != "" {
-		if _, err := engine.Lookup(*engineName); err != nil {
-			return err
-		}
-	}
-	if *limit <= 0 {
-		return errors.New("--limit must be positive")
-	}
-	dir, err := absDir(*cwd)
-	if err != nil {
-		return err
-	}
-	if *remote {
-		return searchRemote(*machine, *limit, query, *engineName, dir, opts, stdout)
-	}
-	manager, db, err := openLocal(opts, stderr)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	rows, total, err := manager.Search(context.Background(), db, session.SearchOptions{
-		Query: query, Engine: *engineName, CWD: dir, Limit: *limit,
-	})
-	if err != nil {
-		return err
-	}
-	return printSessionRows(rows, total, false, false, "raise --limit to see more", opts, stdout)
-}
-
-// flagSet reports whether the flag was given on the command line.
-func flagSet(fs *flag.FlagSet, name string) bool {
-	set := false
-	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
-	return set
+	flags := cmd.Flags()
+	flags.BoolVar(&remote, "remote", false, "search the database")
+	flags.StringVar(&machine, "machine", "", "only this machine (with --remote)")
+	flags.StringVar(&engineName, "engine", "", strings.Join(engine.IDs(), "|"))
+	flags.StringVar(&cwd, "cwd", "", "only this directory and its subdirectories")
+	flags.IntVar(&limit, "limit", 20, "maximum rows")
+	return cmd
 }
 
 // printSessionRows writes the list table. The first columns are the name, the status and
@@ -334,194 +339,218 @@ func printSessionRows(rows []store.Session, total int, all, remote bool, hint st
 	return nil
 }
 
-func showCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("session show", opts)
-	remote := fs.Bool("remote", false, "read the database; S is machine:engine:native_id")
-	if err := fs.Parse(args); err != nil {
-		return err
+func showCommand(opts *options) *cobra.Command {
+	var remote bool
+	cmd := &cobra.Command{
+		Use:   "show S",
+		Short: "show one session",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			id := args[0]
+			if remote {
+				return showRemote(id, opts, stdout)
+			}
+			if store.IsLocalRef(id) {
+				return showLocal(id, opts, stdout, stderr)
+			}
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
+			}
+			found, err := manager.Get(context.Background(), id)
+			if err != nil {
+				return err
+			}
+			return printSession(found, opts, stdout)
+		},
 	}
-	if fs.NArg() != 1 {
-		return errors.New("show takes exactly one session ID")
-	}
-	if *remote {
-		return showRemote(fs.Arg(0), opts, stdout)
-	}
-	if store.IsLocalRef(fs.Arg(0)) {
-		return showLocal(fs.Arg(0), opts, stdout, stderr)
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	found, err := manager.Get(context.Background(), fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	return printSession(found, opts, stdout)
+	cmd.Flags().BoolVar(&remote, "remote", false, "read the database; S is machine:engine:native_id")
+	return cmd
 }
 
-func readCommand(args []string, opts *options, stdout, stderr io.Writer) error {
-	fs := newFlags("session read", opts)
-	after := fs.Int64("after", 0, "continue after the last next_cursor")
-	remote := fs.Bool("remote", false, "read the database; S is machine:engine:native_id")
-	chat := fs.Bool("chat", false, "only the conversation (default)")
-	full := fs.Bool("full", false, "everything stored, including thinking and tool input and output")
-	raw := fs.Bool("raw", false, "the stored events as JSON")
-	limit := fs.Int("limit", 50, "show the most recent N entries (0 = all); not with --after")
-	if err := fs.Parse(args); err != nil {
-		return err
+func readCommand(opts *options) *cobra.Command {
+	var after int64
+	var remote, chat, full, raw bool
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "read S",
+		Short: "print a transcript",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			modes := 0
+			for _, on := range []bool{chat, full, raw} {
+				if on {
+					modes++
+				}
+			}
+			if modes > 1 {
+				return errors.New("pass only one of --chat, --full, --raw")
+			}
+			if limit < 0 {
+				return errors.New("--limit cannot be negative")
+			}
+			// next_cursor moves past everything read, so a limit on a page after a cursor would
+			// lose what it cut. Paging reads all that is new.
+			if cmd.Flags().Changed("after") {
+				if cmd.Flags().Changed("limit") && limit > 0 {
+					return errors.New("--limit keeps the most recent entries and would skip the rest; it cannot be combined with --after")
+				}
+				limit = 0
+			}
+			view := session.ViewChat
+			if full {
+				view = session.ViewFull
+			}
+			if raw {
+				opts.json = true
+			}
+			id := args[0]
+			if remote {
+				return readRemote(id, after, limit, view, raw, opts, stdout)
+			}
+			if store.IsLocalRef(id) {
+				return readLocal(id, after, limit, view, raw, opts, stdout, stderr)
+			}
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
+			}
+			got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: after, Tail: limit, View: view, Raw: raw})
+			if err != nil {
+				return err
+			}
+			return printTranscript(got, view, opts, stdout)
+		},
 	}
-	if fs.NArg() != 1 {
-		return errors.New("read takes exactly one session ID")
-	}
-	modes := 0
-	for _, on := range []bool{*chat, *full, *raw} {
-		if on {
-			modes++
-		}
-	}
-	if modes > 1 {
-		return errors.New("pass only one of --chat, --full, --raw")
-	}
-	if *limit < 0 {
-		return errors.New("--limit cannot be negative")
-	}
-	// next_cursor moves past everything read, so a limit on a page after a cursor would
-	// lose what it cut. Paging reads all that is new.
-	if flagSet(fs, "after") {
-		if flagSet(fs, "limit") && *limit > 0 {
-			return errors.New("--limit keeps the most recent entries and would skip the rest; it cannot be combined with --after")
-		}
-		*limit = 0
-	}
-	view := session.ViewChat
-	if *full {
-		view = session.ViewFull
-	}
-	if *raw {
-		opts.json = true
-	}
-	if *remote {
-		return readRemote(fs.Arg(0), *after, *limit, view, *raw, opts, stdout)
-	}
-	if store.IsLocalRef(fs.Arg(0)) {
-		return readLocal(fs.Arg(0), *after, *limit, view, *raw, opts, stdout, stderr)
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	got, err := manager.Read(context.Background(), session.ReadParams{ID: fs.Arg(0), After: *after, Tail: *limit, View: view, Raw: *raw})
-	if err != nil {
-		return err
-	}
-	return printTranscript(got, view, opts, stdout)
+	flags := cmd.Flags()
+	flags.Int64Var(&after, "after", 0, "continue after the last next_cursor")
+	flags.BoolVar(&remote, "remote", false, "read the database; S is machine:engine:native_id")
+	flags.BoolVar(&chat, "chat", false, "only the conversation (default)")
+	flags.BoolVar(&full, "full", false, "everything stored, including thinking and tool input and output")
+	flags.BoolVar(&raw, "raw", false, "the stored events as JSON")
+	flags.IntVar(&limit, "limit", 50, "show the most recent N entries (0 = all); not with --after")
+	return cmd
 }
 
-func sendCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("session send", opts)
-	machine := fs.String("machine", "", "run on this machine")
-	model := fs.String("model", "", "switch model from this message")
-	effort := fs.String("effort", "", "switch effort from this message")
-	if err := fs.Parse(args); err != nil {
-		return err
+func sendCommand(opts *options) *cobra.Command {
+	var machine, model, effort string
+	cmd := &cobra.Command{
+		Use:   "send S TEXT",
+		Short: "send a message and print its receipt",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			params := session.SendParams{ID: args[0], Text: args[1], Model: model, Effort: effort}
+			if err := params.Validate(); err != nil {
+				return err
+			}
+			if machine != "" {
+				command := store.Command{Version: store.CommandVersion, Kind: "send", ID: params.ID, Text: params.Text, Model: model, Effort: effort}
+				if opts.json {
+					return dispatch(machine, command, opts, stdout)
+				}
+				var sent session.SendResult
+				if err := dispatchValue(machine, command, opts, &sent); err != nil {
+					return err
+				}
+				return printReceipt(params.ID, sent.Mode, opts, stdout, sent)
+			}
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
+			}
+			sent, err := manager.Send(context.Background(), params)
+			if err != nil {
+				return err
+			}
+			return printReceipt(sent.ID, sent.Mode, opts, stdout, sent)
+		},
 	}
-	if fs.NArg() != 2 {
-		return errors.New("usage: send [--model M] [--effort X] S TEXT")
-	}
-	params := session.SendParams{ID: fs.Arg(0), Text: fs.Arg(1), Model: *model, Effort: *effort}
-	if err := params.Validate(); err != nil {
-		return err
-	}
-	if *machine != "" {
-		command := store.Command{Version: store.CommandVersion, Kind: "send", ID: params.ID, Text: params.Text, Model: *model, Effort: *effort}
-		if opts.json {
-			return dispatch(*machine, command, opts, stdout)
-		}
-		var sent session.SendResult
-		if err := dispatchValue(*machine, command, opts, &sent); err != nil {
-			return err
-		}
-		return printReceipt(params.ID, sent.Mode, opts, stdout, sent)
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	sent, err := manager.Send(context.Background(), params)
-	if err != nil {
-		return err
-	}
-	return printReceipt(sent.ID, sent.Mode, opts, stdout, sent)
+	flags := cmd.Flags()
+	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
+	flags.StringVar(&model, "model", "", "switch model from the next turn")
+	flags.StringVar(&effort, "effort", "", "switch effort from the next turn: "+strings.Join(engine.Efforts, "|"))
+	return cmd
 }
 
-func setCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("session set", opts)
-	model := fs.String("model", "", "model for the next turn")
-	effort := fs.String("effort", "", "effort for the next turn")
-	if err := fs.Parse(args); err != nil {
-		return err
+func setCommand(opts *options) *cobra.Command {
+	var model, effort string
+	cmd := &cobra.Command{
+		Use:   "set S",
+		Short: "change the model or effort for the next turn",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
+			}
+			changed, err := manager.Set(context.Background(), session.SetParams{ID: args[0], Model: model, Effort: effort})
+			if err != nil {
+				return err
+			}
+			return printSession(changed, opts, cmd.OutOrStdout())
+		},
 	}
-	if fs.NArg() != 1 {
-		return errors.New("usage: set [--model M] [--effort X] S")
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	changed, err := manager.Set(context.Background(), session.SetParams{ID: fs.Arg(0), Model: *model, Effort: *effort})
-	if err != nil {
-		return err
-	}
-	return printSession(changed, opts, stdout)
+	flags := cmd.Flags()
+	flags.StringVar(&model, "model", "", "model for the next turn")
+	flags.StringVar(&effort, "effort", "", "effort for the next turn: "+strings.Join(engine.Efforts, "|"))
+	return cmd
 }
 
-func compactCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("session compact", opts)
-	machine := fs.String("machine", "", "run on this machine")
-	if err := fs.Parse(args); err != nil {
-		return err
+func compactCommand(opts *options) *cobra.Command {
+	var machine string
+	cmd := &cobra.Command{
+		Use:   "compact S",
+		Short: "compact the context after the current turn",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			id := args[0]
+			if machine != "" {
+				return dispatch(machine, store.Command{Version: store.CommandVersion, Kind: "compact", ID: id}, opts, stdout)
+			}
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
+			}
+			queued, err := manager.Compact(context.Background(), id)
+			if err != nil {
+				return err
+			}
+			return printReceipt(queued.ID, queued.Mode, opts, stdout, queued)
+		},
 	}
-	if fs.NArg() != 1 {
-		return errors.New("compact takes exactly one session ID")
-	}
-	id := fs.Arg(0)
-	if *machine != "" {
-		return dispatch(*machine, store.Command{Version: store.CommandVersion, Kind: "compact", ID: id}, opts, stdout)
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	queued, err := manager.Compact(context.Background(), id)
-	if err != nil {
-		return err
-	}
-	return printReceipt(queued.ID, queued.Mode, opts, stdout, queued)
+	cmd.Flags().StringVar(&machine, "machine", "", "run on that machine's daemon")
+	return cmd
 }
 
-func stopCommand(args []string, opts *options, stdout io.Writer) error {
-	fs := newFlags("session stop", opts)
-	machine := fs.String("machine", "", "run on this machine")
-	if err := fs.Parse(args); err != nil {
-		return err
+func stopCommand(opts *options) *cobra.Command {
+	var machine string
+	cmd := &cobra.Command{
+		Use:   "stop S",
+		Short: "stop the session",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			stdout := cmd.OutOrStdout()
+			id := args[0]
+			if machine != "" {
+				return dispatch(machine, store.Command{Version: store.CommandVersion, Kind: "stop", ID: id}, opts, stdout)
+			}
+			manager, err := newManager(opts, false)
+			if err != nil {
+				return err
+			}
+			stopped, err := manager.Stop(context.Background(), id)
+			if err != nil {
+				return err
+			}
+			return printSession(stopped, opts, stdout)
+		},
 	}
-	if fs.NArg() != 1 {
-		return errors.New("stop takes exactly one session ID")
-	}
-	id := fs.Arg(0)
-	if *machine != "" {
-		return dispatch(*machine, store.Command{Version: store.CommandVersion, Kind: "stop", ID: id}, opts, stdout)
-	}
-	manager, err := newManager(opts, false)
-	if err != nil {
-		return err
-	}
-	stopped, err := manager.Stop(context.Background(), id)
-	if err != nil {
-		return err
-	}
-	return printSession(stopped, opts, stdout)
+	cmd.Flags().StringVar(&machine, "machine", "", "run on that machine's daemon")
+	return cmd
 }
 
 // printSession shows one session as labeled lines. --json gives the whole structure.
@@ -550,6 +579,8 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 		line("effort_next", s.Effort)
 	}
 	line("native_id", s.NativeID)
+	line("resumed_from", s.ResumedFrom)
+	line("forked_from", s.ForkedFrom)
 	line("imported_from", s.ImportedFrom)
 	line("turns", strconv.Itoa(s.Turns))
 	if len(s.Queue) > 0 {
