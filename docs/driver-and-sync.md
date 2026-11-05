@@ -331,7 +331,8 @@ machine host
 ```sh
 oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--force]] [--name N] (TEXT | --prompt-file PATH)
 
-oneagent session list [--all] [--managed] [--active] [--limit N] [--remote --machine M]
+oneagent session list [--all] [--managed] [--active] [--cwd DIR] [--engine E] [--limit N] [--remote --machine M]
+oneagent session search [--cwd DIR] [--engine E] [--limit N] [--remote --machine M] QUERY
 oneagent session show S
 oneagent session read [--after CURSOR] [--chat|--full|--raw] [--limit N] S
 oneagent session follow [--all|--after CURSOR] [--chat|--full] [--json [--raw]] [--timeout 5m] S

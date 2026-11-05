@@ -17,6 +17,10 @@ type ListOptions struct {
 	Active bool
 	// Managed keeps only sessions started by oneagent, without reading collected ones.
 	Managed bool
+	// Engine keeps only sessions of this engine.
+	Engine string
+	// CWD keeps only sessions in this directory and its subdirectories.
+	CWD string
 }
 
 // ListAll returns the managed sessions together with the sessions collected into reader,
@@ -47,7 +51,9 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 		rows = mergeManaged(rows, managed)
 	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
-		return opts.Active && !IsActive(row.Status)
+		return (opts.Active && !IsActive(row.Status)) ||
+			(opts.Engine != "" && row.Engine != opts.Engine) ||
+			(opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD))
 	})
 	slices.SortStableFunc(rows, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
 	total := len(rows)

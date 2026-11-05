@@ -186,3 +186,55 @@ func TestCLIListRemote(t *testing.T) {
 		t.Fatalf("--remote without --machine: %s", out)
 	}
 }
+
+// list and search narrow by directory tree and engine, over what oneagent runs and
+// what it collected.
+func TestListFiltersAndSearch(t *testing.T) {
+	withHome(t)
+	h := newHarness(t)
+	started := h.run("hello")
+	h.waitFor(started.ID, "completed")
+
+	out, code := h.cli("session", "list", "--cwd", "/work")
+	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) || strings.Contains(out, started.ID) {
+		t.Fatalf("list --cwd: %d %s", code, out)
+	}
+	out, code = h.cli("session", "list", "--engine", "codex")
+	if code != 0 || strings.Contains(out, `"native_id":"abc"`) || strings.Contains(out, started.ID) {
+		t.Fatalf("list --engine codex: %d %s", code, out)
+	}
+	out, code = h.cli("session", "list", "--engine", "claude")
+	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) || !strings.Contains(out, started.ID) {
+		t.Fatalf("list --engine claude: %d %s", code, out)
+	}
+
+	out, code = h.cli("session", "search", "login")
+	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) || strings.Contains(out, started.ID) {
+		t.Fatalf("search login: %d %s", code, out)
+	}
+	out, code = h.cli("session", "search", "hello")
+	if code != 0 || !strings.Contains(out, started.ID) || strings.Contains(out, `"native_id":"abc"`) {
+		t.Fatalf("search hello: %d %s", code, out)
+	}
+	out, code = h.cli("session", "search", "--engine", "codex", "login")
+	if code != 0 || strings.Contains(out, `"native_id":"abc"`) {
+		t.Fatalf("search --engine: %d %s", code, out)
+	}
+	out, code = h.cli("session", "search", "--engine", "claude", "login")
+	if code != 0 || !strings.Contains(out, `"native_id":"abc"`) {
+		t.Fatalf("search --engine claude: %d %s", code, out)
+	}
+	out, code = h.cli("session", "search", "--cwd", "/work", "hello")
+	if code != 0 || strings.Contains(out, started.ID) {
+		t.Fatalf("search --cwd: %d %s", code, out)
+	}
+	if out, code = h.main("session", "list", "--state-dir", h.state, "--engine", "nope"); code == 0 {
+		t.Fatalf("list --engine nope accepted: %s", out)
+	}
+	if out, code = h.main("session", "search", "--state-dir", h.state); code == 0 {
+		t.Fatalf("search without a query accepted: %s", out)
+	}
+	if out, code = h.main("session", "search", "--state-dir", h.state, "--limit", "0", "x"); code == 0 {
+		t.Fatalf("search --limit 0 accepted: %s", out)
+	}
+}

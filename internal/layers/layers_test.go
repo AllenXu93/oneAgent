@@ -31,7 +31,9 @@ func load(t *testing.T) []pkg {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "scripts" || d.Name() == "docs") {
+		// .claude holds the tool's own worktrees, which are copies of the module and not
+		// part of it.
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".claude" || d.Name() == "scripts" || d.Name() == "docs") {
 			return filepath.SkipDir
 		}
 		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {

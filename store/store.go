@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -188,6 +189,31 @@ type Reader interface {
 	ListSessions(ctx context.Context, machine string, limit int) ([]Session, error)
 	GetSession(ctx context.Context, ref Ref) (Session, error)
 	ReadEvents(ctx context.Context, ref Ref, after int64, tail int) ([]engine.Event, int64, error)
+}
+
+// SearchOptions narrows a search over session titles and transcript text. CWD
+// matches that directory and everything below it.
+type SearchOptions struct {
+	Query   string
+	Machine string
+	Engine  string
+	CWD     string
+	Limit   int
+}
+
+// Searcher is optional for a Reader: a store that can search session content. The
+// query is matched case-insensitively in titles, message text and tool output.
+type Searcher interface {
+	SearchSessions(ctx context.Context, opts SearchOptions) ([]Session, error)
+}
+
+// UnderDir reports whether cwd is dir or a directory below it.
+func UnderDir(cwd, dir string) bool {
+	if dir == "" {
+		return true
+	}
+	cwd, dir = path.Clean(cwd), path.Clean(dir)
+	return cwd == dir || strings.HasPrefix(cwd, strings.TrimSuffix(dir, "/")+"/")
 }
 
 // Store is everything the standalone tool needs from its shared database.

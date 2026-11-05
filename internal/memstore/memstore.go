@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -216,4 +217,40 @@ func (s *Store) Result(_ context.Context, id int64) (string, string, bool, error
 	defer s.mu.Unlock()
 	c := s.commands[id-1]
 	return c.output, c.failure, c.done, nil
+}
+
+// SearchSessions finds sessions whose title, message text or tool output contains
+// the query, newest first.
+func (s *Store) SearchSessions(_ context.Context, opts store.SearchOptions) ([]store.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	query := strings.ToLower(opts.Query)
+	matched := map[store.Ref]bool{}
+	for _, event := range s.events {
+		if strings.Contains(strings.ToLower(event.event.Text), query) ||
+			strings.Contains(strings.ToLower(event.event.Output), query) {
+			matched[event.ref] = true
+		}
+	}
+	out := []store.Session{}
+	for ref, row := range s.sessions {
+		if opts.Machine != "" && row.Machine != opts.Machine {
+			continue
+		}
+		if opts.Engine != "" && row.Engine != opts.Engine {
+			continue
+		}
+		if opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD) {
+			continue
+		}
+		if !matched[ref] && !strings.Contains(strings.ToLower(row.Title), query) {
+			continue
+		}
+		out = append(out, withStatus(row))
+	}
+	slices.SortFunc(out, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
+	if opts.Limit > 0 && len(out) > opts.Limit {
+		out = out[:opts.Limit]
+	}
+	return out, nil
 }

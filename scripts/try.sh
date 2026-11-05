@@ -122,6 +122,14 @@ else
 	show session list --state-dir "$STATE"
 	check "list 显示工作目录" says "$(basename "$CWD")"
 	check "list 显示状态" says "completed"
+	show session list --state-dir "$STATE" --cwd "$CWD" --engine "$ENGINE"
+	check "list --cwd --engine 找到它" says "$SESSION"
+	show session list --state-dir "$STATE" --cwd "$STATE" --engine "$ENGINE"
+	if says "$SESSION"; then check "list --cwd 不含别的目录" false; fi
+	show session search --state-dir "$STATE" --cwd "$CWD" --engine "$ENGINE" hello.txt
+	check "search 按内容找到它" says "$SESSION"
+	show session search --state-dir "$STATE" no-such-text-anywhere
+	if says "$SESSION"; then check "search 不匹配时为空" false; fi
 	show session show --state-dir "$STATE" "$SESSION"
 	check "show" succeeded
 

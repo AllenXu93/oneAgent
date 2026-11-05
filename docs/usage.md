@@ -120,7 +120,20 @@ demo  completed  claude  11-05 12:07  5b3bfe0b974a78a5b1ded047  /tmp/demo
 
 第一列是名称：`--name` 指定的值；没指定时用第一段任务的第一行（`title`）。第二、三列是状态和引擎。
 
-默认把两类 session 合在一起，按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 放开到 100 行（`--limit N` 自己定），`--active` 只看运行中的，`--managed` 只看 oneagent 拉起的。没有 daemon 在跑时，`list` 会先做一次增量采集；有本地库时这一步通常只要几毫秒。
+默认把两类 session 合在一起，按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 放开到 100 行（`--limit N` 自己定），`--active` 只看运行中的，`--managed` 只看 oneagent 拉起的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎：
+
+```sh
+oneagent session list --cwd ~/work --engine claude
+```
+
+`session search QUERY` 在标题、消息正文和工具输出里做不区分大小写的子串匹配，托管和采集到的 session 都搜；同样接受 `--cwd`、`--engine` 和 `--limit`，默认 20 行：
+
+```sh
+oneagent session search "flaky test"
+oneagent session search --cwd ~/work --engine codex "panic"
+```
+
+采集到的 session 在本地库上用 SQL 完成子串匹配（`--remote` 时是 Postgres 的 `strpos`）；oneagent 托管的 session 直接读它自己的事件文件。没有 daemon 在跑时，`list` 会先做一次增量采集；有本地库时这一步通常只要几毫秒。
 
 状态的含义：
 
@@ -350,7 +363,8 @@ accept_commands = true         # 接受其他机器发来的 new、send、stop
 ```
 
 ```sh
-oneagent session list --remote [--machine M] [--limit N]
+oneagent session list --remote [--machine M] [--limit N] [--cwd DIR] [--engine NAME]
+oneagent session search --remote [--machine M] QUERY
 oneagent session read --remote machine:claude:NATIVE_ID
 oneagent new --machine M --engine claude --cwd /repo "任务"
 oneagent session send --machine M S "继续"

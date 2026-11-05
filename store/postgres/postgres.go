@@ -278,6 +278,43 @@ func (s *Store) ListSessions(ctx context.Context, machine string, limit int) ([]
 	return sessions, rows.Err()
 }
 
+// SearchSessions finds sessions whose title, message text or tool output contains
+// the query, newest first.
+func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([]store.Session, error) {
+	prefix := ""
+	if opts.CWD != "" {
+		prefix = strings.TrimSuffix(opts.CWD, "/") + "/"
+	}
+	query := `SELECT ` + sessionColumns + ` FROM sessions s
+		WHERE ($1 = '' OR machine = $1)
+		AND ($2 = '' OR engine = $2)
+		AND ($3 = '' OR cwd = $3 OR left(cwd, length($4)) = $4)
+		AND (strpos(lower(title), lower($5)) > 0 OR EXISTS (
+			SELECT 1 FROM events e
+			WHERE e.machine = s.machine AND e.engine = s.engine AND e.native_id = s.native_id
+			AND (strpos(lower(e.body), lower($5)) > 0 OR strpos(lower(e.output), lower($5)) > 0)))
+		ORDER BY updated_at DESC`
+	args := []any{opts.Machine, opts.Engine, opts.CWD, prefix, opts.Query}
+	if opts.Limit > 0 {
+		query += fmt.Sprintf(` LIMIT $%d`, len(args)+1)
+		args = append(args, opts.Limit)
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sessions := []store.Session{}
+	for rows.Next() {
+		session, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
 // GetSession returns one session.
 func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, error) {
 	session, err := scanSession(s.pool.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions

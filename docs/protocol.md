@@ -122,6 +122,7 @@
 | `Get` | session_id | Session + 最近 Turn | |
 | `ListTurns` | session_id, limit?, after? | Turn[] | 按 `index` 升序 |
 | `List` | filter, limit, after? | Session[] + next_cursor | `updated_at` 倒序 |
+| `Search`（扩展） | query, filter?, limit? | Session[] | 不区分大小写的子串；标题、消息正文、工具输出 |
 | `Set` | session_id, model?, effort? | Session | 只影响之后的轮次 |
 | `Compact` | session_id | receipt | 排在当前轮之后 |
 | `CancelTurn` | turn_id | Turn | 终态；保留输出；session 仍可继续 |
@@ -131,6 +132,7 @@
 
 - `ContinueSession` 对应 UHP 的 `POST /responses` + `previous_response_id`：给了 `previous_turn_id` 就是从该轮之后继续（当前只能是最新一轮）；没给就是从 session 尾部继续。
 - 远端与本地是同一套操作，`machine` 是编码参数而非语义差别：写操作进命令队列，读操作直接查共享库。
+- `Search` 是扩展：UHP 的 `List` 只能按元数据过滤，不搜内容。实现了 `store.Searcher` 的后端在库里匹配；其他 `Reader` 退化为逐条读事件，结果一致但更慢。
 - `Watch` 不是独立语义：`follow` / `wait` 是 `Read` + 退避的客户端组合。
 
 ## 3. 状态
@@ -247,7 +249,8 @@ agent 需要人回答时：
 | `Read` | `session read …` | 行格式、preview 裁剪 |
 | `Get` | `session show` | 键值布局 |
 | `ListTurns` | `session turns`（待加） | |
-| `List` | `session list` | 表格、默认 20 条 |
+| `List` | `session list` | 表格、默认 20 条、`--cwd` / `--engine` 过滤 |
+| `Search` | `session search` | 子串匹配、表格 |
 | `Set` | `session set` | |
 | `Compact` | `session compact` | |
 | `CancelTurn` / `CancelSession` | `session stop` | |
@@ -280,6 +283,7 @@ preview 裁剪、`--limit`、列宽都是投影，不改变协议数据；`--raw
 | 导入历史（`input_history`） | 已完成：`new --from`，上限与退化规则同 UHP，导入事件带 `imported`，session 带 `imported_from` |
 | `Delete` | 未开始 |
 | `ListTurns` / 按轮读 | 未开始 |
+| `List` 过滤 / `Search` | 已完成：`session list --cwd`（含子目录）/ `--engine`，`session search` 在 SQLite、Postgres 和内存 store 上实现 |
 | `usage`、模型回退字段 | 部分（`model_used` / `effort_used` 已有） |
 | 心跳 | 未开始 |
 | 预算（timeout / max_step） | 未开始 |

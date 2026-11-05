@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -110,5 +111,51 @@ func TestIdleStatusReadsAsCompleted(t *testing.T) {
 	all, err := m.ListAll(ctx, memstore.New(), 10)
 	if err != nil || len(all) != 1 || all[0].Status != StatusCompleted {
 		t.Fatalf("list --all: %+v, %v", all, err)
+	}
+}
+
+// ListMerged keeps one engine and one directory tree, judged by the CWD each row records.
+func TestListMergedFiltersOnEngineAndDirectory(t *testing.T) {
+	dir, err := os.MkdirTemp("", "oa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	m, err := NewManager(Options{StateDir: filepath.Join(dir, "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := []Session{
+		{Machine: "m", Origin: originManaged, Name: "a", Engine: "claude", CWD: "/work/a", Status: StatusCompleted},
+		{Machine: "m", Origin: originManaged, Name: "b", Engine: "codex", CWD: "/work/b", Status: StatusCompleted},
+		{Machine: "m", Origin: originManaged, Name: "c", Engine: "claude", CWD: "/other", Status: StatusCompleted},
+	}
+	for i := range managed {
+		if err = createSession(m.root, &managed[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := memstore.New()
+	collected := store.Session{
+		Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: "n1"}, CWD: "/work/deep", Title: "d",
+		Updated: time.Now().UTC(), State: engine.StateDone,
+	}
+	if err = db.WriteBatch(context.Background(), collected, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, total, err := m.ListMerged(context.Background(), db, ListOptions{Engine: "claude", CWD: "/work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(rows) != 2 {
+		t.Fatalf("rows = %+v, total = %d", rows, total)
+	}
+	titles := []string{rows[0].Title, rows[1].Title}
+	slices.Sort(titles)
+	if titles[0] != "a" || titles[1] != "d" {
+		t.Fatalf("titles = %v", titles)
+	}
+	if rows, _, err = m.ListMerged(context.Background(), db, ListOptions{Managed: true, CWD: "/work"}); err != nil || len(rows) != 2 {
+		t.Fatalf("managed rows = %+v, %v", rows, err)
 	}
 }

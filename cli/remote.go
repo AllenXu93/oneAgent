@@ -151,21 +151,57 @@ func dispatchValue(machine string, command store.Command, opts *options, target 
 	})
 }
 
-func listRemote(machine string, limit int, active, managed bool, opts *options, stdout io.Writer) error {
+// listFilters narrows a session list to what the flags ask for.
+type listFilters struct {
+	Active  bool
+	Managed bool
+	Engine  string
+	CWD     string
+}
+
+// keep reports whether a row passes the filters.
+func (f listFilters) keep(s store.Session) bool {
+	return (!f.Active || session.IsActive(s.Status)) &&
+		(!f.Managed || s.ManagedID != "") &&
+		(f.Engine == "" || s.Engine == f.Engine) &&
+		(f.CWD == "" || store.UnderDir(s.CWD, f.CWD))
+}
+
+// searchRemote searches the shared database, where every machine's sessions are.
+func searchRemote(machine string, limit int, query, engineName, dir string, opts *options, stdout io.Writer) error {
+	return withStore(opts, func(ctx context.Context, db store.Store) error {
+		searcher, ok := db.(store.Searcher)
+		if !ok {
+			return errors.New("this database cannot search sessions")
+		}
+		// Fetch everything so the total is exact; sessions are small rows.
+		rows, err := searcher.SearchSessions(ctx, store.SearchOptions{
+			Query: query, Machine: machine, Engine: engineName, CWD: dir,
+		})
+		if err != nil {
+			return err
+		}
+		total := len(rows)
+		if len(rows) > limit {
+			rows = rows[:limit]
+		}
+		return printSessionRows(rows, total, false, true, "raise --limit to see more", opts, stdout)
+	})
+}
+
+func listRemote(machine string, limit int, filters listFilters, opts *options, stdout io.Writer) error {
 	return withStore(opts, func(ctx context.Context, db store.Store) error {
 		// Fetch everything so the filters and the total are exact; sessions are small rows.
 		rows, err := fleet.List(ctx, db, fleet.ListParams{Machine: machine})
 		if err != nil {
 			return err
 		}
-		rows = slices.DeleteFunc(rows, func(s store.Session) bool {
-			return (active && !session.IsActive(s.Status)) || (managed && s.ManagedID == "")
-		})
+		rows = slices.DeleteFunc(rows, func(s store.Session) bool { return !filters.keep(s) })
 		total := len(rows)
 		if limit > 0 && len(rows) > limit {
 			rows = rows[:limit]
 		}
-		return printSessionRows(rows, total, true, true, opts, stdout)
+		return printSessionRows(rows, total, true, true, "", opts, stdout)
 	})
 }
 
@@ -241,17 +277,19 @@ func openLocal(opts *options, stderr io.Writer) (*session.Manager, *local.Store,
 	return manager, db, err
 }
 
-func listAll(limit int, active, all bool, opts *options, stdout, stderr io.Writer) error {
+func listAll(limit int, filters listFilters, all bool, opts *options, stdout, stderr io.Writer) error {
 	manager, db, err := openLocal(opts, stderr)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	rows, total, err := manager.ListMerged(context.Background(), db, session.ListOptions{Limit: limit, Active: active})
+	rows, total, err := manager.ListMerged(context.Background(), db, session.ListOptions{
+		Limit: limit, Active: filters.Active, Engine: filters.Engine, CWD: filters.CWD,
+	})
 	if err != nil {
 		return err
 	}
-	return printSessionRows(rows, total, all, false, opts, stdout)
+	return printSessionRows(rows, total, all, false, "", opts, stdout)
 }
 
 func showLocal(name string, opts *options, stdout, stderr io.Writer) error {

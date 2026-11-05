@@ -27,7 +27,10 @@ const helpFormat = `oneagent — manage Agent CLI sessions (macOS/Linux)
                [--from S] [--name NAME] [--bin PATH] [--approval bypass]
                (TEXT | --prompt-file PATH)
 
-  oneagent session list [--all | --remote [--machine M]] [--managed] [--active] [--limit N]
+  oneagent session list [--all | --remote [--machine M]] [--managed] [--active]
+                        [--cwd DIR] [--engine NAME] [--limit N]
+  oneagent session search [--remote [--machine M]] [--cwd DIR] [--engine NAME]
+                          [--limit N] QUERY
   oneagent session show [--remote] S
   oneagent session read [--remote] [--after CURSOR] [--chat | --full | --raw] [--limit N] S
   oneagent session follow [--all | --after CURSOR] [--chat | --full] [--json [--raw]] [--timeout 5m] S
@@ -60,8 +63,11 @@ set and send with --model or --effort take effect from the next turn; send does 
 a running turn and answers queued.
 list merges the sessions oneagent runs with those collected on this machine, newest first,
 20 rows by default; --all shows a longer history, --limit sets the number, --active keeps
-only running sessions and --managed only those oneagent started. It collects once when no
-daemon is running. show and read take engine:native_id for a collected session.
+only running sessions and --managed only those oneagent started. --cwd keeps a directory and
+everything below it, --engine one CLI. It collects once when no daemon is running. show and
+read take engine:native_id for a collected session.
+search looks without case through session titles, message text and tool output; it takes the
+same --cwd and --engine filters, and --remote searches the shared database.
 --remote reads the shared database; S is machine:engine:native_id.
 Without [database] the daemon only syncs to the local store; with it, it also uploads and keeps
 retrying when the database is unreachable. sync collects and uploads once.
@@ -75,7 +81,8 @@ Put task text that starts with - after --.
 
 const sessionHelp = `oneagent session — manage sessions
 
-  list     list recent sessions (--all for history; --active, --managed, --remote)
+  list     list recent sessions (--all for history; --active, --managed, --cwd, --engine, --remote)
+  search   find sessions by text in titles, messages and tool output
   show     show one session
   read     print a transcript (--chat default, --full, --raw; --limit N)
   follow   stream a transcript until the session ends

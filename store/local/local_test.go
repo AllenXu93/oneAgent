@@ -299,3 +299,59 @@ func TestIdleStatusReadsAsDone(t *testing.T) {
 		t.Fatalf("dirty = %+v", dirty)
 	}
 }
+
+// Search matches without case in titles, message text and tool output, and narrows by
+// engine and by a directory tree.
+func TestSearchSessions(t *testing.T) {
+	s := open(t)
+	login := step("/f", 10, true, "fix the login bug")
+	login.Meta.CWD = "/work/app"
+	if err := s.Commit(ctx, Key{"claude", "s1"}, login); err != nil {
+		t.Fatal(err)
+	}
+	deploy := step("/g", 10, true, "unrelated")
+	deploy.Meta.CWD, deploy.Meta.Title = "/other", "deploy"
+	if err := s.Commit(ctx, Key{"codex", "s2"}, deploy); err != nil {
+		t.Fatal(err)
+	}
+	deep := step("/h", 10, true, "hello")
+	deep.Meta.CWD, deep.Meta.Title = "/work/app/sub", "deep"
+	deep.Events = []store.Event{{Event: engine.Event{Type: "tool", Output: "FATAL: Postgres refused"}}}
+	if err := s.Commit(ctx, Key{"claude", "s3"}, deep); err != nil {
+		t.Fatal(err)
+	}
+
+	names := func(rows []store.Session) []string {
+		out := []string{}
+		for _, row := range rows {
+			out = append(out, row.NativeID)
+		}
+		return out
+	}
+	if rows, err := s.SearchSessions(ctx, store.SearchOptions{Query: "login"}); err != nil || len(rows) != 1 || rows[0].NativeID != "s1" {
+		t.Fatalf("text: %v, %v", names(rows), err)
+	}
+	if rows, err := s.SearchSessions(ctx, store.SearchOptions{Query: "POSTGRES"}); err != nil || len(rows) != 1 || rows[0].NativeID != "s3" {
+		t.Fatalf("output: %v, %v", names(rows), err)
+	}
+	if rows, err := s.SearchSessions(ctx, store.SearchOptions{Query: "ploy"}); err != nil || len(rows) != 1 || rows[0].NativeID != "s2" {
+		t.Fatalf("title: %v, %v", names(rows), err)
+	}
+	rows, err := s.SearchSessions(ctx, store.SearchOptions{Query: "e", Engine: "claude", CWD: "/work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, name := range names(rows) {
+		found[name] = true
+	}
+	if len(found) != 2 || !found["s1"] || !found["s3"] {
+		t.Fatalf("filters: %v", names(rows))
+	}
+	if rows, err := s.SearchSessions(ctx, store.SearchOptions{Query: "e", Limit: 1}); err != nil || len(rows) != 1 {
+		t.Fatalf("limit: %v, %v", names(rows), err)
+	}
+	if rows, err := s.SearchSessions(ctx, store.SearchOptions{Query: "nothing"}); err != nil || len(rows) != 0 {
+		t.Fatalf("miss: %v, %v", names(rows), err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,6 +28,15 @@ type keepOpen struct{ store.Store }
 
 func (keepOpen) Close() {}
 
+// SearchSessions forwards to the store underneath, which implements Searcher.
+func (k keepOpen) SearchSessions(ctx context.Context, opts store.SearchOptions) ([]store.Session, error) {
+	searcher, ok := k.Store.(store.Searcher)
+	if !ok {
+		return nil, errors.New("this store cannot search sessions")
+	}
+	return searcher.SearchSessions(ctx, opts)
+}
+
 // useStore makes the commands under test talk to db.
 func useStore(t *testing.T, db store.Store, url string) {
 	t.Helper()
@@ -42,6 +52,11 @@ func TestRemoteQueries(t *testing.T) {
 		row := store.Session{Ref: ref, CWD: "/work", Updated: time.Now().UTC()}
 		events := []store.Event{{Event: engine.Event{Type: "user", Text: "hello"}}}
 		if err := db.WriteBatch(context.Background(), row, events); err != nil {
+			t.Fatal(err)
+		}
+		other := store.Session{Ref: store.Ref{Machine: "a", Engine: "codex", NativeID: "s2"}, CWD: "/elsewhere", Updated: time.Now().UTC()}
+		events = []store.Event{{Event: engine.Event{Type: "tool", Output: "Postgres refused"}}}
+		if err := db.WriteBatch(context.Background(), other, events); err != nil {
 			t.Fatal(err)
 		}
 		useStore(t, db, url)
@@ -61,6 +76,21 @@ func TestRemoteQueries(t *testing.T) {
 		}
 		if out := call("session", "read", "--remote", "--json", "a:claude:s1"); !strings.Contains(out, `"text":"hello"`) {
 			t.Fatalf("read: %s", out)
+		}
+		if out := call("session", "list", "--remote", "--json", "--cwd", "/work"); !strings.Contains(out, `"address":"a:claude:s1"`) || strings.Contains(out, `a:codex:s2`) {
+			t.Fatalf("list --cwd: %s", out)
+		}
+		if out := call("session", "list", "--remote", "--json", "--engine", "codex"); !strings.Contains(out, `"address":"a:codex:s2"`) || strings.Contains(out, `a:claude:s1`) {
+			t.Fatalf("list --engine: %s", out)
+		}
+		if out := call("session", "search", "--remote", "--json", "hello"); !strings.Contains(out, `"address":"a:claude:s1"`) || strings.Contains(out, `a:codex:s2`) {
+			t.Fatalf("search text: %s", out)
+		}
+		if out := call("session", "search", "--remote", "--json", "--engine", "codex", "postgres"); !strings.Contains(out, `"address":"a:codex:s2"`) || strings.Contains(out, `a:claude:s1`) {
+			t.Fatalf("search output and engine: %s", out)
+		}
+		if out := call("session", "search", "--remote", "--json", "nothing-here"); strings.Contains(out, `"address"`) {
+			t.Fatalf("search miss: %s", out)
 		}
 	})
 }

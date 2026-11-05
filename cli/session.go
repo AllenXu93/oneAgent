@@ -33,6 +33,8 @@ func sessionCommand(args []string, opts *options, stdout, stderr io.Writer) erro
 		return nil
 	case "list":
 		return listCommand(rest, opts, stdout, stderr)
+	case "search":
+		return searchCommand(rest, opts, stdout, stderr)
 	case "show":
 		return showCommand(rest, opts, stdout, stderr)
 	case "read":
@@ -178,6 +180,8 @@ func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	active := fs.Bool("active", false, "only running sessions")
 	remote := fs.Bool("remote", false, "read the database")
 	machine := fs.String("machine", "", "only this machine (with --remote)")
+	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
+	cwd := fs.String("cwd", "", "only this directory and its subdirectories")
 	limit := fs.Int("limit", 20, "maximum rows")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -185,8 +189,17 @@ func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if fs.NArg() != 0 {
 		return errors.New("list takes no positional arguments")
 	}
+	dir, err := absDir(*cwd)
+	if err != nil {
+		return err
+	}
 	if *machine != "" && !*remote {
 		return errors.New("--machine needs --remote")
+	}
+	if *engineName != "" {
+		if _, err := engine.Lookup(*engineName); err != nil {
+			return err
+		}
 	}
 	if *all && *remote {
 		return errors.New("pass either --all or --remote")
@@ -204,26 +217,87 @@ func listCommand(args []string, opts *options, stdout, stderr io.Writer) error {
 	if *all && !limitSet {
 		rows = 100
 	}
+	filters := listFilters{Active: *active, Managed: *managed, Engine: *engineName, CWD: dir}
 	if *remote {
-		return listRemote(*machine, rows, *active, *managed, opts, stdout)
+		return listRemote(*machine, rows, filters, opts, stdout)
 	}
-	if *managed {
+	if filters.Managed {
 		manager, err := newManager(opts, false)
 		if err != nil {
 			return err
 		}
-		found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{Limit: rows, Active: *active, Managed: true})
+		found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{
+			Limit: rows, Active: filters.Active, Managed: true, Engine: filters.Engine, CWD: filters.CWD,
+		})
 		if err != nil {
 			return err
 		}
-		return printSessionRows(found, total, *all, false, opts, stdout)
+		return printSessionRows(found, total, *all, false, "", opts, stdout)
 	}
-	return listAll(rows, *active, *all, opts, stdout, stderr)
+	return listAll(rows, filters, *all, opts, stdout, stderr)
+}
+
+// absDir turns the empty string into no filter and a relative path into an absolute
+// one, so it compares with the absolute CWDs that sessions record.
+func absDir(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	return filepath.Abs(dir)
+}
+
+// searchCommand finds sessions by what was said in them. The query is matched without
+// case in titles, message text and tool output.
+func searchCommand(args []string, opts *options, stdout, stderr io.Writer) error {
+	fs := newFlags("session search", opts)
+	remote := fs.Bool("remote", false, "search the database")
+	machine := fs.String("machine", "", "only this machine (with --remote)")
+	engineName := fs.String("engine", "", strings.Join(engine.IDs(), "|"))
+	cwd := fs.String("cwd", "", "only this directory and its subdirectories")
+	limit := fs.Int("limit", 20, "maximum rows")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	query := strings.Join(fs.Args(), " ")
+	if strings.TrimSpace(query) == "" {
+		return errors.New("search needs something to look for")
+	}
+	if *machine != "" && !*remote {
+		return errors.New("--machine needs --remote")
+	}
+	if *engineName != "" {
+		if _, err := engine.Lookup(*engineName); err != nil {
+			return err
+		}
+	}
+	if *limit <= 0 {
+		return errors.New("--limit must be positive")
+	}
+	dir, err := absDir(*cwd)
+	if err != nil {
+		return err
+	}
+	if *remote {
+		return searchRemote(*machine, *limit, query, *engineName, dir, opts, stdout)
+	}
+	manager, db, err := openLocal(opts, stderr)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, total, err := manager.Search(context.Background(), db, session.SearchOptions{
+		Query: query, Engine: *engineName, CWD: dir, Limit: *limit,
+	})
+	if err != nil {
+		return err
+	}
+	return printSessionRows(rows, total, false, false, "raise --limit to see more", opts, stdout)
 }
 
 // printSessionRows writes the list table. The first columns are the name, the status and
-// the engine; source says whether oneagent runs the session or it was only collected.
-func printSessionRows(rows []store.Session, total int, all, remote bool, opts *options, stdout io.Writer) error {
+// the engine; remote rows are named by their full address. hint replaces the default
+// note below the table when some rows were left out.
+func printSessionRows(rows []store.Session, total int, all, remote bool, hint string, opts *options, stdout io.Writer) error {
 	if opts.json {
 		return output(rows, opts, stdout)
 	}
@@ -248,7 +322,9 @@ func printSessionRows(rows []store.Session, total int, all, remote bool, opts *o
 	}
 	printTable(stdout, header, table)
 	if total > len(rows) {
-		if all {
+		if hint != "" {
+			fmt.Fprintf(stdout, "-- showing %d of %d sessions; %s\n", len(rows), total, hint)
+		} else if all {
 			fmt.Fprintf(stdout, "-- showing %d of %d sessions; raise --limit to see more\n", len(rows), total)
 		} else {
 			fmt.Fprintf(stdout, "-- showing %d of %d sessions; use --all for history, --active for running, --managed for sessions started by oneagent\n", len(rows), total)

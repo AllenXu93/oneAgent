@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -392,6 +393,43 @@ func (s *Store) ListSessions(ctx context.Context, _ string, limit int) ([]store.
 	if limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sessions := []store.Session{}
+	for rows.Next() {
+		row, err := s.scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, withStatus(row))
+	}
+	return sessions, rows.Err()
+}
+
+// SearchSessions finds sessions whose title, message text or tool output contains
+// the query, newest first. It is a linear scan; the index on (engine, native_id)
+// keeps each session's events together.
+func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([]store.Session, error) {
+	query := `SELECT ` + sessionColumns + ` FROM sessions s
+		WHERE excluded = 0 AND cwd <> ''
+		AND (? = '' OR engine = ?)
+		AND (? = '' OR cwd = ? OR instr(cwd, ?) = 1)
+		AND (instr(lower(title), lower(?)) > 0 OR EXISTS (
+			SELECT 1 FROM events e WHERE e.engine = s.engine AND e.native_id = s.native_id
+			AND (instr(lower(e.text), lower(?)) > 0 OR instr(lower(e.output), lower(?)) > 0)))
+		ORDER BY updated DESC`
+	prefix := strings.TrimSuffix(opts.CWD, "/") + "/"
+	if opts.CWD == "" {
+		prefix = ""
+	}
+	args := []any{opts.Engine, opts.Engine, opts.CWD, opts.CWD, prefix, opts.Query, opts.Query, opts.Query}
+	if opts.Limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, opts.Limit)
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
