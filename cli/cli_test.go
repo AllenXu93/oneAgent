@@ -72,7 +72,7 @@ func (h *harness) cli(args ...string) (string, int) {
 	h.t.Helper()
 	var stdout, stderr bytes.Buffer
 	words := 1
-	if args[0] == "session" {
+	if args[0] == "session" || args[0] == "workspace" {
 		words = 2
 	}
 	full := append(append(slices.Clone(args[:words]), "--state-dir", h.state, "--json"), args[words:]...)

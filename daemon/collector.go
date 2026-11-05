@@ -11,6 +11,7 @@ import (
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // batchLines is how much of a file one transaction takes. A session file can be tens of
@@ -29,13 +30,18 @@ func (d *daemon) collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	registry, err := workspace.Open(d.root)
+	if err != nil {
+		return err
+	}
+	resolver := registry.Resolver()
 	var failures []error
 	for _, source := range sources {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		key := local.Key{Engine: source.Engine, NativeID: source.NativeID}
-		if err = d.collectFile(ctx, source, key, known[key]); err != nil {
+		if err = d.collectFile(ctx, source, key, known[key], resolver); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", source.Path, err))
 		}
 	}
@@ -45,7 +51,7 @@ func (d *daemon) collect(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (d *daemon) collectFile(ctx context.Context, source collect.Source, key local.Key, have local.Progress) error {
+func (d *daemon) collectFile(ctx context.Context, source collect.Source, key local.Key, have local.Progress, resolver *workspace.Resolver) error {
 	info, err := os.Stat(source.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		// Gone since it was listed. A CLI that cleans up its old files does not take
@@ -90,6 +96,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			return d.db.Exclude(ctx, key, local.Progress{Path: source.Path, Size: info.Size(), ModTime: info.ModTime(), Meta: meta})
 		default:
 			step.Offset, step.Meta, step.Complete = next, meta, done
+			step.Workspace = resolver.Name(meta.CWD)
 			step.Events = make([]store.Event, len(records))
 			for i, record := range records {
 				step.Events[i] = store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event}

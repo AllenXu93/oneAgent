@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	meta         TEXT NOT NULL DEFAULT '{}',
 	excluded     INTEGER NOT NULL DEFAULT 0,
 	cwd          TEXT NOT NULL DEFAULT '',
+	workspace    TEXT NOT NULL DEFAULT '',
 	title        TEXT NOT NULL DEFAULT '',
 	model        TEXT NOT NULL DEFAULT '',
 	effort       TEXT NOT NULL DEFAULT '',
@@ -115,7 +116,38 @@ func Open(dir, machine string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
+	// A database written before workspaces existed gets the column here.
+	if err = ensureColumn(db, "sessions", "workspace", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
 	return &Store{db: db, machine: machine}, nil
+}
+
+// ensureColumn adds a column that an older schema lacks. SQLite has no ADD COLUMN IF
+// NOT EXISTS, so the current columns are read first.
+func ensureColumn(db *sql.DB, table, column, decl string) error {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, primary int
+		var name, kind string
+		var dflt sql.NullString
+		if err = rows.Scan(&cid, &name, &kind, &notNull, &dflt, &primary); err != nil {
+			return err
+		}
+		if name == column {
+			return rows.Err()
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	return err
 }
 
 // Close releases the database.
@@ -193,6 +225,8 @@ type Step struct {
 	Path   string
 	Offset int64
 	Meta   engine.SessionMeta
+	// Workspace is the named workspace of Meta.CWD, when one holds it.
+	Workspace string
 	// Updated is the file's modification time.
 	Updated time.Time
 	Events  []store.Event
@@ -211,18 +245,19 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, title, model, effort, state, started, updated, row_dirty)
-			VALUES (?1, ?2, ?3, CASE WHEN ?15 THEN ?4 ELSE 0 END, CASE WHEN ?15 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1)
+			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, title, model, effort, state, started, updated, row_dirty, workspace)
+			VALUES (?1, ?2, ?3, CASE WHEN ?15 THEN ?4 ELSE 0 END, CASE WHEN ?15 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?16)
 			ON CONFLICT (engine, native_id) DO UPDATE SET
 				path = excluded.path, read_offset = excluded.read_offset, meta = excluded.meta, excluded = 0,
 				size = CASE WHEN ?15 THEN excluded.size ELSE sessions.size END,
 				mtime = CASE WHEN ?15 THEN excluded.mtime ELSE sessions.mtime END,
-				cwd = excluded.cwd, title = excluded.title, model = excluded.model, effort = excluded.effort,
+				cwd = excluded.cwd, workspace = excluded.workspace, title = excluded.title,
+				model = excluded.model, effort = excluded.effort,
 				state = excluded.state, started = excluded.started, updated = excluded.updated,
 				row_dirty = sessions.row_dirty + 1`,
 			key.Engine, key.NativeID, step.Path, step.Size, nano(step.ModTime), step.Offset, string(meta),
 			step.Meta.CWD, step.Meta.Title, step.Meta.Model, step.Meta.Effort, step.Meta.State,
-			nano(step.Meta.Started), nano(step.Updated), step.Complete)
+			nano(step.Meta.Started), nano(step.Updated), step.Complete, step.Workspace)
 		if err != nil {
 			return err
 		}
@@ -351,14 +386,14 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	})
 }
 
-const sessionColumns = `engine, native_id, cwd, title, started, updated, model, effort, managed_id, state, status, owner`
+const sessionColumns = `engine, native_id, cwd, title, started, updated, model, effort, managed_id, state, status, owner, workspace`
 
 type scanner interface{ Scan(...any) error }
 
 func (s *Store) scan(row scanner) (store.Session, error) {
 	var out store.Session
 	var started, updated int64
-	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner)
+	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace)
 	if err != nil {
 		return out, err
 	}
@@ -567,7 +602,7 @@ func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
 		var d Dirty
 		var started, updated int64
 		r := &d.Row
-		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &d.Uploaded, &d.Gen); err != nil {
+		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &d.Uploaded, &d.Gen); err != nil {
 			return nil, err
 		}
 		r.Machine, r.Address, r.Updated = s.machine, r.Ref.String(), fromNano(updated)

@@ -54,13 +54,14 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 	var err error
 	switch command.Kind {
 	case "run":
-		if command.CWD == "" {
-			err = errors.New("cross-machine run needs --cwd")
+		if command.CWD == "" && command.Workspace == "" && command.CreateWorkspace == "" {
+			err = errors.New("cross-machine run needs --cwd or --workspace")
 			break
 		}
 		result, err = d.sessions.Run(ctx, session.RunParams{
 			Engine: command.Engine, CWD: command.CWD, Model: command.Model, Effort: command.Effort,
 			Resume: command.Resume, Fork: command.Fork, Force: command.Force, Name: command.Name, Prompt: command.Prompt,
+			Workspace: command.Workspace, CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
 		})
 	case "send":
 		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text, Model: command.Model, Effort: command.Effort})

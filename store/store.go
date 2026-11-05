@@ -123,11 +123,14 @@ func StoredWords(status string) []string {
 // the managed status, so the reader works out the other from the file's age.
 type Session struct {
 	Ref
-	Address string     `json:"address"`
-	CWD     string     `json:"cwd"`
-	Title   string     `json:"title,omitempty"`
-	Started *time.Time `json:"started_at,omitempty"`
-	Updated time.Time  `json:"updated_at"`
+	Address string `json:"address"`
+	CWD     string `json:"cwd"`
+	// Workspace is the named workspace the session belongs to, when one holds its cwd.
+	// The machine that collected the session records the name it knew.
+	Workspace string     `json:"workspace,omitempty"`
+	Title     string     `json:"title,omitempty"`
+	Started   *time.Time `json:"started_at,omitempty"`
+	Updated   time.Time  `json:"updated_at"`
 	// Model and Effort are the latest the session's file shows.
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
@@ -154,12 +157,13 @@ func (s Session) IsActive() bool {
 // all rows. Active keeps those for which Session.IsActive holds, Managed those oneagent
 // runs, Engine those of one engine, and CWD that directory and everything below it.
 type SessionQuery struct {
-	Machine string
-	Limit   int
-	Active  bool
-	Managed bool
-	Engine  string
-	CWD     string
+	Machine   string
+	Limit     int
+	Active    bool
+	Managed   bool
+	Engine    string
+	CWD       string
+	Workspace string
 }
 
 // ParseLocalRef reads engine:native_id, the way a session collected on this machine is
@@ -310,6 +314,11 @@ type Command struct {
 	Force   bool   `json:"force,omitempty"`
 	Name    string `json:"name,omitempty"`
 	Prompt  string `json:"prompt,omitempty"`
-	ID      string `json:"id,omitempty"`
-	Text    string `json:"text,omitempty"`
+	// Workspace, CreateWorkspace and Worktree mirror the new flags. A workspace
+	// registry belongs to one machine, so the other machine resolves the name.
+	Workspace       string `json:"workspace,omitempty"`
+	CreateWorkspace string `json:"create_workspace,omitempty"`
+	Worktree        string `json:"worktree,omitempty"`
+	ID              string `json:"id,omitempty"`
+	Text            string `json:"text,omitempty"`
 }

@@ -78,10 +78,17 @@ func newCommand(opts *options) *cobra.Command {
 				if params.Bin != "" {
 					return errors.New("--machine cannot be combined with --bin: the other machine runs the CLI on its PATH")
 				}
-				if !filepath.IsAbs(params.CWD) {
+				if params.CreateWorkspace != "" && !filepath.IsAbs(params.CWD) {
+					return errors.New("--create-workspace with --machine needs --cwd, an absolute path on the other machine")
+				}
+				if params.Workspace == "" && params.CreateWorkspace == "" && !filepath.IsAbs(params.CWD) {
 					return errors.New("--machine needs --cwd, an absolute path on the other machine")
 				}
-				command := store.Command{Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Model, Effort: params.Effort, Resume: params.Resume, Fork: params.Fork, Force: params.Force, Name: params.Name, Prompt: prompt} // Kind is the cross-machine protocol and stays "run".
+				command := store.Command{
+					Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Model, Effort: params.Effort,
+					Resume: params.Resume, Fork: params.Fork, Force: params.Force, Name: params.Name, Prompt: prompt,
+					Workspace: params.Workspace, CreateWorkspace: params.CreateWorkspace, Worktree: params.Worktree,
+				} // Kind is the cross-machine protocol and stays "run".
 				if opts.json {
 					return dispatch(machine, command, opts, stdout)
 				}
@@ -119,6 +126,9 @@ func newCommand(opts *options) *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&params.Engine, "engine", "", strings.Join(engine.IDs(), "|"))
 	flags.StringVar(&params.CWD, "cwd", "", "working directory")
+	flags.StringVar(&params.Workspace, "workspace", "", "start in this named workspace")
+	flags.StringVar(&params.CreateWorkspace, "create-workspace", "", "create a workspace from --cwd (or the current directory) and start in it")
+	flags.StringVar(&params.Worktree, "worktree", "", "create a git worktree of the workspace and start in it")
 	flags.StringVar(&params.Model, "model", "", "model for the first turn")
 	flags.StringVar(&params.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
 	flags.StringVar(&params.Resume, "resume", "", "continue the CLI's own session by its native ID")
@@ -177,7 +187,7 @@ func readPrompt(args []string, file string) (string, error) {
 
 func listCommand(opts *options) *cobra.Command {
 	var all, managed, active, remote bool
-	var machine, engineName, cwd string
+	var machine, engineName, cwd, workspaceName string
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -207,7 +217,7 @@ func listCommand(opts *options) *cobra.Command {
 			if all && !cmd.Flags().Changed("limit") {
 				rows = 100
 			}
-			filters := listFilters{Active: active, Managed: managed, Engine: engineName, CWD: dir}
+			filters := listFilters{Active: active, Managed: managed, Engine: engineName, CWD: dir, Workspace: workspaceName}
 			if remote {
 				return listRemote(machine, rows, filters, opts, stdout)
 			}
@@ -218,6 +228,7 @@ func listCommand(opts *options) *cobra.Command {
 				}
 				found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{
 					Limit: rows, Active: filters.Active, Managed: true, Engine: filters.Engine, CWD: filters.CWD,
+					Workspace: filters.Workspace,
 				})
 				if err != nil {
 					return err
@@ -235,6 +246,7 @@ func listCommand(opts *options) *cobra.Command {
 	flags.StringVar(&machine, "machine", "", "only this machine (with --remote)")
 	flags.StringVar(&engineName, "engine", "", strings.Join(engine.IDs(), "|"))
 	flags.StringVar(&cwd, "cwd", "", "only this directory and its subdirectories")
+	flags.StringVar(&workspaceName, "workspace", "", "only sessions in this workspace")
 	flags.IntVar(&limit, "limit", 20, "maximum rows")
 	return cmd
 }
@@ -312,7 +324,18 @@ func printSessionRows(rows []store.Session, total int, all, remote bool, hint st
 	if opts.json {
 		return output(rows, opts, stdout)
 	}
-	header := []string{"NAME", "STATUS", "ENGINE", "UPDATED", "ID", "CWD"}
+	hasWorkspace := false
+	for _, s := range rows {
+		if s.Workspace != "" {
+			hasWorkspace = true
+			break
+		}
+	}
+	header := []string{"NAME", "STATUS", "ENGINE"}
+	if hasWorkspace {
+		header = append(header, "WORKSPACE")
+	}
+	header = append(header, "UPDATED", "ID", "CWD")
 	var table [][]string
 	for _, s := range rows {
 		id := ""
@@ -326,10 +349,12 @@ func printSessionRows(rows []store.Session, total int, all, remote bool, hint st
 			id = s.ManagedID
 		}
 		name := shortenWidth(firstNonEmpty(s.Title, id), 40)
-		table = append(table, []string{
-			name, s.Status, s.Engine,
-			s.Updated.Local().Format("01-02 15:04"), id, shortenMiddleWidth(s.CWD, 40),
-		})
+		row := []string{name, s.Status, s.Engine}
+		if hasWorkspace {
+			row = append(row, s.Workspace)
+		}
+		row = append(row, s.Updated.Local().Format("01-02 15:04"), id, shortenMiddleWidth(s.CWD, 40))
+		table = append(table, row)
 	}
 	printTable(stdout, header, table)
 	if total > len(rows) {
@@ -590,6 +615,7 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	line("engine", s.Engine)
 	line("status", s.Status)
 	line("cwd", s.CWD)
+	line("workspace", s.Workspace)
 	line("model", firstNonEmpty(s.ModelUsed, s.Model))
 	line("effort", firstNonEmpty(s.EffortUsed, s.Effort))
 	if s.Model != "" && s.ModelUsed != "" && s.Model != s.ModelUsed {

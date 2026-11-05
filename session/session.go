@@ -65,7 +65,9 @@ type Session struct {
 	Title   string `json:"title,omitempty"`
 	Engine  string `json:"engine"`
 	CWD     string `json:"cwd"`
-	Binary  string `json:"binary"`
+	// Workspace is the named workspace this session was started in, if any.
+	Workspace string `json:"workspace,omitempty"`
+	Binary    string `json:"binary"`
 	// Model and Effort are what every later turn asks for. run, set and send --model
 	// change them. Effort is on the unified scale.
 	Model  string `json:"model,omitempty"`

@@ -158,10 +158,11 @@ func dispatchValue(machine string, command store.Command, opts *options, target 
 
 // listFilters narrows a session list to what the flags ask for.
 type listFilters struct {
-	Active  bool
-	Managed bool
-	Engine  string
-	CWD     string
+	Active    bool
+	Managed   bool
+	Engine    string
+	CWD       string
+	Workspace string
 }
 
 // searchRemote searches the shared database, where every machine's sessions are.
@@ -190,6 +191,7 @@ func listRemote(machine string, limit int, filters listFilters, opts *options, s
 	return withStore(opts, func(ctx context.Context, db store.Store) error {
 		rows, total, err := fleet.List(ctx, db, store.SessionQuery{
 			Machine: machine, Limit: limit, Active: filters.Active, Managed: filters.Managed, Engine: filters.Engine, CWD: filters.CWD,
+			Workspace: filters.Workspace,
 		})
 		if err != nil {
 			return err
@@ -278,6 +280,7 @@ func listAll(limit int, filters listFilters, all bool, opts *options, stdout, st
 	defer db.Close()
 	rows, total, err := manager.ListMerged(context.Background(), db, session.ListOptions{
 		Limit: limit, Active: filters.Active, Engine: filters.Engine, CWD: filters.CWD,
+		Workspace: filters.Workspace,
 	})
 	if err != nil {
 		return err

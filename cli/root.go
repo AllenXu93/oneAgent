@@ -28,6 +28,7 @@ func newRoot(opts *options) *cobra.Command {
 		newCommand(opts),
 		attachCommand(opts),
 		sessionCommand(opts),
+		workspaceCommand(opts),
 		cliCommand(opts),
 		daemonCommand(opts),
 		syncCommand(opts),

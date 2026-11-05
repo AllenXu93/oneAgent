@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // ListOptions selects rows of a merged session list.
@@ -21,6 +22,8 @@ type ListOptions struct {
 	Engine string
 	// CWD keeps only sessions in this directory and its subdirectories.
 	CWD string
+	// Workspace keeps only sessions that belong to this named workspace.
+	Workspace string
 }
 
 // ListMerged returns the managed sessions together with the sessions collected into
@@ -44,10 +47,26 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 		}
 		rows = mergeManaged(rows, managed)
 	}
+	registry, err := workspace.Open(m.root)
+	if err != nil {
+		return nil, 0, err
+	}
+	if opts.Workspace != "" {
+		if _, err = registry.Get(opts.Workspace); err != nil {
+			return nil, 0, kindError{err, ErrInvalid}
+		}
+	}
+	resolver := registry.Resolver()
+	for i := range rows {
+		if rows[i].Workspace == "" {
+			rows[i].Workspace = resolver.Name(rows[i].CWD)
+		}
+	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
 		return (opts.Active && !row.IsActive()) ||
 			(opts.Engine != "" && row.Engine != opts.Engine) ||
-			(opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD))
+			(opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD)) ||
+			(opts.Workspace != "" && row.Workspace != opts.Workspace)
 	})
 	slices.SortStableFunc(rows, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
 	total := len(rows)
@@ -79,6 +98,9 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 		row.ManagedID, row.Status, row.IncompleteReason = s.ID, s.Status, s.IncompleteReason
 		row.Title = firstOf(s.Name, s.Title, row.Title)
 		row.Effort = firstOf(row.Effort, s.EffortUsed, s.Effort)
+		if s.Workspace != "" {
+			row.Workspace = s.Workspace
+		}
 		if s.Updated.After(row.Updated) {
 			row.Updated = s.Updated
 		}
@@ -90,7 +112,7 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 func rowOf(s Session) store.Session {
 	row := store.Session{
 		Ref: store.Ref{Machine: s.Machine, Engine: s.Engine, NativeID: s.NativeID},
-		CWD: s.CWD, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
+		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
 		Model: firstOf(s.ModelUsed, s.Model), Effort: firstOf(s.EffortUsed, s.Effort),
 		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,
 	}

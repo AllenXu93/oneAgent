@@ -78,6 +78,13 @@ type RunParams struct {
 	Name   string
 	Bin    string
 	Prompt string
+	// Workspace starts the session in a named workspace, using its path as cwd.
+	Workspace string
+	// CreateWorkspace registers a new workspace at CWD (or the current directory)
+	// and starts the session in it.
+	CreateWorkspace string
+	// Worktree creates a git worktree of the workspace and starts the session there.
+	Worktree string
 	// Force resumes even if the native session file was just written.
 	Force bool
 	// Import opens the new session with another session's conversation. It cannot
@@ -109,6 +116,15 @@ func (p RunParams) Validate() error {
 	if p.Fork && !driver.Capabilities().Fork {
 		return fail(ErrInvalid, "%s cannot fork a session; use --from to copy its conversation instead", p.Engine)
 	}
+	if p.Workspace != "" && p.CreateWorkspace != "" {
+		return fail(ErrInvalid, "--workspace and --create-workspace cannot be combined")
+	}
+	if p.Workspace != "" && p.CWD != "" {
+		return fail(ErrInvalid, "--cwd cannot be combined with --workspace: the workspace supplies the directory")
+	}
+	if p.Worktree != "" && p.Workspace == "" && p.CreateWorkspace == "" {
+		return fail(ErrInvalid, "--worktree needs --workspace or --create-workspace")
+	}
 	return CheckText(p.Prompt)
 }
 
@@ -128,7 +144,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if err := p.Validate(); err != nil {
 		return Session{}, err
 	}
-	dir, err := resolveDir(p.CWD)
+	dir, workspaceName, err := m.runDir(p)
 	if err != nil {
 		return Session{}, err
 	}
@@ -173,7 +189,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	}
 	session := Session{
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: p.Name, Title: engine.Title(p.Prompt), Engine: p.Engine,
-		CWD: dir, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: nativeID,
+		CWD: dir, Workspace: workspaceName, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: nativeID,
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
 	}

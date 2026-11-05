@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	engine     text NOT NULL,
 	native_id  text NOT NULL,
 	cwd        text NOT NULL,
+	workspace  text NOT NULL DEFAULT '',
 	title      text NOT NULL DEFAULT '',
 	started_at timestamptz,
 	updated_at timestamptz NOT NULL,
@@ -50,6 +51,7 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS effort text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS workspace text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS events (
 	id          bigserial PRIMARY KEY,
 	machine     text NOT NULL,
@@ -138,10 +140,11 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, title, started_at, updated_at, state, model, effort, managed_id, status, owner)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11::text, ''), NULLIF($12::text, ''), $13)
+		INSERT INTO sessions (machine, engine, native_id, cwd, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11::text, ''), NULLIF($12::text, ''), $13, $14)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = EXCLUDED.cwd,
+			workspace = EXCLUDED.workspace,
 			state = EXCLUDED.state,
 			model = EXCLUDED.model,
 			effort = EXCLUDED.effort,
@@ -152,7 +155,7 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
 		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Title), row.Started, row.Updated, row.State,
-		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner))
+		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace))
 	if err != nil {
 		return err
 	}
@@ -238,11 +241,11 @@ func (s *Store) Online(ctx context.Context, machine string) (bool, error) {
 }
 
 // The status of a session nobody manages is worked out after the query, from its state.
-const sessionColumns = `machine, engine, native_id, cwd, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner`
+const sessionColumns = `machine, engine, native_id, cwd, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace`
 
 func scanSession(row pgx.Row) (store.Session, error) {
 	var out store.Session
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner)
+	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace)
 	out.Address = out.Ref.String()
 	out.Status = store.NormalizeStatus(out.Status)
 	if out.Status == "" {
@@ -322,6 +325,9 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 	if q.CWD != "" {
 		dir := path.Clean(q.CWD)
 		where += ` AND (cwd = ` + arg(dir) + ` OR starts_with(cwd, ` + arg(strings.TrimSuffix(dir, "/")+"/") + `))`
+	}
+	if q.Workspace != "" {
+		where += ` AND workspace = ` + arg(q.Workspace)
 	}
 	if q.Managed {
 		where += ` AND managed_id IS NOT NULL`
