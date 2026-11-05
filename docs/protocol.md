@@ -259,7 +259,7 @@ agent 需要人回答时：
 | `Watch` | `session follow` / `wait` | 退出码、`--timeout` |
 | 采集 | `sync` / `daemon` | 调度策略 |
 
-preview 裁剪、`--limit`、列宽都是投影，不改变协议数据；`--raw` 是协议事件的原样编码。
+preview 裁剪、`--limit`、列宽都是投影，不改变协议数据；`--raw` 是协议事件的原样编码。`attach` 不属于协议：它把终端交给引擎自己的交互程序（Claude Code 的活后台 job 用 `claude attach`，其余用各 CLI 的交互式续聊），oneagent 退出，之后的轮次由 CLI 自己写文件，采集照常看见。
 
 ## 10. 与 UHP 的交换
 

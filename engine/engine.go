@@ -221,6 +221,15 @@ type Driver interface {
 	Sessions() SessionFiles // nil when the CLI keeps no session files
 }
 
+// Attacher is optional: a driver whose CLI can open a saved native session in its own
+// interactive program, so a person can take over the conversation. The caller replaces
+// itself with that program instead of capturing its output.
+type Attacher interface {
+	// AttachArgs returns the arguments after the binary that open session id. It may
+	// ask the CLI about the session, such as whether it is a live background job.
+	AttachArgs(ctx context.Context, bin, id string) ([]string, error)
+}
+
 // checkRequest refuses what a driver cannot honor and returns the request with its
 // effort mapped to the driver's scale. Every Start calls it first, so nothing runs
 // without the restriction the host asked for.

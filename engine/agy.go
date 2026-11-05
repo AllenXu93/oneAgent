@@ -53,6 +53,11 @@ func (agyDriver) Models(ctx context.Context, bin string, env []string) Catalog {
 
 func (agyDriver) Sessions() SessionFiles { return agySessions{} }
 
+// AttachArgs reopens the conversation in agy's interactive program.
+func (agyDriver) AttachArgs(_ context.Context, _, id string) ([]string, error) {
+	return []string{"--conversation", id}, nil
+}
+
 func agyArgs(req Request) []string {
 	prompt := req.Prompt
 	// agy takes the prompt as an argument. A leading space keeps a prompt that

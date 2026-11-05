@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -138,6 +139,47 @@ func gatewayModels(ctx context.Context, base, token, key string) []Model {
 }
 
 func (claudeDriver) Sessions() SessionFiles { return claudeSessions{} }
+
+// AttachArgs gives a live background job to the terminal with `claude attach`, so the
+// job keeps running under Claude Code. A session this tool ran with -p is not one of
+// those jobs, so it opens in the interactive program with --resume.
+func (claudeDriver) AttachArgs(ctx context.Context, bin, id string) ([]string, error) {
+	if job, ok := claudeJobID(ctx, bin, id); ok {
+		return []string{"attach", job}, nil
+	}
+	return []string{"--resume", id}, nil
+}
+
+// claudeJobID returns the name Claude Code gives a running background job for the
+// session, which is what attach takes. An older CLI that does not answer leaves the
+// session to --resume.
+func claudeJobID(ctx context.Context, bin, id string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "agents", "--json")
+	cmd.Env = AgentEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	var jobs []struct {
+		ID        string `json:"id"`
+		SessionID string `json:"sessionId"`
+		Kind      string `json:"kind"`
+	}
+	if json.Unmarshal(out, &jobs) != nil {
+		return "", false
+	}
+	for _, job := range jobs {
+		if job.SessionID == id && job.Kind == "background" {
+			if job.ID != "" {
+				return job.ID, true
+			}
+			return job.SessionID, true
+		}
+	}
+	return "", false
+}
 
 func claudeArgs(req Request) []string {
 	args := []string{

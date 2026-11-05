@@ -96,6 +96,11 @@ func piDefaultModel(env []string) string {
 
 func (piDriver) Sessions() SessionFiles { return piSessions{} }
 
+// AttachArgs opens the session in Pi's interactive program.
+func (piDriver) AttachArgs(_ context.Context, _, id string) ([]string, error) {
+	return []string{"--session", id}, nil
+}
+
 // piTurn is the state of one turn, written by the reading goroutine.
 type piTurn struct {
 	sink Sink

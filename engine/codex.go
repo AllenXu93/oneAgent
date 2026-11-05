@@ -87,6 +87,11 @@ func (codexDriver) Models(ctx context.Context, bin string, env []string) Catalog
 
 func (codexDriver) Sessions() SessionFiles { return codexSessions{} }
 
+// AttachArgs resumes the thread in Codex's interactive program.
+func (codexDriver) AttachArgs(_ context.Context, _, id string) ([]string, error) {
+	return []string{"resume", id}, nil
+}
+
 // Usage asks a short-lived app-server for the account's rate limits. The primary and
 // secondary windows are the short and the long one.
 func (codexDriver) Usage(ctx context.Context, bin string, env []string) (Usage, error) {

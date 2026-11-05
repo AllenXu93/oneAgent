@@ -198,6 +198,22 @@ $ oneagent session read --raw 5b3bfe0b974a78a5b1ded047
 
 工具输出存储时会裁剪：超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 时留开头 2 KiB 和结尾 6 KiB。完整内容在 CLI 自己的文件里。
 
+### 接管会话（attach）
+
+`oneagent attach S` 把终端交给会话自己的 CLI：oneagent 直接 exec 掉，终端变成这个 CLI 的交互界面，工作目录是会话的 CWD。S 可以是托管 ID，也可以是采集到的 `engine:native_id`。
+
+```sh
+oneagent attach 5b3bfe0b974a78a5b1ded047
+oneagent attach --terminal claude:c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf
+```
+
+按引擎选命令：
+
+- Claude Code 的会话如果还在 `claude agents` 里作为后台 job 运行，跑 `claude attach <job>`，把这个 job 交给当前终端，job 继续在 Claude Code 里跑；
+- 其余情况走各 CLI 的交互式续聊：`claude --resume`、`codex resume`、`pi --session`、`agy --conversation`。
+
+默认替换当前进程；加 `--terminal` 新开一个终端窗口，当前进程没有终端（stdin/stdout 不是 TTY）时也会自动开窗口。托管 session 还在 `in_progress` 时会被拒绝，避免两个进程同时写同一个原生 session，先 `stop` 或等它结束。跨机器的 session 不在这台机器上，需要在拥有它的机器上执行。
+
 ### 继续对话
 
 ```console

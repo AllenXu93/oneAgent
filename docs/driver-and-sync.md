@@ -331,6 +331,7 @@ machine host
 ```sh
 oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--fork] [--force]] [--name N] (TEXT | --prompt-file PATH)
 
+oneagent attach [--terminal] [--bin PATH] S
 oneagent session list [--all] [--managed] [--active] [--cwd DIR] [--engine E] [--limit N] [--remote --machine M]
 oneagent session search [--cwd DIR] [--engine E] [--limit N] [--remote --machine M] QUERY
 oneagent session show S
