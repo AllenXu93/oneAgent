@@ -382,3 +382,28 @@ func TestRealSessionShrinks(t *testing.T) {
 		t.Fatalf("conversation messages: %d parsed, %d stored", convoBefore, convoAfter)
 	}
 }
+
+// A CLI's own record of a running turn outranks the transcript, where each finished
+// step looks like the end of the turn. Once the source stops saying it is running, the
+// state goes back to what the file's last line said.
+func TestReadSourceStateWins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	writeFile(t, path, `{"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>hi</USER_REQUEST>"}
+{"source":"MODEL","type":"GENERIC","status":"DONE","content":"done"}
+`)
+	meta := Meta{}
+	_, next, err := Read(Source{Engine: "agy", Path: path, State: engine.StateRunning}, 0, 100, &meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.State != engine.StateRunning || meta.StateFromFile != engine.StateDone {
+		t.Fatalf("state = %q, file state = %q", meta.State, meta.StateFromFile)
+	}
+	// The next pass sees an idle source and no new lines.
+	if _, _, err = Read(Source{Engine: "agy", Path: path}, next, 100, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.State != engine.StateDone {
+		t.Fatalf("state after the turn = %q", meta.State)
+	}
+}

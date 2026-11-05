@@ -34,6 +34,10 @@ type SessionFile struct {
 	// Title is the name the CLI gives the session outside the session file, when it
 	// keeps one. A title read from the file is the fallback.
 	Title string
+	// State is where the session stands according to a source outside the file, when
+	// the CLI keeps one. It outranks what the transcript's lines suggest, because a
+	// step can finish while the turn goes on.
+	State string
 	// Compressed means the file's size says nothing about offsets into its content.
 	Compressed bool
 }
@@ -48,17 +52,23 @@ type SessionMeta struct {
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
 	// State is where the conversation stands at the latest line: open (the model or a
-	// tool is expected to go on), asking (a tool waits for the user's answer), done or
-	// failed. Who reads it adds the file's age to say whether open is still working.
+	// tool is expected to go on), asking (a tool waits for the user's answer), running
+	// (a source outside the file says a turn is under way), done or failed. Who reads
+	// it adds the file's age to say whether open is still working.
 	State string `json:"state,omitempty"`
+	// StateFromFile is the state the file's last line implies. A source outside the
+	// file can outrank State for a while, and this keeps what it hides, so the state
+	// returns to the file's word when the source says nothing.
+	StateFromFile string `json:"state_from_file,omitempty"`
 }
 
 // The values of SessionMeta.State.
 const (
-	StateOpen   = "open"
-	StateAsking = "asking"
-	StateDone   = "done"
-	StateFailed = "failed"
+	StateOpen    = "open"
+	StateAsking  = "asking"
+	StateRunning = "running"
+	StateDone    = "done"
+	StateFailed  = "failed"
 )
 
 // plainFiles is Open for CLIs that do not compress.

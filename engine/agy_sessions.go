@@ -3,10 +3,12 @@ package engine
 import (
 	"bufio"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type agySessions struct{ plainFiles }
@@ -23,8 +25,8 @@ func (agySessions) Discover(root string) ([]SessionFile, error) {
 	if err != nil {
 		return nil, nil
 	}
-	workspaces := agyWorkspaces(root)
-	titles := agyTitles(root)
+	summaries := agySummaries(root)
+	workspaces := agyWorkspaces(root, summaries)
 	var files []SessionFile
 	for _, entry := range entries {
 		path := filepath.Join(root, "brain", entry.Name(), ".system_generated", "logs", "transcript.jsonl")
@@ -32,17 +34,29 @@ func (agySessions) Discover(root string) ([]SessionFile, error) {
 			continue
 		}
 		id := entry.Name()
-		files = append(files, SessionFile{NativeID: id, Path: path, CWD: workspaces[id], Title: titles[id]})
+		summary := summaries[id]
+		files = append(files, SessionFile{
+			NativeID: id, Path: path, CWD: workspaces[id], Title: summary.title, State: summary.state,
+		})
 	}
 	return files, nil
 }
 
-// agyTitles reads the name agy gives each conversation. Its summaries database is the
-// only place a session has one; a title appears after the first turn ends, so a session
-// may have none yet, and an aborted one keeps only the preview agy recorded from the
-// first request.
-func agyTitles(root string) map[string]string {
-	out := map[string]string{}
+// agySummary is what agy's summaries database says about a conversation: the name it
+// gave it, the workspace it ran in, and whether it is running now. The database is
+// newer than the transcript, and the transcript alone cannot tell a turn's end from a
+// step that merely finished.
+type agySummary struct {
+	title     string
+	workspace string
+	state     string
+}
+
+// agySummaries reads agy's summaries database. A title appears after the first turn
+// ends, so a session may have none yet, and an aborted one keeps only the preview agy
+// recorded from the first request.
+func agySummaries(root string) map[string]agySummary {
+	out := map[string]agySummary{}
 	path := filepath.Join(root, "conversation_summaries.db")
 	if _, err := os.Stat(path); err != nil {
 		return out
@@ -52,27 +66,63 @@ func agyTitles(root string) map[string]string {
 		return out
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT conversation_id, title, preview FROM conversation_summaries`)
+	// COALESCE keeps a row that predates one of the newer columns: a NULL in any of
+	// them would make Scan skip the whole row, title included.
+	rows, err := db.Query(`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(workspace_uris, ''), COALESCE(status, ''), COALESCE(not_fully_idle, 0) FROM conversation_summaries`)
 	if err != nil {
-		return out
+		// An older database has only the name columns.
+		rows, err = db.Query(`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), '', '', 0 FROM conversation_summaries`)
+		if err != nil {
+			return out
+		}
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, title, preview string
-		if rows.Scan(&id, &title, &preview) != nil {
+		var id, title, preview, workspaceURIs, status string
+		var notIdle int64
+		if rows.Scan(&id, &title, &preview, &workspaceURIs, &status, &notIdle) != nil || id == "" {
 			continue
 		}
 		if title == "" {
 			title = preview
 		}
-		if id != "" && title != "" {
-			out[id] = Title(title)
+		summary := agySummary{workspace: agyWorkspace(workspaceURIs)}
+		if title != "" {
+			summary.title = Title(title)
 		}
+		if status == "CASCADE_RUN_STATUS_RUNNING" || notIdle != 0 {
+			// StateRunning, not open: an open state goes stale after ActiveWindow even
+			// while a long tool keeps the transcript unchanged.
+			summary.state = StateRunning
+		}
+		out[id] = summary
 	}
 	return out
 }
 
-func agyWorkspaces(root string) map[string]string {
+// agyWorkspace takes the first workspace URI agy recorded. It is a file:// URI in
+// agy's own format, and the path is what the collector needs.
+func agyWorkspace(uris string) string {
+	var list []string
+	if json.Unmarshal([]byte(uris), &list) != nil {
+		return ""
+	}
+	for _, raw := range list {
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if u.Scheme == "file" {
+			return u.Path
+		}
+		if u.Scheme != "" {
+			return raw
+		}
+	}
+	return ""
+}
+
+func agyWorkspaces(root string, summaries map[string]agySummary) map[string]string {
 	out := map[string]string{}
 	if f, err := os.Open(filepath.Join(root, "history.jsonl")); err == nil {
 		defer f.Close()
@@ -99,16 +149,23 @@ func agyWorkspaces(root string) map[string]string {
 			}
 		}
 	}
+	// The summaries database covers conversations the two index files have forgotten.
+	for id, summary := range summaries {
+		if out[id] == "" && summary.workspace != "" {
+			out[id] = summary.workspace
+		}
+	}
 	return out
 }
 
 func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
-		Source    string `json:"source"`
-		Type      string `json:"type"`
-		CreatedAt string `json:"created_at"`
-		Content   string `json:"content"`
-		Thinking  string `json:"thinking"`
+		Source    string          `json:"source"`
+		Type      string          `json:"type"`
+		CreatedAt string          `json:"created_at"`
+		Status    string          `json:"status"`
+		Content   json.RawMessage `json:"content"`
+		Thinking  json.RawMessage `json:"thinking"`
 		ToolCalls []struct {
 			Name string          `json:"name"`
 			Args json.RawMessage `json:"args"`
@@ -118,34 +175,56 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		return nil, time.Time{}
 	}
 	at := parseTime(row.CreatedAt)
+	content := flexibleText(row.Content)
 	var events []Event
 	switch row.Source {
 	case "USER_EXPLICIT":
 		// A row that carries only agy's own metadata has no user turn, so it must not
 		// reopen a finished session.
-		if text := agyUserText(row.Content); text != "" {
+		if text := agyUserText(content); text != "" {
 			meta.State = StateOpen
 			events = append(events, Event{Type: TypeUser, Text: text})
 		}
 	case "MODEL":
-		// A reply with words and no tool call ends the turn.
-		meta.State = StateOpen
-		if row.Content != "" && len(row.ToolCalls) == 0 {
-			meta.State = StateDone
+		// Thinking and tool calls belong to every status: a running tool or a failed
+		// step still happened.
+		if thinking := flexibleText(row.Thinking); thinking != "" {
+			events = append(events, Event{Type: TypeThinking, Text: thinking})
 		}
-		if row.Thinking != "" {
-			events = append(events, Event{Type: TypeThinking, Text: row.Thinking})
-		}
-		if row.Content != "" {
-			events = append(events, Event{Type: TypeAssistant, Text: row.Content})
+		switch row.Status {
+		case "RUNNING":
+			// A step still running is not the turn's reply; its text is progress
+			// chatter, such as a tool running in the background.
+			meta.State = StateOpen
+			if content != "" {
+				events = append(events, Event{Type: TypeNotice, Text: content})
+			}
+		case "ERROR", "INVALID":
+			// agy records the failure's own words in content, not the model's reply.
+			meta.State = StateFailed
+			if content != "" {
+				events = append(events, Event{Type: TypeError, Text: content})
+			}
+		default:
+			// A finished reply with words and no tool call ends the turn.
+			meta.State = StateOpen
+			if content != "" && len(row.ToolCalls) == 0 {
+				meta.State = StateDone
+			}
+			if content != "" {
+				events = append(events, Event{Type: TypeAssistant, Text: content})
+			}
 		}
 		for _, call := range row.ToolCalls {
 			events = append(events, Event{Type: TypeToolUse, Tool: call.Name, Input: call.Args})
 		}
 	case "SYSTEM":
-		meta.State = StateOpen
-		if row.Content != "" {
-			events = append(events, Event{Type: TypeNotice, Tool: row.Type, Text: row.Content})
+		// A notice after a failure does not make the failure go away.
+		if meta.State != StateFailed {
+			meta.State = StateOpen
+		}
+		if content != "" {
+			events = append(events, Event{Type: TypeNotice, Tool: row.Type, Text: content})
 		}
 	}
 	return events, at
@@ -156,30 +235,68 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 // the request is the user's words, and agy's own conversation preview keeps just that.
 func agyUserText(content string) string {
 	text := strings.TrimSpace(content)
-	rest, ok := strings.CutPrefix(text, "<USER_REQUEST>")
-	if !ok {
-		// A row that is only one of the context blocks has no user words. Anything else
-		// is passed through as written.
-		if agyWrapperOnly(text) {
+	rest := text
+	for {
+		next, ok := agyCutContextPrefix(rest)
+		if !ok {
+			break
+		}
+		rest = next
+	}
+	if !strings.HasPrefix(rest, "<USER_REQUEST>") {
+		// A row that is only agy's context has no user words. Anything else is passed
+		// through as written, even when it merely mentions the tag.
+		if strings.TrimSpace(rest) == "" {
 			return ""
 		}
 		return content
 	}
-	// The request is the last block. A prompt that mentions the closing tag itself
-	// stays whole, so cut at the last one rather than the first.
-	if end := strings.LastIndex(rest, "</USER_REQUEST>"); end >= 0 {
-		rest = rest[:end]
+	rest = strings.TrimPrefix(rest, "<USER_REQUEST>")
+	// Context blocks after the request are agy's, even when they contain a closing tag
+	// of their own; strip them before looking for the request's end.
+	body := rest
+	for {
+		next, ok := agyCutContextSuffix(body)
+		if !ok {
+			break
+		}
+		body = next
 	}
+	// A prompt that mentions the closing tag itself stays whole, so cut at the last one.
+	if end := strings.LastIndex(body, "</USER_REQUEST>"); end >= 0 {
+		return strings.TrimSpace(body[:end])
+	}
+	// An unclosed request has no end to tell agy's context from the user's words, so
+	// keep the row as it was written.
 	return strings.TrimSpace(rest)
 }
 
-// agyWrapperOnly reports whether text is one complete context block and nothing else.
-func agyWrapperOnly(text string) bool {
-	for _, tag := range []string{"USER_SETTINGS_CHANGE", "ADDITIONAL_METADATA"} {
+// agyCutContextPrefix removes one complete context block from the start of text.
+func agyCutContextPrefix(text string) (string, bool) {
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	for _, tag := range [...]string{"USER_SETTINGS_CHANGE", "ADDITIONAL_METADATA"} {
 		open, close := "<"+tag+">", "</"+tag+">"
-		if strings.HasPrefix(text, open) && strings.HasSuffix(text, close) {
-			return true
+		if !strings.HasPrefix(text, open) {
+			continue
+		}
+		if end := strings.Index(text, close); end >= 0 {
+			return text[end+len(close):], true
 		}
 	}
-	return false
+	return text, false
+}
+
+// agyCutContextSuffix removes one complete context block from the end of text.
+func agyCutContextSuffix(text string) (string, bool) {
+	text = strings.TrimRightFunc(text, unicode.IsSpace)
+	for _, tag := range [...]string{"USER_SETTINGS_CHANGE", "ADDITIONAL_METADATA"} {
+		open, close := "<"+tag+">", "</"+tag+">"
+		if !strings.HasSuffix(text, close) {
+			continue
+		}
+		if start := strings.LastIndex(text, open); start >= 0 {
+			return text[:start], true
+		}
+	}
+	return text, false
 }

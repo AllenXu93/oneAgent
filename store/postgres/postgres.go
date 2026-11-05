@@ -342,6 +342,7 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 	if q.Active {
 		where += ` AND (status = ANY(` + arg(store.StoredWords(store.StatusInProgress)) + `)
 			OR (state = ` + arg(engine.StateAsking) + ` AND (COALESCE(status, '') = '' OR status = ANY(` + arg(store.StoredWords(store.StatusIncomplete)) + `)))
+			OR (COALESCE(status, '') = '' AND state = ` + arg(engine.StateRunning) + `)
 			OR (COALESCE(status, '') = '' AND state = ` + arg(engine.StateOpen) + ` AND updated_at >= ` + arg(time.Now().Add(-store.ActiveWindow)) + `))`
 	}
 	var total int

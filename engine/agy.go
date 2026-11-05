@@ -139,11 +139,42 @@ func writeAgyAgent(req Request) error {
 // small deltas, which are joined so the transcript holds whole messages.
 type agyParser struct {
 	started   map[int]bool
+	finished  map[int]bool // a step reports DONE more than once; its result is one event
+	names     map[int]string
+	inputs    map[int]json.RawMessage
 	text      strings.Builder
 	sawText   bool
 	sawResult bool
 	failure   string
 	output    string
+}
+
+// toolStep remembers what a step's updates say. A tool's name or parameters can arrive
+// in a later update than its first one, and a call without a name is not worth showing.
+func (a *agyParser) toolStep(index int, name string, input json.RawMessage) (string, json.RawMessage) {
+	if a.names == nil {
+		a.names = map[int]string{}
+		a.inputs = map[int]json.RawMessage{}
+	}
+	if name != "" {
+		a.names[index] = name
+	}
+	if len(input) > 0 && string(input) != "null" {
+		a.inputs[index] = input
+	}
+	return a.names[index], a.inputs[index]
+}
+
+// agyCommandFailed reports the failure agy puts in a tool's output for a command that
+// exits non-zero. It sends no error field for this case.
+func agyCommandFailed(output string) bool {
+	line, _, _ := strings.Cut(output, "\n")
+	code, ok := strings.CutPrefix(strings.TrimSpace(line), "Command exited with code ")
+	if !ok {
+		return false
+	}
+	code = strings.TrimSuffix(strings.TrimSpace(code), ".")
+	return code != "" && code != "0"
 }
 
 func (a *agyParser) Finish(procErr error) Result {
@@ -192,6 +223,8 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			ToolInfo       struct {
 				Name       string          `json:"name"`
 				Parameters json.RawMessage `json:"parameters"`
+				Output     json.RawMessage `json:"output"`
+				Error      json.RawMessage `json:"error"`
 			} `json:"tool_info"`
 		} `json:"step_update"`
 	}
@@ -219,13 +252,31 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		if name == "" {
 			name = step.ToolInfo.Name
 		}
+		name, input := a.toolStep(step.Index, name, step.ToolInfo.Parameters)
 		callID := fmt.Sprintf("step-%d", step.Index)
-		if !a.started[step.Index] {
+		// Wait for the name rather than emit a call nobody can identify; a step that
+		// ends without one still gets its call so the result has a partner.
+		if !a.started[step.Index] && (name != "" || step.State == "DONE") {
 			a.started[step.Index] = true
-			events = append(events, Event{Type: TypeToolUse, Tool: name, CallID: callID, Input: step.ToolInfo.Parameters})
+			events = append(events, Event{Type: TypeToolUse, Tool: name, CallID: callID, Input: input})
 		}
-		if step.State == "DONE" {
-			events = append(events, Event{Type: TypeToolResult, Tool: name, CallID: callID})
+		if step.State == "DONE" && !a.finished[step.Index] {
+			if a.finished == nil {
+				a.finished = map[int]bool{}
+			}
+			a.finished[step.Index] = true
+			output := flexibleText(step.ToolInfo.Output)
+			isError := false
+			if message := flexibleText(step.ToolInfo.Error); message != "" {
+				isError = true
+				if output == "" {
+					output = message
+				}
+			}
+			if agyCommandFailed(output) {
+				isError = true
+			}
+			events = append(events, Event{Type: TypeToolResult, Tool: name, CallID: callID, Output: output, IsError: isError})
 		}
 	case "result":
 		a.sawResult = true
@@ -234,11 +285,15 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			events = append(events, Event{Type: TypeAssistant, Text: msg.Result.Response})
 		}
 		a.failure, a.output = "", msg.Result.Response
-		if msg.Result.Status != "SUCCESS" {
+		// A turn that ends without a status, or with COMPLETED, is as finished as one
+		// that says SUCCESS; an error field always means failure.
+		status := strings.ToUpper(msg.Result.Status)
+		done := status == "" || status == "SUCCESS" || status == "COMPLETED"
+		if !done || msg.Result.Error != "" {
 			a.output = ""
 			a.failure = msg.Result.Error
 			if a.failure == "" {
-				a.failure = "agy turn " + msg.Result.Status
+				a.failure = "agy turn " + strings.TrimSpace(msg.Result.Status)
 			}
 			events = append(events, Event{Type: TypeError, Text: a.failure})
 		}

@@ -48,6 +48,15 @@ func Discover(cfg config.Config) ([]Source, error) {
 	return sources, nil
 }
 
+// EffectiveState is the state to store for a source: what a source outside the file
+// says when it says something, otherwise what the file's last line implied.
+func EffectiveState(source Source, meta Meta) string {
+	if source.State != "" {
+		return source.State
+	}
+	return meta.StateFromFile
+}
+
 // Read returns up to limit lines' worth of records after offset, and the next offset.
 // A line without its newline is still being written and is left for the next read.
 func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, error) {
@@ -58,6 +67,18 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 	if source.Title != "" {
 		meta.Title = source.Title
 	}
+	// A CLI that tracks a running turn outside the file knows better than the lines,
+	// where every finished step looks like the end of the turn. What the file implied
+	// is kept, so the state returns to it when the outside source says nothing.
+	parsed := false
+	defer func() {
+		if parsed {
+			meta.StateFromFile = meta.State
+		}
+		if state := EffectiveState(source, *meta); state != "" {
+			meta.State = state
+		}
+	}()
 	driver, err := engine.Lookup(source.Engine)
 	if err != nil {
 		return nil, offset, err
@@ -93,6 +114,7 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 		}
 		model, effort := meta.Model, meta.Effort
 		events, at := files.ParseLine(line, meta)
+		parsed = true
 		if meta.Started.IsZero() {
 			meta.Started = at
 		}

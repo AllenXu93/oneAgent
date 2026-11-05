@@ -62,10 +62,19 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		return err
 	}
 	if have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) {
-		// The title can change without the file: agy names a conversation in a side
-		// database when a turn ends, which would otherwise wait for the next turn.
-		if !have.Excluded && source.Title != "" && source.Title != have.Meta.Title {
-			have.Meta.Title = source.Title
+		// The name and state can change without the file: agy keeps both in a side
+		// database, which would otherwise wait for the next turn. A turn that stopped
+		// running falls back to what the file's last line said.
+		title := source.Title != "" && source.Title != have.Meta.Title
+		state := collect.EffectiveState(source, have.Meta)
+		changed := state != "" && state != have.Meta.State
+		if !have.Excluded && (title || changed) {
+			if title {
+				have.Meta.Title = source.Title
+			}
+			if changed {
+				have.Meta.State = state
+			}
 			step := local.Step{
 				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Updated: info.ModTime().UTC(),
 				Size: info.Size(), ModTime: info.ModTime(), Workspace: resolver.Name(have.Meta.CWD),

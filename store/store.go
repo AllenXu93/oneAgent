@@ -62,6 +62,9 @@ func CollectedStatus(state string, updated, now time.Time) string {
 		return StatusIncomplete
 	case engine.StateFailed:
 		return StatusFailed
+	case engine.StateRunning:
+		// A source outside the file is watching the turn, so its age says nothing.
+		return StatusInProgress
 	case engine.StateOpen:
 		if now.Sub(updated) <= ActiveWindow {
 			return StatusInProgress
