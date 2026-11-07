@@ -140,9 +140,13 @@ func runParams(name string, dryRun bool, opts *options, stdout, stderr io.Writer
 		p.Out = stderr
 	}
 	p.Planned = func(a clis.Action) {
-		if !opts.json {
-			fmt.Fprintln(stdout, "run:", strings.Join(a.Command, " "))
+		if opts.json {
+			return
 		}
+		if a.URL != "" {
+			fmt.Fprintf(stdout, "download: %s\nsha256: %s\n", a.URL, a.SHA256)
+		}
+		fmt.Fprintln(stdout, "run:", strings.Join(a.Command, " "))
 	}
 	return p
 }

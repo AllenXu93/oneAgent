@@ -21,7 +21,7 @@ claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude
 ```console
 $ oneagent cli list --all
 CLI     VERSION        PATH                            INSTALL
-agy     not installed  -                               curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy     not installed  -                               bash https://antigravity.google/cli/install.sh (downloaded, sha256 recorded)
 claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude  
 codex   not installed  -                               npm install -g @openai/codex
 pi      not installed  -                               npm install -g @earendil-works/pi-coding-agent
@@ -32,7 +32,7 @@ pi      not installed  -                               npm install -g @earendil-
 ```console
 $ oneagent cli list --all --check
 CLI     VERSION                PATH                            LATEST   INSTALL
-agy     not installed          -                               1.2.3    curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy     not installed          -                               1.2.3    bash https://antigravity.google/cli/install.sh (downloaded, sha256 recorded)
 claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude  2.1.318  
 codex   not installed          -                               ?        npm install -g @openai/codex
 pi      not installed          -                               0.9.4    npm install -g @earendil-works/pi-coding-agent
@@ -49,10 +49,18 @@ run: npm install -g @earendil-works/pi-coding-agent
 
 ```console
 $ oneagent cli upgrade --dry-run claude
-run: claude update
+run: /home/ubuntu/.local/bin/claude update
 ```
 
-不带名字的 `cli upgrade` 升级所有已安装的 CLI。没有 npm 时，`cli install pi` 会报错说明需要先装 Node.js，不会替你装。
+升级用的是引擎解析出的二进制（显式覆盖、`[bin]` 配置、`ONEAGENT_BIN_<ENGINE>` 环境变量或默认命令），不走 PATH 里碰巧排在前面的另一份。
+
+Claude 和 agy 的安装脚本不会从网络直接管道给 shell：脚本必须来自 https（跳转到非 https 会被拒绝），先下载到临时文件、算出 SHA-256 并写进 `Action`（`--json` 里是 `url` 和 `sha256`），再用固定的解释器运行这个文件。Windows 上优先用 PowerShell 7（`pwsh`），没有就退回自带的 `powershell`，并以 `-NoProfile -ExecutionPolicy Bypass -File` 运行。注意哈希只是记录下来供审计，并不和期望值比对；要真正校验，由宿主自己检查 `Action.SHA256` 后再决定是否信任。`Action.Command` 里的临时脚本路径在调用返回后已经删除，只用于展示。
+
+`--dry-run` 也会下载脚本（否则算不出哈希），所以它不是完全离线操作。
+
+同一个 CLI 的安装和升级按 CLI 加跨进程文件锁，两个进程同时装同一个 CLI 时只有一个真正执行。锁文件在用户缓存目录下（Linux 是 `~/.cache/oneagent/locks`，macOS 是 `~/Library/Caches/oneagent/locks`），不同用户同时装同一个包不会互相等待。持有锁的进程每 30 秒刷新一次锁；持有者崩溃后约 2 分钟，锁会被等待者接管。
+
+不带名字的 `cli upgrade` 升级所有已安装的 CLI。安装和升级命令的默认环境是 `engine.AgentEnv()`，它会去掉 oneAgent 和 Senate 自己的服务凭证（`ONEAGENT_*`、`SENATE_*`、`SENTA_*`）。用私有 npm 源的机器由宿主通过 `RunParams.Env` 显式传入所需变量（比如 `NPM_TOKEN`），oneAgent 不读宿主的凭证。没有 npm 时，`cli install pi` 会报错说明需要先装 Node.js，不会替你装。Codex 统一用安装它的 npm 包升级，不依赖各渠道不一定可用的 `codex update`。
 
 ### 模型
 

@@ -608,7 +608,7 @@ func fakeTools(t *testing.T, tools map[string]string) (dir string) {
 func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	marks := filepath.Join(t.TempDir(), "marks")
 	t.Setenv("MARKS", marks)
-	fakeTools(t, map[string]string{
+	tools := fakeTools(t, map[string]string{
 		"npm":    `echo "$@" >> "$MARKS"`,
 		"pi":     `if [ "$1" = "--version" ]; then echo "pi 1.5.0"; else echo "$0 $@" >> "$MARKS"; fi`,
 		"claude": `if [ "$1" = "--version" ]; then echo "claude 2.1.0"; exit 0; fi; printf '%s\n' '{"is_error":false,"result":"You are currently using your subscription to power it\n\nCurrent session: 35% used · resets Nov 5, 11:39am (Asia/Singapore)"}'`,
@@ -632,7 +632,8 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	if out, code = call("cli", "install", "--dry-run", "codex"); code != 0 || !strings.Contains(out, "run: npm install -g @openai/codex") || marked() != "" {
 		t.Fatalf("install --dry-run: %s (marks %q)", out, marked())
 	}
-	if out, code = call("cli", "upgrade", "--dry-run", "pi"); code != 0 || !strings.Contains(out, "run: pi update") || marked() != "" {
+	// The updater runs the binary the engine resolved, not a bare name from PATH.
+	if out, code = call("cli", "upgrade", "--dry-run", "pi"); code != 0 || !strings.Contains(out, "run: "+filepath.Join(tools, "pi")+" update") || marked() != "" {
 		t.Fatalf("upgrade --dry-run: %s (marks %q)", out, marked())
 	}
 	if out, code = call("cli", "install", "pi"); code == 0 || !strings.Contains(out, "already installed") {
