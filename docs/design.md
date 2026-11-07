@@ -80,7 +80,7 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 
 ## 4.1 用量与计价
 
-转录里带 token 用量（协议见 [protocol.md](protocol.md) 1.4）：Claude 的每条 assistant 消息自带一次 API 调用的计数，挂在该消息的第一个事件上（托管 session 的 stream-json 同样）；Codex 的计数在 `token_count` 行里（`last_token_usage` 是单次调用、`total_token_usage` 是累计取差分），单独成 `usage` 事件，同一快照重复上报只记一次，跨轮询续读靠 `SessionMeta.UsageLast` 去重。Codex 的 `input_tokens` 包含缓存命中，解析时减出未缓存部分记 `input`、缓存部分记 `cache_read`，与 multica 一致。agy 的 transcript 没有计数，不产生 `usage`。远端事件的用量存在 events 表新增的 `model`、`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens` 列里。
+转录里带 token 用量（协议见 [protocol.md](protocol.md) 1.4）：Claude 的每条 assistant 消息自带一次 API 调用的计数，挂在该消息的第一个事件上（托管 session 的 stream-json 同样）；Codex 的计数在 `token_count` 行里（`last_token_usage` 是单次调用、`total_token_usage` 是累计取差分），单独成 `usage` 事件，同一快照重复上报只记一次，跨轮询续读靠 `SessionMeta.UsageLast` 去重；累计总量用 `UsageTotalLast` 记基线，`UsagePending` 记上个总量之后已按单次计入的用量（下一个总量里包含它，取差分时减掉），所以同一个文件先报单次、后报累计也不会重复计数。Codex 的 `input_tokens` 包含缓存命中，解析时减出未缓存部分记 `input`、缓存部分记 `cache_read`，与 multica 一致。agy 的 transcript 没有计数，不产生 `usage`。远端事件的用量存在 events 表新增的 `model`、`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens` 列里。
 
 计价在 `pricing` 包：一张静态价格表（每模型 input / cache_read / cache_write / output 的每百万 token 美元标价，来自厂商价格页）+ 模型名归一化（小写、去 provider 前缀和日期快照后缀、Codex 的下划线拼写）+ 别名正则。参考 multica 的静态表做法；AgentsView 把价格目录同步进数据库并支持分档计价，更准但需要一个库，我们没有采纳。成本在读取时按事件求和，不写入数据库——价格表更新对存量数据追溯生效。`session read` 页脚按模型汇总 token 并给出估价；没有价格行的模型记为 unpriced，tokens 照算、不猜价。
 

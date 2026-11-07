@@ -63,12 +63,17 @@ type SessionMeta struct {
 	// file can outrank State for a while, and this keeps what it hides, so the state
 	// returns to the file's word when the source says nothing.
 	StateFromFile string `json:"state_from_file,omitempty"`
-	// UsageLast is the newest usage snapshot the file showed. Codex reports each
-	// turn's total more than once and cumulative totals across a session, so the
-	// parser subtracts the last snapshot instead of recording a repeat.
+	// UsageLast is the newest per-call snapshot the file showed. Codex reports a
+	// call's usage more than once, so an equal snapshot is a repeat, not a new call.
 	UsageLast TokenUsage `json:"usage_last,omitzero"`
-	// UsageTotal says the snapshots are cumulative totals (difference is recorded);
-	// false means each snapshot is one model call and is recorded as it comes.
+	// UsageTotalLast is the newest cumulative total the file showed.
+	UsageTotalLast TokenUsage `json:"usage_total_last,omitzero"`
+	// UsagePending is the per-call usage recorded since the last cumulative total.
+	// The next total includes it again, so its growth is measured without it; that
+	// keeps a file that reports one shape and later the other from counting twice.
+	UsagePending TokenUsage `json:"usage_pending,omitzero"`
+	// UsageTotal says a cumulative total has been seen (differences are recorded);
+	// false means every snapshot so far was one model call.
 	UsageTotal bool `json:"usage_total,omitempty"`
 }
 

@@ -63,6 +63,40 @@ func TestPriceForModel(t *testing.T) {
 	}
 }
 
+// The OpenAI rows follow the price sheet's cache conventions: no write fee up to
+// gpt-5.5, so writes price as input; 1.25x input from gpt-5.6 on. GPT-6.1 Sol's
+// cached input is half of GPT-6 Sol's, which is published that way.
+func TestGptRates(t *testing.T) {
+	for _, tt := range []struct {
+		model                      string
+		input, output, write, read float64
+	}{
+		{"gpt-5", 1.25, 10, 1.25, 0.125},
+		{"gpt-5.2-codex", 1.75, 14, 1.75, 0.175},
+		{"gpt-5.3-codex", 1.75, 14, 1.75, 0.175},
+		{"gpt-5.4", 2.5, 15, 2.5, 0.25},
+		{"gpt-5.4-mini", 0.75, 4.5, 0.75, 0.075},
+		{"gpt-5.5", 5, 30, 5, 0.5},
+		{"gpt-5.6-sol", 5, 30, 6.25, 0.5},
+		{"gpt-5.6-terra", 2.5, 15, 3.125, 0.25},
+		{"gpt-5.6-luna", 1, 6, 1.25, 0.1},
+		{"gpt-6-sol", 2, 10, 2.5, 0.2},
+		{"gpt-6.1-sol", 2, 10, 2.5, 0.1},
+		{"gpt-6-astra", 10, 50, 12.5, 1},
+	} {
+		rates, ok := PriceForModel(tt.model)
+		if !ok {
+			t.Errorf("%s unpriced", tt.model)
+			continue
+		}
+		got := [4]float64{rates.InputPerM, rates.OutputPerM, rates.CacheWritePerM, rates.CacheReadPerM}
+		want := [4]float64{tt.input, tt.output, tt.write, tt.read}
+		if got != want {
+			t.Errorf("%s rates = %v, want %v", tt.model, got, want)
+		}
+	}
+}
+
 func TestCost(t *testing.T) {
 	// claude-sonnet-4.6: $3/$15 per M, cache read $0.30, cache write $3.75.
 	u := engine.TokenUsage{Model: "claude-sonnet-4.5", Input: 1_000_000, Output: 1_000_000, CacheRead: 2_000_000, CacheWrite: 1_000_000}

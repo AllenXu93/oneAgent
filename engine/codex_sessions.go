@@ -404,41 +404,58 @@ func (s codexUsageSnapshot) zero() bool {
 }
 
 // codexUsageEvents turns one token_count line into at most one usage event.
-// Total snapshots accumulate over the session: only the growth since the last one
-// is recorded. Last snapshots describe one model call each: each new one is
-// recorded. Either way a snapshot repeated on the next line or the next poll is
-// recorded once, so nothing is double-counted.
+// A line that carries a total is cumulative and wins over the last snapshot it
+// also carries: only the growth since the last total is recorded, less the
+// per-call usage recorded after it, which this total includes again. A per-call
+// snapshot is one model call and is recorded once; the same snapshot arriving a
+// second time is a repeat. The two baselines are kept apart, so a file that
+// reports one shape and later the other counts every call once.
 func codexUsageEvents(meta *SessionMeta, total, last *codexUsageSnapshot, model string) []Event {
-	snapshot, cumulative := last, false
-	if total != nil {
-		snapshot, cumulative = total, true
+	if total != nil && !total.zero() {
+		return codexTotalUsage(meta, total.usage(model))
 	}
-	if snapshot == nil || snapshot.zero() {
+	if last != nil && !last.zero() {
+		return codexLastUsage(meta, last.usage(model))
+	}
+	return nil
+}
+
+func codexTotalUsage(meta *SessionMeta, now TokenUsage) []Event {
+	// The pending part was already recorded as per-call usage and is inside this
+	// total too, so it is not new. A total below the baseline (a file replaced
+	// under the same id) restarts the count instead of going negative.
+	delta := usageDiff(now, usageSum(meta.UsageTotalLast, meta.UsagePending))
+	meta.UsageTotalLast = now
+	meta.UsagePending = TokenUsage{}
+	meta.UsageTotal = true
+	if delta == (TokenUsage{}) {
 		return nil
 	}
-	now := snapshot.usage(model)
-	if cumulative {
-		meta.UsageTotal = true
-		delta := TokenUsage{Model: model,
-			Input:      max(0, now.Input-meta.UsageLast.Input),
-			Output:     max(0, now.Output-meta.UsageLast.Output),
-			CacheRead:  max(0, now.CacheRead-meta.UsageLast.CacheRead),
-			CacheWrite: max(0, now.CacheWrite-meta.UsageLast.CacheWrite),
-		}
-		meta.UsageLast = now
-		if delta.Input == 0 && delta.Output == 0 && delta.CacheRead == 0 && delta.CacheWrite == 0 {
-			return nil
-		}
-		return []Event{{Type: TypeUsage, Usage: &delta}}
-	}
-	if meta.UsageTotal {
-		// A file that reported totals first and then only lasts: treat the last
-		// like a total against the remembered one.
-		return codexUsageEvents(meta, last, nil, model)
-	}
+	delta.Model = now.Model
+	return []Event{{Type: TypeUsage, Usage: &delta}}
+}
+
+func codexLastUsage(meta *SessionMeta, now TokenUsage) []Event {
 	if now == meta.UsageLast {
 		return nil
 	}
 	meta.UsageLast = now
+	meta.UsagePending = usageSum(meta.UsagePending, now)
 	return []Event{{Type: TypeUsage, Usage: &now}}
+}
+
+// usageSum adds two counters token by token, ignoring the model.
+func usageSum(a, b TokenUsage) TokenUsage {
+	return TokenUsage{
+		Input: a.Input + b.Input, Output: a.Output + b.Output,
+		CacheRead: a.CacheRead + b.CacheRead, CacheWrite: a.CacheWrite + b.CacheWrite,
+	}
+}
+
+// usageDiff is a - b, token by token, never negative.
+func usageDiff(a, b TokenUsage) TokenUsage {
+	return TokenUsage{
+		Input: max(0, a.Input-b.Input), Output: max(0, a.Output-b.Output),
+		CacheRead: max(0, a.CacheRead-b.CacheRead), CacheWrite: max(0, a.CacheWrite-b.CacheWrite),
+	}
 }

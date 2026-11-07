@@ -43,28 +43,30 @@ var modelRates = map[string]Rates{
 	"claude-opus-5":     {Provider: "anthropic", Model: "claude-opus-5", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 6.25, OutputPerM: 25},
 
 	// OpenAI, from openai.com/api/pricing. Codex's gpt-5.x-codex SKUs bill like
-	// their base model.
+	// their base model. OpenAI charges no cache-write fee up to gpt-5.5: writing a
+	// cache entry is ordinary input, so the write rate is the input rate. From
+	// gpt-5.6 on the sheet prices writes at 1.25x input.
 	"gpt-5":              {Provider: "openai", Model: "gpt-5", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gpt-5-codex":        {Provider: "openai", Model: "gpt-5-codex", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gpt-5.1":            {Provider: "openai", Model: "gpt-5.1", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gpt-5.1-codex":      {Provider: "openai", Model: "gpt-5.1-codex", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gpt-5.1-codex-mini": {Provider: "openai", Model: "gpt-5.1-codex-mini", InputPerM: 0.25, CacheReadPerM: 0.025, CacheWritePerM: 0.25, OutputPerM: 2},
-	"gpt-5.2-codex":      {Provider: "openai", Model: "gpt-5.2-codex", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 0.175, OutputPerM: 14},
-	"gpt-5.5":            {Provider: "openai", Model: "gpt-5.5", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 0.5, OutputPerM: 30},
-	// GPT-6 sol/astra, from OpenAI's GPT-6 price sheet via AgentsView's litellm
-	// catalog copy (agentsview.io/pricing). Astra bills 2x past 272K input tokens;
-	// that band is not applied here.
-	"gpt-6-sol":   {Provider: "openai", Model: "gpt-6-sol", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
-	"gpt-6.1-sol": {Provider: "openai", Model: "gpt-6.1-sol", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
-	"gpt-6-astra": {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
-	// GPT-5.6 series, from OpenAI's GPT-5.6 announcement. For 5.6+ SKUs cache
-	// writes bill at 1.25x input, unlike earlier OpenAI SKUs.
+	"gpt-5.2-codex":      {Provider: "openai", Model: "gpt-5.2-codex", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 1.75, OutputPerM: 14},
+	"gpt-5.3-codex":      {Provider: "openai", Model: "gpt-5.3-codex", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 1.75, OutputPerM: 14},
+	"gpt-5.4":            {Provider: "openai", Model: "gpt-5.4", InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 2.5, OutputPerM: 15},
+	"gpt-5.4-mini":       {Provider: "openai", Model: "gpt-5.4-mini", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 4.5},
+	"gpt-5.5":            {Provider: "openai", Model: "gpt-5.5", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 5, OutputPerM: 30},
+	// GPT-5.6 series, from OpenAI's GPT-5.6 announcement: writes bill at 1.25x input.
 	"gpt-5.6-sol":   {Provider: "openai", Model: "gpt-5.6-sol", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 6.25, OutputPerM: 30},
 	"gpt-5.6-terra": {Provider: "openai", Model: "gpt-5.6-terra", InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 3.125, OutputPerM: 15},
 	"gpt-5.6-luna":  {Provider: "openai", Model: "gpt-5.6-luna", InputPerM: 1, CacheReadPerM: 0.1, CacheWritePerM: 1.25, OutputPerM: 6},
-	"gpt-5.4":       {Provider: "openai", Model: "gpt-5.4", InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 0.25, OutputPerM: 15},
-	"gpt-5.4-mini":  {Provider: "openai", Model: "gpt-5.4-mini", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.075, OutputPerM: 4.5},
-	"gpt-5.3-codex": {Provider: "openai", Model: "gpt-5.3-codex", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 0.175, OutputPerM: 14},
+	// GPT-6 sol/astra, from OpenAI's GPT-6 price sheet via AgentsView's fallback
+	// copy. Writes bill at 1.25x input. 6.1 Sol halves 6 Sol's cached-input rate
+	// (0.10 against 0.20), which is the published rate, not a typo. Astra bills
+	// 2x past 272K input tokens; that band is not applied here.
+	"gpt-6-sol":   {Provider: "openai", Model: "gpt-6-sol", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
+	"gpt-6.1-sol": {Provider: "openai", Model: "gpt-6.1-sol", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
+	"gpt-6-astra": {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
 
 	// Moonshot, from platform.moonshot.ai/docs/pricing. The Kimi CLI reports the
 	// coding plan's model as kimi-for-coding, which is an alias of kimi-k2.8-preview;

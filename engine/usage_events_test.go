@@ -65,6 +65,78 @@ func TestCodexSessionUsageLastSnapshots(t *testing.T) {
 	}
 }
 
+// A file that reports per-call usage first and cumulative totals later must count
+// each call once. The total includes the calls already recorded, so growing it
+// against the latest call (rather than their sum) would count the earlier calls
+// twice.
+func TestCodexSessionUsageLastThenTotal(t *testing.T) {
+	var meta SessionMeta
+	meta.Model = "gpt-5.1-codex"
+	total := func(input, cached, output int64) string {
+		return codexUsageLine(`"total_token_usage"`, input, cached, output)
+	}
+	last := func(input, cached, output int64) string {
+		return codexUsageLine(`"last_token_usage"`, input, cached, output)
+	}
+	sum := func(events []Event) (u TokenUsage) {
+		for _, e := range events {
+			if e.Usage != nil {
+				u.Input += e.Usage.Input
+				u.Output += e.Usage.Output
+				u.CacheRead += e.Usage.CacheRead
+			}
+		}
+		return u
+	}
+	// Two calls, then the total that covers both.
+	first, _ := (codexSessions{}).ParseLine([]byte(last(1000, 0, 100)), &meta)
+	second, _ := (codexSessions{}).ParseLine([]byte(last(1500, 0, 100)), &meta)
+	third, _ := (codexSessions{}).ParseLine([]byte(total(2500, 0, 200)), &meta)
+	got := sum(append(append(first, second...), third...))
+	if want := (TokenUsage{Input: 2500, Output: 200}); got != want {
+		t.Fatalf("sum = %+v, want %+v (the total counted calls twice)", got, want)
+	}
+	// A later total adds only its growth.
+	more, _ := (codexSessions{}).ParseLine([]byte(total(3000, 0, 250)), &meta)
+	if len(more) != 1 || more[0].Usage.Input != 500 || more[0].Usage.Output != 50 {
+		t.Fatalf("growth = %+v", more)
+	}
+}
+
+// The other order: totals first, a per-call snapshot, then a total that includes
+// that call. The call is recorded once, not again in the total.
+func TestCodexSessionUsageTotalThenLast(t *testing.T) {
+	var meta SessionMeta
+	meta.Model = "gpt-5.1-codex"
+	total := func(input, cached, output int64) string {
+		return codexUsageLine(`"total_token_usage"`, input, cached, output)
+	}
+	last := func(input, cached, output int64) string {
+		return codexUsageLine(`"last_token_usage"`, input, cached, output)
+	}
+	first, _ := (codexSessions{}).ParseLine([]byte(total(1000, 0, 100)), &meta)
+	second, _ := (codexSessions{}).ParseLine([]byte(last(500, 0, 50)), &meta)
+	third, _ := (codexSessions{}).ParseLine([]byte(total(1500, 0, 150)), &meta)
+	got := TokenUsage{}
+	for _, events := range [][]Event{first, second, third} {
+		for _, e := range events {
+			got.Input += e.Usage.Input
+			got.Output += e.Usage.Output
+		}
+	}
+	if want := (TokenUsage{Input: 1500, Output: 150}); got != want {
+		t.Fatalf("sum = %+v, want %+v (the total counted the per-call snapshot twice)", got, want)
+	}
+}
+
+// codexUsageLine builds one token_count line carrying only the named snapshot.
+func codexUsageLine(field string, input, cached, output int64) string {
+	n := func(v int64) string { return strconv.FormatInt(v, 10) }
+	return `{"type":"event_msg","timestamp":"2026-11-05T01:50:00Z","payload":{"type":"token_count","info":{` +
+		field + `:{"input_tokens":` + n(input) + `,"cached_input_tokens":` + n(cached) +
+		`,"output_tokens":` + n(output) + `,"total_tokens":0}}}}`
+}
+
 // Codex also reports cumulative totals; only the growth since the last snapshot is a
 // new turn's usage.
 func TestCodexSessionUsageTotalSnapshots(t *testing.T) {
