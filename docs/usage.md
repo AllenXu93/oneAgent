@@ -487,4 +487,4 @@ go test ./...
 | `fleet` | 跨机器查询 |
 | `store/local`、`store/postgres` | 本地库和 Postgres |
 
-这些包不打印、不读 `os.Args`、不退出，返回带 JSON 标签的结构，所以以后的 API 和 dashboard 可以直接用。设计见 `docs/driver-and-sync.md`。
+这些包不打印、不读 `os.Args`、不退出，返回带 JSON 标签的结构，所以以后的 API 和 dashboard 可以直接用。接入说明见 [sdk.md](sdk.md)，设计见 `docs/driver-and-sync.md`。

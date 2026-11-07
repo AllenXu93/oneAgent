@@ -106,4 +106,4 @@ err := daemon.Run(ctx, daemon.Options{Config: cfg, Sink: sink, Log: os.Stderr})
 
 仓库是私有的，引用方需要设置 `GOPRIVATE=github.com/AllenXu93/oneAgent`。
 
-设计和分期见 [docs/design.md](docs/design.md)。
+SDK 的完整接入方式（参数模型、轮次结果、finalizer 对账、并发约束）见 [docs/sdk.md](docs/sdk.md)，设计和分期见 [docs/design.md](docs/design.md)。

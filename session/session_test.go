@@ -554,6 +554,34 @@ func TestNewerMetadataIsRefused(t *testing.T) {
 	}
 }
 
+// The metadata keeps the field names earlier releases wrote, so a session file can be
+// read by both, and the JSON a host sees does not change with the Go struct layout.
+func TestMetadataKeepsItsFieldNames(t *testing.T) {
+	h := newHarness(t)
+	saved := Session{
+		Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work", Status: StatusCompleted,
+		SessionSettings: SessionSettings{Model: "opus", Env: map[string]string{"A": "1"}, Labels: map[string]string{"agent": "a"}},
+		Queue:           []Job{{TurnID: "t1", TurnSpec: TurnSpec{Prompt: "hello", Labels: map[string]string{"dispatch_id": "d1"}}}},
+	}
+	if err := createSession(h.manager.root, &saved); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(h.manager.root, saved.ID, "metadata.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"model"`, `"env"`, `"labels"`, `"queue"`, `"prompt"`, `"turn_id"`} {
+		if !bytes.Contains(data, []byte(key)) {
+			t.Fatalf("metadata has no %s: %s", key, data)
+		}
+	}
+	for _, key := range []string{`"Model"`, `"Env"`, `"Labels"`} {
+		if bytes.Contains(data, []byte(key)) {
+			t.Fatalf("metadata uses the Go field name %s: %s", key, data)
+		}
+	}
+}
+
 // A new session can open with another session's conversation. The copied messages
 // come first, marked imported, and the target CLI receives them as context.
 func TestImportOpensWithAnotherConversation(t *testing.T) {

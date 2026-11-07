@@ -75,23 +75,23 @@ func (m *Manager) Root() string { return m.root }
 // SessionSettings are what every turn of a session asks for. A change applies from the
 // next turn on; a CLI process that is already running keeps what it has.
 type SessionSettings struct {
-	Model        string
-	Effort       string
-	SystemPrompt string
-	NoTools      bool
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	NoTools      bool   `json:"no_tools,omitempty"`
 	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
 	// way to set one. Zero leaves the CLI's default alone.
-	ToolTimeout time.Duration
+	ToolTimeout time.Duration `json:"tool_timeout,omitempty"`
 	// Degrade lets a driver without system prompts or images approximate them instead of
 	// refusing: the system prompt becomes text at the front of the first prompt, and
 	// images become a list of their paths at the end.
-	Degrade bool
+	Degrade bool `json:"degrade,omitempty"`
 	// Env is the environment every turn of the session starts with. A turn can override
 	// entries of its own.
-	Env map[string]string
+	Env map[string]string `json:"env,omitempty"`
 	// Labels are the host's own metadata about the session, such as its agent ID and the
 	// session's purpose. They can be changed later and selected on in a list.
-	Labels map[string]string
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // request is the engine request these settings ask for. The caller adds what belongs to
@@ -105,26 +105,26 @@ func (s SessionSettings) request(req engine.Request) engine.Request {
 
 // TurnSpec is one message and what belongs to its turn alone.
 type TurnSpec struct {
-	Prompt string
+	Prompt string `json:"prompt"`
 	// Images are for this turn only. The driver must declare the capability.
-	Images []string
+	Images []string `json:"images,omitempty"`
 	// Env overrides the session's environment for this turn. A message steered into a
 	// running turn ignores it: that process is already up.
-	Env map[string]string
+	Env map[string]string `json:"env,omitempty"`
 	// Labels belong to this turn, such as the host's dispatch ID. They are saved with
 	// the turn and returned by Turn, so a host that restarts can tell which turn was
 	// which.
-	Labels map[string]string
+	Labels map[string]string `json:"labels,omitempty"`
 	// Deadline is when this turn must stop, in this machine's clock. The worker ends the
 	// turn and reports it incomplete with kind timeout; the session stays usable. Zero
 	// means no deadline.
-	Deadline time.Time
+	Deadline time.Time `json:"deadline,omitzero"`
 	// Finalizer names what the host must do after this turn before its CLI is let go,
 	// such as "senate/compact". The worker holds the CLI and Pending returns the turn
 	// until the host calls Compact or Release. Empty means no finalizer.
-	Finalizer string
+	Finalizer string `json:"finalizer,omitempty"`
 	// FinalizerTTL bounds the wait for the host. Zero uses DefaultFinalizerTTL.
-	FinalizerTTL time.Duration
+	FinalizerTTL time.Duration `json:"finalizer_ttl,omitempty"`
 }
 
 // Steerable reports whether this message can join a turn that is already running.
