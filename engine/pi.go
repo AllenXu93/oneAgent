@@ -263,6 +263,9 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	if err != nil {
 		return nil, err
 	}
+	if req, err = resolveBin(d, req); err != nil {
+		return nil, err
+	}
 	images, err := piImages(req.Images)
 	if err != nil {
 		return nil, err
@@ -569,6 +572,9 @@ func piImages(paths []string) ([]map[string]string, error) {
 func (d piDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	req, err := checkCompact(d, req)
 	if err != nil {
+		return nil, err
+	}
+	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
 	sink = sink.withDefaults()

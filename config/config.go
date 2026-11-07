@@ -9,12 +9,18 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 // Config is ~/.config/oneagent/config.toml. A missing file means all defaults.
 type Config struct {
 	// Machine names this machine in the database. Defaults to the hostname.
-	Machine  string `toml:"machine"`
+	Machine string `toml:"machine"`
+	// Bin gives the binary to run for an engine ID, such as claude = "/opt/claude/bin/claude".
+	// ONEAGENT_BIN_<ENGINE> overrides an entry. The engine package uses this for
+	// Start, Detect, the clis package and managed sessions, so no caller passes a path.
+	Bin      map[string]string `toml:"bin"`
 	Database struct {
 		URL string `toml:"url"`
 	} `toml:"database"`
@@ -60,6 +66,9 @@ func Load(path string) (Config, error) {
 	if name := os.Getenv("ONEAGENT_MACHINE"); name != "" {
 		cfg.Machine = name
 	}
+	// The engine resolves binaries, so the file's [bin] table is handed to it once
+	// here. ONEAGENT_BIN_<ENGINE> is read by the engine itself, per process.
+	engine.SetBinOverrides(cfg.Bin)
 	if cfg.Machine == "" {
 		if cfg.Machine, err = os.Hostname(); err != nil {
 			return cfg, err

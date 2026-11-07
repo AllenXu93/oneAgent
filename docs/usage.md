@@ -463,12 +463,17 @@ PERIOD    MODEL           CALLS  IN      OUT     CACHE    COST
 [database]
 url = "postgres://..."
 
+[bin]
+claude = "/opt/claude/bin/claude"   # 非标准安装位置，按引擎 ID 配
+
 [collect]
 exclude_dirs = ["~/private"]   # 不采集、不入库
 
 [remote]
 accept_commands = true         # 接受其他机器发来的 new、send、stop
 ```
+
+`[bin]` 的路径由 oneAgent 自己解析，`Start`、`Compact`、`Detect`、`clis.*` 和托管的 session 都使用它，宿主不用再找二进制、传覆盖路径。环境变量 `ONEAGENT_BIN_<ENGINE>`（引擎 ID 大写、`-` 换成 `_`，例如 `ONEAGENT_BIN_CLAUDE`）优先于配置文件。
 
 ```sh
 oneagent session list --remote [--machine M] [--limit N] [--cwd DIR] [--engine NAME]

@@ -207,6 +207,10 @@ type Capabilities struct {
 	Efforts      []string  `json:"efforts"` // the reasoning efforts this CLI accepts
 	ModelSwitch  bool      `json:"model_switch"`
 	Compact      bool      `json:"compact"` // the driver implements Compactor
+	// FirstReplyLatency is how long this CLI usually takes to answer a short prompt,
+	// so a host can size its routing timeout from the engine instead of its name.
+	// Zero means the driver does not say; the host uses its own default.
+	FirstReplyLatency time.Duration `json:"first_reply_latency,omitempty"`
 }
 
 // The values of Model.Reasoning. Driven by what a CLI's catalog says, never guessed
@@ -318,6 +322,18 @@ func CapabilitiesFor(d Driver, req Request) Capabilities {
 func Check(d Driver, req Request) error {
 	_, err := checkRequest(d, CapabilitiesFor(d, req), req)
 	return err
+}
+
+// resolveBin fills a request's binary in: the explicit one, then the configured path,
+// then the driver's default. Starting a turn no longer needs the host to look the CLI
+// up itself.
+func resolveBin(d Driver, req Request) (Request, error) {
+	bin, err := Binary(d, req.Bin)
+	if err != nil {
+		return req, err
+	}
+	req.Bin = bin
+	return req, nil
 }
 
 // checkRequest refuses what a driver cannot honor and returns the request with its

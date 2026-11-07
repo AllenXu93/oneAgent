@@ -60,15 +60,19 @@ func All() []Driver {
 	return drivers
 }
 
-// Binary finds a driver's executable: override when set, otherwise its default command.
+// Binary finds a driver's executable. An explicit override wins, then the path
+// configured for this engine, then the driver's default command.
 func Binary(d Driver, override string) (string, error) {
 	bin := override
+	if bin == "" {
+		bin = ConfiguredBin(d.ID())
+	}
 	if bin == "" {
 		bin = d.Command()
 	}
 	path, err := exec.LookPath(bin)
 	if err != nil {
-		return "", fmt.Errorf("cannot find the %s CLI (set --bin to point at one): %w", d.ID(), err)
+		return "", fmt.Errorf("cannot find the %s CLI (set [bin].%s in the oneagent config or ONEAGENT_BIN_%s): %w", d.ID(), d.ID(), envKey(d.ID()), err)
 	}
 	return filepath.Abs(path)
 }
