@@ -258,7 +258,8 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 			active = &turn
 		case len(s.Queue) > 0:
 			s.Turns++
-			turn := ActiveTurn{N: s.Turns, ID: newTurnID(), Prompt: s.Queue[0], Send: s.ImportPrompt}
+			job := s.Queue[0]
+			turn := ActiveTurn{N: s.Turns, ID: newTurnID(), Prompt: job.Prompt, Send: s.ImportPrompt, Env: job.Env}
 			s.Queue, s.ImportPrompt = s.Queue[1:], ""
 			s.Active = &turn
 			s.TurnID = turn.ID
@@ -290,7 +291,8 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
-	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: engine.AgentEnv(), Dir: dir, Name: session.Name}
+	env := engine.MergeEnv(engine.AgentEnv(), session.Env, active.Env)
+	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: env, Dir: dir, Name: session.Name}
 	compact := active.Prompt == compactJob
 	switch {
 	case compact:
@@ -462,7 +464,7 @@ func (w *worker) handle(conn net.Conn) {
 	var resp reply
 	switch req.Type {
 	case "input":
-		resp = w.input(req.Text, req.Queue)
+		resp = w.input(req.Text, req.Queue, req.Env)
 	case "stop":
 		w.stop()
 		select {
@@ -480,7 +482,7 @@ func (w *worker) handle(conn net.Conn) {
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-func (w *worker) input(text string, queueOnly bool) reply {
+func (w *worker) input(text string, queueOnly bool, env map[string]string) reply {
 	w.mu.Lock()
 	if w.closing {
 		w.mu.Unlock()
@@ -489,7 +491,9 @@ func (w *worker) input(text string, queueOnly bool) reply {
 	turn := w.active
 	w.mu.Unlock()
 	logged := false
-	if turn != nil && turn.Steer != nil && !queueOnly {
+	// A steered message joins the process already running, so no environment given for
+	// it can take effect; such a message waits for a turn of its own instead.
+	if turn != nil && turn.Steer != nil && !queueOnly && len(env) == 0 {
 		// Record it first, or the CLI's answer can land in the transcript before it.
 		w.event(engine.Event{Type: engine.TypeUser, Text: text})
 		logged = true
@@ -510,7 +514,7 @@ func (w *worker) input(text string, queueOnly bool) reply {
 		w.markLogged(text)
 	}
 	if _, err := update(w.root, w.id, func(s *Session) error {
-		s.Queue = append(s.Queue, text)
+		s.Queue = append(s.Queue, Job{Prompt: text, Env: env})
 		return nil
 	}); err != nil {
 		return reply{Error: err.Error()}

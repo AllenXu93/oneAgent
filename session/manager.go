@@ -87,6 +87,9 @@ type RunParams struct {
 	Worktree string
 	// Force resumes even if the native session file was just written.
 	Force bool
+	// Env is the environment every turn of the session starts with. A later send can
+	// override entries for its own turn.
+	Env map[string]string
 	// Import opens the new session with another session's conversation. It cannot
 	// be combined with Resume: importing starts a new native session.
 	Import *ImportSpec
@@ -124,6 +127,9 @@ func (p RunParams) Validate() error {
 	}
 	if p.Worktree != "" && p.Workspace == "" && p.CreateWorkspace == "" {
 		return fail(ErrInvalid, "--worktree needs --workspace or --create-workspace")
+	}
+	if err = engine.CheckEnv(p.Env); err != nil {
+		return fail(ErrInvalid, "%v", err)
 	}
 	return CheckText(p.Prompt)
 }
@@ -193,7 +199,8 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Prompt), Engine: p.Engine,
 		CWD: dir, Workspace: workspaceName, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: nativeID,
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
-		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{p.Prompt},
+		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
+		Env: p.Env, Queue: []Job{{Prompt: p.Prompt}},
 	}
 	if err = createSession(m.root, &session); err != nil {
 		return Session{}, err
@@ -382,12 +389,18 @@ type SendParams struct {
 	Text   string
 	Model  string
 	Effort string
+	// Env overrides the session's environment for the turn this message starts. A
+	// message steered into the running turn ignores it: that process is already up.
+	Env map[string]string
 }
 
 // Validate checks the message and what it switches.
 func (p SendParams) Validate() error {
 	if err := checkSwitch(p.Model, p.Effort); err != nil {
 		return err
+	}
+	if err := engine.CheckEnv(p.Env); err != nil {
+		return fail(ErrInvalid, "%v", err)
 	}
 	return CheckText(p.Text)
 }
@@ -502,7 +515,7 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 			return SendResult{}, err
 		}
 	}
-	return m.enqueue(p.ID, p.Text, switching)
+	return m.enqueue(p.ID, p.Text, switching, p.Env)
 }
 
 // checkForkSource refuses a turn that would branch from a native session another
@@ -538,12 +551,12 @@ func (m *Manager) Compact(ctx context.Context, id string) (SendResult, error) {
 	if session.NativeID == "" {
 		return SendResult{}, fail(ErrInvalid, "the session has no native ID yet; start the first turn before compacting")
 	}
-	return m.enqueue(id, compactJob, true)
+	return m.enqueue(id, compactJob, true, nil)
 }
 
 // enqueue adds a job to the session's queue. A running worker takes it; text joins the
 // running turn unless queueOnly. With no worker, a new one starts.
-func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
+func (m *Manager) enqueue(id, text string, queueOnly bool, env map[string]string) (SendResult, error) {
 	session, err := readSession(m.root, id)
 	if err != nil {
 		return SendResult{}, err
@@ -552,7 +565,7 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 		return SendResult{}, fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
 	}
 	mode := ""
-	if resp, err := request(m.root, id, message{Type: "input", Text: text, Queue: queueOnly}); err == nil {
+	if resp, err := request(m.root, id, message{Type: "input", Text: text, Queue: queueOnly, Env: env}); err == nil {
 		mode = resp.Mode
 	}
 	if mode == "" {
@@ -569,7 +582,7 @@ func (m *Manager) enqueue(id, text string, queueOnly bool) (SendResult, error) {
 			if s.Status == StatusCancelled {
 				return fail(ErrStopped, "session is cancelled")
 			}
-			s.Queue = append(s.Queue, text)
+			s.Queue = append(s.Queue, Job{Prompt: text, Env: env})
 			s.Status = StatusInProgress
 			s.Phase = PhaseStarting
 			s.Error = ""

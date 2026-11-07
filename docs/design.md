@@ -78,25 +78,55 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 - 按 realpath 和目录边界匹配 `cwd`。`cwd` 未知时不入库。排除规则后加的，下次文件变化时删除已入库的数据。
 - 进度按文件字节偏移记录，提交成功后才前进；事件以（机器、引擎、原生 ID、偏移、序号）为键，重传不重复。
 
-## 4.1 安全
+### 4.1 托管 session 的转录
+
+托管 session 有两条互不相交的记录通路，它们不是同一份数据的两次采集：
+
+| 通路 | 写什么 | 谁来写 |
+|---|---|---|
+| worker | `$STATE_DIR/<id>/events.jsonl` | 每个正在跑的 session 一个 worker，解析 CLI 的 stdout 实时追加 |
+| collector | `$STATE_DIR/oneagent.db`，再由 daemon 上传 | 每台机器一个 daemon，读 CLI 自己写的会话文件 |
+
+worker 不写 `oneagent.db`，collector 不读 `events.jsonl`，daemon 也不上传 `events.jsonl`。因此托管 session 在本地存在两份记录，本地读取用前者，`--remote` 和采集列表用后者。
+
+worker 这份不能由 collector 替代，因为它记录的是采集拿不到的东西：
+
+- 实时事件流：`follow` / `wait` 不必等 5 秒轮询和 CLI 落盘。
+- turn 语义：`turn_id`、`seq`、队列；worker 被杀后靠确定性的 `seq` 跳过已写事件来接管。
+- 合成事件：模型 / effort 切换、导入标记、被丢弃的队列、turn 错误，原生文件里没有。
+- CLI 的终态：最终回复、退出错误、会话 ID 无效等，来自进程状态而不是文件内容。
+- 不依赖 daemon，也不依赖 CLI 的文件格式：只用 CLI 时托管会话仍然可读。
+
+代价与已知边界：
+
+- 双份存储，可能分叉：远端转录没有合成事件。`--remote` 读到的托管 session 内容来自原生文件，不是 worker 那份。
+- 合并只发生在列表和搜索层：按 `(engine, native_id)` 合并，托管行覆盖 `managed_id`、`status`、`incomplete_reason`；`archived` 取两边的 OR；标题优先 `name` > `title` > 采集标题。
+- fork 在新原生 ID 落盘前 `native_id` 为空，列表可能短暂同时出现托管行和采集行，ID 记录后自动合并。
+- 两个托管 session 先后 `--resume` 同一个原生 ID 时，列表只剩一行（较新的托管行覆盖较旧的），旧 session 仍可按 ID 读取。
+- `exclude_dirs` 只删除采集副本；`events.jsonl` 保留，所以本地仍可读，远端不可见。
+
+两边的工具输出都按同一规则裁剪，完整内容留在 CLI 自己的文件里。`turns/<n>/` 每轮用完即删，socket 存在 runtime 目录，二者都不是转录的一部分。
+
+## 4.2 安全
 
 - 开启 `[remote] accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。默认关闭。跨机器命令只接受结构化字段，不能指定二进制或任意参数。
 - 数据库里是完整的会话内容，可能含代码和密钥。
 - 配置文件里的数据库账号，同一用户下运行的 agent 也读得到。环境变量 `ONEAGENT_*` 不会传给 agent，文件做不到这一点。
+- `--env` 的值写在 session 的 `metadata.json` 里（目录 0700、文件 0600），和消费者同一用户即可读；CLI 的输出和 `--json` 不回显这些值。
 
 ## 5. 命令
 
 `new` 只拉起并打印 ID；看过程和等结果是独立的 `session follow` / `session wait`。讨论过程见 [cli-redesign.md](cli-redesign.md)。
 
 ```sh
-new --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--resume ID [--force]] [--name NAME]
-    [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
+new --engine claude|codex|agy [--cwd DIR] [--model M] [--effort E] [--env K=V]... [--resume ID [--force]]
+    [--name NAME] [--bin PATH] [--approval bypass] (TEXT | --prompt-file PATH)
 session list
 session show S
 session read [--after CURSOR] [--chat|--full|--raw] [--limit N] S
 session follow [--all|--after CURSOR] [--chat|--full] [--json [--raw]] [--timeout 5m] S
 session wait [--timeout 5m] S
-session send S TEXT
+session send [--model M] [--effort E] [--env K=V]... S TEXT
 session stop S
 daemon
 ```
@@ -106,10 +136,12 @@ daemon
 全部支持 `--json` 和 `--state-dir`。选项可写在位置参数之前或之后；`new` 在第一个位置参数处停止解析，文本以 `-` 开头时放在 `--` 之后；`send` 的选项写在 S 之前，S 之后都是消息。
 
 - `read` 返回 `next_cursor`，下次传给 `--after` 只取新内容。
-- `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮，只有 Codex 支持）、`queued`（当前这一轮结束后执行）、`started`（session 原本空闲，开始新一轮）。
+- `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮）、`queued`（当前这一轮结束后执行，例如带了 `--model`、`--effort` 或 `--env`）、`started`（session 原本空闲，开始新一轮）。
 - `--resume` 遇到本工具正在运行的同一原生 session 时拒绝。手动启动的 session 只能靠猜：它的会话文件 2 分钟内有写入就拒绝，确认后加 `--force`。
 
 `--effort` 是统一的思考强度：`low`、`medium`、`high`、`xhigh`、`max`，不写就用 CLI 的默认值，整个 session 的每一轮都生效。Codex 没有 `max`，按 `xhigh` 运行。
+
+`--env K=V` 给 CLI 进程加环境变量，可重复。`new` 上的是 session 每一轮的基准（`session.env`），`send` 上的只作用于这一条消息开始的那一轮（`job.env`），同名时它覆盖 session 的值，下一轮又回到 session 的值。worker 每轮按 `进程环境 → session.env → job.env` 合并后交给 CLI（`engine.MergeEnv`）。`send --env` 不会 steer：running 的进程改不了环境，所以它排队，回执是 `queued`。环境不经过数据库，`--machine` 拒绝 `--env`。turn 一旦开始，它的 env 记在 `active.env` 里，接管的 worker 沿用它。session 的完整环境只在本机，`--json` 输出会去掉这些值。
 
 ## 5.1 嵌入其他程序
 

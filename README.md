@@ -22,6 +22,7 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent session read --limit 20 S
 ./oneagent session read --chat S                          # 只看对话；--full 看全部已存内容
 ./oneagent session send S "顺便更新 README"
+./oneagent session send --env SENATE_BOT=kf-1 S "处理下一条工单"   # 只给这一轮的环境
 ./oneagent session set --name "登录修复" S                 # 改名字
 ./oneagent session set --model gpt-5.5 --effort high S   # 下一轮起换模型和思考强度
 ./oneagent session compact S                              # 排在这一轮之后压缩上下文
@@ -44,6 +45,8 @@ go build -o oneagent ./cmd/oneagent
 `new --resume N` 续用 CLI 自己的原生会话：新 session 和原 session 共享同一份原生对话，写进去的内容两边都能看到。`new --resume N --fork` 则是分叉：claude 和 pi 会新开一份原生会话，原会话保持不变，新 session 的 `forked_from` 记录来源。codex 和 agy 没有原生分叉，要用 `--from` 复制对话。
 
 `new --from S` 把 S 的对话作为新 session 的开头，交给另一个引擎接着做。只复制 user/assistant 文本，不复制工具调用；上限 200 条或 32 KiB，超过就一条都不导入并在 transcript 里写一条 `notice`，不会拒绝任务（与 UHP 的 `input_history` 一致）。导入的消息带 `imported: true`，`session show` 的 `imported_from` 记录来源。不能和 `--resume` 同时用：前者是新的原生会话，后者是续用旧的。
+
+`--env NAME=VALUE`（可重复）给 CLI 进程加环境变量，和进程自己的环境合并，同名时以它为准。`new --env` 是 session 上每一轮的基准，`session send --env` 只覆盖这条消息那一轮；已经跑起来的进程换不了环境，所以带 `--env` 的消息会排队而不是 steer。`--machine` 不能和 `--env` 一起用。值存在本地元数据里，`--json` 输出里不会重复打印。
 
 所有 Session 都免审批运行：引擎可以不经确认就执行命令和修改文件。
 

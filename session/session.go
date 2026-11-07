@@ -44,6 +44,32 @@ const (
 	startingGrace = 15 * time.Second
 )
 
+// Job is one queued message and the environment its turn runs with. Env overrides the
+// session's Env for this turn.
+type Job struct {
+	Prompt string            `json:"prompt"`
+	Env    map[string]string `json:"env,omitempty"`
+}
+
+// UnmarshalJSON also accepts the older form of a queue entry, a bare prompt string.
+func (j *Job) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var prompt string
+		if err := json.Unmarshal(data, &prompt); err != nil {
+			return err
+		}
+		*j = Job{Prompt: prompt}
+		return nil
+	}
+	type job Job
+	var value job
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*j = Job(value)
+	return nil
+}
+
 // ActiveTurn is a turn that a worker has taken from the queue.
 type ActiveTurn struct {
 	N      int    `json:"n"`
@@ -51,8 +77,11 @@ type ActiveTurn struct {
 	Prompt string `json:"prompt"`
 	// Send is what the CLI receives instead of Prompt, when the turn opens with an
 	// imported conversation. The transcript records only Prompt.
-	Send string      `json:"send,omitempty"`
-	Proc engine.Proc `json:"proc"`
+	Send string `json:"send,omitempty"`
+	// Env is what this turn's CLI runs with, saved so a new worker resumes with the
+	// same environment.
+	Env  map[string]string `json:"env,omitempty"`
+	Proc engine.Proc       `json:"proc"`
 }
 
 // Session is one conversation. The worker process exists only while turns run, so
@@ -99,10 +128,13 @@ type Session struct {
 	Phase string `json:"phase,omitempty"`
 	// IncompleteReason says why an incomplete turn stopped short: input_required,
 	// timeout, budget or interrupted.
-	IncompleteReason string   `json:"incomplete_reason,omitempty"`
-	Error            string   `json:"error,omitempty"`
-	Queue            []string `json:"queue,omitempty"`
-	Turns            int      `json:"turns,omitempty"`
+	IncompleteReason string `json:"incomplete_reason,omitempty"`
+	Error            string `json:"error,omitempty"`
+	// Env is the environment every turn of this session starts with. A queued job's
+	// Env overrides it for that turn.
+	Env   map[string]string `json:"env,omitempty"`
+	Queue []Job             `json:"queue,omitempty"`
+	Turns int               `json:"turns,omitempty"`
 	// Version is the metadata format. Older files have none and are version 1.
 	Version int `json:"version,omitempty"`
 	// TurnID is the most recent turn, running or finished. Events carry the same ID,
@@ -261,6 +293,8 @@ type message struct {
 	// Queue says the input must not join the running turn: it asks for another model
 	// or effort, which only a later turn can have.
 	Queue bool `json:"queue,omitempty"`
+	// Env overrides the session's environment for the turn this input starts.
+	Env map[string]string `json:"env,omitempty"`
 }
 
 type reply struct {

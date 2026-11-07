@@ -53,6 +53,7 @@ func sessionCommand(opts *options) *cobra.Command {
 func newCommand(opts *options) *cobra.Command {
 	var params session.RunParams
 	var approval, promptFile, from, machine string
+	var envFlags []string
 	cmd := &cobra.Command{
 		Use:   "new (TEXT | --prompt-file PATH)",
 		Short: "start a session",
@@ -68,6 +69,11 @@ func newCommand(opts *options) *cobra.Command {
 				return err
 			}
 			params.Prompt = prompt
+			env, err := parseEnv(envFlags)
+			if err != nil {
+				return err
+			}
+			params.Env = env
 			if from != "" && params.Resume != "" {
 				return errors.New("--from and --resume cannot be combined: importing starts a new native session")
 			}
@@ -75,6 +81,9 @@ func newCommand(opts *options) *cobra.Command {
 				return errors.New("--from reads this machine's sessions; it cannot be combined with --machine")
 			}
 			if machine != "" {
+				if len(env) > 0 {
+					return errors.New("--env cannot be combined with --machine: environment values cannot cross the database")
+				}
 				if err = params.Validate(); err != nil {
 					return err
 				}
@@ -120,7 +129,7 @@ func newCommand(opts *options) *cobra.Command {
 			// new only launches: the text output is the id, so it can be used as
 			// id=$(oneagent new ...). Progress and results have their own commands.
 			if opts.json {
-				return output(started, opts, stdout)
+				return output(withoutEnv(started), opts, stdout)
 			}
 			fmt.Fprintln(stdout, started.ID)
 			return nil
@@ -142,6 +151,7 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&promptFile, "prompt-file", "", "file with the task text")
 	flags.StringVar(&from, "from", "", "open with the conversation of this session (ID or engine:native_id)")
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
+	flags.StringArrayVar(&envFlags, "env", nil, "environment for every turn: NAME=VALUE (repeatable)")
 	flags.BoolVar(&params.Force, "force", false, "resume even if the native session was just written")
 	// Flags end at TEXT, so a task that starts with - needs -- rather than being
 	// taken for an option.
@@ -475,6 +485,7 @@ func readCommand(opts *options) *cobra.Command {
 
 func sendCommand(opts *options) *cobra.Command {
 	var machine, model, effort string
+	var envFlags []string
 	cmd := &cobra.Command{
 		Use:   "send S TEXT",
 		Short: "send a message and print its receipt",
@@ -485,11 +496,18 @@ func sendCommand(opts *options) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			args = dropDashAfterID(args)
 			stdout := cmd.OutOrStdout()
-			params := session.SendParams{ID: args[0], Text: args[1], Model: model, Effort: effort}
+			env, err := parseEnv(envFlags)
+			if err != nil {
+				return err
+			}
+			params := session.SendParams{ID: args[0], Text: args[1], Model: model, Effort: effort, Env: env}
 			if err := params.Validate(); err != nil {
 				return err
 			}
 			if machine != "" {
+				if len(env) > 0 {
+					return errors.New("--env cannot be combined with --machine: environment values cannot cross the database")
+				}
 				command := store.Command{Kind: "send", ID: params.ID, Text: params.Text, Model: model, Effort: effort}
 				if opts.json {
 					return dispatch(machine, command, opts, stdout)
@@ -515,6 +533,7 @@ func sendCommand(opts *options) *cobra.Command {
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
 	flags.StringVar(&model, "model", "", "switch model from the next turn")
 	flags.StringVar(&effort, "effort", "", "switch effort from the next turn: "+strings.Join(engine.Efforts, "|"))
+	flags.StringArrayVar(&envFlags, "env", nil, "environment for this turn: NAME=VALUE (repeatable; implies queuing)")
 	// Flags end at S, so TEXT may contain anything.
 	flags.SetInterspersed(false)
 	return cmd
@@ -656,10 +675,46 @@ func archiveCommand(opts *options, undo bool) *cobra.Command {
 	}
 }
 
+// parseEnv turns repeated --env NAME=VALUE options into the map a turn runs with. A
+// value may be empty; without = is a mistake, not a request to unset.
+func parseEnv(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	env := make(map[string]string, len(values))
+	for _, value := range values {
+		key, val, ok := strings.Cut(value, "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("--env needs NAME=VALUE, not %q", value)
+		}
+		env[key] = val
+	}
+	return env, nil
+}
+
+// withoutEnv drops environment values from what a command prints. They can hold a
+// credential minted for one turn, and the metadata file already keeps them.
+func withoutEnv(s session.Session) session.Session {
+	s.Env = nil
+	if s.Active != nil {
+		active := *s.Active
+		active.Env = nil
+		s.Active = &active
+	}
+	if s.Queue != nil {
+		queue := append([]session.Job(nil), s.Queue...)
+		for i := range queue {
+			queue[i].Env = nil
+		}
+		s.Queue = queue
+	}
+	return s
+}
+
 // printSession shows one session as labeled lines. --json gives the whole structure.
 func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	if opts.json {
-		return output(s, opts, stdout)
+		return output(withoutEnv(s), opts, stdout)
 	}
 	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	line := func(label, value string) {

@@ -99,7 +99,7 @@ func TestStopLeavesAnEndedSessionAlone(t *testing.T) {
 // When a new session cannot start, the caller is told, and nothing may run it later.
 func TestFailedLaunchLeavesNothingToRun(t *testing.T) {
 	h := newHarness(t)
-	session := Session{Engine: "claude", Binary: h.fake, CWD: filepath.Dir(h.fake), Status: StatusInProgress, Phase: PhaseStarting, Queue: []string{"task"}, ImportPrompt: "history and task"}
+	session := Session{Engine: "claude", Binary: h.fake, CWD: filepath.Dir(h.fake), Status: StatusInProgress, Phase: PhaseStarting, Queue: []Job{{Prompt: "task"}}, ImportPrompt: "history and task"}
 	if err := createSession(h.manager.root, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func checkDroppedNotice(t *testing.T, h *harness, id string, dropped int) {
 func TestDroppedNoticeComesBeforeTheStatus(t *testing.T) {
 	t.Run("no worker", func(t *testing.T) {
 		h := newHarness(t)
-		session := Session{Engine: "claude", Status: StatusInProgress, Queue: []string{"a", "b"}}
+		session := Session{Engine: "claude", Status: StatusInProgress, Queue: []Job{{Prompt: "a"}, {Prompt: "b"}}}
 		if err := createSession(h.manager.root, &session); err != nil {
 			t.Fatal(err)
 		}

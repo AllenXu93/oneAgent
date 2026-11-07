@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Claude is a shell script that records its argv to FAKE_ARGS, answers with the prompt, and sleeps on "hang".
+// FAKE_ENV_DUMP names a file that receives the FAKE_* variables of each run.
 const Claude = `#!/bin/sh
 echo "$@" >> "$FAKE_ARGS"
+[ -z "$FAKE_ENV_DUMP" ] || env | grep '^FAKE_' >> "$FAKE_ENV_DUMP"
 # Like Claude with stream-json input, a turn's prompt is the first line of stdin, it
 # echoes that message back, and after its result it waits for more input until stdin
 # closes or it is signaled. /compact is given on plain stdin.
@@ -89,6 +92,16 @@ func Codex() {
 		}
 	}
 	logCall("app-server started")
+	if dump := os.Getenv("FAKE_ENV_DUMP"); dump != "" {
+		if f, err := os.OpenFile(dump, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+			for _, entry := range os.Environ() {
+				if strings.HasPrefix(entry, "FAKE_") {
+					fmt.Fprintln(f, entry)
+				}
+			}
+			_ = f.Close()
+		}
+	}
 	thread, turn := "thr-1", "turn-1"
 	refuseSteer := 0
 	message := func(text string) {

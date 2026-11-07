@@ -110,6 +110,14 @@ $ oneagent session wait 5b3bfe0b974a78a5b1ded047
 
 引擎可以是 `agy`、`claude`、`codex`、`pi`。所有 session 都免审批运行。
 
+`--env NAME=VALUE` 给这个 session 的每一轮设置一个环境变量，可重复。它和进程自己的环境合并，同名时以它为准；`ONEAGENT_*`、`SENATE_*`、`SENTA_*` 和 `CLAUDECODE` 不会从本进程继承。值保存在 session 的元数据文件里，不出现在 `session show` 的 JSON 输出中：
+
+```sh
+oneagent new --engine claude --env SENATE_BOT=kf-1 --cwd /repo "处理这个工单"
+```
+
+`--machine` 不能和 `--env` 一起用：环境变量只在本机生效，不经过数据库。
+
 ### 查看列表
 
 ```console
@@ -238,7 +246,9 @@ $ oneagent session send 5b3bfe0b974a78a5b1ded047 用一句话回答：hello.txt 
 |---|---|
 | `started` | session 原本空闲，开始新一轮 |
 | `steered` | 注入到正在运行的这一轮（Claude、Codex、pi） |
-| `queued` | 排到这一轮之后（agy，或者带了 `--model`、`--effort`） |
+| `queued` | 排到这一轮之后（agy，或者带了 `--model`、`--effort`、`--env`） |
+
+`session send --env NAME=VALUE` 只给这条消息开始的那一轮，覆盖 session 上同名的值，之后的消息回到 session 的值。已经跑起来的进程换不了环境，所以带 `--env` 的消息不会 `steered`，而是 `queued`。
 
 ```console
 $ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047
