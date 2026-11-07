@@ -76,7 +76,20 @@ func (claudeDriver) InstallScript(goos string) (InstallScript, bool) {
 	return InstallScript{URL: "https://claude.ai/install.sh", Interpreter: "bash"}, true
 }
 func (claudeDriver) InstallCommand() []string { return nil }
-func (claudeDriver) UpgradeCommand() []string { return []string{"claude", "update"} }
+
+// upgradeCommand runs the CLI's own updater through the same resolved binary every
+// other call uses, so a configured [bin].claude path is upgraded and not whatever
+// "claude" happens to be first on PATH. A CLI that cannot be found is reported by the
+// caller, which checks for it before upgrading.
+func upgradeCommand(d Driver) []string {
+	bin, err := Binary(d, "")
+	if err != nil {
+		return nil
+	}
+	return []string{bin, "update"}
+}
+
+func (d claudeDriver) UpgradeCommand() []string { return upgradeCommand(d) }
 func (claudeDriver) LatestVersion(ctx context.Context) (string, error) {
 	return npmLatest(ctx, "@anthropic-ai/claude-code")
 }
@@ -98,7 +111,7 @@ func (codexDriver) LatestVersion(ctx context.Context) (string, error) {
 func (piDriver) InstallCommand() []string {
 	return []string{"npm", "install", "-g", "@earendil-works/pi-coding-agent"}
 }
-func (piDriver) UpgradeCommand() []string { return []string{"pi", "update"} }
+func (d piDriver) UpgradeCommand() []string { return upgradeCommand(d) }
 func (piDriver) LatestVersion(ctx context.Context) (string, error) {
 	return npmLatest(ctx, "@earendil-works/pi-coding-agent")
 }

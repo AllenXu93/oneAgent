@@ -80,7 +80,7 @@ func List(ctx context.Context, p ListParams) ([]Info, error) {
 		if err == nil {
 			infos[i].Installed, infos[i].Path, infos[i].Version = true, found.Path, found.Version
 		} else if script, ok := scriptFor(d); ok {
-			infos[i].Install = script.Interpreter + " " + script.URL + " (downloaded and verified)"
+			infos[i].Install = script.Interpreter + " " + script.URL + " (downloaded, sha256 recorded)"
 		} else if installer, ok := d.(engine.Installer); ok {
 			infos[i].Install = strings.Join(installer.InstallCommand(), " ")
 		}
@@ -295,11 +295,6 @@ const (
 // ones that would run.
 func runScript(ctx context.Context, id string, script engine.InstallScript, p RunParams, env []string) (Action, error) {
 	action := Action{CLI: id, URL: script.URL, DryRun: p.DryRun}
-	interpreter, err := exec.LookPath(script.Interpreter)
-	if err != nil {
-		action.Error = fmt.Sprintf("installing %s needs %s on PATH", id, script.Interpreter)
-		return action, errors.New(action.Error)
-	}
 	data, err := download(ctx, script.URL)
 	if err != nil {
 		action.Error = err.Error()
@@ -313,21 +308,47 @@ func runScript(ctx context.Context, id string, script engine.InstallScript, p Ru
 		return action, err
 	}
 	defer cleanup()
-	action.Command = []string{interpreter, path}
+	interpreter, args, err := scriptRunner(script.Interpreter, path)
+	if err != nil {
+		action.Error = fmt.Sprintf("installing %s: %v", id, err)
+		return action, errors.New(action.Error)
+	}
+	action.Command = append([]string{interpreter}, args...)
 	if p.Planned != nil {
 		p.Planned(action)
 	}
 	if p.DryRun {
 		return action, nil
 	}
-	cmd := exec.CommandContext(ctx, interpreter, path)
+	cmd := exec.CommandContext(ctx, interpreter, args...)
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = p.Out, p.Err
 	if err := cmd.Run(); err != nil {
 		action.Error = err.Error()
-		return action, fmt.Errorf("%s %s: %w", script.Interpreter, script.URL, err)
+		return action, fmt.Errorf("%s %s: %w", interpreter, script.URL, err)
 	}
 	return action, nil
+}
+
+// scriptRunner finds the interpreter and the arguments that run path with it.
+// PowerShell 7 (pwsh) is not on Windows by default, so fall back to Windows
+// PowerShell. -File keeps the script path from being parsed as a command, and
+// -NoProfile keeps a user's profile out of the installer.
+func scriptRunner(interpreter, path string) (string, []string, error) {
+	if interpreter != "pwsh" {
+		bin, err := exec.LookPath(interpreter)
+		if err != nil {
+			return "", nil, fmt.Errorf("needs %s on PATH", interpreter)
+		}
+		return bin, []string{path}, nil
+	}
+	bin, err := exec.LookPath("pwsh")
+	if err != nil {
+		if bin, err = exec.LookPath("powershell"); err != nil {
+			return "", nil, errors.New("needs PowerShell (pwsh or powershell) on PATH")
+		}
+	}
+	return bin, []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path}, nil
 }
 
 // download reads an installer script into memory, bounded in both time and size.

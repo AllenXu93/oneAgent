@@ -52,11 +52,13 @@ $ oneagent cli upgrade --dry-run claude
 run: claude update
 ```
 
-Claude 和 agy 的安装脚本不会从网络直接管道给 shell：先下载到临时文件、算出 SHA-256 并写进 `Action`（`--json` 里是 `url` 和 `sha256`），再用固定的解释器（`bash`，Windows 上是 `pwsh`）运行这个文件。`--dry-run` 也会下载，所以它显示的哈希就是真正会运行的那份脚本。
+Claude 和 agy 的安装脚本不会从网络直接管道给 shell：先下载到临时文件、算出 SHA-256 并写进 `Action`（`--json` 里是 `url` 和 `sha256`），再用固定的解释器运行这个文件。Windows 上优先用 PowerShell 7（`pwsh`），没有就退回自带的 `powershell`，并以 `-NoProfile -ExecutionPolicy Bypass -File` 运行。注意哈希只是记录下来供审计，并不和期望值比对；要真正校验，由宿主自己检查 `Action.SHA256` 后再决定是否信任。
+
+`--dry-run` 也会下载脚本（否则算不出哈希），所以它不是完全离线操作。
 
 同一个 CLI 的安装和升级按 CLI 加跨进程文件锁，两个进程同时装同一个 CLI 时只有一个真正执行。安装命令的环境默认是 `engine.AgentEnv()`，宿主通过 `RunParams.Env` 传自己的（已清理的）环境。
 
-不带名字的 `cli upgrade` 升级所有已安装的 CLI。没有 npm 时，`cli install pi` 会报错说明需要先装 Node.js，不会替你装。Codex 统一用安装它的 npm 包升级，不依赖各渠道不一定可用的 `codex update`。
+不带名字的 `cli upgrade` 升级所有已安装的 CLI。安装和升级命令的默认环境是 `engine.AgentEnv()`，它会去掉 `*_TOKEN` 一类凭证，所以用私有 npm 源的机器由宿主通过 `RunParams.Env` 显式传入所需变量，oneAgent 不会自己读宿主的凭证。没有 npm 时，`cli install pi` 会报错说明需要先装 Node.js，不会替你装。Codex 统一用安装它的 npm 包升级，不依赖各渠道不一定可用的 `codex update`。
 
 ### 模型
 
