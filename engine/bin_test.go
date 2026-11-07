@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -66,21 +69,66 @@ func TestConfiguredBinaryFromTheConfigFile(t *testing.T) {
 	}
 }
 
-// TestStartResolvesTheBinary runs a turn with no Request.Bin: the driver finds the
-// configured CLI itself.
+// TestStartResolvesTheBinary runs a turn with no Request.Bin on every driver: the
+// driver finds the configured CLI itself.
 func TestStartResolvesTheBinary(t *testing.T) {
-	h := newHarness(t, claudeDriver{}, "ok")
-	configured := h.request(true).Bin // this test binary, driven by FAKE_CLI
-	t.Cleanup(func() { SetBinOverrides(nil) })
-	SetBinOverrides(map[string]string{"claude": configured})
+	for _, d := range All() {
+		t.Run(d.ID(), func(t *testing.T) {
+			h := newHarness(t, d, "ok")
+			configured := h.request(true).Bin // this test binary, driven by FAKE_CLI
+			t.Cleanup(func() { SetBinOverrides(nil) })
+			SetBinOverrides(map[string]string{d.ID(): configured})
 
-	req := h.request(true)
-	req.Bin = ""
-	o := h.run(req)
-	if o.result.Err != nil {
-		t.Fatal(o.result.Err)
+			req := h.request(true)
+			req.Bin = ""
+			o := h.run(req)
+			if o.result.Err != nil {
+				t.Fatal(o.result.Err)
+			}
+			if !o.hasText(fakeProcess) {
+				t.Fatalf("events = %+v", o.events)
+			}
+		})
 	}
-	if !o.hasText(fakeProcess) {
-		t.Fatalf("events = %+v", o.events)
+}
+
+// TestCompactResolvesTheBinary does the same for compaction, which resolves its binary
+// separately.
+func TestCompactResolvesTheBinary(t *testing.T) {
+	for _, d := range All() {
+		compactor, ok := d.(Compactor)
+		if !ok {
+			continue
+		}
+		t.Run(d.ID(), func(t *testing.T) {
+			h := newHarness(t, d, "ok")
+			configured := h.request(true).Bin
+			t.Cleanup(func() { SetBinOverrides(nil) })
+			SetBinOverrides(map[string]string{d.ID(): configured})
+
+			req := h.request(true)
+			req.Bin = ""
+			req.Resume = "old-session"
+			o := &outcome{}
+			turn, err := compactor.Compact(context.Background(), req, o.sink(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := waitResult(t, turn); result.Err != nil {
+				t.Fatal(result.Err)
+			}
+		})
+	}
+}
+
+// TestFirstReplySecondsSerializes keeps the unit in the JSON name: a Go duration would
+// go out as nanoseconds.
+func TestFirstReplySecondsSerializes(t *testing.T) {
+	data, err := json.Marshal(Capabilities{FirstReplySeconds: 45})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"first_reply_seconds":45`) || strings.Contains(string(data), "latency") {
+		t.Fatalf("capabilities = %s", data)
 	}
 }

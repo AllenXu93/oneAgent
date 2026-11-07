@@ -13,7 +13,23 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AllenXu93/oneAgent/clis"
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/engine"
 )
+
+// applyConfigBins lets the [bin] table reach the commands that do not create a
+// Manager. Without it, `oneagent cli list/install/upgrade/models/usage` would ignore
+// the configured paths and look only on PATH.
+func applyConfigBins(opts *options) error {
+	cfg, err := config.Load(opts.config)
+	if err != nil {
+		return err
+	}
+	if cfg.Bin != nil {
+		engine.SetBinOverrides(cfg.Bin)
+	}
+	return nil
+}
 
 // cliCommand is the group of commands about the agent CLIs themselves.
 func cliCommand(opts *options) *cobra.Command {
@@ -43,6 +59,9 @@ func modelsCommand(opts *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout := cmd.OutOrStdout()
+			if err := applyConfigBins(opts); err != nil {
+				return err
+			}
 			list, err := clis.Models(context.Background(), clis.ModelsParams{Name: args[0]})
 			if err != nil {
 				return err
@@ -86,6 +105,9 @@ func cliListCommand(opts *options) *cobra.Command {
 					return errors.New("--remote cannot be combined with --all or --check: the other machine only reports installed CLIs")
 				}
 				return listRemoteCLIs(machine, opts, stdout)
+			}
+			if err := applyConfigBins(opts); err != nil {
+				return err
 			}
 			infos, err := clis.List(context.Background(), clis.ListParams{All: all, Check: check})
 			if err != nil {
@@ -155,6 +177,9 @@ func installCommand(opts *options) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if err := applyConfigBins(opts); err != nil {
+				return err
+			}
 			action, err := clis.Install(context.Background(), runParams(args[0], dryRun, opts, stdout, stderr))
 			if err != nil {
 				return err
@@ -177,6 +202,9 @@ func upgradeCommand(opts *options) *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if err := applyConfigBins(opts); err != nil {
+				return err
+			}
 			name := ""
 			if len(args) == 1 {
 				name = args[0]
@@ -201,6 +229,9 @@ func usageCommand(opts *options) *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout := cmd.OutOrStdout()
+			if err := applyConfigBins(opts); err != nil {
+				return err
+			}
 			name := ""
 			if len(args) == 1 {
 				name = args[0]

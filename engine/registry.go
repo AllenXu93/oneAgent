@@ -53,6 +53,9 @@ func Lookup(id string) (Driver, error) {
 // preference of its own: by Capabilities.Priority, lower first, then by ID. A driver
 // that sets no priority sorts after the ranked ones, so a host-added driver does not
 // displace a built-in by accident.
+//
+// A driver's capabilities are expected to be constants, so comparing them here is
+// cheap; a driver that computes them should cache the result.
 func Preferred() []Driver {
 	drivers := All()
 	slices.SortStableFunc(drivers, func(a, b Driver) int {

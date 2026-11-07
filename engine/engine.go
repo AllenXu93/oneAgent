@@ -207,10 +207,12 @@ type Capabilities struct {
 	Efforts      []string  `json:"efforts"` // the reasoning efforts this CLI accepts
 	ModelSwitch  bool      `json:"model_switch"`
 	Compact      bool      `json:"compact"` // the driver implements Compactor
-	// FirstReplyLatency is how long this CLI usually takes to answer a short prompt,
+	// FirstReplySeconds is how long this CLI usually takes to answer a short prompt,
 	// so a host can size its routing timeout from the engine instead of its name.
-	// Zero means the driver does not say; the host uses its own default.
-	FirstReplyLatency time.Duration `json:"first_reply_latency,omitempty"`
+	// Seconds rather than a duration because this value is reported to hosts and
+	// stored as JSON, where a Go duration would be a nanosecond count. Zero means the
+	// driver does not say; the host uses its own default.
+	FirstReplySeconds int `json:"first_reply_seconds,omitempty"`
 	// Priority orders drivers when a host has no preference of its own: a lower
 	// number is tried first. Zero means the driver does not rank itself and sorts
 	// after every ranked driver. See Preferred.

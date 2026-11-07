@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 func init() { Register(agyDriver{}) }
@@ -30,7 +29,7 @@ func (agyDriver) Capabilities() Capabilities {
 		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 		// agy starts slower than the other CLIs; Senate used 45s for its routing check.
-		FirstReplyLatency: 45 * time.Second,
+		FirstReplySeconds: 45,
 		Priority:          3,
 	}
 }

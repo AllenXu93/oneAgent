@@ -59,6 +59,9 @@ func Load(path string) (Config, error) {
 	if err = loadSessionDirs(path, &cfg); err != nil && (explicit || !errors.Is(err, os.ErrNotExist)) {
 		return cfg, err
 	}
+	if err = cfg.checkBins(); err != nil {
+		return cfg, err
+	}
 	if url := os.Getenv("ONEAGENT_DATABASE_URL"); url != "" {
 		cfg.Database.URL = url
 	}
@@ -74,6 +77,20 @@ func Load(path string) (Config, error) {
 		cfg.Collect.ExcludeDirs[i] = expand(dir, home)
 	}
 	return cfg, nil
+}
+
+// checkBins requires each [bin] entry to be a bare command name, an absolute path, or
+// a ~ path. A relative path would resolve against whatever directory the process
+// happens to be in, so it is refused when the file is loaded.
+func (c Config) checkBins() error {
+	for id, bin := range c.Bin {
+		switch {
+		case bin == "", bin == "~", strings.HasPrefix(bin, "~/"), strings.HasPrefix(bin, `~\`), filepath.IsAbs(bin):
+		case strings.ContainsAny(bin, `/\`):
+			return fmt.Errorf("config: [bin].%s must be an absolute path or a bare command name, not %q", id, bin)
+		}
+	}
+	return nil
 }
 
 // loadSessionDirs reads the <engine>_dir keys. They are found by name so that a new CLI
