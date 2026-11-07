@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -208,20 +209,63 @@ func TestRealCodexModels(t *testing.T) {
 }
 
 func TestInstallers(t *testing.T) {
-	want := map[string]string{
-		"claude": "sh -c curl -fsSL https://claude.ai/install.sh | bash|claude update",
-		"codex":  "npm install -g @openai/codex|codex update",
-		"pi":     "npm install -g @earendil-works/pi-coding-agent|pi update",
-		"agy":    "sh -c curl -fsSL https://antigravity.google/cli/install.sh | bash|sh -c curl -fsSL https://antigravity.google/cli/install.sh | bash",
+	// npm packages install and upgrade through npm, whatever the CLI's binary is.
+	npm := map[string]string{
+		"codex": "npm install -g @openai/codex",
+		"pi":    "npm install -g @earendil-works/pi-coding-agent",
 	}
 	for _, d := range All() {
 		installer, ok := d.(Installer)
 		if !ok {
 			t.Fatalf("%s cannot be installed", d.ID())
 		}
-		got := strings.Join(installer.InstallCommand(), " ") + "|" + strings.Join(installer.UpgradeCommand(), " ")
-		if got != want[d.ID()] {
-			t.Errorf("%s: %s", d.ID(), got)
+		switch d.ID() {
+		case "claude", "agy":
+			// These are installed by a downloaded script, and agy upgrades by running
+			// it again. claude's own updater resolves the configured binary; it may be
+			// missing on this machine, which is reported rather than hidden.
+			if command := installer.InstallCommand(); command != nil {
+				t.Errorf("%s install command = %v, want the script", d.ID(), command)
+			}
+			command, err := installer.UpgradeCommand()
+			if d.ID() == "agy" && (err != nil || command != nil) {
+				t.Errorf("agy upgrade = %v, %v", command, err)
+			}
+			if d.ID() == "claude" && err == nil && (len(command) != 2 || command[1] != "update") {
+				t.Errorf("claude upgrade = %v", command)
+			}
+		default:
+			if got := strings.Join(installer.InstallCommand(), " "); got != npm[d.ID()] {
+				t.Errorf("%s install = %q", d.ID(), got)
+			}
+			command, err := installer.UpgradeCommand()
+			if d.ID() == "codex" {
+				if err != nil || strings.Join(command, " ") != npm[d.ID()] {
+					t.Errorf("codex upgrade = %v, %v", command, err)
+				}
+			} else if err == nil && (len(command) != 2 || command[1] != "update") {
+				t.Errorf("pi upgrade = %v", command)
+			}
+		}
+	}
+	scripts := map[string]InstallScript{
+		"claude": {URL: "https://claude.ai/install.sh", Interpreter: "bash"},
+		"agy":    {URL: "https://antigravity.google/cli/install.sh", Interpreter: "bash"},
+	}
+	if runtime.GOOS == "windows" {
+		scripts["claude"] = InstallScript{URL: "https://claude.ai/install.ps1", Interpreter: "pwsh"}
+		delete(scripts, "agy")
+	}
+	for _, d := range All() {
+		want, wantsScript := scripts[d.ID()]
+		scripted, implements := d.(ScriptInstaller)
+		var got InstallScript
+		ok := false
+		if implements {
+			got, ok = scripted.InstallScript(runtime.GOOS)
+		}
+		if ok != wantsScript || (ok && got != want) {
+			t.Errorf("%s script = %+v, %v; want %+v, %v", d.ID(), got, ok, want, wantsScript)
 		}
 	}
 	agy, _ := Lookup("agy")

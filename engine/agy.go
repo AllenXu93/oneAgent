@@ -29,6 +29,9 @@ func (agyDriver) Capabilities() Capabilities {
 		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 		Deltas:      true,
+		// agy starts slower than the other CLIs; Senate used 45s for its routing check.
+		FirstReplySeconds: 45,
+		Priority:          3,
 	}
 }
 
@@ -95,6 +98,9 @@ func agyArgs(req Request) []string {
 func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	req, err := checkRequest(d, d.RequestCapabilities(req), req)
 	if err != nil {
+		return nil, err
+	}
+	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
 	if req.NoTools && req.Adopt == nil {

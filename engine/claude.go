@@ -36,6 +36,7 @@ func (claudeDriver) Capabilities() Capabilities {
 		ModelSwitch:  true,
 		Compact:      true,
 		Deltas:       true,
+		Priority:     1,
 	}
 }
 
@@ -324,6 +325,9 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 	if err != nil {
 		return nil, err
 	}
+	if req, err = resolveBin(d, req); err != nil {
+		return nil, err
+	}
 	if req.NoTools && len(req.Images) > 0 {
 		return nil, fmt.Errorf("%w: claude reads images with the Read tool and cannot use them in tools-off mode", ErrUnsupported)
 	}
@@ -335,6 +339,9 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 func (d claudeDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	req, err := checkCompact(d, req)
 	if err != nil {
+		return nil, err
+	}
+	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
 	req.Prompt = "/compact"

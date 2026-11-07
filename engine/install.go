@@ -17,10 +17,28 @@ import (
 // list starts one.
 type Installer interface {
 	InstallCommand() []string
-	UpgradeCommand() []string
+	// UpgradeCommand is the command that upgrades the CLI. A driver whose upgrade is
+	// running its installer script again returns nil and no error. An error means the
+	// CLI's binary cannot be resolved any more, even though the CLI was detected a
+	// moment earlier; the caller reports that instead of falling back to installing.
+	UpgradeCommand() ([]string, error)
 	// LatestVersion looks up the newest release. It fails when it cannot say, which
 	// matters only to `cli list --check`.
 	LatestVersion(ctx context.Context) (string, error)
+}
+
+// InstallScript is an installer script that is downloaded, hashed and then run by a
+// fixed interpreter. It is never piped from the network into a shell.
+type InstallScript struct {
+	URL         string
+	Interpreter string // "bash" or "pwsh", looked up on PATH
+}
+
+// ScriptInstaller is optional: a driver whose CLI is installed by a downloaded script.
+// The script for the current OS wins over InstallCommand. A driver that returns false
+// for an OS has no installer there; its InstallCommand is used only in that case.
+type ScriptInstaller interface {
+	InstallScript(goos string) (InstallScript, bool)
 }
 
 // ErrNoLatest means the CLI has no way to look up its newest version.
@@ -54,10 +72,28 @@ func npmLatest(ctx context.Context, pkg string) (string, error) {
 	return strings.TrimSpace(release.Version), nil
 }
 
-func (claudeDriver) InstallCommand() []string {
-	return []string{"sh", "-c", "curl -fsSL https://claude.ai/install.sh | bash"}
+// claude's installer is a script, so it is downloaded and hashed before it runs.
+func (claudeDriver) InstallScript(goos string) (InstallScript, bool) {
+	if goos == "windows" {
+		return InstallScript{URL: "https://claude.ai/install.ps1", Interpreter: "pwsh"}, true
+	}
+	return InstallScript{URL: "https://claude.ai/install.sh", Interpreter: "bash"}, true
 }
-func (claudeDriver) UpgradeCommand() []string { return []string{"claude", "update"} }
+func (claudeDriver) InstallCommand() []string { return nil }
+
+// upgradeCommand runs the CLI's own updater through the same resolved binary every
+// other call uses, so a configured [bin].claude path is upgraded and not whatever
+// "claude" happens to be first on PATH. A missing binary is an error rather than an
+// empty command: the caller must not mistake it for "rerun the installer script".
+func upgradeCommand(d Driver) ([]string, error) {
+	bin, err := Binary(d, "")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", d.ID(), err)
+	}
+	return []string{bin, "update"}, nil
+}
+
+func (d claudeDriver) UpgradeCommand() ([]string, error) { return upgradeCommand(d) }
 func (claudeDriver) LatestVersion(ctx context.Context) (string, error) {
 	return npmLatest(ctx, "@anthropic-ai/claude-code")
 }
@@ -65,7 +101,13 @@ func (claudeDriver) LatestVersion(ctx context.Context) (string, error) {
 func (codexDriver) InstallCommand() []string {
 	return []string{"npm", "install", "-g", "@openai/codex"}
 }
-func (codexDriver) UpgradeCommand() []string { return []string{"codex", "update"} }
+
+// codex's own `codex update` is not available for every install channel, so upgrading
+// goes through the same npm package that installs it. A Homebrew install needs a newer
+// npm version to take effect, which is what `cli list --check` shows.
+func (codexDriver) UpgradeCommand() ([]string, error) {
+	return []string{"npm", "install", "-g", "@openai/codex"}, nil
+}
 func (codexDriver) LatestVersion(ctx context.Context) (string, error) {
 	return npmLatest(ctx, "@openai/codex")
 }
@@ -73,15 +115,21 @@ func (codexDriver) LatestVersion(ctx context.Context) (string, error) {
 func (piDriver) InstallCommand() []string {
 	return []string{"npm", "install", "-g", "@earendil-works/pi-coding-agent"}
 }
-func (piDriver) UpgradeCommand() []string { return []string{"pi", "update"} }
+func (d piDriver) UpgradeCommand() ([]string, error) { return upgradeCommand(d) }
 func (piDriver) LatestVersion(ctx context.Context) (string, error) {
 	return npmLatest(ctx, "@earendil-works/pi-coding-agent")
 }
 
-func (agyDriver) InstallCommand() []string {
-	return []string{"sh", "-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
+// agy's installer is a script, so it is downloaded and hashed before it runs. Only the
+// POSIX script is known; Windows has no installer here.
+func (agyDriver) InstallScript(goos string) (InstallScript, bool) {
+	if goos == "windows" {
+		return InstallScript{}, false
+	}
+	return InstallScript{URL: "https://antigravity.google/cli/install.sh", Interpreter: "bash"}, true
 }
+func (agyDriver) InstallCommand() []string { return nil }
 
-// agy has no update command of its own, so the installer runs again.
-func (d agyDriver) UpgradeCommand() []string                    { return d.InstallCommand() }
+// agy has no update command of its own, so the installer script runs again.
+func (agyDriver) UpgradeCommand() ([]string, error)             { return nil, nil }
 func (agyDriver) LatestVersion(context.Context) (string, error) { return "", ErrNoLatest }

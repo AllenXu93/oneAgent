@@ -7,6 +7,38 @@ import (
 	"testing"
 )
 
+func TestBinTableIsRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[bin]\nclaude = \"/opt/claude/bin/claude\"\npi = \"~/bin/pi\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Bin["claude"] != "/opt/claude/bin/claude" || cfg.Bin["pi"] != "~/bin/pi" {
+		t.Fatalf("cfg.Bin = %+v", cfg.Bin)
+	}
+}
+
+// A relative [bin] value would depend on the process's working directory.
+func TestBinTableRefusesRelativePaths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[bin]\nclaude = \"./bin/claude\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "[bin].claude") {
+		t.Fatalf("relative path: %v", err)
+	}
+	// A bare command name is fine: PATH resolves it.
+	if err := os.WriteFile(path, []byte("[bin]\nclaude = \"claude\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSessionDirsAreFoundByName(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

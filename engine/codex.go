@@ -44,6 +44,9 @@ func (codexDriver) Capabilities() Capabilities {
 		ModelSwitch:  true,
 		Compact:      true,
 		Deltas:       true,
+		// Codex starts slower than the other CLIs; Senate used 45s for its routing check.
+		FirstReplySeconds: 45,
+		Priority:          2,
 	}
 }
 
@@ -362,6 +365,9 @@ func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, 
 	if err != nil {
 		return nil, err
 	}
+	if req, err = resolveBin(d, req); err != nil {
+		return nil, err
+	}
 	return startCodex(ctx, req, sink, nil, false)
 }
 
@@ -370,6 +376,9 @@ func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, 
 func (d codexDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	req, err := checkCompact(d, req)
 	if err != nil {
+		return nil, err
+	}
+	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
 	return startCodex(ctx, req, sink, nil, true)
