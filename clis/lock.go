@@ -20,12 +20,13 @@ import (
 // stopped refreshing it: a crashed installer leaves a lock that is broken after
 // lockStale, while a slow but living install keeps its lock.
 //
-// The file holds a random token. Releasing or breaking a lock first checks that the
-// token is still the one read, so a process that lost the lock to a stale breaker
-// cannot remove the new holder's lock. The check and the removal are not one atomic
-// operation, so a lost lock can still be removed in a narrow window; the token keeps
-// the common cases, including an old holder releasing a lock someone else now owns,
-// from happening.
+// The file holds a random token, so a holder only releases the lock it created. A
+// stale lock is broken by renaming it away, which is an atomic claim: when several
+// waiters see the same stale lock, one rename succeeds and the others see ENOENT and
+// leave the winner's new lock alone. The renamed file is then checked to be the inode
+// that was examined, so a lock replaced between the stat and the rename is put back
+// rather than deleted. A lock left empty by a process that died between creating and
+// writing the token is stale like any other and can be recovered.
 const (
 	lockPoll      = 100 * time.Millisecond
 	lockStale     = 2 * time.Minute
@@ -105,19 +106,50 @@ func hold(path, token string) func() {
 	}
 }
 
-// breakStale removes the lock when its holder stopped refreshing it. The token read
-// before the decision is checked again before removing, so a lock that changed hands
-// in between is not removed. It reports whether it removed a lock.
+// breakStale removes the lock when its holder stopped refreshing it, and reports
+// whether it removed a lock. The rename is the claim: of several waiters that see the
+// same stale file, only one can move it, and the rest never touch the replacement.
 func breakStale(path string) bool {
 	info, err := os.Stat(path)
 	if err != nil || time.Since(info.ModTime()) <= lockStale {
 		return false
 	}
-	token := readLockToken(path)
-	if token == "" || readLockToken(path) != token {
+	claimed, err := claimStale(path)
+	if err != nil {
 		return false
 	}
-	return os.Remove(path) == nil
+	moved, err := os.Stat(claimed)
+	if err != nil || !os.SameFile(info, moved) {
+		// The lock changed hands between the stat and the rename. Put that holder's
+		// file back; os.Link does not overwrite a lock created in the meantime.
+		restoreLock(claimed, path)
+		return false
+	}
+	_ = os.Remove(claimed)
+	return true
+}
+
+// claimStale renames the lock to a private name, atomically taking it out of the way.
+func claimStale(path string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".stale-*")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	_ = f.Close()
+	// Windows refuses to rename onto an existing name, so free the placeholder first.
+	_ = os.Remove(name)
+	if err := os.Rename(path, name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// restoreLock puts a claimed fresh lock back without overwriting a newer one.
+func restoreLock(claimed, path string) {
+	if err := os.Link(claimed, path); err == nil {
+		_ = os.Remove(claimed)
+	}
 }
 
 func newLockToken() (string, error) {
