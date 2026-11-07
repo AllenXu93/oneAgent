@@ -145,17 +145,20 @@ func writeAgyAgent(req Request) error {
 // agyParser reads `agy --print --output-format stream-json` lines. Text arrives in
 // small deltas, which are joined so the transcript holds whole messages.
 type agyParser struct {
-	started   map[int]bool
-	finished  map[int]bool // a step reports DONE more than once; its result is one event
-	names     map[int]string
-	inputs    map[int]json.RawMessage
-	text      strings.Builder
-	stream    string // the StreamID of the text being joined
-	deltas    bool   // report each text_delta as well as the joined message
-	sawText   bool
-	sawResult bool
-	failure   string
-	output    string
+	started  map[int]bool
+	finished map[int]bool // a step reports DONE more than once; its result is one event
+	names    map[int]string
+	inputs   map[int]json.RawMessage
+	text     strings.Builder
+	// conversation is the ID from the init event. Later lines may not repeat it, so
+	// without remembering it two conversations would produce the same StreamIDs.
+	conversation string
+	stream       string // the StreamID of the text being joined
+	deltas       bool   // report each text_delta as well as the joined message
+	sawText      bool
+	sawResult    bool
+	failure      string
+	output       string
 }
 
 // toolStep remembers what a step's updates say. A tool's name or parameters can arrive
@@ -257,6 +260,9 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			break
 		}
 	}
+	if native != "" {
+		a.conversation = native
+	}
 	switch msg.Event {
 	case "step_update":
 		step := msg.Step
@@ -264,7 +270,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			a.text.WriteString(step.TextDelta)
 			if a.deltas && step.TextDelta != "" {
 				if a.stream == "" {
-					a.stream = agyStream(native, step.Index)
+					a.stream = agyStream(a.conversation, step.Index)
 				}
 				events = append(events, Event{Type: TypeAssistantDelta, Text: step.TextDelta, StreamID: a.stream})
 			}

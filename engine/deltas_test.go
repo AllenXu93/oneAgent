@@ -31,6 +31,10 @@ func TestAgyDeltasShareTheStreamID(t *testing.T) {
 	if complete.StreamID != all[0].StreamID || all[1].StreamID != all[0].StreamID || complete.StreamID == "" {
 		t.Fatalf("stream IDs: delta %q/%q complete %q", all[0].StreamID, all[1].StreamID, complete.StreamID)
 	}
+	// The step lines do not repeat the conversation ID; it must be kept from init.
+	if !strings.Contains(complete.StreamID, "c1") {
+		t.Fatalf("the conversation ID should name the stream: %q", complete.StreamID)
+	}
 }
 
 // Claude splits one API message into one assistant line per content block, all sharing
@@ -103,29 +107,38 @@ func TestPiDeltasShareTheMessageStream(t *testing.T) {
 		sink:   Sink{Event: func(e Event) { got = append(got, e) }},
 		deltas: true, done: make(chan struct{}), native: "s1",
 	}
-	// Pi names a message by its millisecond timestamp, not an ID.
+	// Pi names a message by its millisecond timestamp, not an ID. One message can hold
+	// two thinking blocks; each is its own stream, or replacing one would lose the other.
 	turn.handle([]byte(`{"type":"message_start","message":{"role":"assistant","timestamp":1794060351972}}`))
-	turn.handle([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"hm"}}`))
-	turn.handle([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"he"}}`))
-	turn.handle([]byte(`{"type":"message_end","message":{"role":"assistant","timestamp":1794060351972,"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"hello"}]}}`))
-	if len(got) != 4 || got[0].Type != TypeThinkingDelta || got[1].Type != TypeAssistantDelta {
+	turn.handle([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"hm"}}`))
+	turn.handle([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":1,"delta":"second"}}`))
+	turn.handle([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":2,"delta":"he"}}`))
+	turn.handle([]byte(`{"type":"message_end","message":{"role":"assistant","timestamp":1794060351972,"content":[{"type":"thinking","thinking":"hm"},{"type":"thinking","thinking":"second"},{"type":"text","text":"hello"}]}}`))
+	if len(got) != 6 {
 		t.Fatalf("events = %+v", got)
 	}
-	thinkingDone, textDone := got[2], got[3]
-	if thinkingDone.Type != TypeThinking || textDone.Type != TypeAssistant {
-		t.Fatalf("complete = %+v / %+v", thinkingDone, textDone)
+	done := got[3:]
+	if got[0].Type != TypeThinkingDelta || got[1].Type != TypeThinkingDelta || got[2].Type != TypeAssistantDelta {
+		t.Fatalf("deltas = %+v", got[:3])
 	}
-	if got[0].StreamID == "" || got[0].StreamID != thinkingDone.StreamID {
-		t.Fatalf("thinking stream: %q, complete %q", got[0].StreamID, thinkingDone.StreamID)
+	if done[0].Type != TypeThinking || done[1].Type != TypeThinking || done[2].Type != TypeAssistant {
+		t.Fatalf("complete = %+v", done)
 	}
-	if got[1].StreamID == "" || got[1].StreamID != textDone.StreamID {
-		t.Fatalf("text stream: %q, complete %q", got[1].StreamID, textDone.StreamID)
+	for i := range 2 {
+		if got[i].StreamID == "" || got[i].StreamID != done[i].StreamID {
+			t.Fatalf("thinking %d stream: %q, complete %q", i, got[i].StreamID, done[i].StreamID)
+		}
 	}
 	if got[0].StreamID == got[1].StreamID {
-		t.Fatalf("thinking and text share %q", got[0].StreamID)
+		t.Fatalf("two thinking blocks share %q", got[0].StreamID)
 	}
-	if !strings.Contains(got[1].StreamID, "1794060351972") {
-		t.Fatalf("the message timestamp should name the stream: %q", got[1].StreamID)
+	if got[2].StreamID == "" || got[2].StreamID != done[2].StreamID {
+		t.Fatalf("text stream: %q, complete %q", got[2].StreamID, done[2].StreamID)
+	}
+	for _, id := range []string{got[0].StreamID, got[2].StreamID} {
+		if !strings.Contains(id, "1794060351972") {
+			t.Fatalf("the message timestamp should name the stream: %q", id)
+		}
 	}
 
 	// After message_end, a message that never started must not borrow the old ID.

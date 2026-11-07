@@ -233,20 +233,26 @@ func (t *piTurn) startMessage(id string, timestamp int64, role string) {
 	}
 }
 
-// streamID is the StreamID of one kind of text ("text" or "thinking") in the message
-// being streamed. The two kinds never share an ID, though they share a message.
-func (t *piTurn) streamID(kind string) string {
+// streamID is the StreamID of one stream in the message being streamed. A thinking
+// block is its own stream, keyed by the event's contentIndex: pi can put several
+// thinking blocks in one message, and a host replacing one must not lose another.
+// Text blocks are joined into one complete event, so their deltas share "text".
+func (t *piTurn) streamID(kind string, contentIndex int) string {
 	if !t.deltas || t.streamBase == "" {
 		return ""
 	}
-	if id, ok := t.streams[kind]; ok {
+	key := kind
+	if kind == "thinking" {
+		key = fmt.Sprintf("thinking:%d", contentIndex)
+	}
+	if id, ok := t.streams[key]; ok {
 		return id
 	}
 	if t.streams == nil {
 		t.streams = map[string]string{}
 	}
-	id := "pi:" + t.streamBase + ":" + kind
-	t.streams[kind] = id
+	id := "pi:" + t.streamBase + ":" + key
+	t.streams[key] = id
 	return id
 }
 
@@ -260,8 +266,9 @@ func (t *piTurn) endMessage() {
 func (t *piTurn) update(raw json.RawMessage, emit func(Event)) {
 	var u struct {
 		Event struct {
-			Type  string `json:"type"`
-			Delta string `json:"delta"`
+			Type         string `json:"type"`
+			ContentIndex int    `json:"contentIndex"`
+			Delta        string `json:"delta"`
 		} `json:"assistantMessageEvent"`
 	}
 	if json.Unmarshal(raw, &u) != nil || !t.deltas {
@@ -274,11 +281,11 @@ func (t *piTurn) update(raw json.RawMessage, emit func(Event)) {
 		}
 	case "text_delta":
 		if u.Event.Delta != "" {
-			emit(Event{Type: TypeAssistantDelta, Text: u.Event.Delta, StreamID: t.streamID("text")})
+			emit(Event{Type: TypeAssistantDelta, Text: u.Event.Delta, StreamID: t.streamID("text", u.Event.ContentIndex)})
 		}
 	case "thinking_delta":
 		if u.Event.Delta != "" {
-			emit(Event{Type: TypeThinkingDelta, Text: u.Event.Delta, StreamID: t.streamID("thinking")})
+			emit(Event{Type: TypeThinkingDelta, Text: u.Event.Delta, StreamID: t.streamID("thinking", u.Event.ContentIndex)})
 		}
 	}
 }
@@ -298,11 +305,11 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 		return
 	}
 	var text []string
-	for _, block := range piBlocks(m.Content) {
+	for index, block := range piBlocks(m.Content) {
 		switch block.Type {
 		case "thinking":
 			if strings.TrimSpace(block.Thinking) != "" {
-				emit(Event{Type: TypeThinking, Text: block.Thinking, StreamID: t.streamID("thinking")})
+				emit(Event{Type: TypeThinking, Text: block.Thinking, StreamID: t.streamID("thinking", index)})
 			}
 		case "text":
 			text = append(text, block.Text)
@@ -310,7 +317,8 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 	}
 	joined := strings.Join(text, "")
 	if strings.TrimSpace(joined) != "" {
-		emit(Event{Type: TypeAssistant, Text: joined, StreamID: t.streamID("text")})
+		// Every text block's deltas share one ID, and this joined event replaces them.
+		emit(Event{Type: TypeAssistant, Text: joined, StreamID: t.streamID("text", 0)})
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
