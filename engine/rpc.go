@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -188,6 +189,12 @@ func (r *rpcConn) receive(line []byte, handlers rpcHandlers) {
 	}
 }
 
+// rpcWriteChunk bounds each write to stdin. pi 1.5.0 stops reading its stdin when a
+// single write hands it more than about 8 KiB at once while it is still parsing an
+// earlier line, which stalled every large prompt in managed mode (a FIFO). Writing in
+// small pieces keeps each write inside the pipe's buffer and lets the CLI drain it.
+const rpcWriteChunk = 4 << 10
+
 func (r *rpcConn) send(value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -195,8 +202,23 @@ func (r *rpcConn) send(value any) error {
 	}
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
-	_, err = r.stdin.Write(append(data, '\n'))
-	return err
+	return writeAll(r.stdin, append(data, '\n'))
+}
+
+// writeAll writes data to w, splitting it into rpcWriteChunk-sized pieces. io.Writer
+// may accept a short write without an error, so the inner loop keeps going.
+func writeAll(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data[:min(len(data), rpcWriteChunk)])
+		data = data[n:]
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
 }
 
 func (r *rpcConn) call(ctx context.Context, method string, params, out any) error {
