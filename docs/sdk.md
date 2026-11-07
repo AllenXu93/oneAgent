@@ -284,7 +284,7 @@ cursor = page.Next
 直接调用 `engine.Start` 的宿主看实时回调时：
 
 - `Request.Deltas` 打开增量事件：`assistant_delta` / `thinking_delta` 只走 `Sink`，不进转录、也不占 `Seq`（托管 session 的 worker 也会显式丢弃，即使以后有人把开关传下去）。`Capabilities.Deltas` 声明驱动是否支持。压缩会强制关闭增量。
-- `StreamID` 的契约：一个 ID 只对应**一种类型**（assistant 或 thinking）的一段连续文本，完整事件带同一个 ID，完整事件之后这个 ID 不再使用；同一消息里的 thinking 和 text 是两个不同的 ID。驱动优先使用 CLI 原生的消息/条目/步骤 ID（Claude 的 `message.id`、Codex 的 item ID、pi 的消息时间戳、agy 的 conversation+step），所以不同轮次不会重复。宿主用完整事件替换增量；轮次结束时（取消、中断、或 CLI 只上报摘要）没有被替换的增量由宿主丢弃。
+- `StreamID` 的契约：一个 ID 只对应**一种类型**（assistant 或 thinking）的一段连续文本，完整事件带同一个 ID，完整事件之后这个 ID 不再使用；同一消息里的 thinking 和 text 是两个不同的 ID，一条消息里有多个 thinking block 时每个 block 也各有一个 ID（pi 按 `contentIndex` 区分）。驱动优先使用 CLI 原生的消息/条目/步骤 ID（Claude 的 `message.id`、Codex 的 item ID、pi 的消息时间戳、agy 的 conversation+step），所以不同轮次不会重复。宿主用完整事件替换增量；轮次结束时（取消、中断、或 CLI 只上报摘要）没有被替换的增量由宿主丢弃。
 - 实时 `tool_use` 已带 `Summary`（一行摘要）和 `Kind`（`shell`、`read`、`write`、`edit`、`search`、`web`、`task`、`other`），宿主不用维护各 CLI 的工具名对照表。`Kind` 由各驱动按自己 CLI 的工具名映射（可选接口 `engine.ToolKinder`），公共的 `engine.ToolKind` 只处理在各 CLI 里含义相同的名字，`run`、`create`、`find` 这类歧义名不会被猜。`tool_result` 不带 `Kind`，宿主用 `CallID` 关联到对应的 `tool_use`。
 - `Event.Raw` 只用于调试。多行合成的事件（例如 agy 拼接的回复）没有唯一的来源行，`Raw` 为空；宿主不应解析它。
 
