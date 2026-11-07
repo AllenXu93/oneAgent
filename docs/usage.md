@@ -401,7 +401,10 @@ error: session is cancelled; start a new one with new --resume to continue this 
 ```sh
 oneagent daemon    # 常驻：持续采集到本地库；配了 [database] 再上传
 oneagent sync      # 跑一次采集和上传后退出
+oneagent sync --reparse   # 所有会话文件从头重读，替换已存内容
 ```
+
+`--reparse` 用于"解释方式变了"的升级：增量采集按文件大小和 mtime 跳过没变化的文件，所以解析器修了 bug、或者新增了此前没提取的字段（比如 token 用量）时，旧会话不会自动补上。升级到带用量采集的版本后跑一次，历史 session 才有用量和价格（2700 个会话约 97 秒）。它替换已存事件，配了 `[database]` 时也会先把删除同步上去再重传，所以只在需要时跑。
 
 ```console
 $ oneagent sync
@@ -422,6 +425,31 @@ Run the shell command: sleep 60...  incomplete   claude  11-05 11:57  claude:942
 ```sh
 oneagent session read claude:9427b385-44a8-4184-b40b-d164a0ed0fa4
 ```
+
+页脚的 `-- usage of shown events:` 按模型汇总这一页的 token 用量并给出美元估价（列表价，读取时计算）。价格表本身可以查：
+
+```sh
+oneagent pricing                  # 全部价格行
+oneagent pricing gpt_5.1-codex    # 按 CLI 报告的模型名解析（含别名）；--json 给结构化结果
+```
+
+价格行是厂商自己的列表价（`pricing.Rates.Provider` 记着是哪家）。网关的名字是网关的价，不是厂商的价：`tokenhub/kimi-k3` 这类带网关前缀的模型在没有该网关自己的行之前记为 unpriced，不会套用 Moonshot 的价；厂商自己的命名空间（`moonshotai/`、`kimi-code-cn/`、`anthropic/` 等）照常解析到对应行。Kimi 的 `kimi-for-coding` 是编码套餐里 `kimi-k2.8-preview` 的报告名，按同一行计价。
+
+按天、周或月汇总 token 用量和估价（默认按天；`--remote` 汇总库里所有机器）：
+
+```sh
+oneagent cost [--week|--month] [--from 2026-11-01] [--to 2026-11-07] [--engine codex] [--remote]
+```
+
+```console
+$ oneagent cost --week
+PERIOD    MODEL           CALLS  IN      OUT     CACHE    COST
+2026-W45  gpt-5.6-sol     210    16.3M   1.2M    666.6M   $451.6
+2026-W45  deepseek-flash  417    450.2K  214.3K  51.0M    $1.063
+-- total ~$452.7; unpriced: kimi-for-coding
+```
+
+周期按本机时区划分（`--from`/`--to` 也是本地日期，`--to` 当天含在内）。`session show`（托管和采集两种）在正文之后还会给出一个 `usage:` 块，按模型列出整个 transcript 的 token 汇总和估价。没有价格行的模型照样计入 token 列并在末尾点名，所以总价是下限而不是精确值。
 
 采集到的 session 的 `in_progress`、`incomplete` 是从文件推断的，不是事实：最后一条是未完成的工作时，10 分钟内有更新算 `in_progress`，否则算 `incomplete`（原因是 `interrupted`）；在等回答时是 `incomplete`（原因是 `input_required`）。
 

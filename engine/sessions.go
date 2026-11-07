@@ -63,6 +63,13 @@ type SessionMeta struct {
 	// file can outrank State for a while, and this keeps what it hides, so the state
 	// returns to the file's word when the source says nothing.
 	StateFromFile string `json:"state_from_file,omitempty"`
+	// UsageLast is the newest usage snapshot the file showed. Codex reports each
+	// turn's total more than once and cumulative totals across a session, so the
+	// parser subtracts the last snapshot instead of recording a repeat.
+	UsageLast TokenUsage `json:"usage_last,omitzero"`
+	// UsageTotal says the snapshots are cumulative totals (difference is recorded);
+	// false means each snapshot is one model call and is recorded as it comes.
+	UsageTotal bool `json:"usage_total,omitempty"`
 }
 
 // The values of SessionMeta.State.

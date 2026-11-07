@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -19,6 +20,7 @@ import (
 	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -66,7 +68,8 @@ func daemonCommand(opts *options) *cobra.Command {
 }
 
 func syncCommand(opts *options) *cobra.Command {
-	return &cobra.Command{
+	var reparse bool
+	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "collect and upload once",
 		Args:  cobra.NoArgs,
@@ -80,6 +83,7 @@ func syncCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			daemonOpts.Reparse = reparse
 			if err = daemon.SyncOnce(context.Background(), daemonOpts); err != nil {
 				return err
 			}
@@ -94,6 +98,8 @@ func syncCommand(opts *options) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&reparse, "reparse", false, "read every session file from the start again")
+	return cmd
 }
 
 func openStore(ctx context.Context, opts *options) (store.Store, config.Config, error) {
@@ -225,7 +231,18 @@ func showRemote(address string, opts *options, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return output(found, opts, stdout)
+		if opts.json {
+			return output(found, opts, stdout)
+		}
+		if err = output(found, opts, stdout); err != nil {
+			return err
+		}
+		got, err := fleet.Read(ctx, db, fleet.ReadParams{Ref: ref, View: session.ViewFull})
+		if err != nil {
+			return nil // the summary stands alone; usage is a nicety
+		}
+		printSessionUsage(got.Events, opts, stdout)
+		return nil
 	})
 }
 
@@ -292,7 +309,18 @@ func showLocal(name string, opts *options, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return output(found, opts, stdout)
+	if opts.json {
+		return output(found, opts, stdout)
+	}
+	if err = output(found, opts, stdout); err != nil {
+		return err
+	}
+	got, err := fleet.Read(context.Background(), db, fleet.ReadParams{Ref: ref, View: session.ViewFull})
+	if err != nil {
+		return nil // the summary stands alone; usage is a nicety
+	}
+	printSessionUsage(got.Events, opts, stdout)
+	return nil
 }
 
 func readLocal(name string, after int64, limit int, view session.View, raw bool, opts *options, stdout, stderr io.Writer) error {
@@ -325,8 +353,42 @@ func printTranscript(got store.Transcript, view session.View, opts *options, std
 			printListed(event, stdout, true)
 		}
 	}
+	if totals := pricing.Sum(got.Events); len(totals.ByModel) > 0 {
+		fmt.Fprintf(stdout, "-- usage of shown events: %s\n", usageTotalsLine(totals))
+	}
 	fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", got.Status, got.Next)
 	return nil
+}
+
+// usageTotalsLine sums the page's usage events into one line: per-model tokens,
+// the estimated cost, and any model no rate row knows.
+func usageTotalsLine(totals pricing.Totals) string {
+	models := make([]string, 0, len(totals.ByModel))
+	for model := range totals.ByModel {
+		models = append(models, model)
+	}
+	slices.Sort(models)
+	parts := make([]string, 0, len(models))
+	for _, model := range models {
+		u := totals.ByModel[model]
+		parts = append(parts, fmt.Sprintf("%s %s in · %s out · %s cache", model, tokenCount(u.Input), tokenCount(u.Output), tokenCount(u.CacheRead+u.CacheWrite)))
+	}
+	line := strings.Join(parts, "; ") + fmt.Sprintf(" · ~$%.4g", totals.CostUSD)
+	if len(totals.Unpriced) > 0 {
+		line += " · unpriced: " + strings.Join(totals.Unpriced, ", ")
+	}
+	return line
+}
+
+// tokenCount writes a token count the way people read them: 612, 4.5K, 1.2M.
+func tokenCount(n int64) string {
+	switch {
+	case n < 1000:
+		return fmt.Sprintf("%d", n)
+	case n < 1_000_000:
+		return fmt.Sprintf("%.1fK", float64(n)/1000)
+	}
+	return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
 }
 
 var roleNames = map[string]string{
@@ -375,6 +437,11 @@ const listIndent = "                  "
 //
 // preview shortens each long message on its own; it is not a budget for the whole page.
 func printListed(event engine.Event, stdout io.Writer, preview bool) {
+	if event.Type == engine.TypeUsage {
+		// Token accounting rides its own events; the page footer totals them, so
+		// the conversation view stays a conversation.
+		return
+	}
 	at := "           "
 	if !event.Time.IsZero() {
 		at = event.Time.Local().Format("01-02 15:04")
@@ -447,6 +514,12 @@ func eventText(event engine.Event) string {
 		return event.Tool + " " + string(event.Input)
 	case engine.TypeToolResult:
 		return event.Output
+	case engine.TypeUsage:
+		if event.Usage == nil {
+			return ""
+		}
+		u := *event.Usage
+		return fmt.Sprintf("%s: %s in · %s out · %s cache", u.Model, tokenCount(u.Input), tokenCount(u.Output), tokenCount(u.CacheRead+u.CacheWrite))
 	}
 	return event.Text
 }

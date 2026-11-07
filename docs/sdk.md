@@ -279,7 +279,24 @@ cursor = page.Next
 - `ViewDefault`（空值）把工具调用与结果合成一个 `tool` 事件，失败的调用保留输出尾部；`ViewChat` 只保留用户、助手和错误；`ViewFull` 返回全部事件（含 thinking、工具输入输出）。
 - 分页时把上一页的 `Transcript.Pending` 传回 `ReadParams.Pending`，跨页的工具结果仍能对上它的调用。
 - `Raw: true` 跳过视图，原样返回存储事件。
-- 事件类型：`user`、`assistant`、`thinking`、`tool_use`、`tool_result`、`notice`、`error`，统一由驱动转换，宿主不需要知道是哪个 CLI 产生的。
+- 事件类型：`user`、`assistant`、`thinking`、`tool_use`、`tool_result`、`notice`、`error`、`usage`，统一由驱动转换，宿主不需要知道是哪个 CLI 产生的。带 `usage` 的事件（或挂在其他事件上的 `Usage` 字段）是一次模型调用的 token 计数。
+
+### 8.1 用量与估价
+
+`pricing` 包把 `usage` 事件算成钱，宿主可以直接复用（CLI 的 `session read` 页脚和 `oneagent pricing` 都是它的投影）：
+
+```go
+totals := pricing.Sum(page.Events) // ByModel 按模型归并 token；CostUSD 是估价
+for model, tokens := range totals.ByModel {
+	fmt.Println(model, tokens.Input, tokens.Output, tokens.CacheRead, tokens.CacheWrite)
+}
+fmt.Println("~$", totals.CostUSD, "unpriced:", totals.Unpriced)
+```
+
+- 价格是静态列表价表（`pricing.List()` 查看全部，`pricing.PriceForModel(id)` 按 CLI 报告的模型名归一化查找），成本在读取时计算，不落库；改表即对存量数据追溯生效。
+- 估价只含 token 单价（input / cache read / cache write / output 四个口径分开计），不含厂商的计费策略（优先级档、长上下文加阶、订阅窗口）；没有价格行的模型出现在 `Unpriced`，tokens 照算、不猜价。
+
+按时间维度聚合不用读事件：实现了 `store.UsageQuerier` 的库（本地库和 Postgres 都实现）提供 `Usage(ctx, store.UsageOptions{Period: store.UsageWeek, From: ..., To: ..., Engine: ...})`，返回按周期和模型汇总好的 `store.UsageRow`（token 列已经是 SQL 聚合结果），再用 `pricing.PriceForModel` 逐行计价即可——`oneagent cost` 命令就是这么做的。
 
 ## 9. Finalizer：一轮结束后等宿主处理
 

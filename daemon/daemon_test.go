@@ -316,6 +316,25 @@ func TestUnchangedFileIsNotRead(t *testing.T) {
 	}
 }
 
+// A reparse reads an unchanged file from the start and replaces its events instead of
+// appending them, so a change in how a file is interpreted reaches what is stored.
+func TestReparseReadsUnchangedFilesAgain(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	a.writeClaude("s1", claudeLine("/work", "one")+claudeLine("/work", "two"))
+	a.sync()
+	a.d.reparse = true
+	a.sync()
+	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "one,two" {
+		t.Fatalf("events = %v", got)
+	}
+	// The state it leaves behind is what an incremental pass expects.
+	a.d.reparse = false
+	a.sync()
+	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "one,two" {
+		t.Fatalf("events after incremental pass = %v", got)
+	}
+}
+
 // Sessions with thousands of lines are stored in batches, and a restart in the middle
 // of one carries on from the last committed batch.
 func TestLargeFileIsBatched(t *testing.T) {

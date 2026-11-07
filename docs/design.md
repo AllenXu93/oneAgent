@@ -78,7 +78,15 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 - 按 realpath 和目录边界匹配 `cwd`。`cwd` 未知时不入库。排除规则后加的，下次文件变化时删除已入库的数据。
 - 进度按文件字节偏移记录，提交成功后才前进；事件以（机器、引擎、原生 ID、偏移、序号）为键，重传不重复。
 
-### 4.1 托管 session 的转录
+## 4.1 用量与计价
+
+转录里带 token 用量（协议见 [protocol.md](protocol.md) 1.4）：Claude 的每条 assistant 消息自带一次 API 调用的计数，挂在该消息的第一个事件上（托管 session 的 stream-json 同样）；Codex 的计数在 `token_count` 行里（`last_token_usage` 是单次调用、`total_token_usage` 是累计取差分），单独成 `usage` 事件，同一快照重复上报只记一次，跨轮询续读靠 `SessionMeta.UsageLast` 去重。Codex 的 `input_tokens` 包含缓存命中，解析时减出未缓存部分记 `input`、缓存部分记 `cache_read`，与 multica 一致。agy 的 transcript 没有计数，不产生 `usage`。远端事件的用量存在 events 表新增的 `model`、`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens` 列里。
+
+计价在 `pricing` 包：一张静态价格表（每模型 input / cache_read / cache_write / output 的每百万 token 美元标价，来自厂商价格页）+ 模型名归一化（小写、去 provider 前缀和日期快照后缀、Codex 的下划线拼写）+ 别名正则。参考 multica 的静态表做法；AgentsView 把价格目录同步进数据库并支持分档计价，更准但需要一个库，我们没有采纳。成本在读取时按事件求和，不写入数据库——价格表更新对存量数据追溯生效。`session read` 页脚按模型汇总 token 并给出估价；没有价格行的模型记为 unpriced，tokens 照算、不猜价。
+
+已知边界：这是列表价估计，不含厂商的计费策略（优先级档、长上下文加阶、订阅窗口）；Codex 的 cache-write token 按 input 价计（OpenAI 新 SKU 的 1.25x 未单独算，与 multica 相同）；turn_context 的 `"summary":"auto"` 字符串曾导致整行解析失败、丢掉 model 和 cwd，已按两种形态兼容解码。
+
+## 4.2 托管 session 的转录
 
 托管 session 有两条互不相交的记录通路，它们不是同一份数据的两次采集：
 
@@ -109,7 +117,7 @@ worker 这份不能由 collector 替代，因为它记录的是采集拿不到�
 
 轮次结果另写在 `$STATE_DIR/<id>/turns.jsonl`，只保留最近 200 轮。它不是转录：collector 不采集，也不上传，只供宿主按轮次 ID 读取最终回复、实际模型和错误种类。
 
-## 4.2 安全
+## 4.3 安全
 
 - 开启 `[remote] accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。默认关闭。跨机器命令只接受结构化字段，不能指定二进制或任意参数。
 - 数据库里是完整的会话内容，可能含代码和密钥。
@@ -214,6 +222,8 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 7. **Claude 子 agent：** `subagents/` 下的文件没有采集。
 8. **许可：** oneAgent 不开源。参考或复制的 multica 代码保留其许可要求的署名；如果用途变成托管服务或商业嵌入，要重新确认它的限制。
 9. **内部协议：** 资源、操作、不变量见 [protocol.md](protocol.md)；CLI 是它的投影。与 UHP 的一致性、保留的扩展和实施顺序见 [uhp-alignment.md](uhp-alignment.md)。`turn_id` 已落地（每轮一个 ID，事件与读取结果都带）；状态词表、错误码、版本号、幂等键尚未实现。
+10. **计价只有当前价：** 成本按读取时的价格表现算，改价对全部历史追溯生效。后续若成本要落库做汇总（fleet 用量报表），按 multica 的做法在入库时算、改价后用带**水位线**的 backfill 只重算水位之后的桶，而不是全量重算；要复现历史账单则需要价格行带生效时间段（AgentsView 按用量的 `ts` 选价，只有 Google 的价格文档带生效日期）。
+11. **厂商权威成本未接：** 用量事件只存 token 数。xAI 已在 usage 里上报 `costUsdTicks`（1e-10 美元），multica 把它存下来优先于 token×rate——request 级计费规则（长上下文加阶）靠 token 推不出来。Claude/Codex 目前不报，等它们报了在 `usage` 上加字段即可。
 
 ## 8. 分期
 

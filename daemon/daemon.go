@@ -48,6 +48,11 @@ type Options struct {
 	// means local only. If the Sink is also a store.CommandSource, accept_commands can
 	// use it. A Sink with a Close method is closed before it is opened again.
 	Open func(ctx context.Context) (store.Sink, error)
+	// Reparse reads every session file from the start again, replacing what was
+	// stored. It is for a change in how a file is interpreted (a parser fix, or a
+	// new field such as token usage), which an incremental pass cannot see: a file
+	// that did not change is not read. SyncOnce applies it to its one pass.
+	Reparse bool
 	// Log receives progress and failures.
 	Log io.Writer
 }
@@ -59,6 +64,7 @@ type daemon struct {
 	sessions *session.Manager
 	open     func(ctx context.Context) (store.Sink, error)
 	log      io.Writer
+	reparse  bool
 
 	// The managed sessions as last recorded, so only a change writes.
 	managed map[local.Key][2]string
@@ -141,7 +147,7 @@ func Local(ctx context.Context, opts Options) (*local.Store, error) {
 func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon {
 	d := &daemon{
 		cfg: opts.Config, root: sessions.Root(), db: db, sessions: sessions, open: opts.Open, log: opts.Log,
-		managed: map[local.Key][2]string{}, retryMin: retryMin, retryMax: retryMax,
+		reparse: opts.Reparse, managed: map[local.Key][2]string{}, retryMin: retryMin, retryMax: retryMax,
 	}
 	if d.log == nil {
 		d.log = io.Discard

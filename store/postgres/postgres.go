@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -72,6 +74,11 @@ CREATE TABLE IF NOT EXISTS events (
 ALTER TABLE events ADD COLUMN IF NOT EXISTS output_bytes int NOT NULL DEFAULT 0;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS is_error boolean NOT NULL DEFAULT false;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS summary text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS input_tokens bigint NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS output_tokens bigint NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS cache_read_tokens bigint NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS cache_write_tokens bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS events_session ON events (machine, engine, native_id, id);
 CREATE TABLE IF NOT EXISTS machine_info (
 	machine    text PRIMARY KEY,
@@ -101,7 +108,16 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if url == "" {
 		return nil, errors.New("no database configured: set [database] url in config.toml or ONEAGENT_DATABASE_URL")
 	}
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	// Dates are grouped in the reporting machine's zone, the same way the local
+	// store groups them, so a day's cost does not shift by the server's zone.
+	if cfg.ConnConfig.RuntimeParams["timezone"] == "" && cfg.ConnConfig.RuntimeParams["TimeZone"] == "" {
+		cfg.ConnConfig.RuntimeParams["timezone"] = localZone()
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -164,12 +180,18 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	batch := &pgx.Batch{}
 	for _, event := range events {
 		e := event.Event
+		usage := []any{"", int64(0), int64(0), int64(0), int64(0)}
+		if e.Usage != nil {
+			usage = []any{e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite}
+		}
 		batch.Queue(`
-			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 			ON CONFLICT (machine, engine, native_id, file_offset, idx) DO NOTHING`,
-			row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Type,
-			clean(e.Text), clean(e.Tool), clean(e.CallID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary))
+			append([]any{
+				row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Type,
+				clean(e.Text), clean(e.Tool), clean(e.CallID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary),
+			}, usage...)...)
 	}
 	if batch.Len() > 0 {
 		if err = tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -394,7 +416,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		limit = "ORDER BY id DESC LIMIT $5"
 		args = append(args, tail)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary FROM events
+	rows, err := s.pool.Query(ctx, `SELECT id, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM events
 		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id > $4 `+limit, args...)
 	if err != nil {
 		return nil, after, err
@@ -407,7 +429,10 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		var at *time.Time
 		var e engine.Event
 		var input string
-		if err = rows.Scan(&id, &at, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary); err != nil {
+		var model string
+		var inTokens, outTokens, cacheRead, cacheWrite int64
+		if err = rows.Scan(&id, &at, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
+			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite); err != nil {
 			return nil, after, err
 		}
 		if at != nil {
@@ -416,6 +441,9 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		// Clipping can cut the JSON, and a RawMessage must stay valid to be encoded.
 		if input != "" && json.Valid([]byte(input)) {
 			e.Input = json.RawMessage(input)
+		}
+		if inTokens > 0 || outTokens > 0 || cacheRead > 0 || cacheWrite > 0 {
+			e.Usage = &engine.TokenUsage{Model: model, Input: inTokens, Output: outTokens, CacheRead: cacheRead, CacheWrite: cacheWrite}
 		}
 		events = append(events, e)
 		if id > next {
@@ -471,4 +499,76 @@ func (s *Store) Finish(ctx context.Context, id int64, output, failure string) er
 func (s *Store) Result(ctx context.Context, id int64) (output, failure string, done bool, err error) {
 	err = s.pool.QueryRow(ctx, `SELECT output, error, finished_at IS NOT NULL FROM commands WHERE id = $1`, id).Scan(&output, &failure, &done)
 	return output, failure, done, err
+}
+
+// Usage aggregates usage-event tokens by time period across every machine the
+// database holds. Grouping and sums run in SQL; pricing happens in the caller.
+func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
+	format := "YYYY-MM-DD"
+	switch opts.Period {
+	case store.UsageWeek:
+		format = `IYYY-"W"IW`
+	case store.UsageMonth:
+		format = "YYYY-MM"
+	}
+	query := `SELECT to_char(ts, '` + format + `'), machine, engine, model, count(*),
+		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
+		FROM events
+		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)`
+	var args []any
+	if !opts.From.IsZero() {
+		args = append(args, opts.From)
+		query += ` AND ts >= $` + itoa(len(args))
+	}
+	if !opts.To.IsZero() {
+		args = append(args, opts.To)
+		query += ` AND ts < $` + itoa(len(args))
+	}
+	if opts.Engine != "" {
+		args = append(args, opts.Engine)
+		query += ` AND engine = $` + itoa(len(args))
+	}
+	query += ` GROUP BY 1, machine, engine, model ORDER BY 1`
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.UsageRow
+	for rows.Next() {
+		var r store.UsageRow
+		if err = rows.Scan(&r.Period, &r.Machine, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+			return nil, err
+		}
+		if r.Model == "" {
+			r.Model = "unknown"
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func itoa(n int) string {
+	return string(rune('0' + n))
+}
+
+// localZone names this machine's time zone the way Postgres spells it. Go calls
+// the system zone "Local" unless TZ says otherwise, so the name comes from TZ or
+// from the zoneinfo link the system keeps. A name Postgres would reject (a POSIX
+// TZ string such as "CST-8") is skipped: a bad parameter fails every connection.
+func localZone() string {
+	name := os.Getenv("TZ")
+	if !strings.Contains(name, "/") {
+		name = ""
+		if target, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
+			if i := strings.LastIndex(target, "/zoneinfo/"); i >= 0 {
+				name = target[i+len("/zoneinfo/"):]
+			}
+		}
+	}
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "posix/"), "right/")
+	if name == "" || name == "Local" {
+		return "UTC"
+	}
+	return name
 }

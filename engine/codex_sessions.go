@@ -204,14 +204,23 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			Content []struct {
 				Text string `json:"text"`
 			} `json:"content"`
-			Summary []struct {
-				Text string `json:"text"`
-			} `json:"summary"`
+			// Summary is the reasoning text on response_items, but turn_context
+			// writes "summary": "auto": one string, not an array. A type mismatch
+			// would fail the whole line's unmarshal and lose the row's model and
+			// cwd, so both shapes decode.
+			Summary   textParts       `json:"summary"`
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 			Input     json.RawMessage `json:"input"`
 			CallID    string          `json:"call_id"`
 			Output    json.RawMessage `json:"output"`
+			// A token_count event carries the CLI's own accounting: totals
+			// accumulate over the session, last is the newest model call.
+			Info *struct {
+				Model           string              `json:"model"`
+				TotalTokenUsage *codexUsageSnapshot `json:"total_token_usage"`
+				LastTokenUsage  *codexUsageSnapshot `json:"last_token_usage"`
+			} `json:"info"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &row) != nil {
@@ -242,6 +251,10 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			meta.State = StateDone
 		case "error":
 			meta.State = StateFailed
+		case "token_count":
+			if p.Info != nil {
+				return codexUsageEvents(meta, p.Info.TotalTokenUsage, p.Info.LastTokenUsage, firstNonEmpty(p.Info.Model, meta.Model)), at
+			}
 		}
 		return nil, at
 	case "response_item":
@@ -325,4 +338,107 @@ func codexFailed(raw json.RawMessage, text string) bool {
 	}
 	m := codexExitCode.FindStringSubmatch(text)
 	return m != nil && m[1] != "0"
+}
+
+// textParts decodes either of the two shapes Codex writes for a "summary" field:
+// the array of text parts on a reasoning response_item, or the single string
+// ("auto") on a turn_context. Anything else decodes to nothing rather than
+// failing the line that carried it.
+type textParts []struct {
+	Text string `json:"text"`
+}
+
+func (p *textParts) UnmarshalJSON(data []byte) error {
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &parts); err == nil {
+		*p = parts
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil {
+		if one == "" {
+			*p = nil
+		} else {
+			*p = []struct {
+				Text string `json:"text"`
+			}{{Text: one}}
+		}
+		return nil
+	}
+	*p = nil
+	return nil
+}
+
+// codexUsageSnapshot is one token_count payload. Codex's input_tokens includes the
+// cached tokens, so the uncached input is what is left after subtracting them; the
+// cached tokens become CacheRead. Output already includes reasoning output
+// (total = input + output), and cache-write tokens are not billed separately by
+// current OpenAI SKUs, so they stay in Input, as multica accounts them.
+type codexUsageSnapshot struct {
+	Input           int64 `json:"input_tokens"`
+	Output          int64 `json:"output_tokens"`
+	CachedInput     int64 `json:"cached_input_tokens"`
+	CacheReadInput  int64 `json:"cache_read_input_tokens"`
+	CacheReadTokens int64 `json:"cache_read_tokens"`
+}
+
+func (s *codexUsageSnapshot) usage(model string) TokenUsage {
+	cached := s.CachedInput
+	if cached == 0 {
+		cached = s.CacheReadInput
+	}
+	if cached == 0 {
+		cached = s.CacheReadTokens
+	}
+	input := s.Input - cached
+	if input < 0 {
+		input, cached = s.Input, 0
+	}
+	return TokenUsage{Model: model, Input: input, Output: s.Output, CacheRead: cached}
+}
+
+func (s codexUsageSnapshot) zero() bool {
+	return s.Input == 0 && s.Output == 0 && s.CachedInput == 0 && s.CacheReadInput == 0 && s.CacheReadTokens == 0
+}
+
+// codexUsageEvents turns one token_count line into at most one usage event.
+// Total snapshots accumulate over the session: only the growth since the last one
+// is recorded. Last snapshots describe one model call each: each new one is
+// recorded. Either way a snapshot repeated on the next line or the next poll is
+// recorded once, so nothing is double-counted.
+func codexUsageEvents(meta *SessionMeta, total, last *codexUsageSnapshot, model string) []Event {
+	snapshot, cumulative := last, false
+	if total != nil {
+		snapshot, cumulative = total, true
+	}
+	if snapshot == nil || snapshot.zero() {
+		return nil
+	}
+	now := snapshot.usage(model)
+	if cumulative {
+		meta.UsageTotal = true
+		delta := TokenUsage{Model: model,
+			Input:      max(0, now.Input-meta.UsageLast.Input),
+			Output:     max(0, now.Output-meta.UsageLast.Output),
+			CacheRead:  max(0, now.CacheRead-meta.UsageLast.CacheRead),
+			CacheWrite: max(0, now.CacheWrite-meta.UsageLast.CacheWrite),
+		}
+		meta.UsageLast = now
+		if delta.Input == 0 && delta.Output == 0 && delta.CacheRead == 0 && delta.CacheWrite == 0 {
+			return nil
+		}
+		return []Event{{Type: TypeUsage, Usage: &delta}}
+	}
+	if meta.UsageTotal {
+		// A file that reported totals first and then only lasts: treat the last
+		// like a total against the remembered one.
+		return codexUsageEvents(meta, last, nil, model)
+	}
+	if now == meta.UsageLast {
+		return nil
+	}
+	meta.UsageLast = now
+	return []Event{{Type: TypeUsage, Usage: &now}}
 }

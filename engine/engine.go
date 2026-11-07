@@ -22,6 +22,9 @@ const (
 	TypeToolResult = "tool_result"
 	TypeNotice     = "notice" // a system message: model switch, compaction, interruption
 	TypeError      = "error"  // the turn failed
+	// TypeUsage is one model call's token accounting, taken from the CLI's own
+	// records. It carries no text; clients that do not care about cost ignore it.
+	TypeUsage = "usage"
 )
 
 // NormalizeType maps a transcript's event type to the current standard name. Older
@@ -60,9 +63,24 @@ type Event struct {
 	// Imported marks an event copied from another session as this session's opening
 	// context. It ran no model here.
 	Imported bool `json:"imported,omitempty"`
+	// Usage is one model call's token accounting when the CLI's own record carries
+	// it: on assistant events for Claude, on usage events for Codex. Model is the
+	// call's model, which can differ from the session's when a switch happened.
+	// Input is uncached input tokens; cache write is what other CLIs call cache
+	// creation.
+	Usage *TokenUsage `json:"usage,omitempty"`
 	// Raw is the CLI's line this event came from. It is for a host's live callback
 	// and never reaches the transcript.
 	Raw json.RawMessage `json:"-"`
+}
+
+// TokenUsage is one model call's token counts.
+type TokenUsage struct {
+	Model      string `json:"model,omitempty"`
+	Input      int64  `json:"input,omitempty"`
+	Output     int64  `json:"output,omitempty"`
+	CacheRead  int64  `json:"cache_read,omitempty"`
+	CacheWrite int64  `json:"cache_write,omitempty"`
 }
 
 // Request describes one turn. Resume is the CLI's native session ID.

@@ -394,3 +394,30 @@ func TestConcurrentOpenMigratesOnce(t *testing.T) {
 		}
 	}
 }
+
+// Usage buckets events into the local day, the same day the person worked them, and
+// range bounds are local days too.
+func TestUsageGroupsByLocalDay(t *testing.T) {
+	// Just after midnight local: in UTC this is usually the day before, which is
+	// what the bucket must not say.
+	at := time.Date(2026, 11, 1, 0, 30, 0, 0, time.Local)
+	if at.UTC().Format("2006-01-02") == at.Format("2006-01-02") {
+		t.Skip("this machine's zone is UTC")
+	}
+	s := open(t)
+	ev := store.Event{Event: engine.Event{Type: engine.TypeUsage, Time: at, Usage: &engine.TokenUsage{Model: "m", Input: 10}}}
+	if err := s.Commit(ctx, key, Step{Path: "/f", Offset: 10, Updated: at, Size: 10, ModTime: at, Complete: true, Events: []store.Event{ev}}); err != nil {
+		t.Fatal(err)
+	}
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.Local)
+	rows, err := s.Usage(ctx, store.UsageOptions{Period: store.UsageDay, From: from, To: from.AddDate(0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Period != "2026-11-01" || rows[0].Input != 10 || rows[0].Calls != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if rows, err = s.Usage(ctx, store.UsageOptions{Period: store.UsageDay, From: from.AddDate(0, 0, 1)}); err != nil || len(rows) != 0 {
+		t.Fatalf("next day = %+v, %v", rows, err)
+	}
+}

@@ -438,7 +438,13 @@ func showCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printSession(found, opts, stdout)
+			if err = printSession(found, opts, stdout); err != nil {
+				return err
+			}
+			if !opts.json {
+				printSessionUsage(sessionUsageEvents(context.Background(), manager, id), opts, stdout)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&remote, "remote", false, "read the database; S is machine:engine:native_id")

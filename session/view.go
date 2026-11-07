@@ -67,6 +67,10 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 		switch e.Type {
 		case engine.TypeUser, engine.TypeAssistant, engine.TypeError:
 			out = append(out, e)
+		case engine.TypeUsage:
+			// Token accounting rides through every view; the display layer skips the
+			// events themselves and totals them in the page footer.
+			out = append(out, e)
 		case engine.TypeNotice:
 			if view == ViewDefault {
 				out = append(out, e)

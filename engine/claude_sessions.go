@@ -49,6 +49,13 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 			Model      string          `json:"model"`
 			StopReason string          `json:"stop_reason"`
 			Content    json.RawMessage `json:"content"`
+			// Usage is on every assistant message: one API call's tokens.
+			Usage *struct {
+				Input      int64 `json:"input_tokens"`
+				Output     int64 `json:"output_tokens"`
+				CacheRead  int64 `json:"cache_read_input_tokens"`
+				CacheWrite int64 `json:"cache_creation_input_tokens"`
+			} `json:"usage"`
 		} `json:"message"`
 	}
 	if json.Unmarshal(line, &row) != nil {
@@ -83,6 +90,11 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		meta.Model = row.Message.Model
 	}
 	events := claudeEvents(row.Type, row.Message.Content)
+	if u := row.Message.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) && len(events) > 0 {
+		// The counts cover the whole API call behind this message, so they ride on
+		// its first event, whatever block kind that is.
+		events[0].Usage = &TokenUsage{Model: row.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+	}
 	meta.State = claudeState(row.Type, row.APIError, row.Message.StopReason, events)
 	return events, at
 }

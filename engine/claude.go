@@ -400,6 +400,13 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		} `json:"compact_metadata"`
 		Message struct {
 			Model string `json:"model"`
+			// Usage is on every assistant message: one API call's tokens.
+			Usage *struct {
+				Input      int64 `json:"input_tokens"`
+				Output     int64 `json:"output_tokens"`
+				CacheRead  int64 `json:"cache_read_input_tokens"`
+				CacheWrite int64 `json:"cache_creation_input_tokens"`
+			} `json:"usage"`
 			// A string for a message typed by a person, a list of blocks otherwise.
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
@@ -438,6 +445,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			IsError   bool            `json:"is_error"`
 		}
 		_ = json.Unmarshal(msg.Message.Content, &blocks)
+		first := len(events)
 		for _, block := range blocks {
 			switch block.Type {
 			case "text":
@@ -453,6 +461,11 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			case "tool_result":
 				events = append(events, Event{Type: TypeToolResult, CallID: block.ToolUseID, Output: claudeResultText(block.Content), IsError: block.IsError})
 			}
+		}
+		if u := msg.Message.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) && len(events) > first {
+			// The counts cover the whole API call behind this message, so they
+			// ride on its first event, whatever block kind that is.
+			events[first].Usage = &TokenUsage{Model: msg.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
 		}
 	case "result":
 		if msg.Parent != nil && *msg.Parent != "" {

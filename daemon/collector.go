@@ -62,6 +62,18 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 	if err != nil {
 		return err
 	}
+	if d.reparse && have.Path != "" {
+		if have.Excluded && d.cfg.Excluded(have.Meta.CWD) {
+			// An excluded directory stays unread.
+			have.Path, have.Size, have.ModTime = source.Path, info.Size(), info.ModTime()
+			return d.db.Exclude(ctx, key, have)
+		}
+		// Reading the file from the start again would duplicate the stored events.
+		if err = d.db.Replace(ctx, key); err != nil {
+			return err
+		}
+		have = local.Progress{}
+	}
 	if have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) {
 		// The name and state can change without the file: agy keeps both in a side
 		// database, which would otherwise wait for the next turn. A turn that stopped

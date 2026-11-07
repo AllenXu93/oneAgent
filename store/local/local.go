@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS events (
 	output_bytes INTEGER NOT NULL DEFAULT 0,
 	is_error     INTEGER NOT NULL DEFAULT 0,
 	summary      TEXT NOT NULL DEFAULT '',
+	model        TEXT NOT NULL DEFAULT '',
+	input_tokens INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 	UNIQUE (engine, native_id, file_offset, idx)
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (engine, native_id, seq);
@@ -125,6 +130,18 @@ func Open(dir, machine string) (*Store, error) {
 	if err = ensureColumn(db, "sessions", "archived", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	for _, column := range [][2]string{
+		{"model", "TEXT NOT NULL DEFAULT ''"},
+		{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err = ensureColumn(db, "events", column[0], column[1]); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open local store %s: %w", path, err)
+		}
 	}
 	return &Store{db: db, machine: machine}, nil
 }
@@ -275,8 +292,8 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 			return nil
 		}
 		insert, err := tx.PrepareContext(ctx, `
-			INSERT INTO events (engine, native_id, file_offset, idx, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO events (engine, native_id, file_offset, idx, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
 		if err != nil {
 			return err
@@ -284,8 +301,14 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 		defer insert.Close()
 		for _, event := range step.Events {
 			e := event.Event
+			var usageModel string
+			var inTokens, outTokens, cacheRead, cacheWrite int64
+			if e.Usage != nil {
+				usageModel, inTokens, outTokens, cacheRead, cacheWrite = e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite
+			}
 			if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time), e.Type,
-				e.Text, e.Tool, e.CallID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary); err != nil {
+				e.Text, e.Tool, e.CallID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
+				usageModel, inTokens, outTokens, cacheRead, cacheWrite); err != nil {
 				return err
 			}
 		}
@@ -523,17 +546,23 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	return withStatus(row), err
 }
 
-const eventColumns = `seq, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, file_offset, idx`
+const eventColumns = `seq, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens`
 
 func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	var ts int64
 	var input string
+	var model string
+	var inTokens, outTokens, cacheRead, cacheWrite int64
 	e := &event.Event
-	err = rows.Scan(&seq, &ts, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index)
+	err = rows.Scan(&seq, &ts, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index,
+		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite)
 	e.Time = fromNano(ts)
 	// A RawMessage must be valid JSON to be encoded again.
 	if input != "" && json.Valid([]byte(input)) {
 		e.Input = json.RawMessage(input)
+	}
+	if inTokens > 0 || outTokens > 0 || cacheRead > 0 || cacheWrite > 0 {
+		e.Usage = &engine.TokenUsage{Model: model, Input: inTokens, Output: outTokens, CacheRead: cacheRead, CacheWrite: cacheWrite}
 	}
 	return seq, event, err
 }
@@ -715,4 +744,53 @@ func (s *Store) PendingInfo(ctx context.Context) (info store.MachineInfo, text s
 func (s *Store) InfoUploaded(ctx context.Context, text string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE machine SET dirty = 0 WHERE key = ? AND value = ?`, infoKey, text)
 	return err
+}
+
+// Usage aggregates usage-event tokens by time period. The grouping and sums run in
+// SQL; pricing happens in the caller, the way read-time cost lookup does.
+func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
+	format := "%Y-%m-%d"
+	switch opts.Period {
+	case store.UsageWeek:
+		format = "%G-W%V"
+	case store.UsageMonth:
+		format = "%Y-%m"
+	}
+	// Periods are the dates this machine sees, not UTC: a cost at 07:00 belongs to
+	// the day the person worked it, and the bounds are local days too.
+	query := `SELECT strftime('` + format + `', ts/1000000000, 'unixepoch', 'localtime'), engine, model, count(*),
+		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
+		FROM events
+		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)`
+	var args []any
+	if !opts.From.IsZero() {
+		query += ` AND ts >= ?`
+		args = append(args, nano(opts.From))
+	}
+	if !opts.To.IsZero() {
+		query += ` AND ts < ?`
+		args = append(args, nano(opts.To))
+	}
+	if opts.Engine != "" {
+		query += ` AND engine = ?`
+		args = append(args, opts.Engine)
+	}
+	query += ` GROUP BY 1, engine, model ORDER BY 1`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.UsageRow
+	for rows.Next() {
+		var r store.UsageRow
+		if err = rows.Scan(&r.Period, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+			return nil, err
+		}
+		if r.Model == "" {
+			r.Model = "unknown"
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

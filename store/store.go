@@ -282,6 +282,44 @@ type Searcher interface {
 	SearchSessions(ctx context.Context, opts SearchOptions) ([]Session, error)
 }
 
+// UsagePeriod is how a usage report groups time.
+type UsagePeriod string
+
+const (
+	UsageDay   UsagePeriod = "day"
+	UsageWeek  UsagePeriod = "week"
+	UsageMonth UsagePeriod = "month"
+)
+
+// UsageOptions narrows a usage report. Engine filters to one CLI's sessions.
+type UsageOptions struct {
+	Period UsagePeriod
+	// From and To bound the events' timestamps; zero is open-ended.
+	From, To time.Time
+	Engine   string
+}
+
+// UsageRow is token totals attributed to one model within one period (or one
+// machine's whole table when Period is empty). Model is the id the CLI reported,
+// normalized nowhere; pricing happens above this layer.
+type UsageRow struct {
+	Period     string `json:"period,omitempty"`
+	Machine    string `json:"machine,omitempty"`
+	Engine     string `json:"engine,omitempty"`
+	Model      string `json:"model"`
+	Calls      int64  `json:"calls"`
+	Input      int64  `json:"input"`
+	Output     int64  `json:"output"`
+	CacheRead  int64  `json:"cache_read"`
+	CacheWrite int64  `json:"cache_write"`
+}
+
+// UsageQuerier is optional for a Reader: a store that aggregates the token columns
+// of usage events by time period, in SQL rather than by reading every event.
+type UsageQuerier interface {
+	Usage(ctx context.Context, opts UsageOptions) ([]UsageRow, error)
+}
+
 // UnderDir reports whether cwd is dir or a directory below it.
 func UnderDir(cwd, dir string) bool {
 	if dir == "" {
