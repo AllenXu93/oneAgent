@@ -38,6 +38,7 @@ func (piDriver) Capabilities() Capabilities {
 		Efforts:     []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 		Compact:     true,
+		Priority:    4,
 	}
 }
 

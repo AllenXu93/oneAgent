@@ -31,6 +31,7 @@ func (agyDriver) Capabilities() Capabilities {
 		ModelSwitch: true,
 		// agy starts slower than the other CLIs; Senate used 45s for its routing check.
 		FirstReplyLatency: 45 * time.Second,
+		Priority:          3,
 	}
 }
 

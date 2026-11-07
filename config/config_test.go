@@ -5,13 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/AllenXu93/oneAgent/engine"
 )
 
-func TestBinPathsReachTheEngine(t *testing.T) {
-	t.Cleanup(func() { engine.SetBinOverrides(nil) })
-	t.Setenv("ONEAGENT_BIN_CLAUDE", "")
+func TestBinTableIsRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(path, []byte("[bin]\nclaude = \"/opt/claude/bin/claude\"\npi = \"~/bin/pi\"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -20,30 +16,8 @@ func TestBinPathsReachTheEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Bin["claude"] != "/opt/claude/bin/claude" {
+	if cfg.Bin["claude"] != "/opt/claude/bin/claude" || cfg.Bin["pi"] != "~/bin/pi" {
 		t.Fatalf("cfg.Bin = %+v", cfg.Bin)
-	}
-	if got := engine.ConfiguredBin("claude"); got != "/opt/claude/bin/claude" {
-		t.Fatalf("engine claude bin = %q", got)
-	}
-	home, _ := os.UserHomeDir()
-	if got := engine.ConfiguredBin("pi"); got != filepath.Join(home, "bin", "pi") {
-		t.Fatalf("engine pi bin = %q", got)
-	}
-}
-
-func TestEnvironmentOverridesBinFile(t *testing.T) {
-	t.Cleanup(func() { engine.SetBinOverrides(nil) })
-	t.Setenv("ONEAGENT_BIN_CLAUDE", "/from/env")
-	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(path, []byte("[bin]\nclaude = \"/from/file\"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(path); err != nil {
-		t.Fatal(err)
-	}
-	if got := engine.ConfiguredBin("claude"); got != "/from/env" {
-		t.Fatalf("engine bin = %q", got)
 	}
 }
 

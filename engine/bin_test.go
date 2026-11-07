@@ -3,8 +3,21 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
+
+// Auto-selection follows the drivers' declared order rather than their names, so a
+// host no longer hard-codes claude, codex, agy, pi.
+func TestPreferredOrder(t *testing.T) {
+	var ids []string
+	for _, d := range Preferred() {
+		ids = append(ids, d.ID())
+	}
+	if want := []string{"claude", "codex", "agy", "pi"}; !slices.Equal(ids, want) {
+		t.Fatalf("Preferred = %v, want %v", ids, want)
+	}
+}
 
 // versionScript is a fake CLI that answers --version and nothing else.
 func binScript(t *testing.T, version string) string {

@@ -35,6 +35,7 @@ func (claudeDriver) Capabilities() Capabilities {
 		Efforts:      []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch:  true,
 		Compact:      true,
+		Priority:     1,
 	}
 }
 

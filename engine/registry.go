@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,27 @@ func Lookup(id string) (Driver, error) {
 		return nil, fmt.Errorf("unsupported engine: %s (choose one of %s)", id, strings.Join(IDs(), ", "))
 	}
 	return d, nil
+}
+
+// Preferred returns drivers in the order a host should try them when it has no
+// preference of its own: by Capabilities.Priority, lower first, then by ID. A driver
+// that sets no priority sorts after the ranked ones, so a host-added driver does not
+// displace a built-in by accident.
+func Preferred() []Driver {
+	drivers := All()
+	slices.SortStableFunc(drivers, func(a, b Driver) int {
+		pa, pb := a.Capabilities().Priority, b.Capabilities().Priority
+		switch {
+		case pa == 0 && pb != 0:
+			return 1
+		case pa != 0 && pb == 0:
+			return -1
+		case pa != pb:
+			return cmp.Compare(pa, pb)
+		}
+		return strings.Compare(a.ID(), b.ID())
+	})
+	return drivers
 }
 
 // All returns the registered drivers sorted by ID.

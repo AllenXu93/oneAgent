@@ -45,6 +45,7 @@ func (codexDriver) Capabilities() Capabilities {
 		Compact:      true,
 		// Codex starts slower than the other CLIs; Senate used 45s for its routing check.
 		FirstReplyLatency: 45 * time.Second,
+		Priority:          2,
 	}
 }
 

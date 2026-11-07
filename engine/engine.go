@@ -211,6 +211,10 @@ type Capabilities struct {
 	// so a host can size its routing timeout from the engine instead of its name.
 	// Zero means the driver does not say; the host uses its own default.
 	FirstReplyLatency time.Duration `json:"first_reply_latency,omitempty"`
+	// Priority orders drivers when a host has no preference of its own: a lower
+	// number is tried first. Zero means the driver does not rank itself and sorts
+	// after every ranked driver. See Preferred.
+	Priority int `json:"priority,omitempty"`
 }
 
 // The values of Model.Reasoning. Driven by what a CLI's catalog says, never guessed
