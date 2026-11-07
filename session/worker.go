@@ -600,7 +600,13 @@ func (w *worker) save(what string, change func(*Session)) {
 }
 
 // parsedEvent numbers a CLI event and skips those an earlier worker already wrote.
+// Delta events are live-only: they belong to no transcript and take no Seq, even if a
+// future caller turns Request.Deltas on for a managed turn.
 func (w *worker) parsedEvent(event engine.Event) {
+	switch event.Type {
+	case engine.TypeAssistantDelta, engine.TypeThinkingDelta:
+		return
+	}
 	w.logMu.Lock()
 	defer w.logMu.Unlock()
 	w.seq++

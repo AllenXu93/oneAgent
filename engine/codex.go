@@ -279,14 +279,17 @@ func (t *codexTurn) handle(n codexNotification) {
 		if t.deltas && p.Delta != "" {
 			t.emit(n, Event{Type: TypeAssistantDelta, Text: p.Delta, StreamID: codexStream(p.ItemID)})
 		}
-	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+	case "item/reasoning/summaryTextDelta":
+		// Only the summary is forwarded, because item/completed reports the summary:
+		// forwarding textDelta as well would leave deltas the complete event does not
+		// replace.
 		if t.deltas && p.Delta != "" {
 			t.emit(n, Event{Type: TypeThinkingDelta, Text: p.Delta, StreamID: codexStream(p.ItemID)})
 		}
 	case "item/started":
 		if p.Item.Type == "commandExecution" {
 			input, _ := json.Marshal(map[string]string{"command": p.Item.Command})
-			t.emit(n, ToolUse("shell", p.Item.ID, input))
+			t.emit(n, toolUseFor(codexDriver{}, p.Item.Type, p.Item.ID, input))
 		}
 	case "item/completed":
 		switch p.Item.Type {
@@ -301,7 +304,7 @@ func (t *codexTurn) handle(n codexNotification) {
 			}
 		case "commandExecution":
 			failed := p.Item.Status == "failed" || (p.Item.ExitCode != nil && *p.Item.ExitCode != 0)
-			t.emit(n, Event{Type: TypeToolResult, Tool: "shell", Kind: ToolKindShell, CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
+			t.emit(n, Event{Type: TypeToolResult, Tool: p.Item.Type, CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
 		case "userMessage":
 		case "contextCompaction":
 			t.emit(n, Event{Type: TypeNotice, Text: "context compacted"})
@@ -326,8 +329,7 @@ func codexStream(itemID string) string {
 }
 
 func (t *codexTurn) emit(n codexNotification, event Event) {
-	event.Raw = n.raw
-	t.sink.Event(event)
+	deliver(t.sink, event, n.raw)
 }
 
 func (t *codexTurn) outcome(procErr error) error {
@@ -399,7 +401,9 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 			}
 		},
 		// approvalPolicy never should prevent these.
-		request: func(method string) { sink.Event(Event{Type: TypeNotice, Text: "codex unhandled request: " + method}) },
+		request: func(method string) {
+			deliver(sink, Event{Type: TypeNotice, Text: "codex unhandled request: " + method}, nil)
+		},
 	})
 	if err != nil {
 		cleanup()

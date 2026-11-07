@@ -302,7 +302,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			if agyCommandFailed(output) {
 				isError = true
 			}
-			events = append(events, Event{Type: TypeToolResult, Tool: name, Kind: ToolKind(name), CallID: callID, Output: output, IsError: isError})
+			events = append(events, Event{Type: TypeToolResult, Tool: name, CallID: callID, Output: output, IsError: isError})
 		}
 	case "result":
 		a.sawResult = true

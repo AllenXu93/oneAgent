@@ -25,6 +25,17 @@ const (
 	// TypeAssistantDelta and TypeThinkingDelta are the incremental text of a message
 	// that is later reported whole. They only reach a Sink, never a transcript, and
 	// are reported only when Request.Deltas asks for them.
+	//
+	// A StreamID identifies one continuous piece of text: the deltas of one type
+	// (assistant or thinking) that one complete event replaces. The complete event
+	// carries the same StreamID, and after it the ID is never used again. A message
+	// with both thinking and text has a different ID for each. Drivers use the CLI's
+	// native message, item or step ID where it has one, so IDs do not repeat across
+	// turns; an ID is empty when the CLI names nothing to tie the text to.
+	//
+	// A turn can end (cancelled, interrupted, or a CLI that only streams a summary)
+	// without the complete event that would replace some deltas. The host drops the
+	// deltas it did not receive a replacement for when the turn ends.
 	TypeAssistantDelta = "assistant_delta"
 	TypeThinkingDelta  = "thinking_delta"
 	// TypeUsage is one model call's token accounting, taken from the CLI's own
@@ -59,18 +70,19 @@ type Event struct {
 	Tool   string          `json:"tool,omitempty"`
 	CallID string          `json:"call_id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
-	// Kind is a tool call's normalized category, so a host does not need a table of
-	// each CLI's tool names. See ToolKind.
-	Kind string `json:"kind,omitempty"`
-	// StreamID ties a complete message to the deltas that preceded it, in both the
-	// delta and the complete event. A host replaces the deltas with the complete event.
-	StreamID string `json:"stream_id,omitempty"`
-	Output   string `json:"output,omitempty"`
+	Output string          `json:"output,omitempty"`
 	// OutputBytes is the size of the tool's output before Trim cut it, IsError says the
 	// tool failed, and Summary is the tool call's one line. See Trim and Summary.
 	OutputBytes int    `json:"output_bytes,omitempty"`
 	IsError     bool   `json:"is_error,omitempty"`
 	Summary     string `json:"summary,omitempty"`
+	// Kind is a tool_use's normalized category, so a host does not need a table of each
+	// CLI's tool names. See ToolKind and ToolKinder. A tool_result carries no Kind; the
+	// host correlates it by CallID.
+	Kind string `json:"kind,omitempty"`
+	// StreamID ties a complete message to the deltas that preceded it, in both the
+	// delta and the complete event. See the TypeAssistantDelta comment for its rules.
+	StreamID string `json:"stream_id,omitempty"`
 	// Imported marks an event copied from another session as this session's opening
 	// context. It ran no model here.
 	Imported bool `json:"imported,omitempty"`
@@ -84,8 +96,8 @@ type Event struct {
 	// and never reaches the transcript. It is empty for an event a driver synthesized
 	// from several lines, where no single line owns the event.
 	Raw json.RawMessage `json:"-"`
-	// synthetic marks an event a parser built from several lines. oneShot then leaves
-	// Raw empty, which also says the event has no one line to debug.
+	// synthetic marks an event a parser built from several lines rather than one.
+	// deliver then leaves Raw empty, since no single line owns the event.
 	synthetic bool
 }
 
@@ -149,6 +161,16 @@ type Sink struct {
 	// Proc records the started process, so a later worker can take it over. Attached
 	// mode has nothing to take over and does not call it.
 	Proc func(Proc)
+}
+
+// deliver gives an event the CLI line it came from and passes it to the sink. An event
+// built from several lines has no one line, so its Raw stays empty. Every driver goes
+// through it, whether it parses one-shot output or streams over RPC.
+func deliver(sink Sink, event Event, raw json.RawMessage) {
+	if !event.synthetic {
+		event.Raw = raw
+	}
+	sink.Event(event)
 }
 
 func (s Sink) withDefaults() Sink {
@@ -272,6 +294,9 @@ func checkCompact(d Driver, req Request) (Request, error) {
 		return req, fmt.Errorf("%w: compaction needs Resume", ErrUnsupported)
 	}
 	req.NoTools, req.Fork, req.SystemPrompt, req.Images, req.Hold = false, false, "", nil, false
+	// A compaction's incremental text is of no use to a host, and it has no message
+	// a host would replace with a complete event.
+	req.Deltas = false
 	return checkRequest(d, d.Capabilities(), req)
 }
 
