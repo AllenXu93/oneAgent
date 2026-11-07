@@ -38,6 +38,7 @@ func (piDriver) Capabilities() Capabilities {
 		Efforts:     []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 		Compact:     true,
+		Deltas:      true,
 		Priority:    4,
 	}
 }
@@ -119,6 +120,13 @@ type piTurn struct {
 	aborted  bool
 	done     chan struct{}
 	doneOnce sync.Once
+	// deltas reports incremental text. streamBase names the message being streamed,
+	// and streams holds one ID per kind of text, since thinking and the reply are two
+	// streams even when they are in one message.
+	deltas     bool
+	streamBase string
+	streamSeq  int
+	streams    map[string]string
 }
 
 func (t *piTurn) finish() { t.doneOnce.Do(func() { close(t.done) }) }
@@ -162,19 +170,36 @@ func (t *piTurn) handle(raw json.RawMessage) {
 	if json.Unmarshal(raw, &e) != nil {
 		return
 	}
-	emit := func(event Event) {
-		event.Raw = raw
-		t.sink.Event(event)
-	}
+	emit := func(event Event) { deliver(t.sink, event, raw) }
 	switch e.Type {
 	case "agent_start":
 		t.mu.Lock()
 		t.running = true
 		t.mu.Unlock()
+	case "message_start":
+		// A new assistant message; its deltas and final events share StreamIDs. Pi
+		// sends message_start for user and tool messages too, which stream nothing.
+		var start struct {
+			Message struct {
+				ID        string `json:"id"`
+				Role      string `json:"role"`
+				Timestamp int64  `json:"timestamp"`
+			} `json:"message"`
+			MessageID string `json:"messageId"`
+		}
+		_ = json.Unmarshal(raw, &start)
+		id := start.Message.ID
+		if id == "" {
+			id = start.MessageID
+		}
+		t.startMessage(id, start.Message.Timestamp, start.Message.Role)
+	case "message_update":
+		t.update(raw, emit)
 	case "message_end":
 		t.message(e.Message, emit)
+		t.endMessage()
 	case "tool_execution_start":
-		emit(Event{Type: TypeToolUse, Tool: e.ToolName, CallID: e.ToolCallID, Input: e.Args})
+		emit(toolUseFor(piDriver{}, e.ToolName, e.ToolCallID, e.Args))
 	case "tool_execution_end":
 		emit(Event{Type: TypeToolResult, Tool: e.ToolName, CallID: e.ToolCallID, Output: flexibleText(e.Result), IsError: e.IsError})
 	case "auto_retry_start":
@@ -186,6 +211,82 @@ func (t *piTurn) handle(raw json.RawMessage) {
 		t.mu.Unlock()
 		if ready {
 			t.finish()
+		}
+	}
+}
+
+// startMessage begins one message's stream state. Pi gives a message an ID only in
+// some versions, but always a millisecond timestamp, which keeps the StreamIDs unique
+// across turns. A version that says neither gets a per-turn number.
+func (t *piTurn) startMessage(id string, timestamp int64, role string) {
+	if role != "" && role != "assistant" {
+		return // a user or tool message carries no model text to stream
+	}
+	t.streams = nil
+	switch {
+	case id != "":
+		t.streamBase = id
+	case timestamp != 0:
+		t.streamBase = strconv.FormatInt(timestamp, 10)
+	default:
+		t.streamSeq++
+		t.streamBase = strconv.Itoa(t.streamSeq)
+	}
+}
+
+// streamID is the StreamID of one stream in the message being streamed. A thinking
+// block is its own stream, keyed by the event's contentIndex: pi can put several
+// thinking blocks in one message, and a host replacing one must not lose another.
+// Text blocks are joined into one complete event, so their deltas share "text".
+func (t *piTurn) streamID(kind string, contentIndex int) string {
+	if !t.deltas || t.streamBase == "" {
+		return ""
+	}
+	key := kind
+	if kind == "thinking" {
+		key = fmt.Sprintf("thinking:%d", contentIndex)
+	}
+	if id, ok := t.streams[key]; ok {
+		return id
+	}
+	if t.streams == nil {
+		t.streams = map[string]string{}
+	}
+	id := "pi:" + t.streamBase + ":" + key
+	t.streams[key] = id
+	return id
+}
+
+// endMessage forgets the message's streams, so nothing after it borrows an ID.
+func (t *piTurn) endMessage() {
+	t.streamBase, t.streams = "", nil
+}
+
+// update handles one partial message. pi sends its deltas as assistantMessageEvent,
+// and the same message whole at message_end: both carry this message's StreamID.
+func (t *piTurn) update(raw json.RawMessage, emit func(Event)) {
+	var u struct {
+		Event struct {
+			Type         string `json:"type"`
+			ContentIndex int    `json:"contentIndex"`
+			Delta        string `json:"delta"`
+		} `json:"assistantMessageEvent"`
+	}
+	if json.Unmarshal(raw, &u) != nil || !t.deltas {
+		return
+	}
+	switch u.Event.Type {
+	case "start":
+		if t.streamBase == "" {
+			t.startMessage("", 0, "assistant")
+		}
+	case "text_delta":
+		if u.Event.Delta != "" {
+			emit(Event{Type: TypeAssistantDelta, Text: u.Event.Delta, StreamID: t.streamID("text", u.Event.ContentIndex)})
+		}
+	case "thinking_delta":
+		if u.Event.Delta != "" {
+			emit(Event{Type: TypeThinkingDelta, Text: u.Event.Delta, StreamID: t.streamID("thinking", u.Event.ContentIndex)})
 		}
 	}
 }
@@ -205,11 +306,11 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 		return
 	}
 	var text []string
-	for _, block := range piBlocks(m.Content) {
+	for index, block := range piBlocks(m.Content) {
 		switch block.Type {
 		case "thinking":
 			if strings.TrimSpace(block.Thinking) != "" {
-				emit(Event{Type: TypeThinking, Text: block.Thinking})
+				emit(Event{Type: TypeThinking, Text: block.Thinking, StreamID: t.streamID("thinking", index)})
 			}
 		case "text":
 			text = append(text, block.Text)
@@ -217,7 +318,8 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 	}
 	joined := strings.Join(text, "")
 	if strings.TrimSpace(joined) != "" {
-		emit(Event{Type: TypeAssistant, Text: joined})
+		// Every text block's deltas share one ID, and this joined event replaces them.
+		emit(Event{Type: TypeAssistant, Text: joined, StreamID: t.streamID("text", 0)})
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -278,7 +380,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		sink = gate.wrap(sink)
 		held = newPiHeld()
 	}
-	t := &piTurn{held: held, sink: sink, native: req.Resume, done: make(chan struct{})}
+	t := &piTurn{held: held, sink: sink, native: req.Resume, deltas: req.Deltas, done: make(chan struct{})}
 	if req.Fork {
 		// Resume names the source here. The fork's own ID comes from get_state.
 		t.native = ""
@@ -328,7 +430,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		},
 		// Only an extension's dialog gets here, and nobody is there to answer it.
 		request: func(method string) {
-			sink.Event(Event{Type: TypeNotice, Text: "pi unhandled extension request: " + method})
+			deliver(sink, Event{Type: TypeNotice, Text: "pi unhandled extension request: " + method}, nil)
 		},
 	})
 	if err != nil {
@@ -678,7 +780,7 @@ func (c *piCompaction) complete(done piCompacted, raw json.RawMessage) {
 	if raw == nil {
 		raw, _ = json.Marshal(done)
 	}
-	c.sink.Event(Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → ~%d tokens", done.Before, done.After), Raw: raw})
+	deliver(c.sink, Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → ~%d tokens", done.Before, done.After)}, raw)
 	close(c.done)
 }
 

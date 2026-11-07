@@ -28,6 +28,7 @@ func (agyDriver) Capabilities() Capabilities {
 		NoTools:     true,
 		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
+		Deltas:      true,
 		// agy starts slower than the other CLIs; Senate used 45s for its routing check.
 		FirstReplySeconds: 45,
 		Priority:          3,
@@ -107,7 +108,7 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 			return nil, err
 		}
 	}
-	return oneShot(ctx, req, sink, agyArgs(req), "", &agyParser{started: map[int]bool{}})
+	return oneShot(ctx, req, sink, agyArgs(req), "", &agyParser{started: map[int]bool{}, deltas: req.Deltas})
 }
 
 func agyAgentName(system string) string {
@@ -150,15 +151,20 @@ func writeAgyAgent(req Request) error {
 // agyParser reads `agy --print --output-format stream-json` lines. Text arrives in
 // small deltas, which are joined so the transcript holds whole messages.
 type agyParser struct {
-	started   map[int]bool
-	finished  map[int]bool // a step reports DONE more than once; its result is one event
-	names     map[int]string
-	inputs    map[int]json.RawMessage
-	text      strings.Builder
-	sawText   bool
-	sawResult bool
-	failure   string
-	output    string
+	started  map[int]bool
+	finished map[int]bool // a step reports DONE more than once; its result is one event
+	names    map[int]string
+	inputs   map[int]json.RawMessage
+	text     strings.Builder
+	// conversation is the ID from the init event. Later lines may not repeat it, so
+	// without remembering it two conversations would produce the same StreamIDs.
+	conversation string
+	stream       string // the StreamID of the text being joined
+	deltas       bool   // report each text_delta as well as the joined message
+	sawText      bool
+	sawResult    bool
+	failure      string
+	output       string
 }
 
 // toolStep remembers what a step's updates say. A tool's name or parameters can arrive
@@ -189,6 +195,15 @@ func agyCommandFailed(output string) bool {
 	return code != "" && code != "0"
 }
 
+// agyStream names one text step's deltas. The conversation ID keeps two held sessions
+// apart; a step index alone is enough when the CLI has not said it yet.
+func agyStream(conversation string, index int) string {
+	if conversation == "" {
+		return fmt.Sprintf("agy:%d", index)
+	}
+	return fmt.Sprintf("agy:%s:%d", conversation, index)
+}
+
 func (a *agyParser) Finish(procErr error) Result {
 	result := Result{Output: a.output}
 	switch {
@@ -206,8 +221,10 @@ func (a *agyParser) flush(events []Event) []Event {
 	if a.text.Len() == 0 {
 		return events
 	}
-	events = append(events, Event{Type: TypeAssistant, Text: a.text.String()})
+	// The message was assembled from many delta lines, so none of them owns it.
+	events = append(events, Event{Type: TypeAssistant, Text: a.text.String(), StreamID: a.stream, synthetic: true})
 	a.text.Reset()
+	a.stream = ""
 	a.sawText = true
 	return events
 }
@@ -249,11 +266,20 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			break
 		}
 	}
+	if native != "" {
+		a.conversation = native
+	}
 	switch msg.Event {
 	case "step_update":
 		step := msg.Step
 		if step.Type == "agent_response" {
 			a.text.WriteString(step.TextDelta)
+			if a.deltas && step.TextDelta != "" {
+				if a.stream == "" {
+					a.stream = agyStream(a.conversation, step.Index)
+				}
+				events = append(events, Event{Type: TypeAssistantDelta, Text: step.TextDelta, StreamID: a.stream})
+			}
 			return events, native
 		}
 		events = a.flush(events)
@@ -270,7 +296,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		// ends without one still gets its call so the result has a partner.
 		if !a.started[step.Index] && (name != "" || step.State == "DONE") {
 			a.started[step.Index] = true
-			events = append(events, Event{Type: TypeToolUse, Tool: name, CallID: callID, Input: input})
+			events = append(events, toolUseFor(agyDriver{}, name, callID, input))
 		}
 		if step.State == "DONE" && !a.finished[step.Index] {
 			if a.finished == nil {

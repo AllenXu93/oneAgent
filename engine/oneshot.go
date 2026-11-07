@@ -41,8 +41,7 @@ func oneShot(ctx context.Context, req Request, sink Sink, args []string, stdin s
 		}
 		raw := bytes.TrimSpace(bytes.Clone(line))
 		for _, event := range events {
-			event.Raw = raw
-			sink.Event(event)
+			deliver(sink, event, raw)
 		}
 	})
 	done := make(chan Result, 1)

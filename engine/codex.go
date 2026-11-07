@@ -43,6 +43,7 @@ func (codexDriver) Capabilities() Capabilities {
 		Efforts:      []string{"low", "medium", "high", "xhigh"},
 		ModelSwitch:  true,
 		Compact:      true,
+		Deltas:       true,
 		// Codex starts slower than the other CLIs; Senate used 45s for its routing check.
 		FirstReplySeconds: 45,
 		Priority:          2,
@@ -181,6 +182,9 @@ type codexTurn struct {
 	started  chan struct{}
 	done     chan struct{}
 	doneOnce sync.Once
+	// deltas asks the app-server's delta notifications through; without it the host
+	// only sees each item whole.
+	deltas bool
 }
 
 type codexNotification struct {
@@ -239,7 +243,10 @@ func (t *codexTurn) handle(n codexNotification) {
 	var p struct {
 		ThreadID string `json:"threadId"`
 		TurnID   string `json:"turnId"`
-		Item     struct {
+		// Delta notifications name their item and the text they add.
+		ItemID string `json:"itemId"`
+		Delta  string `json:"delta"`
+		Item   struct {
 			ID               string   `json:"id"`
 			Type             string   `json:"type"`
 			Text             string   `json:"text"`
@@ -271,25 +278,36 @@ func (t *codexTurn) handle(n codexNotification) {
 		return
 	}
 	switch n.method {
+	case "item/agentMessage/delta":
+		if t.deltas && p.Delta != "" {
+			t.emit(n, Event{Type: TypeAssistantDelta, Text: p.Delta, StreamID: codexStream(p.ItemID)})
+		}
+	case "item/reasoning/summaryTextDelta":
+		// Only the summary is forwarded, because item/completed reports the summary:
+		// forwarding textDelta as well would leave deltas the complete event does not
+		// replace.
+		if t.deltas && p.Delta != "" {
+			t.emit(n, Event{Type: TypeThinkingDelta, Text: p.Delta, StreamID: codexStream(p.ItemID)})
+		}
 	case "item/started":
 		if p.Item.Type == "commandExecution" {
 			input, _ := json.Marshal(map[string]string{"command": p.Item.Command})
-			t.emit(n, Event{Type: TypeToolUse, Tool: "shell", CallID: p.Item.ID, Input: input})
+			t.emit(n, toolUseFor(codexDriver{}, codexShellTool, p.Item.ID, input))
 		}
 	case "item/completed":
 		switch p.Item.Type {
 		case "agentMessage":
 			if strings.TrimSpace(p.Item.Text) != "" {
 				t.reply = p.Item.Text
-				t.emit(n, Event{Type: TypeAssistant, Text: p.Item.Text})
+				t.emit(n, Event{Type: TypeAssistant, Text: p.Item.Text, StreamID: codexStream(p.Item.ID)})
 			}
 		case "reasoning":
 			if len(p.Item.Summary) > 0 {
-				t.emit(n, Event{Type: TypeThinking, Text: strings.Join(p.Item.Summary, "\n")})
+				t.emit(n, Event{Type: TypeThinking, Text: strings.Join(p.Item.Summary, "\n"), StreamID: codexStream(p.Item.ID)})
 			}
 		case "commandExecution":
 			failed := p.Item.Status == "failed" || (p.Item.ExitCode != nil && *p.Item.ExitCode != 0)
-			t.emit(n, Event{Type: TypeToolResult, Tool: "shell", CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
+			t.emit(n, Event{Type: TypeToolResult, Tool: codexShellTool, CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
 		case "userMessage":
 		case "contextCompaction":
 			t.emit(n, Event{Type: TypeNotice, Text: "context compacted"})
@@ -305,9 +323,21 @@ func (t *codexTurn) handle(n codexNotification) {
 	}
 }
 
+// codexShellTool is the name a command item gets in the live transcript. Codex calls
+// the item type commandExecution, but its own rollout transcript names the tool
+// shell/exec_command; using that name keeps live and collected events consistent.
+const codexShellTool = "shell"
+
+// codexStream is the StreamID of one item's deltas and its completed event.
+func codexStream(itemID string) string {
+	if itemID == "" {
+		return ""
+	}
+	return "codex:" + itemID
+}
+
 func (t *codexTurn) emit(n codexNotification, event Event) {
-	event.Raw = n.raw
-	t.sink.Event(event)
+	deliver(t.sink, event, n.raw)
 }
 
 func (t *codexTurn) outcome(procErr error) error {
@@ -365,7 +395,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		sink = gate.wrap(sink)
 		held = newCodexHeld()
 	}
-	t := &codexTurn{held: held, sink: sink, adopting: req.Adopt != nil || compact, compact: compact, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
+	t := &codexTurn{held: held, sink: sink, adopting: req.Adopt != nil || compact, compact: compact, deltas: req.Deltas, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
 	args := []string{"app-server", "--listen", "stdio://"}
 	var models map[string]bool
 	cleanup := func() {}
@@ -385,7 +415,9 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 			}
 		},
 		// approvalPolicy never should prevent these.
-		request: func(method string) { sink.Event(Event{Type: TypeNotice, Text: "codex unhandled request: " + method}) },
+		request: func(method string) {
+			deliver(sink, Event{Type: TypeNotice, Text: "codex unhandled request: " + method}, nil)
+		},
 	})
 	if err != nil {
 		cleanup()

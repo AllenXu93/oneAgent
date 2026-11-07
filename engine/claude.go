@@ -35,6 +35,7 @@ func (claudeDriver) Capabilities() Capabilities {
 		Efforts:      []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch:  true,
 		Compact:      true,
+		Deltas:       true,
 		Priority:     1,
 	}
 }
@@ -304,6 +305,10 @@ func claudeArgs(req Request) []string {
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
+	if req.Deltas {
+		// stream-json reports each partial message as a stream_event.
+		args = append(args, "--include-partial-messages")
+	}
 	return args
 }
 
@@ -326,7 +331,7 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 	if req.NoTools && len(req.Images) > 0 {
 		return nil, fmt.Errorf("%w: claude reads images with the Read tool and cannot use them in tools-off mode", ErrUnsupported)
 	}
-	return claudeStream(ctx, req, sink, claudePrompt(req), &claudeParser{resume: req.Resume})
+	return claudeStream(ctx, req, sink, claudePrompt(req), &claudeParser{resume: req.Resume, deltas: req.Deltas})
 }
 
 // Compact resumes the session with the prompt /compact. Claude Code 2.1.318 prints a
@@ -340,7 +345,7 @@ func (d claudeDriver) Compact(ctx context.Context, req Request, sink Sink) (*Tur
 		return nil, err
 	}
 	req.Prompt = "/compact"
-	return oneShot(ctx, req, sink, claudeArgs(req), req.Prompt, &claudeParser{resume: req.Resume, compact: true})
+	return oneShot(ctx, req, sink, claudeArgs(req), req.Prompt, &claudeParser{resume: req.Resume, compact: true, deltas: req.Deltas})
 }
 
 // claudeParser reads `claude -p --output-format stream-json` lines.
@@ -353,6 +358,14 @@ type claudeParser struct {
 	rejected  bool
 	output    string
 	model     string
+	// deltas turns on --include-partial-messages, whose stream_events carry text.
+	deltas bool
+	// messageID is the message whose deltas are arriving: content_block_delta lines
+	// do not repeat it. streams is the state of each streamed message, keyed by ID.
+	// Claude sends one assistant line per content block, all with the same message
+	// ID, so blocks are counted across lines rather than by an array index.
+	messageID string
+	streams   map[string]*claudeMessageStream
 	// replayed counts the user messages Claude echoed back, which is how a message sent
 	// on stdin is known to have been taken. results counts the result events.
 	replayed int
@@ -406,6 +419,8 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			After  int `json:"post_tokens"`
 		} `json:"compact_metadata"`
 		Message struct {
+			// ID is the API message's native ID, shared by every line of that message.
+			ID    string `json:"id"`
 			Model string `json:"model"`
 			// Usage is on every assistant message: one API call's tokens.
 			Usage *struct {
@@ -417,6 +432,20 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			// A string for a message typed by a person, a list of blocks otherwise.
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
+		// StreamEvent is a partial message, sent only with --include-partial-messages.
+		StreamEvent struct {
+			Type  string `json:"type"` // message_start, content_block_delta, ...
+			Index int    `json:"index"`
+			// Message is on message_start: the API message the deltas belong to.
+			Message struct {
+				ID string `json:"id"`
+			} `json:"message"`
+			Delta struct {
+				Type     string `json:"type"` // text_delta, thinking_delta
+				Text     string `json:"text"`
+				Thinking string `json:"thinking"`
+			} `json:"delta"`
+		} `json:"event"`
 	}
 	if json.Unmarshal(line, &msg) != nil {
 		return nil, ""
@@ -430,6 +459,29 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		if msg.Subtype == "compact_boundary" {
 			c.boundary = true
 			events = append(events, Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
+		}
+	case "stream_event":
+		// A subagent's partials are interleaved with the main message's and would
+		// reset its stream state, so only the main message is streamed.
+		if !c.deltas || (msg.Parent != nil && *msg.Parent != "") {
+			break
+		}
+		stream := msg.StreamEvent
+		switch stream.Type {
+		case "message_start":
+			c.startMessage(stream.Message.ID)
+		case "content_block_delta":
+			id := c.blockStream(c.messageID, stream.Index)
+			switch stream.Delta.Type {
+			case "text_delta":
+				if stream.Delta.Text != "" {
+					events = append(events, Event{Type: TypeAssistantDelta, Text: stream.Delta.Text, StreamID: id})
+				}
+			case "thinking_delta":
+				if stream.Delta.Thinking != "" {
+					events = append(events, Event{Type: TypeThinkingDelta, Text: stream.Delta.Thinking, StreamID: id})
+				}
+			}
 		}
 	case "assistant", "user":
 		if msg.Message.Model != "" {
@@ -453,18 +505,22 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 		_ = json.Unmarshal(msg.Message.Content, &blocks)
 		first := len(events)
+		messageID := msg.Message.ID
 		for _, block := range blocks {
+			// Each assistant line carries one block, so its index in the whole message
+			// is the number of blocks already reported for this message ID.
+			streamID := c.completeBlock(messageID)
 			switch block.Type {
 			case "text":
 				if msg.Type == "assistant" && block.Text != "" {
-					events = append(events, Event{Type: TypeAssistant, Text: block.Text})
+					events = append(events, Event{Type: TypeAssistant, Text: block.Text, StreamID: streamID})
 				}
 			case "thinking":
 				if block.Thinking != "" {
-					events = append(events, Event{Type: TypeThinking, Text: block.Thinking})
+					events = append(events, Event{Type: TypeThinking, Text: block.Thinking, StreamID: streamID})
 				}
 			case "tool_use":
-				events = append(events, Event{Type: TypeToolUse, Tool: block.Name, CallID: block.ID, Input: block.Input})
+				events = append(events, toolUseFor(claudeDriver{}, block.Name, block.ID, block.Input))
 			case "tool_result":
 				events = append(events, Event{Type: TypeToolResult, CallID: block.ToolUseID, Output: claudeResultText(block.Content), IsError: block.IsError})
 			}
@@ -501,6 +557,63 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 	}
 	return events, native
+}
+
+// claudeMessageStream follows one API message: how many content blocks its assistant
+// lines have reported, and the StreamID of each block's deltas.
+type claudeMessageStream struct {
+	blocks int
+	ids    map[int]string
+}
+
+// startMessage begins a message's stream state. A previous message's complete lines
+// have arrived by now, so their state is dropped; keeping it would let a later message
+// reuse an ID.
+func (c *claudeParser) startMessage(id string) {
+	if id == "" {
+		return
+	}
+	c.messageID = id
+	if c.streams == nil {
+		c.streams = map[string]*claudeMessageStream{}
+	}
+	for existing := range c.streams {
+		if existing != id {
+			delete(c.streams, existing)
+		}
+	}
+	c.streams[id] = &claudeMessageStream{ids: map[int]string{}}
+}
+
+// blockStream is the StreamID of one content block's deltas. Blocks of the same
+// message share the message's native ID and differ by index.
+func (c *claudeParser) blockStream(messageID string, index int) string {
+	state := c.streams[messageID]
+	if state == nil {
+		return ""
+	}
+	if id, ok := state.ids[index]; ok {
+		return id
+	}
+	id := fmt.Sprintf("claude:%s:%d", messageID, index)
+	state.ids[index] = id
+	return id
+}
+
+// completeBlock gives the StreamID of the next content block reported whole for a
+// message. It is empty when the message was not streamed, as in a subagent message or
+// a turn that did not ask for deltas.
+func (c *claudeParser) completeBlock(messageID string) string {
+	if !c.deltas {
+		return ""
+	}
+	state := c.streams[messageID]
+	if state == nil {
+		return ""
+	}
+	index := state.blocks
+	state.blocks++
+	return c.blockStream(messageID, index)
 }
 
 // A tool_result's content is either a string or a list of text blocks.

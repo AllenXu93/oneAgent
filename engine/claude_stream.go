@@ -141,8 +141,7 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 		}
 		raw := bytes.TrimSpace(bytes.Clone(line))
 		for _, event := range events {
-			event.Raw = raw
-			sink.Event(event)
+			deliver(sink, event, raw)
 		}
 		if parser.results > results && parser.queued == 0 {
 			input.over(parser.replayed)
