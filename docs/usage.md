@@ -21,7 +21,7 @@ claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude
 ```console
 $ oneagent cli list --all
 CLI     VERSION        PATH                            INSTALL
-agy     not installed  -                               curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy     not installed  -                               bash https://antigravity.google/cli/install.sh (downloaded and verified)
 claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude  
 codex   not installed  -                               npm install -g @openai/codex
 pi      not installed  -                               npm install -g @earendil-works/pi-coding-agent
@@ -32,7 +32,7 @@ pi      not installed  -                               npm install -g @earendil-
 ```console
 $ oneagent cli list --all --check
 CLI     VERSION                PATH                            LATEST   INSTALL
-agy     not installed          -                               1.2.3    curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy     not installed          -                               1.2.3    bash https://antigravity.google/cli/install.sh (downloaded and verified)
 claude  2.1.318 (Claude Code)  /home/ubuntu/.local/bin/claude  2.1.318  
 codex   not installed          -                               ?        npm install -g @openai/codex
 pi      not installed          -                               0.9.4    npm install -g @earendil-works/pi-coding-agent
@@ -52,7 +52,11 @@ $ oneagent cli upgrade --dry-run claude
 run: claude update
 ```
 
-不带名字的 `cli upgrade` 升级所有已安装的 CLI。没有 npm 时，`cli install pi` 会报错说明需要先装 Node.js，不会替你装。
+Claude 和 agy 的安装脚本不会从网络直接管道给 shell：先下载到临时文件、算出 SHA-256 并写进 `Action`（`--json` 里是 `url` 和 `sha256`），再用固定的解释器（`bash`，Windows 上是 `pwsh`）运行这个文件。`--dry-run` 也会下载，所以它显示的哈希就是真正会运行的那份脚本。
+
+同一个 CLI 的安装和升级按 CLI 加跨进程文件锁，两个进程同时装同一个 CLI 时只有一个真正执行。安装命令的环境默认是 `engine.AgentEnv()`，宿主通过 `RunParams.Env` 传自己的（已清理的）环境。
+
+不带名字的 `cli upgrade` 升级所有已安装的 CLI。没有 npm 时，`cli install pi` 会报错说明需要先装 Node.js，不会替你装。Codex 统一用安装它的 npm 包升级，不依赖各渠道不一定可用的 `codex update`。
 
 ### 模型
 

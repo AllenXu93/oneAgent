@@ -3,10 +3,15 @@ package clis
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -45,12 +50,26 @@ func (d toolDriver) LatestVersion(context.Context) (string, error) {
 
 func sh(script string) []string { return []string{"/bin/sh", "-c", script} }
 
+// scriptURL is the installer script server a test starts. scriptDriver asks for it so
+// the download path has a driver without touching the network.
+var scriptURL string
+
+// scriptDriver installs from a downloaded script, like Claude and agy.
+type scriptDriver struct{ toolDriver }
+
+func (d scriptDriver) InstallScript(string) (engine.InstallScript, bool) {
+	return engine.InstallScript{URL: scriptURL, Interpreter: "sh"}, true
+}
+func (scriptDriver) InstallCommand() []string { return nil }
+
 // The commands leave their marks in the file named by TOOL_MARKS.
 func init() {
 	engine.Register(toolDriver{id: "toolold", install: sh(`echo old-install >> "$TOOL_MARKS"`), upgrade: sh(`echo old-upgrade; echo old-upgrade >> "$TOOL_MARKS"`), latest: "2.0"})
 	engine.Register(toolDriver{id: "toolnew", install: sh(`echo installing; echo new-install >> "$TOOL_MARKS"`), upgrade: sh(`exit 9`)})
 	engine.Register(toolDriver{id: "toolbad", install: sh(`exit 1`), upgrade: sh(`echo bad >&2; exit 3`)})
 	engine.Register(toolDriver{id: "toolnpm", install: []string{"npm", "install", "-g", "toolnpm"}, upgrade: []string{"toolnpm", "update"}})
+	engine.Register(toolDriver{id: "toolenv", install: sh(`echo "$TOOL_MARKS" > "$MARK_TARGET"`)})
+	engine.Register(scriptDriver{toolDriver{id: "toolscript", install: sh(`exit 99`), upgrade: sh(`exit 98`)}})
 }
 
 // environment gives a PATH with only the named fake CLIs on it, each printing a version,
@@ -225,5 +244,113 @@ printf '%s\n' '{"is_error":false,"result":"You are currently using your subscrip
 	}
 	if _, err = Usage(context.Background(), UsageParams{Name: "nope"}); err == nil {
 		t.Fatal("unknown CLI")
+	}
+}
+
+// pathWithShell gives the test's binaries and the system's own, so an installer script
+// can find sh and the commands it uses, while a CLI probe still finds only the fakes.
+func pathWithShell(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/bin"+string(os.PathListSeparator)+"/usr/bin")
+	return bin
+}
+
+func TestInstallDownloadsAndVerifiesScript(t *testing.T) {
+	body := []byte("#!/bin/sh\necho script-install >> \"$TOOL_MARKS\"\n")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	scriptURL = server.URL + "/install.sh"
+
+	pathWithShell(t)
+	marksFile := filepath.Join(t.TempDir(), "marks")
+	t.Setenv("TOOL_MARKS", marksFile)
+
+	var planned []Action
+	p := RunParams{Name: "toolscript", DryRun: true, Planned: func(a Action) { planned = append(planned, a) }}
+	action, err := Install(context.Background(), p)
+	sum := sha256.Sum256(body)
+	if err != nil || len(planned) != 1 || action.URL != scriptURL || action.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("dry run: %+v, %v", action, err)
+	}
+	if len(action.Command) != 2 || filepath.Base(action.Command[0]) != "sh" || marksOf(t, marksFile) != "" {
+		t.Fatalf("script command = %v, marks = %q", action.Command, marksOf(t, marksFile))
+	}
+
+	p.DryRun = false
+	if action, err = Install(context.Background(), p); err != nil || action.Error != "" {
+		t.Fatalf("install: %+v, %v", action, err)
+	}
+	if got := marksOf(t, marksFile); got != "script-install\n" {
+		t.Fatalf("marks = %q", got)
+	}
+}
+
+func TestInstallRunsWithTheGivenEnvironment(t *testing.T) {
+	pathWithShell(t)
+	hostMarks := filepath.Join(t.TempDir(), "host-marks")
+	t.Setenv("TOOL_MARKS", hostMarks)
+	ownMarks := filepath.Join(t.TempDir(), "own-marks")
+	target := filepath.Join(t.TempDir(), "target")
+
+	_, err := Install(context.Background(), RunParams{
+		Name: "toolenv",
+		Env:  []string{"TOOL_MARKS=" + ownMarks, "MARK_TARGET=" + target},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != ownMarks+"\n" {
+		t.Fatalf("installer saw %q, want the given environment", data)
+	}
+	if data, _ := os.ReadFile(hostMarks); len(data) != 0 {
+		t.Fatalf("installer used the host's TOOL_MARKS: %q", data)
+	}
+}
+
+func TestConcurrentInstallsRunOnce(t *testing.T) {
+	pathWithShell(t)
+	bin := os.Getenv("PATH")
+	bin = strings.Split(bin, string(os.PathListSeparator))[0]
+	marksFile := filepath.Join(t.TempDir(), "marks")
+	// The script leaves a binary behind, the way a real installer does. That is what
+	// the second installer sees once it gets the lock.
+	body := "#!/bin/sh\n" +
+		"echo ran >> \"$TOOL_MARKS\"\n" +
+		"sleep 0.2\n" +
+		"printf '#!/bin/sh\\necho toolscript 1.0.0\\n' > '" + bin + "/toolscript'\n" +
+		"chmod +x '" + bin + "/toolscript'\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	scriptURL = server.URL + "/install.sh"
+	t.Setenv("TOOL_MARKS", marksFile)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = Install(context.Background(), RunParams{Name: "toolscript"})
+		}(i)
+	}
+	wg.Wait()
+	ran, installed := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ran++
+		case errors.Is(err, ErrInstalled):
+			installed++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if ran != 1 || installed != 1 || marksOf(t, marksFile) != "ran\n" {
+		t.Fatalf("ran=%d installed=%d marks=%q", ran, installed, marksOf(t, marksFile))
 	}
 }
