@@ -15,13 +15,18 @@ import (
 
 func (h *harness) runEngine(engineName, bin string, flags []string, prompt string) Session {
 	h.t.Helper()
-	p := RunParams{Engine: engineName, Bin: bin, CWD: filepath.Dir(h.fake), Prompt: prompt}
+	p := RunParams{
+		Engine: engineName,
+		Bin:    bin,
+		CWD:    filepath.Dir(h.fake),
+		Turn:   TurnSpec{Prompt: prompt},
+	}
 	for i := 0; i < len(flags); i += 2 {
 		switch flags[i] {
 		case "--effort":
-			p.Effort = flags[i+1]
+			p.Settings.Effort = flags[i+1]
 		case "--model":
-			p.Model = flags[i+1]
+			p.Settings.Model = flags[i+1]
 		}
 	}
 	started, err := h.manager.Run(context.Background(), p)

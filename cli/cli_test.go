@@ -26,12 +26,13 @@ import (
 func TestMain(m *testing.M) {
 	OpenStore = func(ctx context.Context, url string) (store.Store, error) { return postgres.Open(ctx, url) }
 	if len(os.Args) > 2 && os.Args[1] == "embedded" {
-		SelfArgs = []string{"embedded"}
 		os.Exit(Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	// A worker is this program started again; it exits from here.
+	sess.ServeWorkerIfRequested()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "__worker", "new", "session":
+		case "new", "session":
 			os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr))
 		}
 	}
@@ -252,10 +253,9 @@ func (h *harness) waitForText(id, text string) {
 	h.t.Fatalf("transcript never showed %q", text)
 }
 
-// A host passes its subcommand's arguments to Main; workers must find their way back.
+// A host passes its subcommand's arguments to Main; a worker started for it finds its
+// way back through ServeWorkerIfRequested.
 func TestEmbeddedInAnotherProgram(t *testing.T) {
-	SelfArgs = []string{"embedded"}
-	defer func() { SelfArgs = nil }()
 	h := newHarness(t)
 	session := h.run("first")
 	if finished := h.waitFor(session.ID, sess.StatusCompleted); finished.NativeID != "native-1" {
@@ -454,7 +454,7 @@ func TestForkBranchesTheNativeSession(t *testing.T) {
 	if out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--fork", "--", "x"); code == 0 {
 		t.Fatalf("fork without --resume accepted: %s", out)
 	}
-	if out, code := h.cli("new", "--engine", "agy", "--bin", h.fake, "--resume", "x", "--fork", "--", "x"); code == 0 || !strings.Contains(out, "cannot fork") {
+	if out, code := h.cli("new", "--engine", "agy", "--bin", h.fake, "--resume", "x", "--fork", "--", "x"); code == 0 || !strings.Contains(out, "does not support forking") {
 		t.Fatalf("agy fork: %d %s", code, out)
 	}
 }
@@ -521,10 +521,15 @@ func (h *harness) argv() string {
 }
 
 // clearClaudeEnv hides the gateway settings of the machine running the tests, so the
-// model catalog comes from the builtin list rather than a live /v1/models call.
+// model catalog comes from the builtin list rather than a live /v1/models call or the
+// aliases this machine's settings point at.
 func clearClaudeEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"} {
+	for _, key := range []string{
+		"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+	} {
 		t.Setenv(key, "")
 	}
 }
@@ -543,8 +548,19 @@ func TestCLIModelsCommand(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"models"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.CLI != "claude" || got.Source != "builtin" || len(got.Models) != 4 || got.Models[0].ID != "opus" {
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || got.CLI != "claude" || got.Source != "builtin" {
 		t.Fatalf("models = %s (%v)", stdout.String(), err)
+	}
+	// The snapshot of known names grows with each Claude release, so check that both a
+	// pinned ID and the aliases are there instead of pinning the count.
+	seen := map[string]bool{}
+	for _, model := range got.Models {
+		seen[model.ID] = true
+	}
+	for _, id := range []string{"claude-sonnet-5", "opus", "sonnet", "haiku", "fable"} {
+		if !seen[id] {
+			t.Fatalf("builtin catalog has no %q: %s", id, stdout.String())
+		}
 	}
 	stdout.Reset()
 	if code := Main([]string{"cli", "models", "claude"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "source: builtin") || !strings.Contains(stdout.String(), "haiku") {

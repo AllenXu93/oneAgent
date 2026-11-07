@@ -33,7 +33,6 @@ func newRoot(opts *options) *cobra.Command {
 		daemonCommand(opts),
 		syncCommand(opts),
 		versionCommand(),
-		workerCommand(opts),
 	)
 	usageOnErrors(root)
 	return root

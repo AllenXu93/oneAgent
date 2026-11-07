@@ -98,7 +98,11 @@ func TestRunRefusedBeforeWorkspaceSideEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = m.Run(context.Background(), RunParams{
-		Engine: "claude", CWD: dir, Prompt: "hi", CreateWorkspace: "proj", Worktree: "feature",
+		Engine:          "claude",
+		CWD:             dir,
+		CreateWorkspace: "proj",
+		Worktree:        "feature",
+		Turn:            TurnSpec{Prompt: "hi"},
 	})
 	if err == nil {
 		t.Fatal("a worktree of a plain directory was accepted")

@@ -27,7 +27,7 @@ import (
 // daemonOptions are the options of daemon.Run and daemon.SyncOnce. With a [database]
 // the daemon also uploads there; without one it keeps to the local store.
 func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Options, error) {
-	o := daemon.Options{Config: cfg, StateDir: opts.state, WorkerArgs: selfArgs("__worker"), Log: log}
+	o := daemon.Options{Config: cfg, StateDir: opts.state, Log: log}
 	if cfg.Database.URL == "" {
 		return o, nil
 	}
@@ -96,18 +96,6 @@ func syncCommand(opts *options) *cobra.Command {
 	}
 }
 
-// workerCommand is the hidden command that session.Manager starts for each session.
-func workerCommand(opts *options) *cobra.Command {
-	return &cobra.Command{
-		Use:    "__worker ID",
-		Hidden: true,
-		Args:   cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return session.ServeWorker(context.Background(), session.WorkerParams{StateDir: opts.state, ID: args[0], Log: cmd.ErrOrStderr()})
-		},
-	}
-}
-
 func openStore(ctx context.Context, opts *options) (store.Store, config.Config, error) {
 	cfg, err := config.Load(opts.config)
 	if err != nil {
@@ -164,6 +152,7 @@ type listFilters struct {
 	Engine    string
 	CWD       string
 	Workspace string
+	Labels    map[string]string
 }
 
 // searchRemote searches the shared database, where every machine's sessions are.
@@ -265,7 +254,7 @@ func openLocal(opts *options, stderr io.Writer) (*session.Manager, *local.Store,
 	if err != nil {
 		return nil, nil, err
 	}
-	manager, err := session.NewManager(session.Options{StateDir: opts.state, WorkerArgs: daemonOpts.WorkerArgs, Config: cfg})
+	manager, err := session.NewManager(session.Options{StateDir: opts.state, Config: cfg})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -281,7 +270,7 @@ func listAll(limit int, filters listFilters, all bool, opts *options, stdout, st
 	defer db.Close()
 	rows, total, err := manager.ListMerged(context.Background(), db, session.ListOptions{
 		Limit: limit, Active: filters.Active, Engine: filters.Engine, CWD: filters.CWD,
-		Workspace: filters.Workspace, Archived: filters.Archived,
+		Workspace: filters.Workspace, Archived: filters.Archived, Labels: filters.Labels,
 	})
 	if err != nil {
 		return err

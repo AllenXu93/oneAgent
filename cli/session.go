@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -53,7 +54,7 @@ func sessionCommand(opts *options) *cobra.Command {
 func newCommand(opts *options) *cobra.Command {
 	var params session.RunParams
 	var approval, promptFile, from, machine string
-	var envFlags []string
+	var envFlags, imageFlags, labelFlags []string
 	cmd := &cobra.Command{
 		Use:   "new (TEXT | --prompt-file PATH)",
 		Short: "start a session",
@@ -68,12 +69,18 @@ func newCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			params.Prompt = prompt
+			params.Turn.Prompt = prompt
 			env, err := parseEnv(envFlags)
 			if err != nil {
 				return err
 			}
-			params.Env = env
+			params.Settings.Env = env
+			params.Turn.Images = imageFlags
+			labels, err := parseLabels(labelFlags)
+			if err != nil {
+				return err
+			}
+			params.Settings.Labels = labels
 			if from != "" && params.Resume != "" {
 				return errors.New("--from and --resume cannot be combined: importing starts a new native session")
 			}
@@ -83,6 +90,9 @@ func newCommand(opts *options) *cobra.Command {
 			if machine != "" {
 				if len(env) > 0 {
 					return errors.New("--env cannot be combined with --machine: environment values cannot cross the database")
+				}
+				if len(labels) > 0 || len(imageFlags) > 0 || params.Settings.SystemPrompt != "" || params.Settings.NoTools {
+					return errors.New("--label, --image, --system-prompt and --no-tools cannot be combined with --machine")
 				}
 				if err = params.Validate(); err != nil {
 					return err
@@ -97,7 +107,7 @@ func newCommand(opts *options) *cobra.Command {
 					return errors.New("--machine needs --cwd, an absolute path on the other machine")
 				}
 				command := store.Command{
-					Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Model, Effort: params.Effort,
+					Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Settings.Model, Effort: params.Settings.Effort,
 					Resume: params.Resume, Fork: params.Fork, Force: params.Force, Name: params.Name, Prompt: prompt,
 					Workspace: params.Workspace, CreateWorkspace: params.CreateWorkspace, Worktree: params.Worktree,
 				} // Kind is the cross-machine protocol and stays "run".
@@ -141,8 +151,8 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&params.Workspace, "workspace", "", "start in this named workspace")
 	flags.StringVar(&params.CreateWorkspace, "create-workspace", "", "create a workspace from --cwd (or the current directory) and start in it")
 	flags.StringVar(&params.Worktree, "worktree", "", "create a git worktree of the workspace and start in it")
-	flags.StringVar(&params.Model, "model", "", "model for the first turn")
-	flags.StringVar(&params.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
+	flags.StringVar(&params.Settings.Model, "model", "", "model for the first turn")
+	flags.StringVar(&params.Settings.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
 	flags.StringVar(&params.Resume, "resume", "", "continue the CLI's own session by its native ID")
 	flags.BoolVar(&params.Fork, "fork", false, "branch the resumed session instead of continuing it (claude, pi)")
 	flags.StringVar(&params.Name, "name", "", "name; also shown in the CLI itself (claude, pi)")
@@ -152,6 +162,10 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&from, "from", "", "open with the conversation of this session (ID or engine:native_id)")
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
 	flags.StringArrayVar(&envFlags, "env", nil, "environment for every turn: NAME=VALUE (repeatable)")
+	flags.StringVar(&params.Settings.SystemPrompt, "system-prompt", "", "system prompt for every turn (claude, codex, pi)")
+	flags.StringArrayVar(&imageFlags, "image", nil, "image for the first turn, by path (repeatable)")
+	flags.BoolVar(&params.Settings.NoTools, "no-tools", false, "answer without running tools")
+	flags.StringArrayVar(&labelFlags, "label", nil, "label for the session: NAME=VALUE (repeatable)")
 	flags.BoolVar(&params.Force, "force", false, "resume even if the native session was just written")
 	// Flags end at TEXT, so a task that starts with - needs -- rather than being
 	// taken for an option.
@@ -201,6 +215,7 @@ func readPrompt(args []string, file string) (string, error) {
 func listCommand(opts *options) *cobra.Command {
 	var all, managed, archived, remote bool
 	var machine, engineName, cwd, workspaceName string
+	var labelFlags []string
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -223,6 +238,13 @@ func listCommand(opts *options) *cobra.Command {
 			if limit <= 0 {
 				return errors.New("--limit must be positive")
 			}
+			labels, err := parseLabels(labelFlags)
+			if err != nil {
+				return err
+			}
+			if len(labels) > 0 && remote {
+				return errors.New("--label selects sessions started by oneagent on this machine; it cannot be combined with --remote")
+			}
 			rows := limit
 			if all && !cmd.Flags().Changed("limit") {
 				rows = 100
@@ -232,7 +254,7 @@ func listCommand(opts *options) *cobra.Command {
 			// on its own.
 			filters := listFilters{
 				Active: !all && !archived, Managed: managed, Archived: archived,
-				Engine: engineName, CWD: dir, Workspace: workspaceName,
+				Engine: engineName, CWD: dir, Workspace: workspaceName, Labels: labels,
 			}
 			if remote {
 				return listRemote(machine, rows, filters, all, opts, stdout)
@@ -244,7 +266,7 @@ func listCommand(opts *options) *cobra.Command {
 				}
 				found, total, err := manager.ListMerged(context.Background(), nil, session.ListOptions{
 					Limit: rows, Active: filters.Active, Managed: true, Engine: filters.Engine, CWD: filters.CWD,
-					Workspace: filters.Workspace, Archived: filters.Archived,
+					Workspace: filters.Workspace, Archived: filters.Archived, Labels: filters.Labels,
 				})
 				if err != nil {
 					return err
@@ -263,6 +285,7 @@ func listCommand(opts *options) *cobra.Command {
 	flags.StringVar(&engineName, "engine", "", strings.Join(engine.IDs(), "|"))
 	flags.StringVar(&cwd, "cwd", "", "only this directory and its subdirectories")
 	flags.StringVar(&workspaceName, "workspace", "", "only sessions in this workspace")
+	flags.StringArrayVar(&labelFlags, "label", nil, "only sessions with this label: NAME=VALUE (repeatable)")
 	flags.IntVar(&limit, "limit", 20, "maximum rows")
 	return cmd
 }
@@ -340,16 +363,17 @@ func printSessionRows(rows []store.Session, total int, all, archived, remote boo
 	if opts.json {
 		return output(rows, opts, stdout)
 	}
-	hasWorkspace := false
+	hasWorkspace, hasLabels := false, false
 	for _, s := range rows {
-		if s.Workspace != "" {
-			hasWorkspace = true
-			break
-		}
+		hasWorkspace = hasWorkspace || s.Workspace != ""
+		hasLabels = hasLabels || len(s.Labels) > 0
 	}
 	header := []string{"NAME", "STATUS", "ENGINE"}
 	if hasWorkspace {
 		header = append(header, "WORKSPACE")
+	}
+	if hasLabels {
+		header = append(header, "LABELS")
 	}
 	header = append(header, "UPDATED", "ID", "CWD")
 	var table [][]string
@@ -368,6 +392,9 @@ func printSessionRows(rows []store.Session, total int, all, archived, remote boo
 		row := []string{name, s.Status, s.Engine}
 		if hasWorkspace {
 			row = append(row, s.Workspace)
+		}
+		if hasLabels {
+			row = append(row, strings.Join(labelParts(s.Labels), ","))
 		}
 		row = append(row, s.Updated.Local().Format("01-02 15:04"), id, shortenMiddleWidth(s.CWD, 40))
 		table = append(table, row)
@@ -484,8 +511,8 @@ func readCommand(opts *options) *cobra.Command {
 }
 
 func sendCommand(opts *options) *cobra.Command {
-	var machine, model, effort string
-	var envFlags []string
+	var machine, model, effort, systemPrompt string
+	var envFlags, imageFlags []string
 	cmd := &cobra.Command{
 		Use:   "send S TEXT",
 		Short: "send a message and print its receipt",
@@ -500,15 +527,30 @@ func sendCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			params := session.SendParams{ID: args[0], Text: args[1], Model: model, Effort: effort, Env: env}
+			params := session.SendParams{
+				ID:   args[0],
+				Turn: session.TurnSpec{Prompt: args[1], Images: imageFlags, Env: env},
+			}
+			if model != "" || effort != "" || systemPrompt != "" {
+				params.Change = &session.SettingsChange{}
+				if model != "" {
+					params.Change.Model = &model
+				}
+				if effort != "" {
+					params.Change.Effort = &effort
+				}
+				if systemPrompt != "" {
+					params.Change.SystemPrompt = &systemPrompt
+				}
+			}
 			if err := params.Validate(); err != nil {
 				return err
 			}
 			if machine != "" {
-				if len(env) > 0 {
-					return errors.New("--env cannot be combined with --machine: environment values cannot cross the database")
+				if len(env) > 0 || len(imageFlags) > 0 || systemPrompt != "" {
+					return errors.New("--env, --image and --system-prompt cannot be combined with --machine")
 				}
-				command := store.Command{Kind: "send", ID: params.ID, Text: params.Text, Model: model, Effort: effort}
+				command := store.Command{Kind: "send", ID: params.ID, Text: params.Turn.Prompt, Model: model, Effort: effort}
 				if opts.json {
 					return dispatch(machine, command, opts, stdout)
 				}
@@ -534,6 +576,8 @@ func sendCommand(opts *options) *cobra.Command {
 	flags.StringVar(&model, "model", "", "switch model from the next turn")
 	flags.StringVar(&effort, "effort", "", "switch effort from the next turn: "+strings.Join(engine.Efforts, "|"))
 	flags.StringArrayVar(&envFlags, "env", nil, "environment for this turn: NAME=VALUE (repeatable; implies queuing)")
+	flags.StringVar(&systemPrompt, "system-prompt", "", "replace the session's system prompt from this message on")
+	flags.StringArrayVar(&imageFlags, "image", nil, "image for this turn, by path (repeatable; implies queuing)")
 	// Flags end at S, so TEXT may contain anything.
 	flags.SetInterspersed(false)
 	return cmd
@@ -550,16 +594,35 @@ func dropDashAfterID(args []string) []string {
 
 func setCommand(opts *options) *cobra.Command {
 	var name, model, effort string
+	var labelFlags, unlabelFlags []string
 	cmd := &cobra.Command{
 		Use:   "set S",
-		Short: "change the name, model or effort for the next turn",
+		Short: "change the name, model, effort or labels for the next turn",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			labels, err := parseLabels(labelFlags)
+			if err != nil {
+				return err
+			}
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			for _, key := range unlabelFlags {
+				if key == "" {
+					return errors.New("--unlabel needs a label name")
+				}
+				labels[key] = ""
+			}
+			if len(labels) == 0 {
+				labels = nil
+			}
 			manager, err := newManager(opts, false)
 			if err != nil {
 				return err
 			}
-			changed, err := manager.Set(context.Background(), session.SetParams{ID: args[0], Name: name, Model: model, Effort: effort})
+			changed, err := manager.Set(context.Background(), session.SetParams{
+				ID: args[0], Name: name, Model: model, Effort: effort, Labels: labels,
+			})
 			if err != nil {
 				return err
 			}
@@ -570,6 +633,8 @@ func setCommand(opts *options) *cobra.Command {
 	flags.StringVar(&name, "name", "", "new name for the session")
 	flags.StringVar(&model, "model", "", "model for the next turn")
 	flags.StringVar(&effort, "effort", "", "effort for the next turn: "+strings.Join(engine.Efforts, "|"))
+	flags.StringArrayVar(&labelFlags, "label", nil, "set or replace a label: NAME=VALUE (repeatable)")
+	flags.StringArrayVar(&unlabelFlags, "unlabel", nil, "remove a label (repeatable)")
 	return cmd
 }
 
@@ -692,6 +757,22 @@ func parseEnv(values []string) (map[string]string, error) {
 	return env, nil
 }
 
+// parseLabels turns repeated --label NAME=VALUE options into the map a session carries.
+func parseLabels(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	labels := make(map[string]string, len(values))
+	for _, value := range values {
+		key, val, ok := strings.Cut(value, "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("--label needs NAME=VALUE, not %q", value)
+		}
+		labels[key] = val
+	}
+	return labels, nil
+}
+
 // withoutEnv drops environment values from what a command prints. They can hold a
 // credential minted for one turn, and the metadata file already keeps them.
 func withoutEnv(s session.Session) session.Session {
@@ -745,10 +826,32 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	line("forked_from", s.ForkedFrom)
 	line("imported_from", s.ImportedFrom)
 	line("turns", strconv.Itoa(s.Turns))
+	for _, key := range sortedKeys(s.Labels) {
+		line("label:"+key, s.Labels[key])
+	}
 	if len(s.Queue) > 0 {
 		line("queued", strconv.Itoa(len(s.Queue)))
 	}
 	return table.Flush()
+}
+
+// labelParts renders labels as name=value, in a stable order.
+func labelParts(labels map[string]string) []string {
+	parts := make([]string, 0, len(labels))
+	for _, key := range sortedKeys(labels) {
+		parts = append(parts, key+"="+labels[key])
+	}
+	return parts
+}
+
+// sortedKeys returns a map's keys in order, so printed labels do not move around.
+func sortedKeys(values map[string]string) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func firstNonEmpty(values ...string) string {

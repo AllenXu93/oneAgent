@@ -118,6 +118,24 @@ oneagent new --engine claude --env SENATE_BOT=kf-1 --cwd /repo "处理这个工�
 
 `--machine` 不能和 `--env` 一起用：环境变量只在本机生效，不经过数据库。
 
+`--system-prompt TEXT` 给每一轮一个系统提示词（claude、codex、pi；agy 只在配合 `--no-tools` 时支持），`--no-tools` 只回答、不执行工具。CLI 不支持的能力在 `new` 时就报错，不会等到第一轮跑起来。宿主不传 CLI 专用参数：需要的话由驱动收进对应的字段（例如 pi 的工具超时）。
+
+```sh
+oneagent new --engine claude --system-prompt "回答尽量短" --cwd /repo "处理这个工单"
+```
+
+`--image PATH` 给第一轮附一张图片，可重复（claude、codex）。带图片的消息单独成一轮：正在跑的进程加不了图片，所以它在 `send` 上会排队。
+
+`--label NAME=VALUE` 给 session 打标签，可重复，全部匹配才列出来。标签是给调用方用的，例如宿主记下自己的智能体 ID、用途；`session set --label` 和 `--unlabel` 修改，已结束的 session 也能改：
+
+```sh
+oneagent new --engine claude --label host=senate --label purpose=chat --cwd /repo "处理这个工单"
+oneagent session list --label host=senate
+oneagent session set --label purpose=route --unlabel host 5b3bfe0b974a78a5b1ded047
+```
+
+`--image`、`--system-prompt`、`--no-tools` 和 `--label` 都只在本机生效，不能和 `--machine` 一起用。
+
 ### 查看列表
 
 ```console
@@ -128,7 +146,7 @@ demo  completed  claude  11-05 12:07  5b3bfe0b974a78a5b1ded047  /tmp/demo
 
 第一列是名称：`--name` 指定的值；没指定时用第一段任务的第一行（`title`）。`--name` 在 claude 和 pi 上还会传给 CLI 自己（claude 的 `--name`、pi 的 `--name`），所以 CLI 的 resume 列表和终端标题也一致；codex/agy 没有对应的启动参数，名字只存在 oneagent 里。第二、三列是状态和引擎。
 
-默认把两类 session 合在一起，只显示运行中或在等回答的（放弃的旧会话不算），按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 显示所有状态，最多 100 行（`--limit N` 自己定），`--managed` 只看 oneagent 拉起的，`--archived` 只看归档过的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎：
+默认把两类 session 合在一起，只显示运行中或在等回答的（放弃的旧会话不算），按更新时间倒序，最多 20 行；更多时末尾会提示。`--all` 显示所有状态，最多 100 行（`--limit N` 自己定），`--managed` 只看 oneagent 拉起的，`--archived` 只看归档过的。`--cwd DIR` 只看这个目录和它的子目录（相对路径先展开成绝对路径），`--engine NAME` 只看一个引擎，`--label NAME=VALUE` 只看带这个标签的（可重复，全部匹配）。有标签时表格多一列 `LABELS`：
 
 ```sh
 oneagent session list --cwd ~/work --engine claude
@@ -182,6 +200,8 @@ model_set  haiku
 native_id  c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf
 turns      1
 ```
+
+有标签时每个标签一行，`label:NAME`，`--json` 里在 `labels` 下。
 
 ### 读内容
 
@@ -246,9 +266,11 @@ $ oneagent session send 5b3bfe0b974a78a5b1ded047 用一句话回答：hello.txt 
 |---|---|
 | `started` | session 原本空闲，开始新一轮 |
 | `steered` | 注入到正在运行的这一轮（Claude、Codex、pi） |
-| `queued` | 排到这一轮之后（agy，或者带了 `--model`、`--effort`、`--env`） |
+| `queued` | 排到这一轮之后（agy，或者带了 `--model`、`--effort`、`--env`、`--image`、`--system-prompt`） |
 
 `session send --env NAME=VALUE` 只给这条消息开始的那一轮，覆盖 session 上同名的值，之后的消息回到 session 的值。已经跑起来的进程换不了环境，所以带 `--env` 的消息不会 `steered`，而是 `queued`。
+
+`session send --image PATH` 给这一轮附图片（可重复），带图片的消息同样单独成一轮。`session send --system-prompt TEXT` 替换 session 的系统提示词，从这条消息起生效，之后的消息也用它；只想给新 session 设，用 `new --system-prompt`。
 
 ```console
 $ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047
@@ -262,6 +284,8 @@ $ oneagent session read --chat --limit 2 5b3bfe0b974a78a5b1ded047
 `session set` 从下一轮起生效，不发消息。`session send --model M --effort E` 从这条消息起生效。
 
 `session set --name N` 给 session 改名（折叠空白、截到 300 字节），只改 oneagent 自己列表和搜索里的名字，已停止的 session 也能改；CLI 自己的会话名不会变（claude/pi 只在 `new` 时通过 `--name` 写入，codex/agy 没有对应参数）。
+
+`session set --label NAME=VALUE` 设置或替换标签，`--unlabel NAME` 删除，可重复。标签和名称一样只属于 oneagent，不传给 CLI。
 
 ```console
 $ oneagent session set --name "登录修复" 5b3bfe0b974a78a5b1ded047

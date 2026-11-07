@@ -27,7 +27,7 @@ func TestListMergedJoinsManagedAndCollected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	managed := Session{Machine: "m", Origin: originManaged, Name: "job", Engine: "claude", CWD: "/work", Model: "haiku", NativeID: "n1", Status: StatusCompleted}
+	managed := Session{Machine: "m", Origin: originManaged, Name: "job", Engine: "claude", CWD: "/work", NativeID: "n1", Status: StatusCompleted, SessionSettings: SessionSettings{Model: "haiku"}}
 	if err = createSession(m.root, &managed); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestIdleStatusReadsAsCompleted(t *testing.T) {
 	if got, err := m.Get(ctx, old.ID); err != nil || got.Status != StatusCompleted {
 		t.Fatalf("get: %+v, %v", got, err)
 	}
-	if list, err := m.List(ctx); err != nil || len(list) != 1 || list[0].Status != StatusCompleted {
+	if list, err := m.List(ctx, ListOptions{}); err != nil || len(list) != 1 || list[0].Status != StatusCompleted {
 		t.Fatalf("list: %+v, %v", list, err)
 	}
 	if read, err := m.Read(ctx, ReadParams{ID: old.ID}); err != nil || read.Status != StatusCompleted {

@@ -107,6 +107,8 @@ worker 这份不能由 collector 替代，因为它记录的是采集拿不到�
 
 两边的工具输出都按同一规则裁剪，完整内容留在 CLI 自己的文件里。`turns/<n>/` 每轮用完即删，socket 存在 runtime 目录，二者都不是转录的一部分。
 
+轮次结果另写在 `$STATE_DIR/<id>/turns.jsonl`，只保留最近 200 轮。它不是转录：collector 不采集，也不上传，只供宿主按轮次 ID 读取最终回复、实际模型和错误种类。
+
 ## 4.2 安全
 
 - 开启 `[remote] accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。默认关闭。跨机器命令只接受结构化字段，不能指定二进制或任意参数。
@@ -143,12 +145,35 @@ daemon
 
 `--env K=V` 给 CLI 进程加环境变量，可重复。`new` 上的是 session 每一轮的基准（`session.env`），`send` 上的只作用于这一条消息开始的那一轮（`job.env`），同名时它覆盖 session 的值，下一轮又回到 session 的值。worker 每轮按 `进程环境 → session.env → job.env` 合并后交给 CLI（`engine.MergeEnv`）。`send --env` 不会 steer：running 的进程改不了环境，所以它排队，回执是 `queued`。环境不经过数据库，`--machine` 拒绝 `--env`。turn 一旦开始，它的 env 记在 `active.env` 里，接管的 worker 沿用它。session 的完整环境只在本机，`--json` 输出会去掉这些值。
 
+### 轮次、取消和标签
+
+一条消息是一轮。`Manager.Run` 和 `Manager.Send` 都返回这条消息对应的轮次 ID：`Run` 在返回的 `Session.TurnID` 上，`Send` 在 `SendResult.TurnID` 上。消息被注入正在跑的一轮（`steered`）时，返回的就是那一轮，宿主据此知道自己的消息落在哪。
+
+`Manager.Turn(ctx, id, turnID)` 读一轮的结果：状态（`in_progress`、`completed`、`failed`、`incomplete`、`cancelled`）、最终回复（`engine.Result.Output`）、原生 session ID、实际模型和 effort、错误种类（`session_invalid`、`interrupted`、`timeout` 和其他）。结果由 worker 在报告这一轮结束之前写入 `<state>/<id>/turns.jsonl`，宿主重启后仍能读到，只保留最近 200 轮。worker 被杀时由接管的 worker 写入，轮次 ID 不变。
+
+`Manager.WaitTurn(ctx, id, turnID)` 阻塞到这一轮写完结果再返回，省得每个宿主自己写轮询循环。ctx 结束时只停止等待，这一轮照常运行。
+
+`Manager.Cancel(ctx, id, turnID)` 只结束一轮：结束这一轮的进程，结果记为 `cancelled`，session 回到能接消息的状态，队列里后面的轮次照常执行。这和 `Stop` 不同：`Stop` 把整个 session 标成 `cancelled`，之后不能 `send`。取消的是队列里的轮次时，它被移出队列、不再运行。没有 worker 时直接结束记录在 `active.proc` 里的进程组，再按队列拉起 worker。
+
+每轮可以带 `Deadline`（`RunParams.Turn` 给第一轮，`SendParams.Turn` 给这条消息的轮次）。到点后由 worker 自己中断这一轮，宿主不在也一样；结果记为 `incomplete`、错误种类 `timeout`，session 状态也是 `incomplete`、原因 `timeout`，仍可继续 `send`。截止时间存在队列的 job 里，排队的轮次从发送时刻算起，接管 worker 沿用它。
+
+标签（`Labels`）是宿主自己的键值对，oneagent 不解释：`RunParams.Settings.Labels` 创建时设置，`SetParams.Labels` 修改（空值删除），`ListOptions.Labels` 全部匹配才返回。标签随 session 元数据保存在本机，不经过数据库，`--machine` 拒绝。`session list` 显示 `LABELS` 列并接受 `--label`。
+
+轮次也有自己的标签（`RunParams.Turn.Labels`、`SendParams.Turn.Labels`），只属于这条消息的那一轮：存进 `Job`、`ActiveTurn` 和 `TurnResult`，`Turn`/`WaitTurn` 返回时带上。长期 session 跨多个宿主 dispatch 时，宿主靠它从 oneAgent 的状态找回"哪一轮属于哪个 dispatch"，接管后也在。带轮次标签的消息不改写正在跑的进程，所以它单独成轮（`queued`），和带图片、带环境变量的消息一样。
+
+参数按"属于 session"还是"属于这一轮"分成两个类型，再加字段时只改一个：
+
+- `SessionSettings`：`Model`、`Effort`、`SystemPrompt`、`NoTools`、`Env`、`Labels`。`RunParams.Settings` 给出初值；`SendParams.Change` 是一个指针字段的 `SettingsChange`（字段是 `nil` 表示不改变，指向空字符串表示清空），从这条消息起生效，`Send` 之后消息单独成轮。
+- `TurnSpec`：`Prompt`、`Images`、`Env`（覆盖 session 的同名变量）、`Labels`（轮次标签）、`Deadline`。`RunParams.Turn` 是第一条消息，`SendParams.Turn` 是这一条。`TurnSpec.Steerable()` 判断它能否并进正在跑的一轮，`Manager.Send` 和 `worker.input` 用的是同一个判断。
+
+`Job` 和 `ActiveTurn` 直接内嵌 `TurnSpec`，JSON 字段不变。`Run` 和 `Send` 把 settings 和 turn 拼成 `engine.Request` 后调用 `engine.Check`，和驱动的 `Start` 用的是同一个检查函数，所以"Manager 接受、Start 拒绝"不会出现；Manager 自己只检查标签格式、TTL、路径这类 session 层的东西。
+
 ## 5.1 嵌入其他程序
 
 oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 
-- 拉起：宿主把子命令的参数交给 `cli.Main(args, stdout, stderr)`，并设置 `cli.SelfArgs`，让 worker 能回到宿主的这个子命令。
-- 采集：宿主在常驻进程里调用 `daemon.Run(ctx, daemon.Options{...})`。`Sink` 是宿主对 `store.Sink` 的实现，比如把数据发给自己的服务端，这样机器不用直连数据库；只有同时实现 `store.CommandSource`，才能开启 `accept_commands`。`WorkerArgs` 是宿主回到自己这个子命令的参数，和 `cli.SelfArgs` 加 `__worker` 一致。库不依赖数据库驱动：Postgres 在 `store/postgres`，由 `oneagent` 命令接入。
+- 拉起：宿主在 `main` 的第一行调用 `session.ServeWorkerIfRequested()`，然后才解析自己的参数；worker 重新执行的是宿主自己的二进制，靠这个入口回到 `session.ServeWorker`。它处理完直接退出进程。这是 `session` 唯一读 `os.Args`、调用 `os.Exit` 的文件。
+- 采集：宿主在常驻进程里调用 `daemon.Run(ctx, daemon.Options{...})`。`Sink` 是宿主对 `store.Sink` 的实现，比如把数据发给自己的服务端，这样机器不用直连数据库；只有同时实现 `store.CommandSource`，才能开启 `accept_commands`。库不依赖数据库驱动：Postgres 在 `store/postgres`，由 `oneagent` 命令接入。
 - 分层：命令的逻辑在 `session`（托管 session 和 worker）、`fleet`（`--remote`、`--machine`）、`daemon`，`cli` 只解析参数和打印。`internal/layers` 的测试检查依赖方向。
 
 ## 6. 审批

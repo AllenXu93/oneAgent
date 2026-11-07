@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,22 +18,18 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-// A worker is this test binary run again: "__worker --state-dir DIR ID".
+// A worker is this test binary run again: ServeWorkerIfRequested handles it and exits.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "app-server" {
 		fakecli.Codex()
 		return
 	}
-	if len(os.Args) == 5 && os.Args[1] == "__worker" {
-		err := ServeWorker(context.Background(), WorkerParams{StateDir: os.Args[3], ID: os.Args[4], Log: os.Stderr})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
+	ServeWorkerIfRequested()
 	os.Exit(m.Run())
 }
+
+// text returns a pointer for a setting change, which nil leaves alone.
+func text(value string) *string { return &value }
 
 type harness struct {
 	t           *testing.T
@@ -56,7 +51,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_ARGS", h.args)
-	if h.manager, err = NewManager(Options{StateDir: h.state, WorkerArgs: []string{"__worker"}}); err != nil {
+	if h.manager, err = NewManager(Options{StateDir: h.state}); err != nil {
 		t.Fatal(err)
 	}
 	return h
@@ -64,7 +59,12 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) run(prompt string) Session {
 	h.t.Helper()
-	started, err := h.manager.Run(context.Background(), RunParams{Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Prompt: prompt})
+	started, err := h.manager.Run(context.Background(), RunParams{
+		Engine: "claude",
+		Bin:    h.fake,
+		CWD:    filepath.Dir(h.fake),
+		Turn:   TurnSpec{Prompt: prompt},
+	})
 	if err != nil {
 		h.t.Fatalf("run: %v", err)
 	}
@@ -72,7 +72,7 @@ func (h *harness) run(prompt string) Session {
 }
 
 func (h *harness) send(id, text string) (SendResult, error) {
-	return h.manager.Send(context.Background(), SendParams{ID: id, Text: text})
+	return h.manager.Send(context.Background(), SendParams{ID: id, Turn: TurnSpec{Prompt: text}})
 }
 
 func (h *harness) waitFor(id, status string) Session {
@@ -221,10 +221,17 @@ func TestErrorKinds(t *testing.T) {
 	if _, err := h.manager.Get(ctx, "x"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("malformed ID: %v", err)
 	}
-	if _, err := h.manager.Run(ctx, RunParams{Engine: "nope", Prompt: "x"}); !errors.Is(err, ErrInvalid) {
+	if _, err := h.manager.Run(ctx, RunParams{
+		Engine: "nope",
+		Turn:   TurnSpec{Prompt: "x"},
+	}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown engine: %v", err)
 	}
-	if _, err := h.manager.Run(ctx, RunParams{Engine: "claude", Effort: "extreme", Prompt: "x"}); !errors.Is(err, ErrInvalid) {
+	if _, err := h.manager.Run(ctx, RunParams{
+		Engine:   "claude",
+		Settings: SessionSettings{Effort: "extreme"},
+		Turn:     TurnSpec{Prompt: "x"},
+	}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad effort: %v", err)
 	}
 	if _, err := h.send(strings.Repeat("a", 24), " "); !errors.Is(err, ErrInvalid) {
@@ -323,7 +330,7 @@ func TestSetRenamesTheSession(t *testing.T) {
 	if err != nil || renamed.Name != "fix the login bug" {
 		t.Fatalf("rename: %+v %v", renamed, err)
 	}
-	if list, err := h.manager.List(ctx); err != nil || len(list) != 1 || list[0].Name != "fix the login bug" {
+	if list, err := h.manager.List(ctx, ListOptions{}); err != nil || len(list) != 1 || list[0].Name != "fix the login bug" {
 		t.Fatalf("list = %+v, %v", list, err)
 	}
 	if _, err = h.manager.Set(ctx, SetParams{ID: first.ID, Name: "   "}); !errors.Is(err, ErrInvalid) {
@@ -371,7 +378,7 @@ func TestSendWithSwitchIsQueuedNotSteered(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "hang")
 	h.waitForText(session.ID, "ready")
 	time.Sleep(500 * time.Millisecond)
-	sent, err := h.send2(SendParams{ID: session.ID, Text: "go on", Model: "gpt-x"})
+	sent, err := h.send2(SendParams{ID: session.ID, Turn: TurnSpec{Prompt: "go on"}, Change: &SettingsChange{Model: text("gpt-x")}})
 	if err != nil || sent.Mode != "queued" {
 		t.Fatalf("send: %+v %v", sent, err)
 	}
@@ -557,8 +564,11 @@ func TestImportOpensWithAnotherConversation(t *testing.T) {
 	source := h.transcript(first.ID)
 
 	next, err := h.manager.Run(context.Background(), RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Prompt: "what was the word?",
+		Engine: "claude",
+		Bin:    h.fake,
+		CWD:    filepath.Dir(h.fake),
 		Import: &ImportSpec{From: first.ID, Events: source.Events},
+		Turn:   TurnSpec{Prompt: "what was the word?"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -593,8 +603,11 @@ func TestImportOverTheLimitCopiesNothing(t *testing.T) {
 		many = append(many, engine.Event{Type: engine.TypeUser, Text: "a message"})
 	}
 	started, err := h.manager.Run(context.Background(), RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Prompt: "go",
+		Engine: "claude",
+		Bin:    h.fake,
+		CWD:    filepath.Dir(h.fake),
 		Import: &ImportSpec{From: "old:session", Events: many},
+		Turn:   TurnSpec{Prompt: "go"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -627,7 +640,12 @@ func TestFailedForkTurnForksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, err := h.manager.Run(context.Background(), RunParams{
-		Engine: "claude", Bin: failing, CWD: filepath.Dir(failing), Resume: "parent-1", Fork: true, Prompt: "first",
+		Engine: "claude",
+		Bin:    failing,
+		CWD:    filepath.Dir(failing),
+		Resume: "parent-1",
+		Fork:   true,
+		Turn:   TurnSpec{Prompt: "first"},
 	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -662,7 +680,13 @@ func TestResumeRefusedBehindAFinishedSession(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	params := func(prompt string) RunParams {
-		return RunParams{Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Resume: "native-1", Prompt: prompt}
+		return RunParams{
+			Engine: "claude",
+			Bin:    h.fake,
+			CWD:    filepath.Dir(h.fake),
+			Resume: "native-1",
+			Turn:   TurnSpec{Prompt: prompt},
+		}
 	}
 	finished, err := h.manager.Run(ctx, params("first"))
 	if err != nil {
@@ -692,12 +716,25 @@ func TestForkRetryChecksTheSource(t *testing.T) {
 	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	fork, err := h.manager.Run(ctx, RunParams{Engine: "claude", Bin: failing, CWD: filepath.Dir(failing), Resume: "native-1", Fork: true, Prompt: "first"})
+	fork, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude",
+		Bin:    failing,
+		CWD:    filepath.Dir(failing),
+		Resume: "native-1",
+		Fork:   true,
+		Turn:   TurnSpec{Prompt: "first"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.waitFor(fork.ID, StatusFailed)
-	running, err := h.manager.Run(ctx, RunParams{Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Resume: "native-1", Prompt: "hang"})
+	running, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude",
+		Bin:    h.fake,
+		CWD:    filepath.Dir(h.fake),
+		Resume: "native-1",
+		Turn:   TurnSpec{Prompt: "hang"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +768,12 @@ func TestQueuedForkTurnChecksTheSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	fork, err := h.manager.Run(ctx, RunParams{
-		Engine: "claude", Bin: half, CWD: filepath.Dir(half), Resume: "native-1", Fork: true, Prompt: "first",
+		Engine: "claude",
+		Bin:    half,
+		CWD:    filepath.Dir(half),
+		Resume: "native-1",
+		Fork:   true,
+		Turn:   TurnSpec{Prompt: "first"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -753,7 +795,11 @@ func TestQueuedForkTurnChecksTheSource(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	running, err := h.manager.Run(ctx, RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Resume: "native-1", Prompt: "hang",
+		Engine: "claude",
+		Bin:    h.fake,
+		CWD:    filepath.Dir(h.fake),
+		Resume: "native-1",
+		Turn:   TurnSpec{Prompt: "hang"},
 	})
 	if err != nil {
 		t.Fatalf("source: %v", err)
@@ -762,7 +808,7 @@ func TestQueuedForkTurnChecksTheSource(t *testing.T) {
 		_, _ = h.manager.Stop(ctx, running.ID)
 		_, _ = h.manager.Stop(ctx, fork.ID)
 	})
-	if _, err = h.manager.Send(ctx, SendParams{ID: fork.ID, Text: "third", Model: "sonnet"}); !errors.Is(err, ErrBusy) {
+	if _, err = h.manager.Send(ctx, SendParams{ID: fork.ID, Turn: TurnSpec{Prompt: "third"}, Change: &SettingsChange{Model: text("sonnet")}}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("queued send while the source runs: %v", err)
 	}
 	if got, err := h.manager.Get(ctx, fork.ID); err != nil || got.Model != "" {

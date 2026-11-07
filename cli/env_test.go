@@ -54,7 +54,7 @@ func TestEnvStaysOnThisMachine(t *testing.T) {
 		{"new", "--machine", "other", "--env", "A=1", "--", "text"},
 		{"session", "send", "--machine", "other", "--env", "A=1", "id", "text"},
 	} {
-		if out, code := h.main(args...); code == 0 || !strings.Contains(out, "--env cannot be combined with --machine") {
+		if out, code := h.main(args...); code == 0 || !strings.Contains(out, "--env") || !strings.Contains(out, "cannot be combined with --machine") {
 			t.Fatalf("%v: %s", args, out)
 		}
 	}

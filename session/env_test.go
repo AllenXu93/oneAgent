@@ -33,8 +33,11 @@ func TestEnvReachesEachTurn(t *testing.T) {
 	h := newHarness(t)
 	dump := h.dumpEnv()
 	started, err := h.manager.Run(context.Background(), RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Prompt: "first",
-		Env: map[string]string{"FAKE_BASE": "one"},
+		Engine:   "claude",
+		Bin:      h.fake,
+		CWD:      filepath.Dir(h.fake),
+		Settings: SessionSettings{Env: map[string]string{"FAKE_BASE": "one"}},
+		Turn:     TurnSpec{Prompt: "first"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +50,7 @@ func TestEnvReachesEachTurn(t *testing.T) {
 
 	// A send's env overrides the session's for the turn it starts.
 	_ = os.Remove(dump)
-	sent, err := h.send2(SendParams{ID: started.ID, Text: "second", Env: map[string]string{"FAKE_BASE": "two", "FAKE_TURN": "x"}})
+	sent, err := h.send2(SendParams{ID: started.ID, Turn: TurnSpec{Prompt: "second", Env: map[string]string{"FAKE_BASE": "two", "FAKE_TURN": "x"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +85,7 @@ func TestSendWithEnvIsQueuedNotSteered(t *testing.T) {
 	session := h.runEngine("codex", testBinary(t), nil, "hang")
 	h.waitForText(session.ID, "ready")
 	time.Sleep(500 * time.Millisecond)
-	queued, err := h.send2(SendParams{ID: session.ID, Text: "with env", Env: map[string]string{"FAKE_TURN": "t1"}})
+	queued, err := h.send2(SendParams{ID: session.ID, Turn: TurnSpec{Prompt: "with env", Env: map[string]string{"FAKE_TURN": "t1"}}})
 	if err != nil || queued.Mode != "queued" {
 		t.Fatalf("send: %+v %v", queued, err)
 	}
@@ -100,10 +103,14 @@ func TestSendWithEnvIsQueuedNotSteered(t *testing.T) {
 
 // A bad environment is refused before a session is created.
 func TestEnvIsChecked(t *testing.T) {
-	if err := (RunParams{Engine: "claude", Prompt: "x", Env: map[string]string{"A=B": "1"}}).Validate(); err == nil {
+	if err := (RunParams{
+		Engine:   "claude",
+		Settings: SessionSettings{Env: map[string]string{"A=B": "1"}},
+		Turn:     TurnSpec{Prompt: "x"},
+	}).Validate(); err == nil {
 		t.Fatal("run accepted a name with =")
 	}
-	if err := (SendParams{ID: "x", Text: "t", Env: map[string]string{"": "1"}}).Validate(); err == nil {
+	if err := (SendParams{ID: "x", Turn: TurnSpec{Prompt: "t", Env: map[string]string{"": "1"}}}).Validate(); err == nil {
 		t.Fatal("send accepted an empty name")
 	}
 }

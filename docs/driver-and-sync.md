@@ -31,7 +31,7 @@
 
 - 能力层的函数接收 `context` 和参数结构，返回带 JSON 标签的结构和 `error`。不读 `os.Args`、不用 `flag`、不向 stdout/stderr 打印、不调用 `os.Exit`。需要输出进度时接收 `io.Writer` 或回调。这些结构同时是 `--json` 的输出和以后 API 的响应。
 - 错误用可判断的类型（`errors.Is`，比如 `session.ErrNotFound`、`session.ErrStopped`），入口决定怎么显示，API 决定状态码。
-- worker 是 `session` 的一部分。它要重新执行当前程序，所以 `session.Options.WorkerArgs` 由入口提供；`cli` 提供隐藏的 worker 子命令，调用 `session.ServeWorker`。`daemon` 直接调用 `session.Manager` 执行跨机器命令，不再执行自身二进制。
+- worker 是 `session` 的一部分。它要重新执行当前程序（宿主自己的二进制），所以宿主在 `main` 第一行调用 `session.ServeWorkerIfRequested()`，由它把进程交给 `session.ServeWorker`；`session/serve.go` 是库里唯一不遵守"不读 `os.Args`、不 `os.Exit`"这一条的文件，分层测试对它单独放行。`daemon` 直接调用 `session.Manager` 执行跨机器命令，不再执行自身二进制。
 - `cli` 是唯一 import 能力层全部包的地方，能力层不 import `cli`。用一个测试检查这些依赖方向，违反时测试失败。
 
 嵌入方式：
@@ -534,7 +534,7 @@ oneagent session read --full S     # 所有已存内容，含 thinking 和工具
 
 - 分工：要不要压缩（阈值、冷却、记忆门禁、账本）是宿主的；怎么压缩、怎么确认生命周期在 `engine/*_hold.go`，从 Senate 的 `*_compact.go` 迁来。
 - 结果发出之后的输出不再进 `Sink`。
-- `Request.ExtraArgs` 给宿主自己才知道的参数（Claude 的 `--system-prompt-snapshot`、pi 的 `--extension`），只来自宿主代码，不进跨机器命令。
+- `Request.ExtraArgs` 给驱动在内部使用（Claude 的 `--system-prompt-snapshot`、pi 的 `--extension`），`RunParams`/`SendParams` 不开放，也不进跨机器命令。
 
 ### 待决定
 

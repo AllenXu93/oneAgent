@@ -26,14 +26,7 @@ import (
 
 // A worker started by a session manager is this test binary run again.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 5 && os.Args[1] == "__worker" {
-		err := session.ServeWorker(context.Background(), session.WorkerParams{StateDir: os.Args[3], ID: os.Args[4], Log: os.Stderr})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
+	session.ServeWorkerIfRequested()
 	os.Exit(m.Run())
 }
 
@@ -48,7 +41,7 @@ type machine struct {
 // newDaemon starts a daemon over the machine's state, like a restart.
 func (m *machine) newDaemon() *daemon {
 	m.t.Helper()
-	sessions, err := session.NewManager(session.Options{StateDir: m.state, WorkerArgs: []string{"__worker"}, Config: m.cfg})
+	sessions, err := session.NewManager(session.Options{StateDir: m.state, Config: m.cfg})
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -57,7 +50,7 @@ func (m *machine) newDaemon() *daemon {
 		m.t.Fatal(err)
 	}
 	m.t.Cleanup(db.Close)
-	opts := Options{Config: m.cfg, StateDir: m.state, WorkerArgs: []string{"__worker"}, Log: io.Discard}
+	opts := Options{Config: m.cfg, StateDir: m.state, Log: io.Discard}
 	if m.sink != nil {
 		opts.Open = func(context.Context) (store.Sink, error) { return keepOpen{m.sink}, nil }
 		if f, ok := m.sink.(*flaky); ok {

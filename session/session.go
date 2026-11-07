@@ -44,11 +44,15 @@ const (
 	startingGrace = 15 * time.Second
 )
 
-// Job is one queued message and the environment its turn runs with. Env overrides the
-// session's Env for this turn.
+// Job is one queued message and what its turn runs with. Env overrides the session's
+// Env for this turn, and Images, Labels and Deadline are this turn's only.
 type Job struct {
-	Prompt string            `json:"prompt"`
-	Env    map[string]string `json:"env,omitempty"`
+	// TurnID is assigned when the job is queued, so the sender can return it before the
+	// turn starts. A job saved before this field existed gets one when it runs.
+	TurnID string `json:"turn_id,omitempty"`
+	// Kind says what the job is: JobMessage, JobCompact, or empty for a message.
+	Kind string `json:"kind,omitempty"`
+	TurnSpec
 }
 
 // UnmarshalJSON also accepts the older form of a queue entry, a bare prompt string.
@@ -58,7 +62,7 @@ func (j *Job) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &prompt); err != nil {
 			return err
 		}
-		*j = Job{Prompt: prompt}
+		*j = Job{TurnSpec: TurnSpec{Prompt: prompt}}
 		return nil
 	}
 	type job Job
@@ -70,18 +74,31 @@ func (j *Job) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// What a queued job is.
+const (
+	// JobMessage runs the job's prompt.
+	JobMessage = "message"
+	// JobCompact compacts the session without a message.
+	JobCompact = "compact"
+	// compactJob is how a compaction was written before jobs had a kind. A job saved by
+	// an older manager still runs as one.
+	compactJob = "\x00compact"
+)
+
 // ActiveTurn is a turn that a worker has taken from the queue.
 type ActiveTurn struct {
-	N      int    `json:"n"`
-	ID     string `json:"id,omitempty"`
-	Prompt string `json:"prompt"`
+	N  int    `json:"n"`
+	ID string `json:"id,omitempty"`
+	// Kind is the job's kind, saved so a takeover worker knows whether this turn runs a
+	// message or compacts the session.
+	Kind string `json:"kind,omitempty"`
+	TurnSpec
 	// Send is what the CLI receives instead of Prompt, when the turn opens with an
 	// imported conversation. The transcript records only Prompt.
 	Send string `json:"send,omitempty"`
-	// Env is what this turn's CLI runs with, saved so a new worker resumes with the
-	// same environment.
-	Env  map[string]string `json:"env,omitempty"`
-	Proc engine.Proc       `json:"proc"`
+	// Started is when the worker took the turn, for the result it leaves behind.
+	Started time.Time   `json:"started_at,omitzero"`
+	Proc    engine.Proc `json:"proc"`
 }
 
 // Session is one conversation. The worker process exists only while turns run, so
@@ -100,10 +117,9 @@ type Session struct {
 	// stay where they are.
 	Archived bool   `json:"archived,omitempty"`
 	Binary   string `json:"binary"`
-	// Model and Effort are what every later turn asks for. run, set and send --model
-	// change them. Effort is on the unified scale.
-	Model  string `json:"model,omitempty"`
-	Effort string `json:"effort,omitempty"`
+	// SessionSettings are what every turn of this session asks for: the model, effort,
+	// system prompt, tools, environment and labels. run, set and send change them.
+	SessionSettings
 	// ModelUsed and EffortUsed are what the last successful turn ran with: the model
 	// the CLI reported, and the effort after mapping to the CLI's scale.
 	ModelUsed   string `json:"model_used,omitempty"`
@@ -130,11 +146,8 @@ type Session struct {
 	// timeout, budget or interrupted.
 	IncompleteReason string `json:"incomplete_reason,omitempty"`
 	Error            string `json:"error,omitempty"`
-	// Env is the environment every turn of this session starts with. A queued job's
-	// Env overrides it for that turn.
-	Env   map[string]string `json:"env,omitempty"`
-	Queue []Job             `json:"queue,omitempty"`
-	Turns int               `json:"turns,omitempty"`
+	Queue            []Job  `json:"queue,omitempty"`
+	Turns            int    `json:"turns,omitempty"`
 	// Version is the metadata format. Older files have none and are version 1.
 	Version int `json:"version,omitempty"`
 	// TurnID is the most recent turn, running or finished. Events carry the same ID,
@@ -288,20 +301,24 @@ func update(root, id string, change func(*Session) error) (Session, error) {
 }
 
 type message struct {
-	Type string `json:"type"` // input, stop
-	Text string `json:"text,omitempty"`
+	Type string `json:"type"` // input, stop, cancel
 	// Queue says the input must not join the running turn: it asks for another model
-	// or effort, which only a later turn can have.
+	// or effort, or brings something only a later turn can have.
 	Queue bool `json:"queue,omitempty"`
-	// Env overrides the session's environment for the turn this input starts.
-	Env map[string]string `json:"env,omitempty"`
+	// TurnID is what the sender calls this input's turn, and what cancel names.
+	TurnID string `json:"turn_id,omitempty"`
+	// Kind is what the input asks for, the same as a job's kind.
+	Kind string `json:"kind,omitempty"`
+	TurnSpec
 }
 
 type reply struct {
-	Mode    string   `json:"mode,omitempty"` // steered, queued
-	Retry   bool     `json:"retry,omitempty"`
-	Error   string   `json:"error,omitempty"`
-	Session *Session `json:"session,omitempty"`
+	Mode    string      `json:"mode,omitempty"` // steered, queued
+	Retry   bool        `json:"retry,omitempty"`
+	Error   string      `json:"error,omitempty"`
+	Session *Session    `json:"session,omitempty"`
+	TurnID  string      `json:"turn_id,omitempty"`
+	Turn    *TurnResult `json:"turn,omitempty"`
 }
 
 func request(root, id string, req message) (reply, error) {

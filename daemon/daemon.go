@@ -43,8 +43,6 @@ type Options struct {
 	Config config.Config
 	// StateDir is the state directory. Empty means the default one.
 	StateDir string
-	// WorkerArgs is passed to session.Options for the sessions this daemon starts.
-	WorkerArgs []string
 	// Open connects the Sink that receives the collected sessions. It is called again
 	// after a failure, with a growing wait, and its error never stops collection. Nil
 	// means local only. If the Sink is also a store.CommandSource, accept_commands can
@@ -120,7 +118,7 @@ func SyncOnce(ctx context.Context, opts Options) error {
 // collects once, so the answer is current; a running daemon keeps the store current
 // itself. The caller closes the store.
 func Local(ctx context.Context, opts Options) (*local.Store, error) {
-	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, WorkerArgs: opts.WorkerArgs, Config: opts.Config})
+	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, Config: opts.Config})
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +152,7 @@ func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon
 // start takes the state directory's lock, which one daemon or sync holds at a time, and
 // opens what it works on.
 func start(opts Options) (*daemon, func(), error) {
-	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, WorkerArgs: opts.WorkerArgs, Config: opts.Config})
+	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, Config: opts.Config})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -127,6 +127,11 @@ func TestLowerLayersImportNothingAbove(t *testing.T) {
 	}
 }
 
+// entryPoints are library files that take over the process. A host's main calls
+// session.ServeWorkerIfRequested so its own binary can run as a worker, and that means
+// reading os.Args and exiting. Keep this list to that handover and nothing else.
+var entryPoints = map[string]bool{"session/serve.go": true}
+
 // Libraries return data and errors. Printing, reading os.Args and exiting belong to
 // the entry point.
 func TestLibrariesDoNotPrintOrExit(t *testing.T) {
@@ -139,6 +144,10 @@ func TestLibrariesDoNotPrintOrExit(t *testing.T) {
 			continue
 		}
 		for _, file := range p.files {
+			rel := p.path + "/" + filepath.Base(p.fset.Position(file.Pos()).Filename)
+			if entryPoints[rel] {
+				continue
+			}
 			ast.Inspect(file, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok {

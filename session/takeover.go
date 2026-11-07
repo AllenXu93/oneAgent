@@ -12,7 +12,7 @@ import (
 )
 
 // spawnWorker starts a detached worker for the session. The worker is this program
-// run again with Options.WorkerArgs, which must reach ServeWorker.
+// run again with WorkerArg, which ServeWorkerIfRequested handles in the host's main.
 func (m *Manager) spawnWorker(id string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -27,7 +27,7 @@ func (m *Manager) spawnWorker(id string) error {
 		return err
 	}
 	defer diagnostics.Close()
-	args := append(append([]string{}, m.opts.WorkerArgs...), "--state-dir", m.root, id)
+	args := []string{WorkerArg, "--state-dir", m.root, id}
 	cmd := exec.Command(exe, args...)
 	cmd.Stdout = diagnostics
 	cmd.Stderr = diagnostics

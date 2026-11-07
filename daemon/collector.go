@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/AllenXu93/oneAgent/collect"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/workspace"
@@ -134,7 +135,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 // recordManaged notes which sessions oneagent runs, and their status. Listing also
 // recovers any session whose worker has died.
 func (d *daemon) recordManaged(ctx context.Context) error {
-	sessions, err := d.sessions.List(ctx)
+	sessions, err := d.sessions.List(ctx, session.ListOptions{})
 	if err != nil {
 		return err
 	}

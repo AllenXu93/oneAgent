@@ -31,6 +31,14 @@ func (agyDriver) Capabilities() Capabilities {
 	}
 }
 
+// RequestCapabilities turns the system prompt on in tool-less mode, where an agent file
+// carries it.
+func (agyDriver) RequestCapabilities(req Request) Capabilities {
+	caps := agyDriver{}.Capabilities()
+	caps.SystemPrompt = req.NoTools
+	return caps
+}
+
 // Models reads `agy models`, one model per line as ID and name separated by a tab. That
 // layout comes from Senate's adapter; it has not been checked against a real agy.
 func (agyDriver) Models(ctx context.Context, bin string, env []string) Catalog {
@@ -84,9 +92,7 @@ func agyArgs(req Request) []string {
 }
 
 func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	caps := d.Capabilities()
-	caps.SystemPrompt = req.NoTools
-	req, err := checkRequest(d, caps, req)
+	req, err := checkRequest(d, d.RequestCapabilities(req), req)
 	if err != nil {
 		return nil, err
 	}

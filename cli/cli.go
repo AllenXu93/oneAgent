@@ -25,23 +25,14 @@ type options struct {
 	json   bool
 }
 
-// SelfArgs is what comes before a command when this program runs itself. A host that
-// embeds oneagent as a subcommand sets it once at startup, for example to
-// []string{"agent"} when it passes "myhost agent ..." to Main.
-var SelfArgs []string
-
 // OpenStore connects to the shared database for the daemon, --remote and --machine.
 // The oneagent command sets it to Postgres. Keeping this a variable means a host that
 // embeds this package does not link a database driver.
 var OpenStore func(ctx context.Context, url string) (store.Store, error)
 
-func selfArgs(args ...string) []string {
-	return append(append([]string{}, SelfArgs...), args...)
-}
-
 // newManager opens the state directory. Only run needs the config file.
 func newManager(opts *options, withConfig bool) (*session.Manager, error) {
-	managerOptions := session.Options{StateDir: opts.state, WorkerArgs: selfArgs("__worker")}
+	managerOptions := session.Options{StateDir: opts.state}
 	if withConfig {
 		cfg, err := config.Load(opts.config)
 		if err != nil {

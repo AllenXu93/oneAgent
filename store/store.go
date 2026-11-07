@@ -52,6 +52,10 @@ const (
 // ReasonInputRequired is the IncompleteReason of a session waiting for an answer.
 const ReasonInputRequired = "input_required"
 
+// ReasonTimeout is the IncompleteReason of a managed turn that reached the deadline its
+// host gave it. The session itself stays usable.
+const ReasonTimeout = "timeout"
+
 // CollectedStatus is the status of a session that oneagent does not run, from the state
 // its CLI's driver read from the file and how long ago the file changed. An open
 // conversation is in progress only while the file is fresh, so in_progress and
@@ -151,6 +155,9 @@ type Session struct {
 	// Archived keeps the session out of the lists until it is asked for by name. The
 	// session and its events are kept.
 	Archived bool `json:"archived,omitempty"`
+	// Labels are the host's own metadata on a managed session, such as its agent ID and
+	// the session's purpose. Collected sessions have none.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // IsActive reports whether the session is running or waiting for an answer. An incomplete

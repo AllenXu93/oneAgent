@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -37,10 +38,6 @@ const (
 type Options struct {
 	// StateDir holds the sessions. Empty means ~/.local/state/oneagent.
 	StateDir string
-	// WorkerArgs is what comes after the program name when a worker is started. The
-	// manager adds "--state-dir <dir> <id>" and the program must pass those to
-	// ServeWorker. The entry point provides it, since only it knows its own commands.
-	WorkerArgs []string
 	// Config supplies the machine name and the collect settings that Run uses.
 	Config config.Config
 }
@@ -63,21 +60,79 @@ func NewManager(opts Options) (*Manager, error) {
 // Root is the resolved state directory.
 func (m *Manager) Root() string { return m.root }
 
+// SessionSettings are what every turn of a session asks for. A change applies from the
+// next turn on; a CLI process that is already running keeps what it has.
+type SessionSettings struct {
+	Model        string
+	Effort       string
+	SystemPrompt string
+	NoTools      bool
+	// Env is the environment every turn of the session starts with. A turn can override
+	// entries of its own.
+	Env map[string]string
+	// Labels are the host's own metadata about the session, such as its agent ID and the
+	// session's purpose. They can be changed later and selected on in a list.
+	Labels map[string]string
+}
+
+// request is the engine request these settings ask for. The caller adds what belongs to
+// the session or the turn rather than to the settings.
+func (s SessionSettings) request(req engine.Request) engine.Request {
+	req.Model, req.Effort = s.Model, s.Effort
+	req.SystemPrompt, req.NoTools = s.SystemPrompt, s.NoTools
+	return req
+}
+
+// TurnSpec is one message and what belongs to its turn alone.
+type TurnSpec struct {
+	Prompt string
+	// Images are for this turn only. The driver must declare the capability.
+	Images []string
+	// Env overrides the session's environment for this turn. A message steered into a
+	// running turn ignores it: that process is already up.
+	Env map[string]string
+	// Labels belong to this turn, such as the host's dispatch ID. They are saved with
+	// the turn and returned by Turn, so a host that restarts can tell which turn was
+	// which.
+	Labels map[string]string
+	// Deadline is when this turn must stop, in this machine's clock. The worker ends the
+	// turn and reports it incomplete with kind timeout; the session stays usable. Zero
+	// means no deadline.
+	Deadline time.Time
+}
+
+// Steerable reports whether this message can join a turn that is already running.
+// Anything that belongs to its turn alone cannot: the running process was started
+// without it.
+func (t TurnSpec) Steerable() bool {
+	return len(t.Images) == 0 && len(t.Env) == 0 && len(t.Labels) == 0 && t.Deadline.IsZero()
+}
+
+// SettingsChange is what a message changes about its session from its turn on. A nil
+// field is left alone; a pointer to an empty value clears it.
+type SettingsChange struct {
+	Model        *string
+	Effort       *string
+	SystemPrompt *string
+}
+
+// changed reports whether this change has anything to change.
+func (c *SettingsChange) changed() bool {
+	return c != nil && (c.Model != nil || c.Effort != nil || c.SystemPrompt != nil)
+}
+
 // RunParams describes a new session. Resume continues a native session as a new
 // managed one. Bin is empty to use the CLI on PATH.
 type RunParams struct {
 	Engine string
 	CWD    string
-	Model  string
-	Effort string
 	Resume string
 	// Fork branches Resume into a new native session instead of continuing it. The
 	// original stays untouched. It needs Resume and an engine whose Capabilities.Fork
 	// is true.
-	Fork   bool
-	Name   string
-	Bin    string
-	Prompt string
+	Fork bool
+	Name string
+	Bin  string
 	// Workspace starts the session in a named workspace, using its path as cwd.
 	Workspace string
 	// CreateWorkspace registers a new workspace at CWD (or the current directory)
@@ -87,9 +142,10 @@ type RunParams struct {
 	Worktree string
 	// Force resumes even if the native session file was just written.
 	Force bool
-	// Env is the environment every turn of the session starts with. A later send can
-	// override entries for its own turn.
-	Env map[string]string
+	// Settings are what every turn of the session asks for.
+	Settings SessionSettings
+	// Turn is the first message and what belongs to its turn.
+	Turn TurnSpec
 	// Import opens the new session with another session's conversation. It cannot
 	// be combined with Resume: importing starts a new native session.
 	Import *ImportSpec
@@ -101,13 +157,13 @@ func (p RunParams) Validate() error {
 	if err != nil {
 		return kindError{err, ErrInvalid}
 	}
-	if !engine.ValidEffort(p.Effort) {
-		return fail(ErrInvalid, "unsupported effort %q; choose one of %s", p.Effort, strings.Join(engine.Efforts, ", "))
+	if !engine.ValidEffort(p.Settings.Effort) {
+		return fail(ErrInvalid, "unsupported effort %q; choose one of %s", p.Settings.Effort, strings.Join(engine.Efforts, ", "))
 	}
-	if _, err = engine.MapEffort(driver, p.Effort); err != nil {
+	if _, err = engine.MapEffort(driver, p.Settings.Effort); err != nil {
 		return kindError{err, ErrInvalid}
 	}
-	if strings.HasPrefix(p.Resume, "-") || strings.HasPrefix(p.Model, "-") {
+	if strings.HasPrefix(p.Resume, "-") || strings.HasPrefix(p.Settings.Model, "-") {
 		return fail(ErrInvalid, "--resume and --model cannot start with -")
 	}
 	if p.Import != nil && p.Resume != "" {
@@ -115,9 +171,6 @@ func (p RunParams) Validate() error {
 	}
 	if p.Fork && p.Resume == "" {
 		return fail(ErrInvalid, "forking needs --resume: name the native session to branch from")
-	}
-	if p.Fork && !driver.Capabilities().Fork {
-		return fail(ErrInvalid, "%s cannot fork a session; use --from to copy its conversation instead", p.Engine)
 	}
 	if p.Workspace != "" && p.CreateWorkspace != "" {
 		return fail(ErrInvalid, "--workspace and --create-workspace cannot be combined")
@@ -128,10 +181,38 @@ func (p RunParams) Validate() error {
 	if p.Worktree != "" && p.Workspace == "" && p.CreateWorkspace == "" {
 		return fail(ErrInvalid, "--worktree needs --workspace or --create-workspace")
 	}
-	if err = engine.CheckEnv(p.Env); err != nil {
+	if err = engine.CheckEnv(p.Settings.Env); err != nil {
 		return fail(ErrInvalid, "%v", err)
 	}
-	return CheckText(p.Prompt)
+	if err = checkLabels(p.Settings.Labels); err != nil {
+		return err
+	}
+	if err = validateTurn(p.Turn); err != nil {
+		return err
+	}
+	// Refuse what the CLI cannot do now, not when the first turn starts: Run is where
+	// the host can still choose another engine. The same check is what Start does.
+	req := p.Settings.request(engine.Request{Resume: p.Resume, Fork: p.Fork, Images: p.Turn.Images})
+	if err = engine.Check(driver, req); err != nil {
+		return kindError{err, ErrInvalid}
+	}
+	return nil
+}
+
+// validateTurn checks what belongs to a turn and needs no engine.
+func validateTurn(t TurnSpec) error {
+	if err := engine.CheckEnv(t.Env); err != nil {
+		return fail(ErrInvalid, "%v", err)
+	}
+	for _, image := range t.Images {
+		if strings.TrimSpace(image) == "" || strings.ContainsRune(image, 0) {
+			return fail(ErrInvalid, "an image path is empty or contains NUL")
+		}
+	}
+	if err := checkLabels(t.Labels); err != nil {
+		return err
+	}
+	return CheckText(t.Prompt)
 }
 
 // CheckText refuses an empty or oversized prompt or message.
@@ -141,6 +222,19 @@ func CheckText(text string) error {
 	}
 	if len(text) > MaxText || strings.ContainsRune(text, 0) {
 		return fail(ErrInvalid, "text exceeds 1 MiB or contains NUL")
+	}
+	return nil
+}
+
+// checkLabels refuses labels that could not be listed or selected on.
+func checkLabels(labels map[string]string) error {
+	for key, value := range labels {
+		if key == "" {
+			return fail(ErrInvalid, "a label needs a name")
+		}
+		if strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
+			return fail(ErrInvalid, "label %q cannot contain = or NUL", key)
+		}
 	}
 	return nil
 }
@@ -168,7 +262,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	var opening []engine.Event
 	importedFrom, importPrompt := "", ""
 	if p.Import != nil {
-		rendered, events, notice := prepareImport(*p.Import, p.Prompt)
+		rendered, events, notice := prepareImport(*p.Import, p.Turn.Prompt)
 		opening = events
 		if len(opening) > 0 {
 			importedFrom, importPrompt = p.Import.From, rendered
@@ -196,11 +290,12 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		resumedFrom, forkedFrom, nativeID = "", p.Resume, ""
 	}
 	session := Session{
-		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Prompt), Engine: p.Engine,
-		CWD: dir, Workspace: workspaceName, Binary: binary, Model: p.Model, Effort: p.Effort, NativeID: nativeID,
+		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Turn.Prompt), Engine: p.Engine,
+		CWD: dir, Workspace: workspaceName, Binary: binary, NativeID: nativeID,
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
-		Env: p.Env, Queue: []Job{{Prompt: p.Prompt}},
+		SessionSettings: p.Settings,
+		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: p.Turn}},
 	}
 	if err = createSession(m.root, &session); err != nil {
 		return Session{}, err
@@ -313,9 +408,44 @@ func (m *Manager) NativeInUse(engineName, native string) error {
 	return m.refuseLiveResume(engineName, native, true)
 }
 
-// List returns every managed session, oldest first. Like Get, it recovers any session
-// whose worker has died.
-func (m *Manager) List(ctx context.Context) ([]Session, error) { return m.list() }
+// List returns managed sessions, oldest first, keeping those that match opts. An empty
+// opts returns all of them, archived ones included; unlike ListMerged there are no
+// collected rows to merge, so it never guesses. Like Get, it recovers any session whose
+// worker has died.
+func (m *Manager) List(ctx context.Context, opts ListOptions) ([]Session, error) {
+	sessions, err := m.list()
+	if err != nil {
+		return nil, err
+	}
+	sessions = slices.DeleteFunc(sessions, func(s Session) bool {
+		return (opts.Active && !s.active()) ||
+			(opts.Archived && !s.Archived) ||
+			(opts.Engine != "" && s.Engine != opts.Engine) ||
+			(opts.CWD != "" && !store.UnderDir(s.CWD, opts.CWD)) ||
+			(opts.Workspace != "" && s.Workspace != opts.Workspace) ||
+			!hasLabels(s.Labels, opts.Labels)
+	})
+	if opts.Limit > 0 && len(sessions) > opts.Limit {
+		sessions = sessions[:opts.Limit]
+	}
+	return sessions, nil
+}
+
+// active reports whether a session is running or waiting for an answer, the same rule
+// the merged list uses for collected rows.
+func (s Session) active() bool {
+	return s.Status == StatusInProgress || s.Status == StatusIncomplete && s.IncompleteReason == store.ReasonInputRequired
+}
+
+// hasLabels reports whether every wanted label is on the session with that value.
+func hasLabels(labels, wanted map[string]string) bool {
+	for key, value := range wanted {
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
+}
 
 func (m *Manager) list() ([]Session, error) {
 	entries, err := os.ReadDir(m.root)
@@ -382,27 +512,34 @@ func (m *Manager) Read(ctx context.Context, p ReadParams) (store.Transcript, err
 	return store.Transcript{Session: p.ID, Status: session.Status, TurnID: session.TurnID, Events: events, Next: next, Pending: pending}, nil
 }
 
-// SendParams is a message for a session. A Model or Effort changes the session from
+// SendParams is a message for a session. Change adjusts what the session asks for from
 // this message on, as Set does, and then the message cannot join a running turn.
 type SendParams struct {
-	ID     string
-	Text   string
-	Model  string
-	Effort string
-	// Env overrides the session's environment for the turn this message starts. A
-	// message steered into the running turn ignores it: that process is already up.
-	Env map[string]string
+	ID string
+	// Turn is the message and what belongs to its turn.
+	Turn TurnSpec
+	// Change names what this message changes about the session. Nil leaves the session
+	// as it is.
+	Change *SettingsChange
 }
 
-// Validate checks the message and what it switches.
+// Validate checks the message and what it changes. What the session's CLI can do is
+// checked by Send, which knows which engine the session runs.
 func (p SendParams) Validate() error {
-	if err := checkSwitch(p.Model, p.Effort); err != nil {
-		return err
+	if p.Change != nil {
+		if err := checkSwitch(valueOf(p.Change.Model), valueOf(p.Change.Effort)); err != nil {
+			return err
+		}
 	}
-	if err := engine.CheckEnv(p.Env); err != nil {
-		return fail(ErrInvalid, "%v", err)
+	return validateTurn(p.Turn)
+}
+
+// valueOf returns a change's value, or the empty string when it is left alone.
+func valueOf(field *string) string {
+	if field == nil {
+		return ""
 	}
-	return CheckText(p.Text)
+	return *field
 }
 
 // checkSwitch checks a model and effort without looking at the session's engine.
@@ -438,16 +575,22 @@ type SetParams struct {
 	Name   string
 	Model  string
 	Effort string
+	// Labels are merged into the session's: a value replaces the old one, and an empty
+	// value removes the key. A nil map changes nothing.
+	Labels map[string]string
 }
 
 // Set changes what the next turn and every one after it asks for. It sends no message.
 // Another engine cannot take over a native session, so there is no way to change that.
 // A name is display metadata, so it may change even after the session stopped.
 func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
-	if p.Name == "" && p.Model == "" && p.Effort == "" {
-		return Session{}, fail(ErrInvalid, "need --name, --model or --effort")
+	if p.Name == "" && p.Model == "" && p.Effort == "" && p.Labels == nil {
+		return Session{}, fail(ErrInvalid, "need --name, --model, --effort or --label")
 	}
 	if err := checkSwitch(p.Model, p.Effort); err != nil {
+		return Session{}, err
+	}
+	if err := checkLabels(p.Labels); err != nil {
 		return Session{}, err
 	}
 	name := ""
@@ -457,7 +600,23 @@ func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
 			return Session{}, fail(ErrInvalid, "the name is empty")
 		}
 	}
-	return m.applySwitch(p.ID, name, p.Model, p.Effort)
+	changed, err := m.applySwitch(p.ID, name, p.Model, p.Effort)
+	if err != nil || p.Labels == nil {
+		return changed, err
+	}
+	return update(m.root, p.ID, func(s *Session) error {
+		for key, value := range p.Labels {
+			if value == "" {
+				delete(s.Labels, key)
+				continue
+			}
+			if s.Labels == nil {
+				s.Labels = map[string]string{}
+			}
+			s.Labels[key] = value
+		}
+		return nil
+	})
 }
 
 func (m *Manager) applySwitch(id, name, model, effort string) (Session, error) {
@@ -486,10 +645,12 @@ func (m *Manager) applySwitch(id, name, model, effort string) (Session, error) {
 }
 
 // SendResult says what became of a message: steered into the running turn, queued as
-// the next one, or started because no worker was running.
+// the next one, or started because no worker was running. TurnID is the turn the
+// message belongs to, which Turn reads back.
 type SendResult struct {
-	ID   string `json:"id"`
-	Mode string `json:"mode"`
+	ID     string `json:"id"`
+	Mode   string `json:"mode"`
+	TurnID string `json:"turn_id,omitempty"`
 }
 
 // Send adds a message to the session, starting a worker if none is running.
@@ -509,13 +670,54 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 			return SendResult{}, err
 		}
 	}
-	switching := p.Model != "" || p.Effort != ""
-	if switching {
-		if _, err = m.applySwitch(p.ID, "", p.Model, p.Effort); err != nil {
-			return SendResult{}, err
+	driver, err := engine.Lookup(session.Engine)
+	if err != nil {
+		return SendResult{}, err
+	}
+	// What the session asks for from this message on, checked the way Start checks a
+	// request, so a host learns now rather than from a failed turn.
+	settings := session.SessionSettings
+	if p.Change != nil {
+		if p.Change.Model != nil {
+			settings.Model = *p.Change.Model
+		}
+		if p.Change.Effort != nil {
+			settings.Effort = *p.Change.Effort
+		}
+		if p.Change.SystemPrompt != nil {
+			settings.SystemPrompt = *p.Change.SystemPrompt
 		}
 	}
-	return m.enqueue(p.ID, p.Text, switching, p.Env)
+	req := settings.request(engine.Request{Resume: session.NativeID, Images: p.Turn.Images})
+	if err = engine.Check(driver, req); err != nil {
+		return SendResult{}, kindError{err, ErrInvalid}
+	}
+	switching := false
+	if p.Change != nil {
+		if p.Change.Model != nil || p.Change.Effort != nil {
+			switching = true
+		}
+		if p.Change.SystemPrompt != nil && *p.Change.SystemPrompt != session.SystemPrompt {
+			switching = true
+		}
+		if p.Change.Model != nil || p.Change.Effort != nil {
+			if _, err = m.applySwitch(p.ID, "", valueOf(p.Change.Model), valueOf(p.Change.Effort)); err != nil {
+				return SendResult{}, err
+			}
+		}
+		if p.Change.SystemPrompt != nil && *p.Change.SystemPrompt != session.SystemPrompt {
+			if _, err = update(m.root, p.ID, func(s *Session) error {
+				s.SystemPrompt = *p.Change.SystemPrompt
+				return nil
+			}); err != nil {
+				return SendResult{}, err
+			}
+		}
+	}
+	// A message that cannot join a running turn gets one of its own, and so does one
+	// that changes the session: the running process was started with the old settings.
+	queueOnly := switching || !p.Turn.Steerable()
+	return m.enqueue(p.ID, Job{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: p.Turn}, queueOnly)
 }
 
 // checkForkSource refuses a turn that would branch from a native session another
@@ -527,10 +729,6 @@ func (m *Manager) checkForkSource(s Session) error {
 	}
 	return err
 }
-
-// compactJob is the queue entry that stands for a compaction. A message cannot hold a
-// NUL, so it can never be one.
-const compactJob = "\x00compact"
 
 // Compact compacts the session's context through its CLI. It is a job in the queue like
 // a message: when a turn is running it waits for that turn, and never runs beside it.
@@ -551,12 +749,13 @@ func (m *Manager) Compact(ctx context.Context, id string) (SendResult, error) {
 	if session.NativeID == "" {
 		return SendResult{}, fail(ErrInvalid, "the session has no native ID yet; start the first turn before compacting")
 	}
-	return m.enqueue(id, compactJob, true, nil)
+	return m.enqueue(id, Job{TurnID: newTurnID(), Kind: JobCompact}, true)
 }
 
-// enqueue adds a job to the session's queue. A running worker takes it; text joins the
-// running turn unless queueOnly. With no worker, a new one starts.
-func (m *Manager) enqueue(id, text string, queueOnly bool, env map[string]string) (SendResult, error) {
+// enqueue adds a job to the session's queue. A running worker takes it; a message joins
+// the running turn unless queueOnly. With no worker, a new one starts. The job's TurnID
+// is assigned by the caller so Send can return it before the turn starts.
+func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error) {
 	session, err := readSession(m.root, id)
 	if err != nil {
 		return SendResult{}, err
@@ -565,8 +764,12 @@ func (m *Manager) enqueue(id, text string, queueOnly bool, env map[string]string
 		return SendResult{}, fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
 	}
 	mode := ""
-	if resp, err := request(m.root, id, message{Type: "input", Text: text, Queue: queueOnly, Env: env}); err == nil {
+	if resp, err := request(m.root, id, message{Type: "input", Queue: queueOnly, TurnID: job.TurnID, Kind: job.Kind, TurnSpec: job.TurnSpec}); err == nil {
 		mode = resp.Mode
+		if mode == "steered" && resp.TurnID != "" {
+			// The message joined a turn that already had an ID.
+			job.TurnID = resp.TurnID
+		}
 	}
 	if mode == "" {
 		// A fork without a native ID branches again on this turn, so its source gets the
@@ -582,7 +785,7 @@ func (m *Manager) enqueue(id, text string, queueOnly bool, env map[string]string
 			if s.Status == StatusCancelled {
 				return fail(ErrStopped, "session is cancelled")
 			}
-			s.Queue = append(s.Queue, Job{Prompt: text, Env: env})
+			s.Queue = append(s.Queue, job)
 			s.Status = StatusInProgress
 			s.Phase = PhaseStarting
 			s.Error = ""
@@ -595,7 +798,7 @@ func (m *Manager) enqueue(id, text string, queueOnly bool, env map[string]string
 		}
 		mode = "started"
 	}
-	return SendResult{ID: id, Mode: mode}, nil
+	return SendResult{ID: id, Mode: mode, TurnID: job.TurnID}, nil
 }
 
 // Archive puts a session away, or brings it back: an archived session stays out of the
@@ -653,8 +856,20 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 	if session, err = readSession(m.root, id); err != nil {
 		return Session{}, err
 	}
+	var cancelled *ActiveTurn
 	if session.Active != nil {
 		session.Active.Proc.Kill()
+		if session.Active.ID != "" {
+			active := *session.Active
+			cancelled = &active
+		}
+	}
+	if cancelled != nil {
+		// The turn's process is gone, and no worker is left to report it.
+		_ = appendTurnResult(m.root, id, TurnResult{
+			ID: cancelled.ID, N: cancelled.N, Status: StatusCancelled,
+			Started: cancelled.Started, Finished: time.Now().UTC(),
+		})
 	}
 	return update(m.root, id, func(s *Session) error {
 		// Written before the status is saved: a reader that sees the session cancelled
@@ -665,6 +880,82 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 		s.cancel()
 		return nil
 	})
+}
+
+// Cancel ends one turn and leaves the session usable: turns queued behind it still run,
+// and a later message continues the same conversation. The turn's result is saved, so it
+// can be read after a restart too. A turn that has already finished is returned as it
+// ended; a turn that never existed is ErrNotFound.
+func (m *Manager) Cancel(ctx context.Context, id, turnID string) (TurnResult, error) {
+	if turnID == "" {
+		return TurnResult{}, fail(ErrInvalid, "a turn ID is required")
+	}
+	if resp, err := request(m.root, id, message{Type: "cancel", TurnID: turnID}); err == nil {
+		if resp.Turn != nil {
+			return *resp.Turn, nil
+		}
+		return TurnResult{}, errors.New("the worker returned no turn result")
+	} else {
+		dir, dirErr := sessionDir(m.root, id)
+		if dirErr != nil {
+			return TurnResult{}, dirErr
+		}
+		if workerLive(dir) {
+			return TurnResult{}, fmt.Errorf("cannot reach the running worker: %w", err)
+		}
+	}
+	// No worker is alive, but the turn's CLI may be, and a queued turn is still queued.
+	session, err := readSession(m.root, id)
+	if err != nil {
+		return TurnResult{}, err
+	}
+	if session.Active != nil && session.Active.ID == turnID {
+		session.Active.Proc.Kill()
+		result := TurnResult{
+			ID: turnID, N: session.Active.N, Status: StatusCancelled,
+			Started: session.Active.Started, Finished: time.Now().UTC(),
+		}
+		if err = appendTurnResult(m.root, id, result); err != nil {
+			return TurnResult{}, err
+		}
+		status := StatusCompleted
+		if len(session.Queue) > 0 {
+			status = StatusInProgress
+		}
+		if _, err = update(m.root, id, func(s *Session) error {
+			s.Active, s.Phase = nil, ""
+			if s.Status != StatusCancelled {
+				s.Status, s.Error = status, ""
+			}
+			return nil
+		}); err != nil {
+			return TurnResult{}, err
+		}
+		if status == StatusInProgress {
+			if err = m.spawnWorker(id); err != nil {
+				return TurnResult{}, err
+			}
+		}
+		return result, nil
+	}
+	for i, job := range session.Queue {
+		if job.TurnID != turnID {
+			continue
+		}
+		result := TurnResult{ID: turnID, Status: StatusCancelled, Finished: time.Now().UTC(), Labels: job.Labels}
+		if err = appendTurnResult(m.root, id, result); err != nil {
+			return TurnResult{}, err
+		}
+		_, err = update(m.root, id, func(s *Session) error {
+			s.Queue = append(s.Queue[:i], s.Queue[i+1:]...)
+			if s.Status == StatusInProgress && s.Active == nil && len(s.Queue) == 0 {
+				s.Status = StatusCompleted
+			}
+			return nil
+		})
+		return result, err
+	}
+	return TurnResult{}, fail(ErrNotFound, "session %s has no turn %s", id, turnID)
 }
 
 // appendNotice adds a transcript entry when no worker is running to write it.

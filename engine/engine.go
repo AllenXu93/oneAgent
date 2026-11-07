@@ -86,8 +86,9 @@ type Request struct {
 	// NoTools and Fork fail before the CLI starts if the driver cannot honor them.
 	NoTools bool
 	Fork    bool // branch from Resume into a new native session
-	// ExtraArgs go after the driver's own arguments. They come from a host's code, for a
-	// flag only that host knows about, and never from a cross-machine command.
+	// ExtraArgs go after the driver's own arguments, for a flag that belongs to the
+	// CLI rather than to a turn. A driver sets them itself; the session layer does not
+	// expose them, and they never come from a cross-machine command.
 	ExtraArgs []string
 	// Hold keeps the CLI alive after the turn's result, with Turn.Held as the way to
 	// reach it. It needs attached mode and a driver that declares Compact, and refuses
@@ -237,6 +238,30 @@ type Attacher interface {
 	// AttachArgs returns the arguments after the binary that open session id. It may
 	// ask the CLI about the session, such as whether it is a live background job.
 	AttachArgs(ctx context.Context, bin, id string) ([]string, error)
+}
+
+// requestCapabilities lets a driver adjust what it can do for one request, for a mode
+// that carries support the driver does not have on its own.
+type requestCapabilities interface {
+	RequestCapabilities(Request) Capabilities
+}
+
+// CapabilitiesFor is what a driver can do for this request. Most drivers answer the
+// same as Capabilities; a host checking a request before sending it uses this, so it
+// agrees with what Start will accept.
+func CapabilitiesFor(d Driver, req Request) Capabilities {
+	if rc, ok := d.(requestCapabilities); ok {
+		return rc.RequestCapabilities(req)
+	}
+	return d.Capabilities()
+}
+
+// Check says whether a driver would run this request. It is the same check Start
+// makes, so a manager can refuse a request before it starts a worker, and the two
+// answers cannot drift apart.
+func Check(d Driver, req Request) error {
+	_, err := checkRequest(d, CapabilitiesFor(d, req), req)
+	return err
 }
 
 // checkRequest refuses what a driver cannot honor and returns the request with its

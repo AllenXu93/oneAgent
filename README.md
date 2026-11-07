@@ -94,12 +94,14 @@ WantedBy=default.target
 ## 嵌入其他 Go 程序
 
 ```go
+// worker 重新执行的就是这个二进制；必须在解析自己的参数之前
+session.ServeWorkerIfRequested()
+
 // myhost agent ...，Main 收到的是 run、session ... 这些命令
-cli.SelfArgs = []string{"agent"}
 os.Exit(cli.Main(os.Args[2:], os.Stdout, os.Stderr))
 
 // 在常驻进程里采集；Sink 实现 store.Sink，比如发给自己的服务端；不带数据库驱动
-err := daemon.Run(ctx, daemon.Options{Config: cfg, WorkerArgs: []string{"agent", "__worker"}, Sink: sink, Log: os.Stderr})
+err := daemon.Run(ctx, daemon.Options{Config: cfg, Sink: sink, Log: os.Stderr})
 ```
 
 仓库是私有的，引用方需要设置 `GOPRIVATE=github.com/AllenXu93/oneAgent`。

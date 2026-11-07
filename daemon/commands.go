@@ -59,12 +59,24 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 			break
 		}
 		result, err = d.sessions.Run(ctx, session.RunParams{
-			Engine: command.Engine, CWD: command.CWD, Model: command.Model, Effort: command.Effort,
-			Resume: command.Resume, Fork: command.Fork, Force: command.Force, Name: command.Name, Prompt: command.Prompt,
-			Workspace: command.Workspace, CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
+			Engine: command.Engine, CWD: command.CWD, Resume: command.Resume, Fork: command.Fork,
+			Force: command.Force, Name: command.Name, Workspace: command.Workspace,
+			CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
+			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
+			Turn:     session.TurnSpec{Prompt: command.Prompt},
 		})
 	case "send":
-		result, err = d.sessions.Send(ctx, session.SendParams{ID: command.ID, Text: command.Text, Model: command.Model, Effort: command.Effort})
+		send := session.SendParams{ID: command.ID, Turn: session.TurnSpec{Prompt: command.Text}}
+		if command.Model != "" {
+			send.Change = &session.SettingsChange{Model: &command.Model}
+		}
+		if command.Effort != "" {
+			if send.Change == nil {
+				send.Change = &session.SettingsChange{}
+			}
+			send.Change.Effort = &command.Effort
+		}
+		result, err = d.sessions.Send(ctx, send)
 	case "compact":
 		result, err = d.sessions.Compact(ctx, command.ID)
 	case "stop":

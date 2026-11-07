@@ -24,8 +24,12 @@ type ListOptions struct {
 	CWD string
 	// Workspace keeps only sessions that belong to this named workspace.
 	Workspace string
-	// Archived keeps only archived sessions; without it they are left out.
+	// Archived keeps only archived sessions; without it they are left out (List keeps
+	// every session until it is asked for archived ones).
 	Archived bool
+	// Labels keeps only managed sessions carrying all of these labels with these
+	// values. Collected sessions have none.
+	Labels map[string]string
 }
 
 // ListMerged returns the managed sessions together with the sessions collected into
@@ -69,7 +73,8 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 			(opts.Archived != row.Archived) ||
 			(opts.Engine != "" && row.Engine != opts.Engine) ||
 			(opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD)) ||
-			(opts.Workspace != "" && row.Workspace != opts.Workspace)
+			(opts.Workspace != "" && row.Workspace != opts.Workspace) ||
+			!hasLabels(row.Labels, opts.Labels)
 	})
 	slices.SortStableFunc(rows, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
 	total := len(rows)
@@ -102,6 +107,7 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 		// Either side can have put it away; only clearing both brings it back.
 		row.Archived = row.Archived || s.Archived
 		row.Title = firstOf(s.Name, s.Title, row.Title)
+		row.Labels = s.Labels
 		row.Effort = firstOf(row.Effort, s.EffortUsed, s.Effort)
 		if s.Workspace != "" {
 			row.Workspace = s.Workspace
@@ -120,7 +126,7 @@ func rowOf(s Session) store.Session {
 		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
 		Model: firstOf(s.ModelUsed, s.Model), Effort: firstOf(s.EffortUsed, s.Effort),
 		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,
-		Archived: s.Archived,
+		Archived: s.Archived, Labels: s.Labels,
 	}
 	row.Address = row.Ref.String()
 	return row

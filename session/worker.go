@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 const (
@@ -55,12 +56,25 @@ type worker struct {
 	// logged counts inputs already in the transcript that became queued turns.
 	logged map[string]int
 
-	mu       sync.Mutex
-	active   *engine.Turn
-	ran      bool
-	stopping bool
-	closing  bool
-	lastErr  error
+	mu     sync.Mutex
+	active *engine.Turn
+	// activeID names the running turn, and turnCancel ends it on request. turnDone
+	// closes once its result is saved, so a cancel can answer with it.
+	activeID   string
+	turnCancel context.CancelFunc
+	turnDone   chan struct{}
+	// cancelled is the turn a cancel asked to end; its result is reported as cancelled
+	// whatever the CLI said when it died. timedOut is the turn a deadline ended, reported
+	// as incomplete with kind timeout.
+	cancelled string
+	timedOut  string
+	ran       bool
+	stopping  bool
+	closing   bool
+	lastErr   error
+	// lastTimeout says the last turn ended at its deadline, so a session with nothing
+	// else queued rests incomplete rather than failed.
+	lastTimeout bool
 }
 
 // WorkerParams says which session a worker process serves.
@@ -72,8 +86,8 @@ type WorkerParams struct {
 }
 
 // ServeWorker is the body of a worker process: it runs the session's queued turns and
-// returns when the queue is empty. The entry point starts it for the arguments in
-// Options.WorkerArgs. A second worker for the same session returns at once.
+// returns when the queue is empty. ServeWorkerIfRequested runs it for a process the
+// manager started. A second worker for the same session returns at once.
 func ServeWorker(ctx context.Context, p WorkerParams) error {
 	root, err := stateDir(p.StateDir)
 	if err != nil {
@@ -259,21 +273,33 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 		case len(s.Queue) > 0:
 			s.Turns++
 			job := s.Queue[0]
-			turn := ActiveTurn{N: s.Turns, ID: newTurnID(), Prompt: job.Prompt, Send: s.ImportPrompt, Env: job.Env}
+			turnID := job.TurnID
+			if turnID == "" {
+				// A job queued before turns had IDs, or by an older manager.
+				turnID = newTurnID()
+			}
+			turn := ActiveTurn{
+				N: s.Turns, ID: turnID, Kind: job.Kind, TurnSpec: job.TurnSpec,
+				Send: s.ImportPrompt, Started: time.Now().UTC(),
+			}
 			s.Queue, s.ImportPrompt = s.Queue[1:], ""
 			s.Active = &turn
 			s.TurnID = turn.ID
 			copied := turn
 			active = &copied
 		case w.ran || s.Status == StatusInProgress:
-			if w.lastErr != nil {
-				s.Status, s.Error = StatusFailed, w.lastErr.Error()
-			} else {
-				s.Status, s.Error = StatusCompleted, ""
+			switch {
+			case w.lastTimeout:
+				// The deadline ended the turn; the session itself is still usable.
+				s.Status, s.Error, s.IncompleteReason = StatusIncomplete, "", store.ReasonTimeout
+			case w.lastErr != nil:
+				s.Status, s.Error, s.IncompleteReason = StatusFailed, w.lastErr.Error(), ""
+			default:
+				s.Status, s.Error, s.IncompleteReason = StatusCompleted, "", ""
 			}
 		}
 		if active != nil {
-			s.Status, s.Error, s.Phase = StatusInProgress, "", ""
+			s.Status, s.Error, s.Phase, s.IncompleteReason = StatusInProgress, "", "", ""
 			s.WorkerPID = os.Getpid()
 		}
 		// The turn runs with what the session says now, so a switch between turns applies.
@@ -292,8 +318,13 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
 	env := engine.MergeEnv(engine.AgentEnv(), session.Env, active.Env)
-	req := engine.Request{Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort, Resume: session.NativeID, Prompt: active.Prompt, Env: env, Dir: dir, Name: session.Name}
-	compact := active.Prompt == compactJob
+	req := engine.Request{
+		Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort,
+		Resume: session.NativeID, Prompt: active.Prompt, Env: env, Dir: dir, Name: session.Name,
+		SystemPrompt: session.SystemPrompt, Images: active.Images, NoTools: session.NoTools,
+	}
+	// A job queued before jobs had a kind still says so with its prompt.
+	compact := active.Kind == JobCompact || active.Prompt == compactJob
 	switch {
 	case compact:
 		req.Prompt = ""
@@ -316,6 +347,29 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.logMu.Lock()
 	w.turn, w.turnID, w.seq, w.skip = active.N, active.ID, 0, skip
 	w.logMu.Unlock()
+	// A turn gets its own context so cancel can end it without ending the worker.
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	defer cancelTurn()
+	done := make(chan struct{})
+	w.mu.Lock()
+	w.activeID, w.turnCancel, w.turnDone, w.cancelled = active.ID, cancelTurn, done, ""
+	w.mu.Unlock()
+	// The deadline ends the turn even when no host is watching. It is saved with the
+	// turn, so a takeover worker honors the same time.
+	if !active.Deadline.IsZero() {
+		timer := time.AfterFunc(time.Until(active.Deadline), func() {
+			w.mu.Lock()
+			if w.activeID == active.ID {
+				w.timedOut = active.ID
+			}
+			cancel := w.turnCancel
+			w.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+		})
+		defer timer.Stop()
+	}
 	if req.Adopt == nil && !compact && !w.takeLogged(active.Prompt) {
 		w.event(engine.Event{Type: engine.TypeUser, Text: active.Prompt})
 	}
@@ -339,7 +393,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 				})
 			},
 		}
-		turn, err := w.start(ctx, compact, req, sink)
+		turn, err := w.start(turnCtx, compact, req, sink)
 		if err != nil {
 			result.Err = err
 		} else {
@@ -350,12 +404,29 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		}
 	}
 	w.mu.Lock()
-	w.active = nil
+	cancelled := w.cancelled == active.ID
+	timedOut := w.timedOut == active.ID
+	w.active, w.activeID, w.turnCancel = nil, "", nil
+	w.timedOut = ""
 	w.ran = true
 	stopping := w.stopping
+	// A cancelled turn is not a failure of the session: the next message continues it.
+	// Neither is one that reached its deadline.
 	w.lastErr = result.Err
+	w.lastTimeout = timedOut
+	if cancelled || timedOut {
+		w.lastErr = nil
+	}
 	w.mu.Unlock()
-	if result.Err != nil && !stopping {
+	// Saved before the session says the turn ended: a host that sees it resting can
+	// read the result. Closing done tells a waiting cancel that it is there.
+	status, kind := turnStatus(active, result, cancelled, timedOut, stopping)
+	w.saveTurnResult(turnResultOf(active, result, status, kind))
+	w.mu.Lock()
+	w.turnDone = nil
+	w.mu.Unlock()
+	close(done)
+	if result.Err != nil && !stopping && !cancelled && !timedOut {
 		w.event(engine.Event{Type: engine.TypeError, Text: result.Err.Error()})
 	}
 	var used string
@@ -402,6 +473,13 @@ func (w *worker) markLogged(text string) {
 		w.logged = map[string]int{}
 	}
 	w.logged[text]++
+}
+
+// saveTurnResult records what a finished turn did, for a host that sent its message.
+func (w *worker) saveTurnResult(result TurnResult) {
+	if err := appendTurnResult(w.root, w.id, result); err != nil {
+		fmt.Fprintln(w.stderr, "save turn result:", err)
+	}
 }
 
 func (w *worker) save(what string, change func(*Session)) {
@@ -464,7 +542,9 @@ func (w *worker) handle(conn net.Conn) {
 	var resp reply
 	switch req.Type {
 	case "input":
-		resp = w.input(req.Text, req.Queue, req.Env)
+		resp = w.input(req)
+	case "cancel":
+		resp = w.cancelTurn(req.TurnID)
 	case "stop":
 		w.stop()
 		select {
@@ -482,26 +562,30 @@ func (w *worker) handle(conn net.Conn) {
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-func (w *worker) input(text string, queueOnly bool, env map[string]string) reply {
+func (w *worker) input(req message) reply {
+	turnID := req.TurnID
+	if turnID == "" {
+		turnID = newTurnID()
+	}
 	w.mu.Lock()
 	if w.closing {
 		w.mu.Unlock()
 		return reply{Retry: true}
 	}
-	turn := w.active
+	turn, activeID := w.active, w.activeID
 	w.mu.Unlock()
 	logged := false
-	// A steered message joins the process already running, so no environment given for
-	// it can take effect; such a message waits for a turn of its own instead.
-	if turn != nil && turn.Steer != nil && !queueOnly && len(env) == 0 {
+	// A steered message joins the process already running, so anything that belongs to
+	// its turn alone cannot take effect; such a message waits for a turn of its own.
+	if turn != nil && turn.Steer != nil && !req.Queue && req.Kind != JobCompact && req.TurnSpec.Steerable() {
 		// Record it first, or the CLI's answer can land in the transcript before it.
-		w.event(engine.Event{Type: engine.TypeUser, Text: text})
+		w.event(engine.Event{Type: engine.TypeUser, Text: req.Prompt})
 		logged = true
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		err := turn.Steer(ctx, text)
+		err := turn.Steer(ctx, req.Prompt)
 		cancel()
 		if err == nil {
-			return reply{Mode: "steered"}
+			return reply{Mode: "steered", TurnID: activeID}
 		}
 	}
 	// Steering failed or is unsupported: this becomes the next turn.
@@ -511,13 +595,86 @@ func (w *worker) input(text string, queueOnly bool, env map[string]string) reply
 		return reply{Retry: true}
 	}
 	if logged {
-		w.markLogged(text)
+		w.markLogged(req.Prompt)
 	}
 	if _, err := update(w.root, w.id, func(s *Session) error {
-		s.Queue = append(s.Queue, Job{Prompt: text, Env: env})
+		s.Queue = append(s.Queue, Job{TurnID: turnID, Kind: req.Kind, TurnSpec: req.TurnSpec})
 		return nil
 	}); err != nil {
 		return reply{Error: err.Error()}
 	}
-	return reply{Mode: "queued"}
+	return reply{Mode: "queued", TurnID: turnID}
+}
+
+// cancelTurn ends one turn: the running one, or one still in the queue. The session
+// keeps running, and the turns after it still run. It answers with the saved result.
+func (w *worker) cancelTurn(turnID string) reply {
+	if turnID == "" {
+		return reply{Error: "a turn ID is required"}
+	}
+	w.mu.Lock()
+	if w.closing {
+		w.mu.Unlock()
+		return reply{Retry: true}
+	}
+	running := w.activeID == turnID && w.turnDone != nil
+	cancel, done := w.turnCancel, w.turnDone
+	if running {
+		w.cancelled = turnID
+	}
+	w.mu.Unlock()
+	if running {
+		if cancel != nil {
+			cancel()
+		}
+		select {
+		case <-done:
+		case <-time.After(stopWait):
+			return reply{Error: "the turn has not stopped yet; read it later"}
+		}
+		return reply{Turn: w.savedTurn(turnID)}
+	}
+	// Not running: it may still be waiting in the queue.
+	var removed bool
+	var result TurnResult
+	session, err := update(w.root, w.id, func(s *Session) error {
+		for i, job := range s.Queue {
+			if job.TurnID == turnID {
+				s.Queue = append(s.Queue[:i], s.Queue[i+1:]...)
+				removed = true
+				result = TurnResult{ID: turnID, Status: StatusCancelled, Finished: time.Now().UTC(), Labels: job.Labels}
+				return nil
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return reply{Error: err.Error()}
+	}
+	if !removed {
+		// It may have finished just before this arrived; cancelling it twice is not an
+		// error if its result is there.
+		if result := w.savedTurn(turnID); result != nil {
+			return reply{Turn: result}
+		}
+		return reply{Error: "no running or queued turn " + turnID}
+	}
+	if err := appendTurnResult(w.root, w.id, result); err != nil {
+		return reply{Error: err.Error()}
+	}
+	return reply{Turn: &result, Session: &session}
+}
+
+// savedTurn reads back a result that was just written.
+func (w *worker) savedTurn(turnID string) *TurnResult {
+	results, err := readTurnResults(w.root, w.id)
+	if err != nil {
+		return nil
+	}
+	for i := len(results) - 1; i >= 0; i-- {
+		if results[i].ID == turnID {
+			return &results[i]
+		}
+	}
+	return nil
 }
