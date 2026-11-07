@@ -79,6 +79,13 @@ type SessionSettings struct {
 	Effort       string
 	SystemPrompt string
 	NoTools      bool
+	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
+	// way to set one. Zero leaves the CLI's default alone.
+	ToolTimeout time.Duration
+	// Degrade lets a driver without system prompts or images approximate them instead of
+	// refusing: the system prompt becomes text at the front of the first prompt, and
+	// images become a list of their paths at the end.
+	Degrade bool
 	// Env is the environment every turn of the session starts with. A turn can override
 	// entries of its own.
 	Env map[string]string
@@ -92,6 +99,7 @@ type SessionSettings struct {
 func (s SessionSettings) request(req engine.Request) engine.Request {
 	req.Model, req.Effort = s.Model, s.Effort
 	req.SystemPrompt, req.NoTools = s.SystemPrompt, s.NoTools
+	req.ToolTimeout, req.Degrade = s.ToolTimeout, s.Degrade
 	return req
 }
 
@@ -139,11 +147,17 @@ type SettingsChange struct {
 	Model        *string
 	Effort       *string
 	SystemPrompt *string
+	// ToolTimeout sets the session's tool timeout from this turn on. A different value
+	// gives the message a turn of its own, so it runs with it.
+	ToolTimeout *time.Duration
+	// Degrade turns approximation on for the session from this turn on.
+	Degrade *bool
 }
 
 // changed reports whether this change has anything to change.
 func (c *SettingsChange) changed() bool {
-	return c != nil && (c.Model != nil || c.Effort != nil || c.SystemPrompt != nil)
+	return c != nil && (c.Model != nil || c.Effort != nil || c.SystemPrompt != nil ||
+		c.ToolTimeout != nil || c.Degrade != nil)
 }
 
 // RunParams describes a new session. Resume continues a native session as a new
@@ -212,11 +226,15 @@ func (p RunParams) Validate() error {
 	if err = checkLabels(p.Settings.Labels); err != nil {
 		return err
 	}
+	if p.Settings.ToolTimeout < 0 {
+		return fail(ErrInvalid, "the tool timeout cannot be negative")
+	}
 	if err = validateTurn(p.Turn); err != nil {
 		return err
 	}
 	// Refuse what the CLI cannot do now, not when the first turn starts: Run is where
-	// the host can still choose another engine. The same check is what Start does.
+	// the host can still choose another engine. The same check is what Start does, and
+	// Degrade is part of the request, so a driver that can approximate is not refused.
 	req := p.Settings.request(engine.Request{
 		Resume: p.Resume, Fork: p.Fork, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
 	})
@@ -584,6 +602,9 @@ func (p SendParams) Validate() error {
 		if err := checkSwitch(valueOf(p.Change.Model), valueOf(p.Change.Effort)); err != nil {
 			return err
 		}
+		if p.Change.ToolTimeout != nil && *p.Change.ToolTimeout < 0 {
+			return fail(ErrInvalid, "the tool timeout cannot be negative")
+		}
 	}
 	return validateTurn(p.Turn)
 }
@@ -732,15 +753,33 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	// What the session asks for from this message on, checked the way Start checks a
 	// request, so a host learns now rather than from a failed turn.
 	settings := session.SessionSettings
+	switching := false
 	if p.Change != nil {
 		if p.Change.Model != nil {
+			switching = true
 			settings.Model = *p.Change.Model
 		}
 		if p.Change.Effort != nil {
+			switching = true
 			settings.Effort = *p.Change.Effort
 		}
 		if p.Change.SystemPrompt != nil {
 			settings.SystemPrompt = *p.Change.SystemPrompt
+			if *p.Change.SystemPrompt != session.SystemPrompt {
+				switching = true
+			}
+		}
+		if p.Change.ToolTimeout != nil {
+			settings.ToolTimeout = *p.Change.ToolTimeout
+			if *p.Change.ToolTimeout != session.ToolTimeout {
+				switching = true
+			}
+		}
+		if p.Change.Degrade != nil {
+			settings.Degrade = *p.Change.Degrade
+			if *p.Change.Degrade != session.Degrade {
+				switching = true
+			}
 		}
 	}
 	req := settings.request(engine.Request{
@@ -749,22 +788,23 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	if err = engine.Check(driver, req); err != nil {
 		return SendResult{}, kindError{err, ErrInvalid}
 	}
-	switching := false
-	if p.Change != nil {
-		if p.Change.Model != nil || p.Change.Effort != nil {
-			switching = true
+	if switching {
+		if _, err = m.applySwitch(p.ID, "", valueOf(p.Change.Model), valueOf(p.Change.Effort)); err != nil {
+			return SendResult{}, err
 		}
-		if p.Change.SystemPrompt != nil && *p.Change.SystemPrompt != session.SystemPrompt {
-			switching = true
-		}
-		if p.Change.Model != nil || p.Change.Effort != nil {
-			if _, err = m.applySwitch(p.ID, "", valueOf(p.Change.Model), valueOf(p.Change.Effort)); err != nil {
-				return SendResult{}, err
-			}
-		}
-		if p.Change.SystemPrompt != nil && *p.Change.SystemPrompt != session.SystemPrompt {
+		if p.Change.SystemPrompt != nil && *p.Change.SystemPrompt != session.SystemPrompt ||
+			p.Change.ToolTimeout != nil && *p.Change.ToolTimeout != session.ToolTimeout ||
+			p.Change.Degrade != nil && *p.Change.Degrade != session.Degrade {
 			if _, err = update(m.root, p.ID, func(s *Session) error {
-				s.SystemPrompt = *p.Change.SystemPrompt
+				if p.Change.SystemPrompt != nil {
+					s.SystemPrompt = *p.Change.SystemPrompt
+				}
+				if p.Change.ToolTimeout != nil {
+					s.ToolTimeout = *p.Change.ToolTimeout
+				}
+				if p.Change.Degrade != nil {
+					s.Degrade = *p.Change.Degrade
+				}
 				return nil
 			}); err != nil {
 				return SendResult{}, err

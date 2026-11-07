@@ -59,7 +59,7 @@ func environment(t *testing.T, installed ...string) string {
 	t.Helper()
 	bin, marksFile := t.TempDir(), filepath.Join(t.TempDir(), "marks")
 	for _, name := range installed {
-		script := "#!/bin/sh\necho '" + name + " 1.2'\n"
+		script := "#!/bin/sh\necho '" + name + " 1.2.0'\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +90,7 @@ func TestList(t *testing.T) {
 	if err != nil || len(infos) != 2 {
 		t.Fatalf("installed = %+v, %v", infos, err)
 	}
-	if old := find(infos, "toolold"); old == nil || old.Version != "toolold 1.2" || !filepath.IsAbs(old.Path) || old.Latest != "" {
+	if old := find(infos, "toolold"); old == nil || old.Version != "1.2.0" || !filepath.IsAbs(old.Path) || old.Latest != "" {
 		t.Fatalf("toolold = %+v", old)
 	}
 

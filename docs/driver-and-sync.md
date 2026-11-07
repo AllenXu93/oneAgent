@@ -71,7 +71,11 @@ type Capabilities struct {
 func Register(d Driver)
 func Lookup(id string) (Driver, error)
 func All() []Driver
-func Detect(d Driver, override string) (Detection, error)  // 路径和版本
+type DetectParams struct {
+    Override string
+    Env      []string // 空 = AgentEnv()，不把宿主自己的凭据交给 CLI
+}
+func Detect(d Driver, p DetectParams) (Detection, error)  // 路径，版本取输出里第一个 x.y.z
 ```
 
 `Register` 是公开的，宿主可以注册自己的驱动。

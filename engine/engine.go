@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -94,6 +95,14 @@ type Request struct {
 	// reach it. It needs attached mode and a driver that declares Compact, and refuses
 	// NoTools and Fork.
 	Hold bool
+	// Degrade lets a driver without system prompts or images approximate them instead
+	// of refusing. A system prompt becomes a [system] block at the front of the prompt,
+	// on a new native session only, and images become a list of their paths at the end.
+	// Without it those requests return ErrUnsupported, as before.
+	Degrade bool
+	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
+	// way to set one. Zero leaves the CLI's default alone.
+	ToolTimeout time.Duration
 }
 
 // Sink receives a running turn's output. Unset callbacks are skipped.
@@ -172,22 +181,35 @@ const (
 
 // Capabilities declares what a driver can do.
 type Capabilities struct {
-	Steer        SteerMode
-	Fork         bool
-	SystemPrompt bool
-	NoTools      bool
-	Images       bool
-	Efforts      []string // the reasoning efforts this CLI accepts
-	ModelSwitch  bool     // the next turn of a session can use another model
-	Compact      bool     // the driver implements Compactor
+	Steer        SteerMode `json:"steer"`
+	Fork         bool      `json:"fork"`
+	SystemPrompt bool      `json:"system_prompt"`
+	NoTools      bool      `json:"no_tools"`
+	Images       bool      `json:"images"`
+	Efforts      []string  `json:"efforts"` // the reasoning efforts this CLI accepts
+	ModelSwitch  bool      `json:"model_switch"`
+	Compact      bool      `json:"compact"` // the driver implements Compactor
 }
+
+// The values of Model.Reasoning. Driven by what a CLI's catalog says, never guessed
+// from a model's name: empty is also unknown, but a host reading older data has no
+// way to tell an empty list of efforts from a field the writer did not know about.
+const (
+	ReasoningSupported   = "supported"
+	ReasoningUnsupported = "unsupported"
+	ReasoningUnknown     = "unknown"
+)
 
 // Model is one entry of a Catalog.
 type Model struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name,omitempty"`
-	Efforts []string `json:"efforts,omitempty"` // empty when unknown
-	Images  bool     `json:"images,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	// Efforts is empty when the CLI says nothing. Reasoning says whether the model can
+	// think at all, so an empty Efforts can be read correctly. It has no omitempty: an
+	// empty string is the honest unknown of a writer that does not know the field.
+	Efforts   []string `json:"efforts,omitempty"`
+	Reasoning string   `json:"reasoning"`
+	Images    bool     `json:"images,omitempty"`
 }
 
 // Catalog lists the models a CLI offers. Source is cli, config, builtin or unavailable.
@@ -217,6 +239,22 @@ func checkCompact(d Driver, req Request) (Request, error) {
 // Each directory holds one folder per skill, with a SKILL.md in it.
 type SkillLister interface {
 	SkillDirs(home string) []string
+}
+
+// ProjectSkillLister is optional: a driver whose CLI also looks for skills in the
+// project it runs in. A host writes a skill there instead of teaching it about one CLI's
+// directory layout.
+type ProjectSkillLister interface {
+	ProjectSkillDirs(cwd string) []string
+}
+
+// ProjectSkillDirs returns the project directories a driver's CLI reads skills from,
+// or nil when the driver does not say.
+func ProjectSkillDirs(d Driver, cwd string) []string {
+	if lister, ok := d.(ProjectSkillLister); ok {
+		return lister.ProjectSkillDirs(cwd)
+	}
+	return nil
 }
 
 // Driver adapts one agent CLI. All drivers run without approvals for now. A later
@@ -278,9 +316,9 @@ func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 		err = refuse("forking")
 	case req.Fork && req.Resume == "":
 		err = fmt.Errorf("%w: forking needs Resume", ErrUnsupported)
-	case req.SystemPrompt != "" && !caps.SystemPrompt:
+	case req.SystemPrompt != "" && !caps.SystemPrompt && !req.Degrade:
 		err = refuse("system prompts")
-	case len(req.Images) > 0 && !caps.Images:
+	case len(req.Images) > 0 && !caps.Images && !req.Degrade:
 		err = refuse("images")
 	case req.Hold && (!caps.Compact || req.NoTools || req.Fork):
 		err = refuse("holding this turn open")
@@ -292,6 +330,27 @@ func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 	if err != nil {
 		return req, err
 	}
+	if req.Degrade {
+		req = degradeRequest(req, caps)
+	}
 	req.Effort, err = MapEffort(d, req.Effort)
 	return req, err
+}
+
+// degradeRequest turns what the driver cannot take into prompt text. A system prompt
+// goes first, and only on the first turn of a new native session: a resumed or forked
+// conversation already has its own history, and repeating the prompt would be new
+// input. Image paths go last, where a CLI that can open files may still read them.
+func degradeRequest(req Request, caps Capabilities) Request {
+	if req.SystemPrompt != "" && !caps.SystemPrompt {
+		if req.Resume == "" {
+			req.Prompt = "[system]\n" + req.SystemPrompt + "\n[/system]\n\n" + req.Prompt
+		}
+		req.SystemPrompt = ""
+	}
+	if len(req.Images) > 0 && !caps.Images {
+		req.Prompt += "\n\nLocal image files:\n- " + strings.Join(req.Images, "\n- ")
+		req.Images = nil
+	}
+	return req
 }

@@ -20,8 +20,11 @@
 | 字段 | 语义 |
 |---|---|
 | `machine` | 机器名，`Ref` 的一部分 |
-| `clis[]` | `{cli, name, installed, path, version}` |
-| `models{}` | 每个 engine 的 `Catalog`：`{models, default, source}` |
+| `clis[]` | `{cli, name, installed, path, version, capabilities, error}` |
+| `clis[].capabilities` | 这个 CLI 的驱动能力：steer、fork、系统提示词、无工具、图片、effort 列表、能否换模型、能否压缩 |
+| `clis[].error` | 这个 CLI 采集失败的原因；其他 CLI 照常上报 |
+| `models{}` | 每个 engine 的 `Catalog`：`{models, default, source}`；模型的 `reasoning` 是 `supported` / `unsupported` / `unknown`，`unknown` 时使用方退回 `capabilities.efforts` |
+| `skills{}` | 每个 engine 的技能，`{name, description, body, path}`；只在请求技能时上报 |
 | `updated_at` | 最近心跳；超过 1 分钟算离线 |
 
 ### 1.2 Session

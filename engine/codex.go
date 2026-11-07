@@ -78,7 +78,11 @@ func (codexDriver) Models(ctx context.Context, bin string, env []string) Catalog
 		for _, level := range m.Levels {
 			levels = append(levels, level.Effort)
 		}
-		catalog.Models = append(catalog.Models, Model{ID: m.Slug, Name: m.Name, Efforts: onScale(levels), Images: slices.Contains(m.Modalities, "image")})
+		reasoning := ReasoningUnsupported
+		if len(levels) > 0 {
+			reasoning = ReasoningSupported
+		}
+		catalog.Models = append(catalog.Models, Model{ID: m.Slug, Name: m.Name, Efforts: onScale(levels), Reasoning: reasoning, Images: slices.Contains(m.Modalities, "image")})
 	}
 	if len(catalog.Models) == 0 {
 		return unavailable
@@ -573,4 +577,9 @@ func messageID() string {
 // SkillDirs implements SkillLister.
 func (codexDriver) SkillDirs(home string) []string {
 	return []string{filepath.Join(home, ".codex", "skills"), filepath.Join(home, ".agents", "skills")}
+}
+
+// ProjectSkillDirs implements ProjectSkillLister.
+func (codexDriver) ProjectSkillDirs(cwd string) []string {
+	return []string{filepath.Join(cwd, ".agents", "skills")}
 }

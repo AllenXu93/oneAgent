@@ -213,7 +213,7 @@ func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, 
 // refreshMachine lists the CLIs and their models into the local store, which uploads
 // them if they changed.
 func (d *daemon) refreshMachine(ctx context.Context) error {
-	info, err := clis.Machine(ctx)
+	info, err := clis.Machine(ctx, clis.MachineParams{})
 	if err != nil {
 		return err
 	}

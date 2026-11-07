@@ -1,17 +1,13 @@
 package engine
 
 import (
-	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 )
-
-const versionWait = 5 * time.Second
 
 var (
 	registryMu sync.RWMutex
@@ -83,18 +79,26 @@ type Detection struct {
 	Version string
 }
 
-// Detect finds a driver's CLI and asks for its version.
-func Detect(d Driver, override string) (Detection, error) {
-	path, err := Binary(d, override)
+// DetectParams says which binary to detect and how to ask it, the same way a turn
+// would run it.
+type DetectParams struct {
+	// Override is a binary path or name. Empty uses the driver's default command.
+	Override string
+	// Env is the environment the probe runs with. Empty means AgentEnv, so a host's
+	// own service credentials are not handed to the CLI.
+	Env []string
+}
+
+// Detect finds a driver's CLI and asks for its version. It reads the version the same
+// way a turn does, so the answer and the driver's compatibility checks agree.
+func Detect(d Driver, p DetectParams) (Detection, error) {
+	path, err := Binary(d, p.Override)
 	if err != nil {
 		return Detection{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), versionWait)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
-	if err != nil {
-		return Detection{Path: path}, nil
+	env := p.Env
+	if env == nil {
+		env = AgentEnv()
 	}
-	version, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	return Detection{Path: path, Version: strings.TrimSpace(version)}, nil
+	return Detection{Path: path, Version: probeVersion(path, env)}, nil
 }

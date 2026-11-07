@@ -163,8 +163,8 @@ daemon
 
 参数按"属于 session"还是"属于这一轮"分成两个类型，再加字段时只改一个：
 
-- `SessionSettings`：`Model`、`Effort`、`SystemPrompt`、`NoTools`、`Env`、`Labels`。`RunParams.Settings` 给出初值；`SendParams.Change` 是一个指针字段的 `SettingsChange`（字段是 `nil` 表示不改变，指向空字符串表示清空），从这条消息起生效，`Send` 之后消息单独成轮。
-- `TurnSpec`：`Prompt`、`Images`、`Env`（覆盖 session 的同名变量）、`Labels`（轮次标签）、`Deadline`。`RunParams.Turn` 是第一条消息，`SendParams.Turn` 是这一条。`TurnSpec.Steerable()` 判断它能否并进正在跑的一轮，`Manager.Send` 和 `worker.input` 用的是同一个判断。
+- `SessionSettings`：`Model`、`Effort`、`SystemPrompt`、`NoTools`、`ToolTimeout`、`Degrade`、`Env`、`Labels`。`RunParams.Settings` 给出初值；`SendParams.Change` 是一个指针字段的 `SettingsChange`（字段是 `nil` 表示不改变，指向空字符串表示清空），从这条消息起生效，`Send` 之后消息单独成轮。`ToolTimeout` 是 CLI 自带工具的默认超时（目前由 pi 的驱动落成扩展），`Degrade` 让不支持系统提示词或图片的驱动改成把它们放进 prompt，而不是拒绝。
+- `TurnSpec`：`Prompt`、`Images`、`Env`（覆盖 session 的同名变量）、`Labels`（轮次标签）、`Deadline`、`Finalizer`、`FinalizerTTL`。`RunParams.Turn` 是第一条消息，`SendParams.Turn` 是这一条。`TurnSpec.Steerable()` 判断它能否并进正在跑的一轮，`Manager.Send` 和 `worker.input` 用的是同一个判断。
 
 `Job` 和 `ActiveTurn` 直接内嵌 `TurnSpec`，JSON 字段不变。`Run` 和 `Send` 把 settings 和 turn 拼成 `engine.Request` 后调用 `engine.Check`，和驱动的 `Start` 用的是同一个检查函数，所以"Manager 接受、Start 拒绝"不会出现；Manager 自己只检查标签格式、TTL、路径这类 session 层的东西。
 

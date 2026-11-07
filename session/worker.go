@@ -371,6 +371,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort,
 		Resume: session.NativeID, Prompt: active.Prompt, Env: env, Dir: dir, Name: session.Name,
 		SystemPrompt: session.SystemPrompt, Images: active.Images, NoTools: session.NoTools,
+		ToolTimeout: session.ToolTimeout, Degrade: session.Degrade,
 	}
 	// A job queued before jobs had a kind still says so with its prompt.
 	compact := active.Kind == JobCompact || active.Prompt == compactJob

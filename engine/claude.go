@@ -48,6 +48,17 @@ var claudeKnownModels = []string{
 	"opus", "sonnet", "haiku", "fable",
 }
 
+// claudeSnapshotVersion is the first Claude Code version with --system-prompt-snapshot.
+// Before it, the flag is an unknown option and the turn would not start.
+const claudeSnapshotVersion = "2.1.257"
+
+// claudePersistsSystemPrompt asks whether this binary takes --system-prompt-snapshot.
+// The version is probed once per binary; a CLI that cannot say keeps its old behavior,
+// since a failed flag is worse than a stale snapshot.
+func claudePersistsSystemPrompt(req Request) bool {
+	return versionAtLeast(cliVersion(req.Bin, req.Env), claudeSnapshotVersion)
+}
+
 // claudeAliasKeys are the settings that point the CLI's aliases at real model names. With
 // them set, those names are all this key can run, and --model takes them directly.
 var claudeAliasKeys = []string{
@@ -77,7 +88,7 @@ func (claudeDriver) Models(ctx context.Context, _ string, env []string) Catalog 
 		for _, key := range claudeAliasKeys {
 			if id := setting(key); id != "" && !seen[id] {
 				seen[id] = true
-				chosen = append(chosen, Model{ID: id})
+				chosen = append(chosen, Model{ID: id, Reasoning: ReasoningUnknown})
 			}
 		}
 	}
@@ -104,7 +115,7 @@ func (claudeDriver) Models(ctx context.Context, _ string, env []string) Catalog 
 		if !strings.Contains(id, "-") {
 			name = strings.ToUpper(id[:1]) + id[1:]
 		}
-		catalog.Models = append(catalog.Models, Model{ID: id, Name: name, Images: true})
+		catalog.Models = append(catalog.Models, Model{ID: id, Name: name, Reasoning: ReasoningUnknown, Images: true})
 	}
 	return catalog
 }
@@ -112,6 +123,11 @@ func (claudeDriver) Models(ctx context.Context, _ string, env []string) Catalog 
 // SkillDirs implements SkillLister.
 func (claudeDriver) SkillDirs(home string) []string {
 	return []string{filepath.Join(home, ".claude", "skills")}
+}
+
+// ProjectSkillDirs implements ProjectSkillLister.
+func (claudeDriver) ProjectSkillDirs(cwd string) []string {
+	return []string{filepath.Join(cwd, ".claude", "skills")}
 }
 
 type claudeSettingsFile struct {
@@ -201,7 +217,7 @@ func gatewayModels(ctx context.Context, base, token, key string) []Model {
 	for _, m := range list.Data {
 		if id := strings.TrimSpace(m.ID); id != "" && !seen[id] {
 			seen[id] = true
-			models = append(models, Model{ID: id, Name: m.Name})
+			models = append(models, Model{ID: id, Name: m.Name, Reasoning: ReasoningUnknown})
 		}
 	}
 	return models
@@ -271,6 +287,11 @@ func claudeArgs(req Request) []string {
 		args = append(args, "--fork-session")
 	}
 	if req.SystemPrompt != "" {
+		// Claude otherwise reuses the first turn's system prompt snapshot on resume,
+		// even when the host's rules changed.
+		if claudePersistsSystemPrompt(req) {
+			args = append(args, "--system-prompt-snapshot", "off")
+		}
 		args = append(args, "--system-prompt", req.SystemPrompt)
 	}
 	if req.NoTools {

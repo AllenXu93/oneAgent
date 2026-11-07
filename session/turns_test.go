@@ -5,11 +5,13 @@ package session
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -444,4 +446,61 @@ func TestWaitTurnReturnsTheResultOrStopsWithItsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.waitFor(waiting.ID, StatusCompleted)
+}
+
+// Degrade and ToolTimeout are session settings: Degrade lets a CLI without system
+// prompts approximate one, and a changed tool timeout applies from its message on.
+func TestDegradeAndToolTimeoutFollowTheSession(t *testing.T) {
+	if err := (RunParams{
+		Engine: "agy", Settings: SessionSettings{SystemPrompt: "be brief", Degrade: true},
+		Turn: TurnSpec{Prompt: "x"},
+	}).Validate(); err != nil {
+		t.Fatalf("agy refused a degraded system prompt: %v", err)
+	}
+	if err := (RunParams{Engine: "agy", Settings: SessionSettings{ToolTimeout: -time.Second}, Turn: TurnSpec{Prompt: "x"}}).Validate(); err == nil {
+		t.Fatal("a negative tool timeout was accepted")
+	}
+	negative := -time.Second
+	if err := (SendParams{
+		ID: strings.Repeat("a", 24), Turn: TurnSpec{Prompt: "x"},
+		Change: &SettingsChange{ToolTimeout: &negative},
+	}).Validate(); err == nil {
+		t.Fatal("a negative tool timeout was accepted by send")
+	}
+	h := newHarness(t)
+	bin := filepath.Join(filepath.Dir(h.fake), "agy")
+	if err := os.WriteFile(bin, []byte(fakecli.Agy), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	started, err := h.manager.Run(ctx, RunParams{
+		Engine: "agy", Bin: bin, CWD: filepath.Dir(h.fake),
+		Settings: SessionSettings{SystemPrompt: "be brief", Degrade: true, ToolTimeout: time.Minute},
+		Turn:     TurnSpec{Prompt: "first"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	got, err := h.manager.Get(ctx, started.ID)
+	if err != nil || got.ToolTimeout != time.Minute || !got.Degrade {
+		t.Fatalf("session = %+v %v", got, err)
+	}
+	// The system prompt the CLI cannot take is part of the prompt it does take.
+	if calls := h.calls(); !strings.Contains(calls, "be brief") {
+		t.Fatalf("argv = %q", calls)
+	}
+	twoMinutes := 2 * time.Minute
+	sent, err := h.manager.Send(ctx, SendParams{
+		ID: started.ID, Turn: TurnSpec{Prompt: "second"},
+		Change: &SettingsChange{ToolTimeout: &twoMinutes},
+	})
+	if err != nil || sent.Mode != "started" {
+		t.Fatalf("send: %+v %v", sent, err)
+	}
+	h.waitForText(started.ID, "hello")
+	h.waitFor(started.ID, StatusCompleted)
+	if got, err = h.manager.Get(ctx, started.ID); err != nil || got.ToolTimeout != twoMinutes {
+		t.Fatalf("session after send = %+v %v", got, err)
+	}
 }

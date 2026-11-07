@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	tailBytes = 4 << 10
+	tailBytes   = 4 << 10 // the most of a CLI's stderr an error carries
+	stderrLines = 20      // ... and at most this many lines of it
 	// termGrace is how long a process group gets between SIGTERM and SIGKILL.
 	termGrace   = 3 * time.Second
 	followPoll  = 50 * time.Millisecond
@@ -172,7 +173,7 @@ func (p *proc) kill() { signalKill(p.pid) }
 
 func (p *proc) stderrTail() string {
 	if p.stderr != nil {
-		return strings.TrimSpace(string(p.stderr.data))
+		return lastLines(strings.TrimSpace(string(p.stderr.data)), stderrLines)
 	}
 	f, err := os.Open(filepath.Join(p.dir, stderrName))
 	if err != nil {
@@ -183,7 +184,17 @@ func (p *proc) stderrTail() string {
 		_, _ = f.Seek(-tailBytes, io.SeekEnd)
 	}
 	data, _ := io.ReadAll(f)
-	return strings.TrimSpace(string(data))
+	return lastLines(strings.TrimSpace(string(data)), stderrLines)
+}
+
+// lastLines keeps the end of text, at most max lines of it. A crash usually explains
+// itself in its last few lines.
+func lastLines(text string, max int) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) > max {
+		lines = lines[len(lines)-max:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // tailBuffer keeps the end of what is written to it.

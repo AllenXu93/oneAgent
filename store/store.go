@@ -209,13 +209,28 @@ type CLI struct {
 	Installed bool   `json:"installed"`
 	Path      string `json:"path,omitempty"`
 	Version   string `json:"version,omitempty"`
+	// Capabilities is what this CLI's driver says it can do. Absent from reports
+	// written before it was added.
+	Capabilities engine.Capabilities `json:"capabilities"`
+	// Error says why this CLI's part of the report is missing; other CLIs are unaffected.
+	Error string `json:"error,omitempty"`
 }
 
-// MachineInfo is what a machine reports about itself: its CLIs, and the models each
-// installed CLI offers by engine ID. Updated is set by whoever reads it.
+// Skill is one skill a CLI can discover. Body is the contents of its SKILL.md.
+type Skill struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Body        string `json:"body"`
+	Path        string `json:"path"`
+}
+
+// MachineInfo is what a machine reports about itself: its CLIs, the models each
+// installed CLI offers by engine ID, and, when asked for, each CLI's skills. Updated
+// is set by whoever reads it.
 type MachineInfo struct {
 	CLIs    []CLI                     `json:"clis"`
 	Models  map[string]engine.Catalog `json:"models"`
+	Skills  map[string][]Skill        `json:"skills,omitempty"`
 	Updated time.Time                 `json:"updated_at,omitzero"`
 }
 

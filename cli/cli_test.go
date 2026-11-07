@@ -611,7 +611,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	fakeTools(t, map[string]string{
 		"npm":    `echo "$@" >> "$MARKS"`,
 		"pi":     `if [ "$1" = "--version" ]; then echo "pi 1.5.0"; else echo "$0 $@" >> "$MARKS"; fi`,
-		"claude": `if [ "$1" = "--version" ]; then echo "claude 2.1"; exit 0; fi; printf '%s\n' '{"is_error":false,"result":"You are currently using your subscription to power it\n\nCurrent session: 35% used · resets Nov 5, 11:39am (Asia/Singapore)"}'`,
+		"claude": `if [ "$1" = "--version" ]; then echo "claude 2.1.0"; exit 0; fi; printf '%s\n' '{"is_error":false,"result":"You are currently using your subscription to power it\n\nCurrent session: 35% used · resets Nov 5, 11:39am (Asia/Singapore)"}'`,
 	})
 	call := func(args ...string) (string, int) {
 		var stdout, stderr bytes.Buffer
@@ -624,7 +624,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "pi") || strings.Contains(out, "codex") {
 		t.Fatalf("list: %s", out)
 	}
-	if out, code = call("cli", "list", "--all"); code != 0 || !strings.Contains(out, "npm install -g @openai/codex") || !strings.Contains(out, "claude 2.1") {
+	if out, code = call("cli", "list", "--all"); code != 0 || !strings.Contains(out, "npm install -g @openai/codex") || !strings.Contains(out, "2.1.0") {
 		t.Fatalf("list --all: %s", out)
 	}
 

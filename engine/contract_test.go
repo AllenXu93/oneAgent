@@ -64,7 +64,7 @@ func TestMain(m *testing.M) {
 		if run := fakeCLIs[kind]; run != nil {
 			run()
 		} else if slices.Contains(os.Args, "--version") {
-			os.Stdout.WriteString("fake 1.2\nmore\n")
+			os.Stdout.WriteString("fake 1.2.3\nmore\n")
 		}
 		os.Exit(0)
 	}

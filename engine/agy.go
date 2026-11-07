@@ -50,7 +50,7 @@ func (agyDriver) Models(ctx context.Context, bin string, env []string) Catalog {
 	for _, line := range strings.Split(string(data), "\n") {
 		id, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
 		if ok && id != "" {
-			catalog.Models = append(catalog.Models, Model{ID: id, Name: strings.TrimSpace(name)})
+			catalog.Models = append(catalog.Models, Model{ID: id, Name: strings.TrimSpace(name), Reasoning: ReasoningUnknown})
 		}
 	}
 	if len(catalog.Models) == 0 {
@@ -310,4 +310,9 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 // SkillDirs implements SkillLister.
 func (agyDriver) SkillDirs(home string) []string {
 	return []string{filepath.Join(home, ".agents", "skills")}
+}
+
+// ProjectSkillDirs implements ProjectSkillLister.
+func (agyDriver) ProjectSkillDirs(cwd string) []string {
+	return []string{filepath.Join(cwd, ".agents", "skills")}
 }

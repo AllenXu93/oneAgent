@@ -41,14 +41,14 @@ func TestDetect(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_CLI", "version")
-	found, err := Detect(d, bin)
+	found, err := Detect(d, DetectParams{Override: bin})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if found.Path != bin || found.Version != "fake 1.2" {
+	if found.Path != bin || found.Version != "1.2.3" {
 		t.Fatalf("detection = %+v", found)
 	}
-	if _, err = Detect(d, filepath.Join(t.TempDir(), "missing")); err == nil {
+	if _, err = Detect(d, DetectParams{Override: filepath.Join(t.TempDir(), "missing")}); err == nil {
 		t.Fatal("a missing CLI must be an error")
 	}
 }

@@ -61,9 +61,10 @@ func (piDriver) Models(ctx context.Context, bin string, env []string) Catalog {
 		if len(fields) < 6 {
 			continue
 		}
-		model := Model{ID: fields[0] + "/" + fields[1], Images: fields[5] == "yes", Efforts: []string{"off"}}
+		model := Model{ID: fields[0] + "/" + fields[1], Images: fields[5] == "yes", Efforts: []string{"off"}, Reasoning: ReasoningUnsupported}
 		if fields[4] == "yes" {
 			model.Efforts = slices.Clone(Efforts)
+			model.Reasoning = ReasoningSupported
 		}
 		catalog.Models = append(catalog.Models, model)
 	}
@@ -303,6 +304,17 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		// stay apart from the ones the agent works in.
 		args = append(args, "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--offline", "--no-approve", "--session-dir", filepath.Join(req.CWD, "pi-sessions"))
 	}
+	// A tool-less turn loads no extensions on purpose. A taken-over turn started with
+	// its own arguments, so a new one here would never be read.
+	cleanupExtension := func() {}
+	if req.ToolTimeout > 0 && !req.NoTools && req.Adopt == nil {
+		extension, err := preparePiBashTimeoutExtension(int(req.ToolTimeout / time.Second))
+		if err != nil {
+			return nil, fmt.Errorf("pi bash timeout extension: %w", err)
+		}
+		args = append(args, "--extension", extension)
+		cleanupExtension = func() { _ = os.Remove(extension) }
+	}
 	rpc, err := startRPC(ctx, "pi", piCodec, req, sink, args, rpcHandlers{
 		notify: func(_ string, _, raw json.RawMessage) {
 			if held != nil {
@@ -316,6 +328,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		},
 	})
 	if err != nil {
+		cleanupExtension()
 		return nil, err
 	}
 	p := rpc.proc
@@ -327,6 +340,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 			p.kill()
 			<-p.done
 			_ = rpc.stdin.Close()
+			cleanupExtension()
 			return nil, err
 		}
 	} else if req.Fork {
@@ -338,6 +352,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		case <-t.done:
 			if held != nil {
 				gate.close()
+				cleanupExtension()
 				done <- t.result(req, nil)
 				return
 			}
@@ -352,6 +367,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		case <-p.done:
 		}
 		_ = rpc.stdin.Close()
+		cleanupExtension()
 		done <- t.result(req, p.err)
 	}()
 	steer := func(steerCtx context.Context, text string) error {
@@ -689,4 +705,9 @@ func (c *piCompaction) result(req Request, procErr error) Result {
 // SkillDirs implements SkillLister.
 func (piDriver) SkillDirs(home string) []string {
 	return []string{filepath.Join(home, ".pi", "skills"), filepath.Join(home, ".pi", "agent", "skills")}
+}
+
+// ProjectSkillDirs implements ProjectSkillLister.
+func (piDriver) ProjectSkillDirs(cwd string) []string {
+	return []string{filepath.Join(cwd, ".pi", "skills")}
 }

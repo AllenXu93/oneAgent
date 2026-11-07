@@ -52,20 +52,24 @@ type Info struct {
 
 // ListParams selects what List shows. All adds the CLIs that are not installed, with
 // their install commands. Check looks up the newest version, which needs the network.
+// Env is the environment in which each CLI is asked for its version; empty means
+// engine.AgentEnv().
 type ListParams struct {
 	All   bool
 	Check bool
+	Env   []string
 }
 
 // List shows the installed CLIs. Without Check it asks the CLIs only for their version
 // and uses no network.
 func List(ctx context.Context, p ListParams) ([]Info, error) {
+	env := probeEnv(p.Env)
 	drivers := engine.All()
 	infos := make([]Info, len(drivers))
 	var wg sync.WaitGroup
 	for i, d := range drivers {
 		infos[i] = Info{CLI: d.ID(), Name: d.DisplayName()}
-		found, err := engine.Detect(d, "")
+		found, err := engine.Detect(d, engine.DetectParams{Env: env})
 		if err == nil {
 			infos[i].Installed, infos[i].Path, infos[i].Version = true, found.Path, found.Version
 		} else if installer, ok := d.(engine.Installer); ok {
@@ -122,7 +126,7 @@ func Install(ctx context.Context, p RunParams) (Action, error) {
 	if err != nil {
 		return Action{}, err
 	}
-	if found, err := engine.Detect(driver, ""); err == nil {
+	if found, err := engine.Detect(driver, engine.DetectParams{}); err == nil {
 		return Action{}, fail(ErrInstalled, "%s is already installed (%s); upgrade it with cli upgrade %s", driver.ID(), found.Path, driver.ID())
 	}
 	return run(ctx, driver.ID(), installer.InstallCommand(), p)
@@ -137,7 +141,7 @@ func Upgrade(ctx context.Context, p RunParams) ([]Action, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err = engine.Detect(driver, ""); err != nil {
+		if _, err = engine.Detect(driver, engine.DetectParams{}); err != nil {
 			return nil, fail(ErrNotInstalled, "%s is not installed; install it with cli install %s", driver.ID(), driver.ID())
 		}
 		action, err := run(ctx, driver.ID(), installer.UpgradeCommand(), p)
@@ -150,7 +154,7 @@ func Upgrade(ctx context.Context, p RunParams) ([]Action, error) {
 		if !ok {
 			continue
 		}
-		if _, err := engine.Detect(driver, ""); err != nil {
+		if _, err := engine.Detect(driver, engine.DetectParams{}); err != nil {
 			continue
 		}
 		action, err := run(ctx, driver.ID(), installer.UpgradeCommand(), p)
