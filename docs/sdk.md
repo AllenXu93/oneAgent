@@ -417,6 +417,10 @@ info, err := clis.Machine(ctx, clis.MachineParams{
 - `clis.Machine` 会真正执行 CLI，比较慢；按 daemon 的心跳/低频周期调用，不要每个请求都调。
 - 某个 CLI 超时或失败只影响它自己的条目（`store.CLI.Error`），其它照常返回。
 - 单个 CLI 用 `clis.Models` / `engine.Detect`；探测使用的环境默认是 `engine.AgentEnv()`，不会把服务凭证交给 CLI。
+- `store.CLI.Capabilities.FirstReplySeconds` 是驱动给出的首次响应建议值，单位是整数秒（例如 codex、agy 是 45），宿主拿它定路由超时，不要按引擎名写死。
+- `engine.Preferred()` 按 `Capabilities.Priority` 返回推荐顺序（claude、codex、agy、pi），自动选引擎时用它，不要在宿主里写死名字列表。
+- 二进制由 oneAgent 解析：`config.Config.Bin`（`[bin]` 表）或 `ONEAGENT_BIN_<ENGINE>`，`Start`、`Compact`、`Detect`、`clis.*` 和 `session.Manager` 都使用它，宿主不用传 `Request.Bin`。`config.Load` 只读文件；`session.NewManager` 只在 `Config.Bin` 非 nil 时把它交给引擎，所以创建不带配置的 Manager 不会清掉宿主已经设置的路径。只用 `engine` / `clis` 包的宿主，启动时自己调用一次 `engine.SetBinOverrides(cfg.Bin)`。`[bin]` 的值必须是绝对路径、`~` 路径或裸命令名，相对路径在加载时报错。
+- Manager 创建 session 时就把解析好的二进制存进 `Session.Binary`，worker 一直用它。之后修改 `[bin]` 只影响新创建的 session；已有 session 要换二进制需要重新创建（或由宿主在创建时通过 `RunParams.Bin` 指定）。
 - 这些结果只是报告，不影响 `Run`/`Send` 能力判断。
 
 ## 12. 错误与并发

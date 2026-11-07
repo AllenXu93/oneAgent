@@ -38,6 +38,7 @@ func (piDriver) Capabilities() Capabilities {
 		Efforts:     []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 		Compact:     true,
+		Priority:    4,
 	}
 }
 
@@ -261,6 +262,9 @@ func (t *piTurn) outcome(procErr error) error {
 func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	req, err := checkRequest(d, d.Capabilities(), req)
 	if err != nil {
+		return nil, err
+	}
+	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
 	images, err := piImages(req.Images)
@@ -569,6 +573,9 @@ func piImages(paths []string) ([]map[string]string, error) {
 func (d piDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	req, err := checkCompact(d, req)
 	if err != nil {
+		return nil, err
+	}
+	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
 	sink = sink.withDefaults()

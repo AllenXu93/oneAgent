@@ -61,8 +61,9 @@ func probeEnv(env []string) []string {
 
 // MachineParams selects how Machine asks the CLIs, and what it reports.
 type MachineParams struct {
-	// Bins overrides a CLI's binary by engine ID. An entry that does not resolve leaves
-	// that CLI out, as if it were not installed.
+	// Bins overrides a CLI's binary by engine ID, for a test or a one-off call. A host
+	// configures [bin] (or ONEAGENT_BIN_<ENGINE>) instead. An entry that does not
+	// resolve leaves that CLI out, as if it were not installed.
 	Bins map[string]string
 	// Env is the environment for probing model catalogs, not the environment of a turn.
 	// Empty means engine.AgentEnv().

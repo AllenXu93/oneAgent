@@ -665,6 +665,38 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	}
 }
 
+// The cli group does not create a Manager, so it must read [bin] itself; otherwise the
+// docs' recommended configuration would be ignored by the command that needs it most.
+func TestCLICommandsReadBinConfig(t *testing.T) {
+	t.Cleanup(func() { engine.SetBinOverrides(nil) })
+	h := newHarness(t)
+	other := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\necho 'other 1.0.0'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(other))
+	cfg := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(cfg, []byte("[bin]\nclaude = \""+h.fake+"\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Main([]string{"cli", "list", "--config", cfg, "--json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("list: %s%s", stdout.String(), stderr.String())
+	}
+	var infos []struct {
+		CLI  string `json:"cli"`
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &infos); err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 || infos[0].CLI != "claude" || infos[0].Path != h.fake {
+		t.Fatalf("infos = %+v; PATH has %q", infos, other)
+	}
+}
+
 // new launches and prints the id alone, so it can be used as $(oneagent new ...).
 func TestNewPrintsOnlyTheID(t *testing.T) {
 	h := newHarness(t)

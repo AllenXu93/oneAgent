@@ -5,6 +5,12 @@ machine = "gpu-1"                  # defaults to the hostname
 [database]
 url = "postgres://user:pass@db.example.com/oneagent"
 
+[bin]
+# A non-standard install location, by engine ID. ONEAGENT_BIN_<ENGINE>, such as
+# ONEAGENT_BIN_CLAUDE=/opt/claude/bin/claude, wins over this table.
+# claude = "/opt/claude/bin/claude"
+# codex = "~/bin/codex"
+
 [collect]
 exclude_dirs = ["~/private"]       # sessions under these directories are not collected
 # <engine>_dir, such as claude_dir, overrides where that CLI keeps its sessions.

@@ -60,11 +60,20 @@ type Manager struct {
 	notifyEvery   time.Duration
 }
 
-// NewManager prepares the state directory.
+// NewManager prepares the state directory. A config's [bin] table is applied to the
+// engine here, so a host that builds config.Config itself gets the same paths as one
+// that called config.Load. A host that uses the engine or clis packages without a
+// manager calls engine.SetBinOverrides once instead.
+//
+// A Manager created without a config leaves the engine's paths alone: most commands
+// create one only to reach the state directory, and must not undo what a host set.
 func NewManager(opts Options) (*Manager, error) {
 	root, err := stateDir(opts.StateDir)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Config.Bin != nil {
+		engine.SetBinOverrides(opts.Config.Bin)
 	}
 	return &Manager{root: root, opts: opts}, nil
 }
