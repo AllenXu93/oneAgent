@@ -107,6 +107,22 @@ func (codexDriver) ToolKind(tool string) string {
 	return ToolKindOther
 }
 
+// Agy's tool names. "run" means a shell command here, while "create" is left alone
+// because its meaning depends on what it creates.
+func (agyDriver) ToolKind(tool string) string {
+	switch strings.ToLower(tool) {
+	case "run", "run_command":
+		return ToolKindShell
+	case "read_file":
+		return ToolKindRead
+	case "write_file":
+		return ToolKindWrite
+	case "edit":
+		return ToolKindEdit
+	}
+	return ToolKindOther
+}
+
 // Pi's tool names. "find" and "ls" mean different things elsewhere, so they are mapped
 // here rather than in the common table; find searches, ls only lists.
 func (piDriver) ToolKind(tool string) string {

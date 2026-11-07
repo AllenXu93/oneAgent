@@ -289,7 +289,7 @@ func (t *codexTurn) handle(n codexNotification) {
 	case "item/started":
 		if p.Item.Type == "commandExecution" {
 			input, _ := json.Marshal(map[string]string{"command": p.Item.Command})
-			t.emit(n, toolUseFor(codexDriver{}, p.Item.Type, p.Item.ID, input))
+			t.emit(n, toolUseFor(codexDriver{}, codexShellTool, p.Item.ID, input))
 		}
 	case "item/completed":
 		switch p.Item.Type {
@@ -304,7 +304,7 @@ func (t *codexTurn) handle(n codexNotification) {
 			}
 		case "commandExecution":
 			failed := p.Item.Status == "failed" || (p.Item.ExitCode != nil && *p.Item.ExitCode != 0)
-			t.emit(n, Event{Type: TypeToolResult, Tool: p.Item.Type, CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
+			t.emit(n, Event{Type: TypeToolResult, Tool: codexShellTool, CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
 		case "userMessage":
 		case "contextCompaction":
 			t.emit(n, Event{Type: TypeNotice, Text: "context compacted"})
@@ -319,6 +319,11 @@ func (t *codexTurn) handle(n codexNotification) {
 		t.doneOnce.Do(func() { close(t.done) })
 	}
 }
+
+// codexShellTool is the name a command item gets in the live transcript. Codex calls
+// the item type commandExecution, but its own rollout transcript names the tool
+// shell/exec_command; using that name keeps live and collected events consistent.
+const codexShellTool = "shell"
 
 // codexStream is the StreamID of one item's deltas and its completed event.
 func codexStream(itemID string) string {

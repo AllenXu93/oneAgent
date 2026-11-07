@@ -244,14 +244,50 @@ func TestDriverToolKinds(t *testing.T) {
 		{codexDriver{}, "fileChange", ToolKindEdit},
 		{piDriver{}, "find", ToolKindSearch},
 		{piDriver{}, "ls", ToolKindOther},
+		{agyDriver{}, "run", ToolKindShell},
+		{agyDriver{}, "run_command", ToolKindShell},
+		{agyDriver{}, "read_file", ToolKindRead},
+		{agyDriver{}, "edit", ToolKindEdit},
 		// The common table deliberately does not guess these.
-		{agyDriver{}, "run", ToolKindOther},
 		{agyDriver{}, "create", ToolKindOther},
 	}
 	for _, c := range cases {
 		if got := toolUseFor(c.d, c.tool, "id", json.RawMessage(`{"command":"x"}`)).Kind; got != c.kind {
 			t.Errorf("%s/%s = %q, want %q", c.d.ID(), c.tool, got, c.kind)
 		}
+	}
+}
+
+// Agy's tool names are mapped by its own driver, so a shell step gets the shell kind
+// even though the common table leaves "run" alone.
+func TestAgyToolUseGetsItsKind(t *testing.T) {
+	a := agyParser{started: map[int]bool{}}
+	events, _ := a.Feed([]byte(`{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","tool_name":"run_command","state":"RUNNING","tool_info":{"parameters":{"command":"ls -la"}}}}`))
+	if len(events) != 1 || events[0].Type != TypeToolUse {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[0].Tool != "run_command" || events[0].Kind != ToolKindShell {
+		t.Fatalf("tool_use = %+v", events[0])
+	}
+}
+
+// A command item keeps the tool name Codex's own rollout transcript uses, so a live
+// tool_use and a collected one agree; the kind comes from the driver's mapping.
+func TestCodexCommandUsesTheRolloutToolName(t *testing.T) {
+	var got []Event
+	ct := &codexTurn{sink: Sink{Event: func(e Event) { got = append(got, e) }}, threadID: "t1", started: make(chan struct{}), done: make(chan struct{})}
+	ct.setTurn("u1")
+	ct.notify(codexNotification{method: "item/started", params: json.RawMessage(`{"threadId":"t1","turnId":"u1","item":{"id":"i1","type":"commandExecution","command":"ls -la"}}`)})
+	ct.notify(codexNotification{method: "item/completed", params: json.RawMessage(`{"threadId":"t1","turnId":"u1","item":{"id":"i1","type":"commandExecution","status":"completed","aggregatedOutput":"ok"}}`)})
+	if len(got) != 2 {
+		t.Fatalf("events = %+v", got)
+	}
+	use := got[0]
+	if use.Type != TypeToolUse || use.Tool != "shell" || use.Summary != "ls -la" || use.Kind != ToolKindShell {
+		t.Fatalf("tool_use = %+v", use)
+	}
+	if result := got[1]; result.Type != TypeToolResult || result.Tool != "shell" || result.CallID != "i1" {
+		t.Fatalf("tool_result = %+v", result)
 	}
 }
 

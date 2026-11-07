@@ -290,7 +290,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		// ends without one still gets its call so the result has a partner.
 		if !a.started[step.Index] && (name != "" || step.State == "DONE") {
 			a.started[step.Index] = true
-			events = append(events, ToolUse(name, callID, input))
+			events = append(events, toolUseFor(agyDriver{}, name, callID, input))
 		}
 		if step.State == "DONE" && !a.finished[step.Index] {
 			if a.finished == nil {
