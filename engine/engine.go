@@ -282,7 +282,7 @@ func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 		err = refuse("system prompts")
 	case len(req.Images) > 0 && !caps.Images:
 		err = refuse("images")
-	case req.Hold && (!caps.Compact || req.Dir != "" || req.NoTools || req.Fork):
+	case req.Hold && (!caps.Compact || req.NoTools || req.Fork):
 		err = refuse("holding this turn open")
 	case req.Adopt != nil && req.Dir == "":
 		err = fmt.Errorf("%w: attach mode cannot take over", ErrUnsupported)

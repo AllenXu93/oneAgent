@@ -28,7 +28,22 @@ case "$*" in
   ;;
 *) prompt=$(cat) ;;
 esac
-idle() { [ -z "$stream" ] || cat >/dev/null; }
+# After the turn's result a held CLI keeps reading. /compact is answered with the
+# lifecycle claudeHeld confirms; anything else is dropped, as an idle model would.
+idle() {
+  while read -r more; do
+    case "$more" in
+    *'/compact'*)
+      [ -z "$FAKE_COMPACT_STARTED" ] || : > "$FAKE_COMPACT_STARTED"
+      [ -z "$FAKE_COMPACT_SLEEP" ] || sleep "$FAKE_COMPACT_SLEEP"
+      echo '{"type":"system","subtype":"status","status":"compacting","session_id":"native-1"}'
+      echo '{"type":"system","subtype":"status","compact_result":"success","session_id":"native-1"}'
+      echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":900,"post_tokens":90},"uuid":"cb-1","session_id":"native-1"}'
+      echo '{"type":"result","subtype":"success","session_id":"native-1","result":"","uuid":"res-2","result_index":1,"queued_turn_count":0,"local_command":"compact","terminal_reason":"completed"}'
+      ;;
+    esac
+  done
+}
 echo '{"type":"system","subtype":"init","session_id":"native-1"}'
 [ -z "$stream" ] || printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"native-1","isReplay":true}\n' "$prompt"
 if [ "$prompt" = "hang" ]; then exec sleep 60; fi
@@ -52,6 +67,10 @@ if [ "$prompt" = "tools" ]; then
   exit 0
 fi
 if [ "$prompt" = "/compact" ]; then
+  # A compaction run as its own turn can be made slow too, for tests of a host that
+  # stops waiting while it runs.
+  [ -z "$FAKE_COMPACT_STARTED" ] || : > "$FAKE_COMPACT_STARTED"
+  [ -z "$FAKE_COMPACT_SLEEP" ] || sleep "$FAKE_COMPACT_SLEEP"
   echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":900,"post_tokens":90}}'
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":""}'
   idle

@@ -28,6 +28,9 @@ const (
 	StatusFailed     = "failed"
 	StatusIncomplete = "incomplete" // a turn stopped short; the reason says why
 	StatusCancelled  = "cancelled"
+	// StatusHeld is a turn whose result is out while its CLI waits for the host's
+	// finalizer. It ends when the host finishes or the finalizer's TTL runs out.
+	StatusHeld = "held"
 )
 
 // PhaseStarting marks a session whose worker has not taken the first turn yet. It
@@ -45,7 +48,7 @@ const (
 )
 
 // Job is one queued message and what its turn runs with. Env overrides the session's
-// Env for this turn, and Images, Labels and Deadline are this turn's only.
+// Env for this turn, and Images, Labels, Deadline and Finalizer are this turn's only.
 type Job struct {
 	// TurnID is assigned when the job is queued, so the sender can return it before the
 	// turn starts. A job saved before this field existed gets one when it runs.
@@ -74,6 +77,16 @@ func (j *Job) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// hasQueuedTurn reports whether the queue already holds the turn.
+func hasQueuedTurn(queue []Job, turnID string) bool {
+	for _, job := range queue {
+		if job.TurnID == turnID {
+			return true
+		}
+	}
+	return false
+}
+
 // What a queued job is.
 const (
 	// JobMessage runs the job's prompt.
@@ -93,6 +106,10 @@ type ActiveTurn struct {
 	// message or compacts the session.
 	Kind string `json:"kind,omitempty"`
 	TurnSpec
+	// Held says the turn's CLI is kept alive for its finalizer, and HeldUntil is when
+	// the hold ends if the host has not finished by then.
+	Held      bool      `json:"held,omitempty"`
+	HeldUntil time.Time `json:"held_until,omitzero"`
 	// Send is what the CLI receives instead of Prompt, when the turn opens with an
 	// imported conversation. The transcript records only Prompt.
 	Send string `json:"send,omitempty"`
@@ -313,12 +330,15 @@ type message struct {
 }
 
 type reply struct {
-	Mode    string      `json:"mode,omitempty"` // steered, queued
+	Mode    string      `json:"mode,omitempty"` // steered, queued, done
 	Retry   bool        `json:"retry,omitempty"`
 	Error   string      `json:"error,omitempty"`
 	Session *Session    `json:"session,omitempty"`
 	TurnID  string      `json:"turn_id,omitempty"`
 	Turn    *TurnResult `json:"turn,omitempty"`
+	// Boundary and Compact answer a held turn's questions.
+	Boundary *engine.Boundary       `json:"boundary,omitempty"`
+	Compact  *engine.CompactOutcome `json:"compact,omitempty"`
 }
 
 func request(root, id string, req message) (reply, error) {
@@ -331,9 +351,14 @@ func request(root, id string, req message) (reply, error) {
 	return exchange(conn, req)
 }
 
+// requestWait bounds how long a control request waits for its answer. An input that is
+// queued is answered before a running compaction finishes, and enqueue recognises a
+// turn it already has, so this can be short without losing or repeating a turn.
+var requestWait = 20 * time.Second
+
 func exchange(conn net.Conn, req message) (reply, error) {
 	var resp reply
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(requestWait))
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return resp, err
 	}

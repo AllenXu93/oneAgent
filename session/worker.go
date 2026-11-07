@@ -28,6 +28,22 @@ const (
 	stopWait = 10 * time.Second
 )
 
+// compactLimit is the least time a compaction may take. A hold whose TTL is about to
+// run out still lets an in-flight compaction finish, but a CLI that hangs no longer
+// keeps the turn held forever: the compaction is cut off and the finalizer is recorded
+// as expired, for the host to retry.
+const compactLimit = 5 * time.Minute
+
+// compactDeadline is how long a compaction that started for a hold ending at holdUntil
+// may take. It gets the rest of the TTL, or at least the fixed bound, so a compaction
+// that started just before the TTL ran out is not cut off at once.
+func compactDeadline(holdUntil time.Time, limit time.Duration) time.Duration {
+	if remaining := time.Until(holdUntil); remaining > limit {
+		return remaining
+	}
+	return limit
+}
+
 // newTurnID names a turn the way a session is named: 12 random bytes in hex.
 func newTurnID() string {
 	var b [12]byte
@@ -35,6 +51,37 @@ func newTurnID() string {
 		return fmt.Sprintf("turn_%024x", time.Now().UnixNano())
 	}
 	return "turn_" + hex.EncodeToString(b[:])
+}
+
+// heldTurn is a turn whose result is out while its CLI stays alive for the host's
+// finalizer. The run loop waits for the host to finish or for the TTL to run out; the
+// socket handlers reach the same value through worker.held.
+type heldTurn struct {
+	turnID string
+	cli    engine.Held
+	// done closes once the CLI is closed and the hold is over.
+	done chan struct{}
+	// release asks the run loop to end the hold; it closes once.
+	release chan struct{}
+	// The rest is guarded by worker.mu. hostDone says the host ran the finalizer;
+	// expired says the result was recorded as expired instead. compactEnd closes when
+	// a running compaction finishes, and the hold waits for it before closing the CLI.
+	hostDone   bool
+	expired    bool
+	compacting bool
+	compactEnd chan struct{}
+	// holdUntil is when the TTL runs out. A compaction started just before then gets at
+	// least compactLimit.
+	holdUntil time.Time
+}
+
+// signalRelease asks the run loop to end the hold. Calling it more than once is safe.
+func (h *heldTurn) signalRelease() {
+	select {
+	case <-h.release:
+	default:
+		close(h.release)
+	}
 }
 
 // worker drains a session's queue, one CLI turn at a time, then exits. It handles no
@@ -75,6 +122,8 @@ type worker struct {
 	// lastTimeout says the last turn ended at its deadline, so a session with nothing
 	// else queued rests incomplete rather than failed.
 	lastTimeout bool
+	// held is a turn whose result is out while its CLI waits for the host's finalizer.
+	held *heldTurn
 }
 
 // WorkerParams says which session a worker process serves.
@@ -344,6 +393,17 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		req.Adopt = &proc
 		skip, err = lastSeq(w.log.Name(), active.N)
 	}
+	// A turn with a finalizer keeps its CLI alive after the result. The TTL starts when
+	// the result is out; a takeover worker keeps what is left of it and adopts the CLI
+	// only if it is still there to be held.
+	holdWanted := false
+	if active.Finalizer != "" && !compact {
+		// A fresh CLI can be held; an adopted one only while it is still running and
+		// its TTL has not passed.
+		holdWanted = req.Adopt == nil ||
+			active.Proc.Alive() && (active.HeldUntil.IsZero() || time.Until(active.HeldUntil) > 0)
+	}
+	req.Hold = holdWanted
 	w.logMu.Lock()
 	w.turn, w.turnID, w.seq, w.skip = active.N, active.ID, 0, skip
 	w.logMu.Unlock()
@@ -377,6 +437,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		err = os.MkdirAll(dir, 0700)
 	}
 	var result engine.Result
+	var live *engine.Turn
 	if err != nil {
 		result.Err = err
 	} else {
@@ -398,7 +459,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 			result.Err = err
 		} else {
 			w.mu.Lock()
-			w.active = turn
+			w.active, live = turn, turn
 			w.mu.Unlock()
 			result = <-turn.Done
 		}
@@ -418,16 +479,61 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		w.lastErr = nil
 	}
 	w.mu.Unlock()
+	// A finalizer keeps the turn pending with its CLI alive. When the CLI could not be
+	// kept, the record says expired so the host can still compact it as a new turn.
+	status, kind := turnStatus(active, result, cancelled, timedOut, stopping)
+	holdFor, holdUntil := time.Duration(0), time.Time{}
+	willHold := holdWanted && result.Err == nil && !cancelled && !timedOut && !stopping &&
+		live != nil && live.Held != nil
+	if willHold {
+		// A takeover keeps the deadline the first worker set; a fresh turn starts its
+		// TTL now that the result is out.
+		holdUntil = active.HeldUntil
+		if holdUntil.IsZero() {
+			ttl := active.FinalizerTTL
+			if ttl == 0 {
+				ttl = DefaultFinalizerTTL
+			}
+			holdUntil = time.Now().Add(ttl)
+		}
+		holdFor = time.Until(holdUntil)
+		willHold = holdFor > 0
+	}
+	var finalizer *FinalizerRecord
+	if active.Finalizer != "" && result.Err == nil && !cancelled && !timedOut && !stopping &&
+		(status == StatusCompleted || status == StatusIncomplete) {
+		state := FinalizerStateExpired
+		if willHold {
+			state = FinalizerStateHeld
+		}
+		finalizer = &FinalizerRecord{Name: active.Finalizer, State: state}
+	}
 	// Saved before the session says the turn ended: a host that sees it resting can
 	// read the result. Closing done tells a waiting cancel that it is there.
-	status, kind := turnStatus(active, result, cancelled, timedOut, stopping)
-	w.saveTurnResult(turnResultOf(active, result, status, kind))
+	w.saveTurnResult(turnResultOf(active, result, status, kind, finalizer))
+	var hold *heldTurn
+	if willHold {
+		hold = &heldTurn{turnID: active.ID, cli: live.Held, holdUntil: holdUntil, done: make(chan struct{}), release: make(chan struct{})}
+		w.mu.Lock()
+		w.held = hold
+		w.mu.Unlock()
+		w.save("hold this turn", func(s *Session) {
+			s.Status = StatusHeld
+			if s.Active != nil {
+				s.Active.Held = true
+				s.Active.HeldUntil = holdUntil
+			}
+		})
+	}
 	w.mu.Lock()
 	w.turnDone = nil
 	w.mu.Unlock()
 	close(done)
 	if result.Err != nil && !stopping && !cancelled && !timedOut {
 		w.event(engine.Event{Type: engine.TypeError, Text: result.Err.Error()})
+	}
+	if hold != nil {
+		w.waitHold(ctx, hold, holdFor)
 	}
 	var used string
 	w.save("end this turn", func(s *Session) {
@@ -545,6 +651,12 @@ func (w *worker) handle(conn net.Conn) {
 		resp = w.input(req)
 	case "cancel":
 		resp = w.cancelTurn(req.TurnID)
+	case "boundary":
+		resp = w.boundaryTurn(req.TurnID)
+	case "compact":
+		resp = w.compactTurn(req.TurnID)
+	case "release":
+		resp = w.releaseTurn(req.TurnID)
 	case "stop":
 		w.stop()
 		select {
@@ -588,20 +700,44 @@ func (w *worker) input(req message) reply {
 			return reply{Mode: "steered", TurnID: activeID}
 		}
 	}
-	// Steering failed or is unsupported: this becomes the next turn.
+	// Steering failed or is unsupported: this becomes the next turn. A turn ID that
+	// already has its result is a retry of a message whose answer was lost; queueing it
+	// again would run it twice.
+	if w.savedTurn(turnID) != nil {
+		return reply{Mode: "done", TurnID: turnID}
+	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closing {
+		w.mu.Unlock()
 		return reply{Retry: true}
 	}
+	hold := w.held
 	if logged {
 		w.markLogged(req.Prompt)
 	}
+	w.mu.Unlock()
+	queued := false
 	if _, err := update(w.root, w.id, func(s *Session) error {
+		// A turn ID the session already runs or holds is the same message again, not a
+		// second turn: the sender may have missed the earlier answer.
+		if s.Active != nil && s.Active.ID == turnID || hasQueuedTurn(s.Queue, turnID) {
+			queued = true
+			return nil
+		}
 		s.Queue = append(s.Queue, Job{TurnID: turnID, Kind: req.Kind, TurnSpec: req.TurnSpec})
 		return nil
 	}); err != nil {
 		return reply{Error: err.Error()}
+	}
+	if queued {
+		return reply{Mode: "queued", TurnID: turnID}
+	}
+	// A message for a held turn takes the session on: the CLI is let go, and this
+	// message runs next. A compaction in progress finishes first, which can take
+	// minutes, so the sender is answered now: the message is queued either way, and
+	// Manager.enqueue recognises a turn ID it already has if the reply is lost.
+	if hold != nil {
+		go w.dropHold(hold)
 	}
 	return reply{Mode: "queued", TurnID: turnID}
 }
@@ -616,6 +752,16 @@ func (w *worker) cancelTurn(turnID string) reply {
 	if w.closing {
 		w.mu.Unlock()
 		return reply{Retry: true}
+	}
+	// A held turn already has its result; cancelling it ends the hold, not the result.
+	if h := w.held; h != nil && h.turnID == turnID {
+		w.mu.Unlock()
+		w.dropHold(h)
+		select {
+		case <-h.done:
+		case <-time.After(stopWait):
+		}
+		return reply{Turn: w.savedTurn(turnID)}
 	}
 	running := w.activeID == turnID && w.turnDone != nil
 	cancel, done := w.turnCancel, w.turnDone
@@ -663,6 +809,226 @@ func (w *worker) cancelTurn(turnID string) reply {
 		return reply{Error: err.Error()}
 	}
 	return reply{Turn: &result, Session: &session}
+}
+
+// waitHold keeps the CLI alive for the host's finalizer, then ends it. Whoever gets
+// here first decides the outcome: a handler that compacted or released marks hostDone;
+// a TTL or a takeover that gave up marks the turn expired.
+func (w *worker) waitHold(ctx context.Context, h *heldTurn, d time.Duration) {
+	// A message that arrived just before the hold was set has no handler to drop the
+	// hold for it: take the session on instead of waiting out the TTL.
+	if session, err := readSession(w.root, w.id); err == nil && len(session.Queue) > 0 {
+		w.dropHold(h)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	case <-timer.C:
+		w.mu.Lock()
+		compacting, end := h.compacting, h.compactEnd
+		w.mu.Unlock()
+		if compacting {
+			// A compaction already owns the connection; let it finish.
+			<-end
+		}
+	}
+	expired := false
+	w.mu.Lock()
+	if !h.hostDone && !h.expired {
+		h.expired, expired = true, true
+	}
+	w.mu.Unlock()
+	if expired {
+		w.expireTurnResult(h.turnID)
+	}
+	h.cli.Close()
+	w.save("end the hold", func(s *Session) {
+		if s.Status == StatusHeld {
+			s.Status = StatusInProgress
+		}
+		if s.Active != nil {
+			s.Active.Held = false
+		}
+	})
+	w.mu.Lock()
+	w.held = nil
+	w.mu.Unlock()
+	close(h.done)
+}
+
+// expireTurnResult records that the CLI went before the host ran the finalizer, so the
+// next reconciliation pass sees it and can compact as a new turn.
+func (w *worker) expireTurnResult(turnID string) {
+	if err := updateTurnResult(w.root, w.id, turnID, func(r *TurnResult) {
+		if r.Finalizer != nil {
+			r.Finalizer.State = FinalizerStateExpired
+		}
+	}); err != nil {
+		fmt.Fprintln(w.stderr, "save expired finalizer:", err)
+	}
+}
+
+// dropHold ends a hold the host did not finish: a message took the session on, or the
+// turn was cancelled. A compaction in progress finishes first.
+func (w *worker) dropHold(h *heldTurn) {
+	w.mu.Lock()
+	if h.compacting {
+		end := h.compactEnd
+		w.mu.Unlock()
+		<-end
+		return
+	}
+	if h.hostDone || h.expired {
+		w.mu.Unlock()
+		h.signalRelease()
+		return
+	}
+	h.expired = true
+	w.mu.Unlock()
+	w.expireTurnResult(h.turnID)
+	h.signalRelease()
+}
+
+// heldTurn returns the turn whose CLI is held, or nil.
+func (w *worker) heldTurn() *heldTurn {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.held
+}
+
+// notHeld answers a finalizer request for a turn that is no longer held: finishing a
+// finalizer twice is not an error, so it returns the saved record. A turn that is still
+// running is different: its CLI is not held yet.
+func (w *worker) notHeld(turnID string) reply {
+	w.mu.Lock()
+	running := w.activeID == turnID
+	w.mu.Unlock()
+	if running {
+		return reply{Error: "the turn is not held"}
+	}
+	if result := w.savedTurn(turnID); result != nil {
+		if result.Finalizer != nil && result.Finalizer.State == FinalizerStateHeld {
+			// The result is out but this worker has not taken the turn over yet, so
+			// its CLI is not held here. The host reconciles again in a moment.
+			return reply{Error: "the turn is not held yet"}
+		}
+		session, _ := readSession(w.root, w.id)
+		return reply{Mode: "done", Turn: result, Session: &session}
+	}
+	return reply{Error: "the turn is not held"}
+}
+
+// boundaryTurn answers what a held turn's CLI knows about its own state.
+func (w *worker) boundaryTurn(turnID string) reply {
+	h := w.heldTurn()
+	if h == nil || h.turnID != turnID {
+		return reply{Error: "the turn is not held"}
+	}
+	// The engine fills the boundary even when it reports an error, marking it Busy.
+	boundary, _ := h.cli.Boundary(context.Background())
+	return reply{Boundary: &boundary}
+}
+
+// compactTurn compacts on the held connection and records the outcome with the turn.
+// The hold ends when the CLI confirms the compaction or fails. A compaction that runs
+// too long is cut off and recorded as expired, so a CLI that hangs cannot keep the turn
+// held forever and the host can retry later. A second request waits for the first.
+func (w *worker) compactTurn(turnID string) reply {
+	for {
+		w.mu.Lock()
+		h := w.held
+		if h == nil || h.turnID != turnID || h.hostDone || h.expired {
+			w.mu.Unlock()
+			return w.notHeld(turnID)
+		}
+		if h.compacting {
+			end := h.compactEnd
+			w.mu.Unlock()
+			<-end
+			continue
+		}
+		h.compacting = true
+		h.compactEnd = make(chan struct{})
+		end := h.compactEnd
+		limit := compactDeadline(h.holdUntil, compactLimit)
+		w.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		outcome := h.cli.Compact(ctx, func() error { return nil })
+		timedOut := ctx.Err() != nil
+		cancel()
+		if timedOut && outcome.Failure == "" {
+			outcome.Failure = "the compaction did not finish in time"
+		}
+		record := compactRecordOf(outcome)
+		state := FinalizerStateDone
+		if timedOut {
+			// The CLI did not confirm, so the host finishes the turn later, as a new
+			// compaction turn.
+			state = FinalizerStateExpired
+		}
+		if err := updateTurnResult(w.root, w.id, turnID, func(r *TurnResult) {
+			r.Compact = &record
+			if r.Finalizer != nil {
+				r.Finalizer.State = state
+			}
+		}); err != nil {
+			fmt.Fprintln(w.stderr, "save compaction:", err)
+		}
+		w.mu.Lock()
+		h.compacting = false
+		h.hostDone = !timedOut
+		h.expired = timedOut
+		w.mu.Unlock()
+		close(end)
+		h.signalRelease()
+		select {
+		case <-h.done:
+		case <-time.After(stopWait):
+		}
+		if timedOut {
+			return reply{Error: outcome.Failure}
+		}
+		session, _ := readSession(w.root, w.id)
+		return reply{Compact: &outcome, Session: &session, Turn: w.savedTurn(turnID)}
+	}
+}
+
+// releaseTurn lets the held CLI exit and answers once it is gone. A second request, or
+// one after the finalizer expired, returns the saved record.
+func (w *worker) releaseTurn(turnID string) reply {
+	for {
+		w.mu.Lock()
+		h := w.held
+		if h == nil || h.turnID != turnID || h.hostDone || h.expired {
+			w.mu.Unlock()
+			return w.notHeld(turnID)
+		}
+		if h.compacting {
+			end := h.compactEnd
+			w.mu.Unlock()
+			<-end
+			continue
+		}
+		h.hostDone = true
+		w.mu.Unlock()
+		if err := updateTurnResult(w.root, w.id, turnID, func(r *TurnResult) {
+			if r.Finalizer != nil {
+				r.Finalizer.State = FinalizerStateDone
+			}
+		}); err != nil {
+			fmt.Fprintln(w.stderr, "save finalizer:", err)
+		}
+		h.signalRelease()
+		select {
+		case <-h.done:
+		case <-time.After(stopWait):
+		}
+		session, _ := readSession(w.root, w.id)
+		return reply{Session: &session, Turn: w.savedTurn(turnID)}
+	}
 }
 
 // savedTurn reads back a result that was just written.

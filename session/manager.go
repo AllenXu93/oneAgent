@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/collect"
@@ -34,6 +35,11 @@ const (
 	resumeQuietPeriod = 2 * time.Minute
 )
 
+// DefaultFinalizerTTL bounds a turn's finalizer when the host does not say otherwise:
+// the CLI waits this long for the host to finish before the worker releases it and
+// records the finalizer as expired.
+const DefaultFinalizerTTL = 10 * time.Minute
+
 // Options configures a Manager.
 type Options struct {
 	// StateDir holds the sessions. Empty means ~/.local/state/oneagent.
@@ -46,6 +52,12 @@ type Options struct {
 type Manager struct {
 	root string
 	opts Options
+	// notifyMu guards the Notify watcher: notifyCh gets its signals, notifyRunning says
+	// one is watching, and notifyEvery is how often it looks.
+	notifyMu      sync.Mutex
+	notifyCh      chan struct{}
+	notifyRunning bool
+	notifyEvery   time.Duration
 }
 
 // NewManager prepares the state directory.
@@ -99,13 +111,26 @@ type TurnSpec struct {
 	// turn and reports it incomplete with kind timeout; the session stays usable. Zero
 	// means no deadline.
 	Deadline time.Time
+	// Finalizer names what the host must do after this turn before its CLI is let go,
+	// such as "senate/compact". The worker holds the CLI and Pending returns the turn
+	// until the host calls Compact or Release. Empty means no finalizer.
+	Finalizer string
+	// FinalizerTTL bounds the wait for the host. Zero uses DefaultFinalizerTTL.
+	FinalizerTTL time.Duration
 }
 
 // Steerable reports whether this message can join a turn that is already running.
 // Anything that belongs to its turn alone cannot: the running process was started
 // without it.
 func (t TurnSpec) Steerable() bool {
-	return len(t.Images) == 0 && len(t.Env) == 0 && len(t.Labels) == 0 && t.Deadline.IsZero()
+	return len(t.Images) == 0 && len(t.Env) == 0 && len(t.Labels) == 0 && t.Deadline.IsZero() &&
+		t.Finalizer == ""
+}
+
+// withFinalizerTTL applies the default TTL to a turn that has a finalizer.
+func withFinalizerTTL(t TurnSpec) TurnSpec {
+	t.FinalizerTTL = finalizerTTL(t.Finalizer, t.FinalizerTTL)
+	return t
 }
 
 // SettingsChange is what a message changes about its session from its turn on. A nil
@@ -192,7 +217,9 @@ func (p RunParams) Validate() error {
 	}
 	// Refuse what the CLI cannot do now, not when the first turn starts: Run is where
 	// the host can still choose another engine. The same check is what Start does.
-	req := p.Settings.request(engine.Request{Resume: p.Resume, Fork: p.Fork, Images: p.Turn.Images})
+	req := p.Settings.request(engine.Request{
+		Resume: p.Resume, Fork: p.Fork, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
+	})
 	if err = engine.Check(driver, req); err != nil {
 		return kindError{err, ErrInvalid}
 	}
@@ -208,6 +235,9 @@ func validateTurn(t TurnSpec) error {
 		if strings.TrimSpace(image) == "" || strings.ContainsRune(image, 0) {
 			return fail(ErrInvalid, "an image path is empty or contains NUL")
 		}
+	}
+	if err := checkFinalizerName(t.Finalizer, t.FinalizerTTL); err != nil {
+		return err
 	}
 	if err := checkLabels(t.Labels); err != nil {
 		return err
@@ -295,7 +325,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
 		SessionSettings: p.Settings,
-		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: p.Turn}},
+		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}},
 	}
 	if err = createSession(m.root, &session); err != nil {
 		return Session{}, err
@@ -372,7 +402,7 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 		if s.Engine != engineName || s.NativeID != native {
 			continue
 		}
-		if s.Status == StatusInProgress || (s.Active != nil && s.Active.Proc.Alive()) {
+		if s.Status == StatusInProgress || s.Status == StatusHeld || (s.Active != nil && s.Active.Proc.Alive()) {
 			if native == "" {
 				return fail(ErrBusy, "session %s is already running; wait for it to finish or use send to add a task", s.ID)
 			}
@@ -434,7 +464,31 @@ func (m *Manager) List(ctx context.Context, opts ListOptions) ([]Session, error)
 // active reports whether a session is running or waiting for an answer, the same rule
 // the merged list uses for collected rows.
 func (s Session) active() bool {
-	return s.Status == StatusInProgress || s.Status == StatusIncomplete && s.IncompleteReason == store.ReasonInputRequired
+	return s.Status == StatusInProgress || s.Status == StatusHeld ||
+		s.Status == StatusIncomplete && s.IncompleteReason == store.ReasonInputRequired
+}
+
+// finalizerTTL applies the default TTL to a named finalizer. A zero TTL is the common
+// case and means the default, not an immediate expiry.
+func finalizerTTL(finalizer string, ttl time.Duration) time.Duration {
+	if finalizer != "" && ttl == 0 {
+		return DefaultFinalizerTTL
+	}
+	return ttl
+}
+
+// checkFinalizerName validates a finalizer and its TTL without looking at an engine.
+func checkFinalizerName(finalizer string, ttl time.Duration) error {
+	if ttl < 0 {
+		return fail(ErrInvalid, "the finalizer TTL cannot be negative")
+	}
+	if finalizer == "" && ttl > 0 {
+		return fail(ErrInvalid, "a finalizer TTL needs a finalizer name")
+	}
+	if strings.ContainsRune(finalizer, 0) {
+		return fail(ErrInvalid, "a finalizer name cannot contain NUL")
+	}
+	return nil
 }
 
 // hasLabels reports whether every wanted label is on the session with that value.
@@ -645,8 +699,9 @@ func (m *Manager) applySwitch(id, name, model, effort string) (Session, error) {
 }
 
 // SendResult says what became of a message: steered into the running turn, queued as
-// the next one, or started because no worker was running. TurnID is the turn the
-// message belongs to, which Turn reads back.
+// the next one, or started because no worker was running. Done means the turn had
+// already finished when a retried message arrived, so nothing was queued. TurnID is the
+// turn the message belongs to, which Turn reads back.
 type SendResult struct {
 	ID     string `json:"id"`
 	Mode   string `json:"mode"`
@@ -688,7 +743,9 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 			settings.SystemPrompt = *p.Change.SystemPrompt
 		}
 	}
-	req := settings.request(engine.Request{Resume: session.NativeID, Images: p.Turn.Images})
+	req := settings.request(engine.Request{
+		Resume: session.NativeID, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
+	})
 	if err = engine.Check(driver, req); err != nil {
 		return SendResult{}, kindError{err, ErrInvalid}
 	}
@@ -717,7 +774,7 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	// A message that cannot join a running turn gets one of its own, and so does one
 	// that changes the session: the running process was started with the old settings.
 	queueOnly := switching || !p.Turn.Steerable()
-	return m.enqueue(p.ID, Job{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: p.Turn}, queueOnly)
+	return m.enqueue(p.ID, Job{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}, queueOnly)
 }
 
 // checkForkSource refuses a turn that would branch from a native session another
@@ -735,6 +792,12 @@ func (m *Manager) checkForkSource(s Session) error {
 // The result is a status event in the transcript, with the token counts where the CLI
 // reports them.
 func (m *Manager) Compact(ctx context.Context, id string) (SendResult, error) {
+	return m.compact(ctx, id, newTurnID())
+}
+
+// compact schedules a compaction with the given turn ID, which a host reconciling an
+// expired finalizer saves first so every host waits for the same turn.
+func (m *Manager) compact(ctx context.Context, id, turnID string) (SendResult, error) {
 	session, err := readSession(m.root, id)
 	if err != nil {
 		return SendResult{}, err
@@ -749,7 +812,7 @@ func (m *Manager) Compact(ctx context.Context, id string) (SendResult, error) {
 	if session.NativeID == "" {
 		return SendResult{}, fail(ErrInvalid, "the session has no native ID yet; start the first turn before compacting")
 	}
-	return m.enqueue(id, Job{TurnID: newTurnID(), Kind: JobCompact}, true)
+	return m.enqueue(id, Job{TurnID: turnID, Kind: JobCompact}, true)
 }
 
 // enqueue adds a job to the session's queue. A running worker takes it; a message joins
@@ -779,11 +842,22 @@ func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error
 				return SendResult{}, err
 			}
 		}
+		// The worker may have queued the message and died, or sent it on without us
+		// hearing the answer. Its turn ID says whether this message is already somewhere:
+		// appending it again would run it twice.
+		if hasTurnResult(m.root, id, job.TurnID) {
+			return SendResult{ID: id, Mode: "done", TurnID: job.TurnID}, nil
+		}
+		queued := false
 		// No worker is running, or the one we reached is exiting. A new worker
 		// waits for the old one's lock, then drains the queue.
 		if _, err = update(m.root, id, func(s *Session) error {
 			if s.Status == StatusCancelled {
 				return fail(ErrStopped, "session is cancelled")
+			}
+			if s.Active != nil && s.Active.ID == job.TurnID || hasQueuedTurn(s.Queue, job.TurnID) {
+				queued = true
+				return nil
 			}
 			s.Queue = append(s.Queue, job)
 			s.Status = StatusInProgress
@@ -797,6 +871,9 @@ func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error
 			return SendResult{}, err
 		}
 		mode = "started"
+		if queued {
+			mode = "queued"
+		}
 	}
 	return SendResult{ID: id, Mode: mode, TurnID: job.TurnID}, nil
 }
@@ -864,7 +941,9 @@ func (m *Manager) Stop(ctx context.Context, id string) (Session, error) {
 			cancelled = &active
 		}
 	}
-	if cancelled != nil {
+	// A held turn published its result before its worker died; stopping after that does
+	// not rewrite what the turn did.
+	if cancelled != nil && !hasTurnResult(m.root, id, cancelled.ID) {
 		// The turn's process is gone, and no worker is left to report it.
 		_ = appendTurnResult(m.root, id, TurnResult{
 			ID: cancelled.ID, N: cancelled.N, Status: StatusCancelled,
@@ -910,6 +989,12 @@ func (m *Manager) Cancel(ctx context.Context, id, turnID string) (TurnResult, er
 		return TurnResult{}, err
 	}
 	if session.Active != nil && session.Active.ID == turnID {
+		if saved, ok := savedTurnResult(m.root, id, turnID); ok {
+			// A held turn published its result before its worker died; the turn is over
+			// even though the CLI may not be.
+			session.Active.Proc.Kill()
+			return saved, nil
+		}
 		session.Active.Proc.Kill()
 		result := TurnResult{
 			ID: turnID, N: session.Active.N, Status: StatusCancelled,

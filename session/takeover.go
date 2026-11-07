@@ -61,7 +61,9 @@ func (m *Manager) inspect(id string) (Session, error) {
 	if err != nil {
 		return session, err
 	}
-	if session.Status != StatusInProgress {
+	// A held session whose worker died is recovered too: the new worker adopts the
+	// turn and keeps holding the CLI for the host's finalizer, or records it expired.
+	if session.Status != StatusInProgress && session.Status != StatusHeld {
 		return session, nil
 	}
 	dir, err := sessionDir(root, id)

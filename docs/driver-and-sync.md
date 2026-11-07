@@ -530,7 +530,7 @@ oneagent session read --full S     # 所有已存内容，含 thinking 和工具
 
 ### 留住连接做压缩（Hold）
 
-`Request.Hold` 让 CLI 在这一轮的结果发出后继续活着，`Turn.Held` 提供 `Boundary`、`Compact`、`Close`。这样宿主可以在同一个连接上压缩，而不是另起一轮 `--resume`。只有附着模式、声明了 `Compact` 的驱动可用，`NoTools` 和 `Fork` 都拒绝。
+`Request.Hold` 让 CLI 在这一轮的结果发出后继续活着，`Turn.Held` 提供 `Boundary`、`Compact`、`Close`。这样宿主可以在同一个连接上压缩，而不是另起一轮 `--resume`。声明了 `Compact` 的驱动可用（附着和托管模式都一样），`NoTools` 和 `Fork` 都拒绝。托管 session 用 finalizer 暴露它；见 design.md 第 5 节。
 
 - 分工：要不要压缩（阈值、冷却、记忆门禁、账本）是宿主的；怎么压缩、怎么确认生命周期在 `engine/*_hold.go`，从 Senate 的 `*_compact.go` 迁来。
 - 结果发出之后的输出不再进 `Sink`。

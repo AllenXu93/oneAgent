@@ -255,18 +255,17 @@ func TestPiHeldRefusesAnotherSession(t *testing.T) {
 
 func TestHoldIsRefusedWhereItCannotWork(t *testing.T) {
 	for name, req := range map[string]Request{
-		"managed":  {Dir: t.TempDir(), Hold: true},
 		"no tools": {NoTools: true, Hold: true},
 		"fork":     {Fork: true, Resume: "x", Hold: true},
 	} {
 		d, _ := Lookup("claude")
-		req.Bin, req.Prompt = "/bin/false", "x"
+		req.Bin, req.Prompt = "/usr/bin/false", "x"
 		if _, err := d.Start(context.Background(), req, Sink{}); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("%s: err = %v", name, err)
 		}
 	}
 	d, _ := Lookup("agy")
-	if _, err := d.Start(context.Background(), Request{Bin: "/bin/false", Prompt: "x", Hold: true}, Sink{}); !errors.Is(err, ErrUnsupported) {
+	if _, err := d.Start(context.Background(), Request{Bin: "/usr/bin/false", Prompt: "x", Hold: true}, Sink{}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("agy: err = %v", err)
 	}
 }

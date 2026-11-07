@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -57,6 +58,63 @@ type TurnResult struct {
 	Finished  time.Time `json:"finished_at,omitzero"`
 	// Labels are the turn's own, as the host set them when it sent the message.
 	Labels map[string]string `json:"labels,omitempty"`
+	// Finalizer is this turn's finalizer and whether it still waits for the host.
+	Finalizer *FinalizerRecord `json:"finalizer,omitempty"`
+	// Compact is the compaction a host ran on the held turn, once it has finished.
+	Compact *CompactRecord `json:"compact,omitempty"`
+}
+
+// Finalizer states. A host reconciles with Pending and finishes with Compact or
+// Release; the worker records which happened.
+const (
+	// FinalizerStateHeld means the result is out and the CLI is still waiting.
+	FinalizerStateHeld = "held"
+	// FinalizerStateDone means the host ran the finalizer.
+	FinalizerStateDone = "done"
+	// FinalizerStateExpired means the CLI went before the host ran it: its TTL ran out,
+	// a new message took the session, or the CLI could not be kept. The host can still
+	// compact it as a new turn.
+	FinalizerStateExpired = "expired"
+	// FinalizerStateCompacting means a host scheduled that compaction. CompactTurn names
+	// the turn to wait for, so a second host or a restarted one waits for the same
+	// compaction instead of scheduling another.
+	FinalizerStateCompacting = "compacting"
+)
+
+// FinalizerRecord says what the turn was waiting for and how it ended. Name is the
+// host's, such as "senate/compact"; oneAgent only knows it must not reap the CLI until
+// the host says it is done.
+type FinalizerRecord struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	// CompactTurn is the session turn that compacts it, once a host has scheduled one
+	// for a finalizer that expired.
+	CompactTurn string `json:"compact_turn,omitempty"`
+}
+
+// CompactRecord is one compaction of a held turn, saved with the turn so a host that
+// restarted can reconcile what happened. Failure is empty when the CLI confirmed it.
+type CompactRecord struct {
+	Failure  string    `json:"failure,omitempty"`
+	CLITurn  string    `json:"cli_turn,omitempty"`
+	ItemID   string    `json:"item_id,omitempty"`
+	Status   string    `json:"status,omitempty"`
+	Started  time.Time `json:"started_at,omitzero"`
+	Finished time.Time `json:"finished_at,omitzero"`
+}
+
+func compactRecordOf(outcome engine.CompactOutcome) CompactRecord {
+	started, finished := outcome.ItemStartedAt, outcome.ItemCompletedAt
+	if started.IsZero() {
+		started = outcome.TurnStartedAt
+	}
+	if finished.IsZero() {
+		finished = outcome.TurnCompletedAt
+	}
+	return CompactRecord{
+		Failure: outcome.Failure, CLITurn: outcome.TurnID, ItemID: outcome.ItemID,
+		Status: outcome.TurnStatus, Started: started, Finished: finished,
+	}
 }
 
 func turnResultsPath(root, id string) (string, error) {
@@ -96,24 +154,103 @@ func readTurnResults(root, id string) ([]TurnResult, error) {
 	return results, nil
 }
 
-// appendTurnResult saves a finished turn. Only the worker writes while it is alive; the
-// manager writes only when no worker is, so no lock is needed. The file keeps the most
-// recent maxTurnResults.
+// appendTurnResult saves a finished turn. A turn with the same ID is replaced, not
+// repeated: a held turn is updated with its finalizer's outcome. The file keeps the
+// most recent maxTurnResults.
 func appendTurnResult(root, id string, result TurnResult) error {
-	path, err := turnResultsPath(root, id)
+	return changeTurnResults(root, id, func(results []TurnResult) ([]TurnResult, error) {
+		replaced := false
+		for i := range results {
+			if results[i].ID == result.ID {
+				results[i], replaced = result, true
+				break
+			}
+		}
+		if !replaced {
+			results = append(results, result)
+		}
+		if extra := len(results) - maxTurnResults; extra > 0 {
+			results = results[extra:]
+		}
+		return results, nil
+	})
+}
+
+// updateTurnResult changes a saved turn, such as recording the finalizer's outcome on a
+// held turn. The turn must already be there.
+func updateTurnResult(root, id, turnID string, change func(*TurnResult)) error {
+	return changeTurnResults(root, id, func(results []TurnResult) ([]TurnResult, error) {
+		for i := range results {
+			if results[i].ID == turnID {
+				change(&results[i])
+				return results, nil
+			}
+		}
+		return results, fail(ErrNotFound, "session %s has no turn %s", id, turnID)
+	})
+}
+
+// changeTurnResults reads, changes and replaces the saved turns under a lock. A worker
+// and a manager can both write while the worker is alive, for example when a stop marks
+// a turn cancelled as the worker records the finalizer, so a read-modify-write without
+// the lock would lose one of the updates. The rename keeps a reader from seeing a
+// half-written file.
+//
+// The change function must stay short and must not wait on a worker: a control request
+// to a worker can take seconds, and a worker that later takes this lock while answering
+// would deadlock with it. Record what to do here, and do it after the lock is released.
+func changeTurnResults(root, id string, change func([]TurnResult) ([]TurnResult, error)) error {
+	dir, err := sessionDir(root, id)
 	if err != nil {
 		return err
 	}
+	lock, err := os.OpenFile(filepath.Join(dir, "turns.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	results, err := readTurnResults(root, id)
 	if err != nil {
 		return err
 	}
-	var buf bytes.Buffer
-	kept := append(results, result)
-	if extra := len(kept) - maxTurnResults; extra > 0 {
-		kept = kept[extra:]
+	if results, err = change(results); err != nil {
+		return err
 	}
-	for _, r := range kept {
+	return writeTurnResults(root, id, results)
+}
+
+// savedTurnResult returns a finished turn's saved result.
+func savedTurnResult(root, id, turnID string) (TurnResult, bool) {
+	results, err := readTurnResults(root, id)
+	if err != nil {
+		return TurnResult{}, false
+	}
+	for _, result := range results {
+		if result.ID == turnID {
+			return result, true
+		}
+	}
+	return TurnResult{}, false
+}
+
+// hasTurnResult reports whether this turn already has a saved result.
+func hasTurnResult(root, id, turnID string) bool {
+	_, ok := savedTurnResult(root, id, turnID)
+	return ok
+}
+
+// writeTurnResults replaces the file atomically.
+func writeTurnResults(root, id string, results []TurnResult) error {
+	path, err := turnResultsPath(root, id)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	for _, r := range results {
 		data, err := json.Marshal(r)
 		if err != nil {
 			return err
@@ -195,12 +332,12 @@ func (m *Manager) WaitTurn(ctx context.Context, id, turnID string) (TurnResult, 
 }
 
 // turnResultOf builds the saved result of a finished turn.
-func turnResultOf(active ActiveTurn, result engine.Result, status, kind string) TurnResult {
+func turnResultOf(active ActiveTurn, result engine.Result, status, kind string, finalizer *FinalizerRecord) TurnResult {
 	saved := TurnResult{
 		ID: active.ID, N: active.N, Status: status,
 		NativeID: result.NativeID, Model: result.Model, Effort: result.Effort,
 		ErrorKind: kind, Started: active.Started, Finished: time.Now().UTC(),
-		Labels: active.Labels,
+		Labels: active.Labels, Finalizer: finalizer,
 	}
 	switch {
 	case kind == ErrorKindTimeout:

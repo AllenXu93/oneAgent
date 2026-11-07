@@ -58,7 +58,7 @@ multica 不是纯 Apache-2.0，附加条款限制托管服务和商业嵌入，�
 - 本地 ID：24 位十六进制。跨机器地址是 `machine:id`。
 - `native_id`：CLI 自己的会话 ID，续聊时使用。
 - `status`：
-  - 托管 session：`in_progress`、`completed`、`failed`、`incomplete`、`cancelled`。内部用 `phase: starting` 区分“worker 还没接手”，对协议仍是 `in_progress`。`cancelled` 不能再 `send`。终态不会再被 `stop` 改写。
+  - 托管 session：`in_progress`、`held`、`completed`、`failed`、`incomplete`、`cancelled`。内部用 `phase: starting` 区分“worker 还没接手”，对协议仍是 `in_progress`；`held` 表示一轮结果已出、CLI 在等宿主 finalizer，处理完回到 `completed`。`cancelled` 不能再 `send`。终态不会再被 `stop` 改写。
   - 非托管 session（阶段 2）：`active`（归档 10 分钟内有更新）、`quiet`，不声称它正在工作。
 - `resumed_from`：接管时记录来源 session。接管就是新开一个托管 session。
 
@@ -138,7 +138,7 @@ daemon
 全部支持 `--json` 和 `--state-dir`。选项可写在位置参数之前或之后；`new` 在第一个位置参数处停止解析，文本以 `-` 开头时放在 `--` 之后；`send` 的选项写在 S 之前，S 之后都是消息。
 
 - `read` 返回 `next_cursor`，下次传给 `--after` 只取新内容。
-- `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮）、`queued`（当前这一轮结束后执行，例如带了 `--model`、`--effort` 或 `--env`）、`started`（session 原本空闲，开始新一轮）。
+- `send` 的回执说明实际发生了什么：`steered`（注入当前这一轮）、`queued`（当前这一轮结束后执行，例如带了 `--model`、`--effort` 或 `--env`）、`started`（session 原本空闲，开始新一轮）、`done`（重试的消息，这一轮已经跑完，没有再排队）。`SendResult.Mode` 只有这四个值。
 - `--resume` 遇到本工具正在运行的同一原生 session 时拒绝。手动启动的 session 只能靠猜：它的会话文件 2 分钟内有写入就拒绝，确认后加 `--force`。
 
 `--effort` 是统一的思考强度：`low`、`medium`、`high`、`xhigh`、`max`，不写就用 CLI 的默认值，整个 session 的每一轮都生效。Codex 没有 `max`，按 `xhigh` 运行。
@@ -149,7 +149,7 @@ daemon
 
 一条消息是一轮。`Manager.Run` 和 `Manager.Send` 都返回这条消息对应的轮次 ID：`Run` 在返回的 `Session.TurnID` 上，`Send` 在 `SendResult.TurnID` 上。消息被注入正在跑的一轮（`steered`）时，返回的就是那一轮，宿主据此知道自己的消息落在哪。
 
-`Manager.Turn(ctx, id, turnID)` 读一轮的结果：状态（`in_progress`、`completed`、`failed`、`incomplete`、`cancelled`）、最终回复（`engine.Result.Output`）、原生 session ID、实际模型和 effort、错误种类（`session_invalid`、`interrupted`、`timeout` 和其他）。结果由 worker 在报告这一轮结束之前写入 `<state>/<id>/turns.jsonl`，宿主重启后仍能读到，只保留最近 200 轮。worker 被杀时由接管的 worker 写入，轮次 ID 不变。
+`Manager.Turn(ctx, id, turnID)` 读一轮的结果：状态（`in_progress`、`held`、`completed`、`failed`、`incomplete`、`cancelled`）、最终回复（`engine.Result.Output`）、原生 session ID、实际模型和 effort、错误种类（`session_invalid`、`interrupted`、`timeout` 和其他）。结果由 worker 在报告这一轮结束之前写入 `<state>/<id>/turns.jsonl`，宿主重启后仍能读到，只保留最近 200 轮。worker 被杀时由接管的 worker 写入，轮次 ID 不变。
 
 `Manager.WaitTurn(ctx, id, turnID)` 阻塞到这一轮写完结果再返回，省得每个宿主自己写轮询循环。ctx 结束时只停止等待，这一轮照常运行。
 
@@ -167,6 +167,23 @@ daemon
 - `TurnSpec`：`Prompt`、`Images`、`Env`（覆盖 session 的同名变量）、`Labels`（轮次标签）、`Deadline`。`RunParams.Turn` 是第一条消息，`SendParams.Turn` 是这一条。`TurnSpec.Steerable()` 判断它能否并进正在跑的一轮，`Manager.Send` 和 `worker.input` 用的是同一个判断。
 
 `Job` 和 `ActiveTurn` 直接内嵌 `TurnSpec`，JSON 字段不变。`Run` 和 `Send` 把 settings 和 turn 拼成 `engine.Request` 后调用 `engine.Check`，和驱动的 `Start` 用的是同一个检查函数，所以"Manager 接受、Start 拒绝"不会出现；Manager 自己只检查标签格式、TTL、路径这类 session 层的东西。
+
+### 一轮结束后等宿主处理（Finalizer）
+
+有些事要在一轮结束后、CLI 还在的时候做，比如压缩上下文。`RunParams`/`SendParams` 的 `Finalizer` 给这件事起个名字（如 `senate/compact`），`FinalizerTTL` 是等宿主的上限，默认 `DefaultFinalizerTTL`（10 分钟）。带 finalizer 的消息单独成轮。
+
+规则和 Kubernetes 的 finalizer 一样：不通知宿主发生了什么，而是把没做完的事记在状态里。
+
+- 结果出来后 worker 不回收 CLI：session 状态是 `held`，`TurnResult.Finalizer` 记为 `{Name, State: "held"}`，CLI 在同一个连接上等宿主。
+- 对账：`Manager.Pending(ctx, PendingOptions{Finalizer, Labels})` 列出所有等宿主处理的轮次，可以按 finalizer 名和轮次标签过滤。`IncludeExpired` 还把已经过期的轮次一起返回。它以状态为准：宿主重启、错过通知、同时跑两个进程，拿到的都是同一批；谁先处理都行。
+- 处理：`HeldTurn.Boundary` 读 CLI 的边界，`Compact` 在同一连接上压缩并把记录存进这一轮的 `TurnResult.Compact`，`Release` 直接放走 CLI。两者都会摘掉 finalizer，`State` 变成 `done`；重复调用不报错，返回已保存的记录。
+- 到期兜底：TTL 到了宿主还没处理，worker 自己结束 CLI，把 `TurnResult.Finalizer.State` 记为 `expired`。宿主用 `IncludeExpired` 对账拿到这一轮：CLI 已经不在了，`Compact` 改成给 session 排一轮压缩（和 `Manager.Compact` 一样），完成后把状态改成 `done` 并写上这次的 `Compact` 记录；`Release` 只把状态改成 `done`。宿主对账循环对 `held` 和 `expired` 只有一种写法：`Pending` 拿到就处理，处理完它就不再出现。托管会话结束后也查得到，因为依据是 `turns.jsonl` 里的结果，不是 session 的 `Active`。
+- 过期后的压缩也只生效一次：`Compact` 先在这条结果的文件锁里把状态改成 `compacting`，并把排出的压缩轮 ID 写进 `Finalizer.CompactTurn`，锁外再排压缩轮（排压缩轮可能要走 worker 的 socket，不能占着 `turns.lock`）。第二个宿主、或者等到一半重启的宿主看到这个 ID，等的是同一轮，不会再排；排之前崩溃的话，下一个宿主发现 `compacting` 的 ID 既不在队列也没有结果，就用同一个 ID 重排，`enqueue` 和 worker 都按轮次 ID 去重。ctx 在等待期间结束时状态保留，下次 `Compact` 接着等。`Pending(IncludeExpired)` 同样返回 `compacting` 的轮次。
+- 接管：worker 被杀时，接管的 worker 如果还能接上 CLI，就继续 hold 到原来的 `HeldUntil`；接不上就记为 `expired`。
+- `Notify(ctx)` 返回一个 channel，有待处理轮次变化时收到信号，只是让对账循环不用一直轮询；信号丢了不影响正确性。ctx 结束时监视 goroutine 退出，之后再用时传新的 ctx 会重新启动。
+- oneAgent 不知道 finalizer 要做什么，只负责"宿主没摘掉之前不回收"。以后写记忆、上传产物等，换一个名字即可。
+
+`Options.OnTurnEnd` 那样的事件式 hook 不做：事件只发生一次，宿主当时不在就永远错过。
 
 ## 5.1 嵌入其他程序
 

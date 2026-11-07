@@ -47,6 +47,9 @@ const (
 	StatusIncomplete = "incomplete"
 	StatusCompleted  = "completed"
 	StatusFailed     = "failed"
+	// StatusHeld is a managed turn whose result is out while its CLI waits for the
+	// host to finish the turn's finalizer.
+	StatusHeld = "held"
 )
 
 // ReasonInputRequired is the IncompleteReason of a session waiting for an answer.
@@ -163,7 +166,8 @@ type Session struct {
 // IsActive reports whether the session is running or waiting for an answer. An incomplete
 // session that is not waiting, such as an abandoned conversation, is not active.
 func (s Session) IsActive() bool {
-	return s.Status == StatusInProgress || s.Status == StatusIncomplete && s.IncompleteReason == ReasonInputRequired
+	return s.Status == StatusInProgress || s.Status == StatusHeld ||
+		s.Status == StatusIncomplete && s.IncompleteReason == ReasonInputRequired
 }
 
 // SessionQuery selects sessions: Machine empty means all machines, and Limit zero means
