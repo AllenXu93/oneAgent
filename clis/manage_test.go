@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -39,8 +40,8 @@ func (toolDriver) Models(context.Context, string, []string) engine.Catalog {
 func (toolDriver) Start(context.Context, engine.Request, engine.Sink) (*engine.Turn, error) {
 	return nil, engine.ErrUnsupported
 }
-func (d toolDriver) InstallCommand() []string { return d.install }
-func (d toolDriver) UpgradeCommand() []string { return d.upgrade }
+func (d toolDriver) InstallCommand() []string          { return d.install }
+func (d toolDriver) UpgradeCommand() ([]string, error) { return d.upgrade, nil }
 func (d toolDriver) LatestVersion(context.Context) (string, error) {
 	if d.latest == "" {
 		return "", engine.ErrNoLatest
@@ -62,6 +63,14 @@ func (d scriptDriver) InstallScript(string) (engine.InstallScript, bool) {
 }
 func (scriptDriver) InstallCommand() []string { return nil }
 
+// brokenUpgradeDriver looks installed until its upgrade asks for the binary, which it
+// cannot resolve. Its installer script must not be run as a fallback.
+type brokenUpgradeDriver struct{ scriptDriver }
+
+func (brokenUpgradeDriver) UpgradeCommand() ([]string, error) {
+	return nil, errors.New("binary vanished")
+}
+
 // The commands leave their marks in the file named by TOOL_MARKS.
 func init() {
 	engine.Register(toolDriver{id: "toolold", install: sh(`echo old-install >> "$TOOL_MARKS"`), upgrade: sh(`echo old-upgrade; echo old-upgrade >> "$TOOL_MARKS"`), latest: "2.0"})
@@ -70,12 +79,31 @@ func init() {
 	engine.Register(toolDriver{id: "toolnpm", install: []string{"npm", "install", "-g", "toolnpm"}, upgrade: []string{"toolnpm", "update"}})
 	engine.Register(toolDriver{id: "toolenv", install: sh(`echo "$TOOL_MARKS" > "$MARK_TARGET"`)})
 	engine.Register(scriptDriver{toolDriver{id: "toolscript", install: sh(`exit 99`), upgrade: sh(`exit 98`)}})
+	engine.Register(brokenUpgradeDriver{scriptDriver{toolDriver{id: "toolgone"}}})
+	// The install leaves a binary behind and holds the lock long enough for a second
+	// installer to wait for it. OA_BIN and TOOL_MARKS come from the test's environment.
+	engine.Register(toolDriver{
+		id: "toolproc",
+		install: sh(`echo ran >> "$TOOL_MARKS"; sleep 0.3; ` +
+			`printf '#!/bin/sh\necho toolproc 1.0.0\n' > "$OA_BIN/toolproc"; chmod +x "$OA_BIN/toolproc"`),
+	})
+}
+
+// tempCache keeps install locks out of the developer's cache directory, and gives child
+// processes the same directory, since the helpers below are read from the environment.
+func tempCache(t *testing.T) {
+	t.Helper()
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("LOCALAPPDATA", cache)
 }
 
 // environment gives a PATH with only the named fake CLIs on it, each printing a version,
 // and returns the file their commands write marks to.
 func environment(t *testing.T, installed ...string) string {
 	t.Helper()
+	tempCache(t)
 	bin, marksFile := t.TempDir(), filepath.Join(t.TempDir(), "marks")
 	for _, name := range installed {
 		script := "#!/bin/sh\necho '" + name + " 1.2.0'\n"
@@ -179,11 +207,18 @@ func TestInstallWithoutNodeSaysSo(t *testing.T) {
 }
 
 func TestUpgrade(t *testing.T) {
-	marksFile := environment(t, "toolold", "toolbad", "toolnew")
+	marksFile := environment(t, "toolold", "toolbad", "toolnew", "toolgone")
 	var out, errOut bytes.Buffer
 	p := RunParams{Name: "toolold", DryRun: true, Out: &out, Err: &errOut}
 	if actions, err := Upgrade(context.Background(), p); err != nil || len(actions) != 1 || marksOf(t, marksFile) != "" {
 		t.Fatalf("dry run: %+v %v", actions, err)
+	}
+	// A binary that cannot be resolved must be reported, not trigger a reinstall.
+	if _, err := Upgrade(context.Background(), RunParams{Name: "toolgone"}); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("unresolvable binary: %v", err)
+	}
+	if marksOf(t, marksFile) != "" {
+		t.Fatalf("a failed upgrade ran its installer: %q", marksOf(t, marksFile))
 	}
 	p.DryRun = false
 	if _, err := Upgrade(context.Background(), p); err != nil || marksOf(t, marksFile) != "old-upgrade\n" || out.String() != "old-upgrade\n" {
@@ -251,17 +286,30 @@ printf '%s\n' '{"is_error":false,"result":"You are currently using your subscrip
 // can find sh and the commands it uses, while a CLI probe still finds only the fakes.
 func pathWithShell(t *testing.T) string {
 	t.Helper()
+	tempCache(t)
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/bin"+string(os.PathListSeparator)+"/usr/bin")
 	return bin
 }
 
-func TestInstallDownloadsAndVerifiesScript(t *testing.T) {
+// useTLSDownloads is the download client for an installer script test server. The
+// default client trusts the system roots, not the test server's certificate.
+func useTLSDownloads(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	client := server.Client()
+	client.CheckRedirect = httpsRedirect
+	old := downloadClient
+	downloadClient = client
+	t.Cleanup(func() { downloadClient = old })
+}
+
+func TestInstallScriptIsHashed(t *testing.T) {
 	body := []byte("#!/bin/sh\necho script-install >> \"$TOOL_MARKS\"\n")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(body)
 	}))
 	defer server.Close()
+	useTLSDownloads(t, server)
 	scriptURL = server.URL + "/install.sh"
 
 	pathWithShell(t)
@@ -310,47 +358,93 @@ func TestInstallRunsWithTheGivenEnvironment(t *testing.T) {
 	}
 }
 
-func TestConcurrentInstallsRunOnce(t *testing.T) {
+// TestInstallScriptRequiresHTTPS checks that an installer script is only fetched over
+// https, and that a redirect cannot downgrade it.
+func TestInstallScriptRequiresHTTPS(t *testing.T) {
 	pathWithShell(t)
-	bin := os.Getenv("PATH")
-	bin = strings.Split(bin, string(os.PathListSeparator))[0]
 	marksFile := filepath.Join(t.TempDir(), "marks")
-	// The script leaves a binary behind, the way a real installer does. That is what
-	// the second installer sees once it gets the lock.
-	body := "#!/bin/sh\n" +
-		"echo ran >> \"$TOOL_MARKS\"\n" +
-		"sleep 0.2\n" +
-		"printf '#!/bin/sh\\necho toolscript 1.0.0\\n' > '" + bin + "/toolscript'\n" +
-		"chmod +x '" + bin + "/toolscript'\n"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(body))
-	}))
-	defer server.Close()
-	scriptURL = server.URL + "/install.sh"
 	t.Setenv("TOOL_MARKS", marksFile)
 
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i := range errs {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			_, errs[i] = Install(context.Background(), RunParams{Name: "toolscript"})
-		}(i)
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#!/bin/sh\necho plain >> \"$TOOL_MARKS\"\n"))
+	}))
+	defer plain.Close()
+	scriptURL = plain.URL + "/install.sh"
+	if _, err := Install(context.Background(), RunParams{Name: "toolscript"}); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("plain http: %v", err)
 	}
-	wg.Wait()
-	ran, installed := 0, 0
-	for _, err := range errs {
+
+	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/install.sh", http.StatusFound)
+	}))
+	defer redirect.Close()
+	useTLSDownloads(t, redirect)
+	scriptURL = redirect.URL + "/install.sh"
+	if _, err := Install(context.Background(), RunParams{Name: "toolscript"}); err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("redirect to http: %v", err)
+	}
+	if marksOf(t, marksFile) != "" {
+		t.Fatalf("a script ran: %q", marksOf(t, marksFile))
+	}
+}
+
+// TestConcurrentInstallsRunOnce runs the installer in two processes, since that is the
+// case the lock exists for. The helper process runs this same test.
+func TestConcurrentInstallsRunOnce(t *testing.T) {
+	if os.Getenv("ONEAGENT_TEST_INSTALL_HELPER") == "1" {
+		_, err := Install(context.Background(), RunParams{Name: "toolproc"})
 		switch {
 		case err == nil:
-			ran++
+			os.Exit(0)
 		case errors.Is(err, ErrInstalled):
+			os.Exit(3)
+		default:
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+
+	bin := pathWithShell(t)
+	marksFile := filepath.Join(t.TempDir(), "marks")
+	t.Setenv("TOOL_MARKS", marksFile)
+	t.Setenv("OA_BIN", bin)
+
+	command := func() *exec.Cmd {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestConcurrentInstallsRunOnce$")
+		cmd.Env = append(os.Environ(), "ONEAGENT_TEST_INSTALL_HELPER=1")
+		return cmd
+	}
+	first, second := command(), command()
+	for _, cmd := range []*exec.Cmd{first, second} {
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codes := []int{waitCode(first.Wait()), waitCode(second.Wait())}
+	ran, installed := 0, 0
+	for _, code := range codes {
+		switch code {
+		case 0:
+			ran++
+		case 3:
 			installed++
 		default:
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("installer exited with %d; codes %v", code, codes)
 		}
 	}
 	if ran != 1 || installed != 1 || marksOf(t, marksFile) != "ran\n" {
 		t.Fatalf("ran=%d installed=%d marks=%q", ran, installed, marksOf(t, marksFile))
 	}
+}
+
+// waitCode is a command's exit status, or -1 when it did not exit normally.
+func waitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return -1
 }

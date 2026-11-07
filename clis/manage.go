@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,8 +112,9 @@ func List(ctx context.Context, p ListParams) ([]Info, error) {
 }
 
 // Action is a command that Install or Upgrade ran, or with DryRun would have. For a
-// downloaded installer script, URL and SHA256 say what was fetched and verified, and
-// Command is the interpreter running the temporary copy of it.
+// downloaded installer script, URL and SHA256 say what was fetched and hashed, and
+// Command is the interpreter running the temporary copy of it. That temporary file is
+// removed when the call returns, so Command is for display and is not runnable later.
 type Action struct {
 	CLI     string   `json:"cli"`
 	Command []string `json:"command"`
@@ -218,7 +220,13 @@ func upgrade(ctx context.Context, driver engine.Driver, installer engine.Install
 	if _, err = engine.Detect(driver, engine.DetectParams{Env: env}); err != nil {
 		return Action{}, fail(ErrNotInstalled, "%s is not installed; install it with cli install %s", driver.ID(), driver.ID())
 	}
-	if command := installer.UpgradeCommand(); len(command) > 0 {
+	command, err := installer.UpgradeCommand()
+	if err != nil {
+		// The CLI was detected, but its binary could not be resolved again. Report that
+		// rather than falling back to the installer script, which would reinstall it.
+		return Action{}, fail(ErrNotInstalled, "%s is not installed any more: %v", driver.ID(), err)
+	}
+	if len(command) > 0 {
 		return run(ctx, driver.ID(), command, p, env)
 	}
 	if script, ok := scriptFor(driver); ok {
@@ -351,15 +359,35 @@ func scriptRunner(interpreter, path string) (string, []string, error) {
 	return bin, []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path}, nil
 }
 
-// download reads an installer script into memory, bounded in both time and size.
+// downloadClient fetches installer scripts. It follows redirects only to https, since
+// an installer script is code that will run.
+var downloadClient = &http.Client{CheckRedirect: httpsRedirect}
+
+// httpsRedirect rejects a redirect that leaves https.
+func httpsRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing to follow a redirect to %s", req.URL)
+	}
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	return nil
+}
+
+// download reads an installer script into memory, bounded in both time and size. The
+// URL must be https: the script is executed after it is written to disk.
 func download(ctx context.Context, url string) ([]byte, error) {
+	parsed, err := neturl.Parse(url)
+	if err != nil || parsed.Scheme != "https" {
+		return nil, fmt.Errorf("download %s: an installer script must come over https", url)
+	}
 	ctx, cancel := context.WithTimeout(ctx, downloadWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := downloadClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", url, err)
 	}
