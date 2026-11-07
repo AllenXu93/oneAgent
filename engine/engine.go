@@ -22,6 +22,11 @@ const (
 	TypeToolResult = "tool_result"
 	TypeNotice     = "notice" // a system message: model switch, compaction, interruption
 	TypeError      = "error"  // the turn failed
+	// TypeAssistantDelta and TypeThinkingDelta are the incremental text of a message
+	// that is later reported whole. They only reach a Sink, never a transcript, and
+	// are reported only when Request.Deltas asks for them.
+	TypeAssistantDelta = "assistant_delta"
+	TypeThinkingDelta  = "thinking_delta"
 	// TypeUsage is one model call's token accounting, taken from the CLI's own
 	// records. It carries no text; clients that do not care about cost ignore it.
 	TypeUsage = "usage"
@@ -54,7 +59,13 @@ type Event struct {
 	Tool   string          `json:"tool,omitempty"`
 	CallID string          `json:"call_id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
-	Output string          `json:"output,omitempty"`
+	// Kind is a tool call's normalized category, so a host does not need a table of
+	// each CLI's tool names. See ToolKind.
+	Kind string `json:"kind,omitempty"`
+	// StreamID ties a complete message to the deltas that preceded it, in both the
+	// delta and the complete event. A host replaces the deltas with the complete event.
+	StreamID string `json:"stream_id,omitempty"`
+	Output   string `json:"output,omitempty"`
 	// OutputBytes is the size of the tool's output before Trim cut it, IsError says the
 	// tool failed, and Summary is the tool call's one line. See Trim and Summary.
 	OutputBytes int    `json:"output_bytes,omitempty"`
@@ -70,8 +81,12 @@ type Event struct {
 	// creation.
 	Usage *TokenUsage `json:"usage,omitempty"`
 	// Raw is the CLI's line this event came from. It is for a host's live callback
-	// and never reaches the transcript.
+	// and never reaches the transcript. It is empty for an event a driver synthesized
+	// from several lines, where no single line owns the event.
 	Raw json.RawMessage `json:"-"`
+	// synthetic marks an event a parser built from several lines. oneShot then leaves
+	// Raw empty, which also says the event has no one line to debug.
+	synthetic bool
 }
 
 // TokenUsage is one model call's token counts.
@@ -121,6 +136,10 @@ type Request struct {
 	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
 	// way to set one. Zero leaves the CLI's default alone.
 	ToolTimeout time.Duration
+	// Deltas asks the driver to report incremental text before each complete message.
+	// Deltas go only to Sink, never into a transcript, and share a StreamID with the
+	// complete event. A driver that cannot stream simply reports the complete events.
+	Deltas bool
 }
 
 // Sink receives a running turn's output. Unset callbacks are skipped.
@@ -207,6 +226,9 @@ type Capabilities struct {
 	Efforts      []string  `json:"efforts"` // the reasoning efforts this CLI accepts
 	ModelSwitch  bool      `json:"model_switch"`
 	Compact      bool      `json:"compact"` // the driver implements Compactor
+	// Deltas says the driver can report incremental text when Request.Deltas is set.
+	// Without it a host only ever sees complete messages.
+	Deltas bool `json:"deltas"`
 }
 
 // The values of Model.Reasoning. Driven by what a CLI's catalog says, never guessed

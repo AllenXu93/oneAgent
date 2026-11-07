@@ -281,6 +281,12 @@ cursor = page.Next
 - `Raw: true` 跳过视图，原样返回存储事件。
 - 事件类型：`user`、`assistant`、`thinking`、`tool_use`、`tool_result`、`notice`、`error`、`usage`，统一由驱动转换，宿主不需要知道是哪个 CLI 产生的。带 `usage` 的事件（或挂在其他事件上的 `Usage` 字段）是一次模型调用的 token 计数。
 
+直接调用 `engine.Start` 的宿主看实时回调时：
+
+- `Request.Deltas` 打开增量事件：`assistant_delta` / `thinking_delta` 只走 `Sink`，不进转录、也不占 `Seq`。同一消息的增量和随后的完整事件带同一个 `StreamID`，宿主用完整事件替换增量；`Capabilities.Deltas` 声明驱动是否支持。
+- 实时 `tool_use` 已带 `Summary`（一行摘要）和 `Kind`（`shell`、`read`、`write`、`edit`、`search`、`web`、`task`、`other`），宿主不用维护各 CLI 的工具名对照表。
+- `Event.Raw` 只用于调试。多行合成的事件（例如 agy 拼接的回复）没有唯一的来源行，`Raw` 为空；宿主不应解析它。
+
 ### 8.1 用量与估价
 
 `pricing` 包把 `usage` 事件算成钱，宿主可以直接复用（CLI 的 `session read` 页脚和 `oneagent pricing` 都是它的投影）：

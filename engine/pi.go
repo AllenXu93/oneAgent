@@ -38,6 +38,7 @@ func (piDriver) Capabilities() Capabilities {
 		Efforts:     []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 		Compact:     true,
+		Deltas:      true,
 	}
 }
 
@@ -118,6 +119,10 @@ type piTurn struct {
 	aborted  bool
 	done     chan struct{}
 	doneOnce sync.Once
+	// deltas reports incremental text; stream names the message being streamed.
+	deltas    bool
+	stream    string
+	streamSeq int
 }
 
 func (t *piTurn) finish() { t.doneOnce.Do(func() { close(t.done) }) }
@@ -170,12 +175,17 @@ func (t *piTurn) handle(raw json.RawMessage) {
 		t.mu.Lock()
 		t.running = true
 		t.mu.Unlock()
+	case "message_start":
+		// A new assistant message; its deltas and final events share this StreamID.
+		t.newStream()
+	case "message_update":
+		t.update(raw, emit)
 	case "message_end":
 		t.message(e.Message, emit)
 	case "tool_execution_start":
-		emit(Event{Type: TypeToolUse, Tool: e.ToolName, CallID: e.ToolCallID, Input: e.Args})
+		emit(ToolUse(e.ToolName, e.ToolCallID, e.Args))
 	case "tool_execution_end":
-		emit(Event{Type: TypeToolResult, Tool: e.ToolName, CallID: e.ToolCallID, Output: flexibleText(e.Result), IsError: e.IsError})
+		emit(Event{Type: TypeToolResult, Tool: e.ToolName, Kind: ToolKind(e.ToolName), CallID: e.ToolCallID, Output: flexibleText(e.Result), IsError: e.IsError})
 	case "auto_retry_start":
 		emit(Event{Type: TypeNotice, Text: fmt.Sprintf("pi retry %d/%d: %s", e.Attempt, e.Max, e.Error)})
 	case "agent_settled":
@@ -185,6 +195,40 @@ func (t *piTurn) handle(raw json.RawMessage) {
 		t.mu.Unlock()
 		if ready {
 			t.finish()
+		}
+	}
+}
+
+// newStream starts a new message's StreamID.
+func (t *piTurn) newStream() {
+	t.streamSeq++
+	t.stream = fmt.Sprintf("pi:%d", t.streamSeq)
+}
+
+// update handles one partial message. pi sends its deltas as assistantMessageEvent,
+// and the same message whole at message_end: both carry this message's StreamID.
+func (t *piTurn) update(raw json.RawMessage, emit func(Event)) {
+	var u struct {
+		Event struct {
+			Type  string `json:"type"`
+			Delta string `json:"delta"`
+		} `json:"assistantMessageEvent"`
+	}
+	if json.Unmarshal(raw, &u) != nil || !t.deltas {
+		return
+	}
+	switch u.Event.Type {
+	case "start":
+		if t.stream == "" {
+			t.newStream()
+		}
+	case "text_delta":
+		if u.Event.Delta != "" {
+			emit(Event{Type: TypeAssistantDelta, Text: u.Event.Delta, StreamID: t.stream})
+		}
+	case "thinking_delta":
+		if u.Event.Delta != "" {
+			emit(Event{Type: TypeThinkingDelta, Text: u.Event.Delta, StreamID: t.stream})
 		}
 	}
 }
@@ -208,7 +252,7 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 		switch block.Type {
 		case "thinking":
 			if strings.TrimSpace(block.Thinking) != "" {
-				emit(Event{Type: TypeThinking, Text: block.Thinking})
+				emit(Event{Type: TypeThinking, Text: block.Thinking, StreamID: t.stream})
 			}
 		case "text":
 			text = append(text, block.Text)
@@ -216,7 +260,7 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 	}
 	joined := strings.Join(text, "")
 	if strings.TrimSpace(joined) != "" {
-		emit(Event{Type: TypeAssistant, Text: joined})
+		emit(Event{Type: TypeAssistant, Text: joined, StreamID: t.stream})
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -274,7 +318,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		sink = gate.wrap(sink)
 		held = newPiHeld()
 	}
-	t := &piTurn{held: held, sink: sink, native: req.Resume, done: make(chan struct{})}
+	t := &piTurn{held: held, sink: sink, native: req.Resume, deltas: req.Deltas, done: make(chan struct{})}
 	if req.Fork {
 		// Resume names the source here. The fork's own ID comes from get_state.
 		t.native = ""

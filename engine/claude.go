@@ -35,6 +35,7 @@ func (claudeDriver) Capabilities() Capabilities {
 		Efforts:      []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch:  true,
 		Compact:      true,
+		Deltas:       true,
 	}
 }
 
@@ -303,6 +304,10 @@ func claudeArgs(req Request) []string {
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
+	if req.Deltas {
+		// stream-json reports each partial message as a stream_event.
+		args = append(args, "--include-partial-messages")
+	}
 	return args
 }
 
@@ -322,7 +327,7 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 	if req.NoTools && len(req.Images) > 0 {
 		return nil, fmt.Errorf("%w: claude reads images with the Read tool and cannot use them in tools-off mode", ErrUnsupported)
 	}
-	return claudeStream(ctx, req, sink, claudePrompt(req), &claudeParser{resume: req.Resume})
+	return claudeStream(ctx, req, sink, claudePrompt(req), &claudeParser{resume: req.Resume, deltas: req.Deltas})
 }
 
 // Compact resumes the session with the prompt /compact. Claude Code 2.1.318 prints a
@@ -333,7 +338,7 @@ func (d claudeDriver) Compact(ctx context.Context, req Request, sink Sink) (*Tur
 		return nil, err
 	}
 	req.Prompt = "/compact"
-	return oneShot(ctx, req, sink, claudeArgs(req), req.Prompt, &claudeParser{resume: req.Resume, compact: true})
+	return oneShot(ctx, req, sink, claudeArgs(req), req.Prompt, &claudeParser{resume: req.Resume, compact: true, deltas: req.Deltas})
 }
 
 // claudeParser reads `claude -p --output-format stream-json` lines.
@@ -346,6 +351,11 @@ type claudeParser struct {
 	rejected  bool
 	output    string
 	model     string
+	// deltas turns on --include-partial-messages, whose stream_events carry text.
+	deltas        bool
+	messageSeq    int
+	messageStream string
+	streams       map[int]string // a content block index's StreamID
 	// replayed counts the user messages Claude echoed back, which is how a message sent
 	// on stdin is known to have been taken. results counts the result events.
 	replayed int
@@ -410,6 +420,16 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			// A string for a message typed by a person, a list of blocks otherwise.
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
+		// StreamEvent is a partial message, sent only with --include-partial-messages.
+		StreamEvent struct {
+			Type  string `json:"type"` // message_start, content_block_delta, ...
+			Index int    `json:"index"`
+			Delta struct {
+				Type     string `json:"type"` // text_delta, thinking_delta
+				Text     string `json:"text"`
+				Thinking string `json:"thinking"`
+			} `json:"delta"`
+		} `json:"event"`
 	}
 	if json.Unmarshal(line, &msg) != nil {
 		return nil, ""
@@ -423,6 +443,29 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		if msg.Subtype == "compact_boundary" {
 			c.boundary = true
 			events = append(events, Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
+		}
+	case "stream_event":
+		if !c.deltas {
+			break
+		}
+		stream := msg.StreamEvent
+		switch stream.Type {
+		case "message_start":
+			c.messageSeq++
+			c.messageStream = fmt.Sprintf("claude:%d", c.messageSeq)
+			c.streams = map[int]string{}
+		case "content_block_delta":
+			id := c.blockStream(stream.Index)
+			switch stream.Delta.Type {
+			case "text_delta":
+				if stream.Delta.Text != "" {
+					events = append(events, Event{Type: TypeAssistantDelta, Text: stream.Delta.Text, StreamID: id})
+				}
+			case "thinking_delta":
+				if stream.Delta.Thinking != "" {
+					events = append(events, Event{Type: TypeThinkingDelta, Text: stream.Delta.Thinking, StreamID: id})
+				}
+			}
 		}
 	case "assistant", "user":
 		if msg.Message.Model != "" {
@@ -446,18 +489,18 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 		_ = json.Unmarshal(msg.Message.Content, &blocks)
 		first := len(events)
-		for _, block := range blocks {
+		for index, block := range blocks {
 			switch block.Type {
 			case "text":
 				if msg.Type == "assistant" && block.Text != "" {
-					events = append(events, Event{Type: TypeAssistant, Text: block.Text})
+					events = append(events, Event{Type: TypeAssistant, Text: block.Text, StreamID: c.streams[index]})
 				}
 			case "thinking":
 				if block.Thinking != "" {
-					events = append(events, Event{Type: TypeThinking, Text: block.Thinking})
+					events = append(events, Event{Type: TypeThinking, Text: block.Thinking, StreamID: c.streams[index]})
 				}
 			case "tool_use":
-				events = append(events, Event{Type: TypeToolUse, Tool: block.Name, CallID: block.ID, Input: block.Input})
+				events = append(events, ToolUse(block.Name, block.ID, block.Input))
 			case "tool_result":
 				events = append(events, Event{Type: TypeToolResult, CallID: block.ToolUseID, Output: claudeResultText(block.Content), IsError: block.IsError})
 			}
@@ -466,6 +509,10 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			// The counts cover the whole API call behind this message, so they
 			// ride on its first event, whatever block kind that is.
 			events[first].Usage = &TokenUsage{Model: msg.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+		}
+		if msg.Type == "assistant" {
+			// This message's partials are over; do not lend its StreamIDs to the next.
+			c.streams, c.messageStream = nil, ""
 		}
 	case "result":
 		if msg.Parent != nil && *msg.Parent != "" {
@@ -494,6 +541,23 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 	}
 	return events, native
+}
+
+// blockStream is the StreamID of one content block's deltas. Blocks of the same
+// message share the message's prefix and differ by index.
+func (c *claudeParser) blockStream(index int) string {
+	if c.messageStream == "" {
+		return ""
+	}
+	if c.streams == nil {
+		c.streams = map[int]string{}
+	}
+	id, ok := c.streams[index]
+	if !ok {
+		id = fmt.Sprintf("%s:%d", c.messageStream, index)
+		c.streams[index] = id
+	}
+	return id
 }
 
 // A tool_result's content is either a string or a list of text blocks.

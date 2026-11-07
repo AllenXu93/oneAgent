@@ -28,6 +28,7 @@ func (agyDriver) Capabilities() Capabilities {
 		NoTools:     true,
 		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
+		Deltas:      true,
 	}
 }
 
@@ -101,7 +102,7 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 			return nil, err
 		}
 	}
-	return oneShot(ctx, req, sink, agyArgs(req), "", &agyParser{started: map[int]bool{}})
+	return oneShot(ctx, req, sink, agyArgs(req), "", &agyParser{started: map[int]bool{}, deltas: req.Deltas})
 }
 
 func agyAgentName(system string) string {
@@ -149,6 +150,8 @@ type agyParser struct {
 	names     map[int]string
 	inputs    map[int]json.RawMessage
 	text      strings.Builder
+	stream    string // the StreamID of the text being joined
+	deltas    bool   // report each text_delta as well as the joined message
 	sawText   bool
 	sawResult bool
 	failure   string
@@ -183,6 +186,15 @@ func agyCommandFailed(output string) bool {
 	return code != "" && code != "0"
 }
 
+// agyStream names one text step's deltas. The conversation ID keeps two held sessions
+// apart; a step index alone is enough when the CLI has not said it yet.
+func agyStream(conversation string, index int) string {
+	if conversation == "" {
+		return fmt.Sprintf("agy:%d", index)
+	}
+	return fmt.Sprintf("agy:%s:%d", conversation, index)
+}
+
 func (a *agyParser) Finish(procErr error) Result {
 	result := Result{Output: a.output}
 	switch {
@@ -200,8 +212,10 @@ func (a *agyParser) flush(events []Event) []Event {
 	if a.text.Len() == 0 {
 		return events
 	}
-	events = append(events, Event{Type: TypeAssistant, Text: a.text.String()})
+	// The message was assembled from many delta lines, so none of them owns it.
+	events = append(events, Event{Type: TypeAssistant, Text: a.text.String(), StreamID: a.stream, synthetic: true})
 	a.text.Reset()
+	a.stream = ""
 	a.sawText = true
 	return events
 }
@@ -248,6 +262,12 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		step := msg.Step
 		if step.Type == "agent_response" {
 			a.text.WriteString(step.TextDelta)
+			if a.deltas && step.TextDelta != "" {
+				if a.stream == "" {
+					a.stream = agyStream(native, step.Index)
+				}
+				events = append(events, Event{Type: TypeAssistantDelta, Text: step.TextDelta, StreamID: a.stream})
+			}
 			return events, native
 		}
 		events = a.flush(events)
@@ -264,7 +284,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		// ends without one still gets its call so the result has a partner.
 		if !a.started[step.Index] && (name != "" || step.State == "DONE") {
 			a.started[step.Index] = true
-			events = append(events, Event{Type: TypeToolUse, Tool: name, CallID: callID, Input: input})
+			events = append(events, ToolUse(name, callID, input))
 		}
 		if step.State == "DONE" && !a.finished[step.Index] {
 			if a.finished == nil {
@@ -282,7 +302,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			if agyCommandFailed(output) {
 				isError = true
 			}
-			events = append(events, Event{Type: TypeToolResult, Tool: name, CallID: callID, Output: output, IsError: isError})
+			events = append(events, Event{Type: TypeToolResult, Tool: name, Kind: ToolKind(name), CallID: callID, Output: output, IsError: isError})
 		}
 	case "result":
 		a.sawResult = true

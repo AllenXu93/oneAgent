@@ -198,7 +198,8 @@ func TestContract(t *testing.T) {
 				t.Fatalf("events = %+v", o.events)
 			}
 			for _, event := range o.events {
-				if !json.Valid(event.Raw) {
+				// A synthesized event has no one line to point at, so Raw is empty.
+				if len(event.Raw) > 0 && !json.Valid(event.Raw) {
 					t.Fatalf("Raw = %q", event.Raw)
 				}
 				data, _ := json.Marshal(event)

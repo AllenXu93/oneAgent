@@ -41,7 +41,10 @@ func oneShot(ctx context.Context, req Request, sink Sink, args []string, stdin s
 		}
 		raw := bytes.TrimSpace(bytes.Clone(line))
 		for _, event := range events {
-			event.Raw = raw
+			// An event built from several lines has no one line to point at.
+			if !event.synthetic {
+				event.Raw = raw
+			}
 			sink.Event(event)
 		}
 	})
