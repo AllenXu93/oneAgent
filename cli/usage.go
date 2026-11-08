@@ -163,8 +163,17 @@ func printUsageReport(rows []store.UsageRow, period store.UsagePeriod, opts *opt
 		line.Output += row.Output
 		line.CacheRead += row.CacheRead
 		line.CacheWrite += row.CacheWrite
-		if cost, ok := pricing.CostAt(engine.TokenUsage{Model: row.Model, Input: row.Input, Output: row.Output,
-			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite}, row.Time); ok {
+		// The row is a sum of calls, so the per-call long-context test cannot
+		// run here; the store already split the calls that crossed the tier.
+		rates, ok := pricing.RatesAt(row.Model, row.Time)
+		if ok && row.LongContext {
+			if tiered, hasTier := pricing.LongContextRates(row.Model, row.Time); hasTier {
+				rates = tiered
+			}
+		}
+		if ok {
+			cost := rates.Cost(engine.TokenUsage{Model: row.Model, Input: row.Input, Output: row.Output,
+				CacheRead: row.CacheRead, CacheWrite: row.CacheWrite})
 			line.CostUSD += cost
 			totalCost += cost
 		} else if !seen[row.Model] {

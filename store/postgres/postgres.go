@@ -513,7 +513,11 @@ func (s *Store) Result(ctx context.Context, id int64) (output, failure string, d
 // A call a resumed or forked session copied into another file is stored twice
 // with the same usage id. Only the first copy counts.
 func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
-	query := `SELECT (floor(extract(epoch FROM ts) / 3600)::bigint * 3600), machine, engine, model, count(*),
+	// Calls over the long-context threshold are grouped apart from the rest of
+	// the hour so the caller can price them at the tier rate; 272000 is the
+	// pricing package's longContextAbove.
+	query := `SELECT (floor(extract(epoch FROM ts) / 3600)::bigint * 3600), machine, engine, model,
+		(input_tokens + cache_read_tokens + cache_write_tokens) > 272000, count(*),
 		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
 		FROM events e
 		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
@@ -532,7 +536,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		args = append(args, opts.Engine)
 		query += ` AND engine = $` + itoa(len(args))
 	}
-	query += ` GROUP BY 1, machine, engine, model ORDER BY 1`
+	query += ` GROUP BY 1, machine, engine, model, 4 ORDER BY 1`
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -542,7 +546,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	for rows.Next() {
 		var r store.UsageRow
 		var sec *int64
-		if err = rows.Scan(&sec, &r.Machine, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+		if err = rows.Scan(&sec, &r.Machine, &r.Engine, &r.Model, &r.LongContext, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
 			return nil, err
 		}
 		if sec != nil {

@@ -58,6 +58,30 @@ func TestPrintUsageReport(t *testing.T) {
 	}
 }
 
+// A row the store marked long-context is priced at the tier rate: 2x input and
+// cached tokens, 1.5x output. A model with no long-context tier, like Claude,
+// stays on its base rate even in such a row.
+func TestPrintUsageReportLongContext(t *testing.T) {
+	at := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	rows := []store.UsageRow{
+		{Time: at, Model: "gpt-5.5", Calls: 1, Input: 300_000, Output: 1_000_000},
+		{Time: at, Model: "gpt-5.5", Calls: 1, Input: 300_000, Output: 1_000_000, LongContext: true},
+		{Time: at, Model: "claude-opus-5", Calls: 1, Input: 900_000, LongContext: true},
+	}
+	var out strings.Builder
+	if err := printUsageReport(rows, store.UsageDay, &options{}, &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	// gpt-5.5 base: .3*5 + 1*30 = 31.5; tier: .3*10 + 1*45 = 48, folded to 79.5.
+	// claude-opus-5: .9*5 = 4.5, no tier.
+	for _, want := range []string{"$79.5", "$4.5", "-- total ~$84"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("report misses %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestParseUsageBounds(t *testing.T) {
 	bounds, err := parseUsageBounds("2026-11-01", "2026-11-07")
 	if err != nil {

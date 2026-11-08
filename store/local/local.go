@@ -771,7 +771,11 @@ func (s *Store) InfoUploaded(ctx context.Context, text string) error {
 // with the same usage id. Only the first copy counts, so the cost is that of the
 // calls actually made.
 func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
-	query := `SELECT ts / 3600000000000, engine, model, count(*),
+	// Calls over the long-context threshold are grouped apart from the rest of
+	// the hour so the caller can price them at the tier rate; 272000 is the
+	// pricing package's longContextAbove.
+	query := `SELECT ts / 3600000000000, engine, model,
+		(input_tokens + cache_read_tokens + cache_write_tokens) > 272000, count(*),
 		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
 		FROM events e
 		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
@@ -790,7 +794,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		query += ` AND engine = ?`
 		args = append(args, opts.Engine)
 	}
-	query += ` GROUP BY 1, engine, model ORDER BY 1`
+	query += ` GROUP BY 1, engine, model, 4 ORDER BY 1`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -800,7 +804,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	for rows.Next() {
 		var r store.UsageRow
 		var hour int64
-		if err = rows.Scan(&hour, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+		if err = rows.Scan(&hour, &r.Engine, &r.Model, &r.LongContext, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
 			return nil, err
 		}
 		r.Time = time.Unix(hour*3600, 0).UTC()

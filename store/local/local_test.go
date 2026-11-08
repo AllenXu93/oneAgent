@@ -420,6 +420,40 @@ func TestUsageGroupsByHour(t *testing.T) {
 	}
 }
 
+// A call whose prompt crosses the long-context threshold is grouped apart from
+// the rest of its hour so the caller can price the whole call at the tier rate.
+func TestUsageSplitsLongContextCalls(t *testing.T) {
+	s := open(t)
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	commit := func(offset, prompt int64) {
+		ev := store.Event{Event: engine.Event{Type: engine.TypeUsage, Time: at,
+			Usage: &engine.TokenUsage{Model: "gpt-5.5", Input: prompt, Output: 10}}}
+		ev.Offset = offset
+		if err := s.Commit(ctx, key, Step{Path: "/f", Offset: offset, Updated: at, Size: 10, ModTime: at, Complete: true, Events: []store.Event{ev}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(0, 272_000)  // at the threshold: base rate
+	commit(10, 272_001) // one over: long-context rate
+	rows, err := s.Usage(ctx, store.UsageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want the two buckets", rows)
+	}
+	base, over := rows[0], rows[1]
+	if base.LongContext {
+		base, over = over, base
+	}
+	if !over.LongContext || over.Input != 272_001 || over.Calls != 1 {
+		t.Fatalf("over row = %+v", over)
+	}
+	if base.LongContext || base.Input != 272_000 || base.Calls != 1 {
+		t.Fatalf("base row = %+v", base)
+	}
+}
+
 // A resumed or forked session copies earlier calls into its own file with the
 // same usage id. Each call must be charged once, while events without an id are
 // all real calls.

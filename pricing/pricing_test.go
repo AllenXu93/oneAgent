@@ -88,6 +88,51 @@ func TestOpus55Rates(t *testing.T) {
 	}
 }
 
+// OpenAI reprices a whole request whose prompt (input plus cached tokens) is
+// over 272,000 tokens: input and cached tokens at 2x, output at 1.5x. Claude's
+// 1M context bills flat, so a large Claude call stays on its one row.
+func TestLongContextRates(t *testing.T) {
+	at := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	tier, ok := LongContextRates("gpt-5.5", at)
+	if !ok {
+		t.Fatal("gpt-5.5 has no long-context tier")
+	}
+	want := Rates{Provider: "openai", Model: "gpt-5.5", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 10, OutputPerM: 45}
+	if tier != want {
+		t.Fatalf("gpt-5.5 tier = %+v, want %+v", tier, want)
+	}
+	// The tier follows the time bands: before its 2026-08-21 cut Sol listed 5/30.
+	old, ok := LongContextRates("gpt-5.6-sol", time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	if !ok || old.InputPerM != 10 || old.OutputPerM != 45 {
+		t.Fatalf("gpt-5.6-sol tier before the cut = %+v (%v)", old, ok)
+	}
+	if _, ok := LongContextRates("claude-opus-5", at); ok {
+		t.Fatal("claude-opus-5 should have no long-context tier")
+	}
+
+	call := func(prompt int64) engine.TokenUsage {
+		return engine.TokenUsage{Model: "gpt-5.5", Input: prompt, Output: 1_000_000}
+	}
+	// At the threshold the base rate holds: 272000*$5 + 1M*$30.
+	if cost, ok := CostAt(call(272_000), at); !ok || math.Abs(cost-31.36) > 1e-9 {
+		t.Fatalf("cost at the threshold = %v (%v), want 31.36", cost, ok)
+	}
+	// One token over reprices the whole request: 272001*$10 + 1M*$45.
+	if cost, ok := CostAt(call(272_001), at); !ok || math.Abs(cost-47.72001) > 1e-9 {
+		t.Fatalf("cost over the threshold = %v (%v), want 47.72001", cost, ok)
+	}
+	// Cached tokens count towards the prompt: 300000 uncached + 1 cached is over.
+	cached := engine.TokenUsage{Model: "gpt-5.5", Input: 271_999, CacheRead: 2, Output: 1_000_000}
+	if cost, ok := CostAt(cached, at); !ok || math.Abs(cost-47.719992) > 1e-9 {
+		t.Fatalf("cost with cached prompt = %v (%v), want 47.719992", cost, ok)
+	}
+	// A large Claude call is not repriced: 900000*$5 + 1M*$25.
+	big := engine.TokenUsage{Model: "claude-opus-5", Input: 900_000, Output: 1_000_000}
+	if cost, ok := CostAt(big, at); !ok || math.Abs(cost-29.5) > 1e-9 {
+		t.Fatalf("claude cost = %v (%v), want 29.5", cost, ok)
+	}
+}
+
 // The OpenAI rows follow the price sheet's cache conventions: no write fee up to
 // gpt-5.5, so writes price as input; 1.25x input from gpt-5.6 on. GPT-6.1 Sol's
 // cached input is half of GPT-6 Sol's, which is published that way.

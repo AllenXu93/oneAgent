@@ -291,9 +291,15 @@ func RatesAt(model string, at time.Time) (Rates, bool) {
 	if !ok {
 		return Rates{}, false
 	}
+	return ratesFor(id, at), true
+}
+
+// ratesFor resolves the rate row of a canonical model, with the band that
+// covers at applied.
+func ratesFor(id string, at time.Time) Rates {
 	rates := modelRates[id]
 	if at.IsZero() {
-		return rates, true
+		return rates
 	}
 	for _, band := range modelBands[id] {
 		if band.covers(at) {
@@ -301,6 +307,44 @@ func RatesAt(model string, at time.Time) (Rates, bool) {
 			rates.CacheWritePerM, rates.OutputPerM = band.CacheWritePerM, band.OutputPerM
 		}
 	}
+	return rates
+}
+
+// longContextAbove is the prompt size, input plus cached tokens, above which
+// OpenAI reprices the whole request. It is a pricing boundary, not the context
+// limit: a 900K-token request pays the long-context rate.
+const longContextAbove = 272_000
+
+// longContextModels are the rows whose price sheet bills a request over
+// longContextAbove at long-context rates. Claude's 1M context bills flat, so no
+// Anthropic row is here.
+var longContextModels = map[string]bool{
+	"gpt-5.4":       true,
+	"gpt-5.5":       true,
+	"gpt-5.6-luna":  true,
+	"gpt-5.6-sol":   true,
+	"gpt-5.6-terra": true,
+	"gpt-6-astra":   true,
+	"gpt-6-luna":    true,
+	"gpt-6-sol":     true,
+	"gpt-6.1-sol":   true,
+	"gpt-6.1-terra": true,
+}
+
+// LongContextRates returns the rates for a request whose prompt is over
+// longContextAbove, multiplied the way OpenAI's price sheet does it: input and
+// cached tokens at 2x, output at 1.5x. The second result is false when the
+// model has no long-context tier; those requests are priced by RatesAt.
+func LongContextRates(model string, at time.Time) (Rates, bool) {
+	id, ok := resolve(model)
+	if !ok || !longContextModels[id] {
+		return Rates{}, false
+	}
+	rates := ratesFor(id, at)
+	rates.InputPerM *= 2
+	rates.CacheReadPerM *= 2
+	rates.CacheWritePerM *= 2
+	rates.OutputPerM *= 1.5
 	return rates, true
 }
 
@@ -339,22 +383,25 @@ func normalizeModelID(model string) string {
 // Cost prices one model call at the model's current rate. Unknown models cost
 // nothing and say so.
 func Cost(u engine.TokenUsage) (float64, bool) {
-	rates, ok := PriceForModel(u.Model)
-	if !ok {
-		return 0, false
-	}
-	return rates.Cost(u), true
+	return costAt(u, time.Time{})
 }
 
 // CostAt prices one model call made at a given time, with the rate that was in
-// force then.
+// force then. A call whose prompt is over longContextAbove is priced as a whole
+// at the model's long-context rates.
 func CostAt(u engine.TokenUsage, at time.Time) (float64, bool) {
-	if at.IsZero() {
-		return Cost(u)
-	}
+	return costAt(u, at)
+}
+
+func costAt(u engine.TokenUsage, at time.Time) (float64, bool) {
 	rates, ok := RatesAt(u.Model, at)
 	if !ok {
 		return 0, false
+	}
+	if u.Input+u.CacheRead+u.CacheWrite > longContextAbove {
+		if tiered, ok := LongContextRates(u.Model, at); ok {
+			rates = tiered
+		}
 	}
 	return rates.Cost(u), true
 }

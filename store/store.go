@@ -316,6 +316,10 @@ type UsageRow struct {
 	Output     int64     `json:"output"`
 	CacheRead  int64     `json:"cache_read"`
 	CacheWrite int64     `json:"cache_write"`
+	// LongContext marks a row of calls whose prompt (input plus cached tokens)
+	// was over the long-context threshold; they are grouped apart so the caller
+	// can price the whole call at the tier rate.
+	LongContext bool `json:"long_context,omitempty"`
 }
 
 // UsageQuerier is optional for a Reader: a store that aggregates the token columns
