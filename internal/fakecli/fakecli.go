@@ -16,7 +16,7 @@ import (
 // FAKE_ENV_DUMP names a file that receives the FAKE_* variables of each run.
 const Claude = `#!/bin/sh
 echo "$@" >> "$FAKE_ARGS"
-[ -z "$FAKE_ENV_DUMP" ] || env | grep '^FAKE_' >> "$FAKE_ENV_DUMP"
+[ -z "$FAKE_ENV_DUMP" ] || env | grep -E "${FAKE_ENV_GREP:-^FAKE_}" >> "$FAKE_ENV_DUMP"
 # Like Claude with stream-json input, a turn's prompt is the first line of stdin, it
 # echoes that message back, and after its result it waits for more input until stdin
 # closes or it is signaled. /compact is given on plain stdin.
@@ -73,6 +73,17 @@ if [ "$prompt" = "/compact" ]; then
   [ -z "$FAKE_COMPACT_SLEEP" ] || sleep "$FAKE_COMPACT_SLEEP"
   echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":900,"post_tokens":90}}'
   echo '{"type":"result","subtype":"success","session_id":"native-1","result":""}'
+  idle
+  exit 0
+fi
+if [ "$prompt" = "deltas" ]; then
+  # Time for a Follow to attach before the turn streams.
+  sleep 0.2
+  echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg-1"}}}'
+  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel"}}}'
+  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}}}'
+  echo '{"type":"assistant","message":{"id":"msg-1","content":[{"type":"text","text":"hello"}]}}'
+  echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
   idle
   exit 0
 fi

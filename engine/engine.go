@@ -257,10 +257,24 @@ type Capabilities struct {
 	// stored as JSON, where a Go duration would be a nanosecond count. Zero means the
 	// driver does not say; the host uses its own default.
 	FirstReplySeconds int `json:"first_reply_seconds,omitempty"`
+	// ModelFirstReplySeconds overrides FirstReplySeconds for one model, keyed by the
+	// model ID a turn asks for. A model not listed uses FirstReplySeconds. See
+	// FirstReplySecondsFor.
+	ModelFirstReplySeconds map[string]int `json:"model_first_reply_seconds,omitempty"`
 	// Priority orders drivers when a host has no preference of its own: a lower
 	// number is tried first. Zero means the driver does not rank itself and sorts
 	// after every ranked driver. See Preferred.
 	Priority int `json:"priority,omitempty"`
+}
+
+// FirstReplySecondsFor returns how long this CLI usually takes to answer a short
+// prompt with the given model: the model's own declaration first, then the engine's.
+// Zero means neither says, so the host uses its own default.
+func (c Capabilities) FirstReplySecondsFor(model string) int {
+	if seconds, ok := c.ModelFirstReplySeconds[model]; ok {
+		return seconds
+	}
+	return c.FirstReplySeconds
 }
 
 // The values of Model.Reasoning. Driven by what a CLI's catalog says, never guessed

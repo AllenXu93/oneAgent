@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 // dumpEnv points the fake CLIs at a file that receives the FAKE_* variables each run
@@ -99,6 +101,120 @@ func TestSendWithEnvIsQueuedNotSteered(t *testing.T) {
 	if !strings.Contains(got, "FAKE_TURN=t1\n") {
 		t.Fatalf("queued turn env = %q", got)
 	}
+}
+
+// A session records the names its filter kept, not their values; a manager without the
+// filter applies the record, which is what a takeover from another process does.
+func TestWorkerEnvUsesTheRecordedNames(t *testing.T) {
+	t.Setenv("SENTA_DAEMON_TOKEN", "daemon")
+	t.Setenv("FOO_SECRET", "secret")
+	t.Setenv("FOO_KEEP", "keep")
+	m := &Manager{}
+	env := m.workerEnv(Session{EnvNames: []string{"FOO_KEEP"}})
+	if len(env) != 1 || env[0] != "FOO_KEEP=keep" {
+		t.Fatalf("recorded names = %q", env)
+	}
+	// A session from before the field keeps the old default: no service credentials.
+	env = m.workerEnv(Session{})
+	if containsEnv(env, "SENTA_DAEMON_TOKEN") || !containsEnv(env, "FOO_SECRET") {
+		t.Fatalf("default filter = %q", env)
+	}
+	// A recorded empty list means the session inherits nothing.
+	if env = m.workerEnv(Session{EnvNames: []string{}}); len(env) != 0 {
+		t.Fatalf("empty record = %q", env)
+	}
+}
+
+func containsEnv(env []string, name string) bool {
+	for _, entry := range env {
+		if key, _, ok := strings.Cut(entry, "="); ok && key == name {
+			return true
+		}
+	}
+	return false
+}
+
+// A host's filter reaches both the worker and its CLIs. A second manager without the
+// filter still applies the rule recorded at creation.
+func TestEnvFilterReachesWorkerAndCLI(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("SENTA_DAEMON_TOKEN", "daemon")
+	t.Setenv("FOO_SECRET", "secret")
+	t.Setenv("FOO_KEEP", "keep")
+	t.Setenv("FAKE_ENV_GREP", "^(FAKE_|SENTA_|FOO_)")
+	dump := h.dumpEnv()
+	filter := func(env []string) []string {
+		var kept []string
+		for _, entry := range engine.AgentEnvFrom(env) {
+			if name, _, _ := strings.Cut(entry, "="); !strings.HasSuffix(name, "_SECRET") {
+				kept = append(kept, entry)
+			}
+		}
+		return kept
+	}
+	manager, err := NewManager(Options{StateDir: h.state, EnvFilter: filter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.manager = manager
+	started, err := manager.Run(context.Background(), RunParams{
+		Engine:   "claude",
+		Bin:      h.fake,
+		CWD:      filepath.Dir(h.fake),
+		Settings: SessionSettings{Env: map[string]string{"FAKE_BASE": "one"}},
+		Turn:     TurnSpec{Prompt: "first"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	recorded, err := manager.Get(context.Background(), started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"SENTA_DAEMON_TOKEN", "FOO_SECRET"} {
+		if containsName(recorded.EnvNames, secret) {
+			t.Fatalf("%s was recorded: %q", secret, recorded.EnvNames)
+		}
+	}
+	if !containsName(recorded.EnvNames, "FOO_KEEP") {
+		t.Fatalf("FOO_KEEP was not recorded: %q", recorded.EnvNames)
+	}
+	got := readDump(t, dump)
+	if !strings.Contains(got, "FOO_KEEP=keep\n") || !strings.Contains(got, "FAKE_BASE=one\n") {
+		t.Fatalf("CLI env = %q", got)
+	}
+	if strings.Contains(got, "FOO_SECRET") || strings.Contains(got, "SENTA_DAEMON_TOKEN") {
+		t.Fatalf("CLI env leaked a secret: %q", got)
+	}
+
+	// A manager that has no filter still applies the session's record.
+	_ = os.Remove(dump)
+	other, err := NewManager(Options{StateDir: h.state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = other.Send(context.Background(), SendParams{ID: started.ID, Turn: TurnSpec{Prompt: "second"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitForText(started.ID, "echo second")
+	h.waitFor(started.ID, StatusCompleted)
+	got = readDump(t, dump)
+	if !strings.Contains(got, "FOO_KEEP=keep\n") {
+		t.Fatalf("second turn env = %q", got)
+	}
+	if strings.Contains(got, "FOO_SECRET") || strings.Contains(got, "SENTA_DAEMON_TOKEN") {
+		t.Fatalf("second turn env leaked a secret: %q", got)
+	}
+}
+
+func containsName(names []string, name string) bool {
+	for _, entry := range names {
+		if entry == name {
+			return true
+		}
+	}
+	return false
 }
 
 // A bad environment is refused before a session is created.

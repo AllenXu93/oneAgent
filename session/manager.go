@@ -46,6 +46,13 @@ type Options struct {
 	StateDir string
 	// Config supplies the machine name and the collect settings that Run uses.
 	Config config.Config
+	// EnvFilter tightens what a session's worker and CLIs may inherit from the process
+	// that starts them. It runs after engine.AgentEnv, which always drops SENATE_,
+	// SENTA_, ONEAGENT_ and CLAUDECODE, so it can only remove more. The Manager applies
+	// it once at creation and records the surviving variable names, not their values, so
+	// a worker started later by another process applies the same rule. Settings.Env and
+	// TurnSpec.Env are merged after it and are not filtered.
+	EnvFilter func([]string) []string
 }
 
 // Manager creates, finds and drives managed sessions.
@@ -352,6 +359,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
 		SessionSettings: p.Settings,
+		EnvNames:        envNames(m.sessionEnv()),
 		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}},
 	}
 	if err = createSession(m.root, &session); err != nil {

@@ -151,13 +151,17 @@ change := &session.SettingsChange{
 
 ### 4.4 环境变量
 
+worker 和 CLI 继承的不是宿主的全部环境，而是会话创建时筛出来的变量。默认规则 `engine.AgentEnv()` 去掉 `SENATE_*`、`SENTA_*`、`ONEAGENT_*` 和 `CLAUDECODE`，避免把服务凭证交给 CLI 和 worker；`Options.EnvFilter` 在这之后可以再收紧。
+
+会话只保存筛出来的**变量名**，不保存值。之后任何进程（包括通过 `oneagent session get` 触发的接管）启动 worker 时，都按这份名单从自己的环境里取同名变量，因此 worker 的行为不取决于“碰巧是谁来看了一眼”。
+
 每一轮 CLI 进程的环境按以下顺序合并，后者覆盖前者：
 
 ```
-engine.AgentEnv() → session.Env → turn.Env
+worker 的过滤后环境 → session.Env → turn.Env
 ```
 
-`AgentEnv()` 是本进程环境去掉 `SENATE_*`、`SENTA_*`、`ONEAGENT_*` 和 `CLAUDECODE`，避免把服务凭证交给 CLI。因此宿主自己的秘密变量不会自动进入 CLI，需要的话显式放进 `session.Env` 或 `turn.Env`。
+`EnvFilter` 在默认规则之后运行，只能删不能加（服务凭证永远会被去掉），适合更严格的要求，例如去掉所有 `*_SECRET`。需要传给 CLI 的变量显式放进 `session.Env` 或 `turn.Env`，它们不经过过滤。worker 本身的配置（状态目录、二进制路径）通过参数和会话文件传递，不依赖环境变量。
 
 ### 4.5 能力检查只有一处
 
@@ -283,12 +287,34 @@ cursor = page.Next
 
 直接调用 `engine.Start` 的宿主看实时回调时：
 
-- `Request.Deltas` 打开增量事件：`assistant_delta` / `thinking_delta` 只走 `Sink`，不进转录、也不占 `Seq`（托管 session 的 worker 也会显式丢弃，即使以后有人把开关传下去）。`Capabilities.Deltas` 声明驱动是否支持。压缩会强制关闭增量。
+- `Request.Deltas` 打开增量事件：`assistant_delta` / `thinking_delta` 只走 `Sink`，不进转录、也不占 `Seq`。托管 session 的 worker 对每一轮都请求增量，通过 `Follow` 推给订阅者，但仍然不会写进转录。`Capabilities.Deltas` 声明驱动是否支持。压缩会强制关闭增量。
 - `StreamID` 的契约：一个 ID 只对应**一种类型**（assistant 或 thinking）的一段连续文本，完整事件带同一个 ID，完整事件之后这个 ID 不再使用；同一消息里的 thinking 和 text 是两个不同的 ID，一条消息里有多个 thinking block 时每个 block 也各有一个 ID（pi 按 `contentIndex` 区分）。驱动优先使用 CLI 原生的消息/条目/步骤 ID（Claude 的 `message.id`、Codex 的 item ID、pi 的消息时间戳、agy 的 conversation+step），所以不同轮次不会重复。宿主用完整事件替换增量；轮次结束时（取消、中断、或 CLI 只上报摘要）没有被替换的增量由宿主丢弃。
 - 实时 `tool_use` 已带 `Summary`（一行摘要）和 `Kind`（`shell`、`read`、`write`、`edit`、`search`、`web`、`task`、`other`），宿主不用维护各 CLI 的工具名对照表。`Kind` 由各驱动按自己 CLI 的工具名映射（可选接口 `engine.ToolKinder`），公共的 `engine.ToolKind` 只处理在各 CLI 里含义相同的名字；`run`、`create`、`find` 这类歧义名由知道自身 CLI 含义的驱动映射（例如 agy 的 `run`/`run_command` 是 shell，pi 的 `find` 是 search），公共表不猜。`tool_result` 不带 `Kind`，宿主用 `CallID` 关联到对应的 `tool_use`。
 - `Event.Raw` 只用于调试。多行合成的事件（例如 agy 拼接的回复）没有唯一的来源行，`Raw` 为空；宿主不应解析它。
 
-### 8.1 用量与估价
+### 8.1 实时订阅：`Follow`
+
+轮询 `Read` 适合对账，不适合“正在输入”。`Follow` 先补发 `After` 之后的持久化事件，再持续推送新事件；通道在 `ctx` 结束时关闭，指定 `TurnID` 时在这一轮结束（结果已保存）后关闭。
+
+```go
+ch, err := manager.Follow(ctx, session.FollowParams{
+	ID: sess.ID, After: cursor, TurnID: turnID, Deltas: true,
+})
+for item := range ch {
+	if item.Cursor > cursor {
+		cursor = item.Cursor // 增量事件不推进游标
+	}
+	host.OnEvent(item.Event)
+}
+result, _ := manager.WaitTurn(ctx, sess.ID, turnID)
+```
+
+- 持久化事件的 `TurnID`、`Seq` 和转录一致，可以直接做幂等上报的键；`Cursor` 可以原样喂回 `Follow` 或 `Read`，宿主重启后从上次的位置继续，不缺不重。
+- `Deltas` 只推送订阅期间产生的 `assistant_delta` / `thinking_delta`：它们不写转录、不推进 `Cursor`，断开后不能补读。完整事件带同一个 `StreamID`，宿主用它替换之前的增量；没等到完整事件就被取消或中断的增量直接丢弃。
+- worker 退出或被接管时订阅不断：持久化事件继续从转录文件读；增量会重连到新 worker，最多重复一条，不会少持久化事件。
+- 不指定 `TurnID` 时通道一直开着，宿主必须结束 `ctx` 才能释放订阅。
+
+### 8.2 用量与估价
 
 `pricing` 包把 `usage` 事件算成钱，宿主可以直接复用（CLI 的 `session read` 页脚和 `oneagent pricing` 都是它的投影）：
 
@@ -424,7 +450,7 @@ info, err := clis.Machine(ctx, clis.MachineParams{
 - `clis.Machine` 会真正执行 CLI，比较慢；按 daemon 的心跳/低频周期调用，不要每个请求都调。
 - 某个 CLI 超时或失败只影响它自己的条目（`store.CLI.Error`），其它照常返回。
 - 单个 CLI 用 `clis.Models` / `engine.Detect`；探测使用的环境默认是 `engine.AgentEnv()`，不会把服务凭证交给 CLI。
-- `store.CLI.Capabilities.FirstReplySeconds` 是驱动给出的首次响应建议值，单位是整数秒（例如 codex、agy 是 45），宿主拿它定路由超时，不要按引擎名写死。
+- `store.CLI.Capabilities.FirstReplySeconds` 是驱动给出的首次响应建议值，单位是整数秒（例如 codex、agy 是 45），宿主拿它定路由超时，不要按引擎名写死。`ModelFirstReplySeconds` 按模型覆盖引擎值，用 `FirstReplySecondsFor(model)` 查询：先模型、再引擎，都没有返回 0 时用宿主默认值。Claude 的本地代理模型 `openai/gpt-5.6-luna` 声明为 45 秒。
 - `engine.Preferred()` 按 `Capabilities.Priority` 返回推荐顺序（claude、codex、agy、pi），自动选引擎时用它，不要在宿主里写死名字列表。
 - 二进制由 oneAgent 解析：`config.Config.Bin`（`[bin]` 表）或 `ONEAGENT_BIN_<ENGINE>`，`Start`、`Compact`、`Detect`、`clis.*` 和 `session.Manager` 都使用它，宿主不用传 `Request.Bin`。`config.Load` 只读文件；`session.NewManager` 只在 `Config.Bin` 非 nil 时把它交给引擎，所以创建不带配置的 Manager 不会清掉宿主已经设置的路径。只用 `engine` / `clis` 包的宿主，启动时自己调用一次 `engine.SetBinOverrides(cfg.Bin)`。`[bin]` 的值必须是绝对路径、`~` 路径或裸命令名，相对路径在加载时报错。
 - Manager 创建 session 时就把解析好的二进制存进 `Session.Binary`，worker 一直用它。之后修改 `[bin]` 只影响新创建的 session；已有 session 要换二进制需要重新创建（或由宿主在创建时通过 `RunParams.Bin` 指定）。
