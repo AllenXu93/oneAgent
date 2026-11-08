@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,18 +20,57 @@ type claudeModelUsage struct {
 	Canonical string `json:"canonicalModel"`
 }
 
-// claudeContextWindow finds the model's window. The usage key can carry a variant
-// suffix the message's model does not.
-func claudeContextWindow(usage map[string]claudeModelUsage, model string) int {
-	if u, ok := usage[model]; ok {
-		return u.Window
-	}
-	for _, u := range usage {
-		if u.Canonical == model {
+// claudeContextWindow finds the model's window. The usage key can carry a provider
+// prefix or a variant suffix the request did not, and a gateway can rewrite the model
+// between the request and the assistant message, so the request's ID is tried first.
+func claudeContextWindow(usage map[string]claudeModelUsage, models ...string) int {
+	for _, model := range models {
+		if model == "" {
+			continue
+		}
+		if u, ok := usage[model]; ok && u.Window > 0 {
 			return u.Window
+		}
+		for _, u := range usage {
+			if u.Canonical == model && u.Window > 0 {
+				return u.Window
+			}
+		}
+	}
+	// Last resort: compare only the short name, without a provider prefix or a
+	// [variant] suffix on either side.
+	for _, model := range models {
+		base := claudeModelBase(model)
+		if base == "" {
+			continue
+		}
+		for _, key := range slices.Sorted(maps.Keys(usage)) {
+			u := usage[key]
+			if (claudeModelBase(key) == base || claudeModelBase(u.Canonical) == base) && u.Window > 0 {
+				return u.Window
+			}
+		}
+	}
+	// modelUsage lists every model the turn used; a single entry is the turn's model.
+	if len(usage) == 1 {
+		for _, u := range usage {
+			if u.Window > 0 {
+				return u.Window
+			}
 		}
 	}
 	return 0
+}
+
+// claudeModelBase strips a provider prefix and a variant suffix from a model ID.
+func claudeModelBase(model string) string {
+	if i := strings.LastIndexByte(model, '/'); i >= 0 {
+		model = model[i+1:]
+	}
+	if i := strings.IndexByte(model, '['); i >= 0 {
+		model = model[:i]
+	}
+	return model
 }
 
 // claudeHeld follows a held Claude turn and its compaction. A successful write to stdin
@@ -43,7 +84,7 @@ type claudeHeld struct {
 	mu                                                                               sync.Mutex
 	thread                                                                           string
 	usage                                                                            ContextUsage
-	model, mainResult                                                                string
+	model, requestModel, mainResult                                                  string
 	index                                                                            int
 	initialized, unsafe, steered, armed, started, statusDone, boundaryDone, terminal bool
 	openTools, seen                                                                  map[string]bool
@@ -79,6 +120,7 @@ func (c *claudeHeld) observe(raw []byte) {
 	var e struct {
 		Type           string  `json:"type"`
 		Subtype        string  `json:"subtype"`
+		Model          string  `json:"model"`
 		Session        string  `json:"session_id"`
 		Parent         *string `json:"parent_tool_use_id"`
 		UUID           string  `json:"uuid"`
@@ -183,6 +225,10 @@ func (c *claudeHeld) observe(raw []byte) {
 	case "system":
 		if e.Subtype == "init" {
 			c.initialized = true
+			// The request's model ID, before a gateway rewrites it for the API.
+			if e.Model != "" {
+				c.requestModel = e.Model
+			}
 		}
 		if e.Subtype == "compact_boundary" {
 			c.observed = time.Now().UTC()
@@ -228,7 +274,7 @@ func (c *claudeHeld) observe(raw []byte) {
 		}
 	case "result":
 		c.mainResult = e.UUID
-		c.usage.Window = claudeContextWindow(e.ModelUsage, c.model)
+		c.usage.Window = claudeContextWindow(e.ModelUsage, c.requestModel, c.model)
 		if e.Index != nil {
 			c.index = *e.Index
 		} else {

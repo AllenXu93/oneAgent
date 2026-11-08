@@ -99,6 +99,62 @@ func TestHeldClaudeCompactsOnTheSameConnection(t *testing.T) {
 	}
 }
 
+// A gateway can report a different model in the assistant message than the one the
+// turn asked for; the window still comes from modelUsage.
+func TestHeldClaudeFindsWindowAfterAGatewayRewrite(t *testing.T) {
+	turn, result, _ := runHeld(t, "claude", `
+read -r first
+S=sess-1
+echo '{"type":"system","subtype":"init","session_id":"'$S'","model":"auto/deepseek-flash"}'
+echo '{"type":"user","message":{"role":"user","content":"go"},"session_id":"'$S'","isReplay":true}'
+echo '{"type":"assistant","uuid":"a1","session_id":"'$S'","message":{"model":"deepseek-flash","usage":{"input_tokens":90,"output_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[{"type":"text","text":"hi"}]}}'
+echo '{"type":"result","uuid":"r1","subtype":"success","session_id":"'$S'","result":"done","stop_reason":"end_turn","terminal_reason":"completed","result_index":1,"queued_turn_count":0,"modelUsage":{"auto/deepseek-flash":{"contextWindow":1000000},"deepseek/deepseek-flash[1m]":{"contextWindow":200000}}}'
+read -r eof
+`, Request{})
+	if result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if b, err := turn.Held.Boundary(context.Background()); err != nil || b.Usage.Window != 1000000 {
+		t.Fatalf("boundary = %+v, err = %v", b, err)
+	}
+}
+
+func TestClaudeContextWindowCandidates(t *testing.T) {
+	rewritten := map[string]claudeModelUsage{
+		"auto/deepseek-flash":         {Window: 1000000},
+		"deepseek/deepseek-flash[1m]": {Window: 200000},
+	}
+	variant := map[string]claudeModelUsage{
+		"deepseek/deepseek-flash[1m]": {Window: 200000},
+	}
+	canonical := map[string]claudeModelUsage{
+		"gateway-1": {Window: 300000, Canonical: "deepseek-flash"},
+	}
+	single := map[string]claudeModelUsage{"unrelated": {Window: 100000}}
+	two := map[string]claudeModelUsage{"a": {Window: 1}, "b": {Window: 2}}
+	empty := map[string]claudeModelUsage{"auto/deepseek-flash": {}, "deepseek/deepseek-flash[1m]": {Window: 200000}}
+	cases := []struct {
+		name   string
+		usage  map[string]claudeModelUsage
+		models []string
+		want   int
+	}{
+		{"request model wins", rewritten, []string{"auto/deepseek-flash", "deepseek-flash"}, 1000000},
+		{"assistant model falls back to the short name", rewritten, []string{"deepseek-flash"}, 1000000},
+		{"variant suffix", variant, []string{"deepseek-flash"}, 200000},
+		{"canonical model", canonical, []string{"deepseek-flash"}, 300000},
+		{"an entry without a window is skipped", empty, []string{"auto/deepseek-flash", "deepseek-flash"}, 200000},
+		{"one usage entry", single, []string{"other"}, 100000},
+		{"no match", two, []string{"deepseek-flash"}, 0},
+		{"no model", rewritten, []string{""}, 0},
+	}
+	for _, tc := range cases {
+		if got := claudeContextWindow(tc.usage, tc.models...); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestHeldClaudeOpenToolIsBusy(t *testing.T) {
 	turn, _, _ := runHeld(t, "claude", `
 read -r first
