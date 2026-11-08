@@ -87,6 +87,17 @@ if [ "$prompt" = "deltas" ]; then
   idle
   exit 0
 fi
+if [ "$prompt" = "deltas-after-tool" ]; then
+  sleep 0.3
+  printf '%s\n' '{"type":"assistant","message":{"id":"msg-tool","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hi"}}]}}'
+  printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"hi"}]}}'
+  echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg-2"}}}'
+  echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"after"}}}'
+  echo '{"type":"assistant","message":{"id":"msg-2","content":[{"type":"text","text":"after"}]}}'
+  echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
+  idle
+  exit 0
+fi
 if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
 echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'

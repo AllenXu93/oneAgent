@@ -383,7 +383,9 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort,
 		Resume: session.NativeID, Prompt: active.Prompt, Env: env, Dir: dir, Name: session.Name,
 		// Managed turns always ask for deltas so a Follow that starts after the turn
-		// did still sees them; they are published to followers and never logged.
+		// did still sees them; they are published to followers and never logged. The
+		// cost is that every managed turn runs the CLI with streaming output even when
+		// nobody follows it.
 		Deltas:       true,
 		SystemPrompt: session.SystemPrompt, Images: active.Images, NoTools: session.NoTools,
 		ToolTimeout: session.ToolTimeout, Degrade: session.Degrade,

@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,6 +206,32 @@ func TestEnvFilterReachesWorkerAndCLI(t *testing.T) {
 	}
 	if strings.Contains(got, "FOO_SECRET") || strings.Contains(got, "SENTA_DAEMON_TOKEN") {
 		t.Fatalf("second turn env leaked a secret: %q", got)
+	}
+}
+
+// A filter can change or remove a value but cannot introduce a variable that was not
+// in the environment it was given.
+func TestEnvFilterCannotAddVariables(t *testing.T) {
+	base := []string{"PATH=/bin", "FOO=one"}
+	got := keepEnvNames(base, []string{"FOO=two", "INJECTED=1"})
+	if len(got) != 1 || got[0] != "FOO=two" {
+		t.Fatalf("filtered = %q", got)
+	}
+}
+
+// A filter that removes everything would start a CLI with no PATH or HOME, so Run
+// refuses it before any session exists.
+func TestRunRefusesAnEmptyEnvironment(t *testing.T) {
+	h := newHarness(t)
+	manager, err := NewManager(Options{StateDir: h.state, EnvFilter: func([]string) []string { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = manager.Run(context.Background(), RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Turn: TurnSpec{Prompt: "first"},
+	})
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "environment") {
+		t.Fatalf("run = %v", err)
 	}
 }
 

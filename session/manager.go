@@ -316,6 +316,12 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
+	// A CLI started with no environment cannot find PATH or HOME and fails in ways that
+	// look like a broken engine, so an over-tight filter is refused here instead.
+	names := envNames(m.sessionEnv())
+	if len(names) == 0 {
+		return Session{}, fail(ErrInvalid, "the environment filter kept no variables")
+	}
 	// A fork reads the native session instead of writing into it, but a file that is
 	// being written can still be copied half-finished, so it gets the same checks.
 	if p.Resume != "" {
@@ -359,7 +365,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
 		SessionSettings: p.Settings,
-		EnvNames:        envNames(m.sessionEnv()),
+		EnvNames:        names,
 		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}},
 	}
 	if err = createSession(m.root, &session); err != nil {

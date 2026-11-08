@@ -174,7 +174,7 @@ func TestFollowStreamsDeltas(t *testing.T) {
 		}
 	}
 	if len(deltas) != 2 || deltas[0].Event.Text != "hel" || deltas[1].Event.Text != "lo" {
-		t.Fatalf("deltas = %+v", deltas)
+		t.Fatalf("deltas = %+v items = %+v", deltas, items)
 	}
 	if deltas[0].Event.StreamID != "claude:msg-1:0" || deltas[0].Event.StreamID != items[assistant].Event.StreamID {
 		t.Fatalf("stream IDs: delta %q, complete %q", deltas[0].Event.StreamID, items[assistant].Event.StreamID)
@@ -233,25 +233,12 @@ func TestFollowSurvivesTakeover(t *testing.T) {
 	if err = syscall.Kill(session.WorkerPID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	// The kernel releases the worker's lock when the process is gone; an inspect that
-	// ran before that would see a live worker and not take over.
-	dir, _ := sessionDir(h.state, started.ID)
-	for i := 0; i < 100 && workerLive(dir); i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
-	// Another manager, as a later command would be, takes the session over.
-	other, err := NewManager(Options{StateDir: h.state})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = other.Get(context.Background(), started.ID); err != nil {
-		t.Fatal(err)
-	}
+	// Nothing else touches the session: Follow itself must take it over.
 	select {
 	case <-done:
 	case <-time.After(15 * time.Second):
-		session, _ := other.Get(context.Background(), started.ID)
-		result, terr := other.Turn(context.Background(), started.ID, started.TurnID)
+		session, _ := h.manager.Get(context.Background(), started.ID)
+		result, terr := h.manager.Turn(context.Background(), started.ID, started.TurnID)
 		log, _ := os.ReadFile(filepath.Join(h.state, started.ID, "worker.log"))
 		t.Fatalf("follow did not close after the takeover: session=%+v turn=%+v err=%v log=%s", session, result, terr, log)
 	}
@@ -273,8 +260,68 @@ func TestFollowSurvivesTakeover(t *testing.T) {
 	if parts["part one"] != 1 || parts["part two"] != 1 {
 		t.Fatalf("parts = %+v", parts)
 	}
-	result, err := other.Turn(context.Background(), started.ID, started.TurnID)
+	result, err := h.manager.Turn(context.Background(), started.ID, started.TurnID)
 	if err != nil || result.Status != StatusCompleted || result.Output != "ok" {
 		t.Fatalf("turn = %+v, %v", result, err)
+	}
+}
+
+// A transcript that cannot be read ends the subscription with the reason, not as a
+// turn that finished.
+func TestFollowReportsATranscriptError(t *testing.T) {
+	h := newHarness(t)
+	started := h.run("first")
+	h.waitFor(started.ID, StatusCompleted)
+	path := filepath.Join(h.state, started.ID, "events.jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteString("not json\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	ch, err := h.manager.Follow(context.Background(), FollowParams{ID: started.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := collectFollow(t, ch, 5*time.Second)
+	if len(items) == 0 || items[len(items)-1].Err == nil {
+		t.Fatalf("items = %+v", items)
+	}
+	for _, item := range items[:len(items)-1] {
+		if item.Err != nil {
+			t.Fatalf("error before the last item: %+v", item)
+		}
+	}
+}
+
+// A delta that is published after a tool call must not overtake the tool call: the
+// transcript is read to its end before any delta goes out.
+func TestFollowKeepsDeltasAfterEarlierEvents(t *testing.T) {
+	h := newHarness(t)
+	started := h.run("deltas-after-tool")
+	ch, err := h.manager.Follow(context.Background(), FollowParams{
+		ID: started.ID, TurnID: started.TurnID, Deltas: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := collectFollow(t, ch, 10*time.Second)
+	tool, delta := -1, -1
+	for i, item := range items {
+		switch {
+		case item.Event.Type == engine.TypeToolUse && item.Event.Tool == "Bash":
+			tool = i
+		case item.Event.Type == engine.TypeAssistantDelta && item.Event.Text == "after":
+			delta = i
+		}
+	}
+	if tool < 0 || delta < 0 {
+		t.Fatalf("tool %d, delta %d: %+v", tool, delta, items)
+	}
+	if tool > delta {
+		t.Fatalf("the tool call at %d came after the delta at %d", tool, delta)
 	}
 }

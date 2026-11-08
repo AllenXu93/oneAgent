@@ -27,8 +27,13 @@ const (
 	// event, so a host never sees the replacement before the text it replaces.
 	deltaGrace = 10 * time.Millisecond
 	// deltaRetry is how long Follow waits before reconnecting to a worker, which may
-	// have exited or been replaced by a takeover.
-	deltaRetry = 100 * time.Millisecond
+	// have exited or been replaced by a takeover. The wait doubles up to deltaMaxRetry
+	// while no worker is listening, so an idle subscription does not poll forever.
+	deltaRetry    = 100 * time.Millisecond
+	deltaMaxRetry = 2 * time.Second
+	// followInspect is how often a subscription checks the session, so a worker that
+	// died is taken over even when no other process looks at the session.
+	followInspect = time.Second
 )
 
 // FollowParams selects a session's events. After is a Read cursor: Follow first sends
@@ -42,12 +47,15 @@ type FollowParams struct {
 	Deltas bool
 }
 
-// FollowItem is one event and the transcript cursor after it. Cursor only advances for
-// persisted events; a delta carries the cursor of the last persisted event, so a host
-// that saves Cursor after every item never loses a transcript line.
+// FollowItem is one event, the transcript cursor after it, or the reason the
+// subscription ended. Cursor only advances for persisted events; a delta carries the
+// cursor of the last persisted event, so a host that saves Cursor after every item
+// never loses a transcript line. Err is set on the last item when the transcript could
+// not be read; ctx ending and a turn ending both close the channel without one.
 type FollowItem struct {
 	Event  engine.Event
 	Cursor int64
+	Err    error
 }
 
 // Follow subscribes to a session's events. It sends events already in the transcript
@@ -111,22 +119,66 @@ func (m *Manager) Follow(ctx context.Context, p FollowParams) (<-chan FollowItem
 	return out, nil
 }
 
-// tailTranscript owns the output channel: it sends persisted events and the deltas
-// that arrive while it watches, draining deltas first so a streamed message arrives
-// before the complete event that replaces it.
+// tailTranscript owns the output channel. It reads the transcript to its current end
+// before sending any delta, because the worker writes a persisted event before it
+// publishes deltas that came later; that keeps a tool call ahead of the text typed
+// after it. A delta is held back until its own complete event has had a chance to
+// arrive, and one whose complete event is already out is dropped.
 func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc, path string, p FollowParams, replayed chan<- struct{}, out chan<- FollowItem, deltas <-chan FollowItem, sent *atomic.Int64) {
 	defer cancel()
 	offset := p.After
 	settled := false
 	first := true
+	over := false
+	lastInspect := time.Now()
 	timer := time.NewTicker(followPoll)
 	defer timer.Stop()
-	for {
-		// Deltas are live: deliver whatever has arrived before reading the file. The
-		// first pass reads the replay first, so the old transcript stays in order.
-		if !first && !drainFollow(ctx, out, deltas) {
-			return
+	var pending []FollowItem
+	finished := map[string]bool{}
+	emitDelta := func(item FollowItem) bool {
+		if item.Event.StreamID != "" && finished[item.Event.StreamID] {
+			return true
 		}
+		return emitFollow(ctx, out, item)
+	}
+	// grace collects the deltas of one message before its complete event goes out.
+	// Deltas of another message wait: they belong after everything read so far.
+	grace := func(streamID string) bool {
+		// Deltas that arrived before this event was read are still waiting here.
+		if len(pending) > 0 {
+			var keep []FollowItem
+			for _, item := range pending {
+				if item.Event.StreamID == streamID {
+					if !emitFollow(ctx, out, item) {
+						return false
+					}
+				} else {
+					keep = append(keep, item)
+				}
+			}
+			pending = keep
+		}
+		deadline := time.NewTimer(deltaGrace)
+		defer deadline.Stop()
+		for {
+			select {
+			case item := <-deltas:
+				if item.Event.StreamID == streamID {
+					if !emitDelta(item) {
+						return false
+					}
+				} else {
+					pending = append(pending, item)
+				}
+			case <-deadline.C:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+	}
+	for {
+		// Read everything written before any delta is sent.
 		events, ends, err := readTail(path, offset)
 		replay := first
 		if first {
@@ -134,6 +186,7 @@ func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc,
 			first = false
 		}
 		if err != nil {
+			emitFollow(ctx, out, FollowItem{Cursor: sent.Load(), Err: err})
 			return
 		}
 		if len(events) > 0 {
@@ -146,8 +199,9 @@ func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc,
 			}
 			// A delta is newer than everything being replayed, so the first batch
 			// goes out before any of them.
-			if !replay && deltas != nil && event.StreamID != "" {
-				if !graceDeltas(ctx, out, deltas) {
+			if !replay && deltas != nil && event.StreamID != "" &&
+				(event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking) {
+				if !grace(event.StreamID) {
 					return
 				}
 			}
@@ -155,8 +209,19 @@ func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc,
 				return
 			}
 			sent.Store(offset)
+			if event.StreamID != "" && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking) {
+				finished[event.StreamID] = true
+			}
 		}
-		if p.TurnID != "" && turnOver(m.root, p.ID, p.TurnID) {
+		for len(pending) > 0 {
+			item := pending[0]
+			pending = pending[1:]
+			if !emitDelta(item) {
+				return
+			}
+		}
+		over = p.TurnID != "" && turnOver(m.root, p.ID, p.TurnID)
+		if over {
 			// One more quiet pass reads the events a finished turn writes after its
 			// result, such as a notice about the model that ran.
 			if settled {
@@ -164,51 +229,20 @@ func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc,
 			}
 			settled = true
 		}
+		// A host that only follows must still recover a worker that died: nothing
+		// else may touch the session while the subscription is open.
+		if time.Since(lastInspect) >= followInspect {
+			lastInspect = time.Now()
+			_, _ = m.inspect(p.ID)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case item := <-deltas:
-			if !emitFollow(ctx, out, item) {
-				return
-			}
+			// Reading the transcript again happens at the top of the loop, before
+			// this delta goes out.
+			pending = append(pending, item)
 		case <-timer.C:
-		}
-	}
-}
-
-// drainFollow sends every delta that is already waiting.
-func drainFollow(ctx context.Context, out chan<- FollowItem, deltas <-chan FollowItem) bool {
-	for {
-		select {
-		case item := <-deltas:
-			if !emitFollow(ctx, out, item) {
-				return false
-			}
-		default:
-			return true
-		}
-	}
-}
-
-// graceDeltas gives a delta a moment to arrive before its complete event is sent. The
-// worker publishes the delta before it writes the event, so a delta that is merely in
-// flight wins; one that is not coming costs only deltaGrace.
-func graceDeltas(ctx context.Context, out chan<- FollowItem, deltas <-chan FollowItem) bool {
-	if deltas == nil {
-		return true
-	}
-	deadline := time.NewTimer(deltaGrace)
-	defer deadline.Stop()
-	for {
-		select {
-		case item := <-deltas:
-			if !emitFollow(ctx, out, item) {
-				return false
-			}
-		case <-deadline.C:
-			return true
-		case <-ctx.Done():
-			return false
 		}
 	}
 }
@@ -274,22 +308,28 @@ func readTail(path string, after int64) ([]engine.Event, []int64, error) {
 // come and go with turns and takeovers; reconnecting starts with new deltas only,
 // which is why a delta can be missing but never has to be replayed.
 func (m *Manager) streamDeltas(ctx context.Context, p FollowParams, deltas chan<- FollowItem, cursor *atomic.Int64) {
+	delay := deltaRetry
 	for ctx.Err() == nil {
 		conn, err := connect(m.root, p.ID)
 		if err != nil {
-			if !sleepFollow(ctx, deltaRetry) {
+			if !sleepFollow(ctx, delay) {
 				return
 			}
+			delay = min(2*delay, deltaMaxRetry)
 			continue
 		}
+		// A worker is there; a stream that ends at the end of its turn reconnects
+		// quickly, in case another turn starts.
+		delay = deltaRetry
 		err = m.readDeltaStream(ctx, conn, p, deltas, cursor)
 		_ = conn.Close()
 		if ctx.Err() != nil || err == nil {
 			return
 		}
-		if !sleepFollow(ctx, deltaRetry) {
+		if !sleepFollow(ctx, delay) {
 			return
 		}
+		delay = min(2*delay, deltaMaxRetry)
 	}
 }
 

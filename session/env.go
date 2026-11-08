@@ -16,9 +16,28 @@ import (
 func (m *Manager) sessionEnv() []string {
 	env := engine.AgentEnv()
 	if m.opts.EnvFilter != nil {
-		env = m.opts.EnvFilter(env)
+		env = keepEnvNames(env, m.opts.EnvFilter(env))
 	}
 	return env
+}
+
+// keepEnvNames returns the entries of filtered whose name is also in base. A filter can
+// remove variables, not add them: base has already been sanitized, so one the filter
+// invents would otherwise reach the CLI without that check.
+func keepEnvNames(base, filtered []string) []string {
+	allowed := make(map[string]bool, len(base))
+	for _, entry := range base {
+		if key, _, ok := strings.Cut(entry, "="); ok {
+			allowed[key] = true
+		}
+	}
+	kept := make([]string, 0, len(filtered))
+	for _, entry := range filtered {
+		if key, _, ok := strings.Cut(entry, "="); ok && allowed[key] {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // envNames lists the variable names in env, sorted and without duplicates. A session
