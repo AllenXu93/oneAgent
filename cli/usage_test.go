@@ -6,36 +6,55 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-// The report prints one line per period and model with the priced cost, then a
-// total line naming any model no rate row knows.
+// The report folds hours into one line per period and model, prices each hour
+// with its own rate, and names any model no rate row knows.
 func TestPrintUsageReport(t *testing.T) {
+	// Noon UTC is outside DeepSeek's 01:00-04:00 and 06:00-10:00 peak windows,
+	// whatever the machine's zone, so every row takes the off-peak rate.
+	at := func(day, hour int) time.Time { return time.Date(2026, 11, day, hour, 0, 0, 0, time.UTC) }
 	rows := []store.UsageRow{
-		{Period: "2026-11-06", Model: "deepseek-flash", Calls: 10, Input: 2_000_000, Output: 100_000, CacheRead: 4_000_000},
-		{Period: "2026-11-06", Model: "mystery", Calls: 1, Input: 100},
-		{Period: "2026-11-07", Model: "deepseek-flash", Calls: 5, Input: 1_000_000, Output: 50_000},
+		{Time: at(6, 12), Model: "deepseek-flash", Calls: 6, Input: 1_000_000, Output: 50_000, CacheRead: 2_000_000},
+		{Time: at(6, 13), Model: "deepseek-flash", Calls: 4, Input: 1_000_000, Output: 50_000, CacheRead: 2_000_000},
+		{Time: at(6, 12), Model: "mystery", Calls: 1, Input: 100},
+		{Time: at(7, 12), Model: "deepseek-flash", Calls: 5, Input: 1_000_000, Output: 50_000},
 	}
 	var out strings.Builder
-	if err := printUsageReport(rows, &options{}, &out); err != nil {
+	if err := printUsageReport(rows, store.UsageDay, &options{}, &out); err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()
-	// deepseek-flash $0.30/$1.20, cache read $0.006: day 1 = 2*.3 + .1*1.2
-	// + 4*.006 = .744; day 2 = .3 + .05*1.2 = .36.
+	day := periodLabel(at(6, 12), store.UsageDay)
+	next := periodLabel(at(7, 12), store.UsageDay)
+	// deepseek-flash off-peak $0.15/$0.60, cache read $0.003: day 1 = 2*.15
+	// + .1*.6 + 4*.003 = .372; day 2 = .15 + .05*.6 = .18.
 	for _, want := range []string{
 		"PERIOD", "MODEL", "CALLS",
 		"deepseek-flash",
-		"$0.744",
-		"$0.36",
+		"$0.372",
+		"$0.18",
 		"mystery",
-		"-- total ~$1.104; unpriced: mystery",
+		"-- total ~$0.552; unpriced: mystery",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("report misses %q:\n%s", want, text)
 		}
+	}
+	lines := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, day+" ") && strings.Contains(line, "deepseek-flash") {
+			lines++
+		}
+		if strings.HasPrefix(line, next+" ") && strings.Contains(line, "deepseek-flash") {
+			lines++
+		}
+	}
+	if lines != 2 {
+		t.Errorf("each day's hours should fold into one line:\n%s", text)
 	}
 }
 

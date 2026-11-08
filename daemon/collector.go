@@ -89,8 +89,9 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 				have.Meta.State = state
 			}
 			step := local.Step{
-				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Updated: info.ModTime().UTC(),
-				Size: info.Size(), ModTime: info.ModTime(), Workspace: resolver.Name(have.Meta.CWD),
+				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Parent: source.Parent,
+				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(),
+				Workspace: resolver.Name(have.Meta.CWD),
 			}
 			return d.db.Commit(ctx, key, step)
 		}
@@ -109,7 +110,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		have = local.Progress{}
 	}
 	offset, meta := have.Offset, have.Meta
-	step := local.Step{Path: source.Path, Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime()}
+	step := local.Step{Path: source.Path, Parent: source.Parent, Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime()}
 	for {
 		records, next, err := collect.Read(source, offset, batchLines, &meta)
 		if err != nil {

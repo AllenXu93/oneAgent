@@ -25,9 +25,22 @@ func (claudeSessions) Discover(root string) ([]SessionFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	files := make([]SessionFile, 0, len(paths))
+	// A session can run subagents, and each writes its own transcript under the
+	// session's directory. It holds real model calls the session's own file does
+	// not, so it is collected too and named as part of that session.
+	subPaths, err := filepath.Glob(filepath.Join(root, "projects", "*", "*", "subagents", "*.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	files := make([]SessionFile, 0, len(paths)+len(subPaths))
 	for _, path := range paths {
 		files = append(files, SessionFile{NativeID: strings.TrimSuffix(filepath.Base(path), ".jsonl"), Path: path})
+	}
+	for _, path := range subPaths {
+		// projects/<project>/<session>/subagents/agent-<id>.jsonl
+		session := filepath.Base(filepath.Dir(filepath.Dir(path)))
+		agent := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		files = append(files, SessionFile{NativeID: session + "/" + agent, Path: path, Parent: session})
 	}
 	return files, nil
 }
@@ -83,7 +96,7 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	if row.Type == "system" && (row.Subtype == "turn_duration" || row.Subtype == "local_command") && meta.State == StateOpen {
 		meta.State = StateDone
 	}
-	if row.IsSidechain || row.IsMeta || (row.Type != "user" && row.Type != "assistant") {
+	if (row.IsSidechain && !meta.Subagent) || row.IsMeta || (row.Type != "user" && row.Type != "assistant") {
 		return nil, at
 	}
 	// The file does not record the effort. A synthetic message is Claude's own, not a model's.
@@ -100,6 +113,9 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		repeat := row.Message.ID != "" && row.Message.ID == meta.UsageLastID && usage == meta.UsageLast
 		if !repeat {
 			events[0].Usage = &usage
+			// A resumed or forked session copies earlier calls into its own file.
+			// The id lets the store count a call once across every file.
+			events[0].UsageID = row.Message.ID
 			if row.Message.ID != "" {
 				meta.UsageLastID, meta.UsageLast = row.Message.ID, usage
 			}

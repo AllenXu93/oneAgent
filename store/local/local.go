@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	meta         TEXT NOT NULL DEFAULT '{}',
 	excluded     INTEGER NOT NULL DEFAULT 0,
 	cwd          TEXT NOT NULL DEFAULT '',
+	parent       TEXT NOT NULL DEFAULT '',
 	workspace    TEXT NOT NULL DEFAULT '',
 	archived     INTEGER NOT NULL DEFAULT 0,
 	title        TEXT NOT NULL DEFAULT '',
@@ -79,6 +80,7 @@ CREATE TABLE IF NOT EXISTS events (
 	output_tokens INTEGER NOT NULL DEFAULT 0,
 	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
 	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+	usage_id     TEXT NOT NULL DEFAULT '',
 	UNIQUE (engine, native_id, file_offset, idx)
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (engine, native_id, seq);
@@ -131,17 +133,28 @@ func Open(dir, machine string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
+	if err = ensureColumn(db, "sessions", "parent", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
 	for _, column := range [][2]string{
 		{"model", "TEXT NOT NULL DEFAULT ''"},
 		{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"usage_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err = ensureColumn(db, "events", column[0], column[1]); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("open local store %s: %w", path, err)
 		}
+	}
+	// The cost report looks a repeated call up by its id; an old database gets the
+	// index only now that the column exists.
+	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS events_usage ON events (engine, usage_id) WHERE usage_id <> ''`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
 	return &Store{db: db, machine: machine}, nil
 }
@@ -252,6 +265,9 @@ type Step struct {
 	Path   string
 	Offset int64
 	Meta   engine.SessionMeta
+	// Parent names the session this file is part of, when it is not a session of
+	// its own. See engine.SessionFile.Parent.
+	Parent string
 	// Workspace is the named workspace of Meta.CWD, when one holds it.
 	Workspace string
 	// Updated is the file's modification time.
@@ -272,18 +288,18 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, title, model, effort, state, started, updated, row_dirty, workspace)
-			VALUES (?1, ?2, ?3, CASE WHEN ?15 THEN ?4 ELSE 0 END, CASE WHEN ?15 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?16)
+			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, parent, title, model, effort, state, started, updated, row_dirty, workspace)
+			VALUES (?1, ?2, ?3, CASE WHEN ?16 THEN ?4 ELSE 0 END, CASE WHEN ?16 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?17)
 			ON CONFLICT (engine, native_id) DO UPDATE SET
 				path = excluded.path, read_offset = excluded.read_offset, meta = excluded.meta, excluded = 0,
-				size = CASE WHEN ?15 THEN excluded.size ELSE sessions.size END,
-				mtime = CASE WHEN ?15 THEN excluded.mtime ELSE sessions.mtime END,
-				cwd = excluded.cwd, workspace = excluded.workspace, title = excluded.title,
+				size = CASE WHEN ?16 THEN excluded.size ELSE sessions.size END,
+				mtime = CASE WHEN ?16 THEN excluded.mtime ELSE sessions.mtime END,
+				cwd = excluded.cwd, parent = excluded.parent, workspace = excluded.workspace, title = excluded.title,
 				model = excluded.model, effort = excluded.effort,
 				state = excluded.state, started = excluded.started, updated = excluded.updated,
 				row_dirty = sessions.row_dirty + 1`,
 			key.Engine, key.NativeID, step.Path, step.Size, nano(step.ModTime), step.Offset, string(meta),
-			step.Meta.CWD, step.Meta.Title, step.Meta.Model, step.Meta.Effort, step.Meta.State,
+			step.Meta.CWD, step.Parent, step.Meta.Title, step.Meta.Model, step.Meta.Effort, step.Meta.State,
 			nano(step.Meta.Started), nano(step.Updated), step.Complete, step.Workspace)
 		if err != nil {
 			return err
@@ -292,8 +308,8 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 			return nil
 		}
 		insert, err := tx.PrepareContext(ctx, `
-			INSERT INTO events (engine, native_id, file_offset, idx, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO events (engine, native_id, file_offset, idx, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
 		if err != nil {
 			return err
@@ -308,7 +324,7 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 			}
 			if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time), e.Type,
 				e.Text, e.Tool, e.CallID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
-				usageModel, inTokens, outTokens, cacheRead, cacheWrite); err != nil {
+				usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID); err != nil {
 				return err
 			}
 		}
@@ -438,7 +454,7 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	})
 }
 
-const sessionColumns = `engine, native_id, cwd, title, started, updated, model, effort, managed_id, state, status, owner, workspace, archived`
+const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, archived`
 
 type scanner interface{ Scan(...any) error }
 
@@ -446,7 +462,7 @@ func (s *Store) scan(row scanner) (store.Session, error) {
 	var out store.Session
 	var started, updated int64
 	var archived int
-	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &archived)
+	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &archived)
 	if err != nil {
 		return out, err
 	}
@@ -477,7 +493,7 @@ func withStatus(row store.Session) store.Session {
 // everything here is this machine's.
 func (s *Store) ListSessions(ctx context.Context, _ string, limit int) ([]store.Session, error) {
 	query := `SELECT ` + sessionColumns + ` FROM sessions
-		WHERE excluded = 0 AND cwd <> '' ORDER BY updated DESC`
+		WHERE excluded = 0 AND cwd <> '' AND parent = '' ORDER BY updated DESC`
 	args := []any{}
 	if limit > 0 {
 		query += ` LIMIT ?`
@@ -504,7 +520,7 @@ func (s *Store) ListSessions(ctx context.Context, _ string, limit int) ([]store.
 // keeps each session's events together.
 func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([]store.Session, error) {
 	query := `SELECT ` + sessionColumns + ` FROM sessions s
-		WHERE excluded = 0 AND cwd <> ''
+		WHERE excluded = 0 AND cwd <> '' AND parent = ''
 		AND (? = '' OR engine = ?)
 		AND (? = '' OR cwd = ? OR instr(cwd, ?) = 1)
 		AND (instr(lower(title), lower(?)) > 0 OR EXISTS (
@@ -546,7 +562,7 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	return withStatus(row), err
 }
 
-const eventColumns = `seq, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens`
+const eventColumns = `seq, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id`
 
 func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	var ts int64
@@ -555,7 +571,7 @@ func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	var inTokens, outTokens, cacheRead, cacheWrite int64
 	e := &event.Event
 	err = rows.Scan(&seq, &ts, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index,
-		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite)
+		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID)
 	e.Time = fromNano(ts)
 	// A RawMessage must be valid JSON to be encoded again.
 	if input != "" && json.Valid([]byte(input)) {
@@ -663,7 +679,7 @@ func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
 		var started, updated int64
 		var archived int
 		r := &d.Row
-		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &archived, &d.Uploaded, &d.Gen); err != nil {
+		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &archived, &d.Uploaded, &d.Gen); err != nil {
 			return nil, err
 		}
 		r.Archived = archived != 0
@@ -746,22 +762,21 @@ func (s *Store) InfoUploaded(ctx context.Context, text string) error {
 	return err
 }
 
-// Usage aggregates usage-event tokens by time period. The grouping and sums run in
-// SQL; pricing happens in the caller, the way read-time cost lookup does.
+// Usage aggregates usage-event tokens by hour. The grouping and sums run in SQL;
+// pricing happens in the caller, the way read-time cost lookup does. Hours are
+// UTC because rates can change by time of day; the caller groups them into the
+// local days, weeks and months a report shows.
+//
+// A call a resumed or forked session copied into another file is stored twice
+// with the same usage id. Only the first copy counts, so the cost is that of the
+// calls actually made.
 func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
-	format := "%Y-%m-%d"
-	switch opts.Period {
-	case store.UsageWeek:
-		format = "%G-W%V"
-	case store.UsageMonth:
-		format = "%Y-%m"
-	}
-	// Periods are the dates this machine sees, not UTC: a cost at 07:00 belongs to
-	// the day the person worked it, and the bounds are local days too.
-	query := `SELECT strftime('` + format + `', ts/1000000000, 'unixepoch', 'localtime'), engine, model, count(*),
+	query := `SELECT ts / 3600000000000, engine, model, count(*),
 		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
-		FROM events
-		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)`
+		FROM events e
+		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
+		AND (e.usage_id = '' OR e.seq = (SELECT min(d.seq) FROM events d
+			WHERE d.engine = e.engine AND d.usage_id = e.usage_id AND d.usage_id <> ''))`
 	var args []any
 	if !opts.From.IsZero() {
 		query += ` AND ts >= ?`
@@ -784,9 +799,11 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	var out []store.UsageRow
 	for rows.Next() {
 		var r store.UsageRow
-		if err = rows.Scan(&r.Period, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+		var hour int64
+		if err = rows.Scan(&hour, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
 			return nil, err
 		}
+		r.Time = time.Unix(hour*3600, 0).UTC()
 		if r.Model == "" {
 			r.Model = "unknown"
 		}

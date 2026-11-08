@@ -55,6 +55,7 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS effort text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS workspace text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS parent text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS events (
 	id          bigserial PRIMARY KEY,
 	machine     text NOT NULL,
@@ -79,7 +80,9 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS input_tokens bigint NOT NULL DEFAULT
 ALTER TABLE events ADD COLUMN IF NOT EXISTS output_tokens bigint NOT NULL DEFAULT 0;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS cache_read_tokens bigint NOT NULL DEFAULT 0;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS cache_write_tokens bigint NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS usage_id text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS events_session ON events (machine, engine, native_id, id);
+CREATE INDEX IF NOT EXISTS events_usage ON events (machine, engine, usage_id) WHERE usage_id <> '';
 CREATE TABLE IF NOT EXISTS machine_info (
 	machine    text PRIMARY KEY,
 	info       jsonb NOT NULL,
@@ -157,10 +160,11 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, archived)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11::text, ''), NULLIF($12::text, ''), $13, $14, $15)
+		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, archived)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = EXCLUDED.cwd,
+			parent = EXCLUDED.parent,
 			workspace = EXCLUDED.workspace,
 			archived = EXCLUDED.archived,
 			state = EXCLUDED.state,
@@ -172,7 +176,7 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			title = CASE WHEN sessions.title = '' THEN EXCLUDED.title ELSE sessions.title END,
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
-		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Title), row.Started, row.Updated, row.State,
+		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Parent), clean(row.Title), row.Started, row.Updated, row.State,
 		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), row.Archived)
 	if err != nil {
 		return err
@@ -185,13 +189,13 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			usage = []any{e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite}
 		}
 		batch.Queue(`
-			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 			ON CONFLICT (machine, engine, native_id, file_offset, idx) DO NOTHING`,
 			append([]any{
 				row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Type,
 				clean(e.Text), clean(e.Tool), clean(e.CallID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary),
-			}, usage...)...)
+			}, append(usage, e.UsageID)...)...)
 	}
 	if batch.Len() > 0 {
 		if err = tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -265,11 +269,11 @@ func (s *Store) Online(ctx context.Context, machine string) (bool, error) {
 }
 
 // The status of a session nobody manages is worked out after the query, from its state.
-const sessionColumns = `machine, engine, native_id, cwd, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, archived`
+const sessionColumns = `machine, engine, native_id, cwd, parent, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, archived`
 
 func scanSession(row pgx.Row) (store.Session, error) {
 	var out store.Session
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.Archived)
+	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.Archived)
 	out.Address = out.Ref.String()
 	out.Status = store.NormalizeStatus(out.Status)
 	if out.Status == "" {
@@ -284,7 +288,7 @@ func scanSession(row pgx.Row) (store.Session, error) {
 // ListSessions returns sessions, newest first, optionally for one machine.
 func (s *Store) ListSessions(ctx context.Context, machine string, limit int) ([]store.Session, error) {
 	query := `SELECT ` + sessionColumns + ` FROM sessions
-		WHERE $1 = '' OR machine = $1 ORDER BY updated_at DESC`
+		WHERE parent = '' AND ($1 = '' OR machine = $1) ORDER BY updated_at DESC`
 	args := []any{machine}
 	if limit > 0 {
 		query += ` LIMIT $2`
@@ -314,7 +318,8 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 		prefix = strings.TrimSuffix(opts.CWD, "/") + "/"
 	}
 	query := `SELECT ` + sessionColumns + ` FROM sessions s
-		WHERE ($1 = '' OR machine = $1)
+		WHERE parent = ''
+		AND ($1 = '' OR machine = $1)
 		AND ($2 = '' OR engine = $2)
 		AND ($3 = '' OR cwd = $3 OR left(cwd, length($4)) = $4)
 		AND (strpos(lower(title), lower($5)) > 0 OR EXISTS (
@@ -339,7 +344,7 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 		args = append(args, value)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	where := `TRUE`
+	where := `parent = ''`
 	if q.Machine != "" {
 		where += ` AND machine = ` + arg(q.Machine)
 	}
@@ -416,7 +421,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		limit = "ORDER BY id DESC LIMIT $5"
 		args = append(args, tail)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM events
+	rows, err := s.pool.Query(ctx, `SELECT id, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id FROM events
 		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id > $4 `+limit, args...)
 	if err != nil {
 		return nil, after, err
@@ -432,7 +437,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		var model string
 		var inTokens, outTokens, cacheRead, cacheWrite int64
 		if err = rows.Scan(&id, &at, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
-			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite); err != nil {
+			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID); err != nil {
 			return nil, after, err
 		}
 		if at != nil {
@@ -501,20 +506,19 @@ func (s *Store) Result(ctx context.Context, id int64) (output, failure string, d
 	return output, failure, done, err
 }
 
-// Usage aggregates usage-event tokens by time period across every machine the
-// database holds. Grouping and sums run in SQL; pricing happens in the caller.
+// Usage aggregates usage-event tokens by hour across every machine the database
+// holds, so a caller can price each call with the rates of its date and time.
+// Grouping and sums run in SQL; pricing happens in the caller.
+//
+// A call a resumed or forked session copied into another file is stored twice
+// with the same usage id. Only the first copy counts.
 func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
-	format := "YYYY-MM-DD"
-	switch opts.Period {
-	case store.UsageWeek:
-		format = `IYYY-"W"IW`
-	case store.UsageMonth:
-		format = "YYYY-MM"
-	}
-	query := `SELECT to_char(ts, '` + format + `'), machine, engine, model, count(*),
+	query := `SELECT (floor(extract(epoch FROM ts) / 3600)::bigint * 3600), machine, engine, model, count(*),
 		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
-		FROM events
-		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)`
+		FROM events e
+		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
+		AND (e.usage_id = '' OR e.id = (SELECT min(d.id) FROM events d
+			WHERE d.machine = e.machine AND d.engine = e.engine AND d.usage_id = e.usage_id AND d.usage_id <> ''))`
 	var args []any
 	if !opts.From.IsZero() {
 		args = append(args, opts.From)
@@ -537,8 +541,12 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	var out []store.UsageRow
 	for rows.Next() {
 		var r store.UsageRow
-		if err = rows.Scan(&r.Period, &r.Machine, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+		var sec *int64
+		if err = rows.Scan(&sec, &r.Machine, &r.Engine, &r.Model, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
 			return nil, err
+		}
+		if sec != nil {
+			r.Time = time.Unix(*sec, 0).UTC()
 		}
 		if r.Model == "" {
 			r.Model = "unknown"

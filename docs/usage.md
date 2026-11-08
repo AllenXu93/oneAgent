@@ -457,7 +457,7 @@ PERIOD    MODEL           CALLS  IN      OUT     CACHE    COST
 -- total ~$452.7; unpriced: kimi-for-coding
 ```
 
-周期按本机时区划分（`--from`/`--to` 也是本地日期，`--to` 当天含在内）。`session show`（托管和采集两种）在正文之后还会给出一个 `usage:` 块，按模型列出整个 transcript 的 token 汇总和估价。没有价格行的模型照样计入 token 列并在末尾点名，所以总价是下限而不是精确值。
+周期按本机时区划分（`--from`/`--to` 也是本地日期，`--to` 当天含在内）。计价按每次调用发生的时间取当时的费率：改过价的模型（如 2026-07-30 的 GPT-5.6 Luna/Terra、2026-08-21 的 GPT-5.6 Sol）历史部分按旧价，DeepSeek 的峰谷价按 UTC 时段（01:00-04:00、06:00-10:00）区分，`oneagent pricing MODEL` 会列出这些 band。同一个 API 调用被 fork/resume 复制进多个 session 文件时（Claude 的 `message.id` 相同）只计一次。`session show`（托管和采集两种）在正文之后还会给出一个 `usage:` 块，按模型列出整个 transcript 的 token 汇总和估价。没有价格行的模型照样计入 token 列并在末尾点名，所以总价是下限而不是精确值。Claude subagent 的 transcript（`subagents/agent-*.jsonl`）也采集并计入用量，它们不单独出现在 session 列表里。
 
 采集到的 session 的 `in_progress`、`incomplete` 是从文件推断的，不是事实：最后一条是未完成的工作时，10 分钟内有更新算 `in_progress`，否则算 `incomplete`（原因是 `interrupted`）；在等回答时是 `incomplete`（原因是 `input_required`）。
 

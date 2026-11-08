@@ -29,6 +29,10 @@ type SessionFile struct {
 	Engine   string // set by whoever gathers files across drivers
 	NativeID string
 	Path     string
+	// Parent names the session whose transcript this file holds when the file is
+	// part of a session rather than one of its own, such as a Claude subagent's
+	// transcript. It is that session's NativeID; empty for a session file.
+	Parent string
 	// CWD is set when it comes from outside the session file.
 	CWD string
 	// Title is the name the CLI gives the session outside the session file, when it
@@ -79,6 +83,11 @@ type SessionMeta struct {
 	// UsageTotal says a cumulative total has been seen (differences are recorded);
 	// false means every snapshot so far was one model call.
 	UsageTotal bool `json:"usage_total,omitempty"`
+	// Subagent says this file is an agent's own transcript, part of a parent
+	// session. Claude marks every line of such a transcript as a sidechain: in a
+	// session's own file those lines are another agent's work and are skipped, but
+	// here they are the content.
+	Subagent bool `json:"subagent,omitempty"`
 }
 
 // The values of SessionMeta.State.

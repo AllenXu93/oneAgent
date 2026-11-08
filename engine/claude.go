@@ -540,6 +540,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			// once. An empty ID (older CLI output) has nothing to deduplicate by.
 			if messageID == "" || !c.usageSeen[messageID] {
 				events[first].Usage = &TokenUsage{Model: msg.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+				events[first].UsageID = messageID
 				if messageID != "" {
 					if c.usageSeen == nil {
 						c.usageSeen = map[string]bool{}

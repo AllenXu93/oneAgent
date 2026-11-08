@@ -92,6 +92,10 @@ type Event struct {
 	// Input is uncached input tokens; cache write is what other CLIs call cache
 	// creation.
 	Usage *TokenUsage `json:"usage,omitempty"`
+	// UsageID names the API call behind Usage when the CLI numbers one, as Claude's
+	// message id does. A resumed or forked session copies the call's line into
+	// another file, so the id lets a cost report count it once.
+	UsageID string `json:"usage_id,omitempty"`
 	// Raw is the CLI's line this event came from. It is for a host's live callback
 	// and never reaches the transcript. It is empty for an event a driver synthesized
 	// from several lines, where no single line owns the event.

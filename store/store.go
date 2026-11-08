@@ -135,6 +135,10 @@ type Session struct {
 	Ref
 	Address string `json:"address"`
 	CWD     string `json:"cwd"`
+	// Parent names the session this one is part of, when its file is a piece of a
+	// session rather than a session of its own, such as a subagent's transcript.
+	// Such a session is stored and uploaded for its usage, but listed nowhere.
+	Parent string `json:"parent,omitempty"`
 	// Workspace is the named workspace the session belongs to, when one holds its cwd.
 	// The machine that collected the session records the name it knew.
 	Workspace string     `json:"workspace,omitempty"`
@@ -293,29 +297,29 @@ const (
 
 // UsageOptions narrows a usage report. Engine filters to one CLI's sessions.
 type UsageOptions struct {
-	Period UsagePeriod
 	// From and To bound the events' timestamps; zero is open-ended.
 	From, To time.Time
 	Engine   string
 }
 
-// UsageRow is token totals attributed to one model within one period (or one
-// machine's whole table when Period is empty). Model is the id the CLI reported,
-// normalized nowhere; pricing happens above this layer.
+// UsageRow is token totals attributed to one model in one hour (UTC). Rates can
+// change by date and by time of day, so each hour is priced on its own and the
+// caller groups a report into days, weeks or months. Model is the id the CLI
+// reported, normalized nowhere; pricing happens above this layer.
 type UsageRow struct {
-	Period     string `json:"period,omitempty"`
-	Machine    string `json:"machine,omitempty"`
-	Engine     string `json:"engine,omitempty"`
-	Model      string `json:"model"`
-	Calls      int64  `json:"calls"`
-	Input      int64  `json:"input"`
-	Output     int64  `json:"output"`
-	CacheRead  int64  `json:"cache_read"`
-	CacheWrite int64  `json:"cache_write"`
+	Time       time.Time `json:"time"`
+	Machine    string    `json:"machine,omitempty"`
+	Engine     string    `json:"engine,omitempty"`
+	Model      string    `json:"model"`
+	Calls      int64     `json:"calls"`
+	Input      int64     `json:"input"`
+	Output     int64     `json:"output"`
+	CacheRead  int64     `json:"cache_read"`
+	CacheWrite int64     `json:"cache_write"`
 }
 
 // UsageQuerier is optional for a Reader: a store that aggregates the token columns
-// of usage events by time period, in SQL rather than by reading every event.
+// of usage events by hour, in SQL rather than by reading every event.
 type UsageQuerier interface {
 	Usage(ctx context.Context, opts UsageOptions) ([]UsageRow, error)
 }

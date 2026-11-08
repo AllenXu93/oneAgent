@@ -87,3 +87,22 @@ func TestClaudeTranscriptUsageCountsEachMessageOnce(t *testing.T) {
 		t.Fatalf("second message usages = %+v", second)
 	}
 }
+
+// Claude marks every line of a subagent's transcript as a sidechain. In a
+// session's own file those lines are another agent's work; in the agent's file
+// they are the content.
+func TestClaudeSubagentTranscriptIsContent(t *testing.T) {
+	line := []byte(`{"type":"assistant","isSidechain":true,"timestamp":"2026-11-08T01:00:00Z",` +
+		`"message":{"id":"m1","model":"claude-sonnet-4.6","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100},"content":[{"type":"text","text":"report"}]}}`)
+	var parent SessionMeta
+	if events, _ := (claudeSessions{}).ParseLine(line, &parent); len(events) != 0 {
+		t.Fatalf("a session's file took a sidechain line: %+v", events)
+	}
+	var agent SessionMeta
+	agent.Subagent = true
+	events, _ := (claudeSessions{}).ParseLine(line, &agent)
+	if len(events) != 1 || events[0].Text != "report" || events[0].Usage == nil ||
+		events[0].Usage.Input != 10 || events[0].UsageID != "m1" {
+		t.Fatalf("subagent events = %+v", events)
+	}
+}

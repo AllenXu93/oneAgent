@@ -1,8 +1,10 @@
 package pricing
 
 import (
+	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 )
@@ -104,15 +106,74 @@ func TestGptRates(t *testing.T) {
 	}
 }
 
-// DeepSeek's sheet has peak and off-peak bands; the table keeps the standard
-// one, which is also the base row in AgentsView's catalog.
+// DeepSeek prices by time of day: off-peak otherwise, peak in two UTC windows.
+// The base row is the off-peak rate, which is also AgentsView's fallback.
 func TestDeepseekRates(t *testing.T) {
-	rates, ok := PriceForModel("deepseek/deepseek-flash[1m]")
-	if !ok || rates.Model != "deepseek-v4-flash" {
-		t.Fatalf("deepseek-flash = %+v (%v)", rates, ok)
+	at := func(hour int) time.Time { return time.Date(2026, 11, 10, hour, 0, 0, 0, time.UTC) }
+	for _, tt := range []struct {
+		hour                 int
+		input, output, reads float64
+	}{
+		{0, 0.15, 0.6, 0.003},
+		{4, 0.15, 0.6, 0.003}, // the peak window ends at 04:00, so 04:00 is off-peak
+		{2, 0.3, 1.2, 0.006},
+		{7, 0.3, 1.2, 0.006},
+		{10, 0.15, 0.6, 0.003},
+	} {
+		rates, ok := RatesAt("deepseek/deepseek-flash[1m]", at(tt.hour))
+		if !ok || rates.Model != "deepseek-v4-flash" || rates.InputPerM != tt.input ||
+			rates.OutputPerM != tt.output || rates.CacheReadPerM != tt.reads {
+			t.Errorf("%02d:00 rates = %+v (%v)", tt.hour, rates, ok)
+		}
 	}
-	if rates.InputPerM != 0.3 || rates.OutputPerM != 1.2 || rates.CacheReadPerM != 0.006 {
-		t.Fatalf("deepseek-flash rates = %+v", rates)
+	// Before V4 Flash's 2026-08-17 split its one rate was lower still.
+	rates, ok := RatesAt("deepseek-v4-flash", time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC))
+	if !ok || rates.InputPerM != 0.14 || rates.OutputPerM != 0.28 || rates.CacheReadPerM != 0.0028 {
+		t.Fatalf("pre-split rates = %+v (%v)", rates, ok)
+	}
+}
+
+// A price cut applies from its day; calls before it keep the older rate.
+func TestRatesAtPriceCut(t *testing.T) {
+	rates := func(model string, year int, month time.Month, day int) Rates {
+		r, ok := RatesAt(model, time.Date(year, month, day, 12, 0, 0, 0, time.UTC))
+		if !ok {
+			t.Fatalf("%s unpriced", model)
+		}
+		return r
+	}
+	if r := rates("gpt-5.6-sol", 2026, 8, 20); r.InputPerM != 5 || r.OutputPerM != 30 || r.CacheWritePerM != 6.25 {
+		t.Errorf("gpt-5.6-sol before the cut = %+v", r)
+	}
+	if r := rates("gpt-5.6-sol", 2026, 8, 21); r.InputPerM != 4 || r.OutputPerM != 20 || r.CacheWritePerM != 5 {
+		t.Errorf("gpt-5.6-sol on the cut = %+v", r)
+	}
+	if r := rates("gpt-5.6-luna", 2026, 7, 29); r.InputPerM != 1 || r.OutputPerM != 6 || r.CacheReadPerM != 0.1 {
+		t.Errorf("gpt-5.6-luna before the cut = %+v", r)
+	}
+	if r := rates("gpt-5.6-luna", 2026, 7, 30); r.InputPerM != 0.2 || r.OutputPerM != 1.2 || r.CacheReadPerM != 0.02 {
+		t.Errorf("gpt-5.6-luna on the cut = %+v", r)
+	}
+	// A model with no bands is always its one row.
+	if r := rates("claude-sonnet-4.6", 2020, 1, 1); r.InputPerM != 3 {
+		t.Errorf("claude-sonnet-4.6 = %+v", r)
+	}
+}
+
+// Sum prices each call with the rate of its time, not one rate for the model.
+func TestSumUsesCallTime(t *testing.T) {
+	peak := time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)
+	off := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	events := []engine.Event{
+		{Type: engine.TypeAssistant, Time: peak, Usage: &engine.TokenUsage{Model: "deepseek-flash", Input: 1_000_000}},
+		{Type: engine.TypeAssistant, Time: off, Usage: &engine.TokenUsage{Model: "deepseek-flash", Input: 1_000_000}},
+	}
+	totals := Sum(events)
+	if want := 0.3 + 0.15; math.Abs(totals.CostUSD-want) > 1e-12 {
+		t.Fatalf("cost = %v, want %v", totals.CostUSD, want)
+	}
+	if totals.ByModel["deepseek-flash"].Input != 2_000_000 {
+		t.Fatalf("tokens = %+v", totals.ByModel)
 	}
 }
 
@@ -124,7 +185,7 @@ func TestCost(t *testing.T) {
 		t.Fatal("claude-sonnet-4.5 unpriced")
 	}
 	want := 3.0 + 15.0 + 2*0.30 + 3.75
-	if cost != want {
+	if math.Abs(cost-want) > 1e-12 {
 		t.Fatalf("cost = %v, want %v", cost, want)
 	}
 	if cost, ok := Cost(engine.TokenUsage{Model: "mystery"}); ok || cost != 0 {
@@ -150,7 +211,7 @@ func TestSum(t *testing.T) {
 	}
 	// gpt-5.1-codex: $1.25 in, $10 out, $0.125 cache read, per M.
 	want := (1500*1.25 + 150*10 + 800*0.125) / 1_000_000
-	if totals.CostUSD != want {
+	if math.Abs(totals.CostUSD-want) > 1e-12 {
 		t.Fatalf("cost = %v, want %v", totals.CostUSD, want)
 	}
 }

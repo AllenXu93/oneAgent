@@ -6,7 +6,9 @@
 //
 // The table is code, not configuration: a rate changes by editing a row. Rates
 // are USD list prices from the provider's own price sheet at the time noted on
-// each row.
+// each row. A model whose price changed on a date, or depends on the time of
+// day, has bands in modelBands; each call is priced with the band that covers
+// the time it ran.
 package pricing
 
 import (
@@ -14,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 )
@@ -57,8 +60,9 @@ var modelRates = map[string]Rates{
 	"gpt-5.4":            {Provider: "openai", Model: "gpt-5.4", InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 2.5, OutputPerM: 15},
 	"gpt-5.4-mini":       {Provider: "openai", Model: "gpt-5.4-mini", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 4.5},
 	"gpt-5.5":            {Provider: "openai", Model: "gpt-5.5", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 5, OutputPerM: 30},
-	// GPT-5.6 series, from OpenAI's GPT-5.6 price sheet (current rates after the
-	// 2026-07-30 Luna and 2026-08-21 Sol cuts): writes bill at 1.25x input.
+	// GPT-5.6 series, from OpenAI's GPT-5.6 price sheet (current rates; the
+	// 2026-07-30 Luna/Terra and 2026-08-21 Sol cuts' earlier rates are bands).
+	// Writes bill at 1.25x input.
 	"gpt-5.6-sol":   {Provider: "openai", Model: "gpt-5.6-sol", InputPerM: 4, CacheReadPerM: 0.4, CacheWritePerM: 5, OutputPerM: 20},
 	"gpt-5.6-terra": {Provider: "openai", Model: "gpt-5.6-terra", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 12},
 	"gpt-5.6-luna":  {Provider: "openai", Model: "gpt-5.6-luna", InputPerM: 0.2, CacheReadPerM: 0.02, CacheWritePerM: 0.25, OutputPerM: 1.2},
@@ -82,10 +86,9 @@ var modelRates = map[string]Rates{
 	"kimi-k2.6":         {Provider: "moonshot", Model: "kimi-k2.6", InputPerM: 0.95, CacheReadPerM: 0.16, OutputPerM: 4},
 
 	// DeepSeek, from deepseek.com pricing. Gateways spell it plain: deepseek-flash.
-	// The sheet has peak and off-peak bands; the static table uses the standard
-	// (peak) rate, which is also AgentsView's base row.
-	"deepseek-v4-flash": {Provider: "deepseek", Model: "deepseek-v4-flash", InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2},
-	"deepseek-v4-pro":   {Provider: "deepseek", Model: "deepseek-v4-pro", InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96},
+	// These are the off-peak rates; the peak windows are in modelBands.
+	"deepseek-v4-flash": {Provider: "deepseek", Model: "deepseek-v4-flash", InputPerM: 0.15, CacheReadPerM: 0.003, CacheWritePerM: 0.15, OutputPerM: 0.6},
+	"deepseek-v4-pro":   {Provider: "deepseek", Model: "deepseek-v4-pro", InputPerM: 0.66, CacheReadPerM: 0.022, CacheWritePerM: 0.66, OutputPerM: 1.98},
 
 	// Google, from ai.google.dev/gemini-api/docs/pricing. agy runs on these.
 	"gemini-2.5-flash": {Provider: "google", Model: "gemini-2.5-flash", InputPerM: 0.3, CacheReadPerM: 0.03, CacheWritePerM: 0.3, OutputPerM: 2.5},
@@ -93,6 +96,75 @@ var modelRates = map[string]Rates{
 	"gemini-3-flash":   {Provider: "google", Model: "gemini-3-flash", InputPerM: 0.5, CacheReadPerM: 0.05, CacheWritePerM: 0.5, OutputPerM: 3},
 	"gemini-3-pro":     {Provider: "google", Model: "gemini-3-pro", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2, OutputPerM: 12},
 	"gemini-3.1-pro":   {Provider: "google", Model: "gemini-3.1-pro", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2, OutputPerM: 12},
+}
+
+// Band is a rate row that applies for a window of time. A call is priced with
+// the last band of its model that covers it, so later entries win where windows
+// overlap: DeepSeek's peak hours override the off-peak base, and a rate cut
+// overrides the older rate. modelRates is the fallback when no band covers a
+// call.
+type Band struct {
+	InputPerM      float64 `json:"input_per_m"`
+	CacheReadPerM  float64 `json:"cache_read_per_m"`
+	CacheWritePerM float64 `json:"cache_write_per_m"`
+	OutputPerM     float64 `json:"output_per_m"`
+	// From is the first day the band applies and To the first day it no longer
+	// does, both UTC midnight. Zero is open-ended.
+	From time.Time `json:"from,omitzero"`
+	To   time.Time `json:"to,omitzero"`
+	// StartHour and EndHour bound the hour of the UTC day, [StartHour, EndHour).
+	// Both zero means the whole day.
+	StartHour int `json:"start_hour,omitempty"`
+	EndHour   int `json:"end_hour,omitempty"`
+}
+
+// day is a UTC midnight, for a band's date edge.
+func day(year int, month time.Month, day int) time.Time {
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+// modelBands holds the rates that apply only inside a window, keyed like
+// modelRates. Later bands override earlier ones where both cover a call.
+var modelBands = map[string][]Band{
+	// OpenAI's 2026-07-30 and 2026-08-21 price cuts, as the earlier rates.
+	"gpt-5.6-luna":  {{InputPerM: 1, CacheReadPerM: 0.1, CacheWritePerM: 1.25, OutputPerM: 6, To: day(2026, 7, 30)}},
+	"gpt-5.6-terra": {{InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 3.125, OutputPerM: 15, To: day(2026, 7, 30)}},
+	"gpt-5.6-sol":   {{InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 6.25, OutputPerM: 30, To: day(2026, 8, 21)}},
+	// DeepSeek charges peak rates from 01:00 to 04:00 and 06:00 to 10:00 UTC on
+	// weekdays; every other hour is off-peak. Weekends are off-peak all day,
+	// which needs a day-of-week condition, so a weekend call in a peak window is
+	// priced high here. The older date bands price DeepSeek V4 Flash before the
+	// 2026-08-17 peak/off-peak split and before V4.1 Flash replaced it on
+	// 2026-09-10; the peak windows come last so they win inside their hours.
+	"deepseek-v4-flash": {
+		{InputPerM: 0.14, CacheReadPerM: 0.0028, CacheWritePerM: 0.14, OutputPerM: 0.28, To: day(2026, 8, 17)},
+		{InputPerM: 0.22, CacheReadPerM: 0.007, CacheWritePerM: 0.22, OutputPerM: 0.66, From: day(2026, 8, 17), To: day(2026, 9, 10)},
+		{InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2, StartHour: 1, EndHour: 4},
+		{InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2, StartHour: 6, EndHour: 10},
+	},
+	"deepseek-v4-pro": {
+		{InputPerM: 0.435, CacheReadPerM: 0.003625, CacheWritePerM: 0.435, OutputPerM: 0.87, To: day(2026, 8, 17)},
+		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, StartHour: 1, EndHour: 4},
+		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, StartHour: 6, EndHour: 10},
+	},
+}
+
+// covers reports whether a call at the given time is inside the band.
+func (b Band) covers(at time.Time) bool {
+	if !b.From.IsZero() && at.Before(b.From) {
+		return false
+	}
+	if !b.To.IsZero() && !at.Before(b.To) {
+		return false
+	}
+	if b.StartHour == 0 && b.EndHour == 0 {
+		return true
+	}
+	hour := at.UTC().Hour()
+	if b.StartHour < b.EndHour {
+		return hour >= b.StartHour && hour < b.EndHour
+	}
+	return hour >= b.StartHour || hour < b.EndHour
 }
 
 // aliasRules map what the CLIs actually report to a canonical row. Patterns are
@@ -195,26 +267,66 @@ func List() []Rates {
 	return rows
 }
 
-// PriceForModel finds the list prices for a model id the way a CLI reports it.
-// The second return value is false when no row matches: the caller keeps the
-// tokens, reports the model as unpriced, and charges nothing.
-func PriceForModel(model string) (Rates, bool) {
+// resolve finds the canonical row a reported model id belongs to. The second
+// return value is false when no row matches.
+func resolve(model string) (string, bool) {
 	if servedByGateway(model) {
-		return Rates{}, false
+		return "", false
 	}
 	id := normalizeModelID(model)
 	if id == "" {
-		return Rates{}, false
+		return "", false
 	}
-	if rates, ok := modelRates[id]; ok {
-		return rates, true
+	if _, ok := modelRates[id]; ok {
+		return id, true
 	}
 	for _, rule := range aliasRules {
 		if rule.re.MatchString(id) {
-			return modelRates[rule.model], true
+			return rule.model, true
 		}
 	}
-	return Rates{}, false
+	return "", false
+}
+
+// PriceForModel finds the list prices for a model id the way a CLI reports it,
+// ignoring time: the model's current row. The second return value is false when
+// no row matches: the caller keeps the tokens, reports the model as unpriced,
+// and charges nothing.
+func PriceForModel(model string) (Rates, bool) {
+	id, ok := resolve(model)
+	if !ok {
+		return Rates{}, false
+	}
+	return modelRates[id], true
+}
+
+// RatesAt finds the rates for a model call made at a given time. A model whose
+// price changed on a date, or depends on the time of day, is priced by its band
+// for that time; otherwise by its one row.
+func RatesAt(model string, at time.Time) (Rates, bool) {
+	id, ok := resolve(model)
+	if !ok {
+		return Rates{}, false
+	}
+	rates := modelRates[id]
+	for _, band := range modelBands[id] {
+		if band.covers(at) {
+			rates.InputPerM, rates.CacheReadPerM = band.InputPerM, band.CacheReadPerM
+			rates.CacheWritePerM, rates.OutputPerM = band.CacheWritePerM, band.OutputPerM
+		}
+	}
+	return rates, true
+}
+
+// Bands returns a model's time-dependent rate rows in the order they apply, and
+// nil when its price never changed and has no time of day. It resolves the id
+// the way PriceForModel does.
+func Bands(model string) []Band {
+	id, ok := resolve(model)
+	if !ok {
+		return nil
+	}
+	return slices.Clone(modelBands[id])
 }
 
 // normalizeModelID is the shape CLIs agree on after removing decoration:
@@ -238,9 +350,23 @@ func normalizeModelID(model string) string {
 	return id
 }
 
-// Cost prices one model call. Unknown models cost nothing and say so.
+// Cost prices one model call at the model's current rate. Unknown models cost
+// nothing and say so.
 func Cost(u engine.TokenUsage) (float64, bool) {
 	rates, ok := PriceForModel(u.Model)
+	if !ok {
+		return 0, false
+	}
+	return rates.Cost(u), true
+}
+
+// CostAt prices one model call made at a given time, with the rate that was in
+// force then.
+func CostAt(u engine.TokenUsage, at time.Time) (float64, bool) {
+	if at.IsZero() {
+		return Cost(u)
+	}
+	rates, ok := RatesAt(u.Model, at)
 	if !ok {
 		return 0, false
 	}
@@ -273,11 +399,12 @@ type Totals struct {
 	Unpriced []string
 }
 
-// Sum rolls a transcript's usage events up by model and prices each model's
-// tokens with its own rates. Usage riders on other events count the same as
-// usage events.
+// Sum rolls a transcript's usage events up by model and prices each call with
+// the rates in force when it ran. Usage riders on other events count the same as
+// usage events. Unknown models cost nothing and are named in Unpriced.
 func Sum(events []engine.Event) Totals {
 	t := Totals{ByModel: map[string]engine.TokenUsage{}}
+	unpriced := map[string]bool{}
 	for _, e := range events {
 		if e.Usage == nil {
 			continue
@@ -294,14 +421,15 @@ func Sum(events []engine.Event) Totals {
 		sum.CacheRead += u.CacheRead
 		sum.CacheWrite += u.CacheWrite
 		t.ByModel[name] = sum
-	}
-	for model, tokens := range t.ByModel {
-		rates, ok := PriceForModel(model)
+		cost, ok := CostAt(engine.TokenUsage{Model: name, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}, e.Time)
 		if !ok {
-			t.Unpriced = append(t.Unpriced, model)
+			unpriced[name] = true
 			continue
 		}
-		t.CostUSD += rates.Cost(tokens)
+		t.CostUSD += cost
+	}
+	for model := range unpriced {
+		t.Unpriced = append(t.Unpriced, model)
 	}
 	slices.Sort(t.Unpriced)
 	return t
