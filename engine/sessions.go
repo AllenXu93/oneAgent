@@ -83,6 +83,9 @@ type SessionMeta struct {
 	// UsageTotal says a cumulative total has been seen (differences are recorded);
 	// false means every snapshot so far was one model call.
 	UsageTotal bool `json:"usage_total,omitempty"`
+	// Forked says this file is a fork of another session (Codex copies the
+	// parent's cumulative token counts into the new file's first total).
+	Forked bool `json:"forked,omitempty"`
 	// Subagent says this file is an agent's own transcript, part of a parent
 	// session. Claude marks every line of such a transcript as a sidechain: in a
 	// session's own file those lines are another agent's work and are skipped, but
