@@ -29,6 +29,13 @@ func (m *Manager) spawnWorker(id string) error {
 	defer diagnostics.Close()
 	args := []string{WorkerArg, "--state-dir", m.root, id}
 	cmd := exec.Command(exe, args...)
+	// A worker must not inherit the host's credentials. The session records which
+	// variable names it may inherit, so every process that starts its worker agrees.
+	session, err := readSession(m.root, id)
+	if err != nil {
+		return err
+	}
+	cmd.Env = m.workerEnv(session)
 	cmd.Stdout = diagnostics
 	cmd.Stderr = diagnostics
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -134,6 +134,11 @@ type Session struct {
 	// stay where they are.
 	Archived bool   `json:"archived,omitempty"`
 	Binary   string `json:"binary"`
+	// EnvNames are the variable names the session's worker and CLIs may inherit from
+	// the process that starts them, fixed when the session was created. Only names are
+	// kept, never values. Nil is a session from before this field: its workers use
+	// engine.AgentEnv. An empty list is a session that inherits nothing.
+	EnvNames []string `json:"env_names"`
 	// SessionSettings are what every turn of this session asks for: the model, effort,
 	// system prompt, tools, environment and labels. run, set and send change them.
 	SessionSettings

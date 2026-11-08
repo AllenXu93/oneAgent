@@ -10,16 +10,20 @@ import (
 // AgentEnv is the environment to give an agent CLI: this process's, without this tool's
 // and Senate's service credentials. CLAUDECODE is dropped because Claude refuses to
 // start inside another Claude.
-func AgentEnv() []string {
-	env := []string{}
-	for _, value := range os.Environ() {
+func AgentEnv() []string { return AgentEnvFrom(os.Environ()) }
+
+// AgentEnvFrom is AgentEnv for an environment the caller already has, such as one a
+// worker process was started with.
+func AgentEnvFrom(env []string) []string {
+	out := []string{}
+	for _, value := range env {
 		if strings.HasPrefix(value, "SENATE_") || strings.HasPrefix(value, "SENTA_") ||
 			strings.HasPrefix(value, "ONEAGENT_") || strings.HasPrefix(value, "CLAUDECODE=") {
 			continue
 		}
-		env = append(env, value)
+		out = append(out, value)
 	}
-	return env
+	return out
 }
 
 // MergeEnv returns base with overrides applied in the order given: a later map replaces

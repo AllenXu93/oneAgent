@@ -124,6 +124,16 @@ type worker struct {
 	lastTimeout bool
 	// held is a turn whose result is out while its CLI waits for the host's finalizer.
 	held *heldTurn
+	// subMu guards subs: follow connections that receive live delta events. The
+	// transcript never holds them, so this is their only path to a host.
+	subMu sync.Mutex
+	subs  map[*deltaSub]struct{}
+}
+
+// deltaSub is one host following a worker's live deltas, optionally for one turn.
+type deltaSub struct {
+	turnID string
+	ch     chan engine.Event
 }
 
 // WorkerParams says which session a worker process serves.
@@ -366,10 +376,17 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
-	env := engine.MergeEnv(engine.AgentEnv(), session.Env, active.Env)
+	// The worker process was started with the session's filtered environment, so its
+	// own is the base. Settings and the turn add to it; nothing else does.
+	env := engine.MergeEnv(os.Environ(), session.Env, active.Env)
 	req := engine.Request{
 		Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort,
 		Resume: session.NativeID, Prompt: active.Prompt, Env: env, Dir: dir, Name: session.Name,
+		// Managed turns always ask for deltas so a Follow that starts after the turn
+		// did still sees them; they are published to followers and never logged. The
+		// cost is that every managed turn runs the CLI with streaming output even when
+		// nobody follows it.
+		Deltas:       true,
 		SystemPrompt: session.SystemPrompt, Images: active.Images, NoTools: session.NoTools,
 		ToolTimeout: session.ToolTimeout, Degrade: session.Degrade,
 	}
@@ -600,11 +617,16 @@ func (w *worker) save(what string, change func(*Session)) {
 }
 
 // parsedEvent numbers a CLI event and skips those an earlier worker already wrote.
-// Delta events are live-only: they belong to no transcript and take no Seq, even if a
-// future caller turns Request.Deltas on for a managed turn.
+// Delta events are live-only: they belong to no transcript and take no Seq. They go to
+// the hosts following this worker, if any.
 func (w *worker) parsedEvent(event engine.Event) {
 	switch event.Type {
 	case engine.TypeAssistantDelta, engine.TypeThinkingDelta:
+		w.logMu.Lock()
+		event.Time = time.Now().UTC()
+		event.Turn, event.TurnID = w.turn, w.turnID
+		w.logMu.Unlock()
+		w.publish(event)
 		return
 	}
 	w.logMu.Lock()
@@ -664,6 +686,11 @@ func (w *worker) handle(conn net.Conn) {
 		resp = w.compactTurn(req.TurnID)
 	case "release":
 		resp = w.releaseTurn(req.TurnID)
+	case "follow":
+		// The connection stays open: the reply, then one event per line until the
+		// worker or the host closes it.
+		w.follow(conn, req)
+		return
 	case "stop":
 		w.stop()
 		select {
@@ -679,6 +706,59 @@ func (w *worker) handle(conn net.Conn) {
 	}
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	_ = json.NewEncoder(conn).Encode(resp)
+}
+
+// follow streams this worker's live delta events to one host. The subscription starts
+// with the reply, so a host that missed the reply still gets every event after it. A
+// turn ID narrows it to that turn; an empty one follows every turn until the worker
+// exits.
+func (w *worker) follow(conn net.Conn, req message) {
+	sub := &deltaSub{turnID: req.TurnID, ch: make(chan engine.Event, 256)}
+	w.subMu.Lock()
+	if w.subs == nil {
+		w.subs = map[*deltaSub]struct{}{}
+	}
+	w.subs[sub] = struct{}{}
+	w.subMu.Unlock()
+	defer func() {
+		w.subMu.Lock()
+		delete(w.subs, sub)
+		w.subMu.Unlock()
+	}()
+	_ = conn.SetDeadline(time.Time{})
+	encode := json.NewEncoder(conn)
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := encode.Encode(reply{Mode: "follow"}); err != nil {
+		return
+	}
+	for {
+		select {
+		case <-w.done:
+			return
+		case event := <-sub.ch:
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := encode.Encode(event); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// publish hands a delta to every follower that asked for its turn. A follower that
+// cannot keep up loses deltas rather than stalling the CLI: they are live-only, and
+// the complete event that follows replaces them.
+func (w *worker) publish(event engine.Event) {
+	w.subMu.Lock()
+	defer w.subMu.Unlock()
+	for sub := range w.subs {
+		if sub.turnID != "" && sub.turnID != event.TurnID {
+			continue
+		}
+		select {
+		case sub.ch <- event:
+		default:
+		}
+	}
 }
 
 func (w *worker) input(req message) reply {

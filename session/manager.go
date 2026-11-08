@@ -46,6 +46,13 @@ type Options struct {
 	StateDir string
 	// Config supplies the machine name and the collect settings that Run uses.
 	Config config.Config
+	// EnvFilter tightens what a session's worker and CLIs may inherit from the process
+	// that starts them. It runs after engine.AgentEnv, which always drops SENATE_,
+	// SENTA_, ONEAGENT_ and CLAUDECODE, so it can only remove more. The Manager applies
+	// it once at creation and records the surviving variable names, not their values, so
+	// a worker started later by another process applies the same rule. Settings.Env and
+	// TurnSpec.Env are merged after it and are not filtered.
+	EnvFilter func([]string) []string
 }
 
 // Manager creates, finds and drives managed sessions.
@@ -309,6 +316,12 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
+	// A CLI started with no environment cannot find PATH or HOME and fails in ways that
+	// look like a broken engine, so an over-tight filter is refused here instead.
+	names := envNames(m.sessionEnv())
+	if len(names) == 0 {
+		return Session{}, fail(ErrInvalid, "the environment filter kept no variables")
+	}
 	// A fork reads the native session instead of writing into it, but a file that is
 	// being written can still be copied half-finished, so it gets the same checks.
 	if p.Resume != "" {
@@ -352,6 +365,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
 		SessionSettings: p.Settings,
+		EnvNames:        names,
 		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}},
 	}
 	if err = createSession(m.root, &session); err != nil {

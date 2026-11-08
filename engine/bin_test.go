@@ -132,3 +132,35 @@ func TestFirstReplySecondsSerializes(t *testing.T) {
 		t.Fatalf("capabilities = %s", data)
 	}
 }
+
+// A model's own first-reply estimate wins over the engine's, and an unlisted model
+// falls back to it. Claude's proxy model is declared by the driver, not the host.
+func TestFirstReplySecondsPerModel(t *testing.T) {
+	caps := Capabilities{
+		FirstReplySeconds:      20,
+		ModelFirstReplySeconds: map[string]int{"slow-model": 45},
+	}
+	if got := caps.FirstReplySecondsFor("slow-model"); got != 45 {
+		t.Errorf("listed model = %d", got)
+	}
+	if got := caps.FirstReplySecondsFor("other"); got != 20 {
+		t.Errorf("unlisted model = %d", got)
+	}
+	if got := (Capabilities{}).FirstReplySecondsFor("any"); got != 0 {
+		t.Errorf("undeclared engine = %d", got)
+	}
+	claude := claudeDriver{}.Capabilities()
+	if got := claude.FirstReplySecondsFor("openai/gpt-5.6-luna"); got != 45 {
+		t.Errorf("claude proxy model = %d", got)
+	}
+	if got := claude.FirstReplySecondsFor("claude-sonnet-5"); got != 0 {
+		t.Errorf("claude default model = %d", got)
+	}
+	data, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"model_first_reply_seconds":{"slow-model":45}`) {
+		t.Fatalf("capabilities = %s", data)
+	}
+}

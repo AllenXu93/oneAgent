@@ -36,7 +36,11 @@ func (claudeDriver) Capabilities() Capabilities {
 		ModelSwitch:  true,
 		Compact:      true,
 		Deltas:       true,
-		Priority:     1,
+		// A proxy model behind the local gateway answers much slower than Claude's
+		// own models. Senate used 45s for this one; declaring it here keeps that
+		// knowledge in the driver instead of a host's name table.
+		ModelFirstReplySeconds: map[string]int{"openai/gpt-5.6-luna": 45},
+		Priority:               1,
 	}
 }
 

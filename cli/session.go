@@ -780,9 +780,11 @@ func parseLabels(values []string) (map[string]string, error) {
 }
 
 // withoutEnv drops environment values from what a command prints. They can hold a
-// credential minted for one turn, and the metadata file already keeps them.
+// credential minted for one turn, and the metadata file already keeps them. The names
+// a session filters by are worker configuration, not something a host prints either.
 func withoutEnv(s session.Session) session.Session {
 	s.Env = nil
+	s.EnvNames = nil
 	if s.Active != nil {
 		active := *s.Active
 		active.Env = nil
