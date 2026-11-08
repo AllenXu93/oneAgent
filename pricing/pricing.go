@@ -302,13 +302,17 @@ func PriceForModel(model string) (Rates, bool) {
 
 // RatesAt finds the rates for a model call made at a given time. A model whose
 // price changed on a date, or depends on the time of day, is priced by its band
-// for that time; otherwise by its one row.
+// for that time; otherwise by its one row. A zero time has nothing to choose
+// with, so it takes the model's row.
 func RatesAt(model string, at time.Time) (Rates, bool) {
 	id, ok := resolve(model)
 	if !ok {
 		return Rates{}, false
 	}
 	rates := modelRates[id]
+	if at.IsZero() {
+		return rates, true
+	}
 	for _, band := range modelBands[id] {
 		if band.covers(at) {
 			rates.InputPerM, rates.CacheReadPerM = band.InputPerM, band.CacheReadPerM
