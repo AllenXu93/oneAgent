@@ -17,6 +17,9 @@ func TestPriceForModel(t *testing.T) {
 		{"claude-sonnet-4.6", "claude-sonnet-4.6"},
 		{"claude-sonnet-4-5", "claude-sonnet-4.5"},
 		{"anthropic/claude-opus-5", "claude-opus-5"},
+		{"claude-opus-5-5", "claude-opus-5.5"},
+		{"funcloud/claude-opus-5-5", "claude-opus-5.5"},
+		{"claude-5-5-opus", "claude-opus-5.5"},
 		{"claude-3-5-sonnet-20241022", ""}, // too old for the table, not silently nearest-matched
 		{"gpt_5.1-codex-max-xhigh", "gpt-5.1-codex"},
 		{"openai/gpt-5.1-codex-mini", "gpt-5.1-codex-mini"},
@@ -37,10 +40,10 @@ func TestPriceForModel(t *testing.T) {
 		{"gpt-5.3-codex-spark", "gpt-5.3-codex"},
 		{"gpt-5.3-codex", "gpt-5.3-codex"},
 		{"claude-opus-4.8", "claude-opus-4.8"},
-		// Kimi: the coding CLI reports the plan's name, hosts add tags, and a
-		// gateway's own name is not the maker's.
-		{"kimi-for-coding", "kimi-k2.8-preview"},
-		{"kimi-code-cn/kimi-for-coding[1M][1m]", "kimi-k2.8-preview"},
+		// Kimi: the coding CLI reports the plan's name, which follows the plan's
+		// current model; hosts add tags and a gateway's prefix.
+		{"kimi-for-coding", "kimi-k3"},
+		{"kimi-code-cn/kimi-for-coding[1M][1m]", "kimi-k3"},
 		{"kimi-k2.8-preview", "kimi-k2.8-preview"},
 		{"k3", "kimi-k3"},
 		{"kimi-code-cn/k3[1M][1m]", "kimi-k3"},
@@ -48,8 +51,8 @@ func TestPriceForModel(t *testing.T) {
 		{"k3-agent", "kimi-k3"},
 		{"kimi-k2.6", "kimi-k2.6"},
 		{"kimi-k2.7-code", "kimi-k2.7-code"},
-		{"tokenhub/kimi-k3", ""},
-		{"litellm-demo-example/router-b/kimi-k3[1m]", ""},
+		{"tokenhub/kimi-k3", "kimi-k3"},
+		{"litellm-demo-example/router-b/kimi-k3[1m]", "kimi-k3"},
 		{"funcloud/claude-opus-4-7", "claude-opus-4.7"},
 		{"claude-fable-5", "claude-fable-5"},
 		{"gemini-3.1-pro-preview", "gemini-3.1-pro"},
@@ -66,6 +69,22 @@ func TestPriceForModel(t *testing.T) {
 		if !ok || rates.Model != tt.want {
 			t.Errorf("%s = %s (%v), want %s", tt.model, rates.Model, ok, tt.want)
 		}
+	}
+}
+
+// Opus 5.5 is cheaper than Opus 5 on the 2026 price sheet; a reported
+// claude-opus-5-5 must not fall through to the Opus 5 row.
+func TestOpus55Rates(t *testing.T) {
+	rates, ok := PriceForModel("funcloud/claude-opus-5-5")
+	if !ok {
+		t.Fatal("claude-opus-5-5 is unpriced")
+	}
+	if want := (Rates{Provider: "anthropic", Model: "claude-opus-5.5", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 5, OutputPerM: 20}); rates != want {
+		t.Errorf("claude-opus-5-5 = %+v, want %+v", rates, want)
+	}
+	rates, ok = PriceForModel("claude-opus-5")
+	if !ok || rates.InputPerM != 5 || rates.OutputPerM != 25 {
+		t.Errorf("claude-opus-5 = %+v (%v), want the 5/25 row", rates, ok)
 	}
 }
 

@@ -44,6 +44,7 @@ var modelRates = map[string]Rates{
 	"claude-haiku-4.5":  {Provider: "anthropic", Model: "claude-haiku-4.5", InputPerM: 1, CacheReadPerM: 0.1, CacheWritePerM: 1.25, OutputPerM: 5},
 	"claude-sonnet-5":   {Provider: "anthropic", Model: "claude-sonnet-5", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
 	"claude-opus-5":     {Provider: "anthropic", Model: "claude-opus-5", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 6.25, OutputPerM: 25},
+	"claude-opus-5.5":   {Provider: "anthropic", Model: "claude-opus-5.5", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 5, OutputPerM: 20},
 
 	// OpenAI, from openai.com/api/pricing. Codex's gpt-5.x-codex SKUs bill like
 	// their base model. OpenAI charges no cache-write fee up to gpt-5.5: writing a
@@ -77,9 +78,9 @@ var modelRates = map[string]Rates{
 	"gpt-6-astra":   {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
 
 	// Moonshot, from platform.moonshot.ai/docs/pricing. The Kimi CLI reports the
-	// coding plan's model as kimi-for-coding, which is an alias of kimi-k2.8-preview;
-	// the reported name is kept and priced at that row. Moonshot does not bill cache
-	// writes separately, so that rate is 0.
+	// coding plan's model as kimi-for-coding, which follows the plan's current
+	// model, kimi-k3. Moonshot does not bill cache writes separately, so that
+	// rate is 0.
 	"kimi-k3":           {Provider: "moonshot", Model: "kimi-k3", InputPerM: 3, CacheReadPerM: 0.3, OutputPerM: 15},
 	"kimi-k2.8-preview": {Provider: "moonshot", Model: "kimi-k2.8-preview", InputPerM: 0.95, CacheReadPerM: 0.19, OutputPerM: 4},
 	"kimi-k2.7-code":    {Provider: "moonshot", Model: "kimi-k2.7-code", InputPerM: 0.95, CacheReadPerM: 0.19, OutputPerM: 4},
@@ -179,6 +180,8 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^claude-opus-4[-.]6`), "claude-opus-4.6"},
 	{regexp.MustCompile(`^claude-opus-4[-.]7`), "claude-opus-4.7"},
 	{regexp.MustCompile(`^claude-opus-4[-.]8`), "claude-opus-4.8"},
+	{regexp.MustCompile(`^claude-opus-5[-.]5`), "claude-opus-5.5"},
+	{regexp.MustCompile(`^claude-5[-.]5-opus`), "claude-opus-5.5"},
 	{regexp.MustCompile(`^claude-opus-5`), "claude-opus-5"},
 	{regexp.MustCompile(`^claude-fable-5$`), "claude-fable-5"},
 	{regexp.MustCompile(`^claude-sonnet-4[-.]5`), "claude-sonnet-4.5"},
@@ -206,13 +209,14 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^gpt[-_]5[.]3-codex`), "gpt-5.3-codex"},
 	// Codex effort tiers ride the base SKU's price.
 	{regexp.MustCompile(`^gpt[-_]5[.]3-codex-spark`), "gpt-5.3-codex"},
-	// Kimi. k3 is what the coding CLI reports; kimi-for-coding is the plan's
-	// reported name for kimi-k2.8-preview.
+	// Kimi. k3 is what the coding CLI reports; kimi-for-coding is the coding
+	// plan's reported name, which follows the plan's current model, k3. An older
+	// k2.8 report is still priced at its own row.
 	{regexp.MustCompile(`^k3$`), "kimi-k3"},
 	{regexp.MustCompile(`^k3-agent$`), "kimi-k3"},
 	{regexp.MustCompile(`^kimi-k3`), "kimi-k3"},
 	{regexp.MustCompile(`^kimi-k2[.]8`), "kimi-k2.8-preview"},
-	{regexp.MustCompile(`^kimi-for-coding$`), "kimi-k2.8-preview"},
+	{regexp.MustCompile(`^kimi-for-coding$`), "kimi-k3"},
 	{regexp.MustCompile(`^kimi-k2[.]7-code`), "kimi-k2.7-code"},
 	{regexp.MustCompile(`^kimi-k2[.]6`), "kimi-k2.6"},
 	{regexp.MustCompile(`^gpt[-_]5-codex`), "gpt-5-codex"},
@@ -230,25 +234,6 @@ var (
 	snapshotSuffix   = regexp.MustCompile(`-\d{8}$`)
 	variantTagSuffix = regexp.MustCompile(`\[[^\]]*\]$`)
 )
-
-// gatewayPrefixes name providers that resell models someone else made. What
-// they charge is their own business, so the maker's list price is not applied
-// to their models: without the gateway's own rates the row stays unpriced. The
-// list grows as we learn how a gateway bills; being here is a provider
-// distinction, not a claim about its price.
-var gatewayPrefixes = map[string]bool{"tokenhub": true}
-
-// servedByGateway reports whether the id sits under a gateway's name, including
-// one nested in a chain: litellm-prod/tokenhub/kimi-k3.
-func servedByGateway(model string) bool {
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(model)), "/")
-	for _, part := range parts[:max(len(parts)-1, 0)] {
-		if gatewayPrefixes[part] {
-			return true
-		}
-	}
-	return false
-}
 
 // List returns every rate row, sorted by provider and model. Hosts embed this to
 // show the table or to drive their own lookup; the CLI's pricing command is a
@@ -270,9 +255,6 @@ func List() []Rates {
 // resolve finds the canonical row a reported model id belongs to. The second
 // return value is false when no row matches.
 func resolve(model string) (string, bool) {
-	if servedByGateway(model) {
-		return "", false
-	}
 	id := normalizeModelID(model)
 	if id == "" {
 		return "", false
