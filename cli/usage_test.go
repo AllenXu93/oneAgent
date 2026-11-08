@@ -6,33 +6,76 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-// The report prints one line per period and model with the priced cost, then a
-// total line naming any model no rate row knows.
+// The report folds hours into one line per period and model, prices each hour
+// with its own rate, and names any model no rate row knows.
 func TestPrintUsageReport(t *testing.T) {
+	// Noon UTC is outside DeepSeek's 01:00-04:00 and 06:00-10:00 peak windows,
+	// whatever the machine's zone, so every row takes the off-peak rate.
+	at := func(day, hour int) time.Time { return time.Date(2026, 11, day, hour, 0, 0, 0, time.UTC) }
 	rows := []store.UsageRow{
-		{Period: "2026-11-06", Model: "deepseek-flash", Calls: 10, Input: 2_000_000, Output: 100_000, CacheRead: 4_000_000},
-		{Period: "2026-11-06", Model: "mystery", Calls: 1, Input: 100},
-		{Period: "2026-11-07", Model: "deepseek-flash", Calls: 5, Input: 1_000_000, Output: 50_000},
+		{Time: at(6, 12), Model: "deepseek-flash", Calls: 6, Input: 1_000_000, Output: 50_000, CacheRead: 2_000_000},
+		{Time: at(6, 13), Model: "deepseek-flash", Calls: 4, Input: 1_000_000, Output: 50_000, CacheRead: 2_000_000},
+		{Time: at(6, 12), Model: "mystery", Calls: 1, Input: 100},
+		{Time: at(7, 12), Model: "deepseek-flash", Calls: 5, Input: 1_000_000, Output: 50_000},
 	}
 	var out strings.Builder
-	if err := printUsageReport(rows, &options{}, &out); err != nil {
+	if err := printUsageReport(rows, store.UsageDay, &options{}, &out); err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()
-	// deepseek-flash $0.56/$1.12, cache read $0.0112: day 1 = 2*.56 + .1*1.12
-	// + 4*.0112 = 1.2768; day 2 = .56 + .05*1.12 = .616.
+	day := periodLabel(at(6, 12), store.UsageDay)
+	next := periodLabel(at(7, 12), store.UsageDay)
+	// deepseek-flash off-peak $0.15/$0.60, cache read $0.003: day 1 = 2*.15
+	// + .1*.6 + 4*.003 = .372; day 2 = .15 + .05*.6 = .18.
 	for _, want := range []string{
 		"PERIOD", "MODEL", "CALLS",
 		"deepseek-flash",
-		"$1.277",
-		"$0.616",
+		"$0.372",
+		"$0.18",
 		"mystery",
-		"-- total ~$1.893; unpriced: mystery",
+		"-- total ~$0.552; unpriced: mystery",
 	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("report misses %q:\n%s", want, text)
+		}
+	}
+	lines := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, day+" ") && strings.Contains(line, "deepseek-flash") {
+			lines++
+		}
+		if strings.HasPrefix(line, next+" ") && strings.Contains(line, "deepseek-flash") {
+			lines++
+		}
+	}
+	if lines != 2 {
+		t.Errorf("each day's hours should fold into one line:\n%s", text)
+	}
+}
+
+// A row the store marked long-context is priced at the tier rate: 2x input and
+// cached tokens, 1.5x output. A model with no long-context tier, like Claude,
+// stays on its base rate even in such a row.
+func TestPrintUsageReportLongContext(t *testing.T) {
+	at := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	rows := []store.UsageRow{
+		{Time: at, Model: "gpt-5.5", Calls: 1, Input: 300_000, Output: 1_000_000},
+		{Time: at, Model: "gpt-5.5", Calls: 1, Input: 300_000, Output: 1_000_000, LongContext: true},
+		{Time: at, Model: "claude-opus-5", Calls: 1, Input: 900_000, LongContext: true},
+	}
+	var out strings.Builder
+	if err := printUsageReport(rows, store.UsageDay, &options{}, &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	// gpt-5.5 base: .3*5 + 1*30 = 31.5; tier: .3*10 + 1*45 = 48, folded to 79.5.
+	// claude-opus-5: .9*5 = 4.5, no tier.
+	for _, want := range []string{"$79.5", "$4.5", "-- total ~$84"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("report misses %q:\n%s", want, text)
 		}

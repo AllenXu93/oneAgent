@@ -196,12 +196,14 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		Type      string `json:"type"`
 		Timestamp string `json:"timestamp"`
 		Payload   struct {
-			Type    string `json:"type"`
-			CWD     string `json:"cwd"`
-			Model   string `json:"model"`
-			Effort  string `json:"effort"`
-			Role    string `json:"role"`
-			Content []struct {
+			Type string `json:"type"`
+			CWD  string `json:"cwd"`
+			// A session_meta payload names the session this file was forked from.
+			ForkedFromID string `json:"forked_from_id"`
+			Model        string `json:"model"`
+			Effort       string `json:"effort"`
+			Role         string `json:"role"`
+			Content      []struct {
 				Text string `json:"text"`
 			} `json:"content"`
 			// Summary is the reasoning text on response_items, but turn_context
@@ -232,6 +234,9 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	case "session_meta", "turn_context":
 		if p.CWD != "" {
 			meta.CWD = p.CWD
+		}
+		if p.ForkedFromID != "" {
+			meta.Forked = true
 		}
 		if row.Type == "turn_context" {
 			if p.Model != "" {
@@ -421,6 +426,14 @@ func codexUsageEvents(meta *SessionMeta, total, last *codexUsageSnapshot, model 
 }
 
 func codexTotalUsage(meta *SessionMeta, now TokenUsage) []Event {
+	// A fork's first total is the parent's cumulative at the fork; the parent's
+	// own file already recorded those calls. It is the baseline, not usage.
+	if meta.Forked && !meta.UsageTotal {
+		meta.UsageTotalLast = now
+		meta.UsagePending = TokenUsage{}
+		meta.UsageTotal = true
+		return nil
+	}
 	// The pending part was already recorded as per-call usage and is inside this
 	// total too, so it is not new. A total below the baseline (a file replaced
 	// under the same id) restarts the count instead of going negative.

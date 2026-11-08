@@ -441,7 +441,7 @@ oneagent pricing                  # 全部价格行
 oneagent pricing gpt_5.1-codex    # 按 CLI 报告的模型名解析（含别名）；--json 给结构化结果
 ```
 
-价格行是厂商自己的列表价（`pricing.Rates.Provider` 记着是哪家）。网关的名字是网关的价，不是厂商的价：`tokenhub/kimi-k3` 这类带网关前缀的模型在没有该网关自己的行之前记为 unpriced，不会套用 Moonshot 的价；厂商自己的命名空间（`moonshotai/`、`kimi-code-cn/`、`anthropic/` 等）照常解析到对应行。Kimi 的 `kimi-for-coding` 是编码套餐里 `kimi-k2.8-preview` 的报告名，按同一行计价。
+价格行是厂商自己的列表价（`pricing.Rates.Provider` 记着是哪家）。模型 id 前面的命名空间（`tokenhub/`、`moonshotai/`、`funcloud/`、`anthropic/` 等）在解析时去掉，按模型本身的行计价，和 agentsview 的做法一致。Kimi 的 `kimi-for-coding` 是编码套餐的报告名，按套餐当前的 `kimi-k3` 计价；直接报告 `kimi-k2.8-preview` 的调用仍按 k2.8 那一行。
 
 按天、周或月汇总 token 用量和估价（默认按天；`--remote` 汇总库里所有机器）：
 
@@ -454,10 +454,10 @@ $ oneagent cost --week
 PERIOD    MODEL           CALLS  IN      OUT     CACHE    COST
 2026-W45  gpt-5.6-sol     210    16.3M   1.2M    666.6M   $451.6
 2026-W45  deepseek-flash  417    450.2K  214.3K  51.0M    $1.063
--- total ~$452.7; unpriced: kimi-for-coding
+-- total ~$452.7
 ```
 
-周期按本机时区划分（`--from`/`--to` 也是本地日期，`--to` 当天含在内）。`session show`（托管和采集两种）在正文之后还会给出一个 `usage:` 块，按模型列出整个 transcript 的 token 汇总和估价。没有价格行的模型照样计入 token 列并在末尾点名，所以总价是下限而不是精确值。
+周期按本机时区划分（`--from`/`--to` 也是本地日期，`--to` 当天含在内）。计价按每次调用发生的时间取当时的费率：改过价的模型（如 2026-07-30 的 GPT-5.6 Luna/Terra、2026-08-21 的 GPT-5.6 Sol）历史部分按旧价，DeepSeek 的峰谷价按 UTC 时段（01:00-04:00、06:00-10:00）区分，`oneagent pricing MODEL` 会列出这些 band。OpenAI 的 GPT-5.4/5.5/5.6/6.x 有长上下文档：单次请求的 prompt（输入加缓存）超过 272,000 token 时，整次请求按输入和缓存 2 倍、输出 1.5 倍计价（`pricing.LongContextRates`）；Claude 的 1M 上下文在窗口内是统一价，没有这一档。同一个 API 调用被 fork/resume 复制进多个 session 文件时（Claude 的 `message.id` 相同）只计一次；Codex 的 fork 文件第一个累计总量是父会话的计数，只当基线，不重复计入。`session show`（托管和采集两种）在正文之后还会给出一个 `usage:` 块，按模型列出整个 transcript 的 token 汇总和估价。没有价格行的模型照样计入 token 列并在末尾点名，所以总价是下限而不是精确值。Claude subagent 的 transcript（`subagents/agent-*.jsonl`）也采集并计入用量，它们不单独出现在 session 列表里。
 
 采集到的 session 的 `in_progress`、`incomplete` 是从文件推断的，不是事实：最后一条是未完成的工作时，10 分钟内有更新算 `in_progress`，否则算 `incomplete`（原因是 `interrupted`）；在等回答时是 `incomplete`（原因是 `input_required`）。
 

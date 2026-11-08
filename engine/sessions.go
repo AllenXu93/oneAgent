@@ -29,6 +29,10 @@ type SessionFile struct {
 	Engine   string // set by whoever gathers files across drivers
 	NativeID string
 	Path     string
+	// Parent names the session whose transcript this file holds when the file is
+	// part of a session rather than one of its own, such as a Claude subagent's
+	// transcript. It is that session's NativeID; empty for a session file.
+	Parent string
 	// CWD is set when it comes from outside the session file.
 	CWD string
 	// Title is the name the CLI gives the session outside the session file, when it
@@ -63,9 +67,13 @@ type SessionMeta struct {
 	// file can outrank State for a while, and this keeps what it hides, so the state
 	// returns to the file's word when the source says nothing.
 	StateFromFile string `json:"state_from_file,omitempty"`
-	// UsageLast is the newest per-call snapshot the file showed. Codex reports a
-	// call's usage more than once, so an equal snapshot is a repeat, not a new call.
+	// UsageLast is the newest per-call snapshot the file showed. Codex and Claude
+	// report a call's usage more than once, so an equal snapshot is a repeat, not a
+	// new call.
 	UsageLast TokenUsage `json:"usage_last,omitzero"`
+	// UsageLastID is the message behind UsageLast when the CLI repeats one call's
+	// usage on several lines, as Claude does for each content block.
+	UsageLastID string `json:"usage_last_id,omitempty"`
 	// UsageTotalLast is the newest cumulative total the file showed.
 	UsageTotalLast TokenUsage `json:"usage_total_last,omitzero"`
 	// UsagePending is the per-call usage recorded since the last cumulative total.
@@ -75,6 +83,14 @@ type SessionMeta struct {
 	// UsageTotal says a cumulative total has been seen (differences are recorded);
 	// false means every snapshot so far was one model call.
 	UsageTotal bool `json:"usage_total,omitempty"`
+	// Forked says this file is a fork of another session (Codex copies the
+	// parent's cumulative token counts into the new file's first total).
+	Forked bool `json:"forked,omitempty"`
+	// Subagent says this file is an agent's own transcript, part of a parent
+	// session. Claude marks every line of such a transcript as a sidechain: in a
+	// session's own file those lines are another agent's work and are skipped, but
+	// here they are the content.
+	Subagent bool `json:"subagent,omitempty"`
 }
 
 // The values of SessionMeta.State.

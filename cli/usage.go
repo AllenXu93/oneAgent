@@ -50,7 +50,7 @@ func costCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			query := store.UsageOptions{Period: period, From: bounds[0], To: bounds[1], Engine: engineName}
+			query := store.UsageOptions{From: bounds[0], To: bounds[1], Engine: engineName}
 			if remote {
 				return withStore(opts, func(ctx context.Context, db store.Store) error {
 					usage, ok := db.(store.UsageQuerier)
@@ -61,7 +61,7 @@ func costCommand(opts *options) *cobra.Command {
 					if err != nil {
 						return err
 					}
-					return printUsageReport(rows, opts, cmd.OutOrStdout())
+					return printUsageReport(rows, period, opts, cmd.OutOrStdout())
 				})
 			}
 			_, db, err := openLocal(opts, cmd.ErrOrStderr())
@@ -73,7 +73,7 @@ func costCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printUsageReport(rows, opts, cmd.OutOrStdout())
+			return printUsageReport(rows, period, opts, cmd.OutOrStdout())
 		},
 	}
 	flags := cmd.Flags()
@@ -113,58 +113,112 @@ func parseUsageBounds(from, to string) ([2]time.Time, error) {
 	return bounds, nil
 }
 
-// printUsageReport writes one line per period and model, with the priced cost,
-// then a total line. Unpriced models stay in the token columns and are named.
-func printUsageReport(rows []store.UsageRow, opts *options, stdout io.Writer) error {
-	type line struct {
-		store.UsageRow
-		cost float64
+// usageReportRow is one line of a cost report: token totals for a model in a
+// period, priced hour by hour.
+type usageReportRow struct {
+	Period     string  `json:"period"`
+	Machine    string  `json:"machine,omitempty"`
+	Engine     string  `json:"engine,omitempty"`
+	Model      string  `json:"model"`
+	Calls      int64   `json:"calls"`
+	Input      int64   `json:"input"`
+	Output     int64   `json:"output"`
+	CacheRead  int64   `json:"cache_read"`
+	CacheWrite int64   `json:"cache_write"`
+	CostUSD    float64 `json:"cost_usd"`
+}
+
+// periodLabel names the day, ISO week or month an hour belongs to, in the local
+// time zone the person worked in.
+func periodLabel(at time.Time, period store.UsagePeriod) string {
+	local := at.In(time.Local)
+	switch period {
+	case store.UsageWeek:
+		year, week := local.ISOWeek()
+		return fmt.Sprintf("%d-W%02d", year, week)
+	case store.UsageMonth:
+		return local.Format("2006-01")
 	}
-	priced := make([]line, 0, len(rows))
+	return local.Format("2006-01-02")
+}
+
+// printUsageReport folds hourly usage into the requested period, prices each
+// hour with the rates in force then, and writes one line per period and model,
+// then a total. Unpriced models stay in the token columns and are named.
+func printUsageReport(rows []store.UsageRow, period store.UsagePeriod, opts *options, stdout io.Writer) error {
+	type key struct{ period, machine, engine, model string }
+	folded := map[key]*usageReportRow{}
 	var totalCost float64
 	var unpriced []string
 	seen := map[string]bool{}
 	for _, row := range rows {
-		l := line{UsageRow: row}
-		if rates, ok := pricing.PriceForModel(row.Model); ok {
-			l.cost = rates.Cost(engine.TokenUsage{Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite})
-			totalCost += l.cost
+		k := key{periodLabel(row.Time, period), row.Machine, row.Engine, row.Model}
+		line := folded[k]
+		if line == nil {
+			line = &usageReportRow{Period: k.period, Machine: k.machine, Engine: k.engine, Model: k.model}
+			folded[k] = line
+		}
+		line.Calls += row.Calls
+		line.Input += row.Input
+		line.Output += row.Output
+		line.CacheRead += row.CacheRead
+		line.CacheWrite += row.CacheWrite
+		// The row is a sum of calls, so the per-call long-context test cannot
+		// run here; the store already split the calls that crossed the tier.
+		rates, ok := pricing.RatesAt(row.Model, row.Time)
+		if ok && row.LongContext {
+			if tiered, hasTier := pricing.LongContextRates(row.Model, row.Time); hasTier {
+				rates = tiered
+			}
+		}
+		if ok {
+			cost := rates.Cost(engine.TokenUsage{Model: row.Model, Input: row.Input, Output: row.Output,
+				CacheRead: row.CacheRead, CacheWrite: row.CacheWrite})
+			line.CostUSD += cost
+			totalCost += cost
 		} else if !seen[row.Model] {
 			seen[row.Model] = true
 			unpriced = append(unpriced, row.Model)
 		}
-		priced = append(priced, l)
 	}
+	sort.Strings(unpriced)
+	report := make([]usageReportRow, 0, len(folded))
+	for _, line := range folded {
+		report = append(report, *line)
+	}
+	sort.SliceStable(report, func(i, j int) bool {
+		if report[i].Period != report[j].Period {
+			return report[i].Period < report[j].Period
+		}
+		if report[i].CostUSD != report[j].CostUSD {
+			return report[i].CostUSD > report[j].CostUSD
+		}
+		return report[i].Model < report[j].Model
+	})
 	if opts.json {
-		return output(map[string]any{"rows": rows, "cost_usd": totalCost, "unpriced": unpriced}, opts, stdout)
+		return output(map[string]any{"rows": report, "cost_usd": totalCost, "unpriced": unpriced}, opts, stdout)
 	}
 	if len(rows) == 0 {
 		fmt.Fprintln(stdout, "-- no usage recorded in this range")
 		return nil
 	}
-	sort.SliceStable(priced, func(i, j int) bool {
-		if priced[i].Period != priced[j].Period {
-			return priced[i].Period < priced[j].Period
-		}
-		return priced[i].cost > priced[j].cost
-	})
 	hasMachine := false
-	for _, row := range rows {
+	for _, row := range report {
 		hasMachine = hasMachine || row.Machine != ""
 	}
 	table := [][]string{}
-	for _, l := range priced {
+	for _, row := range report {
 		cost := "-"
-		if l.cost > 0 || l.Model != "" && pricedCost(l.UsageRow) {
-			cost = fmt.Sprintf("$%.4g", l.cost)
+		if row.CostUSD > 0 || priced(row.Model) {
+			cost = fmt.Sprintf("$%.4g", row.CostUSD)
 		}
-		row := []string{l.Period}
+		values := []string{row.Period}
 		if hasMachine {
-			row = append(row, l.Machine)
+			values = append(values, row.Machine)
 		}
-		row = append(row, l.Model, fmt.Sprintf("%d", l.Calls),
-			tokenCount(l.Input), tokenCount(l.Output), tokenCount(l.CacheRead+l.CacheWrite), cost)
-		table = append(table, row)
+		values = append(values, row.Model, fmt.Sprintf("%d", row.Calls),
+			tokenCount(row.Input), tokenCount(row.Output), tokenCount(row.CacheRead+row.CacheWrite), cost)
+		table = append(table, values)
 	}
 	header := []string{"PERIOD"}
 	if hasMachine {
@@ -174,17 +228,16 @@ func printUsageReport(rows []store.UsageRow, opts *options, stdout io.Writer) er
 	printTable(stdout, header, table)
 	footer := fmt.Sprintf("-- total ~$%.4g", totalCost)
 	if len(unpriced) > 0 {
-		sort.Strings(unpriced)
 		footer += "; unpriced: " + joinComma(unpriced)
 	}
 	fmt.Fprintln(stdout, footer)
 	return nil
 }
 
-// pricedCost reports whether the row's model has a rate row, to print $0 instead
-// of a dash for models that are priced but free in this period.
-func pricedCost(row store.UsageRow) bool {
-	_, ok := pricing.PriceForModel(row.Model)
+// priced reports whether a model has a rate row, to print $0 instead of a dash
+// for a model that is priced but free in this period.
+func priced(model string) bool {
+	_, ok := pricing.PriceForModel(model)
 	return ok
 }
 

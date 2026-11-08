@@ -129,6 +129,28 @@ func TestCodexSessionUsageTotalThenLast(t *testing.T) {
 	}
 }
 
+// A forked rollout starts its cumulative total at the parent's count. The
+// parent's own file recorded those calls, so the first total is a baseline and
+// only the growth after it is this file's usage.
+func TestCodexSessionUsageForkSkipsInheritedTotal(t *testing.T) {
+	var meta SessionMeta
+	meta.Model = "gpt-6-sol"
+	head := `{"type":"session_meta","timestamp":"2026-11-05T01:49:00Z","payload":{` +
+		`"id":"child","forked_from_id":"parent","cwd":"/tmp/work"}}`
+	if events, _ := (codexSessions{}).ParseLine([]byte(head), &meta); len(events) != 0 || !meta.Forked {
+		t.Fatalf("session_meta = %+v, forked=%v", events, meta.Forked)
+	}
+	first, _ := (codexSessions{}).ParseLine([]byte(codexUsageLine(`"total_token_usage"`, 300_000, 296_000, 700)), &meta)
+	if len(first) != 0 {
+		t.Fatalf("inherited total recorded %+v", first)
+	}
+	grown, _ := (codexSessions{}).ParseLine([]byte(codexUsageLine(`"total_token_usage"`, 310_000, 300_000, 900)), &meta)
+	want := TokenUsage{Model: "gpt-6-sol", Input: 6_000, Output: 200, CacheRead: 4_000}
+	if len(grown) != 1 || grown[0].Usage == nil || *grown[0].Usage != want {
+		t.Fatalf("growth = %+v, want %+v", grown, want)
+	}
+}
+
 // codexUsageLine builds one token_count line carrying only the named snapshot.
 func codexUsageLine(field string, input, cached, output int64) string {
 	n := func(v int64) string { return strconv.FormatInt(v, 10) }

@@ -218,14 +218,22 @@ func TestDiscover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sources) != 3 {
+	// The session, its subagent's transcript, the codex rollout and the agy one.
+	if len(sources) != 4 {
 		t.Fatalf("sources = %+v", sources)
+	}
+	byID := map[string]Source{}
+	for _, source := range sources {
+		byID[source.NativeID] = source
 	}
 	byEngine := map[string]Source{}
 	for _, source := range sources {
 		byEngine[source.Engine] = source
 	}
-	if byEngine["claude"].NativeID != "c1" || byEngine["codex"].NativeID != uuid || strings.HasSuffix(byEngine["codex"].Path, ".zst") {
+	if byID["c1"].NativeID != "c1" || byID["c1/agent"].Parent != "c1" {
+		t.Fatalf("claude sources = %+v", sources)
+	}
+	if byEngine["codex"].NativeID != uuid || strings.HasSuffix(byEngine["codex"].Path, ".zst") {
 		t.Fatalf("sources = %+v", sources)
 	}
 	if byEngine["agy"].NativeID != "a1" || byEngine["agy"].CWD != "/new" {

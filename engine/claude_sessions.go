@@ -25,9 +25,22 @@ func (claudeSessions) Discover(root string) ([]SessionFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	files := make([]SessionFile, 0, len(paths))
+	// A session can run subagents, and each writes its own transcript under the
+	// session's directory. It holds real model calls the session's own file does
+	// not, so it is collected too and named as part of that session.
+	subPaths, err := filepath.Glob(filepath.Join(root, "projects", "*", "*", "subagents", "*.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	files := make([]SessionFile, 0, len(paths)+len(subPaths))
 	for _, path := range paths {
 		files = append(files, SessionFile{NativeID: strings.TrimSuffix(filepath.Base(path), ".jsonl"), Path: path})
+	}
+	for _, path := range subPaths {
+		// projects/<project>/<session>/subagents/agent-<id>.jsonl
+		session := filepath.Base(filepath.Dir(filepath.Dir(path)))
+		agent := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		files = append(files, SessionFile{NativeID: session + "/" + agent, Path: path, Parent: session})
 	}
 	return files, nil
 }
@@ -46,6 +59,7 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		CustomTitle string `json:"customTitle"`
 		AITitle     string `json:"aiTitle"`
 		Message     struct {
+			ID         string          `json:"id"`
 			Model      string          `json:"model"`
 			StopReason string          `json:"stop_reason"`
 			Content    json.RawMessage `json:"content"`
@@ -82,7 +96,7 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	if row.Type == "system" && (row.Subtype == "turn_duration" || row.Subtype == "local_command") && meta.State == StateOpen {
 		meta.State = StateDone
 	}
-	if row.IsSidechain || row.IsMeta || (row.Type != "user" && row.Type != "assistant") {
+	if (row.IsSidechain && !meta.Subagent) || row.IsMeta || (row.Type != "user" && row.Type != "assistant") {
 		return nil, at
 	}
 	// The file does not record the effort. A synthetic message is Claude's own, not a model's.
@@ -92,8 +106,20 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	events := claudeEvents(row.Type, row.Message.Content)
 	if u := row.Message.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) && len(events) > 0 {
 		// The counts cover the whole API call behind this message, so they ride on
-		// its first event, whatever block kind that is.
-		events[0].Usage = &TokenUsage{Model: row.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+		// its first event, whatever block kind that is. Claude repeats them on every
+		// line for the message, one per content block; count them once. The ID is
+		// kept in meta so a line repeated after an incremental read is still known.
+		usage := TokenUsage{Model: row.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+		repeat := row.Message.ID != "" && row.Message.ID == meta.UsageLastID && usage == meta.UsageLast
+		if !repeat {
+			events[0].Usage = &usage
+			// A resumed or forked session copies earlier calls into its own file.
+			// The id lets the store count a call once across every file.
+			events[0].UsageID = row.Message.ID
+			if row.Message.ID != "" {
+				meta.UsageLastID, meta.UsageLast = row.Message.ID, usage
+			}
+		}
 	}
 	meta.State = claudeState(row.Type, row.APIError, row.Message.StopReason, events)
 	return events, at

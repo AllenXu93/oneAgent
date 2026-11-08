@@ -395,29 +395,90 @@ func TestConcurrentOpenMigratesOnce(t *testing.T) {
 	}
 }
 
-// Usage buckets events into the local day, the same day the person worked them, and
-// range bounds are local days too.
-func TestUsageGroupsByLocalDay(t *testing.T) {
+// Usage buckets events by the UTC hour, which is what a rate that changes by
+// time of day needs, and keeps the range bounds in local time.
+func TestUsageGroupsByHour(t *testing.T) {
 	// Just after midnight local: in UTC this is usually the day before, which is
-	// what the bucket must not say.
+	// exactly why the hour must be the UTC one.
 	at := time.Date(2026, 11, 1, 0, 30, 0, 0, time.Local)
-	if at.UTC().Format("2006-01-02") == at.Format("2006-01-02") {
-		t.Skip("this machine's zone is UTC")
-	}
 	s := open(t)
 	ev := store.Event{Event: engine.Event{Type: engine.TypeUsage, Time: at, Usage: &engine.TokenUsage{Model: "m", Input: 10}}}
 	if err := s.Commit(ctx, key, Step{Path: "/f", Offset: 10, Updated: at, Size: 10, ModTime: at, Complete: true, Events: []store.Event{ev}}); err != nil {
 		t.Fatal(err)
 	}
 	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.Local)
-	rows, err := s.Usage(ctx, store.UsageOptions{Period: store.UsageDay, From: from, To: from.AddDate(0, 0, 1)})
+	rows, err := s.Usage(ctx, store.UsageOptions{From: from, To: from.AddDate(0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].Period != "2026-11-01" || rows[0].Input != 10 || rows[0].Calls != 1 {
-		t.Fatalf("rows = %+v", rows)
+	want := at.Truncate(time.Hour).UTC()
+	if len(rows) != 1 || !rows[0].Time.Equal(want) || rows[0].Input != 10 || rows[0].Calls != 1 {
+		t.Fatalf("rows = %+v, want the hour starting %v", rows, want)
 	}
-	if rows, err = s.Usage(ctx, store.UsageOptions{Period: store.UsageDay, From: from.AddDate(0, 0, 1)}); err != nil || len(rows) != 0 {
+	if rows, err = s.Usage(ctx, store.UsageOptions{From: from.AddDate(0, 0, 1)}); err != nil || len(rows) != 0 {
 		t.Fatalf("next day = %+v, %v", rows, err)
+	}
+}
+
+// A call whose prompt crosses the long-context threshold is grouped apart from
+// the rest of its hour so the caller can price the whole call at the tier rate.
+func TestUsageSplitsLongContextCalls(t *testing.T) {
+	s := open(t)
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	commit := func(offset, prompt int64) {
+		ev := store.Event{Event: engine.Event{Type: engine.TypeUsage, Time: at,
+			Usage: &engine.TokenUsage{Model: "gpt-5.5", Input: prompt, Output: 10}}}
+		ev.Offset = offset
+		if err := s.Commit(ctx, key, Step{Path: "/f", Offset: offset, Updated: at, Size: 10, ModTime: at, Complete: true, Events: []store.Event{ev}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(0, 272_000)  // at the threshold: base rate
+	commit(10, 272_001) // one over: long-context rate
+	rows, err := s.Usage(ctx, store.UsageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want the two buckets", rows)
+	}
+	base, over := rows[0], rows[1]
+	if base.LongContext {
+		base, over = over, base
+	}
+	if !over.LongContext || over.Input != 272_001 || over.Calls != 1 {
+		t.Fatalf("over row = %+v", over)
+	}
+	if base.LongContext || base.Input != 272_000 || base.Calls != 1 {
+		t.Fatalf("base row = %+v", base)
+	}
+}
+
+// A resumed or forked session copies earlier calls into its own file with the
+// same usage id. Each call must be charged once, while events without an id are
+// all real calls.
+func TestUsageCountsRepeatedCallOnce(t *testing.T) {
+	s := open(t)
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	usage := func(id string) store.Event {
+		return store.Event{Event: engine.Event{Type: engine.TypeAssistant, Time: at, UsageID: id,
+			Usage: &engine.TokenUsage{Model: "m", Input: 10, Output: 2}}}
+	}
+	commit := func(k Key, offset int64, event store.Event) {
+		event.Offset = offset
+		if err := s.Commit(ctx, k, Step{Path: "/f", Offset: offset, Updated: at, Size: 10, ModTime: at, Complete: true, Events: []store.Event{event}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(Key{Engine: "claude", NativeID: "a"}, 0, usage("m1"))
+	commit(Key{Engine: "claude", NativeID: "b"}, 0, usage("m1"))
+	commit(Key{Engine: "claude", NativeID: "b"}, 10, usage(""))
+	commit(Key{Engine: "claude", NativeID: "b"}, 20, usage(""))
+	rows, err := s.Usage(ctx, store.UsageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Calls != 3 || rows[0].Input != 30 || rows[0].Output != 6 {
+		t.Fatalf("rows = %+v, want the repeated call once and both id-less calls", rows)
 	}
 }
