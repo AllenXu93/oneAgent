@@ -49,6 +49,7 @@ var modelRates = map[string]Rates{
 	"gpt-5":              {Provider: "openai", Model: "gpt-5", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gpt-5-codex":        {Provider: "openai", Model: "gpt-5-codex", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gpt-5.1":            {Provider: "openai", Model: "gpt-5.1", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
+	"gpt-5.2":            {Provider: "openai", Model: "gpt-5.2", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 1.75, OutputPerM: 14},
 	"gpt-5.1-codex":      {Provider: "openai", Model: "gpt-5.1-codex", InputPerM: 1.25, CacheReadPerM: 0.125, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gpt-5.1-codex-mini": {Provider: "openai", Model: "gpt-5.1-codex-mini", InputPerM: 0.25, CacheReadPerM: 0.025, CacheWritePerM: 0.25, OutputPerM: 2},
 	"gpt-5.2-codex":      {Provider: "openai", Model: "gpt-5.2-codex", InputPerM: 1.75, CacheReadPerM: 0.175, CacheWritePerM: 1.75, OutputPerM: 14},
@@ -56,17 +57,20 @@ var modelRates = map[string]Rates{
 	"gpt-5.4":            {Provider: "openai", Model: "gpt-5.4", InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 2.5, OutputPerM: 15},
 	"gpt-5.4-mini":       {Provider: "openai", Model: "gpt-5.4-mini", InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 4.5},
 	"gpt-5.5":            {Provider: "openai", Model: "gpt-5.5", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 5, OutputPerM: 30},
-	// GPT-5.6 series, from OpenAI's GPT-5.6 announcement: writes bill at 1.25x input.
-	"gpt-5.6-sol":   {Provider: "openai", Model: "gpt-5.6-sol", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 6.25, OutputPerM: 30},
-	"gpt-5.6-terra": {Provider: "openai", Model: "gpt-5.6-terra", InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 3.125, OutputPerM: 15},
-	"gpt-5.6-luna":  {Provider: "openai", Model: "gpt-5.6-luna", InputPerM: 1, CacheReadPerM: 0.1, CacheWritePerM: 1.25, OutputPerM: 6},
+	// GPT-5.6 series, from OpenAI's GPT-5.6 price sheet (current rates after the
+	// 2026-07-30 Luna and 2026-08-21 Sol cuts): writes bill at 1.25x input.
+	"gpt-5.6-sol":   {Provider: "openai", Model: "gpt-5.6-sol", InputPerM: 4, CacheReadPerM: 0.4, CacheWritePerM: 5, OutputPerM: 20},
+	"gpt-5.6-terra": {Provider: "openai", Model: "gpt-5.6-terra", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 12},
+	"gpt-5.6-luna":  {Provider: "openai", Model: "gpt-5.6-luna", InputPerM: 0.2, CacheReadPerM: 0.02, CacheWritePerM: 0.25, OutputPerM: 1.2},
 	// GPT-6 sol/astra, from OpenAI's GPT-6 price sheet via AgentsView's fallback
 	// copy. Writes bill at 1.25x input. 6.1 Sol halves 6 Sol's cached-input rate
 	// (0.10 against 0.20), which is the published rate, not a typo. Astra bills
 	// 2x past 272K input tokens; that band is not applied here.
-	"gpt-6-sol":   {Provider: "openai", Model: "gpt-6-sol", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
-	"gpt-6.1-sol": {Provider: "openai", Model: "gpt-6.1-sol", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
-	"gpt-6-astra": {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
+	"gpt-6-sol":     {Provider: "openai", Model: "gpt-6-sol", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
+	"gpt-6.1-sol":   {Provider: "openai", Model: "gpt-6.1-sol", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
+	"gpt-6-luna":    {Provider: "openai", Model: "gpt-6-luna", InputPerM: 0.1, CacheReadPerM: 0.01, CacheWritePerM: 0.125, OutputPerM: 0.5},
+	"gpt-6.1-terra": {Provider: "openai", Model: "gpt-6.1-terra", InputPerM: 1, CacheReadPerM: 0.05, CacheWritePerM: 1.25, OutputPerM: 5},
+	"gpt-6-astra":   {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
 
 	// Moonshot, from platform.moonshot.ai/docs/pricing. The Kimi CLI reports the
 	// coding plan's model as kimi-for-coding, which is an alias of kimi-k2.8-preview;
@@ -78,8 +82,10 @@ var modelRates = map[string]Rates{
 	"kimi-k2.6":         {Provider: "moonshot", Model: "kimi-k2.6", InputPerM: 0.95, CacheReadPerM: 0.16, OutputPerM: 4},
 
 	// DeepSeek, from deepseek.com pricing. Gateways spell it plain: deepseek-flash.
-	"deepseek-v4-flash": {Provider: "deepseek", Model: "deepseek-v4-flash", InputPerM: 0.56, CacheReadPerM: 0.0112, CacheWritePerM: 0.56, OutputPerM: 1.12},
-	"deepseek-v4-pro":   {Provider: "deepseek", Model: "deepseek-v4-pro", InputPerM: 1.74, CacheReadPerM: 0.0145, CacheWritePerM: 1.74, OutputPerM: 3.48},
+	// The sheet has peak and off-peak bands; the static table uses the standard
+	// (peak) rate, which is also AgentsView's base row.
+	"deepseek-v4-flash": {Provider: "deepseek", Model: "deepseek-v4-flash", InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2},
+	"deepseek-v4-pro":   {Provider: "deepseek", Model: "deepseek-v4-pro", InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96},
 
 	// Google, from ai.google.dev/gemini-api/docs/pricing. agy runs on these.
 	"gemini-2.5-flash": {Provider: "google", Model: "gemini-2.5-flash", InputPerM: 0.3, CacheReadPerM: 0.03, CacheWritePerM: 0.3, OutputPerM: 2.5},
@@ -113,8 +119,11 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^gpt[-_]5\.1-codex`), "gpt-5.1-codex"},
 	{regexp.MustCompile(`^gpt[-_]5\.1$`), "gpt-5.1"},
 	{regexp.MustCompile(`^gpt[-_]5[-.]2-codex`), "gpt-5.2-codex"},
+	{regexp.MustCompile(`^gpt[-_]5[.]2$`), "gpt-5.2"},
 	{regexp.MustCompile(`^gpt[-_]5[-.]5`), "gpt-5.5"},
 	{regexp.MustCompile(`^gpt[-_]6[.]1-sol`), "gpt-6.1-sol"},
+	{regexp.MustCompile(`^gpt[-_]6[.]1-terra`), "gpt-6.1-terra"},
+	{regexp.MustCompile(`^gpt[-_]6-luna`), "gpt-6-luna"},
 	{regexp.MustCompile(`^gpt[-_]6-sol`), "gpt-6-sol"},
 	{regexp.MustCompile(`^gpt[-_]6-astra`), "gpt-6-astra"},
 	{regexp.MustCompile(`^gpt[-_]5[.]6-sol`), "gpt-5.6-sol"},

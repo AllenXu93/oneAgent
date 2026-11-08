@@ -63,9 +63,13 @@ type SessionMeta struct {
 	// file can outrank State for a while, and this keeps what it hides, so the state
 	// returns to the file's word when the source says nothing.
 	StateFromFile string `json:"state_from_file,omitempty"`
-	// UsageLast is the newest per-call snapshot the file showed. Codex reports a
-	// call's usage more than once, so an equal snapshot is a repeat, not a new call.
+	// UsageLast is the newest per-call snapshot the file showed. Codex and Claude
+	// report a call's usage more than once, so an equal snapshot is a repeat, not a
+	// new call.
 	UsageLast TokenUsage `json:"usage_last,omitzero"`
+	// UsageLastID is the message behind UsageLast when the CLI repeats one call's
+	// usage on several lines, as Claude does for each content block.
+	UsageLastID string `json:"usage_last_id,omitempty"`
 	// UsageTotalLast is the newest cumulative total the file showed.
 	UsageTotalLast TokenUsage `json:"usage_total_last,omitzero"`
 	// UsagePending is the per-call usage recorded since the last cumulative total.

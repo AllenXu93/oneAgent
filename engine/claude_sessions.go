@@ -46,6 +46,7 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		CustomTitle string `json:"customTitle"`
 		AITitle     string `json:"aiTitle"`
 		Message     struct {
+			ID         string          `json:"id"`
 			Model      string          `json:"model"`
 			StopReason string          `json:"stop_reason"`
 			Content    json.RawMessage `json:"content"`
@@ -92,8 +93,17 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	events := claudeEvents(row.Type, row.Message.Content)
 	if u := row.Message.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) && len(events) > 0 {
 		// The counts cover the whole API call behind this message, so they ride on
-		// its first event, whatever block kind that is.
-		events[0].Usage = &TokenUsage{Model: row.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+		// its first event, whatever block kind that is. Claude repeats them on every
+		// line for the message, one per content block; count them once. The ID is
+		// kept in meta so a line repeated after an incremental read is still known.
+		usage := TokenUsage{Model: row.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+		repeat := row.Message.ID != "" && row.Message.ID == meta.UsageLastID && usage == meta.UsageLast
+		if !repeat {
+			events[0].Usage = &usage
+			if row.Message.ID != "" {
+				meta.UsageLastID, meta.UsageLast = row.Message.ID, usage
+			}
+		}
 	}
 	meta.State = claudeState(row.Type, row.APIError, row.Message.StopReason, events)
 	return events, at

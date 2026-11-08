@@ -370,6 +370,10 @@ type claudeParser struct {
 	// ID, so blocks are counted across lines rather than by an array index.
 	messageID string
 	streams   map[string]*claudeMessageStream
+	// usageSeen is the message IDs whose API-call usage has been reported. Claude
+	// writes one assistant line per content block, repeating the same message.usage
+	// on each, so only the first line's usage may count.
+	usageSeen map[string]bool
 	// replayed counts the user messages Claude echoed back, which is how a message sent
 	// on stdin is known to have been taken. results counts the result events.
 	replayed int
@@ -531,8 +535,18 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 		if u := msg.Message.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) && len(events) > first {
 			// The counts cover the whole API call behind this message, so they
-			// ride on its first event, whatever block kind that is.
-			events[first].Usage = &TokenUsage{Model: msg.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+			// ride on its first event, whatever block kind that is. Claude repeats
+			// them on every line for the message, one per content block; count them
+			// once. An empty ID (older CLI output) has nothing to deduplicate by.
+			if messageID == "" || !c.usageSeen[messageID] {
+				events[first].Usage = &TokenUsage{Model: msg.Message.Model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+				if messageID != "" {
+					if c.usageSeen == nil {
+						c.usageSeen = map[string]bool{}
+					}
+					c.usageSeen[messageID] = true
+				}
+			}
 		}
 	case "result":
 		if msg.Parent != nil && *msg.Parent != "" {

@@ -23,15 +23,15 @@ func TestPrintUsageReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	// deepseek-flash $0.56/$1.12, cache read $0.0112: day 1 = 2*.56 + .1*1.12
-	// + 4*.0112 = 1.2768; day 2 = .56 + .05*1.12 = .616.
+	// deepseek-flash $0.30/$1.20, cache read $0.006: day 1 = 2*.3 + .1*1.2
+	// + 4*.006 = .744; day 2 = .3 + .05*1.2 = .36.
 	for _, want := range []string{
 		"PERIOD", "MODEL", "CALLS",
 		"deepseek-flash",
-		"$1.277",
-		"$0.616",
+		"$0.744",
+		"$0.36",
 		"mystery",
-		"-- total ~$1.893; unpriced: mystery",
+		"-- total ~$1.104; unpriced: mystery",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("report misses %q:\n%s", want, text)
