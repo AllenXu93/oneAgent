@@ -243,6 +243,10 @@ $ oneagent session read --raw 5b3bfe0b974a78a5b1ded047
 
 `--limit N` 对三种模式都生效，默认 50 条，超过时取最近的 N 条，`--limit 0` 显示全部。输出最后一行的 `next_cursor` 传给 `--after`，下次取到游标之后的全部新内容；`--after` 不能和 `--limit N` 同时用，否则被裁掉的内容再也读不到。
 
+本机 `read` 和 `follow` 通过 oneAgent daemon 读取同一段会话。首次调用会按需启动 daemon。使用 `session list` 的 `ID`（JSON 中的 `conversation_id`）。oneAgent 创建的对话沿用首次生成的 ID，已有原生对话沿用 `engine:native_id`，接管后 ID 保持一致。旧托管 ID 也能用于读取这段对话。
+
+`read` 返回 SQLite 历史和 worker 最新事件。把它的 `next_cursor` 交给 `follow --after` 即可接着看。JSON 跟随输出在每批最后一条事件带 `next_cursor`。纯原生对话等 collector 写入新事件，直到退出或 `--timeout` 到期。托管对话默认在轮次结束时退出，加 `--keep-open` 可跨轮继续等。`--json --raw --deltas` 也可以看 worker 的逐字增量。
+
 工具输出存储时会裁剪：超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 时留开头 2 KiB 和结尾 6 KiB。完整内容在 CLI 自己的文件里。
 
 ### 接管会话（attach）

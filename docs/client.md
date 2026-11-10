@@ -1,0 +1,656 @@
+# oneAgent 桌面客户端设计
+
+状态：设计稿。日期：2026-11-09。范围是 `docs/design.md` 第一阶段之后提到的「客户端查看和接管」。
+
+目标是用 [mygo](https://github.com/egoist/mygo) 做一个本地桌面客户端，把现有的 session、价格和续聊能力从命令行投影成可浏览、可操作的界面。本文只定设计，不写实现。
+
+## 1. 结论
+
+- 客户端是**独立 Go module**（`app/desktop/`），用 `replace` 引用仓库根模块。核心模块继续停在 Go 1.26，不被 mygo 拖到 Go 1.27。
+- 不改核心 `store` 接口。价格只在会话打开后计算并缓存；列表不预计算。
+- 默认走 mygo 的**原生 UI**（`github.com/egoist/mygo/ui`），单二进制、无 Node/Bun、无 WebView。mygo 恰好有本项目需要的全部控件：`Tree`/`Outline`、`List`、`Split`、`Segmented`、`SearchField`、`TextInput`、流式 `Markdown`、`DiffViewer`、`CodeEditor`、`Collapsible`、`Toast`。
+- 后端不解析 CLI 的文本输出，直接调用现有 Go 包：`session.Manager`（托管 session）、`store/local`（本机采集）、`store/postgres`（多机）、`fleet`（跨机命令）、`pricing`。这样客户端和 CLI 看到的是同一份事实，不新增第二种协议。
+- 所有后端服务做成与界面无关的一层（§10）。如果最终改用 WebView + React/Svelte，这一层和下面的 presenter 原样复用，只换渲染层。
+- 结构化展示以 **turn → block** 为骨架，对齐 Codex app 的 thread/turn/item 模型：一条用户消息、一段思考、每个工具调用、每条助手回复都是独立块；工具调用按 `call_id` 合并成一张卡片，按 `engine.Kind` 选渲染器。
+
+## 2. 需求与验收
+
+| # | 需求 | 设计回答 | 验收 |
+|---|---|---|---|
+| 1 | 看 session，按目录层级；也能按 workspace | 左侧导航树，两种模式：目录树 / 工作区树；树的叶子是 session | 切换模式不丢选中；目录树能把 `~/work` 下的会话逐级展开；工作区含 worktree |
+| 2 | 按活跃 / 引擎筛选 | 顶部「活跃」开关 + 引擎多选；筛选先于建树，空分支剪掉 | 「活跃」只留 `IsActive()`；引擎筛选与 `session list --engine` 结果一致 |
+| 3 | 看到价格 | 打开会话后：详情汇总、turn 头、全局用量页；本次运行内缓存到列表行 | 与 `oneagent cost` / `session show` 的金额一致（同一计价函数） |
+| 4 | 继续发起对话 | 底部输入框；托管会话 `Send`，采集会话「接管」后 `Send`，远端走命令队列 | 回执正确显示 `started`/`queued`/`steered`；运行中会话能收到流式回复 |
+| 5 | 结构化内容，参考 Codex app | turn 分组 + 类型化 block；工具卡片、diff、命令输出、思考折叠、活动视图 | 默认视图不是一坨对话文本；每个工具调用都能展开输入/输出；失败可见 |
+
+非目标（一期）：
+
+- 不做终端模拟器。`attach` 留给「在终端中打开」按钮（复制命令或调用 mygo Terminal 插件）。
+- 不做审批 UI。所有会话仍是免审批运行，创建会话时明确提示。
+- 不修改 transcript；只读展示。
+- 不做 Windows。`session` 包本身是 `darwin || linux`，客户端一期也只做 macOS/Linux。
+
+## 3. 技术选型
+
+### 3.1 为什么是 mygo 原生 UI
+
+| 维度 | 原生 UI（选定） | WebView + 前端 |
+|---|---|---|
+| 工具链 | 只要 Go 1.27.3 | 还要 Bun/Node、Vite |
+| 启动/内存 | 启动即开，约几十 MB | WebView 进程，内存更高 |
+| 列表/树 | `ui.List` 只构建可见行；`ui.Outline` 适合大目录树 | 需要自己接虚拟列表 |
+| Markdown 流式 | `ui/markdown.Stream` 专为 LLM 逐字回复设计 | 生态成熟，但要自己处理增量 |
+| diff / 代码 | `ui.DiffViewer`、`ui.CodeEditor` 内置 | 需要引入库 |
+| 样式自由度 | Go 布局，主题跟随桌面 | HTML/CSS 最自由 |
+| 风险 | mygo 仍年轻，复杂交互要自己搭 | 技术栈更重，但迭代快 |
+
+这个应用是开发者工具，原生 UI 的取舍更合适；mygo 文档也把这类应用列为原生 UI 的目标场景。真正需要 HTML 的只有富文档类内容，本需求没有。
+
+**后端与渲染层解耦**：即使以后换 WebView，§10 的服务层不变。不要把业务逻辑写进 view 函数。
+
+### 3.2 模块与工具链
+
+```text
+app/desktop/                新 module: github.com/AllenXu93/oneAgent/app/desktop
+  go.mod / go.sum           go 1.27.3; require mygo v0.8.x; replace oneAgent => ../..
+  mygo.json                 应用名、identifier
+  main.go                   mygo.App.WhenReady + 窗口
+  README.md                 运行、构建与已知限制
+  internal/model/           界面消费的数据类型
+  internal/cost/            token 汇总、usage_id 去重、按时间计价
+  internal/present/         engine.Event -> Turn/Block/Tool
+  internal/tree/            session 行 -> 目录树 / 工作区树
+  internal/source/          真实数据：Manager、local store、共享库与命令队列
+  internal/view/            mygo 界面、筛选、详情、发送与轮询
+```
+
+- 根模块的 `go.mod` 不动。`app/desktop/go.mod` 使用 `replace github.com/AllenXu93/oneAgent => ../..`，所以 `cmd/oneagent` 仍然用 Go 1.26 构建。
+- 本机 `GOTOOLCHAIN=go1.26.1` 会拒绝 1.27.3 的依赖；`app/desktop/README.md` 写明 `GOTOOLCHAIN=auto go tool mygo dev`。Go 1.27.3 工具链可以自动下载（已在本机验证）。
+- mygo 用 `go tool mygo` 或 `go install` 的方式跑，不引入 npm。
+- 应用打包产物在 `app/desktop/build/`，不要提交。
+
+### 3.3 进程模型
+
+```text
+┌──────────── app/desktop 进程（mygo） ────────────────┐
+│ UI 主线程（view 每帧执行）                           │
+│   │ mygo.Bind 方法并发执行                            │
+│   ▼                                                  │
+│ api.Services                                         │
+│   ├─ session.Manager ── 读写 $STATE_DIR/<id>/*        │
+│   │                    运行中的 worker 由现有机制拉起  │
+│   ├─ store/local ────── $STATE_DIR/oneagent.db        │
+│   ├─ store/postgres ─── 可选的共享库（--remote 等价）  │
+│   └─ fleet ──────────── 跨机读与命令队列              │
+└──────────────────────────────────────────────────────┘
+```
+
+- 不 exec `oneagent` CLI，不解析它的表格输出。
+- 不把 daemon 塞进客户端：持续采集仍由 `oneagent daemon` 负责。客户端启动时调用一次 `daemon.Local`，若没有 daemon 就做一次采集，保证首屏不是旧数据；窗口打开期间每 2 秒重查本地库并采集一次（采集本身按 1 秒节流），列表和当前会话的变化自动出现。底部「刷新」只是立即触发一次，不是唯一入口。
+- 托管会话的 worker 机制完全不变；客户端只是又一个调用 `Manager` 的宿主。
+
+## 4. 统一会话标识与路由
+
+列表里一行可能来自托管、采集、远端，三种读法不同。用不透明 `SessionKey` 隔离，JS 不解析：
+
+```text
+m:<managed_id>                         本地托管
+c:<engine>:<native_id>                 本机采集
+r:<machine>:<engine>:<native_id>       远端采集（ManagedID 非空时也走这里）
+```
+
+| 行的来源 | 列表来源 | 读内容 | 续聊 | 实时 |
+|---|---|---|---|---|
+| 本机托管 | `Manager.ListMerged` 合并后的行（`ManagedID != ""`） | `Manager.Read(Raw:true)` | `Manager.Send` | `Manager.Follow(Deltas:true)` |
+| 本机采集 | `store/local` 行 | `fleet.Read(local, Raw:true)` | `Manager.Run{Resume:native, CWD, Engine}` | 轮询本地库 / 选中后 1s |
+| 远端 | `store/postgres` 行（`Address`） | `fleet.Read(pg, Raw:true)` | `fleet.Dispatch{Kind:"send"}` 或 `Kind:"run", Resume` | 轮询共享库 / 2–5s |
+
+合并规则不重写：直接使用 `session.ListMerged`，它已经处理了 `(engine, native_id)` 合并、托管行覆盖状态、archived 取 OR、标题优先级（显式 Name 最高，其次是采集到的原生标题，托管 Title 只是发起时的 prompt，不能覆盖原生标题，否则接管会把行改成新消息）。客户端只在它返回的 `store.Session` 上补展示字段。
+
+**状态就是最近一次同步看到的状态**：托管和采集都一样显示，不再加「推断」标记。`completed` 就是已完成，`in_progress` 就是当时仍在运行；不要给用户制造第二套语义。`failed` 只留给会话本身不可用/不可续的情况：CLI 明确拒绝原生 ID（`ErrorKindSessionInvalid`）、worker 启动或写盘出错、以及一轮开始之后引擎报错。消息没能发出去但会话仍可继续的情况记为 `incomplete` 并带原因：`busy`（另一个进程持有原生 writer，例如 Codex 应用）、`timeout`（超过 deadline）、`interrupted`（引擎报告被中断）；这些都不是 session 失败。
+
+## 5. 界面
+
+### 5.1 主窗口
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  oneAgent   [活跃对话|目录|工作空间]  [1天▾] [全部引擎]            ⌘K  刷新 │
+├──────────────────────┬───────────────────────────────────────────────────────┤
+│ ▾ ~/gowork/src       │ 登录修复                         claude · opus-5.5  ●   │
+│   ▾ oneAgent         │ ~/gowork/src/.../oneAgent        $1.24 · 87K tok · 12m  │
+│     ● 修复登录测试 2m│ ─────────────────────────────────────────────────────  │
+│     ○ 重构采集器  3h │ ┌ 你 ────────────────────────────────────────────────┐ │
+│   ▾ api              │ │ 修复失败的测试，不要改断言                          │ │
+│     ○ 修 flaky    1d │ └────────────────────────────────────────────────────┘ │
+│ ▸ ~/work             │ 用时 42 秒 ⌄                                          │
+│ ▾ oneAgent           │ 已修复。原因是 ……                                     │
+│                      │ ▾ 运行了命令、修改了文件                              │
+│                      │ ┌──────────────────────────────────────────────────┐ │
+│                      │ │ ▢ 已运行  go test ./...                          │ │
+│                      │ │ ✎ 已编辑  internal/auth/login.go      +18 −4     │ │
+│                      │ │ …（限高 260，内部滚动）                           │ │
+│                      │ ├──────────────────────────────────────────────────┤ │
+│                      │ │ ⌃ 收起                                           │ │
+│                      │ └──────────────────────────────────────────────────┘ │
+├──────────────────────┴───────────────────────────────────────────────────────┤
+│ ╭──────────────────────────────────────────────────────────────────────╮ │
+│ │ 输入消息…  Enter 发送，Shift+Enter 换行                              │ │
+│ │ ＋                          ⚡ claude-opus-5.5 · 高 ⌄            (↑) │ │
+│ ╰──────────────────────────────────────────────────────────────────────╯ │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+三栏不是必须的。详情里的用量/元数据放一个可展开的右侧「详情」抽屉（`Split`），默认收起。
+
+### 5.2 左侧树
+
+三种模式共用一套节点：
+
+```go
+type Node struct {
+    ID       string  // 稳定 key，用于记住展开状态
+    Label    string
+    Path     string
+    Kind     string  // machine | dir | workspace | session | ungrouped
+    Count    int
+    Active   int
+    Children []*Node
+    Session  *SessionRow
+    Open     bool
+}
+```
+
+**目录模式**：
+
+- 按 `CWD` 的路径段建 trie；单子节点且无 session 的链压成一行（`~/work/api/internal`）。
+- 多个机器可见时，顶层是机器；否则直接从用户主目录开始。
+- 同一目录下 session 在前（活跃优先，再按 `Updated` 倒序），子目录在后。
+- `CWD` 为空 → 「未知目录」。
+- 远端路径按字符串处理，不做本地 `filepath.Clean`，避免把远端路径改写成本机风格。
+
+**工作空间模式**：
+
+- 顶层是 `workspace.Registry.List()` 的全部条目，包括还没有 session 的；`store.Session.Workspace` 已由 `ListMerged` 解析，worktree 归到同一个 workspace。
+- 不属于任何 workspace 的行不在这个模式里；它们仍在目录和活跃对话模式里。
+- 「仅活跃」和搜索只过滤 workspace 下的 session，不隐藏 workspace 本身。
+- 远端行带机器自己的 workspace 名，不重新解析。
+
+**活跃对话模式**：
+
+- 先用窗口过滤：只看活跃时间落在窗口内的行，窗口可选 1 小时 / 3 小时 / 1 天 / 1 周 / 1 个月。
+- 属于已注册 workspace 的行按 workspace 分组（和上面的工作空间节点一样）；其余行沿用目录树和压缩规则。
+- 默认进入这个模式，默认窗口 1 天。
+- 活跃时间取该 session 最后一条事件的时间（本机读 `events` 表的 `MAX(ts)`）；会话文件的 mtime 会因元数据、摘要等非对话写入而变新，不能当作活跃依据。
+- 窗口的含义是「过去 N 内活跃过」，所以已完成的 session 也在内；此模式下「仅活跃」开关不适用，位置让给窗口选择器。
+- 目录内按「置顶优先，再按 `Updated` 倒序」。
+- 左下角单独列出未读 session，不受窗口限制；同引擎 + 同目录 + 同标题的多个 session 合并为一行（Codex fork 复制整段历史、原生 ID 不同但标题相同），右侧标 `×N`，点击打开其中最新的一条。标题为空的无法判断是否同一段对话，仍各自成行。
+
+**筛选**：
+
+- 「活跃」对应 `store.Session.IsActive()`（in_progress、held、等待回答的 incomplete）；只用于目录和工作区模式。
+- 活跃对话模式的窗口筛选在客户端比较活跃时间（本机为最后一条事件时间）：1 小时/3 小时按小时数，1 周/1 个月按日历 `AddDate`。
+- 引擎多选对应 `ListOptions.Engine` 的单值能力；多选在客户端过滤（行数不大）。
+- 额外加「状态」菜单（全部 / 运行中 / 待回答 / 已完成 / 失败 / 已归档）。归档默认不显示。
+- 搜索框调用 `Manager.Search` / `store.Searcher`，结果直接替换树内容；清空恢复。
+- 筛选后剪掉空分支，但工作空间模式的顶层条目始终保留；节点上的 `Count/Active` 是筛选后的计数。
+- 「仅活跃」只作用于 session 行，不决定工作空间是否出现。
+
+**目录行操作**：
+
+- 目录行右侧固定两个图标按钮：「…」打开与右键相同的菜单，「＋」在该目录新建对话。远端机器上的目录只显示「…」，因为它不能在当前机器上启动进程。
+- 目录菜单：新对话、设为 / 重命名 / 取消 workspace、复制路径（`mygo.Clipboard.WriteText`）、在 Finder 中显示（macOS `open <path>`，其他平台 `xdg-open <path>`）、归档此目录的 N 个会话。
+- 「复制路径」和「在 Finder 中显示」只对真实本地目录出现；`Path` 为空的合成节点不显示。
+
+**新对话窗口**：
+
+- 点「＋」或菜单「新对话」后，右侧不再显示 session，而是新对话表单；表单状态在 `App.newChat`，不写任何 store，session 在第一条消息发送成功时才存在。
+- 目录和 workspace 都是 `ui.Combobox`：输入即过滤候选，候选是当前列表里的本机 `CWD` 加上已注册 workspace 的路径 / 名称，也可以直接填一个不在列表里的路径。
+- 选择 workspace 会把目录改成它的 `Path`（`Manager.runDir` 里 workspace 优先于 `CWD`）；之后再改目录会释放 workspace，避免运行目录和界面显示不一致。
+- agent 列表来自 `Source.Engines`：`engine.All()` 里 `engine.Binary` 能找到的 CLI，并行探测 `clis.Models`，单个 CLI 超时（8 秒）只丢它的模型列表，不影响其他 CLI；模型和推理强度的「默认」分别显示该 CLI 的 `Catalog.Default` 和留空（由 CLI 决定）。
+- 第一条消息调用 `Source.NewSession`（`Manager.Run`，`Settings{Model,Effort}` + 首轮 `TurnSpec`）。成功后关闭表单、刷新列表、选中 `m:<id>`、读取事件并开始 watch；失败时关闭 `sending` 并把错误留在表单里，草稿不丢。
+
+**展开状态**存在应用自己的配置目录（mygo 的 preferences），不要写进 session 状态目录。
+
+### 5.3 会话行
+
+```text
+● 登录修复                  claude   opus-5.5   2m
+│ │                         │         │          └ 相对时间
+│ │                         │         └ 实际模型（ModelUsed 优先）
+│ │                         └ 引擎
+│ └ 标题：Name > 原生对话标题 > 托管 Title（Title 只是发起时的 prompt）
+└ 状态点：运行中/待回答/失败/完成，颜色与文字一致
+```
+
+- 状态颜色只做辅助，文字/图标也要能区分，照顾色弱。
+- 列表不预计算价格。会话打开后，本次运行内该行显示缓存的估价（等宽字体，`~` 前缀）；没打开过的行不显示。缓存重启即失效。
+- 归档走 CLI 的存储，不是窗口偏好：托管 key 调 `session.Manager.Archive`（同时同步该 session 的本地采集行），本机采集 key 调 `local.Store.SetArchived`，远端 key 发 `store.Command{Kind:"archive", ID 或 Engine+NativeID, Archived}` 给它的 daemon；成功后清掉旧的 `desktop.json` 归档标记。只有 store 都不认识的 key 才退回本地偏好。为此列表同时查询未归档和已归档两组行（本机 `ListMerged` 两次，远端 `fleet.List` 两次），归档行由窗口自己决定是否显示。
+- 目录/workspace 行的右键菜单有「归档此目录的 N 个会话」：`archivableKeys` 收集该行子树里的 session（含子目录、跳过已归档），`archiveSessions` 逐个调用与单行菜单相同的 `SetArchived`，再刷新列表。N 与目录行显示的计数来自同一批可见行。
+- 未读：CLI 没有已读状态，窗口在 `desktop.json` 的 `read_at` 里按键记录最后看到的 `Updated`。比较时留 2 秒 `readSlack`：采集器可能在窗口刚标记已读之后才写入这一轮的最后几条事件，时间戳只差几毫秒，那是同一轮而不是新消息；没有这点余量，这类 session 会永远显示未读。首次启动把现有行全标为已读。之后在一轮结束时判断：只有已结束（`IsActive` 为假）、且 `Updated` 比记录新，才算未读——运行中收到的流式消息不会让圆点先亮。判断用的 `Updated` 优先是采集库里最新事件的时间，不是文件 mtime：CLI 会在对话结束后改写元数据/摘要，mtime 变新不代表有新消息。`correctActivity` 只回看 32 天，更老的行如果仍被判为未读，`correctUnread` 会再查一次该 session 的最新事件，事件没越过 `read_at` 就清掉圆点并把行时间改成事件时间；没有采集事件的行仍以 mtime 为准。打开会话、或 app 发起的那一轮跑完（watch 结束）时标为已读；未读行显示圆点，活跃对话底部单列未读列表。未读面板按 `(引擎, 目录, 标题)` 合并同一段对话的多个 session（例如 fork 出来的 Codex rollout 共用标题），显示 `×N` 并打开最新的一条；空标题不合并。
+- 每一轮（包括运行中）默认折叠中间步骤。状态行（结束后的「用时 …」、运行中的 spinner +「正在执行…」+ 当前工具）就是折叠标题：展开框紧贴在它下面、助手回复之上，底部左侧固定「收起」。标题、列表内的「收起」和状态行本身都切换同一个 `Turn.Open`，不存在上下两个互相独立的折叠。
+- 打开会话时列表滚到最底部（`ScrollToEnd`），不是最后一轮的顶部；向上滚动后 FollowEnd 自动关闭，此时显示「↓ 回到底部」。
+- 右侧可固定显示「活跃」标记和未读（如果后续做已读）。
+
+### 5.4 键盘
+
+| 键 | 动作 |
+|---|---|
+| `⌘K` | 快速切换会话 / 执行命令 |
+| `↑` `↓` | 树内移动；`←` `→` 收起/展开 |
+| `Enter` | 打开会话 |
+| `⌘⏎` | 发送消息 |
+| `⌘F` | 会话内查找（`ui.FindBar`） |
+| `⌘1` / `⌘2` | 目录 / 工作区模式 |
+| `⌘R` | 刷新列表 |
+| `Esc` | 关闭弹层 / 停止生成中的输入焦点 |
+
+## 6. 结构化会话视图
+
+### 6.1 Turn 模型
+
+事件按 `turn_id`（旧数据退回 `turn` 序号）分组；`imported: true`、`turn: 0` 的消息放在第 1 轮之前，显示导入提示。每轮：
+
+```text
+用户消息（Markdown）
+用时 1 分钟 54 秒 ⌄          ← 运行中：◌ 正在执行… · 当前命令 用时 12 秒 ⌄
+助手回复（Markdown，流式）
+▸ 运行了命令、已搜索网页      ← 默认折叠
+  ┌────────────────────────────────────────────┐
+  │ ▢ 已运行  git ls-remote origin …           │
+  │ ◎ 已搜索网页  SGLang token budget …        │
+  │ …（限高 260，内部滚动）                     │
+  ├────────────────────────────────────────────┤
+  │ ⌃ 收起                                      │
+  └────────────────────────────────────────────┘
+错误（始终显示）
+```
+
+- 每轮默认只显示用户输入、顶部状态行和 agent 的最后一条助手消息，对齐 Codex app；中间步骤（thinking、工具卡、非最终 assistant 文本、notice）收进一个按动作命名的折叠。折叠状态随详情刷新保留。
+- 运行中的轮次使用同一个状态行（spinner、「正在执行…」、当前工具、已用时间），结束后变成「用时 …」；轮次不会因为状态是 running 而变形。
+- 展开后的活动列表是紧凑单行（图标 + 动作 + 命令/路径，过长省略），点击一行展开命令、输出、diff 或思考全文；列表限高 260px 内部滚动，左下角固定「收起」按钮，长列表不必滚回标题。顶部状态行的箭头也能切换折叠。
+- 状态行悬浮提示里是第 N 轮、模型、推理强度、状态和该轮估价，不再单独占一行。
+- `error` 块不受折叠影响，失败必须一眼可见。
+
+- 轮次字段来源：时间取该轮第一个事件；模型/effort 优先 `session.ModelUsed`/`EffortUsed` 或该轮 `usage` 事件；价格由该轮 `usage` 事件汇总；时长用 `started/finished`（托管有 `TurnResult`，采集用最后一条事件时间）。
+- 托管会话的 `TurnResult` 只保留最近 200 轮；更早的轮次仍从 transcript 推导，缺的字段留空，不猜。
+
+### 6.2 Block 类型
+
+| 事件 | 渲染 |
+|---|---|
+| `user` | 用户气泡，Markdown，右上角时间 |
+| `assistant` | Markdown；流式中用 `markdown.Stream`，完成后 `View`；复制按钮 |
+| `thinking` | 默认折叠为「思考 Ns」，展开后灰色 Markdown；流式可展开查看 |
+| `tool_use` + `tool_result` | 按 `call_id` 合并成一张工具卡；结果未到时显示 pending |
+| `notice` | 行内 chip（模型切换、上下文压缩、中断、导入上限等） |
+| `error` | 轮级红色错误块，带 `ErrorKind` 文案 |
+| `usage` | 不单独显示，计入轮头/页脚 |
+| 未知 type | 忽略（协议要求），调试视图可见 |
+
+**工具卡片**按 `engine.Kind` 选渲染器，`Tool` 名只做标题：
+
+| Kind | 展示 |
+|---|---|
+| `shell` | `$ command` 行；退出码/耗时；输出用等宽块，默认 12 行，可展开；失败显示尾部 |
+| `edit` | 文件路径、`+N −M`；有 `old_string`/`new_string` 时用 `DiffViewer` 统一 diff；否则显示输入 JSON |
+| `write` | 文件路径、新建/覆盖、内容预览（折叠） |
+| `read` | 文件路径、行范围；结果折叠 |
+| `search` | pattern + path；命中数；结果折叠 |
+| `web` | URL/查询；抓取结果摘要 |
+| `task` | 子 agent 名称/描述；若有 `Parent` 关联的 session，可跳转 |
+| `other`（含 MCP） | 工具名 + 参数 JSON 查看器 + 输出 |
+
+- **配对**：先按 `call_id`；没有 ID 的引擎（agy）按出现顺序配对（与 `session.ProjectWith` 的规则一致）。跨页未配对的调用用 `Transcript.Pending` 传递。
+- **裁剪**：存储时已按 `engine.Trim` 裁剪，工具输出最多 4 KiB（失败 8 KiB），`OutputBytes` 是裁剪前大小。UI 显示「已截断，原大小 N KB」，**不提供假的全量按钮**；完整内容只在 CLI 自己的文件里。这是一期明确接受的限制。
+- **长输出**：默认折叠，避免一屏全是日志；用户展开后保留滚动位置。
+- **连续工具**：一轮的工具调用收进一个折叠，标题按动作命名（如「运行了命令、已搜索网页」），展开是单行活动列表，点一行看详情。这是参考 Codex app 的关键降噪手段，不是隐藏信息。
+
+### 6.3 三种视图
+
+顶部用 `Segmented` 切换：
+
+1. **对话**（默认）：用户/助手/思考/工具卡片，按上面的规则。
+2. **活动**：只留工具调用和通知，按轮分组，适合看 agent 做了什么。
+3. **原始**：一行一个协议事件的 JSON，只读，便于排障。
+
+`raw` 事件从 `Manager.Read(Raw:true)` / `fleet.Read(Raw:true)` 拿；不要在 Go 侧先 `session.Project`，否则 `tool_use` 和 `tool_result` 被合并，结构化渲染就少了信息。
+
+### 6.4 流式
+
+- 托管本机：`Manager.Follow{ID, After, Deltas:true}`。`assistant_delta`/`thinking_delta` 带 `StreamID`；按 ID 维护缓冲，收到同 ID 的完整事件后替换。订阅结束（ctx 结束或 turn 结束）时丢弃没有完整事件的 delta。
+- 采集本机 / 远端：没有 delta。选中会话时每 1–5 秒 `Read(after=cursor)`，新事件追加；如果 `Updated` 没变就跳过。
+- 自动滚动只在用户位于底部时发生；用户上滚后显示「跳到最新」按钮。`ui.List` 的 `FollowAnimation` 和 `AtEnd` 正好覆盖这个行为。
+- 流式 Markdown 用 `markdown.Stream`；完成后切 `View`，位置不变，避免重排跳动。
+
+## 7. 价格
+
+### 7.1 展示位置
+
+1. **会话详情头部**：打开时计算总价、按模型 token 拆分、unpriced 列表，并在模型名旁显示当前模型的输入/输出单价（`rateLabel`，来自 `pricing.RatesAt`）。
+2. **Turn 头**：该轮估价，随详情一起算出；有金额时直接显示在「用时 …」后面，`unpriced` 时显示「未定价」，不用悬浮。
+3. **用量页**（侧栏底部入口）：今日/本周/本月，按模型、引擎、机器聚合，复用 `oneagent cost` 的口径。
+4. **列表行（可选）**：只显示本次运行内打开过、且缓存仍有效的会话估价；没打开过的行留空。
+
+### 7.2 计算
+
+- 单一计价函数：`pricing.RatesAt(model, ts)` / `pricing.CostAt`，与 CLI 完全一致。
+- 同一调用的 `usage_id`（Claude 的 `message.id`）在 fork/resume 复制出的文件里只算一次；`store.Usage` 的 SQL 已经这样做了，客户端自己汇总事件时必须做同样的去重，不能直接用 `pricing.Sum`（它不去重）。
+- 长上下文：单次调用的 `input+cache_read+cache_write > 272000` 时整次按 `LongContextRates` 计价。
+- 没有价格行的模型：tokens 照算，金额显示「—」，并在汇总里列 `unpriced`；不要显示 `$0`。
+
+### 7.3 打开时计算与缓存
+
+价格不进列表查询，也不新增 store 接口。`Open(key)` 本来就要读整段 transcript，顺手算一次：
+
+```text
+Open(key)
+  → Read(Raw, Tail) 拿事件
+  → cost.FromEvents(events)
+      按 usage_id 去重（空 ID 不去重）
+      每个 usage 事件用 pricing.CostAt(model, ts) 计价
+      按 turn_id / turn 分桶，得到 per-turn cost
+      按 model 汇总 token 和金额，收集 unpriced
+  → 返回 Detail{Cost, Turns[].CostUSD}
+  → 写入进程内缓存 map[key]{updatedAt, Cost}
+```
+
+- 缓存键是 `(key, Updated)`：session 有更新时重新计算；切换回已打开的会话直接命中。
+- 托管但还没被采集到的 session 也走同一条路：`Manager.Read(Raw:true)` 读的是 worker 的 `events.jsonl`。
+- 采集/远端走 `fleet.Read(Raw:true)`，读库里的 usage 列。
+- 列表刷新时只查缓存，不回算；用户点开某行才触发计算，避免打开应用时扫全部历史。
+- 用量页不读 transcript，直接走已有的 `store.UsageQuerier`（本地 SQLite / Postgres），与 `oneagent cost` 同源。
+
+这样核心代码不用改，代价是：没点开过的会话不显示价格。这是明确接受的取舍。
+
+### 7.4 口径声明
+
+界面上始终标注「估价 · 厂商列表价」，与 README 一致。不含订阅窗口、优先级档、厂商侧折扣；不要把它包装成账单。
+
+## 8. 继续对话
+
+### 8.1 三种情况
+
+```text
+选中会话
+  ├─ 本机托管（ManagedID 非空）
+  │    Manager.Send{ID, Turn:{Prompt, Images?}, Change?}
+  │    → started / queued / steered / done
+  ├─ 本机采集
+  │    Manager.Run{Engine, CWD, Resume:native, Force?, Turn:{Prompt}}
+  │    → 新托管 session，native_id 与原会话相同，列表随后合并成一行
+  └─ 远端采集
+       fleet.Dispatch(machine, Command{Kind:"send", ID:managed}) 或
+       fleet.Dispatch(machine, Command{Kind:"run", Engine, CWD, Resume, Prompt})
+```
+
+- 采集会话若 `IsActive()`（推断正在运行），先弹确认：「它可能仍在另一个进程里运行，继续会共享同一份原生会话」。默认取消；强制继续时带 `Force`，并说明风险。
+- 托管会话的原生对话也可能被 Codex 应用或原 CLI 继续写。`managedEvents` 对已结算（completed / failed / incomplete / cancelled）的会话会读取原生采集，把托管 transcript 尚未包含的事件（按 `type+text`、`CallID`、`UsageID` 匹配去重）追加进来并按时间排序，所以原生侧的新消息、工具调用和回复会继续显示。失败 turn 的 user 事件不参与去重：同样的 prompt 在原应用里重发是一次新的用户操作。正在运行时不重读原生文件，复用上次读到的缓存，避免每 500ms 扫整个原生 transcript。列表状态同理：托管行是 failed、或 incomplete 且原因是 busy（发送被拒绝，一轮从未开始），但采集事件里有晚于托管 `updated_at` 的事件时，`followNativeAfterFailure` 用 `CollectedStatus` 覆盖显示状态（通常是 completed）——托管失败只说明 oneAgent 那次发送失败，原生对话继续后不该一直显示失败。没有采集事件、事件都早于失败时间、以及 timeout/等待回答等未完成原因的行保持原状态。
+- Codex app-server 同一个 thread 只允许一个 writer。会话正在 Codex 应用里打开时，`thread/resume` 返回 `-32600 ... already has an active writer`，引擎把它识别为 `ErrSessionBusy`：这一轮记为 incomplete/`busy`，session 不标记失败，因为它仍然可用；窗口在错误块下显示中文说明（先在 Codex 里关闭该会话，再在 oneAgent 发送）。关闭后对同一托管 session 重新发送即可，oneAgent 不会自动重发失败的消息，以免重复。
+- 远端 `run` 要求 `cwd` 或 `workspace`；从行里取 `CWD`，为空则禁用续聊并提示。
+- 远端只接受结构化命令（`store.Command`），不能指定二进制或任意参数；客户端不绕过这条。
+
+### 8.2 输入框
+
+```text
+╭─────────────────────────────────────────────────────────────────────╮
+│ 已排队 …                                      ✎   🗑   [steer]       │
+│ 输入消息…  Enter 发送，Shift+Enter 换行，↑/↓ 历史                    │
+│ ＋                    ⚡ claude-opus-5.5 ⌄  推理强度 · 高 ⌄  (■ / ↑) │
+╰─────────────────────────────────────────────────────────────────────╯
+```
+
+- 一个圆角框包住文字和操作行：输入框本身无边框/背景，边框属于外框。左下角「＋」选附件；右下角是模型菜单（闪电图标 + 当前模型 + 箭头）、推理强度菜单和圆形发送按钮。发送按钮只在一个请求在途或内容为空时禁用，输入框始终可打字。
+- 模型和推理强度是两个独立菜单。强度菜单只列当前引擎 `Capabilities().Efforts` 支持的档位（Codex: low/medium/high/xhigh；Claude: low..max；Pi: 含 off），显示中文（低/中/高/极高等），协议里仍发送 `low`/`high` 等原值。
+- 输入框为空且一轮正在运行时，发送按钮变成方形停止按钮。停止调用 `Manager.Cancel(ctx, id, turnID)`（远端为 `Command{Kind:"cancel", ID, TurnID}`），只结束当前 turn：`Session.Queue` 保留，队列里的消息继续发送，需要时 worker 会被重新拉起；会话本身不关闭，下一次发送照常走原生会话或 `Run{Resume, Force:true}`。`turnID` 取自 transcript 最后一轮的 ID，还没读到 ID 时提示稍后再试，不猜。停止不把排队消息取回输入框——它们已经交给引擎，会接着跑；需要修改就点那一行的铅笔。
+- Ctrl+Enter 与 Enter 同样发送，但发送后立刻对刚排队的 `TurnID` 调 `Steer`（`sendWith(text, true)`）：能并入时回执「已并入当前轮」，turn 刚好结束时保留为独立一轮；带图片或改了模型/强度的消息 `Steerable` 为假，提示需要单独一轮并留在队列。
+- ↑/↓ 翻阅本 session 的历史输入：`promptList` 先取 `a.details[key]` 各轮的 user prompt（`userPrompt` 已剥掉图片元数据），所以 CLI 里发的、之前启动 app 时发的都在；再接上本窗口刚发出、transcript 还没轮询到的 `history` 条目（按文本去重）。↑ 从最新一条往回走，走过头停在最旧一条；↓ 往回走，越过最新一条时恢复开始翻阅前输入框里的草稿。transcript 是持久化的，所以重开 app 后历史仍在。
+- 输入框有两种状态：未编辑（`promptHistory.editing == false`，刚打开且为空，或发送后清空）和编辑（输入过文字、粘贴过内容，或光标移动过）。只有未编辑时 ↑ 才开始翻阅（`canBrowseHistory` 还要求草稿为空且没有附件）；编辑模式下 ↑/↓ 只移动光标，任何位置都不会替换草稿。
+- 进入编辑模式不需要按键回调：每帧的 `settleHistory` 比较绑定草稿与上次记录的 `shown`（打字/粘贴），以及 `TextArea.TextSelection()` 的 `to` 与上次记录的 `caret`（鼠标点击、方向键）；任一变化都置 `editing = true`。`rememberPrompt`（发送清空输入框）和打开无草稿的 session 会调用 `resetComposer` 回到未编辑；打开带草稿的 session 调用 `markEditing`。
+- 收到 ↑ 后 `promptHistory.at >= 0`，进入翻阅状态：此后的 ↑/↓ 始终切换历史，多行消息也不会把方向键让回给光标。←/→/Home/End/PageUp/PageDown 会调用 `endHistory`（同时置编辑模式）并照常移动光标；直接打字由 `settleHistory` 退出翻阅。↓ 越过最新一条恢复 `saved` 草稿；恢复的是空草稿时重新算未编辑。
+- 排队消息（`Send` 返回 `queued`）在输入框上方各占一行，一轮后面可以排多条，行尾是铅笔（`RemoveQueued` 后把文字和附件放回输入框/该 session 的草稿）、垃圾桶（只 `RemoveQueued`）和「steer」按钮（`Steer` 并移除该行）。每行只操作自己的 `TurnID`；消息开始运行时，transcript 里出现同 `TurnID` 的 user 事件，该行自动消失。`RemoveQueued` 只移除仍在 `Session.Queue` 里的消息；已经开始运行的会返回错误。
+- steer 的可用性由 `TurnSpec.Steerable()` 决定：带 `Images`、`Env`、`Labels`、`Deadline` 或 `Finalizer` 的 turn 不能并入正在运行的进程。桌面端对应「这条排队消息带了图片，或发送时改了模型/推理强度」——运行中的进程是用旧参数启动的，所以该行的 steer 按钮置灰，悬浮提示需要单独一轮。
+
+- 模型/effort 目录：本机用 `clis.Models(ctx, {Name})`（`cli models` 同源）；远端用 `store.MachineInfo.Models`。没有目录时退回 `engine.Catalog` 的 builtin 值。
+- 发送时带 `Change` 只在用户显式改过时；提示「下一轮起生效」。运行中带 `Change` 的消息会排队而不是 steer（`Send` 的既有语义），界面上它的 steer 按钮置灰。
+- 按钮状态：`in_progress` 时显示「发送会加入当前轮 / 排队」的提示；收到 `queued` 显示排队 chip；`steered` 直接把消息插入当前轮。
+- 发送失败按 `session` 的错误种类显示，不自动重试（协议要求不重试 `invalid_request_error`）。
+- 不做本地重复消息乐观插入的「假成功」：先插入 pending，收到回执后替换；回执失败则移除并保留草稿。
+- 附件：`＋ 附件` 用 `mygo.Dialog.Open` 多选；拖进窗口走 `Window.OnFileDrop`，拖进输入区走 composer 的 `DroppedFiles()`；粘贴走 `TextArea.OnPaste`（`Clipboard.ReadFiles` 取文件，`Clipboard.ReadFormat(transfer.PNG)` 把截图写成临时 PNG）。图片扩展名进 `TurnSpec.Images`；其他文件把绝对路径作为「附件文件」列表写进 prompt，任何引擎都能读。发送失败时附件和草稿一起恢复。发送请求在途时输入框仍可继续打字。
+- 图片回显：CLI 会把图片输入记成正文加一段 `Local image files, to read with the Read tool:` 和 `- /abs/path` 列表。渲染用户消息时 `splitImageFiles` 剥掉这段元数据，用 `ui.DecodeImage` 解码后在气泡里显示缩略图（按 200×140 等比缩放，缓存于 `App.images`）；文件已不存在或解码失败时显示文件名 chip。复制该消息只复制用户实际输入的文字；空正文的纯图片消息只显示图片。
+- 消息操作：用户/助手消息下方固定显示时间、复制图标和分支图标（悬浮提示「复制」「分支到新对话」）。固定显示避免悬浮时插入一行造成消息跳动。复制走 `Context.WriteClipboard`；分支用该轮的用户输入调用 `Run{Fork:true, Resume:native}`（远端为 `Command{Kind:"run", Fork:true}`），原生分叉从会话末尾开始，原会话不变。
+- 运行提示：轮次顶部状态行显示 spinner、「正在执行…」、当前工具和已用时间；结束后同一行变成「用时 …」。展开的步骤列表在左下角固定「收起」。
+
+### 8.3 新会话
+
+`New` 弹层：
+
+1. 位置：工作区（下拉）或目录（`Dialog.OpenDirectory`，最近目录）。
+2. 引擎：只列本机已安装的（`store.MachineInfo.CLIs`），显示版本。
+3. 模型 / effort：来自目录。
+4. 名称（可选）。
+5. 第一段任务（必填）。
+6. 明确提示：**会话免审批运行，agent 可以不经确认执行命令和改文件。**
+
+提交后 `Manager.Run`（远端 `Command{Kind:"run"}`），立即创建并打开新会话；第一轮在后台跑，详情页流式显示。
+
+## 9. 刷新与状态
+
+| 数据 | 触发 | 频率 / 机制 |
+|---|---|---|
+| 列表 | 启动、`⌘R`、窗口打开期间的定时读取 | 本机 2s；共享库随同一次读取（10s 超时） |
+| 选中会话的 transcript | 打开、窗口打开期间的定时读取、发送后跟进 | 2s 轮询；发送后 500ms，直到轮次结束 |
+| 会话元数据（状态/队列） | 列表读取时 | `Manager.ListMerged` / `store.GetSession` |
+| 全局用量 | 进入用量页 | 按需查询 |
+| CLI/模型目录 | 启动、设置页 | 10 分钟缓存，可手动刷新 |
+
+- 没有 daemon 时，2 秒读取顺带触发一次 `daemon.Local` 采集（源层按 1 秒节流），所以其他终端新写入的对话也会出现，不需要手点刷新。
+- 列表变化按内容签名判断，transcript 变化按事件签名判断；没变就不重绘，也不打断展开状态和选中项。
+- 列表刷新不能重置展开状态、滚动位置和选中项；详情刷新时按位置保留 turn/block 的展开状态。
+- 所有后台结果通过 `Window.Update`/`RunOnMain` 回主线程，再 `Invalidate`；不要从 goroutine 直接碰 UI 状态。
+
+## 10. 绑定 API 草案
+
+`mygo.Bind(&Sessions{...})` 生成 TypeScript 客户端；原生 UI 直接调用，不生成。方法都要并发安全，所有调用可能来自多个 goroutine。
+
+```go
+type Sessions struct{ /* manager, local, remote, cfg, cache */ }
+
+// List returns the session tree for one mode and the current filters.
+func (s *Sessions) List(ctx context.Context, q ListQuery) (Tree, error)
+
+// Open returns a session's detail: row, turns and cost.
+func (s *Sessions) Open(ctx context.Context, key string) (Detail, error)
+
+// Watch streams events for a managed session until ctx ends or the turn ends.
+// Collected and remote sessions poll internally and emit the same items.
+func (s *Sessions) Watch(ctx context.Context, key string, after int64, ch *mygo.Channel[WatchItem]) error
+
+// Send continues a session. For a collected session it adopts the native session
+// first and returns the managed ID the UI should switch to.
+func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error)
+
+// New starts a session and returns the first turn.
+func (s *Sessions) New(ctx context.Context, req NewRequest) (SessionRow, error)
+
+// Set/Archive/Stop/Compact mirror the CLI commands.
+func (s *Sessions) Set(ctx context.Context, req SetRequest) (SessionRow, error)
+func (s *Sessions) Archive(ctx context.Context, key string, archived bool) (SessionRow, error)
+func (s *Sessions) Stop(ctx context.Context, key string) (SessionRow, error)
+
+// Usage reports token totals and cost by period, model, engine and machine.
+func (s *Sessions) Usage(ctx context.Context, q UsageQuery) (UsageReport, error)
+
+// Catalog lists engines, models, efforts and machines for the composer.
+func (s *Sessions) Catalog(ctx context.Context) (Catalog, error)
+
+// Workspaces lists the named workspaces on this machine.
+func (s *Sessions) Workspaces(ctx context.Context) ([]Workspace, error)
+```
+
+关键类型：
+
+```go
+type TreeMode string // "directory" | "workspace"
+
+type ListQuery struct {
+    Mode            TreeMode
+    Active          bool
+    Engines         []string
+    Statuses        []string
+    Machine         string
+    IncludeArchived bool
+    Search          string
+    Limit           int
+}
+
+type SessionRow struct {
+    Key              string `json:"key"`
+    ManagedID        string `json:"managed_id,omitempty"`
+    Address          string `json:"address,omitempty"`
+    Engine           string `json:"engine"`
+    Title            string `json:"title"`
+    CWD              string `json:"cwd"`
+    Workspace        string `json:"workspace,omitempty"`
+    Machine          string `json:"machine,omitempty"`
+    Status           string `json:"status"`
+    StatusInferred   bool   `json:"status_inferred,omitempty"`
+    IncompleteReason string `json:"incomplete_reason,omitempty"`
+    Model            string `json:"model,omitempty"`
+    Effort           string `json:"effort,omitempty"`
+    Updated          time.Time `json:"updated_at"`
+    Active           bool   `json:"active"`
+    Archived         bool   `json:"archived,omitempty"`
+    CostUSD          float64 `json:"cost_usd"`
+    Unpriced         bool   `json:"unpriced,omitempty"`
+}
+
+type Detail struct {
+    Row        SessionRow `json:"row"`
+    Turns      []Turn     `json:"turns"`
+    NextCursor int64      `json:"next_cursor"`
+    Cost       CostSummary `json:"cost"`
+}
+
+type Turn struct {
+    ID       string `json:"id,omitempty"`
+    Index    int    `json:"index"`
+    Status   string `json:"status"`
+    Model    string `json:"model,omitempty"`
+    Effort   string `json:"effort,omitempty"`
+    Started  time.Time `json:"started_at,omitzero"`
+    Finished time.Time `json:"finished_at,omitzero"`
+    CostUSD  float64 `json:"cost_usd"`
+    Blocks   []Block `json:"blocks"`
+}
+
+type Block struct {
+    Kind      string    `json:"kind"` // user | assistant | thinking | tool | notice | error
+    Time      time.Time `json:"ts"`
+    Text      string    `json:"text,omitempty"`
+    Streaming bool      `json:"streaming,omitempty"`
+    Tool      *Tool     `json:"tool,omitempty"`
+    Error     string    `json:"error,omitempty"`
+}
+
+type Tool struct {
+    CallID      string `json:"call_id"`
+    Name        string `json:"name"`
+    Kind        string `json:"kind"` // shell | read | write | edit | search | web | task | other
+    Summary     string `json:"summary"`
+    Status      string `json:"status"` // pending | ok | failed
+    Input       string `json:"input,omitempty"`       // 原始 JSON 文本，前端按需解析
+    Command     string `json:"command,omitempty"`     // kind=shell
+    Path        string `json:"path,omitempty"`        // file tools
+    Diff        string `json:"diff,omitempty"`        // 能推导时
+    Output      string `json:"output,omitempty"`
+    OutputBytes int    `json:"output_bytes,omitempty"`
+    IsError     bool   `json:"is_error,omitempty"`
+}
+
+type WatchItem struct {
+    Kind   string `json:"kind"` // event | delta | status | turn_end
+    Event  *Block `json:"event,omitempty"`
+    StreamID string `json:"stream_id,omitempty"`
+    Cursor int64  `json:"cursor,omitempty"`
+    Status string `json:"status,omitempty"`
+    Err    string `json:"err,omitempty"`
+}
+
+type SendResult struct {
+    Key       string `json:"key"`        // 可能变成新的 managed key
+    ManagedID string `json:"managed_id,omitempty"`
+    TurnID    string `json:"turn_id,omitempty"`
+    Mode      string `json:"mode"`       // started | queued | steered | done
+}
+```
+
+- `time.Time` 跨绑定是 RFC 3339 字符串；`int64` 只要不超过 2^53 就安全，token/字节数都在范围内。
+- `Input` 用字符串传原始 JSON，避免绑定层把任意 `any` 变成 `unknown` 后再序列化一次。
+- `Watch` 的 channel 是 mygo 的 `*mygo.Channel[T]`；ctx 结束时必须关闭并停止 goroutine。
+
+## 11. 安全与隐私
+
+- 不显示 `Env`/`EnvNames` 的值。`session` 的 JSON 投影已经去掉它们（`withoutEnv`），客户端也不自己读 `metadata.json`。
+- 数据库里有完整会话内容，可能含代码和密钥。客户端只读本机状态目录和配置里的库；不把内容发到任何外部服务。
+- 远端命令只能由 `store.Command` 表达；客户端不提供任意命令执行入口。
+- 所有会话免审批。新会话弹层必须持续显示这条警告，不能只写一次帮助文档。
+- 打开外部链接走 `mygo.Shell.OpenExternal`，不要在内嵌页面里导航。
+
+## 12. 边界与失败
+
+| 情况 | 行为 |
+|---|---|
+| CLI 未安装 | 新会话里该引擎禁用并显示安装命令；已有会话仍可读 |
+| 远端库连不上 | 顶部显示「离线」，本机功能照常；远端操作禁用 |
+| 机器离线 | 远端行标记「离线」；`fleet.Dispatch` 的 `ErrOffline` 转成提示 |
+| session 文件被删 | 行从列表消失；已打开详情显示「会话不存在」，不清空导航 |
+| 工具输出被裁剪 | 显示截断标记和原始大小；不伪造全文 |
+| 未知事件类型 / 工具名 | 忽略或通用 JSON 卡片；不报错 |
+| 超大 transcript | 首屏只渲染最近 N 轮，向上滚动时分批构建；`Read(Tail:)` 取尾部，再按 cursor 向前补 |
+| 采集中断 | 状态是推断，显示「可能已中断」；不自动改写成 failed |
+| 发送时 session 已结束 | `Send` 返回 `session_busy` / `invalid`，保留草稿并显示错误 |
+| worker 被杀 | 现有接管机制负责；UI 只看到状态短暂停顿，不重发消息 |
+
+## 13. 分期
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| 0 | mygo 原生 UI 冒烟：`Tree`、`List`、`markdown.Stream`、`DiffViewer`、`TextInput`、`Split` 在 macOS 上跑通；确认 Go 1.27.3 工具链 | `go tool mygo dev` 能启动；五个控件各有最小示例 |
+| 1 | 只读：统一列表/树、筛选、会话结构化详情、turn 价格、本机托管 + 本机采集 | 与 `session list` / `session read --raw` 内容一致；树模式和筛选组合正确 |
+| 2 | 续聊：发送、接管采集会话、新会话、流式、回执、模型/effort | 本机托管与采集会话都能续；`started/queued/steered` 正确显示 |
+| 3 | 价格与多机：打开时计价与缓存、全局用量页、远端列表/详情/续聊、离线处理 | 与 `oneagent cost --remote` 汇总一致；跨机发送可用 |
+| 4 | 打磨：搜索、归档/停止/重命名、快捷键、菜单/托盘、深链、通知、图片 | 日常使用不需要回 CLI |
+
+一期只读版本就足够验证「结构化展示」这个核心；续聊放在二期，避免一开始同时改 UI 和执行路径。
+
+阶段 0 已落地：`app/desktop` 的活跃对话/目录/工作区视图、活跃与引擎筛选、结构化
+turn（默认折叠中间步骤）、工具卡与 diff、打开后计价、续聊链路都已跑通。随后接入了
+真实数据：`internal/source` 用 `Manager.ListMerged` 读本机托管与采集 session，用
+`fleet.Read` 读本机库或共享库，续聊分别走 `Manager.Send`、`Manager.Run{Resume}`
+和 `fleet.Dispatch`。采集事件的 turn 信息由 `present` 在用户消息处推断。窗口打开
+期间每 2s 自动读取列表和当前 transcript，发送后 500ms 跟进；`Follow(Deltas:)`、
+新建 session、归档/停止、用量页和图片仍在后续阶段。
+
+## 14. 测试
+
+- 纯函数单测：`internal/tree`（目录/工作区、压缩链、空分支、跨机）、`internal/present`（配对、pending、截断、未知类型）、`internal/cost`（usage_id 去重、长上下文、峰谷价、unpriced）。
+- mygo view test（`ui.Render` 离屏渲染）：空列表、树展开、turn 折叠、工具卡失败态、发送中/排队态。
+- 集成：用 `internal/fakecli` 和 `scripts/fakemodel` 跑一个不消耗额度的会话，验证启动、流式、续聊。
+- 与 CLI 对账：同一 session 的 `session read --raw` 和客户端结构化视图的事件数、工具配对数、价格一致。
+- 手工清单：无 daemon 时的首屏采集、daemon 运行时的实时性、远端离线、窗口失焦恢复。
+
+## 15. 待定
+
+1. **原生 UI 还是 WebView**：本文默认原生。如果实现阶段发现 `DiffViewer`/`Markdown` 的交互不够（例如代码块复制、跨块选择），再切 WebView；§10 的服务层不变。
+2. **采集会话的实时性**：选中的采集会话轮询本地库即可（daemon 5 秒采集一次）；是否要做文件级 watch 提前到 1 秒内。
+3. **子 agent**：Claude 的 `subagents/` 目前不采集。客户端是否要把 `task` 工具调用与父会话关联展示，还是等采集支持。
+4. **Windows**：`session` 包目前不支持，客户端一期跟随。
+
+## 16. 参考
+
+- Codex app / app-server：thread → turn → typed item（`agentMessage`、`reasoning`、`commandExecution`、`fileChange`、`mcpToolCall`），以及 diff 审阅界面。本设计的事件模型与它几乎一一对应。
+- AgentsView：按 project/agent 过滤、消息查看器（工具调用与 thinking）、成本报表、虚拟渲染。本项目的 `store.Usage` 与它的按时间计价思路一致。
+- herdr：侧栏聚合状态、chat/terminal/diff 多视图、agent 状态词表。可借鉴它的状态聚合和「块级折叠」。
+- mygo 文档：`docs/ui/README.md`（控件总览）、`docs/bindings.md`（服务、Channel、事件）、`docs/ui/markdown.md`（流式回复）、`docs/ui/diff-viewer.md`、`docs/ui/tree.md`、`docs/ui/outline.md`。
+- 仓库内：`docs/design.md`（session/worker/采集模型）、`docs/protocol.md`（事件与状态词表）、`docs/sdk.md`（嵌入方式）、`cli/session.go`（现有 JSON 投影）。

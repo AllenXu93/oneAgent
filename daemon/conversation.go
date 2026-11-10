@@ -1,0 +1,607 @@
+//go:build darwin || linux
+
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
+)
+
+// ConversationCursorBase distinguishes the unified cursor from older byte and
+// collected-row cursors. The resulting numbers also fit in JSON clients' exact
+// integer range.
+const ConversationCursorBase int64 = 1 << 51
+
+type ConversationRead struct {
+	ID      string         `json:"id"`
+	After   int64          `json:"after,omitempty"`
+	Tail    int            `json:"tail,omitempty"`
+	View    session.View   `json:"view,omitempty"`
+	Raw     bool           `json:"raw,omitempty"`
+	Pending []engine.Event `json:"pending,omitempty"`
+}
+
+type ConversationFollow struct {
+	ConversationRead
+	LatestTurn bool   `json:"latest_turn,omitempty"`
+	UntilIdle  bool   `json:"until_idle,omitempty"`
+	TurnID     string `json:"turn_id,omitempty"`
+	Deltas     bool   `json:"deltas,omitempty"`
+}
+
+type ConversationUpdate struct {
+	store.Transcript
+	Done  bool   `json:"done,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// Conversations is the local transcript service shared by the daemon socket and
+// embedded callers. It can project worker events while the collector is behind.
+type Conversations struct {
+	manager       *session.Manager
+	db            *local.Store
+	mu            sync.Mutex
+	seen          map[string]string
+	media         map[local.Key]mediaSnapshot
+	refresh       func(context.Context)
+	workers       map[string]workerSnapshot
+	proofs        map[string]reclaimProof
+	reclaimChecks map[string]reclaimCheck
+}
+
+// OpenConversations is the in-process entry point for hosts such as Senate.
+func OpenConversations(ctx context.Context, opts Options) (*Conversations, error) {
+	m, err := session.NewManager(session.Options{StateDir: opts.StateDir, Config: opts.Config})
+	if err != nil {
+		return nil, err
+	}
+	db, err := Local(ctx, opts)
+	if err != nil {
+		if db != nil {
+			db.Close()
+		}
+		return nil, err
+	}
+	s := newConversations(m, db)
+	s.refresh = func(ctx context.Context) {
+		lock, err := lockState(m.Root())
+		if err != nil {
+			return
+		}
+		defer lock.Close()
+		d := newDaemon(opts, m, db)
+		if err := d.collect(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintln(d.log, "collect:", err)
+		}
+	}
+	return s, nil
+}
+
+func newConversations(m *session.Manager, db *local.Store) *Conversations {
+	return &Conversations{manager: m, db: db, seen: map[string]string{}, media: map[local.Key]mediaSnapshot{}, workers: map[string]workerSnapshot{}, proofs: map[string]reclaimProof{}, reclaimChecks: map[string]reclaimCheck{}}
+}
+
+func (s *Conversations) Close() { s.db.Close() }
+
+type observedEvent struct {
+	source string
+	event  engine.Event
+}
+
+type workerSnapshot struct {
+	size, after int64
+	modified    time.Time
+	events      []observedEvent
+}
+
+func (s *Conversations) workerEvents(id string, info os.FileInfo) ([]observedEvent, error) {
+	cached := s.workers[id]
+	if info == nil {
+		delete(s.workers, id)
+		return nil, nil
+	}
+	if cached.size == info.Size() && cached.modified.Equal(info.ModTime()) {
+		return cached.events, nil
+	}
+	if info.Size() <= cached.size {
+		cached = workerSnapshot{}
+	}
+	events, ends, err := s.manager.WorkerEvents(id, cached.after)
+	if err != nil {
+		return nil, err
+	}
+	for i, e := range events {
+		e.Type = engine.NormalizeType(e.Type)
+		cached.events = append(cached.events, observedEvent{source: fmt.Sprintf("w/%s/%d", id, ends[i]), event: e})
+		cached.after = ends[i]
+	}
+	cached.size, cached.modified = info.Size(), info.ModTime()
+	s.workers[id] = cached
+	return cached.events, nil
+}
+
+func (s *Conversations) snapshot(ctx context.Context, id string) (session.Conversation, store.Transcript, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A daemon and an embedded host may share this state directory. Serialize
+	// their snapshots so an older worker view cannot overwrite a newer one.
+	lock, err := os.OpenFile(filepath.Join(s.manager.Root(), "conversation.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return session.Conversation{}, store.Transcript{}, err
+	}
+	defer lock.Close()
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return session.Conversation{}, store.Transcript{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return session.Conversation{}, store.Transcript{}, ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	for {
+		c, t, err := s.reconcile(ctx, id)
+		if !errors.Is(err, local.ErrConversationChanged) {
+			return c, t, err
+		}
+		if err = ctx.Err(); err != nil {
+			return c, t, err
+		}
+	}
+}
+
+func (s *Conversations) reconcile(ctx context.Context, id string) (session.Conversation, store.Transcript, error) {
+	c, err := s.manager.Conversation(ctx, id)
+	if err != nil {
+		return c, store.Transcript{}, err
+	}
+	t := store.Transcript{Session: c.ID, Events: []engine.Event{}}
+	var latest session.Session
+	if len(c.Managed) > 0 {
+		latest = c.Managed[len(c.Managed)-1]
+		t.Status, t.TurnID = latest.Status, latest.TurnID
+	}
+	var stamp strings.Builder
+	workerFiles := make(map[string]os.FileInfo, len(c.Managed))
+	if c.Ref.NativeID != "" {
+		row, err := s.db.GetSession(ctx, c.Ref)
+		if err != nil && latest.ID == "" {
+			return c, t, err
+		}
+		if latest.ID == "" {
+			t.Status = row.Status
+		} else if err == nil {
+			row.ApplyManagedStatus(latest.Status, latest.IncompleteReason, time.Now())
+			t.Status = row.Status
+		}
+		n, err := s.db.CollectedTip(ctx, c.Ref)
+		if err != nil {
+			return c, t, err
+		}
+		fmt.Fprintf(&stamp, "%s/%d;", c.Ref.String(), n)
+	}
+	for _, run := range c.Managed {
+		info, err := os.Stat(filepath.Join(s.manager.Root(), run.ID, "events.jsonl"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return c, t, err
+		}
+		workerFiles[run.ID] = info
+		if info != nil {
+			fmt.Fprintf(&stamp, "%s/%d/%d/%s;", run.ID, info.Size(), info.ModTime().UnixNano(), run.Status)
+		}
+	}
+	key := stamp.String()
+	if previous, ok := s.seen[c.ID]; ok {
+		if previous == key {
+			return c, t, nil
+		}
+	} else if len(s.seen) >= 32 {
+		clear(s.seen)
+		clear(s.media)
+		clear(s.workers)
+		clear(s.proofs)
+	}
+	var native, worker []observedEvent
+	var nativeTip int64
+	if c.Ref.NativeID != "" {
+		events, tip, err := s.db.CollectedEvents(ctx, c.Ref)
+		if err != nil {
+			return c, t, err
+		}
+		nativeTip = tip
+		identities := make([]string, len(events))
+		for i, e := range events {
+			payload, err := json.Marshal(e.Event)
+			if err != nil {
+				return c, t, err
+			}
+			identities[i] = fmt.Sprintf("n/%d/%d/%x", e.Offset, e.Index, sha256.Sum256(payload))
+		}
+		s.recoverMedia(ctx, c.Ref, tip, events)
+		for i, e := range events {
+			native = append(native, observedEvent{source: identities[i], event: e.Event})
+		}
+	}
+	for _, run := range c.Managed {
+		events, err := s.workerEvents(run.ID, workerFiles[run.ID])
+		if err != nil {
+			return c, t, err
+		}
+		worker = append(worker, events...)
+	}
+	events := reconcileConversation(native, worker, latest)
+	if err = s.db.PublishConversation(ctx, c.ID, c.Ref, nativeTip, events); err != nil {
+		return c, t, err
+	}
+	s.proofs[c.ID] = reclaimProof{tip: nativeTip, matches: matchedWorkerEvents(events)}
+	s.seen[c.ID] = key
+	return c, t, nil
+}
+
+type reclaimProof struct {
+	tip     int64
+	matches map[string]map[int64]bool
+}
+
+func matchedWorkerEvents(events []local.ConversationEvent) map[string]map[int64]bool {
+	matches := map[string]map[int64]bool{}
+	for _, e := range events {
+		if len(e.Sources) != 2 {
+			continue
+		}
+		run, end, ok := strings.Cut(strings.TrimPrefix(e.Sources[0], "w/"), "/")
+		if !ok {
+			continue
+		}
+		position, err := strconv.ParseInt(end, 10, 64)
+		if err != nil {
+			continue
+		}
+		if matches[run] == nil {
+			matches[run] = map[int64]bool{}
+		}
+		matches[run][position] = true
+	}
+	return matches
+}
+
+type reclaimCheck struct {
+	tip int64
+	log session.WorkerLogRevision
+}
+
+func (s *Conversations) reclaimSettled(ctx context.Context) error {
+	runs, err := s.manager.List(ctx, session.ListOptions{})
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, run := range runs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if run.NativeID == "" || !session.Terminal(run.Status) {
+			continue
+		}
+		revision, ok := s.manager.ReclaimableWorkerLog(run.ID)
+		if !ok {
+			delete(s.reclaimChecks, run.ID)
+			continue
+		}
+		tip, err := s.db.CollectedTip(ctx, store.Ref{Engine: run.Engine, NativeID: run.NativeID})
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		check := reclaimCheck{tip: tip, log: revision}
+		if tip == 0 || s.reclaimChecks[run.ID] == check {
+			continue
+		}
+		c, _, err := s.snapshot(ctx, run.ID)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		s.mu.Lock()
+		proof := s.proofs[c.ID]
+		s.mu.Unlock()
+		matches := proof.matches[run.ID]
+		if proof.tip == 0 || len(matches) == 0 {
+			s.reclaimChecks[run.ID] = check
+			continue
+		}
+		err = s.manager.ReclaimWorkerLog(ctx, run.ID, matches, func(start int64, body []byte, ends []int64) error {
+			return s.db.ArchiveWorkerPrefix(ctx, c.ID, run.ID, c.Ref, proof.tip, start, body, ends)
+		})
+		if err == nil {
+			s.reclaimChecks[run.ID] = check
+		} else if !errors.Is(err, session.ErrWorkerLogBusy) && !errors.Is(err, local.ErrConversationChanged) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// reconcileConversation matches only inside a managed turn's time window, with
+// ordered, exact content matches. A later native turn with the same prompt is
+// its own event. While the latest managed turn is open, its native copy waits
+// for the worker to finish reporting it.
+func reconcileConversation(native, worker []observedEvent, latest session.Session) []local.ConversationEvent {
+	out := make([]local.ConversationEvent, 0, len(native)+len(worker))
+	used := make([]bool, len(native))
+	var start, end, activeFrom time.Time
+	var turn string
+	seek := 0
+	nativeTurnEnd := -1
+	byIdentity := make(map[string][]int)
+	for i, item := range native {
+		if id := eventMatch(item.event); id != "" {
+			byIdentity[id] = append(byIdentity[id], i)
+		}
+	}
+	for i, item := range worker {
+		e := item.event
+		if i == 0 || e.TurnID != turn || (e.TurnID == "" && e.Type == engine.TypeUser) {
+			turn, start, end = e.TurnID, e.Time, e.Time
+			nativeTurnEnd = -1
+			for j := i + 1; j < len(worker); j++ {
+				next := worker[j].event
+				if next.TurnID != turn || (turn == "" && next.Type == engine.TypeUser) {
+					break
+				}
+				end = next.Time
+			}
+			if turn != "" && latest.TurnID == turn && (latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
+				activeFrom = start
+			}
+		}
+		sources := []string{item.source}
+		id := eventMatch(e)
+		limit := end
+		if turn != "" && latest.TurnID == turn && latest.Updated.After(end) {
+			limit = latest.Updated
+		}
+		if e.Type == engine.TypeUser {
+			nativeTurnEnd = -1
+		}
+		if id != "" && !e.Imported && !start.IsZero() {
+			for _, j := range byIdentity[id] {
+				at := native[j].event.Time
+				if j < seek {
+					continue
+				}
+				if nativeTurnEnd >= 0 {
+					if j >= nativeTurnEnd {
+						break
+					}
+				} else if at.Before(start) || at.After(limit) {
+					continue
+				}
+				sources = append(sources, native[j].source)
+				used[j] = true
+				if e.Type == engine.TypeUser {
+					// Once the prompt is matched, the original file may
+					// timestamp its reply after the worker has finished.
+					// The next native prompt is the boundary in that file.
+					nativeTurnEnd = len(native)
+					for k := j + 1; k < len(native); k++ {
+						if native[k].event.Type == engine.TypeUser {
+							nativeTurnEnd = k
+							break
+						}
+					}
+					if !hasMessageImages(e.Text) {
+						if images := messageImages.FindAllString(native[j].event.Text, -1); len(images) > 0 {
+							e.Text += "\n\n" + strings.Join(images, "\n")
+						}
+					}
+				}
+				seek = j + 1
+				break
+			}
+		}
+		out = append(out, local.ConversationEvent{Sources: sources, Event: e})
+	}
+	for i, item := range native {
+		if !used[i] && (activeFrom.IsZero() || item.event.Time.Before(activeFrom)) {
+			out = append(out, local.ConversationEvent{Sources: []string{item.source}, Event: item.event})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b local.ConversationEvent) int { return a.Event.Time.Compare(b.Event.Time) })
+	return out
+}
+
+var messageImages = regexp.MustCompile(`!\[[^]\n]*\]\((?:<[^>\n]+>|[^)\n]+)\)`)
+
+func hasMessageImages(text string) bool {
+	return messageImages.MatchString(text) || strings.Contains(text, "Local image files, to read with the Read tool:")
+}
+
+func messageMatchText(text string) string {
+	if before, _, ok := strings.Cut(text, "\n\nLocal image files, to read with the Read tool:"); ok {
+		text = before
+	}
+	return strings.TrimSpace(messageImages.ReplaceAllString(text, ""))
+}
+
+func eventMatch(e engine.Event) string {
+	switch e.Type {
+	case engine.TypeUser:
+		text := messageMatchText(e.Text)
+		if text == "" && hasMessageImages(e.Text) {
+			text = "[images]"
+		}
+		if text != "" {
+			return e.Type + "/" + text
+		}
+	case engine.TypeAssistant, engine.TypeThinking, engine.TypeNotice:
+		if text := strings.TrimSpace(e.Text); text != "" {
+			return e.Type + "/" + text
+		}
+	case engine.TypeToolUse, engine.TypeToolResult:
+		if e.CallID != "" {
+			return e.Type + "/" + e.CallID
+		}
+	case engine.TypeUsage:
+		if e.UsageID != "" {
+			return e.Type + "/" + e.UsageID
+		}
+	}
+	return ""
+}
+
+func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Transcript, error) {
+	if p.Tail < 0 || p.After < 0 || p.Tail > 0 && p.After > 0 {
+		return store.Transcript{}, errors.New("invalid transcript cursor or tail")
+	}
+	c, t, err := s.snapshot(ctx, p.ID)
+	if err != nil {
+		return t, err
+	}
+	return s.readPage(ctx, c, t, p, "", false)
+}
+
+func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t store.Transcript, p ConversationRead, turn string, latest bool) (store.Transcript, error) {
+	after := p.After
+	if after > 0 && after < ConversationCursorBase {
+		return t, errors.New("legacy cursor: restart the unified transcript without --after")
+	}
+	items, err := s.db.ConversationEvents(ctx, c.ID, max(0, after-ConversationCursorBase))
+	if err != nil {
+		return t, err
+	}
+	t.Next = max(after, ConversationCursorBase)
+	for _, item := range items {
+		t.Next = item.Cursor + ConversationCursorBase
+		if turn == "" || item.Event.TurnID == turn {
+			t.Events = append(t.Events, item.Event)
+		}
+	}
+	if p.After == 0 {
+		slices.SortStableFunc(t.Events, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
+	}
+	if latest {
+		for i := len(t.Events) - 1; i >= 0; i-- {
+			if t.Events[i].Type == engine.TypeUser {
+				t.Events = t.Events[i:]
+				break
+			}
+		}
+	}
+	if !p.Raw {
+		t.Events, t.Pending = session.ProjectWith(t.Events, p.View, p.Pending)
+	}
+	if p.Tail > 0 && len(t.Events) > p.Tail {
+		t.Events = t.Events[len(t.Events)-p.Tail:]
+	}
+	return t, nil
+}
+
+// Follow serves a single resumable stream. Complete events are published to the
+// journal before delivery, and transient deltas keep the last durable cursor.
+func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send func(ConversationUpdate) error) error {
+	if p.After < 0 || p.Tail != 0 {
+		return errors.New("invalid follow cursor or tail")
+	}
+	ticker := time.NewTicker(75 * time.Millisecond)
+	defer ticker.Stop()
+	var deltas <-chan session.FollowItem
+	var stopDeltas context.CancelFunc
+	var liveRun string
+	defer func() {
+		if stopDeltas != nil {
+			stopDeltas()
+		}
+	}()
+	first := true
+	complete := map[string]bool{}
+	lastRefresh := time.Now()
+	for {
+		if s.refresh != nil && time.Since(lastRefresh) >= syncEvery {
+			s.refresh(ctx)
+			lastRefresh = time.Now()
+		}
+		c, t, err := s.snapshot(ctx, p.ID)
+		if err != nil {
+			return err
+		}
+		t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, first && p.LatestTurn && p.After == 0)
+		if err != nil {
+			return err
+		}
+		p.After, p.Pending = t.Next, t.Pending
+		for _, event := range t.Events {
+			if event.StreamID != "" && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking) {
+				complete[event.StreamID] = true
+			}
+		}
+		var current session.Session
+		if len(c.Managed) > 0 {
+			current = c.Managed[len(c.Managed)-1]
+		}
+		done := p.UntilIdle && current.ID != "" && session.Terminal(t.Status)
+		if p.TurnID != "" && current.ID != "" {
+			result, err := s.manager.Turn(ctx, current.ID, p.TurnID)
+			done = err == nil && result.Status != session.TurnQueued && result.Status != session.TurnInProgress
+		}
+		if first || len(t.Events) > 0 || done {
+			if err = send(ConversationUpdate{Transcript: t, Done: done}); err != nil || done {
+				return err
+			}
+		}
+		first = false
+		if p.Deltas && current.ID != "" && liveRun != current.ID {
+			if stopDeltas != nil {
+				stopDeltas()
+			}
+			liveRun = current.ID
+			streamCtx, cancel := context.WithCancel(ctx)
+			stopDeltas = cancel
+			s.mu.Lock()
+			workerAfter := s.workers[liveRun].after
+			s.mu.Unlock()
+			deltas, err = s.manager.Follow(streamCtx, session.FollowParams{
+				ID: liveRun, TurnID: p.TurnID, After: workerAfter, Deltas: true,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		case item, ok := <-deltas:
+			if !ok {
+				deltas = nil
+			} else if !complete[item.Event.StreamID] && (item.Event.Type == engine.TypeAssistantDelta || item.Event.Type == engine.TypeThinkingDelta) {
+				delta := store.Transcript{Session: c.ID, Status: t.Status, Next: p.After, Events: []engine.Event{item.Event}}
+				if err = send(ConversationUpdate{Transcript: delta}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+}

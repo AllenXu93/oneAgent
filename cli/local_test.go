@@ -5,11 +5,17 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/store"
@@ -282,5 +288,50 @@ func TestListFiltersAndSearch(t *testing.T) {
 	}
 	if out, code = h.main("session", "search", "--state-dir", h.state, "--limit", "0", "x"); code == 0 {
 		t.Fatalf("search --limit 0 accepted: %s", out)
+	}
+}
+
+// A native follow uses the cursor from CLI read and gets the next collected
+// message through the daemon socket, without creating a managed worker.
+func TestNativeFollowUsesReadCursor(t *testing.T) {
+	home := withHome(t)
+	h := newHarness(t)
+	out, code := h.cli("session", "read", "claude:abc")
+	var page store.Transcript
+	if err := json.Unmarshal([]byte(out), &page); code != 0 || err != nil {
+		t.Fatalf("read = %d %s (%v)", code, out, err)
+	}
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	client, err := daemon.ConnectConversations(ctx, daemon.Options{Config: cfg, StateDir: h.state}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	done := errors.New("received native continuation")
+	appended := false
+	err = client.Follow(ctx, daemon.ConversationFollow{
+		ConversationRead: daemon.ConversationRead{ID: "claude:abc", After: page.Next, Raw: true},
+	}, func(update daemon.ConversationUpdate) error {
+		if !appended {
+			if len(update.Events) != 0 || update.Done {
+				t.Fatalf("native stream replayed or closed: %+v", update)
+			}
+			appended = true
+			path := filepath.Join(home, ".claude", "projects", "p", "abc.jsonl")
+			data := collectedSample + fmt.Sprintf(`{"type":"user","timestamp":%q,"cwd":"/work/app","message":{"content":"native continuation"}}`, time.Now().UTC().Format(time.RFC3339Nano)) + "\n"
+			return os.WriteFile(path, []byte(data), 0600)
+		}
+		if len(update.Events) != 1 || update.Events[0].Text != "native continuation" || update.Next <= page.Next {
+			t.Fatalf("native continuation: %+v", update)
+		}
+		return done
+	})
+	if !errors.Is(err, done) {
+		t.Fatal(err)
 	}
 }

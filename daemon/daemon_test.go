@@ -458,6 +458,15 @@ func TestRemoteCommands(t *testing.T) {
 		if out, err = dispatch(store.Command{Kind: "compact", ID: started.ID}); err != nil || !strings.Contains(out, started.ID) {
 			t.Fatalf("compact: %s %v", out, err)
 		}
+		if out, err = dispatch(store.Command{Kind: "archive", ID: started.ID, Archived: true}); err != nil {
+			t.Fatalf("archive: %s %v", out, err)
+		}
+		if got, err := m.d.sessions.Get(ctx, started.ID); err != nil || !got.Archived {
+			t.Fatalf("after archive: %+v %v", got, err)
+		}
+		if out, err = dispatch(store.Command{Kind: "archive", Archived: true}); err == nil {
+			t.Fatalf("archive without a session accepted: %s", out)
+		}
 		if out, err = dispatch(store.Command{Kind: "stop", ID: started.ID}); err != nil || !strings.Contains(out, session.StatusCancelled) {
 			t.Fatalf("stop: %s %v", out, err)
 		}

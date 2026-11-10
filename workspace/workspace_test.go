@@ -9,6 +9,42 @@ import (
 	"testing"
 )
 
+func TestRenameKeepsThePath(t *testing.T) {
+	state, root := t.TempDir(), t.TempDir()
+	registry, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := registry.Create("old", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = registry.Rename("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = registry.Get("old"); err == nil {
+		t.Fatal("the old name still resolves")
+	}
+	got, err := registry.Get("new")
+	if err != nil || got.Path != created.Path {
+		t.Fatalf("renamed = %+v, %v", got, err)
+	}
+	// The new name is what a later process reads.
+	reopened, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err = reopened.Get("new"); err != nil || got.Path != created.Path {
+		t.Fatalf("reloaded = %+v, %v", got, err)
+	}
+	if err = registry.Rename("new", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err = registry.Rename("missing", "x"); err == nil {
+		t.Fatal("renaming an unknown workspace succeeded")
+	}
+}
+
 func TestCreateAndResolveDirectory(t *testing.T) {
 	state, root := t.TempDir(), t.TempDir()
 	sub := filepath.Join(root, "sub", "deeper")

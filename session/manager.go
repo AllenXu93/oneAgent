@@ -23,6 +23,7 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 const (
@@ -65,6 +66,13 @@ type Manager struct {
 	notifyCh      chan struct{}
 	notifyRunning bool
 	notifyEvery   time.Duration
+	// resolver caches each directory's workspace across lists: resolving one
+	// can run git for a worktree, which a list that runs every few seconds
+	// cannot afford per row. resolverKey is the registry it was built from, so
+	// adding, renaming or removing a workspace starts a fresh cache.
+	resolverMu  sync.Mutex
+	resolver    *workspace.Resolver
+	resolverKey string
 }
 
 // NewManager prepares the state directory. A config's [bin] table is applied to the
@@ -616,6 +624,9 @@ type SendParams struct {
 	// Change names what this message changes about the session. Nil leaves the session
 	// as it is.
 	Change *SettingsChange
+	// QueueOnly asks for a turn of its own even when the message could join the
+	// running one. A host that offers steering uses this to queue by default.
+	QueueOnly bool
 }
 
 // Validate checks the message and what it changes. What the session's CLI can do is
@@ -836,8 +847,91 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	}
 	// A message that cannot join a running turn gets one of its own, and so does one
 	// that changes the session: the running process was started with the old settings.
-	queueOnly := switching || !p.Turn.Steerable()
+	queueOnly := p.QueueOnly || switching || !p.Turn.Steerable()
 	return m.enqueue(p.ID, Job{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}, queueOnly)
+}
+
+// Steer moves a queued message into the turn that is running, when the session's CLI
+// can take it there. The message keeps its place in the queue until the worker
+// answers that it joined, so a failed steer leaves it queued for its own turn.
+func (m *Manager) Steer(ctx context.Context, id, turnID string) (SendResult, error) {
+	if id == "" || turnID == "" {
+		return SendResult{}, fail(ErrInvalid, "a session and a queued turn are needed")
+	}
+	session, err := readSession(m.root, id)
+	if err != nil {
+		return SendResult{}, err
+	}
+	var queued *Job
+	for i := range session.Queue {
+		if session.Queue[i].TurnID == turnID {
+			queued = &session.Queue[i]
+			break
+		}
+	}
+	if queued == nil {
+		return SendResult{}, fail(ErrInvalid, "turn %s is not queued", turnID)
+	}
+	if !queued.TurnSpec.Steerable() {
+		return SendResult{}, fail(ErrInvalid, "this message needs a turn of its own")
+	}
+	resp, err := requestCtx(ctx, m.root, id, message{
+		Type: "input", TurnID: queued.TurnID, Kind: queued.Kind, TurnSpec: queued.TurnSpec,
+	})
+	if err != nil {
+		return SendResult{}, err
+	}
+	if resp.Mode != "steered" {
+		// There is no turn to join: it finished first, and the message keeps its
+		// own turn, or already ran.
+		return SendResult{ID: id, Mode: resp.Mode, TurnID: turnID}, nil
+	}
+	if _, err = update(m.root, id, func(s *Session) error {
+		for i, job := range s.Queue {
+			if job.TurnID == turnID {
+				s.Queue = append(s.Queue[:i], s.Queue[i+1:]...)
+				break
+			}
+		}
+		return nil
+	}); err != nil {
+		return SendResult{}, err
+	}
+	return SendResult{ID: id, Mode: "steered", TurnID: resp.TurnID}, nil
+}
+
+// RemoveQueued removes a message still waiting in the session's queue, as the
+// window does when the user edits or deletes it before it runs. A message the
+// worker has already taken is active rather than queued, so the edit reports
+// that it may have started instead of pretending it was removed.
+func (m *Manager) RemoveQueued(_ context.Context, id, turnID string) error {
+	if id == "" || turnID == "" {
+		return fail(ErrInvalid, "a session and a queued turn are needed")
+	}
+	removed := false
+	if _, err := update(m.root, id, func(s *Session) error {
+		for i, job := range s.Queue {
+			if job.TurnID != turnID {
+				continue
+			}
+			s.Queue = append(s.Queue[:i], s.Queue[i+1:]...)
+			removed = true
+			// A worker that is still awake settles the state when it finds the
+			// queue empty. With no worker left, the row would stay in progress
+			// forever, so put it back to rest here.
+			if len(s.Queue) == 0 && s.Active == nil && s.Status == StatusInProgress {
+				s.Status, s.Phase = StatusCompleted, ""
+			}
+			return nil
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !removed {
+		return fail(ErrInvalid, "turn %s is no longer queued; it may have started", turnID)
+	}
+	return nil
 }
 
 // checkForkSource refuses a turn that would branch from a native session another
@@ -1112,6 +1206,11 @@ func appendNotice(root, id, text string) {
 	if err != nil {
 		return
 	}
+	lock, err := lockLogAppend(dir)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
 	f, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return

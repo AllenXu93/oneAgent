@@ -1,0 +1,144 @@
+package present
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/engine"
+)
+
+func testSession() model.Session {
+	return model.Session{
+		Key: "s", Title: "test", Engine: "claude",
+		Model: "claude-opus-5.5", Effort: "high",
+	}
+}
+
+func at(sec int) time.Time {
+	return time.Date(2026, 11, 9, 12, 0, sec, 0, time.UTC)
+}
+
+func TestDetailPairsToolsAndBuildsTurns(t *testing.T) {
+	input, _ := json.Marshal(map[string]any{
+		"file_path":  "pricing/pricing.go",
+		"old_string": "old",
+		"new_string": "new",
+	})
+	events := []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "fix it"},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeThinking, Text: "look at CostAt"},
+		{Time: at(2), Turn: 1, TurnID: "t1", Type: engine.TypeToolUse, Tool: "Edit", CallID: "c1", Kind: engine.ToolKindEdit, Summary: "Edit pricing.go", Input: input},
+		{Time: at(3), Turn: 1, TurnID: "t1", Type: engine.TypeToolResult, CallID: "c1", Output: "updated"},
+		{
+			Time: at(4), Turn: 1, TurnID: "t1", Type: engine.TypeAssistant, Text: "done",
+			UsageID: "u1",
+			Usage:   &engine.TokenUsage{Model: "claude-opus-5.5", Input: 1_000_000},
+		},
+		{Time: at(5), Turn: 2, TurnID: "t2", Type: engine.TypeUser, Text: "next"},
+	}
+
+	d := Detail(testSession(), events)
+	if len(d.Turns) != 2 {
+		t.Fatalf("turns = %d, want 2", len(d.Turns))
+	}
+	first := d.Turns[0]
+	if first.Status != "done" {
+		t.Fatalf("first status = %q, want done", first.Status)
+	}
+	if len(first.Blocks) != 4 {
+		t.Fatalf("blocks = %d, want 4", len(first.Blocks))
+	}
+	tool := first.Blocks[2].Tool
+	if tool == nil {
+		t.Fatal("third block is not a tool")
+	}
+	if tool.Status != "ok" || tool.Output != "updated" {
+		t.Fatalf("tool = %+v, want paired result", tool)
+	}
+	if !tool.HasDiff() || tool.OldText != "old" || tool.NewText != "new" {
+		t.Fatalf("edit text = %q -> %q, want old -> new", tool.OldText, tool.NewText)
+	}
+	if last := first.Blocks[3]; last.Kind != model.BlockAssistant || last.Text != "done" {
+		t.Fatalf("last block = %+v, want assistant done", last)
+	}
+	if first.Cost.CostUSD != 4 {
+		t.Fatalf("turn cost = %v, want 4", first.Cost.CostUSD)
+	}
+	if d.Turns[1].Status != "running" {
+		t.Fatalf("second status = %q, want running", d.Turns[1].Status)
+	}
+	if !strings.Contains(d.Raw, "tool_use") || !strings.Contains(d.Raw, "Edit") {
+		t.Fatalf("raw log missing tool use:\n%s", d.Raw)
+	}
+}
+
+func TestDetailReplacesDeltasWithTheCompleteMessage(t *testing.T) {
+	events := []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "hi"},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "Hel"},
+		{Time: at(2), Turn: 1, TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "lo"},
+		{Time: at(3), Turn: 1, TurnID: "t1", Type: engine.TypeAssistant, StreamID: "a", Text: "Hello"},
+	}
+	d := Detail(testSession(), events)
+	if len(d.Turns) != 1 {
+		t.Fatalf("turns = %d", len(d.Turns))
+	}
+	if got := len(d.Turns[0].Blocks); got != 2 {
+		t.Fatalf("blocks = %d, want user + assistant", got)
+	}
+	b := d.Turns[0].Blocks[1]
+	if b.Text != "Hello" || b.Streaming {
+		t.Fatalf("assistant = %+v, want complete Hello", b)
+	}
+}
+
+// TestDetailInfersTurnsForCollectedEvents covers the local store's shape:
+// events are rebuilt from columns without a turn number, so every event
+// arrives with Turn 0 and no TurnID.
+func TestDetailInfersTurnsForCollectedEvents(t *testing.T) {
+	events := []engine.Event{
+		{Time: at(0), Type: engine.TypeUser, Text: "first"},
+		{Time: at(1), Type: engine.TypeAssistant, Text: "one"},
+		{Time: at(2), Type: engine.TypeUser, Text: "second"},
+		{Time: at(3), Type: engine.TypeAssistant, Text: "two"},
+	}
+	d := Detail(testSession(), events)
+	if len(d.Turns) != 2 {
+		t.Fatalf("turns = %d, want 2", len(d.Turns))
+	}
+	if d.Turns[1].Blocks[0].Text != "second" {
+		t.Fatalf("second turn starts with %q", d.Turns[1].Blocks[0].Text)
+	}
+}
+
+func TestDetailMarksAnEventError(t *testing.T) {
+	events := []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "run"},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeError, Text: "rate limited"},
+	}
+	d := Detail(testSession(), events)
+	if d.Turns[0].Status != "failed" {
+		t.Fatalf("status = %q, want failed", d.Turns[0].Status)
+	}
+}
+
+// TestDetailDoesNotFailARefusedStart: another process owning the writer stops the
+// send before the turn runs. The turn is incomplete, not failed, and keeps the
+// error block so the reason stays visible.
+func TestDetailDoesNotFailARefusedStart(t *testing.T) {
+	events := []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "run"},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeError,
+			Text: "codex app-server thread/resume: rpc -32600: thread x already has an active writer"},
+	}
+	d := Detail(testSession(), events)
+	if d.Turns[0].Status != "incomplete" {
+		t.Fatalf("status = %q, want incomplete", d.Turns[0].Status)
+	}
+	if len(d.Turns[0].Blocks) != 2 || d.Turns[0].Blocks[1].Kind != model.BlockError {
+		t.Fatalf("blocks = %+v, want the error kept", d.Turns[0].Blocks)
+	}
+}

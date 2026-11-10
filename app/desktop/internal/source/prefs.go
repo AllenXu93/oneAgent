@@ -1,0 +1,135 @@
+package source
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// uiPrefs is the desktop's own state: the choices that belong to the window
+// rather than to the session stores. A managed session keeps its name in the
+// store; a collected one has no place for a name, so its title lives here.
+type uiPrefs struct {
+	Pinned   map[string]bool      `json:"pinned,omitempty"`
+	Titles   map[string]string    `json:"titles,omitempty"`
+	Archived map[string]bool      `json:"archived,omitempty"`
+	ReadAt   map[string]time.Time `json:"read_at,omitempty"`
+	// Theme is the window's color palette; empty means the default.
+	Theme string `json:"theme,omitempty"`
+	// Initialized is set after the first list. Until then every session is
+	// taken as read: a fresh window must not open with years of unread rows.
+	Initialized bool `json:"initialized,omitempty"`
+}
+
+// prefsPath is the file under the user's config directory. It is deliberately
+// not in the state directory: deleting oneAgent's state must not need the
+// window to forget a pinned row, and the window may run before any state
+// exists.
+func prefsPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "oneagent", "desktop.json"), nil
+}
+
+func loadPrefs() uiPrefs {
+	p := uiPrefs{}
+	path, err := prefsPath()
+	if err != nil {
+		return p
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return p
+	}
+	_ = json.Unmarshal(data, &p)
+	return p
+}
+
+func savePrefs(p uiPrefs) error {
+	path, err := prefsPath()
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("创建配置目录: %w", err)
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err = os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// setKey sets or removes a key of one of the maps, keeping the file compact.
+func setKey(m *map[string]bool, key string, value bool) {
+	if *m == nil {
+		*m = map[string]bool{}
+	}
+	if value {
+		(*m)[key] = true
+		return
+	}
+	delete(*m, key)
+}
+
+func setTitle(m *map[string]string, key, value string) {
+	if *m == nil {
+		*m = map[string]string{}
+	}
+	if value != "" {
+		(*m)[key] = value
+		return
+	}
+	delete(*m, key)
+}
+
+// migratePrefs carries window preferences forward from the old source-based keys.
+func (s *Sessions) migratePrefs(key string, aliases ...string) {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	changed := false
+	for _, alias := range aliases {
+		if alias == key {
+			continue
+		}
+		if s.prefs.Pinned[alias] {
+			setKey(&s.prefs.Pinned, key, true)
+			delete(s.prefs.Pinned, alias)
+			changed = true
+		}
+		if s.prefs.Archived[alias] {
+			setKey(&s.prefs.Archived, key, true)
+			delete(s.prefs.Archived, alias)
+			changed = true
+		}
+		if title, ok := s.prefs.Titles[alias]; ok {
+			if s.prefs.Titles[key] == "" {
+				setTitle(&s.prefs.Titles, key, title)
+			}
+			delete(s.prefs.Titles, alias)
+			changed = true
+		}
+		if at, ok := s.prefs.ReadAt[alias]; ok {
+			if at.After(s.prefs.ReadAt[key]) {
+				s.prefs.ReadAt[key] = at
+			}
+			delete(s.prefs.ReadAt, alias)
+			changed = true
+		}
+	}
+	if changed {
+		_ = savePrefs(s.prefs)
+	}
+}

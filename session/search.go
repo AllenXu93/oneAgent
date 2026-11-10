@@ -53,6 +53,7 @@ func (m *Manager) Search(ctx context.Context, collected store.Reader, opts Searc
 		}
 	}
 	rows = mergeManaged(rows, matched)
+	setConversationIDs(rows, managed)
 	slices.SortStableFunc(rows, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
 	total := len(rows)
 	if opts.Limit > 0 && len(rows) > opts.Limit {

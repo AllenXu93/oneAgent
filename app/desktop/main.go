@@ -1,0 +1,99 @@
+// Command desktop is oneAgent's native desktop client. It lists this machine's
+// managed and collected sessions together with the sessions other machines
+// uploaded, renders each transcript as structured turns, and continues a
+// conversation through the same session manager the CLI uses.
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"path/filepath"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/view"
+	"github.com/AllenXu93/oneAgent/internal/daemonentry"
+	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/postgres"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+func main() {
+	// A window opened from Finder or the Dock inherits launchd's PATH, which
+	// holds neither Homebrew nor ~/.local/bin. The agents live there, and the
+	// node scripts among them need the node beside them, so the path is fixed
+	// before a CLI is probed or a session worker is spawned.
+	ensurePath()
+
+	// A manager starts a session worker by running the host's own binary again
+	// with session.WorkerArg. Without this the GUI would open a whole new
+	// window for every collected session it resumes, and each of those would
+	// do it again.
+	session.ServeWorkerIfRequested()
+	daemonentry.ServeIfRequested(func(ctx context.Context, url string) (store.Store, error) {
+		return postgres.Open(ctx, url)
+	})
+
+	var src source.Source
+	real, err := source.Open(context.Background())
+	if err != nil {
+		// Keep the window usable: the error is shown in the sidebar and the
+		// main pane instead of exiting before anything is drawn.
+		src = source.Failed(err)
+	} else {
+		src = real
+		defer real.Close()
+	}
+	app := view.New(src)
+
+	mygo.App.WhenReady(func() {
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:     "oneAgent",
+			Width:     1120,
+			Height:    760,
+			MinWidth:  760,
+			MinHeight: 520,
+			StateKey:  "main",
+			Content:   ui.View(app.View),
+		})
+		app.Attach(win)
+	})
+
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// ensurePath adds the directories agent CLIs are installed in on macOS and
+// Linux. It appends, so a PATH inherited from a terminal keeps its order.
+func ensurePath() {
+	home, _ := os.UserHomeDir()
+	dirs := []string{"/opt/homebrew/bin", "/usr/local/bin"}
+	if home != "" {
+		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
+	}
+	_ = os.Setenv("PATH", pathWithDirs(os.Getenv("PATH"), dirs...))
+}
+
+// pathWithDirs returns path with each dir that it does not already list
+// appended, in the order given.
+func pathWithDirs(path string, dirs ...string) string {
+	have := map[string]bool{}
+	for _, dir := range filepath.SplitList(path) {
+		have[dir] = true
+	}
+	for _, dir := range dirs {
+		if dir == "" || have[dir] {
+			continue
+		}
+		have[dir] = true
+		if path == "" {
+			path = dir
+			continue
+		}
+		path += string(os.PathListSeparator) + dir
+	}
+	return path
+}

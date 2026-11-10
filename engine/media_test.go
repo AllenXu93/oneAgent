@@ -1,0 +1,97 @@
+package engine
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+const testPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6l9sAAAAASUVORK5CYII="
+
+func TestNativeImageInputsSurviveTrim(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	uri := "data:image/png;base64," + testPNG
+	path, err := cacheImage(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := `{"type":"input_image","image_url":"` + uri + `"}`
+	for _, text := range []string{"look at this", ""} {
+		raw := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + text + `"},` + image + `]}}`
+		events, _ := (codexSessions{}).ParseLine([]byte(raw), &SessionMeta{})
+		if len(events) != 1 || events[0].Type != TypeUser {
+			t.Fatalf("image input disappeared: %+v", events)
+		}
+		got := Trim(events[0]).Text
+		if !strings.Contains(got, path) || !strings.Contains(got, text) || strings.Contains(got, "base64") {
+			t.Fatalf("trimmed message = %q", got)
+		}
+	}
+	data, err := os.ReadFile(path)
+	want, _ := base64.StdEncoding.DecodeString(testPNG)
+	if err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("cached image = %d bytes, %v", len(data), err)
+	}
+	again, err := cacheImage(uri)
+	if err != nil || again != path {
+		t.Fatalf("repeated image = %q, %v", again, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("image permissions: %v, %v", info, err)
+	}
+}
+
+func TestClaudeAndPiImageInputs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	source := `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + testPNG + `"}}`
+	rows := []struct {
+		files SessionFiles
+		row   string
+	}{
+		{claudeSessions{}, `{"type":"user","message":{"content":[{"type":"text","text":"look"},` + source + `]}}`},
+		{claudeSessions{}, `{"type":"user","message":{"content":[` + source + `,{"type":"text","text":"look"}]}}`},
+		{piSessions{}, `{"type":"message","message":{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","mimeType":"image/png","data":"` + testPNG + `"}]}}`},
+	}
+	for _, tc := range rows {
+		events, _ := tc.files.ParseLine([]byte(tc.row), &SessionMeta{})
+		if len(events) != 1 || events[0].Type != TypeUser || !strings.Contains(events[0].Text, "![图片]") || !strings.Contains(events[0].Text, "look") {
+			t.Fatalf("%T: %+v", tc.files, events)
+		}
+	}
+}
+
+func TestToolMediaAndFilesSurviveTrim(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	raw := json.RawMessage(`{"content":[{"type":"text","text":"created"},{"type":"image","mimeType":"image/png","data":"` + testPNG + `"},{"type":"resource_link","name":"report.pdf","uri":"file:///tmp/report.pdf"}]}`)
+	text := Trim(Event{Type: TypeToolResult, Output: flexibleText(raw)}).Output
+	if !strings.Contains(text, "created") || !strings.Contains(text, "![图片]") || !strings.Contains(text, "report.pdf") || strings.Contains(text, testPNG) {
+		t.Fatal(text)
+	}
+	direct, _ := json.Marshal(`{"image_url":"data:image/png;base64,` + testPNG + `"}`)
+	if text := flexibleText(direct); !strings.Contains(text, "![图片]") || strings.Contains(text, testPNG) {
+		t.Fatal(text)
+	}
+	wrapped, _ := json.Marshal(string(raw))
+	if flexibleText(wrapped) != flexibleText(raw) {
+		t.Fatal("JSON-wrapped MCP output lost its media")
+	}
+}
+
+func TestCodexLiveGeneratedFiles(t *testing.T) {
+	var got []Event
+	ct := &codexTurn{sink: Sink{Event: func(e Event) { got = append(got, e) }}, threadID: "t", turnID: "u", ready: true}
+	for _, item := range []string{
+		`{"id":"image","type":"imageGeneration","savedPath":"/tmp/output.png","status":"completed"}`,
+		`{"id":"patch","type":"fileChange","changes":[{"path":"main.go","kind":{"type":"add"},"diff":"code"}],"status":"completed"}`,
+		`{"id":"dynamic","type":"dynamicToolCall","tool":"draw","status":"completed","contentItems":[{"type":"inputImage","imageUrl":"/tmp/dynamic.png"}]}`,
+	} {
+		ct.notify(codexNotification{method: "item/completed", params: json.RawMessage(`{"threadId":"t","turnId":"u","item":` + item + `}`)})
+	}
+	if len(got) != 4 || got[0].Type != TypeAssistant || !strings.Contains(got[0].Text, "output.png") || got[1].Type != TypeToolUse || !strings.Contains(string(got[1].Input), "main.go") || !strings.Contains(got[3].Output, "dynamic.png") {
+		t.Fatalf("events: %+v", got)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/daemonentry"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	sess "github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -30,6 +31,7 @@ func TestMain(m *testing.M) {
 	}
 	// A worker is this program started again; it exits from here.
 	sess.ServeWorkerIfRequested()
+	daemonentry.ServeIfRequested(OpenStore)
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "new", "session":
@@ -53,6 +55,16 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	// read/follow can launch a collector. Keep managed fixtures away from the
+	// developer's actual CLI archives, while preserving a withHome fixture.
+	home := os.Getenv("HOME")
+	rel, err := filepath.Rel(os.TempDir(), home)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		t.Setenv("HOME", filepath.Join(dir, "home"))
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+		t.Setenv("ONEAGENT_DATABASE_URL", "")
+	}
 	h := &harness{t: t, state: filepath.Join(dir, "state"), args: filepath.Join(dir, "args"), fake: filepath.Join(dir, "claude")}
 	if err = os.WriteFile(h.fake, []byte(fakecli.Claude), 0700); err != nil {
 		t.Fatal(err)

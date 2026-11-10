@@ -14,7 +14,35 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
+
+// TestResolverIsReusedUntilTheRegistryChanges: resolving a directory's
+// workspace can run git, so a list that runs every few seconds keeps the
+// resolver, and a changed registry must get a fresh one.
+func TestResolverIsReusedUntilTheRegistryChanges(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{}
+	first, err := workspace.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := m.resolverFor(first)
+	if r2 := m.resolverFor(first); r2 != r1 {
+		t.Fatal("an unchanged registry built a new resolver")
+	}
+
+	if _, err := first.Create("proj", dir); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := workspace.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r3 := m.resolverFor(changed); r3 == r1 {
+		t.Fatal("a new workspace kept the stale resolver cache")
+	}
+}
 
 // A native session that oneagent runs is one row, with the managed ID and live status.
 func TestListMergedJoinsManagedAndCollected(t *testing.T) {
@@ -38,7 +66,7 @@ func TestListMergedJoinsManagedAndCollected(t *testing.T) {
 	db := memstore.New()
 	now := time.Now().UTC()
 	rows := []store.Session{
-		{Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: "n1"}, CWD: "/work", Updated: now.Add(-time.Hour), State: engine.StateFailed, Model: "claude-haiku"},
+		{Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: "n1"}, CWD: "/work", Title: "native title", Updated: now.Add(-time.Hour), State: engine.StateFailed, Model: "claude-haiku"},
 		{Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: "n2"}, CWD: "/other", Updated: now.Add(-2 * time.Hour), State: engine.StateFailed},
 	}
 	for _, row := range rows {
@@ -68,6 +96,45 @@ func TestListMergedJoinsManagedAndCollected(t *testing.T) {
 	}
 	if got, _, err = m.ListMerged(context.Background(), db, ListOptions{Limit: 1}); err != nil || len(got) != 1 {
 		t.Fatalf("limited = %+v, %v", got, err)
+	}
+}
+
+// TestListMergedKeepsTheNativeTitle: an adopted session keeps the title the
+// native transcript carries, not the prompt that adopted it. Otherwise the row
+// is renamed by the first message the desktop sends into it.
+func TestListMergedKeepsTheNativeTitle(t *testing.T) {
+	dir, err := os.MkdirTemp("", "oa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	m, err := NewManager(Options{StateDir: filepath.Join(dir, "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := Session{
+		Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work",
+		NativeID: "n1", Title: "the prompt that adopted it", Status: StatusCompleted,
+	}
+	if err = createSession(m.root, &managed); err != nil {
+		t.Fatal(err)
+	}
+	db := memstore.New()
+	row := store.Session{
+		Ref:     store.Ref{Machine: "m", Engine: "claude", NativeID: "n1"},
+		CWD:     "/work",
+		Title:   "native conversation",
+		Updated: time.Now().UTC(),
+	}
+	if err = db.WriteBatch(context.Background(), row, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := m.ListMerged(context.Background(), db, ListOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Title != "native conversation" {
+		t.Fatalf("rows = %+v, want the native title", got)
 	}
 }
 
@@ -246,5 +313,26 @@ func TestListMergedFiltersOnEngineAndDirectory(t *testing.T) {
 	}
 	if rows, _, err = m.ListMerged(context.Background(), db, ListOptions{Managed: true, CWD: "/work"}); err != nil || len(rows) != 2 {
 		t.Fatalf("managed rows = %+v, %v", rows, err)
+	}
+}
+
+func TestMergedBusyAttemptKeepsNativeConversationActive(t *testing.T) {
+	now := time.Now()
+	native := store.Session{
+		Ref:   store.Ref{Engine: "codex", NativeID: "thread"},
+		State: engine.StateOpen, Updated: now.Add(-time.Second),
+	}
+	run := Session{
+		ID: "managed", Engine: "codex", NativeID: "thread",
+		Status: StatusIncomplete, IncompleteReason: store.ReasonBusy, Updated: now,
+	}
+	rows := mergeManaged([]store.Session{native}, []Session{run})
+	if len(rows) != 1 || !rows[0].IsActive() || rows[0].Status != StatusInProgress {
+		t.Fatalf("live native session disappeared from the active list: %+v", rows)
+	}
+	native.Updated = now.Add(-2 * store.ActiveWindow)
+	rows = mergeManaged([]store.Session{native}, []Session{run})
+	if rows[0].IsActive() || rows[0].IncompleteReason != store.ReasonBusy {
+		t.Fatalf("stale native session was treated as active: %+v", rows)
 	}
 }

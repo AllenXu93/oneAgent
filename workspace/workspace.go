@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -141,6 +142,37 @@ func (r *Registry) Create(name, path string) (Workspace, error) {
 	return w, nil
 }
 
+// Rename changes a workspace's name, keeping its directory and kind. Sessions
+// are grouped by the name their registry entry carries, so they follow it.
+func (r *Registry) Rename(oldName, newName string) error {
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return errors.New("workspace name cannot be empty")
+	}
+	if strings.ContainsAny(newName, `/\`) {
+		return fmt.Errorf("workspace name %q cannot contain a path separator", newName)
+	}
+	if newName == oldName {
+		return nil
+	}
+	if _, err := r.Get(newName); err == nil {
+		return fmt.Errorf("workspace %q already exists", newName)
+	}
+	for i := range r.entries {
+		if r.entries[i].Name != oldName {
+			continue
+		}
+		previous := r.entries[i].Name
+		r.entries[i].Name = newName
+		if err := r.save(); err != nil {
+			r.entries[i].Name = previous
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown workspace %q; run oneagent workspace list", oldName)
+}
+
 // Remove forgets a workspace. The directory and the sessions in it stay.
 func (r *Registry) Remove(name string) error {
 	for i, w := range r.entries {
@@ -162,7 +194,10 @@ func (r *Registry) Resolve(cwd string) string {
 // Resolver answers Resolve repeatedly, remembering the directories it has seen.
 type Resolver struct {
 	registry *Registry
-	names    map[string]string
+	// mu guards names: a manager keeps one resolver across calls, and those
+	// calls can run on several goroutines (the window polls while it sends).
+	mu    sync.Mutex
+	names map[string]string
 }
 
 // Resolver returns a resolver over the registry.
@@ -175,15 +210,26 @@ func (r *Resolver) Name(cwd string) string {
 	if cwd == "" {
 		return ""
 	}
-	cwd = filepath.Clean(cwd)
-	if real, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = real
+	cleaned := filepath.Clean(cwd)
+	physical := cleaned
+	if real, err := filepath.EvalSymlinks(cleaned); err == nil {
+		physical = real
 	}
-	if name, ok := r.names[cwd]; ok {
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if name, ok := r.names[physical]; ok {
 		return name
 	}
-	name := r.registry.resolveUncached(cwd)
-	r.names[cwd] = name
+	if name, ok := r.names[cleaned]; ok {
+		r.names[physical] = name
+		return name
+	}
+	// resolveUncached can start git for a repository's worktree; checking both
+	// the path the session stored and its physical path keeps that to once per
+	// place, not once per row on every list.
+	name := r.registry.resolveUncached(physical)
+	r.names[physical], r.names[cleaned] = name, name
 	return name
 }
 
@@ -314,12 +360,23 @@ func inspect(path string) Workspace {
 // repoRoot returns the main repository root of cwd, or the empty string when cwd is
 // not in a git work tree.
 func repoRoot(cwd string) string {
-	if _, err := gitOutput(cwd, "rev-parse", "--show-toplevel"); err != nil {
+	// Most listed directories are not in a repository at all (or no longer
+	// exist). Checking for a .git on the way up costs a few stats; asking git
+	// would start it for each of them only to watch it fail, which is the
+	// larger part of resolving hundreds of sessions.
+	if !inGitCheckout(cwd) {
 		return ""
 	}
-	if common, err := gitOutput(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && filepath.Base(common) == ".git" {
-		return filepath.Clean(filepath.Dir(common))
+	// The common git directory is the repository's .git for both a checkout and
+	// a worktree (where the worktree's .git file points into it), so one call
+	// tells the main root.
+	if common, err := gitOutput(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+		if filepath.Base(common) == ".git" {
+			return filepath.Clean(filepath.Dir(common))
+		}
 	}
+	// Git before 2.31 has no --path-format; ask the same question relative to
+	// the directory then.
 	if common, err := gitOutput(cwd, "rev-parse", "--git-common-dir"); err == nil {
 		if !filepath.IsAbs(common) {
 			common = filepath.Join(cwd, common)
@@ -335,6 +392,23 @@ func repoRoot(cwd string) string {
 }
 
 // underDir reports whether cwd is dir or a directory below it.
+// inGitCheckout reports whether cwd or one of its parents has a .git entry.
+// A worktree has a .git file there, and a checkout a .git directory; either is
+// enough to know git has something to say about the path.
+func inGitCheckout(cwd string) bool {
+	dir := filepath.Clean(cwd)
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
 func underDir(cwd, dir string) bool {
 	cwd, dir = filepath.Clean(cwd), filepath.Clean(dir)
 	return cwd == dir || strings.HasPrefix(cwd, strings.TrimSuffix(dir, "/")+"/")

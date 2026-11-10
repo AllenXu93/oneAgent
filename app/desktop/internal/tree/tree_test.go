@@ -1,0 +1,178 @@
+package tree
+
+import (
+	"testing"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+)
+
+func session(key, cwd, workspace string, updated time.Time) model.Session {
+	return model.Session{
+		Key: key, CWD: cwd, Workspace: workspace, Updated: updated,
+		Title: key, Engine: "claude", Status: "idle",
+	}
+}
+
+func TestByDirectoryCompressesSingleChildChains(t *testing.T) {
+	now := time.Now()
+	sessions := []model.Session{
+		session("a", "/Users/alexx/gowork/src/github.com/allenXu93/oneAgent", "oneAgent", now),
+		session("b", "/Users/alexx/gowork/src/github.com/allenXu93/oneAgent/docs", "oneAgent", now.Add(-time.Hour)),
+		session("c", "/Users/alexx/notes", "notes", now.Add(-2*time.Hour)),
+	}
+	roots := Build(sessions, ByDirectory)
+	if len(roots) != 1 {
+		t.Fatalf("roots = %d, want 1: %s", len(roots), names(roots))
+	}
+	admin := roots[0]
+	if admin.Name != "Users/alexx" {
+		t.Fatalf("root name = %q, want Users/alexx", admin.Name)
+	}
+	if admin.Count != 3 {
+		t.Fatalf("root count = %d, want 3", admin.Count)
+	}
+
+	// The chain from gowork down to the directory with sessions has one
+	// child at each step, so it reads as one row.
+	oneAgent := find(admin, "gowork/src/github.com/allenXu93/oneAgent")
+	if oneAgent == nil {
+		t.Fatalf("missing compressed oneAgent node in %s", names(admin.Children))
+	}
+	if oneAgent.Count != 2 {
+		t.Fatalf("oneAgent count = %d, want 2", oneAgent.Count)
+	}
+	// Sessions sort before subdirectories at the same level.
+	if oneAgent.Children[0].Session == nil || oneAgent.Children[0].Session.Key != "a" {
+		t.Fatalf("first child should be session a, got %+v", oneAgent.Children[0])
+	}
+	if oneAgent.Children[len(oneAgent.Children)-1].Session != nil {
+		t.Fatalf("directory should follow the sessions")
+	}
+}
+
+// A pinned session keeps the top of its directory even when another one was
+// updated more recently.
+func TestPinnedSessionsComeFirst(t *testing.T) {
+	now := time.Now()
+	pinned := session("pinned", "/repo", "", now.Add(-time.Hour))
+	pinned.Pinned = true
+	recent := session("recent", "/repo", "", now)
+	roots := Build([]model.Session{recent, pinned}, ByDirectory)
+	if len(roots) != 1 || len(roots[0].Children) != 2 {
+		t.Fatalf("roots = %+v", roots)
+	}
+	if first := roots[0].Children[0].Session; first == nil || first.Key != "pinned" {
+		t.Fatalf("first session = %+v, want the pinned one", first)
+	}
+}
+
+func TestByWorkspaceUsesWorkspaceName(t *testing.T) {
+	now := time.Now()
+	sessions := []model.Session{
+		session("a", "/Users/alexx/gowork/src/oneAgent", "oneAgent", now),
+		session("b", "/Users/alexx/gowork/src/oneAgent/docs", "oneAgent", now),
+		session("c", "/Users/alexx/notes", "notes", now),
+	}
+	roots := Build(sessions, ByWorkspace)
+	if len(roots) != 2 {
+		t.Fatalf("roots = %d, want 2: %s", len(roots), names(roots))
+	}
+	if roots[0].Name != "notes" || roots[1].Name != "oneAgent" {
+		t.Fatalf("roots = %s, want notes, oneAgent", names(roots))
+	}
+	if roots[1].Count != 2 {
+		t.Fatalf("oneAgent count = %d, want 2", roots[1].Count)
+	}
+}
+
+func TestByActivityGroupsByDirectory(t *testing.T) {
+	now := time.Now()
+	sessions := []model.Session{
+		session("a", "/one/a", "", now),
+		session("b", "/two/b", "ws", now.Add(-time.Hour)),
+	}
+	roots := Build(sessions, ByActivity)
+	// The single-child chain to the directory holding the session is
+	// compressed, exactly as in the directory mode.
+	if got := names(roots); len(got) != 2 || got[0] != "one/a" || got[1] != "two/b" {
+		t.Fatalf("roots = %v, want one/a, two/b", got)
+	}
+	one := roots[0]
+	if one.Session != nil || one.Depth != 0 || one.Count != 1 {
+		t.Fatalf("one = %+v, want a directory with one session", one)
+	}
+	if leaf := one.Children[0]; leaf.Session == nil || leaf.Session.Key != "a" || leaf.Depth != 1 {
+		t.Fatalf("one's child = %+v, want session a at depth 1", leaf)
+	}
+}
+
+// TestByWorkspaceShowsEveryRegisteredWorkspace: the mode is the place to see
+// the names the user chose, so an empty workspace is still a row; a session
+// outside every workspace belongs to the directory mode instead.
+func TestByWorkspaceShowsEveryRegisteredWorkspace(t *testing.T) {
+	now := time.Now()
+	sessions := []model.Session{
+		session("a", "/tmp/one", "", now),
+		session("b", "/tmp/two", "", now.Add(-time.Minute)),
+		session("c", "/tmp/three", "zebra", now),
+		session("d", "/tmp/four", "alpha", now),
+	}
+	workspaces := []Workspace{
+		{Name: "zebra", Path: "/tmp/three"},
+		{Name: "alpha", Path: "/tmp/four"},
+		{Name: "empty", Path: "/tmp/empty"},
+	}
+	roots := BuildWithWorkspaces(sessions, ByWorkspace, workspaces)
+	if got := names(roots); len(got) != 3 || got[0] != "alpha" || got[1] != "empty" || got[2] != "zebra" {
+		t.Fatalf("roots = %v, want alpha, empty, zebra", got)
+	}
+	if roots[1].Count != 0 || roots[1].Key != "ws:empty" {
+		t.Fatalf("empty workspace = %+v", roots[1])
+	}
+	if roots[2].Count != 1 || roots[2].Children[0].Session.Key != "c" {
+		t.Fatalf("zebra = %+v", roots[2])
+	}
+}
+
+// TestByActivityGroupsWorkspaceSessionsByWorkspace: a registered workspace is
+// a heading in the activity view too; only rows outside every workspace stay
+// in the directory tree.
+func TestByActivityGroupsWorkspaceSessionsByWorkspace(t *testing.T) {
+	now := time.Now()
+	sessions := []model.Session{
+		session("a", "/repo/one", "oneAgent", now),
+		session("b", "/repo/one/docs", "oneAgent", now.Add(-time.Minute)),
+		session("c", "/tmp/loose", "", now.Add(-2*time.Minute)),
+	}
+	roots := BuildWithWorkspaces(sessions, ByActivity, []Workspace{{Name: "oneAgent", Path: "/repo/one"}})
+	if got := names(roots); len(got) != 2 || got[0] != "oneAgent" || got[1] != "tmp/loose" {
+		t.Fatalf("roots = %v, want oneAgent, tmp/loose", got)
+	}
+	if roots[0].Count != 2 || !roots[0].Workspace {
+		t.Fatalf("workspace = %+v", roots[0])
+	}
+	if roots[1].Workspace {
+		t.Fatalf("directory marked as a workspace: %+v", roots[1])
+	}
+}
+
+func find(n *Node, name string) *Node {
+	if n.Name == name {
+		return n
+	}
+	for _, c := range n.Children {
+		if found := find(c, name); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func names(nodes []*Node) []string {
+	out := make([]string, len(nodes))
+	for i, n := range nodes {
+		out[i] = n.Name
+	}
+	return out
+}

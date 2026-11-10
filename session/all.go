@@ -5,6 +5,8 @@ package session
 import (
 	"context"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/workspace"
@@ -53,6 +55,7 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 		}
 		rows = mergeManaged(rows, managed)
 	}
+	setConversationIDs(rows, managed)
 	registry, err := workspace.Open(m.root)
 	if err != nil {
 		return nil, 0, err
@@ -62,7 +65,7 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 			return nil, 0, kindError{err, ErrInvalid}
 		}
 	}
-	resolver := registry.Resolver()
+	resolver := m.resolverFor(registry)
 	for i := range rows {
 		if rows[i].Workspace == "" {
 			rows[i].Workspace = resolver.Name(rows[i].CWD)
@@ -84,6 +87,32 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 	return rows, total, nil
 }
 
+// resolverFor returns the manager's resolver for this registry, or a new one
+// when the registry changed. The cache it carries is what keeps a repeated
+// list cheap: without it every list resolved each directory again, and a
+// repository worktree runs git each time.
+func (m *Manager) resolverFor(registry *workspace.Registry) *workspace.Resolver {
+	var key strings.Builder
+	for _, w := range registry.List() {
+		key.WriteString(w.Name)
+		key.WriteByte(0)
+		key.WriteString(w.Path)
+		key.WriteByte(0)
+		key.WriteString(w.Kind)
+		key.WriteByte(0)
+		key.WriteString(w.Repo)
+		key.WriteByte('\n')
+	}
+	k := key.String()
+
+	m.resolverMu.Lock()
+	defer m.resolverMu.Unlock()
+	if m.resolver == nil || m.resolverKey != k {
+		m.resolver, m.resolverKey = registry.Resolver(), k
+	}
+	return m.resolver
+}
+
 // mergeManaged joins the managed sessions into the collected rows. A managed session
 // whose native session was collected becomes one row with its live status; the others
 // are added as managed-only rows.
@@ -102,11 +131,15 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 			continue
 		}
 		row := &rows[i]
-		// The reason belongs to the status: what the native file suggested no longer applies.
-		row.ManagedID, row.Status, row.IncompleteReason = s.ID, s.Status, s.IncompleteReason
+		row.ManagedID = s.ID
+		row.ApplyManagedStatus(s.Status, s.IncompleteReason, time.Now())
 		// Either side can have put it away; only clearing both brings it back.
 		row.Archived = row.Archived || s.Archived
-		row.Title = firstOf(s.Name, s.Title, row.Title)
+		// A name someone chose wins. Otherwise the native transcript's title is
+		// the one that follows the conversation (the CLI's custom-title or
+		// ai-title); the managed title is only the prompt that started it and
+		// would rename an adopted session to the message that adopted it.
+		row.Title = firstOf(s.Name, row.Title, s.Title)
 		row.Labels = s.Labels
 		row.Effort = firstOf(row.Effort, s.EffortUsed, s.Effort)
 		if s.Workspace != "" {
@@ -117,6 +150,17 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 		}
 	}
 	return rows
+}
+
+func setConversationIDs(rows []store.Session, managed []Session) {
+	ids := conversationIDs(managed)
+	for i := range rows {
+		row := &rows[i]
+		row.ConversationID = ids[row.ManagedID]
+		if row.ConversationID == "" && row.NativeID != "" {
+			row.ConversationID = row.Engine + ":" + row.NativeID
+		}
+	}
 }
 
 // rowOf is the list row of a managed session that has no collected counterpart.

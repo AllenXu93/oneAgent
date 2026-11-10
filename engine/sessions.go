@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -123,22 +124,32 @@ func flexibleText(raw json.RawMessage) string {
 	}
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
+		// Some native tool outputs wrap an MCP content object in a JSON string.
+		if (strings.Contains(text, `"content"`) || strings.Contains(text, `"image_url"`) || strings.Contains(text, `"imageUrl"`)) && json.Valid([]byte(text)) {
+			return flexibleText(json.RawMessage(text))
+		}
 		return text
 	}
-	var blocks []struct {
-		Text string `json:"text"`
+	if media, ok := mediaBlock(raw); ok {
+		return media
 	}
+	var blocks []json.RawMessage
 	if json.Unmarshal(raw, &blocks) == nil {
 		for _, block := range blocks {
-			text += block.Text
+			text += flexibleText(block)
 		}
 		return text
 	}
 	var object struct {
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
 		Content json.RawMessage `json:"content"`
 		Output  json.RawMessage `json:"output"`
 	}
 	if json.Unmarshal(raw, &object) == nil {
+		if object.Text != "" || object.Type == "text" || object.Type == "input_text" || object.Type == "output_text" {
+			return object.Text
+		}
 		if len(object.Content) > 0 {
 			return flexibleText(object.Content)
 		}

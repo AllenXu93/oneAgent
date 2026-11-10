@@ -1,0 +1,215 @@
+package local
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+const conversationSchema = `
+CREATE TABLE IF NOT EXISTS conversation_events (
+	seq INTEGER PRIMARY KEY AUTOINCREMENT,
+	conversation TEXT NOT NULL,
+	identity TEXT NOT NULL,
+	event TEXT NOT NULL,
+	UNIQUE (conversation, identity)
+);
+CREATE INDEX IF NOT EXISTS conversation_events_read ON conversation_events (conversation, seq);
+CREATE TABLE IF NOT EXISTS conversation_native (
+	engine TEXT NOT NULL,
+	native_id TEXT NOT NULL,
+	conversation TEXT NOT NULL,
+	PRIMARY KEY (engine, native_id, conversation)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS conversation_sources (
+	conversation TEXT NOT NULL,
+	source TEXT NOT NULL,
+	identity TEXT NOT NULL,
+	PRIMARY KEY (conversation, source)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS conversation_source_identity ON conversation_sources (conversation, identity);
+`
+
+// ConversationEvent is an event as observed from one or both transcript sources.
+type ConversationEvent struct {
+	Sources []string
+	Event   engine.Event
+}
+
+type CursorEvent struct {
+	Cursor int64
+	Event  engine.Event
+}
+
+// CollectedEvents returns source positions along with the stored events.
+func (s *Store) CollectedEvents(ctx context.Context, ref store.Ref) ([]store.Event, int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM events
+		WHERE engine = ? AND native_id = ? ORDER BY seq`, ref.Engine, ref.NativeID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var events []store.Event
+	var cursor int64
+	for rows.Next() {
+		seq, event, err := scanEvent(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		event.Event.Type = engine.NormalizeType(event.Event.Type)
+		events = append(events, event)
+		cursor = seq
+	}
+	return events, cursor, rows.Err()
+}
+
+var ErrConversationChanged = errors.New("collected transcript changed during reconciliation")
+
+// PublishConversation assigns one durable sequence to both observations of
+// an event. Source aliases keep that sequence when collection catches up.
+func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, nativeTip int64, events []ConversationEvent) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if ref.NativeID != "" {
+			var tip int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events
+				WHERE engine = ? AND native_id = ?`, ref.Engine, ref.NativeID).Scan(&tip); err != nil {
+				return err
+			}
+			if tip != nativeTip {
+				return ErrConversationChanged
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_native (engine, native_id, conversation)
+				VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, ref.Engine, ref.NativeID, id); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT source, identity FROM conversation_sources WHERE conversation = ?`, id)
+		if err != nil {
+			return err
+		}
+		sources := map[string]string{}
+		for rows.Next() {
+			var source, identity string
+			if err = rows.Scan(&source, &identity); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			sources[source] = identity
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return err
+		}
+		previous := make(map[string]bool, len(sources))
+		for _, identity := range sources {
+			previous[identity] = true
+		}
+		visible := make(map[string]bool, len(events))
+		for _, item := range events {
+			identity := ""
+			for _, source := range item.Sources {
+				if existing := sources[source]; existing != "" {
+					identity = existing
+					break
+				}
+			}
+			payload, err := json.Marshal(item.Event)
+			if err != nil {
+				return err
+			}
+			if identity == "" {
+				identity = item.Sources[0]
+				_, err = tx.ExecContext(ctx, `INSERT INTO conversation_events (conversation, identity, event)
+					VALUES (?, ?, ?)`, id, identity, string(payload))
+			} else {
+				_, err = tx.ExecContext(ctx, `UPDATE conversation_events SET event = ?
+					WHERE conversation = ? AND identity = ? AND event <> ?`, string(payload), id, identity, string(payload))
+			}
+			if err != nil {
+				return err
+			}
+			visible[identity] = true
+			for _, source := range item.Sources {
+				if sources[source] == identity {
+					continue
+				}
+				if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_sources (conversation, source, identity)
+					VALUES (?, ?, ?) ON CONFLICT (conversation, source) DO UPDATE SET identity = excluded.identity`,
+					id, source, identity); err != nil {
+					return err
+				}
+				sources[source] = identity
+			}
+		}
+		// Retain cursor assignments through a reparse, but clear content that
+		// vanished from both sources.
+		for identity := range previous {
+			if visible[identity] {
+				continue
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE conversation_events SET event = ''
+				WHERE conversation = ? AND identity = ? AND event <> ''`, id, identity); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ConversationEvents reads the durable stream in delivery order.
+func (s *Store) ConversationEvents(ctx context.Context, id string, after int64) ([]CursorEvent, error) {
+	if after > 0 {
+		var belongs bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events
+			WHERE seq = ? AND conversation = ?)`, after, id).Scan(&belongs); err != nil {
+			return nil, err
+		}
+		if !belongs {
+			return nil, errors.New("cursor does not belong to this conversation")
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, event FROM conversation_events
+		WHERE conversation = ? AND seq > ? AND event <> '' ORDER BY seq`, id, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CursorEvent
+	for rows.Next() {
+		var item CursorEvent
+		var raw []byte
+		if err = rows.Scan(&item.Cursor, &raw); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(raw, &item.Event); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// clearCollectedConversation drops a collected-only payload when its original
+// archive is removed. The row still reserves its previously issued cursor.
+func clearCollectedConversation(ctx context.Context, tx *sql.Tx, key Key) error {
+	_, err := tx.ExecContext(ctx, `UPDATE conversation_events AS e SET event = ''
+		WHERE e.event <> '' AND e.conversation IN (
+			SELECT conversation FROM conversation_native WHERE engine = ? AND native_id = ?
+		) AND NOT EXISTS (
+			SELECT 1 FROM conversation_sources s WHERE s.conversation = e.conversation
+			AND s.identity = e.identity AND s.source LIKE 'w/%'
+		)`, key.Engine, key.NativeID)
+	return err
+}
+
+func (s *Store) CollectedTip(ctx context.Context, ref store.Ref) (int64, error) {
+	var seq int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events
+		WHERE engine = ? AND native_id = ?`, ref.Engine, ref.NativeID).Scan(&seq)
+	return seq, err
+}

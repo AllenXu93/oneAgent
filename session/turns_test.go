@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -366,6 +367,20 @@ func TestTurnLabelsSurviveATakeover(t *testing.T) {
 	}
 }
 
+// A send another process refused because it owns the conversation did not run,
+// so the session rests incomplete instead of failed and can take the next message.
+func TestBusyStartKeepsTheSessionUsable(t *testing.T) {
+	status, errText, reason := (&worker{lastBusy: true}).resting()
+	if status != StatusIncomplete || errText != "" || reason != store.ReasonBusy {
+		t.Fatalf("resting = %q %q %q, want incomplete/busy", status, errText, reason)
+	}
+
+	status, kind := turnStatus(ActiveTurn{}, engine.Result{Err: engine.ErrSessionBusy}, false, false, false)
+	if status != StatusIncomplete || kind != ErrorKindBusy {
+		t.Fatalf("turn = %q %q, want incomplete/busy", status, kind)
+	}
+}
+
 // A deadline ends the turn as incomplete with a kind the host can act on, and the
 // session takes the next message: this is not a failed session.
 func TestDeadlineEndsATurnAndKeepsTheSession(t *testing.T) {
@@ -503,4 +518,22 @@ func TestDegradeAndToolTimeoutFollowTheSession(t *testing.T) {
 	if got, err = h.manager.Get(ctx, started.ID); err != nil || got.ToolTimeout != twoMinutes {
 		t.Fatalf("session after send = %+v %v", got, err)
 	}
+}
+
+func TestUserTranscriptKeepsImageReferences(t *testing.T) {
+	h := newHarness(t)
+	saved, err := h.manager.Run(context.Background(), RunParams{Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Turn: TurnSpec{Prompt: "look", Images: []string{"/tmp/photo.png"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(saved.ID, StatusCompleted)
+	for _, e := range h.transcript(saved.ID).Events {
+		if e.Type == engine.TypeUser {
+			if e.Text != engine.MessageWithImages("look", []string{"/tmp/photo.png"}) {
+				t.Fatalf("user message lost its image: %q", e.Text)
+			}
+			return
+		}
+	}
+	t.Fatal("user message disappeared")
 }

@@ -12,6 +12,28 @@ import (
 	"time"
 )
 
+// TestCodexWriterConflictIsBusy: when the Codex app owns a thread, the send is
+// refused, not the conversation. The ID stays valid and the error says why.
+func TestCodexWriterConflictIsBusy(t *testing.T) {
+	d, err := Lookup("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, d, "busy")
+	req := h.request(false)
+	req.Resume = "thread-1"
+	o := h.run(req)
+	if !errors.Is(o.result.Err, ErrSessionBusy) {
+		t.Fatalf("Err = %v, want ErrSessionBusy", o.result.Err)
+	}
+	if errors.Is(o.result.Err, ErrSessionInvalid) {
+		t.Fatal("a held writer must not condemn the session ID")
+	}
+	if !strings.Contains(o.result.Err.Error(), "active writer") {
+		t.Fatalf("Err = %v, want the server's message kept", o.result.Err)
+	}
+}
+
 func TestRegistry(t *testing.T) {
 	ids := IDs()
 	if !slices.IsSorted(ids) || !slices.Contains(ids, "claude") || !slices.Contains(ids, "codex") || !slices.Contains(ids, "agy") {

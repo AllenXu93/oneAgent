@@ -91,8 +91,20 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer release()
 	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil)
+	firstCollect := make(chan struct{})
+	service := newConversations(d.sessions, d.db)
+	closeSocket, err := d.serveConversations(ctx, service, firstCollect)
+	if err != nil {
+		return err
+	}
+	defer closeSocket()
 	var loops sync.WaitGroup
-	d.every(ctx, &loops, "collect", syncEvery, d.collect)
+	var first sync.Once
+	d.every(ctx, &loops, "collect", syncEvery, func(ctx context.Context) error {
+		err := d.collect(ctx)
+		first.Do(func() { close(firstCollect) })
+		return errors.Join(err, service.reclaimSettled(ctx))
+	})
 	if d.open != nil {
 		d.every(ctx, &loops, "upload", syncEvery, d.upload)
 		d.every(ctx, &loops, "machine info", machineEvery, d.refreshMachine)
@@ -113,7 +125,7 @@ func SyncOnce(ctx context.Context, opts Options) error {
 	}
 	defer release()
 	// Collection can fail on one file and still have stored the rest, so go on to upload.
-	failures := []error{d.collect(ctx)}
+	failures := []error{d.collect(ctx), newConversations(d.sessions, d.db).reclaimSettled(ctx)}
 	if d.open != nil {
 		failures = append(failures, d.refreshMachine(ctx), d.upload(ctx))
 	}
