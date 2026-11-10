@@ -83,19 +83,36 @@ func workerLogReader(path string, after int64) (io.Reader, func(), error) {
 	return io.MultiReader(bytes.NewReader(data), tail), closeFile, nil
 }
 
+// WorkerLogRevision identifies the input to a reclamation pass. The finalizer
+// can update the turn result without appending another event.
+type WorkerLogRevision struct {
+	Size, LogModified, ResultsModified int64
+}
+
 // ReclaimableWorkerLog cheaply skips a log whose remaining bytes are empty.
-func (m *Manager) ReclaimableWorkerLog(id string) (os.FileInfo, bool) {
-	f, err := os.Open(filepath.Join(m.root, id, "events.jsonl"))
+func (m *Manager) ReclaimableWorkerLog(id string) (WorkerLogRevision, bool) {
+	dir, err := sessionDir(m.root, id)
 	if err != nil {
-		return nil, false
+		return WorkerLogRevision{}, false
+	}
+	f, err := os.Open(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		return WorkerLogRevision{}, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, false
+		return WorkerLogRevision{}, false
 	}
 	_, header, size, err := logOffsets(f)
-	return info, err == nil && size > header
+	if err != nil || size <= header {
+		return WorkerLogRevision{}, false
+	}
+	revision := WorkerLogRevision{Size: size, LogModified: info.ModTime().UnixNano()}
+	if results, err := os.Stat(filepath.Join(dir, "turns.jsonl")); err == nil {
+		revision.ResultsModified = results.ModTime().UnixNano()
+	}
+	return revision, true
 }
 
 // ReclaimWorkerLog moves a contiguous prefix of finished, verified turns into

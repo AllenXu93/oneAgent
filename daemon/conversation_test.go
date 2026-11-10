@@ -84,7 +84,9 @@ func TestConversationCursorSurvivesAdoptionCatchupAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := json.Marshal(session.TurnResult{ID: run.TurnID, Status: session.StatusCompleted, Finished: run.Updated})
+	finished := session.TurnResult{ID: run.TurnID, Status: session.StatusCompleted, Finished: run.Updated,
+		Finalizer: &session.FinalizerRecord{State: session.FinalizerStateExpired}}
+	result, err := json.Marshal(finished)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +105,26 @@ func TestConversationCursorSurvivesAdoptionCatchupAndRestart(t *testing.T) {
 		t.Fatalf("partial collection changed the worker log: %q, %v", data, err)
 	}
 	commit(4, event(7, engine.TypeAssistant, "answer B"))
+	if err = service.reclaimSettled(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !reflect.DeepEqual(data, original) {
+		t.Fatalf("unfinished finalizer changed the worker log: %q, %v", data, err)
+	}
+	finished.Finalizer.State = session.FinalizerStateDone
+	result, err = json.Marshal(finished)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultPath := filepath.Join(dir, "turns.jsonl")
+	if err = os.WriteFile(resultPath, append(result, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Make the test independent of the filesystem timestamp resolution.
+	at := time.Now().Add(time.Second)
+	if err = os.Chtimes(resultPath, at, at); err != nil {
+		t.Fatal(err)
+	}
 	if err = service.reclaimSettled(ctx); err != nil {
 		t.Fatal(err)
 	}

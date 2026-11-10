@@ -288,9 +288,8 @@ func matchedWorkerEvents(events []local.ConversationEvent) map[string]map[int64]
 }
 
 type reclaimCheck struct {
-	tip      int64
-	size     int64
-	modified int64
+	tip int64
+	log session.WorkerLogRevision
 }
 
 func (s *Conversations) reclaimSettled(ctx context.Context) error {
@@ -306,7 +305,7 @@ func (s *Conversations) reclaimSettled(ctx context.Context) error {
 		if run.NativeID == "" || !session.Terminal(run.Status) {
 			continue
 		}
-		info, ok := s.manager.ReclaimableWorkerLog(run.ID)
+		revision, ok := s.manager.ReclaimableWorkerLog(run.ID)
 		if !ok {
 			delete(s.reclaimChecks, run.ID)
 			continue
@@ -316,7 +315,7 @@ func (s *Conversations) reclaimSettled(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
-		check := reclaimCheck{tip: tip, size: info.Size(), modified: info.ModTime().UnixNano()}
+		check := reclaimCheck{tip: tip, log: revision}
 		if tip == 0 || s.reclaimChecks[run.ID] == check {
 			continue
 		}
