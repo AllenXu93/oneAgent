@@ -379,22 +379,12 @@ func exchange(conn net.Conn, req message) (reply, error) {
 // readEvents returns complete events after a byte cursor. Only one worker writes the
 // log at a time, so a line without its newline is an append still in progress.
 func readEvents(path string, after int64, tail int) ([]engine.Event, int64, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) && after == 0 {
-		return []engine.Event{}, 0, nil
-	}
+	reader, closeLog, err := workerLogReader(path, after)
 	if err != nil {
 		return nil, 0, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, 0, err
-	}
-	if after < 0 || after > info.Size() {
-		return nil, 0, fmt.Errorf("cursor out of range: %d", after)
-	}
-	data, err := io.ReadAll(io.NewSectionReader(f, after, info.Size()-after))
+	defer closeLog()
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, 0, err
 	}

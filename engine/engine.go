@@ -217,6 +217,10 @@ var (
 	// ErrInterrupted means the CLI reports the turn as interrupted or cancelled, which
 	// is not a failure of the turn's work.
 	ErrInterrupted = errors.New("engine: turn interrupted")
+	// ErrSessionBusy means another process (the original app or a CLI) is writing the
+	// conversation, so this turn could not start. The session itself is fine; the send
+	// can be retried once that process lets go.
+	ErrSessionBusy = errors.New("engine: session is in use by another writer")
 )
 
 // interrupted marks a CLI's report of an interrupted turn without changing its message.
@@ -232,6 +236,20 @@ type sessionInvalid struct{ error }
 func (e sessionInvalid) Unwrap() error { return e.error }
 
 func (sessionInvalid) Is(target error) bool { return target == ErrSessionInvalid }
+
+// sessionBusy marks a writer conflict without changing its message.
+type sessionBusy struct{ error }
+
+func (e sessionBusy) Unwrap() error { return e.error }
+
+func (sessionBusy) Is(target error) bool { return target == ErrSessionBusy }
+
+// IsWriterConflict reports whether a transcript error says another process already
+// writes this conversation. An error event carries text, not the original error
+// value, so the message is the only signal a host has.
+func IsWriterConflict(text string) bool {
+	return strings.Contains(text, "already has an active writer")
+}
 
 // SteerMode says what happens to input sent while a turn runs.
 type SteerMode string

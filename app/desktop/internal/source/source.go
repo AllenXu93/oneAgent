@@ -1,0 +1,174 @@
+// Package source supplies the desktop with real oneAgent sessions. The desktop
+// reads through this interface so the interface can be replaced in tests and so
+// the UI never learns where a session lives: a managed session on this machine,
+// a collected one, or one on another machine.
+package source
+
+import (
+	"context"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/engine"
+)
+
+// Source is everything the window needs from the session stores.
+type Source interface {
+	// List returns the sessions the sidebar shows, newest first.
+	List(ctx context.Context) ([]model.Session, error)
+	// Events returns one session's raw events in transcript order.
+	Events(ctx context.Context, key string) ([]engine.Event, error)
+	// Send adds a message to a session and returns the key whose events carry
+	// the turn. A collected session is adopted as a managed one, so that key is
+	// not always the key that was sent to.
+	Send(ctx context.Context, req SendRequest) (SendResult, error)
+	// Steer moves a message that is queued for a later turn into the turn that
+	// is running now.
+	Steer(ctx context.Context, key, turnID string) (SendResult, error)
+	// RemoveQueued takes a message that is still waiting behind the running
+	// turn out of the queue. The window uses it to edit or delete the message.
+	RemoveQueued(ctx context.Context, key, turnID string) error
+	// CancelTurn ends the turn that is running now. Messages queued behind it
+	// stay queued and run next; the session stays usable.
+	CancelTurn(ctx context.Context, key, turnID string) error
+	// Fork branches a session into a new managed one and starts it with prompt.
+	// The source session is left untouched.
+	Fork(ctx context.Context, key, prompt string) (SendResult, error)
+	// Rename changes a session's title. A managed session keeps the name;
+	// a collected one is renamed in the desktop's own preferences.
+	Rename(ctx context.Context, key, name string) error
+	// SetArchived hides or shows a session through the CLI's own stores, so
+	// the answer holds outside this window too.
+	SetArchived(ctx context.Context, key string, archived bool) error
+	// SetPinned keeps a session at the top of its sidebar group.
+	SetPinned(ctx context.Context, key string, pinned bool) error
+	// MarkRead records that the window has seen the session up to at.
+	MarkRead(ctx context.Context, key string, at time.Time) error
+	// Theme is the window's chosen color palette, empty for the default. It
+	// belongs to the window rather than to any session.
+	Theme(ctx context.Context) string
+	// SetTheme remembers a color palette for the next launch.
+	SetTheme(ctx context.Context, name string) error
+	// Engines lists the agent CLIs installed on this machine, with the models
+	// and reasoning efforts each one accepts. The new-conversation window
+	// offers them before any session exists.
+	Engines(ctx context.Context) ([]EngineInfo, error)
+	// NewSession starts a managed session with its first message, in dir or
+	// in a registered workspace, and returns the key that carries it.
+	NewSession(ctx context.Context, req NewSessionRequest) (SendResult, error)
+	// Workspaces returns this machine's registered workspaces.
+	Workspaces(ctx context.Context) ([]Workspace, error)
+	// CreateWorkspace registers path as a named workspace.
+	CreateWorkspace(ctx context.Context, name, path string) error
+	// RenameWorkspace changes a workspace's name.
+	RenameWorkspace(ctx context.Context, oldName, newName string) error
+	// RemoveWorkspace unregisters a workspace; its sessions stay.
+	RemoveWorkspace(ctx context.Context, name string) error
+	// Refresh collects this machine's CLI files into the local store. It is a
+	// no-op for sources with nothing to collect.
+	Refresh(ctx context.Context)
+	// Status describes where the data comes from, for the sidebar footer.
+	Status() string
+	// Close releases the stores.
+	Close()
+}
+
+// SendRequest is one message from the composer. Model and Effort are empty
+// when the user did not change them.
+type SendRequest struct {
+	Key    string
+	Text   string
+	Model  string
+	Effort string
+	// Images are local image paths that belong to this turn only.
+	Images []string
+	// Queue asks for a turn of its own when one is already running, rather
+	// than joining it. The window offers steering the queued message after.
+	Queue bool
+}
+
+// Workspace is one named directory registered on this machine.
+type Workspace struct {
+	Name string
+	Path string
+}
+
+// SendResult names the session that now carries the turn and how the message
+// was accepted: started, queued or steered on this machine, or a remote
+// command's receipt.
+type SendResult struct {
+	Key    string
+	Mode   string
+	TurnID string
+}
+
+// EngineInfo is one installed agent CLI and what it can start with. Models and
+// Efforts are empty when the CLI did not say, which leaves the CLI's own
+// default in charge.
+type EngineInfo struct {
+	ID           string
+	Name         string
+	Models       []string
+	DefaultModel string
+	Efforts      []string
+}
+
+// NewSessionRequest is the new-conversation window's first message, with the
+// directory or workspace and the choices the user made. Model and Effort are
+// empty for the CLI's default.
+type NewSessionRequest struct {
+	Engine    string
+	Dir       string
+	Workspace string
+	Text      string
+	Model     string
+	Effort    string
+}
+
+// failed is a Source whose stores could not be opened. The window renders the
+// error instead of exiting, so a missing database is visible.
+type failed struct{ err error }
+
+// Failed returns a Source that reports err from every call.
+func Failed(err error) Source { return failed{err: err} }
+
+func (f failed) List(context.Context) ([]model.Session, error) { return nil, f.err }
+func (f failed) Events(context.Context, string) ([]engine.Event, error) {
+	return nil, f.err
+}
+func (f failed) Send(context.Context, SendRequest) (SendResult, error) {
+	return SendResult{}, f.err
+}
+func (f failed) Steer(context.Context, string, string) (SendResult, error) {
+	return SendResult{}, f.err
+}
+func (f failed) RemoveQueued(context.Context, string, string) error { return f.err }
+func (f failed) CancelTurn(context.Context, string, string) error   { return f.err }
+func (f failed) Fork(context.Context, string, string) (SendResult, error) {
+	return SendResult{}, f.err
+}
+func (f failed) Rename(context.Context, string, string) error { return f.err }
+func (f failed) SetArchived(context.Context, string, bool) error {
+	return f.err
+}
+func (f failed) SetPinned(context.Context, string, bool) error { return f.err }
+func (f failed) MarkRead(context.Context, string, time.Time) error {
+	return f.err
+}
+func (f failed) Theme(context.Context) string           { return "" }
+func (f failed) SetTheme(context.Context, string) error { return f.err }
+func (f failed) Engines(context.Context) ([]EngineInfo, error) {
+	return nil, f.err
+}
+func (f failed) NewSession(context.Context, NewSessionRequest) (SendResult, error) {
+	return SendResult{}, f.err
+}
+func (f failed) Workspaces(context.Context) ([]Workspace, error) {
+	return nil, f.err
+}
+func (f failed) CreateWorkspace(context.Context, string, string) error { return f.err }
+func (f failed) RenameWorkspace(context.Context, string, string) error { return f.err }
+func (f failed) RemoveWorkspace(context.Context, string) error         { return f.err }
+func (f failed) Refresh(context.Context)                               {}
+func (f failed) Status() string                                        { return "无法读取数据: " + f.err.Error() }
+func (f failed) Close()                                                {}

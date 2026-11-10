@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
 )
@@ -55,7 +56,7 @@ func readView(chat, full bool) (session.View, error) {
 // followCommand streams a session's transcript until it reaches a terminal status.
 func followCommand(opts *options) *cobra.Command {
 	var after int64
-	var all, chat, full, raw bool
+	var all, chat, full, raw, keepOpen, deltas bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "follow S",
@@ -69,6 +70,54 @@ func followCommand(opts *options) *cobra.Command {
 			}
 			if raw && !opts.json {
 				return errors.New("--raw needs --json")
+			}
+			if deltas && !raw {
+				return errors.New("--deltas needs --raw --json")
+			}
+			if after <= 0 || after >= daemon.ConversationCursorBase {
+				ctx := cmd.Context()
+				var cancel context.CancelFunc
+				if timeout > 0 {
+					ctx, cancel = context.WithTimeout(ctx, timeout)
+					defer cancel()
+				}
+				client, err := localConversations(ctx, opts)
+				if err != nil {
+					if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", timeout)}
+					}
+					return err
+				}
+				defer client.Close()
+				lastCursor := max(0, after)
+				err = client.Follow(ctx, daemon.ConversationFollow{
+					ConversationRead: daemon.ConversationRead{ID: args[0], After: max(0, after), View: view, Raw: raw},
+					LatestTurn:       after < 0 && !all,
+					UntilIdle:        !keepOpen,
+				}, func(update daemon.ConversationUpdate) error {
+					if err := printUnifiedFollow(update, view, opts, stdout); err != nil {
+						return err
+					}
+					lastCursor = update.Next
+					if !update.Done {
+						return nil
+					}
+					if opts.json {
+						if err := output(map[string]any{"session": update.Session, "status": update.Status, "next_cursor": update.Next}, opts, stdout); err != nil {
+							return err
+						}
+					} else {
+						fmt.Fprintf(stdout, "-- status=%s next_cursor=%d\n", update.Status, update.Next)
+					}
+					return exitFor(update.Status)
+				})
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s (next_cursor=%d)", timeout, lastCursor)}
+				}
+				return err
+			}
+			if deltas {
+				return errors.New("--deltas needs a unified cursor; omit --after to restart")
 			}
 			manager, err := newManager(opts, false)
 			if err != nil {
@@ -132,6 +181,8 @@ func followCommand(opts *options) *cobra.Command {
 	flags := cmd.Flags()
 	flags.Int64Var(&after, "after", -1, "start after this cursor")
 	flags.BoolVar(&all, "all", false, "start at the first event")
+	flags.BoolVar(&keepOpen, "keep-open", false, "keep following a managed conversation between turns")
+	flags.BoolVar(&deltas, "deltas", false, "include transient worker text deltas (requires --raw --json)")
 	flags.BoolVar(&chat, "chat", false, "only the conversation")
 	flags.BoolVar(&full, "full", false, "everything, not clipped")
 	flags.BoolVar(&raw, "raw", false, "print raw events as JSON")
@@ -147,6 +198,21 @@ func lastTurnStart(events []engine.Event) int {
 		}
 	}
 	return 0
+}
+
+// printUnifiedFollow adds a checkpoint to the last event in a delivered page.
+func printUnifiedFollow(update daemon.ConversationUpdate, view session.View, opts *options, stdout io.Writer) error {
+	if !opts.json || len(update.Events) == 0 {
+		return printFollowEvents(update.Events, view, opts, stdout)
+	}
+	last := len(update.Events) - 1
+	if err := printFollowEvents(update.Events[:last], view, opts, stdout); err != nil {
+		return err
+	}
+	return output(struct {
+		engine.Event
+		Next int64 `json:"next_cursor"`
+	}{update.Events[last], update.Next}, opts, stdout)
 }
 
 // printFollowEvents prints one page of events in the selected output format.
@@ -186,7 +252,10 @@ func waitCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id := args[0]
+			id, err := manager.ManagedConversationID(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
 			deadline := time.Time{}
 			if timeout > 0 {
 				deadline = time.Now().Add(timeout)

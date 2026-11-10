@@ -59,6 +59,10 @@ const ReasonInputRequired = "input_required"
 // host gave it. The session itself stays usable.
 const ReasonTimeout = "timeout"
 
+// ReasonBusy is the IncompleteReason of a turn that could not start because another
+// process holds the conversation's writer. The session itself stays usable.
+const ReasonBusy = "busy"
+
 // CollectedStatus is the status of a session that oneagent does not run, from the state
 // its CLI's driver read from the file and how long ago the file changed. An open
 // conversation is in progress only while the file is fresh, so in_progress and
@@ -149,7 +153,8 @@ type Session struct {
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
 	// ManagedID is set when oneagent runs the session.
-	ManagedID string `json:"managed_id,omitempty"`
+	ManagedID      string `json:"managed_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
 	// State is what the driver read from the file; see engine.SessionMeta.
 	State  string `json:"state,omitempty"`
 	Status string `json:"status"`
@@ -165,6 +170,20 @@ type Session struct {
 	// Labels are the host's own metadata on a managed session, such as its agent ID and
 	// the session's purpose. Collected sessions have none.
 	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// ApplyManagedStatus combines a managed attempt with the native conversation.
+// A rejected send says nothing about the other writer's live turn.
+func (s *Session) ApplyManagedStatus(status, reason string, now time.Time) {
+	s.Status, s.IncompleteReason = status, reason
+	if status != StatusIncomplete || reason != ReasonBusy {
+		return
+	}
+	nativeStatus := CollectedStatus(s.State, s.Updated, now)
+	nativeReason := CollectedReason(s.State, s.Updated, now)
+	if nativeStatus == StatusInProgress || nativeReason == ReasonInputRequired {
+		s.Status, s.IncompleteReason = nativeStatus, nativeReason
+	}
 }
 
 // IsActive reports whether the session is running or waiting for an answer. An incomplete
@@ -388,7 +407,7 @@ func (c Command) RequiredVersion() int {
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
 	Version int    `json:"version,omitempty"`
-	Kind    string `json:"kind"` // run, send, compact, stop
+	Kind    string `json:"kind"` // run, send, steer, remove, cancel, compact, stop, archive
 	Engine  string `json:"engine,omitempty"`
 	CWD     string `json:"cwd,omitempty"`
 	Model   string `json:"model,omitempty"`
@@ -400,9 +419,18 @@ type Command struct {
 	Prompt  string `json:"prompt,omitempty"`
 	// Workspace, CreateWorkspace and Worktree mirror the new flags. A workspace
 	// registry belongs to one machine, so the other machine resolves the name.
-	Workspace       string `json:"workspace,omitempty"`
-	CreateWorkspace string `json:"create_workspace,omitempty"`
-	Worktree        string `json:"worktree,omitempty"`
-	ID              string `json:"id,omitempty"`
-	Text            string `json:"text,omitempty"`
+	Workspace       string   `json:"workspace,omitempty"`
+	CreateWorkspace string   `json:"create_workspace,omitempty"`
+	Worktree        string   `json:"worktree,omitempty"`
+	ID              string   `json:"id,omitempty"`
+	Text            string   `json:"text,omitempty"`
+	Images          []string `json:"images,omitempty"`
+	// Queue asks a send for a turn of its own instead of joining the running
+	// one; TurnID names the queued turn a steer moves into that turn.
+	Queue  bool   `json:"queue,omitempty"`
+	TurnID string `json:"turn_id,omitempty"`
+	// NativeID names a collected session for a command that has no managed ID,
+	// such as archive. Archived is the new state for that kind.
+	NativeID string `json:"native_id,omitempty"`
+	Archived bool   `json:"archived,omitempty"`
 }

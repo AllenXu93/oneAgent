@@ -174,6 +174,7 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 		ToolUseID string          `json:"tool_use_id"`
 		Content   json.RawMessage `json:"content"`
 		IsError   bool            `json:"is_error"`
+		Source    json.RawMessage `json:"source"`
 	}
 	if json.Unmarshal(content, &blocks) != nil {
 		return nil
@@ -182,7 +183,28 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
-			events = append(events, text(block.Text)...)
+			for _, e := range text(block.Text) {
+				if n := len(events); n > 0 && events[n-1].Type == e.Type && strings.Contains(events[n-1].Text, "![图片]") {
+					events[n-1].Text += e.Text
+				} else {
+					events = append(events, e)
+				}
+			}
+		case "image":
+			raw, _ := json.Marshal(struct {
+				Type   string          `json:"type"`
+				Source json.RawMessage `json:"source"`
+			}{"image", block.Source})
+			image := flexibleText(raw)
+			role := TypeAssistant
+			if kind == "user" {
+				role = TypeUser
+			}
+			if n := len(events); n > 0 && events[n-1].Type == role {
+				events[n-1].Text += image
+			} else {
+				events = append(events, Event{Type: role, Text: image})
+			}
 		case "thinking":
 			if block.Thinking != "" {
 				events = append(events, Event{Type: TypeThinking, Text: block.Thinking})

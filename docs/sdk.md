@@ -292,6 +292,8 @@ cursor = page.Next
 - 实时 `tool_use` 已带 `Summary`（一行摘要）和 `Kind`（`shell`、`read`、`write`、`edit`、`search`、`web`、`task`、`other`），宿主不用维护各 CLI 的工具名对照表。`Kind` 由各驱动按自己 CLI 的工具名映射（可选接口 `engine.ToolKinder`），公共的 `engine.ToolKind` 只处理在各 CLI 里含义相同的名字；`run`、`create`、`find` 这类歧义名由知道自身 CLI 含义的驱动映射（例如 agy 的 `run`/`run_command` 是 shell，pi 的 `find` 是 search），公共表不猜。`tool_result` 不带 `Kind`，宿主用 `CallID` 关联到对应的 `tool_use`。
 - `Event.Raw` 只用于调试。多行合成的事件（例如 agy 拼接的回复）没有唯一的来源行，`Raw` 为空；宿主不应解析它。
 
+宿主需要读取整段会话（含原生历史和托管实时事件）时，调用 `daemon.OpenConversations`，并使用返回对象的 `Read` 和 `Follow`。它们接受同一个会话 ID 和 `next_cursor`，并复用本机 SQLite。用完后调用 `Close`。下文的 `Manager.Follow` 仍可按托管轮次追踪执行，用于已有的 worker 恢复流程。
+
 ### 8.1 实时订阅：`Follow`
 
 轮询 `Read` 适合对账，不适合“正在输入”。`Follow` 先补发 `After` 之后的持久化事件，再持续推送新事件；通道在 `ctx` 结束时关闭，指定 `TurnID` 时在这一轮结束（结果已保存）后关闭。

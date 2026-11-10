@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -77,8 +76,19 @@ func (m *Manager) Follow(ctx context.Context, p FollowParams) (<-chan FollowItem
 		return nil, err
 	}
 	path := filepath.Join(dir, "events.jsonl")
-	if info, err := os.Stat(path); err == nil && p.After > info.Size() {
-		return nil, fail(ErrInvalid, "cursor out of range: %d", p.After)
+	if p.After > 0 {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		base, header, size, err := logOffsets(f)
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		if p.After > base+size-header {
+			return nil, fail(ErrInvalid, "cursor out of range: %d", p.After)
+		}
 	}
 	followCtx, cancel := context.WithCancel(ctx)
 	// sent is the cursor of the last persistent item handed to the host. A delta
@@ -264,22 +274,12 @@ func turnOver(root, id, turnID string) bool { return hasTurnResult(root, id, tur
 // line without its newline is an append still in progress and is left for the next
 // call.
 func readTail(path string, after int64) ([]engine.Event, []int64, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) && after == 0 {
-		return nil, nil, nil
-	}
+	log, closeLog, err := workerLogReader(path, after)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, nil, err
-	}
-	if after < 0 || after > info.Size() {
-		return nil, nil, fmt.Errorf("cursor out of range: %d", after)
-	}
-	reader := bufio.NewReader(io.NewSectionReader(f, after, info.Size()-after))
+	defer closeLog()
+	reader := bufio.NewReader(log)
 	var events []engine.Event
 	var ends []int64
 	offset := after

@@ -96,13 +96,7 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 	switch m.Role {
 	case "user":
 		meta.State = StateOpen
-		var text []string
-		for _, block := range piBlocks(m.Content) {
-			if block.Type == "text" {
-				text = append(text, block.Text)
-			}
-		}
-		if joined := strings.Join(text, ""); strings.TrimSpace(joined) != "" {
+		if joined := flexibleText(m.Content); strings.TrimSpace(joined) != "" {
 			return []Event{{Type: TypeUser, Text: joined}}, at
 		}
 	case "assistant":

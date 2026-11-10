@@ -199,23 +199,24 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			Type string `json:"type"`
 			CWD  string `json:"cwd"`
 			// A session_meta payload names the session this file was forked from.
-			ForkedFromID string `json:"forked_from_id"`
-			Model        string `json:"model"`
-			Effort       string `json:"effort"`
-			Role         string `json:"role"`
-			Content      []struct {
-				Text string `json:"text"`
-			} `json:"content"`
+			ForkedFromID string          `json:"forked_from_id"`
+			Model        string          `json:"model"`
+			Effort       string          `json:"effort"`
+			Role         string          `json:"role"`
+			Content      json.RawMessage `json:"content"`
 			// Summary is the reasoning text on response_items, but turn_context
 			// writes "summary": "auto": one string, not an array. A type mismatch
 			// would fail the whole line's unmarshal and lose the row's model and
 			// cwd, so both shapes decode.
-			Summary   textParts       `json:"summary"`
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-			Input     json.RawMessage `json:"input"`
-			CallID    string          `json:"call_id"`
-			Output    json.RawMessage `json:"output"`
+			Summary      textParts       `json:"summary"`
+			Name         string          `json:"name"`
+			Arguments    json.RawMessage `json:"arguments"`
+			Input        json.RawMessage `json:"input"`
+			CallID       string          `json:"call_id"`
+			Output       json.RawMessage `json:"output"`
+			Result       string          `json:"result"`
+			SavedPath    string          `json:"saved_path"`
+			OutputFormat string          `json:"output_format"`
 			// A token_count event carries the CLI's own accounting: totals
 			// accumulate over the session, last is the newest model call.
 			Info *struct {
@@ -268,11 +269,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	}
 	switch p.Type {
 	case "message":
-		var text strings.Builder
-		for _, block := range p.Content {
-			text.WriteString(block.Text)
-		}
-		value := text.String()
+		value := flexibleText(p.Content)
 		switch {
 		case value == "":
 		case p.Role == "assistant":
@@ -284,6 +281,21 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 				meta.State = StateOpen
 			}
 			return events, at
+		}
+	case "image_generation_call":
+		value := p.SavedPath
+		if value == "" && p.Result != "" {
+			value = p.Result
+			if !strings.HasPrefix(value, "data:") && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "https://") {
+				format := firstNonEmpty(p.OutputFormat, "png")
+				if format == "jpg" {
+					format = "jpeg"
+				}
+				value = "data:image/" + format + ";base64," + value
+			}
+		}
+		if value != "" {
+			return []Event{{Type: TypeAssistant, Text: imageMarkdown(value)}}, at
 		}
 	case "reasoning":
 		// Only the summary is readable; the reasoning itself is encrypted and dropped.

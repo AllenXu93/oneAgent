@@ -120,7 +120,7 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	if _, err = db.Exec(schema); err != nil {
+	if _, err = db.Exec(schema + conversationSchema + workerArchiveSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -342,6 +342,9 @@ func forget(ctx context.Context, tx *sql.Tx, key Key) error {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM events WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID); err != nil {
+		return err
+	}
+	if err = clearCollectedConversation(ctx, tx, key); err != nil {
 		return err
 	}
 	if stored {
@@ -616,6 +619,39 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		}
 	}
 	return events, next, nil
+}
+
+// LastEvents returns the time of each key's newest stored event. A session
+// file's modification time also moves for writes that are not conversation,
+// such as metadata or summaries, so callers that need real activity use this
+// instead of Step.Updated. Keys without events are absent from the map.
+func (s *Store) LastEvents(ctx context.Context, keys []Key) (map[Key]time.Time, error) {
+	out := make(map[Key]time.Time, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	stmt, err := s.db.PrepareContext(ctx, `SELECT COALESCE(MAX(ts), 0) FROM events WHERE engine = ? AND native_id = ?`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// One key can be asked for twice when a caller merges sources.
+		if _, done := out[key]; done {
+			continue
+		}
+		var ts int64
+		if err = stmt.QueryRowContext(ctx, key.Engine, key.NativeID).Scan(&ts); err != nil {
+			return nil, err
+		}
+		if ts != 0 {
+			out[key] = fromNano(ts)
+		}
+	}
+	return out, nil
 }
 
 // Delete is a remote delete waiting in the outbox.

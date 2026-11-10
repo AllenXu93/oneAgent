@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/session"
@@ -138,10 +139,21 @@ func newCommand(opts *options) *cobra.Command {
 			}
 			// new only launches: the text output is the id, so it can be used as
 			// id=$(oneagent new ...). Progress and results have their own commands.
-			if opts.json {
-				return output(withoutEnv(started), opts, stdout)
+			id := started.ID
+			if params.Resume != "" && !params.Fork {
+				c, err := manager.Conversation(cmd.Context(), started.ID)
+				if err != nil {
+					return err
+				}
+				id = c.ID
 			}
-			fmt.Fprintln(stdout, started.ID)
+			if opts.json {
+				return output(struct {
+					session.Session
+					ConversationID string `json:"conversation_id"`
+				}{withoutEnv(started), id}, opts, stdout)
+			}
+			fmt.Fprintln(stdout, id)
 			return nil
 		},
 	}
@@ -388,6 +400,9 @@ func printSessionRows(rows []store.Session, total int, all, archived, remote boo
 		if s.ManagedID != "" {
 			id = s.ManagedID
 		}
+		if !remote && s.ConversationID != "" {
+			id = s.ConversationID
+		}
 		name := shortenWidth(firstNonEmpty(s.Title, id), 40)
 		row := []string{name, s.Status, s.Engine}
 		if hasWorkspace {
@@ -492,14 +507,26 @@ func readCommand(opts *options) *cobra.Command {
 			if remote {
 				return readRemote(id, after, limit, view, raw, opts, stdout)
 			}
-			if store.IsLocalRef(id) {
-				return readLocal(id, after, limit, view, raw, opts, stdout, stderr)
+			var got store.Transcript
+			var err error
+			if after > 0 && after < daemon.ConversationCursorBase {
+				// Old scripts may still have a source-specific cursor.
+				if store.IsLocalRef(id) {
+					return readLocal(id, after, limit, view, raw, opts, stdout, stderr)
+				}
+				manager, openErr := newManager(opts, false)
+				if openErr != nil {
+					return openErr
+				}
+				got, err = manager.Read(cmd.Context(), session.ReadParams{ID: id, After: after, Tail: limit, View: view, Raw: raw})
+			} else {
+				client, openErr := localConversations(cmd.Context(), opts)
+				if openErr != nil {
+					return openErr
+				}
+				defer client.Close()
+				got, err = client.Read(cmd.Context(), daemon.ConversationRead{ID: id, After: after, Tail: limit, View: view, Raw: raw})
 			}
-			manager, err := newManager(opts, false)
-			if err != nil {
-				return err
-			}
-			got, err := manager.Read(context.Background(), session.ReadParams{ID: id, After: after, Tail: limit, View: view, Raw: raw})
 			if err != nil {
 				return err
 			}
@@ -570,11 +597,15 @@ func sendCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sent, err := manager.Send(context.Background(), params)
+			params.ID, err = manager.ManagedConversationID(cmd.Context(), params.ID)
 			if err != nil {
 				return err
 			}
-			return printReceipt(sent.ID, sent.Mode, opts, stdout, sent)
+			sent, err := manager.Send(cmd.Context(), params)
+			if err != nil {
+				return err
+			}
+			return printReceipt(args[0], sent.Mode, opts, stdout, sent)
 		},
 	}
 	flags := cmd.Flags()
@@ -626,8 +657,12 @@ func setCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			changed, err := manager.Set(context.Background(), session.SetParams{
-				ID: args[0], Name: name, Model: model, Effort: effort, Labels: labels,
+			id, err := manager.ManagedConversationID(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			changed, err := manager.Set(cmd.Context(), session.SetParams{
+				ID: id, Name: name, Model: model, Effort: effort, Labels: labels,
 			})
 			if err != nil {
 				return err
@@ -660,7 +695,11 @@ func compactCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			queued, err := manager.Compact(context.Background(), id)
+			id, err = manager.ManagedConversationID(cmd.Context(), id)
+			if err != nil {
+				return err
+			}
+			queued, err := manager.Compact(cmd.Context(), id)
 			if err != nil {
 				return err
 			}
@@ -687,7 +726,11 @@ func stopCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			stopped, err := manager.Stop(context.Background(), id)
+			id, err = manager.ManagedConversationID(cmd.Context(), id)
+			if err != nil {
+				return err
+			}
+			stopped, err := manager.Stop(cmd.Context(), id)
 			if err != nil {
 				return err
 			}

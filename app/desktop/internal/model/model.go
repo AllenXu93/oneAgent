@@ -1,0 +1,142 @@
+// Package model holds the values the desktop renders. It is deliberately
+// free of UI and storage code: data sources fill these values, and the view
+// only reads them.
+package model
+
+import "time"
+
+// Session is one row of the session tree.
+type Session struct {
+	Key              string    `json:"key"`
+	ManagedID        string    `json:"managed_id,omitempty"`
+	Address          string    `json:"address,omitempty"`
+	Engine           string    `json:"engine"`
+	Title            string    `json:"title"`
+	CWD              string    `json:"cwd"`
+	Workspace        string    `json:"workspace,omitempty"`
+	Machine          string    `json:"machine,omitempty"`
+	Status           string    `json:"status"`
+	IncompleteReason string    `json:"incomplete_reason,omitempty"`
+	Model            string    `json:"model,omitempty"`
+	Effort           string    `json:"effort,omitempty"`
+	Updated          time.Time `json:"updated_at"`
+	Active           bool      `json:"active"`
+	Archived         bool      `json:"archived,omitempty"`
+	// Pinned keeps a session at the top of its group. It is the desktop's own
+	// preference, not something the session stores.
+	Pinned bool `json:"pinned,omitempty"`
+	// Unread says the session changed since the window last read it. The
+	// agent CLIs have no read state, so the window keeps its own.
+	Unread bool `json:"unread,omitempty"`
+	// Remote says the session belongs to another machine, whose daemon may
+	// take a few seconds to upload what a turn just produced.
+	Remote bool `json:"remote,omitempty"`
+}
+
+// CostSummary is a session's or a turn's token and money roll-up.
+type CostSummary struct {
+	CostUSD    float64      `json:"cost_usd"`
+	Unpriced   []string     `json:"unpriced,omitempty"`
+	Input      int64        `json:"input"`
+	Output     int64        `json:"output"`
+	CacheRead  int64        `json:"cache_read"`
+	CacheWrite int64        `json:"cache_write"`
+	ByModel    []ModelUsage `json:"by_model,omitempty"`
+}
+
+// ModelUsage is one model's share of a cost summary.
+type ModelUsage struct {
+	Model      string  `json:"model"`
+	Input      int64   `json:"input"`
+	Output     int64   `json:"output"`
+	CacheRead  int64   `json:"cache_read"`
+	CacheWrite int64   `json:"cache_write"`
+	CostUSD    float64 `json:"cost_usd"`
+	Unpriced   bool    `json:"unpriced,omitempty"`
+}
+
+// Detail is one session's structured conversation.
+type Detail struct {
+	Session Session     `json:"session"`
+	Turns   []*Turn     `json:"turns"`
+	Cost    CostSummary `json:"cost"`
+	// Raw is a compact event log, for the raw view.
+	Raw string `json:"raw,omitempty"`
+}
+
+// Turn is one user message and everything the agent did for it.
+type Turn struct {
+	ID       string      `json:"id,omitempty"`
+	Index    int         `json:"index"`
+	Status   string      `json:"status"`
+	Model    string      `json:"model,omitempty"`
+	Effort   string      `json:"effort,omitempty"`
+	Started  time.Time   `json:"started_at,omitzero"`
+	Finished time.Time   `json:"finished_at,omitzero"`
+	Cost     CostSummary `json:"cost"`
+	Blocks   []*Block    `json:"blocks"`
+	// Open is view state: the intermediate steps expanded. A finished turn
+	// otherwise shows only the prompt and the final reply.
+	Open bool `json:"open,omitempty"`
+}
+
+// Block kinds.
+const (
+	BlockUser      = "user"
+	BlockAssistant = "assistant"
+	BlockThinking  = "thinking"
+	BlockTool      = "tool"
+	BlockNotice    = "notice"
+	BlockError     = "error"
+)
+
+// Block is one rendered item inside a turn.
+type Block struct {
+	Kind      string    `json:"kind"`
+	Time      time.Time `json:"ts"`
+	Text      string    `json:"text,omitempty"`
+	Streaming bool      `json:"streaming,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	// Open is view state: a thinking block or a tool's output expanded.
+	Open bool  `json:"open,omitempty"`
+	Tool *Tool `json:"tool,omitempty"`
+}
+
+// Tool is a tool call and, once it lands, its result.
+type Tool struct {
+	CallID  string `json:"call_id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"` // shell | read | write | edit | search | web | task | other
+	Summary string `json:"summary"`
+	Status  string `json:"status"` // pending | ok | failed
+
+	Command     string `json:"command,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Pattern     string `json:"pattern,omitempty"`
+	OldText     string `json:"old_text,omitempty"`
+	NewText     string `json:"new_text,omitempty"`
+	Input       string `json:"input,omitempty"`
+	Output      string `json:"output,omitempty"`
+	OutputBytes int    `json:"output_bytes,omitempty"`
+	IsError     bool   `json:"is_error,omitempty"`
+
+	// Open is view state: the tool's output or parameters expanded.
+	Open bool `json:"open,omitempty"`
+}
+
+// HasDiff reports whether the tool can show a text diff.
+func (t *Tool) HasDiff() bool {
+	return (t.Kind == ToolEdit || t.Kind == ToolWrite) && (t.OldText != "" || t.NewText != "")
+}
+
+// Tool kinds, matching engine.ToolKind.
+const (
+	ToolShell  = "shell"
+	ToolRead   = "read"
+	ToolWrite  = "write"
+	ToolEdit   = "edit"
+	ToolSearch = "search"
+	ToolWeb    = "web"
+	ToolTask   = "task"
+	ToolOther  = "other"
+)

@@ -1,0 +1,172 @@
+//go:build darwin || linux
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
+)
+
+func TestConversationCursorSurvivesAdoptionCatchupAndRestart(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	m, err := session.NewManager(session.Options{StateDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := local.Open(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	key := local.Key{Engine: "codex", NativeID: "thread"}
+	base := time.Now().UTC().Add(-time.Minute)
+	event := func(n int, kind, text string) engine.Event {
+		return engine.Event{Time: base.Add(time.Duration(n) * time.Second), Type: kind, Text: text}
+	}
+	commit := func(offset int64, events ...engine.Event) {
+		t.Helper()
+		var batch []store.Event
+		for i, event := range events {
+			batch = append(batch, store.Event{Offset: offset + int64(i), Event: event})
+		}
+		if err := db.Commit(ctx, key, local.Step{Complete: true, Events: batch, Meta: engine.SessionMeta{CWD: "/repo"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const ref = "codex:thread"
+	commit(1, event(0, engine.TypeUser, "A"), event(1, engine.TypeAssistant, "answer A"))
+	service := newConversations(m, db)
+	before, err := service.Read(ctx, ConversationRead{ID: ref, Raw: true})
+	if err != nil || before.Session != ref || len(before.Events) != 2 {
+		t.Fatalf("native history = %+v, %v", before, err)
+	}
+	b := event(3, engine.TypeUser, "B")
+	replyB := event(5, engine.TypeAssistant, "answer B")
+	b.TurnID, replyB.TurnID = "turn_B", "turn_B"
+	const managed = "1234567890abcdef12345678"
+	dir := filepath.Join(root, managed)
+	if err = os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := session.Session{ID: managed, Engine: key.Engine, NativeID: key.NativeID, ResumedFrom: key.NativeID,
+		Status: session.StatusCompleted, TurnID: "turn_B", Created: b.Time, Updated: replyB.Time.Add(time.Second)}
+	raw, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "metadata.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.Create(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []engine.Event{b, replyB} {
+		if err = json.NewEncoder(log).Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log.Close()
+	path := filepath.Join(dir, "events.jsonl")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := json.Marshal(session.TurnResult{ID: run.TurnID, Status: session.StatusCompleted, Finished: run.Updated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "turns.jsonl"), append(result, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := service.Read(ctx, ConversationRead{ID: managed, After: before.Next, Raw: true})
+	if err != nil || pending.Session != ref || !reflect.DeepEqual(texts(pending.Events), []string{"B", "answer B"}) {
+		t.Fatalf("worker tail = %+v, %v", pending, err)
+	}
+	commit(3, event(4, engine.TypeUser, "B"))
+	if err = service.reclaimSettled(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !reflect.DeepEqual(data, original) {
+		t.Fatalf("partial collection changed the worker log: %q, %v", data, err)
+	}
+	commit(4, event(7, engine.TypeAssistant, "answer B"))
+	if err = service.reclaimSettled(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || len(data) >= len(original) {
+		t.Fatalf("complete turn was not reclaimed: %q, %v", data, err)
+	}
+	_, offsets, err := m.WorkerEvents(managed, 0)
+	if err != nil || len(offsets) != 2 || offsets[1] != int64(len(original)) {
+		t.Fatalf("legacy offsets changed after reclamation: %v, %v", offsets, err)
+	}
+	legacy, err := m.Read(ctx, session.ReadParams{ID: managed, After: offsets[0], Raw: true})
+	if err != nil || legacy.Next != offsets[1] || !reflect.DeepEqual(texts(legacy.Events), []string{"answer B"}) {
+		t.Fatalf("legacy read after reclamation: %+v, %v", legacy, err)
+	}
+	legacyCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	stream, err := m.Follow(legacyCtx, session.FollowParams{ID: managed, After: offsets[0], TurnID: run.TurnID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case item := <-stream:
+		if item.Err != nil || item.Event.Text != "answer B" || item.Cursor != offsets[1] {
+			t.Fatalf("legacy follow after reclamation: %+v", item)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("legacy follow blocked on archived bytes")
+	}
+	stop()
+	db.Close()
+	db, err = local.Open(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	service = newConversations(m, db)
+	catchup, err := service.Read(ctx, ConversationRead{ID: ref, After: pending.Next, Raw: true})
+	if err != nil || catchup.Next != pending.Next || len(catchup.Events) != 0 {
+		t.Fatalf("collection replayed the worker turn: %+v, %v", catchup, err)
+	}
+	// Repeating the same prompt in the original CLI is a separate event.
+	commit(5, event(8, engine.TypeUser, "B"), event(9, engine.TypeAssistant, "answer C"))
+	followCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	done := errors.New("received external continuation")
+	err = service.Follow(followCtx, ConversationFollow{ConversationRead: ConversationRead{ID: ref, After: pending.Next, Raw: true}}, func(u ConversationUpdate) error {
+		if !reflect.DeepEqual(texts(u.Events), []string{"B", "answer C"}) || u.Next <= pending.Next {
+			t.Fatalf("external continuation = %+v", u)
+		}
+		return done
+	})
+	if !errors.Is(err, done) {
+		t.Fatal(err)
+	}
+	full, err := service.Read(ctx, ConversationRead{ID: ref, Raw: true})
+	if err != nil || !reflect.DeepEqual(texts(full.Events), []string{"A", "answer A", "B", "answer B", "B", "answer C"}) {
+		t.Fatalf("complete history = %+v, %v", full, err)
+	}
+}
+
+func texts(events []engine.Event) []string {
+	var out []string
+	for _, e := range events {
+		out = append(out, e.Text)
+	}
+	return out
+}

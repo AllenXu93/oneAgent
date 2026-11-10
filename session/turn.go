@@ -33,6 +33,9 @@ const (
 	// ErrorKindTimeout means the turn reached the deadline it was given. The session
 	// stays usable.
 	ErrorKindTimeout = "timeout"
+	// ErrorKindBusy means another process holds the conversation's writer, so the turn
+	// could not start. The session stays usable; the send can be retried later.
+	ErrorKindBusy = "busy"
 )
 
 // maxTurnResults is how many finished turns are kept for a session. Older ones are
@@ -364,6 +367,8 @@ func turnStatus(active ActiveTurn, result engine.Result, cancelled, timedOut, st
 		return StatusCompleted, ""
 	case errors.Is(result.Err, engine.ErrInterrupted):
 		return StatusIncomplete, ErrorKindInterrupted
+	case errors.Is(result.Err, engine.ErrSessionBusy):
+		return StatusIncomplete, ErrorKindBusy
 	case errors.Is(result.Err, engine.ErrSessionInvalid):
 		return StatusFailed, ErrorKindSessionInvalid
 	}

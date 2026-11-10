@@ -352,8 +352,12 @@ func fakeCodex() {
 			reply(req.ID, fmt.Sprintf(`{"thread":{"id":%q},"model":%q}`, thread, fakeModel))
 		case "thread/resume":
 			thread = req.Params.ThreadID
-			if fakeMode() == "reject" {
+			switch fakeMode() {
+			case "reject":
 				fakePrint(fmt.Sprintf(`{"id":%s,"error":{"code":-32600,"message":"no rollout found for thread id %s"}}`, req.ID, thread))
+				continue
+			case "busy":
+				fakePrint(fmt.Sprintf(`{"id":%s,"error":{"code":-32600,"message":"thread %s already has an active writer"}}`, req.ID, thread))
 				continue
 			}
 			reply(req.ID, fmt.Sprintf(`{"model":%q}`, fakeModel))

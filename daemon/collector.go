@@ -154,11 +154,17 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 	}
 	for _, s := range sessions {
 		key := local.Key{Engine: s.Engine, NativeID: s.NativeID}
-		now := [2]string{s.ID, s.Status}
+		status := s.Status
+		if status == store.StatusIncomplete && s.IncompleteReason == store.ReasonBusy {
+			// The native writer still owns this conversation. A remote reader
+			// can infer liveness from the collected state and activity time.
+			status = ""
+		}
+		now := [2]string{s.ID, status}
 		if s.NativeID == "" || d.managed[key] == now {
 			continue
 		}
-		if err = d.db.RecordManaged(ctx, key, s.ID, s.Status); err != nil {
+		if err = d.db.RecordManaged(ctx, key, s.ID, status); err != nil {
 			return err
 		}
 		d.managed[key] = now

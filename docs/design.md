@@ -95,7 +95,9 @@ exclude_dirs = ["~/private"]       # 不索引、不入库
 | worker | `$STATE_DIR/<id>/events.jsonl` | 每个正在跑的 session 一个 worker，解析 CLI 的 stdout 实时追加 |
 | collector | `$STATE_DIR/oneagent.db`，再由 daemon 上传 | 每台机器一个 daemon，读 CLI 自己写的会话文件 |
 
-worker 不写 `oneagent.db`，collector 不读 `events.jsonl`，daemon 也不上传 `events.jsonl`。因此托管 session 在本地存在两份记录，本地读取用前者，`--remote` 和采集列表用后者。
+worker 写 `events.jsonl`，collector 从 CLI 的原生文件写 SQLite。daemon 的会话服务读取两者，将可确认的重复事件映射到同一个 SQLite 续读位置。本机 CLI 和桌面端通过 daemon 读取该会话视图。共享库仍由 uploader 从采集表同步。
+
+采集完成后，daemon 在 worker 退出时回收日志中连续的已完成轮次。回收要求每条事件已进入统一记录，并且每条用户消息和助手回复都有原生采集对应项。原字节压缩写入 SQLite 后，daemon 才原子替换文件前缀。旧字节游标通过归档继续读取，统一游标沿用原事件序号。worker 接管只检查未回收的文件尾部。
 
 worker 这份不能由 collector 替代，因为它记录的是采集拿不到的东西：
 
@@ -108,7 +110,7 @@ worker 这份不能由 collector 替代，因为它记录的是采集拿不到�
 代价与已知边界：
 
 - 双份存储，可能分叉：远端转录没有合成事件。`--remote` 读到的托管 session 内容来自原生文件，不是 worker 那份。
-- 合并只发生在列表和搜索层：按 `(engine, native_id)` 合并，托管行覆盖 `managed_id`、`status`、`incomplete_reason`；`archived` 取两边的 OR；标题优先 `name` > `title` > 采集标题。
+- 列表和搜索按 `(engine, native_id)` 关联托管运行和采集行。`conversation_id` 跟随对话，`managed_id` 标识当前托管运行。正文服务按会话 ID 读取历史和实时事件，兼容旧托管 ID。
 - fork 在新原生 ID 落盘前 `native_id` 为空，列表可能短暂同时出现托管行和采集行，ID 记录后自动合并。
 - 两个托管 session 先后 `--resume` 同一个原生 ID 时，列表只剩一行（较新的托管行覆盖较旧的），旧 session 仍可按 ID 读取。
 - `exclude_dirs` 只删除采集副本；`events.jsonl` 保留，所以本地仍可读，远端不可见。

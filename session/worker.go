@@ -122,6 +122,9 @@ type worker struct {
 	// lastTimeout says the last turn ended at its deadline, so a session with nothing
 	// else queued rests incomplete rather than failed.
 	lastTimeout bool
+	// lastBusy says the last turn could not start because another process holds the
+	// conversation's writer. That is a refused send, not a broken session.
+	lastBusy bool
 	// held is a turn whose result is out while its CLI waits for the host's finalizer.
 	held *heldTurn
 	// subMu guards subs: follow connections that receive live delta events. The
@@ -285,24 +288,45 @@ func repairLog(path string) error {
 
 // lastSeq finds how many of a turn's parsed events are already in the transcript.
 func lastSeq(path string, turn int) (int, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	base, _, _, err := logOffsets(f)
+	f.Close()
+	if err != nil {
+		return 0, err
+	}
+	// Compaction only moves finished turns. The adopted turn is in the live tail.
+	events, _, err := readEvents(path, base, 0)
 	if err != nil {
 		return 0, err
 	}
 	last := 0
-	for _, line := range bytes.Split(data, []byte{'\n'}) {
-		if len(line) == 0 {
-			continue
-		}
-		var event engine.Event
-		if err = json.Unmarshal(line, &event); err != nil {
-			return 0, err
-		}
-		if event.Turn == turn && event.Seq > last {
-			last = event.Seq
+	for _, event := range events {
+		if event.Turn == turn {
+			last = max(last, event.Seq)
 		}
 	}
 	return last, nil
+}
+
+// resting says how a session with nothing queued reports the turn that last ran.
+// A deadline or a start another process refused (it owns the conversation) is not
+// a failure of the session; only an error after the turn began is.
+func (w *worker) resting() (status, errText, reason string) {
+	switch {
+	case w.lastTimeout:
+		// The deadline ended the turn; the session itself is still usable.
+		return StatusIncomplete, "", store.ReasonTimeout
+	case w.lastBusy:
+		// Another process held the conversation, so this send never ran.
+		return StatusIncomplete, "", store.ReasonBusy
+	case w.lastErr != nil:
+		return StatusFailed, w.lastErr.Error(), ""
+	default:
+		return StatusCompleted, "", ""
+	}
 }
 
 // next returns the turn to run: one a dead worker left behind, or the next in the
@@ -347,15 +371,7 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 			copied := turn
 			active = &copied
 		case w.ran || s.Status == StatusInProgress:
-			switch {
-			case w.lastTimeout:
-				// The deadline ended the turn; the session itself is still usable.
-				s.Status, s.Error, s.IncompleteReason = StatusIncomplete, "", store.ReasonTimeout
-			case w.lastErr != nil:
-				s.Status, s.Error, s.IncompleteReason = StatusFailed, w.lastErr.Error(), ""
-			default:
-				s.Status, s.Error, s.IncompleteReason = StatusCompleted, "", ""
-			}
+			s.Status, s.Error, s.IncompleteReason = w.resting()
 		}
 		if active != nil {
 			s.Status, s.Error, s.Phase, s.IncompleteReason = StatusInProgress, "", "", ""
@@ -449,7 +465,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		defer timer.Stop()
 	}
 	if req.Adopt == nil && !compact && !w.takeLogged(active.Prompt) {
-		w.event(engine.Event{Type: engine.TypeUser, Text: active.Prompt})
+		w.event(engine.Event{Type: engine.TypeUser, Text: engine.MessageWithImages(active.Prompt, active.Images)})
 	}
 	if err == nil {
 		err = os.MkdirAll(dir, 0700)
@@ -490,10 +506,13 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.ran = true
 	stopping := w.stopping
 	// A cancelled turn is not a failure of the session: the next message continues it.
-	// Neither is one that reached its deadline.
+	// Neither is one that reached its deadline, or one another process refused to let
+	// start because it owns the conversation.
+	busy := errors.Is(result.Err, engine.ErrSessionBusy)
 	w.lastErr = result.Err
 	w.lastTimeout = timedOut
-	if cancelled || timedOut {
+	w.lastBusy = busy
+	if cancelled || timedOut || busy {
 		w.lastErr = nil
 	}
 	w.mu.Unlock()
@@ -776,7 +795,10 @@ func (w *worker) input(req message) reply {
 	logged := false
 	// A steered message joins the process already running, so anything that belongs to
 	// its turn alone cannot take effect; such a message waits for a turn of its own.
-	if turn != nil && turn.Steer != nil && !req.Queue && req.Kind != JobCompact && req.TurnSpec.Steerable() {
+	// A message cannot join the turn it already is: that is a steer of a queued
+	// message that has since started, and joining it would run the prompt twice.
+	if turn != nil && turn.Steer != nil && !req.Queue && req.Kind != JobCompact &&
+		req.TurnSpec.Steerable() && turnID != activeID {
 		// Record it first, or the CLI's answer can land in the transcript before it.
 		w.event(engine.Event{Type: engine.TypeUser, Text: req.Prompt})
 		logged = true
@@ -784,6 +806,17 @@ func (w *worker) input(req message) reply {
 		err := turn.Steer(ctx, req.Prompt)
 		cancel()
 		if err == nil {
+			// The message now belongs to the running turn; its own queue entry,
+			// if it was queued, must not run a second time.
+			_, _ = update(w.root, w.id, func(s *Session) error {
+				for i, job := range s.Queue {
+					if job.TurnID == turnID {
+						s.Queue = append(s.Queue[:i], s.Queue[i+1:]...)
+						break
+					}
+				}
+				return nil
+			})
 			return reply{Mode: "steered", TurnID: activeID}
 		}
 	}

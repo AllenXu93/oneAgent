@@ -182,6 +182,47 @@ func TestDroppedNoticeComesBeforeTheStatus(t *testing.T) {
 	})
 }
 
+// TestRemoveQueuedTakesBackAWaitingMessage: the window's edit and delete
+// remove only a message that has not started, and a queue left empty puts the
+// session back at rest instead of leaving it in progress.
+func TestRemoveQueuedTakesBackAWaitingMessage(t *testing.T) {
+	h := newHarness(t)
+	session := Session{Engine: "claude", Status: StatusInProgress, Queue: []Job{
+		{TurnID: "t1", TurnSpec: TurnSpec{Prompt: "first"}},
+		{TurnID: "t2", TurnSpec: TurnSpec{Prompt: "second"}},
+	}}
+	if err := createSession(h.manager.root, &session); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.manager.RemoveQueued(context.Background(), session.ID, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readSession(h.manager.root, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Queue) != 1 || got.Queue[0].TurnID != "t2" {
+		t.Fatalf("queue after removal = %+v, want only t2", got.Queue)
+	}
+	if got.Status != StatusInProgress {
+		t.Fatalf("status with a message left = %q, want in_progress", got.Status)
+	}
+	if err := h.manager.RemoveQueued(context.Background(), session.ID, "t1"); err == nil {
+		t.Fatal("removing an already removed message did not fail")
+	}
+
+	if err := h.manager.RemoveQueued(context.Background(), session.ID, "t2"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readSession(h.manager.root, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Queue) != 0 || got.Status != StatusCompleted {
+		t.Fatalf("after removing the last message: queue=%+v status=%q, want empty and completed", got.Queue, got.Status)
+	}
+}
+
 // The cursor moves past everything read, so a tail after a cursor would lose events.
 func TestReadRefusesATailAfterACursor(t *testing.T) {
 	h := newHarness(t)

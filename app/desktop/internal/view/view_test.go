@@ -1,0 +1,1129 @@
+package view
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/egoist/mygo/ui"
+)
+
+// fakeSource stands in for the session stores. It keeps the same shape as the
+// real source: a list, per-session events, and a send that appends a turn.
+type fakeSource struct {
+	mu       sync.Mutex
+	rows     []model.Session
+	events   map[string][]engine.Event
+	steers   int
+	cancels  []string
+	archived []string
+	newReqs  []source.NewSessionRequest
+	theme    string
+}
+
+func newFakeSource(t *testing.T) *fakeSource {
+	t.Helper()
+	now := time.Now()
+	f := &fakeSource{
+		rows: []model.Session{
+			{
+				Key: "m:a", Engine: "claude", Title: "Fix long-context pricing",
+				CWD: "/repo/oneAgent", Workspace: "oneAgent", Machine: "macbook",
+				Status: "in_progress", Active: true, Model: "claude-opus-5.5",
+				Effort: "high", Updated: now,
+			},
+			{
+				Key: "c:codex:n1", Engine: "codex", Title: "Wire the desktop",
+				CWD: "/repo/oneAgent", Machine: "macbook",
+				Status: "in_progress", Active: true, Model: "gpt-5.6-sol",
+				Updated: now.Add(-2 * time.Minute),
+			},
+			{
+				Key: "c:codex:n2", Engine: "codex", Title: "Pagination test",
+				CWD: "/repo/api", Machine: "macbook",
+				Status: "completed", Updated: now.Add(-30 * time.Minute),
+			},
+			{
+				Key: "r:linuxbox:agy:n3", Engine: "agy", Title: "Docs",
+				CWD: "/repo/docs", Machine: "linuxbox", Remote: true,
+				Status: "completed", Updated: now.Add(-2 * time.Hour),
+			},
+			{
+				Key: "c:claude:old", Engine: "claude", Title: "Old work",
+				CWD: "/repo/old", Machine: "macbook",
+				Status: "completed", Updated: now.Add(-48 * time.Hour),
+			},
+		},
+		events: map[string][]engine.Event{},
+	}
+	started := now.Add(-5 * time.Minute)
+	f.events["m:a"] = []engine.Event{
+		{Time: started, Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "修复长上下文计价"},
+		{Time: started.Add(time.Second), Turn: 1, TurnID: "t1", Type: engine.TypeThinking, Text: "Check the pricing table first."},
+		{
+			Time: started.Add(2 * time.Second), Turn: 1, TurnID: "t1",
+			Type: engine.TypeToolUse, Tool: "shell", CallID: "c1",
+			Summary: "go test ./...",
+			Input:   json.RawMessage(`{"command":"go test ./..."}`),
+		},
+		{
+			Time: started.Add(3 * time.Second), Turn: 1, TurnID: "t1",
+			Type: engine.TypeToolResult, Tool: "shell", CallID: "c1",
+			Output: "ok  oneAgent/pricing  0.41s",
+		},
+		{
+			Time: started.Add(4 * time.Second), Turn: 1, TurnID: "t1",
+			Type: engine.TypeAssistant, Text: "## 结果\n\n- 长上下文按档计价\n- 测试通过",
+		},
+		{
+			Time: started.Add(5 * time.Second), Turn: 1, TurnID: "t1",
+			Type: engine.TypeUsage, UsageID: "u1",
+			Usage: &engine.TokenUsage{
+				Model: "claude-opus-5.5", Input: 12000, Output: 800,
+				CacheRead: 4000, CacheWrite: 1000,
+			},
+		},
+	}
+	return f
+}
+
+func (f *fakeSource) List(context.Context) ([]model.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]model.Session(nil), f.rows...), nil
+}
+
+func (f *fakeSource) Events(_ context.Context, key string) ([]engine.Event, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]engine.Event(nil), f.events[key]...), nil
+}
+
+func (f *fakeSource) Send(_ context.Context, req source.SendRequest) (source.SendResult, error) {
+	// A real send waits for a process, so a broken implementation that uses
+	// the draft before the receipt is easier to see with a short delay.
+	time.Sleep(30 * time.Millisecond)
+	now := time.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	turn := 1
+	if events := f.events[req.Key]; len(events) > 0 {
+		turn = events[len(events)-1].Turn + 1
+	}
+	f.events[req.Key] = append(f.events[req.Key],
+		engine.Event{Time: now, Turn: turn, TurnID: "t2", Type: engine.TypeUser, Text: req.Text},
+		engine.Event{
+			Time: now.Add(time.Millisecond), Turn: turn, TurnID: "t2",
+			Type: engine.TypeAssistant, Text: "reply to " + req.Text,
+			Usage:   &engine.TokenUsage{Model: "claude-opus-5.5", Input: 1000, Output: 200},
+			UsageID: "u2",
+		},
+	)
+	for i := range f.rows {
+		if f.rows[i].Key == req.Key {
+			f.rows[i].Active = false
+			f.rows[i].Status = "completed"
+		}
+	}
+	mode := "started"
+	if req.Queue {
+		mode = "queued"
+	}
+	return source.SendResult{Key: req.Key, Mode: mode, TurnID: "t2"}, nil
+}
+
+func (f *fakeSource) Steer(_ context.Context, key, turnID string) (source.SendResult, error) {
+	f.mu.Lock()
+	f.steers++
+	f.mu.Unlock()
+	return source.SendResult{Key: key, Mode: "steered", TurnID: turnID}, nil
+}
+
+func (f *fakeSource) Fork(_ context.Context, key, _ string) (source.SendResult, error) {
+	return source.SendResult{Key: key, Mode: "started"}, nil
+}
+
+func (f *fakeSource) RemoveQueued(context.Context, string, string) error { return nil }
+func (f *fakeSource) CancelTurn(_ context.Context, _, turnID string) error {
+	f.mu.Lock()
+	f.cancels = append(f.cancels, turnID)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeSource) Rename(context.Context, string, string) error { return nil }
+func (f *fakeSource) SetArchived(_ context.Context, key string, archived bool) error {
+	f.mu.Lock()
+	if archived {
+		f.archived = append(f.archived, key)
+	}
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeSource) SetPinned(context.Context, string, bool) error { return nil }
+
+func (f *fakeSource) Theme(context.Context) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.theme
+}
+
+func (f *fakeSource) SetTheme(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.theme = name
+	return nil
+}
+func (f *fakeSource) MarkRead(context.Context, string, time.Time) error {
+	return nil
+}
+func (f *fakeSource) Engines(context.Context) ([]source.EngineInfo, error) {
+	return []source.EngineInfo{{
+		ID: "claude", Name: "Claude Code",
+		Models:       []string{"claude-opus-5.5", "claude-sonnet-5"},
+		DefaultModel: "claude-opus-5.5",
+		Efforts:      []string{"low", "medium", "high", "max"},
+	}}, nil
+}
+
+func (f *fakeSource) NewSession(_ context.Context, req source.NewSessionRequest) (source.SendResult, error) {
+	// A real run waits for a process to start, so the window's refusal to
+	// clear the form before the answer is easier to see with a short delay.
+	time.Sleep(10 * time.Millisecond)
+	now := time.Now()
+	key := "m:new"
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.newReqs = append(f.newReqs, req)
+	f.rows = append([]model.Session{{
+		Key: key, Engine: req.Engine, Title: req.Text, CWD: req.Dir,
+		Workspace: req.Workspace, Machine: "macbook",
+		Model: req.Model, Effort: req.Effort,
+		Status: "completed", Updated: now,
+	}}, f.rows...)
+	f.events[key] = []engine.Event{
+		{Time: now, Turn: 1, TurnID: "n1", Type: engine.TypeUser, Text: req.Text},
+		{
+			Time: now.Add(time.Millisecond), Turn: 1, TurnID: "n1",
+			Type: engine.TypeAssistant, Text: "started " + req.Text,
+		},
+	}
+	return source.SendResult{Key: key, Mode: "started", TurnID: "n1"}, nil
+}
+
+func (f *fakeSource) Workspaces(context.Context) ([]source.Workspace, error) {
+	return nil, nil
+}
+func (f *fakeSource) CreateWorkspace(context.Context, string, string) error { return nil }
+func (f *fakeSource) RenameWorkspace(context.Context, string, string) error { return nil }
+func (f *fakeSource) RemoveWorkspace(context.Context, string) error         { return nil }
+
+func (f *fakeSource) Refresh(context.Context) {}
+func (f *fakeSource) Status() string          { return "fake · macbook" }
+func (f *fakeSource) Close()                  {}
+
+func TestViewRenders(t *testing.T) {
+	app := New(newFakeSource(t))
+	img := ui.Render(app.View, 1000, 700, 1)
+	if img == nil {
+		t.Fatal("Render returned nil")
+	}
+	if b := img.Bounds(); b.Dx() != 1000 || b.Dy() != 700 {
+		t.Fatalf("bounds = %v, want 1000x700", b)
+	}
+	// A blank frame would be one color throughout; this view has a sidebar,
+	// text and tool cards.
+	first := img.RGBAAt(0, 0)
+	differs := false
+	for y := 0; y < 700 && !differs; y += 7 {
+		for x := 0; x < 1000; x += 7 {
+			if img.RGBAAt(x, y) != first {
+				differs = true
+				break
+			}
+		}
+	}
+	if !differs {
+		t.Fatal("rendered frame is blank")
+	}
+}
+
+// TestViewRendersWorkspaceEditing is the frame path of the workspace form and
+// the attachment chips: both draw above the list, where a nil node or a
+// missing pointer would show up as a blank frame or a panic.
+func TestViewRendersWorkspaceEditing(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.workspaces = []source.Workspace{{Name: "oneAgent", Path: "/repo/oneAgent"}}
+	app.beginWorkspaceCreate("/repo/oneAgent")
+	app.attachments = []string{"/tmp/notes.txt", "/tmp/shot.png"}
+	app.sessions[0].Unread = true
+	img := ui.Render(app.View, 1000, 700, 1)
+	if img == nil {
+		t.Fatal("Render returned nil")
+	}
+}
+
+func TestDefaultActivityWindowIsOneDay(t *testing.T) {
+	app := New(newFakeSource(t))
+	if app.mode != int(tree.ByActivity) {
+		t.Fatalf("default mode = %d, want activity", app.mode)
+	}
+	if app.windowChoice != "1 天" {
+		t.Fatalf("default window = %q, want 1 天", app.windowChoice)
+	}
+	if got := len(app.filteredSessions()); got != 4 {
+		t.Fatalf("sessions in one day = %d, want 4", got)
+	}
+
+	app.windowChoice = "1 小时"
+	if got := len(app.filteredSessions()); got != 3 {
+		t.Fatalf("sessions in one hour = %d, want 3", got)
+	}
+	app.windowChoice = "1 周"
+	if got := len(app.filteredSessions()); got != 5 {
+		t.Fatalf("sessions in one week = %d, want 5", got)
+	}
+
+	// The window belongs to the activity view; the directory tree keeps all
+	// sessions.
+	app.windowChoice = "1 小时"
+	app.mode = int(tree.ByDirectory)
+	if got := len(app.filteredSessions()); got != 5 {
+		t.Fatalf("directory sessions = %d, want 5", got)
+	}
+}
+
+func TestFilterActiveAndEngine(t *testing.T) {
+	app := New(newFakeSource(t))
+	if all := len(app.filteredSessions()); all != 4 {
+		t.Fatalf("all sessions in the default window = %d, want 4", all)
+	}
+
+	app.mode = int(tree.ByDirectory)
+	app.activeOnly = true
+	active := app.filteredSessions()
+	if len(active) != 2 {
+		t.Fatalf("active sessions = %d, want 2", len(active))
+	}
+	for _, s := range active {
+		if !s.Active {
+			t.Fatalf("%s is not active", s.Key)
+		}
+	}
+
+	app.activeOnly = false
+	app.engineChoice = "codex"
+	codex := app.filteredSessions()
+	if len(codex) != 2 {
+		t.Fatalf("codex sessions = %d, want 2", len(codex))
+	}
+	for _, s := range codex {
+		if s.Engine != "codex" {
+			t.Fatalf("%s is %s, want codex", s.Key, s.Engine)
+		}
+	}
+
+	app.query = "pagination"
+	if got := app.filteredSessions(); len(got) != 1 {
+		t.Fatalf("query sessions = %d, want 1", len(got))
+	}
+}
+
+func TestFinishedTurnFoldsItsSteps(t *testing.T) {
+	turn := &model.Turn{Status: "done", Blocks: []*model.Block{
+		{Kind: model.BlockUser, Text: "ask"},
+		{Kind: model.BlockThinking, Text: "think"},
+		{Kind: model.BlockTool, Tool: &model.Tool{Name: "shell", Status: "ok"}},
+		{Kind: model.BlockAssistant, Text: "draft"},
+		{Kind: model.BlockAssistant, Text: "final"},
+	}}
+	if got := len(intermediateBlocks(turn)); got != 3 {
+		t.Fatalf("intermediate blocks = %d, want 3", got)
+	}
+	if reply := finalReply(turn); reply == nil || reply.Text != "final" {
+		t.Fatalf("final reply = %+v, want the last assistant text", reply)
+	}
+	if turnRunning(turn) {
+		t.Fatal("a finished turn should not stay open")
+	}
+
+	turn.Status = "running"
+	if !turnRunning(turn) {
+		t.Fatal("a running turn should stay open")
+	}
+}
+
+func TestPreserveOpenKeepsTheTurnFold(t *testing.T) {
+	old := &model.Detail{
+		Session: model.Session{Key: "k"},
+		Turns:   []*model.Turn{{Index: 1, Open: true}},
+	}
+	next := &model.Detail{
+		Session: model.Session{Key: "k"},
+		Turns:   []*model.Turn{{Index: 1}, {Index: 2}},
+	}
+	preserveOpen(old, next)
+	if !next.Turns[0].Open {
+		t.Fatal("the open turn closed on refresh")
+	}
+	if next.Turns[1].Open {
+		t.Fatal("a new turn should start folded")
+	}
+}
+
+// TestSplitAttachments: pictures go to the engine's image input, everything
+// else is named in the prompt.
+func TestSplitAttachments(t *testing.T) {
+	images, files := splitAttachments([]string{"/tmp/a.png", "/tmp/b.txt", "/tmp/c.JPG"})
+	if !slices.Equal(images, []string{"/tmp/a.png", "/tmp/c.JPG"}) {
+		t.Fatalf("images = %v", images)
+	}
+	if !slices.Equal(files, []string{"/tmp/b.txt"}) {
+		t.Fatalf("files = %v", files)
+	}
+}
+
+// TestDraftSurvivesSwitchingSessions: an unsent message stays with the session
+// it was typed in and comes back when that session is reopened.
+func TestDraftSurvivesSwitchingSessions(t *testing.T) {
+	app := New(newFakeSource(t))
+	first := app.selected
+	app.draft = "half-typed"
+	app.openSession("c:codex:n1")
+	if app.draft != "" {
+		t.Fatalf("draft on the second session = %q, want empty", app.draft)
+	}
+	app.draft = "another draft"
+	app.openSession(first)
+	if app.draft != "half-typed" {
+		t.Fatalf("draft after returning = %q, want half-typed", app.draft)
+	}
+	app.openSession("c:codex:n1")
+	if app.draft != "another draft" {
+		t.Fatalf("draft on the second session = %q, want another draft", app.draft)
+	}
+}
+
+// TestCanSendWhileThePreviousTurnRuns: the composer stays usable during a
+// turn; the engine queues or steers the new message.
+func TestCanSendWhileThePreviousTurnRuns(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	// With no window, the first send's watch never started; this is the
+	// state it leaves while the turn runs.
+	app.sending[key] = true
+
+	app.send("while running")
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	sent := 0
+	for _, e := range fs.events[key] {
+		if e.Type == engine.TypeUser && e.Text == "while running" {
+			sent++
+		}
+	}
+	if sent != 1 {
+		t.Fatalf("messages sent while running = %d, want 1", sent)
+	}
+}
+
+// TestSteerMovesTheQueuedMessage: a message sent during a turn is queued, and
+// one click moves it into that turn.
+func TestSteerMovesTheQueuedMessage(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	app.sending[key] = true // the first turn is running
+
+	app.send("queued prompt")
+	app.watching.Wait()
+	if len(app.pending) != 1 || app.pending[0].TurnID == "" {
+		t.Fatalf("pending = %+v, want the queued message", app.pending)
+	}
+
+	app.steerPending(app.pending[0])
+	app.watching.Wait()
+	if len(app.pending) != 0 {
+		t.Fatalf("pending = %+v after steering", app.pending)
+	}
+	fs.mu.Lock()
+	steers := fs.steers
+	fs.mu.Unlock()
+	if steers != 1 {
+		t.Fatalf("steers = %d, want 1", steers)
+	}
+}
+
+// TestSendWithSteerJoinsTheRunningTurn: Ctrl+Enter sends the message and
+// immediately moves it out of the queue and into the turn that runs.
+func TestSendWithSteerJoinsTheRunningTurn(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	app.sending[key] = true
+
+	if !app.sendWith("steer me", true) {
+		t.Fatal("send refused the message")
+	}
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	steers := fs.steers
+	fs.mu.Unlock()
+	if steers != 1 {
+		t.Fatalf("steers = %d, want 1", steers)
+	}
+	if len(app.pending) != 0 {
+		t.Fatalf("pending = %+v after steering", app.pending)
+	}
+}
+
+// TestHistoryBrowsingSurvivesMultilinePrompts: once Up starts browsing, a
+// prompt with newlines does not trap the arrows, and editing ends the mode.
+func TestHistoryBrowsingSurvivesMultilinePrompts(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.rememberPrompt(key, "first")
+	app.rememberPrompt(key, "line one\nline two")
+
+	text, ok := app.recallPrompt(key, "draft", -1)
+	if !ok || text != "line one\nline two" {
+		t.Fatalf("Up = %q, %v", text, ok)
+	}
+	// k.SetText writes the bound draft; the next frame must still browse.
+	app.draft = text
+	app.settleHistory(key, 0, len([]rune(text)))
+	if h := app.history[key]; h.at < 0 {
+		t.Fatal("a multiline prompt ended browsing")
+	}
+	text, ok = app.recallPrompt(key, app.draft, -1)
+	if !ok || text != "first" {
+		t.Fatalf("Up from a multiline prompt = %q, %v", text, ok)
+	}
+
+	app.draft = "typed over it"
+	app.settleHistory(key, 0, len([]rune("typed over it")))
+	if h := app.history[key]; h.at >= 0 {
+		t.Fatal("typing did not end browsing")
+	}
+}
+
+// TestArchiveDirectoryArchivesItsSessions: the folder menu puts away its own
+// sessions and those of child directories, skipping already archived rows.
+func TestArchiveDirectoryArchivesItsSessions(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	dir := &tree.Node{Children: []*tree.Node{
+		{Session: &model.Session{Key: "m:a"}},
+		{Session: &model.Session{Key: "m:gone", Archived: true}},
+		{Children: []*tree.Node{{Session: &model.Session{Key: "c:codex:n1"}}}},
+	}}
+	keys := archivableKeys(dir)
+	if !slices.Equal(keys, []string{"m:a", "c:codex:n1"}) {
+		t.Fatalf("keys = %v", keys)
+	}
+
+	app.archiveSessions(keys)
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	got := append([]string(nil), fs.archived...)
+	fs.mu.Unlock()
+	if !slices.Equal(got, keys) {
+		t.Fatalf("archived = %v, want %v", got, keys)
+	}
+}
+
+// TestEffortOptionsFollowTheEngine: the menu offers the levels the session's
+// CLI accepts, not the whole unified scale.
+func TestEffortOptionsFollowTheEngine(t *testing.T) {
+	app := New(newFakeSource(t))
+	claude := app.effortOptions()
+	if !slices.Contains(claude, "max") || slices.Contains(claude, "off") {
+		t.Fatalf("claude efforts = %v, want max but not off", claude)
+	}
+
+	app.detail.Session.Engine = "codex"
+	app.effortChoice = "默认"
+	codex := app.effortOptions()
+	for _, want := range []string{"默认", "low", "medium", "high", "xhigh"} {
+		if !slices.Contains(codex, want) {
+			t.Fatalf("codex efforts = %v, missing %s", codex, want)
+		}
+	}
+	if slices.Contains(codex, "off") || slices.Contains(codex, "max") {
+		t.Fatalf("codex efforts = %v, want no off or max", codex)
+	}
+}
+
+// TestQueuedMessageCanBeEditedAndDeleted: taking the queued message back
+// restores it and its attachments, and deleting leaves the draft alone.
+func TestQueuedMessageCanBeEditedAndDeleted(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+
+	app.pending = []pendingSend{{
+		Key: key, TurnID: "t1", Text: "queued text",
+		Attachments: []string{"/tmp/a.png"},
+	}}
+	app.editPending(app.pending[0])
+	app.watching.Wait()
+	if len(app.pending) != 0 {
+		t.Fatalf("pending = %+v after editing", app.pending)
+	}
+	if app.draft != "queued text" {
+		t.Fatalf("draft = %q, want the queued text", app.draft)
+	}
+	if !slices.Equal(app.attachments, []string{"/tmp/a.png"}) {
+		t.Fatalf("attachments = %v", app.attachments)
+	}
+
+	app.draft = ""
+	app.attachments = nil
+	app.pending = []pendingSend{{Key: key, TurnID: "t2", Text: "second"}}
+	app.deletePending(app.pending[0])
+	app.watching.Wait()
+	if len(app.pending) != 0 {
+		t.Fatalf("pending = %+v after deleting", app.pending)
+	}
+	if app.draft != "" {
+		t.Fatalf("delete put %q in the draft", app.draft)
+	}
+}
+
+// TestSeveralQueuedMessages: a turn can have more than one message behind it,
+// each with its own actions, and deleting one leaves the others alone.
+func TestSeveralQueuedMessages(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.pending = []pendingSend{
+		{Key: key, TurnID: "t1", Text: "first", Attachments: []string{"/tmp/a.png"}},
+		{Key: key, TurnID: "t2", Text: "second"},
+		{Key: "c:codex:n1", TurnID: "t9", Text: "other session"},
+	}
+
+	if got := len(app.pendings(key)); got != 2 {
+		t.Fatalf("queued rows for the open session = %d, want 2", got)
+	}
+	app.deletePending(app.pending[1])
+	app.watching.Wait()
+	if len(app.pending) != 2 || app.pending[0].TurnID != "t1" || app.pending[1].TurnID != "t9" {
+		t.Fatalf("pending after deleting one = %+v", app.pending)
+	}
+}
+
+// TestStartedQueuedMessageLeavesTheQueue: when the engine starts a queued
+// message, its turn appears in the transcript and the row stops waiting.
+func TestStartedQueuedMessageLeavesTheQueue(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.pending = []pendingSend{
+		{Key: app.selected, TurnID: "t1", Text: "first"},
+		{Key: app.selected, TurnID: "t2", Text: "second"},
+	}
+	app.dropStartedPending([]engine.Event{
+		{Type: engine.TypeUser, TurnID: "t2", Text: "second"},
+	})
+	if len(app.pending) != 1 || app.pending[0].TurnID != "t1" {
+		t.Fatalf("pending = %+v, want only the message that has not started", app.pending)
+	}
+}
+
+// TestStopCancelsOnlyTheRunningTurn: the stop button ends the turn that runs
+// now and leaves the queue alone, so the messages behind it still go out.
+func TestStopCancelsOnlyTheRunningTurn(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	app.details[key] = &model.Detail{Session: model.Session{Active: true}, Turns: []*model.Turn{
+		{ID: "t1", Status: "running"},
+	}}
+	app.pending = []pendingSend{{Key: key, TurnID: "t2", Text: "keep me"}}
+
+	app.stopTurn()
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	cancels := append([]string(nil), fs.cancels...)
+	fs.mu.Unlock()
+	if !slices.Equal(cancels, []string{"t1"}) {
+		t.Fatalf("cancels = %v, want only the running turn", cancels)
+	}
+	if len(app.pending) != 1 || app.pending[0].Text != "keep me" {
+		t.Fatalf("pending = %+v after stopping; the queue must stay", app.pending)
+	}
+	if app.draft != "" {
+		t.Fatalf("stop put %q in the draft", app.draft)
+	}
+	if !strings.Contains(app.receipt, "排队消息会继续发送") {
+		t.Fatalf("receipt = %q", app.receipt)
+	}
+}
+
+// TestStopWithoutATurnIDDoesNotCancel: the window must not guess which turn to
+// end when the transcript has not shown one yet.
+func TestStopWithoutATurnIDDoesNotCancel(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	app.details[key] = &model.Detail{Session: model.Session{Active: true}, Turns: []*model.Turn{
+		{Status: "running"},
+	}}
+
+	app.stopTurn()
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	cancels := fs.cancels
+	fs.mu.Unlock()
+	if len(cancels) != 0 {
+		t.Fatalf("cancels = %v, want none without a turn ID", cancels)
+	}
+	if app.sendErr == "" {
+		t.Fatal("stop without a turn ID said nothing")
+	}
+}
+
+// TestImageMessageCannotSteer: the running process never received the
+// pictures, so the message waits for a turn of its own.
+func TestImageMessageCannotSteer(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	app.sending[key] = true
+	app.attachments = []string{"/tmp/a.png"}
+
+	if !app.send("look") {
+		t.Fatal("send refused the message")
+	}
+	app.watching.Wait()
+	if len(app.pending) != 1 {
+		t.Fatalf("pending = %+v", app.pending)
+	}
+	if app.pending[0].Steerable {
+		t.Fatal("a message with a picture was marked steerable")
+	}
+}
+
+// TestTextMessageCanSteer is the other side: text and text alone can join the
+// running turn.
+func TestTextMessageCanSteer(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	app.sending[key] = true
+
+	if !app.send("another thought") {
+		t.Fatal("send refused the message")
+	}
+	app.watching.Wait()
+	if len(app.pending) != 1 || !app.pending[0].Steerable {
+		t.Fatalf("pending = %+v, want one steerable message", app.pending)
+	}
+}
+
+// TestUpAndDownRecallPrompts: Up walks back through the session's history and
+// Down walks forward, ending on the draft that was in the composer. The
+// transcript's own message is history even though this window never sent it.
+func TestUpAndDownRecallPrompts(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.rememberPrompt(key, "first")
+	app.rememberPrompt(key, "second")
+
+	if got, ok := app.recallPrompt(key, "draft", -1); !ok || got != "second" {
+		t.Fatalf("first Up = %q, %v", got, ok)
+	}
+	if got, _ := app.recallPrompt(key, "", -1); got != "first" {
+		t.Fatalf("second Up = %q", got)
+	}
+	if got, _ := app.recallPrompt(key, "", -1); got != "修复长上下文计价" {
+		t.Fatalf("third Up = %q, want the transcript's own prompt", got)
+	}
+	if got, _ := app.recallPrompt(key, "", -1); got != "修复长上下文计价" {
+		t.Fatalf("Up past the oldest = %q, want to stay", got)
+	}
+	if got, _ := app.recallPrompt(key, "", 1); got != "first" {
+		t.Fatalf("Down = %q", got)
+	}
+	if got, _ := app.recallPrompt(key, "", 1); got != "second" {
+		t.Fatalf("Down to the newest = %q", got)
+	}
+	if got, _ := app.recallPrompt(key, "", 1); got != "draft" {
+		t.Fatalf("Down past the newest = %q, want the draft", got)
+	}
+}
+
+// TestImageNoteIsSplitFromThePrompt: the CLI records where it put the
+// pictures; the transcript shows the pictures, not the paths.
+func TestImageNoteIsSplitFromThePrompt(t *testing.T) {
+	body, images := splitImageFiles("看这个\n\nLocal image files, to read with the Read tool:\n- /tmp/a.png\n- /tmp/b.jpg")
+	if body != "看这个" {
+		t.Fatalf("body = %q", body)
+	}
+	if !slices.Equal(images, []string{"/tmp/a.png", "/tmp/b.jpg"}) {
+		t.Fatalf("images = %v", images)
+	}
+	body, images = splitImageFiles("plain message")
+	if body != "plain message" || images != nil {
+		t.Fatalf("plain text = %q, %v", body, images)
+	}
+}
+
+// TestUnreadGroupsOneConversation: a Codex fork copies the history into a new
+// session with the same title; the panel shows the conversation once, counted.
+func TestUnreadGroupsOneConversation(t *testing.T) {
+	app := New(newFakeSource(t))
+	now := time.Now()
+	app.sessions = []model.Session{
+		{Key: "c:codex:a", Engine: "codex", CWD: "/repo", Title: "same", Unread: true, Updated: now.Add(-2 * time.Minute)},
+		{Key: "c:codex:b", Engine: "codex", CWD: "/repo", Title: "same", Unread: true, Updated: now},
+		{Key: "c:codex:c", Engine: "codex", CWD: "/repo", Title: "", Unread: true, Updated: now.Add(-time.Minute)},
+		{Key: "c:codex:d", Engine: "codex", CWD: "/repo", Title: "", Unread: true, Updated: now.Add(-time.Minute)},
+	}
+	groups := app.unreadSessions()
+	if len(groups) != 3 {
+		t.Fatalf("groups = %d, want 3 (one conversation, two untitled sessions)", len(groups))
+	}
+	if groups[0].Session.Key != "c:codex:b" || groups[0].Count != 2 {
+		t.Fatalf("newest group = %+v, want the newest session with its count", groups[0])
+	}
+}
+
+// TestStepsLabelNamesTheWork: the fold's header says what kind of work it
+// holds, in the order it first ran, the way the desktop clients do.
+func TestStepsLabelNamesTheWork(t *testing.T) {
+	hidden := []*model.Block{
+		{Kind: model.BlockThinking, Text: "plan"},
+		{Kind: model.BlockTool, Tool: &model.Tool{Kind: model.ToolShell}},
+		{Kind: model.BlockTool, Tool: &model.Tool{Kind: model.ToolWeb}},
+		{Kind: model.BlockTool, Tool: &model.Tool{Kind: model.ToolShell}},
+		{Kind: model.BlockTool, Tool: &model.Tool{Kind: model.ToolWeb}},
+	}
+	if got := stepsLabel(hidden); got != "运行了命令、已搜索网页" {
+		t.Fatalf("steps label = %q", got)
+	}
+	// Without tools the count is the only honest summary.
+	if got := stepsLabel(hidden[:1]); got != "中间步骤 · 1 项" {
+		t.Fatalf("steps label without tools = %q", got)
+	}
+}
+
+func TestDurationLabel(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want string
+	}{
+		{500 * time.Millisecond, "不到 1 秒"},
+		{42 * time.Second, "42 秒"},
+		{time.Minute, "1 分钟"},
+		{114 * time.Second, "1 分钟 54 秒"},
+		{2 * time.Hour, "2 小时"},
+		{2*time.Hour + 5*time.Minute, "2 小时 5 分钟"},
+	}
+	for _, c := range cases {
+		if got := durationLabel(c.d); got != c.want {
+			t.Fatalf("durationLabel(%v) = %q, want %q", c.d, got, c.want)
+		}
+	}
+}
+
+// TestExpandedStepsRender: the open activity list and its bottom-left collapse
+// button draw without a panic, inside the conversation list.
+func TestExpandedStepsRender(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.detail.Turns[0].Open = true
+	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
+		t.Fatal("Render returned nil")
+	}
+	// A tool row's details open inside the same bounded list.
+	for _, b := range app.detail.Turns[0].Blocks {
+		if b.Kind == model.BlockTool {
+			b.Open = true
+		}
+	}
+	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
+		t.Fatal("Render with details returned nil")
+	}
+}
+
+func TestSendAddsTheTurnAndItsCost(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	if app.detail == nil || len(app.detail.Turns) != 1 {
+		t.Fatalf("opened detail = %+v, want one turn", app.detail)
+	}
+	cost := app.detail.Cost.CostUSD
+
+	app.send("add a cursor test")
+	// Wait also orders every state change the watch goroutine makes before the
+	// assertions below, without a race or a fixed sleep.
+	app.watching.Wait()
+	if app.sending[key] {
+		t.Fatal("the send did not finish")
+	}
+	if app.inflight[key] {
+		t.Fatal("the composer stayed read-only after the send returned")
+	}
+
+	if got := len(app.detail.Turns); got != 2 {
+		t.Fatalf("turns = %d, want 2", got)
+	}
+	turn := app.detail.Turns[len(app.detail.Turns)-1]
+	if turn.Status != "done" {
+		t.Fatalf("turn status = %q, want done", turn.Status)
+	}
+	var reply string
+	for _, b := range turn.Blocks {
+		if b.Kind == model.BlockAssistant {
+			reply += b.Text
+		}
+	}
+	if !strings.Contains(reply, "cursor test") {
+		t.Fatalf("reply does not mention the prompt: %q", reply)
+	}
+	if app.detail.Cost.CostUSD <= cost {
+		t.Fatalf("cost = %v, want more than %v", app.detail.Cost.CostUSD, cost)
+	}
+	if !strings.Contains(app.rawText, "assistant") {
+		t.Fatalf("raw log was not refreshed:\n%s", app.rawText)
+	}
+}
+
+// TestNewChatCreatesTheSessionFromTheFirstMessage: the window's choices become
+// the new managed session, and the right pane follows it.
+func TestNewChatCreatesTheSessionFromTheFirstMessage(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.workspaces = []source.Workspace{{Name: "oneAgent", Path: "/repo/oneAgent"}}
+	app.openNewChat("/repo/oneAgent")
+	app.watching.Wait() // the engine catalogs arrive
+
+	nc := app.newChat
+	if nc == nil {
+		t.Fatal("openNewChat did not open the window")
+	}
+	if nc.Engine != "claude" {
+		t.Fatalf("default engine = %q, want claude", nc.Engine)
+	}
+	// The directory is registered, so the workspace choice follows it.
+	if nc.Workspace != "oneAgent" || nc.workspacePath != "/repo/oneAgent" {
+		t.Fatalf("workspace = %q, path = %q", nc.Workspace, nc.workspacePath)
+	}
+	nc.Draft = "设计一个新功能"
+	nc.Model = "claude-sonnet-5"
+	nc.Effort = "high"
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	app.watching.Wait()
+
+	if app.newChat != nil {
+		t.Fatal("the new-chat window stayed open")
+	}
+	if app.selected != "m:new" {
+		t.Fatalf("selected = %q, want m:new", app.selected)
+	}
+	if app.detail == nil || app.detail.Session.Key != "m:new" {
+		t.Fatalf("detail = %+v, want the new session", app.detail)
+	}
+	fs.mu.Lock()
+	if len(fs.newReqs) != 1 {
+		fs.mu.Unlock()
+		t.Fatalf("new session requests = %d, want 1", len(fs.newReqs))
+	}
+	req := fs.newReqs[0]
+	fs.mu.Unlock()
+	// The workspace supplies the directory, so the request names only the
+	// workspace; the manager refuses the two together.
+	if req.Engine != "claude" || req.Dir != "" || req.Workspace != "oneAgent" ||
+		req.Text != "设计一个新功能" || req.Model != "claude-sonnet-5" || req.Effort != "high" {
+		t.Fatalf("request = %+v", req)
+	}
+}
+
+// TestNewChatFieldsFollowEachOther: choosing a workspace sets the directory,
+// and editing the directory lets the workspace go, because the manager would
+// otherwise run in the workspace and ignore the typed path.
+func TestNewChatFieldsFollowEachOther(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code"}}
+	app.enginesLoaded = true
+	app.workspaces = []source.Workspace{{Name: "oneAgent", Path: "/repo/oneAgent"}}
+	app.openNewChat("")
+
+	nc := app.newChat
+	nc.Workspace = "oneAgent"
+	app.syncNewChat(nc)
+	if nc.Dir != "/repo/oneAgent" || nc.workspacePath != "oneAgent" {
+		t.Fatalf("Dir = %q, workspacePath = %q", nc.Dir, nc.workspacePath)
+	}
+	nc.Dir = "/repo/api"
+	app.syncNewChat(nc)
+	if nc.Workspace != noWorkspace || nc.workspacePath != "" {
+		t.Fatalf("workspace = %q after editing the directory", nc.Workspace)
+	}
+}
+
+// TestNewChatNeedsADirectory: a message alone cannot start a session; the
+// window says what is missing and keeps what was typed.
+func TestNewChatNeedsADirectory(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code"}}
+	app.enginesLoaded = true
+	app.openNewChat("")
+	app.newChat.Draft = "hello"
+	if app.createSession() {
+		t.Fatal("createSession accepted an empty directory")
+	}
+	if app.newChat.Err == "" {
+		t.Fatal("no error for the empty directory")
+	}
+	if app.newChat.Draft != "hello" {
+		t.Fatalf("draft = %q, want it kept", app.newChat.Draft)
+	}
+}
+
+// TestViewRendersNewChat is the frame path of the new-conversation window:
+// the two comboboxes, the agent chips and the message.
+func TestViewRendersNewChat(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.engines = []source.EngineInfo{{
+		ID: "claude", Name: "Claude Code",
+		Models:       []string{"claude-opus-5.5"},
+		DefaultModel: "claude-opus-5.5",
+		Efforts:      []string{"low", "high"},
+	}}
+	app.enginesLoaded = true
+	app.workspaces = []source.Workspace{{Name: "oneAgent", Path: "/repo/oneAgent"}}
+	app.openNewChat("/repo/oneAgent")
+	app.newChat.Draft = "新对话的第一条消息"
+	if img := ui.Render(app.View, 1100, 760, 1); img == nil {
+		t.Fatal("Render returned nil")
+	}
+}
+
+// TestTypedDraftDoesNotWalkTheHistory: once the composer has been typed in,
+// Up and Down belong to the caret, on any line.
+func TestTypedDraftDoesNotWalkTheHistory(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.rememberPrompt(key, "older")
+	app.draft = "one\ntwo"
+	app.settleHistory(key, 0, 3)
+	if app.canBrowseHistory(key) {
+		t.Fatal("a typed draft should not walk the history")
+	}
+	// Clearing the field is an edit too; it does not make the input fresh.
+	app.draft = ""
+	app.settleHistory(key, 0, 0)
+	if app.canBrowseHistory(key) {
+		t.Fatal("clearing a touched composer should not start history")
+	}
+}
+
+// TestMovingTheCaretIsEditing: a click or an arrow inside an empty composer is
+// still taking over the input, so Up moves the caret rather than the history.
+func TestMovingTheCaretIsEditing(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.resetComposer(key)
+	app.settleHistory(key, 0, 0)
+	if !app.canBrowseHistory(key) {
+		t.Fatal("an untouched composer should walk the history")
+	}
+	app.settleHistory(key, 2, 2)
+	if app.canBrowseHistory(key) {
+		t.Fatal("a moved caret should edit, not browse")
+	}
+}
+
+// TestSendMakesTheComposerFreshAgain: a send clears the input, and that empty
+// composer is the one place Up walks the history from.
+func TestSendMakesTheComposerFreshAgain(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.draft = "typed elsewhere"
+	app.settleHistory(key, 0, 14)
+	if app.canBrowseHistory(key) {
+		t.Fatal("a typed draft should not walk the history")
+	}
+	app.rememberPrompt(key, "sent prompt")
+	app.draft = ""
+	app.settleHistory(key, 0, 0)
+	if !app.canBrowseHistory(key) {
+		t.Fatal("after a send the empty composer should walk the history")
+	}
+}
+
+// TestOpeningASessionWithADraftIsEditing: a draft kept for a session is edited
+// text, so its arrows move the caret; an empty composer is fresh.
+func TestOpeningASessionWithADraftIsEditing(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := "c:codex:n1"
+	app.drafts[key] = "kept draft"
+	app.openSession(key)
+	if app.canBrowseHistory(key) {
+		t.Fatal("a saved draft should be in edit mode")
+	}
+	// Clicking away and back with nothing typed: the session reopens with an
+	// empty composer.
+	app.drafts[key] = ""
+	app.draft = ""
+	app.openSession(key)
+	if !app.canBrowseHistory(key) {
+		t.Fatal("a session with an empty composer should walk the history")
+	}
+}
+
+// TestActiveWriterErrorExplainsItself: the Codex writer conflict is the user's
+// to resolve, so the error block says what to do instead of only the RPC text.
+func TestActiveWriterErrorExplainsItself(t *testing.T) {
+	hint := errorHint("codex app-server thread/resume: rpc -32600: thread x already has an active writer")
+	if !strings.Contains(hint, "Codex") || !strings.Contains(hint, "关闭") {
+		t.Fatalf("hint = %q", hint)
+	}
+	if hint := errorHint("something else"); hint != "" {
+		t.Fatalf("unrelated error got a hint: %q", hint)
+	}
+}
+
+// TestSkinIsRemembered: the color is part of the window's prefs, loaded when
+// the app opens and written when the user picks another one. An unknown saved
+// name falls back to the default rather than leaving the window colorless.
+func TestSkinIsRemembered(t *testing.T) {
+	f := newFakeSource(t)
+	f.theme = "indigo"
+	app := New(f)
+	if app.theme != "indigo" {
+		t.Fatalf("theme = %q, want the saved indigo", app.theme)
+	}
+	if got, want := themeFor(app.theme, ui.LightTheme()).Accent, palettes["indigo"].light.accent; got != want {
+		t.Fatalf("accent = %v, want %v", got, want)
+	}
+
+	app.setTheme("mist")
+	deadline := time.Now().Add(time.Second)
+	for f.Theme(context.Background()) != "mist" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := f.Theme(context.Background()); got != "mist" {
+		t.Fatalf("saved theme = %q, want mist", got)
+	}
+
+	f2 := newFakeSource(t)
+	f2.theme = "a-skin-from-an-older-build"
+	if app := New(f2); app.theme != defaultPalette {
+		t.Fatalf("unknown theme = %q, want %q", app.theme, defaultPalette)
+	}
+}

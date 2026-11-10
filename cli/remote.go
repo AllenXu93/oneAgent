@@ -260,6 +260,14 @@ func readRemote(address string, after int64, limit int, view session.View, raw b
 	})
 }
 
+func localConversations(ctx context.Context, opts *options) (*daemon.ConversationClient, error) {
+	cfg, err := config.Load(opts.config)
+	if err != nil {
+		return nil, err
+	}
+	return daemon.ConnectConversations(ctx, daemon.Options{Config: cfg, StateDir: opts.state}, opts.config)
+}
+
 // openLocal opens the sessions collected on this machine, collecting once first if no
 // daemon runs. The caller closes the store.
 func openLocal(opts *options, stderr io.Writer) (*session.Manager, *local.Store, error) {

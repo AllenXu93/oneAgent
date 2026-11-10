@@ -12,6 +12,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
 )
 
 // commandsOnce runs pending commands through the same session manager that the local
@@ -63,10 +64,10 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 			Force: command.Force, Name: command.Name, Workspace: command.Workspace,
 			CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
-			Turn:     session.TurnSpec{Prompt: command.Prompt},
+			Turn:     session.TurnSpec{Prompt: command.Prompt, Images: command.Images},
 		})
 	case "send":
-		send := session.SendParams{ID: command.ID, Turn: session.TurnSpec{Prompt: command.Text}}
+		send := session.SendParams{ID: command.ID, QueueOnly: command.Queue, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images}}
 		if command.Model != "" {
 			send.Change = &session.SettingsChange{Model: &command.Model}
 		}
@@ -77,10 +78,36 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 			send.Change.Effort = &command.Effort
 		}
 		result, err = d.sessions.Send(ctx, send)
+	case "steer":
+		result, err = d.sessions.Steer(ctx, command.ID, command.TurnID)
+	case "remove":
+		err = d.sessions.RemoveQueued(ctx, command.ID, command.TurnID)
+		result = struct{}{}
+	case "cancel":
+		result, err = d.sessions.Cancel(ctx, command.ID, command.TurnID)
 	case "compact":
 		result, err = d.sessions.Compact(ctx, command.ID)
 	case "stop":
 		result, err = d.sessions.Stop(ctx, command.ID)
+	case "archive":
+		switch {
+		case command.ID != "":
+			var found session.Session
+			found, err = d.sessions.Archive(ctx, command.ID, command.Archived)
+			if err == nil && found.NativeID != "" && d.db != nil {
+				_ = d.db.SetArchived(ctx, local.Key{Engine: found.Engine, NativeID: found.NativeID}, command.Archived)
+			}
+			result = found
+		case command.Engine != "" && command.NativeID != "":
+			if d.db == nil {
+				err = errors.New("no local store to archive in")
+				break
+			}
+			err = d.db.SetArchived(ctx, local.Key{Engine: command.Engine, NativeID: command.NativeID}, command.Archived)
+			result = struct{}{}
+		default:
+			err = errors.New("archive needs a session ID or engine:native_id")
+		}
 	default:
 		err = fmt.Errorf("unsupported cross-machine command: %q", command.Kind)
 	}

@@ -1,0 +1,147 @@
+package engine
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// MessageWithImages keeps the image inputs in the transcript as file references.
+// The prompt sent to the model is unchanged; clients can render this same note
+// that Claude writes for its Read tool without storing base64 in the database.
+func MessageWithImages(text string, paths []string) string {
+	if len(paths) == 0 {
+		return text
+	}
+	return text + "\n\nLocal image files, to read with the Read tool:\n- " + strings.Join(paths, "\n- ")
+}
+
+func imageMarkdown(source string) string {
+	if strings.HasPrefix(source, "data:") {
+		path, err := cacheImage(source)
+		if err != nil {
+			return "[图片无法读取]"
+		}
+		source = path
+	}
+	if source == "" {
+		return "[图片未提供可读取的地址]"
+	}
+	// Angle brackets preserve filenames containing spaces in CommonMark.
+	return "![图片](<" + strings.ReplaceAll(source, ">", "%3E") + ">)"
+}
+
+// cacheImage stores embedded images by content, outside the trimmed transcript.
+// Repeated collection reuses the same file. MIME types determine only a safe,
+// fixed extension; no path from the input is used as a destination.
+func cacheImage(source string) (string, error) {
+	header, encoded, ok := strings.Cut(source, ",")
+	if !ok || !strings.HasSuffix(header, ";base64") {
+		return "", os.ErrInvalid
+	}
+	if len(encoded) > 64<<20 {
+		return "", os.ErrInvalid
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", os.ErrInvalid
+	}
+	mime := strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64")
+	return SaveImage(data, mime)
+}
+
+// SaveImage keeps an embedded or pasted picture as a private, content-addressed
+// attachment, so a clipboard image remains available after temporary cleanup.
+func SaveImage(data []byte, mime string) (string, error) {
+	ext := map[string]string{
+		"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
+		"image/webp": ".webp", "image/bmp": ".bmp",
+	}[mime]
+	if ext == "" || len(data) == 0 || len(data) > 48<<20 {
+		return "", os.ErrInvalid
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, ".local", "share", "oneagent", "attachments")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	path := filepath.Join(dir, hex.EncodeToString(sum[:])+ext)
+	if _, err = os.Stat(path); err == nil {
+		return path, nil
+	}
+	// Rename a complete private file so concurrent readers never see half an image.
+	f, err := os.CreateTemp(dir, ".image-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	return path, err
+}
+
+// mediaBlock reads the structured image/file blocks used by native transcripts
+// and MCP tool results. Text remains Markdown so existing stores need no new
+// columns and remote clients can at least list the referenced files.
+func mediaBlock(raw json.RawMessage) (string, bool) {
+	var b struct {
+		Type          string          `json:"type"`
+		ImageURL      json.RawMessage `json:"image_url"`
+		CamelImageURL string          `json:"imageUrl"`
+		URL           string          `json:"url"`
+		Path          string          `json:"path"`
+		Data          string          `json:"data"`
+		MimeType      string          `json:"mimeType"`
+		URI           string          `json:"uri"`
+		Name          string          `json:"name"`
+		Source        struct {
+			Type      string `json:"type"`
+			Data      string `json:"data"`
+			MediaType string `json:"media_type"`
+			URL       string `json:"url"`
+		} `json:"source"`
+	}
+	if json.Unmarshal(raw, &b) != nil {
+		return "", false
+	}
+	if b.Type == "" && (len(b.ImageURL) > 0 || b.CamelImageURL != "") {
+		b.Type = "image"
+	}
+	switch b.Type {
+	case "image", "input_image", "output_image", "localImage", "local_image", "inputImage":
+		value := firstNonEmpty(b.Path, b.URL, b.Source.URL, b.CamelImageURL)
+		var url string
+		if json.Unmarshal(b.ImageURL, &url) == nil {
+			value = url
+		} else {
+			var object struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(b.ImageURL, &object) == nil && object.URL != "" {
+				value = object.URL
+			}
+		}
+		mime := firstNonEmpty(b.Source.MediaType, b.MimeType, "image/png")
+		if data := firstNonEmpty(b.Source.Data, b.Data); data != "" {
+			value = "data:" + mime + ";base64," + data
+		}
+		return "\n\n" + imageMarkdown(value) + "\n\n", true
+	case "resource_link":
+		return "\n\n[" + strings.NewReplacer("[", "", "]", "").Replace(firstNonEmpty(b.Name, "文件")) + "](<" + b.URI + ">)\n\n", true
+	}
+	return "", false
+}

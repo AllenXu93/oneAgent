@@ -1,0 +1,727 @@
+package view
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"strings"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
+)
+
+const (
+	// watchEvery is how often a running turn is read back from the source.
+	// The stores are cheap to read; the delay keeps a long turn from
+	// rebuilding the window on every frame.
+	watchEvery = 500 * time.Millisecond
+	// sendTimeout covers resuming a collected session and dispatching a
+	// remote command, both of which can wait on another process.
+	sendTimeout = 2 * time.Minute
+)
+
+// send posts the composer's message through the source. It does not insert the
+// message locally: the transcript is the source of truth, and a failed send
+// must not leave a message that never happened.
+func (a *App) send(text string) bool { return a.sendWith(text, false) }
+
+// sendWith is send, and with steer it pulls the message it just queued into
+// the running turn as soon as the queue has a turn ID. Ctrl+Enter uses it, so
+// one keystroke writes and steers.
+func (a *App) sendWith(text string, steer bool) bool {
+	text = strings.TrimSpace(text)
+	if (text == "" && len(a.attachments) == 0) || a.detail == nil {
+		return false
+	}
+	key := a.selected
+	// Another request is still on its way to the source. A running turn is
+	// not a reason to wait: the message is queued, and the composer can steer
+	// it into the current turn.
+	if a.inflight[key] {
+		return false
+	}
+	s, ok := a.session(key)
+	if !ok {
+		return false
+	}
+	// One watch per session is enough; it sees the new turn too.
+	startWatch := !a.sending[key]
+
+	// Pictures go to the engine as images; other files are named in the
+	// prompt, which every engine can read.
+	images, files := splitAttachments(a.attachments)
+	prompt := text
+	if len(files) > 0 {
+		if prompt != "" {
+			prompt += "\n\n"
+		}
+		prompt += "附件文件：\n- " + strings.Join(files, "\n- ")
+	}
+	attachments := append([]string(nil), a.attachments...)
+
+	req := source.SendRequest{
+		Key:    key,
+		Text:   prompt,
+		Images: images,
+		Queue:  a.sending[key] || s.Active,
+	}
+	// "默认" means the session keeps what it has; only a real change is sent.
+	if a.modelChoice != "" && a.modelChoice != "默认" && a.modelChoice != a.sessionModel {
+		req.Model = a.modelChoice
+	}
+	if a.effortChoice != "" && a.effortChoice != "默认" && a.effortChoice != a.sessionEffort {
+		req.Effort = a.effortChoice
+	}
+	// The running process was started without these, so the message cannot
+	// join its turn; it waits for its own.
+	steerable := len(images) == 0 && req.Model == "" && req.Effort == ""
+	a.rememberPrompt(key, text)
+
+	a.inflight[key] = true
+	a.sending[key] = true
+	a.sendErr = ""
+	a.receipt = ""
+	a.draft = ""
+	a.attachments = nil
+	delete(a.attachmentDrafts, key)
+	a.chat.FollowEnd = true
+	a.scrollToLast = true
+
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		result, err := a.src.Send(ctx, req)
+		if err != nil {
+			a.onMain(func() {
+				delete(a.inflight, key)
+				if startWatch {
+					delete(a.sending, key)
+				}
+				a.sendErr = "发送失败: " + err.Error()
+				if a.draft == "" {
+					a.draft = text
+				}
+				a.attachments = attachments
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			})
+			return
+		}
+		if result.Key == "" {
+			result.Key = key
+		}
+
+		if result.Key != key {
+			// A collected session was just adopted: its turn is in the managed
+			// session under the new key. Move the selection there, with the
+			// history the managed transcript does not hold.
+			sessions, listErr := a.src.List(context.Background())
+			events, evErr := a.src.Events(ctx, result.Key)
+			a.onMain(func() {
+				if listErr == nil {
+					a.sessions = sessions
+					present.SortSessions(a.sessions)
+					a.listErr = ""
+					a.status = a.src.Status()
+				}
+				delete(a.inflight, key)
+				delete(a.sending, key)
+				a.dropPendingKey(key)
+				a.sending[result.Key] = true
+				delete(a.drafts, key)
+				a.selected = result.Key
+				a.setSelected(result.Key)
+				a.draft = a.drafts[result.Key]
+				if strings.TrimSpace(a.draft) != "" {
+					a.markEditing(result.Key)
+				} else {
+					a.resetComposer(result.Key)
+				}
+				a.detailErr = ""
+				if s, ok := a.session(result.Key); ok {
+					// A failed read here is transient (the worker may not have
+					// written the first event yet); the watch fills it in.
+					if evErr == nil {
+						a.applyEvents(s, events)
+					} else {
+						a.applyEvents(s, nil)
+					}
+				}
+				a.chat.FollowEnd = true
+				a.scrollToLast = true
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			})
+		}
+
+		a.onMain(func() {
+			delete(a.inflight, key)
+			a.receipt = receiptLabel(result.Mode)
+			switch {
+			case result.Mode == "queued" && result.TurnID != "":
+				queued := pendingSend{
+					Key: result.Key, TurnID: result.TurnID,
+					Text: text, Attachments: attachments, Steerable: steerable,
+				}
+				a.addPending(queued)
+				if steer {
+					if steerable {
+						a.steerPending(queued)
+					} else {
+						a.sendErr = "消息已排队，但带图片或改了模型/强度的消息需要单独一轮"
+					}
+				}
+			case result.Mode == "steered" && result.TurnID != "":
+				a.removePending(result.TurnID)
+			}
+			if req.Model != "" {
+				a.sessionModel = req.Model
+			}
+			if req.Effort != "" {
+				a.sessionEffort = req.Effort
+			}
+		})
+		if startWatch || result.Key != key {
+			a.watch(result.Key)
+		}
+	}()
+	return true
+}
+
+// forkMessage branches the open session into a new one and starts it with the
+// prompt of the message whose fork action was used.
+func (a *App) forkMessage(prompt string) {
+	key := a.selected
+	if key == "" || a.inflight[key] {
+		return
+	}
+	a.sendErr = ""
+	a.receipt = "正在创建分支…"
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		result, err := a.src.Fork(ctx, key, prompt)
+		if err != nil {
+			a.onMain(func() {
+				a.sendErr = "分支失败: " + err.Error()
+				a.receipt = ""
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			})
+			return
+		}
+		a.onMain(func() {
+			a.receipt = "已创建分支"
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+		if result.Key == "" || result.Key == key {
+			return
+		}
+		sessions, listErr := a.src.List(context.Background())
+		events, evErr := a.src.Events(ctx, result.Key)
+		a.onMain(func() {
+			if listErr == nil {
+				a.sessions = sessions
+				present.SortSessions(a.sessions)
+				a.listErr = ""
+			}
+			a.selected = result.Key
+			a.setSelected(result.Key)
+			a.detailErr = ""
+			if s, ok := a.session(result.Key); ok {
+				if evErr == nil {
+					a.applyEvents(s, events)
+				} else {
+					a.applyEvents(s, nil)
+				}
+			}
+			a.draft = a.drafts[result.Key]
+			a.attachments = append([]string(nil), a.attachmentDrafts[result.Key]...)
+			if strings.TrimSpace(a.draft) != "" || len(a.attachments) > 0 {
+				a.markEditing(result.Key)
+			} else {
+				a.resetComposer(result.Key)
+			}
+			a.chat.FollowEnd = true
+			a.scrollToLast = true
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// pendingSend is a message queued behind a running turn. The composer keeps it
+// so the user can move it into the turn that is running, as the CLI's /steer
+// does, instead of waiting for the next turn, or take it back to edit or
+// delete it.
+type pendingSend struct {
+	Key    string
+	TurnID string
+	// Text is what the user typed, without the attachment lines added on the
+	// way out, and Attachments are the files that went with it, so editing can
+	// put both back in the composer.
+	Text        string
+	Attachments []string
+	// Steerable says the message can join the running turn. Pictures and a
+	// model or effort change belong to a turn of their own: the running
+	// process was started without them.
+	Steerable bool
+}
+
+// pendings are one session's queued messages, in the order they were sent.
+// The engine's queue holds them; this list is what the composer shows, so a
+// turn can have several waiting behind it.
+func (a *App) pendings(key string) []pendingSend {
+	var out []pendingSend
+	for _, p := range a.pending {
+		if p.Key == key {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (a *App) addPending(p pendingSend) {
+	a.removePending(p.TurnID)
+	a.pending = append(a.pending, p)
+}
+
+func (a *App) removePending(turnID string) {
+	for i, p := range a.pending {
+		if p.TurnID == turnID {
+			a.pending = append(a.pending[:i], a.pending[i+1:]...)
+			return
+		}
+	}
+}
+
+// dropPendingKey forgets a session's queued messages, as when a collected
+// session is resumed under a new key and the old queue no longer exists.
+func (a *App) dropPendingKey(key string) {
+	kept := a.pending[:0]
+	for _, p := range a.pending {
+		if p.Key != key {
+			kept = append(kept, p)
+		}
+	}
+	a.pending = kept
+}
+
+// dropStartedPending forgets queued messages whose turn is already in the
+// transcript: the engine started them, so they are no longer waiting to be
+// edited or steered.
+func (a *App) dropStartedPending(events []engine.Event) {
+	if len(a.pending) == 0 {
+		return
+	}
+	started := map[string]bool{}
+	for _, e := range events {
+		if e.TurnID != "" && engine.NormalizeType(e.Type) == engine.TypeUser {
+			started[e.TurnID] = true
+		}
+	}
+	if len(started) == 0 {
+		return
+	}
+	kept := a.pending[:0]
+	for _, p := range a.pending {
+		if !started[p.TurnID] {
+			kept = append(kept, p)
+		}
+	}
+	a.pending = kept
+}
+
+// steerPending moves one queued message into the running turn. If the turn
+// finished first the message keeps its own turn, and the receipt says so.
+func (a *App) steerPending(p pendingSend) bool {
+	if p.TurnID == "" || a.steering == p.TurnID || a.pendingBusy != "" {
+		return false
+	}
+	a.steering = p.TurnID
+	a.sendErr = ""
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		result, err := a.src.Steer(ctx, p.Key, p.TurnID)
+		a.onMain(func() {
+			if a.steering == p.TurnID {
+				a.steering = ""
+			}
+			switch {
+			case err != nil:
+				a.sendErr = "转到当前 turn 失败: " + err.Error()
+			case result.Mode == "steered", result.Mode == "done":
+				a.receipt = receiptLabel(result.Mode)
+				a.removePending(p.TurnID)
+			default:
+				a.receipt = receiptLabel(result.Mode)
+				a.sendErr = "没有加入当前 turn，消息仍在队列"
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+	return true
+}
+
+// editPending takes one queued message out of the queue and puts it back in
+// the composer, with its attachments, so the user can change it and send it
+// again. The queue is the engine's, so taking it back is a real removal; a
+// message that already started reports that instead.
+func (a *App) editPending(p pendingSend) {
+	if p.TurnID == "" || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
+		return
+	}
+	a.pendingBusy = p.TurnID
+	a.sendErr = ""
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		err := a.src.RemoveQueued(ctx, p.Key, p.TurnID)
+		a.onMain(func() {
+			if a.pendingBusy == p.TurnID {
+				a.pendingBusy = ""
+			}
+			if err != nil {
+				a.sendErr = "编辑排队消息失败: " + err.Error()
+			} else {
+				a.removePending(p.TurnID)
+				a.restorePending(p.Key, []pendingSend{p})
+				a.receipt = "已取回排队消息，修改后可重新发送"
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// restorePending puts a taken-back queued message where the user can edit and
+// send it again: the composer when its session is open, otherwise that
+// session's kept draft.
+func (a *App) restorePending(key string, items []pendingSend) {
+	var texts, attachments []string
+	for _, p := range items {
+		if p.Text != "" {
+			texts = append(texts, p.Text)
+		}
+		attachments = append(attachments, p.Attachments...)
+	}
+	text := strings.Join(texts, "\n\n")
+	if key != a.selected {
+		if text != "" {
+			if a.drafts[key] != "" {
+				a.drafts[key] += "\n\n" + text
+			} else {
+				a.drafts[key] = text
+			}
+		}
+		a.attachmentDrafts[key] = append(a.attachmentDrafts[key], attachments...)
+		return
+	}
+	if text != "" {
+		if a.draft != "" {
+			a.draft += "\n\n" + text
+		} else {
+			a.draft = text
+		}
+	}
+	a.attachments = append(a.attachments, attachments...)
+	a.chat.FollowEnd = true
+	a.scrollToLast = true
+}
+
+// deletePending removes one queued message without putting it anywhere.
+func (a *App) deletePending(p pendingSend) {
+	if p.TurnID == "" || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
+		return
+	}
+	a.pendingBusy = p.TurnID
+	a.sendErr = ""
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		err := a.src.RemoveQueued(ctx, p.Key, p.TurnID)
+		a.onMain(func() {
+			if a.pendingBusy == p.TurnID {
+				a.pendingBusy = ""
+			}
+			if err != nil {
+				a.sendErr = "删除排队消息失败: " + err.Error()
+			} else {
+				a.removePending(p.TurnID)
+				a.receipt = "已删除排队消息"
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// stopTurn ends the turn that is running now without closing the session:
+// messages queued behind it are not dropped and run next, and a later message
+// continues the same conversation.
+func (a *App) stopTurn() {
+	key := a.selected
+	if key == "" || a.stopping[key] {
+		return
+	}
+	turnID := a.runningTurnID(key)
+	if turnID == "" {
+		a.sendErr = "还没拿到当前 turn 的信息，请稍后再试"
+		return
+	}
+	queued := len(a.pendings(key))
+	a.stopping[key] = true
+	a.sendErr = ""
+	a.receipt = ""
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		err := a.src.CancelTurn(ctx, key, turnID)
+		a.onMain(func() {
+			delete(a.stopping, key)
+			switch {
+			case err != nil:
+				a.sendErr = "停止失败: " + err.Error()
+			case queued > 0:
+				a.receipt = "已停止；排队消息会继续发送"
+			default:
+				a.receipt = "已停止当前 turn"
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// runningTurnID is the turn the session is running now, as the window last
+// read it. A turn without an ID cannot be cancelled by the worker.
+func (a *App) runningTurnID(key string) string {
+	d := a.details[key]
+	if d == nil {
+		return ""
+	}
+	active := d.Session.Active
+	for i := len(d.Turns) - 1; i >= 0; i-- {
+		t := d.Turns[i]
+		if t.ID == "" {
+			continue
+		}
+		if turnRunning(t) || (active && i == len(d.Turns)-1) {
+			return t.ID
+		}
+	}
+	return ""
+}
+
+// watch polls a running turn until the source says it is no longer active and
+// its events have stopped growing. Remote sessions get a longer quiet period
+// because their daemon uploads on its own schedule.
+func (a *App) watch(key string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+
+	started := time.Now()
+	last := ""
+	idle := 0
+	found := false
+	active := true
+	remote := false
+	if s, ok := a.session(key); ok {
+		remote = s.Remote
+	}
+	if !remote {
+		// Real local sessions can stream from the daemon. Remote archives and
+		// other sources still refresh through their existing polling path.
+		if src, ok := a.src.(interface {
+			Follow(context.Context, string, func([]engine.Event)) error
+		}); ok {
+			err := src.Follow(ctx, key, func(events []engine.Event) {
+				a.onMain(func() {
+					if row, ok := a.session(key); ok {
+						a.applyEvents(row, events)
+					}
+					if a.win != nil {
+						a.win.Invalidate()
+					}
+				})
+			})
+			if err == nil || ctx.Err() != nil {
+				a.finishWatch(key)
+				return
+			}
+		}
+	}
+	minimum := 2 * time.Second
+	if remote {
+		minimum = 15 * time.Second
+	}
+
+	// The list is a much heavier query than the transcript (on a remote
+	// machine it crosses the network), so it is read every few ticks while the
+	// events are read every tick.
+	listEvery := 6
+	var sessions []model.Session
+	var listErr error
+
+	for tick := 0; ; tick++ {
+		select {
+		case <-ctx.Done():
+			a.finishWatch(key)
+			return
+		case <-time.After(watchEvery):
+		}
+
+		a.src.Refresh(ctx)
+		events, evErr := a.src.Events(ctx, key)
+		signature := eventSignature(events)
+		changed := signature != last
+		if changed {
+			last, idle = signature, 0
+		} else {
+			idle++
+		}
+
+		listRan := tick%listEvery == 0
+		if listRan {
+			sessions, listErr = a.src.List(ctx)
+			if listErr == nil {
+				for _, s := range sessions {
+					if s.Key == key {
+						found, active, remote = true, s.Active, s.Remote
+						if remote {
+							minimum = 15 * time.Second
+						}
+						break
+					}
+				}
+			}
+		}
+
+		// The closure runs later on the window's thread; copy what this
+		// iteration read so the next loop cannot change it underneath.
+		ev, err, eventsChanged := events, evErr, changed
+		list, listError, listed := sessions, listErr, listRan
+		a.onMain(func() {
+			if listed && listError == nil {
+				a.sessions = list
+				present.SortSessions(a.sessions)
+				a.listErr = ""
+				a.status = a.src.Status()
+			}
+			if err == nil && eventsChanged {
+				if s, ok := a.session(key); ok {
+					a.applyEvents(s, ev)
+				}
+			}
+			if listed || (err == nil && eventsChanged) {
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			}
+		})
+
+		if time.Since(started) >= minimum && found && !active && idle >= 2 {
+			break
+		}
+	}
+	a.finishWatch(key)
+}
+
+func (a *App) finishWatch(key string) {
+	a.onMain(func() {
+		delete(a.sending, key)
+		updated := a.sessionUpdated(key)
+		if events, err := a.src.Events(context.Background(), key); err == nil {
+			if n := len(events); n > 0 && events[n-1].Time.After(updated) {
+				updated = events[n-1].Time
+			}
+			if s, ok := a.session(key); ok {
+				a.applyEvents(s, events)
+			}
+		}
+		// A turn the user started in this window is read when it finishes,
+		// even if another session is open by then.
+		a.markRead(key, updated)
+		if a.selected == key {
+			a.chat.FollowEnd = false
+			a.chat.ScrollToEnd()
+		}
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	})
+}
+
+// sessionUpdated is the row's latest update time, zero when it is gone.
+func (a *App) sessionUpdated(key string) time.Time {
+	for _, s := range a.sessions {
+		if s.Key == key {
+			return s.Updated
+		}
+	}
+	return time.Time{}
+}
+
+// eventSignature also notices recovered attachments in earlier messages, whose
+// count and final event can stay unchanged after reading the native transcript.
+func eventSignature(events []engine.Event) string {
+	h := fnv.New64a()
+	enc := json.NewEncoder(h)
+	for _, e := range events {
+		_ = enc.Encode(e)
+	}
+	return fmt.Sprintf("%d|%x", len(events), h.Sum64())
+}
+
+func receiptLabel(mode string) string {
+	switch mode {
+	case "":
+		return ""
+	case "queued":
+		return "已排队，当前 turn 结束后运行"
+	case "steered":
+		return "已加入当前 turn"
+	case "started":
+		return "已开始"
+	case "done":
+		return "已完成"
+	default:
+		return mode
+	}
+}
+
+// onMain applies state changes on the thread that builds the window. Without a
+// window, as in tests, it runs now.
+func (a *App) onMain(fn func()) {
+	if a.win != nil {
+		a.win.Update(fn)
+		return
+	}
+	fn()
+}

@@ -247,14 +247,21 @@ func (t *codexTurn) handle(n codexNotification) {
 		ItemID string `json:"itemId"`
 		Delta  string `json:"delta"`
 		Item   struct {
-			ID               string   `json:"id"`
-			Type             string   `json:"type"`
-			Text             string   `json:"text"`
-			Summary          []string `json:"summary"`
-			Command          string   `json:"command"`
-			AggregatedOutput string   `json:"aggregatedOutput"`
-			Status           string   `json:"status"`
-			ExitCode         *int     `json:"exitCode"`
+			ID               string          `json:"id"`
+			Type             string          `json:"type"`
+			Text             string          `json:"text"`
+			Summary          []string        `json:"summary"`
+			Command          string          `json:"command"`
+			AggregatedOutput string          `json:"aggregatedOutput"`
+			Status           string          `json:"status"`
+			ExitCode         *int            `json:"exitCode"`
+			Changes          json.RawMessage `json:"changes"`
+			Arguments        json.RawMessage `json:"arguments"`
+			Result           json.RawMessage `json:"result"`
+			ContentItems     json.RawMessage `json:"contentItems"`
+			SavedPath        string          `json:"savedPath"`
+			Tool             string          `json:"tool"`
+			Success          *bool           `json:"success"`
 		} `json:"item"`
 		Turn struct {
 			ID     string `json:"id"`
@@ -290,6 +297,10 @@ func (t *codexTurn) handle(n codexNotification) {
 			t.emit(n, Event{Type: TypeThinkingDelta, Text: p.Delta, StreamID: codexStream(p.ItemID)})
 		}
 	case "item/started":
+		switch p.Item.Type {
+		case "mcpToolCall", "dynamicToolCall":
+			t.emit(n, toolUseFor(codexDriver{}, p.Item.Tool, p.Item.ID, p.Item.Arguments))
+		}
 		if p.Item.Type == "commandExecution" {
 			input, _ := json.Marshal(map[string]string{"command": p.Item.Command})
 			t.emit(n, toolUseFor(codexDriver{}, codexShellTool, p.Item.ID, input))
@@ -308,6 +319,23 @@ func (t *codexTurn) handle(n codexNotification) {
 		case "commandExecution":
 			failed := p.Item.Status == "failed" || (p.Item.ExitCode != nil && *p.Item.ExitCode != 0)
 			t.emit(n, Event{Type: TypeToolResult, Tool: codexShellTool, CallID: p.Item.ID, Output: p.Item.AggregatedOutput, IsError: failed})
+		case "fileChange":
+			// Completed carries the final paths, which may have been absent at start.
+			input, _ := json.Marshal(map[string]json.RawMessage{"changes": p.Item.Changes})
+			t.emit(n, toolUseFor(codexDriver{}, "apply_patch", p.Item.ID, input))
+			t.emit(n, Event{Type: TypeToolResult, Tool: "apply_patch", CallID: p.Item.ID, IsError: p.Item.Status == "failed"})
+		case "mcpToolCall", "dynamicToolCall":
+			output := p.Item.Result
+			if len(p.Item.ContentItems) > 0 && string(p.Item.ContentItems) != "null" {
+				output = p.Item.ContentItems
+			}
+			t.emit(n, Event{Type: TypeToolResult, Tool: p.Item.Tool, CallID: p.Item.ID, Output: flexibleText(output), IsError: p.Item.Status == "failed" || (p.Item.Success != nil && !*p.Item.Success)})
+		case "imageGeneration":
+			if p.Item.SavedPath != "" {
+				t.emit(n, Event{Type: TypeAssistant, Text: imageMarkdown(p.Item.SavedPath), StreamID: codexStream(p.Item.ID)})
+			} else if p.Item.Status == "failed" {
+				t.emit(n, Event{Type: TypeNotice, Text: "图片生成失败"})
+			}
 		case "userMessage":
 		case "contextCompaction":
 			t.emit(n, Event{Type: TypeNotice, Text: "context compacted"})
@@ -564,8 +592,15 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 			// Only this exact response proves the ID is unusable. Other RPC errors,
 			// auth failures and timeouts leave it valid.
 			var rpcErr *rpcError
-			if errors.As(err, &rpcErr) && rpcErr.Code == -32600 && rpcErr.Message == "no rollout found for thread id "+req.Resume {
-				err = sessionInvalid{err}
+			if errors.As(err, &rpcErr) && rpcErr.Code == -32600 {
+				switch {
+				case rpcErr.Message == "no rollout found for thread id "+req.Resume:
+					err = sessionInvalid{err}
+				case IsWriterConflict(rpcErr.Message):
+					// The Codex app (or another CLI) owns the thread. The conversation
+					// is not broken; this send just cannot start until it lets go.
+					err = sessionBusy{err}
+				}
 			}
 			return fmt.Errorf("codex app-server thread/resume: %w", err)
 		}
