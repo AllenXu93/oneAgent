@@ -340,7 +340,27 @@ oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69a
 oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf --fork "换一种思路"
 ```
 
-`--fork` 只在 claude（`--fork-session`）和 pi（`--fork`）上可用，新 session 的 `forked_from` 记录来源，原会话不被修改。分叉会一直持续到 CLI 报出新的原生 ID（通常是第一轮）；在那之前就算某轮失败，下一轮也会重新从原会话分叉，不会写回原会话。重新分叉用的是原会话当时的最新内容，不是第一次 fork 时的内容；原会话正在被使用时，`send` 会报 busy，稍后再试。codex 和 agy 没有原生分叉，要复制对话请改用 `new --from`。
+`--fork` 只在 claude（`--fork-session`）和 pi（`--fork`）上可用，新 session 的 `forked_from` 记录来源，原会话不被修改。分叉会一直持续到 CLI 报出新的原生 ID（通常是第一轮）；在那之前就算某轮失败，下一轮也会重新从原会话分叉，不会写回原会话。重新分叉用的是原会话当时的最新内容，不是第一次 fork 时的内容。分叉只读原会话，所以原会话正在被使用时也能分叉，包括这一轮还没跑完；不带 `--fork` 的续聊才会报 busy。codex 和 agy 没有原生分叉，要复制对话请改用 `new --from`。
+
+claude 还能从对话中间的某条消息分叉，用 `--fork-at`（隐含 `--fork`）：
+
+```sh
+oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf --fork-at 2 "换一种思路"
+```
+
+值可以是原生消息 ID（Claude transcript 里的 `uuid`），或 `N` / `turn:N` 表示原会话的第 N 轮——oneAgent 从自己记录的事件里找到那一轮的消息 ID。新会话保留到那条消息为止，后面的内容全部丢掉，所以源会话即使还在往下跑也没关系。`session show` 多一行 `fork_at`：
+
+```console
+$ oneagent session show 7779b5f5daa5473a7de6fc50
+id           7779b5f5daa5473a7de6fc50
+title        What is the codeword? Answer with just the word.
+engine       claude
+...
+forked_from  ae4c0cc2-5e47-46a3-944e-6fa96cc1d148
+fork_at      22b0adeb-2707-4fe1-8b89-24ec8b4e377b
+```
+
+turn 号只能解析到这一轮里带原生 ID 的消息（Claude 的 assistant 和工具结果；重新播放的 user 消息不带），超出已记录范围会报错并给出记录的最后一轮。pi 没有这个能力，带上 `--fork-at` 会被拒绝；跨机器时命令版本 4 起才支持，旧 daemon 会直接拒绝而不是退化成整段分叉。
 
 换引擎（比如 Claude 换 Codex）没有原生续聊的办法，要用 `new --from` 导入历史，见下一节。
 

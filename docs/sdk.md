@@ -191,7 +191,7 @@ sess, err := manager.Run(ctx, session.RunParams{
 - `Run` 在 worker 接手第一轮后返回（最多等 8 秒）。返回值里的 `sess.TurnID` 就是第一轮的 ID。
 - 第一轮在后台继续跑；要等结果用第 7 节的 `WaitTurn`。
 - `Engine` 或能力不匹配返回 `ErrInvalid`；CLI 不存在返回普通错误。
-- `Resume` 续用一个 CLI 原生 session；`Fork: true` 从它分叉（原会话不动，需要驱动支持）；`Force` 跳过“原生 session 最近 2 分钟被写过”的保护；`Import` 把另一段对话作为新会话的开场（跨引擎续聊）。
+- `Resume` 续用一个 CLI 原生 session；`Fork: true` 从它分叉（原会话不动，需要驱动支持）；`ForkAt` 指定从哪条消息分叉，取原生消息 ID 或 `N`/`turn:N`（隐含 `Fork`，需要 `Capabilities.ForkAt`）；`Force` 跳过“原生 session 最近 2 分钟被写过”的保护；`Import` 把另一段对话作为新会话的开场（跨引擎续聊）。
 - `Workspace` / `CreateWorkspace` / `Worktree` 用于命名工作区和 git worktree。
 - `Validate()` 不碰本机文件，可以在真正 `Run` 之前先做参数校验。
 
@@ -226,7 +226,7 @@ sent, err := manager.Send(ctx, session.SendParams{
 
 `Cancel` 与 `Stop` 的区别：`Cancel` 之后 session 仍可 `Send`，`Stop` 之后是终态（`ErrStopped`）。
 
-宿主如果要把原生会话交给 CLI 自己打开（attach），先用 `manager.NativeInUse(engine, nativeID)` 检查它没有被一个正在运行的 oneAgent 会话占用；`RunParams.Resume`/`Fork` 也会做同样的检查。
+宿主如果要把原生会话交给 CLI 自己打开（attach），先用 `manager.NativeInUse(engine, nativeID)` 检查它没有被一个正在运行的 oneAgent 会话占用；不带 `Fork` 的 `RunParams.Resume` 也会做同样的检查。分叉只读原会话，所以原会话在跑也能分叉，不做这个检查。
 
 ## 7. 读结果：`Turn` 与 `WaitTurn`
 
@@ -471,7 +471,7 @@ info, err := clis.Machine(ctx, clis.MachineParams{
 | `session.ErrNotFound` | 会话或轮次不存在 |
 | `session.ErrInvalid` | 参数、标签、TTL、能力不匹配 |
 | `session.ErrStopped` | 会话已 `Stop`，不能再发消息 |
-| `session.ErrBusy` | 原生会话正在被使用（续用/分叉前检查） |
+| `session.ErrBusy` | 原生会话正在被使用（续用前检查；分叉只读，不检查） |
 
 并发语义：
 

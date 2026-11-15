@@ -60,7 +60,7 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 			break
 		}
 		result, err = d.sessions.Run(ctx, session.RunParams{
-			Engine: command.Engine, CWD: command.CWD, Resume: command.Resume, Fork: command.Fork,
+			Engine: command.Engine, CWD: command.CWD, Resume: command.Resume, Fork: command.Fork, ForkAt: command.ForkAt,
 			Force: command.Force, Name: command.Name, Workspace: command.Workspace,
 			CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},

@@ -76,4 +76,8 @@ func TestCommandRequiredVersion(t *testing.T) {
 			t.Errorf("%+v = %d, newest = %d", command, got, CommandVersion)
 		}
 	}
+	// An old daemon would ignore the fork point and keep messages the branch must drop.
+	if got := (Command{Kind: "run", Fork: true, ForkAt: "m1"}).RequiredVersion(); got != 4 || got > CommandVersion {
+		t.Errorf("fork_at = %d, newest = %d", got, CommandVersion)
+	}
 }

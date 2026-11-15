@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,12 +18,16 @@ func TestClaudeParser(t *testing.T) {
 	if native != "s1" {
 		t.Fatalf("native = %q", native)
 	}
-	events, _ := p.Feed([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"ls"}}]}}`))
+	events, _ := p.Feed([]byte(`{"type":"assistant","uuid":"m1","message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"ls"}}]}}`))
 	if len(events) != 2 || events[0].Text != "hi" || events[1].Tool != "Bash" {
 		t.Fatalf("assistant events = %+v", events)
 	}
-	events, _ = p.Feed([]byte(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"a.txt"}]}]}}`))
-	if len(events) != 1 || events[0].Output != "a.txt" {
+	// The message's ID names the whole message, so it rides on its first event.
+	if events[0].NativeMessageID != "m1" || events[1].NativeMessageID != "" {
+		t.Fatalf("message IDs = %+v", events)
+	}
+	events, _ = p.Feed([]byte(`{"type":"user","uuid":"m2","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"a.txt"}]}]}}`))
+	if len(events) != 1 || events[0].Output != "a.txt" || events[0].NativeMessageID != "m2" {
 		t.Fatalf("tool result events = %+v", events)
 	}
 	p.Feed([]byte(`not json`))
@@ -165,6 +170,22 @@ func TestClaudeSessionName(t *testing.T) {
 	}
 	if name(claudeArgs(Request{})) {
 		t.Fatal("an unnamed session got --name")
+	}
+}
+
+// A fork point reaches Claude as its hidden --resume-session-at, next to --fork-session.
+func TestClaudeForkAt(t *testing.T) {
+	args := claudeArgs(Request{Resume: "s", Fork: true, ForkAt: "m1"})
+	resume, fork, at := slices.Index(args, "--resume"), slices.Index(args, "--fork-session"), slices.Index(args, "--resume-session-at")
+	if resume < 0 || fork < 0 || at < 0 || at+1 >= len(args) || args[at+1] != "m1" {
+		t.Fatalf("args = %q", args)
+	}
+	if without := claudeArgs(Request{Resume: "s", Fork: true}); slices.Contains(without, "--resume-session-at") {
+		t.Fatalf("a whole-session fork named a message: %q", without)
+	}
+	// A point without its fork is refused before a CLI starts.
+	if err := Check(claudeDriver{}, Request{Resume: "s", ForkAt: "m1"}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("fork point without Fork: %v", err)
 	}
 }
 

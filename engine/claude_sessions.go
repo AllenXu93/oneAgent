@@ -47,10 +47,13 @@ func (claudeSessions) Discover(root string) ([]SessionFile, error) {
 
 func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
-		Type        string `json:"type"`
-		Subtype     string `json:"subtype"`
-		Timestamp   string `json:"timestamp"`
-		CWD         string `json:"cwd"`
+		Type      string `json:"type"`
+		Subtype   string `json:"subtype"`
+		Timestamp string `json:"timestamp"`
+		CWD       string `json:"cwd"`
+		// UUID is the message's ID in Claude's transcript, which is what
+		// --resume-session-at takes.
+		UUID        string `json:"uuid"`
 		IsSidechain bool   `json:"isSidechain"`
 		IsMeta      bool   `json:"isMeta"`
 		APIError    bool   `json:"isApiErrorMessage"`
@@ -104,6 +107,9 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		meta.Model = row.Message.Model
 	}
 	events := claudeEvents(row.Type, row.Message.Content)
+	if row.UUID != "" && len(events) > 0 {
+		events[0].NativeMessageID = row.UUID
+	}
 	if u := row.Message.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) && len(events) > 0 {
 		// The counts cover the whole API call behind this message, so they ride on
 		// its first event, whatever block kind that is. Claude repeats them on every

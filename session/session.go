@@ -152,9 +152,10 @@ type Session struct {
 	// the original is left untouched. The first turn forks; later turns resume the
 	// new native session normally.
 	ForkedFrom string `json:"forked_from,omitempty"`
-	// ForkForced says the fork was made with --force, so branching again after a failed
-	// first turn skips the same recent-write check.
-	ForkForced bool `json:"fork_forced,omitempty"`
+	// ForkAt is the native message the fork starts at. Later turns keep branching from
+	// ForkedFrom until the CLI reports a new ID, and they must branch at the same point:
+	// a different one would lose the messages the first turn built on.
+	ForkAt string `json:"fork_at,omitempty"`
 	// ImportedFrom names the session whose conversation this one opened with. The
 	// copied messages are marked imported in the transcript.
 	ImportedFrom string `json:"imported_from,omitempty"`

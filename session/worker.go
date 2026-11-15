@@ -415,10 +415,11 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		req.Prompt = active.Send
 	}
 	// A fork's session has no native ID until its CLI reports the new one, so every
-	// turn until then branches from ForkedFrom. A failed first turn therefore forks
-	// again instead of resuming, and can never write into the original session.
+	// turn until then branches from ForkedFrom, at the same message. A failed first turn
+	// therefore forks again instead of resuming, and can never write into the original
+	// session or lose the point the branch was chosen for.
 	if !compact && session.NativeID == "" && session.ForkedFrom != "" {
-		req.Resume, req.Fork = session.ForkedFrom, true
+		req.Resume, req.Fork, req.ForkAt = session.ForkedFrom, true, session.ForkAt
 	}
 	skip := 0
 	var err error
