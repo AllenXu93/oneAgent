@@ -376,6 +376,7 @@ func TestContractUnsupportedStartsNoCLI(t *testing.T) {
 	}{
 		{"NoTools", func(c Capabilities) bool { return c.NoTools }, func(r *Request) { r.NoTools = true }},
 		{"Fork", func(c Capabilities) bool { return c.Fork }, func(r *Request) { r.Fork, r.Resume = true, "old" }},
+		{"ForkAt", func(c Capabilities) bool { return c.ForkAt }, func(r *Request) { r.Fork, r.ForkAt, r.Resume = true, "m1", "old" }},
 		{"SystemPrompt", func(c Capabilities) bool { return c.SystemPrompt }, func(r *Request) { r.SystemPrompt = "be brief" }},
 		{"Images", func(c Capabilities) bool { return c.Images }, func(r *Request) { r.Images = []string{"a.png"} }},
 	}

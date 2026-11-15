@@ -99,7 +99,7 @@ if [ "$prompt" = "deltas-after-tool" ]; then
   exit 0
 fi
 if [ "$prompt" = "fail" ]; then echo '{"type":"result","is_error":true,"result":"boom"}'; exit 0; fi
-printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]}}\n' "$prompt"
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"echo %s"}]},"uuid":"msg-%s"}\n' "$prompt" "$prompt"
 echo '{"type":"result","subtype":"success","session_id":"native-1","result":"ok"}'
 idle
 `

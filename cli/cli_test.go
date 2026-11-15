@@ -471,6 +471,35 @@ func TestForkBranchesTheNativeSession(t *testing.T) {
 	}
 }
 
+// --fork-at chooses the message the branch starts at, and asks for the fork it belongs to.
+func TestForkAtChoosesTheMessage(t *testing.T) {
+	h := newHarness(t)
+	out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--resume", "parent-1", "--fork-at", "message-7", "--", "again")
+	if code != 0 {
+		t.Fatalf("fork at: %s", out)
+	}
+	var forked sess.Session
+	if err := json.Unmarshal([]byte(out), &forked); err != nil {
+		t.Fatalf("fork output %q: %v", out, err)
+	}
+	if forked.ForkedFrom != "parent-1" || forked.ForkAt != "message-7" {
+		t.Fatalf("fork provenance: %s", out)
+	}
+	h.waitFor(forked.ID, sess.StatusCompleted)
+	if argv := h.argv(); !strings.Contains(argv, "--fork-session") || !strings.Contains(argv, "--resume-session-at message-7") {
+		t.Fatalf("argv = %q", argv)
+	}
+
+	// The flag implies --fork but still needs a native session to branch from.
+	if out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--fork-at", "m1", "--", "x"); code == 0 {
+		t.Fatalf("fork point without --resume accepted: %s", out)
+	}
+	// An engine that can only fork the whole session says so rather than ignoring the point.
+	if out, code := h.cli("new", "--engine", "pi", "--bin", h.fake, "--resume", "x", "--fork-at", "m1", "--", "x"); code == 0 || !strings.Contains(out, "does not support forking at a message") {
+		t.Fatalf("pi fork at: %d %s", code, out)
+	}
+}
+
 // A message that starts with - is text, not an option. Without SetInterspersed(false)
 // "send S --help" would print help and exit 0 without sending anything.
 func TestSendTreatsLeadingDashAsText(t *testing.T) {

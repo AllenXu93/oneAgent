@@ -71,6 +71,10 @@ type Event struct {
 	CallID string          `json:"call_id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
 	Output string          `json:"output,omitempty"`
+	// NativeMessageID is the CLI's own ID for the message this event came from, where it
+	// reports one (Claude's uuid). A fork can start at the message, so this is what names
+	// a point in the conversation.
+	NativeMessageID string `json:"native_message_id,omitempty"`
 	// OutputBytes is the size of the tool's output before Trim cut it, IsError says the
 	// tool failed, and Summary is the tool call's one line. See Trim and Summary.
 	OutputBytes int    `json:"output_bytes,omitempty"`
@@ -136,6 +140,10 @@ type Request struct {
 	// NoTools and Fork fail before the CLI starts if the driver cannot honor them.
 	NoTools bool
 	Fork    bool // branch from Resume into a new native session
+	// ForkAt is the native message ID to branch at: the fork keeps the conversation
+	// through that message and drops what came after it. It needs Fork and Resume, and a
+	// driver whose Capabilities.ForkAt is true.
+	ForkAt string
 	// ExtraArgs go after the driver's own arguments, for a flag that belongs to the
 	// CLI rather than to a turn. A driver sets them itself; the session layer does not
 	// expose them, and they never come from a cross-machine command.
@@ -264,6 +272,7 @@ const (
 type Capabilities struct {
 	Steer        SteerMode `json:"steer"`
 	Fork         bool      `json:"fork"`
+	ForkAt       bool      `json:"fork_at"` // a fork can start at a chosen native message
 	SystemPrompt bool      `json:"system_prompt"`
 	NoTools      bool      `json:"no_tools"`
 	Images       bool      `json:"images"`
@@ -339,7 +348,7 @@ func checkCompact(d Driver, req Request) (Request, error) {
 	if req.Resume == "" {
 		return req, fmt.Errorf("%w: compaction needs Resume", ErrUnsupported)
 	}
-	req.NoTools, req.Fork, req.SystemPrompt, req.Images, req.Hold = false, false, "", nil, false
+	req.NoTools, req.Fork, req.ForkAt, req.SystemPrompt, req.Images, req.Hold = false, false, "", "", nil, false
 	// A compaction's incremental text is of no use to a host, and it has no message
 	// a host would replace with a complete event.
 	req.Deltas = false
@@ -439,6 +448,10 @@ func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 		err = refuse("forking")
 	case req.Fork && req.Resume == "":
 		err = fmt.Errorf("%w: forking needs Resume", ErrUnsupported)
+	case req.ForkAt != "" && !caps.ForkAt:
+		err = refuse("forking at a message")
+	case req.ForkAt != "" && !req.Fork:
+		err = fmt.Errorf("%w: forking at a message needs Fork", ErrUnsupported)
 	case req.SystemPrompt != "" && !caps.SystemPrompt && !req.Degrade:
 		err = refuse("system prompts")
 	case len(req.Images) > 0 && !caps.Images && !req.Degrade:

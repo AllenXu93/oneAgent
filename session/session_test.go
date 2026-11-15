@@ -673,12 +673,13 @@ func TestFailedForkTurnForksAgain(t *testing.T) {
 		CWD:    filepath.Dir(failing),
 		Resume: "parent-1",
 		Fork:   true,
+		ForkAt: "message-1",
 		Turn:   TurnSpec{Prompt: "first"},
 	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if started.ForkedFrom != "parent-1" || started.NativeID != "" {
+	if started.ForkedFrom != "parent-1" || started.ForkAt != "message-1" || started.NativeID != "" {
 		t.Fatalf("fork provenance: %+v", started)
 	}
 	h.waitFor(started.ID, StatusFailed)
@@ -697,9 +698,103 @@ func TestFailedForkTurnForksAgain(t *testing.T) {
 		t.Fatalf("argv = %q", lines)
 	}
 	for _, line := range lines {
-		if !strings.Contains(line, "--resume parent-1") || !strings.Contains(line, "--fork-session") {
-			t.Fatalf("a turn would use the original session: %q", lines)
+		if !strings.Contains(line, "--resume parent-1") || !strings.Contains(line, "--fork-session") ||
+			!strings.Contains(line, "--resume-session-at message-1") {
+			t.Fatalf("a turn did not branch at the chosen point: %q", lines)
 		}
+	}
+}
+
+// A fork point that names a turn is resolved from the transcript this machine recorded:
+// the last message of that turn is where the branch starts.
+func TestForkAtTurnResolvesToTheRecordedMessage(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	source, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Turn: TurnSpec{Prompt: "first"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source = h.waitFor(source.ID, StatusCompleted)
+	if source.NativeID == "" {
+		t.Fatalf("source has no native ID: %+v", source)
+	}
+
+	recorded, err := h.manager.Read(ctx, ReadParams{ID: source.ID, Raw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range recorded.Events {
+		if event.Turn == 1 && event.NativeMessageID == "msg-first" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no native message ID in the transcript: %+v", recorded.Events)
+	}
+
+	fork, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Resume: source.NativeID, Fork: true, ForkAt: "1", Turn: TurnSpec{Prompt: "again"},
+	})
+	if err != nil {
+		t.Fatalf("fork at turn 1: %v", err)
+	}
+	h.waitFor(fork.ID, StatusCompleted)
+	if fork.ForkAt != "msg-first" || fork.ForkedFrom != source.NativeID {
+		t.Fatalf("fork provenance: %+v", fork)
+	}
+	data, err := os.ReadFile(h.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "--resume "+source.NativeID) || !strings.Contains(last, "--fork-session") ||
+		!strings.Contains(last, "--resume-session-at msg-first") {
+		t.Fatalf("fork argv = %q", last)
+	}
+}
+
+// A native message ID is passed to the CLI as it is. A turn the source never reached is
+// not a fork point: forking there would silently drop the turns in between.
+func TestForkAtPassesAMessageIDAndRefusesAMissingTurn(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	source := h.run("first")
+	source = h.waitFor(source.ID, StatusCompleted)
+
+	const messageID = "3f2a9c1e-0b7d-4c55-9a1e-8d2f4b6c0a11"
+	fork, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Resume: source.NativeID, Fork: true, ForkAt: messageID, Turn: TurnSpec{Prompt: "again"},
+	})
+	if err != nil {
+		t.Fatalf("fork at a message ID: %v", err)
+	}
+	h.waitFor(fork.ID, StatusCompleted)
+	data, err := os.ReadFile(h.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := strings.TrimSpace(string(data)); !strings.Contains(last[strings.LastIndex(last, "\n")+1:], "--resume-session-at "+messageID) {
+		t.Fatalf("fork argv = %q", last)
+	}
+
+	if _, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Resume: source.NativeID, Fork: true, ForkAt: "turn:9", Turn: TurnSpec{Prompt: "again"},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("fork at a missing turn: %v", err)
+	}
+	// Choosing a point without the fork it belongs to is refused rather than ignored.
+	if _, err := h.manager.Run(ctx, RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Resume: source.NativeID, ForkAt: messageID, Turn: TurnSpec{Prompt: "again"},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("fork point without --fork: %v", err)
 	}
 }
 
@@ -729,15 +824,22 @@ func TestResumeRefusedBehindAFinishedSession(t *testing.T) {
 	if _, err = h.manager.Run(ctx, params("third")); !errors.Is(err, ErrBusy) {
 		t.Fatalf("err = %v", err)
 	}
+	// A fork only reads the source, so a running one does not block it.
 	fork := params("fork")
 	fork.Fork = true
-	if _, err = h.manager.Run(ctx, fork); !errors.Is(err, ErrBusy) {
-		t.Fatalf("fork: err = %v", err)
+	branched, err := h.manager.Run(ctx, fork)
+	if err != nil {
+		t.Fatalf("fork of a running source: %v", err)
+	}
+	t.Cleanup(func() { _, _ = h.manager.Stop(ctx, branched.ID) })
+	if branched.ForkedFrom != "native-1" || branched.ResumedFrom != "" {
+		t.Fatalf("fork provenance: %+v", branched)
 	}
 }
 
-// Branching again after a failed first turn checks the source like the first time did.
-func TestForkRetryChecksTheSource(t *testing.T) {
+// A fork without its own native ID branches again on every turn. The source may be busy
+// meanwhile, since branching only reads it.
+func TestForkRetryRunsWhileTheSourceIsBusy(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	failing := filepath.Join(filepath.Dir(h.fake), "claude-failing")
@@ -766,25 +868,19 @@ func TestForkRetryChecksTheSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.send(fork.ID, "second"); !errors.Is(err, ErrBusy) {
+	t.Cleanup(func() { _, _ = h.manager.Stop(ctx, running.ID) })
+	if _, err = h.send(fork.ID, "second"); err != nil {
 		t.Fatalf("retry while the source runs: %v", err)
 	}
-	if got, err := h.manager.Get(ctx, fork.ID); err != nil || len(got.Queue) != 0 || got.Status != StatusFailed {
-		t.Fatalf("a refused retry changed the session: %+v, %v", got, err)
-	}
-	if _, err = h.manager.Stop(ctx, running.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = h.send(fork.ID, "second"); err != nil {
-		t.Fatalf("retry once the source is idle: %v", err)
-	}
 	h.waitFor(fork.ID, StatusFailed)
+	if got, err := h.manager.Get(ctx, fork.ID); err != nil || got.NativeID != "" || got.ForkedFrom != "native-1" {
+		t.Fatalf("the retry left the fork unlike itself: %+v, %v", got, err)
+	}
 }
 
-// A message queued into a running fork still branches from the source on its next
-// turn, so the source is checked whether a worker took the message or not. A refused
-// send must leave the session, including a --model switch, as it was.
-func TestQueuedForkTurnChecksTheSource(t *testing.T) {
+// A message queued into a running fork still branches from the source on its next turn.
+// The source may be busy: the branch only reads it. The message's --model switch applies.
+func TestQueuedForkTurnBranchesWhileTheSourceIsBusy(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	marker := filepath.Join(filepath.Dir(h.args), "started")
@@ -836,11 +932,11 @@ func TestQueuedForkTurnChecksTheSource(t *testing.T) {
 		_, _ = h.manager.Stop(ctx, running.ID)
 		_, _ = h.manager.Stop(ctx, fork.ID)
 	})
-	if _, err = h.manager.Send(ctx, SendParams{ID: fork.ID, Turn: TurnSpec{Prompt: "third"}, Change: &SettingsChange{Model: text("sonnet")}}); !errors.Is(err, ErrBusy) {
+	if _, err = h.manager.Send(ctx, SendParams{ID: fork.ID, Turn: TurnSpec{Prompt: "third"}, Change: &SettingsChange{Model: text("sonnet")}}); err != nil {
 		t.Fatalf("queued send while the source runs: %v", err)
 	}
-	if got, err := h.manager.Get(ctx, fork.ID); err != nil || got.Model != "" {
-		t.Fatalf("a refused send switched the model: %+v, %v", got, err)
+	if got, err := h.manager.Get(ctx, fork.ID); err != nil || got.Model != "sonnet" {
+		t.Fatalf("the queued send did not switch the model: %+v, %v", got, err)
 	}
 }
 

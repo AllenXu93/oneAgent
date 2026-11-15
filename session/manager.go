@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -194,8 +195,13 @@ type RunParams struct {
 	// original stays untouched. It needs Resume and an engine whose Capabilities.Fork
 	// is true.
 	Fork bool
-	Name string
-	Bin  string
+	// ForkAt chooses where the branch starts: the conversation keeps its messages
+	// through this one and drops the rest. It is a native message ID, or "N"/"turn:N"
+	// for turn N of Resume, which this machine resolves from the transcript it recorded.
+	// It needs Fork and an engine whose Capabilities.ForkAt is true.
+	ForkAt string
+	Name   string
+	Bin    string
 	// Workspace starts the session in a named workspace, using its path as cwd.
 	Workspace string
 	// CreateWorkspace registers a new workspace at CWD (or the current directory)
@@ -235,6 +241,12 @@ func (p RunParams) Validate() error {
 	if p.Fork && p.Resume == "" {
 		return fail(ErrInvalid, "forking needs --resume: name the native session to branch from")
 	}
+	if p.ForkAt != "" && !p.Fork {
+		return fail(ErrInvalid, "forking at a message needs --fork")
+	}
+	if strings.HasPrefix(p.ForkAt, "-") || strings.ContainsRune(p.ForkAt, 0) {
+		return fail(ErrInvalid, "the fork point cannot start with - or contain NUL")
+	}
 	if p.Workspace != "" && p.CreateWorkspace != "" {
 		return fail(ErrInvalid, "--workspace and --create-workspace cannot be combined")
 	}
@@ -260,7 +272,7 @@ func (p RunParams) Validate() error {
 	// the host can still choose another engine. The same check is what Start does, and
 	// Degrade is part of the request, so a driver that can approximate is not refused.
 	req := p.Settings.request(engine.Request{
-		Resume: p.Resume, Fork: p.Fork, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
+		Resume: p.Resume, Fork: p.Fork, ForkAt: p.ForkAt, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
 	})
 	if err = engine.Check(driver, req); err != nil {
 		return kindError{err, ErrInvalid}
@@ -330,10 +342,16 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if len(names) == 0 {
 		return Session{}, fail(ErrInvalid, "the environment filter kept no variables")
 	}
-	// A fork reads the native session instead of writing into it, but a file that is
-	// being written can still be copied half-finished, so it gets the same checks.
-	if p.Resume != "" {
+	// A fork only reads the native session: the CLI copies it into a new one and never
+	// writes to the original, so a source that is still running is fine. Resuming writes
+	// into it, so that still refuses a live one.
+	if p.Resume != "" && !p.Fork {
 		if err = m.refuseLiveResume(p.Engine, p.Resume, p.Force); err != nil {
+			return Session{}, err
+		}
+	}
+	if p.ForkAt != "" {
+		if p.ForkAt, err = m.resolveForkAt(p.Engine, p.Resume, p.ForkAt); err != nil {
 			return Session{}, err
 		}
 	}
@@ -370,7 +388,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	session := Session{
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Turn.Prompt), Engine: p.Engine,
 		CWD: dir, Workspace: workspaceName, Binary: binary, NativeID: nativeID,
-		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkForced: p.Fork && p.Force,
+		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkAt: p.ForkAt,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
 		SessionSettings: p.Settings,
 		EnvNames:        names,
@@ -415,6 +433,66 @@ func (m *Manager) launch(id string, opening []engine.Event) error {
 		})
 	}
 	return err
+}
+
+// resolveForkAt returns the native message ID a fork starts at. A value that is already
+// a message ID is used as it is. A number, or turn:N, names a turn of the native session,
+// and the ID is the last message this machine recorded for that turn: forking there keeps
+// that turn and drops what came after it.
+func (m *Manager) resolveForkAt(engineName, native, at string) (string, error) {
+	at = strings.TrimSpace(at)
+	turn, isTurn := forkTurn(at)
+	if !isTurn {
+		return at, nil
+	}
+	if turn < 1 {
+		return "", fail(ErrInvalid, "a fork turn starts at 1, got %d", turn)
+	}
+	sessions, err := m.list()
+	if err != nil {
+		return "", err
+	}
+	recorded := 0
+	for _, s := range sessions {
+		// Every session that resumes the same native session sees the same turns.
+		if s.Engine != engineName || s.NativeID != native {
+			continue
+		}
+		dir, err := sessionDir(m.root, s.ID)
+		if err != nil {
+			continue
+		}
+		events, _, err := readEvents(filepath.Join(dir, "events.jsonl"), 0, 0)
+		if err != nil {
+			continue
+		}
+		found := ""
+		for _, event := range events {
+			if event.NativeMessageID == "" {
+				continue
+			}
+			if event.Turn > recorded {
+				recorded = event.Turn
+			}
+			if event.Turn == turn {
+				found = event.NativeMessageID
+			}
+		}
+		if found != "" {
+			return found, nil
+		}
+	}
+	return "", fail(ErrInvalid, "no message is recorded for turn %d of native session %s (recorded through turn %d); pass the native message ID instead", turn, native, recorded)
+}
+
+// forkTurn reads a fork point that names a turn. A message ID is not one.
+func forkTurn(at string) (int, bool) {
+	digits := strings.TrimPrefix(at, "turn:")
+	if digits == "" {
+		return 0, false
+	}
+	turn, err := strconv.Atoi(digits)
+	return turn, err == nil
 }
 
 func resolveDir(path string) (string, error) {
@@ -772,14 +850,6 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	if err != nil {
 		return SendResult{}, err
 	}
-	// A fork without a native ID branches from its source on every turn, whether the
-	// message is queued or starts a worker, so the source is checked here rather than
-	// only in enqueue. It comes before the switch so a refused send changes nothing.
-	if session.NativeID == "" && session.ForkedFrom != "" {
-		if err = m.checkForkSource(session); err != nil {
-			return SendResult{}, err
-		}
-	}
 	driver, err := engine.Lookup(session.Engine)
 	if err != nil {
 		return SendResult{}, err
@@ -934,16 +1004,6 @@ func (m *Manager) RemoveQueued(_ context.Context, id, turnID string) error {
 	return nil
 }
 
-// checkForkSource refuses a turn that would branch from a native session another
-// oneagent session is writing.
-func (m *Manager) checkForkSource(s Session) error {
-	err := m.refuseLiveResume(s.Engine, s.ForkedFrom, s.ForkForced)
-	if errors.Is(err, ErrBusy) {
-		return fail(ErrBusy, "cannot branch from native session %s again while it is in use; try again later", s.ForkedFrom)
-	}
-	return err
-}
-
 // Compact compacts the session's context through its CLI. It is a job in the queue like
 // a message: when a turn is running it waits for that turn, and never runs beside it.
 // The result is a status event in the transcript, with the token counts where the CLI
@@ -992,13 +1052,6 @@ func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error
 		}
 	}
 	if mode == "" {
-		// A fork without a native ID branches again on this turn, so its source gets the
-		// same check as when the fork was made.
-		if session.NativeID == "" && session.ForkedFrom != "" {
-			if err = m.checkForkSource(session); err != nil {
-				return SendResult{}, err
-			}
-		}
 		// The worker may have queued the message and died, or sent it on without us
 		// hearing the answer. Its turn ID says whether this message is already somewhere:
 		// appending it again would run it twice.

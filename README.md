@@ -10,6 +10,7 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent new --engine codex --cwd /repo "修复失败的测试"   # 拉起，打印 Session ID
 ./oneagent new --engine codex --from S "接着修剩下的"       # 用另一个引擎接着 S 的对话
 ./oneagent new --engine claude --resume N --fork "换个思路"  # 从原生会话 N 分叉，原会话不动
+./oneagent new --engine claude --resume N --fork-at 2 "换个思路"  # 从第 2 轮处分叉，之后的内容不要
 ./oneagent session list                                   # 运行中的：托管的 + 采集到的
 ./oneagent session list --all                             # 所有状态，含已完成的历史
 ./oneagent session list --cwd ~/work --engine claude     # 按目录（含子目录）和引擎筛选
@@ -42,7 +43,7 @@ go build -o oneagent ./cmd/oneagent
 
 `--effort` 用统一的档位 `off minimal low medium high xhigh max`，各 CLI 不支持的档位向下取最近的，实际生效的档位记在 transcript 的 `notice` 事件里；`off` 不支持就报错。
 
-`new --resume N` 续用 CLI 自己的原生会话：新 session 和原 session 共享同一份原生对话，写进去的内容两边都能看到。`new --resume N --fork` 则是分叉：claude 和 pi 会新开一份原生会话，原会话保持不变，新 session 的 `forked_from` 记录来源。codex 和 agy 没有原生分叉，要用 `--from` 复制对话。
+`new --resume N` 续用 CLI 自己的原生会话：新 session 和原 session 共享同一份原生对话，写进去的内容两边都能看到。`new --resume N --fork` 则是分叉：claude 和 pi 会新开一份原生会话，原会话保持不变，新 session 的 `forked_from` 记录来源。claude 上再加 `--fork-at` 可以从对话中间分叉：值可以是原生消息 ID，或 `N`/`turn:N` 表示原会话的第 N 轮（从记录下来的 transcript 里解析），新 session 只保留到那条消息为止的内容，`fork_at` 记下分叉点。分叉只读原会话，所以原会话正在跑、甚至这一轮还没结束也能分叉；不带 `--fork` 的续聊仍然会报 busy。codex 和 agy 没有原生分叉，要用 `--from` 复制对话。
 
 `new --from S` 把 S 的对话作为新 session 的开头，交给另一个引擎接着做。只复制 user/assistant 文本，不复制工具调用；上限 200 条或 32 KiB，超过就一条都不导入并在 transcript 里写一条 `notice`，不会拒绝任务（与 UHP 的 `input_history` 一致）。导入的消息带 `imported: true`，`session show` 的 `imported_from` 记录来源。不能和 `--resume` 同时用：前者是新的原生会话，后者是续用旧的。
 

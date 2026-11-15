@@ -388,12 +388,16 @@ type Transcript struct {
 // CommandVersion is the newest format of Command this program understands. A daemon
 // refuses a higher one. Version 2 added Fork; an older daemon would silently run the
 // command as a plain resume. Version 3 added the workspace fields; an older daemon would
-// ignore them and run the command in the directory it was given.
-const CommandVersion = 3
+// ignore them and run the command in the directory it was given. Version 4 added ForkAt;
+// an older daemon would fork at the end and keep messages the branch must drop.
+const CommandVersion = 4
 
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.ForkAt != "" {
+		return 4
+	}
 	if c.Workspace != "" || c.CreateWorkspace != "" || c.Worktree != "" {
 		return 3
 	}
@@ -414,9 +418,12 @@ type Command struct {
 	Effort  string `json:"effort,omitempty"`
 	Resume  string `json:"resume,omitempty"`
 	Fork    bool   `json:"fork,omitempty"`
-	Force   bool   `json:"force,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Prompt  string `json:"prompt,omitempty"`
+	// ForkAt is the native message the fork starts at, in the same forms as the CLI's
+	// --fork-at. The other machine resolves a turn from its own transcripts.
+	ForkAt string `json:"fork_at,omitempty"`
+	Force  bool   `json:"force,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
 	// Workspace, CreateWorkspace and Worktree mirror the new flags. A workspace
 	// registry belongs to one machine, so the other machine resolves the name.
 	Workspace       string   `json:"workspace,omitempty"`

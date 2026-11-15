@@ -29,6 +29,7 @@ func (claudeDriver) Capabilities() Capabilities {
 	return Capabilities{
 		Steer:        SteerNative,
 		Fork:         true,
+		ForkAt:       true,
 		SystemPrompt: true,
 		NoTools:      true,
 		Images:       true,
@@ -292,6 +293,11 @@ func claudeArgs(req Request) []string {
 	if req.Fork {
 		args = append(args, "--fork-session")
 	}
+	if req.ForkAt != "" {
+		// Hidden in the CLI's help, but accepted since at least 2.1.318: the new session
+		// keeps the conversation through this message and drops the rest.
+		args = append(args, "--resume-session-at", req.ForkAt)
+	}
 	if req.SystemPrompt != "" {
 		// Claude otherwise reuses the first turn's system prompt snapshot on resume,
 		// even when the host's rules changed.
@@ -410,14 +416,17 @@ func (c *claudeParser) rejects(text string) bool {
 
 func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 	var msg struct {
-		Type      string   `json:"type"`
-		Subtype   string   `json:"subtype"`
-		SessionID string   `json:"session_id"`
-		Model     string   `json:"model"`
-		Result    string   `json:"result"`
-		IsError   bool     `json:"is_error"`
-		IsReplay  bool     `json:"isReplay"`
-		Errors    []string `json:"errors"`
+		Type      string `json:"type"`
+		Subtype   string `json:"subtype"`
+		SessionID string `json:"session_id"`
+		// UUID names this message in Claude's own transcript, which is what
+		// --resume-session-at takes.
+		UUID     string   `json:"uuid"`
+		Model    string   `json:"model"`
+		Result   string   `json:"result"`
+		IsError  bool     `json:"is_error"`
+		IsReplay bool     `json:"isReplay"`
+		Errors   []string `json:"errors"`
 		// TerminalReason says why the turn ended, without relying on the CLI's prose.
 		TerminalReason string  `json:"terminal_reason"`
 		Parent         *string `json:"parent_tool_use_id"`
@@ -548,6 +557,11 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 					c.usageSeen[messageID] = true
 				}
 			}
+		}
+		if msg.UUID != "" && len(events) > first {
+			// One message can become several events; the ID names the message, so it
+			// rides on the first of them.
+			events[first].NativeMessageID = msg.UUID
 		}
 	case "result":
 		if msg.Parent != nil && *msg.Parent != "" {

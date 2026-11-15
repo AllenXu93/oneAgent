@@ -66,6 +66,8 @@ func newCommand(opts *options) *cobra.Command {
 			if approval != "bypass" {
 				return fmt.Errorf("approval mode %q is not supported; only bypass is available", approval)
 			}
+			// Choosing a point implies the fork it belongs to.
+			params.Fork = params.Fork || params.ForkAt != ""
 			prompt, err := readPrompt(args, promptFile)
 			if err != nil {
 				return err
@@ -109,7 +111,7 @@ func newCommand(opts *options) *cobra.Command {
 				}
 				command := store.Command{
 					Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Settings.Model, Effort: params.Settings.Effort,
-					Resume: params.Resume, Fork: params.Fork, Force: params.Force, Name: params.Name, Prompt: prompt,
+					Resume: params.Resume, Fork: params.Fork, ForkAt: params.ForkAt, Force: params.Force, Name: params.Name, Prompt: prompt,
 					Workspace: params.Workspace, CreateWorkspace: params.CreateWorkspace, Worktree: params.Worktree,
 				} // Kind is the cross-machine protocol and stays "run".
 				if opts.json {
@@ -167,6 +169,7 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&params.Settings.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
 	flags.StringVar(&params.Resume, "resume", "", "continue the CLI's own session by its native ID")
 	flags.BoolVar(&params.Fork, "fork", false, "branch the resumed session instead of continuing it (claude, pi)")
+	flags.StringVar(&params.ForkAt, "fork-at", "", "branch at this point instead of the end: a native message ID, or a turn of the resumed session (claude; implies --fork)")
 	flags.StringVar(&params.Name, "name", "", "name; also shown in the CLI itself (claude, pi)")
 	flags.StringVar(&params.Bin, "bin", "", "CLI binary (default: the CLI on PATH)")
 	flags.StringVar(&approval, "approval", "bypass", "reserved; bypass is the only mode")
@@ -875,6 +878,7 @@ func printSession(s session.Session, opts *options, stdout io.Writer) error {
 	line("native_id", s.NativeID)
 	line("resumed_from", s.ResumedFrom)
 	line("forked_from", s.ForkedFrom)
+	line("fork_at", s.ForkAt)
 	line("imported_from", s.ImportedFrom)
 	line("turns", strconv.Itoa(s.Turns))
 	for _, key := range sortedKeys(s.Labels) {

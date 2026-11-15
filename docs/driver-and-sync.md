@@ -61,6 +61,7 @@ type Driver interface {
 type Capabilities struct {
     Steer        SteerMode   // native、queued、none
     Fork         bool
+    ForkAt       bool        // 能从 Resume 的某条原生消息分叉
     SystemPrompt bool
     NoTools      bool
     Images       bool
@@ -100,6 +101,7 @@ type Request struct {
     Images       []string
     NoTools      bool     // 不支持的驱动必须在启动 CLI 前报错
     Fork         bool     // 从 Resume 分叉；不支持的驱动报错
+    ForkAt       string   // 从 Resume 的这条原生消息分叉；隐含 Fork，需要 Capabilities.ForkAt
 }
 
 type Result struct {
@@ -125,7 +127,7 @@ type Result struct {
 | 能力 | claude | codex | pi | agy |
 |---|---|---|---|---|
 | 运行中追加 | native：`--input-format stream-json`，stdin 走 FIFO | native：`turn/steer` | native：RPC `steer` | queued |
-| 分叉 | `--fork-session` | 无 | `--fork` | 无 |
+| 分叉 | `--fork-session`；`--resume-session-at M` 可在某条消息处分叉 | 无 | `--fork` | 无 |
 | 系统提示词 | `--system-prompt` | 实现时核实 | `--system-prompt` | 无原生参数，写入 prompt 不算支持 |
 | 无工具 | 实现时核实 Senate 现有参数 | Senate 的 judge 机制 | `--no-tools` 系列 | `--agent` 机制 |
 | 下一轮换模型 | `--model` | `turn/start` 参数 | `--model`、`--thinking` | `--model`、`--effort` |
@@ -334,7 +336,7 @@ machine host
 ## 9. 命令结构
 
 ```sh
-oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--fork] [--force]] [--name N] (TEXT | --prompt-file PATH)
+oneagent new --engine E [--cwd DIR] [--model M] [--effort X] [--resume ID [--fork] [--fork-at MESSAGE|N] [--force]] [--name N] (TEXT | --prompt-file PATH)
 
 oneagent attach [--terminal] [--bin PATH] S
 oneagent session list [--all] [--managed] [--archived] [--cwd DIR] [--engine E] [--limit N] [--remote --machine M]

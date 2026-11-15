@@ -21,7 +21,7 @@
 |---|---|
 | `machine` | 机器名，`Ref` 的一部分 |
 | `clis[]` | `{cli, name, installed, path, version, capabilities, error}` |
-| `clis[].capabilities` | 这个 CLI 的驱动能力：steer、fork、系统提示词、无工具、图片、effort 列表、能否换模型、能否压缩 |
+| `clis[].capabilities` | 这个 CLI 的驱动能力：steer、fork、能否从某条消息分叉（`fork_at`）、系统提示词、无工具、图片、effort 列表、能否换模型、能否压缩 |
 | `clis[].error` | 这个 CLI 采集失败的原因；其他 CLI 照常上报 |
 | `models{}` | 每个 engine 的 `Catalog`：`{models, default, source}`；模型的 `reasoning` 是 `supported` / `unsupported` / `unknown`，`unknown` 时使用方退回 `capabilities.efforts` |
 | `skills{}` | 每个 engine 的技能，`{name, description, body, path}`；只在请求技能时上报 |
@@ -45,6 +45,7 @@
 | `x-oa-native-id` | CLI 原生会话 ID |
 | `x-oa-resumed-from` | 从哪个 native session 续出 |
 | `x-oa-forked-from` | 从哪个 native session 分叉（原会话不受影响） |
+| `x-oa-fork-at` | 分叉从哪条原生消息开始；缺省表示分到原会话末尾 |
 | `x-oa-origin` | `managed` / collected |
 | `x-oa-error` | 失败原因（仅 `failed`） |
 | `x-oa-next-cursor` | 最近一次读取的续读位置（列表用） |
@@ -114,7 +115,7 @@
 | `kind` | `run` / `send` / `compact` / `stop` |
 | `version` | 命令格式版本 |
 | `idempotency_key` | 重试去重 |
-| `engine` `cwd` `model` `effort` `resume` `fork` `force` `name` `prompt` `id` `text` | 按 kind 取用；`fork` 自命令版本 2 起生效 |
+| `engine` `cwd` `model` `effort` `resume` `fork` `fork_at` `force` `name` `prompt` `id` `text` | 按 kind 取用；`fork` 自命令版本 2 起生效，`fork_at` 自版本 4 起生效 |
 
 不含二进制路径和自由参数：能写库不等于能执行任意程序。
 
@@ -217,7 +218,7 @@ in_progress ──► completed
 
 - 持久化实体带 `version`（整数，从 1 开始）：`metadata.json`、`store.Command`。transcript 的版本由 `metadata.json` 决定。
 - 读到**高于**本机的版本：拒绝（`oa_unsupported_version`），不得猜字段。**低于**：按已知规则升级（`NormalizeType` / `NormalizeStatus` 是这类规则）。
-- 加字段兼容；改语义、单位、枚举值是破坏性变更，必须升版本。`store.Command` 版本 2 增加 `fork`：旧 daemon 必须拒绝这条命令，否则会把分叉当成普通续聊、写进原会话。只有带 `fork` 的命令标记版本 2，其余仍是 1，所以滚动升级期间旧 daemon 还能执行 `stop` 等命令。
+- 加字段兼容；改语义、单位、枚举值是破坏性变更，必须升版本。`store.Command` 版本 2 增加 `fork`：旧 daemon 必须拒绝这条命令，否则会把分叉当成普通续聊、写进原会话。版本 4 增加 `fork_at`：旧 daemon 不认识它，会退化成整段分叉，把分支必须丢掉的后续消息留下，所以同样必须拒绝。只有带这些字段的命令才标记对应版本，其余仍是 1，所以滚动升级期间旧 daemon 还能执行 `stop` 等命令。
 - 若将来有 HTTP 传输，协议版本与数据版本分开编号，并在每条响应里回显。
 
 ## 7. 幂等与并发
