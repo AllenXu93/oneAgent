@@ -33,23 +33,12 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 	var order []string
 	tools := map[string]*model.Block{}
 	streams := map[string]*model.Block{}
-	// Collected transcripts have no turn columns: every event comes back with
-	// Turn 0 and no TurnID. A user message starts the next turn there, which
-	// is the same rule the managed transcript records explicitly.
-	auto, currentAuto := 0, ""
 
 	for _, e := range events {
+		// Every stored event carries its turn; Canonicalize assigned one to
+		// transcripts whose CLI recorded none. A legacy row without either
+		// still groups under Turn 0 instead of being guessed at here.
 		key := turnKey(e)
-		kind := engine.NormalizeType(e.Type)
-		if e.TurnID == "" && e.Turn == 0 {
-			if currentAuto == "" ||
-				(kind == engine.TypeUser && strings.TrimSpace(e.Text) != "" &&
-					turns[currentAuto] != nil && len(turns[currentAuto].Blocks) > 0) {
-				currentAuto = fmt.Sprintf("auto:%d", auto)
-				auto++
-			}
-			key = currentAuto
-		}
 		t, ok := turns[key]
 		if !ok {
 			t = &model.Turn{
@@ -266,35 +255,28 @@ func turnStatus(t *model.Turn) string {
 	return "done"
 }
 
-// tool builds a tool card from a tool_use event.
+// tool builds a tool card from a canonical tool_use event. The Kind, Summary
+// and argument fields were fixed when the event was stored, so this does not
+// translate any CLI's names.
 func tool(e engine.Event) *model.Tool {
 	t := &model.Tool{
 		CallID:  e.CallID,
 		Name:    e.Tool,
 		Kind:    e.Kind,
 		Summary: e.Summary,
+		Command: e.Command,
+		Path:    e.Path,
+		Pattern: e.Pattern,
+		OldText: e.OldText,
+		NewText: e.NewText,
+		Input:   pretty(e.Input),
 		Status:  "pending",
 	}
 	if t.Name == "" {
 		t.Name = "tool"
 	}
 	if t.Kind == "" {
-		t.Kind = engine.ToolKind(t.Name)
-	}
-	if t.Kind == "" {
 		t.Kind = model.ToolOther
-	}
-
-	in := parseInput(e.Input)
-	t.Input = pretty(e.Input)
-	t.Command = fieldString(in, "command", "cmd", "script")
-	t.Path = fieldString(in, "file_path", "path", "filename", "notebook_path", "target_file", "target")
-	t.Pattern = fieldString(in, "pattern", "query", "regex")
-	t.OldText = fieldString(in, "old_string", "old_text", "oldString", "oldText", "before")
-	t.NewText = fieldString(in, "new_string", "new_text", "newString", "newText", "after", "content")
-
-	if t.Summary == "" {
-		t.Summary = engine.Summary(t.Name, e.Input)
 	}
 	if t.Summary == "" {
 		t.Summary = t.Name
@@ -317,43 +299,6 @@ func applyResult(t *model.Tool, e engine.Event) {
 	if e.Tool != "" && t.Name == "" {
 		t.Name = e.Tool
 	}
-}
-
-func parseInput(raw json.RawMessage) map[string]any {
-	if len(raw) == 0 {
-		return nil
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil
-	}
-	return m
-}
-
-// fieldString returns the first key present as text. An array of strings, as a
-// shell tool's command can be, joins with spaces.
-func fieldString(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		v, ok := m[k]
-		if !ok {
-			continue
-		}
-		switch v := v.(type) {
-		case string:
-			return v
-		case []any:
-			var parts []string
-			for _, p := range v {
-				if s, ok := p.(string); ok {
-					parts = append(parts, s)
-				}
-			}
-			if len(parts) > 0 {
-				return strings.Join(parts, " ")
-			}
-		}
-	}
-	return ""
 }
 
 // pretty indents a tool's input for the details panel.

@@ -50,13 +50,17 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "oneAgent",
-			Width:     1120,
-			Height:    760,
-			MinWidth:  760,
-			MinHeight: 520,
-			StateKey:  "main",
-			Content:   ui.View(app.View),
+			Title: "oneAgent",
+			// The sidebar runs up to the window's top edge and the traffic
+			// lights sit over it, as in the reference client; the view keeps
+			// its first rows clear of them.
+			TitleBarStyle: mygo.TitleBarHidden,
+			Width:         1120,
+			Height:        760,
+			MinWidth:      760,
+			MinHeight:     520,
+			StateKey:      "main",
+			Content:       ui.View(app.View),
 		})
 		app.Attach(win)
 	})

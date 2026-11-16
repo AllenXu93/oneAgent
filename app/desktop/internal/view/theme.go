@@ -21,17 +21,21 @@ type themeColors struct {
 	// read. The fills stay near white: the planes separate by tint and by
 	// the space between them, not by weight.
 	canvas, sidebar, list, input ui.Color
+	// bubble is the sheet behind an agent message, a shade off the pane so
+	// the answer reads as a card without drawing a border around it.
+	bubble ui.Color
 }
 
 type palette struct {
 	light, dark themeColors
+	// alwaysDark and alwaysLight fix an appearance whatever the system
+	// appearance is, so choosing one is enough to get that window.
+	alwaysDark  bool
+	alwaysLight bool
 }
 
 // defaultPalette is used until the window has a choice of its own.
-const defaultPalette = "mist"
-
-// paletteOrder is how the settings menu lists the choices.
-var paletteOrder = []string{"mist", "sky", "coral", "indigo"}
+const defaultPalette = "enconvo"
 
 // themeFor picks the palette named, falling back to the default for an empty
 // or unknown name.
@@ -50,6 +54,12 @@ func colorsFor(name string, dark bool) themeColors {
 	if !ok {
 		p = palettes[defaultPalette]
 	}
+	if p.alwaysDark {
+		return p.dark
+	}
+	if p.alwaysLight {
+		return p.light
+	}
 	if dark {
 		return p.dark
 	}
@@ -65,134 +75,52 @@ func normalizePalette(name string) string {
 	return defaultPalette
 }
 
-// paletteLabel is the palette's name in the window's language.
-func paletteLabel(name string) string {
-	switch name {
-	case "mist":
-		return "雾蓝"
-	case "sky":
-		return "天蓝"
-	case "coral":
-		return "珊瑚"
-	case "indigo":
-		return "靛蓝"
-	default:
-		return name
+// appearanceLabel names the two appearances in the window's language.
+func appearanceLabel(name string) string {
+	if name == "enconvo-dark" {
+		return "深色"
 	}
+	return "浅色"
 }
 
+// enconvoLight is the window's light appearance: near-white planes, ink that
+// is soft gray rather than black, and the same ink for anything that acts so
+// no control draws attention away from the conversation.
+var enconvoLight = themeColors{
+	bg: ui.Hex("#FFFFFF"), surface: ui.Hex("#FFFFFF"),
+	hover: ui.Hex("#F2F3F6"), pressed: ui.Hex("#E8E9ED"),
+	border: ui.Hex("#E9EAED"), text: ui.Hex("#333333"), muted: ui.Hex("#7C7F87"),
+	accent: ui.Hex("#333333"), accentHover: ui.Hex("#1F1F1F"), accentPressed: ui.Hex("#000000"),
+	accentText: ui.Hex("#FFFFFF"),
+	success:    ui.Hex("#29AC42"), warning: ui.Hex("#E58A12"), danger: ui.Hex("#F03B3B"),
+	selection: ui.RGBA(51, 51, 51, 0.12), focus: ui.RGBA(51, 51, 51, 0.30),
+	scrollbar: ui.RGBA(51, 51, 51, 0.16),
+	canvas:    ui.Hex("#FFFFFF"), sidebar: ui.Hex("#F6F7F8"),
+	list: ui.Hex("#F6F7F8"), input: ui.Hex("#FFFFFF"),
+	bubble: ui.Hex("#F5F6F9"),
+}
+
+// enconvoDark is the same language at night: near-black panes, a step for
+// each raised surface, and the ink lifted to stay legible.
+var enconvoDark = themeColors{
+	bg: ui.Hex("#1C1C1E"), surface: ui.Hex("#232429"),
+	hover: ui.Hex("#2E3035"), pressed: ui.Hex("#3A3C42"),
+	border: ui.Hex("#3A3C42"), text: ui.Hex("#F2F2F2"), muted: ui.Hex("#8E929B"),
+	accent: ui.Hex("#F2F2F2"), accentHover: ui.Hex("#FFFFFF"), accentPressed: ui.Hex("#D9D9D9"),
+	accentText: ui.Hex("#1C1C1E"),
+	success:    ui.Hex("#79FF92"), warning: ui.Hex("#FFA02C"), danger: ui.Hex("#FF5A61"),
+	selection: ui.RGBA(255, 255, 255, 0.18), focus: ui.RGBA(255, 255, 255, 0.35),
+	scrollbar: ui.RGBA(255, 255, 255, 0.16),
+	canvas:    ui.Hex("#1C1C1E"), sidebar: ui.Hex("#151517"),
+	list: ui.Hex("#151517"), input: ui.Hex("#232429"),
+	bubble: ui.Hex("#2E2E2E"),
+}
+
+// palettes holds the window's two appearances. Each is chosen outright rather
+// than following the system, so switching one never depends on the desktop.
 var palettes = map[string]palette{
-	// A cool blue-gray paper: the quietest of the set, and the easiest to
-	// read for long transcripts.
-	"mist": {
-		light: themeColors{
-			bg: ui.Hex("#F9FBFD"), surface: ui.Hex("#FFFFFF"),
-			hover: ui.Hex("#E3EBF4"), pressed: ui.Hex("#D7E2EF"),
-			border: ui.Hex("#D8E3EF"), text: ui.Hex("#1B2A3A"), muted: ui.Hex("#6B7E91"),
-			accent: ui.Hex("#3579C9"), accentHover: ui.Hex("#2A69B4"), accentPressed: ui.Hex("#225997"),
-			accentText: ui.Hex("#FFFFFF"),
-			success:    ui.Hex("#2E9E6B"), warning: ui.Hex("#C4892B"), danger: ui.Hex("#D2544F"),
-			selection: ui.RGBA(53, 121, 201, 0.15), focus: ui.RGBA(53, 121, 201, 0.45),
-			scrollbar: ui.RGBA(27, 42, 58, 0.18),
-			canvas:    ui.Hex("#F9FBFD"), sidebar: ui.Hex("#EDF2F8"),
-			list: ui.Hex("#FFFFFF"), input: ui.Hex("#F1F6FD"),
-		},
-		dark: themeColors{
-			bg: ui.Hex("#0F151C"), surface: ui.Hex("#151E27"),
-			hover: ui.Hex("#27333F"), pressed: ui.Hex("#314050"),
-			border: ui.Hex("#293540"), text: ui.Hex("#E7EEF5"), muted: ui.Hex("#93A3B3"),
-			accent: ui.Hex("#5AA0E8"), accentHover: ui.Hex("#74B2F2"), accentPressed: ui.Hex("#4A8CD1"),
-			accentText: ui.Hex("#0A1622"),
-			success:    ui.Hex("#4CC98A"), warning: ui.Hex("#E8B75A"), danger: ui.Hex("#F07A7A"),
-			selection: ui.RGBA(90, 160, 232, 0.20), focus: ui.RGBA(90, 160, 232, 0.48),
-			scrollbar: ui.RGBA(200, 225, 245, 0.20),
-			canvas:    ui.Hex("#090F15"), sidebar: ui.Hex("#111A23"),
-			list: ui.Hex("#1B2530"), input: ui.Hex("#142433"),
-		},
-	},
-	// A clearer, brighter blue: more daylight, slightly more energy.
-	"sky": {
-		light: themeColors{
-			bg: ui.Hex("#F8FBFE"), surface: ui.Hex("#FFFFFF"),
-			hover: ui.Hex("#DFEDF9"), pressed: ui.Hex("#D2E2F3"),
-			border: ui.Hex("#D3E2F0"), text: ui.Hex("#16293D"), muted: ui.Hex("#64798D"),
-			accent: ui.Hex("#1E86D6"), accentHover: ui.Hex("#1675BE"), accentPressed: ui.Hex("#12639F"),
-			accentText: ui.Hex("#FFFFFF"),
-			success:    ui.Hex("#2E9E6B"), warning: ui.Hex("#C4892B"), danger: ui.Hex("#D2544F"),
-			selection: ui.RGBA(30, 134, 214, 0.15), focus: ui.RGBA(30, 134, 214, 0.45),
-			scrollbar: ui.RGBA(22, 41, 61, 0.18),
-			canvas:    ui.Hex("#F8FBFE"), sidebar: ui.Hex("#EAF3FB"),
-			list: ui.Hex("#FFFFFF"), input: ui.Hex("#EFF6FE"),
-		},
-		dark: themeColors{
-			bg: ui.Hex("#0D141B"), surface: ui.Hex("#131E28"),
-			hover: ui.Hex("#243441"), pressed: ui.Hex("#2E4150"),
-			border: ui.Hex("#253542"), text: ui.Hex("#E6F1FA"), muted: ui.Hex("#90A6B8"),
-			accent: ui.Hex("#4FB0F5"), accentHover: ui.Hex("#6BC0FA"), accentPressed: ui.Hex("#3B9BE0"),
-			accentText: ui.Hex("#04121D"),
-			success:    ui.Hex("#4CC98A"), warning: ui.Hex("#E8B75A"), danger: ui.Hex("#F07A7A"),
-			selection: ui.RGBA(79, 176, 245, 0.20), focus: ui.RGBA(79, 176, 245, 0.48),
-			scrollbar: ui.RGBA(200, 230, 250, 0.20),
-			canvas:    ui.Hex("#081119"), sidebar: ui.Hex("#0F1B25"),
-			list: ui.Hex("#18242F"), input: ui.Hex("#102537"),
-		},
-	},
-	// Warm paper and coral: the friendliest option, and the one that makes
-	// the mint-free interface feel least like a developer tool.
-	"coral": {
-		light: themeColors{
-			bg: ui.Hex("#FFFCFA"), surface: ui.Hex("#FFFFFF"),
-			hover: ui.Hex("#F6E5DC"), pressed: ui.Hex("#EFD7CA"),
-			border: ui.Hex("#EFDCD2"), text: ui.Hex("#3A241C"), muted: ui.Hex("#8A6F63"),
-			accent: ui.Hex("#DD6039"), accentHover: ui.Hex("#C74F2A"), accentPressed: ui.Hex("#AE4425"),
-			accentText: ui.Hex("#FFFFFF"),
-			success:    ui.Hex("#2E9E6B"), warning: ui.Hex("#C4892B"), danger: ui.Hex("#C9453E"),
-			selection: ui.RGBA(221, 96, 57, 0.15), focus: ui.RGBA(221, 96, 57, 0.45),
-			scrollbar: ui.RGBA(58, 36, 28, 0.18),
-			canvas:    ui.Hex("#FFFCFA"), sidebar: ui.Hex("#F8ECE6"),
-			list: ui.Hex("#FFFFFF"), input: ui.Hex("#FDF3EE"),
-		},
-		dark: themeColors{
-			bg: ui.Hex("#17110F"), surface: ui.Hex("#201714"),
-			hover: ui.Hex("#33251F"), pressed: ui.Hex("#40302A"),
-			border: ui.Hex("#3A2A25"), text: ui.Hex("#F6EAE4"), muted: ui.Hex("#B49B90"),
-			accent: ui.Hex("#F0805C"), accentHover: ui.Hex("#F79A7B"), accentPressed: ui.Hex("#DE6B48"),
-			accentText: ui.Hex("#24100A"),
-			success:    ui.Hex("#4CC98A"), warning: ui.Hex("#E8B75A"), danger: ui.Hex("#F07A7A"),
-			selection: ui.RGBA(240, 128, 92, 0.20), focus: ui.RGBA(240, 128, 92, 0.48),
-			scrollbar: ui.RGBA(245, 220, 210, 0.20),
-			canvas:    ui.Hex("#0F0A08"), sidebar: ui.Hex("#1A1210"),
-			list: ui.Hex("#251B17"), input: ui.Hex("#3A241C"),
-		},
-	},
-	// Indigo: cool and modern, with more personality than plain blue and
-	// without drifting into violet.
-	"indigo": {
-		light: themeColors{
-			bg: ui.Hex("#FAFBFE"), surface: ui.Hex("#FFFFFF"),
-			hover: ui.Hex("#E4E7F4"), pressed: ui.Hex("#D8DDEF"),
-			border: ui.Hex("#DBDFF0"), text: ui.Hex("#1D2338"), muted: ui.Hex("#6E7590"),
-			accent: ui.Hex("#5560C8"), accentHover: ui.Hex("#4752B6"), accentPressed: ui.Hex("#3C469F"),
-			accentText: ui.Hex("#FFFFFF"),
-			success:    ui.Hex("#2E9E6B"), warning: ui.Hex("#C4892B"), danger: ui.Hex("#D2544F"),
-			selection: ui.RGBA(85, 96, 200, 0.15), focus: ui.RGBA(85, 96, 200, 0.45),
-			scrollbar: ui.RGBA(29, 35, 56, 0.18),
-			canvas:    ui.Hex("#F9FAFE"), sidebar: ui.Hex("#EDEFF8"),
-			list: ui.Hex("#FFFFFF"), input: ui.Hex("#F2F4FC"),
-		},
-		dark: themeColors{
-			bg: ui.Hex("#101220"), surface: ui.Hex("#171A2B"),
-			hover: ui.Hex("#2A2F45"), pressed: ui.Hex("#343A55"),
-			border: ui.Hex("#2B3049"), text: ui.Hex("#E9EBF7"), muted: ui.Hex("#9AA0BC"),
-			accent: ui.Hex("#8A93EA"), accentHover: ui.Hex("#A2AAFF"), accentPressed: ui.Hex("#737DDD"),
-			accentText: ui.Hex("#0C0E1C"),
-			success:    ui.Hex("#4CC98A"), warning: ui.Hex("#E8B75A"), danger: ui.Hex("#F07A7A"),
-			selection: ui.RGBA(138, 147, 234, 0.20), focus: ui.RGBA(138, 147, 234, 0.48),
-			scrollbar: ui.RGBA(220, 225, 250, 0.20),
-			canvas:    ui.Hex("#0A0C16"), sidebar: ui.Hex("#141827"),
-			list: ui.Hex("#1D2134"), input: ui.Hex("#1B2540"),
-		},
-	},
+	"enconvo":      {alwaysLight: true, light: enconvoLight, dark: enconvoDark},
+	"enconvo-dark": {alwaysDark: true, light: enconvoDark, dark: enconvoDark},
 }
 
 // theme applies the palette. The system's light/dark appearance still decides
@@ -205,11 +133,22 @@ func (p palette) theme(base *ui.Theme) *ui.Theme {
 	t.Radius = 10
 	t.Spacing = base.Spacing + 1.5
 	t.FontSize = 14
+	// The client this window answers to sets its interface in the system's
+	// own sans; text at 14 reads like a chat rather than a console.
+	t.Font = "system-ui"
 
+	dark := base.Dark
+	if p.alwaysDark {
+		dark = true
+	}
+	if p.alwaysLight {
+		dark = false
+	}
 	c := p.light
-	if base.Dark {
+	if dark {
 		c = p.dark
 	}
+	t.Dark = dark
 	t.Background = c.canvas
 	t.Surface = c.surface
 	t.SurfaceHover = c.hover

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -43,8 +44,7 @@ func (agyDriver) RequestCapabilities(req Request) Capabilities {
 	return caps
 }
 
-// Models reads `agy models`, one model per line as ID and name separated by a tab. That
-// layout comes from Senate's adapter; it has not been checked against a real agy.
+// Models reads `agy models`, one model per line as ID and name separated by a tab.
 func (agyDriver) Models(ctx context.Context, bin string, env []string) Catalog {
 	data, err := runCatalog(ctx, bin, env, "models")
 	if err != nil {
@@ -96,7 +96,8 @@ func agyArgs(req Request) []string {
 }
 
 func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
-	req, err := checkRequest(d, d.RequestCapabilities(req), req)
+	caps := d.RequestCapabilities(req)
+	req, err := checkRequest(d, caps, req)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +109,16 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 			return nil, err
 		}
 	}
-	return oneShot(ctx, req, sink, agyArgs(req), "", &agyParser{started: map[int]bool{}, deltas: req.Deltas})
+	parser := &agyParser{started: map[int]bool{}, deltas: req.Deltas}
+	// The catalog lists model variants such as gemini-3.8-flash-high. agy
+	// rejects a conflicting --effort on a variant, but accepts it on the base model.
+	if i := strings.LastIndexByte(req.Model, '-'); req.Effort != "" && i > 0 {
+		if level := req.Model[i+1:]; level != req.Effort && slices.Contains(caps.Efforts, level) {
+			req.Model = req.Model[:i]
+			parser.model = req.Model
+		}
+	}
+	return oneShot(ctx, req, sink, agyArgs(req), "", parser)
 }
 
 func agyAgentName(system string) string {
@@ -165,6 +175,7 @@ type agyParser struct {
 	sawResult    bool
 	failure      string
 	output       string
+	model        string // base model sent when the requested effort overrides a variant
 }
 
 // toolStep remembers what a step's updates say. A tool's name or parameters can arrive
@@ -213,6 +224,8 @@ func (a *agyParser) Finish(procErr error) Result {
 		result.Err = procErr
 	case !a.sawResult:
 		result.Err = errors.New("agy did not emit a result event")
+	default:
+		result.Model = a.model
 	}
 	return result
 }

@@ -104,6 +104,11 @@ func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript,
 	if p.Tail > 0 && len(got.Events) > p.Tail {
 		got.Events = got.Events[len(got.Events)-p.Tail:]
 	}
+	// A raw reader displays the transcript itself, so it gets the same canonical
+	// turns and tool fields the local unified stream stores.
+	if p.Raw {
+		got.Events = engine.Canonicalize(got.Events)
+	}
 	return got, nil
 }
 

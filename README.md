@@ -92,6 +92,19 @@ WantedBy=default.target
 
 开启 `accept_commands` 后，能写数据库的人就能在这台机器上免审批运行 agent。
 
+### 手机
+
+`oneagent serve` 在共享数据库前提供 HTTP API，并内嵌一个手机 PWA（`/app/`）。手机不直连 Postgres，也不需要跑 agent。
+
+```sh
+./oneagent serve --listen 127.0.0.1:8787
+tailscale serve --bg https / http://127.0.0.1:8787   # 手机通过 HTTPS 打开
+```
+
+令牌写在 `[gateway.tokens]`，`control = true` 才能发送消息。发送和新建最终由目标机器的 daemon 执行，因此那台机器要运行 daemon 并开启 `accept_commands`。设计、API 和后续同步计划见 [docs/mobile-gateway.md](docs/mobile-gateway.md)。
+
+PWA 源码在 `web/`，构建产物内嵌进二进制；改前端后执行 `npm --prefix web install && npm --prefix web run build` 再编译 Go。
+
 ## 嵌入其他 Go 程序
 
 ```go

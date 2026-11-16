@@ -1,0 +1,150 @@
+package engine
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// Canonicalize fills the fields every transcript consumer reads, so a session
+// collected from any CLI reaches storage in one shape. It is deterministic: the
+// same events always produce the same turn ids and call ids, which keeps a
+// rewritten event's identity stable.
+//
+//   - Every event belongs to a turn. A CLI that records turn ids keeps them; for
+//     one that does not, a user message starts the next turn and the event gets
+//     an id of its own.
+//   - A tool_use carries its Kind, its Summary and the canonical argument
+//     fields, and a stable CallID even when the CLI numbered none.
+//   - A tool_result without a CallID is attached to the tool call it answers, so
+//     a host pairs calls and results the same way for every CLI.
+//
+// The caller passes a whole conversation in transcript order. A partial page
+// cannot assign turns correctly, since the turn depends on the user messages
+// before it.
+func Canonicalize(events []Event) []Event {
+	out := make([]Event, len(events))
+	copy(out, events)
+	turn := ""
+	ordinal := 0
+	haveUser := false
+	var open []int
+	toolNo := 0
+	for i := range out {
+		e := &out[i]
+		e.Type = NormalizeType(e.Type)
+		isUser := e.Type == TypeUser && strings.TrimSpace(e.Text) != ""
+		switch {
+		case e.TurnID != "":
+			if e.TurnID != turn {
+				turn = e.TurnID
+				open, toolNo = nil, 0
+			}
+			// Keep the counter in step with a recorded turn number, so an
+			// unlabelled event that follows it gets a sensible number too.
+			if e.Turn != 0 {
+				ordinal = e.Turn
+			} else {
+				ordinal++
+				e.Turn = ordinal
+			}
+		case isUser && haveUser:
+			ordinal++
+			turn = fmt.Sprintf("c%d", ordinal)
+			open, toolNo = nil, 0
+			e.TurnID, e.Turn = turn, ordinal
+		default:
+			if turn == "" {
+				ordinal++
+				turn = fmt.Sprintf("c%d", ordinal)
+			}
+			e.TurnID, e.Turn = turn, ordinal
+		}
+		haveUser = haveUser || isUser
+
+		switch e.Type {
+		case TypeToolUse:
+			fillToolFields(e)
+			if e.Summary == "" {
+				e.Summary = e.Tool
+			}
+			if e.CallID == "" {
+				toolNo++
+				e.CallID = fmt.Sprintf("%s:tool:%d", turn, toolNo)
+			}
+			open = append(open, i)
+		case TypeToolResult:
+			match := -1
+			if e.CallID != "" {
+				for j, idx := range open {
+					if out[idx].CallID == e.CallID {
+						match = j
+						break
+					}
+				}
+			} else {
+				// Prefer the newest open call of the same tool, so parallel calls
+				// of different tools still pair with their own results.
+				for j := len(open) - 1; j >= 0; j-- {
+					idx := open[j]
+					if e.Tool == "" || out[idx].Tool == e.Tool {
+						match = j
+						break
+					}
+				}
+				if match >= 0 {
+					e.CallID = out[open[match]].CallID
+					if e.Tool == "" {
+						e.Tool = out[open[match]].Tool
+					}
+				}
+			}
+			if match >= 0 {
+				open = append(open[:match], open[match+1:]...)
+			}
+		}
+	}
+	return out
+}
+
+// fillToolFields gives a tool_use the canonical shape every reader expects:
+// its Kind, its one-line Summary, and the arguments a host renders. The caller
+// may have set any of them already, as a driver that knows its own tool names
+// does.
+func fillToolFields(e *Event) {
+	if e.Kind == "" {
+		e.Kind = ToolKind(e.Tool)
+	}
+	if e.Summary == "" {
+		e.Summary = Summary(e.Tool, e.Input)
+	}
+	if e.Command == "" {
+		e.Command = inputText(e.Input, "command", "cmd", "script")
+	}
+	if e.Path == "" {
+		e.Path = inputText(e.Input, "file_path", "path", "filename", "notebook_path", "target_file", "target")
+	}
+	if e.Pattern == "" {
+		e.Pattern = inputText(e.Input, "pattern", "query", "regex")
+	}
+	if e.OldText == "" {
+		e.OldText = inputText(e.Input, "old_string", "old_text", "oldString", "oldText", "before")
+	}
+	if e.NewText == "" {
+		e.NewText = inputText(e.Input, "new_string", "new_text", "newString", "newText", "after", "content")
+	}
+}
+
+// inputText returns the first key present as text, in the caller's key order.
+// An array of strings, as a shell tool's command can be, joins with spaces.
+func inputText(input json.RawMessage, keys ...string) string {
+	fields := topLevelFields(input)
+	for _, key := range keys {
+		for _, f := range fields {
+			if f.key == key {
+				return f.text()
+			}
+		}
+	}
+	return ""
+}

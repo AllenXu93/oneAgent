@@ -49,6 +49,22 @@ jobs:
           git commit -qm "$GITHUB_SHA $JOB_STATUS"
           git push -qf origin HEAD
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Type-check and build the phone client
+        working-directory: web
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
   postgres:
     runs-on: ubuntu-latest
     services:

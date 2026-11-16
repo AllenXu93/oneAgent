@@ -34,6 +34,9 @@ type Source interface {
 	// Fork branches a session into a new managed one and starts it with prompt.
 	// The source session is left untouched.
 	Fork(ctx context.Context, key, prompt string) (SendResult, error)
+	// Attach opens a terminal window running the session's own CLI attached to
+	// its native session, so the user can take over the conversation there.
+	Attach(ctx context.Context, key string) error
 	// Rename changes a session's title. A managed session keeps the name;
 	// a collected one is renamed in the desktop's own preferences.
 	Rename(ctx context.Context, key, name string) error
@@ -53,6 +56,10 @@ type Source interface {
 	// and reasoning efforts each one accepts. The new-conversation window
 	// offers them before any session exists.
 	Engines(ctx context.Context) ([]EngineInfo, error)
+	// CachedEngines is the last Engines answer, read from disk. It is empty
+	// on a first launch; otherwise the window can offer agents at once while
+	// Engines probes the CLIs again.
+	CachedEngines() []EngineInfo
 	// NewSession starts a managed session with its first message, in dir or
 	// in a registered workspace, and returns the key that carries it.
 	NewSession(ctx context.Context, req NewSessionRequest) (SendResult, error)
@@ -147,6 +154,7 @@ func (f failed) CancelTurn(context.Context, string, string) error   { return f.e
 func (f failed) Fork(context.Context, string, string) (SendResult, error) {
 	return SendResult{}, f.err
 }
+func (f failed) Attach(context.Context, string) error         { return f.err }
 func (f failed) Rename(context.Context, string, string) error { return f.err }
 func (f failed) SetArchived(context.Context, string, bool) error {
 	return f.err
@@ -157,6 +165,8 @@ func (f failed) MarkRead(context.Context, string, time.Time) error {
 }
 func (f failed) Theme(context.Context) string           { return "" }
 func (f failed) SetTheme(context.Context, string) error { return f.err }
+func (f failed) CachedEngines() []EngineInfo            { return nil }
+
 func (f failed) Engines(context.Context) ([]EngineInfo, error) {
 	return nil, f.err
 }

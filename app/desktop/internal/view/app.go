@@ -6,7 +6,6 @@ package view
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
-	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -38,11 +36,24 @@ type App struct {
 	activeOnly   bool
 	windowChoice string
 	query        string
-	sessions     []model.Session
-	workspaces   []source.Workspace
-	listErr      string
-	refreshing   bool
-	status       string
+	// pickOpen names the select whose panel is open; pickQuery is its search
+	// text, and pickIndex the row the keyboard is on. One select opens at a
+	// time, so the three live here rather than in each caller.
+	pickOpen       string
+	pickQuery      string
+	pickIndexQuery string
+	pickIndex      int
+	// pickReveal asks the next frame to scroll the highlighted row into
+	// view, so the keyboard can walk a list taller than its panel.
+	pickReveal int
+	// searching shows the search field in place of its row in the sidebar;
+	// an empty sidebar is the calmer list, as in the reference client.
+	searching  bool
+	sessions   []model.Session
+	workspaces []source.Workspace
+	listErr    string
+	refreshing bool
+	status     string
 	// showArchived brings back the rows put away from the sidebar.
 	showArchived bool
 	// edit is the small inline form above the tree: renaming a session or a
@@ -55,6 +66,7 @@ type App struct {
 	newChat        *newChatState
 	engines        []source.EngineInfo
 	enginesLoaded  bool
+	enginesProbed  bool
 	enginesLoading bool
 	enginesErr     string
 
@@ -66,12 +78,13 @@ type App struct {
 	costs     map[string]model.CostSummary
 	expanded  map[string]bool
 	detailErr string
+	// detailLoading says a transcript is being read off the UI thread, so
+	// the pane shows a line instead of the "choose a session" empty state.
+	detailLoading bool
 
-	tab      int
-	chat     ui.ListState
-	activity ui.ScrollState
-	tree     ui.ScrollState
-	rawText  string
+	tab  int
+	chat ui.ListState
+	tree ui.ScrollState
 	// scrollToLast asks the next frame to put the last turn's header at the
 	// top, rather than the end of a long reply.
 	scrollToLast bool
@@ -147,7 +160,7 @@ func New(src source.Source) *App {
 		images:           map[string]ui.ImageSource{},
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},
-		sidebarWidth:     320,
+		sidebarWidth:     272,
 		effortChoice:     "默认",
 	}
 	a.refreshSync()
@@ -161,6 +174,9 @@ func New(src source.Source) *App {
 // starts the reader that follows what other processes write to the store.
 func (a *App) Attach(win *mygo.Window) {
 	a.win = win
+	// The composer's model list is the session's engine's catalog, so it is
+	// read once the window exists rather than only for a new conversation.
+	a.loadEngines()
 	win.OnFileDrop(func(e *mygo.FileDropEvent) {
 		a.onMain(func() {
 			a.addAttachments(e.Paths)
@@ -177,12 +193,15 @@ func (a *App) View(c *ui.Context) {
 	// size up.
 	t := themeFor(a.theme, c.Theme())
 	c.SetTheme(t)
+	// Menus are the window's own, not the desktop's: every select and context
+	// menu carries the same type, spacing and hover as the rest of the app.
+	c.SetMenuPresentation(ui.PopoverMenus)
 	a.md.Theme = markdownTheme(t)
 	ui.Split(c, &a.sidebarWidth, func() {
 		a.sidebar(c)
 	}, func() {
 		a.main(c)
-	}).SplitReset(320).Fill()
+	}).SplitReset(272).Fill()
 }
 
 func (a *App) sidebar(c *ui.Context) {
@@ -194,32 +213,41 @@ func (a *App) sidebar(c *ui.Context) {
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
-			ui.Row(c).Padding(22, 18, 20, 18).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Image(c, resources.AppIcon).Size(34, 34)
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, "oneAgent").FontSize(16.5).FontWeight(650).LetterSpacing(-0.2)
-					ui.Text(c, "本机会话").FontSize(10).TextColor(t.TextMuted)
-				})
-				ui.Spacer(c)
-				badge(c, fmt.Sprintf("%d", len(all)), t.TextMuted, tint(t.TextMuted, 0.10))
-			})
+			// The window's title bar is hidden and its controls float over the
+			// sidebar's top band; this row keeps the nav below them and lets
+			// that band drag the window.
+			if bar := c.TitleBar(); bar.Height > 0 {
+				ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
+			}
+			// The sidebar leads with the two things a conversation list is
+			// for, as quiet rows rather than filled controls: start one, or
+			// find one. The search field appears in place of its row, so the
+			// list keeps the sidebar's width for rows.
+			ui.Column(c).Padding(8, 10, 6, 10).Gap(1).Children(func() {
+				a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") })
+				if a.searching || strings.TrimSpace(a.query) != "" {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(0, 2).Children(func() {
+						field := ui.SearchField(c, &a.query).Placeholder("搜索会话").Grow(1)
+						if a.searching {
+							field.AutoFocus()
+						}
+						close := ui.Text(c, "取消").FontSize(11).TextColor(t.TextMuted).
+							Padding(4, 6).Radius(6)
+						if close.Hovered() {
+							close.Background(t.SurfaceHover).TextColor(t.Text)
+						}
+						if close.Clicked() {
+							a.searching, a.query = false, ""
+						}
+					})
+				} else {
+					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
+				}
 
-			ui.Column(c).Padding(0, 16).Gap(10).Children(func() {
-				ui.Segmented(c, &a.mode, "活跃对话", "目录", "工作空间").FillWidth()
-				ui.SearchField(c, &a.query).Placeholder("搜索标题、目录、工作空间").FillWidth()
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if a.mode == int(tree.ByActivity) {
-						// The widget's own minimum is a multiple of the theme's
-						// spacing; here the two controls share one row, so the
-						// explicit width decides.
-						ui.Select(c, &a.windowChoice, a.windowOptions()).
-							MinWidth(0).Width(112)
-					} else {
-						ui.Checkbox(c, &a.activeOnly, "仅活跃")
-					}
+				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
+					a.lightTabs(c, &a.mode, "活跃", "所有", "工作空间")
 					ui.Spacer(c)
-					ui.Select(c, &a.engineChoice, a.engineOptions()).
-						MinWidth(0).Width(148)
+					a.filterButton(c)
 				})
 			})
 
@@ -236,25 +264,25 @@ func (a *App) sidebar(c *ui.Context) {
 					Tooltip(a.uiErr)
 			}
 
-			// The session list is a sheet of its own inside the sidebar:
-			// rounded, a shade apart from the chrome, and outlined by it, so
-			// the list separates from the controls above without a rule.
+			// The rows sit on the sidebar itself, as they do in the client
+			// this window answers to: the list is not a second sheet, and a
+			// selected row is the only thing raised above the chrome.
 			ui.Column(c).Grow(1).FillWidth().Padding(6, 9, 4, 9).Children(func() {
 				ui.Scroll(c).TrackScroll(&a.tree).Grow(1).FillWidth().Padding(8, 6).
-					Radius(12).Background(colors.list).Children(func() {
-					if len(roots) == 0 {
-						message := "没有匹配的 session"
-						switch {
-						case len(all) == 0 && a.listErr == "":
-							message = "还没有收集到 session"
-						case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
-							message = "还没有工作空间；右键一个目录设为 workspace"
+					Children(func() {
+						if len(roots) == 0 {
+							message := "没有匹配的 session"
+							switch {
+							case len(all) == 0 && a.listErr == "":
+								message = "还没有收集到 session"
+							case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
+								message = "还没有工作空间；右键一个目录设为 workspace"
+							}
+							ui.Text(c, message).FontSize(12).TextColor(t.TextMuted).Padding(10)
+							return
 						}
-						ui.Text(c, message).FontSize(12).TextColor(t.TextMuted).Padding(10)
-						return
-					}
-					a.treeView(c, roots)
-				})
+						a.treeView(c, roots)
+					})
 			})
 			if a.mode == int(tree.ByActivity) {
 				a.unreadPanel(c)
@@ -262,50 +290,52 @@ func (a *App) sidebar(c *ui.Context) {
 
 			ui.Divider(c)
 			ui.Row(c).Padding(12, 16, 6, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("%d / %d sessions", len(visible), len(all))).FontSize(10.5).TextColor(t.TextMuted)
+				// The footer's controls are icons: the bar is narrow enough
+				// that words break across lines, and the counts beside them
+				// carry the only text worth reading.
+				ui.Text(c, fmt.Sprintf("%d / %d", len(visible), len(all))).
+					FontSize(10.5).TextColor(t.TextMuted).SingleLine().
+					Tooltip(fmt.Sprintf("共 %d 个会话，显示 %d 个", len(all), len(visible)))
 				if archived := a.archivedCount(); archived > 0 || a.showArchived {
-					label := fmt.Sprintf("已归档 %d", archived)
+					tip := fmt.Sprintf("已归档 %d · 点击显示", archived)
+					fg := t.TextMuted
 					if a.showArchived {
-						label = "隐藏已归档"
+						tip, fg = "隐藏已归档", t.Text
 					}
-					action := ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).
-						Padding(3, 7).Radius(6)
-					if action.Hovered() {
-						action.Background(t.SurfaceHover).TextColor(t.Text)
+					btn := ui.Row(c).Gap(3).AlignItems(ui.Center).
+						Padding(3, 6).Radius(6).Tooltip(tip)
+					if btn.Hovered() {
+						btn.Background(t.SurfaceHover)
 					}
-					if action.Clicked() {
+					btn.Children(func() {
+						ui.Icon(c, archiveMark).Size(12, 12).TextColor(fg)
+						ui.Text(c, strconv.Itoa(archived)).FontSize(10.5).
+							TextColor(fg).SingleLine()
+					})
+					if btn.Clicked() {
 						a.showArchived = !a.showArchived
 					}
 				}
 				ui.Spacer(c)
-				// The color skin lives with the other window-wide choices, and
-				// its dot shows the accent in use before the menu is opened.
-				appearance := ui.Row(c).Gap(5).AlignItems(ui.Center).
-					Padding(4, 8).Radius(7).Background(tint(t.TextMuted, 0.08)).
-					Tooltip("换肤")
-				if appearance.Hovered() {
-					appearance.Background(t.SurfaceHover)
+				// One press switches the two appearances, shown by the one
+				// the window is in now.
+				icon, next := moonMark, "深色"
+				if a.theme == "enconvo-dark" {
+					icon, next = sunMark, "浅色"
 				}
-				appearance.Children(func() {
-					ui.Row(c).Width(7).Height(7).Radius(3.5).Background(t.Accent)
-					ui.Text(c, "外观").FontSize(10.5).TextColor(t.TextMuted)
-				})
-				appearance.Menu(func(m *ui.Menu) {
-					for _, name := range paletteOrder {
-						if m.Item(paletteLabel(name)).Radio(name == a.theme).Chosen() {
-							a.setTheme(name)
-						}
+				appearance := footerIcon(c, icon, appearanceLabel(a.theme)+" · 切换到"+next)
+				if appearance.Clicked() {
+					if a.theme == "enconvo-dark" {
+						a.setTheme("enconvo")
+					} else {
+						a.setTheme("enconvo-dark")
 					}
-				})
-				label := "刷新"
+				}
+				tip := "刷新"
 				if a.refreshing {
-					label = "刷新中…"
+					tip = "正在刷新…"
 				}
-				refresh := ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).
-					Padding(4, 9).Radius(7).Background(tint(t.TextMuted, 0.08))
-				if refresh.Hovered() {
-					refresh.Background(t.SurfaceHover).TextColor(t.Text)
-				}
+				refresh := footerIcon(c, refreshMark, tip)
 				if refresh.Clicked() && !a.refreshing {
 					a.refreshAsync()
 				}
@@ -313,6 +343,109 @@ func (a *App) sidebar(c *ui.Context) {
 			ui.Text(c, a.status).FontSize(9).TextColor(t.TextMuted).SingleLine().
 				Padding(0, 12, 7, 12).Tooltip(a.status)
 		})
+}
+
+// footerIcon is a compact icon action in the sidebar's footer, where a word
+// would break across lines.
+func footerIcon(c *ui.Context, icon *ui.SVG, tip string) ui.Element {
+	t := c.Theme()
+	btn := ui.Row(c).Size(24, 24).Justify(ui.Center).AlignItems(ui.Center).
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip)
+	if btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		ui.Icon(c, icon).Size(12, 12).TextColor(t.TextMuted)
+	})
+	return btn
+}
+
+// sidebarRow is a navigation row: an icon, a label and nothing raised until
+// the pointer is on it. The reference client uses this row for every place in
+// its sidebar, and its calm is what makes a long list readable.
+func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) {
+	t := c.Theme()
+	row := ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Padding(6, 8).Radius(8)
+	if row.Hovered() {
+		row.Background(t.SurfaceHover)
+	}
+	row.Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(t.TextMuted)
+		ui.Text(c, label).FontSize(13).TextColor(t.Text)
+	})
+	if row.Clicked() {
+		run()
+	}
+}
+
+// lightTabs is the small in-place switch the reference client uses for two or
+// three views: a quiet track, and a white pill on the choice. It replaces the
+// filled segmented control so the sidebar and header stay light.
+func (a *App) lightTabs(c *ui.Context, selected *int, labels ...string) {
+	t := c.Theme()
+	ui.Row(c).Gap(1).Padding(2).Radius(8).Background(tint(t.Text, 0.045)).
+		Children(func() {
+			for i, label := range labels {
+				el := ui.Text(c, label).FontSize(11.5).Padding(4, 8).Radius(6)
+				if i == *selected {
+					el.FontWeight(600).TextColor(t.Text).Background(t.Surface).
+						Border(1, tint(t.Text, 0.08))
+				} else {
+					el.TextColor(t.TextMuted)
+					if el.Hovered() {
+						el.TextColor(t.Text)
+					}
+				}
+				if el.Clicked() {
+					*selected = i
+				}
+			}
+		})
+}
+
+// filterButton keeps the list's filters in one panel sized to their labels,
+// instead of a chain of submenus that takes the menu system's wide minimum.
+func (a *App) filterButton(c *ui.Context) {
+	t := c.Theme()
+	btn := ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(4, 6).Radius(6).
+		Tooltip("筛选会话")
+	if btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		ui.Text(c, "筛选").FontSize(11).TextColor(t.TextMuted)
+		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted)
+	})
+
+	var spec pickSpec
+	spec.min, spec.max = 110, 240
+	if a.mode == int(tree.ByActivity) {
+		opts := make([]pickOption, 0, len(a.windowOptions()))
+		for _, w := range a.windowOptions() {
+			opts = append(opts, pickOption{label: w, value: w, checked: w == a.windowChoice})
+		}
+		spec.sections = append(spec.sections, pickSection{title: "时间范围", options: opts})
+	}
+	engines := make([]pickOption, 0, len(a.engineOptions()))
+	for _, e := range a.engineOptions() {
+		engines = append(engines, pickOption{label: e, value: e, checked: e == a.engineChoice})
+	}
+	spec.sections = append(spec.sections, pickSection{title: "引擎", options: engines})
+	spec.sections = append(spec.sections, pickSection{
+		title:   "视图",
+		options: []pickOption{{label: "仅活跃", value: "仅活跃", checked: a.activeOnly}},
+	})
+
+	a.pickOpenOn(c, btn, "filter", spec, func(v string) {
+		switch {
+		case v == "仅活跃":
+			a.activeOnly = !a.activeOnly
+		case contains(a.windowOptions(), v):
+			a.windowChoice = v
+		default:
+			a.engineChoice = v
+		}
+	})
 }
 
 // colors is the palette in use, including the planes that ui.Theme has no
@@ -389,10 +522,10 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 	} else if name := a.workspaceAt(n.Path); name != "" {
 		ws, label = name, name
 	}
-	row := item.Row.FillWidth().Clip().Gap(9).AlignItems(ui.Center).
-		Padding(8, 10).PaddingStart(6 + 14*float32(n.Depth)).Radius(9)
+	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
+		Padding(6, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(7)
 	if row.Hovered() {
-		row.Background(t.SurfaceHover)
+		row.Background(tint(t.Text, 0.035))
 	}
 	row.Children(func() {
 		if len(n.Children) > 0 {
@@ -400,21 +533,20 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 			if open {
 				arrow = chevronDownMark
 			}
-			ui.Icon(c, arrow).Size(10, 10).TextColor(t.TextMuted)
+			ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted)
 		} else {
 			// An empty workspace still gets a row, but there is nothing to
 			// open; leave the arrow's space so names line up.
-			ui.Row(c).Width(10)
+			ui.Row(c).Width(9)
 		}
 		icon, color := folderMark, t.TextMuted
 		if ws != "" {
-			icon, color = workspaceMark, t.Accent
+			icon, color = workspaceMark, t.TextMuted
 		}
-		ui.Icon(c, icon).Size(15, 15).TextColor(color)
-		ui.Text(c, label).FontSize(14).FontWeight(600).SingleLine().Grow(1).
+		ui.Icon(c, icon).Size(13, 13).TextColor(color)
+		ui.Text(c, label).FontSize(12.5).FontWeight(550).SingleLine().Grow(1).
 			Tooltip(n.Path)
-		ui.Text(c, strconv.Itoa(n.Count)).FontSize(10).TextColor(t.TextMuted).
-			Padding(1, 6).Radius(6).Background(tint(t.TextMuted, 0.08))
+		ui.Text(c, strconv.Itoa(n.Count)).FontSize(10).TextColor(t.TextMuted)
 		// The two actions a directory gets most often, next to the row itself:
 		// the menu, and a conversation started in this directory.
 		keys := archivableKeys(n)
@@ -509,52 +641,56 @@ func (a *App) sessionRow(c *ui.Context, tr ui.TreeParts, n *tree.Node) {
 	t := c.Theme()
 	s := n.Session
 	item := tr.Item(nil)
-	row := item.Row.FillWidth().Clip().Gap(10).AlignItems(ui.Center).
-		Padding(8, 10).PaddingStart(20 + 14*float32(n.Depth)).Radius(10)
-	selected := a.selected == s.Key
+	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
+		Padding(6, 8).PaddingStart(18 + 12*float32(n.Depth)).Radius(7)
+	// Starting a new conversation means the list has no current row: the
+	// window is no longer showing the session it was on.
+	selected := a.selected == s.Key && a.newChat == nil
 	switch {
 	case selected:
-		// The list sheet is bright, so selection carries more of the accent
-		// than it did on the darker sidebar fill.
-		row.Background(tint(t.Accent, 0.20))
+		row.Background(tint(t.Text, 0.055))
 	case row.Hovered():
-		row.Background(tint(t.Text, 0.05))
+		row.Background(tint(t.Text, 0.035))
+	}
+	// One line per conversation: mark, title, time. Status and cost stay in
+	// the tooltip, where they are available without competing with the title.
+	tip := s.Title
+	if s.Status != "" {
+		tip += "\n" + statusLabel(s.Status)
+	}
+	if s.Remote && s.Machine != "" {
+		tip += "\n远端 · " + s.Machine
+	}
+	if cs, ok := a.costs[s.Key]; ok && costShort(cs) != "" {
+		tip += "\n" + costShort(cs)
 	}
 	row.Children(func() {
-		engineAvatar(c, s.Engine, 24)
-		ui.Column(c).Grow(1).Clip().Gap(3).Children(func() {
-			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-				if s.Unread {
-					ui.Row(c).Width(6).Height(6).Radius(3).Background(t.Accent).
-						Tooltip("未读")
-				}
-				title := ui.Text(c, s.Title).FontSize(13.5).SingleLine().Grow(1).Tooltip(s.Title)
-				if selected {
-					title.FontWeight(600)
-				}
-				if cs, ok := a.costs[s.Key]; ok {
-					ui.Text(c, costShort(cs)).FontSize(10.5).TextColor(t.TextMuted)
-				}
-			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if s.Pinned {
-					ui.Icon(c, pinMark).Size(10, 10).TextColor(t.Accent)
-				}
-				if s.Status != "" {
-					color := statusColor(t, s.Status)
-					badge(c, statusLabel(s.Status), color, tint(color, 0.12))
-				}
-				if s.Remote && s.Machine != "" {
-					ui.Text(c, s.Machine).FontSize(10).TextColor(t.TextMuted).SingleLine()
-				} else if a.mode == int(tree.ByWorkspace) {
-					if dir := filepath.Base(s.CWD); dir != "" && dir != s.Workspace {
-						ui.Text(c, dir).FontSize(10).TextColor(t.TextMuted).SingleLine()
-					}
-				}
-				ui.Spacer(c)
-				ui.Text(c, relative(s.Updated)).FontSize(10).TextColor(t.TextMuted)
-			})
-		})
+		engineAvatar(c, s.Engine, 14)
+		title := ui.Text(c, s.Title).FontSize(12.5).SingleLine().Grow(1).Tooltip(tip)
+		if selected {
+			title.FontWeight(600)
+		}
+		if s.Pinned {
+			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
+		}
+		// A running session spins, so it cannot be mistaken for a finished
+		// one. A turn that is over shows a dot: green once the agent has
+		// answered, amber or red when it stopped short.
+		if s.Status != "" {
+			if runningStatus(s.Status) {
+				ui.Spinner(c).Size(8, 8).Tooltip(statusLabel(s.Status))
+			} else {
+				ui.Row(c).Width(6).Height(6).Radius(3).
+					Background(statusColor(t, s.Status)).
+					Tooltip(statusLabel(s.Status))
+			}
+		}
+		when := t.TextMuted
+		if s.Unread {
+			when = t.Text
+			title.FontWeight(600)
+		}
+		ui.Text(c, relative(s.Updated)).FontSize(10.5).TextColor(when).SingleLine()
 	})
 	if row.Clicked() {
 		a.openSession(s.Key)
@@ -590,6 +726,8 @@ func (a *App) main(c *ui.Context) {
 		if a.detail == nil {
 			ui.Column(c).Fill().Center().Gap(12).Padding(36).Children(func() {
 				switch {
+				case a.detailLoading:
+					ui.Text(c, "正在读取 session…").FontSize(12).TextColor(t.TextMuted)
 				case a.detailErr != "":
 					ui.Text(c, "打不开这个 session").FontSize(16).Bold().TextColor(t.Danger)
 					ui.Text(c, a.detailErr).FontSize(12).TextColor(t.TextMuted).TextAlign(ui.Center)
@@ -621,12 +759,8 @@ func (a *App) main(c *ui.Context) {
 		switch a.tab {
 		case 0:
 			a.conversation(c)
-		case 1:
-			a.activityView(c)
-		case 2:
-			a.filesView(c)
 		default:
-			a.rawView(c)
+			a.filesView(c)
 		}
 		a.composer(c)
 	})
@@ -716,25 +850,36 @@ func (a *App) openSession(key string) {
 	a.selected = key
 	a.setSelected(key)
 	a.detailErr = ""
+	a.detailLoading = false
 	a.sendErr = ""
 	a.receipt = ""
 	a.chat.FollowEnd = false
 	a.scrollToLast = true
 
-	events, err := a.src.Events(context.Background(), key)
-	if err != nil {
-		a.detail = nil
-		a.rawText = ""
-		a.detailErr = err.Error()
-	} else {
-		a.applyEvents(s, events)
-	}
 	// Opening a session is reading it, up to whatever the list last saw.
-	at := s.Updated
-	if err == nil && len(events) > 0 && events[len(events)-1].Time.After(at) {
-		at = events[len(events)-1].Time
+	if d, cached := a.details[key]; cached {
+		// A transcript read this run is shown at once. Rereading a long one,
+		// tens of thousands of events, is the pause between sessions; the
+		// poll rereads it when the row says something was appended.
+		d.Session = s
+		a.detail = d
+		at := s.Updated
+		if n := len(d.Turns); n > 0 && d.Turns[n-1].Finished.After(at) {
+			at = d.Turns[n-1].Finished
+		}
+		a.markRead(key, at)
+	} else if a.win == nil {
+		// Before the window exists there is no frame to keep responsive, and
+		// the tests read the detail right after opening.
+		a.readSessionNow(s)
+	} else {
+		// Reading a long transcript takes a moment; the pane shows its line
+		// while the read runs, so clicking through sessions does not stop
+		// the window.
+		a.detail = nil
+		a.detailLoading = true
+		go a.readSession(s)
 	}
-	a.markRead(key, at)
 
 	a.modelChoice = s.Model
 	a.sessionModel = s.Model
@@ -748,6 +893,51 @@ func (a *App) openSession(key string) {
 	}
 }
 
+// readSessionNow reads a transcript on the calling thread. Startup and tests
+// use it, before a frame could be blocked.
+func (a *App) readSessionNow(s model.Session) {
+	events, err := a.src.Events(context.Background(), s.Key)
+	if err != nil {
+		a.detail = nil
+		a.detailErr = err.Error()
+	} else {
+		a.applyEvents(s, events)
+	}
+	a.markRead(s.Key, readThrough(s, events, err == nil))
+}
+
+// readSession reads one in the background and shows it only if it is still
+// the session on screen when the read returns.
+func (a *App) readSession(s model.Session) {
+	events, err := a.src.Events(context.Background(), s.Key)
+	a.onMain(func() {
+		if a.selected != s.Key {
+			return
+		}
+		a.detailLoading = false
+		if err != nil {
+			a.detail = nil
+			a.detailErr = err.Error()
+		} else if row, ok := a.session(s.Key); ok {
+			a.applyEvents(row, events)
+		}
+		a.markRead(s.Key, readThrough(s, events, err == nil))
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	})
+}
+
+// readThrough is how far opening a session read it: the row's update time,
+// or the last event when it is newer.
+func readThrough(s model.Session, events []engine.Event, ok bool) time.Time {
+	at := s.Updated
+	if ok && len(events) > 0 && events[len(events)-1].Time.After(at) {
+		at = events[len(events)-1].Time
+	}
+	return at
+}
+
 // applyEvents rebuilds one session's detail. It preserves the open tool cards
 // and thinking blocks across a live refresh, so a running turn does not close
 // what the user opened.
@@ -759,7 +949,6 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	a.costs[s.Key] = d.Cost
 	if a.selected == s.Key {
 		a.detail = d
-		a.rawText = d.Raw
 		a.detailErr = ""
 	}
 }

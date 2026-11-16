@@ -1,6 +1,7 @@
 package view
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,8 +77,65 @@ func (a *App) header(c *ui.Context) {
 
 func (a *App) tabBar(c *ui.Context) {
 	ui.Row(c).Padding(10, 28).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Segmented(c, &a.tab, "对话", "活动", "文件", "原始")
+		ui.Segmented(c, &a.tab, "对话", "文件")
+		ui.Spacer(c)
+		a.terminalButton(c)
 	})
+}
+
+// terminalButton hands the session to its own CLI in a new terminal window. It
+// sits at the tab bar's right edge, where the raw and activity views used to
+// be: the way to keep working on a conversation outside the window. A session
+// on another machine has no terminal here, so the button is not drawn for it.
+func (a *App) terminalButton(c *ui.Context) {
+	if a.detail == nil || a.detail.Session.Remote {
+		return
+	}
+	t := c.Theme()
+	btn := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(3, 9).Radius(6).
+		Tooltip("在终端里接管这个对话")
+	if btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		color := t.TextMuted
+		if btn.Hovered() {
+			color = t.Text
+		}
+		ui.Icon(c, terminalMark).Size(12, 12).TextColor(color)
+		ui.Text(c, "终端").FontSize(11.5).TextColor(color)
+	})
+	if btn.Clicked() {
+		a.openTerminal()
+	}
+}
+
+// openTerminal asks the source to hand the open session to its own CLI in a new
+// terminal window. It runs off the UI thread: finding the CLI's arguments and
+// opening the terminal can each take a moment.
+func (a *App) openTerminal() {
+	if a.detail == nil {
+		return
+	}
+	key := a.selected
+	a.sendErr = ""
+	a.receipt = "正在打开终端…"
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		err := a.src.Attach(ctx, key)
+		a.onMain(func() {
+			a.receipt = ""
+			if err != nil {
+				a.sendErr = "无法打开终端: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
 }
 
 func (a *App) conversation(c *ui.Context) {
@@ -99,7 +157,7 @@ func (a *App) conversation(c *ui.Context) {
 
 	list := ui.List(c, &a.chat, len(d.Turns), func(i int) {
 		a.turn(c, d.Turns[i])
-	}).Grow(1).Padding(24, 48).Gap(30)
+	}).Grow(1).Padding(22, 44).Gap(26)
 
 	if len(d.Turns) == 0 {
 		list.Children(func() {
@@ -109,11 +167,11 @@ func (a *App) conversation(c *ui.Context) {
 	// Scrolling up leaves the list at the line the user is reading; this
 	// brings it back to the newest one without hunting for the end.
 	if !a.chat.FollowEnd {
-		ui.Row(c).FillWidth().Justify(ui.End).Padding(0, 48, 6, 48).Children(func() {
-			btn := ui.Text(c, "↓ 回到底部").FontSize(10).TextColor(c.Theme().Accent).
-				Padding(3, 8).Radius(6).Background(tint(c.Theme().Accent, 0.12))
+		ui.Row(c).FillWidth().Justify(ui.End).Padding(0, 44, 6, 44).Children(func() {
+			btn := ui.Text(c, "↓ 回到底部").FontSize(10).TextColor(c.Theme().Text).
+				Padding(3, 8).Radius(6).Background(tint(c.Theme().Text, 0.06))
 			if btn.Hovered() {
-				btn.Background(tint(c.Theme().Accent, 0.2))
+				btn.Background(tint(c.Theme().Text, 0.1))
 			}
 			if btn.Clicked() {
 				a.chat.FollowEnd = true
@@ -124,23 +182,74 @@ func (a *App) conversation(c *ui.Context) {
 }
 
 func (a *App) turn(c *ui.Context, t *model.Turn) {
-	prompt := userPrompt(t)
-	// A turn is folded by default, running or not: the prompt, the status
-	// line and the reply are the conversation; the working is on demand. A
-	// turn left unfinished before a restart can be folded too, because its
-	// state no longer decides whether the fold exists.
-	running := turnRunning(t) && a.detail != nil && a.detail.Session.Active
-	hidden := intermediateBlocks(t)
-
-	ui.Column(c).FillWidth().MaxWidth(880).AlignSelf(ui.Center).Gap(13).Children(func() {
-		for _, b := range t.Blocks {
-			if b.Kind == model.BlockUser || b.Kind == model.BlockError {
-				a.block(c, b, prompt)
+	// A turn is folded by default, running or not: the prompts and every
+	// message the agent wrote are the conversation; the thinking and tools
+	// between them are on demand. A turn left unfinished before a restart can
+	// be folded too, because its state no longer decides whether the fold
+	// exists.
+	running := turnRunning(t, a.detail)
+	// While a turn runs, every reply streams in and stays visible. Once it
+	// ends, only the final answer stays out: the replies that came before it
+	// fold away with the work, so a steered turn does not read as one long
+	// wall of text.
+	hidden := intermediateBlocks(t, !running)
+	hiddenSet := map[*model.Block]bool{}
+	for _, b := range hidden {
+		hiddenSet[b] = true
+	}
+	// The status line leads a finished turn, so the fold and the replies it
+	// holds sit between the prompts and the final answer. A running turn keeps
+	// it at the bottom, where the work is still arriving.
+	traceAt := len(t.Blocks)
+	if running {
+		if len(hidden) > 0 {
+			for i, b := range t.Blocks {
+				if hiddenSet[b] {
+					traceAt = i + 1
+				}
 			}
 		}
-		a.trace(c, t, running, hidden)
-		if reply := finalReply(t); reply != nil {
-			a.block(c, reply, prompt)
+	} else if len(hidden) > 0 {
+		for i, b := range t.Blocks {
+			if hiddenSet[b] {
+				traceAt = i
+				break
+			}
+		}
+	} else if final := finalReply(t); final != nil {
+		for i, b := range t.Blocks {
+			if b == final {
+				traceAt = i
+				break
+			}
+		}
+	}
+
+	messages := map[*model.Block]bool{}
+	for _, b := range conversationBlocks(t) {
+		messages[b] = true
+	}
+
+	ui.Column(c).FillWidth().MaxWidth(840).AlignSelf(ui.Center).Gap(11).Children(func() {
+		prompt := ""
+		traced := false
+		for i, b := range t.Blocks {
+			if !traced && i == traceAt {
+				a.trace(c, t, running, hidden)
+				traced = true
+			}
+			if !messages[b] || hiddenSet[b] {
+				continue
+			}
+			if b.Kind == model.BlockUser {
+				if body := promptText(b.Text); strings.TrimSpace(body) != "" {
+					prompt = body
+				}
+			}
+			a.block(c, b, prompt)
+		}
+		if !traced {
+			a.trace(c, t, running, hidden)
 		}
 	})
 }
@@ -156,42 +265,38 @@ func (a *App) trace(c *ui.Context, t *model.Turn, running bool, hidden []*model.
 	if elapsed == "" && !running && !foldable {
 		return
 	}
-	row := ui.Row(c).Gap(7).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Padding(4, 10).Radius(9).Background(tint(tm.TextMuted, 0.06)).
-		Tooltip(turnTitle(t))
+	// The work reads as a quiet aside, the way the reference client shows a
+	// thought: one small muted line at the message's left edge, no chip.
+	row := ui.Row(c).Gap(5).AlignItems(ui.Center).AlignSelf(ui.Start).
+		Padding(1, 0).Tooltip(turnTitle(t, running))
 	if foldable && row.Hovered() {
-		row.Background(tm.SurfaceHover)
+		row.Background(tint(tm.Text, 0.04))
 	}
 	row.Children(func() {
 		switch {
 		case running:
-			ui.Spinner(c).Size(11, 11)
-			ui.Text(c, "正在执行…").FontSize(12).TextColor(tm.TextMuted)
+			ui.Spinner(c).Size(10, 10)
+			ui.Text(c, "正在执行…").FontSize(11.5).TextColor(tm.TextMuted)
 			if tool := runningTool(t); tool != nil {
 				if text := toolText(tool); text != "" {
-					ui.Text(c, "· "+oneLine(text, 50)).FontSize(12).
+					ui.Text(c, "· "+oneLine(text, 50)).FontSize(11.5).
 						TextColor(tm.TextMuted).SingleLine().Tooltip(text)
 				}
 			}
 			if elapsed != "" {
-				ui.Text(c, "用时 "+elapsed).FontSize(12).TextColor(tm.TextMuted)
+				ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
 			}
 		case elapsed != "":
-			ui.Text(c, "用时 "+elapsed).FontSize(12).TextColor(tm.TextMuted)
+			ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
 		default:
-			ui.Text(c, "运行步骤").FontSize(12).TextColor(tm.TextMuted)
-		}
-		// The turn's own estimate, so each exchange shows what it cost without
-		// a hover. A turn with no usage yet has nothing to say.
-		if t.Cost.CostUSD > 0 || len(t.Cost.Unpriced) > 0 {
-			ui.Text(c, costLabel(t.Cost)).FontSize(11.5).TextColor(tm.TextMuted)
+			ui.Text(c, "运行步骤").FontSize(11.5).TextColor(tm.TextMuted)
 		}
 		if foldable {
 			arrow := chevronRightMark
 			if t.Open {
 				arrow = chevronDownMark
 			}
-			ui.Icon(c, arrow).Size(8, 8).TextColor(tm.TextMuted)
+			ui.Icon(c, arrow).Size(7, 7).TextColor(tm.TextMuted)
 		}
 	})
 	if foldable && row.Clicked() {
@@ -201,12 +306,11 @@ func (a *App) trace(c *ui.Context, t *model.Turn, running bool, hidden []*model.
 		return
 	}
 
-	ui.Column(c).FillWidth().Border(1, tm.Border).Radius(10).
-		Background(tm.Surface).Clip().Children(func() {
-		ui.Row(c).FillWidth().Padding(4, 9, 2, 9).Children(func() {
+	ui.Column(c).FillWidth().Padding(2, 0, 4, 0).Clip().Children(func() {
+		ui.Row(c).FillWidth().Padding(2, 2, 2, 2).Children(func() {
 			ui.Text(c, stepsLabel(hidden)).FontSize(10.5).TextColor(tm.TextMuted).SingleLine()
 		})
-		ui.Scroll(c).MaxHeight(240).FillWidth().Padding(2, 4, 4, 4).Children(func() {
+		ui.Scroll(c).MaxHeight(240).FillWidth().Padding(2, 2, 4, 2).Children(func() {
 			ui.Column(c).FillWidth().Gap(1).Children(func() {
 				for _, b := range hidden {
 					a.stepRow(c, b)
@@ -382,14 +486,36 @@ func (a *App) stepDetails(c *ui.Context, b *model.Block) {
 	})
 }
 
-// intermediateBlocks are the blocks a finished turn folds away: thinking,
-// tools, notices, and assistant text that is not the final reply.
-func intermediateBlocks(t *model.Turn) []*model.Block {
+// conversationBlocks are the messages of a turn in the order they happened:
+// the prompts the user sent, errors, and every assistant message. A turn with
+// steers holds several of each, and every one of them shows; none are hoisted
+// over a later message or swallowed by the work in between.
+func conversationBlocks(t *model.Turn) []*model.Block {
+	out := make([]*model.Block, 0, len(t.Blocks))
+	for _, b := range t.Blocks {
+		switch b.Kind {
+		case model.BlockUser, model.BlockError, model.BlockAssistant:
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// intermediateBlocks are the blocks a turn folds away: thinking, tools and
+// notices, plus—once foldReplies says the turn has ended—every assistant
+// reply except the final one. A running turn keeps its replies out because
+// they are arriving; a finished turn keeps only its answer out.
+func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
 	final := finalReply(t)
 	var out []*model.Block
 	for _, b := range t.Blocks {
-		if b.Kind == model.BlockUser || b.Kind == model.BlockError || b == final {
+		switch b.Kind {
+		case model.BlockUser, model.BlockError:
 			continue
+		case model.BlockAssistant:
+			if !foldReplies || b == final {
+				continue
+			}
 		}
 		out = append(out, b)
 	}
@@ -406,21 +532,20 @@ func finalReply(t *model.Turn) *model.Block {
 	return nil
 }
 
-// turnRunning keeps a live turn open: while something is pending or
-// streaming there is no final reply to fold up to yet.
-func turnRunning(t *model.Turn) bool {
-	if t.Status == "running" {
-		return true
+// turnRunning keeps a live turn open. The session decides, not the transcript:
+// between one tool call's result and the next call the turn's last block is a
+// finished reply and its own status reads as done, so a transcript-only check
+// folds a turn that is still being worked on. Only the newest turn of a working
+// session is live; the earlier ones have ended, and a session waiting for the
+// user is not working.
+func turnRunning(t *model.Turn, d *model.Detail) bool {
+	if d == nil || len(d.Turns) == 0 || d.Turns[len(d.Turns)-1] != t {
+		return false
 	}
-	for _, b := range t.Blocks {
-		if b.Streaming {
-			return true
-		}
-		if b.Kind == model.BlockTool && b.Tool != nil && b.Tool.Status == "pending" {
-			return true
-		}
+	if d.Session.Status != "in_progress" {
+		return false
 	}
-	return false
+	return t.Status != "failed" && t.Status != "incomplete"
 }
 
 func runningTool(t *model.Turn) *model.Tool {
@@ -480,20 +605,26 @@ func (a *App) iconAction(c *ui.Context, mark *ui.SVG, tip string, run func()) {
 	}
 }
 
-// userPrompt is the prompt a turn answers. A fork starts from that message,
-// without the harness's note about the picture files.
+// userPrompt is the first prompt a turn answers. A fork starts from that
+// message, without the harness's note about the picture files.
 func userPrompt(t *model.Turn) string {
 	for _, b := range t.Blocks {
 		if b.Kind != model.BlockUser {
 			continue
 		}
-		body, _ := splitImageFiles(b.Text)
-		body, _ = splitFileAttachments(body)
-		if strings.TrimSpace(body) != "" {
+		if body := promptText(b.Text); strings.TrimSpace(body) != "" {
 			return body
 		}
 	}
 	return ""
+}
+
+// promptText is a user message as typed: the harness's notes about attached
+// pictures and files are metadata, not part of the prompt.
+func promptText(text string) string {
+	body, _ := splitImageFiles(text)
+	body, _ = splitFileAttachments(body)
+	return body
 }
 
 // splitImageFiles separates the harness's picture note from what the user
@@ -561,7 +692,7 @@ func (a *App) messageImages(c *ui.Context, paths []string) {
 					TextColor(tm.TextMuted)
 			})
 			if more.Clicked() {
-				a.tab = 2
+				a.tab = 1
 			}
 		}
 	})
@@ -587,22 +718,25 @@ func (a *App) loadImage(path string) ui.ImageSource {
 
 func (a *App) block(c *ui.Context, b *model.Block, prompt string) {
 	t := c.Theme()
+	colors := a.colors(c)
 	switch b.Kind {
 	case model.BlockUser:
-		// The prompt sits on the right, as in a chat; the agent's answer
-		// stays on the left and spans the column, so the two never look
-		// alike. Pictures take the place of the paths the CLI records for
-		// them. The message's time and actions show while it is hovered.
+		// The prompt is a light-gray bubble on the right. Pictures take the
+		// place of the paths the CLI records for them, and the message's
+		// actions sit under it.
 		body, images := splitImageFiles(b.Text)
 		body, files := splitFileAttachments(body)
 		col := ui.Column(c).FillWidth().Gap(3)
 		col.Children(func() {
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				ui.Column(c).MaxWidthPercent(72).Padding(12, 16).Radius(16).
-					Background(tint(t.Accent, 0.12)).Gap(7).Children(func() {
+				ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
+					Background(colors.bubble).Gap(6).Children(func() {
 					a.messageImages(c, images)
 					for _, path := range files {
-						if ui.Button(c, filepath.Base(path)).Tooltip(path).Clicked() {
+						file := ui.Text(c, filepath.Base(path)).FontSize(12).
+							TextColor(t.Text).Padding(3, 8).Radius(6).
+							Background(t.SurfaceHover).Tooltip(path)
+						if file.Clicked() {
 							a.openFile(path)
 						}
 					}
@@ -617,11 +751,9 @@ func (a *App) block(c *ui.Context, b *model.Block, prompt string) {
 		})
 
 	case model.BlockAssistant:
-		// The answer sits directly on the pane, as prose rather than as a
-		// boxed sheet: the conversation is the reading surface, and only the
-		// prompt and the composer are raised off it.
-		col := ui.Column(c).FillWidth().Gap(3)
-		col.Children(func() {
+		// The answer is plain text on the canvas, as in the reference client:
+		// no bubble and no byline, so the writing itself is the reply.
+		ui.Column(c).FillWidth().Gap(5).Children(func() {
 			var el ui.Element
 			if b.Streaming {
 				el = markdown.Stream(c, b.Text, &a.md)
@@ -776,66 +908,48 @@ func (a *App) diffState(tool *model.Tool) *editor.DiffState {
 	return d
 }
 
-func (a *App) activityView(c *ui.Context) {
+// composerPanel is the floating card both composers are drawn in — the one in
+// a conversation and the one on the new-chat page — so starting a conversation
+// and continuing one look like the same input.
+func composerPanel(c *ui.Context, maxWidth float32) ui.Element {
 	t := c.Theme()
-	d := a.detail
-	ui.Scroll(c).TrackScroll(&a.activity).Grow(1).Padding(14, 24).Children(func() {
-		ui.Column(c).FillWidth().Gap(10).Children(func() {
-			n := 0
-			for _, turn := range d.Turns {
-				tools := 0
-				for _, b := range turn.Blocks {
-					if b.Kind == model.BlockTool && b.Tool != nil {
-						tools++
-					}
-				}
-				if tools == 0 {
-					continue
-				}
-				label := fmt.Sprintf("TURN %d · %s · %d tools", turn.Index, relative(turn.Started), tools)
-				if tools == 1 {
-					label = fmt.Sprintf("TURN %d · %s · 1 tool", turn.Index, relative(turn.Started))
-				}
-				ui.Text(c, label).FontSize(10).Bold().TextColor(t.TextMuted).Padding(0, 0, 2, 0)
-				for _, b := range turn.Blocks {
-					if b.Kind != model.BlockTool || b.Tool == nil {
-						continue
-					}
-					n++
-					a.toolBlock(c, b)
-				}
-			}
-			if n == 0 {
-				ui.Text(c, "这个 session 没有工具调用").FontSize(12).TextColor(t.TextMuted)
-			}
-		})
-	})
+	return ui.Column(c).FillWidth().MaxWidth(maxWidth).AlignSelf(ui.Center).
+		Padding(13, 15, 12, 13).Gap(8).
+		Radius(20).Background(t.Surface).Border(1, t.Border)
 }
 
-func (a *App) rawView(c *ui.Context) {
-	ui.TextArea(c, &a.rawText).ReadOnly(true).Grow(1).FillWidth().
-		Font("SF Mono, Menlo, monospace").FontSize(11).Padding(12, 16)
+// composerPlaceholder names the agent the message will go to, when the catalog
+// knows it.
+func (a *App) composerPlaceholder(engineID string) string {
+	if info, ok := a.engineInfo(engineID); ok && info.Name != "" {
+		return "向 " + info.Name + " 提问…"
+	}
+	return "输入消息…"
+}
+
+// composerInput is the text field inside a composer card: no border or fill of
+// its own, because the card around it carries both.
+func (a *App) composerInput(c *ui.Context, draft *string, engineID string) ui.Element {
+	return ui.TextArea(c, draft).Lines(1, 7).FillWidth().
+		MinHeight(0).Padding(4, 4).Background(c.Theme().Surface).Border(0, c.Theme().Surface).
+		Placeholder(a.composerPlaceholder(engineID))
 }
 
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
-	colors := a.colors(c)
 	s := a.detail.Session
 	sending := a.sending[s.Key]
 	inflight := a.inflight[s.Key]
 
-	ui.Column(c).Padding(14, 36, 22, 36).Children(func() {
+	ui.Column(c).Padding(12, 44, 20, 44).Children(func() {
 		// One floating card holds the text and its actions, as the desktop
-		// clients do: the input has no look of its own, and the border and
-		// soft shadow are the card's. Its fill is a shade of its own, so the
-		// place to type is not mistaken for a message or the pane.
+		// clients do: the input has no look of its own, and the border is the
+		// card's. Its fill is the pane's own white, so the card reads by its
+		// edge and its lift rather than by a tint.
 		// The composer is as wide as the transcript column it answers, and
 		// centered on it, so the eye stays on one measure instead of
 		// spanning the whole pane.
-		panel := ui.Column(c).FillWidth().MaxWidth(880).AlignSelf(ui.Center).
-			Padding(12, 14, 12, 12).Gap(8).
-			Radius(18).Background(colors.input).Border(1, t.Border).
-			Shadow(0, 10, 28, 0, tint(t.Accent, 0.12))
+		panel := composerPanel(c, 840)
 		panel.Children(func() {
 			for _, p := range a.pendings(s.Key) {
 				a.queuedRow(c, p)
@@ -851,9 +965,8 @@ func (a *App) composer(c *ui.Context) {
 			// Typing stays possible while a send is on its way: the request
 			// may wait for another process, and the next message can be
 			// written in the meantime. Only the send action waits.
-			ta := ui.TextArea(c, &a.draft).Lines(1, 7).FillWidth().
-				MinHeight(0).Padding(4, 4).Background(colors.input).Border(0, colors.input).
-				Placeholder("输入消息…  Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn")
+			ta := a.composerInput(c, &a.draft, s.Engine).
+				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn")
 			ta = ta.OnPaste(a.takePaste)
 			// Typing and clicking inside the input are not key events; the frame
 			// compares the draft and the caret with what history put there.
@@ -962,7 +1075,7 @@ func (a *App) attachButton(c *ui.Context) {
 func (a *App) stopButton(c *ui.Context, key string) {
 	t := c.Theme()
 	busy := a.stopping[key]
-	btn := ui.Row(c).Width(28).Height(28).Radius(14).
+	btn := ui.Row(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).Background(t.SurfaceHover).
 		Tooltip("停止当前 turn；排队的消息会继续发送")
 	if btn.Hovered() && !busy {
@@ -986,13 +1099,15 @@ func (a *App) sendButton(c *ui.Context, canSend bool) {
 	t := c.Theme()
 	bg, fg := t.SurfaceHover, t.TextMuted
 	if canSend {
-		bg, fg = t.Accent, t.AccentText
+		// The send action is ink on paper, not another accent: the window's
+		// actions are told apart by weight, not by a second color.
+		bg, fg = t.Text, t.Background
 	}
-	btn := ui.Row(c).Width(28).Height(28).Radius(14).
+	btn := ui.Row(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Background(bg).Tooltip("发送")
 	if canSend && btn.Hovered() {
-		btn.Background(t.Accent.Mix(t.Text, 0.15))
+		btn.Background(t.Text.Mix(t.Background, 0.18))
 	}
 	btn.Children(func() {
 		ui.Icon(c, arrowUpMark).Size(13, 13).TextColor(fg)
@@ -1002,37 +1117,25 @@ func (a *App) sendButton(c *ui.Context, canSend bool) {
 	}
 }
 
-// modelChip shows the model the next turn uses and opens the model menu. It
-// reads like the desktop clients' model control: a bolt, the name, and a
-// chevron, with no form field around it.
+// modelChip shows the model the next turn uses; its panel can be searched, as
+// a model list is long and its names are typed more often than browsed.
 func (a *App) modelChip(c *ui.Context) {
-	t := c.Theme()
 	model := a.modelChoice
 	if model == "" {
 		model = "默认"
 	}
-
-	chip := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(3, 7).Radius(7).
-		Tooltip("选择模型")
-	if chip.Hovered() {
-		chip.Background(t.SurfaceHover)
+	options := make([]pickOption, 0, len(a.modelOptions()))
+	for _, opt := range a.modelOptions() {
+		options = append(options, pickOption{label: opt, value: opt, checked: opt == model})
 	}
-	chip.Children(func() {
-		ui.Icon(c, boltMark).Size(11, 11).TextColor(t.Accent)
-		ui.Text(c, model).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(t.TextMuted)
-	})
-	chip.Menu(func(m *ui.Menu) {
-		for _, opt := range a.modelOptions() {
-			if m.Item(opt).Radio(opt == model).Chosen() {
-				a.modelChoice = opt
-			}
-		}
-	})
+	a.pickChip(c, "model", model, "选择模型", pickSpec{
+		search: true, placeholder: "搜索模型", min: 180, max: 320,
+		sections: []pickSection{{options: options}},
+	}, func(v string) { a.modelChoice = v })
 }
 
 // effortChip is the reasoning effort's own control, next to the model's: the
-// current level is visible (or "推理强度" until one is chosen), and its menu
+// current level is visible (or "推理强度" until one is chosen), and its panel
 // lists the levels the session's engine accepts. It has no counterpart on an
 // engine that does not reason.
 func (a *App) effortChip(c *ui.Context) {
@@ -1040,32 +1143,24 @@ func (a *App) effortChip(c *ui.Context) {
 	if len(options) <= 1 {
 		return
 	}
-	t := c.Theme()
 	effort := a.effortChoice
 	if effort == "" {
 		effort = "默认"
 	}
-	label := "推理强度"
+	label := "默认"
 	if effort != "默认" {
-		label += " · " + effortLabel(effort)
+		label = effortLabel(effort)
 	}
-
-	chip := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(3, 7).Radius(7).
-		Tooltip("选择推理强度")
-	if chip.Hovered() {
-		chip.Background(t.SurfaceHover)
+	opts := make([]pickOption, 0, len(options))
+	for _, opt := range options {
+		opts = append(opts, pickOption{
+			label: effortLabel(opt), value: opt, checked: opt == effort,
+		})
 	}
-	chip.Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(t.TextMuted)
-	})
-	chip.Menu(func(m *ui.Menu) {
-		for _, opt := range options {
-			if m.Item(effortLabel(opt)).Radio(opt == effort).Chosen() {
-				a.effortChoice = opt
-			}
-		}
-	})
+	a.pickChip(c, "effort", label, "推理强度："+label, pickSpec{
+		min: 84, max: 160,
+		sections: []pickSection{{options: opts}},
+	}, func(v string) { a.effortChoice = v })
 }
 
 // queuedRow is one message waiting behind the running turn: it can move into
@@ -1112,38 +1207,52 @@ func (a *App) queueIcon(c *ui.Context, mark *ui.SVG, tip string, color ui.Color,
 func (a *App) steerButton(c *ui.Context, p pendingSend) {
 	t := c.Theme()
 	if !p.Steerable {
-		ui.Text(c, "steer").FontSize(10).FontWeight(600).TextColor(t.TextMuted).
+		reason := p.SteerReason
+		if reason == "" {
+			reason = "这条消息需要单独一轮"
+		}
+		ui.Text(c, "需单独一轮").FontSize(10).FontWeight(600).TextColor(t.TextMuted).
 			Padding(2, 6).Radius(5).Background(t.SurfaceHover).
-			Tooltip("带图片或改了模型/强度的消息需要单独一轮，不能 steer")
+			Tooltip(reason + "；本轮结束后会自动运行")
 		return
 	}
-	btn := ui.Text(c, "steer").FontSize(10).FontWeight(600).TextColor(t.Accent).
-		Padding(2, 6).Radius(5).Background(tint(t.Accent, 0.12)).
+	// An engine that only queues input never joins the running turn, so
+	// its queued rows must not look like they can.
+	if s, ok := a.session(p.Key); ok && !engineSteers(s.Engine) {
+		ui.Text(c, "不支持中途插入").FontSize(10).FontWeight(600).TextColor(t.TextMuted).
+			Padding(2, 6).Radius(5).Background(t.SurfaceHover).
+			Tooltip("这个 agent 不能在 turn 运行中接收消息；本轮结束后会自动运行")
+		return
+	}
+	btn := ui.Text(c, "steer").FontSize(10).FontWeight(600).TextColor(t.Text).
+		Padding(2, 6).Radius(5).Background(tint(t.Text, 0.07)).
 		Tooltip("把这条消息加入正在运行的 turn")
 	if btn.Hovered() {
-		btn.Background(tint(t.Accent, 0.2))
+		btn.Background(tint(t.Text, 0.12))
 	}
 	if btn.Clicked() {
 		a.steerPending(p)
 	}
 }
 
+// modelOptions is this session's engine's catalog: a CLI accepts its own
+// models only, so another CLI's names would turn a choice into a failed send.
+// The session's current model stays in the list while the catalog is being
+// read, and "默认" asks the CLI to pick.
 func (a *App) modelOptions() []string {
-	options := []string{
-		"默认",
-		"claude-opus-5.5",
-		"claude-sonnet-5",
-		"gpt-5.6-sol",
-		"gemini-3-pro",
-		"deepseek-v4-pro",
-		"kimi-k3",
+	options := []string{"默认"}
+	if a.detail != nil {
+		if info, ok := a.engineInfo(a.detail.Session.Engine); ok {
+			for _, model := range info.Models {
+				if model != "" && !contains(options, model) {
+					options = append(options, model)
+				}
+			}
+		}
 	}
-	if a.modelChoice != "" && !contains(options, a.modelChoice) {
-		options = append([]string{a.modelChoice}, options...)
-	}
-	for _, s := range a.sessions {
-		if s.Model != "" && !contains(options, s.Model) {
-			options = append(options, s.Model)
+	for _, model := range []string{a.sessionModel, a.modelChoice} {
+		if model != "" && model != "默认" && !contains(options, model) {
+			options = append(options, model)
 		}
 	}
 	return options

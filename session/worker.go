@@ -100,6 +100,8 @@ type worker struct {
 	turnID string
 	seq    int
 	skip   int
+	// lastParsedError includes replayed events so takeover also avoids duplicating it.
+	lastParsedError string
 	// logged counts inputs already in the transcript that became queued turns.
 	logged map[string]int
 
@@ -441,6 +443,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	req.Hold = holdWanted
 	w.logMu.Lock()
 	w.turn, w.turnID, w.seq, w.skip = active.N, active.ID, 0, skip
+	w.lastParsedError = ""
 	w.logMu.Unlock()
 	// A turn gets its own context so cancel can end it without ending the worker.
 	turnCtx, cancelTurn := context.WithCancel(ctx)
@@ -568,7 +571,11 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.mu.Unlock()
 	close(done)
 	if result.Err != nil && !stopping && !cancelled && !timedOut {
-		w.event(engine.Event{Type: engine.TypeError, Text: result.Err.Error()})
+		w.logMu.Lock()
+		if message := result.Err.Error(); message != w.lastParsedError {
+			w.writeLocked(engine.Event{Type: engine.TypeError, Text: message})
+		}
+		w.logMu.Unlock()
 	}
 	if hold != nil {
 		w.waitHold(ctx, hold, holdFor)
@@ -651,6 +658,9 @@ func (w *worker) parsedEvent(event engine.Event) {
 	}
 	w.logMu.Lock()
 	defer w.logMu.Unlock()
+	if event.Type == engine.TypeError {
+		w.lastParsedError = event.Text
+	}
 	w.seq++
 	if w.seq <= w.skip {
 		return

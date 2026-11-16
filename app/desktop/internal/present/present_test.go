@@ -39,6 +39,9 @@ func TestDetailPairsToolsAndBuildsTurns(t *testing.T) {
 		},
 		{Time: at(5), Turn: 2, TurnID: "t2", Type: engine.TypeUser, Text: "next"},
 	}
+	// Stored transcripts arrive canonical; the store's normalization is what
+	// fills the tool's argument fields from its input.
+	events = engine.Canonicalize(events)
 
 	d := Detail(testSession(), events)
 	if len(d.Turns) != 2 {
@@ -95,16 +98,16 @@ func TestDetailReplacesDeltasWithTheCompleteMessage(t *testing.T) {
 	}
 }
 
-// TestDetailInfersTurnsForCollectedEvents covers the local store's shape:
-// events are rebuilt from columns without a turn number, so every event
-// arrives with Turn 0 and no TurnID.
-func TestDetailInfersTurnsForCollectedEvents(t *testing.T) {
-	events := []engine.Event{
+// TestDetailUsesCanonicalTurnsForCollectedEvents covers the local store's
+// shape: the CLI recorded no turn, and the store's normalization assigned one
+// before the event reached the desktop. The view does not infer it again.
+func TestDetailUsesCanonicalTurnsForCollectedEvents(t *testing.T) {
+	events := engine.Canonicalize([]engine.Event{
 		{Time: at(0), Type: engine.TypeUser, Text: "first"},
 		{Time: at(1), Type: engine.TypeAssistant, Text: "one"},
 		{Time: at(2), Type: engine.TypeUser, Text: "second"},
 		{Time: at(3), Type: engine.TypeAssistant, Text: "two"},
-	}
+	})
 	d := Detail(testSession(), events)
 	if len(d.Turns) != 2 {
 		t.Fatalf("turns = %d, want 2", len(d.Turns))

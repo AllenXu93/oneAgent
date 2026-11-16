@@ -81,6 +81,15 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS output_tokens bigint NOT NULL DEFAUL
 ALTER TABLE events ADD COLUMN IF NOT EXISTS cache_read_tokens bigint NOT NULL DEFAULT 0;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS cache_write_tokens bigint NOT NULL DEFAULT 0;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS usage_id text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS turn int NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS turn_id text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS command text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS path text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS pattern text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS old_text text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS new_text text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS stream_id text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS events_session ON events (machine, engine, native_id, id);
 CREATE INDEX IF NOT EXISTS events_usage ON events (machine, engine, usage_id) WHERE usage_id <> '';
 CREATE TABLE IF NOT EXISTS machine_info (
@@ -189,12 +198,13 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			usage = []any{e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite}
 		}
 		batch.Queue(`
-			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
 			ON CONFLICT (machine, engine, native_id, file_offset, idx) DO NOTHING`,
 			append([]any{
-				row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Type,
-				clean(e.Text), clean(e.Tool), clean(e.CallID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary),
+				row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Turn, clean(e.TurnID), e.Type,
+				clean(e.Text), clean(e.Tool), clean(e.CallID), clean(e.Kind), clean(e.Command), clean(e.Path), clean(e.Pattern),
+				clean(e.OldText), clean(e.NewText), clean(e.StreamID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary),
 			}, append(usage, e.UsageID)...)...)
 	}
 	if batch.Len() > 0 {
@@ -421,7 +431,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		limit = "ORDER BY id DESC LIMIT $5"
 		args = append(args, tail)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, type, body, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id FROM events
+	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id FROM events
 		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id > $4 `+limit, args...)
 	if err != nil {
 		return nil, after, err
@@ -436,7 +446,9 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		var input string
 		var model string
 		var inTokens, outTokens, cacheRead, cacheWrite int64
-		if err = rows.Scan(&id, &at, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
+		if err = rows.Scan(&id, &at, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
+			&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
+			&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
 			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID); err != nil {
 			return nil, after, err
 		}

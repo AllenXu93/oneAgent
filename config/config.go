@@ -36,6 +36,51 @@ type Config struct {
 		// AcceptCommands lets anyone with database access start agents here.
 		AcceptCommands bool `toml:"accept_commands"`
 	} `toml:"remote"`
+	// Gateway configures `oneagent serve`. Its mode only changes how the
+	// listener is reached; the API is the same in both modes.
+	Gateway Gateway `toml:"gateway"`
+}
+
+// Gateway is the mobile gateway's configuration. Mode is "tailnet" (bound to a
+// Tailscale address, HTTP is already encrypted) or "public" (TLS here or behind
+// a reverse proxy). Tokens are device credentials; only Control tokens may
+// change sessions.
+type Gateway struct {
+	Listen        string                  `toml:"listen"`
+	Mode          string                  `toml:"mode"`
+	AllowMachines []string                `toml:"allow_machines"`
+	TLSCert       string                  `toml:"tls_cert"`
+	TLSKey        string                  `toml:"tls_key"`
+	TrustProxy    bool                    `toml:"trust_proxy"`
+	Tokens        map[string]GatewayToken `toml:"tokens"`
+}
+
+// GatewayToken is one device's credential.
+type GatewayToken struct {
+	Secret  string `toml:"secret"`
+	Control bool   `toml:"control"`
+}
+
+// CheckGateway validates the gateway settings that only `oneagent serve` needs.
+// Load does not call it, so other commands keep working with a partial file.
+func (c Config) CheckGateway() error {
+	switch c.Gateway.Mode {
+	case "", "tailnet", "public":
+	default:
+		return fmt.Errorf("config: [gateway].mode must be tailnet or public, got %q", c.Gateway.Mode)
+	}
+	if len(c.Gateway.Tokens) == 0 {
+		return errors.New("config: [gateway] needs at least one token under [gateway.tokens]")
+	}
+	for name, token := range c.Gateway.Tokens {
+		if token.Secret == "" {
+			return fmt.Errorf("config: [gateway.tokens].%s needs a secret", name)
+		}
+	}
+	if c.Gateway.Mode == "public" && (c.Gateway.TLSCert == "" || c.Gateway.TLSKey == "") && !c.Gateway.TrustProxy {
+		return errors.New("config: [gateway] mode public needs tls_cert and tls_key, or trust_proxy behind a TLS reverse proxy")
+	}
+	return nil
 }
 
 // Load reads path, or the default location when path is empty.
@@ -76,6 +121,14 @@ func Load(path string) (Config, error) {
 	for i, dir := range cfg.Collect.ExcludeDirs {
 		cfg.Collect.ExcludeDirs[i] = expand(dir, home)
 	}
+	if cfg.Gateway.Listen == "" {
+		cfg.Gateway.Listen = "127.0.0.1:8787"
+	}
+	if cfg.Gateway.Mode == "" {
+		cfg.Gateway.Mode = "tailnet"
+	}
+	cfg.Gateway.TLSCert = expand(cfg.Gateway.TLSCert, home)
+	cfg.Gateway.TLSKey = expand(cfg.Gateway.TLSKey, home)
 	return cfg, nil
 }
 

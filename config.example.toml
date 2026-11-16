@@ -17,3 +17,20 @@ exclude_dirs = ["~/private"]       # sessions under these directories are not co
 
 [remote]
 accept_commands = false            # true lets anyone with database access start agents here
+
+# Mobile gateway (`oneagent serve`). Both modes serve the same API; only the
+# listener and transport differ.
+[gateway]
+# Tailnet: bind to the machine's Tailscale address, HTTP is already encrypted.
+# Public: put TLS here (tls_cert/tls_key) or behind a reverse proxy (trust_proxy).
+listen = "127.0.0.1:8787"
+mode = "tailnet"                   # tailnet | public
+allow_machines = []                # empty = every machine in the shared database
+# tls_cert = "/path/to/cert.pem"   # required for mode = "public" unless reverse-proxied
+# tls_key = "/path/to/key.pem"
+# trust_proxy = false
+
+# One token per device. Only control = true may send, create, cancel or archive.
+# [gateway.tokens]
+# phone = { secret = "change-me", control = true }
+# desktop = { secret = "change-me-too", control = true }

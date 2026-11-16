@@ -19,14 +19,15 @@ import (
 // fakeSource stands in for the session stores. It keeps the same shape as the
 // real source: a list, per-session events, and a send that appends a turn.
 type fakeSource struct {
-	mu       sync.Mutex
-	rows     []model.Session
-	events   map[string][]engine.Event
-	steers   int
-	cancels  []string
-	archived []string
-	newReqs  []source.NewSessionRequest
-	theme    string
+	mu        sync.Mutex
+	rows      []model.Session
+	events    map[string][]engine.Event
+	steers    int
+	cancels   []string
+	archived  []string
+	newReqs   []source.NewSessionRequest
+	attachKey string
+	theme     string
 }
 
 func newFakeSource(t *testing.T) *fakeSource {
@@ -151,6 +152,13 @@ func (f *fakeSource) Fork(_ context.Context, key, _ string) (source.SendResult, 
 	return source.SendResult{Key: key, Mode: "started"}, nil
 }
 
+func (f *fakeSource) Attach(_ context.Context, key string) error {
+	f.mu.Lock()
+	f.attachKey = key
+	f.mu.Unlock()
+	return nil
+}
+
 func (f *fakeSource) RemoveQueued(context.Context, string, string) error { return nil }
 func (f *fakeSource) CancelTurn(_ context.Context, _, turnID string) error {
 	f.mu.Lock()
@@ -192,6 +200,11 @@ func (f *fakeSource) Engines(context.Context) ([]source.EngineInfo, error) {
 		DefaultModel: "claude-opus-5.5",
 		Efforts:      []string{"low", "medium", "high", "max"},
 	}}, nil
+}
+
+func (f *fakeSource) CachedEngines() []source.EngineInfo {
+	list, _ := f.Engines(context.Background())
+	return list
 }
 
 func (f *fakeSource) NewSession(_ context.Context, req source.NewSessionRequest) (source.SendResult, error) {
@@ -345,19 +358,82 @@ func TestFinishedTurnFoldsItsSteps(t *testing.T) {
 		{Kind: model.BlockAssistant, Text: "draft"},
 		{Kind: model.BlockAssistant, Text: "final"},
 	}}
-	if got := len(intermediateBlocks(turn)); got != 3 {
-		t.Fatalf("intermediate blocks = %d, want 3", got)
+	hidden := intermediateBlocks(turn, true)
+	if got := len(hidden); got != 3 {
+		t.Fatalf("intermediate blocks = %d, want 3 (thinking, the tool and the draft reply)", got)
+	}
+	if hidden[len(hidden)-1].Text != "draft" {
+		t.Fatalf("the intermediate reply should fold, got %q", hidden[len(hidden)-1].Text)
+	}
+	for _, b := range hidden {
+		if b.Text == "final" {
+			t.Fatal("the final reply must stay visible, not fold")
+		}
+	}
+	if got := len(intermediateBlocks(turn, false)); got != 2 {
+		t.Fatalf("running intermediate blocks = %d, want 2 (thinking and the tool)", got)
+	}
+	if got := len(conversationBlocks(turn)); got != 3 {
+		t.Fatalf("messages = %d, want the prompt and both assistant texts", got)
 	}
 	if reply := finalReply(turn); reply == nil || reply.Text != "final" {
 		t.Fatalf("final reply = %+v, want the last assistant text", reply)
 	}
-	if turnRunning(turn) {
-		t.Fatal("a finished turn should not stay open")
+	finished := &model.Detail{Session: model.Session{Status: "completed"}, Turns: []*model.Turn{turn}}
+	if turnRunning(turn, finished) {
+		t.Fatal("a turn of a finished session should not stay open")
 	}
 
-	turn.Status = "running"
-	if !turnRunning(turn) {
-		t.Fatal("a running turn should stay open")
+	// Between one tool call's result and the next call the transcript looks
+	// finished, but the session is still working on this turn.
+	live := &model.Detail{Session: model.Session{Status: "in_progress"}, Turns: []*model.Turn{turn}}
+	if !turnRunning(turn, live) {
+		t.Fatal("the newest turn of a working session must stay open")
+	}
+	turn.Status = "failed"
+	if turnRunning(turn, live) {
+		t.Fatal("a failed turn should not stay open")
+	}
+	turn.Status = "done"
+
+	// An earlier turn already handed over to the newest one.
+	older := &model.Detail{Session: model.Session{Status: "in_progress"}, Turns: []*model.Turn{turn, {}}}
+	if turnRunning(turn, older) {
+		t.Fatal("an earlier turn must not look live")
+	}
+}
+
+// TestSteeredTurnKeepsItsMessageOrder: a steer adds a prompt in the middle of
+// a turn. The reply that came before it stays above it, and the reply that
+// answers it stays below, instead of every prompt stacking over the last
+// answer.
+func TestSteeredTurnKeepsItsMessageOrder(t *testing.T) {
+	turn := &model.Turn{Status: "done", Blocks: []*model.Block{
+		{Kind: model.BlockUser, Text: "A"},
+		{Kind: model.BlockUser, Text: "B"},
+		{Kind: model.BlockThinking, Text: "think"},
+		{Kind: model.BlockAssistant, Text: "reply to A and B"},
+		{Kind: model.BlockUser, Text: "C"},
+		{Kind: model.BlockAssistant, Text: "progress after C"},
+		{Kind: model.BlockTool, Tool: &model.Tool{Name: "shell", Status: "ok"}},
+		{Kind: model.BlockAssistant, Text: "reply to B and C"},
+	}}
+	var got []string
+	for _, b := range conversationBlocks(turn) {
+		got = append(got, b.Text)
+	}
+	want := []string{"A", "B", "reply to A and B", "C", "progress after C", "reply to B and C"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("messages = %q, want %q", got, want)
+	}
+	hidden := intermediateBlocks(turn, true)
+	if len(hidden) != 4 {
+		t.Fatalf("folded blocks = %d, want 4 (thinking, the two intermediate replies and the tool)", len(hidden))
+	}
+	for _, b := range hidden {
+		if b.Text == "reply to B and C" {
+			t.Fatal("the final reply must stay visible, not fold")
+		}
 	}
 }
 
@@ -645,7 +721,7 @@ func TestStopCancelsOnlyTheRunningTurn(t *testing.T) {
 	fs := newFakeSource(t)
 	app := New(fs)
 	key := app.selected
-	app.details[key] = &model.Detail{Session: model.Session{Active: true}, Turns: []*model.Turn{
+	app.details[key] = &model.Detail{Session: model.Session{Status: "in_progress", Active: true}, Turns: []*model.Turn{
 		{ID: "t1", Status: "running"},
 	}}
 	app.pending = []pendingSend{{Key: key, TurnID: "t2", Text: "keep me"}}
@@ -676,7 +752,7 @@ func TestStopWithoutATurnIDDoesNotCancel(t *testing.T) {
 	fs := newFakeSource(t)
 	app := New(fs)
 	key := app.selected
-	app.details[key] = &model.Detail{Session: model.Session{Active: true}, Turns: []*model.Turn{
+	app.details[key] = &model.Detail{Session: model.Session{Status: "in_progress", Active: true}, Turns: []*model.Turn{
 		{Status: "running"},
 	}}
 
@@ -895,8 +971,8 @@ func TestSendAddsTheTurnAndItsCost(t *testing.T) {
 	if app.detail.Cost.CostUSD <= cost {
 		t.Fatalf("cost = %v, want more than %v", app.detail.Cost.CostUSD, cost)
 	}
-	if !strings.Contains(app.rawText, "assistant") {
-		t.Fatalf("raw log was not refreshed:\n%s", app.rawText)
+	if !strings.Contains(app.detail.Raw, "assistant") {
+		t.Fatalf("raw log was not refreshed:\n%s", app.detail.Raw)
 	}
 }
 
@@ -1103,27 +1179,45 @@ func TestActiveWriterErrorExplainsItself(t *testing.T) {
 // name falls back to the default rather than leaving the window colorless.
 func TestSkinIsRemembered(t *testing.T) {
 	f := newFakeSource(t)
-	f.theme = "indigo"
+	f.theme = "enconvo-dark"
 	app := New(f)
-	if app.theme != "indigo" {
-		t.Fatalf("theme = %q, want the saved indigo", app.theme)
+	if app.theme != "enconvo-dark" {
+		t.Fatalf("theme = %q, want the saved dark appearance", app.theme)
 	}
-	if got, want := themeFor(app.theme, ui.LightTheme()).Accent, palettes["indigo"].light.accent; got != want {
+	if got, want := themeFor(app.theme, ui.LightTheme()).Accent, palettes["enconvo-dark"].dark.accent; got != want {
 		t.Fatalf("accent = %v, want %v", got, want)
 	}
 
-	app.setTheme("mist")
+	app.setTheme("enconvo")
 	deadline := time.Now().Add(time.Second)
-	for f.Theme(context.Background()) != "mist" && time.Now().Before(deadline) {
+	for f.Theme(context.Background()) != "enconvo" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if got := f.Theme(context.Background()); got != "mist" {
-		t.Fatalf("saved theme = %q, want mist", got)
+	if got := f.Theme(context.Background()); got != "enconvo" {
+		t.Fatalf("saved theme = %q, want enconvo", got)
 	}
 
 	f2 := newFakeSource(t)
 	f2.theme = "a-skin-from-an-older-build"
 	if app := New(f2); app.theme != defaultPalette {
 		t.Fatalf("unknown theme = %q, want %q", app.theme, defaultPalette)
+	}
+}
+
+// TestTerminalButtonAttachesTheOpenSession: the tab bar's terminal action hands
+// the selected session to the source, which opens the CLI in a new window.
+func TestTerminalButtonAttachesTheOpenSession(t *testing.T) {
+	f := newFakeSource(t)
+	app := New(f)
+	if app.selected == "" || app.detail == nil {
+		t.Fatal("New did not open a session")
+	}
+	app.openTerminal()
+	app.watching.Wait()
+	if f.attachKey != app.selected {
+		t.Fatalf("attach key = %q, want %q", f.attachKey, app.selected)
+	}
+	if app.sendErr != "" {
+		t.Fatalf("unexpected error: %s", app.sendErr)
 	}
 }

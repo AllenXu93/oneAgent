@@ -82,24 +82,25 @@ func (a *App) unreadPanel(c *ui.Context) {
 	if len(shown) > 5 {
 		shown = shown[:5]
 	}
-	// A quiet mint card, not another divider: this panel is the one part of
-	// the sidebar that asks to be looked at.
+	// A quiet card, not another divider: this panel is the one part of the
+	// sidebar that asks to be looked at, and it asks in ink rather than in
+	// another accent color.
 	ui.Column(c).Padding(0, 12, 10, 12).Children(func() {
 		ui.Column(c).FillWidth().Padding(10, 12, 9, 12).Gap(3).Radius(12).
-			Background(tint(t.Accent, 0.07)).Children(func() {
+			Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 2, 4, 2).Children(func() {
-				ui.Text(c, "未读").FontSize(10.5).FontWeight(650).TextColor(t.Accent)
-				badge(c, fmt.Sprintf("%d", len(unread)), t.Accent, tint(t.Accent, 0.12))
+				ui.Text(c, "未读").FontSize(10.5).FontWeight(650).TextColor(t.Text)
+				badge(c, fmt.Sprintf("%d", len(unread)), t.TextMuted, tint(t.Text, 0.06))
 			})
 			for _, g := range shown {
 				s := g.Session
 				row := ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).
 					Padding(5, 6).Radius(8)
 				if row.Hovered() {
-					row.Background(tint(t.Accent, 0.10))
+					row.Background(tint(t.Text, 0.05))
 				}
 				row.Children(func() {
-					ui.Row(c).Width(5).Height(5).Radius(2.5).Background(t.Accent)
+					ui.Row(c).Width(5).Height(5).Radius(2.5).Background(t.Text)
 					ui.Text(c, s.Title).FontSize(11.5).SingleLine().Grow(1).Tooltip(s.Title)
 					if g.Count > 1 {
 						ui.Text(c, fmt.Sprintf("×%d", g.Count)).FontSize(9.5).

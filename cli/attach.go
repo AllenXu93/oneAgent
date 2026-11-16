@@ -8,9 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"runtime"
-	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -31,7 +28,7 @@ var (
 		return syscall.Exec(bin, append([]string{bin}, args...), engine.AgentEnv())
 	}
 	// openTerminal gives the CLI to a new terminal window.
-	openTerminal = openInTerminal
+	openTerminal = engine.OpenInTerminal
 	// terminalReady reports whether this process has a terminal to give away. Without
 	// one, attach opens a new window rather than run a full-screen program into a pipe.
 	terminalReady = func() bool { return isTTY(os.Stdin) && isTTY(os.Stdout) }
@@ -142,51 +139,4 @@ func attachTargetOf(ctx context.Context, name, bin string, opts *options, stderr
 		engine: found.Engine, nativeID: found.NativeID, cwd: found.CWD,
 		binary: firstNonEmpty(bin, found.Binary),
 	}, nil
-}
-
-// openInTerminal runs the CLI in a new terminal window, on the session's directory.
-func openInTerminal(cwd, bin string, args []string) error {
-	line := shellLine(cwd, bin, args)
-	if runtime.GOOS == "darwin" {
-		script := "tell application \"Terminal\"\nactivate\ndo script " + appleScriptString(line) + "\nend tell"
-		return exec.Command("osascript", "-e", script).Run()
-	}
-	for _, candidate := range [][]string{
-		{"x-terminal-emulator", "-e", "sh", "-c", line},
-		{"gnome-terminal", "--", "sh", "-c", line},
-		{"konsole", "-e", "sh", "-c", line},
-		{"xterm", "-e", "sh", "-c", line},
-	} {
-		if _, err := exec.LookPath(candidate[0]); err != nil {
-			continue
-		}
-		cmd := exec.Command(candidate[0], candidate[1:]...)
-		// The terminal starts the CLI with the environment inherited from here, so the
-		// markers oneagent adds for its own run must not leak into it.
-		cmd.Env = engine.AgentEnv()
-		return cmd.Start()
-	}
-	return errors.New("no terminal program found; run attach inside a terminal")
-}
-
-// shellLine is what a fresh shell runs: go to the session's directory and become the
-// CLI, so closing the CLI closes the window.
-func shellLine(cwd, bin string, args []string) string {
-	quoted := make([]string, len(args))
-	for i, arg := range args {
-		quoted[i] = shellQuote(arg)
-	}
-	return "cd " + shellQuote(cwd) + " && exec " + shellQuote(bin) + " " + strings.Join(quoted, " ")
-}
-
-// shellQuote makes one word safe inside a POSIX shell command.
-func shellQuote(word string) string {
-	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
-}
-
-// appleScriptString writes s as an AppleScript string literal.
-func appleScriptString(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	return `"` + s + `"`
 }

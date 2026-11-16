@@ -71,7 +71,12 @@ var ErrConversationChanged = errors.New("collected transcript changed during rec
 
 // PublishConversation assigns one durable sequence to both observations of
 // an event. Source aliases keep that sequence when collection catches up.
+//
+// The events are canonicalized before they are stored: a turn id, a tool's
+// Kind/Summary/arguments and a CallID for every call are fixed here, in the
+// data layer, so a reader never has to know which CLI produced the transcript.
 func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, nativeTip int64, events []ConversationEvent) error {
+	events = canonicalConversation(events)
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if ref.NativeID != "" {
 			var tip int64
@@ -159,6 +164,22 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 		}
 		return nil
 	})
+}
+
+// canonicalConversation applies the one normalization every stored event goes
+// through, without changing the caller's slice.
+func canonicalConversation(events []ConversationEvent) []ConversationEvent {
+	flat := make([]engine.Event, len(events))
+	for i, item := range events {
+		flat[i] = item.Event
+	}
+	flat = engine.Canonicalize(flat)
+	out := make([]ConversationEvent, len(events))
+	copy(out, events)
+	for i := range out {
+		out[i].Event = flat[i]
+	}
+	return out
 }
 
 // ConversationEvents reads the durable stream in delivery order.
