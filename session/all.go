@@ -26,6 +26,14 @@ type ListOptions struct {
 	CWD string
 	// Workspace keeps only sessions that belong to this named workspace.
 	Workspace string
+	// SkipWorkspaceResolution leaves a row's workspace as the store recorded
+	// it instead of naming unregistered directories. Naming one reads it (a
+	// symlink lookup, and git for worktrees), which a window listing every
+	// session must not do: on macOS a directory under Documents, Desktop or
+	// an external volume asks the user for permission, and an ad-hoc signed
+	// build is a new app to TCC after every update. A caller that skips this
+	// names what it can from the registry itself.
+	SkipWorkspaceResolution bool
 	// Archived keeps only archived sessions; without it they are left out (List keeps
 	// every session until it is asked for archived ones).
 	Archived bool
@@ -65,10 +73,12 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 			return nil, 0, kindError{err, ErrInvalid}
 		}
 	}
-	resolver := m.resolverFor(registry)
-	for i := range rows {
-		if rows[i].Workspace == "" {
-			rows[i].Workspace = resolver.Name(rows[i].CWD)
+	if !opts.SkipWorkspaceResolution {
+		resolver := m.resolverFor(registry)
+		for i := range rows {
+			if rows[i].Workspace == "" {
+				rows[i].Workspace = resolver.Name(rows[i].CWD)
+			}
 		}
 	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {

@@ -1,0 +1,528 @@
+//go:build darwin || linux
+
+// Package gateway serves oneAgent's sessions and controls over HTTP. It is a
+// transport, not another implementation: listing reads the shared store, and
+// sending uses the same command queue as the command line. A phone talks to it
+// instead of holding database credentials.
+package gateway
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+// Mode says how the gateway is reached. The handlers are the same either way;
+// the mode only decides what startup validation the caller applies.
+type Mode string
+
+const (
+	// ModeTailnet is a gateway bound to a Tailscale address: the network already
+	// encrypts the connection.
+	ModeTailnet Mode = "tailnet"
+	// ModePublic is a gateway on a public network. Its caller must terminate TLS,
+	// either here or at a reverse proxy.
+	ModePublic Mode = "public"
+)
+
+// Token is one device's credential. Only a token with Control can change state.
+type Token struct {
+	Secret  string `toml:"secret"`
+	Control bool   `toml:"control"`
+}
+
+// DispatchFunc sends a command to a machine and returns its JSON result. The
+// default is fleet.Dispatch; a test substitutes it.
+type DispatchFunc func(ctx context.Context, machine string, command store.Command) (string, error)
+
+// Options configures a Gateway.
+type Options struct {
+	Store  store.Store
+	Mode   Mode
+	Tokens map[string]Token
+	// AllowMachines limits both reads and writes. Empty means every machine in
+	// the shared store.
+	AllowMachines []string
+	// Dispatch overrides how a command reaches its machine. Nil means
+	// fleet.Dispatch over Store.
+	Dispatch DispatchFunc
+	// Timeout bounds one command. Zero means fleet.Timeout plus ten seconds.
+	Timeout time.Duration
+	// Log receives internal errors. Nil discards them.
+	Log io.Writer
+}
+
+// Gateway is an http.Handler. It does not own the store; the caller closes it.
+type Gateway struct {
+	store    store.Store
+	mode     Mode
+	tokens   map[string]Token
+	allowed  map[string]bool
+	dispatch DispatchFunc
+	timeout  time.Duration
+	log      io.Writer
+	mux      *http.ServeMux
+}
+
+// New validates the options and builds the route table.
+func New(opts Options) (*Gateway, error) {
+	if opts.Store == nil {
+		return nil, errors.New("gateway: no store")
+	}
+	if len(opts.Tokens) == 0 {
+		return nil, errors.New("gateway: at least one token is required")
+	}
+	for name, token := range opts.Tokens {
+		if name == "" || token.Secret == "" {
+			return nil, fmt.Errorf("gateway: token %q has no secret", name)
+		}
+	}
+	if opts.Mode == "" {
+		opts.Mode = ModeTailnet
+	}
+	if opts.Mode != ModeTailnet && opts.Mode != ModePublic {
+		return nil, fmt.Errorf("gateway: mode must be %q or %q, got %q", ModeTailnet, ModePublic, opts.Mode)
+	}
+	if opts.Dispatch == nil {
+		db := opts.Store
+		opts.Dispatch = func(ctx context.Context, machine string, command store.Command) (string, error) {
+			return fleet.Dispatch(ctx, db, machine, command)
+		}
+	}
+	if opts.Timeout <= 0 {
+		opts.Timeout = fleet.Timeout + 10*time.Second
+	}
+	if opts.Log == nil {
+		opts.Log = io.Discard
+	}
+	g := &Gateway{
+		store: opts.Store, mode: opts.Mode, tokens: opts.Tokens, dispatch: opts.Dispatch,
+		timeout: opts.Timeout, log: opts.Log, mux: http.NewServeMux(),
+		allowed: map[string]bool{},
+	}
+	for _, machine := range opts.AllowMachines {
+		if machine != "" {
+			g.allowed[machine] = true
+		}
+	}
+	g.routes()
+	return g, nil
+}
+
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mux.ServeHTTP(w, r)
+}
+
+func (g *Gateway) routes() {
+	g.mux.HandleFunc("GET /healthz", g.health)
+	g.mux.Handle("GET /v1/sessions", g.guard(false, g.list))
+	g.mux.Handle("GET /v1/sessions/{ref}", g.guard(false, g.get))
+	g.mux.Handle("GET /v1/sessions/{ref}/events", g.guard(false, g.events))
+	g.mux.Handle("GET /v1/machines/{machine}", g.guard(false, g.machine))
+	g.mux.Handle("POST /v1/sessions", g.guard(true, g.create))
+	g.mux.Handle("POST /v1/sessions/{ref}/messages", g.guard(true, g.send))
+	g.mux.Handle("POST /v1/sessions/{ref}/cancel", g.guard(true, g.cancel))
+	g.mux.Handle("POST /v1/sessions/{ref}/stop", g.guard(true, g.stop))
+	g.mux.Handle("POST /v1/sessions/{ref}/archive", g.guard(true, g.archive))
+	g.webRoutes()
+}
+
+func (g *Gateway) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": string(g.mode)})
+}
+
+// handler returns an HTTP status for a failure. A handler that returns nil has
+// already written its response.
+type handler func(http.ResponseWriter, *http.Request) error
+
+func (g *Gateway) guard(control bool, fn handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, token, ok := g.authenticate(r)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+			return
+		}
+		if control && !token.Control {
+			writeError(w, http.StatusForbidden, "this token is read-only")
+			return
+		}
+		if err := fn(w, r); err != nil {
+			g.fail(w, err)
+		}
+	})
+}
+
+func (g *Gateway) authenticate(r *http.Request) (string, Token, bool) {
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", Token{}, false
+	}
+	got := strings.TrimSpace(header[len(prefix):])
+	for name, token := range g.tokens {
+		if subtle.ConstantTimeCompare([]byte(got), []byte(token.Secret)) == 1 {
+			return name, token, true
+		}
+	}
+	return "", Token{}, false
+}
+
+func (g *Gateway) list(w http.ResponseWriter, r *http.Request) error {
+	values := r.URL.Query()
+	q := store.SessionQuery{
+		Machine:   values.Get("machine"),
+		Engine:    values.Get("engine"),
+		CWD:       values.Get("cwd"),
+		Workspace: values.Get("workspace"),
+		Active:    boolParam(values.Get("active")),
+		Managed:   boolParam(values.Get("managed")),
+		Archived:  boolParam(values.Get("archived")),
+		Limit:     intParam(values.Get("limit"), 100),
+	}
+	if q.Machine != "" && !g.machineAllowed(q.Machine) {
+		return forbidden("machine %s is not allowed", q.Machine)
+	}
+	rows, total, err := g.store.QuerySessions(r.Context(), q)
+	if err != nil {
+		return err
+	}
+	if len(g.allowed) > 0 {
+		kept := rows[:0]
+		for _, row := range rows {
+			if g.machineAllowed(row.Machine) {
+				kept = append(kept, row)
+			}
+		}
+		rows, total = kept, len(kept)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows, "total": total})
+	return nil
+}
+
+func (g *Gateway) get(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	row, err := fleet.Get(r.Context(), g.store, ref)
+	if err != nil {
+		return notFound(err)
+	}
+	writeJSON(w, http.StatusOK, row)
+	return nil
+}
+
+func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	values := r.URL.Query()
+	p := fleet.ReadParams{Ref: ref}
+	switch view := values.Get("view"); view {
+	case "", string(session.ViewChat), string(session.ViewFull):
+		p.View = session.View(view)
+	case "raw":
+		p.Raw = true
+	default:
+		return badRequest("view must be chat, full or raw")
+	}
+	if text := values.Get("after"); text != "" {
+		if p.After, err = strconv.ParseInt(text, 10, 64); err != nil {
+			return badRequest("after must be an integer")
+		}
+	}
+	if text := values.Get("tail"); text != "" {
+		if p.Tail, err = strconv.Atoi(text); err != nil || p.Tail < 0 {
+			return badRequest("tail must be a non-negative integer")
+		}
+	}
+	if p.After == 0 && p.Tail == 0 {
+		p.Tail = 200
+	}
+	transcript, err := fleet.Read(r.Context(), g.store, p)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, transcript)
+	return nil
+}
+
+func (g *Gateway) machine(w http.ResponseWriter, r *http.Request) error {
+	name := r.PathValue("machine")
+	if !g.machineAllowed(name) {
+		return forbidden("machine %s is not allowed", name)
+	}
+	info, err := fleet.Machine(r.Context(), g.store, name)
+	if err != nil {
+		return notFound(err)
+	}
+	writeJSON(w, http.StatusOK, info)
+	return nil
+}
+
+type newRequest struct {
+	Machine   string   `json:"machine"`
+	Engine    string   `json:"engine"`
+	CWD       string   `json:"cwd"`
+	Workspace string   `json:"workspace"`
+	Resume    string   `json:"resume"`
+	Fork      bool     `json:"fork"`
+	Prompt    string   `json:"prompt"`
+	Model     string   `json:"model"`
+	Effort    string   `json:"effort"`
+	Images    []string `json:"images"`
+}
+
+func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
+	var req newRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req.Machine == "" {
+		return badRequest("machine is required")
+	}
+	if !g.machineAllowed(req.Machine) {
+		return forbidden("machine %s is not allowed", req.Machine)
+	}
+	if req.Engine == "" {
+		return badRequest("engine is required")
+	}
+	if req.CWD == "" && req.Workspace == "" {
+		return badRequest("cwd or workspace is required")
+	}
+	if strings.TrimSpace(req.Prompt) == "" && len(req.Images) == 0 {
+		return badRequest("prompt is required")
+	}
+	result, err := g.dispatchCommand(r, req.Machine, store.Command{
+		Kind: "run", Engine: req.Engine, CWD: req.CWD, Workspace: req.Workspace,
+		Resume: req.Resume, Fork: req.Fork, Prompt: req.Prompt,
+		Model: req.Model, Effort: req.Effort, Images: req.Images,
+	})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	return nil
+}
+
+type sendRequest struct {
+	Text   string   `json:"text"`
+	Images []string `json:"images"`
+	Model  string   `json:"model"`
+	Effort string   `json:"effort"`
+	Queue  bool     `json:"queue"`
+	TurnID string   `json:"turn_id"`
+}
+
+func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	var req sendRequest
+	if err = decode(r, &req); err != nil {
+		return err
+	}
+	if strings.TrimSpace(req.Text) == "" && len(req.Images) == 0 {
+		return badRequest("text is required")
+	}
+	row, err := fleet.Get(r.Context(), g.store, ref)
+	if err != nil {
+		return notFound(err)
+	}
+	command := store.Command{
+		Kind: "send", Text: req.Text, Images: req.Images, Model: req.Model,
+		Effort: req.Effort, Queue: req.Queue, TurnID: req.TurnID,
+	}
+	if row.ManagedID != "" {
+		command.ID = row.ManagedID
+	} else {
+		if row.CWD == "" {
+			return badRequest("session %s has no working directory to resume in", ref)
+		}
+		command = store.Command{
+			Kind: "run", Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID,
+			Prompt: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
+		}
+	}
+	result, err := g.dispatchCommand(r, row.Machine, command)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	return nil
+}
+
+func (g *Gateway) cancel(w http.ResponseWriter, r *http.Request) error {
+	return g.managedCommand(w, r, "cancel")
+}
+
+func (g *Gateway) stop(w http.ResponseWriter, r *http.Request) error {
+	return g.managedCommand(w, r, "stop")
+}
+
+func (g *Gateway) managedCommand(w http.ResponseWriter, r *http.Request, kind string) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	row, err := fleet.Get(r.Context(), g.store, ref)
+	if err != nil {
+		return notFound(err)
+	}
+	if row.ManagedID == "" {
+		return badRequest("session %s is not managed by oneagent", ref)
+	}
+	var body struct {
+		TurnID string `json:"turn_id"`
+	}
+	if r.ContentLength != 0 {
+		if err = decode(r, &body); err != nil {
+			return err
+		}
+	}
+	result, err := g.dispatchCommand(r, row.Machine, store.Command{Kind: kind, ID: row.ManagedID, TurnID: body.TurnID})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	return nil
+}
+
+func (g *Gateway) archive(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Archived bool `json:"archived"`
+	}
+	if r.ContentLength != 0 {
+		if err = decode(r, &body); err != nil {
+			return err
+		}
+	}
+	result, err := g.dispatchCommand(r, ref.Machine, store.Command{
+		Kind: "archive", Engine: ref.Engine, NativeID: ref.NativeID, Archived: body.Archived,
+	})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	return nil
+}
+
+func (g *Gateway) dispatchCommand(r *http.Request, machine string, command store.Command) (any, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), g.timeout)
+	defer cancel()
+	out, err := g.dispatch(ctx, machine, command)
+	if err != nil {
+		return nil, statusError{http.StatusBadGateway, err}
+	}
+	var result any
+	if json.Unmarshal([]byte(out), &result) != nil {
+		return out, nil
+	}
+	return result, nil
+}
+
+func (g *Gateway) parseRef(r *http.Request) (store.Ref, error) {
+	ref, err := store.ParseRef(r.PathValue("ref"))
+	if err != nil {
+		return ref, badRequest("%v", err)
+	}
+	if !g.machineAllowed(ref.Machine) {
+		return ref, forbidden("machine %s is not allowed", ref.Machine)
+	}
+	return ref, nil
+}
+
+func (g *Gateway) machineAllowed(machine string) bool {
+	return len(g.allowed) == 0 || g.allowed[machine]
+}
+
+func decode(r *http.Request, target any) error {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(target); err != nil {
+		return badRequest("invalid JSON body: %v", err)
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+type statusError struct {
+	code int
+	err  error
+}
+
+func (e statusError) Error() string { return e.err.Error() }
+func (e statusError) Unwrap() error { return e.err }
+
+func (g *Gateway) fail(w http.ResponseWriter, err error) {
+	var status statusError
+	switch {
+	case errors.As(err, &status):
+		writeError(w, status.code, status.err.Error())
+	case errors.Is(err, context.DeadlineExceeded):
+		writeError(w, http.StatusGatewayTimeout, "the machine did not answer in time")
+	default:
+		fmt.Fprintf(g.log, "gateway: %v\n", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+func badRequest(format string, args ...any) error {
+	return statusError{http.StatusBadRequest, fmt.Errorf(format, args...)}
+}
+
+func forbidden(format string, args ...any) error {
+	return statusError{http.StatusForbidden, fmt.Errorf(format, args...)}
+}
+
+// notFound maps a store's missing-row error to 404. The stores do not share a
+// sentinel error, so the message is what tells them apart.
+func notFound(err error) error {
+	if strings.Contains(err.Error(), "no session") || strings.Contains(err.Error(), "no information for machine") {
+		return statusError{http.StatusNotFound, err}
+	}
+	return err
+}
+
+func boolParam(text string) bool {
+	switch strings.ToLower(text) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+func intParam(text string, fallback int) int {
+	if text == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(text)
+	if err != nil || value < 0 {
+		return fallback
+	}
+	return value
+}

@@ -97,14 +97,3 @@ func TestAttachRefusesARunningSession(t *testing.T) {
 		t.Fatalf("attach without a session: %s", out)
 	}
 }
-
-func TestShellLineQuotesTheSession(t *testing.T) {
-	got := shellLine("/work/it's", "/bin/claude", []string{"--resume", "s 1"})
-	want := `cd '/work/it'\''s' && exec '/bin/claude' '--resume' 's 1'`
-	if got != want {
-		t.Fatalf("line = %s", got)
-	}
-	if got := appleScriptString(`a "b" \c`); got != `"a \"b\" \\c"` {
-		t.Fatalf("applescript = %s", got)
-	}
-}

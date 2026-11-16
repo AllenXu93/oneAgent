@@ -152,18 +152,21 @@ func (s *Sessions) Status() string {
 // List returns managed and collected sessions on this machine, merged the same
 // way the command line merges them, plus other machines' collected sessions.
 func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
-	rows, _, err := s.manager.ListMerged(ctx, s.local, session.ListOptions{})
+	opts := session.ListOptions{SkipWorkspaceResolution: true}
+	rows, _, err := s.manager.ListMerged(ctx, s.local, opts)
 	if err != nil {
 		return nil, fmt.Errorf("列出本机 session: %w", err)
 	}
 	// Archived sessions are still listed: the window has its own "已归档" panel
 	// and hides them from the tree itself. The CLI's stores own that flag now,
 	// so it takes a second query.
-	archivedRows, _, err := s.manager.ListMerged(ctx, s.local, session.ListOptions{Archived: true})
+	opts.Archived = true
+	archivedRows, _, err := s.manager.ListMerged(ctx, s.local, opts)
 	if err != nil {
 		return nil, fmt.Errorf("列出已归档 session: %w", err)
 	}
 	rows = append(rows, archivedRows...)
+	s.nameWorkspaces(rows)
 	s.correctActivity(ctx, rows)
 	s.followNativeAfterFailure(ctx, rows)
 	out := make([]model.Session, 0, len(rows))
@@ -716,15 +719,31 @@ func (s *Sessions) Fork(ctx context.Context, key, prompt string) (SendResult, er
 	return SendResult{}, fmt.Errorf("未知 session %s", key)
 }
 
-// enginesProbeTimeout bounds one CLI's model listing. A CLI that waits on its
-// service must not keep the new-conversation window without agents.
-const enginesProbeTimeout = 8 * time.Second
+// enginesProbeTimeout bounds one CLI's model listing. Some CLIs fetch their
+// catalog from a service before answering (agy takes about ten seconds), so
+// the bound sits above engine's own catalog wait. The probe runs in the
+// background while the window shows the cached catalogs, so waiting is not
+// the user's cost.
+const enginesProbeTimeout = 25 * time.Second
+
+// CachedEngines returns the catalog the last probe found. The CLIs take
+// seconds to answer, so a window offers the agents it knew at once and asks
+// again in the background.
+func (s *Sessions) CachedEngines() []EngineInfo {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return append([]EngineInfo(nil), s.prefs.Engines...)
+}
 
 // Engines lists the agent CLIs installed on this machine. Each catalog is
 // probed in parallel, because asking every CLI in turn would add their waits
 // together; a CLI that fails to answer still offers its name and efforts, with
 // no models, which leaves its own default model in charge.
 func (s *Sessions) Engines(ctx context.Context) ([]EngineInfo, error) {
+	cached := map[string]EngineInfo{}
+	for _, e := range s.CachedEngines() {
+		cached[e.ID] = e
+	}
 	drivers := engine.All()
 	type probed struct {
 		info EngineInfo
@@ -761,13 +780,25 @@ func (s *Sessions) Engines(ctx context.Context) ([]EngineInfo, error) {
 	wg.Wait()
 	out := make([]EngineInfo, 0, len(drivers))
 	for _, r := range results {
-		if r.ok {
-			out = append(out, r.info)
+		if !r.ok {
+			continue
 		}
+		// A probe that timed out must not erase a model list that worked;
+		// the CLI's own default still stands until it answers again.
+		if len(r.info.Models) == 0 {
+			if old, ok := cached[r.info.ID]; ok {
+				r.info.Models, r.info.DefaultModel = old.Models, old.DefaultModel
+			}
+		}
+		out = append(out, r.info)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("没有找到可用的 agent CLI")
 	}
+	s.prefsMu.Lock()
+	s.prefs.Engines = out
+	_ = savePrefs(s.prefs)
+	s.prefsMu.Unlock()
 	return out, nil
 }
 
@@ -959,6 +990,33 @@ func (s *Sessions) SetTheme(_ context.Context, name string) error {
 	}
 	s.prefs.Theme = name
 	return savePrefs(s.prefs)
+}
+
+// nameWorkspaces groups a row under a registered workspace by its path alone.
+// The list's own resolver also names unregistered directories, which means
+// reading them: a symlink lookup, and git for a worktree. A window lists every
+// session on the machine, so that would read a directory under Documents or an
+// external volume and ask the user for permission — after every update, since
+// an ad-hoc signed build is a new app to TCC. A registered workspace still
+// names its sessions here, because its path is already written down.
+func (s *Sessions) nameWorkspaces(rows []store.Session) {
+	registry, err := workspace.Open(s.manager.Root())
+	if err != nil {
+		return
+	}
+	list := registry.List()
+	for i := range rows {
+		if rows[i].Workspace != "" {
+			continue
+		}
+		best, bestLen := "", -1
+		for _, w := range list {
+			if store.UnderDir(rows[i].CWD, w.Path) && len(w.Path) > bestLen {
+				best, bestLen = w.Name, len(w.Path)
+			}
+		}
+		rows[i].Workspace = best
+	}
 }
 
 // Workspaces lists the names registered on this machine.

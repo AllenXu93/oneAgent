@@ -27,6 +27,9 @@ const (
 // touches the window when the list or the open transcript changed.
 func (a *App) poll() {
 	var listSig string
+	// lastErr is the list error last shown, so a store that keeps failing
+	// does not redraw the window on every pass.
+	var lastErr string
 	seen := map[string]string{}
 	// readAt is the row's update time when its transcript was last read; a
 	// large idle transcript is not read again until the row, or the fact that
@@ -62,6 +65,17 @@ func (a *App) poll() {
 		status := a.src.Status()
 		cancel()
 
+		// A list that cannot be read leaves the window on an older one, whose
+		// rows would look current: a session that finished elsewhere would
+		// keep spinning here. Say so instead, once per change of the error
+		// rather than on every pass.
+		errText := ""
+		if listErr != nil {
+			errText = "读取 session 列表失败: " + listErr.Error()
+		}
+		errChanged := errText != lastErr
+		lastErr = errText
+
 		listChanged := false
 		if listErr == nil {
 			if sig := sessionsSignature(sessions); sig != listSig {
@@ -76,19 +90,30 @@ func (a *App) poll() {
 				eventsChanged = true
 			}
 		}
-		if !listChanged && !eventsChanged {
+		if !listChanged && !eventsChanged && !errChanged {
 			continue
 		}
 
 		// The closure runs on the window's thread later; keep this pass's
 		// values in its own variables.
-		list, read, keyAt := sessions, events, key
+		list, read, keyAt, err := sessions, events, key, errText
 		a.onMain(func() {
+			if errChanged {
+				a.listErr = err
+			}
 			if listChanged {
 				a.sessions = list
 				present.SortSessions(a.sessions)
 				a.listErr = ""
 				a.status = status
+				// A row's status can change without a new event, such as when a
+				// turn is stopped. The open pane follows the list, so a turn that
+				// ended never keeps its running frame.
+				if d := a.details[keyAt]; d != nil {
+					if s, ok := a.session(keyAt); ok {
+						d.Session = s
+					}
+				}
 				// Once a session is at rest there is nothing left to steer
 				// into: its queued messages ran, or were dropped with it.
 				if len(a.pending) > 0 {

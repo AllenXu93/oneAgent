@@ -1,2 +1,7 @@
 /oneagent
 .claude/
+
+# Phone client: sources live in web/, the build is embedded from gateway/webdist.
+web/node_modules/
+gateway/webdist/*
+!gateway/webdist/.keep

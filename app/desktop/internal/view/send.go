@@ -77,8 +77,10 @@ func (a *App) sendWith(text string, steer bool) bool {
 		req.Effort = a.effortChoice
 	}
 	// The running process was started without these, so the message cannot
-	// join its turn; it waits for its own.
-	steerable := len(images) == 0 && req.Model == "" && req.Effort == ""
+	// join its turn; it waits for its own. The reason is kept with it so the
+	// queued row and the receipt can say why instead of only that it is.
+	reason := steerReason(len(images), req.Model != "", req.Effort != "")
+	steerable := reason == ""
 	a.rememberPrompt(key, text)
 
 	a.inflight[key] = true
@@ -169,14 +171,21 @@ func (a *App) sendWith(text string, steer bool) bool {
 			case result.Mode == "queued" && result.TurnID != "":
 				queued := pendingSend{
 					Key: result.Key, TurnID: result.TurnID,
-					Text: text, Attachments: attachments, Steerable: steerable,
+					Text: text, Attachments: attachments,
+					Steerable: steerable, SteerReason: reason,
 				}
 				a.addPending(queued)
+				if reason != "" {
+					a.receipt = "已排队：" + reason + "；本轮结束后自动运行"
+				}
 				if steer {
-					if steerable {
+					switch {
+					case reason != "":
+						a.sendErr = "消息已排队：" + reason + "；本轮结束后自动运行"
+					case !engineSteers(s.Engine):
+						a.receipt = "已排队：这个 agent 不支持中途插入；本轮结束后自动运行"
+					default:
 						a.steerPending(queued)
-					} else {
-						a.sendErr = "消息已排队，但带图片或改了模型/强度的消息需要单独一轮"
 					}
 				}
 			case result.Mode == "steered" && result.TurnID != "":
@@ -276,8 +285,42 @@ type pendingSend struct {
 	Attachments []string
 	// Steerable says the message can join the running turn. Pictures and a
 	// model or effort change belong to a turn of their own: the running
-	// process was started without them.
-	Steerable bool
+	// process was started without them. SteerReason says why when it cannot,
+	// so the row can explain itself.
+	Steerable   bool
+	SteerReason string
+}
+
+// steerReason says why a message cannot join the turn that is running; an
+// empty reason means it can.
+func steerReason(images int, modelChanged, effortChanged bool) string {
+	switch {
+	case images > 0:
+		return "带图片的消息需要单独一轮"
+	case modelChanged:
+		return "改模型后的第一条消息需要单独一轮"
+	case effortChanged:
+		return "改推理强度后的第一条消息需要单独一轮"
+	}
+	return ""
+}
+
+// engineSteers reports whether an engine can take a message while a turn
+// runs. An engine that only queues input runs the message as its next turn,
+// so the composer should not offer to join.
+func engineSteers(id string) bool {
+	if id == "" {
+		return true
+	}
+	d, err := engine.Lookup(id)
+	if err != nil {
+		return true
+	}
+	switch d.Capabilities().Steer {
+	case engine.SteerQueued, engine.SteerNone:
+		return false
+	}
+	return true
 }
 
 // pendings are one session's queued messages, in the order they were sent.
@@ -347,7 +390,16 @@ func (a *App) dropStartedPending(events []engine.Event) {
 // steerPending moves one queued message into the running turn. If the turn
 // finished first the message keeps its own turn, and the receipt says so.
 func (a *App) steerPending(p pendingSend) bool {
-	if p.TurnID == "" || a.steering == p.TurnID || a.pendingBusy != "" {
+	if p.TurnID == "" || a.steering == p.TurnID {
+		return false
+	}
+	// Another queued message is being edited or removed; the queue is one
+	// file, so wait rather than racing it. Say so instead of doing nothing.
+	if a.pendingBusy != "" {
+		a.receipt = "另一条排队消息正在处理，请稍后再试"
+		if a.win != nil {
+			a.win.Invalidate()
+		}
 		return false
 	}
 	a.steering = p.TurnID
@@ -365,9 +417,19 @@ func (a *App) steerPending(p pendingSend) bool {
 			switch {
 			case err != nil:
 				a.sendErr = "转到当前 turn 失败: " + err.Error()
-			case result.Mode == "steered", result.Mode == "done":
-				a.receipt = receiptLabel(result.Mode)
+			case result.Mode == "steered":
+				a.receipt = "已加入当前 turn"
 				a.removePending(p.TurnID)
+			case result.Mode == "done":
+				// The turn ran while the press was on its way; the
+				// message is in the transcript already.
+				a.receipt = "这条消息已经运行过了"
+				a.removePending(p.TurnID)
+			case result.Mode == "queued":
+				// Nothing took the message mid-turn: the turn just ended,
+				// or the CLI refused the input. It keeps its own turn,
+				// which starts next.
+				a.receipt = "当前 turn 已结束或无法接收消息，会作为下一轮运行"
 			default:
 				a.receipt = receiptLabel(result.Mode)
 				a.sendErr = "没有加入当前 turn，消息仍在队列"
@@ -526,13 +588,12 @@ func (a *App) runningTurnID(key string) string {
 	if d == nil {
 		return ""
 	}
-	active := d.Session.Active
 	for i := len(d.Turns) - 1; i >= 0; i-- {
 		t := d.Turns[i]
 		if t.ID == "" {
 			continue
 		}
-		if turnRunning(t) || (active && i == len(d.Turns)-1) {
+		if turnRunning(t, d) {
 			return t.ID
 		}
 	}
@@ -561,7 +622,16 @@ func (a *App) watch(key string) {
 		if src, ok := a.src.(interface {
 			Follow(context.Context, string, func([]engine.Event)) error
 		}); ok {
+			// A page is cumulative, so a burst of tokens needs one repaint,
+			// not one per page: drop pages that arrive within a frame of the
+			// last one. The stream's last page still shows, because finishing
+			// reads the whole transcript once more.
+			lastPaint := time.Time{}
 			err := src.Follow(ctx, key, func(events []engine.Event) {
+				if time.Since(lastPaint) < 33*time.Millisecond {
+					return
+				}
+				lastPaint = time.Now()
 				a.onMain(func() {
 					if row, ok := a.session(key); ok {
 						a.applyEvents(row, events)

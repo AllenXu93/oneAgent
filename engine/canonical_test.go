@@ -1,0 +1,92 @@
+package engine
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+)
+
+func TestCanonicalizeAssignsTurnsAndToolFields(t *testing.T) {
+	input, _ := json.Marshal(map[string]any{
+		"file_path":  "pricing/pricing.go",
+		"old_string": "old",
+		"new_string": "new",
+	})
+	events := Canonicalize([]Event{
+		{Type: TypeNotice, Text: "model: x"},
+		{Type: TypeUser, Text: "first"},
+		{Type: TypeAssistant, Text: "one"},
+		{Type: TypeToolUse, Tool: "Edit", Input: input},
+		{Type: TypeToolResult, Tool: "Edit", Output: "ok"},
+		{Type: TypeUser, Text: "second"},
+		{Type: TypeAssistant, Text: "two"},
+	})
+
+	if len(events) != 7 {
+		t.Fatalf("events = %d", len(events))
+	}
+	if events[0].TurnID != "c1" || events[1].TurnID != "c1" || events[5].TurnID != "c2" {
+		t.Fatalf("turn ids = %q %q %q, want c1 c1 c2", events[0].TurnID, events[1].TurnID, events[5].TurnID)
+	}
+	if events[6].TurnID != "c2" || events[0].Turn != 1 || events[6].Turn != 2 {
+		t.Fatalf("turn numbers = %d %d, want 1 2", events[0].Turn, events[6].Turn)
+	}
+
+	call := events[3]
+	if call.Kind != ToolKindEdit || call.Summary != "pricing/pricing.go" {
+		t.Fatalf("tool = %q %q, want edit and the path", call.Kind, call.Summary)
+	}
+	if call.Path != "pricing/pricing.go" || call.OldText != "old" || call.NewText != "new" {
+		t.Fatalf("tool fields = %+v", call)
+	}
+	if call.CallID == "" {
+		t.Fatal("a tool without a call id must get one")
+	}
+	if result := events[4]; result.CallID != call.CallID {
+		t.Fatalf("result call id = %q, want %q", result.CallID, call.CallID)
+	}
+}
+
+func TestCanonicalizeKeepsRecordedTurns(t *testing.T) {
+	events := Canonicalize([]Event{
+		{Turn: 7, TurnID: "turn-7", Type: TypeUser, Text: "hi"},
+		{Turn: 7, TurnID: "turn-7", Type: TypeAssistant, Text: "hello"},
+		{Turn: 8, TurnID: "turn-8", Type: TypeUser, Text: "again"},
+	})
+	if events[0].TurnID != "turn-7" || events[1].TurnID != "turn-7" || events[2].TurnID != "turn-8" {
+		t.Fatalf("turn ids = %q %q %q", events[0].TurnID, events[1].TurnID, events[2].TurnID)
+	}
+	if events[0].Turn != 7 || events[2].Turn != 8 {
+		t.Fatalf("turn numbers = %d %d", events[0].Turn, events[2].Turn)
+	}
+}
+
+func TestCanonicalizeIsDeterministic(t *testing.T) {
+	input, _ := json.Marshal(map[string]any{"command": "go test ./..."})
+	events := []Event{
+		{Type: TypeUser, Text: "run"},
+		{Type: TypeToolUse, Tool: "Bash", Input: input},
+	}
+	first, second := Canonicalize(events), Canonicalize(events)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("canonical events differ:\n%+v\n%+v", first, second)
+	}
+	if first[1].CallID != "c1:tool:1" || first[1].Command != "go test ./..." {
+		t.Fatalf("tool = %+v, want a stable call id and command", first[1])
+	}
+}
+
+func TestCanonicalizePairsParallelResultsByName(t *testing.T) {
+	events := Canonicalize([]Event{
+		{TurnID: "t", Type: TypeToolUse, Tool: "Read", Input: json.RawMessage(`{"path":"a"}`)},
+		{TurnID: "t", Type: TypeToolUse, Tool: "Bash", Input: json.RawMessage(`{"command":"ls"}`)},
+		{TurnID: "t", Type: TypeToolResult, Tool: "Bash", Output: "ok"},
+		{TurnID: "t", Type: TypeToolResult, Tool: "Read", Output: "contents"},
+	})
+	if events[2].CallID != events[1].CallID {
+		t.Fatalf("bash result = %q, want %q", events[2].CallID, events[1].CallID)
+	}
+	if events[3].CallID != events[0].CallID {
+		t.Fatalf("read result = %q, want %q", events[3].CallID, events[0].CallID)
+	}
+}

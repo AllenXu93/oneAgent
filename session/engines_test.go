@@ -197,12 +197,15 @@ func TestAgyTurnsAndResume(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(fakecli.Agy), 0700); err != nil {
 		t.Fatal(err)
 	}
-	session := h.runEngine("agy", bin, []string{"--effort", "high", "--model", "m1"}, "first")
+	session := h.runEngine("agy", bin, []string{"--effort", "high", "--model", "gemini-3.8-flash-low"}, "first")
 	finished := h.waitFor(session.ID, StatusCompleted)
 	if finished.NativeID != "conv-1" {
 		t.Fatalf("native id = %q", finished.NativeID)
 	}
-	if got := strings.Join(h.texts(session.ID), ","); got != "first,hello,model: m1, effort: high" {
+	if finished.Model != "gemini-3.8-flash-low" || finished.ModelUsed != "gemini-3.8-flash" {
+		t.Fatalf("requested model = %q, used model = %q", finished.Model, finished.ModelUsed)
+	}
+	if got := strings.Join(h.texts(session.ID), ","); got != "first,hello,model: gemini-3.8-flash, effort: high" {
 		t.Fatalf("texts = %s", got)
 	}
 	if sent, err := h.send(session.ID, "second"); err != nil {
@@ -211,8 +214,32 @@ func TestAgyTurnsAndResume(t *testing.T) {
 	h.waitForSocketGone(session.ID)
 	h.waitFor(session.ID, StatusCompleted)
 	lines := strings.Split(strings.TrimSpace(h.calls()), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[1], "--conversation conv-1") || !strings.Contains(lines[1], "--effort high") {
+	if len(lines) != 2 || !strings.Contains(lines[1], "--conversation conv-1") {
 		t.Fatalf("argv = %q", lines)
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, "--model gemini-3.8-flash --effort high") {
+			t.Fatalf("argv = %q", line)
+		}
+	}
+}
+
+func TestAgyTurnRecordsFailureOnce(t *testing.T) {
+	h := newHarness(t)
+	bin := filepath.Join(filepath.Dir(h.fake), "agy")
+	const failure = "User location is not supported for the API use."
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+echo '{"event":"result","result":{"status":"ERROR","error":"`+failure+`"}}'
+exit 3
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	session := h.runEngine("agy", bin, nil, "first")
+	if finished := h.waitFor(session.ID, StatusFailed); finished.Error != failure {
+		t.Fatalf("session error = %q", finished.Error)
+	}
+	if got := strings.Join(h.texts(session.ID), "\n"); got != "first\n"+failure {
+		t.Fatalf("texts = %q", got)
 	}
 }
 

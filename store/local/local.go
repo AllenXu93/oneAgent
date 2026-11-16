@@ -66,10 +66,19 @@ CREATE TABLE IF NOT EXISTS events (
 	file_offset  INTEGER NOT NULL,
 	idx          INTEGER NOT NULL,
 	ts           INTEGER NOT NULL DEFAULT 0,
+	turn         INTEGER NOT NULL DEFAULT 0,
+	turn_id      TEXT NOT NULL DEFAULT '',
 	type         TEXT NOT NULL,
 	text         TEXT NOT NULL DEFAULT '',
 	tool         TEXT NOT NULL DEFAULT '',
 	call_id      TEXT NOT NULL DEFAULT '',
+	kind         TEXT NOT NULL DEFAULT '',
+	command      TEXT NOT NULL DEFAULT '',
+	path         TEXT NOT NULL DEFAULT '',
+	pattern      TEXT NOT NULL DEFAULT '',
+	old_text     TEXT NOT NULL DEFAULT '',
+	new_text     TEXT NOT NULL DEFAULT '',
+	stream_id    TEXT NOT NULL DEFAULT '',
 	input        TEXT NOT NULL DEFAULT '',
 	output       TEXT NOT NULL DEFAULT '',
 	output_bytes INTEGER NOT NULL DEFAULT 0,
@@ -144,6 +153,15 @@ func Open(dir, machine string) (*Store, error) {
 		{"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"usage_id", "TEXT NOT NULL DEFAULT ''"},
+		{"turn", "INTEGER NOT NULL DEFAULT 0"},
+		{"turn_id", "TEXT NOT NULL DEFAULT ''"},
+		{"kind", "TEXT NOT NULL DEFAULT ''"},
+		{"command", "TEXT NOT NULL DEFAULT ''"},
+		{"path", "TEXT NOT NULL DEFAULT ''"},
+		{"pattern", "TEXT NOT NULL DEFAULT ''"},
+		{"old_text", "TEXT NOT NULL DEFAULT ''"},
+		{"new_text", "TEXT NOT NULL DEFAULT ''"},
+		{"stream_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err = ensureColumn(db, "events", column[0], column[1]); err != nil {
 			_ = db.Close()
@@ -308,8 +326,8 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 			return nil
 		}
 		insert, err := tx.PrepareContext(ctx, `
-			INSERT INTO events (engine, native_id, file_offset, idx, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO events (engine, native_id, file_offset, idx, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
 		if err != nil {
 			return err
@@ -322,8 +340,9 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 			if e.Usage != nil {
 				usageModel, inTokens, outTokens, cacheRead, cacheWrite = e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite
 			}
-			if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time), e.Type,
-				e.Text, e.Tool, e.CallID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
+			if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time),
+				e.Turn, e.TurnID, e.Type, e.Text, e.Tool, e.CallID, e.Kind, e.Command, e.Path, e.Pattern,
+				e.OldText, e.NewText, e.StreamID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
 				usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID); err != nil {
 				return err
 			}
@@ -565,7 +584,7 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	return withStatus(row), err
 }
 
-const eventColumns = `seq, ts, type, text, tool, call_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id`
+const eventColumns = `seq, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id`
 
 func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	var ts int64
@@ -573,7 +592,9 @@ func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	var model string
 	var inTokens, outTokens, cacheRead, cacheWrite int64
 	e := &event.Event
-	err = rows.Scan(&seq, &ts, &e.Type, &e.Text, &e.Tool, &e.CallID, &input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index,
+	err = rows.Scan(&seq, &ts, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
+		&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
+		&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index,
 		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID)
 	e.Time = fromNano(ts)
 	// A RawMessage must be valid JSON to be encoded again.

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/egoist/mygo/ui"
@@ -139,9 +140,10 @@ func engineColor(t *ui.Theme, engine string) ui.Color {
 	}
 }
 
-// engineAvatar is the engine's mark: its initial on the color the sidebar
-// already uses for that engine. The list and the detail header share it so a
-// speaker is recognizable in both places.
+// A row leads with the CLI's own app icon, so the speaker is read before the
+// title. resources.EngineIcon holds the images; an engine without one falls
+// back to the terminal mark.
+
 // folderMark is a plain directory in the sidebar.
 var folderMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4L10.5 7h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5Z"/>
@@ -165,6 +167,11 @@ var chevronDownMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000
 
 var chevronUpMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7"/>
+</svg>`))
+
+// checkMark marks the chosen row of a select's panel.
+var checkMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7"/>
 </svg>`))
 
 // The step marks name what a turn did between the prompt and the answer:
@@ -238,11 +245,6 @@ var moreMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <circle cx="19" cy="12" r="1.9" fill="currentColor"/>
 </svg>`))
 
-// boltMark stands before the composer's model.
-var boltMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-<path fill="currentColor" d="M13.2 2 4 13.4h6.1L9.6 22 20 10.2h-6.3L13.2 2Z"/>
-</svg>`))
-
 // arrowUpMark is the send action.
 var arrowUpMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>
@@ -252,6 +254,31 @@ var arrowUpMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg
 // is empty.
 var stopMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/>
+</svg>`))
+
+// sunMark and moonMark show the window's appearance: the sun for the light
+// window, the moon for the dark one.
+var sunMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/>
+</svg>`))
+
+var moonMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M20.5 14.3A8.7 8.7 0 0 1 9.7 3.5a8.8 8.8 0 1 0 10.8 10.8Z"/>
+</svg>`))
+
+// refreshMark rereads the session stores.
+var refreshMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M20 12a8 8 0 1 1-2.6-5.9"/>
+<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M20 4v4.6h-4.6"/>
+</svg>`))
+
+// archiveMark is the footer's count of archived sessions; pressing it shows
+// or hides them.
+var archiveMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="3.5" y="4.5" width="17" height="4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M5.5 8.5v9A1.5 1.5 0 0 0 7 19h10a1.5 1.5 0 0 0 1.5-1.5v-9"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M10 12.5h4"/>
 </svg>`))
 
 // trashMark deletes a queued message.
@@ -396,8 +423,9 @@ func lastBlockTime(t *model.Turn) time.Time {
 }
 
 // turnTitle is the hover text over a turn's status line: which turn it is, the
-// model and effort behind it, how it ended, and what it cost.
-func turnTitle(t *model.Turn) string {
+// model and effort behind it, how it ended, and what it cost. A running turn
+// says so even though its stored status still reads as finished between calls.
+func turnTitle(t *model.Turn, running bool) string {
 	parts := []string{fmt.Sprintf("第 %d 轮", t.Index+1)}
 	if t.Model != "" {
 		parts = append(parts, t.Model)
@@ -405,7 +433,9 @@ func turnTitle(t *model.Turn) string {
 	if t.Effort != "" {
 		parts = append(parts, "推理 "+effortLabel(t.Effort))
 	}
-	if t.Status != "" {
+	if running {
+		parts = append(parts, statusLabel("in_progress"))
+	} else if t.Status != "" {
 		parts = append(parts, statusLabel(t.Status))
 	}
 	if t.Cost.CostUSD > 0 || len(t.Cost.Unpriced) > 0 {
@@ -414,17 +444,20 @@ func turnTitle(t *model.Turn) string {
 	return strings.Join(parts, " · ")
 }
 
+// engineAvatar is the engine's own icon at a size. The list and the detail
+// header share it so a speaker is recognizable in both places; an engine with
+// no icon gets the terminal mark in its color.
 func engineAvatar(c *ui.Context, engine string, size float32) {
-	t := c.Theme()
-	initial := "?"
-	if label := engineLabel(engine); label != "" && label != "unknown" {
-		initial = strings.ToUpper(label[:1])
+	if src := resources.EngineIcon(engine); src != nil {
+		// The app tiles already carry their own edge; a hairline here would
+		// read as a box around the mark, especially at the list's 14px.
+		ui.Image(c, src).Size(size, size).Shrink(0).
+			Radius(size * 0.22).Tooltip(engineLabel(engine))
+		return
 	}
-	ui.Row(c).Width(size).Height(size).Radius(size / 2).Background(engineColor(t, engine)).
-		Justify(ui.Center).AlignItems(ui.Center).Tooltip(engineLabel(engine)).
-		Children(func() {
-			ui.Text(c, initial).FontSize(size * 0.5).Bold().TextColor(ui.RGB(255, 255, 255))
-		})
+	t := c.Theme()
+	ui.Icon(c, terminalMark).Size(size, size).Shrink(0).
+		TextColor(engineColor(t, engine)).Tooltip(engineLabel(engine))
 }
 
 // tint makes a quiet background from a color, for badges and bubbles.
@@ -439,13 +472,23 @@ func badge(c *ui.Context, label string, fg, bg ui.Color) ui.Element {
 		Padding(2, 7).Radius(6).Background(bg)
 }
 
-func statusColor(t *ui.Theme, status string) ui.Color {
-	// One hue per state, so running, finished, failed and waiting are told
-	// apart before the label is read.
+// runningStatus is a session whose turn is still being worked on. The list
+// draws these as a spinner, not a dot: a dot reads as an outcome, and a
+// coloured one cannot say that work is still going on.
+func runningStatus(status string) bool {
 	switch status {
 	case "running", "in_progress", "working", "starting", "active":
-		return t.Accent
-	case "completed", "done":
+		return true
+	}
+	return false
+}
+
+func statusColor(t *ui.Theme, status string) ui.Color {
+	// Green is an answer that arrived: the agent replied and the turn is
+	// over. Amber and red are turns that stopped short, and a cancelled one
+	// has no colour of its own.
+	switch status {
+	case "completed", "done", "running", "in_progress", "working", "starting", "active":
 		return t.Success
 	case "failed", "error":
 		return t.Danger

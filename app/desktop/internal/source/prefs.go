@@ -18,6 +18,10 @@ type uiPrefs struct {
 	ReadAt   map[string]time.Time `json:"read_at,omitempty"`
 	// Theme is the window's color palette; empty means the default.
 	Theme string `json:"theme,omitempty"`
+	// Engines is the last catalog read. It lets the new-conversation window
+	// and the composer offer agents and models before the CLIs answer, which
+	// can take seconds.
+	Engines []EngineInfo `json:"engines,omitempty"`
 	// Initialized is set after the first list. Until then every session is
 	// taken as read: a fresh window must not open with years of unread rows.
 	Initialized bool `json:"initialized,omitempty"`

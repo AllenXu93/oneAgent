@@ -216,7 +216,10 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 			}
 		}
 		for _, call := range row.ToolCalls {
-			events = append(events, Event{Type: TypeToolUse, Tool: call.Name, Input: call.Args})
+			// The transcript keeps no call id or output for a tool, so the event
+			// carries what it does: the name, the canonical Kind and Summary, and
+			// the arguments. Canonicalize assigns a CallID later.
+			events = append(events, toolUseFor(agyDriver{}, call.Name, "", call.Args))
 		}
 	case "SYSTEM":
 		// A notice after a failure does not make the failure go away.

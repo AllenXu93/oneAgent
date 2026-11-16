@@ -84,6 +84,14 @@ type Event struct {
 	// CLI's tool names. See ToolKind and ToolKinder. A tool_result carries no Kind; the
 	// host correlates it by CallID.
 	Kind string `json:"kind,omitempty"`
+	// Command, Path, Pattern, OldText and NewText are a tool_use's canonical
+	// arguments. Canonicalize fills them from Input, so a host reads one shape
+	// whichever CLI produced the call.
+	Command string `json:"command,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Pattern string `json:"pattern,omitempty"`
+	OldText string `json:"old_text,omitempty"`
+	NewText string `json:"new_text,omitempty"`
 	// StreamID ties a complete message to the deltas that preceded it, in both the
 	// delta and the complete event. See the TypeAssistantDelta comment for its rules.
 	StreamID string `json:"stream_id,omitempty"`
@@ -205,7 +213,7 @@ type Result struct {
 	// was none or the turn failed, and is never assembled from process text.
 	Output   string
 	NativeID string
-	Model    string // the model the CLI reports, empty when it reports none
+	Model    string // the model reported by the CLI or selected by the driver, if known
 	Effort   string // the effort after mapping to this CLI's scale
 }
 

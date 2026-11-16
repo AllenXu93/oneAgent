@@ -54,9 +54,13 @@ func Trim(e Event) Event {
 		}
 		e.Output = cut(dropBase64(e.Output), limit, head, tail)
 	case "tool_use":
+		if e.Kind == "" {
+			e.Kind = ToolKind(e.Tool)
+		}
 		if e.Summary == "" {
 			e.Summary = Summary(e.Tool, e.Input)
 		}
+		fillToolFields(&e)
 		e.Input = trimInput(e.Input)
 	default:
 		e.Text = cut(dropBase64(e.Text), messageLimit, messageHead, messageTail)

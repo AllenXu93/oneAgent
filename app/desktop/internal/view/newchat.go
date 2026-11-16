@@ -30,7 +30,10 @@ type newChatState struct {
 	Effort        string
 	Draft         string
 	Err           string
-	sending       bool
+	// editingDir swaps the directory chip for a path input, for a directory
+	// that has no session and is not a registered workspace yet.
+	editingDir bool
+	sending    bool
 	// focus asks the next frame to put the caret in the message, so the "+"
 	// button lands on typing rather than on choosing a directory again.
 	focus bool
@@ -56,9 +59,24 @@ func (a *App) openNewChat(dir string) {
 // loadEngines reads this machine's agent CLIs once. The window stays usable
 // while the catalogs are read; the agent field fills in when they arrive.
 func (a *App) loadEngines() {
-	if a.enginesLoaded || a.enginesLoading {
+	if a.enginesProbed || a.enginesLoading {
 		return
 	}
+	// A catalog already in hand needs no read; this is the injected state the
+	// tests set, and the state after a probe has answered.
+	if a.enginesLoaded {
+		a.enginesProbed = true
+		return
+	}
+	// The last catalog is on disk, so the agent and model chips have choices
+	// before the CLIs answer; the probe below replaces it when it finishes.
+	if cached := a.src.CachedEngines(); len(cached) > 0 {
+		a.engines, a.enginesLoaded = cached, true
+		if a.newChat != nil {
+			a.syncNewChat(a.newChat)
+		}
+	}
+	a.enginesProbed = true
 	a.enginesLoading = true
 	a.watching.Add(1)
 	go func() {
@@ -129,154 +147,158 @@ func (a *App) workspacePath(name string) (string, bool) {
 	return "", false
 }
 
-// newChatView is the right pane while a conversation is being composed: the
-// directory and workspace with search, the agent and its model and effort,
-// and the first message that creates the session.
+// newChatView is the right pane while a conversation is being composed. It
+// is one large dialog, as the desktop clients open: the agent's mark and a
+// question above, a roomy input card below it, and the directory, workspace,
+// model and effort chosen in the card's own bar. The session does not exist
+// until the first message is sent.
 func (a *App) newChatView(c *ui.Context) {
 	t := c.Theme()
+	colors := a.colors(c)
 	nc := a.newChat
 	a.syncNewChat(nc)
 
-	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Row(c).Padding(20, 32, 14, 32).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "新对话").FontSize(20).Bold().Grow(1)
+	// The page steps back so the dialog's white card is the one object on
+	// it, the way the reference client's home screen puts the composer on
+	// the canvas rather than on another pane.
+	ui.Column(c).Fill().Background(colors.sidebar).Children(func() {
+		ui.Row(c).FillWidth().Padding(12, 24).Justify(ui.End).Children(func() {
 			if ui.Button(c, "取消").Clicked() {
 				a.newChat = nil
 			}
 		})
-		ui.Divider(c)
 
-		ui.Scroll(c).Grow(1).Padding(24, 40).Children(func() {
-			ui.Column(c).Gap(16).FillWidth().Children(func() {
-				a.newChatField(c, "目录", func() {
-					ui.Combobox(c, &nc.Dir, a.directoryOptions()).FillWidth().
-						Label("目录").Tooltip("输入以搜索目录，或直接填写路径")
-				})
-				a.newChatField(c, "workspace", func() {
-					ui.Combobox(c, &nc.Workspace, a.workspaceOptions()).FillWidth().
-						Label("workspace").Tooltip("输入以搜索 workspace；选择一个会切换目录")
-				})
+		_, paneH := c.Size()
+		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+			// The dialog sits in the middle of the pane while it fits, and
+			// grows into a scrolling page when the window is short.
+			ui.Column(c).FillWidth().MinHeight(paneH - 58).Justify(ui.Center).Children(func() {
+				ui.Column(c).FillWidth().MaxWidth(760).AlignSelf(ui.Center).
+					Padding(40, 40, 40, 40).Gap(16).Children(func() {
+					// The question is the page: which CLI answers it, and what
+					// the task is. The controls stay under the input, not above.
+					ui.Column(c).FillWidth().Center().Gap(12).Padding(0, 0, 8, 0).Children(func() {
+						engineAvatar(c, nc.Engine, 46)
+						title := "开始一个新对话"
+						if info, ok := a.engineInfo(nc.Engine); ok {
+							title = "需要 " + info.Name + " 帮你做些什么？"
+						}
+						ui.Text(c, title).FontSize(25).FontWeight(650).LetterSpacing(-0.4).
+							TextAlign(ui.Center)
+					})
 
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					a.newChatEngineChip(c, nc)
-					a.newChatModelChip(c, nc)
-					a.newChatEffortChip(c, nc)
-					ui.Spacer(c)
-					if info, ok := a.engineInfo(nc.Engine); ok {
-						ui.Text(c, info.Name).FontSize(11).TextColor(t.TextMuted)
-					}
-				})
+					panel := composerPanel(c, 760)
+					panel.Children(func() {
+						ta := a.composerInput(c, &nc.Draft, nc.Engine).
+							Tooltip("Enter 创建并发送 · Shift+Enter 换行")
+						if nc.focus {
+							ta = ta.AutoFocus()
+							nc.focus = false
+						}
+						ta.OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								a.createSession()
+								return true
+							}
+							return false
+						})
 
-				if a.enginesLoading {
-					ui.Text(c, "正在检测本机的 agent…").FontSize(11).TextColor(t.TextMuted)
-				}
-				if a.enginesErr != "" {
-					ui.Text(c, a.enginesErr).FontSize(11).TextColor(t.Danger)
-				}
-				if nc.Err != "" {
-					ui.Text(c, nc.Err).FontSize(11).TextColor(t.Danger)
-				}
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(30).Children(func() {
+							a.newChatEngineChip(c, nc)
+							a.newChatModelChip(c, nc)
+							a.newChatEffortChip(c, nc)
+							ui.Spacer(c)
+							a.newChatSendButton(c, nc)
+						})
 
-				ta := ui.TextArea(c, &nc.Draft).Lines(3, 10).FillWidth().
-					Padding(8, 10).Background(a.colors(c).input).Border(1, t.Border).
-					Radius(12).Placeholder("第一条消息：发送后创建 session")
-				if nc.focus {
-					ta = ta.AutoFocus()
-					nc.focus = false
-				}
-				ta.OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEnter && k.Mods == 0 {
-						a.createSession()
-						return true
-					}
-					return false
-				})
+						// Where the conversation runs belongs in the input card,
+						// as a select beside the others rather than as form
+						// fields under it.
+						if nc.editingDir {
+							a.newChatDirEditor(c, nc)
+						} else {
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								a.newChatDirChip(c, nc)
+								a.newChatWorkspaceChip(c, nc)
+							})
+						}
 
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "发送后会把右侧切换到新 session").FontSize(10).TextColor(t.TextMuted)
-					ui.Spacer(c)
-					label := "创建并发送"
-					if nc.sending {
-						label = "创建中…"
-					}
-					canSend := !nc.sending && strings.TrimSpace(nc.Draft) != "" &&
-						(nc.workspacePath != "" || strings.TrimSpace(nc.Dir) != "")
-					if ui.PrimaryButton(c, label).Disabled(!canSend).Clicked() && canSend {
-						a.createSession()
-					}
+						if nc.Err != "" {
+							ui.Text(c, nc.Err).FontSize(11).TextColor(t.Danger)
+						}
+						if a.enginesLoading {
+							ui.Text(c, "正在检测本机的 agent…").FontSize(11).TextColor(t.TextMuted)
+						}
+						if a.enginesErr != "" {
+							ui.Text(c, a.enginesErr).FontSize(11).TextColor(t.Danger)
+						}
+					})
 				})
 			})
 		})
 	})
 }
 
-// newChatField labels one field above it.
-func (a *App) newChatField(c *ui.Context, label string, field func()) {
+// newChatSendButton is the card's round send action. It waits for a message
+// and a directory, as createSession does.
+func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 	t := c.Theme()
-	ui.Column(c).Gap(5).FillWidth().Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
-		field()
+	canSend := !nc.sending && strings.TrimSpace(nc.Draft) != "" &&
+		(nc.workspacePath != "" || strings.TrimSpace(nc.Dir) != "")
+	bg, fg := t.SurfaceHover, t.TextMuted
+	if canSend {
+		bg, fg = t.Text, t.Background
+	}
+	btn := ui.Row(c).Width(30).Height(30).Radius(15).
+		Justify(ui.Center).AlignItems(ui.Center).
+		Background(bg).Tooltip("创建并发送")
+	if canSend && btn.Hovered() {
+		btn.Background(t.Text.Mix(t.Background, 0.18))
+	}
+	btn.Children(func() {
+		ui.Icon(c, arrowUpMark).Size(14, 14).TextColor(fg)
 	})
+	if canSend && btn.Clicked() {
+		a.createSession()
+	}
 }
 
-// newChatEngineChip chooses the agent. Its menu names the installed CLIs, and
-// the choice is the engine ID the session starts with.
+// newChatEngineChip chooses the agent. Its panel names the installed CLIs,
+// and the choice is the engine ID the session starts with.
 func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
-	t := c.Theme()
 	label := "选择 agent"
 	if info, ok := a.engineInfo(nc.Engine); ok {
 		label = info.Name
 	}
-	chip := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 9).Radius(8).
-		Background(t.Surface).Border(1, t.Border).Tooltip("选择 agent")
-	if chip.Hovered() {
-		chip.Background(t.SurfaceHover)
+	opts := make([]pickOption, 0, len(a.engines))
+	for _, e := range a.engines {
+		opts = append(opts, pickOption{label: e.Name, value: e.ID, checked: e.ID == nc.Engine})
 	}
-	chip.Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(t.Text).SingleLine()
-		ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(t.TextMuted)
-	})
-	chip.Menu(func(m *ui.Menu) {
-		for _, e := range a.engines {
-			if m.Item(e.Name).Radio(e.ID == nc.Engine).Chosen() {
-				nc.Engine = e.ID
-			}
-		}
-	})
+	a.pickChip(c, "new-engine", label, "选择 agent", pickSpec{
+		min: 100, max: 200,
+		sections: []pickSection{{options: opts}},
+	}, func(v string) { nc.Engine = v; a.syncNewChat(nc) })
 }
 
 // newChatModelChip shows the model the first turn asks for. An empty choice is
-// the CLI's own default; the menu says which model that is when the catalog
-// knows it.
+// the CLI's own default, whose name is the row's note when the catalog knows
+// it; the panel is searchable like the conversation's model select.
 func (a *App) newChatModelChip(c *ui.Context, nc *newChatState) {
-	t := c.Theme()
 	info, _ := a.engineInfo(nc.Engine)
-	label := "模型 · 默认"
+	label := "默认"
 	if nc.Model != "" {
-		label = "模型 · " + nc.Model
+		label = nc.Model
 	} else if info.DefaultModel != "" {
-		label = "模型 · 默认（" + info.DefaultModel + "）"
+		label = "默认（" + info.DefaultModel + "）"
 	}
-	chip := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 9).Radius(8).
-		Background(t.Surface).Border(1, t.Border).Tooltip("选择模型")
-	if chip.Hovered() {
-		chip.Background(t.SurfaceHover)
+	opts := []pickOption{{label: "默认", value: "", note: info.DefaultModel, checked: nc.Model == ""}}
+	for _, model := range info.Models {
+		opts = append(opts, pickOption{label: model, value: model, checked: model == nc.Model})
 	}
-	chip.Children(func() {
-		ui.Icon(c, boltMark).Size(11, 11).TextColor(t.Accent)
-		ui.Text(c, label).FontSize(11).TextColor(t.Text).SingleLine()
-		ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(t.TextMuted)
-	})
-	chip.Menu(func(m *ui.Menu) {
-		if m.Item("默认").Radio(nc.Model == "").Chosen() {
-			nc.Model = ""
-		}
-		for _, model := range info.Models {
-			if m.Item(model).Radio(nc.Model == model).Chosen() {
-				nc.Model = model
-			}
-		}
-	})
+	a.pickChip(c, "new-model", label, "选择模型", pickSpec{
+		search: true, placeholder: "搜索模型", min: 180, max: 320,
+		sections: []pickSection{{options: opts}},
+	}, func(v string) { nc.Model = v })
 }
 
 // newChatEffortChip chooses the reasoning effort; an engine without efforts
@@ -286,35 +308,103 @@ func (a *App) newChatEffortChip(c *ui.Context, nc *newChatState) {
 	if !ok || len(info.Efforts) == 0 {
 		return
 	}
-	t := c.Theme()
-	label := "推理强度 · 默认"
+	label := "默认"
 	if nc.Effort != "" {
-		label = "推理强度 · " + effortLabel(nc.Effort)
+		label = effortLabel(nc.Effort)
 	}
-	chip := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(4, 9).Radius(8).
-		Background(t.Surface).Border(1, t.Border).Tooltip("选择推理强度")
-	if chip.Hovered() {
-		chip.Background(t.SurfaceHover)
+	opts := []pickOption{{label: "默认", value: "", checked: nc.Effort == ""}}
+	for _, level := range info.Efforts {
+		opts = append(opts, pickOption{
+			label: effortLabel(level), value: level, checked: level == nc.Effort,
+		})
 	}
-	chip.Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(t.Text).SingleLine()
-		ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(t.TextMuted)
-	})
-	chip.Menu(func(m *ui.Menu) {
-		if m.Item("默认").Radio(nc.Effort == "").Chosen() {
-			nc.Effort = ""
-		}
-		for _, level := range info.Efforts {
-			if m.Item(effortLabel(level)).Radio(nc.Effort == level).Chosen() {
-				nc.Effort = level
+	a.pickChip(c, "new-effort", label, "推理强度："+label, pickSpec{
+		min: 84, max: 160,
+		sections: []pickSection{{options: opts}},
+	}, func(v string) { nc.Effort = v })
+}
+
+// newChatDirChip is where the conversation runs. It is a select like the
+// model and the agent, with the typed path reachable from the same menu.
+func (a *App) newChatDirChip(c *ui.Context, nc *newChatState) {
+	dir := strings.TrimSpace(nc.Dir)
+	label, tip := "选择目录", "选择会话将要运行的目录"
+	if dir != "" {
+		label, tip = filepath.Base(dir), shortPath(dir)
+	}
+	options := a.directoryOptions()
+	if dir != "" && !contains(options, filepath.Clean(dir)) {
+		options = append([]string{filepath.Clean(dir)}, options...)
+	}
+	opts := make([]pickOption, 0, len(options))
+	for _, path := range options {
+		opts = append(opts, pickOption{
+			label: shortPath(path), value: path, tip: path,
+			checked: dir != "" && filepath.Clean(path) == filepath.Clean(dir),
+		})
+	}
+	a.pickChip(c, "dir", label, tip, pickSpec{
+		min: 140, max: 460,
+		sections: []pickSection{{options: opts}},
+		actions:  []pickAction{{label: "输入路径…", run: func() { nc.editingDir = true }}},
+	}, func(v string) { nc.Dir = v; a.syncNewChat(nc) })
+}
+
+// newChatDirEditor replaces the directory select with a path field, for a
+// directory that has no session and is not a registered workspace yet.
+func (a *App) newChatDirEditor(c *ui.Context, nc *newChatState) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		input := ui.TextInput(c, &nc.Dir).Grow(1).Padding(4, 8).Radius(7).
+			Border(1, t.Border).Background(t.Surface).
+			Placeholder("目录路径，如 ~/src/project").AutoFocus()
+		input.OnTextKey(func(k ui.TextKey) bool {
+			switch k.Key {
+			case ui.KeyEnter:
+				nc.editingDir = false
+				a.syncNewChat(nc)
+				return true
+			case ui.KeyEscape:
+				nc.editingDir = false
+				return true
 			}
+			return false
+		})
+		if ui.Text(c, "完成").FontSize(10.5).TextColor(t.Text).
+			Padding(4, 10).Radius(7).Background(t.SurfaceHover).Clicked() {
+			nc.editingDir = false
+			a.syncNewChat(nc)
 		}
 	})
 }
 
+// newChatWorkspaceChip chooses a workspace; a machine with none shows no chip,
+// because the directory select already answers where the session runs.
+func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) {
+	if len(a.workspaces) == 0 {
+		return
+	}
+	label := "选择 workspace"
+	if ws := strings.TrimSpace(nc.Workspace); ws != "" && ws != noWorkspace {
+		label = ws
+	}
+	opts := make([]pickOption, 0, len(a.workspaceOptions()))
+	for _, ws := range a.workspaceOptions() {
+		opts = append(opts, pickOption{label: ws, value: ws, checked: ws == nc.Workspace})
+	}
+	a.pickChip(c, "workspace", label, "选择 workspace；选后目录随之切换", pickSpec{
+		min: 140, max: 260,
+		sections: []pickSection{{options: opts}},
+	}, func(v string) {
+		nc.Workspace = v
+		nc.editingDir = false
+		a.syncNewChat(nc)
+	})
+}
+
 // directoryOptions are the directories this machine has sessions in, plus the
-// registered workspaces' paths. The combobox filters them as the user types;
-// a path that is not listed can still be typed.
+// registered workspaces' paths. The menu lists them; a path that is not
+// listed can still be typed.
 func (a *App) directoryOptions() []string {
 	set := map[string]bool{}
 	for _, s := range a.sessions {

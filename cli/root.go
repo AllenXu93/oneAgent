@@ -32,6 +32,7 @@ func newRoot(opts *options) *cobra.Command {
 		cliCommand(opts),
 		daemonCommand(opts),
 		syncCommand(opts),
+		serveCommand(opts),
 		pricingCommand(opts),
 		costCommand(opts),
 		versionCommand(),
