@@ -559,10 +559,16 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 		more.Children(func() {
 			ui.Icon(c, moreMark).Size(13, 13).TextColor(t.TextMuted)
 		})
-		if n.Path != "" && !nodeRemote(n) {
+		if n.Path != "" && (nodeMachine(n) != "" || !nodeRemote(n)) {
+			open := func() { a.openNewChat(n.Path) }
+			tip := "新对话"
+			if machine := nodeMachine(n); machine != "" {
+				open = func() { a.openNewChatMachine(n.Path, machine) }
+				tip = "在 " + machine + " 新对话"
+			}
 			add := ui.Row(c).Width(20).Height(20).Radius(5).
-				Justify(ui.Center).AlignItems(ui.Center).Tooltip("新对话").
-				OnClick(func() { a.openNewChat(n.Path) })
+				Justify(ui.Center).AlignItems(ui.Center).Tooltip(tip).
+				OnClick(open)
 			if add.Hovered() {
 				add.Background(t.SurfaceHover)
 			}
@@ -578,36 +584,58 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 // directoryMenu fills the actions a directory row offers, from both its
 // right-click menu and its "…" button.
 func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) {
-	// A workspace belongs to one machine's registry, so a directory that only
-	// holds another machine's sessions cannot be registered here, nor start a
-	// conversation in this window.
-	if n.Path != "" && !nodeRemote(n) {
-		if m.Item("新对话").Chosen() {
-			a.openNewChat(n.Path)
-		}
-		m.Separator()
-		if ws == "" {
-			if m.Item("设为 workspace…").Chosen() {
-				a.beginWorkspaceCreate(n.Path)
+	if n.Path != "" {
+		if machine := nodeMachine(n); machine != "" {
+			// A remote directory can start a conversation there, through the
+			// same command queue that carries messages.
+			if m.Item("在 " + machine + " 新对话").Chosen() {
+				a.openNewChatMachine(n.Path, machine)
+			}
+			if m.Item("复制路径").Chosen() {
+				copyText(n.Path)
+			}
+			if len(keys) > 0 {
+				m.Separator()
+			}
+		} else if nodeRemote(n) {
+			// Remote rows from more than one machine share this path; there is
+			// no single machine a new conversation could run on.
+			if m.Item("复制路径").Chosen() {
+				copyText(n.Path)
+			}
+			if len(keys) > 0 {
+				m.Separator()
 			}
 		} else {
-			if m.Item("重命名 workspace…").Chosen() {
-				a.beginWorkspaceRename(ws)
+			// A workspace belongs to one machine's registry, so only a local
+			// directory is registered or found in the Finder.
+			if m.Item("新对话").Chosen() {
+				a.openNewChat(n.Path)
 			}
 			m.Separator()
-			if m.Item("取消 workspace").Chosen() {
-				a.removeWorkspace(ws)
+			if ws == "" {
+				if m.Item("设为 workspace…").Chosen() {
+					a.beginWorkspaceCreate(n.Path)
+				}
+			} else {
+				if m.Item("重命名 workspace…").Chosen() {
+					a.beginWorkspaceRename(ws)
+				}
+				m.Separator()
+				if m.Item("取消 workspace").Chosen() {
+					a.removeWorkspace(ws)
+				}
 			}
-		}
-		m.Separator()
-		if m.Item("复制路径").Chosen() {
-			copyText(n.Path)
-		}
-		if m.Item("在 Finder 中显示").Chosen() {
-			revealPath(n.Path)
-		}
-		if len(keys) > 0 {
 			m.Separator()
+			if m.Item("复制路径").Chosen() {
+				copyText(n.Path)
+			}
+			if m.Item("在 Finder 中显示").Chosen() {
+				revealPath(n.Path)
+			}
+			if len(keys) > 0 {
+				m.Separator()
+			}
 		}
 	}
 	// A finished project's whole folder is often ready to put away at once.

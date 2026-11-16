@@ -1,0 +1,47 @@
+import { Stack } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
+import { View } from 'react-native'
+import { SafeAreaProvider } from 'react-native-safe-area-context'
+
+import { AuthProvider, useAuth } from '@/lib/auth'
+import { useTheme } from '@/lib/theme'
+
+export default function RootLayout() {
+  return (
+    <SafeAreaProvider>
+      <AuthProvider>
+        <RootNavigator />
+      </AuthProvider>
+    </SafeAreaProvider>
+  )
+}
+
+function RootNavigator() {
+  const { c, scheme } = useTheme()
+  const { ready } = useAuth()
+
+  if (!ready) {
+    return <View style={{ flex: 1, backgroundColor: c.canvas }} />
+  }
+
+  return (
+    <>
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: c.canvas },
+          animation: 'slide_from_right',
+        }}
+      >
+        <Stack.Screen name="index" />
+        <Stack.Screen name="session" />
+        <Stack.Screen
+          name="new"
+          options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
+        />
+        <Stack.Screen name="settings" />
+      </Stack>
+    </>
+  )
+}

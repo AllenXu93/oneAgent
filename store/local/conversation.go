@@ -114,6 +114,27 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 		for _, identity := range sources {
 			previous[identity] = true
 		}
+		// An active session republishes the same thousands of events after each
+		// new line. Read the stored payloads once and write only what changed,
+		// instead of issuing one UPDATE per event in the transaction.
+		stored := make(map[string]string, len(previous))
+		eventRows, err := tx.QueryContext(ctx, `SELECT identity, event FROM conversation_events WHERE conversation = ?`, id)
+		if err != nil {
+			return err
+		}
+		for eventRows.Next() {
+			var identity, payload string
+			if err = eventRows.Scan(&identity, &payload); err != nil {
+				_ = eventRows.Close()
+				return err
+			}
+			stored[identity] = payload
+		}
+		err = eventRows.Err()
+		_ = eventRows.Close()
+		if err != nil {
+			return err
+		}
 		visible := make(map[string]bool, len(events))
 		for _, item := range events {
 			identity := ""
@@ -129,14 +150,15 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			}
 			if identity == "" {
 				identity = item.Sources[0]
-				_, err = tx.ExecContext(ctx, `INSERT INTO conversation_events (conversation, identity, event)
-					VALUES (?, ?, ?)`, id, identity, string(payload))
-			} else {
-				_, err = tx.ExecContext(ctx, `UPDATE conversation_events SET event = ?
-					WHERE conversation = ? AND identity = ? AND event <> ?`, string(payload), id, identity, string(payload))
-			}
-			if err != nil {
-				return err
+				if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_events (conversation, identity, event)
+					VALUES (?, ?, ?)`, id, identity, string(payload)); err != nil {
+					return err
+				}
+			} else if old, ok := stored[identity]; !ok || old != string(payload) {
+				if _, err = tx.ExecContext(ctx, `UPDATE conversation_events SET event = ?
+					WHERE conversation = ? AND identity = ?`, string(payload), id, identity); err != nil {
+					return err
+				}
 			}
 			visible[identity] = true
 			for _, source := range item.Sources {

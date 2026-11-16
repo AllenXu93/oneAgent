@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,8 @@ import (
 const FileName = "workspaces.json"
 
 // Version is the format of the registry file. A reader refuses a higher one.
-const Version = 1
+// Version 2 added the cross-machine ID; a version 1 file is upgraded when read.
+const Version = 2
 
 // Kinds of workspace.
 const (
@@ -33,7 +35,14 @@ const (
 // for a git workspace it is the repository (or worktree) root. Repo is the main
 // repository root shared by every worktree, so sessions in another worktree still
 // belong to this workspace.
+//
+// ID is the workspace's identity across machines, independent of Path. A git
+// workspace defaults to the repository's remote, so two checkouts at different
+// paths are one workspace; anything else defaults to the name, which makes the
+// same name on two machines one workspace. CreateWithID overrides it for a name
+// that should not be inferred.
 type Workspace struct {
+	ID      string    `json:"id"`
 	Name    string    `json:"name"`
 	Path    string    `json:"path"`
 	Kind    string    `json:"kind"`
@@ -70,6 +79,20 @@ func Open(stateDir string) (*Registry, error) {
 		return nil, fmt.Errorf("workspace file version %d is newer than this oneagent supports (%d)", saved.Version, Version)
 	}
 	r.entries = saved.Workspaces
+	// Version 1 had no ID. Give those entries the ID they would get today and
+	// write the file once, so every later read and upload agrees.
+	migrated := false
+	for i := range r.entries {
+		if strings.TrimSpace(r.entries[i].ID) == "" {
+			r.entries[i].ID = defaultID(r.entries[i])
+			migrated = true
+		}
+	}
+	if migrated {
+		if err = r.save(); err != nil {
+			return nil, err
+		}
+	}
 	return r, nil
 }
 
@@ -92,8 +115,15 @@ func (r *Registry) Get(name string) (Workspace, error) {
 
 // Create registers name at path. A path inside a git repository becomes a git
 // workspace: Path is the repository root and Repo the main root shared by worktrees.
-// An empty path means the current directory.
+// An empty path means the current directory. The ID is inferred from the repository
+// remote, or from the name when there is no remote.
 func (r *Registry) Create(name, path string) (Workspace, error) {
+	return r.CreateWithID(name, path, "")
+}
+
+// CreateWithID registers name at path with an explicit cross-machine ID. An empty
+// id asks for the inferred one, which is what Create does.
+func (r *Registry) CreateWithID(name, path, id string) (Workspace, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Workspace{}, errors.New("workspace name cannot be empty")
@@ -125,6 +155,13 @@ func (r *Registry) Create(name, path string) (Workspace, error) {
 	}
 	w := inspect(abs)
 	w.Name = name
+	w.ID = strings.TrimSpace(id)
+	if w.ID == "" {
+		w.ID = defaultID(w)
+	}
+	if err = checkID(w.ID); err != nil {
+		return Workspace{}, err
+	}
 	w.Created = time.Now().UTC()
 	for _, existing := range r.entries {
 		if existing.Kind == KindGit && w.Kind == KindGit && existing.Repo != "" && existing.Repo == w.Repo {
@@ -133,6 +170,9 @@ func (r *Registry) Create(name, path string) (Workspace, error) {
 		if existing.Path == w.Path {
 			return Workspace{}, fmt.Errorf("%s is already workspace %q", w.Path, existing.Name)
 		}
+		if existing.ID == w.ID {
+			return Workspace{}, fmt.Errorf("workspace id %q is already used by %q", w.ID, existing.Name)
+		}
 	}
 	r.entries = append(r.entries, w)
 	if err = r.save(); err != nil {
@@ -140,6 +180,14 @@ func (r *Registry) Create(name, path string) (Workspace, error) {
 		return Workspace{}, err
 	}
 	return w, nil
+}
+
+// ID returns the cross-machine ID registered for name, or the empty string.
+func (r *Registry) ID(name string) string {
+	if w, err := r.Get(name); err == nil {
+		return w.ID
+	}
+	return ""
 }
 
 // Rename changes a workspace's name, keeping its directory and kind. Sessions
@@ -198,11 +246,18 @@ type Resolver struct {
 	// calls can run on several goroutines (the window polls while it sends).
 	mu    sync.Mutex
 	names map[string]string
+	// ids maps a name to its cross-machine ID. It is built once and never
+	// changed, so it needs no lock of its own.
+	ids map[string]string
 }
 
 // Resolver returns a resolver over the registry.
 func (r *Registry) Resolver() *Resolver {
-	return &Resolver{registry: r, names: map[string]string{}}
+	ids := make(map[string]string, len(r.entries))
+	for _, w := range r.entries {
+		ids[w.Name] = w.ID
+	}
+	return &Resolver{registry: r, names: map[string]string{}, ids: ids}
 }
 
 // Name returns the workspace of cwd, or the empty string.
@@ -231,6 +286,12 @@ func (r *Resolver) Name(cwd string) string {
 	name := r.registry.resolveUncached(physical)
 	r.names[physical], r.names[cleaned] = name, name
 	return name
+}
+
+// ID returns the cross-machine ID of the workspace holding cwd, or the empty
+// string when no workspace does.
+func (r *Resolver) ID(cwd string) string {
+	return r.ids[r.Name(cwd)]
 }
 
 func (r *Registry) resolveUncached(cwd string) string {
@@ -355,6 +416,94 @@ func inspect(path string) Workspace {
 		w.Repo = filepath.Clean(filepath.Dir(common))
 	}
 	return w
+}
+
+// defaultID is the ID a workspace gets when none is given: the repository's
+// remote for a git workspace, and the name otherwise. A remote is the same in
+// every checkout and on every machine; a name is the user's own label, so using
+// it means the same label on two machines is one workspace.
+func defaultID(w Workspace) string {
+	if w.Kind == KindGit {
+		if remote := gitRemote(w.Path); remote != "" {
+			return "git:" + remote
+		}
+	}
+	return "name:" + strings.TrimSpace(w.Name)
+}
+
+// checkID rejects an ID that cannot be addressed from a URL or compared without
+// confusion.
+func checkID(id string) error {
+	if id == "" {
+		return errors.New("workspace id cannot be empty")
+	}
+	if strings.ContainsAny(id, " \t\r\n") {
+		return fmt.Errorf("workspace id %q cannot contain whitespace", id)
+	}
+	return nil
+}
+
+// gitRemote returns the first configured remote in a normalized form. origin is
+// preferred, so a machine with several remotes still agrees with the others.
+func gitRemote(path string) string {
+	if out, err := gitOutput(path, "remote", "get-url", "origin"); err == nil {
+		if remote := normalizeRemote(out); remote != "" {
+			return remote
+		}
+	}
+	out, err := gitOutput(path, "remote")
+	if err != nil {
+		return ""
+	}
+	for _, name := range strings.Fields(out) {
+		url, err := gitOutput(path, "remote", "get-url", name)
+		if err != nil {
+			continue
+		}
+		if remote := normalizeRemote(url); remote != "" {
+			return remote
+		}
+	}
+	return ""
+}
+
+// normalizeRemote turns the ways git writes a repository's address into one
+// value: host and path, without a scheme, user, port, leading slash or .git
+// suffix. An https clone, an ssh clone and a scp-like address of the same
+// repository therefore match.
+func normalizeRemote(remote string) string {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		return ""
+	}
+	var host, repoPath string
+	if strings.Contains(remote, "://") {
+		parsed, err := url.Parse(remote)
+		if err != nil {
+			return ""
+		}
+		if parsed.Scheme == "file" {
+			return "file:" + strings.TrimSuffix(filepath.Clean(parsed.Path), ".git")
+		}
+		host, repoPath = parsed.Hostname(), parsed.Path
+	} else if i := strings.IndexByte(remote, ':'); i > 0 {
+		// The scp-like form, [user@]host:path. A Windows drive letter is not
+		// relevant here: this package builds on darwin and linux only.
+		host, repoPath = remote[:i], remote[i+1:]
+		if at := strings.LastIndexByte(host, '@'); at >= 0 {
+			host = host[at+1:]
+		}
+	} else {
+		return "file:" + strings.TrimSuffix(filepath.Clean(remote), ".git")
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	repoPath = strings.Trim(strings.TrimSpace(repoPath), "/")
+	repoPath = strings.TrimSuffix(repoPath, ".git")
+	repoPath = strings.Trim(repoPath, "/")
+	if host == "" || repoPath == "" {
+		return ""
+	}
+	return host + "/" + repoPath
 }
 
 // repoRoot returns the main repository root of cwd, or the empty string when cwd is

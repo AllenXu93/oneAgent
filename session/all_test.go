@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/store"
@@ -41,6 +42,33 @@ func TestResolverIsReusedUntilTheRegistryChanges(t *testing.T) {
 	}
 	if r3 := m.resolverFor(changed); r3 == r1 {
 		t.Fatal("a new workspace kept the stale resolver cache")
+	}
+}
+
+// A managed session lives in this machine's state directory even when its record
+// was written under an older machine name. Treating it as another machine's
+// session made a reader without a shared database open it and fail.
+func TestListMergedTreatsManagedSessionsAsLocal(t *testing.T) {
+	m, err := NewManager(Options{
+		StateDir: filepath.Join(t.TempDir(), "state"),
+		Config:   config.Config{Machine: "mac"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := Session{
+		Machine: "old-host", Origin: originManaged, Engine: "claude", CWD: "/work",
+		Status: StatusInProgress, Phase: PhaseStarting,
+	}
+	if err = createSession(m.root, &stale); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := m.ListMerged(context.Background(), memstore.New(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Machine != "mac" {
+		t.Fatalf("rows = %+v, want one row on mac", got)
 	}
 }
 
@@ -182,7 +210,7 @@ func TestMergeDropsTheCollectedReason(t *testing.T) {
 	collected := store.Session{
 		Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: "n1"}, Status: store.StatusIncomplete, IncompleteReason: "interrupted",
 	}
-	got := mergeManaged([]store.Session{collected}, []Session{{ID: "x", Engine: "claude", NativeID: "n1", Status: StatusCompleted}})
+	got := mergeManaged([]store.Session{collected}, []Session{{ID: "x", Engine: "claude", NativeID: "n1", Status: StatusCompleted}}, "")
 	if len(got) != 1 || got[0].Status != StatusCompleted || got[0].IncompleteReason != "" {
 		t.Fatalf("merged = %+v", got)
 	}
@@ -326,12 +354,12 @@ func TestMergedBusyAttemptKeepsNativeConversationActive(t *testing.T) {
 		ID: "managed", Engine: "codex", NativeID: "thread",
 		Status: StatusIncomplete, IncompleteReason: store.ReasonBusy, Updated: now,
 	}
-	rows := mergeManaged([]store.Session{native}, []Session{run})
+	rows := mergeManaged([]store.Session{native}, []Session{run}, "")
 	if len(rows) != 1 || !rows[0].IsActive() || rows[0].Status != StatusInProgress {
 		t.Fatalf("live native session disappeared from the active list: %+v", rows)
 	}
 	native.Updated = now.Add(-2 * store.ActiveWindow)
-	rows = mergeManaged([]store.Session{native}, []Session{run})
+	rows = mergeManaged([]store.Session{native}, []Session{run}, "")
 	if rows[0].IsActive() || rows[0].IncompleteReason != store.ReasonBusy {
 		t.Fatalf("stale native session was treated as active: %+v", rows)
 	}

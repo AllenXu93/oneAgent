@@ -290,6 +290,18 @@ func (a *App) archivedCount() int {
 // nodeRemote reports whether every session under a directory lives on another
 // machine. Registering such a directory as a workspace would name a path this
 // machine cannot open.
+// nodeMachine names the remote machine a directory row belongs to, or the
+// machine of a remote session row. Empty for a local or mixed row.
+func nodeMachine(n *tree.Node) string {
+	if n.Session != nil {
+		if n.Session.Remote {
+			return n.Session.Machine
+		}
+		return ""
+	}
+	return n.Machine
+}
+
 func nodeRemote(n *tree.Node) bool {
 	if n.Session != nil {
 		return n.Session.Remote

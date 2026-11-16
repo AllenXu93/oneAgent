@@ -2,13 +2,15 @@ package source
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/store/local"
 )
 
 // TestUnreadIsDecidedWhenTheTurnEnds: a running session's streaming updates
@@ -40,7 +42,7 @@ func TestUnreadIsDecidedWhenTheTurnEnds(t *testing.T) {
 	}
 }
 
-// TestUnreadIgnoresTheTailOfTheTurnAlreadyRead: a collector writes the last
+// TestUnreadIgnoresTheTailOfTheTurnAlreadyRead: a daemon writes the last
 // events of a turn moments after the window marked it read; that is the same
 // turn, while a genuinely later message is still unread.
 func TestUnreadIgnoresTheTailOfTheTurnAlreadyRead(t *testing.T) {
@@ -60,53 +62,6 @@ func TestUnreadIgnoresTheTailOfTheTurnAlreadyRead(t *testing.T) {
 	s.applyPrefs(&next)
 	if !next.Unread {
 		t.Fatal("a message after the read mark is unread")
-	}
-}
-
-// TestSetArchivedWritesTheLocalStore: the desktop's archive is the CLI's
-// archive for a collected session, not just a window preference.
-func TestSetArchivedWritesTheLocalStore(t *testing.T) {
-	db, err := local.Open(t.TempDir(), "mac")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx := context.Background()
-	now := time.Now().UTC()
-	key := local.Key{Engine: "claude", NativeID: "n1"}
-	err = db.Commit(ctx, key, local.Step{
-		Path: "one.jsonl", Offset: 1, Complete: true, Updated: now,
-		Meta: engine.SessionMeta{CWD: "/repo"},
-		Events: []store.Event{{Offset: 1, Index: 0, Event: engine.Event{
-			Time: now, Type: engine.TypeUser, Text: "hi",
-		}}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &Sessions{local: db}
-	s.routes = map[string]route{"c:claude:n1": {kind: routeLocal, engine: "claude", native: "n1"}}
-
-	if err := s.SetArchived(ctx, "c:claude:n1", true); err != nil {
-		t.Fatal(err)
-	}
-	row, err := db.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "n1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !row.Archived {
-		t.Fatal("the local store was not archived")
-	}
-
-	if err := s.SetArchived(ctx, "c:claude:n1", false); err != nil {
-		t.Fatal(err)
-	}
-	row, err = db.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "n1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row.Archived {
-		t.Fatal("the local store was not unarchived")
 	}
 }
 
@@ -172,174 +127,249 @@ func TestMapRowFallsBackToTheDirectoryAsTitle(t *testing.T) {
 	}
 }
 
-// TestCorrectActivityUsesTheNewestEvent stands in for a CLI that touches its
-// session file long after the last message: the list must show the message
-// time, not the file time, and leave a session with no events alone.
-func TestCorrectActivityUsesTheNewestEvent(t *testing.T) {
-	db, err := local.Open(t.TempDir(), "mac")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	now := time.Now().UTC()
-	spoke := now.Add(-72 * time.Hour)
-	key := local.Key{Engine: "claude", NativeID: "n1"}
-	err = db.Commit(context.Background(), key, local.Step{
-		Path: "one.jsonl", Offset: 10, Complete: true,
-		Updated: now, // the file was touched now
-		Events: []store.Event{
-			{Offset: 1, Index: 0, Event: engine.Event{Time: spoke, Type: engine.TypeUser, Text: "hi"}},
-			{Offset: 2, Index: 0, Event: engine.Event{Time: spoke.Add(time.Minute), Type: engine.TypeAssistant, Text: "ok"}},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rows := []store.Session{
-		{Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"}, Updated: now},
-		{Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n2"}, Updated: now},
-	}
-	s := &Sessions{local: db}
-	s.correctActivity(context.Background(), rows)
-
-	if want := spoke.Add(time.Minute); !rows[0].Updated.Equal(want) {
-		t.Fatalf("updated = %v, want the last event at %v", rows[0].Updated, want)
-	}
-	if !rows[1].Updated.Equal(now) {
-		t.Fatalf("a session without events kept %v, want %v", rows[1].Updated, now)
-	}
+// fakeDaemon is the local daemon API with canned answers. It records what the
+// window asked for, so the tests can check the request as well as the reply.
+type fakeDaemon struct {
+	list      daemon.FleetList
+	engines   []daemon.FleetEngine
+	last      []daemon.FleetEventTime
+	lastKeys  []daemon.FleetEventKey
+	newResult daemon.FleetSendResult
+	send      daemon.FleetSend
+	newReq    daemon.FleetNewSession
+	archived  []bool
+	readKey   string
+	err       error
 }
 
-// TestUnreadUsesStoredEventsNotTheFileTime: a session file can be touched for
-// metadata long after its last message and after the window marked the session
-// read. When the row is older than correctActivity's lookback, the unread check
-// must still trust the events, or the dot never goes away.
-func TestUnreadUsesStoredEventsNotTheFileTime(t *testing.T) {
-	db, err := local.Open(t.TempDir(), "mac")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx := context.Background()
+func (f *fakeDaemon) List(context.Context) (daemon.FleetList, error) { return f.list, f.err }
 
-	now := time.Now().UTC()
-	read := now.Add(-60 * 24 * time.Hour)
-	touched := read.Add(3 * time.Hour)
-	commit := func(id string, updated time.Time, events ...time.Time) {
-		step := local.Step{Path: id + ".jsonl", Offset: 10, Complete: true, Updated: updated}
-		for i, at := range events {
-			step.Events = append(step.Events, store.Event{Offset: int64(i + 1), Event: engine.Event{
-				Time: at, Type: engine.TypeAssistant, Text: "ok",
-			}})
-		}
-		if err := db.Commit(ctx, local.Key{Engine: "codex", NativeID: id}, step); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The last event is the one the window read; only the file moved later.
-	commit("read", touched, read.Add(-time.Minute))
-	// A real message came after the read mark, then the file moved again.
-	commit("new", touched, read.Add(time.Minute))
-	// No stored events: the file time is all there is and stays unread.
+func (f *fakeDaemon) Read(context.Context, daemon.ConversationRead) (store.Transcript, error) {
+	return store.Transcript{}, f.err
+}
 
-	s := &Sessions{local: db, prefs: uiPrefs{
-		Initialized: true,
-		ReadAt: map[string]time.Time{
-			"c:codex:read": read,
-			"c:codex:new":  read,
-			"c:codex:none": read,
+func (f *fakeDaemon) Follow(context.Context, daemon.ConversationFollow, func(daemon.ConversationUpdate) error) error {
+	return f.err
+}
+
+func (f *fakeDaemon) ReadSession(_ context.Context, key string) (store.Transcript, error) {
+	f.readKey = key
+	return store.Transcript{Events: []engine.Event{{Type: engine.TypeAssistant, Text: "remote"}}}, f.err
+}
+
+func (f *fakeDaemon) LastEvents(_ context.Context, keys []daemon.FleetEventKey) ([]daemon.FleetEventTime, error) {
+	f.lastKeys = keys
+	return f.last, f.err
+}
+
+func (f *fakeDaemon) EnginesFor(context.Context, string) ([]daemon.FleetEngine, error) {
+	return f.engines, f.err
+}
+
+func (f *fakeDaemon) NewSession(_ context.Context, p daemon.FleetNewSession) (daemon.FleetSendResult, error) {
+	f.newReq = p
+	return f.newResult, f.err
+}
+
+func (f *fakeDaemon) Send(_ context.Context, p daemon.FleetSend) (daemon.FleetSendResult, error) {
+	f.send = p
+	return f.newResult, f.err
+}
+
+func (f *fakeDaemon) Steer(context.Context, string, string) (daemon.FleetSendResult, error) {
+	return f.newResult, f.err
+}
+
+func (f *fakeDaemon) RemoveQueued(context.Context, string, string) error { return f.err }
+func (f *fakeDaemon) CancelTurn(context.Context, string, string) error   { return f.err }
+func (f *fakeDaemon) Fork(context.Context, string, string) (daemon.FleetSendResult, error) {
+	return f.newResult, f.err
+}
+
+func (f *fakeDaemon) Archive(_ context.Context, _ string, archived bool) error {
+	f.archived = append(f.archived, archived)
+	return f.err
+}
+
+func (f *fakeDaemon) Rename(context.Context, string, string) error { return f.err }
+
+func (f *fakeDaemon) AttachInfo(context.Context, string) (daemon.FleetAttach, error) {
+	return daemon.FleetAttach{}, f.err
+}
+
+func (f *fakeDaemon) Workspaces(context.Context) ([]daemon.FleetWorkspace, error) {
+	return nil, f.err
+}
+
+func (f *fakeDaemon) CreateWorkspace(context.Context, string, string) error { return f.err }
+func (f *fakeDaemon) RenameWorkspace(context.Context, string, string) error { return f.err }
+func (f *fakeDaemon) RemoveWorkspace(context.Context, string) error         { return f.err }
+func (f *fakeDaemon) Close()                                                {}
+
+func TestListUsesTheDaemonRowsAndKeys(t *testing.T) {
+	now := time.Now()
+	d := &fakeDaemon{list: daemon.FleetList{
+		Status: "本机 · mac · 网关",
+		Rows: []daemon.FleetRow{
+			{Key: "m1", Session: store.Session{
+				Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"},
+				ManagedID: "m1", Title: "local", CWD: "/repo", Updated: now, Status: store.StatusCompleted,
+			}},
+			{Key: "r:linux:codex:n2", Session: store.Session{
+				Ref: store.Ref{Machine: "linux", Engine: "codex", NativeID: "n2"},
+				Title: "remote", CWD: "/srv", Updated: now.Add(-time.Minute), Status: store.StatusCompleted,
+			}},
 		},
 	}}
-	routes := map[string]route{
-		"c:codex:read": {kind: routeLocal, engine: "codex", native: "read"},
-		"c:codex:new":  {kind: routeLocal, engine: "codex", native: "new"},
-		"c:codex:none": {kind: routeLocal, engine: "codex", native: "none"},
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d,
+		prefs: uiPrefs{Initialized: true, ReadAt: map[string]time.Time{}},
 	}
-	rows := []model.Session{
-		{Key: "c:codex:read", Engine: "codex", Updated: touched},
-		{Key: "c:codex:new", Engine: "codex", Updated: touched},
-		{Key: "c:codex:none", Engine: "codex", Updated: touched},
-	}
-	for i := range rows {
-		s.applyPrefs(&rows[i])
-	}
-
-	s.correctUnread(ctx, rows, routes)
-
-	if rows[0].Unread {
-		t.Fatal("a metadata rewrite did not make the session unread")
-	}
-	if want := read.Add(-time.Minute); !rows[0].Updated.Equal(want) {
-		t.Fatalf("read row updated = %v, want its last event %v", rows[0].Updated, want)
-	}
-	if !rows[1].Unread {
-		t.Fatal("a message after the read mark is unread")
-	}
-	if rows[2].Unread != true || !rows[2].Updated.Equal(touched) {
-		t.Fatalf("row without events = %+v, want the file time kept and unread", rows[2])
-	}
-}
-
-// TestNativeContinuationClearsAFailedStatus: a managed send can fail (or be
-// refused as busy) because another process owns the conversation, and that
-// process then keeps talking. The newer native event means the conversation went
-// on, so the row must not keep saying failed or busy.
-func TestNativeContinuationClearsAFailedStatus(t *testing.T) {
-	db, err := local.Open(t.TempDir(), "mac")
+	rows, err := s.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	ctx := context.Background()
-
-	now := time.Now().UTC()
-	failedAt := now.Add(-time.Hour)
-	continued := failedAt.Add(10 * time.Minute)
-	before := failedAt.Add(-10 * time.Minute)
-	commit := func(id string, at time.Time) {
-		err := db.Commit(ctx, local.Key{Engine: "codex", NativeID: id}, local.Step{
-			Path: id + ".jsonl", Offset: 1, Complete: true, Updated: at,
-			Events: []store.Event{{Offset: 1, Event: engine.Event{Time: at, Type: engine.TypeAssistant, Text: "ok"}}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+	if len(rows) != 2 || rows[0].Key != "m1" || rows[1].Key != "r:linux:codex:n2" {
+		t.Fatalf("rows = %+v", rows)
 	}
-	commit("continued", continued)
-	commit("before", before)
-	commit("busy", continued)
-	commit("timeout", continued)
-
-	rows := []store.Session{
-		{Ref: store.Ref{Engine: "codex", NativeID: "continued"}, ManagedID: "m1", Status: store.StatusFailed, State: "done", Updated: continued},
-		{Ref: store.Ref{Engine: "codex", NativeID: "before"}, ManagedID: "m2", Status: store.StatusFailed, State: "done", Updated: failedAt},
-		{Ref: store.Ref{Engine: "codex", NativeID: "none"}, ManagedID: "m3", Status: store.StatusFailed, State: "done", Updated: failedAt},
-		{Ref: store.Ref{Engine: "codex", NativeID: "busy"}, ManagedID: "m4", Status: store.StatusIncomplete, IncompleteReason: store.ReasonBusy, State: "done", Updated: continued},
-		{Ref: store.Ref{Engine: "codex", NativeID: "timeout"}, ManagedID: "m5", Status: store.StatusIncomplete, IncompleteReason: store.ReasonTimeout, State: "done", Updated: continued},
+	if !rows[1].Remote || rows[1].Machine != "linux" {
+		t.Fatalf("remote row = %+v", rows[1])
 	}
-	s := &Sessions{local: db}
-	s.followNativeAfterFailureAt(ctx, rows, func(id string) (time.Time, bool) {
-		return failedAt, id != ""
+	if got := s.Status(); got != "本机 · mac · 网关" {
+		t.Fatalf("status = %q", got)
+	}
+	if r, ok := s.route("m1"); !ok || r.kind != routeManaged || r.managed != "m1" {
+		t.Fatalf("route = %+v, ok = %v", r, ok)
+	}
+}
+
+func TestEnginesForConvertsTheDaemonCatalog(t *testing.T) {
+	d := &fakeDaemon{engines: []daemon.FleetEngine{{
+		ID: "claude", Name: "Claude Code", Models: []string{"m1", "m2"},
+		DefaultModel: "m1", Efforts: []string{"low", "high"},
+	}}}
+	s := &Sessions{cfg: config.Config{Machine: "mac"}, conversations: d, prefs: uiPrefs{}}
+	list, err := s.EnginesFor(context.Background(), "cloud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != "claude" || list[0].DefaultModel != "m1" ||
+		len(list[0].Models) != 2 || len(list[0].Efforts) != 2 {
+		t.Fatalf("engines = %+v", list)
+	}
+	if len(s.CachedEngines()) != 0 {
+		t.Fatal("another machine's catalog became this machine's cache")
+	}
+}
+
+func TestNewSessionSendsTheMachineAndKeepsTheRoute(t *testing.T) {
+	d := &fakeDaemon{newResult: daemon.FleetSendResult{
+		Key: "r:cloud:claude:n1", Mode: "started", ManagedID: "m1", Kind: "remote",
+	}}
+	s := &Sessions{cfg: config.Config{Machine: "mac"}, conversations: d, prefs: uiPrefs{}}
+	result, err := s.NewSession(context.Background(), NewSessionRequest{
+		Engine: "claude", Machine: "cloud", Dir: "/srv/cloud", Text: "hello", Model: "m1",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.newReq.Machine != "cloud" || d.newReq.Dir != "/srv/cloud" || d.newReq.Text != "hello" {
+		t.Fatalf("request = %+v", d.newReq)
+	}
+	if result.Key != "r:cloud:claude:n1" || result.ManagedID != "m1" {
+		t.Fatalf("result = %+v", result)
+	}
+	r, ok := s.route(result.Key)
+	if !ok || r.kind != routeRemote || r.managed != "m1" || r.native != "n1" {
+		t.Fatalf("route = %+v, ok = %v", r, ok)
+	}
+}
 
-	if rows[0].Status != store.StatusCompleted {
-		t.Fatalf("continued row status = %q, want completed", rows[0].Status)
+func TestSendLetsTheDaemonDecideAndUpdatesTheRoute(t *testing.T) {
+	d := &fakeDaemon{newResult: daemon.FleetSendResult{
+		Key: "c:claude:n1", Mode: "started", Kind: "managed", ManagedID: "m2",
+	}}
+	s := &Sessions{cfg: config.Config{Machine: "mac"}, conversations: d, prefs: uiPrefs{}}
+	s.routes = map[string]route{"c:claude:n1": {kind: routeLocal, engine: "claude", native: "n1"}}
+	result, err := s.Send(context.Background(), SendRequest{Key: "c:claude:n1", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !rows[0].Updated.Equal(continued) {
-		t.Fatalf("continued row updated = %v, want %v", rows[0].Updated, continued)
+	if d.send.Text != "hi" || result.Key != "c:claude:n1" {
+		t.Fatalf("send = %+v, result = %+v", d.send, result)
 	}
-	if rows[1].Status != store.StatusFailed || !rows[1].Updated.Equal(failedAt) {
-		t.Fatalf("event before the failure = %+v, want failed", rows[1])
+	r, _ := s.route("c:claude:n1")
+	if r.kind != routeManaged || r.managed != "m2" {
+		t.Fatalf("route = %+v", r)
 	}
-	if rows[2].Status != store.StatusFailed {
-		t.Fatalf("row without events status = %q, want failed", rows[2].Status)
+}
+
+func TestCorrectUnreadAsksTheDaemonForLocalEvents(t *testing.T) {
+	now := time.Now()
+	read := now.Add(-24 * time.Hour)
+	d := &fakeDaemon{last: []daemon.FleetEventTime{{Engine: "codex", NativeID: "n1", At: read}}}
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d,
+		prefs: uiPrefs{Initialized: true, ReadAt: map[string]time.Time{"c:codex:n1": read}},
 	}
-	if rows[3].Status != store.StatusCompleted || rows[3].IncompleteReason != "" {
-		t.Fatalf("busy row = %+v, want completed without a reason", rows[3])
+	rows := []model.Session{{Key: "c:codex:n1", Updated: now, Unread: true}}
+	routes := map[string]route{"c:codex:n1": {kind: routeLocal, engine: "codex", native: "n1"}}
+
+	s.correctUnread(context.Background(), rows, routes)
+
+	if len(d.lastKeys) != 1 || d.lastKeys[0].NativeID != "n1" {
+		t.Fatalf("asked for %+v", d.lastKeys)
 	}
-	if rows[4].Status != store.StatusIncomplete || rows[4].IncompleteReason != store.ReasonTimeout {
-		t.Fatalf("timeout row = %+v, want it left alone", rows[4])
+	if rows[0].Unread || !rows[0].Updated.Equal(read) {
+		t.Fatalf("row = %+v, want the event time and no unread dot", rows[0])
+	}
+}
+
+func TestArchiveFallsBackToPrefsOnlyForUnknownKeys(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d := &fakeDaemon{}
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d,
+		routes: map[string]route{"m1": {kind: routeManaged, managed: "m1"}},
+		prefs:  uiPrefs{Initialized: true},
+	}
+	if err := s.SetArchived(context.Background(), "m1", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.archived) != 1 || !d.archived[0] {
+		t.Fatalf("daemon archive = %+v", d.archived)
+	}
+	if err := s.SetArchived(context.Background(), "unknown", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.archived) != 1 {
+		t.Fatal("an unknown key was sent to the daemon")
+	}
+	if !s.prefs.Archived["unknown"] {
+		t.Fatal("the unknown key was not kept in prefs")
+	}
+}
+
+func TestEventsSendsRemoteKeysThroughTheDaemon(t *testing.T) {
+	d := &fakeDaemon{}
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d,
+		routes: map[string]route{"r:cloud:claude:n1": {kind: routeRemote, machine: "cloud"}},
+		prefs:  uiPrefs{},
+	}
+	events, err := s.Events(context.Background(), "r:cloud:claude:n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.readKey != "r:cloud:claude:n1" || len(events) != 1 || events[0].Text != "remote" {
+		t.Fatalf("read key = %q, events = %+v", d.readKey, events)
+	}
+}
+
+func TestDaemonErrorsReachTheWindow(t *testing.T) {
+	d := &fakeDaemon{err: errors.New("daemon is down")}
+	s := &Sessions{cfg: config.Config{Machine: "mac"}, conversations: d, prefs: uiPrefs{}}
+	if _, err := s.EnginesFor(context.Background(), ""); err == nil {
+		t.Fatal("a daemon error was hidden")
 	}
 }

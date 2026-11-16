@@ -1,0 +1,275 @@
+// Package gatewayclient reads and controls sessions through a oneagent
+// gateway, the same HTTP API the phone uses. A client needs a control token;
+// it never reaches the shared database.
+package gatewayclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+// Options configures a Client. URL is the gateway's base address; Token is a
+// control token. CA is an optional PEM file to trust in addition to the system
+// roots, for a gateway with a self-signed certificate.
+type Options struct {
+	URL   string
+	Token string
+	CA    string
+	// Client overrides the HTTP client. Nil builds one with a one-minute timeout,
+	// enough for a command the gateway waits on.
+	Client *http.Client
+}
+
+// Client is an HTTP client for the gateway's /v1 API.
+type Client struct {
+	base   string
+	token  string
+	client *http.Client
+}
+
+// Open validates the options and returns a Client. It makes no network request;
+// a broken gateway surfaces on the first List, Read or Dispatch.
+func Open(opts Options) (*Client, error) {
+	u, err := url.Parse(opts.URL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, fmt.Errorf("gateway: url must be an http or https address, got %q", opts.URL)
+	}
+	if opts.Token == "" {
+		return nil, errors.New("gateway: token is required")
+	}
+	client := opts.Client
+	if client == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if opts.CA != "" {
+			pem, err := os.ReadFile(opts.CA)
+			if err != nil {
+				return nil, fmt.Errorf("gateway: read ca: %w", err)
+			}
+			roots, err := x509.SystemCertPool()
+			if err != nil || roots == nil {
+				roots = x509.NewCertPool()
+			}
+			if !roots.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("gateway: %s holds no certificate", opts.CA)
+			}
+			transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		}
+		client = &http.Client{Transport: transport, Timeout: time.Minute}
+	}
+	return &Client{base: strings.TrimRight(opts.URL, "/"), token: opts.Token, client: client}, nil
+}
+
+// List returns the sessions the machines' daemons collected, newest first, and
+// how many matched before Limit. A zero Limit asks for all of them.
+func (c *Client) List(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error) {
+	values := url.Values{}
+	set := func(name, value string) {
+		if value != "" {
+			values.Set(name, value)
+		}
+	}
+	set("machine", q.Machine)
+	set("engine", q.Engine)
+	set("cwd", q.CWD)
+	set("workspace", q.Workspace)
+	set("workspace_id", q.WorkspaceID)
+	if q.Active {
+		values.Set("active", "true")
+	}
+	if q.Managed {
+		values.Set("managed", "true")
+	}
+	if q.Archived {
+		values.Set("archived", "true")
+	}
+	// The gateway defaults to 100 rows; zero means every row, as the shared
+	// database query does.
+	values.Set("limit", strconv.Itoa(q.Limit))
+	var out struct {
+		Sessions []store.Session `json:"sessions"`
+		Total    int             `json:"total"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/v1/sessions?"+values.Encode(), nil, &out); err != nil {
+		return nil, 0, err
+	}
+	return out.Sessions, out.Total, nil
+}
+
+// Read returns a page of a collected session's transcript, or all of its stored
+// events when Tail and After are both zero.
+func (c *Client) Read(ctx context.Context, p fleet.ReadParams) (store.Transcript, error) {
+	values := url.Values{}
+	switch {
+	case p.Raw:
+		values.Set("view", "raw")
+	case p.View != "":
+		values.Set("view", string(p.View))
+	}
+	if p.After > 0 {
+		values.Set("after", strconv.FormatInt(p.After, 10))
+	}
+	if p.Tail > 0 {
+		values.Set("tail", strconv.Itoa(p.Tail))
+	} else if p.After == 0 {
+		// The gateway otherwise answers with the last 200 entries. A caller
+		// without a cursor or a tail wants the complete history.
+		values.Set("all", "true")
+	}
+	path := "/v1/sessions/" + url.PathEscape(p.Ref.String()) + "/events"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out store.Transcript
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return store.Transcript{}, err
+	}
+	return out, nil
+}
+
+// Machine returns what a machine's daemon last reported: its CLIs, models and
+// skills. It is how a client offers the right agents for a remote machine
+// instead of assuming the local ones.
+func (c *Client) Machine(ctx context.Context, machine string) (store.MachineInfo, error) {
+	if machine == "" {
+		return store.MachineInfo{}, errors.New("gateway: machine is required")
+	}
+	var out store.MachineInfo
+	if err := c.do(ctx, http.MethodGet, "/v1/machines/"+url.PathEscape(machine), nil, &out); err != nil {
+		return store.MachineInfo{}, err
+	}
+	return out, nil
+}
+
+// Dispatch sends a command to a machine through the gateway and returns the
+// daemon's result as JSON, the same output fleet.Dispatch returns.
+func (c *Client) Dispatch(ctx context.Context, machine string, command store.Command) (string, error) {
+	switch command.Kind {
+	case "run":
+		body := map[string]any{
+			"machine": machine, "engine": command.Engine, "cwd": command.CWD,
+			"workspace": command.Workspace, "create_workspace": command.CreateWorkspace,
+			"worktree": command.Worktree, "resume": command.Resume, "fork": command.Fork,
+			"fork_at": command.ForkAt, "force": command.Force, "name": command.Name,
+			"prompt": command.Prompt, "model": command.Model, "effort": command.Effort,
+			"images": command.Images,
+		}
+		return c.command(ctx, http.MethodPost, "/v1/sessions", body)
+
+	case "send":
+		ref, err := refOf(machine, command)
+		if err != nil {
+			return "", err
+		}
+		body := map[string]any{
+			"text": command.Text, "images": command.Images, "model": command.Model,
+			"effort": command.Effort, "queue": command.Queue, "turn_id": command.TurnID,
+			"managed_id": command.ID,
+		}
+		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages", body)
+
+	case "steer", "remove", "cancel", "stop":
+		ref, err := refOf(machine, command)
+		if err != nil {
+			return "", err
+		}
+		body := map[string]any{"turn_id": command.TurnID, "managed_id": command.ID}
+		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/"+command.Kind, body)
+
+	case "archive":
+		ref, err := refOf(machine, command)
+		if err != nil {
+			return "", err
+		}
+		body := map[string]any{"archived": command.Archived, "managed_id": command.ID}
+		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/archive", body)
+	}
+	return "", fmt.Errorf("gateway: command %q is not supported", command.Kind)
+}
+
+// refOf names the session a command acts on. The shared database identifies a
+// managed session by ID; the gateway's routes identify it by its collected ref,
+// so a cross-machine caller carries both.
+func refOf(machine string, command store.Command) (store.Ref, error) {
+	if command.Engine == "" || command.NativeID == "" {
+		return store.Ref{}, fmt.Errorf("gateway: %s needs the session's engine and native id", command.Kind)
+	}
+	return store.Ref{Machine: machine, Engine: command.Engine, NativeID: command.NativeID}, nil
+}
+
+// command posts a command and unwraps the daemon's JSON result from the
+// gateway's envelope.
+func (c *Client) command(ctx context.Context, method, path string, body any) (string, error) {
+	var out struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if err := c.do(ctx, method, path, body, &out); err != nil {
+		return "", err
+	}
+	if len(out.Result) == 0 {
+		return "", nil
+	}
+	var text string
+	if json.Unmarshal(out.Result, &text) == nil {
+		return text, nil
+	}
+	return string(out.Result), nil
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body any, target any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &failure) == nil && failure.Error != "" {
+			return errors.New(failure.Error)
+		}
+		return fmt.Errorf("gateway: %s %s: %s", method, path, http.StatusText(resp.StatusCode))
+	}
+	if target == nil {
+		return nil
+	}
+	if err = json.Unmarshal(data, target); err != nil {
+		return fmt.Errorf("gateway: decode response: %w", err)
+	}
+	return nil
+}

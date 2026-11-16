@@ -42,6 +42,10 @@ type Node struct {
 	Count int
 	// Depth is 0 at the top, to indent by.
 	Depth int
+	// Machine names the remote machine a directory belongs to, when every
+	// session under it is remote and comes from the same machine. Empty for a
+	// local or mixed directory.
+	Machine string
 }
 
 // Workspace is a registered workspace supplied by the caller. The registry
@@ -202,7 +206,35 @@ func convert(d *dir, depth int) *Node {
 	for _, c := range n.Children {
 		n.Count += c.Count
 	}
+	n.Machine = commonMachine(n.Children)
 	return n
+}
+
+// commonMachine returns the one remote machine every child belongs to. A
+// local session, or two machines under one path, makes the directory mixed
+// and gives it no single machine to start a conversation on.
+func commonMachine(children []*Node) string {
+	machine := ""
+	for _, c := range children {
+		child := ""
+		if c.Session != nil {
+			if !c.Session.Remote {
+				return ""
+			}
+			child = c.Session.Machine
+		} else {
+			child = c.Machine
+		}
+		if child == "" {
+			return ""
+		}
+		if machine == "" {
+			machine = child
+		} else if machine != child {
+			return ""
+		}
+	}
+	return machine
 }
 
 // byWorkspace groups sessions under their registered workspace. Every

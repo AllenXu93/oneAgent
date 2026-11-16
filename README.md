@@ -101,7 +101,9 @@ WantedBy=default.target
 tailscale serve --bg https / http://127.0.0.1:8787   # 手机通过 HTTPS 打开
 ```
 
-令牌写在 `[gateway.tokens]`，`control = true` 才能发送消息。发送和新建最终由目标机器的 daemon 执行，因此那台机器要运行 daemon 并开启 `accept_commands`。设计、API 和后续同步计划见 [docs/mobile-gateway.md](docs/mobile-gateway.md)。
+令牌写在 `[gateway.tokens]`，`control = true` 才能发送消息。发送和新建最终由目标机器的 daemon 执行，因此那台机器要运行 daemon 并开启 `accept_commands`。
+
+不需要数据库权限的机器可以在自己的配置里用 `[upload]` 指向网关，daemon 会通过 `/v1/ingest` 上传会话并领取命令；网关侧给它一个 `ingest = true`、可选 `machine` 绑定的令牌。设计、API 和后续同步计划见 [docs/mobile-gateway.md](docs/mobile-gateway.md)。
 
 PWA 源码在 `web/`，构建产物内嵌进二进制；改前端后执行 `npm --prefix web install && npm --prefix web run build` 再编译 Go。
 

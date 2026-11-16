@@ -193,6 +193,17 @@ func (f *fakeSource) SetTheme(_ context.Context, name string) error {
 func (f *fakeSource) MarkRead(context.Context, string, time.Time) error {
 	return nil
 }
+func (f *fakeSource) EnginesFor(_ context.Context, machine string) ([]source.EngineInfo, error) {
+	list, err := f.Engines(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	if machine != "" {
+		list[0].Name = "Claude Code (" + machine + ")"
+	}
+	return list, nil
+}
+
 func (f *fakeSource) Engines(context.Context) ([]source.EngineInfo, error) {
 	return []source.EngineInfo{{
 		ID: "claude", Name: "Claude Code",
@@ -212,13 +223,17 @@ func (f *fakeSource) NewSession(_ context.Context, req source.NewSessionRequest)
 	// clear the form before the answer is easier to see with a short delay.
 	time.Sleep(10 * time.Millisecond)
 	now := time.Now()
-	key := "m:new"
+	key, machine := "m:new", "macbook"
+	if req.Machine != "" {
+		machine = req.Machine
+		key = "r:" + req.Machine + ":" + req.Engine + ":new"
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.newReqs = append(f.newReqs, req)
 	f.rows = append([]model.Session{{
 		Key: key, Engine: req.Engine, Title: req.Text, CWD: req.Dir,
-		Workspace: req.Workspace, Machine: "macbook",
+		Workspace: req.Workspace, Machine: machine, Remote: req.Machine != "",
 		Model: req.Model, Effort: req.Effort,
 		Status: "completed", Updated: now,
 	}}, f.rows...)
@@ -1025,6 +1040,42 @@ func TestNewChatCreatesTheSessionFromTheFirstMessage(t *testing.T) {
 	if req.Engine != "claude" || req.Dir != "" || req.Workspace != "oneAgent" ||
 		req.Text != "设计一个新功能" || req.Model != "claude-sonnet-5" || req.Effort != "high" {
 		t.Fatalf("request = %+v", req)
+	}
+}
+
+// TestNewChatStartsOnARemoteMachine: a remote directory's "+" opens the same
+// window with that machine's catalog, and the request carries the machine so
+// the source dispatches a run instead of starting it locally.
+func TestNewChatStartsOnARemoteMachine(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.openNewChatMachine("/srv/cloud", "cloud")
+	app.watching.Wait()
+
+	nc := app.newChat
+	if nc == nil || nc.Machine != "cloud" {
+		t.Fatalf("new chat = %+v, want machine cloud", nc)
+	}
+	if nc.Workspace != noWorkspace || nc.workspacePath != "" {
+		t.Fatalf("remote chat adopted a local workspace: %q", nc.Workspace)
+	}
+	if !nc.enginesLoaded || nc.Engine != "claude" {
+		t.Fatalf("remote engines = %+v, engine = %q", nc.engines, nc.Engine)
+	}
+	nc.Draft = "run this on the cloud machine"
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	req := fs.newReqs[0]
+	fs.mu.Unlock()
+	if req.Machine != "cloud" || req.Dir != "/srv/cloud" {
+		t.Fatalf("request = %+v", req)
+	}
+	if app.selected != "r:cloud:claude:new" {
+		t.Fatalf("selected = %q, want the remote session", app.selected)
 	}
 }
 

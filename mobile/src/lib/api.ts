@@ -1,0 +1,294 @@
+// The gateway speaks the same JSON the CLI prints. These types mirror the Go
+// structs in store and session; only the fields the phone renders are listed.
+
+export interface Ref {
+  machine: string
+  engine: string
+  native_id: string
+}
+
+export interface Session extends Ref {
+  address: string
+  cwd: string
+  parent?: string
+  workspace?: string
+  workspace_id?: string
+  title?: string
+  started_at?: string
+  updated_at: string
+  model?: string
+  effort?: string
+  managed_id?: string
+  conversation_id?: string
+  state?: string
+  status: string
+  incomplete_reason?: string
+  owner?: string
+  archived?: boolean
+  labels?: Record<string, string>
+}
+
+export interface Usage {
+  model?: string
+  input?: number
+  output?: number
+  cache_read?: number
+  cache_write?: number
+}
+
+export interface TranscriptEvent {
+  ts: string
+  turn?: number
+  turn_id?: string
+  type: string
+  text?: string
+  tool?: string
+  call_id?: string
+  input?: unknown
+  output?: string
+  output_bytes?: number
+  is_error?: boolean
+  summary?: string
+  kind?: string
+  command?: string
+  path?: string
+  pattern?: string
+  old_text?: string
+  new_text?: string
+  imported?: boolean
+  usage?: Usage
+}
+
+export interface Transcript {
+  session: string
+  status: string
+  turn_id?: string
+  events: TranscriptEvent[]
+  next_cursor: number
+  pending?: TranscriptEvent[]
+}
+
+export interface SessionList {
+  sessions: Session[]
+  total: number
+}
+
+// ModelInfo and Catalog mirror engine.Model and engine.Catalog in the Go
+// gateway; the phone only needs what a picker shows.
+export interface ModelInfo {
+  id: string
+  name?: string
+  efforts?: string[]
+  reasoning?: string
+  images?: boolean
+}
+
+export interface Catalog {
+  models: ModelInfo[]
+  default?: string
+  source: string
+}
+
+export interface CLICapabilities {
+  efforts?: string[]
+  model_switch?: boolean
+}
+
+export interface MachineCLI {
+  cli: string
+  name?: string
+  installed: boolean
+  version?: string
+  capabilities?: CLICapabilities
+}
+
+export interface MachineInfo {
+  clis?: MachineCLI[]
+  models?: Record<string, Catalog>
+  updated_at?: string
+}
+
+// RunResult is what a cross-machine create leaves behind: the session the
+// machine started, already named the way every other route names it.
+export interface RunResult {
+  id?: string
+  engine?: string
+  native_id?: string
+  cwd?: string
+  title?: string
+  status?: string
+}
+
+export interface SendOptions {
+  queue?: boolean
+  model?: string
+  effort?: string
+}
+
+export interface NewSession {
+  machine: string
+  engine: string
+  cwd?: string
+  workspace?: string
+  prompt: string
+  model?: string
+  effort?: string
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function refOf(ref: Ref): string {
+  return `${ref.machine}:${ref.engine}:${ref.native_id}`
+}
+
+function query(params: Record<string, string | number | boolean | undefined>): string {
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === '' || value === false) continue
+    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+  }
+  return parts.length ? '?' + parts.join('&') : ''
+}
+
+async function request<T>(
+  gateway: string,
+  token: string,
+  path: string,
+  init?: RequestInit,
+  timeoutMs = 20_000,
+): Promise<T> {
+  const headers = new Headers(init?.headers)
+  headers.set('Authorization', `Bearer ${token}`)
+  headers.set('Accept', 'application/json')
+  if (init?.body != null) headers.set('Content-Type', 'application/json')
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let response: Response
+  try {
+    response = await fetch(gateway.replace(/\/+$/, '') + path, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    })
+  } catch {
+    throw new ApiError(
+      controller.signal.aborted ? '网关响应超时，请稍后再试' : '连不上网关，检查网络和证书信任',
+      0,
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+
+  const text = await response.text()
+  let body: unknown = null
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = text
+    }
+  }
+  if (!response.ok) {
+    const message =
+      typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string'
+        ? body.error
+        : `请求失败 (${response.status})`
+    throw new ApiError(message, response.status)
+  }
+  return body as T
+}
+
+const sessionPath = (ref: Ref) => `/v1/sessions/${encodeURIComponent(refOf(ref))}`
+
+export const api = {
+  list(gateway: string, token: string, limit = 200): Promise<SessionList> {
+    return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }))
+  },
+
+  get(gateway: string, token: string, ref: Ref): Promise<Session> {
+    return request<Session>(gateway, token, sessionPath(ref))
+  },
+
+  events(gateway: string, token: string, ref: Ref, view: 'chat' | 'full', tail = 200): Promise<Transcript> {
+    return request<Transcript>(
+      gateway,
+      token,
+      sessionPath(ref) + '/events' + query({ view, tail }),
+    )
+  },
+
+  send(
+    gateway: string,
+    token: string,
+    ref: Ref,
+    text: string,
+    options: SendOptions = {},
+  ): Promise<{ result: unknown }> {
+    return request<{ result: unknown }>(
+      gateway,
+      token,
+      sessionPath(ref) + '/messages',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          text,
+          queue: options.queue ?? false,
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.effort ? { effort: options.effort } : {}),
+        }),
+      },
+      40_000,
+    )
+  },
+
+  machine(gateway: string, token: string, machine: string): Promise<MachineInfo> {
+    return request<MachineInfo>(
+      gateway,
+      token,
+      `/v1/machines/${encodeURIComponent(machine)}`,
+    )
+  },
+
+  create(gateway: string, token: string, input: NewSession): Promise<{ result: RunResult }> {
+    return request<{ result: RunResult }>(
+      gateway,
+      token,
+      '/v1/sessions',
+      { method: 'POST', body: JSON.stringify(input) },
+      40_000,
+    )
+  },
+
+  archive(gateway: string, token: string, ref: Ref, archived: boolean): Promise<{ result: unknown }> {
+    return request<{ result: unknown }>(gateway, token, sessionPath(ref) + '/archive', {
+      method: 'POST',
+      body: JSON.stringify({ archived }),
+    })
+  },
+
+  cancel(gateway: string, token: string, ref: Ref): Promise<{ result: unknown }> {
+    return request<{ result: unknown }>(gateway, token, sessionPath(ref) + '/cancel', {
+      method: 'POST',
+      body: '{}',
+    })
+  },
+
+  stop(gateway: string, token: string, ref: Ref): Promise<{ result: unknown }> {
+    return request<{ result: unknown }>(gateway, token, sessionPath(ref) + '/stop', {
+      method: 'POST',
+      body: '{}',
+    })
+  },
+}

@@ -56,16 +56,16 @@ func workspaceListCommand(opts *options) *cobra.Command {
 			}
 			table := [][]string{}
 			for _, w := range entries {
-				table = append(table, []string{w.Name, w.Kind, w.Path})
+				table = append(table, []string{w.Name, w.ID, w.Kind, w.Path})
 			}
-			printTable(stdout, []string{"NAME", "KIND", "PATH"}, table)
+			printTable(stdout, []string{"NAME", "ID", "KIND", "PATH"}, table)
 			return nil
 		},
 	}
 }
 
 func workspaceCreateCommand(opts *options) *cobra.Command {
-	var cwd string
+	var cwd, id string
 	cmd := &cobra.Command{
 		Use:   "create NAME",
 		Short: "register a directory or a git repository",
@@ -75,7 +75,7 @@ func workspaceCreateCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			created, err := registry.Create(args[0], cwd)
+			created, err := registry.CreateWithID(args[0], cwd, id)
 			if err != nil {
 				return err
 			}
@@ -83,6 +83,7 @@ func workspaceCreateCommand(opts *options) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&cwd, "cwd", "", "directory or git repository (default: the current directory)")
+	cmd.Flags().StringVar(&id, "id", "", "cross-machine ID (default: the git remote, or name:NAME)")
 	return cmd
 }
 
@@ -136,6 +137,7 @@ func printWorkspace(w workspace.Workspace, opts *options, stdout io.Writer) erro
 	}
 	table := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(table, "name\t%s\n", w.Name)
+	fmt.Fprintf(table, "id\t%s\n", w.ID)
 	fmt.Fprintf(table, "kind\t%s\n", w.Kind)
 	fmt.Fprintf(table, "path\t%s\n", w.Path)
 	if w.Repo != "" && w.Repo != w.Path {

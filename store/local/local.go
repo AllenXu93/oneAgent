@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	cwd          TEXT NOT NULL DEFAULT '',
 	parent       TEXT NOT NULL DEFAULT '',
 	workspace    TEXT NOT NULL DEFAULT '',
+	workspace_id TEXT NOT NULL DEFAULT '',
 	archived     INTEGER NOT NULL DEFAULT 0,
 	title        TEXT NOT NULL DEFAULT '',
 	model        TEXT NOT NULL DEFAULT '',
@@ -129,12 +130,16 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	if _, err = db.Exec(schema + conversationSchema + workerArchiveSchema); err != nil {
+	if err = execSchema(db, schema+conversationSchema+workerArchiveSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
 	// A database written before workspaces or archives existed gets the columns here.
 	if err = ensureColumn(db, "sessions", "workspace", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	if err = ensureColumn(db, "sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -170,11 +175,34 @@ func Open(dir, machine string) (*Store, error) {
 	}
 	// The cost report looks a repeated call up by its id; an old database gets the
 	// index only now that the column exists.
-	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS events_usage ON events (engine, usage_id) WHERE usage_id <> ''`); err != nil {
+	if err = execSchema(db, `CREATE INDEX IF NOT EXISTS events_usage ON events (engine, usage_id) WHERE usage_id <> ''`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	// The session list asks for the newest event of every session at once; this
+	// index lets each MAX(ts) seek instead of scanning that session's events.
+	if err = execSchema(db, `CREATE INDEX IF NOT EXISTS events_latest ON events (engine, native_id, ts)`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
 	return &Store{db: db, machine: machine}, nil
+}
+
+// execSchema runs DDL that may race another process opening the same file at
+// the same moment. The busy timeout does not always cover schema changes, so a
+// brief retry turns that race into a wait instead of an error.
+func execSchema(db *sql.DB, query string) error {
+	var err error
+	for attempt := 0; attempt < 400; attempt++ {
+		if _, err = db.Exec(query); err == nil {
+			return nil
+		}
+		if !strings.Contains(err.Error(), "database is locked") && !strings.Contains(err.Error(), "SQLITE_BUSY") {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return err
 }
 
 // ensureColumn adds a column that an older schema lacks. SQLite has no ADD COLUMN IF
@@ -199,7 +227,7 @@ func ensureColumn(db *sql.DB, table, column, decl string) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	_, err = db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	err = execSchema(db, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+decl)
 	// Another process opening the same old database may have added it between the read
 	// above and this ALTER, and that is the outcome we wanted.
 	if err != nil && strings.Contains(err.Error(), "duplicate column name") {
@@ -249,11 +277,15 @@ type Progress struct {
 	Offset   int64
 	Meta     engine.SessionMeta
 	Excluded bool
+	// Workspace and WorkspaceID are what the row recorded, so a changed
+	// registry can be noticed even when the file itself did not change.
+	Workspace   string
+	WorkspaceID string
 }
 
 // Progress returns what is known of every session file, in one query.
 func (s *Store) Progress(ctx context.Context) (map[Key]Progress, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT engine, native_id, path, size, mtime, read_offset, meta, excluded FROM sessions WHERE path <> ''`)
+	rows, err := s.db.QueryContext(ctx, `SELECT engine, native_id, path, size, mtime, read_offset, meta, excluded, workspace, workspace_id FROM sessions WHERE path <> ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +296,7 @@ func (s *Store) Progress(ctx context.Context) (map[Key]Progress, error) {
 		var p Progress
 		var mtime int64
 		var meta string
-		if err = rows.Scan(&key.Engine, &key.NativeID, &p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded); err != nil {
+		if err = rows.Scan(&key.Engine, &key.NativeID, &p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded, &p.Workspace, &p.WorkspaceID); err != nil {
 			return nil, err
 		}
 		p.ModTime = fromNano(mtime)
@@ -288,6 +320,8 @@ type Step struct {
 	Parent string
 	// Workspace is the named workspace of Meta.CWD, when one holds it.
 	Workspace string
+	// WorkspaceID is that workspace's cross-machine identity.
+	WorkspaceID string
 	// Updated is the file's modification time.
 	Updated time.Time
 	Events  []store.Event
@@ -306,19 +340,19 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, parent, title, model, effort, state, started, updated, row_dirty, workspace)
-			VALUES (?1, ?2, ?3, CASE WHEN ?16 THEN ?4 ELSE 0 END, CASE WHEN ?16 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?17)
+			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, parent, title, model, effort, state, started, updated, row_dirty, workspace, workspace_id)
+			VALUES (?1, ?2, ?3, CASE WHEN ?16 THEN ?4 ELSE 0 END, CASE WHEN ?16 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?17, ?18)
 			ON CONFLICT (engine, native_id) DO UPDATE SET
 				path = excluded.path, read_offset = excluded.read_offset, meta = excluded.meta, excluded = 0,
 				size = CASE WHEN ?16 THEN excluded.size ELSE sessions.size END,
 				mtime = CASE WHEN ?16 THEN excluded.mtime ELSE sessions.mtime END,
-				cwd = excluded.cwd, parent = excluded.parent, workspace = excluded.workspace, title = excluded.title,
+				cwd = excluded.cwd, parent = excluded.parent, workspace = excluded.workspace, workspace_id = excluded.workspace_id, title = excluded.title,
 				model = excluded.model, effort = excluded.effort,
 				state = excluded.state, started = excluded.started, updated = excluded.updated,
 				row_dirty = sessions.row_dirty + 1`,
 			key.Engine, key.NativeID, step.Path, step.Size, nano(step.ModTime), step.Offset, string(meta),
 			step.Meta.CWD, step.Parent, step.Meta.Title, step.Meta.Model, step.Meta.Effort, step.Meta.State,
-			nano(step.Meta.Started), nano(step.Updated), step.Complete, step.Workspace)
+			nano(step.Meta.Started), nano(step.Updated), step.Complete, step.Workspace, step.WorkspaceID)
 		if err != nil {
 			return err
 		}
@@ -476,7 +510,7 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	})
 }
 
-const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, archived`
+const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, workspace_id, archived`
 
 type scanner interface{ Scan(...any) error }
 
@@ -484,7 +518,7 @@ func (s *Store) scan(row scanner) (store.Session, error) {
 	var out store.Session
 	var started, updated int64
 	var archived int
-	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &archived)
+	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived)
 	if err != nil {
 		return out, err
 	}
@@ -651,21 +685,30 @@ func (s *Store) LastEvents(ctx context.Context, keys []Key) (map[Key]time.Time, 
 	if len(keys) == 0 {
 		return out, nil
 	}
+	// One key can be asked for twice when a caller merges sources.
+	unique := make([]Key, 0, len(keys))
+	seen := make(map[Key]bool, len(keys))
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, key)
+	}
+	// The events_latest index makes MAX(ts) a single index lookup per session.
+	// Asking key by key is much cheaper than one big row-value IN grouped by
+	// key, which has to walk every matching event in the table.
 	stmt, err := s.db.PrepareContext(ctx, `SELECT COALESCE(MAX(ts), 0) FROM events WHERE engine = ? AND native_id = ?`)
 	if err != nil {
 		return nil, err
 	}
 	defer stmt.Close()
-	for _, key := range keys {
+	for _, key := range unique {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// One key can be asked for twice when a caller merges sources.
-		if _, done := out[key]; done {
-			continue
-		}
 		var ts int64
-		if err = stmt.QueryRowContext(ctx, key.Engine, key.NativeID).Scan(&ts); err != nil {
+		if err := stmt.QueryRowContext(ctx, key.Engine, key.NativeID).Scan(&ts); err != nil {
 			return nil, err
 		}
 		if ts != 0 {
@@ -736,7 +779,7 @@ func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
 		var started, updated int64
 		var archived int
 		r := &d.Row
-		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &archived, &d.Uploaded, &d.Gen); err != nil {
+		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &r.WorkspaceID, &archived, &d.Uploaded, &d.Gen); err != nil {
 			return nil, err
 		}
 		r.Archived = archived != 0

@@ -7,6 +7,7 @@
 package gateway
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -36,10 +37,14 @@ const (
 	ModePublic Mode = "public"
 )
 
-// Token is one device's credential. Only a token with Control can change state.
+// Token is one device's credential. Only a token with Control can change state;
+// Ingest is for a machine's daemon, which uploads sessions and claims commands
+// without database access. Machine, when set, limits Ingest to that machine.
 type Token struct {
 	Secret  string `toml:"secret"`
 	Control bool   `toml:"control"`
+	Ingest  bool   `toml:"ingest"`
+	Machine string `toml:"machine"`
 }
 
 // DispatchFunc sends a command to a machine and returns its JSON result. The
@@ -121,7 +126,82 @@ func New(opts Options) (*Gateway, error) {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Session lists are large JSON documents and the desktop refreshes them
+	// often. Compress the API, not the embedded app files: those may be served
+	// as ranges and are already small.
+	if strings.HasPrefix(r.URL.Path, "/v1/") && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		gw := &gzipResponse{ResponseWriter: w}
+		g.mux.ServeHTTP(gw, r)
+		_ = gw.Close()
+		return
+	}
 	g.mux.ServeHTTP(w, r)
+}
+
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		encoding := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
+		if strings.EqualFold(encoding, "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
+// gzipResponse delays the header until the first body write, so a handler
+// that writes no body does not claim an encoding it did not produce.
+type gzipResponse struct {
+	http.ResponseWriter
+	status  int
+	started bool
+	w       *gzip.Writer
+}
+
+func (g *gzipResponse) WriteHeader(code int) {
+	if g.status == 0 {
+		g.status = code
+	}
+}
+
+func (g *gzipResponse) Write(p []byte) (int, error) {
+	if !g.started {
+		g.started = true
+		h := g.Header()
+		h.Del("Content-Length")
+		h.Add("Vary", "Accept-Encoding")
+		h.Set("Content-Encoding", "gzip")
+		status := g.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		g.ResponseWriter.WriteHeader(status)
+		g.w = gzip.NewWriter(g.ResponseWriter)
+	}
+	return g.w.Write(p)
+}
+
+// Flush keeps streaming handlers working; the API has no stream yet, but a
+// wrapper that silently drops Flusher would break one added later.
+func (g *gzipResponse) Flush() {
+	if !g.started {
+		_, _ = g.Write(nil)
+	}
+	_ = g.w.Flush()
+	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (g *gzipResponse) Close() error {
+	if !g.started {
+		status := g.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		g.ResponseWriter.WriteHeader(status)
+		return nil
+	}
+	return g.w.Close()
 }
 
 func (g *Gateway) routes() {
@@ -132,9 +212,17 @@ func (g *Gateway) routes() {
 	g.mux.Handle("GET /v1/machines/{machine}", g.guard(false, g.machine))
 	g.mux.Handle("POST /v1/sessions", g.guard(true, g.create))
 	g.mux.Handle("POST /v1/sessions/{ref}/messages", g.guard(true, g.send))
+	g.mux.Handle("POST /v1/sessions/{ref}/steer", g.guard(true, g.steer))
+	g.mux.Handle("POST /v1/sessions/{ref}/remove", g.guard(true, g.removeQueued))
 	g.mux.Handle("POST /v1/sessions/{ref}/cancel", g.guard(true, g.cancel))
 	g.mux.Handle("POST /v1/sessions/{ref}/stop", g.guard(true, g.stop))
 	g.mux.Handle("POST /v1/sessions/{ref}/archive", g.guard(true, g.archive))
+	g.mux.Handle("POST /v1/ingest/heartbeat", g.guardIngest(g.ingestHeartbeat))
+	g.mux.Handle("POST /v1/ingest/sessions", g.guardIngest(g.ingestBatch))
+	g.mux.Handle("POST /v1/ingest/sessions/delete", g.guardIngest(g.ingestDelete))
+	g.mux.Handle("POST /v1/ingest/machine", g.guardIngest(g.ingestMachine))
+	g.mux.Handle("POST /v1/ingest/commands/claim", g.guardIngest(g.ingestClaim))
+	g.mux.Handle("POST /v1/ingest/commands/{id}/finish", g.guardIngest(g.ingestFinish))
 	g.webRoutes()
 }
 
@@ -147,20 +235,53 @@ func (g *Gateway) health(w http.ResponseWriter, _ *http.Request) {
 type handler func(http.ResponseWriter, *http.Request) error
 
 func (g *Gateway) guard(control bool, fn handler) http.Handler {
+	return g.authenticated(func(w http.ResponseWriter, r *http.Request, token Token) error {
+		if control && !token.Control {
+			return statusError{http.StatusForbidden, errors.New("this token is read-only")}
+		}
+		// An ingest token is not a reader. Control tokens keep full access.
+		if !control && token.Ingest && !token.Control {
+			return statusError{http.StatusForbidden, errors.New("this token can only upload")}
+		}
+		return fn(w, r)
+	})
+}
+
+func (g *Gateway) guardIngest(fn handler) http.Handler {
+	return g.authenticated(func(w http.ResponseWriter, r *http.Request, token Token) error {
+		if !token.Ingest {
+			return statusError{http.StatusForbidden, errors.New("this token cannot upload")}
+		}
+		return fn(w, r)
+	})
+}
+
+// authenticated resolves the token before the handler runs and stores it on the
+// request so an ingest handler can enforce the token's machine.
+func (g *Gateway) authenticated(fn func(http.ResponseWriter, *http.Request, Token) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, token, ok := g.authenticate(r)
+		name, token, ok := g.authenticate(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "missing or invalid bearer token")
 			return
 		}
-		if control && !token.Control {
-			writeError(w, http.StatusForbidden, "this token is read-only")
-			return
-		}
-		if err := fn(w, r); err != nil {
+		ctx := context.WithValue(r.Context(), authKey{}, auth{Name: name, Token: token})
+		if err := fn(w, r.WithContext(ctx), token); err != nil {
 			g.fail(w, err)
 		}
 	})
+}
+
+type authKey struct{}
+
+type auth struct {
+	Name  string
+	Token Token
+}
+
+func authOf(r *http.Request) auth {
+	got, _ := r.Context().Value(authKey{}).(auth)
+	return got
 }
 
 func (g *Gateway) authenticate(r *http.Request) (string, Token, bool) {
@@ -181,14 +302,15 @@ func (g *Gateway) authenticate(r *http.Request) (string, Token, bool) {
 func (g *Gateway) list(w http.ResponseWriter, r *http.Request) error {
 	values := r.URL.Query()
 	q := store.SessionQuery{
-		Machine:   values.Get("machine"),
-		Engine:    values.Get("engine"),
-		CWD:       values.Get("cwd"),
-		Workspace: values.Get("workspace"),
-		Active:    boolParam(values.Get("active")),
-		Managed:   boolParam(values.Get("managed")),
-		Archived:  boolParam(values.Get("archived")),
-		Limit:     intParam(values.Get("limit"), 100),
+		Machine:     values.Get("machine"),
+		Engine:      values.Get("engine"),
+		CWD:         values.Get("cwd"),
+		Workspace:   values.Get("workspace"),
+		WorkspaceID: values.Get("workspace_id"),
+		Active:      boolParam(values.Get("active")),
+		Managed:     boolParam(values.Get("managed")),
+		Archived:    boolParam(values.Get("archived")),
+		Limit:       intParam(values.Get("limit"), 100),
 	}
 	if q.Machine != "" && !g.machineAllowed(q.Machine) {
 		return forbidden("machine %s is not allowed", q.Machine)
@@ -248,7 +370,9 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 			return badRequest("tail must be a non-negative integer")
 		}
 	}
-	if p.After == 0 && p.Tail == 0 {
+	// A client that asks for all=true wants the whole transcript; the default
+	// tail keeps a phone's first load small.
+	if p.After == 0 && p.Tail == 0 && !boolParam(values.Get("all")) {
 		p.Tail = 200
 	}
 	transcript, err := fleet.Read(r.Context(), g.store, p)
@@ -273,16 +397,21 @@ func (g *Gateway) machine(w http.ResponseWriter, r *http.Request) error {
 }
 
 type newRequest struct {
-	Machine   string   `json:"machine"`
-	Engine    string   `json:"engine"`
-	CWD       string   `json:"cwd"`
-	Workspace string   `json:"workspace"`
-	Resume    string   `json:"resume"`
-	Fork      bool     `json:"fork"`
-	Prompt    string   `json:"prompt"`
-	Model     string   `json:"model"`
-	Effort    string   `json:"effort"`
-	Images    []string `json:"images"`
+	Machine         string   `json:"machine"`
+	Engine          string   `json:"engine"`
+	CWD             string   `json:"cwd"`
+	Workspace       string   `json:"workspace"`
+	CreateWorkspace string   `json:"create_workspace"`
+	Worktree        string   `json:"worktree"`
+	Resume          string   `json:"resume"`
+	Fork            bool     `json:"fork"`
+	ForkAt          string   `json:"fork_at"`
+	Force           bool     `json:"force"`
+	Name            string   `json:"name"`
+	Prompt          string   `json:"prompt"`
+	Model           string   `json:"model"`
+	Effort          string   `json:"effort"`
+	Images          []string `json:"images"`
 }
 
 func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
@@ -307,8 +436,10 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 	}
 	result, err := g.dispatchCommand(r, req.Machine, store.Command{
 		Kind: "run", Engine: req.Engine, CWD: req.CWD, Workspace: req.Workspace,
-		Resume: req.Resume, Fork: req.Fork, Prompt: req.Prompt,
-		Model: req.Model, Effort: req.Effort, Images: req.Images,
+		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
+		Resume: req.Resume, Fork: req.Fork, ForkAt: req.ForkAt, Force: req.Force,
+		Name: req.Name, Prompt: req.Prompt, Model: req.Model, Effort: req.Effort,
+		Images: req.Images,
 	})
 	if err != nil {
 		return err
@@ -318,12 +449,13 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 }
 
 type sendRequest struct {
-	Text   string   `json:"text"`
-	Images []string `json:"images"`
-	Model  string   `json:"model"`
-	Effort string   `json:"effort"`
-	Queue  bool     `json:"queue"`
-	TurnID string   `json:"turn_id"`
+	Text      string   `json:"text"`
+	Images    []string `json:"images"`
+	Model     string   `json:"model"`
+	Effort    string   `json:"effort"`
+	Queue     bool     `json:"queue"`
+	TurnID    string   `json:"turn_id"`
+	ManagedID string   `json:"managed_id"`
 }
 
 func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
@@ -346,8 +478,12 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 		Kind: "send", Text: req.Text, Images: req.Images, Model: req.Model,
 		Effort: req.Effort, Queue: req.Queue, TurnID: req.TurnID,
 	}
-	if row.ManagedID != "" {
-		command.ID = row.ManagedID
+	id := req.ManagedID
+	if id == "" {
+		id = row.ManagedID
+	}
+	if id != "" {
+		command.ID = id
 	} else {
 		if row.CWD == "" {
 			return badRequest("session %s has no working directory to resume in", ref)
@@ -363,6 +499,14 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
 	return nil
+}
+
+func (g *Gateway) steer(w http.ResponseWriter, r *http.Request) error {
+	return g.managedCommand(w, r, "steer")
+}
+
+func (g *Gateway) removeQueued(w http.ResponseWriter, r *http.Request) error {
+	return g.managedCommand(w, r, "remove")
 }
 
 func (g *Gateway) cancel(w http.ResponseWriter, r *http.Request) error {
@@ -382,18 +526,23 @@ func (g *Gateway) managedCommand(w http.ResponseWriter, r *http.Request, kind st
 	if err != nil {
 		return notFound(err)
 	}
-	if row.ManagedID == "" {
-		return badRequest("session %s is not managed by oneagent", ref)
-	}
 	var body struct {
-		TurnID string `json:"turn_id"`
+		TurnID    string `json:"turn_id"`
+		ManagedID string `json:"managed_id"`
 	}
 	if r.ContentLength != 0 {
 		if err = decode(r, &body); err != nil {
 			return err
 		}
 	}
-	result, err := g.dispatchCommand(r, row.Machine, store.Command{Kind: kind, ID: row.ManagedID, TurnID: body.TurnID})
+	id := body.ManagedID
+	if id == "" {
+		id = row.ManagedID
+	}
+	if id == "" {
+		return badRequest("session %s is not managed by oneagent", ref)
+	}
+	result, err := g.dispatchCommand(r, row.Machine, store.Command{Kind: kind, ID: id, TurnID: body.TurnID})
 	if err != nil {
 		return err
 	}
@@ -407,15 +556,24 @@ func (g *Gateway) archive(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var body struct {
-		Archived bool `json:"archived"`
+		Archived  bool   `json:"archived"`
+		ManagedID string `json:"managed_id"`
 	}
 	if r.ContentLength != 0 {
 		if err = decode(r, &body); err != nil {
 			return err
 		}
 	}
+	row, err := fleet.Get(r.Context(), g.store, ref)
+	if err != nil {
+		return notFound(err)
+	}
+	id := body.ManagedID
+	if id == "" {
+		id = row.ManagedID
+	}
 	result, err := g.dispatchCommand(r, ref.Machine, store.Command{
-		Kind: "archive", Engine: ref.Engine, NativeID: ref.NativeID, Archived: body.Archived,
+		Kind: "archive", ID: id, Engine: ref.Engine, NativeID: ref.NativeID, Archived: body.Archived,
 	})
 	if err != nil {
 		return err
@@ -454,7 +612,11 @@ func (g *Gateway) machineAllowed(machine string) bool {
 }
 
 func decode(r *http.Request, target any) error {
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(target); err != nil {
+	return decodeLimit(r, target, 1<<20)
+}
+
+func decodeLimit(r *http.Request, target any, limit int64) error {
+	if err := json.NewDecoder(io.LimitReader(r.Body, limit)).Decode(target); err != nil {
 		return badRequest("invalid JSON body: %v", err)
 	}
 	return nil

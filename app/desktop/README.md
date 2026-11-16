@@ -4,9 +4,11 @@ oneAgent 的本地桌面客户端，用 [mygo](https://github.com/egoist/mygo) �
 构建：单二进制、不依赖 Node/Bun、不需要 WebView。设计与取舍见
 [`docs/client.md`](../../docs/client.md)。
 
-读取的是真实数据：本机的托管 session、本机 collector 采集的 session，以及配置
-了共享库时其他机器上传的 session。没有单独的数据副本，列表、内容和价格都来自
-oneAgent 现有的 store。
+读取的是真实数据：本机的托管 session、本机 collector 采集的 session，以及其他
+机器的 session。窗口只和本机 daemon 的 unix socket 交互，不直接打开 SQLite 或
+Postgres：daemon 用本机 SQLite 回答本地 session，需要访问其他机器时再由 daemon
+通过网关（`[remote] url`，和手机同一条 API）取回。CLI 和 app 因此共用同一层数据
+入口，`[database]` 不需要暴露给客户端。
 
 ## 运行
 
@@ -23,9 +25,11 @@ GOTOOLCHAIN=auto go test ./...
 
 如果本机已安装 Go 1.27.3，可以省略 `GOTOOLCHAIN=auto`。
 
-启动时和 `oneagent session list` 一样读取默认状态目录（`~/.local/state/oneagent`）；
-没有 daemon 运行时先采集一次。配置里的 `[database] url` / `ONEAGENT_DATABASE_URL`
-存在时再连共享库，连不上只影响远端行，本机 session 照常显示。
+启动时连接默认状态目录（`~/.local/state/oneagent`）下 daemon 的 unix socket；daemon
+负责读取本机 SQLite 和状态目录。配置里的 `[remote] url/token/ca` 存在时，daemon
+通过网关读取远端 session（与手机相同的 control token，不需要数据库凭据），远端机器的
+CLI 和模型从 `/v1/machines/{machine}` 读取，远端新对话通过命令队列派发。远端列表在
+后台刷新并缓存，网关慢或连不上时不会拖住本机列表；连不上只影响远端行。
 
 ## 界面
 
@@ -38,9 +42,10 @@ GOTOOLCHAIN=auto go test ./...
   所有模式都可按引擎筛选。目录行带文件夹图标、展开/收起箭头，字号比 session 行大；
   已注册为工作空间的目录显示工作空间图标和名称，而不是目录名。目录行右侧有「…」和
   「＋」两个按钮：「…」打开与右键相同的菜单，「＋」在该目录新建对话；
-  远端机器上的目录只显示「…」。
+  远端机器上的目录同样有「＋」，会在那台机器上新建对话。
   目录右键（或「…」）可「新对话」「设为 workspace…」「重命名 workspace…」
   「取消 workspace」「复制路径」「在 Finder 中显示」，在侧栏顶部的小表单里填写名称。
+  远端目录没有 workspace 和 Finder 项，只有「在 <machine> 新对话」「复制路径」和归档。
   session 右键可重命名、置顶、归档；
   归档的行默认隐藏，底部「已归档 N」可以再显示。归档调用的是 CLI 自己的存储：
   托管 session 写 session 文件（`Manager.Archive`），本机采集写本地采集库
@@ -55,7 +60,10 @@ GOTOOLCHAIN=auto go test ./...
   并行探测 `clis.Models`，探测失败仍保留该 CLI 的默认模型），模型和推理强度都默认
   「默认」，并显示该 CLI 的默认模型。第一条消息发送时调用 `NewSession`
   （`Manager.Run`），创建成功后关闭窗口、刷新列表、选中新 session 并开始 watch；
-  失败则保留表单和已输入的消息。
+  失败则保留表单和已输入的消息。对远端目录，窗口标记「远端 · <machine>」，agent、
+  模型和推理强度来自该机器上报的 catalog，不填 workspace；第一条消息派发
+  `Command{Kind:"run"}`，目标机器上的 daemon 启动引擎，窗口等新 session 出现在列表
+  后选中它并开始 watch。
 - **未读**：agent CLI 没有已读状态，由窗口自己记录。session 在一轮结束时判断：
   只有已结束、且更新晚于上次读过，才显示未读圆点，运行中的流式更新不会先亮；
   打开它、或通过窗口发送的消息跑完，就标记为已读。首次启动把已有 session 全部
@@ -167,7 +175,8 @@ app/desktop/
 List(ctx)                // 侧栏行
 Events(ctx, key)         // 一个 session 的原始事件
 Engines(ctx)             // 本机 CLI、模型与推理强度
-NewSession(ctx, req)     // 新对话的第一条消息，返回 m:<id>
+EnginesFor(ctx, machine) // 指定机器的 CLI、模型与推理强度
+NewSession(ctx, req)     // 新对话的第一条消息（req.Machine 指定远端机器）
 Send(ctx, req)           // 续聊，返回 turn 所在的 key
 Refresh(ctx)             // 采集本机 CLI 文件
 ```

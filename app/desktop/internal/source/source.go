@@ -56,6 +56,9 @@ type Source interface {
 	// and reasoning efforts each one accepts. The new-conversation window
 	// offers them before any session exists.
 	Engines(ctx context.Context) ([]EngineInfo, error)
+	// EnginesFor lists the agent CLIs a machine reported. An empty machine
+	// means this one; another machine's catalog comes through the gateway.
+	EnginesFor(ctx context.Context, machine string) ([]EngineInfo, error)
 	// CachedEngines is the last Engines answer, read from disk. It is empty
 	// on a first launch; otherwise the window can offer agents at once while
 	// Engines probes the CLIs again.
@@ -107,6 +110,10 @@ type SendResult struct {
 	Key    string
 	Mode   string
 	TurnID string
+	// ManagedID is the managed session the source started, when it knows it
+	// before the list does. The new-chat window uses it to find the row after
+	// a remote start, whose native ID may still be unknown.
+	ManagedID string
 }
 
 // EngineInfo is one installed agent CLI and what it can start with. Models and
@@ -125,6 +132,7 @@ type EngineInfo struct {
 // empty for the CLI's default.
 type NewSessionRequest struct {
 	Engine    string
+	Machine   string // empty or this machine runs it locally; another machine through the gateway
 	Dir       string
 	Workspace string
 	Text      string
@@ -167,6 +175,9 @@ func (f failed) Theme(context.Context) string           { return "" }
 func (f failed) SetTheme(context.Context, string) error { return f.err }
 func (f failed) CachedEngines() []EngineInfo            { return nil }
 
+func (f failed) EnginesFor(context.Context, string) ([]EngineInfo, error) {
+	return nil, f.err
+}
 func (f failed) Engines(context.Context) ([]EngineInfo, error) {
 	return nil, f.err
 }

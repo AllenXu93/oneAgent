@@ -6,8 +6,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,8 +21,16 @@ const noWorkspace = "不使用 workspace"
 // the agent, model and effort the first message starts with. The session does
 // not exist until that message is sent.
 type newChatState struct {
-	Engine    string
-	Dir       string
+	Engine string
+	// Machine is the remote machine the conversation runs on; empty means
+	// this one. Remote catalogs are loaded into engines rather than reusing
+	// the local CLIs.
+	Machine        string
+	engines        []source.EngineInfo
+	enginesLoaded  bool
+	enginesLoading bool
+	enginesErr     string
+	Dir            string
 	Workspace string
 	// workspacePath is the directory the chosen workspace stands for. Editing
 	// the directory afterwards releases the workspace, so the two fields
@@ -42,18 +52,80 @@ type newChatState struct {
 // openNewChat shows the new-conversation window in place of a session. dir is
 // the directory the window was opened from, empty when it was not.
 func (a *App) openNewChat(dir string) {
-	nc := &newChatState{Dir: strings.TrimSpace(dir), Workspace: noWorkspace, focus: true}
-	if nc.Dir != "" {
+	a.openNewChatMachine(dir, "")
+}
+
+// openNewChatMachine is the same window for a remote directory: the
+// conversation runs on machine, whose catalog replaces this machine's.
+func (a *App) openNewChatMachine(dir, machine string) {
+	nc := &newChatState{
+		Dir: strings.TrimSpace(dir), Workspace: noWorkspace, focus: true, Machine: machine,
+	}
+	if nc.Dir != "" && machine == "" {
 		if ws := a.workspaceAt(nc.Dir); ws != "" {
 			nc.Workspace, nc.workspacePath = ws, nc.Dir
 		}
 	}
 	a.newChat = nc
-	a.loadEngines()
+	if machine == "" {
+		a.loadEngines()
+	} else {
+		a.loadNewChatEngines(nc)
+	}
 	a.syncNewChat(nc)
 	if a.win != nil {
 		a.win.Invalidate()
 	}
+}
+
+// loadNewChatEngines reads a remote machine's reported CLIs. The daemon
+// uploads that catalog, so it answers quickly and describes what actually
+// exists on the other machine.
+func (a *App) loadNewChatEngines(nc *newChatState) {
+	if nc.Machine == "" || nc.enginesLoaded || nc.enginesLoading {
+		return
+	}
+	nc.enginesLoading = true
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		list, err := a.src.EnginesFor(ctx, nc.Machine)
+		a.onMain(func() {
+			if a.newChat != nc {
+				return
+			}
+			nc.enginesLoading = false
+			if err != nil {
+				nc.enginesErr = "读取 " + nc.Machine + " 的 agent 失败: " + err.Error()
+			} else {
+				nc.engines, nc.enginesErr, nc.enginesLoaded = list, "", true
+			}
+			a.syncNewChat(nc)
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// newChatEngines is what this window offers: this machine's catalog, or the
+// remote machine's.
+func (a *App) newChatEngines(nc *newChatState) []source.EngineInfo {
+	if nc.Machine == "" {
+		return a.engines
+	}
+	return nc.engines
+}
+
+func (a *App) newChatEngineInfo(nc *newChatState, id string) (source.EngineInfo, bool) {
+	for _, e := range a.newChatEngines(nc) {
+		if e.ID == id || e.Name == id {
+			return e, true
+		}
+	}
+	return source.EngineInfo{}, false
 }
 
 // loadEngines reads this machine's agent CLIs once. The window stays usable
@@ -114,16 +186,23 @@ func (a *App) engineInfo(id string) (source.EngineInfo, bool) {
 // the agent or workspace: the selected agent exists, the model and effort
 // belong to it, and a workspace's directory is the one shown.
 func (a *App) syncNewChat(nc *newChatState) {
-	if nc.Engine == "" && len(a.engines) > 0 {
-		nc.Engine = a.engines[0].ID
+	engines := a.newChatEngines(nc)
+	if nc.Engine == "" && len(engines) > 0 {
+		nc.Engine = engines[0].ID
 	}
-	if info, ok := a.engineInfo(nc.Engine); ok {
+	if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
 		if nc.Model != "" && !contains(info.Models, nc.Model) {
 			nc.Model = ""
 		}
 		if nc.Effort != "" && !contains(info.Efforts, nc.Effort) {
 			nc.Effort = ""
 		}
+	}
+	// A remote machine has its own registry, which this window does not read;
+	// its conversations start from a directory.
+	if nc.Machine != "" {
+		nc.Workspace, nc.workspacePath = noWorkspace, ""
+		return
 	}
 	// A workspace sets the directory; editing the directory afterwards lets
 	// the workspace go, because the manager would otherwise run in the
@@ -180,7 +259,7 @@ func (a *App) newChatView(c *ui.Context) {
 					ui.Column(c).FillWidth().Center().Gap(12).Padding(0, 0, 8, 0).Children(func() {
 						engineAvatar(c, nc.Engine, 46)
 						title := "开始一个新对话"
-						if info, ok := a.engineInfo(nc.Engine); ok {
+						if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
 							title = "需要 " + info.Name + " 帮你做些什么？"
 						}
 						ui.Text(c, title).FontSize(25).FontWeight(650).LetterSpacing(-0.4).
@@ -220,16 +299,24 @@ func (a *App) newChatView(c *ui.Context) {
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 								a.newChatDirChip(c, nc)
 								a.newChatWorkspaceChip(c, nc)
+								if nc.Machine != "" {
+									ui.Text(c, "远端 · "+nc.Machine).FontSize(10.5).
+										TextColor(t.TextMuted).Padding(4, 0)
+								}
 							})
 						}
 
 						if nc.Err != "" {
 							ui.Text(c, nc.Err).FontSize(11).TextColor(t.Danger)
 						}
-						if a.enginesLoading {
+						if nc.enginesLoading {
+							ui.Text(c, "正在读取 "+nc.Machine+" 的 agent…").FontSize(11).TextColor(t.TextMuted)
+						} else if nc.enginesErr != "" {
+							ui.Text(c, nc.enginesErr).FontSize(11).TextColor(t.Danger)
+						} else if nc.Machine == "" && a.enginesLoading {
 							ui.Text(c, "正在检测本机的 agent…").FontSize(11).TextColor(t.TextMuted)
 						}
-						if a.enginesErr != "" {
+						if nc.Machine == "" && a.enginesErr != "" {
 							ui.Text(c, a.enginesErr).FontSize(11).TextColor(t.Danger)
 						}
 					})
@@ -267,11 +354,12 @@ func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 // and the choice is the engine ID the session starts with.
 func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
 	label := "选择 agent"
-	if info, ok := a.engineInfo(nc.Engine); ok {
+	if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
 		label = info.Name
 	}
-	opts := make([]pickOption, 0, len(a.engines))
-	for _, e := range a.engines {
+	engines := a.newChatEngines(nc)
+	opts := make([]pickOption, 0, len(engines))
+	for _, e := range engines {
 		opts = append(opts, pickOption{label: e.Name, value: e.ID, checked: e.ID == nc.Engine})
 	}
 	a.pickChip(c, "new-engine", label, "选择 agent", pickSpec{
@@ -284,7 +372,7 @@ func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
 // the CLI's own default, whose name is the row's note when the catalog knows
 // it; the panel is searchable like the conversation's model select.
 func (a *App) newChatModelChip(c *ui.Context, nc *newChatState) {
-	info, _ := a.engineInfo(nc.Engine)
+	info, _ := a.newChatEngineInfo(nc, nc.Engine)
 	label := "默认"
 	if nc.Model != "" {
 		label = nc.Model
@@ -304,7 +392,7 @@ func (a *App) newChatModelChip(c *ui.Context, nc *newChatState) {
 // newChatEffortChip chooses the reasoning effort; an engine without efforts
 // has no chip.
 func (a *App) newChatEffortChip(c *ui.Context, nc *newChatState) {
-	info, ok := a.engineInfo(nc.Engine)
+	info, ok := a.newChatEngineInfo(nc, nc.Engine)
 	if !ok || len(info.Efforts) == 0 {
 		return
 	}
@@ -333,6 +421,9 @@ func (a *App) newChatDirChip(c *ui.Context, nc *newChatState) {
 		label, tip = filepath.Base(dir), shortPath(dir)
 	}
 	options := a.directoryOptions()
+	if nc.Machine != "" {
+		options = a.directoryOptionsFor(nc.Machine)
+	}
 	if dir != "" && !contains(options, filepath.Clean(dir)) {
 		options = append([]string{filepath.Clean(dir)}, options...)
 	}
@@ -381,7 +472,7 @@ func (a *App) newChatDirEditor(c *ui.Context, nc *newChatState) {
 // newChatWorkspaceChip chooses a workspace; a machine with none shows no chip,
 // because the directory select already answers where the session runs.
 func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) {
-	if len(a.workspaces) == 0 {
+	if nc.Machine != "" || len(a.workspaces) == 0 {
 		return
 	}
 	label := "选择 workspace"
@@ -426,6 +517,33 @@ func (a *App) directoryOptions() []string {
 	return out
 }
 
+// directoryOptionsFor lists the directories a remote machine has sessions in;
+// the local tree and workspace registry say nothing about it.
+func (a *App) directoryOptionsFor(machine string) []string {
+	set := map[string]bool{}
+	for _, s := range a.sessions {
+		if !s.Remote || s.Machine != machine || s.CWD == "" {
+			continue
+		}
+		set[filepath.Clean(s.CWD)] = true
+	}
+	out := make([]string, 0, len(set))
+	for path := range set {
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func containsSession(sessions []model.Session, key string) bool {
+	for _, s := range sessions {
+		if s.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) workspaceOptions() []string {
 	out := []string{noWorkspace}
 	for _, w := range a.workspaces {
@@ -447,9 +565,13 @@ func (a *App) createSession() bool {
 		nc.Err = "先写第一条消息"
 		return false
 	}
-	info, ok := a.engineInfo(nc.Engine)
+	info, ok := a.newChatEngineInfo(nc, nc.Engine)
 	if !ok {
-		nc.Err = "正在读取本机的 agent，请稍后再试"
+		if nc.Machine != "" {
+			nc.Err = "正在读取 " + nc.Machine + " 的 agent，请稍后再试"
+		} else {
+			nc.Err = "正在读取本机的 agent，请稍后再试"
+		}
 		return false
 	}
 	dir := strings.TrimSpace(nc.Dir)
@@ -468,7 +590,7 @@ func (a *App) createSession() bool {
 		dir = ""
 	}
 	req := source.NewSessionRequest{
-		Engine: info.ID, Dir: dir, Workspace: ws, Text: text,
+		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Text: text,
 		Model: nc.Model, Effort: nc.Effort,
 	}
 	nc.sending, nc.Err = true, ""
@@ -489,7 +611,25 @@ func (a *App) createSession() bool {
 			return
 		}
 		sessions, listErr := a.src.List(context.Background())
-		events, evErr := a.src.Events(ctx, result.Key)
+		key := result.Key
+		if key == "" || !containsSession(sessions, key) {
+			// A remote start may return before its row is uploaded, and its
+			// native ID may still be unknown. The managed ID is the one field
+			// both sides know, so it finds the row once the upload lands.
+			if result.ManagedID != "" {
+				for _, s := range sessions {
+					if s.ManagedID == result.ManagedID && (req.Machine == "" || s.Machine == req.Machine) {
+						key = s.Key
+						break
+					}
+				}
+			}
+		}
+		var events []engine.Event
+		var evErr error
+		if key != "" {
+			events, evErr = a.src.Events(ctx, key)
+		}
 		a.onMain(func() {
 			if listErr == nil {
 				a.sessions = sessions
@@ -500,15 +640,23 @@ func (a *App) createSession() bool {
 			if a.newChat == nc {
 				a.newChat = nil
 			}
-			a.selected = result.Key
-			a.setSelected(result.Key)
+			if key == "" {
+				// The remote row has not reached the list yet; the regular
+				// poll will bring it in. Keep whatever was selected before.
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+				return
+			}
+			a.selected = key
+			a.setSelected(key)
 			a.detailErr = ""
 			a.sendErr = ""
 			a.receipt = ""
 			a.draft = ""
 			a.attachments = nil
-			a.resetComposer(result.Key)
-			if s, ok := a.session(result.Key); ok {
+			a.resetComposer(key)
+			if s, ok := a.session(key); ok {
 				if evErr == nil {
 					a.applyEvents(s, events)
 				} else {
@@ -523,14 +671,16 @@ func (a *App) createSession() bool {
 					a.effortChoice = "默认"
 				}
 			}
-			a.sending[result.Key] = true
+			a.sending[key] = true
 			a.chat.FollowEnd = true
 			a.scrollToLast = true
 			if a.win != nil {
 				a.win.Invalidate()
 			}
 		})
-		a.watch(result.Key)
+		if key != "" {
+			a.watch(key)
+		}
 	}()
 	return true
 }

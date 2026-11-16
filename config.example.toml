@@ -2,6 +2,15 @@
 
 machine = "gpu-1"                  # defaults to the hostname
 
+# Upload through a gateway instead of connecting to Postgres directly. When
+# upload.url is set it wins over [database], so a machine behind a NAT only
+# needs the gateway address and an ingest token. ca adds a self-signed
+# gateway certificate to the system roots.
+[upload]
+# url = "https://gateway.example.com:8443"
+# token = "change-me"
+# ca = "/path/to/gateway.pem"
+
 [database]
 url = "postgres://user:pass@db.example.com/oneagent"
 
@@ -17,6 +26,12 @@ exclude_dirs = ["~/private"]       # sessions under these directories are not co
 
 [remote]
 accept_commands = false            # true lets anyone with database access start agents here
+# A client that reads and controls other machines through the gateway, like the
+# phone does, instead of connecting to the shared database directly. url wins
+# over [database] when both are set.
+# url = "https://gateway.example.com:8443"
+# token = "change-me"
+# ca = "/path/to/gateway.pem"
 
 # Mobile gateway (`oneagent serve`). Both modes serve the same API; only the
 # listener and transport differ.
@@ -31,6 +46,8 @@ allow_machines = []                # empty = every machine in the shared databas
 # trust_proxy = false
 
 # One token per device. Only control = true may send, create, cancel or archive.
+# ingest = true lets a daemon upload; machine binds it to one machine name.
 # [gateway.tokens]
 # phone = { secret = "change-me", control = true }
 # desktop = { secret = "change-me-too", control = true }
+# macbook = { secret = "change-me-three", ingest = true, machine = "gpu-1" }

@@ -33,6 +33,7 @@ func TestWebServesBuiltClient(t *testing.T) {
 		{path: "/app/", code: http.StatusOK, contentType: "text/html", body: `id="app"`},
 		{path: "/app/some/deep/page", code: http.StatusOK, contentType: "text/html", body: `id="app"`},
 		{path: "/app/icon.svg", code: http.StatusOK, contentType: "image/svg+xml", body: "<svg"},
+		{path: "/app/manifest.webmanifest", code: http.StatusOK, contentType: "application/manifest+json", body: "oneAgent"},
 		{path: "/app/missing.js", code: http.StatusNotFound},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)

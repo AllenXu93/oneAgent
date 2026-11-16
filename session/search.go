@@ -52,7 +52,7 @@ func (m *Manager) Search(ctx context.Context, collected store.Reader, opts Searc
 			matched = append(matched, s)
 		}
 	}
-	rows = mergeManaged(rows, matched)
+	rows = mergeManaged(rows, matched, m.opts.Config.Machine)
 	setConversationIDs(rows, managed)
 	slices.SortStableFunc(rows, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
 	total := len(rows)

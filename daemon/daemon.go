@@ -93,7 +93,8 @@ func Run(ctx context.Context, opts Options) error {
 	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil)
 	firstCollect := make(chan struct{})
 	service := newConversations(d.sessions, d.db)
-	closeSocket, err := d.serveConversations(ctx, service, firstCollect)
+	fleetService := newFleet(d.cfg, d.sessions, d.db, service)
+	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect)
 	if err != nil {
 		return err
 	}

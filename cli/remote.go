@@ -23,13 +23,25 @@ import (
 	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/httpsink"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 
-// daemonOptions are the options of daemon.Run and daemon.SyncOnce. With a [database]
-// the daemon also uploads there; without one it keeps to the local store.
+// daemonOptions are the options of daemon.Run and daemon.SyncOnce. [upload] sends
+// what it collects to a gateway; [database] opens the shared database directly.
+// Upload wins when both are set, since it needs no database credentials.
 func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Options, error) {
 	o := daemon.Options{Config: cfg, StateDir: opts.state, Log: log}
+	if cfg.Upload.URL != "" {
+		sink, err := httpsink.Open(httpsink.Options{
+			URL: cfg.Upload.URL, Token: cfg.Upload.Token, CA: cfg.Upload.CA, Machine: cfg.Machine,
+		})
+		if err != nil {
+			return o, err
+		}
+		o.Open = func(context.Context) (store.Sink, error) { return sink, nil }
+		return o, nil
+	}
 	if cfg.Database.URL == "" {
 		return o, nil
 	}

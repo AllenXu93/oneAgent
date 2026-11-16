@@ -81,7 +81,12 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		title := source.Title != "" && source.Title != have.Meta.Title
 		state := collect.EffectiveState(source, have.Meta)
 		changed := state != "" && state != have.Meta.State
-		if !have.Excluded && (title || changed) {
+		// A registry change, or a server that first learns about workspace IDs,
+		// must reach the row even when the session file itself did not change.
+		workspace := resolver.Name(have.Meta.CWD)
+		workspaceID := resolver.ID(have.Meta.CWD)
+		moved := workspace != have.Workspace || workspaceID != have.WorkspaceID
+		if !have.Excluded && (title || changed || moved) {
 			if title {
 				have.Meta.Title = source.Title
 			}
@@ -91,7 +96,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			step := local.Step{
 				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Parent: source.Parent,
 				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(),
-				Workspace: resolver.Name(have.Meta.CWD),
+				Workspace: workspace, WorkspaceID: workspaceID,
 			}
 			return d.db.Commit(ctx, key, step)
 		}
@@ -130,6 +135,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		default:
 			step.Offset, step.Meta, step.Complete = next, meta, done
 			step.Workspace = resolver.Name(meta.CWD)
+			step.WorkspaceID = resolver.ID(meta.CWD)
 			step.Events = make([]store.Event, len(records))
 			for i, record := range records {
 				step.Events[i] = store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event}
