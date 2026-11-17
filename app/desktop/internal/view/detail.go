@@ -155,8 +155,9 @@ func (a *App) conversation(c *ui.Context) {
 		a.scrollToLast = false
 	}
 
+	branches := forkPoints(d)
 	list := ui.List(c, &a.chat, len(d.Turns), func(i int) {
-		a.turn(c, d.Turns[i])
+		a.turn(c, d.Turns[i], branches)
 	}).Grow(1).Padding(22, 44).Gap(26)
 
 	if len(d.Turns) == 0 {
@@ -181,7 +182,32 @@ func (a *App) conversation(c *ui.Context) {
 	}
 }
 
-func (a *App) turn(c *ui.Context, t *model.Turn) {
+// forkPoints is where a branch starts for each message. An agent reply keeps
+// its own native message, so the branch holds exactly what led to it. A prompt
+// keeps what came before it: the branch replaces that message with what the
+// user types next instead of sending the same text twice.
+func forkPoints(d *model.Detail) map[*model.Block]string {
+	out := make(map[*model.Block]string)
+	last := ""
+	for _, t := range d.Turns {
+		for _, b := range t.Blocks {
+			switch b.Kind {
+			case model.BlockUser:
+				out[b] = last
+			case model.BlockAssistant:
+				if b.NativeID != "" {
+					out[b] = b.NativeID
+				}
+			}
+			if b.NativeID != "" {
+				last = b.NativeID
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) turn(c *ui.Context, t *model.Turn, branches map[*model.Block]string) {
 	// A turn is folded by default, running or not: the prompts and every
 	// message the agent wrote are the conversation; the thinking and tools
 	// between them are on demand. A turn left unfinished before a restart can
@@ -231,7 +257,6 @@ func (a *App) turn(c *ui.Context, t *model.Turn) {
 	}
 
 	ui.Column(c).FillWidth().MaxWidth(840).AlignSelf(ui.Center).Gap(11).Children(func() {
-		prompt := ""
 		traced := false
 		for i, b := range t.Blocks {
 			if !traced && i == traceAt {
@@ -241,12 +266,7 @@ func (a *App) turn(c *ui.Context, t *model.Turn) {
 			if !messages[b] || hiddenSet[b] {
 				continue
 			}
-			if b.Kind == model.BlockUser {
-				if body := promptText(b.Text); strings.TrimSpace(body) != "" {
-					prompt = body
-				}
-			}
-			a.block(c, b, prompt)
+			a.block(c, b, branches[b])
 		}
 		if !traced {
 			a.trace(c, t, running, hidden)
@@ -562,7 +582,7 @@ func runningTool(t *model.Turn) *model.Tool {
 // it: copy the text, or branch the conversation there. It is always there,
 // under the message, so hovering cannot move the conversation under the
 // pointer as a row that comes and goes would.
-func (a *App) messageMeta(c *ui.Context, b *model.Block, prompt string, alignEnd bool, text string) {
+func (a *App) messageMeta(c *ui.Context, b *model.Block, branchAt, draft string, alignEnd bool, text string) {
 	tm := c.Theme()
 	row := ui.Row(c).Gap(2).AlignItems(ui.Center)
 	if alignEnd {
@@ -576,12 +596,31 @@ func (a *App) messageMeta(c *ui.Context, b *model.Block, prompt string, alignEnd
 			c.WriteClipboard(text)
 			a.receipt = "已复制"
 		})
-		if prompt != "" {
-			a.iconAction(c, branchMark, "分支到新对话", func() {
-				a.forkMessage(prompt)
+		if a.branchable(b.Kind, branchAt) {
+			a.iconAction(c, branchMark, "从这里分支", func() {
+				a.openForkChat(branchAt, draft)
 			})
 		}
 	})
+}
+
+// branchable reports whether a message can start a branch. An agent reply
+// needs a native message to keep, so only an engine that can fork at one
+// offers it. A prompt opens the branch window with its text to edit; an engine
+// that can only fork at the end still branches there.
+func (a *App) branchable(kind, at string) bool {
+	if a.detail == nil {
+		return false
+	}
+	driver, err := engine.Lookup(a.detail.Session.Engine)
+	if err != nil {
+		return false
+	}
+	caps := driver.Capabilities()
+	if kind == model.BlockAssistant {
+		return caps.ForkAt && at != ""
+	}
+	return caps.Fork
 }
 
 // iconAction is a small icon button whose name is its tooltip, so the
@@ -716,7 +755,7 @@ func (a *App) loadImage(path string) ui.ImageSource {
 	return src
 }
 
-func (a *App) block(c *ui.Context, b *model.Block, prompt string) {
+func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 	t := c.Theme()
 	colors := a.colors(c)
 	switch b.Kind {
@@ -746,7 +785,7 @@ func (a *App) block(c *ui.Context, b *model.Block, prompt string) {
 				})
 			})
 			if !b.Streaming {
-				a.messageMeta(c, b, prompt, true, body)
+				a.messageMeta(c, b, branchAt, body, true, body)
 			}
 		})
 
@@ -765,7 +804,7 @@ func (a *App) block(c *ui.Context, b *model.Block, prompt string) {
 				ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
 			}
 			if !b.Streaming {
-				a.messageMeta(c, b, prompt, false, b.Text)
+				a.messageMeta(c, b, branchAt, "", false, b.Text)
 			}
 		})
 

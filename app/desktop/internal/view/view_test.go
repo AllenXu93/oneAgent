@@ -13,12 +13,14 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
 )
 
 // fakeSource stands in for the session stores. It keeps the same shape as the
 // real source: a list, per-session events, and a send that appends a turn.
 type fakeSource struct {
+	defaults  map[string]source.AgentDefaults
 	mu        sync.Mutex
 	rows      []model.Session
 	events    map[string][]engine.Event
@@ -26,9 +28,15 @@ type fakeSource struct {
 	cancels   []string
 	archived  []string
 	newReqs   []source.NewSessionRequest
+	forks     []forkCall
 	attachKey string
 	theme     string
+	groups    []source.WorkspaceGroup
+	mergedIDs []string
 }
+
+// forkCall is one branch the window asked the source for.
+type forkCall struct{ key, at, prompt string }
 
 func newFakeSource(t *testing.T) *fakeSource {
 	t.Helper()
@@ -148,8 +156,17 @@ func (f *fakeSource) Steer(_ context.Context, key, turnID string) (source.SendRe
 	return source.SendResult{Key: key, Mode: "steered", TurnID: turnID}, nil
 }
 
-func (f *fakeSource) Fork(_ context.Context, key, _ string) (source.SendResult, error) {
-	return source.SendResult{Key: key, Mode: "started"}, nil
+func (f *fakeSource) Fork(_ context.Context, key, at, prompt string) (source.SendResult, error) {
+	f.mu.Lock()
+	f.forks = append(f.forks, forkCall{key: key, at: at, prompt: prompt})
+	// The branch is a session of its own, finished as soon as it starts, so
+	// the window's watch does not keep the test waiting on a live turn.
+	f.rows = append(f.rows, model.Session{
+		Key: "m:fork", Engine: "claude", Title: "branch", CWD: "/repo/oneAgent",
+		Status: "completed", Updated: time.Now(),
+	})
+	f.mu.Unlock()
+	return source.SendResult{Key: "m:fork", Mode: "started", ManagedID: "m:fork"}, nil
 }
 
 func (f *fakeSource) Attach(_ context.Context, key string) error {
@@ -176,7 +193,8 @@ func (f *fakeSource) SetArchived(_ context.Context, key string, archived bool) e
 	f.mu.Unlock()
 	return nil
 }
-func (f *fakeSource) SetPinned(context.Context, string, bool) error { return nil }
+func (f *fakeSource) SetPinned(context.Context, string, bool) error   { return nil }
+func (f *fakeSource) SetFollowed(context.Context, string, bool) error { return nil }
 
 func (f *fakeSource) Theme(context.Context) string {
 	f.mu.Lock()
@@ -206,11 +224,31 @@ func (f *fakeSource) EnginesFor(_ context.Context, machine string) ([]source.Eng
 
 func (f *fakeSource) Engines(context.Context) ([]source.EngineInfo, error) {
 	return []source.EngineInfo{{
-		ID: "claude", Name: "Claude Code",
+		ID: "claude", Name: "Claude Code", Installed: true,
 		Models:       []string{"claude-opus-5.5", "claude-sonnet-5"},
 		DefaultModel: "claude-opus-5.5",
 		Efforts:      []string{"low", "medium", "high", "max"},
 	}}, nil
+}
+
+func (f *fakeSource) Agents(ctx context.Context, machine string) ([]source.EngineInfo, error) {
+	list, err := f.EnginesFor(ctx, machine)
+	if err != nil {
+		return nil, err
+	}
+	return append(list, source.EngineInfo{ID: "codex", Name: "Codex"}), nil
+}
+
+func (f *fakeSource) Machines(context.Context) ([]model.Machine, error) {
+	now := time.Now()
+	return []model.Machine{
+		{Name: "macbook", Local: true, Online: true, Sessions: 4, Updated: now},
+		{Name: "linuxbox", Online: true, Sessions: 1, Updated: now.Add(-time.Minute)},
+	}, nil
+}
+
+func (f *fakeSource) Usage(context.Context, source.UsageOptions) ([]model.UsageRow, error) {
+	return nil, nil
 }
 
 func (f *fakeSource) CachedEngines() []source.EngineInfo {
@@ -253,6 +291,17 @@ func (f *fakeSource) Workspaces(context.Context) ([]source.Workspace, error) {
 func (f *fakeSource) CreateWorkspace(context.Context, string, string) error { return nil }
 func (f *fakeSource) RenameWorkspace(context.Context, string, string) error { return nil }
 func (f *fakeSource) RemoveWorkspace(context.Context, string) error         { return nil }
+func (f *fakeSource) WorkspaceGroups(context.Context) ([]source.WorkspaceGroup, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]source.WorkspaceGroup(nil), f.groups...), nil
+}
+func (f *fakeSource) MergeWorkspaces(_ context.Context, ids []string, name string) (source.WorkspaceGroup, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mergedIDs = ids
+	return source.WorkspaceGroup{ID: ids[0], Name: name}, nil
+}
 
 func (f *fakeSource) Refresh(context.Context) {}
 func (f *fakeSource) Status() string          { return "fake · macbook" }
@@ -1043,6 +1092,123 @@ func TestNewChatCreatesTheSessionFromTheFirstMessage(t *testing.T) {
 	}
 }
 
+// TestForkPointsReplacePromptsAndKeepReplies: a branch at an agent reply keeps
+// that native message, while a branch at a prompt keeps what came before it, so
+// the prompt can be written again instead of being replayed.
+func TestForkPointsReplacePromptsAndKeepReplies(t *testing.T) {
+	u1 := &model.Block{Kind: model.BlockUser, Text: "one"}
+	tool := &model.Block{Kind: model.BlockTool, NativeID: "r1", Tool: &model.Tool{}}
+	a1 := &model.Block{Kind: model.BlockAssistant, NativeID: "a1"}
+	u2 := &model.Block{Kind: model.BlockUser, Text: "two"}
+	a2 := &model.Block{Kind: model.BlockAssistant, NativeID: "a2"}
+	tool2 := &model.Block{Kind: model.BlockTool, NativeID: "r3", Tool: &model.Tool{}}
+	u3 := &model.Block{Kind: model.BlockUser, Text: "three"}
+	a3 := &model.Block{Kind: model.BlockAssistant, NativeID: "a3"}
+	d := &model.Detail{Turns: []*model.Turn{
+		{Blocks: []*model.Block{u1, tool, a1}},
+		{Blocks: []*model.Block{u2, a2}},
+		{Blocks: []*model.Block{tool2, u3, a3}},
+	}}
+
+	got := forkPoints(d)
+	want := map[*model.Block]string{
+		u1: "", a1: "a1",
+		u2: "a1", a2: "a2",
+		u3: "r3", a3: "a3",
+	}
+	for block, at := range want {
+		if got[block] != at {
+			t.Fatalf("fork point for %q = %q, want %q", block.Kind, got[block], at)
+		}
+	}
+}
+
+// TestForkOpensTheComposerWithThePromptToEdit: the branch action creates
+// nothing. It opens the new-conversation window with the prompt in the message
+// box, and only sending the edited text branches the session.
+func TestForkOpensTheComposerWithThePromptToEdit(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.selected = "m:a"
+	app.detail = &model.Detail{
+		Session: model.Session{
+			Key: "m:a", Engine: "claude", Title: "Fix pricing", CWD: "/repo/oneAgent",
+			Model: "claude-opus-5.5", Effort: "high",
+		},
+		Turns: []*model.Turn{{
+			Index:  1,
+			Blocks: []*model.Block{{Kind: model.BlockAssistant, Text: "done", NativeID: "msg-1"}},
+		}},
+	}
+	app.openForkChat("msg-1", "改一下这句话")
+	app.watching.Wait() // the engine catalog arrives
+
+	nc := app.newChat
+	if nc == nil {
+		t.Fatal("openForkChat did not open the window")
+	}
+	if nc.forkKey != "m:a" || nc.forkAt != "msg-1" || nc.Draft != "改一下这句话" {
+		t.Fatalf("fork window = key %q at %q draft %q", nc.forkKey, nc.forkAt, nc.Draft)
+	}
+	if nc.Engine != "claude" || nc.Dir != "/repo/oneAgent" || nc.Machine != "" {
+		t.Fatalf("fork window lost the source's place: %+v", nc)
+	}
+
+	nc.Draft = "换个说法"
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	app.watching.Wait()
+
+	if app.selected != "m:fork" {
+		t.Fatalf("selected = %q, want the branch", app.selected)
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.forks) != 1 {
+		t.Fatalf("forks = %d, want 1", len(fs.forks))
+	}
+	if got := fs.forks[0]; got.key != "m:a" || got.at != "msg-1" || got.prompt != "换个说法" {
+		t.Fatalf("fork = %+v, want the edited prompt at the message", got)
+	}
+	if len(fs.newReqs) != 0 {
+		t.Fatalf("created %d new sessions, want the branch", len(fs.newReqs))
+	}
+}
+
+// TestForkAtAnAgentReplyStartsWithAnEmptyComposer: keeping an agent reply has
+// no message to edit, so the user writes what comes next.
+func TestForkAtAnAgentReplyStartsWithAnEmptyComposer(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.selected = "m:a"
+	app.detail = &model.Detail{
+		Session: model.Session{
+			Key: "m:a", Engine: "claude", Title: "Fix pricing", CWD: "/repo/oneAgent",
+		},
+		Turns: []*model.Turn{{
+			Index:  1,
+			Blocks: []*model.Block{{Kind: model.BlockAssistant, Text: "done", NativeID: "msg-1"}},
+		}},
+	}
+	app.openForkChat("msg-1", "")
+	app.watching.Wait()
+
+	nc := app.newChat
+	if nc == nil {
+		t.Fatal("openForkChat did not open the window")
+	}
+	if nc.Draft != "" || nc.forkAt != "msg-1" {
+		t.Fatalf("fork window = draft %q at %q", nc.Draft, nc.forkAt)
+	}
+	if app.createSession() {
+		t.Fatal("createSession accepted an empty branch message")
+	}
+	if !strings.Contains(nc.Err, "分支") {
+		t.Fatalf("err = %q, want it to name the branch", nc.Err)
+	}
+}
+
 // TestNewChatStartsOnARemoteMachine: a remote directory's "+" opens the same
 // window with that machine's catalog, and the request carries the machine so
 // the source dispatches a run instead of starting it locally.
@@ -1271,4 +1437,166 @@ func TestTerminalButtonAttachesTheOpenSession(t *testing.T) {
 	if app.sendErr != "" {
 		t.Fatalf("unexpected error: %s", app.sendErr)
 	}
+}
+
+// 关注 keeps a followed session after it stops being recent, and still shows
+// the ordinary recent ones.
+func TestFollowViewKeepsFollowedSessions(t *testing.T) {
+	now := time.Now()
+	old := model.Session{Key: "old", Title: "old", Updated: now.Add(-72 * time.Hour), Followed: true}
+	stale := model.Session{Key: "stale", Title: "stale", Updated: now.Add(-72 * time.Hour)}
+	recent := model.Session{Key: "recent", Title: "recent", Updated: now}
+	app := &App{
+		mode:     int(tree.ByActivity),
+		sessions: []model.Session{old, stale, recent},
+		expanded: map[string]bool{},
+	}
+	visible := app.filteredSessions()
+	keys := map[string]bool{}
+	for _, session := range visible {
+		keys[session.Key] = true
+	}
+	if !keys["old"] || !keys["recent"] || keys["stale"] {
+		t.Fatalf("visible = %v, want followed old and recent, not stale", keys)
+	}
+}
+
+// The report puts each row on its calendar day and keeps rows outside the
+// window out, so a late query result cannot stretch the chart.
+func TestBuildUsageReportBucketsDays(t *testing.T) {
+	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
+	rows := []model.UsageRow{
+		{Time: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC), Machine: "mac", Model: "claude-sonnet-4.6", Calls: 2, Input: 1_000_000},
+		{Time: time.Date(2026, 11, 16, 23, 30, 0, 0, time.UTC), Machine: "mac", Model: "claude-sonnet-4.6", Calls: 1, Input: 1_000_000},
+		{Time: time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC), Machine: "cloud", Model: "gpt-5", Calls: 3, Output: 1_000_000},
+		{Time: time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC), Machine: "mac", Model: "gpt-5", Calls: 9},
+	}
+	report := buildUsageReport(rows, 7, now)
+	if report.Days != 7 || len(report.Daily) != 7 || len(report.Series) != 2 {
+		t.Fatalf("report shape = days %d, daily %d, series %d", report.Days, len(report.Daily), len(report.Series))
+	}
+	if report.Total.Calls != 6 || len(report.Models) != 2 || len(report.Machines) != 2 {
+		t.Fatalf("total = %+v, models = %+v, machines = %+v", report.Total, report.Models, report.Machines)
+	}
+	if got := []int64{report.Daily[4].Calls, report.Daily[5].Calls, report.Daily[6].Calls}; !slices.Equal(got, []int64{3, 1, 2}) {
+		t.Fatalf("daily calls = %v, want [3 1 2]", got)
+	}
+	if !report.Costly || report.Total.CostUSD <= 0 {
+		t.Fatalf("cost = %+v", report.Total)
+	}
+}
+
+// A window with no priced model is charted by calls, so the page still
+// divides the work instead of showing an empty plot.
+func TestBuildUsageReportFallsBackToCalls(t *testing.T) {
+	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
+	rows := []model.UsageRow{{Time: now.Add(-time.Hour), Machine: "mac", Model: "private-model", Calls: 4}}
+	report := buildUsageReport(rows, 7, now)
+	if report.Costly || len(report.Models) != 1 || !report.Models[0].Unpriced {
+		t.Fatalf("report = %+v", report)
+	}
+	if len(report.Series) != 1 || report.Series[0].Values[6] != 4 {
+		t.Fatalf("series = %+v", report.Series)
+	}
+}
+
+// More models than the bars can name fold into one 其他 series instead of
+// being left out or drawn as a hole.
+func TestBuildUsageReportFoldsRestIntoOther(t *testing.T) {
+	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
+	var rows []model.UsageRow
+	for i, name := range []string{"m0", "m1", "m2", "m3", "m4", "m5"} {
+		rows = append(rows, model.UsageRow{Time: now.Add(-time.Hour), Machine: "mac",
+			Model: name, Calls: int64(i + 1)})
+	}
+	report := buildUsageReport(rows, 7, now)
+	if len(report.Series) != usageBarModels+1 || report.Series[usageBarModels].Name != "其他" {
+		t.Fatalf("series = %+v", report.Series)
+	}
+	if got := report.Series[usageBarModels].Values[6]; got != 3 {
+		t.Fatalf("其他 = %v, want 3 calls from models m1 and m0", got)
+	}
+}
+
+// The settings page renders every tab even when no machine has reported yet.
+func TestSettingsRendersEveryTab(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.openSettings()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.settings != nil && !app.settings.loading && !app.settings.usageLoad {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for tab := range settingsSections {
+		app.settings.tab = tab
+		if img := ui.Render(app.View, 1000, 700, 1); img == nil {
+			t.Fatalf("settings tab %d rendered nil", tab)
+		}
+	}
+}
+
+// The workspace tab lists the server's workspaces with their own IDs; two with
+// the same git address can be chosen and merged, and the window asks the source
+// for exactly those IDs.
+func TestSettingsMergesServerWorkspaces(t *testing.T) {
+	f := newFakeSource(t)
+	repo := "github.com/acme/oneAgent"
+	f.groups = []source.WorkspaceGroup{
+		{ID: "ws_a", Name: "oneAgent", Repo: repo, Members: []store.WorkspaceRef{
+			{Machine: "mac", Key: "git:" + repo, Name: "oneAgent", Path: "/repo/oneAgent"},
+		}},
+		{ID: "ws_b", Name: "oneAgent-old", Repo: repo, Members: []store.WorkspaceRef{
+			{Machine: "cloud", Key: "name:oneAgent-old", Name: "oneAgent-old", Path: "/srv/oneAgent"},
+		}},
+		{ID: "ws_c", Name: "notes", Repo: "github.com/acme/notes"},
+	}
+	app := New(f)
+	app.openSettings()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.settings != nil && len(app.settings.groups) == 3 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(app.settings.groups) != 3 {
+		t.Fatalf("groups = %+v", app.settings.groups)
+	}
+
+	if ok, reason := groupsShareRepo([]source.WorkspaceGroup{f.groups[0], f.groups[2]}); ok || reason == "" {
+		t.Fatal("workspaces with different git addresses were allowed to merge")
+	}
+	app.settings.groupSel["ws_a"], app.settings.groupSel["ws_b"] = true, true
+	app.settings.tab = 0
+	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
+		t.Fatal("the workspace tab rendered nil")
+	}
+	app.mergeSelectedWorkspaces()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		f.mu.Lock()
+		merged := append([]string(nil), f.mergedIDs...)
+		f.mu.Unlock()
+		if len(merged) == 2 {
+			if merged[0] != "ws_a" || merged[1] != "ws_b" {
+				t.Fatalf("merged = %v", merged)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the window never asked to merge")
+}
+
+func (f *fakeSource) AgentDefaults(machine, agent string) source.AgentDefaults {
+	return f.defaults[machine+"/"+agent]
+}
+func (f *fakeSource) SetAgentDefaults(machine, agent string, defaults source.AgentDefaults) error {
+	if f.defaults == nil {
+		f.defaults = map[string]source.AgentDefaults{}
+	}
+	f.defaults[machine+"/"+agent] = defaults
+	return nil
 }

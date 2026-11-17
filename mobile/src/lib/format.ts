@@ -10,6 +10,15 @@ export function title(session: Session): string {
   return `${session.engine} · ${session.native_id.slice(0, 8)}`
 }
 
+// tokenCount keeps a usage figure readable: exact below a thousand, then k and
+// M with one decimal.
+export function tokenCount(n?: number): string {
+  const value = n ?? 0
+  if (value < 1_000) return `${value}`
+  if (value < 1_000_000) return `${(value / 1_000).toFixed(1)}k`
+  return `${(value / 1_000_000).toFixed(1)}M`
+}
+
 export function relative(iso?: string): string {
   if (!iso) return ''
   const at = new Date(iso).getTime()

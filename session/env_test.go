@@ -268,3 +268,48 @@ func TestQueueEntryFromAnEarlierVersion(t *testing.T) {
 		t.Fatalf("job = %+v, %v", job, err)
 	}
 }
+
+func TestManagedIdentityEnvironmentCannotBeOverridden(t *testing.T) {
+	h := newHarness(t)
+	dump := h.dumpEnv()
+	t.Setenv("FAKE_ENV_GREP", "^ONEAGENT_")
+	started, err := h.manager.Run(context.Background(), RunParams{
+		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Settings: SessionSettings{Env: map[string]string{SessionIDEnv: "wrong-parent", StateDirEnv: "/wrong"}},
+		Turn:     TurnSpec{Prompt: "first", Env: map[string]string{SessionIDEnv: "wrong-turn"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	for _, want := range []string{SessionIDEnv + "=" + started.ID + "\n", StateDirEnv + "=" + h.manager.Root() + "\n"} {
+		if got := readDump(t, dump); !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+}
+
+func TestNotificationDeliveryIsIdempotent(t *testing.T) {
+	h := newHarness(t)
+	started := h.run("first")
+	h.waitFor(started.ID, StatusCompleted)
+	first, err := h.manager.SendNotification(context.Background(), started.ID, "watch/key", "done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	second, err := h.manager.SendNotification(context.Background(), started.ID, "watch/key", "done")
+	if err != nil || second.TurnID != first.TurnID {
+		t.Fatalf("retry: %+v, %v", second, err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	count := 0
+	for _, event := range h.transcript(started.ID).Events {
+		if event.Type == engine.TypeUser && event.Text == "done" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("notification executed %d times", count)
+	}
+}

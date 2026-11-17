@@ -22,8 +22,28 @@ type fakeFleetRemote struct {
 	rows     []store.Session
 	archived []store.Session
 	machine  store.MachineInfo
+	machines []store.MachineStatus
+	usage    []store.UsageRow
+	groups   []store.WorkspaceGroup
+	merged   []string
 	receipt  string
 	commands []store.Command
+	reads    []fleet.ReadParams
+	page     func(fleet.ReadParams) (store.Transcript, error)
+}
+
+func (f *fakeFleetRemote) Workspaces(context.Context) ([]store.WorkspaceGroup, error) {
+	return f.groups, nil
+}
+
+func (f *fakeFleetRemote) MergeWorkspaces(_ context.Context, ids []string, _ string) (store.WorkspaceGroup, error) {
+	f.merged = ids
+	for _, group := range f.groups {
+		if group.ID == ids[0] {
+			return group, nil
+		}
+	}
+	return store.WorkspaceGroup{}, nil
 }
 
 func (f *fakeFleetRemote) List(_ context.Context, q store.SessionQuery) ([]store.Session, int, error) {
@@ -33,12 +53,24 @@ func (f *fakeFleetRemote) List(_ context.Context, q store.SessionQuery) ([]store
 	return f.rows, len(f.rows), nil
 }
 
-func (f *fakeFleetRemote) Read(context.Context, fleet.ReadParams) (store.Transcript, error) {
+func (f *fakeFleetRemote) Read(_ context.Context, p fleet.ReadParams) (store.Transcript, error) {
+	f.reads = append(f.reads, p)
+	if f.page != nil {
+		return f.page(p)
+	}
 	return store.Transcript{Events: []engine.Event{{Type: engine.TypeAssistant, Text: "remote"}}}, nil
 }
 
 func (f *fakeFleetRemote) Machine(context.Context, string) (store.MachineInfo, error) {
 	return f.machine, nil
+}
+
+func (f *fakeFleetRemote) Machines(context.Context) ([]store.MachineStatus, error) {
+	return f.machines, nil
+}
+
+func (f *fakeFleetRemote) Usage(context.Context, store.UsageOptions) ([]store.UsageRow, error) {
+	return f.usage, nil
 }
 
 func (f *fakeFleetRemote) Dispatch(_ context.Context, _ string, command store.Command) (string, error) {
@@ -197,6 +229,102 @@ func TestFleetListMergesLocalAndRemote(t *testing.T) {
 	}
 }
 
+// A remote transcript is downloaded once; a later read asks for what was
+// appended since its cursor instead of the whole conversation again. The turns
+// are numbered over the joined transcript, not over one page.
+func TestFleetReadsARemoteTranscriptByCursor(t *testing.T) {
+	first := time.Unix(100, 0)
+	all := []engine.Event{
+		{Time: first, Type: engine.TypeUser, Text: "u1"},
+		{Time: first.Add(time.Second), Type: engine.TypeAssistant, Text: "a1"},
+		{Time: first.Add(2 * time.Second), Type: engine.TypeUser, Text: "u2"},
+	}
+	remote := &fakeFleetRemote{rows: []store.Session{{
+		Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n9"},
+		CWD: "/srv", Status: store.StatusCompleted, Updated: first,
+	}}}
+	remote.page = func(p fleet.ReadParams) (store.Transcript, error) {
+		page := []engine.Event{}
+		next := p.After
+		for i, e := range all {
+			if id := int64(i + 1); id > p.After {
+				page = append(page, e)
+				next = id
+			}
+		}
+		return store.Transcript{Events: page, Next: next}, nil
+	}
+	f, _ := newTestFleet(t, remote)
+	if _, err := f.List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitRemote(t, f)
+	if _, err := f.List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	transcript, err := f.Read(context.Background(), "r:cloud:claude:n9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Events) != 3 || transcript.Events[0].Turn != 1 || transcript.Events[2].Turn != 2 {
+		t.Fatalf("transcript = %+v", transcript.Events)
+	}
+	if _, err = f.Read(context.Background(), "r:cloud:claude:n9"); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.reads) != 2 {
+		t.Fatalf("reads = %+v", remote.reads)
+	}
+	if remote.reads[0].After != 0 || !remote.reads[0].SkipCanonical || !remote.reads[0].Raw {
+		t.Fatalf("first read = %+v", remote.reads[0])
+	}
+	if remote.reads[1].After != 3 || !remote.reads[1].SkipCanonical {
+		t.Fatalf("second read = %+v", remote.reads[1])
+	}
+}
+
+// A server that replaced the transcript (a reparse gives its events new row
+// ids) returns the history again under the old cursor. The kept copy starts
+// over instead of holding the conversation twice.
+func TestFleetReadStartsOverAfterAReparse(t *testing.T) {
+	first := time.Unix(100, 0)
+	all := []engine.Event{
+		{Time: first, Type: engine.TypeUser, Text: "u1"},
+		{Time: first.Add(time.Second), Type: engine.TypeAssistant, Text: "a1"},
+	}
+	remote := &fakeFleetRemote{rows: []store.Session{{
+		Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n9"},
+		CWD: "/srv", Status: store.StatusCompleted, Updated: first,
+	}}}
+	remote.page = func(p fleet.ReadParams) (store.Transcript, error) {
+		return store.Transcript{Events: all, Next: 2}, nil
+	}
+	f, _ := newTestFleet(t, remote)
+	if _, err := f.List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitRemote(t, f)
+	if _, err := f.List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Read(context.Background(), "r:cloud:claude:n9"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The re-inserted events sit above the cursor but replay the history.
+	transcript, err := f.Read(context.Background(), "r:cloud:claude:n9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcript.Events) != 2 {
+		t.Fatalf("transcript = %+v", transcript.Events)
+	}
+	if len(remote.reads) != 3 || remote.reads[1].After != 2 || remote.reads[2].After != 0 {
+		t.Fatalf("reads = %+v", remote.reads)
+	}
+}
+
 func TestFleetEnginesForConvertsTheRemoteCatalog(t *testing.T) {
 	f, _ := newTestFleet(t, &fakeFleetRemote{machine: store.MachineInfo{
 		CLIs: []store.CLI{
@@ -228,7 +356,7 @@ func TestFleetNewSessionOnARemoteMachineDispatchesARun(t *testing.T) {
 	remote := &fakeFleetRemote{
 		receipt: string(receipt),
 		rows: []store.Session{{
-			Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n1"},
+			Ref:       store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n1"},
 			ManagedID: "m1", CWD: "/srv", Status: store.StatusInProgress, Updated: time.Now(),
 		}},
 	}
@@ -277,5 +405,47 @@ func TestFleetSendDispatchesARemoteMessage(t *testing.T) {
 	}
 	if result.Mode != "queued" || result.TurnID != "t1" || result.Kind != "remote" {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+// A row's machine workspace key finds the server workspace it belongs to, so the
+// window can group this machine's rows with the other machines' rows, and a merge
+// asked for by the app reaches the gateway.
+func TestFleetRowsCarryTheServerWorkspace(t *testing.T) {
+	const key = "git:example.com/oneagent"
+	group := store.WorkspaceGroup{
+		ID: "ws_abc", Name: "oneAgent", Repo: "example.com/oneagent",
+		Members: []store.WorkspaceRef{{Machine: "cloud", Key: key}},
+	}
+	remote := &fakeFleetRemote{
+		rows: []store.Session{{
+			Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n9"},
+			CWD: "/srv/oneAgent", Workspace: "oneAgent", WorkspaceID: key,
+			Status: store.StatusCompleted, Updated: time.Now(),
+		}},
+		groups: []store.WorkspaceGroup{group},
+	}
+	f, _ := newTestFleet(t, remote)
+	if _, err := f.List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitRemote(t, f)
+	list, err := f.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Rows) != 1 || list.Rows[0].WorkspaceGroup != "oneAgent" || list.Rows[0].WorkspaceGroupID != "ws_abc" {
+		t.Fatalf("rows = %+v", list.Rows)
+	}
+
+	if _, err = f.MergeWorkspaces(context.Background(), []string{"ws_abc", "ws_def"}, "oneAgent"); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.merged) != 2 || remote.merged[1] != "ws_def" {
+		t.Fatalf("merged = %v", remote.merged)
+	}
+	groups, err := f.WorkspaceGroups(context.Background())
+	if err != nil || len(groups) != 1 || groups[0].ID != "ws_abc" {
+		t.Fatalf("groups = %+v, %v", groups, err)
 	}
 }

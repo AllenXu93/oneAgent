@@ -78,6 +78,7 @@ type Gateway struct {
 	timeout  time.Duration
 	log      io.Writer
 	mux      *http.ServeMux
+	hub      *streamHub
 }
 
 // New validates the options and builds the route table.
@@ -114,7 +115,7 @@ func New(opts Options) (*Gateway, error) {
 	g := &Gateway{
 		store: opts.Store, mode: opts.Mode, tokens: opts.Tokens, dispatch: opts.Dispatch,
 		timeout: opts.Timeout, log: opts.Log, mux: http.NewServeMux(),
-		allowed: map[string]bool{},
+		allowed: map[string]bool{}, hub: newStreamHub(),
 	}
 	for _, machine := range opts.AllowMachines {
 		if machine != "" {
@@ -129,7 +130,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Session lists are large JSON documents and the desktop refreshes them
 	// often. Compress the API, not the embedded app files: those may be served
 	// as ranges and are already small.
-	if strings.HasPrefix(r.URL.Path, "/v1/") && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+	// The stream upgrades the connection, which a gzip writer in front of the
+	// handler would break: it no longer offers the underlying connection.
+	if r.URL.Path != "/v1/stream" && strings.HasPrefix(r.URL.Path, "/v1/") && acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		gw := &gzipResponse{ResponseWriter: w}
 		g.mux.ServeHTTP(gw, r)
 		_ = gw.Close()
@@ -206,10 +209,15 @@ func (g *gzipResponse) Close() error {
 
 func (g *Gateway) routes() {
 	g.mux.HandleFunc("GET /healthz", g.health)
+	g.mux.HandleFunc("GET /v1/stream", g.stream)
 	g.mux.Handle("GET /v1/sessions", g.guard(false, g.list))
 	g.mux.Handle("GET /v1/sessions/{ref}", g.guard(false, g.get))
 	g.mux.Handle("GET /v1/sessions/{ref}/events", g.guard(false, g.events))
+	g.mux.Handle("GET /v1/machines", g.guard(false, g.machines))
 	g.mux.Handle("GET /v1/machines/{machine}", g.guard(false, g.machine))
+	g.mux.Handle("GET /v1/usage", g.guard(false, g.usage))
+	g.mux.Handle("GET /v1/workspaces", g.guard(false, g.workspaces))
+	g.mux.Handle("POST /v1/workspaces/merge", g.guard(true, g.mergeWorkspaces))
 	g.mux.Handle("POST /v1/sessions", g.guard(true, g.create))
 	g.mux.Handle("POST /v1/sessions/{ref}/messages", g.guard(true, g.send))
 	g.mux.Handle("POST /v1/sessions/{ref}/steer", g.guard(true, g.steer))
@@ -315,9 +323,20 @@ func (g *Gateway) list(w http.ResponseWriter, r *http.Request) error {
 	if q.Machine != "" && !g.machineAllowed(q.Machine) {
 		return forbidden("machine %s is not allowed", q.Machine)
 	}
-	rows, total, err := g.store.QuerySessions(r.Context(), q)
+	rows, total, err := g.querySessions(r.Context(), q)
 	if err != nil {
 		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows, "total": total})
+	return nil
+}
+
+// querySessions reads a list and drops the machines this gateway does not
+// serve. The REST list and the stream share it, so both show the same rows.
+func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error) {
+	rows, total, err := g.store.QuerySessions(ctx, q)
+	if err != nil {
+		return nil, 0, err
 	}
 	if len(g.allowed) > 0 {
 		kept := rows[:0]
@@ -328,8 +347,7 @@ func (g *Gateway) list(w http.ResponseWriter, r *http.Request) error {
 		}
 		rows, total = kept, len(kept)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows, "total": total})
-	return nil
+	return rows, total, nil
 }
 
 func (g *Gateway) get(w http.ResponseWriter, r *http.Request) error {
@@ -370,6 +388,9 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 			return badRequest("tail must be a non-negative integer")
 		}
 	}
+	// A reader that appends pages to a transcript needs the stored events; it
+	// canonicalizes the whole transcript itself once the pages are joined.
+	p.SkipCanonical = boolParam(values.Get("skip_canonical"))
 	// A client that asks for all=true wants the whole transcript; the default
 	// tail keeps a phone's first load small.
 	if p.After == 0 && p.Tail == 0 && !boolParam(values.Get("all")) {
@@ -381,6 +402,85 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, http.StatusOK, transcript)
 	return nil
+}
+
+// machines lists every machine the database has heard from, with the ones this
+// token may read only.
+func (g *Gateway) machines(w http.ResponseWriter, r *http.Request) error {
+	lister, ok := g.store.(store.MachineLister)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("this gateway cannot list machines")}
+	}
+	list, err := lister.Machines(r.Context())
+	if err != nil {
+		return err
+	}
+	kept := make([]store.MachineStatus, 0, len(list))
+	for _, machine := range list {
+		if g.machineAllowed(machine.Machine) {
+			kept = append(kept, machine)
+		}
+	}
+	writeJSON(w, http.StatusOK, kept)
+	return nil
+}
+
+// usage reports token totals per hour across the machines this token can read.
+// Pricing happens in the client, which knows the model rates of the day.
+func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) error {
+	querier, ok := g.store.(store.UsageQuerier)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("this gateway cannot report usage")}
+	}
+	values := r.URL.Query()
+	opts := store.UsageOptions{Engine: values.Get("engine")}
+	from, err := timeParam(values.Get("from"))
+	if err != nil {
+		return badRequest("from: %v", err)
+	}
+	to, err := timeParam(values.Get("to"))
+	if err != nil {
+		return badRequest("to: %v", err)
+	}
+	opts.From, opts.To = from, to
+	rows, err := querier.Usage(r.Context(), opts)
+	if err != nil {
+		return err
+	}
+	if machine := values.Get("machine"); machine != "" {
+		if !g.machineAllowed(machine) {
+			return forbidden("machine %s is not allowed", machine)
+		}
+		kept := rows[:0]
+		for _, row := range rows {
+			if row.Machine == machine {
+				kept = append(kept, row)
+			}
+		}
+		rows = kept
+	}
+	if len(g.allowed) > 0 {
+		kept := rows[:0]
+		for _, row := range rows {
+			if g.machineAllowed(row.Machine) {
+				kept = append(kept, row)
+			}
+		}
+		rows = kept
+	}
+	writeJSON(w, http.StatusOK, rows)
+	return nil
+}
+
+// timeParam reads an RFC 3339 timestamp or a YYYY-MM-DD date in local time.
+func timeParam(value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	if at, err := time.Parse(time.RFC3339, value); err == nil {
+		return at, nil
+	}
+	return time.ParseInLocation("2006-01-02", value, time.Local)
 }
 
 func (g *Gateway) machine(w http.ResponseWriter, r *http.Request) error {

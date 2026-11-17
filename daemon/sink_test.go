@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -307,6 +308,26 @@ func TestMachineInfoUploadsOnChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The report now includes skill bodies; keep both discovery and catalogs
+	// independent of the developer's installed CLIs and changing home files.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	for _, id := range engine.IDs() {
+		path := filepath.Join(bin, "missing-"+id)
+		if id == "claude" {
+			path = filepath.Join(bin, "claude")
+		}
+		t.Setenv("ONEAGENT_BIN_"+strings.ToUpper(id), path)
+	}
+	skillDir := filepath.Join(home, ".claude", "skills", "review")
+	if err := os.MkdirAll(skillDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte("review v1"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	if err := a.d.refreshMachine(ctx); err != nil {
 		t.Fatal(err)
@@ -320,7 +341,20 @@ func TestMachineInfoUploadsOnChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, text, err := a.d.db.PendingInfo(ctx); err != nil || text != "" {
-		t.Fatalf("unchanged info is pending: %q %v", text, err)
+		t.Fatalf("unchanged info is pending (bytes=%d): %v", len(text), err)
+	}
+	if skills := first.Skills["claude"]; len(skills) != 1 || skills[0].Body != "review v1" {
+		t.Fatalf("skills = %+v", skills)
+	}
+	if err := os.WriteFile(skillPath, []byte("review v2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending, text, err := a.d.db.PendingInfo(ctx)
+	if err != nil || text == "" || pending.Skills["claude"][0].Body != "review v2" {
+		t.Fatalf("skill change was not marked for upload: %v", err)
 	}
 }
 

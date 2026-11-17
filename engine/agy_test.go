@@ -111,3 +111,51 @@ func TestAgyParserResultStatuses(t *testing.T) {
 		})
 	}
 }
+
+// agy names the model it resolved in its init event; the turn records it even when
+// oneagent did not ask for a model, and even when the turn fails.
+func TestAgyParserKeepsTheReportedModel(t *testing.T) {
+	const init = `{"event":"init","init":{"conversation_id":"c1","model":"gemini-3.8-flash-medium"}}`
+	for _, tc := range []struct {
+		name, result string
+	}{
+		{"success", `{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"ok"}}`},
+		{"failure", `{"event":"result","result":{"conversation_id":"c1","status":"ERROR","error":"bad"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, events := feedAgy(t, init, tc.result)
+			if got := p.Finish(nil).Model; got != "gemini-3.8-flash-medium" {
+				t.Fatalf("model = %q", got)
+			}
+			if tc.name == "success" && (events[0].Type != TypeAssistant || events[0].Text != "ok") {
+				t.Fatalf("events = %+v", events)
+			}
+		})
+	}
+}
+
+// An agent_response step reports its tokens when it finishes; the transcript gets one
+// usage event per step, named with the model agy ran.
+func TestAgyParserEmitsStepUsageOnce(t *testing.T) {
+	line := `{"event":"step_update","step_update":{"conversation_id":"c1","step_index":7,"step_type":"agent_response","state":"DONE","text_delta":"done","usage":{"input_tokens":900,"output_tokens":20,"thinking_tokens":3,"cache_read_tokens":100,"total_tokens":920}}}`
+	_, events := feedAgy(t,
+		`{"event":"init","init":{"conversation_id":"c1","model":"gemini-3.8-flash-medium"}}`,
+		line, line,
+	)
+	var usage []Event
+	for _, event := range events {
+		if event.Type == TypeUsage {
+			usage = append(usage, event)
+		}
+	}
+	if len(usage) != 1 || usage[0].Usage == nil {
+		t.Fatalf("usage = %+v", usage)
+	}
+	got := usage[0].Usage
+	if got.Model != "gemini-3.8-flash-medium" || got.Input != 900 || got.Output != 20 || got.CacheRead != 100 {
+		t.Fatalf("usage = %+v", got)
+	}
+	if usage[0].UsageID == "" {
+		t.Fatal("usage event has no ID")
+	}
+}

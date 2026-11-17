@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS events (
 	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
 	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 	usage_id     TEXT NOT NULL DEFAULT '',
+	native_message_id TEXT NOT NULL DEFAULT '',
 	UNIQUE (engine, native_id, file_offset, idx)
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (engine, native_id, seq);
@@ -167,6 +168,7 @@ func Open(dir, machine string) (*Store, error) {
 		{"old_text", "TEXT NOT NULL DEFAULT ''"},
 		{"new_text", "TEXT NOT NULL DEFAULT ''"},
 		{"stream_id", "TEXT NOT NULL DEFAULT ''"},
+		{"native_message_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err = ensureColumn(db, "events", column[0], column[1]); err != nil {
 			_ = db.Close()
@@ -176,6 +178,15 @@ func Open(dir, machine string) (*Store, error) {
 	// The cost report looks a repeated call up by its id; an old database gets the
 	// index only now that the column exists.
 	if err = execSchema(db, `CREATE INDEX IF NOT EXISTS events_usage ON events (engine, usage_id) WHERE usage_id <> ''`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	// The usage report reads only rows with tokens and groups them by the
+	// hour. Covering those columns keeps the scan from reading the transcript
+	// text of every event, which on a long history is seconds of work.
+	if err = execSchema(db, `CREATE INDEX IF NOT EXISTS events_usage_cover ON events
+		(ts, engine, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, seq)
+		WHERE input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -360,8 +371,8 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 			return nil
 		}
 		insert, err := tx.PrepareContext(ctx, `
-			INSERT INTO events (engine, native_id, file_offset, idx, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO events (engine, native_id, file_offset, idx, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
 		if err != nil {
 			return err
@@ -377,7 +388,7 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 			if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time),
 				e.Turn, e.TurnID, e.Type, e.Text, e.Tool, e.CallID, e.Kind, e.Command, e.Path, e.Pattern,
 				e.OldText, e.NewText, e.StreamID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
-				usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID); err != nil {
+				usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID, e.NativeMessageID); err != nil {
 				return err
 			}
 		}
@@ -618,7 +629,7 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	return withStatus(row), err
 }
 
-const eventColumns = `seq, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id`
+const eventColumns = `seq, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id`
 
 func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	var ts int64
@@ -629,7 +640,7 @@ func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	err = rows.Scan(&seq, &ts, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
 		&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
 		&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index,
-		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID)
+		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID)
 	e.Time = fromNano(ts)
 	// A RawMessage must be valid JSON to be encoded again.
 	if input != "" && json.Valid([]byte(input)) {

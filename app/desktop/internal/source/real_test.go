@@ -130,16 +130,19 @@ func TestMapRowFallsBackToTheDirectoryAsTitle(t *testing.T) {
 // fakeDaemon is the local daemon API with canned answers. It records what the
 // window asked for, so the tests can check the request as well as the reply.
 type fakeDaemon struct {
-	list      daemon.FleetList
-	engines   []daemon.FleetEngine
-	last      []daemon.FleetEventTime
-	lastKeys  []daemon.FleetEventKey
-	newResult daemon.FleetSendResult
-	send      daemon.FleetSend
-	newReq    daemon.FleetNewSession
-	archived  []bool
-	readKey   string
-	err       error
+	list          daemon.FleetList
+	engines       []daemon.FleetEngine
+	agentsMachine string
+	machines      []daemon.FleetMachine
+	usage         []store.UsageRow
+	last          []daemon.FleetEventTime
+	lastKeys      []daemon.FleetEventKey
+	newResult     daemon.FleetSendResult
+	send          daemon.FleetSend
+	newReq        daemon.FleetNewSession
+	archived      []bool
+	readKey       string
+	err           error
 }
 
 func (f *fakeDaemon) List(context.Context) (daemon.FleetList, error) { return f.list, f.err }
@@ -166,6 +169,19 @@ func (f *fakeDaemon) EnginesFor(context.Context, string) ([]daemon.FleetEngine, 
 	return f.engines, f.err
 }
 
+func (f *fakeDaemon) Agents(_ context.Context, machine string) ([]daemon.FleetEngine, error) {
+	f.agentsMachine = machine
+	return f.engines, f.err
+}
+
+func (f *fakeDaemon) Machines(context.Context) ([]daemon.FleetMachine, error) {
+	return f.machines, f.err
+}
+
+func (f *fakeDaemon) Usage(context.Context, store.UsageOptions) ([]store.UsageRow, error) {
+	return f.usage, f.err
+}
+
 func (f *fakeDaemon) NewSession(_ context.Context, p daemon.FleetNewSession) (daemon.FleetSendResult, error) {
 	f.newReq = p
 	return f.newResult, f.err
@@ -182,7 +198,7 @@ func (f *fakeDaemon) Steer(context.Context, string, string) (daemon.FleetSendRes
 
 func (f *fakeDaemon) RemoveQueued(context.Context, string, string) error { return f.err }
 func (f *fakeDaemon) CancelTurn(context.Context, string, string) error   { return f.err }
-func (f *fakeDaemon) Fork(context.Context, string, string) (daemon.FleetSendResult, error) {
+func (f *fakeDaemon) Fork(context.Context, string, string, string) (daemon.FleetSendResult, error) {
 	return f.newResult, f.err
 }
 
@@ -204,7 +220,13 @@ func (f *fakeDaemon) Workspaces(context.Context) ([]daemon.FleetWorkspace, error
 func (f *fakeDaemon) CreateWorkspace(context.Context, string, string) error { return f.err }
 func (f *fakeDaemon) RenameWorkspace(context.Context, string, string) error { return f.err }
 func (f *fakeDaemon) RemoveWorkspace(context.Context, string) error         { return f.err }
-func (f *fakeDaemon) Close()                                                {}
+func (f *fakeDaemon) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, error) {
+	return nil, f.err
+}
+func (f *fakeDaemon) MergeWorkspaces(context.Context, []string, string) (store.WorkspaceGroup, error) {
+	return store.WorkspaceGroup{}, f.err
+}
+func (f *fakeDaemon) Close() {}
 
 func TestListUsesTheDaemonRowsAndKeys(t *testing.T) {
 	now := time.Now()
@@ -212,11 +234,11 @@ func TestListUsesTheDaemonRowsAndKeys(t *testing.T) {
 		Status: "本机 · mac · 网关",
 		Rows: []daemon.FleetRow{
 			{Key: "m1", Session: store.Session{
-				Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"},
+				Ref:       store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"},
 				ManagedID: "m1", Title: "local", CWD: "/repo", Updated: now, Status: store.StatusCompleted,
 			}},
 			{Key: "r:linux:codex:n2", Session: store.Session{
-				Ref: store.Ref{Machine: "linux", Engine: "codex", NativeID: "n2"},
+				Ref:   store.Ref{Machine: "linux", Engine: "codex", NativeID: "n2"},
 				Title: "remote", CWD: "/srv", Updated: now.Add(-time.Minute), Status: store.StatusCompleted,
 			}},
 		},

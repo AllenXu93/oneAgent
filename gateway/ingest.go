@@ -55,6 +55,7 @@ func (g *Gateway) ingestBatch(w http.ResponseWriter, r *http.Request) error {
 	if err := g.store.WriteBatch(r.Context(), req.Session, req.Events); err != nil {
 		return err
 	}
+	g.hub.publish()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }
@@ -73,6 +74,7 @@ func (g *Gateway) ingestDelete(w http.ResponseWriter, r *http.Request) error {
 	if err := g.store.DeleteSession(r.Context(), ref); err != nil {
 		return err
 	}
+	g.hub.publish()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }
@@ -84,7 +86,9 @@ type machineInfoRequest struct {
 
 func (g *Gateway) ingestMachine(w http.ResponseWriter, r *http.Request) error {
 	var req machineInfoRequest
-	if err := decodeLimit(r, &req, 1<<20); err != nil {
+	// Four agents can each report 2 MiB of skills. JSON escaping can expand
+	// their bodies sixfold, in addition to the model and workspace catalogs.
+	if err := decodeLimit(r, &req, 64<<20); err != nil {
 		return err
 	}
 	if err := g.checkIngestMachine(r, req.Machine); err != nil {

@@ -61,6 +61,10 @@ type App struct {
 	edit  *inlineEdit
 	uiErr string
 
+	// settings is the settings page, shown in place of a session. It owns its
+	// data so opening and closing it does not disturb the list.
+	settings *settingsState
+
 	// newChat is the new-conversation window shown in place of a session.
 	// engines is what this machine's CLIs offer, read once and kept.
 	newChat        *newChatState
@@ -205,6 +209,10 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) sidebar(c *ui.Context) {
+	if a.settings != nil {
+		a.settingsSidebar(c)
+		return
+	}
 	t := c.Theme()
 	colors := a.colors(c)
 	all := a.sessions
@@ -245,7 +253,7 @@ func (a *App) sidebar(c *ui.Context) {
 				}
 
 				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
-					a.lightTabs(c, &a.mode, "活跃", "所有", "工作空间")
+					a.lightTabs(c, &a.mode, "关注", "本地", "远程", "工作空间")
 					ui.Spacer(c)
 					a.filterButton(c)
 				})
@@ -277,6 +285,12 @@ func (a *App) sidebar(c *ui.Context) {
 								message = "还没有收集到 session"
 							case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
 								message = "还没有工作空间；右键一个目录设为 workspace"
+							case len(visible) == 0 && a.mode == int(tree.ByLocal):
+								message = "本机没有匹配的 session"
+							case len(visible) == 0 && a.mode == int(tree.ByRemote):
+								message = "没有其他机器的 session；在设置里查看机器"
+							case len(visible) == 0 && a.mode == int(tree.ByActivity):
+								message = "近期没有活跃的 session；关注一个会话可以常驻这里"
 							}
 							ui.Text(c, message).FontSize(12).TextColor(t.TextMuted).Padding(10)
 							return
@@ -317,6 +331,10 @@ func (a *App) sidebar(c *ui.Context) {
 					}
 				}
 				ui.Spacer(c)
+				settings := footerIcon(c, gearMark, "设置")
+				if settings.Clicked() {
+					a.openSettings()
+				}
 				// One press switches the two appearances, shown by the one
 				// the window is in now.
 				icon, next := moonMark, "深色"
@@ -540,13 +558,23 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 			ui.Row(c).Width(9)
 		}
 		icon, color := folderMark, t.TextMuted
-		if ws != "" {
-			icon, color = workspaceMark, t.TextMuted
+		switch {
+		case n.MachineRoot:
+			icon = machineMark
+		case ws != "":
+			icon = workspaceMark
 		}
 		ui.Icon(c, icon).Size(13, 13).TextColor(color)
+		tip := n.Path
+		if tip == "" {
+			tip = "机器 · " + n.Name
+		}
 		ui.Text(c, label).FontSize(12.5).FontWeight(550).SingleLine().Grow(1).
-			Tooltip(n.Path)
+			Tooltip(tip)
 		ui.Text(c, strconv.Itoa(n.Count)).FontSize(10).TextColor(t.TextMuted)
+		if n.MachineRoot {
+			return
+		}
 		// The two actions a directory gets most often, next to the row itself:
 		// the menu, and a conversation started in this directory.
 		keys := archivableKeys(n)
@@ -577,6 +605,9 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 			})
 		}
 	})
+	if n.MachineRoot {
+		return
+	}
 	keys := archivableKeys(n)
 	row.ContextMenu(func(m *ui.Menu) { a.directoryMenu(m, n, ws, keys) })
 }
@@ -585,7 +616,7 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 // right-click menu and its "…" button.
 func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) {
 	if n.Path != "" {
-		if machine := nodeMachine(n); machine != "" {
+		if machine := nodeMachine(n); machine != "" && !n.Workspace {
 			// A remote directory can start a conversation there, through the
 			// same command queue that carries messages.
 			if m.Item("在 " + machine + " 新对话").Chosen() {
@@ -597,7 +628,7 @@ func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) 
 			if len(keys) > 0 {
 				m.Separator()
 			}
-		} else if nodeRemote(n) {
+		} else if nodeRemote(n) && !n.Workspace {
 			// Remote rows from more than one machine share this path; there is
 			// no single machine a new conversation could run on.
 			if m.Item("复制路径").Chosen() {
@@ -698,6 +729,9 @@ func (a *App) sessionRow(c *ui.Context, tr ui.TreeParts, n *tree.Node) {
 		if selected {
 			title.FontWeight(600)
 		}
+		if s.Followed {
+			ui.Icon(c, starMark).Size(10, 10).TextColor(t.TextMuted)
+		}
 		if s.Pinned {
 			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 		}
@@ -727,6 +761,13 @@ func (a *App) sessionRow(c *ui.Context, tr ui.TreeParts, n *tree.Node) {
 		if m.Item("重命名…").Chosen() {
 			a.beginSessionRename(s)
 		}
+		if s.Followed {
+			if m.Item("取消关注").Chosen() {
+				a.setFollowed(s.Key, false)
+			}
+		} else if m.Item("关注").Chosen() {
+			a.setFollowed(s.Key, true)
+		}
 		if s.Pinned {
 			if m.Item("取消置顶").Chosen() {
 				a.setPinned(s.Key, false)
@@ -747,6 +788,10 @@ func (a *App) sessionRow(c *ui.Context, tr ui.TreeParts, n *tree.Node) {
 func (a *App) main(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		if a.settings != nil {
+			a.settingsView(c)
+			return
+		}
 		if a.newChat != nil {
 			a.newChatView(c)
 			return
@@ -855,6 +900,7 @@ func (a *App) openSession(key string) {
 	// Opening a session leaves the new-conversation window, even when the
 	// clicked row is the one that was open before it.
 	a.newChat = nil
+	a.settings = nil
 	s, ok := a.session(key)
 	if !ok {
 		return
@@ -1046,10 +1092,21 @@ func (a *App) filteredSessions() []model.Session {
 		if s.Archived && !a.showArchived {
 			continue
 		}
+		switch tree.Mode(a.mode) {
+		case tree.ByLocal:
+			if s.Remote {
+				continue
+			}
+		case tree.ByRemote:
+			if !s.Remote {
+				continue
+			}
+		}
 		// A recent window means "was active at any point", not "is active
-		// now", so the active-only switch belongs to the other two modes.
+		// now", so the active-only switch belongs to the other modes. A
+		// followed session stays past the window until the user lets it go.
 		if byActivity {
-			if s.Updated.Before(cutoff) {
+			if s.Updated.Before(cutoff) && !s.Followed {
 				continue
 			}
 		} else if a.activeOnly && !s.Active {

@@ -26,6 +26,7 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 const (
@@ -58,6 +59,7 @@ type Options struct {
 }
 
 type daemon struct {
+	watchMu  sync.Mutex
 	cfg      config.Config
 	root     string
 	db       *local.Store
@@ -94,6 +96,7 @@ func Run(ctx context.Context, opts Options) error {
 	firstCollect := make(chan struct{})
 	service := newConversations(d.sessions, d.db)
 	fleetService := newFleet(d.cfg, d.sessions, d.db, service)
+	fleetService.refresh = d.refreshMachine
 	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect)
 	if err != nil {
 		return err
@@ -106,6 +109,7 @@ func Run(ctx context.Context, opts Options) error {
 		first.Do(func() { close(firstCollect) })
 		return errors.Join(err, service.reclaimSettled(ctx))
 	})
+	d.every(ctx, &loops, "session watches", time.Second, d.syncSessionWatches)
 	if d.open != nil {
 		d.every(ctx, &loops, "upload", syncEvery, d.upload)
 		d.every(ctx, &loops, "machine info", machineEvery, d.refreshMachine)
@@ -229,12 +233,20 @@ func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, 
 	}()
 }
 
-// refreshMachine lists the CLIs and their models into the local store, which uploads
-// them if they changed.
+// refreshMachine lists the CLIs, their models and this machine's workspaces into
+// the local store, which uploads them if they changed. The workspaces are part
+// of the report so the server knows a registry even before a session runs in it.
 func (d *daemon) refreshMachine(ctx context.Context) error {
-	info, err := clis.Machine(ctx, clis.MachineParams{})
+	info, err := clis.Machine(ctx, clis.MachineParams{Skills: true})
 	if err != nil {
 		return err
+	}
+	if registry, err := workspace.Open(d.root); err == nil {
+		list := registry.List()
+		info.Workspaces = make([]store.WorkspaceRef, 0, len(list))
+		for _, w := range list {
+			info.Workspaces = append(info.Workspaces, store.WorkspaceRef{Key: w.ID, Name: w.Name, Path: w.Path})
+		}
 	}
 	return d.db.SetInfo(ctx, info)
 }

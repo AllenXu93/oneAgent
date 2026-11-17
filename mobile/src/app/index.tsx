@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Pressable,
@@ -18,13 +18,16 @@ import { Segmented } from '@/components/Segmented'
 import { SessionRow } from '@/components/SessionRow'
 import { ApiError, api, errorMessage, type Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { readFollows, writeFollows } from '@/lib/follows'
 import { isLive, title, workspaceKey } from '@/lib/format'
+import { applySessions, useGatewayStream } from '@/lib/stream'
 import { radius, useTheme } from '@/lib/theme'
 
-// active is the desktop's activity window: a session touched in the last day,
-// plus anything still running or waiting. all is every unarchived session.
-// workspace groups by the cross-machine workspace ID, not by a local path.
-type Mode = 'active' | 'all' | 'workspace'
+// follow is the desktop's 关注 view: a session touched in the last day, plus
+// anything still running, waiting, or followed. all is every unarchived
+// session. workspace groups by the cross-machine workspace ID, not by a local
+// path.
+type Mode = 'follow' | 'all' | 'workspace'
 
 export default function SessionListScreen() {
   const { c } = useTheme()
@@ -37,21 +40,29 @@ export default function SessionListScreen() {
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [machine, setMachine] = useState('all')
-  const [mode, setMode] = useState<Mode>('active')
-  // Render stays pure: the clock advances when a poll lands, not mid-render.
+  const [mode, setMode] = useState<Mode>('follow')
+  const [followed, setFollowed] = useState<Set<string>>(() => new Set())
+  // Render stays pure: the clock advances when a push lands, not mid-render.
   const [now, setNow] = useState(0)
+
+  // A push that lands while a list request is in flight wins: the response is a
+  // snapshot from an earlier moment and must not put back a row it just changed.
+  const seq = useRef(0)
 
   const load = useCallback(
     async (mode: 'initial' | 'silent' | 'refresh') => {
       if (!token) return
+      const mine = ++seq.current
       if (mode === 'initial') setLoading(true)
       if (mode === 'refresh') setRefreshing(true)
       try {
         const data = await api.list(gateway, token)
+        if (mine !== seq.current) return
         setSessions(data.sessions)
         setNow(Date.now())
         setError('')
       } catch (caught) {
+        if (mine !== seq.current) return
         setError(errorMessage(caught))
         if (caught instanceof ApiError && caught.status === 401) void signOut()
       } finally {
@@ -62,12 +73,82 @@ export default function SessionListScreen() {
     [gateway, token, signOut],
   )
 
+  // Only the screen in front holds a socket; a session pushed on top of the
+  // list must not leave a second connection waking on every upload.
+  const [focused, setFocused] = useState(false)
+  useFocusEffect(
+    useCallback(() => {
+      setFocused(true)
+      return () => setFocused(false)
+    }, []),
+  )
+
+  // The list is pushed rather than polled. A new connection asks for the whole
+  // list once; after that the gateway sends only rows that changed. The slow
+  // HTTP load only runs while the socket is down, so a blocked WebSocket still
+  // leaves a usable list.
+  const { connected } = useGatewayStream(gateway, token ?? '', focused, {
+    onMessage: (message) => {
+      if (message.type === 'sessions') {
+        seq.current++
+        if (message.full) {
+          // A new connection sends the whole list; rows it no longer has were
+          // removed while this screen was away.
+          setSessions(message.upsert ?? [])
+        } else {
+          setSessions((current) => applySessions(current, message))
+        }
+        setNow(Date.now())
+        setError('')
+      } else if (message.type === 'error') {
+        setError(message.message || '同步失败')
+      }
+    },
+    onOpen: (send) => send({ op: 'list', limit: 200 }),
+  })
+
   useFocusEffect(
     useCallback(() => {
       void load('initial')
-      const tick = setInterval(() => void load('silent'), 8000)
-      return () => clearInterval(tick)
+      void readFollows().then(setFollowed)
+      return undefined
     }, [load]),
+  )
+
+  useEffect(() => {
+    if (!focused || !token || connected) return
+    const tick = setInterval(() => void load('silent'), 15000)
+    return () => clearInterval(tick)
+  }, [focused, connected, token, load])
+
+  // The pushes stop when nothing changes, so advance the clock that the
+  // relative times and the 24-hour window read. This touches no network.
+  useEffect(() => {
+    if (!focused) return
+    const tick = setInterval(() => setNow(Date.now()), 60000)
+    return () => clearInterval(tick)
+  }, [focused])
+
+  const sessionKey = useCallback(
+    (session: Session) => `${session.machine}:${session.engine}:${session.native_id}`,
+    [],
+  )
+
+  const toggleFollow = useCallback(
+    (session: Session) => {
+      const key = sessionKey(session)
+      setFollowed((current) => {
+        const next = new Set(current)
+        if (next.has(key)) {
+          next.delete(key)
+        } else {
+          next.add(key)
+        }
+        void writeFollows(next)
+        return next
+      })
+    },
+    [sessionKey],
   )
 
   const machines = useMemo(
@@ -80,9 +161,10 @@ export default function SessionListScreen() {
     const cutoff = now - 24 * 3_600_000
     return sessions.filter((session) => {
       if (machine !== 'all' && session.machine !== machine) return false
-      if (mode === 'active' && now && !isLive(session)) {
+      if (mode === 'follow' && now && !isLive(session)) {
         const updated = Date.parse(session.updated_at)
-        if (Number.isFinite(updated) && updated < cutoff) return false
+        const recent = Number.isFinite(updated) && updated >= cutoff
+        if (!recent && !followed.has(sessionKey(session))) return false
       }
       if (!needle) return true
       return (
@@ -92,7 +174,7 @@ export default function SessionListScreen() {
         (session.workspace ?? '').toLowerCase().includes(needle)
       )
     })
-  }, [sessions, query, machine, mode, now])
+  }, [sessions, query, machine, mode, now, followed, sessionKey])
 
   const sections = useMemo(() => {
     const byRecent = (a: Session, b: Session) =>
@@ -123,14 +205,25 @@ export default function SessionListScreen() {
         }))
     }
     const live = filtered.filter(isLive).sort(byRecent)
-    const recent = filtered.filter((session) => !isLive(session)).sort(byRecent)
     const result: { title: string; data: Session[] }[] = []
     if (live.length) result.push({ title: '运行中', data: live })
-    if (recent.length) {
-      result.push({ title: mode === 'active' ? '最近 24 小时' : '最近', data: recent })
+    if (mode === 'follow') {
+      // A followed session is a section of its own, so it stays visible after
+      // it stops being recent without pushing the recent rows aside.
+      const followedRows = filtered
+        .filter((session) => !isLive(session) && followed.has(sessionKey(session)))
+        .sort(byRecent)
+      const recent = filtered
+        .filter((session) => !isLive(session) && !followed.has(sessionKey(session)))
+        .sort(byRecent)
+      if (followedRows.length) result.push({ title: '已关注', data: followedRows })
+      if (recent.length) result.push({ title: '最近 24 小时', data: recent })
+      return result
     }
+    const recent = filtered.filter((session) => !isLive(session)).sort(byRecent)
+    if (recent.length) result.push({ title: '最近', data: recent })
     return result
-  }, [filtered, mode])
+  }, [filtered, mode, followed, sessionKey])
 
   if (!token) return <Redirect href="/settings" />
 
@@ -191,7 +284,7 @@ export default function SessionListScreen() {
             value={mode}
             onChange={setMode}
             options={[
-              { value: 'active', label: '活跃' },
+              { value: 'follow', label: '关注' },
               { value: 'all', label: '所有' },
               { value: 'workspace', label: '工作空间' },
             ]}
@@ -221,7 +314,14 @@ export default function SessionListScreen() {
       <SectionList
         sections={sections}
         keyExtractor={(item) => `${item.machine}:${item.engine}:${item.native_id}`}
-        renderItem={({ item }) => <SessionRow session={item} onPress={() => open(item)} />}
+        renderItem={({ item }) => (
+          <SessionRow
+            session={item}
+            followed={followed.has(sessionKey(item))}
+            onFollow={() => toggleFollow(item)}
+            onPress={() => open(item)}
+          />
+        )}
         renderSectionHeader={({ section }) => (
           <Text style={[styles.section, { color: c.muted }]}>
             {section.title} · {section.data.length}
@@ -251,8 +351,8 @@ export default function SessionListScreen() {
             <Text style={[styles.emptyText, { color: c.muted, marginTop: 48 }]}>
               {query || machine !== 'all'
                 ? '没有匹配的会话'
-                : mode === 'active'
-                  ? '最近 24 小时没有会话'
+                : mode === 'follow'
+                  ? '最近 24 小时没有会话，关注一个会话可以常驻这里'
                   : mode === 'workspace'
                     ? '还没有工作空间会话'
                     : '还没有会话'}

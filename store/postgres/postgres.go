@@ -92,13 +92,40 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS pattern text NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS old_text text NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS new_text text NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS stream_id text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS native_message_id text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS events_session ON events (machine, engine, native_id, id);
 CREATE INDEX IF NOT EXISTS events_usage ON events (machine, engine, usage_id) WHERE usage_id <> '';
+-- The usage report scans the priced rows of a time window and groups them;
+-- covering the grouped columns keeps that scan off the full event table.
+CREATE INDEX IF NOT EXISTS events_usage_cover ON events
+	(ts, machine, engine, model, usage_id)
+	INCLUDE (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, id)
+	WHERE input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0;
 CREATE TABLE IF NOT EXISTS machine_info (
 	machine    text PRIMARY KEY,
 	info       jsonb NOT NULL,
 	updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- A workspace on the server has an ID of its own: several machines' workspaces
+-- can be merged under it without changing what their registries call them.
+CREATE TABLE IF NOT EXISTS workspaces (
+	id         text PRIMARY KEY,
+	name       text NOT NULL DEFAULT '',
+	repo       text NOT NULL DEFAULT '',
+	updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS workspace_members (
+	machine      text NOT NULL,
+	key          text NOT NULL,
+	workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	name         text NOT NULL DEFAULT '',
+	path         text NOT NULL DEFAULT '',
+	updated_at   timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (machine, key)
+);
+-- Every machine naming the same key reuses one server workspace; the lookup on
+-- upload is what makes sessions group after a merge.
+CREATE INDEX IF NOT EXISTS workspace_members_key ON workspace_members (key);
 CREATE TABLE IF NOT EXISTS commands (
 	id          bigserial PRIMARY KEY,
 	machine     text NOT NULL,
@@ -193,6 +220,9 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	if err != nil {
 		return err
 	}
+	if err = syncWorkspace(ctx, tx, row.Machine, row.WorkspaceID, row.Workspace, row.CWD); err != nil {
+		return err
+	}
 	batch := &pgx.Batch{}
 	for _, event := range events {
 		e := event.Event
@@ -201,14 +231,14 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			usage = []any{e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite}
 		}
 		batch.Queue(`
-			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
 			ON CONFLICT (machine, engine, native_id, file_offset, idx) DO NOTHING`,
-			append([]any{
+			append(append([]any{
 				row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Turn, clean(e.TurnID), e.Type,
 				clean(e.Text), clean(e.Tool), clean(e.CallID), clean(e.Kind), clean(e.Command), clean(e.Path), clean(e.Pattern),
 				clean(e.OldText), clean(e.NewText), clean(e.StreamID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary),
-			}, append(usage, e.UsageID)...)...)
+			}, append(usage, e.UsageID)...), clean(e.NativeMessageID))...)
 	}
 	if batch.Len() > 0 {
 		if err = tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -240,10 +270,192 @@ func (s *Store) WriteMachine(ctx context.Context, machine string, info store.Mac
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err = tx.Exec(ctx, `
 		INSERT INTO machine_info (machine, info) VALUES ($1, $2::jsonb)
-		ON CONFLICT (machine) DO UPDATE SET info = EXCLUDED.info, updated_at = now()`, machine, string(data))
+		ON CONFLICT (machine) DO UPDATE SET info = EXCLUDED.info, updated_at = now()`, machine, string(data)); err != nil {
+		return err
+	}
+	// The report names the registry even for a workspace with no session yet, so
+	// the app can merge it before anything runs there.
+	for _, w := range info.Workspaces {
+		if err = syncWorkspace(ctx, tx, machine, w.Key, w.Name, w.Path); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// syncWorkspace records one machine workspace in its server workspace. The
+// server ID is stable per key, but a key already merged into another workspace
+// keeps that one, so a repeat report does not split it apart again.
+func syncWorkspace(ctx context.Context, tx pgx.Tx, machine, key, name, path string) error {
+	if machine == "" || key == "" {
+		return nil
+	}
+	id := ""
+	err := tx.QueryRow(ctx, `SELECT workspace_id FROM workspace_members WHERE key = $1 LIMIT 1`, key).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		id, err = store.WorkspaceIDFor(key), nil
+	}
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		name = key
+	}
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO workspaces (id, name, repo) VALUES ($1, $2, $3)
+		ON CONFLICT (id) DO NOTHING`, id, clean(name), store.WorkspaceRepo(key)); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO workspace_members (machine, key, workspace_id, name, path)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (machine, key) DO UPDATE SET
+			workspace_id = EXCLUDED.workspace_id,
+			name = CASE WHEN EXCLUDED.name = '' THEN workspace_members.name ELSE EXCLUDED.name END,
+			path = CASE WHEN EXCLUDED.path = '' THEN workspace_members.path ELSE EXCLUDED.path END,
+			updated_at = now()`, machine, key, id, clean(name), clean(path))
 	return err
+}
+
+func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT w.id, w.name, w.repo, m.machine, m.key, m.name, m.path
+		FROM workspaces w
+		LEFT JOIN workspace_members m ON m.workspace_id = w.id
+		ORDER BY w.name, w.id, m.machine, m.key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.WorkspaceGroup{}
+	index := map[string]int{}
+	for rows.Next() {
+		var id, name, repo string
+		var machine, key, memberName, memberPath *string
+		if err = rows.Scan(&id, &name, &repo, &machine, &key, &memberName, &memberPath); err != nil {
+			return nil, err
+		}
+		i, ok := index[id]
+		if !ok {
+			i = len(out)
+			index[id] = i
+			out = append(out, store.WorkspaceGroup{ID: id, Name: name, Repo: repo, Members: []store.WorkspaceRef{}})
+		}
+		if machine != nil && key != nil {
+			out[i].Members = append(out[i].Members, store.WorkspaceRef{
+				Machine: *machine, Key: *key, Name: deref(memberName), Path: deref(memberPath),
+			})
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
+	ids = distinctIDs(ids)
+	if len(ids) < 2 {
+		return store.WorkspaceGroup{}, errors.New("merge needs at least two workspaces")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return store.WorkspaceGroup{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	parent := map[string]string{}
+	rows, err := tx.Query(ctx, `SELECT id, name, repo FROM workspaces WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return store.WorkspaceGroup{}, err
+	}
+	for rows.Next() {
+		var id, name, repo string
+		if err = rows.Scan(&id, &name, &repo); err != nil {
+			rows.Close()
+			return store.WorkspaceGroup{}, err
+		}
+		parent[id] = repo
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return store.WorkspaceGroup{}, err
+	}
+	target := ids[0]
+	targetRepo, ok := parent[target]
+	if !ok {
+		return store.WorkspaceGroup{}, fmt.Errorf("workspace %s not found", target)
+	}
+	for _, id := range ids[1:] {
+		repo, ok := parent[id]
+		if !ok {
+			return store.WorkspaceGroup{}, fmt.Errorf("workspace %s not found", id)
+		}
+		if repo != targetRepo {
+			return store.WorkspaceGroup{}, fmt.Errorf("workspace %s has git address %q, %s has %q", id, repo, target, targetRepo)
+		}
+	}
+	if _, err = tx.Exec(ctx, `
+		UPDATE workspace_members SET workspace_id = $1, updated_at = now()
+		WHERE workspace_id = ANY($2)`, target, ids[1:]); err != nil {
+		return store.WorkspaceGroup{}, err
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = ANY($1)`, ids[1:]); err != nil {
+		return store.WorkspaceGroup{}, err
+	}
+	if name != "" {
+		if _, err = tx.Exec(ctx, `UPDATE workspaces SET name = $2, updated_at = now() WHERE id = $1`, target, clean(name)); err != nil {
+			return store.WorkspaceGroup{}, err
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return store.WorkspaceGroup{}, err
+	}
+	return s.readWorkspaceGroup(ctx, target)
+}
+
+func (s *Store) readWorkspaceGroup(ctx context.Context, id string) (store.WorkspaceGroup, error) {
+	var g store.WorkspaceGroup
+	if err := s.pool.QueryRow(ctx, `SELECT id, name, repo FROM workspaces WHERE id = $1`, id).Scan(&g.ID, &g.Name, &g.Repo); err != nil {
+		return g, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT machine, key, name, path FROM workspace_members WHERE workspace_id = $1 ORDER BY machine, key`, id)
+	if err != nil {
+		return g, err
+	}
+	defer rows.Close()
+	g.Members = []store.WorkspaceRef{}
+	for rows.Next() {
+		var member store.WorkspaceRef
+		if err = rows.Scan(&member.Machine, &member.Key, &member.Name, &member.Path); err != nil {
+			return g, err
+		}
+		g.Members = append(g.Members, member)
+	}
+	return g, rows.Err()
+}
+
+func deref(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func distinctIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 // ReadMachine returns what a machine last reported.
@@ -279,6 +491,28 @@ func (s *Store) Online(ctx context.Context, machine string) (bool, error) {
 		return false, nil
 	}
 	return online, err
+}
+
+// Machines lists every machine that has sent a heartbeat, most recently seen
+// first.
+func (s *Store) Machines(ctx context.Context) ([]store.MachineStatus, error) {
+	rows, err := s.pool.Query(ctx, `SELECT machine, last_seen,
+		last_seen > now() - make_interval(secs => $1) FROM machines ORDER BY last_seen DESC`,
+		store.OfflineAfter.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.MachineStatus
+	for rows.Next() {
+		var m store.MachineStatus
+		if err = rows.Scan(&m.Machine, &m.LastSeen, &m.Online); err != nil {
+			return nil, err
+		}
+		m.LastSeen = m.LastSeen.UTC()
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // The status of a session nobody manages is worked out after the query, from its state.
@@ -437,7 +671,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		limit = "ORDER BY id DESC LIMIT $5"
 		args = append(args, tail)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id FROM events
+	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id FROM events
 		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id > $4 `+limit, args...)
 	if err != nil {
 		return nil, after, err
@@ -455,7 +689,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		if err = rows.Scan(&id, &at, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
 			&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
 			&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
-			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID); err != nil {
+			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID); err != nil {
 			return nil, after, err
 		}
 		if at != nil {
@@ -554,7 +788,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		args = append(args, opts.Engine)
 		query += ` AND engine = $` + itoa(len(args))
 	}
-	query += ` GROUP BY 1, machine, engine, model, 4 ORDER BY 1`
+	query += ` GROUP BY 1, 2, 3, 4, 5 ORDER BY 1`
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err

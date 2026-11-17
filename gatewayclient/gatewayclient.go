@@ -110,6 +110,64 @@ func (c *Client) List(ctx context.Context, q store.SessionQuery) ([]store.Sessio
 	return out.Sessions, out.Total, nil
 }
 
+// Machines lists every machine the gateway's database has heard from, most
+// recently seen first.
+func (c *Client) Machines(ctx context.Context) ([]store.MachineStatus, error) {
+	var out []store.MachineStatus
+	if err := c.do(ctx, http.MethodGet, "/v1/machines", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Usage returns the token totals the gateway aggregates between From and To.
+func (c *Client) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
+	values := url.Values{}
+	if !opts.From.IsZero() {
+		values.Set("from", opts.From.UTC().Format(time.RFC3339))
+	}
+	if !opts.To.IsZero() {
+		values.Set("to", opts.To.UTC().Format(time.RFC3339))
+	}
+	if opts.Engine != "" {
+		values.Set("engine", opts.Engine)
+	}
+	path := "/v1/usage"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out []store.UsageRow
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Workspaces lists the server's workspaces with the machine workspaces merged
+// into each. The IDs are the server's own; a machine workspace keeps the ID its
+// registry gave it.
+func (c *Client) Workspaces(ctx context.Context) ([]store.WorkspaceGroup, error) {
+	var out []store.WorkspaceGroup
+	if err := c.do(ctx, http.MethodGet, "/v1/workspaces", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MergeWorkspaces moves the members of ids[1:] into ids[0]. The server refuses
+// workspaces that do not share a git address.
+func (c *Client) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
+	var out store.WorkspaceGroup
+	body := struct {
+		IDs  []string `json:"ids"`
+		Name string   `json:"name,omitempty"`
+	}{ids, name}
+	if err := c.do(ctx, http.MethodPost, "/v1/workspaces/merge", body, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
 // Read returns a page of a collected session's transcript, or all of its stored
 // events when Tail and After are both zero.
 func (c *Client) Read(ctx context.Context, p fleet.ReadParams) (store.Transcript, error) {
@@ -125,7 +183,11 @@ func (c *Client) Read(ctx context.Context, p fleet.ReadParams) (store.Transcript
 	}
 	if p.Tail > 0 {
 		values.Set("tail", strconv.Itoa(p.Tail))
-	} else if p.After == 0 {
+	}
+	if p.SkipCanonical {
+		values.Set("skip_canonical", "true")
+	}
+	if p.Tail == 0 && p.After == 0 {
 		// The gateway otherwise answers with the last 200 entries. A caller
 		// without a cursor or a tail wants the complete history.
 		values.Set("all", "true")
@@ -252,7 +314,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 		return err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	limit := int64(8 << 20)
+	if _, machineInfo := target.(*store.MachineInfo); machineInfo {
+		// Match the machine ingest bound, including escaped skill bodies.
+		limit = 64 << 20
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path"
 	"strings"
@@ -252,13 +254,52 @@ type Skill struct {
 }
 
 // MachineInfo is what a machine reports about itself: its CLIs, the models each
-// installed CLI offers by engine ID, and, when asked for, each CLI's skills. Updated
-// is set by whoever reads it.
+// installed CLI offers by engine ID, when asked for each CLI's skills, and the
+// workspaces its registry holds. Updated is set by whoever reads it.
 type MachineInfo struct {
-	CLIs    []CLI                     `json:"clis"`
-	Models  map[string]engine.Catalog `json:"models"`
-	Skills  map[string][]Skill        `json:"skills,omitempty"`
-	Updated time.Time                 `json:"updated_at,omitzero"`
+	CLIs       []CLI                     `json:"clis"`
+	Models     map[string]engine.Catalog `json:"models"`
+	Skills     map[string][]Skill        `json:"skills,omitempty"`
+	Workspaces []WorkspaceRef            `json:"workspaces,omitempty"`
+	Updated    time.Time                 `json:"updated_at,omitzero"`
+}
+
+// WorkspaceRef is one workspace as a machine registered it. Key is the machine
+// workspace's own ID; the server gives the group it belongs to an ID of its own.
+type WorkspaceRef struct {
+	Machine string `json:"machine,omitempty"`
+	Key     string `json:"key"`
+	Name    string `json:"name,omitempty"`
+	Path    string `json:"path,omitempty"`
+}
+
+// WorkspaceGroup is a workspace on the server. Its ID is independent of every
+// machine's workspace ID, so several machines' workspaces can be merged under
+// one ID without changing what their registries call them. Members are the
+// machine workspaces that belong to it.
+type WorkspaceGroup struct {
+	ID      string         `json:"id"`
+	Name    string         `json:"name"`
+	Repo    string         `json:"repo,omitempty"`
+	Members []WorkspaceRef `json:"members"`
+}
+
+// WorkspaceRepo is the git address a machine workspace key names, or "" for a
+// directory workspace. It is what two registrations must share to be merged.
+func WorkspaceRepo(key string) string {
+	rest, ok := strings.CutPrefix(key, "git:")
+	if !ok {
+		return ""
+	}
+	return rest
+}
+
+// WorkspaceIDFor is the server ID an unmerged workspace key gets. Two machines
+// registering the same key therefore land in one server workspace, and the ID
+// is stable so a machine reporting the key again does not split it.
+func WorkspaceIDFor(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "ws_" + hex.EncodeToString(sum[:8])
 }
 
 // Event is an event with its position in the session's file.
@@ -351,6 +392,29 @@ type UsageQuerier interface {
 	Usage(ctx context.Context, opts UsageOptions) ([]UsageRow, error)
 }
 
+// MachineStatus is one machine known to the shared database.
+type MachineStatus struct {
+	Machine  string    `json:"machine"`
+	LastSeen time.Time `json:"last_seen"`
+	Online   bool      `json:"online"`
+}
+
+// MachineLister is optional for a Store: a backend that remembers every machine
+// that has sent a heartbeat.
+type MachineLister interface {
+	Machines(ctx context.Context) ([]MachineStatus, error)
+}
+
+// WorkspaceStore is the server-side workspace registry: one independent ID per
+// group, and the machine workspaces that belong to each. A backend stores a
+// machine workspace as soon as a session or a machine report names it.
+type WorkspaceStore interface {
+	WorkspaceGroups(ctx context.Context) ([]WorkspaceGroup, error)
+	// MergeWorkspaces moves every member of ids[1:] into ids[0]. The requested
+	// groups must share a git address; name, when not empty, renames the target.
+	MergeWorkspaces(ctx context.Context, ids []string, name string) (WorkspaceGroup, error)
+}
+
 // UnderDir reports whether cwd is dir or a directory below it.
 func UnderDir(cwd, dir string) bool {
 	if dir == "" {
@@ -365,6 +429,7 @@ type Store interface {
 	Sink
 	CommandSource
 	Reader
+	WorkspaceStore
 	// QuerySessions returns the matching sessions, newest first, at most q.Limit of them,
 	// and how many matched before the limit.
 	QuerySessions(ctx context.Context, q SessionQuery) ([]Session, int, error)

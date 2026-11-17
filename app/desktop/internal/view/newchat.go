@@ -21,7 +21,9 @@ const noWorkspace = "不使用 workspace"
 // the agent, model and effort the first message starts with. The session does
 // not exist until that message is sent.
 type newChatState struct {
-	Engine string
+	defaultsEngine   string
+	preserveSettings bool
+	Engine           string
 	// Machine is the remote machine the conversation runs on; empty means
 	// this one. Remote catalogs are loaded into engines rather than reusing
 	// the local CLIs.
@@ -31,7 +33,7 @@ type newChatState struct {
 	enginesLoading bool
 	enginesErr     string
 	Dir            string
-	Workspace string
+	Workspace      string
 	// workspacePath is the directory the chosen workspace stands for. Editing
 	// the directory afterwards releases the workspace, so the two fields
 	// cannot disagree about where the session runs.
@@ -47,6 +49,12 @@ type newChatState struct {
 	// focus asks the next frame to put the caret in the message, so the "+"
 	// button lands on typing rather than on choosing a directory again.
 	focus bool
+	// forkKey is the session this window branches from; empty means a fresh
+	// conversation. forkAt is the native message the branch keeps up to, and
+	// empty forks at the end for an engine with no per-message forks.
+	forkKey  string
+	forkAt   string
+	forkFrom string
 }
 
 // openNewChat shows the new-conversation window in place of a session. dir is
@@ -58,6 +66,7 @@ func (a *App) openNewChat(dir string) {
 // openNewChatMachine is the same window for a remote directory: the
 // conversation runs on machine, whose catalog replaces this machine's.
 func (a *App) openNewChatMachine(dir, machine string) {
+	a.settings = nil
 	nc := &newChatState{
 		Dir: strings.TrimSpace(dir), Workspace: noWorkspace, focus: true, Machine: machine,
 	}
@@ -68,6 +77,44 @@ func (a *App) openNewChatMachine(dir, machine string) {
 	}
 	a.newChat = nc
 	if machine == "" {
+		a.loadEngines()
+	} else {
+		a.loadNewChatEngines(nc)
+	}
+	a.syncNewChat(nc)
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+// openForkChat opens the new-conversation window over the open session's
+// message. at is the native message the branch keeps up to; draft is the text
+// to put in the message box, which is the prompt itself for a user message
+// and empty after an agent reply, where the user says what comes next. The
+// branch is created when that message is sent, so closing the window leaves
+// the original untouched and starts nothing.
+func (a *App) openForkChat(at, draft string) {
+	if a.detail == nil || a.selected == "" {
+		return
+	}
+	s := a.detail.Session
+	nc := &newChatState{
+		Engine: s.Engine, Dir: s.CWD, Model: s.Model, Effort: s.Effort,
+		Draft: draft, focus: true, preserveSettings: true, forkKey: a.selected, forkAt: at, forkFrom: s.Title,
+	}
+	if s.Remote {
+		nc.Machine = s.Machine
+	}
+	// An engine without per-message forks branches at the end. With them but
+	// nothing recorded before the message, there is nothing to keep: the text
+	// starts a conversation of its own, which is what the branch would hold.
+	if a.forkAtMessages(s.Engine) && at == "" {
+		nc.forkKey, nc.forkAt = "", ""
+	}
+	a.settings = nil
+	a.sendErr = ""
+	a.newChat = nc
+	if nc.Machine == "" {
 		a.loadEngines()
 	} else {
 		a.loadNewChatEngines(nc)
@@ -191,6 +238,11 @@ func (a *App) syncNewChat(nc *newChatState) {
 		nc.Engine = engines[0].ID
 	}
 	if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
+		if !nc.preserveSettings && nc.forkFrom == "" && nc.defaultsEngine != info.ID {
+			defaults := a.src.AgentDefaults(nc.Machine, info.ID)
+			nc.Model, nc.Effort = defaults.Model, defaults.Effort
+			nc.defaultsEngine = info.ID
+		}
 		if nc.Model != "" && !contains(info.Models, nc.Model) {
 			nc.Model = ""
 		}
@@ -259,8 +311,15 @@ func (a *App) newChatView(c *ui.Context) {
 					ui.Column(c).FillWidth().Center().Gap(12).Padding(0, 0, 8, 0).Children(func() {
 						engineAvatar(c, nc.Engine, 46)
 						title := "开始一个新对话"
-						if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
-							title = "需要 " + info.Name + " 帮你做些什么？"
+						switch {
+						case nc.forkKey != "":
+							title = "从「" + nc.forkFrom + "」分支"
+						case nc.forkFrom != "":
+							title = "从这里分支"
+						default:
+							if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
+								title = "需要 " + info.Name + " 帮你做些什么？"
+							}
 						}
 						ui.Text(c, title).FontSize(25).FontWeight(650).LetterSpacing(-0.4).
 							TextAlign(ui.Center)
@@ -283,17 +342,34 @@ func (a *App) newChatView(c *ui.Context) {
 						})
 
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(30).Children(func() {
-							a.newChatEngineChip(c, nc)
-							a.newChatModelChip(c, nc)
-							a.newChatEffortChip(c, nc)
+							if nc.forkFrom != "" {
+								ui.Text(c, a.forkContext(nc)).FontSize(10.5).
+									TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
+							} else {
+								a.newChatEngineChip(c, nc)
+								a.newChatModelChip(c, nc)
+								a.newChatEffortChip(c, nc)
+							}
 							ui.Spacer(c)
 							a.newChatSendButton(c, nc)
 						})
 
 						// Where the conversation runs belongs in the input card,
 						// as a select beside the others rather than as form
-						// fields under it.
-						if nc.editingDir {
+						// fields under it. A branch runs where its source did.
+						if nc.forkFrom != "" {
+							switch {
+							case nc.forkKey == "":
+								ui.Text(c, "这条消息之前没有内容，发送后会开一个新对话。").
+									FontSize(10.5).TextColor(t.TextMuted)
+							case a.forkAtMessages(nc.Engine):
+								ui.Text(c, "新对话保留到这条消息为止，原对话不受影响。").
+									FontSize(10.5).TextColor(t.TextMuted)
+							default:
+								ui.Text(c, "这个 agent 只能从对话末尾分支，新对话保留整段对话；原对话不受影响。").
+									FontSize(10.5).TextColor(t.TextMuted)
+							}
+						} else if nc.editingDir {
 							a.newChatDirEditor(c, nc)
 						} else {
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
@@ -326,6 +402,31 @@ func (a *App) newChatView(c *ui.Context) {
 	})
 }
 
+// forkAtMessages reports whether an engine can branch at a message rather than
+// only at the end of the conversation, which decides what a branch keeps.
+func (a *App) forkAtMessages(engineName string) bool {
+	driver, err := engine.Lookup(engineName)
+	return err == nil && driver.Capabilities().ForkAt
+}
+
+// forkContext names the agent and place a branch keeps from its source. The
+// branch window has no pickers: the engine and directory are the ones the
+// messages being kept belong to.
+func (a *App) forkContext(nc *newChatState) string {
+	name := nc.Engine
+	if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
+		name = info.Name
+	}
+	parts := []string{name}
+	if nc.Dir != "" {
+		parts = append(parts, shortPath(nc.Dir))
+	}
+	if nc.Machine != "" {
+		parts = append(parts, "远端 · "+nc.Machine)
+	}
+	return strings.Join(parts, " · ")
+}
+
 // newChatSendButton is the card's round send action. It waits for a message
 // and a directory, as createSession does.
 func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
@@ -336,9 +437,13 @@ func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 	if canSend {
 		bg, fg = t.Text, t.Background
 	}
+	label := "创建并发送"
+	if nc.forkKey != "" {
+		label = "创建分支"
+	}
 	btn := ui.Row(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
-		Background(bg).Tooltip("创建并发送")
+		Background(bg).Tooltip(label)
 	if canSend && btn.Hovered() {
 		btn.Background(t.Text.Mix(t.Background, 0.18))
 	}
@@ -562,7 +667,11 @@ func (a *App) createSession() bool {
 	}
 	text := strings.TrimSpace(nc.Draft)
 	if text == "" {
-		nc.Err = "先写第一条消息"
+		if nc.forkKey != "" {
+			nc.Err = "写下分支之后要发送的消息"
+		} else {
+			nc.Err = "先写第一条消息"
+		}
 		return false
 	}
 	info, ok := a.newChatEngineInfo(nc, nc.Engine)
@@ -599,11 +708,19 @@ func (a *App) createSession() bool {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
-		result, err := a.src.NewSession(ctx, req)
+		var result source.SendResult
+		var err error
+		failure := "创建 session 失败: "
+		if nc.forkKey != "" {
+			result, err = a.src.Fork(ctx, nc.forkKey, nc.forkAt, text)
+			failure = "分支失败: "
+		} else {
+			result, err = a.src.NewSession(ctx, req)
+		}
 		if err != nil {
 			a.onMain(func() {
 				nc.sending = false
-				nc.Err = "创建 session 失败: " + err.Error()
+				nc.Err = failure + err.Error()
 				if a.win != nil {
 					a.win.Invalidate()
 				}

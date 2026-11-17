@@ -396,7 +396,9 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
 	// The worker process was started with the session's filtered environment, so its
 	// own is the base. Settings and the turn add to it; nothing else does.
-	env := engine.MergeEnv(os.Environ(), session.Env, active.Env)
+	env := engine.MergeEnv(os.Environ(), session.Env, active.Env, map[string]string{
+		SessionIDEnv: session.ID, StateDirEnv: w.root,
+	})
 	req := engine.Request{
 		Bin: session.Binary, CWD: session.CWD, Model: session.Model, Effort: session.Effort,
 		Resume: session.NativeID, Prompt: active.Prompt, Env: env, Dir: dir, Name: session.Name,

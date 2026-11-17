@@ -75,6 +75,13 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 	}
 	if !opts.SkipWorkspaceResolution {
 		resolver := m.resolverFor(registry)
+		cwds := make([]string, 0, len(rows))
+		for i := range rows {
+			if rows[i].Workspace == "" {
+				cwds = append(cwds, rows[i].CWD)
+			}
+		}
+		resolver.Prewarm(ctx, cwds)
 		for i := range rows {
 			if rows[i].Workspace == "" {
 				rows[i].Workspace = resolver.Name(rows[i].CWD)

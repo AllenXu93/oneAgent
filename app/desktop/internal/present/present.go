@@ -61,15 +61,19 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 				continue
 			}
 			t.Blocks = append(t.Blocks, &model.Block{
-				Kind: model.BlockUser,
-				Time: e.Time,
-				Text: e.Text,
+				Kind:     model.BlockUser,
+				Time:     e.Time,
+				Text:     e.Text,
+				NativeID: e.NativeMessageID,
 			})
 
 		case engine.TypeAssistant:
 			if e.StreamID != "" {
 				if b := streams[e.StreamID]; b != nil {
 					b.Text, b.Streaming, b.Time = e.Text, false, e.Time
+					if e.NativeMessageID != "" {
+						b.NativeID = e.NativeMessageID
+					}
 					continue
 				}
 			}
@@ -77,9 +81,10 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 				continue
 			}
 			b := &model.Block{
-				Kind: model.BlockAssistant,
-				Time: e.Time,
-				Text: e.Text,
+				Kind:     model.BlockAssistant,
+				Time:     e.Time,
+				Text:     e.Text,
+				NativeID: e.NativeMessageID,
 			}
 			t.Blocks = append(t.Blocks, b)
 			if e.StreamID != "" {
@@ -141,9 +146,10 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 		case engine.TypeToolUse:
 			tool := tool(e)
 			b := &model.Block{
-				Kind: model.BlockTool,
-				Time: e.Time,
-				Tool: tool,
+				Kind:     model.BlockTool,
+				Time:     e.Time,
+				Tool:     tool,
+				NativeID: e.NativeMessageID,
 			}
 			t.Blocks = append(t.Blocks, b)
 			if e.CallID != "" {
@@ -170,6 +176,11 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 			}
 			applyResult(b.Tool, e)
 			b.Time = e.Time
+			if e.NativeMessageID != "" {
+				// The result is a later native message than the call, and a
+				// branch taken after it keeps the result too.
+				b.NativeID = e.NativeMessageID
+			}
 
 		case engine.TypeNotice:
 			if strings.TrimSpace(e.Text) == "" {

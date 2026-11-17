@@ -227,3 +227,29 @@ func TestAgySystemRowKeepsFailure(t *testing.T) {
 		t.Fatalf("state = %q", meta.State)
 	}
 }
+
+// A newer agy transcript records the model and the tokens of each model row; both
+// belong to the session, so the list shows its model and cost can be counted.
+func TestAgyTranscriptRecordsModelAndUsage(t *testing.T) {
+	line := `{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-3.8-flash-medium","input_tokens":900,"output_tokens":20,"cache_read_tokens":100,"content":"done"}`
+	meta := &SessionMeta{}
+	events, _ := (agySessions{}).ParseLine([]byte(line), meta)
+	if meta.Model != "gemini-3.8-flash-medium" {
+		t.Fatalf("model = %q", meta.Model)
+	}
+	var usage *Event
+	for i := range events {
+		if events[i].Type == TypeUsage {
+			usage = &events[i]
+		}
+	}
+	if usage == nil || usage.Usage == nil {
+		t.Fatalf("events = %+v", events)
+	}
+	if usage.Usage.Model != meta.Model || usage.Usage.Input != 900 || usage.Usage.Output != 20 || usage.Usage.CacheRead != 100 {
+		t.Fatalf("usage = %+v", usage.Usage)
+	}
+	if usage.UsageID != "step-2" {
+		t.Fatalf("usage id = %q", usage.UsageID)
+	}
+}

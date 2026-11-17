@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Pressable,
@@ -14,9 +14,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronRight, Eye, EyeOff, LogOut, X } from 'lucide-react-native'
 
 import { Sheet } from '@/components/Sheet'
-import { ApiError, api, errorMessage } from '@/lib/api'
+import {
+  ApiError,
+  api,
+  errorMessage,
+  type MachineCLI,
+  type MachineInfo,
+  type MachineStatus,
+  type Session,
+  type UsageRow,
+} from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { normalizeGateway } from '@/lib/config'
+import { relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 
 type EditMode = 'gateway' | 'token' | null
@@ -313,6 +323,8 @@ function SignedIn({
         <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
       </Section>
 
+      <FleetPanels gateway={gateway} token={token} />
+
       <Section title="关于">
         <Row label="版本" value={version} />
         <Row label="主题" value="跟随系统" />
@@ -343,6 +355,238 @@ function SignedIn({
         令牌保存在系统钥匙串，不写入普通存储。
       </Text>
     </ScrollView>
+  )
+}
+
+// FleetPanels reads what the gateway knows about the machines, the agents on
+// each one, the workspaces the sessions span, and the token totals. It is
+// read-only: workspace names and directories are managed on the desktop, where
+// the machine's registry lives.
+function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
+  const { c } = useTheme()
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [machines, setMachines] = useState<MachineStatus[]>([])
+  const [sessions, setSessions] = useState<Session[]>([])
+  const [usage, setUsage] = useState<UsageRow[]>([])
+  const [agents, setAgents] = useState<
+    { machine: string; info?: MachineInfo; error?: string }[]
+  >([])
+
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      setLoading(true)
+      try {
+        const from = new Date(Date.now() - 30 * 86_400_000)
+        const [machineList, list, rows] = await Promise.all([
+          api.machines(gateway, token),
+          api.list(gateway, token, 500),
+          api.usage(gateway, token, from),
+        ])
+        const details = await Promise.all(
+          machineList.map(async (machine) => {
+            try {
+              return {
+                machine: machine.machine,
+                info: await api.machine(gateway, token, machine.machine),
+              }
+            } catch (caught) {
+              return { machine: machine.machine, error: errorMessage(caught) }
+            }
+          }),
+        )
+        if (!alive) return
+        setMachines(machineList)
+        setSessions(list.sessions)
+        setUsage(rows)
+        setAgents(details)
+        setError('')
+      } catch (caught) {
+        if (alive) setError(errorMessage(caught))
+      } finally {
+        if (alive) setLoading(false)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [gateway, token])
+
+  const workspaces = useMemo(() => {
+    const groups = new Map<
+      string,
+      { key: string; name: string; count: number; dirs: Map<string, string[]> }
+    >()
+    for (const session of sessions) {
+      const key = workspaceKey(session)
+      if (!key) continue
+      let group = groups.get(key)
+      if (!group) {
+        group = { key, name: session.workspace?.trim() || key, count: 0, dirs: new Map() }
+        groups.set(key, group)
+      }
+      group.count += 1
+      if (session.cwd) {
+        const dirs = group.dirs.get(session.machine) ?? []
+        if (!dirs.includes(session.cwd)) dirs.push(session.cwd)
+        group.dirs.set(session.machine, dirs)
+      }
+    }
+    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+  }, [sessions])
+
+  const models = useMemo(() => {
+    const groups = new Map<
+      string,
+      { model: string; machine: string; calls: number; input: number; output: number; cache: number }
+    >()
+    for (const row of usage) {
+      const machine = row.machine ?? ''
+      const key = `${row.model}\u0000${machine}`
+      let group = groups.get(key)
+      if (!group) {
+        group = { model: row.model, machine, calls: 0, input: 0, output: 0, cache: 0 }
+        groups.set(key, group)
+      }
+      group.calls += row.calls ?? 0
+      group.input += row.input ?? 0
+      group.output += row.output ?? 0
+      group.cache += (row.cache_read ?? 0) + (row.cache_write ?? 0)
+    }
+    return [...groups.values()].sort(
+      (a, b) => b.input + b.output - (a.input + a.output),
+    )
+  }, [usage])
+
+  const total = useMemo(
+    () =>
+      models.reduce(
+        (sum, row) => ({
+          calls: sum.calls + row.calls,
+          input: sum.input + row.input,
+          output: sum.output + row.output,
+          cache: sum.cache + row.cache,
+        }),
+        { calls: 0, input: 0, output: 0, cache: 0 },
+      ),
+    [models],
+  )
+
+  if (loading && machines.length === 0) {
+    return <ActivityIndicator style={{ marginVertical: 24 }} color={c.muted} />
+  }
+
+  return (
+    <>
+      {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
+
+      <Section title="机器">
+        {machines.length === 0 ? (
+          <Row label="还没有机器" value="" />
+        ) : (
+          machines.map((machine) => (
+            <Row
+              key={machine.machine}
+              label={machine.machine}
+              value={`${machine.online ? '在线' : '离线'} · ${
+                sessions.filter((session) => session.machine === machine.machine).length
+              } 个会话 · ${relative(machine.last_seen)}`}
+            />
+          ))
+        )}
+      </Section>
+
+      <Section title="工作空间">
+        {workspaces.length === 0 ? (
+          <Row label="还没有工作空间会话" value="" />
+        ) : (
+          workspaces.map((workspace) => (
+            <View
+              key={workspace.key}
+              style={[styles.row, { alignItems: 'flex-start', paddingVertical: 10 }]}
+            >
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={{ color: c.text, fontSize: 14, fontWeight: '500' }}>
+                  {workspace.name}
+                </Text>
+                {[...workspace.dirs.entries()].map(([machine, dirs]) => (
+                  <Text
+                    key={machine}
+                    style={{ color: c.muted, fontSize: 11, lineHeight: 16 }}
+                    numberOfLines={2}
+                  >
+                    {machine} · {dirs.map(shortPath).join(', ')}
+                  </Text>
+                ))}
+              </View>
+              <Text style={{ color: c.muted, fontSize: 12 }}>{workspace.count}</Text>
+            </View>
+          ))
+        )}
+      </Section>
+
+      {agents.map(({ machine, info, error: agentError }) => (
+        <Section key={machine} title={`Agent · ${machine}`}>
+          {agentError ? (
+            <Row label="读取失败" value={agentError} />
+          ) : !info?.clis?.length ? (
+            <Row label="没有上报 agent" value="" />
+          ) : (
+            info.clis.map((cli) => (
+              <AgentRow
+                key={cli.cli}
+                cli={cli}
+                models={(info.models?.[cli.cli]?.models ?? []).map((model) => model.id)}
+              />
+            ))
+          )}
+        </Section>
+      ))}
+
+      <Section title="用量 · 近 30 天">
+        {models.length === 0 ? (
+          <Row label="还没有用量" value="" />
+        ) : (
+          <>
+            <Row
+              label="合计"
+              value={`${total.calls} 次 · ${tokenCount(total.input)} in / ${tokenCount(
+                total.output,
+              )} out`}
+            />
+            {models.map((row) => (
+              <Row
+                key={`${row.model}:${row.machine}`}
+                label={row.model}
+                value={`${row.machine || '未知机器'} · ${row.calls} 次 · ${tokenCount(
+                  row.input,
+                )}/${tokenCount(row.output)}/${tokenCount(row.cache)}`}
+              />
+            ))}
+          </>
+        )}
+      </Section>
+    </>
+  )
+}
+
+function AgentRow({ cli, models }: { cli: MachineCLI; models: string[] }) {
+  const { c } = useTheme()
+  return (
+    <View style={[styles.row, { alignItems: 'flex-start', paddingVertical: 10 }]}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={{ color: c.text, fontSize: 14 }}>{cli.name || cli.cli}</Text>
+        {cli.installed && models.length ? (
+          <Text style={{ color: c.muted, fontSize: 11, lineHeight: 15 }} numberOfLines={2}>
+            {models.join(' · ')}
+          </Text>
+        ) : null}
+      </View>
+      <Text style={{ color: cli.installed ? c.success : c.muted, fontSize: 12 }}>
+        {cli.installed ? (cli.version ? `已安装 ${cli.version}` : '已安装') : '未安装'}
+      </Text>
+    </View>
   )
 }
 

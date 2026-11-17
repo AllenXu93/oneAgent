@@ -60,6 +60,16 @@ func EffectiveState(source Source, meta Meta) string {
 // Read returns up to limit lines' worth of records after offset, and the next offset.
 // A line without its newline is still being written and is left for the next read.
 func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, error) {
+	return read(source, offset, limit, meta, nil)
+}
+
+// ReadMatching is Read over only the lines match accepts. A second pass looking
+// for one kind of content uses it to skip parsing the rest of a large file.
+func ReadMatching(source Source, offset int64, limit int, meta *Meta, match func([]byte) bool) ([]Record, int64, error) {
+	return read(source, offset, limit, meta, match)
+}
+
+func read(source Source, offset int64, limit int, meta *Meta, match func([]byte) bool) ([]Record, int64, error) {
 	if source.CWD != "" {
 		meta.CWD = source.CWD
 	}
@@ -114,6 +124,10 @@ func Read(source Source, offset int64, limit int, meta *Meta) ([]Record, int64, 
 				return records, offset, nil
 			}
 			return records, offset, err
+		}
+		if match != nil && !match(line) {
+			offset += int64(len(line))
+			continue
 		}
 		model, effort := meta.Model, meta.Effort
 		events, at := files.ParseLine(line, meta)

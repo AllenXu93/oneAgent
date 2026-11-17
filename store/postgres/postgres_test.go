@@ -18,7 +18,7 @@ func TestSyncRowFieldsAndMachineInfo(t *testing.T) {
 		ctx := context.Background()
 		ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
 		row := store.Session{Ref: ref, CWD: "/work", Title: "t", Updated: time.Now().UTC(), Model: "m1", Effort: "high", State: engine.StateDone, Owner: "senate"}
-		events := []store.Event{{Event: engine.Event{Type: "tool_result", Output: "boom", IsError: true, OutputBytes: 9000}}}
+		events := []store.Event{{Event: engine.Event{Type: "tool_result", Output: "boom", IsError: true, OutputBytes: 9000, NativeMessageID: "r1"}}}
 		if err := db.WriteBatch(ctx, row, events); err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +34,7 @@ func TestSyncRowFieldsAndMachineInfo(t *testing.T) {
 			t.Fatalf("row = %+v, %v", got, err)
 		}
 		read, _, err := db.ReadEvents(ctx, ref, 0, 0)
-		if err != nil || len(read) != 1 || !read[0].IsError || read[0].OutputBytes != 9000 {
+		if err != nil || len(read) != 1 || !read[0].IsError || read[0].OutputBytes != 9000 || read[0].NativeMessageID != "r1" {
 			t.Fatalf("events = %+v, %v", read, err)
 		}
 
@@ -167,6 +167,75 @@ func TestQuerySessions(t *testing.T) {
 		}
 		if _, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "c", Engine: "claude"}); err != nil || total != 0 {
 			t.Fatalf("machine and engine: total %d, %v", total, err)
+		}
+	})
+}
+
+// A repository registered on two machines is one server workspace with two
+// members; directory workspaces stay apart but can be merged by name, and the
+// merged key keeps reporting into the group it was merged into.
+func TestWorkspaceGroupsLinkMachinesAndMerge(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, url string) {
+		ctx := context.Background()
+		repo := "git:github.com/acme/oneAgent"
+		for machine, path := range map[string]string{"mac": "/Users/me/oneAgent", "cloud": "/srv/oneAgent"} {
+			if err := db.WriteMachine(ctx, machine, store.MachineInfo{Workspaces: []store.WorkspaceRef{
+				{Key: repo, Name: "oneAgent", Path: path},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		groups, err := db.WorkspaceGroups(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(groups) != 1 {
+			t.Fatalf("groups = %+v", groups)
+		}
+		group := groups[0]
+		if group.ID != store.WorkspaceIDFor(repo) || group.Repo != "github.com/acme/oneAgent" || len(group.Members) != 2 {
+			t.Fatalf("group = %+v", group)
+		}
+		if group.Members[0].Machine != "cloud" || group.Members[1].Machine != "mac" {
+			t.Fatalf("members = %+v", group.Members)
+		}
+
+		// Two directory workspaces on one machine are separate groups.
+		for _, key := range []string{"name:scratch", "name:notes"} {
+			if err = db.WriteMachine(ctx, "mac", store.MachineInfo{Workspaces: []store.WorkspaceRef{{Key: key, Name: key[5:], Path: "/tmp/" + key[5:]}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		groups, err = db.WorkspaceGroups(ctx)
+		if err != nil || len(groups) != 3 {
+			t.Fatalf("groups = %+v, %v", groups, err)
+		}
+		scratch, notes := store.WorkspaceIDFor("name:scratch"), store.WorkspaceIDFor("name:notes")
+		if _, err = db.MergeWorkspaces(ctx, []string{scratch, store.WorkspaceIDFor(repo)}, ""); err == nil {
+			t.Fatal("merged workspaces with different git addresses")
+		}
+		merged, err := db.MergeWorkspaces(ctx, []string{scratch, notes}, "scratch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if merged.ID != scratch || merged.Name != "scratch" || len(merged.Members) != 2 {
+			t.Fatalf("merged = %+v", merged)
+		}
+		if groups, err = db.WorkspaceGroups(ctx); err != nil || len(groups) != 2 {
+			t.Fatalf("groups after merge = %+v, %v", groups, err)
+		}
+		// The next report of the merged key keeps the server group it joined.
+		if err = db.WriteMachine(ctx, "cloud", store.MachineInfo{Workspaces: []store.WorkspaceRef{{Key: "name:notes", Name: "notes", Path: "/srv/notes"}}}); err != nil {
+			t.Fatal(err)
+		}
+		groups, err = db.WorkspaceGroups(ctx)
+		if err != nil || len(groups) != 2 {
+			t.Fatalf("groups after report = %+v, %v", groups, err)
+		}
+		for _, g := range groups {
+			if g.ID == scratch && len(g.Members) != 3 {
+				t.Fatalf("group after report = %+v", g)
+			}
 		}
 	})
 }

@@ -154,6 +154,24 @@ func (a *App) setPinned(key string, pinned bool) {
 	}()
 }
 
+// setFollowed keeps a session in the 关注 view, or lets it age out again.
+func (a *App) setFollowed(key string, followed bool) {
+	a.uiErr = ""
+	go func() {
+		err := a.src.SetFollowed(context.Background(), key, followed)
+		a.onMain(func() {
+			if err != nil {
+				a.uiErr = "关注失败: " + err.Error()
+			} else {
+				a.reloadList()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
 func (a *App) setArchived(key string, archived bool) {
 	a.uiErr = ""
 	go func() {
@@ -272,7 +290,7 @@ func (a *App) workspaceAt(path string) string {
 func (a *App) treeWorkspaces() []tree.Workspace {
 	out := make([]tree.Workspace, 0, len(a.workspaces))
 	for _, w := range a.workspaces {
-		out = append(out, tree.Workspace{Name: w.Name, Path: w.Path})
+		out = append(out, tree.Workspace{ID: w.ID, Name: w.Name, Path: w.Path, GroupID: w.GroupID})
 	}
 	return out
 }

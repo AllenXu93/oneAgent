@@ -7,13 +7,19 @@ import "time"
 
 // Session is one row of the session tree.
 type Session struct {
-	Key              string    `json:"key"`
-	ManagedID        string    `json:"managed_id,omitempty"`
-	Address          string    `json:"address,omitempty"`
-	Engine           string    `json:"engine"`
-	Title            string    `json:"title"`
-	CWD              string    `json:"cwd"`
-	Workspace        string    `json:"workspace,omitempty"`
+	Key         string `json:"key"`
+	ManagedID   string `json:"managed_id,omitempty"`
+	Address     string `json:"address,omitempty"`
+	Engine      string `json:"engine"`
+	Title       string `json:"title"`
+	CWD         string `json:"cwd"`
+	Workspace   string `json:"workspace,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	// WorkspaceGroup is the server workspace this row's machine workspace was
+	// merged into. Its ID is what groups rows across machines; WorkspaceID is
+	// still what the machine's registry calls the workspace.
+	WorkspaceGroup   string    `json:"workspace_group,omitempty"`
+	WorkspaceGroupID string    `json:"workspace_group_id,omitempty"`
 	Machine          string    `json:"machine,omitempty"`
 	Status           string    `json:"status"`
 	IncompleteReason string    `json:"incomplete_reason,omitempty"`
@@ -25,6 +31,9 @@ type Session struct {
 	// Pinned keeps a session at the top of its group. It is the desktop's own
 	// preference, not something the session stores.
 	Pinned bool `json:"pinned,omitempty"`
+	// Followed keeps a session in the 关注 view after it stops being recent.
+	// Like Pinned, it is the window's own preference.
+	Followed bool `json:"followed,omitempty"`
 	// Unread says the session changed since the window last read it. The
 	// agent CLIs have no read state, so the window keeps its own.
 	Unread bool `json:"unread,omitempty"`
@@ -42,6 +51,29 @@ type CostSummary struct {
 	CacheRead  int64        `json:"cache_read"`
 	CacheWrite int64        `json:"cache_write"`
 	ByModel    []ModelUsage `json:"by_model,omitempty"`
+}
+
+// Machine is one machine the window can reach, with how many sessions it holds.
+type Machine struct {
+	Name     string    `json:"name"`
+	Local    bool      `json:"local"`
+	Online   bool      `json:"online"`
+	Sessions int       `json:"sessions"`
+	Updated  time.Time `json:"updated,omitempty"`
+}
+
+// UsageRow is one model's token totals in one hour on one machine.
+type UsageRow struct {
+	Time        time.Time `json:"time"`
+	Machine     string    `json:"machine,omitempty"`
+	Engine      string    `json:"engine,omitempty"`
+	Model       string    `json:"model"`
+	Calls       int64     `json:"calls"`
+	Input       int64     `json:"input"`
+	Output      int64     `json:"output"`
+	CacheRead   int64     `json:"cache_read"`
+	CacheWrite  int64     `json:"cache_write"`
+	LongContext bool      `json:"long_context,omitempty"`
 }
 
 // ModelUsage is one model's share of a cost summary.
@@ -96,7 +128,11 @@ type Block struct {
 	Time      time.Time `json:"ts"`
 	Text      string    `json:"text,omitempty"`
 	Streaming bool      `json:"streaming,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	// NativeID is the CLI's own ID for the message this block came from, when
+	// it reports one. A branch starts at a native message; a message the host
+	// wrote itself has none.
+	NativeID string `json:"native_id,omitempty"`
+	Error    string `json:"error,omitempty"`
 	// Open is view state: a thinking block or a tool's output expanded.
 	Open bool  `json:"open,omitempty"`
 	Tool *Tool `json:"tool,omitempty"`

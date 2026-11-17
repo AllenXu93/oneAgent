@@ -10,6 +10,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 // Source is everything the window needs from the session stores.
@@ -32,8 +33,10 @@ type Source interface {
 	// stay queued and run next; the session stays usable.
 	CancelTurn(ctx context.Context, key, turnID string) error
 	// Fork branches a session into a new managed one and starts it with prompt.
+	// at names the native message the branch keeps up to; empty keeps the whole
+	// conversation, which is all an engine without per-message forks can do.
 	// The source session is left untouched.
-	Fork(ctx context.Context, key, prompt string) (SendResult, error)
+	Fork(ctx context.Context, key, at, prompt string) (SendResult, error)
 	// Attach opens a terminal window running the session's own CLI attached to
 	// its native session, so the user can take over the conversation there.
 	Attach(ctx context.Context, key string) error
@@ -45,6 +48,9 @@ type Source interface {
 	SetArchived(ctx context.Context, key string, archived bool) error
 	// SetPinned keeps a session at the top of its sidebar group.
 	SetPinned(ctx context.Context, key string, pinned bool) error
+	// SetFollowed keeps a session in the 关注 view even when it is no longer
+	// recently active.
+	SetFollowed(ctx context.Context, key string, followed bool) error
 	// MarkRead records that the window has seen the session up to at.
 	MarkRead(ctx context.Context, key string, at time.Time) error
 	// Theme is the window's chosen color palette, empty for the default. It
@@ -56,9 +62,20 @@ type Source interface {
 	// and reasoning efforts each one accepts. The new-conversation window
 	// offers them before any session exists.
 	Engines(ctx context.Context) ([]EngineInfo, error)
-	// EnginesFor lists the agent CLIs a machine reported. An empty machine
-	// means this one; another machine's catalog comes through the gateway.
+	// EnginesFor lists the installed agent CLIs a machine reported. An empty
+	// machine means this one; another machine's catalog comes through the
+	// gateway.
 	EnginesFor(ctx context.Context, machine string) ([]EngineInfo, error)
+	// Agents lists every agent CLI a machine knows about, including ones it
+	// does not have installed. It is the settings view's catalog.
+	Agents(ctx context.Context, machine string) ([]EngineInfo, error)
+	AgentDefaults(machine, agent string) AgentDefaults
+	SetAgentDefaults(machine, agent string, defaults AgentDefaults) error
+	// Machines lists this machine and the other machines the gateway reports.
+	Machines(ctx context.Context) ([]model.Machine, error)
+	// Usage returns token totals over a time window, from every machine the
+	// daemon can reach.
+	Usage(ctx context.Context, opts UsageOptions) ([]model.UsageRow, error)
 	// CachedEngines is the last Engines answer, read from disk. It is empty
 	// on a first launch; otherwise the window can offer agents at once while
 	// Engines probes the CLIs again.
@@ -74,6 +91,12 @@ type Source interface {
 	RenameWorkspace(ctx context.Context, oldName, newName string) error
 	// RemoveWorkspace unregisters a workspace; its sessions stay.
 	RemoveWorkspace(ctx context.Context, name string) error
+	// WorkspaceGroups returns the server's workspaces, each with the machine
+	// workspaces merged into it. It needs a gateway.
+	WorkspaceGroups(ctx context.Context) ([]WorkspaceGroup, error)
+	// MergeWorkspaces puts several server workspaces under one. The server
+	// refuses workspaces that do not share a git address.
+	MergeWorkspaces(ctx context.Context, ids []string, name string) (WorkspaceGroup, error)
 	// Refresh collects this machine's CLI files into the local store. It is a
 	// no-op for sources with nothing to collect.
 	Refresh(ctx context.Context)
@@ -97,10 +120,26 @@ type SendRequest struct {
 	Queue bool
 }
 
-// Workspace is one named directory registered on this machine.
+// Workspace is one named directory registered on this machine. ID is the
+// workspace's identity across machines, so two directories that are the same
+// workspace group together. GroupID is the server workspace it was merged
+// into, when a gateway is reachable; rows group by that when it is set.
 type Workspace struct {
-	Name string
-	Path string
+	ID      string
+	Name    string
+	Path    string
+	GroupID string
+}
+
+// WorkspaceGroup is a server-side workspace: its own ID, and the machine
+// workspaces merged into it.
+type WorkspaceGroup = store.WorkspaceGroup
+
+// UsageOptions narrows a usage report.
+type UsageOptions struct {
+	From   time.Time
+	To     time.Time
+	Engine string
 }
 
 // SendResult names the session that now carries the turn and how the message
@@ -116,12 +155,21 @@ type SendResult struct {
 	ManagedID string
 }
 
-// EngineInfo is one installed agent CLI and what it can start with. Models and
-// Efforts are empty when the CLI did not say, which leaves the CLI's own
-// default in charge.
+// AgentDefaults is the desktop's saved choice for one machine and agent.
+type AgentDefaults struct {
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
+
+// EngineInfo is one agent CLI and what it can start with. Models and Efforts
+// are empty when the CLI did not say, leaving the CLI's own default in charge.
 type EngineInfo struct {
+	Skills       []store.Skill
 	ID           string
 	Name         string
+	Installed    bool
+	Version      string
+	Path         string
 	Models       []string
 	DefaultModel string
 	Efforts      []string
@@ -159,7 +207,7 @@ func (f failed) Steer(context.Context, string, string) (SendResult, error) {
 }
 func (f failed) RemoveQueued(context.Context, string, string) error { return f.err }
 func (f failed) CancelTurn(context.Context, string, string) error   { return f.err }
-func (f failed) Fork(context.Context, string, string) (SendResult, error) {
+func (f failed) Fork(context.Context, string, string, string) (SendResult, error) {
 	return SendResult{}, f.err
 }
 func (f failed) Attach(context.Context, string) error         { return f.err }
@@ -168,6 +216,9 @@ func (f failed) SetArchived(context.Context, string, bool) error {
 	return f.err
 }
 func (f failed) SetPinned(context.Context, string, bool) error { return f.err }
+func (f failed) SetFollowed(context.Context, string, bool) error {
+	return f.err
+}
 func (f failed) MarkRead(context.Context, string, time.Time) error {
 	return f.err
 }
@@ -181,6 +232,15 @@ func (f failed) EnginesFor(context.Context, string) ([]EngineInfo, error) {
 func (f failed) Engines(context.Context) ([]EngineInfo, error) {
 	return nil, f.err
 }
+func (f failed) Agents(context.Context, string) ([]EngineInfo, error) {
+	return nil, f.err
+}
+func (f failed) Machines(context.Context) ([]model.Machine, error) {
+	return nil, f.err
+}
+func (f failed) Usage(context.Context, UsageOptions) ([]model.UsageRow, error) {
+	return nil, f.err
+}
 func (f failed) NewSession(context.Context, NewSessionRequest) (SendResult, error) {
 	return SendResult{}, f.err
 }
@@ -190,6 +250,15 @@ func (f failed) Workspaces(context.Context) ([]Workspace, error) {
 func (f failed) CreateWorkspace(context.Context, string, string) error { return f.err }
 func (f failed) RenameWorkspace(context.Context, string, string) error { return f.err }
 func (f failed) RemoveWorkspace(context.Context, string) error         { return f.err }
-func (f failed) Refresh(context.Context)                               {}
-func (f failed) Status() string                                        { return "无法读取数据: " + f.err.Error() }
-func (f failed) Close()                                                {}
+func (f failed) WorkspaceGroups(context.Context) ([]WorkspaceGroup, error) {
+	return nil, f.err
+}
+func (f failed) MergeWorkspaces(context.Context, []string, string) (WorkspaceGroup, error) {
+	return WorkspaceGroup{}, f.err
+}
+func (f failed) Refresh(context.Context) {}
+func (f failed) Status() string          { return "无法读取数据: " + f.err.Error() }
+func (f failed) Close()                  {}
+
+func (f failed) AgentDefaults(string, string) AgentDefaults           { return AgentDefaults{} }
+func (f failed) SetAgentDefaults(string, string, AgentDefaults) error { return f.err }
