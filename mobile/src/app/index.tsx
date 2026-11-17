@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  FlatList,
   Pressable,
   RefreshControl,
   ScrollView,
-  SectionList,
   StyleSheet,
   Text,
   TextInput,
@@ -12,35 +12,71 @@ import {
 } from 'react-native'
 import { Redirect, router, useFocusEffect } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Plus, Search, Settings } from 'lucide-react-native'
+import {
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  Layers,
+  Plus,
+  Search,
+  Settings,
+  SlidersHorizontal,
+} from 'lucide-react-native'
 
+import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { Segmented } from '@/components/Segmented'
 import { SessionRow } from '@/components/SessionRow'
-import { ApiError, api, errorMessage, type Session } from '@/lib/api'
+import {
+  ApiError,
+  api,
+  errorMessage,
+  type Session,
+  type WorkspaceGroup,
+} from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { readFollows, writeFollows } from '@/lib/follows'
-import { isLive, title, workspaceKey } from '@/lib/format'
+import {
+  isLive,
+  title,
+  windowCutoff,
+  windowLabel,
+  windows,
+  type Window,
+} from '@/lib/format'
 import { applySessions, useGatewayStream } from '@/lib/stream'
+import {
+  activityRows,
+  directoryRows,
+  open as isOpen,
+  toggle,
+  workspaceRows,
+  type ListRow,
+  type MyMode,
+} from '@/lib/tree'
 import { radius, useTheme } from '@/lib/theme'
 
-// follow is the desktop's 关注 view: a session touched in the last day, plus
-// anything still running, waiting, or followed. all is every unarchived
-// session. workspace groups by the cross-machine workspace ID, not by a local
-// path.
-type Mode = 'follow' | 'all' | 'workspace'
-
+// The phone follows the desktop's views: 关注 is the activity window plus
+// followed rows, 目录 nests sessions under their working directory, and
+// 工作空间 groups them by the server workspace that spans machines. Every
+// branch opens and closes, as in the desktop sidebar.
 export default function SessionListScreen() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
   const { token, gateway, signOut } = useAuth()
 
   const [sessions, setSessions] = useState<Session[]>([])
+  const [groups, setGroups] = useState<WorkspaceGroup[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [machine, setMachine] = useState('all')
-  const [mode, setMode] = useState<Mode>('follow')
+  const [engine, setEngine] = useState('all')
+  const [mode, setMode] = useState<MyMode>('follow')
+  const [windowChoice, setWindowChoice] = useState<Window>('1d')
+  const [activeOnly, setActiveOnly] = useState(false)
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [followed, setFollowed] = useState<Set<string>>(() => new Set())
   // Render stays pure: the clock advances when a push lands, not mid-render.
   const [now, setNow] = useState(0)
@@ -56,9 +92,15 @@ export default function SessionListScreen() {
       if (mode === 'initial') setLoading(true)
       if (mode === 'refresh') setRefreshing(true)
       try {
-        const data = await api.list(gateway, token)
+        const [data, workspaceGroups] = await Promise.all([
+          api.list(gateway, token),
+          // The tree still works without the server's groups; it falls back to
+          // each row's own workspace ID.
+          api.workspaces(gateway, token).catch(() => [] as WorkspaceGroup[]),
+        ])
         if (mine !== seq.current) return
         setSessions(data.sessions)
+        setGroups(workspaceGroups)
         setNow(Date.now())
         setError('')
       } catch (caught) {
@@ -122,7 +164,7 @@ export default function SessionListScreen() {
   }, [focused, connected, token, load])
 
   // The pushes stop when nothing changes, so advance the clock that the
-  // relative times and the 24-hour window read. This touches no network.
+  // relative times and the activity window read. This touches no network.
   useEffect(() => {
     if (!focused) return
     const tick = setInterval(() => setNow(Date.now()), 60000)
@@ -156,74 +198,62 @@ export default function SessionListScreen() {
     [sessions],
   )
 
+  const engines = useMemo(
+    () => Array.from(new Set(sessions.map((session) => session.engine).filter(Boolean))).sort(),
+    [sessions],
+  )
+
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    const cutoff = now - 24 * 3_600_000
+    const cutoff = now ? windowCutoff(windowChoice, now) : 0
     return sessions.filter((session) => {
       if (machine !== 'all' && session.machine !== machine) return false
-      if (mode === 'follow' && now && !isLive(session)) {
-        const updated = Date.parse(session.updated_at)
-        const recent = Number.isFinite(updated) && updated >= cutoff
-        if (!recent && !followed.has(sessionKey(session))) return false
+      if (engine !== 'all' && session.engine !== engine) return false
+      if (mode === 'follow') {
+        // A followed row outlives the window; an old status alone does not.
+        // This is the desktop's rule, so a session whose file stopped moving
+        // does not sit in 关注 forever.
+        if (cutoff) {
+          const updated = Date.parse(session.updated_at)
+          const recent = Number.isFinite(updated) && updated >= cutoff
+          if (!recent && !followed.has(sessionKey(session))) return false
+        }
+      } else if (activeOnly && !isLive(session)) {
+        return false
       }
       if (!needle) return true
       return (
         title(session).toLowerCase().includes(needle) ||
         (session.cwd ?? '').toLowerCase().includes(needle) ||
         (session.title ?? '').toLowerCase().includes(needle) ||
-        (session.workspace ?? '').toLowerCase().includes(needle)
+        (session.workspace ?? '').toLowerCase().includes(needle) ||
+        (session.model ?? '').toLowerCase().includes(needle) ||
+        (session.status ?? '').toLowerCase().includes(needle)
       )
     })
-  }, [sessions, query, machine, mode, now, followed, sessionKey])
+  }, [
+    sessions,
+    query,
+    machine,
+    engine,
+    mode,
+    windowChoice,
+    activeOnly,
+    now,
+    followed,
+    sessionKey,
+  ])
 
-  const sections = useMemo(() => {
-    const byRecent = (a: Session, b: Session) =>
-      Date.parse(b.updated_at) - Date.parse(a.updated_at)
-    if (mode === 'workspace') {
-      const groups = new Map<string, { name: string; data: Session[] }>()
-      for (const session of filtered) {
-        const key = workspaceKey(session) || '__none'
-        const group = groups.get(key)
-        if (group) {
-          group.data.push(session)
-        } else {
-          groups.set(key, {
-            name: session.workspace?.trim() || '未归类',
-            data: [session],
-          })
-        }
-      }
-      return [...groups.values()]
-        .sort((a, b) => {
-          if (a.name === '未归类') return 1
-          if (b.name === '未归类') return -1
-          return a.name.localeCompare(b.name, 'zh-CN')
-        })
-        .map((group) => ({
-          title: group.name,
-          data: group.data.sort(byRecent),
-        }))
+  const rows = useMemo<ListRow[]>(() => {
+    switch (mode) {
+      case 'workspace':
+        return workspaceRows(groups, filtered, expanded)
+      case 'directory':
+        return directoryRows(filtered, expanded)
+      default:
+        return activityRows(filtered, groups, expanded)
     }
-    const live = filtered.filter(isLive).sort(byRecent)
-    const result: { title: string; data: Session[] }[] = []
-    if (live.length) result.push({ title: '运行中', data: live })
-    if (mode === 'follow') {
-      // A followed session is a section of its own, so it stays visible after
-      // it stops being recent without pushing the recent rows aside.
-      const followedRows = filtered
-        .filter((session) => !isLive(session) && followed.has(sessionKey(session)))
-        .sort(byRecent)
-      const recent = filtered
-        .filter((session) => !isLive(session) && !followed.has(sessionKey(session)))
-        .sort(byRecent)
-      if (followedRows.length) result.push({ title: '已关注', data: followedRows })
-      if (recent.length) result.push({ title: '最近 24 小时', data: recent })
-      return result
-    }
-    const recent = filtered.filter((session) => !isLive(session)).sort(byRecent)
-    if (recent.length) result.push({ title: '最近', data: recent })
-    return result
-  }, [filtered, mode, followed, sessionKey])
+  }, [mode, groups, filtered, expanded])
 
   if (!token) return <Redirect href="/settings" />
 
@@ -237,6 +267,12 @@ export default function SessionListScreen() {
         title: title(session),
       },
     })
+
+  const filtering =
+    query.trim() !== '' ||
+    machine !== 'all' ||
+    engine !== 'all' ||
+    (mode !== 'follow' && activeOnly)
 
   return (
     <View style={[styles.screen, { backgroundColor: c.sidebar }]}>
@@ -285,13 +321,30 @@ export default function SessionListScreen() {
             onChange={setMode}
             options={[
               { value: 'follow', label: '关注' },
-              { value: 'all', label: '所有' },
+              { value: 'directory', label: '目录' },
               { value: 'workspace', label: '工作空间' },
             ]}
           />
-          <Text style={[styles.count, { color: c.muted }]}>
-            {filtered.length} / {sessions.length}
-          </Text>
+          <View style={styles.tabsTail}>
+            <Text style={[styles.count, { color: c.muted }]}>
+              {filtered.length} / {sessions.length}
+            </Text>
+            <Pressable
+              onPress={() => setFilterOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="筛选"
+              style={({ pressed }) => [
+                styles.filterButton,
+                {
+                  borderColor: c.border,
+                  backgroundColor: pressed ? c.hover : 'transparent',
+                },
+              ]}
+            >
+              <SlidersHorizontal size={12} color={c.muted} strokeWidth={1.8} />
+              <Text style={{ color: c.muted, fontSize: 11 }}>{windowLabel(windowChoice)}</Text>
+            </Pressable>
+          </View>
         </View>
 
         <ScrollView
@@ -311,22 +364,26 @@ export default function SessionListScreen() {
         </ScrollView>
       </View>
 
-      <SectionList
-        sections={sections}
-        keyExtractor={(item) => `${item.machine}:${item.engine}:${item.native_id}`}
-        renderItem={({ item }) => (
-          <SessionRow
-            session={item}
-            followed={followed.has(sessionKey(item))}
-            onFollow={() => toggleFollow(item)}
-            onPress={() => open(item)}
-          />
-        )}
-        renderSectionHeader={({ section }) => (
-          <Text style={[styles.section, { color: c.muted }]}>
-            {section.title} · {section.data.length}
-          </Text>
-        )}
+      <FlatList
+        data={rows}
+        keyExtractor={(item) => item.key}
+        renderItem={({ item }) =>
+          item.kind === 'dir' ? (
+            <BranchRow
+              row={item}
+              open={isOpen(expanded, item.key)}
+              onPress={() => setExpanded((current) => toggle(current, item.key))}
+            />
+          ) : item.session ? (
+            <SessionRow
+              session={item.session}
+              depth={item.depth}
+              followed={followed.has(sessionKey(item.session))}
+              onFollow={() => toggleFollow(item.session!)}
+              onPress={() => open(item.session!)}
+            />
+          ) : null
+        }
         ListHeaderComponent={
           error && sessions.length > 0 ? (
             <Text style={[styles.banner, { color: c.danger, backgroundColor: c.canvas }]}>
@@ -349,10 +406,10 @@ export default function SessionListScreen() {
             </View>
           ) : (
             <Text style={[styles.emptyText, { color: c.muted, marginTop: 48 }]}>
-              {query || machine !== 'all'
+              {filtering
                 ? '没有匹配的会话'
                 : mode === 'follow'
-                  ? '最近 24 小时没有会话，关注一个会话可以常驻这里'
+                  ? `${windowLabel(windowChoice)}内没有会话，关注一个会话可以常驻这里`
                   : mode === 'workspace'
                     ? '还没有工作空间会话'
                     : '还没有会话'}
@@ -367,7 +424,6 @@ export default function SessionListScreen() {
           />
         }
         contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
-        stickySectionHeadersEnabled={false}
       />
 
       <Pressable
@@ -385,7 +441,94 @@ export default function SessionListScreen() {
       >
         <Plus size={24} color={c.accentText} strokeWidth={2.1} />
       </Pressable>
+
+      <Sheet visible={filterOpen} onClose={() => setFilterOpen(false)} title="筛选">
+        <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 4 }}>
+          <Text style={[styles.sheetLabel, { color: c.muted }]}>时间窗口</Text>
+          <SheetSection>
+            {windows.map((item) => (
+              <MenuRow
+                key={item.value}
+                label={item.label}
+                selected={windowChoice === item.value}
+                onPress={() => setWindowChoice(item.value)}
+              />
+            ))}
+          </SheetSection>
+
+          <Text style={[styles.sheetLabel, { color: c.muted }]}>引擎</Text>
+          <SheetSection>
+            <MenuRow
+              label="全部引擎"
+              selected={engine === 'all'}
+              onPress={() => setEngine('all')}
+            />
+            {engines.map((item) => (
+              <MenuRow
+                key={item}
+                label={item}
+                selected={engine === item}
+                onPress={() => setEngine(item)}
+              />
+            ))}
+          </SheetSection>
+
+          <Text style={[styles.sheetLabel, { color: c.muted }]}>显示</Text>
+          <SheetSection>
+            <MenuRow
+              label="只看活跃"
+              detail="运行中，或停下来等待回答"
+              selected={activeOnly}
+              onPress={() => setActiveOnly((value) => !value)}
+            />
+          </SheetSection>
+        </ScrollView>
+      </Sheet>
     </View>
+  )
+}
+
+function BranchRow({
+  row,
+  open,
+  onPress,
+}: {
+  row: ListRow
+  open: boolean
+  onPress: () => void
+}) {
+  const { c } = useTheme()
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      style={({ pressed }) => [
+        styles.branch,
+        {
+          paddingLeft: 16 + row.depth * 14,
+          backgroundColor: pressed ? c.hover : 'transparent',
+        },
+      ]}
+    >
+      <ChevronRight
+        size={14}
+        color={c.muted}
+        strokeWidth={1.8}
+        style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
+      />
+      {row.workspace ? (
+        <Layers size={14} color={c.muted} strokeWidth={1.7} />
+      ) : open ? (
+        <FolderOpen size={14} color={c.muted} strokeWidth={1.7} />
+      ) : (
+        <Folder size={14} color={c.muted} strokeWidth={1.7} />
+      )}
+      <Text style={[styles.branchName, { color: c.text }]} numberOfLines={1}>
+        {row.name}
+      </Text>
+      <Text style={[styles.branchCount, { color: c.muted }]}>{row.count ?? 0}</Text>
+    </Pressable>
   )
 }
 
@@ -458,10 +601,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     marginTop: 12,
   },
-  count: {
+  tabsTail: {
     flex: 1,
-    textAlign: 'right',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  count: {
     fontSize: 11,
+  },
+  filterButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
   chips: {
     alignItems: 'center',
@@ -469,12 +626,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
-  section: {
-    fontSize: 12,
+  branch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    paddingRight: 16,
+    paddingVertical: 7,
+  },
+  branchName: {
+    flex: 1,
+    fontSize: 13,
     fontWeight: '500',
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 6,
+  },
+  branchCount: {
+    fontSize: 11,
   },
   banner: {
     marginHorizontal: 16,
@@ -500,6 +666,13 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 16,
     paddingVertical: 7,
+  },
+  sheetLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 2,
   },
   fab: {
     position: 'absolute',

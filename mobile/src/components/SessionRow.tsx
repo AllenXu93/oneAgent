@@ -9,11 +9,14 @@ import { StatusDot, toneColor } from './StatusDot'
 export function SessionRow({
   session,
   followed,
+  depth = 0,
   onFollow,
   onPress,
 }: {
   session: Session
   followed?: boolean
+  /** Nesting under a workspace or directory row. */
+  depth?: number
   onFollow?: () => void
   onPress: () => void
 }) {
@@ -27,7 +30,10 @@ export function SessionRow({
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => [styles.row, { backgroundColor: pressed ? c.hover : 'transparent' }]}
+      style={({ pressed }) => [
+        styles.row,
+        { paddingLeft: 16 + depth * 14, backgroundColor: pressed ? c.hover : 'transparent' },
+      ]}
     >
       <View style={styles.dot}>
         <StatusDot tone={tone} c={c} />
