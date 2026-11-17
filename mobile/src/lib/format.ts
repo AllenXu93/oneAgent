@@ -28,7 +28,49 @@ export function relative(iso?: string): string {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
   if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`
-  return new Date(at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  // The desktop writes the date the same way, so a row crossing the day
+  // boundary does not change shape between the two clients.
+  const date = new Date(at)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function pad(value: number): string {
+  return value < 10 ? `0${value}` : String(value)
+}
+
+// The activity window is the desktop's filter. "1 个月" goes by the calendar,
+// so it means the same date last month rather than thirty days.
+export type Window = '1h' | '3h' | '1d' | '1w' | '1m'
+
+export const windows: { value: Window; label: string }[] = [
+  { value: '1h', label: '1 小时' },
+  { value: '3h', label: '3 小时' },
+  { value: '1d', label: '1 天' },
+  { value: '1w', label: '1 周' },
+  { value: '1m', label: '1 个月' },
+]
+
+export function windowLabel(value: Window): string {
+  return windows.find((item) => item.value === value)?.label ?? '1 天'
+}
+
+export function windowCutoff(value: Window, now: number): number {
+  const at = new Date(now)
+  switch (value) {
+    case '1h':
+      return now - 3_600_000
+    case '3h':
+      return now - 3 * 3_600_000
+    case '1w':
+      at.setDate(at.getDate() - 7)
+      return at.getTime()
+    case '1m':
+      at.setMonth(at.getMonth() - 1)
+      return at.getTime()
+    default:
+      at.setDate(at.getDate() - 1)
+      return at.getTime()
+  }
 }
 
 export function clock(iso?: string): string {

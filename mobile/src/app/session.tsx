@@ -74,7 +74,10 @@ export default function SessionScreen() {
   const [sendError, setSendError] = useState('')
   const [sending, setSending] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [showJump, setShowJump] = useState(false)
+  // The session whose history the user scrolled away from. Keying it by the
+  // session means a route change hides the button without an effect writing
+  // state during the render that opened the new conversation.
+  const [jumpAt, setJumpAt] = useState<string | null>(null)
   const [machineInfo, setMachineInfo] = useState<MachineInfo | null>(null)
   const [sessionModel, setSessionModel] = useState('')
   const [sessionEffort, setSessionEffort] = useState('')
@@ -84,9 +87,15 @@ export default function SessionScreen() {
 
   const seq = useRef(0)
   const listRef = useRef<FlatList<TranscriptEvent>>(null)
+  // The conversation opens at its newest message. Until the user drags the
+  // list, every layout pass follows the end; after a drag, only a list already
+  // at the bottom keeps following. Measuring distance before that would let
+  // the first layout pass claim the user had scrolled away.
   const atBottom = useRef(true)
+  const userMoved = useRef(false)
 
   const sessionKey = refOf(ref)
+  const showJump = jumpAt === sessionKey
   // What a reconnect resumes from, and the view the socket is subscribed to.
   const cursor = useRef(0)
   const subscribedView = useRef<'chat' | 'full' | null>(null)
@@ -319,9 +328,17 @@ export default function SessionScreen() {
     }
   }
 
+  // A different conversation starts over: follow its end and forget that the
+  // previous one was scrolled. Without this the flag would leak across routes.
+  useEffect(() => {
+    atBottom.current = true
+    userMoved.current = false
+  }, [sessionKey])
+
   function jumpToLatest() {
     atBottom.current = true
-    setShowJump(false)
+    userMoved.current = false
+    setJumpAt(null)
     listRef.current?.scrollToEnd({ animated: true })
   }
 
@@ -440,16 +457,24 @@ export default function SessionScreen() {
               contentContainerStyle={styles.listContent}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
+              onLayout={() => {
+                if (!userMoved.current) listRef.current?.scrollToEnd({ animated: false })
+              }}
               onContentSizeChange={() => {
-                if (atBottom.current) listRef.current?.scrollToEnd({ animated: false })
+                if (!userMoved.current || atBottom.current) {
+                  listRef.current?.scrollToEnd({ animated: false })
+                }
+              }}
+              onScrollBeginDrag={() => {
+                userMoved.current = true
               }}
               onScroll={(event) => {
+                if (!userMoved.current) return
                 const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
                 const distance =
                   contentSize.height - contentOffset.y - layoutMeasurement.height
                 atBottom.current = distance < 80
-                const next = distance >= 80
-                setShowJump((shown) => (shown === next ? shown : next))
+                setJumpAt(distance >= 80 ? sessionKey : null)
               }}
               scrollEventThrottle={100}
             />

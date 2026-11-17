@@ -23,11 +23,13 @@ import {
   type MachineStatus,
   type Session,
   type UsageRow,
+  type WorkspaceGroup,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { normalizeGateway } from '@/lib/config'
 import { relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
+import { workspaceIndex } from '@/lib/tree'
 
 type EditMode = 'gateway' | 'token' | null
 
@@ -368,6 +370,7 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
   const [error, setError] = useState('')
   const [machines, setMachines] = useState<MachineStatus[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
+  const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceGroup[]>([])
   const [usage, setUsage] = useState<UsageRow[]>([])
   const [agents, setAgents] = useState<
     { machine: string; info?: MachineInfo; error?: string }[]
@@ -379,10 +382,11 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
       setLoading(true)
       try {
         const from = new Date(Date.now() - 30 * 86_400_000)
-        const [machineList, list, rows] = await Promise.all([
+        const [machineList, list, rows, groups] = await Promise.all([
           api.machines(gateway, token),
           api.list(gateway, token, 500),
           api.usage(gateway, token, from),
+          api.workspaces(gateway, token).catch(() => [] as WorkspaceGroup[]),
         ])
         const details = await Promise.all(
           machineList.map(async (machine) => {
@@ -399,6 +403,7 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
         if (!alive) return
         setMachines(machineList)
         setSessions(list.sessions)
+        setWorkspaceGroups(groups)
         setUsage(rows)
         setAgents(details)
         setError('')
@@ -414,27 +419,53 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
   }, [gateway, token])
 
   const workspaces = useMemo(() => {
-    const groups = new Map<
+    const index = workspaceIndex(workspaceGroups)
+    const entries = new Map<
       string,
-      { key: string; name: string; count: number; dirs: Map<string, string[]> }
+      { key: string; name: string; repo?: string; count: number; dirs: Map<string, string[]> }
     >()
+    // Every server workspace is a row, even one whose machines have no session
+    // yet, so the phone shows the same workspace entity as the desktop.
+    for (const group of workspaceGroups) {
+      entries.set(group.id, {
+        key: group.id,
+        name: group.name || group.id,
+        repo: group.repo,
+        count: 0,
+        dirs: new Map(),
+      })
+    }
     for (const session of sessions) {
       const key = workspaceKey(session)
       if (!key) continue
-      let group = groups.get(key)
-      if (!group) {
-        group = { key, name: session.workspace?.trim() || key, count: 0, dirs: new Map() }
-        groups.set(key, group)
+      const group = index.byKey.get(key)
+      const id = group?.id ?? key
+      const name = group?.name || session.workspace?.trim() || key
+      let entry = entries.get(id)
+      if (!entry) {
+        entry = { key: id, name, repo: group?.repo, count: 0, dirs: new Map() }
+        entries.set(id, entry)
       }
-      group.count += 1
+      entry.count += 1
       if (session.cwd) {
-        const dirs = group.dirs.get(session.machine) ?? []
+        const dirs = entry.dirs.get(session.machine) ?? []
         if (!dirs.includes(session.cwd)) dirs.push(session.cwd)
-        group.dirs.set(session.machine, dirs)
+        entry.dirs.set(session.machine, dirs)
       }
     }
-    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-  }, [sessions])
+    for (const group of workspaceGroups) {
+      const entry = entries.get(group.id)
+      if (!entry) continue
+      for (const member of group.members ?? []) {
+        if (!member.path) continue
+        const machine = member.machine || '机器'
+        const dirs = entry.dirs.get(machine) ?? []
+        if (!dirs.includes(member.path)) dirs.push(member.path)
+        entry.dirs.set(machine, dirs)
+      }
+    }
+    return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+  }, [sessions, workspaceGroups])
 
   const models = useMemo(() => {
     const groups = new Map<
@@ -510,15 +541,24 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
                 <Text style={{ color: c.text, fontSize: 14, fontWeight: '500' }}>
                   {workspace.name}
                 </Text>
-                {[...workspace.dirs.entries()].map(([machine, dirs]) => (
-                  <Text
-                    key={machine}
-                    style={{ color: c.muted, fontSize: 11, lineHeight: 16 }}
-                    numberOfLines={2}
-                  >
-                    {machine} · {dirs.map(shortPath).join(', ')}
+                {workspace.repo ? (
+                  <Text style={{ color: c.muted, fontSize: 11 }} numberOfLines={1}>
+                    {workspace.repo}
                   </Text>
-                ))}
+                ) : null}
+                {workspace.dirs.size === 0 ? (
+                  <Text style={{ color: c.muted, fontSize: 11 }}>还没有会话</Text>
+                ) : (
+                  [...workspace.dirs.entries()].map(([machine, dirs]) => (
+                    <Text
+                      key={machine}
+                      style={{ color: c.muted, fontSize: 11, lineHeight: 16 }}
+                      numberOfLines={2}
+                    >
+                      {machine} · {dirs.map(shortPath).join(', ')}
+                    </Text>
+                  ))
+                )}
               </View>
               <Text style={{ color: c.muted, fontSize: 12 }}>{workspace.count}</Text>
             </View>

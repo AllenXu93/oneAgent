@@ -73,6 +73,23 @@ export interface SessionList {
   total: number
 }
 
+// WorkspaceMember is one machine's registration under a server workspace. The
+// key is what the machine's sessions carry as workspace_id, so a phone can
+// group the same repository on two machines as one row.
+export interface WorkspaceMember {
+  machine?: string
+  key: string
+  name?: string
+  path?: string
+}
+
+export interface WorkspaceGroup {
+  id: string
+  name: string
+  repo?: string
+  members: WorkspaceMember[]
+}
+
 // ModelInfo and Catalog mirror engine.Model and engine.Catalog in the Go
 // gateway; the phone only needs what a picker shows.
 export interface ModelInfo {
@@ -239,6 +256,10 @@ const sessionPath = (ref: Ref) => `/v1/sessions/${encodeURIComponent(refOf(ref))
 export const api = {
   list(gateway: string, token: string, limit = 200): Promise<SessionList> {
     return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }))
+  },
+
+  workspaces(gateway: string, token: string): Promise<WorkspaceGroup[]> {
+    return request<WorkspaceGroup[]>(gateway, token, '/v1/workspaces')
   },
 
   get(gateway: string, token: string, ref: Ref): Promise<Session> {
