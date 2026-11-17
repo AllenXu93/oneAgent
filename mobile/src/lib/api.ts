@@ -36,6 +36,11 @@ export interface Usage {
   cache_write?: number
 }
 
+// TranscriptView is how much of a conversation to read. The default joins each
+// tool call with its result, so the work is visible without the payloads;
+// "chat" is only what was said and "full" adds thinking and tool input/output.
+export type TranscriptView = 'default' | 'chat' | 'full'
+
 export interface TranscriptEvent {
   ts: string
   turn?: number
@@ -57,6 +62,8 @@ export interface TranscriptEvent {
   new_text?: string
   imported?: boolean
   usage?: Usage
+  /** A message typed here that the transcript has not received yet. */
+  pending?: boolean
 }
 
 export interface Transcript {
@@ -109,6 +116,8 @@ export interface Catalog {
 export interface CLICapabilities {
   efforts?: string[]
   model_switch?: boolean
+  /** native joins the running turn; queued/none run the message next. */
+  steer?: 'native' | 'queued' | 'none'
 }
 
 export interface MachineCLI {
@@ -164,6 +173,17 @@ export interface SendOptions {
   queue?: boolean
   model?: string
   effort?: string
+}
+
+// SendResult says how the machine accepted a message: started, queued behind
+// the running turn, or steered into it. A queued message carries the turn ID
+// that steer/remove act on.
+export interface SendResult {
+  key?: string
+  mode?: string
+  turn_id?: string
+  managed_id?: string
+  kind?: string
 }
 
 export interface NewSession {
@@ -266,11 +286,17 @@ export const api = {
     return request<Session>(gateway, token, sessionPath(ref))
   },
 
-  events(gateway: string, token: string, ref: Ref, view: 'chat' | 'full', tail = 200): Promise<Transcript> {
+  events(
+    gateway: string,
+    token: string,
+    ref: Ref,
+    view: TranscriptView = 'default',
+    tail = 200,
+  ): Promise<Transcript> {
     return request<Transcript>(
       gateway,
       token,
-      sessionPath(ref) + '/events' + query({ view, tail }),
+      sessionPath(ref) + '/events' + query({ view: view === 'default' ? '' : view, tail }),
     )
   },
 
@@ -280,8 +306,8 @@ export const api = {
     ref: Ref,
     text: string,
     options: SendOptions = {},
-  ): Promise<{ result: unknown }> {
-    return request<{ result: unknown }>(
+  ): Promise<{ result: SendResult }> {
+    return request<{ result: SendResult }>(
       gateway,
       token,
       sessionPath(ref) + '/messages',
@@ -296,6 +322,20 @@ export const api = {
       },
       40_000,
     )
+  },
+
+  steer(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: SendResult }> {
+    return request<{ result: SendResult }>(gateway, token, sessionPath(ref) + '/steer', {
+      method: 'POST',
+      body: JSON.stringify({ turn_id: turnID }),
+    })
+  },
+
+  removeQueued(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: unknown }> {
+    return request<{ result: unknown }>(gateway, token, sessionPath(ref) + '/remove', {
+      method: 'POST',
+      body: JSON.stringify({ turn_id: turnID }),
+    })
   },
 
   machines(gateway: string, token: string): Promise<MachineStatus[]> {

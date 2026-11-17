@@ -131,6 +131,7 @@ func TestMapRowFallsBackToTheDirectoryAsTitle(t *testing.T) {
 // window asked for, so the tests can check the request as well as the reply.
 type fakeDaemon struct {
 	list          daemon.FleetList
+	feeds         map[string][]daemon.FleetFeedMessage
 	engines       []daemon.FleetEngine
 	agentsMachine string
 	machines      []daemon.FleetMachine
@@ -146,6 +147,18 @@ type fakeDaemon struct {
 }
 
 func (f *fakeDaemon) List(context.Context) (daemon.FleetList, error) { return f.list, f.err }
+
+// FollowList replays the canned messages for a source and then stays open like
+// the daemon does, so the caller can observe more than the first push.
+func (f *fakeDaemon) FollowList(ctx context.Context, source string, send func(daemon.FleetFeedMessage) error) error {
+	for _, msg := range f.feeds[source] {
+		if err := send(msg); err != nil {
+			return err
+		}
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
 
 func (f *fakeDaemon) Read(context.Context, daemon.ConversationRead) (store.Transcript, error) {
 	return store.Transcript{}, f.err
@@ -262,6 +275,119 @@ func TestListUsesTheDaemonRowsAndKeys(t *testing.T) {
 	}
 	if r, ok := s.route("m1"); !ok || r.kind != routeManaged || r.managed != "m1" {
 		t.Fatalf("route = %+v, ok = %v", r, ok)
+	}
+}
+
+// TestFollowSessionsComposesTheTwoFeeds: the daemon pushes this machine's rows
+// and the gateway's separately, and the window shows one list.
+func TestFollowSessionsComposesTheTwoFeeds(t *testing.T) {
+	now := time.Now()
+	d := &fakeDaemon{feeds: map[string][]daemon.FleetFeedMessage{
+		daemon.FleetSourceLocal: {{Source: daemon.FleetSourceLocal, Full: true, Status: "本机 · mac",
+			Rows: []daemon.FleetRow{{Key: "m1", Session: store.Session{
+				Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"}, ManagedID: "m1",
+				Title: "local", CWD: "/repo", Updated: now, Status: store.StatusCompleted,
+			}}}}},
+		daemon.FleetSourceRemote: {{Source: daemon.FleetSourceRemote, Full: true, Status: "网关",
+			Rows: []daemon.FleetRow{{Key: "r:linux:codex:n2", Session: store.Session{
+				Ref:   store.Ref{Machine: "linux", Engine: "codex", NativeID: "n2"},
+				Title: "remote", CWD: "/srv", Updated: now, Status: store.StatusCompleted,
+			}}}}},
+	}}
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d,
+		prefs: uiPrefs{Initialized: true, ReadAt: map[string]time.Time{}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates := make(chan SessionsUpdate, 8)
+	go func() {
+		_ = s.FollowSessions(ctx, func(u SessionsUpdate) error {
+			updates <- u
+			return nil
+		})
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case u := <-updates:
+			if len(u.Rows) != 2 {
+				continue
+			}
+			byKey := map[string]model.Session{}
+			for _, row := range u.Rows {
+				byKey[row.Key] = row
+			}
+			if !byKey["r:linux:codex:n2"].Remote || byKey["m1"].Title != "local" {
+				t.Fatalf("rows = %+v", u.Rows)
+			}
+			if u.Status != "本机 · mac · 网关" || s.Status() != "本机 · mac · 网关" {
+				t.Fatalf("status = %q / %q", u.Status, s.Status())
+			}
+			if r, ok := s.route("r:linux:codex:n2"); !ok || r.kind != routeRemote || r.machine != "linux" {
+				t.Fatalf("remote route = %+v, ok = %v", r, ok)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the two feeds were not composed")
+		}
+	}
+}
+
+// TestFollowSessionsAppliesDeltas: after the first full snapshot a feed sends
+// only the rows that changed and the keys that are gone.
+func TestFollowSessionsAppliesDeltas(t *testing.T) {
+	now := time.Now()
+	local := daemon.FleetRow{Key: "m1", Session: store.Session{
+		Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"}, ManagedID: "m1",
+		Title: "before", CWD: "/repo", Updated: now, Status: store.StatusCompleted,
+	}}
+	changed := local
+	changed.Title = "after"
+	d := &fakeDaemon{feeds: map[string][]daemon.FleetFeedMessage{
+		daemon.FleetSourceLocal: {
+			{Source: daemon.FleetSourceLocal, Full: true, Status: "本机 · mac", Rows: []daemon.FleetRow{local}},
+			{Source: daemon.FleetSourceLocal, Upsert: []daemon.FleetRow{changed}},
+		},
+		daemon.FleetSourceRemote: {
+			{Source: daemon.FleetSourceRemote, Full: true, Status: "网关",
+				Rows: []daemon.FleetRow{{Key: "r:linux:codex:n2", Session: store.Session{
+					Ref:   store.Ref{Machine: "linux", Engine: "codex", NativeID: "n2"},
+					Title: "remote", CWD: "/srv", Updated: now, Status: store.StatusCompleted,
+				}}}},
+			{Source: daemon.FleetSourceRemote, Full: true, Status: "网关"},
+		},
+	}}
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d,
+		prefs: uiPrefs{Initialized: true, ReadAt: map[string]time.Time{}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates := make(chan SessionsUpdate, 8)
+	go func() {
+		_ = s.FollowSessions(ctx, func(u SessionsUpdate) error {
+			updates <- u
+			return nil
+		})
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case u := <-updates:
+			if len(u.Rows) != 1 || u.Rows[0].Key != "m1" || u.Rows[0].Title != "after" {
+				continue
+			}
+			// The second remote snapshot was empty, so its row is gone.
+			if len(u.Changed) == 0 {
+				t.Fatalf("update named no changed key: %+v", u)
+			}
+			return
+		case <-deadline:
+			t.Fatal("the deltas were not applied")
+		}
 	}
 }
 

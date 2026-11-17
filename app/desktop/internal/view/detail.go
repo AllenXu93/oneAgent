@@ -140,9 +140,14 @@ func (a *App) openTerminal() {
 
 func (a *App) conversation(c *ui.Context) {
 	d := a.detail
+	// A message sent from here joins the list before the transcript has it.
+	turns := d.Turns
+	if e, ok := a.echo[d.Session.Key]; ok {
+		turns = append(append([]*model.Turn(nil), turns...), echoTurn(e))
+	}
 	a.chat.Key = func(i int) any {
-		if i >= 0 && i < len(d.Turns) && d.Turns[i].ID != "" {
-			return d.Turns[i].ID
+		if i >= 0 && i < len(turns) && turns[i].ID != "" {
+			return turns[i].ID
 		}
 		return i
 	}
@@ -156,11 +161,11 @@ func (a *App) conversation(c *ui.Context) {
 	}
 
 	branches := forkPoints(d)
-	list := ui.List(c, &a.chat, len(d.Turns), func(i int) {
-		a.turn(c, d.Turns[i], branches)
+	list := ui.List(c, &a.chat, len(turns), func(i int) {
+		a.turn(c, turns[i], branches)
 	}).Grow(1).Padding(22, 44).Gap(26)
 
-	if len(d.Turns) == 0 {
+	if len(turns) == 0 {
 		list.Children(func() {
 			ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
 		})
@@ -179,6 +184,18 @@ func (a *App) conversation(c *ui.Context) {
 				a.chat.ScrollToEnd()
 			}
 		})
+	}
+}
+
+// echoTurn is a message the composer just sent, drawn as a turn of its own so
+// the conversation shows it before the machine's transcript does. The block is
+// streaming, which is also what marks it as still on its way.
+func echoTurn(e echoMessage) *model.Turn {
+	return &model.Turn{
+		Started: e.At,
+		Blocks: []*model.Block{{
+			Kind: model.BlockUser, Time: e.At, Text: e.Text, Streaming: true,
+		}},
 	}
 }
 
@@ -784,7 +801,11 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 					}
 				})
 			})
-			if !b.Streaming {
+			if b.Streaming {
+				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+					ui.Text(c, "发送中…").FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)
+				})
+			} else {
 				a.messageMeta(c, b, branchAt, body, true, body)
 			}
 		})

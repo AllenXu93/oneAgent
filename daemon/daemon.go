@@ -110,6 +110,12 @@ func Run(ctx context.Context, opts Options) error {
 		return errors.Join(err, service.reclaimSettled(ctx))
 	})
 	d.every(ctx, &loops, "session watches", time.Second, d.syncSessionWatches)
+	// The windows listen to this daemon; this daemon listens to the gateway.
+	loops.Add(1)
+	go func() {
+		defer loops.Done()
+		fleetService.watchGateway(ctx)
+	}()
 	if d.open != nil {
 		d.every(ctx, &loops, "upload", syncEvery, d.upload)
 		d.every(ctx, &loops, "machine info", machineEvery, d.refreshMachine)

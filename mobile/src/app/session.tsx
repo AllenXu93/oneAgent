@@ -31,6 +31,7 @@ import {
   type Session,
   type Transcript,
   type TranscriptEvent,
+  type TranscriptView,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import {
@@ -44,6 +45,72 @@ import {
 } from '@/lib/format'
 import { applyTranscript, useGatewayStream } from '@/lib/stream'
 import { useTheme } from '@/lib/theme'
+import { markRead } from '@/lib/unread'
+
+// Echo is a message typed here that the transcript has not caught up with. It
+// is drawn as the user's own bubble with a sending mark until the real event
+// arrives, so a send never looks lost while a machine resumes or uploads.
+interface Echo {
+  id: number
+  text: string
+  at: string
+}
+
+// Queued is a message waiting behind the running turn. The turn ID is what
+// steer and remove act on.
+interface Queued {
+  turnID: string
+  text: string
+  steerable: boolean
+}
+
+function throughOf(events: TranscriptEvent[], fallback?: string): string {
+  let at = Date.parse(fallback ?? '')
+  for (const event of events) {
+    const ts = Date.parse(event.ts)
+    if (Number.isFinite(ts) && ts > at) at = ts
+  }
+  return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : ''
+}
+
+// settleEchoes drops the echoes whose real events have arrived. Matching by
+// text is enough because only events at or after the send can settle it; an
+// identical older message must not.
+function settleEchoes(
+  state: { session: string; items: Echo[] },
+  session: string,
+  events: TranscriptEvent[],
+): { session: string; items: Echo[] } {
+  if (state.session !== session) return { session, items: [] }
+  if (!state.items.length || !events.length) return state
+  const used = new Set<number>()
+  const kept = state.items.filter((echo) => {
+    const from = Date.parse(echo.at) - 5000
+    const index = events.findIndex(
+      (event, i) =>
+        !used.has(i) &&
+        event.type === 'user' &&
+        event.text === echo.text &&
+        Date.parse(event.ts) >= from,
+    )
+    if (index < 0) return true
+    used.add(index)
+    return false
+  })
+  return kept.length === state.items.length ? state : { session, items: kept }
+}
+
+// dropStarted removes queued rows whose turn is already in the transcript.
+function dropStarted(
+  state: { session: string; items: Queued[] },
+  session: string,
+  events: TranscriptEvent[],
+): { session: string; items: Queued[] } {
+  if (state.session !== session || !state.items.length) return state
+  const started = new Set(events.map((event) => event.turn_id).filter(Boolean))
+  const kept = state.items.filter((item) => !started.has(item.turnID))
+  return kept.length === state.items.length ? state : { session, items: kept }
+}
 
 export default function SessionScreen() {
   const { c } = useTheme()
@@ -68,10 +135,21 @@ export default function SessionScreen() {
 
   const [session, setSession] = useState<Session | null>(null)
   const [transcript, setTranscript] = useState<Transcript | null>(null)
-  const [view, setView] = useState<'chat' | 'full'>('chat')
+  // The default view keeps the tool calls, so the work is visible while it
+  // happens; 工具 adds their input, output and the thinking between them.
+  const [view, setView] = useState<TranscriptView>('default')
+  const [echoes, setEchoes] = useState<{ session: string; items: Echo[] }>({
+    session: '',
+    items: [],
+  })
+  const [queued, setQueued] = useState<{ session: string; items: Queued[] }>({
+    session: '',
+    items: [],
+  })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [sendError, setSendError] = useState('')
+  const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   // The session whose history the user scrolled away from. Keying it by the
@@ -86,6 +164,7 @@ export default function SessionScreen() {
   const [picker, setPicker] = useState<'model' | 'effort' | null>(null)
 
   const seq = useRef(0)
+  const nextEcho = useRef(1)
   const listRef = useRef<FlatList<TranscriptEvent>>(null)
   // The conversation opens at its newest message. Until the user drags the
   // list, every layout pass follows the end; after a drag, only a list already
@@ -98,7 +177,11 @@ export default function SessionScreen() {
   const showJump = jumpAt === sessionKey
   // What a reconnect resumes from, and the view the socket is subscribed to.
   const cursor = useRef(0)
-  const subscribedView = useRef<'chat' | 'full' | null>(null)
+  const subscribedView = useRef<TranscriptView | null>(null)
+  // The latest transcript and row, for the socket handler: a push may land
+  // between renders, and the echo/read decisions need the merged result.
+  const transcriptRef = useRef<Transcript | null>(null)
+  const sessionRef = useRef<Session | null>(null)
   useEffect(() => {
     cursor.current = transcript?.next_cursor ?? 0
   }, [transcript])
@@ -123,7 +206,17 @@ export default function SessionScreen() {
       if (message.session !== sessionKey) return
       if (message.type === 'transcript') {
         seq.current++
-        setTranscript((current) => applyTranscript(current, message))
+        const next = applyTranscript(transcriptRef.current, message)
+        if (next && next !== transcriptRef.current) {
+          transcriptRef.current = next
+          setTranscript(next)
+          // The real message replaces its echo, and a queued message whose
+          // turn has started stops waiting.
+          setEchoes((current) => settleEchoes(current, sessionKey, next.events))
+          setQueued((current) => dropStarted(current, sessionKey, next.events))
+          // Watching a live turn is reading it.
+          void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at))
+        }
         const status = message.status
         if (status) {
           setSession((current) => (current ? { ...current, status } : current))
@@ -135,7 +228,14 @@ export default function SessionScreen() {
     },
     onOpen: (send) => {
       subscribedView.current = view
-      send({ op: 'watch', session: sessionKey, view, after: cursor.current, tail: 200 })
+      // The gateway knows "chat", "full" and empty; the default view is empty.
+      send({
+        op: 'watch',
+        session: sessionKey,
+        view: view === 'default' ? undefined : view,
+        after: cursor.current,
+        tail: 200,
+      })
     },
   })
 
@@ -150,8 +250,14 @@ export default function SessionScreen() {
           api.events(gateway, token, ref, view, 200),
         ])
         if (mine !== seq.current) return
+        sessionRef.current = row
+        transcriptRef.current = tr
         setSession(row)
         setTranscript(tr)
+        setEchoes((current) => settleEchoes(current, sessionKey, tr.events))
+        setQueued((current) => dropStarted(current, sessionKey, tr.events))
+        // Opening a conversation reads it through its newest event.
+        void markRead(sessionKey, throughOf(tr.events, row.updated_at))
         setSessionModel(row.model ?? '')
         setSessionEffort(row.effort ?? '')
         setModelChoice((current) => current || row.model || '')
@@ -160,7 +266,14 @@ export default function SessionScreen() {
         // The HTTP page replaced what the socket had sent. Have the server
         // rebuild its window too, so its next delta starts from what is shown
         // rather than replaying rows this page already holds.
-        streamSend({ op: 'watch', session: sessionKey, view, after: 0, tail: 200, reset: true })
+        streamSend({
+          op: 'watch',
+          session: sessionKey,
+          view: view === 'default' ? undefined : view,
+          after: 0,
+          tail: 200,
+          reset: true,
+        })
       } catch (caught) {
         if (mine !== seq.current) return
         setError(errorMessage(caught))
@@ -180,7 +293,15 @@ export default function SessionScreen() {
   useEffect(() => {
     if (!valid || subscribedView.current === view) return
     subscribedView.current = view
-    if (connected) streamSend({ op: 'watch', session: sessionKey, view, after: 0, tail: 200 })
+    if (connected) {
+      streamSend({
+        op: 'watch',
+        session: sessionKey,
+        view: view === 'default' ? undefined : view,
+        after: 0,
+        tail: 200,
+      })
+    }
   }, [connected, valid, streamSend, sessionKey, view])
 
   useFocusEffect(
@@ -218,8 +339,16 @@ export default function SessionScreen() {
   const rows = useMemo<TranscriptEvent[]>(() => {
     const events = [...(transcript?.events ?? [])]
     for (const pending of transcript?.pending ?? []) events.push(pending)
+    // A message sent from here stays visible until the machine's transcript
+    // carries it; resuming a collected conversation or waiting on a remote
+    // machine can take a moment.
+    if (echoes.session === sessionKey) {
+      for (const echo of echoes.items) {
+        events.push({ ts: echo.at, type: 'user', text: echo.text, pending: true })
+      }
+    }
     return events
-  }, [transcript])
+  }, [transcript, echoes, sessionKey])
 
   const live = {
     status: transcript?.status || session?.status || '',
@@ -260,22 +389,127 @@ export default function SessionScreen() {
     setPicker(null)
   }
 
+  function steerCapable(changed: boolean): boolean {
+    // Pictures and a model or effort change belong to a turn of their own:
+    // the running process was started without them.
+    if (changed) return false
+    const mode = machineInfo?.clis?.find((item) => item.cli === ref.engine)?.capabilities?.steer
+    // An engine that only queues input runs the message as its next turn.
+    return mode !== 'queued' && mode !== 'none'
+  }
+
+  function dropQueued(turnID: string) {
+    setQueued((current) =>
+      current.session === sessionKey
+        ? { session: sessionKey, items: current.items.filter((item) => item.turnID !== turnID) }
+        : current,
+    )
+  }
+
   async function send(text: string, queue: boolean): Promise<boolean> {
+    const model = modelChoice && modelChoice !== sessionModel ? modelChoice : undefined
+    const effort = effortChoice && effortChoice !== sessionEffort ? effortChoice : undefined
+    // Queueing only means something while a turn runs; otherwise the message
+    // starts the next turn anyway.
+    const useQueue = queue && managed && running
+    const echo: Echo = { id: nextEcho.current++, text, at: new Date().toISOString() }
+    setEchoes((current) => ({
+      session: sessionKey,
+      items: [...(current.session === sessionKey ? current.items : []), echo],
+    }))
     setSending(true)
     setSendError('')
+    setNotice('')
     try {
-      const model = modelChoice && modelChoice !== sessionModel ? modelChoice : undefined
-      const effort = effortChoice && effortChoice !== sessionEffort ? effortChoice : undefined
-      await api.send(gateway, token, ref, text, { queue, model, effort })
+      const { result } = await api.send(gateway, token, ref, text, {
+        queue: useQueue,
+        model,
+        effort,
+      })
       setSessionModel(modelChoice || sessionModel)
       setSessionEffort(effortChoice || sessionEffort)
       atBottom.current = true
+      if (useQueue && result.mode === 'queued' && result.turn_id) {
+        // A queued message is not in the transcript yet; it belongs in the
+        // queue rows above the composer, where it can be steered or taken
+        // back, rather than as a sending bubble.
+        const turnID = result.turn_id
+        setEchoes((current) => ({
+          session: sessionKey,
+          items:
+            current.session === sessionKey
+              ? current.items.filter((item) => item.id !== echo.id)
+              : [],
+        }))
+        setQueued((current) => ({
+          session: sessionKey,
+          items: [
+            ...(current.session === sessionKey ? current.items : []),
+            { turnID, text, steerable: steerCapable(!!model || !!effort) },
+          ],
+        }))
+      }
       await load('silent')
       return true
     } catch (caught) {
+      // The message never happened: the composer keeps the text, so the
+      // bubble must go.
+      setEchoes((current) => ({
+        session: sessionKey,
+        items:
+          current.session === sessionKey
+            ? current.items.filter((item) => item.id !== echo.id)
+            : [],
+      }))
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
       return false
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function steerQueued(item: Queued) {
+    setSending(true)
+    setSendError('')
+    setNotice('')
+    try {
+      const { result } = await api.steer(gateway, token, ref, item.turnID)
+      switch (result.mode) {
+        case 'steered':
+          dropQueued(item.turnID)
+          setNotice('已加入当前回合')
+          break
+        case 'done':
+          // The turn ran while the press was on its way.
+          dropQueued(item.turnID)
+          setNotice('这条消息已经运行过了')
+          break
+        case 'queued':
+          setNotice('当前回合已结束，这条消息会作为下一轮运行')
+          break
+        default:
+          setNotice('没有加入当前回合，消息仍在队列')
+      }
+      await load('silent')
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) void signOut()
+      setSendError(errorMessage(caught))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function takeBackQueued(item: Queued) {
+    setSending(true)
+    setSendError('')
+    try {
+      await api.removeQueued(gateway, token, ref, item.turnID)
+      dropQueued(item.turnID)
+      await load('silent')
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) void signOut()
+      setSendError(errorMessage(caught))
     } finally {
       setSending(false)
     }
@@ -349,6 +583,7 @@ export default function SessionScreen() {
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
   const managed = !!session?.managed_id
   const running = isLive(live)
+  const queuedItems = queued.session === sessionKey ? queued.items : []
 
   return (
     <View style={{ flex: 1, backgroundColor: c.canvas }}>
@@ -413,7 +648,7 @@ export default function SessionScreen() {
             value={view}
             onChange={setView}
             options={[
-              { value: 'chat', label: '对话' },
+              { value: 'default', label: '对话' },
               { value: 'full', label: '工具' },
             ]}
           />
@@ -492,10 +727,49 @@ export default function SessionScreen() {
           ) : null}
         </View>
 
+        {queuedItems.length ? (
+          <View style={[styles.queue, { borderTopColor: c.border }]}>
+            {queuedItems.map((item) => (
+              <View
+                key={item.turnID}
+                style={[styles.queueRow, { backgroundColor: c.sidebar, borderColor: c.border }]}
+              >
+                <Text style={[styles.queueTag, { color: c.muted }]}>已排队</Text>
+                <Text style={[styles.queueText, { color: c.text }]} numberOfLines={1}>
+                  {item.text}
+                </Text>
+                {item.steerable ? (
+                  <Pressable
+                    onPress={() => void steerQueued(item)}
+                    disabled={sending}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="把这条消息加入正在运行的回合"
+                  >
+                    <Text style={[styles.queueAction, { color: c.accent }]}>转入当前</Text>
+                  </Pressable>
+                ) : (
+                  <Text style={[styles.queueAction, { color: c.muted }]}>需单独一轮</Text>
+                )}
+                <Pressable
+                  onPress={() => void takeBackQueued(item)}
+                  disabled={sending}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="撤回排队消息"
+                >
+                  <Text style={[styles.queueAction, { color: c.danger }]}>撤回</Text>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
         <Composer
           sending={sending}
-          canQueue={managed}
+          canQueue={managed && running}
           error={sendError}
+          notice={notice}
           modelLabel={models.length ? `模型 ${modelLabel}` : undefined}
           effortLabel={efforts.length ? `思考 ${effortLabel(effortText || '默认')}` : undefined}
           onPickModel={() => setPicker('model')}
@@ -654,6 +928,32 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 13,
     marginTop: 40,
+  },
+  queue: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    gap: 6,
+  },
+  queueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  queueTag: {
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  queueText: {
+    flex: 1,
+    fontSize: 12,
+  },
+  queueAction: {
+    fontSize: 11,
   },
   failure: {
     alignItems: 'center',

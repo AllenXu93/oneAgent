@@ -98,6 +98,8 @@ func newTestFleet(t *testing.T, remote fleetBackend) (*Fleet, *local.Store) {
 		cfg: config.Config{Machine: "mac"}, manager: manager, db: db, remote: remote,
 		conversations: newConversations(manager, db),
 		routes:        map[string]fleetRoute{}, rows: map[string]store.Session{},
+		localFeed: newWakeFeed(), remoteFeed: newWakeFeed(),
+		gwWatches: map[string]*remoteWatch{},
 	}, db
 }
 

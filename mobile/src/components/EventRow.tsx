@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { ChevronRight, TriangleAlert } from 'lucide-react-native'
+import { ChevronRight, Clock, TriangleAlert } from 'lucide-react-native'
 
 import type { TranscriptEvent } from '@/lib/api'
 import { clock, toolState } from '@/lib/format'
@@ -111,7 +111,14 @@ export function EventRow({ event }: { event: TranscriptEvent }) {
               {event.text}
             </Text>
           </View>
-          <Text style={[styles.stamp, { color: c.muted }]}>{clock(event.ts)}</Text>
+          <View style={styles.stampRow}>
+            {event.pending ? (
+              <Clock size={10} color={c.muted} strokeWidth={1.8} />
+            ) : null}
+            <Text style={[styles.stamp, { color: c.muted }]}>
+              {event.pending ? `发送中 · ${clock(event.ts)}` : clock(event.ts)}
+            </Text>
+          </View>
         </View>
       )
 
@@ -249,6 +256,11 @@ const styles = StyleSheet.create({
   },
   stamp: {
     fontSize: 11,
+  },
+  stampRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     marginTop: 4,
   },
   card: {

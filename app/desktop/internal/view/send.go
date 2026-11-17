@@ -92,6 +92,13 @@ func (a *App) sendWith(text string, steer bool) bool {
 	delete(a.attachmentDrafts, key)
 	a.chat.FollowEnd = true
 	a.scrollToLast = true
+	// Show the message now. The transcript cannot confirm it until the machine
+	// has it, which for a collected session means resuming it first and for a
+	// remote one means another round trip.
+	a.echo[key] = echoMessage{Text: prompt, At: time.Now()}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 
 	a.watching.Add(1)
 	go func() {
@@ -102,6 +109,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 		if err != nil {
 			a.onMain(func() {
 				delete(a.inflight, key)
+				delete(a.echo, key)
 				if startWatch {
 					delete(a.sending, key)
 				}
@@ -136,6 +144,10 @@ func (a *App) sendWith(text string, steer bool) bool {
 				delete(a.inflight, key)
 				delete(a.sending, key)
 				a.dropPendingKey(key)
+				if e, ok := a.echo[key]; ok {
+					delete(a.echo, key)
+					a.echo[result.Key] = e
+				}
 				a.sending[result.Key] = true
 				delete(a.drafts, key)
 				a.selected = result.Key
@@ -169,6 +181,10 @@ func (a *App) sendWith(text string, steer bool) bool {
 			a.receipt = receiptLabel(result.Mode)
 			switch {
 			case result.Mode == "queued" && result.TurnID != "":
+				// The message waits in the queue card instead of the
+				// conversation, so it must not also look like a bubble on its
+				// way to the transcript.
+				delete(a.echo, result.Key)
 				queued := pendingSend{
 					Key: result.Key, TurnID: result.TurnID,
 					Text: text, Attachments: attachments,
@@ -203,6 +219,28 @@ func (a *App) sendWith(text string, steer bool) bool {
 		}
 	}()
 	return true
+}
+
+// echoMessage is a message on its way to the transcript: what was sent and
+// when, so the conversation can show it before the machine stores it.
+type echoMessage struct {
+	Text string
+	At   time.Time
+}
+
+// echoLanded reports whether the transcript already holds the message an echo
+// stands for. Only an event at or after the send can match; an identical older
+// prompt must not settle a new one.
+func echoLanded(text string, at time.Time, events []engine.Event) bool {
+	for _, e := range events {
+		if engine.NormalizeType(e.Type) != engine.TypeUser || e.Text != text {
+			continue
+		}
+		if !e.Time.Before(at.Add(-2 * time.Second)) {
+			return true
+		}
+	}
+	return false
 }
 
 // pendingSend is a message queued behind a running turn. The composer keeps it
@@ -550,35 +588,34 @@ func (a *App) watch(key string) {
 	if s, ok := a.session(key); ok {
 		remote = s.Remote
 	}
-	if !remote {
-		// Real local sessions can stream from the daemon. Remote archives and
-		// other sources still refresh through their existing polling path.
-		if src, ok := a.src.(interface {
-			Follow(context.Context, string, func([]engine.Event)) error
-		}); ok {
-			// A page is cumulative, so a burst of tokens needs one repaint,
-			// not one per page: drop pages that arrive within a frame of the
-			// last one. The stream's last page still shows, because finishing
-			// reads the whole transcript once more.
-			lastPaint := time.Time{}
-			err := src.Follow(ctx, key, func(events []engine.Event) {
-				if time.Since(lastPaint) < 33*time.Millisecond {
-					return
-				}
-				lastPaint = time.Now()
-				a.onMain(func() {
-					if row, ok := a.session(key); ok {
-						a.applyEvents(row, events)
-					}
-					if a.win != nil {
-						a.win.Invalidate()
-					}
-				})
-			})
-			if err == nil || ctx.Err() != nil {
-				a.finishWatch(key)
+	// The daemon pushes both local and remote transcripts; a remote one comes
+	// through its gateway connection. A source that cannot follow, such as one
+	// without a daemon, keeps the polling path below.
+	if src, ok := a.src.(interface {
+		Follow(context.Context, string, func(bool, []engine.Event)) error
+	}); ok {
+		// A page is cumulative, so a burst of tokens needs one repaint, not one
+		// per page: drop pages that arrive within a frame of the last one. The
+		// stream's last page still shows, because finishing reads the whole
+		// transcript once more.
+		lastPaint := time.Time{}
+		err := src.Follow(ctx, key, func(_ bool, events []engine.Event) {
+			if time.Since(lastPaint) < 33*time.Millisecond {
 				return
 			}
+			lastPaint = time.Now()
+			a.onMain(func() {
+				if row, ok := a.session(key); ok {
+					a.applyEvents(row, events)
+				}
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			})
+		})
+		if err == nil || ctx.Err() != nil {
+			a.finishWatch(key)
+			return
 		}
 	}
 	minimum := 2 * time.Second

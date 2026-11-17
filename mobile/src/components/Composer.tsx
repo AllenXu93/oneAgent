@@ -8,6 +8,8 @@ interface ComposerProps {
   sending: boolean
   canQueue: boolean
   error: string
+  /** A quiet outcome line, such as where a steered message ended up. */
+  notice?: string
   modelLabel?: string
   effortLabel?: string
   onPickModel: () => void
@@ -19,6 +21,7 @@ export function Composer({
   sending,
   canQueue,
   error,
+  notice,
   modelLabel,
   effortLabel,
   onPickModel,
@@ -41,6 +44,9 @@ export function Composer({
   return (
     <View style={[styles.wrap, { backgroundColor: c.canvas, borderTopColor: c.border }]}>
       {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
+      {!error && notice ? (
+        <Text style={[styles.error, { color: c.muted }]}>{notice}</Text>
+      ) : null}
       {modelLabel || effortLabel ? (
         <View style={styles.tools}>
           {modelLabel ? (
