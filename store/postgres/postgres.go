@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	native_id  text NOT NULL,
 	cwd        text NOT NULL,
 	workspace  text NOT NULL DEFAULT '',
+	workspace_id text NOT NULL DEFAULT '',
 	title      text NOT NULL DEFAULT '',
 	started_at timestamptz,
 	updated_at timestamptz NOT NULL,
@@ -54,6 +55,7 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS effort text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS workspace text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS workspace_id text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS parent text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS events (
@@ -169,12 +171,13 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, archived)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16)
+		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, workspace_id, archived)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16, $17)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = EXCLUDED.cwd,
 			parent = EXCLUDED.parent,
 			workspace = EXCLUDED.workspace,
+			workspace_id = EXCLUDED.workspace_id,
 			archived = EXCLUDED.archived,
 			state = EXCLUDED.state,
 			model = EXCLUDED.model,
@@ -186,7 +189,7 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
 		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Parent), clean(row.Title), row.Started, row.Updated, row.State,
-		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), row.Archived)
+		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), clean(row.WorkspaceID), row.Archived)
 	if err != nil {
 		return err
 	}
@@ -279,11 +282,11 @@ func (s *Store) Online(ctx context.Context, machine string) (bool, error) {
 }
 
 // The status of a session nobody manages is worked out after the query, from its state.
-const sessionColumns = `machine, engine, native_id, cwd, parent, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, archived`
+const sessionColumns = `machine, engine, native_id, cwd, parent, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, workspace_id, archived`
 
 func scanSession(row pgx.Row) (store.Session, error) {
 	var out store.Session
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.Archived)
+	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.WorkspaceID, &out.Archived)
 	out.Address = out.Ref.String()
 	out.Status = store.NormalizeStatus(out.Status)
 	if out.Status == "" {
@@ -367,6 +370,9 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 	}
 	if q.Workspace != "" {
 		where += ` AND workspace = ` + arg(q.Workspace)
+	}
+	if q.WorkspaceID != "" {
+		where += ` AND workspace_id = ` + arg(q.WorkspaceID)
 	}
 	if q.Managed {
 		where += ` AND managed_id IS NOT NULL`

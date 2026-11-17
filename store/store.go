@@ -145,10 +145,13 @@ type Session struct {
 	Parent string `json:"parent,omitempty"`
 	// Workspace is the named workspace the session belongs to, when one holds its cwd.
 	// The machine that collected the session records the name it knew.
-	Workspace string     `json:"workspace,omitempty"`
-	Title     string     `json:"title,omitempty"`
-	Started   *time.Time `json:"started_at,omitempty"`
-	Updated   time.Time  `json:"updated_at"`
+	Workspace string `json:"workspace,omitempty"`
+	// WorkspaceID is the same workspace's identity across machines: a repository
+	// remote or a name, not a local path. See the workspace package.
+	WorkspaceID string     `json:"workspace_id,omitempty"`
+	Title       string     `json:"title,omitempty"`
+	Started     *time.Time `json:"started_at,omitempty"`
+	Updated     time.Time  `json:"updated_at"`
 	// Model and Effort are the latest the session's file shows.
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
@@ -198,14 +201,15 @@ func (s Session) IsActive() bool {
 // runs, Engine those of one engine, and CWD that directory and everything below it.
 // Archived keeps only archived sessions; without it they are left out.
 type SessionQuery struct {
-	Machine   string
-	Limit     int
-	Active    bool
-	Managed   bool
-	Engine    string
-	CWD       string
-	Workspace string
-	Archived  bool
+	Machine     string
+	Limit       int
+	Active      bool
+	Managed     bool
+	Engine      string
+	CWD         string
+	Workspace   string
+	WorkspaceID string
+	Archived    bool
 }
 
 // ParseLocalRef reads engine:native_id, the way a session collected on this machine is
@@ -259,9 +263,9 @@ type MachineInfo struct {
 
 // Event is an event with its position in the session's file.
 type Event struct {
-	Offset int64
-	Index  int
-	Event  engine.Event
+	Offset int64        `json:"offset"`
+	Index  int          `json:"index"`
+	Event  engine.Event `json:"event"`
 }
 
 // Sink is where a daemon sends what it collects. store/postgres is one implementation.

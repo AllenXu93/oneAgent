@@ -55,13 +55,13 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 	var rows []store.Session
 	if opts.Managed {
 		for _, s := range managed {
-			rows = append(rows, rowOf(s))
+			rows = append(rows, rowOf(s, m.opts.Config.Machine))
 		}
 	} else {
 		if rows, err = collected.ListSessions(ctx, "", 0); err != nil {
 			return nil, 0, err
 		}
-		rows = mergeManaged(rows, managed)
+		rows = mergeManaged(rows, managed, m.opts.Config.Machine)
 	}
 	setConversationIDs(rows, managed)
 	registry, err := workspace.Open(m.root)
@@ -78,6 +78,9 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 		for i := range rows {
 			if rows[i].Workspace == "" {
 				rows[i].Workspace = resolver.Name(rows[i].CWD)
+			}
+			if rows[i].WorkspaceID == "" {
+				rows[i].WorkspaceID = resolver.ID(rows[i].CWD)
 			}
 		}
 	}
@@ -106,6 +109,8 @@ func (m *Manager) resolverFor(registry *workspace.Registry) *workspace.Resolver 
 	for _, w := range registry.List() {
 		key.WriteString(w.Name)
 		key.WriteByte(0)
+		key.WriteString(w.ID)
+		key.WriteByte(0)
 		key.WriteString(w.Path)
 		key.WriteByte(0)
 		key.WriteString(w.Kind)
@@ -126,7 +131,7 @@ func (m *Manager) resolverFor(registry *workspace.Registry) *workspace.Resolver 
 // mergeManaged joins the managed sessions into the collected rows. A managed session
 // whose native session was collected becomes one row with its live status; the others
 // are added as managed-only rows.
-func mergeManaged(rows []store.Session, managed []Session) []store.Session {
+func mergeManaged(rows []store.Session, managed []Session, machine string) []store.Session {
 	byNative := map[store.Ref]int{}
 	for i, row := range rows {
 		byNative[store.Ref{Engine: row.Engine, NativeID: row.NativeID}] = i
@@ -134,7 +139,7 @@ func mergeManaged(rows []store.Session, managed []Session) []store.Session {
 	for _, s := range managed {
 		i, found := byNative[store.Ref{Engine: s.Engine, NativeID: s.NativeID}]
 		if !found || s.NativeID == "" {
-			rows = append(rows, rowOf(s))
+			rows = append(rows, rowOf(s, machine))
 			if s.NativeID != "" {
 				byNative[store.Ref{Engine: s.Engine, NativeID: s.NativeID}] = len(rows) - 1
 			}
@@ -174,9 +179,13 @@ func setConversationIDs(rows []store.Session, managed []Session) {
 }
 
 // rowOf is the list row of a managed session that has no collected counterpart.
-func rowOf(s Session) store.Session {
+// Its machine is the one this manager runs for, not the machine recorded when the
+// session was created: the state directory already makes the session local, and an
+// old record (or a desktop process from before a machine rename) would otherwise
+// look like another machine's session to readers without a shared database.
+func rowOf(s Session, machine string) store.Session {
 	row := store.Session{
-		Ref: store.Ref{Machine: s.Machine, Engine: s.Engine, NativeID: s.NativeID},
+		Ref: store.Ref{Machine: machine, Engine: s.Engine, NativeID: s.NativeID},
 		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
 		Model: firstOf(s.ModelUsed, s.Model), Effort: firstOf(s.EffortUsed, s.Effort),
 		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,

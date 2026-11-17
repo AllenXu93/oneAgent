@@ -1,0 +1,209 @@
+import { useState } from 'react'
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ArrowUp, Check, ChevronDown } from 'lucide-react-native'
+
+import { useTheme } from '@/lib/theme'
+
+interface ComposerProps {
+  sending: boolean
+  canQueue: boolean
+  error: string
+  modelLabel?: string
+  effortLabel?: string
+  onPickModel: () => void
+  onPickEffort: () => void
+  onSend: (text: string, queue: boolean) => Promise<boolean>
+}
+
+export function Composer({
+  sending,
+  canQueue,
+  error,
+  modelLabel,
+  effortLabel,
+  onPickModel,
+  onPickEffort,
+  onSend,
+}: ComposerProps) {
+  const { c } = useTheme()
+  const [text, setText] = useState('')
+  const [queue, setQueue] = useState(false)
+
+  const ready = text.trim().length > 0 && !sending
+
+  async function submit() {
+    if (!ready) return
+    const value = text.trim()
+    const ok = await onSend(value, queue)
+    if (ok) setText('')
+  }
+
+  return (
+    <View style={[styles.wrap, { backgroundColor: c.canvas, borderTopColor: c.border }]}>
+      {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
+      {modelLabel || effortLabel ? (
+        <View style={styles.tools}>
+          {modelLabel ? (
+            <ToolChip label={modelLabel} onPress={onPickModel} />
+          ) : null}
+          {effortLabel ? (
+            <ToolChip label={effortLabel} onPress={onPickEffort} />
+          ) : null}
+        </View>
+      ) : null}
+      <View style={styles.box}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder="发消息给 agent…"
+          placeholderTextColor={c.muted}
+          multiline
+          scrollEnabled
+          style={[
+            styles.input,
+            { color: c.text, backgroundColor: c.input, borderColor: c.border },
+          ]}
+        />
+        <Pressable
+          onPress={() => void submit()}
+          disabled={!ready}
+          accessibilityRole="button"
+          accessibilityLabel="发送"
+          style={[
+            styles.send,
+            { backgroundColor: ready ? c.accent : c.sidebar },
+          ]}
+        >
+          {sending ? (
+            <ActivityIndicator size="small" color={c.accentText} />
+          ) : (
+            <ArrowUp size={18} color={ready ? c.accentText : c.muted} strokeWidth={2.2} />
+          )}
+        </Pressable>
+      </View>
+      <View style={styles.foot}>
+        {canQueue ? (
+          <Pressable
+            onPress={() => setQueue((value) => !value)}
+            style={styles.queue}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: queue }}
+          >
+            <View
+              style={[
+                styles.check,
+                {
+                  borderColor: queue ? c.accent : c.border,
+                  backgroundColor: queue ? c.accent : 'transparent',
+                },
+              ]}
+            >
+              {queue ? <Check size={11} color={c.accentText} strokeWidth={3} /> : null}
+            </View>
+            <Text style={[styles.footText, { color: c.muted }]}>排队发送，不打断当前回合</Text>
+          </Pressable>
+        ) : (
+          <Text style={[styles.footText, { color: c.muted }]}>续聊这条会话</Text>
+        )}
+      </View>
+    </View>
+  )
+}
+
+function ToolChip({ label, onPress }: { label: string; onPress: () => void }) {
+  const { c } = useTheme()
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      style={({ pressed }) => [
+        styles.tool,
+        { backgroundColor: pressed ? c.hover : c.sidebar, borderColor: c.border },
+      ]}
+    >
+      <Text style={[styles.toolText, { color: c.text }]} numberOfLines={1}>
+        {label}
+      </Text>
+      <ChevronDown size={12} color={c.muted} strokeWidth={1.8} />
+    </Pressable>
+  )
+}
+
+const styles = StyleSheet.create({
+  wrap: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 6,
+    gap: 6,
+  },
+  error: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  tools: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  tool: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: 230,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  toolText: {
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  box: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  input: {
+    flex: 1,
+    minHeight: 40,
+    maxHeight: 132,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 10,
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  send: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  foot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 18,
+  },
+  queue: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  check: {
+    width: 15,
+    height: 15,
+    borderRadius: 4,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footText: {
+    fontSize: 11,
+  },
+})

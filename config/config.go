@@ -35,10 +35,29 @@ type Config struct {
 	Remote struct {
 		// AcceptCommands lets anyone with database access start agents here.
 		AcceptCommands bool `toml:"accept_commands"`
+		// URL, Token and CA configure a client of another machine's gateway,
+		// such as the desktop's. They replace direct database access; when URL
+		// is set the client reads and controls sessions through the gateway.
+		URL   string `toml:"url"`
+		Token string `toml:"token"`
+		CA    string `toml:"ca"`
 	} `toml:"remote"`
 	// Gateway configures `oneagent serve`. Its mode only changes how the
 	// listener is reached; the API is the same in both modes.
 	Gateway Gateway `toml:"gateway"`
+	// Upload sends collected sessions to a gateway instead of a database. It
+	// lets a machine sync without direct Postgres access; when both are set,
+	// Upload wins for the daemon.
+	Upload Upload `toml:"upload"`
+}
+
+// Upload is the gateway a daemon uploads to.
+type Upload struct {
+	URL   string `toml:"url"`
+	Token string `toml:"token"`
+	// CA is an extra PEM certificate to trust, for a gateway with a self-signed
+	// certificate. The system roots still apply.
+	CA string `toml:"ca"`
 }
 
 // Gateway is the mobile gateway's configuration. Mode is "tailnet" (bound to a
@@ -55,10 +74,14 @@ type Gateway struct {
 	Tokens        map[string]GatewayToken `toml:"tokens"`
 }
 
-// GatewayToken is one device's credential.
+// GatewayToken is one device's credential. Control can read and change sessions;
+// Ingest can only upload and claim commands, and Machine (when set) limits both to
+// that machine. A token with Control also has read access.
 type GatewayToken struct {
 	Secret  string `toml:"secret"`
 	Control bool   `toml:"control"`
+	Ingest  bool   `toml:"ingest"`
+	Machine string `toml:"machine"`
 }
 
 // CheckGateway validates the gateway settings that only `oneagent serve` needs.
@@ -129,6 +152,8 @@ func Load(path string) (Config, error) {
 	}
 	cfg.Gateway.TLSCert = expand(cfg.Gateway.TLSCert, home)
 	cfg.Gateway.TLSKey = expand(cfg.Gateway.TLSKey, home)
+	cfg.Upload.CA = expand(cfg.Upload.CA, home)
+	cfg.Remote.CA = expand(cfg.Remote.CA, home)
 	return cfg, nil
 }
 

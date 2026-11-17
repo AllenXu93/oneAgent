@@ -29,6 +29,10 @@ import (
 // integer range.
 const ConversationCursorBase int64 = 1 << 51
 
+// reconcileEvery bounds how often an active conversation's merged view is
+// republished. Deltas keep typing responsive in between.
+const reconcileEvery = time.Second
+
 type ConversationRead struct {
 	ID      string         `json:"id"`
 	After   int64          `json:"after,omitempty"`
@@ -59,6 +63,7 @@ type Conversations struct {
 	db            *local.Store
 	mu            sync.Mutex
 	seen          map[string]string
+	reconciled    map[string]time.Time
 	media         map[local.Key]mediaSnapshot
 	refresh       func(context.Context)
 	workers       map[string]workerSnapshot
@@ -95,7 +100,7 @@ func OpenConversations(ctx context.Context, opts Options) (*Conversations, error
 }
 
 func newConversations(m *session.Manager, db *local.Store) *Conversations {
-	return &Conversations{manager: m, db: db, seen: map[string]string{}, media: map[local.Key]mediaSnapshot{}, workers: map[string]workerSnapshot{}, proofs: map[string]reclaimProof{}, reclaimChecks: map[string]reclaimCheck{}}
+	return &Conversations{manager: m, db: db, seen: map[string]string{}, reconciled: map[string]time.Time{}, media: map[local.Key]mediaSnapshot{}, workers: map[string]workerSnapshot{}, proofs: map[string]reclaimProof{}, reclaimChecks: map[string]reclaimCheck{}}
 }
 
 func (s *Conversations) Close() { s.db.Close() }
@@ -137,7 +142,7 @@ func (s *Conversations) workerEvents(id string, info os.FileInfo) ([]observedEve
 	return cached.events, nil
 }
 
-func (s *Conversations) snapshot(ctx context.Context, id string) (session.Conversation, store.Transcript, error) {
+func (s *Conversations) snapshot(ctx context.Context, id string, force bool) (session.Conversation, store.Transcript, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// A daemon and an embedded host may share this state directory. Serialize
@@ -162,7 +167,7 @@ func (s *Conversations) snapshot(ctx context.Context, id string) (session.Conver
 		}
 	}
 	for {
-		c, t, err := s.reconcile(ctx, id)
+		c, t, err := s.reconcile(ctx, id, force)
 		if !errors.Is(err, local.ErrConversationChanged) {
 			return c, t, err
 		}
@@ -172,7 +177,7 @@ func (s *Conversations) snapshot(ctx context.Context, id string) (session.Conver
 	}
 }
 
-func (s *Conversations) reconcile(ctx context.Context, id string) (session.Conversation, store.Transcript, error) {
+func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (session.Conversation, store.Transcript, error) {
 	c, err := s.manager.Conversation(ctx, id)
 	if err != nil {
 		return c, store.Transcript{}, err
@@ -213,15 +218,23 @@ func (s *Conversations) reconcile(ctx context.Context, id string) (session.Conve
 		}
 	}
 	key := stamp.String()
-	if previous, ok := s.seen[c.ID]; ok {
-		if previous == key {
-			return c, t, nil
-		}
-	} else if len(s.seen) >= 32 {
+	previous, known := s.seen[c.ID]
+	if known && previous == key {
+		return c, t, nil
+	}
+	// An active worker appends to its log constantly; republishing the whole
+	// merged conversation on every 75 ms follow tick would keep SQLite busy and
+	// make every other read wait. Stream deltas in between and publish the
+	// merged view at most this often.
+	if !force && known && time.Since(s.reconciled[c.ID]) < reconcileEvery {
+		return c, t, nil
+	}
+	if !known && len(s.seen) >= 32 {
 		clear(s.seen)
 		clear(s.media)
 		clear(s.workers)
 		clear(s.proofs)
+		clear(s.reconciled)
 	}
 	var native, worker []observedEvent
 	var nativeTip int64
@@ -257,6 +270,7 @@ func (s *Conversations) reconcile(ctx context.Context, id string) (session.Conve
 	}
 	s.proofs[c.ID] = reclaimProof{tip: nativeTip, matches: matchedWorkerEvents(events)}
 	s.seen[c.ID] = key
+	s.reconciled[c.ID] = time.Now()
 	return c, t, nil
 }
 
@@ -319,7 +333,7 @@ func (s *Conversations) reclaimSettled(ctx context.Context) error {
 		if tip == 0 || s.reclaimChecks[run.ID] == check {
 			continue
 		}
-		c, _, err := s.snapshot(ctx, run.ID)
+		c, _, err := s.snapshot(ctx, run.ID, true)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -476,7 +490,7 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	if p.Tail < 0 || p.After < 0 || p.Tail > 0 && p.After > 0 {
 		return store.Transcript{}, errors.New("invalid transcript cursor or tail")
 	}
-	c, t, err := s.snapshot(ctx, p.ID)
+	c, t, err := s.snapshot(ctx, p.ID, true)
 	if err != nil {
 		return t, err
 	}
@@ -543,7 +557,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			s.refresh(ctx)
 			lastRefresh = time.Now()
 		}
-		c, t, err := s.snapshot(ctx, p.ID)
+		c, t, err := s.snapshot(ctx, p.ID, first)
 		if err != nil {
 			return err
 		}

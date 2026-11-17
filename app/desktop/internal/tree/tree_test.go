@@ -176,3 +176,22 @@ func names(nodes []*Node) []string {
 	}
 	return out
 }
+
+// A directory whose sessions all live on one remote machine carries that
+// machine, so the window can start a conversation there. A local or mixed
+// directory carries none.
+func TestDirectoryCarriesItsRemoteMachine(t *testing.T) {
+	now := time.Now()
+	cloud := session("cloud", "/srv/cloud", "", now)
+	cloud.Remote, cloud.Machine = true, "cloud"
+	roots := Build([]model.Session{cloud}, ByDirectory)
+	if got := find(roots[0], "srv/cloud"); got == nil || got.Machine != "cloud" {
+		t.Fatalf("cloud node = %+v, want machine cloud", got)
+	}
+
+	local := session("local", "/srv/local", "", now)
+	roots = Build([]model.Session{cloud, local}, ByDirectory)
+	if got := find(roots[0], "srv"); got == nil || got.Machine != "" {
+		t.Fatalf("mixed node = %+v, want no machine", got)
+	}
+}

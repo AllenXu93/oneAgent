@@ -27,6 +27,7 @@ trust_proxy = false
 [gateway.tokens]                 # 每个设备一个令牌；control 才能改状态
 phone = { secret = "...", control = true }
 desktop = { secret = "...", control = true }
+macbook = { secret = "...", ingest = true, machine = "macbook" }
 ```
 
 `public` 模式启动时校验 TLS 或 `trust_proxy`，避免误把无鉴权/明文端口暴露到公网。
@@ -34,19 +35,16 @@ desktop = { secret = "...", control = true }
 ## 2. 数据流
 
 ```text
-手机 PWA / 原生壳
+手机 PWA / 原生壳 / 桌面端
    │ Bearer token，HTTPS（public）或 tailnet（tailnet）
    ▼
-oneagent serve
-   │ 复用 fleet / store，不做业务逻辑
-   ▼
-Postgres ──────► 各机器的 daemon（主动外连）
-                     │ commands 表：send / run / cancel / archive
-                     ▼
-                  session.Manager → CLI
+oneagent serve ──────► Postgres
+   ▲                       │ commands 表：send / run / cancel / archive
+   │ HTTPS /v1/ingest      ▼
+各机器 daemon（主动外连） ──► session.Manager → CLI
 ```
 
-网关本身不跑 agent，也不需要和 agent 机器在同一网络。`public` 模式下放 VPS；`tailnet` 模式下放任意一台常开机器。
+机器不需要数据库凭据，也不需要入站端口：daemon 配 `[upload]` 后把采集结果 POST 给网关，并从同一通道领取命令、回传结果。网关本身不跑 agent，也不需要和 agent 机器在同一网络。`public` 模式下放 VPS；`tailnet` 模式下放任意一台常开机器。
 
 ## 3. API（Phase 0）
 
@@ -55,23 +53,58 @@ Postgres ──────► 各机器的 daemon（主动外连）
 | 方法与路径 | 作用 | 权限 |
 |---|---|---|
 | `GET /healthz` | 存活与模式 | 无 |
-| `GET /v1/sessions` | 列表，支持 `machine/engine/cwd/workspace/active/managed/archived/limit` | read |
+| `GET /v1/sessions` | 列表，支持 `machine/engine/cwd/workspace/workspace_id/active/managed/archived/limit`；`limit=0` 表示全部 | read |
 | `GET /v1/sessions/{ref}` | 单会话 | read |
-| `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标 | read |
+| `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标；`all=true` 忽略默认的 200 条上限 | read |
 | `GET /v1/machines/{machine}` | 该机器的 CLI、模型、技能 | read |
-| `POST /v1/sessions` | 新建会话 | control |
-| `POST /v1/sessions/{ref}/messages` | 发送、steer 或 queue | control |
+| `POST /v1/sessions` | 新建会话（支持 `resume/fork/fork_at/name/workspace/worktree`） | control |
+| `POST /v1/sessions/{ref}/messages` | 发送或排队 | control |
+| `POST /v1/sessions/{ref}/steer` | 并入正在运行的 turn | control |
+| `POST /v1/sessions/{ref}/remove` | 删除排队消息 | control |
 | `POST /v1/sessions/{ref}/cancel` | 取消当前轮 | control |
 | `POST /v1/sessions/{ref}/stop` | 停止会话 | control |
 | `POST /v1/sessions/{ref}/archive` | 归档/取消归档 | control |
+| `POST /v1/ingest/heartbeat` | daemon 心跳 | ingest |
+| `POST /v1/ingest/sessions` | 上传会话行和一批事件 | ingest |
+| `POST /v1/ingest/sessions/delete` | 删除已消失的会话 | ingest |
+| `POST /v1/ingest/machine` | 上传机器 CLI/模型信息 | ingest |
+| `POST /v1/ingest/commands/claim` | 领取一条待执行命令 | ingest |
+| `POST /v1/ingest/commands/{id}/finish` | 回传命令结果 | ingest |
 | `GET /app/` | 内嵌的手机 PWA（静态文件，无 token） | 无 |
 | `GET /` | 302 到 `/app/` | 无 |
 
 `{ref}` 是 `machine:engine:native_id`，与 `store.Ref` 一致。托管会话也用它，不另设 ID 路由。PWA 本身不含数据，登录后的每个 API 请求仍要 Bearer token。
 
+`/v1/` 的 JSON 响应在客户端声明 `Accept-Encoding: gzip` 时压缩；完整 session 列表从约 1.3 MB 降到约 200 KB。Go 的 HTTP 客户端会自动协商并解压，其他客户端按常规处理即可。
+
 写操作返回 `202 Accepted` 和命令结果；当前复用 `fleet.Dispatch`（最长 `fleet.Timeout`），后续改成“入队即返回 + 结果流”。
 
-### 3.1 明确不在 Phase 0
+发消息的 body 是 `{"text": "...", "queue": false, "model": "...", "effort": "..."}`。`model`/`effort` 可省略；只有和会话当前值不同时才有必要带上，daemon 会把它们作为下一轮的设置变更。
+
+### 3.1 机器上传（`[upload]`）
+
+没有数据库权限的机器（比如家里的 Mac）用网关上传。客户端实现在 `store/httpsink`，实现 `store.Sink` 和 `store.CommandSource`，daemon 的其他逻辑不变。
+
+```toml
+[upload]
+url = "https://gateway.example.com:8443"   # 设了就优先于 [database]
+token = "..."                               # 网关的 ingest 令牌
+ca = "/path/to/gateway.pem"                 # 可选：自签证书
+```
+
+网关侧给每台机器单独发令牌，并绑定机器名：
+
+```toml
+[gateway.tokens]
+macbook = { secret = "...", ingest = true, machine = "macbook" }
+```
+
+- `ingest` 令牌只能调用上表的 `/v1/ingest/*`，不能读会话或发消息；`control` 令牌不能上传。
+- `machine` 绑定后，令牌写入其他机器名会被 `403` 拒绝；`allow_machines` 同样生效。
+- 上传按 `(machine, engine, native_id, file_offset, idx)` 幂等，断线重连可安全重试。
+- 开启 `accept_commands` 后，daemon 用同一个令牌领取命令并 `finish`，不需要额外入站端口。
+
+### 3.2 明确不在 Phase 0
 
 - 图片/附件上传：`Images` 仍是目标机的本地路径。手机端需要对象存储和 daemon 下载，放 Phase 1。
 - `Idempotency-Key`：弱网重试可能重复发送，Phase 1 再补。
@@ -79,7 +112,7 @@ Postgres ──────► 各机器的 daemon（主动外连）
 - 多用户、设备配对、OIDC：Phase 0 是静态 token。
 - 已读/置顶同步：仍在桌面端本地，Phase 2 上移服务端。
 
-### 3.2 手机界面：PWA
+### 3.3 手机界面：PWA
 
 `web/` 是 Svelte + Vite 的单页应用，构建产物写到 `gateway/webdist/`，由 `gateway/web.go` 用 `//go:embed` 打进二进制。一个 `oneagent serve` 同时提供 API 和界面，不需要单独的 web 服务器。
 
@@ -99,12 +132,36 @@ npm --prefix web run dev       # http://localhost:5173/app/
 - PWA 安装和 Web Push 需要安全上下文：用 `tailscale serve --bg https / http://127.0.0.1:8787`（或公网 TLS），不要直接用 `http://100.x`。
 - 未构建 `web/` 时 `/app/` 返回 503 并提示构建命令，API 不受影响。
 
+### 3.4 桌面端经本机 daemon 使用网关（`[remote]`）
+
+桌面窗口不直连 Postgres，也不直接访问网关：它只连本机 daemon 的 unix socket
+（`/fleet/*` 和已有的 `/conversation/*`）。daemon 对本地 session 直接读本机 SQLite，
+对其他机器的 session 才通过网关取回，因此 CLI 和 app 共用同一个数据入口：
+
+```toml
+[remote]
+accept_commands = true             # 本机是否接受命令；与网关客户端无关
+url = "https://gateway.example.com:8443"
+token = "..."                      # 网关的 control 令牌
+ca = "/path/to/gateway.pem"        # 可选：自签证书
+```
+
+`daemon.Fleet` 使用 `gatewayclient`（`List`/`Read`/`Dispatch`）访问其他机器：
+
+- 本地行立即返回；远端行来自后台刷新的缓存，网关慢或连不上时不会阻塞本地列表，
+  首次列表的状态显示“网关同步中”，失败后显示“网关读取失败”并保留上次缓存。
+- 发送、steer、删除排队消息、取消、停止、归档都复用手机的路由；daemon 知道
+  `managed_id` 时直接带上，避免列表行过期后操作落到别的会话。
+- 令牌只存在本机配置里；`[remote]` 不改变网关的鉴权模型，`control` 令牌仍然
+  同时能读和写。
+
 ## 4. 鉴权与授权
 
 Phase 0：
 
 - 每个设备一个随机 token（至少 32 字节），`Authorization: Bearer`。
 - `control` 令牌才能调用写接口；只读令牌调用返回 `403`。
+- `ingest` 令牌只能上传和领取命令，可选 `machine` 绑定到一台机器。
 - `allow_machines` 同时约束读和写；为空表示所有机器。
 - 比较用 `crypto/subtle.ConstantTimeCompare`，不记录 token 明文。
 - `public` 模式必须 TLS（网关自己终止，或明确声明反向代理已终止）。
@@ -131,12 +188,15 @@ Phase 1 之后：
 cli/serve.go            命令入口：读配置、开 store、起 http.Server、优雅退出
 gateway/                HTTP 传输：路由、鉴权、JSON 编解码、错误映射
   gateway.go
+  ingest.go             机器上传、命令领取/回传
   web.go                内嵌并服务 /app/ 下的 PWA
 web/                    手机客户端源码（Svelte + Vite）
   src/lib/api.ts        唯一 API 入口，负责 Bearer 和错误解析
 gateway/webdist/        npm run build 的产物，构建时内嵌
 fleet/                  继续负责跨机读取和命令下发
 store/                  不变；gateway 只依赖 store.Store
+store/httpsink/         daemon 侧的 HTTP Sink，实现 store.Sink + CommandSource
+gatewayclient/          daemon 侧的网关客户端，实现 fleet.List/Read/Dispatch 的等价操作
 ```
 
 约束：
@@ -150,9 +210,9 @@ store/                  不变；gateway 只依赖 store.Store
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| Phase 0 | `oneagent serve` + 静态 token + list/get/events/send/create/cancel/archive + 内嵌 PWA | 手机浏览器通过 tailnet 读取并发送消息 |
+| Phase 0 | `oneagent serve` + 静态 token + list/get/events/send/create/cancel/archive + `/v1/ingest` + 内嵌 PWA + 桌面端 `[remote]` 客户端 | 手机浏览器通过 tailnet 读取并发送消息；无数据库权限的机器经网关上传；桌面无数据库凭据也能看异机 session |
 | Phase 1 | 附件上传、幂等键、SSE 流、推送、`changes` 变更流 | 手机断网重连不丢消息、不重复发送 |
-| Phase 2 | 设备配对、服务端已读状态、审计、桌面端改用同一 API | 手机和桌面已读/置顶一致 |
+| Phase 2 | 设备配对、服务端已读状态、审计 | 手机和桌面已读/置顶一致 |
 | Phase 3 | 公网多用户、配额、限流、对象存储运维 | 可对外开放 |
 
 ## 8. 安全底线

@@ -80,6 +80,14 @@ func (g *Gateway) web(w http.ResponseWriter, r *http.Request) {
 			"object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
+	// Go's MIME table comes from /etc/mime.types on Linux, which does not know
+	// the PWA manifest. A browser ignores the manifest when it is text/plain.
+	switch {
+	case strings.HasSuffix(name, ".webmanifest"):
+		h.Set("Content-Type", "application/manifest+json")
+	case strings.HasSuffix(name, ".svg"):
+		h.Set("Content-Type", "image/svg+xml")
+	}
 	switch {
 	case name == "index.html":
 		h.Set("Cache-Control", "no-cache")

@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,6 +147,120 @@ func TestGitWorkspaceCoversWorktrees(t *testing.T) {
 	// through a symlink.
 	if again, err := created.CreateWorktree(filepath.Join(state, "worktrees"), "feature"); err != nil || again != worktree {
 		t.Fatalf("second create: %q, %v", again, err)
+	}
+}
+
+func TestWorkspaceIDIsTheRepositoryRemote(t *testing.T) {
+	git := requireGit(t)
+	state, repo := t.TempDir(), t.TempDir()
+	runGit(t, git, repo, "init")
+	runGit(t, git, repo, "remote", "add", "origin", "git@github.com:AllenXu93/oneAgent.git")
+
+	registry, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := registry.Create("repo", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "git:github.com/AllenXu93/oneAgent"; created.ID != want {
+		t.Fatalf("id = %q, want %q", created.ID, want)
+	}
+	// The ID, not the local path, is what another machine sees.
+	if got := registry.ID("repo"); got != created.ID {
+		t.Fatalf("registry id = %q, want %q", got, created.ID)
+	}
+	if got := registry.Resolver().ID(repo); got != created.ID {
+		t.Fatalf("resolved id = %q, want %q", got, created.ID)
+	}
+}
+
+func TestWorkspaceIDFallsBackToName(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	registry, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := registry.Create("notes", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "name:notes"; created.ID != want {
+		t.Fatalf("id = %q, want %q", created.ID, want)
+	}
+	if _, err = registry.CreateWithID("same", t.TempDir(), created.ID); err == nil {
+		t.Fatal("a duplicate id was accepted")
+	}
+	custom, err := registry.CreateWithID("team", t.TempDir(), "team:shared")
+	if err != nil || custom.ID != "team:shared" {
+		t.Fatalf("custom = %+v, %v", custom, err)
+	}
+}
+
+func TestOpenGivesVersionOneEntriesAnID(t *testing.T) {
+	state, repo := t.TempDir(), t.TempDir()
+	runGit(t, requireGit(t), repo, "init")
+	runGit(t, requireGit(t), repo, "remote", "add", "origin", "https://github.com/AllenXu93/oneAgent.git")
+	old := file{
+		Version: 1,
+		Workspaces: []Workspace{{
+			Name: "repo", Path: realPath(t, repo), Kind: KindGit, Repo: realPath(t, repo),
+		}},
+	}
+	data, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(state, FileName), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	registry, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := registry.Get("repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "git:github.com/AllenXu93/oneAgent"; found.ID != want {
+		t.Fatalf("migrated id = %q, want %q", found.ID, want)
+	}
+	// The upgrade is written, so the next process starts from version 2.
+	reopened, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.ID("repo"); got != found.ID {
+		t.Fatalf("reloaded id = %q, want %q", got, found.ID)
+	}
+	saved, err := os.ReadFile(filepath.Join(state, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got file
+	if err = json.Unmarshal(saved, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != Version {
+		t.Fatalf("saved version = %d, want %d", got.Version, Version)
+	}
+}
+
+func TestNormalizeRemote(t *testing.T) {
+	cases := map[string]string{
+		"git@github.com:AllenXu93/oneAgent.git":             "github.com/AllenXu93/oneAgent",
+		"https://github.com/AllenXu93/oneAgent.git":         "github.com/AllenXu93/oneAgent",
+		"https://user:secret@github.com/AllenXu93/oneAgent": "github.com/AllenXu93/oneAgent",
+		"ssh://git@github.com:22/AllenXu93/oneAgent.git":    "github.com/AllenXu93/oneAgent",
+		"file:///tmp/repo.git":                              "file:/tmp/repo",
+		"":                                                  "",
+	}
+	for remote, want := range cases {
+		if got := normalizeRemote(remote); got != want {
+			t.Errorf("normalizeRemote(%q) = %q, want %q", remote, got, want)
+		}
 	}
 }
 

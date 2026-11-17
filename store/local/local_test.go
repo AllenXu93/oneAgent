@@ -482,3 +482,30 @@ func TestUsageCountsRepeatedCallOnce(t *testing.T) {
 		t.Fatalf("rows = %+v, want the repeated call once and both id-less calls", rows)
 	}
 }
+
+func TestLastEventsReturnsTheNewestEventForEachKey(t *testing.T) {
+	s := open(t)
+	a := Key{Engine: "claude", NativeID: "a"}
+	b := Key{Engine: "codex", NativeID: "b"}
+	commit := func(k Key, offset int64, at time.Time) {
+		if err := s.Commit(ctx, k, Step{
+			Path: "/f", Offset: offset, Updated: at, Size: 10, ModTime: at, Complete: true,
+			Events: []store.Event{{Offset: offset, Event: engine.Event{Type: engine.TypeUser, Text: "x", Time: at}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(a, 0, time.Unix(10, 0))
+	commit(a, 10, time.Unix(20, 0))
+	commit(b, 0, time.Unix(30, 0))
+
+	// The same key can arrive twice from merged sources; it must not duplicate
+	// the answer, and a key with no events simply stays absent.
+	got, err := s.LastEvents(ctx, []Key{a, b, a, {Engine: "claude", NativeID: "missing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[a].Equal(time.Unix(20, 0)) || !got[b].Equal(time.Unix(30, 0)) {
+		t.Fatalf("last events = %v", got)
+	}
+}

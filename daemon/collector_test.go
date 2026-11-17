@@ -48,6 +48,9 @@ func TestAgyTitleChangesWithoutAFileChange(t *testing.T) {
 	if err != nil || got.Title != "Casual Greeting" || got.Workspace != "ws" {
 		t.Fatalf("title = %q, workspace = %q, err = %v", got.Title, got.Workspace, err)
 	}
+	if got.WorkspaceID != "name:ws" {
+		t.Fatalf("workspace id = %q, want name:ws", got.WorkspaceID)
+	}
 
 	// Only the summaries database changes; the transcript keeps its size and time.
 	setAgySummary(t, root, "s1", "Learning To Say Hi", "hello")

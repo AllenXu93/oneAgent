@@ -17,6 +17,18 @@ import (
 	"github.com/AllenXu93/oneAgent/gateway"
 )
 
+// gatewayTokens copies every scope into the gateway's token map. A dropped
+// scope silently turns a working device token into a read-only one.
+func gatewayTokens(cfg config.Config) map[string]gateway.Token {
+	tokens := make(map[string]gateway.Token, len(cfg.Gateway.Tokens))
+	for name, token := range cfg.Gateway.Tokens {
+		tokens[name] = gateway.Token{
+			Secret: token.Secret, Control: token.Control, Ingest: token.Ingest, Machine: token.Machine,
+		}
+	}
+	return tokens
+}
+
 // serveCommand starts the HTTP gateway a phone or another device talks to. It
 // reads the shared database, so every machine's daemon keeps uploading as
 // usual. The gateway never runs an agent itself.
@@ -59,10 +71,7 @@ func serveCommand(opts *options) *cobra.Command {
 			}
 			defer db.Close()
 
-			tokens := make(map[string]gateway.Token, len(cfg.Gateway.Tokens))
-			for name, token := range cfg.Gateway.Tokens {
-				tokens[name] = gateway.Token{Secret: token.Secret, Control: token.Control}
-			}
+			tokens := gatewayTokens(cfg)
 			handler, err := gateway.New(gateway.Options{
 				Store:         db,
 				Mode:          gateway.Mode(cfg.Gateway.Mode),
