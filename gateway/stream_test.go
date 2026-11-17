@@ -1,0 +1,247 @@
+//go:build darwin || linux
+
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+// dialStream opens an authenticated stream against the test gateway.
+func dialStream(t *testing.T, ts *httptest.Server, token string) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/stream"
+	opts := &websocket.DialOptions{}
+	if token != "" {
+		opts.HTTPHeader = http.Header{"Authorization": {"Bearer " + token}}
+	}
+	ws, _, err := websocket.Dial(ctx, url, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.CloseNow() })
+	return ws
+}
+
+func sendStream(t *testing.T, ws *websocket.Conn, req streamRequest) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := wsjson.Write(ctx, ws, req); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readStream(t *testing.T, ws *websocket.Conn) streamMessage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var msg streamMessage
+	if err := wsjson.Read(ctx, ws, &msg); err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+// ingest posts one batch through the gateway, the same path a daemon uses. That
+// is what wakes the stream.
+func ingest(t *testing.T, f *fixture, row store.Session, events ...store.Event) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"session": row, "events": events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := f.request(t, http.MethodPost, "/v1/ingest/sessions", ingestToken, string(body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ingest: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestStreamPushesTheListAndATranscript(t *testing.T) {
+	f := newFixture(t)
+	ts := httptest.NewServer(f.gateway)
+	defer ts.Close()
+
+	ws := dialStream(t, ts, readToken)
+	sendStream(t, ws, streamRequest{Op: "list", Limit: 10})
+	got := readStream(t, ws)
+	if got.Type != "sessions" || len(got.Upsert) != 2 || got.Total != 2 {
+		t.Fatalf("list = %+v", got)
+	}
+	if !got.Full {
+		t.Fatalf("the first list must replace the client's rows: %+v", got)
+	}
+
+	const key = "gpu-1:claude:managed"
+	sendStream(t, ws, streamRequest{Op: "watch", Session: key, View: "chat"})
+	got = readStream(t, ws)
+	if got.Type != "transcript" || !got.Reset || got.Session != key {
+		t.Fatalf("first transcript = %+v", got)
+	}
+	if len(got.Events) != 1 || got.Events[0].Text != "hello claude" {
+		t.Fatalf("events = %+v", got.Events)
+	}
+	firstCursor := got.Next
+	if firstCursor == 0 {
+		t.Fatal("the first transcript has no cursor")
+	}
+
+	now := time.Now().UTC()
+	row := store.Session{
+		Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "managed"},
+		CWD: "/repo", ManagedID: "m1", Status: store.StatusInProgress, Updated: now,
+	}
+	ingest(t, f, row, store.Event{Offset: 5, Index: 0, Event: engine.Event{
+		Time: now, Type: engine.TypeAssistant, Text: "a new answer",
+	}})
+
+	// The list changes with the upload, then the watched transcript grows.
+	list := readStream(t, ws)
+	if list.Type != "sessions" || len(list.Upsert) != 1 || list.Upsert[0].NativeID != "managed" {
+		t.Fatalf("list update = %+v", list)
+	}
+	if list.Full {
+		t.Fatalf("a later list patches the client's rows: %+v", list)
+	}
+	page := readStream(t, ws)
+	if page.Type != "transcript" || page.Reset || len(page.Events) != 1 ||
+		page.Events[0].Text != "a new answer" {
+		t.Fatalf("transcript update = %+v", page)
+	}
+	if page.Next <= firstCursor {
+		t.Fatalf("cursor did not move: %d → %d", firstCursor, page.Next)
+	}
+
+	// A second client that already holds the first page asks for what follows.
+	// The empty answer still confirms the cursor it is at.
+	resumed := dialStream(t, ts, readToken)
+	sendStream(t, resumed, streamRequest{Op: "watch", Session: key, View: "chat", After: page.Next})
+	got = readStream(t, resumed)
+	if got.Type != "transcript" || got.Reset || len(got.Events) != 0 || got.Next != page.Next {
+		t.Fatalf("resume = %+v", got)
+	}
+	ingest(t, f, row, store.Event{Offset: 6, Index: 0, Event: engine.Event{
+		Time: now.Add(time.Second), Type: engine.TypeAssistant, Text: "one more",
+	}})
+	// The resumed connection has only the list and the watch; skip the list.
+	for {
+		got = readStream(t, resumed)
+		if got.Type == "transcript" {
+			break
+		}
+	}
+	if got.Reset || len(got.Events) != 1 || got.Events[0].Text != "one more" {
+		t.Fatalf("resumed append = %+v", got)
+	}
+}
+
+// A transcript replaced under the same cursor (a reparse inserts the history
+// again with new row IDs) is sent as a reset, so the client does not keep the
+// conversation twice.
+func TestStreamResetsATranscriptAfterAReparse(t *testing.T) {
+	f := newFixture(t)
+	ts := httptest.NewServer(f.gateway)
+	defer ts.Close()
+
+	ws := dialStream(t, ts, controlToken)
+	sendStream(t, ws, streamRequest{Op: "watch", Session: "gpu-1:claude:managed", View: "chat"})
+	got := readStream(t, ws)
+	if !got.Reset || len(got.Events) != 1 {
+		t.Fatalf("first transcript = %+v", got)
+	}
+
+	old := time.Now().UTC().Add(-time.Hour)
+	row := store.Session{
+		Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "managed"},
+		CWD: "/repo", ManagedID: "m1", Status: store.StatusCompleted, Updated: old,
+	}
+	ingest(t, f, row, store.Event{Offset: 9, Index: 0, Event: engine.Event{
+		Time: old, Type: engine.TypeUser, Text: "replayed",
+	}})
+
+	for {
+		got = readStream(t, ws)
+		if got.Type == "transcript" {
+			break
+		}
+	}
+	if !got.Reset {
+		t.Fatalf("a replayed page must reset the client transcript: %+v", got)
+	}
+	if len(got.Events) != 2 {
+		t.Fatalf("events = %+v", got.Events)
+	}
+}
+
+// A client that reloaded a transcript over HTTP asks the server to rebuild its
+// window with reset, so the next push starts from what the client actually has.
+func TestStreamResetsAnExistingWatchOnRequest(t *testing.T) {
+	f := newFixture(t)
+	ts := httptest.NewServer(f.gateway)
+	defer ts.Close()
+
+	ws := dialStream(t, ts, readToken)
+	watch := streamRequest{Op: "watch", Session: "gpu-1:claude:managed", View: "chat"}
+	sendStream(t, ws, watch)
+	if got := readStream(t, ws); !got.Reset || len(got.Events) != 1 {
+		t.Fatalf("first transcript = %+v", got)
+	}
+
+	watch.Reset = true
+	sendStream(t, ws, watch)
+	got := readStream(t, ws)
+	if !got.Reset || len(got.Events) != 1 || got.Events[0].Text != "hello claude" {
+		t.Fatalf("forced transcript = %+v", got)
+	}
+
+	// The rebuilt watch still sees later uploads as appends, not replays.
+	now := time.Now().UTC()
+	row := store.Session{
+		Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "managed"},
+		CWD: "/repo", ManagedID: "m1", Status: store.StatusInProgress, Updated: now,
+	}
+	ingest(t, f, row, store.Event{Offset: 7, Index: 0, Event: engine.Event{
+		Time: now, Type: engine.TypeAssistant, Text: "after the rebuild",
+	}})
+	for {
+		got = readStream(t, ws)
+		if got.Type == "transcript" {
+			break
+		}
+	}
+	if got.Reset || len(got.Events) != 1 || got.Events[0].Text != "after the rebuild" {
+		t.Fatalf("append after reset = %+v", got)
+	}
+}
+
+func TestStreamNeedsAReadToken(t *testing.T) {
+	f := newFixture(t)
+	ts := httptest.NewServer(f.gateway)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/stream"
+	if _, _, err := websocket.Dial(ctx, url, nil); err == nil {
+		t.Fatal("a stream without a token was accepted")
+	}
+	// An upload-only token is not a reader either.
+	if _, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + ingestToken}},
+	}); err == nil {
+		t.Fatal("an ingest token was accepted as a stream reader")
+	}
+}

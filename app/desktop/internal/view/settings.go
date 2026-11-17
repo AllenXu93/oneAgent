@@ -1,0 +1,1448 @@
+package view
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pricing"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
+)
+
+// settingsState is the settings page's own data. It belongs to the window, so
+// opening settings does not change the collection the sidebar is reading.
+type settingsState struct {
+	tab     int
+	loading bool
+	err     string
+
+	workspaces []source.Workspace
+	wsName     string
+	wsPath     string
+	wsErr      string
+	rename     string
+	renameText string
+
+	// groups are the server's workspaces, each with its own ID and the machine
+	// workspaces merged into it. groupSel holds the ones chosen for a merge.
+	groups    []source.WorkspaceGroup
+	groupSel  map[string]bool
+	serverErr string
+	mergeErr  string
+	merging   bool
+
+	machines    []model.Machine
+	agents      map[string][]source.EngineInfo
+	agentErrs   map[string]string
+	defaultsErr string
+	skillQuery  string
+	skillOpen   map[string]bool
+
+	usage     []model.UsageRow
+	usageDays int
+	usageErr  string
+	usageLoad bool
+}
+
+// settingsSections is the settings sidebar, in the order it shows: the page
+// beside it draws the one chosen.
+var settingsSections = []struct {
+	icon        *ui.SVG
+	title, hint string
+}{
+	{workspaceMark, "工作空间", "把多台机器上的目录归到一起"},
+	{machineMark, "机器", "在线状态与这台机器的会话"},
+	{terminalMark, "Agent", "每台机器上的 CLI 与模型"},
+	{terminalMark, "Skill", "按技能汇总机器与 Agent"},
+	{usageMark, "用量", "花费、token 与分布"},
+}
+
+// openSettings shows the settings page and starts reading what it lists.
+func (a *App) openSettings() {
+	a.settings = &settingsState{
+		usageDays: 30,
+		skillOpen: map[string]bool{},
+		agentErrs: map[string]string{},
+		agents:    map[string][]source.EngineInfo{},
+		groupSel:  map[string]bool{},
+	}
+	a.reloadSettings()
+	a.loadSettingsUsage()
+}
+
+// reloadSettings reads the workspaces, machines and agent catalogs. Machine
+// catalogs come from each machine, so a slow or offline one only affects its
+// own section.
+func (a *App) reloadSettings() {
+	s := a.settings
+	if s == nil {
+		return
+	}
+	s.loading = true
+	s.err = ""
+	a.loadWorkspaceGroups()
+	go func() {
+		ctx := context.Background()
+		ws, wsErr := a.src.Workspaces(ctx)
+		machines, mErr := a.src.Machines(ctx)
+		agents := map[string][]source.EngineInfo{}
+		agentErrs := map[string]string{}
+		for _, m := range machines {
+			list, err := a.src.Agents(ctx, m.Name)
+			if err != nil {
+				agentErrs[m.Name] = err.Error()
+				continue
+			}
+			agents[m.Name] = list
+		}
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			s.loading = false
+			switch {
+			case wsErr != nil:
+				s.err = "读取工作空间失败: " + wsErr.Error()
+			case mErr != nil:
+				s.err = "读取机器失败: " + mErr.Error()
+			}
+			s.workspaces, s.machines = ws, machines
+			s.agents, s.agentErrs = agents, agentErrs
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// loadWorkspaceGroups reads the server's workspaces. A window with no gateway
+// still opens: only the merge section explains that it needs one.
+func (a *App) loadWorkspaceGroups() {
+	s := a.settings
+	if s == nil {
+		return
+	}
+	go func() {
+		groups, err := a.src.WorkspaceGroups(context.Background())
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			if err != nil {
+				s.serverErr = err.Error()
+			} else {
+				s.serverErr = ""
+				s.groups = groups
+				// A merge replaces the selected groups, so drop what is gone.
+				live := make(map[string]bool, len(groups))
+				for _, g := range groups {
+					live[g.ID] = true
+				}
+				for id := range s.groupSel {
+					if !live[id] {
+						delete(s.groupSel, id)
+					}
+				}
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// loadSettingsUsage reads the token totals for the chosen window from every
+// machine the daemon can reach.
+func (a *App) loadSettingsUsage() {
+	s := a.settings
+	if s == nil {
+		return
+	}
+	days := s.usageDays
+	s.usageLoad = true
+	go func() {
+		rows, err := a.src.Usage(context.Background(), source.UsageOptions{
+			From: time.Now().AddDate(0, 0, -days),
+		})
+		a.onMain(func() {
+			// A newer range may have replaced this request while it was out.
+			if a.settings != s || s.usageDays != days {
+				return
+			}
+			s.usageLoad = false
+			s.usage = rows
+			s.usageErr = ""
+			if err != nil {
+				s.usageErr = err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// settingsSidebar is the window's sidebar while settings are open: the
+// sections replace the session list, so the page beside it has no tabs of its
+// own and the sidebar keeps the place the eye already knows.
+func (a *App) settingsSidebar(c *ui.Context) {
+	t := c.Theme()
+	colors := a.colors(c)
+	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
+		Children(func() {
+			if bar := c.TitleBar(); bar.Height > 0 {
+				ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
+			}
+			ui.Column(c).Padding(16, 14, 10, 14).Gap(3).Children(func() {
+				ui.Text(c, "设置").FontSize(19).FontWeight(700)
+				ui.Text(c, "oneAgent 在这台机器上的偏好").FontSize(10.5).TextColor(t.TextMuted)
+			})
+			ui.Column(c).Padding(8, 10).Gap(2).FillWidth().Children(func() {
+				for i, section := range settingsSections {
+					a.settingsNavRow(c, i, section.icon, section.title, section.hint)
+				}
+			})
+			ui.Spacer(c)
+			ui.Divider(c)
+			ui.Column(c).Padding(8, 10, 10, 10).Children(func() {
+				row := ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Padding(7, 8).Radius(8)
+				if row.Hovered() {
+					row.Background(t.SurfaceHover)
+				}
+				row.Children(func() {
+					ui.Icon(c, backMark).Size(15, 15).TextColor(t.TextMuted)
+					ui.Text(c, "返回应用").FontSize(12.5).TextColor(t.Text)
+				})
+				if row.Clicked() {
+					a.settings = nil
+				}
+			})
+		})
+}
+
+// settingsNavRow is one place in the settings sidebar, marked the way the
+// session tree marks its selected row.
+func (a *App) settingsNavRow(c *ui.Context, i int, icon *ui.SVG, title, hint string) {
+	t := c.Theme()
+	s := a.settings
+	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(8, 9).Radius(8)
+	if i == s.tab {
+		row.Background(tint(t.Text, 0.06))
+	} else if row.Hovered() {
+		row.Background(t.SurfaceHover)
+	}
+	row.Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(t.TextMuted)
+		ui.Column(c).Gap(1).Children(func() {
+			label := ui.Text(c, title).FontSize(12.5)
+			if i == s.tab {
+				label.FontWeight(600)
+			}
+			ui.Text(c, hint).FontSize(10).TextColor(t.TextMuted).SingleLine()
+		})
+	})
+	if row.Clicked() {
+		s.tab = i
+	}
+}
+
+func (a *App) settingsView(c *ui.Context) {
+	t := c.Theme()
+	s := a.settings
+	section := settingsSections[min(max(s.tab, 0), len(settingsSections)-1)]
+	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		ui.Row(c).Padding(18, 28, 14, 28).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
+				ui.Text(c, section.title).FontSize(20).FontWeight(700)
+				ui.Text(c, section.hint).FontSize(11).TextColor(t.TextMuted)
+			})
+			ui.Spacer(c)
+			if s.loading {
+				ui.Text(c, "正在读取…").FontSize(10.5).TextColor(t.TextMuted)
+			}
+			if ui.Button(c, "关闭").Clicked() {
+				a.settings = nil
+			}
+		})
+		ui.Divider(c)
+		if s.err != "" {
+			ui.Text(c, s.err).FontSize(11).TextColor(t.Danger).Padding(6, 28).SingleLine().
+				Tooltip(s.err)
+		}
+		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+			ui.Column(c).FillWidth().Padding(18, 32, 32, 32).Gap(14).Children(func() {
+				switch s.tab {
+				case 0:
+					a.settingsWorkspaces(c)
+				case 1:
+					a.settingsMachines(c)
+				case 2:
+					a.settingsAgents(c)
+				case 3:
+					a.settingsSkills(c)
+				default:
+					a.settingsUsage(c)
+				}
+			})
+		})
+	})
+}
+
+func (a *App) settingsWorkspaces(c *ui.Context) {
+	t := c.Theme()
+	s := a.settings
+	ui.Text(c, "一个工作空间可以对应多台机器上的目录。有相同 workspace 的会话会在「工作空间」和「关注」里聚在一起。").
+		FontSize(11.5).TextColor(t.TextMuted)
+	for _, w := range s.workspaces {
+		w := w
+		row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
+			Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03))
+		row.Children(func() {
+			ui.Icon(c, workspaceMark).Size(14, 14).TextColor(t.TextMuted)
+			if s.rename == w.Name {
+				ui.TextInput(c, &s.renameText).Grow(1)
+				if ui.PrimaryButton(c, "确定").Clicked() {
+					a.renameWorkspace(w, s.renameText)
+				}
+				if ui.Button(c, "取消").Clicked() {
+					s.rename = ""
+				}
+				return
+			}
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				name := w.Name
+				if name == "" {
+					name = w.ID
+				}
+				ui.Text(c, name).FontSize(12.5).FontWeight(600).SingleLine()
+				ui.Text(c, shortPath(w.Path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
+					Tooltip(w.Path)
+			})
+			if ui.Button(c, "重命名").Clicked() {
+				s.rename, s.renameText = w.Name, w.Name
+			}
+			if ui.Button(c, "取消 workspace").Clicked() {
+				a.removeSettingsWorkspace(w.Name)
+			}
+		})
+	}
+	if len(s.workspaces) == 0 {
+		ui.Text(c, "还没有工作空间。").
+			FontSize(11.5).TextColor(t.TextMuted).Padding(6, 0)
+	}
+
+	ui.Divider(c)
+	ui.Text(c, "新建工作空间").FontSize(12.5).FontWeight(600)
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.TextInput(c, &s.wsName).Placeholder("名称").Width(180)
+		ui.TextInput(c, &s.wsPath).Placeholder("目录").Grow(1)
+		if ui.Button(c, "选择目录…").Clicked() {
+			a.pickSettingsWorkspaceDir()
+		}
+		if ui.PrimaryButton(c, "创建").Clicked() {
+			a.createSettingsWorkspace()
+		}
+	})
+	if s.wsErr != "" {
+		ui.Text(c, s.wsErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.wsErr)
+	}
+
+	ui.Divider(c)
+	ui.Text(c, "服务器工作空间").FontSize(12.5).FontWeight(600)
+	ui.Text(c, "服务器给合并后的 workspace 一个独立 ID，机器上的 workspace 保留自己的 ID。同一个 git 地址的会自动归到一起，也可以选几个手动合并。").
+		FontSize(11.5).TextColor(t.TextMuted)
+	if s.serverErr != "" {
+		hint := "服务器上还没有读到工作空间。"
+		if strings.Contains(s.serverErr, "未配置网关") {
+			hint = "未配置网关：在 config.toml 的 [remote] 填上 url 和 token 后，才能把多台机器的 workspace 合到一起。"
+		}
+		ui.Text(c, hint).FontSize(11).TextColor(t.TextMuted).Padding(2, 0)
+		if !strings.Contains(s.serverErr, "未配置网关") {
+			ui.Text(c, s.serverErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.serverErr)
+		}
+		return
+	}
+	if len(s.groups) == 0 {
+		ui.Text(c, "服务器上还没有 workspace。在机器上注册 workspace 后会自动出现。").
+			FontSize(11).TextColor(t.TextMuted).Padding(2, 0)
+		return
+	}
+	for _, g := range s.groups {
+		a.settingsGroupRow(c, g)
+	}
+	selected := a.selectedGroups()
+	if len(selected) == 0 {
+		ui.Text(c, "选两个以上可合并的 workspace。").
+			FontSize(10.5).TextColor(t.TextMuted).Padding(2, 0)
+		return
+	}
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, fmt.Sprintf("已选 %d 个", len(selected))).FontSize(11).TextColor(t.TextMuted)
+		if len(selected) > 1 {
+			if ok, reason := groupsShareRepo(selected); !ok {
+				ui.Text(c, reason).FontSize(10.5).TextColor(t.Danger)
+			} else if ui.PrimaryButton(c, "合并所选").Clicked() && !s.merging {
+				a.mergeSelectedWorkspaces()
+			}
+		}
+		if s.merging {
+			ui.Text(c, "合并中…").FontSize(10.5).TextColor(t.TextMuted)
+		}
+	})
+	if s.mergeErr != "" {
+		ui.Text(c, s.mergeErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.mergeErr)
+	}
+}
+
+// settingsGroupRow is one server workspace: its own ID, the git address it
+// belongs to, and the machine workspaces under it. The button only marks it for
+// a merge; nothing changes until 合并所选.
+func (a *App) settingsGroupRow(c *ui.Context, g source.WorkspaceGroup) {
+	t := c.Theme()
+	s := a.settings
+	selected := s.groupSel[g.ID]
+	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(8).
+		Background(tint(t.Text, 0.03))
+	if selected {
+		row.Background(tint(t.Text, 0.07))
+	}
+	row.Children(func() {
+		ui.Icon(c, workspaceMark).Size(14, 14).TextColor(t.TextMuted)
+		ui.Column(c).Grow(1).Gap(2).Children(func() {
+			name := g.Name
+			if name == "" {
+				name = g.ID
+			}
+			ui.Text(c, name).FontSize(12.5).FontWeight(600).SingleLine()
+			detail := g.ID
+			if g.Repo != "" {
+				detail += "  ·  " + g.Repo
+			}
+			ui.Text(c, detail).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Tooltip(g.ID)
+			if members := groupMembers(g); members != "" {
+				ui.Text(c, members).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
+					Tooltip(groupMemberPaths(g))
+			}
+		})
+		label := "选择"
+		if selected {
+			label = "已选"
+		}
+		if ui.Button(c, label).Clicked() {
+			if selected {
+				delete(s.groupSel, g.ID)
+			} else {
+				s.groupSel[g.ID] = true
+			}
+		}
+	})
+}
+
+// selectedGroups returns the chosen server workspaces in the order they show,
+// so the first is the merge target.
+func (a *App) selectedGroups() []source.WorkspaceGroup {
+	s := a.settings
+	if s == nil {
+		return nil
+	}
+	out := make([]source.WorkspaceGroup, 0, len(s.groupSel))
+	for _, g := range s.groups {
+		if s.groupSel[g.ID] {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// groupsShareRepo reports whether a merge is allowed: every chosen workspace
+// must name the same git address. Directory workspaces all have "" and can be
+// merged with each other.
+func groupsShareRepo(groups []source.WorkspaceGroup) (bool, string) {
+	if len(groups) < 2 {
+		return false, "至少选择两个 workspace"
+	}
+	for _, g := range groups[1:] {
+		if g.Repo != groups[0].Repo {
+			return false, "只能合并同一个 git 地址的 workspace"
+		}
+	}
+	return true, ""
+}
+
+func groupMembers(g source.WorkspaceGroup) string {
+	labels := make([]string, 0, len(g.Members))
+	for _, m := range g.Members {
+		name := m.Name
+		if name == "" {
+			name = m.Key
+		}
+		labels = append(labels, m.Machine+" · "+name)
+	}
+	return strings.Join(labels, "   ")
+}
+
+func groupMemberPaths(g source.WorkspaceGroup) string {
+	lines := make([]string, 0, len(g.Members))
+	for _, m := range g.Members {
+		lines = append(lines, m.Machine+" · "+m.Key+"\n"+m.Path)
+	}
+	return strings.Join(lines, "\n\n")
+}
+
+// mergeSelectedWorkspaces asks the server to merge what the user chose. The
+// rows keep their own IDs; the server workspace becomes the heading they share.
+func (a *App) mergeSelectedWorkspaces() {
+	s := a.settings
+	if s == nil || s.merging {
+		return
+	}
+	selected := a.selectedGroups()
+	if len(selected) < 2 {
+		return
+	}
+	if ok, reason := groupsShareRepo(selected); !ok {
+		s.mergeErr = reason
+		return
+	}
+	ids := make([]string, 0, len(selected))
+	for _, g := range selected {
+		ids = append(ids, g.ID)
+	}
+	s.merging, s.mergeErr = true, ""
+	go func() {
+		_, err := a.src.MergeWorkspaces(context.Background(), ids, "")
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			s.merging = false
+			if err != nil {
+				s.mergeErr = "合并失败: " + err.Error()
+			} else {
+				s.groupSel = map[string]bool{}
+			}
+			a.loadWorkspaceGroups()
+			if err == nil {
+				a.reloadWorkspaces()
+				a.reloadList()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// pickSettingsWorkspaceDir opens the system's directory picker, off the
+// window's thread because the dialog blocks.
+func (a *App) pickSettingsWorkspaceDir() {
+	s := a.settings
+	if s == nil {
+		return
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    a.win,
+			Title:     "选择 workspace 目录",
+			Directory: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			s.wsPath = paths[0]
+			if strings.TrimSpace(s.wsName) == "" {
+				s.wsName = baseName(paths[0])
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+func baseName(path string) string {
+	path = strings.TrimRight(path, "/")
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+func (a *App) createSettingsWorkspace() {
+	s := a.settings
+	if s == nil {
+		return
+	}
+	name, path := strings.TrimSpace(s.wsName), strings.TrimSpace(s.wsPath)
+	switch {
+	case name == "":
+		s.wsErr = "名称不能为空"
+		return
+	case path == "":
+		s.wsErr = "请选择目录"
+		return
+	}
+	s.wsErr = ""
+	go func() {
+		err := a.src.CreateWorkspace(context.Background(), name, path)
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			if err != nil {
+				s.wsErr = "创建失败: " + err.Error()
+			} else {
+				s.wsName, s.wsPath = "", ""
+				a.reloadWorkspaces()
+				a.reloadSettings()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+func (a *App) renameWorkspace(w source.Workspace, name string) {
+	s := a.settings
+	if s == nil {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		s.wsErr = "名称不能为空"
+		return
+	}
+	s.wsErr = ""
+	go func() {
+		err := a.src.RenameWorkspace(context.Background(), w.Name, name)
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			if err != nil {
+				s.wsErr = "重命名失败: " + err.Error()
+			} else {
+				s.rename = ""
+				a.reloadWorkspaces()
+				a.reloadSettings()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+func (a *App) removeSettingsWorkspace(name string) {
+	s := a.settings
+	if s == nil {
+		return
+	}
+	go func() {
+		err := a.src.RemoveWorkspace(context.Background(), name)
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			if err != nil {
+				s.wsErr = "取消失败: " + err.Error()
+			} else {
+				a.reloadWorkspaces()
+				a.reloadSettings()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+func (a *App) settingsMachines(c *ui.Context) {
+	t := c.Theme()
+	s := a.settings
+	if len(s.machines) == 0 {
+		ui.Text(c, "还没有机器。网关上的机器会在上报后出现在这里。").
+			FontSize(11.5).TextColor(t.TextMuted)
+		return
+	}
+	for _, m := range s.machines {
+		m := m
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
+			Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
+			ui.Icon(c, machineMark).Size(15, 15).TextColor(t.TextMuted)
+			ui.Column(c).Grow(1).Gap(3).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, m.Name).FontSize(12.5).FontWeight(600)
+					if m.Local {
+						badge(c, "本机", t.Success, tint(t.Success, 0.14))
+					}
+				})
+				ui.Text(c, fmt.Sprintf("%d 个会话", m.Sessions)).FontSize(10.5).TextColor(t.TextMuted)
+			})
+			dot := t.TextMuted
+			label := "离线"
+			if m.Online {
+				dot, label = t.Success, "在线"
+			}
+			ui.Row(c).Width(6).Height(6).Radius(3).Background(dot)
+			ui.Text(c, label).FontSize(10.5).TextColor(dot)
+			ui.Text(c, "更新于 "+relative(m.Updated)).FontSize(10.5).TextColor(t.TextMuted)
+		})
+	}
+}
+
+func (a *App) settingsAgents(c *ui.Context) {
+	t := c.Theme()
+	s := a.settings
+	if len(s.machines) == 0 {
+		ui.Text(c, "还没有机器，无法读取 agent。").
+			FontSize(11.5).TextColor(t.TextMuted)
+		return
+	}
+	if s.defaultsErr != "" {
+		ui.Text(c, s.defaultsErr).FontSize(11).TextColor(t.Danger)
+	}
+	for _, m := range s.machines {
+		ui.Text(c, m.Name).FontSize(13).FontWeight(700).Padding(4, 0, 0, 0)
+		if err := s.agentErrs[m.Name]; err != "" {
+			ui.Text(c, "读取失败: "+err).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(err)
+			continue
+		}
+		list := s.agents[m.Name]
+		if len(list) == 0 {
+			ui.Text(c, "没有上报 agent。").FontSize(10.5).TextColor(t.TextMuted)
+			continue
+		}
+		for _, e := range list {
+			e := e
+			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).
+				Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
+				engineAvatar(c, e.ID, 18)
+				ui.Column(c).Grow(1).Gap(3).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, e.Name).FontSize(12.5).FontWeight(600)
+						if e.Installed {
+							badge(c, "已安装", t.Success, tint(t.Success, 0.14))
+						} else {
+							badge(c, "未安装", t.TextMuted, tint(t.Text, 0.06))
+						}
+						if e.Version != "" {
+							ui.Text(c, e.Version).FontSize(10.5).TextColor(t.TextMuted)
+						}
+					})
+					if e.Path != "" {
+						ui.Text(c, shortPath(e.Path)).FontSize(10.5).TextColor(t.TextMuted).
+							SingleLine().Tooltip(e.Path)
+					}
+					details := make([]string, 0, 3)
+					if len(e.Models) > 0 {
+						details = append(details, "模型: "+strings.Join(e.Models, ", "))
+					}
+					if e.DefaultModel != "" {
+						details = append(details, "默认: "+e.DefaultModel)
+					}
+					if len(e.Efforts) > 0 {
+						details = append(details, "思考: "+strings.Join(e.Efforts, ", "))
+					}
+					if len(details) > 0 {
+						ui.Text(c, strings.Join(details, " · ")).FontSize(10.5).
+							TextColor(t.TextMuted).SingleLine().Tooltip(strings.Join(details, "\n"))
+					} else if e.Installed {
+						ui.Text(c, "没有读到模型列表").FontSize(10.5).TextColor(t.TextMuted)
+					}
+					if e.Installed {
+						a.settingsAgentDefaults(c, m.Name, e)
+					}
+					if e.Skills == nil {
+						ui.Text(c, "尚未上报 Skill").FontSize(10.5).TextColor(t.TextMuted)
+					} else {
+						ui.Text(c, fmt.Sprintf("Skill · %d", len(e.Skills))).FontSize(11).FontWeight(600)
+						for _, skill := range e.Skills {
+							a.settingsSkillEntry(c, m.Name+"/"+e.ID+"/"+skill.Name, skill)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+// usagePalette colors the charts. The window itself is ink and neutral
+// planes, so the series need a set of their own that stays apart on both
+// appearances and keeps a model the same color in every chart.
+var usagePalette = []ui.Color{
+	ui.Hex("#4C8DFF"),
+	ui.Hex("#8C6CF0"),
+	ui.Hex("#2FAF9A"),
+	ui.Hex("#E8A33D"),
+	ui.Hex("#E0648A"),
+	ui.Hex("#7C8AA0"),
+}
+
+// usageGroup is one model's totals on one machine over the chosen window.
+type usageGroup struct {
+	Model      string
+	Machine    string
+	Calls      int64
+	Input      int64
+	Output     int64
+	CacheRead  int64
+	CacheWrite int64
+	CostUSD    float64
+	Unpriced   bool
+}
+
+func groupUsage(rows []model.UsageRow) []usageGroup {
+	index := map[string]*usageGroup{}
+	for _, row := range rows {
+		key := row.Machine + "\x00" + row.Model
+		g := index[key]
+		if g == nil {
+			g = &usageGroup{Model: row.Model, Machine: row.Machine}
+			index[key] = g
+		}
+		g.Calls += row.Calls
+		g.Input += row.Input
+		g.Output += row.Output
+		g.CacheRead += row.CacheRead
+		g.CacheWrite += row.CacheWrite
+		usd, ok := pricing.CostAt(engine.TokenUsage{
+			Model: row.Model, Input: row.Input, Output: row.Output,
+			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
+		}, row.Time)
+		if !ok {
+			g.Unpriced = true
+			continue
+		}
+		g.CostUSD += usd
+	}
+	out := make([]usageGroup, 0, len(index))
+	for _, g := range index {
+		out = append(out, *g)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CostUSD != out[j].CostUSD {
+			return out[i].CostUSD > out[j].CostUSD
+		}
+		if out[i].Model != out[j].Model {
+			return out[i].Model < out[j].Model
+		}
+		return out[i].Machine < out[j].Machine
+	})
+	return out
+}
+
+// usageShare is one model's or machine's part of the window. One type serves
+// both, so every chart chooses the measure it reads instead of keeping two
+// shapes of the same numbers.
+type usageShare struct {
+	Name       string
+	Calls      int64
+	Input      int64
+	Output     int64
+	CacheRead  int64
+	CacheWrite int64
+	CostUSD    float64
+	Unpriced   bool
+	Share      float64
+}
+
+func (u usageShare) tokens() int64 {
+	return u.Input + u.Output + u.CacheRead + u.CacheWrite
+}
+
+// usageDay is one calendar day of the window.
+type usageDay struct {
+	Date    time.Time
+	Calls   int64
+	Tokens  int64
+	CostUSD float64
+}
+
+// usageModelDay is one model's part of a day, kept in both measures so the
+// bars can choose cost or calls once the whole window is known.
+type usageModelDay struct {
+	Calls int64
+	Cost  float64
+}
+
+// usageSeries is one model across the days, for the stacked bars.
+type usageSeries struct {
+	Name   string
+	Values []float64
+}
+
+// usageReport is the window aggregated once for every view that shows it:
+// the totals, the days, and the same rows per model and per machine. One
+// pass keeps the charts, the legend and the table telling the same story.
+type usageReport struct {
+	Days     int
+	Costly   bool
+	Total    usageShare
+	Daily    []usageDay
+	Models   []usageShare
+	Machines []usageShare
+	Series   []usageSeries
+}
+
+// usageBarModels is how many models get their own bar before the rest fold
+// into 其他.
+const usageBarModels = 4
+
+func buildUsageReport(rows []model.UsageRow, days int, now time.Time) usageReport {
+	if days <= 0 {
+		days = 30
+	}
+	loc := now.Location()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	start := today.AddDate(0, 0, 1-days)
+	report := usageReport{Days: days, Daily: make([]usageDay, days)}
+	for i := range report.Daily {
+		report.Daily[i].Date = start.AddDate(0, 0, i)
+	}
+	models := map[string]*usageShare{}
+	machines := map[string]*usageShare{}
+	modelDays := map[string][]usageModelDay{}
+	for _, row := range rows {
+		t := row.Time.In(loc)
+		day := calendarDays(start, t)
+		// A query can return a row just outside the window, and a machine's
+		// clock can be a little ahead of this one.
+		if day < 0 || day >= days {
+			continue
+		}
+		cost, priced := pricing.CostAt(engine.TokenUsage{
+			Model: row.Model, Input: row.Input, Output: row.Output,
+			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
+		}, row.Time)
+		name := row.Model
+		if name == "" {
+			name = "未知模型"
+		}
+		machine := row.Machine
+		if machine == "" {
+			machine = "本机"
+		}
+
+		add := func(index map[string]*usageShare, key string) {
+			share := index[key]
+			if share == nil {
+				share = &usageShare{Name: key}
+				index[key] = share
+			}
+			share.Calls += row.Calls
+			share.Input += row.Input
+			share.Output += row.Output
+			share.CacheRead += row.CacheRead
+			share.CacheWrite += row.CacheWrite
+			if priced {
+				share.CostUSD += cost
+			} else {
+				share.Unpriced = true
+			}
+		}
+		add(models, name)
+		add(machines, machine)
+
+		report.Total.Calls += row.Calls
+		report.Total.Input += row.Input
+		report.Total.Output += row.Output
+		report.Total.CacheRead += row.CacheRead
+		report.Total.CacheWrite += row.CacheWrite
+		if priced {
+			report.Total.CostUSD += cost
+		} else {
+			report.Total.Unpriced = true
+		}
+
+		d := &report.Daily[day]
+		d.Calls += row.Calls
+		d.Tokens += row.Input + row.Output + row.CacheRead + row.CacheWrite
+
+		byModel := modelDays[name]
+		if byModel == nil {
+			byModel = make([]usageModelDay, days)
+			modelDays[name] = byModel
+		}
+		byModel[day].Calls += row.Calls
+		if priced {
+			byModel[day].Cost += cost
+			d.CostUSD += cost
+		}
+	}
+	report.Costly = report.Total.CostUSD > 0
+	report.Models = usageList(models)
+	report.Machines = usageList(machines)
+	report.Series = usageSeriesFor(report.Models, modelDays, report.Costly)
+	return report
+}
+
+// usageList orders shares by cost, then calls, then name, the order that
+// still reads when nothing is priced.
+func usageList(index map[string]*usageShare) []usageShare {
+	list := make([]usageShare, 0, len(index))
+	for _, share := range index {
+		list = append(list, *share)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].CostUSD != list[j].CostUSD {
+			return list[i].CostUSD > list[j].CostUSD
+		}
+		if list[i].Calls != list[j].Calls {
+			return list[i].Calls > list[j].Calls
+		}
+		return list[i].Name < list[j].Name
+	})
+	return list
+}
+
+// calendarDays counts whole calendar days from start to t, so a daylight
+// saving change inside the window cannot move a row to its neighbor.
+func calendarDays(start, t time.Time) int {
+	y1, m1, d1 := start.Date()
+	y2, m2, d2 := t.Date()
+	a := time.Date(y1, m1, d1, 0, 0, 0, 0, time.UTC)
+	b := time.Date(y2, m2, d2, 0, 0, 0, 0, time.UTC)
+	return int(b.Sub(a) / (24 * time.Hour))
+}
+
+// usageSeriesFor keeps the largest models apart and folds the rest into one
+// series. A window without a price is drawn by calls, so the bars still
+// divide the work.
+func usageSeriesFor(models []usageShare, daily map[string][]usageModelDay, costly bool) []usageSeries {
+	count := min(usageBarModels, len(models))
+	out := make([]usageSeries, 0, count+1)
+	value := func(d usageModelDay) float64 {
+		if costly {
+			return d.Cost
+		}
+		return float64(d.Calls)
+	}
+	for _, model := range models[:count] {
+		rows := daily[model.Name]
+		values := make([]float64, len(rows))
+		for i, d := range rows {
+			values[i] = value(d)
+		}
+		out = append(out, usageSeries{Name: model.Name, Values: values})
+	}
+	if len(models) > count {
+		var rest []float64
+		for _, model := range models[count:] {
+			rows := daily[model.Name]
+			if rest == nil {
+				rest = make([]float64, len(rows))
+			}
+			for i, d := range rows {
+				rest[i] += value(d)
+			}
+		}
+		out = append(out, usageSeries{Name: "其他", Values: rest})
+	}
+	return out
+}
+
+// rankedShares sets each share's part of the total the chosen measure adds
+// up to, and orders the list by that measure, so a ring, its legend and the
+// table below agree.
+func rankedShares(list []usageShare, value func(usageShare) float64) []usageShare {
+	out := append([]usageShare(nil), list...)
+	total := 0.0
+	for _, share := range out {
+		total += value(share)
+	}
+	for i := range out {
+		out[i].Share = 0
+		if total > 0 {
+			out[i].Share = value(out[i]) / total
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		vi, vj := value(out[i]), value(out[j])
+		if vi != vj {
+			return vi > vj
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// topShares keeps the largest n and folds the rest into one row, so a ring
+// stays readable and its legend fits the card.
+func topShares(list []usageShare, n int) []usageShare {
+	if len(list) <= n {
+		return list
+	}
+	rest := usageShare{Name: "其他"}
+	for _, share := range list[n:] {
+		rest.Calls += share.Calls
+		rest.Input += share.Input
+		rest.Output += share.Output
+		rest.CacheRead += share.CacheRead
+		rest.CacheWrite += share.CacheWrite
+		rest.CostUSD += share.CostUSD
+		rest.Unpriced = rest.Unpriced || share.Unpriced
+		rest.Share += share.Share
+	}
+	return append(append([]usageShare{}, list[:n]...), rest)
+}
+
+func percentLabel(f float64) string {
+	switch {
+	case f > 0 && f < 0.001:
+		return "<0.1%"
+	case f >= 0.9995:
+		return "100%"
+	default:
+		return fmt.Sprintf("%.1f%%", f*100)
+	}
+}
+
+func axisCost(v float64) string {
+	if v >= 1000 {
+		return "$" + tokenCount(int64(v))
+	}
+	// %g prints the tick as the scale chose it: $5, not $5.00 beside $10.
+	return fmt.Sprintf("$%g", v)
+}
+
+func axisCount(v float64) string {
+	switch {
+	case v >= 1_000_000:
+		return fmt.Sprintf("%.1fM", v/1_000_000)
+	case v >= 1_000:
+		return fmt.Sprintf("%.1fk", v/1_000)
+	default:
+		return fmt.Sprintf("%.0f", v)
+	}
+}
+
+// sparseTicks labels a few days of a longer window, ending at today: the
+// newest day is the one a reader looks for, so the axis grows back from it
+// rather than leaving it unlabeled between two older ones.
+func sparseTicks(band chart.Band, labels []string, days int) []chart.Tick {
+	if days <= 0 {
+		return nil
+	}
+	step := max(1, days/7)
+	out := make([]chart.Tick, 0, 8)
+	for i := days - 1; i >= 0; i -= step {
+		out = append(out, chart.Tick{At: band.At(i), Value: float64(i), Label: labels[i]})
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	if out[0].Value > 0 && band.At(int(out[0].Value))-band.At(0) > 0.05 {
+		out = append([]chart.Tick{{At: band.At(0), Value: 0, Label: labels[0]}}, out...)
+	}
+	return out
+}
+
+func (a *App) settingsUsage(c *ui.Context) {
+	t := c.Theme()
+	s := a.settings
+	ranges := []int{7, 30, 90}
+	labels := []string{"7 天", "30 天", "90 天"}
+	selected := 1
+	for i, days := range ranges {
+		if days == s.usageDays {
+			selected = i
+		}
+	}
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "统计窗口").FontSize(11).TextColor(t.TextMuted)
+		choice := selected
+		a.lightTabs(c, &choice, labels...)
+		if choice != selected {
+			s.usageDays = ranges[choice]
+			a.loadSettingsUsage()
+		}
+		ui.Spacer(c)
+		if s.usageLoad {
+			ui.Text(c, "正在读取…").FontSize(10.5).TextColor(t.TextMuted)
+		}
+	})
+	if s.usageErr != "" {
+		ui.Text(c, "读取用量失败: "+s.usageErr).FontSize(10.5).TextColor(t.Danger).
+			SingleLine().Tooltip(s.usageErr)
+		return
+	}
+	if s.usageLoad && len(s.usage) == 0 {
+		ui.Text(c, "正在读取用量…").FontSize(11.5).TextColor(t.TextMuted)
+		return
+	}
+	report := buildUsageReport(s.usage, s.usageDays, time.Now())
+	if len(report.Models) == 0 {
+		ui.Text(c, "这个时间窗口里还没有用量。").
+			FontSize(11.5).TextColor(t.TextMuted)
+		return
+	}
+	a.usageKPIs(c, report)
+	a.usageBars(c, report)
+	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
+		modelValue := func(share usageShare) float64 { return share.CostUSD }
+		modelText := func(share usageShare) string { return usd(share.CostUSD) }
+		modelNote := "按估算花费"
+		if !report.Costly {
+			modelValue = func(share usageShare) float64 { return float64(share.Calls) }
+			modelText = func(share usageShare) string { return fmt.Sprintf("%d 次", share.Calls) }
+			modelNote = "按调用次数，模型没有价格表"
+		}
+		models := topShares(rankedShares(report.Models, modelValue), 5)
+		modelValues := make([]float64, len(models))
+		for i, share := range models {
+			modelValues[i] = modelValue(share)
+		}
+		usageDonut(c, "模型占比", modelNote, models, modelValues, modelText)
+
+		machines := topShares(rankedShares(report.Machines, func(share usageShare) float64 {
+			return float64(share.tokens())
+		}), 4)
+		machineValues := make([]float64, len(machines))
+		for i, share := range machines {
+			machineValues[i] = float64(share.tokens())
+		}
+		usageDonut(c, "机器分布", "按 token 总量", machines, machineValues, func(share usageShare) string {
+			return tokenCount(share.tokens())
+		})
+	})
+	a.usageTable(c, report)
+}
+
+// usageKPIs is the summary row: what the window cost, how much it was used
+// and where the tokens went.
+func (a *App) usageKPIs(c *ui.Context, report usageReport) {
+	t := c.Theme()
+	total := report.Total
+	days := float64(max(report.Days, 1))
+	cost := usd(total.CostUSD)
+	costNote := fmt.Sprintf("平均每天 %s", usd(total.CostUSD/days))
+	if !report.Costly {
+		cost = "未定价"
+		costNote = "没有找到价格表的模型"
+	}
+	hit := "—"
+	if readable := total.Input + total.CacheRead; readable > 0 {
+		hit = percentLabel(float64(total.CacheRead) / float64(readable))
+	}
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Stretch).Children(func() {
+		card := func(label, value, note string) {
+			ui.Column(c).Basis(0).Grow(1).Gap(2).Padding(11, 12).Radius(9).
+				Background(tint(t.Text, 0.03)).Children(func() {
+				ui.Text(c, label).FontSize(10).TextColor(t.TextMuted)
+				ui.Text(c, value).FontSize(16).FontWeight(700).SingleLine()
+				ui.Text(c, note).FontSize(9.5).TextColor(t.TextMuted).SingleLine().Tooltip(note)
+			})
+		}
+		card("估算花费", cost, costNote)
+		card("调用", fmt.Sprintf("%d", total.Calls), fmt.Sprintf("平均每天 %.1f 次", float64(total.Calls)/days))
+		card("输入", tokenCount(total.Input), "缓存命中 "+hit)
+		card("输出", tokenCount(total.Output), "输出 token")
+		card("缓存", tokenCount(total.CacheRead+total.CacheWrite),
+			fmt.Sprintf("读 %s · 写 %s", tokenCount(total.CacheRead), tokenCount(total.CacheWrite)))
+	})
+	if report.Total.Unpriced {
+		var names []string
+		for _, model := range report.Models {
+			if model.Unpriced {
+				names = append(names, model.Name)
+			}
+			if len(names) == 3 {
+				break
+			}
+		}
+		if len(names) > 0 {
+			ui.Text(c, "部分模型没有价格表，花费只统计已定价的部分: "+strings.Join(names, ", ")).
+				FontSize(10).TextColor(t.TextMuted).SingleLine()
+		}
+	}
+}
+
+// usageBars stacks the days by model: a spike reads as a day, and its color
+// says which model caused it.
+func (a *App) usageBars(c *ui.Context, report usageReport) {
+	t := c.Theme()
+	days := len(report.Daily)
+	labels := make([]string, days)
+	for i, d := range report.Daily {
+		labels[i] = d.Date.Format("1/2")
+	}
+	band := chart.NewBand(labels...).Padding(0.32, 0.06)
+	series := make([][]float64, len(report.Series))
+	for i, s := range report.Series {
+		series[i] = s.Values
+	}
+	stacked := chart.Stack(series, chart.StackStandard)
+	hi := 0.0
+	for _, rows := range stacked {
+		for _, seg := range rows {
+			hi = max(hi, seg.Hi)
+		}
+	}
+	if hi <= 0 {
+		hi = 1
+	}
+	y := chart.NewLinear(0, hi).Nice(4)
+	if report.Costly {
+		y.Format = axisCost
+	} else {
+		y.Format = axisCount
+	}
+	yticks := y.Ticks(4)
+	xticks := sparseTicks(band, labels, days)
+	label := func(_ chart.Side, tick chart.Tick) {
+		ui.Text(c, tick.Label).FontSize(9.5).TextColor(t.TextMuted).NoWrap()
+	}
+	unit := func(v float64) string {
+		if report.Costly {
+			return usd(v)
+		}
+		return fmt.Sprintf("%.0f 次", v)
+	}
+	title, summary := "每日花费", usd(report.Total.CostUSD)
+	if !report.Costly {
+		title, summary = "每日调用", fmt.Sprintf("%d 次", report.Total.Calls)
+	}
+	ui.Column(c).FillWidth().Gap(10).Padding(14, 14, 10, 14).Radius(9).
+		Background(tint(t.Text, 0.03)).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, title).FontSize(12.5).FontWeight(600)
+			ui.Spacer(c)
+			ui.Text(c, "合计 "+summary).FontSize(10).TextColor(t.TextMuted)
+		})
+		chart.Plot(c, chart.Axes{Left: yticks, Bottom: xticks, Label: label}, func(area ui.Element) {
+			area.Draw(func(p *ui.Painter, r ui.Rect) {
+				for _, tick := range yticks {
+					line := chart.Y(r, y.At(tick.Value))
+					p.Line(r.X, line, r.X+r.W, line, 1, t.Border)
+				}
+			})
+			for s, rows := range stacked {
+				for i, seg := range rows {
+					if seg.Hi <= seg.Lo {
+						continue
+					}
+					chart.Rect(c, band.Band(i), y.Span(seg.Lo, seg.Hi)).
+						Background(usagePalette[s%len(usagePalette)]).Radius(1.5).
+						Tooltip(fmt.Sprintf("%s · %s\n%s", labels[i], report.Series[s].Name,
+							unit(seg.Hi-seg.Lo)))
+				}
+			}
+		}).Height(196).Gap(5)
+		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
+			for i, s := range report.Series {
+				ui.Row(c).Basis(0).Grow(1).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(8, 8).Shrink(0).Radius(2).
+						Background(usagePalette[i%len(usagePalette)])
+					ui.Text(c, s.Name).FontSize(10).TextColor(t.TextMuted).Grow(1).
+						SingleLine().Tooltip(s.Name)
+				})
+			}
+		})
+	})
+}
+
+// usageDonut is a ring with its legend beside it: the name, its part of the
+// whole, and its own number. A track behind the slices keeps the ring
+// readable when a slice is tiny.
+func usageDonut(c *ui.Context, title, note string, shares []usageShare, values []float64,
+	format func(usageShare) string) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).Basis(0).Gap(10).Padding(14).Radius(9).Children(func() {
+		ui.Column(c).Gap(1).Children(func() {
+			ui.Text(c, title).FontSize(12.5).FontWeight(600)
+			ui.Text(c, note).FontSize(10).TextColor(t.TextMuted).SingleLine().Tooltip(note)
+		})
+		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
+			slices := chart.Pie(values, 0.015)
+			ui.Box(c).Size(112, 112).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
+				cx, cy := r.X+r.W/2, r.Y+r.H/2
+				outer := min(r.W, r.H) / 2
+				p.FillPath(chart.Sector(cx, cy, outer*0.62, outer,
+					chart.Slice{Start: 0, End: 2 * math.Pi}), tint(t.Text, 0.05))
+				for i, slice := range slices {
+					p.FillPath(chart.Sector(cx, cy, outer*0.62, outer, slice),
+						usagePalette[i%len(usagePalette)])
+				}
+			})
+			ui.Column(c).Grow(1).Gap(7).Children(func() {
+				for i, share := range shares {
+					ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(8, 8).Shrink(0).Radius(2).
+							Background(usagePalette[i%len(usagePalette)])
+						ui.Text(c, share.Name).FontSize(10.5).Grow(1).SingleLine().Tooltip(share.Name)
+						ui.Text(c, percentLabel(share.Share)).FontSize(10.5).
+							TextColor(t.TextMuted).Width(46)
+						ui.Text(c, format(share)).FontSize(10.5).FontWeight(600).Width(70)
+					})
+				}
+			})
+		})
+	})
+}
+
+// usageTable is the detail behind the charts: each model on each machine,
+// with its share of the window.
+func (a *App) usageTable(c *ui.Context, report usageReport) {
+	t := c.Theme()
+	groups := groupUsage(a.settings.usage)
+	value := func(g usageGroup) float64 { return g.CostUSD }
+	total := report.Total.CostUSD
+	if !report.Costly {
+		value = func(g usageGroup) float64 { return float64(g.Calls) }
+		total = float64(report.Total.Calls)
+		sort.SliceStable(groups, func(i, j int) bool { return groups[i].Calls > groups[j].Calls })
+	}
+	ui.Column(c).FillWidth().Gap(0).Children(func() {
+		ui.Text(c, "模型明细").FontSize(12.5).FontWeight(600).Padding(0, 0, 4, 0)
+		ui.Row(c).FillWidth().Gap(10).Padding(0, 12, 6, 12).Children(func() {
+			ui.Text(c, "模型").FontSize(10).TextColor(t.TextMuted).Grow(1)
+			ui.Text(c, "机器").FontSize(10).TextColor(t.TextMuted).Width(104)
+			ui.Text(c, "调用").FontSize(10).TextColor(t.TextMuted).Width(54)
+			ui.Text(c, "输入").FontSize(10).TextColor(t.TextMuted).Width(60)
+			ui.Text(c, "输出").FontSize(10).TextColor(t.TextMuted).Width(60)
+			ui.Text(c, "缓存").FontSize(10).TextColor(t.TextMuted).Width(60)
+			ui.Text(c, "估算").FontSize(10).TextColor(t.TextMuted).Width(78)
+			ui.Text(c, "占比").FontSize(10).TextColor(t.TextMuted).Width(52)
+		})
+		for _, g := range groups {
+			g := g
+			share := 0.0
+			if total > 0 {
+				share = value(g) / total
+			}
+			cost := usd(g.CostUSD)
+			if g.Unpriced && g.CostUSD <= 0 {
+				cost = "?"
+			}
+			row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(7, 12).Radius(7)
+			if row.Hovered() {
+				row.Background(tint(t.Text, 0.03))
+			}
+			row.Children(func() {
+				ui.Text(c, g.Model).FontSize(12).Grow(1).SingleLine().Tooltip(g.Model)
+				ui.Text(c, g.Machine).FontSize(11).TextColor(t.TextMuted).Width(104).SingleLine()
+				ui.Text(c, fmt.Sprintf("%d", g.Calls)).FontSize(11).Width(54)
+				ui.Text(c, tokenCount(g.Input)).FontSize(11).TextColor(t.TextMuted).Width(60)
+				ui.Text(c, tokenCount(g.Output)).FontSize(11).TextColor(t.TextMuted).Width(60)
+				ui.Text(c, tokenCount(g.CacheRead+g.CacheWrite)).FontSize(11).
+					TextColor(t.TextMuted).Width(60)
+				ui.Text(c, cost).FontSize(11.5).FontWeight(600).Width(78)
+				ui.Text(c, percentLabel(share)).FontSize(11).TextColor(t.TextMuted).Width(52)
+			})
+		}
+	})
+}

@@ -1,11 +1,22 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Star } from 'lucide-react-native'
 
 import type { Session } from '@/lib/api'
 import { isLive, relative, statusLabel, statusTone, title } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { StatusDot, toneColor } from './StatusDot'
 
-export function SessionRow({ session, onPress }: { session: Session; onPress: () => void }) {
+export function SessionRow({
+  session,
+  followed,
+  onFollow,
+  onPress,
+}: {
+  session: Session
+  followed?: boolean
+  onFollow?: () => void
+  onPress: () => void
+}) {
   const { c } = useTheme()
   const tone = statusTone(session)
   const live = isLive(session)
@@ -34,6 +45,22 @@ export function SessionRow({ session, onPress }: { session: Session; onPress: ()
           {meta}
         </Text>
       </View>
+      {onFollow ? (
+        <Pressable
+          onPress={onFollow}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={followed ? '取消关注' : '关注'}
+          style={styles.follow}
+        >
+          <Star
+            size={15}
+            color={followed ? c.accent : c.muted}
+            fill={followed ? c.accent : 'transparent'}
+            strokeWidth={1.7}
+          />
+        </Pressable>
+      ) : null}
     </Pressable>
   )
 }
@@ -72,5 +99,9 @@ const styles = StyleSheet.create({
   meta: {
     fontSize: 12,
     lineHeight: 16,
+  },
+  follow: {
+    alignSelf: 'center',
+    padding: 4,
   },
 })

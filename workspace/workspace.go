@@ -6,6 +6,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -265,27 +266,81 @@ func (r *Resolver) Name(cwd string) string {
 	if cwd == "" {
 		return ""
 	}
-	cleaned := filepath.Clean(cwd)
-	physical := cleaned
-	if real, err := filepath.EvalSymlinks(cleaned); err == nil {
-		physical = real
-	}
+	physical, cleaned := r.paths(cwd)
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if name, ok := r.names[physical]; ok {
-		return name
+	name, ok := r.names[physical]
+	if !ok {
+		name, ok = r.names[cleaned]
 	}
-	if name, ok := r.names[cleaned]; ok {
-		r.names[physical] = name
+	r.mu.Unlock()
+	if ok {
 		return name
 	}
 	// resolveUncached can start git for a repository's worktree; checking both
 	// the path the session stored and its physical path keeps that to once per
-	// place, not once per row on every list.
-	name := r.registry.resolveUncached(physical)
+	// place, not once per row on every list. The lock is not held across it so
+	// Prewarm can resolve several places at once.
+	name = r.registry.resolveUncached(physical)
+	r.mu.Lock()
 	r.names[physical], r.names[cleaned] = name, name
+	r.mu.Unlock()
 	return name
+}
+
+// Prewarm resolves cwds before a caller asks for them one by one. Resolving a
+// directory can start git; a list over hundreds of sessions therefore waits on
+// one repository at a time. A few workers turn that wait into the slowest
+// repository rather than the sum of all of them. The registry does not change
+// while a resolver lives, so a concurrent duplicate answer is still the same.
+func (r *Resolver) Prewarm(ctx context.Context, cwds []string) {
+	pending := make(map[string]struct{}, len(cwds))
+	for _, cwd := range cwds {
+		if cwd == "" {
+			continue
+		}
+		physical, cleaned := r.paths(cwd)
+		r.mu.Lock()
+		_, havePhysical := r.names[physical]
+		_, haveCleaned := r.names[cleaned]
+		r.mu.Unlock()
+		if !havePhysical && !haveCleaned {
+			pending[cleaned] = struct{}{}
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	work := make(chan string)
+	var wg sync.WaitGroup
+	workers := min(8, len(pending))
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for cwd := range work {
+				if ctx.Err() != nil {
+					continue
+				}
+				r.Name(cwd)
+			}
+		}()
+	}
+	for cwd := range pending {
+		work <- cwd
+	}
+	close(work)
+	wg.Wait()
+}
+
+// paths returns a directory's physical (symlink-resolved) and cleaned forms.
+func (r *Resolver) paths(cwd string) (physical, cleaned string) {
+	cleaned = filepath.Clean(cwd)
+	physical = cleaned
+	if real, err := filepath.EvalSymlinks(cleaned); err == nil {
+		physical = real
+	}
+	return physical, cleaned
 }
 
 // ID returns the cross-machine ID of the workspace holding cwd, or the empty
@@ -513,12 +568,33 @@ func repoRoot(cwd string) string {
 	// exist). Checking for a .git on the way up costs a few stats; asking git
 	// would start it for each of them only to watch it fail, which is the
 	// larger part of resolving hundreds of sessions.
-	if !inGitCheckout(cwd) {
+	entry := gitEntry(cwd)
+	if entry == "" {
 		return ""
 	}
+	// A checkout keeps .git in a directory; its parent is the root, no git call
+	// needed.
+	if info, err := os.Stat(entry); err == nil && info.IsDir() {
+		return filepath.Dir(entry)
+	}
+	// A worktree's .git file points into the main checkout's metadata. The
+	// workspace is the main checkout, so the pointer is enough. Reading it is
+	// what keeps a list over many worktrees from starting git for every one.
+	if data, err := os.ReadFile(entry); err == nil {
+		target := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir:"))
+		if target != "" {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(entry), target)
+			}
+			target = filepath.Clean(target)
+			if i := strings.Index(target, "/.git/worktrees/"); i > 0 {
+				return target[:i]
+			}
+		}
+	}
+	// A submodule or another layout: let git answer.
 	// The common git directory is the repository's .git for both a checkout and
-	// a worktree (where the worktree's .git file points into it), so one call
-	// tells the main root.
+	// a worktree, so one call tells the main root.
 	if common, err := gitOutput(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
 		if filepath.Base(common) == ".git" {
 			return filepath.Clean(filepath.Dir(common))
@@ -541,18 +617,18 @@ func repoRoot(cwd string) string {
 }
 
 // underDir reports whether cwd is dir or a directory below it.
-// inGitCheckout reports whether cwd or one of its parents has a .git entry.
-// A worktree has a .git file there, and a checkout a .git directory; either is
-// enough to know git has something to say about the path.
-func inGitCheckout(cwd string) bool {
+// gitEntry returns the .git entry at cwd or one of its parents, or the empty
+// string. A worktree has a .git file there, and a checkout a .git directory.
+func gitEntry(cwd string) string {
 	dir := filepath.Clean(cwd)
 	for {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			return true
+		entry := filepath.Join(dir, ".git")
+		if _, err := os.Lstat(entry); err == nil {
+			return entry
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return false
+			return ""
 		}
 		dir = parent
 	}

@@ -149,6 +149,12 @@ var folderMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg"
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4L10.5 7h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5Z"/>
 </svg>`))
 
+// machineMark heads a machine's own tree in the remote view.
+var machineMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="3" y="4.5" width="18" height="12" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 20h8M12 16.5V20"/>
+</svg>`))
+
 // workspaceMark marks a directory the user has named a workspace.
 var workspaceMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M12 3l9 4.5-9 4.5L3 7.5 12 3Z"/>
@@ -217,6 +223,27 @@ var dotMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" vi
 var pinMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="currentColor" d="M8 2.5h8l-1.3 5.4L18 11v2.5H6V11l3.3-3.1L8 2.5Z"/>
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 13.5V21"/>
+</svg>`))
+
+// gearMark opens the settings page from the sidebar footer.
+var gearMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 2.5l1.3 2.6 2.9-.5 1.3 2.6 2.6 1.3-.5 2.9 2.6 1.3-2.6 1.3.5 2.9-2.6 1.3-1.3 2.6-2.9-.5L12 21.5l-1.3-2.6-2.9.5-1.3-2.6-2.6-1.3.5-2.9L1.8 12l2.6-1.3-.5-2.9 2.6-1.3 1.3-2.6 2.9.5L12 2.5Z"/>
+</svg>`))
+
+// usageMark heads the usage section: three bars, the shortest first.
+var usageMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M5 20V13M12 20V5M19 20V9"/>
+</svg>`))
+
+// backMark leaves settings and returns to the session list.
+var backMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M19 12H5M11 6l-6 6 6 6"/>
+</svg>`))
+
+// starMark sits before a followed row's title.
+var starMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="currentColor" d="M12 3.2l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.2l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.2Z"/>
 </svg>`))
 
 // copyMark is the message action that puts its text on the clipboard.

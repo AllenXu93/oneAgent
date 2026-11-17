@@ -167,6 +167,30 @@ func TestReadLimitStopsAtALine(t *testing.T) {
 	}
 }
 
+func TestReadMatchingSkipsLinesAndKeepsOffsets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	first := `{"type":"user","message":{"content":"one"}}` + "\n"
+	image := `{"type":"user","message":{"content":[{"type":"text","text":"look"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}]}}` + "\n"
+	last := `{"type":"user","message":{"content":"three"}}` + "\n"
+	writeFile(t, path, first+image+last)
+	var meta Meta
+	records, next, err := ReadMatching(Source{Engine: "claude", Path: path}, 0, 100, &meta, func(line []byte) bool {
+		return strings.Contains(string(line), "image")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || !strings.Contains(records[0].Event.Text, "![图片]") {
+		t.Fatalf("records = %+v", records)
+	}
+	if records[0].Offset != int64(len(first)) {
+		t.Fatalf("offset = %d, want %d", records[0].Offset, len(first))
+	}
+	if next != int64(len(first)+len(image)+len(last)) {
+		t.Fatalf("next = %d", next)
+	}
+}
+
 func TestReadCompressedKeepsOffsets(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "s.jsonl.zst")

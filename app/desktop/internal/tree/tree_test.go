@@ -195,3 +195,104 @@ func TestDirectoryCarriesItsRemoteMachine(t *testing.T) {
 		t.Fatalf("mixed node = %+v, want no machine", got)
 	}
 }
+
+// The remote view puts each machine at the root, with its own directory tree
+// below, and leaves this machine's sessions out.
+func TestByRemoteRootsAreMachines(t *testing.T) {
+	now := time.Now()
+	cloud := session("cloud", "/srv/cloud", "", now)
+	cloud.Remote, cloud.Machine = true, "cloud"
+	gpu := session("gpu", "/work/gpu", "", now.Add(-time.Minute))
+	gpu.Remote, gpu.Machine = true, "gpu"
+	local := session("local", "/repo", "", now)
+
+	roots := Build([]model.Session{cloud, gpu, local}, ByRemote)
+	if got := names(roots); len(got) != 2 || got[0] != "cloud" || got[1] != "gpu" {
+		t.Fatalf("roots = %v, want cloud, gpu", got)
+	}
+	root := roots[0]
+	if !root.MachineRoot || root.Machine != "cloud" || root.Count != 1 {
+		t.Fatalf("cloud root = %+v", root)
+	}
+	if root.Children[0].Depth != 1 {
+		t.Fatalf("machine child depth = %d, want 1", root.Children[0].Depth)
+	}
+	if leaf := find(root, "srv/cloud"); leaf == nil || leaf.Children[0].Session.Key != "cloud" {
+		t.Fatalf("cloud tree = %+v", root.Children)
+	}
+}
+
+// The local view is the directory tree of this machine's sessions only.
+func TestByLocalLeavesRemoteSessionsOut(t *testing.T) {
+	now := time.Now()
+	cloud := session("cloud", "/srv/cloud", "", now)
+	cloud.Remote, cloud.Machine = true, "cloud"
+	local := session("local", "/repo", "", now)
+	roots := Build([]model.Session{cloud, local}, ByLocal)
+	if got := names(roots); len(got) != 1 || got[0] != "repo" {
+		t.Fatalf("roots = %v, want repo", got)
+	}
+}
+
+// A workspace's ID is its identity across machines: two directories on two
+// machines that share an ID are one workspace row.
+func TestByWorkspaceGroupsAcrossMachinesByID(t *testing.T) {
+	now := time.Now()
+	here := session("here", "/repo/oneAgent", "oneAgent", now)
+	here.WorkspaceID = "oneagent"
+	away := session("away", "/srv/oneAgent", "oneAgent", now.Add(-time.Minute))
+	away.WorkspaceID, away.Remote, away.Machine = "oneagent", true, "cloud"
+	other := session("other", "/tmp/notes", "notes", now)
+	other.WorkspaceID = "notes"
+
+	roots := BuildWithWorkspaces(
+		[]model.Session{here, away, other}, ByWorkspace,
+		[]Workspace{{ID: "oneagent", Name: "oneAgent", Path: "/repo/oneAgent"}},
+	)
+	if got := names(roots); len(got) != 2 || got[0] != "notes" || got[1] != "oneAgent" {
+		t.Fatalf("roots = %v, want notes, oneAgent", got)
+	}
+	one := roots[1]
+	if one.Count != 2 || one.Key != "ws:oneagent" {
+		t.Fatalf("oneAgent = %+v, want two sessions under ws:oneagent", one)
+	}
+}
+
+// The activity view groups a workspace's sessions across machines too.
+func TestByActivityGroupsWorkspaceAcrossMachines(t *testing.T) {
+	now := time.Now()
+	here := session("here", "/repo/oneAgent", "oneAgent", now)
+	here.WorkspaceID = "oneagent"
+	away := session("away", "/srv/oneAgent", "oneAgent", now.Add(-time.Minute))
+	away.WorkspaceID, away.Remote, away.Machine = "oneagent", true, "cloud"
+	roots := BuildWithWorkspaces(
+		[]model.Session{here, away}, ByActivity,
+		[]Workspace{{ID: "oneagent", Name: "oneAgent", Path: "/repo/oneAgent"}},
+	)
+	if len(roots) != 1 || roots[0].Count != 2 || !roots[0].Workspace {
+		t.Fatalf("roots = %+v, want one workspace with two sessions", roots)
+	}
+}
+
+// The server workspace is what rows from two machines with different machine
+// IDs share: both the workspace view and the activity view group them under
+// the server's name.
+func TestServerWorkspaceGroupsRowsWithDifferentMachineIDs(t *testing.T) {
+	now := time.Now()
+	here := session("here", "/repo/oneAgent", "oneAgent", now)
+	here.WorkspaceID = "git:github.com/acme/oneAgent"
+	here.WorkspaceGroup, here.WorkspaceGroupID = "oneAgent", "ws_abc"
+	away := session("away", "/srv/oneAgent", "oneAgent", now.Add(-time.Minute))
+	away.WorkspaceID, away.Remote, away.Machine = "name:oneAgent", true, "cloud"
+	away.WorkspaceGroup, away.WorkspaceGroupID = "oneAgent", "ws_abc"
+	sessions := []model.Session{here, away}
+
+	roots := Build(sessions, ByWorkspace)
+	if len(roots) != 1 || roots[0].Key != "ws:ws_abc" || roots[0].Name != "oneAgent" || roots[0].Count != 2 {
+		t.Fatalf("workspace roots = %+v", roots)
+	}
+	roots = Build(sessions, ByActivity)
+	if len(roots) != 1 || !roots[0].Workspace || roots[0].Count != 2 || roots[0].Name != "oneAgent" {
+		t.Fatalf("activity roots = %+v", roots)
+	}
+}

@@ -110,6 +110,30 @@ export interface MachineInfo {
 
 // RunResult is what a cross-machine create leaves behind: the session the
 // machine started, already named the way every other route names it.
+// MachineStatus is one machine the gateway has heard from.
+export interface MachineStatus {
+  machine: string
+  last_seen: string
+  online?: boolean
+}
+
+// UsageRow is one model's token totals in one hour on one machine. Pricing
+// happens in the client, so the row carries only the counts.
+export interface UsageRow {
+  time: string
+  machine?: string
+  engine?: string
+  model: string
+  calls: number
+  input: number
+  output: number
+  cache_read: number
+  cache_write: number
+  long_context?: boolean
+}
+
+// RunResult is what a cross-machine create leaves behind: the session the
+// machine started, already named the way every other route names it.
 export interface RunResult {
   id?: string
   engine?: string
@@ -250,6 +274,18 @@ export const api = {
         }),
       },
       40_000,
+    )
+  },
+
+  machines(gateway: string, token: string): Promise<MachineStatus[]> {
+    return request<MachineStatus[]>(gateway, token, '/v1/machines')
+  },
+
+  usage(gateway: string, token: string, from: Date, to = new Date()): Promise<UsageRow[]> {
+    return request<UsageRow[]>(
+      gateway,
+      token,
+      '/v1/usage' + query({ from: from.toISOString(), to: to.toISOString() }),
     )
   },
 

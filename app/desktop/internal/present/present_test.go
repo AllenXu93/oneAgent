@@ -145,3 +145,26 @@ func TestDetailDoesNotFailARefusedStart(t *testing.T) {
 		t.Fatalf("blocks = %+v, want the error kept", d.Turns[0].Blocks)
 	}
 }
+
+// TestDetailCarriesNativeMessageIDs: a branch is named by the CLI's own message
+// ID, so every message that reports one keeps it on its block.
+func TestDetailCarriesNativeMessageIDs(t *testing.T) {
+	events := []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "hi", NativeMessageID: "u1"},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeToolUse, Tool: "Read", CallID: "c1", NativeMessageID: "t1-use"},
+		{Time: at(2), Turn: 1, TurnID: "t1", Type: engine.TypeToolResult, CallID: "c1", Output: "x", NativeMessageID: "r1"},
+		{Time: at(3), Turn: 1, TurnID: "t1", Type: engine.TypeAssistant, Text: "done", NativeMessageID: "a1"},
+	}
+	d := Detail(testSession(), events)
+	blocks := d.Turns[0].Blocks
+	if len(blocks) != 3 {
+		t.Fatalf("blocks = %d, want 3", len(blocks))
+	}
+	// The tool block takes the result's message: a branch after it keeps the
+	// call and what it returned.
+	for i, want := range []string{"u1", "r1", "a1"} {
+		if blocks[i].NativeID != want {
+			t.Fatalf("block %d (%s) native id = %q, want %q", i, blocks[i].Kind, blocks[i].NativeID, want)
+		}
+	}
+}

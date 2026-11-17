@@ -99,6 +99,20 @@ func TestReadAsksForTheWholeTranscript(t *testing.T) {
 	}
 }
 
+// A reader that joins pages keeps the stored events: a page canonicalized on
+// its own would number its turns from one.
+func TestReadPagesWithoutCanonicalizing(t *testing.T) {
+	s, c := newServer(t, http.StatusOK, `{"events":[],"next_cursor":7}`)
+	ref := store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "n1"}
+	if _, err := c.Read(context.Background(), fleet.ReadParams{Ref: ref, Raw: true, After: 3, SkipCanonical: true}); err != nil {
+		t.Fatal(err)
+	}
+	q := s.request.URL.Query()
+	if q.Get("after") != "3" || q.Get("skip_canonical") != "true" || q.Get("all") != "" {
+		t.Fatalf("query = %v, want an after page without canonicalization", q)
+	}
+}
+
 func TestMachineReadsTheRemoteCatalog(t *testing.T) {
 	s, c := newServer(t, http.StatusOK, `{"clis":[{"cli":"claude","name":"Claude Code","installed":true,"capabilities":{"efforts":["low","high"]}}],"models":{"claude":{"default":"m1","models":[{"id":"m1"}]}}}`)
 	info, err := c.Machine(context.Background(), "gpu 1")
@@ -230,5 +244,21 @@ func TestClientUsesTheConfiguredTimeout(t *testing.T) {
 	}
 	if c.client.Timeout != time.Minute {
 		t.Fatalf("timeout = %v", c.client.Timeout)
+	}
+}
+
+func TestMachineReadsLargeSkillCatalog(t *testing.T) {
+	info := store.MachineInfo{Skills: map[string][]store.Skill{"codex": {}}}
+	for i := 0; i < 32; i++ {
+		info.Skills["codex"] = append(info.Skills["codex"], store.Skill{Name: "review", Body: strings.Repeat("<", 64<<10)})
+	}
+	body, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, client := newServer(t, http.StatusOK, string(body))
+	got, err := client.Machine(context.Background(), "gpu-1")
+	if err != nil || len(got.Skills["codex"]) != 32 || got.Skills["codex"][31].Body != info.Skills["codex"][31].Body {
+		t.Fatalf("catalog was truncated: %v", err)
 	}
 }

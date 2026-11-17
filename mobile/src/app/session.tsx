@@ -24,6 +24,7 @@ import {
   ApiError,
   api,
   errorMessage,
+  refOf,
   type MachineInfo,
   type ModelInfo,
   type Ref,
@@ -41,6 +42,7 @@ import {
   statusTone,
   title,
 } from '@/lib/format'
+import { applyTranscript, useGatewayStream } from '@/lib/stream'
 import { useTheme } from '@/lib/theme'
 
 export default function SessionScreen() {
@@ -84,6 +86,50 @@ export default function SessionScreen() {
   const listRef = useRef<FlatList<TranscriptEvent>>(null)
   const atBottom = useRef(true)
 
+  const sessionKey = refOf(ref)
+  // What a reconnect resumes from, and the view the socket is subscribed to.
+  const cursor = useRef(0)
+  const subscribedView = useRef<'chat' | 'full' | null>(null)
+  useEffect(() => {
+    cursor.current = transcript?.next_cursor ?? 0
+  }, [transcript])
+
+  // Only the session in front holds a socket. Leaving it closes the watch, so
+  // a stack of visited sessions does not keep waking up.
+  const [focused, setFocused] = useState(false)
+  useFocusEffect(
+    useCallback(() => {
+      setFocused(true)
+      return () => setFocused(false)
+    }, []),
+  )
+
+  // The transcript is pushed over one socket per open session. A first watch
+  // asks for the newest window; a reconnect asks for what follows the last
+  // cursor this screen already has, so the history is neither refetched nor
+  // duplicated. The HTTP load still seeds the first paint and runs slowly while
+  // the socket is down.
+  const { send: streamSend, connected } = useGatewayStream(gateway, token ?? '', focused, {
+    onMessage: (message) => {
+      if (message.session !== sessionKey) return
+      if (message.type === 'transcript') {
+        seq.current++
+        setTranscript((current) => applyTranscript(current, message))
+        const status = message.status
+        if (status) {
+          setSession((current) => (current ? { ...current, status } : current))
+        }
+        setError('')
+      } else if (message.type === 'error') {
+        setError(message.message || '同步失败')
+      }
+    },
+    onOpen: (send) => {
+      subscribedView.current = view
+      send({ op: 'watch', session: sessionKey, view, after: cursor.current, tail: 200 })
+    },
+  })
+
   const load = useCallback(
     async (mode: 'initial' | 'silent') => {
       if (!valid || !token) return
@@ -102,24 +148,44 @@ export default function SessionScreen() {
         setModelChoice((current) => current || row.model || '')
         setEffortChoice((current) => current || row.effort || '')
         setError('')
+        // The HTTP page replaced what the socket had sent. Have the server
+        // rebuild its window too, so its next delta starts from what is shown
+        // rather than replaying rows this page already holds.
+        streamSend({ op: 'watch', session: sessionKey, view, after: 0, tail: 200, reset: true })
       } catch (caught) {
         if (mine !== seq.current) return
         setError(errorMessage(caught))
         if (caught instanceof ApiError && caught.status === 401) void signOut()
       } finally {
-        if (mine === seq.current) setLoading(false)
+        // A push that arrived first may have taken over the transcript; the
+        // spinner still has to end.
+        setLoading(false)
       }
     },
-    [valid, gateway, token, ref, view, signOut],
+    [valid, gateway, token, ref, view, sessionKey, streamSend, signOut],
   )
+
+  // The chat and tool views are different windows over the same events, so a
+  // cursor from one cannot extend the other. Switching asks for a fresh window
+  // and the reset replaces what is on screen.
+  useEffect(() => {
+    if (!valid || subscribedView.current === view) return
+    subscribedView.current = view
+    if (connected) streamSend({ op: 'watch', session: sessionKey, view, after: 0, tail: 200 })
+  }, [connected, valid, streamSend, sessionKey, view])
 
   useFocusEffect(
     useCallback(() => {
       void load('initial')
-      const tick = setInterval(() => void load('silent'), 4000)
-      return () => clearInterval(tick)
+      return undefined
     }, [load]),
   )
+
+  useEffect(() => {
+    if (!focused || !valid || !token || connected) return
+    const tick = setInterval(() => void load('silent'), 15000)
+    return () => clearInterval(tick)
+  }, [focused, valid, token, connected, load])
 
   // The machine reports each installed CLI's models and the efforts that CLI
   // accepts. Without it the composer keeps the session's current settings and

@@ -176,6 +176,21 @@ type agyParser struct {
 	failure      string
 	output       string
 	model        string // base model sent when the requested effort overrides a variant
+	// reported is the model agy names in its init event. Without a requested variant it
+	// is the only place the resolved model appears: agy's default is its own choice.
+	reported string
+	// usageSeen keeps a step from writing its token accounting twice: like a tool's
+	// DONE, an agent_response step may report DONE more than once.
+	usageSeen map[int]bool
+}
+
+// modelName is the model a turn ran with: what agy reported, or the requested base
+// model when the CLI said nothing.
+func (a *agyParser) modelName() string {
+	if a.reported != "" {
+		return a.reported
+	}
+	return a.model
 }
 
 // toolStep remembers what a step's updates say. A tool's name or parameters can arrive
@@ -216,7 +231,7 @@ func agyStream(conversation string, index int) string {
 }
 
 func (a *agyParser) Finish(procErr error) Result {
-	result := Result{Output: a.output}
+	result := Result{Output: a.output, Model: a.modelName()}
 	switch {
 	case a.failure != "":
 		result.Err = errors.New(a.failure)
@@ -224,8 +239,6 @@ func (a *agyParser) Finish(procErr error) Result {
 		result.Err = procErr
 	case !a.sawResult:
 		result.Err = errors.New("agy did not emit a result event")
-	default:
-		result.Model = a.model
 	}
 	return result
 }
@@ -248,6 +261,7 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 		ConversationID string `json:"conversation_id"`
 		Init           struct {
 			ConversationID string `json:"conversation_id"`
+			Model          string `json:"model"`
 		} `json:"init"`
 		Result struct {
 			ConversationID string `json:"conversation_id"`
@@ -262,7 +276,12 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 			Type           string `json:"step_type"`
 			TextDelta      string `json:"text_delta"`
 			ToolName       string `json:"tool_name"`
-			ToolInfo       struct {
+			Usage          *struct {
+				InputTokens     int64 `json:"input_tokens"`
+				OutputTokens    int64 `json:"output_tokens"`
+				CacheReadTokens int64 `json:"cache_read_tokens"`
+			} `json:"usage"`
+			ToolInfo struct {
 				Name       string          `json:"name"`
 				Parameters json.RawMessage `json:"parameters"`
 				Output     json.RawMessage `json:"output"`
@@ -282,6 +301,9 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 	if native != "" {
 		a.conversation = native
 	}
+	if msg.Init.Model != "" {
+		a.reported = msg.Init.Model
+	}
 	switch msg.Event {
 	case "step_update":
 		step := msg.Step
@@ -292,6 +314,24 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 					a.stream = agyStream(a.conversation, step.Index)
 				}
 				events = append(events, Event{Type: TypeAssistantDelta, Text: step.TextDelta, StreamID: a.stream})
+			}
+			// The step's own accounting is what a usage report needs: the model agy
+			// ran, and the tokens this call spent.
+			if step.State == "DONE" && step.Usage != nil && !a.usageSeen[step.Index] {
+				if a.usageSeen == nil {
+					a.usageSeen = map[int]bool{}
+				}
+				a.usageSeen[step.Index] = true
+				events = append(events, Event{
+					Type:    TypeUsage,
+					UsageID: agyStream(a.conversation, step.Index),
+					Usage: &TokenUsage{
+						Model:     a.modelName(),
+						Input:     step.Usage.InputTokens,
+						Output:    step.Usage.OutputTokens,
+						CacheRead: step.Usage.CacheReadTokens,
+					},
+				})
 			}
 			return events, native
 		}

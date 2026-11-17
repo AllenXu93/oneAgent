@@ -15,16 +15,23 @@ import (
 type Mode int
 
 // The constants are in the sidebar's order: the default activity view first,
-// then the two grouped views. The segmented control binds its index directly
-// to the mode, so the order here is part of the interface.
+// then the local and remote views, then the workspace view. The segmented
+// control binds its index directly to the mode, so the order here is part of
+// the interface. ByDirectory is not a tab; it is the whole-list directory tree.
 const (
 	// ByActivity is a flat list of sessions active in a recent window.
 	ByActivity Mode = iota
-	// ByDirectory groups sessions by the working directory, nesting them as
-	// the filesystem does.
-	ByDirectory
-	// ByWorkspace groups sessions under their registered workspace.
+	// ByLocal groups this machine's sessions by working directory.
+	ByLocal
+	// ByRemote groups the other machines' sessions under the machine each one
+	// runs on, with the same directory tree below.
+	ByRemote
+	// ByWorkspace groups sessions under their registered workspace, across
+	// machines.
 	ByWorkspace
+	// ByDirectory groups every session by the working directory, nesting them
+	// as the filesystem does.
+	ByDirectory
 )
 
 // Node is one row of the sidebar tree: a directory, a workspace, or a
@@ -42,18 +49,24 @@ type Node struct {
 	Count int
 	// Depth is 0 at the top, to indent by.
 	Depth int
-	// Machine names the remote machine a directory belongs to, when every
-	// session under it is remote and comes from the same machine. Empty for a
-	// local or mixed directory.
+	// Machine is the machine a remote node belongs to, or the name of a
+	// machine root. Empty for a local or mixed directory.
 	Machine string
+	// MachineRoot marks a top-level row that groups one machine's sessions.
+	MachineRoot bool
 }
 
 // Workspace is a registered workspace supplied by the caller. The registry
-// belongs to the session stores, so the tree only carries the two fields it
-// groups and labels by.
+// belongs to the session stores, so the tree only carries the fields it groups
+// and labels by. ID is the workspace's cross-machine identity; Name is the
+// label this machine registered.
 type Workspace struct {
-	Name string
-	Path string
+	// ID is the machine workspace's own ID. GroupID, when set, is the server
+	// workspace it was merged into and is what two machines' rows share.
+	ID      string
+	Name    string
+	Path    string
+	GroupID string
 }
 
 // Branch reports whether the node opens to children.
@@ -76,8 +89,78 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 		return byWorkspace(sessions, workspaces)
 	case ByActivity:
 		return byActivity(sessions, workspaces)
+	case ByLocal:
+		return byDirectory(localOnly(sessions))
+	case ByRemote:
+		return byMachine(remoteOnly(sessions))
 	default:
 		return byDirectory(sessions)
+	}
+}
+
+func localOnly(sessions []model.Session) []model.Session {
+	out := make([]model.Session, 0, len(sessions))
+	for _, s := range sessions {
+		if !s.Remote {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func remoteOnly(sessions []model.Session) []model.Session {
+	out := make([]model.Session, 0, len(sessions))
+	for _, s := range sessions {
+		if s.Remote {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// unknownMachine labels a remote session whose machine the store did not name.
+const unknownMachine = "其他机器"
+
+// byMachine makes one root per remote machine, holding that machine's own
+// directory tree. The tree is the same filesystem hierarchy as the local view,
+// so a machine reads like another computer rather than another list.
+func byMachine(sessions []model.Session) []*Node {
+	groups := map[string][]model.Session{}
+	for _, s := range sessions {
+		name := strings.TrimSpace(s.Machine)
+		if name == "" {
+			name = unknownMachine
+		}
+		groups[name] = append(groups[name], s)
+	}
+	names := make([]string, 0, len(groups))
+	for name := range groups {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	roots := make([]*Node, 0, len(names))
+	for _, name := range names {
+		children := byDirectory(groups[name])
+		addDepth(children, 1)
+		n := &Node{
+			Key: "machine:" + name, Name: name, Machine: name,
+			MachineRoot: true, Depth: 0, Children: children,
+		}
+		n.Count = 0
+		for _, c := range children {
+			n.Count += c.Count
+		}
+		roots = append(roots, n)
+	}
+	return roots
+}
+
+// addDepth shifts a subtree down by extra rows, so a tree nested under a
+// machine root indents like any other branch.
+func addDepth(nodes []*Node, extra int) {
+	for _, n := range nodes {
+		n.Depth += extra
+		addDepth(n.Children, extra)
 	}
 }
 
@@ -242,56 +325,127 @@ func commonMachine(children []*Node) string {
 // place to see the names the user chose. A session outside every workspace is
 // left out; the directory and activity modes are where it shows.
 func byWorkspace(sessions []model.Session, workspaces []Workspace) []*Node {
-	entries := workspaces
-	if len(entries) == 0 {
-		// Without a registry, the rows' own workspace names are all there is.
-		seen := map[string]bool{}
-		for _, s := range sessions {
-			name := strings.TrimSpace(s.Workspace)
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			entries = append(entries, Workspace{Name: name})
-		}
-	}
-	byName := map[string][]model.Session{}
+	byKey := map[string][]model.Session{}
 	for _, s := range sessions {
-		if name := strings.TrimSpace(s.Workspace); name != "" {
-			byName[name] = append(byName[name], s)
+		if key := sessionWorkspaceKey(s); key != "" {
+			byKey[key] = append(byKey[key], s)
 		}
 	}
+	entries := mergeWorkspaces(sessions, workspaces)
+	seen := make(map[string]bool, len(entries))
 	roots := make([]*Node, 0, len(entries))
 	for _, w := range entries {
-		roots = append(roots, workspaceNode(w, byName[w.Name]))
+		key := workspaceKey(w)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		roots = append(roots, workspaceNode(w, byKey[key]))
 	}
 	sortNodes(roots)
 	return roots
+}
+
+// mergeWorkspaces adds the workspaces the rows name but the machine's registry
+// does not hold. A workspace registered on another machine still groups here;
+// hiding its sessions would make the mode lie about what exists.
+func mergeWorkspaces(sessions []model.Session, workspaces []Workspace) []Workspace {
+	entries := append([]Workspace(nil), workspaces...)
+	seen := make(map[string]bool, len(entries))
+	for _, w := range entries {
+		seen[workspaceKey(w)] = true
+	}
+	for _, s := range sessions {
+		key := sessionWorkspaceKey(s)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		entries = append(entries, sessionWorkspace(s))
+	}
+	return entries
+}
+
+// workspaceKey is a registered workspace's identity across machines: the
+// server's ID once it was merged, its own ID otherwise, and its name when it
+// has neither.
+func workspaceKey(w Workspace) string {
+	if id := strings.TrimSpace(w.GroupID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(w.ID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(w.Name)
+}
+
+// sessionWorkspaceKey is the workspace a row belongs to. The server workspace
+// is what rows merged across machines share; WorkspaceID is the machine's own
+// ID, and the name is the older rows' fallback.
+func sessionWorkspaceKey(s model.Session) string {
+	if id := strings.TrimSpace(s.WorkspaceGroupID); id != "" {
+		return id
+	}
+	if id := strings.TrimSpace(s.WorkspaceID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(s.Workspace)
+}
+
+// sessionWorkspace is the heading a row adds when no registered workspace
+// names its key. The server's name wins, as it is the one every machine sees.
+func sessionWorkspace(s model.Session) Workspace {
+	return Workspace{
+		ID:      s.WorkspaceID,
+		GroupID: s.WorkspaceGroupID,
+		Name:    firstText(s.WorkspaceGroup, s.Workspace),
+	}
+}
+
+func firstText(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // byActivity groups the sessions in the window by workspace when the
 // workspace is registered, and by directory otherwise. A workspace the user
 // set up is a heading, not a directory to dig through.
 func byActivity(sessions []model.Session, workspaces []Workspace) []*Node {
-	if len(workspaces) == 0 {
-		return byDirectory(sessions)
-	}
 	known := make(map[string]bool, len(workspaces))
 	for _, w := range workspaces {
-		known[w.Name] = true
+		known[workspaceKey(w)] = true
 	}
-	byName := map[string][]model.Session{}
+	// A workspace another machine registered still groups in this view when
+	// its rows carry the cross-machine ID. A bare name without one is not
+	// enough: only a registered workspace is a heading here.
+	entries := append([]Workspace(nil), workspaces...)
+	for _, s := range sessions {
+		id := strings.TrimSpace(s.WorkspaceGroupID)
+		if id == "" {
+			id = strings.TrimSpace(s.WorkspaceID)
+		}
+		if id == "" || known[id] {
+			continue
+		}
+		known[id] = true
+		entries = append(entries, sessionWorkspace(s))
+	}
+	byKey := map[string][]model.Session{}
 	var directories []model.Session
 	for _, s := range sessions {
-		if s.Workspace != "" && known[s.Workspace] {
-			byName[s.Workspace] = append(byName[s.Workspace], s)
+		if key := sessionWorkspaceKey(s); key != "" && known[key] {
+			byKey[key] = append(byKey[key], s)
 			continue
 		}
 		directories = append(directories, s)
 	}
 	var roots []*Node
-	for _, w := range workspaces {
-		list := byName[w.Name]
+	for _, w := range entries {
+		list := byKey[workspaceKey(w)]
 		if len(list) == 0 {
 			continue
 		}
@@ -303,7 +457,12 @@ func byActivity(sessions []model.Session, workspaces []Workspace) []*Node {
 
 // workspaceNode is the heading of one workspace and its sessions.
 func workspaceNode(w Workspace, sessions []model.Session) *Node {
-	n := &Node{Key: "ws:" + w.Name, Name: w.Name, Path: w.Path, Workspace: true}
+	key := workspaceKey(w)
+	name := strings.TrimSpace(w.Name)
+	if name == "" {
+		name = key
+	}
+	n := &Node{Key: "ws:" + key, Name: name, Path: w.Path, Workspace: true}
 	for i := range sessions {
 		s := &sessions[i]
 		n.Children = append(n.Children, &Node{

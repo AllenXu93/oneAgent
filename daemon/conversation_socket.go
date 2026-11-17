@@ -40,6 +40,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /session/listen", func(w http.ResponseWriter, r *http.Request) {
+		var p SessionListen
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := d.listenSession(r.Context(), p)
+		writeFleet(w, out, err)
+	})
 	mux.HandleFunc("POST /conversation/read", func(w http.ResponseWriter, r *http.Request) {
 		var p ConversationRead
 		if !decodeRequest(w, r, &p) {
@@ -122,6 +130,32 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.EnginesFor(ctx, p.Machine)
 		writeFleet(w, out, err)
 	})
+	serveFleet("POST /fleet/agents", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Machine string `json:"machine"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.Agents(ctx, p.Machine)
+		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/machines", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
+		out, err := fleetService.Machines(ctx)
+		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/usage", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			From   time.Time `json:"from,omitempty"`
+			To     time.Time `json:"to,omitempty"`
+			Engine string    `json:"engine,omitempty"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.Usage(ctx, store.UsageOptions{From: p.From, To: p.To, Engine: p.Engine})
+		writeFleet(w, out, err)
+	})
 	serveFleet("POST /fleet/new", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p FleetNewSession
 		if !decodeRequest(w, r, &p) {
@@ -172,12 +206,13 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	serveFleet("POST /fleet/fork", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Key    string `json:"key"`
+			At     string `json:"at,omitempty"`
 			Prompt string `json:"prompt"`
 		}
 		if !decodeRequest(w, r, &p) {
 			return
 		}
-		out, err := fleetService.Fork(ctx, p.Key, p.Prompt)
+		out, err := fleetService.Fork(ctx, p.Key, p.At, p.Prompt)
 		writeFleet(w, out, err)
 	})
 	serveFleet("POST /fleet/archive", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
@@ -242,6 +277,21 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			return
 		}
 		writeFleet(w, struct{}{}, fleetService.RemoveWorkspace(ctx, p.Name))
+	})
+	serveFleet("POST /fleet/workspace-groups", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
+		out, err := fleetService.WorkspaceGroups(ctx)
+		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/workspace-groups/merge", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			IDs  []string `json:"ids"`
+			Name string   `json:"name"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.MergeWorkspaces(ctx, p.IDs, p.Name)
+		writeFleet(w, out, err)
 	})
 	server := &http.Server{
 		Handler:           mux,
@@ -354,16 +404,38 @@ func (c *ConversationClient) ready(ctx context.Context) bool {
 
 func (c *ConversationClient) Close() { c.http.CloseIdleConnections() }
 
+// daemonStarting reports a connection that never reached the daemon because
+// its socket was gone or not yet listening: a daemon that is restarting takes
+// its socket away for a moment. A reset or EOF after the connection is made
+// is not retried, since a request such as send may already have run.
+func daemonStarting(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// daemonDialRetries is about a second of patience for a restarting daemon.
+const daemonDialRetries = 5
+
 func (c *ConversationClient) request(ctx context.Context, path string, p any) (io.ReadCloser, error) {
 	data, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://oneagent"+path, bytes.NewReader(data))
-	if err != nil {
-		return nil, err
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, "http://oneagent"+path, bytes.NewReader(data))
+		if rerr != nil {
+			return nil, rerr
+		}
+		resp, err = c.http.Do(req)
+		if err == nil || !daemonStarting(err) || attempt == daemonDialRetries {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(50*(attempt+1)) * time.Millisecond):
+		}
 	}
-	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -458,6 +530,34 @@ func (c *ConversationClient) EnginesFor(ctx context.Context, machine string) ([]
 	return out, err
 }
 
+// Agents lists every agent CLI a machine knows about, installed or not.
+func (c *ConversationClient) Agents(ctx context.Context, machine string) ([]FleetEngine, error) {
+	var out []FleetEngine
+	err := c.post(ctx, "/fleet/agents", struct {
+		Machine string `json:"machine"`
+	}{Machine: machine}, &out)
+	return out, err
+}
+
+// Machines lists this machine and the others the gateway reports.
+func (c *ConversationClient) Machines(ctx context.Context) ([]FleetMachine, error) {
+	var out []FleetMachine
+	err := c.post(ctx, "/fleet/machines", struct{}{}, &out)
+	return out, err
+}
+
+// Usage returns token totals over the requested window, from every machine the
+// daemon can reach.
+func (c *ConversationClient) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
+	var out []store.UsageRow
+	err := c.post(ctx, "/fleet/usage", struct {
+		From   time.Time `json:"from,omitempty"`
+		To     time.Time `json:"to,omitempty"`
+		Engine string    `json:"engine,omitempty"`
+	}{opts.From, opts.To, opts.Engine}, &out)
+	return out, err
+}
+
 // NewSession starts a conversation on this machine or another one.
 func (c *ConversationClient) NewSession(ctx context.Context, p FleetNewSession) (FleetSendResult, error) {
 	var out FleetSendResult
@@ -498,13 +598,15 @@ func (c *ConversationClient) CancelTurn(ctx context.Context, key, turnID string)
 	}{key, turnID}, &struct{}{})
 }
 
-// Fork branches a conversation.
-func (c *ConversationClient) Fork(ctx context.Context, key, prompt string) (FleetSendResult, error) {
+// Fork branches a conversation. at is the native message to keep up to, empty
+// for the end of the conversation.
+func (c *ConversationClient) Fork(ctx context.Context, key, at, prompt string) (FleetSendResult, error) {
 	var out FleetSendResult
 	err := c.post(ctx, "/fleet/fork", struct {
 		Key    string `json:"key"`
+		At     string `json:"at,omitempty"`
 		Prompt string `json:"prompt"`
-	}{key, prompt}, &out)
+	}{key, at, prompt}, &out)
 	return out, err
 }
 
@@ -537,6 +639,21 @@ func (c *ConversationClient) AttachInfo(ctx context.Context, key string) (FleetA
 func (c *ConversationClient) Workspaces(ctx context.Context) ([]FleetWorkspace, error) {
 	var out []FleetWorkspace
 	err := c.post(ctx, "/fleet/workspaces", struct{}{}, &out)
+	return out, err
+}
+
+func (c *ConversationClient) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
+	var out []store.WorkspaceGroup
+	err := c.post(ctx, "/fleet/workspace-groups", struct{}{}, &out)
+	return out, err
+}
+
+func (c *ConversationClient) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
+	var out store.WorkspaceGroup
+	err := c.post(ctx, "/fleet/workspace-groups/merge", struct {
+		IDs  []string `json:"ids"`
+		Name string   `json:"name,omitempty"`
+	}{ids, name}, &out)
 	return out, err
 }
 
@@ -581,4 +698,11 @@ func RunChild(ctx context.Context, opts Options) error {
 		}
 	}()
 	return Run(ctx, opts)
+}
+
+// ListenSession registers an asynchronous, one-shot completion notification.
+func (c *ConversationClient) ListenSession(ctx context.Context, p SessionListen) (SessionWatch, error) {
+	var out SessionWatch
+	err := c.post(ctx, "/session/listen", p, &out)
+	return out, err
 }

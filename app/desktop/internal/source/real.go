@@ -27,12 +27,15 @@ type daemonAPI interface {
 	ReadSession(ctx context.Context, key string) (store.Transcript, error)
 	LastEvents(ctx context.Context, keys []daemon.FleetEventKey) ([]daemon.FleetEventTime, error)
 	EnginesFor(ctx context.Context, machine string) ([]daemon.FleetEngine, error)
+	Agents(ctx context.Context, machine string) ([]daemon.FleetEngine, error)
+	Machines(ctx context.Context) ([]daemon.FleetMachine, error)
+	Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error)
 	NewSession(ctx context.Context, p daemon.FleetNewSession) (daemon.FleetSendResult, error)
 	Send(ctx context.Context, p daemon.FleetSend) (daemon.FleetSendResult, error)
 	Steer(ctx context.Context, key, turnID string) (daemon.FleetSendResult, error)
 	RemoveQueued(ctx context.Context, key, turnID string) error
 	CancelTurn(ctx context.Context, key, turnID string) error
-	Fork(ctx context.Context, key, prompt string) (daemon.FleetSendResult, error)
+	Fork(ctx context.Context, key, at, prompt string) (daemon.FleetSendResult, error)
 	Archive(ctx context.Context, key string, archived bool) error
 	Rename(ctx context.Context, key, name string) error
 	AttachInfo(ctx context.Context, key string) (daemon.FleetAttach, error)
@@ -40,6 +43,8 @@ type daemonAPI interface {
 	CreateWorkspace(ctx context.Context, name, path string) error
 	RenameWorkspace(ctx context.Context, oldName, newName string) error
 	RemoveWorkspace(ctx context.Context, name string) error
+	WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error)
+	MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error)
 	Close()
 }
 
@@ -128,6 +133,7 @@ func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
 	for _, item := range list.Rows {
 		view, r := mapRow(item.Session, s.cfg.Machine)
 		view.Key = item.Key
+		view.WorkspaceGroup, view.WorkspaceGroupID = item.WorkspaceGroup, item.WorkspaceGroupID
 		if !view.Remote {
 			s.migratePrefs(view.Key, "c:"+item.Engine+":"+item.NativeID, "m:"+item.ManagedID, "m:"+view.Key)
 		}
@@ -301,9 +307,9 @@ func (s *Sessions) CancelTurn(ctx context.Context, key, turnID string) error {
 }
 
 // Fork starts a new managed session that branches from this one's native
-// conversation.
-func (s *Sessions) Fork(ctx context.Context, key, prompt string) (SendResult, error) {
-	result, err := s.conversations.Fork(ctx, key, prompt)
+// conversation, keeping it up to the native message at when one is named.
+func (s *Sessions) Fork(ctx context.Context, key, at, prompt string) (SendResult, error) {
+	result, err := s.conversations.Fork(ctx, key, at, prompt)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -332,10 +338,7 @@ func (s *Sessions) EnginesFor(ctx context.Context, machine string) ([]EngineInfo
 	}
 	out := make([]EngineInfo, 0, len(list))
 	for _, e := range list {
-		out = append(out, EngineInfo{
-			ID: e.ID, Name: e.Name, Models: e.Models,
-			DefaultModel: e.DefaultModel, Efforts: e.Efforts,
-		})
+		out = append(out, engineInfo(e))
 	}
 	if machine == "" || machine == s.cfg.Machine {
 		s.prefsMu.Lock()
@@ -344,6 +347,62 @@ func (s *Sessions) EnginesFor(ctx context.Context, machine string) ([]EngineInfo
 		s.prefsMu.Unlock()
 	}
 	return out, nil
+}
+
+// Agents lists every CLI a machine knows, installed or not, for the settings
+// view.
+func (s *Sessions) Agents(ctx context.Context, machine string) ([]EngineInfo, error) {
+	list, err := s.conversations.Agents(ctx, machine)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EngineInfo, 0, len(list))
+	for _, e := range list {
+		out = append(out, engineInfo(e))
+	}
+	return out, nil
+}
+
+// Machines lists this machine and the others the daemon can reach.
+func (s *Sessions) Machines(ctx context.Context) ([]model.Machine, error) {
+	list, err := s.conversations.Machines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.Machine, 0, len(list))
+	for _, m := range list {
+		out = append(out, model.Machine{
+			Name: m.Name, Local: m.Local, Online: m.Online,
+			Sessions: m.Sessions, Updated: m.Updated,
+		})
+	}
+	return out, nil
+}
+
+// Usage returns token totals from every machine the daemon can reach.
+func (s *Sessions) Usage(ctx context.Context, opts UsageOptions) ([]model.UsageRow, error) {
+	rows, err := s.conversations.Usage(ctx, store.UsageOptions{
+		From: opts.From, To: opts.To, Engine: opts.Engine,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.UsageRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, model.UsageRow{
+			Time: row.Time, Machine: row.Machine, Engine: row.Engine, Model: row.Model,
+			Calls: row.Calls, Input: row.Input, Output: row.Output,
+			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite, LongContext: row.LongContext,
+		})
+	}
+	return out, nil
+}
+
+func engineInfo(e daemon.FleetEngine) EngineInfo {
+	return EngineInfo{
+		ID: e.ID, Name: e.Name, Installed: e.Installed, Version: e.Version, Path: e.Path,
+		Models: e.Models, DefaultModel: e.DefaultModel, Efforts: e.Efforts, Skills: e.Skills,
+	}
 }
 
 // NewSession starts a new managed session with its first message.
@@ -433,6 +492,14 @@ func (s *Sessions) SetPinned(_ context.Context, key string, pinned bool) error {
 	return savePrefs(s.prefs)
 }
 
+// SetFollowed keeps a session in the 关注 view after it stops being recent.
+func (s *Sessions) SetFollowed(_ context.Context, key string, followed bool) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	setKey(&s.prefs.Followed, key, followed)
+	return savePrefs(s.prefs)
+}
+
 // readSlack is how far past a read mark an update may still count as read.
 const readSlack = 2 * time.Second
 
@@ -444,6 +511,7 @@ func (s *Sessions) applyPrefs(view *model.Session) {
 		view.Title = title
 	}
 	view.Pinned = s.prefs.Pinned[view.Key]
+	view.Followed = s.prefs.Followed[view.Key]
 	if s.prefs.Archived[view.Key] {
 		view.Archived = true
 	}
@@ -495,9 +563,19 @@ func (s *Sessions) Workspaces(ctx context.Context) ([]Workspace, error) {
 	}
 	out := make([]Workspace, 0, len(list))
 	for _, w := range list {
-		out = append(out, Workspace{Name: w.Name, Path: w.Path})
+		out = append(out, Workspace{ID: w.ID, Name: w.Name, Path: w.Path, GroupID: w.GroupID})
 	}
 	return out, nil
+}
+
+// WorkspaceGroups reads the server's workspaces and their machine members.
+func (s *Sessions) WorkspaceGroups(ctx context.Context) ([]WorkspaceGroup, error) {
+	return s.conversations.WorkspaceGroups(ctx)
+}
+
+// MergeWorkspaces puts server workspaces with the same git address together.
+func (s *Sessions) MergeWorkspaces(ctx context.Context, ids []string, name string) (WorkspaceGroup, error) {
+	return s.conversations.MergeWorkspaces(ctx, ids, name)
 }
 
 // CreateWorkspace registers path under name.
@@ -535,6 +613,7 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 		Engine:           row.Engine,
 		CWD:              row.CWD,
 		Workspace:        row.Workspace,
+		WorkspaceID:      row.WorkspaceID,
 		Machine:          row.Machine,
 		Status:           row.Status,
 		IncompleteReason: row.IncompleteReason,

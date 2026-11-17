@@ -6,6 +6,7 @@ package memstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,6 +38,13 @@ type command struct {
 	claimed, done            bool
 }
 
+// workspaceGroup is one server-side workspace, with the machine workspaces
+// that belong to it.
+type workspaceGroup struct {
+	id, name, repo string
+	members        []store.WorkspaceRef
+}
+
 // Store is safe for concurrent use.
 type Store struct {
 	mu       sync.Mutex
@@ -46,11 +54,17 @@ type Store struct {
 	events   []event
 	seenAt   map[position]bool
 	commands []*command
+
+	groups   map[string]*workspaceGroup // by server ID
+	keyGroup map[string]string          // machine workspace key → server ID
 }
 
 // New returns an empty store.
 func New() *Store {
-	return &Store{seen: map[string]time.Time{}, sessions: map[store.Ref]store.Session{}, machines: map[string]store.MachineInfo{}, seenAt: map[position]bool{}}
+	return &Store{
+		seen: map[string]time.Time{}, sessions: map[store.Ref]store.Session{}, machines: map[string]store.MachineInfo{}, seenAt: map[position]bool{},
+		groups: map[string]*workspaceGroup{}, keyGroup: map[string]string{},
+	}
 }
 
 func (s *Store) Close() {}
@@ -69,6 +83,23 @@ func (s *Store) Online(_ context.Context, machine string) (bool, error) {
 	return ok && time.Since(at) < store.OfflineAfter, nil
 }
 
+func (s *Store) Machines(context.Context) ([]store.MachineStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]store.MachineStatus, 0, len(s.seen))
+	for machine, at := range s.seen {
+		out = append(out, store.MachineStatus{
+			Machine:  machine,
+			LastSeen: at.UTC(),
+			Online:   time.Since(at) < store.OfflineAfter,
+		})
+	}
+	slices.SortFunc(out, func(a, b store.MachineStatus) int {
+		return b.LastSeen.Compare(a.LastSeen)
+	})
+	return out, nil
+}
+
 func (s *Store) WriteBatch(_ context.Context, row store.Session, events []store.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,6 +116,7 @@ func (s *Store) WriteBatch(_ context.Context, row store.Session, events []store.
 		}
 	}
 	s.sessions[row.Ref] = row
+	s.registerWorkspaceLocked(row.Machine, row.WorkspaceID, row.Workspace, row.CWD)
 	for _, e := range events {
 		key := position{row.Ref, e.Offset, e.Index}
 		if !s.seenAt[key] {
@@ -113,7 +145,48 @@ func (s *Store) WriteMachine(_ context.Context, machine string, info store.Machi
 	defer s.mu.Unlock()
 	info.Updated = time.Now().UTC()
 	s.machines[machine] = info
+	for _, w := range info.Workspaces {
+		s.registerWorkspaceLocked(machine, w.Key, w.Name, w.Path)
+	}
 	return nil
+}
+
+// registerWorkspaceLocked records one machine workspace in a server workspace.
+// Two machines naming the same key share one server workspace; a key that was
+// merged into another group keeps that group.
+func (s *Store) registerWorkspaceLocked(machine, key, name, path string) {
+	if machine == "" || key == "" {
+		return
+	}
+	id, ok := s.keyGroup[key]
+	if !ok {
+		id = store.WorkspaceIDFor(key)
+		s.keyGroup[key] = id
+	}
+	g, ok := s.groups[id]
+	if !ok {
+		if name == "" {
+			name = key
+		}
+		g = &workspaceGroup{id: id, name: name, repo: store.WorkspaceRepo(key)}
+		s.groups[id] = g
+	}
+	for i := range g.members {
+		if g.members[i].Machine == machine && g.members[i].Key == key {
+			g.members[i].Name, g.members[i].Path = firstText(name, g.members[i].Name), firstText(path, g.members[i].Path)
+			return
+		}
+	}
+	g.members = append(g.members, store.WorkspaceRef{Machine: machine, Key: key, Name: name, Path: path})
+}
+
+func firstText(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func (s *Store) ReadMachine(_ context.Context, machine string) (store.MachineInfo, error) {
@@ -124,6 +197,93 @@ func (s *Store) ReadMachine(_ context.Context, machine string) (store.MachineInf
 		return info, fmt.Errorf("no information for machine %s", machine)
 	}
 	return info, nil
+}
+
+func (s *Store) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]store.WorkspaceGroup, 0, len(s.groups))
+	for _, g := range s.groups {
+		out = append(out, g.snapshot())
+	}
+	slices.SortFunc(out, func(a, b store.WorkspaceGroup) int {
+		if a.Name != b.Name {
+			return strings.Compare(a.Name, b.Name)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+func (s *Store) MergeWorkspaces(_ context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
+	ids = distinct(ids)
+	if len(ids) < 2 {
+		return store.WorkspaceGroup{}, errors.New("merge needs at least two workspaces")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	target, ok := s.groups[ids[0]]
+	if !ok {
+		return store.WorkspaceGroup{}, fmt.Errorf("workspace %s not found", ids[0])
+	}
+	for _, id := range ids[1:] {
+		source, ok := s.groups[id]
+		if !ok {
+			return store.WorkspaceGroup{}, fmt.Errorf("workspace %s not found", id)
+		}
+		if source.repo != target.repo {
+			return store.WorkspaceGroup{}, fmt.Errorf("workspace %s has git address %q, %s has %q", id, source.repo, target.id, target.repo)
+		}
+	}
+	for _, id := range ids[1:] {
+		source := s.groups[id]
+		for _, member := range source.members {
+			if !hasMember(target.members, member.Machine, member.Key) {
+				target.members = append(target.members, member)
+			}
+			s.keyGroup[member.Key] = target.id
+		}
+		delete(s.groups, id)
+	}
+	if name != "" {
+		target.name = name
+	}
+	return target.snapshot(), nil
+}
+
+// snapshot copies a group so a caller cannot change the store's own slice.
+func (g *workspaceGroup) snapshot() store.WorkspaceGroup {
+	members := slices.Clone(g.members)
+	slices.SortFunc(members, func(a, b store.WorkspaceRef) int {
+		if a.Machine != b.Machine {
+			return strings.Compare(a.Machine, b.Machine)
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	return store.WorkspaceGroup{ID: g.id, Name: g.name, Repo: g.repo, Members: members}
+}
+
+func hasMember(members []store.WorkspaceRef, machine, key string) bool {
+	for _, member := range members {
+		if member.Machine == machine && member.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// distinct keeps the first occurrence of each non-empty ID.
+func distinct(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 // withStatus fills the status of a session nobody manages, like store/postgres.

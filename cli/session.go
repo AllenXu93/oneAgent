@@ -41,6 +41,7 @@ func sessionCommand(opts *options) *cobra.Command {
 		readCommand(opts),
 		followCommand(opts),
 		waitCommand(opts),
+		listenCommand(opts),
 		sendCommand(opts),
 		setCommand(opts),
 		compactCommand(opts),

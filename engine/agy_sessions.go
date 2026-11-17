@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -160,13 +161,18 @@ func agyWorkspaces(root string, summaries map[string]agySummary) map[string]stri
 
 func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
-		Source    string          `json:"source"`
-		Type      string          `json:"type"`
-		CreatedAt string          `json:"created_at"`
-		Status    string          `json:"status"`
-		Content   json.RawMessage `json:"content"`
-		Thinking  json.RawMessage `json:"thinking"`
-		ToolCalls []struct {
+		StepIndex    int             `json:"step_index"`
+		Source       string          `json:"source"`
+		Type         string          `json:"type"`
+		CreatedAt    string          `json:"created_at"`
+		Status       string          `json:"status"`
+		Model        string          `json:"model"`
+		InputTokens  int64           `json:"input_tokens"`
+		OutputTokens int64           `json:"output_tokens"`
+		CacheRead    int64           `json:"cache_read_tokens"`
+		Content      json.RawMessage `json:"content"`
+		Thinking     json.RawMessage `json:"thinking"`
+		ToolCalls    []struct {
 			Name string          `json:"name"`
 			Args json.RawMessage `json:"args"`
 		} `json:"tool_calls"`
@@ -186,6 +192,16 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 			events = append(events, Event{Type: TypeUser, Text: text})
 		}
 	case "MODEL":
+		// agy records on each model row the model it ran and the tokens the call
+		// spent. Without this the session had no model and no usage at all.
+		if row.Model != "" {
+			meta.Model = row.Model
+		}
+		if row.InputTokens > 0 || row.OutputTokens > 0 || row.CacheRead > 0 {
+			events = append(events, Event{Type: TypeUsage, UsageID: fmt.Sprintf("step-%d", row.StepIndex), Usage: &TokenUsage{
+				Model: row.Model, Input: row.InputTokens, Output: row.OutputTokens, CacheRead: row.CacheRead,
+			}})
+		}
 		// Thinking and tool calls belong to every status: a running tool or a failed
 		// step still happened.
 		if thinking := flexibleText(row.Thinking); thinking != "" {

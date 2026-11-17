@@ -37,6 +37,9 @@ type fixture struct {
 func newFixture(t *testing.T, allow ...string) *fixture {
 	t.Helper()
 	db := memstore.New()
+	if err := db.Heartbeat(context.Background(), "gpu-1"); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	rows := []store.Session{
 		{Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "managed"}, CWD: "/repo", WorkspaceID: "git:example.com/oneagent", ManagedID: "m1", Status: store.StatusInProgress, Updated: now},
@@ -50,6 +53,13 @@ func newFixture(t *testing.T, allow ...string) *fixture {
 			t.Fatal(err)
 		}
 	}
+	return newFixtureWithStore(t, db, allow...)
+}
+
+// newFixtureWithStore is newFixture for a store that adds an optional report,
+// such as the usage query the in-memory store does not implement.
+func newFixtureWithStore(t *testing.T, db store.Store, allow ...string) *fixture {
+	t.Helper()
 	f := &fixture{}
 	gw, err := New(Options{
 		Store: db,
@@ -311,6 +321,49 @@ func TestEventsAllSkipsTheDefaultTail(t *testing.T) {
 	}
 }
 
+// A reader that joins pages asks for the stored events; canonicalizing one
+// page alone would number its turns from one.
+func TestEventsSkipCanonicalForPageReaders(t *testing.T) {
+	db := memstore.New()
+	now := time.Now().UTC()
+	ref := store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "paged"}
+	events := []store.Event{
+		{Offset: 1, Event: engine.Event{Time: now, Type: engine.TypeUser, Text: "u1"}},
+		{Offset: 2, Event: engine.Event{Time: now.Add(time.Second), Type: engine.TypeUser, Text: "u2"}},
+	}
+	if err := db.WriteBatch(context.Background(), store.Session{Ref: ref, CWD: "/repo", Status: store.StatusCompleted, Updated: now}, events); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := New(Options{
+		Store: db, Mode: ModeTailnet,
+		Tokens: map[string]Token{"control": {Secret: controlToken, Control: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(query string) store.Transcript {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/sessions/"+ref.String()+"/events"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+controlToken)
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: got %d: %s", query, rec.Code, rec.Body)
+		}
+		var transcript store.Transcript
+		if err := json.Unmarshal(rec.Body.Bytes(), &transcript); err != nil {
+			t.Fatal(err)
+		}
+		return transcript
+	}
+	if got := read("?view=raw&all=true"); len(got.Events) != 2 || got.Events[1].Turn != 2 || got.Events[1].TurnID == "" {
+		t.Fatalf("canonical page = %+v", got.Events)
+	}
+	if got := read("?view=raw&after=1&skip_canonical=true"); len(got.Events) != 1 || got.Events[0].Turn != 0 || got.Events[0].TurnID != "" {
+		t.Fatalf("stored page = %+v", got.Events)
+	}
+}
+
 func TestEventsUseTheRequestedView(t *testing.T) {
 	f := newFixture(t)
 	rec := f.request(t, http.MethodGet, "/v1/sessions/gpu-1:claude:managed/events?view=chat", readToken, "")
@@ -349,6 +402,78 @@ func TestAllowMachinesLimitsReads(t *testing.T) {
 	}
 }
 
+// A machine's heartbeat is how the phone learns which computers exist.
+func TestMachinesListHeartbeats(t *testing.T) {
+	rec := newFixture(t).request(t, http.MethodGet, "/v1/machines", readToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200: %s", rec.Code, rec.Body)
+	}
+	var body []store.MachineStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 1 || body[0].Machine != "gpu-1" || !body[0].Online {
+		t.Fatalf("unexpected machines: %+v", body)
+	}
+
+	// A token limited to another machine must not learn about this one.
+	rec = newFixture(t, "other").request(t, http.MethodGet, "/v1/machines", readToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restricted: got %d, want 200: %s", rec.Code, rec.Body)
+	}
+	body = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 0 {
+		t.Fatalf("restricted token saw %+v", body)
+	}
+}
+
+// usageStore adds the optional usage report the in-memory store lacks.
+type usageStore struct {
+	*memstore.Store
+	opts store.UsageOptions
+}
+
+func (s *usageStore) Usage(_ context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
+	s.opts = opts
+	return []store.UsageRow{
+		{Machine: "gpu-1", Engine: "claude", Model: "opus", Calls: 1},
+		{Machine: "other", Engine: "codex", Model: "gpt", Calls: 2},
+	}, nil
+}
+
+func TestUsageFiltersToAllowedMachines(t *testing.T) {
+	db := &usageStore{Store: memstore.New()}
+	f := newFixtureWithStore(t, db, "gpu-1")
+	rec := f.request(t, http.MethodGet, "/v1/usage?from=2026-11-01&to=2026-11-17&engine=claude", readToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200: %s", rec.Code, rec.Body)
+	}
+	var body []store.UsageRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 1 || body[0].Machine != "gpu-1" {
+		t.Fatalf("unexpected usage: %+v", body)
+	}
+	if db.opts.Engine != "claude" {
+		t.Fatalf("engine = %q, want claude", db.opts.Engine)
+	}
+	from, _ := time.ParseInLocation("2006-01-02", "2026-11-01", time.Local)
+	if !db.opts.From.Equal(from) {
+		t.Fatalf("from = %v, want %v", db.opts.From, from)
+	}
+
+	if rec := f.request(t, http.MethodGet, "/v1/usage?machine=other", readToken, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("other machine: got %d, want 403", rec.Code)
+	}
+	if rec := f.request(t, http.MethodGet, "/v1/usage?from=nope", readToken, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad from: got %d, want 400", rec.Code)
+	}
+}
+
 func TestCreateDispatchesARun(t *testing.T) {
 	f := newFixture(t)
 	rec := f.request(t, http.MethodPost, "/v1/sessions", controlToken,
@@ -377,5 +502,51 @@ func TestHealthNeedsNoToken(t *testing.T) {
 	}
 	if !body.OK || body.Mode != string(ModeTailnet) {
 		t.Fatalf("unexpected health: %+v", body)
+	}
+}
+
+// Workspaces are read with a read token; merging them changes what every client
+// sees, so it needs a control token. Two workspaces with different git addresses
+// cannot be merged; directory workspaces can.
+func TestWorkspaceGroupRoutesSplitReadAndControl(t *testing.T) {
+	ctx := context.Background()
+	db := memstore.New()
+	for _, key := range []string{"name:a", "name:b", "git:example.com/oneagent"} {
+		if err := db.WriteMachine(ctx, "gpu-1", store.MachineInfo{Workspaces: []store.WorkspaceRef{
+			{Key: key, Name: key, Path: "/tmp/" + key},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFixtureWithStore(t, db)
+	if rec := f.request(t, http.MethodGet, "/v1/workspaces", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: got %d, want 401", rec.Code)
+	}
+	rec := f.request(t, http.MethodGet, "/v1/workspaces", readToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read: got %d, want 200", rec.Code)
+	}
+	var groups []store.WorkspaceGroup
+	if err := json.Unmarshal(rec.Body.Bytes(), &groups); err != nil || len(groups) != 3 {
+		t.Fatalf("groups = %+v, %v", groups, err)
+	}
+
+	a, b, repo := store.WorkspaceIDFor("name:a"), store.WorkspaceIDFor("name:b"), store.WorkspaceIDFor("git:example.com/oneagent")
+	body := func(ids ...string) string {
+		raw, _ := json.Marshal(map[string]any{"ids": ids})
+		return string(raw)
+	}
+	if rec = f.request(t, http.MethodPost, "/v1/workspaces/merge", readToken, body(a, b)); rec.Code != http.StatusForbidden {
+		t.Fatalf("read token merge: got %d, want 403", rec.Code)
+	}
+	if rec = f.request(t, http.MethodPost, "/v1/workspaces/merge", controlToken, body(a, repo)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("different repositories: got %d, want 400 (body %s)", rec.Code, rec.Body)
+	}
+	if rec = f.request(t, http.MethodPost, "/v1/workspaces/merge", controlToken, body(a, b)); rec.Code != http.StatusOK {
+		t.Fatalf("merge: got %d, want 200 (body %s)", rec.Code, rec.Body)
+	}
+	var merged store.WorkspaceGroup
+	if err := json.Unmarshal(rec.Body.Bytes(), &merged); err != nil || merged.ID != a || len(merged.Members) != 2 {
+		t.Fatalf("merged = %+v, %v", merged, err)
 	}
 }

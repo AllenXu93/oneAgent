@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,6 +47,9 @@ type Fleet struct {
 	conversations *Conversations
 	remote        fleetBackend
 	remoteErr     error
+	// refresh reports the machine again after a workspace changed, so a new
+	// registry reaches the server without waiting for the next timed report.
+	refresh func(context.Context) error
 
 	mu     sync.RWMutex
 	routes map[string]fleetRoute
@@ -60,6 +64,39 @@ type Fleet struct {
 	remoteSynced  bool
 	remoteSyncing bool
 	remoteAt      time.Time
+	// The gateway's workspaces come from the same refresh as its rows. A client
+	// that only reads local sessions has none, and keeps grouping by the IDs the
+	// machines' registries give.
+	remoteGroups []store.WorkspaceGroup
+
+	// A remote conversation is downloaded once and then read by its cursor, so
+	// an open conversation does not fetch its whole history every poll. The
+	// readings are window state, not storage: a restart reads them again.
+	transcriptsMu sync.Mutex
+	transcripts   map[string]*remoteTranscript
+	readLocksMu   sync.Mutex
+	readLocks     map[string]*sync.Mutex
+}
+
+// remoteTranscriptLimit bounds the transcripts kept in memory. A window reads
+// one conversation at a time; a few let it switch back without downloading a
+// long history again.
+const remoteTranscriptLimit = 4
+
+// remoteTranscript is a remote conversation as this daemon last read it. Events
+// stay in stored order: the cursor is the server's, and canonicalization needs
+// the whole transcript, so it is done when the transcript is handed out.
+type remoteTranscript struct {
+	events []engine.Event
+	next   int64
+	used   time.Time
+}
+
+// workspaceBackend is the gateway client part the workspace list and merge use.
+// A test substitute that only lists sessions does not need it.
+type workspaceBackend interface {
+	Workspaces(ctx context.Context) ([]store.WorkspaceGroup, error)
+	MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error)
 }
 
 // fleetBackend is the gateway client this daemon uses for other machines.
@@ -67,6 +104,8 @@ type fleetBackend interface {
 	List(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error)
 	Read(ctx context.Context, p fleet.ReadParams) (store.Transcript, error)
 	Machine(ctx context.Context, machine string) (store.MachineInfo, error)
+	Machines(ctx context.Context) ([]store.MachineStatus, error)
+	Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error)
 	Dispatch(ctx context.Context, machine string, command store.Command) (string, error)
 }
 
@@ -88,8 +127,12 @@ type fleetRoute struct {
 }
 
 // FleetRow is one sidebar row and the key a client uses to read or control it.
+// WorkspaceGroup is the server workspace the row's machine workspace belongs
+// to; it is empty when no gateway is configured or the server has not seen it.
 type FleetRow struct {
-	Key string `json:"key"`
+	Key              string `json:"key"`
+	WorkspaceGroup   string `json:"workspace_group,omitempty"`
+	WorkspaceGroupID string `json:"workspace_group_id,omitempty"`
 	store.Session
 }
 
@@ -101,13 +144,29 @@ type FleetList struct {
 	RemoteError string     `json:"remote_error,omitempty"`
 }
 
-// FleetEngine is one installed agent CLI and what it can start with.
+// FleetEngine is one agent CLI and what it can start with. Installed is false
+// for a known CLI the machine does not have, which the settings view lists but
+// the new-conversation picker does not.
 type FleetEngine struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Models       []string `json:"models,omitempty"`
-	DefaultModel string   `json:"default_model,omitempty"`
-	Efforts      []string `json:"efforts,omitempty"`
+	Skills       []store.Skill `json:"skills"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Installed    bool          `json:"installed"`
+	Version      string        `json:"version,omitempty"`
+	Path         string        `json:"path,omitempty"`
+	Models       []string      `json:"models,omitempty"`
+	DefaultModel string        `json:"default_model,omitempty"`
+	Efforts      []string      `json:"efforts,omitempty"`
+}
+
+// FleetMachine is one machine a client can see: this one or another the gateway
+// reports, with the sessions it holds.
+type FleetMachine struct {
+	Name     string    `json:"name"`
+	Local    bool      `json:"local"`
+	Online   bool      `json:"online"`
+	Sessions int       `json:"sessions"`
+	Updated  time.Time `json:"updated,omitempty"`
 }
 
 // FleetNewSession is the first message of a new conversation. Machine empty
@@ -164,10 +223,14 @@ type FleetAttach struct {
 	CWD      string `json:"cwd"`
 }
 
-// FleetWorkspace is one named directory registered on this machine.
+// FleetWorkspace is one named directory registered on this machine. ID is its
+// cross-machine identity, shared by the same workspace's directories elsewhere.
+// GroupID is the server workspace it belongs to, when a gateway is reachable.
 type FleetWorkspace struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	GroupID string `json:"group_id,omitempty"`
 }
 
 func newFleet(cfg config.Config, manager *session.Manager, db *local.Store, conversations *Conversations) *Fleet {
@@ -213,9 +276,14 @@ func (f *Fleet) List(ctx context.Context) (FleetList, error) {
 	out := make([]FleetRow, 0, len(rows))
 	routes := make(map[string]fleetRoute, len(rows))
 	stored := make(map[string]store.Session, len(rows))
+	groups := f.workspacesByKey()
 	add := func(row store.Session) {
 		key, route := fleetKey(row, f.cfg.Machine)
-		out = append(out, FleetRow{Key: key, Session: row})
+		item := FleetRow{Key: key, Session: row}
+		if group, ok := groups[row.WorkspaceID]; ok {
+			item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
+		}
+		out = append(out, item)
 		routes[key] = route
 		stored[key] = row
 	}
@@ -288,14 +356,37 @@ func (f *Fleet) refreshRemote() {
 		archived, _, err = f.remote.List(ctx, store.SessionQuery{Archived: true})
 		rows = append(rows, archived...)
 	}
+	var groups []store.WorkspaceGroup
+	groupErr := error(nil)
+	if backend, ok := f.remote.(workspaceBackend); ok {
+		groups, groupErr = backend.Workspaces(ctx)
+	}
 	f.remoteMu.Lock()
 	if err == nil {
 		f.remoteRows = rows
 		f.remoteSynced = true
 	}
+	if groupErr == nil {
+		f.remoteGroups = groups
+	}
 	f.remoteListErr = err
 	f.remoteSyncing = false
 	f.remoteMu.Unlock()
+}
+
+// workspacesByKey maps a machine workspace's own ID to the server workspace it
+// belongs to. The server keeps one key in one group, so the machine part of a
+// member is not needed to find it.
+func (f *Fleet) workspacesByKey() map[string]store.WorkspaceGroup {
+	f.remoteMu.RLock()
+	defer f.remoteMu.RUnlock()
+	out := map[string]store.WorkspaceGroup{}
+	for _, group := range f.remoteGroups {
+		for _, member := range group.Members {
+			out[member.Key] = group
+		}
+	}
+	return out
 }
 
 // invalidateRemoteRefresh lets the next list fetch a change just made on a
@@ -341,11 +432,91 @@ func (f *Fleet) Read(ctx context.Context, key string) (store.Transcript, error) 
 	if f.remote == nil {
 		return store.Transcript{}, f.remoteUnavailable("读取远端 session")
 	}
+	// Two reads of one conversation can overlap, such as a poll and the read
+	// after a send. They share one cursor, so they take turns.
+	lock := f.readLock(key)
+	lock.Lock()
+	defer lock.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
-	return f.remote.Read(rctx, fleet.ReadParams{
-		Ref: store.Ref{Machine: r.machine, Engine: r.engine, NativeID: r.native}, Raw: true,
-	})
+	return f.readRemote(rctx, key, r)
+}
+
+// readRemote serves a remote conversation from its cursor: the first read
+// fetches the history, later ones only the events appended since. A transcript
+// the server replaced starts earlier than the kept one, so the read starts over
+// instead of appending a second copy.
+func (f *Fleet) readRemote(ctx context.Context, key string, r fleetRoute) (store.Transcript, error) {
+	ref := store.Ref{Machine: r.machine, Engine: r.engine, NativeID: r.native}
+	cached := f.cachedTranscript(key)
+	after := int64(0)
+	if cached != nil {
+		after = cached.next
+	}
+	page, err := f.remote.Read(ctx, fleet.ReadParams{Ref: ref, Raw: true, After: after, SkipCanonical: true})
+	if err != nil {
+		return store.Transcript{}, err
+	}
+	events := page.Events
+	if cached != nil && resetsTranscript(cached.events, events) {
+		page, err = f.remote.Read(ctx, fleet.ReadParams{Ref: ref, Raw: true, SkipCanonical: true})
+		if err != nil {
+			return store.Transcript{}, err
+		}
+		cached, events = nil, page.Events
+	}
+	if cached != nil {
+		events = append(cached.events, events...)
+	}
+	f.keepTranscript(key, &remoteTranscript{events: events, next: page.Next, used: time.Now()})
+	page.Events = engine.Canonicalize(events)
+	return page, nil
+}
+
+// resetsTranscript reports whether a page starts before what is already kept.
+// A reparse deletes and re-inserts a session's events under new row ids, so a
+// cursor read would return the whole conversation again rather than a suffix.
+func resetsTranscript(kept, page []engine.Event) bool {
+	return len(kept) > 0 && len(page) > 0 && page[0].Time.Before(kept[len(kept)-1].Time)
+}
+
+func (f *Fleet) cachedTranscript(key string) *remoteTranscript {
+	f.transcriptsMu.Lock()
+	defer f.transcriptsMu.Unlock()
+	return f.transcripts[key]
+}
+
+func (f *Fleet) keepTranscript(key string, t *remoteTranscript) {
+	f.transcriptsMu.Lock()
+	defer f.transcriptsMu.Unlock()
+	if f.transcripts == nil {
+		f.transcripts = map[string]*remoteTranscript{}
+	}
+	if _, ok := f.transcripts[key]; !ok && len(f.transcripts) >= remoteTranscriptLimit {
+		oldest, oldestAt := "", time.Time{}
+		for k, cached := range f.transcripts {
+			if oldest == "" || cached.used.Before(oldestAt) {
+				oldest, oldestAt = k, cached.used
+			}
+		}
+		delete(f.transcripts, oldest)
+	}
+	f.transcripts[key] = t
+}
+
+// readLock returns the lock that serializes reads of one conversation.
+func (f *Fleet) readLock(key string) *sync.Mutex {
+	f.readLocksMu.Lock()
+	defer f.readLocksMu.Unlock()
+	if f.readLocks == nil {
+		f.readLocks = map[string]*sync.Mutex{}
+	}
+	lock, ok := f.readLocks[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		f.readLocks[key] = lock
+	}
+	return lock
 }
 
 // Follow is local-only: a remote conversation is polled by its client.
@@ -400,15 +571,7 @@ func (f *Fleet) EnginesFor(ctx context.Context, machine string) ([]FleetEngine, 
 		if !cli.Installed {
 			continue
 		}
-		entry := FleetEngine{ID: cli.CLI, Name: cli.Name, Efforts: cli.Capabilities.Efforts}
-		if catalog, ok := info.Models[cli.CLI]; ok {
-			entry.DefaultModel = catalog.Default
-			for _, model := range catalog.Models {
-				if model.ID != "" {
-					entry.Models = append(entry.Models, model.ID)
-				}
-			}
-		}
+		entry := fleetEngine(cli, info)
 		out = append(out, entry)
 	}
 	if len(out) == 0 {
@@ -434,7 +597,8 @@ func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
 		}
 		id := driver.ID()
 		results[i] = probed{ok: true, info: FleetEngine{
-			ID: id, Name: driver.DisplayName(), Efforts: driver.Capabilities().Efforts,
+			ID: id, Name: driver.DisplayName(), Installed: true, Path: bin,
+			Efforts: driver.Capabilities().Efforts,
 		}}
 		wg.Add(1)
 		go func(i int) {
@@ -463,6 +627,221 @@ func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
 	if len(out) == 0 {
 		return nil, errors.New("没有找到可用的 agent CLI")
 	}
+	return out, nil
+}
+
+// fleetEngine maps one reported CLI, installed or not, to the settings shape.
+func fleetEngine(cli store.CLI, info store.MachineInfo) FleetEngine {
+	entry := FleetEngine{
+		ID: cli.CLI, Name: cli.Name, Installed: cli.Installed,
+		Version: cli.Version, Path: cli.Path, Efforts: cli.Capabilities.Efforts, Skills: info.Skills[cli.CLI],
+	}
+	if catalog, ok := info.Models[cli.CLI]; ok {
+		entry.DefaultModel = catalog.Default
+		for _, model := range catalog.Models {
+			if model.ID != "" {
+				entry.Models = append(entry.Models, model.ID)
+			}
+		}
+	}
+	return entry
+}
+
+// Agents lists every agent CLI a machine knows about, including ones it does
+// not have installed, for the settings view. EnginesFor keeps only the ones a
+// new conversation can start.
+func (f *Fleet) Agents(ctx context.Context, machine string) ([]FleetEngine, error) {
+	if machine == "" || machine == f.cfg.Machine {
+		return f.localAgents(ctx)
+	}
+	if f.remote == nil {
+		return nil, f.remoteUnavailable("读取机器 " + machine + " 的 agent")
+	}
+	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+	defer cancel()
+	info, err := f.remote.Machine(rctx, machine)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FleetEngine, 0, len(info.CLIs))
+	for _, cli := range info.CLIs {
+		out = append(out, fleetEngine(cli, info))
+	}
+	// A machine that has not uploaded its catalog yet is not a failure; the
+	// settings view shows an empty list.
+	return out, nil
+}
+
+// localAgents reports both installed and missing CLIs. The models of a missing
+// one cannot be probed, so the entry carries only its name.
+func (f *Fleet) localAgents(ctx context.Context) ([]FleetEngine, error) {
+	out := make([]FleetEngine, 0, len(engine.All()))
+	for _, driver := range engine.All() {
+		id := driver.ID()
+		bin, err := engine.Binary(driver, "")
+		if err != nil {
+			out = append(out, FleetEngine{ID: id, Name: driver.DisplayName(), Installed: false})
+			continue
+		}
+		entry := FleetEngine{
+			ID: id, Name: driver.DisplayName(), Installed: true, Path: bin,
+			Efforts: driver.Capabilities().Efforts,
+		}
+		cctx, cancel := context.WithTimeout(ctx, enginesProbeTimeout)
+		if list, err := clis.Models(cctx, clis.ModelsParams{Name: id, Bin: bin}); err == nil {
+			entry.DefaultModel = list.Default
+			for _, model := range list.Models {
+				if model.ID != "" {
+					entry.Models = append(entry.Models, model.ID)
+				}
+			}
+		}
+		cancel()
+		entry.Skills, _ = clis.Skills(ctx, clis.SkillsParams{Name: id})
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// Machines lists this machine and every machine the gateway reports, with how
+// many sessions each one holds.
+func (f *Fleet) Machines(ctx context.Context) ([]FleetMachine, error) {
+	list, err := f.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	updated := map[string]time.Time{}
+	for _, row := range list.Rows {
+		name := row.Machine
+		if name == "" {
+			name = f.cfg.Machine
+		}
+		counts[name]++
+		if row.Updated.After(updated[name]) {
+			updated[name] = row.Updated
+		}
+	}
+	out := []FleetMachine{{
+		Name: f.cfg.Machine, Local: true, Online: true,
+		Sessions: counts[f.cfg.Machine], Updated: updated[f.cfg.Machine],
+	}}
+	if f.remote == nil {
+		return out, nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+	defer cancel()
+	remote, err := f.remote.Machines(rctx)
+	if err != nil {
+		// The rows already name the machines; without heartbeats they are
+		// still worth listing, just not known to be online.
+		for name := range counts {
+			if name == f.cfg.Machine {
+				continue
+			}
+			out = append(out, FleetMachine{Name: name, Sessions: counts[name], Updated: updated[name]})
+		}
+		sortMachines(out)
+		return out, nil
+	}
+	seen := map[string]bool{f.cfg.Machine: true}
+	for _, m := range remote {
+		if m.Machine == f.cfg.Machine {
+			continue
+		}
+		seen[m.Machine] = true
+		out = append(out, FleetMachine{
+			Name: m.Machine, Online: m.Online,
+			Sessions: counts[m.Machine], Updated: updated[m.Machine],
+		})
+	}
+	for name := range counts {
+		if seen[name] {
+			continue
+		}
+		out = append(out, FleetMachine{Name: name, Sessions: counts[name], Updated: updated[name]})
+	}
+	sortMachines(out)
+	return out, nil
+}
+
+func sortMachines(list []FleetMachine) {
+	slices.SortStableFunc(list, func(a, b FleetMachine) int {
+		if a.Local != b.Local {
+			if a.Local {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+}
+
+// Usage merges this machine's token totals with the gateway-wide report. The
+// gateway's rows already include this machine when its daemon uploads there,
+// so rows are keyed by machine, engine, model and hour to avoid double count.
+func (f *Fleet) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
+	// The local database and the gateway are independent, and each can take
+	// a second on a large history: read them at the same time.
+	type localResult struct {
+		rows []store.UsageRow
+		err  error
+	}
+	localc := make(chan localResult, 1)
+	go func() {
+		rows, err := f.db.Usage(ctx, opts)
+		localc <- localResult{rows, err}
+	}()
+	var remote []store.UsageRow
+	if f.remote != nil {
+		rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+		remote, _ = f.remote.Usage(rctx, opts)
+		cancel()
+	}
+	local := <-localc
+	if local.err != nil {
+		return nil, local.err
+	}
+	if f.remote == nil {
+		return local.rows, nil
+	}
+	localRows := local.rows
+	type key struct {
+		at      int64
+		machine string
+		engine  string
+		model   string
+		long    bool
+	}
+	merged := map[key]store.UsageRow{}
+	order := make([]key, 0, len(remote)+len(localRows))
+	add := func(row store.UsageRow) {
+		k := key{row.Time.Unix(), row.Machine, row.Engine, row.Model, row.LongContext}
+		if _, ok := merged[k]; !ok {
+			order = append(order, k)
+		}
+		merged[k] = row
+	}
+	// The gateway report is the complete one; local rows add a machine whose
+	// daemon has not uploaded yet.
+	for _, row := range remote {
+		add(row)
+	}
+	for _, row := range localRows {
+		if row.Machine == "" {
+			row.Machine = f.cfg.Machine
+		}
+		k := key{row.Time.Unix(), row.Machine, row.Engine, row.Model, row.LongContext}
+		if _, ok := merged[k]; !ok {
+			order = append(order, k)
+		}
+		merged[k] = row
+	}
+	out := make([]store.UsageRow, 0, len(order))
+	for _, k := range order {
+		out = append(out, merged[k])
+	}
+	slices.SortFunc(out, func(a, b store.UsageRow) int { return a.Time.Compare(b.Time) })
 	return out, nil
 }
 
@@ -764,8 +1143,9 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 	}
 }
 
-// Fork branches a session into a new managed one.
-func (f *Fleet) Fork(ctx context.Context, key, prompt string) (FleetSendResult, error) {
+// Fork branches a session into a new managed one. at is the native message the
+// branch keeps up to, empty for the end of the conversation.
+func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResult, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return FleetSendResult{}, errors.New("分支需要一个起始消息")
@@ -781,7 +1161,7 @@ func (f *Fleet) Fork(ctx context.Context, key, prompt string) (FleetSendResult, 
 	switch r.kind {
 	case fleetManaged, fleetLocal:
 		started, err := f.manager.Run(ctx, session.RunParams{
-			Engine: r.engine, CWD: r.cwd, Resume: r.native, Fork: true, Name: name,
+			Engine: r.engine, CWD: r.cwd, Resume: r.native, Fork: true, ForkAt: at, Name: name,
 			Settings: session.SessionSettings{Model: row.Model, Effort: row.Effort},
 			Turn:     session.TurnSpec{Prompt: prompt},
 		})
@@ -798,7 +1178,7 @@ func (f *Fleet) Fork(ctx context.Context, key, prompt string) (FleetSendResult, 
 		}
 		if _, err := f.remote.Dispatch(ctx, r.machine, store.Command{
 			Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native,
-			Fork: true, Name: name, Prompt: prompt, Model: row.Model, Effort: row.Effort,
+			Fork: true, ForkAt: at, Name: name, Prompt: prompt, Model: row.Model, Effort: row.Effort,
 		}); err != nil {
 			return FleetSendResult{}, err
 		}
@@ -904,11 +1284,61 @@ func (f *Fleet) Workspaces(context.Context) ([]FleetWorkspace, error) {
 		return nil, err
 	}
 	list := registry.List()
+	groups := f.workspacesByKey()
 	out := make([]FleetWorkspace, 0, len(list))
 	for _, w := range list {
-		out = append(out, FleetWorkspace{Name: w.Name, Path: w.Path})
+		item := FleetWorkspace{ID: w.ID, Name: w.Name, Path: w.Path}
+		if group, ok := groups[w.ID]; ok {
+			item.GroupID = group.ID
+		}
+		out = append(out, item)
 	}
 	return out, nil
+}
+
+// WorkspaceGroups reads the gateway's workspaces, so the settings page can show
+// what the server merged and offer a merge of its own.
+func (f *Fleet) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
+	backend, ok := f.remote.(workspaceBackend)
+	if !ok {
+		return nil, f.remoteUnavailable("读取服务器工作空间")
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+	defer cancel()
+	groups, err := backend.Workspaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f.remoteMu.Lock()
+	f.remoteGroups = groups
+	f.remoteMu.Unlock()
+	return groups, nil
+}
+
+// MergeWorkspaces puts several server workspaces' machine workspaces under one.
+// The server enforces that they share a git address.
+func (f *Fleet) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
+	backend, ok := f.remote.(workspaceBackend)
+	if !ok {
+		return store.WorkspaceGroup{}, f.remoteUnavailable("合并工作空间")
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+	defer cancel()
+	group, err := backend.MergeWorkspaces(ctx, ids, name)
+	if err != nil {
+		return store.WorkspaceGroup{}, err
+	}
+	// The next list must not group by the groups that no longer exist.
+	if groups, gerr := backend.Workspaces(ctx); gerr == nil {
+		f.remoteMu.Lock()
+		f.remoteGroups = groups
+		f.remoteMu.Unlock()
+	} else {
+		f.remoteMu.Lock()
+		f.remoteGroups = nil
+		f.remoteMu.Unlock()
+	}
+	return group, nil
 }
 
 func (f *Fleet) CreateWorkspace(_ context.Context, name, path string) error {
@@ -916,8 +1346,11 @@ func (f *Fleet) CreateWorkspace(_ context.Context, name, path string) error {
 	if err != nil {
 		return err
 	}
-	_, err = registry.Create(name, path)
-	return err
+	if _, err = registry.Create(name, path); err != nil {
+		return err
+	}
+	f.reportMachine()
+	return nil
 }
 
 func (f *Fleet) RenameWorkspace(_ context.Context, oldName, newName string) error {
@@ -925,7 +1358,11 @@ func (f *Fleet) RenameWorkspace(_ context.Context, oldName, newName string) erro
 	if err != nil {
 		return err
 	}
-	return registry.Rename(oldName, newName)
+	if err = registry.Rename(oldName, newName); err != nil {
+		return err
+	}
+	f.reportMachine()
+	return nil
 }
 
 func (f *Fleet) RemoveWorkspace(_ context.Context, name string) error {
@@ -933,7 +1370,21 @@ func (f *Fleet) RemoveWorkspace(_ context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return registry.Remove(name)
+	if err = registry.Remove(name); err != nil {
+		return err
+	}
+	f.reportMachine()
+	return nil
+}
+
+// reportMachine sends the registry to the server in the background. The next
+// upload pass picks up the marked machine report, so a workspace created in the
+// window can be merged right away.
+func (f *Fleet) reportMachine() {
+	if f.refresh == nil {
+		return
+	}
+	go func() { _ = f.refresh(context.Background()) }()
 }
 
 func (f *Fleet) route(key string) (fleetRoute, bool) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,5 +147,26 @@ func TestIngestClaimsAndFinishesACommand(t *testing.T) {
 	}
 	if claimed.ID != 0 {
 		t.Fatalf("second claim id = %d, want 0", claimed.ID)
+	}
+}
+
+func TestIngestMachineAcceptsCollectedSkillBodies(t *testing.T) {
+	f := newFixture(t)
+	skills := make([]store.Skill, 32)
+	for i := range skills {
+		skills[i] = store.Skill{Name: fmt.Sprintf("skill-%d", i), Body: strings.Repeat("<", 64<<10)}
+	}
+	info := store.MachineInfo{Skills: map[string][]store.Skill{"codex": skills}}
+	body, err := json.Marshal(machineInfoRequest{Machine: "gpu-1", Info: info})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := f.request(t, http.MethodPost, "/v1/ingest/machine", ingestToken, string(body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", rec.Code, rec.Body.String())
+	}
+	got, err := f.gateway.store.ReadMachine(context.Background(), "gpu-1")
+	if err != nil || len(got.Skills["codex"]) != len(skills) || got.Skills["codex"][31].Body != skills[31].Body {
+		t.Fatalf("skills did not survive ingest: %v", err)
 	}
 }

@@ -60,6 +60,10 @@ type ReadParams struct {
 	Tail  int
 	View  session.View
 	Raw   bool
+	// SkipCanonical returns the stored events as they are. A reader that keeps
+	// a transcript and fetches only pages canonicalizes the whole thing itself;
+	// a page canonicalized alone would number its turns from one.
+	SkipCanonical bool
 }
 
 // Read returns a page of a collected session's transcript in a view, or its stored
@@ -106,7 +110,7 @@ func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript,
 	}
 	// A raw reader displays the transcript itself, so it gets the same canonical
 	// turns and tool fields the local unified stream stores.
-	if p.Raw {
+	if p.Raw && !p.SkipCanonical {
 		got.Events = engine.Canonicalize(got.Events)
 	}
 	return got, nil

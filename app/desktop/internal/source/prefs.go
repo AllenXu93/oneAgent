@@ -12,10 +12,12 @@ import (
 // rather than to the session stores. A managed session keeps its name in the
 // store; a collected one has no place for a name, so its title lives here.
 type uiPrefs struct {
-	Pinned   map[string]bool      `json:"pinned,omitempty"`
-	Titles   map[string]string    `json:"titles,omitempty"`
-	Archived map[string]bool      `json:"archived,omitempty"`
-	ReadAt   map[string]time.Time `json:"read_at,omitempty"`
+	AgentDefaults map[string]AgentDefaults `json:"agent_defaults,omitempty"`
+	Pinned        map[string]bool          `json:"pinned,omitempty"`
+	Followed      map[string]bool          `json:"followed,omitempty"`
+	Titles        map[string]string        `json:"titles,omitempty"`
+	Archived      map[string]bool          `json:"archived,omitempty"`
+	ReadAt        map[string]time.Time     `json:"read_at,omitempty"`
 	// Theme is the window's color palette; empty means the default.
 	Theme string `json:"theme,omitempty"`
 	// Engines is the last catalog read. It lets the new-conversation window
@@ -136,4 +138,42 @@ func (s *Sessions) migratePrefs(key string, aliases ...string) {
 	if changed {
 		_ = savePrefs(s.prefs)
 	}
+}
+
+// agentPrefsKey normalizes the local machine so settings and new-chat use the same key.
+func (s *Sessions) agentPrefsKey(machine, agent string) string {
+	if machine == "" {
+		machine = s.cfg.Machine
+	}
+	return machine + "\x00" + agent
+}
+
+func (s *Sessions) AgentDefaults(machine, agent string) AgentDefaults {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return s.prefs.AgentDefaults[s.agentPrefsKey(machine, agent)]
+}
+
+func (s *Sessions) SetAgentDefaults(machine, agent string, defaults AgentDefaults) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	key := s.agentPrefsKey(machine, agent)
+	if s.prefs.AgentDefaults == nil {
+		s.prefs.AgentDefaults = map[string]AgentDefaults{}
+	}
+	previous, existed := s.prefs.AgentDefaults[key]
+	if defaults == (AgentDefaults{}) {
+		delete(s.prefs.AgentDefaults, key)
+	} else {
+		s.prefs.AgentDefaults[key] = defaults
+	}
+	if err := savePrefs(s.prefs); err != nil {
+		if existed {
+			s.prefs.AgentDefaults[key] = previous
+		} else {
+			delete(s.prefs.AgentDefaults, key)
+		}
+		return err
+	}
+	return nil
 }

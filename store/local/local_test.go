@@ -54,6 +54,21 @@ func texts(t *testing.T, s *Store) []string {
 	return out
 }
 
+// A branch starts at the CLI's own message id, so the store must carry it. A
+// message the host wrote itself has none.
+func TestEventsKeepNativeMessageIDs(t *testing.T) {
+	s := open(t)
+	batch := step("/f", 20, true, "a")
+	batch.Events[0].Event.NativeMessageID = "u1"
+	if err := s.Commit(ctx, key, batch); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.ReadEvents(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID}, 0, 0)
+	if err != nil || len(got) != 1 || got[0].NativeMessageID != "u1" {
+		t.Fatalf("events = %+v, %v", got, err)
+	}
+}
+
 func TestCommitIsIdempotentAndPartialUntilComplete(t *testing.T) {
 	s := open(t)
 	if err := s.Commit(ctx, key, step("/f", 20, false, "a", "b")); err != nil {
