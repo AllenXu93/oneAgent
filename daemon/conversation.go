@@ -52,6 +52,10 @@ type ConversationFollow struct {
 
 type ConversationUpdate struct {
 	store.Transcript
+	// Reset tells the client to replace its transcript with Events instead of
+	// appending them. A remote follow uses it when the gateway rebuilds a
+	// window, so the client never merges an old history with a new one.
+	Reset bool   `json:"reset,omitempty"`
 	Done  bool   `json:"done,omitempty"`
 	Error string `json:"error,omitempty"`
 }

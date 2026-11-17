@@ -22,6 +22,7 @@ import (
 // window never opens a database or reaches another machine by itself.
 type daemonAPI interface {
 	List(ctx context.Context) (daemon.FleetList, error)
+	FollowList(ctx context.Context, source string, send func(daemon.FleetFeedMessage) error) error
 	Read(ctx context.Context, p daemon.ConversationRead) (store.Transcript, error)
 	Follow(ctx context.Context, p daemon.ConversationFollow, send func(daemon.ConversationUpdate) error) error
 	ReadSession(ctx context.Context, key string) (store.Transcript, error)
@@ -63,6 +64,15 @@ type Sessions struct {
 	prefsMu sync.RWMutex
 	prefs   uiPrefs
 
+	// The daemon pushes this machine's rows and the gateway's as two feeds.
+	// The window composes them here, because which machines it shows and how
+	// it labels their rows is its own business.
+	feedMu     sync.Mutex
+	composeMu  sync.Mutex
+	feedRows   map[string]map[string]daemon.FleetRow
+	feedStatus map[string]string
+	feedErr    map[string]string
+
 	closeOnce sync.Once
 }
 
@@ -99,7 +109,10 @@ func Open(ctx context.Context) (*Sessions, error) {
 	return &Sessions{
 		cfg: cfg, conversations: client,
 		routes: map[string]route{}, prefs: loadPrefs(),
-		status: "本机 · " + cfg.Machine,
+		status:     "本机 · " + cfg.Machine,
+		feedRows:   map[string]map[string]daemon.FleetRow{},
+		feedStatus: map[string]string{},
+		feedErr:    map[string]string{},
 	}, nil
 }
 
@@ -224,23 +237,25 @@ func (s *Sessions) Events(ctx context.Context, key string) ([]engine.Event, erro
 	return t.Events, err
 }
 
-// Follow streams one local conversation through the daemon.
-func (s *Sessions) Follow(ctx context.Context, key string, update func([]engine.Event)) error {
-	r, ok := s.route(key)
-	if !ok || r.kind == routeRemote {
-		return errors.New("本机会话不可订阅")
-	}
+// Follow streams one conversation through the daemon, local or remote. The
+// daemon pushes it from this machine's store or from the gateway, so the
+// window holds one subscription instead of reading pages on a timer. reset
+// says the daemon replaced the transcript rather than appending to it.
+func (s *Sessions) Follow(ctx context.Context, key string, update func(reset bool, events []engine.Event)) error {
 	var events []engine.Event
 	return s.conversations.Follow(ctx, daemon.ConversationFollow{
 		ConversationRead: daemon.ConversationRead{ID: key, Raw: true},
 		UntilIdle:        true,
 	}, func(page daemon.ConversationUpdate) error {
-		if len(page.Events) == 0 {
+		if page.Reset {
+			events = nil
+		}
+		if len(page.Events) == 0 && !page.Reset {
 			return nil
 		}
 		events = append(events, page.Events...)
 		slices.SortStableFunc(events, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
-		update(slices.Clone(events))
+		update(page.Reset, slices.Clone(events))
 		return nil
 	})
 }

@@ -9,12 +9,15 @@ import { StatusDot, toneColor } from './StatusDot'
 export function SessionRow({
   session,
   followed,
+  unread,
   depth = 0,
   onFollow,
   onPress,
 }: {
   session: Session
   followed?: boolean
+  /** The session changed since the user last opened it. */
+  unread?: boolean
   /** Nesting under a workspace or directory row. */
   depth?: number
   onFollow?: () => void
@@ -40,9 +43,18 @@ export function SessionRow({
       </View>
       <View style={styles.text}>
         <View style={styles.head}>
-          <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>
+          <Text
+            style={[styles.title, { color: c.text, fontWeight: unread ? '600' : '500' }]}
+            numberOfLines={1}
+          >
             {title(session)}
           </Text>
+          {unread ? (
+            <View
+              style={[styles.unread, { backgroundColor: c.accent }]}
+              accessibilityLabel="未读"
+            />
+          ) : null}
           {live ? (
             <Text style={[styles.state, { color: toneColor(c, tone) }]}>{statusLabel(session)}</Text>
           ) : null}
@@ -101,6 +113,11 @@ const styles = StyleSheet.create({
   },
   state: {
     fontSize: 11,
+  },
+  unread: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   meta: {
     fontSize: 12,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { Session, Transcript, TranscriptEvent } from './api'
+import type { Session, Transcript, TranscriptEvent, TranscriptView } from './api'
 import { refOf } from './api'
 
 // The gateway's push protocol. A connection asks for the session list and for
@@ -35,7 +35,8 @@ export type StreamCommand =
   | {
       op: 'watch'
       session: string
-      view?: 'chat' | 'full'
+      /** Omit for the default view, which includes the tool calls. */
+      view?: Exclude<TranscriptView, 'default'>
       after?: number
       tail?: number
       /** Rebuild the server's window; used after a reload over HTTP. */

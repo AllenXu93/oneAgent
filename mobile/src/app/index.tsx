@@ -45,6 +45,13 @@ import {
 } from '@/lib/format'
 import { applySessions, useGatewayStream } from '@/lib/stream'
 import {
+  initializeRead,
+  loadRead,
+  unreadConversations,
+  unreadSessions,
+  type ReadState,
+} from '@/lib/unread'
+import {
   activityRows,
   directoryRows,
   open as isOpen,
@@ -78,6 +85,8 @@ export default function SessionListScreen() {
   const [filterOpen, setFilterOpen] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [followed, setFollowed] = useState<Set<string>>(() => new Set())
+  const [read, setRead] = useState<ReadState | null>(null)
+  const [unreadOnly, setUnreadOnly] = useState(false)
   // Render stays pure: the clock advances when a push lands, not mid-render.
   const [now, setNow] = useState(0)
 
@@ -103,6 +112,11 @@ export default function SessionListScreen() {
         setGroups(workspaceGroups)
         setNow(Date.now())
         setError('')
+        // The first list starts everything read; afterwards the marks in
+        // storage decide. A push may have initialized it already.
+        void initializeRead(data.sessions, Date.now()).then((next) => {
+          if (next) setRead(next)
+        })
       } catch (caught) {
         if (mine !== seq.current) return
         setError(errorMessage(caught))
@@ -136,7 +150,11 @@ export default function SessionListScreen() {
         if (message.full) {
           // A new connection sends the whole list; rows it no longer has were
           // removed while this screen was away.
-          setSessions(message.upsert ?? [])
+          const rows = message.upsert ?? []
+          setSessions(rows)
+          void initializeRead(rows, Date.now()).then((next) => {
+            if (next) setRead(next)
+          })
         } else {
           setSessions((current) => applySessions(current, message))
         }
@@ -153,6 +171,8 @@ export default function SessionListScreen() {
     useCallback(() => {
       void load('initial')
       void readFollows().then(setFollowed)
+      // Returning from a conversation brings its new read mark with it.
+      void loadRead().then(setRead)
       return undefined
     }, [load]),
   )
@@ -203,13 +223,25 @@ export default function SessionListScreen() {
     [sessions],
   )
 
+  const unread = useMemo(() => unreadSessions(sessions, read), [sessions, read])
+  const unreadCount = useMemo(
+    () => unreadConversations(sessions, unread),
+    [sessions, unread],
+  )
+
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
     const cutoff = now ? windowCutoff(windowChoice, now) : 0
     return sessions.filter((session) => {
       if (machine !== 'all' && session.machine !== machine) return false
       if (engine !== 'all' && session.engine !== engine) return false
-      if (mode === 'follow') {
+      // An unread row is worth seeing even when it has fallen out of the
+      // window; the desktop's unread panel ignores the range for the same
+      // reason. Looking only at unread also overrides 只看活跃, which a
+      // finished turn can never satisfy.
+      if (unreadOnly) {
+        if (!unread.has(sessionKey(session))) return false
+      } else if (mode === 'follow') {
         // A followed row outlives the window; an old status alone does not.
         // This is the desktop's rule, so a session whose file stopped moving
         // does not sit in 关注 forever.
@@ -241,6 +273,8 @@ export default function SessionListScreen() {
     activeOnly,
     now,
     followed,
+    unreadOnly,
+    unread,
     sessionKey,
   ])
 
@@ -272,6 +306,7 @@ export default function SessionListScreen() {
     query.trim() !== '' ||
     machine !== 'all' ||
     engine !== 'all' ||
+    unreadOnly ||
     (mode !== 'follow' && activeOnly)
 
   return (
@@ -326,9 +361,39 @@ export default function SessionListScreen() {
             ]}
           />
           <View style={styles.tabsTail}>
-            <Text style={[styles.count, { color: c.muted }]}>
-              {filtered.length} / {sessions.length}
-            </Text>
+            {unreadCount > 0 || unreadOnly ? (
+              // The desktop keeps unread in its own panel; a phone header has
+              // no room for one, so the count doubles as the filter.
+              <Pressable
+                onPress={() => setUnreadOnly((value) => !value)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: unreadOnly }}
+                accessibilityLabel={unreadOnly ? '显示全部会话' : `只看未读，${unreadCount} 条`}
+                style={({ pressed }) => [
+                  styles.unreadPill,
+                  {
+                    borderColor: unreadOnly ? c.accent : c.border,
+                    backgroundColor: unreadOnly ? c.accent : pressed ? c.hover : 'transparent',
+                  },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.unreadDot,
+                    { backgroundColor: unreadOnly ? c.accentText : c.accent },
+                  ]}
+                />
+                <Text
+                  style={{ fontSize: 11, color: unreadOnly ? c.accentText : c.text }}
+                >
+                  未读 {unreadCount}
+                </Text>
+              </Pressable>
+            ) : (
+              <Text style={[styles.count, { color: c.muted }]}>
+                {filtered.length} / {sessions.length}
+              </Text>
+            )}
             <Pressable
               onPress={() => setFilterOpen(true)}
               accessibilityRole="button"
@@ -378,6 +443,7 @@ export default function SessionListScreen() {
             <SessionRow
               session={item.session}
               depth={item.depth}
+              unread={unread.has(sessionKey(item.session))}
               followed={followed.has(sessionKey(item.session))}
               onFollow={() => toggleFollow(item.session!)}
               onPress={() => open(item.session!)}
@@ -406,7 +472,9 @@ export default function SessionListScreen() {
             </View>
           ) : (
             <Text style={[styles.emptyText, { color: c.muted, marginTop: 48 }]}>
-              {filtering
+              {unreadOnly
+                ? '没有未读会话'
+                : filtering
                 ? '没有匹配的会话'
                 : mode === 'follow'
                   ? `${windowLabel(windowChoice)}内没有会话，关注一个会话可以常驻这里`
@@ -475,6 +543,12 @@ export default function SessionListScreen() {
 
           <Text style={[styles.sheetLabel, { color: c.muted }]}>显示</Text>
           <SheetSection>
+            <MenuRow
+              label="只看未读"
+              detail="上次打开之后又有变化的会话，不受时间窗口限制"
+              selected={unreadOnly}
+              onPress={() => setUnreadOnly((value) => !value)}
+            />
             <MenuRow
               label="只看活跃"
               detail="运行中，或停下来等待回答"
@@ -610,6 +684,20 @@ const styles = StyleSheet.create({
   },
   count: {
     fontSize: 11,
+  },
+  unreadPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  unreadDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   filterButton: {
     flexDirection: 'row',

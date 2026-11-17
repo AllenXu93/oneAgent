@@ -40,6 +40,9 @@ type Client struct {
 	base   string
 	token  string
 	client *http.Client
+	// stream is the same transport with HTTP/2 off and no overall timeout: a
+	// WebSocket lives past any request deadline, and an upgrade needs HTTP/1.1.
+	stream *http.Client
 }
 
 // Open validates the options and returns a Client. It makes no network request;
@@ -71,7 +74,18 @@ func Open(opts Options) (*Client, error) {
 		}
 		client = &http.Client{Transport: transport, Timeout: time.Minute}
 	}
-	return &Client{base: strings.TrimRight(opts.URL, "/"), token: opts.Token, client: client}, nil
+	stream := client
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		one := transport.Clone()
+		one.ForceAttemptHTTP2 = false
+		one.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		one.ResponseHeaderTimeout = 0
+		stream = &http.Client{Transport: one}
+	}
+	return &Client{
+		base: strings.TrimRight(opts.URL, "/"), token: opts.Token,
+		client: client, stream: stream,
+	}, nil
 }
 
 // List returns the sessions the machines' daemons collected, newest first, and

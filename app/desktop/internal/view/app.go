@@ -111,6 +111,11 @@ type App struct {
 	// were sent. The composer shows each one, and can move it into the running
 	// turn, take it back for editing, or delete it.
 	pending []pendingSend
+	// echo is a message the composer just sent that the transcript has not
+	// received yet. It is drawn as the user's own bubble with a sending mark,
+	// so a send never looks lost while another process resumes or a remote
+	// machine catches up.
+	echo map[string]echoMessage
 	// steering and pendingBusy name the queued turn an action is working on,
 	// so only that row shows 处理中….
 	steering    string
@@ -127,9 +132,9 @@ type App struct {
 	// watching counts sends whose follow-up poll is still running. It lets
 	// tests wait for the goroutine instead of sleeping.
 	watching sync.WaitGroup
-	// pollOnce starts the background reader that keeps the list and the open
+	// followOnce starts the background reader that keeps the list and the open
 	// session current without a manual refresh.
-	pollOnce sync.Once
+	followOnce sync.Once
 	// selMu guards selKey, which the poll goroutine reads while the window
 	// thread changes it.
 	selMu  sync.RWMutex
@@ -161,6 +166,7 @@ func New(src source.Source) *App {
 		sending:          map[string]bool{},
 		inflight:         map[string]bool{},
 		stopping:         map[string]bool{},
+		echo:             map[string]echoMessage{},
 		images:           map[string]ui.ImageSource{},
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},
@@ -187,7 +193,7 @@ func (a *App) Attach(win *mygo.Window) {
 			win.Invalidate()
 		})
 	})
-	a.pollOnce.Do(func() { go a.poll() })
+	a.followOnce.Do(func() { go a.follow() })
 }
 
 // View builds the window.
@@ -1017,6 +1023,11 @@ func readThrough(s model.Session, events []engine.Event, ok bool) time.Time {
 // what the user opened.
 func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	a.dropStartedPending(events)
+	// The message the composer echoed has reached the transcript; the real
+	// event takes over from here.
+	if e, ok := a.echo[s.Key]; ok && echoLanded(e.Text, e.At, events) {
+		delete(a.echo, s.Key)
+	}
 	d := present.Detail(s, events)
 	preserveOpen(a.details[s.Key], d)
 	a.details[s.Key] = d

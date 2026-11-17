@@ -18,6 +18,7 @@ import (
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 // The stream is the gateway's push side. A phone opens one WebSocket, asks for
@@ -76,65 +77,13 @@ func (h *streamHub) publish() {
 	}
 }
 
-// streamRequest is one client command.
-type streamRequest struct {
-	Op string `json:"op"` // list, watch, unwatch
-	// Limit is the session list's size; zero means 200.
-	Limit int `json:"limit,omitempty"`
-	// Session is machine:engine:native_id for watch and unwatch.
-	Session string `json:"session,omitempty"`
-	// View is chat, full, or empty for the default view. A watch keeps the view
-	// it was created with; ask again with another view to switch.
-	View string `json:"view,omitempty"`
-	// After resumes a transcript from a cursor the client already holds. Zero
-	// starts with a window of the newest events.
-	After int64 `json:"after,omitempty"`
-	// Tail is the size of that starting window; zero means the default.
-	Tail int `json:"tail,omitempty"`
-	// Reset asks for a fresh window even when the watch already exists. A
-	// client that reloaded the transcript over HTTP uses it so the server's
-	// view of what it has sent is rebuilt alongside the client's.
-	Reset bool `json:"reset,omitempty"`
-}
-
-// streamUpdate replaces one already-sent transcript entry. The default view
-// joins a tool result into the call that was shown before it, so a later page
-// can change an entry the client already has.
-type streamUpdate struct {
-	Index int          `json:"index"`
-	Event engine.Event `json:"event"`
-}
-
-// streamMessage is everything the gateway sends. Type selects the fields:
-// "sessions" carries Upsert, Removed and Total; "transcript" carries Session,
-// Status, Events, Reset, Updates and Next; "error" carries Session and Message.
-type streamMessage struct {
-	Type    string `json:"type"`
-	Session string `json:"session,omitempty"`
-	Status  string `json:"status,omitempty"`
-	// Events are entries the client must add to the transcript, or the whole
-	// transcript when Reset is set.
-	Events []engine.Event `json:"events,omitempty"`
-	// Reset tells the client to replace its transcript with Events.
-	Reset bool `json:"reset,omitempty"`
-	// Updates replace entries the client already has, by index.
-	Updates []streamUpdate `json:"updates,omitempty"`
-	// Next is the stored-event cursor Events ends at. It is what a client
-	// sends back as After when it reconnects.
-	Next int64 `json:"next_cursor,omitempty"`
-	// Upsert replaces a session row, or adds it.
-	Upsert []store.Session `json:"upsert,omitempty"`
-	// Removed names rows that no longer match the list.
-	Removed []string `json:"removed,omitempty"`
-	// Total is how many rows matched before Limit.
-	Total int `json:"total,omitempty"`
-	// Full marks a list that replaces the client's rows instead of patching
-	// them. The first list on a connection is full, so rows removed while the
-	// client was away do not linger.
-	Full bool `json:"full,omitempty"`
-	// Message is an error's text.
-	Message string `json:"message,omitempty"`
-}
+// The wire types are shared with gatewayclient, so a daemon or CLI subscribes
+// to one protocol instead of one per client.
+type (
+	streamRequest = streamproto.Request
+	streamUpdate  = streamproto.Update
+	streamMessage = streamproto.Message
+)
 
 // streamList is one connection's list subscription.
 type streamList struct {

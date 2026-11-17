@@ -76,6 +76,20 @@ type Fleet struct {
 	transcripts   map[string]*remoteTranscript
 	readLocksMu   sync.Mutex
 	readLocks     map[string]*sync.Mutex
+
+	// The feeds push rows to the windows instead of making them ask. localFeed
+	// is woken when this machine's rows may have changed, remoteFeed when the
+	// gateway's rows or its connection state did.
+	localFeed  *wakeFeed
+	remoteFeed *wakeFeed
+
+	// gwConn is the one push connection to the gateway, shared by the remote
+	// feed and the open remote transcripts. gwConn is nil while it reconnects.
+	gwMu      sync.Mutex
+	gwConn    *gatewayclient.Stream
+	gwDown    error
+	gwWatchMu sync.Mutex
+	gwWatches map[string]*remoteWatch
 }
 
 // remoteTranscriptLimit bounds the transcripts kept in memory. A window reads
@@ -237,6 +251,8 @@ func newFleet(cfg config.Config, manager *session.Manager, db *local.Store, conv
 	f := &Fleet{
 		cfg: cfg, manager: manager, db: db, conversations: conversations,
 		routes: map[string]fleetRoute{}, rows: map[string]store.Session{},
+		localFeed: newWakeFeed(), remoteFeed: newWakeFeed(),
+		gwWatches: map[string]*remoteWatch{},
 	}
 	if cfg.Remote.URL != "" {
 		client, err := gatewayclient.Open(gatewayclient.Options{
@@ -256,53 +272,32 @@ func newFleet(cfg config.Config, manager *session.Manager, db *local.Store, conv
 // so a later read or control request can find the session without another
 // lookup.
 func (f *Fleet) List(ctx context.Context) (FleetList, error) {
-	opts := session.ListOptions{SkipWorkspaceResolution: true}
-	rows, _, err := f.manager.ListMerged(ctx, f.db, opts)
+	rows, err := f.localRows(ctx)
 	if err != nil {
-		return FleetList{}, fmt.Errorf("列出本机 session: %w", err)
+		return FleetList{}, err
 	}
-	// Archived sessions are still listed: a window has its own archived panel
-	// and hides them from its tree itself.
-	opts.Archived = true
-	archived, _, err := f.manager.ListMerged(ctx, f.db, opts)
-	if err != nil {
-		return FleetList{}, fmt.Errorf("列出已归档 session: %w", err)
-	}
-	rows = append(rows, archived...)
-	f.nameWorkspaces(rows)
-	f.correctActivity(ctx, rows)
-	f.followNativeAfterFailure(ctx, rows)
-
-	out := make([]FleetRow, 0, len(rows))
-	routes := make(map[string]fleetRoute, len(rows))
-	stored := make(map[string]store.Session, len(rows))
-	groups := f.workspacesByKey()
-	add := func(row store.Session) {
-		key, route := fleetKey(row, f.cfg.Machine)
-		item := FleetRow{Key: key, Session: row}
-		if group, ok := groups[row.WorkspaceID]; ok {
-			item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
-		}
-		out = append(out, item)
-		routes[key] = route
-		stored[key] = row
-	}
-	for _, row := range rows {
-		add(row)
-	}
+	out, routes, stored := f.fleetRowsFrom(rows, f.workspacesByKey())
 
 	var remoteErr error
 	if f.remote != nil {
 		remote, cachedErr := f.cachedRemote()
 		remoteErr = cachedErr
 		f.startRemoteRefresh()
+		// This machine's rows are already here from its local store, fresher
+		// and without waiting for an upload.
+		known := make([]store.Session, 0, len(remote))
 		for _, row := range remote {
-			// This machine's rows are already here from its local store,
-			// fresher and without waiting for an upload.
-			if row.Machine == f.cfg.Machine {
-				continue
+			if row.Machine != f.cfg.Machine {
+				known = append(known, row)
 			}
-			add(row)
+		}
+		remoteRows, remoteRoutes, remoteStored := f.fleetRowsFrom(known, f.workspacesByKey())
+		out = append(out, remoteRows...)
+		for key, r := range remoteRoutes {
+			routes[key] = r
+		}
+		for key, row := range remoteStored {
+			stored[key] = row
 		}
 	}
 
@@ -322,6 +317,65 @@ func (f *Fleet) List(ctx context.Context) (FleetList, error) {
 		return b.Updated.Compare(a.Updated)
 	})
 	return FleetList{Rows: out, Status: f.status(remoteErr), RemoteError: errText}, nil
+}
+
+// localRows reads this machine's managed and collected sessions, archived
+// ones included, and puts the names and statuses a window shows on them. Both
+// the one-shot list and the local feed build from it.
+func (f *Fleet) localRows(ctx context.Context) ([]store.Session, error) {
+	opts := session.ListOptions{SkipWorkspaceResolution: true}
+	rows, _, err := f.manager.ListMerged(ctx, f.db, opts)
+	if err != nil {
+		return nil, fmt.Errorf("列出本机 session: %w", err)
+	}
+	// Archived sessions are still listed: a window has its own archived panel
+	// and hides them from its tree itself.
+	opts.Archived = true
+	archived, _, err := f.manager.ListMerged(ctx, f.db, opts)
+	if err != nil {
+		return nil, fmt.Errorf("列出已归档 session: %w", err)
+	}
+	rows = append(rows, archived...)
+	f.nameWorkspaces(rows)
+	f.correctActivity(ctx, rows)
+	f.followNativeAfterFailure(ctx, rows)
+	return rows, nil
+}
+
+// fleetRowsFrom turns stored sessions into the rows a window shows, with the
+// key a client uses and where that key points.
+func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[string]store.WorkspaceGroup) ([]FleetRow, map[string]fleetRoute, map[string]store.Session) {
+	out := make([]FleetRow, 0, len(rows))
+	routes := make(map[string]fleetRoute, len(rows))
+	stored := make(map[string]store.Session, len(rows))
+	for _, row := range rows {
+		key, route := fleetKey(row, f.cfg.Machine)
+		item := FleetRow{Key: key, Session: row}
+		if group, ok := groups[row.WorkspaceID]; ok {
+			item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
+		}
+		out = append(out, item)
+		routes[key] = route
+		stored[key] = row
+	}
+	return out, routes, stored
+}
+
+// rememberFleetRows records where fresh keys point, so a read or control call
+// finds them without the window having to list first.
+func (f *Fleet) rememberFleetRows(routes map[string]fleetRoute, stored map[string]store.Session) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for key, route := range routes {
+		if f.routes == nil {
+			f.routes = map[string]fleetRoute{}
+		}
+		f.routes[key] = route
+		if f.rows == nil {
+			f.rows = map[string]store.Session{}
+		}
+		f.rows[key] = stored[key]
+	}
 }
 
 // cachedRemote returns what the last gateway fetch found without waiting for
@@ -372,6 +426,9 @@ func (f *Fleet) refreshRemote() {
 	f.remoteListErr = err
 	f.remoteSyncing = false
 	f.remoteMu.Unlock()
+	// This path is the fallback when the gateway cannot push; the feed still
+	// has to hear that new rows arrived.
+	f.remoteFeed.wake()
 }
 
 // workspacesByKey maps a machine workspace's own ID to the server workspace it
@@ -380,8 +437,12 @@ func (f *Fleet) refreshRemote() {
 func (f *Fleet) workspacesByKey() map[string]store.WorkspaceGroup {
 	f.remoteMu.RLock()
 	defer f.remoteMu.RUnlock()
+	return groupsByKey(f.remoteGroups)
+}
+
+func groupsByKey(groups []store.WorkspaceGroup) map[string]store.WorkspaceGroup {
 	out := map[string]store.WorkspaceGroup{}
-	for _, group := range f.remoteGroups {
+	for _, group := range groups {
 		for _, member := range group.Members {
 			out[member.Key] = group
 		}
@@ -519,11 +580,13 @@ func (f *Fleet) readLock(key string) *sync.Mutex {
 	return lock
 }
 
-// Follow is local-only: a remote conversation is polled by its client.
+// Follow streams a conversation: a local one from this machine's store, a
+// remote one from the gateway's push stream. The window subscribes the
+// conversation it is showing rather than polling it.
 func (f *Fleet) Follow(ctx context.Context, p ConversationFollow, send func(ConversationUpdate) error) error {
 	r, ok := f.route(p.ID)
 	if ok && r.kind == fleetRemote {
-		return errors.New("远端 session 不能订阅本地 daemon")
+		return f.followRemote(ctx, p, r, send)
 	}
 	return f.conversations.Follow(ctx, p, send)
 }

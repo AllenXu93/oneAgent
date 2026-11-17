@@ -87,7 +87,9 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 				return
 			}
 		}
-		if err := service.Follow(r.Context(), p, send); err != nil && r.Context().Err() == nil {
+		// Fleet decides whether the key is local or remote; a remote one is
+		// pushed by the gateway connection rather than read here.
+		if err := fleetService.Follow(r.Context(), p, send); err != nil && r.Context().Err() == nil {
 			_ = send(ConversationUpdate{Error: err.Error()})
 		}
 	})
@@ -99,6 +101,24 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	serveFleet("POST /fleet/list", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
 		list, err := fleetService.List(ctx)
 		writeFleet(w, list, err)
+	})
+	serveFleet("POST /fleet/follow", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Source string `json:"source"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		send := func(m FleetFeedMessage) error {
+			if err := json.NewEncoder(w).Encode(m); err != nil {
+				return err
+			}
+			return http.NewResponseController(w).Flush()
+		}
+		if err := fleetService.FollowList(ctx, p.Source, send); err != nil && r.Context().Err() == nil {
+			_ = send(FleetFeedMessage{Source: p.Source, Error: err.Error()})
+		}
 	})
 	serveFleet("POST /fleet/read", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
@@ -501,6 +521,31 @@ func (c *ConversationClient) List(ctx context.Context) (FleetList, error) {
 	var out FleetList
 	err := c.post(ctx, "/fleet/list", struct{}{}, &out)
 	return out, err
+}
+
+// FollowList streams one feed until ctx ends. The first message is a full
+// snapshot; the rest name only what changed.
+func (c *ConversationClient) FollowList(ctx context.Context, source string, send func(FleetFeedMessage) error) error {
+	body, err := c.request(ctx, "/fleet/follow", struct {
+		Source string `json:"source"`
+	}{Source: source})
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	dec := json.NewDecoder(body)
+	for {
+		var msg FleetFeedMessage
+		if err = dec.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+		if err = send(msg); err != nil {
+			return err
+		}
+	}
 }
 
 // ReadSession reads a local or remote conversation by its client key.

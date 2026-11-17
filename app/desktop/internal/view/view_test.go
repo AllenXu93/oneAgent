@@ -997,6 +997,25 @@ func TestExpandedStepsRender(t *testing.T) {
 	}
 }
 
+// TestSendShowsTheMessageBeforeTheTranscriptHasIt: the composer's message is
+// on screen as soon as it is sent, and the stored event takes over when it
+// lands. Resuming a collected session or reaching a remote machine can take a
+// moment, and a send that looks lost is worse than a sending mark.
+func TestSendShowsTheMessageBeforeTheTranscriptHasIt(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	if !app.send("show me now") {
+		t.Fatal("the send was refused")
+	}
+	if got, ok := app.echo[key]; !ok || got.Text != "show me now" {
+		t.Fatalf("echo = %+v, want the sent text", got)
+	}
+	app.watching.Wait()
+	if _, ok := app.echo[key]; ok {
+		t.Fatal("the echo stayed after the transcript had the message")
+	}
+}
+
 func TestSendAddsTheTurnAndItsCost(t *testing.T) {
 	app := New(newFakeSource(t))
 	key := app.selected
