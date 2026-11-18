@@ -26,7 +26,7 @@ func ServeIfRequested(open func(context.Context, string) (store.Store, error)) {
 	_ = fs.Parse(os.Args[2:])
 	cfg, err := config.Load(*path)
 	if err == nil {
-		opts := daemon.Options{Config: cfg, StateDir: *root, Log: os.Stderr}
+		opts := daemon.Options{Config: cfg, ConfigPath: *path, StateDir: *root, Log: os.Stderr}
 		if open != nil && cfg.Database.URL != "" {
 			opts.Open = func(ctx context.Context) (store.Sink, error) { return open(ctx, cfg.Database.URL) }
 		} else {

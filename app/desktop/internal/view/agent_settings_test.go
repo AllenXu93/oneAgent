@@ -89,7 +89,7 @@ func TestSettingsAgentDefaultsAndSkillsRender(t *testing.T) {
 		},
 		skillOpen: map[string]bool{"all/mac/codex/review": true},
 	}
-	for _, tab := range []int{2, 3} {
+	for _, tab := range []int{3, 4} {
 		app.settings.tab = tab
 		for _, width := range []int{760, 1120} {
 			img := ui.Render(app.View, width, 760, 1)

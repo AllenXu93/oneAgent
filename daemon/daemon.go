@@ -42,6 +42,9 @@ const (
 // Options configures a daemon.
 type Options struct {
 	Config config.Config
+	// ConfigPath is the file Config was read from. The settings page writes
+	// the [remote] section back here. Empty means the default location.
+	ConfigPath string
 	// StateDir is the state directory. Empty means the default one.
 	StateDir string
 	// Open connects the Sink that receives the collected sessions. It is called again
@@ -61,6 +64,7 @@ type Options struct {
 type daemon struct {
 	watchMu  sync.Mutex
 	cfg      config.Config
+	cfgPath  string
 	root     string
 	db       *local.Store
 	sessions *session.Manager
@@ -95,7 +99,7 @@ func Run(ctx context.Context, opts Options) error {
 	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil)
 	firstCollect := make(chan struct{})
 	service := newConversations(d.sessions, d.db)
-	fleetService := newFleet(d.cfg, d.sessions, d.db, service)
+	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
 	fleetService.refresh = d.refreshMachine
 	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect)
 	if err != nil {
@@ -168,8 +172,13 @@ func Local(ctx context.Context, opts Options) (*local.Store, error) {
 }
 
 func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon {
+	cfgPath := opts.ConfigPath
+	if cfgPath == "" {
+		cfgPath, _ = config.DefaultPath()
+	}
 	d := &daemon{
-		cfg: opts.Config, root: sessions.Root(), db: db, sessions: sessions, open: opts.Open, log: opts.Log,
+		cfg: opts.Config, cfgPath: cfgPath, root: sessions.Root(), db: db, sessions: sessions,
+		open: opts.Open, log: opts.Log,
 		reparse: opts.Reparse, managed: map[local.Key][2]string{}, retryMin: retryMin, retryMax: retryMax,
 	}
 	if d.log == nil {

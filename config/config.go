@@ -35,6 +35,10 @@ type Config struct {
 	Remote struct {
 		// AcceptCommands lets anyone with database access start agents here.
 		AcceptCommands bool `toml:"accept_commands"`
+		// Enabled turns the gateway connection off while keeping URL and Token,
+		// so the desktop can switch remote mode back on without the token again.
+		// Nil means on when URL is set, so an older config keeps working.
+		Enabled *bool `toml:"enabled"`
 		// URL, Token and CA configure a client of another machine's gateway,
 		// such as the desktop's. They replace direct database access; when URL
 		// is set the client reads and controls sessions through the gateway.
@@ -106,6 +110,25 @@ func (c Config) CheckGateway() error {
 	return nil
 }
 
+// RemoteEnabled reports whether this machine should talk to a gateway. A
+// config that predates [remote].enabled is on when it names a URL.
+func (c Config) RemoteEnabled() bool {
+	return c.Remote.URL != "" && (c.Remote.Enabled == nil || *c.Remote.Enabled)
+}
+
+// DefaultPath is the configuration file Load reads when given an empty path.
+func DefaultPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		base = filepath.Join(home, ".config")
+	}
+	return filepath.Join(base, "oneagent", "config.toml"), nil
+}
+
 // Load reads path, or the default location when path is empty.
 func Load(path string) (Config, error) {
 	var cfg Config
@@ -115,11 +138,9 @@ func Load(path string) (Config, error) {
 	}
 	explicit := path != ""
 	if !explicit {
-		base := os.Getenv("XDG_CONFIG_HOME")
-		if base == "" {
-			base = filepath.Join(home, ".config")
+		if path, err = DefaultPath(); err != nil {
+			return cfg, err
 		}
-		path = filepath.Join(base, "oneagent", "config.toml")
 	}
 	if _, err = toml.DecodeFile(path, &cfg); err != nil && (explicit || !errors.Is(err, os.ErrNotExist)) {
 		return cfg, err
@@ -155,6 +176,186 @@ func Load(path string) (Config, error) {
 	cfg.Upload.CA = expand(cfg.Upload.CA, home)
 	cfg.Remote.CA = expand(cfg.Remote.CA, home)
 	return cfg, nil
+}
+
+// RemoteFile is the [remote] section as a settings page writes it. An empty
+// URL writes only the switch, since there is no server for a token to belong
+// to.
+type RemoteFile struct {
+	Enabled bool
+	URL     string
+	Token   string
+	CA      string
+}
+
+// SaveRemote writes the [remote] section of the config at path, keeping the
+// rest of the file and the section's other keys. An empty path means the
+// default file. The file is created when missing and written owner-only,
+// because the section holds a gateway token.
+func SaveRemote(path string, r RemoteFile) error {
+	if path == "" {
+		var err error
+		if path, err = DefaultPath(); err != nil {
+			return err
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	lines := setRemoteSection(splitLines(string(data)), r)
+	body := strings.Join(lines, "\n")
+	if body != "" {
+		body += "\n"
+	}
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.toml")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err = tmp.WriteString(body); err == nil {
+		err = tmp.Close()
+	} else {
+		_ = tmp.Close()
+	}
+	if err == nil {
+		err = os.Rename(name, path)
+	}
+	if err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+// splitLines splits a file into lines without keeping the final empty line, so
+// joining them again does not add a blank line.
+func splitLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
+
+// setRemoteSection replaces the keys SaveRemote owns in [remote] and inserts
+// the section at the end when it is missing. Other lines keep their order.
+func setRemoteSection(lines []string, r RemoteFile) []string {
+	values := []string{"enabled = " + boolText(r.Enabled)}
+	if r.URL != "" {
+		values = append(values, "url = "+tomlString(r.URL))
+		if r.Token != "" {
+			values = append(values, "token = "+tomlString(r.Token))
+		}
+		if r.CA != "" {
+			values = append(values, "ca = "+tomlString(r.CA))
+		}
+	}
+
+	start := -1
+	for i, line := range lines {
+		if isTable(line, "remote") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "[remote]")
+		return append(lines, values...)
+	}
+
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "[") {
+			end = i
+			break
+		}
+	}
+	out := make([]string, 0, len(lines)+len(values))
+	out = append(out, lines[:start+1]...)
+	out = append(out, values...)
+	for _, line := range lines[start+1 : end] {
+		if isRemoteKey(line) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return append(out, lines[end:]...)
+}
+
+// isRemoteKey reports whether line assigns one of the keys SaveRemote owns.
+// A commented-out assignment is left alone.
+func isRemoteKey(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return false
+	}
+	key, _, ok := strings.Cut(trimmed, "=")
+	if !ok {
+		return false
+	}
+	switch strings.TrimSpace(key) {
+	case "enabled", "url", "token", "ca":
+		return true
+	}
+	return false
+}
+
+// isTable reports whether line opens the table named name, with or without a
+// trailing comment.
+func isTable(line, name string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "[[") {
+		return false
+	}
+	close := strings.Index(trimmed, "]")
+	if close < 0 || strings.TrimSpace(trimmed[1:close]) != name {
+		return false
+	}
+	rest := strings.TrimSpace(trimmed[close+1:])
+	return rest == "" || strings.HasPrefix(rest, "#")
+}
+
+func boolText(on bool) string {
+	if on {
+		return "true"
+	}
+	return "false"
+}
+
+// tomlString quotes a basic-string value. A URL or token is normally plain
+// ASCII; the escapes cover the rest without leaving the TOML syntax.
+func tomlString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // checkBins requires each [bin] entry to be a bare command name, an absolute path, or

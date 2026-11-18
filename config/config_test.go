@@ -85,3 +85,95 @@ func TestMissingDefaultFileMeansDefaults(t *testing.T) {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }
+
+func TestSaveRemoteKeepsTheRestOfTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := "machine = \"x\"\n\n[bin]\nclaude = \"claude\"\n\n[remote]\naccept_commands = true\nurl = \"https://old.example\"\n\n[collect]\nexclude_dirs = [\"~/private\"]\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := SaveRemote(path, RemoteFile{
+		Enabled: true, URL: "https://new.example", Token: "s3cret", CA: "/tmp/ca.pem",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"[bin]\nclaude = \"claude\"",
+		"[remote]\nenabled = true\nurl = \"https://new.example\"\ntoken = \"s3cret\"\nca = \"/tmp/ca.pem\"\naccept_commands = true",
+		"[collect]\nexclude_dirs",
+	} {
+		if !strings.Contains(string(saved), want) {
+			t.Fatalf("saved config lost %q:\n%s", want, saved)
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0600 {
+		t.Fatalf("mode = %o, want 600", mode)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.RemoteEnabled() || cfg.Remote.URL != "https://new.example" || cfg.Remote.Token != "s3cret" {
+		t.Fatalf("cfg.Remote = %+v", cfg.Remote)
+	}
+}
+
+func TestSaveRemoteAppendsTheSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := SaveRemote(path, RemoteFile{Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(saved), "[remote]\nenabled = false\n"; got != want {
+		t.Fatalf("saved = %q, want %q", got, want)
+	}
+}
+
+// Turning remote mode off keeps the server so it can be turned on again
+// without the token.
+func TestSaveRemoteOffKeepsTheServer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := SaveRemote(path, RemoteFile{Enabled: true, URL: "https://gw.example", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveRemote(path, RemoteFile{Enabled: false, URL: "https://gw.example", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RemoteEnabled() {
+		t.Fatal("remote must be off")
+	}
+	if cfg.Remote.URL != "https://gw.example" || cfg.Remote.Token != "tok" {
+		t.Fatalf("server was lost: %+v", cfg.Remote)
+	}
+}
+
+// A config written before [remote].enabled existed stays on.
+func TestRemoteWithoutEnabledIsOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[remote]\nurl = \"https://gw\"\ntoken = \"t\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.RemoteEnabled() {
+		t.Fatal("a config with a URL and no enabled key must be on")
+	}
+}

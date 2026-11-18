@@ -46,6 +46,8 @@ type daemonAPI interface {
 	RemoveWorkspace(ctx context.Context, name string) error
 	WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error)
 	MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error)
+	RemoteSettings(ctx context.Context) (daemon.RemoteSettings, error)
+	SetRemoteSettings(ctx context.Context, p daemon.RemoteSettingsChange) (daemon.RemoteSettings, error)
 	Close()
 }
 
@@ -591,6 +593,18 @@ func (s *Sessions) WorkspaceGroups(ctx context.Context) ([]WorkspaceGroup, error
 // MergeWorkspaces puts server workspaces with the same git address together.
 func (s *Sessions) MergeWorkspaces(ctx context.Context, ids []string, name string) (WorkspaceGroup, error) {
 	return s.conversations.MergeWorkspaces(ctx, ids, name)
+}
+
+// RemoteSettings reads the daemon's gateway configuration. The token is only
+// reported as set or not.
+func (s *Sessions) RemoteSettings(ctx context.Context) (RemoteSettings, error) {
+	return s.conversations.RemoteSettings(ctx)
+}
+
+// SetRemoteSettings saves the gateway server and turns remote mode on or off.
+// An empty Token keeps the stored one.
+func (s *Sessions) SetRemoteSettings(ctx context.Context, p RemoteSettingsChange) (RemoteSettings, error) {
+	return s.conversations.SetRemoteSettings(ctx, p)
 }
 
 // CreateWorkspace registers path under name.

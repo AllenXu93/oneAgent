@@ -154,7 +154,7 @@ func (f *Fleet) followRemoteRows(ctx context.Context, send func(FleetFeedMessage
 			return ctx.Err()
 		case <-wake:
 		case <-fallback.C:
-			if f.remote != nil && !f.gatewayConnected() {
+			if f.remoteClient() != nil && !f.gatewayConnected() {
 				f.startRemoteRefresh()
 			}
 		}
@@ -186,13 +186,13 @@ func (f *Fleet) remoteFeedRows() ([]FleetRow, string, string) {
 // remoteFeedStatus names where the remote rows come from. An empty status means
 // there is no gateway to name.
 func (f *Fleet) remoteFeedStatus(synced bool, listErr error) (string, string) {
-	if f.cfg.Remote.URL == "" && f.remote == nil && f.remoteErr == nil {
+	if !f.remoteConfigured() {
 		return "", ""
 	}
 	switch {
-	case f.remote == nil && f.remoteErr != nil:
-		return "网关读取失败", f.remoteErr.Error()
-	case f.remote == nil:
+	case f.remoteClient() == nil && f.remoteError() != nil:
+		return "网关读取失败", f.remoteError().Error()
+	case f.remoteClient() == nil:
 		return "未连接网关", "未连接网关"
 	case listErr != nil:
 		return "网关读取失败", listErr.Error()

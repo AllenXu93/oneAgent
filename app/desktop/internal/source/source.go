@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -134,6 +135,22 @@ type Workspace struct {
 // WorkspaceGroup is a server-side workspace: its own ID, and the machine
 // workspaces merged into it.
 type WorkspaceGroup = store.WorkspaceGroup
+
+// RemoteSettings is the daemon's gateway client configuration. The token is
+// reported as set or not, never as a value.
+type RemoteSettings = daemon.RemoteSettings
+
+// RemoteSettingsChange is the settings page's save. An empty Token keeps the
+// stored one.
+type RemoteSettingsChange = daemon.RemoteSettingsChange
+
+// RemoteConfigurer is the part of a source that can read and change the
+// daemon's remote mode. It is optional so a source with no daemon behind it
+// needs no implementation.
+type RemoteConfigurer interface {
+	RemoteSettings(ctx context.Context) (RemoteSettings, error)
+	SetRemoteSettings(ctx context.Context, p RemoteSettingsChange) (RemoteSettings, error)
+}
 
 // UsageOptions narrows a usage report.
 type UsageOptions struct {

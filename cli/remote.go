@@ -31,7 +31,7 @@ import (
 // what it collects to a gateway; [database] opens the shared database directly.
 // Upload wins when both are set, since it needs no database credentials.
 func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Options, error) {
-	o := daemon.Options{Config: cfg, StateDir: opts.state, Log: log}
+	o := daemon.Options{Config: cfg, ConfigPath: opts.config, StateDir: opts.state, Log: log}
 	if cfg.Upload.URL != "" {
 		sink, err := httpsink.Open(httpsink.Options{
 			URL: cfg.Upload.URL, Token: cfg.Upload.Token, CA: cfg.Upload.CA, Machine: cfg.Machine,
