@@ -46,8 +46,16 @@ src/app/settings.tsx    login, gateway, token, sign out
 src/lib/api.ts          gateway JSON types and fetch wrapper
 src/lib/auth.tsx        auth state; token in SecureStore
 src/lib/theme.ts        desktop enconvo palette
-src/components/         rows, event rendering, markdown, composer, sheets
+src/lib/turns.ts        groups events into turns and picks what the fold holds
+src/components/         turn rendering, markdown, composer, sheets
 ```
+
+The transcript reads one turn at a time, as the desktop does: the prompts and
+the answer stay visible, and the thinking, tool calls and intermediate replies
+fold into one line ("用时 …" / "运行步骤") that opens into an activity log, with
+a 收起 button at its foot. Opening the list near its top asks the gateway for a
+larger window (200 → 400 → … → 4000 stored events), so scrolling back reaches
+older turns without losing the position on screen.
 
 The token lives in the iOS Keychain via `expo-secure-store`, never in plain
 storage. Agent markdown is rendered to native Text nodes, so no HTML sanitizer

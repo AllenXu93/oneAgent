@@ -1,0 +1,298 @@
+import type { TranscriptEvent } from './api'
+
+// A transcript is read one turn at a time, the way the desktop does it: a turn
+// is one prompt and everything the agent did for it. The messages stay visible;
+// the work between them — thinking, tools, notices, intermediate replies —
+// folds into one line the user can open.
+
+export type ToolStatus = 'ok' | 'failed' | 'pending'
+
+export interface TurnTool {
+  callId: string
+  name: string
+  kind?: string
+  summary?: string
+  command?: string
+  path?: string
+  pattern?: string
+  oldText?: string
+  newText?: string
+  input?: unknown
+  output?: string
+  outputBytes?: number
+  status: ToolStatus
+}
+
+export type TurnBlockKind = 'user' | 'assistant' | 'thinking' | 'tool' | 'notice' | 'error'
+
+export interface TurnBlock {
+  kind: TurnBlockKind
+  time: string
+  text?: string
+  tool?: TurnTool
+}
+
+export interface Turn {
+  /** Stable across windows and pushes, so a row keeps its open state. */
+  key: string
+  /** The events this turn was built from, for reuse across pushes. */
+  events: TranscriptEvent[]
+  blocks: TurnBlock[]
+  running: boolean
+  started: string
+  finished: string
+}
+
+function statusOf(text?: string): ToolStatus {
+  switch (text) {
+    case 'failed':
+      return 'failed'
+    case 'pending':
+      return 'pending'
+    default:
+      return 'ok'
+  }
+}
+
+// toolFromUse reads what a CLI's tool_use event canonicalized: the category,
+// the one-line summary and the arguments, so no per-CLI table lives here.
+function toolFromUse(event: TranscriptEvent): TurnTool {
+  return {
+    callId: event.call_id ?? '',
+    name: event.tool ?? 'tool',
+    kind: event.kind,
+    summary: event.summary,
+    command: event.command,
+    path: event.path,
+    pattern: event.pattern,
+    oldText: event.old_text,
+    newText: event.new_text,
+    input: event.input,
+    status: 'pending',
+  }
+}
+
+// blockOf turns one stored event into a block. The default view already joined
+// a call with its result into a "tool" event; the full view has the two apart,
+// and the result fills the call's block by call id.
+function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlock | null {
+  const time = event.ts
+  switch (event.type) {
+    case 'user':
+      if (!event.text || !event.text.trim()) return null
+      return { kind: 'user', time, text: event.text }
+
+    case 'assistant':
+      if (!event.text || !event.text.trim()) return null
+      return { kind: 'assistant', time, text: event.text }
+
+    case 'thinking':
+      if (!event.text || !event.text.trim()) return null
+      return { kind: 'thinking', time, text: event.text }
+
+    case 'tool': {
+      // The projected view keeps the payload only when the call failed.
+      return {
+        kind: 'tool',
+        time,
+        tool: {
+          callId: event.call_id ?? '',
+          name: event.tool ?? 'tool',
+          kind: event.kind,
+          summary: event.summary,
+          output: event.output,
+          outputBytes: event.output_bytes,
+          status: statusOf(event.text),
+        },
+      }
+    }
+
+    case 'tool_use': {
+      const block: TurnBlock = { kind: 'tool', time, tool: toolFromUse(event) }
+      if (block.tool?.callId) tools.set(block.tool.callId, block)
+      return block
+    }
+
+    case 'tool_result': {
+      const callId = event.call_id ?? ''
+      let block = callId ? tools.get(callId) : undefined
+      if (block?.tool) {
+        block.tool.status = event.is_error ? 'failed' : 'ok'
+        block.tool.output = event.output
+        block.tool.outputBytes = event.output_bytes
+        if (!block.tool.name && event.tool) block.tool.name = event.tool
+        return null // the call's own block carries the result
+      }
+      // The call was on an earlier page, or the CLI gave no call id.
+      block = {
+        kind: 'tool',
+        time,
+        tool: {
+          callId,
+          name: event.tool ?? 'tool',
+          kind: event.kind,
+          summary: event.summary,
+          output: event.output,
+          outputBytes: event.output_bytes,
+          status: event.is_error ? 'failed' : 'ok',
+        },
+      }
+      return block
+    }
+
+    case 'notice':
+    case 'input_request':
+      if (!event.text || !event.text.trim()) return null
+      return { kind: 'notice', time, text: event.text }
+
+    case 'error':
+      if (!event.text) return null
+      return { kind: 'error', time, text: event.text }
+
+    case 'usage':
+      return null
+
+    default:
+      if (!event.text) return null
+      return { kind: 'notice', time, text: event.text }
+  }
+}
+
+/** sameEvents reports whether two turns hold the same event objects. */
+export function sameEvents(a: TranscriptEvent[], b: TranscriptEvent[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/** live reports whether a session is working on its newest turn. */
+export function isLiveStatus(status?: string): boolean {
+  return status === 'in_progress' || status === 'held'
+}
+
+/**
+ * buildTurns groups a transcript into turns. `live` is the session's status:
+ * only the newest turn is running, so only it keeps its replies visible and
+ * its fold at the bottom.
+ */
+export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
+  const keys: string[] = []
+  const grouped = new Map<string, TranscriptEvent[]>()
+  for (const event of events) {
+    const key = event.turn_id
+      ? `id:${event.turn_id}`
+      : `n:${event.turn ?? 0}`
+    let list = grouped.get(key)
+    if (!list) {
+      list = []
+      grouped.set(key, list)
+      keys.push(key)
+    }
+    list.push(event)
+  }
+
+  const turns: Turn[] = []
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]
+    const list = grouped.get(key) ?? []
+    const running = isLiveStatus(live) && index === keys.length - 1
+    const tools = new Map<string, TurnBlock>()
+    const blocks: TurnBlock[] = []
+    for (const event of list) {
+      const block = blockOf(event, tools)
+      if (block) blocks.push(block)
+    }
+    turns.push({
+      key,
+      events: list,
+      blocks,
+      running,
+      started: blocks[0]?.time ?? list[0]?.ts ?? '',
+      finished: blocks[blocks.length - 1]?.time ?? list[list.length - 1]?.ts ?? '',
+    })
+  }
+  return turns
+}
+
+/**
+ * turnParts splits a turn's blocks the way the desktop folds it: the prompts,
+ * errors and the answer stay; the thinking, tools, notices and — once the turn
+ * has ended — the replies before the final one fold away.
+ */
+export function turnParts(turn: Turn): {
+  hidden: TurnBlock[]
+  visible: Set<TurnBlock>
+  final?: TurnBlock
+} {
+  let final: TurnBlock | undefined
+  if (!turn.running) {
+    for (let i = turn.blocks.length - 1; i >= 0; i--) {
+      if (turn.blocks[i].kind === 'assistant') {
+        final = turn.blocks[i]
+        break
+      }
+    }
+  }
+  const hidden: TurnBlock[] = []
+  const visible = new Set<TurnBlock>()
+  for (const block of turn.blocks) {
+    switch (block.kind) {
+      case 'user':
+      case 'error':
+        visible.add(block)
+        break
+      case 'assistant':
+        if (turn.running || block === final) visible.add(block)
+        else hidden.push(block)
+        break
+      default:
+        hidden.push(block)
+    }
+  }
+  return { hidden, visible, final }
+}
+
+/**
+ * traceAt is where the fold line sits: a running turn keeps it under the work
+ * that is still arriving, and a finished one puts it where the work began,
+ * above the answer.
+ */
+export function traceAt(turn: Turn, hidden: TurnBlock[], final?: TurnBlock): number {
+  if (turn.running) {
+    let at = hidden.length > 0 ? turn.blocks.indexOf(hidden[hidden.length - 1]) + 1 : 0
+    if (at === 0) at = turn.blocks.length
+    return at
+  }
+  if (hidden.length > 0) return turn.blocks.indexOf(hidden[0])
+  if (final) return turn.blocks.indexOf(final)
+  return turn.blocks.length
+}
+
+// elapsedLabel reads a duration the way the desktop does, and says nothing
+// below a second so a quick turn does not carry a meaningless time.
+export function elapsedLabel(started: string, finished: string, running: boolean): string {
+  if (!started) return ''
+  const start = Date.parse(started)
+  let end = Date.parse(finished)
+  if (running) end = Date.now()
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return ''
+  const total = Math.round((end - start) / 1000)
+  if (total < 1) return ''
+  if (total < 60) return `${total} 秒`
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  if (total < 3600) return seconds ? `${minutes} 分钟 ${seconds} 秒` : `${minutes} 分钟`
+  const hours = Math.floor(total / 3600)
+  const rest = Math.floor((total % 3600) / 60)
+  return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`
+}
+
+// oneLine flattens text to a single line for a fold row.
+export function oneLine(text: string | undefined, max: number): string {
+  if (!text) return ''
+  const flat = text.replace(/\s+/g, ' ').trim()
+  const chars = Array.from(flat)
+  return chars.length <= max ? flat : chars.slice(0, max).join('') + '…'
+}
