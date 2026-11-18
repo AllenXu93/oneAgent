@@ -6,6 +6,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -54,6 +55,10 @@ interface Echo {
   id: number
   text: string
   at: string
+  // The newest event the transcript had when this message was sent. A real
+  // event at or after it is the one this echo was waiting for, so matching
+  // stays off the phone's clock, which may differ from the machine's.
+  after: string
 }
 
 // Queued is a message waiting behind the running turn. The turn ID is what
@@ -66,6 +71,8 @@ interface Queued {
 
 function throughOf(events: TranscriptEvent[], fallback?: string): string {
   let at = Date.parse(fallback ?? '')
+  // Without a fallback the first event must still be able to win.
+  if (!Number.isFinite(at)) at = 0
   for (const event of events) {
     const ts = Date.parse(event.ts)
     if (Number.isFinite(ts) && ts > at) at = ts
@@ -74,8 +81,8 @@ function throughOf(events: TranscriptEvent[], fallback?: string): string {
 }
 
 // settleEchoes drops the echoes whose real events have arrived. Matching by
-// text is enough because only events at or after the send can settle it; an
-// identical older message must not.
+// text is enough because only events at or after the transcript's position at
+// send time can settle it; an identical older message must not.
 function settleEchoes(
   state: { session: string; items: Echo[] },
   session: string,
@@ -85,13 +92,14 @@ function settleEchoes(
   if (!state.items.length || !events.length) return state
   const used = new Set<number>()
   const kept = state.items.filter((echo) => {
-    const from = Date.parse(echo.at) - 5000
+    const from = Date.parse(echo.after)
+    const bounded = Number.isFinite(from)
     const index = events.findIndex(
       (event, i) =>
         !used.has(i) &&
         event.type === 'user' &&
         event.text === echo.text &&
-        Date.parse(event.ts) >= from,
+        (!bounded || Date.parse(event.ts) >= from),
     )
     if (index < 0) return true
     used.add(index)
@@ -147,6 +155,10 @@ export default function SessionScreen() {
     items: [],
   })
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  // The socket is the live path. After a moment without it the status line
+  // would look frozen, so the screen names the reconnection.
+  const [reconnecting, setReconnecting] = useState(false)
   const [error, setError] = useState('')
   const [sendError, setSendError] = useState('')
   const [notice, setNotice] = useState('')
@@ -239,6 +251,14 @@ export default function SessionScreen() {
     },
   })
 
+  useEffect(() => {
+    // A first connect is not a reconnection; only one that lasts past a
+    // moment is worth naming. The flag is also cleared here, so a screen that
+    // recovers does not keep claiming to be syncing.
+    const timer = setTimeout(() => setReconnecting(!connected && focused), 3000)
+    return () => clearTimeout(timer)
+  }, [connected, focused])
+
   const load = useCallback(
     async (mode: 'initial' | 'silent') => {
       if (!valid || !token) return
@@ -286,6 +306,15 @@ export default function SessionScreen() {
     },
     [valid, gateway, token, ref, view, sessionKey, streamSend, signOut],
   )
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true)
+    try {
+      await load('silent')
+    } finally {
+      setRefreshing(false)
+    }
+  }, [load])
 
   // The chat and tool views are different windows over the same events, so a
   // cursor from one cannot extend the other. Switching asks for a fresh window
@@ -412,7 +441,12 @@ export default function SessionScreen() {
     // Queueing only means something while a turn runs; otherwise the message
     // starts the next turn anyway.
     const useQueue = queue && managed && running
-    const echo: Echo = { id: nextEcho.current++, text, at: new Date().toISOString() }
+    const echo: Echo = {
+      id: nextEcho.current++,
+      text,
+      at: new Date().toISOString(),
+      after: throughOf(transcriptRef.current?.events ?? []),
+    }
     setEchoes((current) => ({
       session: sessionKey,
       items: [...(current.session === sessionKey ? current.items : []), echo],
@@ -644,6 +678,9 @@ export default function SessionScreen() {
           ) : (
             <View style={{ flex: 1 }} />
           )}
+          {reconnecting && !connected ? (
+            <Text style={[styles.sync, { color: c.muted }]}>同步中…</Text>
+          ) : null}
           <Segmented
             value={view}
             onChange={setView}
@@ -690,6 +727,13 @@ export default function SessionScreen() {
               }
               ListFooterComponent={<UsageFooter events={transcript?.events ?? []} />}
               contentContainerStyle={styles.listContent}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={() => void refresh()}
+                  tintColor={c.muted}
+                />
+              }
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
               onLayout={() => {
@@ -906,6 +950,9 @@ const styles = StyleSheet.create({
   },
   statusText: {
     fontSize: 12,
+  },
+  sync: {
+    fontSize: 10.5,
   },
   cwd: {
     flex: 1,

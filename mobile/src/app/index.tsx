@@ -73,6 +73,9 @@ export default function SessionListScreen() {
 
   const [sessions, setSessions] = useState<Session[]>([])
   const [groups, setGroups] = useState<WorkspaceGroup[]>([])
+  // The list is capped at the newest rows; total says how many exist, so the
+  // screen can admit that older ones are not shown.
+  const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
@@ -109,6 +112,7 @@ export default function SessionListScreen() {
         ])
         if (mine !== seq.current) return
         setSessions(data.sessions)
+        setTotal(data.total ?? data.sessions.length)
         setGroups(workspaceGroups)
         setNow(Date.now())
         setError('')
@@ -152,11 +156,13 @@ export default function SessionListScreen() {
           // removed while this screen was away.
           const rows = message.upsert ?? []
           setSessions(rows)
+          setTotal(message.total ?? rows.length)
           void initializeRead(rows, Date.now()).then((next) => {
             if (next) setRead(next)
           })
         } else {
           setSessions((current) => applySessions(current, message))
+          if (typeof message.total === 'number') setTotal(message.total)
         }
         setNow(Date.now())
         setError('')
@@ -289,9 +295,7 @@ export default function SessionListScreen() {
     }
   }, [mode, groups, filtered, expanded])
 
-  if (!token) return <Redirect href="/settings" />
-
-  const open = (session: Session) =>
+  const open = useCallback((session: Session) => {
     router.push({
       pathname: '/session',
       params: {
@@ -301,6 +305,9 @@ export default function SessionListScreen() {
         title: title(session),
       },
     })
+  }, [])
+
+  if (!token) return <Redirect href="/settings" />
 
   const filtering =
     query.trim() !== '' ||
@@ -445,8 +452,8 @@ export default function SessionListScreen() {
               depth={item.depth}
               unread={unread.has(sessionKey(item.session))}
               followed={followed.has(sessionKey(item.session))}
-              onFollow={() => toggleFollow(item.session!)}
-              onPress={() => open(item.session!)}
+              onFollow={toggleFollow}
+              onPress={open}
             />
           ) : null
         }
@@ -483,6 +490,13 @@ export default function SessionListScreen() {
                     : '还没有会话'}
             </Text>
           )
+        }
+        ListFooterComponent={
+          total > sessions.length ? (
+            <Text style={[styles.more, { color: c.muted }]}>
+              仅显示最近 {sessions.length} 条，共 {total} 条
+            </Text>
+          ) : undefined
         }
         refreshControl={
           <RefreshControl
@@ -748,6 +762,11 @@ const styles = StyleSheet.create({
   emptyText: {
     fontSize: 13,
     textAlign: 'center',
+  },
+  more: {
+    fontSize: 11,
+    textAlign: 'center',
+    paddingTop: 18,
   },
   retry: {
     borderWidth: StyleSheet.hairlineWidth,
