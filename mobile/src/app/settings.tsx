@@ -313,7 +313,9 @@ function SignedIn({
               backgroundColor: c.success,
             }}
           />
-          <Text style={{ color: c.text, fontSize: 15, fontWeight: '600' }}>已连接</Text>
+          {/* The token is stored; the panels below say whether the gateway
+              actually answers. */}
+          <Text style={{ color: c.text, fontSize: 15, fontWeight: '600' }}>已登录</Text>
         </View>
         <Text style={{ color: c.muted, fontSize: 12, marginTop: 6 }} numberOfLines={1}>
           {gateway}

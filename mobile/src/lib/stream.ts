@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AppState, type AppStateStatus } from 'react-native'
 
 import type { Session, Transcript, TranscriptEvent, TranscriptView } from './api'
 import { refOf } from './api'
@@ -155,9 +156,18 @@ export function useGatewayStream(
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let attempts = 0
+    // iOS suspends a backgrounded socket without closing it. Closing it here
+    // makes the resume path explicit: the screen reconnects and asks for what
+    // it missed instead of trusting a socket that may never speak again.
+    let active = AppState.currentState === 'active'
 
     const connect = () => {
-      if (stopped) return
+      if (stopped || !active) return
+      if (socketRef.current && socketRef.current.readyState <= WebSocket.OPEN) return
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
       let socket: WebSocket
       try {
         socket = new Socket(streamUrl(gateway), null, {
@@ -196,15 +206,35 @@ export function useGatewayStream(
     }
 
     const schedule = () => {
-      if (stopped) return
+      if (stopped || !active) return
       const wait = Math.min(15_000, 1_000 * 2 ** attempts)
       attempts = Math.min(attempts + 1, 4)
       timer = setTimeout(connect, wait)
     }
 
+    const onAppState = (next: AppStateStatus) => {
+      const nowActive = next === 'active'
+      if (nowActive === active) return
+      active = nowActive
+      if (!active) {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        socketRef.current?.close()
+        return
+      }
+      // Back in front: reconnect at once, and let onOpen resubscribe from the
+      // cursor this screen kept.
+      attempts = 0
+      connect()
+    }
+    const subscription = AppState.addEventListener('change', onAppState)
+
     connect()
     return () => {
       stopped = true
+      subscription.remove()
       if (timer) clearTimeout(timer)
       socketRef.current?.close()
       socketRef.current = null

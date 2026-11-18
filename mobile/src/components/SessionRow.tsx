@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { Star } from 'lucide-react-native'
 
@@ -6,7 +7,10 @@ import { isLive, relative, statusLabel, statusTone, title } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { StatusDot, toneColor } from './StatusDot'
 
-export function SessionRow({
+// The callbacks take the row instead of closing over it, so the list can pass
+// one stable pair and leave unchanged rows alone when a push or the clock
+// re-renders the screen.
+export const SessionRow = memo(function SessionRow({
   session,
   followed,
   unread,
@@ -20,8 +24,8 @@ export function SessionRow({
   unread?: boolean
   /** Nesting under a workspace or directory row. */
   depth?: number
-  onFollow?: () => void
-  onPress: () => void
+  onFollow?: (session: Session) => void
+  onPress: (session: Session) => void
 }) {
   const { c } = useTheme()
   const tone = statusTone(session)
@@ -32,7 +36,7 @@ export function SessionRow({
 
   return (
     <Pressable
-      onPress={onPress}
+      onPress={() => onPress(session)}
       style={({ pressed }) => [
         styles.row,
         { paddingLeft: 16 + depth * 14, backgroundColor: pressed ? c.hover : 'transparent' },
@@ -65,7 +69,7 @@ export function SessionRow({
       </View>
       {onFollow ? (
         <Pressable
-          onPress={onFollow}
+          onPress={() => onFollow(session)}
           hitSlop={10}
           accessibilityRole="button"
           accessibilityLabel={followed ? '取消关注' : '关注'}
@@ -81,7 +85,7 @@ export function SessionRow({
       ) : null}
     </Pressable>
   )
-}
+})
 
 const styles = StyleSheet.create({
   row: {

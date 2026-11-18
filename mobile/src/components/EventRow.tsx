@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { ChevronRight, Clock, TriangleAlert } from 'lucide-react-native'
 
@@ -99,7 +99,9 @@ function Block({ label, text }: { label?: string; text: string }) {
   )
 }
 
-export function EventRow({ event }: { event: TranscriptEvent }) {
+// A push replaces one event at a time, so the rows above it can keep their
+// props and skip the re-render, including the markdown parse behind them.
+export const EventRow = memo(function EventRow({ event }: { event: TranscriptEvent }) {
   const { c } = useTheme()
 
   switch (event.type) {
@@ -212,7 +214,7 @@ export function EventRow({ event }: { event: TranscriptEvent }) {
         </View>
       )
   }
-}
+})
 
 export function UsageFooter({ events }: { events: TranscriptEvent[] }) {
   const { c } = useTheme()
