@@ -902,12 +902,11 @@ func (a *App) settingsAgents(c *ui.Context) {
 						ui.Text(c, shortPath(e.Path)).FontSize(10.5).TextColor(t.TextMuted).
 							SingleLine().Tooltip(e.Path)
 					}
-					details := make([]string, 0, 3)
+					// The default model is the picker below, so this line only
+					// names what the CLI reported.
+					details := make([]string, 0, 2)
 					if len(e.Models) > 0 {
 						details = append(details, "模型: "+strings.Join(e.Models, ", "))
-					}
-					if e.DefaultModel != "" {
-						details = append(details, "默认: "+e.DefaultModel)
 					}
 					if len(e.Efforts) > 0 {
 						details = append(details, "思考: "+strings.Join(e.Efforts, ", "))
@@ -920,14 +919,6 @@ func (a *App) settingsAgents(c *ui.Context) {
 					}
 					if e.Installed {
 						a.settingsAgentDefaults(c, m.Name, e)
-					}
-					if e.Skills == nil {
-						ui.Text(c, "尚未上报 Skill").FontSize(10.5).TextColor(t.TextMuted)
-					} else {
-						ui.Text(c, fmt.Sprintf("Skill · %d", len(e.Skills))).FontSize(11).FontWeight(600)
-						for _, skill := range e.Skills {
-							a.settingsSkillEntry(c, m.Name+"/"+e.ID+"/"+skill.Name, skill)
-						}
 					}
 				})
 			})
