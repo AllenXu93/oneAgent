@@ -87,7 +87,7 @@ func TestSettingsAgentDefaultsAndSkillsRender(t *testing.T) {
 			"mac":   {{ID: "codex", Name: "Codex", Installed: true, Models: []string{"gpt-6.1-sol"}, Efforts: []string{"low", "high"}, Skills: []store.Skill{{Name: "review", Description: "审查代码并验证行为", Path: "/Users/example/.agents/skills/review/SKILL.md", Body: "---\nname: review\n---\n检查改动，验证测试，并说明发现的问题。"}}}},
 			"cloud": {{ID: "claude", Name: "Claude Code", Installed: true, Skills: []store.Skill{{Name: "review", Description: "审查代码", Path: "/home/example/.claude/skills/review/SKILL.md", Body: "检查服务端代码和测试。"}}}},
 		},
-		skillOpen: map[string]bool{"all/mac/codex/review": true},
+		skillOpen: map[string]bool{"review": true},
 	}
 	for _, tab := range []int{3, 4} {
 		app.settings.tab = tab

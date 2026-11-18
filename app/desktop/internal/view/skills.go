@@ -51,13 +51,77 @@ func (a *App) settingsAgentDefaults(c *ui.Context, machine string, e source.Engi
 }
 
 type skillApplication struct {
-	Machine, Agent string
-	Skill          store.Skill
+	Machine, Agent, AgentName string
+	Skill                     store.Skill
 }
 
 type skillGroup struct {
-	Name, Description string
-	Applications      []skillApplication
+	Name         string
+	Description  string
+	Applications []skillApplication
+}
+
+// places folds the copies one skill has into one entry per machine and agent.
+// The same agent can report the same name from two directories; the window
+// names where the skill lives, not every file it found.
+func (g skillGroup) places() []skillApplication {
+	seen := map[string]bool{}
+	out := make([]skillApplication, 0, len(g.Applications))
+	for _, app := range g.Applications {
+		key := app.Machine + "\x00" + app.Agent
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, app)
+	}
+	return out
+}
+
+// paths are the distinct files the skill was read from, in place order.
+func (g skillGroup) paths() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, app := range g.Applications {
+		if app.Skill.Path == "" || seen[app.Skill.Path] {
+			continue
+		}
+		seen[app.Skill.Path] = true
+		out = append(out, app.Skill.Path)
+	}
+	return out
+}
+
+// skillVersion is one copy of a skill's text. Copies that differ are shown
+// apart, since the same name can mean a different prompt on another machine.
+type skillVersion struct {
+	Body string
+	Apps []skillApplication
+}
+
+func (g skillGroup) versions() []skillVersion {
+	var out []skillVersion
+	index := map[string]int{}
+	for _, app := range g.Applications {
+		if i, ok := index[app.Skill.Body]; ok {
+			out[i].Apps = append(out[i].Apps, app)
+			continue
+		}
+		index[app.Skill.Body] = len(out)
+		out = append(out, skillVersion{Body: app.Skill.Body, Apps: []skillApplication{app}})
+	}
+	return out
+}
+
+func (g skillGroup) matches(query string) bool {
+	if query == "" {
+		return true
+	}
+	text := g.Name + " " + g.Description
+	for _, app := range g.Applications {
+		text += " " + app.Machine + " " + app.Agent + " " + app.AgentName + " " + app.Skill.Description + " " + app.Skill.Path
+	}
+	return strings.Contains(strings.ToLower(text), query)
 }
 
 // groupSkills uses the skill's name as identity, retaining every reported copy.
@@ -71,7 +135,9 @@ func groupSkills(agents map[string][]source.EngineInfo) []skillGroup {
 					g = &skillGroup{Name: skill.Name}
 					groups[skill.Name] = g
 				}
-				g.Applications = append(g.Applications, skillApplication{Machine: machine, Agent: agent.ID, Skill: skill})
+				g.Applications = append(g.Applications, skillApplication{
+					Machine: machine, Agent: agent.ID, AgentName: agent.Name, Skill: skill,
+				})
 			}
 		}
 	}
@@ -88,8 +154,8 @@ func groupSkills(agents map[string][]source.EngineInfo) []skillGroup {
 			return a.Skill.Path < b.Skill.Path
 		})
 		for _, app := range g.Applications {
-			if app.Skill.Description != "" {
-				g.Description = app.Skill.Description
+			if d := strings.TrimSpace(app.Skill.Description); d != "" {
+				g.Description = d
 				break
 			}
 		}
@@ -99,77 +165,152 @@ func groupSkills(agents map[string][]source.EngineInfo) []skillGroup {
 	return out
 }
 
-func (a *App) settingsSkills(c *ui.Context) {
-	s, t := a.settings, c.Theme()
-	ui.TextInput(c, &s.skillQuery).Placeholder("搜索 Skill、机器或 Agent").FillWidth()
-	for _, m := range s.machines {
-		if err := s.agentErrs[m.Name]; err != "" {
-			ui.Text(c, m.Name+" · 读取失败: "+err).FontSize(11).TextColor(t.Danger)
-		} else {
-			for _, e := range s.agents[m.Name] {
-				if e.Installed && e.Skills == nil {
-					ui.Text(c, m.Name+" · "+e.Name+" 尚未上报 Skill").FontSize(11).TextColor(t.TextMuted)
-				}
-			}
-		}
+func skillAgentName(app skillApplication) string {
+	if app.AgentName != "" {
+		return app.AgentName
 	}
-	count := 0
-	query := strings.ToLower(strings.TrimSpace(s.skillQuery))
-	for _, g := range groupSkills(s.agents) {
-		search := g.Name + " " + g.Description
-		for _, app := range g.Applications {
-			search += " " + app.Machine + " " + app.Agent + " " + app.Skill.Description
-		}
-		if query != "" && !strings.Contains(strings.ToLower(search), query) {
+	return engineLabel(app.Agent)
+}
+
+func skillPlaces(apps []skillApplication) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, app := range apps {
+		key := app.Machine + "\x00" + app.Agent
+		if seen[key] {
 			continue
 		}
-		count++
-		ui.Column(c).FillWidth().Gap(5).Padding(12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
-			ui.Text(c, g.Name).FontSize(13).FontWeight(600)
-			if g.Description != "" {
-				ui.Text(c, g.Description).FontSize(11).TextColor(t.TextMuted)
-			}
-			bodies := map[string]bool{}
-			for _, app := range g.Applications {
-				bodies[app.Skill.Body] = true
-			}
-			label := fmt.Sprintf("应用于 %d 个机器 / Agent 组合", len(g.Applications))
-			if len(bodies) > 1 {
-				label += fmt.Sprintf(" · %d 个内容版本", len(bodies))
-			}
-			ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted)
-			for _, app := range g.Applications {
-				ui.Text(c, app.Machine+" · "+app.Agent).FontSize(11).FontWeight(600)
-				a.settingsSkillEntry(c, "all/"+app.Machine+"/"+app.Agent+"/"+g.Name, app.Skill)
-			}
-		})
+		seen[key] = true
+		out = append(out, app.Machine+" · "+skillAgentName(app))
 	}
-	if count == 0 && !s.loading {
-		ui.Text(c, "没有匹配的 Skill。").FontSize(11).TextColor(t.TextMuted)
+	return strings.Join(out, "、")
+}
+
+// skillText drops the YAML front matter from the body, which the name and
+// description already show, when there is anything left after it.
+func skillText(body string) string {
+	text := strings.TrimSpace(body)
+	if !strings.HasPrefix(text, "---") {
+		return text
+	}
+	if i := strings.Index(text[3:], "\n---"); i >= 0 {
+		if rest := strings.TrimSpace(text[3+i+4:]); rest != "" {
+			return rest
+		}
+	}
+	return text
+}
+
+func (a *App) settingsSkills(c *ui.Context) {
+	s, t := a.settings, c.Theme()
+	// The magnifier sits inside the field, as the picker's search does.
+	var input ui.Element
+	row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
+		Padding(4, 9).Radius(7).Border(1, t.Border).Background(t.SurfaceHover)
+	row.Children(func() {
+		ui.Icon(c, searchMark).Size(10, 10).TextColor(t.TextMuted)
+		input = ui.TextInput(c, &s.skillQuery).Grow(1).MinWidth(0).
+			Padding(0, 0).Border(0, t.SurfaceHover).Background(t.SurfaceHover).
+			Placeholder("搜索 Skill、机器或 Agent")
+	})
+	if row.Clicked() {
+		input.Focus()
+	}
+	for _, m := range s.machines {
+		if err := s.agentErrs[m.Name]; err != "" {
+			ui.Text(c, m.Name+" · 读取失败: "+err).FontSize(10.5).TextColor(t.Danger).
+				SingleLine().Tooltip(err)
+		}
+	}
+
+	query := strings.ToLower(strings.TrimSpace(s.skillQuery))
+	groups := groupSkills(s.agents)
+	shown := 0
+	for _, g := range groups {
+		if !g.matches(query) {
+			continue
+		}
+		shown++
+		a.settingsSkillCard(c, g)
+	}
+	if !s.loading {
+		switch {
+		case len(groups) == 0:
+			ui.Text(c, "还没有 Skill。Agent 上报后会出现在这里。").FontSize(11.5).TextColor(t.TextMuted)
+		case shown == 0:
+			ui.Text(c, "没有匹配的 Skill。").FontSize(11.5).TextColor(t.TextMuted)
+		}
 	}
 }
 
-func (a *App) settingsSkillEntry(c *ui.Context, key string, skill store.Skill) {
+// settingsSkillCard is one skill and where it lives. The header opens it;
+// the chips name the agents, and the opened part shows the files and text.
+func (a *App) settingsSkillCard(c *ui.Context, g skillGroup) {
 	s, t := a.settings, c.Theme()
-	row := ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center)
-	row.Children(func() {
-		label := "展开"
-		if s.skillOpen[key] {
-			label = "收起"
+	open := s.skillOpen[g.Name]
+	ui.Column(c).FillWidth().Clip().Radius(9).Background(tint(t.Text, 0.03)).Children(func() {
+		head := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(9)
+		if head.Hovered() {
+			head.Background(tint(t.Text, 0.035))
 		}
-		if ui.Button(c, label).Clicked() {
+		head.Children(func() {
+			ui.Icon(c, terminalMark).Size(13, 13).TextColor(t.TextMuted)
+			ui.Column(c).Grow(1).Gap(1).Children(func() {
+				ui.Text(c, g.Name).FontSize(12.5).FontWeight(600).SingleLine()
+				if g.Description != "" {
+					ui.Text(c, g.Description).FontSize(10.5).TextColor(t.TextMuted).
+						SingleLine().Tooltip(g.Description)
+				}
+			})
+			ui.Text(c, fmt.Sprintf("%d 个 Agent", len(g.places()))).FontSize(10.5).TextColor(t.TextMuted)
+			arrow := chevronRightMark
+			if open {
+				arrow = chevronDownMark
+			}
+			ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted)
+		})
+		if head.Clicked() {
 			if s.skillOpen == nil {
 				s.skillOpen = map[string]bool{}
 			}
-			s.skillOpen[key] = !s.skillOpen[key]
+			s.skillOpen[g.Name] = !open
 		}
-		ui.Text(c, skill.Name).FontSize(11)
-		ui.Text(c, shortPath(skill.Path)).FontSize(10).TextColor(t.TextMuted).SingleLine().Tooltip(skill.Path)
+
+		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Padding(0, 12, 10, 12).Children(func() {
+			for _, app := range g.places() {
+				chip := ui.Row(c).Gap(5).AlignItems(ui.Center).
+					Padding(2, 7).Radius(6).Background(tint(t.Text, 0.05))
+				chip.Children(func() {
+					engineAvatar(c, app.Agent, 11)
+					ui.Text(c, app.Machine+" · "+skillAgentName(app)).FontSize(10).TextColor(t.TextMuted)
+				})
+			}
+		})
+
+		if !open {
+			return
+		}
+		ui.Divider(c)
+		ui.Column(c).Padding(12).Gap(8).Children(func() {
+			for _, path := range g.paths() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, fileMark).Size(11, 11).TextColor(t.TextMuted)
+					ui.Text(c, shortPath(path)).FontSize(10.5).TextColor(t.TextMuted).
+						SingleLine().Tooltip(path)
+				})
+			}
+			versions := g.versions()
+			for i, v := range versions {
+				text := skillText(v.Body)
+				if text == "" {
+					continue
+				}
+				if len(versions) > 1 {
+					ui.Text(c, fmt.Sprintf("版本 %d · %s", i+1, skillPlaces(v.Apps))).
+						FontSize(10.5).FontWeight(600).TextColor(t.TextMuted)
+				}
+				ui.Text(c, text).FontSize(11).Selectable().FillWidth()
+			}
+		})
 	})
-	if s.skillOpen[key] {
-		if skill.Description != "" {
-			ui.Text(c, skill.Description).FontSize(11).TextColor(t.TextMuted)
-		}
-		ui.Text(c, skill.Body).FontSize(11).Selectable().FillWidth()
-	}
 }
