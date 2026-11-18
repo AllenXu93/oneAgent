@@ -39,6 +39,17 @@ type settingsState struct {
 	mergeErr  string
 	merging   bool
 
+	// remote is the daemon's gateway configuration. The token is never read
+	// back; remoteToken holds only what the user typed for this save.
+	remote       source.RemoteSettings
+	remoteURL    string
+	remoteToken  string
+	remoteCA     string
+	remoteOn     bool
+	remoteErr    string
+	remoteSaved  bool
+	remoteSaving bool
+
 	machines    []model.Machine
 	agents      map[string][]source.EngineInfo
 	agentErrs   map[string]string
@@ -59,6 +70,7 @@ var settingsSections = []struct {
 	title, hint string
 }{
 	{workspaceMark, "工作空间", "把多台机器上的目录归到一起"},
+	{globeMark, "远程", "网关地址与远程模式"},
 	{machineMark, "机器", "在线状态与这台机器的会话"},
 	{terminalMark, "Agent", "每台机器上的 CLI 与模型"},
 	{terminalMark, "Skill", "按技能汇总机器与 Agent"},
@@ -76,6 +88,7 @@ func (a *App) openSettings() {
 	}
 	a.reloadSettings()
 	a.loadSettingsUsage()
+	a.loadRemoteSettings()
 }
 
 // reloadSettings reads the workspaces, machines and agent catalogs. Machine
@@ -190,6 +203,77 @@ func (a *App) loadSettingsUsage() {
 	}()
 }
 
+// loadRemoteSettings reads the daemon's gateway configuration. The token is
+// only reported as set or not, so the field starts empty and an empty save
+// keeps the stored one.
+func (a *App) loadRemoteSettings() {
+	s := a.settings
+	src, ok := a.src.(source.RemoteConfigurer)
+	if s == nil || !ok {
+		return
+	}
+	go func() {
+		st, err := src.RemoteSettings(context.Background())
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			if err != nil {
+				s.remoteErr = err.Error()
+			} else {
+				s.remoteErr = ""
+				a.applyRemoteSettings(s, st)
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// applyRemoteSettings puts the daemon's answer into the form. The token stays
+// as the user left it, empty after a read and empty after a save.
+func (a *App) applyRemoteSettings(s *settingsState, st source.RemoteSettings) {
+	s.remote = st
+	s.remoteURL, s.remoteCA, s.remoteOn = st.URL, st.CA, st.Enabled
+	s.remoteToken = ""
+}
+
+// saveRemoteSettings writes the form to the daemon, which applies it at once
+// and keeps it in the config file for the next start.
+func (a *App) saveRemoteSettings() {
+	s := a.settings
+	src, ok := a.src.(source.RemoteConfigurer)
+	if s == nil || !ok || s.remoteSaving {
+		return
+	}
+	change := source.RemoteSettingsChange{
+		Enabled: s.remoteOn, URL: s.remoteURL, Token: s.remoteToken, CA: s.remoteCA,
+	}
+	s.remoteSaving, s.remoteErr, s.remoteSaved = true, "", false
+	go func() {
+		st, err := src.SetRemoteSettings(context.Background(), change)
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			s.remoteSaving = false
+			if err != nil {
+				s.remoteErr = err.Error()
+				// The switch shows what the daemon accepted, not what was asked.
+				s.remoteOn = s.remote.Enabled
+			} else {
+				s.remoteErr = ""
+				s.remoteSaved = true
+				a.applyRemoteSettings(s, st)
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
 // settingsSidebar is the window's sidebar while settings are open: the
 // sections replace the session list, so the page beside it has no tabs of its
 // own and the sidebar keeps the place the eye already knows.
@@ -283,10 +367,12 @@ func (a *App) settingsView(c *ui.Context) {
 				case 0:
 					a.settingsWorkspaces(c)
 				case 1:
-					a.settingsMachines(c)
+					a.settingsRemote(c)
 				case 2:
-					a.settingsAgents(c)
+					a.settingsMachines(c)
 				case 3:
+					a.settingsAgents(c)
+				case 4:
 					a.settingsSkills(c)
 				default:
 					a.settingsUsage(c)
@@ -668,6 +754,75 @@ func (a *App) removeSettingsWorkspace(name string) {
 			}
 		})
 	}()
+}
+
+// settingsRemote configures the daemon's gateway client. Turning remote mode
+// off keeps the server and token, so turning it back on needs no retyping.
+func (a *App) settingsRemote(c *ui.Context) {
+	t := c.Theme()
+	s := a.settings
+	if _, ok := a.src.(source.RemoteConfigurer); !ok {
+		ui.Text(c, "当前版本无法设置远程模式。").FontSize(11.5).TextColor(t.TextMuted)
+		return
+	}
+	ui.Text(c, "远程模式通过网关读取其他机器上的会话。关闭后这里只显示本机会话；网关地址和令牌会保留，重新打开即可恢复。").
+		FontSize(11.5).TextColor(t.TextMuted)
+
+	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
+		Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03))
+	row.Children(func() {
+		ui.Icon(c, globeMark).Size(15, 15).TextColor(t.TextMuted)
+		ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Text(c, "远程模式").FontSize(12.5).FontWeight(600)
+			hint := "只显示本机会话"
+			if s.remoteOn {
+				hint = "同时显示网关上的会话"
+			}
+			ui.Text(c, hint).FontSize(10.5).TextColor(t.TextMuted)
+		})
+		if s.remote.Enabled && s.remote.Connected {
+			badge(c, "已连接", t.Success, tint(t.Success, 0.14))
+		}
+		// Flipping the switch takes effect at once; the fields below are saved
+		// with the button.
+		if ui.Switch(c, &s.remoteOn).Changed() {
+			a.saveRemoteSettings()
+		}
+	})
+
+	ui.Text(c, "网关地址").FontSize(11).TextColor(t.TextMuted)
+	ui.TextInput(c, &s.remoteURL).Placeholder("https://gateway.example.com").FillWidth()
+
+	ui.Text(c, "访问令牌").FontSize(11).TextColor(t.TextMuted)
+	token := ui.TextInput(c, &s.remoteToken).FillWidth().Password()
+	if s.remote.TokenSet {
+		token.Placeholder("已保存，留空保持不变")
+	} else {
+		token.Placeholder("网关的访问令牌")
+	}
+
+	ui.Text(c, "CA 证书（可选）").FontSize(11).TextColor(t.TextMuted)
+	ui.TextInput(c, &s.remoteCA).Placeholder("自签证书的 PEM 路径").FillWidth()
+
+	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		label := "保存"
+		if s.remoteSaving {
+			label = "保存中…"
+		}
+		if ui.PrimaryButton(c, label).Clicked() {
+			a.saveRemoteSettings()
+		}
+		if s.remoteSaved {
+			ui.Text(c, "已保存").FontSize(10.5).TextColor(t.Success)
+		}
+		if s.remoteErr != "" {
+			ui.Text(c, s.remoteErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.remoteErr)
+		}
+	})
+	if s.remote.Error != "" && s.remoteErr == "" {
+		ui.Text(c, "网关状态: "+s.remote.Error).FontSize(10.5).TextColor(t.Danger).
+			SingleLine().Tooltip(s.remote.Error)
+	}
 }
 
 func (a *App) settingsMachines(c *ui.Context) {

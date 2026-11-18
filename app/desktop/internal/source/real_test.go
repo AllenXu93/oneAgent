@@ -239,6 +239,12 @@ func (f *fakeDaemon) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, e
 func (f *fakeDaemon) MergeWorkspaces(context.Context, []string, string) (store.WorkspaceGroup, error) {
 	return store.WorkspaceGroup{}, f.err
 }
+func (f *fakeDaemon) RemoteSettings(context.Context) (daemon.RemoteSettings, error) {
+	return daemon.RemoteSettings{}, f.err
+}
+func (f *fakeDaemon) SetRemoteSettings(context.Context, daemon.RemoteSettingsChange) (daemon.RemoteSettings, error) {
+	return daemon.RemoteSettings{}, f.err
+}
 func (f *fakeDaemon) Close() {}
 
 func TestListUsesTheDaemonRowsAndKeys(t *testing.T) {

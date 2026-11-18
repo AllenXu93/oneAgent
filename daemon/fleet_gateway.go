@@ -63,23 +63,37 @@ type remoteWatch struct {
 // dropped connection is remade with a growing wait; the watches are subscribed
 // again, with a fresh window, so nothing is lost across the gap.
 func (f *Fleet) watchGateway(ctx context.Context) {
-	if f.remote == nil {
-		return
-	}
 	var backoff time.Duration
 	for ctx.Err() == nil {
+		backend := f.remoteClient()
+		if backend == nil {
+			// Remote mode is off; wait for the settings page to turn it on.
+			if !f.waitGatewayChange(ctx) {
+				return
+			}
+			backoff = 0
+			continue
+		}
+		gen := f.remoteGeneration()
 		started := time.Now()
-		err := f.streamGateway(ctx)
+		err := f.streamGateway(ctx, backend)
 		if ctx.Err() != nil {
 			return
 		}
 		if errors.Is(err, errNoGatewayStream) {
-			return
+			if !f.waitGatewayChange(ctx) {
+				return
+			}
+			continue
 		}
-		f.remoteMu.Lock()
-		f.remoteListErr = err
-		f.remoteMu.Unlock()
-		f.remoteFeed.wake()
+		// A failure from the connection this server was replaced under says
+		// nothing about the new one.
+		if f.remoteGeneration() == gen {
+			f.remoteMu.Lock()
+			f.remoteListErr = err
+			f.remoteMu.Unlock()
+			f.remoteFeed.wake()
+		}
 
 		if time.Since(started) > 30*time.Second {
 			backoff = 0
@@ -94,17 +108,21 @@ func (f *Fleet) watchGateway(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-f.gwWake:
+			// The settings page changed the server; reconnect at once.
+			timer.Stop()
+			backoff = 0
 		case <-timer.C:
 		}
 	}
 }
 
-func (f *Fleet) streamGateway(ctx context.Context) error {
-	backend, ok := f.remote.(streamBackend)
+func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend) error {
+	stream, ok := backend.(streamBackend)
 	if !ok {
 		return errNoGatewayStream
 	}
-	conn, err := backend.Stream(ctx)
+	conn, err := stream.Stream(ctx)
 	if err != nil {
 		return err
 	}
@@ -131,7 +149,7 @@ func (f *Fleet) streamGateway(ctx context.Context) error {
 	}
 	// The server workspaces name the groups remote rows belong to. They change
 	// rarely, so one read per connection is enough.
-	go f.refreshWorkspaceGroups(ctx)
+	go f.refreshWorkspaceGroups(ctx, backend)
 
 	for {
 		msg, err := conn.Receive(ctx)
@@ -402,8 +420,8 @@ func (f *Fleet) followRemote(ctx context.Context, p ConversationFollow, r fleetR
 // refreshWorkspaceGroups reads the server workspaces once per connection. A
 // failed read is not worth reporting: the rows keep their machine workspace
 // names until the next connection.
-func (f *Fleet) refreshWorkspaceGroups(ctx context.Context) {
-	backend, ok := f.remote.(workspaceBackend)
+func (f *Fleet) refreshWorkspaceGroups(ctx context.Context, client fleetBackend) {
+	backend, ok := client.(workspaceBackend)
 	if !ok {
 		return
 	}

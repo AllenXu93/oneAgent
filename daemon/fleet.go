@@ -42,11 +42,27 @@ const activityLookback = 32 * 24 * time.Hour
 // through the gateway, so clients never open SQLite or Postgres themselves.
 type Fleet struct {
 	cfg           config.Config
+	cfgPath       string
 	manager       *session.Manager
 	db            *local.Store
 	conversations *Conversations
-	remote        fleetBackend
-	remoteErr     error
+	// remote is the gateway client, nil when remote mode is off or the client
+	// could not be opened. remoteCfgMu guards it and the settings it came from,
+	// since the settings page can replace them while the daemon runs.
+	remoteCfgMu sync.RWMutex
+	remote      fleetBackend
+	remoteErr   error
+	remoteOn    bool
+	remoteURL   string
+	remoteToken string
+	remoteCA    string
+	// remoteGen changes whenever remote mode is reconfigured, so a fetch that
+	// was already in flight does not repopulate rows for the old server.
+	remoteGen int
+	// remoteSaveMu serializes saves from the settings page.
+	remoteSaveMu sync.Mutex
+	// gwWake wakes watchGateway when remote mode or its server changed.
+	gwWake chan struct{}
 	// refresh reports the machine again after a workspace changed, so a new
 	// registry reaches the server without waiting for the next timed report.
 	refresh func(context.Context) error
@@ -247,14 +263,17 @@ type FleetWorkspace struct {
 	GroupID string `json:"group_id,omitempty"`
 }
 
-func newFleet(cfg config.Config, manager *session.Manager, db *local.Store, conversations *Conversations) *Fleet {
+func newFleet(cfg config.Config, cfgPath string, manager *session.Manager, db *local.Store, conversations *Conversations) *Fleet {
 	f := &Fleet{
-		cfg: cfg, manager: manager, db: db, conversations: conversations,
+		cfg: cfg, cfgPath: cfgPath, manager: manager, db: db, conversations: conversations,
 		routes: map[string]fleetRoute{}, rows: map[string]store.Session{},
 		localFeed: newWakeFeed(), remoteFeed: newWakeFeed(),
+		gwWake:    make(chan struct{}, 1),
 		gwWatches: map[string]*remoteWatch{},
 	}
-	if cfg.Remote.URL != "" {
+	f.remoteURL, f.remoteToken, f.remoteCA = cfg.Remote.URL, cfg.Remote.Token, cfg.Remote.CA
+	if cfg.RemoteEnabled() {
+		f.remoteOn = true
 		client, err := gatewayclient.Open(gatewayclient.Options{
 			URL: cfg.Remote.URL, Token: cfg.Remote.Token, CA: cfg.Remote.CA,
 		})
@@ -279,7 +298,7 @@ func (f *Fleet) List(ctx context.Context) (FleetList, error) {
 	out, routes, stored := f.fleetRowsFrom(rows, f.workspacesByKey())
 
 	var remoteErr error
-	if f.remote != nil {
+	if f.remoteClient() != nil {
 		remote, cachedErr := f.cachedRemote()
 		remoteErr = cachedErr
 		f.startRemoteRefresh()
@@ -306,12 +325,16 @@ func (f *Fleet) List(ctx context.Context) (FleetList, error) {
 	f.mu.Unlock()
 
 	errText := ""
-	if remoteErr != nil {
-		errText = remoteErr.Error()
-	} else if f.remote == nil && f.remoteErr != nil {
-		errText = f.remoteErr.Error()
-	} else if f.remote == nil && f.cfg.Remote.URL != "" {
-		errText = "未连接网关"
+	// Remote mode off is not an error; it just leaves the gateway's rows out.
+	if f.remoteConfigured() {
+		switch {
+		case remoteErr != nil:
+			errText = remoteErr.Error()
+		case f.remoteClient() == nil && f.remoteError() != nil:
+			errText = f.remoteError().Error()
+		case f.remoteClient() == nil:
+			errText = "未连接网关"
+		}
 	}
 	slices.SortStableFunc(out, func(a, b FleetRow) int {
 		return b.Updated.Compare(a.Updated)
@@ -402,18 +425,35 @@ func (f *Fleet) startRemoteRefresh() {
 }
 
 func (f *Fleet) refreshRemote() {
+	// A settings change while this fetch runs must not repopulate the cache
+	// with rows from the server that was just replaced.
+	f.remoteCfgMu.RLock()
+	backend, gen := f.remote, f.remoteGen
+	f.remoteCfgMu.RUnlock()
+	if backend == nil {
+		f.remoteMu.Lock()
+		f.remoteSyncing = false
+		f.remoteMu.Unlock()
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteQueryTimeout)
 	defer cancel()
-	rows, _, err := f.remote.List(ctx, store.SessionQuery{})
+	rows, _, err := backend.List(ctx, store.SessionQuery{})
 	if err == nil {
 		var archived []store.Session
-		archived, _, err = f.remote.List(ctx, store.SessionQuery{Archived: true})
+		archived, _, err = backend.List(ctx, store.SessionQuery{Archived: true})
 		rows = append(rows, archived...)
 	}
 	var groups []store.WorkspaceGroup
 	groupErr := error(nil)
-	if backend, ok := f.remote.(workspaceBackend); ok {
-		groups, groupErr = backend.Workspaces(ctx)
+	if workspace, ok := backend.(workspaceBackend); ok {
+		groups, groupErr = workspace.Workspaces(ctx)
+	}
+	f.remoteCfgMu.RLock()
+	stale := f.remoteGen != gen
+	f.remoteCfgMu.RUnlock()
+	if stale {
+		return
 	}
 	f.remoteMu.Lock()
 	if err == nil {
@@ -461,16 +501,18 @@ func (f *Fleet) invalidateRemoteRefresh() {
 // status names where the rows come from, for the window's footer.
 func (f *Fleet) status(remoteErr error) string {
 	status := "本机 · " + f.cfg.Machine
-	if f.cfg.Remote.URL == "" && f.remote == nil && f.remoteErr == nil {
+	// Remote mode off means this machine is the whole source, without a
+	// gateway note in the footer.
+	if !f.remoteConfigured() {
 		return status
 	}
 	f.remoteMu.RLock()
 	synced := f.remoteSynced
 	f.remoteMu.RUnlock()
-	if remoteErr != nil || (f.remote == nil && f.remoteErr != nil) {
+	if remoteErr != nil || (f.remoteClient() == nil && f.remoteError() != nil) {
 		return status + " · 网关读取失败"
 	}
-	if f.remote == nil {
+	if f.remoteClient() == nil {
 		return status + " · 未连接网关"
 	}
 	if !synced {
@@ -490,7 +532,7 @@ func (f *Fleet) Read(ctx context.Context, key string) (store.Transcript, error) 
 	if r.kind != fleetRemote {
 		return f.conversations.Read(ctx, ConversationRead{ID: key, Raw: true})
 	}
-	if f.remote == nil {
+	if f.remoteClient() == nil {
 		return store.Transcript{}, f.remoteUnavailable("读取远端 session")
 	}
 	// Two reads of one conversation can overlap, such as a poll and the read
@@ -514,13 +556,17 @@ func (f *Fleet) readRemote(ctx context.Context, key string, r fleetRoute) (store
 	if cached != nil {
 		after = cached.next
 	}
-	page, err := f.remote.Read(ctx, fleet.ReadParams{Ref: ref, Raw: true, After: after, SkipCanonical: true})
+	client := f.remoteClient()
+	if client == nil {
+		return store.Transcript{}, f.remoteUnavailable("读取远端 session")
+	}
+	page, err := client.Read(ctx, fleet.ReadParams{Ref: ref, Raw: true, After: after, SkipCanonical: true})
 	if err != nil {
 		return store.Transcript{}, err
 	}
 	events := page.Events
 	if cached != nil && resetsTranscript(cached.events, events) {
-		page, err = f.remote.Read(ctx, fleet.ReadParams{Ref: ref, Raw: true, SkipCanonical: true})
+		page, err = client.Read(ctx, fleet.ReadParams{Ref: ref, Raw: true, SkipCanonical: true})
 		if err != nil {
 			return store.Transcript{}, err
 		}
@@ -620,12 +666,13 @@ func (f *Fleet) EnginesFor(ctx context.Context, machine string) ([]FleetEngine, 
 	if machine == "" || machine == f.cfg.Machine {
 		return f.localEngines(ctx)
 	}
-	if f.remote == nil {
+	client := f.remoteClient()
+	if client == nil {
 		return nil, f.remoteUnavailable("读取机器 " + machine + " 的 agent")
 	}
 	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
-	info, err := f.remote.Machine(rctx, machine)
+	info, err := client.Machine(rctx, machine)
 	if err != nil {
 		return nil, err
 	}
@@ -717,12 +764,13 @@ func (f *Fleet) Agents(ctx context.Context, machine string) ([]FleetEngine, erro
 	if machine == "" || machine == f.cfg.Machine {
 		return f.localAgents(ctx)
 	}
-	if f.remote == nil {
+	client := f.remoteClient()
+	if client == nil {
 		return nil, f.remoteUnavailable("读取机器 " + machine + " 的 agent")
 	}
 	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
-	info, err := f.remote.Machine(rctx, machine)
+	info, err := client.Machine(rctx, machine)
 	if err != nil {
 		return nil, err
 	}
@@ -789,12 +837,13 @@ func (f *Fleet) Machines(ctx context.Context) ([]FleetMachine, error) {
 		Name: f.cfg.Machine, Local: true, Online: true,
 		Sessions: counts[f.cfg.Machine], Updated: updated[f.cfg.Machine],
 	}}
-	if f.remote == nil {
+	client := f.remoteClient()
+	if client == nil {
 		return out, nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
-	remote, err := f.remote.Machines(rctx)
+	remote, err := client.Machines(rctx)
 	if err != nil {
 		// The rows already name the machines; without heartbeats they are
 		// still worth listing, just not known to be online.
@@ -855,17 +904,18 @@ func (f *Fleet) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		rows, err := f.db.Usage(ctx, opts)
 		localc <- localResult{rows, err}
 	}()
+	client := f.remoteClient()
 	var remote []store.UsageRow
-	if f.remote != nil {
+	if client != nil {
 		rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
-		remote, _ = f.remote.Usage(rctx, opts)
+		remote, _ = client.Usage(rctx, opts)
 		cancel()
 	}
 	local := <-localc
 	if local.err != nil {
 		return nil, local.err
 	}
-	if f.remote == nil {
+	if client == nil {
 		return local.rows, nil
 	}
 	localRows := local.rows
@@ -941,10 +991,11 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 }
 
 func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetNewSession) (FleetSendResult, error) {
-	if f.remote == nil {
+	client := f.remoteClient()
+	if client == nil {
 		return FleetSendResult{}, f.remoteUnavailable("在机器 " + machine + " 上新建对话")
 	}
-	out, err := f.remote.Dispatch(ctx, machine, store.Command{
+	out, err := client.Dispatch(ctx, machine, store.Command{
 		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
 		Prompt: strings.TrimSpace(req.Text), Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
 	})
@@ -965,7 +1016,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 	const waitForRow = 15 * time.Second
 	deadline := time.Now().Add(waitForRow)
 	for key == "" && started.ID != "" {
-		rows, _, listErr := f.remote.List(ctx, store.SessionQuery{Machine: machine})
+		rows, _, listErr := client.List(ctx, store.SessionQuery{Machine: machine})
 		if listErr == nil {
 			for _, row := range rows {
 				if row.ManagedID != started.ID {
@@ -1059,7 +1110,8 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 		return FleetSendResult{Key: req.Key, Mode: "started", Kind: "managed", ManagedID: started.ID}, nil
 
 	case fleetRemote:
-		if f.remote == nil {
+		client := f.remoteClient()
+		if client == nil {
 			return FleetSendResult{}, f.remoteUnavailable("向远端 session 发送")
 		}
 		command := store.Command{
@@ -1076,7 +1128,7 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 				Prompt: prompt, Images: req.Images, Model: req.Model, Effort: req.Effort,
 			}
 		}
-		out, err := f.remote.Dispatch(ctx, r.machine, command)
+		out, err := client.Dispatch(ctx, r.machine, command)
 		if err != nil {
 			return FleetSendResult{}, err
 		}
@@ -1133,10 +1185,11 @@ func (f *Fleet) Steer(ctx context.Context, key, turnID string) (FleetSendResult,
 		}
 		return FleetSendResult{Key: key, Mode: sent.Mode, TurnID: sent.TurnID, Kind: "managed"}, nil
 	case fleetRemote:
-		if f.remote == nil {
+		client := f.remoteClient()
+		if client == nil {
 			return FleetSendResult{}, f.remoteUnavailable("向远端 session 发送")
 		}
-		out, err := f.remote.Dispatch(ctx, r.machine, store.Command{
+		out, err := client.Dispatch(ctx, r.machine, store.Command{
 			Kind: "steer", ID: r.managed, Engine: r.engine, NativeID: r.native, TurnID: turnID,
 		})
 		if err != nil {
@@ -1162,13 +1215,14 @@ func (f *Fleet) RemoveQueued(ctx context.Context, key, turnID string) error {
 	case fleetManaged:
 		return f.manager.RemoveQueued(ctx, r.managed, turnID)
 	case fleetRemote:
-		if f.remote == nil {
+		client := f.remoteClient()
+		if client == nil {
 			return f.remoteUnavailable("修改远端排队消息")
 		}
 		if r.managed == "" {
 			return errors.New("这个远端 session 没有托管进程，无法修改排队消息")
 		}
-		_, err := f.remote.Dispatch(ctx, r.machine, store.Command{
+		_, err := client.Dispatch(ctx, r.machine, store.Command{
 			Kind: "remove", ID: r.managed, Engine: r.engine, NativeID: r.native, TurnID: turnID,
 		})
 		return err
@@ -1191,13 +1245,14 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 		_, err := f.manager.Cancel(ctx, r.managed, turnID)
 		return err
 	case fleetRemote:
-		if f.remote == nil {
+		client := f.remoteClient()
+		if client == nil {
 			return f.remoteUnavailable("停止远端 session")
 		}
 		if r.managed == "" {
 			return errors.New("这个远端 session 没有托管进程，无法停止")
 		}
-		_, err := f.remote.Dispatch(ctx, r.machine, store.Command{
+		_, err := client.Dispatch(ctx, r.machine, store.Command{
 			Kind: "cancel", ID: r.managed, Engine: r.engine, NativeID: r.native, TurnID: turnID,
 		})
 		return err
@@ -1233,13 +1288,14 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 		}
 		return FleetSendResult{Key: started.ID, Mode: "started", Kind: "managed", ManagedID: started.ID}, nil
 	case fleetRemote:
-		if f.remote == nil {
+		client := f.remoteClient()
+		if client == nil {
 			return FleetSendResult{}, f.remoteUnavailable("向远端 session 分支")
 		}
 		if r.cwd == "" {
 			return FleetSendResult{}, errors.New("这个远端 session 没有工作目录，无法分支")
 		}
-		if _, err := f.remote.Dispatch(ctx, r.machine, store.Command{
+		if _, err := client.Dispatch(ctx, r.machine, store.Command{
 			Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native,
 			Fork: true, ForkAt: at, Name: name, Prompt: prompt, Model: row.Model, Effort: row.Effort,
 		}); err != nil {
@@ -1290,7 +1346,8 @@ func (f *Fleet) Archive(ctx context.Context, key string, archived bool) error {
 		}
 		return f.db.SetArchived(ctx, local.Key{Engine: r.engine, NativeID: r.native}, archived)
 	case fleetRemote:
-		if f.remote == nil {
+		client := f.remoteClient()
+		if client == nil {
 			return f.remoteUnavailable("修改远端 session")
 		}
 		command := store.Command{Kind: "archive", Engine: r.engine, NativeID: r.native, Archived: archived}
@@ -1299,7 +1356,7 @@ func (f *Fleet) Archive(ctx context.Context, key string, archived bool) error {
 		}
 		rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 		defer cancel()
-		if _, err := f.remote.Dispatch(rctx, r.machine, command); err != nil {
+		if _, err := client.Dispatch(rctx, r.machine, command); err != nil {
 			return err
 		}
 		f.invalidateRemoteRefresh()
@@ -1362,7 +1419,7 @@ func (f *Fleet) Workspaces(context.Context) ([]FleetWorkspace, error) {
 // WorkspaceGroups reads the gateway's workspaces, so the settings page can show
 // what the server merged and offer a merge of its own.
 func (f *Fleet) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
-	backend, ok := f.remote.(workspaceBackend)
+	backend, ok := f.remoteClient().(workspaceBackend)
 	if !ok {
 		return nil, f.remoteUnavailable("读取服务器工作空间")
 	}
@@ -1381,7 +1438,7 @@ func (f *Fleet) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 // MergeWorkspaces puts several server workspaces' machine workspaces under one.
 // The server enforces that they share a git address.
 func (f *Fleet) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
-	backend, ok := f.remote.(workspaceBackend)
+	backend, ok := f.remoteClient().(workspaceBackend)
 	if !ok {
 		return store.WorkspaceGroup{}, f.remoteUnavailable("合并工作空间")
 	}
@@ -1466,8 +1523,11 @@ func (f *Fleet) lookup(key string) (fleetRoute, store.Session, bool) {
 }
 
 func (f *Fleet) remoteUnavailable(action string) error {
-	if f.remoteErr != nil {
-		return fmt.Errorf("无法%s: %w", action, f.remoteErr)
+	if err := f.remoteError(); err != nil {
+		return fmt.Errorf("无法%s: %w", action, err)
+	}
+	if f.remoteAddress() != "" {
+		return fmt.Errorf("无法%s: 远程模式已关闭", action)
 	}
 	return fmt.Errorf("无法%s: 未配置网关", action)
 }

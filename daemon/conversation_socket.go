@@ -313,6 +313,20 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.MergeWorkspaces(ctx, p.IDs, p.Name)
 		writeFleet(w, out, err)
 	})
+	// The settings page reads and writes the daemon's gateway client here. The
+	// token never leaves the daemon; a save that leaves it empty keeps the
+	// stored one.
+	serveFleet("POST /settings/remote", func(_ context.Context, _ *http.Request, w http.ResponseWriter) {
+		writeFleet(w, fleetService.RemoteSettings(), nil)
+	})
+	serveFleet("POST /settings/remote/save", func(_ context.Context, r *http.Request, w http.ResponseWriter) {
+		var p RemoteSettingsChange
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.SetRemote(p)
+		writeFleet(w, out, err)
+	})
 	server := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -690,6 +704,22 @@ func (c *ConversationClient) Workspaces(ctx context.Context) ([]FleetWorkspace, 
 func (c *ConversationClient) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
 	var out []store.WorkspaceGroup
 	err := c.post(ctx, "/fleet/workspace-groups", struct{}{}, &out)
+	return out, err
+}
+
+// RemoteSettings reads the daemon's gateway configuration. The token is
+// reported as set or not, never as a value.
+func (c *ConversationClient) RemoteSettings(ctx context.Context) (RemoteSettings, error) {
+	var out RemoteSettings
+	err := c.post(ctx, "/settings/remote", struct{}{}, &out)
+	return out, err
+}
+
+// SetRemoteSettings saves the gateway configuration and applies it without a
+// restart. An empty Token keeps the stored one.
+func (c *ConversationClient) SetRemoteSettings(ctx context.Context, p RemoteSettingsChange) (RemoteSettings, error) {
+	var out RemoteSettings
+	err := c.post(ctx, "/settings/remote/save", p, &out)
 	return out, err
 }
 

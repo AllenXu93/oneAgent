@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -95,10 +96,12 @@ func newTestFleet(t *testing.T, remote fleetBackend) (*Fleet, *local.Store) {
 	}
 	t.Cleanup(func() { db.Close() })
 	return &Fleet{
-		cfg: config.Config{Machine: "mac"}, manager: manager, db: db, remote: remote,
+		cfg: config.Config{Machine: "mac"}, manager: manager, db: db,
+		remote: remote, remoteOn: true, remoteURL: "https://gateway.test",
 		conversations: newConversations(manager, db),
 		routes:        map[string]fleetRoute{}, rows: map[string]store.Session{},
 		localFeed: newWakeFeed(), remoteFeed: newWakeFeed(),
+		gwWake:    make(chan struct{}, 1),
 		gwWatches: map[string]*remoteWatch{},
 	}, db
 }
@@ -407,6 +410,58 @@ func TestFleetSendDispatchesARemoteMessage(t *testing.T) {
 	}
 	if result.Mode != "queued" || result.TurnID != "t1" || result.Kind != "remote" {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+// Turning remote mode off keeps the server and token in the config file, stops
+// the gateway rows from reaching the window, and turning it back on needs no
+// token again.
+func TestFleetRemoteSettingsSwitchOffAndOn(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	f, _ := newTestFleet(t, &fakeFleetRemote{rows: []store.Session{{
+		Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n9"},
+		CWD: "/srv", Status: store.StatusCompleted, Updated: time.Now(),
+	}}})
+	f.cfgPath = cfgPath
+	f.remoteToken = "tok"
+
+	if _, err := f.List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitRemote(t, f)
+	if rows, _, _ := f.remoteFeedRows(); len(rows) != 1 {
+		t.Fatalf("rows before = %+v", rows)
+	}
+
+	st, err := f.SetRemote(RemoteSettingsChange{Enabled: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Enabled || st.URL != "https://gateway.test" || !st.TokenSet {
+		t.Fatalf("settings = %+v", st)
+	}
+	if rows, status, errText := f.remoteFeedRows(); len(rows) != 0 || status != "" || errText != "" {
+		t.Fatalf("rows after = %+v, status = %q, error = %q", rows, status, errText)
+	}
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RemoteEnabled() || cfg.Remote.URL != "https://gateway.test" || cfg.Remote.Token != "tok" {
+		t.Fatalf("saved remote = %+v", cfg.Remote)
+	}
+
+	// Enabling again reuses the stored server and token.
+	st, err = f.SetRemote(RemoteSettingsChange{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled || !st.TokenSet || st.URL != "https://gateway.test" {
+		t.Fatalf("settings after enabling = %+v", st)
+	}
+	if f.remoteClient() == nil {
+		t.Fatal("remote client is missing after enabling")
 	}
 }
 
