@@ -58,6 +58,11 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS workspace text NOT NULL DEFAULT ''
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS workspace_id text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS parent text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS parent_thread_id text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_path text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_name text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_path text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS events (
 	id          bigserial PRIMARY KEY,
 	machine     text NOT NULL,
@@ -198,11 +203,16 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, workspace_id, archived)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16, $17)
+		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = EXCLUDED.cwd,
 			parent = EXCLUDED.parent,
+			parent_thread_id = EXCLUDED.parent_thread_id,
+			agent_path = EXCLUDED.agent_path,
+			project_id = EXCLUDED.project_id,
+			project_name = EXCLUDED.project_name,
+			project_path = EXCLUDED.project_path,
 			workspace = EXCLUDED.workspace,
 			workspace_id = EXCLUDED.workspace_id,
 			archived = EXCLUDED.archived,
@@ -216,7 +226,7 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
 		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Parent), clean(row.Title), row.Started, row.Updated, row.State,
-		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), clean(row.WorkspaceID), row.Archived)
+		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), clean(row.WorkspaceID), row.Archived, clean(row.ParentThreadID), clean(row.AgentPath), clean(row.ProjectID), clean(row.ProjectName), clean(row.ProjectPath))
 	if err != nil {
 		return err
 	}
@@ -516,11 +526,11 @@ func (s *Store) Machines(ctx context.Context) ([]store.MachineStatus, error) {
 }
 
 // The status of a session nobody manages is worked out after the query, from its state.
-const sessionColumns = `machine, engine, native_id, cwd, parent, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, workspace_id, archived`
+const sessionColumns = `machine, engine, native_id, cwd, parent, title, started_at, updated_at, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path`
 
 func scanSession(row pgx.Row) (store.Session, error) {
 	var out store.Session
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.WorkspaceID, &out.Archived)
+	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.WorkspaceID, &out.Archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath)
 	out.Address = out.Ref.String()
 	out.Status = store.NormalizeStatus(out.Status)
 	if out.Status == "" {

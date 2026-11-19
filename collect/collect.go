@@ -70,6 +70,9 @@ func ReadMatching(source Source, offset int64, limit int, meta *Meta, match func
 }
 
 func read(source Source, offset int64, limit int, meta *Meta, match func([]byte) bool) ([]Record, int64, error) {
+	if source.Engine == "codex" && source.NativeID != "" {
+		meta.NativeID = source.NativeID
+	}
 	if source.CWD != "" {
 		meta.CWD = source.CWD
 	}
@@ -85,6 +88,7 @@ func read(source Source, offset int64, limit int, meta *Meta, match func([]byte)
 	// is kept, so the state returns to it when the outside source says nothing.
 	parsed := false
 	defer func() {
+		source.ApplyProject(meta)
 		if parsed {
 			meta.StateFromFile = meta.State
 		}
@@ -146,7 +150,11 @@ func read(source Source, offset int64, limit int, meta *Meta, match func([]byte)
 			event.Time = at
 			// A slash command says little, so the first real message replaces it.
 			if event.Type == "user" && (meta.Title == "" || (strings.HasPrefix(meta.Title, "/") && !strings.HasPrefix(event.Text, "/"))) {
-				meta.Title = engine.Title(event.Text)
+				if source.Engine == "codex" {
+					meta.Title = engine.CodexTitle(event.Text)
+				} else {
+					meta.Title = engine.Title(event.Text)
+				}
 			}
 			// Only the cut content is stored; the full text stays in the CLI's file.
 			records = append(records, Record{Offset: offset, Index: index, Event: engine.Trim(event)})

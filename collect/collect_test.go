@@ -95,6 +95,44 @@ func TestReadCodex(t *testing.T) {
 	}
 }
 
+func TestReadCodexChildIdentityAcrossIncrementalInheritedHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "child.jsonl")
+	user := "# Files mentioned by the user:\n\n## screenshot.png: /tmp/screenshot.png\n" + strings.Repeat("attachment context\n", 30) + "\n## My request:\n修复分支隔离\n"
+	message, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": user}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := `{"type":"session_meta","payload":{"id":"child","cwd":"/worktree","parent_thread_id":"parent","agent_path":"/root/backend"}}` + "\n"
+	foreign := `{"type":"session_meta","payload":{"id":"parent","cwd":"/project"}}` + "\n"
+	body := header + foreign + string(message) + "\n"
+	writeFile(t, path, body)
+	source := Source{Engine: "codex", NativeID: "child", Path: path}
+	var meta Meta
+	var records []Record
+	var offset int64
+	for offset < int64(len(body)) {
+		batch, next, err := Read(source, offset, 1, &meta)
+		if err != nil || next <= offset {
+			t.Fatalf("read offset=%d next=%d err=%v", offset, next, err)
+		}
+		records, offset = append(records, batch...), next
+	}
+	if meta.NativeID != "child" || meta.ParentThreadID != "parent" || meta.AgentPath != "/root/backend" || meta.InitialCWD != "/worktree" || meta.CWD != "/worktree" || meta.Title != "修复分支隔离" {
+		t.Fatalf("child identity/title = %+v", meta)
+	}
+	if len(records) != 1 || records[0].Event.Text != user {
+		t.Fatalf("attachment context changed: %+v", records)
+	}
+	// A read starting inside inherited history still trusts the filename's identity.
+	meta = Meta{CWD: "/saved"}
+	if _, _, err := Read(source, int64(len(header)), 1, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.NativeID != "child" || meta.CWD != "/saved" {
+		t.Fatalf("foreign header replaced source identity: %+v", meta)
+	}
+}
+
 func TestReadAgy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	writeFile(t, path, agySample)
@@ -437,5 +475,22 @@ func TestReadSourceStateWins(t *testing.T) {
 	}
 	if meta.State != engine.StateDone {
 		t.Fatalf("state after the turn = %q", meta.State)
+	}
+}
+
+func TestReadNativeProjectKeepsExecutionCWD(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	writeFile(t, path, `{"type":"session_meta","payload":{"cwd":"/initial/project"}}`+"\n"+
+		`{"type":"turn_context","payload":{"cwd":"/worktree/execution"}}`+"\n")
+	source := Source{Engine: "codex", NativeID: "thread", Path: path, Projects: &engine.SessionProjects{
+		CanInfer:   true,
+		Candidates: []engine.SessionProject{{ID: "project", Name: "Project", Path: "/initial", Roots: []string{"/initial"}}},
+	}}
+	var meta Meta
+	if _, _, err := Read(source, 0, 100, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.InitialCWD != "/initial/project" || meta.CWD != "/worktree/execution" || meta.ProjectID != "project" || meta.ProjectName != "Project" || meta.ProjectPath != "/initial" {
+		t.Fatalf("metadata = %+v", meta)
 	}
 }

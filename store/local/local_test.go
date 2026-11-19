@@ -524,3 +524,102 @@ func TestLastEventsReturnsTheNewestEventForEachKey(t *testing.T) {
 		t.Fatalf("last events = %v", got)
 	}
 }
+
+// Child threads stay addressable/listed; Parent retains its separate fragment meaning.
+func TestChildThreadMetadataRoundTrip(t *testing.T) {
+	s := open(t)
+	key := Key{Engine: "codex", NativeID: "child"}
+	st := step("/rollout.jsonl", 50, true, "hello")
+	st.Meta.ParentThreadID, st.Meta.AgentPath = "parent", "/root/worker"
+	if err := s.Commit(ctx, key, st); err != nil {
+		t.Fatal(err)
+	}
+	check := func(row store.Session) {
+		t.Helper()
+		if row.ParentThreadID != "parent" || row.AgentPath != "/root/worker" || row.Parent != "" {
+			t.Fatalf("row = %+v", row)
+		}
+	}
+	row, err := s.GetSession(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(row)
+	listed, err := s.ListSessions(ctx, "", 0)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("listed = %+v, %v", listed, err)
+	}
+	check(listed[0])
+	found, err := s.SearchSessions(ctx, store.SearchOptions{Query: "hello"})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("search = %+v, %v", found, err)
+	}
+	check(found[0])
+	dirty, err := s.Dirty(ctx)
+	if err != nil || len(dirty) != 1 {
+		t.Fatalf("dirty = %+v, %v", dirty, err)
+	}
+	check(dirty[0].Row)
+	// Existing rows with no new JSON keys remain readable.
+	st.Meta.ParentThreadID, st.Meta.AgentPath = "", ""
+	st.Events = nil
+	if err = s.Commit(ctx, key, st); err != nil {
+		t.Fatal(err)
+	}
+	row, err = s.GetSession(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+	if err != nil || row.ParentThreadID != "" || row.AgentPath != "" {
+		t.Fatalf("old format = %+v, %v", row, err)
+	}
+}
+
+// Native project membership is independent of the command's cwd and the
+// oneagent workspace. Every reader and the upload queue must see moves/clears.
+func TestProjectMetadataRoundTrip(t *testing.T) {
+	s := open(t)
+	key := Key{Engine: "codex", NativeID: "project-session"}
+	st := step("/rollout.jsonl", 50, true, "hello")
+	st.Meta.CWD = "/native/worktree"
+	st.Meta.ParentThreadID, st.Meta.AgentPath = "parent", "/root/worker"
+	st.Workspace, st.WorkspaceID = "manual workspace", "manual-id"
+	for _, tc := range []struct{ name, id, title, path string }{
+		{name: "legacy record without project keys"},
+		{name: "native project", id: "codex-project-id", title: "原生项目", path: "/codex/project"},
+		{name: "cleared project"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st.Meta.ProjectID, st.Meta.ProjectName, st.Meta.ProjectPath = tc.id, tc.title, tc.path
+			if err := s.Commit(ctx, key, st); err != nil {
+				t.Fatal(err)
+			}
+			st.Events = nil // Metadata changes must retain the original searchable event.
+			check := func(row store.Session) {
+				t.Helper()
+				if row.ProjectID != tc.id || row.ProjectName != tc.title || row.ProjectPath != tc.path ||
+					row.CWD != "/native/worktree" || row.Workspace != "manual workspace" || row.WorkspaceID != "manual-id" ||
+					row.ParentThreadID != "parent" || row.AgentPath != "/root/worker" {
+					t.Fatalf("project metadata changed unrelated session fields: %+v", row)
+				}
+			}
+			row, err := s.GetSession(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(row)
+			listed, err := s.ListSessions(ctx, "", 0)
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("listed = %+v, %v", listed, err)
+			}
+			check(listed[0])
+			found, err := s.SearchSessions(ctx, store.SearchOptions{Query: "hello"})
+			if err != nil || len(found) != 1 {
+				t.Fatalf("search = %+v, %v", found, err)
+			}
+			check(found[0])
+			dirty, err := s.Dirty(ctx)
+			if err != nil || len(dirty) != 1 {
+				t.Fatalf("dirty = %+v, %v", dirty, err)
+			}
+			check(dirty[0].Row)
+		})
+	}
+}

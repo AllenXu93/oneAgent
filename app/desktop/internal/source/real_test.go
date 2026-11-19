@@ -127,6 +127,31 @@ func TestMapRowFallsBackToTheDirectoryAsTitle(t *testing.T) {
 	}
 }
 
+func TestMapRowPreservesAgentAncestry(t *testing.T) {
+	view, _ := mapRow(store.Session{
+		Ref:            store.Ref{Machine: "mac", Engine: "codex", NativeID: "child"},
+		ParentThreadID: "parent", AgentPath: "ChatGPT/agent/controller_impl",
+		Title: "inherited title", CWD: "/pilot",
+	}, "mac")
+	if view.NativeID != "child" || view.ParentThreadID != "parent" || view.AgentPath != "ChatGPT/agent/controller_impl" || view.Title != "inherited title" {
+		t.Fatalf("agent metadata/title lost: %+v", view)
+	}
+}
+
+func TestMapRowPreservesNativeProjectWithoutChangingExecutionRoute(t *testing.T) {
+	view, route := mapRow(store.Session{
+		Ref:       store.Ref{Machine: "mac", Engine: "codex", NativeID: "thread"},
+		ProjectID: "p1", ProjectName: "Native project", ProjectPath: "/repo/main",
+		Title: "worktree task", CWD: "/worktrees/task",
+	}, "mac")
+	if view.ProjectID != "p1" || view.ProjectName != "Native project" || view.ProjectPath != "/repo/main" {
+		t.Fatalf("native project metadata lost: %+v", view)
+	}
+	if view.CWD != "/worktrees/task" || route.cwd != "/worktrees/task" {
+		t.Fatalf("project grouping changed execution route: view=%+v route=%+v", view, route)
+	}
+}
+
 // fakeDaemon is the local daemon API with canned answers. It records what the
 // window asked for, so the tests can check the request as well as the reply.
 type fakeDaemon struct {

@@ -7,14 +7,20 @@ import "time"
 
 // Session is one row of the session tree.
 type Session struct {
-	Key         string `json:"key"`
-	ManagedID   string `json:"managed_id,omitempty"`
-	Address     string `json:"address,omitempty"`
-	Engine      string `json:"engine"`
-	Title       string `json:"title"`
-	CWD         string `json:"cwd"`
-	Workspace   string `json:"workspace,omitempty"`
-	WorkspaceID string `json:"workspace_id,omitempty"`
+	Key            string `json:"key"`
+	ManagedID      string `json:"managed_id,omitempty"`
+	NativeID       string `json:"native_id,omitempty"`
+	ParentThreadID string `json:"parent_thread_id,omitempty"`
+	AgentPath      string `json:"agent_path,omitempty"`
+	ProjectID      string `json:"project_id,omitempty"`
+	ProjectName    string `json:"project_name,omitempty"`
+	ProjectPath    string `json:"project_path,omitempty"`
+	Address        string `json:"address,omitempty"`
+	Engine         string `json:"engine"`
+	Title          string `json:"title"`
+	CWD            string `json:"cwd"`
+	Workspace      string `json:"workspace,omitempty"`
+	WorkspaceID    string `json:"workspace_id,omitempty"`
 	// WorkspaceGroup is the server workspace this row's machine workspace was
 	// merged into. Its ID is what groups rows across machines; WorkspaceID is
 	// still what the machine's registry calls the workspace.

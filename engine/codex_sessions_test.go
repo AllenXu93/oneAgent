@@ -2,8 +2,11 @@ package engine
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -102,5 +105,112 @@ func execTestDB(t *testing.T, path string, statements ...string) {
 	}
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCodexThreadRelationships(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload, parent, path string
+		forked                      bool
+	}{
+		{"ordinary", `{"source":"vscode","cwd":"/work"}`, "", "", false},
+		{"user fork", `{"forked_from_id":"original","source":"cli"}`, "", "", true},
+		{"top level", `{"parent_thread_id":"parent","agent_path":"/root/worker","source":"cli"}`, "parent", "/root/worker", false},
+		{"spawn fallback", `{"source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_path":"/root/worker","depth":1}}}}`, "parent", "/root/worker", false},
+		{"top level wins", `{"parent_thread_id":"top","agent_path":"/root/top","source":{"subagent":{"thread_spawn":{"parent_thread_id":"nested","agent_path":"/root/nested"}}}}`, "top", "/root/top", false},
+		{"other subagent mode", `{"forked_from_id":"original","source":{"subagent":"review"}}`, "", "", true},
+		{"legacy", `{"cwd":"/work"}`, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var meta SessionMeta
+			line := []byte(`{"type":"session_meta","payload":` + tc.payload + `}`)
+			(codexSessions{}).ParseLine(line, &meta)
+			if meta.ParentThreadID != tc.parent || meta.AgentPath != tc.path || meta.Forked != tc.forked || meta.CodexMetadataVersion != CodexMetadataVersion {
+				t.Fatalf("metadata = %+v", meta)
+			}
+			// A later turn_context has no relationships and must not clear them.
+			(codexSessions{}).ParseLine([]byte(`{"type":"turn_context","payload":{"model":"m1"}}`), &meta)
+			if meta.ParentThreadID != tc.parent || meta.AgentPath != tc.path {
+				t.Fatalf("turn_context cleared relationships: %+v", meta)
+			}
+		})
+	}
+}
+
+// A spawned child's rollout can include a later copy of the parent's header.
+// The copied header is history, not metadata for the child being collected.
+func TestCodexCopiedParentMetadataDoesNotReplaceChildIdentity(t *testing.T) {
+	files := codexSessions{}
+	var meta SessionMeta
+	files.ParseLine([]byte(`{"type":"session_meta","payload":{"id":"child","cwd":"/worktree","parent_thread_id":"parent","agent_path":"/root/backend"}}`), &meta)
+	files.ParseLine([]byte(`{"type":"turn_context","payload":{"cwd":"/current-execution","model":"m1","effort":"high"}}`), &meta)
+	before := meta
+	files.ParseLine([]byte(`{"type":"session_meta","payload":{"id":"parent","cwd":"/original-project","source":"vscode","forked_from_id":"unrelated"}}`), &meta)
+	if !reflect.DeepEqual(meta, before) {
+		t.Fatalf("copied parent header changed child: before=%+v after=%+v", before, meta)
+	}
+	if meta.NativeID != "child" || meta.ParentThreadID != "parent" || meta.AgentPath != "/root/backend" || meta.InitialCWD != "/worktree" || meta.CWD != "/current-execution" || meta.CodexMetadataVersion != CodexMetadataVersion {
+		t.Fatalf("child metadata = %+v", meta)
+	}
+	// Identity persists across incremental collection and process restarts.
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored SessionMeta
+	if err = json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	files.ParseLine([]byte(`{"type":"session_meta","payload":{"id":"parent","cwd":"/wrong"}}`), &restored)
+	if restored.NativeID != "child" || restored.ParentThreadID != "parent" || restored.InitialCWD != "/worktree" || restored.CWD != "/current-execution" {
+		t.Fatalf("restored identity was overwritten: %+v", restored)
+	}
+}
+
+func TestCodexMetadataCanBeAnchoredToDiscoveredNativeID(t *testing.T) {
+	files := codexSessions{}
+	meta := SessionMeta{NativeID: "child"}
+	files.ParseLine([]byte(`{"type":"session_meta","payload":{"id":"parent","cwd":"/wrong","parent_thread_id":"wrong-parent"}}`), &meta)
+	if meta.CWD != "" || meta.InitialCWD != "" || meta.ParentThreadID != "" || meta.CodexMetadataVersion != 0 {
+		t.Fatalf("foreign first header was accepted: %+v", meta)
+	}
+	files.ParseLine([]byte(`{"type":"session_meta","payload":{"id":"child","cwd":"/initial","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_path":"/root/child"}}}}}`), &meta)
+	files.ParseLine([]byte(`{"type":"session_meta","payload":{"id":"child","cwd":"/later"}}`), &meta)
+	if meta.InitialCWD != "/initial" || meta.CWD != "/later" || meta.ParentThreadID != "parent" || meta.AgentPath != "/root/child" || meta.CodexMetadataVersion != CodexMetadataVersion {
+		t.Fatalf("own repeated header lost identity: %+v", meta)
+	}
+	// Historical headers without an ID remain readable with a discovered identity.
+	legacy := SessionMeta{NativeID: "legacy"}
+	files.ParseLine([]byte(`{"type":"session_meta","payload":{"cwd":"/legacy"}}`), &legacy)
+	if legacy.NativeID != "legacy" || legacy.InitialCWD != "/legacy" || legacy.CodexMetadataVersion != CodexMetadataVersion {
+		t.Fatalf("legacy header = %+v", legacy)
+	}
+}
+
+func TestCodexAttachmentEnvelopeAffectsOnlyDisplayTitle(t *testing.T) {
+	wrapped := "# Files mentioned by the user:\n\n## code: /repo/source.go (lines 1-20)\n\n## My request:\nFix the compiler error.\nKeep the public API."
+	for _, tc := range []struct{ name, text, want string }{
+		{"wrapped", wrapped, "Fix the compiler error. Keep the public API."},
+		{"windows newlines", strings.ReplaceAll(wrapped, "\n", "\r\n"), "Fix the compiler error. Keep the public API."},
+		{"leading context", "<environment_context>x</environment_context>\n" + wrapped, "Fix the compiler error. Keep the public API."},
+		{"ordinary", "Fix the compiler error.", "Fix the compiler error."},
+		{"no request marker", "# Files mentioned by the user:\n## code: /repo/source.go", "# Files mentioned by the user: ## code: /repo/source.go"},
+		{"marker without attachment envelope", "## My request:\nFix it", "## My request: Fix it"},
+		{"empty request", "# Files mentioned by the user:\n## My request:\n", "# Files mentioned by the user: ## My request:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CodexTitle(tc.text); got != tc.want {
+				t.Fatalf("title = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	line, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": wrapped}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta SessionMeta
+	events, _ := (codexSessions{}).ParseLine(line, &meta)
+	if len(events) != 1 || events[0].Type != TypeUser || events[0].Text != wrapped {
+		t.Fatalf("attachment context was removed from event: %+v", events)
 	}
 }
