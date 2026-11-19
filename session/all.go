@@ -163,7 +163,11 @@ func mergeManaged(rows []store.Session, managed []Session, machine string) []sto
 		// would rename an adopted session to the message that adopted it.
 		row.Title = firstOf(s.Name, row.Title, s.Title)
 		row.Labels = s.Labels
-		row.Effort = firstOf(row.Effort, s.EffortUsed, s.Effort)
+		// What the session asks for beats what its file last reported. A gateway
+		// may resolve an alias to a different name on every call, so the file's
+		// model changes by itself while the setting stays the same.
+		row.Model = firstOf(s.Model, row.Model)
+		row.Effort = firstOf(s.Effort, s.EffortUsed, row.Effort)
 		if s.Workspace != "" {
 			row.Workspace = s.Workspace
 		}
@@ -194,7 +198,7 @@ func rowOf(s Session, machine string) store.Session {
 	row := store.Session{
 		Ref: store.Ref{Machine: machine, Engine: s.Engine, NativeID: s.NativeID},
 		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
-		Model: firstOf(s.ModelUsed, s.Model), Effort: firstOf(s.EffortUsed, s.Effort),
+		Model: firstOf(s.Model, s.ModelUsed), Effort: firstOf(s.Effort, s.EffortUsed),
 		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,
 		Archived: s.Archived, Labels: s.Labels,
 	}

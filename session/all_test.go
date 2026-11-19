@@ -113,7 +113,9 @@ func TestListMergedJoinsManagedAndCollected(t *testing.T) {
 	for _, row := range got {
 		by[row.NativeID+"/"+row.ManagedID] = row
 	}
-	if row := by["n1/"+managed.ID]; row.Status != StatusCompleted || row.Model != "claude-haiku" || row.Title != "job" {
+	// The managed setting wins over the name the file last reported: that name is
+	// whatever the CLI resolved the alias to, and it can change between calls.
+	if row := by["n1/"+managed.ID]; row.Status != StatusCompleted || row.Model != "haiku" || row.Title != "job" {
 		t.Fatalf("merged row = %+v", row)
 	}
 	if row := by["n2/"]; row.Status != store.StatusFailed {

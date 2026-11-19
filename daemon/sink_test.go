@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
@@ -294,6 +296,40 @@ func TestRowCarriesModelAndManaged(t *testing.T) {
 	a.sync()
 	row, err = sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"})
 	if err != nil || row.ManagedID != "m1" || row.Status != store.StatusInProgress {
+		t.Fatalf("row = %+v, %v", row, err)
+	}
+}
+
+// A managed session's row names the model it asks for, not the one its file
+// last reported: a gateway can resolve an alias to a different name on every
+// call, and a phone reading the row would see the model change by itself.
+func TestRowKeepsTheManagedModel(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	const line = `{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"model":"muses/deepseek-flash","stop_reason":"end_turn","content":[{"type":"text","text":"hi"}]}}` + "\n"
+	a.writeClaude("s1", line)
+	managed := session.Session{
+		ID: "0123456789abcdef01234567", Machine: "a", Engine: "claude", CWD: "/work",
+		NativeID: "s1", Status: session.StatusCompleted,
+		SessionSettings: session.SessionSettings{Model: "boss/DeepSeek/deepseek-v4-flash", Effort: "high"},
+	}
+	body, err := json.Marshal(managed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.state, managed.ID)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "metadata.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), managed.ID, store.StatusCompleted); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	row, err := sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"})
+	if err != nil || row.Model != managed.Model || row.Effort != "high" {
 		t.Fatalf("row = %+v, %v", row, err)
 	}
 }
