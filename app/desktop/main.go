@@ -12,6 +12,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/view"
+	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/internal/daemonentry"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -49,6 +50,12 @@ func main() {
 	app := view.New(src)
 
 	mygo.App.WhenReady(func() {
+		// A process started with go run has no bundle icon, so the Dock
+		// would keep the generic exec tile. mygo dev and mygo build read
+		// the same PNG from resources/icon.png.
+		if err := mygo.App.Dock.SetIcon(resources.IconPNG); err != nil {
+			log.Printf("dock icon: %v", err)
+		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "oneAgent",
 			// The sidebar runs up to the window's top edge and the traffic

@@ -6,8 +6,16 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-//go:embed icon.svg
-var iconSVG []byte
+//go:embed icon.png
+var IconPNG []byte
 
 // AppIcon is the desktop icon in its original colors.
-var AppIcon = ui.MustParseSVG(iconSVG)
+var AppIcon = mustBitmap(IconPNG)
+
+func mustBitmap(data []byte) *ui.Bitmap {
+	img, err := ui.DecodeBitmap(data)
+	if err != nil {
+		panic(err)
+	}
+	return img
+}
