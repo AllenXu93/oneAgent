@@ -17,8 +17,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, RefreshCw, Square } from 'lucide-react-native'
 
 import { Composer } from '@/components/Composer'
-import { EventRow, UsageFooter } from '@/components/EventRow'
 import { Segmented } from '@/components/Segmented'
+import { EchoRow, TurnRow, UsageFooter } from '@/components/TurnView'
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { StatusDot, toneColor } from '@/components/StatusDot'
 import {
@@ -46,6 +46,7 @@ import {
 } from '@/lib/format'
 import { applyTranscript, useGatewayStream } from '@/lib/stream'
 import { useTheme } from '@/lib/theme'
+import { buildTurns, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
 
 // Echo is a message typed here that the transcript has not caught up with. It
@@ -60,6 +61,10 @@ interface Echo {
   // stays off the phone's clock, which may differ from the machine's.
   after: string
 }
+
+// maxWindow matches the gateway's streamMaxTail: one watch asks for at most
+// this many stored events.
+const maxWindow = 4000
 
 // Queued is a message waiting behind the running turn. The turn ID is what
 // steer and remove act on.
@@ -177,7 +182,14 @@ export default function SessionScreen() {
 
   const seq = useRef(0)
   const nextEcho = useRef(1)
-  const listRef = useRef<FlatList<TranscriptEvent>>(null)
+  const listRef = useRef<FlatList<Turn>>(null)
+  // The transcript window grows as the user reads back. The watch takes a tail
+  // size, so an older page is the same subscription with a bigger window.
+  const windowSize = useRef(200)
+  const historyEnd = useRef(false)
+  const loadingOlder = useRef(false)
+  const historyBefore = useRef<{ ts?: string; count: number } | null>(null)
+  const olderSeq = useRef(0)
   // The conversation opens at its newest message. Until the user drags the
   // list, every layout pass follows the end; after a drag, only a list already
   // at the bottom keeps following. Measuring distance before that would let
@@ -228,6 +240,16 @@ export default function SessionScreen() {
           setQueued((current) => dropStarted(current, sessionKey, next.events))
           // Watching a live turn is reading it.
           void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at))
+          // An older page is the same window, larger. When it holds the same
+          // events, the transcript has no more history.
+          if (message.reset && loadingOlder.current) {
+            loadingOlder.current = false
+            const before = historyBefore.current
+            historyBefore.current = null
+            if (before && next.events.length === before.count && next.events[0]?.ts === before.ts) {
+              historyEnd.current = true
+            }
+          }
         }
         const status = message.status
         if (status) {
@@ -246,7 +268,7 @@ export default function SessionScreen() {
         session: sessionKey,
         view: view === 'default' ? undefined : view,
         after: cursor.current,
-        tail: 200,
+        tail: windowSize.current,
       })
     },
   })
@@ -267,7 +289,7 @@ export default function SessionScreen() {
       try {
         const [row, tr] = await Promise.all([
           api.get(gateway, token, ref),
-          api.events(gateway, token, ref, view, 200),
+          api.events(gateway, token, ref, view, windowSize.current),
         ])
         if (mine !== seq.current) return
         sessionRef.current = row
@@ -291,7 +313,7 @@ export default function SessionScreen() {
           session: sessionKey,
           view: view === 'default' ? undefined : view,
           after: 0,
-          tail: 200,
+          tail: windowSize.current,
           reset: true,
         })
       } catch (caught) {
@@ -316,19 +338,78 @@ export default function SessionScreen() {
     }
   }, [load])
 
+  // loadOlder reads the page above the one on screen. A connected socket asks
+  // for the same watch with a bigger tail and a reset, so the server's window
+  // and the client's stay the same size; without a socket the page is fetched
+  // over HTTP. Either way the list anchors on the content under the finger.
+  const loadOlder = useCallback(async () => {
+    if (!valid || !token || loadingOlder.current || historyEnd.current) return
+    const next = Math.min(windowSize.current * 2, maxWindow)
+    if (next === windowSize.current) {
+      historyEnd.current = true
+      return
+    }
+    const mine = ++olderSeq.current
+    loadingOlder.current = true
+    historyBefore.current = {
+      ts: transcriptRef.current?.events[0]?.ts,
+      count: transcriptRef.current?.events.length ?? 0,
+    }
+    windowSize.current = next
+    if (connected) {
+      subscribedView.current = view
+      streamSend({
+        op: 'watch',
+        session: sessionKey,
+        view: view === 'default' ? undefined : view,
+        after: 0,
+        tail: next,
+        reset: true,
+      })
+      // A socket that dropped between the ask and the answer must not leave
+      // the list unable to ask again.
+      setTimeout(() => {
+        if (olderSeq.current === mine) loadingOlder.current = false
+      }, 5000)
+      return
+    }
+    try {
+      const tr = await api.events(gateway, token, ref, view, next)
+      const before = historyBefore.current
+      historyBefore.current = null
+      if (mine === olderSeq.current) loadingOlder.current = false
+      if (before && tr.events.length === before.count && tr.events[0]?.ts === before.ts) {
+        historyEnd.current = true
+        return
+      }
+      transcriptRef.current = tr
+      setTranscript(tr)
+    } catch (caught) {
+      if (mine === olderSeq.current) {
+        loadingOlder.current = false
+        windowSize.current = next / 2
+      }
+      if (caught instanceof ApiError && caught.status === 401) void signOut()
+    }
+  }, [valid, token, connected, gateway, ref, view, sessionKey, streamSend, signOut])
+
   // The chat and tool views are different windows over the same events, so a
   // cursor from one cannot extend the other. Switching asks for a fresh window
   // and the reset replaces what is on screen.
   useEffect(() => {
     if (!valid || subscribedView.current === view) return
     subscribedView.current = view
+    // The other view holds a different set of entries, so where its history
+    // ended says nothing about this one.
+    historyEnd.current = false
+    loadingOlder.current = false
     if (connected) {
       streamSend({
         op: 'watch',
         session: sessionKey,
         view: view === 'default' ? undefined : view,
         after: 0,
-        tail: 200,
+        tail: windowSize.current,
       })
     }
   }, [connected, valid, streamSend, sessionKey, view])
@@ -365,25 +446,26 @@ export default function SessionScreen() {
     }
   }, [valid, gateway, token, ref.machine, signOut])
 
-  const rows = useMemo<TranscriptEvent[]>(() => {
-    const events = [...(transcript?.events ?? [])]
-    for (const pending of transcript?.pending ?? []) events.push(pending)
-    // A message sent from here stays visible until the machine's transcript
-    // carries it; resuming a collected conversation or waiting on a remote
-    // machine can take a moment.
-    if (echoes.session === sessionKey) {
-      for (const echo of echoes.items) {
-        events.push({ ts: echo.at, type: 'user', text: echo.text, pending: true })
-      }
-    }
-    return events
-  }, [transcript, echoes, sessionKey])
-
   const live = {
     status: transcript?.status || session?.status || '',
     incomplete_reason: session?.incomplete_reason,
   }
   const tone = statusTone(live)
+
+  // The transcript is read one turn at a time. A push leaves the earlier
+  // turns' events untouched, and a memoized row compares by them, so only the
+  // turn that grew re-renders.
+  const turns = useMemo(() => {
+    const events = [...(transcript?.events ?? [])]
+    // Pending calls are the calls whose result is not on this page; a call
+    // that is already an event is that same call, not a second one.
+    const shown = new Set(events.map((event) => event.call_id).filter(Boolean))
+    for (const pending of transcript?.pending ?? []) {
+      if (pending.call_id && shown.has(pending.call_id)) continue
+      events.push(pending)
+    }
+    return buildTurns(events, live.status)
+  }, [transcript, live.status])
 
   // The catalog comes from the machine that runs the session. Its CLI also
   // says which efforts it accepts; a model's own list wins when it has one.
@@ -601,6 +683,10 @@ export default function SessionScreen() {
   useEffect(() => {
     atBottom.current = true
     userMoved.current = false
+    windowSize.current = 200
+    historyEnd.current = false
+    loadingOlder.current = false
+    historyBefore.current = null
   }, [sessionKey])
 
   function jumpToLatest() {
@@ -712,9 +798,9 @@ export default function SessionScreen() {
           ) : (
             <FlatList
               ref={listRef}
-              data={rows}
-              keyExtractor={(_, index) => String(index)}
-              renderItem={({ item }) => <EventRow event={item} />}
+              data={turns}
+              keyExtractor={(item) => item.key}
+              renderItem={({ item }) => <TurnRow turn={item} />}
               ListHeaderComponent={
                 error ? (
                   <Text style={[styles.banner, { color: c.danger, backgroundColor: c.sidebar }]}>
@@ -725,7 +811,16 @@ export default function SessionScreen() {
               ListEmptyComponent={
                 <Text style={[styles.empty, { color: c.muted }]}>还没有消息</Text>
               }
-              ListFooterComponent={<UsageFooter events={transcript?.events ?? []} />}
+              ListFooterComponent={
+                <>
+                  {echoes.session === sessionKey
+                    ? echoes.items.map((echo) => (
+                        <EchoRow key={echo.id} text={echo.text} at={echo.at} />
+                      ))
+                    : null}
+                  <UsageFooter events={transcript?.events ?? []} />
+                </>
+              }
               contentContainerStyle={styles.listContent}
               refreshControl={
                 <RefreshControl
@@ -739,6 +834,9 @@ export default function SessionScreen() {
               onLayout={() => {
                 if (!userMoved.current) listRef.current?.scrollToEnd({ animated: false })
               }}
+              // An older page is added above the view; keeping the visible
+              // entry in place is what stops the transcript jumping.
+              maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
               onContentSizeChange={() => {
                 if (!userMoved.current || atBottom.current) {
                   listRef.current?.scrollToEnd({ animated: false })
@@ -748,12 +846,14 @@ export default function SessionScreen() {
                 userMoved.current = true
               }}
               onScroll={(event) => {
-                if (!userMoved.current) return
                 const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
+                if (!userMoved.current) return
                 const distance =
                   contentSize.height - contentOffset.y - layoutMeasurement.height
                 atBottom.current = distance < 80
                 setJumpAt(distance >= 80 ? sessionKey : null)
+                // Near the top, read the page above.
+                if (contentOffset.y < 160) void loadOlder()
               }}
               scrollEventThrottle={100}
             />
