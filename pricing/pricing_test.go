@@ -32,6 +32,8 @@ func TestPriceForModel(t *testing.T) {
 		{"gemini-2.5-flash-image", "gemini-2.5-flash"},
 		{"litellm-demo-example/router-a/deepseek-flash[1m]", "deepseek-v4-flash"},
 		{"gpt-6.1-sol", "gpt-6.1-sol"},
+		{"magpie/codex/gpt-6.2-sol", "gpt-6.2-sol"},
+		{"gpt_6.2-astra-xhigh", "gpt-6.2-astra"},
 		{"gpt_5.6-sol-xhigh", "gpt-5.6-sol"},
 		{"gpt-5.6-terra", "gpt-5.6-terra"},
 		{"gpt-5.6-luna", "gpt-5.6-luna"},
@@ -56,6 +58,18 @@ func TestPriceForModel(t *testing.T) {
 		{"funcloud/claude-opus-4-7", "claude-opus-4.7"},
 		{"claude-fable-5", "claude-fable-5"},
 		{"gemini-3.1-pro-preview", "gemini-3.1-pro"},
+		{"gemini-4-neon-medium", "gemini-4-neon"},
+		{"gemini-4-argon-high", "gemini-4-argon"},
+		{"gemini-4-hydrogen-xhigh", "gemini-4-hydrogen"},
+		{"gemini-3.8-flash-high", "gemini-3.8-flash"},
+		{"gemini-3-flash-preview", "gemini-3-flash"},
+		{"grok-4.7", "grok-4.7"},
+		{"grok-4.7-build-fast", "grok-4.7-build-fast"},
+		{"magpie/grok/grok-4.6", "grok-4.6"},
+		{"grok-4.5", "grok-4.5"},
+		{"claude-sonnet-5-5-high", "claude-sonnet-5.5"},
+		{"gemini-pro-orchestrator-neon", ""},
+		{"gpt-oss-120b-medium", ""},
 		{"some-future-model", ""},
 		{"", ""},
 	} {
@@ -109,6 +123,13 @@ func TestLongContextRates(t *testing.T) {
 	if _, ok := LongContextRates("claude-opus-5", at); ok {
 		t.Fatal("claude-opus-5 should have no long-context tier")
 	}
+	if _, ok := LongContextRates("gemini-4-neon-medium", at); ok {
+		t.Fatal("gemini-4-neon bills flat across its context window")
+	}
+	astra, ok := LongContextRates("gpt-6.2-astra", at)
+	if !ok || astra.InputPerM != 16 || astra.CacheReadPerM != 0.8 || astra.CacheWritePerM != 20 || astra.OutputPerM != 60 {
+		t.Fatalf("gpt-6.2-astra tier = %+v (%v)", astra, ok)
+	}
 
 	call := func(prompt int64) engine.TokenUsage {
 		return engine.TokenUsage{Model: "gpt-5.5", Input: prompt, Output: 1_000_000}
@@ -156,6 +177,8 @@ func TestGptRates(t *testing.T) {
 		{"gpt-6-luna", 0.1, 0.5, 0.125, 0.01},
 		{"gpt-6.1-terra", 1, 5, 1.25, 0.05},
 		{"gpt-6-astra", 10, 50, 12.5, 1},
+		{"gpt-6.2-sol", 2, 10, 2.5, 0.1},
+		{"gpt_6.2-astra", 8, 40, 10, 0.4},
 	} {
 		rates, ok := PriceForModel(tt.model)
 		if !ok {
@@ -194,6 +217,46 @@ func TestDeepseekRates(t *testing.T) {
 	rates, ok := RatesAt("deepseek-v4-flash", time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC))
 	if !ok || rates.InputPerM != 0.14 || rates.OutputPerM != 0.28 || rates.CacheReadPerM != 0.0028 {
 		t.Fatalf("pre-split rates = %+v (%v)", rates, ok)
+	}
+}
+
+// agy and grok report effort and gateway spellings. The dollar amounts are the
+// list prices in force on 2026-11-19: Argon and 3.8 Flash are still on their
+// introductory rates, and a Grok prompt of 200k tokens pays the long-context row.
+func TestGrokAndAgyRates(t *testing.T) {
+	at := time.Date(2026, 11, 19, 6, 0, 0, 0, time.UTC)
+	neon, ok := RatesAt("gemini-4-neon-medium", at)
+	if !ok || neon.InputPerM != 3 || neon.CacheReadPerM != 0.15 || neon.OutputPerM != 15 {
+		t.Fatalf("neon = %+v (%v)", neon, ok)
+	}
+	argon, ok := RatesAt("gemini-4-argon-low", at)
+	if !ok || argon.InputPerM != 2 || argon.CacheReadPerM != 0.1 || argon.OutputPerM != 10 {
+		t.Fatalf("argon intro = %+v (%v)", argon, ok)
+	}
+	later, ok := RatesAt("gemini-4-argon-low", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if !ok || later.InputPerM != 4 || later.OutputPerM != 20 || later.CacheReadPerM != 0.2 {
+		t.Fatalf("argon after intro = %+v (%v)", later, ok)
+	}
+	flash, ok := RatesAt("gemini-3.8-flash-high", at)
+	if !ok || flash.Model != "gemini-3.8-flash" || flash.InputPerM != 0.75 || flash.OutputPerM != 3.75 {
+		t.Fatalf("3.8 intro = %+v (%v)", flash, ok)
+	}
+	sonnet, ok := PriceForModel("claude-sonnet-5-5-medium")
+	if !ok || sonnet.CacheReadPerM != 0.1 || sonnet.InputPerM != 2 || sonnet.OutputPerM != 10 {
+		t.Fatalf("sonnet 5.5 = %+v (%v)", sonnet, ok)
+	}
+	base, ok := CostAt(engine.TokenUsage{Model: "grok-4.7", Input: 199_999, Output: 1_000_000}, at)
+	if !ok || math.Abs(base-(199_999*2.0/1_000_000+6)) > 1e-9 {
+		t.Fatalf("grok under 200k = %v (%v)", base, ok)
+	}
+	over, ok := CostAt(engine.TokenUsage{Model: "grok-4.7", Input: 200_000, Output: 1_000_000}, at)
+	want := 200_000*4.0/1_000_000 + 12
+	if !ok || math.Abs(over-want) > 1e-9 {
+		t.Fatalf("grok at 200k = %v, want %v", over, want)
+	}
+	fast, ok := LongContextRates("grok-4.7-build-fast", at)
+	if !ok || fast.InputPerM != 6 || fast.CacheReadPerM != 1.5 || fast.OutputPerM != 18 {
+		t.Fatalf("fast tier = %+v (%v)", fast, ok)
 	}
 }
 

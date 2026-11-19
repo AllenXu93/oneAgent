@@ -213,6 +213,7 @@ func TestInstallers(t *testing.T) {
 	npm := map[string]string{
 		"codex": "npm install -g @openai/codex",
 		"pi":    "npm install -g @earendil-works/pi-coding-agent",
+		"grok":  "npm install -g @xai-official/grok",
 	}
 	for _, d := range All() {
 		installer, ok := d.(Installer)

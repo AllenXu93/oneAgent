@@ -1,8 +1,10 @@
 // Package pricing turns token counts into money. The rates are a static table
 // of list prices per million tokens, the way multica keeps them; AgentsView
 // instead syncs a catalog into its database, which is more faithful but needs
-// a database. Costs computed here are estimates: no provider billing policy
-// (priority tiers, long-context markups, subscription windows) is applied.
+// a database. Costs computed here are estimates: priority tiers, subscription
+// windows, and regional premiums are not applied. A sheet that reprices a whole
+// request past a prompt size (OpenAI above 272k tokens, xAI above 200k) is
+// applied; see LongContextRates.
 //
 // The table is code, not configuration: a rate changes by editing a row. Rates
 // are USD list prices from the provider's own price sheet at the time noted on
@@ -43,6 +45,10 @@ var modelRates = map[string]Rates{
 	"claude-sonnet-4.6": {Provider: "anthropic", Model: "claude-sonnet-4.6", InputPerM: 3, CacheReadPerM: 0.3, CacheWritePerM: 3.75, OutputPerM: 15},
 	"claude-haiku-4.5":  {Provider: "anthropic", Model: "claude-haiku-4.5", InputPerM: 1, CacheReadPerM: 0.1, CacheWritePerM: 1.25, OutputPerM: 5},
 	"claude-sonnet-5":   {Provider: "anthropic", Model: "claude-sonnet-5", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
+	// Sonnet 5.5 matches Sonnet 5 on input, 5-minute cache writes, and output.
+	// Cache reads are half, 0.05x input instead of 0.1x. agy reports it as
+	// claude-sonnet-5-5-<effort>.
+	"claude-sonnet-5.5": {Provider: "anthropic", Model: "claude-sonnet-5.5", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
 	"claude-opus-5":     {Provider: "anthropic", Model: "claude-opus-5", InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 6.25, OutputPerM: 25},
 	"claude-opus-5.5":   {Provider: "anthropic", Model: "claude-opus-5.5", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 5, OutputPerM: 20},
 
@@ -76,6 +82,11 @@ var modelRates = map[string]Rates{
 	"gpt-6-luna":    {Provider: "openai", Model: "gpt-6-luna", InputPerM: 0.1, CacheReadPerM: 0.01, CacheWritePerM: 0.125, OutputPerM: 0.5},
 	"gpt-6.1-terra": {Provider: "openai", Model: "gpt-6.1-terra", InputPerM: 1, CacheReadPerM: 0.05, CacheWritePerM: 1.25, OutputPerM: 5},
 	"gpt-6-astra":   {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
+	// GPT-6.2, from developers.openai.com/api/docs/pricing. Sol keeps 6.1 Sol's
+	// rates. Astra is $8 / $0.40 / $40, 20% under GPT-6 Astra on input and output.
+	// Writes are the 30-minute rate, 1.25x input. Both reprice above 272k.
+	"gpt-6.2-sol":   {Provider: "openai", Model: "gpt-6.2-sol", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
+	"gpt-6.2-astra": {Provider: "openai", Model: "gpt-6.2-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
 
 	// Moonshot, from platform.moonshot.ai/docs/pricing. The Kimi CLI reports the
 	// coding plan's model as kimi-for-coding, which follows the plan's current
@@ -91,12 +102,27 @@ var modelRates = map[string]Rates{
 	"deepseek-v4-flash": {Provider: "deepseek", Model: "deepseek-v4-flash", InputPerM: 0.15, CacheReadPerM: 0.003, CacheWritePerM: 0.15, OutputPerM: 0.6},
 	"deepseek-v4-pro":   {Provider: "deepseek", Model: "deepseek-v4-pro", InputPerM: 0.66, CacheReadPerM: 0.022, CacheWritePerM: 0.66, OutputPerM: 1.98},
 
-	// Google, from ai.google.dev/gemini-api/docs/pricing. agy runs on these.
+	// Google, from ai.google.dev/gemini-api/docs/pricing. agy reports these as
+	// gemini-4-neon-medium and the like; thinking level is not a different SKU.
 	"gemini-2.5-flash": {Provider: "google", Model: "gemini-2.5-flash", InputPerM: 0.3, CacheReadPerM: 0.03, CacheWritePerM: 0.3, OutputPerM: 2.5},
 	"gemini-2.5-pro":   {Provider: "google", Model: "gemini-2.5-pro", InputPerM: 1.25, CacheReadPerM: 0.31, CacheWritePerM: 1.25, OutputPerM: 10},
 	"gemini-3-flash":   {Provider: "google", Model: "gemini-3-flash", InputPerM: 0.5, CacheReadPerM: 0.05, CacheWritePerM: 0.5, OutputPerM: 3},
 	"gemini-3-pro":     {Provider: "google", Model: "gemini-3-pro", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2, OutputPerM: 12},
 	"gemini-3.1-pro":   {Provider: "google", Model: "gemini-3.1-pro", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2, OutputPerM: 12},
+	// 3.8 Flash's intro rate is in modelBands until 2027-01-01; this row is the
+	// published post-intro rate. Writes are implicit cache only, billed as input.
+	"gemini-3.8-flash":  {Provider: "google", Model: "gemini-3.8-flash", InputPerM: 1.5, CacheReadPerM: 0.15, CacheWritePerM: 1.5, OutputPerM: 7.5},
+	"gemini-4-hydrogen": {Provider: "google", Model: "gemini-4-hydrogen", InputPerM: 1.5, CacheReadPerM: 0.075, CacheWritePerM: 1.5, OutputPerM: 7.5},
+	// Argon's intro rate is in modelBands until 2026-12-01.
+	"gemini-4-argon": {Provider: "google", Model: "gemini-4-argon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20},
+	"gemini-4-neon":  {Provider: "google", Model: "gemini-4-neon", InputPerM: 3, CacheReadPerM: 0.15, CacheWritePerM: 3, OutputPerM: 15},
+
+	// xAI, from docs.x.ai/developers/pricing. grok-4.7-build-fast is 2x the
+	// 4.7 rates and is served only in Cursor/Grok Build; the CLI still reports it.
+	"grok-4.5":            {Provider: "xai", Model: "grok-4.5", InputPerM: 2, CacheReadPerM: 0.3, CacheWritePerM: 2, OutputPerM: 6},
+	"grok-4.6":            {Provider: "xai", Model: "grok-4.6", InputPerM: 2, CacheReadPerM: 0.5, CacheWritePerM: 2, OutputPerM: 6},
+	"grok-4.7":            {Provider: "xai", Model: "grok-4.7", InputPerM: 2, CacheReadPerM: 0.5, CacheWritePerM: 2, OutputPerM: 6},
+	"grok-4.7-build-fast": {Provider: "xai", Model: "grok-4.7-build-fast", InputPerM: 4, CacheReadPerM: 1, CacheWritePerM: 4, OutputPerM: 12},
 }
 
 // Band is a rate row that applies for a window of time. A call is priced with
@@ -148,6 +174,12 @@ var modelBands = map[string][]Band{
 		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, StartHour: 1, EndHour: 4},
 		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, StartHour: 6, EndHour: 10},
 	},
+	"gemini-4-argon": {
+		{InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2, OutputPerM: 10, To: day(2026, 12, 1)},
+	},
+	"gemini-3.8-flash": {
+		{InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 3.75, To: day(2027, 1, 1)},
+	},
 }
 
 // covers reports whether a call at the given time is inside the band.
@@ -186,6 +218,8 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^claude-fable-5$`), "claude-fable-5"},
 	{regexp.MustCompile(`^claude-sonnet-4[-.]5`), "claude-sonnet-4.5"},
 	{regexp.MustCompile(`^claude-sonnet-4[-.]6`), "claude-sonnet-4.6"},
+	{regexp.MustCompile(`^claude-sonnet-5[-.]5`), "claude-sonnet-5.5"},
+	{regexp.MustCompile(`^claude-5[-.]5-sonnet`), "claude-sonnet-5.5"},
 	{regexp.MustCompile(`^claude-sonnet-5`), "claude-sonnet-5"},
 	{regexp.MustCompile(`^claude-5-sonnet`), "claude-sonnet-5"},
 	{regexp.MustCompile(`^claude-haiku-4[-.]5`), "claude-haiku-4.5"},
@@ -196,6 +230,8 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^gpt[-_]5[-.]2-codex`), "gpt-5.2-codex"},
 	{regexp.MustCompile(`^gpt[-_]5[.]2$`), "gpt-5.2"},
 	{regexp.MustCompile(`^gpt[-_]5[-.]5`), "gpt-5.5"},
+	{regexp.MustCompile(`^gpt[-_]6[.]2-sol`), "gpt-6.2-sol"},
+	{regexp.MustCompile(`^gpt[-_]6[.]2-astra`), "gpt-6.2-astra"},
 	{regexp.MustCompile(`^gpt[-_]6[.]1-sol`), "gpt-6.1-sol"},
 	{regexp.MustCompile(`^gpt[-_]6[.]1-terra`), "gpt-6.1-terra"},
 	{regexp.MustCompile(`^gpt[-_]6-luna`), "gpt-6-luna"},
@@ -221,11 +257,22 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^kimi-k2[.]6`), "kimi-k2.6"},
 	{regexp.MustCompile(`^gpt[-_]5-codex`), "gpt-5-codex"},
 	{regexp.MustCompile(`^gpt[-_]5$`), "gpt-5"},
+	{regexp.MustCompile(`^gemini-4-neon`), "gemini-4-neon"},
+	{regexp.MustCompile(`^gemini-4-argon`), "gemini-4-argon"},
+	{regexp.MustCompile(`^gemini-4-hydrogen`), "gemini-4-hydrogen"},
+	// 3.8 before the gemini-3 flash prefix, or agy's gemini-3.8-flash-high
+	// prices as Gemini 3 Flash.
+	{regexp.MustCompile(`^gemini-3[.]8.*flash`), "gemini-3.8-flash"},
 	{regexp.MustCompile(`^gemini-3[.]1.*pro`), "gemini-3.1-pro"},
 	{regexp.MustCompile(`^gemini-3.*flash`), "gemini-3-flash"},
 	{regexp.MustCompile(`^gemini-3.*pro`), "gemini-3-pro"},
 	{regexp.MustCompile(`^gemini-2\.5.*flash`), "gemini-2.5-flash"},
 	{regexp.MustCompile(`^gemini-2\.5.*pro`), "gemini-2.5-pro"},
+	// build-fast before the 4.7 prefix.
+	{regexp.MustCompile(`^grok-4[.]7-build-fast`), "grok-4.7-build-fast"},
+	{regexp.MustCompile(`^grok-4[.]7`), "grok-4.7"},
+	{regexp.MustCompile(`^grok-4[.]6`), "grok-4.6"},
+	{regexp.MustCompile(`^grok-4[.]5`), "grok-4.5"},
 	{regexp.MustCompile(`^deepseek.*flash`), "deepseek-v4-flash"},
 	{regexp.MustCompile(`^deepseek.*pro`), "deepseek-v4-pro"},
 }
@@ -310,41 +357,70 @@ func ratesFor(id string, at time.Time) Rates {
 	return rates
 }
 
-// longContextAbove is the prompt size, input plus cached tokens, above which
-// OpenAI reprices the whole request. It is a pricing boundary, not the context
-// limit: a 900K-token request pays the long-context rate.
+// longContextAbove is the OpenAI prompt size, input plus cached tokens, above
+// which the whole request is repriced. It is a pricing boundary, not the
+// context limit: a 900K-token request pays the long-context rate.
 const longContextAbove = 272_000
 
-// longContextModels are the rows whose price sheet bills a request over
-// longContextAbove at long-context rates. Claude's 1M context bills flat, so no
-// Anthropic row is here.
-var longContextModels = map[string]bool{
-	"gpt-5.4":       true,
-	"gpt-5.5":       true,
-	"gpt-5.6-luna":  true,
-	"gpt-5.6-sol":   true,
-	"gpt-5.6-terra": true,
-	"gpt-6-astra":   true,
-	"gpt-6-luna":    true,
-	"gpt-6-sol":     true,
-	"gpt-6.1-sol":   true,
-	"gpt-6.1-terra": true,
+// grokLongContextFrom is inclusive: xAI bills the long-context rate once the
+// prompt reaches 200k tokens.
+const grokLongContextFrom = 200_000
+
+type longContextRule struct {
+	// From is the first prompt size that pays the long-context multipliers.
+	// OpenAI's sheet is exclusive of 272k, so From is 272001.
+	From      int64
+	InputMul  float64
+	CacheMul  float64
+	OutputMul float64
 }
 
-// LongContextRates returns the rates for a request whose prompt is over
-// longContextAbove, multiplied the way OpenAI's price sheet does it: input and
-// cached tokens at 2x, output at 1.5x. The second result is false when the
+var openaiLongContext = longContextRule{From: longContextAbove + 1, InputMul: 2, CacheMul: 2, OutputMul: 1.5}
+
+var grokLongContext = longContextRule{From: grokLongContextFrom, InputMul: 2, CacheMul: 2, OutputMul: 2}
+
+var grokFastLongContext = longContextRule{From: grokLongContextFrom, InputMul: 1.5, CacheMul: 1.5, OutputMul: 1.5}
+
+// longContextRules are the rows whose price sheet bills a large prompt at a
+// different rate. Claude and Gemini bill flat, so they are not here.
+var longContextRules = map[string]longContextRule{
+	"gpt-5.4":             openaiLongContext,
+	"gpt-5.5":             openaiLongContext,
+	"gpt-5.6-luna":        openaiLongContext,
+	"gpt-5.6-sol":         openaiLongContext,
+	"gpt-5.6-terra":       openaiLongContext,
+	"gpt-6-astra":         openaiLongContext,
+	"gpt-6-luna":          openaiLongContext,
+	"gpt-6-sol":           openaiLongContext,
+	"gpt-6.1-sol":         openaiLongContext,
+	"gpt-6.1-terra":       openaiLongContext,
+	"gpt-6.2-sol":         openaiLongContext,
+	"gpt-6.2-astra":       openaiLongContext,
+	"grok-4.5":            grokLongContext,
+	"grok-4.6":            grokLongContext,
+	"grok-4.7":            grokLongContext,
+	"grok-4.7-build-fast": grokFastLongContext,
+}
+
+// LongContextRates returns the rates for a request whose prompt is over the
+// model's long-context threshold. OpenAI multiplies input and cached tokens at
+// 2x and output at 1.5x; Grok 4.5–4.7 doubles every token type; Grok 4.7 Build
+// Fast is 1.5x its already-doubled base. The second result is false when the
 // model has no long-context tier; those requests are priced by RatesAt.
 func LongContextRates(model string, at time.Time) (Rates, bool) {
 	id, ok := resolve(model)
-	if !ok || !longContextModels[id] {
+	if !ok {
+		return Rates{}, false
+	}
+	rule, ok := longContextRules[id]
+	if !ok {
 		return Rates{}, false
 	}
 	rates := ratesFor(id, at)
-	rates.InputPerM *= 2
-	rates.CacheReadPerM *= 2
-	rates.CacheWritePerM *= 2
-	rates.OutputPerM *= 1.5
+	rates.InputPerM *= rule.InputMul
+	rates.CacheReadPerM *= rule.CacheMul
+	rates.CacheWritePerM *= rule.CacheMul
+	rates.OutputPerM *= rule.OutputMul
 	return rates, true
 }
 
@@ -387,21 +463,25 @@ func Cost(u engine.TokenUsage) (float64, bool) {
 }
 
 // CostAt prices one model call made at a given time, with the rate that was in
-// force then. A call whose prompt is over longContextAbove is priced as a whole
-// at the model's long-context rates.
+// force then. A call whose prompt reaches the model's long-context threshold
+// is priced as a whole at that tier. OpenAI's threshold is exclusive of 272k;
+// xAI's includes 200k.
 func CostAt(u engine.TokenUsage, at time.Time) (float64, bool) {
 	return costAt(u, at)
 }
 
 func costAt(u engine.TokenUsage, at time.Time) (float64, bool) {
-	rates, ok := RatesAt(u.Model, at)
+	id, ok := resolve(u.Model)
 	if !ok {
 		return 0, false
 	}
-	if u.Input+u.CacheRead+u.CacheWrite > longContextAbove {
-		if tiered, ok := LongContextRates(u.Model, at); ok {
-			rates = tiered
-		}
+	rates := ratesFor(id, at)
+	prompt := u.Input + u.CacheRead + u.CacheWrite
+	if rule, has := longContextRules[id]; has && prompt >= rule.From {
+		rates.InputPerM *= rule.InputMul
+		rates.CacheReadPerM *= rule.CacheMul
+		rates.CacheWritePerM *= rule.CacheMul
+		rates.OutputPerM *= rule.OutputMul
 	}
 	return rates.Cost(u), true
 }

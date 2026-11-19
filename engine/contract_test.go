@@ -57,6 +57,12 @@ var fixtures = map[string]fixture{
 {"source":"MODEL","created_at":"2024-01-01T10:00:01Z","content":"hi"}
 `},
 	},
+	"grok": {
+		model: fakeModel, sessionID: "g1", types: "user assistant",
+		session: map[string]string{"sessions/%2Fwork/g1/chat_history.jsonl": `{"type":"user","content":[{"type":"text","text":"hello"}]}
+{"type":"assistant","content":"hi","model_id":"grok-4.7"}
+`},
+	},
 }
 
 func TestMain(m *testing.M) {

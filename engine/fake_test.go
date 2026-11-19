@@ -25,7 +25,7 @@ import (
 //	noresult  a process message, then a clean exit with no terminal result
 //	reject    the CLI refuses the ID to resume
 //	tools     a Codex probe model request that lists a tool
-var fakeCLIs = map[string]func(){"claude": fakeClaude, "codex": fakeCodex, "agy": fakeAgy, "pi": fakePi}
+var fakeCLIs = map[string]func(){"claude": fakeClaude, "codex": fakeCodex, "agy": fakeAgy, "pi": fakePi, "grok": fakeGrok}
 
 const (
 	fakeReply   = "final answer"
@@ -391,6 +391,43 @@ func fakeCodex() {
 			message(fakeReply)
 			complete(`{"id":"turn-1","status":"completed"}`)
 		}
+	}
+}
+
+func fakeGrok() {
+	args := os.Args[1:]
+	if slices.Contains(args, "models") {
+		fakePrint("  - grok-4.7", "  * magpie/grok/grok-4.7 (default)", "")
+		return
+	}
+	fakeLog("args %q", args)
+	id := fakeNewID
+	if resume := fakeArg(args, "--resume"); resume != "" {
+		id = resume
+	}
+	if slices.Contains(args, "--fork-session") {
+		id = fakeForkID
+	}
+	working := fmt.Sprintf(`{"type":"text","data":%q}`, fakeProcess)
+	// The tool line flushes the text, so a turn that never reaches end still
+	// reports the process message. The same line is what lets a cancel test
+	// see an event before the process waits.
+	tool := `{"type":"tool_call","toolCallId":"c1","toolName":"read_file","rawInput":{}}`
+	end := fmt.Sprintf(`{"type":"end","stopReason":"end_turn","sessionId":%q,"text":%q,"model":%q}`, id, fakeReply, fakeModel)
+	switch fakeMode() {
+	case "crash":
+		fakeCrash()
+	case "fail", "reject":
+		fakePrint(`{"type":"error","message":"boom"}`)
+		os.Exit(1)
+	case "noresult":
+		fakePrint(working, tool)
+	case "hold":
+		fakePrint(working, tool)
+		fakeWaitGate()
+		fakePrint(end)
+	default:
+		fakePrint(working, tool, end)
 	}
 }
 

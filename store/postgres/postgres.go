@@ -766,10 +766,12 @@ func (s *Store) Result(ctx context.Context, id int64) (output, failure string, d
 // with the same usage id. Only the first copy counts.
 func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
 	// Calls over the long-context threshold are grouped apart from the rest of
-	// the hour so the caller can price them at the tier rate; 272000 is the
-	// pricing package's longContextAbove.
+	// the hour so the caller can price them at the tier rate. OpenAI's
+	// threshold is exclusive of 272000; xAI's includes 200000. The model test
+	// matches the ids pricing resolves to grok-4.5, 4.6, 4.7, and build-fast.
 	query := `SELECT (floor(extract(epoch FROM ts) / 3600)::bigint * 3600), machine, engine, model,
-		(input_tokens + cache_read_tokens + cache_write_tokens) > 272000, count(*),
+		((lower(model) LIKE '%grok-4.%' AND (input_tokens + cache_read_tokens + cache_write_tokens) >= 200000)
+		 OR (input_tokens + cache_read_tokens + cache_write_tokens) > 272000), count(*),
 		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
 		FROM events e
 		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)

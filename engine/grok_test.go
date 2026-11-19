@@ -1,0 +1,166 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestGrokModelsTable(t *testing.T) {
+	catalog := parseGrokModels([]byte(`
+You are logged in with grok.com.
+
+Default model: magpie/grok/grok-4.7
+
+Available models:
+  - grok-4.7
+  - grok-4.6
+  * magpie/grok/grok-4.7 (default)
+  - magpie/grok/grok-4.6
+Available models are not a row
+`))
+	if catalog.Source != "cli" || catalog.Default != "grok-4.7" {
+		t.Fatalf("catalog = %+v", catalog)
+	}
+	var ids []string
+	for _, model := range catalog.Models {
+		ids = append(ids, model.ID)
+	}
+	if strings.Join(ids, ",") != "grok-4.7,grok-4.6" {
+		t.Fatalf("models = %q", ids)
+	}
+	onlyGateway := parseGrokModels([]byte("  * magpie/grok/grok-4.7 (default)\n"))
+	if onlyGateway.Default != grokDirectModel || len(onlyGateway.Models) != 1 || onlyGateway.Models[0].ID != grokDirectModel {
+		t.Fatalf("gateway-only catalog = %+v", onlyGateway)
+	}
+}
+
+func TestGrokNewSessionSkipsGatewayDefault(t *testing.T) {
+	d, err := Lookup("grok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, d, "ok")
+	req := h.request(false)
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatal(o.result.Err)
+	}
+	log := h.logged()
+	if !strings.Contains(log, `"--model" "grok-4.7"`) || strings.Contains(log, "magpie/") {
+		t.Fatalf("new session model:\n%s", log)
+	}
+	h = newHarness(t, d, "ok")
+	req = h.request(false)
+	req.Resume = "old-session"
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatal(o.result.Err)
+	}
+	if strings.Contains(h.logged(), "--model") {
+		t.Fatalf("resume should keep the session model:\n%s", h.logged())
+	}
+}
+
+func TestGrokOffEffortIsNone(t *testing.T) {
+	d, err := Lookup("grok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := MapEffort(d, "off")
+	if err != nil || got != "off" {
+		t.Fatalf("off -> %q, %v", got, err)
+	}
+	h := newHarness(t, d, "ok")
+	req := h.request(true)
+	req.Effort = "off"
+	req.SystemPrompt = "be brief"
+	req.Resume = "old-session"
+	req.Fork = true
+	req.Model = "grok-4.7"
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatal(o.result.Err)
+	}
+	log := h.logged()
+	for _, want := range []string{
+		"--output-format", "streaming-json", "--always-approve", "--sandbox", "workspace",
+		"--model", "grok-4.7", "--reasoning-effort", "none",
+		"--system-prompt-override", "be brief", "--resume", "old-session", "--fork-session",
+		"--prompt-file",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("log missing %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, `"-p"`) {
+		t.Fatalf("a managed turn should not put the prompt on the command line:\n%s", log)
+	}
+}
+
+func TestGrokStreamingTurn(t *testing.T) {
+	p := &grokParser{}
+	var types []string
+	feed := func(line string) {
+		t.Helper()
+		events, id := p.Feed([]byte(line))
+		if id != "" && id != "s1" {
+			t.Fatalf("id = %q", id)
+		}
+		for _, event := range events {
+			types = append(types, event.Type+":"+event.Text+":"+event.Tool)
+		}
+	}
+	feed(`{"type":"thought","data":"look"}`)
+	feed(`{"type":"text","data":"work"}`)
+	feed(`{"type":"text","data":"ing"}`)
+	feed(`{"type":"tool_call","toolCallId":"c1","toolName":"read_file","rawInput":{"path":"a.go"}}`)
+	feed(`{"type":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"content":"package a"}}`)
+	feed(`{"type":"text","data":"done"}`)
+	feed(`{"type":"end","stopReason":"end_turn","sessionId":"s1","model":"grok-4.7","usage":{"input_tokens":3,"output_tokens":4}}`)
+	result := p.Finish(nil)
+	if result.Err != nil || result.Output != "done" || result.Model != "grok-4.7" {
+		t.Fatalf("result = %+v", result)
+	}
+	got := strings.Join(types, " ")
+	want := "thinking:look: assistant:working: tool_use::read_file tool_result::read_file assistant:done: usage::"
+	if got != want {
+		t.Fatalf("events = %q", got)
+	}
+}
+
+func TestGrokSessionTranscript(t *testing.T) {
+	d, _ := Lookup("grok")
+	files := d.Sessions()
+	var meta SessionMeta
+	lines := []string{
+		`{"type":"system","content":"instructions"}`,
+		`{"type":"user","synthetic_reason":"context","content":[{"type":"text","text":"hidden"}]}`,
+		`{"type":"user","content":[{"type":"text","text":"hello"}]}`,
+		`{"type":"reasoning","summary":[{"type":"summary_text","text":"think"}]}`,
+		`{"type":"assistant","content":"hi","model_id":"grok-4.7","reasoning_effort":"high","tool_calls":[{"id":"c1","name":"read_file","arguments":"{\"path\":\"a.go\"}"}]}`,
+		`{"type":"tool_result","tool_call_id":"c1","content":"package a"}`,
+		`{"type":"assistant","content":"done","model_id":"grok-4.7"}`,
+	}
+	var types []string
+	for _, line := range lines {
+		events, _ := files.ParseLine([]byte(line), &meta)
+		for _, event := range events {
+			types = append(types, event.Type)
+		}
+	}
+	if got := strings.Join(types, " "); got != "user thinking assistant tool_use tool_result assistant" {
+		t.Fatalf("types = %q", got)
+	}
+	if meta.Title != "hello" || meta.Model != "grok-4.7" || meta.Effort != "high" || meta.State != StateDone {
+		t.Fatalf("meta = %+v", meta)
+	}
+}
+
+func TestGrokRejectedSession(t *testing.T) {
+	p := &grokParser{}
+	p.Feed([]byte(`{"type":"error","message":"No conversation found with session ID: missing"}`))
+	result := p.Finish(nil)
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "No conversation") {
+		t.Fatal(result.Err)
+	}
+	if ok := grokRejected(result.Err.Error()); !ok {
+		t.Fatal("rejection was not recognized")
+	}
+}

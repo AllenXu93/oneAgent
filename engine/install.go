@@ -120,6 +120,14 @@ func (piDriver) LatestVersion(ctx context.Context) (string, error) {
 	return npmLatest(ctx, "@earendil-works/pi-coding-agent")
 }
 
+func (grokDriver) InstallCommand() []string {
+	return []string{"npm", "install", "-g", "@xai-official/grok"}
+}
+func (d grokDriver) UpgradeCommand() ([]string, error) { return upgradeCommand(d) }
+func (grokDriver) LatestVersion(ctx context.Context) (string, error) {
+	return npmLatest(ctx, "@xai-official/grok")
+}
+
 // agy's installer is a script, so it is downloaded and hashed before it runs. Only the
 // POSIX script is known; Windows has no installer here.
 func (agyDriver) InstallScript(goos string) (InstallScript, bool) {
