@@ -1,0 +1,19 @@
+# oneAgent 文档索引
+
+## 会话架构设计
+
+| 主题 | 文档 |
+| --- | --- |
+| Server、daemon 与 App | [会话架构与实时订阅](app-daemon-stream-design.md)、[daemon 原生会话采集](daemon-session-collection.md)、[桌面与手机的会话缓存及增量同步](app-session-cache.md) |
+| CLI 驱动与消息 | [统一消息和驱动设计](messages/README.md)、[Codex](messages/codex/README.md)、[Claude Code](messages/claude/README.md)、[Pi](messages/pi/README.md)、[agy](messages/agy/README.md)、[Grok](messages/grok/README.md) |
+| 完成提醒 | [桌面和手机提醒样式与事件契约](turn-completion-notifications.md) |
+| 会话结果 | [本轮图片、按文件查看改动与只读产物](session-results.md) |
+| 外部调研 | [原生历史和图片导入](cli-message-import-research.md)、[Agents Anywhere 与 T3 Code 的实现参考](reference-projects-research.md)、[产品功能对照](product-capability-research.md) |
+
+## 现有产品与协议
+
+- [总体设计](design.md)、[客户端](client.md)、[移动端 App](mobile-app-design.md)、[移动端 Gateway](mobile-gateway.md)
+- [协议](protocol.md)、[驱动与同步现状](driver-and-sync.md)、[SDK](sdk.md)、[UHP 对齐](uhp-alignment.md)
+- [CLI 设计](cli-redesign.md)、[使用指南](usage.md)
+
+会话架构设计描述目标行为。现有产品与协议文档用于核对当前实现，等到相应功能交付时再更新协议和使用说明。
