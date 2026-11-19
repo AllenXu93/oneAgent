@@ -14,7 +14,7 @@ import (
 )
 
 // CodexMetadataVersion changes when existing session headers need a metadata-only refresh.
-const CodexMetadataVersion = 1
+const CodexMetadataVersion = 2
 
 type codexSessions struct{}
 
@@ -53,8 +53,10 @@ func (codexSessions) Discover(root string) ([]SessionFile, error) {
 		})
 	}
 	titles := codexTitles(root)
+	projects := codexProjects(root)
 	for id, file := range byID {
 		file.Title = titles[id]
+		file.Projects = projects
 		byID[id] = file
 	}
 	files := make([]SessionFile, 0, len(byID))
@@ -241,6 +243,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	case "session_meta", "turn_context":
 		if row.Type == "session_meta" {
 			meta.CodexMetadataVersion = CodexMetadataVersion
+			meta.InitialCWD = p.CWD
 			meta.ParentThreadID, meta.AgentPath = p.ParentThreadID, p.AgentPath
 			// source is a string for ordinary sessions, and an object for a spawned
 			// subagent. Only thread_spawn carries child-thread relationships. A

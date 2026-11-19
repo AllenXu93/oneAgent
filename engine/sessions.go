@@ -45,10 +45,17 @@ type SessionFile struct {
 	State string
 	// Compressed means the file's size says nothing about offsets into its content.
 	Compressed bool
+	// Projects is a shared read-only snapshot of native project assignments.
+	Projects *SessionProjects
 }
 
 // SessionMeta accumulates a session's metadata across incremental reads.
 type SessionMeta struct {
+	ProjectID   string `json:"project_id,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
+	ProjectPath string `json:"project_path,omitempty"`
+	// InitialCWD is the original session directory; CWD follows turn execution.
+	InitialCWD string `json:"initial_cwd,omitempty"`
 	// ParentThreadID and AgentPath describe an independently addressable child
 	// thread, not a transcript fragment (SessionFile.Parent).
 	ParentThreadID string `json:"parent_thread_id,omitempty"`

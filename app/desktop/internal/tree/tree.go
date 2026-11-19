@@ -45,6 +45,10 @@ type Node struct {
 	// Workspace marks a row that groups sessions by a registered workspace
 	// rather than by its directory.
 	Workspace bool
+	// Project is the provider's explicit project, separate from the execution
+	// directory and oneAgent's registered workspace.
+	Project     bool
+	ProjectPath string
 	// Count is the number of sessions at or under the node.
 	Count int
 	// Depth is 0 at the top, to indent by.
@@ -93,10 +97,14 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 		sessions = remoteOnly(sessions)
 	}
 	top, children := agentRoots(sessions)
+	var projects []*Node
+	if mode != ByRemote {
+		projects, top = projectNodes(top)
+	}
 	var roots []*Node
 	switch mode {
 	case ByWorkspace:
-		roots = byWorkspace(top, workspaces)
+		roots = append(projects, byWorkspace(top, workspaces)...)
 		// A filtered or missing parent must not hide an agent that has no
 		// workspace of its own.
 		var orphans []model.Session
@@ -107,13 +115,13 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 		}
 		roots = append(roots, byDirectory(orphans)...)
 	case ByActivity:
-		roots = byActivity(top, workspaces)
+		roots = byActivity(top, workspaces, projects)
 	case ByLocal:
-		roots = byDirectory(top)
+		roots = byDirectoryWithProjects(top, projects)
 	case ByRemote:
 		roots = byMachine(top)
 	default:
-		roots = byDirectory(top)
+		roots = byDirectoryWithProjects(top, projects)
 	}
 	attachAgents(roots, children)
 	return roots
@@ -161,7 +169,8 @@ func byMachine(sessions []model.Session) []*Node {
 	slices.Sort(names)
 	roots := make([]*Node, 0, len(names))
 	for _, name := range names {
-		children := byDirectory(groups[name])
+		projects, unassigned := projectNodes(groups[name])
+		children := byDirectoryWithProjects(unassigned, projects)
 		addDepth(children, 1)
 		n := &Node{
 			Key: "machine:" + name, Name: name, Machine: name,
@@ -189,26 +198,55 @@ func addDepth(nodes []*Node, extra int) {
 // single-child directories, so a sidebar shows "gowork/src/app" as one row
 // rather than three.
 func byDirectory(sessions []model.Session) []*Node {
+	return byDirectoryWithProjects(sessions, nil)
+}
+
+// Native projects occupy their project-root directory in the same filesystem
+// tree as ordinary sessions. A worktree's execution CWD remains on its session.
+func byDirectoryWithProjects(sessions []model.Session, projects []*Node) []*Node {
 	root := newDir("", "")
-	for i := range sessions {
-		s := &sessions[i]
-		parts := splitPath(s.CWD)
-		if len(parts) == 0 {
-			parts = []string{"/"}
-		}
+	absolute := newDir("", string(filepath.Separator))
+	locate := func(path string) *dir {
 		d := root
-		for _, part := range parts {
+		if filepath.IsAbs(path) {
+			d = absolute
+		}
+		for _, part := range splitPath(path) {
 			d = d.child(part)
 		}
+		return d
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		d := locate(s.CWD)
 		d.sessions = append(d.sessions, s)
+	}
+	var withoutPath []*Node
+	for _, project := range projects {
+		if strings.TrimSpace(project.ProjectPath) == "" {
+			withoutPath = append(withoutPath, project)
+			continue
+		}
+		d := locate(project.ProjectPath)
+		d.projects = append(d.projects, project)
 	}
 
 	roots := make([]*Node, 0, len(root.children))
 	for _, d := range root.children {
 		roots = append(roots, convert(d, 0))
 	}
+	if len(absolute.sessions) > 0 || len(absolute.projects) > 0 {
+		// An explicit root-directory session/project owns the absolute tree.
+		roots = append(roots, convert(absolute, 0))
+	} else {
+		// The absolute root is only an anchor for action paths. Do not add an
+		// otherwise empty "/" row above the existing compressed directory roots.
+		for _, d := range absolute.children {
+			roots = append(roots, convert(d, 0))
+		}
+	}
 	sortNodes(roots)
-	return roots
+	return append(roots, withoutPath...)
 }
 
 type dir struct {
@@ -216,6 +254,7 @@ type dir struct {
 	path     string
 	children map[string]*dir
 	sessions []*model.Session
+	projects []*Node
 }
 
 func newDir(name, path string) *dir {
@@ -226,12 +265,7 @@ func (d *dir) child(name string) *dir {
 	if c, ok := d.children[name]; ok {
 		return c
 	}
-	path := name
-	if d.path != "" && d.path != "/" {
-		path = filepath.Join(d.path, name)
-	} else if d.path == "/" {
-		path = "/" + name
-	}
+	path := filepath.Join(d.path, name)
 	c := newDir(name, path)
 	d.children[name] = c
 	return c
@@ -240,10 +274,15 @@ func (d *dir) child(name string) *dir {
 func convert(d *dir, depth int) *Node {
 	// A directory with one subdirectory and no sessions of its own reads as
 	// one row: /Users/alexx/gowork/... is more useful than four rows.
-	for len(d.sessions) == 0 && len(d.children) == 1 {
+	for len(d.sessions) == 0 && len(d.projects) == 0 && len(d.children) == 1 {
 		var only *dir
 		for _, c := range d.children {
 			only = c
+		}
+		// Keep the parent directory as context for the provider's project
+		// name, rather than flattening that project into a sidebar root.
+		if len(only.projects) > 0 {
+			break
 		}
 		if d.name == "" {
 			d = only
@@ -252,6 +291,7 @@ func convert(d *dir, depth int) *Node {
 		merged := newDir(d.name+"/"+only.name, only.path)
 		merged.children = only.children
 		merged.sessions = only.sessions
+		merged.projects = only.projects
 		d = merged
 	}
 
@@ -263,6 +303,17 @@ func convert(d *dir, depth int) *Node {
 	}
 	if n.Name == "" {
 		n.Name = "/"
+	}
+	if len(d.projects) == 1 && len(d.sessions) == 0 {
+		// The project itself is this directory's group; an extra empty
+		// directory with the exact same path would duplicate the row.
+		n = d.projects[0]
+		addDepth([]*Node{n}, depth)
+	} else {
+		for _, project := range d.projects {
+			addDepth([]*Node{project}, depth+1)
+			n.Children = append(n.Children, project)
+		}
 	}
 
 	for _, s := range d.sessions {
@@ -435,7 +486,7 @@ func firstText(values ...string) string {
 // byActivity groups the sessions in the window by workspace when the
 // workspace is registered, and by directory otherwise. A workspace the user
 // set up is a heading, not a directory to dig through.
-func byActivity(sessions []model.Session, workspaces []Workspace) []*Node {
+func byActivity(sessions []model.Session, workspaces []Workspace, projects []*Node) []*Node {
 	known := make(map[string]bool, len(workspaces))
 	for _, w := range workspaces {
 		known[workspaceKey(w)] = true
@@ -473,7 +524,7 @@ func byActivity(sessions []model.Session, workspaces []Workspace) []*Node {
 		roots = append(roots, workspaceNode(w, list))
 	}
 	sortNodes(roots)
-	return append(roots, byDirectory(directories)...)
+	return append(roots, byDirectoryWithProjects(directories, projects)...)
 }
 
 // workspaceNode is the heading of one workspace and its sessions.

@@ -87,6 +87,9 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			return err
 		}
 	}
+	if !have.Excluded && !d.cfg.Excluded(have.Meta.CWD) && source.ApplyProject(&have.Meta) {
+		metadataChanged = true
+	}
 	if have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) {
 		// The name and state can change without the file: agy keeps both in a side
 		// database, which would otherwise wait for the next turn. A turn that stopped
@@ -189,7 +192,10 @@ func refreshCodexMetadata(source collect.Source, meta *engine.SessionMeta) (bool
 	if parsed.CodexMetadataVersion < engine.CodexMetadataVersion {
 		return false, nil
 	}
-	meta.ParentThreadID, meta.AgentPath = parsed.ParentThreadID, parsed.AgentPath
+	if meta.CodexMetadataVersion < 1 {
+		meta.ParentThreadID, meta.AgentPath = parsed.ParentThreadID, parsed.AgentPath
+	}
+	meta.InitialCWD = parsed.InitialCWD
 	meta.CodexMetadataVersion = parsed.CodexMetadataVersion
 	return true, nil
 }

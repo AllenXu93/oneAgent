@@ -541,13 +541,7 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 
 func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, open bool) {
 	t := c.Theme()
-	ws := ""
-	label := n.Name
-	if n.Workspace {
-		ws = n.Name
-	} else if name := a.workspaceAt(n.Path); name != "" {
-		ws, label = name, name
-	}
+	label, ws := a.groupLabel(n)
 	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
 		Padding(6, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(7)
 	if row.Hovered() {
@@ -569,13 +563,16 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 		switch {
 		case n.MachineRoot:
 			icon = machineMark
-		case ws != "":
+		case n.Project || ws != "":
 			icon = workspaceMark
 		}
 		ui.Icon(c, icon).Size(13, 13).TextColor(color)
-		tip := n.Path
+		tip := n.ActionPath()
 		if tip == "" {
 			tip = "机器 · " + n.Name
+		}
+		if n.Project {
+			tip = "项目 · " + n.Name + "\n" + n.ProjectPath
 		}
 		ui.Text(c, label).FontSize(12.5).FontWeight(550).SingleLine().Grow(1).
 			Tooltip(tip)
@@ -595,11 +592,13 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 		more.Children(func() {
 			ui.Icon(c, moreMark).Size(13, 13).TextColor(t.TextMuted)
 		})
-		if n.Path != "" && (nodeMachine(n) != "" || !nodeRemote(n)) {
-			open := func() { a.openNewChat(n.Path) }
+		if n.ActionPath() != "" && (nodeMachine(n) != "" || !nodeRemote(n)) {
+			open := func() { a.openGroupChat(n) }
 			tip := "新对话"
+			if n.Project {
+				tip = "在项目目录新对话"
+			}
 			if machine := nodeMachine(n); machine != "" {
-				open = func() { a.openNewChatMachine(n.Path, machine) }
 				tip = "在 " + machine + " 新对话"
 			}
 			add := ui.Row(c).Width(20).Height(20).Radius(5).
@@ -623,6 +622,10 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 // directoryMenu fills the actions a directory row offers, from both its
 // right-click menu and its "…" button.
 func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) {
+	if n.Project {
+		a.projectMenu(m, n, keys)
+		return
+	}
 	if n.Path != "" {
 		if machine := nodeMachine(n); machine != "" && !n.Workspace {
 			// A remote directory can start a conversation there, through the
@@ -1181,7 +1184,7 @@ func (a *App) windowCutoff() time.Time {
 }
 
 func matches(s model.Session, q string) bool {
-	fields := []string{s.Title, s.CWD, s.Workspace, s.Engine, s.Machine, s.Model, s.Status, s.Key, s.AgentPath}
+	fields := []string{s.Title, s.CWD, s.Workspace, s.Engine, s.Machine, s.Model, s.Status, s.Key, s.AgentPath, s.ProjectID, s.ProjectName, s.ProjectPath}
 	for _, f := range fields {
 		if strings.Contains(strings.ToLower(f), q) {
 			return true

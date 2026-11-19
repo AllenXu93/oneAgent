@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -202,7 +203,7 @@ func TestCodexHistoricalThreadMetadataOnlyRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			have := progress[key]
-			if have.Offset != st.Offset || have.Size != st.Size || !have.ModTime.Equal(st.ModTime) || have.Meta.CodexMetadataVersion != engine.CodexMetadataVersion {
+			if have.Offset != st.Offset || have.Size != st.Size || !have.ModTime.Equal(st.ModTime) || have.Meta.CodexMetadataVersion != engine.CodexMetadataVersion || have.Meta.InitialCWD != "/header-cwd" {
 				t.Fatalf("progress = %+v", have)
 			}
 			after, afterLast, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
@@ -221,4 +222,89 @@ func TestCodexHistoricalThreadMetadataOnlyRefresh(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCodexProjectChangesWithoutReplayingRollout(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	ctx := context.Background()
+	root := a.cfg.Collect.Dirs["codex"]
+	if err := os.MkdirAll(filepath.Join(root, "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	id := "019a0000-0000-7000-8000-000000000010"
+	path := filepath.Join(root, "sessions", "rollout-"+id+".jsonl")
+	body := `{"type":"session_meta","payload":{"cwd":"/initial","parent_thread_id":"parent","agent_path":"/root/child"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := sql.Open("sqlite", "file:"+filepath.Join(root, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer native.Close()
+	for _, statement := range []string{
+		`CREATE TABLE projects (id TEXT PRIMARY KEY,name TEXT)`,
+		`CREATE TABLE project_roots (project_id TEXT,position INTEGER,path TEXT)`,
+		`CREATE TABLE threads (id TEXT PRIMARY KEY,project_id TEXT)`,
+		`INSERT INTO projects VALUES ('first','First'),('second','Second')`,
+		`INSERT INTO project_roots VALUES ('first',0,'/first'),('second',0,'/second')`,
+		`INSERT INTO threads VALUES ('` + id + `','first')`,
+	} {
+		if _, err = native.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := local.Key{Engine: "codex", NativeID: id}
+	st := local.Step{Path: path, Offset: int64(len(body)), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
+		Meta:   engine.SessionMeta{CWD: "/worktree/execution", Title: "Saved", CodexMetadataVersion: 1, ParentThreadID: "parent", AgentPath: "/root/child", UsageTotal: true, UsageTotalLast: engine.TokenUsage{Input: 123}},
+		Events: []store.Event{{Event: engine.Event{Type: engine.TypeUser, Text: "saved event"}}},
+	}
+	if err = a.d.db.Commit(ctx, key, st); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.Ref{Engine: key.Engine, NativeID: key.NativeID}
+	before, last, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProject := func(project, name, path string) {
+		t.Helper()
+		a.sync()
+		progress, err := a.d.db.Progress(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		have := progress[key]
+		if have.Meta.ProjectID != project || have.Meta.ProjectName != name || have.Meta.ProjectPath != path || have.Meta.CWD != st.Meta.CWD || have.Meta.InitialCWD != "/initial" || have.Meta.ParentThreadID != "parent" || have.Meta.AgentPath != "/root/child" || have.Meta.UsageTotalLast.Input != 123 || have.Offset != st.Offset || have.Size != st.Size {
+			t.Fatalf("project refresh changed execution state: %+v", have)
+		}
+		after, afterLast, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+		if err != nil || !reflect.DeepEqual(before, after) || last != afterLast {
+			t.Fatalf("project refresh replayed events: %+v %v", after, err)
+		}
+	}
+	assertProject("first", "First", "/first")
+	if _, err = native.Exec(`UPDATE projects SET name='Renamed' WHERE id='first'`); err != nil {
+		t.Fatal(err)
+	}
+	assertProject("first", "Renamed", "/first")
+	if _, err = native.Exec(`UPDATE threads SET project_id='second' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	assertProject("second", "Second", "/second")
+	if _, err = native.Exec(`UPDATE threads SET project_id=NULL WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"projectless-thread-ids": []string{id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, ".codex-global-state.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	assertProject("", "", "")
 }

@@ -12,6 +12,9 @@ type Session struct {
 	NativeID       string `json:"native_id,omitempty"`
 	ParentThreadID string `json:"parent_thread_id,omitempty"`
 	AgentPath      string `json:"agent_path,omitempty"`
+	ProjectID      string `json:"project_id,omitempty"`
+	ProjectName    string `json:"project_name,omitempty"`
+	ProjectPath    string `json:"project_path,omitempty"`
 	Address        string `json:"address,omitempty"`
 	Engine         string `json:"engine"`
 	Title          string `json:"title"`

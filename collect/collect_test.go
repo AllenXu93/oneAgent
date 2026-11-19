@@ -439,3 +439,20 @@ func TestReadSourceStateWins(t *testing.T) {
 		t.Fatalf("state after the turn = %q", meta.State)
 	}
 }
+
+func TestReadNativeProjectKeepsExecutionCWD(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	writeFile(t, path, `{"type":"session_meta","payload":{"cwd":"/initial/project"}}`+"\n"+
+		`{"type":"turn_context","payload":{"cwd":"/worktree/execution"}}`+"\n")
+	source := Source{Engine: "codex", NativeID: "thread", Path: path, Projects: &engine.SessionProjects{
+		CanInfer:   true,
+		Candidates: []engine.SessionProject{{ID: "project", Name: "Project", Path: "/initial", Roots: []string{"/initial"}}},
+	}}
+	var meta Meta
+	if _, _, err := Read(source, 0, 100, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.InitialCWD != "/initial/project" || meta.CWD != "/worktree/execution" || meta.ProjectID != "project" || meta.ProjectName != "Project" || meta.ProjectPath != "/initial" {
+		t.Fatalf("metadata = %+v", meta)
+	}
+}

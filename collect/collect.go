@@ -85,6 +85,7 @@ func read(source Source, offset int64, limit int, meta *Meta, match func([]byte)
 	// is kept, so the state returns to it when the outside source says nothing.
 	parsed := false
 	defer func() {
+		source.ApplyProject(meta)
 		if parsed {
 			meta.StateFromFile = meta.State
 		}

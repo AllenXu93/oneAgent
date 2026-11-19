@@ -149,6 +149,11 @@ type Session struct {
 	// Unlike Parent, they never hide a transcript fragment from the store.
 	ParentThreadID string `json:"parent_thread_id,omitempty"`
 	AgentPath      string `json:"agent_path,omitempty"`
+	// Project is the native client's project association, independent of the
+	// execution directory and oneagent's workspace registry.
+	ProjectID   string `json:"project_id,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
+	ProjectPath string `json:"project_path,omitempty"`
 	// Workspace is the named workspace the session belongs to, when one holds its cwd.
 	// The machine that collected the session records the name it knew.
 	Workspace string `json:"workspace,omitempty"`
