@@ -25,8 +25,9 @@ import (
 
 // App is the window's state.
 type App struct {
-	src source.Source
-	win *mygo.Window
+	src         source.Source
+	win         *mygo.Window
+	completions completionState
 
 	// Sidebar controls and the last list read. theme is the color palette,
 	// remembered by the source across launches.
@@ -188,6 +189,13 @@ func New(src source.Source) *App {
 		sidebarWidth:     272,
 		effortChoice:     "默认",
 	}
+	a.completions.seen = make(map[[2]string]bool)
+	if prefs, ok := src.(completionPrefs); ok {
+		a.completions.unread = prefs.UnreadCompletions()
+		for _, e := range a.completions.unread {
+			a.completions.seen[[2]string{e.Session, e.TurnID}] = true
+		}
+	}
 	a.refreshSync()
 	if len(a.sessions) > 0 {
 		a.openSession(a.sessions[0].Key)
@@ -213,6 +221,7 @@ func (a *App) Attach(win *mygo.Window) {
 			win.Invalidate()
 		})
 	})
+	a.startCompletions(win)
 	a.followOnce.Do(func() { go a.follow() })
 }
 
@@ -232,6 +241,7 @@ func (a *App) View(c *ui.Context) {
 	}, func() {
 		a.main(c)
 	}).SplitReset(272).Fill()
+	a.completionCard(c)
 }
 
 func (a *App) sidebar(c *ui.Context) {
@@ -872,12 +882,14 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		} else if m.Item("置顶").Chosen() {
 			a.setPinned(s.Key, true)
 		}
-		if s.Archived {
-			if m.Item("取消归档").Chosen() {
-				a.setArchived(s.Key, false)
+		if !completionOnly(*s) {
+			if s.Archived {
+				if m.Item("取消归档").Chosen() {
+					a.setArchived(s.Key, false)
+				}
+			} else if m.Item("归档").Chosen() {
+				a.setArchived(s.Key, true)
 			}
-		} else if m.Item("归档").Chosen() {
-			a.setArchived(s.Key, true)
 		}
 	})
 }
@@ -902,7 +914,7 @@ func (a *App) main(c *ui.Context) {
 					ui.Text(c, "打不开这个 session").FontSize(16).Bold().TextColor(t.Danger)
 					ui.Text(c, a.detailErr).FontSize(12).TextColor(t.TextMuted).TextAlign(ui.Center)
 					if ui.PrimaryButton(c, "重试").Clicked() {
-						a.openSession(a.selected)
+						a.openSessionRoute(a.selected)
 					}
 				case len(a.sessions) == 0:
 					a.mark(c)
@@ -932,7 +944,9 @@ func (a *App) main(c *ui.Context) {
 		default:
 			a.filesView(c)
 		}
-		a.composer(c)
+		if !completionOnly(a.detail.Session) {
+			a.composer(c)
+		}
 	})
 }
 
@@ -989,6 +1003,11 @@ func (a *App) refreshAsync() {
 // openSession loads a session's structured detail, prices it once, and keeps
 // the result for the sidebar row and for returning to it.
 func (a *App) openSession(key string) {
+	a.completions.target = source.TurnCompletion{}
+	a.openSessionRoute(key)
+}
+
+func (a *App) openSessionRoute(key string) {
 	if key == "" {
 		return
 	}
@@ -1018,6 +1037,7 @@ func (a *App) openSession(key string) {
 	} else {
 		a.resetComposer(key)
 	}
+	a.completions.rendered = nil
 	a.selected = key
 	a.setSelected(key)
 	a.detailErr = ""
@@ -1032,7 +1052,7 @@ func (a *App) openSession(key string) {
 		d.Session = s
 	}
 	a.detail = d
-	if !cached || s.Unread || s.Updated.After(d.LoadedThrough) {
+	if a.completions.target.Session == key || !cached || s.Unread || s.Updated.After(d.LoadedThrough) {
 		if a.win == nil {
 			a.readSessionNow(s)
 		} else {
@@ -1171,6 +1191,12 @@ func (a *App) session(key string) (model.Session, bool) {
 	}
 	if d, ok := a.details[key]; ok {
 		return d.Session, true
+	}
+	if e := a.completions.target; e.Session != "" && e.Session == key {
+		return model.Session{
+			Key: key, Title: e.Title, Machine: e.Machine, Updated: e.FinishedAt,
+			Remote: strings.HasPrefix(key, "r:"),
+		}, true
 	}
 	return model.Session{}, false
 }

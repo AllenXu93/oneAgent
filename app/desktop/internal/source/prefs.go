@@ -18,6 +18,9 @@ type uiPrefs struct {
 	Titles        map[string]string        `json:"titles,omitempty"`
 	Archived      map[string]bool          `json:"archived,omitempty"`
 	ReadAt        map[string]time.Time     `json:"read_at,omitempty"`
+	// UnreadCompletions keeps each unseen turn, including those in a session
+	// that the desktop has already marked read at the session level.
+	UnreadCompletions []TurnCompletion `json:"unread_completions,omitempty"`
 	// Theme is the window's color palette; empty means the default.
 	Theme string `json:"theme,omitempty"`
 	// Engines is the last catalog read. It lets the new-conversation window

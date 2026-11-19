@@ -1,6 +1,7 @@
 package view
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sort"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,6 +50,18 @@ func (a *App) markAllUnread() {
 			marks[s.Key] = at
 		}
 	}
+	if len(a.completions.unread) > 0 {
+		for _, e := range a.completions.unread {
+			if s, ok := a.session(e.Session); ok && s.Updated.After(marks[e.Session]) {
+				marks[e.Session] = s.Updated
+			}
+			if e.FinishedAt.After(marks[e.Session]) {
+				marks[e.Session] = e.FinishedAt
+			}
+		}
+		a.completions.unread = nil
+		a.saveUnreadCompletions()
+	}
 	a.markSessionsRead(marks)
 }
 
@@ -78,8 +92,9 @@ func (a *App) markSessionsRead(marks map[string]time.Time) {
 // again under a new file with the same title, so one conversation can be
 // several sessions; the panel counts it once.
 type unreadGroup struct {
-	Session model.Session
-	Count   int
+	Session    model.Session
+	Count      int
+	Completion *source.TurnCompletion
 }
 
 // unreadSessions lists what the window has not read yet, one entry per
@@ -88,7 +103,16 @@ type unreadGroup struct {
 func (a *App) unreadSessions() []unreadGroup {
 	index := map[string]int{}
 	out := make([]unreadGroup, 0, len(a.sessions))
+	completed := map[string]bool{}
+	for _, e := range a.completions.unread {
+		completed[e.Session] = true
+		s := model.Session{Key: e.Session, Title: cmp.Or(e.Title, "未命名会话"), Machine: e.Machine, Updated: e.FinishedAt}
+		out = append(out, unreadGroup{Session: s, Count: 1, Completion: &e})
+	}
 	for _, s := range a.sessions {
+		if completed[s.Key] {
+			continue
+		}
 		if s.Archived && !a.showArchived {
 			continue
 		}
@@ -123,10 +147,7 @@ func (a *App) unreadPanel(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	shown := unread
-	if len(shown) > 5 {
-		shown = shown[:5]
-	}
+
 	// A quiet card, not another divider: this panel is the one part of the
 	// sidebar that asks to be looked at, and it asks in ink rather than in
 	// another accent color.
@@ -143,29 +164,42 @@ func (a *App) unreadPanel(c *ui.Context) {
 					a.markAllUnread()
 				}
 			})
-			for _, g := range shown {
-				s := g.Session
-				row := ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).
-					Padding(5, 6).Radius(8)
-				if row.Hovered() {
-					row.Background(tint(t.Text, 0.05))
-				}
-				row.Children(func() {
-					ui.Row(c).Width(5).Height(5).Radius(2.5).Background(t.Text)
-					ui.Text(c, s.Title).FontSize(11.5).SingleLine().Grow(1).Tooltip(s.Title)
-					if g.Count > 1 {
-						ui.Text(c, fmt.Sprintf("×%d", g.Count)).FontSize(9.5).
-							TextColor(t.TextMuted).Tooltip("同一次对话的多个 session（例如 fork）")
+			rows := func() {
+				for _, g := range unread {
+					s := g.Session
+					row := ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).
+						Padding(5, 6).Radius(8)
+					if row.Hovered() {
+						row.Background(tint(t.Text, 0.05))
 					}
-					ui.Text(c, clock(s.Updated)).FontSize(9.5).TextColor(t.TextMuted)
-				})
-				if row.Clicked() {
-					a.openSession(s.Key)
+					row.Children(func() {
+						ui.Row(c).Width(5).Height(5).Radius(2.5).Background(t.Text)
+						title := s.Title
+						if e := g.Completion; e != nil {
+							title = completionLabel(*e) + " · " + title
+						}
+						ui.Text(c, title).FontSize(11.5).SingleLine().Grow(1).Tooltip(title)
+						if g.Count > 1 {
+							ui.Text(c, fmt.Sprintf("×%d", g.Count)).FontSize(9.5).
+								TextColor(t.TextMuted).Tooltip("同一次对话的多个 session（例如 fork）")
+						}
+						ui.Text(c, clock(s.Updated)).FontSize(9.5).TextColor(t.TextMuted)
+					})
+					if row.Clicked() {
+						if g.Completion != nil {
+							a.openCompletion(*g.Completion)
+						} else {
+							a.openSession(s.Key)
+						}
+					}
 				}
 			}
-			if rest := len(unread) - len(shown); rest > 0 {
-				ui.Text(c, fmt.Sprintf("还有 %d 个未读", rest)).FontSize(9).
-					TextColor(t.TextMuted).Padding(2, 5)
+			if len(unread) > 5 {
+				ui.Scroll(c).FillWidth().MaxHeight(144).Children(func() {
+					ui.Column(c).FillWidth().Children(rows)
+				})
+			} else {
+				rows()
 			}
 		})
 	})

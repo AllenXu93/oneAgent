@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
@@ -140,6 +141,26 @@ func (a *App) openTerminal() {
 func (a *App) conversation(c *ui.Context) {
 	a.quoteText = ""
 	d := a.detail
+	if a.completions.rendered != d && len(a.completions.unread) > 0 {
+		// The new transcript has no visible range until this frame is laid out.
+		c.AnimationFrame()
+	}
+	a.readVisibleCompletions()
+	a.completions.rendered = d
+	if target := a.completions.target; target.Session == d.Session.Key {
+		for i, turn := range d.Turns {
+			if turn.ID == target.TurnID {
+				a.chat.FollowEnd = false
+				a.chat.ScrollTo(i, ui.End)
+				a.scrollToLast = false
+				a.completions.target = source.TurnCompletion{}
+				break
+			}
+		}
+		if a.completions.target.TurnID != "" {
+			ui.Text(c, "正在等待目标轮次同步…").FontSize(11).TextColor(c.Theme().TextMuted)
+		}
+	}
 	// A message sent from here joins the list before the transcript has it.
 	turns := d.Turns
 	if e, ok := a.echo[d.Session.Key]; ok {
@@ -626,7 +647,7 @@ func (a *App) messageMeta(c *ui.Context, b *model.Block, branchAt, draft string,
 // offers it. A prompt opens the branch window with its text to edit; an engine
 // that can only fork at the end still branches there.
 func (a *App) branchable(kind, at string) bool {
-	if a.detail == nil {
+	if a.detail == nil || completionOnly(a.detail.Session) {
 		return false
 	}
 	driver, err := engine.Lookup(a.detail.Session.Engine)

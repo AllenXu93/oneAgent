@@ -48,6 +48,7 @@ func main() {
 		defer real.Close()
 	}
 	app := view.New(src)
+	mygo.App.OnNotificationClick(app.NotificationClick)
 
 	mygo.App.WhenReady(func() {
 		// A process started with go run has no bundle icon, so the Dock

@@ -26,6 +26,7 @@ type daemonAPI interface {
 	Read(ctx context.Context, p daemon.ConversationRead) (store.Transcript, error)
 	Follow(ctx context.Context, p daemon.ConversationFollow, send func(daemon.ConversationUpdate) error) error
 	ReadSession(ctx context.Context, key string) (store.Transcript, error)
+	TurnCompletions(ctx context.Context, after int64, limit int) (daemon.TurnCompletionPage, error)
 	LastEvents(ctx context.Context, keys []daemon.FleetEventKey) ([]daemon.FleetEventTime, error)
 	EnginesFor(ctx context.Context, machine string) ([]daemon.FleetEngine, error)
 	Agents(ctx context.Context, machine string) ([]daemon.FleetEngine, error)
@@ -228,10 +229,9 @@ func (s *Sessions) correctUnread(ctx context.Context, rows []model.Session, rout
 // Events returns one conversation's complete history.
 func (s *Sessions) Events(ctx context.Context, key string) ([]engine.Event, error) {
 	r, ok := s.route(key)
-	if !ok {
-		return nil, fmt.Errorf("未知 session %s", key)
-	}
-	if r.kind == routeRemote {
+	// A notification can open a key before the desktop has the matching
+	// sidebar row. The daemon can already have the route in its fleet.
+	if !ok || r.kind == routeRemote {
 		t, err := s.conversations.ReadSession(ctx, key)
 		return t.Events, err
 	}

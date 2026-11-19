@@ -1,0 +1,36 @@
+package source
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/daemon"
+)
+
+// TurnCompletion is the daemon's metadata for a completed or failed turn.
+type TurnCompletion = daemon.TurnCompletion
+
+// TurnCompletionPage is the daemon's page of turn completions and its cursor.
+type TurnCompletionPage = daemon.TurnCompletionPage
+
+func (s *Sessions) TurnCompletions(ctx context.Context, after int64, limit int) (TurnCompletionPage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return s.conversations.TurnCompletions(ctx, after, limit)
+}
+
+// UnreadCompletions survives restarts independently of the session read
+// timestamp. A newer queued turn can finish while an older one is on screen.
+func (s *Sessions) UnreadCompletions() []TurnCompletion {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return slices.Clone(s.prefs.UnreadCompletions)
+}
+
+func (s *Sessions) SetUnreadCompletions(items []TurnCompletion) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	s.prefs.UnreadCompletions = slices.Clone(items)
+	return savePrefs(s.prefs)
+}

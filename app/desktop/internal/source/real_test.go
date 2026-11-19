@@ -169,6 +169,10 @@ type fakeDaemon struct {
 	archived      []bool
 	readKey       string
 	err           error
+
+	completions     daemon.TurnCompletionPage
+	completionAfter int64
+	completionLimit int
 }
 
 func (f *fakeDaemon) List(context.Context) (daemon.FleetList, error) { return f.list, f.err }
@@ -196,6 +200,11 @@ func (f *fakeDaemon) Follow(context.Context, daemon.ConversationFollow, func(dae
 func (f *fakeDaemon) ReadSession(_ context.Context, key string) (store.Transcript, error) {
 	f.readKey = key
 	return store.Transcript{Events: []engine.Event{{Type: engine.TypeAssistant, Text: "remote"}}}, f.err
+}
+
+func (f *fakeDaemon) TurnCompletions(_ context.Context, after int64, limit int) (daemon.TurnCompletionPage, error) {
+	f.completionAfter, f.completionLimit = after, limit
+	return f.completions, f.err
 }
 
 func (f *fakeDaemon) LastEvents(_ context.Context, keys []daemon.FleetEventKey) ([]daemon.FleetEventTime, error) {
