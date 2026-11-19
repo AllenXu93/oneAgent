@@ -13,6 +13,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// CodexMetadataVersion changes when existing session headers need a metadata-only refresh.
+const CodexMetadataVersion = 1
+
 type codexSessions struct{}
 
 func (codexSessions) DefaultRoot() string {
@@ -196,9 +199,12 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		Type      string `json:"type"`
 		Timestamp string `json:"timestamp"`
 		Payload   struct {
-			Type string `json:"type"`
-			CWD  string `json:"cwd"`
-			// A session_meta payload names the session this file was forked from.
+			Type           string          `json:"type"`
+			CWD            string          `json:"cwd"`
+			ParentThreadID string          `json:"parent_thread_id"`
+			AgentPath      string          `json:"agent_path"`
+			Source         json.RawMessage `json:"source"`
+			// A fork names its source without making it a spawned child thread.
 			ForkedFromID string          `json:"forked_from_id"`
 			Model        string          `json:"model"`
 			Effort       string          `json:"effort"`
@@ -233,6 +239,25 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	p := row.Payload
 	switch row.Type {
 	case "session_meta", "turn_context":
+		if row.Type == "session_meta" {
+			meta.CodexMetadataVersion = CodexMetadataVersion
+			meta.ParentThreadID, meta.AgentPath = p.ParentThreadID, p.AgentPath
+			// source is a string for ordinary sessions, and an object for a spawned
+			// subagent. Only thread_spawn carries child-thread relationships. A
+			// normal forked_from_id is a user branch, not a subagent.
+			var source struct {
+				Subagent struct {
+					ThreadSpawn struct {
+						ParentThreadID string `json:"parent_thread_id"`
+						AgentPath      string `json:"agent_path"`
+					} `json:"thread_spawn"`
+				} `json:"subagent"`
+			}
+			if json.Unmarshal(p.Source, &source) == nil {
+				meta.ParentThreadID = firstNonEmpty(meta.ParentThreadID, source.Subagent.ThreadSpawn.ParentThreadID)
+				meta.AgentPath = firstNonEmpty(meta.AgentPath, source.Subagent.ThreadSpawn.AgentPath)
+			}
+		}
 		if p.CWD != "" {
 			meta.CWD = p.CWD
 		}

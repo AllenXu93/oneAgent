@@ -524,3 +524,50 @@ func TestLastEventsReturnsTheNewestEventForEachKey(t *testing.T) {
 		t.Fatalf("last events = %v", got)
 	}
 }
+
+// Child threads stay addressable/listed; Parent retains its separate fragment meaning.
+func TestChildThreadMetadataRoundTrip(t *testing.T) {
+	s := open(t)
+	key := Key{Engine: "codex", NativeID: "child"}
+	st := step("/rollout.jsonl", 50, true, "hello")
+	st.Meta.ParentThreadID, st.Meta.AgentPath = "parent", "/root/worker"
+	if err := s.Commit(ctx, key, st); err != nil {
+		t.Fatal(err)
+	}
+	check := func(row store.Session) {
+		t.Helper()
+		if row.ParentThreadID != "parent" || row.AgentPath != "/root/worker" || row.Parent != "" {
+			t.Fatalf("row = %+v", row)
+		}
+	}
+	row, err := s.GetSession(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(row)
+	listed, err := s.ListSessions(ctx, "", 0)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("listed = %+v, %v", listed, err)
+	}
+	check(listed[0])
+	found, err := s.SearchSessions(ctx, store.SearchOptions{Query: "hello"})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("search = %+v, %v", found, err)
+	}
+	check(found[0])
+	dirty, err := s.Dirty(ctx)
+	if err != nil || len(dirty) != 1 {
+		t.Fatalf("dirty = %+v, %v", dirty, err)
+	}
+	check(dirty[0].Row)
+	// Existing rows with no new JSON keys remain readable.
+	st.Meta.ParentThreadID, st.Meta.AgentPath = "", ""
+	st.Events = nil
+	if err = s.Commit(ctx, key, st); err != nil {
+		t.Fatal(err)
+	}
+	row, err = s.GetSession(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+	if err != nil || row.ParentThreadID != "" || row.AgentPath != "" {
+		t.Fatalf("old format = %+v, %v", row, err)
+	}
+}

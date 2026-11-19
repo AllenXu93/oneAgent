@@ -17,20 +17,21 @@ func TestSyncRowFieldsAndMachineInfo(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db store.Store, url string) {
 		ctx := context.Background()
 		ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
-		row := store.Session{Ref: ref, CWD: "/work", Title: "t", Updated: time.Now().UTC(), Model: "m1", Effort: "high", State: engine.StateDone, Owner: "senate"}
+		row := store.Session{Ref: ref, CWD: "/work", Title: "t", Updated: time.Now().UTC(), Model: "m1", Effort: "high", State: engine.StateDone, Owner: "senate", ParentThreadID: "parent", AgentPath: "/root/worker"}
 		events := []store.Event{{Event: engine.Event{Type: "tool_result", Output: "boom", IsError: true, OutputBytes: 9000, NativeMessageID: "r1"}}}
 		if err := db.WriteBatch(ctx, row, events); err != nil {
 			t.Fatal(err)
 		}
 		got, err := db.GetSession(ctx, ref)
-		if err != nil || got.Model != "m1" || got.Effort != "high" || got.Owner != "senate" || got.Status != store.StatusCompleted || got.ManagedID != "" {
+		if err != nil || got.Model != "m1" || got.Effort != "high" || got.Owner != "senate" || got.Status != store.StatusCompleted || got.ManagedID != "" || got.ParentThreadID != "parent" || got.AgentPath != "/root/worker" {
 			t.Fatalf("row = %+v, %v", got, err)
 		}
 		row.ManagedID, row.Status, row.Owner, row.Model = "m1d", store.StatusInProgress, "", "m2"
+		row.ParentThreadID, row.AgentPath = "", ""
 		if err = db.WriteBatch(ctx, row, nil); err != nil {
 			t.Fatal(err)
 		}
-		if got, err = db.GetSession(ctx, ref); err != nil || got.ManagedID != "m1d" || got.Status != store.StatusInProgress || got.Owner != "" || got.Model != "m2" {
+		if got, err = db.GetSession(ctx, ref); err != nil || got.ManagedID != "m1d" || got.Status != store.StatusInProgress || got.Owner != "" || got.Model != "m2" || got.ParentThreadID != "" || got.AgentPath != "" {
 			t.Fatalf("row = %+v, %v", got, err)
 		}
 		read, _, err := db.ReadEvents(ctx, ref, 0, 0)

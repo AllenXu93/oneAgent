@@ -638,6 +638,9 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 	local := row.Machine == "" || row.Machine == localMachine
 	view := model.Session{
 		ManagedID:        row.ManagedID,
+		NativeID:         row.NativeID,
+		ParentThreadID:   row.ParentThreadID,
+		AgentPath:        row.AgentPath,
 		Address:          row.Address,
 		Engine:           row.Engine,
 		CWD:              row.CWD,

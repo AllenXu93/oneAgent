@@ -145,6 +145,10 @@ type Session struct {
 	// session rather than a session of its own, such as a subagent's transcript.
 	// Such a session is stored and uploaded for its usage, but listed nowhere.
 	Parent string `json:"parent,omitempty"`
+	// ParentThreadID and AgentPath identify a child thread shown under its parent.
+	// Unlike Parent, they never hide a transcript fragment from the store.
+	ParentThreadID string `json:"parent_thread_id,omitempty"`
+	AgentPath      string `json:"agent_path,omitempty"`
 	// Workspace is the named workspace the session belongs to, when one holds its cwd.
 	// The machine that collected the session records the name it knew.
 	Workspace string `json:"workspace,omitempty"`

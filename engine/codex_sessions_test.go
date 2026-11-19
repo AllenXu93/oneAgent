@@ -104,3 +104,32 @@ func execTestDB(t *testing.T, path string, statements ...string) {
 		t.Fatal(err)
 	}
 }
+
+func TestCodexThreadRelationships(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload, parent, path string
+		forked                      bool
+	}{
+		{"ordinary", `{"source":"vscode","cwd":"/work"}`, "", "", false},
+		{"user fork", `{"forked_from_id":"original","source":"cli"}`, "", "", true},
+		{"top level", `{"parent_thread_id":"parent","agent_path":"/root/worker","source":"cli"}`, "parent", "/root/worker", false},
+		{"spawn fallback", `{"source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_path":"/root/worker","depth":1}}}}`, "parent", "/root/worker", false},
+		{"top level wins", `{"parent_thread_id":"top","agent_path":"/root/top","source":{"subagent":{"thread_spawn":{"parent_thread_id":"nested","agent_path":"/root/nested"}}}}`, "top", "/root/top", false},
+		{"other subagent mode", `{"forked_from_id":"original","source":{"subagent":"review"}}`, "", "", true},
+		{"legacy", `{"cwd":"/work"}`, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var meta SessionMeta
+			line := []byte(`{"type":"session_meta","payload":` + tc.payload + `}`)
+			(codexSessions{}).ParseLine(line, &meta)
+			if meta.ParentThreadID != tc.parent || meta.AgentPath != tc.path || meta.Forked != tc.forked || meta.CodexMetadataVersion != CodexMetadataVersion {
+				t.Fatalf("metadata = %+v", meta)
+			}
+			// A later turn_context has no relationships and must not clear them.
+			(codexSessions{}).ParseLine([]byte(`{"type":"turn_context","payload":{"model":"m1"}}`), &meta)
+			if meta.ParentThreadID != tc.parent || meta.AgentPath != tc.path {
+				t.Fatalf("turn_context cleared relationships: %+v", meta)
+			}
+		})
+	}
+}

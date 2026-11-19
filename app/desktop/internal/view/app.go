@@ -509,20 +509,22 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 		var build func(n *tree.Node)
 		build = func(n *tree.Node) {
 			c.Key(n.Key)
-			if n.Session != nil {
-				a.sessionRow(c, tr, n)
-				return
-			}
 			open, ok := a.expanded[n.Key]
 			if !ok {
-				// Show the sessions on the first frame; the user can
-				// collapse a directory and that choice sticks.
-				open = true
+				open = n.DefaultOpen()
 			}
-			item := tr.Item(&open)
-			a.directoryRow(c, item, n, open)
-			if item.Row.Clicked() {
-				open = !open
+			var branch *bool
+			if n.Branch() {
+				branch = &open
+			}
+			item := tr.Item(branch)
+			if n.Session != nil {
+				a.sessionRow(c, item, n, &open)
+			} else {
+				a.directoryRow(c, item, n, open)
+				if item.Row.Clicked() {
+					open = !open
+				}
 			}
 			item.Group(func() {
 				for _, child := range n.Children {
@@ -692,7 +694,6 @@ func archivableKeys(n *tree.Node) []string {
 			if !node.Session.Archived {
 				keys = append(keys, node.Session.Key)
 			}
-			return
 		}
 		for _, child := range node.Children {
 			walk(child)
@@ -702,12 +703,11 @@ func archivableKeys(n *tree.Node) []string {
 	return keys
 }
 
-func (a *App) sessionRow(c *ui.Context, tr ui.TreeParts, n *tree.Node) {
+func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, open *bool) {
 	t := c.Theme()
 	s := n.Session
-	item := tr.Item(nil)
 	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-		Padding(6, 8).PaddingStart(18 + 12*float32(n.Depth)).Radius(7)
+		Padding(6, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(7)
 	// Starting a new conversation means the list has no current row: the
 	// window is no longer showing the session it was on.
 	selected := a.selected == s.Key && a.newChat == nil
@@ -720,6 +720,9 @@ func (a *App) sessionRow(c *ui.Context, tr ui.TreeParts, n *tree.Node) {
 	// One line per conversation: mark, title, time. Status and cost stay in
 	// the tooltip, where they are available without competing with the title.
 	tip := s.Title
+	if s.ParentThreadID != "" {
+		tip = tree.AgentLabel(*s) + "\n" + tip
+	}
 	if s.Status != "" {
 		tip += "\n" + statusLabel(s.Status)
 	}
@@ -730,8 +733,25 @@ func (a *App) sessionRow(c *ui.Context, tr ui.TreeParts, n *tree.Node) {
 		tip += "\n" + costShort(cs)
 	}
 	row.Children(func() {
+		if n.Branch() {
+			arrow := chevronRightMark
+			if *open {
+				arrow = chevronDownMark
+			}
+			toggle := ui.Row(c).Width(12).Height(18).AlignItems(ui.Center).
+				Tooltip(fmt.Sprintf("子 Agent %d · 点击展开或折叠", n.Count-1))
+			toggle.Children(func() { ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted) })
+			if toggle.Clicked() {
+				*open = !*open
+			}
+		} else {
+			ui.Row(c).Width(12)
+		}
 		engineAvatar(c, s.Engine, 14)
-		title := ui.Text(c, s.Title).FontSize(12.5).SingleLine().Grow(1).Tooltip(tip)
+		title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().Grow(1).Tooltip(tip)
+		if n.Branch() {
+			ui.Text(c, fmt.Sprintf("子 Agent %d", n.Count-1)).FontSize(10).TextColor(t.TextMuted).SingleLine()
+		}
 		if selected {
 			title.FontWeight(600)
 		}
@@ -1099,6 +1119,7 @@ func (a *App) filteredSessions() []model.Session {
 	byActivity := a.mode == int(tree.ByActivity)
 	cutoff := a.windowCutoff()
 	out := make([]model.Session, 0, len(a.sessions))
+	eligible := make([]model.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		if s.Archived && !a.showArchived {
 			continue
@@ -1113,6 +1134,10 @@ func (a *App) filteredSessions() []model.Session {
 				continue
 			}
 		}
+		if engine != "" && engine != "全部引擎" && strings.ToLower(s.Engine) != engine {
+			continue
+		}
+		eligible = append(eligible, s)
 		// A recent window means "was active at any point", not "is active
 		// now", so the active-only switch belongs to the other modes. A
 		// followed session stays past the window until the user lets it go.
@@ -1123,14 +1148,12 @@ func (a *App) filteredSessions() []model.Session {
 		} else if a.activeOnly && !s.Active {
 			continue
 		}
-		if engine != "" && engine != "全部引擎" && strings.ToLower(s.Engine) != engine {
-			continue
-		}
 		if q != "" && !matches(s, q) {
 			continue
 		}
 		out = append(out, s)
 	}
+	out = tree.WithAncestors(out, eligible)
 	present.SortSessions(out)
 	return out
 }
@@ -1158,7 +1181,7 @@ func (a *App) windowCutoff() time.Time {
 }
 
 func matches(s model.Session, q string) bool {
-	fields := []string{s.Title, s.CWD, s.Workspace, s.Engine, s.Machine, s.Model, s.Status, s.Key}
+	fields := []string{s.Title, s.CWD, s.Workspace, s.Engine, s.Machine, s.Model, s.Status, s.Key, s.AgentPath}
 	for _, f := range fields {
 		if strings.Contains(strings.ToLower(f), q) {
 			return true

@@ -66,7 +66,7 @@ func TestSinkPostsEachCall(t *testing.T) {
 	}
 	row := store.Session{
 		Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"}, CWD: "/repo",
-		Status: store.StatusCompleted, Updated: time.Now().UTC(),
+		Status: store.StatusCompleted, Updated: time.Now().UTC(), ParentThreadID: "parent", AgentPath: "/root/worker",
 	}
 	event := store.Event{Offset: 10, Index: 2, Event: engine.Event{Type: engine.TypeUser, Text: "hello"}}
 	if err = sink.WriteBatch(ctx, row, []store.Event{event}); err != nil {
@@ -113,7 +113,7 @@ func TestSinkPostsEachCall(t *testing.T) {
 	if err = json.Unmarshal(got[1].body, &batch); err != nil {
 		t.Fatal(err)
 	}
-	if batch.Session.NativeID != "n1" || len(batch.Events) != 1 || batch.Events[0].Event.Text != "hello" {
+	if batch.Session.NativeID != "n1" || batch.Session.ParentThreadID != "parent" || batch.Session.AgentPath != "/root/worker" || len(batch.Events) != 1 || batch.Events[0].Event.Text != "hello" {
 		t.Fatalf("batch = %+v", batch)
 	}
 	var finish map[string]string

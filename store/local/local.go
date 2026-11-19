@@ -521,7 +521,7 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	})
 }
 
-const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, workspace_id, archived`
+const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, workspace_id, archived, coalesce(json_extract(meta, '$.parent_thread_id'), ''), coalesce(json_extract(meta, '$.agent_path'), '')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -529,7 +529,7 @@ func (s *Store) scan(row scanner) (store.Session, error) {
 	var out store.Session
 	var started, updated int64
 	var archived int
-	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived)
+	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath)
 	if err != nil {
 		return out, err
 	}
@@ -790,7 +790,7 @@ func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
 		var started, updated int64
 		var archived int
 		r := &d.Row
-		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &r.WorkspaceID, &archived, &d.Uploaded, &d.Gen); err != nil {
+		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &r.WorkspaceID, &archived, &r.ParentThreadID, &r.AgentPath, &d.Uploaded, &d.Gen); err != nil {
 			return nil, err
 		}
 		r.Archived = archived != 0

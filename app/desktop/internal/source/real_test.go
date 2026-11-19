@@ -127,6 +127,17 @@ func TestMapRowFallsBackToTheDirectoryAsTitle(t *testing.T) {
 	}
 }
 
+func TestMapRowPreservesAgentAncestry(t *testing.T) {
+	view, _ := mapRow(store.Session{
+		Ref:            store.Ref{Machine: "mac", Engine: "codex", NativeID: "child"},
+		ParentThreadID: "parent", AgentPath: "ChatGPT/agent/controller_impl",
+		Title: "inherited title", CWD: "/pilot",
+	}, "mac")
+	if view.NativeID != "child" || view.ParentThreadID != "parent" || view.AgentPath != "ChatGPT/agent/controller_impl" || view.Title != "inherited title" {
+		t.Fatalf("agent metadata/title lost: %+v", view)
+	}
+}
+
 // fakeDaemon is the local daemon API with canned answers. It records what the
 // window asked for, so the tests can check the request as well as the reply.
 type fakeDaemon struct {

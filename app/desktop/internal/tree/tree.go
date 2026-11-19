@@ -35,7 +35,7 @@ const (
 )
 
 // Node is one row of the sidebar tree: a directory, a workspace, or a
-// session. A node with a Session is a leaf.
+// session. A session can have child agent sessions.
 type Node struct {
 	Key      string
 	Name     string
@@ -70,7 +70,10 @@ type Workspace struct {
 }
 
 // Branch reports whether the node opens to children.
-func (n *Node) Branch() bool { return n.Session == nil && len(n.Children) > 0 }
+func (n *Node) Branch() bool { return len(n.Children) > 0 }
+
+// DefaultOpen exposes folders while keeping child agents folded initially.
+func (n *Node) DefaultOpen() bool { return n.Session == nil }
 
 // Build makes the sidebar's roots from an already filtered and sorted list of
 // sessions. It knows no workspaces, so the workspace mode groups by the names
@@ -84,18 +87,36 @@ func Build(sessions []model.Session, mode Mode) []*Node {
 // activity mode groups the sessions that belong to one under its name and
 // leaves the rest in the directory tree.
 func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Workspace) []*Node {
+	if mode == ByLocal {
+		sessions = localOnly(sessions)
+	} else if mode == ByRemote {
+		sessions = remoteOnly(sessions)
+	}
+	top, children := agentRoots(sessions)
+	var roots []*Node
 	switch mode {
 	case ByWorkspace:
-		return byWorkspace(sessions, workspaces)
+		roots = byWorkspace(top, workspaces)
+		// A filtered or missing parent must not hide an agent that has no
+		// workspace of its own.
+		var orphans []model.Session
+		for _, s := range top {
+			if sessionWorkspaceKey(s) == "" && (s.ParentThreadID != "" || len(children[s.Key]) > 0) {
+				orphans = append(orphans, s)
+			}
+		}
+		roots = append(roots, byDirectory(orphans)...)
 	case ByActivity:
-		return byActivity(sessions, workspaces)
+		roots = byActivity(top, workspaces)
 	case ByLocal:
-		return byDirectory(localOnly(sessions))
+		roots = byDirectory(top)
 	case ByRemote:
-		return byMachine(remoteOnly(sessions))
+		roots = byMachine(top)
 	default:
-		return byDirectory(sessions)
+		roots = byDirectory(top)
 	}
+	attachAgents(roots, children)
+	return roots
 }
 
 func localOnly(sessions []model.Session) []model.Session {
