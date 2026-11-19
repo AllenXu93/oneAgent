@@ -113,6 +113,7 @@ func TestGrokStreamingTurn(t *testing.T) {
 	feed(`{"type":"tool_call","toolCallId":"c1","toolName":"read_file","rawInput":{"path":"a.go"}}`)
 	feed(`{"type":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"content":"package a"}}`)
 	feed(`{"type":"text","data":"done"}`)
+	feed(`{"type":"usage","messageId":"response","usage":{"input_tokens":3,"output_tokens":4}}`)
 	feed(`{"type":"end","stopReason":"end_turn","sessionId":"s1","model":"grok-4.7","usage":{"input_tokens":3,"output_tokens":4}}`)
 	result := p.Finish(nil)
 	if result.Err != nil || result.Output != "done" || result.Model != "grok-4.7" {
@@ -122,6 +123,24 @@ func TestGrokStreamingTurn(t *testing.T) {
 	want := "thinking:look: assistant:working: tool_use::read_file tool_result::read_file assistant:done: usage::"
 	if got != want {
 		t.Fatalf("events = %q", got)
+	}
+}
+
+func TestGrokUsageUsesResponseOrRequestIDs(t *testing.T) {
+	p := &grokParser{}
+	p.Feed([]byte(`{"type":"usage","messageId":"response-1","usage":{"input_tokens":120000,"output_tokens":4}}`))
+	p.Feed([]byte(`{"type":"usage","messageId":"response-2","usage":{"input_tokens":100000,"output_tokens":5}}`))
+	events, id := p.Feed([]byte(`{"type":"end","sessionId":"session","requestId":"request-1","usage":{"input_tokens":220000,"output_tokens":9},"modelUsage":{"grok-4.7":{}}}`))
+	if id != "session" || len(events) != 2 || events[0].UsageID != "response-1" ||
+		events[1].UsageID != "response-2" || events[1].Usage.Model != "grok-4.7" {
+		t.Fatalf("session = %q, usage = %+v", id, events)
+	}
+
+	resumed := &grokParser{}
+	resumed.Feed([]byte(`{"type":"usage","messageId":"response-3","usage":{"input_tokens":10}}`))
+	events, id = resumed.Feed([]byte(`{"type":"end","sessionId":"session","requestId":"request-2","model":"grok-4.7","usage":{"input_tokens":23}}`))
+	if id != "session" || len(events) != 1 || events[0].UsageID != "request-2" || events[0].Usage.Input != 23 {
+		t.Fatalf("session = %q, usage = %+v", id, events)
 	}
 }
 

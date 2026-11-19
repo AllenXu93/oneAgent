@@ -124,7 +124,7 @@ func (d grokDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, e
 			args = append(args, "-p", prompt)
 		}
 	}
-	return oneShot(ctx, req, sink, args, "", &grokParser{})
+	return oneShot(ctx, req, sink, args, "", &grokParser{fallbackModel: grokModel(req)})
 }
 
 // grokModel is the model a turn actually runs. An empty choice on a new session
@@ -186,13 +186,17 @@ func parseGrokModels(data []byte) Catalog {
 // grokParser reads `grok --output-format streaming-json`. Text arrives in chunks
 // and is joined into one assistant message; end is the turn's terminal event.
 type grokParser struct {
-	text    strings.Builder
-	thought strings.Builder
-	sawEnd  bool
-	failure string
-	output  string
-	model   string
-	tools   map[string]string // call id to tool name, for the result line
+	text          strings.Builder
+	lastText      string
+	thought       strings.Builder
+	sawEnd        bool
+	failure       string
+	output        string
+	model         string
+	tools         map[string]string // call id to tool name, for the result line
+	fallbackModel string
+	calls         []Event
+	callTotals    grokUsage
 }
 
 func (p *grokParser) Finish(procErr error) Result {
@@ -239,7 +243,8 @@ func (p *grokParser) flushText(events []Event) []Event {
 	if p.text.Len() == 0 {
 		return events
 	}
-	events = append(events, Event{Type: TypeAssistant, Text: p.text.String(), synthetic: true})
+	p.lastText = p.text.String()
+	events = append(events, Event{Type: TypeAssistant, Text: p.lastText, synthetic: true})
 	p.text.Reset()
 	return events
 }
@@ -256,6 +261,24 @@ func (p *grokParser) rememberModel(id string, usage map[string]json.RawMessage) 
 	}
 }
 
+// Prefer response-level usage for context tiers. When the invocation total
+// includes additional calls, use the total once so those tokens are retained.
+func (p *grokParser) finishUsage(total *grokUsage, requestID string) []Event {
+	model := p.model
+	if model == "" {
+		model = p.fallbackModel
+	}
+	if total != nil && (len(p.calls) == 0 || p.callTotals != *total) {
+		return []Event{total.event(requestID, model)}
+	}
+	for i := range p.calls {
+		if p.calls[i].Usage.Model == "" {
+			p.calls[i].Usage.Model = model
+		}
+	}
+	return p.calls
+}
+
 func (p *grokParser) Feed(line []byte) ([]Event, string) {
 	var msg struct {
 		Type       string                     `json:"type"`
@@ -264,6 +287,8 @@ func (p *grokParser) Feed(line []byte) ([]Event, string) {
 		Message    string                     `json:"message"`
 		StopReason string                     `json:"stopReason"`
 		SessionID  string                     `json:"sessionId"`
+		RequestID  string                     `json:"requestId"`
+		MessageID  string                     `json:"messageId"`
 		Model      string                     `json:"model"`
 		ToolCallID string                     `json:"toolCallId"`
 		ToolName   string                     `json:"toolName"`
@@ -285,6 +310,7 @@ func (p *grokParser) Feed(line []byte) ([]Event, string) {
 		p.thought.WriteString(msg.Data)
 	case "tool_call":
 		events = p.flushText(events)
+		p.lastText = ""
 		name := msg.ToolName
 		if name == "" {
 			name = msg.Name
@@ -305,15 +331,12 @@ func (p *grokParser) Feed(line []byte) ([]Event, string) {
 		})
 	case "usage":
 		events = p.flushText(events)
-		p.rememberModel(msg.Model, nil)
 		if msg.Usage != nil {
-			events = append(events, Event{
-				Type: TypeUsage, UsageID: msg.SessionID,
-				Usage: &TokenUsage{
-					Model: p.model, Input: msg.Usage.Input, Output: msg.Usage.Output,
-					CacheRead: msg.Usage.CacheRead, CacheWrite: msg.Usage.CacheWrite,
-				},
-			})
+			p.calls = append(p.calls, msg.Usage.event(msg.MessageID, msg.Model))
+			p.callTotals.Input += msg.Usage.Input
+			p.callTotals.Output += msg.Usage.Output
+			p.callTotals.CacheRead += msg.Usage.CacheRead
+			p.callTotals.CacheWrite += msg.Usage.CacheWrite
 		}
 	case "error":
 		events = p.flushText(events)
@@ -327,11 +350,11 @@ func (p *grokParser) Feed(line []byte) ([]Event, string) {
 		events = append(events, Event{Type: TypeError, Text: p.failure})
 	case "end":
 		p.sawEnd = true
+		events = p.flushText(events)
 		final := msg.Text
 		if final == "" {
-			final = p.text.String()
+			final = p.lastText
 		}
-		events = p.flushText(events)
 		p.rememberModel(msg.Model, msg.ModelUsage)
 		p.output = final
 		switch msg.StopReason {
@@ -342,15 +365,7 @@ func (p *grokParser) Feed(line []byte) ([]Event, string) {
 			}
 			events = append(events, Event{Type: TypeError, Text: p.failure})
 		}
-		if msg.Usage != nil {
-			events = append(events, Event{
-				Type: TypeUsage, UsageID: msg.SessionID,
-				Usage: &TokenUsage{
-					Model: p.model, Input: msg.Usage.Input, Output: msg.Usage.Output,
-					CacheRead: msg.Usage.CacheRead, CacheWrite: msg.Usage.CacheWrite,
-				},
-			})
-		}
+		events = append(events, p.finishUsage(msg.Usage, msg.RequestID)...)
 	default:
 		return nil, ""
 	}
@@ -363,4 +378,14 @@ type grokUsage struct {
 	Output     int64 `json:"output_tokens"`
 	CacheRead  int64 `json:"cache_read_input_tokens"`
 	CacheWrite int64 `json:"cache_creation_input_tokens"`
+}
+
+func (u grokUsage) event(id, model string) Event {
+	return Event{
+		Type: TypeUsage, UsageID: id,
+		Usage: &TokenUsage{
+			Model: model, Input: u.Input, Output: u.Output,
+			CacheRead: u.CacheRead, CacheWrite: u.CacheWrite,
+		},
+	}
 }

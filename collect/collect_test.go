@@ -227,8 +227,11 @@ func TestDiscover(t *testing.T) {
 	var cfg config.Config
 	claudeDir, codexDir, agyDir := filepath.Join(root, "claude"), filepath.Join(root, "codex"), filepath.Join(root, "agy")
 	// Every engine that has session files needs a directory here, or Discover
-	// would scan the real ~/.pi on the machine running the tests.
-	cfg.Collect.Dirs = map[string]string{"claude": claudeDir, "codex": codexDir, "agy": agyDir, "pi": filepath.Join(root, "pi")}
+	// would scan the real session directories on the machine running the tests.
+	cfg.Collect.Dirs = map[string]string{
+		"claude": claudeDir, "codex": codexDir, "agy": agyDir,
+		"pi": filepath.Join(root, "pi"), "grok": filepath.Join(root, "grok"),
+	}
 	uuid := "019a0000-0000-7000-8000-000000000001"
 	writeFile(t, filepath.Join(claudeDir, "projects", "p", "c1.jsonl"), claudeSample)
 	writeFile(t, filepath.Join(claudeDir, "projects", "p", "c1", "subagents", "agent.jsonl"), claudeSample)
