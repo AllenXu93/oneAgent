@@ -3,16 +3,21 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -354,6 +359,48 @@ func TestFleetEnginesForConvertsTheRemoteCatalog(t *testing.T) {
 	if len(got.Models) != 2 || got.Models[0] != "m1" || got.Models[1] != "m2" {
 		t.Fatalf("models = %v", got.Models)
 	}
+}
+
+func TestFleetNewLocalSessionWithOnlyImage(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(bin, []byte(fakecli.Claude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONEAGENT_BIN_CLAUDE", bin)
+	t.Setenv("FAKE_ARGS", filepath.Join(dir, "args"))
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	imagePath := filepath.Join(dir, "image.png")
+	if err := os.WriteFile(imagePath, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, _ := newTestFleet(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := f.NewSession(ctx, FleetNewSession{
+		Engine: "claude", Dir: dir, Images: []string{imagePath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = f.manager.Stop(ctx, out.ManagedID) }()
+
+	waitFor(t, ctx, "测试引擎收到了图片路径", func() bool {
+		tr, err := f.manager.Read(ctx, session.ReadParams{ID: out.ManagedID})
+		if err != nil {
+			return false
+		}
+		for _, e := range tr.Events {
+			if e.Type == engine.TypeAssistant && strings.Contains(e.Text, imagePath) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestFleetNewSessionOnARemoteMachineDispatchesARun(t *testing.T) {

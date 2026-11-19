@@ -6,9 +6,46 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestCompletedSessionDotDisappearsAfterOpening(t *testing.T) {
+	f := newFakeSource(t)
+	app := New(f)
+	s := app.sessions[1]
+	s.Status, s.Active, s.Unread = "completed", false, true
+	app.sessions = []model.Session{s}
+	theme := ui.LightTheme()
+	hasGreenDot := func() bool {
+		img := ui.Render(func(c *ui.Context) {
+			c.SetTheme(theme)
+			tr := ui.TreeBase(c)
+			tr.Root.Children(func() {
+				open := false
+				app.sessionRow(c, tr.Item(nil), &tree.Node{Session: &app.sessions[0]}, &open)
+			})
+		}, 380, 40, 1)
+		for i := 0; i < len(img.Pix); i += 4 {
+			pixel := img.Pix[i : i+4]
+			if pixel[0] == theme.Success.R && pixel[1] == theme.Success.G && pixel[2] == theme.Success.B {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasGreenDot() {
+		t.Fatal("unread completed session has no green dot")
+	}
+	app.openSession(s.Key)
+	if app.sessions[0].Unread {
+		t.Fatal("opening the transcript did not mark the session as read")
+	}
+	if hasGreenDot() {
+		t.Fatal("completed session still shows a green dot after reading")
+	}
+}
 
 // TestFinishedSessionStopsSpinning draws a running session and then the same
 // session once its turn has ended. A running row spins, so its frames differ

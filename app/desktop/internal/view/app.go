@@ -77,6 +77,7 @@ type App struct {
 	// The selection and what has been opened this run. A price is known
 	// only for a session opened since the app started.
 	selected string
+	readAt   map[string]time.Time
 	detail   *model.Detail
 	details  map[string]*model.Detail
 	costs    map[string]model.CostSummary
@@ -170,6 +171,7 @@ func New(src source.Source) *App {
 		engineChoice:     "全部引擎",
 		windowChoice:     "1 天",
 		details:          map[string]*model.Detail{},
+		readAt:           map[string]time.Time{},
 		costs:            map[string]model.CostSummary{},
 		expanded:         map[string]bool{},
 		showAll:          map[string]bool{},
@@ -832,17 +834,15 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		if s.Pinned {
 			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 		}
-		// A running session spins, so it cannot be mistaken for a finished
-		// one. A turn that is over shows a dot: green once the agent has
-		// answered, amber or red when it stopped short.
-		if s.Status != "" {
-			if runningStatus(s.Status) {
-				ui.Spinner(c).Size(8, 8).Tooltip(statusLabel(s.Status))
-			} else {
-				ui.Row(c).Width(6).Height(6).Radius(3).
-					Background(statusColor(t, s.Status)).
-					Tooltip(statusLabel(s.Status))
-			}
+		completed := s.Status == "completed" || s.Status == "done"
+		switch {
+		case runningStatus(s.Status):
+			ui.Spinner(c).Size(8, 8).Tooltip(statusLabel(s.Status))
+		case s.Unread && (completed || s.Status == ""):
+			ui.Row(c).Width(6).Height(6).Radius(3).Background(t.Success).Tooltip("未读")
+		case s.Status != "" && !completed:
+			ui.Row(c).Width(6).Height(6).Radius(3).
+				Background(statusColor(t, s.Status)).Tooltip(statusLabel(s.Status))
 		}
 		when := t.TextMuted
 		if s.Unread {
@@ -946,8 +946,7 @@ func (a *App) refreshSync() {
 		return
 	}
 	a.listErr = ""
-	a.sessions = sessions
-	present.SortSessions(a.sessions)
+	a.setSessions(sessions)
 	if list, err := a.src.Workspaces(context.Background()); err == nil {
 		a.workspaces = list
 	}
@@ -978,8 +977,7 @@ func (a *App) refreshAsync() {
 				a.listErr = "读取 session 列表失败: " + err.Error()
 			} else {
 				a.listErr = ""
-				a.sessions = sessions
-				present.SortSessions(a.sessions)
+				a.setSessions(sessions)
 			}
 			if a.win != nil {
 				a.win.Invalidate()
@@ -1029,29 +1027,18 @@ func (a *App) openSession(key string) {
 	a.chat.FollowEnd = false
 	a.scrollToLast = true
 
-	// Opening a session is reading it, up to whatever the list last saw.
-	if d, cached := a.details[key]; cached {
-		// A transcript read this run is shown at once. Rereading a long one,
-		// tens of thousands of events, is the pause between sessions; the
-		// poll rereads it when the row says something was appended.
+	d, cached := a.details[key]
+	if cached {
 		d.Session = s
-		a.detail = d
-		at := s.Updated
-		if n := len(d.Turns); n > 0 && d.Turns[n-1].Finished.After(at) {
-			at = d.Turns[n-1].Finished
+	}
+	a.detail = d
+	if !cached || s.Unread || s.Updated.After(d.LoadedThrough) {
+		if a.win == nil {
+			a.readSessionNow(s)
+		} else {
+			a.detailLoading = true
+			go a.readSession(s)
 		}
-		a.markRead(key, at)
-	} else if a.win == nil {
-		// Before the window exists there is no frame to keep responsive, and
-		// the tests read the detail right after opening.
-		a.readSessionNow(s)
-	} else {
-		// Reading a long transcript takes a moment; the pane shows its line
-		// while the read runs, so clicking through sessions does not stop
-		// the window.
-		a.detail = nil
-		a.detailLoading = true
-		go a.readSession(s)
 	}
 
 	a.modelChoice = s.Model
@@ -1075,8 +1062,8 @@ func (a *App) readSessionNow(s model.Session) {
 		a.detailErr = err.Error()
 	} else {
 		a.applyEvents(s, events)
+		a.markRead(s.Key, readThrough(s, events))
 	}
-	a.markRead(s.Key, readThrough(s, events, err == nil))
 }
 
 // readSession reads one in the background and shows it only if it is still
@@ -1093,8 +1080,9 @@ func (a *App) readSession(s model.Session) {
 			a.detailErr = err.Error()
 		} else if row, ok := a.session(s.Key); ok {
 			a.applyEvents(row, events)
+			a.detail.LoadedThrough = readThrough(s, events)
+			a.markRead(s.Key, a.detail.LoadedThrough)
 		}
-		a.markRead(s.Key, readThrough(s, events, err == nil))
 		if a.win != nil {
 			a.win.Invalidate()
 		}
@@ -1103,9 +1091,9 @@ func (a *App) readSession(s model.Session) {
 
 // readThrough is how far opening a session read it: the row's update time,
 // or the last event when it is newer.
-func readThrough(s model.Session, events []engine.Event, ok bool) time.Time {
+func readThrough(s model.Session, events []engine.Event) time.Time {
 	at := s.Updated
-	if ok && len(events) > 0 && events[len(events)-1].Time.After(at) {
+	if len(events) > 0 && events[len(events)-1].Time.After(at) {
 		at = events[len(events)-1].Time
 	}
 	return at
@@ -1118,10 +1106,11 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	a.dropStartedPending(events)
 	// The message the composer echoed has reached the transcript; the real
 	// event takes over from here.
-	if e, ok := a.echo[s.Key]; ok && echoLanded(e.Text, e.At, events) {
+	if e, ok := a.echo[s.Key]; ok && echoLanded(e, events) {
 		delete(a.echo, s.Key)
 	}
 	d := present.Detail(s, events)
+	d.LoadedThrough = readThrough(s, events)
 	preserveOpen(a.details[s.Key], d)
 	a.details[s.Key] = d
 	a.costs[s.Key] = d.Cost

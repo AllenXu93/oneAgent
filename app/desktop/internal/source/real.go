@@ -537,20 +537,23 @@ func (s *Sessions) applyPrefs(view *model.Session) {
 	view.Unread = !view.Active && (!seen || view.Updated.After(readAt.Add(readSlack)))
 }
 
-// MarkRead records that the window showed the session up to at.
-func (s *Sessions) MarkRead(_ context.Context, key string, at time.Time) error {
-	if key == "" || at.IsZero() {
-		return nil
-	}
+// MarkRead persists the newest read timestamp for each session key.
+func (s *Sessions) MarkRead(_ context.Context, marks map[string]time.Time) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
 	if s.prefs.ReadAt == nil {
 		s.prefs.ReadAt = map[string]time.Time{}
 	}
-	if current, ok := s.prefs.ReadAt[key]; ok && !at.After(current) {
+	changed := false
+	for key, at := range marks {
+		if key != "" && at.After(s.prefs.ReadAt[key]) {
+			s.prefs.ReadAt[key] = at
+			changed = true
+		}
+	}
+	if !changed {
 		return nil
 	}
-	s.prefs.ReadAt[key] = at
 	return savePrefs(s.prefs)
 }
 

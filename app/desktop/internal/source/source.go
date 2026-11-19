@@ -52,8 +52,8 @@ type Source interface {
 	// SetFollowed keeps a session in the 关注 view even when it is no longer
 	// recently active.
 	SetFollowed(ctx context.Context, key string, followed bool) error
-	// MarkRead records that the window has seen the session up to at.
-	MarkRead(ctx context.Context, key string, at time.Time) error
+	// MarkRead records the read timestamp for each session key.
+	MarkRead(ctx context.Context, marks map[string]time.Time) error
 	// Theme is the window's chosen color palette, empty for the default. It
 	// belongs to the window rather than to any session.
 	Theme(ctx context.Context) string
@@ -237,7 +237,7 @@ func (f failed) SetPinned(context.Context, string, bool) error { return f.err }
 func (f failed) SetFollowed(context.Context, string, bool) error {
 	return f.err
 }
-func (f failed) MarkRead(context.Context, string, time.Time) error {
+func (f failed) MarkRead(context.Context, map[string]time.Time) error {
 	return f.err
 }
 func (f failed) Theme(context.Context) string           { return "" }

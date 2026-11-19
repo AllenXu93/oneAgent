@@ -5,7 +5,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
 )
@@ -94,8 +93,7 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 		} else {
 			a.listErr = ""
 		}
-		a.sessions = rows
-		present.SortSessions(a.sessions)
+		a.setSessions(rows)
 		if status != "" {
 			a.status = status
 		}
@@ -129,11 +127,7 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 				// Watching a live turn is reading it; do not leave a new message
 				// unread in the session that is on screen.
 				if s.Unread {
-					at := s.Updated
-					if n := len(events); n > 0 && events[n-1].Time.After(at) {
-						at = events[n-1].Time
-					}
-					a.markRead(key, at)
+					a.markRead(key, readThrough(s, events))
 				}
 			}
 		}

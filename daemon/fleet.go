@@ -965,15 +965,20 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	if req.Engine == "" {
 		return FleetSendResult{}, errors.New("新对话需要一个 agent")
 	}
-	if text == "" {
+	machine := strings.TrimSpace(req.Machine)
+	remote := machine != "" && machine != f.cfg.Machine
+	if text == "" && (remote || len(req.Images) == 0) {
 		return FleetSendResult{}, errors.New("新对话需要一条消息")
 	}
 	dir, ws := strings.TrimSpace(req.Dir), strings.TrimSpace(req.Workspace)
 	if dir == "" && ws == "" {
 		return FleetSendResult{}, errors.New("新对话需要一个目录或 workspace")
 	}
-	if machine := strings.TrimSpace(req.Machine); machine != "" && machine != f.cfg.Machine {
+	if remote {
 		return f.newRemoteSession(ctx, machine, req)
+	}
+	if text == "" {
+		text = engine.ImageOnlyPrompt
 	}
 	started, err := f.manager.Run(ctx, session.RunParams{
 		Engine:    req.Engine,
@@ -1059,7 +1064,7 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 	}
 	prompt := req.Text
 	if prompt == "" {
-		prompt = "请查看附带的图片。"
+		prompt = engine.ImageOnlyPrompt
 	}
 	r, row, ok := f.lookup(req.Key)
 	if !ok {
