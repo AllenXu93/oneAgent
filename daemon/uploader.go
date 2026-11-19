@@ -170,9 +170,30 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 	return nil
 }
 
+// managedRow puts what a session oneagent runs asks for into the row a Sink
+// reads. The collected model is the name the CLI's file last reported, and a
+// gateway or router can resolve an alias to a different name on every call:
+// uploading that would make a phone or window see the model change by itself.
+func (d *daemon) managedRow(ctx context.Context, row *store.Session) {
+	if row.ManagedID == "" {
+		return
+	}
+	s, err := d.sessions.Get(ctx, row.ManagedID)
+	if err != nil {
+		return
+	}
+	if s.Model != "" {
+		row.Model = s.Model
+	}
+	if s.Effort != "" {
+		row.Effort = s.Effort
+	}
+}
+
 // pushSession sends a session's row with its new events, a batch at a time. A session
 // with an owner sends its row alone: its content is kept elsewhere.
 func (d *daemon) pushSession(ctx context.Context, sink store.Sink, item local.Dirty) error {
+	d.managedRow(ctx, &item.Row)
 	uploaded := item.Uploaded
 	for {
 		var events []store.Event

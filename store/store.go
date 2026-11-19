@@ -154,7 +154,9 @@ type Session struct {
 	Title       string     `json:"title,omitempty"`
 	Started     *time.Time `json:"started_at,omitempty"`
 	Updated     time.Time  `json:"updated_at"`
-	// Model and Effort are the latest the session's file shows.
+	// Model and Effort are the latest the session's file shows, or, for a session
+	// oneagent runs, the setting it asks for. A gateway may resolve a model alias
+	// to a different name on every call, so the file's name is not a stable label.
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
 	// ManagedID is set when oneagent runs the session.

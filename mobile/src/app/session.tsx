@@ -176,8 +176,14 @@ export default function SessionScreen() {
   const [machineInfo, setMachineInfo] = useState<MachineInfo | null>(null)
   const [sessionModel, setSessionModel] = useState('')
   const [sessionEffort, setSessionEffort] = useState('')
-  const [modelChoice, setModelChoice] = useState('')
-  const [effortChoice, setEffortChoice] = useState('')
+  // A pick is a change for the next message, not the session's setting; it
+  // clears once the message carries it. Keying it by session keeps one
+  // conversation's pick from reaching another.
+  const [modelPick, setModelPick] = useState<{ session: string; value: string }>({ session: '', value: '' })
+  const [effortPick, setEffortPick] = useState<{ session: string; value: string }>({
+    session: '',
+    value: '',
+  })
   const [picker, setPicker] = useState<'model' | 'effort' | null>(null)
 
   const seq = useRef(0)
@@ -196,9 +202,14 @@ export default function SessionScreen() {
   // the first layout pass claim the user had scrolled away.
   const atBottom = useRef(true)
   const userMoved = useRef(false)
+  // switched says the last message asked for another model or effort, so the
+  // row the gateway answers with may not have it yet.
+  const switched = useRef(false)
 
   const sessionKey = refOf(ref)
   const showJump = jumpAt === sessionKey
+  const modelChoice = modelPick.session === sessionKey ? modelPick.value : ''
+  const effortChoice = effortPick.session === sessionKey ? effortPick.value : ''
   // What a reconnect resumes from, and the view the socket is subscribed to.
   const cursor = useRef(0)
   const subscribedView = useRef<TranscriptView | null>(null)
@@ -300,10 +311,17 @@ export default function SessionScreen() {
         setQueued((current) => dropStarted(current, sessionKey, tr.events))
         // Opening a conversation reads it through its newest event.
         void markRead(sessionKey, throughOf(tr.events, row.updated_at))
-        setSessionModel(row.model ?? '')
-        setSessionEffort(row.effort ?? '')
-        setModelChoice((current) => current || row.model || '')
-        setEffortChoice((current) => current || row.effort || '')
+        // The session's own setting is the row's, not a pick kept from an
+        // earlier read: a model the user did not choose here must never be
+        // sent back, or the phone would undo a switch made elsewhere.
+        if (switched.current) {
+          // The daemon uploads a switch on its next sync, so the row read right
+          // after a send can still carry the old value.
+          switched.current = false
+        } else {
+          setSessionModel(row.model ?? '')
+          setSessionEffort(row.effort ?? '')
+        }
         setError('')
         // The HTTP page replaced what the socket had sent. Have the server
         // rebuild its window too, so its next delta starts from what is shown
@@ -489,13 +507,13 @@ export default function SessionScreen() {
   const effortText = effortChoice || sessionEffort
 
   function chooseModel(id: string) {
-    setModelChoice(id)
+    setModelPick({ session: sessionKey, value: id })
     const next = models.find((model) => model.id === id)
     const accepted = next?.efforts?.length
       ? next.efforts
       : (cli?.capabilities?.efforts ?? [])
     if (accepted.length && effortChoice && !accepted.includes(effortChoice)) {
-      setEffortChoice('')
+      setEffortPick({ session: sessionKey, value: '' })
     }
     setPicker(null)
   }
@@ -542,8 +560,14 @@ export default function SessionScreen() {
         model,
         effort,
       })
+      // The daemon keeps the switch with the session from here on, so the
+      // pickers go back to showing the session's setting. Sending a pick that
+      // was already applied would re-pin a model the user chose once.
       setSessionModel(modelChoice || sessionModel)
       setSessionEffort(effortChoice || sessionEffort)
+      setModelPick({ session: sessionKey, value: '' })
+      setEffortPick({ session: sessionKey, value: '' })
+      switched.current = !!model || !!effort
       atBottom.current = true
       if (useQueue && result.mode === 'queued' && result.turn_id) {
         // A queued message is not in the transcript yet; it belongs in the
@@ -687,6 +711,7 @@ export default function SessionScreen() {
     historyEnd.current = false
     loadingOlder.current = false
     historyBefore.current = null
+    switched.current = false
   }, [sessionKey])
 
   function jumpToLatest() {
@@ -1002,7 +1027,7 @@ export default function SessionScreen() {
               detail={level}
               selected={level === effortText}
               onPress={() => {
-                setEffortChoice(level)
+                setEffortPick({ session: sessionKey, value: level })
                 setPicker(null)
               }}
             />
