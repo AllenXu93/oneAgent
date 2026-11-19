@@ -16,6 +16,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/internal/storetest"
