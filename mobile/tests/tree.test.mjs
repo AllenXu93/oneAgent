@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  activityRows,
+  agentLabel,
+  directoryRows,
+  matchesSession,
+  sessionKey,
+  toggle,
+  withAncestors,
+  workspaceRows,
+} from '../src/lib/tree.ts'
+
+function session(id, extra = {}) {
+  return {
+    machine: 'mac', engine: 'codex', native_id: id, address: `mac:codex:${id}`,
+    cwd: '/worktree/execution', title: id, updated_at: '2026-11-19T10:00:00Z',
+    status: 'completed', ...extra,
+  }
+}
+
+function expandedFamilies(sessions) {
+  return Object.fromEntries(sessions.map((s) => [`session:${sessionKey(s)}`, true]))
+}
+
+function sessionRows(rows) {
+  return rows.filter((row) => row.session)
+}
+
+function ancestorsOf(rows, key) {
+  const ancestors = []
+  for (const row of rows) {
+    while (ancestors.length && ancestors.at(-1).depth >= row.depth) ancestors.pop()
+    if (row.key === key) return ancestors
+    ancestors.push(row)
+  }
+  assert.fail(`Missing row ${key}`)
+}
+
+test('child agents follow their parent across projects and worktrees, folded initially', () => {
+  const parent = session('parent', { project_id: 'main', project_name: '主项目', project_path: '/projects/main' })
+  const child = session('child', {
+    parent_thread_id: 'parent', agent_path: '/root/backend/', cwd: '/worktree/child',
+    project_id: 'child-project', project_name: '子任务项目', project_path: '/projects/child',
+  })
+  const grandchild = session('grandchild', { parent_thread_id: 'child', agent_path: '/root/backend/tests' })
+  const input = [grandchild, child, parent]
+  const saved = JSON.stringify(input)
+  const rows = directoryRows(input, {})
+  const parentRow = sessionRows(rows)[0]
+  assert.equal(parentRow.session, parent)
+  assert.equal(parentRow.childCount, 2)
+  assert.equal(parentRow.expanded, false)
+  assert.equal(rows.find((row) => row.project).name, '主项目')
+  assert.ok(!rows.some((row) => row.name === '子任务项目'))
+
+  const first = toggle({}, parentRow.key, false)
+  const unfolded = directoryRows(input, first)
+  assert.deepEqual(sessionRows(unfolded).map((row) => row.session.native_id), ['parent', 'child'])
+  const childRow = sessionRows(unfolded)[1]
+  assert.equal(childRow.name, 'Agent · backend')
+  assert.equal(childRow.session.cwd, '/worktree/child')
+  assert.equal(childRow.expanded, false)
+  assert.equal(ancestorsOf(unfolded, childRow.key).at(-1).session, parent)
+  assert.deepEqual(sessionRows(directoryRows(input, { ...first, [childRow.key]: true }))
+    .map((row) => row.session.native_id), ['parent', 'child', 'grandchild'])
+  assert.equal(JSON.stringify(input), saved)
+})
+
+test('an ordinary fork, self reference and missing parent never disappear', () => {
+  const rows = [session('main'), session('fork', { forked_from_id: 'main' }),
+    session('orphan', { parent_thread_id: 'missing', agent_path: '/root/orphan' }),
+    session('self', { parent_thread_id: 'self' })]
+  const shown = sessionRows(directoryRows(rows, {}))
+  assert.equal(shown.length, 4)
+  assert.ok(shown.every((row) => row.childCount === 0))
+  assert.equal(agentLabel(rows[2]), 'Agent · orphan')
+  assert.equal(agentLabel(session('fallback', { parent_thread_id: 'missing', agent_path: '/' })), 'Agent · fallback')
+})
+
+test('cyclic ancestry remains finite, unique and accessible', () => {
+  const input = [session('a', { parent_thread_id: 'b' }), session('b', { parent_thread_id: 'a' }),
+    session('c', { parent_thread_id: 'a' })]
+  const rows = directoryRows(input, expandedFamilies(input))
+  assert.equal(sessionRows(rows).length, 3)
+  assert.equal(new Set(rows.map((row) => row.key)).size, rows.length)
+  const context = withAncestors([input[2]], input)
+  assert.equal(context[0], input[2])
+  assert.equal(new Set(context.map(sessionKey)).size, context.length)
+  assert.ok(context.length <= input.length)
+})
+
+test('identical native IDs on other machines or engines cannot capture a child', () => {
+  const parent = session('same')
+  const child = session('child', { parent_thread_id: 'same' })
+  const remote = session('same', { machine: 'linux' })
+  const remoteChild = session('child', { machine: 'linux', parent_thread_id: 'same' })
+  const otherEngine = session('child', { engine: 'claude', parent_thread_id: 'same' })
+  const input = [parent, child, remote, remoteChild, otherEngine]
+  const rows = directoryRows(input, expandedFamilies(input))
+  for (const [c, p] of [[child, parent], [remoteChild, remote]]) {
+    assert.equal(ancestorsOf(rows, `session:${sessionKey(c)}`).at(-1).session, p)
+  }
+  const otherAncestors = ancestorsOf(rows, `session:${sessionKey(otherEngine)}`)
+  assert.ok(!otherAncestors.some((row) => row.session))
+  assert.equal(sessionRows(rows).length, input.length)
+})
+
+test('native project identity overrides workspace aliases and keeps directory context', () => {
+  const root = session('root', {
+    project_id: 'p', project_name: '原生项目', project_path: '/projects/main',
+    workspace: '旧别名', workspace_id: 'local-workspace',
+  })
+  const groups = [{ id: 'workspace', name: '服务端工作空间', members: [{ key: 'local-workspace' }] }]
+  for (const rows of [directoryRows([root], {}), activityRows([root], groups, {})]) {
+    const project = rows.find((row) => row.project)
+    assert.equal(project.name, '原生项目')
+    assert.equal(project.path, '/projects/main')
+    assert.ok(ancestorsOf(rows, project.key).some((row) => row.path === '/projects'))
+    assert.ok(!rows.some((row) => row.kind === 'dir' && row.path === root.cwd))
+    assert.equal(sessionRows(rows)[0].session, root)
+  }
+  assert.ok(workspaceRows(groups, [root], {}).some((row) => row.project))
+})
+
+test('same-name projects retain separate identities and necessary shared path containers', () => {
+  const project = { project_id: 'p', project_name: '同名项目', project_path: '/projects/root' }
+  const input = [session('a', project), session('b', { ...project, project_id: 'other' }),
+    session('c', { ...project, machine: 'linux' }), session('d', { ...project, engine: 'claude' }),
+    session('unassigned', { cwd: '/projects/root' }),
+    session('nested', { ...project, project_id: 'nested', project_path: '/projects/root/nested' })]
+  const rows = directoryRows(input, {})
+  const projects = rows.filter((row) => row.project)
+  assert.equal(projects.length, 5)
+  assert.equal(new Set(projects.map((row) => row.key)).size, projects.length)
+  const wrapper = rows.find((row) => row.kind === 'dir' && !row.project && row.path === '/projects/root')
+  assert.ok(wrapper)
+  assert.equal(sessionRows(rows).length, 6)
+  assert.equal(ancestorsOf(rows, `session:${sessionKey(input[4])}`).at(-1).key, wrapper.key)
+})
+
+test('absolute, relative, filesystem-root, Windows and unknown paths stay distinct', () => {
+  const input = [session('absolute', { cwd: '/relative/repo' }), session('relative', { cwd: 'relative/repo' }),
+    session('root', { cwd: '/' }), session('windows', { cwd: 'C:\\work\\repo' }),
+    session('missing', { cwd: '' }), session('literal-unknown', { cwd: 'unknown' }),
+    session('current', { cwd: '.' })]
+  const rows = directoryRows(input, {})
+  assert.equal(sessionRows(rows).length, input.length)
+  assert.equal(new Set(rows.map((row) => row.key)).size, rows.length)
+  for (const path of ['/relative/repo', 'relative/repo', '/', 'C:/work/repo', '', 'unknown', '.']) {
+    assert.ok(rows.some((row) => row.kind === 'dir' && row.path === path), `Missing path ${path}`)
+  }
+  assert.ok(ancestorsOf(rows, `session:${sessionKey(input[0])}`).some((row) => row.path === '/'))
+})
+
+test('search, unread and active selections retain and temporarily reveal ancestors', () => {
+  const parent = session('parent', { title: '旧主会话', project_id: 'p', project_name: '原生项目', project_path: '/projects/main' })
+  const child = session('child', { parent_thread_id: 'parent', agent_path: '/root/backend' })
+  const target = session('target', { parent_thread_id: 'child', agent_path: '/root/backend/needle', status: 'in_progress' })
+  const eligible = [parent, child, target, session('unmatched')]
+  assert.ok(matchesSession(target, 'needle'))
+  assert.ok(matchesSession(parent, '原生项目'))
+  assert.ok(matchesSession(parent, '/projects/main'))
+  assert.ok(!matchesSession(parent, 'needle'))
+  const selected = withAncestors([target], eligible)
+  assert.deepEqual(new Set(selected.map((s) => s.native_id)), new Set(['target', 'child', 'parent']))
+  const expanded = { [`session:${sessionKey(parent)}`]: false, [`session:${sessionKey(child)}`]: false }
+  const saved = JSON.stringify(expanded)
+  const reveal = new Set([sessionKey(target)])
+  for (const rows of [directoryRows(selected, expanded, 0, reveal), activityRows(selected, [], expanded, reveal), workspaceRows([], selected, expanded, reveal)]) {
+    assert.deepEqual(sessionRows(rows).map((row) => row.session.native_id), ['parent', 'child', 'target'])
+    assert.ok(ancestorsOf(rows, `session:${sessionKey(target)}`).every((row) => row.forcedOpen))
+    assert.equal(sessionRows(rows).at(-1).forcedOpen, false)
+  }
+  assert.equal(JSON.stringify(expanded), saved)
+  assert.deepEqual(sessionRows(directoryRows(selected, expanded)).map((row) => row.session.native_id), ['parent'])
+  assert.deepEqual(withAncestors([target], [target]).map((s) => s.native_id), ['target'])
+})
+
+test('workspace and follow views preserve registered groups, empty groups and family context', () => {
+  const groups = [{ id: 'known', name: '工作空间', members: [{ key: 'local' }] },
+    { id: 'empty', name: '空工作空间', members: [] }]
+  const parent = session('parent', { workspace_id: 'local', workspace: '旧名' })
+  const child = session('child', { parent_thread_id: 'parent', workspace_id: 'different' })
+  const rows = workspaceRows(groups, [child, parent, session('ordinary')], {})
+  assert.equal(rows.find((row) => row.key === 'ws:known').name, '工作空间')
+  assert.equal(rows.find((row) => row.key === 'ws:empty').count, 0)
+  assert.deepEqual(sessionRows(rows).map((row) => row.session.native_id), ['parent'])
+  assert.equal(rows.find((row) => row.key === 'ws:known').count, 2)
+  assert.equal(activityRows([parent, child], groups, {}).find((row) => row.key === 'ws:known').count, 2)
+  const orphan = session('orphan', { parent_thread_id: 'not-loaded' })
+  assert.ok(sessionRows(workspaceRows(groups, [orphan], {})).some((row) => row.session === orphan))
+  const unregisteredFamily = session('family')
+  const unregisteredChild = session('family-child', { parent_thread_id: 'family' })
+  assert.equal(sessionRows(workspaceRows(groups, [unregisteredFamily, unregisteredChild], {})).length, 1)
+  assert.ok(workspaceRows([], [session('legacy', { workspace: '本机旧工作空间' })], {})
+    .some((row) => row.workspace && row.name === '本机旧工作空间'))
+})
+
+test('empty and duplicate snapshots stay stable and metadata updates rebuild grouping', () => {
+  assert.deepEqual(directoryRows([], {}), [])
+  const parent = session('parent', { project_id: 'p', project_name: '旧项目', project_path: '/projects/old' })
+  const child = session('child', { parent_thread_id: 'parent' })
+  assert.equal(sessionRows(directoryRows([parent, parent, child], expandedFamilies([parent, child]))).length, 2)
+  const updated = { ...parent, project_name: '新项目', project_path: '/projects/new' }
+  const rows = directoryRows([updated, child], expandedFamilies([parent, child]))
+  assert.ok(rows.some((row) => row.project && row.name === '新项目' && row.path === '/projects/new'))
+  assert.ok(!rows.some((row) => row.path === '/projects/old'))
+  assert.equal(ancestorsOf(rows, `session:${sessionKey(child)}`).at(-1).session, updated)
+  assert.equal(parent.project_path, '/projects/old')
+})

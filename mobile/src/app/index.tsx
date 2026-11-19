@@ -54,8 +54,9 @@ import {
 import {
   activityRows,
   directoryRows,
-  open as isOpen,
+  matchesSession,
   toggle,
+  withAncestors,
   workspaceRows,
   type ListRow,
   type MyMode,
@@ -235,12 +236,14 @@ export default function SessionListScreen() {
     [sessions, unread],
   )
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
+  const selection = useMemo(() => {
     const cutoff = now ? windowCutoff(windowChoice, now) : 0
-    return sessions.filter((session) => {
+    const eligible = sessions.filter((session) => {
       if (machine !== 'all' && session.machine !== machine) return false
       if (engine !== 'all' && session.engine !== engine) return false
+      return true
+    })
+    const direct = eligible.filter((session) => {
       // An unread row is worth seeing even when it has fallen out of the
       // window; the desktop's unread panel ignores the range for the same
       // reason. Looking only at unread also overrides 只看活跃, which a
@@ -259,16 +262,12 @@ export default function SessionListScreen() {
       } else if (activeOnly && !isLive(session)) {
         return false
       }
-      if (!needle) return true
-      return (
-        title(session).toLowerCase().includes(needle) ||
-        (session.cwd ?? '').toLowerCase().includes(needle) ||
-        (session.title ?? '').toLowerCase().includes(needle) ||
-        (session.workspace ?? '').toLowerCase().includes(needle) ||
-        (session.model ?? '').toLowerCase().includes(needle) ||
-        (session.status ?? '').toLowerCase().includes(needle)
-      )
+      return matchesSession(session, query)
     })
+    return {
+      rows: withAncestors(direct, eligible),
+      matches: new Set(direct.map(sessionKey)),
+    }
   }, [
     sessions,
     query,
@@ -284,16 +283,27 @@ export default function SessionListScreen() {
     sessionKey,
   ])
 
+  const filtered = selection.rows
+  // Explicit filters reveal the matching child through folded ancestors, but
+  // never overwrite the disclosure choices restored when the filter clears.
+  const reveal = query.trim() || unreadOnly || (mode !== 'follow' && activeOnly)
+    ? selection.matches
+    : undefined
+
   const rows = useMemo<ListRow[]>(() => {
     switch (mode) {
       case 'workspace':
-        return workspaceRows(groups, filtered, expanded)
+        return workspaceRows(groups, filtered, expanded, reveal)
       case 'directory':
-        return directoryRows(filtered, expanded)
+        return directoryRows(filtered, expanded, 0, reveal)
       default:
-        return activityRows(filtered, groups, expanded)
+        return activityRows(filtered, groups, expanded, reveal)
     }
-  }, [mode, groups, filtered, expanded])
+  }, [mode, groups, filtered, expanded, reveal])
+
+  const toggleAgents = useCallback((session: Session) => {
+    setExpanded((current) => toggle(current, `session:${sessionKey(session)}`, false))
+  }, [sessionKey])
 
   const open = useCallback((session: Session) => {
     router.push({
@@ -348,7 +358,7 @@ export default function SessionListScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="搜索标题、目录或工作空间"
+            placeholder="搜索标题、目录、项目或 Agent"
             placeholderTextColor={c.muted}
             autoCapitalize="none"
             autoCorrect={false}
@@ -398,7 +408,7 @@ export default function SessionListScreen() {
               </Pressable>
             ) : (
               <Text style={[styles.count, { color: c.muted }]}>
-                {filtered.length} / {sessions.length}
+                {selection.matches.size} / {sessions.length}
               </Text>
             )}
             <Pressable
@@ -443,16 +453,21 @@ export default function SessionListScreen() {
           item.kind === 'dir' ? (
             <BranchRow
               row={item}
-              open={isOpen(expanded, item.key)}
+              open={item.expanded}
               onPress={() => setExpanded((current) => toggle(current, item.key))}
             />
           ) : item.session ? (
             <SessionRow
               session={item.session}
+              label={item.name}
+              childCount={item.childCount}
+              expanded={item.expanded}
+              forcedOpen={item.forcedOpen}
               depth={item.depth}
               unread={unread.has(sessionKey(item.session))}
               followed={followed.has(sessionKey(item.session))}
               onFollow={toggleFollow}
+              onToggle={toggleAgents}
               onPress={open}
             />
           ) : null
@@ -589,12 +604,15 @@ function BranchRow({
   return (
     <Pressable
       onPress={onPress}
+      disabled={row.forcedOpen}
       accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
+      accessibilityState={{ expanded: open, disabled: row.forcedOpen }}
+      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}`}
+      accessibilityHint={row.forcedOpen ? '筛选结果的祖先已展开' : row.path}
       style={({ pressed }) => [
         styles.branch,
         {
-          paddingLeft: 16 + row.depth * 14,
+          paddingLeft: 16 + Math.min(row.depth, 4) * 12,
           backgroundColor: pressed ? c.hover : 'transparent',
         },
       ]}
@@ -605,7 +623,7 @@ function BranchRow({
         strokeWidth={1.8}
         style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
       />
-      {row.workspace ? (
+      {row.workspace || row.project ? (
         <Layers size={14} color={c.muted} strokeWidth={1.7} />
       ) : open ? (
         <FolderOpen size={14} color={c.muted} strokeWidth={1.7} />
@@ -732,12 +750,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 40,
+    minHeight: 44,
     paddingRight: 16,
     paddingVertical: 7,
   },
   branchName: {
     flex: 1,
+    minWidth: 0,
     fontSize: 13,
     fontWeight: '500',
   },
