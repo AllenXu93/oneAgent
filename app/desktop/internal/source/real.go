@@ -426,7 +426,7 @@ func engineInfo(e daemon.FleetEngine) EngineInfo {
 func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendResult, error) {
 	result, err := s.conversations.NewSession(ctx, daemon.FleetNewSession{
 		Engine: req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace,
-		Text: req.Text, Model: req.Model, Effort: req.Effort,
+		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
 	})
 	if err != nil {
 		return SendResult{}, err

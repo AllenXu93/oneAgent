@@ -76,11 +76,14 @@ type App struct {
 
 	// The selection and what has been opened this run. A price is known
 	// only for a session opened since the app started.
-	selected  string
-	detail    *model.Detail
-	details   map[string]*model.Detail
-	costs     map[string]model.CostSummary
-	expanded  map[string]bool
+	selected string
+	detail   *model.Detail
+	details  map[string]*model.Detail
+	costs    map[string]model.CostSummary
+	expanded map[string]bool
+	// showAll is a branch the user explicitly opened past the first few
+	// sessions. Missing means the branch still lists only those few.
+	showAll   map[string]bool
 	detailErr string
 	// detailLoading says a transcript is being read off the UI thread, so
 	// the pane shows a line instead of the "choose a session" empty state.
@@ -124,6 +127,14 @@ type App struct {
 	stopping map[string]bool
 	// images caches decoded pictures shown in user messages, by path.
 	images map[string]ui.ImageSource
+	// diagrams caches rendered mermaid blocks, keyed by the source.
+	diagrams  map[string]*diagram
+	diagramMu sync.Mutex
+	// quoteText is the conversation text selected on the previous frame.
+	// quote is the citation pinned above the composer, kept out of the draft.
+	quoteText   string
+	quote       string
+	quoteDrafts map[string]string
 	// history is each session's sent prompts and whether its composer is still
 	// fresh, for Up and Down in the composer.
 	history map[string]*promptHistory
@@ -161,8 +172,10 @@ func New(src source.Source) *App {
 		details:          map[string]*model.Detail{},
 		costs:            map[string]model.CostSummary{},
 		expanded:         map[string]bool{},
+		showAll:          map[string]bool{},
 		drafts:           map[string]string{},
 		attachmentDrafts: map[string][]string{},
+		quoteDrafts:      map[string]string{},
 		sending:          map[string]bool{},
 		inflight:         map[string]bool{},
 		stopping:         map[string]bool{},
@@ -189,7 +202,12 @@ func (a *App) Attach(win *mygo.Window) {
 	a.loadEngines()
 	win.OnFileDrop(func(e *mygo.FileDropEvent) {
 		a.onMain(func() {
-			a.addAttachments(e.Paths)
+			switch {
+			case a.newChat == nil:
+				a.addAttachments(e.Paths)
+			case a.newChat.canAttach():
+				a.addAttachmentsTo(&a.newChat.Attachments, e.Paths)
+			}
 			win.Invalidate()
 		})
 	})
@@ -261,6 +279,12 @@ func (a *App) sidebar(c *ui.Context) {
 				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
 					a.lightTabs(c, &a.mode, "关注", "本地", "远程", "工作空间")
 					ui.Spacer(c)
+					if a.mode == int(tree.ByWorkspace) {
+						add := footerIcon(c, plusMark, "新建工作空间")
+						if add.Clicked() {
+							a.pickWorkspaceDir()
+						}
+					}
 					a.filterButton(c)
 				})
 			})
@@ -287,10 +311,10 @@ func (a *App) sidebar(c *ui.Context) {
 						if len(roots) == 0 {
 							message := "没有匹配的 session"
 							switch {
+							case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
+								message = "还没有工作空间"
 							case len(all) == 0 && a.listErr == "":
 								message = "还没有收集到 session"
-							case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
-								message = "还没有工作空间；右键一个目录设为 workspace"
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
 								message = "本机没有匹配的 session"
 							case len(visible) == 0 && a.mode == int(tree.ByRemote):
@@ -502,8 +526,12 @@ func (a *App) setTheme(name string) {
 }
 
 // treeView builds the sidebar's rows with TreeBase, so the keyboard can move
-// among them and open branches.
+// among them and open branches. A branch the user has not touched follows
+// DefaultOpen, which keeps only the newest few conversations' folders open.
+// Writing that default back would freeze it, so a folder stays closed even
+// after a newer conversation lands in it.
 func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
+	defaults := tree.DefaultOpen(roots)
 	tr := ui.TreeBase(c)
 	tr.Root.Gap(4).Children(func() {
 		var build func(n *tree.Node)
@@ -513,28 +541,66 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 				a.sessionRow(c, tr, n)
 				return
 			}
-			open, ok := a.expanded[n.Key]
-			if !ok {
-				// Show the sessions on the first frame; the user can
-				// collapse a directory and that choice sticks.
-				open = true
+			initial, touched := a.expanded[n.Key]
+			if !touched {
+				initial = defaults[n.Key]
 			}
+			open := initial
 			item := tr.Item(&open)
 			a.directoryRow(c, item, n, open)
 			if item.Row.Clicked() {
 				open = !open
 			}
+			// Right and Left change open through the pointer. A click toggles
+			// it here. Either one is the user's choice and has to stick;
+			// the default itself is not stored.
+			if open != initial {
+				if a.expanded == nil {
+					a.expanded = map[string]bool{}
+				}
+				a.expanded[n.Key] = open
+			}
 			item.Group(func() {
-				for _, child := range n.Children {
+				sessions, dirs, hidden := tree.ShownChildren(n, a.showAll[n.Key])
+				for _, child := range sessions {
+					build(child)
+				}
+				if hidden > 0 {
+					a.expandRest(c, tr, n, hidden)
+				}
+				for _, child := range dirs {
 					build(child)
 				}
 			})
-			a.expanded[n.Key] = open
 		}
 		for _, root := range roots {
 			build(root)
 		}
 	})
+}
+
+// expandRest is the explicit control under the first few sessions of a
+// branch. The folders below it stay visible; the remaining sessions appear
+// only after this row is chosen.
+func (a *App) expandRest(c *ui.Context, tr ui.TreeParts, n *tree.Node, hidden int) {
+	t := c.Theme()
+	c.Key(n.Key + "#more")
+	item := tr.Item(nil)
+	row := item.Row.FillWidth().Clip().AlignItems(ui.Center).
+		Padding(4, 8).PaddingStart(18 + 12*float32(n.Depth+1)).Radius(7)
+	if row.Hovered() {
+		row.Background(tint(t.Text, 0.035))
+	}
+	label := fmt.Sprintf("展开其余 %d 个", hidden)
+	row.Children(func() {
+		ui.Text(c, label).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+	})
+	if row.Clicked() {
+		if a.showAll == nil {
+			a.showAll = map[string]bool{}
+		}
+		a.showAll[n.Key] = true
+	}
 }
 
 func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, open bool) {
@@ -917,8 +983,10 @@ func (a *App) openSession(key string) {
 	if a.selected != "" && a.selected != key {
 		a.drafts[a.selected] = a.draft
 		a.attachmentDrafts[a.selected] = a.attachments
+		a.quoteDrafts[a.selected] = a.quote
 		a.draft = a.drafts[key]
 		a.attachments = append([]string(nil), a.attachmentDrafts[key]...)
+		a.quote = a.quoteDrafts[key]
 	}
 	// A saved draft is already edited text: Up moves inside it instead of
 	// replacing it. An empty composer is fresh, so Up may walk the history.

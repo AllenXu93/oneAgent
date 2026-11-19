@@ -1,22 +1,31 @@
 import { refOf, type Session, type WorkspaceGroup } from './api'
 
 // The phone's list mirrors the desktop tree: sessions nest under the workspace
-// they belong to and then under the directories they ran in. A row is either a
-// branch or a session, so one FlatList can render a tree with any depth and
-// collapse a branch by leaving its children out.
+// they belong to and then under the directories they ran in. A row is a branch,
+// a session, or the control that reveals the rest of a branch, so one FlatList
+// can render a tree with any depth and collapse a branch by leaving its children out.
 
 export type MyMode = 'follow' | 'directory' | 'workspace'
 
 export interface ListRow {
   key: string
-  kind: 'dir' | 'session'
+  kind: 'dir' | 'session' | 'more'
   depth: number
   name: string
   path?: string
   count?: number
   workspace?: boolean
+  /** open is the branch's resolved state, including the default. */
+  open?: boolean
+  /** branch is the directory key a "more" row reveals the rest of. */
+  branch?: string
   session?: Session
 }
+
+/** visibleSessions is how many conversations a branch lists before the rest
+ * wait for an explicit expand, and how many of the newest conversations keep
+ * their folders open. Opening every folder pushes the ones below off screen. */
+export const visibleSessions = 5
 
 /** WorkspaceIndex maps a machine workspace key to the server workspace. */
 export interface WorkspaceIndex {
@@ -69,14 +78,40 @@ function sessionRow(session: Session, depth: number): ListRow {
   }
 }
 
-/** open reports whether a branch is expanded. New branches start open. */
-export function open(expanded: Record<string, boolean>, key: string): boolean {
-  return expanded[key] !== false
+/** branchOpen is a branch's state. A key the user has set wins; otherwise
+ * fallback is the default, true only for a folder that holds a newest session. */
+function branchOpen(expanded: Record<string, boolean>, key: string, fallback: boolean): boolean {
+  if (Object.prototype.hasOwnProperty.call(expanded, key)) return expanded[key]
+  return fallback
 }
 
-/** toggle flips one branch, leaving the rest of the map alone. */
-export function toggle(expanded: Record<string, boolean>, key: string): Record<string, boolean> {
-  return { ...expanded, [key]: !open(expanded, key) }
+function newestRefs(sessions: Session[]): Set<string> {
+  return new Set(
+    [...sessions]
+      .sort(byUpdated)
+      .slice(0, visibleSessions)
+      .map((session) => refOf(session)),
+  )
+}
+
+function takeSessions(
+  sessions: Session[],
+  showAll: boolean,
+): { shown: Session[]; hidden: number } {
+  const ordered = [...sessions].sort(byUpdated)
+  if (showAll || ordered.length <= visibleSessions) return { shown: ordered, hidden: 0 }
+  return { shown: ordered.slice(0, visibleSessions), hidden: ordered.length - visibleSessions }
+}
+
+function moreRow(branch: string, hidden: number, depth: number): ListRow {
+  return {
+    key: `more:${branch}`,
+    kind: 'more',
+    depth,
+    name: `展开其余 ${hidden} 个`,
+    count: hidden,
+    branch,
+  }
 }
 
 // directoryRows nests sessions as their paths do. Chains of single-child
@@ -85,13 +120,45 @@ export function toggle(expanded: Record<string, boolean>, key: string): Record<s
 export function directoryRows(
   sessions: Session[],
   expanded: Record<string, boolean>,
-  depth = 0,
+  showAll: Record<string, boolean> = {},
 ): ListRow[] {
+  return buildDirectoryRows(sessions, expanded, showAll, newestRefs(sessions))
+}
+
+function buildDirectoryRows(
+  sessions: Session[],
+  expanded: Record<string, boolean>,
+  showAll: Record<string, boolean>,
+  newest: Set<string>,
+): ListRow[] {
+  const defaults = directoryOpenKeys(sessions, newest)
   const rows: ListRow[] = []
   for (const root of directoryRoots(sessions)) {
-    walkDirectory(root, expanded, depth, rows)
+    walkDirectory(root, expanded, showAll, defaults, 0, rows)
   }
   return rows
+}
+
+// directoryOpenKeys is every directory that contains one of the newest
+// sessions. The walk compresses paths the same way the rows do, so the keys
+// match the rows the list renders.
+function directoryOpenKeys(sessions: Session[], newest: Set<string>): Set<string> {
+  const open = new Set<string>()
+  const visit = (node: DirNode): boolean => {
+    const branch = compress(node)
+    let holds = branch.sessions.some((session) => newest.has(refOf(session)))
+    for (const child of branch.children.values()) {
+      if (visit(child)) holds = true
+    }
+    if (holds) open.add(dirKey(branch))
+    return holds
+  }
+  for (const root of directoryRoots(sessions)) visit(root)
+  return open
+}
+
+function dirKey(branch: DirNode): string {
+  return `dir:${branch.path || branch.name}`
 }
 
 interface DirNode {
@@ -149,11 +216,14 @@ function joinPath(parent: string, part: string): string {
 function walkDirectory(
   node: DirNode,
   expanded: Record<string, boolean>,
+  showAll: Record<string, boolean>,
+  defaults: ReadonlySet<string>,
   depth: number,
   rows: ListRow[],
 ): void {
   const branch = compress(node)
-  const key = `dir:${branch.path || branch.name}`
+  const key = dirKey(branch)
+  const isOpen = branchOpen(expanded, key, defaults.has(key))
   rows.push({
     key,
     kind: 'dir',
@@ -161,16 +231,17 @@ function walkDirectory(
     name: branch.name || '/',
     path: branch.path,
     count: countDir(branch),
+    open: isOpen,
   })
-  if (!open(expanded, key)) return
-  for (const session of [...branch.sessions].sort(byUpdated)) {
-    rows.push(sessionRow(session, depth + 1))
-  }
+  if (!isOpen) return
+  const { shown, hidden } = takeSessions(branch.sessions, !!showAll[key])
+  for (const session of shown) rows.push(sessionRow(session, depth + 1))
+  if (hidden > 0) rows.push(moreRow(key, hidden, depth + 1))
   const children = [...branch.children.values()].sort((a, b) =>
     a.name.localeCompare(b.name, 'zh-CN'),
   )
   for (const child of children) {
-    walkDirectory(child, expanded, depth + 1, rows)
+    walkDirectory(child, expanded, showAll, defaults, depth + 1, rows)
   }
 }
 
@@ -199,7 +270,9 @@ export function activityRows(
   sessions: Session[],
   groups: WorkspaceGroup[],
   expanded: Record<string, boolean>,
+  showAll: Record<string, boolean> = {},
 ): ListRow[] {
+  const newest = newestRefs(sessions)
   const index = workspaceIndex(groups)
   const byWorkspace = new Map<string, { name: string; sessions: Session[] }>()
   const directories: Session[] = []
@@ -223,6 +296,8 @@ export function activityRows(
   )
   for (const [id, branch] of branches) {
     const key = `ws:${id}`
+    const holds = branch.sessions.some((session) => newest.has(refOf(session)))
+    const isOpen = branchOpen(expanded, key, holds)
     rows.push({
       key,
       kind: 'dir',
@@ -230,13 +305,14 @@ export function activityRows(
       name: branch.name,
       count: branch.sessions.length,
       workspace: true,
+      open: isOpen,
     })
-    if (!open(expanded, key)) continue
-    for (const session of [...branch.sessions].sort(byUpdated)) {
-      rows.push(sessionRow(session, 1))
-    }
+    if (!isOpen) continue
+    const { shown, hidden } = takeSessions(branch.sessions, !!showAll[key])
+    for (const session of shown) rows.push(sessionRow(session, 1))
+    if (hidden > 0) rows.push(moreRow(key, hidden, 1))
   }
-  rows.push(...directoryRows(directories, expanded))
+  rows.push(...buildDirectoryRows(directories, expanded, showAll, newest))
   return rows
 }
 
@@ -247,6 +323,7 @@ export function workspaceRows(
   groups: WorkspaceGroup[],
   sessions: Session[],
   expanded: Record<string, boolean>,
+  showAll: Record<string, boolean> = {},
 ): ListRow[] {
   const index = workspaceIndex(groups)
   const entries = new Map<string, { name: string; sessions: Session[] }>()
@@ -280,6 +357,9 @@ export function workspaceRows(
   }
   if (ungrouped.length) entries.set('__none', { name: '未归类', sessions: ungrouped })
 
+  const listed: Session[] = []
+  for (const entry of entries.values()) listed.push(...entry.sessions)
+  const newest = newestRefs(listed)
   const rows: ListRow[] = []
   const branches = [...entries.entries()].sort((a, b) => {
     if (a[0] === '__none') return 1
@@ -288,6 +368,8 @@ export function workspaceRows(
   })
   for (const [id, branch] of branches) {
     const key = `ws:${id}`
+    const holds = branch.sessions.some((session) => newest.has(refOf(session)))
+    const isOpen = branchOpen(expanded, key, holds)
     rows.push({
       key,
       kind: 'dir',
@@ -295,11 +377,12 @@ export function workspaceRows(
       name: branch.name,
       count: branch.sessions.length,
       workspace: true,
+      open: isOpen,
     })
-    if (!open(expanded, key)) continue
-    for (const session of [...branch.sessions].sort(byUpdated)) {
-      rows.push(sessionRow(session, 1))
-    }
+    if (!isOpen) continue
+    const { shown, hidden } = takeSessions(branch.sessions, !!showAll[key])
+    for (const session of shown) rows.push(sessionRow(session, 1))
+    if (hidden > 0) rows.push(moreRow(key, hidden, 1))
   }
   return rows
 }

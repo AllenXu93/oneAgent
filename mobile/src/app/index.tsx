@@ -54,8 +54,6 @@ import {
 import {
   activityRows,
   directoryRows,
-  open as isOpen,
-  toggle,
   workspaceRows,
   type ListRow,
   type MyMode,
@@ -65,7 +63,8 @@ import { radius, useTheme } from '@/lib/theme'
 // The phone follows the desktop's views: 关注 is the activity window plus
 // followed rows, 目录 nests sessions under their working directory, and
 // 工作空间 groups them by the server workspace that spans machines. Every
-// branch opens and closes, as in the desktop sidebar.
+// branch opens and closes, as in the desktop sidebar. Only the folders that
+// hold the newest few sessions start open, so the ones below them stay in view.
 export default function SessionListScreen() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
@@ -87,6 +86,8 @@ export default function SessionListScreen() {
   const [activeOnly, setActiveOnly] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  // showAll is a branch whose sessions past the first few the user asked to see.
+  const [showAll, setShowAll] = useState<Record<string, boolean>>({})
   const [followed, setFollowed] = useState<Set<string>>(() => new Set())
   const [read, setRead] = useState<ReadState | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -287,13 +288,13 @@ export default function SessionListScreen() {
   const rows = useMemo<ListRow[]>(() => {
     switch (mode) {
       case 'workspace':
-        return workspaceRows(groups, filtered, expanded)
+        return workspaceRows(groups, filtered, expanded, showAll)
       case 'directory':
-        return directoryRows(filtered, expanded)
+        return directoryRows(filtered, expanded, showAll)
       default:
-        return activityRows(filtered, groups, expanded)
+        return activityRows(filtered, groups, expanded, showAll)
     }
-  }, [mode, groups, filtered, expanded])
+  }, [mode, groups, filtered, expanded, showAll])
 
   const open = useCallback((session: Session) => {
     router.push({
@@ -443,9 +444,28 @@ export default function SessionListScreen() {
           item.kind === 'dir' ? (
             <BranchRow
               row={item}
-              open={isOpen(expanded, item.key)}
-              onPress={() => setExpanded((current) => toggle(current, item.key))}
+              open={!!item.open}
+              onPress={() =>
+                setExpanded((current) => ({ ...current, [item.key]: !item.open }))
+              }
             />
+          ) : item.kind === 'more' ? (
+            <Pressable
+              onPress={() =>
+                setShowAll((current) => ({ ...current, [item.branch ?? '']: true }))
+              }
+              accessibilityRole="button"
+              accessibilityLabel={item.name}
+              style={({ pressed }) => [
+                styles.moreRow,
+                {
+                  paddingLeft: 16 + item.depth * 14,
+                  backgroundColor: pressed ? c.hover : 'transparent',
+                },
+              ]}
+            >
+              <Text style={[styles.moreLabel, { color: c.muted }]}>{item.name}</Text>
+            </Pressable>
           ) : item.session ? (
             <SessionRow
               session={item.session}
@@ -743,6 +763,15 @@ const styles = StyleSheet.create({
   },
   branchCount: {
     fontSize: 11,
+  },
+  moreRow: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingRight: 16,
+    paddingVertical: 6,
+  },
+  moreLabel: {
+    fontSize: 12,
   },
   banner: {
     marginHorizontal: 16,

@@ -135,6 +135,8 @@ func engineColor(t *ui.Theme, engine string) ui.Color {
 		return ui.RGB(102, 118, 200)
 	case "agy":
 		return ui.RGB(186, 148, 54)
+	case "grok":
+		return ui.RGB(70, 70, 78)
 	default:
 		return t.TextMuted
 	}
@@ -263,6 +265,13 @@ var branchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg"
 // conversation.
 var plusMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" d="M12 5v14M5 12h14"/>
+</svg>`))
+
+// imageMark is the composer's clipboard image paste button.
+var imageMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+<circle cx="9" cy="10" r="1.6" fill="currentColor"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4.5 17l4.8-4.8a1.2 1.2 0 0 1 1.7 0l2.8 2.8 2.2-2.2a1.2 1.2 0 0 1 1.7 0l2.8 2.8"/>
 </svg>`))
 
 // moreMark is a directory row's menu button.

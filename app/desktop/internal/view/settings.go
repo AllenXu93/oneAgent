@@ -951,6 +951,24 @@ type usageGroup struct {
 	Unpriced   bool
 }
 
+// usageRowCost prices one store row. The row is an hour's sum, so the prompt
+// size must not be tested again: the store already split calls that crossed
+// the model's long-context threshold.
+func usageRowCost(row model.UsageRow) (float64, bool) {
+	rates, ok := pricing.RatesAt(row.Model, row.Time)
+	if !ok {
+		return 0, false
+	}
+	if row.LongContext {
+		if tiered, has := pricing.LongContextRates(row.Model, row.Time); has {
+			rates = tiered
+		}
+	}
+	return rates.Cost(engine.TokenUsage{
+		Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
+	}), true
+}
+
 func groupUsage(rows []model.UsageRow) []usageGroup {
 	index := map[string]*usageGroup{}
 	for _, row := range rows {
@@ -965,10 +983,7 @@ func groupUsage(rows []model.UsageRow) []usageGroup {
 		g.Output += row.Output
 		g.CacheRead += row.CacheRead
 		g.CacheWrite += row.CacheWrite
-		usd, ok := pricing.CostAt(engine.TokenUsage{
-			Model: row.Model, Input: row.Input, Output: row.Output,
-			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
-		}, row.Time)
+		usd, ok := usageRowCost(row)
 		if !ok {
 			g.Unpriced = true
 			continue
@@ -1070,10 +1085,7 @@ func buildUsageReport(rows []model.UsageRow, days int, now time.Time) usageRepor
 		if day < 0 || day >= days {
 			continue
 		}
-		cost, priced := pricing.CostAt(engine.TokenUsage{
-			Model: row.Model, Input: row.Input, Output: row.Output,
-			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
-		}, row.Time)
+		cost, priced := usageRowCost(row)
 		name := row.Model
 		if name == "" {
 			name = "未知模型"
