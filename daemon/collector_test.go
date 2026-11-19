@@ -13,11 +13,78 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/workspace"
 )
+
+func TestCodexV2InheritedHeaderRepairPreservesEventsAndExecution(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprint("named=", named), func(t *testing.T) {
+			a := newMachine(t, nil, "a")
+			ctx := context.Background()
+			id := "019a0000-0000-7000-8000-000000000011"
+			path := filepath.Join(a.cfg.Collect.Dirs["codex"], "sessions", "rollout-"+id+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			header := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/worktree","parent_thread_id":"parent","agent_path":"/root/backend"}}`, id) + "\n"
+			foreign := `{"type":"session_meta","payload":{"id":"parent","cwd":"/parent-project"}}` + "\n"
+			user := "# Files mentioned by the user:\n\n" + strings.Repeat("attachment details\n", 30) + "\n## My request:\n修复分支隔离"
+			message, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": user}})
+			body := header + foreign + string(message) + "\n"
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := local.Key{Engine: "codex", NativeID: id}
+			st := local.Step{Path: path, Offset: int64(len(body)), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
+				Meta:   engine.SessionMeta{CWD: "/latest-execution", InitialCWD: "/parent-project", Title: engine.Title(user), TitleNamed: named, CodexMetadataVersion: 2, Model: "saved-model", State: engine.StateOpen, StateFromFile: engine.StateOpen, UsageTotal: true, UsageTotalLast: engine.TokenUsage{Input: 123}},
+				Events: []store.Event{{Offset: int64(len(header) + len(foreign)), Event: engine.Event{Type: engine.TypeUser, Text: user}}},
+			}
+			if err = a.d.db.Commit(ctx, key, st); err != nil {
+				t.Fatal(err)
+			}
+			ref := store.Ref{Engine: key.Engine, NativeID: id}
+			before, last, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.sync()
+			progress, err := a.d.db.Progress(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			have := progress[key]
+			wantTitle := "修复分支隔离"
+			if named {
+				wantTitle = st.Meta.Title
+			}
+			if have.Meta.NativeID != id || have.Meta.ParentThreadID != "parent" || have.Meta.AgentPath != "/root/backend" || have.Meta.InitialCWD != "/worktree" || have.Meta.Title != wantTitle || have.Meta.CWD != st.Meta.CWD || have.Meta.Model != st.Meta.Model || have.Meta.State != st.Meta.State || have.Meta.UsageTotalLast.Input != 123 || have.Offset != st.Offset || have.Meta.CodexMetadataVersion != engine.CodexMetadataVersion {
+				t.Fatalf("metadata repair changed execution or failed identity: %+v", have)
+			}
+			after, afterLast, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+			if err != nil || !reflect.DeepEqual(before, after) || last != afterLast {
+				t.Fatalf("repair replayed events: before=%+v after=%+v err=%v", before, after, err)
+			}
+			// Resume parsing after migration, where another copied header may appear.
+			tail := foreign + `{"type":"turn_context","payload":{"cwd":"/next-execution"}}` + "\n"
+			if err = os.WriteFile(path, []byte(body+tail), 0600); err != nil {
+				t.Fatal(err)
+			}
+			meta := have.Meta
+			_, _, err = collect.Read(collect.Source{Engine: "codex", NativeID: id, Path: path}, have.Offset, 100, &meta)
+			if err != nil || meta.ParentThreadID != "parent" || meta.AgentPath != "/root/backend" || meta.InitialCWD != "/worktree" || meta.CWD != "/next-execution" {
+				t.Fatalf("incremental identity: %+v %v", meta, err)
+			}
+		})
+	}
+}
 
 // agy names a conversation after the first turn ends without writing its transcript,
 // so a pass that skips the unchanged file must still take the new name.
@@ -177,6 +244,10 @@ func TestCodexHistoricalThreadMetadataOnlyRefresh(t *testing.T) {
 			st := local.Step{Path: path, Offset: int64(len(body)), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
 				Meta:   engine.SessionMeta{CWD: "/saved-cwd", Title: "saved title", Model: "saved-model", State: engine.StateDone},
 				Events: []store.Event{{Offset: int64(len(header)), Event: engine.Event{Type: engine.TypeUser, Text: "hello"}}},
+			}
+			if tc.parent == "" {
+				st.Meta.CodexMetadataVersion = 2
+				st.Meta.InitialCWD, st.Meta.ParentThreadID, st.Meta.AgentPath = "/wrong", "wrong-parent", "/root/wrong-agent"
 			}
 			if err = a.d.db.Commit(ctx, key, st); err != nil {
 				t.Fatal(err)

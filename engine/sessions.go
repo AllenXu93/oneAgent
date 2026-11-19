@@ -51,6 +51,9 @@ type SessionFile struct {
 
 // SessionMeta accumulates a session's metadata across incremental reads.
 type SessionMeta struct {
+	// NativeID anchors native session metadata to the rollout being parsed. A
+	// copied parent header must not replace the child thread's identity.
+	NativeID    string `json:"native_id,omitempty"`
 	ProjectID   string `json:"project_id,omitempty"`
 	ProjectName string `json:"project_name,omitempty"`
 	ProjectPath string `json:"project_path,omitempty"`

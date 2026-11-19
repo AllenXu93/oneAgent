@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -180,7 +181,8 @@ func refreshCodexMetadata(source collect.Source, meta *engine.SessionMeta) (bool
 		return false, err
 	}
 	defer input.Close()
-	line, err := bufio.NewReader(input).ReadBytes('\n')
+	reader := bufio.NewReader(input)
+	line, err := reader.ReadBytes('\n')
 	if errors.Is(err, io.EOF) {
 		return false, nil
 	}
@@ -188,15 +190,39 @@ func refreshCodexMetadata(source collect.Source, meta *engine.SessionMeta) (bool
 		return false, err
 	}
 	parsed := *meta
+	parsed.NativeID = source.NativeID
+	// v2 could replace these with a copied parent's header. Rebuild only the
+	// identity fields from the rollout's own header, leaving execution state alone.
+	parsed.InitialCWD, parsed.ParentThreadID, parsed.AgentPath = "", "", ""
+	parsed.CodexMetadataVersion = 0
 	driver.Sessions().ParseLine(line, &parsed)
 	if parsed.CodexMetadataVersion < engine.CodexMetadataVersion {
 		return false, nil
 	}
-	if meta.CodexMetadataVersion < 1 {
-		meta.ParentThreadID, meta.AgentPath = parsed.ParentThreadID, parsed.AgentPath
-	}
+	meta.NativeID = parsed.NativeID
+	meta.ParentThreadID, meta.AgentPath = parsed.ParentThreadID, parsed.AgentPath
 	meta.InitialCWD = parsed.InitialCWD
 	meta.CodexMetadataVersion = parsed.CodexMetadataVersion
+	// Old fallback titles may have been truncated before the attachment envelope's
+	// actual request. Read only until the first user message; never replay its events.
+	if source.Title == "" && !meta.TitleNamed && strings.HasPrefix(strings.TrimSpace(meta.Title), "# Files mentioned by the user:") {
+		for {
+			line, err = reader.ReadBytes('\n')
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				return false, err
+			}
+			events, _ := driver.Sessions().ParseLine(line, &parsed)
+			for _, event := range events {
+				if event.Type == engine.TypeUser {
+					meta.Title = engine.CodexTitle(event.Text)
+					return true, nil
+				}
+			}
+		}
+	}
 	return true, nil
 }
 
