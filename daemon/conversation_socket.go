@@ -98,6 +98,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			handler(r.Context(), r, w)
 		})
 	}
+	serveFleet("POST /fleet/turn-completions", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p completionRequest
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		page, err := fleetService.turnCompletions(ctx, p)
+		writeFleet(w, page, err)
+	})
 	serveFleet("POST /fleet/list", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
 		list, err := fleetService.List(ctx)
 		writeFleet(w, list, err)

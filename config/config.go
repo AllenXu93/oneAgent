@@ -69,6 +69,7 @@ type Upload struct {
 // a reverse proxy). Tokens are device credentials; only Control tokens may
 // change sessions.
 type Gateway struct {
+	ExpoPush      bool                    `toml:"expo_push"`
 	Listen        string                  `toml:"listen"`
 	Mode          string                  `toml:"mode"`
 	AllowMachines []string                `toml:"allow_machines"`

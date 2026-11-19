@@ -310,6 +310,8 @@ tailscale serve --bg https / http://127.0.0.1:8787
 * **桌面端**：进入 `app/desktop` 目录执行 `go run .` 启动原生客户端。
 * **移动端**：进入 `mobile` 目录执行 `npx expo start --ios` 体验移动 App。
 
+手机后台轮次提醒需要升级来源机器的 worker／daemon 和 Gateway。默认开启 App 内事件读取，后台推送需在网关配置的 `[gateway]` 下设置 `expo_push = true`。Expo 项目开启推送访问令牌校验时，在 `oneagent serve` 的环境变量中设置 `ONEAGENT_EXPO_ACCESS_TOKEN`。手机使用配置了 EAS 项目 ID 与对应 APNs／FCM 凭据的原生构建。
+
 ---
 
 ## 🛠️ 支持的 Agent 引擎矩阵

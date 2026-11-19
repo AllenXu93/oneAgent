@@ -338,6 +338,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if _, ok := target.(*store.TurnCompletionPage); ok && (resp.StatusCode == 404 || resp.StatusCode == 405 || resp.StatusCode == 501) {
+			return store.ErrNotificationsUnavailable
+		}
 		var failure struct {
 			Error string `json:"error"`
 		}
@@ -353,4 +356,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 		return fmt.Errorf("gateway: decode response: %w", err)
 	}
 	return nil
+}
+
+func (c *Client) TurnCompletions(ctx context.Context, after int64, limit int) (store.TurnCompletionPage, error) {
+	var page store.TurnCompletionPage
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/notifications/completions?after=%d&limit=%d", after, limit), nil, &page)
+	return page, err
 }

@@ -161,15 +161,43 @@ func readTurnResults(root, id string) ([]TurnResult, error) {
 // repeated: a held turn is updated with its finalizer's outcome. The file keeps the
 // most recent maxTurnResults.
 func appendTurnResult(root, id string, result TurnResult) error {
-	return changeTurnResults(root, id, func(results []TurnResult) ([]TurnResult, error) {
+	return appendWorkerResult(root, id, result, nil)
+}
+
+func appendWorkerResult(root, id string, result TurnResult, receipt *CompletionReceipt) error {
+	var receiptErr error
+	err := changeTurnResults(root, id, func(results []TurnResult) ([]TurnResult, error) {
 		replaced := false
 		for i := range results {
 			if results[i].ID == result.ID {
+				if receipt != nil {
+					// The durable result won before the worker was replayed.
+					return results, nil
+				}
 				results[i], replaced = result, true
 				break
 			}
 		}
 		if !replaced {
+			if receipt != nil {
+				// Turn ordinals are assigned serially by this run. A stale turn
+				// can be older than the bounded result file, even after restart.
+				if result.N > 0 {
+					for _, saved := range results {
+						if saved.N >= result.N {
+							return results, nil
+						}
+					}
+					// Queued cancellations have no ordinal. They can prune every
+					// numbered result while the managed session still has its turn.
+					run, err := readSession(root, id)
+					if err == nil && (run.Active == nil || run.Active.N != result.N || run.Active.ID != result.ID) {
+						return results, nil
+					}
+				}
+				// An unavailable notification spool must not discard the CLI result.
+				receiptErr = prepareReceipt(root, *receipt)
+			}
 			results = append(results, result)
 		}
 		if extra := len(results) - maxTurnResults; extra > 0 {
@@ -177,6 +205,7 @@ func appendTurnResult(root, id string, result TurnResult) error {
 		}
 		return results, nil
 	})
+	return errors.Join(err, receiptErr)
 }
 
 // updateTurnResult changes a saved turn, such as recording the finalizer's outcome on a
@@ -220,10 +249,17 @@ func changeTurnResults(root, id string, change func([]TurnResult) ([]TurnResult,
 	if err != nil {
 		return err
 	}
+	recoveryErr := settleReceipt(root, id, results)
+	if change == nil {
+		return recoveryErr
+	}
 	if results, err = change(results); err != nil {
 		return err
 	}
-	return writeTurnResults(root, id, results)
+	if err = writeTurnResults(root, id, results); err != nil {
+		return err
+	}
+	return errors.Join(recoveryErr, settleReceipt(root, id, results))
 }
 
 // savedTurnResult returns a finished turn's saved result.

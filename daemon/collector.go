@@ -233,7 +233,11 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var receiptErrors []error
 	for _, s := range sessions {
+		if err := d.sessions.RestoreCompletionOutbox(s.ID); err != nil {
+			receiptErrors = append(receiptErrors, err)
+		}
 		key := local.Key{Engine: s.Engine, NativeID: s.NativeID}
 		status := s.Status
 		if status == store.StatusIncomplete && s.IncompleteReason == store.ReasonBusy {
@@ -250,5 +254,5 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 		}
 		d.managed[key] = now
 	}
-	return nil
+	return errors.Join(receiptErrors...)
 }

@@ -553,7 +553,16 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	// Saved before the session says the turn ended: a host that sees it resting can
 	// read the result. Closing done tells a waiting cancel that it is there.
-	w.saveTurnResult(turnResultOf(active, result, status, kind, finalizer))
+	saved := turnResultOf(active, result, status, kind, finalizer)
+	var receipt *CompletionReceipt
+	if !compact && (status == StatusCompleted || status == StatusFailed) {
+		receipt = &CompletionReceipt{ManagedID: w.id, Engine: session.Engine,
+			NativeID: firstOf(result.NativeID, session.NativeID), Title: firstOf(session.Name, session.Title),
+			TurnID: saved.ID, Status: saved.Status, FinishedAt: saved.Finished}
+	}
+	if err := appendWorkerResult(w.root, w.id, saved, receipt); err != nil {
+		fmt.Fprintln(w.stderr, "save turn result:", err)
+	}
 	var hold *heldTurn
 	if willHold {
 		hold = &heldTurn{turnID: active.ID, cli: live.Held, holdUntil: holdUntil, done: make(chan struct{}), release: make(chan struct{})}
@@ -626,13 +635,6 @@ func (w *worker) markLogged(text string) {
 		w.logged = map[string]int{}
 	}
 	w.logged[text]++
-}
-
-// saveTurnResult records what a finished turn did, for a host that sent its message.
-func (w *worker) saveTurnResult(result TurnResult) {
-	if err := appendTurnResult(w.root, w.id, result); err != nil {
-		fmt.Fprintln(w.stderr, "save turn result:", err)
-	}
 }
 
 func (w *worker) save(what string, change func(*Session)) {

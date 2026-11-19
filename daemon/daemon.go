@@ -113,6 +113,8 @@ func Run(ctx context.Context, opts Options) error {
 		first.Do(func() { close(firstCollect) })
 		return errors.Join(err, service.reclaimSettled(ctx))
 	})
+	d.every(ctx, &loops, "turn completions", time.Second, fleetService.collectCompletions)
+	d.every(ctx, &loops, "gateway completions", syncEvery, fleetService.syncRemoteCompletions)
 	d.every(ctx, &loops, "session watches", time.Second, d.syncSessionWatches)
 	// The windows listen to this daemon; this daemon listens to the gateway.
 	loops.Add(1)
@@ -141,6 +143,8 @@ func SyncOnce(ctx context.Context, opts Options) error {
 	defer release()
 	// Collection can fail on one file and still have stored the rest, so go on to upload.
 	failures := []error{d.collect(ctx), newConversations(d.sessions, d.db).reclaimSettled(ctx)}
+	f := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, nil)
+	failures = append(failures, f.collectCompletions(ctx))
 	if d.open != nil {
 		failures = append(failures, d.refreshMachine(ctx), d.upload(ctx))
 	}

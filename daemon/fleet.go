@@ -41,6 +41,7 @@ const activityLookback = 32 * 24 * time.Hour
 // CLI) sees. It answers from this machine's stores and reaches other machines
 // through the gateway, so clients never open SQLite or Postgres themselves.
 type Fleet struct {
+	completionMu  sync.Mutex
 	cfg           config.Config
 	cfgPath       string
 	manager       *session.Manager
@@ -526,7 +527,7 @@ func (f *Fleet) status(remoteErr error) string {
 // same unified transcript the daemon has always served; a remote one is read
 // from its machine's gateway.
 func (f *Fleet) Read(ctx context.Context, key string) (store.Transcript, error) {
-	r, ok := f.route(key)
+	r, ok := f.readRoute(ctx, key)
 	if !ok {
 		return store.Transcript{}, fmt.Errorf("未知 session %s", key)
 	}
@@ -631,7 +632,7 @@ func (f *Fleet) readLock(key string) *sync.Mutex {
 // remote one from the gateway's push stream. The window subscribes the
 // conversation it is showing rather than polling it.
 func (f *Fleet) Follow(ctx context.Context, p ConversationFollow, send func(ConversationUpdate) error) error {
-	r, ok := f.route(p.ID)
+	r, ok := f.readRoute(ctx, p.ID)
 	if ok && r.kind == fleetRemote {
 		return f.followRemote(ctx, p, r, send)
 	}

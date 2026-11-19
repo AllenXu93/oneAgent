@@ -36,8 +36,9 @@ CREATE INDEX IF NOT EXISTS conversation_source_identity ON conversation_sources 
 
 // ConversationEvent is an event as observed from one or both transcript sources.
 type ConversationEvent struct {
-	Sources []string
-	Event   engine.Event
+	NativeLink *store.CompletionLink
+	Sources    []string
+	Event      engine.Event
 }
 
 type CursorEvent struct {
@@ -135,6 +136,7 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 		if err != nil {
 			return err
 		}
+		var links []store.CompletionLink
 		visible := make(map[string]bool, len(events))
 		for _, item := range events {
 			identity := ""
@@ -160,6 +162,9 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 					return err
 				}
 			}
+			if item.NativeLink != nil {
+				links = append(links, *item.NativeLink)
+			}
 			visible[identity] = true
 			for _, source := range item.Sources {
 				if sources[source] == identity {
@@ -173,8 +178,21 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 				sources[source] = identity
 			}
 		}
-		// Retain cursor assignments through a reparse, but clear content that
-		// vanished from both sources.
+		// Store only positions verified against the native tip in this transaction.
+		if len(links) > 0 {
+			data, err := json.Marshal(links)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO completion_event_links(seq,conversation,turn_id,turn)
+				SELECT e.seq,?,j.value->>'turn_id',j.value->>'turn' FROM json_each(?) j JOIN events e
+				ON e.engine=? AND e.native_id=? AND e.file_offset=j.value->>'offset' AND e.idx=j.value->>'index'`,
+				id, string(data), ref.Engine, ref.NativeID)
+			if err != nil {
+				return err
+			}
+		}
+		// Retain cursor assignments through a reparse, but clear vanished content.
 		for identity := range previous {
 			if visible[identity] {
 				continue

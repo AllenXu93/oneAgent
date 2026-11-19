@@ -164,6 +164,16 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 			return err
 		}
 	}
+	if cs, ok := sink.(store.CompletionSink); ok {
+		if err := d.db.UploadCompletions(ctx, cs); err != nil && !errors.Is(err, store.ErrNotificationsUnavailable) {
+			rejected = append(rejected, err)
+		}
+	}
+	if cs, ok := sink.(store.CompletionLinkSink); ok {
+		if err := d.db.UploadCompletionLinks(ctx, cs); err != nil && !errors.Is(err, store.ErrNotificationsUnavailable) {
+			rejected = append(rejected, err)
+		}
+	}
 	if len(rejected) > 0 {
 		return sessionsRefused{errors.Join(rejected...)}
 	}

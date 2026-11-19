@@ -174,3 +174,20 @@ func (s *Sink) post(ctx context.Context, path string, in, out any) error {
 	}
 	return nil
 }
+
+func (s *Sink) WriteCompletion(ctx context.Context, e store.TurnCompletion) error {
+	return s.notificationPost(ctx, "/v1/ingest/completions", e)
+}
+
+func (s *Sink) LinkCompletionEvents(ctx context.Context, links store.CompletionLinks) error {
+	return s.notificationPost(ctx, "/v1/ingest/completion-links", links)
+}
+
+func (s *Sink) notificationPost(ctx context.Context, path string, payload any) error {
+	err := s.post(ctx, path, payload, nil)
+	var failure *requestError
+	if errors.As(err, &failure) && (failure.Status == 404 || failure.Status == 405 || failure.Status == 501) {
+		return store.ErrNotificationsUnavailable
+	}
+	return err
+}

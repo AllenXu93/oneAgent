@@ -110,6 +110,8 @@ func newConversations(m *session.Manager, db *local.Store) *Conversations {
 func (s *Conversations) Close() { s.db.Close() }
 
 type observedEvent struct {
+	offset int64
+	index  int
 	source string
 	event  engine.Event
 }
@@ -258,7 +260,7 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		}
 		s.recoverMedia(ctx, c.Ref, tip, events)
 		for i, e := range events {
-			native = append(native, observedEvent{source: identities[i], event: e.Event})
+			native = append(native, observedEvent{source: identities[i], event: e.Event, offset: e.Offset, index: e.Index})
 		}
 	}
 	for _, run := range c.Managed {
@@ -320,7 +322,25 @@ func (s *Conversations) reclaimSettled(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if run.NativeID == "" || !session.Terminal(run.Status) {
+		if run.NativeID == "" {
+			continue
+		}
+		if !session.Terminal(run.Status) {
+			// A later queued turn can run for hours. Publish verified native
+			// positions for earlier completed turns as collection catches up.
+			if run.Turns > 1 && s.db.HasCompletionRef(ctx, run.Engine, run.NativeID) {
+				ref := store.Ref{Engine: run.Engine, NativeID: run.NativeID}
+				tip, err := s.db.CollectedTip(ctx, ref)
+				if err == nil && tip != s.reclaimChecks[run.ID].tip {
+					_, _, err = s.snapshot(ctx, run.ID, true)
+					if err == nil {
+						s.reclaimChecks[run.ID] = reclaimCheck{tip: tip}
+					}
+				}
+				if err != nil {
+					failures = append(failures, err)
+				}
+			}
 			continue
 		}
 		revision, ok := s.manager.ReclaimableWorkerLog(run.ID)
@@ -396,6 +416,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 			}
 		}
 		sources := []string{item.source}
+		var link *store.CompletionLink
 		id := eventMatch(e)
 		limit := end
 		if turn != "" && latest.TurnID == turn && latest.Updated.After(end) {
@@ -418,6 +439,9 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 					continue
 				}
 				sources = append(sources, native[j].source)
+				if e.TurnID != "" {
+					link = &store.CompletionLink{Offset: native[j].offset, Index: native[j].index, TurnID: e.TurnID, Turn: e.Turn}
+				}
 				used[j] = true
 				if e.Type == engine.TypeUser {
 					// Once the prompt is matched, the original file may
@@ -440,7 +464,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 				break
 			}
 		}
-		out = append(out, local.ConversationEvent{Sources: sources, Event: e})
+		out = append(out, local.ConversationEvent{Sources: sources, Event: e, NativeLink: link})
 	}
 	for i, item := range native {
 		if !used[i] && (activeFrom.IsZero() || item.event.Time.Before(activeFrom)) {

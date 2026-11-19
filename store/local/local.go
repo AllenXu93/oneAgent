@@ -131,7 +131,7 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	if err = execSchema(db, schema+conversationSchema+workerArchiveSchema); err != nil {
+	if err = execSchema(db, schema+conversationSchema+workerArchiveSchema+completionSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}

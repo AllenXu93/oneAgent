@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -81,6 +83,13 @@ func serveCommand(opts *options) *cobra.Command {
 			})
 			if err != nil {
 				return err
+			}
+
+			if cfg.Gateway.ExpoPush {
+				pushCtx, cancelPush := context.WithCancel(ctx)
+				var push sync.WaitGroup
+				push.Go(func() { handler.RunExpoPush(pushCtx, os.Getenv("ONEAGENT_EXPO_ACCESS_TOKEN")) })
+				defer func() { cancelPush(); push.Wait() }()
 			}
 
 			server := &http.Server{

@@ -209,6 +209,11 @@ func (g *gzipResponse) Close() error {
 
 func (g *Gateway) routes() {
 	g.mux.HandleFunc("GET /healthz", g.health)
+	g.mux.Handle("GET /v1/notifications/completions", g.guard(false, g.completions))
+	g.mux.Handle("POST /v1/notifications/devices", g.guard(false, g.notificationDevice))
+	g.mux.Handle("DELETE /v1/notifications/devices", g.guard(false, g.notificationDevice))
+	g.mux.Handle("POST /v1/ingest/completion-links", g.guardIngest(g.ingestCompletionLinks))
+	g.mux.Handle("POST /v1/ingest/completions", g.guardIngest(g.ingestCompletion))
 	g.mux.HandleFunc("GET /v1/stream", g.stream)
 	g.mux.Handle("GET /v1/sessions", g.guard(false, g.list))
 	g.mux.Handle("GET /v1/sessions/{ref}", g.guard(false, g.get))
@@ -528,6 +533,9 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 	if req.Engine == "" {
 		return badRequest("engine is required")
 	}
+	if err := checkControlRef(store.Ref{NativeID: req.Resume}); err != nil {
+		return err
+	}
 	if req.CWD == "" && req.Workspace == "" {
 		return badRequest("cwd or workspace is required")
 	}
@@ -559,7 +567,7 @@ type sendRequest struct {
 }
 
 func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
-	ref, err := g.parseRef(r)
+	ref, err := g.parseControlRef(r)
 	if err != nil {
 		return err
 	}
@@ -618,7 +626,7 @@ func (g *Gateway) stop(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (g *Gateway) managedCommand(w http.ResponseWriter, r *http.Request, kind string) error {
-	ref, err := g.parseRef(r)
+	ref, err := g.parseControlRef(r)
 	if err != nil {
 		return err
 	}
@@ -651,7 +659,7 @@ func (g *Gateway) managedCommand(w http.ResponseWriter, r *http.Request, kind st
 }
 
 func (g *Gateway) archive(w http.ResponseWriter, r *http.Request) error {
-	ref, err := g.parseRef(r)
+	ref, err := g.parseControlRef(r)
 	if err != nil {
 		return err
 	}
@@ -705,6 +713,21 @@ func (g *Gateway) parseRef(r *http.Request) (store.Ref, error) {
 		return ref, forbidden("machine %s is not allowed", ref.Machine)
 	}
 	return ref, nil
+}
+
+func (g *Gateway) parseControlRef(r *http.Request) (store.Ref, error) {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return ref, err
+	}
+	return ref, checkControlRef(ref)
+}
+
+func checkControlRef(ref store.Ref) error {
+	if _, ok := ref.ManagedCompletionID(); ok {
+		return forbidden("completion history is read-only")
+	}
+	return nil
 }
 
 func (g *Gateway) machineAllowed(machine string) bool {
