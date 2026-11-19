@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// ImageOnlyPrompt is the default text for a message containing only pictures.
+const ImageOnlyPrompt = "请查看附带的图片。"
+
 // MessageWithImages keeps the image inputs in the transcript as file references.
 // The prompt sent to the model is unchanged; clients can render this same note
 // that Claude writes for its Read tool without storing base64 in the database.

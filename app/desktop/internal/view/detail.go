@@ -194,7 +194,7 @@ func echoTurn(e echoMessage) *model.Turn {
 	return &model.Turn{
 		Started: e.At,
 		Blocks: []*model.Block{{
-			Kind: model.BlockUser, Time: e.At, Text: e.Text, Streaming: true,
+			Kind: model.BlockUser, Time: e.At, Text: engine.MessageWithImages(e.Text, e.Images), Streaming: true,
 		}},
 	}
 }

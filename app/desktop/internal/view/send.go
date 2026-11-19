@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
 )
@@ -92,7 +91,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 	// Show the message now. The transcript cannot confirm it until the machine
 	// has it, which for a collected session means resuming it first and for a
 	// remote one means another round trip.
-	a.echo[key] = echoMessage{Text: prompt, At: time.Now()}
+	a.echo[key] = echoMessage{Text: prompt, Images: images, At: time.Now()}
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -110,6 +109,16 @@ func (a *App) sendWith(text string, steer bool) bool {
 				if startWatch {
 					delete(a.sending, key)
 				}
+				if a.selected != key {
+					if a.drafts[key] == "" {
+						a.drafts[key] = text
+					}
+					if a.quoteDrafts[key] == "" {
+						a.quoteDrafts[key] = quote
+					}
+					a.attachmentDrafts[key] = append(attachments, a.attachmentDrafts[key]...)
+					return
+				}
 				a.sendErr = "发送失败: " + err.Error()
 				if a.draft == "" {
 					a.draft = text
@@ -117,7 +126,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 				if a.quote == "" {
 					a.quote = quote
 				}
-				a.attachments = attachments
+				a.attachments = append(attachments, a.attachments...)
 				if a.win != nil {
 					a.win.Invalidate()
 				}
@@ -136,8 +145,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 			events, evErr := a.src.Events(ctx, result.Key)
 			a.onMain(func() {
 				if listErr == nil {
-					a.sessions = sessions
-					present.SortSessions(a.sessions)
+					a.setSessions(sessions)
 					a.listErr = ""
 					a.status = a.src.Status()
 				}
@@ -224,19 +232,29 @@ func (a *App) sendWith(text string, steer bool) bool {
 // echoMessage is a message on its way to the transcript: what was sent and
 // when, so the conversation can show it before the machine stores it.
 type echoMessage struct {
-	Text string
-	At   time.Time
+	Text   string
+	Images []string
+	At     time.Time
 }
 
 // echoLanded reports whether the transcript already holds the message an echo
 // stands for. Only an event at or after the send can match; an identical older
 // prompt must not settle a new one.
-func echoLanded(text string, at time.Time, events []engine.Event) bool {
+func echoLanded(echo echoMessage, events []engine.Event) bool {
 	for _, e := range events {
-		if engine.NormalizeType(e.Type) != engine.TypeUser || e.Text != text {
+		if engine.NormalizeType(e.Type) != engine.TypeUser || e.Time.Before(echo.At.Add(-2*time.Second)) {
 			continue
 		}
-		if !e.Time.Before(at.Add(-2 * time.Second)) {
+		if len(echo.Images) == 0 {
+			if e.Text == echo.Text {
+				return true
+			}
+			continue
+		}
+		text, images := splitImageFiles(e.Text)
+		// A remote daemon stores the same images under its own paths.
+		// An image-only send also has a default prompt added by the daemon.
+		if len(images) == len(echo.Images) && (text == echo.Text || (echo.Text == "" && text == engine.ImageOnlyPrompt)) {
 			return true
 		}
 	}
@@ -670,8 +688,7 @@ func (a *App) watch(key string) {
 		list, listError, listed := sessions, listErr, listRan
 		a.onMain(func() {
 			if listed && listError == nil {
-				a.sessions = list
-				present.SortSessions(a.sessions)
+				a.setSessions(list)
 				a.listErr = ""
 				a.status = a.src.Status()
 			}

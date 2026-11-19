@@ -98,6 +98,8 @@ type Detail struct {
 	Session Session     `json:"session"`
 	Turns   []*Turn     `json:"turns"`
 	Cost    CostSummary `json:"cost"`
+	// LoadedThrough is independent of sidebar status and read marks.
+	LoadedThrough time.Time `json:"-"`
 	// Raw is a compact event log, for the raw view.
 	Raw string `json:"raw,omitempty"`
 }

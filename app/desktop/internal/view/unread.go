@@ -7,24 +7,69 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/egoist/mygo/ui"
 )
 
-// markRead tells the source the window has seen a session up to at, and clears
-// the dot in this frame instead of waiting for the next list read. A session
-// the user started in the app is marked read when its turn finishes, even if
-// another session is open by then.
-func (a *App) markRead(key string, at time.Time) {
-	if key == "" || at.IsZero() {
-		return
-	}
+// setSessions applies fresh source rows without reviving a read mark from an
+// older snapshot that was already in flight on a background goroutine.
+func (a *App) setSessions(rows []model.Session) {
+	a.sessions = rows
+	a.applyReadMarks()
+	present.SortSessions(a.sessions)
+}
+
+func (a *App) applyReadMarks() {
 	for i := range a.sessions {
-		if a.sessions[i].Key == key && !a.sessions[i].Updated.After(at) {
-			a.sessions[i].Unread = false
+		s := &a.sessions[i]
+		if at, seen := a.readAt[s.Key]; s.Unread && seen && !s.Updated.After(at) {
+			s.Unread = false
 		}
 	}
+}
+
+// markRead records the version of the session that has been seen.
+func (a *App) markRead(key string, at time.Time) {
+	if key == "" || at.IsZero() || !at.After(a.readAt[key]) {
+		return
+	}
+	a.markSessionsRead(map[string]time.Time{key: at})
+}
+
+func (a *App) markAllUnread() {
+	marks := make(map[string]time.Time)
+	now := time.Now()
+	for _, s := range a.sessions {
+		if s.Unread && (!s.Archived || a.showArchived) {
+			at := s.Updated
+			if at.IsZero() {
+				at = now
+			}
+			marks[s.Key] = at
+		}
+	}
+	a.markSessionsRead(marks)
+}
+
+func (a *App) markSessionsRead(marks map[string]time.Time) {
+	if len(marks) == 0 {
+		return
+	}
+	for key, at := range marks {
+		if at.After(a.readAt[key]) {
+			a.readAt[key] = at
+		}
+	}
+	a.applyReadMarks()
 	go func() {
-		_ = a.src.MarkRead(context.Background(), key, at)
+		if err := a.src.MarkRead(context.Background(), marks); err != nil {
+			a.onMain(func() {
+				a.uiErr = "保存已读状态失败: " + err.Error()
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			})
+		}
 	}()
 }
 
@@ -91,6 +136,12 @@ func (a *App) unreadPanel(c *ui.Context) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 2, 4, 2).Children(func() {
 				ui.Text(c, "未读").FontSize(10.5).FontWeight(650).TextColor(t.Text)
 				badge(c, fmt.Sprintf("%d", len(unread)), t.TextMuted, tint(t.Text, 0.06))
+				ui.Spacer(c)
+				allRead := ui.Button(c, "全部标为已读").FontSize(10.5).TextColor(t.TextMuted).
+					Padding(2, 5).Tooltip("将这个面板中的会话全部标为已读")
+				if allRead.Clicked() {
+					a.markAllUnread()
+				}
 			})
 			for _, g := range shown {
 				s := g.Session

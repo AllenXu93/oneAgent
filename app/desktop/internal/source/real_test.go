@@ -552,3 +552,21 @@ func TestDaemonErrorsReachTheWindow(t *testing.T) {
 		t.Fatal("a daemon error was hidden")
 	}
 }
+
+func TestReadMarksPersistWithoutMovingBackward(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	s := &Sessions{prefs: uiPrefs{Initialized: true}}
+	now := time.Now().Truncate(time.Second)
+	ctx := context.Background()
+	if err := s.MarkRead(ctx, map[string]time.Time{"a": now, "b": now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRead(ctx, map[string]time.Time{"a": now.Add(-time.Minute), "b": now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	marks := loadPrefs().ReadAt
+	if !marks["a"].Equal(now) || !marks["b"].Equal(now.Add(time.Minute)) {
+		t.Fatalf("unexpected persisted timestamps: %v", marks)
+	}
+}

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo"
@@ -813,8 +812,7 @@ func (a *App) createSession() bool {
 		}
 		a.onMain(func() {
 			if listErr == nil {
-				a.sessions = sessions
-				present.SortSessions(a.sessions)
+				a.setSessions(sessions)
 				a.listErr = ""
 				a.status = a.src.Status()
 			}

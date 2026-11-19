@@ -123,12 +123,15 @@ func (f *fakeSource) Send(_ context.Context, req source.SendRequest) (source.Sen
 	now := time.Now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if req.Text == "" && len(req.Images) > 0 {
+		req.Text = engine.ImageOnlyPrompt
+	}
 	turn := 1
 	if events := f.events[req.Key]; len(events) > 0 {
 		turn = events[len(events)-1].Turn + 1
 	}
 	f.events[req.Key] = append(f.events[req.Key],
-		engine.Event{Time: now, Turn: turn, TurnID: "t2", Type: engine.TypeUser, Text: req.Text},
+		engine.Event{Time: now, Turn: turn, TurnID: "t2", Type: engine.TypeUser, Text: engine.MessageWithImages(req.Text, req.Images)},
 		engine.Event{
 			Time: now.Add(time.Millisecond), Turn: turn, TurnID: "t2",
 			Type: engine.TypeAssistant, Text: "reply to " + req.Text,
@@ -208,7 +211,7 @@ func (f *fakeSource) SetTheme(_ context.Context, name string) error {
 	f.theme = name
 	return nil
 }
-func (f *fakeSource) MarkRead(context.Context, string, time.Time) error {
+func (f *fakeSource) MarkRead(context.Context, map[string]time.Time) error {
 	return nil
 }
 func (f *fakeSource) EnginesFor(_ context.Context, machine string) ([]source.EngineInfo, error) {
@@ -1013,6 +1016,24 @@ func TestSendShowsTheMessageBeforeTheTranscriptHasIt(t *testing.T) {
 	app.watching.Wait()
 	if _, ok := app.echo[key]; ok {
 		t.Fatal("the echo stayed after the transcript had the message")
+	}
+}
+
+func TestImageOnlySendShowsAttachmentUntilTranscriptArrives(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.sessions[0].Active = false
+	app.attachments = []string{"/tmp/shot.png"}
+	if !app.send("") {
+		t.Fatal("image-only send was refused")
+	}
+	bubble := echoTurn(app.echo[key]).Blocks[0]
+	if _, images := splitImageFiles(bubble.Text); !slices.Equal(images, []string{"/tmp/shot.png"}) {
+		t.Fatalf("sending bubble did not show the attachment: %q", bubble.Text)
+	}
+	app.watching.Wait()
+	if _, ok := app.echo[key]; ok {
+		t.Fatal("sending bubble stayed after the image arrived in the transcript")
 	}
 }
 

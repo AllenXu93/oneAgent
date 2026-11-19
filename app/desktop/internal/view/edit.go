@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -270,8 +269,7 @@ func (a *App) reloadList() {
 			if err != nil {
 				a.uiErr = "刷新列表失败: " + err.Error()
 			} else {
-				a.sessions = sessions
-				present.SortSessions(a.sessions)
+				a.setSessions(sessions)
 			}
 			if a.win != nil {
 				a.win.Invalidate()
