@@ -14,7 +14,7 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-// fakeCLI writes a shell script that answers like the four CLIs' probes. It lets a test
+// fakeCLI writes a shell script that answers like the registered CLIs' probes. It lets a test
 // install the same binary under every engine ID.
 func fakeCLI(t *testing.T, dir, name, script string) string {
 	t.Helper()
@@ -28,13 +28,13 @@ func fakeCLI(t *testing.T, dir, name, script string) string {
 const answeringScript = `case "$1" in
 --version) echo "fake 9.9.9" ;;
 --list-models) printf 'provider  model  context  max-out  thinking  images\nfake  m1  32K  4K  yes  no\n' ;;
-models) printf 'm-one\tModel One\n' ;;
+models) printf 'm-one\tModel One\n  * grok-4.7 (default)\n' ;;
 debug) printf '{"models":[{"slug":"c1","display_name":"Codex One","visibility":"list","supported_reasoning_levels":[],"input_modalities":["text"]}]}\n' ;;
 esac
 `
 
 func allBins(path string) map[string]string {
-	return map[string]string{"claude": path, "codex": path, "agy": path, "pi": path}
+	return map[string]string{"claude": path, "codex": path, "agy": path, "pi": path, "grok": path}
 }
 
 func TestMachineReportsCapabilitiesModelsAndOverrides(t *testing.T) {
@@ -46,7 +46,7 @@ func TestMachineReportsCapabilitiesModelsAndOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.CLIs) != 4 {
+	if len(report.CLIs) != 5 {
 		t.Fatalf("CLIs = %+v", report.CLIs)
 	}
 	byID := map[string]store.CLI{}
@@ -97,7 +97,7 @@ func TestMachineReportsCapabilitiesModelsAndOverrides(t *testing.T) {
 	}
 }
 
-// Every CLI is probed at the same time: each fake waits until all four have started,
+// Every CLI is probed at the same time: each fake waits until all five have started,
 // so the first one would give up if Machine asked them one after another.
 func TestMachineProbesCLIsConcurrently(t *testing.T) {
 	marks := filepath.Join(t.TempDir(), "marks")
@@ -105,12 +105,12 @@ func TestMachineProbesCLIsConcurrently(t *testing.T) {
 --version)
   echo x >> "`+marks+`"
   n=0
-  while [ "$(wc -l < "`+marks+`")" -lt 4 ] && [ $n -lt 600 ]; do sleep 0.01; n=$((n+1)); done
-  [ "$(wc -l < "`+marks+`")" -ge 4 ] || exit 1
+  while [ "$(wc -l < "`+marks+`")" -lt 5 ] && [ $n -lt 600 ]; do sleep 0.01; n=$((n+1)); done
+  [ "$(wc -l < "`+marks+`")" -ge 5 ] || exit 1
   echo "fake 1.0.0"
   ;;
 --list-models) printf 'provider  model  context  max-out  thinking  images\nfake  m1  32K  4K  yes  no\n' ;;
-models) printf 'm-one\tModel One\n' ;;
+models) printf 'm-one\tModel One\n  * grok-4.7 (default)\n' ;;
 debug) printf '{"models":[]}\n' ;;
 esac
 `)
@@ -120,7 +120,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.CLIs) != 4 {
+	if len(report.CLIs) != 5 {
 		t.Fatalf("CLIs = %+v", report.CLIs)
 	}
 	for _, cli := range report.CLIs {
@@ -179,7 +179,7 @@ esac
 	if report.Models["pi"].Source != "unavailable" || len(report.Models["pi"].Models) != 0 {
 		t.Fatalf("pi models = %+v", report.Models["pi"])
 	}
-	if report.Models["claude"].Source == "unavailable" || len(report.CLIs) != 4 {
+	if report.Models["claude"].Source == "unavailable" || len(report.CLIs) != 5 {
 		t.Fatalf("the others did not answer: %+v", report)
 	}
 }

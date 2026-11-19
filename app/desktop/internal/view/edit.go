@@ -44,6 +44,28 @@ func (a *App) beginSessionRename(s *model.Session) {
 	}
 }
 
+// pickWorkspaceDir opens the system directory panel, then the name form.
+// The dialog blocks, so it runs off the window thread.
+func (a *App) pickWorkspaceDir() {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    a.win,
+			Title:     "选择工作空间目录",
+			Directory: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		a.onMain(func() {
+			a.mode = int(tree.ByWorkspace)
+			a.beginWorkspaceCreate(paths[0])
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
 func (a *App) beginWorkspaceCreate(path string) {
 	a.uiErr = ""
 	a.edit = &inlineEdit{

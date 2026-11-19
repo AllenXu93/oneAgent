@@ -1111,6 +1111,30 @@ func TestNewChatCreatesTheSessionFromTheFirstMessage(t *testing.T) {
 	}
 }
 
+func TestNewChatAcceptsAnImageWithoutTypedText(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.openNewChat("/repo/oneAgent")
+	app.watching.Wait()
+
+	nc := app.newChat
+	nc.Attachments = []string{"/tmp/diagram.png"}
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.newReqs) != 1 {
+		t.Fatalf("new session requests = %d, want 1", len(fs.newReqs))
+	}
+	req := fs.newReqs[0]
+	if !slices.Equal(req.Images, nc.Attachments) || req.Text != "请查看附件中的图片。" {
+		t.Fatalf("request = %+v", req)
+	}
+}
+
 // TestForkPointsReplacePromptsAndKeepReplies: a branch at an agent reply keeps
 // that native message, while a branch at a prompt keeps what came before it, so
 // the prompt can be written again instead of being replayed.
@@ -1455,6 +1479,68 @@ func TestTerminalButtonAttachesTheOpenSession(t *testing.T) {
 	}
 	if app.sendErr != "" {
 		t.Fatalf("unexpected error: %s", app.sendErr)
+	}
+}
+
+// The sidebar opens the folders of the newest few sessions and lists only
+// that many in a long folder. Older folders stay as rows, and the sessions
+// past the cap appear when their row is expanded explicitly.
+func TestSidebarLeavesOlderSessionsCollapsed(t *testing.T) {
+	app := New(newFakeSource(t))
+	now := time.Now()
+	titles := []string{
+		"newest-one", "newest-two", "newest-three", "newest-four", "newest-five",
+		"older-six", "older-seven", "older-eight",
+	}
+	sessions := make([]model.Session, len(titles))
+	for i, title := range titles {
+		sessions[i] = model.Session{
+			Key: title, Title: title, CWD: "/repo/one", Engine: "claude",
+			Status: "completed", Updated: now.Add(-time.Duration(i) * time.Minute),
+		}
+	}
+	sessions = append(sessions, model.Session{
+		Key: "buried", Title: "buried-session", CWD: "/repo/two", Engine: "claude",
+		Status: "completed", Updated: now.Add(-48 * time.Hour),
+	})
+	app.mode = int(tree.ByDirectory)
+	app.sessions = sessions
+	app.expanded = map[string]bool{}
+	app.showAll = map[string]bool{}
+
+	tt := ui.NewTester(app.View, 1200, 900)
+	tt.Frame()
+	for _, title := range titles[:tree.VisibleSessions] {
+		if !tt.HasText(title) {
+			t.Fatalf("missing %s in %v", title, tt.Texts())
+		}
+	}
+	for _, title := range titles[tree.VisibleSessions:] {
+		if tt.HasText(title) {
+			t.Fatalf("%s should stay hidden until expanded: %v", title, tt.Texts())
+		}
+	}
+	if tt.HasText("buried-session") {
+		t.Fatal("a session in an older folder should stay collapsed")
+	}
+	// /repo/one and /repo/two share a parent, so the older folder is the row
+	// "two", not a compressed path. It has to stay on screen while its session
+	// stays hidden.
+	if !slices.Contains(tt.Texts(), "two") {
+		t.Fatalf("the older folder should stay visible: %v", tt.Texts())
+	}
+	if !tt.HasText("展开其余 3 个") {
+		t.Fatalf("missing expand control: %v", tt.Texts())
+	}
+	if err := tt.Click("展开其余 3 个"); err != nil {
+		t.Fatalf("expand rest: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("older-six") || tt.HasText("展开其余 3 个") {
+		t.Fatalf("rest did not expand: %v", tt.Texts())
+	}
+	if tt.HasText("buried-session") {
+		t.Fatal("expanding one folder opened another")
 	}
 }
 

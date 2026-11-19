@@ -469,6 +469,42 @@ func TestUsageSplitsLongContextCalls(t *testing.T) {
 	}
 }
 
+// xAI's long-context rate starts at 200k prompt tokens, inclusive. A GPT call
+// of that size stays on the base rate.
+func TestUsageSplitsGrokLongContextAt200k(t *testing.T) {
+	s := open(t)
+	at := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	commit := func(offset int64, model string, prompt int64) {
+		ev := store.Event{Event: engine.Event{Type: engine.TypeUsage, Time: at,
+			Usage: &engine.TokenUsage{Model: model, Input: prompt, Output: 10}}}
+		ev.Offset = offset
+		if err := s.Commit(ctx, key, Step{Path: "/f", Offset: offset, Updated: at, Size: 10, ModTime: at, Complete: true, Events: []store.Event{ev}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(0, "grok-4.7", 199_999)
+	commit(10, "grok-4.7", 200_000)
+	commit(20, "gpt-5.5", 200_001)
+	rows, err := s.Usage(ctx, store.UsageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var under, atThreshold, gpt bool
+	for _, row := range rows {
+		switch {
+		case row.Model == "grok-4.7" && row.Input == 199_999 && !row.LongContext:
+			under = true
+		case row.Model == "grok-4.7" && row.Input == 200_000 && row.LongContext:
+			atThreshold = true
+		case row.Model == "gpt-5.5" && row.Input == 200_001 && !row.LongContext:
+			gpt = true
+		}
+	}
+	if !under || !atThreshold || !gpt {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
 // A resumed or forked session copies earlier calls into its own file with the
 // same usage id. Each call must be charged once, while events without an id are
 // all real calls.

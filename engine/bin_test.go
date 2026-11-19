@@ -17,7 +17,7 @@ func TestPreferredOrder(t *testing.T) {
 	for _, d := range Preferred() {
 		ids = append(ids, d.ID())
 	}
-	if want := []string{"claude", "codex", "agy", "pi"}; !slices.Equal(ids, want) {
+	if want := []string{"claude", "codex", "agy", "pi", "grok"}; !slices.Equal(ids, want) {
 		t.Fatalf("Preferred = %v, want %v", ids, want)
 	}
 }

@@ -202,13 +202,14 @@ type FleetMachine struct {
 // FleetNewSession is the first message of a new conversation. Machine empty
 // or equal to this machine's name starts it locally.
 type FleetNewSession struct {
-	Engine    string `json:"engine"`
-	Machine   string `json:"machine,omitempty"`
-	Dir       string `json:"dir,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
-	Text      string `json:"text"`
-	Model     string `json:"model,omitempty"`
-	Effort    string `json:"effort,omitempty"`
+	Engine    string   `json:"engine"`
+	Machine   string   `json:"machine,omitempty"`
+	Dir       string   `json:"dir,omitempty"`
+	Workspace string   `json:"workspace,omitempty"`
+	Text      string   `json:"text"`
+	Images    []string `json:"images,omitempty"`
+	Model     string   `json:"model,omitempty"`
+	Effort    string   `json:"effort,omitempty"`
 }
 
 // FleetSend is one message to an existing conversation.
@@ -982,7 +983,7 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 			Model:  strings.TrimSpace(req.Model),
 			Effort: strings.TrimSpace(req.Effort),
 		},
-		Turn: session.TurnSpec{Prompt: text},
+		Turn: session.TurnSpec{Prompt: text, Images: req.Images},
 	})
 	if err != nil {
 		return FleetSendResult{}, err
@@ -997,7 +998,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 	}
 	out, err := client.Dispatch(ctx, machine, store.Command{
 		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
-		Prompt: strings.TrimSpace(req.Text), Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
+		Prompt: strings.TrimSpace(req.Text), Images: req.Images, Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
 	})
 	if err != nil {
 		return FleetSendResult{}, err

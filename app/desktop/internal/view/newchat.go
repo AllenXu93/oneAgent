@@ -10,6 +10,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,6 +42,7 @@ type newChatState struct {
 	Model         string
 	Effort        string
 	Draft         string
+	Attachments   []string
 	Err           string
 	// editingDir swaps the directory chip for a path input, for a directory
 	// that has no session and is not a registered workspace yet.
@@ -288,6 +290,7 @@ func (a *App) newChatView(c *ui.Context) {
 	colors := a.colors(c)
 	nc := a.newChat
 	a.syncNewChat(nc)
+	canAttach := nc.canAttach()
 
 	// The page steps back so the dialog's white card is the one object on
 	// it, the way the reference client's home screen puts the composer on
@@ -327,8 +330,19 @@ func (a *App) newChatView(c *ui.Context) {
 
 					panel := composerPanel(c, 760)
 					panel.Children(func() {
+						if len(nc.Attachments) > 0 {
+							a.attachmentRowFor(c, &nc.Attachments)
+						}
 						ta := a.composerInput(c, &nc.Draft, nc.Engine).
 							Tooltip("Enter 创建并发送 · Shift+Enter 换行")
+						if canAttach {
+							ta = ta.Tooltip("Enter 创建并发送 · Shift+Enter 换行 · ⌘V 粘贴图片").OnPaste(func(string) bool {
+								return a.takePasteInto(&nc.Attachments, &nc.Err)
+							})
+							c.OnShortcut(ui.Cmd, ui.KeyV, func() {
+								a.takePasteInto(&nc.Attachments, &nc.Err)
+							})
+						}
 						if nc.focus {
 							ta = ta.AutoFocus()
 							nc.focus = false
@@ -346,6 +360,10 @@ func (a *App) newChatView(c *ui.Context) {
 								ui.Text(c, a.forkContext(nc)).FontSize(10.5).
 									TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
 							} else {
+								if canAttach {
+									a.attachButtonFor(c, nc)
+									a.pasteImageButtonFor(c, nc)
+								}
 								a.newChatEngineChip(c, nc)
 								a.newChatModelChip(c, nc)
 								a.newChatEffortChip(c, nc)
@@ -396,6 +414,11 @@ func (a *App) newChatView(c *ui.Context) {
 							ui.Text(c, a.enginesErr).FontSize(11).TextColor(t.Danger)
 						}
 					})
+					if canAttach {
+						if files := panel.DroppedFiles(); len(files) > 0 {
+							a.addAttachmentsTo(&nc.Attachments, files)
+						}
+					}
 				})
 			})
 		})
@@ -429,9 +452,14 @@ func (a *App) forkContext(nc *newChatState) string {
 
 // newChatSendButton is the card's round send action. It waits for a message
 // and a directory, as createSession does.
+func (nc *newChatState) canAttach() bool {
+	return nc != nil && nc.Machine == "" && nc.forkKey == ""
+}
+
 func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 	t := c.Theme()
-	canSend := !nc.sending && strings.TrimSpace(nc.Draft) != "" &&
+	hasContent := strings.TrimSpace(nc.Draft) != "" || (nc.canAttach() && len(nc.Attachments) > 0)
+	canSend := !nc.sending && hasContent &&
 		(nc.workspacePath != "" || strings.TrimSpace(nc.Dir) != "")
 	bg, fg := t.SurfaceHover, t.TextMuted
 	if canSend {
@@ -539,11 +567,42 @@ func (a *App) newChatDirChip(c *ui.Context, nc *newChatState) {
 			checked: dir != "" && filepath.Clean(path) == filepath.Clean(dir),
 		})
 	}
+	actions := []pickAction{{label: "输入路径…", run: func() { nc.editingDir = true }}}
+	if nc.Machine == "" {
+		actions = append(actions, pickAction{label: "在访达中选择…", run: func() { a.pickNewChatDir(nc) }})
+	}
 	a.pickChip(c, "dir", label, tip, pickSpec{
-		min: 140, max: 460,
+		search: true, placeholder: "搜索目录",
+		min: 220, max: 460,
 		sections: []pickSection{{options: opts}},
-		actions:  []pickAction{{label: "输入路径…", run: func() { nc.editingDir = true }}},
+		actions:  actions,
 	}, func(v string) { nc.Dir = v; a.syncNewChat(nc) })
+}
+
+// pickNewChatDir opens the system directory panel. It blocks, so it runs off
+// the window thread. A remote conversation stays on that machine's paths.
+func (a *App) pickNewChatDir(nc *newChatState) {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    a.win,
+			Title:     "选择会话目录",
+			Directory: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		a.onMain(func() {
+			if a.newChat != nc {
+				return
+			}
+			nc.Dir = paths[0]
+			nc.editingDir = false
+			a.syncNewChat(nc)
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
 }
 
 // newChatDirEditor replaces the directory select with a path field, for a
@@ -666,7 +725,11 @@ func (a *App) createSession() bool {
 		return false
 	}
 	text := strings.TrimSpace(nc.Draft)
-	if text == "" {
+	var images, files []string
+	if nc.canAttach() {
+		images, files = splitAttachments(nc.Attachments)
+	}
+	if text == "" && len(images) == 0 && len(files) == 0 {
 		if nc.forkKey != "" {
 			nc.Err = "写下分支之后要发送的消息"
 		} else {
@@ -674,6 +737,7 @@ func (a *App) createSession() bool {
 		}
 		return false
 	}
+	prompt := attachmentPrompt(text, images, files)
 	info, ok := a.newChatEngineInfo(nc, nc.Engine)
 	if !ok {
 		if nc.Machine != "" {
@@ -699,8 +763,8 @@ func (a *App) createSession() bool {
 		dir = ""
 	}
 	req := source.NewSessionRequest{
-		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Text: text,
-		Model: nc.Model, Effort: nc.Effort,
+		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Text: prompt,
+		Images: images, Model: nc.Model, Effort: nc.Effort,
 	}
 	nc.sending, nc.Err = true, ""
 	a.watching.Add(1)

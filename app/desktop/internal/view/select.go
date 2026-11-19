@@ -256,7 +256,11 @@ func pickSections(spec pickSpec, query string) []pickSection {
 		}
 		var kept []ranked
 		for i, opt := range sec.options {
-			if score := fuzzyScore(query, opt.label); score >= 0 {
+			haystack := opt.label
+			if opt.tip != "" {
+				haystack += " " + opt.tip
+			}
+			if score := fuzzyScore(query, haystack); score >= 0 {
 				kept = append(kept, ranked{opt: opt, score: score, at: i})
 			}
 		}

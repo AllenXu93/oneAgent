@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 )
@@ -580,4 +581,75 @@ func splitPath(p string) []string {
 		parts = append([]string{vol}, parts...)
 	}
 	return parts
+}
+
+// VisibleSessions is how many conversations a branch shows before the rest
+// wait for an explicit expand, and how many of the newest conversations keep
+// their folders open on the first frame. Opening everything pushes the
+// folders below them off the screen.
+const VisibleSessions = 5
+
+// DefaultOpen is the set of branch keys that start expanded: the ancestors
+// of the newest VisibleSessions sessions. Every other branch stays collapsed
+// until the user opens it. A branch the user has already opened or closed is
+// the view's concern; this only supplies the default.
+func DefaultOpen(roots []*Node) map[string]bool {
+	type placed struct {
+		updated   time.Time
+		ancestors []string
+	}
+	var all []placed
+	var walk func(n *Node, ancestors []string)
+	walk = func(n *Node, ancestors []string) {
+		if n == nil {
+			return
+		}
+		if n.Session != nil {
+			all = append(all, placed{updated: n.Session.Updated, ancestors: ancestors})
+			return
+		}
+		next := append(append([]string{}, ancestors...), n.Key)
+		for _, child := range n.Children {
+			walk(child, next)
+		}
+	}
+	for _, root := range roots {
+		walk(root, nil)
+	}
+	slices.SortStableFunc(all, func(a, b placed) int {
+		return cmp.Compare(b.updated.UnixNano(), a.updated.UnixNano())
+	})
+	if len(all) > VisibleSessions {
+		all = all[:VisibleSessions]
+	}
+	open := map[string]bool{}
+	for _, item := range all {
+		for _, key := range item.ancestors {
+			open[key] = true
+		}
+	}
+	return open
+}
+
+// ShownChildren splits an open branch into the sessions to list, the child
+// directories, and how many sessions were held back. Directories are always
+// returned, so the folders under a long session list stay on screen. The
+// caller lists sessions, then the explicit expand row, then the directories.
+// showAll releases the session cap.
+func ShownChildren(n *Node, showAll bool) (sessions, dirs []*Node, hidden int) {
+	if n == nil {
+		return nil, nil, 0
+	}
+	for _, child := range n.Children {
+		if child.Session == nil {
+			dirs = append(dirs, child)
+			continue
+		}
+		if !showAll && len(sessions) >= VisibleSessions {
+			hidden++
+			continue
+		}
+		sessions = append(sessions, child)
+	}
+	return sessions, dirs, hidden
 }

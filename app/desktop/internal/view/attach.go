@@ -20,16 +20,38 @@ var imageExts = map[string]bool{
 	".webp": true, ".bmp": true, ".heic": true, ".tif": true, ".tiff": true,
 }
 
+var clipboardImageFormats = []struct {
+	format transfer.Format
+	mime   string
+}{
+	{transfer.PNG, "image/png"},
+	{transfer.Format("image/jpeg"), "image/jpeg"},
+	{transfer.Format("image/webp"), "image/webp"},
+	{transfer.Format("image/gif"), "image/gif"},
+	{transfer.Format("image/bmp"), "image/bmp"},
+}
+
+func isImagePath(path string) bool {
+	return imageExts[strings.ToLower(filepath.Ext(path))]
+}
+
 // addAttachments stages files dropped on the window or chosen in the picker.
 // A directory is not an attachment: the engines read files.
 func (a *App) addAttachments(paths []string) {
+	a.addAttachmentsTo(&a.attachments, paths)
+}
+
+func (a *App) addAttachmentsTo(dst *[]string, paths []string) {
+	if dst == nil {
+		return
+	}
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if err != nil || info.IsDir() {
 			continue
 		}
-		if !slices.Contains(a.attachments, path) {
-			a.attachments = append(a.attachments, path)
+		if !slices.Contains(*dst, path) {
+			*dst = append(*dst, path)
 		}
 	}
 }
@@ -37,6 +59,20 @@ func (a *App) addAttachments(paths []string) {
 // pickAttachments opens the system's file picker. It blocks, so it runs off
 // the window's thread.
 func (a *App) pickAttachments() {
+	a.pickAttachmentsInto(func(paths []string) {
+		a.addAttachments(paths)
+	})
+}
+
+func (a *App) pickAttachmentsForNewChat(nc *newChatState) {
+	a.pickAttachmentsInto(func(paths []string) {
+		if a.newChat == nc {
+			a.addAttachmentsTo(&nc.Attachments, paths)
+		}
+	})
+}
+
+func (a *App) pickAttachmentsInto(apply func([]string)) {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:   a.win,
@@ -47,7 +83,7 @@ func (a *App) pickAttachments() {
 			return
 		}
 		a.onMain(func() {
-			a.addAttachments(paths)
+			apply(paths)
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -58,45 +94,157 @@ func (a *App) pickAttachments() {
 // takePaste stages files or a pasted image instead of inserting them as
 // text. It reports false for a plain text paste, which the input handles.
 func (a *App) takePaste(string) bool {
+	return a.takePasteInto(&a.attachments, &a.sendErr)
+}
+
+func (a *App) takePasteInto(dst *[]string, errOut *string) bool {
 	if files, err := mygo.Clipboard.ReadFiles(); err == nil && len(files) > 0 {
-		a.addAttachments(files)
+		a.addAttachmentsTo(dst, files)
+		if errOut != nil {
+			*errOut = ""
+		}
 		return true
 	}
-	data, err := mygo.Clipboard.ReadFormat(transfer.PNG)
-	if err != nil || len(data) == 0 {
-		return false
+	for _, item := range clipboardImageFormats {
+		data, err := mygo.Clipboard.ReadFormat(item.format)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		path, err := savePastedImageWithMIME(data, item.mime)
+		if err != nil {
+			if errOut != nil {
+				*errOut = "保存粘贴图片失败: " + err.Error()
+			}
+			return true
+		}
+		a.addAttachmentsTo(dst, []string{path})
+		if errOut != nil {
+			*errOut = ""
+		}
+		return true
 	}
-	path, err := savePastedImage(data)
-	if err != nil {
-		return false
-	}
-	a.addAttachments([]string{path})
-	return true
+	return false
 }
 
 // savePastedImage retains clipboard images with the other durable attachments.
 func savePastedImage(data []byte) (string, error) {
-	return engine.SaveImage(data, "image/png")
+	return savePastedImageWithMIME(data, "image/png")
+}
+
+func savePastedImageWithMIME(data []byte, mime string) (string, error) {
+	return engine.SaveImage(data, mime)
 }
 
 // attachmentRow is the staged files above the composer.
 func (a *App) attachmentRow(c *ui.Context) {
+	a.attachmentRowFor(c, &a.attachments)
+}
+
+func (a *App) attachmentRowFor(c *ui.Context, list *[]string) {
+	if list == nil || len(*list) == 0 {
+		return
+	}
 	t := c.Theme()
 	remove := -1
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		for i, path := range a.attachments {
-			chip := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(2, 7).Radius(5).
-				Background(t.Surface).Tooltip(path)
+	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+		for i, path := range *list {
+			if isImagePath(path) {
+				if src := a.loadImage(path); src != nil {
+					card := ui.Row(c).Gap(3).AlignItems(ui.Start).Padding(3).Radius(8).
+						Background(t.SurfaceHover).Border(1, t.Border).Tooltip(path)
+					card.Children(func() {
+						thumb := ui.Column(c).Width(56).Height(56).Radius(6).Clip().
+							Background(t.Surface).Children(func() {
+							ui.Image(c, src).Width(56).Height(56).Fit(ui.Contain)
+						})
+						if thumb.Clicked() {
+							a.openFile(path)
+						}
+						del := ui.Row(c).Width(16).Height(16).Radius(8).
+							Justify(ui.Center).AlignItems(ui.Center).Tooltip("移除图片")
+						if del.Hovered() {
+							del.Background(t.Border)
+						}
+						del.Children(func() {
+							ui.Text(c, "×").FontSize(11).TextColor(t.TextMuted)
+						})
+						if del.Clicked() {
+							remove = i
+						}
+					})
+					continue
+				}
+			}
+			chip := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(4, 8).Radius(6).
+				Background(t.SurfaceHover).Border(1, t.Border).Tooltip(path)
 			chip.Children(func() {
-				ui.Text(c, filepath.Base(path)).FontSize(10).TextColor(t.TextMuted).SingleLine()
-				if ui.Text(c, "×").FontSize(10).TextColor(t.TextMuted).Clicked() {
+				ui.Icon(c, fileMark).Size(11, 11).TextColor(t.TextMuted)
+				ui.Text(c, filepath.Base(path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+				del := ui.Text(c, "×").FontSize(11).TextColor(t.TextMuted).Padding(0, 2).Tooltip("移除附件")
+				if del.Clicked() {
 					remove = i
 				}
 			})
 		}
 	})
 	if remove >= 0 {
-		a.attachments = slices.Delete(a.attachments, remove, remove+1)
+		*list = slices.Delete(*list, remove, remove+1)
+	}
+}
+
+func (a *App) pasteImageButton(c *ui.Context) {
+	a.pasteImageButtonWith(c, func() {
+		if !a.takePasteInto(&a.attachments, &a.sendErr) {
+			a.receipt = "剪贴板里没有图片或文件"
+		}
+	})
+}
+
+func (a *App) pasteImageButtonFor(c *ui.Context, nc *newChatState) {
+	a.pasteImageButtonWith(c, func() {
+		if !a.takePasteInto(&nc.Attachments, &nc.Err) {
+			nc.Err = "剪贴板里没有图片或文件"
+		}
+	})
+}
+
+func (a *App) pasteImageButtonWith(c *ui.Context, run func()) {
+	t := c.Theme()
+	btn := ui.Row(c).Width(26).Height(26).Radius(13).
+		Justify(ui.Center).AlignItems(ui.Center).
+		Tooltip("粘贴剪贴板图片或文件 (⌘V)")
+	if btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		color := t.TextMuted
+		if btn.Hovered() {
+			color = t.Text
+		}
+		ui.Icon(c, imageMark).Size(14, 14).TextColor(color)
+	})
+	if btn.Clicked() {
+		run()
+	}
+}
+
+func (a *App) attachButtonFor(c *ui.Context, nc *newChatState) {
+	t := c.Theme()
+	btn := ui.Row(c).Width(26).Height(26).Radius(13).
+		Justify(ui.Center).AlignItems(ui.Center).
+		Tooltip("添加附件：选择文件、拖入窗口或粘贴")
+	if btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		color := t.TextMuted
+		if btn.Hovered() {
+			color = t.Text
+		}
+		ui.Icon(c, plusMark).Size(14, 14).TextColor(color)
+	})
+	if btn.Clicked() {
+		a.pickAttachmentsForNewChat(nc)
 	}
 }
 
@@ -111,4 +259,17 @@ func splitAttachments(paths []string) (images, files []string) {
 		files = append(files, path)
 	}
 	return images, files
+}
+
+func attachmentPrompt(text string, images, files []string) string {
+	if len(files) > 0 {
+		if text != "" {
+			text += "\n\n"
+		}
+		return text + "附件文件：\n- " + strings.Join(files, "\n- ")
+	}
+	if text == "" && len(images) > 0 {
+		return "请查看附件中的图片。"
+	}
+	return text
 }

@@ -201,6 +201,7 @@ type NewSessionRequest struct {
 	Dir       string
 	Workspace string
 	Text      string
+	Images    []string
 	Model     string
 	Effort    string
 }

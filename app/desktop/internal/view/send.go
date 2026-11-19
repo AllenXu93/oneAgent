@@ -34,7 +34,8 @@ func (a *App) send(text string) bool { return a.sendWith(text, false) }
 // one keystroke writes and steers.
 func (a *App) sendWith(text string, steer bool) bool {
 	text = strings.TrimSpace(text)
-	if (text == "" && len(a.attachments) == 0) || a.detail == nil {
+	quote := strings.TrimSpace(a.quote)
+	if (text == "" && quote == "" && len(a.attachments) == 0) || a.detail == nil {
 		return false
 	}
 	key := a.selected
@@ -54,13 +55,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 	// Pictures go to the engine as images; other files are named in the
 	// prompt, which every engine can read.
 	images, files := splitAttachments(a.attachments)
-	prompt := text
-	if len(files) > 0 {
-		if prompt != "" {
-			prompt += "\n\n"
-		}
-		prompt += "附件文件：\n- " + strings.Join(files, "\n- ")
-	}
+	prompt := attachmentPrompt(composeMessage(quote, text), images, files)
 	attachments := append([]string(nil), a.attachments...)
 
 	req := source.SendRequest{
@@ -88,8 +83,10 @@ func (a *App) sendWith(text string, steer bool) bool {
 	a.sendErr = ""
 	a.receipt = ""
 	a.draft = ""
+	a.quote = ""
 	a.attachments = nil
 	delete(a.attachmentDrafts, key)
+	delete(a.quoteDrafts, key)
 	a.chat.FollowEnd = true
 	a.scrollToLast = true
 	// Show the message now. The transcript cannot confirm it until the machine
@@ -116,6 +113,9 @@ func (a *App) sendWith(text string, steer bool) bool {
 				a.sendErr = "发送失败: " + err.Error()
 				if a.draft == "" {
 					a.draft = text
+				}
+				if a.quote == "" {
+					a.quote = quote
 				}
 				a.attachments = attachments
 				if a.win != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/internal/storetest"
@@ -85,7 +86,10 @@ func newMachine(t *testing.T, sink store.Sink, name string) *machine {
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	var cfg config.Config
 	cfg.Machine = name
-	cfg.Collect.Dirs = map[string]string{"claude": filepath.Join(base, "claude"), "codex": filepath.Join(base, "codex"), "agy": filepath.Join(base, "agy"), "pi": filepath.Join(base, "pi")}
+	cfg.Collect.Dirs = map[string]string{}
+	for _, id := range engine.IDs() {
+		cfg.Collect.Dirs[id] = filepath.Join(base, id)
+	}
 	cfg.Collect.ExcludeDirs = []string{"/private-work"}
 	cfg.Remote.AcceptCommands = sink != nil
 	state := filepath.Join(base, "state")

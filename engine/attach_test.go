@@ -42,6 +42,7 @@ func TestAttachArgs(t *testing.T) {
 		{"codex", "", []string{"resume", "s1"}},
 		{"pi", "", []string{"--session", "s1"}},
 		{"agy", "", []string{"--conversation", "s1"}},
+		{"grok", "", []string{"--resume", "s1"}},
 	}
 	for _, c := range cases {
 		t.Run(c.engine+"/"+filepath.Base(c.bin), func(t *testing.T) {

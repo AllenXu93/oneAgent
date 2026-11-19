@@ -55,24 +55,16 @@ func TestAgentSidebarFoldStateAndDirectoryArchiveIncludesChildren(t *testing.T) 
 	if got := archivableKeys(roots[0]); len(got) != 2 {
 		t.Fatalf("directory archive omitted child agents: %v", got)
 	}
-	render := func() {
-		t.Helper()
-		if ui.Render(func(c *ui.Context) { app.treeView(c, roots) }, 400, 500, 1) == nil {
-			t.Fatal("sidebar render failed")
-		}
-	}
-	render()
-	if !app.expanded[roots[0].Key] || app.expanded[parent.Key] {
+	sidebar := ui.NewTester(func(c *ui.Context) { app.treeView(c, roots) }, 400, 500)
+	sidebar.Frame()
+	childLabel := tree.AgentLabel(*parent.Children[0].Session)
+	if !sidebar.HasText("original main conversation") || sidebar.HasText(childLabel) {
 		t.Fatal("folders must initially open and agent children must initially fold")
 	}
-	// Opening the disclosure keeps the parent selectable and reveals the child
-	// row; a redraw must retain the user's expansion choice.
+	// Opening the disclosure keeps the parent selectable and reveals the child.
 	app.expanded[parent.Key] = true
-	render()
-	if !app.expanded[parent.Key] {
-		t.Fatal("parent expansion was lost after redraw")
-	}
-	if _, drawn := app.expanded[parent.Children[0].Key]; !drawn {
-		t.Fatal("expanding the parent did not render its child row")
+	sidebar.Frame()
+	if !app.expanded[parent.Key] || !sidebar.HasText(childLabel) {
+		t.Fatal("parent expansion did not persist and reveal its child")
 	}
 }

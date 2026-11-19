@@ -12,7 +12,6 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
 )
 
 // mark is the app's face on the empty pane.
@@ -139,6 +138,7 @@ func (a *App) openTerminal() {
 }
 
 func (a *App) conversation(c *ui.Context) {
+	a.quoteText = ""
 	d := a.detail
 	// A message sent from here joins the list before the transcript has it.
 	turns := d.Turns
@@ -516,7 +516,7 @@ func (a *App) stepDetails(c *ui.Context, b *model.Block) {
 				a.toolDetails(c, b.Tool)
 			}
 		case model.BlockAssistant:
-			markdown.View(c, b.Text, &a.md).FillWidth()
+			a.markdownMessage(c, b.Text, false)
 		case model.BlockThinking, model.BlockNotice:
 			ui.Text(c, b.Text).FontSize(11.5).TextColor(tm.TextMuted).FillWidth()
 		}
@@ -797,7 +797,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 						}
 					}
 					if strings.TrimSpace(body) != "" {
-						markdown.View(c, body, &a.md)
+						a.markdownMessage(c, body, false)
 					}
 				})
 			})
@@ -814,13 +814,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			var el ui.Element
-			if b.Streaming {
-				el = markdown.Stream(c, b.Text, &a.md)
-			} else {
-				el = markdown.View(c, b.Text, &a.md)
-			}
-			el.FillWidth()
+			a.markdownMessage(c, b.Text, b.Streaming)
 			if b.Streaming {
 				ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
 			}
@@ -1014,6 +1008,8 @@ func (a *App) composer(c *ui.Context) {
 			for _, p := range a.pendings(s.Key) {
 				a.queuedRow(c, p)
 			}
+			a.quoteBar(c)
+			a.quoteCard(c)
 			if len(a.attachments) > 0 {
 				a.attachmentRow(c)
 			}
@@ -1026,8 +1022,11 @@ func (a *App) composer(c *ui.Context) {
 			// may wait for another process, and the next message can be
 			// written in the meantime. Only the send action waits.
 			ta := a.composerInput(c, &a.draft, s.Engine).
-				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn")
+				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · ⌘V 粘贴图片")
 			ta = ta.OnPaste(a.takePaste)
+			c.OnShortcut(ui.Cmd, ui.KeyV, func() {
+				a.takePaste("")
+			})
 			// Typing and clicking inside the input are not key events; the frame
 			// compares the draft and the caret with what history put there.
 			if from, to := ta.TextSelection(); true {
@@ -1078,15 +1077,16 @@ func (a *App) composer(c *ui.Context) {
 				return false
 			})
 
-			canSend := !inflight && (strings.TrimSpace(a.draft) != "" || len(a.attachments) > 0)
+			canSend := !inflight && (strings.TrimSpace(a.draft) != "" || strings.TrimSpace(a.quote) != "" || len(a.attachments) > 0)
 			running := sending || s.Active
 			// With nothing typed, the round button stops the running turn
 			// instead of sending: there is nothing to send, and stopping is the
 			// action that means something then.
 			stopping := !canSend && !inflight && running &&
-				strings.TrimSpace(a.draft) == "" && len(a.attachments) == 0
+				strings.TrimSpace(a.draft) == "" && strings.TrimSpace(a.quote) == "" && len(a.attachments) == 0
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Height(30).Children(func() {
 				a.attachButton(c)
+				a.pasteImageButton(c)
 				if a.receipt != "" {
 					ui.Text(c, a.receipt).FontSize(10).TextColor(t.TextMuted).SingleLine()
 				}

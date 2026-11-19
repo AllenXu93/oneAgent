@@ -181,16 +181,23 @@ func (a *App) configureMarkdown() {
 	}
 	s := a.detail.Session
 	a.mdKey = a.selected
-	a.md = markdown.Options{Theme: a.md.Theme, OnLink: a.openMessageLink, Block: a.imageParagraph, LoadImage: func(dest string) (ui.ImageSource, error) {
-		if s.Remote {
-			return nil, os.ErrNotExist
-		}
-		path, ok := fileTarget(dest, s.CWD)
-		if !ok {
-			return nil, os.ErrNotExist
-		}
-		return markdown.FileImages("")(path)
-	}}
+	a.md = markdown.Options{
+		Theme: a.md.Theme, OnLink: a.openMessageLink, Block: a.imageParagraph,
+		ShareSelection: true,
+		Code: map[string]func(*ui.Context, *markdown.CodeBlockView){
+			"mermaid": a.mermaidBlock,
+		},
+		LoadImage: func(dest string) (ui.ImageSource, error) {
+			if s.Remote {
+				return nil, os.ErrNotExist
+			}
+			path, ok := fileTarget(dest, s.CWD)
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return markdown.FileImages("")(path)
+		},
+	}
 }
 func (a *App) openMessageLink(dest string) {
 	if a.detail == nil {

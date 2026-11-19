@@ -130,7 +130,7 @@ test('same-name projects retain separate identities and necessary shared path co
     session('c', { ...project, machine: 'linux' }), session('d', { ...project, engine: 'claude' }),
     session('unassigned', { cwd: '/projects/root' }),
     session('nested', { ...project, project_id: 'nested', project_path: '/projects/root/nested' })]
-  const rows = directoryRows(input, {})
+  const rows = directoryRows(input, {}, 0, new Set(input.map(sessionKey)))
   const projects = rows.filter((row) => row.project)
   assert.equal(projects.length, 5)
   assert.equal(new Set(projects.map((row) => row.key)).size, projects.length)
@@ -145,7 +145,7 @@ test('absolute, relative, filesystem-root, Windows and unknown paths stay distin
     session('root', { cwd: '/' }), session('windows', { cwd: 'C:\\work\\repo' }),
     session('missing', { cwd: '' }), session('literal-unknown', { cwd: 'unknown' }),
     session('current', { cwd: '.' })]
-  const rows = directoryRows(input, {})
+  const rows = directoryRows(input, {}, 0, new Set(input.map(sessionKey)))
   assert.equal(sessionRows(rows).length, input.length)
   assert.equal(new Set(rows.map((row) => row.key)).size, rows.length)
   for (const path of ['/relative/repo', 'relative/repo', '/', 'C:/work/repo', '', 'unknown', '.']) {
@@ -209,4 +209,27 @@ test('empty and duplicate snapshots stay stable and metadata updates rebuild gro
   assert.ok(!rows.some((row) => row.path === '/projects/old'))
   assert.equal(ancestorsOf(rows, `session:${sessionKey(child)}`).at(-1).session, updated)
   assert.equal(parent.project_path, '/projects/old')
+})
+
+
+test('recent sessions cap directories while filtered child agents remain reachable', () => {
+  const recent = Array.from({ length: 6 }, (_, i) => session(`recent-${i}`, {
+    cwd: '/projects/recent', updated_at: `2026-11-19T10:0${5 - i}:00Z`,
+  }))
+  const older = session('older', { cwd: '/projects/older', updated_at: '2026-11-18T10:00:00Z' })
+  const child = session('child', { parent_thread_id: 'recent-5' })
+  const input = [...recent, older, child]
+  const rows = directoryRows(input, {})
+  assert.deepEqual(sessionRows(rows).map((row) => row.session), recent.slice(0, 5))
+  assert.equal(rows.find((row) => row.path === older.cwd).expanded, false)
+  const more = rows.find((row) => row.kind === 'more')
+  assert.equal(more.count, 1)
+
+  const all = directoryRows(input, {}, 0, undefined, { [more.branch]: true })
+  assert.deepEqual(sessionRows(all).map((row) => row.session), recent)
+  assert.equal(sessionRows(all).at(-1).expanded, false)
+
+  const matches = withAncestors([child], input)
+  const filtered = directoryRows(matches, { [more.branch]: false }, 0, new Set([sessionKey(child)]))
+  assert.deepEqual(sessionRows(filtered).map((row) => row.session), [recent[5], child])
 })

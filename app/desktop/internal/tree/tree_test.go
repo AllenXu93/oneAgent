@@ -14,6 +14,21 @@ func session(key, cwd, workspace string, updated time.Time) model.Session {
 	}
 }
 
+func TestByDirectoryKeepsTheAbsolutePath(t *testing.T) {
+	now := time.Now()
+	roots := Build([]model.Session{
+		session("a", "/Users/alexx/go/src/envoy-gateway", "", now),
+		session("b", "/Users/alexx/go/src/luna", "", now),
+	}, ByDirectory)
+	if len(roots) != 1 || roots[0].Path != "/Users/alexx/go/src" {
+		t.Fatalf("root = %q %q", roots[0].Name, roots[0].Path)
+	}
+	envoy := find(roots[0], "envoy-gateway")
+	if envoy == nil || envoy.Path != "/Users/alexx/go/src/envoy-gateway" {
+		t.Fatalf("envoy-gateway path = %+v", envoy)
+	}
+}
+
 func TestByDirectoryCompressesSingleChildChains(t *testing.T) {
 	now := time.Now()
 	sessions := []model.Session{
@@ -189,6 +204,58 @@ func TestByActivityGroupsWorkspaceSessionsByWorkspace(t *testing.T) {
 	}
 	if roots[1].Workspace {
 		t.Fatalf("directory marked as a workspace: %+v", roots[1])
+	}
+}
+
+// The newest few conversations keep their folders open. Older folders stay
+// collapsed so their names remain on screen instead of sitting under every
+// session the newest folders contain.
+func TestDefaultOpenKeepsOnlyTheNewestSessions(t *testing.T) {
+	now := time.Now()
+	var sessions []model.Session
+	for i := 0; i < VisibleSessions+1; i++ {
+		sessions = append(sessions, session(
+			string(rune('a'+i)),
+			"/"+string(rune('a'+i)),
+			"",
+			now.Add(-time.Duration(i)*time.Minute),
+		))
+	}
+	roots := Build(sessions, ByDirectory)
+	open := DefaultOpen(roots)
+	for i := 0; i < VisibleSessions; i++ {
+		key := "dir:/" + string(rune('a'+i))
+		if !open[key] {
+			t.Fatalf("folder %s should start open, got %v", key, open)
+		}
+	}
+	oldest := "dir:/" + string(rune('a'+VisibleSessions))
+	if open[oldest] {
+		t.Fatalf("older folder %s started open: %v", oldest, open)
+	}
+}
+
+// A long directory lists a few sessions and still lists the folders under
+// them. The rest of its sessions wait until the user asks.
+func TestShownChildrenCapsSessionsAndKeepsDirectories(t *testing.T) {
+	now := time.Now()
+	n := &Node{}
+	for i := 0; i < VisibleSessions+2; i++ {
+		s := session(string(rune('a'+i)), "/repo", "", now.Add(-time.Duration(i)*time.Minute))
+		n.Children = append(n.Children, &Node{Session: &s, Name: s.Key})
+	}
+	n.Children = append(n.Children, &Node{Name: "docs"})
+
+	sessions, dirs, hidden := ShownChildren(n, false)
+	if hidden != 2 || len(sessions) != VisibleSessions {
+		t.Fatalf("sessions = %d, hidden = %d, want %d and 2", len(sessions), hidden, VisibleSessions)
+	}
+	if len(dirs) != 1 || dirs[0].Name != "docs" {
+		t.Fatalf("dirs = %s, want docs", names(dirs))
+	}
+	all, dirs, hidden := ShownChildren(n, true)
+	if hidden != 0 || len(all) != VisibleSessions+2 || len(dirs) != 1 {
+		t.Fatalf("showAll sessions = %d, dirs = %d, hidden %d", len(all), len(dirs), hidden)
 	}
 }
 

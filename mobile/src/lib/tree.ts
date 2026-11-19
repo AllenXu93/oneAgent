@@ -6,7 +6,8 @@ export type MyMode = 'follow' | 'directory' | 'workspace'
 
 export interface ListRow {
   key: string
-  kind: 'dir' | 'session'
+  kind: 'dir' | 'session' | 'more'
+  branch?: string
   depth: number
   name: string
   path?: string
@@ -146,9 +147,26 @@ function count(node: TreeNode): number {
   return (node.session ? 1 : 0) + node.children.reduce((sum, child) => sum + count(child), 0)
 }
 
+const visibleSessions = 5
+
+function defaultOpen(nodes: TreeNode[]): Set<string> {
+  const roots: { session: TreeNode; ancestors: string[] }[] = []
+  const collect = (node: TreeNode, ancestors: string[]) => {
+    if (node.session) {
+      roots.push({ session: node, ancestors })
+      return
+    }
+    for (const child of node.children) collect(child, [...ancestors, node.key])
+  }
+  nodes.forEach((node) => collect(node, []))
+  roots.sort((a, b) => byUpdated(a.session, b.session))
+  return new Set(roots.slice(0, visibleSessions).flatMap((root) => root.ancestors))
+}
+
 // Reveal a match through folded ancestors without writing the user's fold map.
 // Removing the query restores their choices.
-function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: number, reveal?: ReadonlySet<string>): ListRow[] {
+function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: number, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
+  const defaults = defaultOpen(nodes)
   const forced = new Set<string>()
   const mark = (node: TreeNode): boolean => {
     let descendant = false
@@ -160,14 +178,28 @@ function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: nu
   const rows: ListRow[] = []
   const walk = (node: TreeNode, at: number) => {
     const total = count(node)
-    const expandedNow = forced.has(node.key) || open(expanded, node.key, node.kind !== 'session')
+    const expandedNow = forced.has(node.key) || open(expanded, node.key, defaults.has(node.key))
     rows.push({
       key: node.key, kind: node.kind, depth: at, name: node.name, path: node.path,
       count: total, workspace: node.workspace, project: node.project, session: node.session,
       childCount: node.session ? total - 1 : undefined, expanded: expandedNow,
       forcedOpen: forced.has(node.key),
     })
-    if (expandedNow) node.children.forEach((child) => walk(child, at + 1))
+    if (!expandedNow) return
+    if (node.session || showAll[node.key] || forced.has(node.key)) {
+      node.children.forEach((child) => walk(child, at + 1))
+      return
+    }
+    const sessions = node.children.filter((child) => child.kind === 'session')
+    const hidden = sessions.length - visibleSessions
+    sessions.slice(0, visibleSessions).forEach((child) => walk(child, at + 1))
+    if (hidden > 0) {
+      rows.push({
+        key: `more:${node.key}`, kind: 'more', branch: node.key, depth: at + 1,
+        name: `展开其余 ${hidden} 个`, count: hidden, expanded: false, forcedOpen: false,
+      })
+    }
+    node.children.filter((child) => child.kind === 'dir').forEach((child) => walk(child, at + 1))
   }
   nodes.forEach((node) => walk(node, depth))
   return rows
@@ -287,9 +319,9 @@ function convertDirectory(node: DirNode): TreeNode {
 }
 
 /** Directory view places native projects by project root, not worktree CWD. */
-export function directoryRows(sessions: Session[], expanded: Record<string, boolean>, depth = 0, reveal?: ReadonlySet<string>): ListRow[] {
+export function directoryRows(sessions: Session[], expanded: Record<string, boolean>, depth = 0, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const { projects, unassigned } = nativeProjects(sessionForest(sessions))
-  return flatten(directoryTree(unassigned, projects), expanded, depth, reveal)
+  return flatten(directoryTree(unassigned, projects), expanded, depth, reveal, showAll)
 }
 
 function workspaceOf(session: Session, index: WorkspaceIndex): { key: string; name: string } | undefined {
@@ -304,7 +336,7 @@ function workspaceNode(id: string, name: string, children: TreeNode[] = []): Tre
 }
 
 /** Follow view retains the activity window and registered workspace headings. */
-export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>): ListRow[] {
+export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
   const { projects, unassigned } = nativeProjects(sessionForest(sessions))
   const workspaces = new Map<string, TreeNode>()
@@ -317,11 +349,11 @@ export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expa
       workspaces.get(workspace.key)!.children.push(node)
     }
   }
-  return flatten([...workspaces.values()].sort(byName).concat(directoryTree(directories, projects)), expanded, 0, reveal)
+  return flatten([...workspaces.values()].sort(byName).concat(directoryTree(directories, projects)), expanded, 0, reveal, showAll)
 }
 
 /** Registered empty workspaces remain visible; unknown old gateways fall back. */
-export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>): ListRow[] {
+export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
   const { projects, unassigned } = nativeProjects(sessionForest(sessions))
   const entries = new Map(groups.map((group) => [group.id, workspaceNode(group.id, group.name || group.id)]))
@@ -343,5 +375,5 @@ export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], exp
     if (b.key === 'ws:__none') return -1
     return byName(a, b)
   })
-  return flatten([...projects, ...branches], expanded, 0, reveal)
+  return flatten([...projects, ...branches], expanded, 0, reveal, showAll)
 }
