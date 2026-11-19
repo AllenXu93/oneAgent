@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  AppState,
   Alert,
   FlatList,
   KeyboardAvoidingView,
@@ -16,6 +17,8 @@ import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-rou
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, RefreshCw, Square } from 'lucide-react-native'
 
+import { CompletionTurn } from '@/components/CompletionTurn'
+import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { Composer } from '@/components/Composer'
 import { Segmented } from '@/components/Segmented'
 import { EchoRow, TurnRow, UsageFooter } from '@/components/TurnView'
@@ -35,6 +38,7 @@ import {
   type TranscriptView,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { notificationScope } from '@/lib/completionDevice'
 import {
   clock,
   effortLabel,
@@ -126,6 +130,21 @@ function dropStarted(
 }
 
 export default function SessionScreen() {
+  const params = useLocalSearchParams<{
+    machine: string; engine: string; native_id: string; turn_id?: string; status?: string; notification_scope?: string
+  }>()
+  const { gateway, token, changingConnection } = useAuth()
+  const scope = useMemo(() => token ? notificationScope(gateway, token) : '', [gateway, token])
+  if (!params.turn_id) return <ConversationScreen key={JSON.stringify([scope, refOf(params)])} scope={scope} />
+  if (!token) return <Redirect href="/settings" />
+  if (changingConnection || params.notification_scope !== scope) return <Redirect href="/" />
+  if (![params.machine, params.engine, params.native_id].every(part => typeof part === 'string' && part)) return <Redirect href="/" />
+  const target = completionTarget({ session: refOf(params), turn_id: params.turn_id, status: params.status })
+  if (!target) return <Redirect href="/" />
+  return <CompletionTurn key={JSON.stringify([scope, completionKey(target)])} target={target} gateway={gateway} token={token} scope={scope} />
+}
+
+function ConversationScreen({ scope }: { scope: string }) {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
   const { token, gateway, signOut } = useAuth()
@@ -223,11 +242,20 @@ export default function SessionScreen() {
 
   // Only the session in front holds a socket. Leaving it closes the watch, so
   // a stack of visited sessions does not keep waking up.
+  const viewport = useRef({ scope, session: sessionKey, turns: new Set<string>() })
+  const onVisible = useCallback(({ viewableItems }: { viewableItems: { item: Turn }[] }) => {
+    viewport.current.turns = new Set(viewableItems.flatMap(({ item }) => item.key.startsWith('id:') ? [item.key.slice(3)] : []))
+  }, [])
   const [focused, setFocused] = useState(false)
   useFocusEffect(
     useCallback(() => {
       setFocused(true)
-      return () => setFocused(false)
+      const visible = viewport.current
+      visibleTurns.current = visible
+      return () => {
+        if (visibleTurns.current === visible) visibleTurns.current = null
+        setFocused(false)
+      }
     }, []),
   )
 
@@ -250,7 +278,7 @@ export default function SessionScreen() {
           setEchoes((current) => settleEchoes(current, sessionKey, next.events))
           setQueued((current) => dropStarted(current, sessionKey, next.events))
           // Watching a live turn is reading it.
-          void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at))
+          if (AppState.currentState === 'active') void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at), scope)
           // An older page is the same window, larger. When it holds the same
           // events, the transcript has no more history.
           if (message.reset && loadingOlder.current) {
@@ -310,7 +338,9 @@ export default function SessionScreen() {
         setEchoes((current) => settleEchoes(current, sessionKey, tr.events))
         setQueued((current) => dropStarted(current, sessionKey, tr.events))
         // Opening a conversation reads it through its newest event.
-        void markRead(sessionKey, throughOf(tr.events, row.updated_at))
+        if (AppState.currentState === 'active' && visibleTurns.current === viewport.current) {
+          void markRead(sessionKey, throughOf(tr.events, row.updated_at), scope)
+        }
         // The session's own setting is the row's, not a pick kept from an
         // earlier read: a model the user did not choose here must never be
         // sent back, or the phone would undo a switch made elsewhere.
@@ -344,7 +374,7 @@ export default function SessionScreen() {
         setLoading(false)
       }
     },
-    [valid, gateway, token, ref, view, sessionKey, streamSend, signOut],
+    [valid, gateway, token, ref, view, sessionKey, streamSend, signOut, scope],
   )
 
   const refresh = useCallback(async () => {
@@ -726,7 +756,8 @@ export default function SessionScreen() {
 
   const heading = session ? title(session) : (params.title ?? '会话')
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
-  const managed = !!session?.managed_id
+  const readOnly = completionOnly(ref)
+  const managed = !readOnly && !!session?.managed_id
   const running = isLive(live)
   const queuedItems = queued.session === sessionKey ? queued.items : []
 
@@ -824,6 +855,7 @@ export default function SessionScreen() {
             <FlatList
               ref={listRef}
               data={turns}
+              onViewableItemsChanged={onVisible}
               keyExtractor={(item) => item.key}
               renderItem={({ item }) => <TurnRow turn={item} />}
               ListHeaderComponent={
@@ -934,17 +966,19 @@ export default function SessionScreen() {
           </View>
         ) : null}
 
-        <Composer
-          sending={sending}
-          canQueue={managed && running}
-          error={sendError}
-          notice={notice}
-          modelLabel={models.length ? `模型 ${modelLabel}` : undefined}
-          effortLabel={efforts.length ? `思考 ${effortLabel(effortText || '默认')}` : undefined}
-          onPickModel={() => setPicker('model')}
-          onPickEffort={() => setPicker('effort')}
-          onSend={send}
-        />
+        {!readOnly && (
+          <Composer
+            sending={sending}
+            canQueue={managed && running}
+            error={sendError}
+            notice={notice}
+            modelLabel={models.length ? `模型 ${modelLabel}` : undefined}
+            effortLabel={efforts.length ? `思考 ${effortLabel(effortText || '默认')}` : undefined}
+            onPickModel={() => setPicker('model')}
+            onPickEffort={() => setPicker('effort')}
+            onSend={send}
+          />
+        )}
       </KeyboardAvoidingView>
 
       <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)} title={heading}>
@@ -972,12 +1006,14 @@ export default function SessionScreen() {
               }}
             />
           ) : null}
-          <MenuRow
-            label={session?.archived ? '取消归档' : '归档会话'}
-            detail={session?.archived ? undefined : '从列表移出，记录仍然保留'}
-            icon={<Archive size={17} color={c.text} strokeWidth={1.7} />}
-            onPress={() => void toggleArchive()}
-          />
+          {!readOnly && (
+            <MenuRow
+              label={session?.archived ? '取消归档' : '归档会话'}
+              detail={session?.archived ? undefined : '从列表移出，记录仍然保留'}
+              icon={<Archive size={17} color={c.text} strokeWidth={1.7} />}
+              onPress={() => void toggleArchive()}
+            />
+          )}
           <MenuRow
             label="刷新"
             detail={session ? `更新于 ${clock(session.updated_at)}` : undefined}

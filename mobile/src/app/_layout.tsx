@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar'
 import { View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 
+import { CompletionNotifications } from '@/components/CompletionNotifications'
 import { AuthProvider, useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
 
@@ -10,7 +11,9 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <RootNavigator />
+        <CompletionNotifications>
+          <RootNavigator />
+        </CompletionNotifications>
       </AuthProvider>
     </SafeAreaProvider>
   )

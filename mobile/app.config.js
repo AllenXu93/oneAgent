@@ -1,11 +1,14 @@
-// Local device builds need a development team in the generated Xcode project.
-// Keep the team out of app.json so a personal team ID is not committed; pass
-// APPLE_TEAM_ID when prebuilding for a device.
+// Keep personal signing and push project settings outside source control.
 module.exports = ({ config }) => {
   const team = process.env.APPLE_TEAM_ID
-  if (!team) return config
+  const projectId = config.extra?.eas?.projectId || process.env.EAS_PROJECT_ID
   return {
     ...config,
-    ios: { ...config.ios, appleTeamId: team },
+    ...(team && { ios: { ...config.ios, appleTeamId: team } }),
+    ...(projectId && { extra: { ...config.extra, eas: { ...config.extra?.eas, projectId } } }),
+    plugins: [
+      ...(config.plugins || []),
+      ['expo-notifications', { defaultChannel: 'expo_notifications_fallback_notification_channel', enableRemoteNotifications: !!projectId }],
+    ],
   }
 }

@@ -13,6 +13,7 @@ import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronRight, Eye, EyeOff, LogOut, X } from 'lucide-react-native'
 
+import { supportsPush, useNotificationSettings } from '@/components/CompletionNotifications'
 import { Sheet } from '@/components/Sheet'
 import {
   ApiError,
@@ -36,7 +37,7 @@ type EditMode = 'gateway' | 'token' | null
 export default function SettingsScreen() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
-  const { signedIn, token, gateway, signIn, signOut, saveGateway } = useAuth()
+  const { signedIn, token, gateway, signIn, signOut, saveGateway, deviceNotice } = useAuth()
 
   const [gatewayDraft, setGatewayDraft] = useState(gateway)
   const [tokenDraft, setTokenDraft] = useState('')
@@ -140,6 +141,7 @@ export default function SettingsScreen() {
         <View style={styles.iconButton} />
       </View>
 
+      {!!deviceNotice && <Text style={{ color: c.warning, paddingHorizontal: 16 }}>{deviceNotice}</Text>}
       {signedIn ? (
         <SignedIn
           gateway={gateway}
@@ -296,6 +298,7 @@ function SignedIn({
   onLeave: () => void
 }) {
   const { c } = useTheme()
+  const notifications = useNotificationSettings()
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 40 }}>
       <View
@@ -332,7 +335,10 @@ function SignedIn({
       <Section title="关于">
         <Row label="版本" value={version} />
         <Row label="主题" value="跟随系统" />
-        <Row label="通知" value="未开启" />
+        <Row label="后台通知" value={notifications.status}
+          onPress={supportsPush ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
+        <Row label="预览会话标题" value={notifications.prefs.preview ? '已开启' : '关闭'}
+          onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
       </Section>
 
       <Pressable

@@ -16,6 +16,8 @@ export interface ReadState {
   since: string
   /** Sessions opened since then, with the update time that was on screen. */
   at: Record<string, string>
+  /** Completion suppression is local to the gateway and its bearer. */
+  completionAt?: Record<string, Record<string, string>>
 }
 
 let cache: ReadState | null = null
@@ -64,7 +66,7 @@ export function initializeRead(sessions: Session[], now: number): Promise<ReadSt
       let since = 0
       for (const session of sessions) since = Math.max(since, parse(session.updated_at))
       if (!since) since = now
-      initialized = { since: new Date(since).toISOString(), at: {} }
+      initialized = { ...state, since: new Date(since).toISOString(), at: {} }
       cache = initialized
       await writeJSON(key, initialized)
     })
@@ -73,17 +75,26 @@ export function initializeRead(sessions: Session[], now: number): Promise<ReadSt
 }
 
 /** markRead records that a session was on screen up to at. */
-export function markRead(sessionKey: string, at?: string): Promise<void> {
+export function markRead(sessionKey: string, at?: string, scope?: string): Promise<void> {
   const when = parse(at)
   if (!sessionKey || !when) return writing
   writing = writing
     .then(async () => {
       const state = await loadRead()
-      if (!state.since) return
       // Anything not newer than the first-list mark is read already.
       const readAt = parse(state.at[sessionKey] ?? state.since)
-      if (when <= readAt) return
-      const next: ReadState = { ...state, at: { ...state.at, [sessionKey]: new Date(when).toISOString() } }
+      const scopeAt = scope ? state.completionAt?.[scope] : undefined
+      const scoped = scope && when > parse(scopeAt?.[sessionKey])
+      const updateRead = state.since && when > readAt
+      if (!scoped && !updateRead) return
+      const stamp = new Date(when).toISOString()
+      const next: ReadState = {
+        ...state,
+        at: updateRead ? { ...state.at, [sessionKey]: stamp } : state.at,
+        completionAt: scoped
+          ? { ...state.completionAt, [scope]: { ...scopeAt, [sessionKey]: stamp } }
+          : state.completionAt,
+      }
       cache = next
       await writeJSON(key, next)
     })

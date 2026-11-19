@@ -39,6 +39,15 @@ default address is `https://gateway.example.invalid:8443`; the token is one of t
 Node 24.2 prints engine warnings from React Native's package metadata (it asks
 for 24.3). The bundle builds and runs; upgrade Node only if Metro complains.
 
+## 完成提醒
+
+登录后，手机前台从网关接收完成和失败提醒。点击顶部横幅可查看对应轮次。
+「设置 → 预览会话标题」默认关闭。锁屏与后台推送还需要在构建时提供
+`extra.eas.projectId` 或 `EAS_PROJECT_ID`、配置对应平台的 APNs／FCM 凭据，并在网关启用 Expo 推送。
+Android 构建还需通过 `android.googleServicesFile` 指向项目的 Firebase 配置文件。
+安装该构建后，通过「设置 → 后台通知」开启系统权限。Expo Go 和缺少项目标识的构建使用 App 内横幅和已有未读入口。
+[Expo SDK 58 Notifications](https://docs.expo.dev/versions/v58.0.0/sdk/notifications/)
+
 ## Trusting the gateway certificate
 
 The gateway uses a self-signed CA. React Native validates certificates like
@@ -96,5 +105,5 @@ palette (light and dark), no extra tabs.
   the local workspace name until the next collection.
 - Commands are still synchronous behind the gateway's 30-second window; long
   turns show a timeout even though they keep running.
-- No push notifications, offline cache, Face ID, or Android CA bootstrap yet.
+- No offline cache, Face ID, or Android CA bootstrap yet.
 - Expo Go cannot verify push or a custom dev build; those need EAS.

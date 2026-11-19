@@ -1,3 +1,5 @@
+import type { CompletionPage, DeviceRegistration } from './completions'
+
 // The gateway speaks the same JSON the CLI prints. These types mirror the Go
 // structs in store and session; only the fields the phone renders are listed.
 
@@ -279,6 +281,14 @@ async function request<T>(
 const sessionPath = (ref: Ref) => `/v1/sessions/${encodeURIComponent(refOf(ref))}`
 
 export const api = {
+  completions(gateway: string, token: string, after: number | undefined, limit: number) {
+    return request<CompletionPage>(gateway, token, '/v1/notifications/completions' + query({ after, limit }))
+  },
+
+  device(gateway: string, token: string, method: 'POST' | 'DELETE', device: DeviceRegistration) {
+    return request<void>(gateway, token, '/v1/notifications/devices', { method, body: JSON.stringify(device) })
+  },
+
   list(gateway: string, token: string, limit = 200): Promise<SessionList> {
     return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }))
   },
