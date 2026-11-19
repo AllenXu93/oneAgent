@@ -3,12 +3,16 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"github.com/AllenXu93/oneAgent/collect"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -74,6 +78,19 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		}
 		have = local.Progress{}
 	}
+	// Existing rows only need their header refreshed. Keep their read offset and
+	// parsed events: replaying an entire rollout can be expensive and is unnecessary.
+	metadataChanged := false
+	if source.Engine == "codex" && have.Path != "" && have.Meta.CodexMetadataVersion < engine.CodexMetadataVersion &&
+		!have.Excluded && have.Meta.CWD != "" && !d.cfg.Excluded(have.Meta.CWD) {
+		metadataChanged, err = refreshCodexMetadata(source, &have.Meta)
+		if err != nil {
+			return err
+		}
+	}
+	if !have.Excluded && !d.cfg.Excluded(have.Meta.CWD) && source.ApplyProject(&have.Meta) {
+		metadataChanged = true
+	}
 	if have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) {
 		// The name and state can change without the file: agy keeps both in a side
 		// database, which would otherwise wait for the next turn. A turn that stopped
@@ -86,7 +103,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		workspace := resolver.Name(have.Meta.CWD)
 		workspaceID := resolver.ID(have.Meta.CWD)
 		moved := workspace != have.Workspace || workspaceID != have.WorkspaceID
-		if !have.Excluded && (title || changed || moved) {
+		if !have.Excluded && (title || changed || moved || metadataChanged) {
 			if title {
 				have.Meta.Title = source.Title
 			}
@@ -95,7 +112,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			}
 			step := local.Step{
 				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Parent: source.Parent,
-				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(),
+				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(), Complete: true,
 				Workspace: workspace, WorkspaceID: workspaceID,
 			}
 			return d.db.Commit(ctx, key, step)
@@ -149,6 +166,64 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		}
 		offset = next
 	}
+}
+
+// refreshCodexMetadata reads only the first session_meta line, including compressed
+// rollouts. Reader has no Scanner token limit: native base instructions can exceed 64K.
+// Parse into a copy so metadata upgrades cannot alter the saved cwd, usage or status.
+func refreshCodexMetadata(source collect.Source, meta *engine.SessionMeta) (bool, error) {
+	driver, err := engine.Lookup("codex")
+	if err != nil {
+		return false, err
+	}
+	input, err := driver.Sessions().Open(source.Path)
+	if err != nil {
+		return false, err
+	}
+	defer input.Close()
+	reader := bufio.NewReader(input)
+	line, err := reader.ReadBytes('\n')
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	parsed := *meta
+	parsed.NativeID = source.NativeID
+	// v2 could replace these with a copied parent's header. Rebuild only the
+	// identity fields from the rollout's own header, leaving execution state alone.
+	parsed.InitialCWD, parsed.ParentThreadID, parsed.AgentPath = "", "", ""
+	parsed.CodexMetadataVersion = 0
+	driver.Sessions().ParseLine(line, &parsed)
+	if parsed.CodexMetadataVersion < engine.CodexMetadataVersion {
+		return false, nil
+	}
+	meta.NativeID = parsed.NativeID
+	meta.ParentThreadID, meta.AgentPath = parsed.ParentThreadID, parsed.AgentPath
+	meta.InitialCWD = parsed.InitialCWD
+	meta.CodexMetadataVersion = parsed.CodexMetadataVersion
+	// Old fallback titles may have been truncated before the attachment envelope's
+	// actual request. Read only until the first user message; never replay its events.
+	if source.Title == "" && !meta.TitleNamed && strings.HasPrefix(strings.TrimSpace(meta.Title), "# Files mentioned by the user:") {
+		for {
+			line, err = reader.ReadBytes('\n')
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				return false, err
+			}
+			events, _ := driver.Sessions().ParseLine(line, &parsed)
+			for _, event := range events {
+				if event.Type == engine.TypeUser {
+					meta.Title = engine.CodexTitle(event.Text)
+					return true, nil
+				}
+			}
+		}
+	}
+	return true, nil
 }
 
 // recordManaged notes which sessions oneagent runs, and their status. Listing also

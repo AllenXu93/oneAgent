@@ -44,6 +44,9 @@ func TestByDirectoryCompressesSingleChildChains(t *testing.T) {
 	if admin.Name != "Users/alexx" {
 		t.Fatalf("root name = %q, want Users/alexx", admin.Name)
 	}
+	if admin.Path != "/Users/alexx" {
+		t.Fatalf("compressed root action path = %q, want /Users/alexx", admin.Path)
+	}
 	if admin.Count != 3 {
 		t.Fatalf("root count = %d, want 3", admin.Count)
 	}
@@ -63,6 +66,38 @@ func TestByDirectoryCompressesSingleChildChains(t *testing.T) {
 	}
 	if oneAgent.Children[len(oneAgent.Children)-1].Session != nil {
 		t.Fatalf("directory should follow the sessions")
+	}
+}
+
+func TestDirectoryActionPathsPreserveAbsoluteRelativeAndFilesystemRoot(t *testing.T) {
+	now := time.Now()
+	rows := []model.Session{
+		session("absolute", "/repo/task", "", now),
+		session("relative", "repo/task", "", now),
+	}
+	roots := Build(rows, ByDirectory)
+	if len(roots) != 2 {
+		t.Fatalf("absolute and relative paths were merged: %+v", roots)
+	}
+	paths := map[string]*Node{}
+	for _, root := range roots {
+		paths[root.Path] = root
+		if root.Name != "repo/task" {
+			t.Fatalf("display chain changed: %q", root.Name)
+		}
+	}
+	if paths["/repo/task"] == nil || paths["repo/task"] == nil || paths["/repo/task"].Key == paths["repo/task"].Key {
+		t.Fatal("directory action paths/keys lost absolute-vs-relative identity")
+	}
+	roots = Build([]model.Session{
+		session("root", "/", "", now),
+		session("child", "/repo/task", "", now),
+	}, ByDirectory)
+	if len(roots) != 1 || roots[0].Name != "/" || roots[0].Path != "/" || roots[0].Count != 2 {
+		t.Fatalf("explicit filesystem root did not contain its descendants: %+v", roots)
+	}
+	if child := directoryAt(roots, "/repo/task"); child == nil || child.ActionPath() != "/repo/task" {
+		t.Fatal("root-directory child lost its absolute action path")
 	}
 }
 

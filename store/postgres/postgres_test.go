@@ -17,20 +17,34 @@ func TestSyncRowFieldsAndMachineInfo(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db store.Store, url string) {
 		ctx := context.Background()
 		ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
-		row := store.Session{Ref: ref, CWD: "/work", Title: "t", Updated: time.Now().UTC(), Model: "m1", Effort: "high", State: engine.StateDone, Owner: "senate"}
+		row := store.Session{Ref: ref, CWD: "/work", Title: "t", Updated: time.Now().UTC(), Model: "m1", Effort: "high", State: engine.StateDone, Owner: "senate", ParentThreadID: "parent", AgentPath: "/root/worker", ProjectID: "native-project", ProjectName: "原生项目", ProjectPath: "/project"}
 		events := []store.Event{{Event: engine.Event{Type: "tool_result", Output: "boom", IsError: true, OutputBytes: 9000, NativeMessageID: "r1"}}}
 		if err := db.WriteBatch(ctx, row, events); err != nil {
 			t.Fatal(err)
 		}
 		got, err := db.GetSession(ctx, ref)
-		if err != nil || got.Model != "m1" || got.Effort != "high" || got.Owner != "senate" || got.Status != store.StatusCompleted || got.ManagedID != "" {
+		if err != nil || got.Model != "m1" || got.Effort != "high" || got.Owner != "senate" || got.Status != store.StatusCompleted || got.ManagedID != "" || got.ParentThreadID != "parent" || got.AgentPath != "/root/worker" || got.ProjectID != "native-project" || got.ProjectName != "原生项目" || got.ProjectPath != "/project" || got.CWD != "/work" {
 			t.Fatalf("row = %+v, %v", got, err)
 		}
+		listed, err := db.ListSessions(ctx, "a", 0)
+		if err != nil || len(listed) != 1 || listed[0].ProjectID != "native-project" || listed[0].ProjectName != "原生项目" || listed[0].ProjectPath != "/project" {
+			t.Fatalf("listed = %+v, %v", listed, err)
+		}
+		searcher, ok := db.(store.Searcher)
+		if !ok {
+			t.Fatal("store cannot search project-associated sessions")
+		}
+		found, err := searcher.SearchSessions(ctx, store.SearchOptions{Query: "t"})
+		if err != nil || len(found) != 1 || found[0].ProjectID != "native-project" || found[0].ProjectName != "原生项目" || found[0].ProjectPath != "/project" {
+			t.Fatalf("search = %+v, %v", found, err)
+		}
 		row.ManagedID, row.Status, row.Owner, row.Model = "m1d", store.StatusInProgress, "", "m2"
+		row.ParentThreadID, row.AgentPath = "", ""
+		row.ProjectID, row.ProjectName, row.ProjectPath = "", "", ""
 		if err = db.WriteBatch(ctx, row, nil); err != nil {
 			t.Fatal(err)
 		}
-		if got, err = db.GetSession(ctx, ref); err != nil || got.ManagedID != "m1d" || got.Status != store.StatusInProgress || got.Owner != "" || got.Model != "m2" {
+		if got, err = db.GetSession(ctx, ref); err != nil || got.ManagedID != "m1d" || got.Status != store.StatusInProgress || got.Owner != "" || got.Model != "m2" || got.ParentThreadID != "" || got.AgentPath != "" || got.ProjectID != "" || got.ProjectName != "" || got.ProjectPath != "" || got.CWD != "/work" {
 			t.Fatalf("row = %+v, %v", got, err)
 		}
 		read, _, err := db.ReadEvents(ctx, ref, 0, 0)

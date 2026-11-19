@@ -1,33 +1,36 @@
-import { refOf, type Session, type WorkspaceGroup } from './api'
+import type { Session, WorkspaceGroup } from './api'
 
-// The phone's list mirrors the desktop tree: sessions nest under the workspace
-// they belong to and then under the directories they ran in. A row is a branch,
-// a session, or the control that reveals the rest of a branch, so one FlatList
-// can render a tree with any depth and collapse a branch by leaving its children out.
-
+// Build native session families before grouping them. A child follows its
+// parent even when its execution directory, project or workspace differs.
 export type MyMode = 'follow' | 'directory' | 'workspace'
 
 export interface ListRow {
   key: string
   kind: 'dir' | 'session' | 'more'
+  branch?: string
   depth: number
   name: string
   path?: string
-  count?: number
+  count: number
   workspace?: boolean
-  /** open is the branch's resolved state, including the default. */
-  open?: boolean
-  /** branch is the directory key a "more" row reveals the rest of. */
-  branch?: string
+  project?: boolean
   session?: Session
+  childCount?: number
+  expanded: boolean
+  forcedOpen: boolean
 }
 
-/** visibleSessions is how many conversations a branch lists before the rest
- * wait for an explicit expand, and how many of the newest conversations keep
- * their folders open. Opening every folder pushes the ones below off screen. */
-export const visibleSessions = 5
+interface TreeNode {
+  key: string
+  kind: 'dir' | 'session'
+  name: string
+  path?: string
+  workspace?: boolean
+  project?: boolean
+  session?: Session
+  children: TreeNode[]
+}
 
-/** WorkspaceIndex maps a machine workspace key to the server workspace. */
 export interface WorkspaceIndex {
   byKey: Map<string, WorkspaceGroup>
 }
@@ -42,347 +45,335 @@ export function workspaceIndex(groups: WorkspaceGroup[]): WorkspaceIndex {
   return { byKey }
 }
 
-interface WorkspaceRef {
-  key: string
-  name: string
+/** Same public identity as the gateway; titles never identify a conversation. */
+export function sessionKey(session: Session): string {
+  return `${session.machine}:${session.engine}:${session.native_id}`
 }
 
-// workspaceOf names the server workspace a row belongs to. Only a row with a
-// workspace ID is registered; a bare name is the machine's label, not a group,
-// which is the same rule the desktop's activity view uses.
-function workspaceOf(session: Session, index: WorkspaceIndex): WorkspaceRef | undefined {
-  const id = session.workspace_id?.trim()
-  if (!id) return undefined
-  const group = index.byKey.get(id)
-  if (group) return { key: group.id, name: group.name || session.workspace || id }
-  return { key: id, name: session.workspace?.trim() || id }
+function nativeKey(machine: string, engine: string, id: string): string {
+  return JSON.stringify([machine, engine, id])
 }
 
-function stamp(iso?: string): number {
-  const at = iso ? Date.parse(iso) : NaN
-  return Number.isFinite(at) ? at : 0
-}
-
-// byUpdated keeps the newest session first, the order every branch uses.
-function byUpdated(a: Session, b: Session): number {
-  return stamp(b.updated_at) - stamp(a.updated_at)
-}
-
-function sessionRow(session: Session, depth: number): ListRow {
-  return {
-    key: `session:${refOf(session)}`,
-    kind: 'session',
-    depth,
-    name: session.title || session.native_id,
-    session,
+function parentKeys(sessions: Session[]): Map<string, string> {
+  const native = new Map(sessions.map((s) => [nativeKey(s.machine, s.engine, s.native_id), sessionKey(s)]))
+  const parents = new Map<string, string>()
+  for (const s of sessions) {
+    if (!s.parent_thread_id) continue
+    const parent = native.get(nativeKey(s.machine, s.engine, s.parent_thread_id))
+    if (parent && parent !== sessionKey(s)) parents.set(sessionKey(s), parent)
   }
-}
-
-/** branchOpen is a branch's state. A key the user has set wins; otherwise
- * fallback is the default, true only for a folder that holds a newest session. */
-function branchOpen(expanded: Record<string, boolean>, key: string, fallback: boolean): boolean {
-  if (Object.prototype.hasOwnProperty.call(expanded, key)) return expanded[key]
-  return fallback
-}
-
-function newestRefs(sessions: Session[]): Set<string> {
-  return new Set(
-    [...sessions]
-      .sort(byUpdated)
-      .slice(0, visibleSessions)
-      .map((session) => refOf(session)),
-  )
-}
-
-function takeSessions(
-  sessions: Session[],
-  showAll: boolean,
-): { shown: Session[]; hidden: number } {
-  const ordered = [...sessions].sort(byUpdated)
-  if (showAll || ordered.length <= visibleSessions) return { shown: ordered, hidden: 0 }
-  return { shown: ordered.slice(0, visibleSessions), hidden: ordered.length - visibleSessions }
-}
-
-function moreRow(branch: string, hidden: number, depth: number): ListRow {
-  return {
-    key: `more:${branch}`,
-    kind: 'more',
-    depth,
-    name: `展开其余 ${hidden} 个`,
-    count: hidden,
-    branch,
+  // Missing parents stay roots. Break malformed cycles instead of dropping
+  // their sessions or recursing forever. Ordinary fork metadata is unrelated.
+  for (const s of sessions) {
+    const seen = new Set<string>()
+    for (let key = sessionKey(s); parents.has(key); key = parents.get(key)!) {
+      if (seen.has(key)) {
+        parents.delete(key)
+        break
+      }
+      seen.add(key)
+    }
   }
+  return parents
 }
 
-// directoryRows nests sessions as their paths do. Chains of single-child
-// directories are compressed, so /Users/alexx/gowork/src is one row rather
-// than five, as in the desktop sidebar.
-export function directoryRows(
-  sessions: Session[],
-  expanded: Record<string, boolean>,
-  showAll: Record<string, boolean> = {},
-): ListRow[] {
-  return buildDirectoryRows(sessions, expanded, showAll, newestRefs(sessions))
+/** Keep eligible ancestors as context after search/activity/unread filtering. */
+export function withAncestors(selected: Session[], eligible: Session[]): Session[] {
+  const parents = parentKeys(eligible)
+  const byKey = new Map(eligible.map((s) => [sessionKey(s), s]))
+  const out = [...new Map(selected.map((s) => [sessionKey(s), s])).values()]
+  const seen = new Set(out.map(sessionKey))
+  for (const s of selected) {
+    for (let key = parents.get(sessionKey(s)); key && !seen.has(key); key = parents.get(key)) {
+      seen.add(key)
+      out.push(byKey.get(key)!)
+    }
+  }
+  return out
 }
 
-function buildDirectoryRows(
-  sessions: Session[],
-  expanded: Record<string, boolean>,
-  showAll: Record<string, boolean>,
-  newest: Set<string>,
-): ListRow[] {
-  const defaults = directoryOpenKeys(sessions, newest)
+export function matchesSession(session: Session, query: string): boolean {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return true
+  return [
+    session.title, session.cwd, session.workspace, session.model, session.status,
+    session.machine, session.engine, session.native_id, session.agent_path,
+    session.project_id, session.project_name, session.project_path,
+  ].some((field) => field?.toLowerCase().includes(needle))
+}
+
+function leaf(path?: string): string {
+  return (path ?? '').replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? ''
+}
+
+/** Display only: retain the native title and actual CWD on the session. */
+export function agentLabel(session: Session): string {
+  if (session.parent_thread_id) return `Agent · ${leaf(session.agent_path) || session.native_id}`
+  return session.title?.trim() || leaf(session.cwd) || `${session.engine} · ${session.native_id.slice(0, 8)}`
+}
+
+function byUpdated(a: TreeNode, b: TreeNode): number {
+  const stamp = (node: TreeNode) => Date.parse(node.session?.updated_at ?? '') || 0
+  return stamp(b) - stamp(a)
+}
+
+function sessionForest(sessions: Session[]): TreeNode[] {
+  const unique = [...new Map(sessions.map((s) => [sessionKey(s), s])).values()]
+  const parents = parentKeys(unique)
+  const nodes = new Map(unique.map((session): [string, TreeNode] => [sessionKey(session), {
+    key: `session:${sessionKey(session)}`, kind: 'session', name: agentLabel(session),
+    path: session.cwd, session, children: [],
+  }]))
+  const roots: TreeNode[] = []
+  for (const [key, node] of nodes) {
+    const parent = parents.get(key)
+    if (parent) nodes.get(parent)!.children.push(node)
+    else roots.push(node)
+  }
+  for (const node of nodes.values()) node.children.sort(byUpdated)
+  return roots.sort(byUpdated)
+}
+
+/** Directories/workspaces open initially; child-agent disclosure does not. */
+export function open(expanded: Record<string, boolean>, key: string, defaultOpen = true): boolean {
+  return expanded[key] ?? defaultOpen
+}
+
+export function toggle(expanded: Record<string, boolean>, key: string, defaultOpen = true): Record<string, boolean> {
+  return { ...expanded, [key]: !open(expanded, key, defaultOpen) }
+}
+
+function count(node: TreeNode): number {
+  return (node.session ? 1 : 0) + node.children.reduce((sum, child) => sum + count(child), 0)
+}
+
+const visibleSessions = 5
+
+function defaultOpen(nodes: TreeNode[]): Set<string> {
+  const roots: { session: TreeNode; ancestors: string[] }[] = []
+  const collect = (node: TreeNode, ancestors: string[]) => {
+    if (node.session) {
+      roots.push({ session: node, ancestors })
+      return
+    }
+    for (const child of node.children) collect(child, [...ancestors, node.key])
+  }
+  nodes.forEach((node) => collect(node, []))
+  roots.sort((a, b) => byUpdated(a.session, b.session))
+  return new Set(roots.slice(0, visibleSessions).flatMap((root) => root.ancestors))
+}
+
+// Reveal a match through folded ancestors without writing the user's fold map.
+// Removing the query restores their choices.
+function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: number, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
+  const defaults = defaultOpen(nodes)
+  const forced = new Set<string>()
+  const mark = (node: TreeNode): boolean => {
+    let descendant = false
+    for (const child of node.children) descendant = mark(child) || descendant
+    if (descendant) forced.add(node.key)
+    return descendant || !!(node.session && reveal?.has(sessionKey(node.session)))
+  }
+  if (reveal?.size) nodes.forEach(mark)
   const rows: ListRow[] = []
-  for (const root of directoryRoots(sessions)) {
-    walkDirectory(root, expanded, showAll, defaults, 0, rows)
+  const walk = (node: TreeNode, at: number) => {
+    const total = count(node)
+    const expandedNow = forced.has(node.key) || open(expanded, node.key, defaults.has(node.key))
+    rows.push({
+      key: node.key, kind: node.kind, depth: at, name: node.name, path: node.path,
+      count: total, workspace: node.workspace, project: node.project, session: node.session,
+      childCount: node.session ? total - 1 : undefined, expanded: expandedNow,
+      forcedOpen: forced.has(node.key),
+    })
+    if (!expandedNow) return
+    if (node.session || showAll[node.key] || forced.has(node.key)) {
+      node.children.forEach((child) => walk(child, at + 1))
+      return
+    }
+    const sessions = node.children.filter((child) => child.kind === 'session')
+    const hidden = sessions.length - visibleSessions
+    sessions.slice(0, visibleSessions).forEach((child) => walk(child, at + 1))
+    if (hidden > 0) {
+      rows.push({
+        key: `more:${node.key}`, kind: 'more', branch: node.key, depth: at + 1,
+        name: `展开其余 ${hidden} 个`, count: hidden, expanded: false, forcedOpen: false,
+      })
+    }
+    node.children.filter((child) => child.kind === 'dir').forEach((child) => walk(child, at + 1))
   }
+  nodes.forEach((node) => walk(node, depth))
   return rows
 }
 
-// directoryOpenKeys is every directory that contains one of the newest
-// sessions. The walk compresses paths the same way the rows do, so the keys
-// match the rows the list renders.
-function directoryOpenKeys(sessions: Session[], newest: Set<string>): Set<string> {
-  const open = new Set<string>()
-  const visit = (node: DirNode): boolean => {
-    const branch = compress(node)
-    let holds = branch.sessions.some((session) => newest.has(refOf(session)))
-    for (const child of branch.children.values()) {
-      if (visit(child)) holds = true
+function nativeProjects(roots: TreeNode[]): { projects: TreeNode[]; unassigned: TreeNode[] } {
+  const projects = new Map<string, TreeNode>()
+  const unassigned: TreeNode[] = []
+  for (const node of roots) {
+    const s = node.session!
+    if (!s.project_id) {
+      unassigned.push(node)
+      continue
     }
-    if (holds) open.add(dirKey(branch))
-    return holds
+    const key = `project:${nativeKey(s.machine, s.engine, s.project_id)}`
+    let project = projects.get(key)
+    if (!project) {
+      project = {
+        key, kind: 'dir', project: true, path: s.project_path,
+        name: s.project_name?.trim() || leaf(s.project_path) || s.project_id, children: [],
+      }
+      projects.set(key, project)
+    }
+    project.children.push(node)
   }
-  for (const root of directoryRoots(sessions)) visit(root)
-  return open
+  return { projects: [...projects.values()].sort(byName), unassigned }
 }
 
-function dirKey(branch: DirNode): string {
-  return `dir:${branch.path || branch.name}`
+function byName(a: { name: string }, b: { name: string }): number {
+  return a.name.localeCompare(b.name, 'zh-CN')
 }
 
 interface DirNode {
   name: string
   path: string
   children: Map<string, DirNode>
-  sessions: Session[]
+  sessions: TreeNode[]
+  projects: TreeNode[]
 }
 
-function directoryRoots(sessions: Session[]): DirNode[] {
-  const root: DirNode = { name: '', path: '', children: new Map(), sessions: [] }
-  for (const session of sessions) {
-    const parts = splitPath(session.cwd)
-    if (!parts.length) {
-      const unknown = childDir(root, '/')
-      unknown.sessions.push(session)
-      continue
+function directory(name: string, path: string): DirNode {
+  return { name, path, children: new Map(), sessions: [], projects: [] }
+}
+
+function pathParts(path: string): { anchor: string; parts: string[] } {
+  const value = path.trim().replace(/\\/g, '/')
+  const drive = value.match(/^([A-Za-z]:)\//)?.[1]
+  const anchor = drive ? `${drive}/` : value.startsWith('/') ? '/' : ''
+  const parts: string[] = []
+  for (const part of value.slice(anchor.length).split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..' && parts.length && parts[parts.length - 1] !== '..') parts.pop()
+    else if (part !== '..' || !anchor) parts.push(part)
+  }
+  return { anchor, parts }
+}
+
+function directoryTree(sessions: TreeNode[], projects: TreeNode[]): TreeNode[] {
+  const anchors = new Map<string, DirNode>()
+  const locate = (path: string): DirNode => {
+    if (!path.trim()) {
+      let unknown = anchors.get('unknown')
+      if (!unknown) {
+        unknown = directory('未指定目录', '')
+        anchors.set('unknown', unknown)
+      }
+      return unknown
     }
-    let node = root
+    const { anchor, parts } = pathParts(path)
+    const existing = anchors.get(anchor)
+    let node: DirNode = existing ?? directory('', anchor)
+    if (!existing) anchors.set(anchor, node)
     for (const part of parts) {
-      node = childDir(node, part)
+      let child: DirNode | undefined = node.children.get(part)
+      if (!child) {
+        const next = node.path ? `${node.path.replace(/\/$/, '')}/${part}` : part
+        child = directory(part, next)
+        node.children.set(part, child)
+      }
+      node = child
     }
-    node.sessions.push(session)
+    return node
   }
-  return [...root.children.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-}
-
-function childDir(parent: DirNode, name: string): DirNode {
-  const found = parent.children.get(name)
-  if (found) return found
-  const created: DirNode = {
-    name,
-    path: joinPath(parent.path, name),
-    children: new Map(),
-    sessions: [],
+  for (const node of sessions) locate(node.session?.cwd ?? '').sessions.push(node)
+  const withoutPath: TreeNode[] = []
+  for (const node of projects) {
+    if (!node.path?.trim()) withoutPath.push(node)
+    else locate(node.path).projects.push(node)
   }
-  parent.children.set(name, created)
-  return created
-}
-
-function splitPath(path?: string): string[] {
-  const clean = (path ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
-  if (!clean) return []
-  return clean.split('/').filter(Boolean)
-}
-
-function joinPath(parent: string, part: string): string {
-  if (!parent) {
-    if (part === '/') return '/'
-    return /^[A-Za-z]:$/.test(part) ? `${part}/` : `/${part}`
+  const roots: TreeNode[] = []
+  for (const anchor of anchors.values()) {
+    if (anchor.sessions.length || anchor.projects.length) roots.push(convertDirectory(anchor))
+    else for (const child of anchor.children.values()) roots.push(convertDirectory(child))
   }
-  return parent.endsWith('/') ? parent + part : `${parent}/${part}`
+  return [...roots.sort(byName), ...withoutPath]
 }
 
-function walkDirectory(
-  node: DirNode,
-  expanded: Record<string, boolean>,
-  showAll: Record<string, boolean>,
-  defaults: ReadonlySet<string>,
-  depth: number,
-  rows: ListRow[],
-): void {
-  const branch = compress(node)
-  const key = dirKey(branch)
-  const isOpen = branchOpen(expanded, key, defaults.has(key))
-  rows.push({
-    key,
-    kind: 'dir',
-    depth,
-    name: branch.name || '/',
-    path: branch.path,
-    count: countDir(branch),
-    open: isOpen,
-  })
-  if (!isOpen) return
-  const { shown, hidden } = takeSessions(branch.sessions, !!showAll[key])
-  for (const session of shown) rows.push(sessionRow(session, depth + 1))
-  if (hidden > 0) rows.push(moreRow(key, hidden, depth + 1))
-  const children = [...branch.children.values()].sort((a, b) =>
-    a.name.localeCompare(b.name, 'zh-CN'),
-  )
-  for (const child of children) {
-    walkDirectory(child, expanded, showAll, defaults, depth + 1, rows)
-  }
-}
-
-// compress folds a branch with one child and no sessions into one row.
-function compress(node: DirNode): DirNode {
+function convertDirectory(node: DirNode): TreeNode {
   let current = node
   let name = node.name
-  while (current.sessions.length === 0 && current.children.size === 1) {
-    const only = [...current.children.values()][0]
-    name = name ? `${name}/${only.name}` : only.name
-    current = only
+  while (!current.sessions.length && !current.projects.length && current.children.size === 1) {
+    const child = [...current.children.values()][0]
+    if (child.projects.length) break // retain the project's filesystem parent
+    name = name ? `${name}/${child.name}` : child.name
+    current = child
   }
-  return { name, path: current.path, children: current.children, sessions: current.sessions }
+  const directories = [...current.children.values()].sort(byName).map(convertDirectory)
+  if (current.projects.length === 1 && current.sessions.length === 0) {
+    const project = current.projects[0]
+    return { ...project, children: [...project.children, ...directories] }
+  }
+  const path = current.path || (current.name ? '' : '.')
+  return {
+    key: `dir:${JSON.stringify(path)}`, kind: 'dir', name: name || path, path,
+    children: [...current.sessions.sort(byUpdated), ...current.projects.sort(byName), ...directories],
+  }
 }
 
-function countDir(node: DirNode): number {
-  let count = node.sessions.length
-  for (const child of node.children.values()) count += countDir(child)
-  return count
+/** Directory view places native projects by project root, not worktree CWD. */
+export function directoryRows(sessions: Session[], expanded: Record<string, boolean>, depth = 0, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
+  const { projects, unassigned } = nativeProjects(sessionForest(sessions))
+  return flatten(directoryTree(unassigned, projects), expanded, depth, reveal, showAll)
 }
 
-// activityRows is the 关注 view: a registered workspace is a heading, and the
-// sessions outside every workspace keep the directory tree. The caller has
-// already limited the list to the activity window and followed rows.
-export function activityRows(
-  sessions: Session[],
-  groups: WorkspaceGroup[],
-  expanded: Record<string, boolean>,
-  showAll: Record<string, boolean> = {},
-): ListRow[] {
-  const newest = newestRefs(sessions)
+function workspaceOf(session: Session, index: WorkspaceIndex): { key: string; name: string } | undefined {
+  const id = session.workspace_id?.trim()
+  if (!id) return undefined
+  const group = index.byKey.get(id)
+  return { key: group?.id ?? id, name: group?.name || session.workspace?.trim() || id }
+}
+
+function workspaceNode(id: string, name: string, children: TreeNode[] = []): TreeNode {
+  return { key: `ws:${id}`, name, kind: 'dir', workspace: true, children }
+}
+
+/** Follow view retains the activity window and registered workspace headings. */
+export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
-  const byWorkspace = new Map<string, { name: string; sessions: Session[] }>()
-  const directories: Session[] = []
-  for (const session of sessions) {
-    const workspace = workspaceOf(session, index)
-    if (!workspace) {
-      directories.push(session)
-      continue
-    }
-    const group = byWorkspace.get(workspace.key)
-    if (group) {
-      group.sessions.push(session)
-    } else {
-      byWorkspace.set(workspace.key, { name: workspace.name, sessions: [session] })
+  const { projects, unassigned } = nativeProjects(sessionForest(sessions))
+  const workspaces = new Map<string, TreeNode>()
+  const directories: TreeNode[] = []
+  for (const node of unassigned) {
+    const workspace = workspaceOf(node.session!, index)
+    if (!workspace) directories.push(node)
+    else {
+      if (!workspaces.has(workspace.key)) workspaces.set(workspace.key, workspaceNode(workspace.key, workspace.name))
+      workspaces.get(workspace.key)!.children.push(node)
     }
   }
-
-  const rows: ListRow[] = []
-  const branches = [...byWorkspace.entries()].sort((a, b) =>
-    a[1].name.localeCompare(b[1].name, 'zh-CN'),
-  )
-  for (const [id, branch] of branches) {
-    const key = `ws:${id}`
-    const holds = branch.sessions.some((session) => newest.has(refOf(session)))
-    const isOpen = branchOpen(expanded, key, holds)
-    rows.push({
-      key,
-      kind: 'dir',
-      depth: 0,
-      name: branch.name,
-      count: branch.sessions.length,
-      workspace: true,
-      open: isOpen,
-    })
-    if (!isOpen) continue
-    const { shown, hidden } = takeSessions(branch.sessions, !!showAll[key])
-    for (const session of shown) rows.push(sessionRow(session, 1))
-    if (hidden > 0) rows.push(moreRow(key, hidden, 1))
-  }
-  rows.push(...buildDirectoryRows(directories, expanded, showAll, newest))
-  return rows
+  return flatten([...workspaces.values()].sort(byName).concat(directoryTree(directories, projects)), expanded, 0, reveal, showAll)
 }
 
-// workspaceRows is the 工作空间 view. Every server workspace is a row, even an
-// empty one: this is where the names the user chose live. A session outside
-// every workspace is left out, as on the desktop.
-export function workspaceRows(
-  groups: WorkspaceGroup[],
-  sessions: Session[],
-  expanded: Record<string, boolean>,
-  showAll: Record<string, boolean> = {},
-): ListRow[] {
+/** Registered empty workspaces remain visible; unknown old gateways fall back. */
+export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
-  const entries = new Map<string, { name: string; sessions: Session[] }>()
-  for (const group of groups) {
-    entries.set(group.id, { name: group.name || group.id, sessions: [] })
-  }
-  // A gateway that cannot list workspaces, or a machine that has not uploaded
-  // its registry yet, still needs its sessions visible. Group by the row's own
-  // workspace key in that case and keep the unnamed ones under 未归类.
+  const { projects, unassigned } = nativeProjects(sessionForest(sessions))
+  const entries = new Map(groups.map((group) => [group.id, workspaceNode(group.id, group.name || group.id)]))
   const fallback = groups.length === 0
-  const ungrouped: Session[] = []
-  for (const session of sessions) {
-    const id = session.workspace_id?.trim()
-    const name = session.workspace?.trim()
-    // A session whose workspace the gateway has not listed yet still gets a
-    // branch: hiding it would make the view lie about what exists.
-    if (!id && !fallback) continue
-    if (!id && !name) {
-      ungrouped.push(session)
-      continue
-    }
+  for (const node of unassigned) {
+    const s = node.session!
+    const id = s.workspace_id?.trim() || undefined
+    const name = s.workspace?.trim()
+    // Keep orphan agents and unregistered parent families visible, even when
+    // ordinary sessions outside registered workspaces are omitted in this view.
+    if (!id && !fallback && !s.parent_thread_id && !node.children.length) continue
     const group = id ? index.byKey.get(id) : undefined
-    const key = group?.id ?? id ?? `name:${name}`
-    const label = group?.name || name || id || key
-    const entry = entries.get(key)
-    if (entry) {
-      entry.sessions.push(session)
-    } else {
-      entries.set(key, { name: label, sessions: [session] })
-    }
+    const key = group?.id ?? id ?? (name ? `name:${name}` : '__none')
+    if (!entries.has(key)) entries.set(key, workspaceNode(key, group?.name || name || id || '未归类'))
+    entries.get(key)!.children.push(node)
   }
-  if (ungrouped.length) entries.set('__none', { name: '未归类', sessions: ungrouped })
-
-  const listed: Session[] = []
-  for (const entry of entries.values()) listed.push(...entry.sessions)
-  const newest = newestRefs(listed)
-  const rows: ListRow[] = []
-  const branches = [...entries.entries()].sort((a, b) => {
-    if (a[0] === '__none') return 1
-    if (b[0] === '__none') return -1
-    return a[1].name.localeCompare(b[1].name, 'zh-CN')
+  const branches = [...entries.values()].sort((a, b) => {
+    if (a.key === 'ws:__none') return 1
+    if (b.key === 'ws:__none') return -1
+    return byName(a, b)
   })
-  for (const [id, branch] of branches) {
-    const key = `ws:${id}`
-    const holds = branch.sessions.some((session) => newest.has(refOf(session)))
-    const isOpen = branchOpen(expanded, key, holds)
-    rows.push({
-      key,
-      kind: 'dir',
-      depth: 0,
-      name: branch.name,
-      count: branch.sessions.length,
-      workspace: true,
-      open: isOpen,
-    })
-    if (!isOpen) continue
-    const { shown, hidden } = takeSessions(branch.sessions, !!showAll[key])
-    for (const session of shown) rows.push(sessionRow(session, 1))
-    if (hidden > 0) rows.push(moreRow(key, hidden, 1))
-  }
-  return rows
+  return flatten([...projects, ...branches], expanded, 0, reveal, showAll)
 }

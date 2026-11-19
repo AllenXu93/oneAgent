@@ -13,6 +13,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// CodexMetadataVersion changes when existing session headers need a metadata-only refresh.
+const CodexMetadataVersion = 3
+
 type codexSessions struct{}
 
 func (codexSessions) DefaultRoot() string {
@@ -50,8 +53,10 @@ func (codexSessions) Discover(root string) ([]SessionFile, error) {
 		})
 	}
 	titles := codexTitles(root)
+	projects := codexProjects(root)
 	for id, file := range byID {
 		file.Title = titles[id]
+		file.Projects = projects
 		byID[id] = file
 	}
 	files := make([]SessionFile, 0, len(byID))
@@ -191,14 +196,43 @@ func codexUserText(text string) []Event {
 	return []Event{{Type: TypeUser, Text: rest}}
 }
 
+// CodexTitle derives a display title from a native user message. The desktop
+// attachment envelope stays in the event body, while its actual request names the
+// conversation. A partial or unrecognized envelope keeps its original title.
+func CodexTitle(text string) string {
+	events := codexUserText(text)
+	if len(events) == 0 || events[0].Type != TypeUser {
+		return ""
+	}
+	text = events[0].Text
+	if files, ok := strings.CutPrefix(strings.TrimLeft(text, "\r\n \t"), "# Files mentioned by the user:"); ok {
+		offset := 0
+		for _, line := range strings.SplitAfter(files, "\n") {
+			if strings.HasPrefix(line, "## My request:") {
+				request := strings.TrimSpace(files[offset+len("## My request:"):])
+				if request != "" {
+					return Title(request)
+				}
+				break
+			}
+			offset += len(line)
+		}
+	}
+	return Title(text)
+}
+
 func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
 		Type      string `json:"type"`
 		Timestamp string `json:"timestamp"`
 		Payload   struct {
-			Type string `json:"type"`
-			CWD  string `json:"cwd"`
-			// A session_meta payload names the session this file was forked from.
+			ID             string          `json:"id"`
+			Type           string          `json:"type"`
+			CWD            string          `json:"cwd"`
+			ParentThreadID string          `json:"parent_thread_id"`
+			AgentPath      string          `json:"agent_path"`
+			Source         json.RawMessage `json:"source"`
+			// A fork names its source without making it a spawned child thread.
 			ForkedFromID string          `json:"forked_from_id"`
 			Model        string          `json:"model"`
 			Effort       string          `json:"effort"`
@@ -233,6 +267,38 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	p := row.Payload
 	switch row.Type {
 	case "session_meta", "turn_context":
+		if row.Type == "session_meta" {
+			// Forked rollouts may contain a copied parent session_meta after the
+			// child's own header. Its cwd/source/parent fields describe another
+			// thread and cannot change this rollout's identity or relationships.
+			if meta.NativeID != "" && p.ID != "" && meta.NativeID != p.ID {
+				return nil, at
+			}
+			if meta.NativeID == "" {
+				meta.NativeID = p.ID
+			}
+			meta.CodexMetadataVersion = CodexMetadataVersion
+			if meta.InitialCWD == "" {
+				meta.InitialCWD = p.CWD
+			}
+			meta.ParentThreadID = firstNonEmpty(p.ParentThreadID, meta.ParentThreadID)
+			meta.AgentPath = firstNonEmpty(p.AgentPath, meta.AgentPath)
+			// source is a string for ordinary sessions, and an object for a spawned
+			// subagent. Only thread_spawn carries child-thread relationships. A
+			// normal forked_from_id is a user branch, not a subagent.
+			var source struct {
+				Subagent struct {
+					ThreadSpawn struct {
+						ParentThreadID string `json:"parent_thread_id"`
+						AgentPath      string `json:"agent_path"`
+					} `json:"thread_spawn"`
+				} `json:"subagent"`
+			}
+			if json.Unmarshal(p.Source, &source) == nil {
+				meta.ParentThreadID = firstNonEmpty(p.ParentThreadID, source.Subagent.ThreadSpawn.ParentThreadID, meta.ParentThreadID)
+				meta.AgentPath = firstNonEmpty(p.AgentPath, source.Subagent.ThreadSpawn.AgentPath, meta.AgentPath)
+			}
+		}
 		if p.CWD != "" {
 			meta.CWD = p.CWD
 		}

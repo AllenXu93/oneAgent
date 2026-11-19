@@ -1,6 +1,6 @@
 import { memo } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { Star } from 'lucide-react-native'
+import { ChevronRight, Star } from 'lucide-react-native'
 
 import type { Session } from '@/lib/api'
 import { isLive, relative, statusLabel, statusTone, title } from '@/lib/format'
@@ -14,65 +14,104 @@ export const SessionRow = memo(function SessionRow({
   session,
   followed,
   unread,
+  label,
+  childCount = 0,
+  expanded = false,
+  forcedOpen = false,
   depth = 0,
   onFollow,
+  onToggle,
   onPress,
 }: {
   session: Session
   followed?: boolean
   /** The session changed since the user last opened it. */
   unread?: boolean
+  /** Display label; the native title remains on the original session. */
+  label?: string
+  childCount?: number
+  expanded?: boolean
+  forcedOpen?: boolean
   /** Nesting under a workspace or directory row. */
   depth?: number
   onFollow?: (session: Session) => void
+  onToggle?: (session: Session) => void
   onPress: (session: Session) => void
 }) {
   const { c } = useTheme()
   const tone = statusTone(session)
   const live = isLive(session)
+  const name = label || title(session)
   const meta = [session.engine, session.machine, session.model, relative(session.updated_at)]
     .filter(Boolean)
     .join(' · ')
 
   return (
-    <Pressable
-      onPress={() => onPress(session)}
-      style={({ pressed }) => [
+    <View
+      style={[
         styles.row,
-        { paddingLeft: 16 + depth * 14, backgroundColor: pressed ? c.hover : 'transparent' },
+        { paddingLeft: 8 + Math.min(depth, 4) * 12 },
       ]}
     >
-      <View style={styles.dot}>
-        <StatusDot tone={tone} c={c} />
-      </View>
-      <View style={styles.text}>
-        <View style={styles.head}>
-          <Text
-            style={[styles.title, { color: c.text, fontWeight: unread ? '600' : '500' }]}
-            numberOfLines={1}
-          >
-            {title(session)}
-          </Text>
-          {unread ? (
-            <View
-              style={[styles.unread, { backgroundColor: c.accent }]}
-              accessibilityLabel="未读"
-            />
-          ) : null}
-          {live ? (
-            <Text style={[styles.state, { color: toneColor(c, tone) }]}>{statusLabel(session)}</Text>
-          ) : null}
+      {childCount > 0 && onToggle ? (
+        <Pressable
+          onPress={() => onToggle(session)}
+          disabled={forcedOpen}
+          accessibilityRole="button"
+          accessibilityState={{ expanded, disabled: forcedOpen }}
+          accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个`}
+          accessibilityHint={forcedOpen ? '筛选结果的祖先已展开' : undefined}
+          style={({ pressed }) => [styles.disclosure, { backgroundColor: pressed ? c.hover : 'transparent' }]}
+        >
+          <ChevronRight
+            size={14}
+            color={c.muted}
+            strokeWidth={1.8}
+            style={{ transform: [{ rotate: expanded ? '90deg' : '0deg' }] }}
+          />
+          <Text style={[styles.childCount, { color: c.muted }]}>{childCount}</Text>
+        </Pressable>
+      ) : <View style={styles.disclosure} />}
+      <Pressable
+        onPress={() => onPress(session)}
+        accessibilityRole="button"
+        accessibilityLabel={`打开会话 ${name}`}
+        style={({ pressed }) => [styles.main, { backgroundColor: pressed ? c.hover : 'transparent' }]}
+      >
+        <View style={styles.dot}>
+          <StatusDot tone={tone} c={c} />
         </View>
-        <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
-          {meta}
-        </Text>
-      </View>
+        <View style={styles.text}>
+          <View style={styles.head}>
+            <Text
+              style={[styles.title, { color: c.text, fontWeight: unread ? '600' : '500' }]}
+              numberOfLines={1}
+            >
+              {name}
+            </Text>
+            {unread ? (
+              <View
+                style={[styles.unread, { backgroundColor: c.accent }]}
+                accessibilityLabel="未读"
+              />
+            ) : null}
+            {live ? (
+              <Text style={[styles.state, { color: toneColor(c, tone) }]} numberOfLines={1}>
+                {statusLabel(session)}
+              </Text>
+            ) : null}
+          </View>
+          <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
+            {meta}
+          </Text>
+        </View>
+      </Pressable>
       {onFollow ? (
         <Pressable
           onPress={() => onFollow(session)}
-          hitSlop={10}
           accessibilityRole="button"
-          accessibilityLabel={followed ? '取消关注' : '关注'}
+          accessibilityLabel={`${followed ? '取消关注' : '关注'} ${name}`}
+          accessibilityState={{ selected: followed }}
           style={styles.follow}
         >
           <Star
@@ -83,17 +122,35 @@ export const SessionRow = memo(function SessionRow({
           />
         </Pressable>
       ) : null}
-    </Pressable>
+    </View>
   )
 })
 
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    alignItems: 'center',
+    paddingRight: 8,
     minHeight: 56,
+  },
+  disclosure: {
+    width: 44,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  childCount: {
+    fontSize: 10,
+  },
+  main: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 56,
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 10,
   },
   dot: {
     paddingTop: 7,
@@ -102,6 +159,7 @@ const styles = StyleSheet.create({
   },
   text: {
     flex: 1,
+    minWidth: 0,
     gap: 3,
   },
   head: {
@@ -111,12 +169,14 @@ const styles = StyleSheet.create({
   },
   title: {
     flex: 1,
+    minWidth: 0,
     fontSize: 15,
     lineHeight: 20,
     fontWeight: '500',
   },
   state: {
     fontSize: 11,
+    maxWidth: 66,
   },
   unread: {
     width: 6,
@@ -128,7 +188,9 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
   follow: {
-    alignSelf: 'center',
-    padding: 4,
+    width: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 })

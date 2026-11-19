@@ -5,15 +5,86 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/workspace"
 )
+
+func TestCodexV2InheritedHeaderRepairPreservesEventsAndExecution(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprint("named=", named), func(t *testing.T) {
+			a := newMachine(t, nil, "a")
+			ctx := context.Background()
+			id := "019a0000-0000-7000-8000-000000000011"
+			path := filepath.Join(a.cfg.Collect.Dirs["codex"], "sessions", "rollout-"+id+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			header := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/worktree","parent_thread_id":"parent","agent_path":"/root/backend"}}`, id) + "\n"
+			foreign := `{"type":"session_meta","payload":{"id":"parent","cwd":"/parent-project"}}` + "\n"
+			user := "# Files mentioned by the user:\n\n" + strings.Repeat("attachment details\n", 30) + "\n## My request:\n修复分支隔离"
+			message, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": user}})
+			body := header + foreign + string(message) + "\n"
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := local.Key{Engine: "codex", NativeID: id}
+			st := local.Step{Path: path, Offset: int64(len(body)), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
+				Meta:   engine.SessionMeta{CWD: "/latest-execution", InitialCWD: "/parent-project", Title: engine.Title(user), TitleNamed: named, CodexMetadataVersion: 2, Model: "saved-model", State: engine.StateOpen, StateFromFile: engine.StateOpen, UsageTotal: true, UsageTotalLast: engine.TokenUsage{Input: 123}},
+				Events: []store.Event{{Offset: int64(len(header) + len(foreign)), Event: engine.Event{Type: engine.TypeUser, Text: user}}},
+			}
+			if err = a.d.db.Commit(ctx, key, st); err != nil {
+				t.Fatal(err)
+			}
+			ref := store.Ref{Engine: key.Engine, NativeID: id}
+			before, last, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.sync()
+			progress, err := a.d.db.Progress(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			have := progress[key]
+			wantTitle := "修复分支隔离"
+			if named {
+				wantTitle = st.Meta.Title
+			}
+			if have.Meta.NativeID != id || have.Meta.ParentThreadID != "parent" || have.Meta.AgentPath != "/root/backend" || have.Meta.InitialCWD != "/worktree" || have.Meta.Title != wantTitle || have.Meta.CWD != st.Meta.CWD || have.Meta.Model != st.Meta.Model || have.Meta.State != st.Meta.State || have.Meta.UsageTotalLast.Input != 123 || have.Offset != st.Offset || have.Meta.CodexMetadataVersion != engine.CodexMetadataVersion {
+				t.Fatalf("metadata repair changed execution or failed identity: %+v", have)
+			}
+			after, afterLast, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+			if err != nil || !reflect.DeepEqual(before, after) || last != afterLast {
+				t.Fatalf("repair replayed events: before=%+v after=%+v err=%v", before, after, err)
+			}
+			// Resume parsing after migration, where another copied header may appear.
+			tail := foreign + `{"type":"turn_context","payload":{"cwd":"/next-execution"}}` + "\n"
+			if err = os.WriteFile(path, []byte(body+tail), 0600); err != nil {
+				t.Fatal(err)
+			}
+			meta := have.Meta
+			_, _, err = collect.Read(collect.Source{Engine: "codex", NativeID: id, Path: path}, have.Offset, 100, &meta)
+			if err != nil || meta.ParentThreadID != "parent" || meta.AgentPath != "/root/backend" || meta.InitialCWD != "/worktree" || meta.CWD != "/next-execution" {
+				t.Fatalf("incremental identity: %+v %v", meta, err)
+			}
+		})
+	}
+}
 
 // agy names a conversation after the first turn ends without writing its transcript,
 // so a pass that skips the unchanged file must still take the new name.
@@ -142,4 +213,169 @@ func setAgySummaryState(t *testing.T, root, id, status string, notIdle int) {
 	if _, err = db.Exec(`INSERT INTO conversation_summaries VALUES (?, 'State Test', '', '', ?, ?)`, id, status, notIdle); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Old progress is upgraded from the header without replaying events, moving the
+// read cursor, changing the saved cwd, or re-uploading already acknowledged events.
+func TestCodexHistoricalThreadMetadataOnlyRefresh(t *testing.T) {
+	for _, tc := range []struct{ name, relationship, parent, path string }{
+		{"child", `,"parent_thread_id":"parent","agent_path":"/root/worker"`, "parent", "/root/worker"},
+		{"ordinary fork", `,"forked_from_id":"original","source":"vscode"`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newMachine(t, nil, "a")
+			ctx := context.Background()
+			id := "019a0000-0000-7000-8000-000000000001"
+			path := filepath.Join(a.cfg.Collect.Dirs["codex"], "sessions", "rollout-"+id+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			// Native base instructions regularly exceed Scanner's default 64K token.
+			header := `{"type":"session_meta","payload":{"cwd":"/header-cwd","base_instructions":"` + strings.Repeat("x", 70<<10) + `"` + tc.relationship + `}}` + "\n"
+			body := header + `{"type":"response_item","payload":{"type":"message","role":"user","content":"hello"}}` + "\n"
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := local.Key{Engine: "codex", NativeID: id}
+			st := local.Step{Path: path, Offset: int64(len(body)), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
+				Meta:   engine.SessionMeta{CWD: "/saved-cwd", Title: "saved title", Model: "saved-model", State: engine.StateDone},
+				Events: []store.Event{{Offset: int64(len(header)), Event: engine.Event{Type: engine.TypeUser, Text: "hello"}}},
+			}
+			if tc.parent == "" {
+				st.Meta.CodexMetadataVersion = 2
+				st.Meta.InitialCWD, st.Meta.ParentThreadID, st.Meta.AgentPath = "/wrong", "wrong-parent", "/root/wrong-agent"
+			}
+			if err = a.d.db.Commit(ctx, key, st); err != nil {
+				t.Fatal(err)
+			}
+			ref := store.Ref{Engine: key.Engine, NativeID: key.NativeID}
+			before, last, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dirty, err := a.d.db.Dirty(ctx)
+			if err != nil || len(dirty) != 1 {
+				t.Fatalf("dirty = %+v, %v", dirty, err)
+			}
+			if err = a.d.db.Uploaded(ctx, dirty[0], last, true); err != nil {
+				t.Fatal(err)
+			}
+			a.sync()
+			row, err := a.d.db.GetSession(ctx, ref)
+			if err != nil || row.ParentThreadID != tc.parent || row.AgentPath != tc.path || row.Parent != "" || row.CWD != st.Meta.CWD || row.Title != st.Meta.Title || row.Model != st.Meta.Model {
+				t.Fatalf("row = %+v, %v", row, err)
+			}
+			progress, err := a.d.db.Progress(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			have := progress[key]
+			if have.Offset != st.Offset || have.Size != st.Size || !have.ModTime.Equal(st.ModTime) || have.Meta.CodexMetadataVersion != engine.CodexMetadataVersion || have.Meta.InitialCWD != "/header-cwd" {
+				t.Fatalf("progress = %+v", have)
+			}
+			after, afterLast, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+			if err != nil || !reflect.DeepEqual(before, after) || last != afterLast {
+				t.Fatalf("events changed: before=%+v after=%+v last=%d/%d err=%v", before, after, last, afterLast, err)
+			}
+			dirty, err = a.d.db.Dirty(ctx)
+			if err != nil || len(dirty) != 1 || dirty[0].Uploaded != last || dirty[0].Row.ParentThreadID != tc.parent {
+				t.Fatalf("upload progress = %+v, %v", dirty, err)
+			}
+			generation := dirty[0].Gen
+			a.sync()
+			dirty, err = a.d.db.Dirty(ctx)
+			if err != nil || len(dirty) != 1 || dirty[0].Gen != generation {
+				t.Fatalf("header refreshed again: %+v, %v", dirty, err)
+			}
+		})
+	}
+}
+
+func TestCodexProjectChangesWithoutReplayingRollout(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	ctx := context.Background()
+	root := a.cfg.Collect.Dirs["codex"]
+	if err := os.MkdirAll(filepath.Join(root, "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	id := "019a0000-0000-7000-8000-000000000010"
+	path := filepath.Join(root, "sessions", "rollout-"+id+".jsonl")
+	body := `{"type":"session_meta","payload":{"cwd":"/initial","parent_thread_id":"parent","agent_path":"/root/child"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := sql.Open("sqlite", "file:"+filepath.Join(root, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer native.Close()
+	for _, statement := range []string{
+		`CREATE TABLE projects (id TEXT PRIMARY KEY,name TEXT)`,
+		`CREATE TABLE project_roots (project_id TEXT,position INTEGER,path TEXT)`,
+		`CREATE TABLE threads (id TEXT PRIMARY KEY,project_id TEXT)`,
+		`INSERT INTO projects VALUES ('first','First'),('second','Second')`,
+		`INSERT INTO project_roots VALUES ('first',0,'/first'),('second',0,'/second')`,
+		`INSERT INTO threads VALUES ('` + id + `','first')`,
+	} {
+		if _, err = native.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := local.Key{Engine: "codex", NativeID: id}
+	st := local.Step{Path: path, Offset: int64(len(body)), Size: info.Size(), ModTime: info.ModTime(), Updated: info.ModTime(), Complete: true,
+		Meta:   engine.SessionMeta{CWD: "/worktree/execution", Title: "Saved", CodexMetadataVersion: 1, ParentThreadID: "parent", AgentPath: "/root/child", UsageTotal: true, UsageTotalLast: engine.TokenUsage{Input: 123}},
+		Events: []store.Event{{Event: engine.Event{Type: engine.TypeUser, Text: "saved event"}}},
+	}
+	if err = a.d.db.Commit(ctx, key, st); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.Ref{Engine: key.Engine, NativeID: key.NativeID}
+	before, last, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProject := func(project, name, path string) {
+		t.Helper()
+		a.sync()
+		progress, err := a.d.db.Progress(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		have := progress[key]
+		if have.Meta.ProjectID != project || have.Meta.ProjectName != name || have.Meta.ProjectPath != path || have.Meta.CWD != st.Meta.CWD || have.Meta.InitialCWD != "/initial" || have.Meta.ParentThreadID != "parent" || have.Meta.AgentPath != "/root/child" || have.Meta.UsageTotalLast.Input != 123 || have.Offset != st.Offset || have.Size != st.Size {
+			t.Fatalf("project refresh changed execution state: %+v", have)
+		}
+		after, afterLast, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+		if err != nil || !reflect.DeepEqual(before, after) || last != afterLast {
+			t.Fatalf("project refresh replayed events: %+v %v", after, err)
+		}
+	}
+	assertProject("first", "First", "/first")
+	if _, err = native.Exec(`UPDATE projects SET name='Renamed' WHERE id='first'`); err != nil {
+		t.Fatal(err)
+	}
+	assertProject("first", "Renamed", "/first")
+	if _, err = native.Exec(`UPDATE threads SET project_id='second' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	assertProject("second", "Second", "/second")
+	if _, err = native.Exec(`UPDATE threads SET project_id=NULL WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"projectless-thread-ids": []string{id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, ".codex-global-state.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	assertProject("", "", "")
 }

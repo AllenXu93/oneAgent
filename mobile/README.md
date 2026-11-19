@@ -10,6 +10,28 @@ npm install
 npx expo start --ios     # Expo Go in the simulator
 ```
 
+## 会话层级与项目归属
+
+子 Agent 根据机器、引擎和原生线程 ID 归到主会话下面，默认折叠。
+点击箭头展开子 Agent，点击会话正文进入对话，两种操作互不影响。
+普通分叉会话独立显示；父会话尚未同步或关系异常时，会话仍可访问。
+
+原生项目按 Codex 提供的项目身份与根目录分组，并保留目录层级；
+worktree 会话跟随原项目显示，实际会话操作继续使用它自己的执行目录。
+关注、目录、工作空间视图均保留父子关系；搜索或只看活跃、未读时，
+会临时展开命中会话的祖先，清除筛选后恢复原来的折叠状态。
+旧网关缺少这些字段时，仍按原有目录和工作空间显示。
+
+```bash
+npm test                # Node 内置测试，建议使用 Node 24
+npm run typecheck
+npm run lint
+```
+
+`npm run web` 使用 Expo SDK 对应的 `react-native-web` 预览这些交互。
+`npx expo export --platform all` 可检查 iOS、Android 和 Web 导出；
+原生导出产物是 Hermes 字节码，不等于已签名安装包，真机运行仍需原生构建。
+
 The app opens on Settings until a gateway address and token are entered. The
 default address is `https://gateway.example.invalid:8443`; the token is one of the
 `[gateway.tokens]` secrets with `control = true`.
@@ -66,8 +88,10 @@ palette (light and dark), no extra tabs.
 
 - List loads the newest 200 sessions; keyset pagination and server-side search
   are designed but not in the gateway yet.
-- The list filters titles, working directories and workspaces on the device.
-- The workspace view groups by `workspace_id`. A machine only reports that ID
+- The list filters titles, agent paths, native projects, working directories and
+  workspaces on the device.
+- Native Codex projects take precedence; other sessions in the workspace view
+  group by `workspace_id`. A machine only reports that ID
   after its daemon has updated its workspace registry; older rows fall back to
   the local workspace name until the next collection.
 - Commands are still synchronous behind the gateway's 30-second window; long

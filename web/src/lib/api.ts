@@ -11,6 +11,11 @@ export interface Session extends Ref {
   address: string
   cwd: string
   parent?: string
+  parent_thread_id?: string
+  agent_path?: string
+  project_id?: string
+  project_name?: string
+  project_path?: string
   workspace?: string
   title?: string
   started_at?: string
