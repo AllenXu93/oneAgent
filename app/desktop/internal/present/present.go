@@ -23,6 +23,7 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 		Session: s,
 		Cost:    cost.Sum(events, s.Model),
 		Raw:     raw(events),
+		Actions: engine.PendingActions(events),
 	}
 	if len(events) == 0 {
 		return d

@@ -41,7 +41,10 @@ function RootNavigator() {
         }}
       >
         <Stack.Screen name="index" />
-        <Stack.Screen name="session" />
+        <Stack.Screen name="session" getId={({ params }) => {
+          if (!params?.machine || !params.engine || !params.native_id) return undefined
+          return JSON.stringify([params.machine, params.engine, params.native_id, params.turn_id ?? ''])
+        }} />
         <Stack.Screen
           name="new"
           options={{ presentation: 'modal', animation: 'slide_from_bottom' }}

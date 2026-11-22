@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS conversation_native (
 	engine TEXT NOT NULL,
 	native_id TEXT NOT NULL,
 	conversation TEXT NOT NULL,
+	source_generation INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (engine, native_id, conversation)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS conversation_sources (
@@ -66,6 +68,11 @@ func (s *Store) CollectedEvents(ctx context.Context, ref store.Ref) ([]store.Eve
 			return nil, 0, err
 		}
 		event.Event.Type = engine.NormalizeType(event.Event.Type)
+		source := ref
+		if source.Machine == "" {
+			source.Machine = s.machine
+		}
+		event.Event.MessageID = store.NativeMessageIdentity(source, event.Offset, event.Index)
 		events = append(events, event)
 		cursor = seq
 	}
@@ -83,17 +90,28 @@ var ErrConversationChanged = errors.New("collected transcript changed during rec
 func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, nativeTip int64, events []ConversationEvent) error {
 	events = canonicalConversation(events)
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		var generation int64
+		replace := false
 		if ref.NativeID != "" {
-			var tip int64
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events
-				WHERE engine = ? AND native_id = ?`, ref.Engine, ref.NativeID).Scan(&tip); err != nil {
+			var tip, previousGeneration int64
+			if err := tx.QueryRowContext(ctx, `SELECT
+				COALESCE((SELECT MAX(seq) FROM events WHERE engine = ?1 AND native_id = ?2), 0),
+				COALESCE((SELECT source_generation FROM sessions WHERE engine = ?1 AND native_id = ?2), 0)`,
+				ref.Engine, ref.NativeID).Scan(&tip, &generation); err != nil {
 				return err
 			}
 			if tip != nativeTip {
 				return ErrConversationChanged
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_native (engine, native_id, conversation)
-				VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, ref.Engine, ref.NativeID, id); err != nil {
+			err := tx.QueryRowContext(ctx, `SELECT source_generation FROM conversation_native
+				WHERE engine = ? AND native_id = ? AND conversation = ?`, ref.Engine, ref.NativeID, id).Scan(&previousGeneration)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			replace = err == nil && previousGeneration != generation
+			if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_native (engine, native_id, conversation, source_generation)
+				VALUES (?, ?, ?, ?) ON CONFLICT (engine, native_id, conversation) DO UPDATE SET source_generation = excluded.source_generation
+				WHERE source_generation <> excluded.source_generation`, ref.Engine, ref.NativeID, id, generation); err != nil {
 				return err
 			}
 		}
@@ -123,17 +141,22 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 		// new line. Read the stored payloads once and write only what changed,
 		// instead of issuing one UPDATE per event in the transaction.
 		stored := make(map[string]string, len(previous))
-		eventRows, err := tx.QueryContext(ctx, `SELECT identity, event FROM conversation_events WHERE conversation = ?`, id)
+		cursors := make(map[string]int64)
+		eventRows, err := tx.QueryContext(ctx, `SELECT seq, identity, event FROM conversation_events WHERE conversation = ?`, id)
 		if err != nil {
 			return err
 		}
 		for eventRows.Next() {
 			var identity, payload string
-			if err = eventRows.Scan(&identity, &payload); err != nil {
+			var cursor int64
+			if err = eventRows.Scan(&cursor, &identity, &payload); err != nil {
 				_ = eventRows.Close()
 				return err
 			}
 			stored[identity] = payload
+			if replace {
+				cursors[identity] = cursor
+			}
 		}
 		err = eventRows.Err()
 		_ = eventRows.Close()
@@ -141,22 +164,45 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			return err
 		}
 		var links []store.CompletionLink
-		revised := false
+		revised, reorder := replace, false
+		var lastCursor int64
 		visible := make(map[string]bool, len(events))
 		for _, item := range events {
 			identity := ""
 			for _, source := range item.Sources {
-				if existing := sources[source]; existing != "" {
+				if existing := sources[source]; existing != "" && !visible[existing] {
 					identity = existing
 					break
 				}
+			}
+			// Preserve the common prefix cursors. A new or reordered event
+			// reserves a fresh cursor for the remainder of a replacement.
+			messageKey := identity
+			if replace && (reorder || cursors[identity] <= lastCursor) {
+				reorder = true
+				identity = ""
+			}
+			lastCursor = cursors[identity]
+			if identity == "" {
+				identity = item.Sources[0]
+				if replace {
+					identity = fmt.Sprintf("generation/%d/%s", generation, identity)
+				}
+				if visible[identity] {
+					identity += "/split"
+				}
+			}
+			if messageKey == "" {
+				messageKey = identity
+			}
+			if item.Event.MessageID == "" {
+				item.Event.MessageID = store.MessageIdentity(s.machine + "/" + messageKey)
 			}
 			payload, err := json.Marshal(item.Event)
 			if err != nil {
 				return err
 			}
-			if identity == "" {
-				identity = item.Sources[0]
+			if _, exists := stored[identity]; !exists {
 				if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_events (conversation, identity, event)
 					VALUES (?, ?, ?)`, id, identity, string(payload)); err != nil {
 					return err

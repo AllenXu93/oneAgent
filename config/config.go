@@ -19,7 +19,10 @@ type Config struct {
 	// ONEAGENT_BIN_<ENGINE> overrides an entry. Loading the file does not apply it:
 	// session.NewManager hands it to engine.SetBinOverrides, and a host that only uses
 	// the engine or clis packages calls that itself once at startup.
-	Bin      map[string]string `toml:"bin"`
+	Bin   map[string]string `toml:"bin"`
+	Codex struct {
+		Interactive bool `toml:"interactive"`
+	} `toml:"codex"`
 	Database struct {
 		URL string `toml:"url"`
 	} `toml:"database"`
@@ -34,7 +37,9 @@ type Config struct {
 	} `toml:"collect"`
 	Remote struct {
 		// AcceptCommands lets anyone with database access start agents here.
-		AcceptCommands bool `toml:"accept_commands"`
+		AcceptCommands    bool `toml:"accept_commands"`
+		GitHubReviews     bool `toml:"github_reviews"`
+		GitHubReviewWrite bool `toml:"github_review_write"`
 		// Enabled turns the gateway connection off while keeping URL and Token,
 		// so the desktop can switch remote mode back on without the token again.
 		// Nil means on when URL is set, so an older config keeps working.
@@ -53,15 +58,26 @@ type Config struct {
 	// lets a machine sync without direct Postgres access; when both are set,
 	// Upload wins for the daemon.
 	Upload Upload `toml:"upload"`
+	// LiveDrafts optionally connects to a gateway for in-progress replies
+	// when collected sessions are uploaded directly to Postgres.
+	LiveDrafts Upload `toml:"live_drafts"`
 }
 
-// Upload is the gateway a daemon uploads to.
+// Upload holds the ingest credentials a daemon uses to connect to a gateway.
 type Upload struct {
 	URL   string `toml:"url"`
 	Token string `toml:"token"`
 	// CA is an extra PEM certificate to trust, for a gateway with a self-signed
 	// certificate. The system roots still apply.
 	CA string `toml:"ca"`
+}
+
+// DraftIngest returns the gateway connection for temporary worker output.
+func (c Config) DraftIngest() Upload {
+	if c.LiveDrafts.URL != "" {
+		return c.LiveDrafts
+	}
+	return c.Upload
 }
 
 // Gateway is the mobile gateway's configuration. Mode is "tailnet" (bound to a
@@ -175,6 +191,7 @@ func Load(path string) (Config, error) {
 	cfg.Gateway.TLSCert = expand(cfg.Gateway.TLSCert, home)
 	cfg.Gateway.TLSKey = expand(cfg.Gateway.TLSKey, home)
 	cfg.Upload.CA = expand(cfg.Upload.CA, home)
+	cfg.LiveDrafts.CA = expand(cfg.LiveDrafts.CA, home)
 	cfg.Remote.CA = expand(cfg.Remote.CA, home)
 	return cfg, nil
 }

@@ -14,6 +14,14 @@ import (
 
 type agySessions struct{ plainFiles }
 
+func (agySessions) WatchPlan() SessionWatchPlan {
+	return SessionWatchPlan{
+		Trees:       []string{"brain"},
+		Transcripts: []string{"brain/*/.system_generated/logs/transcript.jsonl"},
+		Sidecars:    []string{"conversation_summaries.db", "conversation_summaries.db-wal", "history.jsonl", "cache/last_conversations.json"},
+	}
+}
+
 func (agySessions) DefaultRoot() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".gemini", "antigravity-cli")
@@ -26,21 +34,27 @@ func (agySessions) Discover(root string) ([]SessionFile, error) {
 	if err != nil {
 		return nil, nil
 	}
-	summaries := agySummaries(root)
-	workspaces := agyWorkspaces(root, summaries)
 	var files []SessionFile
 	for _, entry := range entries {
 		path := filepath.Join(root, "brain", entry.Name(), ".system_generated", "logs", "transcript.jsonl")
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		id := entry.Name()
-		summary := summaries[id]
-		files = append(files, SessionFile{
-			NativeID: id, Path: path, CWD: workspaces[id], Title: summary.title, State: summary.state,
-		})
+		files = append(files, SessionFile{NativeID: entry.Name(), Path: path})
 	}
+	agySessions{}.RefreshMetadata(root, files)
 	return files, nil
+}
+
+func (agySessions) RefreshMetadata(root string, files []SessionFile) {
+	summaries := agySummaries(root)
+	workspaces := agyWorkspaces(root, summaries)
+	for i := range files {
+		id := files[i].NativeID
+		files[i].CWD = workspaces[id]
+		files[i].Title = summaries[id].title
+		files[i].State = summaries[id].state
+	}
 }
 
 // agySummary is what agy's summaries database says about a conversation: the name it

@@ -60,6 +60,7 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS workspace_id text NOT NULL DEFAULT
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS parent text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS parent_thread_id text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS sessions_children ON sessions (machine, engine, parent_thread_id, updated_at DESC) WHERE parent_thread_id <> '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_path text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_name text NOT NULL DEFAULT '';
@@ -170,7 +171,7 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = pool.Exec(ctx, schema+completionSchema+turnResultSchema); err != nil {
+	if _, err = pool.Exec(ctx, schema+completionSchema+turnResultSchema+scheduleSchema+shareSchema); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -635,9 +636,12 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 	if q.Managed {
 		where += ` AND managed_id IS NOT NULL`
 	}
-	if q.Archived {
+	switch {
+	case q.ParentThreadID != "":
+		where += ` AND parent_thread_id = ` + arg(q.ParentThreadID)
+	case q.Archived:
 		where += ` AND archived`
-	} else {
+	default:
 		where += ` AND NOT archived`
 	}
 	if q.Active {
@@ -755,6 +759,14 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	return session, err
 }
 
+func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int64) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM events WHERE id = $1 AND machine = $2 AND engine = $3 AND native_id = $4
+	)`, cursor, ref.Machine, ref.Engine, ref.NativeID).Scan(&exists)
+	return exists, err
+}
+
 // ReadEvents returns events after a cursor, or only the last tail of them, in order,
 // and the cursor to continue from.
 func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
@@ -764,7 +776,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		limit = "ORDER BY id DESC LIMIT $5"
 		args = append(args, tail)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, parts FROM events
+	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, parts, file_offset, idx FROM events
 		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id > $4 `+limit, args...)
 	if err != nil {
 		return nil, after, err
@@ -778,11 +790,13 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		var e engine.Event
 		var input string
 		var model string
+		var offset int64
+		var index int
 		var inTokens, outTokens, cacheRead, cacheWrite int64
 		if err = rows.Scan(&id, &at, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
 			&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
 			&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
-			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID, &e.Parts); err != nil {
+			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID, &e.Parts, &offset, &index); err != nil {
 			return nil, after, err
 		}
 		if at != nil {
@@ -795,6 +809,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		if inTokens > 0 || outTokens > 0 || cacheRead > 0 || cacheWrite > 0 {
 			e.Usage = &engine.TokenUsage{Model: model, Input: inTokens, Output: outTokens, CacheRead: cacheRead, CacheWrite: cacheWrite}
 		}
+		e.MessageID = store.NativeMessageIdentity(ref, offset, index)
 		events = append(events, e)
 		if id > next {
 			next = id

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,8 @@ import (
 
 // FileName is the database's name inside the state directory.
 const FileName = "oneagent.db"
+
+var ErrSessionNotCollected = errors.New("session is not available in the local store")
 
 // A row of sessions with an empty cwd is a placeholder: the host or the daemon knows
 // the session, but its file has not been read far enough to say where it ran. Readers
@@ -40,6 +43,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 	size         INTEGER NOT NULL DEFAULT 0,
 	mtime        INTEGER NOT NULL DEFAULT 0,
 	read_offset  INTEGER NOT NULL DEFAULT 0,
+	source_stamp BLOB NOT NULL DEFAULT X'',
+	source_missing INTEGER NOT NULL DEFAULT 0,
+	source_generation INTEGER NOT NULL DEFAULT 0,
 	meta         TEXT NOT NULL DEFAULT '{}',
 	excluded     INTEGER NOT NULL DEFAULT 0,
 	cwd          TEXT NOT NULL DEFAULT '',
@@ -131,7 +137,7 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	if err = execSchema(db, schema+conversationSchema+conversationMediaSchema+workerArchiveSchema+completionSchema+clientCacheSchema+turnResultSchema); err != nil {
+	if err = execSchema(db, schema+conversationSchema+conversationMediaSchema+workerArchiveSchema+completionSchema+clientCacheSchema+turnResultSchema+sendReceiptSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -149,6 +155,20 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
 	if err = ensureColumn(db, "sessions", "parent", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	for _, column := range [][2]string{
+		{"source_stamp", "BLOB NOT NULL DEFAULT X''"},
+		{"source_missing", "INTEGER NOT NULL DEFAULT 0"},
+		{"source_generation", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err = ensureColumn(db, "sessions", column[0], column[1]); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open local store %s: %w", path, err)
+		}
+	}
+	if err = ensureColumn(db, "conversation_native", "source_generation", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -285,9 +305,12 @@ type Progress struct {
 	Size    int64
 	ModTime time.Time
 	// Offset is where reading goes on, in the file's decompressed bytes.
-	Offset   int64
-	Meta     engine.SessionMeta
-	Excluded bool
+	Offset     int64
+	Meta       engine.SessionMeta
+	Excluded   bool
+	Stamp      []byte
+	Missing    bool
+	Generation int64
 	// Workspace and WorkspaceID are what the row recorded, so a changed
 	// registry can be noticed even when the file itself did not change.
 	Workspace   string
@@ -296,7 +319,7 @@ type Progress struct {
 
 // Progress returns what is known of every session file, in one query.
 func (s *Store) Progress(ctx context.Context) (map[Key]Progress, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT engine, native_id, path, size, mtime, read_offset, meta, excluded, workspace, workspace_id FROM sessions WHERE path <> ''`)
+	rows, err := s.db.QueryContext(ctx, `SELECT engine, native_id, path, size, mtime, read_offset, meta, excluded, workspace, workspace_id, source_stamp, source_missing, source_generation FROM sessions WHERE path <> ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +330,7 @@ func (s *Store) Progress(ctx context.Context) (map[Key]Progress, error) {
 		var p Progress
 		var mtime int64
 		var meta string
-		if err = rows.Scan(&key.Engine, &key.NativeID, &p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded, &p.Workspace, &p.WorkspaceID); err != nil {
+		if err = rows.Scan(&key.Engine, &key.NativeID, &p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded, &p.Workspace, &p.WorkspaceID, &p.Stamp, &p.Missing, &p.Generation); err != nil {
 			return nil, err
 		}
 		p.ModTime = fromNano(mtime)
@@ -325,9 +348,9 @@ func (s *Store) ProgressOf(ctx context.Context, key Key) (Progress, bool, error)
 	var p Progress
 	var mtime int64
 	var meta string
-	err := s.db.QueryRowContext(ctx, `SELECT path, size, mtime, read_offset, meta, excluded, workspace, workspace_id
+	err := s.db.QueryRowContext(ctx, `SELECT path, size, mtime, read_offset, meta, excluded, workspace, workspace_id, source_stamp, source_missing, source_generation
 		FROM sessions WHERE engine=? AND native_id=? AND path <> ''`, key.Engine, key.NativeID).
-		Scan(&p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded, &p.Workspace, &p.WorkspaceID)
+		Scan(&p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded, &p.Workspace, &p.WorkspaceID, &p.Stamp, &p.Missing, &p.Generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, false, nil
 	}
@@ -339,6 +362,48 @@ func (s *Store) ProgressOf(ctx context.Context, key Key) (Progress, bool, error)
 		return p, false, fmt.Errorf("meta of session %s:%s: %w", key.Engine, key.NativeID, err)
 	}
 	return p, true, nil
+}
+
+// SaveNativeStamp upgrades a checkpoint without dirtying a session's summary.
+func (s *Store) SaveNativeStamp(ctx context.Context, key Key, stamp []byte) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET source_stamp = ?, source_missing = 0 WHERE engine = ? AND native_id = ?`, stamp, key.Engine, key.NativeID)
+	return err
+}
+
+// MarkMissingNativeSource retains collected history when its file disappears.
+func (s *Store) MarkMissingNativeSource(ctx context.Context, key Key) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET source_missing = 1 WHERE engine = ? AND native_id = ? AND path <> '' AND source_missing = 0`, key.Engine, key.NativeID)
+	return err
+}
+
+// MarkMissingNativeSources also covers files removed while the daemon was stopped.
+func (s *Store) MarkMissingNativeSources(ctx context.Context, engine string, active map[Key]bool) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT native_id FROM sessions WHERE engine = ? AND path <> '' AND source_missing = 0`, engine)
+	if err != nil {
+		return err
+	}
+	var missing []Key
+	for rows.Next() {
+		key := Key{Engine: engine}
+		if err = rows.Scan(&key.NativeID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if !active[key] {
+			missing = append(missing, key)
+		}
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, key := range missing {
+		if err := s.MarkMissingNativeSource(ctx, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Step is one batch of a file: the events read, and where reading has got to. The
@@ -363,65 +428,102 @@ type Step struct {
 	Complete bool
 	Size     int64
 	ModTime  time.Time
+	Stamp    []byte
 }
 
 // Commit writes a step.
 func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
+	return s.tx(ctx, func(tx *sql.Tx) error { return commitStep(ctx, tx, key, step) })
+}
+
+func commitStep(ctx context.Context, tx *sql.Tx, key Key, step Step) error {
 	meta, err := json.Marshal(step.Meta)
 	if err != nil {
 		return err
 	}
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, parent, title, model, effort, state, started, updated, row_dirty, workspace, workspace_id)
-			VALUES (?1, ?2, ?3, CASE WHEN ?16 THEN ?4 ELSE 0 END, CASE WHEN ?16 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?17, ?18)
+	_, err = tx.ExecContext(ctx, `
+			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, parent, title, model, effort, state, started, updated, row_dirty, workspace, workspace_id, source_stamp, source_missing)
+			VALUES (?1, ?2, ?3, CASE WHEN ?16 THEN ?4 ELSE 0 END, CASE WHEN ?16 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?17, ?18, COALESCE(?19, X''), 0)
 			ON CONFLICT (engine, native_id) DO UPDATE SET
 				path = excluded.path, read_offset = excluded.read_offset, meta = excluded.meta, excluded = 0,
+				source_stamp = excluded.source_stamp, source_missing = 0,
 				size = CASE WHEN ?16 THEN excluded.size ELSE sessions.size END,
 				mtime = CASE WHEN ?16 THEN excluded.mtime ELSE sessions.mtime END,
 				cwd = excluded.cwd, parent = excluded.parent, workspace = excluded.workspace, workspace_id = excluded.workspace_id, title = excluded.title,
 				model = excluded.model, effort = excluded.effort,
 				state = excluded.state, started = excluded.started, updated = excluded.updated,
 				row_dirty = sessions.row_dirty + 1`,
-			key.Engine, key.NativeID, step.Path, step.Size, nano(step.ModTime), step.Offset, string(meta),
-			step.Meta.CWD, step.Parent, step.Meta.Title, step.Meta.Model, step.Meta.Effort, step.Meta.State,
-			nano(step.Meta.Started), nano(step.Updated), step.Complete, step.Workspace, step.WorkspaceID)
-		if err != nil {
-			return err
-		}
-		if len(step.Events) == 0 {
-			return nil
-		}
-		insert, err := tx.PrepareContext(ctx, `
+		key.Engine, key.NativeID, step.Path, step.Size, nano(step.ModTime), step.Offset, string(meta),
+		step.Meta.CWD, step.Parent, step.Meta.Title, step.Meta.Model, step.Meta.Effort, step.Meta.State,
+		nano(step.Meta.Started), nano(step.Updated), step.Complete, step.Workspace, step.WorkspaceID, step.Stamp)
+	if err != nil {
+		return err
+	}
+	if len(step.Events) == 0 {
+		return nil
+	}
+	insert, err := tx.PrepareContext(ctx, `
 			INSERT INTO events (engine, native_id, file_offset, idx, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
-		if err != nil {
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for _, event := range step.Events {
+		e := event.Event
+		var usageModel string
+		var inTokens, outTokens, cacheRead, cacheWrite int64
+		if e.Usage != nil {
+			usageModel, inTokens, outTokens, cacheRead, cacheWrite = e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite
+		}
+		if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time),
+			e.Turn, e.TurnID, e.Type, e.Text, e.Tool, e.CallID, e.Kind, e.Command, e.Path, e.Pattern,
+			e.OldText, e.NewText, e.StreamID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
+			usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID, e.NativeMessageID); err != nil {
 			return err
 		}
-		defer insert.Close()
-		for _, event := range step.Events {
-			e := event.Event
-			var usageModel string
-			var inTokens, outTokens, cacheRead, cacheWrite int64
-			if e.Usage != nil {
-				usageModel, inTokens, outTokens, cacheRead, cacheWrite = e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite
+	}
+	return nil
+}
+
+// CommitReplacement atomically switches the native history. Parsing is done
+// before taking the write lock; next reads the staged batches until io.EOF.
+func (s *Store) CommitReplacement(ctx context.Context, key Key, next func() (Step, error)) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := forget(ctx, tx, key, false); err != nil {
+			return err
+		}
+		if err := resetNativeMedia(ctx, tx, key); err != nil {
+			return err
+		}
+		for {
+			step, err := next()
+			if errors.Is(err, io.EOF) {
+				return nil
 			}
-			if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time),
-				e.Turn, e.TurnID, e.Type, e.Text, e.Tool, e.CallID, e.Kind, e.Command, e.Path, e.Pattern,
-				e.OldText, e.NewText, e.StreamID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
-				usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID, e.NativeMessageID); err != nil {
+			if err != nil {
+				return err
+			}
+			if err = commitStep(ctx, tx, key, step); err != nil {
 				return err
 			}
 		}
-		return nil
 	})
+}
+
+func resetNativeMedia(ctx context.Context, tx *sql.Tx, key Key) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_media WHERE ref = ?`, key.Engine+":"+key.NativeID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET source_generation = source_generation + 1 WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID)
+	return err
 }
 
 // forget deletes a session's events and, when the session was ever stored, queues the
 // same deletion for the Sink. A session that never got past a placeholder cannot have
 // reached it.
-func forget(ctx context.Context, tx *sql.Tx, key Key) error {
+func forget(ctx context.Context, tx *sql.Tx, key Key, clearConversation bool) error {
 	var stored bool
 	err := tx.QueryRowContext(ctx, `SELECT cwd <> '' FROM sessions WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID).Scan(&stored)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -430,8 +532,10 @@ func forget(ctx context.Context, tx *sql.Tx, key Key) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM events WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID); err != nil {
 		return err
 	}
-	if err = clearCollectedConversation(ctx, tx, key); err != nil {
-		return err
+	if clearConversation {
+		if err = clearCollectedConversation(ctx, tx, key); err != nil {
+			return err
+		}
 	}
 	if stored {
 		return queueDelete(ctx, tx, key)
@@ -454,11 +558,14 @@ func queueDelete(ctx context.Context, tx *sql.Tx, key Key) error {
 // is told to drop them, and the file is read again from the start.
 func (s *Store) Replace(ctx context.Context, key Key) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := forget(ctx, tx, key); err != nil {
+		if err := forget(ctx, tx, key, true); err != nil {
+			return err
+		}
+		if err := resetNativeMedia(ctx, tx, key); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
-			UPDATE sessions SET read_offset = 0, size = 0, mtime = 0, meta = '{}', excluded = 0, row_dirty = row_dirty + 1
+			UPDATE sessions SET read_offset = 0, size = 0, mtime = 0, meta = '{}', excluded = 0, source_stamp = X'', source_missing = 0, row_dirty = row_dirty + 1
 			WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID)
 		return err
 	})
@@ -472,14 +579,17 @@ func (s *Store) Exclude(ctx context.Context, key Key, p Progress) error {
 		return err
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := forget(ctx, tx, key); err != nil {
+		if err := forget(ctx, tx, key, true); err != nil {
+			return err
+		}
+		if err := resetNativeMedia(ctx, tx, key); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO sessions (engine, native_id, path, size, mtime, meta, excluded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
 			ON CONFLICT (engine, native_id) DO UPDATE SET
 				path = excluded.path, size = excluded.size, mtime = excluded.mtime, meta = excluded.meta, excluded = 1,
-				read_offset = 0, cwd = '', title = '', model = '', effort = '', state = '', started = 0, row_dirty = 0`,
+				read_offset = 0, cwd = '', title = '', model = '', effort = '', state = '', started = 0, row_dirty = 0, source_stamp = X'', source_missing = 0`,
 			key.Engine, key.NativeID, p.Path, p.Size, nano(p.ModTime), string(meta))
 		return err
 	})
@@ -646,7 +756,7 @@ func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, e
 	row, err := s.scan(s.db.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions
 		WHERE excluded = 0 AND cwd <> '' AND engine = ? AND native_id = ?`, ref.Engine, ref.NativeID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return row, fmt.Errorf("no session %s:%s in the local store", ref.Engine, ref.NativeID)
+		return row, fmt.Errorf("%s:%s: %w", ref.Engine, ref.NativeID, ErrSessionNotCollected)
 	}
 	return withStatus(row), err
 }
@@ -677,6 +787,9 @@ func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 // ReadEvents returns events after a cursor, or only the last tail of them, in order,
 // and the cursor to continue from.
 func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
+	if ref.Machine == "" {
+		ref.Machine = s.machine
+	}
 	query := `SELECT ` + eventColumns + ` FROM events WHERE engine = ? AND native_id = ? AND seq > ? ORDER BY seq`
 	args := []any{ref.Engine, ref.NativeID, after}
 	if tail > 0 {
@@ -695,6 +808,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		if err != nil {
 			return nil, after, err
 		}
+		event.Event.MessageID = store.NativeMessageIdentity(ref, event.Offset, event.Index)
 		events = append(events, event.Event)
 		next = max(next, seq)
 	}

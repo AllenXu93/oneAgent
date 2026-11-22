@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -345,7 +346,8 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 		return nil, 0, err
 	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
-		return (q.Active && !row.IsActive()) || (q.Archived != row.Archived) || (q.Managed && row.ManagedID == "") ||
+		return (q.Active && !row.IsActive()) || (q.ParentThreadID == "" && q.Archived != row.Archived) ||
+			(q.ParentThreadID != "" && row.ParentThreadID != q.ParentThreadID) || (q.Managed && row.ManagedID == "") ||
 			(q.Engine != "" && row.Engine != q.Engine) || !store.UnderDir(row.CWD, q.CWD) ||
 			(q.Workspace != "" && row.Workspace != q.Workspace) ||
 			(q.WorkspaceID != "" && row.WorkspaceID != q.WorkspaceID)
@@ -367,6 +369,12 @@ func (s *Store) GetSession(_ context.Context, ref store.Ref) (store.Session, err
 	return withStatus(row), nil
 }
 
+func (s *Store) EventCursorExists(_ context.Context, ref store.Ref, cursor int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cursor > 0 && cursor <= int64(len(s.events)) && s.events[cursor-1].ref == ref, nil
+}
+
 func (s *Store) ReadEvents(_ context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,7 +382,9 @@ func (s *Store) ReadEvents(_ context.Context, ref store.Ref, after int64, tail i
 	next := after
 	for _, e := range s.events {
 		if e.ref == ref && e.id > after {
-			events = append(events, e.event)
+			ev := e.event
+			ev.MessageID = store.NativeMessageIdentity(ref, e.offset, e.index)
+			events = append(events, ev)
 			next = max(next, e.id)
 		}
 	}
@@ -394,8 +404,28 @@ func (s *Store) Enqueue(_ context.Context, machine string, payload any) (int64, 
 	if c, ok := payload.(store.Command); ok && c.RequestKey != "" {
 		key := machine + "\x00" + c.RequestKey
 		if id, exists := s.requests[key]; exists {
-			if !bytes.Equal(data, s.commands[id-1].payload) {
-				return 0, store.ErrRequestConflict
+			previous := s.commands[id-1].payload
+			if !bytes.Equal(data, previous) {
+				if c.RequestDigest == "" {
+					return 0, store.ErrRequestConflict
+				}
+				var first store.Command
+				if err := json.Unmarshal(previous, &first); err != nil {
+					return 0, err
+				}
+				if first.RequestDigest == "" {
+					// Requests already recorded before digests only support an exact replay.
+					c.RequestDigest = ""
+					legacy, err := json.Marshal(c)
+					if err != nil {
+						return 0, err
+					}
+					if !bytes.Equal(previous, legacy) {
+						return 0, store.ErrRequestConflict
+					}
+				} else if first.RequestDigest != c.RequestDigest || !reflect.DeepEqual(sendContent(first), sendContent(c)) {
+					return 0, store.ErrRequestConflict
+				}
 			}
 			return id, nil
 		}
@@ -466,4 +496,38 @@ func (s *Store) SearchSessions(_ context.Context, opts store.SearchOptions) ([]s
 		out = out[:opts.Limit]
 	}
 	return out, nil
+}
+
+// sendContent keeps caller data while removing routing details that can change
+// when the same native conversation is adopted or its daemon is updated.
+func sendContent(c store.Command) store.Command {
+	if c.Prompt != "" {
+		c.Text = c.Prompt
+	}
+	c.Kind, c.ID, c.CWD, c.Resume, c.Prompt, c.TurnID = "", "", "", "", "", ""
+	c.Queue, c.Version = false, 0
+	if len(c.Images) == 0 {
+		c.Images = nil
+	}
+	if len(c.AttachmentIDs) == 0 {
+		c.AttachmentIDs = nil
+	}
+	return c
+}
+
+func (s *Store) CommandReceipt(_ context.Context, ref store.Ref, key string) (store.SendReceipt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.requests[ref.Machine+"\x00"+key]; ok {
+		c := s.commands[id-1]
+		var command store.Command
+		if err := json.Unmarshal(c.payload, &command); err != nil {
+			return store.SendReceipt{}, err
+		}
+		if command.Engine == ref.Engine && command.NativeID == ref.NativeID &&
+			(command.Kind == "send_message" || command.Kind == "send_attachment" || command.Kind == "send" || command.Kind == "run") {
+			return store.CommandSendReceipt(c.output, c.failure, c.done), nil
+		}
+	}
+	return store.SendReceipt{State: store.SendUnknown}, nil
 }

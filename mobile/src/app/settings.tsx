@@ -334,6 +334,10 @@ function SignedIn({
 
       {scope ? <FleetPanels key={scope} gateway={gateway} token={token} /> : null}
 
+      <Section title="自动化">
+        <Row label="定时任务" value="" onPress={() => router.push('/workflows')} />
+      </Section>
+
       <Section title="关于">
         <Row label="版本" value={version} />
         <Row label="主题" value="跟随系统" />

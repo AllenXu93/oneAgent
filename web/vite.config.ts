@@ -29,11 +29,14 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         navigateFallback: '/app/index.html',
-        navigateFallbackDenylist: [/^\/v1\//],
+        navigateFallbackDenylist: [/^\/v1\//, /^\/app\/terminal\.html/],
       },
     }),
   ],
   build: {
+    rolldownOptions: {
+      input: { main: 'index.html', terminal: 'terminal.html' },
+    },
     outDir: '../gateway/webdist',
     emptyOutDir: true,
   },

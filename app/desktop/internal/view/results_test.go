@@ -221,9 +221,9 @@ func TestRemoteImageSendIdentityAndStructuredEcho(t *testing.T) {
 	if app.send("还在吗") || !strings.Contains(app.sendErr, "只支持上传图片") || len(app.attachments) != 1 {
 		t.Fatal("remote send forwarded a local non-image path or removed the draft")
 	}
-	echo := echoMessage{Text: "看图", Images: []string{path}, At: time.Now()}
+	echo := echoMessage{Text: "看图", Images: []string{path}, At: time.Now(), Accepted: true, TurnID: "turn"}
 	events := []engine.Event{{
-		Type: engine.TypeUser, Time: echo.At, Text: "看图\n\n![图](/source/a.png)",
+		Type: engine.TypeUser, Time: echo.At, TurnID: "turn", Text: "看图\n\n![图](/source/a.png)",
 		Parts: []engine.MessagePart{{Type: "text", Text: "看图\n\n"}, {Type: "image", AttachmentID: "ready"}},
 	}}
 	if !echoLanded(echo, events) {

@@ -99,7 +99,7 @@ var jsonRPC = rpcCodec{
 		}
 		switch {
 		case env.Method != "" && len(env.ID) > 0:
-			return rpcIncoming{kind: rpcRequest, id: env.ID, method: env.Method}
+			return rpcIncoming{kind: rpcRequest, id: env.ID, method: env.Method, params: env.Params}
 		case env.Method != "":
 			return rpcIncoming{kind: rpcNotify, method: env.Method, params: env.Params}
 		case len(env.ID) > 0:
@@ -118,8 +118,9 @@ var jsonRPC = rpcCodec{
 
 // rpcHandlers receive what the server sends on its own. They run on the reading goroutine.
 type rpcHandlers struct {
-	notify  func(method string, params, raw json.RawMessage)
-	request func(method string) // the server's request is answered with an error afterward
+	notify      func(method string, params, raw json.RawMessage)
+	request     func(method string) // unsupported requests are answered with an error afterward
+	interactive func(rpcIncoming, func(any) error) bool
 }
 
 // rpcStdin opens the server's end, nil when taking over, and this side's end.
@@ -173,6 +174,9 @@ func (r *rpcConn) receive(line []byte, handlers rpcHandlers) {
 	in := r.codec.parse(line)
 	switch in.kind {
 	case rpcRequest:
+		if handlers.interactive != nil && handlers.interactive(in, r.send) {
+			return
+		}
 		// Answer so the turn cannot hang silently.
 		handlers.request(in.method)
 		reply := r.codec.refuse(in.id)

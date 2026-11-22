@@ -466,7 +466,7 @@ export const TurnRow = memo(
 
 // EchoRow is a message typed on the phone that the transcript has not caught
 // up with yet, drawn where the real message will land.
-export function EchoRow({ text, at, images }: { text: string; at: string; images: DraftImage[] }) {
+export function EchoRow({ text, at, images, state }: { text: string; at: string; images: DraftImage[]; state: string }) {
   const { c } = useTheme()
   return (
     <View style={styles.userWrap}>
@@ -476,7 +476,7 @@ export function EchoRow({ text, at, images }: { text: string; at: string; images
       </View>
       <View style={styles.stampRow}>
         <Clock size={10} color={c.muted} strokeWidth={1.8} />
-        <Text style={[styles.stamp, { color: c.muted }]}>发送中 · {clock(at)}</Text>
+        <Text style={[styles.stamp, { color: c.muted }]}>{state} · {clock(at)}</Text>
       </View>
     </View>
   )

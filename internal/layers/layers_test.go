@@ -83,9 +83,9 @@ func (p pkg) internal() []string {
 }
 
 // isLibrary reports whether a package is meant to be called by programs. The entry
-// points, cli and cmd, and the test helpers are not.
+// points (cli, cmd and the desktop main package) and test helpers are not.
 func isLibrary(path string) bool {
-	return path != "cli" && !strings.HasPrefix(path, "cmd") && !strings.HasPrefix(path, "internal")
+	return path != "cli" && path != "app/desktop" && !strings.HasPrefix(path, "cmd") && !strings.HasPrefix(path, "internal")
 }
 
 func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {
@@ -106,8 +106,9 @@ func TestLowerLayersImportNothingAbove(t *testing.T) {
 	allowed := map[string][]string{
 		"engine":         {},
 		"turnreview":     {},
+		"pullreview":     {},
 		"turnresult":     {"turnreview"},
-		"store":          {"engine", "turnresult"},
+		"store":          {"engine", "turnresult", "pullreview"},
 		"store/postgres": {"engine", "store", "turnresult"},
 		"store/local":    {"engine", "store", "turnresult"},
 	}

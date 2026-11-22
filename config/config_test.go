@@ -177,3 +177,44 @@ func TestRemoteWithoutEnabledIsOn(t *testing.T) {
 		t.Fatal("a config with a URL and no enabled key must be on")
 	}
 }
+
+func TestLiveDraftsRouteIsIndependentOfDatabaseAndUploads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfgText := `[database]
+url = "postgres://db/oneagent"
+
+[upload]
+url = "https://archive.example"
+token = "archive"
+
+[live_drafts]
+url = "https://live.example"
+token = "draft"
+ca = "~/gateway.pem"
+`
+	t.Setenv("ONEAGENT_DATABASE_URL", "")
+	if err := os.WriteFile(path, []byte(cfgText), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := Upload{URL: "https://live.example", Token: "draft", CA: filepath.Join(home, "gateway.pem")}
+	upload := Upload{URL: "https://archive.example", Token: "archive"}
+	if cfg.Database.URL != "postgres://db/oneagent" || cfg.Upload != upload || cfg.DraftIngest() != route {
+		t.Fatal("database, history upload and live draft routes were not kept independent")
+	}
+	cfg.LiveDrafts = Upload{}
+	if cfg.DraftIngest() != upload {
+		t.Fatal("existing history ingest should carry drafts by default")
+	}
+	cfg.Upload = Upload{}
+	if cfg.DraftIngest() != (Upload{}) {
+		t.Fatal("a database alone should not initiate a gateway stream")
+	}
+}

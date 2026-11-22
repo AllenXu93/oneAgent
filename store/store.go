@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pullreview"
 	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
@@ -224,6 +225,8 @@ type SessionQuery struct {
 	Workspace   string
 	WorkspaceID string
 	Archived    bool
+	// ParentThreadID selects direct children of a native session (including archived children).
+	ParentThreadID string
 }
 
 // ParseLocalRef reads engine:native_id, the way a session collected on this machine is
@@ -269,11 +272,12 @@ type Skill struct {
 // installed CLI offers by engine ID, when asked for each CLI's skills, and the
 // workspaces its registry holds. Updated is set by whoever reads it.
 type MachineInfo struct {
-	CLIs       []CLI                     `json:"clis"`
-	Models     map[string]engine.Catalog `json:"models"`
-	Skills     map[string][]Skill        `json:"skills,omitempty"`
-	Workspaces []WorkspaceRef            `json:"workspaces,omitempty"`
-	Updated    time.Time                 `json:"updated_at,omitzero"`
+	CommandVersion int                       `json:"command_version,omitempty"`
+	CLIs           []CLI                     `json:"clis"`
+	Models         map[string]engine.Catalog `json:"models"`
+	Skills         map[string][]Skill        `json:"skills,omitempty"`
+	Workspaces     []WorkspaceRef            `json:"workspaces,omitempty"`
+	Updated        time.Time                 `json:"updated_at,omitzero"`
 }
 
 // WorkspaceRef is one workspace as a machine registered it. Key is the machine
@@ -344,6 +348,12 @@ type Reader interface {
 	ListSessions(ctx context.Context, machine string, limit int) ([]Session, error)
 	GetSession(ctx context.Context, ref Ref) (Session, error)
 	ReadEvents(ctx context.Context, ref Ref, after int64, tail int) ([]engine.Event, int64, error)
+}
+
+// EventCursorReader can verify a raw transcript cursor still belongs to a
+// session. Rebuilding its stored events invalidates the old cursor.
+type EventCursorReader interface {
+	EventCursorExists(ctx context.Context, ref Ref, cursor int64) (bool, error)
 }
 
 // SearchOptions narrows a search over session titles and transcript text. CWD
@@ -474,11 +484,15 @@ type Transcript struct {
 // ignore them and run the command in the directory it was given. Version 4 added ForkAt;
 // an older daemon would fork at the end and keep messages the branch must drop.
 // Version 5 carries turn result queries and machine-bound attachment tickets.
-const CommandVersion = 5
+// Version 6 carries native send receipts, approvals and pull request operations.
+const CommandVersion = 6
 
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.PullRequest != nil || c.ActionReply != nil || c.Kind == "send_message" {
+		return 6
+	}
 	if c.TurnResult != nil || len(c.AttachmentIDs) > 0 {
 		return 5
 	}
@@ -513,16 +527,21 @@ type Command struct {
 	Prompt string `json:"prompt,omitempty"`
 	// Workspace, CreateWorkspace and Worktree mirror the new flags. A workspace
 	// registry belongs to one machine, so the other machine resolves the name.
-	Workspace       string              `json:"workspace,omitempty"`
-	CreateWorkspace string              `json:"create_workspace,omitempty"`
-	Worktree        string              `json:"worktree,omitempty"`
-	ID              string              `json:"id,omitempty"`
-	Text            string              `json:"text,omitempty"`
-	Images          []string            `json:"images,omitempty"`
-	AttachmentIDs   []string            `json:"attachment_ids,omitempty"`
-	AttachmentOwner string              `json:"attachment_owner,omitempty"`
-	RequestKey      string              `json:"request_key,omitempty"`
-	TurnResult      *turnresult.Request `json:"turn_result,omitempty"`
+	Workspace       string   `json:"workspace,omitempty"`
+	CreateWorkspace string   `json:"create_workspace,omitempty"`
+	Worktree        string   `json:"worktree,omitempty"`
+	ID              string   `json:"id,omitempty"`
+	Text            string   `json:"text,omitempty"`
+	Images          []string `json:"images,omitempty"`
+	AttachmentIDs   []string `json:"attachment_ids,omitempty"`
+	AttachmentOwner string   `json:"attachment_owner,omitempty"`
+	RequestKey      string   `json:"request_key,omitempty"`
+	// RequestDigest identifies the caller’s message across command routing changes.
+	RequestDigest string              `json:"request_digest,omitempty"`
+	PullRequest   *pullreview.Request `json:"pull_request,omitempty"`
+	TurnResult    *turnresult.Request `json:"turn_result,omitempty"`
+	ActionID      string              `json:"action_id,omitempty"`
+	ActionReply   *engine.ActionReply `json:"action_reply,omitempty"`
 	// Queue asks a send for a turn of its own instead of joining the running
 	// one; TurnID names the queued turn a steer moves into that turn.
 	Queue  bool   `json:"queue,omitempty"`

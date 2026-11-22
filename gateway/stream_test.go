@@ -15,6 +15,8 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/storetest"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
 )
@@ -303,4 +305,74 @@ func TestStreamNeedsAReadToken(t *testing.T) {
 	}); err == nil {
 		t.Fatal("an ingest token was accepted as a stream reader")
 	}
+}
+
+func TestStreamWatchResetsAfterDirectStoreReplacesEvents(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+		ctx := t.Context()
+		g := newFixtureWithStore(t, db).gateway
+		ref := store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "rewrite"}
+		// Keep event times identical so only cursor invalidation can detect the
+		// replacement. A same-time append must remain incremental.
+		at := time.Now().UTC()
+		row := store.Session{Ref: ref, CWD: "/work", Status: store.StatusCompleted, Updated: at}
+		write := func(events ...store.Event) {
+			t.Helper()
+			if err := db.WriteBatch(ctx, row, events); err != nil {
+				t.Fatal(err)
+			}
+		}
+		remove := func() {
+			t.Helper()
+			if err := db.DeleteSession(ctx, ref); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record := func(offset int64, text string) store.Event {
+			return store.Event{Offset: offset, Event: engine.Event{Type: engine.TypeUser, Time: at, Text: text}}
+		}
+		refresh := func(w *streamWatch, reset bool, events ...string) streamMessage {
+			t.Helper()
+			msg, changed, err := g.refreshStreamWatch(ctx, w)
+			if err != nil || !changed || msg.Reset != reset || len(msg.Events) != len(events) {
+				t.Fatalf("expected reset=%t, events=%v, got %+v (changed %t, error %v)", reset, events, msg, changed, err)
+			}
+			for i, event := range msg.Events {
+				if event.Text != events[i] {
+					t.Fatalf("event %d = %q, want %q", i, event.Text, events[i])
+				}
+			}
+			return msg
+		}
+
+		write(record(0, "first"))
+		w := &streamWatch{key: ref.String(), ref: ref, tail: 20, view: session.ViewFull}
+		first := refresh(w, true, "first")
+		validResume := &streamWatch{key: ref.String(), ref: ref, tail: 20, view: session.ViewFull, resume: first.Next}
+		write(record(80, "append"))
+		appended := refresh(w, false, "append")
+		refresh(validResume, false, "append")
+
+		remove()
+		write(record(0, "replacement"))
+		refresh(w, true, "replacement")
+		staleResume := &streamWatch{key: ref.String(), ref: ref, tail: 20, view: session.ViewFull, resume: appended.Next}
+		refresh(staleResume, true, "replacement")
+
+		remove()
+		write()
+		if msg := refresh(w, true); msg.Next != 0 {
+			t.Fatalf("empty replacement left cursor %d", msg.Next)
+		}
+		write(record(0, "after empty"))
+		refresh(w, false, "after empty")
+
+		remove()
+		refresh(w, true)
+		if msg, changed, err := g.refreshStreamWatch(ctx, w); changed || err != nil {
+			t.Fatalf("refresh during replacement = %+v (changed %t, error %v)", msg, changed, err)
+		}
+		write(record(0, "restored"))
+		refresh(w, true, "restored")
+	})
 }

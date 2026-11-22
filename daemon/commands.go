@@ -62,8 +62,13 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 	var result any
 	var err error
 	switch command.Kind {
+	case "pull_review":
+		result, err = d.commandPullReview(ctx, command)
 	case "turn_result":
 		result, err = d.commandResult(ctx, command)
+	case "reply_action":
+		err = d.replyAction(ctx, command)
+		result = struct{}{}
 	case "run":
 		if command.CWD == "" && command.Workspace == "" && command.CreateWorkspace == "" {
 			err = errors.New("cross-machine run needs --cwd or --workspace")
@@ -76,8 +81,8 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
 			Turn:     session.TurnSpec{Prompt: command.Prompt, Images: command.Images},
 		})
-	case "send_attachment":
-		result, err = d.sendAttachment(ctx, command)
+	case "send_attachment", "send_message":
+		result, err = d.sendToNative(ctx, command)
 	case "send":
 		send := session.SendParams{ID: command.ID, QueueOnly: command.Queue, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images}}
 		if command.Model != "" {

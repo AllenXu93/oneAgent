@@ -45,6 +45,7 @@ export interface ImageSend {
   key: string
   id: string
   uploaded: string[]
+  sendOptions?: { queue: boolean; model?: string; effort?: string }
 }
 
 export function imageSend(previous: ImageSend | null, fields: unknown[], images: DraftImage[]): ImageSend {

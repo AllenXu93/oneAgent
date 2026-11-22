@@ -1051,6 +1051,17 @@ func (f *Fleet) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 
 // NewSession starts a new managed session with its first message.
 func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendResult, error) {
+	machine := strings.TrimSpace(req.Machine)
+	if req.RequestID == "" || (machine != "" && machine != f.cfg.Machine) {
+		return f.newSession(ctx, req)
+	}
+	req.Machine = f.cfg.Machine
+	return f.recordSend(ctx, "", req.RequestID, req, func(ctx context.Context) (FleetSendResult, error) {
+		return f.newSession(ctx, req)
+	})
+}
+
+func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendResult, error) {
 	text := strings.TrimSpace(req.Text)
 	if req.Engine == "" {
 		return FleetSendResult{}, errors.New("新对话需要一个 agent")
@@ -1072,9 +1083,10 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	}
 	req.Images = cacheDesktopImages(req.Images)
 	started, err := f.manager.Run(ctx, session.RunParams{
-		Engine:    req.Engine,
-		CWD:       dir,
-		Workspace: ws,
+		Engine:         req.Engine,
+		AcceptOnLaunch: req.RequestID != "",
+		CWD:            dir,
+		Workspace:      ws,
 		Settings: session.SessionSettings{
 			Model:  strings.TrimSpace(req.Model),
 			Effort: strings.TrimSpace(req.Effort),
@@ -1084,7 +1096,7 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	if err != nil {
 		return FleetSendResult{}, err
 	}
-	return FleetSendResult{Key: started.ID, Mode: "started", ManagedID: started.ID, Kind: "managed"}, nil
+	return FleetSendResult{Key: started.ID, Mode: "started", ManagedID: started.ID, Kind: "managed", TurnID: started.TurnID}, nil
 }
 
 func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetNewSession) (FleetSendResult, error) {
@@ -1147,7 +1159,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 		f.mu.Unlock()
 	}
 	f.invalidateRemoteRefresh()
-	return FleetSendResult{Key: key, Mode: "started", ManagedID: started.ID, Kind: "remote"}, nil
+	return FleetSendResult{Key: key, Mode: "started", ManagedID: started.ID, Kind: "remote", TurnID: started.TurnID}, nil
 }
 
 // Send continues a session. A collected session is resumed as a managed one
@@ -1165,6 +1177,15 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", req.Key)
 	}
+	if r.kind != fleetRemote && req.RequestID != "" {
+		return f.recordSend(ctx, req.Key, req.RequestID, req, func(ctx context.Context) (FleetSendResult, error) {
+			return f.continueSend(ctx, req, r, row, prompt)
+		})
+	}
+	return f.continueSend(ctx, req, r, row, prompt)
+}
+
+func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, row store.Session, prompt string) (FleetSendResult, error) {
 	if r.kind != fleetRemote {
 		req.Images = cacheDesktopImages(req.Images)
 	}
@@ -1174,7 +1195,7 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 			ID:        r.managed,
 			Turn:      session.TurnSpec{Prompt: prompt, Images: req.Images},
 			Change:    changeOf(req.Model, req.Effort),
-			QueueOnly: req.Queue,
+			QueueOnly: req.Queue || req.RequestID != "",
 		})
 		if err == nil {
 			return FleetSendResult{Key: req.Key, Mode: sent.Mode, TurnID: sent.TurnID, Kind: "managed"}, nil
@@ -1186,14 +1207,15 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 		}
 		started, runErr := f.manager.Run(ctx, session.RunParams{
 			Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: true,
-			Settings: session.SessionSettings{Model: req.Model, Effort: req.Effort},
-			Turn:     session.TurnSpec{Prompt: prompt, Images: req.Images},
+			AcceptOnLaunch: req.RequestID != "",
+			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},
+			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images},
 		})
 		if runErr != nil {
 			return FleetSendResult{}, runErr
 		}
 		f.adopt(req.Key, r, row, started)
-		return FleetSendResult{Key: req.Key, Mode: "started", Kind: "managed", ManagedID: started.ID}, nil
+		return FleetSendResult{Key: req.Key, Mode: "started", Kind: "managed", ManagedID: started.ID, TurnID: started.TurnID}, nil
 
 	case fleetLocal:
 		if r.native == "" {
@@ -1204,14 +1226,15 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 		}
 		started, err := f.manager.Run(ctx, session.RunParams{
 			Engine: r.engine, CWD: r.cwd, Resume: r.native,
-			Settings: session.SessionSettings{Model: req.Model, Effort: req.Effort},
-			Turn:     session.TurnSpec{Prompt: prompt, Images: req.Images},
+			AcceptOnLaunch: req.RequestID != "",
+			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},
+			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images},
 		})
 		if err != nil {
 			return FleetSendResult{}, err
 		}
 		f.adopt(req.Key, r, row, started)
-		return FleetSendResult{Key: req.Key, Mode: "started", Kind: "managed", ManagedID: started.ID}, nil
+		return FleetSendResult{Key: req.Key, Mode: "started", Kind: "managed", ManagedID: started.ID, TurnID: started.TurnID}, nil
 
 	case fleetRemote:
 		client := f.remoteClient()
@@ -1223,7 +1246,7 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 			Text: prompt, Images: req.Images,
 			Model: req.Model, Effort: req.Effort, Queue: req.Queue,
 		}
-		if r.managed == "" && len(req.Images) == 0 {
+		if r.managed == "" && len(req.Images) == 0 && req.RequestID == "" {
 			if r.cwd == "" {
 				return FleetSendResult{}, errors.New("这个远端 session 没有工作目录，无法接管")
 			}
@@ -1237,6 +1260,9 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 		}
 		out, err := client.Dispatch(ctx, r.machine, command)
 		if err != nil {
+			if req.RequestID != "" && gatewayclient.SendOutcomeUnknown(err) {
+				err = fmt.Errorf("%w: %v", store.ErrSendUnknown, err)
+			}
 			return FleetSendResult{}, err
 		}
 		mode, turnID := "started", ""
@@ -1247,6 +1273,9 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 					mode = receipt.Mode
 				}
 				turnID = receipt.TurnID
+			}
+			if req.RequestID != "" && turnID == "" {
+				return FleetSendResult{}, store.ErrSendUnknown
 			}
 		} else {
 			var started session.Session

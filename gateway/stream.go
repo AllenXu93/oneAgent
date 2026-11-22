@@ -133,10 +133,13 @@ type streamWatch struct {
 	next        int64
 	status      string
 	initialized bool
-	deltas      bool
-	drafts      []engine.Event
-	resultState map[string]turnresult.Reply
-	revised     atomic.Bool
+	// awaitingReplacement preserves an open watch while an uploader replaces
+	// its row and events in separate database transactions.
+	awaitingReplacement bool
+	deltas              bool
+	drafts              []engine.Event
+	resultState         map[string]turnresult.Reply
+	revised             atomic.Bool
 }
 
 type streamConn struct {
@@ -493,29 +496,64 @@ func (g *Gateway) refreshStreamList(ctx context.Context, l *streamList) (streamM
 // entries the client does not have. A fresh watch, or one whose server-side
 // history was replaced, asks for a window and tells the client to start over.
 func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (streamMessage, bool, error) {
-	p := fleet.ReadParams{Ref: w.ref, Raw: true, SkipCanonical: true}
+	window := fleet.ReadParams{Ref: w.ref, Raw: true, SkipCanonical: true, Tail: w.tail}
+	p := window
 	resumed := false
-	revised := w.revised.Swap(false)
+	revised := w.revised.Swap(false) || w.awaitingReplacement
 	switch {
 	case revised:
-		p.Tail = w.tail
 	case w.initialized:
-		p.After = w.next
+		p.After, p.Tail = w.next, 0
 	case w.resume > 0:
-		p.After, resumed = w.resume, true
-	default:
-		p.Tail = w.tail
+		p.After, p.Tail, resumed = w.resume, 0, true
+	}
+
+	cursors, canCheck := g.store.(store.EventCursorReader)
+	if resumed && canCheck {
+		// A cache may be old enough that an unchecked incremental read would
+		// fetch the whole replacement instead of the requested recent window.
+		valid, err := cursors.EventCursorExists(ctx, w.ref, p.After)
+		if err != nil {
+			return streamMessage{}, false, err
+		}
+		if !valid {
+			p, revised, resumed = window, true, false
+		}
 	}
 	page, err := fleet.Read(ctx, g.store, p)
+	if canCheck && p.After > 0 && (err == nil || streamGone(err)) {
+		// Validate after the read as well: a replacement may commit between
+		// the session lookup and the event query.
+		valid, checkErr := cursors.EventCursorExists(ctx, w.ref, p.After)
+		if checkErr != nil {
+			return streamMessage{}, false, checkErr
+		}
+		if !valid {
+			revised, resumed = true, false
+			page, err = fleet.Read(ctx, g.store, window)
+		}
+	}
 	if err != nil {
-		return streamMessage{}, false, err
+		if !revised || !streamGone(err) {
+			if revised {
+				w.revised.Store(true)
+			}
+			return streamMessage{}, false, err
+		}
+		if w.awaitingReplacement {
+			return streamMessage{}, false, nil
+		}
+		w.awaitingReplacement = true
+		page = store.Transcript{}
+	} else {
+		w.awaitingReplacement = false
 	}
 
 	reset := revised || !w.initialized
 	if reset {
 		w.raw = nil
 	} else if resetsTranscript(w.raw, page.Events) {
-		page, err = fleet.Read(ctx, g.store, fleet.ReadParams{Ref: w.ref, Raw: true, SkipCanonical: true, Tail: w.tail})
+		page, err = fleet.Read(ctx, g.store, window)
 		if err != nil {
 			return streamMessage{}, false, err
 		}

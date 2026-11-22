@@ -25,8 +25,12 @@ type liveDrafts struct {
 }
 
 type liveMachine struct {
-	wake   chan struct{}
-	cancel context.CancelFunc
+	wake      chan struct{}
+	ctx       context.Context
+	cancel    context.CancelFunc
+	publisher string
+	terminal  bool
+	invites   chan streamproto.Request
 }
 
 func newLiveDrafts() *liveDrafts {
@@ -92,7 +96,11 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 	}
 	ws.SetReadLimit(512 << 10)
 	ctx, cancel := context.WithCancel(r.Context())
-	conn := &liveMachine{wake: make(chan struct{}, 1), cancel: cancel}
+	conn := &liveMachine{
+		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
+		publisher: authOf(r).Name, terminal: r.URL.Query().Get("terminal") == "1",
+		invites: make(chan streamproto.Request, machineTerminals),
+	}
 	g.live.mu.Lock()
 	if old := g.live.machines[name]; old != nil {
 		old.cancel()
@@ -141,6 +149,13 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 			select {
 			case <-ctx.Done():
 				return
+			case invite := <-conn.invites:
+				write, stop := context.WithTimeout(ctx, streamWriteTimeout)
+				err := wsjson.Write(write, ws, invite)
+				stop()
+				if err != nil {
+					return
+				}
 			case <-conn.wake:
 			}
 			next := map[string]bool{}

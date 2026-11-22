@@ -13,6 +13,13 @@ import (
 // and they are read in file order.
 type piSessions struct{ plainFiles }
 
+func (piSessions) WatchPlan() SessionWatchPlan {
+	return SessionWatchPlan{
+		Trees:       []string{"."},
+		Transcripts: []string{"*/*.jsonl"},
+	}
+}
+
 func (piSessions) DefaultRoot() string {
 	if dir := os.Getenv("PI_CODING_AGENT_SESSION_DIR"); dir != "" {
 		return dir

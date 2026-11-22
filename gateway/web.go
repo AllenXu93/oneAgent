@@ -89,7 +89,7 @@ func (g *Gateway) web(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Type", "image/svg+xml")
 	}
 	switch {
-	case name == "index.html":
+	case name == "index.html" || name == "terminal.html":
 		h.Set("Cache-Control", "no-cache")
 	case name == "sw.js" || name == "registerSW.js" || name == "manifest.webmanifest":
 		h.Set("Cache-Control", "no-cache")

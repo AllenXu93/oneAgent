@@ -68,3 +68,19 @@ func TestAgentSidebarFoldStateAndDirectoryArchiveIncludesChildren(t *testing.T) 
 		t.Fatal("parent expansion did not persist and reveal its child")
 	}
 }
+
+func TestAgentFamilyUsesExplicitSameMachineAncestry(t *testing.T) {
+	rows := sidebarAgentRows()
+	rows = append(rows,
+		model.Session{Key: "nested", NativeID: "nested", ParentThreadID: "child", Engine: "codex", Machine: "mac"},
+		model.Session{Key: "other", NativeID: "other", ParentThreadID: "parent", Engine: "codex", Machine: "other"},
+	)
+	main, children := familyLinks(rows[2], rows)
+	if main.Key != rows[0].Key || len(children) != 0 {
+		t.Fatalf("nested links = %v %v", main.Key, children)
+	}
+	main, children = familyLinks(rows[0], rows)
+	if main.Key != "" || len(children) != 1 || children[0].Key != rows[1].Key {
+		t.Fatalf("main links = %v %v", main.Key, children)
+	}
+}

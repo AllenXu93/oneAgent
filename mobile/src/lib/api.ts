@@ -1,3 +1,4 @@
+import type { ReviewRequest, ScheduleRule, ScheduleRun, ShareOptions, ShareSnapshot } from './workflows'
 import type { CompletionPage, DeviceRegistration } from './completions'
 import type { MessagePart, ResultContent, ResultQuery, TurnResult } from './results'
 
@@ -53,6 +54,7 @@ export interface TranscriptEvent {
   ts: string
   turn?: number
   turn_id?: string
+  message_id?: string
   stream_id?: string
   type: string
   text?: string
@@ -198,6 +200,12 @@ export interface SendResult {
   kind?: string
 }
 
+export interface SendReceipt {
+  state: 'accepted' | 'rejected' | 'pending' | 'unknown'
+  result?: SendResult
+  failure?: string
+}
+
 export interface NewSession {
   machine: string
   engine: string
@@ -293,6 +301,40 @@ async function request<T>(
 const sessionPath = (ref: Ref) => `/v1/sessions/${encodeURIComponent(refOf(ref))}`
 
 export const api = {
+  schedules(gateway: string, token: string) {
+    return request<ScheduleRule[]>(gateway, token, '/v1/schedules')
+  },
+  createSchedule(gateway: string, token: string, rule: Omit<ScheduleRule, 'id' | 'paused' | 'next_at'>) {
+    return request<ScheduleRule>(gateway, token, '/v1/schedules', { method: 'POST', body: JSON.stringify(rule) })
+  },
+  changeSchedule(gateway: string, token: string, id: string, action: 'pause' | 'resume' | 'delete') {
+    const path = '/v1/schedules/' + encodeURIComponent(id)
+    return request<ScheduleRule | null>(gateway, token, path, action === 'delete'
+      ? { method: 'DELETE' } : { method: 'PATCH', body: JSON.stringify({ action }) })
+  },
+  scheduleRuns(gateway: string, token: string, id: string) {
+    return request<ScheduleRun[]>(gateway, token, '/v1/schedules/' + encodeURIComponent(id) + '/runs')
+  },
+  shareTurn(gateway: string, token: string, ref: Ref, turn: string, options: ShareOptions) {
+    return request<ShareSnapshot>(gateway, token, sessionPath(ref) + '/turns/' + encodeURIComponent(turn) + '/share',
+      { method: 'POST', body: JSON.stringify(options) }, 90_000)
+  },
+  shares(gateway: string, token: string, ref: Ref) {
+    return request<ShareSnapshot[]>(gateway, token, sessionPath(ref) + '/shares')
+  },
+  revokeShare(gateway: string, token: string, ref: Ref, id: string) {
+    return request<null>(gateway, token, sessionPath(ref) + '/shares/' + encodeURIComponent(id), { method: 'DELETE' })
+  },
+  pullRequest<T>(gateway: string, token: string, ref: Ref, query: ReviewRequest) {
+    return request<{ repository: string; result: T }>(gateway, token, sessionPath(ref) + '/pull-requests',
+      { method: 'POST', body: JSON.stringify(query) }, 75_000)
+  },
+  replyAction(gateway: string, token: string, ref: Ref, turn: string, action: string, answer: { decision?: string; answers?: Record<string, string> }) {
+    return request<void>(gateway, token, sessionPath(ref) + `/turns/${encodeURIComponent(turn)}/actions/${encodeURIComponent(action)}`, {
+      method: 'POST', body: JSON.stringify(answer),
+    })
+  },
+
   completions(gateway: string, token: string, after: number | undefined, limit: number) {
     return request<CompletionPage>(gateway, token, '/v1/notifications/completions' + query({ after, limit }))
   },
@@ -311,6 +353,10 @@ export const api = {
 
   get(gateway: string, token: string, ref: Ref): Promise<Session> {
     return request<Session>(gateway, token, sessionPath(ref))
+  },
+
+  agents(gateway: string, token: string, ref: Ref): Promise<Session[]> {
+    return request<Session[]>(gateway, token, sessionPath(ref) + '/agents')
   },
 
   events(
@@ -367,6 +413,10 @@ export const api = {
       },
       40_000,
     )
+  },
+
+  sendReceipt(gateway: string, token: string, ref: Ref, requestID: string): Promise<SendReceipt> {
+    return request<SendReceipt>(gateway, token, sessionPath(ref) + '/messages/' + encodeURIComponent(requestID), undefined, 5_000)
   },
 
   steer(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: SendResult }> {

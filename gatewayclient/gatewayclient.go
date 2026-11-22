@@ -389,3 +389,18 @@ func (c *Client) TurnCompletions(ctx context.Context, after int64, limit int) (s
 	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/notifications/completions?after=%d&limit=%d", after, limit), nil, &page)
 	return page, err
 }
+
+// SendReceipt returns the current state of an identified send.
+func (c *Client) SendReceipt(ctx context.Context, ref store.Ref, requestID string) (store.SendReceipt, error) {
+	var out store.SendReceipt
+	err := c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages/"+url.PathEscape(requestID), nil, &out)
+	return out, err
+}
+
+// SendOutcomeUnknown reports a transport failure or a gateway that timed out
+// after putting the command in the owner's queue.
+func SendOutcomeUnknown(err error) bool {
+	var network *url.Error
+	return IsStatus(err, http.StatusGatewayTimeout) || errors.As(err, &network) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)
+}

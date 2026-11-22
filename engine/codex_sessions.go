@@ -18,6 +18,14 @@ const CodexMetadataVersion = 3
 
 type codexSessions struct{}
 
+func (codexSessions) WatchPlan() SessionWatchPlan {
+	return SessionWatchPlan{
+		Trees:               []string{"sessions", "archived_sessions"},
+		RecursiveExtensions: []string{".jsonl", ".jsonl.zst"},
+		Sidecars:            []string{"state_*.sqlite", "state_*.sqlite-wal", "sqlite/codex*.db", "sqlite/codex*.db-wal", ".codex-global-state.json"},
+	}
+}
+
 func (codexSessions) DefaultRoot() string {
 	if dir := os.Getenv("CODEX_HOME"); dir != "" {
 		return dir
@@ -52,19 +60,22 @@ func (codexSessions) Discover(root string) ([]SessionFile, error) {
 			return nil
 		})
 	}
-	titles := codexTitles(root)
-	projects := codexProjects(root)
-	for id, file := range byID {
-		file.Title = titles[id]
-		file.Projects = projects
-		byID[id] = file
-	}
 	files := make([]SessionFile, 0, len(byID))
 	for _, file := range byID {
 		files = append(files, file)
 	}
+	codexSessions{}.RefreshMetadata(root, files)
 	sort.Slice(files, func(i, j int) bool { return files[i].NativeID < files[j].NativeID })
 	return files, nil
+}
+
+func (codexSessions) RefreshMetadata(root string, files []SessionFile) {
+	titles := codexTitles(root)
+	projects := codexProjects(root)
+	for i := range files {
+		files[i].Title = titles[files[i].NativeID]
+		files[i].Projects = projects
+	}
 }
 
 // codexTitles reads the name codex gives a thread. The desktop app keeps its current

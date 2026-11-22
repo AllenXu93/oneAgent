@@ -10,6 +10,7 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/AllenXu93/oneAgent/turnreview"
 )
@@ -111,6 +112,11 @@ func (d *daemon) uploadTurnSummary(ctx context.Context, q resultQueries, sink st
 		ref = store.ManagedCompletionRef(d.cfg.Machine, c.Managed[0].Engine, c.Managed[0].ID)
 	} else {
 		row, err := d.db.GetSession(ctx, ref)
+		if errors.Is(err, local.ErrSessionNotCollected) {
+			// Completion metadata can arrive before the collector has the
+			// native file. Wait for the row before publishing its results.
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}

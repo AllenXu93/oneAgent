@@ -12,6 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/store"
@@ -47,9 +49,46 @@ func attachCommand(opts *options) *cobra.Command {
 			"claude attach; otherwise it is the CLI's interactive resume: claude --resume,\n" +
 			"codex resume, pi --session or agy --conversation. This process is replaced, or\n" +
 			"a new terminal window opens with --terminal, which is also what happens when\n" +
-			"there is no terminal. A managed session that is still running is refused.",
+			"there is no terminal. A managed session that is still running is refused.\n\n" +
+			"A machine:engine:native_id address attaches through the configured gateway.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := store.ParseRef(args[0]); err == nil {
+				cfg, err := config.Load(opts.config)
+				if err != nil {
+					return err
+				}
+				if cfg.Remote.URL == "" || (cfg.Remote.Enabled != nil && !*cfg.Remote.Enabled) {
+					return errors.New("attach runs on the machine that owns the session unless a remote gateway is configured")
+				}
+				if bin != "" {
+					return errors.New("--bin is only available when attaching to a local session")
+				}
+				if terminal || !terminalReady() {
+					exe, err := os.Executable()
+					if err != nil {
+						return err
+					}
+					wd, err := os.Getwd()
+					if err != nil {
+						return err
+					}
+					run := []string{"attach", args[0]}
+					if opts.config != "" {
+						run = append(run, "--config", opts.config)
+					}
+					if opts.state != "" {
+						run = append(run, "--state-dir", opts.state)
+					}
+					return openTerminal(wd, exe, run)
+				}
+				client, err := daemon.ConnectConversations(cmd.Context(), daemon.Options{Config: cfg, StateDir: opts.state}, opts.config)
+				if err != nil {
+					return err
+				}
+				defer client.Close()
+				return client.RunTerminal(cmd.Context(), args[0], os.Stdin, os.Stdout)
+			}
 			target, err := attachTargetOf(cmd.Context(), args[0], bin, opts, cmd.ErrOrStderr())
 			if err != nil {
 				return err

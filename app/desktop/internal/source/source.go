@@ -114,7 +114,7 @@ type SendRequest struct {
 	Text   string
 	Model  string
 	Effort string
-	// RequestID retains the identity of an image send across retries.
+	// RequestID retains the identity of a message across retries.
 	RequestID string
 	// Images are local image paths that belong to this turn only.
 	Images []string

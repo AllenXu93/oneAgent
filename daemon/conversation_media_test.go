@@ -53,8 +53,8 @@ func TestOldCollectedImagesRecoverFromNativeFile(t *testing.T) {
 
 func TestNativeImageCopiesEnrichWithoutDuplicateMessages(t *testing.T) {
 	at := time.Now()
-	live := []observedEvent{{source: "worker", event: engine.Event{Type: engine.TypeUser, Text: "look", Time: at, TurnID: "turn"}}}
-	native := []observedEvent{{source: "native", event: engine.Event{Type: engine.TypeUser, Text: "look\n\n![图片](</tmp/image.png>)", Time: at.Add(time.Millisecond)}}}
+	live := []observedEvent{{source: "worker", event: engine.Event{Type: engine.TypeUser, Text: "look", Time: at, TurnID: "turn", NativeMessageID: "native-user-id"}}}
+	native := []observedEvent{{source: "native", event: engine.Event{Type: engine.TypeUser, Text: "look\n\n![图片](</tmp/image.png>)", Time: at.Add(time.Millisecond), NativeMessageID: "native-user-id"}}}
 	run := session.Session{TurnID: "turn", Updated: at.Add(time.Second)}
 	got := reconcileConversation(native, live, run)
 	if len(got) != 1 || !strings.Contains(got[0].Event.Text, "image.png") {

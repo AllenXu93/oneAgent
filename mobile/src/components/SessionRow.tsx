@@ -42,7 +42,8 @@ export const SessionRow = memo(function SessionRow({
   const tone = statusTone(session)
   const live = isLive(session)
   const name = label || title(session)
-  const meta = [session.engine, session.machine, session.model, relative(session.updated_at)]
+  const isAgent = !!session.parent_thread_id && session.parent_thread_id !== session.native_id
+  const meta = [isAgent ? '子 Agent' : '', session.engine, session.machine, session.model, relative(session.updated_at)]
     .filter(Boolean)
     .join(' · ')
 
@@ -75,7 +76,7 @@ export const SessionRow = memo(function SessionRow({
       <Pressable
         onPress={() => onPress(session)}
         accessibilityRole="button"
-        accessibilityLabel={`打开会话 ${name}`}
+        accessibilityLabel={`打开${isAgent ? '子 Agent' : '会话'} ${name}`}
         style={({ pressed }) => [styles.main, { backgroundColor: pressed ? c.hover : 'transparent' }]}
       >
         <View style={styles.dot}>

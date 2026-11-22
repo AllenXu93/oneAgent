@@ -57,8 +57,10 @@ func NormalizeType(t string) string {
 
 // Event is one normalized entry in a session transcript.
 type Event struct {
-	Time time.Time `json:"ts"`
-	Turn int       `json:"turn,omitempty"`
+	// MessageID identifies a formal observation across rereads and transports.
+	MessageID string    `json:"message_id,omitempty"`
+	Time      time.Time `json:"ts"`
+	Turn      int       `json:"turn,omitempty"`
 	// TurnID names the turn this event belongs to, so a turn can be read or
 	// referenced on its own. Older transcripts have none.
 	TurnID string `json:"turn_id,omitempty"`
@@ -174,7 +176,8 @@ type Request struct {
 	// Deltas asks the driver to report incremental text before each complete message.
 	// Deltas go only to Sink, never into a transcript, and share a StreamID with the
 	// complete event. A driver that cannot stream simply reports the complete events.
-	Deltas bool
+	Deltas      bool
+	Interactive bool // run Codex with approval and user-input requests
 }
 
 // Sink receives a running turn's output. Unset callbacks are skipped.
@@ -222,9 +225,10 @@ type Result struct {
 
 // Turn is a started turn. Steer is nil when the CLI cannot take input mid-turn.
 type Turn struct {
-	Steer func(context.Context, string) error
-	Done  <-chan Result
-	Held  Held // set only when Request.Hold was
+	ReplyAction func(string, ActionReply) error
+	Steer       func(context.Context, string) error
+	Done        <-chan Result
+	Held        Held // set only when Request.Hold was
 }
 
 var (

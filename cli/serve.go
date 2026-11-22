@@ -85,6 +85,11 @@ func serveCommand(opts *options) *cobra.Command {
 				return err
 			}
 
+			workerCtx, cancelWorkers := context.WithCancel(ctx)
+			var workers sync.WaitGroup
+			workers.Go(func() { handler.RunSchedules(workerCtx) })
+			defer func() { cancelWorkers(); workers.Wait() }()
+
 			if cfg.Gateway.ExpoPush {
 				pushCtx, cancelPush := context.WithCancel(ctx)
 				var push sync.WaitGroup

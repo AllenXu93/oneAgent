@@ -336,8 +336,10 @@ func writeMetadata(root, id string, change func(*Session) (bool, error)) (Sessio
 }
 
 type message struct {
-	Type          string `json:"type"` // input, stop, cancel
-	DraftSnapshot bool   `json:"draft_snapshot,omitempty"`
+	Type          string              `json:"type"` // input, stop, cancel
+	DraftSnapshot bool                `json:"draft_snapshot,omitempty"`
+	ActionID      string              `json:"action_id,omitempty"`
+	ActionReply   *engine.ActionReply `json:"action_reply,omitempty"`
 	// Queue says the input must not join the running turn: it asks for another model
 	// or effort, or brings something only a later turn can have.
 	Queue bool `json:"queue,omitempty"`

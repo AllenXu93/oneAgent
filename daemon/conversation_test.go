@@ -49,10 +49,18 @@ func TestConversationCursorSurvivesAdoptionCatchupAndRestart(t *testing.T) {
 	}
 	const ref = "codex:thread"
 	commit(1, event(0, engine.TypeUser, "A"), event(1, engine.TypeAssistant, "answer A"))
+	direct, _, err := db.ReadEvents(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID}, 0, 0)
+	if err != nil || len(direct) != 2 || direct[0].MessageID == "" || direct[0].MessageID == direct[1].MessageID {
+		t.Fatalf("native identities = %+v %v", direct, err)
+	}
 	service := newConversations(m, db)
 	before, err := service.Read(ctx, ConversationRead{ID: ref, Raw: true})
 	if err != nil || before.Session != ref || len(before.Events) != 2 {
 		t.Fatalf("native history = %+v, %v", before, err)
+	}
+
+	if before.Events[0].MessageID != direct[0].MessageID || before.Events[1].MessageID != direct[1].MessageID {
+		t.Fatalf("different identities for the same native source: %+v vs %+v", before.Events, direct)
 	}
 	b := event(3, engine.TypeUser, "B")
 	replyB := event(5, engine.TypeAssistant, "answer B")

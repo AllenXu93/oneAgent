@@ -2,8 +2,11 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -270,6 +273,29 @@ func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error
 		Key: req.Key, Text: req.Text, Images: req.Images,
 		Model: req.Model, Effort: req.Effort, Queue: req.Queue, RequestID: req.RequestID,
 	})
+	receipts, supportsReceipts := s.conversations.(interface {
+		SendReceipt(context.Context, daemon.FleetSendReceipt) (store.SendReceipt, error)
+	})
+	var network *url.Error
+	if err != nil && supportsReceipts && req.RequestID != "" &&
+		(errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrSendUnknown)) {
+		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		receipt, lookupErr := receipts.SendReceipt(lookup, daemon.FleetSendReceipt{Key: req.Key, RequestID: req.RequestID})
+		switch receipt.State {
+		case store.SendAccepted:
+			if decodeErr := json.Unmarshal(receipt.Result, &result); decodeErr == nil {
+				err = nil
+			} else {
+				err = fmt.Errorf("%w: %v", store.ErrSendUnknown, decodeErr)
+			}
+		case store.SendRejected:
+			err = errors.New(receipt.Failure)
+		default:
+			err = fmt.Errorf("%w: %v", store.ErrSendUnknown, errors.Join(err, lookupErr))
+		}
+	}
 	if err != nil {
 		return SendResult{}, err
 	}

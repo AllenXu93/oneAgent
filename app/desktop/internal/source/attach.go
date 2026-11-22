@@ -3,6 +3,10 @@ package source
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/AllenXu93/oneAgent/daemon"
 
 	"github.com/AllenXu93/oneAgent/engine"
 )
@@ -12,6 +16,13 @@ import (
 // daemon supplies the native session and refuses one it is still driving; the
 // window only starts the terminal.
 func (s *Sessions) Attach(ctx context.Context, key string) error {
+	if route, ok := s.route(key); ok && route.kind == routeRemote {
+		bin, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return engine.OpenInTerminal(filepath.Dir(bin), bin, []string{daemon.TerminalArg, key})
+	}
 	info, err := s.conversations.AttachInfo(ctx, key)
 	if err != nil {
 		return err

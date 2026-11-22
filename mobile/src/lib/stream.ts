@@ -63,7 +63,7 @@ interface SocketConstructor {
   ): WebSocket
 }
 
-const Socket = WebSocket as unknown as SocketConstructor
+export const Socket = WebSocket as unknown as SocketConstructor
 
 /** streamUrl turns the gateway's http address into the WebSocket one. */
 export function streamUrl(gateway: string): string {

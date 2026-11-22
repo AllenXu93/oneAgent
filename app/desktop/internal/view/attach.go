@@ -278,7 +278,10 @@ func attachmentPrompt(text string, images, files []string) string {
 
 // imageSendIdentity keeps the request identity of one unresolved send. The
 // daemon can replay its receipt when the first response was lost.
-type imageSendIdentity struct{ signature, id string }
+type imageSendIdentity struct {
+	signature, id string
+	queue         bool
+}
 
 func (s *imageSendIdentity) request(params any, paths []string) string {
 	fileVersions := make([][2]int64, len(paths))

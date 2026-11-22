@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 const (
@@ -74,13 +76,18 @@ func (a *App) sendWith(text string, steer bool) bool {
 	if a.effortChoice != "" && a.effortChoice != "默认" && a.effortChoice != a.sessionEffort {
 		req.Effort = a.effortChoice
 	}
-	if s.Remote && len(images) > 0 {
+	{
 		pending := a.imageSendIDs[key]
 		// Queue is chosen from live session state, so it can change while
 		// the user retries the same prompt after a missed response.
 		logical := req
 		logical.Queue = false
+		previous := pending.id
 		req.RequestID = pending.request(logical, images)
+		if req.RequestID != previous {
+			pending.queue = req.Queue
+		}
+		req.Queue = pending.queue
 		a.imageSendIDs[key] = pending
 	}
 	// The running process was started without these, so the message cannot
@@ -118,7 +125,15 @@ func (a *App) sendWith(text string, steer bool) bool {
 		if err != nil {
 			a.onMain(func() {
 				delete(a.inflight, key)
-				delete(a.echo, key)
+				unknown := errors.Is(err, store.ErrSendUnknown)
+				if unknown {
+					echo := a.echo[key]
+					echo.Unknown = true
+					a.echo[key] = echo
+				} else {
+					delete(a.echo, key)
+					delete(a.imageSendIDs, key)
+				}
 				if startWatch {
 					delete(a.sending, key)
 				}
@@ -132,7 +147,10 @@ func (a *App) sendWith(text string, steer bool) bool {
 					a.attachmentDrafts[key] = append(attachments, a.attachmentDrafts[key]...)
 					return
 				}
-				a.sendErr = "发送失败: " + err.Error()
+				a.sendErr = "发送失败：" + err.Error()
+				if unknown {
+					a.sendErr = "发送结果未知，可用原内容重试查询回执。"
+				}
 				if a.draft == "" {
 					a.draft = text
 				}
@@ -203,6 +221,16 @@ func (a *App) sendWith(text string, steer bool) bool {
 				delete(a.imageSendIDs, key)
 			}
 			a.receipt = receiptLabel(result.Mode)
+			if echo, ok := a.echo[result.Key]; ok {
+				echo.TurnID = result.TurnID
+				echo.Accepted = true
+				if echoLanded(echo, echo.Candidates) {
+					delete(a.echo, result.Key)
+				} else {
+					echo.Candidates = nil
+					a.echo[result.Key] = echo
+				}
+			}
 			switch {
 			case result.Mode == "queued" && result.TurnID != "":
 				// The message waits in the queue card instead of the
@@ -248,23 +276,24 @@ func (a *App) sendWith(text string, steer bool) bool {
 // echoMessage is a message on its way to the transcript: what was sent and
 // when, so the conversation can show it before the machine stores it.
 type echoMessage struct {
-	Text   string
-	Images []string
-	At     time.Time
+	Text       string
+	Images     []string
+	At         time.Time
+	Accepted   bool
+	Unknown    bool
+	TurnID     string
+	Candidates []engine.Event
 }
 
 // echoLanded reports whether the transcript already holds the message an echo
-// stands for. Only an event at or after the send can match; an identical older
-// prompt must not settle a new one.
+// stands for. A single user event must agree with the accepted turn and prompt.
 func echoLanded(echo echoMessage, events []engine.Event) bool {
+	if !echo.Accepted || echo.TurnID == "" {
+		return false
+	}
+	matches := 0
 	for _, e := range events {
-		if engine.NormalizeType(e.Type) != engine.TypeUser || e.Time.Before(echo.At.Add(-2*time.Second)) {
-			continue
-		}
-		if len(echo.Images) == 0 {
-			if e.Text == echo.Text {
-				return true
-			}
+		if engine.NormalizeType(e.Type) != engine.TypeUser || e.TurnID != echo.TurnID {
 			continue
 		}
 		text, images := splitImageFiles(e.Text)
@@ -285,10 +314,10 @@ func echoLanded(echo echoMessage, events []engine.Event) bool {
 		// A remote daemon stores the same images under its own paths.
 		// An image-only send also has a default prompt added by the daemon.
 		if count == len(echo.Images) && (text == echo.Text || (echo.Text == "" && text == engine.ImageOnlyPrompt)) {
-			return true
+			matches++
 		}
 	}
-	return false
+	return matches == 1
 }
 
 // pendingSend is a message queued behind a running turn. The composer keeps it

@@ -38,6 +38,7 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	}
 	mux := http.NewServeMux()
 	fleetService.serveTurnResults(mux)
+	mux.HandleFunc("GET /fleet/terminal", fleetService.serveTerminal)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -195,6 +196,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.NewSession(ctx, p)
 		writeFleet(w, out, err)
 	})
+	serveFleet("POST /fleet/send-receipt", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p FleetSendReceipt
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.SendReceipt(ctx, p)
+		writeFleet(w, out, err)
+	})
 	serveFleet("POST /fleet/send", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p FleetSend
 		if !decodeRequest(w, r, &p) {
@@ -223,6 +232,13 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			return
 		}
 		writeFleet(w, struct{}{}, fleetService.RemoveQueued(ctx, p.Key, p.TurnID))
+	})
+	serveFleet("POST /fleet/action", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p FleetActionReply
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.ReplyAction(ctx, p))
 	})
 	serveFleet("POST /fleet/cancel", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
@@ -366,7 +382,11 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func writeFleet(w http.ResponseWriter, value any, err error) {
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrSendUnknown) {
+			status = http.StatusGatewayTimeout
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -508,6 +528,9 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusGatewayTimeout {
+			return nil, fmt.Errorf("%w: %s", store.ErrSendUnknown, msg)
+		}
 		return nil, fmt.Errorf("local daemon: %s: %s", resp.Status, msg)
 	}
 	return resp.Body, nil
@@ -663,6 +686,12 @@ func (c *ConversationClient) NewSession(ctx context.Context, p FleetNewSession) 
 }
 
 // Send adds a message to a conversation.
+func (c *ConversationClient) SendReceipt(ctx context.Context, p FleetSendReceipt) (store.SendReceipt, error) {
+	var out store.SendReceipt
+	err := c.post(ctx, "/fleet/send-receipt", p, &out)
+	return out, err
+}
+
 func (c *ConversationClient) Send(ctx context.Context, p FleetSend) (FleetSendResult, error) {
 	var out FleetSendResult
 	err := c.post(ctx, "/fleet/send", p, &out)
@@ -721,6 +750,10 @@ func (c *ConversationClient) Rename(ctx context.Context, key, name string) error
 		Key  string `json:"key"`
 		Name string `json:"name"`
 	}{key, name}, &struct{}{})
+}
+
+func (c *ConversationClient) ReplyAction(ctx context.Context, p FleetActionReply) error {
+	return c.post(ctx, "/fleet/action", p, &struct{}{})
 }
 
 // AttachInfo returns the native session a terminal should attach to.

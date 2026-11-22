@@ -72,7 +72,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 			// events themselves and totals them in the page footer.
 			out = append(out, e)
 		case engine.TypeNotice:
-			if view == ViewDefault {
+			if view == ViewDefault || e.Kind == engine.ActionRequested || e.Kind == engine.ActionResolved {
 				out = append(out, e)
 			}
 		case engine.TypeToolUse:

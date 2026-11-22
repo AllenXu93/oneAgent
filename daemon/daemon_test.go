@@ -298,8 +298,9 @@ func TestVanishedFileKeepsItsData(t *testing.T) {
 	})
 }
 
-// A file whose size and time are as recorded is not opened: one stat is all it costs.
-func TestUnchangedFileIsNotRead(t *testing.T) {
+// A rewrite can preserve the published timestamp and length. The inode change
+// timestamp still invalidates the old offset even after a daemon restart.
+func TestRewriteWithSameSizeAndModTimeIsCollected(t *testing.T) {
 	a := newMachine(t, nil, "a")
 	path := a.writeClaude("s1", claudeLine("/work", "one"))
 	a.sync()
@@ -307,15 +308,16 @@ func TestUnchangedFileIsNotRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Same size and time, other content: only reading it would show.
+	// Restore the original mtime after rewriting the file.
 	if err = os.WriteFile(path, []byte(strings.Replace(claudeLine("/work", "one"), "one", "two", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
+	a.d = a.newDaemon()
 	a.sync()
-	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "one" {
+	if got := eventTexts(t, a.d.db, localRef("s1")); strings.Join(got, ",") != "two" {
 		t.Fatalf("events = %v", got)
 	}
 }

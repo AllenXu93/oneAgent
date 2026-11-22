@@ -51,9 +51,9 @@ func (d *daemon) commandImages(ctx context.Context, command *store.Command, sour
 	return nil
 }
 
-func (d *daemon) sendAttachment(ctx context.Context, command store.Command) (session.SendResult, error) {
+func (d *daemon) sendToNative(ctx context.Context, command store.Command) (session.SendResult, error) {
 	var out session.SendResult
-	if command.Engine == "" || command.NativeID == "" || len(command.AttachmentIDs) == 0 {
+	if command.Engine == "" || command.NativeID == "" || (command.Kind == "send_attachment" && len(command.AttachmentIDs) == 0) {
 		return out, turnresult.ErrInvalid
 	}
 	ref := store.Ref{Engine: command.Engine, NativeID: command.NativeID}
@@ -61,24 +61,34 @@ func (d *daemon) sendAttachment(ctx context.Context, command store.Command) (ses
 	if err != nil || row.Owner != "" || d.cfg.Excluded(row.CWD) {
 		return out, turnresult.ErrNotFound
 	}
+	// Collector status may still point to an older run immediately after adoption.
+	conversation, err := d.sessions.Conversation(ctx, row.Engine+":"+row.NativeID)
+	if err != nil {
+		return out, err
+	}
+	if len(conversation.Managed) > 0 {
+		row.ManagedID = conversation.Managed[len(conversation.Managed)-1].ID
+	}
 	if row.ManagedID != "" {
 		out, err = d.sessions.Send(ctx, session.SendParams{
 			ID: row.ManagedID, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images},
-			Change: changeOf(command.Model, command.Effort), QueueOnly: command.Queue,
+			Change: changeOf(command.Model, command.Effort), QueueOnly: command.Queue || command.RequestKey != "",
 		})
-		if !errors.Is(err, session.ErrStopped) {
+		if !errors.Is(err, session.ErrStopped) && !errors.Is(err, session.ErrNotFound) {
 			return out, err
 		}
 	}
 	run, err := d.sessions.Run(ctx, session.RunParams{
 		Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.ManagedID != "",
-		Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
-		Turn:     session.TurnSpec{Prompt: command.Text, Images: command.Images},
+		AcceptOnLaunch: command.RequestKey != "",
+		Settings:       session.SessionSettings{Model: command.Model, Effort: command.Effort},
+		Turn:           session.TurnSpec{Prompt: command.Text, Images: command.Images},
 	})
 	return session.SendResult{Mode: "started", TurnID: run.TurnID}, err
 }
 
 func (f *Fleet) uploadDesktopImages(ctx context.Context, machine string, command *store.Command, requestID string) error {
+	command.RequestKey = requestID
 	if len(command.Images) == 0 {
 		return nil
 	}

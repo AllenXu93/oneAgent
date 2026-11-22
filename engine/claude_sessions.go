@@ -12,6 +12,13 @@ import (
 
 type claudeSessions struct{ plainFiles }
 
+func (claudeSessions) WatchPlan() SessionWatchPlan {
+	return SessionWatchPlan{
+		Trees:       []string{"projects"},
+		Transcripts: []string{"projects/*/*.jsonl", "projects/*/*/subagents/*.jsonl"},
+	}
+}
+
 func (claudeSessions) DefaultRoot() string {
 	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
 		return dir

@@ -147,6 +147,7 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
     }
 
     case 'notice':
+      if (event.kind === 'agent_action' || event.kind === 'agent_action_resolved') return null
     case 'input_request':
       if (!event.text || !event.text.trim()) return null
       return { kind: 'notice', time, text: event.text }

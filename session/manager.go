@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -104,6 +106,7 @@ type SessionSettings struct {
 	Effort       string `json:"effort,omitempty"`
 	SystemPrompt string `json:"system_prompt,omitempty"`
 	NoTools      bool   `json:"no_tools,omitempty"`
+	Interactive  bool   `json:"interactive,omitempty"`
 	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
 	// way to set one. Zero leaves the CLI's default alone.
 	ToolTimeout time.Duration `json:"tool_timeout,omitempty"`
@@ -124,6 +127,7 @@ type SessionSettings struct {
 func (s SessionSettings) request(req engine.Request) engine.Request {
 	req.Model, req.Effort = s.Model, s.Effort
 	req.SystemPrompt, req.NoTools = s.SystemPrompt, s.NoTools
+	req.Interactive = s.Interactive
 	req.ToolTimeout, req.Degrade = s.ToolTimeout, s.Degrade
 	return req
 }
@@ -188,9 +192,11 @@ func (c *SettingsChange) changed() bool {
 // RunParams describes a new session. Resume continues a native session as a new
 // managed one. Bin is empty to use the CLI on PATH.
 type RunParams struct {
-	Engine string
-	CWD    string
-	Resume string
+	// AcceptOnLaunch returns when the first turn and its worker have been accepted.
+	AcceptOnLaunch bool
+	Engine         string
+	CWD            string
+	Resume         string
 	// Fork branches Resume into a new native session instead of continuing it. The
 	// original stays untouched. It needs Resume and an engine whose Capabilities.Fork
 	// is true.
@@ -345,7 +351,17 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	// A fork only reads the native session: the CLI copies it into a new one and never
 	// writes to the original, so a source that is still running is fine. Resuming writes
 	// into it, so that still refuses a live one.
+	var terminalLock *os.File
 	if p.Resume != "" && !p.Fork {
+		terminalLock, err = m.lockNativeTerminal(p.Engine, p.Resume, unix.LOCK_SH)
+		if err != nil {
+			return Session{}, err
+		}
+		defer func() {
+			if terminalLock != nil {
+				terminalLock.Close()
+			}
+		}()
 		if err = m.refuseLiveResume(p.Engine, p.Resume, p.Force); err != nil {
 			return Session{}, err
 		}
@@ -385,6 +401,9 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if p.Fork {
 		resumedFrom, forkedFrom, nativeID = "", p.Resume, ""
 	}
+	if p.Engine == "codex" && m.opts.Config.Codex.Interactive {
+		p.Settings.Interactive = true
+	}
 	session := Session{
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Turn.Prompt), Engine: p.Engine,
 		CWD: dir, Workspace: workspaceName, Binary: binary, NativeID: nativeID,
@@ -399,6 +418,14 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	}
 	if err = m.launch(session.ID, opening); err != nil {
 		return Session{}, err
+	}
+	if terminalLock != nil {
+		terminalLock.Close()
+		terminalLock = nil
+	}
+	if p.AcceptOnLaunch {
+		session.TurnID = session.Queue[0].TurnID
+		return session, nil
 	}
 	deadline := time.Now().Add(startWait)
 	for time.Now().Before(deadline) {
@@ -562,7 +589,14 @@ func (m *Manager) refuseLiveResume(engineName, native string, force bool) error 
 // not guess from a recent file write, since attach is the intended way to take over an
 // idle conversation.
 func (m *Manager) NativeInUse(engineName, native string) error {
-	return m.refuseLiveResume(engineName, native, true)
+	if native == "" {
+		return m.refuseLiveResume(engineName, native, true)
+	}
+	lock, err := m.AcquireTerminal(engineName, native)
+	if err != nil {
+		return err
+	}
+	return lock.Close()
 }
 
 // List returns managed sessions, oldest first, keeping those that match opts. An empty
@@ -1042,6 +1076,13 @@ func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error
 	}
 	if session.Status == StatusCancelled {
 		return SendResult{}, fail(ErrStopped, "session is cancelled; start a new one with new --resume to continue this conversation")
+	}
+	if session.NativeID != "" {
+		lock, err := m.lockNativeTerminal(session.Engine, session.NativeID, unix.LOCK_SH)
+		if err != nil {
+			return SendResult{}, err
+		}
+		defer lock.Close()
 	}
 	mode := ""
 	if resp, err := request(m.root, id, message{Type: "input", Queue: queueOnly, TurnID: job.TurnID, Kind: job.Kind, TurnSpec: job.TurnSpec}); err == nil {

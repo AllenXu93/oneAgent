@@ -11,6 +11,14 @@ import (
 
 type grokSessions struct{ plainFiles }
 
+func (grokSessions) WatchPlan() SessionWatchPlan {
+	return SessionWatchPlan{
+		Trees:       []string{"sessions"},
+		Transcripts: []string{"sessions/*/*/chat_history.jsonl"},
+		Sidecars:    []string{"sessions/*/*/summary.json"},
+	}
+}
+
 func (grokSessions) DefaultRoot() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".grok")
@@ -51,11 +59,17 @@ func (grokSessions) Discover(root string) ([]SessionFile, error) {
 				NativeID: sessionDir.Name(),
 				Path:     path,
 				CWD:      cwd,
-				Title:    grokSummaryTitle(filepath.Join(dir, "summary.json")),
 			})
 		}
 	}
+	grokSessions{}.RefreshMetadata(root, files)
 	return files, nil
+}
+
+func (grokSessions) RefreshMetadata(_ string, files []SessionFile) {
+	for i := range files {
+		files[i].Title = grokSummaryTitle(filepath.Join(filepath.Dir(files[i].Path), "summary.json"))
+	}
 }
 
 // grokSummaryTitle is the name grok stored beside the transcript. An empty

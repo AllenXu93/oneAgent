@@ -163,7 +163,16 @@ func (s *Store) enqueueOnce(ctx context.Context, machine, key string, payload []
 	var id int64
 	err := s.pool.QueryRow(ctx, `INSERT INTO commands(machine,payload,request_key)
 		VALUES($1,$2::jsonb,$3) ON CONFLICT (machine,request_key) WHERE request_key IS NOT NULL
-		DO UPDATE SET request_key=EXCLUDED.request_key WHERE commands.payload=EXCLUDED.payload RETURNING id`,
+        DO UPDATE SET request_key=EXCLUDED.request_key WHERE
+            commands.payload=EXCLUDED.payload OR
+            (NOT (commands.payload ? 'request_digest') AND commands.payload=EXCLUDED.payload - 'request_digest') OR
+            (EXCLUDED.payload->>'request_digest' <> '' AND
+                commands.payload->>'request_digest' = EXCLUDED.payload->>'request_digest' AND
+                coalesce(commands.payload->'prompt',commands.payload->'text') IS NOT DISTINCT FROM
+                    coalesce(EXCLUDED.payload->'prompt',EXCLUDED.payload->'text') AND
+                commands.payload - ARRAY['kind','id','version','cwd','resume','prompt','text','queue','turn_id'] =
+                    EXCLUDED.payload - ARRAY['kind','id','version','cwd','resume','prompt','text','queue','turn_id'])
+        RETURNING id`,
 		machine, string(payload), key).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, store.ErrRequestConflict
@@ -206,4 +215,20 @@ func (s *Store) ListTurnSummaries(ctx context.Context, ref store.Ref, turns []st
 func (s *Store) ForgetTurnResult(ctx context.Context, id int64) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM commands WHERE id=$1 AND payload->>'kind'='turn_result'`, id)
 	return err
+}
+
+// CommandReceipt looks up the authenticated request within its original native session.
+func (s *Store) CommandReceipt(ctx context.Context, ref store.Ref, key string) (store.SendReceipt, error) {
+	var output, failure string
+	var finished, stale bool
+	err := s.pool.QueryRow(ctx, `SELECT output, error, finished_at IS NOT NULL,
+        COALESCE(claimed_at, created_at) < now() - interval '`+commandTTL+`'
+        FROM commands WHERE machine=$1 AND request_key=$2
+        AND payload->>'engine'=$3 AND payload->>'native_id'=$4
+        AND payload->>'kind' IN ('send_message','send_attachment','send','run')`,
+		ref.Machine, key, ref.Engine, ref.NativeID).Scan(&output, &failure, &finished, &stale)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !finished && stale) {
+		return store.SendReceipt{State: store.SendUnknown}, nil
+	}
+	return store.CommandSendReceipt(output, failure, finished), err
 }

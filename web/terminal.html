@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+    <title>会话终端</title>
+  </head>
+  <body>
+    <main id="terminal" aria-label="会话终端"></main>
+    <nav aria-label="终端快捷键">
+      <button data-key="ctrl-c">Ctrl+C</button>
+      <button data-key="esc">Esc</button>
+      <button data-key="tab">Tab</button>
+      <button data-key="up" aria-label="向上">↑</button>
+      <button data-key="down" aria-label="向下">↓</button>
+      <button data-key="left" aria-label="向左">←</button>
+      <button data-key="right" aria-label="向右">→</button>
+    </nav>
+    <script type="module" src="/src/embedded-terminal.ts"></script>
+  </body>
+</html>

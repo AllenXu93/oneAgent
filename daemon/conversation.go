@@ -267,7 +267,9 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		nativeTip = tip
 		identities := make([]string, len(events))
 		for i, e := range events {
-			payload, err := json.Marshal(e.Event)
+			event := e.Event
+			event.MessageID = "" // Preserve the source aliases issued by older journals.
+			payload, err := json.Marshal(event)
 			if err != nil {
 				return c, t, err
 			}
@@ -429,6 +431,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 	used := make([]bool, len(native))
 	var start, end, activeFrom time.Time
 	var turn string
+	turnEnd := 0
 	seek := 0
 	nativeTurnEnd := -1
 	byIdentity := make(map[string][]int)
@@ -442,12 +445,14 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		if i == 0 || e.TurnID != turn || (e.TurnID == "" && e.Type == engine.TypeUser) {
 			turn, start, end = e.TurnID, e.Time, e.Time
 			nativeTurnEnd = -1
+			turnEnd = i + 1
 			for j := i + 1; j < len(worker); j++ {
 				next := worker[j].event
 				if next.TurnID != turn || (turn == "" && next.Type == engine.TypeUser) {
 					break
 				}
 				end = next.Time
+				turnEnd = j + 1
 			}
 			if turn != "" && latest.TurnID == turn && (latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
 				activeFrom = start
@@ -464,7 +469,14 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 			nativeTurnEnd = -1
 		}
 		if id != "" && !e.Imported && !start.IsZero() {
-			for _, j := range byIdentity[id] {
+			candidates := byIdentity[id]
+			if e.Type == engine.TypeUser {
+				candidates = nativePromptCandidates(native, candidates, worker[i:turnEnd], start, limit, seek)
+			} else if nativeTurnEnd < 0 {
+				// A matching answer cannot attribute an entire CLI turn by itself.
+				candidates = nil
+			}
+			for _, j := range candidates {
 				at := native[j].event.Time
 				if j < seek {
 					continue
@@ -477,6 +489,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 					continue
 				}
 				sources = append(sources, native[j].source)
+				e.MessageID = native[j].event.MessageID
 				if e.TurnID != "" {
 					link = &store.CompletionLink{Offset: native[j].offset, Index: native[j].index, TurnID: e.TurnID, Turn: e.Turn}
 				}
@@ -509,6 +522,62 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 	}
 	slices.SortStableFunc(out, func(a, b local.ConversationEvent) int { return a.Event.Time.Compare(b.Event.Time) })
 	return out
+}
+
+// A native prompt is linked by a shared native ID, or by one matching prompt
+// accompanied by matching output before the next native prompt. Identical
+// prompts in the same window remain independent even if one answer matches.
+func nativePromptCandidates(native []observedEvent, candidates []int, turn []observedEvent, start, limit time.Time, seek int) []int {
+	prompt := turn[0].event
+	exact := -1
+	match := -1
+	count := 0
+	for _, j := range candidates {
+		e := native[j].event
+		if j < seek || e.Time.Before(start) || e.Time.After(limit) {
+			continue
+		}
+		if prompt.NativeMessageID != "" && e.NativeMessageID == prompt.NativeMessageID {
+			if exact >= 0 {
+				return nil
+			}
+			exact = j
+		}
+		match = j
+		count++
+	}
+	if exact >= 0 {
+		return []int{exact}
+	}
+	if count != 1 {
+		return nil
+	}
+	// Two placeholder image prompts have no comparable attachment identity.
+	if hasMessageImages(prompt.Text) || hasMessageImages(native[match].event.Text) {
+		if prompt.Text != native[match].event.Text {
+			return nil
+		}
+	}
+	evidence := map[string]bool{}
+	for _, entry := range turn[1:] {
+		if entry.event.Type == engine.TypeUser {
+			break
+		}
+		if entry.event.Type == engine.TypeAssistant || entry.event.CallID != "" {
+			if key := eventMatch(entry.event); key != "" {
+				evidence[key] = true
+			}
+		}
+	}
+	for _, entry := range native[match+1:] {
+		if entry.event.Type == engine.TypeUser {
+			break
+		}
+		if evidence[eventMatch(entry.event)] {
+			return []int{match}
+		}
+	}
+	return nil
 }
 
 var messageImages = regexp.MustCompile(`!\[[^]\n]*\]\((?:<[^>\n]+>|[^)\n]+)\)`)

@@ -5,6 +5,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"io"
@@ -28,12 +29,20 @@ const batchLines = 2000
 // One file failing does not stop the others.
 func (d *daemon) collect(ctx context.Context) error {
 	sources, err := collect.Discover(d.cfg)
-	if err != nil {
-		return err
+	return errors.Join(err, d.collectSources(ctx, sources, true), d.recordManaged(ctx))
+}
+
+func (d *daemon) collectSources(ctx context.Context, sources []collect.Source, full bool) error {
+	if len(sources) == 0 {
+		return nil
 	}
-	known, err := d.db.Progress(ctx)
-	if err != nil {
-		return err
+	var known map[local.Key]local.Progress
+	if full {
+		var err error
+		known, err = d.db.Progress(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	registry, err := workspace.Open(d.root)
 	if err != nil {
@@ -46,12 +55,17 @@ func (d *daemon) collect(ctx context.Context) error {
 			return ctx.Err()
 		}
 		key := local.Key{Engine: source.Engine, NativeID: source.NativeID}
-		if err = d.collectFile(ctx, source, key, known[key], resolver); err != nil {
+		have := known[key]
+		if !full {
+			have, _, err = d.db.ProgressOf(ctx, key)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		if err = d.collectFile(ctx, source, key, have, resolver); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", source.Path, err))
 		}
-	}
-	if err = d.recordManaged(ctx); err != nil {
-		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }
@@ -59,24 +73,25 @@ func (d *daemon) collect(ctx context.Context) error {
 func (d *daemon) collectFile(ctx context.Context, source collect.Source, key local.Key, have local.Progress, resolver *workspace.Resolver) error {
 	info, err := os.Stat(source.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		// Gone since it was listed. A CLI that cleans up its old files does not take
-		// the stored session with them.
-		return nil
+		return d.db.MarkMissingNativeSource(ctx, key)
 	}
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return err
 	}
+	identity := nativeFileIdentity(info)
+	cwd := have.Meta.CWD
+	if source.CWD != "" {
+		cwd = source.CWD
+	}
+	if cwd != "" && d.cfg.Excluded(cwd) {
+		if have.Excluded && have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) && !have.Missing {
+			return nil
+		}
+		have.Path, have.Size, have.ModTime, have.Meta.CWD = source.Path, info.Size(), info.ModTime(), cwd
+		return d.db.Exclude(ctx, key, have)
+	}
 	if d.reparse && have.Path != "" {
-		if have.Excluded && d.cfg.Excluded(have.Meta.CWD) {
-			// An excluded directory stays unread.
-			have.Path, have.Size, have.ModTime = source.Path, info.Size(), info.ModTime()
-			return d.db.Exclude(ctx, key, have)
-		}
-		// Reading the file from the start again would duplicate the stored events.
-		if err = d.db.Replace(ctx, key); err != nil {
-			return err
-		}
-		have = local.Progress{}
+		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
 	}
 	// Existing rows only need their header refreshed. Keep their read offset and
 	// parsed events: replaying an entire rollout can be expensive and is unnecessary.
@@ -91,7 +106,9 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 	if !have.Excluded && !d.cfg.Excluded(have.Meta.CWD) && source.ApplyProject(&have.Meta) {
 		metadataChanged = true
 	}
-	if have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime()) {
+	sameStat := have.Path == source.Path && have.Size == info.Size() && have.ModTime.Equal(info.ModTime())
+	priorIdentity := nativeStampIdentity(have.Stamp)
+	if !have.Excluded && sameStat && (priorIdentity == identity || priorIdentity == (nativeIdentity{})) && !(have.Meta.CWD == "" && source.CWD != "") {
 		// The name and state can change without the file: agy keeps both in a side
 		// database, which would otherwise wait for the next turn. A turn that stopped
 		// running falls back to what the file's last line said.
@@ -103,49 +120,76 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		workspace := resolver.Name(have.Meta.CWD)
 		workspaceID := resolver.ID(have.Meta.CWD)
 		moved := workspace != have.Workspace || workspaceID != have.WorkspaceID
-		if !have.Excluded && (title || changed || moved || metadataChanged) {
+		cwd := source.CWD != "" && source.CWD != have.Meta.CWD
+		stamp := have.Stamp
+		if len(stamp) == 0 {
+			stamp, _, err = checkpointNative(source, info, identity, have.Offset, 0, nativeStamp{})
+			if err != nil {
+				return err
+			}
+		}
+		if title || changed || moved || metadataChanged || cwd {
 			if title {
 				have.Meta.Title = source.Title
 			}
 			if changed {
 				have.Meta.State = state
 			}
+			if cwd {
+				have.Meta.CWD = source.CWD
+				workspace, workspaceID = resolver.Name(source.CWD), resolver.ID(source.CWD)
+			}
 			step := local.Step{
 				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Parent: source.Parent,
 				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(), Complete: true,
-				Workspace: workspace, WorkspaceID: workspaceID,
+				Workspace: workspace, WorkspaceID: workspaceID, Stamp: stamp,
 			}
 			return d.db.Commit(ctx, key, step)
 		}
+		if have.Missing || len(have.Stamp) == 0 {
+			return d.db.SaveNativeStamp(ctx, key, stamp)
+		}
 		return nil
 	}
-	if have.Excluded && d.cfg.Excluded(have.Meta.CWD) {
-		have.Path, have.Size, have.ModTime = source.Path, info.Size(), info.ModTime()
-		return d.db.Exclude(ctx, key, have)
+	prior := decodeNativeStamp(have.Stamp)
+	continues, err := nativeContinues(source, info, identity, have, prior)
+	if err != nil {
+		return err
 	}
-	// A plain file shorter than the offset was replaced, so start over. Compressed
-	// sizes say nothing about the offset, and compression keeps the same bytes.
-	if have.Path == source.Path && info.Size() < have.Offset && !source.Compressed {
-		if err = d.db.Replace(ctx, key); err != nil {
-			return err
-		}
-		have = local.Progress{}
+	if !continues {
+		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
 	}
+	return d.readNative(ctx, source, key, have, info, identity, prior, resolver, func(step local.Step) error {
+		return d.db.Commit(ctx, key, step)
+	})
+}
+
+func (d *daemon) readNative(ctx context.Context, source collect.Source, key local.Key, have local.Progress, info os.FileInfo, identity nativeIdentity, stamp nativeStamp, resolver *workspace.Resolver, commit func(local.Step) error) error {
 	offset, meta := have.Offset, have.Meta
 	step := local.Step{Path: source.Path, Parent: source.Parent, Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime()}
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		records, next, err := collect.Read(source, offset, batchLines, &meta)
 		if err != nil {
 			return err
 		}
 		done := next == offset || (!source.Compressed && next >= info.Size())
+		var previous int64
+		if len(stamp.State) > 0 {
+			previous = offset
+		}
 		switch {
 		case meta.CWD == "":
-			// The directory is unknown, and it may be an excluded one, so nothing is
-			// stored yet. Note the file's stat to leave it alone until it changes.
+			// Do not expose a file before knowing whether its directory is excluded.
 			if len(records) > 0 || done {
 				step.Offset, step.Meta, step.Complete = have.Offset, have.Meta, true
-				return d.db.Commit(ctx, key, step)
+				step.Stamp, _, err = checkpointNative(source, info, identity, have.Offset, previous, stamp)
+				if err != nil {
+					return err
+				}
+				return commit(step)
 			}
 		case d.cfg.Excluded(meta.CWD):
 			return d.db.Exclude(ctx, key, local.Progress{Path: source.Path, Size: info.Size(), ModTime: info.ModTime(), Meta: meta})
@@ -157,7 +201,11 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			for i, record := range records {
 				step.Events[i] = store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event}
 			}
-			if err = d.db.Commit(ctx, key, step); err != nil {
+			step.Stamp, stamp, err = checkpointNative(source, info, identity, next, previous, stamp)
+			if err != nil {
+				return err
+			}
+			if err = commit(step); err != nil {
 				return err
 			}
 		}
@@ -166,6 +214,43 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		}
 		offset = next
 	}
+}
+
+// replaceNative stages parsed batches on disk. Readers keep their existing
+// history until the replacement has enough complete data to identify its cwd.
+func (d *daemon) replaceNative(ctx context.Context, source collect.Source, key local.Key, old local.Progress, info os.FileInfo, identity nativeIdentity, resolver *workspace.Resolver) error {
+	stage, err := os.CreateTemp(d.root, "native-rebuild-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer stage.Close()
+	if err := os.Remove(stage.Name()); err != nil {
+		return err
+	}
+	writer := gob.NewEncoder(stage)
+	staged := false
+	err = d.readNative(ctx, source, key, local.Progress{}, info, identity, nativeStamp{}, resolver, func(step local.Step) error {
+		if step.Meta.CWD == "" && old.Meta.CWD != "" {
+			return nil
+		}
+		staged = true
+		return writer.Encode(step)
+	})
+	if err != nil || !staged {
+		return err
+	}
+	if err = checkNativePath(source, info); err != nil {
+		return err
+	}
+	if _, err = stage.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	reader := gob.NewDecoder(stage)
+	return d.db.CommitReplacement(ctx, key, func() (local.Step, error) {
+		var step local.Step
+		err := reader.Decode(&step)
+		return step, err
+	})
 }
 
 // refreshCodexMetadata reads only the first session_meta line, including compressed

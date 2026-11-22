@@ -29,6 +29,7 @@ type App struct {
 	win         *mygo.Window
 	completions completionState
 	results     resultState
+	actionForms map[actionKey]*actionForm
 
 	// Sidebar controls and the last list read. theme is the color palette,
 	// remembered by the source across launches.
@@ -1142,8 +1143,18 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	a.dropStartedPending(events)
 	// The message the composer echoed has reached the transcript; the real
 	// event takes over from here.
-	if e, ok := a.echo[s.Key]; ok && echoLanded(e, events) {
-		delete(a.echo, s.Key)
+	if echo, ok := a.echo[s.Key]; ok {
+		if echoLanded(echo, events) {
+			delete(a.echo, s.Key)
+		} else if !echo.Accepted {
+			echo.Candidates = nil
+			for _, event := range events {
+				if engine.NormalizeType(event.Type) == engine.TypeUser {
+					echo.Candidates = append(echo.Candidates, event)
+				}
+			}
+			a.echo[s.Key] = echo
+		}
 	}
 	d := present.Detail(s, events)
 	d.LoadedThrough = readThrough(s, events)

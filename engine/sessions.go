@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -18,11 +19,72 @@ type SessionFiles interface {
 	DefaultRoot() string
 	// Discover lists the sessions under root.
 	Discover(root string) ([]SessionFile, error)
+	// WatchPlan identifies transcript paths and metadata files under root.
+	WatchPlan() SessionWatchPlan
 	// Open gives a file's decompressed bytes. A byte offset into them is a stable
 	// position, because the files are append-only JSONL.
 	Open(path string) (io.ReadCloser, error)
 	// ParseLine reads one line, updates meta, and gives the events and the line's time.
 	ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
+}
+
+// SessionWatchPlan lists relative directory trees and filepath.Match patterns.
+type SessionWatchPlan struct {
+	Trees               []string
+	Transcripts         []string
+	RecursiveExtensions []string
+	Sidecars            []string
+}
+
+// WatchDirectories returns the transcript trees and fixed sidecar parent directories.
+func (p SessionWatchPlan) WatchDirectories(root string) []string {
+	dirs := make([]string, 0, len(p.Trees)+len(p.Sidecars))
+	seen := make(map[string]bool)
+	add := func(relative string) {
+		dir := filepath.Join(root, relative)
+		if !seen[dir] {
+			dirs = append(dirs, dir)
+			seen[dir] = true
+		}
+	}
+	for _, tree := range p.Trees {
+		add(tree)
+	}
+	for _, pattern := range p.Sidecars {
+		dir := filepath.Dir(pattern)
+		if !strings.ContainsAny(dir, "*?[") {
+			add(dir)
+		}
+	}
+	return dirs
+}
+
+// Match reports whether a relative file is a transcript or a sidecar.
+func (p SessionWatchPlan) Match(path string) (transcript, sidecar bool) {
+	for _, pattern := range p.Transcripts {
+		if match, _ := filepath.Match(pattern, path); match {
+			transcript = true
+			break
+		}
+	}
+	for _, tree := range p.Trees {
+		if _, inside := strings.CutPrefix(path, tree+string(filepath.Separator)); inside {
+			for _, extension := range p.RecursiveExtensions {
+				transcript = transcript || strings.HasSuffix(path, extension)
+			}
+		}
+	}
+	for _, pattern := range p.Sidecars {
+		if match, _ := filepath.Match(pattern, path); match {
+			return transcript, true
+		}
+	}
+	return transcript, false
+}
+
+// SessionMetadata can refresh sidecar metadata without walking the transcript tree.
+type SessionMetadata interface {
+	RefreshMetadata(root string, files []SessionFile)
 }
 
 // SessionFile is one session's file.

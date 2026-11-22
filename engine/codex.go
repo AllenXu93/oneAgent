@@ -435,14 +435,30 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		args = slices.Concat(probeArgs, noTools.args, args)
 		models, cleanup = noTools.models, noTools.cleanup
 	}
+	actions := &codexActions{
+		pending: map[string]*codexAction{}, sink: sink,
+		owns: func(thread, turn string) bool {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			return thread != "" && thread == t.threadID && (turn == "" || t.turnID == "" || turn == t.turnID)
+		},
+	}
+	var interactive func(rpcIncoming, func(any) error) bool
+	if req.Interactive && !compact && !req.NoTools {
+		args = slices.Concat([]string{"--enable", "default_mode_request_user_input"}, args)
+		interactive = actions.request
+	}
 	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, req, sink, args, rpcHandlers{
+		interactive: interactive,
 		notify: func(method string, params, raw json.RawMessage) {
 			switch method {
+			case "serverRequest/resolved":
+				actions.answered(params)
 			case "turn/started", "item/started", "item/completed", "turn/completed", "thread/tokenUsage/updated":
 				t.notify(codexNotification{method, params, raw})
 			}
 		},
-		// approvalPolicy never should prevent these.
+		// Unknown requests are answered with method-not-found.
 		request: func(method string) {
 			deliver(sink, Event{Type: TypeNotice, Text: "codex unhandled request: " + method}, nil)
 		},
@@ -520,6 +536,9 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		steer = nil
 	}
 	turn := &Turn{Steer: steer, Done: done}
+	if interactive != nil {
+		turn.ReplyAction = actions.reply
+	}
 	if held != nil {
 		turn.Held = held
 	}
@@ -544,13 +563,21 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noToolsModels map[string]bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if err := rpc.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "oneagent", "version": "1"}}, nil); err != nil {
+	init := map[string]any{"clientInfo": map[string]any{"name": "oneagent", "version": "1"}}
+	if req.Interactive && !t.compact && !req.NoTools {
+		init["capabilities"] = map[string]any{"experimentalApi": true}
+	}
+	if err := rpc.call(ctx, "initialize", init, nil); err != nil {
 		return fmt.Errorf("codex app-server initialize: %w", err)
 	}
 	if err := rpc.notify("initialized", map[string]any{}); err != nil {
 		return err
 	}
 	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "danger-full-access"}
+	if req.Interactive && !t.compact && !req.NoTools {
+		params["approvalPolicy"], params["sandbox"] = "on-request", "workspace-write"
+		params["approvalsReviewer"] = "user"
+	}
 	model := req.Model
 	switch {
 	case req.NoTools:

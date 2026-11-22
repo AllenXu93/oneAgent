@@ -38,6 +38,8 @@ func (a *App) header(c *ui.Context) {
 			}
 		})
 
+		a.agentFamily(c, s)
+
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, shortPath(s.CWD)).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1)
 			if s.Workspace != "" {
@@ -85,10 +87,9 @@ func (a *App) tabBar(c *ui.Context) {
 
 // terminalButton hands the session to its own CLI in a new terminal window. It
 // sits at the tab bar's right edge, where the raw and activity views used to
-// be: the way to keep working on a conversation outside the window. A session
-// on another machine has no terminal here, so the button is not drawn for it.
+// be: the way to keep working on a conversation outside the window.
 func (a *App) terminalButton(c *ui.Context) {
-	if a.detail == nil || a.detail.Session.Remote {
+	if a.detail == nil {
 		return
 	}
 	t := c.Theme()
@@ -238,10 +239,16 @@ func (a *App) conversation(c *ui.Context) {
 // the conversation shows it before the machine's transcript does. The block is
 // streaming, which is also what marks it as still on its way.
 func echoTurn(e echoMessage) *model.Turn {
+	state := "发送中…"
+	if e.Accepted {
+		state = "已接受"
+	} else if e.Unknown {
+		state = "发送结果未知"
+	}
 	return &model.Turn{
 		Started: e.At,
 		Blocks: []*model.Block{{
-			Kind: model.BlockUser, Time: e.At, Text: engine.MessageWithImages(e.Text, e.Images), Streaming: true,
+			Kind: model.BlockUser, Time: e.At, Text: engine.MessageWithImages(e.Text, e.Images), Streaming: true, SendState: state,
 		}},
 	}
 }
@@ -872,7 +879,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 			})
 			if b.Streaming {
 				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					ui.Text(c, "发送中…").FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)
+					ui.Text(c, b.SendState).FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)
 				})
 			} else {
 				a.messageMeta(c, b, branchAt, body, true, body)
@@ -1074,6 +1081,7 @@ func (a *App) composer(c *ui.Context) {
 	inflight := a.inflight[s.Key]
 
 	ui.Column(c).Padding(12, 44, 20, 44).Children(func() {
+		a.agentActions(c)
 		// One floating card holds the text and its actions, as the desktop
 		// clients do: the input has no look of its own, and the border is the
 		// card's. Its fill is the pane's own white, so the card reads by its

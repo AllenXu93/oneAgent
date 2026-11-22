@@ -15,14 +15,17 @@ import {
 } from 'react-native'
 import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, RefreshCw, Square } from 'lucide-react-native'
+import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, RefreshCw, Square, Terminal } from 'lucide-react-native'
 
 import { CompletionTurn } from '@/components/CompletionTurn'
+import { RemoteTerminal } from '@/components/RemoteTerminal'
+import { AgentActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { Composer } from '@/components/Composer'
 import { ResultMediaContext, type PictureTarget } from '@/components/ResultMedia'
 import { OriginalImageModal } from '@/components/TurnResults'
 import { Segmented } from '@/components/Segmented'
+import { SessionAgents } from '@/components/SessionAgents'
 import { EchoRow, TurnRow, UsageFooter } from '@/components/TurnView'
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { StatusDot, toneColor } from '@/components/StatusDot'
@@ -65,11 +68,13 @@ import { markRead } from '@/lib/unread'
 // arrives, so a send never looks lost while a machine resumes or uploads.
 interface Echo {
   id: number
+  requestID: string
   text: string
   at: string
   images: DraftImage[]
   /** The send receipt binds a draft to the CLI's formal user event. */
   accepted?: boolean
+  unknown?: boolean
   turnID?: string
   // The newest event the transcript had when this message was sent. A real
   // event at or after it is the one this echo was waiting for, so matching
@@ -102,7 +107,7 @@ function throughOf(events: TranscriptEvent[], fallback?: string): string {
 }
 
 // settleEchoes matches formal events at or after the previous transcript tip.
-// Image messages also require a receipt and the same ordered image count.
+// The receipt narrows matching to the accepted turn and exactly one user message.
 function settleEchoes(
   state: { session: string; items: Echo[] },
   session: string,
@@ -112,21 +117,18 @@ function settleEchoes(
   if (!state.items.length || !events.length) return state
   const used = new Set<number>()
   const kept = state.items.filter((echo) => {
-    if (echo.images.length && !echo.accepted) return true
+    if (!echo.accepted || !echo.turnID) return true
     const from = Date.parse(echo.after)
-    const bounded = Number.isFinite(from)
-    const index = events.findIndex((event, i) => {
-      if (used.has(i) || event.type !== 'user') return false
-      if (echo.images.length) {
-        // A steering turn can have more than one user message. A receipt
-        // narrows the search, but cannot identify the message on its own.
-        return (!echo.turnID || event.turn_id === echo.turnID) &&
-          (!bounded || Date.parse(event.ts) >= from) && matchesImagePrompt(event.parts, echo.text, echo.images.length)
+    const matches: number[] = []
+    events.forEach((event, i) => {
+      if (used.has(i) || event.type !== 'user' || event.turn_id !== echo.turnID) return
+      if (Number.isFinite(from) && Date.parse(event.ts) < from) return
+      if (echo.images.length ? matchesImagePrompt(event.parts, echo.text, echo.images.length) : event.text === echo.text) {
+        matches.push(i)
       }
-      return event.text === echo.text && (!bounded || Date.parse(event.ts) >= from)
     })
-    if (index < 0) return true
-    used.add(index)
+    if (matches.length !== 1) return true
+    used.add(matches[0])
     return false
   })
   return kept.length === state.items.length ? state : { session, items: kept }
@@ -182,6 +184,9 @@ function ConversationScreen({ scope }: { scope: string }) {
   const valid = ref.machine !== '' && ref.engine !== '' && ref.native_id !== ''
 
   const [session, setSession] = useState<Session | null>(null)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const closeTerminal = useCallback(() => setTerminalOpen(false), [])
+
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [drafts, setDrafts] = useState<TranscriptEvent[]>([])
   const [turnResults, setTurnResults] = useState(() => new Map<string, TurnResult>())
@@ -635,8 +640,12 @@ function ConversationScreen({ scope }: { scope: string }) {
     // Queueing only means something while a turn runs; otherwise the message
     // starts the next turn anyway.
     const useQueue = (queue || images.length > 0) && managed && running
+    const attempt = imageSend(imageAttempt.current, [gateway, scope, sessionKey, text, modelChoice, effortChoice, queue], images)
+    attempt.sendOptions ??= { queue: useQueue, model, effort }
+    imageAttempt.current = attempt
     const echo: Echo = {
       id: nextEcho.current++,
+      requestID: attempt.id,
       text,
       at: new Date().toISOString(),
       after: throughOf(transcriptRef.current?.events ?? []),
@@ -644,21 +653,25 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
     setEchoes((current) => ({
       session: sessionKey,
-      items: [...(current.session === sessionKey ? current.items : []), echo],
+      items: [...(current.session === sessionKey ? current.items.filter(item => item.requestID !== attempt.id) : []), echo],
     }))
     setSending(true)
     setSendError('')
     setNotice('')
+    let unknown = false
     try {
-      const attempt = imageSend(imageAttempt.current, [gateway, scope, sessionKey, text, model, effort, queue], images)
-      imageAttempt.current = attempt
       const ids = await uploadImages(gateway, token, ref.machine, images, attempt)
       const { result } = await api.send(gateway, token, ref, text, {
-        queue: useQueue,
-        model,
-        effort,
+        ...attempt.sendOptions,
         attachment_ids: ids,
         request_id: attempt.id,
+      }).catch(async caught => {
+        if (!(caught instanceof ApiError) || (caught.status !== 0 && caught.status < 500)) throw caught
+        const receipt = await api.sendReceipt(gateway, token, ref, attempt.id).catch(() => undefined)
+        if (receipt?.state === 'accepted' && receipt.result) return { result: receipt.result }
+        if (receipt?.state === 'rejected') throw new Error(receipt.failure || '归属机器拒绝了这条消息')
+        if (caught.status !== 502 || receipt?.state === 'pending') unknown = true
+        throw caught
       })
       imageAttempt.current = null
       // The daemon keeps the switch with the session from here on, so the
@@ -689,7 +702,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             { turnID, text, images, steerable: steerCapable(!!model || !!effort || images.length > 0) },
           ],
         }, sessionKey, transcriptRef.current?.events ?? []))
-      } else if (images.length) {
+      } else {
         setEchoes(current => settleEchoes({ session: sessionKey, items: current.items.map(item =>
           item.id === echo.id ? { ...item, accepted: true, turnID: result.turn_id } : item,
         ) }, sessionKey, transcriptRef.current?.events ?? []))
@@ -697,17 +710,14 @@ function ConversationScreen({ scope }: { scope: string }) {
       await load('silent')
       return true
     } catch (caught) {
-      // Keep the draft and upload receipts when the outcome is uncertain.
-      // The same request ID lets the next attempt recover the receipt.
       setEchoes((current) => ({
         session: sessionKey,
-        items:
-          current.session === sessionKey
-            ? current.items.filter((item) => item.id !== echo.id)
-            : [],
+        items: current.session !== sessionKey ? [] : unknown
+          ? current.items.map(item => item.id === echo.id ? { ...item, unknown: true } : item)
+          : current.items.filter(item => item.id !== echo.id),
       }))
       if (caught instanceof ApiError && caught.status === 401) void signOut()
-      setSendError(errorMessage(caught))
+      setSendError(unknown ? '发送结果未知，可用原内容重试查询回执。' : errorMessage(caught))
       return false
     } finally {
       sendingNow.current = false
@@ -908,6 +918,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             ]}
           />
         </View>
+        {session && !readOnly ? <SessionAgents session={session} scope={scope} /> : null}
       </View>
 
       <KeyboardAvoidingView
@@ -949,7 +960,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                 <>
                   {echoes.session === sessionKey
                     ? echoes.items.map((echo) => (
-                        <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images} />
+                        <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images} state={echo.accepted ? "已接受" : echo.unknown ? "发送结果未知" : "发送中"} />
                       ))
                     : null}
                   <UsageFooter events={transcript?.events ?? []} />
@@ -1057,6 +1068,8 @@ function ConversationScreen({ scope }: { scope: string }) {
             onSend={send}
           />
         )}
+        {managed && running && transcript && <AgentActions events={transcript.events}
+          gateway={gateway} token={token} session={ref} />}
       </KeyboardAvoidingView>
 
       <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)} title={heading}>
@@ -1084,6 +1097,17 @@ function ConversationScreen({ scope }: { scope: string }) {
               }}
             />
           ) : null}
+          {!readOnly && !running && session && Platform.OS !== 'web' && (
+            <MenuRow
+              label="打开终端"
+              detail="在会话所在机器接管原生 CLI"
+              icon={<Terminal size={17} color={c.text} strokeWidth={1.7} />}
+              onPress={() => {
+                setMenuOpen(false)
+                setTerminalOpen(true)
+              }}
+            />
+          )}
           {!readOnly && (
             <MenuRow
               label={session?.archived ? '取消归档' : '归档会话'}
@@ -1091,6 +1115,18 @@ function ConversationScreen({ scope }: { scope: string }) {
               icon={<Archive size={17} color={c.text} strokeWidth={1.7} />}
               onPress={() => void toggleArchive()}
             />
+          )}
+          {session && !readOnly && (
+            <>
+              <MenuRow label="为当前会话设定时任务" onPress={() => {
+                setMenuOpen(false)
+                router.push({ pathname: '/workflows', params: { machine: session.machine, engine: session.engine, nativeID: session.native_id } })
+              }} />
+              <MenuRow label="GitHub PR" onPress={() => {
+                setMenuOpen(false)
+                router.push({ pathname: '/workflows', params: { mode: 'pull', machine: session.machine, engine: session.engine, nativeID: session.native_id } })
+              }} />
+            </>
           )}
           <MenuRow
             label="刷新"
@@ -1103,6 +1139,8 @@ function ConversationScreen({ scope }: { scope: string }) {
           />
         </SheetSection>
       </Sheet>
+
+      {terminalOpen && token && <RemoteTerminal gateway={gateway} token={token} session={ref} onClose={closeTerminal} />}
 
       <Sheet visible={picker === 'model'} onClose={() => setPicker(null)} title="选择模型">
         <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 4 }}>

@@ -15,9 +15,10 @@ const MaxWatchTail = 4000
 
 // The operations a client sends.
 const (
-	OpList    = "list"
-	OpWatch   = "watch"
-	OpUnwatch = "unwatch"
+	OpList         = "list"
+	OpWatch        = "watch"
+	OpUnwatch      = "unwatch"
+	OpTerminalOpen = "terminal_open"
 )
 
 // The messages the gateway sends.
@@ -35,7 +36,8 @@ type Request struct {
 	// Limit is the session list's size; zero means 200.
 	Limit int `json:"limit,omitempty"`
 	// Session is machine:engine:native_id for watch and unwatch.
-	Session string `json:"session,omitempty"`
+	Session    string `json:"session,omitempty"`
+	TerminalID string `json:"terminal_id,omitempty"`
 	// TurnID optionally requests the summary of a notification target outside the transcript window.
 	TurnID string `json:"turn_id,omitempty"`
 	// View is chat, full, or empty for the default view. A watch keeps the view

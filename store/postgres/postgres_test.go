@@ -2,6 +2,8 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -250,6 +252,35 @@ func TestWorkspaceGroupsLinkMachinesAndMerge(t *testing.T) {
 			if g.ID == scratch && len(g.Members) != 3 {
 				t.Fatalf("group after report = %+v", g)
 			}
+		}
+	})
+}
+
+func TestRequestDigestReusesFirstRoutedCommand(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+		ctx := t.Context()
+		first := store.Command{Kind: "run", Version: 1, Engine: "claude", NativeID: "old", CWD: "/repo",
+			Resume: "old", Prompt: "same", RequestKey: "rolling", RequestDigest: "same-input"}
+		id, err := db.Enqueue(ctx, "machine", first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := store.Command{Kind: "send_message", Version: 6, Engine: first.Engine, NativeID: first.NativeID,
+			Text: first.Prompt, RequestKey: first.RequestKey, RequestDigest: first.RequestDigest}
+		if retry, err := db.Enqueue(ctx, "machine", current); err != nil || retry != id {
+			t.Fatalf("retry = %d %v, want command %d", retry, err, id)
+		}
+		current.RequestDigest = "other-input"
+		if _, err := db.Enqueue(ctx, "machine", current); !errors.Is(err, store.ErrRequestConflict) {
+			t.Fatalf("modified send: %v", err)
+		}
+		claimed, raw, err := db.Claim(ctx, "machine")
+		var payload store.Command
+		if err != nil || json.Unmarshal(raw, &payload) != nil || claimed != id || payload.Kind != first.Kind {
+			t.Fatalf("claim = %d %+v %v", claimed, payload, err)
+		}
+		if again, _, err := db.Claim(ctx, "machine"); err != nil || again != 0 {
+			t.Fatalf("extra command: %d %v", again, err)
 		}
 	})
 }

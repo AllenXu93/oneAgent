@@ -11,6 +11,14 @@ machine = "gpu-1"                  # defaults to the hostname
 # token = "change-me"
 # ca = "/path/to/gateway.pem"
 
+# Optional gateway for in-progress replies while the daemon keeps uploading
+# collected history and receiving commands through Postgres.
+# If omitted, configured [upload] credentials also carry live drafts.
+[live_drafts]
+# url = "https://gateway.example.com:8443"
+# token = "change-me"
+# ca = "/path/to/gateway.pem"
+
 [database]
 url = "postgres://user:pass@db.example.com/oneagent"
 
@@ -26,6 +34,8 @@ exclude_dirs = ["~/private"]       # sessions under these directories are not co
 
 [remote]
 accept_commands = false            # true lets anyone with database access start agents here
+# github_reviews = true            # use gh credentials to read the GitHub origin of a session
+# github_review_write = true       # also let control devices submit a review
 # A client that reads and controls other machines through the gateway, like the
 # phone does, instead of connecting to the shared database directly. url wins
 # over [database] when both are set.
@@ -51,3 +61,8 @@ allow_machines = []                # empty = every machine in the shared databas
 # phone = { secret = "change-me", control = true }
 # desktop = { secret = "change-me-too", control = true }
 # macbook = { secret = "change-me-three", ingest = true, machine = "gpu-1" }
+
+
+# Ask the app for one-off Codex command and file approvals on new managed sessions.
+# [codex]
+# interactive = true

@@ -73,7 +73,7 @@ func (g *Gateway) checkAttachments(r *http.Request, command *store.Command, ids 
 		if !turnresult.ValidID(requestID) {
 			return badRequest("invalid request_id")
 		}
-		command.RequestKey = turnresult.Digest([]byte(imageOwner(r) + "\x00" + requestID))
+		command.RequestKey = sendRequestKey(r, requestID)
 	}
 	if len(ids) == 0 {
 		return nil

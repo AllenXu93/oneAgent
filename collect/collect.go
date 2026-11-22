@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/config"
@@ -28,24 +29,47 @@ type Record struct {
 	Event  engine.Event
 }
 
+// Root is one driver's configured session storage.
+type Root struct {
+	Engine string
+	Path   string
+	Files  engine.SessionFiles
+}
+
+func Roots(cfg config.Config) []Root {
+	var roots []Root
+	for _, driver := range engine.All() {
+		if files := driver.Sessions(); files != nil {
+			path := cfg.SessionRoot(driver.ID(), files.DefaultRoot())
+			if absolute, err := filepath.Abs(path); err == nil {
+				path = absolute
+			}
+			roots = append(roots, Root{Engine: driver.ID(), Path: path, Files: files})
+		}
+	}
+	return roots
+}
+
+func (r Root) Discover() ([]Source, error) {
+	files, err := r.Files.Discover(r.Path)
+	for i := range files {
+		files[i].Engine = r.Engine
+	}
+	return files, err
+}
+
 // Discover lists the session files on this machine.
 func Discover(cfg config.Config) ([]Source, error) {
 	var sources []Source
-	for _, driver := range engine.All() {
-		files := driver.Sessions()
-		if files == nil {
-			continue
-		}
-		found, err := files.Discover(cfg.SessionRoot(driver.ID(), files.DefaultRoot()))
+	var failures []error
+	for _, root := range Roots(cfg) {
+		files, err := root.Discover()
 		if err != nil {
-			return nil, err
+			failures = append(failures, fmt.Errorf("%s: %w", root.Engine, err))
 		}
-		for _, source := range found {
-			source.Engine = driver.ID()
-			sources = append(sources, source)
-		}
+		sources = append(sources, files...)
 	}
-	return sources, nil
+	return sources, errors.Join(failures...)
 }
 
 // EffectiveState is the state to store for a source: what a source outside the file
@@ -55,6 +79,19 @@ func EffectiveState(source Source, meta Meta) string {
 		return source.State
 	}
 	return meta.StateFromFile
+}
+
+// Open opens a driver's native transcript, decompressing it when necessary.
+func Open(source Source) (io.ReadCloser, error) {
+	driver, err := engine.Lookup(source.Engine)
+	if err != nil {
+		return nil, err
+	}
+	files := driver.Sessions()
+	if files == nil {
+		return nil, fmt.Errorf("%s has no native session files", source.Engine)
+	}
+	return files.Open(source.Path)
 }
 
 // Read returns up to limit lines' worth of records after offset, and the next offset.

@@ -50,6 +50,16 @@ func (s *Store) LoadConversationMedia(ctx context.Context, ref string) (int64, m
 // SaveConversationMedia keeps a scan for the next process. One oversized
 // session must not make the state directory grow without bound.
 func (s *Store) SaveConversationMedia(ctx context.Context, ref string, scanned int64, text map[[2]int64]string) error {
+	return s.saveConversationMedia(ctx, ref, scanned, text, nil, 0)
+}
+
+// SaveConversationMediaAtGeneration drops results from a reader that raced a
+// native transcript replacement.
+func (s *Store) SaveConversationMediaAtGeneration(ctx context.Context, key Key, generation, scanned int64, text map[[2]int64]string) error {
+	return s.saveConversationMedia(ctx, key.Engine+":"+key.NativeID, scanned, text, &key, generation)
+}
+
+func (s *Store) saveConversationMedia(ctx context.Context, ref string, scanned int64, text map[[2]int64]string, key *Key, generation int64) error {
 	entries := make([]MediaEntry, 0, len(text))
 	for key, value := range text {
 		entries = append(entries, MediaEntry{Offset: key[0], Index: int32(key[1]), Text: value})

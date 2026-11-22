@@ -100,9 +100,10 @@ type ModelUsage struct {
 
 // Detail is one session's structured conversation.
 type Detail struct {
-	Session Session     `json:"session"`
-	Turns   []*Turn     `json:"turns"`
-	Cost    CostSummary `json:"cost"`
+	Actions []engine.PendingAction `json:"-"`
+	Session Session                `json:"session"`
+	Turns   []*Turn                `json:"turns"`
+	Cost    CostSummary            `json:"cost"`
 	// LoadedThrough is independent of sidebar status and read marks.
 	LoadedThrough time.Time `json:"-"`
 	// Raw is a compact event log, for the raw view.
@@ -142,6 +143,7 @@ type Block struct {
 	Text      string               `json:"text,omitempty"`
 	Parts     []engine.MessagePart `json:"parts,omitempty"`
 	Streaming bool                 `json:"streaming,omitempty"`
+	SendState string               `json:"send_state,omitempty"`
 	// NativeID is the CLI's own ID for the message this block came from, when
 	// it reports one. A branch starts at a native message; a message the host
 	// wrote itself has none.

@@ -11,6 +11,7 @@ import { mono, useTheme } from '@/lib/theme'
 import { ReportPreview } from './ReportPreview'
 import { InlinePicture, ResultMediaContext, useResultImage, type PictureTarget, type ResultConnection } from './ResultMedia'
 import { MenuRow } from './Sheet'
+import { ShareTurn } from './ShareTurn'
 
 interface LoadState<T> {
   value?: T
@@ -66,6 +67,7 @@ export function TurnResultsEntry({ turnID, result }: { turnID: string; result?: 
 
 type ResultPage =
   | { kind: 'home' }
+  | { kind: 'share' }
   | { kind: 'files'; version: string }
   | { kind: 'patch'; version: string; file: ReviewFile }
   | { kind: 'artifact'; file: ResultAsset }
@@ -121,6 +123,7 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onC
     else setPage({ kind: 'home' })
   }
   let title = '本轮结果'
+  if (active.kind === 'share') title = '分享本轮结果'
   if (active.kind === 'files') title = '改动文件'
   if (active.kind === 'patch') title = active.file.path
   if (active.kind === 'artifact') title = active.file.name
@@ -133,6 +136,9 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onC
         <ScrollView contentContainerStyle={styles.body}>
           {load.error ? <LoadError message={load.offline && current ? '连接暂不可用，显示上次同步的结果' : load.error}
             retry={() => setAttempt(value => value + 1)} /> : !current && <ActivityIndicator color={c.muted} />}
+          <View style={[styles.card, { borderColor: c.border }]}>
+            <MenuRow label="分享本轮结果" detail="预览后生成限时只读链接" onPress={() => setPage({ kind: 'share' })} />
+          </View>
           {current && status ? (
             <>
               <View style={[styles.card, { borderColor: c.border }]}>
@@ -169,6 +175,8 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onC
           ) : null}
         </ScrollView>
       )}
+      {active.kind === 'share' && <ShareTurn gateway={gateway} token={token} session={session} turn={turnID}
+        assets={[...(current?.images ?? []), ...(current?.artifacts ?? [])]} />}
       {(active.kind === 'files' || active.kind === 'patch') && (
         <View style={{ flex: 1, display: active.kind === 'files' ? 'flex' : 'none' }}>
           <ChangedFiles key={active.version} connection={connection} turnID={turnID} version={active.version}
@@ -185,7 +193,8 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onC
 
 function validPage(page: ResultPage, result?: TurnResult): boolean {
   switch (page.kind) {
-    case 'home': return true
+    case 'home':
+    case 'share': return true
     case 'artifact': return !!result?.artifacts?.some(file => file.id === page.file.id)
     case 'picture': return !!result?.images?.some(image => image.id === page.image.id)
     case 'files':

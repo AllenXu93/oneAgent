@@ -118,11 +118,14 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer closeSocket()
 	var loops sync.WaitGroup
-	var first sync.Once
-	d.every(ctx, &loops, "collect", syncEvery, func(ctx context.Context) error {
-		err := d.collect(ctx)
-		first.Do(func() { close(firstCollect) })
-		return errors.Join(err, service.reclaimSettled(ctx))
+	loops.Go(func() { newCollectorWatch(d).run(ctx, firstCollect, collectionFallback) })
+	d.every(ctx, &loops, "managed sessions", syncEvery, func(ctx context.Context) error {
+		select {
+		case <-firstCollect:
+			return errors.Join(d.recordManaged(ctx), service.reclaimSettled(ctx))
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	d.every(ctx, &loops, "turn completions", time.Second, fleetService.collectCompletions)
 	d.every(ctx, &loops, "gateway completions", syncEvery, fleetService.syncRemoteCompletions)
@@ -138,9 +141,9 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	d.every(ctx, &loops, "machine info", machineEvery, fleetService.refresh)
 	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, fleetService.refreshInventory)
-	if d.cfg.Upload.URL != "" {
+	if route := d.cfg.DraftIngest(); route.URL != "" {
 		loops.Go(func() {
-			if err := d.relayDrafts(ctx, service); err != nil && ctx.Err() == nil {
+			if err := d.relayDrafts(ctx, service, route); err != nil && ctx.Err() == nil {
 				fmt.Fprintln(d.log, "live drafts:", err)
 			}
 		})
@@ -294,5 +297,6 @@ func (d *daemon) refreshMachine(ctx context.Context) error {
 			info.Workspaces = append(info.Workspaces, store.WorkspaceRef{Key: w.ID, Name: w.Name, Path: w.Path})
 		}
 	}
+	info.CommandVersion = store.CommandVersion
 	return d.db.SetInfo(ctx, info)
 }

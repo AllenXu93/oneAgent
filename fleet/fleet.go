@@ -155,5 +155,5 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return "", fmt.Errorf("command %d produced no result within %v and may still run; the other machine needs [remote] accept_commands", id, Timeout)
+	return "", fmt.Errorf("%w: command %d may still run; the other machine needs [remote] accept_commands", store.ErrSendUnknown, id)
 }

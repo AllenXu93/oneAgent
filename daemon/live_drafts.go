@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/session"
@@ -16,17 +17,22 @@ import (
 	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
-func (d *daemon) relayDrafts(ctx context.Context, service *Conversations) error {
+func (d *daemon) relayDrafts(ctx context.Context, service *Conversations, route config.Upload) error {
 	client, err := gatewayclient.Open(gatewayclient.Options{
-		URL: d.cfg.Upload.URL, Token: d.cfg.Upload.Token, CA: d.cfg.Upload.CA,
+		URL: route.URL, Token: route.Token, CA: route.CA,
 	})
 	if err != nil {
 		return err
 	}
+	allowTerminal := d.cfg.Remote.AcceptCommands && d.cfg.LiveDrafts.URL == ""
 	for ctx.Err() == nil {
-		conn, err := client.MachineStream(ctx, d.cfg.Machine)
+		openStream := client.MachineStream
+		if allowTerminal {
+			openStream = client.MachineTerminalStream
+		}
+		conn, err := openStream(ctx, d.cfg.Machine)
 		if err == nil {
-			d.serveDraftWatches(ctx, service, conn)
+			d.serveDraftWatches(ctx, service, conn, client, allowTerminal)
 			_ = conn.Close()
 		}
 		// An older gateway still receives regular collector uploads.
@@ -41,12 +47,13 @@ func (d *daemon) relayDrafts(ctx context.Context, service *Conversations) error 
 	return nil
 }
 
-func (d *daemon) serveDraftWatches(ctx context.Context, service *Conversations, conn *gatewayclient.Stream) {
+func (d *daemon) serveDraftWatches(ctx context.Context, service *Conversations, conn *gatewayclient.Stream, client *gatewayclient.Client, allowTerminal bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	var tasks sync.WaitGroup
 	defer tasks.Wait()
 	defer cancel()
 	watches := map[string]context.CancelFunc{}
+	terminals := make(chan struct{}, 4)
 	for {
 		req, err := conn.ReceiveWatch(ctx)
 		if err != nil {
@@ -57,6 +64,19 @@ func (d *daemon) serveDraftWatches(ctx context.Context, service *Conversations, 
 			continue
 		}
 		switch req.Op {
+		case streamproto.OpTerminalOpen:
+			if !allowTerminal || req.TerminalID == "" {
+				continue
+			}
+			select {
+			case terminals <- struct{}{}:
+				tasks.Go(func() {
+					defer func() { <-terminals }()
+					d.publishTerminal(ctx, client, ref, req.TerminalID)
+				})
+			default:
+			}
+
 		case streamproto.OpWatch:
 			if watches[req.Session] != nil || len(watches) >= 32 {
 				continue

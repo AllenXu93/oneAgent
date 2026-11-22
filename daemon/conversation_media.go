@@ -16,7 +16,8 @@ import (
 )
 
 type mediaSnapshot struct {
-	tip int64
+	tip        int64
+	generation int64
 	// scanned is how far into the native file text holds media for. A growing
 	// session extends the map instead of scanning the whole file again.
 	scanned int64
@@ -35,8 +36,8 @@ func (s *Conversations) recoverMedia(ctx context.Context, ref store.Ref, tip int
 	key := local.Key{Engine: ref.Engine, NativeID: ref.NativeID}
 	cached, ok := s.media[key]
 	if !ok || cached.tip != tip {
-		cached.tip = tip
 		cached = s.readNativeMedia(ctx, key, cached, ok)
+		cached.tip = tip
 		s.media[key] = cached
 	}
 	for i := range events {
@@ -73,6 +74,12 @@ func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev
 	if err != nil || !ok || p.Excluded || p.Path == "" {
 		return empty
 	}
+	if have && prev.generation != p.Generation {
+		have = false
+	}
+	if p.Missing && have {
+		return prev
+	}
 	info, err := os.Stat(p.Path)
 	if err != nil || !info.Mode().IsRegular() {
 		return empty
@@ -81,21 +88,22 @@ func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev
 	text := map[[2]int64]string{}
 	var savedAt time.Time
 	ref := key.Engine + ":" + key.NativeID
+	compressed := strings.HasSuffix(p.Path, ".zst")
 	// An append-only file keeps the offsets already scanned valid. A rewritten
 	// or truncated one starts over.
-	if have && prev.scanned > 0 && prev.scanned <= p.Offset && info.Size() >= prev.scanned {
+	if have && prev.scanned > 0 && prev.scanned <= p.Offset && (compressed || info.Size() >= prev.scanned) {
 		start, text, savedAt = prev.scanned, prev.text, prev.savedAt
 		if text == nil {
 			text = map[[2]int64]string{}
 		}
 	} else if scanned, saved, found, err := s.db.LoadConversationMedia(ctx, ref); err == nil && found &&
-		scanned <= p.Offset && info.Size() >= scanned {
+		scanned <= p.Offset && (compressed || info.Size() >= scanned) {
 		start, text, savedAt = scanned, saved, time.Now()
 		if text == nil {
 			text = map[[2]int64]string{}
 		}
 	}
-	src := collect.Source{Engine: key.Engine, NativeID: key.NativeID, Path: p.Path, Compressed: strings.HasSuffix(p.Path, ".zst")}
+	src := collect.Source{Engine: key.Engine, NativeID: key.NativeID, Path: p.Path, Compressed: compressed}
 	if p.Meta.Subagent {
 		src.Parent = "subagent"
 	}
@@ -114,9 +122,9 @@ func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev
 			}
 		}
 		if next == offset || next >= p.Offset {
-			snap := mediaSnapshot{scanned: p.Offset, text: text, savedAt: savedAt}
+			snap := mediaSnapshot{generation: p.Generation, scanned: p.Offset, text: text, savedAt: savedAt}
 			if savedAt.IsZero() || time.Since(savedAt) > 30*time.Second {
-				if err := s.db.SaveConversationMedia(ctx, ref, p.Offset, text); err == nil {
+				if err := s.db.SaveConversationMediaAtGeneration(ctx, key, p.Generation, p.Offset, text); err == nil {
 					snap.savedAt = time.Now()
 				}
 			}

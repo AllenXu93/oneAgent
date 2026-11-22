@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/view"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
+	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/internal/daemonentry"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -36,6 +39,14 @@ func main() {
 	daemonentry.ServeIfRequested(func(ctx context.Context, url string) (store.Store, error) {
 		return postgres.Open(ctx, url)
 	})
+
+	if len(os.Args) == 3 && os.Args[1] == daemon.TerminalArg {
+		if err := runRemoteTerminal(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	var src source.Source
 	real, err := source.Open(context.Background())
@@ -108,4 +119,18 @@ func pathWithDirs(path string, dirs ...string) string {
 		path += string(os.PathListSeparator) + dir
 	}
 	return path
+}
+
+func runRemoteTerminal(key string) error {
+	cfg, err := config.Load("")
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	client, err := daemon.ConnectConversations(ctx, daemon.Options{Config: cfg}, "")
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.RunTerminal(ctx, key, os.Stdin, os.Stdout)
 }

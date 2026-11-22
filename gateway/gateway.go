@@ -70,16 +70,17 @@ type Options struct {
 
 // Gateway is an http.Handler. It does not own the store; the caller closes it.
 type Gateway struct {
-	store    store.Store
-	mode     Mode
-	tokens   map[string]Token
-	allowed  map[string]bool
-	dispatch DispatchFunc
-	timeout  time.Duration
-	log      io.Writer
-	mux      *http.ServeMux
-	hub      *streamHub
-	live     *liveDrafts
+	store     store.Store
+	mode      Mode
+	tokens    map[string]Token
+	allowed   map[string]bool
+	dispatch  DispatchFunc
+	timeout   time.Duration
+	log       io.Writer
+	mux       *http.ServeMux
+	hub       *streamHub
+	live      *liveDrafts
+	terminals terminalJoins
 }
 
 // New validates the options and builds the route table.
@@ -218,6 +219,7 @@ func (g *Gateway) routes() {
 	g.mux.HandleFunc("GET /v1/stream", g.stream)
 	g.mux.Handle("GET /v1/sessions", g.guard(false, g.list))
 	g.mux.Handle("GET /v1/sessions/{ref}", g.guard(false, g.get))
+	g.mux.Handle("GET /v1/sessions/{ref}/agents", g.guard(false, g.childAgents))
 	g.mux.Handle("GET /v1/sessions/{ref}/events", g.guard(false, g.events))
 	g.mux.Handle("GET /v1/machines", g.guard(false, g.machines))
 	g.mux.Handle("GET /v1/machines/{machine}", g.guard(false, g.machine))
@@ -225,7 +227,11 @@ func (g *Gateway) routes() {
 	g.mux.Handle("GET /v1/workspaces", g.guard(false, g.workspaces))
 	g.mux.Handle("POST /v1/workspaces/merge", g.guard(true, g.mergeWorkspaces))
 	g.mux.Handle("POST /v1/sessions", g.guard(true, g.create))
+	g.mux.Handle("POST /v1/sessions/{ref}/turns/{turn}/actions/{action}", g.guard(true, g.replyAction))
+	g.mux.Handle("GET /v1/sessions/{ref}/terminal", g.guard(true, g.openTerminal))
+	g.mux.Handle("GET /v1/ingest/sessions/{ref}/terminal/{id}", g.guardIngest(g.ingestTerminal))
 	g.mux.Handle("POST /v1/sessions/{ref}/messages", g.guard(true, g.send))
+	g.mux.Handle("GET /v1/sessions/{ref}/messages/{request_id}", g.guard(true, g.sendReceipt))
 	g.mux.Handle("POST /v1/sessions/{ref}/steer", g.guard(true, g.steer))
 	g.mux.Handle("POST /v1/sessions/{ref}/remove", g.guard(true, g.removeQueued))
 	g.mux.Handle("POST /v1/sessions/{ref}/cancel", g.guard(true, g.cancel))
@@ -239,6 +245,9 @@ func (g *Gateway) routes() {
 	g.mux.Handle("POST /v1/ingest/commands/claim", g.guardIngest(g.ingestClaim))
 	g.mux.Handle("POST /v1/ingest/commands/{id}/finish", g.guardIngest(g.ingestFinish))
 	g.registerTurnResults()
+	g.registerSchedules()
+	g.registerShares()
+	g.registerPullReview()
 	g.webRoutes()
 }
 
@@ -598,10 +607,24 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 		Effort: req.Effort, Queue: req.Queue, TurnID: req.TurnID,
 	}
 	id := req.ManagedID
-	if len(req.AttachmentIDs) > 0 {
+	if req.RequestID != "" {
+		// Keyed sends target the authorized session even on older daemons.
+		id = row.ManagedID
+	}
+	nativeSend := len(req.AttachmentIDs) > 0
+	if req.RequestID != "" && !nativeSend {
+		info, err := g.store.ReadMachine(r.Context(), ref.Machine)
+		if err == nil {
+			nativeSend = info.CommandVersion >= 6
+		}
+	}
+	if nativeSend {
 		// The target machine resolves the current run from this authorized
 		// native session; row changes must not alter an idempotent command.
-		command.Kind, command.Engine, command.NativeID = "send_attachment", row.Engine, row.NativeID
+		command.Kind, command.Engine, command.NativeID = "send_message", row.Engine, row.NativeID
+		if len(req.AttachmentIDs) > 0 {
+			command.Kind = "send_attachment"
+		}
 		command.TurnID = ""
 	} else {
 		if id == "" {
@@ -617,6 +640,13 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 				Kind: "run", Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID,
 				Prompt: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
 			}
+		}
+	}
+	if req.RequestID != "" {
+		// Even legacy commands carry the ref for owner-scoped receipt reads.
+		command.Engine, command.NativeID = row.Engine, row.NativeID
+		if command.RequestDigest, err = req.digest(ref); err != nil {
+			return err
 		}
 	}
 	if err = g.checkAttachments(r, &command, req.AttachmentIDs, req.RequestID); err != nil {
@@ -718,6 +748,9 @@ func (g *Gateway) dispatchCommand(r *http.Request, machine string, command store
 	if err != nil {
 		if errors.Is(err, store.ErrRequestConflict) {
 			return nil, statusError{http.StatusConflict, err}
+		}
+		if errors.Is(err, store.ErrSendUnknown) {
+			return nil, statusError{http.StatusGatewayTimeout, err}
 		}
 		return nil, statusError{http.StatusBadGateway, err}
 	}
