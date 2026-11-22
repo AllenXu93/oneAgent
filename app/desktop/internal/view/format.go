@@ -470,9 +470,9 @@ func turnTitle(t *model.Turn, running bool) string {
 		parts = append(parts, "推理 "+effortLabel(t.Effort))
 	}
 	if running {
-		parts = append(parts, statusLabel("in_progress"))
+		parts = append(parts, statusLabel("in_progress", ""))
 	} else if t.Status != "" {
-		parts = append(parts, statusLabel(t.Status))
+		parts = append(parts, statusLabel(t.Status, ""))
 	}
 	if t.Cost.CostUSD > 0 || len(t.Cost.Unpriced) > 0 {
 		parts = append(parts, costLabel(t.Cost))
@@ -521,11 +521,13 @@ func runningStatus(status string) bool {
 
 func statusColor(t *ui.Theme, status string) ui.Color {
 	// Green is an answer that arrived: the agent replied and the turn is
-	// over. Amber and red are turns that stopped short, and a cancelled one
-	// has no colour of its own.
+	// over. Yellow is work in flight, and amber and red are turns that
+	// stopped short; a cancelled one has no colour of its own.
 	switch status {
-	case "completed", "done", "running", "in_progress", "working", "starting", "active":
+	case "completed", "done", "idle":
 		return t.Success
+	case "running", "in_progress", "working", "starting", "active":
+		return t.Warning
 	case "failed", "error":
 		return t.Danger
 	case "incomplete", "held", "waiting", "blocked", "interrupted":
@@ -535,24 +537,56 @@ func statusColor(t *ui.Theme, status string) ui.Color {
 	}
 }
 
-func statusLabel(status string) string {
+// abandonedAfter is how long an unfinished conversation stays worth a mark in
+// the list.
+const abandonedAfter = 24 * time.Hour
+
+// abandoned says a conversation stopped too long ago to still want the user's
+// eye. A collected session's file says "open" until its CLI writes a closing
+// word; a terminal closed days ago leaves that word unwritten, so the row
+// would otherwise wear an attention dot forever. A conversation waiting for an
+// answer is never abandoned — that one is the user's turn, however old.
+func abandoned(status, reason string, updated, now time.Time) bool {
+	return status == "incomplete" && reason != "input_required" &&
+		updated.Before(now.Add(-abandonedAfter))
+}
+
+// quietStatus is a session that ended, or stopped so long ago it is history:
+// the list draws no mark for it, and its word shows only in the tooltip and
+// the detail header.
+func quietStatus(status, reason string, updated, now time.Time) bool {
 	switch status {
-	case "running", "in_progress", "working", "starting":
-		return "进行中"
-	case "completed":
+	case "completed", "done", "idle", "cancelled", "stopped", "archived":
+		return true
+	}
+	return abandoned(status, reason, updated, now)
+}
+
+func statusLabel(status, reason string) string {
+	switch status {
+	case "running", "in_progress", "working", "starting", "active":
+		return "运行中"
+	case "completed", "done", "idle":
 		return "已完成"
-	case "done":
-		return "完成"
 	case "incomplete":
-		return "未完成"
+		switch reason {
+		case "input_required":
+			return "等回答"
+		case "timeout":
+			return "已超时"
+		case "busy":
+			return "未启动"
+		case "interrupted":
+			return "已中断"
+		default:
+			return "未完成"
+		}
 	case "held":
 		return "收尾中"
 	case "failed", "error":
 		return "失败"
-	case "cancelled":
+	case "cancelled", "stopped":
 		return "已取消"
-	case "idle":
-		return "空闲"
 	case "archived":
 		return "已归档"
 	default:

@@ -6,11 +6,12 @@ import type { Palette } from '@/lib/theme'
 export function toneColor(c: Palette, tone: Tone): string {
   switch (tone) {
     case 'run':
-      return c.success
     case 'wait':
       return c.warning
     case 'fail':
       return c.danger
+    case 'ok':
+      return c.success
     default:
       return c.muted
   }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
@@ -34,7 +35,12 @@ func (a *App) header(c *ui.Context) {
 			badge(c, engineLabel(s.Engine), color, tint(color, 0.14))
 			if s.Status != "" {
 				color := statusColor(t, s.Status)
-				badge(c, statusLabel(s.Status), color, tint(color, 0.14))
+				// The header says how it ended; a conversation abandoned days
+				// ago is history, not something still asking for attention.
+				if abandoned(s.Status, s.IncompleteReason, s.Updated, time.Now()) {
+					color = t.TextMuted
+				}
+				badge(c, statusLabel(s.Status, s.IncompleteReason), color, tint(color, 0.14))
 			}
 		})
 

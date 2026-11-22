@@ -1,9 +1,9 @@
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { ChevronRight, Star } from 'lucide-react-native'
 
 import type { Session } from '@/lib/api'
-import { isLive, relative, statusLabel, statusTone, title } from '@/lib/format'
+import { relative, statusLabel, statusTone, title } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { StatusDot, toneColor } from './StatusDot'
 
@@ -40,9 +40,14 @@ export const SessionRow = memo(function SessionRow({
 }) {
   const { c } = useTheme()
   const tone = statusTone(session)
-  const live = isLive(session)
+  // A settled session carries no mark; the title and time are the whole row.
+  const attention = tone === 'run' || tone === 'wait' || tone === 'fail'
   const name = label || title(session)
   const isAgent = !!session.parent_thread_id && session.parent_thread_id !== session.native_id
+  // The whole row answers a touch, not just the middle column: pressing the
+  // disclosure or the star lights the row too, so the feedback spans its width.
+  const [pressed, setPressed] = useState(false)
+  const press = { onPressIn: () => setPressed(true), onPressOut: () => setPressed(false) }
   const meta = [isAgent ? '子 Agent' : '', session.engine, session.machine, session.model, relative(session.updated_at)]
     .filter(Boolean)
     .join(' · ')
@@ -51,18 +56,22 @@ export const SessionRow = memo(function SessionRow({
     <View
       style={[
         styles.row,
-        { paddingLeft: 8 + Math.min(depth, 4) * 12 },
+        {
+          paddingLeft: 8 + Math.min(depth, 4) * 12,
+          backgroundColor: pressed ? c.hover : 'transparent',
+        },
       ]}
     >
       {childCount > 0 && onToggle ? (
         <Pressable
+          {...press}
           onPress={() => onToggle(session)}
           disabled={forcedOpen}
           accessibilityRole="button"
           accessibilityState={{ expanded, disabled: forcedOpen }}
           accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个`}
           accessibilityHint={forcedOpen ? '筛选结果的祖先已展开' : undefined}
-          style={({ pressed }) => [styles.disclosure, { backgroundColor: pressed ? c.hover : 'transparent' }]}
+          style={styles.disclosure}
         >
           <ChevronRight
             size={14}
@@ -74,13 +83,14 @@ export const SessionRow = memo(function SessionRow({
         </Pressable>
       ) : <View style={styles.disclosure} />}
       <Pressable
+        {...press}
         onPress={() => onPress(session)}
         accessibilityRole="button"
         accessibilityLabel={`打开${isAgent ? '子 Agent' : '会话'} ${name}`}
-        style={({ pressed }) => [styles.main, { backgroundColor: pressed ? c.hover : 'transparent' }]}
+        style={styles.main}
       >
         <View style={styles.dot}>
-          <StatusDot tone={tone} c={c} />
+          {attention ? <StatusDot tone={tone} c={c} /> : null}
         </View>
         <View style={styles.text}>
           <View style={styles.head}>
@@ -96,7 +106,7 @@ export const SessionRow = memo(function SessionRow({
                 accessibilityLabel="未读"
               />
             ) : null}
-            {live ? (
+            {attention ? (
               <Text style={[styles.state, { color: toneColor(c, tone) }]} numberOfLines={1}>
                 {statusLabel(session)}
               </Text>
@@ -109,9 +119,10 @@ export const SessionRow = memo(function SessionRow({
       </Pressable>
       {onFollow ? (
         <Pressable
+          {...press}
           onPress={() => onFollow(session)}
           accessibilityRole="button"
-          accessibilityLabel={`${followed ? '取消关注' : '关注'} ${name}`}
+          accessibilityLabel={`${followed ? '取消收藏' : '收藏'} ${name}`}
           accessibilityState={{ selected: followed }}
           style={styles.follow}
         >

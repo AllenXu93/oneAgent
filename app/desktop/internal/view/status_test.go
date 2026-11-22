@@ -18,7 +18,7 @@ func TestCompletedSessionDotDisappearsAfterOpening(t *testing.T) {
 	s.Status, s.Active, s.Unread = "completed", false, true
 	app.sessions = []model.Session{s}
 	theme := ui.LightTheme()
-	hasGreenDot := func() bool {
+	hasUnreadDot := func() bool {
 		img := ui.Render(func(c *ui.Context) {
 			c.SetTheme(theme)
 			tr := ui.TreeBase(c)
@@ -29,21 +29,21 @@ func TestCompletedSessionDotDisappearsAfterOpening(t *testing.T) {
 		}, 380, 40, 1)
 		for i := 0; i < len(img.Pix); i += 4 {
 			pixel := img.Pix[i : i+4]
-			if pixel[0] == theme.Success.R && pixel[1] == theme.Success.G && pixel[2] == theme.Success.B {
+			if pixel[0] == theme.Accent.R && pixel[1] == theme.Accent.G && pixel[2] == theme.Accent.B {
 				return true
 			}
 		}
 		return false
 	}
-	if !hasGreenDot() {
-		t.Fatal("unread completed session has no green dot")
+	if !hasUnreadDot() {
+		t.Fatal("unread completed session has no unread dot")
 	}
 	app.openSession(s.Key)
 	if app.sessions[0].Unread {
 		t.Fatal("opening the transcript did not mark the session as read")
 	}
-	if hasGreenDot() {
-		t.Fatal("completed session still shows a green dot after reading")
+	if hasUnreadDot() {
+		t.Fatal("completed session still shows an unread dot after reading")
 	}
 }
 

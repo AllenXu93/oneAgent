@@ -1,6 +1,9 @@
 import type { Session } from './api'
 
-export type Tone = 'run' | 'wait' | 'fail' | 'done'
+// Tone is a status's colour, the same on the phone and in the window:
+// run and wait are amber, fail is red, ok is green, idle is gray. The list
+// only marks the first three; the rest are read in the detail header.
+export type Tone = 'run' | 'wait' | 'fail' | 'ok' | 'idle'
 
 export function title(session: Session): string {
   const name = session.title?.trim()
@@ -80,44 +83,102 @@ export function clock(iso?: string): string {
   return new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
 }
 
+// statusLabel says how a session ended. "incomplete" alone is too vague, so
+// the reason names the way it stopped; 未完成 is only the fallback.
 export function statusLabel(session: { status: string; incomplete_reason?: string }): string {
   switch (session.status) {
+    case 'running':
     case 'in_progress':
+    case 'working':
+    case 'starting':
+    case 'active':
       return '运行中'
     case 'held':
-      return '处理中'
+      return '收尾中'
     case 'incomplete':
-      return session.incomplete_reason === 'input_required' ? '等回答' : '已中断'
+      switch (session.incomplete_reason) {
+        case 'input_required':
+          return '等回答'
+        case 'timeout':
+          return '已超时'
+        case 'busy':
+          return '未启动'
+        case 'interrupted':
+          return '已中断'
+        default:
+          return '未完成'
+      }
     case 'failed':
+    case 'error':
       return '失败'
     case 'cancelled':
+    case 'stopped':
       return '已取消'
     case 'completed':
-      return '完成'
+    case 'done':
+    case 'idle':
+      return '已完成'
+    case 'archived':
+      return '已归档'
     default:
       return session.status || '未知'
   }
 }
 
-export function statusTone(session: { status: string; incomplete_reason?: string }): Tone {
+// abandonedAfter is how long an unfinished conversation stays worth a mark.
+// A collected session's file says "open" until its CLI writes a closing word;
+// a terminal closed days ago never writes one, and the row would otherwise
+// wear an attention dot forever.
+const abandonedAfter = 86_400_000
+
+type StatusLike = { status: string; incomplete_reason?: string; updated_at?: string }
+
+function abandoned(session: StatusLike): boolean {
+  if (session.status !== 'incomplete' || session.incomplete_reason === 'input_required') {
+    return false
+  }
+  // Some gateways send nanoseconds; keep the three digits Date.parse accepts
+  // everywhere, Hermes included.
+  const at = Date.parse((session.updated_at ?? '').replace(/(\.\d{3})\d+/, '$1'))
+  return Number.isFinite(at) && Date.now() - at > abandonedAfter
+}
+
+// statusTone is a session's colour. Working is amber, waiting or unfinished is
+// amber too (the label tells them apart), a failure is red, and a session that
+// ended is green — but only the first three earn a mark in the list; green and
+// gray are for the detail header.
+export function statusTone(session: StatusLike): Tone {
   switch (session.status) {
+    case 'running':
     case 'in_progress':
-    case 'held':
+    case 'working':
+    case 'starting':
+    case 'active':
       return 'run'
+    case 'held':
+    case 'waiting':
+    case 'blocked':
+    case 'interrupted':
+      return 'wait'
     case 'incomplete':
-      return session.incomplete_reason === 'input_required' ? 'wait' : 'done'
+      return abandoned(session) ? 'idle' : 'wait'
     case 'failed':
+    case 'error':
       return 'fail'
+    case 'completed':
+    case 'done':
+    case 'idle':
+      return 'ok'
     default:
-      return 'done'
+      return 'idle'
   }
 }
 
 // isLive marks the sessions worth putting above the rest: a turn is running,
 // or the agent stopped to ask something.
 export function isLive(session: { status: string; incomplete_reason?: string }): boolean {
-  const tone = statusTone(session)
-  return tone === 'run' || tone === 'wait'
+  if (session.status === 'in_progress' || session.status === 'held') return true
+  return session.status === 'incomplete' && session.incomplete_reason === 'input_required'
 }
 
 // Tool events of the default view carry ok / failed / pending in Text.

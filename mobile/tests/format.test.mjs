@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { statusLabel, statusTone } from '../src/lib/format.ts'
+
+function at(daysAgo) {
+  return new Date(Date.now() - daysAgo * 86_400_000).toISOString()
+}
+
+test('status tone names one colour per outcome', () => {
+  assert.equal(statusTone({ status: 'in_progress' }), 'run')
+  assert.equal(statusTone({ status: 'held' }), 'wait')
+  assert.equal(statusTone({ status: 'failed' }), 'fail')
+  assert.equal(statusTone({ status: 'completed' }), 'ok')
+  assert.equal(statusTone({ status: 'cancelled' }), 'idle')
+})
+
+test('a session waiting for an answer stays amber however old', () => {
+  const session = { status: 'incomplete', incomplete_reason: 'input_required', updated_at: at(30) }
+  assert.equal(statusTone(session), 'wait')
+  assert.equal(statusLabel(session), '等回答')
+})
+
+test('an abandoned conversation quiets after a day', () => {
+  const recent = { status: 'incomplete', incomplete_reason: 'interrupted', updated_at: at(0.5) }
+  assert.equal(statusTone(recent), 'wait')
+  assert.equal(statusLabel(recent), '已中断')
+
+  const old = { status: 'incomplete', incomplete_reason: 'interrupted', updated_at: at(2) }
+  assert.equal(statusTone(old), 'idle')
+  assert.equal(statusLabel(old), '已中断')
+})
+
+test('nanosecond timestamps still tell a recent stop from an old one', () => {
+  const nanos = (daysAgo) => at(daysAgo).replace('Z', '123456789Z')
+  assert.equal(
+    statusTone({ status: 'incomplete', incomplete_reason: 'timeout', updated_at: nanos(0.5) }),
+    'wait',
+  )
+  assert.equal(
+    statusTone({ status: 'incomplete', incomplete_reason: 'timeout', updated_at: nanos(2) }),
+    'idle',
+  )
+})

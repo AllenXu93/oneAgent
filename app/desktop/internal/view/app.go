@@ -816,7 +816,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		tip = tree.AgentLabel(*s) + "\n" + tip
 	}
 	if s.Status != "" {
-		tip += "\n" + statusLabel(s.Status)
+		tip += "\n" + statusLabel(s.Status, s.IncompleteReason)
 	}
 	if s.Remote && s.Machine != "" {
 		tip += "\n远端 · " + s.Machine
@@ -848,20 +848,24 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 			title.FontWeight(600)
 		}
 		if s.Followed {
-			ui.Icon(c, starMark).Size(10, 10).TextColor(t.TextMuted)
+			ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
 		}
 		if s.Pinned {
 			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 		}
 		completed := s.Status == "completed" || s.Status == "done"
+		now := time.Now()
 		switch {
 		case runningStatus(s.Status):
-			ui.Spinner(c).Size(8, 8).Tooltip(statusLabel(s.Status))
+			// Work in flight is yellow and moving; a dot reads as an outcome.
+			ui.Spinner(c).Size(8, 8).TextColor(t.Warning).
+				Tooltip(statusLabel(s.Status, s.IncompleteReason))
 		case s.Unread && (completed || s.Status == ""):
-			ui.Row(c).Width(6).Height(6).Radius(3).Background(t.Success).Tooltip("未读")
-		case s.Status != "" && !completed:
+			ui.Row(c).Width(6).Height(6).Radius(3).Background(t.Accent).Tooltip("未读")
+		case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, now):
 			ui.Row(c).Width(6).Height(6).Radius(3).
-				Background(statusColor(t, s.Status)).Tooltip(statusLabel(s.Status))
+				Background(statusColor(t, s.Status)).
+				Tooltip(statusLabel(s.Status, s.IncompleteReason))
 		}
 		when := t.TextMuted
 		if s.Unread {

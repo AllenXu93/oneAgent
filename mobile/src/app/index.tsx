@@ -13,6 +13,7 @@ import {
 import { Redirect, router, useFocusEffect } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
+  Archive,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -21,12 +22,14 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
+  Star,
 } from 'lucide-react-native'
 
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { Segmented } from '@/components/Segmented'
 import { SessionRow } from '@/components/SessionRow'
-import type { Session } from '@/lib/api'
+import { SwipeRow } from '@/components/SwipeRow'
+import { ApiError, api, errorMessage, type Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { readFollows, writeFollows } from '@/lib/follows'
 import {
@@ -67,7 +70,7 @@ const noSessions: Session[] = []
 export default function SessionListScreen() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
-  const { token } = useAuth()
+  const { gateway, token, signOut } = useAuth()
 
   const { list, groups, error: feedError, refresh } = useGatewayFeed()
   const sessions = list?.sessions ?? noSessions
@@ -87,6 +90,8 @@ export default function SessionListScreen() {
   // showAll is a branch whose sessions past the first few the user asked to see.
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
   const [followed, setFollowed] = useState<Set<string>>(() => new Set())
+  // One row at a time shows its swipe actions, as in the phone's own lists.
+  const [openRow, setOpenRow] = useState<string | null>(null)
   const [read, setRead] = useState<ReadState | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   // Render stays pure: the clock advances when a push lands, not mid-render.
@@ -150,6 +155,23 @@ export default function SessionListScreen() {
       })
     },
     [sessionKey],
+  )
+
+  // Archiving is a command to the machine that owns the session. The feed
+  // owns the list, so re-read it once the machine has taken the row.
+  const archive = useCallback(
+    async (session: Session) => {
+      if (!token) return
+      try {
+        await api.archive(gateway, token, session, true)
+        setError('')
+        await refresh()
+      } catch (caught) {
+        if (caught instanceof ApiError && caught.status === 401) void signOut()
+        setError(errorMessage(caught))
+      }
+    },
+    [gateway, token, signOut, refresh],
   )
 
   const machines = useMemo(
@@ -381,46 +403,90 @@ export default function SessionListScreen() {
       <FlatList
         data={rows}
         keyExtractor={(item) => item.key}
-        renderItem={({ item }) =>
-          item.kind === 'dir' ? (
-            <BranchRow
-              row={item}
-              open={item.expanded}
-              onPress={() => setExpanded((current) => ({ ...current, [item.key]: !item.expanded }))}
-            />
-          ) : item.kind === 'more' ? (
-            <Pressable
-              onPress={() =>
-                setShowAll((current) => ({ ...current, [item.branch ?? '']: true }))
+        renderItem={({ item }) => {
+          if (item.kind === 'dir') {
+            return (
+              <BranchRow
+                row={item}
+                open={item.expanded}
+                onPress={() => setExpanded((current) => ({ ...current, [item.key]: !item.expanded }))}
+              />
+            )
+          }
+          if (item.kind === 'more') {
+            return (
+              <Pressable
+                onPress={() =>
+                  setShowAll((current) => ({ ...current, [item.branch ?? '']: true }))
+                }
+                accessibilityRole="button"
+                accessibilityLabel={item.name}
+                style={({ pressed }) => [
+                  styles.moreRow,
+                  {
+                    paddingLeft: 16 + item.depth * 14,
+                    backgroundColor: pressed ? c.hover : 'transparent',
+                  },
+                ]}
+              >
+                <Text style={[styles.moreLabel, { color: c.muted }]}>{item.name}</Text>
+              </Pressable>
+            )
+          }
+          const session = item.session
+          if (!session) return null
+          const key = sessionKey(session)
+          const isFollowed = followed.has(key)
+          return (
+            <SwipeRow
+              open={openRow === item.key}
+              onOpenChange={(next) =>
+                setOpenRow((current) =>
+                  next ? item.key : current === item.key ? null : current,
+                )
               }
-              accessibilityRole="button"
-              accessibilityLabel={item.name}
-              style={({ pressed }) => [
-                styles.moreRow,
+              actions={[
                 {
-                  paddingLeft: 16 + item.depth * 14,
-                  backgroundColor: pressed ? c.hover : 'transparent',
+                  key: 'favorite',
+                  label: isFollowed ? '取消收藏' : '收藏',
+                  icon: (
+                    <Star
+                      size={17}
+                      color={c.sidebar}
+                      fill={isFollowed ? c.sidebar : 'transparent'}
+                      strokeWidth={1.8}
+                    />
+                  ),
+                  background: c.warning,
+                  foreground: c.sidebar,
+                  onPress: () => toggleFollow(session),
+                },
+                {
+                  key: 'archive',
+                  label: '归档',
+                  icon: <Archive size={17} color={c.sidebar} strokeWidth={1.8} />,
+                  background: c.muted,
+                  foreground: c.sidebar,
+                  onPress: () => void archive(session),
                 },
               ]}
             >
-              <Text style={[styles.moreLabel, { color: c.muted }]}>{item.name}</Text>
-            </Pressable>
-          ) : item.session ? (
-            <SessionRow
-              session={item.session}
-              label={item.name}
-              childCount={item.childCount}
-              expanded={item.expanded}
-              forcedOpen={item.forcedOpen}
-              depth={item.depth}
-              unread={unread.has(sessionKey(item.session))}
-              followed={followed.has(sessionKey(item.session))}
-              onFollow={toggleFollow}
-              onToggle={toggleAgents}
-              onPress={open}
-            />
-          ) : null
-        }
+              <SessionRow
+                session={session}
+                label={item.name}
+                childCount={item.childCount}
+                expanded={item.expanded}
+                forcedOpen={item.forcedOpen}
+                depth={item.depth}
+                unread={unread.has(key)}
+                followed={isFollowed}
+                onFollow={toggleFollow}
+                onToggle={toggleAgents}
+                onPress={open}
+              />
+            </SwipeRow>
+          )
+        }}
         ListHeaderComponent={
           error && sessions.length > 0 ? (
             <Text style={[styles.banner, { color: c.danger, backgroundColor: c.canvas }]}>
