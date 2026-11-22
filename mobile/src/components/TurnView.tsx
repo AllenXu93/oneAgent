@@ -19,6 +19,8 @@ import {
 
 import type { TranscriptEvent } from '@/lib/api'
 import { clock } from '@/lib/format'
+import type { DraftImage } from '@/lib/imageDrafts'
+import type { TurnResult } from '@/lib/results'
 import { mono, radius, useTheme, type Palette } from '@/lib/theme'
 import {
   elapsedLabel,
@@ -30,7 +32,9 @@ import {
   type TurnBlock,
   type TurnTool,
 } from '@/lib/turns'
-import { MarkdownView } from './MarkdownView'
+import { DraftImages } from './DraftImages'
+import { MessageParts } from './ResultMedia'
+import { TurnResultsEntry } from './TurnResults'
 
 const outputLimit = 20_000
 
@@ -245,10 +249,11 @@ function StepRow({ block }: { block: TurnBlock }) {
         !!block.tool?.path ||
         !!block.tool?.pattern ||
         !!block.tool?.output ||
+        !!block.parts?.length ||
         block.tool?.input != null ||
         !!block.tool?.oldText ||
         !!block.tool?.newText)) ||
-    (block.kind !== 'tool' && !!block.text)
+    (block.kind !== 'tool' && (!!block.text || !!block.parts?.length))
   return (
     <View>
       <Pressable
@@ -280,9 +285,13 @@ function StepRow({ block }: { block: TurnBlock }) {
       {open ? (
         <View style={styles.stepDetails}>
           {block.kind === 'tool' && block.tool ? (
-            <ToolDetails tool={block.tool} />
+            <>
+              <ToolDetails tool={block.parts?.length ? { ...block.tool, output: undefined, outputBytes: undefined } : block.tool} />
+              {!!block.parts?.length && <MessageParts parts={block.parts} text={block.tool.output ?? ''}
+                renderText={value => <CodeBlock label="输出" text={clipped(value)} />} />}
+            </>
           ) : block.kind === 'assistant' ? (
-            <MarkdownView value={block.text ?? ''} />
+            <MessageParts parts={block.parts} text={block.text ?? ''} />
           ) : (
             <Text selectable style={[styles.stepBody, { color: c.muted }]}>
               {clipped(block.text)}
@@ -386,9 +395,8 @@ function UserBlock({ block }: { block: TurnBlock }) {
   return (
     <View style={styles.userWrap}>
       <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
-        <Text selectable style={[styles.body, { color: c.text }]}>
-          {block.text}
-        </Text>
+        <MessageParts parts={block.parts} text={block.text ?? ''}
+          renderText={value => value ? <Text selectable style={[styles.body, { color: c.text }]}>{value}</Text> : null} />
       </View>
       <View style={styles.stampRow}>
         <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>
@@ -414,7 +422,7 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
 
 // TurnRow draws one turn: the messages that are the conversation, and the
 // single fold that holds the work between them.
-function TurnRowBase({ turn }: { turn: Turn }) {
+function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
   const { c } = useTheme()
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
@@ -430,7 +438,7 @@ function TurnRowBase({ turn }: { turn: Turn }) {
       case 'assistant':
         rows.push(
           <View key={`assistant-${index}`} style={styles.assistant}>
-            <MarkdownView value={block.text ?? ''} />
+            <MessageParts parts={block.parts} text={block.text ?? ''} />
             <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>
           </View>,
         )
@@ -441,6 +449,9 @@ function TurnRowBase({ turn }: { turn: Turn }) {
     }
   })
   if (at >= turn.blocks.length) rows.push(trace)
+  if (turn.id && (result || !turn.running || turn.blocks.some(block => block.kind === 'assistant'))) {
+    rows.push(<TurnResultsEntry key="results" turnID={turn.id} result={result} />)
+  }
   if (!rows.length) return null
   return <View style={styles.turn}>{rows}</View>
 }
@@ -450,19 +461,18 @@ function TurnRowBase({ turn }: { turn: Turn }) {
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
-    prev.turn.running === next.turn.running && sameEvents(prev.turn.events, next.turn.events),
+    prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 
 // EchoRow is a message typed on the phone that the transcript has not caught
 // up with yet, drawn where the real message will land.
-export function EchoRow({ text, at }: { text: string; at: string }) {
+export function EchoRow({ text, at, images }: { text: string; at: string; images: DraftImage[] }) {
   const { c } = useTheme()
   return (
     <View style={styles.userWrap}>
       <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
-        <Text selectable style={[styles.body, { color: c.text }]}>
-          {text}
-        </Text>
+        {text ? <Text selectable style={[styles.body, { color: c.text }]}>{text}</Text> : null}
+        <DraftImages images={images} />
       </View>
       <View style={styles.stampRow}>
         <Clock size={10} color={c.muted} strokeWidth={1.8} />

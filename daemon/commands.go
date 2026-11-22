@@ -33,15 +33,19 @@ func (d *daemon) commandsOnce(ctx context.Context) error {
 		if id == 0 {
 			return nil
 		}
-		output, failure := d.execute(ctx, payload)
-		if err = source.Finish(ctx, id, output, failure); err != nil {
+		output, failure := d.executeWithUploads(ctx, payload, source)
+		if err = source.Finish(ctx, id, output, failure); err != nil && !errors.Is(err, store.ErrTransientResultGone) {
 			return err
 		}
 	}
 }
 
 // execute returns the command's result as the JSON the matching local command prints.
-func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure string) {
+func (d *daemon) execute(ctx context.Context, payload []byte) (string, string) {
+	return d.executeWithUploads(ctx, payload, nil)
+}
+
+func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source store.CommandSource) (output, failure string) {
 	var command store.Command
 	if err := json.Unmarshal(payload, &command); err != nil {
 		return "", err.Error()
@@ -51,9 +55,15 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	uploads, _ := source.(store.ImageUploadSource)
+	if err := d.commandImages(ctx, &command, uploads); err != nil {
+		return "", err.Error()
+	}
 	var result any
 	var err error
 	switch command.Kind {
+	case "turn_result":
+		result, err = d.commandResult(ctx, command)
 	case "run":
 		if command.CWD == "" && command.Workspace == "" && command.CreateWorkspace == "" {
 			err = errors.New("cross-machine run needs --cwd or --workspace")
@@ -66,6 +76,8 @@ func (d *daemon) execute(ctx context.Context, payload []byte) (output, failure s
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
 			Turn:     session.TurnSpec{Prompt: command.Prompt, Images: command.Images},
 		})
+	case "send_attachment":
+		result, err = d.sendAttachment(ctx, command)
 	case "send":
 		send := session.SendParams{ID: command.ID, QueueOnly: command.Queue, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images}}
 		if command.Model != "" {

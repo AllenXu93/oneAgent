@@ -1,6 +1,6 @@
 # Server、daemon 与 App 的会话架构
 
-设计稿 · 2026-11-20 · 现状对照 `55b5b41`
+2026-11-20
 
 ```text
 桌面 App ── Unix socket ── 本机 daemon ── 本机 SQLite / worker / CLI
@@ -48,10 +48,10 @@ App 先在当前会话显示临时用户消息。桌面操作本机会话以本�
 
 | 环节 | 当前实现 | 需要实现 |
 | --- | --- | --- |
-| 桌面 | 会话列表已有 daemon 推送和本地／远程路由。详情会随列表补读，发送后启用 `UntilIdle` 跟踪。渲染器已能按 `StreamID` 替换。 | 详情随页面长期订阅并启用 `Deltas`，处理重连、跨轮次和退订。本机 daemon 持久化远程摘要和正式消息窗口，供重启与离线读取。 [详情跟踪](../app/desktop/internal/view/follow.go#L66) · [数据源](../app/desktop/internal/source/real.go#L246) · [渲染](../app/desktop/internal/present/present.go#L70) |
-| daemon | 支持本机持久会话及 worker delta。定期采集文件，uploader 同步采集记录。 | 补齐归属 daemon 到 Gateway 的统一正式会话增量。复用已有 worker 实时流，并核对各 CLI 的通知分发。 [本机流](../daemon/conversation.go#L540) · [远程路由](../daemon/fleet.go#L629) · [上传](../daemon/uploader.go#L193) |
-| Gateway | WebSocket 已有 `list`、`watch`、`unwatch`，详情从持久记录生成。 | 加入归属机器实时订阅与转发，协商稳定条目更新和草稿帧。旧客户端继续读持久事件。 [消息协议](../streamproto/streamproto.go#L12) · [详情刷新](../gateway/stream.go#L392) |
-| 手机 | 列表和详情各自按页面焦点管理连接，详情重连可带内存中的正式游标。 | 提升连接到 App 生命周期，复用列表与详情订阅。以本地 SQLite 缓存摘要、近期正式历史和对应游标，草稿继续在内存流式显示。 [列表示例](../mobile/src/app/index.tsx#L136) · [详情订阅](../mobile/src/app/session.tsx#L239) · [两端缓存契约](app-session-cache.md#持久缓存放在哪里) |
+| 桌面 | 本机正式历史和远端近期窗口由 daemon SQLite 提供。设置读库存快照，基础信息更新后刷新。详情随当前会话订阅，接收 worker delta 或网关草稿。 | 按统一消息协议补足跨客户端消息身份。 |
+| daemon | 保存本机库存和正式会话，后台同步远程机器目录。配置 `[upload]` 后以既有上传令牌连接 Gateway，按观看者需求转发 worker 草稿。 | 采集器的文件监听与恢复见独立设计。直接写共享数据库的机器继续同步正式记录。 |
+| Gateway | `list`、`watch`、`unwatch` 继续提供正式记录。详情可启用 `drafts`，最后一个观看者退出后关闭上游监听。 | 按统一消息协议继续扩展消息身份和增量代际。 |
+| 手机 | 前台共享一个 Gateway WebSocket。列表保持订阅，正文只在会话页面订阅。App 私有 SQLite 缓存近期正式窗口和游标，内存渲染草稿。 | 需要投产的应用包应包含 `expo-sqlite` 原生模块。 |
 
 首扫、故障恢复和图片传输见 [采集设计](daemon-session-collection.md) 与 [图片传输与缓存](session-results.md#下载上传与缓存)。同步调度、增量合并和命令回执的参考实现见 [两个外部项目的源码调研](reference-projects-research.md)。
 

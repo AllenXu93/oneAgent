@@ -28,6 +28,7 @@ type App struct {
 	src         source.Source
 	win         *mygo.Window
 	completions completionState
+	results     resultState
 
 	// Sidebar controls and the last list read. theme is the color palette,
 	// remembered by the source across launches.
@@ -89,7 +90,8 @@ type App struct {
 	detailErr string
 	// detailLoading says a transcript is being read off the UI thread, so
 	// the pane shows a line instead of the "choose a session" empty state.
-	detailLoading bool
+	detailLoading    bool
+	conversationFeed *conversationFeed
 
 	tab  int
 	chat ui.ListState
@@ -106,6 +108,7 @@ type App struct {
 	drafts           map[string]string
 	attachments      []string
 	attachmentDrafts map[string][]string
+	imageSendIDs     map[string]imageSendIdentity
 	modelChoice      string
 	effortChoice     string
 	sessionModel     string
@@ -178,6 +181,7 @@ func New(src source.Source) *App {
 		showAll:          map[string]bool{},
 		drafts:           map[string]string{},
 		attachmentDrafts: map[string][]string{},
+		imageSendIDs:     map[string]imageSendIdentity{},
 		quoteDrafts:      map[string]string{},
 		sending:          map[string]bool{},
 		inflight:         map[string]bool{},
@@ -222,6 +226,9 @@ func (a *App) Attach(win *mygo.Window) {
 		})
 	})
 	a.startCompletions(win)
+	win.OnClosed(a.stopConversationFeed)
+	win.OnClosed(a.clearTurnResults)
+	a.syncConversationFeed()
 	a.followOnce.Do(func() { go a.follow() })
 }
 
@@ -242,6 +249,7 @@ func (a *App) View(c *ui.Context) {
 		a.main(c)
 	}).SplitReset(272).Fill()
 	a.completionCard(c)
+	a.resultPreviewView(c)
 }
 
 func (a *App) sidebar(c *ui.Context) {
@@ -895,6 +903,8 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 }
 
 func (a *App) main(c *ui.Context) {
+	a.syncConversationFeed()
+	a.syncTurnResults()
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
 		if a.settings != nil {
@@ -940,7 +950,7 @@ func (a *App) main(c *ui.Context) {
 		ui.Divider(c)
 		switch a.tab {
 		case 0:
-			a.conversation(c)
+			a.conversationWithResults(c)
 		default:
 			a.filesView(c)
 		}
@@ -1023,6 +1033,7 @@ func (a *App) openSessionRoute(key string) {
 	// back when that session is opened again. Clicking the open session is not
 	// a switch, so it leaves the draft alone.
 	if a.selected != "" && a.selected != key {
+		a.clearTurnResults()
 		a.drafts[a.selected] = a.draft
 		a.attachmentDrafts[a.selected] = a.attachments
 		a.quoteDrafts[a.selected] = a.quote
@@ -1052,7 +1063,12 @@ func (a *App) openSessionRoute(key string) {
 		d.Session = s
 	}
 	a.detail = d
-	if a.completions.target.Session == key || !cached || s.Unread || s.Updated.After(d.LoadedThrough) {
+	_, windowStream := a.src.(windowFollower)
+	if windowStream {
+		a.stopConversationFeed()
+		a.detailLoading = !cached
+		a.syncConversationFeed()
+	} else if a.completions.target.Session == key || !cached || s.Unread || s.Updated.After(d.LoadedThrough) {
 		if a.win == nil {
 			a.readSessionNow(s)
 		} else {

@@ -24,9 +24,10 @@ import {
   type MachineStatus,
   type Session,
   type UsageRow,
-  type WorkspaceGroup,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { deleteCache, readCache, writeCache } from '@/lib/cache'
+import { useGatewayFeed } from '@/lib/gatewayStream'
 import { normalizeGateway } from '@/lib/config'
 import { relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
@@ -298,6 +299,7 @@ function SignedIn({
   onLeave: () => void
 }) {
   const { c } = useTheme()
+  const { scope } = useGatewayFeed()
   const notifications = useNotificationSettings()
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 40 }}>
@@ -330,7 +332,7 @@ function SignedIn({
         <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
       </Section>
 
-      <FleetPanels gateway={gateway} token={token} />
+      {scope ? <FleetPanels key={scope} gateway={gateway} token={token} /> : null}
 
       <Section title="关于">
         <Row label="版本" value={version} />
@@ -374,11 +376,11 @@ function SignedIn({
 // the machine's registry lives.
 function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
   const { c } = useTheme()
+  const { scope, list, groups: workspaceGroups } = useGatewayFeed()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [machines, setMachines] = useState<MachineStatus[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
-  const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceGroup[]>([])
   const [usage, setUsage] = useState<UsageRow[]>([])
   const [agents, setAgents] = useState<
     { machine: string; info?: MachineInfo; error?: string }[]
@@ -386,46 +388,65 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
 
   useEffect(() => {
     let alive = true
-    void (async () => {
-      setLoading(true)
-      try {
-        const from = new Date(Date.now() - 30 * 86_400_000)
-        const [machineList, list, rows, groups] = await Promise.all([
-          api.machines(gateway, token),
-          api.list(gateway, token, 500),
-          api.usage(gateway, token, from),
-          api.workspaces(gateway, token).catch(() => [] as WorkspaceGroup[]),
-        ])
-        const details = await Promise.all(
-          machineList.map(async (machine) => {
-            try {
-              return {
-                machine: machine.machine,
-                info: await api.machine(gateway, token, machine.machine),
-              }
-            } catch (caught) {
-              return { machine: machine.machine, error: errorMessage(caught) }
-            }
-          }),
-        )
-        if (!alive) return
-        setMachines(machineList)
-        setSessions(list.sessions)
-        setWorkspaceGroups(groups)
-        setUsage(rows)
-        setAgents(details)
-        setError('')
-      } catch (caught) {
-        if (alive) setError(errorMessage(caught))
-      } finally {
-        if (alive) setLoading(false)
-      }
-    })()
-    return () => {
-      alive = false
+    let liveMachines = false
+    const publish = (row: { machine: string; info?: MachineInfo; error?: string }) => {
+      if (!alive) return
+      setAgents(current => [...current.filter(entry => entry.machine !== row.machine), row])
     }
-  }, [gateway, token])
+    void readCache<MachineStatus[]>(scope, 'machines').then(async cached => {
+      if (!alive || !cached || liveMachines) return
+      setMachines(cached.map(machine => ({ ...machine, online: false })))
+      setLoading(false)
+      await Promise.all(cached.map(async ({ machine }) => {
+        const info = await readCache<MachineInfo>(scope, 'catalog', machine)
+        if (!liveMachines && info) publish({ machine, info })
+      }))
+    })
+    void api.machines(gateway, token).then(machineList => {
+      if (!alive) return
+      liveMachines = true
+      setMachines(machineList)
+      setLoading(false)
+      setError('')
+      writeCache(scope, 'machines', machineList)
+      const names = new Set(machineList.map(row => row.machine))
+      setAgents(current => current.filter(entry => names.has(entry.machine)))
+      for (const { machine } of machineList) {
+        let fresh = false
+        void readCache<MachineInfo>(scope, 'catalog', machine).then(info => {
+          if (!fresh && info) publish({ machine, info })
+        })
+        void api.machine(gateway, token, machine).then(info => {
+          fresh = true
+          if (!alive) return
+          publish({ machine, info })
+          writeCache(scope, 'catalog', info, machine, 100)
+        }).catch(caught => {
+          if (!alive) return
+          if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) {
+            fresh = true
+            deleteCache(scope, 'catalog', machine)
+            publish({ machine, error: errorMessage(caught) })
+          }
+        })
+      }
+    }).catch(caught => {
+      if (alive) {
+        setError(errorMessage(caught))
+        setLoading(false)
+      }
+    })
+    void api.list(gateway, token, 500).then(data => {
+      if (alive) setSessions(data.sessions)
+    }).catch(() => {})
+    const from = new Date(Date.now() - 30 * 86_400_000)
+    void api.usage(gateway, token, from).then(rows => {
+      if (alive) setUsage(rows)
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [scope, gateway, token])
 
+  const visibleSessions = sessions.length > 0 ? sessions : list?.sessions ?? sessions
   const workspaces = useMemo(() => {
     const index = workspaceIndex(workspaceGroups)
     const entries = new Map<
@@ -443,7 +464,7 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
         dirs: new Map(),
       })
     }
-    for (const session of sessions) {
+    for (const session of visibleSessions) {
       const key = workspaceKey(session)
       if (!key) continue
       const group = index.byKey.get(key)
@@ -473,7 +494,7 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
       }
     }
     return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-  }, [sessions, workspaceGroups])
+  }, [visibleSessions, workspaceGroups])
 
   const models = useMemo(() => {
     const groups = new Map<
@@ -529,7 +550,7 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
               key={machine.machine}
               label={machine.machine}
               value={`${machine.online ? '在线' : '离线'} · ${
-                sessions.filter((session) => session.machine === machine.machine).length
+                visibleSessions.filter((session) => session.machine === machine.machine).length
               } 个会话 · ${relative(machine.last_seen)}`}
             />
           ))

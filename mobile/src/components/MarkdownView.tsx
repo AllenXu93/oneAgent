@@ -1,8 +1,16 @@
 import { memo, useMemo } from 'react'
-import { useColorScheme, View } from 'react-native'
-import { useMarkdown, type MarkedStyles } from 'react-native-marked'
+import { Text, useColorScheme, View } from 'react-native'
+import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked'
 
 import { mono, useTheme } from '@/lib/theme'
+
+class MessageRenderer extends Renderer {
+  override image(_uri: string, alt?: string) {
+    // Image bytes come from a session-scoped attachment request. A Markdown
+    // URL from a legacy message must not open a local file or ping a remote host.
+    return <Text key={this.getKey()}>{alt ? `［图片：${alt}］` : '［图片不可用］'}</Text>
+  }
+}
 
 // Agent output is untrusted text. The RN renderer builds native Text nodes
 // instead of HTML, so there is no injection path to sanitize, and only the
@@ -60,8 +68,9 @@ function MarkdownViewBase({ value }: { value: string }) {
     () => ({ colors: { text: c.text, code: c.bubble, link: c.text, border: c.border } }),
     [c],
   )
+  const renderer = useMemo(() => new MessageRenderer(), [])
 
-  const elements = useMarkdown(value, { colorScheme: scheme, theme, styles })
+  const elements = useMarkdown(value, { colorScheme: scheme, theme, styles, renderer })
 
   return <View style={{ flexShrink: 1 }}>{elements}</View>
 }

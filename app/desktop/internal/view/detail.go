@@ -182,30 +182,56 @@ func (a *App) conversation(c *ui.Context) {
 	}
 
 	branches := forkPoints(d)
-	list := ui.List(c, &a.chat, len(turns), func(i int) {
-		a.turn(c, turns[i], branches)
-	}).Grow(1).Padding(22, 44).Gap(26)
+	transcript := ui.Column(c).Grow(1)
+	transcript.Children(func() {
+		list := ui.List(c, &a.chat, len(turns), func(i int) {
+			a.turn(c, turns[i], branches)
+		}).Grow(1).Padding(22, 44).Gap(26)
 
-	if len(turns) == 0 {
-		list.Children(func() {
-			ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
-		})
-	}
-	// Scrolling up leaves the list at the line the user is reading; this
-	// brings it back to the newest one without hunting for the end.
-	if !a.chat.FollowEnd {
-		ui.Row(c).FillWidth().Justify(ui.End).Padding(0, 44, 6, 44).Children(func() {
-			btn := ui.Text(c, "↓ 回到底部").FontSize(10).TextColor(c.Theme().Text).
-				Padding(3, 8).Radius(6).Background(tint(c.Theme().Text, 0.06))
-			if btn.Hovered() {
-				btn.Background(tint(c.Theme().Text, 0.1))
+		if len(turns) == 0 {
+			list.Children(func() {
+				ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
+			})
+		}
+		// Reading up to the top of the pane loads the next page by itself. The
+		// note floats over the first rows instead of taking their place: a page
+		// loading in must not move the rows being read.
+		if feed := a.conversationFeed; feed != nil && feed.key == d.Session.Key {
+			switch {
+			case feed.loading && feed.hasEarlier:
+				ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).
+					IgnoreInput(true).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).Radius(999).
+						Background(c.Theme().Surface).Border(1, c.Theme().Border).Children(func() {
+						ui.Spinner(c).Size(11, 11).TextColor(c.Theme().TextMuted)
+						ui.Text(c, "正在加载更早的消息").FontSize(10.5).TextColor(c.Theme().TextMuted)
+					})
+				})
+			case feed.loadError != "":
+				ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).Children(func() {
+					if ui.Button(c, "重试加载历史消息").Clicked() {
+						a.startConversationFeed(a.src.(windowFollower), feed.key, feed.tail)
+					}
+				})
 			}
-			if btn.Clicked() {
-				a.chat.FollowEnd = true
-				a.chat.ScrollToEnd()
-			}
-		})
-	}
+		}
+		// Scrolling up leaves the list at the line the user is reading; this
+		// brings it back to the newest one without hunting for the end.
+		if !a.chat.FollowEnd {
+			ui.Row(c).FillWidth().Justify(ui.End).Padding(0, 44, 6, 44).Children(func() {
+				btn := ui.Text(c, "↓ 回到底部").FontSize(10).TextColor(c.Theme().Text).
+					Padding(3, 8).Radius(6).Background(tint(c.Theme().Text, 0.06))
+				if btn.Hovered() {
+					btn.Background(tint(c.Theme().Text, 0.1))
+				}
+				if btn.Clicked() {
+					a.chat.FollowEnd = true
+					a.chat.ScrollToEnd()
+				}
+			})
+		}
+	})
+	a.autoloadEarlier(len(turns))
 }
 
 // echoTurn is a message the composer just sent, drawn as a turn of its own so
@@ -309,6 +335,7 @@ func (a *App) turn(c *ui.Context, t *model.Turn, branches map[*model.Block]strin
 		if !traced {
 			a.trace(c, t, running, hidden)
 		}
+		a.resultEntry(c, t, running)
 	})
 }
 
@@ -537,7 +564,7 @@ func (a *App) stepDetails(c *ui.Context, b *model.Block) {
 				a.toolDetails(c, b.Tool)
 			}
 		case model.BlockAssistant:
-			a.markdownMessage(c, b.Text, false)
+			a.markdownParts(c, b.Text, b.Parts, false)
 		case model.BlockThinking, model.BlockNotice:
 			ui.Text(c, b.Text).FontSize(11.5).TextColor(tm.TextMuted).FillWidth()
 		}
@@ -715,6 +742,10 @@ func splitImageFiles(text string) (string, []string) {
 // that is gone by now falls back to its name, so the message still says what
 // was attached.
 func (a *App) messageImages(c *ui.Context, paths []string) {
+	a.messageImagesFrom(c, paths, false)
+}
+
+func (a *App) messageImagesFrom(c *ui.Context, paths []string, draft bool) {
 	if len(paths) == 0 {
 		return
 	}
@@ -729,7 +760,7 @@ func (a *App) messageImages(c *ui.Context, paths []string) {
 	ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 		for _, path := range shown {
 			var src ui.ImageSource
-			if a.detail == nil || !a.detail.Session.Remote {
+			if draft || a.detail == nil || !a.detail.Session.Remote {
 				src = a.loadImage(path)
 			}
 			if src == nil {
@@ -740,7 +771,7 @@ func (a *App) messageImages(c *ui.Context, paths []string) {
 						TextColor(tm.TextMuted).SingleLine()
 				})
 				if chip.Clicked() {
-					a.openFile(path)
+					a.openMessageImage(path, draft)
 				}
 				continue
 			}
@@ -759,7 +790,7 @@ func (a *App) messageImages(c *ui.Context, paths []string) {
 				ui.Image(c, src).Width(width).Height(height).Fit(ui.Contain)
 			})
 			if thumb.Clicked() {
-				a.openFile(path)
+				a.openMessageImage(path, draft)
 			}
 		}
 		if rest := len(paths) - len(shown); rest > 0 {
@@ -773,6 +804,14 @@ func (a *App) messageImages(c *ui.Context, paths []string) {
 			}
 		}
 	})
+}
+
+func (a *App) openMessageImage(path string, draft bool) {
+	if draft {
+		a.openTarget(path)
+	} else {
+		a.openFile(path)
+	}
 }
 
 // loadImage decodes a picture once and keeps it; a transcript is rebuilt on
@@ -803,12 +842,23 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 		// actions sit under it.
 		body, images := splitImageFiles(b.Text)
 		body, files := splitFileAttachments(body)
+		parts := b.Parts
+		if len(parts) > 0 && len(files) > 0 {
+			parts = append([]engine.MessagePart(nil), parts...)
+			for i := range parts {
+				if parts[i].Type == "text" {
+					parts[i].Text, _ = splitFileAttachments(parts[i].Text)
+				}
+			}
+		}
 		col := ui.Column(c).FillWidth().Gap(3)
 		col.Children(func() {
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 				ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
 					Background(colors.bubble).Gap(6).Children(func() {
-					a.messageImages(c, images)
+					if len(b.Parts) == 0 {
+						a.messageImagesFrom(c, images, b.Streaming)
+					}
 					for _, path := range files {
 						file := ui.Text(c, filepath.Base(path)).FontSize(12).
 							TextColor(t.Text).Padding(3, 8).Radius(6).
@@ -817,9 +867,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 							a.openFile(path)
 						}
 					}
-					if strings.TrimSpace(body) != "" {
-						a.markdownMessage(c, body, false)
-					}
+					a.markdownParts(c, body, parts, false)
 				})
 			})
 			if b.Streaming {
@@ -835,7 +883,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			a.markdownMessage(c, b.Text, b.Streaming)
+			a.markdownParts(c, b.Text, b.Parts, b.Streaming)
 			if b.Streaming {
 				ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
 			}
@@ -938,6 +986,15 @@ func (a *App) toolDetails(c *ui.Context, tool *model.Tool) {
 		}
 
 		switch {
+		case len(tool.OutputParts) > 0:
+			ui.Text(c, "输出").FontSize(10).Bold().TextColor(t.TextMuted)
+			for _, part := range tool.OutputParts {
+				if part.Type == "image" {
+					a.resultImage(c, part.AttachmentID, "", part.Status)
+				} else if part.Type == "text" {
+					a.code(c, clipLines(part.Text, 80))
+				}
+			}
 		case tool.Output != "":
 			ui.Text(c, "输出").FontSize(10).Bold().TextColor(t.TextMuted)
 			a.code(c, clipLines(tool.Output, 80))

@@ -62,15 +62,16 @@ type Options struct {
 }
 
 type daemon struct {
-	watchMu  sync.Mutex
-	cfg      config.Config
-	cfgPath  string
-	root     string
-	db       *local.Store
-	sessions *session.Manager
-	open     func(ctx context.Context) (store.Sink, error)
-	log      io.Writer
-	reparse  bool
+	watchMu       sync.Mutex
+	cfg           config.Config
+	cfgPath       string
+	root          string
+	db            *local.Store
+	sessions      *session.Manager
+	conversations *Conversations
+	open          func(ctx context.Context) (store.Sink, error)
+	log           io.Writer
+	reparse       bool
 
 	// The managed sessions as last recorded, so only a change writes.
 	managed map[local.Key][2]string
@@ -91,16 +92,26 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.Config.Remote.AcceptCommands && opts.Open == nil {
 		return errors.New("accept_commands needs a backend that can queue commands: configure [database]")
 	}
+	begin := time.Now()
 	d, release, err := start(opts)
 	if err != nil {
 		return err
 	}
 	defer release()
-	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil)
+	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v (store %s)\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil, time.Since(begin))
 	firstCollect := make(chan struct{})
 	service := newConversations(d.sessions, d.db)
+	d.conversations = service
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
-	fleetService.refresh = d.refreshMachine
+	fleetService.refresh = func(ctx context.Context) error {
+		before, _, _ := d.db.MachineInfo(ctx)
+		if err := d.refreshMachine(ctx); err != nil {
+			return err
+		}
+		after, _, _ := d.db.MachineInfo(ctx)
+		fleetService.notifyInventoryChange(before, after)
+		return nil
+	}
 	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect)
 	if err != nil {
 		return err
@@ -124,7 +135,15 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 	if d.open != nil {
 		d.every(ctx, &loops, "upload", syncEvery, d.upload)
-		d.every(ctx, &loops, "machine info", machineEvery, d.refreshMachine)
+	}
+	d.every(ctx, &loops, "machine info", machineEvery, fleetService.refresh)
+	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, fleetService.refreshInventory)
+	if d.cfg.Upload.URL != "" {
+		loops.Go(func() {
+			if err := d.relayDrafts(ctx, service); err != nil && ctx.Err() == nil {
+				fmt.Fprintln(d.log, "live drafts:", err)
+			}
+		})
 	}
 	if d.cfg.Remote.AcceptCommands {
 		d.every(ctx, &loops, "commands", commandEvery, d.commandsOnce)
@@ -142,7 +161,8 @@ func SyncOnce(ctx context.Context, opts Options) error {
 	}
 	defer release()
 	// Collection can fail on one file and still have stored the rest, so go on to upload.
-	failures := []error{d.collect(ctx), newConversations(d.sessions, d.db).reclaimSettled(ctx)}
+	d.conversations = newConversations(d.sessions, d.db)
+	failures := []error{d.collect(ctx), d.conversations.reclaimSettled(ctx)}
 	f := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, nil)
 	failures = append(failures, f.collectCompletions(ctx))
 	if d.open != nil {
@@ -218,6 +238,9 @@ func start(opts Options) (*daemon, func(), error) {
 	}, nil
 }
 
+// errStateLocked says another daemon or sync holds the state directory.
+var errStateLocked = errors.New("a daemon is already running in this state directory")
+
 func lockState(root string) (*os.File, error) {
 	lock, err := os.OpenFile(filepath.Join(root, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -225,7 +248,7 @@ func lockState(root string) (*os.File, error) {
 	}
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = lock.Close()
-		return nil, errors.New("a daemon is already running in this state directory")
+		return nil, errStateLocked
 	}
 	return lock, nil
 }
@@ -243,8 +266,12 @@ func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, 
 			case <-ctx.Done():
 				return
 			case <-timer.C:
+				started := time.Now()
 				if err := fn(ctx); err != nil && ctx.Err() == nil {
 					fmt.Fprintln(d.log, name+":", err)
+				}
+				if took := time.Since(started); took > time.Second {
+					fmt.Fprintln(d.log, name+": took", took)
 				}
 				timer.Reset(period)
 			}

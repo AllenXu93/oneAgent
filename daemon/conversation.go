@@ -22,6 +22,8 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/streamproto"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // ConversationCursorBase distinguishes the unified cursor from older byte and
@@ -51,13 +53,26 @@ type ConversationFollow struct {
 }
 
 type ConversationUpdate struct {
+	Results []turnresult.Update `json:"results,omitempty"`
 	store.Transcript
 	// Reset tells the client to replace its transcript with Events instead of
 	// appending them. A remote follow uses it when the gateway rebuilds a
 	// window, so the client never merges an old history with a new one.
-	Reset bool   `json:"reset,omitempty"`
-	Done  bool   `json:"done,omitempty"`
-	Error string `json:"error,omitempty"`
+	Reset   bool                       `json:"reset,omitempty"`
+	Drafts  *streamproto.DraftSnapshot `json:"drafts,omitempty"`
+	Revoked bool                       `json:"revoked,omitempty"`
+	Done    bool                       `json:"done,omitempty"`
+	Error   string                     `json:"error,omitempty"`
+}
+
+// cachedWindow only reads the published journal. Follow then reconciles any
+// newer worker and collector events.
+func (s *Conversations) cachedWindow(ctx context.Context, p ConversationRead) (store.Transcript, error) {
+	c, err := s.manager.Conversation(ctx, p.ID)
+	if err != nil {
+		return store.Transcript{}, err
+	}
+	return s.readPage(ctx, c, store.Transcript{Session: c.ID}, p, "", false)
 }
 
 // Conversations is the local transcript service shared by the daemon socket and
@@ -271,6 +286,29 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		worker = append(worker, events...)
 	}
 	events := reconcileConversation(native, worker, latest)
+	cwd := latest.CWD
+	if cwd == "" && c.Ref.NativeID != "" {
+		if row, e := s.db.GetSession(ctx, c.Ref); e == nil {
+			cwd = row.CWD
+		}
+	}
+	for i := range events {
+		entry := &events[i]
+		if len(entry.Sources) == 0 || entry.Event.MediaText() == "" {
+			continue
+		}
+		source := entry.Sources[0]
+		if strings.HasPrefix(source, "n/") {
+			var offset int64
+			var index int
+			if _, parseErr := fmt.Sscanf(source, "n/%d/%d/", &offset, &index); parseErr == nil {
+				source = nativeImageIdentity(offset, index, entry.Event)
+			}
+		}
+		if _, err = materializeImages(ctx, s.db, c.ID, cwd, source, &entry.Event); err != nil {
+			return c, t, err
+		}
+	}
 	if err = s.db.PublishConversation(ctx, c.ID, c.Ref, nativeTip, events); err != nil {
 		return c, t, err
 	}
@@ -454,10 +492,8 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 							break
 						}
 					}
-					if !hasMessageImages(e.Text) {
-						if images := messageImages.FindAllString(native[j].event.Text, -1); len(images) > 0 {
-							e.Text += "\n\n" + strings.Join(images, "\n")
-						}
+					if _, images := engine.MessageParts(native[j].event.Text); len(images) > 0 {
+						e.Text = native[j].event.Text
 					}
 				}
 				seek = j + 1
@@ -530,9 +566,20 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 	if after > 0 && after < ConversationCursorBase {
 		return t, errors.New("legacy cursor: restart the unified transcript without --after")
 	}
-	items, err := s.db.ConversationEvents(ctx, c.ID, max(0, after-ConversationCursorBase))
+	tail := 0
+	if p.Raw && !latest && turn == "" {
+		tail = p.Tail
+		if tail > 0 {
+			tail++
+		}
+	}
+	items, err := s.db.ConversationWindow(ctx, c.ID, max(0, after-ConversationCursorBase), tail)
 	if err != nil {
 		return t, err
+	}
+	if tail > 0 && len(items) == tail {
+		t.HasEarlier = true
+		items = items[1:]
 	}
 	t.Next = max(after, ConversationCursorBase)
 	for _, item := range items {
@@ -556,6 +603,7 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 		t.Events, t.Pending = session.ProjectWith(t.Events, p.View, p.Pending)
 	}
 	if p.Tail > 0 && len(t.Events) > p.Tail {
+		t.HasEarlier = true
 		t.Events = t.Events[len(t.Events)-p.Tail:]
 	}
 	return t, nil
@@ -564,11 +612,12 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 // Follow serves a single resumable stream. Complete events are published to the
 // journal before delivery, and transient deltas keep the last durable cursor.
 func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send func(ConversationUpdate) error) error {
-	if p.After < 0 || p.Tail != 0 {
+	if p.After < 0 || p.Tail < 0 || p.After > 0 && p.Tail > 0 {
 		return errors.New("invalid follow cursor or tail")
 	}
 	ticker := time.NewTicker(75 * time.Millisecond)
 	defer ticker.Stop()
+	poll := 75 * time.Millisecond
 	var deltas <-chan session.FollowItem
 	var stopDeltas context.CancelFunc
 	var liveRun string
@@ -578,8 +627,39 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 		}
 	}()
 	first := true
+	initialTail := p.Tail
+	var revision int64
+	lastID := ""
+	lastStatus := ""
+	var lastResult *turnresult.Update
+	var resultCheck time.Time
 	complete := map[string]bool{}
 	lastRefresh := time.Now()
+	// The published journal is already on disk. Send it before reconciling:
+	// catching up a large state directory can take seconds, and a follower
+	// should not start with an empty view and wait for it.
+	if p.After == 0 {
+		if c, err := s.manager.Conversation(ctx, p.ID); err == nil {
+			t := store.Transcript{Session: c.ID, Events: []engine.Event{}}
+			if len(c.Managed) > 0 {
+				t.Status = c.Managed[len(c.Managed)-1].Status
+			}
+			// A journal that says nothing yet is not a view: leave the read to the
+			// loop, which reconciles first and then applies latest-turn. Taking the
+			// empty page would move the cursor past zero and lose that cut.
+			if t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, p.LatestTurn); err == nil && len(t.Events) > 0 {
+				if err = send(ConversationUpdate{Transcript: t}); err != nil {
+					return err
+				}
+				p.After, p.Pending = t.Next, t.Pending
+				p.Tail = 0
+				first = false
+				if rev, rerr := s.db.ConversationRevision(ctx, c.ID); rerr == nil {
+					revision, lastID = rev, c.ID
+				}
+			}
+		}
+	}
 	for {
 		if s.refresh != nil && time.Since(lastRefresh) >= syncEvery {
 			s.refresh(ctx)
@@ -589,11 +669,23 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 		if err != nil {
 			return err
 		}
+		nextRevision, err := s.db.ConversationRevision(ctx, c.ID)
+		if err != nil {
+			return err
+		}
+		reset := !first && (nextRevision != revision || lastID != c.ID)
+		revision, lastID = nextRevision, c.ID
+		if reset {
+			p.After, p.Tail, p.Pending = 0, initialTail, nil
+			clear(complete)
+			liveRun = ""
+		}
 		t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, first && p.LatestTurn && p.After == 0)
 		if err != nil {
 			return err
 		}
 		p.After, p.Pending = t.Next, t.Pending
+		p.Tail = 0
 		for _, event := range t.Events {
 			if event.StreamID != "" && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking) {
 				complete[event.StreamID] = true
@@ -608,13 +700,26 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			result, err := s.manager.Turn(ctx, current.ID, p.TurnID)
 			done = err == nil && result.Status != session.TurnQueued && result.Status != session.TurnInProgress
 		}
-		if first || len(t.Events) > 0 || done {
-			if err = send(ConversationUpdate{Transcript: t, Done: done}); err != nil || done {
+		if first || reset || len(t.Events) > 0 || done || t.Status != lastStatus {
+			if err = send(ConversationUpdate{Transcript: t, Done: done, Reset: reset}); err != nil || done {
 				return err
 			}
 		}
+		lastStatus = t.Status
+		if p.Deltas && !done && (resultCheck.IsZero() || time.Since(resultCheck) >= 2*time.Second) {
+			resultCheck = time.Now()
+			turn := t.TurnID
+			if p.TurnID != "" {
+				turn = p.TurnID
+			}
+			if results := s.localResultUpdates(ctx, c, turn, &lastResult); len(results) > 0 {
+				if err = send(ConversationUpdate{Results: results}); err != nil {
+					return err
+				}
+			}
+		}
 		first = false
-		if p.Deltas && current.ID != "" && liveRun != current.ID {
+		if p.Deltas && current.ID != "" && liveRun != current.ID && !session.Terminal(current.Status) {
 			if stopDeltas != nil {
 				stopDeltas()
 			}
@@ -625,23 +730,34 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			workerAfter := s.workers[liveRun].after
 			s.mu.Unlock()
 			deltas, err = s.manager.Follow(streamCtx, session.FollowParams{
-				ID: liveRun, TurnID: p.TurnID, After: workerAfter, Deltas: true,
+				ID: liveRun, TurnID: p.TurnID, After: workerAfter, Deltas: true, DraftSnapshot: true,
 			})
 			if err != nil {
 				return err
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		case item, ok := <-deltas:
-			if !ok {
-				deltas = nil
-			} else if !complete[item.Event.StreamID] && (item.Event.Type == engine.TypeAssistantDelta || item.Event.Type == engine.TypeThinkingDelta) {
-				delta := store.Transcript{Session: c.ID, Status: t.Status, Next: p.After, Events: []engine.Event{item.Event}}
-				if err = send(ConversationUpdate{Transcript: delta}); err != nil {
-					return err
+		nextPoll := 75 * time.Millisecond
+		if session.Terminal(t.Status) {
+			nextPoll = 500 * time.Millisecond
+		}
+		if nextPoll != poll {
+			poll = nextPoll
+			ticker.Reset(poll)
+		}
+		for waiting := true; waiting; {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+				waiting = false
+			case item, ok := <-deltas:
+				if !ok {
+					deltas = nil
+				} else if !complete[item.Event.StreamID] && (item.Event.Type == engine.TypeAssistantDelta || item.Event.Type == engine.TypeThinkingDelta) {
+					delta := store.Transcript{Session: c.ID, Status: t.Status, Next: p.After, Events: []engine.Event{item.Event}}
+					if err = send(ConversationUpdate{Transcript: delta}); err != nil {
+						return err
+					}
 				}
 			}
 		}

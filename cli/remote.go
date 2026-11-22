@@ -20,10 +20,10 @@ import (
 	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/internal/daemonentry"
 	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/store/httpsink"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 
@@ -31,31 +31,7 @@ import (
 // what it collects to a gateway; [database] opens the shared database directly.
 // Upload wins when both are set, since it needs no database credentials.
 func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Options, error) {
-	o := daemon.Options{Config: cfg, ConfigPath: opts.config, StateDir: opts.state, Log: log}
-	if cfg.Upload.URL != "" {
-		sink, err := httpsink.Open(httpsink.Options{
-			URL: cfg.Upload.URL, Token: cfg.Upload.Token, CA: cfg.Upload.CA, Machine: cfg.Machine,
-		})
-		if err != nil {
-			return o, err
-		}
-		o.Open = func(context.Context) (store.Sink, error) { return sink, nil }
-		return o, nil
-	}
-	if cfg.Database.URL == "" {
-		return o, nil
-	}
-	if OpenStore == nil {
-		return o, errors.New("this program is not connected to the shared database")
-	}
-	o.Open = func(ctx context.Context) (store.Sink, error) {
-		db, err := OpenStore(ctx, cfg.Database.URL)
-		if err != nil {
-			return nil, err
-		}
-		return db, nil
-	}
-	return o, nil
+	return daemonentry.Options(cfg, opts.config, opts.state, log, OpenStore)
 }
 
 func daemonCommand(opts *options) *cobra.Command {

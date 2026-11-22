@@ -229,3 +229,41 @@ func texts(events []engine.Event) []string {
 	}
 	return out
 }
+
+func TestConversationWindowCanReachHistoryBeforeFourThousandEvents(t *testing.T) {
+	f, db := newTestFleet(t, nil)
+	ctx := context.Background()
+	key := local.Key{Engine: "codex", NativeID: "long-thread"}
+	base := time.Now().UTC().Add(-time.Hour)
+	const count = 4002
+	events := make([]store.Event, count)
+	for i := range events {
+		events[i] = store.Event{Offset: int64(i + 1), Event: engine.Event{
+			Type: engine.TypeAssistant, Time: base.Add(time.Duration(i) * time.Millisecond),
+			Text: "reply",
+		}}
+	}
+	events[0].Event.Type, events[0].Event.Text = engine.TypeUser, "first message"
+	if err := db.Commit(ctx, key, local.Step{Complete: true, Events: events, Meta: engine.SessionMeta{CWD: "/repo"}}); err != nil {
+		t.Fatal(err)
+	}
+	const sessionKey = "codex:long-thread"
+	f.routes[sessionKey] = fleetRoute{kind: fleetLocal, engine: key.Engine, native: key.NativeID}
+	var next int64
+	for _, tail := range []int{200, 4000, count, 6400} {
+		p, err := f.ReadWindow(ctx, sessionKey, tail, false)
+		if err != nil {
+			t.Fatalf("tail %d: %v", tail, err)
+		}
+		if p.HasEarlier != (tail < count) || len(p.Events) != min(tail, count) {
+			t.Fatalf("tail %d: found %d events, has earlier %t", tail, len(p.Events), p.HasEarlier)
+		}
+		if tail >= count && p.Events[0].Text != "first message" {
+			t.Fatalf("tail %d: first message missing", tail)
+		}
+		if next != 0 && p.Next != next {
+			t.Fatalf("tail %d changed the live cursor: %d != %d", tail, p.Next, next)
+		}
+		next = p.Next
+	}
+}

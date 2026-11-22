@@ -1,0 +1,577 @@
+package view
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+)
+
+type resultPublisher interface {
+	PublishTurnArtifact(context.Context, turnresult.PublishRequest) (turnresult.Asset, error)
+	RevokeTurnArtifact(context.Context, string, string, string) error
+}
+
+type resultThumbnails struct {
+	key    string
+	ctx    context.Context
+	cancel context.CancelFunc
+	items  map[string]resultThumbnail
+	used   uint64
+	busy   int
+}
+
+type resultThumbnail struct {
+	src  ui.ImageSource
+	err  string
+	busy bool
+	used uint64
+}
+
+type resultPreview struct {
+	key, turn, id string
+	name          string
+	open          bool
+	ctx           context.Context
+	cancel        context.CancelFunc
+	loading       bool
+	saving        bool
+	loadErr       string
+	saveErr       string
+	content       *turnresult.Content
+	image         ui.ImageSource
+	text          *editor.State
+	truncated     bool
+	fromThumbnail bool
+}
+
+func (a *App) markdownParts(c *ui.Context, fallback string, parts []engine.MessagePart, streaming bool) {
+	if len(parts) == 0 {
+		if strings.TrimSpace(fallback) != "" {
+			a.markdownMessage(c, fallback, streaming)
+		}
+		return
+	}
+	for _, part := range parts {
+		switch part.Type {
+		case "text":
+			if strings.TrimSpace(part.Text) != "" {
+				a.markdownMessage(c, part.Text, false)
+			}
+		case "image":
+			a.resultImage(c, part.AttachmentID, "", part.Status)
+		}
+	}
+}
+
+func resultImageStatus(status string) string {
+	switch status {
+	case "pending":
+		return "图片正在准备…"
+	case "missing":
+		return "源图片已缺失"
+	case "unavailable":
+		return "图片暂不可用"
+	default:
+		return "图片"
+	}
+}
+
+func (a *App) resultImage(c *ui.Context, id, name, status string) {
+	if a.detail == nil {
+		return
+	}
+	key := a.detail.Session.Key
+	if a.results.denied == key {
+		el := ui.Text(c, "无权读取此图片").FontSize(11).TextColor(c.Theme().TextMuted).Padding(6, 9)
+		a.revealResultImage(id, el)
+		return
+	}
+	label := "查看图片"
+	if name != "" {
+		label = name
+	}
+	thumb := resultThumbnail{}
+	if id != "" && status == "ready" {
+		thumb = a.resultThumbnail(key, id)
+	}
+	if thumb.src == nil {
+		t := c.Theme()
+		switch {
+		case status != "ready" || id == "":
+			el := ui.Text(c, resultImageStatus(status)).FontSize(11).TextColor(t.TextMuted).
+				Padding(6, 9).Radius(6).Background(t.SurfaceHover).AlignSelf(ui.Start)
+			a.revealResultImage(id, el)
+		case thumb.err != "":
+			el := ui.Button(c, "重试加载图片").AlignSelf(ui.Start).Tooltip(thumb.err)
+			if el.Clicked() {
+				delete(a.results.thumbs.items, id)
+			}
+			a.revealResultImage(id, el)
+		default:
+			el := ui.Text(c, "正在读取图片…").FontSize(11).TextColor(t.TextMuted).Padding(6, 9)
+			a.revealResultImage(id, el)
+		}
+		return
+	}
+	w, h := ui.ImageSize(thumb.src)
+	scale := min(float32(1), 210/max(w, 1), 142/max(h, 1))
+	box := ui.ButtonBase(c).Width(w * scale).Height(h * scale).MaxWidthPercent(100).Clip().
+		Radius(7).Background(c.Theme().SurfaceHover).AlignSelf(ui.Start).Label(label).Tooltip(label)
+	box.Children(func() {
+		ui.Image(c, thumb.src).Fill().Fit(ui.Contain)
+	})
+	if box.Clicked() {
+		a.openResultPreview(key, "", id, label, thumb.src)
+	}
+	a.revealResultImage(id, box)
+}
+
+func (a *App) revealResultImage(id string, el ui.Element) {
+	if id == "" || a.results.reveal != id {
+		return
+	}
+	el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+	a.results.reveal = ""
+}
+
+func hasResultImage(parts []engine.MessagePart, id string) bool {
+	for _, p := range parts {
+		if p.Type == "image" && p.AttachmentID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) findResultImage(turnID, id string) (i int, turn *model.Turn, block *model.Block) {
+	if a.detail == nil || id == "" {
+		return 0, nil, nil
+	}
+	for i, turn := range a.detail.Turns {
+		if turn.ID != turnID {
+			continue
+		}
+		for _, b := range turn.Blocks {
+			if hasResultImage(b.Parts, id) || b.Tool != nil && hasResultImage(b.Tool.OutputParts, id) {
+				return i, turn, b
+			}
+		}
+	}
+	return 0, nil, nil
+}
+
+func (a *App) goToResultImage(row int, turn *model.Turn, block *model.Block, id string) {
+	turn.Open, block.Open = true, true
+	a.closeTurnResult()
+	a.chat.FollowEnd, a.scrollToLast = false, false
+	a.chat.ScrollTo(row, ui.Start)
+	a.results.reveal = id
+}
+
+func (a *App) resultThumbnail(key, id string) resultThumbnail {
+	src, ok := a.src.(resultReader)
+	if !ok {
+		return resultThumbnail{err: "当前连接无法读取图片"}
+	}
+	pool := a.results.thumbs
+	if pool == nil || pool.key != key {
+		if pool != nil {
+			pool.cancel()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		pool = &resultThumbnails{key: key, ctx: ctx, cancel: cancel, items: map[string]resultThumbnail{}}
+		a.results.thumbs = pool
+	}
+	pool.used++
+	if existing, ok := pool.items[id]; ok {
+		existing.used = pool.used
+		pool.items[id] = existing
+		return existing
+	}
+	if pool.busy >= 3 {
+		return resultThumbnail{busy: true}
+	}
+	if len(pool.items) == 40 {
+		oldest := pool.used
+		var evict string
+		for id, thumbnail := range pool.items {
+			if !thumbnail.busy && thumbnail.used < oldest {
+				oldest, evict = thumbnail.used, id
+			}
+		}
+		delete(pool.items, evict)
+	}
+	pool.items[id] = resultThumbnail{busy: true, used: pool.used}
+	pool.busy++
+	a.resultTask(pool.ctx, func(ctx context.Context) {
+		content, err := src.TurnAttachment(ctx, key, id, true)
+		var bitmap ui.ImageSource
+		if err == nil {
+			bitmap, err = decodeResultImage(content.Data)
+		}
+		a.onMain(func() {
+			if a.results.thumbs != pool {
+				return
+			}
+			pool.busy--
+			if err != nil && resultPermissionDenied(err) {
+				a.discardResultSession(key)
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+				return
+			}
+			item := pool.items[id]
+			item.src, item.busy = bitmap, false
+			if err != nil {
+				item.err = resultError(err)
+			}
+			pool.items[id] = item
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	})
+	return pool.items[id]
+}
+
+func decodeResultImage(data []byte) (ui.ImageSource, error) {
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if config.Width < 1 || config.Height < 1 || int64(config.Width)*int64(config.Height) > 24_000_000 {
+		return nil, fmt.Errorf("图片尺寸超出预览限制")
+	}
+	return ui.DecodeBitmap(data)
+}
+
+func (a *App) openResultPreview(key, turn, id, name string, thumb ui.ImageSource) {
+	a.closeResultPreview()
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &resultPreview{key: key, turn: turn, id: id, name: name, ctx: ctx, cancel: cancel, open: true,
+		image: thumb, fromThumbnail: thumb != nil}
+	a.results.preview = p
+	a.loadResultPreview(p)
+}
+
+func (a *App) closeResultPreview() {
+	if p := a.results.preview; p != nil {
+		p.cancel()
+		a.results.preview = nil
+	}
+}
+
+func (a *App) readResultAsset(ctx context.Context, key, turn, id string) (turnresult.Content, error) {
+	src := a.src.(resultReader)
+	if turn == "" {
+		return src.TurnAttachment(ctx, key, id, false)
+	}
+	reply, err := src.TurnResult(ctx, turnresult.Request{Key: key, TurnID: turn, AssetID: id})
+	if err != nil {
+		return turnresult.Content{}, err
+	}
+	if reply.Content == nil {
+		return turnresult.Content{}, turnresult.ErrNotFound
+	}
+	return *reply.Content, nil
+}
+
+func (a *App) updateResultPreview(p *resultPreview, update func()) {
+	a.onMain(func() {
+		if a.results.preview != p || p.ctx.Err() != nil {
+			return
+		}
+		update()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	})
+}
+
+func (a *App) loadResultPreview(p *resultPreview) {
+	p.loading, p.loadErr = true, ""
+	a.resultTask(p.ctx, func(ctx context.Context) {
+		content, err := a.readResultAsset(ctx, p.key, p.turn, p.id)
+		var picture ui.ImageSource
+		if err == nil && strings.HasPrefix(content.MIME, "image/") {
+			picture, _ = decodeResultImage(content.Data)
+		}
+		var text *editor.State
+		var truncated bool
+		if err == nil && picture == nil && utf8.Valid(content.Data) && bytes.IndexByte(content.Data, 0) < 0 &&
+			(strings.HasPrefix(content.MIME, "text/") || strings.HasPrefix(content.MIME, "application/json")) {
+			const maxPreview = 256 << 10
+			data := content.Data
+			if len(data) > maxPreview {
+				data, truncated = data[:maxPreview], true
+				for !utf8.Valid(data) {
+					data = data[:len(data)-1]
+				}
+			}
+			buf := editor.NewBuffer(string(data))
+			if language := editor.LanguageFor(content.Name); language != nil {
+				buf.SetLanguage(language)
+			}
+			text = &editor.State{Buffer: buf, ReadOnly: true, SoftWrap: true, NoScrollPastEnd: true}
+		}
+		a.updateResultPreview(p, func() {
+			p.loading = false
+			if err != nil {
+				p.loadErr = resultError(err)
+				if resultPermissionDenied(err) {
+					a.discardResultSession(p.key)
+				}
+				return
+			}
+			p.content, p.text, p.truncated = &content, text, truncated
+			if picture != nil || !p.fromThumbnail {
+				p.image, p.fromThumbnail = picture, false
+			}
+			if content.Name != "" {
+				p.name = content.Name
+			}
+		})
+	})
+}
+
+func (a *App) resultPreviewView(c *ui.Context) {
+	p := a.results.preview
+	if p == nil {
+		return
+	}
+	w, h := c.Size()
+	t := c.Theme()
+	ui.DialogBase(c, &p.open, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.48))
+		panel.Column().Width(min(w-56, 900)).Height(min(h-56, 700)).Radius(12).Clip().
+			Background(t.Surface).Children(func() {
+			ui.Row(c).FillWidth().Padding(10, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, p.name).FontSize(13).Bold().SingleLine().Grow(1).Tooltip(p.name)
+				if ui.Button(c, "下载").Disabled(p.content == nil || p.saving).Clicked() {
+					a.saveResultPreview(p)
+				}
+				if ui.Button(c, "关闭预览").Clicked() {
+					p.open = false
+				}
+			})
+			ui.Divider(c)
+			if p.loadErr != "" {
+				ui.Row(c).FillWidth().Gap(8).Padding(8, 14).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, p.loadErr).FontSize(11).TextColor(t.Warning).Grow(1)
+					if ui.Button(c, "重试").Clicked() {
+						a.loadResultPreview(p)
+					}
+				})
+			}
+			if p.saveErr != "" {
+				ui.Text(c, p.saveErr).FontSize(11).TextColor(t.Warning).Padding(8, 14)
+			}
+			switch {
+			case p.image != nil:
+				if p.fromThumbnail {
+					label := "正在读取原图…"
+					if !p.loading {
+						label = "当前仅有缩略图"
+					}
+					ui.Text(c, label).Padding(8, 14, 0, 14).FontSize(11).TextColor(t.TextMuted)
+				}
+				ui.Image(c, p.image).Grow(1).MinHeight(0).MaxWidthPercent(100).FillWidth().Fit(ui.Contain)
+			case p.text != nil:
+				if p.truncated {
+					ui.Text(c, "预览已截断，可下载完整内容").Padding(6, 14).FontSize(11).TextColor(t.TextMuted)
+				}
+				editor.View(c, p.text).Grow(1).MinHeight(0).FillWidth()
+			case p.loading:
+				ui.Text(c, "正在读取预览…").Padding(12, 14).FontSize(11).TextColor(t.TextMuted)
+			case p.content != nil:
+				ui.Text(c, "此格式可下载查看").Padding(12, 14).FontSize(11).TextColor(t.TextMuted)
+			}
+		})
+	})
+	if !p.open {
+		a.closeResultPreview()
+	}
+}
+
+func (a *App) saveResultPreview(p *resultPreview) {
+	p.saving, p.saveErr = true, ""
+	win, name := a.win, filepath.Base(p.name)
+	go func() {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: win, Title: "下载会话结果", DefaultPath: name})
+		if path != "" && err == nil && p.ctx.Err() == nil {
+			ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
+			// Recheck the session's access and the immutable published version
+			// after the picker closes, before writing bytes outside the app.
+			content, fetchErr := a.readResultAsset(ctx, p.key, p.turn, p.id)
+			cancel()
+			err = fetchErr
+			if err == nil && p.ctx.Err() == nil {
+				err = os.WriteFile(path, content.Data, 0600)
+			}
+		}
+		a.updateResultPreview(p, func() {
+			p.saving = false
+			if err != nil {
+				p.saveErr = resultError(err)
+				if resultPermissionDenied(err) {
+					a.discardResultSession(p.key)
+				}
+			}
+		})
+	}()
+}
+
+func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
+	t := c.Theme()
+	src, publisher := a.src.(resultPublisher)
+	canPublish := publisher && a.detail != nil && !a.detail.Session.Remote
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Text(c, "图片").FontSize(13).Bold()
+		for _, image := range p.summary.Images {
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				a.resultImage(c, image.ID, image.Name, image.Status)
+				if row, turn, block := a.findResultImage(p.turn, image.ID); block != nil &&
+					ui.Button(c, "在对话中定位").AlignSelf(ui.Start).Tooltip(image.Name).Clicked() {
+					a.goToResultImage(row, turn, block, image.ID)
+					c.AnimationFrame()
+				}
+			})
+		}
+		if len(p.summary.Images) == 0 && p.summaryErr == "" {
+			label := "本轮没有可用图片"
+			if p.running {
+				label = "等待本轮图片…"
+			}
+			ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
+		}
+	})
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, "已发布产物").FontSize(13).Bold().Grow(1)
+			if canPublish && ui.Button(c, "发布文件…").Disabled(p.mutating).Clicked() {
+				a.chooseResultArtifact(p, src)
+			}
+		})
+		if len(p.summary.Artifacts) == 0 && p.summaryErr == "" {
+			ui.Text(c, "暂无已发布产物").FontSize(11).TextColor(t.TextMuted)
+		}
+		if p.assetErr != "" {
+			ui.Text(c, p.assetErr).FontSize(11).TextColor(t.Warning).FillWidth()
+		}
+		for _, asset := range p.summary.Artifacts {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, asset.Name).Grow(1).SingleLine().Tooltip(asset.Name).Clicked() {
+					a.openResultPreview(p.key, p.turn, asset.ID, asset.Name, nil)
+				}
+				ui.Text(c, resultFileSize(asset.Size)).FontSize(10).TextColor(t.TextMuted)
+				if canPublish && ui.Button(c, "撤销").Label("撤销 "+asset.Name).Disabled(p.mutating).Clicked() {
+					a.confirmResultArtifact(p, src, asset)
+				}
+			})
+		}
+	})
+}
+
+func resultFileSize(size int64) string {
+	if size >= 1<<20 {
+		return fmt.Sprintf("%.1f MB", float64(size)/(1<<20))
+	}
+	if size >= 1<<10 {
+		return fmt.Sprintf("%.1f KB", float64(size)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", size)
+}
+
+func (a *App) chooseResultArtifact(p *turnResultPanel, src resultPublisher) {
+	p.mutating, p.assetErr = true, ""
+	win, cwd := a.win, a.detail.Session.CWD
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent: win, Title: "发布本轮产物", DefaultPath: cwd, ButtonLabel: "选择",
+		})
+		if err == nil && len(paths) == 1 && p.ctx.Err() == nil {
+			choice, confirmErr := mygo.Dialog.Message(mygo.MessageOptions{
+				Parent: win, Title: "发布 " + filepath.Base(paths[0]) + "？",
+				Message: "有权查看该会话的设备可以打开或下载这份文件。",
+				Buttons: []string{"发布", "取消"}, DefaultButton: 0, CancelButton: 1,
+			})
+			err = confirmErr
+			if choice.Button == 0 && err == nil {
+				a.resultTask(p.ctx, func(ctx context.Context) {
+					asset, err := src.PublishTurnArtifact(ctx, turnresult.PublishRequest{Key: p.key, TurnID: p.turn, Path: paths[0]})
+					a.updateResultPanel(p, func() {
+						if err == nil {
+							p.summary.Artifacts = append(p.summary.Artifacts, asset)
+						}
+						a.finishResultMutation(p, err)
+					})
+				})
+				return
+			}
+		}
+		a.updateResultPanel(p, func() {
+			p.mutating = false
+			if err != nil {
+				p.assetErr = resultError(err)
+			}
+		})
+	}()
+}
+
+func (a *App) confirmResultArtifact(p *turnResultPanel, src resultPublisher, asset turnresult.Asset) {
+	p.mutating, p.assetErr = true, ""
+	win := a.win
+	go func() {
+		choice, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent: win, Title: "撤销 " + asset.Name + "？",
+			Message: "此会话中的旧入口将失效。",
+			Buttons: []string{"撤销发布", "取消"}, DefaultButton: 1, CancelButton: 1, DestructiveButtons: []int{0},
+		})
+		if choice.Button == 0 && err == nil {
+			a.resultTask(p.ctx, func(ctx context.Context) {
+				err := src.RevokeTurnArtifact(ctx, p.key, p.turn, asset.ID)
+				a.updateResultPanel(p, func() {
+					if err == nil {
+						for n, item := range p.summary.Artifacts {
+							if item.ID == asset.ID {
+								p.summary.Artifacts = append(p.summary.Artifacts[:n], p.summary.Artifacts[n+1:]...)
+								break
+							}
+						}
+					}
+					a.finishResultMutation(p, err)
+				})
+			})
+			return
+		}
+		a.updateResultPanel(p, func() {
+			p.mutating = false
+			if err != nil {
+				p.assetErr = resultError(err)
+			}
+		})
+	}()
+}
+
+func (a *App) finishResultMutation(p *turnResultPanel, err error) {
+	p.mutating = false
+	if err != nil {
+		p.assetErr = resultError(err)
+		return
+	}
+	a.loadResultSummary(p)
+}

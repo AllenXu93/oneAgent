@@ -98,6 +98,37 @@ func TestDetailReplacesDeltasWithTheCompleteMessage(t *testing.T) {
 	}
 }
 
+func TestDetailKeepsOrderedImagePartsThroughReplyAndToolCompletion(t *testing.T) {
+	parts := []engine.MessagePart{
+		{Type: "text", Text: "before"},
+		{Type: "image", AttachmentID: "first", Status: "ready"},
+		{Type: "text", Text: "between"},
+		{Type: "image", AttachmentID: "second", Status: "missing"},
+	}
+	events := []engine.Event{
+		{Time: at(0), TurnID: "first", Type: engine.TypeUser, Parts: parts[1:2]},
+		{Time: at(1), TurnID: "first", Type: engine.TypeToolUse, Tool: "Read", CallID: "read"},
+		{Time: at(2), TurnID: "first", Type: engine.TypeToolResult, CallID: "read", Parts: parts},
+		{Time: at(3), TurnID: "first", Type: engine.TypeAssistantDelta, StreamID: "reply", Text: "draft"},
+		{Time: at(4), TurnID: "first", Type: engine.TypeAssistant, StreamID: "reply", Parts: parts},
+	}
+	d := Detail(testSession(), events)
+	blocks := d.Turns[0].Blocks
+	if len(blocks) != 3 || blocks[0].Parts[0].AttachmentID != "first" || blocks[2].Streaming {
+		t.Fatalf("image-only prompt or final reply disappeared: %+v", blocks)
+	}
+	for _, got := range [][]engine.MessagePart{blocks[1].Tool.OutputParts, blocks[2].Parts} {
+		if len(got) != len(parts) {
+			t.Fatalf("image parts = %+v", got)
+		}
+		for i := range got {
+			if got[i] != parts[i] {
+				t.Fatalf("part %d = %+v, want %+v", i, got[i], parts[i])
+			}
+		}
+	}
+}
+
 // TestDetailUsesCanonicalTurnsForCollectedEvents covers the local store's
 // shape: the CLI recorded no turn, and the store's normalization assigned one
 // before the event reached the desktop. The view does not infer it again.

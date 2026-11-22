@@ -27,6 +27,14 @@ type Stream struct {
 // Stream connects to the gateway's /v1/stream. ctx bounds the handshake, not
 // the connection. The caller reconnects and re-subscribes after a read error.
 func (c *Client) Stream(ctx context.Context) (*Stream, error) {
+	return c.openStream(ctx, "/v1/stream", "")
+}
+
+func (c *Client) MachineStream(ctx context.Context, machine string) (*Stream, error) {
+	return c.openStream(ctx, "/v1/ingest/stream", machine)
+}
+
+func (c *Client) openStream(ctx context.Context, path, machine string) (*Stream, error) {
 	u, err := url.Parse(c.base)
 	if err != nil || u.Host == "" {
 		return nil, fmt.Errorf("gateway: stream address from %q: %w", c.base, err)
@@ -39,17 +47,33 @@ func (c *Client) Stream(ctx context.Context) (*Stream, error) {
 	default:
 		return nil, fmt.Errorf("gateway: stream needs an http or https address, got %q", c.base)
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/v1/stream"
+	u.Path = strings.TrimRight(u.Path, "/") + path
+	if machine != "" {
+		u.RawQuery = url.Values{"machine": {machine}}.Encode()
+	}
 
-	ws, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+	ws, response, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPClient: c.stream,
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.token}},
 	})
 	if err != nil {
+		if response != nil && response.StatusCode >= 400 {
+			return nil, &responseError{status: response.StatusCode, message: err.Error()}
+		}
 		return nil, fmt.Errorf("gateway: stream: %w", err)
 	}
 	ws.SetReadLimit(streamReadLimit)
 	return &Stream{ws: ws}, nil
+}
+
+func (s *Stream) ReceiveWatch(ctx context.Context) (streamproto.Request, error) {
+	var req streamproto.Request
+	err := wsjson.Read(ctx, s.ws, &req)
+	return req, err
+}
+
+func (s *Stream) PublishDrafts(ctx context.Context, ref string, drafts streamproto.DraftSnapshot) error {
+	return wsjson.Write(ctx, s.ws, streamproto.Message{Type: streamproto.TypeDrafts, Session: ref, Events: drafts.Events})
 }
 
 // Send writes one command.

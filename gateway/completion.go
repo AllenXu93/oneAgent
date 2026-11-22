@@ -133,7 +133,7 @@ func (g *Gateway) ingestCompletionLinks(w http.ResponseWriter, r *http.Request) 
 	if err := s.LinkCompletionEvents(r.Context(), b); err != nil {
 		return err
 	}
-	g.hub.publish()
+	g.hub.reviseTranscript(b.Ref)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }

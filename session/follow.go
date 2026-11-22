@@ -40,10 +40,11 @@ const (
 // subscription to one turn, and closes the channel once that turn is over. Deltas adds
 // live delta events, which are never persisted and cannot be replayed.
 type FollowParams struct {
-	ID     string
-	After  int64
-	TurnID string
-	Deltas bool
+	ID            string
+	After         int64
+	TurnID        string
+	Deltas        bool
+	DraftSnapshot bool
 }
 
 // FollowItem is one event, the transcript cursor after it, or the reason the
@@ -346,7 +347,7 @@ func (m *Manager) readDeltaStream(ctx context.Context, conn net.Conn, p FollowPa
 	}()
 	defer close(stopped)
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if err := json.NewEncoder(conn).Encode(message{Type: "follow", TurnID: p.TurnID}); err != nil {
+	if err := json.NewEncoder(conn).Encode(message{Type: "follow", TurnID: p.TurnID, DraftSnapshot: p.DraftSnapshot}); err != nil {
 		return err
 	}
 	_ = conn.SetWriteDeadline(time.Time{})

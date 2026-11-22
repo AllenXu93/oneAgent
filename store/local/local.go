@@ -131,7 +131,7 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	if err = execSchema(db, schema+conversationSchema+workerArchiveSchema+completionSchema); err != nil {
+	if err = execSchema(db, schema+conversationSchema+conversationMediaSchema+workerArchiveSchema+completionSchema+clientCacheSchema+turnResultSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -317,6 +317,28 @@ func (s *Store) Progress(ctx context.Context) (map[Key]Progress, error) {
 		out[key] = p
 	}
 	return out, rows.Err()
+}
+
+// ProgressOf returns what is known of a single session file. Reading one key
+// avoids loading every session's metadata to answer a per-session question.
+func (s *Store) ProgressOf(ctx context.Context, key Key) (Progress, bool, error) {
+	var p Progress
+	var mtime int64
+	var meta string
+	err := s.db.QueryRowContext(ctx, `SELECT path, size, mtime, read_offset, meta, excluded, workspace, workspace_id
+		FROM sessions WHERE engine=? AND native_id=? AND path <> ''`, key.Engine, key.NativeID).
+		Scan(&p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded, &p.Workspace, &p.WorkspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, false, nil
+	}
+	if err != nil {
+		return p, false, err
+	}
+	p.ModTime = fromNano(mtime)
+	if err = json.Unmarshal([]byte(meta), &p.Meta); err != nil {
+		return p, false, fmt.Errorf("meta of session %s:%s: %w", key.Engine, key.NativeID, err)
+	}
+	return p, true, nil
 }
 
 // Step is one batch of a file: the events read, and where reading has got to. The
@@ -839,6 +861,21 @@ func (s *Store) Uploaded(ctx context.Context, d Dirty, seq int64, clean bool) er
 }
 
 const infoKey = "info"
+
+// MachineInfo returns the most recent local inventory, including after upload.
+func (s *Store) MachineInfo(ctx context.Context) (store.MachineInfo, bool, error) {
+	var info store.MachineInfo
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM machine WHERE key = ?`, infoKey).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return info, false, nil
+	}
+	if err != nil {
+		return info, false, err
+	}
+	err = json.Unmarshal(data, &info)
+	return info, err == nil, err
+}
 
 // SetInfo records what this machine reports about itself, and marks it for upload when
 // it differs from the last report.

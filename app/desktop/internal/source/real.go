@@ -268,7 +268,7 @@ func (s *Sessions) Follow(ctx context.Context, key string, update func(reset boo
 func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error) {
 	result, err := s.conversations.Send(ctx, daemon.FleetSend{
 		Key: req.Key, Text: req.Text, Images: req.Images,
-		Model: req.Model, Effort: req.Effort, Queue: req.Queue,
+		Model: req.Model, Effort: req.Effort, Queue: req.Queue, RequestID: req.RequestID,
 	})
 	if err != nil {
 		return SendResult{}, err
@@ -390,7 +390,7 @@ func (s *Sessions) Machines(ctx context.Context) ([]model.Machine, error) {
 	for _, m := range list {
 		out = append(out, model.Machine{
 			Name: m.Name, Local: m.Local, Online: m.Online,
-			Sessions: m.Sessions, Updated: m.Updated,
+			Sessions: m.Sessions, Updated: m.Updated, LastSeen: m.LastSeen,
 		})
 	}
 	return out, nil
@@ -426,7 +426,7 @@ func engineInfo(e daemon.FleetEngine) EngineInfo {
 func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendResult, error) {
 	result, err := s.conversations.NewSession(ctx, daemon.FleetNewSession{
 		Engine: req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace,
-		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
+		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort, RequestID: req.RequestID,
 	})
 	if err != nil {
 		return SendResult{}, err

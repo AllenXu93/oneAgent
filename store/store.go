@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // OfflineAfter is how long a machine may go without a heartbeat.
@@ -460,6 +461,8 @@ type Transcript struct {
 	TurnID string         `json:"turn_id,omitempty"`
 	Events []engine.Event `json:"events"`
 	Next   int64          `json:"next_cursor"`
+	// HasEarlier reports whether a bounded window omitted older stored events.
+	HasEarlier bool `json:"has_earlier,omitempty"`
 	// Pending lists tool calls in Events that have no result yet. Pass it back in a
 	// later Read's After request so the result joins the call across page boundaries.
 	Pending []engine.Event `json:"pending,omitempty"`
@@ -470,11 +473,15 @@ type Transcript struct {
 // command as a plain resume. Version 3 added the workspace fields; an older daemon would
 // ignore them and run the command in the directory it was given. Version 4 added ForkAt;
 // an older daemon would fork at the end and keep messages the branch must drop.
-const CommandVersion = 4
+// Version 5 carries turn result queries and machine-bound attachment tickets.
+const CommandVersion = 5
 
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.TurnResult != nil || len(c.AttachmentIDs) > 0 {
+		return 5
+	}
 	if c.ForkAt != "" {
 		return 4
 	}
@@ -506,12 +513,16 @@ type Command struct {
 	Prompt string `json:"prompt,omitempty"`
 	// Workspace, CreateWorkspace and Worktree mirror the new flags. A workspace
 	// registry belongs to one machine, so the other machine resolves the name.
-	Workspace       string   `json:"workspace,omitempty"`
-	CreateWorkspace string   `json:"create_workspace,omitempty"`
-	Worktree        string   `json:"worktree,omitempty"`
-	ID              string   `json:"id,omitempty"`
-	Text            string   `json:"text,omitempty"`
-	Images          []string `json:"images,omitempty"`
+	Workspace       string              `json:"workspace,omitempty"`
+	CreateWorkspace string              `json:"create_workspace,omitempty"`
+	Worktree        string              `json:"worktree,omitempty"`
+	ID              string              `json:"id,omitempty"`
+	Text            string              `json:"text,omitempty"`
+	Images          []string            `json:"images,omitempty"`
+	AttachmentIDs   []string            `json:"attachment_ids,omitempty"`
+	AttachmentOwner string              `json:"attachment_owner,omitempty"`
+	RequestKey      string              `json:"request_key,omitempty"`
+	TurnResult      *turnresult.Request `json:"turn_result,omitempty"`
 	// Queue asks a send for a turn of its own instead of joining the running
 	// one; TurnID names the queued turn a steer moves into that turn.
 	Queue  bool   `json:"queue,omitempty"`

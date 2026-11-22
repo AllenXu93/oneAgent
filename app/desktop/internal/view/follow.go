@@ -66,6 +66,9 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 	if !update.Full && !slices.Contains(update.Changed, key) {
 		needsRead = false
 	}
+	if _, streaming := a.src.(windowFollower); streaming {
+		needsRead = false
+	}
 	if needsRead {
 		found := false
 		for _, row := range update.Rows {
@@ -88,10 +91,20 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 	// The closure runs on the window's thread later; keep this push's values
 	// in its own variables.
 	a.onMain(func() {
+		if update.InventoryChanged && a.settings != nil {
+			a.reloadSettings()
+		}
 		if errText != "" {
 			a.listErr = "读取 session 列表失败: " + errText
 		} else {
 			a.listErr = ""
+		}
+		if _, streaming := a.src.(windowFollower); streaming {
+			for _, row := range rows {
+				if a.sending[row.Key] && !a.inflight[row.Key] && !row.Active && slices.Contains(update.Changed, row.Key) {
+					delete(a.sending, row.Key)
+				}
+			}
 		}
 		a.setSessions(rows)
 		if status != "" {

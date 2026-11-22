@@ -7,7 +7,11 @@ package streamproto
 import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
+
+// MaxWatchTail is the largest initial transcript window sent over the gateway stream.
+const MaxWatchTail = 4000
 
 // The operations a client sends.
 const (
@@ -18,9 +22,11 @@ const (
 
 // The messages the gateway sends.
 const (
-	TypeSessions   = "sessions"
-	TypeTranscript = "transcript"
-	TypeError      = "error"
+	TypeSessions    = "sessions"
+	TypeTranscript  = "transcript"
+	TypeDrafts      = "drafts"
+	TypeTurnResults = "turn_results"
+	TypeError       = "error"
 )
 
 // Request is one client command.
@@ -30,6 +36,8 @@ type Request struct {
 	Limit int `json:"limit,omitempty"`
 	// Session is machine:engine:native_id for watch and unwatch.
 	Session string `json:"session,omitempty"`
+	// TurnID optionally requests the summary of a notification target outside the transcript window.
+	TurnID string `json:"turn_id,omitempty"`
 	// View is chat, full, or empty for the default view. A watch keeps the view
 	// it was created with; ask again with another view to switch.
 	View string `json:"view,omitempty"`
@@ -41,7 +49,14 @@ type Request struct {
 	// Reset asks for a fresh window even when the watch already exists. A
 	// client that reloaded the transcript over HTTP uses it so the server's
 	// view of what it has sent is rebuilt alongside the client's.
-	Reset bool `json:"reset,omitempty"`
+	Reset  bool `json:"reset,omitempty"`
+	Deltas bool `json:"deltas,omitempty"`
+}
+
+// DraftSnapshot is a replaceable view of in-progress blocks. It has no durable
+// cursor and must never be saved with a transcript.
+type DraftSnapshot struct {
+	Events []engine.Event `json:"events"`
 }
 
 // Update replaces one already-sent transcript entry. The default view joins a
@@ -60,11 +75,14 @@ type Message struct {
 	Type    string `json:"type"`
 	Session string `json:"session,omitempty"`
 	Status  string `json:"status,omitempty"`
+	View    string `json:"view,omitempty"`
 	// Events are entries the client must add to the transcript, or the whole
 	// transcript when Reset is set.
 	Events []engine.Event `json:"events,omitempty"`
 	// Reset tells the client to replace its transcript with Events.
 	Reset bool `json:"reset,omitempty"`
+	// HasEarlier accompanies a fresh window. Older gateways omit it.
+	HasEarlier *bool `json:"has_earlier,omitempty"`
 	// Updates replace entries the client already has, by index.
 	Updates []Update `json:"updates,omitempty"`
 	// Next is the stored-event cursor Events ends at. It is what a client
@@ -81,5 +99,7 @@ type Message struct {
 	// client was away do not linger.
 	Full bool `json:"full,omitempty"`
 	// Message is an error's text.
-	Message string `json:"message,omitempty"`
+	Message    string              `json:"message,omitempty"`
+	StatusCode int                 `json:"status_code,omitempty"`
+	Results    []turnresult.Update `json:"results,omitempty"`
 }

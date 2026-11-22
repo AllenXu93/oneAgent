@@ -123,6 +123,18 @@ func TestIngestClaimsAndFinishesACommand(t *testing.T) {
 		t.Fatalf("payload = %+v, want the enqueued run", command)
 	}
 
+	otherID, err := f.gateway.store.Enqueue(ctx, "gpu-2", store.Command{Kind: "turn_result"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.gateway.store.Claim(ctx, "gpu-2"); err != nil {
+		t.Fatal(err)
+	}
+	outside := f.request(t, http.MethodPost, fmt.Sprintf("/v1/ingest/commands/%d/finish", otherID), ingestToken,
+		`{"machine":"gpu-1","output":"another machine's command"}`)
+	if outside.Code != http.StatusNotFound {
+		t.Fatalf("wrong machine finished command: %d %s", outside.Code, outside.Body)
+	}
 	rec = f.request(t, http.MethodPost, fmt.Sprintf("/v1/ingest/commands/%d/finish", id), ingestToken,
 		`{"machine":"gpu-1","output":"{\"ok\":true}"}`)
 	if rec.Code != http.StatusOK {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 // dialStream opens an authenticated stream against the test gateway.
@@ -54,6 +55,64 @@ func readStream(t *testing.T, ws *websocket.Conn) streamMessage {
 		t.Fatal(err)
 	}
 	return msg
+}
+
+func TestLiveDraftFollowsViewerAndIsReplacedByOfficialReply(t *testing.T) {
+	f := newFixture(t)
+	server := httptest.NewServer(f.gateway)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	publisher := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/ingest/stream"
+	options := &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + ingestToken}}}
+	invalid, response, err := websocket.Dial(ctx, publisher+"?machine=other", options)
+	if err == nil {
+		invalid.CloseNow()
+		t.Fatal("upload token connected as another machine")
+	}
+	if response == nil || response.StatusCode != http.StatusForbidden {
+		t.Fatalf("wrong-machine response: %v, %v", response, err)
+	}
+	owner, _, err := websocket.Dial(ctx, publisher+"?machine=gpu-1", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.CloseNow()
+	viewer := dialStream(t, server, readToken)
+	const key = "gpu-1:claude:managed"
+	sendStream(t, viewer, streamRequest{Op: "watch", Session: key, Deltas: true})
+	initial := readStream(t, viewer)
+	if initial.Type != streamproto.TypeTranscript {
+		t.Fatalf("first page: %+v", initial)
+	}
+	var request streamproto.Request
+	if err = wsjson.Read(ctx, owner, &request); err != nil || request.Op != streamproto.OpWatch || request.Session != key {
+		t.Fatalf("publisher watch: %+v, %v", request, err)
+	}
+	now := time.Now().UTC()
+	draft := engine.Event{Type: engine.TypeAssistantDelta, StreamID: "reply", Time: now, Text: "hel"}
+	if err = wsjson.Write(ctx, owner, streamMessage{Type: streamproto.TypeDrafts, Session: key, Events: []engine.Event{draft}}); err != nil {
+		t.Fatal(err)
+	}
+	live := readStream(t, viewer)
+	if live.Type != streamproto.TypeDrafts || len(live.Events) != 1 || live.Events[0].Text != "hel" || live.Next != 0 {
+		t.Fatalf("live frame: %+v", live)
+	}
+	row := store.Session{Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "managed"}, ManagedID: "m1",
+		Status: store.StatusCompleted, Updated: now}
+	ingest(t, f, row, store.Event{Offset: 5, Event: engine.Event{
+		Type: engine.TypeAssistant, StreamID: "reply", Time: now, Text: "hello",
+	}})
+	if page := readStream(t, viewer); page.Type != streamproto.TypeTranscript || len(page.Events) != 1 || page.Events[0].Text != "hello" {
+		t.Fatalf("official reply: %+v", page)
+	}
+	if cleared := readStream(t, viewer); cleared.Type != streamproto.TypeDrafts || len(cleared.Events) != 0 {
+		t.Fatalf("draft was not dropped after the official reply: %+v", cleared)
+	}
+	sendStream(t, viewer, streamRequest{Op: "unwatch", Session: key})
+	if err = wsjson.Read(ctx, owner, &request); err != nil || request.Op != streamproto.OpUnwatch || request.Session != key {
+		t.Fatalf("publisher unwatch: %+v, %v", request, err)
+	}
 }
 
 // ingest posts one batch through the gateway, the same path a daemon uses. That

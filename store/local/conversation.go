@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS conversation_events (
 	UNIQUE (conversation, identity)
 );
 CREATE INDEX IF NOT EXISTS conversation_events_read ON conversation_events (conversation, seq);
+CREATE TABLE IF NOT EXISTS conversation_revisions (
+	conversation TEXT PRIMARY KEY,
+	revision INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS conversation_native (
 	engine TEXT NOT NULL,
 	native_id TEXT NOT NULL,
@@ -137,6 +141,7 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			return err
 		}
 		var links []store.CompletionLink
+		revised := false
 		visible := make(map[string]bool, len(events))
 		for _, item := range events {
 			identity := ""
@@ -161,6 +166,7 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 					WHERE conversation = ? AND identity = ?`, string(payload), id, identity); err != nil {
 					return err
 				}
+				revised = true
 			}
 			if item.NativeLink != nil {
 				links = append(links, *item.NativeLink)
@@ -184,8 +190,11 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			if err != nil {
 				return err
 			}
+			// CROSS JOIN keeps json_each on the outer side. With a plain JOIN the
+			// planner drives from events, re-parsing every link for every event
+			// of the session, which turns a publish into a multi-minute scan.
 			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO completion_event_links(seq,conversation,turn_id,turn)
-				SELECT e.seq,?,j.value->>'turn_id',j.value->>'turn' FROM json_each(?) j JOIN events e
+				SELECT e.seq,?,j.value->>'turn_id',j.value->>'turn' FROM json_each(?) j CROSS JOIN events e
 				ON e.engine=? AND e.native_id=? AND e.file_offset=j.value->>'offset' AND e.idx=j.value->>'index'`,
 				id, string(data), ref.Engine, ref.NativeID)
 			if err != nil {
@@ -194,16 +203,30 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 		}
 		// Retain cursor assignments through a reparse, but clear vanished content.
 		for identity := range previous {
-			if visible[identity] {
+			if visible[identity] || stored[identity] == "" {
 				continue
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE conversation_events SET event = ''
 				WHERE conversation = ? AND identity = ? AND event <> ''`, id, identity); err != nil {
 				return err
 			}
+			revised = true
+		}
+		if revised {
+			_, err = tx.ExecContext(ctx, `INSERT INTO conversation_revisions (conversation, revision) VALUES (?, 1)
+				ON CONFLICT (conversation) DO UPDATE SET revision = revision + 1`, id)
+			return err
 		}
 		return nil
 	})
+}
+
+func (s *Store) ConversationRevision(ctx context.Context, id string) (int64, error) {
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT revision FROM conversation_revisions WHERE conversation = ?
+	), 0)`, id).Scan(&revision)
+	return revision, err
 }
 
 // canonicalConversation applies the one normalization every stored event goes
@@ -224,6 +247,12 @@ func canonicalConversation(events []ConversationEvent) []ConversationEvent {
 
 // ConversationEvents reads the durable stream in delivery order.
 func (s *Store) ConversationEvents(ctx context.Context, id string, after int64) ([]CursorEvent, error) {
+	return s.ConversationWindow(ctx, id, after, 0)
+}
+
+// ConversationWindow can read just the latest events through the existing
+// conversation/sequence index.
+func (s *Store) ConversationWindow(ctx context.Context, id string, after int64, tail int) ([]CursorEvent, error) {
 	if after > 0 {
 		var belongs bool
 		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events
@@ -234,8 +263,17 @@ func (s *Store) ConversationEvents(ctx context.Context, id string, after int64) 
 			return nil, errors.New("cursor does not belong to this conversation")
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, event FROM conversation_events
-		WHERE conversation = ? AND seq > ? AND event <> '' ORDER BY seq`, id, after)
+	query := `SELECT seq, event FROM conversation_events
+		WHERE conversation = ? AND seq > ? AND event <> ''`
+	args := []any{id, after}
+	if tail > 0 {
+		query = `SELECT seq, event FROM (` + query + `
+			ORDER BY seq DESC LIMIT ?) ORDER BY seq`
+		args = append(args, tail)
+	} else {
+		query += " ORDER BY seq"
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -363,6 +363,7 @@ func TestFleetEnginesForConvertsTheRemoteCatalog(t *testing.T) {
 
 func TestFleetNewLocalSessionWithOnlyImage(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	bin := filepath.Join(dir, "claude")
 	if err := os.WriteFile(bin, []byte(fakecli.Claude), 0700); err != nil {
 		t.Fatal(err)
@@ -375,6 +376,11 @@ func TestFleetNewLocalSessionWithOnlyImage(t *testing.T) {
 	}
 	imagePath := filepath.Join(dir, "image.png")
 	if err := os.WriteFile(imagePath, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cached, err := engine.SaveImage(data.Bytes(), "image/png")
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -395,7 +401,7 @@ func TestFleetNewLocalSessionWithOnlyImage(t *testing.T) {
 			return false
 		}
 		for _, e := range tr.Events {
-			if e.Type == engine.TypeAssistant && strings.Contains(e.Text, imagePath) {
+			if e.Type == engine.TypeAssistant && strings.Contains(e.Text, cached) {
 				return true
 			}
 		}
@@ -551,5 +557,37 @@ func TestFleetRowsCarryTheServerWorkspace(t *testing.T) {
 	groups, err := f.WorkspaceGroups(context.Background())
 	if err != nil || len(groups) != 1 || groups[0].ID != "ws_abc" {
 		t.Fatalf("groups = %+v, %v", groups, err)
+	}
+}
+
+// A row uploaded before its machine reported a workspace registry still
+// belongs to the server workspace whose directory on that machine holds its
+// cwd. The deepest directory wins.
+func TestRowsWithoutWorkspaceArePlacedByTheirMachinesDirectory(t *testing.T) {
+	f := &Fleet{cfg: config.Config{Machine: "macbook"}}
+	f.remoteGroups = []store.WorkspaceGroup{{
+		ID: "ws_1", Name: "senate",
+		Members: []store.WorkspaceRef{
+			{Machine: "cloud", Key: "git:github.com/x/senate", Name: "senate", Path: "/home/ubuntu/workspace/senate"},
+			{Machine: "cloud", Key: "name:inner", Name: "inner", Path: "/home/ubuntu/workspace/senate/inner"},
+		},
+	}}
+	rows := []store.Session{
+		{Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "a"}, CWD: "/home/ubuntu/workspace/senate/tests"},
+		{Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "b"}, CWD: "/home/ubuntu/workspace/senate/inner/pkg"},
+		{Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "c"}, CWD: "/home/ubuntu"},
+	}
+	out, _, _ := f.fleetRowsFrom(rows, groupsByKey(f.remoteGroups))
+	if len(out) != 3 {
+		t.Fatalf("rows = %+v", out)
+	}
+	if out[0].WorkspaceGroupID != "ws_1" || out[0].Session.WorkspaceID != "git:github.com/x/senate" || out[0].Session.Workspace != "senate" {
+		t.Fatalf("outer row = %+v", out[0])
+	}
+	if out[1].Session.WorkspaceID != "name:inner" || out[1].WorkspaceGroupID != "ws_1" {
+		t.Fatalf("deepest directory did not win: %+v", out[1].Session)
+	}
+	if out[2].WorkspaceGroupID != "" || out[2].Session.WorkspaceID != "" {
+		t.Fatalf("an unrelated directory was placed: %+v", out[2].Session)
 	}
 }

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS completion_event_links (
 	seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL, turn_id TEXT NOT NULL, turn INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS completion_links_pending ON completion_event_links(seq) WHERE sent=0;
+CREATE INDEX IF NOT EXISTS completion_links_turn ON completion_event_links(conversation, turn_id) WHERE sent=0;
 CREATE TRIGGER IF NOT EXISTS removed_completion_link AFTER DELETE ON events BEGIN
 	DELETE FROM completion_event_links WHERE seq=OLD.seq;
 END;
@@ -132,12 +133,17 @@ func (s *Store) UploadCompletionLinks(ctx context.Context, sink store.Completion
 	for {
 		var refs []int64
 		var batch store.CompletionLinks
+		// Each completion owns the links of its own turn. Starting from the
+		// uploaded completions (usually none or a handful) keeps an unlinked
+		// backlog from turning every upload tick into a full scan of the table.
 		rows, err := s.db.QueryContext(ctx, `SELECT c.machine,e.seq,e.engine,e.native_id,e.file_offset,e.idx,l.turn_id,l.turn
-			FROM completion_event_links l JOIN events e ON e.seq=l.seq
+			FROM turn_completions c
+			JOIN completion_event_links l ON l.conversation=c.session AND l.turn_id=c.turn_id AND l.sent=0
+			JOIN events e ON e.seq=l.seq
 			JOIN sessions s ON s.engine=e.engine AND s.native_id=e.native_id
-			JOIN turn_completions c ON c.source='' AND c.session=l.conversation AND c.turn_id=l.turn_id
-			WHERE l.sent=0 AND s.uploaded_seq>=l.seq AND s.excluded=0 AND s.owner='' AND s.cwd<>''
-			AND c.uploaded=1 AND c.upload_ref=c.machine||':'||e.engine||':'||e.native_id
+			WHERE c.source='' AND c.uploaded=1
+			AND s.uploaded_seq>=l.seq AND s.excluded=0 AND s.owner='' AND s.cwd<>''
+			AND c.upload_ref=c.machine||':'||e.engine||':'||e.native_id
 			ORDER BY l.seq LIMIT 200`)
 		if err != nil {
 			return err

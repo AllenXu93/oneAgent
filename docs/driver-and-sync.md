@@ -30,6 +30,7 @@
 依赖只能向下。规则：
 
 - 能力层的函数接收 `context` 和参数结构，返回带 JSON 标签的结构和 `error`。不读 `os.Args`、不用 `flag`、不向 stdout/stderr 打印、不调用 `os.Exit`。需要输出进度时接收 `io.Writer` 或回调。这些结构同时是 `--json` 的输出和以后 API 的响应。
+- `turnreview` 以标准库实现工作树检查点，`turnresult` 定义客户端共用的结果和附件契约。SQLite、PostgreSQL 和 API 共用这些类型。
 - 错误用可判断的类型（`errors.Is`，比如 `session.ErrNotFound`、`session.ErrStopped`），入口决定怎么显示，API 决定状态码。
 - worker 是 `session` 的一部分。它要重新执行当前程序（宿主自己的二进制），所以宿主在 `main` 第一行调用 `session.ServeWorkerIfRequested()`，由它把进程交给 `session.ServeWorker`；`session/serve.go` 是库里唯一不遵守"不读 `os.Args`、不 `os.Exit`"这一条的文件，分层测试对它单独放行。`daemon` 直接调用 `session.Manager` 执行跨机器命令，不再执行自身二进制。
 - `cli` 是唯一 import 能力层全部包的地方，能力层不 import `cli`。用一个测试检查这些依赖方向，违反时测试失败。

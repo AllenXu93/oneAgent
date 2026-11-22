@@ -24,8 +24,8 @@ func projectGroups(nodes []*Node) []*Node {
 	return out
 }
 
-func TestNativeProjectGroupsDifferentWorktreesInEverySidebarMode(t *testing.T) {
-	for _, mode := range []Mode{ByLocal, ByActivity, ByWorkspace, ByRemote, ByDirectory} {
+func TestNativeProjectGroupsDifferentWorktreesInDirectoryModes(t *testing.T) {
+	for _, mode := range []Mode{ByLocal, ByRemote, ByDirectory} {
 		t.Run(fmt.Sprint(mode), func(t *testing.T) {
 			rows := []model.Session{
 				projectSession("one", "p1", "/worktrees/one"),
@@ -202,5 +202,19 @@ func TestProjectDirectoryOverlapKeepsOrdinarySessionsAndDistinctProjects(t *test
 	groups := projectGroups(roots)
 	if len(groups) != 2 || groups[0].Key == groups[1].Key {
 		t.Fatal("same-path projects were incorrectly merged")
+	}
+}
+
+func TestWorkspaceContainsSessionsWithAndWithoutNativeProjects(t *testing.T) {
+	workspaces := []Workspace{{ID: "git:oneAgent", GroupID: "group", Name: "oneAgent", Path: "/repo/main"}}
+	codex := projectSession("codex", "native-project", "/repo/main")
+	codex.Workspace, codex.WorkspaceID, codex.WorkspaceGroupID = "oneAgent", "git:oneAgent", "group"
+	claude := projectSession("claude", "", "/worktrees/claude")
+	claude.Engine, claude.Workspace, claude.WorkspaceID, claude.WorkspaceGroupID = "claude", "oneAgent", "git:oneAgent", "group"
+	for _, mode := range []Mode{ByActivity, ByWorkspace} {
+		roots := BuildWithWorkspaces([]model.Session{codex, claude}, mode, workspaces)
+		if len(roots) != 1 || roots[0].Key != "ws:group" || roots[0].Count != 2 {
+			t.Fatalf("mode %v: want one workspace with both sessions, got %+v", mode, roots)
+		}
 	}
 }

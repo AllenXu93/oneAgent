@@ -4,10 +4,12 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // ingestBodyLimit bounds an upload. The daemon sends at most 200 events per
@@ -54,6 +56,12 @@ func (g *Gateway) ingestBatch(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := g.store.WriteBatch(r.Context(), req.Session, req.Events); err != nil {
 		return err
+	}
+	for _, e := range req.Events {
+		if len(e.Event.Parts) > 0 {
+			g.hub.reviseTranscript(req.Session.Ref)
+			break
+		}
 	}
 	g.hub.publish()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -131,13 +139,19 @@ func (g *Gateway) ingestFinish(w http.ResponseWriter, r *http.Request) error {
 		Output  string `json:"output"`
 		Failure string `json:"failure"`
 	}
-	if err = decodeLimit(r, &req, ingestBodyLimit); err != nil {
+	if err = decodeLimit(r, &req, 12<<20); err != nil {
 		return err
 	}
 	if err = g.checkIngestMachine(r, req.Machine); err != nil {
 		return err
 	}
-	if err = g.store.Finish(r.Context(), id, req.Output, req.Failure); err != nil {
+	finisher, ok := g.store.(store.MachineCommandFinisher)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("machine-scoped command results unavailable")}
+	}
+	if err = finisher.FinishForMachine(r.Context(), req.Machine, id, req.Output, req.Failure); errors.Is(err, turnresult.ErrNotFound) {
+		return statusError{http.StatusNotFound, err}
+	} else if err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

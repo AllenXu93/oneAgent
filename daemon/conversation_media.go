@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -20,6 +21,9 @@ type mediaSnapshot struct {
 	// session extends the map instead of scanning the whole file again.
 	scanned int64
 	text    map[[2]int64]string
+	// savedAt is when this scan was last written to the store, so a live
+	// session does not write its map on every new line.
+	savedAt time.Time
 }
 
 // recoverMedia enriches old collected rows at their original source position.
@@ -37,12 +41,16 @@ func (s *Conversations) recoverMedia(ctx context.Context, ref store.Ref, tip int
 	}
 	for i := range events {
 		e := &events[i]
-		if hasMessageImages(e.Event.Text) {
+		if hasMessageImages(e.Event.MediaText()) {
 			continue
 		}
 		text := cached.text[[2]int64{e.Offset, int64(e.Index)}]
-		if text != "" && messageMatchText(text) == messageMatchText(e.Event.Text) {
-			e.Event.Text = text
+		if text != "" && messageMatchText(text) == messageMatchText(e.Event.MediaText()) {
+			if e.Event.Type == engine.TypeToolResult {
+				e.Event.Output = text
+			} else {
+				e.Event.Text = text
+			}
 		}
 	}
 }
@@ -54,19 +62,15 @@ func mediaLine(line []byte) bool {
 	return bytes.Contains(line, []byte("image")) || bytes.Contains(line, []byte("!["))
 }
 
-// readNativeMedia scans the native file up to the collected offset for user
-// messages that still carry images. When the file only grew since the last
+// readNativeMedia scans the native file up to the collected offset for
+// events that still carry images. When the file only grew since the last
 // scan, it continues from there and keeps the earlier map: a long session is
 // polled while it runs, and rescanning it from the start on every new event is
 // what made reading a live session slow.
 func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev mediaSnapshot, have bool) mediaSnapshot {
 	empty := mediaSnapshot{}
-	progress, err := s.db.Progress(ctx)
-	if err != nil {
-		return empty
-	}
-	p, ok := progress[key]
-	if !ok || p.Excluded || p.Path == "" {
+	p, ok, err := s.db.ProgressOf(ctx, key)
+	if err != nil || !ok || p.Excluded || p.Path == "" {
 		return empty
 	}
 	info, err := os.Stat(p.Path)
@@ -75,10 +79,18 @@ func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev
 	}
 	start := int64(0)
 	text := map[[2]int64]string{}
+	var savedAt time.Time
+	ref := key.Engine + ":" + key.NativeID
 	// An append-only file keeps the offsets already scanned valid. A rewritten
 	// or truncated one starts over.
 	if have && prev.scanned > 0 && prev.scanned <= p.Offset && info.Size() >= prev.scanned {
-		start, text = prev.scanned, prev.text
+		start, text, savedAt = prev.scanned, prev.text, prev.savedAt
+		if text == nil {
+			text = map[[2]int64]string{}
+		}
+	} else if scanned, saved, found, err := s.db.LoadConversationMedia(ctx, ref); err == nil && found &&
+		scanned <= p.Offset && info.Size() >= scanned {
+		start, text, savedAt = scanned, saved, time.Now()
 		if text == nil {
 			text = map[[2]int64]string{}
 		}
@@ -97,12 +109,18 @@ func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev
 			return empty
 		}
 		for _, r := range records {
-			if r.Event.Type == engine.TypeUser && hasMessageImages(r.Event.Text) {
-				text[[2]int64{r.Offset, int64(r.Index)}] = r.Event.Text
+			if media := r.Event.MediaText(); hasMessageImages(media) {
+				text[[2]int64{r.Offset, int64(r.Index)}] = media
 			}
 		}
 		if next == offset || next >= p.Offset {
-			return mediaSnapshot{scanned: p.Offset, text: text}
+			snap := mediaSnapshot{scanned: p.Offset, text: text, savedAt: savedAt}
+			if savedAt.IsZero() || time.Since(savedAt) > 30*time.Second {
+				if err := s.db.SaveConversationMedia(ctx, ref, p.Offset, text); err == nil {
+					snap.savedAt = time.Now()
+				}
+			}
+			return snap
 		}
 		offset = next
 	}

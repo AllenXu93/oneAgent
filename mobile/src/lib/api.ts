@@ -1,4 +1,5 @@
 import type { CompletionPage, DeviceRegistration } from './completions'
+import type { MessagePart, ResultContent, ResultQuery, TurnResult } from './results'
 
 // The gateway speaks the same JSON the CLI prints. These types mirror the Go
 // structs in store and session; only the fields the phone renders are listed.
@@ -52,8 +53,10 @@ export interface TranscriptEvent {
   ts: string
   turn?: number
   turn_id?: string
+  stream_id?: string
   type: string
   text?: string
+  parts?: MessagePart[]
   tool?: string
   call_id?: string
   input?: unknown
@@ -180,6 +183,8 @@ export interface SendOptions {
   queue?: boolean
   model?: string
   effort?: string
+  attachment_ids?: string[]
+  request_id?: string
 }
 
 // SendResult says how the machine accepted a message: started, queued behind
@@ -201,14 +206,16 @@ export interface NewSession {
   prompt: string
   model?: string
   effort?: string
+  attachment_ids?: string[]
+  request_id?: string
 }
 
 export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number
+
+  constructor(message: string, status: number) {
     super(message)
+    this.status = status
   }
 }
 
@@ -242,14 +249,19 @@ async function request<T>(
   if (init?.body != null) headers.set('Content-Type', 'application/json')
 
   const controller = new AbortController()
+  const abort = () => controller.abort()
+  init?.signal?.addEventListener('abort', abort, { once: true })
+  if (init?.signal?.aborted) abort()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let response: Response
+  let text: string
   try {
     response = await fetch(gateway.replace(/\/+$/, '') + path, {
       ...init,
       headers,
       signal: controller.signal,
     })
+    text = await response.text()
   } catch {
     throw new ApiError(
       controller.signal.aborted ? '网关响应超时，请稍后再试' : '连不上网关，检查网络和证书信任',
@@ -257,9 +269,9 @@ async function request<T>(
     )
   } finally {
     clearTimeout(timer)
+    init?.signal?.removeEventListener('abort', abort)
   }
 
-  const text = await response.text()
   let body: unknown = null
   if (text) {
     try {
@@ -315,6 +327,22 @@ export const api = {
     )
   },
 
+  turnResult(gateway: string, token: string, ref: Ref, turnID: string, input: ResultQuery = {}, signal?: AbortSignal) {
+    return request<TurnResult>(gateway, token, sessionPath(ref) + `/turns/${encodeURIComponent(turnID)}/result`, {
+      method: 'POST', body: JSON.stringify(input), signal,
+    }, 40_000)
+  },
+
+  attachment(gateway: string, token: string, ref: Ref, id: string, thumbnail: boolean, signal?: AbortSignal) {
+    return request<ResultContent>(gateway, token, sessionPath(ref) + `/attachments/${encodeURIComponent(id)}` + query({ thumbnail }), { signal }, 40_000)
+  },
+
+  uploadImage(gateway: string, token: string, machine: string, mime: string, data: string) {
+    return request<{ id: string }>(gateway, token, '/v1/attachments', {
+      method: 'POST', body: JSON.stringify({ machine, mime, data }),
+    }, 60_000)
+  },
+
   send(
     gateway: string,
     token: string,
@@ -333,6 +361,8 @@ export const api = {
           queue: options.queue ?? false,
           ...(options.model ? { model: options.model } : {}),
           ...(options.effort ? { effort: options.effort } : {}),
+          ...(options.attachment_ids?.length ? { attachment_ids: options.attachment_ids } : {}),
+          ...(options.request_id ? { request_id: options.request_id } : {}),
         }),
       },
       40_000,

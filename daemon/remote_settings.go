@@ -151,10 +151,17 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 	}
 
 	f.remoteCfgMu.Lock()
+	oldScope := f.remoteCacheScope()
 	f.remote, f.remoteErr, f.remoteOn = client, nil, p.Enabled
+	f.remoteRejected = false
 	f.remoteURL, f.remoteToken, f.remoteCA = url, token, ca
 	f.remoteGen++
-	f.remoteCfgMu.Unlock()
+	newScope := f.remoteCacheScope()
+	if oldScope != newScope && f.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = f.db.KeepClientCacheScope(ctx, newScope)
+		cancel()
+	}
 
 	// The rows belong to the server that was just replaced.
 	f.remoteMu.Lock()
@@ -162,6 +169,7 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 	f.remoteListErr, f.remoteSynced, f.remoteSyncing = nil, false, false
 	f.remoteAt = time.Time{}
 	f.remoteMu.Unlock()
+	f.remoteCfgMu.Unlock()
 
 	// A remote route now points nowhere; drop it so a read says so instead of
 	// asking the new server about the old one's sessions.
@@ -173,6 +181,9 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 		}
 	}
 	f.mu.Unlock()
+	f.transcriptsMu.Lock()
+	f.transcripts = nil
+	f.transcriptsMu.Unlock()
 
 	// Watchers of remote transcripts cannot continue across the change.
 	f.gwWatchMu.Lock()
@@ -198,6 +209,7 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 		_ = conn.Close()
 	}
 	f.wakeGateway()
+	f.inventoryVersion.Add(1)
 	f.remoteFeed.wake()
 	return f.RemoteSettings(), nil
 }

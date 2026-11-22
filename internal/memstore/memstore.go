@@ -4,6 +4,7 @@
 package memstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 type event struct {
@@ -47,13 +49,17 @@ type workspaceGroup struct {
 
 // Store is safe for concurrent use.
 type Store struct {
-	mu       sync.Mutex
-	seen     map[string]time.Time
-	sessions map[store.Ref]store.Session
-	machines map[string]store.MachineInfo
-	events   []event
-	seenAt   map[position]bool
-	commands []*command
+	mu              sync.Mutex
+	seen            map[string]time.Time
+	sessions        map[store.Ref]store.Session
+	machines        map[string]store.MachineInfo
+	events          []event
+	seenAt          map[position]bool
+	commands        []*command
+	resultImages    map[resultImageKey]store.TurnImage
+	resultSummaries map[resultImageKey]turnresult.Reply
+	resultUploads   map[resultUploadKey]resultUpload
+	requests        map[string]int64
 
 	groups   map[string]*workspaceGroup // by server ID
 	keyGroup map[string]string          // machine workspace key → server ID
@@ -64,6 +70,7 @@ func New() *Store {
 	return &Store{
 		seen: map[string]time.Time{}, sessions: map[store.Ref]store.Session{}, machines: map[string]store.MachineInfo{}, seenAt: map[position]bool{},
 		groups: map[string]*workspaceGroup{}, keyGroup: map[string]string{},
+		resultImages: map[resultImageKey]store.TurnImage{}, resultSummaries: map[resultImageKey]turnresult.Reply{}, resultUploads: map[resultUploadKey]resultUpload{}, requests: map[string]int64{},
 	}
 }
 
@@ -122,6 +129,14 @@ func (s *Store) WriteBatch(_ context.Context, row store.Session, events []store.
 		if !s.seenAt[key] {
 			s.seenAt[key] = true
 			s.events = append(s.events, event{id: int64(len(s.events) + 1), ref: row.Ref, offset: e.Offset, index: e.Index, event: e.Event})
+		} else if len(e.Event.Parts) > 0 {
+			for i := range s.events {
+				old := &s.events[i]
+				if old.ref == row.Ref && old.offset == e.Offset && old.index == e.Index {
+					old.event.Parts = e.Event.Parts
+					break
+				}
+			}
 		}
 	}
 	return nil
@@ -131,6 +146,16 @@ func (s *Store) DeleteSession(_ context.Context, ref store.Ref) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, ref)
+	for key := range s.resultImages {
+		if key.ref == ref {
+			delete(s.resultImages, key)
+		}
+	}
+	for key := range s.resultSummaries {
+		if key.ref == ref {
+			delete(s.resultSummaries, key)
+		}
+	}
 	for i := range s.events {
 		if s.events[i].ref == ref {
 			delete(s.seenAt, position{ref, s.events[i].offset, s.events[i].index})
@@ -366,6 +391,16 @@ func (s *Store) Enqueue(_ context.Context, machine string, payload any) (int64, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c, ok := payload.(store.Command); ok && c.RequestKey != "" {
+		key := machine + "\x00" + c.RequestKey
+		if id, exists := s.requests[key]; exists {
+			if !bytes.Equal(data, s.commands[id-1].payload) {
+				return 0, store.ErrRequestConflict
+			}
+			return id, nil
+		}
+		s.requests[key] = int64(len(s.commands) + 1)
+	}
 	s.commands = append(s.commands, &command{machine: machine, payload: data})
 	return int64(len(s.commands)), nil
 }

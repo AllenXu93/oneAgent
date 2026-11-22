@@ -3,7 +3,11 @@
 // only reads them.
 package model
 
-import "time"
+import (
+	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
+)
 
 // Session is one row of the session tree.
 type Session struct {
@@ -66,6 +70,7 @@ type Machine struct {
 	Online   bool      `json:"online"`
 	Sessions int       `json:"sessions"`
 	Updated  time.Time `json:"updated,omitempty"`
+	LastSeen time.Time `json:"last_seen,omitzero"`
 }
 
 // UsageRow is one model's token totals in one hour on one machine.
@@ -132,10 +137,11 @@ const (
 
 // Block is one rendered item inside a turn.
 type Block struct {
-	Kind      string    `json:"kind"`
-	Time      time.Time `json:"ts"`
-	Text      string    `json:"text,omitempty"`
-	Streaming bool      `json:"streaming,omitempty"`
+	Kind      string               `json:"kind"`
+	Time      time.Time            `json:"ts"`
+	Text      string               `json:"text,omitempty"`
+	Parts     []engine.MessagePart `json:"parts,omitempty"`
+	Streaming bool                 `json:"streaming,omitempty"`
 	// NativeID is the CLI's own ID for the message this block came from, when
 	// it reports one. A branch starts at a native message; a message the host
 	// wrote itself has none.
@@ -154,15 +160,16 @@ type Tool struct {
 	Summary string `json:"summary"`
 	Status  string `json:"status"` // pending | ok | failed
 
-	Command     string `json:"command,omitempty"`
-	Path        string `json:"path,omitempty"`
-	Pattern     string `json:"pattern,omitempty"`
-	OldText     string `json:"old_text,omitempty"`
-	NewText     string `json:"new_text,omitempty"`
-	Input       string `json:"input,omitempty"`
-	Output      string `json:"output,omitempty"`
-	OutputBytes int    `json:"output_bytes,omitempty"`
-	IsError     bool   `json:"is_error,omitempty"`
+	Command     string               `json:"command,omitempty"`
+	Path        string               `json:"path,omitempty"`
+	Pattern     string               `json:"pattern,omitempty"`
+	OldText     string               `json:"old_text,omitempty"`
+	NewText     string               `json:"new_text,omitempty"`
+	Input       string               `json:"input,omitempty"`
+	Output      string               `json:"output,omitempty"`
+	OutputParts []engine.MessagePart `json:"output_parts,omitempty"`
+	OutputBytes int                  `json:"output_bytes,omitempty"`
+	IsError     bool                 `json:"is_error,omitempty"`
 
 	// Open is view state: the tool's output or parameters expanded.
 	Open bool `json:"open,omitempty"`

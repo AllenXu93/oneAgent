@@ -42,6 +42,7 @@ type newChatState struct {
 	Effort        string
 	Draft         string
 	Attachments   []string
+	imageSendID   imageSendIdentity
 	Err           string
 	// editingDir swaps the directory chip for a path input, for a directory
 	// that has no session and is not a registered workspace yet.
@@ -452,7 +453,7 @@ func (a *App) forkContext(nc *newChatState) string {
 // newChatSendButton is the card's round send action. It waits for a message
 // and a directory, as createSession does.
 func (nc *newChatState) canAttach() bool {
-	return nc != nil && nc.Machine == "" && nc.forkKey == ""
+	return nc != nil && nc.forkKey == ""
 }
 
 func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
@@ -728,6 +729,10 @@ func (a *App) createSession() bool {
 	if nc.canAttach() {
 		images, files = splitAttachments(nc.Attachments)
 	}
+	if nc.Machine != "" && len(files) > 0 {
+		nc.Err = "发送到远端会话只支持上传图片。请移除其他本机附件。"
+		return false
+	}
 	if text == "" && len(images) == 0 && len(files) == 0 {
 		if nc.forkKey != "" {
 			nc.Err = "写下分支之后要发送的消息"
@@ -764,6 +769,9 @@ func (a *App) createSession() bool {
 	req := source.NewSessionRequest{
 		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Text: prompt,
 		Images: images, Model: nc.Model, Effort: nc.Effort,
+	}
+	if nc.Machine != "" && len(images) > 0 {
+		req.RequestID = nc.imageSendID.request(req, images)
 	}
 	nc.sending, nc.Err = true, ""
 	a.watching.Add(1)

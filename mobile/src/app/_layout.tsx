@@ -5,15 +5,18 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import { CompletionNotifications } from '@/components/CompletionNotifications'
 import { AuthProvider, useAuth } from '@/lib/auth'
+import { GatewayStreamProvider } from '@/lib/gatewayStream'
 import { useTheme } from '@/lib/theme'
 
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <CompletionNotifications>
-          <RootNavigator />
-        </CompletionNotifications>
+        <GatewayStreamProvider>
+          <CompletionNotifications>
+            <RootNavigator />
+          </CompletionNotifications>
+        </GatewayStreamProvider>
       </AuthProvider>
     </SafeAreaProvider>
   )

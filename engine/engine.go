@@ -67,6 +67,7 @@ type Event struct {
 	Seq    int             `json:"seq,omitempty"`
 	Type   string          `json:"type"` // one of the Type constants above
 	Text   string          `json:"text,omitempty"`
+	Parts  []MessagePart   `json:"parts,omitempty"`
 	Tool   string          `json:"tool,omitempty"`
 	CallID string          `json:"call_id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
@@ -95,6 +96,8 @@ type Event struct {
 	// StreamID ties a complete message to the deltas that preceded it, in both the
 	// delta and the complete event. See the TypeAssistantDelta comment for its rules.
 	StreamID string `json:"stream_id,omitempty"`
+	// DeltaSnapshot replaces the draft text of a live stream on a new subscription.
+	DeltaSnapshot bool `json:"delta_snapshot,omitempty"`
 	// Imported marks an event copied from another session as this session's opening
 	// context. It ran no model here.
 	Imported bool `json:"imported,omitempty"`

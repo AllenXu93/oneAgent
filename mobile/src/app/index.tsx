@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   FlatList,
@@ -26,13 +26,7 @@ import {
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { Segmented } from '@/components/Segmented'
 import { SessionRow } from '@/components/SessionRow'
-import {
-  ApiError,
-  api,
-  errorMessage,
-  type Session,
-  type WorkspaceGroup,
-} from '@/lib/api'
+import type { Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { readFollows, writeFollows } from '@/lib/follows'
 import {
@@ -43,7 +37,7 @@ import {
   windows,
   type Window,
 } from '@/lib/format'
-import { applySessions, useGatewayStream } from '@/lib/stream'
+import { useGatewayFeed } from '@/lib/gatewayStream'
 import {
   initializeRead,
   loadRead,
@@ -63,6 +57,8 @@ import {
 } from '@/lib/tree'
 import { radius, useTheme } from '@/lib/theme'
 
+const noSessions: Session[] = []
+
 // The phone follows the desktop's views: 关注 is the activity window plus
 // followed rows, 目录 nests sessions under their working directory, and
 // 工作空间 groups them by the server workspace that spans machines. Every
@@ -71,16 +67,15 @@ import { radius, useTheme } from '@/lib/theme'
 export default function SessionListScreen() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
-  const { token, gateway, signOut } = useAuth()
+  const { token } = useAuth()
 
-  const [sessions, setSessions] = useState<Session[]>([])
-  const [groups, setGroups] = useState<WorkspaceGroup[]>([])
-  // The list is capped at the newest rows; total says how many exist, so the
-  // screen can admit that older ones are not shown.
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
+  const { list, groups, error: feedError, refresh } = useGatewayFeed()
+  const sessions = list?.sessions ?? noSessions
+  const total = list?.total ?? 0
+  const loading = list === null && !feedError
   const [refreshing, setRefreshing] = useState(false)
-  const [error, setError] = useState('')
+  const [actionError, setError] = useState('')
+  const error = actionError || feedError
   const [query, setQuery] = useState('')
   const [machine, setMachine] = useState('all')
   const [engine, setEngine] = useState('all')
@@ -97,101 +92,35 @@ export default function SessionListScreen() {
   // Render stays pure: the clock advances when a push lands, not mid-render.
   const [now, setNow] = useState(0)
 
-  // A push that lands while a list request is in flight wins: the response is a
-  // snapshot from an earlier moment and must not put back a row it just changed.
-  const seq = useRef(0)
+  const load = useCallback(async (mode: 'initial' | 'refresh') => {
+    setError('')
+    if (mode === 'refresh') setRefreshing(true)
+    try {
+      await refresh()
+    } finally {
+      setRefreshing(false)
+    }
+  }, [refresh])
 
-  const load = useCallback(
-    async (mode: 'initial' | 'silent' | 'refresh') => {
-      if (!token) return
-      const mine = ++seq.current
-      if (mode === 'initial') setLoading(true)
-      if (mode === 'refresh') setRefreshing(true)
-      try {
-        const [data, workspaceGroups] = await Promise.all([
-          api.list(gateway, token),
-          // The tree still works without the server's groups; it falls back to
-          // each row's own workspace ID.
-          api.workspaces(gateway, token).catch(() => [] as WorkspaceGroup[]),
-        ])
-        if (mine !== seq.current) return
-        setSessions(data.sessions)
-        setTotal(data.total ?? data.sessions.length)
-        setGroups(workspaceGroups)
-        setNow(Date.now())
-        setError('')
-        // The first list starts everything read; afterwards the marks in
-        // storage decide. A push may have initialized it already.
-        void initializeRead(data.sessions, Date.now()).then((next) => {
-          if (next) setRead(next)
-        })
-      } catch (caught) {
-        if (mine !== seq.current) return
-        setError(errorMessage(caught))
-        if (caught instanceof ApiError && caught.status === 401) void signOut()
-      } finally {
-        setLoading(false)
-        setRefreshing(false)
-      }
-    },
-    [gateway, token, signOut],
-  )
+  useEffect(() => {
+    if (!list) return
+    const at = Date.now()
+    void initializeRead(list.sessions, at).then((next) => {
+      if (next) setRead(next)
+    })
+  }, [list])
 
-  // Only the screen in front holds a socket; a session pushed on top of the
-  // list must not leave a second connection waking on every upload.
   const [focused, setFocused] = useState(false)
   useFocusEffect(
     useCallback(() => {
       setFocused(true)
-      return () => setFocused(false)
-    }, []),
-  )
-
-  // The list is pushed rather than polled. A new connection asks for the whole
-  // list once; after that the gateway sends only rows that changed. The slow
-  // HTTP load only runs while the socket is down, so a blocked WebSocket still
-  // leaves a usable list.
-  const { connected } = useGatewayStream(gateway, token ?? '', focused, {
-    onMessage: (message) => {
-      if (message.type === 'sessions') {
-        seq.current++
-        if (message.full) {
-          // A new connection sends the whole list; rows it no longer has were
-          // removed while this screen was away.
-          const rows = message.upsert ?? []
-          setSessions(rows)
-          setTotal(message.total ?? rows.length)
-          void initializeRead(rows, Date.now()).then((next) => {
-            if (next) setRead(next)
-          })
-        } else {
-          setSessions((current) => applySessions(current, message))
-          if (typeof message.total === 'number') setTotal(message.total)
-        }
-        setNow(Date.now())
-        setError('')
-      } else if (message.type === 'error') {
-        setError(message.message || '同步失败')
-      }
-    },
-    onOpen: (send) => send({ op: 'list', limit: 200 }),
-  })
-
-  useFocusEffect(
-    useCallback(() => {
-      void load('initial')
+      setNow(Date.now())
       void readFollows().then(setFollowed)
       // Returning from a conversation brings its new read mark with it.
       void loadRead().then(setRead)
-      return undefined
-    }, [load]),
+      return () => setFocused(false)
+    }, []),
   )
-
-  useEffect(() => {
-    if (!focused || !token || connected) return
-    const tick = setInterval(() => void load('silent'), 15000)
-    return () => clearInterval(tick)
-  }, [focused, connected, token, load])
 
   // The pushes stop when nothing changes, so advance the clock that the
   // relative times and the activity window read. This touches no network.

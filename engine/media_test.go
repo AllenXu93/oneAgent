@@ -95,3 +95,13 @@ func TestCodexLiveGeneratedFiles(t *testing.T) {
 		t.Fatalf("events: %+v", got)
 	}
 }
+
+func TestMessagePartsDoNotTreatCodeAsAnAttachment(t *testing.T) {
+	text := "inline `![example](a.png)`\n\n```md\n![example](b.png)\n```\n\n![shown](c.png)\n\nrest"
+	parts, images := MessageParts(text)
+	if len(parts) != 3 || len(images) != 1 || images[0].Source != "c.png" ||
+		!strings.Contains(parts[0].Text, "![example](a.png)") || !strings.Contains(parts[0].Text, "![example](b.png)") ||
+		!strings.Contains(parts[2].Text, "rest") {
+		t.Fatalf("parts: %+v; sources: %+v", parts, images)
+	}
+}

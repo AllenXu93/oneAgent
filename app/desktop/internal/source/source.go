@@ -114,6 +114,8 @@ type SendRequest struct {
 	Text   string
 	Model  string
 	Effort string
+	// RequestID retains the identity of an image send across retries.
+	RequestID string
 	// Images are local image paths that belong to this turn only.
 	Images []string
 	// Queue asks for a turn of its own when one is already running, rather
@@ -204,6 +206,7 @@ type NewSessionRequest struct {
 	Images    []string
 	Model     string
 	Effort    string
+	RequestID string
 }
 
 // failed is a Source whose stores could not be opened. The window renders the

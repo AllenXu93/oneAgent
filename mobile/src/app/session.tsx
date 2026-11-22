@@ -20,6 +20,8 @@ import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, RefreshCw, Squa
 import { CompletionTurn } from '@/components/CompletionTurn'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { Composer } from '@/components/Composer'
+import { ResultMediaContext, type PictureTarget } from '@/components/ResultMedia'
+import { OriginalImageModal } from '@/components/TurnResults'
 import { Segmented } from '@/components/Segmented'
 import { EchoRow, TurnRow, UsageFooter } from '@/components/TurnView'
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
@@ -38,6 +40,7 @@ import {
   type TranscriptView,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
 import { notificationScope } from '@/lib/completionDevice'
 import {
   clock,
@@ -48,7 +51,11 @@ import {
   statusTone,
   title,
 } from '@/lib/format'
-import { applyTranscript, useGatewayStream } from '@/lib/stream'
+import { applyTranscript } from '@/lib/stream'
+import { useConversationStream } from '@/lib/gatewayStream'
+import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
+import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
+import { matchesImagePrompt, type TurnResult } from '@/lib/results'
 import { useTheme } from '@/lib/theme'
 import { buildTurns, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
@@ -60,6 +67,10 @@ interface Echo {
   id: number
   text: string
   at: string
+  images: DraftImage[]
+  /** The send receipt binds a draft to the CLI's formal user event. */
+  accepted?: boolean
+  turnID?: string
   // The newest event the transcript had when this message was sent. A real
   // event at or after it is the one this echo was waiting for, so matching
   // stays off the phone's clock, which may differ from the machine's.
@@ -76,6 +87,7 @@ interface Queued {
   turnID: string
   text: string
   steerable: boolean
+  images: DraftImage[]
 }
 
 function throughOf(events: TranscriptEvent[], fallback?: string): string {
@@ -89,9 +101,8 @@ function throughOf(events: TranscriptEvent[], fallback?: string): string {
   return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : ''
 }
 
-// settleEchoes drops the echoes whose real events have arrived. Matching by
-// text is enough because only events at or after the transcript's position at
-// send time can settle it; an identical older message must not.
+// settleEchoes matches formal events at or after the previous transcript tip.
+// Image messages also require a receipt and the same ordered image count.
 function settleEchoes(
   state: { session: string; items: Echo[] },
   session: string,
@@ -101,15 +112,19 @@ function settleEchoes(
   if (!state.items.length || !events.length) return state
   const used = new Set<number>()
   const kept = state.items.filter((echo) => {
+    if (echo.images.length && !echo.accepted) return true
     const from = Date.parse(echo.after)
     const bounded = Number.isFinite(from)
-    const index = events.findIndex(
-      (event, i) =>
-        !used.has(i) &&
-        event.type === 'user' &&
-        event.text === echo.text &&
-        (!bounded || Date.parse(event.ts) >= from),
-    )
+    const index = events.findIndex((event, i) => {
+      if (used.has(i) || event.type !== 'user') return false
+      if (echo.images.length) {
+        // A steering turn can have more than one user message. A receipt
+        // narrows the search, but cannot identify the message on its own.
+        return (!echo.turnID || event.turn_id === echo.turnID) &&
+          (!bounded || Date.parse(event.ts) >= from) && matchesImagePrompt(event.parts, echo.text, echo.images.length)
+      }
+      return event.text === echo.text && (!bounded || Date.parse(event.ts) >= from)
+    })
     if (index < 0) return true
     used.add(index)
     return false
@@ -135,6 +150,7 @@ export default function SessionScreen() {
   }>()
   const { gateway, token, changingConnection } = useAuth()
   const scope = useMemo(() => token ? notificationScope(gateway, token) : '', [gateway, token])
+  if (changingConnection) return <Redirect href="/" />
   if (!params.turn_id) return <ConversationScreen key={JSON.stringify([scope, refOf(params)])} scope={scope} />
   if (!token) return <Redirect href="/settings" />
   if (changingConnection || params.notification_scope !== scope) return <Redirect href="/" />
@@ -167,9 +183,14 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const [session, setSession] = useState<Session | null>(null)
   const [transcript, setTranscript] = useState<Transcript | null>(null)
+  const [drafts, setDrafts] = useState<TranscriptEvent[]>([])
+  const [turnResults, setTurnResults] = useState(() => new Map<string, TurnResult>())
+  const [authorizedResults, setAuthorizedResults] = useState(true)
+  const [originalImage, setOriginalImage] = useState<PictureTarget>()
   // The default view keeps the tool calls, so the work is visible while it
   // happens; 工具 adds their input, output and the thinking between them.
   const [view, setView] = useState<TranscriptView>('default')
+  const [hydratedView, setHydratedView] = useState<TranscriptView | null>(null)
   const [echoes, setEchoes] = useState<{ session: string; items: Echo[] }>({
     session: '',
     items: [],
@@ -207,6 +228,8 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const seq = useRef(0)
   const nextEcho = useRef(1)
+  const imageAttempt = useRef<ImageSend | null>(null)
+  const sendingNow = useRef(false)
   const listRef = useRef<FlatList<Turn>>(null)
   // The transcript window grows as the user reads back. The watch takes a tail
   // size, so an older page is the same subscription with a bigger window.
@@ -231,14 +254,50 @@ function ConversationScreen({ scope }: { scope: string }) {
   const effortChoice = effortPick.session === sessionKey ? effortPick.value : ''
   // What a reconnect resumes from, and the view the socket is subscribed to.
   const cursor = useRef(0)
-  const subscribedView = useRef<TranscriptView | null>(null)
+  const currentView = useRef<TranscriptView>(view)
+  const streamConnected = useRef(false)
   // The latest transcript and row, for the socket handler: a push may land
   // between renders, and the echo/read decisions need the merged result.
   const transcriptRef = useRef<Transcript | null>(null)
   const sessionRef = useRef<Session | null>(null)
   useEffect(() => {
-    cursor.current = transcript?.next_cursor ?? 0
-  }, [transcript])
+    let active = true
+    currentView.current = view
+    seq.current++
+    olderSeq.current++
+    cursor.current = 0
+    historyEnd.current = false
+    loadingOlder.current = false
+    void readCache<CachedConversation>(scope, 'history', historyKey(sessionKey, view)).then(cached => {
+      if (!active) return
+      setDrafts([])
+      transcriptRef.current = cached?.transcript ?? null
+      cursor.current = cached?.transcript.next_cursor ?? 0
+      setTranscript(cached?.transcript ?? null)
+      if (cached?.row && !sessionRef.current) {
+        sessionRef.current = cached.row
+        setSession(cached.row)
+        setSessionModel(cached.row.model ?? '')
+        setSessionEffort(cached.row.effort ?? '')
+      }
+      if (cached) setLoading(false)
+      setHydratedView(view)
+    })
+    return () => { active = false }
+  }, [scope, sessionKey, view])
+
+  const dropCachedHistory = useCallback(() => {
+    for (const choice of ['default', 'chat', 'full'] as const) {
+      deleteCache(scope, 'history', historyKey(sessionKey, choice))
+    }
+    transcriptRef.current = null
+    purgeResults(scope, sessionKey)
+    setAuthorizedResults(false)
+    setOriginalImage(undefined)
+    setTurnResults(new Map())
+    setTranscript(null)
+    setLoading(false)
+  }, [scope, sessionKey])
 
   // Only the session in front holds a socket. Leaving it closes the watch, so
   // a stack of visited sessions does not keep waking up.
@@ -259,20 +318,31 @@ function ConversationScreen({ scope }: { scope: string }) {
     }, []),
   )
 
-  // The transcript is pushed over one socket per open session. A first watch
-  // asks for the newest window; a reconnect asks for what follows the last
-  // cursor this screen already has, so the history is neither refetched nor
-  // duplicated. The HTTP load still seeds the first paint and runs slowly while
-  // the socket is down.
-  const { send: streamSend, connected } = useGatewayStream(gateway, token ?? '', focused, {
+  // Watch the focused conversation on the app's existing gateway connection.
+  const { send: streamSend, connected } = useConversationStream(sessionKey, focused && valid && hydratedView === view, {
     onMessage: (message) => {
-      if (message.session !== sessionKey) return
+      if (message.session !== sessionKey || hydratedView !== view || (message.view && message.view !== view)) return
+      if (message.type === 'turn_results' && message.results?.length) {
+        const updates = message.results
+        for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
+        setTurnResults(current => mergeResults(current, updates))
+        return
+      }
+      if (message.type === 'drafts') {
+        setDrafts(message.events ?? [])
+        return
+      }
       if (message.type === 'transcript') {
+        if (message.reset) setDrafts([])
         seq.current++
         const next = applyTranscript(transcriptRef.current, message)
         if (next && next !== transcriptRef.current) {
+          setAuthorizedResults(true)
           transcriptRef.current = next
+          cursor.current = next.next_cursor ?? 0
           setTranscript(next)
+          saveConversation(scope, sessionKey, view, { row: sessionRef.current ?? undefined, transcript: next })
+          setLoading(false)
           // The real message replaces its echo, and a queued message whose
           // turn has started stops waiting.
           setEchoes((current) => settleEchoes(current, sessionKey, next.events))
@@ -297,13 +367,14 @@ function ConversationScreen({ scope }: { scope: string }) {
         setError('')
       } else if (message.type === 'error') {
         setError(message.message || '同步失败')
+        if (message.status_code === 403 || message.status_code === 404) dropCachedHistory()
       }
     },
     onOpen: (send) => {
-      subscribedView.current = view
+      setDrafts([])
       // The gateway knows "chat", "full" and empty; the default view is empty.
       send({
-        op: 'watch',
+        op: 'watch', deltas: true,
         session: sessionKey,
         view: view === 'default' ? undefined : view,
         after: cursor.current,
@@ -320,61 +391,63 @@ function ConversationScreen({ scope }: { scope: string }) {
     return () => clearTimeout(timer)
   }, [connected, focused])
 
+  useEffect(() => { streamConnected.current = connected }, [connected])
+  const resultConnection = useMemo(() => ({ gateway, token, scope, session: ref, online: connected }), [gateway, token, scope, ref, connected])
+  const resultMedia = useMemo(() => ({ connection: resultConnection, openImage: setOriginalImage }), [resultConnection])
+
   const load = useCallback(
     async (mode: 'initial' | 'silent') => {
-      if (!valid || !token) return
+      if (!valid || !token || hydratedView !== view) return
       const mine = ++seq.current
-      if (mode === 'initial') setLoading(true)
-      try {
-        const [row, tr] = await Promise.all([
-          api.get(gateway, token, ref),
-          api.events(gateway, token, ref, view, windowSize.current),
-        ])
-        if (mine !== seq.current) return
+      const current = () => currentView.current === view
+      if (mode === 'initial' && !transcriptRef.current) setLoading(true)
+      const rowRequest = api.get(gateway, token, ref).then(row => {
+        if (!current()) return row
         sessionRef.current = row
-        transcriptRef.current = tr
         setSession(row)
-        setTranscript(tr)
-        setEchoes((current) => settleEchoes(current, sessionKey, tr.events))
-        setQueued((current) => dropStarted(current, sessionKey, tr.events))
-        // Opening a conversation reads it through its newest event.
-        if (AppState.currentState === 'active' && visibleTurns.current === viewport.current) {
-          void markRead(sessionKey, throughOf(tr.events, row.updated_at), scope)
-        }
-        // The session's own setting is the row's, not a pick kept from an
-        // earlier read: a model the user did not choose here must never be
-        // sent back, or the phone would undo a switch made elsewhere.
-        if (switched.current) {
-          // The daemon uploads a switch on its next sync, so the row read right
-          // after a send can still carry the old value.
-          switched.current = false
-        } else {
+        setAuthorizedResults(true)
+        if (!switched.current) {
           setSessionModel(row.model ?? '')
           setSessionEffort(row.effort ?? '')
         }
+        switched.current = false
+        if (transcriptRef.current) saveConversation(scope, sessionKey, view, { row, transcript: transcriptRef.current })
+        return row
+      })
+      try {
+        if (mode === 'initial' && streamConnected.current && transcriptRef.current) {
+          await rowRequest
+          return
+        }
+        const [row, tr] = await Promise.all([
+          rowRequest,
+          api.events(gateway, token, ref, view, windowSize.current),
+        ])
+        if (!current() || mine !== seq.current) return
+        transcriptRef.current = tr
+        cursor.current = tr.next_cursor ?? 0
+        setTranscript(tr)
+        saveConversation(scope, sessionKey, view, { row, transcript: tr })
+        setEchoes((old) => settleEchoes(old, sessionKey, tr.events))
+        setQueued((old) => dropStarted(old, sessionKey, tr.events))
+        if (AppState.currentState === 'active' && visibleTurns.current === viewport.current) {
+          void markRead(sessionKey, throughOf(tr.events, row.updated_at), scope)
+        }
         setError('')
-        // The HTTP page replaced what the socket had sent. Have the server
-        // rebuild its window too, so its next delta starts from what is shown
-        // rather than replaying rows this page already holds.
         streamSend({
-          op: 'watch',
-          session: sessionKey,
-          view: view === 'default' ? undefined : view,
-          after: 0,
-          tail: windowSize.current,
-          reset: true,
+          op: 'watch', deltas: true, session: sessionKey, view: view === 'default' ? undefined : view,
+          tail: windowSize.current, reset: true,
         })
       } catch (caught) {
-        if (mine !== seq.current) return
-        setError(errorMessage(caught))
+        if (!current()) return
         if (caught instanceof ApiError && caught.status === 401) void signOut()
+        if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) dropCachedHistory()
+        if (mine === seq.current || !transcriptRef.current) setError(errorMessage(caught))
       } finally {
-        // A push that arrived first may have taken over the transcript; the
-        // spinner still has to end.
-        setLoading(false)
+        if (current()) setLoading(false)
       }
     },
-    [valid, gateway, token, ref, view, sessionKey, streamSend, signOut, scope],
+    [valid, gateway, token, ref, view, hydratedView, sessionKey, streamSend, signOut, scope, dropCachedHistory],
   )
 
   const refresh = useCallback(async () => {
@@ -405,9 +478,8 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
     windowSize.current = next
     if (connected) {
-      subscribedView.current = view
       streamSend({
-        op: 'watch',
+        op: 'watch', deltas: true,
         session: sessionKey,
         view: view === 'default' ? undefined : view,
         after: 0,
@@ -423,6 +495,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
     try {
       const tr = await api.events(gateway, token, ref, view, next)
+      if (mine !== olderSeq.current || currentView.current !== view) return
       const before = historyBefore.current
       historyBefore.current = null
       if (mine === olderSeq.current) loadingOlder.current = false
@@ -431,7 +504,9 @@ function ConversationScreen({ scope }: { scope: string }) {
         return
       }
       transcriptRef.current = tr
+      cursor.current = tr.next_cursor ?? 0
       setTranscript(tr)
+      saveConversation(scope, sessionKey, view, { row: sessionRef.current ?? undefined, transcript: tr })
     } catch (caught) {
       if (mine === olderSeq.current) {
         loadingOlder.current = false
@@ -439,28 +514,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       }
       if (caught instanceof ApiError && caught.status === 401) void signOut()
     }
-  }, [valid, token, connected, gateway, ref, view, sessionKey, streamSend, signOut])
-
-  // The chat and tool views are different windows over the same events, so a
-  // cursor from one cannot extend the other. Switching asks for a fresh window
-  // and the reset replaces what is on screen.
-  useEffect(() => {
-    if (!valid || subscribedView.current === view) return
-    subscribedView.current = view
-    // The other view holds a different set of entries, so where its history
-    // ended says nothing about this one.
-    historyEnd.current = false
-    loadingOlder.current = false
-    if (connected) {
-      streamSend({
-        op: 'watch',
-        session: sessionKey,
-        view: view === 'default' ? undefined : view,
-        after: 0,
-        tail: windowSize.current,
-      })
-    }
-  }, [connected, valid, streamSend, sessionKey, view])
+  }, [valid, token, connected, gateway, ref, view, sessionKey, streamSend, signOut, scope])
 
   useFocusEffect(
     useCallback(() => {
@@ -475,24 +529,24 @@ function ConversationScreen({ scope }: { scope: string }) {
     return () => clearInterval(tick)
   }, [focused, valid, token, connected, load])
 
-  // The machine reports each installed CLI's models and the efforts that CLI
-  // accepts. Without it the composer keeps the session's current settings and
-  // hides the pickers rather than guessing.
   useEffect(() => {
     if (!valid || !token || !ref.machine) return
     let active = true
-    api
-      .machine(gateway, token, ref.machine)
-      .then((info) => {
-        if (active) setMachineInfo(info)
-      })
-      .catch((caught) => {
-        if (caught instanceof ApiError && caught.status === 401) void signOut()
-      })
-    return () => {
-      active = false
-    }
-  }, [valid, gateway, token, ref.machine, signOut])
+    let refreshed = false
+    void readCache<MachineInfo>(scope, 'catalog', ref.machine).then(info => {
+      if (active && !refreshed && info) setMachineInfo(info)
+    })
+    api.machine(gateway, token, ref.machine).then(info => {
+      refreshed = true
+      if (active) {
+        setMachineInfo(info)
+        writeCache(scope, 'catalog', info, ref.machine, 100)
+      }
+    }).catch(caught => {
+      if (active && caught instanceof ApiError && caught.status === 401) void signOut()
+    })
+    return () => { active = false }
+  }, [valid, gateway, token, ref.machine, signOut, scope])
 
   const live = {
     status: transcript?.status || session?.status || '',
@@ -505,6 +559,14 @@ function ConversationScreen({ scope }: { scope: string }) {
   // turn that grew re-renders.
   const turns = useMemo(() => {
     const events = [...(transcript?.events ?? [])]
+    const completed = new Set(events.flatMap(event => event.stream_id ? [event.stream_id] : []))
+    if (connected && focused) {
+      for (const draft of drafts) {
+        if (!draft.stream_id || completed.has(draft.stream_id)) continue
+        const type = draft.type === 'assistant_delta' ? 'assistant' : draft.type === 'thinking_delta' ? 'thinking' : ''
+        if (type) events.push({ ...draft, type })
+      }
+    }
     // Pending calls are the calls whose result is not on this page; a call
     // that is already an event is that same call, not a second one.
     const shown = new Set(events.map((event) => event.call_id).filter(Boolean))
@@ -513,7 +575,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       events.push(pending)
     }
     return buildTurns(events, live.status)
-  }, [transcript, live.status])
+  }, [transcript, live.status, drafts, connected, focused])
 
   // The catalog comes from the machine that runs the session. Its CLI also
   // says which efforts it accepts; a model's own list wins when it has one.
@@ -565,17 +627,20 @@ function ConversationScreen({ scope }: { scope: string }) {
     )
   }
 
-  async function send(text: string, queue: boolean): Promise<boolean> {
+  async function send(text: string, queue: boolean, images: DraftImage[]): Promise<boolean> {
+    if (sendingNow.current) return false
+    sendingNow.current = true
     const model = modelChoice && modelChoice !== sessionModel ? modelChoice : undefined
     const effort = effortChoice && effortChoice !== sessionEffort ? effortChoice : undefined
     // Queueing only means something while a turn runs; otherwise the message
     // starts the next turn anyway.
-    const useQueue = queue && managed && running
+    const useQueue = (queue || images.length > 0) && managed && running
     const echo: Echo = {
       id: nextEcho.current++,
       text,
       at: new Date().toISOString(),
       after: throughOf(transcriptRef.current?.events ?? []),
+      images,
     }
     setEchoes((current) => ({
       session: sessionKey,
@@ -585,11 +650,17 @@ function ConversationScreen({ scope }: { scope: string }) {
     setSendError('')
     setNotice('')
     try {
+      const attempt = imageSend(imageAttempt.current, [gateway, scope, sessionKey, text, model, effort, queue], images)
+      imageAttempt.current = attempt
+      const ids = await uploadImages(gateway, token, ref.machine, images, attempt)
       const { result } = await api.send(gateway, token, ref, text, {
         queue: useQueue,
         model,
         effort,
+        attachment_ids: ids,
+        request_id: attempt.id,
       })
+      imageAttempt.current = null
       // The daemon keeps the switch with the session from here on, so the
       // pickers go back to showing the session's setting. Sending a pick that
       // was already applied would re-pin a model the user chose once.
@@ -599,7 +670,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       setEffortPick({ session: sessionKey, value: '' })
       switched.current = !!model || !!effort
       atBottom.current = true
-      if (useQueue && result.mode === 'queued' && result.turn_id) {
+      if (result.mode === 'queued' && result.turn_id) {
         // A queued message is not in the transcript yet; it belongs in the
         // queue rows above the composer, where it can be steered or taken
         // back, rather than as a sending bubble.
@@ -611,19 +682,23 @@ function ConversationScreen({ scope }: { scope: string }) {
               ? current.items.filter((item) => item.id !== echo.id)
               : [],
         }))
-        setQueued((current) => ({
+        setQueued((current) => dropStarted({
           session: sessionKey,
           items: [
             ...(current.session === sessionKey ? current.items : []),
-            { turnID, text, steerable: steerCapable(!!model || !!effort) },
+            { turnID, text, images, steerable: steerCapable(!!model || !!effort || images.length > 0) },
           ],
-        }))
+        }, sessionKey, transcriptRef.current?.events ?? []))
+      } else if (images.length) {
+        setEchoes(current => settleEchoes({ session: sessionKey, items: current.items.map(item =>
+          item.id === echo.id ? { ...item, accepted: true, turnID: result.turn_id } : item,
+        ) }, sessionKey, transcriptRef.current?.events ?? []))
       }
       await load('silent')
       return true
     } catch (caught) {
-      // The message never happened: the composer keeps the text, so the
-      // bubble must go.
+      // Keep the draft and upload receipts when the outcome is uncertain.
+      // The same request ID lets the next attempt recover the receipt.
       setEchoes((current) => ({
         session: sessionKey,
         items:
@@ -635,6 +710,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       setSendError(errorMessage(caught))
       return false
     } finally {
+      sendingNow.current = false
       setSending(false)
     }
   }
@@ -852,12 +928,13 @@ function ConversationScreen({ scope }: { scope: string }) {
               </Pressable>
             </View>
           ) : (
+            <ResultMediaContext.Provider value={authorizedResults ? resultMedia : null}>
             <FlatList
               ref={listRef}
               data={turns}
               onViewableItemsChanged={onVisible}
               keyExtractor={(item) => item.key}
-              renderItem={({ item }) => <TurnRow turn={item} />}
+              renderItem={({ item }) => <TurnRow turn={item} result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
                 error ? (
                   <Text style={[styles.banner, { color: c.danger, backgroundColor: c.sidebar }]}>
@@ -872,7 +949,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                 <>
                   {echoes.session === sessionKey
                     ? echoes.items.map((echo) => (
-                        <EchoRow key={echo.id} text={echo.text} at={echo.at} />
+                        <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images} />
                       ))
                     : null}
                   <UsageFooter events={transcript?.events ?? []} />
@@ -914,6 +991,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               }}
               scrollEventThrottle={100}
             />
+            </ResultMediaContext.Provider>
           )}
 
           {showJump ? (
@@ -937,7 +1015,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               >
                 <Text style={[styles.queueTag, { color: c.muted }]}>已排队</Text>
                 <Text style={[styles.queueText, { color: c.text }]} numberOfLines={1}>
-                  {item.text}
+                  {item.text || `${item.images.length} 张图片`}
                 </Text>
                 {item.steerable ? (
                   <Pressable
@@ -1070,6 +1148,7 @@ function ConversationScreen({ scope }: { scope: string }) {
           ))}
         </SheetSection>
       </Sheet>
+      {originalImage && <OriginalImageModal connection={resultConnection} target={originalImage} onClose={() => setOriginalImage(undefined)} />}
     </View>
   )
 }

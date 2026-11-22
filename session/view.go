@@ -83,7 +83,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 			if summary == "" {
 				summary = engine.Summary(e.Tool, e.Input)
 			}
-			shown := engine.Event{Time: e.Time, Turn: e.Turn, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
+			shown := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
 			c := &call{event: shown, index: len(out)}
 			order = append(order, c)
 			if e.CallID != "" {
@@ -102,7 +102,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 			} else if len(anonymous) > 0 {
 				c, anonymous = anonymous[0], anonymous[1:]
 			}
-			done := engine.Event{Time: e.Time, Turn: e.Turn, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Text: ToolOK, IsError: e.IsError}
+			done := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Text: ToolOK, IsError: e.IsError, Parts: e.Parts}
 			done.OutputBytes = e.OutputBytes
 			if done.OutputBytes == 0 {
 				done.OutputBytes = len(e.Output)
@@ -116,6 +116,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 			if c != nil && c.index >= 0 {
 				// The call is on this page: fill in the event already written for it.
 				s := &out[c.index]
+				s.Parts = done.Parts
 				s.Text, s.IsError, s.OutputBytes, s.Output = done.Text, done.IsError, done.OutputBytes, done.Output
 				continue
 			}

@@ -49,8 +49,12 @@ func (f *Fleet) collectCompletions(ctx context.Context) error {
 				uploadRef = ref.String()
 			}
 		}
-		return f.db.SaveCompletion(ctx, TurnCompletion{Session: c.ID, TurnID: r.TurnID, Status: r.Status,
+		err = f.db.SaveCompletion(ctx, TurnCompletion{Session: c.ID, TurnID: r.TurnID, Status: r.Status,
 			Title: r.Title, Machine: f.cfg.Machine, FinishedAt: r.FinishedAt}, uploadRef)
+		if err == nil && uploadRef != "" {
+			err = f.db.QueueResultSummary(ctx, c.ID, r.TurnID)
+		}
+		return err
 	})
 }
 

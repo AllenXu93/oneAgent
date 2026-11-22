@@ -9,8 +9,10 @@ import {
   type ReactNode,
 } from 'react'
 
-import { clearCompletionPushes, hasPendingRevocation, revokeDevice } from './completionDevice'
+import { clearCompletionPushes, hasPendingRevocation, notificationScope, revokeDevice } from './completionDevice'
+import { clearCache } from './cache'
 import { DEFAULT_GATEWAY, normalizeGateway } from './config'
+import { clearResultFiles } from './resultFiles'
 import { deleteSecret, readSecret, writeSecret } from './storage'
 
 const TOKEN_KEY = 'oneagent.token'
@@ -62,6 +64,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setChangingConnection(true)
     try {
       await clearCompletionPushes()
+      if (token) {
+        const scope = notificationScope(gateway, token)
+        clearResultFiles(scope)
+        await clearCache(scope)
+      }
       await disconnectDevice()
       await update()
     } finally {
@@ -70,7 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       switching.current = false
       setChangingConnection(false)
     }
-  }, [disconnectDevice])
+  }, [disconnectDevice, gateway, token])
 
   useEffect(() => {
     let active = true

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,9 @@ func imageMarkdown(source string) string {
 	}
 	if source == "" {
 		return "[图片未提供可读取的地址]"
+	}
+	if filepath.IsAbs(source) {
+		source = strings.ReplaceAll((&url.URL{Path: source}).EscapedPath(), "%20", " ")
 	}
 	// Angle brackets preserve filenames containing spaces in CommonMark.
 	return "![图片](<" + strings.ReplaceAll(source, ">", "%3E") + ">)"
@@ -67,11 +71,10 @@ func SaveImage(data []byte, mime string) (string, error) {
 	if ext == "" || len(data) == 0 || len(data) > 48<<20 {
 		return "", os.ErrInvalid
 	}
-	home, err := os.UserHomeDir()
+	dir, err := CachedImageDir()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(home, ".local", "share", "oneagent", "attachments")
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}

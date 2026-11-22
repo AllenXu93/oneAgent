@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -15,9 +15,12 @@ import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { X } from 'lucide-react-native'
 
+import { AddImages, DraftImages } from '@/components/DraftImages'
 import { ApiError, api, errorMessage, type Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { notificationScope } from '@/lib/completionDevice'
 import { shortPath } from '@/lib/format'
+import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
 import { radius, useTheme } from '@/lib/theme'
 
 export default function NewSessionScreen() {
@@ -34,6 +37,9 @@ export default function NewSessionScreen() {
   const [effort, setEffort] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [images, setImages] = useState<DraftImage[]>([])
+  const attempt = useRef<ImageSend | null>(null)
+  const creating = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -93,25 +99,33 @@ export default function NewSessionScreen() {
   }
 
   async function create() {
+    if (creating.current) return
     const m = machine.trim()
     const e = engine.trim()
     const dir = cwd.trim()
     const text = prompt.trim()
-    if (!m || !e || !dir || !text) {
-      setError('机器、引擎、工作目录和消息都要填写')
+    if (!m || !e || !dir || (!text && !images.length)) {
+      setError('请填写机器、引擎和工作目录，并输入消息或添加图片')
       return
     }
+    creating.current = true
     setBusy(true)
     setError('')
     try {
+      const settings = { model: model.trim() || undefined, effort: effort.trim() || undefined }
+      const send = imageSend(attempt.current, [notificationScope(gateway, token), m, e, dir, text, settings], images)
+      attempt.current = send
+      const ids = await uploadImages(gateway, token, m, images, send)
       const { result } = await api.create(gateway, token, {
         machine: m,
         engine: e,
         cwd: dir,
         prompt: text,
-        model: model.trim() || undefined,
-        effort: effort.trim() || undefined,
+        ...settings,
+        request_id: send.id,
+        ...(ids.length ? { attachment_ids: ids } : {}),
       })
+      attempt.current = null
       if (result.engine && result.native_id) {
         router.replace({
           pathname: '/session',
@@ -119,7 +133,7 @@ export default function NewSessionScreen() {
             machine: m,
             engine: result.engine,
             native_id: result.native_id,
-            title: result.title ?? text.slice(0, 60),
+            title: result.title ?? (text.slice(0, 60) || '图片会话'),
           },
         })
         return
@@ -131,6 +145,7 @@ export default function NewSessionScreen() {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setError(errorMessage(caught))
     } finally {
+      creating.current = false
       setBusy(false)
     }
   }
@@ -197,6 +212,10 @@ export default function NewSessionScreen() {
               { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
             ]}
           />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <AddImages images={images} disabled={busy} onChange={added => { setError(''); setImages(previous => [...previous, ...added]) }} onError={setError} />
+            <DraftImages images={images} onRemove={busy ? undefined : index => setImages(current => current.filter((_, i) => i !== index))} />
+          </View>
 
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <View style={{ flex: 1 }}>
@@ -213,12 +232,12 @@ export default function NewSessionScreen() {
 
           <Pressable
             onPress={() => void create()}
-            disabled={busy || !prompt.trim()}
+            disabled={busy || (!prompt.trim() && !images.length)}
             style={({ pressed }) => [
               styles.primary,
               {
                 backgroundColor: c.accent,
-                opacity: pressed || busy || !prompt.trim() ? 0.6 : 1,
+                opacity: pressed || busy || (!prompt.trim() && !images.length) ? 0.6 : 1,
               },
             ]}
           >

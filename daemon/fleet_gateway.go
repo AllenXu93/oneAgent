@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -13,6 +14,7 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // The daemon is an ordinary client of the gateway's push stream. One connection
@@ -47,10 +49,18 @@ type streamBackend interface {
 // reads the latest state when it is woken, so a slow window cannot lose an
 // event that another window received.
 type remoteWatch struct {
-	ref    string
-	raw    []engine.Event
-	status string
-	next   int64
+	ref       string
+	tail      int
+	deltas    bool
+	drafts    []engine.Event
+	draftGen  int
+	resultGen int
+	results   []turnresult.Update
+	revoked   bool
+	raw       []engine.Event
+	status    string
+	next      int64
+	earlier   *bool
 	// gen grows whenever the transcript is replaced or an entry already sent
 	// changed. A follower sends a reset instead of a delta when it moves.
 	gen   int
@@ -76,10 +86,11 @@ func (f *Fleet) watchGateway(ctx context.Context) {
 		}
 		gen := f.remoteGeneration()
 		started := time.Now()
-		err := f.streamGateway(ctx, backend)
+		err := f.streamGateway(ctx, backend, gen)
 		if ctx.Err() != nil {
 			return
 		}
+		f.rejectRemoteCache(ctx, gen, err)
 		if errors.Is(err, errNoGatewayStream) {
 			if !f.waitGatewayChange(ctx) {
 				return
@@ -117,7 +128,7 @@ func (f *Fleet) watchGateway(ctx context.Context) {
 	}
 }
 
-func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend) error {
+func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend, gen int) error {
 	stream, ok := backend.(streamBackend)
 	if !ok {
 		return errNoGatewayStream
@@ -126,6 +137,7 @@ func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend) error {
 	if err != nil {
 		return err
 	}
+	f.authorizeRemoteCache(gen)
 	defer conn.Close()
 
 	f.gwMu.Lock()
@@ -133,10 +145,22 @@ func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend) error {
 	f.gwMu.Unlock()
 	defer func() {
 		f.gwMu.Lock()
+		lost := f.gwConn == conn
 		if f.gwConn == conn {
 			f.gwConn = nil
 		}
 		f.gwMu.Unlock()
+		if lost {
+			f.gwWatchMu.Lock()
+			for _, watch := range f.gwWatches {
+				if len(watch.drafts) > 0 {
+					watch.drafts = nil
+					watch.draftGen++
+					watch.notify()
+				}
+			}
+			f.gwWatchMu.Unlock()
+		}
 	}()
 
 	// The list is the remote feed's source. The gateway sends the full set
@@ -149,14 +173,19 @@ func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend) error {
 	}
 	// The server workspaces name the groups remote rows belong to. They change
 	// rarely, so one read per connection is enough.
-	go f.refreshWorkspaceGroups(ctx, backend)
+	if workspaces, ok := backend.(workspaceBackend); ok {
+		go f.refreshWorkspaceGroups(ctx, workspaces, gen)
+	}
 
 	for {
 		msg, err := conn.Receive(ctx)
 		if err != nil {
 			return err
 		}
-		f.handleGatewayMessage(msg)
+		if f.remoteGeneration() != gen {
+			return nil
+		}
+		f.handleGatewayMessage(ctx, msg, gen)
 	}
 }
 
@@ -183,28 +212,64 @@ func (f *Fleet) gatewayConnected() bool {
 
 func (f *Fleet) resubscribeGatewayWatches(ctx context.Context) error {
 	f.gwWatchMu.Lock()
-	requests := make([]streamproto.Request, 0, len(f.gwWatches))
+	refs := make([]string, 0, len(f.gwWatches))
 	for ref := range f.gwWatches {
-		requests = append(requests, streamproto.Request{
-			Op: streamproto.OpWatch, Session: ref, View: string(session.ViewFull),
-			Tail: remoteWatchTail, Reset: true,
-		})
+		refs = append(refs, ref)
 	}
 	f.gwWatchMu.Unlock()
-	for _, req := range requests {
-		if err := f.sendGateway(ctx, req); err != nil {
+	for _, ref := range refs {
+		if err := f.syncGatewayWatch(ctx, ref); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (f *Fleet) handleGatewayMessage(msg streamproto.Message) {
+func (f *Fleet) syncGatewayWatch(ctx context.Context, ref string) error {
+	f.gwWatchSendMu.Lock()
+	defer f.gwWatchSendMu.Unlock()
+	req := streamproto.Request{Op: streamproto.OpUnwatch, Session: ref}
+	f.gwWatchMu.Lock()
+	if watch := f.gwWatches[ref]; watch != nil {
+		req.Op, req.View, req.Reset = streamproto.OpWatch, string(session.ViewFull), true
+		req.Tail, req.Deltas = watch.tail, watch.deltas
+	}
+	f.gwWatchMu.Unlock()
+	return f.sendGateway(ctx, req)
+}
+
+func (f *Fleet) handleGatewayMessage(ctx context.Context, msg streamproto.Message, gen int) {
 	switch msg.Type {
 	case streamproto.TypeSessions:
-		f.applyGatewayList(msg)
+		f.applyGatewayList(ctx, msg, gen)
 	case streamproto.TypeTranscript:
-		f.applyGatewayTranscript(msg)
+		f.applyGatewayTranscript(ctx, msg, gen)
+	case streamproto.TypeDrafts:
+		f.gwWatchMu.Lock()
+		if w := f.gwWatches[msg.Session]; w != nil {
+			w.drafts = msg.Events
+			w.draftGen++
+			w.notify()
+		}
+		f.gwWatchMu.Unlock()
+	case streamproto.TypeTurnResults:
+		f.gwWatchMu.Lock()
+		if w := f.gwWatches[msg.Session]; w != nil {
+			updates := make(map[string]turnresult.Update, len(w.results)+len(msg.Results))
+			for _, item := range w.results {
+				updates[item.TurnID] = item
+			}
+			for _, item := range msg.Results {
+				updates[item.TurnID] = item
+			}
+			w.results = make([]turnresult.Update, 0, len(updates))
+			for _, item := range updates {
+				w.results = append(w.results, item)
+			}
+			w.resultGen++
+			w.notify()
+		}
+		f.gwWatchMu.Unlock()
 	case streamproto.TypeError:
 		if msg.Session == "" {
 			f.remoteMu.Lock()
@@ -215,23 +280,29 @@ func (f *Fleet) handleGatewayMessage(msg streamproto.Message) {
 		}
 		f.gwWatchMu.Lock()
 		w := f.gwWatches[msg.Session]
+		revoked := msg.StatusCode == http.StatusForbidden || msg.StatusCode == http.StatusNotFound
 		if w != nil {
 			w.err = errors.New(msg.Message)
-			for ch := range w.subs {
-				select {
-				case ch <- struct{}{}:
-				default:
-				}
-			}
+			w.revoked = revoked
+			w.notify()
 		}
 		f.gwWatchMu.Unlock()
+		if revoked {
+			f.forgetRemoteCache(ctx, gen, cacheHistory, "r:"+msg.Session)
+			f.forgetResultCache(ctx, gen, msg.Session)
+		}
 	}
 }
 
 // applyGatewayList folds one list message into the remote row cache. A full
 // message replaces the cache, so rows removed while the daemon was away do not
 // linger; later messages patch it.
-func (f *Fleet) applyGatewayList(msg streamproto.Message) {
+func (f *Fleet) applyGatewayList(ctx context.Context, msg streamproto.Message, gen int) {
+	f.remoteCfgMu.RLock()
+	if f.remoteGen != gen {
+		f.remoteCfgMu.RUnlock()
+		return
+	}
 	f.remoteMu.Lock()
 	if msg.Full {
 		f.remoteRows = append([]store.Session(nil), msg.Upsert...)
@@ -255,22 +326,29 @@ func (f *Fleet) applyGatewayList(msg streamproto.Message) {
 	f.remoteSynced = true
 	f.remoteListErr = nil
 	f.remoteAt = time.Now()
+	rows := f.remoteRows
 	f.remoteMu.Unlock()
+	f.remoteCfgMu.RUnlock()
+	f.saveRemoteCache(ctx, gen, cacheSessions, "", rows, 1)
 	f.remoteFeed.wake()
 }
 
-func (f *Fleet) applyGatewayTranscript(msg streamproto.Message) {
+func (f *Fleet) applyGatewayTranscript(ctx context.Context, msg streamproto.Message, gen int) {
 	f.gwWatchMu.Lock()
-	defer f.gwWatchMu.Unlock()
 	w := f.gwWatches[msg.Session]
 	if w == nil {
+		f.gwWatchMu.Unlock()
 		return
 	}
-	switch {
-	case msg.Reset:
+	if msg.Reset {
+		w.results = nil
+		w.resultGen++
+		w.earlier = msg.HasEarlier
 		w.raw = append([]engine.Event(nil), msg.Events...)
 		w.gen++
-	case len(msg.Updates) > 0:
+		w.drafts = nil
+		w.draftGen++
+	} else {
 		for _, update := range msg.Updates {
 			if update.Index >= 0 && update.Index < len(w.raw) {
 				w.raw[update.Index] = update.Event
@@ -278,8 +356,9 @@ func (f *Fleet) applyGatewayTranscript(msg streamproto.Message) {
 		}
 		// An entry the follower already holds changed. Sending the whole
 		// transcript again is simpler than teaching every follower to patch it.
-		w.gen++
-	default:
+		if len(msg.Updates) > 0 {
+			w.gen++
+		}
 		w.raw = append(w.raw, msg.Events...)
 	}
 	if msg.Status != "" {
@@ -288,7 +367,16 @@ func (f *Fleet) applyGatewayTranscript(msg streamproto.Message) {
 	if msg.Next > 0 {
 		w.next = msg.Next
 	}
-	w.ready, w.err = true, nil
+	w.ready, w.err, w.revoked = true, nil, false
+	w.notify()
+	key := "r:" + msg.Session
+	page := store.Transcript{Session: key, Status: w.status, Next: w.next, Events: w.raw,
+		HasEarlier: w.earlier == nil || *w.earlier}
+	f.gwWatchMu.Unlock()
+	f.saveHistory(ctx, gen, key, page)
+}
+
+func (w *remoteWatch) notify() {
 	for ch := range w.subs {
 		select {
 		case ch <- struct{}{}:
@@ -299,12 +387,18 @@ func (f *Fleet) applyGatewayTranscript(msg streamproto.Message) {
 
 // remoteState is a consistent copy of one remote watch, for a follower to send.
 type remoteState struct {
-	raw    []engine.Event
-	status string
-	next   int64
-	gen    int
-	err    error
-	ready  bool
+	raw       []engine.Event
+	status    string
+	next      int64
+	earlier   *bool
+	gen       int
+	err       error
+	ready     bool
+	drafts    []engine.Event
+	draftGen  int
+	resultGen int
+	results   []turnresult.Update
+	revoked   bool
 }
 
 func (f *Fleet) remoteTranscript(ref string) remoteState {
@@ -316,30 +410,34 @@ func (f *Fleet) remoteTranscript(ref string) remoteState {
 	}
 	return remoteState{
 		raw: append([]engine.Event(nil), w.raw...), status: w.status, next: w.next,
-		gen: w.gen, err: w.err, ready: w.ready,
+		gen: w.gen, err: w.err, ready: w.ready, earlier: w.earlier,
+		drafts: w.drafts, draftGen: w.draftGen, revoked: w.revoked, results: w.results, resultGen: w.resultGen,
 	}
 }
 
 // subscribeRemote adds a follower and asks the gateway for a fresh window.
 // Resetting on every join is what lets a window that just opened get the whole
 // transcript, while the windows already watching replace their copy.
-func (f *Fleet) subscribeRemote(ref string) (chan struct{}, func()) {
+func (f *Fleet) subscribeRemote(ctx context.Context, ref string, tail int, deltas bool) (chan struct{}, func()) {
+	if tail == 0 {
+		tail = remoteWatchTail
+	}
 	f.gwWatchMu.Lock()
 	w := f.gwWatches[ref]
+	request := w == nil || w.tail < tail || deltas && !w.deltas
 	if w == nil {
 		w = &remoteWatch{ref: ref, subs: map[chan struct{}]struct{}{}}
 		f.gwWatches[ref] = w
 	}
+	w.tail = max(w.tail, tail)
+	w.deltas = w.deltas || deltas
 	wake := make(chan struct{}, 1)
 	w.subs[wake] = struct{}{}
 	f.gwWatchMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), remoteQueryTimeout)
-	defer cancel()
-	_ = f.sendGateway(ctx, streamproto.Request{
-		Op: streamproto.OpWatch, Session: ref, View: string(session.ViewFull),
-		Tail: remoteWatchTail, Reset: true,
-	})
+	if request {
+		_ = f.syncGatewayWatch(ctx, ref)
+	}
 
 	return wake, func() {
 		f.gwWatchMu.Lock()
@@ -355,7 +453,7 @@ func (f *Fleet) subscribeRemote(ref string) (chan struct{}, func()) {
 		f.gwWatchMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), remoteQueryTimeout)
 		defer cancel()
-		_ = f.sendGateway(ctx, streamproto.Request{Op: streamproto.OpUnwatch, Session: ref})
+		_ = f.syncGatewayWatch(ctx, ref)
 	}
 }
 
@@ -367,28 +465,50 @@ func (f *Fleet) followRemote(ctx context.Context, p ConversationFollow, r fleetR
 		return errors.New("这个远端 session 还没有原生 ID，暂时不能订阅")
 	}
 	ref := store.Ref{Machine: r.machine, Engine: r.engine, NativeID: r.native}.String()
-	wake, release := f.subscribeRemote(ref)
+	wake, release := f.subscribeRemote(ctx, ref, min(p.Tail, streamproto.MaxWatchTail), p.Deltas)
 	defer release()
 
 	sentGen, sentLen := -1, 0
 	sentStatus := ""
+	var sentNext int64
+	sentDrafts := 0
+	sentResults := 0
 	deadline := time.Now().Add(remoteWatchReady)
 	for {
 		state := f.remoteTranscript(ref)
 		if state.err != nil {
+			if state.revoked {
+				_ = send(ConversationUpdate{Revoked: true})
+			}
 			return state.err
 		}
 		if state.ready {
+			earlier := state.earlier == nil || *state.earlier
+			// The HTTP read can serve windows larger than the gateway stream, and
+			// gives older gateways a way to report the actual history boundary.
+			readWindow := p.Tail > 0 && (state.earlier == nil || (earlier && len(state.raw) < p.Tail) || p.Tail > streamproto.MaxWatchTail)
 			switch {
-			case state.gen != sentGen:
+			case readWindow && (state.gen != sentGen || state.next > sentNext || state.status != sentStatus):
+				page, err := f.fetchRemoteWindow(ctx, p.ID, r, p.Tail)
+				if err != nil {
+					if gatewayclient.IsStatus(err, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound) {
+						_ = send(ConversationUpdate{Revoked: true})
+					}
+					return err
+				}
+				if err := send(ConversationUpdate{Transcript: page, Reset: true}); err != nil {
+					return err
+				}
+				sentGen, sentLen, sentStatus, sentNext = state.gen, len(state.raw), state.status, page.Next
+			case !readWindow && state.gen != sentGen:
 				if err := send(ConversationUpdate{
-					Transcript: store.Transcript{Session: p.ID, Status: state.status, Events: state.raw, Next: state.next},
+					Transcript: store.Transcript{Session: p.ID, Status: state.status, Events: state.raw, Next: state.next, HasEarlier: earlier},
 					Reset:      true,
 				}); err != nil {
 					return err
 				}
 				sentGen, sentLen, sentStatus = state.gen, len(state.raw), state.status
-			case len(state.raw) > sentLen || state.status != sentStatus:
+			case !readWindow && (len(state.raw) > sentLen || state.status != sentStatus):
 				var events []engine.Event
 				if len(state.raw) > sentLen {
 					events = state.raw[sentLen:]
@@ -404,6 +524,20 @@ func (f *Fleet) followRemote(ctx context.Context, p ConversationFollow, r fleetR
 				return nil
 			}
 			deadline = time.Now().Add(remoteWatchReady)
+			if sentResults != state.resultGen {
+				if len(state.results) > 0 {
+					if err := send(ConversationUpdate{Results: state.results}); err != nil {
+						return err
+					}
+				}
+				sentResults = state.resultGen
+			}
+			if p.Deltas && sentDrafts != state.draftGen {
+				if err := send(ConversationUpdate{Drafts: &streamproto.DraftSnapshot{Events: state.drafts}}); err != nil {
+					return err
+				}
+				sentDrafts = state.draftGen
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -420,19 +554,24 @@ func (f *Fleet) followRemote(ctx context.Context, p ConversationFollow, r fleetR
 // refreshWorkspaceGroups reads the server workspaces once per connection. A
 // failed read is not worth reporting: the rows keep their machine workspace
 // names until the next connection.
-func (f *Fleet) refreshWorkspaceGroups(ctx context.Context, client fleetBackend) {
-	backend, ok := client.(workspaceBackend)
-	if !ok {
-		return
-	}
+func (f *Fleet) refreshWorkspaceGroups(ctx context.Context, backend workspaceBackend, gen int) {
 	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
 	groups, err := backend.Workspaces(rctx)
 	if err != nil {
 		return
 	}
+	f.remoteCfgMu.RLock()
+	if f.remoteGen != gen {
+		f.remoteCfgMu.RUnlock()
+		return
+	}
 	f.remoteMu.Lock()
+	before := f.remoteGroups
 	f.remoteGroups = groups
 	f.remoteMu.Unlock()
+	f.remoteCfgMu.RUnlock()
+	f.saveRemoteCache(ctx, gen, cacheGroups, "", groups, 1)
+	f.notifyInventoryChange(before, groups)
 	f.remoteFeed.wake()
 }

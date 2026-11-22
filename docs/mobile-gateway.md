@@ -56,6 +56,9 @@ oneagent serve ──────► Postgres
 | `GET /v1/sessions` | 列表，支持 `machine/engine/cwd/workspace/workspace_id/active/managed/archived/limit`；`limit=0` 表示全部 | read |
 | `GET /v1/sessions/{ref}` | 单会话 | read |
 | `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标；`all=true` 忽略默认的 200 条上限 | read |
+| `POST /v1/sessions/{ref}/turns/{turn_id}/result` | 读取轮次摘要、分页改动、单文件补丁或已发布产物 | read |
+| `GET /v1/sessions/{ref}/attachments/{id}` | 查看一条消息中的图片，支持 `thumbnail=true` | read |
+| `POST /v1/attachments` | 为指定目标机上传图片，取得有时限的附件 ID | control |
 | `GET /v1/machines/{machine}` | 该机器的 CLI、模型、技能 | read |
 | `POST /v1/sessions` | 新建会话（支持 `resume/fork/fork_at/name/workspace/worktree`） | control |
 | `POST /v1/sessions/{ref}/messages` | 发送或排队 | control |

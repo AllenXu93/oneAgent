@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -98,6 +99,8 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS old_text text NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS new_text text NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS stream_id text NOT NULL DEFAULT '';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS native_message_id text NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS parts jsonb NOT NULL DEFAULT 'null';
+CREATE INDEX IF NOT EXISTS events_session_part ON events (machine,engine,native_id,id) WHERE parts <> 'null'::jsonb;
 CREATE INDEX IF NOT EXISTS events_session ON events (machine, engine, native_id, id);
 CREATE INDEX IF NOT EXISTS events_usage ON events (machine, engine, usage_id) WHERE usage_id <> '';
 -- The usage report scans the priced rows of a time window and groups them;
@@ -167,7 +170,7 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = pool.Exec(ctx, schema+completionSchema); err != nil {
+	if _, err = pool.Exec(ctx, schema+completionSchema+turnResultSchema); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -241,14 +244,15 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			usage = []any{e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite}
 		}
 		batch.Queue(`
-			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
-			ON CONFLICT (machine, engine, native_id, file_offset, idx) DO NOTHING`,
+			INSERT INTO events (machine, engine, native_id, file_offset, idx, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, parts)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, COALESCE($32::jsonb, 'null'::jsonb))
+			ON CONFLICT (machine, engine, native_id, file_offset, idx) DO UPDATE
+			SET parts=EXCLUDED.parts WHERE EXCLUDED.parts <> 'null'::jsonb AND events.parts IS DISTINCT FROM EXCLUDED.parts`,
 			append(append([]any{
 				row.Machine, row.Engine, row.NativeID, event.Offset, event.Index, nullTime(e.Time), e.Turn, clean(e.TurnID), e.Type,
 				clean(e.Text), clean(e.Tool), clean(e.CallID), clean(e.Kind), clean(e.Command), clean(e.Path), clean(e.Pattern),
 				clean(e.OldText), clean(e.NewText), clean(e.StreamID), clean(string(e.Input)), clean(e.Output), e.OutputBytes, e.IsError, clean(e.Summary),
-			}, append(usage, e.UsageID)...), clean(e.NativeMessageID))...)
+			}, append(usage, e.UsageID)...), clean(e.NativeMessageID), e.Parts)...)
 	}
 	if batch.Len() > 0 {
 		if err = tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -266,7 +270,7 @@ func (s *Store) DeleteSession(ctx context.Context, ref store.Ref) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, table := range []string{"events", "sessions"} {
+	for _, table := range []string{"events", "turn_images", "turn_result_summaries", "sessions"} {
 		if _, err = tx.Exec(ctx, "DELETE FROM "+table+" WHERE machine = $1 AND engine = $2 AND native_id = $3", ref.Machine, ref.Engine, ref.NativeID); err != nil {
 			return err
 		}
@@ -487,6 +491,10 @@ func (s *Store) ReadMachine(ctx context.Context, machine string) (store.MachineI
 // Heartbeat marks the machine online.
 func (s *Store) Heartbeat(ctx context.Context, machine string) error {
 	_, err := s.pool.Exec(ctx, `
+		WITH stale_results AS (
+			DELETE FROM commands WHERE machine=$1 AND payload->>'kind'='turn_result'
+			AND created_at < now()-interval '5 minutes'
+		)
 		INSERT INTO machines (machine, last_seen) VALUES ($1, now())
 		ON CONFLICT (machine) DO UPDATE SET last_seen = now()`, machine)
 	return err
@@ -564,7 +572,13 @@ func (s *Store) ListSessions(ctx context.Context, machine string, limit int) ([]
 		}
 		sessions = append(sessions, session)
 	}
-	return sessions, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	s.placeWorkspaces(ctx, sessions)
+	return sessions, nil
 }
 
 // SearchSessions finds sessions whose title, message text or tool output contains
@@ -659,7 +673,76 @@ func (s *Store) querySessions(ctx context.Context, query string, args []any) ([]
 		}
 		sessions = append(sessions, session)
 	}
-	return sessions, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	s.placeWorkspaces(ctx, sessions)
+	return sessions, nil
+}
+
+// memberPath is one machine workspace's directory, for placing a row whose
+// upload did not name its workspace.
+type memberPath struct {
+	key  string
+	name string
+	path string
+}
+
+// placeWorkspaces groups a row by the workspace its directory belongs to when
+// the row predates the daemon that reported one: an older upload has no
+// workspace columns, and the phone would show the session under a directory.
+func (s *Store) placeWorkspaces(ctx context.Context, sessions []store.Session) {
+	missing := false
+	for i := range sessions {
+		if sessions[i].WorkspaceID == "" && sessions[i].CWD != "" {
+			missing = true
+			break
+		}
+	}
+	if !missing {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `SELECT machine, key, name, path FROM workspace_members WHERE path <> ''`)
+	if err != nil {
+		return
+	}
+	byMachine := map[string][]memberPath{}
+	for rows.Next() {
+		var machine string
+		var member memberPath
+		if err = rows.Scan(&machine, &member.key, &member.name, &member.path); err != nil {
+			rows.Close()
+			return
+		}
+		byMachine[machine] = append(byMachine[machine], member)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return
+	}
+	// The deepest directory wins, so a workspace inside another one keeps its
+	// own sessions.
+	for _, members := range byMachine {
+		sort.Slice(members, func(a, b int) bool { return len(members[a].path) > len(members[b].path) })
+	}
+	for i := range sessions {
+		row := &sessions[i]
+		if row.WorkspaceID != "" {
+			continue
+		}
+		for _, member := range byMachine[row.Machine] {
+			if store.UnderDir(row.CWD, member.path) {
+				row.WorkspaceID = member.key
+				if row.Workspace == "" {
+					row.Workspace = member.name
+				}
+				break
+			}
+		}
+	}
 }
 
 // GetSession returns one session.
@@ -681,7 +764,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		limit = "ORDER BY id DESC LIMIT $5"
 		args = append(args, tail)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id FROM events
+	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, parts FROM events
 		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id > $4 `+limit, args...)
 	if err != nil {
 		return nil, after, err
@@ -699,7 +782,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		if err = rows.Scan(&id, &at, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
 			&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
 			&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
-			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID); err != nil {
+			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID, &e.Parts); err != nil {
 			return nil, after, err
 		}
 		if at != nil {
@@ -733,6 +816,9 @@ func (s *Store) Enqueue(ctx context.Context, machine string, payload any) (int64
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return 0, err
+	}
+	if command, ok := payload.(store.Command); ok && command.RequestKey != "" {
+		return s.enqueueOnce(ctx, machine, command.RequestKey, data)
 	}
 	var id int64
 	err = s.pool.QueryRow(ctx, `INSERT INTO commands (machine, payload) VALUES ($1, $2::jsonb) RETURNING id`, machine, string(data)).Scan(&id)

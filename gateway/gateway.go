@@ -79,6 +79,7 @@ type Gateway struct {
 	log      io.Writer
 	mux      *http.ServeMux
 	hub      *streamHub
+	live     *liveDrafts
 }
 
 // New validates the options and builds the route table.
@@ -115,7 +116,7 @@ func New(opts Options) (*Gateway, error) {
 	g := &Gateway{
 		store: opts.Store, mode: opts.Mode, tokens: opts.Tokens, dispatch: opts.Dispatch,
 		timeout: opts.Timeout, log: opts.Log, mux: http.NewServeMux(),
-		allowed: map[string]bool{}, hub: newStreamHub(),
+		allowed: map[string]bool{}, hub: newStreamHub(), live: newLiveDrafts(),
 	}
 	for _, machine := range opts.AllowMachines {
 		if machine != "" {
@@ -132,7 +133,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// as ranges and are already small.
 	// The stream upgrades the connection, which a gzip writer in front of the
 	// handler would break: it no longer offers the underlying connection.
-	if r.URL.Path != "/v1/stream" && strings.HasPrefix(r.URL.Path, "/v1/") && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && strings.HasPrefix(r.URL.Path, "/v1/") && acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		gw := &gzipResponse{ResponseWriter: w}
 		g.mux.ServeHTTP(gw, r)
 		_ = gw.Close()
@@ -231,11 +232,13 @@ func (g *Gateway) routes() {
 	g.mux.Handle("POST /v1/sessions/{ref}/stop", g.guard(true, g.stop))
 	g.mux.Handle("POST /v1/sessions/{ref}/archive", g.guard(true, g.archive))
 	g.mux.Handle("POST /v1/ingest/heartbeat", g.guardIngest(g.ingestHeartbeat))
+	g.mux.Handle("GET /v1/ingest/stream", g.guardIngest(g.ingestLive))
 	g.mux.Handle("POST /v1/ingest/sessions", g.guardIngest(g.ingestBatch))
 	g.mux.Handle("POST /v1/ingest/sessions/delete", g.guardIngest(g.ingestDelete))
 	g.mux.Handle("POST /v1/ingest/machine", g.guardIngest(g.ingestMachine))
 	g.mux.Handle("POST /v1/ingest/commands/claim", g.guardIngest(g.ingestClaim))
 	g.mux.Handle("POST /v1/ingest/commands/{id}/finish", g.guardIngest(g.ingestFinish))
+	g.registerTurnResults()
 	g.webRoutes()
 }
 
@@ -517,6 +520,8 @@ type newRequest struct {
 	Model           string   `json:"model"`
 	Effort          string   `json:"effort"`
 	Images          []string `json:"images"`
+	AttachmentIDs   []string `json:"attachment_ids"`
+	RequestID       string   `json:"request_id"`
 }
 
 func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
@@ -539,16 +544,20 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 	if req.CWD == "" && req.Workspace == "" {
 		return badRequest("cwd or workspace is required")
 	}
-	if strings.TrimSpace(req.Prompt) == "" && len(req.Images) == 0 {
+	if strings.TrimSpace(req.Prompt) == "" && len(req.Images) == 0 && len(req.AttachmentIDs) == 0 {
 		return badRequest("prompt is required")
 	}
-	result, err := g.dispatchCommand(r, req.Machine, store.Command{
+	command := store.Command{
 		Kind: "run", Engine: req.Engine, CWD: req.CWD, Workspace: req.Workspace,
 		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
 		Resume: req.Resume, Fork: req.Fork, ForkAt: req.ForkAt, Force: req.Force,
 		Name: req.Name, Prompt: req.Prompt, Model: req.Model, Effort: req.Effort,
 		Images: req.Images,
-	})
+	}
+	if err := g.checkAttachments(r, &command, req.AttachmentIDs, req.RequestID); err != nil {
+		return err
+	}
+	result, err := g.dispatchCommand(r, req.Machine, command)
 	if err != nil {
 		return err
 	}
@@ -557,13 +566,15 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 }
 
 type sendRequest struct {
-	Text      string   `json:"text"`
-	Images    []string `json:"images"`
-	Model     string   `json:"model"`
-	Effort    string   `json:"effort"`
-	Queue     bool     `json:"queue"`
-	TurnID    string   `json:"turn_id"`
-	ManagedID string   `json:"managed_id"`
+	Text          string   `json:"text"`
+	Images        []string `json:"images"`
+	Model         string   `json:"model"`
+	Effort        string   `json:"effort"`
+	Queue         bool     `json:"queue"`
+	TurnID        string   `json:"turn_id"`
+	ManagedID     string   `json:"managed_id"`
+	AttachmentIDs []string `json:"attachment_ids"`
+	RequestID     string   `json:"request_id"`
 }
 
 func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
@@ -575,7 +586,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 	if err = decode(r, &req); err != nil {
 		return err
 	}
-	if strings.TrimSpace(req.Text) == "" && len(req.Images) == 0 {
+	if strings.TrimSpace(req.Text) == "" && len(req.Images) == 0 && len(req.AttachmentIDs) == 0 {
 		return badRequest("text is required")
 	}
 	row, err := fleet.Get(r.Context(), g.store, ref)
@@ -587,19 +598,29 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 		Effort: req.Effort, Queue: req.Queue, TurnID: req.TurnID,
 	}
 	id := req.ManagedID
-	if id == "" {
-		id = row.ManagedID
-	}
-	if id != "" {
-		command.ID = id
+	if len(req.AttachmentIDs) > 0 {
+		// The target machine resolves the current run from this authorized
+		// native session; row changes must not alter an idempotent command.
+		command.Kind, command.Engine, command.NativeID = "send_attachment", row.Engine, row.NativeID
+		command.TurnID = ""
 	} else {
-		if row.CWD == "" {
-			return badRequest("session %s has no working directory to resume in", ref)
+		if id == "" {
+			id = row.ManagedID
 		}
-		command = store.Command{
-			Kind: "run", Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID,
-			Prompt: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
+		if id != "" {
+			command.ID = id
+		} else {
+			if row.CWD == "" {
+				return badRequest("session %s has no working directory to resume in", ref)
+			}
+			command = store.Command{
+				Kind: "run", Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID,
+				Prompt: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
+			}
 		}
+	}
+	if err = g.checkAttachments(r, &command, req.AttachmentIDs, req.RequestID); err != nil {
+		return err
 	}
 	result, err := g.dispatchCommand(r, row.Machine, command)
 	if err != nil {
@@ -695,6 +716,9 @@ func (g *Gateway) dispatchCommand(r *http.Request, machine string, command store
 	defer cancel()
 	out, err := g.dispatch(ctx, machine, command)
 	if err != nil {
+		if errors.Is(err, store.ErrRequestConflict) {
+			return nil, statusError{http.StatusConflict, err}
+		}
 		return nil, statusError{http.StatusBadGateway, err}
 	}
 	var result any

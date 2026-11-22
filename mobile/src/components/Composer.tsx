@@ -3,6 +3,8 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 
 import { ArrowUp, Check, ChevronDown } from 'lucide-react-native'
 
 import { useTheme } from '@/lib/theme'
+import type { DraftImage } from '@/lib/imageDrafts'
+import { AddImages, DraftImages } from './DraftImages'
 
 interface ComposerProps {
   sending: boolean
@@ -14,7 +16,7 @@ interface ComposerProps {
   effortLabel?: string
   onPickModel: () => void
   onPickEffort: () => void
-  onSend: (text: string, queue: boolean) => Promise<boolean>
+  onSend: (text: string, queue: boolean, images: DraftImage[]) => Promise<boolean>
 }
 
 export function Composer({
@@ -31,20 +33,26 @@ export function Composer({
   const { c } = useTheme()
   const [text, setText] = useState('')
   const [queue, setQueue] = useState(false)
+  const [images, setImages] = useState<DraftImage[]>([])
+  const [imageError, setImageError] = useState('')
 
-  const ready = text.trim().length > 0 && !sending
+  const ready = (text.trim().length > 0 || images.length > 0) && !sending
 
   async function submit() {
     if (!ready) return
     const value = text.trim()
-    const ok = await onSend(value, queue)
-    if (ok) setText('')
+    setImageError('')
+    const ok = await onSend(value, queue, images)
+    if (ok) {
+      setText('')
+      setImages([])
+    }
   }
 
   return (
     <View style={[styles.wrap, { backgroundColor: c.canvas, borderTopColor: c.border }]}>
-      {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
-      {!error && notice ? (
+      {imageError || error ? <Text style={[styles.error, { color: c.danger }]}>{imageError || error}</Text> : null}
+      {!imageError && !error && notice ? (
         <Text style={[styles.error, { color: c.muted }]}>{notice}</Text>
       ) : null}
       {modelLabel || effortLabel ? (
@@ -57,13 +65,16 @@ export function Composer({
           ) : null}
         </View>
       ) : null}
+      <DraftImages images={images} onRemove={sending ? undefined : index => setImages(current => current.filter((_, i) => i !== index))} />
       <View style={styles.box}>
+        <AddImages images={images} disabled={sending} onChange={added => { setImageError(''); setImages(previous => [...previous, ...added]) }} onError={setImageError} />
         <TextInput
           value={text}
           onChangeText={setText}
           placeholder="发消息给 agent…"
           placeholderTextColor={c.muted}
           multiline
+          editable={!sending}
           scrollEnabled
           style={[
             styles.input,
@@ -88,7 +99,9 @@ export function Composer({
         </Pressable>
       </View>
       <View style={styles.foot}>
-        {canQueue ? (
+        {canQueue && images.length ? (
+          <Text style={[styles.footText, { color: c.muted }]}>图片将在下一轮发送</Text>
+        ) : canQueue ? (
           <Pressable
             onPress={() => setQueue((value) => !value)}
             style={styles.queue}

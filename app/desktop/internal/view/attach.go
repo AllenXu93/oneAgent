@@ -1,6 +1,8 @@
 package view
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -158,7 +160,7 @@ func (a *App) attachmentRowFor(c *ui.Context, list *[]string) {
 							ui.Image(c, src).Width(56).Height(56).Fit(ui.Contain)
 						})
 						if thumb.Clicked() {
-							a.openFile(path)
+							a.openTarget(path)
 						}
 						del := ui.Row(c).Width(16).Height(16).Radius(8).
 							Justify(ui.Center).AlignItems(ui.Center).Tooltip("移除图片")
@@ -272,4 +274,22 @@ func attachmentPrompt(text string, images, files []string) string {
 		return "请查看附件中的图片。"
 	}
 	return text
+}
+
+// imageSendIdentity keeps the request identity of one unresolved send. The
+// daemon can replay its receipt when the first response was lost.
+type imageSendIdentity struct{ signature, id string }
+
+func (s *imageSendIdentity) request(params any, paths []string) string {
+	fileVersions := make([][2]int64, len(paths))
+	for i, path := range paths {
+		if stat, err := os.Stat(path); err == nil {
+			fileVersions[i] = [2]int64{stat.Size(), stat.ModTime().UnixNano()}
+		}
+	}
+	body, _ := json.Marshal([]any{params, fileVersions})
+	if signature := string(body); s.signature != signature || s.id == "" {
+		*s = imageSendIdentity{signature: signature, id: rand.Text()}
+	}
+	return s.id
 }

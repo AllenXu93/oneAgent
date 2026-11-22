@@ -20,13 +20,13 @@ func (n *Node) ActionPath() string {
 // projectNodes groups only roots carrying an explicit native project ID.
 // Worktrees can execute elsewhere; neither their CWD nor a matching display
 // name is evidence that they belong to a different (or the same) project.
-func projectNodes(sessions []model.Session) ([]*Node, []model.Session) {
+func projectNodes(sessions []model.Session, preferWorkspace bool) ([]*Node, []model.Session) {
 	byID := map[nativeIdentity]*Node{}
 	var roots []*Node
 	var unassigned []model.Session
 	for i := range sessions {
 		s := &sessions[i]
-		if s.ProjectID == "" {
+		if s.ProjectID == "" || preferWorkspace && sessionWorkspaceKey(*s) != "" {
 			unassigned = append(unassigned, *s)
 			continue
 		}

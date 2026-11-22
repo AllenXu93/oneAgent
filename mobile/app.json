@@ -26,7 +26,13 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      ["expo-image-picker", {
+        "photosPermission": "允许 oneAgent 选择要发送的图片。",
+        "cameraPermission": false,
+        "microphonePermission": false
+      }],
+      "expo-sharing"
     ]
   }
 }

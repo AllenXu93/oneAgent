@@ -14,12 +14,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnreview"
 )
 
 const (
@@ -131,8 +133,9 @@ type worker struct {
 	held *heldTurn
 	// subMu guards subs: follow connections that receive live delta events. The
 	// transcript never holds them, so this is their only path to a host.
-	subMu sync.Mutex
-	subs  map[*deltaSub]struct{}
+	subMu  sync.Mutex
+	subs   map[*deltaSub]struct{}
+	drafts []engine.Event
 }
 
 // deltaSub is one host following a worker's live deltas, optionally for one turn.
@@ -476,6 +479,14 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if err == nil {
 		err = os.MkdirAll(dir, 0700)
 	}
+	var review *turnreview.Capture
+	if !compact && err == nil {
+		var reviewErr error
+		review, reviewErr = turnreview.Begin(turnCtx, w.root, w.id, active.ID, session.CWD, req.Adopt != nil)
+		if reviewErr != nil {
+			fmt.Fprintln(w.stderr, "begin turn review:", reviewErr)
+		}
+	}
 	var result engine.Result
 	var live *engine.Turn
 	if err != nil {
@@ -562,6 +573,13 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	if err := appendWorkerResult(w.root, w.id, saved, receipt); err != nil {
 		fmt.Fprintln(w.stderr, "save turn result:", err)
+	}
+	// A cancelled turn still has an endpoint. Finish before the worker can
+	// start another turn, even when its execution context was cancelled.
+	if review != nil {
+		if err := review.Finish(context.WithoutCancel(ctx)); err != nil {
+			fmt.Fprintln(w.stderr, "finish turn review:", err)
+		}
 	}
 	var hold *heldTurn
 	if willHold {
@@ -691,6 +709,12 @@ func (w *worker) writeLocked(event engine.Event) {
 	}
 	if _, err = w.log.Write(append(data, '\n')); err != nil {
 		fmt.Fprintln(w.stderr, "write event:", err)
+		return
+	}
+	if event.StreamID != "" && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking) {
+		w.subMu.Lock()
+		w.drafts = slices.DeleteFunc(w.drafts, func(draft engine.Event) bool { return draft.StreamID == event.StreamID })
+		w.subMu.Unlock()
 	}
 }
 
@@ -753,6 +777,13 @@ func (w *worker) follow(conn net.Conn, req message) {
 		w.subs = map[*deltaSub]struct{}{}
 	}
 	w.subs[sub] = struct{}{}
+	if req.DraftSnapshot {
+		for _, event := range w.drafts {
+			if req.TurnID == "" || event.TurnID == req.TurnID {
+				sub.ch <- event
+			}
+		}
+	}
 	w.subMu.Unlock()
 	defer func() {
 		w.subMu.Lock()
@@ -765,9 +796,16 @@ func (w *worker) follow(conn net.Conn, req message) {
 	if err := encode.Encode(reply{Mode: "follow"}); err != nil {
 		return
 	}
+	disconnected := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, conn)
+		close(disconnected)
+	}()
 	for {
 		select {
 		case <-w.done:
+			return
+		case <-disconnected:
 			return
 		case event := <-sub.ch:
 			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -784,6 +822,23 @@ func (w *worker) follow(conn net.Conn, req message) {
 func (w *worker) publish(event engine.Event) {
 	w.subMu.Lock()
 	defer w.subMu.Unlock()
+	if event.StreamID != "" {
+		if len(w.drafts) > 0 && w.drafts[0].TurnID != event.TurnID {
+			w.drafts = nil
+		}
+		index := slices.IndexFunc(w.drafts, func(draft engine.Event) bool { return draft.StreamID == event.StreamID })
+		if index < 0 {
+			if len(w.drafts) >= 8 {
+				w.drafts = w.drafts[1:]
+			}
+			snapshot := event
+			snapshot.DeltaSnapshot = true
+			snapshot.Text = snapshot.Text[:min(len(snapshot.Text), 32<<10)]
+			w.drafts = append(w.drafts, snapshot)
+		} else if remaining := 32<<10 - len(w.drafts[index].Text); remaining > 0 {
+			w.drafts[index].Text += event.Text[:min(len(event.Text), remaining)]
+		}
+	}
 	for sub := range w.subs {
 		if sub.turnID != "" && sub.turnID != event.TurnID {
 			continue

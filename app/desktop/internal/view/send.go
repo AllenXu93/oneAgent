@@ -54,6 +54,10 @@ func (a *App) sendWith(text string, steer bool) bool {
 	// Pictures go to the engine as images; other files are named in the
 	// prompt, which every engine can read.
 	images, files := splitAttachments(a.attachments)
+	if s.Remote && len(files) > 0 {
+		a.sendErr = "发送到远端会话只支持上传图片。请移除其他本机附件。"
+		return false
+	}
 	prompt := attachmentPrompt(composeMessage(quote, text), images, files)
 	attachments := append([]string(nil), a.attachments...)
 
@@ -69,6 +73,15 @@ func (a *App) sendWith(text string, steer bool) bool {
 	}
 	if a.effortChoice != "" && a.effortChoice != "默认" && a.effortChoice != a.sessionEffort {
 		req.Effort = a.effortChoice
+	}
+	if s.Remote && len(images) > 0 {
+		pending := a.imageSendIDs[key]
+		// Queue is chosen from live session state, so it can change while
+		// the user retries the same prompt after a missed response.
+		logical := req
+		logical.Queue = false
+		req.RequestID = pending.request(logical, images)
+		a.imageSendIDs[key] = pending
 	}
 	// The running process was started without these, so the message cannot
 	// join its turn; it waits for its own. The reason is kept with it so the
@@ -186,6 +199,9 @@ func (a *App) sendWith(text string, steer bool) bool {
 
 		a.onMain(func() {
 			delete(a.inflight, key)
+			if a.imageSendIDs[key].id == req.RequestID {
+				delete(a.imageSendIDs, key)
+			}
 			a.receipt = receiptLabel(result.Mode)
 			switch {
 			case result.Mode == "queued" && result.TurnID != "":
@@ -252,9 +268,23 @@ func echoLanded(echo echoMessage, events []engine.Event) bool {
 			continue
 		}
 		text, images := splitImageFiles(e.Text)
+		count := len(images)
+		if len(e.Parts) > 0 {
+			var body strings.Builder
+			count = 0
+			for _, p := range e.Parts {
+				switch p.Type {
+				case "image":
+					count++
+				case "text":
+					body.WriteString(p.Text)
+				}
+			}
+			text = strings.TrimSpace(body.String())
+		}
 		// A remote daemon stores the same images under its own paths.
 		// An image-only send also has a default prompt added by the daemon.
-		if len(images) == len(echo.Images) && (text == echo.Text || (echo.Text == "" && text == engine.ImageOnlyPrompt)) {
+		if count == len(echo.Images) && (text == echo.Text || (echo.Text == "" && text == engine.ImageOnlyPrompt)) {
 			return true
 		}
 	}
@@ -594,6 +624,9 @@ func (a *App) runningTurnID(key string) string {
 // its events have stopped growing. Remote sessions get a longer quiet period
 // because their daemon uploads on its own schedule.
 func (a *App) watch(key string) {
+	if _, streaming := a.src.(windowFollower); streaming && a.win != nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 

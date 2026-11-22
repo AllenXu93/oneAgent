@@ -1,4 +1,5 @@
 import type { TranscriptEvent } from './api'
+import type { MessagePart } from './results'
 
 // A transcript is read one turn at a time, the way the desktop does it: a turn
 // is one prompt and everything the agent did for it. The messages stay visible;
@@ -29,12 +30,14 @@ export interface TurnBlock {
   kind: TurnBlockKind
   time: string
   text?: string
+  parts?: MessagePart[]
   tool?: TurnTool
 }
 
 export interface Turn {
   /** Stable across windows and pushes, so a row keeps its open state. */
   key: string
+  id?: string
   /** The events this turn was built from, for reuse across pushes. */
   events: TranscriptEvent[]
   blocks: TurnBlock[]
@@ -79,12 +82,12 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
   const time = event.ts
   switch (event.type) {
     case 'user':
-      if (!event.text || !event.text.trim()) return null
-      return { kind: 'user', time, text: event.text }
+      if (!event.text?.trim() && !event.parts?.length) return null
+      return { kind: 'user', time, text: event.text, parts: event.parts }
 
     case 'assistant':
-      if (!event.text || !event.text.trim()) return null
-      return { kind: 'assistant', time, text: event.text }
+      if (!event.text?.trim() && !event.parts?.length) return null
+      return { kind: 'assistant', time, text: event.text, parts: event.parts }
 
     case 'thinking':
       if (!event.text || !event.text.trim()) return null
@@ -95,6 +98,7 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
       return {
         kind: 'tool',
         time,
+        parts: event.parts,
         tool: {
           callId: event.call_id ?? '',
           name: event.tool ?? 'tool',
@@ -120,6 +124,7 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
         block.tool.status = event.is_error ? 'failed' : 'ok'
         block.tool.output = event.output
         block.tool.outputBytes = event.output_bytes
+        if (event.parts?.length) block.parts = event.parts
         if (!block.tool.name && event.tool) block.tool.name = event.tool
         return null // the call's own block carries the result
       }
@@ -127,6 +132,7 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
       block = {
         kind: 'tool',
         time,
+        parts: event.parts,
         tool: {
           callId,
           name: event.tool ?? 'tool',
@@ -206,6 +212,7 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
     }
     turns.push({
       key,
+      ...(key.startsWith('id:') ? { id: key.slice(3) } : {}),
       events: list,
       blocks,
       running,

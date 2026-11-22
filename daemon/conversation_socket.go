@@ -37,6 +37,7 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		return nil, err
 	}
 	mux := http.NewServeMux()
+	fleetService.serveTurnResults(mux)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -130,12 +131,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	})
 	serveFleet("POST /fleet/read", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
-			Key string `json:"key"`
+			Key    string `json:"key"`
+			Tail   int    `json:"tail"`
+			Cached bool   `json:"cached"`
 		}
 		if !decodeRequest(w, r, &p) {
 			return
 		}
-		t, err := fleetService.Read(ctx, p.Key)
+		t, err := fleetService.ReadWindow(ctx, p.Key, p.Tail, p.Cached)
 		writeFleet(w, t, err)
 	})
 	serveFleet("POST /fleet/last-events", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
@@ -394,28 +397,22 @@ func ConnectConversations(ctx context.Context, opts Options, configPath string) 
 	if client.ready(ctx) {
 		return client, nil
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
+	// Only a daemon that owns the state directory starts one. When another one holds
+	// the lock it is starting or restarting, and its socket comes up shortly; a
+	// second daemon could only lose the lock.
+	spawn := false
+	if lock, lerr := lockState(m.Root()); lerr == nil {
+		_ = lock.Close()
+		spawn = true
+	} else if !errors.Is(lerr, errStateLocked) {
+		return nil, lerr
 	}
-	log, err := os.OpenFile(filepath.Join(m.Root(), "daemon.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	defer log.Close()
-	if configPath != "" {
-		configPath, err = filepath.Abs(configPath)
-		if err != nil {
+	logPath := filepath.Join(m.Root(), "daemon.log")
+	if spawn {
+		if err = spawnDaemon(m.Root(), configPath, logPath); err != nil {
 			return nil, err
 		}
 	}
-	cmd := exec.Command(exe, DaemonArg, "--state-dir", m.Root(), "--config", configPath)
-	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err = cmd.Start(); err != nil {
-		return nil, err
-	}
-	go func() { _ = cmd.Wait() }()
 	startup, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
@@ -426,10 +423,37 @@ func ConnectConversations(ctx context.Context, opts Options, configPath string) 
 		}
 		select {
 		case <-startup.Done():
-			return nil, fmt.Errorf("local oneagent daemon did not start; see %s: %w", log.Name(), startup.Err())
+			return nil, fmt.Errorf("local oneagent daemon is not ready; see %s: %w", logPath, startup.Err())
 		case <-tick.C:
 		}
 	}
+}
+
+// spawnDaemon starts this program again as a daemon for the state directory. It is
+// detached, since the window that asked for it may close before the daemon does.
+func spawnDaemon(root, configPath, logPath string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	if configPath != "" {
+		if configPath, err = filepath.Abs(configPath); err != nil {
+			return err
+		}
+	}
+	cmd := exec.Command(exe, DaemonArg, "--state-dir", root, "--config", configPath)
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func (c *ConversationClient) ready(ctx context.Context) bool {
@@ -572,10 +596,16 @@ func (c *ConversationClient) FollowList(ctx context.Context, source string, send
 
 // ReadSession reads a local or remote conversation by its client key.
 func (c *ConversationClient) ReadSession(ctx context.Context, key string) (store.Transcript, error) {
+	return c.ReadWindow(ctx, key, 0, false)
+}
+
+func (c *ConversationClient) ReadWindow(ctx context.Context, key string, tail int, cached bool) (store.Transcript, error) {
 	var out store.Transcript
 	err := c.post(ctx, "/fleet/read", struct {
-		Key string `json:"key"`
-	}{Key: key}, &out)
+		Key    string `json:"key"`
+		Tail   int    `json:"tail,omitempty"`
+		Cached bool   `json:"cached,omitempty"`
+	}{Key: key, Tail: tail, Cached: cached}, &out)
 	return out, err
 }
 

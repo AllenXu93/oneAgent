@@ -18,9 +18,10 @@ type SessionsUpdate struct {
 	Changed []string
 	// Full marks a source that sent its whole row set, such as a feed that
 	// just reconnected.
-	Full   bool
-	Status string
-	Err    string
+	Full             bool
+	Status           string
+	Err              string
+	InventoryChanged bool
 }
 
 // FollowSessions keeps the window's rows current until ctx ends. The daemon
@@ -110,7 +111,9 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.Flee
 	}
 	changed = append(changed, msg.Removed...)
 
-	return update(s.compose(ctx, local, remote, status, errText, changed, msg.Full))
+	composed := s.compose(ctx, local, remote, status, errText, changed, msg.Full)
+	composed.InventoryChanged = msg.InventoryChanged
+	return update(composed)
 }
 
 // compose turns both feeds into the rows the window shows, with its own

@@ -174,6 +174,12 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 			rejected = append(rejected, err)
 		}
 	}
+	if err = d.uploadEarlierImages(ctx, sink); err != nil && ctx.Err() == nil {
+		rejected = append(rejected, err)
+	}
+	if err = d.uploadTurnSummaries(ctx, sink); err != nil && ctx.Err() == nil {
+		rejected = append(rejected, err)
+	}
 	if len(rejected) > 0 {
 		return sessionsRefused{errors.Join(rejected...)}
 	}
@@ -213,6 +219,9 @@ func (d *daemon) pushSession(ctx context.Context, sink store.Sink, item local.Di
 			if events, last, err = d.db.EventsAfter(ctx, item.Key, uploaded, uploadBatch); err != nil {
 				return err
 			}
+		}
+		if err := d.uploadResultImages(ctx, sink, item.Row, events); err != nil && !errors.Is(err, store.ErrTurnResultsUnavailable) {
+			return err
 		}
 		if err := sink.WriteBatch(ctx, item.Row, events); err != nil {
 			return err

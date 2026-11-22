@@ -101,13 +101,15 @@ func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {
 	}
 }
 
-// engine is the bottom layer and store, with its two databases, sits on it. Nothing above may be imported.
+// The driver and result contracts sit below the stores and orchestration.
 func TestLowerLayersImportNothingAbove(t *testing.T) {
 	allowed := map[string][]string{
 		"engine":         {},
-		"store":          {"engine"},
-		"store/postgres": {"engine", "store"},
-		"store/local":    {"engine", "store"},
+		"turnreview":     {},
+		"turnresult":     {"turnreview"},
+		"store":          {"engine", "turnresult"},
+		"store/postgres": {"engine", "store", "turnresult"},
+		"store/local":    {"engine", "store", "turnresult"},
 	}
 	found := 0
 	for _, p := range load(t) {

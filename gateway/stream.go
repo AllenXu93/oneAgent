@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -19,6 +20,7 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // The stream is the gateway's push side. A phone opens one WebSocket, asks for
@@ -33,8 +35,6 @@ const (
 	// chat and full views drop or keep events one for one, so this is also
 	// roughly the number of entries a client starts with.
 	streamDefaultTail = 400
-	// streamMaxTail bounds a client's request for a bigger window.
-	streamMaxTail = 4000
 	// streamMaxList bounds the session list one connection may ask for.
 	streamMaxList = 1000
 	// streamWriteTimeout bounds one frame write; a peer that cannot take a
@@ -77,6 +77,32 @@ func (h *streamHub) publish() {
 	}
 }
 
+// reviseTranscript wakes only the existing watches for historical rows that changed in place.
+func (h *streamHub) reviseTranscript(ref store.Ref) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.conns {
+		c.mu.Lock()
+		w := c.watches[ref.String()]
+		if w != nil {
+			w.revised.Store(true)
+			c.kick()
+		}
+		c.mu.Unlock()
+	}
+}
+
+func (h *streamHub) publishDrafts() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.conns {
+		select {
+		case c.draftWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // The wire types are shared with gatewayclient, so a daemon or CLI subscribes
 // to one protocol instead of one per client.
 type (
@@ -98,6 +124,7 @@ type streamList struct {
 type streamWatch struct {
 	key         string
 	ref         store.Ref
+	resultTurn  string
 	view        session.View
 	tail        int
 	resume      int64
@@ -106,6 +133,10 @@ type streamWatch struct {
 	next        int64
 	status      string
 	initialized bool
+	deltas      bool
+	drafts      []engine.Event
+	resultState map[string]turnresult.Reply
+	revised     atomic.Bool
 }
 
 type streamConn struct {
@@ -113,9 +144,11 @@ type streamConn struct {
 	ws     *websocket.Conn
 	ctx    context.Context
 	cancel context.CancelFunc
+	token  Token
 
-	writeMu sync.Mutex
-	wake    chan struct{}
+	writeMu   sync.Mutex
+	wake      chan struct{}
+	draftWake chan struct{}
 
 	mu      sync.Mutex
 	list    *streamList
@@ -144,11 +177,19 @@ func (g *Gateway) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	c := &streamConn{
-		g: g, ws: ws, ctx: ctx, cancel: cancel,
-		wake: make(chan struct{}, 1), watches: map[string]*streamWatch{},
+		g: g, ws: ws, ctx: ctx, cancel: cancel, token: token,
+		wake: make(chan struct{}, 1), draftWake: make(chan struct{}, 1), watches: map[string]*streamWatch{},
 	}
 	g.hub.add(c)
 	defer func() {
+		c.mu.Lock()
+		for _, watch := range c.watches {
+			if watch.deltas {
+				g.live.watch(watch.ref, false)
+			}
+		}
+		clear(c.watches)
+		c.mu.Unlock()
 		g.hub.remove(c)
 		cancel()
 		_ = ws.CloseNow()
@@ -243,7 +284,11 @@ func (c *streamConn) watchSession(req streamRequest) {
 		return
 	}
 	if !c.g.machineAllowed(ref.Machine) {
-		c.send(streamMessage{Type: "error", Session: req.Session, Message: "machine " + ref.Machine + " is not allowed"})
+		c.send(streamMessage{Type: "error", Session: req.Session, StatusCode: http.StatusForbidden, Message: "machine " + ref.Machine + " is not allowed"})
+		return
+	}
+	if req.TurnID != "" && !turnresult.ValidID(req.TurnID) {
+		c.send(streamMessage{Type: streamproto.TypeError, Session: req.Session, Message: "invalid result turn"})
 		return
 	}
 	view := session.View(req.View)
@@ -257,9 +302,7 @@ func (c *streamConn) watchSession(req streamRequest) {
 	if tail <= 0 {
 		tail = streamDefaultTail
 	}
-	if tail > streamMaxTail {
-		tail = streamMaxTail
-	}
+	tail = min(tail, streamproto.MaxWatchTail)
 	// The default view joins results into calls shown earlier, which a page
 	// starting at a cursor cannot do. A resumed default view starts over.
 	if view == session.ViewDefault && req.After > 0 {
@@ -268,21 +311,30 @@ func (c *streamConn) watchSession(req streamRequest) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	deltas := req.Deltas && (c.token.Machine == "" || c.token.Machine == ref.Machine)
 	if existing, ok := c.watches[req.Session]; ok {
-		if !req.Reset && existing.view == view && existing.resume == req.After && existing.initialized {
+		if !req.Reset && existing.view == view && existing.resume == req.After && existing.deltas == deltas && existing.tail == tail && existing.resultTurn == req.TurnID {
 			return
+		}
+		if existing.deltas != deltas {
+			c.g.live.watch(ref, deltas)
 		}
 	} else if len(c.watches) >= streamMaxWatches {
 		c.send(streamMessage{Type: "error", Session: req.Session, Message: "too many subscriptions"})
 		return
+	} else if deltas {
+		c.g.live.watch(ref, true)
 	}
 	c.watches[req.Session] = &streamWatch{
-		key: req.Session, ref: ref, view: view, tail: tail, resume: req.After,
+		key: req.Session, ref: ref, resultTurn: req.TurnID, view: view, tail: tail, resume: req.After, deltas: deltas,
 	}
 }
 
 func (c *streamConn) unwatch(sessionKey string) {
 	c.mu.Lock()
+	if watch := c.watches[sessionKey]; watch != nil && watch.deltas {
+		c.g.live.watch(watch.ref, false)
+	}
 	delete(c.watches, sessionKey)
 	c.mu.Unlock()
 }
@@ -296,6 +348,8 @@ func (c *streamConn) pushLoop() {
 			return
 		case <-c.wake:
 			c.refresh()
+		case <-c.draftWake:
+			c.refreshDrafts()
 		}
 	}
 }
@@ -328,16 +382,62 @@ func (c *streamConn) refresh() {
 			if !c.current(w) {
 				continue
 			}
+			code := 0
 			if streamGone(err) {
 				c.removeWatch(w)
+				code = http.StatusNotFound
 			}
-			c.send(streamMessage{Type: "error", Session: w.key, Message: err.Error()})
+			c.send(streamMessage{Type: "error", Session: w.key, StatusCode: code, Message: err.Error()})
 			continue
 		}
 		if changed && c.current(w) {
+			if msg.Reset {
+				w.drafts = nil
+				w.resultState = nil
+			}
 			c.send(msg)
 		}
+		if c.current(w) {
+			c.refreshTurnResults(w)
+		}
 	}
+	c.refreshDrafts()
+}
+
+func (c *streamConn) refreshDrafts() {
+	c.mu.Lock()
+	watches := make([]*streamWatch, 0, len(c.watches))
+	for _, watch := range c.watches {
+		if watch.deltas && watch.initialized {
+			watches = append(watches, watch)
+		}
+	}
+	c.mu.Unlock()
+	for _, watch := range watches {
+		var visible []engine.Event
+		for _, draft := range c.g.live.snapshot(watch.ref) {
+			if draft.Type == engine.TypeThinkingDelta && watch.view != session.ViewFull {
+				continue
+			}
+			complete := slices.ContainsFunc(watch.raw, func(event engine.Event) bool {
+				return event.StreamID == draft.StreamID && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking)
+			})
+			if !complete {
+				visible = append(visible, draft)
+			}
+		}
+		if !reflect.DeepEqual(watch.drafts, visible) && c.current(watch) {
+			watch.drafts = visible
+			c.send(streamMessage{Type: streamproto.TypeDrafts, Session: watch.key, View: wireView(watch.view), Events: visible})
+		}
+	}
+}
+
+func wireView(view session.View) string {
+	if view == session.ViewDefault {
+		return "default"
+	}
+	return string(view)
 }
 
 func (c *streamConn) current(w *streamWatch) bool {
@@ -350,6 +450,9 @@ func (c *streamConn) removeWatch(w *streamWatch) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.watches[w.key] == w {
+		if w.deltas {
+			c.g.live.watch(w.ref, false)
+		}
 		delete(c.watches, w.key)
 	}
 }
@@ -392,7 +495,10 @@ func (g *Gateway) refreshStreamList(ctx context.Context, l *streamList) (streamM
 func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (streamMessage, bool, error) {
 	p := fleet.ReadParams{Ref: w.ref, Raw: true, SkipCanonical: true}
 	resumed := false
+	revised := w.revised.Swap(false)
 	switch {
+	case revised:
+		p.Tail = w.tail
 	case w.initialized:
 		p.After = w.next
 	case w.resume > 0:
@@ -405,7 +511,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 		return streamMessage{}, false, err
 	}
 
-	reset := !w.initialized
+	reset := revised || !w.initialized
 	if reset {
 		w.raw = nil
 	} else if resetsTranscript(w.raw, page.Events) {
@@ -424,7 +530,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 
 	w.raw = engine.Canonicalize(append(w.raw, page.Events...))
 	shown := session.Project(store.Transcript{Events: w.raw}, w.view).Events
-	msg := streamMessage{Type: "transcript", Session: w.key, Status: page.Status, Next: page.Next}
+	msg := streamMessage{Type: "transcript", Session: w.key, Status: page.Status, Next: page.Next, View: wireView(w.view)}
 
 	switch {
 	case reset && resumed:
@@ -433,6 +539,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 		msg.Events = shown
 	case reset:
 		msg.Reset = true
+		msg.HasEarlier = &page.HasEarlier
 		msg.Events = shown
 	case len(shown) >= len(w.shown):
 		// A tool result can change the call entry that was already sent.

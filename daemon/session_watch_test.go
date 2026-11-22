@@ -174,8 +174,11 @@ func TestFleetAgentSkillsRetainRemoteCopies(t *testing.T) {
 	remote := &fakeFleetRemote{machine: store.MachineInfo{
 		CLIs:   []store.CLI{{CLI: "codex", Name: "Codex", Installed: true}},
 		Skills: map[string][]store.Skill{"codex": skills},
-	}}
+	}, machines: []store.MachineStatus{{Machine: "cloud"}}}
 	f, _ := newTestFleet(t, remote)
+	if err := f.refreshInventory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	agents, err := f.Agents(context.Background(), "cloud")
 	if err != nil || len(agents) != 1 || len(agents[0].Skills) != 1 || agents[0].Skills[0] != skills[0] {
 		t.Fatalf("skills: %+v, %v", agents, err)

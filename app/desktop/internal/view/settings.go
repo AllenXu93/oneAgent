@@ -20,9 +20,10 @@ import (
 // settingsState is the settings page's own data. It belongs to the window, so
 // opening settings does not change the collection the sidebar is reading.
 type settingsState struct {
-	tab     int
-	loading bool
-	err     string
+	tab           int
+	loading       bool
+	reloadPending bool
+	err           string
 
 	workspaces []source.Workspace
 	wsName     string
@@ -91,12 +92,14 @@ func (a *App) openSettings() {
 	a.loadRemoteSettings()
 }
 
-// reloadSettings reads the workspaces, machines and agent catalogs. Machine
-// catalogs come from each machine, so a slow or offline one only affects its
-// own section.
+// reloadSettings publishes machines before loading their individual catalogs.
 func (a *App) reloadSettings() {
 	s := a.settings
 	if s == nil {
+		return
+	}
+	if s.loading {
+		s.reloadPending = true
 		return
 	}
 	s.loading = true
@@ -106,29 +109,74 @@ func (a *App) reloadSettings() {
 		ctx := context.Background()
 		ws, wsErr := a.src.Workspaces(ctx)
 		machines, mErr := a.src.Machines(ctx)
-		agents := map[string][]source.EngineInfo{}
-		agentErrs := map[string]string{}
-		for _, m := range machines {
-			list, err := a.src.Agents(ctx, m.Name)
-			if err != nil {
-				agentErrs[m.Name] = err.Error()
-				continue
-			}
-			agents[m.Name] = list
-		}
 		a.onMain(func() {
 			if a.settings != s {
 				return
 			}
-			s.loading = false
 			switch {
 			case wsErr != nil:
 				s.err = "读取工作空间失败: " + wsErr.Error()
 			case mErr != nil:
 				s.err = "读取机器失败: " + mErr.Error()
 			}
-			s.workspaces, s.machines = ws, machines
-			s.agents, s.agentErrs = agents, agentErrs
+			if wsErr == nil {
+				s.workspaces = ws
+			}
+			if mErr == nil {
+				s.machines = machines
+				live := make(map[string]bool, len(machines))
+				for _, machine := range machines {
+					live[machine.Name] = true
+				}
+				for name := range s.agents {
+					if !live[name] {
+						delete(s.agents, name)
+						delete(s.agentErrs, name)
+					}
+				}
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+		type catalogResult struct {
+			name string
+			list []source.EngineInfo
+			err  error
+		}
+		results := make(chan catalogResult, len(machines))
+		for _, machine := range machines {
+			go func() {
+				list, err := a.src.Agents(ctx, machine.Name)
+				results <- catalogResult{machine.Name, list, err}
+			}()
+		}
+		for range machines {
+			result := <-results
+			a.onMain(func() {
+				if a.settings != s {
+					return
+				}
+				if result.err != nil {
+					s.agentErrs[result.name] = result.err.Error()
+				} else {
+					delete(s.agentErrs, result.name)
+					s.agents[result.name] = result.list
+				}
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			})
+		}
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			s.loading = false
+			if s.reloadPending {
+				s.reloadPending = false
+				a.reloadSettings()
+			}
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -254,6 +302,9 @@ func (a *App) saveRemoteSettings() {
 	go func() {
 		st, err := src.SetRemoteSettings(context.Background(), change)
 		a.onMain(func() {
+			if err == nil {
+				a.clearTurnResults()
+			}
 			if a.settings != s {
 				return
 			}
@@ -854,7 +905,11 @@ func (a *App) settingsMachines(c *ui.Context) {
 			}
 			ui.Row(c).Width(6).Height(6).Radius(3).Background(dot)
 			ui.Text(c, label).FontSize(10.5).TextColor(dot)
-			ui.Text(c, "更新于 "+relative(m.Updated)).FontSize(10.5).TextColor(t.TextMuted)
+			if !m.LastSeen.IsZero() {
+				ui.Text(c, "最近心跳 "+relative(m.LastSeen)).FontSize(10.5).TextColor(t.TextMuted)
+			} else if !m.Updated.IsZero() {
+				ui.Text(c, "更新于 "+relative(m.Updated)).FontSize(10.5).TextColor(t.TextMuted)
+			}
 		})
 	}
 }

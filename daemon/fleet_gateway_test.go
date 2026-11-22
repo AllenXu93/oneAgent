@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -205,5 +206,49 @@ func TestDiffFleetRows(t *testing.T) {
 	upsert, removed = diffFleetRows(indexFleetRows([]FleetRow{a}), []FleetRow{a})
 	if len(upsert) != 0 || len(removed) != 0 {
 		t.Fatalf("unchanged rows must not be sent: upsert=%+v removed=%+v", upsert, removed)
+	}
+}
+
+func TestRemoteHistoryCanExceedGatewayWatchLimit(t *testing.T) {
+	events := make([]engine.Event, streamproto.MaxWatchTail+2)
+	for i := range events {
+		events[i] = engine.Event{Type: engine.TypeAssistant, Text: "reply"}
+	}
+	events[0] = engine.Event{Type: engine.TypeUser, Text: "first message"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("tail") != "6401" || r.URL.Query().Get("skip_canonical") != "true" {
+			t.Errorf("expected an expanded raw HTTP window, got %s", r.URL)
+			http.Error(w, "invalid query", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(store.Transcript{Status: store.StatusCompleted, Next: 9000, Events: events})
+	}))
+	defer srv.Close()
+	client, err := gatewayclient.Open(gatewayclient.Options{URL: srv.URL, Token: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := newTestFleet(t, client)
+	ref := store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "long-thread"}
+	earlier := true
+	f.gwWatches[ref.String()] = &remoteWatch{
+		tail: streamproto.MaxWatchTail, ready: true, earlier: &earlier, status: store.StatusCompleted,
+		next: 9000, raw: events[2:], subs: map[chan struct{}]struct{}{},
+	}
+	key := "r:" + ref.String()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var page ConversationUpdate
+	err = f.followRemote(ctx, ConversationFollow{
+		ConversationRead: ConversationRead{ID: key, Tail: 6400, Raw: true}, UntilIdle: true,
+	}, fleetRoute{machine: ref.Machine, engine: ref.Engine, native: ref.NativeID}, func(update ConversationUpdate) error {
+		page = update
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Reset || page.HasEarlier || len(page.Events) != len(events) || page.Events[0].Text != "first message" {
+		t.Fatalf("expanded window: reset %t, has earlier %t, %d events", page.Reset, page.HasEarlier, len(page.Events))
 	}
 }

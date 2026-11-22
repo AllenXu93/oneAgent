@@ -300,6 +300,18 @@ func readSession(root, id string) (Session, error) {
 
 // update serializes read-modify-write between the CLI and the worker.
 func update(root, id string, change func(*Session) error) (Session, error) {
+	return writeMetadata(root, id, func(s *Session) (bool, error) {
+		if err := change(s); err != nil {
+			return false, err
+		}
+		s.Updated = time.Now().UTC()
+		return true, nil
+	})
+}
+
+// writeMetadata coordinates every metadata mutation, including preferences that
+// do not advance the session's conversation activity time.
+func writeMetadata(root, id string, change func(*Session) (bool, error)) (Session, error) {
 	var session Session
 	dir, err := sessionDir(root, id)
 	if err != nil {
@@ -316,15 +328,16 @@ func update(root, id string, change func(*Session) error) (Session, error) {
 	if session, err = readSession(root, id); err != nil {
 		return session, err
 	}
-	if err = change(&session); err != nil {
+	changed, err := change(&session)
+	if err != nil || !changed {
 		return session, err
 	}
-	session.Updated = time.Now().UTC()
 	return session, writeSession(root, session)
 }
 
 type message struct {
-	Type string `json:"type"` // input, stop, cancel
+	Type          string `json:"type"` // input, stop, cancel
+	DraftSnapshot bool   `json:"draft_snapshot,omitempty"`
 	// Queue says the input must not join the running turn: it asks for another model
 	// or effort, or brings something only a later turn can have.
 	Queue bool `json:"queue,omitempty"`

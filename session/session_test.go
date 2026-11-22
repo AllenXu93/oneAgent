@@ -956,3 +956,56 @@ func TestForkIgnoresItsSourcesID(t *testing.T) {
 		t.Fatalf("plain session: %q", plain.NativeID)
 	}
 }
+
+func TestArchivePreservesConcurrentWorkerState(t *testing.T) {
+	h := newHarness(t)
+	s := Session{Engine: "claude"}
+	if err := createSession(h.state, &s); err != nil {
+		t.Fatal(err)
+	}
+	locked, release := make(chan struct{}), make(chan struct{})
+	worker := make(chan error, 1)
+	go func() {
+		_, err := update(h.state, s.ID, func(current *Session) error {
+			close(locked)
+			<-release
+			current.Title = "updated by worker"
+			return nil
+		})
+		worker <- err
+	}()
+	select {
+	case <-locked:
+	case err := <-worker:
+		t.Fatalf("worker did not acquire the lock: %v", err)
+	}
+	archived := make(chan error, 1)
+	go func() {
+		_, err := h.manager.Archive(context.Background(), s.ID, true)
+		archived <- err
+	}()
+	finishedEarly := false
+	select {
+	case err := <-archived:
+		finishedEarly = true
+		t.Errorf("archive ignored the metadata lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-worker; err != nil {
+		t.Fatal(err)
+	}
+	if !finishedEarly {
+		if err := <-archived; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := readSession(h.state, s.ID)
+	if err != nil || !got.Archived || got.Title != "updated by worker" {
+		t.Fatalf("concurrent metadata: %+v, %v", got, err)
+	}
+	restored, err := h.manager.Archive(context.Background(), s.ID, false)
+	if err != nil || restored.Archived || !restored.Updated.Equal(got.Updated) {
+		t.Fatalf("archive changed activity time: %+v, %v", restored, err)
+	}
+}

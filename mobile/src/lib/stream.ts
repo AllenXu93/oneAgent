@@ -3,6 +3,7 @@ import { AppState, type AppStateStatus } from 'react-native'
 
 import type { Session, Transcript, TranscriptEvent, TranscriptView } from './api'
 import { refOf } from './api'
+import type { TurnResultUpdate } from './results'
 
 // The gateway's push protocol. A connection asks for the session list and for
 // the conversations it shows, then receives only what changed. Each transcript
@@ -15,13 +16,15 @@ export interface StreamUpdate {
 }
 
 export interface StreamMessage {
-  type: 'sessions' | 'transcript' | 'error'
+  type: 'sessions' | 'transcript' | 'drafts' | 'turn_results' | 'error'
   session?: string
+  view?: TranscriptView
   status?: string
   events?: TranscriptEvent[]
   /** Replace the transcript with events instead of appending them. */
   reset?: boolean
   updates?: StreamUpdate[]
+  results?: TurnResultUpdate[]
   next_cursor?: number
   upsert?: Session[]
   removed?: string[]
@@ -29,6 +32,7 @@ export interface StreamMessage {
   /** A full list: replace the rows instead of patching them. */
   full?: boolean
   message?: string
+  status_code?: number
 }
 
 export type StreamCommand =
@@ -42,6 +46,9 @@ export type StreamCommand =
       tail?: number
       /** Rebuild the server's window; used after a reload over HTTP. */
       reset?: boolean
+      deltas?: boolean
+      /** Keep the notification target's result live even after newer turns. */
+      turn_id?: string
     }
   | { op: 'unwatch'; session: string }
 
@@ -183,11 +190,13 @@ export function useGatewayStream(
       }
       sendRef.current = send
       socket.onopen = () => {
+        if (stopped || socketRef.current !== socket) return
         attempts = 0
         setConnected(true)
         openRef.current?.(send)
       }
       socket.onmessage = (event) => {
+        if (stopped || socketRef.current !== socket) return
         if (typeof event.data !== 'string') return
         try {
           messageRef.current(JSON.parse(event.data) as StreamMessage)

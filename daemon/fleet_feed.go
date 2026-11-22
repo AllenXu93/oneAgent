@@ -31,13 +31,14 @@ const fleetFeedEvery = time.Second
 // no longer match. Status is the feed's line for the window's footer and Error
 // says why the source is missing rows.
 type FleetFeedMessage struct {
-	Source  string     `json:"source"`
-	Full    bool       `json:"full,omitempty"`
-	Rows    []FleetRow `json:"rows,omitempty"`
-	Upsert  []FleetRow `json:"upsert,omitempty"`
-	Removed []string   `json:"removed,omitempty"`
-	Status  string     `json:"status,omitempty"`
-	Error   string     `json:"error,omitempty"`
+	Source           string     `json:"source"`
+	Full             bool       `json:"full,omitempty"`
+	Rows             []FleetRow `json:"rows,omitempty"`
+	Upsert           []FleetRow `json:"upsert,omitempty"`
+	Removed          []string   `json:"removed,omitempty"`
+	Status           string     `json:"status,omitempty"`
+	Error            string     `json:"error,omitempty"`
+	InventoryChanged bool       `json:"inventory_changed,omitempty"`
 }
 
 // wakeFeed coalesces change notices for the connections following a feed. A
@@ -134,21 +135,25 @@ func (f *Fleet) followRemoteRows(ctx context.Context, send func(FleetFeedMessage
 	defer fallback.Stop()
 	var last map[string]FleetRow
 	lastStatus, lastErr := "", ""
+	lastInventory := f.inventoryVersion.Load()
 	first := true
 	for {
 		rows, status, errText := f.remoteFeedRows()
 		msg := FleetFeedMessage{Source: FleetSourceRemote, Status: status, Error: errText}
+		inventory := f.inventoryVersion.Load()
+		msg.InventoryChanged = inventory != lastInventory
 		if first {
 			msg.Full, msg.Rows = true, rows
 		} else {
 			msg.Upsert, msg.Removed = diffFleetRows(last, rows)
 		}
-		if first || status != lastStatus || errText != lastErr || len(msg.Upsert) > 0 || len(msg.Removed) > 0 {
+		if first || msg.InventoryChanged || status != lastStatus || errText != lastErr || len(msg.Upsert) > 0 || len(msg.Removed) > 0 {
 			if err := send(msg); err != nil {
 				return err
 			}
 		}
 		last, lastStatus, lastErr, first = indexFleetRows(rows), status, errText, false
+		lastInventory = inventory
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

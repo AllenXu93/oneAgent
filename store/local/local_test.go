@@ -659,3 +659,28 @@ func TestProjectMetadataRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// A scan of a native file survives a restart, so a long session is not parsed
+// from the beginning again every time the daemon starts.
+func TestConversationMediaRoundTrip(t *testing.T) {
+	s := open(t)
+	const ref = "codex:thread"
+	if _, _, found, err := s.LoadConversationMedia(ctx, ref); err != nil || found {
+		t.Fatalf("empty store = found %t, %v", found, err)
+	}
+	text := map[[2]int64]string{{3, 0}: "![a](a.png)", {7, 2}: "![b](b.png)"}
+	if err := s.SaveConversationMedia(ctx, ref, 42, text); err != nil {
+		t.Fatal(err)
+	}
+	scanned, loaded, found, err := s.LoadConversationMedia(ctx, ref)
+	if err != nil || !found || scanned != 42 || len(loaded) != 2 || loaded[[2]int64{7, 2}] != "![b](b.png)" {
+		t.Fatalf("round trip = %d %+v %t %v", scanned, loaded, found, err)
+	}
+	text[[2]int64{9, 1}] = "![c](c.png)"
+	if err = s.SaveConversationMedia(ctx, ref, 60, text); err != nil {
+		t.Fatal(err)
+	}
+	if scanned, loaded, _, err = s.LoadConversationMedia(ctx, ref); err != nil || scanned != 60 || len(loaded) != 3 {
+		t.Fatalf("replace = %d %+v %v", scanned, loaded, err)
+	}
+}

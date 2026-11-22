@@ -100,7 +100,7 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	top, children := agentRoots(sessions)
 	var projects []*Node
 	if mode != ByRemote {
-		projects, top = projectNodes(top)
+		projects, top = projectNodes(top, mode == ByActivity || mode == ByWorkspace)
 	}
 	var roots []*Node
 	switch mode {
@@ -170,7 +170,7 @@ func byMachine(sessions []model.Session) []*Node {
 	slices.Sort(names)
 	roots := make([]*Node, 0, len(names))
 	for _, name := range names {
-		projects, unassigned := projectNodes(groups[name])
+		projects, unassigned := projectNodes(groups[name], false)
 		children := byDirectoryWithProjects(unassigned, projects)
 		addDepth(children, 1)
 		n := &Node{

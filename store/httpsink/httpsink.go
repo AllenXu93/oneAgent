@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // Options configures a Sink. URL is the gateway's base address, such as
@@ -121,9 +121,14 @@ func (s *Sink) Claim(ctx context.Context, machine string) (int64, []byte, error)
 }
 
 func (s *Sink) Finish(ctx context.Context, id int64, output, failure string) error {
-	return s.post(ctx, fmt.Sprintf("/v1/ingest/commands/%d/finish", id), map[string]string{
+	err := s.post(ctx, fmt.Sprintf("/v1/ingest/commands/%d/finish", id), map[string]string{
 		"machine": s.machine, "output": output, "failure": failure,
 	}, nil)
+	var failureResponse *requestError
+	if errors.As(err, &failureResponse) && failureResponse.Status == http.StatusNotFound {
+		return store.ErrTransientResultGone
+	}
+	return err
 }
 
 // requestError is a non-2xx response. The body's message is kept for the log.
@@ -152,7 +157,7 @@ func (s *Sink) post(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, readErr := turnresult.ReadBounded(resp.Body, 12<<20)
 	if resp.StatusCode/100 != 2 {
 		message := strings.TrimSpace(string(data))
 		var envelope struct {

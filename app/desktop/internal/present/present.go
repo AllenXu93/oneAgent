@@ -57,13 +57,14 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 
 		switch engine.NormalizeType(e.Type) {
 		case engine.TypeUser:
-			if strings.TrimSpace(e.Text) == "" {
+			if strings.TrimSpace(e.Text) == "" && len(e.Parts) == 0 {
 				continue
 			}
 			t.Blocks = append(t.Blocks, &model.Block{
 				Kind:     model.BlockUser,
 				Time:     e.Time,
 				Text:     e.Text,
+				Parts:    e.Parts,
 				NativeID: e.NativeMessageID,
 			})
 
@@ -71,19 +72,21 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 			if e.StreamID != "" {
 				if b := streams[e.StreamID]; b != nil {
 					b.Text, b.Streaming, b.Time = e.Text, false, e.Time
+					b.Parts = e.Parts
 					if e.NativeMessageID != "" {
 						b.NativeID = e.NativeMessageID
 					}
 					continue
 				}
 			}
-			if strings.TrimSpace(e.Text) == "" {
+			if strings.TrimSpace(e.Text) == "" && len(e.Parts) == 0 {
 				continue
 			}
 			b := &model.Block{
 				Kind:     model.BlockAssistant,
 				Time:     e.Time,
 				Text:     e.Text,
+				Parts:    e.Parts,
 				NativeID: e.NativeMessageID,
 			}
 			t.Blocks = append(t.Blocks, b)
@@ -297,6 +300,7 @@ func tool(e engine.Event) *model.Tool {
 
 func applyResult(t *model.Tool, e engine.Event) {
 	t.Output = e.Output
+	t.OutputParts = e.Parts
 	t.OutputBytes = e.OutputBytes
 	if t.OutputBytes == 0 {
 		t.OutputBytes = len(e.Output)

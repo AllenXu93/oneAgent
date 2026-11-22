@@ -149,8 +149,8 @@ func TestReadTailFetchesLittle(t *testing.T) {
 		last  string
 		count int
 	}{
-		{"raw", ReadParams{Ref: ref, Tail: 5, Raw: true}, 5, "hm", 5},
-		{"full", ReadParams{Ref: ref, Tail: 5, View: session.ViewFull}, 5, "hm", 5},
+		{"raw", ReadParams{Ref: ref, Tail: 5, Raw: true}, 6, "hm", 5},
+		{"full", ReadParams{Ref: ref, Tail: 5, View: session.ViewFull}, 6, "hm", 5},
 		{"chat", ReadParams{Ref: ref, Tail: 5, View: session.ViewChat}, 5 * chatOverfetch, "reply 1900", 5},
 		{"chat larger than the session", ReadParams{Ref: ref, Tail: 500, View: session.ViewChat}, 500 * chatOverfetch, "reply 1900", 20},
 	} {
@@ -162,6 +162,9 @@ func TestReadTailFetchesLittle(t *testing.T) {
 			}
 			if len(got.Events) != tc.count || got.Events[len(got.Events)-1].Text != tc.last {
 				t.Fatalf("%d events, last %+v", len(got.Events), got.Events[len(got.Events)-1])
+			}
+			if (tc.name == "raw" || tc.name == "full") && !got.HasEarlier {
+				t.Fatal("bounded window omitted older events without reporting it")
 			}
 			if got.Next != whole.Next {
 				t.Fatalf("next = %d, want %d", got.Next, whole.Next)

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/clis"
@@ -59,7 +60,8 @@ type Fleet struct {
 	remoteCA    string
 	// remoteGen changes whenever remote mode is reconfigured, so a fetch that
 	// was already in flight does not repopulate rows for the old server.
-	remoteGen int
+	remoteGen      int
+	remoteRejected bool
 	// remoteSaveMu serializes saves from the settings page.
 	remoteSaveMu sync.Mutex
 	// gwWake wakes watchGateway when remote mode or its server changed.
@@ -71,6 +73,13 @@ type Fleet struct {
 	mu     sync.RWMutex
 	routes map[string]fleetRoute
 	rows   map[string]store.Session
+
+	// localMu shares one build of the local rows between the windows and the
+	// one-shot list for localRowsTTL.
+	localMu    sync.Mutex
+	localAt    time.Time
+	localBuild []store.Session
+	localErr   error
 
 	// The gateway can be slow or unreachable, and a local list must not wait
 	// for it. Remote rows are cached from the last successful fetch and
@@ -84,7 +93,8 @@ type Fleet struct {
 	// The gateway's workspaces come from the same refresh as its rows. A client
 	// that only reads local sessions has none, and keeps grouping by the IDs the
 	// machines' registries give.
-	remoteGroups []store.WorkspaceGroup
+	remoteGroups     []store.WorkspaceGroup
+	inventoryVersion atomic.Uint64
 
 	// A remote conversation is downloaded once and then read by its cursor, so
 	// an open conversation does not fetch its whole history every poll. The
@@ -102,11 +112,12 @@ type Fleet struct {
 
 	// gwConn is the one push connection to the gateway, shared by the remote
 	// feed and the open remote transcripts. gwConn is nil while it reconnects.
-	gwMu      sync.Mutex
-	gwConn    *gatewayclient.Stream
-	gwDown    error
-	gwWatchMu sync.Mutex
-	gwWatches map[string]*remoteWatch
+	gwMu          sync.Mutex
+	gwConn        *gatewayclient.Stream
+	gwDown        error
+	gwWatchMu     sync.Mutex
+	gwWatchSendMu sync.Mutex
+	gwWatches     map[string]*remoteWatch
 }
 
 // remoteTranscriptLimit bounds the transcripts kept in memory. A window reads
@@ -198,6 +209,7 @@ type FleetMachine struct {
 	Online   bool      `json:"online"`
 	Sessions int       `json:"sessions"`
 	Updated  time.Time `json:"updated,omitempty"`
+	LastSeen time.Time `json:"last_seen,omitzero"`
 }
 
 // FleetNewSession is the first message of a new conversation. Machine empty
@@ -209,18 +221,20 @@ type FleetNewSession struct {
 	Workspace string   `json:"workspace,omitempty"`
 	Text      string   `json:"text"`
 	Images    []string `json:"images,omitempty"`
+	RequestID string   `json:"request_id,omitempty"`
 	Model     string   `json:"model,omitempty"`
 	Effort    string   `json:"effort,omitempty"`
 }
 
 // FleetSend is one message to an existing conversation.
 type FleetSend struct {
-	Key    string   `json:"key"`
-	Text   string   `json:"text"`
-	Images []string `json:"images,omitempty"`
-	Model  string   `json:"model,omitempty"`
-	Effort string   `json:"effort,omitempty"`
-	Queue  bool     `json:"queue,omitempty"`
+	Key       string   `json:"key"`
+	Text      string   `json:"text"`
+	Images    []string `json:"images,omitempty"`
+	RequestID string   `json:"request_id,omitempty"`
+	Model     string   `json:"model,omitempty"`
+	Effort    string   `json:"effort,omitempty"`
+	Queue     bool     `json:"queue,omitempty"`
 }
 
 // FleetSendResult names the key that now carries the turn and how it was
@@ -285,6 +299,7 @@ func newFleet(cfg config.Config, cfgPath string, manager *session.Manager, db *l
 			f.remote = client
 		}
 	}
+	f.restoreRemoteCache()
 	return f
 }
 
@@ -300,7 +315,7 @@ func (f *Fleet) List(ctx context.Context) (FleetList, error) {
 	out, routes, stored := f.fleetRowsFrom(rows, f.workspacesByKey())
 
 	var remoteErr error
-	if f.remoteClient() != nil {
+	if f.remoteConfigured() {
 		remote, cachedErr := f.cachedRemote()
 		remoteErr = cachedErr
 		f.startRemoteRefresh()
@@ -344,10 +359,29 @@ func (f *Fleet) List(ctx context.Context) (FleetList, error) {
 	return FleetList{Rows: out, Status: f.status(remoteErr), RemoteError: errText}, nil
 }
 
+// localRowsTTL is how long one build of this machine's rows serves every
+// window and the one-shot list. Every managed session's metadata file is read
+// to build them, and a window's feed asks once a second: without sharing one
+// build, each open window multiplied that work and the daemon spent its time
+// listing instead of serving transcripts.
+const localRowsTTL = time.Second
+
 // localRows reads this machine's managed and collected sessions, archived
 // ones included, and puts the names and statuses a window shows on them. Both
 // the one-shot list and the local feed build from it.
 func (f *Fleet) localRows(ctx context.Context) ([]store.Session, error) {
+	f.localMu.Lock()
+	defer f.localMu.Unlock()
+	if !f.localAt.IsZero() && time.Since(f.localAt) < localRowsTTL {
+		return f.localBuild, f.localErr
+	}
+	rows, err := f.buildLocalRows(ctx)
+	f.localAt = time.Now()
+	f.localBuild, f.localErr = rows, err
+	return rows, err
+}
+
+func (f *Fleet) buildLocalRows(ctx context.Context) ([]store.Session, error) {
 	opts := session.ListOptions{SkipWorkspaceResolution: true}
 	rows, _, err := f.manager.ListMerged(ctx, f.db, opts)
 	if err != nil {
@@ -373,17 +407,58 @@ func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[string]store.Work
 	out := make([]FleetRow, 0, len(rows))
 	routes := make(map[string]fleetRoute, len(rows))
 	stored := make(map[string]store.Session, len(rows))
+	paths := f.workspacePaths()
 	for _, row := range rows {
 		key, route := fleetKey(row, f.cfg.Machine)
 		item := FleetRow{Key: key, Session: row}
 		if group, ok := groups[row.WorkspaceID]; ok {
 			item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
+		} else if member, ok := workspaceUnder(paths[row.Machine], row.CWD); ok {
+			// A row uploaded before its machine reported its registry names no
+			// workspace. The server knows which directory on that machine is one,
+			// so the row still groups instead of falling into a directory.
+			item.Session.Workspace, item.Session.WorkspaceID = member.Name, member.Key
+			if group, found := groups[member.Key]; found {
+				item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
+			}
 		}
 		out = append(out, item)
 		routes[key] = route
 		stored[key] = row
 	}
 	return out, routes, stored
+}
+
+// workspacePaths lists the server's machine workspaces by machine, the deepest
+// directory first, so a row whose upload named no workspace can still be placed.
+func (f *Fleet) workspacePaths() map[string][]store.WorkspaceRef {
+	f.remoteMu.RLock()
+	groups := f.remoteGroups
+	f.remoteMu.RUnlock()
+	out := map[string][]store.WorkspaceRef{}
+	for _, group := range groups {
+		for _, member := range group.Members {
+			if member.Machine != "" && member.Path != "" {
+				out[member.Machine] = append(out[member.Machine], member)
+			}
+		}
+	}
+	for _, members := range out {
+		slices.SortStableFunc(members, func(a, b store.WorkspaceRef) int {
+			return len(b.Path) - len(a.Path)
+		})
+	}
+	return out
+}
+
+// workspaceUnder returns the member whose directory holds cwd.
+func workspaceUnder(members []store.WorkspaceRef, cwd string) (store.WorkspaceRef, bool) {
+	for _, member := range members {
+		if store.UnderDir(cwd, member.Path) {
+			return member, true
+		}
+	}
+	return store.WorkspaceRef{}, false
 }
 
 // rememberFleetRows records where fresh keys point, so a read or control call
@@ -415,6 +490,9 @@ func (f *Fleet) cachedRemote() ([]store.Session, error) {
 // flight. The first list therefore returns local rows at once and the other
 // machines appear on the next poll.
 func (f *Fleet) startRemoteRefresh() {
+	if f.gatewayConnected() {
+		return
+	}
 	f.remoteMu.Lock()
 	if f.remoteSyncing || (!f.remoteAt.IsZero() && time.Since(f.remoteAt) < remoteRefreshEvery) {
 		f.remoteMu.Unlock()
@@ -446,15 +524,20 @@ func (f *Fleet) refreshRemote() {
 		archived, _, err = backend.List(ctx, store.SessionQuery{Archived: true})
 		rows = append(rows, archived...)
 	}
+	if f.rejectRemoteCache(ctx, gen, err) {
+		return
+	}
+	if err == nil {
+		f.authorizeRemoteCache(gen)
+	}
 	var groups []store.WorkspaceGroup
 	groupErr := error(nil)
 	if workspace, ok := backend.(workspaceBackend); ok {
 		groups, groupErr = workspace.Workspaces(ctx)
 	}
 	f.remoteCfgMu.RLock()
-	stale := f.remoteGen != gen
-	f.remoteCfgMu.RUnlock()
-	if stale {
+	if f.remoteGen != gen || f.remoteRejected {
+		f.remoteCfgMu.RUnlock()
 		return
 	}
 	f.remoteMu.Lock()
@@ -468,6 +551,13 @@ func (f *Fleet) refreshRemote() {
 	f.remoteListErr = err
 	f.remoteSyncing = false
 	f.remoteMu.Unlock()
+	f.remoteCfgMu.RUnlock()
+	if err == nil {
+		f.saveRemoteCache(ctx, gen, cacheSessions, "", rows, 1)
+	}
+	if groupErr == nil {
+		f.saveRemoteCache(ctx, gen, cacheGroups, "", groups, 1)
+	}
 	// This path is the fallback when the gateway cannot push; the feed still
 	// has to hear that new rows arrived.
 	f.remoteFeed.wake()
@@ -527,12 +617,35 @@ func (f *Fleet) status(remoteErr error) string {
 // same unified transcript the daemon has always served; a remote one is read
 // from its machine's gateway.
 func (f *Fleet) Read(ctx context.Context, key string) (store.Transcript, error) {
+	return f.ReadWindow(ctx, key, 0, false)
+}
+
+func (f *Fleet) ReadWindow(ctx context.Context, key string, tail int, cached bool) (store.Transcript, error) {
+	if tail < 0 {
+		return store.Transcript{}, errors.New("无效的历史窗口")
+	}
 	r, ok := f.readRoute(ctx, key)
 	if !ok {
 		return store.Transcript{}, fmt.Errorf("未知 session %s", key)
 	}
 	if r.kind != fleetRemote {
-		return f.conversations.Read(ctx, ConversationRead{ID: key, Raw: true})
+		p := ConversationRead{ID: key, Raw: true, Tail: tail}
+		if cached {
+			return f.conversations.cachedWindow(ctx, p)
+		}
+		return f.conversations.Read(ctx, p)
+	}
+	if cached {
+		var window store.Transcript
+		f.loadRemoteCache(ctx, cacheHistory, key, &window)
+		if tail > 0 && len(window.Events) > tail {
+			window.Events = window.Events[len(window.Events)-tail:]
+			window.HasEarlier = true
+		}
+		return window, nil
+	}
+	if tail > 0 {
+		return f.fetchRemoteWindow(ctx, key, r, tail)
 	}
 	if f.remoteClient() == nil {
 		return store.Transcript{}, f.remoteUnavailable("读取远端 session")
@@ -632,6 +745,9 @@ func (f *Fleet) readLock(key string) *sync.Mutex {
 // remote one from the gateway's push stream. The window subscribes the
 // conversation it is showing rather than polling it.
 func (f *Fleet) Follow(ctx context.Context, p ConversationFollow, send func(ConversationUpdate) error) error {
+	if p.Tail < 0 {
+		return errors.New("无效的历史窗口")
+	}
 	r, ok := f.readRoute(ctx, p.ID)
 	if ok && r.kind == fleetRemote {
 		return f.followRemote(ctx, p, r, send)
@@ -695,6 +811,19 @@ func (f *Fleet) EnginesFor(ctx context.Context, machine string) ([]FleetEngine, 
 const enginesProbeTimeout = 25 * time.Second
 
 func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
+	if f.db != nil {
+		if info, found, err := f.db.MachineInfo(ctx); err == nil && found {
+			if len(info.CLIs) == 0 {
+				return nil, errors.New("没有找到可用的 agent CLI")
+			}
+			info.Skills = nil
+			out := make([]FleetEngine, 0, len(info.CLIs))
+			for _, cli := range info.CLIs {
+				out = append(out, fleetEngine(cli, info))
+			}
+			return out, nil
+		}
+	}
 	drivers := engine.All()
 	type probed struct {
 		info FleetEngine
@@ -764,54 +893,31 @@ func fleetEngine(cli store.CLI, info store.MachineInfo) FleetEngine {
 // new conversation can start.
 func (f *Fleet) Agents(ctx context.Context, machine string) ([]FleetEngine, error) {
 	if machine == "" || machine == f.cfg.Machine {
-		return f.localAgents(ctx)
-	}
-	client := f.remoteClient()
-	if client == nil {
-		return nil, f.remoteUnavailable("读取机器 " + machine + " 的 agent")
-	}
-	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
-	defer cancel()
-	info, err := client.Machine(rctx, machine)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]FleetEngine, 0, len(info.CLIs))
-	for _, cli := range info.CLIs {
-		out = append(out, fleetEngine(cli, info))
-	}
-	// A machine that has not uploaded its catalog yet is not a failure; the
-	// settings view shows an empty list.
-	return out, nil
-}
-
-// localAgents reports both installed and missing CLIs. The models of a missing
-// one cannot be probed, so the entry carries only its name.
-func (f *Fleet) localAgents(ctx context.Context) ([]FleetEngine, error) {
-	out := make([]FleetEngine, 0, len(engine.All()))
-	for _, driver := range engine.All() {
-		id := driver.ID()
-		bin, err := engine.Binary(driver, "")
+		info, _, err := f.db.MachineInfo(ctx)
 		if err != nil {
-			out = append(out, FleetEngine{ID: id, Name: driver.DisplayName(), Installed: false})
-			continue
+			return nil, err
 		}
-		entry := FleetEngine{
-			ID: id, Name: driver.DisplayName(), Installed: true, Path: bin,
-			Efforts: driver.Capabilities().Efforts,
+		installed := make(map[string]store.CLI, len(info.CLIs))
+		for _, cli := range info.CLIs {
+			installed[cli.CLI] = cli
 		}
-		cctx, cancel := context.WithTimeout(ctx, enginesProbeTimeout)
-		if list, err := clis.Models(cctx, clis.ModelsParams{Name: id, Bin: bin}); err == nil {
-			entry.DefaultModel = list.Default
-			for _, model := range list.Models {
-				if model.ID != "" {
-					entry.Models = append(entry.Models, model.ID)
-				}
+		out := make([]FleetEngine, 0, len(engine.All()))
+		for _, driver := range engine.All() {
+			if cli, ok := installed[driver.ID()]; ok {
+				out = append(out, fleetEngine(cli, info))
+			} else {
+				out = append(out, FleetEngine{ID: driver.ID(), Name: driver.DisplayName()})
 			}
 		}
-		cancel()
-		entry.Skills, _ = clis.Skills(ctx, clis.SkillsParams{Name: id})
-		out = append(out, entry)
+		return out, nil
+	}
+	var catalog cachedCatalog
+	if !f.loadRemoteCache(ctx, cacheCatalog, machine, &catalog) {
+		return nil, nil
+	}
+	out := make([]FleetEngine, 0, len(catalog.Info.CLIs))
+	for _, cli := range catalog.Info.CLIs {
+		out = append(out, fleetEngine(cli, catalog.Info))
 	}
 	return out, nil
 }
@@ -839,25 +945,8 @@ func (f *Fleet) Machines(ctx context.Context) ([]FleetMachine, error) {
 		Name: f.cfg.Machine, Local: true, Online: true,
 		Sessions: counts[f.cfg.Machine], Updated: updated[f.cfg.Machine],
 	}}
-	client := f.remoteClient()
-	if client == nil {
-		return out, nil
-	}
-	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
-	defer cancel()
-	remote, err := client.Machines(rctx)
-	if err != nil {
-		// The rows already name the machines; without heartbeats they are
-		// still worth listing, just not known to be online.
-		for name := range counts {
-			if name == f.cfg.Machine {
-				continue
-			}
-			out = append(out, FleetMachine{Name: name, Sessions: counts[name], Updated: updated[name]})
-		}
-		sortMachines(out)
-		return out, nil
-	}
+	var remote []store.MachineStatus
+	f.loadRemoteCache(ctx, cacheMachines, "", &remote)
 	seen := map[string]bool{f.cfg.Machine: true}
 	for _, m := range remote {
 		if m.Machine == f.cfg.Machine {
@@ -865,7 +954,7 @@ func (f *Fleet) Machines(ctx context.Context) ([]FleetMachine, error) {
 		}
 		seen[m.Machine] = true
 		out = append(out, FleetMachine{
-			Name: m.Machine, Online: m.Online,
+			Name: m.Machine, Online: m.Online && time.Since(m.LastSeen) < store.OfflineAfter, LastSeen: m.LastSeen,
 			Sessions: counts[m.Machine], Updated: updated[m.Machine],
 		})
 	}
@@ -968,7 +1057,7 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	}
 	machine := strings.TrimSpace(req.Machine)
 	remote := machine != "" && machine != f.cfg.Machine
-	if text == "" && (remote || len(req.Images) == 0) {
+	if text == "" && len(req.Images) == 0 {
 		return FleetSendResult{}, errors.New("新对话需要一条消息")
 	}
 	dir, ws := strings.TrimSpace(req.Dir), strings.TrimSpace(req.Workspace)
@@ -981,6 +1070,7 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	if text == "" {
 		text = engine.ImageOnlyPrompt
 	}
+	req.Images = cacheDesktopImages(req.Images)
 	started, err := f.manager.Run(ctx, session.RunParams{
 		Engine:    req.Engine,
 		CWD:       dir,
@@ -1002,10 +1092,14 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 	if client == nil {
 		return FleetSendResult{}, f.remoteUnavailable("在机器 " + machine + " 上新建对话")
 	}
-	out, err := client.Dispatch(ctx, machine, store.Command{
+	command := store.Command{
 		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
 		Prompt: strings.TrimSpace(req.Text), Images: req.Images, Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
-	})
+	}
+	if err := f.uploadDesktopImages(ctx, machine, &command, req.RequestID); err != nil {
+		return FleetSendResult{}, err
+	}
+	out, err := client.Dispatch(ctx, machine, command)
 	if err != nil {
 		return FleetSendResult{}, err
 	}
@@ -1071,6 +1165,9 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", req.Key)
 	}
+	if r.kind != fleetRemote {
+		req.Images = cacheDesktopImages(req.Images)
+	}
 	switch r.kind {
 	case fleetManaged:
 		sent, err := f.manager.Send(ctx, session.SendParams{
@@ -1126,7 +1223,7 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 			Text: prompt, Images: req.Images,
 			Model: req.Model, Effort: req.Effort, Queue: req.Queue,
 		}
-		if r.managed == "" {
+		if r.managed == "" && len(req.Images) == 0 {
 			if r.cwd == "" {
 				return FleetSendResult{}, errors.New("这个远端 session 没有工作目录，无法接管")
 			}
@@ -1134,6 +1231,9 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 				Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native,
 				Prompt: prompt, Images: req.Images, Model: req.Model, Effort: req.Effort,
 			}
+		}
+		if err := f.uploadDesktopImages(ctx, r.machine, &command, req.RequestID); err != nil {
+			return FleetSendResult{}, err
 		}
 		out, err := client.Dispatch(ctx, r.machine, command)
 		if err != nil {
@@ -1423,30 +1523,25 @@ func (f *Fleet) Workspaces(context.Context) ([]FleetWorkspace, error) {
 	return out, nil
 }
 
-// WorkspaceGroups reads the gateway's workspaces, so the settings page can show
-// what the server merged and offer a merge of its own.
-func (f *Fleet) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
-	backend, ok := f.remoteClient().(workspaceBackend)
-	if !ok {
+// WorkspaceGroups reads the last synchronized workspace group snapshot.
+func (f *Fleet) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, error) {
+	if !f.remoteConfigured() {
 		return nil, f.remoteUnavailable("读取服务器工作空间")
 	}
-	ctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
-	defer cancel()
-	groups, err := backend.Workspaces(ctx)
-	if err != nil {
-		return nil, err
-	}
-	f.remoteMu.Lock()
-	f.remoteGroups = groups
-	f.remoteMu.Unlock()
-	return groups, nil
+	f.remoteMu.RLock()
+	defer f.remoteMu.RUnlock()
+	return slices.Clone(f.remoteGroups), nil
 }
 
 // MergeWorkspaces puts several server workspaces' machine workspaces under one.
 // The server enforces that they share a git address.
 func (f *Fleet) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
-	backend, ok := f.remoteClient().(workspaceBackend)
-	if !ok {
+	f.remoteCfgMu.RLock()
+	backend, ok := f.remote.(workspaceBackend)
+	gen := f.remoteGen
+	on := f.remoteOn
+	f.remoteCfgMu.RUnlock()
+	if !ok || !on {
 		return store.WorkspaceGroup{}, f.remoteUnavailable("合并工作空间")
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
@@ -1456,15 +1551,7 @@ func (f *Fleet) MergeWorkspaces(ctx context.Context, ids []string, name string) 
 		return store.WorkspaceGroup{}, err
 	}
 	// The next list must not group by the groups that no longer exist.
-	if groups, gerr := backend.Workspaces(ctx); gerr == nil {
-		f.remoteMu.Lock()
-		f.remoteGroups = groups
-		f.remoteMu.Unlock()
-	} else {
-		f.remoteMu.Lock()
-		f.remoteGroups = nil
-		f.remoteMu.Unlock()
-	}
+	f.refreshWorkspaceGroups(ctx, backend, gen)
 	return group, nil
 }
 
@@ -1546,16 +1633,26 @@ func (f *Fleet) nameWorkspaces(rows []store.Session) {
 	}
 	list := registry.List()
 	for i := range rows {
-		if rows[i].Workspace != "" {
-			continue
-		}
-		best, bestLen := "", -1
+		row := &rows[i]
+		var best workspace.Workspace
 		for _, w := range list {
-			if store.UnderDir(rows[i].CWD, w.Path) && len(w.Path) > bestLen {
-				best, bestLen = w.Name, len(w.Path)
+			if row.Workspace != "" {
+				if row.Workspace == w.Name {
+					best = w
+					break
+				}
+				continue
+			}
+			if len(w.Path) > len(best.Path) && store.UnderDir(row.CWD, w.Path) {
+				best = w
 			}
 		}
-		rows[i].Workspace = best
+		if row.Workspace == "" {
+			row.Workspace = best.Name
+		}
+		if row.WorkspaceID == "" {
+			row.WorkspaceID = best.ID
+		}
 	}
 }
 

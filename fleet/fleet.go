@@ -83,7 +83,7 @@ func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript,
 	fetch := 0
 	switch {
 	case p.Tail > 0 && (p.Raw || p.View == session.ViewFull):
-		fetch = p.Tail
+		fetch = p.Tail + 1
 	case p.Tail > 0 && p.View == session.ViewChat:
 		fetch = p.Tail * chatOverfetch
 	}
@@ -106,6 +106,7 @@ func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript,
 		fetch *= 2
 	}
 	if p.Tail > 0 && len(got.Events) > p.Tail {
+		got.HasEarlier = true
 		got.Events = got.Events[len(got.Events)-p.Tail:]
 	}
 	// A raw reader displays the transcript itself, so it gets the same canonical
@@ -130,6 +131,13 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 	id, err := db.Enqueue(ctx, machine, command)
 	if err != nil {
 		return "", err
+	}
+	if transient, ok := db.(store.TransientResultStore); ok && command.Kind == "turn_result" {
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_ = transient.ForgetTurnResult(cleanup, id)
+		}()
 	}
 	for {
 		output, failure, done, err := db.Result(ctx, id)

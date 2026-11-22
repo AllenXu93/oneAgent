@@ -21,6 +21,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // Options configures a Client. URL is the gateway's base address; Token is a
@@ -242,7 +243,7 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 			"worktree": command.Worktree, "resume": command.Resume, "fork": command.Fork,
 			"fork_at": command.ForkAt, "force": command.Force, "name": command.Name,
 			"prompt": command.Prompt, "model": command.Model, "effort": command.Effort,
-			"images": command.Images,
+			"images": command.Images, "attachment_ids": command.AttachmentIDs, "request_id": command.RequestKey,
 		}
 		return c.command(ctx, http.MethodPost, "/v1/sessions", body)
 
@@ -254,7 +255,7 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		body := map[string]any{
 			"text": command.Text, "images": command.Images, "model": command.Model,
 			"effort": command.Effort, "queue": command.Queue, "turn_id": command.TurnID,
-			"managed_id": command.ID,
+			"managed_id": command.ID, "attachment_ids": command.AttachmentIDs, "request_id": command.RequestKey,
 		}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages", body)
 
@@ -333,7 +334,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 		// Match the machine ingest bound, including escaped skill bodies.
 		limit = 64 << 20
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	switch target.(type) {
+	case *turnresult.Reply, *turnresult.Content:
+		limit = turnresult.MaxImageJSON
+	}
+	data, err := turnresult.ReadBounded(resp.Body, limit)
 	if err != nil {
 		return err
 	}
@@ -345,9 +350,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(data, &failure) == nil && failure.Error != "" {
-			return errors.New(failure.Error)
+			return &responseError{status: resp.StatusCode, message: failure.Error}
 		}
-		return fmt.Errorf("gateway: %s %s: %s", method, path, http.StatusText(resp.StatusCode))
+		return &responseError{status: resp.StatusCode, message: fmt.Sprintf("gateway: %s %s: %s", method, path, http.StatusText(resp.StatusCode))}
 	}
 	if target == nil {
 		return nil
@@ -356,6 +361,27 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 		return fmt.Errorf("gateway: decode response: %w", err)
 	}
 	return nil
+}
+
+type responseError struct {
+	status  int
+	message string
+}
+
+func (e *responseError) Error() string { return e.message }
+
+// IsStatus distinguishes a gateway rejection from a transport failure.
+func IsStatus(err error, codes ...int) bool {
+	var response *responseError
+	if !errors.As(err, &response) {
+		return false
+	}
+	for _, code := range codes {
+		if code == response.status {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) TurnCompletions(ctx context.Context, after int64, limit int) (store.TurnCompletionPage, error) {
