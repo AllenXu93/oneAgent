@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -253,6 +254,7 @@ func (f *Fleet) handleGatewayMessage(ctx context.Context, msg streamproto.Messag
 		}
 		f.gwWatchMu.Unlock()
 	case streamproto.TypeTurnResults:
+		var cached []turnresult.Update
 		f.gwWatchMu.Lock()
 		if w := f.gwWatches[msg.Session]; w != nil {
 			updates := make(map[string]turnresult.Update, len(w.results)+len(msg.Results))
@@ -263,13 +265,25 @@ func (f *Fleet) handleGatewayMessage(ctx context.Context, msg streamproto.Messag
 				updates[item.TurnID] = item
 			}
 			w.results = make([]turnresult.Update, 0, len(updates))
+			cachedTurns := make(map[string]bool)
+			for _, event := range w.raw[max(0, len(w.raw)-historyEvents):] {
+				cachedTurns[event.TurnID] = true
+			}
 			for _, item := range updates {
 				w.results = append(w.results, item)
+				if cachedTurns[item.TurnID] {
+					cached = append(cached, item)
+				}
 			}
 			w.resultGen++
 			w.notify()
 		}
 		f.gwWatchMu.Unlock()
+		if len(cached) > 0 {
+			if data, err := json.Marshal(cached); err == nil && len(data) <= historyBytes {
+				f.saveRemoteCache(ctx, gen, cacheResultWindow, "r:"+msg.Session, json.RawMessage(data), historyEntries)
+			}
+		}
 	case streamproto.TypeError:
 		if msg.Session == "" {
 			f.remoteMu.Lock()

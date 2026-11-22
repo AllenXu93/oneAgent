@@ -10,6 +10,8 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/streamproto"
+	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 func TestClientSnapshotsSurviveDaemonRestart(t *testing.T) {
@@ -27,9 +29,16 @@ func TestClientSnapshotsSurviveDaemonRestart(t *testing.T) {
 		Skills: map[string][]store.Skill{"codex": {{Name: "remote-skill"}}},
 	}
 	f.saveRemoteCache(ctx, 0, cacheCatalog, ref.Machine, cachedCatalog{At: now, Info: remote}, 10)
-	f.saveHistory(ctx, 0, key, store.Transcript{
-		Session: key, Next: 42, Events: []engine.Event{{Type: engine.TypeAssistant, Text: "cached answer"}},
-	})
+	const turn = "turn_cached_result_12"
+	events := []engine.Event{{Type: engine.TypeAssistant, Text: "cached answer", TurnID: turn}}
+	f.saveHistory(ctx, 0, key, store.Transcript{Session: key, Next: 42, Events: events})
+	f.gwWatches[ref.String()] = &remoteWatch{raw: events}
+	f.handleGatewayMessage(ctx, streamproto.Message{
+		Type: streamproto.TypeTurnResults, Session: ref.String(),
+		Results: []turnresult.Update{{TurnID: turn, Result: turnresult.Reply{
+			Artifacts: []turnresult.Asset{{ID: "file_cached_result1", Name: "report", Status: "ready"}},
+		}}},
+	}, 0)
 	localInfo := store.MachineInfo{
 		CLIs:   []store.CLI{{CLI: "codex", Name: "Codex", Installed: true}},
 		Skills: map[string][]store.Skill{"codex": {{Name: "local-skill"}}},
@@ -59,6 +68,9 @@ func TestClientSnapshotsSurviveDaemonRestart(t *testing.T) {
 	if err != nil || len(page.Events) != 1 || page.Events[0].Text != "cached answer" || page.Next != 42 {
 		t.Fatalf("offline page: %+v, %v", page, err)
 	}
+	if len(page.ResultSummaries) != 1 || page.ResultSummaries[0].TurnID != turn {
+		t.Fatalf("offline result summaries: %+v", page.ResultSummaries)
+	}
 	for machine, skill := range map[string]string{f.cfg.Machine: "local-skill", ref.Machine: "remote-skill"} {
 		agents, err := restart.Agents(ctx, machine)
 		if err != nil || !hasCatalogSkill(agents, skill) {
@@ -67,6 +79,10 @@ func TestClientSnapshotsSurviveDaemonRestart(t *testing.T) {
 	}
 	f.cfg.Remote.Token = "replacement"
 	newScope := newFleet(f.cfg, "", f.manager, reopened, nil)
+	var oldResults []turnresult.Update
+	if newScope.loadRemoteCache(ctx, cacheResultWindow, key, &oldResults) {
+		t.Fatal("result summaries survived credential change")
+	}
 	var oldWindow store.Transcript
 	found, err := reopened.ClientCache(ctx, restart.remoteCacheScope(), cacheHistory, key, &oldWindow)
 	if err != nil || found || newScope.loadRemoteCache(ctx, cacheHistory, key, &oldWindow) {

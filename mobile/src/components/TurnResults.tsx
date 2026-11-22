@@ -1,12 +1,12 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { ArrowDown, ChevronLeft, ChevronRight, FileDiff, FileText, Layers, X } from 'lucide-react-native'
+import { ArrowDown, ChevronLeft, ChevronRight, FileDiff, FileText, Layers, Share2, X } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { ApiError, api, errorMessage, refOf } from '@/lib/api'
 import { purgeResults, readResult, readReview, saveResult, saveReview } from '@/lib/resultCache'
 import { exportResultFile } from '@/lib/resultFiles'
-import { assetStatus, imageExtension, reviewStatus, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
+import { displayableResults, imageExtension, reviewStatus, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
 import { mono, useTheme } from '@/lib/theme'
 import { ReportPreview } from './ReportPreview'
 import { InlinePicture, ResultMediaContext, useResultImage, type PictureTarget, type ResultConnection } from './ResultMedia'
@@ -28,39 +28,49 @@ function denied(error: unknown) {
   return error instanceof ApiError && [401, 403].includes(error.status)
 }
 
-export function TurnResultsEntry({ turnID, result }: { turnID: string; result?: TurnResult }) {
+export function TurnResultsEntry({ turnID, result, stamp, canShare }: {
+  turnID: string; result?: TurnResult; stamp?: string; canShare?: boolean
+}) {
   const { c } = useTheme()
   const media = useContext(ResultMediaContext)
-  const [open, setOpen] = useState(false)
+  const [page, setPage] = useState<'home' | 'share'>()
   const [cached, setCached] = useState<TurnResult>()
   const scope = media?.connection.scope
   const session = media && refOf(media.connection.session)
   useEffect(() => {
-    if (!scope || !session) return
+    if (!scope || !session || result) return
     let active = true
     void readResult(scope, session, turnID).then(value => { if (active) setCached(value) })
     return () => { active = false }
-  }, [scope, session, turnID])
-  if (!media) return null
+  }, [scope, session, turnID, result])
+
   const summary = result ?? cached
-  const hints = summary ? [
-    summary.images?.length ? `${summary.images.length} 张图片` : '',
-    reviewStatus(summary.review.summary),
-    summary.artifacts?.length ? `${summary.artifacts.length} 个产物` : '',
-  ].filter(Boolean).join(' · ') : ''
+  const { files, images, artifacts } = displayableResults(summary)
+  const hints = [
+    files > 0 && `${files} 个文件`,
+    images.length > 0 && `${images.length} 张图片`,
+    artifacts.length > 0 && `${artifacts.length} 个产物`,
+  ].filter(Boolean).join(' · ')
+  const share = media && canShare && /^[A-Za-z0-9_-]{16,80}$/.test(turnID)
   return (
     <>
-      <Pressable accessibilityRole="button" accessibilityLabel="查看本轮结果" onPress={() => setOpen(true)}
-        style={({ pressed }) => [styles.entry, { backgroundColor: pressed ? c.hover : c.canvas, borderColor: c.border }]}>
-        <Layers size={15} color={c.muted} strokeWidth={1.8} />
-        <View style={{ flex: 1, gap: 3 }}>
-          <Text style={{ color: c.text, fontSize: 13, fontWeight: '600' }}>本轮结果</Text>
-          {hints ? <Text style={{ color: c.muted, fontSize: 11 }}>{hints}</Text> : null}
-        </View>
-        <ChevronRight size={15} color={c.muted} />
-      </Pressable>
-      {open && <TurnResultsScreen connection={media.connection} turnID={turnID} summary={summary} pushed={result}
-        onSummary={setCached} onClose={() => setOpen(false)} />}
+      {(stamp || media && hints || share) ? <View style={styles.entryRow}>
+        {stamp && <Text style={{ color: c.muted, fontSize: 10 }}>{stamp}</Text>}
+        {media && hints ? <Pressable accessibilityRole="button" accessibilityLabel={`查看本轮结果，${hints}`}
+          onPress={() => setPage('home')}
+          style={({ pressed }) => [styles.entry, { backgroundColor: pressed ? c.hover : c.canvas, borderColor: c.border }]}>
+          <Layers size={13} color={c.muted} strokeWidth={1.8} />
+          <Text style={{ color: c.text, fontSize: 12, fontWeight: '600' }}>本轮结果</Text>
+          <Text style={{ color: c.muted, fontSize: 11 }}>{hints}</Text>
+          <ChevronRight size={13} color={c.muted} />
+        </Pressable> : null}
+        {share ? <Pressable accessibilityRole="button" accessibilityLabel="分享本轮"
+          onPress={() => setPage('share')} style={styles.shareButton}>
+          <Share2 size={15} color={c.muted} />
+        </Pressable> : null}
+      </View> : null}
+      {media && page && <TurnResultsScreen connection={media.connection} turnID={turnID} summary={summary} pushed={result}
+        initialPage={page} onSummary={setCached} onClose={() => setPage(undefined)} />}
     </>
   )
 }
@@ -73,11 +83,12 @@ type ResultPage =
   | { kind: 'artifact'; file: ResultAsset }
   | { kind: 'picture'; image: PictureTarget }
 
-function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onClose }: {
+function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, onSummary, onClose }: {
   connection: ResultConnection
   turnID: string
   summary?: TurnResult
   pushed?: TurnResult
+  initialPage: 'home' | 'share'
   onSummary: (value: TurnResult | undefined) => void
   onClose: () => void
 }) {
@@ -85,7 +96,7 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onC
   const { gateway, token, scope, session } = connection
   const key = refOf(session)
   const [load, setLoad] = useState<LoadState<TurnResult> & { readAfter?: TurnResult }>({})
-  const [page, setPage] = useState<ResultPage>({ kind: 'home' })
+  const [page, setPage] = useState<ResultPage>({ kind: initialPage })
   const [attempt, setAttempt] = useState(0)
   const query = useCallback((input: ResultQuery, signal: AbortSignal) => api.turnResult(
     gateway, token, session, turnID, input, signal,
@@ -118,7 +129,7 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onC
     : (pushed !== load.readAfter ? pushed : undefined) ?? load.value ?? summary
   const active: ResultPage = validPage(page, current) ? page : { kind: 'home' }
   const back = () => {
-    if (active.kind === 'home') onClose()
+    if (active.kind === 'home' || (active.kind === 'share' && initialPage === 'share')) onClose()
     else if (active.kind === 'patch') setPage({ kind: 'files', version: active.version })
     else setPage({ kind: 'home' })
   }
@@ -129,50 +140,50 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, onSummary, onC
   if (active.kind === 'artifact') title = active.file.name
   if (active.kind === 'picture') title = active.image.name || '原图'
   const status = current?.review.summary
+  const { files, images, artifacts } = displayableResults(current)
 
   return (
-    <PreviewModal close={back} title={title} back={active.kind !== 'home'}>
+    <PreviewModal title={title} close={onClose}
+      back={active.kind !== 'home' && !(active.kind === 'share' && initialPage === 'share') ? back : undefined}>
       {active.kind === 'home' && (
         <ScrollView contentContainerStyle={styles.body}>
           {load.error ? <LoadError message={load.offline && current ? '连接暂不可用，显示上次同步的结果' : load.error}
             retry={() => setAttempt(value => value + 1)} /> : !current && <ActivityIndicator color={c.muted} />}
-          <View style={[styles.card, { borderColor: c.border }]}>
-            <MenuRow label="分享本轮结果" detail="预览后生成限时只读链接" onPress={() => setPage({ kind: 'share' })} />
-          </View>
-          {current && status ? (
-            <>
-              <View style={[styles.card, { borderColor: c.border }]}>
-                <MenuRow label={status.scope === 'workspace' ? '轮次期间工作区差异' : '查看改动'}
-                  detail={reviewStatus(status) + (status.partial ? ' · 部分文件未纳入' : '') +
-                    (status.added || status.deleted ? ` · +${status.added ?? 0} −${status.deleted ?? 0}` : '')}
-                  icon={<FileDiff size={17} color={c.muted} />}
-                  onPress={() => {
-                    if (status.status === 'ready' && status.version) setPage({ kind: 'files', version: status.version })
-                    else if (status.status === 'pending') setAttempt(value => value + 1)
-                  }} />
-              </View>
-              <Text style={[styles.label, { color: c.text }]}>图片</Text>
-              {current.images?.length ? (
-                <View style={styles.pictures}>
-                  {current.images.map((image, index) => (
-                    <ResultPicture key={`${image.id}:${index}`} connection={connection} image={image}
-                      choose={picture => setPage({ kind: 'picture', image: picture })} />
-                  ))}
-                </View>
-              ) : <Text style={{ color: c.muted }}>{status.status === 'pending' ? '正在等待本轮图片' : '暂无图片'}</Text>}
-              <Text style={[styles.label, { color: c.text }]}>发布的文件</Text>
-              {current.artifacts?.length ? (
-                <View style={[styles.card, { borderColor: c.border }]}>
-                  {current.artifacts.map(file => (
-                    <MenuRow key={file.id} label={file.name}
-                      detail={file.status === 'ready' ? bytesLabel(file.size) : assetStatus(file.status)}
-                      icon={<FileText size={17} color={c.muted} />}
-                      onPress={() => { if (file.status === 'ready') setPage({ kind: 'artifact', file }) }} />
-                  ))}
-                </View>
-              ) : <Text style={{ color: c.muted }}>{status.status === 'pending' ? '正在等待本轮文件' : '暂无已发布文件'}</Text>}
-            </>
-          ) : null}
+          {files > 0 && status && (
+            <View style={[styles.card, { borderColor: c.border }]}>
+              <MenuRow label={status.scope === 'workspace' ? '轮次期间工作区差异' : '查看改动'}
+                detail={reviewStatus(status) + (status.partial ? ' · 部分文件未纳入' : '') +
+                  (status.added || status.deleted ? ` · +${status.added ?? 0} −${status.deleted ?? 0}` : '')}
+                icon={<FileDiff size={17} color={c.muted} />}
+                onPress={() => { if (status.version) setPage({ kind: 'files', version: status.version }) }} />
+            </View>
+          )}
+          {images.length > 0 && <>
+            <Text style={[styles.label, { color: c.text }]}>图片</Text>
+            <View style={styles.pictures}>
+              {images.map((image, index) => (
+                <ResultPicture key={`${image.id}:${index}`} connection={connection} image={image}
+                  choose={picture => setPage({ kind: 'picture', image: picture })} />
+              ))}
+            </View>
+          </>}
+          {artifacts.length > 0 && <>
+            <Text style={[styles.label, { color: c.text }]}>发布的文件</Text>
+            <View style={[styles.card, { borderColor: c.border }]}>
+              {artifacts.map(file => (
+                <MenuRow key={file.id} label={file.name} detail={bytesLabel(file.size)}
+                  icon={<FileText size={17} color={c.muted} />}
+                  onPress={() => setPage({ kind: 'artifact', file })} />
+              ))}
+            </View>
+          </>}
+          {current && !files && !images.length && !artifacts.length &&
+            <Text style={{ color: c.muted }}>本轮暂无可查看的结果</Text>}
+          {(files > 0 || images.length > 0 || artifacts.length > 0) && (
+            <View style={[styles.card, { borderColor: c.border }]}>
+              <MenuRow label="分享本轮结果" detail="预览后生成限时只读链接" onPress={() => setPage({ kind: 'share' })} />
+            </View>
+          )}
         </ScrollView>
       )}
       {active.kind === 'share' && <ShareTurn gateway={gateway} token={token} session={session} turn={turnID}
@@ -464,20 +475,23 @@ function bytesLabel(size?: number) {
 
 function PreviewModal({ title, back, close, children }: {
   title: string
-  back?: boolean
+  back?: () => void
   close: () => void
   children: React.ReactNode
 }) {
   const { c } = useTheme()
   return (
-    <Modal visible animationType="slide" onRequestClose={close}>
+    <Modal visible animationType="slide" onRequestClose={back ?? close}>
       <SafeAreaView style={{ flex: 1, backgroundColor: c.canvas }}>
         <View style={[styles.header, { borderColor: c.border }]}>
-          <Pressable onPress={close} accessibilityRole="button" accessibilityLabel={back ? '返回' : '关闭'}
-            hitSlop={8} style={{ padding: 6 }}>
-            {back ? <ChevronLeft size={20} color={c.text} /> : <X size={19} color={c.text} />}
-          </Pressable>
+          {back && <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={styles.headerAction}>
+            <ChevronLeft size={19} color={c.text} />
+          </Pressable>}
           <Text accessibilityRole="header" numberOfLines={1} style={{ color: c.text, flex: 1, fontSize: 16, fontWeight: '600' }}>{title}</Text>
+          <Pressable onPress={close} accessibilityRole="button" accessibilityLabel="关闭" style={styles.headerAction}>
+            <X size={16} color={c.text} />
+            <Text style={{ color: c.text, fontWeight: '600' }}>关闭</Text>
+          </Pressable>
         </View>
         {children}
       </SafeAreaView>
@@ -496,7 +510,10 @@ function LoadError({ message, retry }: { message: string; retry: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  entry: { minHeight: 44, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8 },
+  entryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  shareButton: { width: 36, height: 40, justifyContent: 'center', alignItems: 'center' },
+  headerAction: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
+  entry: { minHeight: 36, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, minHeight: 49, borderBottomWidth: StyleSheet.hairlineWidth },
   body: { padding: 14, gap: 11, paddingBottom: 25 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 3 },

@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -83,5 +84,36 @@ func TestStreamResultCanWatchNotificationTurnOutsideWindow(t *testing.T) {
 	next := readStream(t, ws)
 	if next.Type != streamproto.TypeTurnResults || len(next.Results) != 1 || next.Results[0].TurnID != turn {
 		t.Fatalf("notification result: %+v", next)
+	}
+}
+
+func TestStreamIncludesOlderResultsInExpandedWindow(t *testing.T) {
+	f := newFixture(t)
+	server := httptest.NewServer(f.gateway)
+	defer server.Close()
+	ref := store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "managed"}
+	now := time.Now().UTC()
+	var events []store.Event
+	for i := 1; i <= 80; i++ {
+		events = append(events, store.Event{Offset: int64(i + 1), Event: engine.Event{
+			Type: engine.TypeAssistant, Time: now.Add(time.Duration(i) * time.Millisecond),
+			TurnID: fmt.Sprintf("turn_history_%08d", i), Turn: i, Text: "done",
+		}})
+	}
+	ingest(t, f, store.Session{Ref: ref, CWD: "/repo", Updated: now}, events...)
+	oldest := events[0].Event.TurnID
+	db := f.gateway.store.(store.TurnResultStore)
+	if err := db.PutTurnSummary(t.Context(), ref, oldest, turnresult.Reply{
+		Artifacts: []turnresult.Asset{{ID: "file_history_12345", Name: "old report", Status: "ready"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ws := dialStream(t, server, readToken)
+	sendStream(t, ws, streamRequest{Op: "watch", Session: ref.String(), View: "full", Tail: 100})
+	if got := readStream(t, ws); got.Type != streamproto.TypeTranscript || len(got.Events) < len(events) {
+		t.Fatalf("initial transcript: %s, %d events", got.Type, len(got.Events))
+	}
+	if got := readStream(t, ws); got.Type != streamproto.TypeTurnResults || len(got.Results) != 1 || got.Results[0].TurnID != oldest {
+		t.Fatalf("old result did not arrive: %+v", got)
 	}
 }

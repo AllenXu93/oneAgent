@@ -395,23 +395,33 @@ func (d *daemon) resultConversations() *Conversations {
 	return newConversations(d.sessions, d.db)
 }
 
-// localResultUpdates is only used by a detailed app watch. It checks the
-// newest observed turn so a delayed checkpoint or a publication can update the UI.
-func (s *Conversations) localResultUpdates(ctx context.Context, c session.Conversation, turn string, last **turnresult.Update) []turnresult.Update {
-	if !strings.HasPrefix(turn, "turn_") {
-		return nil
-	}
+// Only a detail watch asks for summaries of the turns in its transcript window.
+func (s *Conversations) sendLocalResultUpdates(ctx context.Context, c session.Conversation, turns []string, previous map[string]turnresult.Reply, send func(ConversationUpdate) error) error {
 	q := resultQueries{s.manager, s.db, s}
-	result, err := q.summary(ctx, c, turn, turnreview.Query{})
-	if err != nil {
-		return nil
+	seen := make(map[string]bool, len(turns))
+	var updates []turnresult.Update
+	for _, turn := range turns {
+		if !strings.HasPrefix(turn, "turn_") || seen[turn] {
+			continue
+		}
+		seen[turn] = true
+		result, err := q.summary(ctx, c, turn, turnreview.Query{})
+		if err != nil || reflect.DeepEqual(previous[turn], result) {
+			continue
+		}
+		previous[turn] = result
+		updates = append(updates, turnresult.Update{TurnID: turn, Result: result})
+		if len(updates) == 64 {
+			if err := send(ConversationUpdate{Results: updates}); err != nil {
+				return err
+			}
+			updates = nil
+		}
 	}
-	update := turnresult.Update{TurnID: turn, Result: result}
-	if *last != nil && reflect.DeepEqual(**last, update) {
-		return nil
+	if len(updates) > 0 {
+		return send(ConversationUpdate{Results: updates})
 	}
-	*last = &update
-	return []turnresult.Update{update}
+	return nil
 }
 
 func (f *Fleet) remoteTurnResult(ctx context.Context, r fleetRoute, req turnresult.Request) (turnresult.Reply, error) {
@@ -481,6 +491,7 @@ func (f *Fleet) forgetResultCache(ctx context.Context, gen int, ref string) {
 	f.remoteCfgMu.RLock()
 	defer f.remoteCfgMu.RUnlock()
 	if scope := f.remoteCacheScope(); scope != "" && f.db != nil && f.remoteGen == gen {
+		_ = f.db.DeleteClientCache(ctx, scope, cacheResultWindow, "r:"+ref)
 		for _, kind := range []string{"turn-images", "turn-results"} {
 			_ = f.db.DeleteClientCachePrefix(ctx, scope, kind, resultCachePrefix(ref))
 		}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { api } from '../src/lib/api.ts'
-import { base64Size, fileName, imageMime, matchesImagePrompt } from '../src/lib/results.ts'
+import { base64Size, displayableResults, fileName, imageMime, matchesImagePrompt } from '../src/lib/results.ts'
 import { buildTurns } from '../src/lib/turns.ts'
 
 const ref = { machine: 'remote:mac', engine: 'codex', native_id: 'conversation' }
@@ -65,4 +65,15 @@ test('gateway calls send only IDs in message order and read the exact result ver
   assert.match(requests[2].url, /\/attachments\/img_known\?thumbnail=true$/)
   assert.equal(requests[2].url.includes('read-token'), false)
   assert.equal(requests[2].init.headers.get('Authorization'), 'Bearer read-token')
+})
+
+test('turn result entry requires an openable diff, image or published file', () => {
+  assert.deepEqual(displayableResults(undefined), { files: 0, images: [], artifacts: [] })
+  const missing = { id: 'a', status: 'missing' }
+  const ready = { id: 'b', status: 'ready' }
+  const artifacts = [{ id: 'c', status: 'pending' }, { id: 'd', status: 'ready' }]
+  assert.deepEqual(displayableResults({ review: { summary: { status: 'pending', version: 'p', file_count: 3 } },
+    images: [missing], artifacts: [] }), { files: 0, images: [], artifacts: [] })
+  assert.deepEqual(displayableResults({ review: { summary: { status: 'ready', version: 'v', file_count: 3 } },
+    images: [missing, ready], artifacts }), { files: 3, images: [ready], artifacts: [artifacts[1]] })
 })

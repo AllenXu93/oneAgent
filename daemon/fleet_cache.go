@@ -19,15 +19,16 @@ import (
 )
 
 const (
-	cacheSessions  = "sessions"
-	cacheGroups    = "workspace-groups"
-	cacheMachines  = "machines"
-	cacheCatalog   = "catalog"
-	cacheHistory   = "history"
-	catalogRefresh = 2 * time.Minute
-	historyEntries = 24
-	historyEvents  = 400
-	historyBytes   = 4 << 20
+	cacheSessions     = "sessions"
+	cacheGroups       = "workspace-groups"
+	cacheMachines     = "machines"
+	cacheCatalog      = "catalog"
+	cacheHistory      = "history"
+	cacheResultWindow = "result-window"
+	catalogRefresh    = 2 * time.Minute
+	historyEntries    = 24
+	historyEvents     = 400
+	historyBytes      = 4 << 20
 )
 
 // remoteCacheScope is called with remoteCfgMu held. Credentials are only used
@@ -151,6 +152,7 @@ func (f *Fleet) fetchRemoteWindow(ctx context.Context, key string, r fleetRoute,
 	}
 	if gatewayclient.IsStatus(err, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound) {
 		f.forgetRemoteCache(ctx, gen, cacheHistory, key)
+		f.forgetResultCache(ctx, gen, (store.Ref{Machine: r.machine, Engine: r.engine, NativeID: r.native}).String())
 	}
 	if err == nil {
 		window.Session = key

@@ -7,6 +7,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -439,51 +440,48 @@ func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
 	t := c.Theme()
 	src, publisher := a.src.(resultPublisher)
 	canPublish := publisher && a.detail != nil && !a.detail.Session.Remote
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Text(c, "图片").FontSize(13).Bold()
-		for _, image := range p.summary.Images {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				a.resultImage(c, image.ID, image.Name, image.Status)
-				if row, turn, block := a.findResultImage(p.turn, image.ID); block != nil &&
-					ui.Button(c, "在对话中定位").AlignSelf(ui.Start).Tooltip(image.Name).Clicked() {
-					a.goToResultImage(row, turn, block, image.ID)
-					c.AnimationFrame()
-				}
-			})
-		}
-		if len(p.summary.Images) == 0 && p.summaryErr == "" {
-			label := "本轮没有可用图片"
-			if p.running {
-				label = "等待本轮图片…"
-			}
-			ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
-		}
-	})
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "已发布产物").FontSize(13).Bold().Grow(1)
-			if canPublish && ui.Button(c, "发布文件…").Disabled(p.mutating).Clicked() {
-				a.chooseResultArtifact(p, src)
+	images, artifacts := readyAssets(p.summary.Images), readyAssets(p.summary.Artifacts)
+	if len(images) > 0 {
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Text(c, "图片").FontSize(13).Bold()
+			for _, image := range images {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					a.resultImage(c, image.ID, image.Name, image.Status)
+					if row, turn, block := a.findResultImage(p.turn, image.ID); block != nil &&
+						ui.Button(c, "在对话中定位").AlignSelf(ui.Start).Tooltip(image.Name).Clicked() {
+						a.goToResultImage(row, turn, block, image.ID)
+						c.AnimationFrame()
+					}
+				})
 			}
 		})
-		if len(p.summary.Artifacts) == 0 && p.summaryErr == "" {
-			ui.Text(c, "暂无已发布产物").FontSize(11).TextColor(t.TextMuted)
-		}
-		if p.assetErr != "" {
-			ui.Text(c, p.assetErr).FontSize(11).TextColor(t.Warning).FillWidth()
-		}
-		for _, asset := range p.summary.Artifacts {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, asset.Name).Grow(1).SingleLine().Tooltip(asset.Name).Clicked() {
-					a.openResultPreview(p.key, p.turn, asset.ID, asset.Name, nil)
+	}
+	if canPublish || len(artifacts) > 0 || p.assetErr != "" {
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				if len(artifacts) > 0 {
+					ui.Text(c, "已发布产物").FontSize(13).Bold().Grow(1)
 				}
-				ui.Text(c, resultFileSize(asset.Size)).FontSize(10).TextColor(t.TextMuted)
-				if canPublish && ui.Button(c, "撤销").Label("撤销 "+asset.Name).Disabled(p.mutating).Clicked() {
-					a.confirmResultArtifact(p, src, asset)
+				if canPublish && ui.Button(c, "发布文件…").Disabled(p.mutating).Clicked() {
+					a.chooseResultArtifact(p.key, p.turn, src)
 				}
 			})
-		}
-	})
+			if p.assetErr != "" {
+				ui.Text(c, p.assetErr).FontSize(11).TextColor(t.Warning).FillWidth()
+			}
+			for _, asset := range artifacts {
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					if ui.Button(c, asset.Name).Grow(1).MinWidth(0).SingleLine().Tooltip(asset.Name).Clicked() {
+						a.openResultPreview(p.key, p.turn, asset.ID, asset.Name, nil)
+					}
+					ui.Text(c, resultFileSize(asset.Size)).FontSize(10).TextColor(t.TextMuted)
+					if canPublish && ui.Button(c, "撤销").Label("撤销 "+asset.Name).Disabled(p.mutating).Clicked() {
+						a.confirmResultArtifact(p, src, asset)
+					}
+				})
+			}
+		})
+	}
 }
 
 func resultFileSize(size int64) string {
@@ -496,40 +494,68 @@ func resultFileSize(size int64) string {
 	return fmt.Sprintf("%d B", size)
 }
 
-func (a *App) chooseResultArtifact(p *turnResultPanel, src resultPublisher) {
-	p.mutating, p.assetErr = true, ""
+func (a *App) chooseResultArtifact(key, turn string, src resultPublisher) {
+	p := a.results.panel
+	ctx := context.Background()
+	if p != nil && p.key == key && p.turn == turn {
+		if p.mutating {
+			return
+		}
+		p.mutating, p.assetErr = true, ""
+		ctx = p.ctx
+	}
 	win, cwd := a.win, a.detail.Session.CWD
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: win, Title: "发布本轮产物", DefaultPath: cwd, ButtonLabel: "选择",
-		})
-		if err == nil && len(paths) == 1 && p.ctx.Err() == nil {
-			choice, confirmErr := mygo.Dialog.Message(mygo.MessageOptions{
-				Parent: win, Title: "发布 " + filepath.Base(paths[0]) + "？",
-				Message: "有权查看该会话的设备可以打开或下载这份文件。",
-				Buttons: []string{"发布", "取消"}, DefaultButton: 0, CancelButton: 1,
-			})
-			err = confirmErr
-			if choice.Button == 0 && err == nil {
-				a.resultTask(p.ctx, func(ctx context.Context) {
-					asset, err := src.PublishTurnArtifact(ctx, turnresult.PublishRequest{Key: p.key, TurnID: p.turn, Path: paths[0]})
-					a.updateResultPanel(p, func() {
-						if err == nil {
-							p.summary.Artifacts = append(p.summary.Artifacts, asset)
-						}
-						a.finishResultMutation(p, err)
-					})
-				})
+		asset, err := pickResultArtifact(ctx, win, cwd, key, turn, src)
+		a.onMain(func() {
+			if p != nil && p.key == key && p.turn == turn {
+				p.mutating = false
+			}
+			if a.selected != key || ctx.Err() != nil {
 				return
 			}
-		}
-		a.updateResultPanel(p, func() {
-			p.mutating = false
 			if err != nil {
-				p.assetErr = resultError(err)
+				if p != nil && a.results.panel == p && p.turn == turn {
+					p.assetErr = resultError(err)
+				} else {
+					a.sendErr = resultError(err)
+				}
+			} else if asset.ID != "" {
+				res := a.results.summaries[turn]
+				if p != nil && a.results.panel == p && p.turn == turn {
+					res = p.summary
+				}
+				if !slices.ContainsFunc(res.Artifacts, func(item turnresult.Asset) bool { return item.ID == asset.ID }) {
+					res.Artifacts = append(slices.Clone(res.Artifacts), asset)
+				}
+				a.applyTurnResults(key, []turnresult.Update{{TurnID: turn, Result: res}})
+				a.receipt = "已发布文件"
+			}
+			if a.win != nil {
+				a.win.Invalidate()
 			}
 		})
 	}()
+}
+
+func pickResultArtifact(ctx context.Context, win *mygo.Window, cwd, key, turn string, src resultPublisher) (turnresult.Asset, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent: win, Title: "发布本轮产物", DefaultPath: cwd, ButtonLabel: "选择",
+	})
+	if err != nil || len(paths) != 1 || ctx.Err() != nil {
+		return turnresult.Asset{}, err
+	}
+	choice, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent: win, Title: "发布 " + filepath.Base(paths[0]) + "？",
+		Message: "有权查看该会话的设备可以打开或下载这份文件。",
+		Buttons: []string{"发布", "取消"}, DefaultButton: 0, CancelButton: 1,
+	})
+	if err != nil || choice.Button != 0 || ctx.Err() != nil {
+		return turnresult.Asset{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return src.PublishTurnArtifact(ctx, turnresult.PublishRequest{Key: key, TurnID: turn, Path: paths[0]})
 }
 
 func (a *App) confirmResultArtifact(p *turnResultPanel, src resultPublisher, asset turnresult.Asset) {
@@ -546,12 +572,15 @@ func (a *App) confirmResultArtifact(p *turnResultPanel, src resultPublisher, ass
 				err := src.RevokeTurnArtifact(ctx, p.key, p.turn, asset.ID)
 				a.updateResultPanel(p, func() {
 					if err == nil {
-						for n, item := range p.summary.Artifacts {
+						res := p.summary
+						res.Artifacts = slices.Clone(res.Artifacts)
+						for n, item := range res.Artifacts {
 							if item.ID == asset.ID {
-								p.summary.Artifacts = append(p.summary.Artifacts[:n], p.summary.Artifacts[n+1:]...)
+								res.Artifacts = slices.Delete(res.Artifacts, n, n+1)
 								break
 							}
 						}
+						a.applyTurnResults(p.key, []turnresult.Update{{TurnID: p.turn, Result: res}})
 					}
 					a.finishResultMutation(p, err)
 				})

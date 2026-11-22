@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/fleet"
@@ -335,7 +336,8 @@ func (c *streamConn) refreshTurnResults(w *streamWatch) {
 		turns = append(turns, w.resultTurn)
 		seen[w.resultTurn] = true
 	}
-	for i := len(w.raw) - 1; i >= 0 && len(turns) < 64; i-- {
+	first := max(0, len(w.raw)-streamproto.MaxWatchTail)
+	for i := len(w.raw) - 1; i >= first; i-- {
 		turn := w.raw[i].TurnID
 		if !strings.HasPrefix(turn, "turn_") || seen[turn] {
 			continue
@@ -363,7 +365,10 @@ func (c *streamConn) refreshTurnResults(w *streamWatch) {
 		}
 	}
 	w.resultState = sent
-	if len(changes) > 0 && c.current(w) {
-		c.send(streamMessage{Type: streamproto.TypeTurnResults, Session: w.key, Results: changes})
+	for batch := range slices.Chunk(changes, 64) {
+		if !c.current(w) {
+			return
+		}
+		c.send(streamMessage{Type: streamproto.TypeTurnResults, Session: w.key, Results: batch})
 	}
 }

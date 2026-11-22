@@ -59,6 +59,16 @@ export interface TurnResult {
   content?: ResultContent
 }
 
+// Only offer an entry when at least one result can be opened.
+export function displayableResults(result?: TurnResult) {
+  const summary = result?.review.summary
+  return {
+    files: summary?.status === 'ready' && summary.version ? summary.file_count ?? 0 : 0,
+    images: result?.images?.filter(asset => asset.status === 'ready') ?? [],
+    artifacts: result?.artifacts?.filter(asset => asset.status === 'ready') ?? [],
+  }
+}
+
 export interface TurnResultUpdate {
   turn_id: string
   result: TurnResult

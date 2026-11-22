@@ -27,7 +27,7 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 	}); ok {
 		readWindow = reader.ReadWindow
 		if page, err := readWindow(ctx, key, tail, true); err == nil && len(page.Events) > 0 {
-			update(ConversationWindow{Events: page.Events, Status: page.Status, Cached: true, HasEarlier: page.HasEarlier})
+			update(ConversationWindow{Events: page.Events, Status: page.Status, Cached: true, HasEarlier: page.HasEarlier, Results: page.ResultSummaries})
 		}
 	}
 	var events []engine.Event

@@ -439,7 +439,9 @@ function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
         rows.push(
           <View key={`assistant-${index}`} style={styles.assistant}>
             <MessageParts parts={block.parts} text={block.text ?? ''} />
-            <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>
+            {block === parts.final && turn.id
+              ? <TurnResultsEntry turnID={turn.id} result={result} stamp={clock(block.time)} canShare={!turn.running} />
+              : <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>}
           </View>,
         )
         break
@@ -449,7 +451,7 @@ function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
     }
   })
   if (at >= turn.blocks.length) rows.push(trace)
-  if (turn.id && (result || !turn.running || turn.blocks.some(block => block.kind === 'assistant'))) {
+  if (turn.id && !parts.final) {
     rows.push(<TurnResultsEntry key="results" turnID={turn.id} result={result} />)
   }
   if (!rows.length) return null

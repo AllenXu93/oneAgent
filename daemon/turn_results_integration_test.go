@@ -445,3 +445,42 @@ func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {
 
 	})
 }
+
+func TestLocalDetailWatchIncludesResultsFromAnEarlierTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	f, db := newTestFleet(t, nil)
+	key := local.Key{Engine: "codex", NativeID: "native-history-with-result"}
+	ref := key.Engine + ":" + key.NativeID
+	const older, newer = "turn_older_result_123", "turn_newer_result_123"
+	now := time.Now()
+	if err := db.Commit(ctx, key, local.Step{
+		Path: "thread.jsonl", Offset: 2, Complete: true, Updated: now,
+		Meta: engine.SessionMeta{CWD: t.TempDir()},
+		Events: []store.Event{
+			{Offset: 1, Event: engine.Event{Time: now, Type: engine.TypeAssistant, TurnID: older, Turn: 1, Text: "report"}},
+			{Offset: 2, Event: engine.Event{Time: now.Add(time.Second), Type: engine.TypeAssistant, TurnID: newer, Turn: 2, Text: "done"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutResultAsset(ctx, ref, older, true, turnresult.Asset{
+		ID: "file_history_12345", Name: "old report", Status: "ready",
+	}, []byte("old report")); err != nil {
+		t.Fatal(err)
+	}
+	found := errors.New("historical result arrived")
+	err := f.conversations.Follow(ctx, ConversationFollow{
+		ConversationRead: ConversationRead{ID: ref, Tail: 10, Raw: true}, Deltas: true,
+	}, func(page ConversationUpdate) error {
+		for _, update := range page.Results {
+			if update.TurnID == older && len(update.Result.Artifacts) == 1 {
+				return found
+			}
+		}
+		return nil
+	})
+	if !errors.Is(err, found) {
+		t.Fatalf("watch did not report the earlier result: %v", err)
+	}
+}

@@ -638,6 +638,7 @@ func (f *Fleet) ReadWindow(ctx context.Context, key string, tail int, cached boo
 	if cached {
 		var window store.Transcript
 		f.loadRemoteCache(ctx, cacheHistory, key, &window)
+		f.loadRemoteCache(ctx, cacheResultWindow, key, &window.ResultSummaries)
 		if tail > 0 && len(window.Events) > tail {
 			window.Events = window.Events[len(window.Events)-tail:]
 			window.HasEarlier = true

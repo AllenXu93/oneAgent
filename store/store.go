@@ -473,6 +473,8 @@ type Transcript struct {
 	Next   int64          `json:"next_cursor"`
 	// HasEarlier reports whether a bounded window omitted older stored events.
 	HasEarlier bool `json:"has_earlier,omitempty"`
+	// ResultSummaries accompanies the desktop's cached transcript window.
+	ResultSummaries []turnresult.Update `json:"result_summaries,omitempty"`
 	// Pending lists tool calls in Events that have no result yet. Pass it back in a
 	// later Read's After request so the result joins the call across page boundaries.
 	Pending []engine.Event `json:"pending,omitempty"`

@@ -24,6 +24,7 @@ import (
 	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/streamproto"
 	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/turnreview"
 )
 
 // ConversationCursorBase distinguishes the unified cursor from older byte and
@@ -700,9 +701,29 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 	var revision int64
 	lastID := ""
 	lastStatus := ""
-	var lastResult *turnresult.Update
+	resultTurns := map[string]turnresult.Reply{}
+	var turnsToCheck []string
 	var resultCheck time.Time
 	complete := map[string]bool{}
+	rememberResultTurns := func(events []engine.Event, latest string) {
+		if !p.Deltas {
+			return
+		}
+		for _, event := range events {
+			if turn := event.TurnID; strings.HasPrefix(turn, "turn_") {
+				if _, known := resultTurns[turn]; !known {
+					resultTurns[turn] = turnresult.Reply{}
+					turnsToCheck = append(turnsToCheck, turn)
+				}
+			}
+		}
+		if strings.HasPrefix(latest, "turn_") {
+			if _, known := resultTurns[latest]; !known {
+				resultTurns[latest] = turnresult.Reply{}
+				turnsToCheck = append(turnsToCheck, latest)
+			}
+		}
+	}
 	lastRefresh := time.Now()
 	// The published journal is already on disk. Send it before reconciling:
 	// catching up a large state directory can take seconds, and a follower
@@ -720,6 +741,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 				if err = send(ConversationUpdate{Transcript: t}); err != nil {
 					return err
 				}
+				rememberResultTurns(t.Events, t.TurnID)
 				p.After, p.Pending = t.Next, t.Pending
 				p.Tail = 0
 				first = false
@@ -747,6 +769,8 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 		if reset {
 			p.After, p.Tail, p.Pending = 0, initialTail, nil
 			clear(complete)
+			clear(resultTurns)
+			turnsToCheck = nil
 			liveRun = ""
 		}
 		t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, first && p.LatestTurn && p.After == 0)
@@ -775,17 +799,25 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			}
 		}
 		lastStatus = t.Status
-		if p.Deltas && !done && (resultCheck.IsZero() || time.Since(resultCheck) >= 2*time.Second) {
+		if p.Deltas && !done {
+			rememberResultTurns(t.Events, t.TurnID)
+		}
+		if p.Deltas && !done && (len(turnsToCheck) > 0 || resultCheck.IsZero() || time.Since(resultCheck) >= 2*time.Second) {
 			resultCheck = time.Now()
 			turn := t.TurnID
 			if p.TurnID != "" {
 				turn = p.TurnID
 			}
-			if results := s.localResultUpdates(ctx, c, turn, &lastResult); len(results) > 0 {
-				if err = send(ConversationUpdate{Results: results}); err != nil {
-					return err
+			turnsToCheck = append(turnsToCheck, turn)
+			for id, res := range resultTurns {
+				if res.Review.Summary.Status == turnreview.StatusPending {
+					turnsToCheck = append(turnsToCheck, id)
 				}
 			}
+			if err = s.sendLocalResultUpdates(ctx, c, turnsToCheck, resultTurns, send); err != nil {
+				return err
+			}
+			turnsToCheck = turnsToCheck[:0]
 		}
 		first = false
 		if p.Deltas && current.ID != "" && liveRun != current.ID && !session.Terminal(current.Status) {

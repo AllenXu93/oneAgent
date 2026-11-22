@@ -69,6 +69,15 @@ func TestTurnResultsRequestsWholeTurnThenFilesThenOnePatch(t *testing.T) {
 	if len(src.requests) != 0 {
 		t.Fatal("render fetched an unopened turn")
 	}
+	if tt.HasText("本轮结果") {
+		t.Fatal("unconfirmed turn showed an empty entry")
+	}
+	a.applyTurnResults(session.Key, []turnresult.Update{{
+		TurnID: testResultTurn, Result: turnresult.Reply{Review: turnreview.Reply{
+			Summary: turnreview.Summary{Status: turnreview.StatusReady, Version: "v1", FileCount: 2},
+		}},
+	}})
+	tt.Frame()
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -76,7 +85,7 @@ func TestTurnResultsRequestsWholeTurnThenFilesThenOnePatch(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	click("本轮结果")
+	click("本轮结果 · 2 个文件改动")
 	if len(src.requests) != 1 || src.requests[0] != (turnresult.Request{Key: session.Key, TurnID: testResultTurn}) {
 		t.Fatalf("summary request: %+v", src.requests)
 	}
@@ -106,7 +115,7 @@ func TestTurnResultsRequestsWholeTurnThenFilesThenOnePatch(t *testing.T) {
 	if !tt.HasText("1 个文件改动") {
 		t.Fatal("streamed summary count did not reach the original turn")
 	}
-	a.clearTurnResults()
+	click("关闭本轮结果")
 	if a.results.panel != nil || a.results.preview != nil || p.ctx.Err() == nil {
 		t.Fatal("scope change retained an open result")
 	}
@@ -164,6 +173,40 @@ func TestTurnResultsDrawerClosesWithEscapeAtNarrowWidth(t *testing.T) {
 	}
 }
 
+func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.T) {
+	src := &resultTestSource{fakeSource: newFakeSource(t)}
+	row := src.rows[0]
+	row.Status, row.Active = "completed", false
+	src.rows[0] = row
+	src.events[row.Key] = []engine.Event{{Type: engine.TypeAssistant, TurnID: testResultTurn, Text: "只有回复"}}
+	a := New(src)
+	a.openSession(row.Key)
+	tt := ui.NewTester(a.View, 1300, 740)
+	for _, status := range []string{turnreview.StatusEmpty, turnreview.StatusPending, turnreview.StatusUnavailable} {
+		a.applyTurnResults(row.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
+			Review: turnreview.Reply{Summary: turnreview.Summary{Status: status}},
+			Images: []turnresult.Asset{{ID: "img_missing_image", Status: "missing"}},
+		}}})
+		tt.Frame()
+		if tt.HasText("本轮结果") || len(src.requests) > 0 {
+			t.Fatalf("non-viewable result %q rendered or made a request", status)
+		}
+	}
+	a.openTurnResult(row.Key, testResultTurn, false)
+	p := a.results.panel
+	tt.Frame()
+	closeButton, ok := tt.Find("关闭本轮结果")
+	tabs, foundTabs := tt.Find("文件")
+	if !ok || !foundTabs || closeButton.Y > tabs.Y+tabs.H+52 {
+		t.Fatalf("wide panel close button was not pinned to the top: %+v", closeButton)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.results.panel != nil || p.ctx.Err() == nil {
+		t.Fatal("Escape did not close the wide panel")
+	}
+}
+
 func TestTurnResultJumpsToTheMatchingToolImage(t *testing.T) {
 	const id = "img_output_image"
 	src := &resultTestSource{fakeSource: newFakeSource(t)}
@@ -180,11 +223,11 @@ func TestTurnResultJumpsToTheMatchingToolImage(t *testing.T) {
 	a := New(src)
 	a.openSession(s.Key)
 	a.applyTurnResults(s.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
-		Images: []turnresult.Asset{{ID: id, Name: "报告截图", Status: "missing"}},
+		Images: []turnresult.Asset{{ID: id, Name: "报告截图", Status: "ready"}},
 	}}})
 	a.openTurnResult(s.Key, testResultTurn, false)
 	p := a.results.panel
-	p.summary.Images = []turnresult.Asset{{ID: id, Name: "报告截图", Status: "missing"}}
+	p.summary.Images = []turnresult.Asset{{ID: id, Name: "报告截图", Status: "ready"}}
 	tt := ui.NewTester(a.View, 760, 560)
 	tt.Frame()
 	if err := tt.Click("在对话中定位"); err != nil {

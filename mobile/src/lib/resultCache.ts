@@ -35,12 +35,7 @@ export function purgeResults(scope: string, session: string) {
 export function mergeResults(current: ReadonlyMap<string, TurnResult>, updates: TurnResultUpdate[]) {
   const next = new Map(current)
   for (const { turn_id, result } of updates) {
-    next.delete(turn_id)
     next.set(turn_id, result)
-  }
-  while (next.size > 160) {
-    const oldest = next.keys().next()
-    if (!oldest.done) next.delete(oldest.value)
   }
   return next
 }

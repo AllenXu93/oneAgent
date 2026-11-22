@@ -12,6 +12,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -333,7 +334,17 @@ func (a *App) turn(c *ui.Context, t *model.Turn, branches map[*model.Block]strin
 		messages[b] = true
 	}
 
-	ui.Column(c).FillWidth().MaxWidth(840).AlignSelf(ui.Center).Gap(11).Children(func() {
+	column := ui.Column(c).FillWidth().MaxWidth(840).AlignSelf(ui.Center).Gap(11)
+	if src, ok := a.src.(resultPublisher); ok && a.detail != nil && !a.detail.Session.Remote &&
+		!completionOnly(a.detail.Session) && turnresult.ValidID(t.ID) {
+		key := a.detail.Session.Key
+		column.ContextMenu(func(m *ui.Menu) {
+			if m.Item("发布本轮文件…").Chosen() {
+				a.chooseResultArtifact(key, t.ID, src)
+			}
+		})
+	}
+	column.Children(func() {
 		traced := false
 		for i, b := range t.Blocks {
 			if !traced && i == traceAt {

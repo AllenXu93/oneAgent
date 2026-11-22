@@ -157,8 +157,6 @@ func (a *App) resultEntry(c *ui.Context, turn *model.Turn, running bool) {
 	if _, ok := a.src.(resultReader); !ok || a.detail == nil || !turnresult.ValidID(turn.ID) {
 		return
 	}
-	// Canonicalized native turns have stable transcript identities, but only
-	// the daemon can determine whether a Git baseline exists for them.
 	key := a.detail.Session.Key
 	label := "本轮结果"
 	res := a.results.summaries[turn.ID]
@@ -167,21 +165,39 @@ func (a *App) resultEntry(c *ui.Context, turn *model.Turn, running bool) {
 		res = p.summary
 	}
 	var counts []string
-	if count := res.Review.Summary.FileCount; count > 0 {
+	if count := resultFiles(res.Review.Summary); count > 0 {
 		counts = append(counts, fmt.Sprintf("%d 个文件改动", count))
 	}
-	if n := len(res.Images); n > 0 {
+	if n := len(readyAssets(res.Images)); n > 0 {
 		counts = append(counts, fmt.Sprintf("%d 张图片", n))
 	}
-	if n := len(res.Artifacts); n > 0 {
+	if n := len(readyAssets(res.Artifacts)); n > 0 {
 		counts = append(counts, fmt.Sprintf("%d 个产物", n))
 	}
-	if len(counts) > 0 {
-		label += " · " + strings.Join(counts, " · ")
+	if len(counts) == 0 {
+		return
 	}
+	label += " · " + strings.Join(counts, " · ")
 	if ui.Button(c, label).AlignSelf(ui.Start).Tooltip("查看这轮的文件改动、图片和已发布产物").Clicked() {
 		a.openTurnResult(key, turn.ID, running)
 	}
+}
+
+func resultFiles(summary turnreview.Summary) int {
+	if summary.Status != turnreview.StatusReady || summary.Version == "" {
+		return 0
+	}
+	return summary.FileCount
+}
+
+func readyAssets(assets []turnresult.Asset) []turnresult.Asset {
+	var ready []turnresult.Asset
+	for _, asset := range assets {
+		if asset.Status == "ready" {
+			ready = append(ready, asset)
+		}
+	}
+	return ready
 }
 
 func (a *App) openTurnResult(key, turn string, running bool) {
@@ -247,7 +263,7 @@ func (a *App) loadResultSummary(p *turnResultPanel) {
 			if a.results.denied == p.key {
 				a.results.denied = ""
 			}
-			p.applySummary(res)
+			a.applyTurnResults(p.key, []turnresult.Update{{TurnID: p.turn, Result: res}})
 		})
 	})
 }
@@ -409,8 +425,12 @@ func (a *App) conversationWithResults(c *ui.Context) {
 		a.conversation(c)
 		ui.DialogBase(c, &pane.drawer, func(back, panel ui.Element) {
 			back.Background(ui.RGBA(0, 0, 0, 0.28))
-			panel.Column().Width(min(width-48, 600)).Height(min(height-48, 630)).
-				Radius(12).Clip().Background(c.Theme().Surface).Children(func() {
+			panel.Column().Width(min(width-48, 600)).MaxHeight(min(height-48, 630)).
+				Radius(12).Clip().Background(c.Theme().Surface)
+			if pane.selected.ID != "" {
+				panel.Height(min(height-48, 630))
+			}
+			panel.Children(func() {
 				a.turnResultView(c, pane)
 			})
 		})
@@ -419,9 +439,14 @@ func (a *App) conversationWithResults(c *ui.Context) {
 		}
 		return
 	}
-	ui.Row(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() { a.conversation(c) })
-		ui.Column(c).Width(min((width-a.sidebarWidth)*0.46, 540)).Shrink(0).
+	if a.results.preview == nil && c.Shortcut(0, ui.KeyEscape) {
+		a.closeTurnResult()
+		a.conversation(c)
+		return
+	}
+	ui.Row(c).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch).Clip().Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() { a.conversation(c) })
+		ui.Column(c).Width(min((width-a.sidebarWidth)*0.46, 540)).Shrink(0).MinHeight(0).Clip().
 			BorderStartWidth(1).BorderColor(c.Theme().Border).
 			Background(c.Theme().Surface).Children(func() { a.turnResultView(c, pane) })
 	})
@@ -445,12 +470,9 @@ func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
 			c.After(wait)
 		}
 	}
-	ui.Row(c).Padding(10, 14).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
-		ui.Text(c, "本轮结果").FontSize(14).Bold().Grow(1)
-		if ui.Button(c, "刷新").Disabled(p.summaryBusy || p.mutating).Clicked() {
-			a.loadResultSummary(p)
-		}
-		if ui.Button(c, "关闭").Clicked() {
+	ui.Row(c).Padding(10, 14).Gap(8).AlignItems(ui.Center).FillWidth().Shrink(0).Children(func() {
+		ui.Text(c, "本轮结果").FontSize(14).Bold().SingleLine().MinWidth(0).Grow(1)
+		if ui.Button(c, "× 关闭").Label("关闭本轮结果").Tooltip("关闭本轮结果（Esc）").Shrink(0).Clicked() {
 			a.closeTurnResult()
 		}
 	})
@@ -459,17 +481,26 @@ func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
 		a.resultPatchView(c, p)
 		return
 	}
-	ui.Scroll(c).Grow(1).FillWidth().TrackScroll(&p.infoScroll).Children(func() {
+	ui.Scroll(c).Grow(1).MinHeight(0).MinWidth(0).FillWidth().TrackScroll(&p.infoScroll).Children(func() {
 		ui.Column(c).FillWidth().Padding(12, 14).Gap(14).Children(func() {
 			if p.summaryErr != "" {
 				ui.Text(c, p.summaryErr).FontSize(11).TextColor(t.Warning).FillWidth()
+				if ui.Button(c, "重试").AlignSelf(ui.Start).Disabled(p.summaryBusy || p.mutating).Clicked() {
+					a.loadResultSummary(p)
+				}
 			}
 			if p.summaryBusy && review.Status == "" {
 				ui.Spinner(c).Size(15, 15).Label("正在读取本轮结果")
 				return
 			}
-			a.resultReviewSection(c, p, review)
+			if resultFiles(review) > 0 {
+				a.resultReviewSection(c, p, review)
+			}
 			a.resultAssetsView(c, p)
+			if p.summaryErr == "" && !p.summaryBusy && resultFiles(review) == 0 &&
+				len(readyAssets(p.summary.Images))+len(readyAssets(p.summary.Artifacts)) == 0 {
+				ui.Text(c, "本轮暂无可查看的结果").FontSize(11).TextColor(t.TextMuted)
+			}
 		})
 	})
 }
@@ -494,53 +525,41 @@ func (a *App) resultReviewSection(c *ui.Context, p *turnResultPanel, summary tur
 			title = "轮次期间工作区差异"
 		}
 		ui.Text(c, title).FontSize(13).Bold()
-		switch summary.Status {
-		case "ready":
-			ui.Text(c, fmt.Sprintf("%d 个文件 · +%d / −%d", summary.FileCount, summary.Added, summary.Deleted)).
-				FontSize(11).TextColor(t.TextMuted)
-			for _, file := range p.files {
-				name := file.Path
-				if file.OldPath != "" && file.OldPath != file.Path {
-					name = file.OldPath + " → " + file.Path
-				}
-				ui.Row(c).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
-					btn := ui.Button(c, name).Grow(1).SingleLine().Tooltip(name)
-					if btn.Clicked() {
-						a.loadResultPatch(p, file)
-					}
-					if file.Binary {
-						ui.Text(c, "二进制").FontSize(10).TextColor(t.TextMuted)
-					} else {
-						ui.Text(c, fmt.Sprintf("+%d", file.Added)).FontSize(10).TextColor(t.Success)
-						ui.Text(c, fmt.Sprintf("−%d", file.Deleted)).FontSize(10).TextColor(t.Danger)
-					}
-				})
+		ui.Text(c, fmt.Sprintf("%d 个文件 · +%d / −%d", summary.FileCount, summary.Added, summary.Deleted)).
+			FontSize(11).TextColor(t.TextMuted)
+		for _, file := range p.files {
+			name := file.Path
+			if file.OldPath != "" && file.OldPath != file.Path {
+				name = file.OldPath + " → " + file.Path
 			}
-			if p.filesErr != "" {
-				ui.Text(c, p.filesErr).FontSize(11).TextColor(t.Warning)
-			}
-			if p.filesBusy {
-				ui.Text(c, "正在读取文件清单…").FontSize(11).TextColor(t.TextMuted)
-			} else if !p.filesLoaded || p.hasMore {
-				label := "查看改动"
-				if p.filesLoaded {
-					label = "加载更多文件"
+			ui.Row(c).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
+				btn := ui.Button(c, name).Grow(1).SingleLine().Tooltip(name)
+				if btn.Clicked() {
+					a.loadResultPatch(p, file)
 				}
-				if ui.Button(c, label).AlignSelf(ui.Start).Clicked() {
-					a.loadResultFiles(p)
+				if file.Binary {
+					ui.Text(c, "二进制").FontSize(10).TextColor(t.TextMuted)
+				} else {
+					ui.Text(c, fmt.Sprintf("+%d", file.Added)).FontSize(10).TextColor(t.Success)
+					ui.Text(c, fmt.Sprintf("−%d", file.Deleted)).FontSize(10).TextColor(t.Danger)
 				}
-			}
-		case "empty":
-			ui.Text(c, "本轮无改动").FontSize(11).TextColor(t.TextMuted)
-		case "pending":
-			ui.Text(c, "改动正在准备…").FontSize(11).TextColor(t.TextMuted)
-		case "expired":
-			ui.Text(c, "此轮改动已过期").FontSize(11).TextColor(t.TextMuted)
-		case "failed":
-			ui.Text(c, "此轮改动记录失败").FontSize(11).TextColor(t.Warning)
-		case "unavailable":
-			ui.Text(c, "此轮改动不可用").FontSize(11).TextColor(t.TextMuted)
+			})
 		}
+		if p.filesErr != "" {
+			ui.Text(c, p.filesErr).FontSize(11).TextColor(t.Warning)
+		}
+		if p.filesBusy {
+			ui.Text(c, "正在读取文件清单…").FontSize(11).TextColor(t.TextMuted)
+		} else if !p.filesLoaded || p.hasMore {
+			label := "查看改动"
+			if p.filesLoaded {
+				label = "加载更多文件"
+			}
+			if ui.Button(c, label).AlignSelf(ui.Start).Clicked() {
+				a.loadResultFiles(p)
+			}
+		}
+
 		if reason := resultReviewReason(summary); reason != "" {
 			ui.Text(c, reason).FontSize(10.5).TextColor(t.TextMuted).FillWidth()
 		}
