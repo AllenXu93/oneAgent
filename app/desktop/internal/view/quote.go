@@ -42,7 +42,12 @@ func (a *App) quoteBar(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 8).Radius(8).
+	// Float above the composer instead of taking a row of its own: a
+	// selection changes as the pointer moves, and a row that comes and goes
+	// would resize the transcript under the user every time.
+	ui.Row(c).Absolute().Left(0).Right(0).Top(0).
+		TranslatePercent(0, -100).Translate(0, -6).
+		Gap(8).AlignItems(ui.Center).Padding(4, 8).Radius(8).
 		Background(tint(t.Text, 0.04)).Children(func() {
 		ui.Text(c, oneLine(text, 72)).FontSize(10.5).TextColor(t.TextMuted).
 			SingleLine().Grow(1)

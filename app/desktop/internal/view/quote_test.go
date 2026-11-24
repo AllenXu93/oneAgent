@@ -46,6 +46,38 @@ func TestPinMultipleQuotesLeavesTheDraft(t *testing.T) {
 	}
 }
 
+// TestSelectionQuoteDoesNotMoveComposer drags across a reply. The quote bar
+// that offers the selection floats above the composer instead of joining its
+// layout, so the input keeps its place while the selection changes.
+func TestSelectionQuoteDoesNotMoveComposer(t *testing.T) {
+	app := New(newFakeSource(t))
+	tt := ui.NewTester(app.View, 1180, 760)
+	tt.Frame()
+	before, ok := tt.Find("CLI · Claude")
+	if !ok {
+		t.Fatal("composer not found")
+	}
+	r, ok := tt.Find("长上下文按档计价")
+	if !ok {
+		t.Fatalf("message text not found: %v", tt.Texts())
+	}
+	tt.Press(r.X+2, r.Y+r.H/2)
+	tt.Move(r.X+r.W-2, r.Y+r.H/2)
+	tt.Release(r.X+r.W-2, r.Y+r.H/2)
+	tt.Frame()
+	tt.Frame()
+	if app.quoteText == "" {
+		t.Fatalf("drag selected nothing: %v", tt.Texts())
+	}
+	after, ok := tt.Find("CLI · Claude")
+	if !ok {
+		t.Fatal("composer lost after quoting")
+	}
+	if before.X != after.X || before.Y != after.Y {
+		t.Fatalf("composer moved from %+v to %+v", before, after)
+	}
+}
+
 func TestMermaidPageKeepsBreaks(t *testing.T) {
 	page, err := mermaidHTML("file:///tmp/mermaid.min.js", "A[\"第一行\\n第二行\"]")
 	if err != nil {
