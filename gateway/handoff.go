@@ -161,7 +161,7 @@ func (g *Gateway) publishReview(w http.ResponseWriter, r *http.Request) error {
 	if e != nil {
 		return e
 	}
-	g.hub.publish()
+	g.hub.publish(store.Ref{}, streamReviewChanged)
 	writeJSON(w, http.StatusCreated, rec)
 	return nil
 }
@@ -224,7 +224,7 @@ func (g *Gateway) startReview(w http.ResponseWriter, r *http.Request) error {
 	if e = g.handoffs.PutHandoff(ctx, "child", rec.ID, b); e != nil {
 		return e
 	}
-	g.hub.publish()
+	g.hub.publish(store.Ref{}, streamReviewChanged)
 	writeJSON(w, 200, child)
 	return nil
 }

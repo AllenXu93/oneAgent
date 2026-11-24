@@ -80,7 +80,7 @@ func (g *Gateway) ingestCompletion(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	if _, ok := ref.ManagedCompletionID(); ok {
-		g.hub.publish()
+		g.publishLocalStoreChange(ref, streamListChanged)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
@@ -133,7 +133,7 @@ func (g *Gateway) ingestCompletionLinks(w http.ResponseWriter, r *http.Request) 
 	if err := s.LinkCompletionEvents(r.Context(), b); err != nil {
 		return err
 	}
-	g.hub.reviseTranscript(b.Ref)
+	g.publishLocalStoreChange(b.Ref, streamTranscript|streamRevised)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }

@@ -58,7 +58,7 @@ func (d *daemon) sendToNative(ctx context.Context, command store.Command) (sessi
 	}
 	ref := store.Ref{Engine: command.Engine, NativeID: command.NativeID}
 	row, err := d.db.GetSession(ctx, ref)
-	if err != nil || row.Owner != "" || d.cfg.Excluded(row.CWD) {
+	if err != nil || row.Archived || row.Owner != "" || d.cfg.Excluded(row.CWD) {
 		return out, turnresult.ErrNotFound
 	}
 	// Collector status may still point to an older run immediately after adoption.
@@ -77,6 +77,9 @@ func (d *daemon) sendToNative(ctx context.Context, command store.Command) (sessi
 		if !errors.Is(err, session.ErrStopped) && !errors.Is(err, session.ErrNotFound) {
 			return out, err
 		}
+	}
+	if row.CWD == "" {
+		return out, errors.New("target session has no working directory")
 	}
 	run, err := d.sessions.Run(ctx, session.RunParams{
 		Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.ManagedID != "",

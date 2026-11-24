@@ -299,19 +299,31 @@ func (s *Store) ConversationEvents(ctx context.Context, id string, after int64) 
 // ConversationWindow can read just the latest events through the existing
 // conversation/sequence index.
 func (s *Store) ConversationWindow(ctx context.Context, id string, after int64, tail int) ([]CursorEvent, error) {
-	if after > 0 {
+	return s.conversationWindow(ctx, id, after, 0, tail)
+}
+
+func (s *Store) ConversationWindowBefore(ctx context.Context, id string, before int64, tail int) ([]CursorEvent, error) {
+	return s.conversationWindow(ctx, id, 0, before, tail)
+}
+
+func (s *Store) conversationWindow(ctx context.Context, id string, after, before int64, tail int) ([]CursorEvent, error) {
+	if cursor := max(after, before); cursor > 0 {
 		var belongs bool
 		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events
-			WHERE seq = ? AND conversation = ?)`, after, id).Scan(&belongs); err != nil {
+			WHERE seq = ? AND conversation = ?)`, cursor, id).Scan(&belongs); err != nil {
 			return nil, err
 		}
 		if !belongs {
-			return nil, errors.New("cursor does not belong to this conversation")
+			return nil, store.ErrHistoryCursor
 		}
 	}
 	query := `SELECT seq, event FROM conversation_events
 		WHERE conversation = ? AND seq > ? AND event <> ''`
 	args := []any{id, after}
+	if before > 0 {
+		query += " AND seq < ?"
+		args = append(args, before)
+	}
 	if tail > 0 {
 		query = `SELECT seq, event FROM (` + query + `
 			ORDER BY seq DESC LIMIT ?) ORDER BY seq`

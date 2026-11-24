@@ -82,9 +82,7 @@ interface Echo {
   after: string
 }
 
-// maxWindow matches the gateway's streamMaxTail: one watch asks for at most
-// this many stored events.
-const maxWindow = 4000
+const conversationPageSize = 200
 
 // Queued is a message waiting behind the running turn. The turn ID is what
 // steer and remove act on.
@@ -236,13 +234,16 @@ function ConversationScreen({ scope }: { scope: string }) {
   const imageAttempt = useRef<ImageSend | null>(null)
   const sendingNow = useRef(false)
   const listRef = useRef<FlatList<Turn>>(null)
-  // The transcript window grows as the user reads back. The watch takes a tail
-  // size, so an older page is the same subscription with a bigger window.
-  const windowSize = useRef(200)
-  const historyEnd = useRef(false)
+  const [olderEvents, setOlderEvents] = useState<TranscriptEvent[]>([])
+  const historyCursor = useRef(0)
   const loadingOlder = useRef(false)
-  const historyBefore = useRef<{ ts?: string; count: number } | null>(null)
   const olderSeq = useRef(0)
+  const resetOlder = useCallback((before: number) => {
+    olderSeq.current++
+    loadingOlder.current = false
+    historyCursor.current = before
+    setOlderEvents([])
+  }, [])
   // The conversation opens at its newest message. Until the user drags the
   // list, every layout pass follows the end; after a drag, only a list already
   // at the bottom keeps following. Measuring distance before that would let
@@ -269,15 +270,16 @@ function ConversationScreen({ scope }: { scope: string }) {
     let active = true
     currentView.current = view
     seq.current++
-    olderSeq.current++
     cursor.current = 0
-    historyEnd.current = false
+    olderSeq.current++
+    historyCursor.current = 0
     loadingOlder.current = false
     void readCache<CachedConversation>(scope, 'history', historyKey(sessionKey, view)).then(cached => {
       if (!active) return
+      resetOlder(cached?.transcript.previous_cursor ?? 0)
       setDrafts([])
       transcriptRef.current = cached?.transcript ?? null
-      cursor.current = cached?.transcript.next_cursor ?? 0
+      cursor.current = cached?.transcript.previous_cursor === undefined ? 0 : cached.transcript.next_cursor
       setTranscript(cached?.transcript ?? null)
       if (cached?.row && !sessionRef.current) {
         sessionRef.current = cached.row
@@ -289,20 +291,21 @@ function ConversationScreen({ scope }: { scope: string }) {
       setHydratedView(view)
     })
     return () => { active = false }
-  }, [scope, sessionKey, view])
+  }, [scope, sessionKey, view, resetOlder])
 
   const dropCachedHistory = useCallback(() => {
     for (const choice of ['default', 'chat', 'full'] as const) {
       deleteCache(scope, 'history', historyKey(sessionKey, choice))
     }
     transcriptRef.current = null
+    resetOlder(0)
     purgeResults(scope, sessionKey)
     setAuthorizedResults(false)
     setOriginalImage(undefined)
     setTurnResults(new Map())
     setTranscript(null)
     setLoading(false)
-  }, [scope, sessionKey])
+  }, [scope, sessionKey, resetOlder])
 
   // Only the session in front holds a socket. Leaving it closes the watch, so
   // a stack of visited sessions does not keep waking up.
@@ -342,6 +345,10 @@ function ConversationScreen({ scope }: { scope: string }) {
         seq.current++
         const next = applyTranscript(transcriptRef.current, message)
         if (next && next !== transcriptRef.current) {
+          if (message.reset && (transcriptRef.current?.previous_cursor !== next.previous_cursor
+            || transcriptRef.current?.events[0]?.message_id !== next.events[0]?.message_id)) {
+            resetOlder(next.previous_cursor ?? 0)
+          }
           setAuthorizedResults(true)
           transcriptRef.current = next
           cursor.current = next.next_cursor ?? 0
@@ -354,16 +361,6 @@ function ConversationScreen({ scope }: { scope: string }) {
           setQueued((current) => dropStarted(current, sessionKey, next.events))
           // Watching a live turn is reading it.
           if (AppState.currentState === 'active') void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at), scope)
-          // An older page is the same window, larger. When it holds the same
-          // events, the transcript has no more history.
-          if (message.reset && loadingOlder.current) {
-            loadingOlder.current = false
-            const before = historyBefore.current
-            historyBefore.current = null
-            if (before && next.events.length === before.count && next.events[0]?.ts === before.ts) {
-              historyEnd.current = true
-            }
-          }
         }
         const status = message.status
         if (status) {
@@ -383,7 +380,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         session: sessionKey,
         view: view === 'default' ? undefined : view,
         after: cursor.current,
-        tail: windowSize.current,
+        tail: conversationPageSize,
       })
     },
   })
@@ -426,9 +423,13 @@ function ConversationScreen({ scope }: { scope: string }) {
         }
         const [row, tr] = await Promise.all([
           rowRequest,
-          api.events(gateway, token, ref, view, windowSize.current),
+          api.events(gateway, token, ref, view, conversationPageSize, {}),
         ])
         if (!current() || mine !== seq.current) return
+        const previous = transcriptRef.current
+        if (!previous || previous.previous_cursor !== tr.previous_cursor || previous.events[0]?.message_id !== tr.events[0]?.message_id) {
+          resetOlder(tr.previous_cursor ?? 0)
+        }
         transcriptRef.current = tr
         cursor.current = tr.next_cursor ?? 0
         setTranscript(tr)
@@ -441,7 +442,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         setError('')
         streamSend({
           op: 'watch', deltas: true, session: sessionKey, view: view === 'default' ? undefined : view,
-          tail: windowSize.current, reset: true,
+          tail: conversationPageSize, reset: true,
         })
       } catch (caught) {
         if (!current()) return
@@ -452,7 +453,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         if (current()) setLoading(false)
       }
     },
-    [valid, gateway, token, ref, view, hydratedView, sessionKey, streamSend, signOut, scope, dropCachedHistory],
+    [valid, gateway, token, ref, view, hydratedView, sessionKey, streamSend, signOut, scope, dropCachedHistory, resetOlder],
   )
 
   const refresh = useCallback(async () => {
@@ -464,62 +465,42 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
   }, [load])
 
-  // loadOlder reads the page above the one on screen. A connected socket asks
-  // for the same watch with a bigger tail and a reset, so the server's window
-  // and the client's stay the same size; without a socket the page is fetched
-  // over HTTP. Either way the list anchors on the content under the finger.
   const loadOlder = useCallback(async () => {
-    if (!valid || !token || loadingOlder.current || historyEnd.current) return
-    const next = Math.min(windowSize.current * 2, maxWindow)
-    if (next === windowSize.current) {
-      historyEnd.current = true
-      return
-    }
+    let before = historyCursor.current
+    if (!valid || !token || !before || loadingOlder.current) return
     const mine = ++olderSeq.current
     loadingOlder.current = true
-    historyBefore.current = {
-      ts: transcriptRef.current?.events[0]?.ts,
-      count: transcriptRef.current?.events.length ?? 0,
-    }
-    windowSize.current = next
-    if (connected) {
-      streamSend({
-        op: 'watch', deltas: true,
-        session: sessionKey,
-        view: view === 'default' ? undefined : view,
-        after: 0,
-        tail: next,
-        reset: true,
-      })
-      // A socket that dropped between the ask and the answer must not leave
-      // the list unable to ask again.
-      setTimeout(() => {
-        if (olderSeq.current === mine) loadingOlder.current = false
-      }, 5000)
-      return
-    }
     try {
-      const tr = await api.events(gateway, token, ref, view, next)
-      if (mine !== olderSeq.current || currentView.current !== view) return
-      const before = historyBefore.current
-      historyBefore.current = null
-      if (mine === olderSeq.current) loadingOlder.current = false
-      if (before && tr.events.length === before.count && tr.events[0]?.ts === before.ts) {
-        historyEnd.current = true
-        return
+      // A 200-event page can consist entirely of events hidden by this view.
+      let page: Transcript
+      do {
+        page = await api.events(gateway, token, ref, view, conversationPageSize, { before })
+        if (mine !== olderSeq.current || currentView.current !== view) return
+        if (page.next_cursor >= before || (page.previous_cursor ?? 0) >= before) return
+        before = page.previous_cursor ?? 0
+        historyCursor.current = before
+      } while (page.events.length === 0 && before > 0)
+      setOlderEvents(previous => [...page.events, ...previous])
+      const updates = page.result_summaries ?? []
+      if (updates.length) {
+        for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
+        setTurnResults(current => mergeResults(current, updates))
       }
-      transcriptRef.current = tr
-      cursor.current = tr.next_cursor ?? 0
-      setTranscript(tr)
-      saveConversation(scope, sessionKey, view, { row: sessionRef.current ?? undefined, transcript: tr })
     } catch (caught) {
-      if (mine === olderSeq.current) {
-        loadingOlder.current = false
-        windowSize.current = next / 2
-      }
+      if (mine !== olderSeq.current) return
       if (caught instanceof ApiError && caught.status === 401) void signOut()
+      if (caught instanceof ApiError && caught.status === 409) void load('silent')
+      if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) dropCachedHistory()
+    } finally {
+      if (mine === olderSeq.current) loadingOlder.current = false
     }
-  }, [valid, token, connected, gateway, ref, view, sessionKey, streamSend, signOut, scope])
+  }, [valid, token, gateway, ref, view, sessionKey, signOut, scope, load, dropCachedHistory])
+
+  useEffect(() => {
+    if (transcript?.events.length === 0 && olderEvents.length === 0 && historyCursor.current > 0) {
+      void loadOlder()
+    }
+  }, [transcript, olderEvents.length, loadOlder])
 
   useFocusEffect(
     useCallback(() => {
@@ -563,7 +544,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   // turns' events untouched, and a memoized row compares by them, so only the
   // turn that grew re-renders.
   const turns = useMemo(() => {
-    const events = [...(transcript?.events ?? [])]
+    const events = [...olderEvents, ...(transcript?.events ?? [])]
     const completed = new Set(events.flatMap(event => event.stream_id ? [event.stream_id] : []))
     if (connected && focused) {
       for (const draft of drafts) {
@@ -580,7 +561,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       events.push(pending)
     }
     return buildTurns(events, live.status)
-  }, [transcript, live.status, drafts, connected, focused])
+  }, [olderEvents, transcript, live.status, drafts, connected, focused])
 
   // The catalog comes from the machine that runs the session. Its CLI also
   // says which efforts it accepts; a model's own list wins when it has one.
@@ -823,10 +804,6 @@ function ConversationScreen({ scope }: { scope: string }) {
   useEffect(() => {
     atBottom.current = true
     userMoved.current = false
-    windowSize.current = 200
-    historyEnd.current = false
-    loadingOlder.current = false
-    historyBefore.current = null
     switched.current = false
   }, [sessionKey])
 

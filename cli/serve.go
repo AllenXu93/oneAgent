@@ -100,6 +100,7 @@ func serveCommand(opts *options) *cobra.Command {
 			}
 			handler, err := gateway.New(gateway.Options{Handoffs: docs,
 				Store:         db,
+				SharedStreams: true,
 				Mode:          gateway.Mode(cfg.Gateway.Mode),
 				Tokens:        tokens,
 				AllowMachines: cfg.Gateway.AllowMachines,
@@ -112,6 +113,7 @@ func serveCommand(opts *options) *cobra.Command {
 			workerCtx, cancelWorkers := context.WithCancel(ctx)
 			var workers sync.WaitGroup
 			workers.Go(func() { handler.RunSchedules(workerCtx) })
+			workers.Go(func() { handler.RunStreams(workerCtx) })
 			defer func() { cancelWorkers(); workers.Wait() }()
 
 			if cfg.Gateway.ExpoPush {

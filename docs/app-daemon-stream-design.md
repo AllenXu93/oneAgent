@@ -64,7 +64,7 @@ token = "源机器的 ingest token"
 # ca = "~/certs/gateway.pem"
 ```
 
-Gateway 要能读取源机器写入的同一 PostgreSQL 数据库。为源机器配置 `ingest = true` 的令牌，把令牌的 `machine` 绑定到源机器的配置名称。远程桌面和手机的详情订阅应连到与源机器相同的 Gateway 实例。Gateway 在进程内转发草稿，最后一个观看者退出后停止监听。正式记录和远程命令继续走各自已配置的后端。Gateway 按会话核对 PostgreSQL 的详情游标，失效时重置窗口并加载现有记录。会话在删除和重新写入之间暂时不可见时，已打开的详情清空旧记录并继续等待新窗口。 [配置示例](../config.example.toml)
+Gateway 要能读取源机器写入的同一 PostgreSQL 数据库。为源机器配置 `ingest = true` 的令牌，把令牌的 `machine` 绑定到源机器的配置名称。同一 PostgreSQL 上的 Gateway 实例按会话接收变更通知。同实例的草稿在内存中转发。有跨实例观看者时，使用短期租约同步订阅需求，并中继有时限的草稿快照。最后一个观看者退出后停止监听。正式记录和远程命令继续走各自已配置的后端。Gateway 按会话核对 PostgreSQL 的详情游标，失效时重置窗口并加载现有记录。会话在删除和重新写入之间暂时不可见时，已打开的详情清空旧记录并继续等待新窗口。 [配置示例](../config.example.toml)
 
 ## 4. 验收
 

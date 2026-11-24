@@ -17,7 +17,20 @@ type ConversationWindow struct {
 	Cached     bool
 	Revoked    bool
 	HasEarlier bool
+	Previous   int64
+	Reset      bool
 	Results    []turnresult.Update
+}
+
+func (s *Sessions) ReadEarlier(ctx context.Context, key string, before int64, tail int) (ConversationWindow, error) {
+	reader, ok := s.conversations.(interface {
+		ReadEarlier(context.Context, string, int64, int) (store.Transcript, error)
+	})
+	if !ok {
+		return ConversationWindow{}, store.ErrHistoryCursor
+	}
+	page, err := reader.ReadEarlier(ctx, key, before, tail)
+	return ConversationWindow{Events: page.Events, Previous: page.Previous, HasEarlier: page.HasEarlier, Results: page.ResultSummaries}, err
 }
 
 func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, update func(ConversationWindow)) error {
@@ -27,7 +40,7 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 	}); ok {
 		readWindow = reader.ReadWindow
 		if page, err := readWindow(ctx, key, tail, true); err == nil && len(page.Events) > 0 {
-			update(ConversationWindow{Events: page.Events, Status: page.Status, Cached: true, HasEarlier: page.HasEarlier, Results: page.ResultSummaries})
+			update(ConversationWindow{Events: page.Events, Status: page.Status, Cached: true, HasEarlier: page.HasEarlier, Previous: page.Previous, Results: page.ResultSummaries})
 		}
 	}
 	var events []engine.Event
@@ -35,6 +48,7 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 	status := ""
 	first := true
 	hasEarlier := false
+	var previous int64
 	revoked := false
 	err := s.conversations.Follow(ctx, daemon.ConversationFollow{
 		ConversationRead: daemon.ConversationRead{ID: key, Raw: true, Tail: tail},
@@ -49,10 +63,11 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 			update(ConversationWindow{Results: page.Results})
 			return nil
 		}
+		reset := !first && page.Reset
 		if first || page.Reset {
 			events = nil
 			drafts = nil
-			hasEarlier = page.HasEarlier
+			hasEarlier, previous = page.HasEarlier, page.Previous
 		}
 		first = false
 		if page.Status != "" {
@@ -76,13 +91,13 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 			}
 		}
 		slices.SortStableFunc(next, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
-		update(ConversationWindow{Events: next, Status: status, HasEarlier: hasEarlier, Results: page.Results})
+		update(ConversationWindow{Events: next, Status: status, HasEarlier: hasEarlier, Previous: previous, Reset: reset, Results: page.Results})
 		return nil
 	})
 	// Older or disconnected gateways may only answer regular requests.
 	if err != nil && !revoked && ctx.Err() == nil && readWindow != nil {
 		if page, readErr := readWindow(ctx, key, tail, false); readErr == nil {
-			update(ConversationWindow{Events: page.Events, Status: page.Status, HasEarlier: page.HasEarlier})
+			update(ConversationWindow{Events: page.Events, Status: page.Status, HasEarlier: page.HasEarlier, Previous: page.Previous})
 		}
 	}
 	return err

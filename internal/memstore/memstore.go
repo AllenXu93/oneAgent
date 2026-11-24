@@ -394,6 +394,37 @@ func (s *Store) ReadEvents(_ context.Context, ref store.Ref, after int64, tail i
 	return events, next, nil
 }
 
+func (s *Store) ReadEventWindow(_ context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	page := store.Transcript{Events: []engine.Event{}}
+	if before > 0 && (before > int64(len(s.events)) || s.events[before-1].ref != ref) {
+		return page, store.ErrHistoryCursor
+	}
+	for i := len(s.events) - 1; i >= 0; i-- {
+		e := s.events[i]
+		if e.ref != ref || (before > 0 && e.id >= before) {
+			continue
+		}
+		if len(page.Events) == tail {
+			page.HasEarlier = true
+			break
+		}
+		event := e.event
+		event.MessageID = store.NativeMessageIdentity(ref, e.offset, e.index)
+		page.Events = append(page.Events, event)
+		if page.Next == 0 {
+			page.Next = e.id
+		}
+		page.Previous = e.id
+	}
+	if !page.HasEarlier {
+		page.Previous = 0
+	}
+	slices.Reverse(page.Events)
+	return page, nil
+}
+
 func (s *Store) Enqueue(_ context.Context, machine string, payload any) (int64, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {

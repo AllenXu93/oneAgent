@@ -134,9 +134,15 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		var p struct {
 			Key    string `json:"key"`
 			Tail   int    `json:"tail"`
+			Before int64  `json:"before"`
 			Cached bool   `json:"cached"`
 		}
 		if !decodeRequest(w, r, &p) {
+			return
+		}
+		if p.Before != 0 {
+			t, err := fleetService.ReadEarlier(ctx, p.Key, p.Before, p.Tail)
+			writeFleet(w, t, err)
 			return
 		}
 		t, err := fleetService.ReadWindow(ctx, p.Key, p.Tail, p.Cached)
@@ -411,6 +417,8 @@ func writeFleet(w http.ResponseWriter, value any, err error) {
 		status := http.StatusBadRequest
 		if errors.Is(err, store.ErrSendUnknown) {
 			status = http.StatusGatewayTimeout
+		} else if errors.Is(err, store.ErrHistoryCursor) {
+			status = http.StatusConflict
 		}
 		http.Error(w, err.Error(), status)
 		return
@@ -557,6 +565,9 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 		if resp.StatusCode == http.StatusGatewayTimeout {
 			return nil, fmt.Errorf("%w: %s", store.ErrSendUnknown, msg)
 		}
+		if resp.StatusCode == http.StatusConflict && path == "/fleet/read" {
+			return nil, store.ErrHistoryCursor
+		}
 		return nil, fmt.Errorf("local daemon: %s: %s", resp.Status, msg)
 	}
 	return resp.Body, nil
@@ -655,6 +666,16 @@ func (c *ConversationClient) ReadWindow(ctx context.Context, key string, tail in
 		Tail   int    `json:"tail,omitempty"`
 		Cached bool   `json:"cached,omitempty"`
 	}{Key: key, Tail: tail, Cached: cached}, &out)
+	return out, err
+}
+
+func (c *ConversationClient) ReadEarlier(ctx context.Context, key string, before int64, tail int) (store.Transcript, error) {
+	var out store.Transcript
+	err := c.post(ctx, "/fleet/read", struct {
+		Key    string `json:"key"`
+		Before int64  `json:"before"`
+		Tail   int    `json:"tail"`
+	}{Key: key, Before: before, Tail: tail}, &out)
 	return out, err
 }
 

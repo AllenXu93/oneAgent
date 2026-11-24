@@ -62,6 +62,7 @@ type remoteWatch struct {
 	status    string
 	next      int64
 	earlier   *bool
+	previous  int64
 	// gen grows whenever the transcript is replaced or an entry already sent
 	// changed. A follower sends a reset instead of a delta when it moves.
 	gen   int
@@ -357,7 +358,7 @@ func (f *Fleet) applyGatewayTranscript(ctx context.Context, msg streamproto.Mess
 	if msg.Reset {
 		w.results = nil
 		w.resultGen++
-		w.earlier = msg.HasEarlier
+		w.earlier, w.previous, w.next = msg.HasEarlier, msg.Previous, msg.Next
 		w.raw = append([]engine.Event(nil), msg.Events...)
 		w.gen++
 		w.drafts = nil
@@ -385,7 +386,7 @@ func (f *Fleet) applyGatewayTranscript(ctx context.Context, msg streamproto.Mess
 	w.notify()
 	key := "r:" + msg.Session
 	page := store.Transcript{Session: key, Status: w.status, Next: w.next, Events: w.raw,
-		HasEarlier: w.earlier == nil || *w.earlier}
+		HasEarlier: w.earlier == nil || *w.earlier, Previous: w.previous}
 	f.gwWatchMu.Unlock()
 	f.saveHistory(ctx, gen, key, page)
 }
@@ -405,6 +406,7 @@ type remoteState struct {
 	status    string
 	next      int64
 	earlier   *bool
+	previous  int64
 	gen       int
 	err       error
 	ready     bool
@@ -424,7 +426,7 @@ func (f *Fleet) remoteTranscript(ref string) remoteState {
 	}
 	return remoteState{
 		raw: append([]engine.Event(nil), w.raw...), status: w.status, next: w.next,
-		gen: w.gen, err: w.err, ready: w.ready, earlier: w.earlier,
+		gen: w.gen, err: w.err, ready: w.ready, earlier: w.earlier, previous: w.previous,
 		drafts: w.drafts, draftGen: w.draftGen, revoked: w.revoked, results: w.results, resultGen: w.resultGen,
 	}
 }
@@ -516,7 +518,7 @@ func (f *Fleet) followRemote(ctx context.Context, p ConversationFollow, r fleetR
 				sentGen, sentLen, sentStatus, sentNext = state.gen, len(state.raw), state.status, page.Next
 			case !readWindow && state.gen != sentGen:
 				if err := send(ConversationUpdate{
-					Transcript: store.Transcript{Session: p.ID, Status: state.status, Events: state.raw, Next: state.next, HasEarlier: earlier},
+					Transcript: store.Transcript{Session: p.ID, Status: state.status, Events: state.raw, Next: state.next, HasEarlier: earlier, Previous: state.previous},
 					Reset:      true,
 				}); err != nil {
 					return err

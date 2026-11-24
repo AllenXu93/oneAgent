@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -15,6 +16,9 @@ import (
 
 // CodexMetadataVersion changes when existing session headers need a metadata-only refresh.
 const CodexMetadataVersion = 3
+
+// CodexUserTextVersion tracks changes that require replaying the rollout body.
+const CodexUserTextVersion = 1
 
 type codexSessions struct{}
 
@@ -166,8 +170,14 @@ var codexEnvelopes = []struct{ open, close string }{
 	{"# AGENTS.md", "</INSTRUCTIONS>"},
 	{"<environment_context>", "</environment_context>"},
 	{"<INSTRUCTIONS>", "</INSTRUCTIONS>"},
-	{"<recommended_plugins>", "</recommended_plugins>"},
 }
+
+// Rollouts may include the tool catalog's introductory line before the list.
+// Require a complete block of plugin references so literal tags remain visible.
+var codexPluginBlock = regexp.MustCompile(`^<recommended_plugins>\r?\n` +
+	`(?:Here is a list of plugins that are available but not installed\.\r?\n\r?\n)?` +
+	`(?:- [^\r\n]+ \([A-Za-z0-9._-]+@[A-Za-z0-9._-]+\)\r?\n)+` +
+	`</recommended_plugins>(?:\r?\n|$)`)
 
 var codexInjected = []string{"<user_instructions>", "<permissions instructions>", "<skill>", "<goal_context>", "<codex_internal_context"}
 
@@ -177,6 +187,9 @@ func codexUserText(text string) []Event {
 	rest, changed := strings.TrimLeft(text, "\r\n "), false
 	for stripped := true; stripped; {
 		stripped = false
+		if block := codexPluginBlock.FindStringIndex(rest); block != nil {
+			rest, stripped, changed = strings.TrimLeft(rest[block[1]:], "\r\n "), true, true
+		}
 		for _, envelope := range codexEnvelopes {
 			if after, ok := strings.CutPrefix(rest, envelope.open); ok {
 				if _, tail, found := strings.Cut(after, envelope.close); found {
@@ -205,6 +218,28 @@ func codexUserText(text string) []Event {
 		rest = text
 	}
 	return []Event{{Type: TypeUser, Text: rest}}
+}
+
+// CodexUserTextNeedsReplay detects the literal user entries older collectors
+// stripped. Existing files without those entries only need a version stamp.
+func CodexUserTextNeedsReplay(line []byte) bool {
+	if !bytes.Contains(line, []byte("recommended_plugins")) {
+		return false
+	}
+	var row struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Type    string          `json:"type"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" || row.Payload.Role != "user" {
+		return false
+	}
+	parsed := codexUserText(flexibleText(row.Payload.Content))
+	return len(parsed) > 0 && parsed[0].Type == TypeUser &&
+		strings.HasPrefix(strings.TrimLeft(parsed[0].Text, "\r\n "), "<recommended_plugins>")
 }
 
 // CodexTitle derives a display title from a native user message. The desktop

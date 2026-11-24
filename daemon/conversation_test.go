@@ -274,4 +274,20 @@ func TestConversationWindowCanReachHistoryBeforeFourThousandEvents(t *testing.T)
 		}
 		next = p.Next
 	}
+	page, err := f.ReadWindow(ctx, sessionKey, 200, false)
+	if err != nil || page.Previous == 0 {
+		t.Fatalf("first page has no backward cursor: %d, %v", page.Previous, err)
+	}
+	loaded := len(page.Events)
+	for before := page.Previous; before != 0; {
+		page, err = f.ReadEarlier(ctx, sessionKey, before, 200)
+		if err != nil || page.Next >= before || page.Previous >= before || len(page.Events) > 200 {
+			t.Fatalf("earlier page: next=%d previous=%d events=%d, %v", page.Next, page.Previous, len(page.Events), err)
+		}
+		loaded += len(page.Events)
+		before = page.Previous
+	}
+	if loaded != count || len(page.Events) == 0 || page.Events[0].Text != "first message" {
+		t.Fatalf("cursor paging loaded %d of %d events", loaded, count)
+	}
 }

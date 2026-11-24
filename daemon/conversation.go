@@ -38,6 +38,7 @@ const reconcileEvery = time.Second
 
 type ConversationRead struct {
 	ID      string         `json:"id"`
+	Before  int64          `json:"before,omitempty"`
 	After   int64          `json:"after,omitempty"`
 	Tail    int            `json:"tail,omitempty"`
 	View    session.View   `json:"view,omitempty"`
@@ -643,13 +644,23 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 			tail++
 		}
 	}
-	items, err := s.db.ConversationWindow(ctx, c.ID, max(0, after-ConversationCursorBase), tail)
+	var items []local.CursorEvent
+	var err error
+	if p.Before > 0 {
+		if p.Before <= ConversationCursorBase || p.Tail <= 0 || !p.Raw || after != 0 {
+			return t, store.ErrHistoryCursor
+		}
+		items, err = s.db.ConversationWindowBefore(ctx, c.ID, p.Before-ConversationCursorBase, tail)
+	} else {
+		items, err = s.db.ConversationWindow(ctx, c.ID, max(0, after-ConversationCursorBase), tail)
+	}
 	if err != nil {
 		return t, err
 	}
 	if tail > 0 && len(items) == tail {
 		t.HasEarlier = true
 		items = items[1:]
+		t.Previous = items[0].Cursor + ConversationCursorBase
 	}
 	t.Next = max(after, ConversationCursorBase)
 	for _, item := range items {

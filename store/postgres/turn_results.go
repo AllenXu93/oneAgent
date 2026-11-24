@@ -101,9 +101,13 @@ func (s *Store) PutTurnSummary(ctx context.Context, ref store.Ref, turn string, 
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO turn_result_summaries(machine,engine,native_id,turn_id,body)
-		VALUES($1,$2,$3,$4,$5) ON CONFLICT (machine,engine,native_id,turn_id)
-		DO UPDATE SET body=EXCLUDED.body`, ref.Machine, ref.Engine, ref.NativeID, turn, body)
+	_, err = s.pool.Exec(ctx, `WITH changed AS (
+		INSERT INTO turn_result_summaries(machine,engine,native_id,turn_id,body)
+			VALUES($1,$2,$3,$4,$5) ON CONFLICT (machine,engine,native_id,turn_id)
+			DO UPDATE SET body=EXCLUDED.body WHERE turn_result_summaries.body IS DISTINCT FROM EXCLUDED.body
+			RETURNING 1
+	)
+	SELECT `+streamNotification("'results'", "$6::text")+` FROM changed`, ref.Machine, ref.Engine, ref.NativeID, turn, body, ref.String())
 	return err
 }
 

@@ -83,6 +83,8 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 			err = errors.New("cross-machine run needs --cwd or --workspace")
 			break
 		}
+		// The command queue deduplicates requests before execution. The original
+		// request waits for the worker, and retries replay that command's outcome.
 		result, err = d.sessions.Run(ctx, session.RunParams{
 			Engine: command.Engine, CWD: command.CWD, Resume: command.Resume, Fork: command.Fork, ForkAt: command.ForkAt,
 			Force: command.Force, Name: command.Name, Workspace: command.Workspace,

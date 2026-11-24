@@ -497,6 +497,12 @@ func (s *Store) CommitReplacement(ctx context.Context, key Key, next func() (Ste
 		if err := resetNativeMedia(ctx, tx, key); err != nil {
 			return err
 		}
+		ref := store.Ref{Machine: s.machine, Engine: key.Engine, NativeID: key.NativeID}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO result_outbox(session,turn_id,kind,revision)
+			SELECT session,turn_id,'summary',finished FROM turn_completions WHERE source='' AND upload_ref=?
+			ON CONFLICT DO NOTHING`, ref.String()); err != nil {
+			return err
+		}
 		for {
 			step, err := next()
 			if errors.Is(err, io.EOF) {

@@ -57,9 +57,13 @@ func Get(ctx context.Context, db store.Reader, ref store.Ref) (store.Session, er
 type ReadParams struct {
 	Ref   store.Ref
 	After int64
-	Tail  int
-	View  session.View
-	Raw   bool
+	// Before requests the events immediately preceding this exclusive cursor.
+	Before int64
+	// Window selects a bounded raw window before applying the view.
+	Window bool
+	Tail   int
+	View   session.View
+	Raw    bool
 	// SkipCanonical returns the stored events as they are. A reader that keeps
 	// a transcript and fetches only pages canonicalizes the whole thing itself;
 	// a page canonicalized alone would number its turns from one.
@@ -69,6 +73,9 @@ type ReadParams struct {
 // Read returns a page of a collected session's transcript in a view, or its stored
 // events when Raw is set. Tail counts the entries after the view has merged them.
 func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript, error) {
+	if p.Before < 0 || p.Before > 0 && (p.After != 0 || p.Tail <= 0) {
+		return store.Transcript{}, errors.New("invalid previous cursor")
+	}
 	if p.After > 0 && p.Tail > 0 {
 		return store.Transcript{}, errors.New("a tail cannot be combined with a cursor")
 	}
@@ -77,6 +84,28 @@ func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript,
 		return store.Transcript{}, err
 	}
 	got := store.Transcript{Session: row.Address, Status: row.Status}
+	if p.Before > 0 || p.Tail > 0 && (p.Window || p.Raw) {
+		if reader, ok := db.(store.EventWindowReader); ok {
+			page, err := reader.ReadEventWindow(ctx, p.Ref, p.Before, p.Tail)
+			if err != nil {
+				return store.Transcript{}, err
+			}
+			page.Session, page.Status = row.Address, row.Status
+			for i := range page.Events {
+				page.Events[i].Type = engine.NormalizeType(page.Events[i].Type)
+			}
+			if !p.SkipCanonical {
+				page.Events = engine.Canonicalize(page.Events)
+			}
+			if !p.Raw {
+				page = session.Project(page, p.View)
+			}
+			return page, nil
+		}
+		if p.Before > 0 {
+			return store.Transcript{}, store.ErrHistoryCursor
+		}
+	}
 	// The fewest stored events that can fill the page. The chat view drops most events, so
 	// it starts wider and grows. The default view joins a call to its result, and a result
 	// needs its call however far back it is, so it reads everything.

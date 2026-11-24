@@ -461,6 +461,11 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		if err != nil {
 			return Session{}, err
 		}
+		// A worker error before it takes the first turn is a startup failure.
+		// Once the first turn starts, its outcome belongs to the session.
+		if current.Phase == PhaseStarting && current.Status == StatusFailed {
+			return Session{}, fmt.Errorf("session %s failed to start: %s", current.ID, current.Error)
+		}
 		if current.Status != StatusInProgress || current.Phase != PhaseStarting {
 			return current, nil
 		}

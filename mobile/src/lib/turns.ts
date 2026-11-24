@@ -95,8 +95,17 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
       return { kind: 'thinking', time, text: event.text }
 
     case 'tool': {
-      // The projected view keeps the payload only when the call failed.
-      return {
+      // An older history page may contain the call and the live window its result.
+      const callId = event.call_id
+      const pending = callId ? tools.get(callId) : undefined
+      if (pending?.tool && pending.tool.status === 'pending' && event.text !== 'pending') {
+        pending.tool.status = statusOf(event.text)
+        pending.tool.output = event.output
+        pending.tool.outputBytes = event.output_bytes
+        if (event.parts?.length) pending.parts = event.parts
+        return null
+      }
+      const block: TurnBlock = {
         kind: 'tool',
         time,
         parts: event.parts,
@@ -110,6 +119,8 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
           status: statusOf(event.text),
         },
       }
+      if (callId && event.text === 'pending') tools.set(callId, block)
+      return block
     }
 
     case 'tool_use': {
@@ -188,10 +199,16 @@ export function isLiveStatus(status?: string): boolean {
 export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
   const keys: string[] = []
   const grouped = new Map<string, TranscriptEvent[]>()
+  let nativeTurn = ''
   for (const event of events) {
-    const key = event.turn_id
+    const synthetic = /^c\d+$/.test(event.turn_id ?? '')
+    if (synthetic && (!nativeTurn || event.type === 'user' && (event.text?.trim() || event.parts?.length))) {
+      nativeTurn = 'native:' + (event.message_id ?? event.ts)
+    }
+    const key = synthetic ? nativeTurn : event.turn_id
       ? `id:${event.turn_id}`
       : `n:${event.turn ?? 0}`
+    if (!synthetic) nativeTurn = ''
     let list = grouped.get(key)
     if (!list) {
       list = []

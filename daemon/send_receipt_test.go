@@ -3,16 +3,20 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
+	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/local"
 )
 
 func TestFleetLocalPlainSendHasOneDurableTurn(t *testing.T) {
@@ -75,6 +79,46 @@ func TestFleetLocalPlainSendHasOneDurableTurn(t *testing.T) {
 	}
 }
 
+func TestKeyedCreateReportsWorkerStartupFailure(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(bin, []byte(fakecli.Claude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONEAGENT_BIN_CLAUDE", bin)
+	f, db := newTestFleet(t, nil)
+	// The worker opens this file before it can take the first turn.
+	if err := os.Mkdir(filepath.Join(f.manager.Root(), ".socket-root.lock"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	req := FleetNewSession{Engine: "claude", Dir: dir, Text: "first", RequestID: "worker-startup-failure"}
+	_, localErr := f.NewSession(ctx, req)
+	if localErr == nil || !strings.Contains(localErr.Error(), "failed to start") {
+		t.Fatalf("local create = %v", localErr)
+	}
+	if _, err := f.NewSession(ctx, req); err == nil || err.Error() != localErr.Error() {
+		t.Fatalf("local retry = %v; want %v", err, localErr)
+	}
+	if receipt, err := db.SendReceipt(ctx, "", req.RequestID); err != nil || receipt.State != store.SendRejected || receipt.Failure != localErr.Error() {
+		t.Fatalf("local receipt = %+v, %v", receipt, err)
+	}
+
+	sink := memstore.New()
+	command := store.Command{Kind: "run", Engine: req.Engine, CWD: dir, Prompt: req.Text, RequestKey: req.RequestID}
+	id, err := sink.Enqueue(ctx, f.cfg.Machine, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &daemon{cfg: f.cfg, sessions: f.manager, db: db, sink: sink}
+	if err = d.commandsOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, failure, done, err := sink.Result(ctx, id); err != nil || !done || !strings.Contains(failure, "failed to start") {
+		t.Fatalf("remote result: done = %v, failure = %q, err = %v", done, failure, err)
+	}
+}
+
 func TestConcurrentNativePromptsDoNotInheritManagedTurn(t *testing.T) {
 	at := time.Now()
 	native := []observedEvent{
@@ -96,4 +140,51 @@ func TestConcurrentNativePromptsDoNotInheritManagedTurn(t *testing.T) {
 			t.Fatalf("ambiguous event got a managed link: %+v", entry)
 		}
 	}
+}
+
+func TestQueuedRemoteSendResumesAStoppedNativeConversation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(bin, []byte(fakecli.Claude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONEAGENT_BIN_CLAUDE", bin)
+	argsFile := filepath.Join(dir, "args")
+	t.Setenv("FAKE_ARGS", argsFile)
+	f, db := newTestFleet(t, nil)
+	ctx := t.Context()
+	started, err := f.NewSession(ctx, FleetNewSession{Engine: "claude", Dir: dir, Text: "hang", RequestID: "create_stoppable_run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = f.manager.Stop(ctx, started.ManagedID) }()
+	waitFor(t, ctx, "native identity known", func() bool {
+		row, err := f.manager.Get(ctx, started.ManagedID)
+		return err == nil && row.NativeID == "native-1"
+	})
+	stopped, err := f.manager.Stop(ctx, started.ManagedID)
+	if err != nil || stopped.Status != session.StatusCancelled {
+		t.Fatalf("stop = %+v, %v", stopped, err)
+	}
+	key := local.Key{Engine: "claude", NativeID: "native-1"}
+	if err = db.Commit(ctx, key, local.Step{Complete: true, Meta: engine.SessionMeta{CWD: dir}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.RecordManaged(ctx, key, started.ManagedID, stopped.Status); err != nil {
+		t.Fatal(err)
+	}
+	command := store.Command{Kind: "send_message", Engine: key.Engine, NativeID: key.NativeID, Text: "scheduled follow-up", Queue: true}
+	command.Version = command.RequiredVersion()
+	payload, _ := json.Marshal(command)
+	d := &daemon{cfg: f.cfg, sessions: f.manager, db: db}
+	output, failure := d.execute(ctx, payload)
+	var sent session.SendResult
+	if failure != "" || json.Unmarshal([]byte(output), &sent) != nil || sent.TurnID == "" || sent.Mode != "started" {
+		t.Fatalf("scheduled send failed to resume: %s %s", output, failure)
+	}
+	waitFor(t, ctx, "CLI resumed", func() bool {
+		data, err := os.ReadFile(argsFile)
+		return err == nil && strings.Contains(string(data), "--resume native-1")
+	})
 }

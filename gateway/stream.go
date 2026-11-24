@@ -42,9 +42,19 @@ const (
 	streamWriteTimeout = 10 * time.Second
 )
 
-// streamHub wakes the connections after the store changed. A change anywhere is
-// sent to every connection; each one then asks its own subscriptions what
-// changed, which keeps the hub free of per-session bookkeeping.
+type streamChange uint32
+
+const (
+	streamTranscript streamChange = 1 << iota
+	streamResults
+	streamDrafts
+	streamRevised
+	streamListChanged
+	streamReviewChanged
+)
+
+// streamHub only schedules the conversations affected by a write. List
+// subscribers are independent from viewers of a conversation.
 type streamHub struct {
 	change chan struct{}
 	mu     sync.Mutex
@@ -67,45 +77,47 @@ func (h *streamHub) remove(c *streamConn) {
 	h.mu.Unlock()
 }
 
-// publish tells every connection that the store may have changed. A wake that
-// arrives while one is already pending is dropped, so a burst of uploads costs
-// one refresh.
-func (h *streamHub) changes() <-chan struct{} { h.mu.Lock(); defer h.mu.Unlock(); return h.change }
-
-func (h *streamHub) publish() {
+func (h *streamHub) changes() <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.change != nil {
-		close(h.change)
-	}
-	h.change = make(chan struct{})
-	for c := range h.conns {
-		c.kick()
-	}
+	return h.change
 }
 
-// reviseTranscript wakes only the existing watches for historical rows that changed in place.
-func (h *streamHub) reviseTranscript(ref store.Ref) {
+func (h *streamHub) publish(ref store.Ref, change streamChange) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if change&(streamListChanged|streamReviewChanged) != 0 {
+		close(h.change)
+		h.change = make(chan struct{})
+	}
+	change &^= streamReviewChanged
+	if change == 0 {
+		return
+	}
 	for c := range h.conns {
 		c.mu.Lock()
-		w := c.watches[ref.String()]
-		if w != nil {
-			w.revised.Store(true)
-			c.kick()
+		dirty := false
+		if c.list != nil && change&streamListChanged != 0 {
+			c.listDirty = true
+			dirty = true
+		}
+		for _, w := range c.watches {
+			// A machine-level draft change clears snapshots on disconnect.
+			if ref != (store.Ref{}) && ref != w.ref && (ref.Engine != "" || ref.Machine != w.ref.Machine) {
+				continue
+			}
+			flags := change &^ streamListChanged
+			if !w.deltas {
+				flags &^= streamDrafts
+			}
+			if flags != 0 {
+				w.dirty.Or(uint32(flags))
+				dirty = true
+			}
 		}
 		c.mu.Unlock()
-	}
-}
-
-func (h *streamHub) publishDrafts() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for c := range h.conns {
-		select {
-		case c.draftWake <- struct{}{}:
-		default:
+		if dirty {
+			c.kick()
 		}
 	}
 }
@@ -146,6 +158,8 @@ type streamWatch struct {
 	deltas              bool
 	drafts              []engine.Event
 	resultState         map[string]turnresult.Reply
+	resultTurns         []string
+	dirty               atomic.Uint32
 	revised             atomic.Bool
 }
 
@@ -156,13 +170,13 @@ type streamConn struct {
 	cancel context.CancelFunc
 	token  Token
 
-	writeMu   sync.Mutex
-	wake      chan struct{}
-	draftWake chan struct{}
+	writeMu sync.Mutex
+	wake    chan struct{}
 
-	mu      sync.Mutex
-	list    *streamList
-	watches map[string]*streamWatch
+	mu        sync.Mutex
+	list      *streamList
+	listDirty bool
+	watches   map[string]*streamWatch
 }
 
 // stream upgrades a request and serves it until the client leaves. The usual
@@ -192,7 +206,7 @@ func (g *Gateway) stream(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	c := &streamConn{
 		g: g, ws: ws, ctx: ctx, cancel: cancel, token: token,
-		wake: make(chan struct{}, 1), draftWake: make(chan struct{}, 1), watches: map[string]*streamWatch{},
+		wake: make(chan struct{}, 1), watches: map[string]*streamWatch{},
 	}
 	g.hub.add(c)
 	defer func() {
@@ -232,7 +246,6 @@ func (c *streamConn) readLoop() {
 		default:
 			c.send(streamMessage{Type: "error", Message: "unknown op " + req.Op})
 		}
-		c.kick()
 	}
 }
 
@@ -284,11 +297,11 @@ func (c *streamConn) watchList(req streamRequest) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.list == nil {
+	if c.list == nil || c.list.limit != limit {
 		c.list = &streamList{limit: limit, sent: map[string]store.Session{}}
-		return
 	}
-	c.list.limit = limit
+	c.listDirty = true
+	c.kick()
 }
 
 func (c *streamConn) watchSession(req streamRequest) {
@@ -342,6 +355,8 @@ func (c *streamConn) watchSession(req streamRequest) {
 	c.watches[req.Session] = &streamWatch{
 		key: req.Session, ref: ref, resultTurn: req.TurnID, view: view, tail: tail, resume: req.After, deltas: deltas,
 	}
+	c.watches[req.Session].dirty.Store(uint32(streamTranscript | streamResults | streamDrafts))
+	c.kick()
 }
 
 func (c *streamConn) unwatch(sessionKey string) {
@@ -362,18 +377,21 @@ func (c *streamConn) pushLoop() {
 			return
 		case <-c.wake:
 			c.refresh()
-		case <-c.draftWake:
-			c.refreshDrafts()
 		}
 	}
 }
 
 func (c *streamConn) refresh() {
 	c.mu.Lock()
-	list := c.list
+	var list *streamList
+	if c.listDirty {
+		list, c.listDirty = c.list, false
+	}
 	watches := make([]*streamWatch, 0, len(c.watches))
 	for _, w := range c.watches {
-		watches = append(watches, w)
+		if w.dirty.Load() != 0 {
+			watches = append(watches, w)
+		}
 	}
 	c.mu.Unlock()
 
@@ -391,59 +409,67 @@ func (c *streamConn) refresh() {
 		if c.ctx.Err() != nil {
 			return
 		}
-		msg, changed, err := c.g.refreshStreamWatch(c.ctx, w)
-		if err != nil {
-			if !c.current(w) {
+		flags := streamChange(w.dirty.Swap(0))
+		if flags&streamTranscript != 0 {
+			if flags&streamRevised != 0 {
+				w.revised.Store(true)
+			}
+			msg, changed, err := c.g.refreshStreamWatch(c.ctx, w)
+			if err != nil {
+				if !c.current(w) {
+					continue
+				}
+				code := 0
+				if streamGone(err) {
+					c.removeWatch(w)
+					code = http.StatusNotFound
+				}
+				c.send(streamMessage{Type: "error", Session: w.key, StatusCode: code, Message: err.Error()})
 				continue
 			}
-			code := 0
-			if streamGone(err) {
-				c.removeWatch(w)
-				code = http.StatusNotFound
+			if changed && c.current(w) {
+				first := max(0, len(w.raw)-streamproto.MaxWatchTail)
+				turns := resultTurns(w.raw[first:], w.resultTurn)
+				if msg.Reset {
+					w.drafts, w.resultState = nil, nil
+				}
+				if msg.Reset || !slices.Equal(w.resultTurns, turns) {
+					w.resultTurns = turns
+					flags |= streamResults
+				}
+				flags |= streamDrafts
+				c.send(msg)
 			}
-			c.send(streamMessage{Type: "error", Session: w.key, StatusCode: code, Message: err.Error()})
-			continue
 		}
-		if changed && c.current(w) {
-			if msg.Reset {
-				w.drafts = nil
-				w.resultState = nil
-			}
-			c.send(msg)
-		}
-		if c.current(w) {
+		if flags&streamResults != 0 && c.current(w) {
 			c.refreshTurnResults(w)
 		}
+		if flags&streamDrafts != 0 && w.deltas && w.initialized && c.current(w) {
+			c.refreshDrafts(w)
+		}
 	}
-	c.refreshDrafts()
 }
 
-func (c *streamConn) refreshDrafts() {
-	c.mu.Lock()
-	watches := make([]*streamWatch, 0, len(c.watches))
-	for _, watch := range c.watches {
-		if watch.deltas && watch.initialized {
-			watches = append(watches, watch)
+func (c *streamConn) refreshDrafts(watch *streamWatch) {
+	var visible []engine.Event
+	drafts, err := c.g.liveSnapshot(c.ctx, watch.ref)
+	if err != nil {
+		return
+	}
+	for _, draft := range drafts {
+		if draft.Type == engine.TypeThinkingDelta && watch.view != session.ViewFull {
+			continue
+		}
+		complete := slices.ContainsFunc(watch.raw, func(event engine.Event) bool {
+			return event.StreamID == draft.StreamID && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking)
+		})
+		if !complete {
+			visible = append(visible, draft)
 		}
 	}
-	c.mu.Unlock()
-	for _, watch := range watches {
-		var visible []engine.Event
-		for _, draft := range c.g.live.snapshot(watch.ref) {
-			if draft.Type == engine.TypeThinkingDelta && watch.view != session.ViewFull {
-				continue
-			}
-			complete := slices.ContainsFunc(watch.raw, func(event engine.Event) bool {
-				return event.StreamID == draft.StreamID && (event.Type == engine.TypeAssistant || event.Type == engine.TypeThinking)
-			})
-			if !complete {
-				visible = append(visible, draft)
-			}
-		}
-		if !reflect.DeepEqual(watch.drafts, visible) && c.current(watch) {
-			watch.drafts = visible
-			c.send(streamMessage{Type: streamproto.TypeDrafts, Session: watch.key, View: wireView(watch.view), Events: visible})
-		}
+	if !reflect.DeepEqual(watch.drafts, visible) && c.current(watch) {
+		watch.drafts = visible
+		c.send(streamMessage{Type: streamproto.TypeDrafts, Session: watch.key, View: wireView(watch.view), Events: visible})
 	}
 }
 
@@ -588,7 +614,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 		msg.Events = shown
 	case reset:
 		msg.Reset = true
-		msg.HasEarlier = &page.HasEarlier
+		msg.HasEarlier, msg.Previous = &page.HasEarlier, page.Previous
 		msg.Events = shown
 	case len(shown) >= len(w.shown):
 		// A tool result can change the call entry that was already sent.
@@ -604,6 +630,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 		// Entries disappeared: the stored transcript was replaced in a way the
 		// cursor did not make obvious.
 		msg.Reset = true
+		msg.HasEarlier, msg.Previous = &page.HasEarlier, page.Previous
 		msg.Events = shown
 	}
 	w.shown, w.next, w.status, w.initialized = shown, page.Next, page.Status, true

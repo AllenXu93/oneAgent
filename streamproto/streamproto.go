@@ -85,6 +85,7 @@ type Message struct {
 	Reset bool `json:"reset,omitempty"`
 	// HasEarlier accompanies a fresh window. Older gateways omit it.
 	HasEarlier *bool `json:"has_earlier,omitempty"`
+	Previous   int64 `json:"previous_cursor,omitempty"`
 	// Updates replace entries the client already has, by index.
 	Updates []Update `json:"updates,omitempty"`
 	// Next is the stored-event cursor Events ends at. It is what a client

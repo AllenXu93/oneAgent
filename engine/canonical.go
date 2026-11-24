@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -23,6 +24,16 @@ import (
 // cannot assign turns correctly, since the turn depends on the user messages
 // before it.
 func Canonicalize(events []Event) []Event {
+	return canonicalize(events, false)
+}
+
+// CanonicalizeWindow joins separately loaded history pages. The turn key
+// derives from the starting message, so loading an older page does not renumber it.
+func CanonicalizeWindow(events []Event) []Event {
+	return canonicalize(events, true)
+}
+
+func canonicalize(events []Event, window bool) []Event {
 	out := make([]Event, len(events))
 	copy(out, events)
 	turn := ""
@@ -33,7 +44,15 @@ func Canonicalize(events []Event) []Event {
 	for i := range out {
 		e := &out[i]
 		e.Type = NormalizeType(e.Type)
-		isUser := e.Type == TypeUser && strings.TrimSpace(e.Text) != ""
+		if window && strings.HasPrefix(e.TurnID, "c") {
+			if _, err := strconv.Atoi(strings.TrimPrefix(e.TurnID, "c")); err == nil {
+				if strings.HasPrefix(e.CallID, e.TurnID+":tool:") {
+					e.CallID = ""
+				}
+				e.TurnID, e.Turn = "", 0
+			}
+		}
+		isUser := e.Type == TypeUser && (strings.TrimSpace(e.Text) != "" || window && len(e.Parts) > 0)
 		switch {
 		case e.TurnID != "":
 			if e.TurnID != turn {
@@ -50,13 +69,13 @@ func Canonicalize(events []Event) []Event {
 			}
 		case isUser && haveUser:
 			ordinal++
-			turn = fmt.Sprintf("c%d", ordinal)
+			turn = canonicalTurnID(*e, ordinal, window)
 			open, toolNo = nil, 0
 			e.TurnID, e.Turn = turn, ordinal
 		default:
 			if turn == "" {
 				ordinal++
-				turn = fmt.Sprintf("c%d", ordinal)
+				turn = canonicalTurnID(*e, ordinal, window)
 			}
 			e.TurnID, e.Turn = turn, ordinal
 		}
@@ -105,6 +124,13 @@ func Canonicalize(events []Event) []Event {
 		}
 	}
 	return out
+}
+
+func canonicalTurnID(event Event, ordinal int, window bool) string {
+	if window && event.MessageID != "" {
+		return "history_" + event.MessageID
+	}
+	return fmt.Sprintf("c%d", ordinal)
 }
 
 // fillToolFields gives a tool_use the canonical shape every reader expects:

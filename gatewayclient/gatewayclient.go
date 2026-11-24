@@ -196,6 +196,12 @@ func (c *Client) Read(ctx context.Context, p fleet.ReadParams) (store.Transcript
 	if p.After > 0 {
 		values.Set("after", strconv.FormatInt(p.After, 10))
 	}
+	if p.Before > 0 {
+		values.Set("before", strconv.FormatInt(p.Before, 10))
+	}
+	if p.Window {
+		values.Set("window", "true")
+	}
 	if p.Tail > 0 {
 		values.Set("tail", strconv.Itoa(p.Tail))
 	}

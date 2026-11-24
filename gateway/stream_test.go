@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -375,4 +376,77 @@ func TestStreamWatchResetsAfterDirectStoreReplacesEvents(t *testing.T) {
 		write(record(0, "restored"))
 		refresh(w, true, "restored")
 	})
+}
+
+func TestHistoryPagesBeyondLiveWindow(t *testing.T) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
+		testHistoryPagesBeyondLiveWindow(t, newFixtureWithStore(t, db))
+	})
+}
+
+func testHistoryPagesBeyondLiveWindow(t *testing.T, f *fixture) {
+	row := store.Session{Ref: store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "long"}}
+	const count = streamproto.MaxWatchTail + 37
+	now := time.Now().UTC()
+	for offset := 0; offset < count; offset += 800 {
+		events := make([]store.Event, min(800, count-offset))
+		for i := range events {
+			n := offset + i + 1
+			events[i] = store.Event{Offset: int64(n), Event: engine.Event{Type: engine.TypeUser, Text: strconv.Itoa(n), Time: now}}
+		}
+		ingest(t, f, row, events...)
+	}
+	server := httptest.NewServer(f.gateway)
+	defer server.Close()
+	device := dialStream(t, server, readToken)
+	sendStream(t, device, streamRequest{Op: "watch", Session: row.Ref.String(), View: "full", Tail: 200})
+	first := readStream(t, device)
+	if len(first.Events) != 200 || first.Previous <= 0 {
+		t.Fatalf("initial page: %d events, previous %d", len(first.Events), first.Previous)
+	}
+	want := count - 200
+	for before := first.Previous; before != 0; {
+		response := f.request(t, http.MethodGet, "/v1/sessions/"+row.Ref.String()+"/events?before="+strconv.FormatInt(before, 10)+"&tail=200", readToken, "")
+		var page store.Transcript
+		if err := json.Unmarshal(response.Body.Bytes(), &page); response.Code != http.StatusOK || err != nil {
+			t.Fatalf("older page: %d %s, %v", response.Code, response.Body, err)
+		}
+		if len(page.Events) > 200 || page.Next >= before || page.Previous >= before {
+			t.Fatalf("invalid cursor page: %d events, before %d next %d previous %d", len(page.Events), before, page.Next, page.Previous)
+		}
+		for i := len(page.Events) - 1; i >= 0; i-- {
+			if page.Events[i].Text != strconv.Itoa(want) {
+				t.Fatalf("history skipped or duplicated event %d: %q", want, page.Events[i].Text)
+			}
+			want--
+		}
+		before = page.Previous
+	}
+	if want != 0 {
+		t.Fatalf("history stopped with %d events left", want)
+	}
+	ingest(t, f, row, store.Event{Offset: count + 1, Event: engine.Event{Type: engine.TypeAssistant, Text: "new reply", Time: now}})
+	if msg := readStream(t, device); msg.Reset || len(msg.Events) != 1 || msg.Events[0].Text != "new reply" {
+		t.Fatalf("pagination interrupted the active watch: %+v", msg)
+	}
+}
+
+func TestStreamHubTargetsOnlyChangedSubscriptions(t *testing.T) {
+	ref := store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "first"}
+	other := ref
+	other.NativeID = "other"
+	hub := newStreamHub()
+	match, unrelated := &streamWatch{ref: ref}, &streamWatch{ref: other}
+	detail := &streamConn{wake: make(chan struct{}, 1), watches: map[string]*streamWatch{ref.String(): match, other.String(): unrelated}}
+	list := &streamConn{wake: make(chan struct{}, 1), list: &streamList{}}
+	hub.add(detail)
+	hub.add(list)
+	hub.publish(ref, streamResults)
+	if match.dirty.Load() != uint32(streamResults) || unrelated.dirty.Load() != 0 || len(detail.wake) != 1 || len(list.wake) != 0 {
+		t.Fatal("a result woke unrelated subscriptions")
+	}
+	hub.publish(ref, streamTranscript|streamListChanged)
+	if match.dirty.Load() != uint32(streamResults|streamTranscript) || unrelated.dirty.Load() != 0 || len(list.wake) != 1 || !list.listDirty {
+		t.Fatal("a transcript update did not reach the matched detail and list")
+	}
 }

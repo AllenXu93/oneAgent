@@ -26,6 +26,7 @@ export interface StreamMessage {
   updates?: StreamUpdate[]
   results?: TurnResultUpdate[]
   next_cursor?: number
+  previous_cursor?: number
   upsert?: Session[]
   removed?: string[]
   total?: number
@@ -95,11 +96,16 @@ export function applyTranscript(current: Transcript | null, msg: StreamMessage):
       status: msg.status ?? current?.status ?? '',
       events,
       next_cursor: msg.next_cursor ?? 0,
+      previous_cursor: msg.previous_cursor ?? 0,
     }
   }
   const merged = [...current.events]
   for (const update of updates) {
-    if (update.index >= 0 && update.index < merged.length) merged[update.index] = update.event
+    const id = update.event.message_id
+    const index = id && merged[update.index]?.message_id !== id
+      ? merged.findIndex(event => event.message_id === id)
+      : update.index
+    if (index >= 0 && index < merged.length) merged[index] = update.event
   }
   if (events.length) {
     const last = merged[merged.length - 1]

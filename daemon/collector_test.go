@@ -379,3 +379,47 @@ func TestCodexProjectChangesWithoutReplayingRollout(t *testing.T) {
 	}
 	assertProject("", "", "")
 }
+
+func TestCodexLiteralRecommendationIsRecoveredFromExistingRollout(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	ctx := t.Context()
+	id := "019a0000-0000-7000-8000-000000000019"
+	path := filepath.Join(a.cfg.Collect.Dirs["codex"], "sessions", "rollout-"+id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const title = "<recommended_plugins>问一下这个标签"
+	header := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/worktree"}}`, id) + "\n"
+	user, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{
+		"type": "message", "role": "user", "content": title,
+	}})
+	answer := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":"answer"}}`
+	body := header + string(user) + "\n" + answer + "\n"
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := local.Key{Engine: "codex", NativeID: id}
+	if err = a.d.db.Commit(ctx, key, local.Step{
+		Path: path, Offset: int64(len(body)), Size: info.Size(), Updated: info.ModTime(), ModTime: info.ModTime(), Complete: true,
+		Meta:   engine.SessionMeta{CWD: "/worktree"},
+		Events: []store.Event{{Offset: int64(len(header) + len(user) + 1), Event: engine.Event{Type: engine.TypeAssistant, Text: "answer"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := store.Ref{Engine: key.Engine, NativeID: key.NativeID}
+	a.sync()
+	events, cursor, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+	if err != nil || len(events) != 2 || events[0].Text != title || events[1].Text != "answer" {
+		t.Fatalf("missing literal historical message: %+v %v", events, err)
+	}
+	a.sync()
+	again, next, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
+	if err != nil || next != cursor || !reflect.DeepEqual(events, again) {
+		t.Fatalf("replayed an already repaired session: %+v %v", again, err)
+	}
+}

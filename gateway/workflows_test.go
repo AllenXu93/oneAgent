@@ -66,7 +66,8 @@ func TestScheduleClaimsOneCommandAndHonorsToken(t *testing.T) {
 	workers.Wait()
 	id, data, err := db.Claim(ctx, ref.Machine)
 	var command store.Command
-	if err != nil || id == 0 || json.Unmarshal(data, &command) != nil || command.Kind != "send" || command.ID != "existing-run" || !command.Queue {
+	if err != nil || id == 0 || json.Unmarshal(data, &command) != nil || command.Kind != "send_message" || command.Engine != ref.Engine || command.NativeID != ref.NativeID ||
+		command.Version != command.RequiredVersion() || !command.Queue {
 		t.Fatalf("claim: %d %s %v", id, data, err)
 	}
 	if duplicate, _, err := db.Claim(ctx, ref.Machine); err != nil || duplicate != 0 {

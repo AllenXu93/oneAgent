@@ -9,6 +9,7 @@ package gateway
 import (
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 // Mode says how the gateway is reached. The handlers are the same either way;
@@ -55,10 +57,11 @@ type DispatchFunc func(ctx context.Context, machine string, command store.Comman
 
 // Options configures a Gateway.
 type Options struct {
-	Handoffs handoff.Documents
-	Store    store.Store
-	Mode     Mode
-	Tokens   map[string]Token
+	Handoffs      handoff.Documents
+	SharedStreams bool
+	Store         store.Store
+	Mode          Mode
+	Tokens        map[string]Token
 	// AllowMachines limits both reads and writes. Empty means every machine in
 	// the shared store.
 	AllowMachines []string
@@ -73,18 +76,20 @@ type Options struct {
 
 // Gateway is an http.Handler. It does not own the store; the caller closes it.
 type Gateway struct {
-	handoffs  handoff.Documents
-	store     store.Store
-	mode      Mode
-	tokens    map[string]Token
-	allowed   map[string]bool
-	dispatch  DispatchFunc
-	timeout   time.Duration
-	log       io.Writer
-	mux       *http.ServeMux
-	hub       *streamHub
-	live      *liveDrafts
-	terminals terminalJoins
+	handoffs   handoff.Documents
+	store      store.Store
+	mode       Mode
+	tokens     map[string]Token
+	allowed    map[string]bool
+	dispatch   DispatchFunc
+	timeout    time.Duration
+	log        io.Writer
+	mux        *http.ServeMux
+	hub        *streamHub
+	live       *liveDrafts
+	shared     store.StreamRelay
+	streamNode string
+	terminals  terminalJoins
 }
 
 // New validates the options and builds the route table.
@@ -122,6 +127,12 @@ func New(opts Options) (*Gateway, error) {
 		store: opts.Store, mode: opts.Mode, tokens: opts.Tokens, dispatch: opts.Dispatch,
 		timeout: opts.Timeout, log: opts.Log, mux: http.NewServeMux(),
 		allowed: map[string]bool{}, hub: newStreamHub(), live: newLiveDrafts(),
+	}
+	if opts.SharedStreams {
+		g.shared, _ = opts.Store.(store.StreamRelay)
+		if g.shared != nil {
+			g.streamNode = rand.Text()
+		}
 	}
 	for _, machine := range opts.AllowMachines {
 		if machine != "" {
@@ -424,6 +435,22 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 	}
 	// A reader that appends pages to a transcript needs the stored events; it
 	// canonicalizes the whole transcript itself once the pages are joined.
+	p.Window = boolParam(values.Get("window"))
+	if value := values.Get("before"); value != "" {
+		p.Before, err = strconv.ParseInt(value, 10, 64)
+		if err != nil || p.Before <= 0 || p.After != 0 {
+			return badRequest("before must be a positive cursor without after")
+		}
+		p.Window = true
+	}
+	if p.Window {
+		if p.Tail == 0 {
+			p.Tail = 200
+		}
+		if p.Tail > streamproto.MaxWatchTail || p.After != 0 {
+			return badRequest("invalid history window")
+		}
+	}
 	p.SkipCanonical = boolParam(values.Get("skip_canonical"))
 	// A client that asks for all=true wants the whole transcript; the default
 	// tail keeps a phone's first load small.
@@ -431,8 +458,14 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 		p.Tail = 200
 	}
 	transcript, err := fleet.Read(r.Context(), g.store, p)
+	if errors.Is(err, store.ErrHistoryCursor) {
+		return statusError{http.StatusConflict, err}
+	}
 	if err != nil {
 		return err
+	}
+	if p.Before > 0 {
+		transcript.ResultSummaries = g.historyResults(r.Context(), ref, transcript.Events)
 	}
 	writeJSON(w, http.StatusOK, transcript)
 	return nil

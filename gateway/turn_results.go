@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
@@ -188,7 +189,7 @@ func (g *Gateway) ingestTurnResult(w http.ResponseWriter, r *http.Request) error
 	if err = st.PutTurnSummary(r.Context(), req.Ref, req.Turn, req.Result); err != nil {
 		return err
 	}
-	g.hub.publish()
+	g.publishLocalStoreChange(req.Ref, streamResults)
 	writeJSON(w, http.StatusOK, struct{}{})
 	return nil
 }
@@ -323,36 +324,52 @@ func writeResultContent(w http.ResponseWriter, item store.TurnImage, thumbnail, 
 	return nil
 }
 
+func (g *Gateway) historyResults(ctx context.Context, ref store.Ref, events []engine.Event) []turnresult.Update {
+	st, ok := g.store.(store.TurnResultStore)
+	if !ok {
+		return nil
+	}
+	turns := resultTurns(events, "")
+	if len(turns) == 0 {
+		return nil
+	}
+	row, err := g.store.GetSession(ctx, ref)
+	if err != nil || row.Owner != "" {
+		return nil
+	}
+	results, _ := st.ListTurnSummaries(ctx, ref, turns)
+	return results
+}
+
+func resultTurns(events []engine.Event, target string) []string {
+	var turns []string
+	seen := map[string]bool{}
+	if target != "" {
+		turns = append(turns, target)
+		seen[target] = true
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		turn := events[i].TurnID
+		if strings.HasPrefix(turn, "turn_") && !seen[turn] {
+			seen[turn] = true
+			turns = append(turns, turn)
+		}
+	}
+	return turns
+}
+
 // Results share the existing detail watch. Refreshing a list never touches
 // checkpoints or attachment rows, and a watch only reads its visible turns.
 func (c *streamConn) refreshTurnResults(w *streamWatch) {
 	st, ok := c.g.store.(store.TurnResultStore)
-	if !ok || len(w.raw) == 0 && w.resultTurn == "" {
-		return
-	}
-	var turns []string
-	seen := map[string]bool{}
-	if w.resultTurn != "" {
-		turns = append(turns, w.resultTurn)
-		seen[w.resultTurn] = true
-	}
-	first := max(0, len(w.raw)-streamproto.MaxWatchTail)
-	for i := len(w.raw) - 1; i >= first; i-- {
-		turn := w.raw[i].TurnID
-		if !strings.HasPrefix(turn, "turn_") || seen[turn] {
-			continue
-		}
-		seen[turn] = true
-		turns = append(turns, turn)
-	}
-	if len(turns) == 0 {
+	if !ok || len(w.resultTurns) == 0 {
 		return
 	}
 	row, err := c.g.store.GetSession(c.ctx, w.ref)
 	if err != nil || row.Owner != "" {
 		return
 	}
-	results, err := st.ListTurnSummaries(c.ctx, w.ref, turns)
+	results, err := st.ListTurnSummaries(c.ctx, w.ref, w.resultTurns)
 	if err != nil {
 		return
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 const (
@@ -124,7 +125,7 @@ func (f *Fleet) authorizeRemoteCache(gen int) {
 func (f *Fleet) saveHistory(ctx context.Context, gen int, key string, window store.Transcript) {
 	if len(window.Events) > historyEvents {
 		window.Events = window.Events[len(window.Events)-historyEvents:]
-		window.HasEarlier = true
+		window.HasEarlier, window.Previous = true, 0
 	}
 	data, err := json.Marshal(window)
 	if err != nil || len(data) > historyBytes {
@@ -144,9 +145,19 @@ func (f *Fleet) fetchRemoteWindow(ctx context.Context, key string, r fleetRoute,
 	}
 	query, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
-	window, err := client.Read(query, fleet.ReadParams{
-		Ref: store.Ref{Machine: r.machine, Engine: r.engine, NativeID: r.native}, Raw: true, Tail: tail + 1, SkipCanonical: true,
-	})
+	p := fleet.ReadParams{
+		Ref: store.Ref{Machine: r.machine, Engine: r.engine, NativeID: r.native}, Raw: true, Tail: tail, SkipCanonical: true,
+		Window: tail <= streamproto.MaxWatchTail,
+	}
+	if !p.Window {
+		p.Tail++
+	}
+	window, err := client.Read(query, p)
+	if err == nil && p.Window && !window.HasEarlier && len(window.Events) == tail {
+		// An older gateway omits the cursor and may also omit HasEarlier.
+		p.Window, p.Tail = false, tail+1
+		window, err = client.Read(query, p)
+	}
 	if f.remoteGeneration() != gen {
 		return store.Transcript{}, f.remoteUnavailable("远程配置已更改")
 	}
@@ -156,8 +167,8 @@ func (f *Fleet) fetchRemoteWindow(ctx context.Context, key string, r fleetRoute,
 	}
 	if err == nil {
 		window.Session = key
-		window.HasEarlier = len(window.Events) > tail
-		if window.HasEarlier {
+		if len(window.Events) > tail {
+			window.HasEarlier, window.Previous = true, 0
 			window.Events = window.Events[len(window.Events)-tail:]
 		}
 		window.Events = engine.Canonicalize(window.Events)

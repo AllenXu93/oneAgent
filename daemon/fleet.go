@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,9 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/streamproto"
+	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/turnreview"
 	"github.com/AllenXu93/oneAgent/workspace"
 )
 
@@ -641,7 +645,7 @@ func (f *Fleet) ReadWindow(ctx context.Context, key string, tail int, cached boo
 		f.loadRemoteCache(ctx, cacheResultWindow, key, &window.ResultSummaries)
 		if tail > 0 && len(window.Events) > tail {
 			window.Events = window.Events[len(window.Events)-tail:]
-			window.HasEarlier = true
+			window.HasEarlier, window.Previous = true, 0
 		}
 		return window, nil
 	}
@@ -754,6 +758,59 @@ func (f *Fleet) Follow(ctx context.Context, p ConversationFollow, send func(Conv
 		return f.followRemote(ctx, p, r, send)
 	}
 	return f.conversations.Follow(ctx, p, send)
+}
+
+func (f *Fleet) ReadEarlier(ctx context.Context, key string, before int64, tail int) (store.Transcript, error) {
+	if before <= 0 || tail <= 0 || tail > streamproto.MaxWatchTail {
+		return store.Transcript{}, store.ErrHistoryCursor
+	}
+	r, ok := f.readRoute(ctx, key)
+	if !ok {
+		return store.Transcript{}, fmt.Errorf("未知 session %s", key)
+	}
+	if r.kind == fleetRemote {
+		f.remoteCfgMu.RLock()
+		client, gen := f.remote, f.remoteGen
+		f.remoteCfgMu.RUnlock()
+		if client == nil {
+			return store.Transcript{}, f.remoteUnavailable("读取远端历史消息")
+		}
+		page, err := client.Read(ctx, fleet.ReadParams{
+			Ref:    store.Ref{Machine: r.machine, Engine: r.engine, NativeID: r.native},
+			Before: before, Tail: tail, Raw: true, Window: true, SkipCanonical: true,
+		})
+		if f.remoteGeneration() != gen {
+			return store.Transcript{}, f.remoteUnavailable("远程配置已更改")
+		}
+		if gatewayclient.IsStatus(err, http.StatusConflict) || err == nil && page.Next >= before {
+			return store.Transcript{}, store.ErrHistoryCursor
+		}
+		return page, err
+	}
+	page, err := f.conversations.cachedWindow(ctx, ConversationRead{ID: key, Before: before, Raw: true, Tail: tail})
+	if err != nil {
+		return page, err
+	}
+	q := f.resultQueries()
+	seen := map[string]bool{}
+	var conversation session.Conversation
+	for _, event := range page.Events {
+		turn := event.TurnID
+		if !strings.HasPrefix(turn, "turn_") || seen[turn] {
+			continue
+		}
+		if len(seen) == 0 {
+			conversation, err = q.resolve(ctx, key)
+			if err != nil {
+				break
+			}
+		}
+		seen[turn] = true
+		if result, err := q.summary(ctx, conversation, turn, turnreview.Query{}); err == nil {
+			page.ResultSummaries = append(page.ResultSummaries, turnresult.Update{TurnID: turn, Result: result})
+		}
+	}
+	return page, nil
 }
 
 // LastEvents answers the unread check for specific collected conversations.
@@ -1057,6 +1114,8 @@ func (f *Fleet) NewSession(ctx context.Context, req FleetNewSession) (FleetSendR
 		return f.newSession(ctx, req)
 	}
 	req.Machine = f.cfg.Machine
+	// Complete the readiness check before recording the outcome. A retry can
+	// reuse this receipt even if the first caller timed out while waiting.
 	return f.recordSend(ctx, "", req.RequestID, req, func(ctx context.Context) (FleetSendResult, error) {
 		return f.newSession(ctx, req)
 	})
@@ -1084,10 +1143,9 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	}
 	req.Images = cacheDesktopImages(req.Images)
 	started, err := f.manager.Run(ctx, session.RunParams{
-		Engine:         req.Engine,
-		AcceptOnLaunch: req.RequestID != "",
-		CWD:            dir,
-		Workspace:      ws,
+		Engine:    req.Engine,
+		CWD:       dir,
+		Workspace: ws,
 		Settings: session.SessionSettings{
 			Model:  strings.TrimSpace(req.Model),
 			Effort: strings.TrimSpace(req.Effort),

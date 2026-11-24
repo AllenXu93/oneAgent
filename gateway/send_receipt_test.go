@@ -5,15 +5,22 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/internal/storetest"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
 func TestPlainSendReceiptSurvivesTimeoutAndAdoption(t *testing.T) {
-	db := memstore.New()
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
+		testPlainSendReceiptSurvivesTimeoutAndAdoption(t, db)
+	})
+}
+
+func testPlainSendReceiptSurvivesTimeoutAndAdoption(t *testing.T, db store.Store) {
 	if err := db.Heartbeat(t.Context(), "gpu"); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +37,7 @@ func TestPlainSendReceiptSurvivesTimeoutAndAdoption(t *testing.T) {
 	if err := db.WriteBatch(t.Context(), other, nil); err != nil {
 		t.Fatal(err)
 	}
-	gateway, err := New(Options{Store: db, Mode: ModeTailnet, Timeout: 50 * time.Millisecond, Tokens: map[string]Token{
+	gateway, err := New(Options{Store: db, Mode: ModeTailnet, Timeout: time.Second, Tokens: map[string]Token{
 		"sender": {Secret: controlToken, Control: true},
 		"other":  {Secret: "other", Control: true},
 	}})
@@ -45,6 +52,9 @@ func TestPlainSendReceiptSurvivesTimeoutAndAdoption(t *testing.T) {
 	}
 	receipt := func(path, token, state string) {
 		t.Helper()
+		if _, ok := db.(store.CommandReceiptStore); !ok {
+			return
+		}
 		response := f.request(t, http.MethodGet, path+"/one_message_request", token, "")
 		var got store.SendReceipt
 		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
@@ -137,4 +147,41 @@ func TestPlainSendRetrySurvivesLegacyAdoptionAndDaemonUpgrade(t *testing.T) {
 	}
 	post(body, http.StatusAccepted)
 	post(`{"text":"edited","request_id":"rolling_message_request"}`, http.StatusConflict)
+}
+
+func TestCreateTextSessionReplaysARequestAfterTimeout(t *testing.T) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
+		testCreateTextSessionReplaysARequestAfterTimeout(t, db)
+	})
+}
+
+func testCreateTextSessionReplaysARequestAfterTimeout(t *testing.T, db store.Store) {
+	ctx := t.Context()
+	if err := db.Heartbeat(ctx, "gpu-1"); err != nil {
+		t.Fatal(err)
+	}
+	g, err := New(Options{Store: db, Timeout: 40 * time.Millisecond, Tokens: map[string]Token{
+		"control": {Secret: controlToken, Control: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{gateway: g}
+	const body = `{"machine":"gpu-1","engine":"codex","cwd":"/repo","prompt":"start the work","request_id":"create_text_session_1"}`
+	if first := f.request(t, http.MethodPost, "/v1/sessions", controlToken, body); first.Code != http.StatusGatewayTimeout {
+		t.Fatalf("first request = %d %s", first.Code, first.Body)
+	}
+	id, _, err := db.Claim(ctx, "gpu-1")
+	if err != nil || id == 0 {
+		t.Fatalf("claim original command: %d %v", id, err)
+	}
+	if err = db.Finish(ctx, id, `{"id":"accepted-run"}`, ""); err != nil {
+		t.Fatal(err)
+	}
+	if again := f.request(t, http.MethodPost, "/v1/sessions", controlToken, body); again.Code != http.StatusAccepted || !strings.Contains(again.Body.String(), "accepted-run") {
+		t.Fatalf("replay = %d %s", again.Code, again.Body)
+	}
+	if duplicate, _, err := db.Claim(ctx, "gpu-1"); err != nil || duplicate != 0 {
+		t.Fatalf("retry queued a second run: %d %v", duplicate, err)
+	}
 }

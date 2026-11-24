@@ -781,9 +781,7 @@ func (a *App) createSession() bool {
 		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Text: prompt,
 		Images: images, Model: nc.Model, Effort: nc.Effort,
 	}
-	if nc.Machine != "" && len(images) > 0 {
-		req.RequestID = nc.imageSendID.request(req, images)
-	}
+	req.RequestID = nc.imageSendID.request(req, images)
 	nc.sending, nc.Err = true, ""
 	a.watching.Add(1)
 	go func() {

@@ -100,6 +100,10 @@ export const historyKey = (session: string, view: TranscriptView) => JSON.string
 export function saveConversation(scope: string, session: string, view: TranscriptView, value: CachedConversation) {
   writeCache(scope, 'history', {
     row: value.row,
-    transcript: { ...value.transcript, events: value.transcript.events.slice(-200) },
+    transcript: {
+      ...value.transcript,
+      events: value.transcript.events.slice(-200),
+      previous_cursor: value.transcript.events.length > 200 ? undefined : value.transcript.previous_cursor,
+    },
   }, historyKey(session, view), 24)
 }

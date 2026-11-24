@@ -221,8 +221,8 @@ func scheduleCommand(ctx context.Context, tx pgx.Tx, rule store.Schedule) (store
 	}
 	var managed, cwd string
 	var archived bool
-	err = tx.QueryRow(ctx, `SELECT coalesce(managed_id,''),cwd,archived
-		FROM sessions WHERE machine=$1 AND engine=$2 AND native_id=$3`,
+	err = tx.QueryRow(ctx, `SELECT coalesce(managed_id,''),cwd,archived FROM sessions
+		WHERE machine=$1 AND engine=$2 AND native_id=$3`,
 		ref.Machine, ref.Engine, ref.NativeID).Scan(&managed, &cwd, &archived)
 	if errors.Is(err, pgx.ErrNoRows) || archived {
 		return store.Command{}, "target session is missing or archived", nil
@@ -230,11 +230,10 @@ func scheduleCommand(ctx context.Context, tx pgx.Tx, rule store.Schedule) (store
 	if err != nil {
 		return store.Command{}, "", err
 	}
-	if managed != "" {
-		return store.Command{Kind: "send", ID: managed, Text: rule.Prompt, Queue: true}, "", nil
-	}
-	if cwd == "" {
+	if managed == "" && cwd == "" {
 		return store.Command{}, "target session has no working directory", nil
 	}
-	return store.Command{Kind: "run", Engine: ref.Engine, Resume: ref.NativeID, CWD: cwd, Prompt: rule.Prompt}, "", nil
+	command := store.Command{Kind: "send_message", Engine: ref.Engine, NativeID: ref.NativeID, Text: rule.Prompt, Queue: true}
+	command.Version = command.RequiredVersion()
+	return command, "", nil
 }

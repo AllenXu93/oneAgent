@@ -2,11 +2,13 @@ package view
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 const firstConversationPage = 200
@@ -20,6 +22,10 @@ type windowFollower interface {
 	FollowWindow(context.Context, string, int, func(source.ConversationWindow)) error
 }
 
+type earlierReader interface {
+	ReadEarlier(context.Context, string, int64, int) (source.ConversationWindow, error)
+}
+
 type conversationFeed struct {
 	key        string
 	cancel     context.CancelFunc
@@ -28,6 +34,11 @@ type conversationFeed struct {
 	loadError  string
 	hasEarlier bool
 	loaded     int
+	previous   int64
+	base       int64
+	earlier    []engine.Event
+	recent     []engine.Event
+	paging     bool
 	drafts     bool
 	// armed lets a page loaded at the top bring the next one: the list keeps
 	// the reader's row in place, so right after a page they are still near
@@ -46,7 +57,7 @@ type conversationFeed struct {
 func (a *App) autoloadEarlier(rows int) {
 	feed := a.conversationFeed
 	if feed == nil || feed.key != a.selected || !feed.hasEarlier ||
-		feed.loading || feed.loadError != "" {
+		feed.loading || feed.paging || feed.loadError != "" {
 		return
 	}
 	src, ok := a.src.(windowFollower)
@@ -70,8 +81,43 @@ func (a *App) autoloadEarlier(rows int) {
 	feed.top = first
 	if feed.armed && (short || first <= loadEarlierRows) {
 		feed.armed = false
-		a.startConversationFeed(src, feed.key, feed.tail*2)
+		a.loadEarlier(src, feed)
 	}
+}
+
+func (a *App) loadEarlier(src windowFollower, feed *conversationFeed) {
+	reader, ok := src.(earlierReader)
+	if !ok || feed.previous == 0 {
+		a.startConversationFeed(src, feed.key, feed.tail*2)
+		return
+	}
+	before := feed.previous
+	feed.paging, feed.loadError = true, ""
+	win := a.win
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		page, err := reader.ReadEarlier(ctx, feed.key, before, firstConversationPage)
+		win.Update(func() {
+			if a.conversationFeed != feed || feed.previous != before || !feed.paging {
+				return
+			}
+			feed.paging = false
+			if errors.Is(err, store.ErrHistoryCursor) {
+				a.startConversationFeed(src, feed.key, firstConversationPage)
+				return
+			}
+			if err != nil {
+				feed.loadError = err.Error()
+			} else if row, ok := a.session(feed.key); ok {
+				feed.earlier = slices.Concat(page.Events, feed.earlier)
+				feed.previous, feed.hasEarlier = page.Previous, page.HasEarlier
+				a.applyEvents(row, engine.CanonicalizeWindow(slices.Concat(feed.earlier, feed.recent)))
+				a.applyTurnResults(feed.key, page.Results)
+			}
+			win.Invalidate()
+		})
+	}()
 }
 
 func (a *App) stopConversationFeed() {
@@ -124,6 +170,8 @@ func (a *App) startConversationFeed(src windowFollower, key string, tail int) {
 						return
 					}
 					if page.Revoked {
+						feed.earlier, feed.recent, feed.paging = nil, nil, false
+						feed.previous, feed.hasEarlier = 0, false
 						a.clearTurnResults()
 						delete(a.details, key)
 						delete(a.costs, key)
@@ -149,16 +197,20 @@ func (a *App) startConversationFeed(src windowFollower, key string, tail int) {
 					// to older messages.
 					widened := tail > firstConversationPage
 					feed.loaded = len(page.Events)
-					feed.hasEarlier = page.HasEarlier
+					if page.Reset || (feed.base != 0 && page.Previous != feed.base) || len(feed.earlier) == 0 && !feed.paging {
+						feed.earlier, feed.paging = nil, false
+						feed.previous, feed.hasEarlier = page.Previous, page.HasEarlier
+					}
+					feed.base, feed.recent = page.Previous, page.Events
 					// A page is a window of its own, so a widened one has
 					// all it asked for: the live stream only adds to it.
-					if !page.Cached || widened {
+					if feed.loading && (!page.Cached || widened) {
 						feed.loading, feed.loadError = false, ""
 					}
 					feed.drafts = slices.ContainsFunc(page.Events, func(event engine.Event) bool {
 						return event.Type == engine.TypeAssistantDelta || event.Type == engine.TypeThinkingDelta
 					})
-					a.applyEvents(row, page.Events)
+					a.applyEvents(row, engine.CanonicalizeWindow(slices.Concat(feed.earlier, feed.recent)))
 					if len(page.Results) > 0 {
 						a.applyTurnResults(key, page.Results)
 					}

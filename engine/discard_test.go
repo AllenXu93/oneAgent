@@ -94,17 +94,28 @@ func TestCodexUserTextRules(t *testing.T) {
 		{"skill", "<skill>\n<name>x</name>\n</skill>", ""},
 		{"goal", "<goal_context>keep going</goal_context>", ""},
 		{"user instructions", "<user_instructions>x</user_instructions>", ""},
-		{"recommended plugins", "<recommended_plugins>\n- Dropbox\n</recommended_plugins>", ""},
-		{"plugins then agents file", "<recommended_plugins>x</recommended_plugins>\n# AGENTS.md instructions\n<INSTRUCTIONS>be nice</INSTRUCTIONS>", ""},
-		{"plugins then prompt", "<recommended_plugins>x</recommended_plugins>\nhello", "user:hello"},
+		{"recommended plugins", "<recommended_plugins>\n- Dropbox (dropbox@openai-curated-remote)\n</recommended_plugins>", ""},
+		{"plugins then agents file", "<recommended_plugins>\n- Dropbox (dropbox@openai-curated-remote)\n</recommended_plugins>\n# AGENTS.md instructions\n<INSTRUCTIONS>be nice</INSTRUCTIONS>", ""},
+		{"plugins then prompt", "<recommended_plugins>\n- Dropbox (dropbox@openai-curated-remote)\n</recommended_plugins>\nhello", "user:hello"},
+		{"rollout plugin catalog", "<recommended_plugins>\nHere is a list of plugins that are available but not installed.\n\n- Dropbox (dropbox@openai-curated-remote)\n</recommended_plugins>", ""},
+		{"CRLF plugin catalog then prompt", "<recommended_plugins>\r\nHere is a list of plugins that are available but not installed.\r\n\r\n- Dropbox (dropbox@openai-curated-remote)\r\n</recommended_plugins>\r\nhello\r\nworld", "user:hello\r\nworld"},
+		{"literal text with a plugin reference", "<recommended_plugins>\nThese are my notes\n- Dropbox (dropbox@openai-curated-remote)\n</recommended_plugins>", "user:<recommended_plugins>\nThese are my notes\n- Dropbox (dropbox@openai-curated-remote)\n</recommended_plugins>"},
+		{"literal open tag", "<recommended_plugins> what is this tag for?", "user:<recommended_plugins> what is this tag for?"},
+		{"literal closed tag", "<recommended_plugins>keep me</recommended_plugins> and this", "user:<recommended_plugins>keep me</recommended_plugins> and this"},
+		{"literal multiline tag", "<recommended_plugins>\nPlease keep this text\n</recommended_plugins>", "user:<recommended_plugins>\nPlease keep this text\n</recommended_plugins>"},
+		{"literal list within tags", "<recommended_plugins>\n- my plugin idea\n</recommended_plugins>", "user:<recommended_plugins>\n- my plugin idea\n</recommended_plugins>"},
 		{"aborted", "<turn_aborted>The user interrupted</turn_aborted>", "notice:turn interrupted"},
 		{"unclosed envelope", "<environment_context>never closed", ""},
 	}
 	for _, c := range cases {
 		content, _ := jsonString(c.text)
-		got := describe(eventsOf(t, "codex", `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":`+content+`}]}}`))
-		if got != c.want {
+		line := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":` + content + `}]}}`
+		if got := describe(eventsOf(t, "codex", line)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+		wantReplay := strings.HasPrefix(c.want, "user:<recommended_plugins>")
+		if got := CodexUserTextNeedsReplay([]byte(line)); got != wantReplay {
+			t.Errorf("%s: needs replay = %v, want %v", c.name, got, wantReplay)
 		}
 	}
 	// Encrypted reasoning has no summary, so nothing readable is kept.

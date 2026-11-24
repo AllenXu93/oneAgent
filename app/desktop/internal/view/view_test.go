@@ -1153,7 +1153,7 @@ func TestNewChatCreatesTheSessionFromTheFirstMessage(t *testing.T) {
 	// The workspace supplies the directory, so the request names only the
 	// workspace; the manager refuses the two together.
 	if req.Engine != "claude" || req.Dir != "" || req.Workspace != "oneAgent" ||
-		req.Text != "设计一个新功能" || req.Model != "claude-sonnet-5" || req.Effort != "high" {
+		req.Text != "设计一个新功能" || req.RequestID == "" || req.Model != "claude-sonnet-5" || req.Effort != "high" {
 		t.Fatalf("request = %+v", req)
 	}
 }
@@ -1327,7 +1327,7 @@ func TestNewChatStartsOnARemoteMachine(t *testing.T) {
 	fs.mu.Lock()
 	req := fs.newReqs[0]
 	fs.mu.Unlock()
-	if req.Machine != "cloud" || req.Dir != "/srv/cloud" {
+	if req.Machine != "cloud" || req.Dir != "/srv/cloud" || req.RequestID == "" {
 		t.Fatalf("request = %+v", req)
 	}
 	if app.selected != "r:cloud:claude:new" {

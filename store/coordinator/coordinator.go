@@ -3,6 +3,7 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -44,6 +45,9 @@ func Open(ctx context.Context, dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS members(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(machine,key));
  CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,repo TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT,machine TEXT NOT NULL,body BLOB NOT NULL,created INTEGER NOT NULL,claimed INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,output TEXT NOT NULL DEFAULT '',failure TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS command_request_key ON commands(machine,json_extract(body,'$.request_key'))
+  WHERE json_extract(body,'$.request_key')<>'';
+ DROP INDEX IF EXISTS command_request;
  `)
 	if err != nil {
 		db.Close()
@@ -232,31 +236,84 @@ func (s *Store) querySessions(ctx context.Context, q store.SessionQuery, include
 	return out, total, rows.Err()
 }
 func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
-	query := "SELECT id,body FROM events WHERE ref=? AND id>? ORDER BY id"
+	events, ids, err := s.readEventRows(ctx, ref, after, 0, tail)
+	if len(ids) > 0 {
+		after = ids[len(ids)-1]
+	}
+	return events, after, err
+}
+
+func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM events WHERE ref=? AND id=?)", ref.String(), cursor).Scan(&exists)
+	return exists, err
+}
+
+func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
+	events, ids, err := s.readEventRows(ctx, ref, 0, before, tail+1)
+	if err != nil {
+		return store.Transcript{}, err
+	}
+	if before > 0 {
+		valid, err := s.EventCursorExists(ctx, ref, before)
+		if err != nil {
+			return store.Transcript{}, err
+		}
+		if !valid {
+			return store.Transcript{}, store.ErrHistoryCursor
+		}
+	}
+	page := store.Transcript{Events: events}
+	if len(ids) > tail {
+		page.Events, page.Previous, page.HasEarlier = events[1:], ids[1], true
+	}
+	if len(ids) > 0 {
+		page.Next = ids[len(ids)-1]
+	}
+	return page, nil
+}
+
+func (s *Store) readEventRows(ctx context.Context, ref store.Ref, after, before int64, tail int) ([]engine.Event, []int64, error) {
+	query := "SELECT id,pos,idx,body FROM events WHERE ref=? AND id>?"
 	args := []any{ref.String(), after}
+	if before > 0 {
+		query += " AND id<?"
+		args = append(args, before)
+	}
+	query += " ORDER BY id"
 	if tail > 0 {
-		query = "SELECT id,body FROM (" + query + " DESC LIMIT ?) ORDER BY id"
+		query += " DESC LIMIT ?"
 		args = append(args, tail)
 	}
-	rows, e := s.db.QueryContext(ctx, query, args...)
-	if e != nil {
-		return nil, after, e
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var out []engine.Event
+	events := []engine.Event{}
+	var ids []int64
 	for rows.Next() {
-		var b []byte
-		if e = rows.Scan(&after, &b); e != nil {
-			return nil, after, e
+		var id, pos int64
+		var index int
+		var data []byte
+		if err = rows.Scan(&id, &pos, &index, &data); err != nil {
+			return nil, nil, err
 		}
-		var ev engine.Event
-		if e = json.Unmarshal(b, &ev); e != nil {
-			return nil, after, e
+		var event engine.Event
+		if err = json.Unmarshal(data, &event); err != nil {
+			return nil, nil, err
 		}
-		out = append(out, ev)
+		event.MessageID = store.NativeMessageIdentity(ref, pos, index)
+		events = append(events, event)
+		ids = append(ids, id)
 	}
-	return out, after, rows.Err()
+	if tail > 0 {
+		slices.Reverse(events)
+		slices.Reverse(ids)
+	}
+	return events, ids, rows.Err()
 }
+
 func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
 	rows, e := s.db.QueryContext(ctx, "SELECT g.id,g.name,g.repo,m.machine,m.key,m.name,m.path FROM groups g JOIN members m ON m.gid=g.id ORDER BY g.id,m.machine,m.key")
 	if e != nil {
@@ -343,12 +400,50 @@ func (s *Store) Enqueue(ctx context.Context, m string, p any) (int64, error) {
 	if e != nil {
 		return 0, e
 	}
-	res, e := s.db.ExecContext(ctx, "INSERT INTO commands(machine,body,created) VALUES(?,?,?)", m, b, time.Now().Unix())
+	if command, ok := p.(store.Command); ok && command.RequestKey != "" {
+		return s.enqueueOnce(ctx, m, command.RequestKey, b)
+	}
+	res, e := s.db.ExecContext(ctx, insertCommand, m, b, time.Now().Unix())
 	if e != nil {
 		return 0, e
 	}
 	return res.LastInsertId()
 }
+
+const insertCommand = "INSERT INTO commands(machine,body,created) VALUES(?,?,?)"
+
+func (s *Store) enqueueOnce(ctx context.Context, machine, key string, payload []byte) (int64, error) {
+	// The coordinator opens SQLite with immediate transactions, serializing a
+	// lookup and insert against retries from any other client.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var id int64
+	var stored []byte
+	err = tx.QueryRowContext(ctx, `SELECT id, body FROM commands
+		WHERE machine=? AND json_extract(body,'$.request_key')=? AND json_extract(body,'$.request_key')<>''
+		ORDER BY id LIMIT 1`, machine, key).Scan(&id, &stored)
+	switch {
+	case err == nil && bytes.Equal(stored, payload):
+		return id, nil
+	case err == nil:
+		return 0, store.ErrRequestConflict
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, insertCommand, machine, payload, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	id, err = result.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
 func (s *Store) Claim(ctx context.Context, m string) (int64, []byte, error) {
 	var id int64
 	var b []byte

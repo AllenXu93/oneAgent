@@ -90,18 +90,30 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		have.Path, have.Size, have.ModTime, have.Meta.CWD = source.Path, info.Size(), info.ModTime(), cwd
 		return d.db.Exclude(ctx, key, have)
 	}
-	if d.reparse && have.Path != "" {
+	if have.Path != "" && d.reparse {
 		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
 	}
 	// Existing rows only need their header refreshed. Keep their read offset and
 	// parsed events: replaying an entire rollout can be expensive and is unnecessary.
 	metadataChanged := false
-	if source.Engine == "codex" && have.Path != "" && have.Meta.CodexMetadataVersion < engine.CodexMetadataVersion &&
-		!have.Excluded && have.Meta.CWD != "" && !d.cfg.Excluded(have.Meta.CWD) {
-		metadataChanged, err = refreshCodexMetadata(source, &have.Meta)
+	if source.Engine == "codex" && have.Offset > 0 && !have.Excluded && have.Meta.CodexUserTextVersion < engine.CodexUserTextVersion {
+		replay, err := codexUserTextReplay(ctx, source, have.Offset)
 		if err != nil {
 			return err
 		}
+		if replay {
+			return d.replaceNative(ctx, source, key, have, info, identity, resolver)
+		}
+		have.Meta.CodexUserTextVersion = engine.CodexUserTextVersion
+		metadataChanged = true
+	}
+	if source.Engine == "codex" && have.Path != "" && have.Meta.CodexMetadataVersion < engine.CodexMetadataVersion &&
+		!have.Excluded && have.Meta.CWD != "" && !d.cfg.Excluded(have.Meta.CWD) {
+		changed, err := refreshCodexMetadata(source, &have.Meta)
+		if err != nil {
+			return err
+		}
+		metadataChanged = metadataChanged || changed
 	}
 	if !have.Excluded && !d.cfg.Excluded(have.Meta.CWD) && source.ApplyProject(&have.Meta) {
 		metadataChanged = true
@@ -194,6 +206,9 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 		case d.cfg.Excluded(meta.CWD):
 			return d.db.Exclude(ctx, key, local.Progress{Path: source.Path, Size: info.Size(), ModTime: info.ModTime(), Meta: meta})
 		default:
+			if source.Engine == "codex" {
+				meta.CodexUserTextVersion = engine.CodexUserTextVersion
+			}
 			step.Offset, step.Meta, step.Complete = next, meta, done
 			step.Workspace = resolver.Name(meta.CWD)
 			step.WorkspaceID = resolver.ID(meta.CWD)
@@ -251,6 +266,32 @@ func (d *daemon) replaceNative(ctx context.Context, source collect.Source, key l
 		err := reader.Decode(&step)
 		return step, err
 	})
+}
+
+func codexUserTextReplay(ctx context.Context, source collect.Source, offset int64) (bool, error) {
+	driver, err := engine.Lookup("codex")
+	if err != nil {
+		return false, err
+	}
+	in, err := driver.Sessions().Open(source.Path)
+	if err != nil {
+		return false, err
+	}
+	defer in.Close()
+	reader := bufio.NewReader(io.LimitReader(in, offset))
+	for ctx.Err() == nil {
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if engine.CodexUserTextNeedsReplay(line) {
+			return true, nil
+		}
+	}
+	return false, ctx.Err()
 }
 
 // refreshCodexMetadata reads only the first session_meta line, including compressed

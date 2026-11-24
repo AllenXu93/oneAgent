@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -357,6 +358,14 @@ type EventCursorReader interface {
 	EventCursorExists(ctx context.Context, ref Ref, cursor int64) (bool, error)
 }
 
+// EventWindowReader reads a bounded raw page immediately before an exclusive
+// store cursor. A zero cursor requests the latest page.
+type EventWindowReader interface {
+	ReadEventWindow(ctx context.Context, ref Ref, before int64, tail int) (Transcript, error)
+}
+
+var ErrHistoryCursor = errors.New("history changed; reload the conversation")
+
 // SearchOptions narrows a search over session titles and transcript text. CWD
 // matches that directory and everything below it.
 type SearchOptions struct {
@@ -474,6 +483,8 @@ type Transcript struct {
 	Next   int64          `json:"next_cursor"`
 	// HasEarlier reports whether a bounded window omitted older stored events.
 	HasEarlier bool `json:"has_earlier,omitempty"`
+	// Previous is the exclusive cursor to use for the preceding page.
+	Previous int64 `json:"previous_cursor,omitempty"`
 	// ResultSummaries accompanies the desktop's cached transcript window.
 	ResultSummaries []turnresult.Update `json:"result_summaries,omitempty"`
 	// Pending lists tool calls in Events that have no result yet. Pass it back in a

@@ -4,6 +4,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
@@ -22,6 +24,7 @@ type liveDrafts struct {
 	viewers  map[store.Ref]int
 	machines map[string]*liveMachine
 	drafts   map[store.Ref][]engine.Event
+	changed  chan struct{}
 }
 
 type liveMachine struct {
@@ -31,22 +34,33 @@ type liveMachine struct {
 	publisher string
 	terminal  bool
 	invites   chan streamproto.Request
+	id        string
+	watches   map[string]bool
+	relays    map[string]bool
+	relayMu   sync.Mutex
 }
 
 func newLiveDrafts() *liveDrafts {
-	return &liveDrafts{viewers: map[store.Ref]int{}, machines: map[string]*liveMachine{}, drafts: map[store.Ref][]engine.Event{}}
+	return &liveDrafts{viewers: map[store.Ref]int{}, machines: map[string]*liveMachine{}, drafts: map[store.Ref][]engine.Event{}, changed: make(chan struct{}, 1)}
 }
 
 func (l *liveDrafts) watch(ref store.Ref, opening bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	before := l.viewers[ref]
 	if opening {
 		l.viewers[ref]++
 	} else if l.viewers[ref] > 1 {
 		l.viewers[ref]--
 	} else {
 		delete(l.viewers, ref)
-		delete(l.drafts, ref)
+	}
+	if (before > 0) == (l.viewers[ref] > 0) {
+		return
+	}
+	select {
+	case l.changed <- struct{}{}:
+	default:
 	}
 	if machine := l.machines[ref.Machine]; machine != nil {
 		select {
@@ -69,10 +83,39 @@ func (l *liveDrafts) sessions(machine string) []string {
 	return refs[:min(len(refs), 32)]
 }
 
-func (l *liveDrafts) snapshot(ref store.Ref) []engine.Event {
+func (l *liveDrafts) refs() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.drafts[ref]
+	var refs []string
+	for ref := range l.viewers {
+		refs = append(refs, ref.String())
+	}
+	return refs
+}
+
+func (l *liveDrafts) wakePublishers(name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for machine, conn := range l.machines {
+		if name == "" || name == machine {
+			select {
+			case conn.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (g *Gateway) liveSnapshot(ctx context.Context, ref store.Ref) ([]engine.Event, error) {
+	g.live.mu.Lock()
+	events, local := g.live.drafts[ref], g.live.machines[ref.Machine] != nil
+	g.live.mu.Unlock()
+	if local || g.shared == nil {
+		return events, nil
+	}
+	query, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return g.shared.LiveDraft(query, ref)
 }
 
 func (l *liveDrafts) clearMachine(machine string) {
@@ -99,7 +142,7 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 	conn := &liveMachine{
 		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
 		publisher: authOf(r).Name, terminal: r.URL.Query().Get("terminal") == "1",
-		invites: make(chan streamproto.Request, machineTerminals),
+		invites: make(chan streamproto.Request, machineTerminals), id: rand.Text(),
 	}
 	g.live.mu.Lock()
 	if old := g.live.machines[name]; old != nil {
@@ -117,9 +160,16 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 			g.live.clearMachine(name)
 		}
 		g.live.mu.Unlock()
-		g.hub.publishDrafts()
+		if g.shared != nil {
+			conn.relayMu.Lock()
+			defer conn.relayMu.Unlock()
+			cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = g.shared.ClearLiveDrafts(cleanup, conn.id)
+			stop()
+		}
+		g.hub.publish(store.Ref{Machine: name}, streamDrafts)
 	}()
-	g.hub.publishDrafts()
+	g.hub.publish(store.Ref{Machine: name}, streamDrafts)
 	select {
 	case conn.wake <- struct{}{}:
 	default:
@@ -144,6 +194,12 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 	}()
 	go func() {
 		defer cancel()
+		var refresh <-chan time.Time
+		if g.shared != nil {
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
+			refresh = ticker.C
+		}
 		current := map[string]bool{}
 		for {
 			select {
@@ -157,11 +213,46 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 					return
 				}
 			case <-conn.wake:
+			case <-refresh:
 			}
+			refs := g.live.sessions(name)
+			relays := map[string]bool{}
+			if g.shared != nil {
+				query, stop := context.WithTimeout(ctx, 2*time.Second)
+				shared, err := g.shared.LiveWatches(query, g.streamNode, name)
+				stop()
+				if err == nil {
+					for _, watch := range shared {
+						refs = append(refs, watch.Ref)
+						if watch.Remote {
+							relays[watch.Ref] = true
+						}
+					}
+				} else {
+					for ref := range current {
+						refs = append(refs, ref)
+					}
+					g.live.mu.Lock()
+					relays = conn.relays
+					g.live.mu.Unlock()
+				}
+			}
+			slices.Sort(refs)
+			refs = slices.Compact(refs)
 			next := map[string]bool{}
-			for _, ref := range g.live.sessions(name) {
+			for _, ref := range refs[:min(len(refs), 32)] {
 				next[ref] = true
 			}
+			g.live.mu.Lock()
+			previousRelays := conn.relays
+			conn.watches, conn.relays = next, relays
+			for key := range current {
+				if !next[key] {
+					ref, _ := store.ParseRef(key)
+					delete(g.live.drafts, ref)
+				}
+			}
+			g.live.mu.Unlock()
 			for ref := range current {
 				if !next[ref] && !writeLiveWatch(ctx, ws, streamproto.OpUnwatch, ref) {
 					return
@@ -173,6 +264,13 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 			current = next
+			for key := range relays {
+				if !previousRelays[key] && next[key] {
+					if ref, err := store.ParseRef(key); err == nil {
+						g.relayLiveSnapshot(ctx, conn, ref)
+					}
+				}
+			}
 		}
 	}()
 	for {
@@ -185,11 +283,40 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		g.live.mu.Lock()
-		if g.live.machines[name] == conn && g.live.viewers[ref] > 0 {
+		accepted := g.live.machines[name] == conn && conn.watches[msg.Session]
+		if accepted {
 			g.live.drafts[ref] = msg.Events
 		}
 		g.live.mu.Unlock()
-		g.hub.publishDrafts()
+		if accepted {
+			g.hub.publish(ref, streamDrafts)
+			if g.shared != nil {
+				g.relayLiveSnapshot(ctx, conn, ref)
+			}
+		}
+	}
+}
+
+func (g *Gateway) relayLiveSnapshot(ctx context.Context, conn *liveMachine, ref store.Ref) {
+	key := ref.String()
+	if len(key) >= 1200 {
+		return
+	}
+	// The watch loop can seed an existing snapshot for a newly connected
+	// gateway. Serialize it with publishing so it cannot overwrite a newer draft.
+	conn.relayMu.Lock()
+	defer conn.relayMu.Unlock()
+	g.live.mu.Lock()
+	events, found := g.live.drafts[ref]
+	relay := found && conn.watches[key] && conn.relays[key] && g.live.machines[ref.Machine] == conn
+	g.live.mu.Unlock()
+	if !relay {
+		return
+	}
+	query, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := g.shared.PublishLiveDraft(query, conn.id, ref, events); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(g.log, "publish live draft: %v\n", err)
 	}
 }
 

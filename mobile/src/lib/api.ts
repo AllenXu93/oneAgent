@@ -84,6 +84,8 @@ export interface Transcript {
   turn_id?: string
   events: TranscriptEvent[]
   next_cursor: number
+  previous_cursor?: number
+  result_summaries?: import("./results").TurnResultUpdate[]
   pending?: TranscriptEvent[]
 }
 
@@ -365,11 +367,12 @@ export const api = {
     ref: Ref,
     view: TranscriptView = 'default',
     tail = 200,
+    window?: { before?: number },
   ): Promise<Transcript> {
     return request<Transcript>(
       gateway,
       token,
-      sessionPath(ref) + '/events' + query({ view: view === 'default' ? '' : view, tail }),
+      sessionPath(ref) + '/events' + query({ view: view === 'default' ? '' : view, tail, window: !!window || undefined, before: window?.before }),
     )
   },
 

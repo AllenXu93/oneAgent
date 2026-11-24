@@ -57,13 +57,14 @@ func (g *Gateway) ingestBatch(w http.ResponseWriter, r *http.Request) error {
 	if err := g.store.WriteBatch(r.Context(), req.Session, req.Events); err != nil {
 		return err
 	}
+	change := streamTranscript | streamListChanged
 	for _, e := range req.Events {
 		if len(e.Event.Parts) > 0 {
-			g.hub.reviseTranscript(req.Session.Ref)
+			change |= streamRevised
 			break
 		}
 	}
-	g.hub.publish()
+	g.publishLocalStoreChange(req.Session.Ref, change)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }
@@ -82,7 +83,7 @@ func (g *Gateway) ingestDelete(w http.ResponseWriter, r *http.Request) error {
 	if err := g.store.DeleteSession(r.Context(), ref); err != nil {
 		return err
 	}
-	g.hub.publish()
+	g.publishLocalStoreChange(ref, streamTranscript|streamListChanged)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }
