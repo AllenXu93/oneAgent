@@ -22,6 +22,15 @@ var fileExtension = regexp.MustCompile(`^\.[a-z][a-z0-9]{0,9}$`)
 
 var fileLine = regexp.MustCompile(`(?::[0-9]+(?::[0-9]+)?|#L[0-9]+(?:C[0-9]+)?)$`)
 
+func localWorkingDir(path string) string {
+	if relative, ok := strings.CutPrefix(path, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, relative)
+		}
+	}
+	return path
+}
+
 // fileTarget accepts local paths and file/sandbox links. Callers must check
 // Session.Remote before accessing the disk, even when a same-named file exists.
 func fileTarget(dest, cwd string) (string, bool) {
@@ -47,13 +56,9 @@ func fileTarget(dest, cwd string) (string, bool) {
 	default:
 		return "", false
 	}
-	path := fileLine.ReplaceAllString(u.Path, "")
+	path := localWorkingDir(fileLine.ReplaceAllString(u.Path, ""))
 	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", false
-		}
-		path = filepath.Join(home, path[2:])
+		return "", false
 	}
 	if path == "" {
 		return "", false

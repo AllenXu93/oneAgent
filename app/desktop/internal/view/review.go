@@ -226,17 +226,6 @@ func (a *App) reviewForm(c *ui.Context, s model.Session) {
 	})
 }
 
-func reviewWorkspaceLine(c *ui.Context, path string, revision *handoff.Revision) ui.Element {
-	line := path
-	if revision != nil {
-		branch := revision.Branch
-		if branch == "" {
-			branch = "游离 HEAD"
-		}
-		line += " · " + branch
-	}
-	return ui.Text(c, line).FontSize(11).TextColor(c.Theme().TextMuted).SingleLine().Tooltip(line)
-}
 func (a *App) reviewMachine(c *ui.Context, machines []string) {
 	st := &a.reviews
 	var options []pickOption

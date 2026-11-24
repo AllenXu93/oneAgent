@@ -138,13 +138,9 @@ func (a *App) mermaidBlock(c *ui.Context, b *markdown.CodeBlockView) {
 			b.Body(c)
 		default:
 			w, h := ui.ImageSize(img)
-			const maxW = 800
-			if w > maxW && w > 0 {
-				h = h * maxW / w
-				w = maxW
-			}
-			ui.Row(c).Padding(8).Children(func() {
-				ui.Image(c, img).Width(w).Height(h)
+			ui.Row(c).FillWidth().Padding(8).Children(func() {
+				ui.Image(c, img).Width(min(w, 800)).MaxWidthPercent(100).
+					AspectRatio(w / h).Fit(ui.Contain).Label("Mermaid 流程图")
 			})
 		}
 	})

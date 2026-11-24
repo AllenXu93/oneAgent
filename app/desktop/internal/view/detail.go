@@ -12,7 +12,6 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -89,16 +88,12 @@ func (a *App) header(c *ui.Context) {
 func (a *App) sessionActions(c *ui.Context) {
 	ui.Row(c).Padding(10, 28).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Spacer(c)
-		files := ui.Button(c, "文件").Padding(4, 9).FontSize(11.5).Tooltip("展开或收起右侧文件面板")
-		if a.filePane != nil {
+		files := ui.Button(c, "文件").Padding(4, 9).FontSize(11.5).Tooltip("展开或收起文件栏")
+		if a.filePane != nil && !a.filePane.listCollapsed {
 			files.Background(c.Theme().Selection)
 		}
 		if files.Clicked() {
-			if a.filePane == nil {
-				a.showFiles(workspaceFiles)
-			} else {
-				a.filePane = nil
-			}
+			a.toggleFileList()
 		}
 		a.terminalButton(c)
 	})
@@ -1139,7 +1134,17 @@ func (a *App) composer(c *ui.Context) {
 	sending := a.sending[s.Key]
 	inflight := a.inflight[s.Key]
 
-	ui.Column(c).Padding(12, 44, 20, 44).Children(func() {
+	pad := float32(44)
+	narrow := false
+	if a.filePane != nil {
+		pad = 12
+		width, _ := c.Size()
+		if width-a.sidebarWidth >= 680 {
+			width -= a.sidebarWidth
+		}
+		narrow = width*a.fileSplit/100 < 570
+	}
+	ui.Column(c).Padding(12, pad, 20, pad).Children(func() {
 		a.agentActions(c)
 		// One floating card holds the text and its actions, as the desktop
 		// clients do: the input has no look of its own, and the border is the
@@ -1237,18 +1242,12 @@ func (a *App) composer(c *ui.Context) {
 			// instead of sending: there is nothing to send, and stopping is the
 			// action that means something then.
 			stopping := !preparing && !hasDraft && !inflight && running
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Height(30).Children(func() {
+			location := func() {
 				a.attachButton(c)
 				a.pasteImageButton(c)
-				dir := s.CWD
-				if dir == "" {
-					dir = "目录未上报"
-				}
-				var revision *handoff.Revision
-				if preparing && a.reviews.form != nil {
-					revision = a.reviews.form.SourceRevision
-				}
-				reviewWorkspaceLine(c, dir, revision).Grow(1).MinWidth(0)
+				a.composerWorkspaceLine(c, s)
+			}
+			controls := func() {
 				if a.receipt != "" {
 					ui.Text(c, a.receipt).FontSize(10).TextColor(t.TextMuted).SingleLine().MaxWidth(120).Tooltip(a.receipt)
 				}
@@ -1264,7 +1263,20 @@ func (a *App) composer(c *ui.Context) {
 				} else {
 					a.sendButton(c, canSend)
 				}
-			})
+			}
+			row := func() ui.Element { return ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Height(30) }
+			if narrow {
+				row().Children(location)
+				row().Children(func() {
+					ui.Spacer(c)
+					controls()
+				})
+			} else {
+				row().Children(func() {
+					location()
+					controls()
+				})
+			}
 		})
 		// Files dropped on the composer join the attachments, just as the
 		// window-level drop does; this keeps the drop inside the conversation

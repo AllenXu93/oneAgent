@@ -51,7 +51,7 @@ func TestCompletedSessionDotDisappearsAfterOpening(t *testing.T) {
 			tr := ui.TreeBase(c)
 			tr.Root.Children(func() {
 				open := false
-				app.sessionRow(c, tr.Item(nil), &tree.Node{Session: &app.sessions[0]}, &open)
+				app.sessionRow(c, tr.Item(nil), &tree.Node{Session: &app.sessions[0]}, &open, false)
 			})
 		}, 380, 40, 1)
 		for i := 0; i < len(img.Pix); i += 4 {

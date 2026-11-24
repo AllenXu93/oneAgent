@@ -694,6 +694,9 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 		Archived:         row.Archived,
 		Remote:           !local,
 	}
+	if row.Started != nil {
+		view.Started = *row.Started
+	}
 	view.Title = firstNonEmpty(row.Title, filepath.Base(row.CWD), row.NativeID, "未命名 session")
 
 	r := route{engine: row.Engine, native: row.NativeID, managed: row.ManagedID, cwd: row.CWD}

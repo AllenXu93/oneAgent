@@ -119,7 +119,7 @@ func TestComposerCLISelectionAndDirectory(t *testing.T) {
 		{ID: "codex", Models: []string{"codex-target-model"}, DefaultModel: "codex-target-model", Efforts: []string{"low"}},
 	}}
 	window.Frame()
-	workspace, hasWorkspace := window.Find("/repo/oneAgent · task/review")
+	workspace, hasWorkspace := window.Find("· task/review")
 	cli, hasCLI := window.Find("CLI · Grok")
 	if !hasWorkspace || !hasCLI || workspace.Y >= cli.Y+cli.H || cli.Y >= workspace.Y+workspace.H {
 		t.Fatalf("workspace and CLI must share a row: %+v %v, %+v %v", workspace, hasWorkspace, cli, hasCLI)

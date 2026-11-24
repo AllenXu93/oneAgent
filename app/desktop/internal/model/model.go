@@ -35,6 +35,7 @@ type Session struct {
 	IncompleteReason string    `json:"incomplete_reason,omitempty"`
 	Model            string    `json:"model,omitempty"`
 	Effort           string    `json:"effort,omitempty"`
+	Started          time.Time `json:"started_at,omitzero"`
 	Updated          time.Time `json:"updated_at"`
 	Active           bool      `json:"active"`
 	Archived         bool      `json:"archived,omitempty"`

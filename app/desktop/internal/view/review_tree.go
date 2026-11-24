@@ -3,6 +3,7 @@ package view
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
@@ -107,7 +108,7 @@ func reviewRef(s model.Session, id string) store.Ref {
 }
 
 // groupReviewRows replaces the first visible member in a workspace with the
-// task, then moves its member rows into the task in their original order.
+// task and orders its visible member sessions by when they started.
 func groupReviewRows(roots []*tree.Node, groups map[store.Ref]*reviewGroup, membership map[string]store.Ref) {
 	if len(membership) == 0 {
 		return
@@ -143,14 +144,22 @@ func groupReviewRows(roots []*tree.Node, groups map[store.Ref]*reviewGroup, memb
 			}
 			row.Depth++
 			group.Children = append(group.Children, row)
-			if row.Session.Key == groups[ref].source.Key {
-				copy(group.Children[1:], group.Children[:len(group.Children)-1])
-				group.Children[0] = row
-			}
 			group.Count++
+		}
+		for _, task := range tasks {
+			slices.SortStableFunc(task.Children, func(a, b *tree.Node) int {
+				return reviewSessionTime(*b.Session).Compare(reviewSessionTime(*a.Session))
+			})
 		}
 		root.Children = rows
 	}
+}
+
+func reviewSessionTime(s model.Session) time.Time {
+	if !s.Started.IsZero() {
+		return s.Started
+	}
+	return s.Updated
 }
 
 func (a *App) reviewTaskRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, open *bool, groups map[store.Ref]*reviewGroup) {

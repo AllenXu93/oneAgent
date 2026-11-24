@@ -15,9 +15,11 @@ import (
 func TestHandoffSidebarTree(t *testing.T) {
 	now := time.Now()
 	origin := model.Session{Key: "c:codex:source", Machine: "mac", Engine: "codex", NativeID: "source",
-		Title: "排查 TTFT 与 ssl.read 卡顿", CWD: "/repo/litellm", Workspace: "litellm", WorkspaceGroupID: "litellm", Updated: now.Add(-time.Minute)}
+		Title: "排查 TTFT 与 ssl.read 卡顿", CWD: "/repo/litellm", Workspace: "litellm", WorkspaceGroupID: "litellm",
+		Started: now.Add(-2 * time.Hour), Updated: now}
 	child := model.Session{Key: "m:review", Machine: "cloud", Engine: "agy", ManagedID: "review", NativeID: "agy-review",
-		Title: "Codex 推测文档整理", CWD: "/cloud/litellm", Workspace: "litellm", WorkspaceGroupID: "litellm", Updated: now, Remote: true}
+		Title: "Codex 推测文档整理", CWD: "/cloud/litellm", Workspace: "litellm", WorkspaceGroupID: "litellm",
+		Started: now.Add(-time.Hour), Updated: now.Add(-time.Minute), Remote: true}
 	source := newFakeSource(t)
 	source.rows = []model.Session{origin, child}
 	app := New(source)
@@ -36,7 +38,7 @@ func TestHandoffSidebarTree(t *testing.T) {
 		}
 		task := roots[0].Children[0]
 		if task.Task == nil || *task.Task != ref || task.Count != 2 || len(task.Children) != 2 ||
-			task.Children[0].Session.Key != origin.Key || task.Children[1].Session.Key != child.Key ||
+			task.Children[0].Session.Key != child.Key || task.Children[1].Session.Key != origin.Key ||
 			task.Children[1].Depth != task.Depth+1 {
 			t.Fatalf("mode %v: unexpected task and member rows: %+v", mode, task)
 		}

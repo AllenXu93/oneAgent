@@ -1,6 +1,7 @@
 package view
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -14,6 +15,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestFileTargets(t *testing.T) {
@@ -180,13 +182,117 @@ func TestFilePanelBrowsesFoldersAndPreviewsText(t *testing.T) {
 	app.selected = "local"
 	app.applyEvents(model.Session{Key: "local", CWD: root, Title: "工作区文件", Engine: "codex"}, nil)
 	narrow := ui.NewTester(app.View, 760, 520)
-	for _, label := range []string{"文件", "internal", "config.go", "关闭文件面板"} {
+	for _, label := range []string{"文件", "internal", "config.go"} {
+		if err := narrow.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pane = app.filePane
+	preview := pane.preview
+	before, ok := narrow.Find("关闭预览")
+	if !ok {
+		t.Fatal("preview was not visible")
+	}
+	if err := narrow.Click("收起文件栏"); err != nil {
+		t.Fatal(err)
+	}
+	narrow.Frame()
+	after, visible := narrow.Find("关闭预览")
+	if app.filePane != pane || !pane.listCollapsed || pane.preview != preview ||
+		narrow.HasText("工作目录") || !visible || after.X != before.X {
+		t.Fatal("collapsing the files should leave the preview open on the right")
+	}
+	if err := narrow.Click("展开文件栏"); err != nil {
+		t.Fatal(err)
+	}
+	narrow.Frame()
+	if pane.listCollapsed || pane.dir.path != sub || pane.preview != preview || !narrow.HasText("工作目录") {
+		t.Fatal("reopening the files should restore the directory and keep the preview")
+	}
+	for _, label := range []string{"收起文件栏", "关闭预览"} {
 		if err := narrow.Click(label); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if app.filePane != nil {
-		t.Fatal("the file panel did not close in a narrow window")
+		t.Fatal("closing the preview with the files collapsed should dismiss the empty pane")
+	}
+}
+
+func TestMarkdownFilePreviewKeepsSourceOpenAfterReload(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "report.md")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("# Markdown 正文\n\n[附件](appendix.md)\n")
+	app := New(newFakeSource(t))
+	app.selected = "local"
+	app.applyEvents(model.Session{Key: "local", CWD: root, Title: "工作区文件", Engine: "codex"}, nil)
+	app.openFile(path)
+	p := app.filePane
+	window := ui.NewTester(app.View, 1200, 760)
+	window.Frame()
+	if !window.HasText("Markdown 正文") || len(p.renderer.Code) == 0 {
+		t.Fatal("Markdown did not open in rendered mode with the chat code renderers")
+	}
+	if err := window.Click("源码"); err != nil {
+		t.Fatal(err)
+	}
+	if err := window.Click("收起文件栏"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	editor := p.preview.code
+	write("# 已更新\n")
+	app.reloadPanelPath(p, p.preview, false)
+	window.Frame()
+	if !p.listCollapsed || p.format != 1 || p.preview.code != editor || editor.Buffer.String() != "# 已更新\n" {
+		t.Fatal("live refresh replaced the editor or the selected source view")
+	}
+}
+
+func TestFileWatchTracksAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	preview := filepath.Join(dir, "report.md")
+	staged := filepath.Join(dir, "report.tmp")
+	for _, path := range []string{preview, staged} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := filePanelWatch{dir: dir, preview: preview}
+	if w.changed(fsnotify.Event{Name: staged, Op: fsnotify.Write}) != 0 {
+		t.Fatal("an unrelated file write should not reload the directory or preview")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	changes := make(chan uint8, 4)
+	go watchLocalPaths(ctx, []string{dir}, watchDirectory|watchPreview, w.changed, func(changed uint8) {
+		select {
+		case changes <- changed:
+		case <-ctx.Done():
+		}
+	})
+	select {
+	case <-changes:
+	case <-ctx.Done():
+		t.Fatal("file watch did not start")
+	}
+	if err := os.Rename(staged, preview); err != nil {
+		t.Fatal(err)
+	}
+	var mask uint8
+	for mask != watchDirectory|watchPreview {
+		select {
+		case change := <-changes:
+			mask |= change
+		case <-ctx.Done():
+			t.Fatalf("atomic save did not update directory and preview: %b", mask)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"image"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 const (
@@ -22,23 +24,29 @@ const (
 	conversationFiles
 )
 
+const fileListWidth float32 = 212
+
 type fileScope struct {
 	key, cwd, machine string
 	remote            bool
 }
 
 type filePanel struct {
-	scope       fileScope
-	origin      model.Session
-	standalone  bool
-	mode        int
-	dir         *panelPath
-	preview     *panelPath
-	list        *ui.ListState
-	sessionList ui.ListState
-	split       float32
-	filesDetail *model.Detail
-	files       []sessionFile
+	scope         fileScope
+	origin        model.Session
+	standalone    bool
+	mode          int
+	dir           *panelPath
+	preview       *panelPath
+	list          *ui.ListState
+	sessionList   ui.ListState
+	listWidth     float32
+	listCollapsed bool
+	filesDetail   *model.Detail
+	files         []sessionFile
+	format        int
+	scroll        ui.ScrollState
+	renderer      markdown.Options
 }
 
 type panelPath struct {
@@ -51,6 +59,9 @@ type panelPath struct {
 	message     string
 	truncated   bool
 	unsupported bool
+	markdown    string
+	reading     bool
+	reread      bool
 }
 
 func (a *App) fileScope() fileScope {
@@ -69,7 +80,7 @@ func (a *App) showFiles(mode int) *filePanel {
 		if scope.remote {
 			mode = conversationFiles
 		}
-		p = &filePanel{scope: scope, split: 38}
+		p = &filePanel{scope: scope, listWidth: fileListWidth}
 		a.filePane = p
 	}
 	p.mode = mode
@@ -80,9 +91,21 @@ func (a *App) showConversationFiles(s model.Session) *filePanel {
 	if s.Key == a.selected {
 		return a.showFiles(conversationFiles)
 	}
-	p := &filePanel{scope: a.fileScope(), origin: s, mode: conversationFiles, split: 38}
+	p := &filePanel{scope: a.fileScope(), origin: s, mode: conversationFiles, listWidth: fileListWidth}
 	a.filePane = p
 	return p
+}
+
+func (a *App) toggleFileList() {
+	p := a.filePane
+	switch {
+	case p == nil:
+		a.showFiles(workspaceFiles)
+	case p.preview == nil:
+		a.filePane = nil
+	default:
+		p.listCollapsed = !p.listCollapsed
+	}
 }
 
 func (p *filePanel) directoryScope() fileScope {
@@ -93,35 +116,84 @@ func (p *filePanel) directoryScope() fileScope {
 }
 
 func (a *App) browseFolder(path string) {
-	p := &filePanel{scope: a.fileScope(), standalone: true, split: 38}
+	p := &filePanel{scope: a.fileScope(), standalone: true, listWidth: fileListWidth}
 	a.filePane = p
 	a.readPanelPath(p, path, true)
 }
 
 func (a *App) readPanelPath(p *filePanel, path string, directory bool) {
+	path = filepath.Clean(path)
+	if !directory && p.preview != nil && p.preview.path == path {
+		if scope := p.directoryScope(); !scope.remote || p.standalone {
+			a.reloadPanelPath(p, p.preview, false)
+		}
+		return
+	}
 	item := &panelPath{path: path, loading: true}
 	if directory {
 		p.dir, p.preview, p.list = item, nil, &ui.ListState{}
 	} else {
 		p.preview = item
+		p.format, p.scroll = 0, ui.ScrollState{}
+		a.configureMarkdownFor(&p.renderer, model.Session{CWD: filepath.Dir(path)})
+		p.renderer.ShareSelection = false
+		p.renderer.OnLink = func(dest string) {
+			if p.preview != item {
+				return
+			}
+			if strings.HasPrefix(dest, "#") {
+				p.renderer.Anchor = dest
+				p.renderer.AnchorVersion++
+				return
+			}
+			if u, err := url.Parse(dest); err == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") {
+				a.openTarget(dest)
+			} else if target, ok := fileTarget(dest, filepath.Dir(path)); ok {
+				a.readPanelPath(p, target, false)
+			}
+		}
 	}
 	if scope := p.directoryScope(); scope.remote && !p.standalone {
 		item.loading = false
 		item.message = "文件位于远端机器 " + scope.machine
 		return
 	}
+	a.reloadPanelPath(p, item, directory)
+}
+
+func (a *App) reloadPanelPath(p *filePanel, item *panelPath, directory bool) {
+	if item.reading {
+		item.reread = true
+		return
+	}
+	item.reading = true
+	path := item.path
 	read := func() {
 		result := readPanelContent(path, directory)
 		a.onMain(func() {
-			if a.filePane != p || p.scope != a.fileScope() {
+			if a.filePane != p {
 				return
 			}
 			if directory && p.dir != item || !directory && p.preview != item {
 				return
 			}
+			reread := item.reread
+			if item.code != nil && result.code != nil {
+				if next := result.code.Buffer.String(); next != item.code.Buffer.String() {
+					item.code.Buffer.Set(next)
+				}
+				result.code = item.code
+			}
 			*item = result
 			if !directory && result.directory {
 				p.mode, p.dir, p.preview, p.list = workspaceFiles, item, nil, &ui.ListState{}
+				p.listCollapsed = false
+			}
+			if reread {
+				a.reloadPanelPath(p, item, directory || result.directory)
+			}
+			if a.win != nil {
+				a.win.Invalidate()
 			}
 		})
 	}
@@ -233,7 +305,12 @@ func readPanelContent(path string, directory bool) (item panelPath) {
 		item.message = "空文件"
 		return
 	}
-	buf := editor.NewBuffer(string(data))
+	content := string(data)
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md", ".markdown":
+		item.markdown = content
+	}
+	buf := editor.NewBuffer(content)
 	if lang := editor.LanguageFor(path); lang != nil {
 		buf.SetLanguage(lang)
 	}
@@ -242,42 +319,48 @@ func readPanelContent(path string, directory bool) (item panelPath) {
 }
 
 func (a *App) filePanelView(c *ui.Context, p *filePanel) {
+	if p.listCollapsed {
+		a.filePreview(c, p)
+		return
+	}
 	t := c.Theme()
-	ui.Column(c).Fill().Clip().Background(t.Surface).Children(func() {
-		ui.Row(c).FillWidth().Padding(8, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-			if p.standalone {
-				ui.Text(c, "本机目录").FontSize(12).Bold()
-			} else {
-				ui.Segmented(c, &p.mode, "工作目录", "会话文件").FontSize(11)
-			}
-			ui.Spacer(c)
-			if fileButton(c, "关闭", "关闭文件面板").Clicked() {
-				a.filePane = nil
-			}
-		})
-		ui.Divider(c)
-		list := func() {
+	list := func() {
+		ui.Column(c).Fill().Clip().Background(t.Surface).Children(func() {
+			ui.Row(c).FillWidth().Padding(8, 8).Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
+				if p.standalone {
+					ui.Text(c, "本机目录").FontSize(12).Bold()
+				} else {
+					ui.Segmented(c, &p.mode, "工作目录", "会话文件").FontSize(11)
+				}
+				ui.Spacer(c)
+				label, tip := "×", "关闭文件面板"
+				if p.preview != nil {
+					label, tip = "‹", "收起文件栏"
+				}
+				if fileButton(c, label, tip).Clicked() {
+					a.toggleFileList()
+				}
+			})
+			ui.Divider(c)
 			if p.mode == conversationFiles {
 				a.conversationFileList(c, p)
 			} else {
 				a.directoryFileList(c, p)
 			}
-		}
-		if p.preview == nil {
-			list()
-			return
-		}
-		ui.SplitVerticalPercent(c, &p.split, list, func() {
-			a.filePreview(c, p)
-		}).SplitReset(38).Grow(1).FillWidth()
-	})
+		})
+	}
+	if p.preview == nil {
+		list()
+		return
+	}
+	ui.Split(c, &p.listWidth, list, func() { a.filePreview(c, p) }).SplitReset(fileListWidth).Fill()
 }
 
 func (a *App) directoryFileList(c *ui.Context, p *filePanel) {
 	scope := p.directoryScope()
-	if p.dir == nil && !scope.remote && filepath.IsAbs(scope.cwd) {
+	if p.dir == nil && !scope.remote && filepath.IsAbs(localWorkingDir(scope.cwd)) {
 		preview := p.preview
-		a.readPanelPath(p, scope.cwd, true)
+		a.readPanelPath(p, localWorkingDir(scope.cwd), true)
 		p.preview = preview
 	}
 	dir := p.dir
@@ -296,7 +379,7 @@ func (a *App) directoryFileList(c *ui.Context, p *filePanel) {
 		}
 		ui.Text(c, filepath.Base(dir.path)).FontSize(11).FontWeight(600).SingleLine().Grow(1).Tooltip(dir.path)
 		if fileButton(c, "刷新", "刷新目录").Clicked() {
-			a.readPanelPath(p, dir.path, true)
+			a.reloadPanelPath(p, dir, true)
 		}
 	})
 	switch {
@@ -356,11 +439,15 @@ func (a *App) fileRow(c *ui.Context, p *filePanel, path, origin string, director
 			mark = folderMark
 		}
 		ui.Icon(c, mark).Size(13, 13).TextColor(t.TextMuted)
-		ui.Text(c, filepath.Base(path)).FontSize(12).Grow(1).SingleLine()
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine()
+			if origin != "" {
+				parent := filepath.Base(filepath.Dir(path))
+				ui.Text(c, origin+" · "+parent).FontSize(10).TextColor(t.TextMuted).SingleLine()
+			}
+		})
 		if directory {
 			ui.Icon(c, chevronRightMark).Size(11, 11).TextColor(t.TextMuted)
-		} else if origin != "" {
-			ui.Text(c, origin).FontSize(10).TextColor(t.TextMuted)
 		}
 	})
 	if row.Clicked() {
@@ -380,15 +467,29 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 	}
 	t := c.Theme()
 	ui.Column(c).Fill().Clip().Background(t.Background).Children(func() {
-		ui.Row(c).FillWidth().Padding(6, 10).Gap(5).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, fileMark).Size(13, 13).TextColor(t.TextMuted)
-			ui.Text(c, filepath.Base(item.path)).FontSize(12).Bold().SingleLine().Grow(1).Tooltip(item.path)
-			if fileButton(c, "复制路径", "复制文件路径").Clicked() {
-				c.WriteClipboard(item.path)
-			}
-			if fileButton(c, "×", "关闭预览").Clicked() {
-				p.preview = nil
-			}
+		ui.Column(c).FillWidth().Padding(6, 10).Gap(4).Children(func() {
+			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, fileMark).Size(13, 13).TextColor(t.TextMuted)
+				ui.Text(c, filepath.Base(item.path)).FontSize(12).Bold().SingleLine().Grow(1).MinWidth(0).Tooltip(item.path)
+				if fileButton(c, "×", "关闭预览").Clicked() {
+					p.preview = nil
+					if p.listCollapsed {
+						a.filePane = nil
+					}
+				}
+			})
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				if p.listCollapsed && fileButton(c, "展开文件栏", "展开文件栏").Clicked() {
+					a.toggleFileList()
+				}
+				if item.markdown != "" {
+					ui.Segmented(c, &p.format, "预览", "源码").FontSize(11)
+				}
+				ui.Spacer(c)
+				if fileButton(c, "复制路径", "复制文件路径").Clicked() {
+					c.WriteClipboard(item.path)
+				}
+			})
 		})
 		ui.Divider(c)
 		switch {
@@ -407,7 +508,17 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 			if item.truncated {
 				filePanelNote(c, "显示文件前 256 KiB")
 			}
-			editor.View(c, item.code).Grow(1).FillWidth()
+			c.Key(item.path)
+			if item.markdown != "" && p.format == 0 {
+				p.renderer.Theme = a.md.Theme
+				ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&p.scroll).Children(func() {
+					ui.Column(c).FillWidth().Padding(12, 14).Children(func() {
+						markdown.View(c, item.markdown, &p.renderer).FillWidth()
+					})
+				})
+			} else {
+				editor.View(c, item.code).Grow(1).FillWidth()
+			}
 		case item.image != nil:
 			ui.Row(c).Grow(1).FillWidth().Padding(10).Children(func() {
 				ui.Image(c, item.image).Fill().Fit(ui.Contain)

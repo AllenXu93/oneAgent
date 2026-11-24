@@ -166,6 +166,8 @@ type App struct {
 	mdKey        string
 	filePane     *filePanel
 	fileSplit    float32
+	fileWatch    *filePanelWatch
+	composerGit  *composerGit
 	diffs        map[string]*editor.DiffState
 }
 
@@ -195,7 +197,7 @@ func New(src source.Source) *App {
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},
 		sidebarWidth:     272,
-		fileSplit:        55,
+		fileSplit:        44,
 		effortChoice:     "默认",
 	}
 	a.completions.seen = make(map[[2]string]bool)
@@ -233,6 +235,10 @@ func (a *App) Attach(win *mygo.Window) {
 	a.startCompletions(win)
 	win.OnClosed(a.stopConversationFeed)
 	win.OnClosed(a.clearTurnResults)
+	win.OnClosed(func() {
+		a.syncFileWatch(nil)
+		a.syncComposerGit("")
+	})
 	a.syncConversationFeed()
 	a.followOnce.Do(func() {
 		go a.follow()
@@ -274,8 +280,14 @@ func (a *App) View(c *ui.Context) {
 }
 
 func (a *App) sessionPanes(c *ui.Context) {
+	dir := ""
+	if a.settings == nil && a.newChat == nil && a.detail != nil && !a.detail.Session.Remote {
+		dir = a.detail.Session.CWD
+	}
+	a.syncComposerGit(dir)
 	p := a.filePane
 	if p == nil || a.settings != nil {
+		a.syncFileWatch(nil)
 		a.main(c)
 		return
 	}
@@ -286,7 +298,8 @@ func (a *App) sessionPanes(c *ui.Context) {
 		a.main(c)
 	}, func() {
 		a.filePanelView(c, p)
-	}).SplitReset(55).Fill()
+	}).SplitReset(44).Fill()
+	a.syncFileWatch(a.filePane)
 }
 
 func (a *App) sidebar(c *ui.Context) {
@@ -597,8 +610,8 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 	defaults := tree.DefaultOpen(roots)
 	tr := ui.TreeBase(c)
 	tr.Root.Gap(4).Children(func() {
-		var build func(n *tree.Node)
-		build = func(n *tree.Node) {
+		var build func(n *tree.Node, handoffMember bool)
+		build = func(n *tree.Node, handoffMember bool) {
 			c.Key(n.Key)
 			initial, touched := a.expanded[n.Key]
 			if !touched {
@@ -611,7 +624,7 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 			}
 			item := tr.Item(branch)
 			if n.Session != nil {
-				a.sessionRow(c, item, n, &open)
+				a.sessionRow(c, item, n, &open, handoffMember)
 			} else if n.Task != nil {
 				a.reviewTaskRow(c, item, n, &open, groups)
 			} else {
@@ -632,13 +645,13 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 			children := item.Group(func() {
 				sessions, dirs, hidden := tree.ShownChildren(n, n.Session != nil || a.showAll[n.Key])
 				for _, child := range sessions {
-					build(child)
+					build(child, n.Task != nil)
 				}
 				if hidden > 0 {
 					a.expandRest(c, tr, n, hidden)
 				}
 				for _, child := range dirs {
-					build(child)
+					build(child, false)
 				}
 			})
 			if n.Task != nil && open {
@@ -650,7 +663,7 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 			}
 		}
 		for _, root := range roots {
-			build(root)
+			build(root, false)
 		}
 	})
 }
@@ -849,7 +862,7 @@ func archivableKeys(n *tree.Node) []string {
 	return keys
 }
 
-func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, open *bool) {
+func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, open *bool, handoffMember bool) {
 	t := c.Theme()
 	s := n.Session
 	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
@@ -926,7 +939,11 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 			when = t.Text
 			title.FontWeight(600)
 		}
-		ui.Text(c, relative(s.Updated)).FontSize(10.5).TextColor(when).SingleLine()
+		at := s.Updated
+		if handoffMember {
+			at = reviewSessionTime(*s)
+		}
+		ui.Text(c, relative(at)).FontSize(10.5).TextColor(when).SingleLine()
 	})
 	if row.Clicked() {
 		a.openSession(s.Key)
