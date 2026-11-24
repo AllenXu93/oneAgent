@@ -106,6 +106,9 @@ type Detail struct {
 	Session Session                `json:"session"`
 	Turns   []*Turn                `json:"turns"`
 	Cost    CostSummary            `json:"cost"`
+	// TotalTurns is the session's turn count once the whole transcript is
+	// known; zero while only the loaded pages are counted.
+	TotalTurns int `json:"-"`
 	// LoadedThrough is independent of sidebar status and read marks.
 	LoadedThrough time.Time `json:"-"`
 	// Raw is a compact event log, for the raw view.
@@ -114,7 +117,11 @@ type Detail struct {
 
 // Turn is one user message and everything the agent did for it.
 type Turn struct {
-	ID       string      `json:"id,omitempty"`
+	ID string `json:"id,omitempty"`
+	// Key is how the transcript grouped this turn's events: its turn id, or
+	// the ordinal for a transcript that has none. A window matches a turn's
+	// whole-session price to the row it shows by this key.
+	Key      string      `json:"-"`
 	Index    int         `json:"index"`
 	Status   string      `json:"status"`
 	Model    string      `json:"model,omitempty"`

@@ -39,11 +39,12 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 		// Every stored event carries its turn; Canonicalize assigned one to
 		// transcripts whose CLI recorded none. A legacy row without either
 		// still groups under Turn 0 instead of being guessed at here.
-		key := turnKey(e)
+		key := TurnKey(e)
 		t, ok := turns[key]
 		if !ok {
 			t = &model.Turn{
 				ID:     e.TurnID,
+				Key:    TurnKey(e),
 				Index:  len(order) + 1,
 				Status: "done",
 			}
@@ -238,10 +239,10 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 	return d
 }
 
-// turnKey groups events of one turn. TurnID is preferred; older transcripts
+// TurnKey groups events of one turn. TurnID is preferred; older transcripts
 // have only Turn, and a session-level event with neither gets a turn of its
-// own.
-func turnKey(e engine.Event) string {
+// own. The window uses the same key to match a turn's whole-session price.
+func TurnKey(e engine.Event) string {
 	if e.TurnID != "" {
 		return "id:" + e.TurnID
 	}

@@ -77,6 +77,24 @@ func TestGroupSkillsKeepsMachineAgentCopies(t *testing.T) {
 	}
 }
 
+func TestAgentModelsLineShowsAFewAndTheCount(t *testing.T) {
+	line, tip := agentModelsLine([]string{"a", "b"}, []string{"low", "high"})
+	if line != "模型: a, b · 思考: low, high" || tip != "a\nb\n\n思考: low, high" {
+		t.Fatalf("short catalog: %q / %q", line, tip)
+	}
+	models := []string{"m1", "m2", "m3", "m4", "m5"}
+	line, tip = agentModelsLine(models, nil)
+	if line != "模型: m1, m2, m3 … 共 5 个模型" {
+		t.Fatalf("long catalog was not cut: %q", line)
+	}
+	if tip != "m1\nm2\nm3\nm4\nm5" {
+		t.Fatalf("tooltip is not one model per line: %q", tip)
+	}
+	if line, tip := agentModelsLine(nil, nil); line != "" || tip != "" {
+		t.Fatalf("empty catalog: %q / %q", line, tip)
+	}
+}
+
 func TestSettingsAgentDefaultsAndSkillsRender(t *testing.T) {
 	fs := newFakeSource(t)
 	_ = fs.SetAgentDefaults("mac", "codex", source.AgentDefaults{Model: "gpt-6.1-sol", Effort: "high"})
@@ -89,7 +107,7 @@ func TestSettingsAgentDefaultsAndSkillsRender(t *testing.T) {
 		},
 		skillOpen: map[string]bool{"review": true},
 	}
-	for _, tab := range []int{0, 4, 5} {
+	for _, tab := range []int{0, 3, 4} {
 		app.settings.tab = tab
 		for _, width := range []int{760, 1120} {
 			img := ui.Render(app.View, width, 760, 1)

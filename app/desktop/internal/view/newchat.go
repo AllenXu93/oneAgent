@@ -78,6 +78,7 @@ func (a *App) openNewChatMachine(dir, machine string) {
 		}
 	}
 	a.newChat = nc
+	a.slash = slashState{}
 	if machine == "" {
 		a.loadEngines()
 	} else {
@@ -115,6 +116,7 @@ func (a *App) openForkChat(s model.Session, at, draft string) {
 	a.settings = nil
 	a.sendErr = ""
 	a.newChat = nc
+	a.slash = slashState{}
 	if nc.Machine == "" {
 		a.loadEngines()
 	} else {
@@ -327,15 +329,16 @@ func (a *App) newChatView(c *ui.Context) {
 							TextAlign(ui.Center)
 					})
 
+					skills, agentName := a.newChatSkills(nc)
 					panel := composerPanel(c, 760)
 					panel.Children(func() {
 						if len(nc.Attachments) > 0 {
 							a.attachmentRowFor(c, &nc.Attachments)
 						}
 						ta := a.composerInput(c, &nc.Draft, nc.Engine).
-							Tooltip("Enter 创建并发送 · Shift+Enter 换行")
+							Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起 Skill")
 						if canAttach {
-							ta = ta.Tooltip("Enter 创建并发送 · Shift+Enter 换行 · ⌘V 粘贴图片").OnPaste(func(string) bool {
+							ta = ta.Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起 Skill · ⌘V 粘贴图片").OnPaste(func(string) bool {
 								return a.takePasteInto(&nc.Attachments, &nc.Err)
 							})
 							c.OnShortcut(ui.Cmd, ui.KeyV, func() {
@@ -346,13 +349,18 @@ func (a *App) newChatView(c *ui.Context) {
 							ta = ta.AutoFocus()
 							nc.focus = false
 						}
-						ta.OnTextKey(func(k ui.TextKey) bool {
+						ta = ta.OnTextKey(func(k ui.TextKey) bool {
+							if a.slashKey(k, skills) {
+								return true
+							}
 							if k.Key == ui.KeyEnter && k.Mods == 0 {
 								a.createSession()
 								return true
 							}
 							return false
 						})
+						ta = a.applySlashCaret(ta)
+						a.slashMenu(c, ta, agentName, skills, &nc.Draft)
 
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(30).Children(func() {
 							if nc.forkFrom != "" {

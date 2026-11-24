@@ -173,9 +173,11 @@ func (a *App) resultEntry(c *ui.Context, turn *model.Turn, running bool) {
 	}
 	pending := resultPending(res)
 	if len(counts) == 0 {
-		// A turn that has not settled yet still advertises its result entry,
-		// so the panel does not appear and disappear as preparing finishes.
-		if !pending {
+		// A turn still running has nothing to open yet; its entry appears when
+		// the result lands instead of advertising an empty panel. A settled
+		// turn keeps the preparing entry, so it does not blink in and out
+		// while the files are prepared.
+		if running || !pending {
 			return
 		}
 		counts = append(counts, "准备中…")

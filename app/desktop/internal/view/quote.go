@@ -120,6 +120,11 @@ func composeMessage(quotes []string, text string) string {
 	if text == "" && len(blocks) > 0 {
 		text = "请只处理上面引用的内容。"
 	}
+	// A command has to start the message for the agent's CLI to read it as
+	// one; the quoted context follows it as the material it acts on.
+	if strings.HasPrefix(text, "/") && len(blocks) > 0 {
+		return text + "\n\n" + strings.Join(blocks, "\n\n")
+	}
 	return strings.Join(append(blocks, text), "\n\n")
 }
 

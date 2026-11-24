@@ -290,3 +290,36 @@ func TestRemoteImageSendIdentityAndStructuredEcho(t *testing.T) {
 		t.Fatal("structured event did not replace the optimistic image message")
 	}
 }
+
+// A turn still running has no result to open, so its entry stays away even
+// while the review is being prepared; once the turn settles, the preparing
+// entry returns.
+func TestRunningTurnDoesNotAdvertiseAnEmptyResult(t *testing.T) {
+	src := &resultTestSource{fakeSource: newFakeSource(t)}
+	session := src.rows[0]
+	session.Status, session.Active = "in_progress", true
+	src.rows[0] = session
+	src.events[session.Key] = []engine.Event{
+		{Type: engine.TypeUser, TurnID: testResultTurn, Text: "执行中", Time: time.Now()},
+	}
+	a := New(src)
+	a.openSession(session.Key)
+	tt := ui.NewTester(a.View, 1200, 850)
+	tt.Frame()
+	if a.detail == nil || len(a.detail.Turns) == 0 {
+		t.Fatal("turn not loaded")
+	}
+	a.applyTurnResults(session.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
+		Review: turnreview.Reply{Summary: turnreview.Summary{Status: turnreview.StatusPending}},
+	}}})
+	tt.Frame()
+	if tt.HasText("本轮结果") || tt.HasText("准备中…") {
+		t.Fatalf("a running turn advertised an empty result: %q", tt.Texts())
+	}
+
+	a.detail.Session.Status = "completed"
+	tt.Frame()
+	if !tt.HasText("准备中…") {
+		t.Fatalf("settled turn lost its preparing entry: %q", tt.Texts())
+	}
+}

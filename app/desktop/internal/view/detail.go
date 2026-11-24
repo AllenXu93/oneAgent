@@ -75,8 +75,12 @@ func (a *App) header(c *ui.Context) {
 				}
 			}
 			ui.Spacer(c)
-			turns := fmt.Sprintf("%d turns", len(d.Turns))
-			if len(d.Turns) == 1 {
+			count := len(d.Turns)
+			if d.TotalTurns > count {
+				count = d.TotalTurns
+			}
+			turns := fmt.Sprintf("%d turns", count)
+			if count == 1 {
 				turns = "1 turn"
 			}
 			ui.Text(c, turns).FontSize(11).TextColor(t.TextMuted)
@@ -201,6 +205,16 @@ func turnKey(t *model.Turn, i int) any {
 	return i
 }
 
+// firstTurnID names the turn at the top of a transcript, so a page of older
+// events can tell whether it added a row above or only lengthened the one
+// already there.
+func firstTurnID(d *model.Detail) string {
+	if d == nil || len(d.Turns) == 0 {
+		return ""
+	}
+	return d.Turns[0].ID
+}
+
 func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, row func(int)) {
 	a.quoteText = ""
 	a.chat.Key = key
@@ -270,9 +284,12 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 // streaming, which is also what marks it as still on its way.
 func echoTurn(e echoMessage) *model.Turn {
 	state := "发送中…"
-	if e.Accepted {
+	switch {
+	case e.Steered:
+		state = "已加入当前 turn"
+	case e.Accepted:
 		state = "已接受"
-	} else if e.Unknown {
+	case e.Unknown:
 		state = "发送结果未知"
 	}
 	return &model.Turn{
@@ -1173,8 +1190,9 @@ func (a *App) composer(c *ui.Context) {
 			if preparing {
 				targetCLI = a.reviews.engine
 			}
+			skills, agentName := a.engineSkills(targetCLI)
 			ta := a.composerInput(c, &a.draft, targetCLI).
-				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · ⌘V 粘贴图片")
+				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · / 唤起 Skill · ⌘V 粘贴图片")
 			ta = ta.OnPaste(a.takePaste)
 			c.OnShortcut(ui.Cmd, ui.KeyV, func() {
 				a.takePaste("")
@@ -1185,6 +1203,9 @@ func (a *App) composer(c *ui.Context) {
 				a.settleHistory(s.Key, from, to)
 			}
 			ta = ta.OnTextKey(func(k ui.TextKey) bool {
+				if !preparing && a.slashKey(k, skills) {
+					return true
+				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Ctrl) {
 					// Ctrl+Enter sends the message and steers it into the
 					// running turn. Keep the text when the send cannot start
@@ -1228,6 +1249,12 @@ func (a *App) composer(c *ui.Context) {
 				}
 				return false
 			})
+			ta = a.applySlashCaret(ta)
+			// The skill menu completes a command at the start of the draft;
+			// a review form is a different composer, so it has none.
+			if !preparing {
+				a.slashMenu(c, ta, agentName, skills, &a.draft)
+			}
 
 			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)
 			canSend := !inflight && hasDraft && (!preparing || (a.reviews.form != nil && !a.reviews.busy))

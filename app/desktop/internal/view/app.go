@@ -24,6 +24,11 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
+// sidebarWidthMin is the sidebar's opening width and its floor. Four view
+// tabs, the workspace add button and the filter only share one line from
+// here up; narrower, the labels wrap and the buttons squeeze.
+const sidebarWidthMin float32 = 300
+
 // App is the window's state.
 type App struct {
 	reviews     reviewState
@@ -140,6 +145,12 @@ type App struct {
 	// diagrams caches rendered mermaid blocks, keyed by the source.
 	diagrams  map[string]*diagram
 	diagramMu sync.Mutex
+	// slash is the skill menu behind a command typed at the start of a
+	// composer: the highlighted row, the command text it belongs to, and
+	// whether Escape hid it. slashCaret is where the next frame puts the
+	// caret after an inserted command; 0 means no command was just inserted.
+	slash      slashState
+	slashCaret int
 	// quoteText is the conversation text selected on the previous frame.
 	// quotes are the citations pinned above the composer, kept out of the draft.
 	quoteText   string
@@ -196,7 +207,7 @@ func New(src source.Source) *App {
 		images:           map[string]ui.ImageSource{},
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},
-		sidebarWidth:     272,
+		sidebarWidth:     sidebarWidthMin,
 		fileSplit:        44,
 		effortChoice:     "默认",
 	}
@@ -259,11 +270,14 @@ func (a *App) View(c *ui.Context) {
 	c.SetMenuPresentation(ui.PopoverMenus)
 	a.md.Theme = markdownTheme(t)
 	width, _ := c.Size()
+	// The split's own floor is a sliver; keep the nav wide enough for its
+	// tabs here, so dragging the divider cannot squeeze them onto two lines.
+	if a.sidebarWidth < sidebarWidthMin {
+		a.sidebarWidth = sidebarWidthMin
+	}
 	if a.filePane != nil && a.settings == nil && width-a.sidebarWidth < 680 {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
-			if bar := c.TitleBar(); bar.Height > 0 {
-				ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
-			}
+			dragBand(c)
 			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
 		})
 		a.completionCard(c)
@@ -273,10 +287,25 @@ func (a *App) View(c *ui.Context) {
 	ui.Split(c, &a.sidebarWidth, func() {
 		a.sidebar(c)
 	}, func() {
-		a.sessionPanes(c)
-	}).SplitReset(272).Fill()
+		// The window hides its title bar, so the pane beside the sidebar
+		// starts with the band that moves it: without one, the top-right
+		// corner of the window does not drag.
+		ui.Column(c).Fill().Background(t.Background).Children(func() {
+			dragBand(c)
+			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
+		})
+	}).SplitReset(sidebarWidthMin).Fill()
 	a.completionCard(c)
 	a.resultPreviewView(c)
+}
+
+// dragBand is the window's title bar area. The window hides its own bar and
+// floats the controls over the sidebar, so every pane starts with a strip of
+// its own that moves the window.
+func dragBand(c *ui.Context) {
+	if bar := c.TitleBar(); bar.Height > 0 {
+		ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
+	}
 }
 
 func (a *App) sessionPanes(c *ui.Context) {
@@ -315,12 +344,9 @@ func (a *App) sidebar(c *ui.Context) {
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
-			// The window's title bar is hidden and its controls float over the
-			// sidebar's top band; this row keeps the nav below them and lets
-			// that band drag the window.
-			if bar := c.TitleBar(); bar.Height > 0 {
-				ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
-			}
+			// The window's controls float over the sidebar's top band; this
+			// row keeps the nav below them and lets that band drag the window.
+			dragBand(c)
 			// The sidebar leads with the two things a conversation list is
 			// for, as quiet rows rather than filled controls: start one, or
 			// find one. The search field appears in place of its row, so the
@@ -1116,6 +1142,7 @@ func (a *App) openSessionRoute(key string) {
 	}
 	a.reviews.overview = store.Ref{}
 	a.reviews.histories = nil
+	a.slash = slashState{}
 	if a.filePane != nil && a.filePane.origin.Key != "" {
 		a.filePane = nil
 	}

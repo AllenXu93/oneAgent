@@ -18,36 +18,39 @@ func (a *App) settingsAgentDefaults(c *ui.Context, machine string, e source.Engi
 			a.settings.defaultsErr = "保存默认配置失败: " + err.Error()
 		}
 	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "默认模型").FontSize(11).Width(90)
-		label := d.Model
-		if label == "" {
-			label = "CLI 默认"
-		}
-		opts := []pickOption{{label: "CLI 默认", value: "", note: e.DefaultModel, checked: d.Model == ""}}
-		for _, m := range e.Models {
-			opts = append(opts, pickOption{label: m, value: m, checked: d.Model == m})
-		}
-		a.pickChip(c, "default-model/"+machine+"/"+e.ID, label, "默认模型", pickSpec{
-			search: true, placeholder: "搜索模型", min: 180, max: 320, sections: []pickSection{{options: opts}},
-		}, func(v string) { next := a.src.AgentDefaults(machine, e.ID); next.Model = v; save(next) })
-	})
-	if len(e.Efforts) > 0 {
+	// Both defaults belong to the same call, so they share one line.
+	ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "默认思考强度").FontSize(11).Width(90)
-			label := effortLabel(d.Effort)
-			if d.Effort == "" {
+			ui.Text(c, "默认模型").FontSize(11)
+			label := d.Model
+			if label == "" {
 				label = "CLI 默认"
 			}
-			opts := []pickOption{{label: "CLI 默认", value: "", checked: d.Effort == ""}}
-			for _, effort := range e.Efforts {
-				opts = append(opts, pickOption{label: effortLabel(effort), value: effort, checked: d.Effort == effort})
+			opts := []pickOption{{label: "CLI 默认", value: "", note: e.DefaultModel, checked: d.Model == ""}}
+			for _, m := range e.Models {
+				opts = append(opts, pickOption{label: m, value: m, checked: d.Model == m})
 			}
-			a.pickChip(c, "default-effort/"+machine+"/"+e.ID, label, "默认思考强度", pickSpec{
-				min: 100, max: 200, sections: []pickSection{{options: opts}},
-			}, func(v string) { next := a.src.AgentDefaults(machine, e.ID); next.Effort = v; save(next) })
+			a.pickChip(c, "default-model/"+machine+"/"+e.ID, label, "默认模型", pickSpec{
+				search: true, placeholder: "搜索模型", min: 180, max: 320, sections: []pickSection{{options: opts}},
+			}, func(v string) { next := a.src.AgentDefaults(machine, e.ID); next.Model = v; save(next) })
 		})
-	}
+		if len(e.Efforts) > 0 {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "默认思考强度").FontSize(11)
+				label := effortLabel(d.Effort)
+				if d.Effort == "" {
+					label = "CLI 默认"
+				}
+				opts := []pickOption{{label: "CLI 默认", value: "", checked: d.Effort == ""}}
+				for _, effort := range e.Efforts {
+					opts = append(opts, pickOption{label: effortLabel(effort), value: effort, checked: d.Effort == effort})
+				}
+				a.pickChip(c, "default-effort/"+machine+"/"+e.ID, label, "默认思考强度", pickSpec{
+					min: 100, max: 200, sections: []pickSection{{options: opts}},
+				}, func(v string) { next := a.src.AgentDefaults(machine, e.ID); next.Effort = v; save(next) })
+			})
+		}
+	})
 }
 
 type skillApplication struct {

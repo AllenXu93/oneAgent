@@ -1,6 +1,7 @@
 package view
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,53 @@ func TestUsageFilterByProviderAndMachine(t *testing.T) {
 	s.usageFilter = usageFilter{machines: map[string]bool{"本机": true}}
 	if filtered := s.filteredUsage(); len(filtered) != 1 || filtered[0].Machine != "" {
 		t.Fatalf("machine filter kept %+v", filtered)
+	}
+}
+
+// A model resold through a gateway is priced under the model it reports. When
+// the price sheet has no row for it, the gateway prefix names the vendor, so
+// the usage stays traceable instead of joining one anonymous 未定价 bucket.
+func TestUsageIdentityNamesTheGatewayForUnpricedModels(t *testing.T) {
+	cache := map[string]usageIdentity{}
+	if id := resolveUsageIdentity("boss/DeepSeek/deepseek-v4-flash", cache); id.Provider != "deepseek" || id.Model != "deepseek-v4-flash" {
+		t.Fatalf("priced gateway id = %+v", id)
+	}
+	if id := resolveUsageIdentity("bailian/no-such-model-zzz", cache); id.Provider != "bailian" || id.Model != "bailian/no-such-model-zzz" {
+		t.Fatalf("unpriced gateway id = %+v", id)
+	}
+	if id := resolveUsageIdentity("no-such-model-zzz", cache); id.Provider != usageUnknownProvider {
+		t.Fatalf("bare unpriced id = %+v", id)
+	}
+}
+
+// The row tooltip names the spellings the CLIs reported, which is the only
+// place a gateway route shows: a transcript records the model id, not the
+// endpoint that served it.
+func TestUsageGroupKeepsReportedGatewayIDs(t *testing.T) {
+	now := time.Now()
+	rows := []model.UsageRow{
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "boss/DeepSeek/deepseek-v4-flash", Calls: 2},
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "deepseek-v4-flash", Calls: 3},
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "codex", Model: "bailian/no-such-model-zzz", Calls: 4},
+	}
+	groups := groupUsage(rows)
+	if len(groups) != 2 {
+		t.Fatalf("groups = %+v, want one resold model and one unpriced route", groups)
+	}
+	byModel := map[string]usageGroup{}
+	for _, g := range groups {
+		byModel[g.Model] = g
+	}
+	ds := byModel["deepseek-v4-flash"]
+	if ds.Calls != 5 {
+		t.Fatalf("canonical row = %+v, want both spellings merged", ds)
+	}
+	if ids := ds.reportedIDs(); len(ids) != 1 || ids[0] != "boss/DeepSeek/deepseek-v4-flash" {
+		t.Fatalf("reported ids = %v, want the gateway spelling", ids)
+	}
+	route := byModel["bailian/no-such-model-zzz"]
+	if route.Provider != "bailian" || !route.Unpriced || len(route.reportedIDs()) != 0 {
+		t.Fatalf("unpriced route = %+v", route)
 	}
 }
 
@@ -265,5 +313,68 @@ func TestSettingsUsageRendersWithRows(t *testing.T) {
 	app.computeUsageView(app.settings)
 	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
 		t.Fatal("filtered usage tab rendered nil")
+	}
+}
+
+// A mapping prices a gateway's own spelling as the model the user chose: the
+// charts, the table and the filter all see the target, while the loaded rows
+// keep what the CLI reported.
+func TestUsageAliasPricesAGatewayModelAsItsTarget(t *testing.T) {
+	now := time.Now()
+	rows := []model.UsageRow{
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "boss/bdx-chat", Calls: 2, Input: 1_000_000, Output: 1_000_000},
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "deepseek-v4-flash", Calls: 1, Input: 1_000_000},
+	}
+	s := &settingsState{usage: rows, usageWindow: spanLast7,
+		usageAlias: map[string]string{"boss/bdx-chat": "deepseek-v4-flash"}}
+	(&App{}).computeUsageView(s)
+	view := s.usageView
+	if len(view.all.Models) != 1 || view.all.Models[0].Name != "deepseek-v4-flash" ||
+		view.all.Models[0].Calls != 3 {
+		t.Fatalf("models = %+v, want both spellings as deepseek-v4-flash", view.all.Models)
+	}
+	if view.all.Total.Unpriced || view.all.Total.CostUSD <= 0 {
+		t.Fatalf("total = %+v, want the mapped row priced", view.all.Total)
+	}
+	if len(view.groups) != 1 || view.groups[0].Model != "deepseek-v4-flash" || view.groups[0].Calls != 3 {
+		t.Fatalf("groups = %+v, want one merged row", view.groups)
+	}
+	// A filter chosen from the summary catches the mapped row too.
+	s.usageFilter = usageFilter{models: map[string]bool{"deepseek-v4-flash": true}}
+	if filtered := s.filteredUsage(); len(filtered) != 2 {
+		t.Fatalf("filtered = %d rows, want both", len(filtered))
+	}
+	// The cache is not rewritten: the mapping is an overlay.
+	if s.usage[0].Model != "boss/bdx-chat" {
+		t.Fatalf("source row = %q, want the reported id", s.usage[0].Model)
+	}
+}
+
+// The mapping card offers gateway spellings, ids without a price row and
+// mappings already chosen, but leaves a bare id the price sheet knows alone.
+func TestUsageMappableIDsListsGatewayAndUnpricedModels(t *testing.T) {
+	rows := []model.UsageRow{
+		{Model: "deepseek-v4-flash"},
+		{Model: "boss/DeepSeek/deepseek-v4-flash"},
+		{Model: "no-such-model-zzz"},
+		{Model: "boss/DeepSeek/deepseek-v4-flash"},
+	}
+	got := usageMappableIDs(rows, map[string]string{"old/route-model": "deepseek-v4-flash"})
+	names := make([]string, len(got))
+	for i, entry := range got {
+		names[i] = entry.Reported
+	}
+	want := []string{"no-such-model-zzz", "boss/DeepSeek/deepseek-v4-flash", "old/route-model"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("ids = %v, want %v", names, want)
+	}
+	if got[0].Auto != "" || got[0].label() != "未定价" || got[0].note() != "价格表未收录" {
+		t.Fatalf("unpriced row = %+v", got[0])
+	}
+	if got[1].Auto != "deepseek-v4-flash" || got[1].label() != "自动 · deepseek-v4-flash" {
+		t.Fatalf("gateway row = %+v", got[1])
+	}
+	if got[2].Target != "deepseek-v4-flash" || got[2].label() != "deepseek-v4-flash" {
+		t.Fatalf("mapped row = %+v", got[2])
 	}
 }

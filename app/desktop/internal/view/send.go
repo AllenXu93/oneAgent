@@ -284,6 +284,9 @@ type echoMessage struct {
 	Unknown    bool
 	TurnID     string
 	Candidates []engine.Event
+	// Steered marks a message that joined a running turn. Its turn already
+	// holds other user events, so any match means the transcript has it.
+	Steered bool
 }
 
 // echoLanded reports whether the transcript already holds the message an echo
@@ -318,6 +321,11 @@ func echoLanded(echo echoMessage, events []engine.Event) bool {
 			matches++
 		}
 	}
+	if echo.Steered {
+		// A steered message lands inside a turn that may already hold the same
+		// words; the first match is the one being waited for.
+		return matches > 0
+	}
 	return matches == 1
 }
 
@@ -341,6 +349,18 @@ type pendingSend struct {
 	Steerable   bool
 	SteerReason string
 	Uneditable  bool
+}
+
+// steerPrompt is the text a queued message carries into the turn, as the
+// transcript will record it: a row refreshed from the queue already holds the
+// whole prompt, while one added by this window still has the typed text and
+// the pieces it was composed from.
+func steerPrompt(p pendingSend) string {
+	if len(p.Quotes) == 0 && len(p.Attachments) == 0 {
+		return p.Text
+	}
+	images, files := splitAttachments(p.Attachments)
+	return attachmentPrompt(composeMessage(p.Quotes, p.Text), images, files)
 }
 
 // steerReason says why a message cannot join the turn that is running; an
@@ -480,6 +500,16 @@ func (a *App) steerPending(p pendingSend) bool {
 			case result.Mode == "steered":
 				a.receipt = "已加入当前 turn"
 				a.removePending(p.TurnID)
+				// The queue row goes at once, but the transcript only gains
+				// the message on the next poll, inside the running turn.
+				// Keep it on screen until it lands, so steering does not look
+				// like the message was lost.
+				if _, busy := a.echo[p.Key]; !busy && result.TurnID != "" {
+					a.echo[p.Key] = echoMessage{
+						Text: steerPrompt(p), At: time.Now(),
+						Accepted: true, TurnID: result.TurnID, Steered: true,
+					}
+				}
 			case result.Mode == "done":
 				// The turn ran while the press was on its way; the
 				// message is in the transcript already.

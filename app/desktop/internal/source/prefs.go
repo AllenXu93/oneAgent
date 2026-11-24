@@ -1,10 +1,12 @@
 package source
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -26,6 +28,10 @@ type uiPrefs struct {
 	// Notifications gates OS banners for completed turns. Nil means on: an
 	// existing window gains the setting without first turning it off.
 	Notifications *bool `json:"notifications,omitempty"`
+	// UsageAliases maps a model id a gateway reports onto the model whose
+	// price it should be billed at. A gateway may resell a model under a name
+	// the price sheet does not know, and only the user can say what it is.
+	UsageAliases map[string]string `json:"usage_aliases,omitempty"`
 	// Engines is the last catalog read. It lets the new-conversation window
 	// and the composer offer agents and models before the CLIs answer, which
 	// can take seconds.
@@ -178,6 +184,50 @@ func (s *Sessions) SetAgentDefaults(machine, agent string, defaults AgentDefault
 			s.prefs.AgentDefaults[key] = previous
 		} else {
 			delete(s.prefs.AgentDefaults, key)
+		}
+		return err
+	}
+	return nil
+}
+
+// UsageAliases is the model mapping the usage page applies, copied so the
+// caller cannot change the live preferences while they are being read.
+func (s *Sessions) UsageAliases(context.Context) map[string]string {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	out := make(map[string]string, len(s.prefs.UsageAliases))
+	for reported, target := range s.prefs.UsageAliases {
+		out[reported] = target
+	}
+	return out
+}
+
+// SetUsageAlias prices one reported model id as target. An empty target
+// removes the mapping, leaving the id on automatic pricing.
+func (s *Sessions) SetUsageAlias(_ context.Context, reported, target string) error {
+	reported = strings.TrimSpace(reported)
+	if reported == "" {
+		return nil
+	}
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	previous, existed := s.prefs.UsageAliases[reported]
+	if previous == target {
+		return nil
+	}
+	if s.prefs.UsageAliases == nil {
+		s.prefs.UsageAliases = map[string]string{}
+	}
+	if target == "" {
+		delete(s.prefs.UsageAliases, reported)
+	} else {
+		s.prefs.UsageAliases[reported] = target
+	}
+	if err := savePrefs(s.prefs); err != nil {
+		if existed {
+			s.prefs.UsageAliases[reported] = previous
+		} else {
+			delete(s.prefs.UsageAliases, reported)
 		}
 		return err
 	}

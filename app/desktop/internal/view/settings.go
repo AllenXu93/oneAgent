@@ -63,6 +63,14 @@ type settingsState struct {
 	usageWindow usageSpan
 	usageErr    string
 	usageLoad   bool
+	// usageAlias maps a model id a gateway reported onto the model it should
+	// be priced as. The rows stay as reported: the mapping is applied to a
+	// copy whenever the page aggregates them.
+	usageAlias map[string]string
+	// usageMapOpen unfolds the mapping card, and usageMapErr reports a
+	// mapping that could not be saved.
+	usageMapOpen bool
+	usageMapErr  string
 	// usageFilter narrows the rows the charts and the table draw. It is empty
 	// on open, so the page starts on the whole window.
 	usageFilter usageFilter
@@ -82,8 +90,7 @@ var settingsSections = []struct {
 	{gearMark, "通用", "系统通知与窗口行为"},
 	{workspaceMark, "工作空间", "把多台机器上的目录归到一起"},
 	{globeMark, "远程", "网关地址与远程模式"},
-	{machineMark, "机器", "在线状态与这台机器的会话"},
-	{terminalMark, "Agent", "每台机器上的 CLI 与模型"},
+	{terminalMark, "Agent", "每台机器的在线状态、CLI 与模型"},
 	{terminalMark, "Skill", "按技能汇总机器与 Agent"},
 	{usageMark, "用量", "花费、token 与分布"},
 }
@@ -92,14 +99,25 @@ var settingsSections = []struct {
 func (a *App) openSettings() {
 	a.settings = &settingsState{
 		usageWindow: spanLast30,
+		usageAlias:  map[string]string{},
 		skillOpen:   map[string]bool{},
 		agentErrs:   map[string]string{},
 		agents:      map[string][]source.EngineInfo{},
 		groupSel:    map[string]bool{},
 	}
+	if src, ok := a.src.(usageAliasSource); ok {
+		a.settings.usageAlias = src.UsageAliases(context.Background())
+	}
 	a.reloadSettings()
 	a.loadSettingsUsage()
 	a.loadRemoteSettings()
+}
+
+// usageAliasSource keeps the model mapping the usage page applies. A source
+// without it still maps within this window's lifetime, but forgets on quit.
+type usageAliasSource interface {
+	UsageAliases(ctx context.Context) map[string]string
+	SetUsageAlias(ctx context.Context, reported, target string) error
 }
 
 // reloadSettings publishes machines before loading their individual catalogs.
@@ -345,9 +363,7 @@ func (a *App) settingsSidebar(c *ui.Context) {
 	colors := a.colors(c)
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
-			if bar := c.TitleBar(); bar.Height > 0 {
-				ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
-			}
+			dragBand(c)
 			ui.Column(c).Padding(16, 14, 10, 14).Gap(3).Children(func() {
 				ui.Text(c, "设置").FontSize(19).FontWeight(700)
 				ui.Text(c, "oneAgent 在这台机器上的偏好").FontSize(10.5).TextColor(t.TextMuted)
@@ -431,10 +447,8 @@ func (a *App) settingsView(c *ui.Context) {
 				case 2:
 					a.settingsRemote(c)
 				case 3:
-					a.settingsMachines(c)
-				case 4:
 					a.settingsAgents(c)
-				case 5:
+				case 4:
 					a.settingsSkills(c)
 				default:
 					a.settingsUsage(c)
@@ -915,42 +929,32 @@ func (a *App) settingsRemote(c *ui.Context) {
 	}
 }
 
-func (a *App) settingsMachines(c *ui.Context) {
+// settingsMachineHead opens one machine's group on the Agent page: who it is,
+// whether it is online, and how much it has collected. The agents under it are
+// the ones that machine reported.
+func (a *App) settingsMachineHead(c *ui.Context, m model.Machine) {
 	t := c.Theme()
-	s := a.settings
-	if len(s.machines) == 0 {
-		ui.Text(c, "还没有机器。网关上的机器会在上报后出现在这里。").
-			FontSize(11.5).TextColor(t.TextMuted)
-		return
-	}
-	for _, m := range s.machines {
-		m := m
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
-			Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
-			ui.Icon(c, machineMark).Size(15, 15).TextColor(t.TextMuted)
-			ui.Column(c).Grow(1).Gap(3).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, m.Name).FontSize(12.5).FontWeight(600)
-					if m.Local {
-						badge(c, "本机", t.Success, tint(t.Success, 0.14))
-					}
-				})
-				ui.Text(c, fmt.Sprintf("%d 个会话", m.Sessions)).FontSize(10.5).TextColor(t.TextMuted)
-			})
-			dot := t.TextMuted
-			label := "离线"
-			if m.Online {
-				dot, label = t.Success, "在线"
-			}
-			ui.Row(c).Width(6).Height(6).Radius(3).Background(dot)
-			ui.Text(c, label).FontSize(10.5).TextColor(dot)
-			if !m.LastSeen.IsZero() {
-				ui.Text(c, "最近心跳 "+relative(m.LastSeen)).FontSize(10.5).TextColor(t.TextMuted)
-			} else if !m.Updated.IsZero() {
-				ui.Text(c, "更新于 "+relative(m.Updated)).FontSize(10.5).TextColor(t.TextMuted)
-			}
-		})
-	}
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
+		ui.Icon(c, machineMark).Size(13, 13).TextColor(t.TextMuted)
+		ui.Text(c, m.Name).FontSize(13).FontWeight(700)
+		if m.Local {
+			badge(c, "本机", t.Success, tint(t.Success, 0.14))
+		}
+		ui.Spacer(c)
+		ui.Text(c, fmt.Sprintf("%d 个会话", m.Sessions)).FontSize(10.5).TextColor(t.TextMuted)
+		dot := t.TextMuted
+		label := "离线"
+		if m.Online {
+			dot, label = t.Success, "在线"
+		}
+		ui.Row(c).Width(6).Height(6).Radius(3).Background(dot)
+		ui.Text(c, label).FontSize(10.5).TextColor(dot)
+		if !m.LastSeen.IsZero() {
+			ui.Text(c, "最近心跳 "+relative(m.LastSeen)).FontSize(10.5).TextColor(t.TextMuted)
+		} else if !m.Updated.IsZero() {
+			ui.Text(c, "更新于 "+relative(m.Updated)).FontSize(10.5).TextColor(t.TextMuted)
+		}
+	})
 }
 
 func (a *App) settingsAgents(c *ui.Context) {
@@ -965,7 +969,7 @@ func (a *App) settingsAgents(c *ui.Context) {
 		ui.Text(c, s.defaultsErr).FontSize(11).TextColor(t.Danger)
 	}
 	for _, m := range s.machines {
-		ui.Text(c, m.Name).FontSize(13).FontWeight(700).Padding(4, 0, 0, 0)
+		a.settingsMachineHead(c, m)
 		if err := s.agentErrs[m.Name]; err != "" {
 			ui.Text(c, "读取失败: "+err).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(err)
 			continue
@@ -998,16 +1002,9 @@ func (a *App) settingsAgents(c *ui.Context) {
 					}
 					// The default model is the picker below, so this line only
 					// names what the CLI reported.
-					details := make([]string, 0, 2)
-					if len(e.Models) > 0 {
-						details = append(details, "模型: "+strings.Join(e.Models, ", "))
-					}
-					if len(e.Efforts) > 0 {
-						details = append(details, "思考: "+strings.Join(e.Efforts, ", "))
-					}
-					if len(details) > 0 {
-						ui.Text(c, strings.Join(details, " · ")).FontSize(10.5).
-							TextColor(t.TextMuted).SingleLine().Tooltip(strings.Join(details, "\n"))
+					if line, tip := agentModelsLine(e.Models, e.Efforts); line != "" {
+						ui.Text(c, line).FontSize(10.5).TextColor(t.TextMuted).
+							SingleLine().Tooltip(tip)
 					} else if e.Installed {
 						ui.Text(c, "没有读到模型列表").FontSize(10.5).TextColor(t.TextMuted)
 					}
@@ -1018,6 +1015,30 @@ func (a *App) settingsAgents(c *ui.Context) {
 			})
 		}
 	}
+}
+
+// agentModelsLine is the row's one line about the catalog: a few model names
+// and how many there are, since a CLI can report dozens. The tooltip keeps
+// them one per line.
+func agentModelsLine(models, efforts []string) (line, tip string) {
+	const shown = 3
+	var parts []string
+	if len(models) > 0 {
+		list, more := models, ""
+		if len(models) > shown {
+			list, more = models[:shown], fmt.Sprintf(" … 共 %d 个模型", len(models))
+		}
+		parts = append(parts, "模型: "+strings.Join(list, ", ")+more)
+		tip = strings.Join(models, "\n")
+	}
+	if len(efforts) > 0 {
+		parts = append(parts, "思考: "+strings.Join(efforts, ", "))
+		if tip != "" {
+			tip += "\n\n"
+		}
+		tip += "思考: " + strings.Join(efforts, ", ")
+	}
+	return strings.Join(parts, " · "), tip
 }
 
 // usagePalette colors the charts. The window itself is ink and neutral
@@ -1151,12 +1172,29 @@ func resolveUsageIdentity(reported string, cache map[string]usageIdentity) usage
 	id := usageIdentity{Model: reported, Provider: usageUnknownProvider}
 	if rates, ok := pricing.PriceForModel(reported); ok {
 		id = usageIdentity{Model: rates.Model, Provider: rates.Provider}
+	} else if vendor := usageVendor(reported); vendor != "" {
+		// A model resold through a gateway has no price row of its own. Keep
+		// the name the gateway reports, so its usage shows under that vendor
+		// instead of disappearing into one anonymous 未定价 bucket.
+		id.Provider = vendor
 	}
 	if id.Model == "" {
 		id.Model = "未知模型"
 	}
 	cache[reported] = id
 	return id
+}
+
+// usageVendor is the route a reported model id names before its first slash:
+// a gateway prefixing what it resells reports "bailian/glm-5.2" for glm-5.2
+// sold through bailian, and a stacked id names the route first.
+func usageVendor(reported string) string {
+	if i := strings.Index(reported, "/"); i > 0 {
+		// Lowercased so a gateway written "DeepSeek/x" joins the price sheet's
+		// "deepseek" instead of becoming a second vendor.
+		return strings.ToLower(strings.TrimSpace(reported[:i]))
+	}
+	return ""
 }
 
 // providerLabel names a provider the way its own price sheet does; the one
@@ -1229,7 +1267,7 @@ type usageView struct {
 func (a *App) computeUsageView(s *settingsState) {
 	now := time.Now()
 	start, days := s.usageWindow.bounds(now)
-	all := buildUsageReport(s.usage, start, days)
+	all := buildUsageReport(s.aliasedUsage(), start, days)
 	filtered := usageRowsInSpan(s.filteredUsage(), start, days)
 	shown := all
 	if !s.usageFilter.empty() {
@@ -1275,15 +1313,40 @@ func (s *settingsState) filteredUsage() []model.UsageRow {
 	return s.filteredUsageExcept(dimAll)
 }
 
+// aliasedUsage is the usage rows with the user's model mapping applied. The
+// copy keeps the cache as the CLIs reported it, so a mapping can be changed
+// without reading the store again.
+func (s *settingsState) aliasedUsage() []model.UsageRow {
+	if len(s.usageAlias) == 0 {
+		return s.usage
+	}
+	out := make([]model.UsageRow, len(s.usage))
+	copy(out, s.usage)
+	changed := false
+	for i := range out {
+		target := s.usageAlias[out[i].Model]
+		if target == "" || target == out[i].Model {
+			continue
+		}
+		out[i].Model = target
+		changed = true
+	}
+	if !changed {
+		return s.usage
+	}
+	return out
+}
+
 // filteredUsageExcept keeps the rows every filter accepts except the one whose
 // choices are being built.
 func (s *settingsState) filteredUsageExcept(except usageDimension) []model.UsageRow {
+	rows := s.aliasedUsage()
 	if s.usageFilter.empty() {
-		return s.usage
+		return rows
 	}
 	cache := map[string]usageIdentity{}
-	out := make([]model.UsageRow, 0, len(s.usage))
-	for _, row := range s.usage {
+	out := make([]model.UsageRow, 0, len(rows))
+	for _, row := range rows {
 		if s.usageFilter.matches(row, resolveUsageIdentity(row.Model, cache), except) {
 			out = append(out, row)
 		}
@@ -1357,6 +1420,21 @@ type usageGroup struct {
 	CacheWrite int64
 	CostUSD    float64
 	Unpriced   bool
+	// reported holds the model ids the CLIs reported for this row, so the
+	// table can name the spelling a gateway used, not just the canonical id.
+	reported map[string]bool
+}
+
+// reportedIDs are the spellings behind a row that differ from its name.
+func (g usageGroup) reportedIDs() []string {
+	out := make([]string, 0, len(g.reported))
+	for id := range g.reported {
+		if id != "" && id != g.Model {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // usageRowCost prices one store row. The row is an hour's sum, so the prompt
@@ -1389,9 +1467,10 @@ func groupUsage(rows []model.UsageRow) []usageGroup {
 		g := index[key]
 		if g == nil {
 			g = &usageGroup{Model: id.Model, Provider: id.Provider, Project: project,
-				Engine: engine, Machine: machine}
+				Engine: engine, Machine: machine, reported: map[string]bool{}}
 			index[key] = g
 		}
+		g.reported[row.Model] = true
 		g.Calls += row.Calls
 		g.Input += row.Input
 		g.Output += row.Output
@@ -1767,7 +1846,10 @@ func (a *App) settingsUsage(c *ui.Context) {
 		}
 		ui.Spacer(c)
 		if s.usageLoad {
-			ui.Text(c, "正在读取…").FontSize(10.5).TextColor(t.TextMuted)
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c).Label("正在读取用量")
+				ui.Text(c, "正在读取…").FontSize(10.5).TextColor(t.TextMuted)
+			})
 		}
 	})
 	if s.usageErr != "" {
@@ -1776,7 +1858,10 @@ func (a *App) settingsUsage(c *ui.Context) {
 		return
 	}
 	if s.usageLoad && len(s.usage) == 0 {
-		ui.Text(c, "正在读取用量…").FontSize(11.5).TextColor(t.TextMuted)
+		ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+			ui.Spinner(c).Label("正在读取用量")
+			ui.Text(c, "正在读取用量…").FontSize(11.5).TextColor(t.TextMuted)
+		})
 		return
 	}
 	if s.usageView == nil {
@@ -1786,12 +1871,14 @@ func (a *App) settingsUsage(c *ui.Context) {
 	if len(view.all.Models) == 0 {
 		ui.Text(c, "这个时间窗口里还没有用量。").
 			FontSize(11.5).TextColor(t.TextMuted)
+		a.usageProviderMap(c, s)
 		return
 	}
 	a.usageFilterBar(c, s, view)
 	report := view.shown
 	if len(report.Models) == 0 {
 		ui.Text(c, "当前筛选没有用量。").FontSize(11.5).TextColor(t.TextMuted)
+		a.usageProviderMap(c, s)
 		return
 	}
 	a.usageKPIs(c, report)
@@ -1850,6 +1937,7 @@ func (a *App) settingsUsage(c *ui.Context) {
 			})
 	})
 	a.usageTable(c, report, view.groups)
+	a.usageProviderMap(c, s)
 }
 
 // usageFilterBar narrows the page by provider, model, project, machine and
@@ -2187,6 +2275,16 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 				if g.Provider != "" {
 					tip += " · " + providerLabel(g.Provider)
 				}
+				// The CLIs record the model id a gateway answered with, not the
+				// gateway itself. Naming the spellings shows which route fed the
+				// row, so a resold model is traceable back to its supplier.
+				if ids := g.reportedIDs(); len(ids) > 0 {
+					if len(ids) > 6 {
+						tip += fmt.Sprintf("\n上报: %s 等 %d 种", strings.Join(ids[:6], ", "), len(ids))
+					} else {
+						tip += "\n上报: " + strings.Join(ids, ", ")
+					}
+				}
 				ui.Text(c, g.Model).FontSize(12).Grow(1).SingleLine().Tooltip(tip)
 				ui.Text(c, g.Project).FontSize(11).TextColor(t.TextMuted).Width(100).
 					SingleLine().Tooltip(g.Project)
@@ -2201,5 +2299,198 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 				ui.Text(c, percentLabel(share)).FontSize(11).TextColor(t.TextMuted).Width(50)
 			})
 		}
+	})
+}
+
+// usageAliasRow is one reported model id the mapping card offers.
+type usageAliasRow struct {
+	Reported string
+	// Auto is the model automatic pricing resolves the id to, empty when the
+	// price sheet does not know it.
+	Auto string
+	// Target is the model the user chose, empty for automatic.
+	Target string
+}
+
+func (r usageAliasRow) label() string {
+	switch {
+	case r.Target != "":
+		return r.Target
+	case r.Auto != "":
+		return "自动 · " + r.Auto
+	}
+	return "未定价"
+}
+
+func (r usageAliasRow) note() string {
+	if vendor := usageVendor(r.Reported); vendor != "" {
+		return "经由 " + providerLabel(vendor)
+	}
+	return "价格表未收录"
+}
+
+// usageMappableIDs lists the reported ids a mapping can help: a gateway's
+// own spelling, or an id without a price row. A bare id the price sheet
+// already knows needs no mapping and stays out. Ids the user has mapped are
+// kept even when this window has no rows for them, so a mapping can be
+// reviewed or removed later.
+func usageMappableIDs(rows []model.UsageRow, alias map[string]string) []usageAliasRow {
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(alias))
+	for _, row := range rows {
+		id := row.Model
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if usageVendor(id) == "" {
+			if _, priced := pricing.PriceForModel(id); priced {
+				continue
+			}
+		}
+		ids = append(ids, id)
+	}
+	for id := range alias {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		vi, vj := usageVendor(ids[i]), usageVendor(ids[j])
+		if vi != vj {
+			return vi < vj
+		}
+		return ids[i] < ids[j]
+	})
+	out := make([]usageAliasRow, 0, len(ids))
+	for _, id := range ids {
+		entry := usageAliasRow{Reported: id, Target: alias[id]}
+		if rates, ok := pricing.PriceForModel(id); ok {
+			entry.Auto = rates.Model
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// usageAliasSpec offers automatic pricing and every model on the price sheet,
+// grouped by the provider selling it, so a gateway's model is found the same
+// way the charts name it.
+func usageAliasSpec(current string) pickSpec {
+	sections := []pickSection{{title: "自动", options: []pickOption{{
+		label: "按上报名称定价", value: "", checked: current == "",
+	}}}}
+	byProvider := map[string][]pickOption{}
+	var providers []string
+	for _, rates := range pricing.List() {
+		if _, ok := byProvider[rates.Provider]; !ok {
+			providers = append(providers, rates.Provider)
+		}
+		byProvider[rates.Provider] = append(byProvider[rates.Provider], pickOption{
+			label: rates.Model, value: rates.Model, checked: rates.Model == current,
+		})
+	}
+	for _, provider := range providers {
+		sections = append(sections, pickSection{
+			title: providerLabel(provider), options: byProvider[provider],
+		})
+	}
+	return pickSpec{search: true, placeholder: "搜索模型", min: 240, max: 340, sections: sections}
+}
+
+// setUsageAlias applies a mapping at once and saves it for the next launch.
+// The page redraws from the rows it already holds; only the preference write
+// is asynchronous.
+func (a *App) setUsageAlias(s *settingsState, reported, target string) {
+	if s.usageAlias == nil {
+		s.usageAlias = map[string]string{}
+	}
+	if target == "" {
+		delete(s.usageAlias, reported)
+	} else {
+		s.usageAlias[reported] = target
+	}
+	s.usageMapErr = ""
+	a.computeUsageView(s)
+	src, ok := a.src.(usageAliasSource)
+	if !ok {
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return
+	}
+	go func() {
+		err := src.SetUsageAlias(context.Background(), reported, target)
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			if err != nil {
+				s.usageMapErr = "保存映射失败: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+// usageProviderMap lets the user say which model a gateway's id really is.
+// Gateways resell models under names the price sheet cannot know, and only
+// the user can match one to the row it should be billed at.
+func (a *App) usageProviderMap(c *ui.Context, s *settingsState) {
+	t := c.Theme()
+	entries := usageMappableIDs(s.usage, s.usageAlias)
+	if len(entries) == 0 && s.usageMapErr == "" {
+		return
+	}
+	ui.Column(c).FillWidth().Gap(6).Padding(12, 14).Radius(9).
+		Background(tint(t.Text, 0.03)).Children(func() {
+		header := ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center)
+		header.Children(func() {
+			arrow := chevronRightMark
+			if s.usageMapOpen {
+				arrow = chevronDownMark
+			}
+			ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted)
+			ui.Text(c, "供应商模型映射").FontSize(12.5).FontWeight(600)
+			ui.Text(c, fmt.Sprintf("%d 个模型", len(entries))).FontSize(10.5).
+				TextColor(t.TextMuted)
+			ui.Spacer(c)
+			ui.Text(c, "网关上报的模型按价格表里的模型计价").FontSize(10).
+				TextColor(t.TextMuted).SingleLine()
+		})
+		if header.Clicked() {
+			s.usageMapOpen = !s.usageMapOpen
+		}
+		if !s.usageMapOpen {
+			return
+		}
+		if s.usageMapErr != "" {
+			ui.Text(c, s.usageMapErr).FontSize(10.5).TextColor(t.Danger).
+				SingleLine().Tooltip(s.usageMapErr)
+		}
+		for _, entry := range entries {
+			entry := entry
+			tip := entry.Reported
+			if entry.Target != "" {
+				tip += " → " + entry.Target
+			}
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).Gap(1).Children(func() {
+					ui.Text(c, entry.Reported).FontSize(11.5).SingleLine().
+						Tooltip(entry.Reported)
+					ui.Text(c, entry.note()).FontSize(9.5).TextColor(t.TextMuted).
+						SingleLine()
+				})
+				a.pickChip(c, "usage-alias:"+entry.Reported, entry.label(), tip,
+					usageAliasSpec(entry.Target), func(target string) {
+						a.setUsageAlias(s, entry.Reported, target)
+					})
+			})
+		}
+		ui.Text(c, "映射只改变这个窗口的统计，不会改写会话记录。").
+			FontSize(9.5).TextColor(t.TextMuted)
 	})
 }

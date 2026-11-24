@@ -626,6 +626,38 @@ func TestSteerMovesTheQueuedMessage(t *testing.T) {
 	}
 }
 
+// TestSteeredMessageStaysOnScreen: the queue row goes as soon as the message
+// joins the turn, but the transcript records it a poll later. The message
+// keeps showing until it lands, then the real one takes over.
+func TestSteeredMessageStaysOnScreen(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	app.sending[key] = true
+
+	app.send("queued prompt")
+	app.watching.Wait()
+	app.steerPending(app.pending[0])
+	app.watching.Wait()
+
+	echo, ok := app.echo[key]
+	if !ok || !echo.Steered || echo.Text != "queued prompt" || echo.TurnID == "" {
+		t.Fatalf("echo = %+v, want the steered message waiting for the transcript", echo)
+	}
+	if state := echoTurn(echo).Blocks[0].SendState; state != "已加入当前 turn" {
+		t.Fatalf("send state = %q, want the steer receipt", state)
+	}
+
+	row, ok := app.session(key)
+	if !ok {
+		t.Fatal("session went away")
+	}
+	app.applyEvents(row, []engine.Event{{Type: engine.TypeUser, Text: "queued prompt", TurnID: "t2"}})
+	if _, ok := app.echo[key]; ok {
+		t.Fatalf("echo = %+v stayed after the transcript had the message", app.echo[key])
+	}
+}
+
 // TestSendWithSteerJoinsTheRunningTurn: Ctrl+Enter sends the message and
 // immediately moves it out of the queue and into the turn that runs.
 func TestSendWithSteerJoinsTheRunningTurn(t *testing.T) {
@@ -1770,4 +1802,29 @@ func (f *fakeSource) SetAgentDefaults(machine, agent string, defaults source.Age
 	}
 	f.defaults[machine+"/"+agent] = defaults
 	return nil
+}
+
+// The nav's four view tabs, the workspace add button and the filter share one
+// line at the sidebar's minimum width. Below it the labels wrap, so the split
+// keeps the pane at the floor however far the divider is dragged.
+func TestSidebarKeepsViewTabsOnOneLine(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.mode = int(tree.ByWorkspace)
+	app.sidebarWidth = 180
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+	if app.sidebarWidth != sidebarWidthMin {
+		t.Fatalf("sidebar = %.0f, want the %.0f floor", app.sidebarWidth, sidebarWidthMin)
+	}
+	for _, label := range []string{"关注", "本地", "远程", "工作空间", "筛选"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q: %v", label, tt.Texts())
+		}
+		// One line is a little over the font's height; a wrapped label
+		// doubles it.
+		if r.H > 30 {
+			t.Fatalf("%q wrapped at the minimum width: %+v", label, r)
+		}
+	}
 }

@@ -307,9 +307,10 @@ func convert(d *dir, depth int) *Node {
 	if n.Name == "" {
 		n.Name = "/"
 	}
-	if len(d.projects) == 1 && len(d.sessions) == 0 {
-		// The project itself is this directory's group; an extra empty
-		// directory with the exact same path would duplicate the row.
+	if len(d.projects) == 1 && (len(d.sessions) == 0 || projectOwnsDirectory(d.projects[0], d)) {
+		// The project itself is this directory's group; an extra directory
+		// with the exact same path — and, once sessions ran there, the same
+		// name — would read as a folder inside a folder of its own name.
 		n = d.projects[0]
 		addDepth([]*Node{n}, depth)
 	} else {
@@ -366,6 +367,14 @@ func convert(d *dir, depth int) *Node {
 	}
 	n.Machine = commonMachine(n.Children)
 	return n
+}
+
+// projectOwnsDirectory says the project is this very directory: it carries the
+// folder's own name, so a directory row above it would show the same heading
+// twice and read as a folder nested in itself.
+func projectOwnsDirectory(project *Node, d *dir) bool {
+	return strings.TrimSpace(project.Name) == d.name &&
+		filepath.Clean(project.ProjectPath) == filepath.Clean(d.path)
 }
 
 // commonMachine returns the one remote machine every child belongs to. A

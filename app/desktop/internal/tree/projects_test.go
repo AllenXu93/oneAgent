@@ -2,6 +2,7 @@ package tree
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
@@ -202,6 +203,52 @@ func TestProjectDirectoryOverlapKeepsOrdinarySessionsAndDistinctProjects(t *test
 	groups := projectGroups(roots)
 	if len(groups) != 2 || groups[0].Key == groups[1].Key {
 		t.Fatal("same-path projects were incorrectly merged")
+	}
+}
+
+// TestProjectNamedAfterItsDirectoryKeepsOneRow: Codex records the project's
+// root as both its project path and the sessions' cwd, and names it after the
+// folder. Other sessions ran in that folder too, and the sidebar showed one
+// folder inside the folder of the same name.
+func TestProjectNamedAfterItsDirectoryKeepsOneRow(t *testing.T) {
+	const dir = "/Users/a/repo/ankhorage"
+	codex := projectSession("codex", "p1", dir)
+	codex.ProjectName, codex.ProjectPath = "ankhorage", dir
+	claude := agentSession("claude", "", "mac", dir)
+	claude.Engine = "claude"
+	for _, mode := range []Mode{ByLocal, ByDirectory, ByActivity} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			roots := Build([]model.Session{codex, claude}, mode)
+			groups := projectGroups(roots)
+			if len(groups) != 1 || groups[0].Name != "ankhorage" ||
+				groups[0].Count != 2 || len(groups[0].Children) != 2 {
+				t.Fatalf("project row was nested inside a folder of its own name: %+v", roots)
+			}
+			if directoryAt(roots, dir) != nil {
+				t.Fatal("the directory kept a row above the project that stands for it")
+			}
+			if len(sessionNodes(roots)) != 2 {
+				t.Fatalf("sessions were lost or duplicated: %+v", roots)
+			}
+		})
+	}
+}
+
+// TestProjectNamedOtherwiseKeepsItsDirectoryRow: a project whose name differs
+// from the folder it lives in still needs the folder row for that context.
+func TestProjectNamedOtherwiseKeepsItsDirectoryRow(t *testing.T) {
+	const dir = "/Users/a/repo/P"
+	codex := projectSession("codex", "p1", dir)
+	codex.ProjectName, codex.ProjectPath = "Native project", dir
+	ordinary := agentSession("ordinary", "", "mac", dir)
+	roots := Build([]model.Session{codex, ordinary}, ByDirectory)
+	d := directoryAt(roots, dir)
+	if d == nil || d.Name != "P" || d.Count != 2 || len(d.Children) != 2 {
+		t.Fatalf("a differently named project lost its directory context: %+v", roots)
+	}
+	groups := projectGroups(roots)
+	if len(groups) != 1 || !slices.Contains(d.Children, groups[0]) {
+		t.Fatalf("project group should sit under the folder row: %+v", groups)
 	}
 }
 
