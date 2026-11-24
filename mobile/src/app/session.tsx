@@ -56,42 +56,15 @@ import {
 } from '@/lib/format'
 import { applyTranscript } from '@/lib/stream'
 import { useConversationStream } from '@/lib/gatewayStream'
+import { dropStarted, settleEchoes, type Echo, type Queued } from '@/lib/echoes'
 import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
 import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
-import { matchesImagePrompt, type TurnResult } from '@/lib/results'
+import { type TurnResult } from '@/lib/results'
 import { useTheme } from '@/lib/theme'
 import { buildTurns, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
 
-// Echo is a message typed here that the transcript has not caught up with. It
-// is drawn as the user's own bubble with a sending mark until the real event
-// arrives, so a send never looks lost while a machine resumes or uploads.
-interface Echo {
-  id: number
-  requestID: string
-  text: string
-  at: string
-  images: DraftImage[]
-  /** The send receipt binds a draft to the CLI's formal user event. */
-  accepted?: boolean
-  unknown?: boolean
-  turnID?: string
-  // The newest event the transcript had when this message was sent. A real
-  // event at or after it is the one this echo was waiting for, so matching
-  // stays off the phone's clock, which may differ from the machine's.
-  after: string
-}
-
 const conversationPageSize = 200
-
-// Queued is a message waiting behind the running turn. The turn ID is what
-// steer and remove act on.
-interface Queued {
-  turnID: string
-  text: string
-  steerable: boolean
-  images: DraftImage[]
-}
 
 function throughOf(events: TranscriptEvent[], fallback?: string): string {
   let at = Date.parse(fallback ?? '')
@@ -102,46 +75,6 @@ function throughOf(events: TranscriptEvent[], fallback?: string): string {
     if (Number.isFinite(ts) && ts > at) at = ts
   }
   return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : ''
-}
-
-// settleEchoes matches formal events at or after the previous transcript tip.
-// The receipt narrows matching to the accepted turn and exactly one user message.
-function settleEchoes(
-  state: { session: string; items: Echo[] },
-  session: string,
-  events: TranscriptEvent[],
-): { session: string; items: Echo[] } {
-  if (state.session !== session) return { session, items: [] }
-  if (!state.items.length || !events.length) return state
-  const used = new Set<number>()
-  const kept = state.items.filter((echo) => {
-    if (!echo.accepted || !echo.turnID) return true
-    const from = Date.parse(echo.after)
-    const matches: number[] = []
-    events.forEach((event, i) => {
-      if (used.has(i) || event.type !== 'user' || event.turn_id !== echo.turnID) return
-      if (Number.isFinite(from) && Date.parse(event.ts) < from) return
-      if (echo.images.length ? matchesImagePrompt(event.parts, echo.text, echo.images.length) : event.text === echo.text) {
-        matches.push(i)
-      }
-    })
-    if (matches.length !== 1) return true
-    used.add(matches[0])
-    return false
-  })
-  return kept.length === state.items.length ? state : { session, items: kept }
-}
-
-// dropStarted removes queued rows whose turn is already in the transcript.
-function dropStarted(
-  state: { session: string; items: Queued[] },
-  session: string,
-  events: TranscriptEvent[],
-): { session: string; items: Queued[] } {
-  if (state.session !== session || !state.items.length) return state
-  const started = new Set(events.map((event) => event.turn_id).filter(Boolean))
-  const kept = state.items.filter((item) => !started.has(item.turnID))
-  return kept.length === state.items.length ? state : { session, items: kept }
 }
 
 export default function SessionScreen() {
