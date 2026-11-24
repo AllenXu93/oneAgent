@@ -30,9 +30,26 @@ type fakeSource struct {
 	newReqs   []source.NewSessionRequest
 	forks     []forkCall
 	attachKey string
-	theme     string
-	groups    []source.WorkspaceGroup
-	mergedIDs []string
+	theme         string
+	groups        []source.WorkspaceGroup
+	mergedIDs     []string
+	notifications *bool
+}
+
+func (f *fakeSource) NotificationsEnabled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.notifications == nil {
+		return true
+	}
+	return *f.notifications
+}
+
+func (f *fakeSource) SetNotificationsEnabled(enabled bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notifications = &enabled
+	return nil
 }
 
 // forkCall is one branch the window asked the source for.

@@ -11,7 +11,7 @@ const mocked = new Set(['expo', 'expo-constants', 'expo-notifications', 'expo-se
 registerHooks({
   resolve(specifier, context, next) {
     if (mocked.has(specifier)) return { url: fixture, shortCircuit: true }
-    if (['./api', './storage', './format'].includes(specifier)) specifier += '.ts'
+    if (['./api', './storage', './format', './completions'].includes(specifier)) specifier += '.ts'
     return next(specifier, context)
   },
   load(url, context, next) {
@@ -23,7 +23,7 @@ registerHooks({
   },
 })
 
-const { clearCompletionPushes, hasPendingRevocation, notificationScope, pushBinding, setupPush, syncDevice, revokeDevice } = await import('../src/lib/completionDevice.ts')
+const { clearCompletionPushes, hasPendingRevocation, notificationScope, pushBinding, setupNotifications, showLocalCompletion, syncDevice, revokeDevice } = await import('../src/lib/completionDevice.ts')
 const gateway = 'https://mock.invalid'
 const prefs = { enabled: true, preview: false }
 const current = () => true
@@ -78,33 +78,44 @@ test('a lost registration response can still be revoked on logout', async t => {
   assert.deepEqual(methods, ['POST', 'DELETE'])
 })
 
-test('absent project configuration skips SDK calls and registration', async t => {
+test('without a push project the device still gets scoped local banners', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected request') })
   delete config.expoConfig.extra.eas.projectId
   try {
     const app = await import('../src/lib/completionDevice.ts?no-project')
     assert.equal(app.supportsPush, false)
-    assert.equal(await app.syncDevice(gateway, 'mock-owner', prefs, true, current), '仅 App 内')
+    assert.equal(app.supportsSystem, true)
+    assert.equal(await app.syncDevice(gateway, 'mock-owner', prefs, true, current), '系统通知已开启（前台）')
   } finally { config.expoConfig.extra.eas.projectId = 'mock-project' }
-  assert.deepEqual(native.calls, [])
+  assert.deepEqual(native.calls.map(c => c[0]), ['channel', 'permission', 'prompt'])
   assert.equal(fetch.mock.callCount(), 0)
 })
 
-test('foreground presentation stays in-app and background presentation stays silent', async () => {
+test('the handler surfaces exactly the notifications the app accepts', async () => {
   const notification = { request: { content: { data: { turn_id: 't' } } } }
-  let seen = false
-  await setupPush(async data => {
+  let seen = 0
+  await setupNotifications(async data => {
     assert.deepEqual(data, notification.request.content.data)
-    if (seen) return false
-    seen = true
-    return true
+    return ++seen === 1
   })
-  for (const [state, show] of [['active', false], ['background', true], ['background', false]]) {
-    native.AppState.currentState = state
+  for (const show of [true, false]) {
     assert.deepEqual(await native.handler.handleNotification(notification), {
       shouldShowBanner: show, shouldShowList: show, shouldPlaySound: false, shouldSetBadge: false,
     })
   }
+})
+
+test('a local banner needs permission and carries only the scoped target', async () => {
+  const target = { session: 'mac:codex:abc', turn_id: 'turn-1', status: 'completed' }
+  native.permission.granted = false
+  assert.equal(await showLocalCompletion(target, 'scope', '私密标题'), false)
+  assert.equal(native.calls.some(([kind]) => kind === 'schedule'), false)
+  native.permission.granted = true
+  assert.equal(await showLocalCompletion(target, 'scope', '私密标题'), true)
+  assert.deepEqual(native.calls.at(-1), ['schedule', {
+    content: { title: 'oneAgent · 任务完成 · 私密标题', data: { ...target, local_scope: 'scope' }, sound: false },
+    trigger: null,
+  }])
 })
 
 test('gateway baseline and subsequent pages use the existing bearer and explicit cursor', async t => {

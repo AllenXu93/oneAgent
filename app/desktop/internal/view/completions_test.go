@@ -62,7 +62,10 @@ func TestCompletionPollingBaselineRetryAndReplay(t *testing.T) {
 }
 
 func TestCompletionVisibleTurnAndCard(t *testing.T) {
-	app := New(newFakeSource(t))
+	f := newFakeSource(t)
+	disabled := false
+	f.notifications = &disabled
+	app := New(f)
 	tt := ui.NewTester(app.View, 1120, 760)
 	tt.Frame()
 	failNotify := func(mygo.NotificationOptions) { t.Fatal("unexpected OS notification") }
@@ -101,6 +104,40 @@ func TestCompletionVisibleTurnAndCard(t *testing.T) {
 	app.markAllUnread()
 	if len(app.unreadSessions()) != 0 {
 		t.Fatal("mark all left completion entries")
+	}
+}
+
+func TestCompletionNotificationsPreference(t *testing.T) {
+	f := newFakeSource(t)
+	app := New(f)
+	tt := ui.NewTester(app.View, 1120, 760)
+	tt.Frame()
+	var notifications []mygo.NotificationOptions
+	collect := func(n mygo.NotificationOptions) { notifications = append(notifications, n) }
+	turn := source.TurnCompletion{Session: app.selected, TurnID: "notify-on", Status: "completed"}
+	app.receiveCompletions([]source.TurnCompletion{turn}, true, collect)
+	if len(notifications) != 1 || len(app.completions.cards) != 0 {
+		t.Fatalf("enabled foreground = notifications %v, cards %v", notifications, app.completions.cards)
+	}
+
+	app.setNotificationsEnabled(false)
+	if f.NotificationsEnabled() {
+		t.Fatal("preference was not saved")
+	}
+	next := turn
+	next.TurnID = "notify-off"
+	app.receiveCompletions([]source.TurnCompletion{next}, true, collect)
+	if len(notifications) != 1 || len(app.completions.cards) != 1 {
+		t.Fatalf("disabled foreground = notifications %v, cards %v", notifications, app.completions.cards)
+	}
+	background := turn
+	background.TurnID = "notify-off-background"
+	app.receiveCompletions([]source.TurnCompletion{background}, false, collect)
+	if len(notifications) != 1 || len(app.completions.cards) != 1 {
+		t.Fatalf("disabled background = notifications %v, cards %v", notifications, app.completions.cards)
+	}
+	if len(app.completions.unread) != 3 {
+		t.Fatalf("unread = %d", len(app.completions.unread))
 	}
 }
 
@@ -146,7 +183,10 @@ func TestCompletionBackgroundClickAndLateRemoteTurn(t *testing.T) {
 	if !app.completionVisible(remote) || app.completions.target.Session != "" || tt.HasText("正在等待目标轮次同步…") {
 		t.Fatal("late transcript did not reveal the requested older turn")
 	}
-	// A different turn in the selected session is below the viewport.
+	// A different turn in the selected session is below the viewport. With OS
+	// banners off, the foreground falls back to the in-app card.
+	off := false
+	f.notifications = &off
 	last := remote
 	last.TurnID = "turn-34"
 	app.receiveCompletions([]source.TurnCompletion{last}, true, func(mygo.NotificationOptions) { t.Fatal("unexpected OS notification") })

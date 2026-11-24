@@ -17,7 +17,7 @@ import { deleteSecret, readSecret, writeSecret } from './storage'
 
 const TOKEN_KEY = 'oneagent.token'
 const GATEWAY_KEY = 'oneagent.gateway'
-const pendingRevokeNotice = '原连接的后台通知撤销尚未确认。恢复原连接后可在设置中关闭后台通知。'
+const pendingRevokeNotice = '原连接的系统通知撤销尚未确认。恢复原连接后可在设置中关闭系统通知。'
 
 interface AuthValue {
   ready: boolean

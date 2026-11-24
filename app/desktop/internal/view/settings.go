@@ -71,6 +71,7 @@ var settingsSections = []struct {
 	icon        *ui.SVG
 	title, hint string
 }{
+	{gearMark, "通用", "系统通知与窗口行为"},
 	{workspaceMark, "工作空间", "把多台机器上的目录归到一起"},
 	{globeMark, "远程", "网关地址与远程模式"},
 	{machineMark, "机器", "在线状态与这台机器的会话"},
@@ -417,20 +418,44 @@ func (a *App) settingsView(c *ui.Context) {
 			ui.Column(c).FillWidth().Padding(18, 32, 32, 32).Gap(14).Children(func() {
 				switch s.tab {
 				case 0:
-					a.settingsWorkspaces(c)
+					a.settingsGeneral(c)
 				case 1:
-					a.settingsRemote(c)
+					a.settingsWorkspaces(c)
 				case 2:
-					a.settingsMachines(c)
+					a.settingsRemote(c)
 				case 3:
-					a.settingsAgents(c)
+					a.settingsMachines(c)
 				case 4:
+					a.settingsAgents(c)
+				case 5:
 					a.settingsSkills(c)
 				default:
 					a.settingsUsage(c)
 				}
 			})
 		})
+	})
+}
+
+func (a *App) settingsGeneral(c *ui.Context) {
+	t := c.Theme()
+	enabled := a.notificationsEnabled()
+	ui.Text(c, "任务完成或失败时，在系统通知中心显示提醒；点击提醒会打开对应轮次。关闭后只在应用内提示。").
+		FontSize(11.5).TextColor(t.TextMuted)
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
+		Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
+		ui.Icon(c, gearMark).Size(15, 15).TextColor(t.TextMuted)
+		ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Text(c, "系统通知").FontSize(12.5).FontWeight(600)
+			hint := "应用在前台时也弹出系统横幅"
+			if !enabled {
+				hint = "只在应用内提示"
+			}
+			ui.Text(c, hint).FontSize(10.5).TextColor(t.TextMuted)
+		})
+		if ui.Switch(c, &enabled).Changed() {
+			a.setNotificationsEnabled(enabled)
+		}
 	})
 }
 

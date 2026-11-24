@@ -13,7 +13,7 @@ import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronRight, Eye, EyeOff, LogOut, X } from 'lucide-react-native'
 
-import { supportsPush, useNotificationSettings } from '@/components/CompletionNotifications'
+import { supportsSystem, useNotificationSettings } from '@/components/CompletionNotifications'
 import { Sheet } from '@/components/Sheet'
 import {
   ApiError,
@@ -327,6 +327,13 @@ function SignedIn({
         </Text>
       </View>
 
+      <Section title="通用">
+        <Row label="系统通知" value={notifications.prefs.enabled ? notifications.status : '关闭'}
+          onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
+        <Row label="预览会话标题" value={notifications.prefs.preview ? '已开启' : '关闭'}
+          onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
+      </Section>
+
       <Section title="连接">
         <Row label="网关地址" value={gateway} onPress={() => onEdit('gateway')} />
         <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
@@ -341,10 +348,6 @@ function SignedIn({
       <Section title="关于">
         <Row label="版本" value={version} />
         <Row label="主题" value="跟随系统" />
-        <Row label="后台通知" value={notifications.status}
-          onPress={supportsPush ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
-        <Row label="预览会话标题" value={notifications.prefs.preview ? '已开启' : '关闭'}
-          onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
       </Section>
 
       <Pressable

@@ -25,6 +25,32 @@ type completionPrefs interface {
 	SetUnreadCompletions([]source.TurnCompletion) error
 }
 
+type notificationPrefs interface {
+	NotificationsEnabled() bool
+	SetNotificationsEnabled(bool) error
+}
+
+// notificationsEnabled defaults to on for sources that predate the setting.
+func (a *App) notificationsEnabled() bool {
+	if p, ok := a.src.(notificationPrefs); ok {
+		return p.NotificationsEnabled()
+	}
+	return true
+}
+
+func (a *App) setNotificationsEnabled(enabled bool) {
+	p, ok := a.src.(notificationPrefs)
+	if !ok {
+		return
+	}
+	if err := p.SetNotificationsEnabled(enabled); err != nil {
+		a.uiErr = "保存通知设置失败: " + err.Error()
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
 type completionState struct {
 	seen        map[[2]string]bool
 	unread      []source.TurnCompletion
@@ -143,14 +169,16 @@ func (a *App) receiveCompletions(items []source.TurnCompletion, foreground bool,
 			continue
 		}
 		a.completions.unread = append(a.completions.unread, e)
-		if foreground {
-			a.completions.cards = append(a.completions.cards, e)
-		} else {
+		// The OS banner is the notification; a card would repeat it. Without
+		// banners, the foreground keeps its in-app card.
+		if a.notificationsEnabled() {
 			q := url.Values{"session": {e.Session}, "turn": {e.TurnID}}
 			notify(mygo.NotificationOptions{
 				ID: "turn-completion?" + q.Encode(), Silent: true,
 				Title: "oneAgent · " + completionLabel(e),
 			})
+		} else if foreground {
+			a.completions.cards = append(a.completions.cards, e)
 		}
 	}
 	if len(a.completions.unread) != before {

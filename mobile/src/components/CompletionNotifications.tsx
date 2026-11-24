@@ -9,10 +9,13 @@ import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import {
   boundCompletionTarget, completionFeed, completionKey, completionRef, completionTarget, completionText,
-  shouldShowCompletion, visibleTurns,
+  localCompletionTarget, shouldShowCompletion, visibleTurns,
   type Completion, type CompletionTarget,
 } from '@/lib/completions'
-import { notificationScope, pushBinding, setupPush, supportsPush, syncDevice, type NotificationPrefs } from '@/lib/completionDevice'
+import {
+  notificationScope, pushBinding, setupNotifications, showLocalCompletion, supportsPush, supportsSystem, syncDevice,
+  type NotificationPrefs,
+} from '@/lib/completionDevice'
 import { readSecret, writeSecret } from '@/lib/storage'
 import { useTheme } from '@/lib/theme'
 import { loadRead } from '@/lib/unread'
@@ -48,9 +51,12 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
   const lastTap = useRef<string | null>(null)
   const consumedTap = useRef<string | null>(null)
   const prompt = useRef(false)
+  // The polling effect outlives permission and preference changes.
+  const system = useRef(false)
+  const preview = useRef(false)
   const [queue, setQueue] = useState<{ scope: string; items: Completion[] }>({ scope: '', items: [] })
   const banner = active && !changingConnection && scope && queue.scope === scope ? queue.items[0] : undefined
-  const [pending, setPending] = useState<{ target: CompletionTarget; scope: string; deviceId: string; id: string } | null>(null)
+  const [pending, setPending] = useState<{ target: CompletionTarget; scope: string; deviceId?: string; id: string } | null>(null)
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => {
@@ -65,6 +71,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
         const parsed = JSON.parse(raw ?? '{}')
         value = { enabled: parsed.enabled === true, preview: parsed.preview === true }
       } catch { /* A fresh installation uses private previews. */ }
+      preview.current = value.preview
       setPrefs(value)
     })
     return () => sub.remove()
@@ -78,7 +85,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
     let busy = false
     let inspectTray = true
     let lastSaved: number | undefined
-    let sdk: Awaited<ReturnType<typeof setupPush>> | undefined
+    let sdk: Awaited<ReturnType<typeof setupNotifications>> | undefined
     let pendingReceipt: Promise<void> | undefined
     const subs: { remove(): void }[] = []
 
@@ -92,7 +99,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
         const keys = new Set<string>()
         for (const notification of tray) {
           const { content, identifier } = notification.request
-          const target = boundCompletionTarget(content.data, deviceId)
+          const target = localCompletionTarget(content.data, scope) ?? boundCompletionTarget(content.data, deviceId)
           if (!target) {
             if (completionTarget(content.data)) void native.dismissNotificationAsync(identifier).catch(() => {})
             continue
@@ -132,7 +139,18 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
           const display = batch.events.filter(item =>
             feed.claimPresentation(item) && shouldShowCompletion(item, visible, read.completionAt?.[scope]?.[item.session]))
           if (display.length) {
-            setQueue(current => ({ scope, items: [...(current.scope === scope ? current.items : []), ...display] }))
+            // Completions are the page's own events here; a local banner is
+            // the system notification, so the queue only handles fallback.
+            const missed: Completion[] = []
+            for (const item of display) {
+              if (!system.current) { missed.push(item); continue }
+              const shown = await showLocalCompletion(item, scope, preview.current ? item.title : undefined)
+                .catch(() => false)
+              if (!shown) missed.push(item)
+            }
+            if (missed.length) {
+              setQueue(current => ({ scope, items: [...(current.scope === scope ? current.items : []), ...missed] }))
+            }
           }
           if (page.next !== lastSaved) {
             await writeSecret(key, String(page.next))
@@ -143,12 +161,14 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
       finally { busy = false }
     }
 
-    if (supportsPush) {
-      void setupPush(async data => {
+    if (supportsSystem) {
+      void setupNotifications(async data => {
+        // A local banner was already claimed by the poll that scheduled it.
+        if (localCompletionTarget(data, scope)) return !stopped
         try {
           const [feed, deviceId] = await Promise.all([restored, pushBinding(scope)])
           const target = boundCompletionTarget(data, deviceId)
-          return !stopped && AppState.currentState !== 'active' && !!target && feed.claimPresentation(target)
+          return !stopped && !!target && feed.claimPresentation(target)
         } catch {
           return false
         }
@@ -164,9 +184,10 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
           void native.dismissNotificationAsync(identifier).catch(() => {})
 
           pendingReceipt = (async () => {
-            const deviceId = await pushBinding(scope).catch(() => undefined)
-            const target = boundCompletionTarget(content.data, deviceId)
-            if (!target || !deviceId || stopped || lastTap.current !== identifier) return
+            const local = localCompletionTarget(content.data, scope)
+            const deviceId = local ? undefined : await pushBinding(scope).catch(() => undefined)
+            const target = local ?? boundCompletionTarget(content.data, deviceId)
+            if (!target || (!local && !deviceId) || stopped || lastTap.current !== identifier) return
             const feed = await restored
             if (stopped || lastTap.current !== identifier) return
             feed.claimPresentation(target)
@@ -179,14 +200,14 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
         subs.push(native.addNotificationResponseReceivedListener(receive))
         subs.push(native.addNotificationReceivedListener(notification => {
           const { content, identifier } = notification.request
-          if (!completionTarget(content.data)) return
+          if (!completionTarget(content.data) || localCompletionTarget(content.data, scope)) return
           void pushBinding(scope).catch(() => undefined).then(deviceId => {
             if (stopped) return
             if (boundCompletionTarget(content.data, deviceId)) void poll()
             else void native.dismissNotificationAsync(identifier).catch(() => {})
           })
         }))
-        subs.push(native.addPushTokenListener(setDeviceToken))
+        if (supportsPush) subs.push(native.addPushTokenListener(setDeviceToken))
         receive(native.getLastNotificationResponse())
         void poll()
       }).catch(() => {
@@ -237,12 +258,17 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
     if (!pending || consumedTap.current === pending.id || pending.scope !== scope ||
       changingConnection || !active || !ready || !navigation?.key) return
     let live = true
-    void pushBinding(scope).catch(() => undefined).then(deviceId => {
+    const open = (bound: boolean) => {
       if (!live) return
       consumedTap.current = pending.id
-      if (deviceId === pending.deviceId) openTurn(pending.target, scope)
+      if (bound) openTurn(pending.target, scope)
       setPending(current => current?.id === pending.id ? null : current)
-    })
+    }
+    if (!pending.deviceId) {
+      open(true)
+      return () => { live = false }
+    }
+    void pushBinding(scope).catch(() => undefined).then(deviceId => open(deviceId === pending.deviceId))
     return () => { live = false }
   }, [pending, active, ready, navigation?.key, scope, changingConnection])
 
@@ -255,7 +281,10 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
       prompt.current = false
       try {
         const next = await syncDevice(gateway, token, prefs, ask, () => live, deviceToken)
-        if (live) setStatus(next)
+        if (live) {
+          system.current = prefs.enabled && next.startsWith('系统通知已开启')
+          setStatus(next)
+        }
         await refreshDeviceNotice()
       } catch {
         if (live) {
@@ -271,6 +300,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
 
   function change(next: NotificationPrefs) {
     prompt.current = next.enabled && !prefs?.enabled
+    preview.current = next.preview
     setPrefs(next)
     void writeSecret(prefsKey, JSON.stringify(next)).catch(() => setStatus('无法保存通知偏好'))
   }
@@ -300,4 +330,4 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
   )
 }
 
-export { supportsPush }
+export { supportsPush, supportsSystem }

@@ -30,5 +30,9 @@ export const getExpoPushTokenAsync = options => {
 export let handler
 export const setNotificationHandler = next => { handler = next }
 
+export const scheduleNotificationAsync = async options => {
+  calls.push(['schedule', options])
+  return 'mock-notification-id'
+}
 export const clearLastNotificationResponse = () => calls.push(['clear-response'])
 export const dismissAllNotificationsAsync = async () => { calls.push(['clear-tray']) }

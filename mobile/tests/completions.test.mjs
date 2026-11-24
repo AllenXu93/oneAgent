@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boundCompletionTarget, completionFeed, completionOnly, completionRef, completionTarget, completionText, readCompletionTurn, shouldShowCompletion } from '../src/lib/completions.ts'
+import { boundCompletionTarget, completionFeed, completionOnly, completionRef, completionTarget, completionText, localCompletionTarget, readCompletionTurn, shouldShowCompletion } from '../src/lib/completions.ts'
 
 const event = (id, turn_id, status = 'completed', session = 'mac:codex:abc') => ({
   id, session, turn_id, status, title: '私密标题', machine: 'mac', finished_at: '2026-11-19T12:00:00Z',
@@ -98,6 +98,15 @@ test('only the visible turn or an already read completion stays quiet', () => {
   assert.equal(shouldShowCompletion(item, null), true)
   assert.equal(completionText(item), 'oneAgent · 任务完成')
   assert.equal(completionText(item, item.title), 'oneAgent · 任务完成 · 私密标题')
+})
+
+test('local targets require the current connection scope', () => {
+  const target = { session: 'mac:codex:abc', turn_id: 'turn-1', status: 'completed' }
+  assert.deepEqual(localCompletionTarget({ ...target, local_scope: 's' }, 's'), target)
+  assert.equal(localCompletionTarget({ ...target, local_scope: 'other' }, 's'), null)
+  assert.equal(localCompletionTarget(target, 's'), null)
+  assert.equal(localCompletionTarget({ ...target, local_scope: 's' }, ''), null)
+  assert.equal(localCompletionTarget({ ...target, local_scope: 's', turn_id: '../x' }, 's'), null)
 })
 
 test('push targets require the exact active registration ID', () => {

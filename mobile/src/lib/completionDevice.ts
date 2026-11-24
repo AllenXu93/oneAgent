@@ -1,14 +1,17 @@
 import type { DevicePushToken } from 'expo-notifications'
 import { uuid } from 'expo'
 import Constants, { ExecutionEnvironment } from 'expo-constants'
-import { AppState, Platform } from 'react-native'
+import { Platform } from 'react-native'
 
 import { api } from './api'
-import type { DeviceRegistration } from './completions'
+import { completionText, type CompletionTarget, type DeviceRegistration } from './completions'
 import { deleteSecret, readSecret, writeSecret } from './storage'
 
 const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId
-export const supportsPush = (Platform.OS === 'ios' || Platform.OS === 'android') &&
+// Local notifications need no gateway project or push token; they only cover
+// the turns the running app polls for.
+export const supportsSystem = Platform.OS === 'ios' || Platform.OS === 'android'
+export const supportsPush = supportsSystem &&
   Constants.executionEnvironment !== ExecutionEnvironment.StoreClient &&
   typeof projectId === 'string' && !!projectId.trim()
 
@@ -29,7 +32,7 @@ const channelId = 'expo_notifications_fallback_notification_channel'
 const notifications = () => import('expo-notifications')
 
 export async function clearCompletionPushes() {
-  if (!supportsPush) return
+  if (!supportsSystem) return
   try {
     const sdk = await notifications()
     try {
@@ -41,16 +44,32 @@ export async function clearCompletionPushes() {
   } catch { /* Credentials can change even when the native module is unavailable. */ }
 }
 
-export async function setupPush(showInBackground: (data: unknown) => Promise<boolean>) {
+export async function setupNotifications(show: (data: unknown) => Promise<boolean>) {
   const sdk = await notifications()
   sdk.setNotificationHandler({
     handleNotification: async notification => {
-      const background = AppState.currentState !== 'active' &&
-        await showInBackground(notification.request.content.data)
-      return { shouldShowBanner: background, shouldShowList: background, shouldPlaySound: false, shouldSetBadge: false }
+      const visible = await show(notification.request.content.data)
+      return { shouldShowBanner: visible, shouldShowList: visible, shouldPlaySound: false, shouldSetBadge: false }
     },
   })
   return sdk
+}
+
+// The page the app polls for is the source for local banners; a push for the
+// same turn arrives with the device binding instead.
+export async function showLocalCompletion(target: CompletionTarget, scope: string, previewTitle?: string) {
+  const sdk = await notifications()
+  const permission = await sdk.getPermissionsAsync()
+  if (!permission.granted && permission.ios?.status !== sdk.IosAuthorizationStatus.PROVISIONAL) return false
+  await sdk.scheduleNotificationAsync({
+    content: {
+      title: completionText(target, previewTitle),
+      data: { ...target, local_scope: scope },
+      sound: false,
+    },
+    trigger: null,
+  })
+  return true
 }
 
 async function readRegistration(scope: string): Promise<StoredRegistration | null> {
@@ -116,8 +135,9 @@ export async function syncDevice(
   const started = generation
   const current = () => live() && generation === started
   if (!current()) return ''
-  if (!supportsPush || !prefs.enabled) {
-    await serialize(() => current() ? removeDevice(gateway, token) : Promise.resolve())
+  const remove = () => serialize(() => current() ? removeDevice(gateway, token) : Promise.resolve())
+  if (!prefs.enabled || !supportsSystem) {
+    await remove()
     return '仅 App 内'
   }
   const sdk = await notifications()
@@ -135,8 +155,14 @@ export async function syncDevice(
   }
   if (!current()) return ''
   if (!allowed()) {
-    await serialize(() => current() ? removeDevice(gateway, token) : Promise.resolve())
+    await remove()
     return '系统权限未开启'
+  }
+  if (!supportsPush) {
+    // Without an Expo project there is nothing to register; local banners
+    // still cover turns the app itself polls for.
+    await remove()
+    return '系统通知已开启（前台）'
   }
   const pushToken = (await sdk.getExpoPushTokenAsync({ projectId, devicePushToken })).data
   if (!current()) return ''

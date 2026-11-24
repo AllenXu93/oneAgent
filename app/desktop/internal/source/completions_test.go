@@ -50,6 +50,23 @@ func TestUnreadCompletionsSurviveRestart(t *testing.T) {
 	}
 }
 
+func TestNotificationPreferenceSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	s := &Sessions{}
+	if !s.NotificationsEnabled() {
+		t.Fatal("notifications should default on")
+	}
+	if err := s.SetNotificationsEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	reopened := &Sessions{prefs: loadPrefs()}
+	if reopened.NotificationsEnabled() {
+		t.Fatal("disabled preference lost across restart")
+	}
+}
+
 func TestCompletionCanReadBeforeSidebarRoute(t *testing.T) {
 	d := &fakeDaemon{}
 	s := &Sessions{conversations: d}

@@ -59,6 +59,15 @@ export function boundCompletionTarget(data: unknown, deviceId: string | undefine
   return device_id === deviceId ? target : null
 }
 
+// Local notifications are scheduled by this app, so the current connection's
+// scope stands in for the push registration binding.
+export function localCompletionTarget(data: unknown, scope: string) {
+  if (!scope) return null
+  const target = completionTarget(data)
+  if (!target) return null
+  return (data as { local_scope?: unknown }).local_scope === scope ? target : null
+}
+
 export function completionKey(target: CompletionTarget) {
   return JSON.stringify([target.session, target.turn_id])
 }

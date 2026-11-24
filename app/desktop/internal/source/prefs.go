@@ -23,6 +23,9 @@ type uiPrefs struct {
 	UnreadCompletions []TurnCompletion `json:"unread_completions,omitempty"`
 	// Theme is the window's color palette; empty means the default.
 	Theme string `json:"theme,omitempty"`
+	// Notifications gates OS banners for completed turns. Nil means on: an
+	// existing window gains the setting without first turning it off.
+	Notifications *bool `json:"notifications,omitempty"`
 	// Engines is the last catalog read. It lets the new-conversation window
 	// and the composer offer agents and models before the CLIs answer, which
 	// can take seconds.
