@@ -80,6 +80,7 @@ type UsageRow struct {
 	Machine     string    `json:"machine,omitempty"`
 	Engine      string    `json:"engine,omitempty"`
 	Model       string    `json:"model"`
+	Project     string    `json:"project,omitempty"`
 	Calls       int64     `json:"calls"`
 	Input       int64     `json:"input"`
 	Output      int64     `json:"output"`

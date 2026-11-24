@@ -440,7 +440,7 @@ func (s *Sessions) Usage(ctx context.Context, opts UsageOptions) ([]model.UsageR
 	for _, row := range rows {
 		out = append(out, model.UsageRow{
 			Time: row.Time, Machine: row.Machine, Engine: row.Engine, Model: row.Model,
-			Calls: row.Calls, Input: row.Input, Output: row.Output,
+			Project: row.Project, Calls: row.Calls, Input: row.Input, Output: row.Output,
 			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite, LongContext: row.LongContext,
 		})
 	}

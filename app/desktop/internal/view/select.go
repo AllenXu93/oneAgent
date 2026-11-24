@@ -34,7 +34,10 @@ type pickAction struct {
 // panel's width; between them it is as wide as its longest label needs.
 // search adds a field that filters the rows as the user types.
 type pickSpec struct {
-	search      bool
+	search bool
+	// multi keeps the panel open while values toggle, so choosing several at
+	// once is one gesture. The caller's pick function toggles its own set.
+	multi       bool
 	placeholder string
 	min, max    float32
 	sections    []pickSection
@@ -139,8 +142,12 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 						return len(options) > 0
 					case ui.KeyEnter:
 						if len(options) > 0 {
-							a.pickValue(options[a.pickIndex].value, pick)
-							*open = false
+							if spec.multi {
+								pick(options[a.pickIndex].value)
+							} else {
+								a.pickValue(options[a.pickIndex].value, pick)
+								*open = false
+							}
 						}
 						return true
 					}
@@ -194,8 +201,12 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 								}
 							})
 							if el.Clicked() {
-								a.pickValue(opt.value, pick)
-								*open = false
+								if spec.multi {
+									pick(opt.value)
+								} else {
+									a.pickValue(opt.value, pick)
+									*open = false
+								}
 							}
 							row++
 						}

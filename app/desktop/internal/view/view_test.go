@@ -20,20 +20,21 @@ import (
 // fakeSource stands in for the session stores. It keeps the same shape as the
 // real source: a list, per-session events, and a send that appends a turn.
 type fakeSource struct {
-	defaults  map[string]source.AgentDefaults
-	mu        sync.Mutex
-	rows      []model.Session
-	events    map[string][]engine.Event
-	steers    int
-	cancels   []string
-	archived  []string
-	newReqs   []source.NewSessionRequest
-	forks     []forkCall
-	attachKey string
+	defaults      map[string]source.AgentDefaults
+	mu            sync.Mutex
+	rows          []model.Session
+	events        map[string][]engine.Event
+	steers        int
+	cancels       []string
+	archived      []string
+	newReqs       []source.NewSessionRequest
+	forks         []forkCall
+	attachKey     string
 	theme         string
 	groups        []source.WorkspaceGroup
 	mergedIDs     []string
 	notifications *bool
+	usageRows     []model.UsageRow
 }
 
 func (f *fakeSource) NotificationsEnabled() bool {
@@ -268,7 +269,7 @@ func (f *fakeSource) Machines(context.Context) ([]model.Machine, error) {
 }
 
 func (f *fakeSource) Usage(context.Context, source.UsageOptions) ([]model.UsageRow, error) {
-	return nil, nil
+	return f.usageRows, nil
 }
 
 func (f *fakeSource) CachedEngines() []source.EngineInfo {
@@ -1634,14 +1635,14 @@ func TestFollowViewKeepsFollowedSessions(t *testing.T) {
 // The report puts each row on its calendar day and keeps rows outside the
 // window out, so a late query result cannot stretch the chart.
 func TestBuildUsageReportBucketsDays(t *testing.T) {
-	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
+	start := time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
 	rows := []model.UsageRow{
 		{Time: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC), Machine: "mac", Model: "claude-sonnet-4.6", Calls: 2, Input: 1_000_000},
 		{Time: time.Date(2026, 11, 16, 23, 30, 0, 0, time.UTC), Machine: "mac", Model: "claude-sonnet-4.6", Calls: 1, Input: 1_000_000},
 		{Time: time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC), Machine: "cloud", Model: "gpt-5", Calls: 3, Output: 1_000_000},
 		{Time: time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC), Machine: "mac", Model: "gpt-5", Calls: 9},
 	}
-	report := buildUsageReport(rows, 7, now)
+	report := buildUsageReport(rows, start, 7)
 	if report.Days != 7 || len(report.Daily) != 7 || len(report.Series) != 2 {
 		t.Fatalf("report shape = days %d, daily %d, series %d", report.Days, len(report.Daily), len(report.Series))
 	}
@@ -1661,7 +1662,7 @@ func TestBuildUsageReportBucketsDays(t *testing.T) {
 func TestBuildUsageReportFallsBackToCalls(t *testing.T) {
 	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
 	rows := []model.UsageRow{{Time: now.Add(-time.Hour), Machine: "mac", Model: "private-model", Calls: 4}}
-	report := buildUsageReport(rows, 7, now)
+	report := buildUsageReport(rows, time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC), 7)
 	if report.Costly || len(report.Models) != 1 || !report.Models[0].Unpriced {
 		t.Fatalf("report = %+v", report)
 	}
@@ -1679,7 +1680,7 @@ func TestBuildUsageReportFoldsRestIntoOther(t *testing.T) {
 		rows = append(rows, model.UsageRow{Time: now.Add(-time.Hour), Machine: "mac",
 			Model: name, Calls: int64(i + 1)})
 	}
-	report := buildUsageReport(rows, 7, now)
+	report := buildUsageReport(rows, time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC), 7)
 	if len(report.Series) != usageBarModels+1 || report.Series[usageBarModels].Name != "其他" {
 		t.Fatalf("series = %+v", report.Series)
 	}

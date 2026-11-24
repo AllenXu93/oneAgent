@@ -938,28 +938,31 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	// the hour so the caller can price them at the tier rate. OpenAI's
 	// threshold is exclusive of 272000; xAI's includes 200000. The model test
 	// matches the ids pricing resolves to grok-4.5, 4.6, 4.7, and build-fast.
-	query := `SELECT (floor(extract(epoch FROM ts) / 3600)::bigint * 3600), machine, engine, model,
-		((lower(model) LIKE '%grok-4.%' AND (input_tokens + cache_read_tokens + cache_write_tokens) >= 200000)
-		 OR (input_tokens + cache_read_tokens + cache_write_tokens) > 272000), count(*),
-		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
+	query := `SELECT (floor(extract(epoch FROM e.ts) / 3600)::bigint * 3600), e.machine, e.engine, e.model,
+		((lower(e.model) LIKE '%grok-4.%' AND (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) >= 200000)
+		 OR (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) > 272000),
+		coalesce(nullif(s.project_name, ''), nullif(s.project_path, ''), ''),
+		count(*), sum(e.input_tokens), sum(e.output_tokens),
+		sum(e.cache_read_tokens), sum(e.cache_write_tokens)
 		FROM events e
-		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
+		LEFT JOIN sessions s ON s.machine = e.machine AND s.engine = e.engine AND s.native_id = e.native_id
+		WHERE (e.input_tokens > 0 OR e.output_tokens > 0 OR e.cache_read_tokens > 0 OR e.cache_write_tokens > 0)
 		AND (e.usage_id = '' OR e.id = (SELECT min(d.id) FROM events d
 			WHERE d.machine = e.machine AND d.engine = e.engine AND d.usage_id = e.usage_id AND d.usage_id <> ''))`
 	var args []any
 	if !opts.From.IsZero() {
 		args = append(args, opts.From)
-		query += ` AND ts >= $` + itoa(len(args))
+		query += ` AND e.ts >= $` + itoa(len(args))
 	}
 	if !opts.To.IsZero() {
 		args = append(args, opts.To)
-		query += ` AND ts < $` + itoa(len(args))
+		query += ` AND e.ts < $` + itoa(len(args))
 	}
 	if opts.Engine != "" {
 		args = append(args, opts.Engine)
-		query += ` AND engine = $` + itoa(len(args))
+		query += ` AND e.engine = $` + itoa(len(args))
 	}
-	query += ` GROUP BY 1, 2, 3, 4, 5 ORDER BY 1`
+	query += ` GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1`
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -969,7 +972,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	for rows.Next() {
 		var r store.UsageRow
 		var sec *int64
-		if err = rows.Scan(&sec, &r.Machine, &r.Engine, &r.Model, &r.LongContext, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+		if err = rows.Scan(&sec, &r.Machine, &r.Engine, &r.Model, &r.LongContext, &r.Project, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
 			return nil, err
 		}
 		if sec != nil {

@@ -1043,28 +1043,32 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	// the hour so the caller can price them at the tier rate. OpenAI's
 	// threshold is exclusive of 272000; xAI's includes 200000. The model test
 	// matches the ids pricing resolves to grok-4.5, 4.6, 4.7, and build-fast.
-	query := `SELECT ts / 3600000000000, engine, model,
-		((lower(model) LIKE '%grok-4.%' AND (input_tokens + cache_read_tokens + cache_write_tokens) >= 200000)
-		 OR (input_tokens + cache_read_tokens + cache_write_tokens) > 272000), count(*),
-		sum(input_tokens), sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens)
+	query := `SELECT e.ts / 3600000000000, e.engine, e.model,
+		((lower(e.model) LIKE '%grok-4.%' AND (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) >= 200000)
+		 OR (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) > 272000),
+		coalesce(nullif(json_extract(s.meta, '$.project_name'), ''),
+			nullif(json_extract(s.meta, '$.project_path'), ''), ''),
+		count(*), sum(e.input_tokens), sum(e.output_tokens),
+		sum(e.cache_read_tokens), sum(e.cache_write_tokens)
 		FROM events e
-		WHERE (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0)
+		LEFT JOIN sessions s ON s.engine = e.engine AND s.native_id = e.native_id
+		WHERE (e.input_tokens > 0 OR e.output_tokens > 0 OR e.cache_read_tokens > 0 OR e.cache_write_tokens > 0)
 		AND (e.usage_id = '' OR e.seq = (SELECT min(d.seq) FROM events d
 			WHERE d.engine = e.engine AND d.usage_id = e.usage_id AND d.usage_id <> ''))`
 	var args []any
 	if !opts.From.IsZero() {
-		query += ` AND ts >= ?`
+		query += ` AND e.ts >= ?`
 		args = append(args, nano(opts.From))
 	}
 	if !opts.To.IsZero() {
-		query += ` AND ts < ?`
+		query += ` AND e.ts < ?`
 		args = append(args, nano(opts.To))
 	}
 	if opts.Engine != "" {
-		query += ` AND engine = ?`
+		query += ` AND e.engine = ?`
 		args = append(args, opts.Engine)
 	}
-	query += ` GROUP BY 1, engine, model, 4 ORDER BY 1`
+	query += ` GROUP BY 1, e.engine, e.model, 4, 5 ORDER BY 1`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1074,7 +1078,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	for rows.Next() {
 		var r store.UsageRow
 		var hour int64
-		if err = rows.Scan(&hour, &r.Engine, &r.Model, &r.LongContext, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
+		if err = rows.Scan(&hour, &r.Engine, &r.Model, &r.LongContext, &r.Project, &r.Calls, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite); err != nil {
 			return nil, err
 		}
 		r.Time = time.Unix(hour*3600, 0).UTC()

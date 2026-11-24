@@ -403,15 +403,18 @@ type UsageOptions struct {
 // caller groups a report into days, weeks or months. Model is the id the CLI
 // reported, normalized nowhere; pricing happens above this layer.
 type UsageRow struct {
-	Time       time.Time `json:"time"`
-	Machine    string    `json:"machine,omitempty"`
-	Engine     string    `json:"engine,omitempty"`
-	Model      string    `json:"model"`
-	Calls      int64     `json:"calls"`
-	Input      int64     `json:"input"`
-	Output     int64     `json:"output"`
-	CacheRead  int64     `json:"cache_read"`
-	CacheWrite int64     `json:"cache_write"`
+	Time    time.Time `json:"time"`
+	Machine string    `json:"machine,omitempty"`
+	Engine  string    `json:"engine,omitempty"`
+	Model   string    `json:"model"`
+	// Project is the native client's project for the session that made the
+	// calls, empty when the session never reported one.
+	Project    string `json:"project,omitempty"`
+	Calls      int64  `json:"calls"`
+	Input      int64  `json:"input"`
+	Output     int64  `json:"output"`
+	CacheRead  int64  `json:"cache_read"`
+	CacheWrite int64  `json:"cache_write"`
 	// LongContext marks a row of calls whose prompt (input plus cached tokens)
 	// was over the long-context threshold; they are grouped apart so the caller
 	// can price the whole call at the tier rate.

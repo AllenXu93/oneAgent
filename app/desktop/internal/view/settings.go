@@ -59,10 +59,18 @@ type settingsState struct {
 	skillQuery  string
 	skillOpen   map[string]bool
 
-	usage     []model.UsageRow
-	usageDays int
-	usageErr  string
-	usageLoad bool
+	usage       []model.UsageRow
+	usageWindow usageSpan
+	usageErr    string
+	usageLoad   bool
+	// usageFilter narrows the rows the charts and the table draw. It is empty
+	// on open, so the page starts on the whole window.
+	usageFilter usageFilter
+	// usageView is the window aggregated once: the unfiltered summary that
+	// supplies the filter choices, and the filtered one the page draws. It is
+	// rebuilt only when the rows, the window or a filter changes, never on the
+	// repaint a hover causes.
+	usageView *usageView
 }
 
 // settingsSections is the settings sidebar, in the order it shows: the page
@@ -83,11 +91,11 @@ var settingsSections = []struct {
 // openSettings shows the settings page and starts reading what it lists.
 func (a *App) openSettings() {
 	a.settings = &settingsState{
-		usageDays: 30,
-		skillOpen: map[string]bool{},
-		agentErrs: map[string]string{},
-		agents:    map[string][]source.EngineInfo{},
-		groupSel:  map[string]bool{},
+		usageWindow: spanLast30,
+		skillOpen:   map[string]bool{},
+		agentErrs:   map[string]string{},
+		agents:      map[string][]source.EngineInfo{},
+		groupSel:    map[string]bool{},
 	}
 	a.reloadSettings()
 	a.loadSettingsUsage()
@@ -229,15 +237,16 @@ func (a *App) loadSettingsUsage() {
 	if s == nil {
 		return
 	}
-	days := s.usageDays
+	span := s.usageWindow
+	start, days := span.bounds(time.Now())
 	s.usageLoad = true
 	go func() {
 		rows, err := a.src.Usage(context.Background(), source.UsageOptions{
-			From: time.Now().AddDate(0, 0, -days),
+			From: start, To: start.AddDate(0, 0, days),
 		})
 		a.onMain(func() {
 			// A newer range may have replaced this request while it was out.
-			if a.settings != s || s.usageDays != days {
+			if a.settings != s || s.usageWindow != span {
 				return
 			}
 			s.usageLoad = false
@@ -246,6 +255,7 @@ func (a *App) loadSettingsUsage() {
 			if err != nil {
 				s.usageErr = err.Error()
 			}
+			a.computeUsageView(s)
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -404,9 +414,6 @@ func (a *App) settingsView(c *ui.Context) {
 			ui.Spacer(c)
 			if s.loading {
 				ui.Text(c, "正在读取…").FontSize(10.5).TextColor(t.TextMuted)
-			}
-			if ui.Button(c, "关闭").Clicked() {
-				a.settings = nil
 			}
 		})
 		ui.Divider(c)
@@ -1025,9 +1032,323 @@ var usagePalette = []ui.Color{
 	ui.Hex("#7C8AA0"),
 }
 
-// usageGroup is one model's totals on one machine over the chosen window.
+// usageSpan is the quick window the page reads. Yesterday is its own span, not
+// a shorter range ending today, so its totals do not mix in today's rows.
+type usageSpan int
+
+const (
+	spanToday usageSpan = iota
+	spanYesterday
+	spanLast3
+	spanLast7
+	spanLast30
+)
+
+var usageSpanLabels = []string{"今天", "昨天", "最近 3 天", "一周", "一个月"}
+
+// bounds returns the window's first day and its length in days. The window
+// always ends after today, so a range that includes today keeps growing.
+func (u usageSpan) bounds(now time.Time) (start time.Time, days int) {
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	switch u {
+	case spanToday:
+		return today, 1
+	case spanYesterday:
+		return today.AddDate(0, 0, -1), 1
+	case spanLast3:
+		return today.AddDate(0, 0, -2), 3
+	case spanLast7:
+		return today.AddDate(0, 0, -6), 7
+	default:
+		return today.AddDate(0, 0, -29), 30
+	}
+}
+
+// usageFilter narrows the usage page. An empty set means every value passes,
+// so the zero filter is the whole window.
+type usageFilter struct {
+	models    map[string]bool
+	providers map[string]bool
+	projects  map[string]bool
+	engines   map[string]bool
+	machines  map[string]bool
+}
+
+func (f usageFilter) empty() bool {
+	return len(f.models) == 0 && len(f.providers) == 0 && len(f.projects) == 0 &&
+		len(f.engines) == 0 && len(f.machines) == 0
+}
+
+// usageDimension names one axis a filter narrows, so the choices of a chip can
+// be computed with every filter but its own.
+type usageDimension int
+
+const (
+	dimModel usageDimension = iota
+	dimProvider
+	dimProject
+	dimEngine
+	dimMachine
+	// dimAll keeps every dimension, for the rows the page actually draws.
+	dimAll
+)
+
+// matches reports whether a row survives the filter, ignoring the dimension
+// whose choices are being built. Model and provider are compared by their
+// canonical identity, so a filter chosen from the summary catches every
+// spelling that prices to the same row.
+func (f usageFilter) matches(row model.UsageRow, id usageIdentity, except usageDimension) bool {
+	if except != dimModel && len(f.models) > 0 && !f.models[id.Model] {
+		return false
+	}
+	if except != dimProvider && len(f.providers) > 0 && !f.providers[id.Provider] {
+		return false
+	}
+	if except != dimProject && len(f.projects) > 0 && !f.projects[usageProjectName(row.Project)] {
+		return false
+	}
+	if except != dimEngine && len(f.engines) > 0 && !f.engines[usageEngineName(row.Engine)] {
+		return false
+	}
+	if except != dimMachine && len(f.machines) > 0 && !f.machines[usageMachineName(row.Machine)] {
+		return false
+	}
+	return true
+}
+
+// toggleSet adds or removes one value, and returns the set to its nil "all"
+// state when the last value is removed.
+func toggleSet(set *map[string]bool, key string) {
+	values := *set
+	if values == nil {
+		values = map[string]bool{}
+	}
+	if values[key] {
+		delete(values, key)
+	} else {
+		values[key] = true
+	}
+	if len(values) == 0 {
+		values = nil
+	}
+	*set = values
+}
+
+// usageIdentity is the canonical model and provider a reported id maps to.
+// An id with no rate row keeps its reported name and sits under 未定价, so
+// unpriced usage stays visible instead of disappearing.
+type usageIdentity struct {
+	Model    string
+	Provider string
+}
+
+const usageUnknownProvider = "unpriced"
+
+func resolveUsageIdentity(reported string, cache map[string]usageIdentity) usageIdentity {
+	if id, ok := cache[reported]; ok {
+		return id
+	}
+	id := usageIdentity{Model: reported, Provider: usageUnknownProvider}
+	if rates, ok := pricing.PriceForModel(reported); ok {
+		id = usageIdentity{Model: rates.Model, Provider: rates.Provider}
+	}
+	if id.Model == "" {
+		id.Model = "未知模型"
+	}
+	cache[reported] = id
+	return id
+}
+
+// providerLabel names a provider the way its own price sheet does; the one
+// bucket without a rate row says so.
+func providerLabel(provider string) string {
+	switch provider {
+	case "anthropic":
+		return "Anthropic"
+	case "openai":
+		return "OpenAI"
+	case "google":
+		return "Google"
+	case "deepseek":
+		return "DeepSeek"
+	case "xai":
+		return "xAI"
+	case "moonshot":
+		return "Moonshot"
+	case usageUnknownProvider:
+		return "未定价"
+	}
+	return provider
+}
+
+func usageMachineName(machine string) string {
+	if machine == "" {
+		return "本机"
+	}
+	return machine
+}
+
+// usageProjectName keeps unassigned usage in one row instead of a blank cell.
+func usageProjectName(project string) string {
+	if project == "" {
+		return "未归属项目"
+	}
+	return project
+}
+
+func usageEngineName(engine string) string {
+	if engine == "" {
+		return "未知"
+	}
+	return engineLabel(engine)
+}
+
+// usageFacets are each chip's choices under the other active filters, so
+// picking a provider narrows the model list without hiding the provider that
+// would replace it.
+type usageFacets struct {
+	models    []usageShare
+	providers []usageShare
+	projects  []usageShare
+	engines   []usageShare
+	machines  []usageShare
+}
+
+// usageView is the usage page computed once: all tells whether the window has
+// any usage, shown is what the charts and the table draw, groups is the
+// table's rows, and facets are the filter choices in the current context.
+type usageView struct {
+	all    usageReport
+	shown  usageReport
+	groups []usageGroup
+	facets usageFacets
+}
+
+// computeUsageView rebuilds the summary after the rows, the window or a filter
+// change. A repaint alone never comes here.
+func (a *App) computeUsageView(s *settingsState) {
+	now := time.Now()
+	start, days := s.usageWindow.bounds(now)
+	all := buildUsageReport(s.usage, start, days)
+	filtered := usageRowsInSpan(s.filteredUsage(), start, days)
+	shown := all
+	if !s.usageFilter.empty() {
+		shown = buildUsageReport(filtered, start, days)
+	}
+	facetRows := func(except usageDimension) []model.UsageRow {
+		return usageRowsInSpan(s.filteredUsageExcept(except), start, days)
+	}
+	s.usageView = &usageView{
+		all: all, shown: shown, groups: groupUsage(filtered),
+		facets: usageFacets{
+			models:    usageFacetShares(facetRows(dimModel), dimModel),
+			providers: usageFacetShares(facetRows(dimProvider), dimProvider),
+			projects:  usageFacetShares(facetRows(dimProject), dimProject),
+			engines:   usageFacetShares(facetRows(dimEngine), dimEngine),
+			machines:  usageFacetShares(facetRows(dimMachine), dimMachine),
+		},
+	}
+}
+
+// usageRowsInSpan keeps the rows whose local calendar day is inside the
+// window. The store query is bounded too, but a range switch redraws from the
+// rows already loaded, and those can cover a wider window than the new one.
+func usageRowsInSpan(rows []model.UsageRow, start time.Time, days int) []model.UsageRow {
+	if days <= 0 {
+		days = 30
+	}
+	loc := start.Location()
+	out := make([]model.UsageRow, 0, len(rows))
+	for _, row := range rows {
+		day := calendarDays(start, row.Time.In(loc))
+		if day < 0 || day >= days {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// filteredUsage keeps the rows the filter accepts. A nil cache is created per
+// call, so the price lookup runs once per distinct reported model.
+func (s *settingsState) filteredUsage() []model.UsageRow {
+	return s.filteredUsageExcept(dimAll)
+}
+
+// filteredUsageExcept keeps the rows every filter accepts except the one whose
+// choices are being built.
+func (s *settingsState) filteredUsageExcept(except usageDimension) []model.UsageRow {
+	if s.usageFilter.empty() {
+		return s.usage
+	}
+	cache := map[string]usageIdentity{}
+	out := make([]model.UsageRow, 0, len(s.usage))
+	for _, row := range s.usage {
+		if s.usageFilter.matches(row, resolveUsageIdentity(row.Model, cache), except) {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// usageFacetShares totals rows on one dimension. The result feeds a chip's
+// options and its call counts, so it uses the same canonical identity and
+// price rows as the charts.
+func usageFacetShares(rows []model.UsageRow, dim usageDimension) []usageShare {
+	index := map[string]*usageShare{}
+	identities := map[string]usageIdentity{}
+	for _, row := range rows {
+		id := resolveUsageIdentity(row.Model, identities)
+		var name, provider string
+		switch dim {
+		case dimModel:
+			name, provider = id.Model, id.Provider
+		case dimProvider:
+			name = id.Provider
+		case dimProject:
+			name = usageProjectName(row.Project)
+		case dimEngine:
+			name = usageEngineName(row.Engine)
+		case dimMachine:
+			name = usageMachineName(row.Machine)
+		}
+		share := index[name]
+		if share == nil {
+			share = &usageShare{Name: name, Provider: provider}
+			index[name] = share
+		}
+		share.Calls += row.Calls
+		share.Input += row.Input
+		share.Output += row.Output
+		share.CacheRead += row.CacheRead
+		share.CacheWrite += row.CacheWrite
+		if cost, ok := usageRowCost(row); ok {
+			share.CostUSD += cost
+		} else {
+			share.Unpriced = true
+		}
+	}
+	return usageList(index)
+}
+
+// toggleUsageFilter flips one value and redraws. The window repaint is asked
+// for here because a donut legend click changes state outside the select's
+// own pick handling.
+func (a *App) toggleUsageFilter(s *settingsState, set *map[string]bool, value string) {
+	toggleSet(set, value)
+	a.computeUsageView(s)
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+// usageGroup is one model's totals on one machine by one CLI over the chosen
+// window.
 type usageGroup struct {
 	Model      string
+	Provider   string
+	Project    string
+	Engine     string
 	Machine    string
 	Calls      int64
 	Input      int64
@@ -1058,11 +1379,17 @@ func usageRowCost(row model.UsageRow) (float64, bool) {
 
 func groupUsage(rows []model.UsageRow) []usageGroup {
 	index := map[string]*usageGroup{}
+	identities := map[string]usageIdentity{}
 	for _, row := range rows {
-		key := row.Machine + "\x00" + row.Model
+		id := resolveUsageIdentity(row.Model, identities)
+		engine := usageEngineName(row.Engine)
+		machine := usageMachineName(row.Machine)
+		project := usageProjectName(row.Project)
+		key := machine + "\x00" + engine + "\x00" + project + "\x00" + id.Model
 		g := index[key]
 		if g == nil {
-			g = &usageGroup{Model: row.Model, Machine: row.Machine}
+			g = &usageGroup{Model: id.Model, Provider: id.Provider, Project: project,
+				Engine: engine, Machine: machine}
 			index[key] = g
 		}
 		g.Calls += row.Calls
@@ -1088,7 +1415,13 @@ func groupUsage(rows []model.UsageRow) []usageGroup {
 		if out[i].Model != out[j].Model {
 			return out[i].Model < out[j].Model
 		}
-		return out[i].Machine < out[j].Machine
+		if out[i].Machine != out[j].Machine {
+			return out[i].Machine < out[j].Machine
+		}
+		if out[i].Engine != out[j].Engine {
+			return out[i].Engine < out[j].Engine
+		}
+		return out[i].Project < out[j].Project
 	})
 	return out
 }
@@ -1097,7 +1430,10 @@ func groupUsage(rows []model.UsageRow) []usageGroup {
 // both, so every chart chooses the measure it reads instead of keeping two
 // shapes of the same numbers.
 type usageShare struct {
-	Name       string
+	Name string
+	// Provider is set on a model share, so its filter row can name the vendor
+	// behind the canonical id. Other dimensions leave it empty.
+	Provider   string
 	Calls      int64
 	Input      int64
 	Output     int64
@@ -1137,32 +1473,40 @@ type usageSeries struct {
 // the totals, the days, and the same rows per model and per machine. One
 // pass keeps the charts, the legend and the table telling the same story.
 type usageReport struct {
-	Days     int
-	Costly   bool
-	Total    usageShare
-	Daily    []usageDay
-	Models   []usageShare
-	Machines []usageShare
-	Series   []usageSeries
+	Days      int
+	Costly    bool
+	Total     usageShare
+	Daily     []usageDay
+	Models    []usageShare
+	Providers []usageShare
+	Projects  []usageShare
+	Engines   []usageShare
+	Machines  []usageShare
+	Series    []usageSeries
 }
 
 // usageBarModels is how many models get their own bar before the rest fold
 // into 其他.
 const usageBarModels = 4
 
-func buildUsageReport(rows []model.UsageRow, days int, now time.Time) usageReport {
+// buildUsageReport totals the rows from start over days calendar days. The
+// caller derives both from the chosen span, so a window ending yesterday does
+// not borrow today's rows.
+func buildUsageReport(rows []model.UsageRow, start time.Time, days int) usageReport {
 	if days <= 0 {
 		days = 30
 	}
-	loc := now.Location()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	start := today.AddDate(0, 0, 1-days)
+	loc := start.Location()
 	report := usageReport{Days: days, Daily: make([]usageDay, days)}
 	for i := range report.Daily {
 		report.Daily[i].Date = start.AddDate(0, 0, i)
 	}
 	models := map[string]*usageShare{}
+	providers := map[string]*usageShare{}
+	projects := map[string]*usageShare{}
+	engines := map[string]*usageShare{}
 	machines := map[string]*usageShare{}
+	identities := map[string]usageIdentity{}
 	modelDays := map[string][]usageModelDay{}
 	for _, row := range rows {
 		t := row.Time.In(loc)
@@ -1173,19 +1517,16 @@ func buildUsageReport(rows []model.UsageRow, days int, now time.Time) usageRepor
 			continue
 		}
 		cost, priced := usageRowCost(row)
-		name := row.Model
-		if name == "" {
-			name = "未知模型"
-		}
-		machine := row.Machine
-		if machine == "" {
-			machine = "本机"
-		}
+		id := resolveUsageIdentity(row.Model, identities)
+		name := id.Model
+		engine := usageEngineName(row.Engine)
+		machine := usageMachineName(row.Machine)
+		project := usageProjectName(row.Project)
 
-		add := func(index map[string]*usageShare, key string) {
+		add := func(index map[string]*usageShare, key, provider string) {
 			share := index[key]
 			if share == nil {
-				share = &usageShare{Name: key}
+				share = &usageShare{Name: key, Provider: provider}
 				index[key] = share
 			}
 			share.Calls += row.Calls
@@ -1199,8 +1540,11 @@ func buildUsageReport(rows []model.UsageRow, days int, now time.Time) usageRepor
 				share.Unpriced = true
 			}
 		}
-		add(models, name)
-		add(machines, machine)
+		add(models, name, id.Provider)
+		add(providers, id.Provider, "")
+		add(projects, project, "")
+		add(engines, engine, "")
+		add(machines, machine, "")
 
 		report.Total.Calls += row.Calls
 		report.Total.Input += row.Input
@@ -1230,6 +1574,9 @@ func buildUsageReport(rows []model.UsageRow, days int, now time.Time) usageRepor
 	}
 	report.Costly = report.Total.CostUSD > 0
 	report.Models = usageList(models)
+	report.Providers = usageList(providers)
+	report.Projects = usageList(projects)
+	report.Engines = usageList(engines)
 	report.Machines = usageList(machines)
 	report.Series = usageSeriesFor(report.Models, modelDays, report.Costly)
 	return report
@@ -1399,20 +1746,23 @@ func sparseTicks(band chart.Band, labels []string, days int) []chart.Tick {
 func (a *App) settingsUsage(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
-	ranges := []int{7, 30, 90}
-	labels := []string{"7 天", "30 天", "90 天"}
-	selected := 1
-	for i, days := range ranges {
-		if days == s.usageDays {
+	spans := []usageSpan{spanToday, spanYesterday, spanLast3, spanLast7, spanLast30}
+	selected := 0
+	for i, span := range spans {
+		if span == s.usageWindow {
 			selected = i
 		}
 	}
 	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "统计窗口").FontSize(11).TextColor(t.TextMuted)
 		choice := selected
-		a.lightTabs(c, &choice, labels...)
+		a.lightTabs(c, &choice, usageSpanLabels...)
 		if choice != selected {
-			s.usageDays = ranges[choice]
+			s.usageWindow = spans[choice]
+			// Redraw from the rows already loaded and let the fresh read replace
+			// them when it lands; the cached rows may cover less of a wider
+			// window, so this is a first paint rather than a full answer.
+			a.computeUsageView(s)
 			a.loadSettingsUsage()
 		}
 		ui.Spacer(c)
@@ -1429,42 +1779,175 @@ func (a *App) settingsUsage(c *ui.Context) {
 		ui.Text(c, "正在读取用量…").FontSize(11.5).TextColor(t.TextMuted)
 		return
 	}
-	report := buildUsageReport(s.usage, s.usageDays, time.Now())
-	if len(report.Models) == 0 {
+	if s.usageView == nil {
+		a.computeUsageView(s)
+	}
+	view := s.usageView
+	if len(view.all.Models) == 0 {
 		ui.Text(c, "这个时间窗口里还没有用量。").
 			FontSize(11.5).TextColor(t.TextMuted)
 		return
 	}
+	a.usageFilterBar(c, s, view)
+	report := view.shown
+	if len(report.Models) == 0 {
+		ui.Text(c, "当前筛选没有用量。").FontSize(11.5).TextColor(t.TextMuted)
+		return
+	}
 	a.usageKPIs(c, report)
 	a.usageBars(c, report)
+	modelValue := func(share usageShare) float64 { return share.CostUSD }
+	modelText := func(share usageShare) string { return usd(share.CostUSD) }
+	modelNote := "按估算花费"
+	if !report.Costly {
+		modelValue = func(share usageShare) float64 { return float64(share.Calls) }
+		modelText = func(share usageShare) string { return fmt.Sprintf("%d 次", share.Calls) }
+		modelNote = "按调用次数，模型没有价格表"
+	}
 	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
-		modelValue := func(share usageShare) float64 { return share.CostUSD }
-		modelText := func(share usageShare) string { return usd(share.CostUSD) }
-		modelNote := "按估算花费"
-		if !report.Costly {
-			modelValue = func(share usageShare) float64 { return float64(share.Calls) }
-			modelText = func(share usageShare) string { return fmt.Sprintf("%d 次", share.Calls) }
-			modelNote = "按调用次数，模型没有价格表"
-		}
 		models := topShares(rankedShares(report.Models, modelValue), 5)
 		modelValues := make([]float64, len(models))
 		for i, share := range models {
 			modelValues[i] = modelValue(share)
 		}
-		usageDonut(c, "模型占比", modelNote, models, modelValues, modelText)
+		usageDonut(c, "模型占比", modelNote, models, modelValues, modelText, nil,
+			s.usageFilter.models, func(name string) {
+				a.toggleUsageFilter(s, &s.usageFilter.models, name)
+			})
 
-		machines := topShares(rankedShares(report.Machines, func(share usageShare) float64 {
-			return float64(share.tokens())
-		}), 4)
+		providers := topShares(rankedShares(report.Providers, modelValue), 5)
+		providerValues := make([]float64, len(providers))
+		for i, share := range providers {
+			providerValues[i] = modelValue(share)
+		}
+		usageDonut(c, "供应商占比", modelNote, providers, providerValues, modelText,
+			func(share usageShare) string { return providerLabel(share.Name) },
+			s.usageFilter.providers, func(name string) {
+				a.toggleUsageFilter(s, &s.usageFilter.providers, name)
+			})
+	})
+	tokenShare := func(share usageShare) float64 { return float64(share.tokens()) }
+	tokenText := func(share usageShare) string { return tokenCount(share.tokens()) }
+	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
+		projects := topShares(rankedShares(report.Projects, modelValue), 5)
+		projectValues := make([]float64, len(projects))
+		for i, share := range projects {
+			projectValues[i] = modelValue(share)
+		}
+		usageDonut(c, "项目占比", modelNote, projects, projectValues, modelText, nil,
+			s.usageFilter.projects, func(name string) {
+				a.toggleUsageFilter(s, &s.usageFilter.projects, name)
+			})
+
+		machines := topShares(rankedShares(report.Machines, tokenShare), 5)
 		machineValues := make([]float64, len(machines))
 		for i, share := range machines {
-			machineValues[i] = float64(share.tokens())
+			machineValues[i] = tokenShare(share)
 		}
-		usageDonut(c, "机器分布", "按 token 总量", machines, machineValues, func(share usageShare) string {
-			return tokenCount(share.tokens())
-		})
+		usageDonut(c, "机器分布", "按 token 总量", machines, machineValues, tokenText,
+			nil, s.usageFilter.machines, func(name string) {
+				a.toggleUsageFilter(s, &s.usageFilter.machines, name)
+			})
 	})
-	a.usageTable(c, report)
+	a.usageTable(c, report, view.groups)
+}
+
+// usageFilterBar narrows the page by provider, model, project, machine and
+// CLI. Each chip's choices come from the rows the other filters accept, so
+// choosing a provider immediately narrows the models offered beside it.
+func (a *App) usageFilterBar(c *ui.Context, s *settingsState, view *usageView) {
+	t := c.Theme()
+	facets := view.facets
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		a.usageFilterChip(c, s, "usage-provider", "供应商", facets.providers,
+			&s.usageFilter.providers, providerLabel, nil)
+		a.usageFilterChip(c, s, "usage-model", "模型", facets.models, &s.usageFilter.models,
+			func(name string) string { return name },
+			func(share usageShare) string { return providerLabel(share.Provider) })
+		a.usageFilterChip(c, s, "usage-project", "项目", facets.projects, &s.usageFilter.projects,
+			func(name string) string { return name }, nil)
+		a.usageFilterChip(c, s, "usage-machine", "机器", facets.machines, &s.usageFilter.machines,
+			func(name string) string { return name }, nil)
+		a.usageFilterChip(c, s, "usage-engine", "Agent", facets.engines, &s.usageFilter.engines,
+			func(name string) string { return name }, nil)
+		ui.Spacer(c)
+		if !s.usageFilter.empty() {
+			summary := fmt.Sprintf("筛选后 %d 次", view.shown.Total.Calls)
+			if view.shown.Costly {
+				summary += " · " + usd(view.shown.Total.CostUSD)
+			}
+			ui.Text(c, summary).FontSize(10.5).TextColor(t.TextMuted)
+			clear := ui.Text(c, "清空").FontSize(10.5).TextColor(t.TextMuted).
+				Padding(3, 6).Radius(5)
+			if clear.Hovered() {
+				clear.TextColor(t.Text).Background(tint(t.Text, 0.05))
+			}
+			if clear.Clicked() {
+				s.usageFilter = usageFilter{}
+				a.computeUsageView(s)
+				if a.win != nil {
+					a.win.Invalidate()
+				}
+			}
+		}
+	})
+}
+
+// usageFilterChip is one filter's trigger. Its panel stays open while values
+// toggle, so choosing several models is one gesture.
+func (a *App) usageFilterChip(c *ui.Context, s *settingsState, id, title string, options []usageShare,
+	set *map[string]bool, label func(string) string, note func(usageShare) string) {
+	text := title + " · 全部"
+	if len(*set) == 1 {
+		for name := range *set {
+			text = title + " · " + label(name)
+		}
+	} else if len(*set) > 1 {
+		text = fmt.Sprintf("%s · %d 项", title, len(*set))
+	}
+	spec := pickSpec{multi: true, search: len(options) > 8, min: 170, max: 300}
+	choices := make([]pickOption, 0, len(options)+len(*set))
+	listed := make(map[string]bool, len(options))
+	for _, share := range options {
+		listed[share.Name] = true
+		pickNote := fmt.Sprintf("%d 次", share.Calls)
+		if note != nil {
+			if prefix := note(share); prefix != "" {
+				pickNote = prefix + " · " + pickNote
+			}
+		}
+		choices = append(choices, pickOption{
+			label: label(share.Name), value: share.Name, note: pickNote,
+			tip: share.Name, checked: (*set)[share.Name],
+		})
+	}
+	// Another filter can leave a chosen value out of this list. Keep it in the
+	// panel so it can still be found and turned off here.
+	hidden := make([]string, 0, len(*set))
+	for name := range *set {
+		if !listed[name] {
+			hidden = append(hidden, name)
+		}
+	}
+	sort.Strings(hidden)
+	for _, name := range hidden {
+		choices = append(choices, pickOption{
+			label: label(name), value: name, note: "已选", tip: name, checked: true,
+		})
+	}
+	spec.sections = []pickSection{{title: title, options: choices}}
+	if len(*set) > 0 {
+		spec.actions = []pickAction{{label: "清空" + title, run: func() {
+			*set = nil
+			a.computeUsageView(s)
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		}}}
+	}
+	a.pickChip(c, id, text, "筛选"+title, spec, func(value string) {
+		a.toggleUsageFilter(s, set, value)
+	})
 }
 
 // usageKPIs is the summary row: what the window cost, how much it was used
@@ -1604,7 +2087,8 @@ func (a *App) usageBars(c *ui.Context, report usageReport) {
 // whole, and its own number. A track behind the slices keeps the ring
 // readable when a slice is tiny.
 func usageDonut(c *ui.Context, title, note string, shares []usageShare, values []float64,
-	format func(usageShare) string) {
+	format func(usageShare) string, label func(usageShare) string,
+	active map[string]bool, toggle func(string)) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Basis(0).Gap(10).Padding(14).Radius(9).Children(func() {
 		ui.Column(c).Gap(1).Children(func() {
@@ -1625,10 +2109,29 @@ func usageDonut(c *ui.Context, title, note string, shares []usageShare, values [
 			})
 			ui.Column(c).Grow(1).Gap(7).Children(func() {
 				for i, share := range shares {
-					ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+					name := share.Name
+					if label != nil {
+						name = label(share)
+					}
+					row := ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).
+						Padding(1, 3).Radius(5)
+					if active[share.Name] {
+						row.Background(tint(t.Text, 0.06))
+					}
+					// 其他 is a fold of several values, not one that can be
+					// toggled; the legend still shows it without a pointer.
+					if toggle != nil && share.Name != "其他" {
+						if row.Hovered() {
+							row.Background(tint(t.Text, 0.04))
+						}
+						if row.Clicked() {
+							toggle(share.Name)
+						}
+					}
+					row.Children(func() {
 						ui.Box(c).Size(8, 8).Shrink(0).Radius(2).
 							Background(usagePalette[i%len(usagePalette)])
-						ui.Text(c, share.Name).FontSize(10.5).Grow(1).SingleLine().Tooltip(share.Name)
+						ui.Text(c, name).FontSize(10.5).Grow(1).SingleLine().Tooltip(share.Name)
 						ui.Text(c, percentLabel(share.Share)).FontSize(10.5).
 							TextColor(t.TextMuted).Width(46)
 						ui.Text(c, format(share)).FontSize(10.5).FontWeight(600).Width(70)
@@ -1639,11 +2142,11 @@ func usageDonut(c *ui.Context, title, note string, shares []usageShare, values [
 	})
 }
 
-// usageTable is the detail behind the charts: each model on each machine,
-// with its share of the window.
-func (a *App) usageTable(c *ui.Context, report usageReport) {
+// usageTable is the detail behind the charts: each model in each project on
+// each machine by each CLI, with its share of the window. The groups are
+// already filtered and canonicalized by the page's one computation.
+func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup) {
 	t := c.Theme()
-	groups := groupUsage(a.settings.usage)
 	value := func(g usageGroup) float64 { return g.CostUSD }
 	total := report.Total.CostUSD
 	if !report.Costly {
@@ -1655,13 +2158,15 @@ func (a *App) usageTable(c *ui.Context, report usageReport) {
 		ui.Text(c, "模型明细").FontSize(12.5).FontWeight(600).Padding(0, 0, 4, 0)
 		ui.Row(c).FillWidth().Gap(10).Padding(0, 12, 6, 12).Children(func() {
 			ui.Text(c, "模型").FontSize(10).TextColor(t.TextMuted).Grow(1)
-			ui.Text(c, "机器").FontSize(10).TextColor(t.TextMuted).Width(104)
-			ui.Text(c, "调用").FontSize(10).TextColor(t.TextMuted).Width(54)
-			ui.Text(c, "输入").FontSize(10).TextColor(t.TextMuted).Width(60)
-			ui.Text(c, "输出").FontSize(10).TextColor(t.TextMuted).Width(60)
-			ui.Text(c, "缓存").FontSize(10).TextColor(t.TextMuted).Width(60)
-			ui.Text(c, "估算").FontSize(10).TextColor(t.TextMuted).Width(78)
-			ui.Text(c, "占比").FontSize(10).TextColor(t.TextMuted).Width(52)
+			ui.Text(c, "项目").FontSize(10).TextColor(t.TextMuted).Width(100)
+			ui.Text(c, "Agent").FontSize(10).TextColor(t.TextMuted).Width(56)
+			ui.Text(c, "机器").FontSize(10).TextColor(t.TextMuted).Width(92)
+			ui.Text(c, "调用").FontSize(10).TextColor(t.TextMuted).Width(50)
+			ui.Text(c, "输入").FontSize(10).TextColor(t.TextMuted).Width(58)
+			ui.Text(c, "输出").FontSize(10).TextColor(t.TextMuted).Width(58)
+			ui.Text(c, "缓存").FontSize(10).TextColor(t.TextMuted).Width(58)
+			ui.Text(c, "估算").FontSize(10).TextColor(t.TextMuted).Width(76)
+			ui.Text(c, "占比").FontSize(10).TextColor(t.TextMuted).Width(50)
 		})
 		for _, g := range groups {
 			g := g
@@ -1678,15 +2183,22 @@ func (a *App) usageTable(c *ui.Context, report usageReport) {
 				row.Background(tint(t.Text, 0.03))
 			}
 			row.Children(func() {
-				ui.Text(c, g.Model).FontSize(12).Grow(1).SingleLine().Tooltip(g.Model)
-				ui.Text(c, g.Machine).FontSize(11).TextColor(t.TextMuted).Width(104).SingleLine()
-				ui.Text(c, fmt.Sprintf("%d", g.Calls)).FontSize(11).Width(54)
-				ui.Text(c, tokenCount(g.Input)).FontSize(11).TextColor(t.TextMuted).Width(60)
-				ui.Text(c, tokenCount(g.Output)).FontSize(11).TextColor(t.TextMuted).Width(60)
+				tip := g.Model
+				if g.Provider != "" {
+					tip += " · " + providerLabel(g.Provider)
+				}
+				ui.Text(c, g.Model).FontSize(12).Grow(1).SingleLine().Tooltip(tip)
+				ui.Text(c, g.Project).FontSize(11).TextColor(t.TextMuted).Width(100).
+					SingleLine().Tooltip(g.Project)
+				ui.Text(c, g.Engine).FontSize(11).TextColor(t.TextMuted).Width(56).SingleLine()
+				ui.Text(c, g.Machine).FontSize(11).TextColor(t.TextMuted).Width(92).SingleLine()
+				ui.Text(c, fmt.Sprintf("%d", g.Calls)).FontSize(11).Width(50)
+				ui.Text(c, tokenCount(g.Input)).FontSize(11).TextColor(t.TextMuted).Width(58)
+				ui.Text(c, tokenCount(g.Output)).FontSize(11).TextColor(t.TextMuted).Width(58)
 				ui.Text(c, tokenCount(g.CacheRead+g.CacheWrite)).FontSize(11).
-					TextColor(t.TextMuted).Width(60)
-				ui.Text(c, cost).FontSize(11.5).FontWeight(600).Width(78)
-				ui.Text(c, percentLabel(share)).FontSize(11).TextColor(t.TextMuted).Width(52)
+					TextColor(t.TextMuted).Width(58)
+				ui.Text(c, cost).FontSize(11.5).FontWeight(600).Width(76)
+				ui.Text(c, percentLabel(share)).FontSize(11).TextColor(t.TextMuted).Width(50)
 			})
 		}
 	})

@@ -1,0 +1,269 @@
+package view
+
+import (
+	"testing"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/egoist/mygo/ui"
+)
+
+// One SKU reported with a gateway prefix, an effort suffix or a snapshot is
+// one model on the page, and its provider comes from the same price row.
+func TestBuildUsageReportCanonicalizesModels(t *testing.T) {
+	now := time.Now()
+	rows := []model.UsageRow{
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "agy", Model: "claude-sonnet-5-5-high", Calls: 1, Input: 1_000_000},
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "codex", Model: "boss/DeepSeek/deepseek-v4-flash", Calls: 1, Input: 1_000_000},
+		{Time: now.Add(-time.Hour), Machine: "linux", Engine: "pi", Model: "deepseek-v4-flash-20260817", Calls: 1, Output: 1_000_000},
+	}
+	report := buildUsageReport(rows, usageTestStart(now, 7), 7)
+
+	models := map[string]bool{}
+	for _, share := range report.Models {
+		models[share.Name] = true
+	}
+	if !models["claude-sonnet-5.5"] || !models["deepseek-v4-flash"] || len(models) != 2 {
+		t.Fatalf("models = %v, want the two canonical ids", models)
+	}
+	providers := map[string]bool{}
+	for _, share := range report.Providers {
+		providers[share.Name] = true
+	}
+	if !providers["anthropic"] || !providers["deepseek"] || len(providers) != 2 {
+		t.Fatalf("providers = %v, want anthropic and deepseek", providers)
+	}
+	engines := map[string]bool{}
+	for _, share := range report.Engines {
+		engines[share.Name] = true
+	}
+	if !engines["Agy"] || !engines["Codex"] || !engines["Pi"] {
+		t.Fatalf("engines = %v, want the three CLI labels", engines)
+	}
+}
+
+// A filter chosen from the summary catches every spelling that resolves to the
+// same row, and the table groups them under the canonical id.
+func TestUsageFilterMatchesCanonicalIdentity(t *testing.T) {
+	now := time.Now()
+	rows := []model.UsageRow{
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "claude-sonnet-5-5-high", Calls: 2},
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "codex", Model: "boss/DeepSeek/deepseek-v4-flash", Calls: 3},
+		{Time: now.Add(-time.Hour), Machine: "", Engine: "pi", Model: "deepseek-v4-flash", Calls: 4},
+	}
+	s := &settingsState{
+		usage:       rows,
+		usageWindow: spanLast7,
+		usageFilter: usageFilter{models: map[string]bool{"deepseek-v4-flash": true}},
+	}
+	if filtered := s.filteredUsage(); len(filtered) != 2 {
+		t.Fatalf("filtered = %d rows, want both deepseek spellings", len(filtered))
+	}
+
+	app := &App{}
+	app.computeUsageView(s)
+	if got := len(s.usageView.shown.Models); got != 1 {
+		t.Fatalf("shown models = %d, want 1", got)
+	}
+	if s.usageView.shown.Models[0].Name != "deepseek-v4-flash" {
+		t.Fatalf("shown model = %q", s.usageView.shown.Models[0].Name)
+	}
+	if got := len(s.usageView.groups); got != 2 {
+		t.Fatalf("groups = %d, want one per machine", got)
+	}
+	if s.usageView.all.Models[0].Name == "" || len(s.usageView.all.Models) != 2 {
+		t.Fatalf("unfiltered report should keep both models: %+v", s.usageView.all.Models)
+	}
+}
+
+// Filtering by provider selects the canonical vendor, and by machine selects
+// the label the page shows for an unnamed row.
+func TestUsageFilterByProviderAndMachine(t *testing.T) {
+	now := time.Now()
+	rows := []model.UsageRow{
+		{Time: now.Add(-time.Hour), Engine: "claude", Model: "claude-sonnet-5.5", Calls: 1},
+		{Time: now.Add(-time.Hour), Machine: "linux", Engine: "pi", Model: "deepseek-v4-flash", Calls: 1},
+	}
+	s := &settingsState{usage: rows, usageWindow: spanLast7}
+	s.usageFilter = usageFilter{providers: map[string]bool{"anthropic": true}}
+	if filtered := s.filteredUsage(); len(filtered) != 1 || filtered[0].Model != "claude-sonnet-5.5" {
+		t.Fatalf("provider filter kept %+v", filtered)
+	}
+	s.usageFilter = usageFilter{machines: map[string]bool{"本机": true}}
+	if filtered := s.filteredUsage(); len(filtered) != 1 || filtered[0].Machine != "" {
+		t.Fatalf("machine filter kept %+v", filtered)
+	}
+}
+
+// A quick span selects only its own days: yesterday never adds today's rows,
+// and today starts at local midnight.
+func TestUsageSpanBounds(t *testing.T) {
+	now := time.Date(2026, 11, 24, 15, 30, 0, 0, time.Local)
+	start, days := spanToday.bounds(now)
+	if days != 1 || start.Day() != 24 || start.Hour() != 0 {
+		t.Fatalf("today = %v over %d days", start, days)
+	}
+	start, days = spanYesterday.bounds(now)
+	if days != 1 || start.Day() != 23 {
+		t.Fatalf("yesterday = %v over %d days", start, days)
+	}
+	start, days = spanLast3.bounds(now)
+	if days != 3 || start.Day() != 22 {
+		t.Fatalf("last 3 = %v over %d days", start, days)
+	}
+	start, days = spanLast7.bounds(now)
+	if days != 7 || start.Day() != 18 {
+		t.Fatalf("last 7 = %v over %d days", start, days)
+	}
+	start, days = spanLast30.bounds(now)
+	if days != 30 || start.Day() != 26 || start.Month() != time.October {
+		t.Fatalf("last 30 = %v over %d days", start, days)
+	}
+
+	rows := []model.UsageRow{
+		{Time: now.AddDate(0, 0, -1), Model: "gpt-5.5", Calls: 2},
+		{Time: now, Model: "gpt-5.5", Calls: 3},
+	}
+	yStart, yDays := spanYesterday.bounds(now)
+	if report := buildUsageReport(rows, yStart, yDays); report.Total.Calls != 2 {
+		t.Fatalf("yesterday calls = %d, want 2", report.Total.Calls)
+	}
+	tStart, tDays := spanToday.bounds(now)
+	if report := buildUsageReport(rows, tStart, tDays); report.Total.Calls != 3 {
+		t.Fatalf("today calls = %d, want 3", report.Total.Calls)
+	}
+
+	// Rows cached from a wider window must not leak into today's chart,
+	// table or filter choices.
+	s := &settingsState{
+		usage: []model.UsageRow{
+			{Time: now, Model: "gpt-5.5", Calls: 3},
+			{Time: now.AddDate(0, 0, -10), Model: "old-model", Calls: 7},
+		},
+		usageWindow: spanToday,
+	}
+	(&App{}).computeUsageView(s)
+	if s.usageView.shown.Total.Calls != 3 || len(s.usageView.groups) != 1 {
+		t.Fatalf("today view = %+v, want only the 3 calls made today", s.usageView.shown.Total)
+	}
+	for _, share := range s.usageView.facets.models {
+		if share.Name == "old-model" {
+			t.Fatalf("facet choices include a row outside today: %+v", s.usageView.facets.models)
+		}
+	}
+}
+
+// Each chip's choices come from the rows the other filters accept: a provider
+// narrows the models beside it, while the provider list itself stays whole so
+// the choice can be replaced.
+func TestUsageFacetsFollowOtherFilters(t *testing.T) {
+	now := time.Now()
+	rows := []model.UsageRow{
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "claude-sonnet-5.5", Project: "oneAgent", Calls: 2},
+		{Time: now.Add(-time.Hour), Machine: "linux", Engine: "pi", Model: "deepseek-v4-flash", Project: "gateway", Calls: 3},
+	}
+	s := &settingsState{usage: rows, usageWindow: spanLast7}
+	s.usageFilter = usageFilter{providers: map[string]bool{"anthropic": true}}
+	(&App{}).computeUsageView(s)
+
+	names := func(list []usageShare) map[string]bool {
+		out := map[string]bool{}
+		for _, share := range list {
+			out[share.Name] = true
+		}
+		return out
+	}
+	models := names(s.usageView.facets.models)
+	if !models["claude-sonnet-5.5"] || models["deepseek-v4-flash"] || len(models) != 1 {
+		t.Fatalf("model choices = %v, want only the anthropic model", models)
+	}
+	providers := names(s.usageView.facets.providers)
+	if !providers["anthropic"] || !providers["deepseek"] {
+		t.Fatalf("provider choices = %v, want both vendors", providers)
+	}
+	if projects := names(s.usageView.facets.projects); !projects["oneAgent"] || len(projects) != 1 {
+		t.Fatalf("project choices = %v, want only oneAgent", projects)
+	}
+	if machines := names(s.usageView.facets.machines); !machines["mac"] || len(machines) != 1 {
+		t.Fatalf("machine choices = %v, want only mac", machines)
+	}
+	if engines := names(s.usageView.facets.engines); !engines["Claude"] || len(engines) != 1 {
+		t.Fatalf("engine choices = %v, want only Claude", engines)
+	}
+}
+
+// usageTestStart is the first local midnight of a window ending today.
+func usageTestStart(now time.Time, days int) time.Time {
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	return day.AddDate(0, 0, 1-days)
+}
+
+// Usage carries the project of the session that spent it; rows without one
+// stay visible under a single label instead of a blank row.
+func TestUsageFilterByProject(t *testing.T) {
+	now := time.Now()
+	rows := []model.UsageRow{
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "claude-sonnet-5.5", Project: "oneAgent", Calls: 2},
+		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "codex", Model: "gpt-5.5", Calls: 3},
+	}
+	report := buildUsageReport(rows, usageTestStart(now, 7), 7)
+	projects := map[string]bool{}
+	for _, share := range report.Projects {
+		projects[share.Name] = true
+	}
+	if !projects["oneAgent"] || !projects["未归属项目"] || len(projects) != 2 {
+		t.Fatalf("projects = %v, want oneAgent and 未归属项目", projects)
+	}
+	s := &settingsState{
+		usage:       rows,
+		usageWindow: spanLast7,
+		usageFilter: usageFilter{projects: map[string]bool{"oneAgent": true}},
+	}
+	filtered := s.filteredUsage()
+	if len(filtered) != 1 || filtered[0].Project != "oneAgent" {
+		t.Fatalf("project filter kept %+v", filtered)
+	}
+	groups := groupUsage(filtered)
+	if len(groups) != 1 || groups[0].Project != "oneAgent" {
+		t.Fatalf("groups = %+v, want one oneAgent row", groups)
+	}
+}
+
+// The page draws with real rows: the filter chips, the rings and the wider
+// table all have to lay out, with and without an active filter.
+func TestSettingsUsageRendersWithRows(t *testing.T) {
+	now := time.Now()
+	f := newFakeSource(t)
+	f.usageRows = []model.UsageRow{
+		{Time: now.Add(-time.Hour), Machine: "macbook", Engine: "claude", Model: "claude-sonnet-5-5-high", Project: "oneAgent", Calls: 2, Input: 20_000, Output: 3_000},
+		{Time: now.Add(-2 * time.Hour), Machine: "linuxbox", Engine: "codex", Model: "gpt-5.5", Project: "gateway", Calls: 1, Input: 10_000, Output: 1_000},
+		{Time: now.Add(-3 * time.Hour), Machine: "macbook", Engine: "pi", Model: "deepseek-v4-flash", Calls: 4, Input: 40_000, Output: 5_000},
+	}
+	app := New(f)
+	app.openSettings()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.settings != nil && !app.settings.loading && !app.settings.usageLoad &&
+			app.settings.usageView != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for tab, section := range settingsSections {
+		if section.title == "用量" {
+			app.settings.tab = tab
+		}
+	}
+	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
+		t.Fatal("usage tab rendered nil")
+	}
+	app.settings.usageFilter = usageFilter{
+		models:    map[string]bool{"claude-sonnet-5.5": true, "gpt-5.5": true},
+		providers: map[string]bool{"anthropic": true},
+	}
+	app.settings.usageView = nil
+	app.computeUsageView(app.settings)
+	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
+		t.Fatal("filtered usage tab rendered nil")
+	}
+}
