@@ -69,6 +69,13 @@ export function displayableResults(result?: TurnResult) {
   }
 }
 
+// A turn can advertise its entry before any result is ready, so the panel
+// does not pop in only after preparation finishes.
+export function resultPending(result?: TurnResult): boolean {
+  if (result?.review.summary.status === 'pending') return true
+  return [...(result?.images ?? []), ...(result?.artifacts ?? [])].some(asset => asset.status === 'pending')
+}
+
 export interface TurnResultUpdate {
   turn_id: string
   result: TurnResult
@@ -129,6 +136,17 @@ export function reviewStatus(summary: ReviewSummary): string {
     case 'unavailable':
       return summary.reason === 'no_baseline' ? '历史轮次缺少 Git 快照' : '改动暂不可用'
   }
+}
+
+export function assetKind(asset: Pick<ResultAsset, 'name' | 'mime'>): string {
+  const mime = (asset.mime ?? '').split(';')[0].trim().toLowerCase()
+  if (mime.startsWith('image/')) return '图片'
+  if (mime === 'text/html') return 'HTML'
+  if (mime === 'text/markdown') return 'Markdown'
+  if (mime === 'application/json') return 'JSON'
+  if (mime.startsWith('text/')) return '文本'
+  const ext = asset.name.split('.').pop()?.toLowerCase() ?? ''
+  return ext && ext !== asset.name.toLowerCase() ? ext.toUpperCase() : '文件'
 }
 
 export function assetStatus(status?: AssetStatus): string {

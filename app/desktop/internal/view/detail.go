@@ -12,7 +12,6 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -367,15 +366,6 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	}
 
 	column := ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Gap(11)
-	if src, ok := a.src.(resultPublisher); ok && v.detail.Session.Key == a.selected && !v.detail.Session.Remote &&
-		!completionOnly(v.detail.Session) && turnresult.ValidID(t.ID) {
-		key := v.detail.Session.Key
-		column.ContextMenu(func(m *ui.Menu) {
-			if m.Item("发布本轮文件…").Chosen() {
-				a.chooseResultArtifact(key, t.ID, src)
-			}
-		})
-	}
 	column.Children(func() {
 		traced := false
 		for i, b := range t.Blocks {

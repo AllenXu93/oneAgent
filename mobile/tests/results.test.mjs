@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { api } from '../src/lib/api.ts'
-import { base64Size, displayableResults, fileName, imageMime, matchesImagePrompt } from '../src/lib/results.ts'
+import { assetKind, base64Size, displayableResults, fileName, imageMime, matchesImagePrompt, resultPending } from '../src/lib/results.ts'
 import { buildTurns } from '../src/lib/turns.ts'
 
 const ref = { machine: 'remote:mac', engine: 'codex', native_id: 'conversation' }
@@ -76,4 +76,13 @@ test('turn result entry requires an openable diff, image or published file', () 
     images: [missing], artifacts: [] }), { files: 0, images: [], artifacts: [] })
   assert.deepEqual(displayableResults({ review: { summary: { status: 'ready', version: 'v', file_count: 3 } },
     images: [missing, ready], artifacts }), { files: 3, images: [ready], artifacts: [artifacts[1]] })
+})
+
+test('preparing results still advertise the entry and artifacts carry a kind', () => {
+  assert.equal(resultPending({ review: { summary: { status: 'pending' } } }), true)
+  assert.equal(resultPending({ review: { summary: { status: 'ready' } }, artifacts: [{ id: 'a', status: 'pending' }] }), true)
+  assert.equal(resultPending({ review: { summary: { status: 'ready' } }, images: [{ id: 'b', status: 'ready' }] }), false)
+  assert.equal(assetKind({ name: 'report.html', mime: 'text/html' }), 'HTML')
+  assert.equal(assetKind({ name: 'notes.md' }), 'MD')
+  assert.equal(assetKind({ name: 'shot.png', mime: 'image/png' }), '图片')
 })

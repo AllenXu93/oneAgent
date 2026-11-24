@@ -7,7 +7,6 @@ import (
 	"image"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,12 +17,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
-
-type resultPublisher interface {
-	PublishTurnArtifact(context.Context, turnresult.PublishRequest) (turnresult.Asset, error)
-	RevokeTurnArtifact(context.Context, string, string, string) error
-}
 
 type resultThumbnails struct {
 	key    string
@@ -54,8 +49,12 @@ type resultPreview struct {
 	content       *turnresult.Content
 	image         ui.ImageSource
 	text          *editor.State
+	markdown      string
+	format        int
 	truncated     bool
 	fromThumbnail bool
+	renderer      markdown.Options
+	scroll        ui.ScrollState
 }
 
 func (a *App) markdownParts(c *ui.Context, v transcriptView, fallback string, parts []engine.MessagePart, streaming bool) {
@@ -321,6 +320,7 @@ func (a *App) loadResultPreview(p *resultPreview) {
 		}
 		var text *editor.State
 		var truncated bool
+		var rendered string
 		if err == nil && picture == nil && utf8.Valid(content.Data) && bytes.IndexByte(content.Data, 0) < 0 &&
 			(strings.HasPrefix(content.MIME, "text/") || strings.HasPrefix(content.MIME, "application/json")) {
 			const maxPreview = 256 << 10
@@ -331,11 +331,16 @@ func (a *App) loadResultPreview(p *resultPreview) {
 					data = data[:len(data)-1]
 				}
 			}
-			buf := editor.NewBuffer(string(data))
+			body := string(data)
+			buf := editor.NewBuffer(body)
 			if language := editor.LanguageFor(content.Name); language != nil {
 				buf.SetLanguage(language)
 			}
 			text = &editor.State{Buffer: buf, ReadOnly: true, SoftWrap: true, NoScrollPastEnd: true}
+			ext := strings.ToLower(filepath.Ext(content.Name))
+			if strings.HasPrefix(strings.ToLower(content.MIME), "text/markdown") || ext == ".md" || ext == ".markdown" {
+				rendered = body
+			}
 		}
 		a.updateResultPreview(p, func() {
 			p.loading = false
@@ -347,6 +352,8 @@ func (a *App) loadResultPreview(p *resultPreview) {
 				return
 			}
 			p.content, p.text, p.truncated = &content, text, truncated
+			p.markdown = rendered
+			p.format = 0
 			if picture != nil || !p.fromThumbnail {
 				p.image, p.fromThumbnail = picture, false
 			}
@@ -370,6 +377,9 @@ func (a *App) resultPreviewView(c *ui.Context) {
 			Background(t.Surface).Children(func() {
 			ui.Row(c).FillWidth().Padding(10, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, p.name).FontSize(13).Bold().SingleLine().Grow(1).Tooltip(p.name)
+				if p.markdown != "" {
+					ui.Segmented(c, &p.format, "预览", "源码").FontSize(11)
+				}
 				if ui.Button(c, "下载").Disabled(p.content == nil || p.saving).Clicked() {
 					a.saveResultPreview(p)
 				}
@@ -402,6 +412,22 @@ func (a *App) resultPreviewView(c *ui.Context) {
 			case p.text != nil:
 				if p.truncated {
 					ui.Text(c, "预览已截断，可下载完整内容").Padding(6, 14).FontSize(11).TextColor(t.TextMuted)
+				}
+				if p.markdown != "" && p.format == 0 {
+					if p.renderer.Theme == nil {
+						p.renderer = markdown.Options{Theme: a.md.Theme, ShareSelection: true,
+							LoadImage: func(string) (ui.ImageSource, error) { return nil, os.ErrNotExist }}
+					}
+					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&p.scroll).Children(func() {
+						ui.Column(c).FillWidth().Padding(12, 18).Children(func() {
+							markdown.View(c, p.markdown, &p.renderer).FillWidth()
+						})
+					})
+					return
+				}
+				if p.content != nil && strings.HasPrefix(strings.ToLower(p.content.MIME), "text/html") {
+					ui.Text(c, "HTML 报告以源码显示，可下载后用浏览器打开").
+						Padding(6, 14, 0, 14).FontSize(11).TextColor(t.TextMuted)
 				}
 				editor.View(c, p.text).Grow(1).MinHeight(0).FillWidth()
 			case p.loading:
@@ -446,8 +472,6 @@ func (a *App) saveResultPreview(p *resultPreview) {
 
 func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
 	t := c.Theme()
-	src, publisher := a.src.(resultPublisher)
-	canPublish := publisher && a.detail != nil && !a.detail.Session.Remote
 	images, artifacts := readyAssets(p.summary.Images), readyAssets(p.summary.Artifacts)
 	if len(images) > 0 {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
@@ -464,32 +488,21 @@ func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
 			}
 		})
 	}
-	if canPublish || len(artifacts) > 0 || p.assetErr != "" {
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				if len(artifacts) > 0 {
-					ui.Text(c, "已发布产物").FontSize(13).Bold().Grow(1)
-				}
-				if canPublish && ui.Button(c, "发布文件…").Disabled(p.mutating).Clicked() {
-					a.chooseResultArtifact(p.key, p.turn, src)
-				}
-			})
-			if p.assetErr != "" {
-				ui.Text(c, p.assetErr).FontSize(11).TextColor(t.Warning).FillWidth()
-			}
-			for _, asset := range artifacts {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					if ui.Button(c, asset.Name).Grow(1).MinWidth(0).SingleLine().Tooltip(asset.Name).Clicked() {
-						a.openResultPreview(p.key, p.turn, asset.ID, asset.Name, nil)
-					}
-					ui.Text(c, resultFileSize(asset.Size)).FontSize(10).TextColor(t.TextMuted)
-					if canPublish && ui.Button(c, "撤销").Label("撤销 "+asset.Name).Disabled(p.mutating).Clicked() {
-						a.confirmResultArtifact(p, src, asset)
-					}
-				})
-			}
-		})
+	if len(artifacts) == 0 {
+		return
 	}
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Text(c, "已发布产物").FontSize(13).Bold()
+		for _, asset := range artifacts {
+			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, resultArtifactMark(asset)).Size(15, 15).TextColor(t.TextMuted)
+				if ui.Button(c, asset.Name).Grow(1).MinWidth(0).SingleLine().Tooltip(asset.Name).Clicked() {
+					a.openResultPreview(p.key, p.turn, asset.ID, asset.Name, nil)
+				}
+				ui.Text(c, resultArtifactDetail(asset)).FontSize(10).TextColor(t.TextMuted)
+			})
+		}
+	})
 }
 
 func resultFileSize(size int64) string {
@@ -502,113 +515,38 @@ func resultFileSize(size int64) string {
 	return fmt.Sprintf("%d B", size)
 }
 
-func (a *App) chooseResultArtifact(key, turn string, src resultPublisher) {
-	p := a.results.panel
-	ctx := context.Background()
-	if p != nil && p.key == key && p.turn == turn {
-		if p.mutating {
-			return
-		}
-		p.mutating, p.assetErr = true, ""
-		ctx = p.ctx
+func resultArtifactMark(asset turnresult.Asset) *ui.SVG {
+	if strings.HasPrefix(strings.ToLower(asset.MIME), "image/") || isImagePath(asset.Name) {
+		return imageMark
 	}
-	win, cwd := a.win, a.detail.Session.CWD
-	go func() {
-		asset, err := pickResultArtifact(ctx, win, cwd, key, turn, src)
-		a.onMain(func() {
-			if p != nil && p.key == key && p.turn == turn {
-				p.mutating = false
-			}
-			if a.selected != key || ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				if p != nil && a.results.panel == p && p.turn == turn {
-					p.assetErr = resultError(err)
-				} else {
-					a.sendErr = resultError(err)
-				}
-			} else if asset.ID != "" {
-				res := a.results.summaries[turn]
-				if p != nil && a.results.panel == p && p.turn == turn {
-					res = p.summary
-				}
-				if !slices.ContainsFunc(res.Artifacts, func(item turnresult.Asset) bool { return item.ID == asset.ID }) {
-					res.Artifacts = append(slices.Clone(res.Artifacts), asset)
-				}
-				a.applyTurnResults(key, []turnresult.Update{{TurnID: turn, Result: res}})
-				a.receipt = "已发布文件"
-			}
-			if a.win != nil {
-				a.win.Invalidate()
-			}
-		})
-	}()
+	return fileMark
 }
 
-func pickResultArtifact(ctx context.Context, win *mygo.Window, cwd, key, turn string, src resultPublisher) (turnresult.Asset, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent: win, Title: "发布本轮产物", DefaultPath: cwd, ButtonLabel: "选择",
-	})
-	if err != nil || len(paths) != 1 || ctx.Err() != nil {
-		return turnresult.Asset{}, err
+func resultArtifactKind(asset turnresult.Asset) string {
+	mime := strings.ToLower(strings.TrimSpace(strings.Split(asset.MIME, ";")[0]))
+	switch {
+	case strings.HasPrefix(mime, "image/"):
+		return "图片"
+	case mime == "text/html":
+		return "HTML"
+	case mime == "text/markdown":
+		return "Markdown"
+	case mime == "application/json":
+		return "JSON"
+	case strings.HasPrefix(mime, "text/"):
+		return "文本"
 	}
-	choice, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Parent: win, Title: "发布 " + filepath.Base(paths[0]) + "？",
-		Message: "有权查看该会话的设备可以打开或下载这份文件。",
-		Buttons: []string{"发布", "取消"}, DefaultButton: 0, CancelButton: 1,
-	})
-	if err != nil || choice.Button != 0 || ctx.Err() != nil {
-		return turnresult.Asset{}, err
+	if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(asset.Name)), "."); ext != "" {
+		return strings.ToUpper(ext)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return src.PublishTurnArtifact(ctx, turnresult.PublishRequest{Key: key, TurnID: turn, Path: paths[0]})
+	return "文件"
 }
 
-func (a *App) confirmResultArtifact(p *turnResultPanel, src resultPublisher, asset turnresult.Asset) {
-	p.mutating, p.assetErr = true, ""
-	win := a.win
-	go func() {
-		choice, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent: win, Title: "撤销 " + asset.Name + "？",
-			Message: "此会话中的旧入口将失效。",
-			Buttons: []string{"撤销发布", "取消"}, DefaultButton: 1, CancelButton: 1, DestructiveButtons: []int{0},
-		})
-		if choice.Button == 0 && err == nil {
-			a.resultTask(p.ctx, func(ctx context.Context) {
-				err := src.RevokeTurnArtifact(ctx, p.key, p.turn, asset.ID)
-				a.updateResultPanel(p, func() {
-					if err == nil {
-						res := p.summary
-						res.Artifacts = slices.Clone(res.Artifacts)
-						for n, item := range res.Artifacts {
-							if item.ID == asset.ID {
-								res.Artifacts = slices.Delete(res.Artifacts, n, n+1)
-								break
-							}
-						}
-						a.applyTurnResults(p.key, []turnresult.Update{{TurnID: p.turn, Result: res}})
-					}
-					a.finishResultMutation(p, err)
-				})
-			})
-			return
-		}
-		a.updateResultPanel(p, func() {
-			p.mutating = false
-			if err != nil {
-				p.assetErr = resultError(err)
-			}
-		})
-	}()
+func resultArtifactDetail(asset turnresult.Asset) string {
+	parts := []string{resultArtifactKind(asset)}
+	if asset.Size > 0 {
+		parts = append(parts, resultFileSize(asset.Size))
+	}
+	return strings.Join(parts, " · ")
 }
 
-func (a *App) finishResultMutation(p *turnResultPanel, err error) {
-	p.mutating = false
-	if err != nil {
-		p.assetErr = resultError(err)
-		return
-	}
-	a.loadResultSummary(p)
-}

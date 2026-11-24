@@ -163,6 +163,12 @@ var workspaceMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/s
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5"/>
 </svg>`))
 
+// resultsMark heads the in-conversation entry to a turn's outputs.
+var resultsMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M3 8.5 12 13l9-4.5M12 13v8"/>
+</svg>`))
+
 // chevronRightMark and chevronDownMark say whether a group is open. A drawn
 // arrow reads the same in every font, unlike the small triangle characters.
 var chevronRightMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">

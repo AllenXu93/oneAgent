@@ -28,8 +28,17 @@ type resultTestSource struct {
 
 func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request) (turnresult.Reply, error) {
 	f.requests = append(f.requests, req)
+	// Echo the caller's version so a refreshed page reports the same review
+	// generation the panel asked for.
+	version, count := "v1", 2
+	if req.Review.Version != "" {
+		version = req.Review.Version
+	}
+	if version == "v2" {
+		count = 1
+	}
 	res := turnresult.Reply{Review: turnreview.Reply{Summary: turnreview.Summary{
-		Status: turnreview.StatusReady, Scope: turnreview.ScopeTurn, Version: "v1", FileCount: 2,
+		Status: turnreview.StatusReady, Scope: turnreview.ScopeTurn, Version: version, FileCount: count,
 	}}}
 	switch {
 	case req.Review.List && req.Review.Offset == 0:
@@ -85,13 +94,14 @@ func TestTurnResultsRequestsWholeTurnThenFilesThenOnePatch(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	click("本轮结果 · 2 个文件改动")
-	if len(src.requests) != 1 || src.requests[0] != (turnresult.Request{Key: session.Key, TurnID: testResultTurn}) {
+	click("本轮结果")
+	if len(src.requests) < 1 || src.requests[0] != (turnresult.Request{Key: session.Key, TurnID: testResultTurn}) {
 		t.Fatalf("summary request: %+v", src.requests)
 	}
-	click("查看改动")
+	// Opening the panel loads the first page of files with the summary.
 	click("加载更多文件")
-	if len(src.requests) != 3 || !src.requests[1].Review.List || src.requests[2].Review.Offset != 1 {
+	if len(src.requests) != 3 || !src.requests[1].Review.List || src.requests[1].Review.Offset != 0 ||
+		src.requests[2].Review.Offset != 1 {
 		t.Fatalf("file pagination requests: %+v", src.requests)
 	}
 	click("app.go")
@@ -163,7 +173,7 @@ func TestTurnResultsDrawerClosesWithEscapeAtNarrowWidth(t *testing.T) {
 	p := a.results.panel
 	tt := ui.NewTester(a.View, 760, 520)
 	tt.Frame()
-	if _, ok := tt.Find("查看改动"); !ok {
+	if _, ok := tt.Find("app.go"); !ok {
 		t.Fatal("the result drawer did not open in the narrow window")
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -182,7 +192,7 @@ func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.
 	a := New(src)
 	a.openSession(row.Key)
 	tt := ui.NewTester(a.View, 1300, 740)
-	for _, status := range []string{turnreview.StatusEmpty, turnreview.StatusPending, turnreview.StatusUnavailable} {
+	for _, status := range []string{turnreview.StatusEmpty, turnreview.StatusUnavailable} {
 		a.applyTurnResults(row.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
 			Review: turnreview.Reply{Summary: turnreview.Summary{Status: status}},
 			Images: []turnresult.Asset{{ID: "img_missing_image", Status: "missing"}},
@@ -191,6 +201,13 @@ func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.
 		if tt.HasText("本轮结果") || len(src.requests) > 0 {
 			t.Fatalf("non-viewable result %q rendered or made a request", status)
 		}
+	}
+	a.applyTurnResults(row.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
+		Review: turnreview.Reply{Summary: turnreview.Summary{Status: turnreview.StatusPending}},
+	}}})
+	tt.Frame()
+	if !tt.HasText("准备中…") || len(src.requests) > 0 {
+		t.Fatalf("preparing result did not advertise its entry: %q", tt.Texts())
 	}
 	a.openTurnResult(row.Key, testResultTurn, false)
 	p := a.results.panel

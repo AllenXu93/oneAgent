@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { ApiError, api, errorMessage, refOf } from '@/lib/api'
 import { purgeResults, readResult, readReview, saveResult, saveReview } from '@/lib/resultCache'
 import { exportResultFile } from '@/lib/resultFiles'
-import { displayableResults, imageExtension, reviewStatus, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
+import { assetKind, displayableResults, imageExtension, resultPending, reviewStatus, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
 import { mono, useTheme } from '@/lib/theme'
 import { ReportPreview } from './ReportPreview'
 import { InlinePicture, ResultMediaContext, useResultImage, type PictureTarget, type ResultConnection } from './ResultMedia'
@@ -51,17 +51,18 @@ export function TurnResultsEntry({ turnID, result, stamp, canShare }: {
     images.length > 0 && `${images.length} 张图片`,
     artifacts.length > 0 && `${artifacts.length} 个产物`,
   ].filter(Boolean).join(' · ')
+  const detail = hints || (resultPending(summary) ? '准备中…' : '')
   const share = media && canShare && /^[A-Za-z0-9_-]{16,80}$/.test(turnID)
   return (
     <>
-      {(stamp || media && hints || share) ? <View style={styles.entryRow}>
+      {(stamp || media && detail || share) ? <View style={styles.entryRow}>
         {stamp && <Text style={{ color: c.muted, fontSize: 10 }}>{stamp}</Text>}
-        {media && hints ? <Pressable accessibilityRole="button" accessibilityLabel={`查看本轮结果，${hints}`}
+        {media && detail ? <Pressable accessibilityRole="button" accessibilityLabel={`查看本轮结果，${detail}`}
           onPress={() => setPage('home')}
           style={({ pressed }) => [styles.entry, { backgroundColor: pressed ? c.hover : c.canvas, borderColor: c.border }]}>
           <Layers size={13} color={c.muted} strokeWidth={1.8} />
           <Text style={{ color: c.text, fontSize: 12, fontWeight: '600' }}>本轮结果</Text>
-          <Text style={{ color: c.muted, fontSize: 11 }}>{hints}</Text>
+          <Text style={{ color: c.muted, fontSize: 11 }}>{detail}</Text>
           <ChevronRight size={13} color={c.muted} />
         </Pressable> : null}
         {share ? <Pressable accessibilityRole="button" accessibilityLabel="分享本轮"
@@ -171,7 +172,8 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
             <Text style={[styles.label, { color: c.text }]}>发布的文件</Text>
             <View style={[styles.card, { borderColor: c.border }]}>
               {artifacts.map(file => (
-                <MenuRow key={file.id} label={file.name} detail={bytesLabel(file.size)}
+                <MenuRow key={file.id} label={file.name}
+                  detail={[assetKind(file), bytesLabel(file.size)].filter(Boolean).join(' · ')}
                   icon={<FileText size={17} color={c.muted} />}
                   onPress={() => setPage({ kind: 'artifact', file })} />
               ))}

@@ -11,8 +11,6 @@ import (
 type daemonResults interface {
 	TurnResult(context.Context, turnresult.Request) (turnresult.Reply, error)
 	TurnAttachment(context.Context, string, string, bool) (turnresult.Content, error)
-	PublishTurnArtifact(context.Context, turnresult.PublishRequest) (turnresult.Asset, error)
-	RevokeTurnArtifact(context.Context, string, string, string) error
 }
 
 var errResultsUnsupported = errors.New("当前 daemon 不支持本轮结果")
@@ -31,20 +29,4 @@ func (s *Sessions) TurnAttachment(ctx context.Context, key, id string, thumbnail
 		return turnresult.Content{}, errResultsUnsupported
 	}
 	return api.TurnAttachment(ctx, key, id, thumbnail)
-}
-
-func (s *Sessions) PublishTurnArtifact(ctx context.Context, req turnresult.PublishRequest) (turnresult.Asset, error) {
-	api, ok := s.conversations.(daemonResults)
-	if !ok {
-		return turnresult.Asset{}, errResultsUnsupported
-	}
-	return api.PublishTurnArtifact(ctx, req)
-}
-
-func (s *Sessions) RevokeTurnArtifact(ctx context.Context, key, turn, id string) error {
-	api, ok := s.conversations.(daemonResults)
-	if !ok {
-		return errResultsUnsupported
-	}
-	return api.RevokeTurnArtifact(ctx, key, turn, id)
 }
