@@ -24,12 +24,18 @@ import (
 func costCommand(opts *options) *cobra.Command {
 	var remote bool
 	var week, month bool
-	var from, to, engineName string
+	var from, to, engineName, sessionID string
 	cmd := &cobra.Command{
 		Use:   "cost",
 		Short: "token usage and cost by day, week or month",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if sessionID != "" {
+				if week || month || from != "" || to != "" || engineName != "" {
+					return errors.New("--session cannot be combined with --week, --month, --from, --to or --engine")
+				}
+				return costSession(sessionID, remote, opts, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
 			period := store.UsageDay
 			periods := 0
 			for _, on := range []bool{week, month} {
@@ -83,6 +89,7 @@ func costCommand(opts *options) *cobra.Command {
 	flags.StringVar(&from, "from", "", "start date, YYYY-MM-DD (inclusive)")
 	flags.StringVar(&to, "to", "", "end date, YYYY-MM-DD (inclusive)")
 	flags.StringVar(&engineName, "engine", "", "only this CLI's sessions")
+	flags.StringVar(&sessionID, "session", "", "one session's whole cost: engine:native_id, or a managed ID")
 	return cmd
 }
 
@@ -163,17 +170,7 @@ func printUsageReport(rows []store.UsageRow, period store.UsagePeriod, opts *opt
 		line.Output += row.Output
 		line.CacheRead += row.CacheRead
 		line.CacheWrite += row.CacheWrite
-		// The row is a sum of calls, so the per-call long-context test cannot
-		// run here; the store already split the calls that crossed the tier.
-		rates, ok := pricing.RatesAt(row.Model, row.Time)
-		if ok && row.LongContext {
-			if tiered, hasTier := pricing.LongContextRates(row.Model, row.Time); hasTier {
-				rates = tiered
-			}
-		}
-		if ok {
-			cost := rates.Cost(engine.TokenUsage{Model: row.Model, Input: row.Input, Output: row.Output,
-				CacheRead: row.CacheRead, CacheWrite: row.CacheWrite})
+		if cost, ok := rowCost(row); ok {
 			line.CostUSD += cost
 			totalCost += cost
 		} else if !seen[row.Model] {
@@ -227,6 +224,172 @@ func printUsageReport(rows []store.UsageRow, period store.UsagePeriod, opts *opt
 	header = append(header, "MODEL", "CALLS", "IN", "OUT", "CACHE", "COST")
 	printTable(stdout, header, table)
 	footer := fmt.Sprintf("-- total ~$%.4g", totalCost)
+	if len(unpriced) > 0 {
+		footer += "; unpriced: " + joinComma(unpriced)
+	}
+	fmt.Fprintln(stdout, footer)
+	return nil
+}
+
+// rowCost is what one hourly usage row costs at the rate in force then. The row
+// is a sum of calls, so the per-call long-context test cannot run here; the
+// store already split the calls that crossed the tier. False means no rate row
+// knows the model.
+func rowCost(row store.UsageRow) (float64, bool) {
+	rates, ok := pricing.RatesAt(row.Model, row.Time)
+	if !ok {
+		return 0, false
+	}
+	if row.LongContext {
+		if tiered, hasTier := pricing.LongContextRates(row.Model, row.Time); hasTier {
+			rates = tiered
+		}
+	}
+	return rates.Cost(engine.TokenUsage{Model: row.Model, Input: row.Input, Output: row.Output,
+		CacheRead: row.CacheRead, CacheWrite: row.CacheWrite}), true
+}
+
+// sessionUsageRow is one model's line in a session's cost summary; the session
+// is fixed, so no period or machine is folded in.
+type sessionUsageRow struct {
+	Model      string  `json:"model"`
+	Calls      int64   `json:"calls"`
+	Input      int64   `json:"input"`
+	Output     int64   `json:"output"`
+	CacheRead  int64   `json:"cache_read"`
+	CacheWrite int64   `json:"cache_write"`
+	CostUSD    float64 `json:"cost_usd"`
+}
+
+// sessionUsageReport is the --json output of cost --session.
+type sessionUsageReport struct {
+	Session  string            `json:"session"`
+	Models   []sessionUsageRow `json:"models"`
+	CostUSD  float64           `json:"cost_usd"`
+	Unpriced []string          `json:"unpriced"`
+}
+
+// costSession reports the whole cost of one session and the pieces stored under
+// it, so a subagent's or a usage sidecar's calls are included.
+func costSession(id string, remote bool, opts *options, stdout, stderr io.Writer) error {
+	ctx := context.Background()
+	query := store.UsageOptions{Children: true}
+	name := id
+	if remote {
+		ref, err := store.ParseRef(id)
+		if err != nil {
+			return err
+		}
+		query.Machine, query.Engine, query.Session = ref.Machine, ref.Engine, ref.NativeID
+		return withStore(opts, func(ctx context.Context, db store.Store) error {
+			usage, ok := db.(store.UsageQuerier)
+			if !ok {
+				return errors.New("this store cannot report usage")
+			}
+			return printSessionCost(ctx, name, query, usage, opts, stdout)
+		})
+	}
+	ref, err := resolveLocalSession(ctx, opts, id)
+	if err != nil {
+		return err
+	}
+	query.Engine, query.Session = ref.Engine, ref.NativeID
+	name = ref.Engine + ":" + ref.NativeID
+	_, db, err := openLocal(opts, stderr)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return printSessionCost(ctx, name, query, db, opts, stdout)
+}
+
+// resolveLocalSession names the collected session behind an ID: a collected one
+// is already engine:native_id, and a managed one records its native ID.
+func resolveLocalSession(ctx context.Context, opts *options, id string) (store.Ref, error) {
+	if store.IsLocalRef(id) {
+		ref, err := store.ParseLocalRef(id)
+		if err != nil {
+			return store.Ref{}, fmt.Errorf("%w (pass --remote for machine:engine:native_id)", err)
+		}
+		return ref, nil
+	}
+	manager, err := newManager(opts, false)
+	if err != nil {
+		return store.Ref{}, err
+	}
+	found, err := manager.Get(ctx, id)
+	if err != nil {
+		return store.Ref{}, err
+	}
+	if found.NativeID == "" {
+		return store.Ref{}, fmt.Errorf("session %s has no native session yet", id)
+	}
+	return store.Ref{Engine: found.Engine, NativeID: found.NativeID}, nil
+}
+
+func printSessionCost(ctx context.Context, name string, query store.UsageOptions, usage store.UsageQuerier, opts *options, stdout io.Writer) error {
+	rows, err := usage.Usage(ctx, query)
+	if err != nil {
+		return err
+	}
+	return printSessionCostReport(name, rows, opts, stdout)
+}
+
+// printSessionCostReport sums a session's hourly rows into one line per model,
+// prices each hour with its own rate, and names any model no rate row knows.
+func printSessionCostReport(session string, rows []store.UsageRow, opts *options, stdout io.Writer) error {
+	byModel := map[string]*sessionUsageRow{}
+	var totalCost float64
+	var unpriced []string
+	seen := map[string]bool{}
+	for _, row := range rows {
+		line := byModel[row.Model]
+		if line == nil {
+			line = &sessionUsageRow{Model: row.Model}
+			byModel[row.Model] = line
+		}
+		line.Calls += row.Calls
+		line.Input += row.Input
+		line.Output += row.Output
+		line.CacheRead += row.CacheRead
+		line.CacheWrite += row.CacheWrite
+		if cost, ok := rowCost(row); ok {
+			line.CostUSD += cost
+			totalCost += cost
+		} else if !seen[row.Model] {
+			seen[row.Model] = true
+			unpriced = append(unpriced, row.Model)
+		}
+	}
+	sort.Strings(unpriced)
+	models := make([]sessionUsageRow, 0, len(byModel))
+	for _, line := range byModel {
+		models = append(models, *line)
+	}
+	sort.SliceStable(models, func(i, j int) bool {
+		if models[i].CostUSD != models[j].CostUSD {
+			return models[i].CostUSD > models[j].CostUSD
+		}
+		return models[i].Model < models[j].Model
+	})
+	if opts.json {
+		return output(sessionUsageReport{Session: session, Models: models, CostUSD: totalCost, Unpriced: unpriced}, opts, stdout)
+	}
+	if len(rows) == 0 {
+		fmt.Fprintf(stdout, "-- no usage recorded for %s\n", session)
+		return nil
+	}
+	table := [][]string{}
+	for _, row := range models {
+		cost := "-"
+		if row.CostUSD > 0 || priced(row.Model) {
+			cost = fmt.Sprintf("$%.4g", row.CostUSD)
+		}
+		table = append(table, []string{row.Model, fmt.Sprintf("%d", row.Calls),
+			tokenCount(row.Input), tokenCount(row.Output), tokenCount(row.CacheRead + row.CacheWrite), cost})
+	}
+	printTable(stdout, []string{"MODEL", "CALLS", "IN", "OUT", "CACHE", "COST"}, table)
+	footer := fmt.Sprintf("-- %s total ~$%.4g", session, totalCost)
 	if len(unpriced) > 0 {
 		footer += "; unpriced: " + joinComma(unpriced)
 	}

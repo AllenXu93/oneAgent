@@ -30,6 +30,13 @@ func TestPriceForModel(t *testing.T) {
 		{"gpt-6.1-terra", "gpt-6.1-terra"},
 		{"gemini-3-pro-preview", "gemini-3-pro"},
 		{"gemini-2.5-flash-image", "gemini-2.5-flash"},
+		{"gemini-3.8-flash", "gemini-3.8-flash"},
+		{"gemini-3.8-flash-high", "gemini-3.8-flash"},
+		{"gemini-3.8-flash-n", "gemini-3.8-flash"},
+		// The table has no GLM row yet, so a gateway's GLM alias stays unpriced
+		// instead of being guessed at another model's price.
+		{"glm-5.2", ""},
+		{"muses/glm-5.2", ""},
 		{"litellm-demo-example/router-a/deepseek-flash[1m]", "deepseek-v4-flash"},
 		{"gpt-6.1-sol", "gpt-6.1-sol"},
 		{"magpie/codex/gpt-6.2-sol", "gpt-6.2-sol"},

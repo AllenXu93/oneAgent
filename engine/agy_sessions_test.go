@@ -2,10 +2,12 @@ package engine
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // agy names a conversation in its summaries database, not in the transcript.
@@ -252,4 +254,125 @@ func TestAgyTranscriptRecordsModelAndUsage(t *testing.T) {
 	if usage.UsageID != "step-2" {
 		t.Fatalf("usage id = %q", usage.UsageID)
 	}
+}
+
+// agy keeps token counts in protobuf blobs in the conversation database, not in
+// the transcript. Each model step becomes one usage line for the collector.
+func TestAgyUsageComesFromTheConversationDatabase(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "brain"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(root, "brain", "conv1", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "history.jsonl"),
+		[]byte(`{"conversationId":"conv1","workspace":"/work"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(root, "conversations", "conv1.db")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE steps (idx integer, step_type integer, metadata blob)`,
+		`CREATE TABLE gen_metadata (idx integer, data blob)`,
+	} {
+		if _, err = db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := agyPBMessage(1, append(agyPBUint(1, 1700000000), agyPBUint(2, 500)...))
+	usage := append(agyPBUint(2, 100), agyPBUint(3, 20)...)
+	usage = append(usage, agyPBUint(5, 5)...)
+	usage = append(usage, agyPBBytes(11, []byte("call-1"))...)
+	step = append(step, agyPBMessage(9, usage)...)
+	if _, err = db.Exec(`INSERT INTO steps VALUES (1, 15, ?)`, step); err != nil {
+		t.Fatal(err)
+	}
+	// A tool step and a model step with no usage are not calls.
+	if _, err = db.Exec(`INSERT INTO steps VALUES (2, 132, ?)`, []byte{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO steps VALUES (3, 15, ?)`, []byte{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO gen_metadata VALUES (0, ?)`, agyPBMessage(1, agyPBBytes(19, []byte("gemini-3.8-flash")))); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := (agySessions{}).Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usageFile *SessionFile
+	for i := range files {
+		if files[i].NativeID == "conv1/usage" {
+			usageFile = &files[i]
+		}
+	}
+	if usageFile == nil || usageFile.Parent != "conv1" || usageFile.CWD != "/work" || !usageFile.Compressed {
+		t.Fatalf("files = %+v", files)
+	}
+
+	data, err := agyUsageLines(usageFile.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" || strings.Count(text, "\n") != 0 {
+		t.Fatalf("usage lines = %q", text)
+	}
+	var line agyUsageLine
+	if err = json.Unmarshal([]byte(text), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line.Source != "USAGE" || line.UsageID != "call-1" || line.Usage == nil {
+		t.Fatalf("line = %+v", line)
+	}
+	want := TokenUsage{Model: "gemini-3.8-flash", Input: 100, Output: 20, CacheRead: 5}
+	if *line.Usage != want || line.CreatedAt != "2023-11-14T22:13:20.0000005Z" {
+		t.Fatalf("line = %+v, at = %s", line.Usage, line.CreatedAt)
+	}
+
+	var meta SessionMeta
+	events, at := (agySessions{}).ParseLine([]byte(text), &meta)
+	if len(events) != 1 || events[0].Type != TypeUsage || events[0].Usage == nil || *events[0].Usage != want || events[0].UsageID != "call-1" {
+		t.Fatalf("events = %+v", events)
+	}
+	if !at.Equal(time.Unix(1700000000, 500).UTC()) || meta.Model != "gemini-3.8-flash" {
+		t.Fatalf("at = %v, meta = %+v", at, meta)
+	}
+}
+
+func agyPBMessage(field int, data []byte) []byte {
+	out := append(agyPBVarint(uint64(field<<3|2)), agyPBVarint(uint64(len(data)))...)
+	return append(out, data...)
+}
+
+func agyPBBytes(field int, data []byte) []byte { return agyPBMessage(field, data) }
+
+func agyPBUint(field int, value uint64) []byte {
+	return append(agyPBVarint(uint64(field<<3)), agyPBVarint(value)...)
+}
+
+func agyPBVarint(value uint64) []byte {
+	var out []byte
+	for value >= 0x80 {
+		out = append(out, byte(value)|0x80)
+		value >>= 7
+	}
+	return append(out, byte(value))
 }

@@ -334,6 +334,7 @@ fmt.Println("~$", totals.CostUSD, "unpriced:", totals.Unpriced)
 - 改价和峰谷时段在 `pricing.Bands(id)` 里：每条 band 带生效日期区间或 UTC 时刻窗口，`pricing.RatesAt(id, at)` 取某次调用实际适用的费率（没有 band 覆盖时退回静态行），`pricing.CostAt(usage, at)` 按调用时间计价。`pricing.Sum(events)` 也逐条事件按它自己的时间计价。
 - OpenAI 的长上下文档：单次调用的 prompt（输入加缓存）超过 272,000 token 时整次请求重定价（输入和缓存 2×、输出 1.5×），`pricing.LongContextRates(id, at)` 给出这档费率；`CostAt` 按调用自身的 token 数自动套用。聚合报表由存储层把跨档的调用分到 `store.UsageRow.LongContext` 行，再由调用方用 `RatesAt`/`LongContextRates` 分别计价。
 - 估价只含 token 单价（input / cache read / cache write / output 四个口径分开计），不含厂商的计费策略（优先级档、长上下文加阶、订阅窗口）；没有价格行的模型出现在 `Unpriced`，tokens 照算、不猜价。
+- 采集侧把每个 CLI 的调用用量挂到事件上：Claude 在 assistant 行（按 `message.id` 去重）、Codex 在 `token_count` 事件、pi 在 assistant message 的 `usage`（`responseId` 作 `usage_id`）；agy 的 transcript 没有 token 数，驱动把 `conversations/*.db` 的 protobuf step 渲染成挂在原 session 下的隐藏 usage 源（`NativeID=<session>/usage`，`Parent` 指向原 session），采集器对带 `Parent` 的源即使宿主目录未知也会保存事件。
 
 按时间维度聚合不用读事件：实现了 `store.UsageQuerier` 的库（本地库和 Postgres 都实现）提供 `Usage(ctx, store.UsageOptions{From: ..., To: ..., Engine: ...})`，返回按 **UTC 小时**和模型汇总好的 `store.UsageRow`（token 列已经是 SQL 聚合结果）——小时粒度是为了让按日期改价和峰谷价能落到正确的调用上；调用方再用 `pricing.CostAt` 逐行计价，最后按本地时区折成日/周/月——`oneagent cost` 命令就是这么做的。同一个 `usage_id`（Claude 的 `message.id`）在 fork/resume 复制出的多个文件里出现时只计一次。
 

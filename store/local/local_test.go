@@ -505,6 +505,43 @@ func TestUsageSplitsGrokLongContextAt200k(t *testing.T) {
 	}
 }
 
+// Usage of one session can be read alone, and Children adds the pieces stored
+// under it, such as subagent transcripts and a usage sidecar.
+func TestUsageFiltersBySession(t *testing.T) {
+	s := open(t)
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	usage := func(input int64) store.Event {
+		return store.Event{Event: engine.Event{Type: engine.TypeUsage, Time: at,
+			Usage: &engine.TokenUsage{Model: "m", Input: input}}}
+	}
+	commit := func(key Key, parent string, offset int64, event store.Event) {
+		event.Offset = offset
+		if err := s.Commit(ctx, key, Step{Path: "/f", Offset: offset, Updated: at, Size: 10, ModTime: at,
+			Complete: true, Meta: engine.SessionMeta{CWD: "/w"}, Parent: parent, Events: []store.Event{event}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(Key{Engine: "claude", NativeID: "a"}, "", 0, usage(10))
+	commit(Key{Engine: "claude", NativeID: "a/sub"}, "a", 0, usage(20))
+	commit(Key{Engine: "claude", NativeID: "b"}, "", 0, usage(40))
+	commit(Key{Engine: "agy", NativeID: "a"}, "", 0, usage(80))
+
+	rows, err := s.Usage(ctx, store.UsageOptions{Engine: "claude", Session: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Input != 10 || rows[0].Calls != 1 {
+		t.Fatalf("one session = %+v, want only its own call", rows)
+	}
+	rows, err = s.Usage(ctx, store.UsageOptions{Engine: "claude", Session: "a", Children: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Input != 30 || rows[0].Calls != 2 {
+		t.Fatalf("with children = %+v, want the session and its piece", rows)
+	}
+}
+
 // A resumed or forked session copies earlier calls into its own file with the
 // same usage id. Each call must be charged once, while events without an id are
 // all real calls.

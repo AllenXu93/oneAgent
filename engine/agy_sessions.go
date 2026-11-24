@@ -2,8 +2,11 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,7 +35,8 @@ func (agySessions) DefaultRoot() string {
 func (agySessions) Discover(root string) ([]SessionFile, error) {
 	entries, err := os.ReadDir(filepath.Join(root, "brain"))
 	if err != nil {
-		return nil, nil
+		// A conversation database may outlive the transcript's directory.
+		entries = nil
 	}
 	var files []SessionFile
 	for _, entry := range entries {
@@ -42,6 +46,21 @@ func (agySessions) Discover(root string) ([]SessionFile, error) {
 		}
 		files = append(files, SessionFile{NativeID: entry.Name(), Path: path})
 	}
+	// Newer transcripts carry each model row's tokens, but older sessions kept
+	// them only in the conversation database, whose protobuf steps are the only
+	// record of what a call cost. A separate usage source holds them so the
+	// transcript's byte offsets stay put.
+	if dbs, err := filepath.Glob(filepath.Join(root, "conversations", "*.db")); err == nil {
+		for _, path := range dbs {
+			id := strings.TrimSuffix(filepath.Base(path), ".db")
+			if id == "" {
+				continue
+			}
+			files = append(files, SessionFile{
+				NativeID: id + "/usage", Path: path, Parent: id, Compressed: true,
+			})
+		}
+	}
 	agySessions{}.RefreshMetadata(root, files)
 	return files, nil
 }
@@ -50,11 +69,208 @@ func (agySessions) RefreshMetadata(root string, files []SessionFile) {
 	summaries := agySummaries(root)
 	workspaces := agyWorkspaces(root, summaries)
 	for i := range files {
+		if parent := files[i].Parent; parent != "" {
+			// A usage sidecar belongs to its conversation's workspace.
+			files[i].CWD = workspaces[parent]
+			continue
+		}
 		id := files[i].NativeID
 		files[i].CWD = workspaces[id]
 		files[i].Title = summaries[id].title
 		files[i].State = summaries[id].state
 	}
+}
+
+// Open reads a transcript, or renders a conversation database's model calls as
+// one synthetic line each. The lines follow step order and only append as agy
+// records calls, so an offset read later still lands on the same call.
+func (agySessions) Open(path string) (io.ReadCloser, error) {
+	if !strings.HasSuffix(path, ".db") {
+		return os.Open(path)
+	}
+	data, err := agyUsageLines(path)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// agyUsageLine is one synthetic usage line. Source names the shape so the
+// transcript parser can tell it from agy's own rows.
+type agyUsageLine struct {
+	Source    string      `json:"source"`
+	CreatedAt string      `json:"created_at"`
+	Usage     *TokenUsage `json:"usage"`
+	UsageID   string      `json:"usage_id"`
+}
+
+// agyUsageLines reads the conversation database's model steps. agy writes them as
+// protobuf blobs; the token counts are field 9 of a step (2 input, 3 output,
+// 5 cache read) and the call id is field 11 of that record. The model a session
+// used is field 19 inside a generation record in gen_metadata.
+func agyUsageLines(path string) ([]byte, error) {
+	db, err := openEngineDB(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	model := agyUsageModel(db)
+	rows, err := db.Query(`SELECT metadata FROM steps WHERE step_type = 15 ORDER BY idx`)
+	if err != nil {
+		// A database from before agy recorded model steps has nothing to add.
+		return nil, nil
+	}
+	defer rows.Close()
+	var out bytes.Buffer
+	for rows.Next() {
+		var meta []byte
+		if rows.Scan(&meta) != nil {
+			continue
+		}
+		at, usage, id := agyStepUsage(meta)
+		if usage == nil || (usage.Input == 0 && usage.Output == 0 && usage.CacheRead == 0) {
+			continue
+		}
+		usage.Model = model
+		line, err := json.Marshal(agyUsageLine{Source: "USAGE", CreatedAt: at.Format(time.RFC3339Nano), Usage: usage, UsageID: id})
+		if err != nil {
+			continue
+		}
+		out.Write(line)
+		out.WriteByte('\n')
+	}
+	return out.Bytes(), nil
+}
+
+// agyUsageModel takes the model id from the generation records. agy stores one
+// model per conversation, so the first record that names one is the session's.
+func agyUsageModel(db *sql.DB) string {
+	rows, err := db.Query(`SELECT data FROM gen_metadata`)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data []byte
+		if rows.Scan(&data) != nil {
+			continue
+		}
+		for _, generation := range agyProtoFields(data) {
+			if generation.num != 1 {
+				continue
+			}
+			for _, field := range agyProtoFields(generation.data) {
+				if field.num == 19 && len(field.data) > 0 {
+					return string(field.data)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// agyStepUsage takes a model step's time and tokens. Field 1 is the step's time
+// {seconds, nanos}; field 9 is its usage record.
+func agyStepUsage(meta []byte) (time.Time, *TokenUsage, string) {
+	var at time.Time
+	var usage *TokenUsage
+	var id string
+	for _, field := range agyProtoFields(meta) {
+		switch field.num {
+		case 1:
+			var sec, nano int64
+			for _, part := range agyProtoFields(field.data) {
+				switch part.num {
+				case 1:
+					sec = int64(part.val)
+				case 2:
+					nano = int64(part.val)
+				}
+			}
+			if sec > 0 {
+				at = time.Unix(sec, nano).UTC()
+			}
+		case 9:
+			u := &TokenUsage{}
+			for _, part := range agyProtoFields(field.data) {
+				switch part.num {
+				case 2:
+					u.Input = int64(part.val)
+				case 3:
+					u.Output = int64(part.val)
+				case 5:
+					u.CacheRead = int64(part.val)
+				case 11:
+					id = string(part.data)
+				}
+			}
+			usage = u
+		}
+	}
+	return at, usage, id
+}
+
+// agyProtoField is one field of a schemaless protobuf message.
+type agyProtoField struct {
+	num  int
+	wire int
+	val  uint64
+	data []byte
+}
+
+// agyProtoFields walks a protobuf message without its schema. Groups are not
+// used by agy's records, so a group ends the walk.
+func agyProtoFields(buf []byte) []agyProtoField {
+	var out []agyProtoField
+	for len(buf) > 0 {
+		tag, n := agyProtoVarint(buf)
+		if n == 0 {
+			return out
+		}
+		buf = buf[n:]
+		field := agyProtoField{num: int(tag >> 3), wire: int(tag & 7)}
+		switch field.wire {
+		case 0:
+			val, n := agyProtoVarint(buf)
+			if n == 0 {
+				return out
+			}
+			field.val, buf = val, buf[n:]
+		case 1:
+			if len(buf) < 8 {
+				return out
+			}
+			buf = buf[8:]
+		case 2:
+			size, n := agyProtoVarint(buf)
+			if n == 0 || size > uint64(len(buf)-n) {
+				return out
+			}
+			buf = buf[n:]
+			field.data, buf = buf[:size], buf[size:]
+		case 5:
+			if len(buf) < 4 {
+				return out
+			}
+			buf = buf[4:]
+		default:
+			return out
+		}
+		out = append(out, field)
+	}
+	return out
+}
+
+func agyProtoVarint(buf []byte) (uint64, int) {
+	var val uint64
+	for i := 0; i < len(buf) && i < 10; i++ {
+		b := buf[i]
+		val |= uint64(b&0x7f) << (7 * i)
+		if b < 0x80 {
+			return val, i + 1
+		}
+	}
+	return 0, 0
 }
 
 // agySummary is what agy's summaries database says about a conversation: the name it
@@ -186,6 +402,8 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		CacheRead    int64           `json:"cache_read_tokens"`
 		Content      json.RawMessage `json:"content"`
 		Thinking     json.RawMessage `json:"thinking"`
+		Usage        *TokenUsage     `json:"usage"`
+		UsageID      string          `json:"usage_id"`
 		ToolCalls    []struct {
 			Name string          `json:"name"`
 			Args json.RawMessage `json:"args"`
@@ -195,6 +413,12 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		return nil, time.Time{}
 	}
 	at := parseTime(row.CreatedAt)
+	if row.Source == "USAGE" && row.Usage != nil {
+		if row.Usage.Model != "" {
+			meta.Model = row.Usage.Model
+		}
+		return []Event{{Type: TypeUsage, Usage: row.Usage, UsageID: row.UsageID}}, at
+	}
 	content := flexibleText(row.Content)
 	var events []Event
 	switch row.Source {

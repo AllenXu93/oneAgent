@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"encoding/json"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,6 +84,48 @@ func TestPrintUsageReportLongContext(t *testing.T) {
 	}
 }
 
+// A session's report folds its hours into one line per model and prices each
+// hour with its own rate, long-context rows at the tier rate.
+func TestPrintSessionCostReport(t *testing.T) {
+	at := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	rows := []store.UsageRow{
+		{Time: at, Model: "gpt-5.5", Calls: 2, Input: 300_000, Output: 1_000_000},
+		{Time: at, Model: "gpt-5.5", Calls: 1, Input: 300_000, Output: 1_000_000, LongContext: true},
+		{Time: at, Model: "mystery", Calls: 1, Input: 100},
+	}
+	var out strings.Builder
+	if err := printSessionCostReport("codex:x", rows, &options{}, &out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	// gpt-5.5 base: .3*5 + 1*30 = 31.5; tier: .3*10 + 1*45 = 48, folded to 79.5.
+	for _, want := range []string{"MODEL", "CALLS", "gpt-5.5", "$79.5", "mystery",
+		"-- codex:x total ~$79.5; unpriced: mystery"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("report misses %q:\n%s", want, text)
+		}
+	}
+	var buf strings.Builder
+	if err := printSessionCostReport("codex:x", rows, &options{json: true}, &buf); err != nil {
+		t.Fatal(err)
+	}
+	var got sessionUsageReport
+	if err := json.Unmarshal([]byte(buf.String()), &got); err != nil {
+		t.Fatalf("json %q: %v", buf.String(), err)
+	}
+	if got.Session != "codex:x" || len(got.Models) != 2 || math.Abs(got.CostUSD-79.5) > 1e-9 ||
+		len(got.Unpriced) != 1 || got.Unpriced[0] != "mystery" {
+		t.Fatalf("json = %+v", got)
+	}
+	empty := strings.Builder{}
+	if err := printSessionCostReport("claude:none", nil, &options{}, &empty); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(empty.String(), "-- no usage recorded for claude:none") {
+		t.Fatalf("empty report = %q", empty.String())
+	}
+}
+
 func TestParseUsageBounds(t *testing.T) {
 	bounds, err := parseUsageBounds("2026-11-01", "2026-11-07")
 	if err != nil {
@@ -120,5 +164,9 @@ func TestCostCommandEmpty(t *testing.T) {
 	_, code = h.main("cost", "--state-dir", h.state, "--week", "--month")
 	if code == 0 {
 		t.Fatal("passing both --week and --month should fail")
+	}
+
+	if out, code := h.main("cost", "--state-dir", h.state, "--session", "claude:x", "--week"); code == 0 {
+		t.Fatalf("--session with --week should fail:\n%s", out)
 	}
 }

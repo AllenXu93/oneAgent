@@ -962,6 +962,20 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		args = append(args, opts.Engine)
 		query += ` AND e.engine = $` + itoa(len(args))
 	}
+	if opts.Machine != "" {
+		args = append(args, opts.Machine)
+		query += ` AND e.machine = $` + itoa(len(args))
+	}
+	if opts.Session != "" {
+		args = append(args, opts.Session)
+		slot := `$` + itoa(len(args))
+		if opts.Children {
+			query += ` AND (e.native_id = ` + slot + ` OR e.native_id IN (SELECT c.native_id FROM sessions c
+				WHERE c.machine = e.machine AND c.engine = e.engine AND c.parent = ` + slot + `))`
+		} else {
+			query += ` AND e.native_id = ` + slot
+		}
+	}
 	query += ` GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1`
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

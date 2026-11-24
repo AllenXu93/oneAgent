@@ -88,6 +88,15 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 		Level        string          `json:"thinkingLevel"`
 		StopReason   string          `json:"stopReason"`
 		ErrorMessage string          `json:"errorMessage"`
+		// ResponseID names the API call behind Usage. It is unique across pi's
+		// session files, so a copied file's line counts once.
+		ResponseID string `json:"responseId"`
+		Usage      *struct {
+			Input      int64 `json:"input"`
+			Output     int64 `json:"output"`
+			CacheRead  int64 `json:"cacheRead"`
+			CacheWrite int64 `json:"cacheWrite"`
+		} `json:"usage"`
 	}
 	if json.Unmarshal(row.Message, &m) != nil {
 		return nil, at
@@ -125,6 +134,22 @@ func (piSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time)
 		}
 		if m.StopReason == "error" && m.ErrorMessage != "" {
 			events = append(events, Event{Type: TypeError, Text: m.ErrorMessage})
+		}
+		if u := m.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) {
+			// The model is the id the call reported, which can carry a gateway
+			// namespace; meta.Model adds the provider and is only the fallback.
+			model := m.Model
+			if model == "" {
+				model = meta.Model
+			}
+			usage := TokenUsage{Model: model, Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+			if len(events) > 0 {
+				events[0].Usage = &usage
+				events[0].UsageID = m.ResponseID
+			} else {
+				// A call that produced no content of its own still cost tokens.
+				events = append(events, Event{Type: TypeUsage, Usage: &usage, UsageID: m.ResponseID})
+			}
 		}
 		return events, at
 	case "toolResult":

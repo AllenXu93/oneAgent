@@ -193,8 +193,9 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 			previous = offset
 		}
 		switch {
-		case meta.CWD == "":
-			// Do not expose a file before knowing whether its directory is excluded.
+		case meta.CWD == "" && source.Parent == "":
+			// The directory is unknown, and it may be an excluded one, so nothing is
+			// stored yet. Note the file's stat to leave it alone until it changes.
 			if len(records) > 0 || done {
 				step.Offset, step.Meta, step.Complete = have.Offset, have.Meta, true
 				step.Stamp, _, err = checkpointNative(source, info, identity, have.Offset, previous, stamp)

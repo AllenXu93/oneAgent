@@ -1068,6 +1068,16 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		query += ` AND e.engine = ?`
 		args = append(args, opts.Engine)
 	}
+	if opts.Session != "" {
+		args = append(args, opts.Session)
+		if opts.Children {
+			query += ` AND (e.native_id = ? OR e.native_id IN (SELECT c.native_id FROM sessions c
+				WHERE c.engine = e.engine AND c.parent = ?))`
+			args = append(args, opts.Session)
+		} else {
+			query += ` AND e.native_id = ?`
+		}
+	}
 	query += ` GROUP BY 1, e.engine, e.model, 4, 5 ORDER BY 1`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {

@@ -396,6 +396,14 @@ type UsageOptions struct {
 	// From and To bound the events' timestamps; zero is open-ended.
 	From, To time.Time
 	Engine   string
+	// Machine filters a shared database to one machine; a local store has only
+	// its own.
+	Machine string
+	// Session filters to one collected session by native ID, and Children adds
+	// the pieces stored under it, such as subagent transcripts and a usage
+	// sidecar. Session needs Engine to tell sessions of different CLIs apart.
+	Session  string
+	Children bool
 }
 
 // UsageRow is token totals attributed to one model in one hour (UTC). Rates can

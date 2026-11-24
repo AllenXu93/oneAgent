@@ -200,3 +200,29 @@ func TestPiAdoptedForkReportsItsOwnID(t *testing.T) {
 		t.Fatalf("natives = %q", second.natives)
 	}
 }
+
+// Every assistant message is one model call, and pi writes the call's tokens and
+// response id on it; a call that produced no content of its own still counts.
+func TestPiSessionUsageComesFromEachCall(t *testing.T) {
+	var meta SessionMeta
+	lines := []string{
+		`{"type":"session","timestamp":"2024-01-01T10:00:00Z","cwd":"/work"}`,
+		`{"type":"message","timestamp":"2024-01-01T10:00:01Z","message":{"role":"assistant","provider":"boss","model":"muses/glm-5.3","responseId":"resp-1","usage":{"input":100,"output":20,"cacheRead":7,"cacheWrite":3},"content":[{"type":"text","text":"hi"}]}}`,
+		`{"type":"message","timestamp":"2024-01-01T10:00:02Z","message":{"role":"assistant","model":"muses/glm-5.3","responseId":"resp-2","usage":{"input":40,"output":5,"cacheRead":0,"cacheWrite":0},"content":[]}}`,
+	}
+	var got []Event
+	for _, line := range lines {
+		events, _ := piSessions{}.ParseLine([]byte(line), &meta)
+		got = append(got, events...)
+	}
+	if len(got) != 2 {
+		t.Fatalf("events = %+v", got)
+	}
+	want := TokenUsage{Model: "muses/glm-5.3", Input: 100, Output: 20, CacheRead: 7, CacheWrite: 3}
+	if got[0].Type != TypeAssistant || got[0].Usage == nil || *got[0].Usage != want || got[0].UsageID != "resp-1" {
+		t.Fatalf("first event = %+v, usage = %+v", got[0], got[0].Usage)
+	}
+	if got[1].Type != TypeUsage || got[1].Usage == nil || got[1].Usage.Input != 40 || got[1].UsageID != "resp-2" {
+		t.Fatalf("second event = %+v, usage = %+v", got[1], got[1].Usage)
+	}
+}
