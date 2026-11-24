@@ -12,9 +12,11 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 // mark is the app's face on the empty pane.
@@ -48,7 +50,7 @@ func (a *App) header(c *ui.Context) {
 		a.agentFamily(c, s)
 
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, shortPath(s.CWD)).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1)
+			ui.Text(c, s.CWD).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1)
 			if s.Workspace != "" {
 				ui.Text(c, s.Workspace).FontSize(11.5).TextColor(t.TextMuted)
 			}
@@ -84,10 +86,20 @@ func (a *App) header(c *ui.Context) {
 	})
 }
 
-func (a *App) tabBar(c *ui.Context) {
+func (a *App) sessionActions(c *ui.Context) {
 	ui.Row(c).Padding(10, 28).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Segmented(c, &a.tab, "对话", "文件")
 		ui.Spacer(c)
+		files := ui.Button(c, "文件").Padding(4, 9).FontSize(11.5).Tooltip("展开或收起右侧文件面板")
+		if a.filePane != nil {
+			files.Background(c.Theme().Selection)
+		}
+		if files.Clicked() {
+			if a.filePane == nil {
+				a.showFiles(workspaceFiles)
+			} else {
+				a.filePane = nil
+			}
+		}
 		a.terminalButton(c)
 	})
 }
@@ -169,17 +181,35 @@ func (a *App) conversation(c *ui.Context) {
 			ui.Text(c, "正在等待目标轮次同步…").FontSize(11).TextColor(c.Theme().TextMuted)
 		}
 	}
+	turns := a.conversationTurns(d)
+	v := transcriptView{detail: d, md: &a.md, branches: forkPoints(d)}
+	a.conversationList(c, d.Session.Key, len(turns), func(i int) any {
+		return turnKey(turns[i], i)
+	}, func(i int) {
+		a.turn(c, v, turns[i])
+	})
+	a.autoloadEarlier(len(turns))
+}
+
+func (a *App) conversationTurns(d *model.Detail) []*model.Turn {
 	// A message sent from here joins the list before the transcript has it.
 	turns := d.Turns
 	if e, ok := a.echo[d.Session.Key]; ok {
 		turns = append(append([]*model.Turn(nil), turns...), echoTurn(e))
 	}
-	a.chat.Key = func(i int) any {
-		if i >= 0 && i < len(turns) && turns[i].ID != "" {
-			return turns[i].ID
-		}
-		return i
+	return turns
+}
+
+func turnKey(t *model.Turn, i int) any {
+	if t.ID != "" {
+		return t.ID
 	}
+	return i
+}
+
+func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, row func(int)) {
+	a.quoteText = ""
+	a.chat.Key = key
 	a.chat.FollowAnimation = &ui.Smooth
 	if a.scrollToLast {
 		// Opening a session starts at its newest message, not at the top of
@@ -189,14 +219,10 @@ func (a *App) conversation(c *ui.Context) {
 		a.scrollToLast = false
 	}
 
-	branches := forkPoints(d)
 	transcript := ui.Column(c).Grow(1)
 	transcript.Children(func() {
-		list := ui.List(c, &a.chat, len(turns), func(i int) {
-			a.turn(c, turns[i], branches)
-		}).Grow(1).Padding(22, 44).Gap(26)
-
-		if len(turns) == 0 {
+		list := ui.List(c, &a.chat, count, row).Grow(1).Padding(22, 44).Gap(26)
+		if count == 0 {
 			list.Children(func() {
 				ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
 			})
@@ -204,7 +230,7 @@ func (a *App) conversation(c *ui.Context) {
 		// Reading up to the top of the pane loads the next page by itself. The
 		// note floats over the first rows instead of taking their place: a page
 		// loading in must not move the rows being read.
-		if feed := a.conversationFeed; feed != nil && feed.key == d.Session.Key {
+		if feed := a.conversationFeed; feed != nil && feed.key == feedKey {
 			switch {
 			case feed.loading && feed.hasEarlier:
 				ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).
@@ -239,7 +265,6 @@ func (a *App) conversation(c *ui.Context) {
 			})
 		}
 	})
-	a.autoloadEarlier(len(turns))
 }
 
 // echoTurn is a message the composer just sent, drawn as a turn of its own so
@@ -285,13 +310,21 @@ func forkPoints(d *model.Detail) map[*model.Block]string {
 	return out
 }
 
-func (a *App) turn(c *ui.Context, t *model.Turn, branches map[*model.Block]string) {
+type transcriptView struct {
+	detail   *model.Detail
+	md       *markdown.Options
+	branches map[*model.Block]string
+}
+
+const conversationWidth = 840
+
+func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	// A turn is folded by default, running or not: the prompts and every
 	// message the agent wrote are the conversation; the thinking and tools
 	// between them are on demand. A turn left unfinished before a restart can
 	// be folded too, because its state no longer decides whether the fold
 	// exists.
-	running := turnRunning(t, a.detail)
+	running := turnRunning(t, v.detail)
 	// While a turn runs, every reply streams in and stays visible. Once it
 	// ends, only the final answer stays out: the replies that came before it
 	// fold away with the work, so a steered turn does not read as one long
@@ -334,10 +367,10 @@ func (a *App) turn(c *ui.Context, t *model.Turn, branches map[*model.Block]strin
 		messages[b] = true
 	}
 
-	column := ui.Column(c).FillWidth().MaxWidth(840).AlignSelf(ui.Center).Gap(11)
-	if src, ok := a.src.(resultPublisher); ok && a.detail != nil && !a.detail.Session.Remote &&
-		!completionOnly(a.detail.Session) && turnresult.ValidID(t.ID) {
-		key := a.detail.Session.Key
+	column := ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Gap(11)
+	if src, ok := a.src.(resultPublisher); ok && v.detail.Session.Key == a.selected && !v.detail.Session.Remote &&
+		!completionOnly(v.detail.Session) && turnresult.ValidID(t.ID) {
+		key := v.detail.Session.Key
 		column.ContextMenu(func(m *ui.Menu) {
 			if m.Item("发布本轮文件…").Chosen() {
 				a.chooseResultArtifact(key, t.ID, src)
@@ -348,16 +381,16 @@ func (a *App) turn(c *ui.Context, t *model.Turn, branches map[*model.Block]strin
 		traced := false
 		for i, b := range t.Blocks {
 			if !traced && i == traceAt {
-				a.trace(c, t, running, hidden)
+				a.trace(c, v, t, running, hidden)
 				traced = true
 			}
 			if !messages[b] || hiddenSet[b] {
 				continue
 			}
-			a.block(c, b, branches[b])
+			a.block(c, v, b)
 		}
 		if !traced {
-			a.trace(c, t, running, hidden)
+			a.trace(c, v, t, running, hidden)
 		}
 		a.resultEntry(c, t, running)
 	})
@@ -367,7 +400,7 @@ func (a *App) turn(c *ui.Context, t *model.Turn, branches map[*model.Block]strin
 // shows the work under the header, before the answer. The header, the list
 // and the bottom-left collapse button all change the same state, so a turn
 // cannot have half of its working open.
-func (a *App) trace(c *ui.Context, t *model.Turn, running bool, hidden []*model.Block) {
+func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool, hidden []*model.Block) {
 	tm := c.Theme()
 	elapsed := turnElapsed(t, running)
 	foldable := len(hidden) > 0
@@ -383,6 +416,8 @@ func (a *App) trace(c *ui.Context, t *model.Turn, running bool, hidden []*model.
 	}
 	row.Children(func() {
 		switch {
+		case running && len(t.Blocks) > 0 && t.Blocks[len(t.Blocks)-1].Kind == model.BlockWriterWait:
+			ui.Text(c, t.Blocks[len(t.Blocks)-1].Text).FontSize(11.5).TextColor(tm.Warning)
 		case running:
 			ui.Spinner(c).Size(10, 10)
 			ui.Text(c, "正在执行…").FontSize(11.5).TextColor(tm.TextMuted)
@@ -422,7 +457,7 @@ func (a *App) trace(c *ui.Context, t *model.Turn, running bool, hidden []*model.
 		ui.Scroll(c).MaxHeight(240).FillWidth().Padding(2, 2, 4, 2).Children(func() {
 			ui.Column(c).FillWidth().Gap(1).Children(func() {
 				for _, b := range hidden {
-					a.stepRow(c, b)
+					a.stepRow(c, v, b)
 				}
 			})
 		})
@@ -490,7 +525,7 @@ func stepKindLabel(kind string) string {
 
 // stepRow is one line of the activity log: what ran, and the command or path
 // it ran on. Clicking the line shows its details under it.
-func (a *App) stepRow(c *ui.Context, b *model.Block) {
+func (a *App) stepRow(c *ui.Context, v transcriptView, b *model.Block) {
 	tm := c.Theme()
 	ui.Column(c).FillWidth().Children(func() {
 		row := ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Padding(3, 6).Radius(6)
@@ -512,7 +547,7 @@ func (a *App) stepRow(c *ui.Context, b *model.Block) {
 			b.Open = !b.Open
 		}
 		if b.Open {
-			a.stepDetails(c, b)
+			a.stepDetails(c, v, b)
 		}
 	})
 }
@@ -542,7 +577,7 @@ func stepFace(tm *ui.Theme, b *model.Block) (*ui.SVG, string, string, ui.Color) 
 		return dotMark, label, oneLine(b.Text, 80), tm.TextMuted
 	case model.BlockAssistant:
 		return dotMark, "回复", oneLine(b.Text, 80), tm.TextMuted
-	case model.BlockNotice:
+	case model.BlockNotice, model.BlockWriterWait:
 		return dotMark, "提示", oneLine(b.Text, 80), tm.TextMuted
 	}
 	return dotMark, "", "", tm.TextMuted
@@ -579,17 +614,17 @@ func toolText(tool *model.Tool) string {
 	return ""
 }
 
-func (a *App) stepDetails(c *ui.Context, b *model.Block) {
+func (a *App) stepDetails(c *ui.Context, v transcriptView, b *model.Block) {
 	tm := c.Theme()
 	ui.Column(c).FillWidth().Padding(0, 6, 6, 26).Children(func() {
 		switch b.Kind {
 		case model.BlockTool:
 			if b.Tool != nil {
-				a.toolDetails(c, b.Tool)
+				a.toolDetails(c, v.detail.Session.Key, b.Tool)
 			}
 		case model.BlockAssistant:
-			a.markdownParts(c, b.Text, b.Parts, false)
-		case model.BlockThinking, model.BlockNotice:
+			a.markdownParts(c, v, b.Text, b.Parts, false)
+		case model.BlockThinking, model.BlockNotice, model.BlockWriterWait:
 			ui.Text(c, b.Text).FontSize(11.5).TextColor(tm.TextMuted).FillWidth()
 		}
 	})
@@ -667,11 +702,10 @@ func runningTool(t *model.Turn) *model.Tool {
 	return nil
 }
 
-// messageMeta shows the time of a message and the two things one does with
-// it: copy the text, or branch the conversation there. It is always there,
+// messageMeta shows the time and the quote, copy and branch actions. It is always there,
 // under the message, so hovering cannot move the conversation under the
 // pointer as a row that comes and goes would.
-func (a *App) messageMeta(c *ui.Context, b *model.Block, branchAt, draft string, alignEnd bool, text string) {
+func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft string, alignEnd bool, text string) {
 	tm := c.Theme()
 	row := ui.Row(c).Gap(2).AlignItems(ui.Center)
 	if alignEnd {
@@ -681,13 +715,24 @@ func (a *App) messageMeta(c *ui.Context, b *model.Block, branchAt, draft string,
 	}
 	row.Children(func() {
 		ui.Text(c, clock(b.Time)).FontSize(9.5).TextColor(tm.TextMuted).Padding(0, 3, 0, 0)
+		if strings.TrimSpace(text) != "" {
+			quote := ui.Text(c, "引用").FontSize(9.5).TextColor(tm.TextMuted).
+				Padding(2, 3).Radius(4).Tooltip("引用整条消息")
+			if quote.Hovered() {
+				quote.Background(tm.SurfaceHover).TextColor(tm.Text)
+			}
+			if quote.Clicked() {
+				a.pinQuote(text)
+			}
+		}
 		a.iconAction(c, copyMark, "复制", func() {
 			c.WriteClipboard(text)
 			a.receipt = "已复制"
 		})
-		if a.branchable(b.Kind, branchAt) {
+		s, branchAt := v.detail.Session, v.branches[b]
+		if !completionOnly(s) && branchable(s.Engine, b.Kind, branchAt) {
 			a.iconAction(c, branchMark, "从这里分支", func() {
-				a.openForkChat(branchAt, draft)
+				a.openForkChat(s, branchAt, draft)
 			})
 		}
 	})
@@ -697,11 +742,8 @@ func (a *App) messageMeta(c *ui.Context, b *model.Block, branchAt, draft string,
 // needs a native message to keep, so only an engine that can fork at one
 // offers it. A prompt opens the branch window with its text to edit; an engine
 // that can only fork at the end still branches there.
-func (a *App) branchable(kind, at string) bool {
-	if a.detail == nil || completionOnly(a.detail.Session) {
-		return false
-	}
-	driver, err := engine.Lookup(a.detail.Session.Engine)
+func branchable(engineID, kind, at string) bool {
+	driver, err := engine.Lookup(engineID)
 	if err != nil {
 		return false
 	}
@@ -765,11 +807,11 @@ func splitImageFiles(text string) (string, []string) {
 // messageImages shows the pictures a message came with, as thumbnails. A file
 // that is gone by now falls back to its name, so the message still says what
 // was attached.
-func (a *App) messageImages(c *ui.Context, paths []string) {
-	a.messageImagesFrom(c, paths, false)
+func (a *App) messageImages(c *ui.Context, s model.Session, paths []string) {
+	a.messageImagesFrom(c, s, paths, false)
 }
 
-func (a *App) messageImagesFrom(c *ui.Context, paths []string, draft bool) {
+func (a *App) messageImagesFrom(c *ui.Context, s model.Session, paths []string, draft bool) {
 	if len(paths) == 0 {
 		return
 	}
@@ -784,7 +826,7 @@ func (a *App) messageImagesFrom(c *ui.Context, paths []string, draft bool) {
 	ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 		for _, path := range shown {
 			var src ui.ImageSource
-			if draft || a.detail == nil || !a.detail.Session.Remote {
+			if draft || !s.Remote {
 				src = a.loadImage(path)
 			}
 			if src == nil {
@@ -795,7 +837,7 @@ func (a *App) messageImagesFrom(c *ui.Context, paths []string, draft bool) {
 						TextColor(tm.TextMuted).SingleLine()
 				})
 				if chip.Clicked() {
-					a.openMessageImage(path, draft)
+					a.openMessageImage(s, path, draft)
 				}
 				continue
 			}
@@ -814,7 +856,7 @@ func (a *App) messageImagesFrom(c *ui.Context, paths []string, draft bool) {
 				ui.Image(c, src).Width(width).Height(height).Fit(ui.Contain)
 			})
 			if thumb.Clicked() {
-				a.openMessageImage(path, draft)
+				a.openMessageImage(s, path, draft)
 			}
 		}
 		if rest := len(paths) - len(shown); rest > 0 {
@@ -824,17 +866,17 @@ func (a *App) messageImagesFrom(c *ui.Context, paths []string, draft bool) {
 					TextColor(tm.TextMuted)
 			})
 			if more.Clicked() {
-				a.tab = 1
+				a.showConversationFiles(s)
 			}
 		}
 	})
 }
 
-func (a *App) openMessageImage(path string, draft bool) {
+func (a *App) openMessageImage(s model.Session, path string, draft bool) {
 	if draft {
 		a.openTarget(path)
 	} else {
-		a.openFile(path)
+		a.openSessionFile(s, path)
 	}
 }
 
@@ -856,7 +898,7 @@ func (a *App) loadImage(path string) ui.ImageSource {
 	return src
 }
 
-func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
+func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 	t := c.Theme()
 	colors := a.colors(c)
 	switch b.Kind {
@@ -881,17 +923,17 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 				ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
 					Background(colors.bubble).Gap(6).Children(func() {
 					if len(b.Parts) == 0 {
-						a.messageImagesFrom(c, images, b.Streaming)
+						a.messageImagesFrom(c, v.detail.Session, images, b.Streaming)
 					}
 					for _, path := range files {
 						file := ui.Text(c, filepath.Base(path)).FontSize(12).
 							TextColor(t.Text).Padding(3, 8).Radius(6).
 							Background(t.SurfaceHover).Tooltip(path)
 						if file.Clicked() {
-							a.openFile(path)
+							a.openSessionFile(v.detail.Session, path)
 						}
 					}
-					a.markdownParts(c, body, parts, false)
+					a.markdownParts(c, v, body, parts, false)
 				})
 			})
 			if b.Streaming {
@@ -899,7 +941,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 					ui.Text(c, b.SendState).FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)
 				})
 			} else {
-				a.messageMeta(c, b, branchAt, body, true, body)
+				a.messageMeta(c, v, b, body, true, body)
 			}
 		})
 
@@ -907,12 +949,12 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			a.markdownParts(c, b.Text, b.Parts, b.Streaming)
+			a.markdownParts(c, v, b.Text, b.Parts, b.Streaming)
 			if b.Streaming {
 				ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
 			}
 			if !b.Streaming {
-				a.messageMeta(c, b, branchAt, "", false, b.Text)
+				a.messageMeta(c, v, b, "", false, b.Text)
 			}
 		})
 
@@ -922,7 +964,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 		}).MaxWidthPercent(84).AlignSelf(ui.Start)
 
 	case model.BlockTool:
-		a.toolBlock(c, b)
+		a.toolBlock(c, v.detail.Session.Key, b)
 
 	case model.BlockNotice:
 		ui.Row(c).FillWidth().Gap(8).Padding(6, 10).Radius(6).Background(t.Surface).Children(func() {
@@ -948,7 +990,7 @@ func (a *App) block(c *ui.Context, b *model.Block, branchAt string) {
 	}
 }
 
-func (a *App) toolBlock(c *ui.Context, b *model.Block) {
+func (a *App) toolBlock(c *ui.Context, key string, b *model.Block) {
 	t := c.Theme()
 	tool := b.Tool
 	if tool == nil {
@@ -982,12 +1024,12 @@ func (a *App) toolBlock(c *ui.Context, b *model.Block) {
 				tool.Open = !tool.Open
 			}
 			if tool.Open {
-				a.toolDetails(c, tool)
+				a.toolDetails(c, key, tool)
 			}
 		})
 }
 
-func (a *App) toolDetails(c *ui.Context, tool *model.Tool) {
+func (a *App) toolDetails(c *ui.Context, key string, tool *model.Tool) {
 	t := c.Theme()
 	ui.Divider(c)
 	ui.Column(c).Padding(10).Gap(8).Children(func() {
@@ -1003,7 +1045,7 @@ func (a *App) toolDetails(c *ui.Context, tool *model.Tool) {
 
 		if tool.HasDiff() {
 			ui.Text(c, "变更").FontSize(10).Bold().TextColor(t.TextMuted)
-			editor.DiffView(c, a.diffState(tool)).FillWidth().Clip()
+			editor.DiffView(c, a.diffState(key, tool)).FillWidth().Clip()
 		} else if tool.Input != "" && tool.Command == "" {
 			ui.Text(c, "参数").FontSize(10).Bold().TextColor(t.TextMuted)
 			a.code(c, tool.Input)
@@ -1014,7 +1056,7 @@ func (a *App) toolDetails(c *ui.Context, tool *model.Tool) {
 			ui.Text(c, "输出").FontSize(10).Bold().TextColor(t.TextMuted)
 			for _, part := range tool.OutputParts {
 				if part.Type == "image" {
-					a.resultImage(c, part.AttachmentID, "", part.Status)
+					a.transcriptImage(c, key, part.AttachmentID, part.Status)
 				} else if part.Type == "text" {
 					a.code(c, clipLines(part.Text, 80))
 				}
@@ -1042,8 +1084,8 @@ func (a *App) code(c *ui.Context, text string) {
 	})
 }
 
-func (a *App) diffState(tool *model.Tool) *editor.DiffState {
-	key := a.selected + "|" + tool.CallID + "|" + tool.Path
+func (a *App) diffState(sessionKey string, tool *model.Tool) *editor.DiffState {
+	key := sessionKey + "|" + tool.CallID + "|" + tool.Path
 	if d, ok := a.diffs[key]; ok {
 		return d
 	}
@@ -1108,11 +1150,15 @@ func (a *App) composer(c *ui.Context) {
 		// spanning the whole pane.
 		panel := composerPanel(c, 840)
 		panel.Children(func() {
+			preparing := a.reviews.key == s.Key
 			for _, p := range a.pendings(s.Key) {
 				a.queuedRow(c, p)
 			}
-			a.quoteBar(c)
-			a.quoteCard(c)
+			a.reviewForm(c, s)
+			if !preparing {
+				a.quoteBar(c)
+				a.quoteCards(c)
+			}
 			if len(a.attachments) > 0 {
 				a.attachmentRow(c)
 			}
@@ -1124,7 +1170,11 @@ func (a *App) composer(c *ui.Context) {
 			// Typing stays possible while a send is on its way: the request
 			// may wait for another process, and the next message can be
 			// written in the meantime. Only the send action waits.
-			ta := a.composerInput(c, &a.draft, s.Engine).
+			targetCLI := s.Engine
+			if preparing {
+				targetCLI = a.reviews.engine
+			}
+			ta := a.composerInput(c, &a.draft, targetCLI).
 				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · ⌘V 粘贴图片")
 			ta = ta.OnPaste(a.takePaste)
 			c.OnShortcut(ui.Cmd, ui.KeyV, func() {
@@ -1142,7 +1192,7 @@ func (a *App) composer(c *ui.Context) {
 					// (another request is still on its way), so the keystroke
 					// never silently loses a message.
 					text := k.Text()
-					if a.sendWith(text, k.Mods == ui.Ctrl) {
+					if a.sendWith(text, k.Mods == ui.Ctrl) && !preparing {
 						k.SetText("")
 					}
 					return true
@@ -1180,22 +1230,35 @@ func (a *App) composer(c *ui.Context) {
 				return false
 			})
 
-			canSend := !inflight && (strings.TrimSpace(a.draft) != "" || strings.TrimSpace(a.quote) != "" || len(a.attachments) > 0)
+			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)
+			canSend := !inflight && hasDraft && (!preparing || (a.reviews.form != nil && !a.reviews.busy))
 			running := sending || s.Active
 			// With nothing typed, the round button stops the running turn
 			// instead of sending: there is nothing to send, and stopping is the
 			// action that means something then.
-			stopping := !canSend && !inflight && running &&
-				strings.TrimSpace(a.draft) == "" && strings.TrimSpace(a.quote) == "" && len(a.attachments) == 0
+			stopping := !preparing && !hasDraft && !inflight && running
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Height(30).Children(func() {
 				a.attachButton(c)
 				a.pasteImageButton(c)
-				if a.receipt != "" {
-					ui.Text(c, a.receipt).FontSize(10).TextColor(t.TextMuted).SingleLine()
+				dir := s.CWD
+				if dir == "" {
+					dir = "目录未上报"
 				}
-				ui.Spacer(c)
-				a.modelChip(c)
-				a.effortChip(c)
+				var revision *handoff.Revision
+				if preparing && a.reviews.form != nil {
+					revision = a.reviews.form.SourceRevision
+				}
+				reviewWorkspaceLine(c, dir, revision).Grow(1).MinWidth(0)
+				if a.receipt != "" {
+					ui.Text(c, a.receipt).FontSize(10).TextColor(t.TextMuted).SingleLine().MaxWidth(120).Tooltip(a.receipt)
+				}
+				a.reviewCLI(c, s)
+				if preparing {
+					a.reviewSettings(c)
+				} else {
+					a.modelChip(c)
+					a.effortChip(c)
+				}
 				if stopping {
 					a.stopButton(c, s.Key)
 				} else {
@@ -1331,19 +1394,28 @@ func (a *App) effortChip(c *ui.Context) {
 // messages can wait at once, and each row acts on its own message.
 func (a *App) queuedRow(c *ui.Context, p pendingSend) {
 	t := c.Theme()
-	label := oneLine(p.Text, 60)
+	text := p.Text
+	if text == "" && len(p.Quotes) > 0 {
+		text = p.Quotes[0]
+	}
+	label := oneLine(text, 60)
 	if label == "" {
 		label = fmt.Sprintf("附件 · %d", len(p.Attachments))
 	}
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(6, 10).Radius(7).
 		Background(t.Surface).Children(func() {
 		ui.Text(c, "已排队").FontSize(10).FontWeight(600).TextColor(t.TextMuted)
-		ui.Text(c, label).FontSize(11).SingleLine().Grow(1).Tooltip(p.Text)
+		ui.Text(c, label).FontSize(11).SingleLine().Grow(1).Tooltip(text)
+		if p.TurnID == "" {
+			return
+		}
 		if a.steering == p.TurnID || a.pendingBusy == p.TurnID {
 			ui.Text(c, "处理中…").FontSize(10).TextColor(t.TextMuted)
 			return
 		}
-		a.queueIcon(c, pencilMark, "编辑", t.TextMuted, func() { a.editPending(p) })
+		if !p.Uneditable {
+			a.queueIcon(c, pencilMark, "编辑", t.TextMuted, func() { a.editPending(p) })
+		}
 		a.queueIcon(c, trashMark, "删除", t.Danger, func() { a.deletePending(p) })
 		a.steerButton(c, p)
 	})

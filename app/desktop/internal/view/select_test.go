@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -86,5 +87,66 @@ func TestModelOptionsFollowEngine(t *testing.T) {
 	options = app.modelOptions()
 	if contains(options, "claude-sonnet-5") || !contains(options, "gpt-5.6-sol") {
 		t.Fatalf("options crossed engines: %v", options)
+	}
+}
+
+func TestComposerCLISelectionAndDirectory(t *testing.T) {
+	app := New(newFakeSource(t))
+	window := ui.NewTester(app.View, 1200, 800)
+	window.Frame()
+	if !window.HasText("/repo/oneAgent") {
+		t.Fatal("composer does not show the current session directory")
+	}
+	if err := window.Click("CLI · Claude"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if !window.HasText("Grok") || !window.HasText("Codex") {
+		t.Fatal("CLI choices unavailable before handoff scan")
+	}
+	if err := window.Click("Grok"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if !window.HasText("CLI · Grok") || app.send("审查代码") {
+		t.Fatal("a pending handoff must keep Grok selected and prevent sending to Claude")
+	}
+	app.reviews.form = &handoff.ReviewScope{Scope: handoff.Scope{
+		SourceRevision: &handoff.Revision{Branch: "task/review", Head: "7abb0e0"},
+	}}
+	app.reviews.catalogs[app.reviews.machine] = &reviewCatalog{engines: []source.EngineInfo{
+		{ID: "grok", Models: []string{"grok-default-model", "grok-target-model"}, DefaultModel: "grok-default-model", Efforts: []string{"high"}},
+		{ID: "codex", Models: []string{"codex-target-model"}, DefaultModel: "codex-target-model", Efforts: []string{"low"}},
+	}}
+	window.Frame()
+	workspace, hasWorkspace := window.Find("/repo/oneAgent · task/review")
+	cli, hasCLI := window.Find("CLI · Grok")
+	if !hasWorkspace || !hasCLI || workspace.Y >= cli.Y+cli.H || cli.Y >= workspace.Y+workspace.H {
+		t.Fatalf("workspace and CLI must share a row: %+v %v, %+v %v", workspace, hasWorkspace, cli, hasCLI)
+	}
+	for _, label := range []string{"默认（grok-default-model）", "grok-target-model", "默认", "高"} {
+		if err := window.Click(label); err != nil {
+			t.Fatalf("choose Grok settings: %v", err)
+		}
+		window.Frame()
+	}
+	if app.reviews.model != "grok-target-model" || app.reviews.effort != "high" {
+		t.Fatalf("handoff composer chose model %q and effort %q", app.reviews.model, app.reviews.effort)
+	}
+	for _, label := range []string{"CLI · Grok", "Codex"} {
+		if err := window.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		window.Frame()
+	}
+	if app.reviews.model != "" || app.reviews.effort != "" || !window.HasText("默认（codex-target-model）") {
+		t.Fatal("switching CLI must use the new catalog and clear the previous choices")
+	}
+	if err := window.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if !window.HasText("CLI · Claude") || app.draft != "审查代码" {
+		t.Fatal("cancel should restore the source CLI and preserve the draft")
 	}
 }

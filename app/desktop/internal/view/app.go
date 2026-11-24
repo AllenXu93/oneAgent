@@ -17,6 +17,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -25,6 +26,7 @@ import (
 
 // App is the window's state.
 type App struct {
+	reviews     reviewState
 	src         source.Source
 	win         *mygo.Window
 	completions completionState
@@ -94,7 +96,6 @@ type App struct {
 	detailLoading    bool
 	conversationFeed *conversationFeed
 
-	tab  int
 	chat ui.ListState
 	tree ui.ScrollState
 	// scrollToLast asks the next frame to put the last turn's header at the
@@ -119,7 +120,10 @@ type App struct {
 	// pending are the messages queued behind running turns, in the order they
 	// were sent. The composer shows each one, and can move it into the running
 	// turn, take it back for editing, or delete it.
-	pending []pendingSend
+	pending         []pendingSend
+	pendingRevision uint64
+	queueReadKey    string
+	queueReadID     uint64
 	// echo is a message the composer just sent that the transcript has not
 	// received yet. It is drawn as the user's own bubble with a sending mark,
 	// so a send never looks lost while another process resumes or a remote
@@ -137,10 +141,10 @@ type App struct {
 	diagrams  map[string]*diagram
 	diagramMu sync.Mutex
 	// quoteText is the conversation text selected on the previous frame.
-	// quote is the citation pinned above the composer, kept out of the draft.
+	// quotes are the citations pinned above the composer, kept out of the draft.
 	quoteText   string
-	quote       string
-	quoteDrafts map[string]string
+	quotes      []string
+	quoteDrafts map[string][]string
 	// history is each session's sent prompts and whether its composer is still
 	// fresh, for Up and Down in the composer.
 	history map[string]*promptHistory
@@ -160,9 +164,8 @@ type App struct {
 	sidebarWidth float32
 	md           markdown.Options
 	mdKey        string
-	fileScroll   ui.ScrollState
-	filesDetail  *model.Detail
-	files        []sessionFile
+	filePane     *filePanel
+	fileSplit    float32
 	diffs        map[string]*editor.DiffState
 }
 
@@ -183,7 +186,7 @@ func New(src source.Source) *App {
 		drafts:           map[string]string{},
 		attachmentDrafts: map[string][]string{},
 		imageSendIDs:     map[string]imageSendIdentity{},
-		quoteDrafts:      map[string]string{},
+		quoteDrafts:      map[string][]string{},
 		sending:          map[string]bool{},
 		inflight:         map[string]bool{},
 		stopping:         map[string]bool{},
@@ -192,6 +195,7 @@ func New(src source.Source) *App {
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},
 		sidebarWidth:     272,
+		fileSplit:        55,
 		effortChoice:     "默认",
 	}
 	a.completions.seen = make(map[[2]string]bool)
@@ -230,7 +234,11 @@ func (a *App) Attach(win *mygo.Window) {
 	win.OnClosed(a.stopConversationFeed)
 	win.OnClosed(a.clearTurnResults)
 	a.syncConversationFeed()
-	a.followOnce.Do(func() { go a.follow() })
+	a.followOnce.Do(func() {
+		go a.follow()
+		go a.followQueued()
+		go a.followReviews()
+	})
 }
 
 // View builds the window.
@@ -244,13 +252,41 @@ func (a *App) View(c *ui.Context) {
 	// menu carries the same type, spacing and hover as the rest of the app.
 	c.SetMenuPresentation(ui.PopoverMenus)
 	a.md.Theme = markdownTheme(t)
+	width, _ := c.Size()
+	if a.filePane != nil && a.settings == nil && width-a.sidebarWidth < 680 {
+		ui.Column(c).Fill().Background(t.Background).Children(func() {
+			if bar := c.TitleBar(); bar.Height > 0 {
+				ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
+			}
+			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
+		})
+		a.completionCard(c)
+		a.resultPreviewView(c)
+		return
+	}
 	ui.Split(c, &a.sidebarWidth, func() {
 		a.sidebar(c)
 	}, func() {
-		a.main(c)
+		a.sessionPanes(c)
 	}).SplitReset(272).Fill()
 	a.completionCard(c)
 	a.resultPreviewView(c)
+}
+
+func (a *App) sessionPanes(c *ui.Context) {
+	p := a.filePane
+	if p == nil || a.settings != nil {
+		a.main(c)
+		return
+	}
+	if p.scope != a.fileScope() {
+		p = a.showFiles(workspaceFiles)
+	}
+	ui.SplitPercent(c, &a.fileSplit, func() {
+		a.main(c)
+	}, func() {
+		a.filePanelView(c, p)
+	}).SplitReset(55).Fill()
 }
 
 func (a *App) sidebar(c *ui.Context) {
@@ -552,6 +588,12 @@ func (a *App) setTheme(name string) {
 // Writing that default back would freeze it, so a folder stays closed even
 // after a newer conversation lands in it.
 func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
+	var groups map[store.Ref]*reviewGroup
+	if a.mode == int(tree.ByActivity) || a.mode == int(tree.ByWorkspace) {
+		var membership map[string]store.Ref
+		groups, membership = a.reviewGroups()
+		groupReviewRows(roots, groups, membership)
+	}
 	defaults := tree.DefaultOpen(roots)
 	tr := ui.TreeBase(c)
 	tr.Root.Gap(4).Children(func() {
@@ -570,6 +612,8 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 			item := tr.Item(branch)
 			if n.Session != nil {
 				a.sessionRow(c, item, n, &open)
+			} else if n.Task != nil {
+				a.reviewTaskRow(c, item, n, &open, groups)
 			} else {
 				a.directoryRow(c, item, n, open)
 				if item.Row.Clicked() {
@@ -585,7 +629,7 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 				}
 				a.expanded[n.Key] = open
 			}
-			item.Group(func() {
+			children := item.Group(func() {
 				sessions, dirs, hidden := tree.ShownChildren(n, n.Session != nil || a.showAll[n.Key])
 				for _, child := range sessions {
 					build(child)
@@ -597,6 +641,13 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 					build(child)
 				}
 			})
+			if n.Task != nil && open {
+				border := c.Theme().Border
+				children.Draw(func(p *ui.Painter, r ui.Rect) {
+					x := r.X + 15 + 12*float32(n.Depth)
+					p.Line(x, r.Y, x, r.Y+r.H-3, 1, border)
+				})
+			}
 		}
 		for _, root := range roots {
 			build(root)
@@ -761,6 +812,9 @@ func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) 
 			if m.Item("复制路径").Chosen() {
 				copyText(n.Path)
 			}
+			if nodeMachine(n) == "" && m.Item("浏览文件").Chosen() {
+				a.browseFolder(n.Path)
+			}
 			if m.Item("在 Finder 中显示").Chosen() {
 				revealPath(n.Path)
 			}
@@ -802,7 +856,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		Padding(6, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(7)
 	// Starting a new conversation means the list has no current row: the
 	// window is no longer showing the session it was on.
-	selected := a.selected == s.Key && a.newChat == nil
+	selected := a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
 	switch {
 	case selected:
 		row.Background(tint(t.Text, 0.055))
@@ -921,6 +975,10 @@ func (a *App) main(c *ui.Context) {
 			return
 		}
 		if a.detail == nil {
+			if a.reviews.overview.NativeID != "" {
+				a.reviewOverview(c)
+				return
+			}
 			ui.Column(c).Fill().Center().Gap(12).Padding(36).Children(func() {
 				switch {
 				case a.detailLoading:
@@ -951,13 +1009,12 @@ func (a *App) main(c *ui.Context) {
 		a.configureMarkdown()
 		a.header(c)
 		ui.Divider(c)
-		a.tabBar(c)
+		a.sessionActions(c)
 		ui.Divider(c)
-		switch a.tab {
-		case 0:
+		if a.reviews.overview.NativeID != "" {
+			a.reviewOverview(c)
+		} else {
 			a.conversationWithResults(c)
-		default:
-			a.filesView(c)
 		}
 		if !completionOnly(a.detail.Session) {
 			a.composer(c)
@@ -1034,6 +1091,11 @@ func (a *App) openSessionRoute(key string) {
 	if !ok {
 		return
 	}
+	a.reviews.overview = store.Ref{}
+	a.reviews.histories = nil
+	if a.filePane != nil && a.filePane.origin.Key != "" {
+		a.filePane = nil
+	}
 	// Text typed but not sent belongs to the session it was typed in; it comes
 	// back when that session is opened again. Clicking the open session is not
 	// a switch, so it leaves the draft alone.
@@ -1041,10 +1103,10 @@ func (a *App) openSessionRoute(key string) {
 		a.clearTurnResults()
 		a.drafts[a.selected] = a.draft
 		a.attachmentDrafts[a.selected] = a.attachments
-		a.quoteDrafts[a.selected] = a.quote
+		a.quoteDrafts[a.selected] = a.quotes
 		a.draft = a.drafts[key]
 		a.attachments = append([]string(nil), a.attachmentDrafts[key]...)
-		a.quote = a.quoteDrafts[key]
+		a.quotes = append([]string(nil), a.quoteDrafts[key]...)
 	}
 	// A saved draft is already edited text: Up moves inside it instead of
 	// replacing it. An empty composer is fresh, so Up may walk the history.
@@ -1056,6 +1118,7 @@ func (a *App) openSessionRoute(key string) {
 	a.completions.rendered = nil
 	a.selected = key
 	a.setSelected(key)
+	a.refreshQueued(key)
 	a.detailErr = ""
 	a.detailLoading = false
 	a.sendErr = ""

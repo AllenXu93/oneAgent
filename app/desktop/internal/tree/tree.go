@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 // Mode is how the sidebar groups sessions.
@@ -42,6 +43,7 @@ type Node struct {
 	Name     string
 	Path     string
 	Session  *model.Session
+	Task     *store.Ref
 	Children []*Node
 	// Workspace marks a row that groups sessions by a registered workspace
 	// rather than by its directory.
@@ -641,7 +643,7 @@ func ShownChildren(n *Node, showAll bool) (sessions, dirs []*Node, hidden int) {
 		return nil, nil, 0
 	}
 	for _, child := range n.Children {
-		if child.Session == nil {
+		if child.Session == nil && child.Task == nil {
 			dirs = append(dirs, child)
 			continue
 		}

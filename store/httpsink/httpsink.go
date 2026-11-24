@@ -157,7 +157,11 @@ func (s *Sink) post(ctx context.Context, path string, in, out any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	data, readErr := turnresult.ReadBounded(resp.Body, 12<<20)
+	limit := int64(12 << 20)
+	if path == "/v1/ingest/commands/claim" && resp.StatusCode/100 == 2 {
+		limit = store.CommandBodyLimit + 1024
+	}
+	data, readErr := turnresult.ReadBounded(resp.Body, limit)
 	if resp.StatusCode/100 != 2 {
 		message := strings.TrimSpace(string(data))
 		var envelope struct {

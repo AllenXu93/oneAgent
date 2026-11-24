@@ -58,10 +58,10 @@ type resultPreview struct {
 	fromThumbnail bool
 }
 
-func (a *App) markdownParts(c *ui.Context, fallback string, parts []engine.MessagePart, streaming bool) {
+func (a *App) markdownParts(c *ui.Context, v transcriptView, fallback string, parts []engine.MessagePart, streaming bool) {
 	if len(parts) == 0 {
 		if strings.TrimSpace(fallback) != "" {
-			a.markdownMessage(c, fallback, streaming)
+			a.markdownMessage(c, v.md, fallback, streaming)
 		}
 		return
 	}
@@ -69,11 +69,19 @@ func (a *App) markdownParts(c *ui.Context, fallback string, parts []engine.Messa
 		switch part.Type {
 		case "text":
 			if strings.TrimSpace(part.Text) != "" {
-				a.markdownMessage(c, part.Text, false)
+				a.markdownMessage(c, v.md, part.Text, false)
 			}
 		case "image":
-			a.resultImage(c, part.AttachmentID, "", part.Status)
+			a.transcriptImage(c, v.detail.Session.Key, part.AttachmentID, part.Status)
 		}
+	}
+}
+
+func (a *App) transcriptImage(c *ui.Context, key, id, status string) {
+	if key == a.selected {
+		a.resultImage(c, id, "", status)
+	} else if ui.Button(c, "在会话中查看图片").Clicked() {
+		a.openSession(key)
 	}
 }
 

@@ -190,8 +190,12 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 			if strings.TrimSpace(e.Text) == "" {
 				continue
 			}
+			kind := model.BlockNotice
+			if e.Kind == engine.NoticeWriterBusy {
+				kind = model.BlockWriterWait
+			}
 			t.Blocks = append(t.Blocks, &model.Block{
-				Kind: model.BlockNotice,
+				Kind: kind,
 				Time: e.Time,
 				Text: e.Text,
 			})

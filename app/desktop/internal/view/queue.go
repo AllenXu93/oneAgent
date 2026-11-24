@@ -1,0 +1,87 @@
+package view
+
+import (
+	"context"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+type queueSource interface {
+	Queued(context.Context, string) ([]store.QueuedMessage, error)
+}
+
+func (a *App) followQueued() {
+	if _, ok := a.src.(queueSource); !ok {
+		return
+	}
+	tick := time.NewTicker(4 * time.Second)
+	defer tick.Stop()
+	for range tick.C {
+		a.onMain(func() {
+			key := a.selected
+			if row, ok := a.session(key); ok && (row.Active || len(a.pendings(key)) > 0) {
+				a.refreshQueued(key)
+			}
+		})
+	}
+}
+
+func (a *App) queueBusy(key string) bool {
+	return a.inflight[key] || a.steering != "" || a.pendingBusy != ""
+}
+
+func (a *App) refreshQueued(key string) {
+	src, ok := a.src.(queueSource)
+	if !ok || a.win == nil || a.selected != key || a.queueReadKey == key || a.queueBusy(key) {
+		return
+	}
+	row, ok := a.session(key)
+	if !ok || row.ManagedID == "" {
+		return
+	}
+	a.queueReadKey = key
+	a.queueReadID++
+	request, revision := a.queueReadID, a.pendingRevision
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		items, err := src.Queued(ctx, key)
+		a.onMain(func() {
+			if request != a.queueReadID {
+				return
+			}
+			a.queueReadKey = ""
+			if a.selected != key || err != nil || a.queueBusy(key) {
+				return
+			}
+			if a.pendingRevision != revision {
+				a.refreshQueued(key)
+				return
+			}
+			a.applyQueued(key, items)
+			a.win.Invalidate()
+		})
+	}()
+}
+
+func (a *App) applyQueued(key string, items []store.QueuedMessage) {
+	previous := make(map[string]pendingSend)
+	kept := a.pending[:0]
+	for _, message := range a.pending {
+		if message.Key == key {
+			previous[message.TurnID] = message
+		} else {
+			kept = append(kept, message)
+		}
+	}
+	for _, item := range items {
+		message, ok := previous[item.TurnID]
+		if !ok || item.TurnID == "" {
+			message = pendingSend{Key: key, TurnID: item.TurnID, Text: item.Text, Uneditable: item.SeparateTurn}
+		}
+		message.Steerable = item.Steerable && message.SteerReason == ""
+		kept = append(kept, message)
+	}
+	a.pending = kept
+}

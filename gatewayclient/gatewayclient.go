@@ -259,6 +259,13 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages", body)
 
+	case "queue":
+		ref, err := refOf(machine, command)
+		if err != nil {
+			return "", err
+		}
+		return c.command(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(ref.String())+"/queue", nil)
+
 	case "steer", "remove", "cancel", "stop":
 		ref, err := refOf(machine, command)
 		if err != nil {

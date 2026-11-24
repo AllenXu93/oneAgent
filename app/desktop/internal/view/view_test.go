@@ -718,6 +718,7 @@ func TestQueuedMessageCanBeEditedAndDeleted(t *testing.T) {
 
 	app.pending = []pendingSend{{
 		Key: key, TurnID: "t1", Text: "queued text",
+		Quotes:      []string{"first reference", "second reference"},
 		Attachments: []string{"/tmp/a.png"},
 	}}
 	app.editPending(app.pending[0])
@@ -730,6 +731,9 @@ func TestQueuedMessageCanBeEditedAndDeleted(t *testing.T) {
 	}
 	if !slices.Equal(app.attachments, []string{"/tmp/a.png"}) {
 		t.Fatalf("attachments = %v", app.attachments)
+	}
+	if !slices.Equal(app.quotes, []string{"first reference", "second reference"}) {
+		t.Fatalf("quotes = %q after editing", app.quotes)
 	}
 
 	app.draft = ""
@@ -763,6 +767,28 @@ func TestSeveralQueuedMessages(t *testing.T) {
 	app.watching.Wait()
 	if len(app.pending) != 2 || app.pending[0].TurnID != "t1" || app.pending[1].TurnID != "t9" {
 		t.Fatalf("pending after deleting one = %+v", app.pending)
+	}
+}
+
+func TestQueueSnapshotKeepsLocalDraftMetadata(t *testing.T) {
+	app := &App{pending: []pendingSend{
+		{Key: "local", TurnID: "B", Text: "draft", Quotes: []string{"reference"}},
+		{Key: "local", TurnID: "done"},
+		{Key: "other", TurnID: "elsewhere"},
+	}}
+	app.applyQueued("local", []store.QueuedMessage{
+		{TurnID: "A", Text: "from another device", Steerable: true},
+		{TurnID: "B", Text: "> reference\n\ndraft", Steerable: true},
+		{TurnID: "C", Text: "with attachments", SeparateTurn: true},
+	})
+	got := app.pendings("local")
+	if len(got) != 3 || got[0].TurnID != "A" || got[0].Text != "from another device" ||
+		got[1].TurnID != "B" || got[1].Text != "draft" || !slices.Equal(got[1].Quotes, []string{"reference"}) ||
+		got[2].TurnID != "C" || got[2].Steerable || !got[2].Uneditable {
+		t.Fatalf("queue = %+v", got)
+	}
+	if len(app.pendings("other")) != 1 {
+		t.Fatal("snapshot changed another session's queue")
 	}
 }
 
@@ -1204,7 +1230,7 @@ func TestForkOpensTheComposerWithThePromptToEdit(t *testing.T) {
 			Blocks: []*model.Block{{Kind: model.BlockAssistant, Text: "done", NativeID: "msg-1"}},
 		}},
 	}
-	app.openForkChat("msg-1", "改一下这句话")
+	app.openForkChat(app.detail.Session, "msg-1", "改一下这句话")
 	app.watching.Wait() // the engine catalog arrives
 
 	nc := app.newChat
@@ -1255,7 +1281,7 @@ func TestForkAtAnAgentReplyStartsWithAnEmptyComposer(t *testing.T) {
 			Blocks: []*model.Block{{Kind: model.BlockAssistant, Text: "done", NativeID: "msg-1"}},
 		}},
 	}
-	app.openForkChat("msg-1", "")
+	app.openForkChat(app.detail.Session, "msg-1", "")
 	app.watching.Wait()
 
 	nc := app.newChat
@@ -1322,7 +1348,8 @@ func TestNewChatFieldsFollowEachOther(t *testing.T) {
 	nc := app.newChat
 	nc.Workspace = "oneAgent"
 	app.syncNewChat(nc)
-	if nc.Dir != "/repo/oneAgent" || nc.workspacePath != "oneAgent" {
+	app.syncNewChat(nc) // Another frame must keep the chosen workspace.
+	if nc.Dir != "/repo/oneAgent" || nc.workspacePath != nc.Dir || nc.Workspace != "oneAgent" {
 		t.Fatalf("Dir = %q, workspacePath = %q", nc.Dir, nc.workspacePath)
 	}
 	nc.Dir = "/repo/api"

@@ -188,7 +188,12 @@ func TestDispatchStampsTheVersion(t *testing.T) {
 	for _, tc := range []struct {
 		command store.Command
 		want    int
-	}{{store.Command{Kind: "stop", ID: "x"}, 1}, {store.Command{Kind: "run", Fork: true}, 2}} {
+	}{
+		{store.Command{Kind: "stop", ID: "x"}, 1},
+		{store.Command{Kind: "run", Fork: true}, 2},
+		{store.Command{Kind: "run", Images: []string{"/tmp/photo.png"}}, 1},
+		{store.Command{Kind: "run", Images: []string{"data:image/png;base64,cG5n"}}, 5},
+	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		_, _ = Dispatch(ctx, db, "m", tc.command)
 		cancel()

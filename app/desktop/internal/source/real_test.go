@@ -243,6 +243,10 @@ func (f *fakeDaemon) Steer(context.Context, string, string) (daemon.FleetSendRes
 	return f.newResult, f.err
 }
 
+func (f *fakeDaemon) Queued(context.Context, string) ([]store.QueuedMessage, error) {
+	return nil, f.err
+}
+
 func (f *fakeDaemon) RemoveQueued(context.Context, string, string) error { return f.err }
 func (f *fakeDaemon) CancelTurn(context.Context, string, string) error   { return f.err }
 func (f *fakeDaemon) Fork(context.Context, string, string, string) (daemon.FleetSendResult, error) {

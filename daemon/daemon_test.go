@@ -159,7 +159,7 @@ func eventTexts(t *testing.T, db store.Reader, ref store.Ref) []string {
 func localRef(id string) store.Ref { return store.Ref{Engine: "claude", NativeID: id} }
 
 func TestCollectFromTwoMachines(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, db store.Store, _ string) { testCollectFromTwoMachines(t, db) })
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) { testCollectFromTwoMachines(t, db) })
 }
 
 func testCollectFromTwoMachines(t *testing.T, db store.Store) {
@@ -202,7 +202,7 @@ func testCollectFromTwoMachines(t *testing.T, db store.Store) {
 }
 
 func TestSyncIsIncrementalAndSurvivesRestart(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, db store.Store, _ string) { testSyncIsIncrementalAndSurvivesRestart(t, db) })
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) { testSyncIsIncrementalAndSurvivesRestart(t, db) })
 }
 
 func testSyncIsIncrementalAndSurvivesRestart(t *testing.T, db store.Store) {
@@ -238,7 +238,7 @@ func testSyncIsIncrementalAndSurvivesRestart(t *testing.T, db store.Store) {
 }
 
 func TestReplacedFileAndNewExclusionClearRows(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, db store.Store, _ string) { testReplacedFileAndNewExclusionClearRows(t, db) })
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) { testReplacedFileAndNewExclusionClearRows(t, db) })
 }
 
 func testReplacedFileAndNewExclusionClearRows(t *testing.T, db store.Store) {
@@ -279,7 +279,7 @@ func testReplacedFileAndNewExclusionClearRows(t *testing.T, db store.Store) {
 
 // A CLI that deletes its old files leaves the stored session alone.
 func TestVanishedFileKeepsItsData(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
 		a := newMachine(t, db, "a")
 		path := a.writeClaude("s1", claudeLine("/work", "one"))
 		a.sync()
@@ -395,7 +395,7 @@ func TestDirtyTextIsStored(t *testing.T) {
 // Commands from other machines run through the session manager, and the daemon does
 // not execute its own binary.
 func TestRemoteCommands(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
 		fake := filepath.Join(t.TempDir(), "claude")
 		if err := os.WriteFile(fake, []byte(fakecli.Claude), 0700); err != nil {
 			t.Fatal(err)
@@ -495,7 +495,7 @@ func TestRemoteCommands(t *testing.T) {
 // The daemon uploads the state the driver read, and the listing turns it into a status
 // using the file's age. The same holds for the local store.
 func TestCollectedStatusReachesTheListing(t *testing.T) {
-	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
 		a := newMachine(t, db, "a")
 		const asking = `{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{}}]}}` + "\n"
 		const finished = `{"type":"assistant","timestamp":"2024-01-01T10:00:01Z","cwd":"/work","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}` + "\n"

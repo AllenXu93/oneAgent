@@ -1,5 +1,5 @@
 // Package storetest runs a test against every store this repository can test with: the
-// in-memory one always, and Postgres when ONEAGENT_TEST_DATABASE_URL is set (CI sets it).
+// in-memory one always, and Postgres when ONEAGENT_TEST_DATABASE_URL is set.
 package storetest
 
 import (
@@ -9,6 +9,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/coordinator"
 	"github.com/AllenXu93/oneAgent/store/postgres"
 )
 
@@ -43,5 +44,19 @@ func Each(t *testing.T, fn func(t *testing.T, db store.Store, url string)) {
 	t.Run("postgres", func(t *testing.T) {
 		db, url := Postgres(t)
 		fn(t, db, url)
+	})
+}
+
+// EachWithCoordinator also exercises SQLite for the shared session and command contracts.
+func EachWithCoordinator(t *testing.T, fn func(t *testing.T, db store.Store, url string)) {
+	t.Helper()
+	Each(t, fn)
+	t.Run("sqlite", func(t *testing.T) {
+		db, err := coordinator.Open(context.Background(), t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(db.Close)
+		fn(t, db, "")
 	})
 }

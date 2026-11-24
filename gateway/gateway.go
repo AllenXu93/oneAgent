@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -41,10 +42,11 @@ const (
 // Ingest is for a machine's daemon, which uploads sessions and claims commands
 // without database access. Machine, when set, limits Ingest to that machine.
 type Token struct {
-	Secret  string `toml:"secret"`
-	Control bool   `toml:"control"`
-	Ingest  bool   `toml:"ingest"`
-	Machine string `toml:"machine"`
+	HandoffOnly bool   `toml:"handoff_only"`
+	Secret      string `toml:"secret"`
+	Control     bool   `toml:"control"`
+	Ingest      bool   `toml:"ingest"`
+	Machine     string `toml:"machine"`
 }
 
 // DispatchFunc sends a command to a machine and returns its JSON result. The
@@ -53,9 +55,10 @@ type DispatchFunc func(ctx context.Context, machine string, command store.Comman
 
 // Options configures a Gateway.
 type Options struct {
-	Store  store.Store
-	Mode   Mode
-	Tokens map[string]Token
+	Handoffs handoff.Documents
+	Store    store.Store
+	Mode     Mode
+	Tokens   map[string]Token
 	// AllowMachines limits both reads and writes. Empty means every machine in
 	// the shared store.
 	AllowMachines []string
@@ -70,6 +73,7 @@ type Options struct {
 
 // Gateway is an http.Handler. It does not own the store; the caller closes it.
 type Gateway struct {
+	handoffs  handoff.Documents
 	store     store.Store
 	mode      Mode
 	tokens    map[string]Token
@@ -123,6 +127,10 @@ func New(opts Options) (*Gateway, error) {
 		if machine != "" {
 			g.allowed[machine] = true
 		}
+	}
+	g.handoffs = opts.Handoffs
+	if g.handoffs == nil {
+		g.handoffs, _ = opts.Store.(handoff.Documents)
 	}
 	g.routes()
 	return g, nil
@@ -221,10 +229,15 @@ func (g *Gateway) routes() {
 	g.mux.Handle("GET /v1/sessions/{ref}", g.guard(false, g.get))
 	g.mux.Handle("GET /v1/sessions/{ref}/agents", g.guard(false, g.childAgents))
 	g.mux.Handle("GET /v1/sessions/{ref}/events", g.guard(false, g.events))
+	g.mux.Handle("GET /v1/sessions/{ref}/queue", g.guard(true, g.queue))
 	g.mux.Handle("GET /v1/machines", g.guard(false, g.machines))
 	g.mux.Handle("GET /v1/machines/{machine}", g.guard(false, g.machine))
 	g.mux.Handle("GET /v1/usage", g.guard(false, g.usage))
 	g.mux.Handle("GET /v1/workspaces", g.guard(false, g.workspaces))
+	g.mux.Handle("GET /v1/workspaces/rules", g.authenticated(g.machineWorkspaceRules))
+	g.mux.Handle("GET /v1/workspaces/{id}/rules", g.guard(true, g.editWorkspaceRules))
+	g.mux.Handle("POST /v1/workspaces/{id}/rules", g.guard(true, g.editWorkspaceRules))
+	g.mux.Handle("PUT /v1/workspaces/{id}/rules", g.guard(true, g.editWorkspaceRules))
 	g.mux.Handle("POST /v1/workspaces/merge", g.guard(true, g.mergeWorkspaces))
 	g.mux.Handle("POST /v1/sessions", g.guard(true, g.create))
 	g.mux.Handle("POST /v1/sessions/{ref}/turns/{turn}/actions/{action}", g.guard(true, g.replyAction))
@@ -244,6 +257,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("POST /v1/ingest/machine", g.guardIngest(g.ingestMachine))
 	g.mux.Handle("POST /v1/ingest/commands/claim", g.guardIngest(g.ingestClaim))
 	g.mux.Handle("POST /v1/ingest/commands/{id}/finish", g.guardIngest(g.ingestFinish))
+	g.handoffRoutes()
 	g.registerTurnResults()
 	g.registerSchedules()
 	g.registerShares()
@@ -261,6 +275,9 @@ type handler func(http.ResponseWriter, *http.Request) error
 
 func (g *Gateway) guard(control bool, fn handler) http.Handler {
 	return g.authenticated(func(w http.ResponseWriter, r *http.Request, token Token) error {
+		if token.HandoffOnly {
+			return forbidden("this token only delegates by reference")
+		}
 		if control && !token.Control {
 			return statusError{http.StatusForbidden, errors.New("this token is read-only")}
 		}
@@ -274,7 +291,7 @@ func (g *Gateway) guard(control bool, fn handler) http.Handler {
 
 func (g *Gateway) guardIngest(fn handler) http.Handler {
 	return g.authenticated(func(w http.ResponseWriter, r *http.Request, token Token) error {
-		if !token.Ingest {
+		if token.HandoffOnly || !token.Ingest {
 			return statusError{http.StatusForbidden, errors.New("this token cannot upload")}
 		}
 		return fn(w, r)
@@ -535,7 +552,7 @@ type newRequest struct {
 
 func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 	var req newRequest
-	if err := decode(r, &req); err != nil {
+	if err := decodeLimit(r, &req, store.CommandBodyLimit); err != nil {
 		return err
 	}
 	if req.Machine == "" {
@@ -592,7 +609,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var req sendRequest
-	if err = decode(r, &req); err != nil {
+	if err = decodeLimit(r, &req, store.CommandBodyLimit); err != nil {
 		return err
 	}
 	if strings.TrimSpace(req.Text) == "" && len(req.Images) == 0 && len(req.AttachmentIDs) == 0 {
@@ -662,6 +679,27 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 
 func (g *Gateway) steer(w http.ResponseWriter, r *http.Request) error {
 	return g.managedCommand(w, r, "steer")
+}
+
+func (g *Gateway) queue(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	row, err := fleet.Get(r.Context(), g.store, ref)
+	if err != nil {
+		return notFound(err)
+	}
+	var result any = []store.QueuedMessage{}
+	if row.ManagedID != "" {
+		result, err = g.dispatchCommand(r, row.Machine, store.Command{Kind: "queue", ID: row.ManagedID})
+		if err != nil {
+			return err
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"result": result})
+	return nil
 }
 
 func (g *Gateway) removeQueued(w http.ResponseWriter, r *http.Request) error {

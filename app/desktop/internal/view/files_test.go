@@ -93,17 +93,20 @@ func TestFilesAndAttachmentViewsRender(t *testing.T) {
 		{Type: engine.TypeUser, Time: time.Now(), Text: engine.MessageWithImages("参考这个图片生成页面\n\n附件文件：\n- "+filepath.Join(dir, "brief.txt"), []string{path})},
 		{Type: engine.TypeAssistant, Time: time.Now().Add(time.Second), Text: "已生成图片和代码。\n\n![预览](<" + path + ">)\n\n[打开页面](index.html)"},
 	})
-	for _, tab := range []int{0, 2} {
-		app.tab = tab
+	for _, preview := range []bool{false, true} {
+		name := "attachments.png"
+		if preview {
+			app.openFile(path)
+			if app.filePane == nil || app.filePane.preview.image == nil {
+				t.Fatal("image did not open in the file panel")
+			}
+			name = "files.png"
+		}
 		rendered := ui.Render(app.View, 1100, 800, 1)
 		if rendered == nil {
 			t.Fatal("empty render")
 		}
 		if out := os.Getenv("ONEAGENT_RENDER_DIR"); out != "" {
-			name := "files.png"
-			if tab == 0 {
-				name = "attachments.png"
-			}
 			f, err := os.Create(filepath.Join(out, name))
 			if err != nil {
 				t.Fatal(err)
@@ -113,6 +116,77 @@ func TestFilesAndAttachmentViewsRender(t *testing.T) {
 			}
 			f.Close()
 		}
+	}
+}
+
+func TestFilePanelBrowsesFoldersAndPreviewsText(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "internal")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(sub, "config.go")
+	if err := os.WriteFile(path, []byte("package internal\n\nconst Name = \"example\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := New(newFakeSource(t))
+	app.selected = "local"
+	app.applyEvents(model.Session{Key: "local", CWD: root, Title: "工作区文件", Engine: "codex"}, []engine.Event{
+		{Type: engine.TypeUser, Text: "帮我找到项目的默认配置。"},
+		{Type: engine.TypeAssistant, Text: "默认配置在工作目录的 internal 子目录中。"},
+	})
+	window := ui.NewTester(app.View, 1120, 760)
+	for _, label := range []string{"文件", "internal", "config.go"} {
+		if err := window.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pane := app.filePane
+	if pane.dir.path != sub || pane.preview.path != path || pane.preview.code == nil || !pane.preview.code.ReadOnly {
+		t.Fatalf("wrong directory or preview: %+v, %+v", pane.dir, pane.preview)
+	}
+	if out := os.Getenv("ONEAGENT_RENDER_DIR"); out != "" {
+		f, err := os.Create(filepath.Join(out, "workspace-preview.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, window.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := window.Click("上一级"); err != nil {
+		t.Fatal(err)
+	}
+	if app.filePane.dir.path != root || app.filePane.preview != nil {
+		t.Fatal("going up did not restore the parent listing")
+	}
+
+	app.openMessageLink(&app.md, app.detail.Session, "internal")
+	if app.filePane.dir.path != sub || !app.filePane.dir.directory {
+		t.Fatal("a folder link did not open the folder")
+	}
+	app.selected = "remote"
+	app.applyEvents(model.Session{Key: "remote", CWD: root, Remote: true, Machine: "gpu-1"}, []engine.Event{
+		{Type: engine.TypeAssistant, Text: "[配置](internal/config.go)"},
+	})
+	remote := app.showFiles(conversationFiles)
+	app.readPanelPath(remote, path, false)
+	if remote.dir != nil || remote.preview.code != nil || !strings.Contains(remote.preview.message, "gpu-1") {
+		t.Fatal("the remote file panel accessed the local workspace")
+	}
+
+	app = New(newFakeSource(t))
+	app.selected = "local"
+	app.applyEvents(model.Session{Key: "local", CWD: root, Title: "工作区文件", Engine: "codex"}, nil)
+	narrow := ui.NewTester(app.View, 760, 520)
+	for _, label := range []string{"文件", "internal", "config.go", "关闭文件面板"} {
+		if err := narrow.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if app.filePane != nil {
+		t.Fatal("the file panel did not close in a narrow window")
 	}
 }
 

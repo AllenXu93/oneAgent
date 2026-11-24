@@ -50,6 +50,10 @@ accept_commands = false            # true lets anyone with database access start
 # Public: put TLS here (tls_cert/tls_key) or behind a reverse proxy (trust_proxy).
 listen = "127.0.0.1:8787"
 mode = "tailnet"                   # tailnet | public
+# Store handoff snapshots in a directory visible to this gateway, e.g. a
+# mounted drive. Without this setting snapshots use [database].url.
+# If [database].url is also omitted, gateway coordination uses local SQLite.
+# handoff_directory = "/mnt/shared/oneagent-handoffs"
 allow_machines = []                # empty = every machine in the shared database
 # tls_cert = "/path/to/cert.pem"   # required for mode = "public" unless reverse-proxied
 # tls_key = "/path/to/key.pem"
@@ -60,6 +64,7 @@ allow_machines = []                # empty = every machine in the shared databas
 # [gateway.tokens]
 # phone = { secret = "change-me", control = true }
 # desktop = { secret = "change-me-too", control = true }
+# delegate = { secret = "use-a-separate-token", handoff_only = true }
 # macbook = { secret = "change-me-three", ingest = true, machine = "gpu-1" }
 
 

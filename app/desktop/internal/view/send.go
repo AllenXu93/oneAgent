@@ -34,9 +34,13 @@ func (a *App) send(text string) bool { return a.sendWith(text, false) }
 // the running turn as soon as the queue has a turn ID. Ctrl+Enter uses it, so
 // one keystroke writes and steers.
 func (a *App) sendWith(text string, steer bool) bool {
+	if a.detail != nil && a.reviews.key != "" && a.reviews.key == a.selected {
+		a.draft = text
+		return a.sendReview(a.detail.Session)
+	}
 	text = strings.TrimSpace(text)
-	quote := strings.TrimSpace(a.quote)
-	if (text == "" && quote == "" && len(a.attachments) == 0) || a.detail == nil {
+	quotes := append([]string(nil), a.quotes...)
+	if (text == "" && len(quotes) == 0 && len(a.attachments) == 0) || a.detail == nil {
 		return false
 	}
 	key := a.selected
@@ -60,7 +64,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 		a.sendErr = "发送到远端会话只支持上传图片。请移除其他本机附件。"
 		return false
 	}
-	prompt := attachmentPrompt(composeMessage(quote, text), images, files)
+	prompt := attachmentPrompt(composeMessage(quotes, text), images, files)
 	attachments := append([]string(nil), a.attachments...)
 
 	req := source.SendRequest{
@@ -102,7 +106,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 	a.sendErr = ""
 	a.receipt = ""
 	a.draft = ""
-	a.quote = ""
+	a.quotes = nil
 	a.attachments = nil
 	delete(a.attachmentDrafts, key)
 	delete(a.quoteDrafts, key)
@@ -141,9 +145,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 					if a.drafts[key] == "" {
 						a.drafts[key] = text
 					}
-					if a.quoteDrafts[key] == "" {
-						a.quoteDrafts[key] = quote
-					}
+					a.quoteDrafts[key] = appendQuotes(quotes, a.quoteDrafts[key]...)
 					a.attachmentDrafts[key] = append(attachments, a.attachmentDrafts[key]...)
 					return
 				}
@@ -154,9 +156,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 				if a.draft == "" {
 					a.draft = text
 				}
-				if a.quote == "" {
-					a.quote = quote
-				}
+				a.quotes = appendQuotes(quotes, a.quotes...)
 				a.attachments = append(attachments, a.attachments...)
 				if a.win != nil {
 					a.win.Invalidate()
@@ -239,7 +239,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 				delete(a.echo, result.Key)
 				queued := pendingSend{
 					Key: result.Key, TurnID: result.TurnID,
-					Text: text, Attachments: attachments,
+					Text: text, Quotes: quotes, Attachments: attachments,
 					Steerable: steerable, SteerReason: reason,
 				}
 				a.addPending(queued)
@@ -265,6 +265,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 			if req.Effort != "" {
 				a.sessionEffort = req.Effort
 			}
+			a.refreshQueued(result.Key)
 		})
 		if startWatch || result.Key != key {
 			a.watch(result.Key)
@@ -331,6 +332,7 @@ type pendingSend struct {
 	// way out, and Attachments are the files that went with it, so editing can
 	// put both back in the composer.
 	Text        string
+	Quotes      []string
 	Attachments []string
 	// Steerable says the message can join the running turn. Pictures and a
 	// model or effort change belong to a turn of their own: the running
@@ -338,6 +340,7 @@ type pendingSend struct {
 	// so the row can explain itself.
 	Steerable   bool
 	SteerReason string
+	Uneditable  bool
 }
 
 // steerReason says why a message cannot join the turn that is running; an
@@ -388,12 +391,14 @@ func (a *App) pendings(key string) []pendingSend {
 func (a *App) addPending(p pendingSend) {
 	a.removePending(p.TurnID)
 	a.pending = append(a.pending, p)
+	a.pendingRevision++
 }
 
 func (a *App) removePending(turnID string) {
 	for i, p := range a.pending {
 		if p.TurnID == turnID {
 			a.pending = append(a.pending[:i], a.pending[i+1:]...)
+			a.pendingRevision++
 			return
 		}
 	}
@@ -407,6 +412,9 @@ func (a *App) dropPendingKey(key string) {
 		if p.Key != key {
 			kept = append(kept, p)
 		}
+	}
+	if len(kept) != len(a.pending) {
+		a.pendingRevision++
 	}
 	a.pending = kept
 }
@@ -432,6 +440,9 @@ func (a *App) dropStartedPending(events []engine.Event) {
 		if !started[p.TurnID] {
 			kept = append(kept, p)
 		}
+	}
+	if len(kept) != len(a.pending) {
+		a.pendingRevision++
 	}
 	a.pending = kept
 }
@@ -478,11 +489,12 @@ func (a *App) steerPending(p pendingSend) bool {
 				// Nothing took the message mid-turn: the turn just ended,
 				// or the CLI refused the input. It keeps its own turn,
 				// which starts next.
-				a.receipt = "当前 turn 已结束或无法接收消息，会作为下一轮运行"
+				a.receipt = "未能加入当前 turn，消息仍按原顺序排队"
 			default:
 				a.receipt = receiptLabel(result.Mode)
 				a.sendErr = "没有加入当前 turn，消息仍在队列"
 			}
+			a.refreshQueued(p.Key)
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -496,7 +508,7 @@ func (a *App) steerPending(p pendingSend) bool {
 // again. The queue is the engine's, so taking it back is a real removal; a
 // message that already started reports that instead.
 func (a *App) editPending(p pendingSend) {
-	if p.TurnID == "" || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
+	if p.TurnID == "" || p.Uneditable || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
 		return
 	}
 	a.pendingBusy = p.TurnID
@@ -518,6 +530,7 @@ func (a *App) editPending(p pendingSend) {
 				a.restorePending(p.Key, []pendingSend{p})
 				a.receipt = "已取回排队消息，修改后可重新发送"
 			}
+			a.refreshQueued(p.Key)
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -529,11 +542,12 @@ func (a *App) editPending(p pendingSend) {
 // send it again: the composer when its session is open, otherwise that
 // session's kept draft.
 func (a *App) restorePending(key string, items []pendingSend) {
-	var texts, attachments []string
+	var texts, quotes, attachments []string
 	for _, p := range items {
 		if p.Text != "" {
 			texts = append(texts, p.Text)
 		}
+		quotes = appendQuotes(quotes, p.Quotes...)
 		attachments = append(attachments, p.Attachments...)
 	}
 	text := strings.Join(texts, "\n\n")
@@ -546,6 +560,7 @@ func (a *App) restorePending(key string, items []pendingSend) {
 			}
 		}
 		a.attachmentDrafts[key] = append(a.attachmentDrafts[key], attachments...)
+		a.quoteDrafts[key] = appendQuotes(a.quoteDrafts[key], quotes...)
 		return
 	}
 	if text != "" {
@@ -556,6 +571,7 @@ func (a *App) restorePending(key string, items []pendingSend) {
 		}
 	}
 	a.attachments = append(a.attachments, attachments...)
+	a.quotes = appendQuotes(a.quotes, quotes...)
 	a.chat.FollowEnd = true
 	a.scrollToLast = true
 }
@@ -583,6 +599,7 @@ func (a *App) deletePending(p pendingSend) {
 				a.removePending(p.TurnID)
 				a.receipt = "已删除排队消息"
 			}
+			a.refreshQueued(p.Key)
 			if a.win != nil {
 				a.win.Invalidate()
 			}

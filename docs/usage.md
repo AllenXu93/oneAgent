@@ -277,8 +277,8 @@ $ oneagent session send 5b3bfe0b974a78a5b1ded047 用一句话回答：hello.txt 
 | 回执 | 含义 |
 |---|---|
 | `started` | session 原本空闲，开始新一轮 |
-| `steered` | 注入到正在运行的这一轮（Claude、Codex、pi） |
-| `queued` | 排到这一轮之后（agy，或者带了 `--model`、`--effort`、`--env`、`--image`、`--system-prompt`） |
+| `steered` | 加入正在运行的这一轮（agy ACP、Claude、Codex、Grok、pi） |
+| `queued` | 排到下一轮（CLI 无法接收本轮追加，或消息带了 `--model`、`--effort`、`--env`、`--image`、`--system-prompt`） |
 
 `session send --env NAME=VALUE` 只给这条消息开始的那一轮，覆盖 session 上同名的值，之后的消息回到 session 的值。已经跑起来的进程换不了环境，所以带 `--env` 的消息不会 `steered`，而是 `queued`。
 
@@ -553,3 +553,7 @@ go test ./...
 | `store/local`、`store/postgres` | 本地库和 Postgres |
 
 这些包不打印、不读 `os.Args`、不退出，返回带 JSON 标签的结构，所以以后的 API 和 dashboard 可以直接用。接入说明见 [sdk.md](sdk.md)，设计见 `docs/driver-and-sync.md`。
+
+## 跨机器交接代码审查
+
+在已注册 Git 工作区的对话里选「交接」，可以让另一台机器上的 Grok、AGY 等 CLI 审查选中的改动。任务总览和单个 CLI 对话共享同一棵工作区任务树。截图、两端配置与只转发原话的命令见[工作区交接指南](工作区交接指南.md)。

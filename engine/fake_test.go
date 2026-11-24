@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -180,6 +181,12 @@ func fakeAgy() {
 	args := os.Args[1:]
 	if slices.Contains(args, "models") {
 		fakePrint("fast\tFast model", "deep\tDeep model", "")
+		return
+	}
+	if slices.Contains(args, "acp") {
+		if fakeMode() != "legacy" {
+			fakeAgyACP()
+		}
 		return
 	}
 	fakeLog("args %q", args)
@@ -401,6 +408,10 @@ func fakeGrok() {
 		return
 	}
 	fakeLog("args %q", args)
+	if slices.Contains(args, "stdio") {
+		fakeGrokACP()
+		return
+	}
 	id := fakeNewID
 	if resume := fakeArg(args, "--resume"); resume != "" {
 		id = resume
@@ -428,6 +439,82 @@ func fakeGrok() {
 		fakePrint(end)
 	default:
 		fakePrint(working, tool, end)
+	}
+}
+
+func fakeGrokACP() {
+	id := fakeNewID
+	respond := func(id int64, result string) {
+		fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":%s}\n", id, result)
+	}
+	refuse := func(id int64, code int, message string) {
+		fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"error\":{\"code\":%d,\"message\":%q}}\n", id, code, message)
+	}
+	update := func(body string) {
+		fmt.Printf("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":%q,\"update\":%s}}\n", id, body)
+	}
+	message := func(text string) {
+		update(fmt.Sprintf(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}`, text))
+	}
+	var final atomic.Value
+	final.Store(fakeReply)
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		fakeLog("%s", scanner.Bytes())
+		var req struct {
+			ID     int64
+			Method string
+			Params struct {
+				SessionID string
+				Text      string
+			}
+		}
+		if json.Unmarshal(scanner.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			if fakeMode() == "crash" {
+				fakeCrash()
+			}
+			respond(req.ID, `{"protocolVersion":1}`)
+		case "_x.ai/session/fork":
+			respond(req.ID, fmt.Sprintf(`{"newSessionId":%q}`, fakeForkID))
+		case "session/new":
+			respond(req.ID, fmt.Sprintf(`{"sessionId":%q}`, id))
+		case "session/resume":
+			if fakeMode() == "reject" {
+				refuse(req.ID, -32603, "Path not found.")
+				continue
+			}
+			id = req.Params.SessionID
+			respond(req.ID, `{}`)
+		case "session/prompt":
+			message(fakeProcess)
+			update(`{"sessionUpdate":"tool_call","toolCallId":"c1","title":"read_file"}`)
+			switch fakeMode() {
+			case "noresult":
+				return
+			case "fail":
+				refuse(req.ID, -32603, "boom")
+			case "hold", "steer", "steer-rejected":
+				go func(callID int64) {
+					fakeWaitGate()
+					message(final.Load().(string))
+					respond(callID, fmt.Sprintf(`{"stopReason":"end_turn","_meta":{"modelId":%q}}`, fakeModel))
+				}(req.ID)
+			default:
+				message(fakeReply)
+				respond(req.ID, fmt.Sprintf(`{"stopReason":"end_turn","_meta":{"modelId":%q}}`, fakeModel))
+			}
+		case "_x.ai/interject":
+			if fakeMode() == "steer-rejected" {
+				refuse(req.ID, -32601, "Method not found")
+				continue
+			}
+			final.Store(req.Params.Text)
+			respond(req.ID, `{"result":{"status":"queued"}}`)
+		}
 	}
 }
 

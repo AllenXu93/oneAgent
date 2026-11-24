@@ -1308,6 +1308,34 @@ func (f *Fleet) adopt(key string, r fleetRoute, row store.Session, started sessi
 	f.mu.Unlock()
 }
 
+// Queued returns the actual queue on the machine that owns the session.
+func (f *Fleet) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
+	r, _, ok := f.lookup(key)
+	if !ok {
+		return nil, fmt.Errorf("未知 session %s", key)
+	}
+	switch {
+	case r.kind == fleetManaged:
+		return f.manager.Queued(r.managed)
+	case r.kind == fleetRemote && r.managed != "":
+		client := f.remoteClient()
+		if client == nil {
+			return nil, f.remoteUnavailable("读取排队消息")
+		}
+		out, err := client.Dispatch(ctx, r.machine, store.Command{
+			Kind: "queue", ID: r.managed, Engine: r.engine, NativeID: r.native,
+		})
+		if err != nil {
+			return nil, err
+		}
+		var items []store.QueuedMessage
+		err = json.Unmarshal([]byte(out), &items)
+		return items, err
+	default:
+		return []store.QueuedMessage{}, nil
+	}
+}
+
 // Steer moves a queued message into the turn that is running now.
 func (f *Fleet) Steer(ctx context.Context, key, turnID string) (FleetSendResult, error) {
 	r, _, ok := f.lookup(key)

@@ -39,6 +39,7 @@ type settingsState struct {
 	serverErr string
 	mergeErr  string
 	merging   bool
+	rules     *workspaceRulesEditor
 
 	// remote is the daemon's gateway configuration. The token is never read
 	// back; remoteToken holds only what the user typed for this save.
@@ -514,6 +515,9 @@ func (a *App) settingsWorkspaces(c *ui.Context) {
 	}
 	for _, g := range s.groups {
 		a.settingsGroupRow(c, g)
+		if s.rules != nil && s.rules.group == g.ID {
+			a.settingsWorkspaceRules(c, s.rules)
+		}
 	}
 	selected := a.selectedGroups()
 	if len(selected) == 0 {
@@ -579,6 +583,9 @@ func (a *App) settingsGroupRow(c *ui.Context, g source.WorkspaceGroup) {
 			} else {
 				s.groupSel[g.ID] = true
 			}
+		}
+		if ui.Button(c, "规则").Clicked() {
+			a.openWorkspaceRules(g.ID)
 		}
 	})
 }

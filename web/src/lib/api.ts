@@ -77,6 +77,17 @@ export interface SessionList {
   total: number
 }
 
+export interface SendResult {
+  mode?: 'started' | 'queued' | 'steered' | 'done'
+  turn_id?: string
+}
+
+export interface QueuedMessage {
+  turn_id: string
+  text: string
+  steerable: boolean
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -126,6 +137,9 @@ async function request<T>(token: string, path: string, init?: RequestInit): Prom
 }
 
 export const api = {
+  get(token: string, ref: Ref): Promise<Session> {
+    return request<Session>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}`)
+  },
   list(token: string, limit = 100): Promise<SessionList> {
     return request<SessionList>(token, `/v1/sessions?limit=${limit}`)
   },
@@ -137,11 +151,22 @@ export const api = {
     return request<Transcript>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}/events?${params}`)
   },
 
-  send(token: string, ref: Ref, text: string, queue: boolean): Promise<{ result: unknown }> {
-    return request<{ result: unknown }>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}/messages`, {
+  send(token: string, ref: Ref, text: string, queue: boolean): Promise<{ result: SendResult }> {
+    return request<{ result: SendResult }>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}/messages`, {
       method: 'POST',
       body: JSON.stringify({ text, queue }),
     })
+  },
+
+  steer(token: string, ref: Ref, turnID: string): Promise<{ result: SendResult }> {
+    return request<{ result: SendResult }>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({ turn_id: turnID }),
+    })
+  },
+
+  queue(token: string, ref: Ref): Promise<{ result: QueuedMessage[] }> {
+    return request<{ result: QueuedMessage[] }>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}/queue`)
   },
 
   archive(token: string, ref: Ref, archived: boolean): Promise<{ result: unknown }> {
@@ -150,4 +175,56 @@ export const api = {
       body: JSON.stringify({ archived }),
     })
   },
+}
+
+export interface ReviewRevision {
+  branch?: string
+  head: string
+}
+export interface ReviewRequest {
+  omit_requirement?: boolean
+  machine: string
+  engine: string
+  instruction: string
+  model?: string
+  effort?: string
+  base?: string
+  paths?: string[]
+  source_revision?: ReviewRevision
+  use_workspace?: boolean
+}
+export interface ReviewTask extends ReviewRequest {
+  current_workspace?: string
+  workspace_name?: string
+  id: string
+  workspace: string
+  source: Ref
+  source_dir: string
+  subdir?: string
+  requirement?: string
+  tree: string
+  child?: { id: string; native_id?: string; cwd: string; status?: string }
+}
+export interface ReviewScope {
+  base: string
+  source_revision?: ReviewRevision
+  subdir?: string
+  paths: string[] | null
+  requirement?: string
+  known_baseline: boolean
+  targets: { machine: string; path?: string }[]
+}
+export const reviews = {
+  scan: (token: string, session: Ref) =>
+    request<ReviewScope>(token, `/v1/sessions/${encodeURIComponent(refOf(session))}/handoff?use_workspace=1`),
+  catalog: (token: string, machine: string, signal: AbortSignal) =>
+    request<{
+      clis: { cli: string; installed: boolean; capabilities: { efforts?: string[] } }[]
+      models: Record<string, { models?: { id: string }[]; default?: string }>
+    }>(token, '/v1/machines/' + encodeURIComponent(machine), { signal }),
+  publish: (token: string, session: Ref, data: ReviewRequest) =>
+    request<ReviewTask>(token, `/v1/sessions/${encodeURIComponent(refOf(session))}/handoff`, { method: 'POST', body: JSON.stringify(data) }),
+  start: (token: string, id: string) => request(token, `/v1/handoffs/${id}/start`, { method: 'POST' }),
+  watch: (token: string, after: string, signal: AbortSignal) =>
+    request<{ revision: string; tasks?: ReviewTask[] }>(token, '/v1/handoffs?after=' + encodeURIComponent(after), { signal }),
 }

@@ -25,8 +25,8 @@ func TestEngineSteeringSupport(t *testing.T) {
 	if !engineSteers("claude") {
 		t.Fatal("claude should take a message mid-turn")
 	}
-	if engineSteers("agy") {
-		t.Fatal("agy only runs queued input as the next turn")
+	if !engineSteers("agy") {
+		t.Fatal("agy supports steering through ACP")
 	}
 	if !engineSteers("") {
 		t.Fatal("an unknown engine should still be offered the attempt")

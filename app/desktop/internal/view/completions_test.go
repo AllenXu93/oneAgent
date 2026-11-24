@@ -11,6 +11,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -124,11 +125,11 @@ func TestCompletionBackgroundClickAndLateRemoteTurn(t *testing.T) {
 
 	// The banner remains routable when the process that displayed it is gone.
 	app = New(f)
-	app.tab, app.settings = 1, &settingsState{}
+	app.reviews.overview, app.settings = store.Ref{NativeID: "task"}, &settingsState{}
 	app.NotificationClick(n.ID)
 	tt = ui.NewTester(app.View, 1120, 760)
 	tt.Frame()
-	if app.selected != remote.Session || app.tab != 0 || app.settings != nil || !tt.HasText("正在等待目标轮次同步…") {
+	if app.selected != remote.Session || app.reviews.overview.NativeID != "" || app.settings != nil || !tt.HasText("正在等待目标轮次同步…") {
 		t.Fatalf("missing pending deep link: %s %v", app.selected, tt.Texts())
 	}
 	var events []engine.Event
@@ -172,11 +173,11 @@ func TestCompletionVisibilityRequiresConversationPane(t *testing.T) {
 	if !app.completionVisible(e) {
 		t.Fatal("fixture must show the target turn")
 	}
-	app.tab = 1
+	app.reviews.overview = store.Ref{NativeID: "task"}
 	if app.completionVisible(e) {
-		t.Fatal("files pane counted as seeing the turn")
+		t.Fatal("task overview counted as seeing the turn")
 	}
-	app.tab, app.settings = 0, &settingsState{}
+	app.reviews.overview, app.settings = store.Ref{}, &settingsState{}
 	if app.completionVisible(e) {
 		t.Fatal("settings counted as seeing the turn")
 	}

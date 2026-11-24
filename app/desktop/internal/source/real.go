@@ -17,6 +17,7 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -38,6 +39,7 @@ type daemonAPI interface {
 	NewSession(ctx context.Context, p daemon.FleetNewSession) (daemon.FleetSendResult, error)
 	Send(ctx context.Context, p daemon.FleetSend) (daemon.FleetSendResult, error)
 	Steer(ctx context.Context, key, turnID string) (daemon.FleetSendResult, error)
+	Queued(ctx context.Context, key string) ([]store.QueuedMessage, error)
 	RemoveQueued(ctx context.Context, key, turnID string) error
 	CancelTurn(ctx context.Context, key, turnID string) error
 	Fork(ctx context.Context, key, at, prompt string) (daemon.FleetSendResult, error)
@@ -330,6 +332,10 @@ func (s *Sessions) noteResult(result daemon.FleetSendResult) {
 
 func sendResult(result daemon.FleetSendResult) SendResult {
 	return SendResult{Key: result.Key, Mode: result.Mode, TurnID: result.TurnID, ManagedID: result.ManagedID}
+}
+
+func (s *Sessions) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
+	return s.conversations.Queued(ctx, key)
 }
 
 // Steer moves a queued message into the turn that is running now.
@@ -678,7 +684,7 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 		CWD:              row.CWD,
 		Workspace:        row.Workspace,
 		WorkspaceID:      row.WorkspaceID,
-		Machine:          row.Machine,
+		Machine:          firstNonEmpty(row.Machine, localMachine),
 		Status:           row.Status,
 		IncompleteReason: row.IncompleteReason,
 		Model:            row.Model,
@@ -717,4 +723,24 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func (s *Sessions) Review(ctx context.Context, p daemon.ReviewAction) (daemon.ReviewResult, error) {
+	c, ok := s.conversations.(interface {
+		Review(context.Context, daemon.ReviewAction) (daemon.ReviewResult, error)
+	})
+	if !ok {
+		return daemon.ReviewResult{}, errors.New("daemon does not support workspace handoff")
+	}
+	return c.Review(ctx, p)
+}
+
+func (s *Sessions) WorkspaceRules(ctx context.Context, p daemon.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error) {
+	c, ok := s.conversations.(interface {
+		WorkspaceRules(context.Context, daemon.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error)
+	})
+	if !ok {
+		return handoff.WorkspaceRulesVersion{}, errors.New("本机服务不支持工作区规则")
+	}
+	return c.WorkspaceRules(ctx, p)
 }

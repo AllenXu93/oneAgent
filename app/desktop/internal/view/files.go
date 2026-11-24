@@ -2,7 +2,6 @@ package view
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -179,10 +178,19 @@ func (a *App) configureMarkdown() {
 	if a.detail == nil || a.mdKey == a.selected {
 		return
 	}
-	s := a.detail.Session
 	a.mdKey = a.selected
-	a.md = markdown.Options{
-		Theme: a.md.Theme, OnLink: a.openMessageLink, Block: a.imageParagraph,
+	a.configureMarkdownFor(&a.md, a.detail.Session)
+}
+
+func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
+	*options = markdown.Options{
+		Theme: a.md.Theme,
+		OnLink: func(dest string) {
+			a.openMessageLink(options, s, dest)
+		},
+		Block: func(c *ui.Context, doc *parser.Document, i int) bool {
+			return a.imageParagraph(c, s, doc, i)
+		},
 		ShareSelection: true,
 		Code: map[string]func(*ui.Context, *markdown.CodeBlockView){
 			"mermaid": a.mermaidBlock,
@@ -199,13 +207,10 @@ func (a *App) configureMarkdown() {
 		},
 	}
 }
-func (a *App) openMessageLink(dest string) {
-	if a.detail == nil {
-		return
-	}
+func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest string) {
 	if strings.HasPrefix(dest, "#") {
-		a.md.Anchor = dest
-		a.md.AnchorVersion++
+		options.Anchor = dest
+		options.AnchorVersion++
 		return
 	}
 	u, err := url.Parse(dest)
@@ -213,23 +218,31 @@ func (a *App) openMessageLink(dest string) {
 		a.openTarget(dest)
 		return
 	}
-	if path, ok := fileTarget(dest, a.detail.Session.CWD); ok {
-		a.openFile(path)
+	if path, ok := fileTarget(dest, s.CWD); ok {
+		a.openSessionFile(s, path)
 	}
 }
 func (a *App) openFile(path string) {
 	if a.detail == nil {
 		return
 	}
-	if a.detail.Session.Remote {
-		a.sendErr = "文件位于远端机器 " + a.detail.Session.Machine + "，可复制路径后在该机器打开"
+	a.openSessionFile(a.detail.Session, path)
+}
+
+func (a *App) openSessionFile(s model.Session, path string) {
+	if s.Remote {
+		a.sendErr = "文件位于远端机器 " + s.Machine + "，可复制路径后在该机器打开"
 		return
 	}
-	if _, err := os.Stat(path); err != nil {
-		a.sendErr = "无法打开文件: " + err.Error()
-		return
+	p := a.filePane
+	origin := ""
+	if s.Key != a.selected {
+		origin = s.Key
 	}
-	a.openTarget(path)
+	if p == nil || p.scope != a.fileScope() || p.origin.Key != origin || p.standalone {
+		p = a.showConversationFiles(s)
+	}
+	a.readPanelPath(p, path, false)
 }
 func (a *App) openTarget(target string) {
 	go func() {
@@ -248,52 +261,10 @@ func (a *App) openTarget(target string) {
 		}
 	}()
 }
-func (a *App) filesView(c *ui.Context) {
-	t := c.Theme()
-	if a.filesDetail != a.detail {
-		a.files = sessionFiles(a.detail)
-		a.filesDetail = a.detail
-	}
-	files := a.files
-	ui.Scroll(c).TrackScroll(&a.fileScroll).Grow(1).Children(func() {
-		ui.Column(c).FillWidth().Padding(20, 32).Gap(10).Children(func() {
-			ui.Text(c, fmt.Sprintf("会话文件 · %d", len(files))).FontSize(15).Bold()
-			ui.Text(c, "来自附件、回复链接和文件编辑记录").FontSize(11).TextColor(t.TextMuted)
-			if len(files) == 0 {
-				ui.Text(c, "这段对话还没有可识别的文件").FontSize(12).TextColor(t.TextMuted)
-			}
-			for _, f := range files {
-				ui.Column(c).FillWidth().Padding(12).Gap(5).Radius(8).Background(t.Surface).Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, fileMark).Size(14, 14).TextColor(t.TextMuted)
-						ui.Text(c, filepath.Base(f.Path)).FontSize(13).Bold().Grow(1).SingleLine()
-						ui.Text(c, f.Origin).FontSize(10).TextColor(t.TextMuted)
-						if ui.Button(c, "复制路径").Clicked() {
-							c.WriteClipboard(f.Path)
-						}
-						if !a.detail.Session.Remote {
-							if ui.Button(c, "打开").Clicked() {
-								a.openFile(f.Path)
-							}
-						}
-					})
-					ui.Text(c, f.Path).FontSize(10).TextColor(t.TextMuted).SingleLine().Tooltip(f.Path)
-					if a.detail.Session.Remote {
-						ui.Text(c, "远端 · "+a.detail.Session.Machine).FontSize(10).TextColor(t.TextMuted)
-					} else if _, err := os.Stat(f.Path); err != nil {
-						ui.Text(c, "文件已移动或当前不可访问").FontSize(10).TextColor(t.Warning)
-					} else if imageExts[strings.ToLower(filepath.Ext(f.Path))] {
-						a.messageImages(c, []string{f.Path})
-					}
-				})
-			}
-		})
-	})
-}
 
 // Image paragraphs use the same clickable thumbnails as user attachments.
-func (a *App) imageParagraph(c *ui.Context, doc *parser.Document, i int) bool {
-	if a.detail == nil || doc.Block(i).Kind != parser.Paragraph {
+func (a *App) imageParagraph(c *ui.Context, s model.Session, doc *parser.Document, i int) bool {
+	if doc.Block(i).Kind != parser.Paragraph {
 		return false
 	}
 	in := doc.Inlines(i)
@@ -301,7 +272,7 @@ func (a *App) imageParagraph(c *ui.Context, doc *parser.Document, i int) bool {
 	for k := 0; k < len(in); {
 		n := in[k]
 		if n.Kind == parser.Image {
-			path, ok := fileTarget(n.Dest, a.detail.Session.CWD)
+			path, ok := fileTarget(n.Dest, s.CWD)
 			if !ok {
 				return false
 			}
@@ -316,6 +287,6 @@ func (a *App) imageParagraph(c *ui.Context, doc *parser.Document, i int) bool {
 	if len(paths) == 0 {
 		return false
 	}
-	a.messageImages(c, paths)
+	a.messageImages(c, s, paths)
 	return true
 }

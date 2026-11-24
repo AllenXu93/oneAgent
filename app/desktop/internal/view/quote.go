@@ -1,6 +1,7 @@
 package view
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -9,7 +10,7 @@ import (
 
 // markdownMessage shows one message and keeps its text selectable with the
 // conversation's other messages. A selection can be cited into the composer.
-func (a *App) markdownMessage(c *ui.Context, text string, streaming bool) {
+func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, text string, streaming bool) {
 	box := ui.Column(c).FillWidth().Selectable()
 	box.ContextMenu(func(m *ui.Menu) {
 		if m.Item("引用").Chosen() {
@@ -21,9 +22,9 @@ func (a *App) markdownMessage(c *ui.Context, text string, streaming bool) {
 	box.Children(func() {
 		var el ui.Element
 		if streaming {
-			el = markdown.Stream(c, text, &a.md)
+			el = markdown.Stream(c, text, options)
 		} else {
-			el = markdown.View(c, text, &a.md)
+			el = markdown.View(c, text, options)
 		}
 		el.FillWidth()
 	})
@@ -37,7 +38,7 @@ func (a *App) markdownMessage(c *ui.Context, text string, streaming bool) {
 // building. A selection already pinned is not offered again.
 func (a *App) quoteBar(c *ui.Context) {
 	text := strings.TrimSpace(a.quoteText)
-	if text == "" || text == strings.TrimSpace(a.quote) {
+	if text == "" || slices.Contains(a.quotes, text) {
 		return
 	}
 	t := c.Theme()
@@ -56,62 +57,65 @@ func (a *App) quoteBar(c *ui.Context) {
 	})
 }
 
-// quoteCard is the citation pinned above the input. It is not part of the
-// draft: the typed message stays what the user wrote, and the two are joined
-// only when the message is sent.
-func (a *App) quoteCard(c *ui.Context) {
-	text := strings.TrimSpace(a.quote)
-	if text == "" {
-		return
-	}
+// quoteCards shows the citations that will accompany the draft.
+func (a *App) quoteCards(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(6, 8).Radius(8).
-		Background(tint(t.Text, 0.045)).Children(func() {
-		ui.Text(c, "引用").FontSize(10).FontWeight(600).TextColor(t.TextMuted)
-		ui.Text(c, oneLine(text, 80)).FontSize(11).TextColor(t.Text).
-			SingleLine().Grow(1).Tooltip(text)
-		close := ui.Text(c, "×").FontSize(14).TextColor(t.TextMuted).Padding(0, 4)
-		if close.Hovered() {
-			close.TextColor(t.Text)
-		}
-		if close.Clicked() {
-			a.quote = ""
-			if a.selected != "" {
-				delete(a.quoteDrafts, a.selected)
+	remove := -1
+	for i, text := range a.quotes {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(6, 8).Radius(8).
+			Background(tint(t.Text, 0.045)).Children(func() {
+			ui.Text(c, "引用").FontSize(10).FontWeight(600).TextColor(t.TextMuted)
+			ui.Text(c, oneLine(text, 80)).FontSize(11).TextColor(t.Text).
+				SingleLine().Grow(1).Tooltip(text)
+			close := ui.Text(c, "×").FontSize(14).TextColor(t.TextMuted).Padding(0, 4).Tooltip("移除此条引用")
+			if close.Hovered() {
+				close.TextColor(t.Text)
 			}
-		}
-	})
+			if close.Clicked() {
+				remove = i
+			}
+		})
+	}
+	if remove >= 0 {
+		a.quotes = slices.Delete(a.quotes, remove, remove+1)
+	}
 }
 
-// pinQuote keeps text as the composer's citation. The draft is left alone.
 func (a *App) pinQuote(text string) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return
+	quotes := appendQuotes(a.quotes, text)
+	if len(quotes) != len(a.quotes) {
+		a.receipt = "已引用"
 	}
-	a.quote = text
-	if a.selected != "" {
-		if a.quoteDrafts == nil {
-			a.quoteDrafts = map[string]string{}
-		}
-		a.quoteDrafts[a.selected] = text
-	}
-	a.receipt = "已引用"
+	a.quotes = quotes
 }
 
-// composeMessage joins a citation and the words typed under it. The citation
-// is a Markdown quote. With nothing else typed, the message asks for that
-// passage alone.
-func composeMessage(quote, text string) string {
-	quote, text = strings.TrimSpace(quote), strings.TrimSpace(text)
-	if quote == "" {
-		return text
+func appendQuotes(quotes []string, more ...string) []string {
+	for _, text := range more {
+		text = strings.TrimSpace(text)
+		if text != "" && !slices.Contains(quotes, text) {
+			quotes = append(quotes, text)
+		}
 	}
-	body := strings.TrimRight(formatQuote(quote), "\n")
-	if text == "" {
-		return body + "\n\n请只处理上面引用的内容。"
+	return quotes
+}
+
+func quoteBlocks(quotes []string) []string {
+	var blocks []string
+	for _, quote := range quotes {
+		if block := strings.TrimRight(formatQuote(quote), "\n"); block != "" {
+			blocks = append(blocks, block)
+		}
 	}
-	return body + "\n\n" + text
+	return blocks
+}
+
+func composeMessage(quotes []string, text string) string {
+	blocks := quoteBlocks(quotes)
+	text = strings.TrimSpace(text)
+	if text == "" && len(blocks) > 0 {
+		text = "请只处理上面引用的内容。"
+	}
+	return strings.Join(append(blocks, text), "\n\n")
 }
 
 // selectedPlain joins the selected parts of a message, in the order they

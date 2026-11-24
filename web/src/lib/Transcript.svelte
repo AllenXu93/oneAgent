@@ -3,7 +3,19 @@
   import { clock, toolState } from './format'
   import { renderMarkdown } from './markdown'
 
-  let { events }: { events: TranscriptEvent[]; pending?: TranscriptEvent[] } = $props()
+  let { events, quotes, onquote }: { events: TranscriptEvent[]; quotes: string[]; onquote: (text: string) => void } = $props()
+  let selection = $state<{ index: number; text: string } | null>(null)
+
+  function readSelection() {
+    const current = document.getSelection()
+    const anchor = current?.anchorNode
+    const element = anchor instanceof Element ? anchor : anchor?.parentElement
+    const message = element?.closest<HTMLElement>('[data-quote-message]')
+    const text = current?.toString().trim()
+    selection = message && current?.focusNode && message.contains(current.focusNode) && text
+      ? { index: Number(message.dataset.quoteMessage), text }
+      : null
+  }
 
   let usage = $derived.by(() => {
     const total = { calls: 0, input: 0, output: 0, cacheRead: 0 }
@@ -26,18 +38,37 @@
   }
 </script>
 
+<svelte:document onselectionchange={readSelection} />
+
+{#snippet messageMeta(event: TranscriptEvent, index: number)}
+  {@const selected = selection?.index === index ? selection.text : ''}
+  {@const quote = selected || event.text?.trim() || ''}
+  <div class="stamp message-meta">
+    <span>{clock(event.ts)}</span>
+    {#if quote}
+      <button
+        class="quote-action"
+        type="button"
+        aria-pressed={quotes.includes(quote)}
+        onpointerdown={(e) => { if (selected) e.preventDefault() }}
+        onclick={() => onquote(quote)}
+      >{quotes.includes(quote) ? '已引用' : selected ? '引用选中文本' : '引用'}</button>
+    {/if}
+  </div>
+{/snippet}
+
 <div class="transcript">
   {#each events as event, index (index)}
     {@const html = event.type === 'assistant' ? renderMarkdown(event.text ?? '') : ''}
     {#if event.type === 'user'}
       <div class="msg user">
-        <div class="bubble">{event.text}</div>
-        <div class="stamp">{clock(event.ts)}</div>
+        <div class="bubble" data-quote-message={index}>{event.text}</div>
+        {@render messageMeta(event, index)}
       </div>
     {:else if event.type === 'assistant'}
       <div class="msg assistant">
-        <div class="md">{@html html}</div>
-        <div class="stamp">{clock(event.ts)}</div>
+        <div class="md" data-quote-message={index}>{@html html}</div>
+        {@render messageMeta(event, index)}
       </div>
     {:else if event.type === 'thinking'}
       <details class="thinking">

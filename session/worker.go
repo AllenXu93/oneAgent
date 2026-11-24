@@ -107,8 +107,10 @@ type worker struct {
 	// logged counts inputs already in the transcript that became queued turns.
 	logged map[string]int
 
-	mu     sync.Mutex
-	active *engine.Turn
+	// queueSteer serializes explicit steering with other picks from the queue.
+	queueSteer sync.Mutex
+	mu         sync.Mutex
+	active     *engine.Turn
 	// activeID names the running turn, and turnCancel ends it on request. turnDone
 	// closes once its result is saved, so a cancel can answer with it.
 	activeID   string
@@ -338,6 +340,8 @@ func (w *worker) resting() (status, errText, reason string) {
 // queue. With nothing left it writes the resting state. It holds w.mu so that input
 // either queues before this check or is told to retry after it.
 func (w *worker) next() (active *ActiveTurn, current Session, err error) {
+	w.queueSteer.Lock()
+	defer w.queueSteer.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	_, err = update(w.root, w.id, func(s *Session) error {
@@ -469,7 +473,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		})
 		defer timer.Stop()
 	}
-	if req.Adopt == nil && !compact && !w.takeLogged(active.Prompt) {
+	if req.Adopt == nil && !compact && !active.WaitingForWriter && !w.takeLogged(active.Prompt) {
 		w.event(engine.Event{Type: engine.TypeUser, Text: engine.MessageWithImages(active.Prompt, active.Images)})
 	}
 	if err == nil {
@@ -501,7 +505,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 				})
 			},
 		}
-		turn, err := w.start(turnCtx, compact, req, sink)
+		turn, err := w.start(turnCtx, active, compact, req, sink)
 		if err != nil {
 			result.Err = err
 		} else {
@@ -620,16 +624,60 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 }
 
-// start begins the turn: a compaction, or the model's reply to the prompt.
-func (w *worker) start(ctx context.Context, compact bool, req engine.Request, sink engine.Sink) (*engine.Turn, error) {
-	if !compact {
+func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req engine.Request, sink engine.Sink) (*engine.Turn, error) {
+	if compact {
+		compactor, ok := w.engine.(engine.Compactor)
+		if !ok {
+			return nil, fmt.Errorf("%s does not support compaction", w.engine.ID())
+		}
+		return compactor.Compact(ctx, req, sink)
+	}
+	if w.engine.ID() != "codex" || req.Adopt != nil {
 		return w.engine.Start(ctx, req, sink)
 	}
-	compactor, ok := w.engine.(engine.Compactor)
-	if !ok {
-		return nil, fmt.Errorf("%s does not support compaction", w.engine.ID())
+
+	retryDelay := 2 * time.Second
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		turn, err := w.engine.Start(ctx, req, sink)
+		if err == nil && active.WaitingForWriter {
+			w.event(engine.Event{Type: engine.TypeNotice, Text: "Codex 已释放写入权，消息已自动发送。"})
+		}
+		// Codex returns this only for a rejected thread/resume, before turn/start.
+		if !errors.Is(err, engine.ErrSessionBusy) || ctx.Err() != nil {
+			return turn, err
+		}
+		if !active.WaitingForWriter {
+			w.event(engine.Event{
+				Type: engine.TypeNotice, Kind: engine.NoticeWriterBusy,
+				Text: "Codex 正占用此会话，释放后会自动发送。",
+			})
+		}
+		// The rejected app-server has exited. A replacement worker can safely
+		// retry with no process to adopt until the next app-server starts.
+		_, err = update(w.root, w.id, func(s *Session) error {
+			if s.Active == nil || s.Active.ID != active.ID {
+				return context.Canceled
+			}
+			s.Active.Proc = engine.Proc{}
+			s.Active.WaitingForWriter = true
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("save turn waiting for Codex: %w", err)
+		}
+		active.WaitingForWriter = true
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		retryDelay = min(2*retryDelay, 15*time.Second)
 	}
-	return compactor.Compact(ctx, req, sink)
 }
 
 func (w *worker) takeLogged(text string) bool {
@@ -850,6 +898,28 @@ func (w *worker) publish(event engine.Event) {
 
 func (w *worker) input(req message) reply {
 	turnID := req.TurnID
+	if req.FromQueue {
+		w.queueSteer.Lock()
+		defer w.queueSteer.Unlock()
+		s, err := readSession(w.root, w.id)
+		if err != nil {
+			return reply{Error: err.Error()}
+		}
+		var job *Job
+		for i := range s.Queue {
+			if s.Queue[i].TurnID == turnID {
+				job = &s.Queue[i]
+				break
+			}
+		}
+		if job == nil {
+			return reply{Error: "this message is no longer queued"}
+		}
+		if !job.steerable() {
+			return reply{Error: "this message needs a turn of its own"}
+		}
+		req.Kind, req.TurnSpec = job.Kind, job.TurnSpec
+	}
 	if turnID == "" {
 		turnID = newTurnID()
 	}
@@ -904,6 +974,9 @@ func (w *worker) input(req message) reply {
 		w.markLogged(req.Prompt)
 	}
 	w.mu.Unlock()
+	if req.FromQueue {
+		return reply{Mode: "queued", TurnID: turnID}
+	}
 	queued := false
 	if _, err := update(w.root, w.id, func(s *Session) error {
 		// A turn ID the session already runs or holds is the same message again, not a
@@ -912,7 +985,9 @@ func (w *worker) input(req message) reply {
 			queued = true
 			return nil
 		}
-		s.Queue = append(s.Queue, Job{TurnID: turnID, Kind: req.Kind, TurnSpec: req.TurnSpec})
+		s.Queue = append(s.Queue, Job{
+			TurnID: turnID, Kind: req.Kind, SeparateTurn: req.SeparateTurn, TurnSpec: req.TurnSpec,
+		})
 		return nil
 	}); err != nil {
 		return reply{Error: err.Error()}

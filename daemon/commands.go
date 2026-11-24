@@ -53,6 +53,11 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 	if command.Version > store.CommandVersion {
 		return "", fmt.Sprintf("command version %d is newer than this oneagent supports (%d)", command.Version, store.CommandVersion)
 	}
+	if (command.Kind == "run" || command.Kind == "send") && len(command.Images) > 0 {
+		if err := unpackCommandImages(command.Images); err != nil {
+			return "", err.Error()
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	uploads, _ := source.(store.ImageUploadSource)
@@ -62,6 +67,10 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 	var result any
 	var err error
 	switch command.Kind {
+	case "handoff-rules-import":
+		result, err = readWorkspaceAgents(d.sessions.Root(), command.Workspace)
+	case "handoff-scan", "handoff-capture", "handoff-start":
+		result, err = d.handleHandoff(ctx, command)
 	case "pull_review":
 		result, err = d.commandPullReview(ctx, command)
 	case "turn_result":
@@ -79,12 +88,14 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 			Force: command.Force, Name: command.Name, Workspace: command.Workspace,
 			CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
-			Turn:     session.TurnSpec{Prompt: command.Prompt, Images: command.Images},
+			Turn:     session.TurnSpec{Prompt: imagePrompt(command.Prompt, command.Images), Images: command.Images},
 		})
 	case "send_attachment", "send_message":
 		result, err = d.sendToNative(ctx, command)
 	case "send":
-		send := session.SendParams{ID: command.ID, QueueOnly: command.Queue, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images}}
+		send := session.SendParams{ID: command.ID, QueueOnly: command.Queue, Turn: session.TurnSpec{
+			Prompt: imagePrompt(command.Text, command.Images), Images: command.Images,
+		}}
 		if command.Model != "" {
 			send.Change = &session.SettingsChange{Model: &command.Model}
 		}
@@ -97,6 +108,8 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		result, err = d.sessions.Send(ctx, send)
 	case "steer":
 		result, err = d.sessions.Steer(ctx, command.ID, command.TurnID)
+	case "queue":
+		result, err = d.sessions.Queued(command.ID)
 	case "remove":
 		err = d.sessions.RemoveQueued(ctx, command.ID, command.TurnID)
 		result = struct{}{}

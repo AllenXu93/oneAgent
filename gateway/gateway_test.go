@@ -213,8 +213,34 @@ func TestSendAdoptsACollectedSession(t *testing.T) {
 		t.Fatalf("got %d, want 202: %s", rec.Code, rec.Body)
 	}
 	got := f.commands[0].command
-	if got.Kind != "run" || got.Engine != "codex" || got.Resume != "native" || got.CWD != "/repo" || got.Prompt != "continue" {
+	if got.Kind != "run" || got.Engine != "codex" || got.Resume != "native" || got.CWD != "/repo" || got.Prompt != "continue" || got.Force {
 		t.Fatalf("unexpected command: %+v", got)
+	}
+}
+
+func TestQueueReadsTheOwningDaemon(t *testing.T) {
+	f := newFixture(t)
+	const path = "/v1/sessions/gpu-1:claude:managed/queue"
+	f.gateway.dispatch = func(_ context.Context, machine string, command store.Command) (string, error) {
+		f.commands = append(f.commands, dispatched{machine: machine, command: command})
+		return `[{"turn_id":"A","text":"first","steerable":true},{"turn_id":"B","text":"second","steerable":false}]`, nil
+	}
+	rec := f.request(t, http.MethodGet, path, readToken, "")
+	if rec.Code != http.StatusForbidden || len(f.commands) != 0 {
+		t.Fatalf("read token may not read the queue: %d", rec.Code)
+	}
+	rec = f.request(t, http.MethodGet, path, controlToken, "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || len(f.commands) != 1 {
+		t.Fatalf("queue response: %d %s", rec.Code, rec.Body)
+	}
+	got := f.commands[0]
+	if got.machine != "gpu-1" || got.command.ID != "m1" || got.command.Kind != "queue" {
+		t.Fatalf("queue command: %+v", got)
+	}
+	var body struct{ Result []store.QueuedMessage }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Result) != 2 ||
+		body.Result[0].TurnID != "A" || body.Result[1].TurnID != "B" {
+		t.Fatalf("queue response: %+v %v", body, err)
 	}
 }
 

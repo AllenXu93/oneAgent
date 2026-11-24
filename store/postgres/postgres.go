@@ -33,6 +33,7 @@ const (
 // fail on Postgres's catalog constraints.
 const schema = `
 SELECT pg_advisory_xact_lock(7501000);
+CREATE TABLE IF NOT EXISTS handoff_documents (kind text NOT NULL, id text NOT NULL, body bytea NOT NULL, PRIMARY KEY(kind,id));
 CREATE TABLE IF NOT EXISTS machines (
 	machine   text PRIMARY KEY,
 	last_seen timestamptz NOT NULL DEFAULT now()
@@ -859,7 +860,10 @@ func (s *Store) Claim(ctx context.Context, machine string) (int64, []byte, error
 
 // Finish records a command's result.
 func (s *Store) Finish(ctx context.Context, id int64, output, failure string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE commands SET finished_at = now(), output = $2, error = $3 WHERE id = $1`, id, clean(output), clean(failure))
+	raw := strings.ToValidUTF8(strings.ReplaceAll(output, "\x00", ""), "�")
+	_, err := s.pool.Exec(ctx, `UPDATE commands SET finished_at = now(),
+		output = CASE WHEN payload->>'kind' IN ('handoff-scan','handoff-capture') THEN $4 ELSE $2 END,
+		error = $3 WHERE id = $1`, id, clean(output), clean(failure), raw)
 	return err
 }
 
@@ -867,6 +871,11 @@ func (s *Store) Finish(ctx context.Context, id int64, output, failure string) er
 func (s *Store) Result(ctx context.Context, id int64) (output, failure string, done bool, err error) {
 	err = s.pool.QueryRow(ctx, `SELECT output, error, finished_at IS NOT NULL FROM commands WHERE id = $1`, id).Scan(&output, &failure, &done)
 	return output, failure, done, err
+}
+
+func (s *Store) DiscardQueueRead(ctx context.Context, id int64) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM commands WHERE id = $1 AND payload->>'kind' = 'queue'`, id)
+	return err
 }
 
 // Usage aggregates usage-event tokens by hour across every machine the database

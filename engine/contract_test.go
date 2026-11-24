@@ -52,13 +52,13 @@ var fixtures = map[string]fixture{
 `},
 	},
 	"agy": {
-		takeover: true, sessionID: "a1", types: "user assistant",
+		model: fakeModel, takeover: true, sessionID: "a1", types: "user assistant",
 		session: map[string]string{"brain/a1/.system_generated/logs/transcript.jsonl": `{"source":"USER_EXPLICIT","created_at":"2024-01-01T10:00:00Z","content":"hello"}
 {"source":"MODEL","created_at":"2024-01-01T10:00:01Z","content":"hi"}
 `},
 	},
 	"grok": {
-		model: fakeModel, sessionID: "g1", types: "user assistant",
+		model: fakeModel, rejects: true, takeover: true, sessionID: "g1", types: "user assistant",
 		session: map[string]string{"sessions/%2Fwork/g1/chat_history.jsonl": `{"type":"user","content":[{"type":"text","text":"hello"}]}
 {"type":"assistant","content":"hi","model_id":"grok-4.7"}
 `},

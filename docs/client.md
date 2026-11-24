@@ -386,7 +386,7 @@ Open(key)
 
 - 采集会话若 `IsActive()`（推断正在运行），先弹确认：「它可能仍在另一个进程里运行，继续会共享同一份原生会话」。默认取消；强制继续时带 `Force`，并说明风险。
 - 托管会话的原生对话也可能被 Codex 应用或原 CLI 继续写。`managedEvents` 对已结算（completed / failed / incomplete / cancelled）的会话会读取原生采集，把托管 transcript 尚未包含的事件（按 `type+text`、`CallID`、`UsageID` 匹配去重）追加进来并按时间排序，所以原生侧的新消息、工具调用和回复会继续显示。失败 turn 的 user 事件不参与去重：同样的 prompt 在原应用里重发是一次新的用户操作。正在运行时不重读原生文件，复用上次读到的缓存，避免每 500ms 扫整个原生 transcript。列表状态同理：托管行是 failed、或 incomplete 且原因是 busy（发送被拒绝，一轮从未开始），但采集事件里有晚于托管 `updated_at` 的事件时，`followNativeAfterFailure` 用 `CollectedStatus` 覆盖显示状态（通常是 completed）——托管失败只说明 oneAgent 那次发送失败，原生对话继续后不该一直显示失败。没有采集事件、事件都早于失败时间、以及 timeout/等待回答等未完成原因的行保持原状态。
-- Codex app-server 同一个 thread 只允许一个 writer。会话正在 Codex 应用里打开时，`thread/resume` 返回 `-32600 ... already has an active writer`，引擎把它识别为 `ErrSessionBusy`：这一轮记为 incomplete/`busy`，session 不标记失败，因为它仍然可用；窗口在错误块下显示中文说明（先在 Codex 里关闭该会话，再在 oneAgent 发送）。关闭后对同一托管 session 重新发送即可，oneAgent 不会自动重发失败的消息，以免重复。
+- Codex 会话可写时直接发送。`thread/resume` 明确返回 `already has an active writer` 时，oneAgent 保留同一轮消息并提示 Codex 正在占用，之后重试接续。原端释放写入权后，消息在原 thread 发出。等待期间可取消，也受该轮截止时间约束。自动重试只适用于 `turn/start` 之前的明确写入冲突。
 - 远端 `run` 要求 `cwd` 或 `workspace`；从行里取 `CWD`，为空则禁用续聊并提示。
 - 远端只接受结构化命令（`store.Command`），不能指定二进制或任意参数；客户端不绕过这条。
 

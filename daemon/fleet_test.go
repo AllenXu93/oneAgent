@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,9 +18,13 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/gateway"
+	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
+	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/httpsink"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 
@@ -464,6 +469,161 @@ func TestFleetSendDispatchesARemoteMessage(t *testing.T) {
 	if result.Mode != "queued" || result.TurnID != "t1" || result.Kind != "remote" {
 		t.Fatalf("result = %+v", result)
 	}
+}
+
+func TestFleetSendsImageOnlyMessage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(fakecli.Claude), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("FAKE_ARGS", filepath.Join(dir, "args"))
+	var pngData bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 600, 600))); err != nil {
+		t.Fatal(err)
+	}
+	imageData := pngData.Bytes()
+	if len(imageData) <= 1<<20 {
+		t.Fatal("fixture must exceed the old wire limit")
+	}
+	imagePath := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(imagePath, imageData, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, remote := range []bool{false, true} {
+		name := "local"
+		if remote {
+			name = "remote through gateway"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			client, manager, machine := imageTestFleet(t, ctx, remote)
+			result, err := client.NewSession(ctx, FleetNewSession{
+				Engine: "claude", Dir: dir, Machine: machine, Images: []string{imagePath},
+			})
+			if err != nil {
+				t.Fatalf("new image-only session: %v", err)
+			}
+			if result.Key == "" {
+				t.Fatal("new session did not appear in the list")
+			}
+
+			checkImage := func(prompt string) {
+				waitFor(t, ctx, "图片进入会话", func() bool {
+					tr, err := manager.Read(ctx, session.ReadParams{ID: result.ManagedID})
+					if err != nil {
+						return false
+					}
+					var path string
+					for _, event := range tr.Events {
+						switch {
+						case event.Type == engine.TypeUser && strings.HasPrefix(event.Text, prompt):
+							var ok bool
+							_, path, ok = strings.Cut(event.Text, "\n- ")
+							if !ok || (remote && path == imagePath) {
+								t.Fatalf("attachment did not reach the engine under the expected path: %q", event.Text)
+							}
+						case event.Type == engine.TypeAssistant && path != "" && strings.Contains(event.Text, path):
+							got, err := os.ReadFile(path)
+							if err != nil || !bytes.Equal(got, imageData) {
+								t.Fatalf("image content differs on the destination: %v", err)
+							}
+							return true
+						}
+					}
+					return false
+				})
+			}
+			checkImage(engine.ImageOnlyPrompt)
+
+			waitFor(t, ctx, "会话可续聊", func() bool {
+				_, _ = client.List(ctx)
+				_, _, ok := client.lookup(result.Key)
+				return ok
+			})
+			if _, err := client.Send(ctx, FleetSend{
+				Key: result.Key, Text: "look again", Images: []string{imagePath},
+			}); err != nil {
+				t.Fatalf("continue with image: %v", err)
+			}
+			checkImage("look again")
+		})
+	}
+}
+
+func imageTestFleet(t *testing.T, ctx context.Context, remote bool) (*Fleet, *session.Manager, string) {
+	t.Helper()
+	if !remote {
+		f, _ := newTestFleet(t, nil)
+		return f, f.manager, "mac"
+	}
+	db := memstore.New()
+	if err := db.Heartbeat(ctx, "gpu"); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := gateway.New(gateway.Options{
+		Store: db, Mode: gateway.ModeTailnet,
+		Tokens: map[string]gateway.Token{
+			"control": {Secret: "test-control", Control: true},
+			"ingest":  {Secret: "test-ingest", Ingest: true, Machine: "gpu"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(gw)
+	t.Cleanup(server.Close)
+	sink, err := httpsink.Open(httpsink.Options{URL: server.URL, Token: "test-ingest", Machine: "gpu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := newMachine(t, sink, "gpu")
+	target.d.sink = sink
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		published := false
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = target.d.commandsOnce(ctx)
+				if published {
+					continue
+				}
+				rows, _ := target.d.sessions.List(ctx, session.ListOptions{})
+				for _, row := range rows {
+					if row.NativeID != "" {
+						native := store.Session{
+							Ref: store.Ref{Machine: "gpu", Engine: row.Engine, NativeID: row.NativeID},
+							CWD: row.CWD, ManagedID: row.ID, Updated: row.Updated,
+							Status: store.StatusInProgress,
+						}
+						key := local.Key{Engine: row.Engine, NativeID: row.NativeID}
+						step := local.Step{Path: row.NativeID + ".jsonl", Complete: true, Updated: row.Updated, Meta: engine.SessionMeta{CWD: row.CWD}}
+						if target.d.db.Commit(ctx, key, step) == nil {
+							published = db.WriteBatch(ctx, native, nil) == nil
+						}
+					}
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() { <-done })
+	client, err := gatewayclient.Open(gatewayclient.Options{URL: server.URL, Token: "test-control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := newTestFleet(t, client)
+	return f, target.d.sessions, "gpu"
 }
 
 // Turning remote mode off keeps the server and token in the config file, stops

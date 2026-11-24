@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path"
 	"strings"
@@ -480,23 +481,49 @@ type Transcript struct {
 	Pending []engine.Event `json:"pending,omitempty"`
 }
 
+// QueuedMessage is the part of a waiting turn a client needs to display.
+type QueuedMessage struct {
+	TurnID       string `json:"turn_id"`
+	Text         string `json:"text"`
+	Steerable    bool   `json:"steerable"`
+	SeparateTurn bool   `json:"separate_turn,omitempty"`
+}
+
+const WorkspaceRulesKind = "workspace-rules"
+
 // CommandVersion is the newest format of Command this program understands. A daemon
 // refuses a higher one. Version 2 added Fork; an older daemon would silently run the
 // command as a plain resume. Version 3 added the workspace fields; an older daemon would
 // ignore them and run the command in the directory it was given. Version 4 added ForkAt;
 // an older daemon would fork at the end and keep messages the branch must drop.
-// Version 5 carries turn result queries and machine-bound attachment tickets.
+// Version 5 carries turn result queries, machine-bound attachment tickets and image data URIs.
 // Version 6 carries native send receipts, approvals and pull request operations.
-const CommandVersion = 6
+// Version 7 adds workspace handoffs and rule import.
+const CommandVersion = 7
+
+const (
+	CommandImagePrefix   = "data:image/"
+	MaxCommandImageBytes = 8 << 20
+	// Includes base64, a JSON-escaped 1 MiB prompt, and command metadata.
+	CommandBodyLimit = 20 << 20
+)
 
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if strings.HasPrefix(c.Kind, "handoff-") {
+		return 7
+	}
 	if c.PullRequest != nil || c.ActionReply != nil || c.Kind == "send_message" {
 		return 6
 	}
 	if c.TurnResult != nil || len(c.AttachmentIDs) > 0 {
 		return 5
+	}
+	for _, image := range c.Images {
+		if strings.HasPrefix(image, CommandImagePrefix) {
+			return 5
+		}
 	}
 	if c.ForkAt != "" {
 		return 4
@@ -513,14 +540,15 @@ func (c Command) RequiredVersion() int {
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
-	Version int    `json:"version,omitempty"`
-	Kind    string `json:"kind"` // run, send, steer, remove, cancel, compact, stop, archive
-	Engine  string `json:"engine,omitempty"`
-	CWD     string `json:"cwd,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
-	Resume  string `json:"resume,omitempty"`
-	Fork    bool   `json:"fork,omitempty"`
+	Handoff json.RawMessage `json:"handoff,omitempty"`
+	Version int             `json:"version,omitempty"`
+	Kind    string          `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive
+	Engine  string          `json:"engine,omitempty"`
+	CWD     string          `json:"cwd,omitempty"`
+	Model   string          `json:"model,omitempty"`
+	Effort  string          `json:"effort,omitempty"`
+	Resume  string          `json:"resume,omitempty"`
+	Fork    bool            `json:"fork,omitempty"`
 	// ForkAt is the native message the fork starts at, in the same forms as the CLI's
 	// --fork-at. The other machine resolves a turn from its own transcripts.
 	ForkAt string `json:"fork_at,omitempty"`

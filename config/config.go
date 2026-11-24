@@ -85,24 +85,26 @@ func (c Config) DraftIngest() Upload {
 // a reverse proxy). Tokens are device credentials; only Control tokens may
 // change sessions.
 type Gateway struct {
-	ExpoPush      bool                    `toml:"expo_push"`
-	Listen        string                  `toml:"listen"`
-	Mode          string                  `toml:"mode"`
-	AllowMachines []string                `toml:"allow_machines"`
-	TLSCert       string                  `toml:"tls_cert"`
-	TLSKey        string                  `toml:"tls_key"`
-	TrustProxy    bool                    `toml:"trust_proxy"`
-	Tokens        map[string]GatewayToken `toml:"tokens"`
+	ExpoPush         bool                    `toml:"expo_push"`
+	HandoffDirectory string                  `toml:"handoff_directory"`
+	Listen           string                  `toml:"listen"`
+	Mode             string                  `toml:"mode"`
+	AllowMachines    []string                `toml:"allow_machines"`
+	TLSCert          string                  `toml:"tls_cert"`
+	TLSKey           string                  `toml:"tls_key"`
+	TrustProxy       bool                    `toml:"trust_proxy"`
+	Tokens           map[string]GatewayToken `toml:"tokens"`
 }
 
 // GatewayToken is one device's credential. Control can read and change sessions;
 // Ingest can only upload and claim commands, and Machine (when set) limits both to
 // that machine. A token with Control also has read access.
 type GatewayToken struct {
-	Secret  string `toml:"secret"`
-	Control bool   `toml:"control"`
-	Ingest  bool   `toml:"ingest"`
-	Machine string `toml:"machine"`
+	HandoffOnly bool   `toml:"handoff_only"`
+	Secret      string `toml:"secret"`
+	Control     bool   `toml:"control"`
+	Ingest      bool   `toml:"ingest"`
+	Machine     string `toml:"machine"`
 }
 
 // CheckGateway validates the gateway settings that only `oneagent serve` needs.

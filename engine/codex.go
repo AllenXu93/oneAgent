@@ -589,8 +589,16 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 		if req.SystemPrompt != "" {
 			params["baseInstructions"] = req.SystemPrompt
 		}
-	case req.SystemPrompt != "":
-		params["developerInstructions"] = req.SystemPrompt
+	}
+	instructions := req.WorkspaceRules
+	if !req.NoTools && req.SystemPrompt != "" {
+		if instructions != "" {
+			instructions += "\n\n"
+		}
+		instructions += req.SystemPrompt
+	}
+	if instructions != "" {
+		params["developerInstructions"] = instructions
 	}
 	if model != "" {
 		params["model"] = model

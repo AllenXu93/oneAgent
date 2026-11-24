@@ -321,6 +321,8 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
   const elapsed = elapsedLabel(turn.started, turn.finished, turn.running)
   const foldable = hidden.length > 0
   const running = turn.running
+  const latest = turn.blocks[turn.blocks.length - 1]
+  const waiting = running && latest?.waitingForWriter ? latest.text : undefined
   const runningTool = useMemo(() => {
     for (let i = turn.blocks.length - 1; i >= 0; i--) {
       const block = turn.blocks[i]
@@ -340,11 +342,11 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
         accessibilityRole={foldable ? 'button' : undefined}
         accessibilityState={foldable ? { expanded: open } : undefined}
       >
-        {running ? (
+        {running && !waiting ? (
           <ActivityIndicator size="small" color={c.muted} style={styles.spinner} />
         ) : null}
         <Text style={[styles.traceText, { color: c.muted }]}>
-          {running ? (elapsed ? `正在执行… · 用时 ${elapsed}` : '正在执行…') : elapsed ? `用时 ${elapsed}` : '运行步骤'}
+          {waiting ?? (running ? (elapsed ? `正在执行… · 用时 ${elapsed}` : '正在执行…') : elapsed ? `用时 ${elapsed}` : '运行步骤')}
         </Text>
         {running && runningText ? (
           <Text style={[styles.traceText, { color: c.muted, flexShrink: 1 }]} numberOfLines={1}>

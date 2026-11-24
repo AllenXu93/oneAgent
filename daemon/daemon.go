@@ -23,6 +23,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -217,7 +218,7 @@ func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon
 // start takes the state directory's lock, which one daemon or sync holds at a time, and
 // opens what it works on.
 func start(opts Options) (*daemon, func(), error) {
-	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, Config: opts.Config})
+	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, Config: opts.Config, WorkspaceRules: gatewayclient.WorkspaceRulesLookup(opts.Config)})
 	if err != nil {
 		return nil, nil, err
 	}

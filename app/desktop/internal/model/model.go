@@ -128,12 +128,13 @@ type Turn struct {
 
 // Block kinds.
 const (
-	BlockUser      = "user"
-	BlockAssistant = "assistant"
-	BlockThinking  = "thinking"
-	BlockTool      = "tool"
-	BlockNotice    = "notice"
-	BlockError     = "error"
+	BlockUser       = "user"
+	BlockAssistant  = "assistant"
+	BlockThinking   = "thinking"
+	BlockTool       = "tool"
+	BlockNotice     = "notice"
+	BlockWriterWait = "writer_wait"
+	BlockError      = "error"
 )
 
 // Block is one rendered item inside a turn.

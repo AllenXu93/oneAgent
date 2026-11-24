@@ -109,7 +109,7 @@ func completionOnly(session model.Session) bool {
 
 func (a *App) completionVisible(e source.TurnCompletion) bool {
 	d := a.completions.rendered
-	if a.tab != 0 || a.newChat != nil || a.settings != nil || a.selected != e.Session || d == nil || d.Session.Key != e.Session {
+	if a.reviews.overview.NativeID != "" || a.newChat != nil || a.settings != nil || a.selected != e.Session || d == nil || d.Session.Key != e.Session {
 		return false
 	}
 	if a.win != nil && !a.win.IsFocused() {
@@ -187,7 +187,6 @@ func (a *App) NotificationClick(id string) {
 }
 
 func (a *App) openCompletion(e source.TurnCompletion) {
-	a.tab = 0
 	a.completions.target = e
 	a.openSessionRoute(e.Session)
 	if a.win != nil {

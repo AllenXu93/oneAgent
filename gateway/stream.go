@@ -46,12 +46,13 @@ const (
 // sent to every connection; each one then asks its own subscriptions what
 // changed, which keeps the hub free of per-session bookkeeping.
 type streamHub struct {
-	mu    sync.Mutex
-	conns map[*streamConn]struct{}
+	change chan struct{}
+	mu     sync.Mutex
+	conns  map[*streamConn]struct{}
 }
 
 func newStreamHub() *streamHub {
-	return &streamHub{conns: map[*streamConn]struct{}{}}
+	return &streamHub{change: make(chan struct{}), conns: map[*streamConn]struct{}{}}
 }
 
 func (h *streamHub) add(c *streamConn) {
@@ -69,9 +70,15 @@ func (h *streamHub) remove(c *streamConn) {
 // publish tells every connection that the store may have changed. A wake that
 // arrives while one is already pending is dropped, so a burst of uploads costs
 // one refresh.
+func (h *streamHub) changes() <-chan struct{} { h.mu.Lock(); defer h.mu.Unlock(); return h.change }
+
 func (h *streamHub) publish() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.change != nil {
+		close(h.change)
+	}
+	h.change = make(chan struct{})
 	for c := range h.conns {
 		c.kick()
 	}
@@ -165,6 +172,10 @@ func (g *Gateway) stream(w http.ResponseWriter, r *http.Request) {
 	_, token, ok := g.authenticate(r)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+		return
+	}
+	if token.HandoffOnly {
+		writeError(w, http.StatusForbidden, "this token only delegates by reference")
 		return
 	}
 	if token.Ingest && !token.Control {

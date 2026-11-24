@@ -738,6 +738,84 @@ button:disabled {
   margin: 0 2px 8px;
 }
 
+.message-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quote-action,
+.composer-items button {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--accent);
+  padding: 4px 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.quote-action:hover,
+.composer-items button:hover {
+  background: var(--panel-2);
+}
+
+.composer-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 0 0 auto;
+  list-style: none;
+  max-height: min(132px, 19dvh);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+}
+
+.queued-messages {
+  background: var(--bg);
+  padding: 4px 12px 8px;
+}
+
+.draft-quotes {
+  margin-bottom: 7px;
+}
+
+.composer-items li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  border-radius: 7px;
+  padding: 3px 8px;
+  min-height: 30px;
+}
+
+.draft-quotes li {
+  border-inline-start: 2px solid var(--accent);
+}
+
+.composer-items .item-label,
+.send-notice {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.composer-items .item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.send-notice {
+  margin: 0 2px 8px;
+  white-space: normal;
+}
+
 @media (min-width: 760px) {
   body {
     background: #06080c;

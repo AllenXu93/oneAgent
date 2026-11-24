@@ -212,6 +212,16 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.Send(ctx, p)
 		writeFleet(w, out, err)
 	})
+	serveFleet("POST /fleet/queue", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Key string `json:"key"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.Queued(ctx, p.Key)
+		writeFleet(w, out, err)
+	})
 	serveFleet("POST /fleet/steer", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Key    string `json:"key"`
@@ -324,6 +334,22 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			return
 		}
 		writeFleet(w, struct{}{}, fleetService.RemoveWorkspace(ctx, p.Name))
+	})
+	serveFleet("POST /fleet/review", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p ReviewAction
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.Review(ctx, p)
+		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/workspace-rules", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var action WorkspaceRulesAction
+		if !decodeRequest(w, r, &action) {
+			return
+		}
+		out, err := fleetService.WorkspaceRules(ctx, action)
+		writeFleet(w, out, err)
 	})
 	serveFleet("POST /fleet/workspace-groups", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
 		out, err := fleetService.WorkspaceGroups(ctx)
@@ -695,6 +721,14 @@ func (c *ConversationClient) SendReceipt(ctx context.Context, p FleetSendReceipt
 func (c *ConversationClient) Send(ctx context.Context, p FleetSend) (FleetSendResult, error) {
 	var out FleetSendResult
 	err := c.post(ctx, "/fleet/send", p, &out)
+	return out, err
+}
+
+func (c *ConversationClient) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
+	var out []store.QueuedMessage
+	err := c.post(ctx, "/fleet/queue", struct {
+		Key string `json:"key"`
+	}{key}, &out)
 	return out, err
 }
 

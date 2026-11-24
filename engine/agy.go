@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -25,7 +24,7 @@ func (agyDriver) Command() string     { return "agy" }
 // not be a system prompt. Only the tool-less agent file below can carry one.
 func (agyDriver) Capabilities() Capabilities {
 	return Capabilities{
-		Steer:       SteerQueued,
+		Steer:       SteerNative,
 		NoTools:     true,
 		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
@@ -41,6 +40,9 @@ func (agyDriver) Capabilities() Capabilities {
 func (agyDriver) RequestCapabilities(req Request) Capabilities {
 	caps := agyDriver{}.Capabilities()
 	caps.SystemPrompt = req.NoTools
+	if req.NoTools {
+		caps.Steer = SteerQueued
+	}
 	return caps
 }
 
@@ -105,6 +107,9 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 		return nil, err
 	}
 	if req.NoTools && req.Adopt == nil {
+		if req.WorkspaceRules != "" {
+			req.SystemPrompt = strings.TrimSpace(req.WorkspaceRules + "\n\n" + req.SystemPrompt)
+		}
 		if err := writeAgyAgent(req); err != nil {
 			return nil, err
 		}
@@ -112,13 +117,51 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 	parser := &agyParser{started: map[int]bool{}, deltas: req.Deltas}
 	// The catalog lists model variants such as gemini-3.8-flash-high. agy
 	// rejects a conflicting --effort on a variant, but accepts it on the base model.
-	if i := strings.LastIndexByte(req.Model, '-'); req.Effort != "" && i > 0 {
-		if level := req.Model[i+1:]; level != req.Effort && slices.Contains(caps.Efforts, level) {
-			req.Model = req.Model[:i]
-			parser.model = req.Model
+	if base, level, ok := agyModelEffort(req.Model); ok && req.Effort != "" && req.Effort != level {
+		req.Model, parser.model = base, base
+	}
+	if req.Adopt != nil {
+		// A turn started by print mode has no stdin FIFO to take over.
+		_, err = os.Stat(filepath.Join(req.Dir, "stdin.fifo"))
+		if err == nil {
+			return startAgyACP(ctx, req, sink)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	} else if !req.NoTools {
+		turn, err := startAgyACP(ctx, req, sink)
+		if !errors.Is(err, errAgyACPUnavailable) {
+			return turn, err
+		}
+		if req.Dir != "" {
+			if err := os.Remove(filepath.Join(req.Dir, "stdin.fifo")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
 		}
 	}
-	return oneShot(ctx, req, sink, agyArgs(req), "", parser)
+	args, err := agyWorkspaceArgs(req, agyArgs(req))
+	if err != nil {
+		return nil, err
+	}
+	return oneShot(ctx, req, sink, args, "", parser)
+}
+
+func agyWorkspaceArgs(req Request, args []string) ([]string, error) {
+	if req.WorkspaceRules == "" || req.NoTools || req.Adopt != nil {
+		return args, nil
+	}
+	if req.Dir == "" {
+		return nil, errors.New("agy workspace rules require a managed turn directory")
+	}
+	dir := filepath.Join(req.Dir, "workspace-rules")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(req.WorkspaceRules), 0600); err != nil {
+		return nil, err
+	}
+	return append(args, "--add-dir", dir), nil
 }
 
 func agyAgentName(system string) string {

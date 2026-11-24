@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, ApiError, errorMessage, type Ref, type Session } from './lib/api'
+  import { api, ApiError, errorMessage, refOf, type Ref, type Session } from './lib/api'
   import { title } from './lib/format'
+  import ReviewTasks from './lib/ReviewTasks.svelte'
   import SessionList from './lib/SessionList.svelte'
   import SessionView from './lib/SessionView.svelte'
 
@@ -12,19 +13,33 @@
   let sessions = $state<Session[]>([])
   let loading = $state(false)
   let error = $state('')
-  let hashRef = $state<Ref | null>(parseHash())
+  let hashRef = $state<(Ref & { overview: boolean }) | null>(parseHash())
   let query = $state('')
   let machine = $state('')
 
-  let selected = $derived(hashRef ? (sessions.find((session) => sameRef(session, hashRef!)) ?? null) : null)
+  let linked = $state<Session | null>(null)
+  let selected = $derived(hashRef ? (sessions.find((session) => sameRef(session, hashRef!)) ?? (linked && sameRef(linked, hashRef) ? linked : null)) : null)
+  let taskAnchor = $state<Session | null>(null)
+  let taskMembers = $state<string[]>([])
+  let taskReceiver = $state<Ref | null>(null)
+  let detail = $derived(taskAnchor || selected)
 
-  function parseHash(): Ref | null {
-    const match = location.hash.match(/^#\/s\/([^/]+)\/([^/]+)\/([^/]+)$/)
+  $effect(() => {
+    const ref = hashRef, secret = token
+    if (!ref || !secret || sessions.some(s => sameRef(s, ref))) return
+    let active = true
+    api.get(secret, ref).then(s => { if (active) linked = s }).catch(e => { if (active) error = errorMessage(e) })
+    return () => { active = false }
+  })
+
+  function parseHash(): (Ref & { overview: boolean }) | null {
+    const match = location.hash.match(/^#\/(s|task)\/([^/]+)\/([^/]+)\/([^/]+)$/)
     if (!match) return null
     return {
-      machine: decodeURIComponent(match[1]),
-      engine: decodeURIComponent(match[2]),
-      native_id: decodeURIComponent(match[3]),
+      overview: match[1] === 'task',
+      machine: decodeURIComponent(match[2]),
+      engine: decodeURIComponent(match[3]),
+      native_id: decodeURIComponent(match[4]),
     }
   }
 
@@ -33,7 +48,18 @@
   }
 
   function open(session: Session) {
+    taskAnchor = null
+    taskMembers = []
+    taskReceiver = null
     location.hash = `#/s/${encodeURIComponent(session.machine)}/${encodeURIComponent(session.engine)}/${encodeURIComponent(session.native_id)}`
+  }
+
+  function showTaskView(ref: Ref, overview: boolean) {
+    if (!detail) return
+    taskAnchor = detail
+    const hash = '#/' + (overview ? 'task' : 's') + '/' + [ref.machine, ref.engine, ref.native_id].map(encodeURIComponent).join('/')
+    if (location.hash !== hash) history.pushState(null, '', hash)
+    hashRef = {...ref, overview}
   }
 
   function close() {
@@ -43,6 +69,7 @@
     }
     history.replaceState(null, '', location.pathname + location.search)
     hashRef = null
+    taskAnchor = null
   }
 
   async function load() {
@@ -76,13 +103,21 @@
     localStorage.removeItem(TOKEN_KEY)
     sessions = []
     hashRef = null
+    taskAnchor = null
+    taskMembers = []
+    taskReceiver = null
     error = ''
     location.hash = ''
   }
 
   onMount(() => {
     const onHash = () => {
-      hashRef = parseHash()
+      const next = parseHash()
+      if (!next || !taskMembers.includes(refOf(next))) {
+        taskAnchor = null
+        taskReceiver = null
+      }
+      hashRef = next
     }
     window.addEventListener('hashchange', onHash)
     if (token) void load()
@@ -128,11 +163,11 @@
 {:else}
   <div class="shell">
     <header class="top">
-      {#if selected}
+      {#if detail && hashRef}
         <button class="icon" onclick={close} aria-label="返回">←</button>
         <div class="heading">
-          <span class="h1">{title(selected)}</span>
-          <span class="sub">{selected.engine} · {selected.machine}</span>
+          <span class="h1">{hashRef.overview ? title(detail) : selected ? title(selected) : hashRef.native_id}</span>
+          <span class="sub">{hashRef.overview ? '任务总览' + (taskReceiver ? ' · 发给 ' + taskReceiver.engine + ' · ' + taskReceiver.machine : '') : hashRef.engine + ' · ' + hashRef.machine}</span>
         </div>
       {:else}
         <div class="heading">
@@ -144,11 +179,14 @@
     </header>
 
     <main class="content">
-      {#if selected}
-        {#key selected.machine + selected.engine + selected.native_id}
-          <SessionView session={selected} {token} />
+      {#if detail && hashRef}
+        {@const key = refOf(detail)}
+        {#key key}
+          <SessionView session={detail} route={hashRef} {token} onview={showTaskView}
+            onmembers={(refs) => taskMembers = refs.map(refOf)} onreceiver={(ref) => taskReceiver = ref} />
         {/key}
       {:else}
+        <ReviewTasks {token}/>
         <SessionList {sessions} {loading} {error} bind:query bind:machine onopen={open} onrefresh={load} />
       {/if}
     </main>

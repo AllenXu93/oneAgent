@@ -1,6 +1,7 @@
 package view
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,17 +29,19 @@ func TestSelectedPlainJoinsParts(t *testing.T) {
 	}
 }
 
-func TestPinQuoteLeavesTheDraft(t *testing.T) {
-	app := &App{selected: "s", quoteDrafts: map[string]string{}}
+func TestPinMultipleQuotesLeavesTheDraft(t *testing.T) {
+	app := &App{}
 	app.draft = "这段对吗？"
 	app.pinQuote("先选 Cluster")
-	if app.draft != "这段对吗？" || app.quote != "先选 Cluster" {
-		t.Fatalf("draft = %q, quote = %q", app.draft, app.quote)
+	app.pinQuote("再选 Pod\n查看状态")
+	app.pinQuote("先选 Cluster")
+	if app.draft != "这段对吗？" || !slices.Equal(app.quotes, []string{"先选 Cluster", "再选 Pod\n查看状态"}) {
+		t.Fatalf("draft = %q, quotes = %q", app.draft, app.quotes)
 	}
-	if got := composeMessage(app.quote, app.draft); got != "> 先选 Cluster\n\n这段对吗？" {
+	if got := composeMessage(app.quotes, app.draft); got != "> 先选 Cluster\n\n> 再选 Pod\n> 查看状态\n\n这段对吗？" {
 		t.Fatalf("sent = %q", got)
 	}
-	if got := composeMessage(app.quote, ""); !strings.Contains(got, "请只处理上面引用的内容") {
+	if got := composeMessage(app.quotes, ""); !strings.Contains(got, "请只处理上面引用的内容") {
 		t.Fatalf("quote alone = %q", got)
 	}
 }

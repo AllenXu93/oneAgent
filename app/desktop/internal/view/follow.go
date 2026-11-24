@@ -120,7 +120,7 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 		}
 		// Once a session is at rest there is nothing left to steer into: its
 		// queued messages ran, or were dropped with it.
-		if len(a.pending) > 0 {
+		if _, authoritative := a.src.(queueSource); len(a.pending) > 0 && !authoritative {
 			active := make(map[string]bool, len(a.sessions))
 			for _, row := range a.sessions {
 				active[row.Key] = row.Active
@@ -132,6 +132,9 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 				}
 			}
 			a.pending = kept
+		}
+		if needsRead && a.selected == key {
+			a.refreshQueued(key)
 		}
 		// The user may have opened another session while this read ran.
 		if read && a.selected == key {

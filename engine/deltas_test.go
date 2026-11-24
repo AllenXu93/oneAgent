@@ -327,27 +327,30 @@ func TestToolResultsCarryNoKind(t *testing.T) {
 // start with deltas returns the live delta events, while the joined message still
 // reaches the transcript and has no single Raw line to point at.
 func TestAgyStartReportsDeltas(t *testing.T) {
-	h := newHarness(t, agyDriver{}, "ok")
-	req := h.request(false)
-	req.Deltas = true
-	o := h.run(req)
-	if o.result.Err != nil {
-		t.Fatal(o.result.Err)
-	}
-	var delta *Event
-	var complete *Event
-	for i := range o.events {
-		switch o.events[i].Type {
-		case TypeAssistantDelta:
-			delta = &o.events[i]
-		case TypeAssistant:
-			complete = &o.events[i]
-		}
-	}
-	if delta == nil || delta.Text != fakeProcess || complete == nil || complete.Text != fakeProcess {
-		t.Fatalf("events = %+v", o.events)
-	}
-	if complete.StreamID != delta.StreamID || len(complete.Raw) != 0 {
-		t.Fatalf("complete = %+v, delta = %+v", complete, delta)
+	for _, mode := range []string{"ok", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, agyDriver{}, mode)
+			req := h.request(false)
+			req.Deltas = true
+			o := h.run(req)
+			if o.result.Err != nil {
+				t.Fatal(o.result.Err)
+			}
+			var delta, complete *Event
+			for i := range o.events {
+				if o.events[i].Text != fakeProcess {
+					continue
+				}
+				switch o.events[i].Type {
+				case TypeAssistantDelta:
+					delta = &o.events[i]
+				case TypeAssistant:
+					complete = &o.events[i]
+				}
+			}
+			if delta == nil || complete == nil || complete.StreamID != delta.StreamID || len(complete.Raw) != 0 {
+				t.Fatalf("complete = %+v, delta = %+v", complete, delta)
+			}
+		})
 	}
 }

@@ -6,10 +6,37 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestCodexWriterWaitShowsInTurnStatus(t *testing.T) {
+	const waiting = "Codex 正占用此会话，释放后会自动发送。"
+	app := New(newFakeSource(t))
+	session := model.Session{Engine: "codex", Status: "in_progress"}
+	now := time.Now()
+	events := []engine.Event{
+		{Time: now, Turn: 1, Type: engine.TypeUser, Text: "继续"},
+		{Time: now, Turn: 1, Type: engine.TypeNotice, Kind: engine.NoticeWriterBusy, Text: waiting},
+	}
+	app.detail = present.Detail(session, events)
+	window := ui.NewTester(func(c *ui.Context) {
+		app.turn(c, transcriptView{detail: app.detail, md: &app.md}, app.detail.Turns[0])
+	}, 840, 300)
+	window.Frame()
+	if !window.HasText(waiting) || window.HasText("正在执行…") {
+		t.Fatal("a blocked turn should show the Codex writer wait in its status line")
+	}
+
+	events = append(events, engine.Event{Time: now, Turn: 1, Type: engine.TypeNotice, Text: "消息已自动发送。"})
+	app.detail = present.Detail(session, events)
+	window.Frame()
+	if window.HasText(waiting) || !window.HasText("正在执行…") {
+		t.Fatal("a turn should show its running status once the message was sent")
+	}
+}
 
 func TestCompletedSessionDotDisappearsAfterOpening(t *testing.T) {
 	f := newFakeSource(t)

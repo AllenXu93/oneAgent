@@ -106,6 +106,7 @@ idle
 
 // Agy is a shell script that prints agy's stream-json and logs its argv to FAKE_ARGS.
 const Agy = `#!/bin/sh
+[ "$1" != acp ] || exit 2
 echo "$@" >> "$FAKE_ARGS"
 echo '{"event":"init","init":{"conversation_id":"conv-1"}}'
 echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"hel"}}'
@@ -179,6 +180,12 @@ func Codex() {
 			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
 		case "thread/resume":
 			thread = req.Params.ThreadID
+			if _, err := os.Stat(os.Getenv("FAKE_CODEX_WRITER")); err == nil {
+				write(map[string]any{"id": req.ID, "error": map[string]any{
+					"code": -32600, "message": "thread " + thread + " already has an active writer",
+				}})
+				continue
+			}
 			write(map[string]any{"id": req.ID, "result": map[string]any{}})
 		case "turn/start":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turn}}})

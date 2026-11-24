@@ -160,7 +160,7 @@ func (a *App) attachmentRowFor(c *ui.Context, list *[]string) {
 							ui.Image(c, src).Width(56).Height(56).Fit(ui.Contain)
 						})
 						if thumb.Clicked() {
-							a.openTarget(path)
+							a.openFile(path)
 						}
 						del := ui.Row(c).Width(16).Height(16).Radius(8).
 							Justify(ui.Center).AlignItems(ui.Center).Tooltip("移除图片")

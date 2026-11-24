@@ -405,6 +405,9 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	if req.SystemPrompt != "" {
 		args = append(args, "--system-prompt", req.SystemPrompt)
 	}
+	if req.WorkspaceRules != "" {
+		args = append(args, "--append-system-prompt", req.WorkspaceRules)
+	}
 	if req.NoTools {
 		// A judgment reads messages and answers. Nothing else may load, and its sessions
 		// stay apart from the ones the agent works in.

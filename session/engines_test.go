@@ -6,10 +6,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 )
 
@@ -101,6 +103,90 @@ func TestCodexTurnsAndResume(t *testing.T) {
 	}
 }
 
+func TestCodexSendWaitsForWriter(t *testing.T) {
+	for _, action := range []string{"release", "recover", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHarness(t)
+			writer := h.args + ".writer"
+			t.Setenv("FAKE_CODEX_WRITER", writer)
+			if err := os.WriteFile(writer, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			session := h.runEngine("codex", testBinary(t), nil, "first")
+			t.Cleanup(func() { _, _ = h.manager.Stop(context.Background(), session.ID) })
+			h.waitFor(session.ID, StatusCompleted)
+			sent, err := h.send(session.ID, "second")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			for {
+				current, err := readSession(h.manager.root, session.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if current.Active != nil && current.Active.WaitingForWriter && current.Active.Proc.PID == 0 {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatalf("turn never waited for the writer: %+v", current.Active)
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+			if turn, err := h.manager.Turn(ctx, session.ID, sent.TurnID); err != nil || turn.Status != TurnInProgress {
+				t.Fatalf("waiting turn = %+v, %v", turn, err)
+			}
+			if starts := strings.Count(h.calls(), "turn/start thread="); starts != 1 {
+				t.Fatalf("turn/start calls while busy = %d, want only the first turn", starts)
+			}
+			wantStatus, wantStarts := StatusCompleted, 2
+			switch action {
+			case "recover":
+				h.killWorker(session.ID)
+			case "cancel":
+				if turn, err := h.manager.Cancel(ctx, session.ID, sent.TurnID); err != nil || turn.Status != StatusCancelled {
+					t.Fatalf("cancel returned %+v, %v", turn, err)
+				}
+				wantStatus, wantStarts = StatusCancelled, 1
+			}
+			if err := os.Remove(writer); err != nil {
+				t.Fatal(err)
+			}
+			turn, err := h.manager.WaitTurn(ctx, session.ID, sent.TurnID)
+			if err != nil || turn.Status != wantStatus {
+				t.Fatalf("result = %+v, %v, want %s", turn, err, wantStatus)
+			}
+			if wantStatus == StatusCompleted && (turn.Output != "echo second" || turn.NativeID != "thr-1") {
+				t.Fatalf("resumed turn = %+v", turn)
+			}
+			h.waitFor(session.ID, StatusCompleted)
+			if starts := strings.Count(h.calls(), "turn/start thread="); starts != wantStarts {
+				t.Fatalf("turn/start calls = %d, want %d", starts, wantStarts)
+			}
+			prompts, notices := 0, 0
+			for _, event := range h.transcript(session.ID).Events {
+				if event.TurnID != sent.TurnID {
+					continue
+				}
+				if event.Type == engine.TypeUser && event.Text == "second" {
+					prompts++
+				}
+				if event.Type == engine.TypeNotice && event.Kind == engine.NoticeWriterBusy {
+					notices++
+				}
+				if event.Type == engine.TypeError {
+					t.Fatalf("waiting or cancelled turn recorded an error: %s", event.Text)
+				}
+			}
+			if prompts != 1 || notices != 1 {
+				t.Fatalf("transcript has %d prompts and %d wait notices, want one each", prompts, notices)
+			}
+		})
+	}
+}
+
 func TestCodexSendSteersRunningTurn(t *testing.T) {
 	h := newHarness(t)
 	session := h.runEngine("codex", testBinary(t), nil, "hang")
@@ -188,6 +274,84 @@ func TestFailedSteerIsQueuedAndLoggedOnce(t *testing.T) {
 	}
 	if counts["later"] != 1 {
 		t.Fatalf("texts = %v", h.texts(session.ID))
+	}
+}
+
+func TestSteerSelectedQueuedMessage(t *testing.T) {
+	for _, tc := range []struct {
+		first   string
+		mode    string
+		replies []string
+	}{
+		{"hang", "steered", []string{"ready", "steered B", "echo A", "echo C"}},
+		{"hang-no-steer", "queued", []string{"ready", "echo A", "echo B", "echo C"}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			h := newHarness(t)
+			started := h.runEngine("codex", testBinary(t), nil, tc.first)
+			h.waitForText(started.ID, "ready")
+			ctx := context.Background()
+			var ids []string
+			for _, prompt := range []string{"A", "B", "C"} {
+				sent, err := h.manager.Send(ctx, SendParams{ID: started.ID, QueueOnly: true, Turn: TurnSpec{Prompt: prompt}})
+				if err != nil || sent.Mode != "queued" {
+					t.Fatalf("queue %s: %+v %v", prompt, sent, err)
+				}
+				ids = append(ids, sent.TurnID)
+			}
+			snapshot, err := h.manager.Queued(started.ID)
+			if err != nil || len(snapshot) != len(ids) {
+				t.Fatalf("read queue: %+v %v", snapshot, err)
+			}
+			for i, item := range snapshot {
+				if item.TurnID != ids[i] || item.Text != []string{"A", "B", "C"}[i] || !item.Steerable {
+					t.Fatalf("queue item %d: %+v", i, item)
+				}
+			}
+			wantID := started.TurnID
+			if tc.mode == "queued" {
+				after, err := h.manager.Queued(started.ID)
+				if err != nil || !slices.Equal(after, snapshot) {
+					t.Fatalf("queue snapshot after refusal: %+v %v", after, err)
+				}
+				wantID = ids[1]
+			}
+			sent, err := h.manager.Steer(ctx, started.ID, ids[1])
+			if err != nil || sent.Mode != tc.mode || sent.TurnID != wantID {
+				t.Fatalf("steer B: %+v %v", sent, err)
+			}
+			if tc.mode == "queued" {
+				current, err := h.manager.Get(ctx, started.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var waiting []string
+				for _, job := range current.Queue {
+					waiting = append(waiting, job.TurnID)
+				}
+				if !slices.Equal(waiting, ids) {
+					t.Fatalf("queue after refusal = %v, want %v", waiting, ids)
+				}
+				if sent, err := h.send(started.ID, "finish"); err != nil || sent.Mode != "steered" {
+					t.Fatalf("finish: %+v %v", sent, err)
+				}
+			} else if _, err := h.manager.Steer(ctx, started.ID, ids[1]); err == nil {
+				t.Fatal("an already steered message was accepted a second time")
+			}
+			h.waitFor(started.ID, StatusCompleted)
+			var replies []string
+			for _, text := range h.texts(started.ID) {
+				if text == "ready" || strings.HasPrefix(text, "echo ") || strings.HasPrefix(text, "steered ") {
+					replies = append(replies, text)
+				}
+			}
+			if !slices.Equal(replies, tc.replies) {
+				t.Fatalf("replies = %v, want %v", replies, tc.replies)
+			}
+			if after, err := h.manager.Queued(started.ID); err != nil || len(after) != 0 {
+				t.Fatalf("queue after completion: %+v %v", after, err)
+			}
+		})
 	}
 }
 

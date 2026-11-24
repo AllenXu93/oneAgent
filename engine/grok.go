@@ -22,12 +22,9 @@ func (grokDriver) ID() string          { return "grok" }
 func (grokDriver) DisplayName() string { return "Grok CLI" }
 func (grokDriver) Command() string     { return "grok" }
 
-// Grok's headless mode is one process per turn. The next message resumes that
-// session, so a message sent while a turn is running waits for it. off is the
-// CLI's "none" effort: thinking stays off instead of falling through to minimal.
 func (grokDriver) Capabilities() Capabilities {
 	return Capabilities{
-		Steer:        SteerQueued,
+		Steer:        SteerNative,
 		Fork:         true,
 		SystemPrompt: true,
 		Efforts:      []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
@@ -91,6 +88,9 @@ func grokArgs(req Request) []string {
 	if req.SystemPrompt != "" {
 		args = append(args, "--system-prompt-override", req.SystemPrompt)
 	}
+	if req.WorkspaceRules != "" {
+		args = append(args, "--rules="+req.WorkspaceRules)
+	}
 	if req.Resume != "" {
 		args = append(args, "--resume", req.Resume)
 	}
@@ -108,11 +108,35 @@ func (d grokDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, e
 	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
+	if req.Adopt != nil {
+		// Before ACP, Grok turns had no stdin FIFO. Keep reading their original
+		// stream when a worker takes over during an upgrade.
+		_, err := os.Stat(filepath.Join(req.Dir, "stdin.fifo"))
+		if errors.Is(err, os.ErrNotExist) {
+			return startGrokHeadless(ctx, req, sink)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	turn, err := startGrokACP(ctx, req, sink)
+	if req.Adopt == nil && errors.Is(err, errGrokACPUnavailable) {
+		if req.Dir != "" {
+			if removeErr := os.Remove(filepath.Join(req.Dir, "stdin.fifo")); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				return nil, removeErr
+			}
+		}
+		return startGrokHeadless(ctx, req, sink)
+	}
+	return turn, err
+}
+
+func startGrokHeadless(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	args := grokArgs(req)
 	if req.Adopt == nil {
 		if req.Dir != "" {
 			path := filepath.Join(req.Dir, "prompt")
-			if err = os.WriteFile(path, []byte(req.Prompt), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(req.Prompt), 0600); err != nil {
 				return nil, err
 			}
 			args = append(args, "--prompt-file", path)

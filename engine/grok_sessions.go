@@ -24,6 +24,32 @@ func (grokSessions) DefaultRoot() string {
 	return filepath.Join(home, ".grok")
 }
 
+func grokRecordedCWD(env []string, id string) string {
+	if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
+		return ""
+	}
+	root := envValue(env, "GROK_HOME")
+	if root == "" {
+		root = (grokSessions{}).DefaultRoot()
+	}
+	sessions := filepath.Join(root, "sessions")
+	dirs, err := os.ReadDir(sessions)
+	if err != nil {
+		return ""
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(sessions, dir.Name(), id, "chat_history.jsonl")); err == nil && info.Mode().IsRegular() {
+			if cwd, err := url.PathUnescape(dir.Name()); err == nil {
+				return cwd
+			}
+		}
+	}
+	return ""
+}
+
 // Discover lists grok's own transcripts. They live at
 // ~/.grok/sessions/<percent-encoded cwd>/<session id>/chat_history.jsonl.
 // The directory name is the working directory; the file does not repeat it.

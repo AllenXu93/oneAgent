@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -39,6 +40,7 @@ func newManager(opts *options, withConfig bool) (*session.Manager, error) {
 			return nil, err
 		}
 		managerOptions.Config = cfg
+		managerOptions.WorkspaceRules = gatewayclient.WorkspaceRulesLookup(cfg)
 	}
 	return session.NewManager(managerOptions)
 }

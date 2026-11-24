@@ -1,0 +1,218 @@
+package engine
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
+
+func fakeAgyACP() {
+	var active int64
+	sid := fakeNewID
+	ready := func() {
+		fakePrint(fmt.Sprintf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"tool_call","toolCallId":"t1","name":"run_command","title":"sleep","status":"in_progress"}}}`, sid))
+	}
+	chunk := func(text string) {
+		fakePrint(fmt.Sprintf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}}`, sid, text))
+	}
+	reply := func(id int64, result string) {
+		fakePrint(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":%s}`, id, result))
+	}
+	fail := func(id int64, code int, message string) {
+		fakePrint(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":%d,"message":%q}}`, id, code, message))
+	}
+	const end = `{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":3,"cachedReadTokens":2}}`
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		fakeLog("rpc %s", scanner.Text())
+		var m struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Session string `json:"sessionId"`
+				Prompt  []struct {
+					Text string `json:"text"`
+				} `json:"prompt"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &m) != nil {
+			continue
+		}
+		switch m.Method {
+		case "initialize":
+			reply(m.ID, `{"protocolVersion":1}`)
+		case "session/new", "session/resume":
+			if m.Params.Session != "" {
+				sid = m.Params.Session
+			}
+			reply(m.ID, fmt.Sprintf(`{"sessionId":%q,"models":{"currentModelId":%q},"configOptions":[{"id":"thought_level","currentValue":"high"},{"id":"mode","currentValue":"accept-edits"}]}`, sid, fakeModel))
+		case "session/prompt":
+			if active != 0 {
+				text := m.Params.Prompt[0].Text
+				if text == "refused" {
+					fail(m.ID, -32602, "invalid steer")
+					continue
+				}
+				if text == "refused after completion" {
+					chunk(fakeReply)
+					reply(active, end)
+					fail(m.ID, -32602, "invalid steer")
+					continue
+				}
+				reply(active, end)
+				active = m.ID
+				fakePrint(fmt.Sprintf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"usage_update","used":12}}}`, sid))
+				if text == "take over" {
+					fakeWaitGate()
+				}
+				if text != "keep working" {
+					chunk("steered " + text)
+					reply(active, end)
+					active = 0
+				}
+				continue
+			}
+			active = m.ID
+			switch fakeMode() {
+			case "crash":
+				fakeCrash()
+			case "fail", "reject":
+				fail(active, -32603, "boom")
+			case "noresult":
+				chunk(fakeProcess)
+				ready()
+				return
+			case "steer":
+				chunk(fakeProcess)
+				ready()
+			default:
+				chunk(fakeProcess)
+				ready()
+				if fakeMode() == "hold" {
+					fakeWaitGate()
+				}
+				chunk(fakeReply)
+				reply(active, end)
+			}
+		}
+	}
+}
+
+func TestAgyACPSteering(t *testing.T) {
+	h := newHarness(t, agyDriver{}, "steer")
+	turn, ready := startAgySteeringTest(t, h, h.request(false))
+	<-ready
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := turn.Steer(ctx, "refused"); err == nil {
+		t.Fatal("a rejected prompt was accepted")
+	}
+	if err := turn.Steer(ctx, "keep working"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-turn.Done:
+		t.Fatalf("the first prompt's early reply ended the turn: %+v", result)
+	default:
+	}
+	if err := turn.Steer(ctx, "finish"); err != nil {
+		t.Fatal(err)
+	}
+	if result := waitResult(t, turn); result.Err != nil || result.Output != "steered finish" {
+		t.Fatalf("result = %+v", result)
+	}
+	if err := turn.Steer(ctx, "too late"); err == nil {
+		t.Fatal("an ended turn accepted new input")
+	}
+}
+
+func TestAgyACPRejectionAfterEarlierReply(t *testing.T) {
+	h := newHarness(t, agyDriver{}, "steer")
+	turn, ready := startAgySteeringTest(t, h, h.request(false))
+	<-ready
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := turn.Steer(ctx, "refused after completion"); err == nil {
+		t.Fatal("the original prompt reply was mistaken for a steering receipt")
+	}
+	if result := waitResult(t, turn); result.Err != nil || result.Output != fakeReply {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestAgyACPTakeoverAfterSteer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed mode is macOS and Linux only")
+	}
+	h := newHarness(t, agyDriver{}, "steer")
+	req := h.request(true)
+	started := make(chan Proc, 1)
+	ready := make(chan struct{}, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	turn, err := h.driver.Start(ctx, req, Sink{
+		Proc: func(p Proc) { started <- p },
+		Event: func(e Event) {
+			if e.Type == TypeToolUse {
+				ready <- struct{}{}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-ready
+	if err := turn.Steer(ctx, "take over"); err != nil {
+		t.Fatal(err)
+	}
+	proc := <-started
+	req.Adopt = &proc
+	adopted, err := h.driver.Start(ctx, req, Sink{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result := waitResult(t, adopted); result.Err != nil || result.Output != "steered take over" {
+		t.Fatalf("takeover result = %+v", result)
+	}
+	waitResult(t, turn)
+}
+
+func TestAgyLegacyPrintFallback(t *testing.T) {
+	h := newHarness(t, agyDriver{}, "legacy")
+	managed := runtime.GOOS != "windows"
+	req := h.request(managed)
+	o := h.run(req)
+	if o.result.Err != nil || o.result.Output != fakeReply || o.turn.Steer != nil {
+		t.Fatalf("legacy result = %+v", o.result)
+	}
+	if managed {
+		if _, err := os.Stat(filepath.Join(req.Dir, "stdin.fifo")); !os.IsNotExist(err) {
+			t.Fatalf("print fallback kept an ACP FIFO: %v", err)
+		}
+	}
+}
+
+func startAgySteeringTest(t *testing.T, h *harness, req Request) (*Turn, <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	ready := make(chan struct{})
+	turn, err := h.driver.Start(ctx, req, Sink{Event: func(e Event) {
+		if e.Type == TypeToolUse {
+			close(ready)
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return turn, ready
+}

@@ -216,7 +216,7 @@ oneAgent 也是一个 Go 库，模块是 `github.com/AllenXu93/oneAgent`：
 ## 7. 待处理
 
 1. **阶段 1 未运行验证：** 代码和测试都还没有编译运行过，也没有对真实的三个 CLI 跑过。
-2. **agy 运行中追加输入：** Senate 的 agy 有输入流模式，目前没有带过来，`send` 排队到下一轮。
+2. **agy 运行中追加输入：** 普通会话通过 `agy acp` 向运行中的轮次追加消息。无工具模式和 ACP 无法配置的请求使用 `agy --print`，补充消息排队到下一轮。
 3. **接管的边界：** worker 恰好死在 CLI 启动后、PID 落盘前，这个 CLI 无法被找到，这一轮会重跑。Codex 如果在发出 `turn/start` 之前被杀，这一轮失败，需要重新 `send`。
 4. **Codex 结束方式：** 由于 stdin 不会 EOF，这一轮完成 1 秒后用 SIGTERM 结束 app-server，需要用真实 CLI 确认会话已完整落盘，下一轮能续上。
 5. **运行中的手动 session：** `--resume` 靠文件写入时间判断，长时间思考、没有写入的 session 判断不出来，同时写入可能造成冲突。

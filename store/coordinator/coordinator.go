@@ -1,0 +1,416 @@
+// Package coordinator is the gateway's single-host control store when handoff
+// documents live in a mounted drive. Its SQLite database stays on local disk.
+package coordinator
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnresult"
+	_ "modernc.org/sqlite"
+)
+
+type Store struct{ db *sql.DB }
+
+func Open(ctx context.Context, dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	path, err := filepath.Abs(filepath.Join(dir, "gateway.db"))
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	db, err := sql.Open("sqlite", u.String()+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate")
+	if err != nil {
+		return nil, err
+	}
+	_, err = db.ExecContext(ctx, `
+ CREATE TABLE IF NOT EXISTS sessions(ref TEXT PRIMARY KEY,machine TEXT NOT NULL,body BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,ref TEXT NOT NULL,pos INTEGER NOT NULL,idx INTEGER NOT NULL,body BLOB NOT NULL,UNIQUE(ref,pos,idx));
+ CREATE INDEX IF NOT EXISTS by_session ON events(ref,id);
+ CREATE TABLE IF NOT EXISTS machines(name TEXT PRIMARY KEY,seen INTEGER NOT NULL DEFAULT 0,info BLOB);
+ CREATE TABLE IF NOT EXISTS members(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(machine,key));
+ CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,repo TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT,machine TEXT NOT NULL,body BLOB NOT NULL,created INTEGER NOT NULL,claimed INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,output TEXT NOT NULL DEFAULT '',failure TEXT NOT NULL DEFAULT '');
+ `)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db}, nil
+}
+func (s *Store) Close() { _ = s.db.Close() }
+func (s *Store) Heartbeat(ctx context.Context, m string) error {
+	_, e := s.db.ExecContext(ctx, "INSERT INTO machines(name,seen) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen", m, time.Now().Unix())
+	return e
+}
+func (s *Store) Online(ctx context.Context, m string) (bool, error) {
+	var ok bool
+	e := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM machines WHERE name=? AND seen>?)", m, time.Now().Add(-store.OfflineAfter).Unix()).Scan(&ok)
+	return ok, e
+}
+func (s *Store) Machines(ctx context.Context) ([]store.MachineStatus, error) {
+	rows, e := s.db.QueryContext(ctx, "SELECT name,seen FROM machines ORDER BY name")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []store.MachineStatus{}
+	for rows.Next() {
+		var m store.MachineStatus
+		var seen int64
+		if e = rows.Scan(&m.Machine, &seen); e != nil {
+			return nil, e
+		}
+		m.LastSeen = time.Unix(seen, 0).UTC()
+		m.Online = time.Since(m.LastSeen) < store.OfflineAfter
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+func register(ctx context.Context, tx *sql.Tx, m string, w store.WorkspaceRef) error {
+	if w.Key == "" {
+		return nil
+	}
+	gid := store.WorkspaceIDFor(w.Key)
+	var prior string
+	e := tx.QueryRowContext(ctx, "SELECT gid FROM members WHERE key=? LIMIT 1", w.Key).Scan(&prior)
+	if e == nil {
+		gid = prior
+	} else if !errors.Is(e, sql.ErrNoRows) {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO groups VALUES(?,?,?)", gid, w.Name, store.WorkspaceRepo(w.Key)); e != nil {
+		return e
+	}
+	_, e = tx.ExecContext(ctx, `INSERT INTO members VALUES(?,?,?,?,?) ON CONFLICT(machine,key) DO UPDATE SET name=excluded.name,path=CASE WHEN excluded.path='' THEN members.path ELSE excluded.path END`, m, w.Key, gid, w.Name, w.Path)
+	return e
+}
+func (s *Store) WriteMachine(ctx context.Context, m string, info store.MachineInfo) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	info.Updated = time.Now().UTC()
+	b, e := json.Marshal(info)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, "INSERT INTO machines(name,info) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET info=excluded.info", m, b); e != nil {
+		return e
+	}
+	for _, w := range info.Workspaces {
+		if e = register(ctx, tx, m, w); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func (s *Store) ReadMachine(ctx context.Context, m string) (store.MachineInfo, error) {
+	var info store.MachineInfo
+	var b []byte
+	e := s.db.QueryRowContext(ctx, "SELECT info FROM machines WHERE name=? AND info IS NOT NULL", m).Scan(&b)
+	if e == nil {
+		e = json.Unmarshal(b, &info)
+	}
+	return info, e
+}
+func (s *Store) WriteBatch(ctx context.Context, r store.Session, events []store.Event) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	b, e := json.Marshal(r)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, "INSERT INTO sessions VALUES(?,?,?) ON CONFLICT(ref) DO UPDATE SET body=excluded.body", r.Ref.String(), r.Machine, b); e != nil {
+		return e
+	}
+	if e = register(ctx, tx, r.Machine, store.WorkspaceRef{Key: r.WorkspaceID, Name: r.Workspace}); e != nil {
+		return e
+	}
+	for _, ev := range events {
+		b, e = json.Marshal(ev.Event)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO events(ref,pos,idx,body) VALUES(?,?,?,?)", r.Ref.String(), ev.Offset, ev.Index, b); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func (s *Store) DeleteSession(ctx context.Context, ref store.Ref) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"events", "sessions"} {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE ref=?", ref.String()); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func decode(b []byte) (store.Session, error) {
+	var r store.Session
+	if e := json.Unmarshal(b, &r); e != nil {
+		return r, e
+	}
+	r.Address = r.Ref.String()
+	r.Status = store.NormalizeStatus(r.Status)
+	if r.Status == "" {
+		r.Status = store.CollectedStatus(r.State, r.Updated, time.Now())
+	}
+	if r.Status == store.StatusIncomplete && r.IncompleteReason == "" {
+		r.IncompleteReason = store.CollectedReason(r.State, r.Updated, time.Now())
+	}
+	return r, nil
+}
+func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, error) {
+	var b []byte
+	e := s.db.QueryRowContext(ctx, "SELECT body FROM sessions WHERE ref=?", ref.String()).Scan(&b)
+	if e != nil {
+		return store.Session{}, e
+	}
+	return decode(b)
+}
+func (s *Store) ListSessions(ctx context.Context, m string, limit int) ([]store.Session, error) {
+	rows, _, err := s.querySessions(ctx, store.SessionQuery{Machine: m, Limit: limit}, true)
+	return rows, err
+}
+func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error) {
+	return s.querySessions(ctx, q, false)
+}
+func (s *Store) querySessions(ctx context.Context, q store.SessionQuery, includeArchived bool) ([]store.Session, int, error) {
+	rows, e := s.db.QueryContext(ctx, "SELECT body FROM sessions WHERE (?='' OR machine=?)", q.Machine, q.Machine)
+	if e != nil {
+		return nil, 0, e
+	}
+	defer rows.Close()
+	out := []store.Session{}
+	for rows.Next() {
+		var b []byte
+		if e = rows.Scan(&b); e != nil {
+			return nil, 0, e
+		}
+		r, e := decode(b)
+		if e != nil {
+			return nil, 0, e
+		}
+		if r.Parent != "" || (!includeArchived && r.Archived != q.Archived) || q.Managed && r.ManagedID == "" || q.Active && !r.IsActive() || q.Engine != "" && r.Engine != q.Engine || q.Workspace != "" && r.Workspace != q.Workspace || q.WorkspaceID != "" && r.WorkspaceID != q.WorkspaceID || !store.UnderDir(r.CWD, q.CWD) {
+			continue
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b store.Session) int {
+		if cmp := b.Updated.Compare(a.Updated); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Address, b.Address)
+	})
+	total := len(out)
+	if q.Limit > 0 && q.Limit < total {
+		out = out[:q.Limit]
+	}
+	return out, total, rows.Err()
+}
+func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
+	query := "SELECT id,body FROM events WHERE ref=? AND id>? ORDER BY id"
+	args := []any{ref.String(), after}
+	if tail > 0 {
+		query = "SELECT id,body FROM (" + query + " DESC LIMIT ?) ORDER BY id"
+		args = append(args, tail)
+	}
+	rows, e := s.db.QueryContext(ctx, query, args...)
+	if e != nil {
+		return nil, after, e
+	}
+	defer rows.Close()
+	var out []engine.Event
+	for rows.Next() {
+		var b []byte
+		if e = rows.Scan(&after, &b); e != nil {
+			return nil, after, e
+		}
+		var ev engine.Event
+		if e = json.Unmarshal(b, &ev); e != nil {
+			return nil, after, e
+		}
+		out = append(out, ev)
+	}
+	return out, after, rows.Err()
+}
+func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
+	rows, e := s.db.QueryContext(ctx, "SELECT g.id,g.name,g.repo,m.machine,m.key,m.name,m.path FROM groups g JOIN members m ON m.gid=g.id ORDER BY g.id,m.machine,m.key")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []store.WorkspaceGroup{}
+	for rows.Next() {
+		var g store.WorkspaceGroup
+		var m store.WorkspaceRef
+		if e = rows.Scan(&g.ID, &g.Name, &g.Repo, &m.Machine, &m.Key, &m.Name, &m.Path); e != nil {
+			return nil, e
+		}
+		if len(out) == 0 || out[len(out)-1].ID != g.ID {
+			out = append(out, g)
+		}
+		last := &out[len(out)-1]
+		last.Members = append(last.Members, m)
+	}
+	return out, rows.Err()
+}
+func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
+	var empty store.WorkspaceGroup
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" && !slices.Contains(unique, id) {
+			unique = append(unique, id)
+		}
+	}
+	ids = unique
+	if len(ids) < 2 {
+		return empty, errors.New("select two or more workspaces")
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return empty, e
+	}
+	defer tx.Rollback()
+	repo := ""
+	for i, id := range ids {
+		var got string
+		if e = tx.QueryRowContext(ctx, "SELECT repo FROM groups WHERE id=?", id).Scan(&got); e != nil {
+			return empty, e
+		}
+		if i == 0 {
+			repo = got
+		}
+		if got != repo {
+			return empty, errors.New("workspaces must share a git address")
+		}
+	}
+	for _, id := range ids[1:] {
+		if id == ids[0] {
+			continue
+		}
+		if _, e = tx.ExecContext(ctx, "UPDATE members SET gid=? WHERE gid=?", ids[0], id); e != nil {
+			return empty, e
+		}
+		if _, e = tx.ExecContext(ctx, "DELETE FROM groups WHERE id=?", id); e != nil {
+			return empty, e
+		}
+	}
+	if name != "" {
+		if _, e = tx.ExecContext(ctx, "UPDATE groups SET name=? WHERE id=?", name, ids[0]); e != nil {
+			return empty, e
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		return empty, e
+	}
+	gs, e := s.WorkspaceGroups(ctx)
+	if e != nil {
+		return empty, e
+	}
+	for _, g := range gs {
+		if g.ID == ids[0] {
+			return g, nil
+		}
+	}
+	return empty, fmt.Errorf("unknown workspace %s", ids[0])
+}
+func (s *Store) Enqueue(ctx context.Context, m string, p any) (int64, error) {
+	b, e := json.Marshal(p)
+	if e != nil {
+		return 0, e
+	}
+	res, e := s.db.ExecContext(ctx, "INSERT INTO commands(machine,body,created) VALUES(?,?,?)", m, b, time.Now().Unix())
+	if e != nil {
+		return 0, e
+	}
+	return res.LastInsertId()
+}
+func (s *Store) Claim(ctx context.Context, m string) (int64, []byte, error) {
+	var id int64
+	var b []byte
+	e := s.db.QueryRowContext(ctx, "UPDATE commands SET claimed=1 WHERE id=(SELECT id FROM commands WHERE machine=? AND claimed=0 AND created>? ORDER BY id LIMIT 1) RETURNING id,body", m, time.Now().Add(-5*time.Minute).Unix()).Scan(&id, &b)
+	if errors.Is(e, sql.ErrNoRows) {
+		return 0, nil, nil
+	}
+	return id, b, e
+}
+func (s *Store) Finish(ctx context.Context, id int64, out, failure string) error {
+	return s.FinishForMachine(ctx, "", id, out, failure)
+}
+
+func (s *Store) FinishForMachine(ctx context.Context, machine string, id int64, out, failure string) error {
+	result, e := s.db.ExecContext(ctx, "UPDATE commands SET done=1,output=?,failure=? WHERE id=? AND (?='' OR (machine=? AND claimed=1 AND done=0))", out, failure, id, machine, machine)
+	if e != nil {
+		return e
+	}
+	n, e := result.RowsAffected()
+	if e == nil && n != 1 {
+		if machine != "" {
+			return turnresult.ErrNotFound
+		}
+		return sql.ErrNoRows
+	}
+	return e
+}
+func (s *Store) Result(ctx context.Context, id int64) (string, string, bool, error) {
+	var out, fail string
+	var done bool
+	e := s.db.QueryRowContext(ctx, "SELECT output,failure,done FROM commands WHERE id=?", id).Scan(&out, &fail, &done)
+	return out, fail, done, e
+}
+
+func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([]store.Session, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT body FROM sessions s
+		WHERE (?1='' OR s.machine=?1) AND (?2='' OR json_extract(s.body,'$.engine')=?2)
+		AND (instr(lower(json_extract(s.body,'$.title')),lower(?3))>0 OR EXISTS (
+			SELECT 1 FROM events e WHERE e.ref=s.ref AND (
+				instr(lower(json_extract(e.body,'$.text')),lower(?3))>0 OR
+				instr(lower(json_extract(e.body,'$.output')),lower(?3))>0)))`, opts.Machine, opts.Engine, opts.Query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var matches []store.Session
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		row, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		if store.UnderDir(row.CWD, opts.CWD) {
+			matches = append(matches, row)
+		}
+	}
+	slices.SortFunc(matches, func(a, b store.Session) int { return b.Updated.Compare(a.Updated) })
+	if opts.Limit > 0 && len(matches) > opts.Limit {
+		matches = matches[:opts.Limit]
+	}
+	return matches, rows.Err()
+}

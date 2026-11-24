@@ -55,7 +55,14 @@ type Job struct {
 	TurnID string `json:"turn_id,omitempty"`
 	// Kind says what the job is: JobMessage, JobCompact, or empty for a message.
 	Kind string `json:"kind,omitempty"`
+	// SeparateTurn keeps a message that switches session settings out of the
+	// already-running process, even when the queue is read by another client.
+	SeparateTurn bool `json:"separate_turn,omitempty"`
 	TurnSpec
+}
+
+func (j Job) steerable() bool {
+	return j.TurnID != "" && j.Kind != JobCompact && !j.SeparateTurn && j.TurnSpec.Steerable()
 }
 
 // UnmarshalJSON also accepts the older form of a queue entry, a bare prompt string.
@@ -116,6 +123,8 @@ type ActiveTurn struct {
 	// Started is when the worker took the turn, for the result it leaves behind.
 	Started time.Time   `json:"started_at,omitzero"`
 	Proc    engine.Proc `json:"proc"`
+	// WaitingForWriter records that Codex rejected resume before the message ran.
+	WaitingForWriter bool `json:"waiting_for_writer,omitempty"`
 }
 
 // Session is one conversation. The worker process exists only while turns run, so
@@ -129,7 +138,8 @@ type Session struct {
 	Engine  string `json:"engine"`
 	CWD     string `json:"cwd"`
 	// Workspace is the named workspace this session was started in, if any.
-	Workspace string `json:"workspace,omitempty"`
+	Workspace  string `json:"workspace,omitempty"`
+	ReviewBase string `json:"review_base,omitempty"`
 	// Archived keeps the session out of lists until --archived asks for it. Its files
 	// stay where they are.
 	Archived bool   `json:"archived,omitempty"`
@@ -342,7 +352,9 @@ type message struct {
 	ActionReply   *engine.ActionReply `json:"action_reply,omitempty"`
 	// Queue says the input must not join the running turn: it asks for another model
 	// or effort, or brings something only a later turn can have.
-	Queue bool `json:"queue,omitempty"`
+	Queue        bool `json:"queue,omitempty"`
+	SeparateTurn bool `json:"separate_turn,omitempty"`
+	FromQueue    bool `json:"from_queue,omitempty"`
 	// TurnID is what the sender calls this input's turn, and what cancel names.
 	TurnID string `json:"turn_id,omitempty"`
 	// Kind is what the input asks for, the same as a job's kind.

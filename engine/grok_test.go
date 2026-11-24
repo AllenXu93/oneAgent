@@ -1,9 +1,59 @@
 package engine
 
 import (
+	"context"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestGrokInterjectsRunningTurn(t *testing.T) {
+	for _, mode := range []string{"steer", "steer-rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, grokDriver{}, mode)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			defer os.WriteFile(h.gate, nil, 0600)
+			ready := make(chan struct{}, 1)
+			turn, err := h.driver.Start(ctx, h.request(false), Sink{Event: func(e Event) {
+				if e.Type == TypeToolUse {
+					ready <- struct{}{}
+				}
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if turn.Steer == nil {
+				t.Fatal("Grok cannot interject into its running turn")
+			}
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				t.Fatal("Grok did not start its tool")
+			}
+			const message = "change course"
+			err = turn.Steer(ctx, message)
+			if (err == nil) != (mode == "steer") {
+				t.Fatalf("interject: %v", err)
+			}
+			if err := os.WriteFile(h.gate, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result := waitResult(t, turn)
+			want := fakeReply
+			if mode == "steer" {
+				want = message
+			}
+			if result.Err != nil || result.Output != want {
+				t.Fatalf("result = %+v, want %q", result, want)
+			}
+			if err := turn.Steer(ctx, "too late"); err == nil {
+				t.Fatal("interject accepted after the turn completed")
+			}
+		})
+	}
+}
 
 func TestGrokModelsTable(t *testing.T) {
 	catalog := parseGrokModels([]byte(`
@@ -72,6 +122,7 @@ func TestGrokOffEffortIsNone(t *testing.T) {
 	req := h.request(true)
 	req.Effort = "off"
 	req.SystemPrompt = "be brief"
+	req.WorkspaceRules = "run tests"
 	req.Resume = "old-session"
 	req.Fork = true
 	req.Model = "grok-4.7"
@@ -80,10 +131,11 @@ func TestGrokOffEffortIsNone(t *testing.T) {
 	}
 	log := h.logged()
 	for _, want := range []string{
-		"--output-format", "streaming-json", "--always-approve", "--sandbox", "workspace",
-		"--model", "grok-4.7", "--reasoning-effort", "none",
-		"--system-prompt-override", "be brief", "--resume", "old-session", "--fork-session",
-		"--prompt-file",
+		`"--sandbox" "workspace" "agent"`, `"--model" "grok-4.7" "stdio"`,
+		`"reasoningEffort":"none"`, `"systemPromptOverride":"be brief"`, `"rules":"run tests"`,
+		`"method":"_x.ai/session/fork"`, `"sourceSessionId":"old-session"`,
+		`"method":"session/resume"`, `"sessionId":"forked-session"`,
+		`"method":"session/prompt"`, `"text":"hello"`,
 	} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("log missing %q:\n%s", want, log)

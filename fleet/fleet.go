@@ -132,6 +132,15 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 	if err != nil {
 		return "", err
 	}
+	if cleanup, ok := db.(interface {
+		DiscardQueueRead(context.Context, int64) error
+	}); ok && command.Kind == "queue" {
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			_ = cleanup.DiscardQueueRead(cleanupCtx, id)
+		}()
+	}
 	if transient, ok := db.(store.TransientResultStore); ok && command.Kind == "turn_result" {
 		defer func() {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)

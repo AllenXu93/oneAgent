@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -181,8 +182,10 @@ func (s *Store) enqueueOnce(ctx context.Context, machine, key string, payload []
 }
 
 func (s *Store) FinishForMachine(ctx context.Context, machine string, id int64, output, failure string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE commands SET finished_at=now(),output=$3,error=$4
-		WHERE machine=$1 AND id=$2 AND claimed_at IS NOT NULL AND finished_at IS NULL`, machine, id, clean(output), clean(failure))
+	raw := strings.ToValidUTF8(strings.ReplaceAll(output, "\x00", ""), "�")
+	tag, err := s.pool.Exec(ctx, `UPDATE commands SET finished_at=now(),
+		output = CASE WHEN payload->>'kind' IN ('handoff-scan','handoff-capture') THEN $5 ELSE $3 END,error=$4
+		WHERE machine=$1 AND id=$2 AND claimed_at IS NOT NULL AND finished_at IS NULL`, machine, id, clean(output), clean(failure), raw)
 	if err == nil && tag.RowsAffected() == 0 {
 		return turnresult.ErrNotFound
 	}

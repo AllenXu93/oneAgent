@@ -33,8 +33,9 @@ type rpcConn struct {
 
 type rpcError struct {
 	name    string
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func (e *rpcError) Error() string {
@@ -116,11 +117,26 @@ var jsonRPC = rpcCodec{
 	},
 }
 
+// acpRPC adds the JSON-RPC version required by ACP.
+var acpRPC = rpcCodec{
+	request: func(id int64, method string, params any) any {
+		return map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+	},
+	notice: func(method string, params any) any {
+		return map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
+	},
+	parse: jsonRPC.parse,
+	refuse: func(id json.RawMessage) any {
+		return map[string]any{"jsonrpc": "2.0", "id": id, "error": rpcError{Code: -32601, Message: "not supported by oneagent"}}
+	},
+}
+
 // rpcHandlers receive what the server sends on its own. They run on the reading goroutine.
 type rpcHandlers struct {
 	notify      func(method string, params, raw json.RawMessage)
 	request     func(method string) // unsupported requests are answered with an error afterward
 	interactive func(rpcIncoming, func(any) error) bool
+	reply       func(rpcIncoming) // also sees replies replayed during takeover
 }
 
 // rpcStdin opens the server's end, nil when taking over, and this side's end.
@@ -186,6 +202,11 @@ func (r *rpcConn) receive(line []byte, handlers rpcHandlers) {
 	case rpcReply:
 		if in.err != nil {
 			in.err.name = r.name
+		}
+		if handlers.reply != nil {
+			handlers.reply(in)
+		}
+		if in.err != nil {
 			r.response(in.callID, rpcResponse{err: in.err})
 		} else {
 			r.response(in.callID, rpcResponse{result: append(json.RawMessage(nil), in.result...)})

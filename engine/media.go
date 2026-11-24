@@ -26,7 +26,7 @@ func MessageWithImages(text string, paths []string) string {
 
 func imageMarkdown(source string) string {
 	if strings.HasPrefix(source, "data:") {
-		path, err := cacheImage(source)
+		path, err := SaveImageDataURI(source)
 		if err != nil {
 			return "[图片无法读取]"
 		}
@@ -42,12 +42,12 @@ func imageMarkdown(source string) string {
 	return "![图片](<" + strings.ReplaceAll(source, ">", "%3E") + ">)"
 }
 
-// cacheImage stores embedded images by content, outside the trimmed transcript.
+// SaveImageDataURI stores embedded images by content, outside the trimmed transcript.
 // Repeated collection reuses the same file. MIME types determine only a safe,
 // fixed extension; no path from the input is used as a destination.
-func cacheImage(source string) (string, error) {
+func SaveImageDataURI(source string) (string, error) {
 	header, encoded, ok := strings.Cut(source, ",")
-	if !ok || !strings.HasSuffix(header, ";base64") {
+	if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") {
 		return "", os.ErrInvalid
 	}
 	if len(encoded) > 64<<20 {
@@ -66,7 +66,7 @@ func cacheImage(source string) (string, error) {
 func SaveImage(data []byte, mime string) (string, error) {
 	ext := map[string]string{
 		"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
-		"image/webp": ".webp", "image/bmp": ".bmp",
+		"image/webp": ".webp", "image/bmp": ".bmp", "image/tiff": ".tiff", "image/heic": ".heic",
 	}[mime]
 	if ext == "" || len(data) == 0 || len(data) > 48<<20 {
 		return "", os.ErrInvalid

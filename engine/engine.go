@@ -43,6 +43,9 @@ const (
 	TypeUsage = "usage"
 )
 
+// NoticeWriterBusy marks a message waiting for Codex to release its writer.
+const NoticeWriterBusy = "writer_busy"
+
 // NormalizeType maps a transcript's event type to the current standard name. Older
 // transcripts used "text" for assistant replies and "status" for notices.
 func NormalizeType(t string) string {
@@ -83,9 +86,8 @@ type Event struct {
 	OutputBytes int    `json:"output_bytes,omitempty"`
 	IsError     bool   `json:"is_error,omitempty"`
 	Summary     string `json:"summary,omitempty"`
-	// Kind is a tool_use's normalized category, so a host does not need a table of each
-	// CLI's tool names. See ToolKind and ToolKinder. A tool_result carries no Kind; the
-	// host correlates it by CallID.
+	// Kind is a notice subtype or a tool_use's normalized category (see ToolKind
+	// and ToolKinder). A tool_result carries no Kind; the host correlates it by CallID.
 	Kind string `json:"kind,omitempty"`
 	// Command, Path, Pattern, OldText and NewText are a tool_use's canonical
 	// arguments. Canonicalize fills them from Input, so a host reads one shape
@@ -147,9 +149,10 @@ type Request struct {
 	// attached mode: plain pipes, no process files, no takeover.
 	Dir string
 	// Adopt, when set, takes over a turn an earlier worker started in Dir.
-	Adopt        *Proc
-	SystemPrompt string
-	Images       []string
+	Adopt          *Proc
+	SystemPrompt   string
+	WorkspaceRules string
+	Images         []string
 	// NoTools and Fork fail before the CLI starts if the driver cannot honor them.
 	NoTools bool
 	Fork    bool // branch from Resume into a new native session

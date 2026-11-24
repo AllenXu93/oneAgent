@@ -7,6 +7,7 @@ package workspace
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +65,9 @@ type file struct {
 
 // Open reads the registry in stateDir. A missing file is an empty registry.
 func Open(stateDir string) (*Registry, error) {
+	if real, err := filepath.EvalSymlinks(stateDir); err == nil {
+		stateDir = real
+	}
 	r := &Registry{path: filepath.Join(stateDir, FileName)}
 	data, err := os.ReadFile(r.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -349,7 +353,20 @@ func (r *Resolver) ID(cwd string) string {
 	return r.ids[r.Name(cwd)]
 }
 
+// HandoffRoot groups isolated review checkouts by persistent workspace ID.
+func (r *Registry) HandoffRoot(id string) string {
+	return filepath.Join(filepath.Dir(r.path), "handoff-checkouts", fmt.Sprintf("%x", sha256.Sum256([]byte(id))))
+}
+
 func (r *Registry) resolveUncached(cwd string) string {
+	if underDir(cwd, filepath.Join(filepath.Dir(r.path), "handoff-checkouts")) {
+		for _, w := range r.entries {
+			if underDir(cwd, r.HandoffRoot(w.ID)) {
+				return w.Name
+			}
+		}
+	}
+
 	best, bestLen := "", -1
 	for _, w := range r.entries {
 		if underDir(cwd, w.Path) && len(w.Path) > bestLen {

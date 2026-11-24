@@ -25,6 +25,7 @@ import (
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/workspace"
 )
@@ -56,7 +57,8 @@ type Options struct {
 	// it once at creation and records the surviving variable names, not their values, so
 	// a worker started later by another process applies the same rule. Settings.Env and
 	// TurnSpec.Env are merged after it and are not filtered.
-	EnvFilter func([]string) []string
+	EnvFilter      func([]string) []string
+	WorkspaceRules func(context.Context, string, string) (string, error)
 }
 
 // Manager creates, finds and drives managed sessions.
@@ -102,11 +104,12 @@ func (m *Manager) Root() string { return m.root }
 // SessionSettings are what every turn of a session asks for. A change applies from the
 // next turn on; a CLI process that is already running keeps what it has.
 type SessionSettings struct {
-	Model        string `json:"model,omitempty"`
-	Effort       string `json:"effort,omitempty"`
-	SystemPrompt string `json:"system_prompt,omitempty"`
-	NoTools      bool   `json:"no_tools,omitempty"`
-	Interactive  bool   `json:"interactive,omitempty"`
+	Model          string  `json:"model,omitempty"`
+	Effort         string  `json:"effort,omitempty"`
+	SystemPrompt   string  `json:"system_prompt,omitempty"`
+	WorkspaceRules *string `json:"workspace_rules,omitempty"`
+	NoTools        bool    `json:"no_tools,omitempty"`
+	Interactive    bool    `json:"interactive,omitempty"`
 	// ToolTimeout gives the CLI's own tools a default timeout, where its driver knows a
 	// way to set one. Zero leaves the CLI's default alone.
 	ToolTimeout time.Duration `json:"tool_timeout,omitempty"`
@@ -128,6 +131,9 @@ func (s SessionSettings) request(req engine.Request) engine.Request {
 	req.Model, req.Effort = s.Model, s.Effort
 	req.SystemPrompt, req.NoTools = s.SystemPrompt, s.NoTools
 	req.Interactive = s.Interactive
+	if s.WorkspaceRules != nil {
+		req.WorkspaceRules = *s.WorkspaceRules
+	}
 	req.ToolTimeout, req.Degrade = s.ToolTimeout, s.Degrade
 	return req
 }
@@ -394,6 +400,23 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
+	if p.Settings.WorkspaceRules == nil && workspaceName != "" && m.opts.WorkspaceRules != nil && (p.Resume == "" || p.Fork) {
+		registry, err := workspace.Open(m.root)
+		if err != nil {
+			return Session{}, err
+		}
+		entry, err := registry.Get(workspaceName)
+		if err != nil {
+			return Session{}, err
+		}
+		rules, err := m.opts.WorkspaceRules(ctx, entry.ID, p.Engine)
+		if err != nil {
+			return Session{}, fmt.Errorf("读取工作区规则: %w", err)
+		}
+		if rules != "" {
+			p.Settings.WorkspaceRules = &rules
+		}
+	}
 	// A fork has no native ID of its own until its CLI reports one. Until then the
 	// session must not look like the original: merging, resume checks and compaction
 	// all go by NativeID.
@@ -412,6 +435,11 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		SessionSettings: p.Settings,
 		EnvNames:        names,
 		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}},
+	}
+	if workspaceName != "" && p.Resume == "" {
+		baselineCtx, cancel := context.WithTimeout(ctx, time.Second)
+		session.ReviewBase = handoff.Baseline(baselineCtx, dir)
+		cancel()
 	}
 	if err = createSession(m.root, &session); err != nil {
 		return Session{}, err
@@ -952,7 +980,33 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	// A message that cannot join a running turn gets one of its own, and so does one
 	// that changes the session: the running process was started with the old settings.
 	queueOnly := p.QueueOnly || switching || !p.Turn.Steerable()
-	return m.enqueue(p.ID, Job{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}, queueOnly)
+	return m.enqueue(p.ID, Job{
+		TurnID: newTurnID(), Kind: JobMessage, SeparateTurn: switching, TurnSpec: withFinalizerTTL(p.Turn),
+	}, queueOnly)
+}
+
+// Queued reads the waiting messages in execution order without waking a worker.
+func (m *Manager) Queued(id string) ([]store.QueuedMessage, error) {
+	s, err := readSession(m.root, id)
+	if err != nil {
+		return nil, err
+	}
+	driver, err := engine.Lookup(s.Engine)
+	if err != nil {
+		return nil, err
+	}
+	canSteer := driver.Capabilities().Steer == engine.SteerNative && s.Active != nil
+	items := make([]store.QueuedMessage, 0, len(s.Queue))
+	for _, job := range s.Queue {
+		if job.Kind == JobCompact {
+			continue
+		}
+		items = append(items, store.QueuedMessage{
+			TurnID: job.TurnID, Text: job.Prompt, Steerable: canSteer && job.steerable(),
+			SeparateTurn: job.SeparateTurn || !job.TurnSpec.Steerable(),
+		})
+	}
+	return items, nil
 }
 
 // Steer moves a queued message into the turn that is running, when the session's CLI
@@ -976,11 +1030,11 @@ func (m *Manager) Steer(ctx context.Context, id, turnID string) (SendResult, err
 	if queued == nil {
 		return SendResult{}, fail(ErrInvalid, "turn %s is not queued", turnID)
 	}
-	if !queued.TurnSpec.Steerable() {
+	if !queued.steerable() {
 		return SendResult{}, fail(ErrInvalid, "this message needs a turn of its own")
 	}
 	resp, err := requestCtx(ctx, m.root, id, message{
-		Type: "input", TurnID: queued.TurnID, Kind: queued.Kind, TurnSpec: queued.TurnSpec,
+		Type: "input", FromQueue: true, TurnID: queued.TurnID, Kind: queued.Kind, TurnSpec: queued.TurnSpec,
 	})
 	if err != nil {
 		return SendResult{}, err
@@ -989,17 +1043,6 @@ func (m *Manager) Steer(ctx context.Context, id, turnID string) (SendResult, err
 		// There is no turn to join: it finished first, and the message keeps its
 		// own turn, or already ran.
 		return SendResult{ID: id, Mode: resp.Mode, TurnID: turnID}, nil
-	}
-	if _, err = update(m.root, id, func(s *Session) error {
-		for i, job := range s.Queue {
-			if job.TurnID == turnID {
-				s.Queue = append(s.Queue[:i], s.Queue[i+1:]...)
-				break
-			}
-		}
-		return nil
-	}); err != nil {
-		return SendResult{}, err
 	}
 	return SendResult{ID: id, Mode: "steered", TurnID: resp.TurnID}, nil
 }
@@ -1085,7 +1128,10 @@ func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error
 		defer lock.Close()
 	}
 	mode := ""
-	if resp, err := request(m.root, id, message{Type: "input", Queue: queueOnly, TurnID: job.TurnID, Kind: job.Kind, TurnSpec: job.TurnSpec}); err == nil {
+	if resp, err := request(m.root, id, message{
+		Type: "input", Queue: queueOnly, SeparateTurn: job.SeparateTurn,
+		TurnID: job.TurnID, Kind: job.Kind, TurnSpec: job.TurnSpec,
+	}); err == nil {
 		mode = resp.Mode
 		if mode == "steered" && resp.TurnID != "" {
 			// The message joined a turn that already had an ID.

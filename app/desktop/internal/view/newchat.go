@@ -89,20 +89,19 @@ func (a *App) openNewChatMachine(dir, machine string) {
 	}
 }
 
-// openForkChat opens the new-conversation window over the open session's
+// openForkChat opens the new-conversation window over a session's
 // message. at is the native message the branch keeps up to; draft is the text
 // to put in the message box, which is the prompt itself for a user message
 // and empty after an agent reply, where the user says what comes next. The
 // branch is created when that message is sent, so closing the window leaves
 // the original untouched and starts nothing.
-func (a *App) openForkChat(at, draft string) {
-	if a.detail == nil || a.selected == "" {
+func (a *App) openForkChat(s model.Session, at, draft string) {
+	if s.Key == "" {
 		return
 	}
-	s := a.detail.Session
 	nc := &newChatState{
 		Engine: s.Engine, Dir: s.CWD, Model: s.Model, Effort: s.Effort,
-		Draft: draft, focus: true, preserveSettings: true, forkKey: a.selected, forkAt: at, forkFrom: s.Title,
+		Draft: draft, focus: true, preserveSettings: true, forkKey: s.Key, forkAt: at, forkFrom: s.Title,
 	}
 	if s.Remote {
 		nc.Machine = s.Machine
@@ -265,8 +264,8 @@ func (a *App) syncNewChat(nc *newChatState) {
 		nc.Workspace, nc.workspacePath = noWorkspace, ""
 	}
 	if ws := strings.TrimSpace(nc.Workspace); ws != "" && ws != noWorkspace {
-		if path, ok := a.workspacePath(ws); ok && filepath.Clean(nc.Dir) != filepath.Clean(path) {
-			nc.Dir, nc.workspacePath = path, ws
+		if path, ok := a.workspacePath(ws); ok {
+			nc.Dir, nc.workspacePath = path, path
 		}
 	}
 }
@@ -393,6 +392,9 @@ func (a *App) newChatView(c *ui.Context) {
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 								a.newChatDirChip(c, nc)
 								a.newChatWorkspaceChip(c, nc)
+								if nc.Dir != "" {
+									ui.Text(c, nc.Dir).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
+								}
 								if nc.Machine != "" {
 									ui.Text(c, "远端 · "+nc.Machine).FontSize(10.5).
 										TextColor(t.TextMuted).Padding(4, 0)
@@ -506,43 +508,51 @@ func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
 // it; the panel is searchable like the conversation's model select.
 func (a *App) newChatModelChip(c *ui.Context, nc *newChatState) {
 	info, _ := a.newChatEngineInfo(nc, nc.Engine)
+	a.startModelChip(c, "new-model", info, &nc.Model)
+}
+
+func (a *App) startModelChip(c *ui.Context, id string, info source.EngineInfo, choice *string) {
 	label := "默认"
-	if nc.Model != "" {
-		label = nc.Model
+	if *choice != "" {
+		label = *choice
 	} else if info.DefaultModel != "" {
 		label = "默认（" + info.DefaultModel + "）"
 	}
-	opts := []pickOption{{label: "默认", value: "", note: info.DefaultModel, checked: nc.Model == ""}}
+	opts := []pickOption{{label: "默认", value: "", note: info.DefaultModel, checked: *choice == ""}}
 	for _, model := range info.Models {
-		opts = append(opts, pickOption{label: model, value: model, checked: model == nc.Model})
+		opts = append(opts, pickOption{label: model, value: model, checked: model == *choice})
 	}
-	a.pickChip(c, "new-model", label, "选择模型", pickSpec{
+	a.pickChip(c, id, label, "选择模型", pickSpec{
 		search: true, placeholder: "搜索模型", min: 180, max: 320,
 		sections: []pickSection{{options: opts}},
-	}, func(v string) { nc.Model = v })
+	}, func(v string) { *choice = v })
 }
 
 // newChatEffortChip chooses the reasoning effort; an engine without efforts
 // has no chip.
 func (a *App) newChatEffortChip(c *ui.Context, nc *newChatState) {
-	info, ok := a.newChatEngineInfo(nc, nc.Engine)
-	if !ok || len(info.Efforts) == 0 {
+	info, _ := a.newChatEngineInfo(nc, nc.Engine)
+	a.startEffortChip(c, "new-effort", info.Efforts, &nc.Effort)
+}
+
+func (a *App) startEffortChip(c *ui.Context, id string, levels []string, choice *string) {
+	if len(levels) == 0 {
 		return
 	}
 	label := "默认"
-	if nc.Effort != "" {
-		label = effortLabel(nc.Effort)
+	if *choice != "" {
+		label = effortLabel(*choice)
 	}
-	opts := []pickOption{{label: "默认", value: "", checked: nc.Effort == ""}}
-	for _, level := range info.Efforts {
+	opts := []pickOption{{label: "默认", value: "", checked: *choice == ""}}
+	for _, level := range levels {
 		opts = append(opts, pickOption{
-			label: effortLabel(level), value: level, checked: level == nc.Effort,
+			label: effortLabel(level), value: level, checked: level == *choice,
 		})
 	}
-	a.pickChip(c, "new-effort", label, "推理强度："+label, pickSpec{
+	a.pickChip(c, id, label, "推理强度："+label, pickSpec{
 		min: 84, max: 160,
 		sections: []pickSection{{options: opts}},
-	}, func(v string) { nc.Effort = v })
+	}, func(v string) { *choice = v })
 }
 
 // newChatDirChip is where the conversation runs. It is a select like the
@@ -652,6 +662,7 @@ func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) {
 		sections: []pickSection{{options: opts}},
 	}, func(v string) {
 		nc.Workspace = v
+		nc.workspacePath = ""
 		nc.editingDir = false
 		a.syncNewChat(nc)
 	})

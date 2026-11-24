@@ -14,7 +14,7 @@ const testPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8
 func TestNativeImageInputsSurviveTrim(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	uri := "data:image/png;base64," + testPNG
-	path, err := cacheImage(uri)
+	path, err := SaveImageDataURI(uri)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestNativeImageInputsSurviveTrim(t *testing.T) {
 	if err != nil || !bytes.Equal(data, want) {
 		t.Fatalf("cached image = %d bytes, %v", len(data), err)
 	}
-	again, err := cacheImage(uri)
+	again, err := SaveImageDataURI(uri)
 	if err != nil || again != path {
 		t.Fatalf("repeated image = %q, %v", again, err)
 	}

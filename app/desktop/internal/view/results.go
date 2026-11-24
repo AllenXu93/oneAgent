@@ -77,7 +77,7 @@ func (a *App) syncTurnResults() {
 		a.clearTurnResults()
 		return
 	}
-	if a.tab != 0 {
+	if a.reviews.overview.NativeID != "" {
 		a.closeTurnResult()
 	}
 	if p := a.results.panel; p != nil && p.key != a.detail.Session.Key {
