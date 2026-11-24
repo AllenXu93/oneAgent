@@ -102,7 +102,9 @@ export const SessionRow = memo(function SessionRow({
             </Text>
             {unread ? (
               <View
-                style={[styles.unread, { backgroundColor: c.accent }]}
+                // A finished answer stays green; the accent is nearly black
+                // in this palette and would read as a hole, not a state.
+                style={[styles.unread, { backgroundColor: tone === 'ok' ? c.success : c.accent }]}
                 accessibilityLabel="未读"
               />
             ) : null}

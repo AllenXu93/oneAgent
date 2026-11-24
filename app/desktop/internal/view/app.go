@@ -928,7 +928,13 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 			ui.Spinner(c).Size(8, 8).TextColor(t.Warning).
 				Tooltip(statusLabel(s.Status, s.IncompleteReason))
 		case s.Unread && (completed || s.Status == ""):
-			ui.Row(c).Width(6).Height(6).Radius(3).Background(t.Accent).Tooltip("未读")
+			// A finished answer stays green even as an unread mark; the accent
+			// is nearly black in this palette and reads as a hole, not a state.
+			dot := t.Accent
+			if completed {
+				dot = t.Success
+			}
+			ui.Row(c).Width(6).Height(6).Radius(3).Background(dot).Tooltip("未读")
 		case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, now):
 			ui.Row(c).Width(6).Height(6).Radius(3).
 				Background(statusColor(t, s.Status)).

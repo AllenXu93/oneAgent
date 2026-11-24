@@ -56,7 +56,7 @@ func TestCompletedSessionDotDisappearsAfterOpening(t *testing.T) {
 		}, 380, 40, 1)
 		for i := 0; i < len(img.Pix); i += 4 {
 			pixel := img.Pix[i : i+4]
-			if pixel[0] == theme.Accent.R && pixel[1] == theme.Accent.G && pixel[2] == theme.Accent.B {
+			if pixel[0] == theme.Success.R && pixel[1] == theme.Success.G && pixel[2] == theme.Success.B {
 				return true
 			}
 		}
