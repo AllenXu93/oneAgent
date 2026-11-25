@@ -492,6 +492,16 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 				}
 				sources = append(sources, native[j].source)
 				e.MessageID = native[j].event.MessageID
+				// A CLI may stream an assistant line with zeroed usage and write
+				// the real counts to its own transcript. The native copy is the
+				// same API call, so its usage fills the worker's event instead of
+				// disappearing with the duplicate.
+				if e.Usage == nil && native[j].event.Usage != nil {
+					e.Usage = native[j].event.Usage
+					if e.UsageID == "" {
+						e.UsageID = native[j].event.UsageID
+					}
+				}
 				if e.TurnID != "" {
 					link = &store.CompletionLink{Offset: native[j].offset, Index: native[j].index, TurnID: e.TurnID, Turn: e.Turn}
 				}

@@ -291,3 +291,35 @@ func TestConversationWindowCanReachHistoryBeforeFourThousandEvents(t *testing.T)
 		t.Fatalf("cursor paging loaded %d of %d events", loaded, count)
 	}
 }
+
+// A CLI may stream an assistant line with zeroed usage and write the real counts
+// only to its own transcript. The native copy is matched as a duplicate of the
+// worker event; dropping it must not drop the usage it alone carries.
+func TestMatchedNativeUsageFillsTheWorkerEvent(t *testing.T) {
+	at := time.Now().UTC()
+	usage := &engine.TokenUsage{Model: "m", Input: 1200, Output: 30, CacheRead: 400}
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "hi", Time: at}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(time.Second)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeThinking, Text: "weigh it", Time: at.Add(3 * time.Second), Usage: usage, UsageID: "msg_1"}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "hi", Time: at, TurnID: "turn"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(2 * time.Second), TurnID: "turn"}},
+		{source: "w/run/3", event: engine.Event{Type: engine.TypeThinking, Text: "weigh it", Time: at.Add(4 * time.Second), TurnID: "turn"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(5 * time.Second)})
+	if len(got) != 3 {
+		t.Fatalf("merged %d events, want the three messages once each: %+v", len(got), got)
+	}
+	if len(got[2].Sources) != 2 {
+		t.Fatalf("thinking event was not matched to its native copy: %+v", got[2])
+	}
+	e := got[2].Event
+	if e.Usage == nil || e.Usage.Input != 1200 || e.Usage.Output != 30 || e.Usage.CacheRead != 400 {
+		t.Fatalf("matched event lost the native usage: %+v", e.Usage)
+	}
+	if e.UsageID != "msg_1" {
+		t.Fatalf("usage id = %q, want msg_1", e.UsageID)
+	}
+}

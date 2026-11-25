@@ -751,3 +751,48 @@ func TestRowsWithoutWorkspaceArePlacedByTheirMachinesDirectory(t *testing.T) {
 		t.Fatalf("an unrelated directory was placed: %+v", out[2].Session)
 	}
 }
+
+// Both usage reports group by project, so the merge must too: rows for different
+// projects in the same hour must not overwrite each other.
+func TestUsageMergeKeepsProjectRowsApart(t *testing.T) {
+	hour := time.Date(2026, 11, 25, 3, 0, 0, 0, time.UTC)
+	remote := &fakeFleetRemote{usage: []store.UsageRow{
+		{Time: hour, Machine: "mac", Engine: "claude", Model: "m", Project: "a", Calls: 1, Input: 100, Output: 10},
+	}}
+	f, db := newTestFleet(t, remote)
+	ctx := t.Context()
+	commit := func(native, project string, input, output int64) {
+		t.Helper()
+		event := engine.Event{
+			Type: engine.TypeUsage, Time: hour.Add(10 * time.Minute),
+			Usage:   &engine.TokenUsage{Model: "m", Input: input, Output: output},
+			UsageID: "msg_" + native,
+		}
+		err := db.Commit(ctx, local.Key{Engine: "claude", NativeID: native}, local.Step{
+			Complete: true, Events: []store.Event{{Offset: 1, Event: event}},
+			Meta: engine.SessionMeta{CWD: "/repo", ProjectName: project},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit("n1", "a", 100, 10) // the row the gateway already reports
+	commit("n2", "b", 50, 5)   // a project the gateway has not seen yet
+
+	rows, err := f.Usage(ctx, store.UsageOptions{From: hour, To: hour.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("merged %d rows, want one per project: %+v", len(rows), rows)
+	}
+	var calls, input, output int64
+	projects := map[string]bool{}
+	for _, row := range rows {
+		calls, input, output = calls+row.Calls, input+row.Input, output+row.Output
+		projects[row.Project] = true
+	}
+	if calls != 2 || input != 150 || output != 15 || !projects["a"] || !projects["b"] {
+		t.Fatalf("totals calls=%d in=%d out=%d projects=%v", calls, input, output, projects)
+	}
+}

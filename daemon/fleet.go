@@ -1073,12 +1073,15 @@ func (f *Fleet) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		machine string
 		engine  string
 		model   string
+		project string
 		long    bool
 	}
 	merged := map[key]store.UsageRow{}
 	order := make([]key, 0, len(remote)+len(localRows))
 	add := func(row store.UsageRow) {
-		k := key{row.Time.Unix(), row.Machine, row.Engine, row.Model, row.LongContext}
+		// Both reports group by project, so it must be part of the identity;
+		// otherwise an hour's rows for different projects overwrite each other.
+		k := key{row.Time.Unix(), row.Machine, row.Engine, row.Model, row.Project, row.LongContext}
 		if _, ok := merged[k]; !ok {
 			order = append(order, k)
 		}
@@ -1093,11 +1096,7 @@ func (f *Fleet) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		if row.Machine == "" {
 			row.Machine = f.cfg.Machine
 		}
-		k := key{row.Time.Unix(), row.Machine, row.Engine, row.Model, row.LongContext}
-		if _, ok := merged[k]; !ok {
-			order = append(order, k)
-		}
-		merged[k] = row
+		add(row)
 	}
 	out := make([]store.UsageRow, 0, len(order))
 	for _, k := range order {
