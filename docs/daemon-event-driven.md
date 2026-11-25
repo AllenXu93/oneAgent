@@ -22,10 +22,11 @@
 | 托管会话 `events.jsonl` | 每 50ms 读一次文件尾 | [follow.go](../session/follow.go#L24) |
 | 本地 SQLite 正式记录 | 每 75ms（活动）/500ms（终态）重读，另有 1s 的 reconcile 节流 | [conversation.go](../daemon/conversation.go#L709)、[conversation.go](../daemon/conversation.go#L37) |
 | 会话列表 | 每 1s 全量 list 并做 diff | [fleet_feed.go](../daemon/fleet_feed.go#L26) |
+| 会话完成回调 | 每 1s 扫描 `session-watches.json`，目标轮次结束时给 listener 入队一条通知 | [daemon.go](../daemon/daemon.go#L133)、[session_watch.go](../daemon/session_watch.go#L97) |
 | 远端 Gateway | 推送连接，daemon 是 gateway 的客户端 | [fleet_gateway.go](../daemon/fleet_gateway.go#L22) |
 | 上传 | 每 5s 定时批量推 | [daemon.go](../daemon/daemon.go#L34)、[uploader.go](../daemon/uploader.go#L27) |
 
-结论：轮询不是设计选择，而是**缺少写侧通知**的补丁。前端并不轮询，网关链路也已经是推送；需要补的只有本机三个生产者的「写完了」信号。
+结论：轮询不是设计选择，而是**缺少写侧通知**的补丁。前端并不轮询，网关链路也已经是推送；需要补的只有本机三个生产者的「写完了」信号。另外有两处定时器驱动的消费者（会话列表、会话完成回调），应改为由同一个总线唤醒，而不是各自按秒扫描。
 
 ## 3. 目标架构
 
@@ -82,6 +83,8 @@ Bus
 | turn 开始、结束、队列前进、接管 | 该 conversation + listDirty |
 | 会话删除或撤销可见性 | 该 conversation + listDirty |
 | 远端推送合并进本地缓存 | 该 conversation + listDirty |
+
+会话完成回调（`session-watches.json`）不再单独按秒扫描：turn 进入终态、会话被删除或 worker 消失时，总线唤醒检查一次；新注册 watch 时也立刻检查一次。1 分钟兜底仍然保留。
 
 **delta 不走总线。** worker 的增量仍然走现有内存路径：worker `publish` → `session.Manager.Follow` → `Conversations.Follow` 转发。总线只承载「持久记录变了」，否则同一份文本会有两条通路，顺序和去重都会变复杂。
 
@@ -163,7 +166,7 @@ projection:
 
 | 阶段 | 内容 | 依赖 |
 | --- | --- | --- |
-| D1 | 变更总线 + 列表订阅 + 本机详情订阅；取消 75/500ms 与 1s 定时 | 无 |
+| D1 | 变更总线 + 列表订阅 + 本机详情订阅；取消 75/500ms、列表 1s 与 `session watches` 1s 定时 | 无 |
 | D2 | 托管 journal fsnotify；`followPoll` 降为 1s 兜底 | 无 |
 | D3 | 上传由总线触发 + 合并；保留 30s 重试 | D1 |
 | D4 | `turnview` 共享包；`summary` / `turn` 投影；`streamproto.View` 扩展 | desktop P1 |

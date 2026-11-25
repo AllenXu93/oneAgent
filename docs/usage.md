@@ -249,6 +249,32 @@ $ oneagent session read --raw 5b3bfe0b974a78a5b1ded047
 
 工具输出存储时会裁剪：超过 4 KiB 只留开头和结尾各 2 KiB，失败的超过 8 KiB 时留开头 2 KiB 和结尾 6 KiB。完整内容在 CLI 自己的文件里。
 
+### 等待其他会话结束（listen）
+
+`oneagent session listen S`（别名 `oneagent session watch S`）在另一个会话的一轮结束时通知当前这个 agent 会话。它注册完立即返回，不阻塞终端：
+
+```console
+$ oneagent session listen 5b3bfe0b974a78a5b1ded047
+listening: 5b3bfe0b974a78a5b1ded047 (turn turn_93f22cf5721442c8a368403f) -> 6af1b7ff7c7cf2bb3e3b5fca
+```
+
+它只能在 oneAgent 启动的 agent 里运行：`ONEAGENT_SESSION_ID` 是接收通知的会话，没设置时会报错；会话不能监听自己，已取消的会话也不能作为接收方。
+
+注册的目标轮次按这个顺序取：目标有排队时取最后排队的一轮，否则取正在跑的一轮，都没有就取它最后一轮。所以目标当时已经结束的话，下一次检查就会直接通知。
+
+目标进入 `completed`、`failed`、`incomplete` 或 `cancelled` 后，daemon 往接收方入队一条消息：
+
+```text
+[oneAgent session notification]
+session: 5b3bfe0b974a78a5b1ded047
+turn: turn_93f22cf5721442c8a368403f
+status: completed
+```
+
+失败时多一行 `error:`。同一条 `target + listener + turn` 只通知一次，发出后记录即删除；重复注册同一个目标是幂等的。`--json` 输出 `{target, listener, turn_id}`。
+
+和 `session wait` 的区别：`wait` 阻塞当前终端直到结束；`listen` 立即返回，把结果作为一条新消息交给接收方会话，接收方可以继续做别的事，结束时被唤醒。记录写在状态目录的 `session-watches.json`，daemon 每秒检查一次（监听机制见 [daemon 事件驱动](daemon-event-driven.md)）。
+
 ### 接管会话（attach）
 
 `oneagent attach S` 把终端交给会话自己的 CLI：oneagent 直接 exec 掉，终端变成这个 CLI 的交互界面，工作目录是会话的 CWD。S 可以是托管 ID，也可以是采集到的 `engine:native_id`。
