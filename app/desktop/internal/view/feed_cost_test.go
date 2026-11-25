@@ -73,7 +73,7 @@ func TestSessionCostPricesAWholeTurnOnTheWindow(t *testing.T) {
 	c := newSessionCost(s.Model)
 	c.add(append([]engine.Event{usageEvent("t1", "u1", "deepseek-v4-flash", 3_000_000, now.Add(-time.Hour))}, window...))
 	app := &App{costs: map[string]model.CostSummary{}}
-	app.applySessionCost("k", d, c)
+	app.applySessionCost("k", d, c, true)
 
 	if d.Cost.Input != 4_000_000 {
 		t.Fatalf("header input = %d, want the whole session", d.Cost.Input)
@@ -86,5 +86,34 @@ func TestSessionCostPricesAWholeTurnOnTheWindow(t *testing.T) {
 	}
 	if app.costs["k"].Input != 4_000_000 {
 		t.Fatalf("sidebar cost = %+v", app.costs["k"])
+	}
+}
+
+// Until the whole transcript is read, the header's total covers only the
+// pages loaded so far. It says so, and the sidebar keeps no price that would
+// change on its own.
+func TestSessionCostMarksAPriceThatIsStillGrowing(t *testing.T) {
+	now := time.Now()
+	s := model.Session{Key: "k", Model: "deepseek-v4-flash"}
+	window := []engine.Event{usageEvent("t2", "u2", "deepseek-v4-flash", 1_000_000, now)}
+	d := present.Detail(s, window)
+	c := newSessionCost(s.Model)
+	c.add(window)
+	app := &App{costs: map[string]model.CostSummary{"k": d.Cost}}
+
+	app.applySessionCost("k", d, c, false)
+	if !d.CostPartial || d.Cost.CostUSD <= 0 {
+		t.Fatalf("partial detail = %+v, want the loaded price marked partial", d)
+	}
+	if _, ok := app.costs["k"]; ok {
+		t.Fatalf("sidebar kept a partial price: %+v", app.costs["k"])
+	}
+
+	app.applySessionCost("k", d, c, true)
+	if d.CostPartial {
+		t.Fatalf("detail still partial after the whole read: %+v", d)
+	}
+	if got := app.costs["k"]; got.Input != 1_000_000 {
+		t.Fatalf("sidebar cost = %+v, want the whole total", got)
 	}
 }

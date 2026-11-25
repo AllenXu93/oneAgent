@@ -106,6 +106,9 @@ type Detail struct {
 	Session Session                `json:"session"`
 	Turns   []*Turn                `json:"turns"`
 	Cost    CostSummary            `json:"cost"`
+	// CostPartial says Cost covers only the pages read so far: older calls
+	// are still being read, so the price can only grow.
+	CostPartial bool `json:"-"`
 	// TotalTurns is the session's turn count once the whole transcript is
 	// known; zero while only the loaded pages are counted.
 	TotalTurns int `json:"-"`

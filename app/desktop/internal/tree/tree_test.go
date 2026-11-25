@@ -259,6 +259,38 @@ func TestShownChildrenCapsSessionsAndKeepsDirectories(t *testing.T) {
 	}
 }
 
+// A row collected before its directory was registered still joins the
+// workspace, and the deepest registered directory holding it wins. A remote
+// row is never matched against this machine's registry.
+func TestCollectedRowsJoinTheirRegisteredWorkspace(t *testing.T) {
+	now := time.Now()
+	remote := session("remote", "/repo", "", now)
+	remote.Remote, remote.Machine = true, "vps"
+	roots := BuildWithWorkspaces([]model.Session{
+		session("old", "/Users/alexx/gowork/src/github.com/allenXu93/ankhorage", "", now),
+		session("deep", "/repo/sub/deeper", "", now),
+		session("plain", "/repo/other", "", now),
+		remote,
+	}, ByWorkspace, []Workspace{
+		{ID: "w-oa", Name: "oneAgent", Path: "/Users/alexx/gowork/src/github.com/allenXu93"},
+		{ID: "w-repo", Name: "repo", Path: "/repo"},
+		{ID: "w-sub", Name: "sub", Path: "/repo/sub"},
+	})
+	byName := map[string]*Node{}
+	for _, n := range roots {
+		byName[n.Name] = n
+	}
+	for name, want := range map[string]string{"oneAgent": "old", "sub": "deep", "repo": "plain"} {
+		n := byName[name]
+		if n == nil || n.Count != 1 || n.Children[0].Session == nil || n.Children[0].Session.Key != want {
+			t.Fatalf("%s = %+v, want %s alone", name, n, want)
+		}
+	}
+	if got := byName["repo"].Children[0].Session; got.Workspace != "repo" || got.WorkspaceID != "w-repo" {
+		t.Fatalf("resolved row = %+v, want the repo workspace", got)
+	}
+}
+
 func find(n *Node, name string) *Node {
 	if n.Name == name {
 		return n

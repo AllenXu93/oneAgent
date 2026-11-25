@@ -99,6 +99,7 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	} else if mode == ByRemote {
 		sessions = remoteOnly(sessions)
 	}
+	sessions = resolveWorkspaces(sessions, workspaces)
 	top, children := agentRoots(sessions)
 	var projects []*Node
 	if mode != ByRemote {
@@ -128,6 +129,48 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	}
 	attachAgents(roots, children)
 	return roots
+}
+
+// resolveWorkspaces names the registered workspace holding a local session's
+// directory when its collected row names none. The daemon resolves the name
+// while collecting a file, but a session collected before its directory was
+// registered keeps the empty value forever, and would sit outside the
+// workspace it belongs to. The deepest workspace holding the directory wins.
+func resolveWorkspaces(sessions []model.Session, workspaces []Workspace) []model.Session {
+	if len(workspaces) == 0 {
+		return sessions
+	}
+	out := sessions
+	copied := false
+	for i := range sessions {
+		s := &sessions[i]
+		if s.Remote || strings.TrimSpace(s.Workspace) != "" || s.CWD == "" {
+			continue
+		}
+		best := -1
+		for j := range workspaces {
+			w := &workspaces[j]
+			if w.Path == "" || !store.UnderDir(s.CWD, w.Path) {
+				continue
+			}
+			if best < 0 || len(w.Path) > len(workspaces[best].Path) {
+				best = j
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		if !copied {
+			out = slices.Clone(sessions)
+			copied = true
+		}
+		w := workspaces[best]
+		out[i].Workspace, out[i].WorkspaceID = w.Name, w.ID
+		if w.GroupID != "" {
+			out[i].WorkspaceGroupID = w.GroupID
+		}
+	}
+	return out
 }
 
 func localOnly(sessions []model.Session) []model.Session {

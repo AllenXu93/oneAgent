@@ -60,9 +60,21 @@ func (a *App) header(c *ui.Context) {
 
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			// The estimate exists only because this session was opened in
-			// this run; before that the row had no price.
-			ui.Text(c, estimate(d.Cost)).FontSize(14).Bold()
-			ui.Text(c, tokenLine(d.Cost)).FontSize(11.5).TextColor(t.TextMuted)
+			// this run; before that the row had no price. While older pages
+			// are still being read the number is a lower bound, and saying
+			// "起" is what keeps it from looking like it changed by itself.
+			price := estimate(d.Cost)
+			if d.CostPartial && d.Cost.CostUSD > 0 {
+				price += " 起"
+			}
+			text := ui.Text(c, price).FontSize(14).Bold()
+			if d.CostPartial {
+				text.Tooltip("更早的对话还在读取；读完后显示整个会话的价格，只会更高")
+			}
+			tokens := ui.Text(c, tokenLine(d.Cost)).FontSize(11.5).TextColor(t.TextMuted)
+			if _, ok := cacheHitRate(d.Cost); ok {
+				tokens.Tooltip("缓存命中率 = 缓存读 / (输入 + 缓存读 + 缓存写)")
+			}
 			if len(d.Cost.Unpriced) > 0 {
 				ui.Text(c, "未定价: "+strings.Join(d.Cost.Unpriced, ", ")).
 					FontSize(11.5).TextColor(t.Warning)
@@ -71,7 +83,7 @@ func (a *App) header(c *ui.Context) {
 				ui.Text(c, s.Model).FontSize(11.5).TextColor(t.TextMuted)
 				if rate := rateLabel(s.Model); rate != "" {
 					ui.Text(c, rate).FontSize(10.5).TextColor(t.TextMuted).
-						Tooltip("每百万 token 的标价；左侧估算按实际用量和计价档计算")
+						Tooltip("每百万 token 的标价；估算按实际用量（含缓存读写）和计价档计算")
 				}
 			}
 			ui.Spacer(c)

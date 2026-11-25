@@ -415,8 +415,9 @@ type UsageRow struct {
 	Machine string    `json:"machine,omitempty"`
 	Engine  string    `json:"engine,omitempty"`
 	Model   string    `json:"model"`
-	// Project is the native client's project for the session that made the
-	// calls, empty when the session never reported one.
+	// Project is the named workspace the session that made the calls belongs
+	// to, empty when no registered workspace holds its directory. The JSON key
+	// is the wire name a gateway already reports, so it stays as it was.
 	Project    string `json:"project,omitempty"`
 	Calls      int64  `json:"calls"`
 	Input      int64  `json:"input"`

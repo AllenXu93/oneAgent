@@ -52,8 +52,23 @@ func compactLabel(b *model.Block) string {
 }
 
 func tokenLine(c model.CostSummary) string {
-	return fmt.Sprintf("in %s · out %s · cache %s",
+	line := fmt.Sprintf("in %s · out %s · cache %s",
 		tokenCount(c.Input), tokenCount(c.Output), tokenCount(c.CacheRead+c.CacheWrite))
+	if rate, ok := cacheHitRate(c); ok {
+		line += " · 命中 " + percentLabel(rate)
+	}
+	return line
+}
+
+// cacheHitRate is the share of prompt tokens served from the cache: cache
+// reads over everything the model had to read, meaning the uncached input
+// plus the cache reads and writes. False when no prompt tokens were recorded.
+func cacheHitRate(c model.CostSummary) (float64, bool) {
+	prompt := c.Input + c.CacheRead + c.CacheWrite
+	if prompt <= 0 {
+		return 0, false
+	}
+	return float64(c.CacheRead) / float64(prompt), true
 }
 
 // costLabel is the one-line estimate, or says why it is not a number.
@@ -418,14 +433,15 @@ func durationLabel(d time.Duration) string {
 	}
 }
 
-// rateLabel is a model's list price per million tokens: the input and output
-// rates the estimate is built from. Empty for a model with no rate row.
+// rateLabel is a model's list price per million tokens: the input, output and
+// cache rates the estimate is built from. Empty for a model with no rate row.
 func rateLabel(model string) string {
 	r, ok := pricing.RatesAt(model, time.Now())
 	if !ok {
 		return ""
 	}
-	return fmt.Sprintf("输入 $%s/M · 输出 $%s/M", rateText(r.InputPerM), rateText(r.OutputPerM))
+	return fmt.Sprintf("输入 $%s/M · 输出 $%s/M · 缓存读 $%s/M · 缓存写 $%s/M",
+		rateText(r.InputPerM), rateText(r.OutputPerM), rateText(r.CacheReadPerM), rateText(r.CacheWritePerM))
 }
 
 func rateText(v float64) string {

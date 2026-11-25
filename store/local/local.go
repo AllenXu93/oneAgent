@@ -1035,6 +1035,9 @@ func (s *Store) InfoUploaded(ctx context.Context, text string) error {
 // UTC because rates can change by time of day; the caller groups them into the
 // local days, weeks and months a report shows.
 //
+// A row's project is the session's named workspace, the same name the desktop
+// groups sessions by; a session outside every registered workspace has none.
+//
 // A call a resumed or forked session copied into another file is stored twice
 // with the same usage id. Only the first copy counts, so the cost is that of the
 // calls actually made.
@@ -1046,8 +1049,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	query := `SELECT e.ts / 3600000000000, e.engine, e.model,
 		((lower(e.model) LIKE '%grok-4.%' AND (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) >= 200000)
 		 OR (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) > 272000),
-		coalesce(nullif(json_extract(s.meta, '$.project_name'), ''),
-			nullif(json_extract(s.meta, '$.project_path'), ''), ''),
+		coalesce(s.workspace, ''),
 		count(*), sum(e.input_tokens), sum(e.output_tokens),
 		sum(e.cache_read_tokens), sum(e.cache_write_tokens)
 		FROM events e

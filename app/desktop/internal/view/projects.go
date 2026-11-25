@@ -55,6 +55,13 @@ func (a *App) projectMenu(m *ui.Menu, n *tree.Node, keys []string) {
 		if !nodeRemote(n) && m.Item("在 Finder 中显示项目").Chosen() {
 			revealPath(path)
 		}
+		// A native project row stands where its directory would be, so the
+		// workspace registration a directory row offers has to be here too.
+		if nodeMachine(n) == "" && !nodeRemote(n) && a.workspaceAt(path) == "" {
+			if m.Item("设为 workspace…").Chosen() {
+				a.beginWorkspaceCreate(path)
+			}
+		}
 		if len(keys) > 0 {
 			m.Separator()
 		}

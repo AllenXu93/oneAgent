@@ -33,6 +33,28 @@ func TestSumCountsAUsageIDOnce(t *testing.T) {
 	}
 }
 
+// Cache tokens are priced at their own rates, not as input: dropping them, or
+// billing them as input, would miss most of what a Claude session spends.
+func TestSumPricesCacheTokensAtTheirOwnRates(t *testing.T) {
+	at := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	sum := Sum([]engine.Event{{
+		Time: at,
+		Type: engine.TypeUsage,
+		Usage: &engine.TokenUsage{
+			Model: "claude-sonnet-4.5", Input: 1_000_000, Output: 1_000_000,
+			CacheRead: 1_000_000, CacheWrite: 1_000_000,
+		},
+	}}, "")
+
+	// 3 input + 15 output + 0.3 cache read + 3.75 cache write, each per million.
+	if math.Abs(sum.CostUSD-22.05) > 1e-9 {
+		t.Fatalf("cost = %v, want 22.05", sum.CostUSD)
+	}
+	if sum.CacheRead != 1_000_000 || sum.CacheWrite != 1_000_000 {
+		t.Fatalf("cache totals = %d/%d, want both counts kept", sum.CacheRead, sum.CacheWrite)
+	}
+}
+
 func TestSumFallsBackToSessionModelAndRecordsUnpriced(t *testing.T) {
 	at := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 	sum := Sum([]engine.Event{

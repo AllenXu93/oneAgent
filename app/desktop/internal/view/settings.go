@@ -1118,9 +1118,8 @@ const (
 )
 
 // matches reports whether a row survives the filter, ignoring the dimension
-// whose choices are being built. Model and provider are compared by their
-// canonical identity, so a filter chosen from the summary catches every
-// spelling that prices to the same row.
+// whose choices are being built. Model and provider are compared by the
+// reported identity, the same one the charts and the table name.
 func (f usageFilter) matches(row model.UsageRow, id usageIdentity, except usageDimension) bool {
 	if except != dimModel && len(f.models) > 0 && !f.models[id.Model] {
 		return false
@@ -1158,9 +1157,11 @@ func toggleSet(set *map[string]bool, key string) {
 	*set = values
 }
 
-// usageIdentity is the canonical model and provider a reported id maps to.
-// An id with no rate row keeps its reported name and sits under 未定价, so
-// unpriced usage stays visible instead of disappearing.
+// usageIdentity is the model and provider a reported id names. The model stays
+// the id the CLI reported, prefix and all: the page aggregates by what was
+// actually used, as `oneagent cost` does, so a model resold through a gateway
+// is not merged into its vendor's own SKU. Pricing still resolves the id to
+// its rate row, whatever the spelling.
 type usageIdentity struct {
 	Model    string
 	Provider string
@@ -1173,13 +1174,13 @@ func resolveUsageIdentity(reported string, cache map[string]usageIdentity) usage
 		return id
 	}
 	id := usageIdentity{Model: reported, Provider: usageUnknownProvider}
-	if rates, ok := pricing.PriceForModel(reported); ok {
-		id = usageIdentity{Model: rates.Model, Provider: rates.Provider}
-	} else if vendor := usageVendor(reported); vendor != "" {
-		// A model resold through a gateway has no price row of its own. Keep
-		// the name the gateway reports, so its usage shows under that vendor
-		// instead of disappearing into one anonymous 未定价 bucket.
+	if vendor := usageVendor(reported); vendor != "" {
+		// A gateway prefixing what it resells reports "bailian/glm-5.2" for
+		// glm-5.2 sold through bailian: the route, not the model's vendor, is
+		// what the usage page attributes the spend to.
 		id.Provider = vendor
+	} else if rates, ok := pricing.PriceForModel(reported); ok {
+		id.Provider = rates.Provider
 	}
 	if id.Model == "" {
 		id.Model = "未知模型"
@@ -1229,10 +1230,11 @@ func usageMachineName(machine string) string {
 	return machine
 }
 
-// usageProjectName keeps unassigned usage in one row instead of a blank cell.
+// usageProjectName keeps usage outside every workspace in one row instead of a
+// blank cell.
 func usageProjectName(project string) string {
 	if project == "" {
-		return "未归属项目"
+		return "未归属工作区"
 	}
 	return project
 }
@@ -1358,7 +1360,7 @@ func (s *settingsState) filteredUsageExcept(except usageDimension) []model.Usage
 }
 
 // usageFacetShares totals rows on one dimension. The result feeds a chip's
-// options and its call counts, so it uses the same canonical identity and
+// options and its call counts, so it uses the same reported identity and
 // price rows as the charts.
 func usageFacetShares(rows []model.UsageRow, dim usageDimension) []usageShare {
 	index := map[string]*usageShare{}
@@ -1423,21 +1425,6 @@ type usageGroup struct {
 	CacheWrite int64
 	CostUSD    float64
 	Unpriced   bool
-	// reported holds the model ids the CLIs reported for this row, so the
-	// table can name the spelling a gateway used, not just the canonical id.
-	reported map[string]bool
-}
-
-// reportedIDs are the spellings behind a row that differ from its name.
-func (g usageGroup) reportedIDs() []string {
-	out := make([]string, 0, len(g.reported))
-	for id := range g.reported {
-		if id != "" && id != g.Model {
-			out = append(out, id)
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 // usageRowCost prices one store row. The row is an hour's sum, so the prompt
@@ -1470,10 +1457,9 @@ func groupUsage(rows []model.UsageRow) []usageGroup {
 		g := index[key]
 		if g == nil {
 			g = &usageGroup{Model: id.Model, Provider: id.Provider, Project: project,
-				Engine: engine, Machine: machine, reported: map[string]bool{}}
+				Engine: engine, Machine: machine}
 			index[key] = g
 		}
-		g.reported[row.Model] = true
 		g.Calls += row.Calls
 		g.Input += row.Input
 		g.Output += row.Output
@@ -1514,7 +1500,7 @@ func groupUsage(rows []model.UsageRow) []usageGroup {
 type usageShare struct {
 	Name string
 	// Provider is set on a model share, so its filter row can name the vendor
-	// behind the canonical id. Other dimensions leave it empty.
+	// that served the model. Other dimensions leave it empty.
 	Provider   string
 	Calls      int64
 	Input      int64
@@ -1949,7 +1935,7 @@ func (a *App) settingsUsage(c *ui.Context) {
 		for i, share := range projects {
 			projectValues[i] = modelValue(share)
 		}
-		usageDonut(c, "项目占比", modelNote, projects, projectValues, modelText, nil,
+		usageDonut(c, "工作区占比", modelNote, projects, projectValues, modelText, nil,
 			s.usageFilter.projects, func(name string) {
 				a.toggleUsageFilter(s, &s.usageFilter.projects, name)
 			})
@@ -1980,7 +1966,7 @@ func (a *App) usageFilterBar(c *ui.Context, s *settingsState, view *usageView) {
 		a.usageFilterChip(c, s, "usage-model", "模型", facets.models, &s.usageFilter.models,
 			func(name string) string { return name },
 			func(share usageShare) string { return providerLabel(share.Provider) })
-		a.usageFilterChip(c, s, "usage-project", "项目", facets.projects, &s.usageFilter.projects,
+		a.usageFilterChip(c, s, "usage-project", "工作区", facets.projects, &s.usageFilter.projects,
 			func(name string) string { return name }, nil)
 		a.usageFilterChip(c, s, "usage-machine", "机器", facets.machines, &s.usageFilter.machines,
 			func(name string) string { return name }, nil)
@@ -2319,7 +2305,7 @@ func usageDonut(c *ui.Context, title, note string, shares []usageShare, values [
 
 // usageTable is the detail behind the charts: each model in each project on
 // each machine by each CLI, with its share of the window. The groups are
-// already filtered and canonicalized by the page's one computation.
+// already filtered and named as reported by the page's one computation.
 func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup) {
 	t := c.Theme()
 	value := func(g usageGroup) float64 { return g.CostUSD }
@@ -2333,7 +2319,7 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 		ui.Text(c, "模型明细").FontSize(12.5).FontWeight(600).Padding(0, 0, 4, 0)
 		ui.Row(c).FillWidth().Gap(10).Padding(0, 12, 6, 12).Children(func() {
 			ui.Text(c, "模型").FontSize(10).TextColor(t.TextMuted).Grow(1)
-			ui.Text(c, "项目").FontSize(10).TextColor(t.TextMuted).Width(100)
+			ui.Text(c, "工作区").FontSize(10).TextColor(t.TextMuted).Width(100)
 			ui.Text(c, "Agent").FontSize(10).TextColor(t.TextMuted).Width(56)
 			ui.Text(c, "机器").FontSize(10).TextColor(t.TextMuted).Width(92)
 			ui.Text(c, "调用").FontSize(10).TextColor(t.TextMuted).Width(50)
@@ -2359,18 +2345,10 @@ func (a *App) usageTable(c *ui.Context, report usageReport, groups []usageGroup)
 			}
 			row.Children(func() {
 				tip := g.Model
-				if g.Provider != "" {
+				// A gateway-prefixed id already names its route; the vendor
+				// label adds something only for the ids that do not.
+				if g.Provider != "" && usageVendor(g.Model) == "" {
 					tip += " · " + providerLabel(g.Provider)
-				}
-				// The CLIs record the model id a gateway answered with, not the
-				// gateway itself. Naming the spellings shows which route fed the
-				// row, so a resold model is traceable back to its supplier.
-				if ids := g.reportedIDs(); len(ids) > 0 {
-					if len(ids) > 6 {
-						tip += fmt.Sprintf("\n上报: %s 等 %d 种", strings.Join(ids[:6], ", "), len(ids))
-					} else {
-						tip += "\n上报: " + strings.Join(ids, ", ")
-					}
 				}
 				ui.Text(c, g.Model).FontSize(12).Grow(1).SingleLine().Tooltip(tip)
 				ui.Text(c, g.Project).FontSize(11).TextColor(t.TextMuted).Width(100).

@@ -542,6 +542,47 @@ func TestUsageFiltersBySession(t *testing.T) {
 	}
 }
 
+// A call belongs to the session's workspace. A native project the CLI reported
+// does not name the row, so every engine lands under the same workspace names.
+func TestUsageProjectsByWorkspace(t *testing.T) {
+	s := open(t)
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	commit := func(k Key, workspace, project string, input int64) {
+		ev := store.Event{Event: engine.Event{Type: engine.TypeUsage, Time: at,
+			Usage: &engine.TokenUsage{Model: "m", Input: input}}}
+		err := s.Commit(ctx, k, Step{Path: "/f", Offset: 10, Updated: at, Size: 10, ModTime: at,
+			Complete: true, Workspace: workspace, Meta: engine.SessionMeta{ProjectName: project},
+			Events: []store.Event{ev}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(Key{Engine: "claude", NativeID: "a"}, "senate", "codex-project", 10)
+	commit(Key{Engine: "codex", NativeID: "b"}, "", "codex-project", 20)
+
+	rows, err := s.Usage(ctx, store.UsageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want one per workspace", rows)
+	}
+	for _, row := range rows {
+		switch row.Project {
+		case "senate":
+			if row.Input != 10 {
+				t.Fatalf("senate row = %+v", row)
+			}
+		case "":
+			if row.Input != 20 {
+				t.Fatalf("unassigned row = %+v", row)
+			}
+		default:
+			t.Fatalf("row = %+v, want the workspace name rather than the native project", row)
+		}
+	}
+}
+
 // A resumed or forked session copies earlier calls into its own file with the
 // same usage id. Each call must be charged once, while events without an id are
 // all real calls.

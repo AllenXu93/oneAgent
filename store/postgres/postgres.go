@@ -931,6 +931,9 @@ func (s *Store) DiscardQueueRead(ctx context.Context, id int64) error {
 // holds, so a caller can price each call with the rates of its date and time.
 // Grouping and sums run in SQL; pricing happens in the caller.
 //
+// A row's project is the session's named workspace, the same name the desktop
+// groups sessions by; a session outside every registered workspace has none.
+//
 // A call a resumed or forked session copied into another file is stored twice
 // with the same usage id. Only the first copy counts.
 func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
@@ -941,7 +944,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 	query := `SELECT (floor(extract(epoch FROM e.ts) / 3600)::bigint * 3600), e.machine, e.engine, e.model,
 		((lower(e.model) LIKE '%grok-4.%' AND (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) >= 200000)
 		 OR (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens) > 272000),
-		coalesce(nullif(s.project_name, ''), nullif(s.project_path, ''), ''),
+		coalesce(s.workspace, ''),
 		count(*), sum(e.input_tokens), sum(e.output_tokens),
 		sum(e.cache_read_tokens), sum(e.cache_write_tokens)
 		FROM events e

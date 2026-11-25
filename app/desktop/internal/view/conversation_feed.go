@@ -159,7 +159,7 @@ func (a *App) loadEarlier(src windowFollower, feed *conversationFeed) {
 					feed.cost.add(page.Events)
 				}
 				a.applyEvents(row, engine.CanonicalizeWindow(slices.Concat(feed.earlier, feed.recent)))
-				a.applySessionCost(feed.key, a.details[feed.key], feed.cost)
+				a.applySessionCost(feed.key, a.details[feed.key], feed.cost, feed.costFull || !feed.hasEarlier)
 				a.applyTurnResults(feed.key, page.Results)
 				if feed.hasEarlier {
 					// A failed whole read is tried again when the reader asks
@@ -281,7 +281,7 @@ func (a *App) startConversationFeed(src windowFollower, key string, tail int) {
 					})
 					feed.cost.add(page.Events)
 					a.applyEvents(row, engine.CanonicalizeWindow(slices.Concat(feed.earlier, feed.recent)))
-					a.applySessionCost(key, a.details[key], feed.cost)
+					a.applySessionCost(key, a.details[key], feed.cost, feed.costFull || !feed.hasEarlier)
 					if len(page.Results) > 0 {
 						a.applyTurnResults(key, page.Results)
 					}

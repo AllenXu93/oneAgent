@@ -79,13 +79,16 @@ func usageEventKey(e engine.Event) string {
 		u.Model, u.Input, u.Output, u.CacheRead, u.CacheWrite)
 }
 
-// applySessionCost puts the whole session's price on the detail the window
-// shows, so reading older pages above does not change what the header reads.
-func (a *App) applySessionCost(key string, d *model.Detail, c *sessionCost) {
+// applySessionCost puts the ledger's price on the detail the window shows, so
+// reading older pages above does not change what the header reads. complete
+// says the ledger holds the whole transcript; until then the total covers only
+// the pages loaded so far, and the header says so instead of showing a price
+// that will grow once the background read lands.
+func (a *App) applySessionCost(key string, d *model.Detail, c *sessionCost, complete bool) {
 	if d == nil || c == nil {
 		return
 	}
-	d.Cost = c.total
+	d.Cost, d.CostPartial = c.total, !complete
 	// The header counts the session's turns, not the rows a page brought.
 	d.TotalTurns = len(c.seenTurns)
 	for _, turn := range d.Turns {
@@ -93,7 +96,13 @@ func (a *App) applySessionCost(key string, d *model.Detail, c *sessionCost) {
 			turn.Cost = price
 		}
 	}
-	a.costs[key] = d.Cost
+	// A sidebar row shows one price; a partial one would look like the
+	// session's and then change by itself.
+	if complete {
+		a.costs[key] = d.Cost
+	} else {
+		delete(a.costs, key)
+	}
 }
 
 // loadSessionCost reads the whole transcript once, so the header prices the
@@ -127,7 +136,7 @@ func (a *App) loadSessionCost(feed *conversationFeed, key string, retry bool) {
 			}
 			feed.costFailed, feed.costFull = false, true
 			feed.cost.add(events)
-			a.applySessionCost(key, a.details[key], feed.cost)
+			a.applySessionCost(key, a.details[key], feed.cost, true)
 			win.Invalidate()
 		})
 	}()

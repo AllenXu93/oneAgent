@@ -9,9 +9,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// One SKU reported with a gateway prefix, an effort suffix or a snapshot is
-// one model on the page, and its provider comes from the same price row.
-func TestBuildUsageReportCanonicalizesModels(t *testing.T) {
+// The page names models as the CLIs reported them, prefix and suffix
+// included, as `oneagent cost` does. An unprefixed id takes its vendor from
+// the price row; a prefixed one is attributed to the route it names.
+func TestBuildUsageReportKeepsReportedModels(t *testing.T) {
 	now := time.Now()
 	rows := []model.UsageRow{
 		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "agy", Model: "claude-sonnet-5-5-high", Calls: 1, Input: 1_000_000},
@@ -24,15 +25,21 @@ func TestBuildUsageReportCanonicalizesModels(t *testing.T) {
 	for _, share := range report.Models {
 		models[share.Name] = true
 	}
-	if !models["claude-sonnet-5.5"] || !models["deepseek-v4-flash"] || len(models) != 2 {
-		t.Fatalf("models = %v, want the two canonical ids", models)
+	for _, want := range []string{"claude-sonnet-5-5-high", "boss/DeepSeek/deepseek-v4-flash",
+		"deepseek-v4-flash-20260817"} {
+		if !models[want] {
+			t.Fatalf("models = %v, want the reported id %q", models, want)
+		}
+	}
+	if len(models) != 3 {
+		t.Fatalf("models = %v, want each reported spelling", models)
 	}
 	providers := map[string]bool{}
 	for _, share := range report.Providers {
 		providers[share.Name] = true
 	}
-	if !providers["anthropic"] || !providers["deepseek"] || len(providers) != 2 {
-		t.Fatalf("providers = %v, want anthropic and deepseek", providers)
+	if !providers["anthropic"] || !providers["boss"] || !providers["deepseek"] || len(providers) != 3 {
+		t.Fatalf("providers = %v, want the vendor row and the gateway route", providers)
 	}
 	engines := map[string]bool{}
 	for _, share := range report.Engines {
@@ -43,9 +50,9 @@ func TestBuildUsageReportCanonicalizesModels(t *testing.T) {
 	}
 }
 
-// A filter chosen from the summary catches every spelling that resolves to the
-// same row, and the table groups them under the canonical id.
-func TestUsageFilterMatchesCanonicalIdentity(t *testing.T) {
+// A filter chosen from the summary selects the exact id a CLI reported; a
+// different spelling is a different row, not silently folded into it.
+func TestUsageFilterMatchesReportedIdentity(t *testing.T) {
 	now := time.Now()
 	rows := []model.UsageRow{
 		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "claude-sonnet-5-5-high", Calls: 2},
@@ -55,10 +62,11 @@ func TestUsageFilterMatchesCanonicalIdentity(t *testing.T) {
 	s := &settingsState{
 		usage:       rows,
 		usageWindow: spanLast7,
-		usageFilter: usageFilter{models: map[string]bool{"deepseek-v4-flash": true}},
+		usageFilter: usageFilter{models: map[string]bool{"boss/DeepSeek/deepseek-v4-flash": true}},
 	}
-	if filtered := s.filteredUsage(); len(filtered) != 2 {
-		t.Fatalf("filtered = %d rows, want both deepseek spellings", len(filtered))
+	if filtered := s.filteredUsage(); len(filtered) != 1 ||
+		filtered[0].Model != "boss/DeepSeek/deepseek-v4-flash" {
+		t.Fatalf("filtered = %+v, want the reported row alone", filtered)
 	}
 
 	app := &App{}
@@ -66,19 +74,19 @@ func TestUsageFilterMatchesCanonicalIdentity(t *testing.T) {
 	if got := len(s.usageView.shown.Models); got != 1 {
 		t.Fatalf("shown models = %d, want 1", got)
 	}
-	if s.usageView.shown.Models[0].Name != "deepseek-v4-flash" {
+	if s.usageView.shown.Models[0].Name != "boss/DeepSeek/deepseek-v4-flash" {
 		t.Fatalf("shown model = %q", s.usageView.shown.Models[0].Name)
 	}
-	if got := len(s.usageView.groups); got != 2 {
-		t.Fatalf("groups = %d, want one per machine", got)
+	if got := len(s.usageView.groups); got != 1 {
+		t.Fatalf("groups = %d, want the filtered route alone", got)
 	}
-	if s.usageView.all.Models[0].Name == "" || len(s.usageView.all.Models) != 2 {
-		t.Fatalf("unfiltered report should keep both models: %+v", s.usageView.all.Models)
+	if len(s.usageView.all.Models) != 3 {
+		t.Fatalf("unfiltered report should keep every spelling: %+v", s.usageView.all.Models)
 	}
 }
 
-// Filtering by provider selects the canonical vendor, and by machine selects
-// the label the page shows for an unnamed row.
+// Filtering by provider selects the vendor an unprefixed id names, and by
+// machine selects the label the page shows for an unnamed row.
 func TestUsageFilterByProviderAndMachine(t *testing.T) {
 	now := time.Now()
 	rows := []model.UsageRow{
@@ -96,12 +104,12 @@ func TestUsageFilterByProviderAndMachine(t *testing.T) {
 	}
 }
 
-// A model resold through a gateway is priced under the model it reports. When
-// the price sheet has no row for it, the gateway prefix names the vendor, so
-// the usage stays traceable instead of joining one anonymous 未定价 bucket.
-func TestUsageIdentityNamesTheGatewayForUnpricedModels(t *testing.T) {
+// A model resold through a gateway keeps the id the gateway reported, and the
+// prefix names the route the spend went through. Pricing still resolves the
+// id, so the route is priced like the model it resells.
+func TestUsageIdentityNamesTheGatewayRoute(t *testing.T) {
 	cache := map[string]usageIdentity{}
-	if id := resolveUsageIdentity("boss/DeepSeek/deepseek-v4-flash", cache); id.Provider != "deepseek" || id.Model != "deepseek-v4-flash" {
+	if id := resolveUsageIdentity("boss/DeepSeek/deepseek-v4-flash", cache); id.Provider != "boss" || id.Model != "boss/DeepSeek/deepseek-v4-flash" {
 		t.Fatalf("priced gateway id = %+v", id)
 	}
 	if id := resolveUsageIdentity("bailian/no-such-model-zzz", cache); id.Provider != "bailian" || id.Model != "bailian/no-such-model-zzz" {
@@ -112,10 +120,10 @@ func TestUsageIdentityNamesTheGatewayForUnpricedModels(t *testing.T) {
 	}
 }
 
-// The row tooltip names the spellings the CLIs reported, which is the only
-// place a gateway route shows: a transcript records the model id, not the
-// endpoint that served it.
-func TestUsageGroupKeepsReportedGatewayIDs(t *testing.T) {
+// Each reported id keeps its own row, attributed to the route its prefix
+// names, so a resold model is not hidden under the vendor of the model it
+// resells.
+func TestUsageGroupKeepsReportedIDs(t *testing.T) {
 	now := time.Now()
 	rows := []model.UsageRow{
 		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "claude", Model: "boss/DeepSeek/deepseek-v4-flash", Calls: 2},
@@ -123,22 +131,20 @@ func TestUsageGroupKeepsReportedGatewayIDs(t *testing.T) {
 		{Time: now.Add(-time.Hour), Machine: "mac", Engine: "codex", Model: "bailian/no-such-model-zzz", Calls: 4},
 	}
 	groups := groupUsage(rows)
-	if len(groups) != 2 {
-		t.Fatalf("groups = %+v, want one resold model and one unpriced route", groups)
+	if len(groups) != 3 {
+		t.Fatalf("groups = %+v, want one row per reported id", groups)
 	}
 	byModel := map[string]usageGroup{}
 	for _, g := range groups {
 		byModel[g.Model] = g
 	}
-	ds := byModel["deepseek-v4-flash"]
-	if ds.Calls != 5 {
-		t.Fatalf("canonical row = %+v, want both spellings merged", ds)
+	if ds := byModel["boss/DeepSeek/deepseek-v4-flash"]; ds.Calls != 2 || ds.Provider != "boss" || ds.Unpriced {
+		t.Fatalf("gateway route = %+v, want its own priced row under boss", ds)
 	}
-	if ids := ds.reportedIDs(); len(ids) != 1 || ids[0] != "boss/DeepSeek/deepseek-v4-flash" {
-		t.Fatalf("reported ids = %v, want the gateway spelling", ids)
+	if plain := byModel["deepseek-v4-flash"]; plain.Calls != 3 || plain.Provider != "deepseek" {
+		t.Fatalf("plain row = %+v, want the vendor row", plain)
 	}
-	route := byModel["bailian/no-such-model-zzz"]
-	if route.Provider != "bailian" || !route.Unpriced || len(route.reportedIDs()) != 0 {
+	if route := byModel["bailian/no-such-model-zzz"]; route.Provider != "bailian" || !route.Unpriced {
 		t.Fatalf("unpriced route = %+v", route)
 	}
 }
@@ -261,8 +267,8 @@ func TestUsageFilterByProject(t *testing.T) {
 	for _, share := range report.Projects {
 		projects[share.Name] = true
 	}
-	if !projects["oneAgent"] || !projects["未归属项目"] || len(projects) != 2 {
-		t.Fatalf("projects = %v, want oneAgent and 未归属项目", projects)
+	if !projects["oneAgent"] || !projects["未归属工作区"] || len(projects) != 2 {
+		t.Fatalf("projects = %v, want oneAgent and 未归属工作区", projects)
 	}
 	s := &settingsState{
 		usage:       rows,
@@ -308,7 +314,7 @@ func TestSettingsUsageRendersWithRows(t *testing.T) {
 		t.Fatal("usage tab rendered nil")
 	}
 	app.settings.usageFilter = usageFilter{
-		models:    map[string]bool{"claude-sonnet-5.5": true, "gpt-5.5": true},
+		models:    map[string]bool{"claude-sonnet-5-5-high": true, "gpt-5.5": true},
 		providers: map[string]bool{"anthropic": true},
 	}
 	app.settings.usageView = nil
