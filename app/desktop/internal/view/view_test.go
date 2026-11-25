@@ -29,12 +29,17 @@ type fakeSource struct {
 	archived      []string
 	newReqs       []source.NewSessionRequest
 	forks         []forkCall
+	compacts      []string
+	compactNotes  []string
+	quotaCalls    []quotaCall
+	followed      []string
 	attachKey     string
 	theme         string
 	groups        []source.WorkspaceGroup
 	mergedIDs     []string
 	notifications *bool
 	usageRows     []model.UsageRow
+	listCalls     int
 }
 
 func (f *fakeSource) NotificationsEnabled() bool {
@@ -55,6 +60,9 @@ func (f *fakeSource) SetNotificationsEnabled(enabled bool) error {
 
 // forkCall is one branch the window asked the source for.
 type forkCall struct{ key, at, prompt string }
+
+// quotaCall is one quota the window asked the source for.
+type quotaCall struct{ engine, machine string }
 
 func newFakeSource(t *testing.T) *fakeSource {
 	t.Helper()
@@ -122,10 +130,34 @@ func newFakeSource(t *testing.T) *fakeSource {
 	return f
 }
 
+// TestNewDeferredReadsNothing guards the window's first frame: the desktop
+// builds its app before the window exists, so the constructor must not wait on
+// a daemon that is slow, restarting, or holding a large list.
+func TestNewDeferredReadsNothing(t *testing.T) {
+	f := newFakeSource(t)
+	app := NewDeferred(f)
+	if app == nil {
+		t.Fatal("NewDeferred returned nil")
+	}
+	if len(app.sessions) != 0 || app.selected != "" {
+		t.Fatalf("deferred app read the source: sessions=%d selected=%q", len(app.sessions), app.selected)
+	}
+	if calls := f.ListCalls(); calls != 0 {
+		t.Fatalf("deferred app called List %d times before the window existed", calls)
+	}
+}
+
 func (f *fakeSource) List(context.Context) ([]model.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listCalls++
 	return append([]model.Session(nil), f.rows...), nil
+}
+
+func (f *fakeSource) ListCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listCalls
 }
 
 func (f *fakeSource) Events(_ context.Context, key string) ([]engine.Event, error) {
@@ -214,8 +246,36 @@ func (f *fakeSource) SetArchived(_ context.Context, key string, archived bool) e
 	f.mu.Unlock()
 	return nil
 }
-func (f *fakeSource) SetPinned(context.Context, string, bool) error   { return nil }
-func (f *fakeSource) SetFollowed(context.Context, string, bool) error { return nil }
+func (f *fakeSource) SetPinned(context.Context, string, bool) error { return nil }
+func (f *fakeSource) SetFollowed(_ context.Context, key string, followed bool) error {
+	f.mu.Lock()
+	if followed {
+		f.followed = append(f.followed, key)
+	}
+	f.mu.Unlock()
+	return nil
+}
+
+// Compact records the conversation whose context the window asked the agent
+// to summarize.
+func (f *fakeSource) Compact(_ context.Context, key, prompt string) (source.SendResult, error) {
+	f.mu.Lock()
+	f.compacts = append(f.compacts, key)
+	f.compactNotes = append(f.compactNotes, prompt)
+	f.mu.Unlock()
+	return source.SendResult{Key: key, Mode: "queued", TurnID: "compact-1"}, nil
+}
+
+// Quota answers with a fixed subscription so the tip has something to draw.
+func (f *fakeSource) Quota(_ context.Context, engineID, machine string) (source.AgentQuota, error) {
+	f.mu.Lock()
+	f.quotaCalls = append(f.quotaCalls, quotaCall{engine: engineID, machine: machine})
+	f.mu.Unlock()
+	return source.AgentQuota{
+		Engine: engineID, Supported: true, Plan: "Max plan",
+		Windows: []engine.UsageWindow{{Name: "5 小时", UsedPercent: 32, Resets: "11:39"}},
+	}, nil
+}
 
 func (f *fakeSource) Theme(context.Context) string {
 	f.mu.Lock()
@@ -519,6 +579,75 @@ func TestSteeredTurnKeepsItsMessageOrder(t *testing.T) {
 		if b.Text == "reply to B and C" {
 			t.Fatal("the final reply must stay visible, not fold")
 		}
+	}
+}
+
+// TestCompactionKeepsItsOwnConversationLine: a compaction is one quiet line in
+// the conversation, not a step that folds away, and a turn that only compacted
+// needs no status header over it.
+func TestCompactionKeepsItsOwnConversationLine(t *testing.T) {
+	compact := &model.Block{
+		Kind: model.BlockCompact, Text: "compacted: 168501 → 12617 tokens",
+		TokensBefore: 168501, TokensAfter: 12617,
+	}
+	turn := &model.Turn{Status: "done", Blocks: []*model.Block{compact}}
+
+	if msgs := conversationBlocks(turn); len(msgs) != 1 || msgs[0] != compact {
+		t.Fatalf("compaction missing from the conversation: %+v", msgs)
+	}
+	if hidden := intermediateBlocks(turn, true); len(hidden) != 0 {
+		t.Fatalf("compaction folded into the steps: %+v", hidden)
+	}
+	if !compactOnly(turn) {
+		t.Fatal("a turn holding only a compaction has no status header")
+	}
+	if got, want := compactLabel(compact), "上下文已压缩 · 169k → 13k tokens"; got != want {
+		t.Fatalf("label = %q, want %q", got, want)
+	}
+	// A CLI that reports no counts still leaves the line.
+	quiet := &model.Block{Kind: model.BlockCompact, Text: "context compacted"}
+	if got := compactLabel(quiet); got != "上下文已压缩" {
+		t.Fatalf("label without counts = %q", got)
+	}
+	// A turn with other work keeps its fold.
+	turn.Blocks = append(turn.Blocks, &model.Block{Kind: model.BlockAssistant, Text: "done"})
+	if compactOnly(turn) {
+		t.Fatal("a turn with a reply is not compaction-only")
+	}
+}
+
+// TestWatchNotificationShowsTheOutcome: a session notification reads as which
+// conversation finished and how, not as the daemon's fixed text in a user
+// bubble. Clicking it opens that conversation.
+func TestWatchNotificationShowsTheOutcome(t *testing.T) {
+	fs := newFakeSource(t)
+	fs.events["m:a"] = append(fs.events["m:a"], engine.Event{
+		Time: time.Now(), Turn: 2, TurnID: "t2", Type: engine.TypeUser,
+		Text: "[oneAgent session notification]\nsession: c:codex:n2\nturn: t9\nstatus: completed",
+	})
+	app := New(fs)
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+
+	watch := app.detail.Turns[1].Blocks[0]
+	if watch.Kind != model.BlockWatch {
+		t.Fatalf("notification = %+v, want a watch block", watch)
+	}
+	if !tt.HasText("监听到") || !tt.HasText("《Pagination test》") || !tt.HasText("已完成") {
+		t.Fatalf("watch notification is not drawn: %v", tt.Texts())
+	}
+	if tt.HasText("[oneAgent session notification]") {
+		t.Fatal("the raw notification text is still shown")
+	}
+
+	title, ok := tt.Find("《Pagination test》")
+	if !ok {
+		t.Fatal("watch card title not found")
+	}
+	tt.ClickAt(title.X+4, title.Y+title.H/2)
+	tt.Frame()
+	if app.selected != "c:codex:n2" {
+		t.Fatalf("selected = %q, want the watched session", app.selected)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -118,7 +119,19 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 	case "cancel":
 		result, err = d.sessions.Cancel(ctx, command.ID, command.TurnID)
 	case "compact":
-		result, err = d.sessions.Compact(ctx, command.ID)
+		result, err = d.sessions.CompactWith(ctx, command.ID, command.Prompt)
+	case "usage":
+		// The quota belongs to the account of the CLI on this machine, so the
+		// desk that asked may be on another one.
+		var reports []clis.UsageReport
+		reports, err = clis.Usage(ctx, clis.UsageParams{Name: command.Engine})
+		if err == nil {
+			if len(reports) == 0 {
+				err = fmt.Errorf("未知 agent %s", command.Engine)
+			} else {
+				result = quotaFromReport(reports[0])
+			}
+		}
 	case "stop":
 		result, err = d.sessions.Stop(ctx, command.ID)
 	case "archive":

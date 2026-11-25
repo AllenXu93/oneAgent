@@ -174,6 +174,17 @@ type SendResult struct {
 	ManagedID string
 }
 
+// AgentQuota is what an agent's CLI reports about the account's subscription:
+// the plan and how much of each quota window is used. A CLI that cannot report
+// it has Supported false, and one that failed carries the reason in Error.
+type AgentQuota struct {
+	Engine    string
+	Supported bool
+	Plan      string
+	Windows   []engine.UsageWindow
+	Error     string
+}
+
 // AgentDefaults is the desktop's saved choice for one machine and agent.
 type AgentDefaults struct {
 	Model  string `json:"model,omitempty"`

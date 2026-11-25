@@ -70,7 +70,9 @@ func (m *Manager) inspect(id string) (Session, error) {
 	}
 	// A held session whose worker died is recovered too: the new worker adopts the
 	// turn and keeps holding the CLI for the host's finalizer, or records it expired.
-	if session.Status != StatusInProgress && session.Status != StatusHeld {
+	// A resting session can still hold a queued message, which is work left undone.
+	active := session.Status == StatusInProgress || session.Status == StatusHeld
+	if !active && len(session.Queue) == 0 {
 		return session, nil
 	}
 	dir, err := sessionDir(root, id)
@@ -83,6 +85,16 @@ func (m *Manager) inspect(id string) (Session, error) {
 	// A worker finishing normally writes its final state before releasing the lock.
 	if session, err = readSession(root, id); err != nil {
 		return session, err
+	}
+	active = session.Status == StatusInProgress || session.Status == StatusHeld
+	if !active {
+		// A queue left behind by a finished turn is stranded work: run it. A failed
+		// session is not restarted here, so a broken engine cannot spawn in a loop.
+		if (session.Status == StatusCompleted || session.Status == StatusIncomplete) &&
+			len(session.Queue) > 0 && m.spawnWorker(id) == nil {
+			session.Status = StatusInProgress
+		}
+		return session, nil
 	}
 	// A worker that took a turn clears Phase; one that died before that leaves it set.
 	lost := session.Phase != PhaseStarting || time.Since(session.Updated) > startingGrace

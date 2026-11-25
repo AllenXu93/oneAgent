@@ -196,6 +196,29 @@ func TestCancelDropsAQueuedTurn(t *testing.T) {
 	}
 }
 
+// A message can reach a worker just as it finishes its last turn. If the append loses
+// that race, the session rests with the message still queued. Looking at the session
+// must start a worker to run it instead of leaving it stranded until the next send.
+func TestStrandedQueuedMessageRuns(t *testing.T) {
+	h := newHarness(t)
+	session := h.run("first")
+	h.waitFor(session.ID, StatusCompleted)
+	turnID := newTurnID()
+	if _, err := update(h.manager.root, session.ID, func(s *Session) error {
+		s.Queue = append(s.Queue, Job{TurnID: turnID, Kind: JobMessage, TurnSpec: TurnSpec{Prompt: "late"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Reading the transcript inspects the session, which recovers the stranded work.
+	h.waitForText(session.ID, "echo late")
+	h.waitFor(session.ID, StatusCompleted)
+	result, err := h.manager.Turn(context.Background(), session.ID, turnID)
+	if err != nil || result.Status != StatusCompleted {
+		t.Fatalf("turn = %+v, %v", result, err)
+	}
+}
+
 // Labels belong to the host, can be changed, and select sessions in a list.
 func TestLabelsAreSetChangedAndListed(t *testing.T) {
 	h := newHarness(t)

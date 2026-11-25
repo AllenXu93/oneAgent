@@ -874,7 +874,6 @@ func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
 			if len(info.CLIs) == 0 {
 				return nil, errors.New("没有找到可用的 agent CLI")
 			}
-			info.Skills = nil
 			out := make([]FleetEngine, 0, len(info.CLIs))
 			for _, cli := range info.CLIs {
 				out = append(out, fleetEngine(cli, info))
@@ -1527,6 +1526,103 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 		return FleetSendResult{Key: key, Mode: "started", Kind: "remote"}, nil
 	}
 	return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
+}
+
+// Compact summarizes a conversation's context through its CLI. The CLI runs it
+// as a job of its own, so it waits behind a running turn instead of competing
+// with it. A collected session has no managed run to compact: sending one
+// message adopts it, and the command can be repeated then. The prompt is the
+// instruction the CLI follows, where it accepts one.
+func (f *Fleet) Compact(ctx context.Context, key, prompt string) (FleetSendResult, error) {
+	r, ok := f.route(key)
+	if !ok {
+		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
+	}
+	switch r.kind {
+	case fleetManaged:
+		queued, err := f.manager.CompactWith(ctx, r.managed, prompt)
+		if err != nil {
+			return FleetSendResult{}, err
+		}
+		return FleetSendResult{Key: key, Mode: queued.Mode, TurnID: queued.TurnID, Kind: "managed"}, nil
+	case fleetLocal:
+		return FleetSendResult{}, errors.New("这个 session 还没有被 oneAgent 托管，先发送一条消息再压缩上下文")
+	case fleetRemote:
+		client := f.remoteClient()
+		if client == nil {
+			return FleetSendResult{}, f.remoteUnavailable("压缩远端 session")
+		}
+		if r.managed == "" {
+			return FleetSendResult{}, errors.New("远端 session 还没有托管，先发送一条消息再压缩上下文")
+		}
+		out, err := client.Dispatch(ctx, r.machine, store.Command{
+			Kind: "compact", ID: r.managed, Engine: r.engine, NativeID: r.native, Prompt: prompt,
+		})
+		if err != nil {
+			return FleetSendResult{}, err
+		}
+		var queued session.SendResult
+		if err = json.Unmarshal([]byte(out), &queued); err != nil {
+			return FleetSendResult{}, fmt.Errorf("读取远端回执: %w", err)
+		}
+		f.invalidateRemoteRefresh()
+		return FleetSendResult{Key: key, Mode: queued.Mode, TurnID: queued.TurnID, Kind: "remote"}, nil
+	}
+	return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
+}
+
+// FleetQuota is what an agent's CLI reports about the account's subscription:
+// the plan and how much of each quota window is used. A CLI that cannot report
+// it has Supported false, and one that failed carries the reason in Error.
+type FleetQuota struct {
+	Engine    string               `json:"engine"`
+	Supported bool                 `json:"supported"`
+	Plan      string               `json:"plan,omitempty"`
+	Windows   []engine.UsageWindow `json:"windows,omitempty"`
+	Error     string               `json:"error,omitempty"`
+}
+
+// Quota asks an agent's CLI for the subscription usage without spending any of
+// it. The CLI lives where the agent runs, so a remote machine answers through
+// its command queue, and an older remote daemon that does not know the command
+// reports that instead.
+func (f *Fleet) Quota(ctx context.Context, engineID, machine string) (FleetQuota, error) {
+	engineID = strings.TrimSpace(engineID)
+	if engineID == "" {
+		return FleetQuota{}, errors.New("读取额度需要先知道 agent")
+	}
+	if machine != "" && machine != f.cfg.Machine {
+		client := f.remoteClient()
+		if client == nil {
+			return FleetQuota{}, f.remoteUnavailable("读取远端额度")
+		}
+		out, err := client.Dispatch(ctx, machine, store.Command{Kind: "usage", Engine: engineID})
+		if err != nil {
+			return FleetQuota{}, err
+		}
+		var quota FleetQuota
+		if err = json.Unmarshal([]byte(out), &quota); err != nil {
+			return FleetQuota{}, fmt.Errorf("读取远端额度: %w", err)
+		}
+		return quota, nil
+	}
+	reports, err := clis.Usage(ctx, clis.UsageParams{Name: engineID})
+	if err != nil {
+		return FleetQuota{}, err
+	}
+	if len(reports) == 0 {
+		return FleetQuota{}, fmt.Errorf("未知 agent %s", engineID)
+	}
+	return quotaFromReport(reports[0]), nil
+}
+
+func quotaFromReport(report clis.UsageReport) FleetQuota {
+	quota := FleetQuota{Engine: report.CLI, Supported: report.Supported, Error: report.Error}
+	if report.Usage != nil {
+		quota.Plan = report.Usage.Plan
+		quota.Windows = report.Usage.Windows
+	}
+	return quota
 }
 
 // Rename changes a managed session's name.

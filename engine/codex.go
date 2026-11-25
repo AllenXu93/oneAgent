@@ -338,7 +338,7 @@ func (t *codexTurn) handle(n codexNotification) {
 			}
 		case "userMessage":
 		case "contextCompaction":
-			t.emit(n, Event{Type: TypeNotice, Text: "context compacted"})
+			t.emit(n, Event{Type: TypeNotice, Kind: NoticeCompact, Text: "context compacted"})
 		default:
 			t.emit(n, Event{Type: TypeNotice, Text: "codex " + p.Item.Type})
 		}

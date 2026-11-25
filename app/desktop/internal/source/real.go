@@ -43,6 +43,8 @@ type daemonAPI interface {
 	RemoveQueued(ctx context.Context, key, turnID string) error
 	CancelTurn(ctx context.Context, key, turnID string) error
 	Fork(ctx context.Context, key, at, prompt string) (daemon.FleetSendResult, error)
+	Compact(ctx context.Context, key, prompt string) (daemon.FleetSendResult, error)
+	Quota(ctx context.Context, engine, machine string) (daemon.FleetQuota, error)
 	Archive(ctx context.Context, key string, archived bool) error
 	Rename(ctx context.Context, key, name string) error
 	AttachInfo(ctx context.Context, key string) (daemon.FleetAttach, error)
@@ -364,6 +366,31 @@ func (s *Sessions) Fork(ctx context.Context, key, at, prompt string) (SendResult
 	}
 	s.noteResult(result)
 	return sendResult(result), nil
+}
+
+// Compact summarizes a conversation's context through its CLI. A session whose
+// agent cannot compact the context reports that from the daemon.
+func (s *Sessions) Compact(ctx context.Context, key, prompt string) (SendResult, error) {
+	result, err := s.conversations.Compact(ctx, key, prompt)
+	if err != nil {
+		return SendResult{}, err
+	}
+	s.noteResult(result)
+	return sendResult(result), nil
+}
+
+// Quota asks an agent's CLI for the account's subscription usage. machine is
+// the machine the agent runs on, empty for this one; a CLI without a usage
+// reporter comes back Supported false rather than as an error.
+func (s *Sessions) Quota(ctx context.Context, engineID, machine string) (AgentQuota, error) {
+	out, err := s.conversations.Quota(ctx, engineID, machine)
+	if err != nil {
+		return AgentQuota{}, err
+	}
+	return AgentQuota{
+		Engine: out.Engine, Supported: out.Supported, Plan: out.Plan,
+		Windows: out.Windows, Error: out.Error,
+	}, nil
 }
 
 // CachedEngines returns the catalog the last probe found.

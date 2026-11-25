@@ -43,8 +43,13 @@ const (
 	TypeUsage = "usage"
 )
 
-// NoticeWriterBusy marks a message waiting for Codex to release its writer.
-const NoticeWriterBusy = "writer_busy"
+// Notice kinds a host may render differently from a plain notice.
+const (
+	// NoticeWriterBusy marks a message waiting for Codex to release its writer.
+	NoticeWriterBusy = "writer_busy"
+	// NoticeCompact marks the notice that reports a compaction.
+	NoticeCompact = "compact"
+)
 
 // NormalizeType maps a transcript's event type to the current standard name. Older
 // transcripts used "text" for assistant replies and "status" for notices.
@@ -141,7 +146,10 @@ type Request struct {
 	Effort string
 	Resume string
 	Prompt string
-	Env    []string
+	// CompactPrompt is the instruction a compaction runs with, where the CLI
+	// accepts one (see Capabilities.CompactPrompt). It is ignored otherwise.
+	CompactPrompt string
+	Env           []string
 	// Name is the session's display name. A driver whose CLI can name a new session
 	// passes it on; the others keep it in oneagent only, and nothing fails.
 	Name string
@@ -297,6 +305,9 @@ type Capabilities struct {
 	Efforts      []string  `json:"efforts"` // the reasoning efforts this CLI accepts
 	ModelSwitch  bool      `json:"model_switch"`
 	Compact      bool      `json:"compact"` // the driver implements Compactor
+	// CompactPrompt says the CLI accepts instructions for a compaction, such as
+	// "/compact keep the pricing discussion". A driver without it compacts as before.
+	CompactPrompt bool `json:"compact_prompt,omitempty"`
 	// Deltas says the driver can report incremental text when Request.Deltas is set.
 	// Without it a host only ever sees complete messages.
 	Deltas bool `json:"deltas"`

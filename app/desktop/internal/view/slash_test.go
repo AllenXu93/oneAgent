@@ -3,6 +3,7 @@ package view
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/store"
@@ -17,43 +18,120 @@ func testSkills() []store.Skill {
 	}
 }
 
-func skillNames(skills []store.Skill) []string {
-	out := make([]string, len(skills))
-	for i, s := range skills {
-		out[i] = s.Name
+func itemNames(items []slashItem) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = item.name
 	}
 	return out
 }
 
-func TestSlashMatchesNarrowsToAgentSkills(t *testing.T) {
-	skills := testSkills()
+// waitUntil polls a background result the window reports from another
+// goroutine, such as the follow flag after a new session.
+func waitUntil(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
 
-	query, matches, typing := slashMatches(skills, "/rev")
-	if !typing || query != "rev" {
+func TestSlashMatchesRanksCommandsBeforeSkills(t *testing.T) {
+	// A command and a skill with the same name: the window command leads, so
+	// typing its name runs the window action.
+	items := slashItems([]slashItem{{name: "review", desc: "window", run: func(string) {}}}, testSkills())
+	query, matches, typing := slashMatches(items, "/")
+	if !typing || query != "" {
 		t.Fatalf("typing = %v, query = %q", typing, query)
 	}
-	if got := strings.Join(skillNames(matches), ","); got != "review,review-branch" {
-		t.Fatalf("prefix matches = %s", got)
+	if got := strings.Join(itemNames(matches), ","); got != "review,review,commit,review-branch" {
+		t.Fatalf("bare slash = %s", got)
+	}
+	if matches[0].run == nil || matches[1].run != nil {
+		t.Fatal("the window command should lead its skill")
 	}
 
-	// A substring ranks after a prefix, and a subsequence after that.
+	// The menu draws commands and skills as two sections, so the ranking never
+	// interleaves them: a skill that matches better still follows every command.
+	commands := []slashItem{
+		{name: "compact", run: func(string) {}},
+		{name: "model", run: func(string) {}},
+	}
+	_, matches, _ = slashMatches(slashItems(commands, testSkills()), "/c")
+	if got := strings.Join(itemNames(matches), ","); got != "compact,commit,review-branch" {
+		t.Fatalf("sections = %s", got)
+	}
+
+	// Skills keep their own ranking: prefix, then substring, then subsequence.
+	skills := slashItems(nil, testSkills())
+	_, matches, _ = slashMatches(skills, "/rev")
+	if got := strings.Join(itemNames(matches), ","); got != "review,review-branch" {
+		t.Fatalf("prefix matches = %s", got)
+	}
 	_, matches, _ = slashMatches(skills, "/view")
-	if got := strings.Join(skillNames(matches), ","); got != "review,review-branch" {
+	if got := strings.Join(itemNames(matches), ","); got != "review,review-branch" {
 		t.Fatalf("substring matches = %s", got)
 	}
 	_, matches, _ = slashMatches(skills, "/rc")
-	if got := strings.Join(skillNames(matches), ","); got != "review-branch" {
+	if got := strings.Join(itemNames(matches), ","); got != "review-branch" {
 		t.Fatalf("subsequence matches = %s", got)
 	}
 
-	// A space ends the command, and only the start of the draft is one.
-	for _, draft := range []string{"/review a file", "look at /rev", "rev"} {
+	// A command may follow ordinary text: the token at the end of the draft is
+	// the one being typed.
+	if start, query, typing := slashSpan("look at /rev"); !typing || start != 8 || query != "rev" {
+		t.Fatalf("embedded token = %d, %q, %v", start, query, typing)
+	}
+	if _, matches, typing := slashMatches(skills, "look at /rev"); !typing ||
+		strings.Join(itemNames(matches), ",") != "review,review-branch" {
+		t.Fatalf("embedded matches = %v, %v", itemNames(matches), typing)
+	}
+	// A space after a complete name starts its arguments and closes the menu;
+	// a lone "/ " keeps it open so every command is still offered.
+	if _, matches, typing := slashMatches(skills, "/ "); !typing || len(matches) != len(skills) {
+		t.Fatalf("/ plus space = %v, %d matches", typing, len(matches))
+	}
+	for _, draft := range []string{"/review a file", "rev"} {
 		if _, _, typing := slashMatches(skills, draft); typing {
 			t.Fatalf("%q was read as a command", draft)
 		}
 	}
 	if _, matches, typing := slashMatches(skills, "/zzz"); !typing || len(matches) != 0 {
 		t.Fatalf("no-match command = %v, %d matches", typing, len(matches))
+	}
+}
+
+func TestSlashCommandAtTakesOnlyExactWindowNames(t *testing.T) {
+	commands := []slashItem{
+		{name: "model", run: func(string) {}},
+		{name: "new", run: func(string) {}},
+		{name: "new-and-watch", run: func(string) {}},
+	}
+	for _, tc := range []struct {
+		draft string
+		name  string
+		args  string
+	}{
+		{"/model", "model", ""},
+		{"/model sonnet", "model", "sonnet"},
+		{"/MODEL  sonnet 5", "model", "sonnet 5"},
+		{"/new", "new", ""},
+		{"/new-and-watch 修一下", "new-and-watch", "修一下"},
+	} {
+		command, args, ok := slashCommandAt(commands, tc.draft)
+		if !ok || command.name != tc.name || args != tc.args {
+			t.Fatalf("%q = %q, %q, %v", tc.draft, command.name, args, ok)
+		}
+	}
+	// A skill, an unknown name and a prefix all stay with the agent.
+	for _, draft := range []string{"/review main", "/watch", "/mod x", " /model x"} {
+		if _, _, ok := slashCommandAt(commands, draft); ok {
+			t.Fatalf("%q was read as a window command", draft)
+		}
 	}
 }
 
@@ -77,19 +155,19 @@ func TestSlashMenuInsertsSkillInNewChat(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1100, 800)
 	tt.Frame()
-	tt.Type("/")
+	tt.Type("/comm")
 	tt.Frame()
-	if app.newChat.Draft != "/" {
-		t.Fatalf("draft = %q, want /", app.newChat.Draft)
+	if app.newChat.Draft != "/comm" {
+		t.Fatalf("draft = %q, want /comm", app.newChat.Draft)
 	}
-	if !tt.HasText("/review") || !tt.HasText("Review a change") {
+	if !tt.HasText("/commit") || !tt.HasText("Write a commit message") {
 		t.Fatalf("menu does not list the agent's skills: %v", tt.Texts())
 	}
+	if tt.HasText("/model") {
+		t.Fatalf("narrowed menu still lists the window commands: %v", tt.Texts())
+	}
 
-	// Down moves the highlight; Enter inserts that command instead of
-	// sending the half-typed text.
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
+	// Enter inserts that command instead of sending the half-typed text.
 	tt.Key(0, ui.KeyEnter)
 	if app.newChat.Draft != "/commit " {
 		t.Fatalf("draft after choosing = %q, want /commit ", app.newChat.Draft)
@@ -146,5 +224,422 @@ func TestSlashMenuInsertsSkillInConversation(t *testing.T) {
 	tt.Type("main")
 	if app.draft != "/review main" {
 		t.Fatalf("arguments landed at %q, want after the command", app.draft)
+	}
+}
+
+// focusComposer puts the caret in the conversation's composer through the
+// model chip, the only label the test can click.
+func focusComposer(t *testing.T, app *App, tt *ui.Tester) {
+	t.Helper()
+	app.modelChoice = "gemini-3-pro"
+	tt.Frame()
+	chip, ok := tt.Find("gemini-3-pro")
+	if !ok {
+		t.Fatal("composer model chip not found")
+	}
+	tt.ClickAt(chip.X+60, chip.Y-24)
+	tt.Frame()
+}
+
+// TestUsageCommandShowsQuotaTip: Enter on a window command runs it and clears
+// the draft instead of sending "/usage" to the agent. The answer is the
+// agent's quota, shown beside the composer rather than a page away.
+func TestUsageCommandShowsQuotaTip(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code", Skills: testSkills()}}
+	app.enginesLoaded, app.enginesProbed = true, true
+
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+	focusComposer(t, app, tt)
+	tt.Type("/usage")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	app.watching.Wait()
+
+	if app.draft != "" {
+		t.Fatalf("draft after running /usage = %q, want empty", app.draft)
+	}
+	if app.settings != nil {
+		t.Fatal("/usage opened the usage page")
+	}
+	if app.quota == nil || app.quota.loading || app.quota.err != "" {
+		t.Fatalf("quota tip = %+v", app.quota)
+	}
+	if app.quota.name != "Claude Code" || app.quota.quota.Plan != "Max plan" {
+		t.Fatalf("quota tip = %+v", app.quota)
+	}
+	fs.mu.Lock()
+	calls := append([]quotaCall(nil), fs.quotaCalls...)
+	fs.mu.Unlock()
+	if len(calls) != 1 || calls[0] != (quotaCall{engine: "claude"}) {
+		t.Fatalf("quota calls = %+v, want this machine's claude", calls)
+	}
+
+	tt.Frame()
+	if !tt.HasText("额度") || !tt.HasText("32% 已用") || !tt.HasText("Max plan") {
+		t.Fatalf("quota tip is not drawn: %v", tt.Texts())
+	}
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for _, event := range fs.events["m:a"] {
+		if event.Text == "/usage" {
+			t.Fatal("/usage was sent to the agent")
+		}
+	}
+}
+
+// TestSlashTabCompletesWithoutRunning: Tab fills in the command name; Enter is
+// what runs it, so a side-effecting command is never one keystroke away from a
+// completion.
+func TestSlashTabCompletesWithoutRunning(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code", Skills: testSkills()}}
+	app.enginesLoaded, app.enginesProbed = true, true
+
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+	focusComposer(t, app, tt)
+	tt.Type("/comp")
+	tt.Frame()
+	tt.Key(0, ui.KeyTab)
+	if app.draft != "/compact " {
+		t.Fatalf("draft after Tab = %q, want /compact ", app.draft)
+	}
+	fs.mu.Lock()
+	compacts := len(fs.compacts)
+	fs.mu.Unlock()
+	if compacts != 0 {
+		t.Fatal("Tab ran /compact instead of completing it")
+	}
+
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	app.watching.Wait()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.compacts) != 1 || fs.compacts[0] != "m:a" {
+		t.Fatalf("compacted = %v, want m:a after Enter", fs.compacts)
+	}
+}
+
+func TestSlashModelAndEffortTakeArguments(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{
+		ID: "claude", Name: "Claude Code",
+		Models:  []string{"claude-opus-5.5", "claude-sonnet-5"},
+		Efforts: []string{"low", "medium", "high", "max"},
+	}}
+
+	app.slashModel("sonnet")
+	if app.modelChoice != "claude-sonnet-5" {
+		t.Fatalf("model = %q, want claude-sonnet-5", app.modelChoice)
+	}
+	if app.receipt != "模型：claude-sonnet-5" {
+		t.Fatalf("receipt = %q", app.receipt)
+	}
+	app.slashModel("no-such-model")
+	if app.modelChoice != "claude-sonnet-5" || !strings.HasPrefix(app.receipt, "没有匹配的模型") {
+		t.Fatalf("unknown model changed the choice: %q, %q", app.modelChoice, app.receipt)
+	}
+
+	app.slashEffort("高")
+	if app.effortChoice != "high" {
+		t.Fatalf("effort = %q, want high", app.effortChoice)
+	}
+	if app.receipt != "推理强度：高" {
+		t.Fatalf("receipt = %q", app.receipt)
+	}
+	app.slashEffort("没有这个")
+	if app.effortChoice != "high" || !strings.HasPrefix(app.receipt, "没有匹配的推理强度") {
+		t.Fatalf("unknown effort changed the choice: %q, %q", app.effortChoice, app.receipt)
+	}
+
+	// Without an argument the command opens the same picker the chip does.
+	app.slashModel("")
+	if app.pickOpen != "model" {
+		t.Fatalf("picker = %q, want model", app.pickOpen)
+	}
+	app.slashEffort("")
+	if app.pickOpen != "effort" {
+		t.Fatalf("picker = %q, want effort", app.pickOpen)
+	}
+}
+
+func TestWatchCommandFollowsTheConversation(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+
+	app.watchConversation()
+	if app.receipt != "已关注此会话" {
+		t.Fatalf("receipt = %q", app.receipt)
+	}
+	waitUntil(t, "the followed session", func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.followed) == 1 && fs.followed[0] == "m:a"
+	})
+}
+
+func TestCompactCommandUsesTheAgentCLI(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+
+	app.compactConversation("")
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.compacts) != 1 || fs.compacts[0] != "m:a" {
+		t.Fatalf("compacted = %v, want m:a", fs.compacts)
+	}
+	if app.receipt != "已开始压缩上下文" {
+		t.Fatalf("receipt = %q", app.receipt)
+	}
+}
+
+// TestCompactCommandCarriesInstructionsWhereSupported: Claude accepts a
+// compaction instruction and receives it; Codex has no such channel, so the
+// words are refused instead of quietly dropped.
+func TestCompactCommandCarriesInstructionsWhereSupported(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+
+	app.compactConversation("保留计价讨论")
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	if len(fs.compacts) != 1 || fs.compactNotes[0] != "保留计价讨论" {
+		t.Fatalf("compacted = %v, notes = %v", fs.compacts, fs.compactNotes)
+	}
+	fs.mu.Unlock()
+
+	app.openSession("c:codex:n1")
+	app.compactConversation("保留计价讨论")
+	app.watching.Wait()
+
+	if !strings.HasPrefix(app.receipt, "当前 agent 不支持自定义压缩提示词") {
+		t.Fatalf("receipt = %q", app.receipt)
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.compacts) != 1 {
+		t.Fatalf("codex was compacted with instructions: %v", fs.compacts)
+	}
+}
+
+// TestEmbeddedWindowCommandKeepsSurroundingText: a window command written
+// after other words runs, and the words before it stay in the draft.
+func TestEmbeddedWindowCommandKeepsSurroundingText(t *testing.T) {
+	var ran []string
+	commands := []slashItem{
+		{name: "usage", run: func(string) { ran = append(ran, "usage") }},
+		{name: "model", run: func(args string) { ran = append(ran, "model:"+args) }},
+	}
+	command, args, rest, ok := embeddedSlashCommand(commands, "先看下 /model sonnet")
+	if !ok || command.name != "model" || args != "sonnet" || rest != "先看下" {
+		t.Fatalf("embedded = %q, %q, %q, %v", command.name, args, rest, ok)
+	}
+	command, args, rest, ok = embeddedSlashCommand(commands, "/usage")
+	if !ok || command.name != "usage" || args != "" || rest != "" {
+		t.Fatalf("leading = %q, %q, %q, %v", command.name, args, rest, ok)
+	}
+	for _, draft := range []string{"/review main", "没有任何命令"} {
+		if _, _, _, ok := embeddedSlashCommand(commands, draft); ok {
+			t.Fatalf("%q was read as a window command", draft)
+		}
+	}
+}
+
+// TestHoistSkillMovesTheChosenSkillToTheStart: the CLI only runs a skill
+// command at the start of a message, so a skill picked mid-sentence is moved
+// there and the sentence follows it.
+func TestHoistSkillMovesTheChosenSkillToTheStart(t *testing.T) {
+	skills := testSkills()
+	for draft, want := range map[string]string{
+		"帮我 /commit":        "/commit 帮我",
+		"/commit 帮我":        "/commit 帮我",
+		"先 /review main 再看": "/review 先 main 再看",
+		"/unknown 帮我":       "/unknown 帮我",
+		"没有命令":              "没有命令",
+	} {
+		if got := hoistSkill(draft, skills); got != want {
+			t.Fatalf("hoist(%q) = %q, want %q", draft, got, want)
+		}
+	}
+}
+
+// TestSlashMenuOpensAfterMessageText: "/" is a command wherever it is typed,
+// not only at the start of an empty composer. Choosing the skill mid-sentence
+// keeps the sentence, and sending puts the skill first for the CLI.
+func TestSlashMenuOpensAfterMessageText(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code", Skills: testSkills()}}
+	app.enginesLoaded, app.enginesProbed = true, true
+
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+	focusComposer(t, app, tt)
+	tt.Type("看看 /comm")
+	tt.Frame()
+	if app.draft != "看看 /comm" {
+		t.Fatalf("draft = %q", app.draft)
+	}
+	if !tt.HasText("/commit") {
+		t.Fatalf("menu does not open after message text: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	if app.draft != "看看 /commit " {
+		t.Fatalf("draft after choosing = %q, want the text kept", app.draft)
+	}
+	tt.Frame()
+	tt.Type("这个改动")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	events := fs.events["m:a"]
+	if len(events) == 0 {
+		t.Fatal("nothing was sent")
+	}
+	last := events[len(events)-2].Text
+	if last != "/commit 看看 这个改动" {
+		t.Fatalf("sent = %q, want the skill first", last)
+	}
+}
+
+// TestSlashMenuSeparatesCommandsFromSkills: the menu is two sections, so the
+// window's own commands are never mistaken for skills of the same agent.
+func TestSlashMenuSeparatesCommandsFromSkills(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code", Skills: testSkills()}}
+	app.enginesLoaded, app.enginesProbed = true, true
+	app.openNewChat("/repo/oneAgent")
+
+	tt := ui.NewTester(app.View, 1100, 800)
+	tt.Frame()
+	tt.Type("/")
+	tt.Frame()
+
+	commands, ok := tt.Find("指令")
+	if !ok {
+		t.Fatalf("menu has no 指令 section: %v", tt.Texts())
+	}
+	skills, ok := tt.Find("技能")
+	if !ok {
+		t.Fatalf("menu has no 技能 section: %v", tt.Texts())
+	}
+	if commands.Y >= skills.Y {
+		t.Fatalf("指令 at y=%v is not above 技能 at y=%v", commands.Y, skills.Y)
+	}
+	for _, name := range []string{"/model", "/commit"} {
+		if !tt.HasText(name) {
+			t.Fatalf("menu is missing %s: %v", name, tt.Texts())
+		}
+	}
+}
+
+func TestNewCommandStartsASession(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code"}}
+	app.enginesLoaded, app.enginesProbed = true, true
+
+	app.newConversation("修一下计价", false)
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.newReqs) != 1 {
+		t.Fatalf("new session requests = %d, want 1", len(fs.newReqs))
+	}
+	req := fs.newReqs[0]
+	if req.Text != "修一下计价" || req.Engine != "claude" || req.Dir != "/repo/oneAgent" {
+		t.Fatalf("started %+v, want the current agent and directory", req)
+	}
+	if len(fs.followed) != 0 {
+		t.Fatalf("/new followed the session: %v", fs.followed)
+	}
+}
+
+func TestNewAndWatchFollowsWhatItStarts(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code"}}
+	app.enginesLoaded, app.enginesProbed = true, true
+
+	app.newConversation("修一下计价", true)
+	app.watching.Wait()
+
+	waitUntil(t, "the new session to be followed", func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.followed) == 1 && fs.followed[0] == "m:new"
+	})
+}
+
+func TestNewCommandWithoutTextOpensTheWindow(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code"}}
+	app.enginesLoaded, app.enginesProbed = true, true
+
+	app.newConversation("", true)
+	app.watching.Wait()
+
+	if app.newChat == nil {
+		t.Fatal("/new without text did not open the new-conversation window")
+	}
+	if app.newChat.Draft != "" || !app.newChat.follow {
+		t.Fatalf("window = %+v", app.newChat)
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.newReqs) != 0 {
+		t.Fatalf("window started %d sessions, want 0", len(fs.newReqs))
+	}
+}
+
+// TestNewChatModelCommandAppliesToTheWindow: a command typed with an argument
+// runs on Enter after the menu has closed, without creating the session.
+func TestNewChatModelCommandAppliesToTheWindow(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.engines = []source.EngineInfo{{
+		ID: "claude", Name: "Claude Code",
+		Models:  []string{"claude-opus-5.5", "claude-sonnet-5"},
+		Efforts: []string{"low", "medium", "high", "max"},
+	}}
+	app.enginesLoaded, app.enginesProbed = true, true
+	app.openNewChat("/repo/oneAgent")
+
+	tt := ui.NewTester(app.View, 1100, 800)
+	tt.Frame()
+	tt.Type("/model sonnet")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	app.watching.Wait()
+
+	if app.newChat == nil {
+		t.Fatal("the window closed on a command")
+	}
+	if app.newChat.Draft != "" {
+		t.Fatalf("draft after running /model = %q, want empty", app.newChat.Draft)
+	}
+	if app.newChat.Model != "claude-sonnet-5" {
+		t.Fatalf("model = %q, want claude-sonnet-5", app.newChat.Model)
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.newReqs) != 0 {
+		t.Fatalf("/model started %d sessions, want 0", len(fs.newReqs))
 	}
 }

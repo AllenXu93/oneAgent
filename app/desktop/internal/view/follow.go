@@ -44,9 +44,9 @@ func (a *App) follow() {
 			wait = feedRetryMin
 		}
 		if err != nil {
-			text := "读取 session 列表失败: " + err.Error()
+			detail := err.Error()
 			a.onMain(func() {
-				a.listErr = text
+				a.setListErr("与本地 daemon 的连接已断开，正在重新连接…", detail)
 				if a.win != nil {
 					a.win.Invalidate()
 				}
@@ -55,6 +55,16 @@ func (a *App) follow() {
 		time.Sleep(wait)
 		wait = min(wait*2, feedRetryMax)
 	}
+}
+
+// feedFailureText names what is missing without the daemon's protocol error.
+// A gateway failure only hides other machines' rows; the local store failing
+// is what affects the rows this window is looking at.
+func feedFailureText(update source.SessionsUpdate) string {
+	if update.ErrRemote {
+		return "远端网关读取失败，正在自动重试；本机会话不受影响"
+	}
+	return "本机 session 列表读取失败，正在重试…"
 }
 
 // applyFeed shows one composed push. When the open session changed, its
@@ -95,9 +105,9 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 			a.reloadSettings()
 		}
 		if errText != "" {
-			a.listErr = "读取 session 列表失败: " + errText
+			a.setListErr(feedFailureText(update), errText)
 		} else {
-			a.listErr = ""
+			a.setListErr("", "")
 		}
 		if _, streaming := a.src.(windowFollower); streaming {
 			for _, row := range rows {

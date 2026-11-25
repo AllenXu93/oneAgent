@@ -413,6 +413,11 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 	if elapsed == "" && !running && !foldable {
 		return
 	}
+	if compactOnly(t) {
+		// The conversation already shows the compaction as its own line; a
+		// status header over it would only repeat that.
+		return
+	}
 	// The work reads as a quiet aside, the way the reference client shows a
 	// thought: one small muted line at the message's left edge, no chip.
 	row := ui.Row(c).Gap(5).AlignItems(ui.Center).AlignSelf(ui.Start).
@@ -644,7 +649,7 @@ func conversationBlocks(t *model.Turn) []*model.Block {
 	out := make([]*model.Block, 0, len(t.Blocks))
 	for _, b := range t.Blocks {
 		switch b.Kind {
-		case model.BlockUser, model.BlockError, model.BlockAssistant:
+		case model.BlockUser, model.BlockError, model.BlockAssistant, model.BlockCompact, model.BlockWatch:
 			out = append(out, b)
 		}
 	}
@@ -660,7 +665,9 @@ func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
 	var out []*model.Block
 	for _, b := range t.Blocks {
 		switch b.Kind {
-		case model.BlockUser, model.BlockError:
+		case model.BlockUser, model.BlockError, model.BlockCompact, model.BlockWatch:
+			// A compaction and a watch notification keep their own line in the
+			// conversation instead of folding away with the work around them.
 			continue
 		case model.BlockAssistant:
 			if !foldReplies || b == final {
@@ -670,6 +677,76 @@ func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
 		out = append(out, b)
 	}
 	return out
+}
+
+// compactOnly reports whether a turn holds nothing but compactions, which show
+// as their own line in the conversation.
+func compactOnly(t *model.Turn) bool {
+	if len(t.Blocks) == 0 {
+		return false
+	}
+	for _, b := range t.Blocks {
+		if b.Kind != model.BlockCompact {
+			return false
+		}
+	}
+	return true
+}
+
+// watchCard shows a session notification as the outcome it reports: which
+// conversation finished, how it ended, and, when it failed, why. Clicking it
+// opens that conversation.
+func (a *App) watchCard(c *ui.Context, b *model.Block) {
+	tm := c.Theme()
+	w := b.Watch
+	if w == nil {
+		return
+	}
+	title, key, known := w.Session, w.Session, false
+	if s, ok := a.watchSession(w.Session); ok {
+		title, key, known = s.Title, s.Key, true
+	}
+	if strings.TrimSpace(title) == "" {
+		title = w.Session
+	}
+	color := statusColor(tm, w.Status)
+	card := ui.Column(c).FillWidth().Gap(4).Padding(8, 10).Radius(8).
+		Background(tm.Surface).Border(1, tm.Border)
+	if known && card.Hovered() {
+		card.Background(tm.SurfaceHover)
+	}
+	var titleEl ui.Element
+	card.Children(func() {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, watchMark).Size(11, 11).TextColor(tm.TextMuted)
+			ui.Text(c, "监听到").FontSize(10).FontWeight(600).TextColor(tm.TextMuted)
+			titleEl = ui.Text(c, "《"+title+"》").FontSize(12).FontWeight(600).
+				SingleLine().Grow(1).Tooltip(w.Session)
+			badge(c, statusLabel(w.Status, ""), color, tint(color, 0.14))
+			if known {
+				ui.Icon(c, chevronRightMark).Size(8, 8).TextColor(tm.TextMuted)
+			}
+		})
+		if w.Error != "" {
+			ui.Text(c, oneLine(w.Error, 200)).FontSize(11).TextColor(tm.Danger).
+				FillWidth().Tooltip(w.Error)
+		}
+	})
+	if known && (card.Clicked() || titleEl.Clicked()) {
+		a.openSession(key)
+	}
+}
+
+// watchSession finds the session a notification names. The daemon writes the
+// managed ID, which the window's key prefixes with "m:"; a session that only
+// has a native ID is looked up as it was written.
+func (a *App) watchSession(id string) (model.Session, bool) {
+	for _, key := range []string{id, "m:" + id} {
+		if s, ok := a.session(key); ok {
+			return s, true
+		}
+	}
+	return model.Session{}, false
 }
 
 // finalReply is the last assistant message a turn produced.
@@ -978,6 +1055,17 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 			ui.Text(c, b.Text).FontSize(12).TextColor(t.TextMuted).Grow(1)
 		})
 
+	case model.BlockCompact:
+		// A compaction is not a message: it is one quiet line marking where
+		// the context was cut and by how much.
+		ui.Row(c).FillWidth().Justify(ui.Center).Padding(2, 0).Children(func() {
+			ui.Text(c, compactLabel(b)).FontSize(10.5).TextColor(t.TextMuted).
+				Padding(3, 9).Radius(9).Background(t.Surface)
+		})
+
+	case model.BlockWatch:
+		a.watchCard(c, b)
+
 	case model.BlockError:
 		// A writer conflict is a send that did not start, not a broken turn: show
 		// it as a warning so the session still reads as usable.
@@ -1191,8 +1279,15 @@ func (a *App) composer(c *ui.Context) {
 				targetCLI = a.reviews.engine
 			}
 			skills, agentName := a.engineSkills(targetCLI)
+			// A review form is a different composer; the conversation's window
+			// commands only apply to the conversation itself.
+			var commands []slashItem
+			if !preparing {
+				commands = a.conversationSlashCommands()
+			}
+			items := slashItems(commands, skills)
 			ta := a.composerInput(c, &a.draft, targetCLI).
-				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · / 唤起 Skill · ⌘V 粘贴图片")
+				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · / 唤起指令与技能 · ⌘V 粘贴图片")
 			ta = ta.OnPaste(a.takePaste)
 			c.OnShortcut(ui.Cmd, ui.KeyV, func() {
 				a.takePaste("")
@@ -1203,10 +1298,33 @@ func (a *App) composer(c *ui.Context) {
 				a.settleHistory(s.Key, from, to)
 			}
 			ta = ta.OnTextKey(func(k ui.TextKey) bool {
-				if !preparing && a.slashKey(k, skills) {
+				if !preparing && a.slashKey(k, items, &a.draft) {
 					return true
 				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Ctrl) {
+					// A complete window command runs here instead of being sent
+					// to the agent. Ctrl+Enter stays a send: steering a command
+					// into a running turn is not what it means.
+					if k.Mods == 0 {
+						if command, args, ok := slashCommandAt(commands, k.Text()); ok {
+							k.SetText("")
+							a.draft = ""
+							a.slash = slashState{}
+							a.invalidate()
+							command.run(args)
+							return true
+						}
+						// The command may follow ordinary text, which stays in
+						// the draft as the message it applies to.
+						if command, args, rest, ok := embeddedSlashCommand(commands, k.Text()); ok {
+							k.SetText(rest)
+							a.draft = rest
+							a.slash = slashState{}
+							a.invalidate()
+							command.run(args)
+							return true
+						}
+					}
 					// Ctrl+Enter sends the message and steers it into the
 					// running turn. Keep the text when the send cannot start
 					// (another request is still on its way), so the keystroke
@@ -1250,10 +1368,11 @@ func (a *App) composer(c *ui.Context) {
 				return false
 			})
 			ta = a.applySlashCaret(ta)
-			// The skill menu completes a command at the start of the draft;
+			// The command menu completes a command at the start of the draft;
 			// a review form is a different composer, so it has none.
 			if !preparing {
-				a.slashMenu(c, ta, agentName, skills, &a.draft)
+				a.slashMenu(c, ta, agentName, items, &a.draft)
+				a.quotaMenu(c, ta, targetCLI)
 			}
 
 			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)

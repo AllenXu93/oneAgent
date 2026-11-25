@@ -64,6 +64,11 @@ func (a *App) sendWith(text string, steer bool) bool {
 		a.sendErr = "发送到远端会话只支持上传图片。请移除其他本机附件。"
 		return false
 	}
+	// A skill typed after ordinary text still has to lead the message for the
+	// agent's CLI to run it.
+	if skills, _ := a.engineSkills(s.Engine); len(skills) > 0 {
+		text = hoistSkill(text, skills)
+	}
 	prompt := attachmentPrompt(composeMessage(quotes, text), images, files)
 	attachments := append([]string(nil), a.attachments...)
 
@@ -177,7 +182,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 			a.onMain(func() {
 				if listErr == nil {
 					a.setSessions(sessions)
-					a.listErr = ""
+					a.setListErr("", "")
 					a.status = a.src.Status()
 				}
 				delete(a.inflight, key)
@@ -798,7 +803,7 @@ func (a *App) watch(key string) {
 		a.onMain(func() {
 			if listed && listError == nil {
 				a.setSessions(list)
-				a.listErr = ""
+				a.setListErr("", "")
 				a.status = a.src.Status()
 			}
 			if err == nil && eventsChanged {

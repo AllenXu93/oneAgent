@@ -107,7 +107,8 @@ type worker struct {
 	// logged counts inputs already in the transcript that became queued turns.
 	logged map[string]int
 
-	// queueSteer serializes explicit steering with other picks from the queue.
+	// queueSteer serializes explicit steering, queueing an input, and picking the next
+	// turn, so a message is never appended after the worker has decided to exit.
 	queueSteer sync.Mutex
 	mu         sync.Mutex
 	active     *engine.Turn
@@ -337,8 +338,8 @@ func (w *worker) resting() (status, errText, reason string) {
 }
 
 // next returns the turn to run: one a dead worker left behind, or the next in the
-// queue. With nothing left it writes the resting state. It holds w.mu so that input
-// either queues before this check or is told to retry after it.
+// queue. With nothing left it writes the resting state. It holds queueSteer and w.mu
+// so that input either queues before this check or is told to retry after it.
 func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 	w.queueSteer.Lock()
 	defer w.queueSteer.Unlock()
@@ -418,6 +419,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	switch {
 	case compact:
 		req.Prompt = ""
+		req.CompactPrompt = active.CompactPrompt
 	case active.Send != "":
 		req.Prompt = active.Send
 	}
@@ -963,6 +965,16 @@ func (w *worker) input(req message) reply {
 	// again would run it twice.
 	if w.savedTurn(turnID) != nil {
 		return reply{Mode: "done", TurnID: turnID}
+	}
+	// Queueing must be atomic with next() looking for work: next() holds queueSteer
+	// while it checks the queue and decides to close, so taking the same lock here
+	// means this message either lands before that check and the same worker runs it,
+	// or the check has already closed the worker and Retry makes the sender start a
+	// new one. Without it, a message appended just after the check would wait in the
+	// queue with no worker left to run it. A FromQueue input already holds the lock.
+	if !req.FromQueue {
+		w.queueSteer.Lock()
+		defer w.queueSteer.Unlock()
 	}
 	w.mu.Lock()
 	if w.closing {

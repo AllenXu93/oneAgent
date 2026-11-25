@@ -18,9 +18,12 @@ type SessionsUpdate struct {
 	Changed []string
 	// Full marks a source that sent its whole row set, such as a feed that
 	// just reconnected.
-	Full             bool
-	Status           string
-	Err              string
+	Full   bool
+	Status string
+	Err    string
+	// ErrRemote marks Err as a gateway failure: only other machines' rows are
+	// missing, while this machine's store still reads normally.
+	ErrRemote        bool
 	InventoryChanged bool
 }
 
@@ -100,8 +103,10 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.Flee
 		}
 	}
 	errText := s.feedErr[daemon.FleetSourceLocal]
+	errRemote := false
 	if errText == "" {
 		errText = s.feedErr[daemon.FleetSourceRemote]
+		errRemote = errText != ""
 	}
 	s.feedMu.Unlock()
 
@@ -112,6 +117,7 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.Flee
 	changed = append(changed, msg.Removed...)
 
 	composed := s.compose(ctx, local, remote, status, errText, changed, msg.Full)
+	composed.ErrRemote = errRemote
 	composed.InventoryChanged = msg.InventoryChanged
 	return update(composed)
 }

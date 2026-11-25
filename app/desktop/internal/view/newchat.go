@@ -57,6 +57,9 @@ type newChatState struct {
 	forkKey  string
 	forkAt   string
 	forkFrom string
+	// follow keeps the session this window creates in the 关注 view, which is
+	// the only difference between /new and /new-and-watch.
+	follow bool
 }
 
 // openNewChat shows the new-conversation window in place of a session. dir is
@@ -79,6 +82,7 @@ func (a *App) openNewChatMachine(dir, machine string) {
 	}
 	a.newChat = nc
 	a.slash = slashState{}
+	a.quota = nil
 	if machine == "" {
 		a.loadEngines()
 	} else {
@@ -117,6 +121,7 @@ func (a *App) openForkChat(s model.Session, at, draft string) {
 	a.sendErr = ""
 	a.newChat = nc
 	a.slash = slashState{}
+	a.quota = nil
 	if nc.Machine == "" {
 		a.loadEngines()
 	} else {
@@ -330,15 +335,17 @@ func (a *App) newChatView(c *ui.Context) {
 					})
 
 					skills, agentName := a.newChatSkills(nc)
+					commands := a.newChatSlashCommands(nc)
+					items := slashItems(commands, skills)
 					panel := composerPanel(c, 760)
 					panel.Children(func() {
 						if len(nc.Attachments) > 0 {
 							a.attachmentRowFor(c, &nc.Attachments)
 						}
 						ta := a.composerInput(c, &nc.Draft, nc.Engine).
-							Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起 Skill")
+							Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起指令与技能")
 						if canAttach {
-							ta = ta.Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起 Skill · ⌘V 粘贴图片").OnPaste(func(string) bool {
+							ta = ta.Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起指令与技能 · ⌘V 粘贴图片").OnPaste(func(string) bool {
 								return a.takePasteInto(&nc.Attachments, &nc.Err)
 							})
 							c.OnShortcut(ui.Cmd, ui.KeyV, func() {
@@ -350,17 +357,36 @@ func (a *App) newChatView(c *ui.Context) {
 							nc.focus = false
 						}
 						ta = ta.OnTextKey(func(k ui.TextKey) bool {
-							if a.slashKey(k, skills) {
+							if a.slashKey(k, items, &nc.Draft) {
 								return true
 							}
 							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								// A complete window command runs here instead of
+								// becoming the first message of the session.
+								if command, args, ok := slashCommandAt(commands, k.Text()); ok {
+									k.SetText("")
+									nc.Draft = ""
+									a.slash = slashState{}
+									a.invalidate()
+									command.run(args)
+									return true
+								}
+								if command, args, rest, ok := embeddedSlashCommand(commands, k.Text()); ok {
+									k.SetText(rest)
+									nc.Draft = rest
+									a.slash = slashState{}
+									a.invalidate()
+									command.run(args)
+									return true
+								}
 								a.createSession()
 								return true
 							}
 							return false
 						})
 						ta = a.applySlashCaret(ta)
-						a.slashMenu(c, ta, agentName, skills, &nc.Draft)
+						a.slashMenu(c, ta, agentName, items, &nc.Draft)
+						a.quotaMenu(c, ta, nc.Engine)
 
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(30).Children(func() {
 							if nc.forkFrom != "" {
@@ -760,7 +786,6 @@ func (a *App) createSession() bool {
 		}
 		return false
 	}
-	prompt := attachmentPrompt(text, images, files)
 	info, ok := a.newChatEngineInfo(nc, nc.Engine)
 	if !ok {
 		if nc.Machine != "" {
@@ -770,6 +795,8 @@ func (a *App) createSession() bool {
 		}
 		return false
 	}
+	text = hoistSkill(text, info.Skills)
+	prompt := attachmentPrompt(text, images, files)
 	dir := strings.TrimSpace(nc.Dir)
 	ws := strings.TrimSpace(nc.Workspace)
 	if ws == noWorkspace || ws == "" {
@@ -838,7 +865,7 @@ func (a *App) createSession() bool {
 		a.onMain(func() {
 			if listErr == nil {
 				a.setSessions(sessions)
-				a.listErr = ""
+				a.setListErr("", "")
 				a.status = a.src.Status()
 			}
 			if a.newChat == nc {
@@ -878,6 +905,11 @@ func (a *App) createSession() bool {
 			a.sending[key] = true
 			a.chat.FollowEnd = true
 			a.scrollToLast = true
+			if nc.follow {
+				// /new-and-watch asks for the row to stay at hand after the
+				// turn ends; the turn itself is watched from here either way.
+				a.setFollowed(key, true)
+			}
 			if a.win != nil {
 				a.win.Invalidate()
 			}

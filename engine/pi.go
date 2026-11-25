@@ -783,7 +783,7 @@ func (c *piCompaction) complete(done piCompacted, raw json.RawMessage) {
 	if raw == nil {
 		raw, _ = json.Marshal(done)
 	}
-	deliver(c.sink, Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → ~%d tokens", done.Before, done.After)}, raw)
+	deliver(c.sink, Event{Type: TypeNotice, Kind: NoticeCompact, Text: fmt.Sprintf("compacted: %d → ~%d tokens", done.Before, done.After)}, raw)
 	close(c.done)
 }
 

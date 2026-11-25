@@ -1,0 +1,282 @@
+package view
+
+import (
+	"context"
+	"strings"
+
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
+)
+
+// conversationSlashCommands are the window commands a conversation's composer
+// offers. They run here instead of being sent to the agent; the agent's skills
+// follow them in the menu and are still inserted as CLI commands.
+func (a *App) conversationSlashCommands() []slashItem {
+	return []slashItem{
+		{name: "model", desc: "选择模型；/model <名称> 直接切换", run: a.slashModel},
+		{name: "effort", desc: "选择推理强度；/effort <级别> 直接切换", run: a.slashEffort},
+		{name: "usage", desc: "查看这个 agent 的额度", run: func(string) { a.slashUsage() }},
+		{name: "compact", desc: "压缩上下文；/compact <提示词> 指定保留重点", run: func(args string) { a.compactConversation(args) }},
+		{name: "fork", desc: "从当前对话创建分支", run: a.slashFork},
+		{name: "watch", desc: "关注这个会话，完成后提醒", run: func(string) { a.watchConversation() }},
+		{name: "new", desc: "用当前 agent 和目录新建会话", run: func(args string) { a.newConversation(args, false) }},
+		{name: "new-and-watch", desc: "新建会话并关注它", run: func(args string) { a.newConversation(args, true) }},
+	}
+}
+
+// newChatSlashCommands are the commands that make sense before a session
+// exists. New/fork/watch need a conversation, so the page does not offer them;
+// its Enter already creates the session.
+func (a *App) newChatSlashCommands(nc *newChatState) []slashItem {
+	return []slashItem{
+		{name: "model", desc: "选择模型；/model <名称> 直接切换", run: func(args string) { a.newChatModel(nc, args) }},
+		{name: "effort", desc: "选择推理强度；/effort <级别> 直接切换", run: func(args string) { a.newChatEffort(nc, args) }},
+		{name: "usage", desc: "查看这个 agent 的额度", run: func(string) { a.newChatUsage(nc) }},
+	}
+}
+
+// openSlashPicker opens a select without a click, for the commands that have
+// nothing to do until the user chooses a value.
+func (a *App) openSlashPicker(id string) {
+	a.pickOpen, a.pickQuery = id, ""
+	a.pickIndexQuery, a.pickIndex, a.pickReveal = "", 0, 0
+	a.invalidate()
+}
+
+// slashModel either opens the model list or applies the model named after the
+// command. A model that is not in the catalog is refused rather than sent to
+// an agent that would fail the turn.
+func (a *App) slashModel(args string) {
+	args = strings.TrimSpace(args)
+	if args == "" {
+		a.openSlashPicker("model")
+		return
+	}
+	choice, ok := matchChoice(a.modelOptions(), args)
+	if !ok {
+		a.receipt = "没有匹配的模型：" + args
+		a.invalidate()
+		return
+	}
+	a.modelChoice = choice
+	a.receipt = "模型：" + choice
+	a.invalidate()
+}
+
+func (a *App) slashEffort(args string) {
+	args = strings.TrimSpace(args)
+	options := a.effortOptions()
+	if len(options) <= 1 {
+		a.receipt = "当前 agent 不支持推理强度"
+		a.invalidate()
+		return
+	}
+	if args == "" {
+		a.openSlashPicker("effort")
+		return
+	}
+	choice, ok := matchChoice(options, args)
+	if !ok {
+		a.receipt = "没有匹配的推理强度：" + args
+		a.invalidate()
+		return
+	}
+	a.effortChoice = choice
+	label := choice
+	if choice != "默认" {
+		label = effortLabel(choice)
+	}
+	a.receipt = "推理强度：" + label
+	a.invalidate()
+}
+
+// compactConversation asks the agent's CLI to summarize the context, with the
+// arguments as the instruction it follows where the CLI accepts one. It is a
+// turn of its own on the daemon's queue, so it waits behind a running turn and
+// reports through the transcript like one.
+func (a *App) compactConversation(args string) {
+	if a.detail == nil {
+		return
+	}
+	s := a.detail.Session
+	driver, err := engine.Lookup(s.Engine)
+	if err != nil || !driver.Capabilities().Compact {
+		a.receipt = "当前 agent 不支持压缩上下文"
+		a.invalidate()
+		return
+	}
+	args = strings.TrimSpace(args)
+	if args != "" && !driver.Capabilities().CompactPrompt {
+		a.receipt = "当前 agent 不支持自定义压缩提示词"
+		a.invalidate()
+		return
+	}
+	compacter, ok := a.src.(interface {
+		Compact(context.Context, string, string) (source.SendResult, error)
+	})
+	if !ok {
+		a.receipt = "当前数据源不支持压缩上下文"
+		a.invalidate()
+		return
+	}
+	key := s.Key
+	a.receipt = ""
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		_, err := compacter.Compact(ctx, key, args)
+		a.onMain(func() {
+			if err != nil {
+				a.receipt = "压缩失败：" + err.Error()
+			} else {
+				a.receipt = "已开始压缩上下文"
+			}
+			a.invalidate()
+		})
+	}()
+}
+
+// slashFork opens the branch window at the end of the conversation, with the
+// arguments as the message the branch starts with. The branch is created when
+// that message is sent, so an empty argument list leaves the user in the
+// branch window to write it.
+func (a *App) slashFork(args string) {
+	if a.detail == nil {
+		return
+	}
+	s := a.detail.Session
+	if driver, err := engine.Lookup(s.Engine); err != nil || !driver.Capabilities().Fork {
+		a.receipt = "当前 agent 不支持分支"
+		a.invalidate()
+		return
+	}
+	a.openForkChat(s, "", strings.TrimSpace(args))
+}
+
+// watchConversation keeps the conversation in the 关注 view. The desktop
+// already watches the open turn; this is the choice that keeps the row there
+// after it ends, so a long task can be checked on later.
+func (a *App) watchConversation() {
+	if a.detail == nil {
+		return
+	}
+	a.receipt = "已关注此会话"
+	a.setFollowed(a.detail.Session.Key, true)
+	a.invalidate()
+}
+
+// newConversation starts a conversation of its own with the agent, directory
+// and model of the one being read, which is what "oneagent new" does from a
+// shell. Without text it opens the new-conversation window instead, where the
+// first message can be written. follow keeps it in 关注 afterwards.
+func (a *App) newConversation(args string, follow bool) {
+	if a.detail == nil {
+		return
+	}
+	s := a.detail.Session
+	machine := ""
+	if s.Remote {
+		machine = s.Machine
+	}
+	model, effort := a.modelChoice, a.effortChoice
+	if model == "默认" {
+		model = ""
+	}
+	if effort == "默认" {
+		effort = ""
+	}
+	a.openNewChatMachine(s.CWD, machine)
+	nc := a.newChat
+	if nc == nil {
+		return
+	}
+	nc.Engine, nc.Model, nc.Effort = s.Engine, model, effort
+	nc.follow = follow
+	nc.Draft = strings.TrimSpace(args)
+	if nc.Draft == "" {
+		return
+	}
+	a.createSession()
+}
+
+// newChatModel applies /model on the new-conversation page.
+func (a *App) newChatModel(nc *newChatState, args string) {
+	args = strings.TrimSpace(args)
+	if args == "" {
+		a.openSlashPicker("new-model")
+		return
+	}
+	info, _ := a.newChatEngineInfo(nc, nc.Engine)
+	options := append([]string{"默认"}, info.Models...)
+	if nc.Model != "" && !contains(options, nc.Model) {
+		options = append(options, nc.Model)
+	}
+	choice, ok := matchChoice(options, args)
+	if !ok {
+		nc.Err = "没有匹配的模型：" + args
+		a.invalidate()
+		return
+	}
+	if choice == "默认" {
+		choice = ""
+	}
+	nc.Model = choice
+	nc.Err = ""
+	a.invalidate()
+}
+
+func (a *App) newChatEffort(nc *newChatState, args string) {
+	args = strings.TrimSpace(args)
+	info, _ := a.newChatEngineInfo(nc, nc.Engine)
+	if len(info.Efforts) == 0 {
+		nc.Err = "当前 agent 不支持推理强度"
+		a.invalidate()
+		return
+	}
+	if args == "" {
+		a.openSlashPicker("new-effort")
+		return
+	}
+	options := append([]string{"默认"}, info.Efforts...)
+	choice, ok := matchChoice(options, args)
+	if !ok {
+		nc.Err = "没有匹配的推理强度：" + args
+		a.invalidate()
+		return
+	}
+	if choice == "默认" {
+		choice = ""
+	}
+	nc.Effort = choice
+	nc.Err = ""
+	a.invalidate()
+}
+
+// matchChoice finds the option a command's argument names. An exact value
+// wins, then a level's display label ("高" for "high"), then the best fuzzy
+// match, so "/model sonnet" reaches claude-sonnet-5-5 without spelling it out.
+func matchChoice(options []string, arg string) (string, bool) {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return "", false
+	}
+	for _, option := range options {
+		if strings.EqualFold(option, arg) {
+			return option, true
+		}
+	}
+	for _, option := range options {
+		if label := effortLabel(option); label != option && strings.EqualFold(label, arg) {
+			return option, true
+		}
+	}
+	best, bestScore := "", 3
+	for _, option := range options {
+		if score := fuzzyScore(arg, option); score >= 0 && score < bestScore {
+			best, bestScore = option, score
+		}
+	}
+	return best, best != ""
+}

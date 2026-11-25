@@ -43,6 +43,14 @@ func tokenCount(n int64) string {
 	}
 }
 
+// compactLabel is the one line a compaction leaves in the conversation.
+func compactLabel(b *model.Block) string {
+	if b.TokensBefore > 0 && b.TokensAfter > 0 {
+		return "上下文已压缩 · " + tokenCount(b.TokensBefore) + " → " + tokenCount(b.TokensAfter) + " tokens"
+	}
+	return "上下文已压缩"
+}
+
 func tokenLine(c model.CostSummary) string {
 	return fmt.Sprintf("in %s · out %s · cache %s",
 		tokenCount(c.Input), tokenCount(c.Output), tokenCount(c.CacheRead+c.CacheWrite))
@@ -247,6 +255,12 @@ var usageMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" 
 // backMark leaves settings and returns to the session list.
 var backMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M19 12H5M11 6l-6 6 6 6"/>
+</svg>`))
+
+// watchMark heads a session notification in the conversation.
+var watchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M6 9.5a6 6 0 0 1 12 0c0 5 1.8 6.5 1.8 6.5H4.2S6 14.5 6 9.5Z"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M10 19.5a2.2 2.2 0 0 0 4 0"/>
 </svg>`))
 
 // starMark sits before a followed row's title.

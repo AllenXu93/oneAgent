@@ -282,7 +282,7 @@ func (h *HeldTurn) compactAsTurn(ctx context.Context) (CompactRecord, error) {
 		}
 		return CompactRecord{}, nil
 	}
-	if _, err := h.m.compact(ctx, h.id, compactTurn); err != nil {
+	if _, err := h.m.compact(ctx, h.id, compactTurn, ""); err != nil {
 		// The claim stays, so the next pass queues the same turn instead of a new one.
 		return CompactRecord{}, err
 	}

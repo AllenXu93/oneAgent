@@ -58,7 +58,7 @@ func main() {
 		src = real
 		defer real.Close()
 	}
-	app := view.New(src)
+	app := view.NewDeferred(src)
 	mygo.App.OnNotificationClick(app.NotificationClick)
 
 	mygo.App.WhenReady(func() {
@@ -82,6 +82,10 @@ func main() {
 			Content:       ui.View(app.View),
 		})
 		app.Attach(win)
+		// The window is on screen before the daemon answers: a daemon that is
+		// slow, restarting, or holding a large list delays the rows, not the
+		// window.
+		app.Start()
 	})
 
 	if err := mygo.App.Run(); err != nil {

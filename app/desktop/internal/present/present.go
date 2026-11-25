@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/cost"
@@ -60,6 +61,17 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 		switch engine.NormalizeType(e.Type) {
 		case engine.TypeUser:
 			if strings.TrimSpace(e.Text) == "" && len(e.Parts) == 0 {
+				continue
+			}
+			if watch, ok := watchNotice(e.Text); ok {
+				// A watch notification is a message the daemon wrote, not one
+				// the user sent: show the outcome rather than its fixed text.
+				t.Blocks = append(t.Blocks, &model.Block{
+					Kind:  model.BlockWatch,
+					Time:  e.Time,
+					Text:  e.Text,
+					Watch: watch,
+				})
 				continue
 			}
 			t.Blocks = append(t.Blocks, &model.Block{
@@ -189,6 +201,16 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 
 		case engine.TypeNotice:
 			if strings.TrimSpace(e.Text) == "" {
+				continue
+			}
+			if before, after, ok := compactNotice(e); ok {
+				t.Blocks = append(t.Blocks, &model.Block{
+					Kind:         model.BlockCompact,
+					Time:         e.Time,
+					Text:         e.Text,
+					TokensBefore: before,
+					TokensAfter:  after,
+				})
 				continue
 			}
 			kind := model.BlockNotice
@@ -351,6 +373,82 @@ func raw(events []engine.Event) string {
 		b.WriteByte('\n')
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// watchHeader starts every message `oneagent watch` delivers.
+const watchHeader = "[oneAgent session notification]"
+
+// watchNotice reads a session notification. The daemon writes one fixed text
+// for every watch, so a message that does not carry it is an ordinary prompt
+// that happens to be quoted, not a notification.
+func watchNotice(text string) (*model.Watch, bool) {
+	rest, found := strings.CutPrefix(strings.TrimSpace(text), watchHeader)
+	if !found {
+		return nil, false
+	}
+	w := &model.Watch{}
+	lines := strings.Split(strings.TrimSpace(rest), "\n")
+fields:
+	for i, line := range lines {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "session":
+			w.Session = value
+		case "turn":
+			w.Turn = value
+		case "status":
+			w.Status = value
+		case "error":
+			// The error is the rest of the message; it may span lines, and a
+			// line inside it is not another field.
+			w.Error = strings.TrimSpace(strings.Join(append([]string{value}, lines[i+1:]...), "\n"))
+			break fields
+		}
+	}
+	if w.Session == "" {
+		return nil, false
+	}
+	return w, true
+}
+
+// compactNotice reads a compaction notice and the context sizes it reported.
+// Every driver writes the counts as "compacted: before → after tokens" (pi
+// marks its estimate with ~), and codex only says "context compacted". A
+// transcript written before notices carried a kind is recognized by its text.
+func compactNotice(e engine.Event) (before, after int64, ok bool) {
+	if e.Kind != "" && e.Kind != engine.NoticeCompact {
+		return 0, 0, false
+	}
+	before, after = compactCounts(e.Text)
+	return before, after, e.Kind == engine.NoticeCompact || before > 0 || e.Text == "context compacted"
+}
+
+func compactCounts(text string) (int64, int64) {
+	rest, found := strings.CutPrefix(text, "compacted: ")
+	if !found {
+		return 0, 0
+	}
+	beforeText, rest, found := strings.Cut(rest, " → ")
+	if !found {
+		return 0, 0
+	}
+	afterText, found := strings.CutSuffix(rest, " tokens")
+	if !found {
+		return 0, 0
+	}
+	before, err := strconv.ParseInt(beforeText, 10, 64)
+	if err != nil {
+		return 0, 0
+	}
+	after, err := strconv.ParseInt(strings.TrimPrefix(afterText, "~"), 10, 64)
+	if err != nil {
+		return 0, 0
+	}
+	return before, after
 }
 
 func rawLine(e engine.Event) string {

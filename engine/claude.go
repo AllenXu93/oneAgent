@@ -36,7 +36,9 @@ func (claudeDriver) Capabilities() Capabilities {
 		Efforts:      []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch:  true,
 		Compact:      true,
-		Deltas:       true,
+		// Claude reads a compaction's instructions after the /compact command.
+		CompactPrompt: true,
+		Deltas:        true,
 		// A proxy model behind the local gateway answers much slower than Claude's
 		// own models. Senate used 45s for this one; declaring it here keeps that
 		// knowledge in the driver instead of a host's name table.
@@ -358,6 +360,9 @@ func (d claudeDriver) Compact(ctx context.Context, req Request, sink Sink) (*Tur
 		return nil, err
 	}
 	req.Prompt = "/compact"
+	if prompt := strings.TrimSpace(req.CompactPrompt); prompt != "" {
+		req.Prompt += " " + prompt
+	}
 	return oneShot(ctx, req, sink, claudeArgs(req), req.Prompt, &claudeParser{resume: req.Resume, compact: true, deltas: req.Deltas})
 }
 
@@ -478,7 +483,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		}
 		if msg.Subtype == "compact_boundary" {
 			c.boundary = true
-			events = append(events, Event{Type: TypeNotice, Text: fmt.Sprintf("compacted: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
+			events = append(events, Event{Type: TypeNotice, Kind: NoticeCompact, Text: fmt.Sprintf("compacted: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
 		}
 	case "stream_event":
 		// A subagent's partials are interleaved with the main message's and would

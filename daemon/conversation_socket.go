@@ -278,6 +278,28 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.Fork(ctx, p.Key, p.At, p.Prompt)
 		writeFleet(w, out, err)
 	})
+	serveFleet("POST /fleet/compact", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Key    string `json:"key"`
+			Prompt string `json:"prompt"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.Compact(ctx, p.Key, p.Prompt)
+		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/quota", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Engine  string `json:"engine"`
+			Machine string `json:"machine"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.Quota(ctx, p.Engine, p.Machine)
+		writeFleet(w, out, err)
+	})
 	serveFleet("POST /fleet/archive", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Key      string `json:"key"`
@@ -788,6 +810,28 @@ func (c *ConversationClient) Fork(ctx context.Context, key, at, prompt string) (
 		At     string `json:"at,omitempty"`
 		Prompt string `json:"prompt"`
 	}{key, at, prompt}, &out)
+	return out, err
+}
+
+// Compact asks the conversation's CLI to summarize its context. The turn it
+// queues is the one whose events report the compaction.
+func (c *ConversationClient) Compact(ctx context.Context, key, prompt string) (FleetSendResult, error) {
+	var out FleetSendResult
+	err := c.post(ctx, "/fleet/compact", struct {
+		Key    string `json:"key"`
+		Prompt string `json:"prompt"`
+	}{key, prompt}, &out)
+	return out, err
+}
+
+// Quota asks an agent's CLI for the account's subscription usage. machine is
+// the machine the agent runs on, empty for this one.
+func (c *ConversationClient) Quota(ctx context.Context, engineID, machine string) (FleetQuota, error) {
+	var out FleetQuota
+	err := c.post(ctx, "/fleet/quota", struct {
+		Engine  string `json:"engine"`
+		Machine string `json:"machine"`
+	}{engineID, machine}, &out)
 	return out, err
 }
 

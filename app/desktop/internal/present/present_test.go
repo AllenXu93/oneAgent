@@ -177,6 +177,66 @@ func TestDetailDoesNotFailARefusedStart(t *testing.T) {
 	}
 }
 
+// TestDetailReadsCompactionAsItsOwnBlock: every driver reports a compaction as
+// one notice, with the context sizes where it knows them. The window shows it
+// as its own line, so the notice becomes a compact block instead of a folded
+// step. A transcript written before notices carried a kind reads the same.
+func TestDetailReadsCompactionAsItsOwnBlock(t *testing.T) {
+	events := []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "go"},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeNotice, Kind: engine.NoticeCompact,
+			Text: "compacted: 168501 → 12617 tokens"},
+		{Time: at(2), Turn: 2, TurnID: "t2", Type: engine.TypeNotice, Kind: engine.NoticeCompact,
+			Text: "compacted: 9000 → ~1200 tokens"},
+		{Time: at(3), Turn: 3, TurnID: "t3", Type: engine.TypeNotice, Text: "context compacted"},
+		{Time: at(4), Turn: 4, TurnID: "t4", Type: engine.TypeNotice, Kind: engine.NoticeWriterBusy,
+			Text: "正在等待写入"},
+	}
+	d := Detail(testSession(), events)
+
+	claude := d.Turns[0].Blocks[1]
+	if claude.Kind != model.BlockCompact || claude.TokensBefore != 168501 || claude.TokensAfter != 12617 {
+		t.Fatalf("claude compaction = %+v", claude)
+	}
+	pi := d.Turns[1].Blocks[0]
+	if pi.Kind != model.BlockCompact || pi.TokensBefore != 9000 || pi.TokensAfter != 1200 {
+		t.Fatalf("pi compaction = %+v", pi)
+	}
+	codex := d.Turns[2].Blocks[0]
+	if codex.Kind != model.BlockCompact || codex.TokensBefore != 0 || codex.TokensAfter != 0 {
+		t.Fatalf("codex compaction = %+v", codex)
+	}
+	if other := d.Turns[3].Blocks[0]; other.Kind != model.BlockWriterWait {
+		t.Fatalf("other notice = %+v, want the writer wait it was", other)
+	}
+}
+
+// TestDetailReadsWatchNotificationAsItsOwnBlock: a message `oneagent watch`
+// delivers is a system notification, not a prompt the user wrote. It becomes a
+// watch block with the session and outcome parsed out, including a multi-line
+// error; ordinary text that merely quotes the header stays a prompt.
+func TestDetailReadsWatchNotificationAsItsOwnBlock(t *testing.T) {
+	notification := "[oneAgent session notification]\nsession: m7\nturn: t9\nstatus: failed\nerror: boom\nsecond line"
+	events := []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: notification},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeAssistant, Text: "看到了"},
+		{Time: at(2), Turn: 2, TurnID: "t2", Type: engine.TypeUser, Text: "解释一下 [oneAgent session notification] 是什么"},
+	}
+	d := Detail(testSession(), events)
+
+	b := d.Turns[0].Blocks[0]
+	if b.Kind != model.BlockWatch || b.Watch == nil {
+		t.Fatalf("notification block = %+v", b)
+	}
+	w := b.Watch
+	if w.Session != "m7" || w.Turn != "t9" || w.Status != "failed" || w.Error != "boom\nsecond line" {
+		t.Fatalf("watch = %+v", w)
+	}
+	if plain := d.Turns[1].Blocks[0]; plain.Kind != model.BlockUser {
+		t.Fatalf("quoted header = %+v, want a user message", plain)
+	}
+}
+
 // TestDetailCarriesNativeMessageIDs: a branch is named by the CLI's own message
 // ID, so every message that reports one keeps it on its block.
 func TestDetailCarriesNativeMessageIDs(t *testing.T) {

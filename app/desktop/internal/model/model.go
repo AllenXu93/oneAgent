@@ -142,6 +142,8 @@ const (
 	BlockThinking   = "thinking"
 	BlockTool       = "tool"
 	BlockNotice     = "notice"
+	BlockCompact    = "compact"
+	BlockWatch      = "watch"
 	BlockWriterWait = "writer_wait"
 	BlockError      = "error"
 )
@@ -159,9 +161,26 @@ type Block struct {
 	// wrote itself has none.
 	NativeID string `json:"native_id,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// TokensBefore and TokensAfter are the context sizes a compaction reported,
+	// when the CLI names them; both are zero when it does not.
+	TokensBefore int64 `json:"tokens_before,omitempty"`
+	TokensAfter  int64 `json:"tokens_after,omitempty"`
 	// Open is view state: a thinking block or a tool's output expanded.
 	Open bool  `json:"open,omitempty"`
 	Tool *Tool `json:"tool,omitempty"`
+	// Watch is the session notification `oneagent watch` delivered, when this
+	// block is one. It is parsed out of the message so the window can show the
+	// outcome instead of the notification's own fixed text.
+	Watch *Watch `json:"watch,omitempty"`
+}
+
+// Watch is a session notification: which session and turn finished, how, and
+// the error that stopped it when there was one.
+type Watch struct {
+	Session string `json:"session"`
+	Turn    string `json:"turn,omitempty"`
+	Status  string `json:"status"`
+	Error   string `json:"error,omitempty"`
 }
 
 // Tool is a tool call and, once it lands, its result.

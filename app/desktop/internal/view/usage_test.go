@@ -182,11 +182,13 @@ func TestUsageSpanBounds(t *testing.T) {
 	}
 
 	// Rows cached from a wider window must not leak into today's chart,
-	// table or filter choices.
+	// table or filter choices. The view derives its window from the real
+	// clock, so these rows sit at the actual today.
+	today := time.Now()
 	s := &settingsState{
 		usage: []model.UsageRow{
-			{Time: now, Model: "gpt-5.5", Calls: 3},
-			{Time: now.AddDate(0, 0, -10), Model: "old-model", Calls: 7},
+			{Time: today, Model: "gpt-5.5", Calls: 3},
+			{Time: today.AddDate(0, 0, -10), Model: "old-model", Calls: 7},
 		},
 		usageWindow: spanToday,
 	}

@@ -564,7 +564,7 @@ func (c Command) RequiredVersion() int {
 type Command struct {
 	Handoff json.RawMessage `json:"handoff,omitempty"`
 	Version int             `json:"version,omitempty"`
-	Kind    string          `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive
+	Kind    string          `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage
 	Engine  string          `json:"engine,omitempty"`
 	CWD     string          `json:"cwd,omitempty"`
 	Model   string          `json:"model,omitempty"`

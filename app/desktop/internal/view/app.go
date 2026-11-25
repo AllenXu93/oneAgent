@@ -62,8 +62,12 @@ type App struct {
 	sessions   []model.Session
 	workspaces []source.Workspace
 	listErr    string
-	refreshing bool
-	status     string
+	// listErrDetail keeps the daemon's raw failure behind the tooltip, so the
+	// line in the window can say what happened without the protocol noise.
+	listErrDetail string
+	refreshing    bool
+	started       bool
+	status        string
 	// showArchived brings back the rows put away from the sidebar.
 	showArchived bool
 	// edit is the small inline form above the tree: renaming a session or a
@@ -161,6 +165,8 @@ type App struct {
 	history map[string]*promptHistory
 	sendErr string
 	receipt string
+	// quota is the tip /usage showed for a composer's agent, nil when closed.
+	quota *quotaTip
 	// watching counts sends whose follow-up poll is still running. It lets
 	// tests wait for the goroutine instead of sleeping.
 	watching sync.WaitGroup
@@ -184,7 +190,19 @@ type App struct {
 
 // New creates the app, reads the session list, and opens the most recent
 // session so the first frame shows both the tree and what a session looks like.
+// Tests use it; the desktop uses NewDeferred so a slow daemon cannot delay the
+// window.
 func New(src source.Source) *App {
+	a := newApp(src)
+	a.loadSync()
+	return a
+}
+
+// NewDeferred creates the app without reading anything. Start loads the list
+// once the window exists.
+func NewDeferred(src source.Source) *App { return newApp(src) }
+
+func newApp(src source.Source) *App {
 	a := &App{
 		src:              src,
 		theme:            normalizePalette(src.Theme(context.Background())),
@@ -218,11 +236,16 @@ func New(src source.Source) *App {
 			a.completions.seen[[2]string{e.Session, e.TurnID}] = true
 		}
 	}
+	return a
+}
+
+// loadSync fills the app on the calling goroutine, for tests and for a caller
+// that has no window to show first.
+func (a *App) loadSync() {
 	a.refreshSync()
 	if len(a.sessions) > 0 {
 		a.openSession(a.sessions[0].Key)
 	}
-	return a
 }
 
 // Attach gives the app its window, for updates from a running turn, and
@@ -391,7 +414,7 @@ func (a *App) sidebar(c *ui.Context) {
 
 			if a.listErr != "" {
 				ui.Text(c, a.listErr).FontSize(10).TextColor(t.Danger).Padding(2, 12).SingleLine().
-					Tooltip(a.listErr)
+					Tooltip(a.listErrTip())
 			}
 			if a.uiErr != "" {
 				ui.Text(c, a.uiErr).FontSize(10).TextColor(t.Danger).Padding(2, 12).SingleLine().
@@ -481,7 +504,7 @@ func (a *App) sidebar(c *ui.Context) {
 				}
 				refresh := footerIcon(c, refreshMark, tip)
 				if refresh.Clicked() && !a.refreshing {
-					a.refreshAsync()
+					a.refreshAsync(false)
 				}
 			})
 			ui.Text(c, a.status).FontSize(9).TextColor(t.TextMuted).SingleLine().
@@ -1071,25 +1094,50 @@ func (a *App) main(c *ui.Context) {
 	})
 }
 
+// setListErr shows a short line in the sidebar and keeps the daemon's raw
+// error for the tooltip, where it helps without crowding the window.
+func (a *App) setListErr(text, detail string) {
+	a.listErr, a.listErrDetail = text, detail
+}
+
+func (a *App) listErrTip() string {
+	if a.listErrDetail != "" {
+		return a.listErrDetail
+	}
+	return a.listErr
+}
+
 // refreshSync reads the list on the calling goroutine. It is used at startup
 // and right after a send, when the selection may have moved to a new key.
 func (a *App) refreshSync() {
 	sessions, err := a.src.List(context.Background())
 	a.status = a.src.Status()
 	if err != nil {
-		a.listErr = "读取 session 列表失败: " + err.Error()
+		a.setListErr("读取 session 列表失败，稍后会自动重试", err.Error())
 		return
 	}
-	a.listErr = ""
+	a.setListErr("", "")
 	a.setSessions(sessions)
 	if list, err := a.src.Workspaces(context.Background()); err == nil {
 		a.workspaces = list
 	}
 }
 
+// Start reads the list after the window is on screen and opens the most recent
+// session, so a daemon that is slow or restarting delays the rows instead of
+// keeping the window closed. It is a no-op after the first call.
+func (a *App) Start() {
+	if a.started {
+		return
+	}
+	a.started = true
+	a.refreshAsync(true)
+}
+
 // refreshAsync rereads the list without blocking the UI thread. The footer's
-// refresh button and the first look at the data use this path.
-func (a *App) refreshAsync() {
+// refresh button and the first look at the data use this path. openFirst opens
+// the newest session once the rows arrive, for a window that started empty.
+func (a *App) refreshAsync(openFirst bool) {
 	if a.refreshing {
 		return
 	}
@@ -1109,10 +1157,13 @@ func (a *App) refreshAsync() {
 				a.workspaces = workspaces
 			}
 			if err != nil {
-				a.listErr = "读取 session 列表失败: " + err.Error()
+				a.setListErr("读取 session 列表失败，稍后会自动重试", err.Error())
 			} else {
-				a.listErr = ""
+				a.setListErr("", "")
 				a.setSessions(sessions)
+				if openFirst && a.selected == "" && len(a.sessions) > 0 {
+					a.openSession(a.sessions[0].Key)
+				}
 			}
 			if a.win != nil {
 				a.win.Invalidate()
@@ -1143,6 +1194,7 @@ func (a *App) openSessionRoute(key string) {
 	a.reviews.overview = store.Ref{}
 	a.reviews.histories = nil
 	a.slash = slashState{}
+	a.quota = nil
 	if a.filePane != nil && a.filePane.origin.Key != "" {
 		a.filePane = nil
 	}

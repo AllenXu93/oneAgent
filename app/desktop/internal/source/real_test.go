@@ -253,6 +253,14 @@ func (f *fakeDaemon) Fork(context.Context, string, string, string) (daemon.Fleet
 	return f.newResult, f.err
 }
 
+func (f *fakeDaemon) Compact(context.Context, string, string) (daemon.FleetSendResult, error) {
+	return f.newResult, f.err
+}
+
+func (f *fakeDaemon) Quota(context.Context, string, string) (daemon.FleetQuota, error) {
+	return daemon.FleetQuota{Supported: true, Plan: "Max plan"}, f.err
+}
+
 func (f *fakeDaemon) Archive(_ context.Context, _ string, archived bool) error {
 	f.archived = append(f.archived, archived)
 	return f.err

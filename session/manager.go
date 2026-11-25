@@ -160,6 +160,9 @@ type TurnSpec struct {
 	Finalizer string `json:"finalizer,omitempty"`
 	// FinalizerTTL bounds the wait for the host. Zero uses DefaultFinalizerTTL.
 	FinalizerTTL time.Duration `json:"finalizer_ttl,omitempty"`
+	// CompactPrompt is the instruction a JobCompact runs with, where its CLI
+	// accepts one. A message turn leaves it empty.
+	CompactPrompt string `json:"compact_prompt,omitempty"`
 }
 
 // Steerable reports whether this message can join a turn that is already running.
@@ -167,7 +170,7 @@ type TurnSpec struct {
 // without it.
 func (t TurnSpec) Steerable() bool {
 	return len(t.Images) == 0 && len(t.Env) == 0 && len(t.Labels) == 0 && t.Deadline.IsZero() &&
-		t.Finalizer == ""
+		t.Finalizer == "" && t.CompactPrompt == ""
 }
 
 // withFinalizerTTL applies the default TTL to a turn that has a finalizer.
@@ -1091,12 +1094,18 @@ func (m *Manager) RemoveQueued(_ context.Context, id, turnID string) error {
 // The result is a status event in the transcript, with the token counts where the CLI
 // reports them.
 func (m *Manager) Compact(ctx context.Context, id string) (SendResult, error) {
-	return m.compact(ctx, id, newTurnID())
+	return m.compact(ctx, id, newTurnID(), "")
+}
+
+// CompactWith is Compact with an instruction for the CLI to follow, such as
+// what to keep in the summary. It is refused when the driver does not accept one.
+func (m *Manager) CompactWith(ctx context.Context, id, prompt string) (SendResult, error) {
+	return m.compact(ctx, id, newTurnID(), strings.TrimSpace(prompt))
 }
 
 // compact schedules a compaction with the given turn ID, which a host reconciling an
 // expired finalizer saves first so every host waits for the same turn.
-func (m *Manager) compact(ctx context.Context, id, turnID string) (SendResult, error) {
+func (m *Manager) compact(ctx context.Context, id, turnID, prompt string) (SendResult, error) {
 	session, err := readSession(m.root, id)
 	if err != nil {
 		return SendResult{}, err
@@ -1105,13 +1114,17 @@ func (m *Manager) compact(ctx context.Context, id, turnID string) (SendResult, e
 	if err != nil {
 		return SendResult{}, err
 	}
-	if !driver.Capabilities().Compact {
+	caps := driver.Capabilities()
+	if !caps.Compact {
 		return SendResult{}, fail(ErrInvalid, "%s does not support compaction", session.Engine)
+	}
+	if prompt != "" && !caps.CompactPrompt {
+		return SendResult{}, fail(ErrInvalid, "%s does not accept compaction instructions", session.Engine)
 	}
 	if session.NativeID == "" {
 		return SendResult{}, fail(ErrInvalid, "the session has no native ID yet; start the first turn before compacting")
 	}
-	return m.enqueue(id, Job{TurnID: turnID, Kind: JobCompact}, true)
+	return m.enqueue(id, Job{TurnID: turnID, Kind: JobCompact, TurnSpec: TurnSpec{CompactPrompt: prompt}}, true)
 }
 
 // enqueue adds a job to the session's queue. A running worker takes it; a message joins
