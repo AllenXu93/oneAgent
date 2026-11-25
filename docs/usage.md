@@ -465,7 +465,7 @@ oneagent pricing                  # 全部价格行
 oneagent pricing gpt_5.1-codex    # 按 CLI 报告的模型名解析（含别名）；--json 给结构化结果
 ```
 
-价格行是厂商自己的列表价（`pricing.Rates.Provider` 记着是哪家）。模型 id 前面的命名空间（`tokenhub/`、`moonshotai/`、`funcloud/`、`anthropic/` 等）在解析时去掉，按模型本身的行计价，和 agentsview 的做法一致；表里还没有 GLM 的行，所以带 `muses/`、`bailian/`、`zhipu/` 前缀的 GLM 和裸 `glm-5.2` 一样算未定价（agentsview 只给裸 `glm-5.2` 定价）。Kimi 的 `kimi-for-coding` 是编码套餐的报告名，按套餐当前的 `kimi-k3` 计价；直接报告 `kimi-k2.8-preview` 的调用仍按 k2.8 那一行。Gemini 3.8 Flash 按 0.75/3.75、缓存 0.075 计价（`agy` 的会话）。
+价格行是厂商自己的列表价（`pricing.Rates.Provider` 记着是哪家）。模型 id 前面的命名空间（`tokenhub/`、`moonshotai/`、`funcloud/`、`anthropic/` 等）在解析时去掉，按模型本身的行计价，和 agentsview 的做法一致；表里还没有 GLM 的行，所以带 `muses/`、`bailian/`、`zhipu/` 前缀的 GLM 和裸 `glm-5.2` 一样算未定价（agentsview 只给裸 `glm-5.2` 定价）。Kimi 的 `kimi-for-coding` 是 Kimi For Coding 订阅套餐的报告名（套餐按月计费，本身没有 token 单价），这里按它当前提供的 `kimi-k2.8-preview` 的 API 列表价折算，高速版 `kimi-for-coding-highspeed` 按 `kimi-k2.7-code` 折算；直接报告 `kimi-k3` 或 `kimi-k2.8-preview` 的调用各按自己那一行。Gemini 3.8 Flash 按 0.75/3.75、缓存 0.075 计价（`agy` 的会话）。
 
 按天、周或月汇总 token 用量和估价（默认按天；`--remote` 汇总库里所有机器）：
 

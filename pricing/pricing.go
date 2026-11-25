@@ -88,10 +88,11 @@ var modelRates = map[string]Rates{
 	"gpt-6.2-sol":   {Provider: "openai", Model: "gpt-6.2-sol", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
 	"gpt-6.2-astra": {Provider: "openai", Model: "gpt-6.2-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
 
-	// Moonshot, from platform.moonshot.ai/docs/pricing. The Kimi CLI reports the
-	// coding plan's model as kimi-for-coding, which follows the plan's current
-	// model, kimi-k3. Moonshot does not bill cache writes separately, so that
-	// rate is 0.
+	// Moonshot, from platform.moonshot.ai/docs/pricing. Kimi For Coding bills by
+	// subscription, so kimi-for-coding has no per-token price; the alias serves
+	// K2.8 Preview and is priced at that model's API list rates as an
+	// equivalent. Callers that use k3 report k3 itself. Moonshot does not bill
+	// cache writes separately, so that rate is 0.
 	"kimi-k3":           {Provider: "moonshot", Model: "kimi-k3", InputPerM: 3, CacheReadPerM: 0.3, OutputPerM: 15},
 	"kimi-k2.8-preview": {Provider: "moonshot", Model: "kimi-k2.8-preview", InputPerM: 0.95, CacheReadPerM: 0.19, OutputPerM: 4},
 	"kimi-k2.7-code":    {Provider: "moonshot", Model: "kimi-k2.7-code", InputPerM: 0.95, CacheReadPerM: 0.19, OutputPerM: 4},
@@ -245,14 +246,16 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^gpt[-_]5[.]3-codex`), "gpt-5.3-codex"},
 	// Codex effort tiers ride the base SKU's price.
 	{regexp.MustCompile(`^gpt[-_]5[.]3-codex-spark`), "gpt-5.3-codex"},
-	// Kimi. k3 is what the coding CLI reports; kimi-for-coding is the coding
-	// plan's reported name, which follows the plan's current model, k3. An older
-	// k2.8 report is still priced at its own row.
+	// Kimi. k3 is what a k3 caller reports; kimi-for-coding is the coding plan's
+	// reported name, which the plan serves as kimi-k2.8-preview, and
+	// kimi-for-coding-highspeed is the K2.7 Code highspeed variant. Hosts add
+	// tags and a gateway's prefix.
 	{regexp.MustCompile(`^k3$`), "kimi-k3"},
 	{regexp.MustCompile(`^k3-agent$`), "kimi-k3"},
 	{regexp.MustCompile(`^kimi-k3`), "kimi-k3"},
 	{regexp.MustCompile(`^kimi-k2[.]8`), "kimi-k2.8-preview"},
-	{regexp.MustCompile(`^kimi-for-coding$`), "kimi-k3"},
+	{regexp.MustCompile(`^kimi-for-coding-highspeed$`), "kimi-k2.7-code"},
+	{regexp.MustCompile(`^kimi-for-coding$`), "kimi-k2.8-preview"},
 	{regexp.MustCompile(`^kimi-k2[.]7-code`), "kimi-k2.7-code"},
 	{regexp.MustCompile(`^kimi-k2[.]6`), "kimi-k2.6"},
 	{regexp.MustCompile(`^gpt[-_]5-codex`), "gpt-5-codex"},

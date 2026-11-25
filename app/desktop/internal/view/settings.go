@@ -71,6 +71,9 @@ type settingsState struct {
 	// mapping that could not be saved.
 	usageMapOpen bool
 	usageMapErr  string
+	// usageByModel draws the time chart as one line per model instead of the
+	// total. The choice stays while the page is open.
+	usageByModel bool
 	// usageFilter narrows the rows the charts and the table draw. It is empty
 	// on open, so the page starts on the whole window.
 	usageFilter usageFilter
@@ -98,7 +101,7 @@ var settingsSections = []struct {
 // openSettings shows the settings page and starts reading what it lists.
 func (a *App) openSettings() {
 	a.settings = &settingsState{
-		usageWindow: spanLast30,
+		usageWindow: spanToday,
 		usageAlias:  map[string]string{},
 		skillOpen:   map[string]bool{},
 		agentErrs:   map[string]string{},
@@ -1535,14 +1538,14 @@ type usageDay struct {
 	CostUSD float64
 }
 
-// usageModelDay is one model's part of a day, kept in both measures so the
-// bars can choose cost or calls once the whole window is known.
+// usageModelDay is one model's part of a day or hour, kept in both measures
+// so the chart can choose cost or calls once the whole window is known.
 type usageModelDay struct {
 	Calls int64
 	Cost  float64
 }
 
-// usageSeries is one model across the days, for the stacked bars.
+// usageSeries is one model across the time chart's columns.
 type usageSeries struct {
 	Name   string
 	Values []float64
@@ -1552,10 +1555,13 @@ type usageSeries struct {
 // the totals, the days, and the same rows per model and per machine. One
 // pass keeps the charts, the legend and the table telling the same story.
 type usageReport struct {
-	Days      int
-	Costly    bool
-	Total     usageShare
-	Daily     []usageDay
+	Days   int
+	Costly bool
+	Total  usageShare
+	Daily  []usageDay
+	// Buckets labels the time chart's columns: one per hour in a one-day
+	// window, one per day otherwise. Series are aligned with it.
+	Buckets   []string
 	Models    []usageShare
 	Providers []usageShare
 	Projects  []usageShare
@@ -1580,13 +1586,29 @@ func buildUsageReport(rows []model.UsageRow, start time.Time, days int) usageRep
 	for i := range report.Daily {
 		report.Daily[i].Date = start.AddDate(0, 0, i)
 	}
+	// One day is the window a reader opens most, and a single daily bar says
+	// almost nothing; it is drawn by the hour instead. Longer windows stay
+	// daily, so the chart keeps a width a line can read.
+	hourly := days == 1
+	columns := days
+	if hourly {
+		columns = 24
+	}
+	report.Buckets = make([]string, columns)
+	for i := range report.Buckets {
+		if hourly {
+			report.Buckets[i] = fmt.Sprintf("%d时", i)
+		} else {
+			report.Buckets[i] = report.Daily[i].Date.Format("1/2")
+		}
+	}
 	models := map[string]*usageShare{}
 	providers := map[string]*usageShare{}
 	projects := map[string]*usageShare{}
 	engines := map[string]*usageShare{}
 	machines := map[string]*usageShare{}
 	identities := map[string]usageIdentity{}
-	modelDays := map[string][]usageModelDay{}
+	modelBuckets := map[string][]usageModelDay{}
 	for _, row := range rows {
 		t := row.Time.In(loc)
 		day := calendarDays(start, t)
@@ -1640,14 +1662,20 @@ func buildUsageReport(rows []model.UsageRow, start time.Time, days int) usageRep
 		d.Calls += row.Calls
 		d.Tokens += row.Input + row.Output + row.CacheRead + row.CacheWrite
 
-		byModel := modelDays[name]
-		if byModel == nil {
-			byModel = make([]usageModelDay, days)
-			modelDays[name] = byModel
+		// The chart's column: the hour inside a one-day window, the day
+		// otherwise. Daily stays whole days for the KPI average either way.
+		bucket := day
+		if hourly {
+			bucket = t.Hour()
 		}
-		byModel[day].Calls += row.Calls
+		byModel := modelBuckets[name]
+		if byModel == nil {
+			byModel = make([]usageModelDay, columns)
+			modelBuckets[name] = byModel
+		}
+		byModel[bucket].Calls += row.Calls
 		if priced {
-			byModel[day].Cost += cost
+			byModel[bucket].Cost += cost
 			d.CostUSD += cost
 		}
 	}
@@ -1657,7 +1685,7 @@ func buildUsageReport(rows []model.UsageRow, start time.Time, days int) usageRep
 	report.Projects = usageList(projects)
 	report.Engines = usageList(engines)
 	report.Machines = usageList(machines)
-	report.Series = usageSeriesFor(report.Models, modelDays, report.Costly)
+	report.Series = usageSeriesFor(report.Models, modelBuckets, report.Costly)
 	return report
 }
 
@@ -1691,9 +1719,9 @@ func calendarDays(start, t time.Time) int {
 }
 
 // usageSeriesFor keeps the largest models apart and folds the rest into one
-// series. A window without a price is drawn by calls, so the bars still
-// divide the work.
-func usageSeriesFor(models []usageShare, daily map[string][]usageModelDay, costly bool) []usageSeries {
+// series. A window without a price is drawn by calls, so the chart still
+// divides the work.
+func usageSeriesFor(models []usageShare, buckets map[string][]usageModelDay, costly bool) []usageSeries {
 	count := min(usageBarModels, len(models))
 	out := make([]usageSeries, 0, count+1)
 	value := func(d usageModelDay) float64 {
@@ -1703,7 +1731,7 @@ func usageSeriesFor(models []usageShare, daily map[string][]usageModelDay, costl
 		return float64(d.Calls)
 	}
 	for _, model := range models[:count] {
-		rows := daily[model.Name]
+		rows := buckets[model.Name]
 		values := make([]float64, len(rows))
 		for i, d := range rows {
 			values[i] = value(d)
@@ -1713,7 +1741,7 @@ func usageSeriesFor(models []usageShare, daily map[string][]usageModelDay, costl
 	if len(models) > count {
 		var rest []float64
 		for _, model := range models[count:] {
-			rows := daily[model.Name]
+			rows := buckets[model.Name]
 			if rest == nil {
 				rest = make([]float64, len(rows))
 			}
@@ -1882,7 +1910,7 @@ func (a *App) settingsUsage(c *ui.Context) {
 		return
 	}
 	a.usageKPIs(c, report)
-	a.usageBars(c, report)
+	a.usageTrend(c, s, report)
 	modelValue := func(share usageShare) float64 { return share.CostUSD }
 	modelText := func(share usageShare) string { return usd(share.CostUSD) }
 	modelNote := "按估算花费"
@@ -2087,38 +2115,21 @@ func (a *App) usageKPIs(c *ui.Context, report usageReport) {
 	}
 }
 
-// usageBars stacks the days by model: a spike reads as a day, and its color
-// says which model caused it.
-func (a *App) usageBars(c *ui.Context, report usageReport) {
+// usageTrend draws the window over time: the total as one filled line, or
+// one line per model. A one-day window is bucketed by hour, so 今天 shows the
+// shape of the day instead of a single bar. Everything is money when the
+// models have prices, and calls when none of them do.
+func (a *App) usageTrend(c *ui.Context, s *settingsState, report usageReport) {
 	t := c.Theme()
-	days := len(report.Daily)
-	labels := make([]string, days)
-	for i, d := range report.Daily {
-		labels[i] = d.Date.Format("1/2")
+	labels := report.Buckets
+	if len(labels) == 0 || len(report.Series) == 0 {
+		return
 	}
-	band := chart.NewBand(labels...).Padding(0.32, 0.06)
-	series := make([][]float64, len(report.Series))
-	for i, s := range report.Series {
-		series[i] = s.Values
+	band := chart.NewBand(labels...).Padding(0.28, 0.06)
+	xs := make([]float32, len(labels))
+	for i := range xs {
+		xs[i] = band.At(i)
 	}
-	stacked := chart.Stack(series, chart.StackStandard)
-	hi := 0.0
-	for _, rows := range stacked {
-		for _, seg := range rows {
-			hi = max(hi, seg.Hi)
-		}
-	}
-	if hi <= 0 {
-		hi = 1
-	}
-	y := chart.NewLinear(0, hi).Nice(4)
-	if report.Costly {
-		y.Format = axisCost
-	} else {
-		y.Format = axisCount
-	}
-	yticks := y.Ticks(4)
-	xticks := sparseTicks(band, labels, days)
 	label := func(_ chart.Side, tick chart.Tick) {
 		ui.Text(c, tick.Label).FontSize(9.5).TextColor(t.TextMuted).NoWrap()
 	}
@@ -2129,42 +2140,118 @@ func (a *App) usageBars(c *ui.Context, report usageReport) {
 		return fmt.Sprintf("%.0f 次", v)
 	}
 	title, summary := "每日花费", usd(report.Total.CostUSD)
+	if len(labels) == 24 {
+		title = "每小时花费"
+	}
 	if !report.Costly {
 		title, summary = "每日调用", fmt.Sprintf("%d 次", report.Total.Calls)
+		if len(labels) == 24 {
+			title = "每小时调用"
+		}
 	}
 	ui.Column(c).FillWidth().Gap(10).Padding(14, 14, 10, 14).Radius(9).
 		Background(tint(t.Text, 0.03)).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(12.5).FontWeight(600)
 			ui.Spacer(c)
+			choice := 0
+			if s.usageByModel {
+				choice = 1
+			}
+			a.lightTabs(c, &choice, "总量", "分模型")
+			s.usageByModel = choice == 1
 			ui.Text(c, "合计 "+summary).FontSize(10).TextColor(t.TextMuted)
 		})
+		// Read the mode after the switch: the frame that handles the click
+		// then paints the chart in the mode it chose, not one frame later.
+		byModel := s.usageByModel
+		// The y scale follows the mode: the total's peak, or the tallest
+		// single model when the lines are apart and each is read on its own.
+		hi := 0.0
+		if byModel {
+			for _, series := range report.Series {
+				for _, v := range series.Values {
+					hi = max(hi, v)
+				}
+			}
+		} else {
+			for i := range labels {
+				total := 0.0
+				for _, series := range report.Series {
+					total += series.Values[i]
+				}
+				hi = max(hi, total)
+			}
+		}
+		if hi <= 0 {
+			hi = 1
+		}
+		y := chart.NewLinear(0, hi).Nice(4)
+		if report.Costly {
+			y.Format = axisCost
+		} else {
+			y.Format = axisCount
+		}
+		yticks := y.Ticks(4)
+		xticks := sparseTicks(band, labels, len(labels))
+		totals := make([]float64, len(labels))
+		totalYs := make([]float32, len(labels))
+		for i := range labels {
+			for _, series := range report.Series {
+				totals[i] += series.Values[i]
+			}
+			totalYs[i] = y.At(totals[i])
+		}
 		chart.Plot(c, chart.Axes{Left: yticks, Bottom: xticks, Label: label}, func(area ui.Element) {
 			area.Draw(func(p *ui.Painter, r ui.Rect) {
 				for _, tick := range yticks {
 					line := chart.Y(r, y.At(tick.Value))
 					p.Line(r.X, line, r.X+r.W, line, 1, t.Border)
 				}
-			})
-			for s, rows := range stacked {
-				for i, seg := range rows {
-					if seg.Hi <= seg.Lo {
-						continue
+				if byModel {
+					for i, series := range report.Series {
+						ys := make([]float32, len(series.Values))
+						for j, v := range series.Values {
+							ys[j] = y.At(v)
+						}
+						p.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 2,
+							usagePalette[i%len(usagePalette)])
 					}
-					chart.Rect(c, band.Band(i), y.Span(seg.Lo, seg.Hi)).
-						Background(usagePalette[s%len(usagePalette)]).Radius(1.5).
-						Tooltip(fmt.Sprintf("%s · %s\n%s", labels[i], report.Series[s].Name,
-							unit(seg.Hi-seg.Lo)))
+					return
 				}
+				p.FillPath(chart.Area(r, xs, nil, totalYs, chart.CurveMonotone),
+					tint(usagePalette[0], 0.14))
+				p.StrokePath(chart.Line(r, xs, totalYs, chart.CurveMonotone), 2, usagePalette[0])
+			})
+			if byModel {
+				for i, series := range report.Series {
+					for j, v := range series.Values {
+						if v <= 0 {
+							continue
+						}
+						chart.Point(c, xs[j], y.At(v), 7, 7).Radius(3.5).
+							Background(usagePalette[i%len(usagePalette)]).
+							Tooltip(fmt.Sprintf("%s · %s\n%s", labels[j], series.Name, unit(v)))
+					}
+				}
+				return
+			}
+			for j := range labels {
+				if totals[j] <= 0 {
+					continue
+				}
+				chart.Point(c, xs[j], totalYs[j], 8, 8).Radius(4).
+					Background(usagePalette[0]).
+					Tooltip(fmt.Sprintf("%s\n合计 %s", labels[j], unit(totals[j])))
 			}
 		}).Height(196).Gap(5)
 		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
-			for i, s := range report.Series {
+			for i, series := range report.Series {
 				ui.Row(c).Basis(0).Grow(1).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(8, 8).Shrink(0).Radius(2).
 						Background(usagePalette[i%len(usagePalette)])
-					ui.Text(c, s.Name).FontSize(10).TextColor(t.TextMuted).Grow(1).
-						SingleLine().Tooltip(s.Name)
+					ui.Text(c, series.Name).FontSize(10).TextColor(t.TextMuted).Grow(1).
+						SingleLine().Tooltip(series.Name)
 				})
 			}
 		})

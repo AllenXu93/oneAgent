@@ -378,3 +378,90 @@ func TestUsageMappableIDsListsGatewayAndUnpricedModels(t *testing.T) {
 		t.Fatalf("mapped row = %+v", got[2])
 	}
 }
+
+// A one-day window is charted by the hour: the spend has a shape inside the
+// day instead of a single daily bar, and every series lines up with the
+// labels the axis shows.
+func TestBuildUsageReportBucketsOneDayByHour(t *testing.T) {
+	start := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
+	rows := []model.UsageRow{
+		{Time: time.Date(2026, 11, 24, 9, 5, 0, 0, time.UTC), Machine: "mac", Model: "private-a", Calls: 2},
+		{Time: time.Date(2026, 11, 24, 9, 40, 0, 0, time.UTC), Machine: "mac", Model: "private-a", Calls: 1},
+		{Time: time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC), Machine: "mac", Model: "private-b", Calls: 4},
+		// Yesterday is outside the window even though it is hours away.
+		{Time: time.Date(2026, 11, 23, 23, 0, 0, 0, time.UTC), Machine: "mac", Model: "private-a", Calls: 9},
+	}
+	report := buildUsageReport(rows, start, 1)
+	if report.Days != 1 || len(report.Daily) != 1 || len(report.Buckets) != 24 {
+		t.Fatalf("shape = days %d, daily %d, buckets %d",
+			report.Days, len(report.Daily), len(report.Buckets))
+	}
+	if report.Buckets[9] != "9时" || report.Buckets[23] != "23时" {
+		t.Fatalf("buckets = %v", report.Buckets)
+	}
+	if report.Total.Calls != 7 || report.Costly {
+		t.Fatalf("total = %+v, want 7 unpriced calls", report.Total)
+	}
+	if len(report.Series) != 2 {
+		t.Fatalf("series = %+v", report.Series)
+	}
+	values := map[string][]float64{}
+	for _, series := range report.Series {
+		if len(series.Values) != 24 {
+			t.Fatalf("series %q has %d values, want 24", series.Name, len(series.Values))
+		}
+		values[series.Name] = series.Values
+	}
+	if values["private-a"][9] != 3 || values["private-a"][23] != 0 || values["private-b"][15] != 4 {
+		t.Fatalf("hourly values = a %v, b %v", values["private-a"], values["private-b"])
+	}
+}
+
+// The chart opens on the total and switches to one line per model, keeping
+// the hourly window it was drawn for.
+func TestUsageTrendSwitchesBetweenTotalAndModels(t *testing.T) {
+	now := time.Now()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	rows := []model.UsageRow{
+		{Time: day.Add(9 * time.Hour), Machine: "mac", Engine: "claude", Model: "private-a", Calls: 3},
+		{Time: day.Add(10 * time.Hour), Machine: "mac", Engine: "claude", Model: "private-b", Calls: 2},
+	}
+	s := &settingsState{usage: rows, usageWindow: spanToday}
+	app := &App{}
+	app.computeUsageView(s)
+	report := s.usageView.shown
+	if len(report.Series) != 2 || len(report.Buckets) != 24 {
+		t.Fatalf("report = %d series over %d buckets", len(report.Series), len(report.Buckets))
+	}
+	tt := ui.NewTester(func(c *ui.Context) { app.usageTrend(c, s, report) }, 900, 420)
+	if !tt.HasText("总量") || !tt.HasText("分模型") || !tt.HasText("每小时调用") {
+		t.Fatalf("chart labels = %v", tt.Texts())
+	}
+	if s.usageByModel {
+		t.Fatal("the chart should open on the total")
+	}
+	if err := tt.Click("分模型"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !s.usageByModel {
+		t.Fatal("clicking 分模型 did not switch the chart")
+	}
+	if err := tt.Click("总量"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.usageByModel {
+		t.Fatal("clicking 总量 did not switch back")
+	}
+}
+
+// The usage page opens on today, the window a visit almost always wants
+// first; the wider windows stay one click away.
+func TestUsagePageOpensOnToday(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.openSettings()
+	if app.settings == nil || app.settings.usageWindow != spanToday {
+		t.Fatalf("usage window = %v, want today", app.settings.usageWindow)
+	}
+}

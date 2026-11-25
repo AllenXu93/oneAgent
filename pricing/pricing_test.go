@@ -49,10 +49,13 @@ func TestPriceForModel(t *testing.T) {
 		{"gpt-5.3-codex-spark", "gpt-5.3-codex"},
 		{"gpt-5.3-codex", "gpt-5.3-codex"},
 		{"claude-opus-4.8", "claude-opus-4.8"},
-		// Kimi: the coding CLI reports the plan's name, which follows the plan's
-		// current model; hosts add tags and a gateway's prefix.
-		{"kimi-for-coding", "kimi-k3"},
-		{"kimi-code-cn/kimi-for-coding[1M][1m]", "kimi-k3"},
+		// Kimi: the coding plan reports its own name, which it serves as
+		// k2.8 preview; the highspeed variant is k2.7 code. Hosts add tags and
+		// a gateway's prefix.
+		{"kimi-for-coding", "kimi-k2.8-preview"},
+		{"kimi-code-cn/kimi-for-coding[1M][1m]", "kimi-k2.8-preview"},
+		{"kimi-for-coding-highspeed", "kimi-k2.7-code"},
+		{"kimi-code-cn/kimi-for-coding-highspeed[1m]", "kimi-k2.7-code"},
 		{"kimi-k2.8-preview", "kimi-k2.8-preview"},
 		{"k3", "kimi-k3"},
 		{"kimi-code-cn/k3[1M][1m]", "kimi-k3"},
