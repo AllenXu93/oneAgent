@@ -5,6 +5,8 @@
 | 主题 | 文档 |
 | --- | --- |
 | Server、daemon 与 App | [会话架构与实时订阅](app-daemon-stream-design.md)、[daemon 原生会话采集](daemon-session-collection.md)、[桌面与手机的会话缓存及增量同步](app-session-cache.md) |
+| daemon 数据通路 | [daemon 事件驱动与变更通知](daemon-event-driven.md) |
+| 桌面渲染与交互 | [桌面会话渲染与交互设计](desktop-conversation-rendering.md) |
 | CLI 驱动与消息 | [统一消息和驱动设计](messages/README.md)、[Codex](messages/codex/README.md)、[Claude Code](messages/claude/README.md)、[Pi](messages/pi/README.md)、[agy](messages/agy/README.md)、[Grok](messages/grok/README.md) |
 | 完成提醒 | [桌面和手机提醒样式与事件契约](turn-completion-notifications.md) |
 | 会话终端 | [桌面、手机与 CLI 跨机接管会话](session-terminal.md) |
