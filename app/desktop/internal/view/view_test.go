@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ type fakeSource struct {
 	cancels       []string
 	archived      []string
 	newReqs       []source.NewSessionRequest
+	newErr        error
 	forks         []forkCall
 	compacts      []string
 	compactNotes  []string
@@ -350,6 +352,9 @@ func (f *fakeSource) NewSession(_ context.Context, req source.NewSessionRequest)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.newReqs = append(f.newReqs, req)
+	if f.newErr != nil {
+		return source.SendResult{}, f.newErr
+	}
 	f.rows = append([]model.Session{{
 		Key: key, Engine: req.Engine, Title: req.Text, CWD: req.Dir,
 		Workspace: req.Workspace, Machine: machine, Remote: req.Machine != "",
@@ -524,27 +529,94 @@ func TestFinishedTurnFoldsItsSteps(t *testing.T) {
 	if reply := finalReply(turn); reply == nil || reply.Text != "final" {
 		t.Fatalf("final reply = %+v, want the last assistant text", reply)
 	}
-	finished := &model.Detail{Session: model.Session{Status: "completed"}, Turns: []*model.Turn{turn}}
-	if turnRunning(turn, finished) {
+	turn.Key = "id:t1"
+	app := &App{liveTurns: map[string]*liveTurnState{}}
+	finished := &model.Detail{Session: model.Session{Key: "s", Status: "completed"}, Turns: []*model.Turn{turn}}
+	app.observeLiveTurn(finished)
+	if app.turnRunning(turn, finished) {
 		t.Fatal("a turn of a finished session should not stay open")
 	}
 
 	// Between one tool call's result and the next call the transcript looks
 	// finished, but the session is still working on this turn.
-	live := &model.Detail{Session: model.Session{Status: "in_progress"}, Turns: []*model.Turn{turn}}
-	if !turnRunning(turn, live) {
+	live := &model.Detail{Session: model.Session{Key: "s", Status: "in_progress"}, Turns: []*model.Turn{turn}}
+	app.observeLiveTurn(live)
+	if !app.turnRunning(turn, live) {
 		t.Fatal("the newest turn of a working session must stay open")
 	}
 	turn.Status = "failed"
-	if turnRunning(turn, live) {
+	if app.turnRunning(turn, live) {
 		t.Fatal("a failed turn should not stay open")
 	}
 	turn.Status = "done"
 
 	// An earlier turn already handed over to the newest one.
-	older := &model.Detail{Session: model.Session{Status: "in_progress"}, Turns: []*model.Turn{turn, {}}}
-	if turnRunning(turn, older) {
+	older := &model.Detail{Session: model.Session{Key: "s", Status: "in_progress"}, Turns: []*model.Turn{turn, {}}}
+	app.observeLiveTurn(older)
+	if app.turnRunning(turn, older) {
 		t.Fatal("an earlier turn must not look live")
+	}
+}
+
+// TestTurnRunningEntersAtOnceAndLeavesAfterTheGrace: a new live turn takes
+// effect in the frame it appears, while the end of a turn waits out the grace,
+// so a list row that lags a status change cannot flip the fold twice.
+func TestTurnRunningEntersAtOnceAndLeavesAfterTheGrace(t *testing.T) {
+	turn := &model.Turn{Key: "id:t1", Status: "running"}
+	d := &model.Detail{Session: model.Session{Key: "s", Status: "in_progress"}, Turns: []*model.Turn{turn}}
+	app := &App{liveTurns: map[string]*liveTurnState{}}
+	app.observeLiveTurn(d)
+	if !app.turnRunning(turn, d) {
+		t.Fatal("a turn that just started should be live at once")
+	}
+	d.Session.Status = "completed"
+	app.observeLiveTurn(d)
+	if !app.turnRunning(turn, d) {
+		t.Fatal("the turn should hold through the grace")
+	}
+	state := app.liveTurns["s"]
+	state.until = time.Now().Add(-time.Millisecond)
+	if app.turnRunning(turn, d) {
+		t.Fatal("the turn should let go after the grace")
+	}
+	// A different turn takes over at once, even while the previous one is in
+	// its grace.
+	state.live, state.until = false, time.Now().Add(time.Hour)
+	next := &model.Turn{Key: "id:t2", Status: "running"}
+	d.Turns = append(d.Turns, next)
+	d.Session.Status = "in_progress"
+	app.observeLiveTurn(d)
+	if !app.turnRunning(next, d) || app.turnRunning(turn, d) {
+		t.Fatal("a new turn should take over without waiting for the old grace")
+	}
+}
+
+// TestSendToWorkingSessionUsesTheQueueNotTheTranscript: while a turn runs, the
+// message goes straight to the queue card, named by the turn the source
+// reports; it is never inserted into the transcript and then withdrawn.
+func TestSendToWorkingSessionUsesTheQueueNotTheTranscript(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	key := app.selected
+	// The running turn's watch belongs to whoever started it.
+	app.sending[key] = true
+	if !app.send("queued while running") {
+		t.Fatal("the send was refused")
+	}
+	if _, ok := app.echo[key]; ok {
+		t.Fatal("a working session's message was inserted into the transcript")
+	}
+	ps := app.pendings(key)
+	if len(ps) != 1 || ps[0].Text != "queued while running" || !strings.HasPrefix(ps[0].TurnID, "local:") {
+		t.Fatalf("queue row = %+v, want the optimistic local id", ps)
+	}
+	app.watching.Wait()
+	ps = app.pendings(key)
+	if len(ps) != 1 || ps[0].TurnID != "t2" {
+		t.Fatalf("queue row = %+v, want the source's turn id", ps)
+	}
+	if _, ok := app.echo[key]; ok {
+		t.Fatal("the queued message also appeared in the transcript")
 	}
 }
 
@@ -1212,6 +1284,9 @@ func TestExpandedStepsRender(t *testing.T) {
 func TestSendShowsTheMessageBeforeTheTranscriptHasIt(t *testing.T) {
 	app := New(newFakeSource(t))
 	key := app.selected
+	// An idle session starts the message as its own turn; a working one puts
+	// it in the queue instead, which its own test covers.
+	app.sessions[0].Active = false
 	if !app.send("show me now") {
 		t.Fatal("the send was refused")
 	}
@@ -1280,8 +1355,8 @@ func TestSendAddsTheTurnAndItsCost(t *testing.T) {
 	if app.detail.Cost.CostUSD <= cost {
 		t.Fatalf("cost = %v, want more than %v", app.detail.Cost.CostUSD, cost)
 	}
-	if !strings.Contains(app.detail.Raw, "assistant") {
-		t.Fatalf("raw log was not refreshed:\n%s", app.detail.Raw)
+	if !strings.Contains(strings.Join(app.detail.Raw, "\n"), "assistant") {
+		t.Fatalf("raw log was not refreshed:\n%s", strings.Join(app.detail.Raw, "\n"))
 	}
 }
 
@@ -1334,6 +1409,82 @@ func TestNewChatCreatesTheSessionFromTheFirstMessage(t *testing.T) {
 	if req.Engine != "claude" || req.Dir != "" || req.Workspace != "oneAgent" ||
 		req.Text != "设计一个新功能" || req.RequestID == "" || req.Model != "claude-sonnet-5" || req.Effort != "high" {
 		t.Fatalf("request = %+v", req)
+	}
+}
+
+// TestNewChatShowsTheShellBeforeTheSessionExists: the row and the first
+// message are on screen as soon as the send leaves the composer, so a slow
+// start does not leave the window on an empty pane.
+func TestNewChatShowsTheShellBeforeTheSessionExists(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.openNewChat("/repo/oneAgent")
+	app.watching.Wait()
+
+	nc := app.newChat
+	nc.Draft = "start now"
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	// The source has not answered yet; the shell is already the conversation.
+	if app.newChat != nil {
+		t.Fatal("the new-chat window stayed open")
+	}
+	sh := app.shellAt(app.selected)
+	if sh == nil {
+		t.Fatalf("selected = %q, want the new shell", app.selected)
+	}
+	if _, ok := app.session(sh.Key); !ok {
+		t.Fatal("the shell row is not in the list")
+	}
+	if app.detail == nil || app.detail.Session.Key != sh.Key || len(app.detail.Turns) != 1 ||
+		app.detail.Turns[0].Blocks[0].Text != "start now" {
+		t.Fatalf("detail = %+v, want the first message waiting", app.detail)
+	}
+	if !app.inflight[sh.Key] {
+		t.Fatal("the shell accepted a second send before the session existed")
+	}
+
+	app.watching.Wait()
+	if app.shellAt(sh.Key) != nil {
+		t.Fatal("the shell stayed after the source answered")
+	}
+	if app.selected != "m:new" {
+		t.Fatalf("selected = %q, want the real session", app.selected)
+	}
+	if app.detail == nil || app.detail.Session.Key != "m:new" {
+		t.Fatalf("detail = %+v, want the real session", app.detail)
+	}
+}
+
+// TestNewChatFailureKeepsTheMessageForRetry: a session that fails to start
+// leaves no row behind and puts the message back in the window, so the same
+// text can be sent again.
+func TestNewChatFailureKeepsTheMessageForRetry(t *testing.T) {
+	fs := newFakeSource(t)
+	fs.newErr = errors.New("agent refused to start")
+	app := New(fs)
+	app.openNewChat("/repo/oneAgent")
+	app.watching.Wait()
+
+	nc := app.newChat
+	nc.Draft = "keep me"
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	if app.shellAt(app.selected) == nil {
+		t.Fatal("the shell was not shown")
+	}
+	app.watching.Wait()
+
+	if len(app.shells) != 0 {
+		t.Fatalf("shells = %d after the failure", len(app.shells))
+	}
+	if app.newChat == nil {
+		t.Fatal("the new-chat window did not come back")
+	}
+	if app.newChat.Draft != "keep me" || !strings.Contains(app.newChat.Err, "agent refused to start") {
+		t.Fatalf("retry state: draft %q, err %q", app.newChat.Draft, app.newChat.Err)
 	}
 }
 
@@ -1955,5 +2106,21 @@ func TestSidebarKeepsViewTabsOnOneLine(t *testing.T) {
 		if r.H > 30 {
 			t.Fatalf("%q wrapped at the minimum width: %+v", label, r)
 		}
+	}
+}
+
+// A list refresh is the point where a closed session leaves the window; its
+// running-turn memory must leave with it.
+func TestSetSessionsForgetsClosedTurns(t *testing.T) {
+	app := &App{
+		liveTurns: map[string]*liveTurnState{"gone": {live: true}, "kept": {live: true}},
+		readAt:    map[string]time.Time{},
+	}
+	app.setSessions([]model.Session{{Key: "kept"}})
+	if _, ok := app.liveTurns["gone"]; ok {
+		t.Fatal("a session the list dropped kept its live turn")
+	}
+	if _, ok := app.liveTurns["kept"]; !ok {
+		t.Fatal("a session still in the list lost its live turn")
 	}
 }

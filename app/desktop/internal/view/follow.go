@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
-	"github.com/AllenXu93/oneAgent/engine"
 )
 
 const (
@@ -67,36 +66,11 @@ func feedFailureText(update source.SessionsUpdate) string {
 	return "本机 session 列表读取失败，正在重试…"
 }
 
-// applyFeed shows one composed push. When the open session changed, its
-// transcript is read once here, off the window thread, and applied with the
-// rows.
+// applyFeed shows one composed push. The open transcript is read when its
+// state says it may be behind — a different session, no live feed, a stopped
+// feed, or a row updated after the transcript the window holds — rather than
+// by the source's type, so a window feed that missed a push still catches up.
 func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
-	key := a.selectedKey()
-	needsRead := key != ""
-	if !update.Full && !slices.Contains(update.Changed, key) {
-		needsRead = false
-	}
-	if _, streaming := a.src.(windowFollower); streaming {
-		needsRead = false
-	}
-	if needsRead {
-		found := false
-		for _, row := range update.Rows {
-			if row.Key == key {
-				found = true
-				break
-			}
-		}
-		needsRead = found
-	}
-	var events []engine.Event
-	read := false
-	if needsRead {
-		if ev, err := a.src.Events(ctx, key); err == nil {
-			events, read = ev, true
-		}
-	}
-
 	rows, status, errText := update.Rows, update.Status, update.Err
 	// The closure runs on the window's thread later; keep this push's values
 	// in its own variables.
@@ -120,12 +94,14 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 		if status != "" {
 			a.status = status
 		}
+		key := a.selected
 		// A row's status can change without a new event, such as when a turn is
 		// stopped. The open pane follows the list, so a turn that ended never
 		// keeps its running frame.
 		if d := a.details[key]; d != nil {
 			if s, ok := a.session(key); ok {
 				d.Session = s
+				a.observeLiveTurn(d)
 			}
 		}
 		// Once a session is at rest there is nothing left to steer into: its
@@ -143,24 +119,74 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 			}
 			a.pending = kept
 		}
-		if needsRead && a.selected == key {
+		if a.needsTranscriptRead(key) {
 			a.refreshQueued(key)
-		}
-		// The user may have opened another session while this read ran.
-		if read && a.selected == key {
-			if s, ok := a.session(key); ok {
-				a.applyEvents(s, events)
-				// Watching a live turn is reading it; do not leave a new message
-				// unread in the session that is on screen.
-				if s.Unread {
-					a.markRead(key, readThrough(s, events))
-				}
-			}
+			a.readOpenTranscript(ctx, key)
 		}
 		if a.win != nil {
 			a.win.Invalidate()
 		}
 	})
+}
+
+// needsTranscriptRead says whether the open transcript may be behind what the
+// list just showed: a session the window has not read, a row newer than the
+// detail, or no live feed to carry the change.
+func (a *App) needsTranscriptRead(key string) bool {
+	if key == "" || a.shellAt(key) != nil {
+		return false
+	}
+	s, ok := a.session(key)
+	if !ok {
+		return false
+	}
+	if d := a.details[key]; d == nil || s.Updated.After(d.LoadedThrough) {
+		return true
+	}
+	feed := a.conversationFeed
+	return feed == nil || feed.key != key || feed.idle
+}
+
+// readOpenTranscript reads the open session once and applies it if it is still
+// the one on screen. The read runs off the window thread when there is one.
+func (a *App) readOpenTranscript(ctx context.Context, key string) {
+	if key == "" || a.reading[key] || a.shellAt(key) != nil {
+		return
+	}
+	if a.win == nil {
+		events, err := a.src.Events(ctx, key)
+		if err != nil {
+			return
+		}
+		if s, ok := a.session(key); ok {
+			a.applyEvents(s, events)
+			if s.Unread {
+				a.markRead(key, readThrough(s, events))
+			}
+		}
+		return
+	}
+	a.reading[key] = true
+	go func() {
+		events, err := a.src.Events(ctx, key)
+		a.onMain(func() {
+			delete(a.reading, key)
+			if a.selected != key || err != nil {
+				return
+			}
+			if s, ok := a.session(key); ok {
+				a.applyEvents(s, events)
+				// Watching a live turn is reading it; do not leave a new
+				// message unread in the session that is on screen.
+				if s.Unread {
+					a.markRead(key, readThrough(s, events))
+				}
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
 }
 
 func (a *App) setSelected(key string) {

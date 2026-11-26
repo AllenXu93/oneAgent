@@ -476,7 +476,7 @@ func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
 	if a.detail != nil {
 		for _, turn := range a.detail.Turns {
 			if turn.ID == p.turn {
-				p.running = turnRunning(turn, a.detail)
+				p.running = a.turnRunning(turn, a.detail)
 				break
 			}
 		}

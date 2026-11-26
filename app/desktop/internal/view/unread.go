@@ -16,9 +16,27 @@ import (
 // setSessions applies fresh source rows without reviving a read mark from an
 // older snapshot that was already in flight on a background goroutine.
 func (a *App) setSessions(rows []model.Session) {
-	a.sessions = rows
+	a.sessions = a.withShells(rows)
 	a.applyReadMarks()
 	present.SortSessions(a.sessions)
+	a.pruneLiveTurns()
+}
+
+// pruneLiveTurns forgets the running-turn memory of sessions the list no
+// longer holds, so a window that followed many sessions does not keep them.
+func (a *App) pruneLiveTurns() {
+	if len(a.liveTurns) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(a.sessions))
+	for _, s := range a.sessions {
+		live[s.Key] = true
+	}
+	for key := range a.liveTurns {
+		if !live[key] {
+			delete(a.liveTurns, key)
+		}
+	}
 }
 
 func (a *App) applyReadMarks() {

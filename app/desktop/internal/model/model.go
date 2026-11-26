@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // Session is one row of the session tree.
@@ -54,15 +55,7 @@ type Session struct {
 }
 
 // CostSummary is a session's or a turn's token and money roll-up.
-type CostSummary struct {
-	CostUSD    float64      `json:"cost_usd"`
-	Unpriced   []string     `json:"unpriced,omitempty"`
-	Input      int64        `json:"input"`
-	Output     int64        `json:"output"`
-	CacheRead  int64        `json:"cache_read"`
-	CacheWrite int64        `json:"cache_write"`
-	ByModel    []ModelUsage `json:"by_model,omitempty"`
-}
+type CostSummary = turnview.CostSummary
 
 // Machine is one machine the window can reach, with how many sessions it holds.
 type Machine struct {
@@ -90,15 +83,7 @@ type UsageRow struct {
 }
 
 // ModelUsage is one model's share of a cost summary.
-type ModelUsage struct {
-	Model      string  `json:"model"`
-	Input      int64   `json:"input"`
-	Output     int64   `json:"output"`
-	CacheRead  int64   `json:"cache_read"`
-	CacheWrite int64   `json:"cache_write"`
-	CostUSD    float64 `json:"cost_usd"`
-	Unpriced   bool    `json:"unpriced,omitempty"`
-}
+type ModelUsage = turnview.ModelUsage
 
 // Detail is one session's structured conversation.
 type Detail struct {
@@ -114,114 +99,43 @@ type Detail struct {
 	TotalTurns int `json:"-"`
 	// LoadedThrough is independent of sidebar status and read marks.
 	LoadedThrough time.Time `json:"-"`
-	// Raw is a compact event log, for the raw view.
-	Raw string `json:"raw,omitempty"`
+	// Raw is the compact event log, one line per event, for the raw view. It
+	// is kept as lines so folding one live event in costs one append instead
+	// of copying the whole log.
+	Raw []string `json:"raw,omitempty"`
 }
 
-// Turn is one user message and everything the agent did for it.
-type Turn struct {
-	ID string `json:"id,omitempty"`
-	// Key is how the transcript grouped this turn's events: its turn id, or
-	// the ordinal for a transcript that has none. A window matches a turn's
-	// whole-session price to the row it shows by this key.
-	Key      string      `json:"-"`
-	Index    int         `json:"index"`
-	Status   string      `json:"status"`
-	Model    string      `json:"model,omitempty"`
-	Effort   string      `json:"effort,omitempty"`
-	Started  time.Time   `json:"started_at,omitzero"`
-	Finished time.Time   `json:"finished_at,omitzero"`
-	Cost     CostSummary `json:"cost"`
-	Blocks   []*Block    `json:"blocks"`
-	// Open is view state: the intermediate steps expanded. A finished turn
-	// otherwise shows only the prompt and the final reply.
-	Open bool `json:"open,omitempty"`
-}
+// Turn, Block, Tool and Watch are the folding model shared with the daemon.
+// They are aliases so the view keeps one type and turnview stays the single
+// implementation of how a transcript becomes turns.
+type (
+	Turn  = turnview.Turn
+	Block = turnview.Block
+	Tool  = turnview.Tool
+	Watch = turnview.Watch
+)
 
 // Block kinds.
 const (
-	BlockUser       = "user"
-	BlockAssistant  = "assistant"
-	BlockThinking   = "thinking"
-	BlockTool       = "tool"
-	BlockNotice     = "notice"
-	BlockCompact    = "compact"
-	BlockWatch      = "watch"
-	BlockWriterWait = "writer_wait"
-	BlockError      = "error"
+	BlockUser       = turnview.BlockUser
+	BlockAssistant  = turnview.BlockAssistant
+	BlockThinking   = turnview.BlockThinking
+	BlockTool       = turnview.BlockTool
+	BlockNotice     = turnview.BlockNotice
+	BlockCompact    = turnview.BlockCompact
+	BlockWatch      = turnview.BlockWatch
+	BlockWriterWait = turnview.BlockWriterWait
+	BlockError      = turnview.BlockError
 )
-
-// Block is one rendered item inside a turn.
-type Block struct {
-	Kind      string               `json:"kind"`
-	Time      time.Time            `json:"ts"`
-	Text      string               `json:"text,omitempty"`
-	Parts     []engine.MessagePart `json:"parts,omitempty"`
-	Streaming bool                 `json:"streaming,omitempty"`
-	SendState string               `json:"send_state,omitempty"`
-	// NativeID is the CLI's own ID for the message this block came from, when
-	// it reports one. A branch starts at a native message; a message the host
-	// wrote itself has none.
-	NativeID string `json:"native_id,omitempty"`
-	Error    string `json:"error,omitempty"`
-	// TokensBefore and TokensAfter are the context sizes a compaction reported,
-	// when the CLI names them; both are zero when it does not.
-	TokensBefore int64 `json:"tokens_before,omitempty"`
-	TokensAfter  int64 `json:"tokens_after,omitempty"`
-	// Open is view state: a thinking block or a tool's output expanded.
-	Open bool  `json:"open,omitempty"`
-	Tool *Tool `json:"tool,omitempty"`
-	// Watch is the session notification `oneagent watch` delivered, when this
-	// block is one. It is parsed out of the message so the window can show the
-	// outcome instead of the notification's own fixed text.
-	Watch *Watch `json:"watch,omitempty"`
-}
-
-// Watch is a session notification: which session and turn finished, how, and
-// the error that stopped it when there was one.
-type Watch struct {
-	Session string `json:"session"`
-	Turn    string `json:"turn,omitempty"`
-	Status  string `json:"status"`
-	Error   string `json:"error,omitempty"`
-}
-
-// Tool is a tool call and, once it lands, its result.
-type Tool struct {
-	CallID  string `json:"call_id"`
-	Name    string `json:"name"`
-	Kind    string `json:"kind"` // shell | read | write | edit | search | web | task | other
-	Summary string `json:"summary"`
-	Status  string `json:"status"` // pending | ok | failed
-
-	Command     string               `json:"command,omitempty"`
-	Path        string               `json:"path,omitempty"`
-	Pattern     string               `json:"pattern,omitempty"`
-	OldText     string               `json:"old_text,omitempty"`
-	NewText     string               `json:"new_text,omitempty"`
-	Input       string               `json:"input,omitempty"`
-	Output      string               `json:"output,omitempty"`
-	OutputParts []engine.MessagePart `json:"output_parts,omitempty"`
-	OutputBytes int                  `json:"output_bytes,omitempty"`
-	IsError     bool                 `json:"is_error,omitempty"`
-
-	// Open is view state: the tool's output or parameters expanded.
-	Open bool `json:"open,omitempty"`
-}
-
-// HasDiff reports whether the tool can show a text diff.
-func (t *Tool) HasDiff() bool {
-	return (t.Kind == ToolEdit || t.Kind == ToolWrite) && (t.OldText != "" || t.NewText != "")
-}
 
 // Tool kinds, matching engine.ToolKind.
 const (
-	ToolShell  = "shell"
-	ToolRead   = "read"
-	ToolWrite  = "write"
-	ToolEdit   = "edit"
-	ToolSearch = "search"
-	ToolWeb    = "web"
-	ToolTask   = "task"
-	ToolOther  = "other"
+	ToolShell  = turnview.ToolShell
+	ToolRead   = turnview.ToolRead
+	ToolWrite  = turnview.ToolWrite
+	ToolEdit   = turnview.ToolEdit
+	ToolSearch = turnview.ToolSearch
+	ToolWeb    = turnview.ToolWeb
+	ToolTask   = turnview.ToolTask
+	ToolOther  = turnview.ToolOther
 )

@@ -56,6 +56,9 @@ func (a *App) sendWith(text string, steer bool) bool {
 	}
 	// One watch per session is enough; it sees the new turn too.
 	startWatch := !a.sending[key]
+	// A session that is already working puts the message in the queue card,
+	// not in the transcript: there is no bubble to insert and then withdraw.
+	working := s.Active || a.sending[key] || len(a.pendings(key)) > 0
 
 	// Pictures go to the engine as images; other files are named in the
 	// prompt, which every engine can read.
@@ -115,12 +118,25 @@ func (a *App) sendWith(text string, steer bool) bool {
 	a.attachments = nil
 	delete(a.attachmentDrafts, key)
 	delete(a.quoteDrafts, key)
-	a.chat.FollowEnd = true
-	a.scrollToLast = true
-	// Show the message now. The transcript cannot confirm it until the machine
-	// has it, which for a collected session means resuming it first and for a
-	// remote one means another round trip.
-	a.echo[key] = echoMessage{Text: prompt, Images: images, At: time.Now()}
+	// What is on screen now cannot be this message, so it is not its echo.
+	before := a.seenMessages(key)
+	var localID string
+	if working {
+		// A queued message belongs to the queue card from the start. Its id is
+		// local until the source names the turn the queue holds it behind.
+		localID = "local:" + req.RequestID
+		a.addPending(pendingSend{
+			Key: key, TurnID: localID, Text: text, Quotes: quotes,
+			Attachments: attachments, Steerable: steerable, SteerReason: reason,
+		})
+	} else {
+		// Show the message now. The transcript cannot confirm it until the
+		// machine has it, which for a collected session means resuming it
+		// first and for a remote one means another round trip.
+		a.echo[key] = echoMessage{Text: prompt, Images: images, At: time.Now(), RequestID: req.RequestID, Before: before}
+		a.chat.FollowEnd = true
+		a.scrollToLast = true
+	}
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -134,9 +150,15 @@ func (a *App) sendWith(text string, steer bool) bool {
 		if err != nil {
 			a.onMain(func() {
 				delete(a.inflight, key)
+				if localID != "" {
+					a.removePending(localID)
+				}
 				unknown := errors.Is(err, store.ErrSendUnknown)
 				if unknown {
 					echo := a.echo[key]
+					if echo.Text == "" && localID != "" {
+						echo = echoMessage{Text: prompt, Images: images, At: time.Now(), RequestID: req.RequestID, Before: before}
+					}
 					echo.Unknown = true
 					a.echo[key] = echo
 				} else {
@@ -187,6 +209,11 @@ func (a *App) sendWith(text string, steer bool) bool {
 				}
 				delete(a.inflight, key)
 				delete(a.sending, key)
+				// The optimistic queue row belongs to the message, not to the
+				// key the session had before it was adopted.
+				if localID != "" {
+					a.retargetPending(localID, result.Key)
+				}
 				a.dropPendingKey(key)
 				if e, ok := a.echo[key]; ok {
 					delete(a.echo, key)
@@ -226,43 +253,77 @@ func (a *App) sendWith(text string, steer bool) bool {
 				delete(a.imageSendIDs, key)
 			}
 			a.receipt = receiptLabel(result.Mode)
-			if echo, ok := a.echo[result.Key]; ok {
-				echo.TurnID = result.TurnID
-				echo.Accepted = true
-				if echoLanded(echo, echo.Candidates) {
+			queued := pendingSend{
+				Key: result.Key, TurnID: result.TurnID,
+				Text: text, Quotes: quotes, Attachments: attachments,
+				Steerable: steerable, SteerReason: reason,
+			}
+			if localID != "" {
+				// The message has been in the queue area since the keystroke;
+				// the result says whether it stays there or leaves for the
+				// transcript, so it is never inserted into both.
+				switch {
+				case result.Mode == "queued" && result.TurnID != "":
+					a.renamePending(localID, result.TurnID)
+					if reason != "" {
+						a.receipt = "已排队：" + reason + "；本轮结束后自动运行"
+					}
+					if steer {
+						switch {
+						case reason != "":
+							a.sendErr = "消息已排队：" + reason + "；本轮结束后自动运行"
+						case !engineSteers(s.Engine):
+							a.receipt = "已排队：这个 agent 不支持中途插入；本轮结束后自动运行"
+						default:
+							if p, ok := a.pendingByID(result.TurnID); ok {
+								a.steerPending(p)
+							}
+						}
+					}
+				default:
+					// Steered, started or done: the message left the queue.
+					// Keep it on screen until the transcript has it.
+					a.removePending(localID)
+					a.echo[result.Key] = echoMessage{
+						Text: prompt, Images: images, At: time.Now(),
+						Accepted: true, TurnID: result.TurnID,
+						Steered: result.Mode == "steered", RequestID: req.RequestID,
+						Before: before,
+					}
+					a.chat.FollowEnd = true
+					a.scrollToLast = true
+				}
+			} else {
+				switch {
+				case result.Mode == "queued" && result.TurnID != "":
+					// The session started working while the message was on
+					// its way: it belongs in the queue card, not in the
+					// conversation.
 					delete(a.echo, result.Key)
-				} else {
-					echo.Candidates = nil
+					a.addPending(queued)
+					if reason != "" {
+						a.receipt = "已排队：" + reason + "；本轮结束后自动运行"
+					}
+					if steer {
+						switch {
+						case reason != "":
+							a.sendErr = "消息已排队：" + reason + "；本轮结束后自动运行"
+						case !engineSteers(s.Engine):
+							a.receipt = "已排队：这个 agent 不支持中途插入；本轮结束后自动运行"
+						default:
+							a.steerPending(queued)
+						}
+					}
+				case result.Mode == "steered" && result.TurnID != "":
+					a.removePending(result.TurnID)
+				}
+				if echo, ok := a.echo[result.Key]; ok {
+					// The source answered; the echo now waits only for the
+					// transcript to show the message.
+					echo.TurnID = result.TurnID
+					echo.Accepted = true
 					a.echo[result.Key] = echo
 				}
-			}
-			switch {
-			case result.Mode == "queued" && result.TurnID != "":
-				// The message waits in the queue card instead of the
-				// conversation, so it must not also look like a bubble on its
-				// way to the transcript.
-				delete(a.echo, result.Key)
-				queued := pendingSend{
-					Key: result.Key, TurnID: result.TurnID,
-					Text: text, Quotes: quotes, Attachments: attachments,
-					Steerable: steerable, SteerReason: reason,
-				}
-				a.addPending(queued)
-				if reason != "" {
-					a.receipt = "已排队：" + reason + "；本轮结束后自动运行"
-				}
-				if steer {
-					switch {
-					case reason != "":
-						a.sendErr = "消息已排队：" + reason + "；本轮结束后自动运行"
-					case !engineSteers(s.Engine):
-						a.receipt = "已排队：这个 agent 不支持中途插入；本轮结束后自动运行"
-					default:
-						a.steerPending(queued)
-					}
-				}
-			case result.Mode == "steered" && result.TurnID != "":
-				a.removePending(result.TurnID)
 			}
 			if req.Model != "" {
 				a.sessionModel = req.Model
@@ -282,56 +343,133 @@ func (a *App) sendWith(text string, steer bool) bool {
 // echoMessage is a message on its way to the transcript: what was sent and
 // when, so the conversation can show it before the machine stores it.
 type echoMessage struct {
-	Text       string
-	Images     []string
-	At         time.Time
-	Accepted   bool
-	Unknown    bool
-	TurnID     string
-	Candidates []engine.Event
+	Text     string
+	Images   []string
+	At       time.Time
+	Accepted bool
+	Unknown  bool
+	TurnID   string
+	// RequestID is the identity the send carried. A source that records it on
+	// the user event lets the echo find its own copy without guessing.
+	RequestID string
 	// Steered marks a message that joined a running turn. Its turn already
-	// holds other user events, so any match means the transcript has it.
+	// holds other user events, so the time tells the new message from an older
+	// one with the same words.
 	Steered bool
+	// Before is the identity of every message on screen when this one was
+	// sent. Sending the same words twice must not let the older copy stand for
+	// the new echo, which would clear it before its own message arrived.
+	Before map[string]bool
 }
 
+// echoSkew bounds the clock difference between this window and the machine
+// that wrote the event when a message is matched by time. It stays small: a
+// wide window would let a repeated message from minutes ago satisfy a fresh
+// echo.
+const echoSkew = 60 * time.Second
+
 // echoLanded reports whether the transcript already holds the message an echo
-// stands for. A single user event must agree with the accepted turn and prompt.
+// stands for. The request ID is tried first; otherwise the turn, the normalized
+// text and the number of pictures decide.
 func echoLanded(echo echoMessage, events []engine.Event) bool {
-	if !echo.Accepted || echo.TurnID == "" {
-		return false
-	}
-	matches := 0
 	for _, e := range events {
-		if engine.NormalizeType(e.Type) != engine.TypeUser || e.TurnID != echo.TurnID {
+		if engine.NormalizeType(e.Type) != engine.TypeUser {
 			continue
 		}
-		text, images := splitImageFiles(e.Text)
-		count := len(images)
-		if len(e.Parts) > 0 {
-			var body strings.Builder
-			count = 0
-			for _, p := range e.Parts {
-				switch p.Type {
-				case "image":
-					count++
-				case "text":
-					body.WriteString(p.Text)
+		// A message that was already on screen when this send started is not
+		// the copy being waited for, however alike the words are.
+		if len(echo.Before) > 0 && (echo.Before[e.MessageID] || echo.Before[e.NativeMessageID]) {
+			continue
+		}
+		if echo.RequestID != "" && (e.MessageID == echo.RequestID || e.NativeMessageID == echo.RequestID) {
+			return true
+		}
+		if !echoMatches(echo, e) {
+			continue
+		}
+		if echo.TurnID != "" {
+			// The accepted turn names the message; a steered one shares its
+			// turn with messages that came before, so it must also be fresh.
+			if e.TurnID == echo.TurnID && (!echo.Steered || echoFresh(e, echo.At)) {
+				return true
+			}
+			continue
+		}
+		// The source has not named a turn for this message yet. A matching
+		// message at or after the send is the one being shown.
+		if echoFresh(e, echo.At) {
+			return true
+		}
+	}
+	return false
+}
+
+// echoFresh reports whether an event was written at or after the echo. A
+// source that leaves the time unset is not evidence either way, so it counts.
+func echoFresh(e engine.Event, at time.Time) bool {
+	return e.Time.IsZero() || !e.Time.Before(at.Add(-echoSkew))
+}
+
+// echoMatches compares a collected user event with what the composer sent. The
+// engines and the daemon rewrite whitespace and attachment lines, so the text
+// is compared normalized, and the pictures by count: a remote daemon stores
+// them under its own paths.
+func echoMatches(echo echoMessage, e engine.Event) bool {
+	text, images := splitImageFiles(e.Text)
+	count := len(images)
+	if len(e.Parts) > 0 {
+		var body strings.Builder
+		count = 0
+		for _, p := range e.Parts {
+			switch p.Type {
+			case "image":
+				count++
+			case "text":
+				body.WriteString(p.Text)
+			}
+		}
+		text = body.String()
+	}
+	if count != len(echo.Images) {
+		return false
+	}
+	want := normalizeText(echo.Text)
+	got := normalizeText(text)
+	// An image-only send also has a default prompt added by the daemon.
+	return got == want || (want == "" && got == normalizeText(engine.ImageOnlyPrompt))
+}
+
+// seenMessages collects the user messages already on screen for a session, by
+// the identities a stored event carries. An echo records them when it is
+// created so its own copy can be told from one that was there before.
+func (a *App) seenMessages(key string) map[string]bool {
+	seen := map[string]bool{}
+	if d := a.details[key]; d != nil {
+		for _, t := range d.Turns {
+			for _, b := range t.Blocks {
+				if b.Kind == model.BlockUser && b.NativeID != "" {
+					seen[b.NativeID] = true
 				}
 			}
-			text = strings.TrimSpace(body.String())
-		}
-		// A remote daemon stores the same images under its own paths.
-		// An image-only send also has a default prompt added by the daemon.
-		if count == len(echo.Images) && (text == echo.Text || (echo.Text == "" && text == engine.ImageOnlyPrompt)) {
-			matches++
 		}
 	}
-	if echo.Steered {
-		// A steered message lands inside a turn that may already hold the same
-		// words; the first match is the one being waited for.
-		return matches > 0
+	if feed := a.conversationFeed; feed != nil && feed.key == key {
+		for _, e := range feed.recent {
+			if e.MessageID != "" {
+				seen[e.MessageID] = true
+			}
+			if e.NativeMessageID != "" {
+				seen[e.NativeMessageID] = true
+			}
+		}
 	}
-	return matches == 1
+	return seen
+}
+
+// normalizeText ignores the whitespace an engine or transport may have
+// rewritten in a prompt, so the transcript copy is still recognized.
+func normalizeText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // pendingSend is a message queued behind a running turn. The composer keeps it
@@ -429,6 +567,42 @@ func (a *App) removePending(turnID string) {
 	}
 }
 
+// renamePending gives an optimistic queue row the turn ID the source reported,
+// so it stays in the queue area without being added a second time.
+func (a *App) renamePending(oldID, newID string) {
+	if oldID == "" || newID == "" || oldID == newID {
+		return
+	}
+	for i := range a.pending {
+		if a.pending[i].TurnID == oldID {
+			a.pending[i].TurnID = newID
+			a.pendingRevision++
+			return
+		}
+	}
+}
+
+// retargetPending moves one queue row to the key of the session that adopted
+// it, before the pre-adoption key's rows are dropped.
+func (a *App) retargetPending(turnID, key string) {
+	for i := range a.pending {
+		if a.pending[i].TurnID == turnID {
+			a.pending[i].Key = key
+			a.pendingRevision++
+			return
+		}
+	}
+}
+
+func (a *App) pendingByID(turnID string) (pendingSend, bool) {
+	for _, p := range a.pending {
+		if p.TurnID == turnID {
+			return p, true
+		}
+	}
+	return pendingSend{}, false
+}
+
 // dropPendingKey forgets a session's queued messages, as when a collected
 // session is resumed under a new key and the old queue no longer exists.
 func (a *App) dropPendingKey(key string) {
@@ -489,6 +663,7 @@ func (a *App) steerPending(p pendingSend) bool {
 	}
 	a.steering = p.TurnID
 	a.sendErr = ""
+	before := a.seenMessages(p.Key)
 	a.watching.Add(1)
 	go func() {
 		defer a.watching.Done()
@@ -513,6 +688,7 @@ func (a *App) steerPending(p pendingSend) bool {
 					a.echo[p.Key] = echoMessage{
 						Text: steerPrompt(p), At: time.Now(),
 						Accepted: true, TurnID: result.TurnID, Steered: true,
+						Before: before,
 					}
 				}
 			case result.Mode == "done":
@@ -694,7 +870,7 @@ func (a *App) runningTurnID(key string) string {
 		if t.ID == "" {
 			continue
 		}
-		if turnRunning(t, d) {
+		if a.turnRunning(t, d) {
 			return t.ID
 		}
 	}

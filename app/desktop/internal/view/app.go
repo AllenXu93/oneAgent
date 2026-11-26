@@ -81,8 +81,13 @@ type App struct {
 
 	// newChat is the new-conversation window shown in place of a session.
 	// engines is what this machine's CLIs offer, read once and kept.
-	newChat        *newChatState
-	engines        []source.EngineInfo
+	newChat *newChatState
+	// shells are the sessions this window is starting. Their rows and first
+	// messages show before the source has the session, so a new conversation
+	// opens at once; each one is replaced when its real row arrives.
+	shells   []*shellSession
+	shellSeq int
+	engines  []source.EngineInfo
 	enginesLoaded  bool
 	enginesProbed  bool
 	enginesLoading bool
@@ -95,6 +100,10 @@ type App struct {
 	detail   *model.Detail
 	details  map[string]*model.Detail
 	costs    map[string]model.CostSummary
+	// liveTurns remembers which turn of each session is running, with a short
+	// grace on the way out, so a list row that lags a status change cannot
+	// flip the fold between frames.
+	liveTurns map[string]*liveTurnState
 	expanded map[string]bool
 	// showAll is a branch the user explicitly opened past the first few
 	// sessions. Missing means the branch still lists only those few.
@@ -104,6 +113,9 @@ type App struct {
 	// the pane shows a line instead of the "choose a session" empty state.
 	detailLoading    bool
 	conversationFeed *conversationFeed
+	// reading names the sessions whose transcript is being read outside the
+	// window feed, so one push does not start the same read twice.
+	reading map[string]bool
 
 	chat ui.ListState
 	tree ui.ScrollState
@@ -210,6 +222,8 @@ func newApp(src source.Source) *App {
 		engineChoice:     "全部引擎",
 		windowChoice:     "1 天",
 		details:          map[string]*model.Detail{},
+		liveTurns:        map[string]*liveTurnState{},
+		reading:          map[string]bool{},
 		readAt:           map[string]time.Time{},
 		costs:            map[string]model.CostSummary{},
 		expanded:         map[string]bool{},
@@ -1194,6 +1208,12 @@ func (a *App) openSessionRoute(key string) {
 	if !ok {
 		return
 	}
+	// A session this window is still starting has no transcript to read; its
+	// pane is the first message waiting for the source.
+	if sh := a.shellAt(key); sh != nil {
+		a.selectShell(sh)
+		return
+	}
 	a.reviews.overview = store.Ref{}
 	a.reviews.histories = nil
 	a.slash = slashState{}
@@ -1234,6 +1254,7 @@ func (a *App) openSessionRoute(key string) {
 	d, cached := a.details[key]
 	if cached {
 		d.Session = s
+		a.observeLiveTurn(d)
 	}
 	a.detail = d
 	_, windowStream := a.src.(windowFollower)
@@ -1314,25 +1335,17 @@ func readThrough(s model.Session, events []engine.Event) time.Time {
 func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	a.dropStartedPending(events)
 	// The message the composer echoed has reached the transcript; the real
-	// event takes over from here.
-	if echo, ok := a.echo[s.Key]; ok {
-		if echoLanded(echo, events) {
-			delete(a.echo, s.Key)
-		} else if !echo.Accepted {
-			echo.Candidates = nil
-			for _, event := range events {
-				if engine.NormalizeType(event.Type) == engine.TypeUser {
-					echo.Candidates = append(echo.Candidates, event)
-				}
-			}
-			a.echo[s.Key] = echo
-		}
+	// event takes over from here. The echo is kept only while the collected
+	// events cannot show the message itself.
+	if echo, ok := a.echo[s.Key]; ok && echoLanded(echo, events) {
+		delete(a.echo, s.Key)
 	}
 	d := present.Detail(s, events)
 	d.LoadedThrough = readThrough(s, events)
 	preserveOpen(a.details[s.Key], d)
 	a.details[s.Key] = d
 	a.costs[s.Key] = d.Cost
+	a.observeLiveTurn(d)
 	if a.selected == s.Key {
 		a.detail = d
 		a.detailErr = ""

@@ -211,6 +211,11 @@ func (a *App) conversationTurns(d *model.Detail) []*model.Turn {
 }
 
 func turnKey(t *model.Turn, i int) any {
+	// Key comes from the transcript (turn id, or its durable ordinal), so it
+	// survives paging; the row's index would shift when older turns arrive.
+	if t.Key != "" {
+		return t.Key
+	}
 	if t.ID != "" {
 		return t.ID
 	}
@@ -351,7 +356,7 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	// between them are on demand. A turn left unfinished before a restart can
 	// be folded too, because its state no longer decides whether the fold
 	// exists.
-	running := turnRunning(t, v.detail)
+	running := a.turnRunning(t, v.detail)
 	// While a turn runs, every reply streams in and stays visible. Once it
 	// ends, only the final answer stays out: the replies that came before it
 	// fold away with the work, so a steered turn does not read as one long
@@ -771,20 +776,101 @@ func finalReply(t *model.Turn) *model.Block {
 	return nil
 }
 
-// turnRunning keeps a live turn open. The session decides, not the transcript:
-// between one tool call's result and the next call the turn's last block is a
-// finished reply and its own status reads as done, so a transcript-only check
-// folds a turn that is still being worked on. Only the newest turn of a working
-// session is live; the earlier ones have ended, and a session waiting for the
-// user is not working.
-func turnRunning(t *model.Turn, d *model.Detail) bool {
+// runningGrace keeps a turn folded-open briefly after the session stops
+// working. The list row and the detail arrive in separate pushes, so a turn
+// that ends between two frames would otherwise flip closed and open again.
+const runningGrace = 300 * time.Millisecond
+
+// liveTurnState is a session's running turn. turn is the turn's stable key, so
+// an entering turn takes effect at once while the one it replaced cannot keep
+// the fold by an accidental index match.
+type liveTurnState struct {
+	turn  string
+	live  bool
+	until time.Time
+}
+
+// turnStableKey names a turn for the running check: the transcript's key when
+// it has one, then the engine's turn id.
+func turnStableKey(t *model.Turn) string {
+	if t == nil {
+		return ""
+	}
+	if t.Key != "" {
+		return t.Key
+	}
+	if t.ID != "" {
+		return "id:" + t.ID
+	}
+	return ""
+}
+
+// observeLiveTurn records the running turn from a freshly built detail. A turn
+// starts at once; it stops after runningGrace so a boundary frame does not
+// flip the fold.
+func (a *App) observeLiveTurn(d *model.Detail) {
+	if d == nil {
+		return
+	}
+	key := d.Session.Key
+	if len(d.Turns) == 0 {
+		delete(a.liveTurns, key)
+		return
+	}
+	last := d.Turns[len(d.Turns)-1]
+	id := turnStableKey(last)
+	running := d.Session.Status == "in_progress" && last.Status != "failed" && last.Status != "incomplete"
+	state := a.liveTurns[key]
+	if running {
+		if state == nil || state.turn != id || !state.live {
+			a.liveTurns[key] = &liveTurnState{turn: id, live: true}
+		}
+		return
+	}
+	if state != nil && state.live && state.turn == id {
+		state.live = false
+		state.until = time.Now().Add(runningGrace)
+		a.foldAfter(key, state, runningGrace)
+	}
+}
+
+// foldAfter asks for one frame when the grace ends, so the turn folds even if
+// nothing else changes.
+func (a *App) foldAfter(key string, state *liveTurnState, after time.Duration) {
+	if a.win == nil {
+		return
+	}
+	time.AfterFunc(after, func() {
+		a.onMain(func() {
+			if a.liveTurns[key] != state || state.live {
+				return
+			}
+			a.win.Invalidate()
+		})
+	})
+}
+
+// turnRunning keeps a live turn open. The recorded live turn decides, not the
+// transcript: between one tool call's result and the next the turn's last
+// block is a finished reply, so a transcript-only check folds work still in
+// progress. Only the newest turn can be live; an earlier turn has handed over.
+func (a *App) turnRunning(t *model.Turn, d *model.Detail) bool {
 	if d == nil || len(d.Turns) == 0 || d.Turns[len(d.Turns)-1] != t {
 		return false
 	}
-	if d.Session.Status != "in_progress" {
+	if t.Status == "failed" || t.Status == "incomplete" {
 		return false
 	}
-	return t.Status != "failed" && t.Status != "incomplete"
+	state := a.liveTurns[d.Session.Key]
+	if state == nil {
+		// A detail built outside the live path (tests, cached snapshots) still
+		// answers from the session it carries.
+		return d.Session.Status == "in_progress" && turnStableKey(t) != ""
+	}
+	if state.turn != turnStableKey(t) {
+		return false
+	}
+	return state.live || time.Now().Before(state.until)
 }
 
 func runningTool(t *model.Turn) *model.Tool {

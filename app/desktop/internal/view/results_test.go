@@ -318,6 +318,10 @@ func TestRunningTurnDoesNotAdvertiseAnEmptyResult(t *testing.T) {
 	}
 
 	a.detail.Session.Status = "completed"
+	// The running fold lets go only after its grace, so the results entry
+	// comes back one frame later rather than mid-transition.
+	a.observeLiveTurn(a.detail)
+	time.Sleep(runningGrace + 20*time.Millisecond)
 	tt.Frame()
 	if !tt.HasText("准备中…") {
 		t.Fatalf("settled turn lost its preparing entry: %q", tt.Texts())

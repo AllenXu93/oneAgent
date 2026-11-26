@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/cost"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // sessionCost is a session's usage over the whole transcript, kept apart from
@@ -56,7 +56,7 @@ func (c *sessionCost) add(events []engine.Event) {
 }
 
 func (c *sessionCost) recount() {
-	c.total = cost.Sum(c.entries, c.model)
+	c.total = turnview.Sum(c.entries, c.model)
 	byTurn := map[string][]engine.Event{}
 	for _, e := range c.entries {
 		key := present.TurnKey(e)
@@ -64,7 +64,7 @@ func (c *sessionCost) recount() {
 	}
 	c.turns = make(map[string]model.CostSummary, len(byTurn))
 	for key, events := range byTurn {
-		c.turns[key] = cost.Sum(events, c.model)
+		c.turns[key] = turnview.Sum(events, c.model)
 	}
 }
 

@@ -73,8 +73,39 @@ func TestDetailPairsToolsAndBuildsTurns(t *testing.T) {
 	if d.Turns[1].Status != "running" {
 		t.Fatalf("second status = %q, want running", d.Turns[1].Status)
 	}
-	if !strings.Contains(d.Raw, "tool_use") || !strings.Contains(d.Raw, "Edit") {
-		t.Fatalf("raw log missing tool use:\n%s", d.Raw)
+	if !strings.Contains(strings.Join(d.Raw, "\n"), "tool_use") || !strings.Contains(strings.Join(d.Raw, "\n"), "Edit") {
+		t.Fatalf("raw log missing tool use:\n%s", strings.Join(d.Raw, "\n"))
+	}
+}
+
+// TestApplyDeltaExtendsTheLiveBlockInPlace: a delta frame updates the block it
+// belongs to without presenting the transcript again, and a delta for another
+// turn is refused rather than folded into the wrong reply.
+func TestApplyDeltaExtendsTheLiveBlockInPlace(t *testing.T) {
+	d := Detail(testSession(), []engine.Event{
+		{Time: at(0), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "hi"},
+		{Time: at(1), Turn: 1, TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "Hel"},
+	})
+	if !ApplyDelta(d, engine.Event{Time: at(2), TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "lo"}) {
+		t.Fatal("delta was not applied")
+	}
+	turn := d.Turns[0]
+	block := turn.Blocks[len(turn.Blocks)-1]
+	if block.Kind != model.BlockAssistant || block.Text != "Hello" || !block.Streaming || block.StreamID != "a" {
+		t.Fatalf("assistant block = %+v, want streaming Hello", block)
+	}
+	// A snapshot replaces what the block holds instead of appending to it.
+	ApplyDelta(d, engine.Event{Time: at(3), TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "Hello!", DeltaSnapshot: true})
+	if got := turn.Blocks[len(turn.Blocks)-1].Text; got != "Hello!" {
+		t.Fatalf("snapshot text = %q, want Hello!", got)
+	}
+	// Thinking gets a block of its own; the assistant text is untouched.
+	ApplyDelta(d, engine.Event{Time: at(4), TurnID: "t1", Type: engine.TypeThinkingDelta, StreamID: "th", Text: "hmm"})
+	if len(turn.Blocks) != 3 || turn.Blocks[2].Kind != model.BlockThinking || turn.Blocks[2].Text != "hmm" {
+		t.Fatalf("blocks = %+v, want user, assistant, thinking", turn.Blocks)
+	}
+	if ApplyDelta(d, engine.Event{Time: at(5), TurnID: "other", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "!"}) {
+		t.Fatal("a delta for another turn was applied to the live one")
 	}
 }
 

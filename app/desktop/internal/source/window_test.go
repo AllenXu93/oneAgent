@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -49,6 +50,77 @@ func TestLiveEventsKeepTheHistoryBoundaryUntilReset(t *testing.T) {
 	}
 	if len(got) != 3 || !got[0] || !got[1] || got[2] {
 		t.Fatalf("history boundary through live delta and reset: %v", got)
+	}
+}
+
+// liveWindowStub follows one turn to its end: a delta frame while it runs, a
+// terminal frame, and a final read that holds the complete message.
+type liveWindowStub struct {
+	daemonAPI
+	reads int
+}
+
+func (s *liveWindowStub) ReadWindow(context.Context, string, int, bool) (store.Transcript, error) {
+	s.reads++
+	if s.reads == 1 {
+		return store.Transcript{
+			Status: "in_progress",
+			Events: []engine.Event{{Time: time.Now(), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "go"}},
+		}, nil
+	}
+	return store.Transcript{
+		Status: "completed",
+		Events: []engine.Event{
+			{Time: time.Now(), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "go"},
+			{Time: time.Now(), Turn: 1, TurnID: "t1", Type: engine.TypeAssistant, Text: "finished"},
+		},
+	}, nil
+}
+
+func (liveWindowStub) Follow(_ context.Context, _ daemon.ConversationFollow, send func(daemon.ConversationUpdate) error) error {
+	pages := []daemon.ConversationUpdate{
+		{Transcript: store.Transcript{Status: "in_progress", Events: []engine.Event{
+			{Time: time.Now(), TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "wor"},
+		}}},
+		{Transcript: store.Transcript{Events: []engine.Event{
+			{Time: time.Now(), TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "k"},
+		}}},
+		{Transcript: store.Transcript{Status: "completed"}},
+	}
+	for _, page := range pages {
+		if err := send(page); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestDeltaFramesExtendTheWindowAndTheEndReadsItAgain: a frame of deltas only
+// does not rebuild the transcript, and the end of the turn does one final read
+// so the finished message is on screen even when the daemon stops pushing.
+func TestDeltaFramesExtendTheWindowAndTheEndReadsItAgain(t *testing.T) {
+	stub := &liveWindowStub{}
+	s := &Sessions{conversations: stub}
+	var got []ConversationWindow
+	if err := s.FollowWindow(context.Background(), "thread", 200, func(window ConversationWindow) {
+		got = append(got, window)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The initial cached frame, the first frame that syncs the window, a
+	// frame of nothing but deltas, the terminal frame, the final read.
+	if len(got) != 5 {
+		t.Fatalf("frames = %d, want 5: %+v", len(got), got)
+	}
+	if got[2].Events != nil || len(got[2].Delta) != 1 || got[2].Delta[0].Text != "k" {
+		t.Fatalf("delta frame rebuilt the window: %+v", got[2])
+	}
+	last := got[len(got)-1]
+	if len(last.Events) != 2 || last.Events[1].Text != "finished" || last.Status != "completed" {
+		t.Fatalf("final read = %+v, want the finished message", last)
+	}
+	if stub.reads != 2 {
+		t.Fatalf("window reads = %d, want the cached read and the final one", stub.reads)
 	}
 }
 

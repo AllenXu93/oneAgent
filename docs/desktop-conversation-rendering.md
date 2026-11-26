@@ -20,6 +20,8 @@
 
 ## 2. 渲染状态模型
 
+> 状态（P0/P1 已落地，渲染层消费摘要待做）：桌面目前用 `model.Turn` / `model.Block` 承载详情，类型来自共享包 [turnview](../turnview)，折叠规则与 daemon 同一份。下面的 `SessionView` / `TurnView` 摘要已在 `turnview` 实现，daemon 的 `Read` 和网关的 `summary` / `turn` 视图都能直接给出；桌面仍从本地窗口的事件折叠详情，因为本地 socket 已带着完整窗口，再请求一次摘要只会多一次往返。把渲染层的折叠行改成只读摘要、展开时再取 `turn` 是 P2。P0 的做法是只重建 live turn，其余 turn 冻结。
+
 把会话拆成三种状态，界面上只有第一种会随 delta 变化：
 
 | 状态 | 内容 | 何时变化 |
@@ -58,9 +60,10 @@ TurnView            // 摘要：折叠视图的完整副本
 ## 3. 轮次键
 
 - 优先用真实的 `engine.Event.TurnID`。
-- 旧记录没有 TurnID 时，`CanonicalizeWindow` 会清掉合成的 `c<ordinal>`（[canonical.go](../engine/canonical.go#L47)），`present.TurnKey` 退化为 `n:<Turn>`（[present.go](../app/desktop/internal/present/present.go#L267)），视图层再退化为数组下标（[detail.go](../app/desktop/internal/view/detail.go#L201)）。向上翻页会在头部插入，下标整体漂移，key 指向错误的 turn，展开状态和测量高度会串位。
-- 这类 turn 的 key 改为它**首条事件的稳定身份**（事件 identity 或 store seq），不再用下标。合成 ordinal 只用于显示顺序，不用于标识。
-- `model.Turn.ID` 需要区分「真实 ID」和「合成 key」，避免把 `id:` / `n:` 前缀泄漏给 daemon。
+- 窗口展示会先走 `CanonicalizeWindow`：合成的 `c<ordinal>` 会被换成 `history_<首条消息 MessageID>`（[canonical.go](../engine/canonical.go)），所以带 MessageID 的旧记录已经有「首条事件身份」的稳定 key，`turnview.Key` 直接用它。
+- 没有 MessageID 的旧记录现在也有稳定 key：本地存储读窗口时用行的持久 seq 补一个 MessageID（[conversation.go](../store/local/conversation.go)），`CanonicalizeWindow` 于是同样给出 `history_<id>`，不再退回随窗口组成变化的 `c<ordinal>` / `n:<Turn>`。补齐只发生在读取时，不改写已存的行。
+- 列表行的 key 用 `model.Turn.Key`（[detail.go](../app/desktop/internal/view/detail.go)），不随翻页改变；摘要层用同一个 key（`TurnView.Key`），所以「行」和「该行的详情」能对上。
+- `model.Turn.ID` 保持「真实 ID」，合成 key 只在 `Turn.Key`。turn 视图按 `Key`、真实 `ID` 或去掉前缀的 id 都能查到，客户端不需要理解前缀。
 
 ## 4. 增量更新与帧合并
 
@@ -86,12 +89,13 @@ turn 边界之后，旧 live turn 冻结为 frozen，新 turn 接替 live。预�
 
 ## 6. 分页与懒加载
 
-- 分页单位从事件改为 turn：`ReadTurns(beforeTurnID, limit)`，服务端按 turn 边界取，保证一页至少有一个完整 turn。首屏固定加载最近若干个 turn 的摘要，live turn 的详情随首屏一起给。
-- `loading` 只在确实有请求在飞时为真，由请求的完成（成功、空页、错误、超时）清除，不由事件数推断。`feed.loaded` 改为 `(cursor, requestSeq)`。
-- `cached` 早退改为比较 revision：`page.Cached && page.Revision == feed.revision` 才返回；没有 revision 时禁止走这个分支。当前用 `len(page.Events) <= feed.loaded`（[conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L259)）会把「长度相同但内容更新」的页误判为旧页。
-- `hasEarlier` 由 turn 游标决定；空页也要推进游标并结束 loading，不能留下 `paging=true`。
-- 展开 frozen turn 时才请求 `ReadTurn(turnID)`。加载中显示固定高度的骨架行，不能让列表高度先塌再涨。
-- 布局帧不再承担分页状态机。当前 `pageAbove` 依赖「页后一帧」来确认读者位置（`settle` / `chain`，[conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L95)），页内没有新 turn 时没有新帧，状态就停住。改为请求完成即判定：拿到了非空页就继续，拿到空页或 `hasEarlier=false` 就停。
+- 分页落到实处的是「一次上翻至少覆盖若干 turn」：桌面连续读取事件页，直到新增内容覆盖 `firstConversationTurns`（8）个 turn 或历史读完（[conversation_feed.go](../app/desktop/internal/view/conversation_feed.go) 的 `readEarlierTurns`）。一页事件可能只属于一个长 turn，那样列表不增加可滚动的新行；读够多个 turn 就不会让一次上翻停住。代价是客户端多读 1–7 次小页，换来不依赖服务端新接口。
+- 服务端的 turn 语义由 `summary` / `turn` 视图承担：`Read` 接受 `view=summary`（返回 `turns`）和 `view=turn` + `turn_key`（返回单个 turn 的 blocks），游标仍是 `before` / `tail`。没有单独的 `ReadTurns(beforeTurnID)` 接口：游标本来就按事件推进，按 turn 对齐会在服务端多读一遍才能定位，客户端累积更便宜。
+- `loading` 只在初始窗口未到时为真，由首帧、空页、错误或超时清除；`paging` 由请求完成清除，空页也推进游标，不会留下永久 loading。
+- `cached` 早退按 revision 判断：`page.Cached && feed.revision != 0 && page.Revision == feed.revision` 才可能返回；没有 revision 时禁止走这个分支。
+- `hasEarlier` 由游标决定；游标不再前进（空页）时同时结束 `paging`。
+- 展开 frozen turn 时不再请求 `ReadTurn`：桌面首屏和翻页已经持有这些 turn 的完整 blocks。只有把渲染层改成「行只读摘要」之后，展开才需要请求 `turn` 视图并先显示固定高度的骨架行（P2）。
+- 布局帧承担 `settle` / `chain` 的衔接已经保留：读够多个 turn 后，绝大多数页会直接增加行，`chain` 只在「整页都属于已显示的 turn」时兜底一次。
 
 ## 7. 发送与队列
 
@@ -134,9 +138,9 @@ sending --超时且无法核实--> unknown
 
 | 阶段 | 内容 | 风险 |
 | --- | --- | --- |
-| P0 | 帧合并；只重建 live turn；TurnID 折叠 + 迟滞；cached 早退修复；`needsRead` 状态化；`Done` 后最终读；队列区位置固定；echo 状态机 | 低，纯客户端 |
-| P1 | 轮次摘要、按 turn 分页、`ReadTurn`、展开骨架 | 中，需要 daemon 投影 |
-| P2 | frozen turn 高度缓存持久化、跨窗口共享摘要、桌面协议并入 `streamproto` | 中 |
+| P0 | 帧合并；只重建 live turn；TurnID 折叠 + 迟滞；cached 早退修复；`needsRead` 状态化；`Done` 后最终读；队列区位置固定；echo 状态机；折叠规则收敛到共享 `turnview`、行 key 改用 `Turn.Key` | 低，纯客户端 |
+| P1（已完成） | `SessionView` / `TurnView` 摘要（`turnview`）、缺 MessageID 记录的 store-seq 稳定 key、按 turn 覆盖的翻页累积；daemon `Read` 与网关 `streamproto` 的 `summary` / `turn` 视图 | 中，需要 daemon 投影 |
+| P2 | 渲染层改用摘要行、展开时请求 `turn` 视图 + 骨架行、frozen turn 高度缓存持久化、桌面协议并入 `streamproto` | 中 |
 
 ## 11. 验收
 
