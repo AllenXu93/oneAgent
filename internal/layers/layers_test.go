@@ -102,13 +102,17 @@ func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {
 }
 
 // The driver and result contracts sit below the stores and orchestration.
+// turnview is one of those contracts: it projects engine events and prices,
+// and the store's transcript carries its folded rows.
 func TestLowerLayersImportNothingAbove(t *testing.T) {
 	allowed := map[string][]string{
 		"engine":         {},
 		"turnreview":     {},
 		"pullreview":     {},
+		"pricing":        {"engine"},
+		"turnview":       {"engine", "pricing"},
 		"turnresult":     {"turnreview"},
-		"store":          {"engine", "turnresult", "pullreview"},
+		"store":          {"engine", "turnresult", "pullreview", "turnview"},
 		"store/postgres": {"engine", "store", "turnresult"},
 		"store/local":    {"engine", "store", "turnresult"},
 	}

@@ -3,8 +3,10 @@
 package journalwatch
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,6 +42,23 @@ func TestSharedWatcherFansOutToEverySubscriber(t *testing.T) {
 	cancelFirst()
 	appendFile(t, journal)
 	expect("the remaining subscriber", second)
+}
+
+// A library does not print: failures go to the writer a host installs, and
+// disappear when no host does.
+func TestSetLogReceivesWatchFailures(t *testing.T) {
+	var log bytes.Buffer
+	SetLog(&log)
+	t.Cleanup(func() { SetLog(nil) })
+	missing := filepath.Join(t.TempDir(), "missing")
+	wake, cancel := Shared().Subscribe(missing, nil)
+	defer cancel()
+	if wake != nil {
+		t.Fatal("a missing directory was watched")
+	}
+	if !strings.Contains(log.String(), "journal watch:") {
+		t.Fatalf("failure was not logged: %q", log.String())
+	}
 }
 
 func appendFile(t *testing.T, path string) {

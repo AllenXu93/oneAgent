@@ -12,7 +12,6 @@ package journalwatch
 
 import (
 	"io"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -41,7 +40,7 @@ type Watcher struct {
 	watch *fsnotify.Watcher
 	subs  map[*subscriber]bool
 	refs  map[string]int
-	log   io.Writer
+	log   io.Writer // nil discards; SetLog replaces it
 }
 
 var (
@@ -55,7 +54,6 @@ func Shared() *Watcher {
 		w := &Watcher{
 			subs: map[*subscriber]bool{},
 			refs: map[string]int{},
-			log:  os.Stderr,
 		}
 		// Create the watcher before returning, so the first Subscribe can add
 		// its directory before the caller's next read; a notice between the
@@ -67,6 +65,16 @@ func Shared() *Watcher {
 		go w.run()
 	})
 	return shared
+}
+
+// SetLog routes the shared watcher's failures to w. The default discards
+// them: this is a library, and callers keep working from their fallback ticks.
+// A host that has a log, such as the daemon, sets it once before subscribing.
+func SetLog(w io.Writer) {
+	shared := Shared()
+	shared.mu.Lock()
+	shared.log = w
+	shared.mu.Unlock()
 }
 
 // Subscribe wakes the caller when a watched path under dir changes. A nil

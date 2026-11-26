@@ -24,6 +24,7 @@ import (
 	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
+	"github.com/AllenXu93/oneAgent/journalwatch"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -119,6 +120,8 @@ func Run(ctx context.Context, opts Options) error {
 	d.conversations = service
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
 	fleetService.bus = d.bus
+	// The journal watcher is process-wide; its failures belong in this log.
+	journalwatch.SetLog(d.log)
 	d.journals = newJournalWatch(d.bus, d.root, d.log)
 	fleetService.refresh = func(ctx context.Context) error {
 		before, _, _ := d.db.MachineInfo(ctx)
