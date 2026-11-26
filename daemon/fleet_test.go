@@ -752,8 +752,8 @@ func TestRowsWithoutWorkspaceArePlacedByTheirMachinesDirectory(t *testing.T) {
 	}
 }
 
-// Both usage reports group by project, so the merge must too: rows for different
-// projects in the same hour must not overwrite each other.
+// Both usage reports group by workspace, so the merge must too: rows for
+// different workspaces in the same hour must not overwrite each other.
 func TestUsageMergeKeepsProjectRowsApart(t *testing.T) {
 	hour := time.Date(2026, 11, 25, 3, 0, 0, 0, time.UTC)
 	remote := &fakeFleetRemote{usage: []store.UsageRow{
@@ -761,7 +761,7 @@ func TestUsageMergeKeepsProjectRowsApart(t *testing.T) {
 	}}
 	f, db := newTestFleet(t, remote)
 	ctx := t.Context()
-	commit := func(native, project string, input, output int64) {
+	commit := func(native, workspace string, input, output int64) {
 		t.Helper()
 		event := engine.Event{
 			Type: engine.TypeUsage, Time: hour.Add(10 * time.Minute),
@@ -770,14 +770,15 @@ func TestUsageMergeKeepsProjectRowsApart(t *testing.T) {
 		}
 		err := db.Commit(ctx, local.Key{Engine: "claude", NativeID: native}, local.Step{
 			Complete: true, Events: []store.Event{{Offset: 1, Event: event}},
-			Meta: engine.SessionMeta{CWD: "/repo", ProjectName: project},
+			Meta:      engine.SessionMeta{CWD: "/repo"},
+			Workspace: workspace,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	commit("n1", "a", 100, 10) // the row the gateway already reports
-	commit("n2", "b", 50, 5)   // a project the gateway has not seen yet
+	commit("n2", "b", 50, 5)   // a workspace the gateway has not seen yet
 
 	rows, err := f.Usage(ctx, store.UsageOptions{From: hour, To: hour.Add(time.Hour)})
 	if err != nil {
