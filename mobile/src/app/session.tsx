@@ -11,11 +11,12 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native'
 import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, RefreshCw, Square, Terminal } from 'lucide-react-native'
+import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, Pencil, RefreshCw, Square, Terminal, Wallet } from 'lucide-react-native'
 
 import { CompletionTurn } from '@/components/CompletionTurn'
 import { RemoteTerminal } from '@/components/RemoteTerminal'
@@ -38,6 +39,7 @@ import {
   type ModelInfo,
   type Ref,
   type Session,
+  type SessionCost,
   type Transcript,
   type TranscriptEvent,
   type TranscriptView,
@@ -46,13 +48,16 @@ import { useAuth } from '@/lib/auth'
 import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
 import { notificationScope } from '@/lib/completionDevice'
 import {
+  cacheHit,
   clock,
   effortLabel,
   isLive,
+  money,
   shortPath,
   statusLabel,
   statusTone,
   title,
+  tokenCount,
 } from '@/lib/format'
 import { applyTranscript } from '@/lib/stream'
 import { useConversationStream } from '@/lib/gatewayStream'
@@ -61,7 +66,8 @@ import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/
 import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
 import { type TurnResult } from '@/lib/results'
 import { useTheme } from '@/lib/theme'
-import { buildTurns, type Turn } from '@/lib/turns'
+import { loadTitles, renameSession } from '@/lib/titles'
+import { buildTurns, elapsedLabel, isLiveStatus, oneLine, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
 
 const conversationPageSize = 200
@@ -75,6 +81,12 @@ function throughOf(events: TranscriptEvent[], fallback?: string): string {
     if (Number.isFinite(ts) && ts > at) at = ts
   }
   return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : ''
+}
+
+/** activeStatus prefers either source that still says the turn is running. */
+function activeStatus(status: string, sessionStatus?: string): string {
+  if (isLiveStatus(status)) return status
+  return isLiveStatus(sessionStatus) ? (sessionStatus ?? '') : status
 }
 
 export default function SessionScreen() {
@@ -152,6 +164,14 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [machineInfo, setMachineInfo] = useState<MachineInfo | null>(null)
   const [sessionModel, setSessionModel] = useState('')
   const [sessionEffort, setSessionEffort] = useState('')
+  const [titles, setTitles] = useState<Record<string, string>>({})
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameText, setRenameText] = useState('')
+  // The price belongs to one session; storing its key keeps a slow answer for
+  // the previous conversation from showing under the new one's header.
+  const [cost, setCost] = useState<{ key: string; value: SessionCost | null } | null>(null)
+  const [costOpen, setCostOpen] = useState(false)
+  const costSeq = useRef(0)
   // A pick is a change for the next message, not the session's setting; it
   // clears once the message carries it. Keying it by session keeps one
   // conversation's pick from reaching another.
@@ -293,7 +313,9 @@ function ConversationScreen({ scope }: { scope: string }) {
           setEchoes((current) => settleEchoes(current, sessionKey, next.events))
           setQueued((current) => dropStarted(current, sessionKey, next.events))
           // Watching a live turn is reading it.
-          if (AppState.currentState === 'active') void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at), scope)
+          if (AppState.currentState === 'active') {
+            void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at), scope, { gateway, token, ref })
+          }
         }
         const status = message.status
         if (status) {
@@ -370,7 +392,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         setEchoes((old) => settleEchoes(old, sessionKey, tr.events))
         setQueued((old) => dropStarted(old, sessionKey, tr.events))
         if (AppState.currentState === 'active' && visibleTurns.current === viewport.current) {
-          void markRead(sessionKey, throughOf(tr.events, row.updated_at), scope)
+          void markRead(sessionKey, throughOf(tr.events, row.updated_at), scope, { gateway, token, ref })
         }
         setError('')
         streamSend({
@@ -467,11 +489,35 @@ function ConversationScreen({ scope }: { scope: string }) {
     return () => { active = false }
   }, [valid, gateway, token, ref.machine, signOut, scope])
 
+  useEffect(() => {
+    let live = true
+    void loadTitles().then((saved) => {
+      if (live) setTitles(saved)
+    })
+    return () => { live = false }
+  }, [sessionKey])
+
+  const loadCost = useCallback(() => {
+    if (!valid || !token) return
+    const mine = ++costSeq.current
+    // An older gateway has no priced endpoint; the conversation still works
+    // and the header simply carries no estimate.
+    void api.sessionCost(gateway, token, ref).then((next) => {
+      if (mine === costSeq.current) setCost({ key: sessionKey, value: next })
+    }).catch(() => {
+      if (mine === costSeq.current) setCost({ key: sessionKey, value: null })
+    })
+  }, [valid, gateway, token, ref, sessionKey])
+
   const live = {
     status: transcript?.status || session?.status || '',
     incomplete_reason: session?.incomplete_reason,
   }
-  const tone = statusTone(live)
+  // The transcript is the page's freshest source, but a phone that resumes
+  // while a turn is running may still hold the completed transcript until the
+  // next push. Either side saying "active" keeps the running state visible.
+  const liveStatus = activeStatus(live.status, session?.status)
+  const tone = statusTone({ ...live, status: liveStatus })
 
   // The transcript is read one turn at a time. A push leaves the earlier
   // turns' events untouched, and a memoized row compares by them, so only the
@@ -493,8 +539,17 @@ function ConversationScreen({ scope }: { scope: string }) {
       if (pending.call_id && shown.has(pending.call_id)) continue
       events.push(pending)
     }
-    return buildTurns(events, live.status)
-  }, [olderEvents, transcript, live.status, drafts, connected, focused])
+    return buildTurns(events, activeStatus(live.status, session?.status))
+  }, [olderEvents, transcript, live.status, session?.status, drafts, connected, focused])
+
+  useEffect(() => {
+    void loadCost()
+    if (!isLiveStatus(liveStatus)) return
+    // A running turn spends as it works; a slow poll keeps the header honest
+    // without fetching for every streamed delta.
+    const timer = setInterval(loadCost, 15000)
+    return () => clearInterval(timer)
+  }, [liveStatus, loadCost])
 
   // The catalog comes from the machine that runs the session. Its CLI also
   // says which efforts it accepts; a model's own list wins when it has one.
@@ -717,6 +772,13 @@ function ConversationScreen({ scope }: { scope: string }) {
     )
   }
 
+  async function saveTitle(name: string) {
+    if (!session) return
+    await renameSession(session, name)
+    setTitles(await loadTitles())
+    setRenameOpen(false)
+  }
+
   async function toggleArchive() {
     setMenuOpen(false)
     setSending(true)
@@ -750,12 +812,16 @@ function ConversationScreen({ scope }: { scope: string }) {
   if (!valid) return <Redirect href="/" />
   if (!token) return <Redirect href="/settings" />
 
-  const heading = session ? title(session) : (params.title ?? '会话')
+  const override = titles[sessionKey]
+  const sessionCost = cost?.key === sessionKey ? cost.value : null
+  const heading = override || (session ? title(session) : (params.title ?? '会话'))
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
   const readOnly = completionOnly(ref)
   const managed = !readOnly && !!session?.managed_id
-  const running = isLive(live)
+  const running = isLive({ ...live, status: liveStatus })
   const queuedItems = queued.session === sessionKey ? queued.items : []
+  const currentTurn = turns.length ? turns[turns.length - 1] : undefined
+  const liveTurn = running && currentTurn?.running ? currentTurn : undefined
 
   return (
     <View style={{ flex: 1, backgroundColor: c.canvas }}>
@@ -807,8 +873,21 @@ function ConversationScreen({ scope }: { scope: string }) {
         <View style={styles.statusRow}>
           <StatusDot tone={tone} c={c} />
           <Text style={[styles.statusText, { color: toneColor(c, tone) }]}>
-            {statusLabel(live)}
+            {statusLabel({ ...live, status: liveStatus })}
           </Text>
+          {sessionCost && sessionCost.calls > 0 ? (
+            <Pressable
+              onPress={() => setCostOpen(true)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="查看本轮会话费用"
+              style={({ pressed }) => [styles.costPill, { backgroundColor: pressed ? c.hover : c.sidebar }]}
+            >
+              <Text style={{ color: c.muted, fontSize: 11 }}>
+                {sessionCost.unpriced?.length ? `~${money(sessionCost.cost_usd)}` : money(sessionCost.cost_usd)}
+              </Text>
+            </Pressable>
+          ) : null}
           {session?.cwd ? (
             <Text style={[styles.cwd, { color: c.muted }]} numberOfLines={1}>
               {shortPath(session.cwd)}
@@ -828,6 +907,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             ]}
           />
         </View>
+        {liveTurn ? <LiveProgress turn={liveTurn} /> : null}
         {session && !readOnly ? <SessionAgents session={session} scope={scope} /> : null}
       </View>
 
@@ -983,7 +1063,29 @@ function ConversationScreen({ scope }: { scope: string }) {
       </KeyboardAvoidingView>
 
       <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)} title={heading}>
+        <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 4 }}>
         <SheetSection>
+          {!readOnly && session ? (
+            <MenuRow
+              label="重命名会话"
+              detail="只改这台手机上的显示名"
+              icon={<Pencil size={16} color={c.text} strokeWidth={1.7} />}
+              onPress={() => {
+                setMenuOpen(false)
+                setRenameText(heading)
+                setRenameOpen(true)
+              }}
+            />
+          ) : null}
+          <MenuRow
+            label="用量与费用"
+            detail={sessionCost ? `${sessionCost.calls} 次调用 · 缓存命中 ${cacheHit(sessionCost.cache_hit)}` : '还没有用量'}
+            icon={<Wallet size={16} color={c.text} strokeWidth={1.7} />}
+            onPress={() => {
+              setMenuOpen(false)
+              setCostOpen(true)
+            }}
+          />
           {managed && running ? (
             <MenuRow
               label="取消当前回合"
@@ -1048,9 +1150,91 @@ function ConversationScreen({ scope }: { scope: string }) {
             }}
           />
         </SheetSection>
+        </ScrollView>
       </Sheet>
 
       {terminalOpen && token && <RemoteTerminal gateway={gateway} token={token} session={ref} onClose={closeTerminal} />}
+
+      <Sheet visible={renameOpen} onClose={() => setRenameOpen(false)} title="重命名会话">
+        <View style={{ paddingHorizontal: 16, gap: 12 }}>
+          <TextInput
+            value={renameText}
+            onChangeText={setRenameText}
+            placeholder="会话标题"
+            placeholderTextColor={c.muted}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={() => void saveTitle(renameText)}
+            style={{
+              color: c.text, backgroundColor: c.sidebar, borderColor: c.border,
+              borderWidth: StyleSheet.hairlineWidth, borderRadius: 10,
+              paddingHorizontal: 12, paddingVertical: 11, fontSize: 15,
+            }}
+          />
+          <Pressable
+            onPress={() => void saveTitle(renameText)}
+            style={({ pressed }) => ({
+              backgroundColor: c.accent, borderRadius: 10, paddingVertical: 12,
+              alignItems: 'center', opacity: pressed ? 0.82 : 1,
+            })}
+          >
+            <Text style={{ color: c.accentText, fontSize: 15, fontWeight: '600' }}>保存</Text>
+          </Pressable>
+          {override ? (
+            <Pressable onPress={() => void saveTitle('')} style={{ alignItems: 'center', paddingVertical: 6 }}>
+              <Text style={{ color: c.muted, fontSize: 13 }}>恢复原标题</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </Sheet>
+
+      <Sheet visible={costOpen} onClose={() => setCostOpen(false)} title="用量与费用">
+        <ScrollView style={{ maxHeight: 480 }} contentContainerStyle={{ paddingBottom: 4 }}>
+          <SheetSection>
+            <View style={{ paddingHorizontal: 10, paddingVertical: 10, gap: 10 }}>
+              {sessionCost && sessionCost.calls > 0 ? (
+                <>
+                  <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+                    <Text style={{ color: c.text, fontSize: 26, fontWeight: '700' }}>
+                      {sessionCost.unpriced?.length ? `~${money(sessionCost.cost_usd)}` : money(sessionCost.cost_usd)}
+                    </Text>
+                    <Text style={{ color: c.muted, fontSize: 12 }}>{sessionCost.calls} 次调用</Text>
+                  </View>
+                  <View style={{ gap: 6 }}>
+                    <CostLine label="输入" value={tokenCount(sessionCost.input)} />
+                    <CostLine label="输出" value={tokenCount(sessionCost.output)} />
+                    <CostLine label="缓存读" value={tokenCount(sessionCost.cache_read)} />
+                    <CostLine label="缓存写" value={tokenCount(sessionCost.cache_write)} />
+                    <CostLine label="缓存命中" value={cacheHit(sessionCost.cache_hit)} />
+                  </View>
+                  {sessionCost.models.length ? (
+                    <View style={{ gap: 6, marginTop: 2 }}>
+                      <Text style={{ color: c.muted, fontSize: 11 }}>按模型</Text>
+                      {sessionCost.models.map((model) => (
+                        <View key={model.model} style={{ flexDirection: 'row', gap: 8 }}>
+                          <Text style={{ color: c.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                            {model.model}
+                          </Text>
+                          <Text style={{ color: c.muted, fontSize: 11 }}>
+                            {model.calls} 次 · {model.priced ? money(model.cost_usd) : '未定价'}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                  {sessionCost.unpriced?.length ? (
+                    <Text style={{ color: c.warning, fontSize: 11, lineHeight: 16 }}>
+                      价格表未收录 {sessionCost.unpriced.join('、')}，合计是下限。
+                    </Text>
+                  ) : null}
+                </>
+              ) : (
+                <Text style={{ color: c.muted, fontSize: 13 }}>这段对话还没有可计价的用量。</Text>
+              )}
+            </View>
+          </SheetSection>
+        </ScrollView>
+      </Sheet>
 
       <Sheet visible={picker === 'model'} onClose={() => setPicker(null)} title="选择模型">
         <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 4 }}>
@@ -1101,6 +1285,47 @@ function ConversationScreen({ scope }: { scope: string }) {
   )
 }
 
+// LiveProgress is the running turn's state in the fixed header, where it stays
+// visible however far the transcript is scrolled. The inline trace says the
+// same thing; this is the line a user can find without hunting.
+function LiveProgress({ turn }: { turn: Turn }) {
+  const { c } = useTheme()
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setTick((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const elapsed = elapsedLabel(turn.started, turn.finished, true)
+  let tool = ''
+  for (let i = turn.blocks.length - 1; i >= 0; i--) {
+    const block = turn.blocks[i]
+    if (block.kind === 'tool' && block.tool?.status === 'pending') {
+      const value = block.tool
+      tool = [value.summary, value.command, value.path, value.pattern, value.name]
+        .find((item) => item?.trim()) ?? ''
+      break
+    }
+  }
+  return (
+    <View style={[styles.liveBar, { backgroundColor: c.sidebar, borderTopColor: c.border }]}>
+      <ActivityIndicator size="small" color={c.warning} />
+      <Text style={[styles.liveText, { color: c.muted }]} numberOfLines={1}>
+        正在执行{elapsed ? ` · ${elapsed}` : ''}{tool ? ` · ${oneLine(tool, 48)}` : ''}
+      </Text>
+    </View>
+  )
+}
+
+function CostLine({ label, value }: { label: string; value: string }) {
+  const { c } = useTheme()
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      <Text style={{ color: c.muted, fontSize: 12.5, flex: 1 }}>{label}</Text>
+      <Text style={{ color: c.text, fontSize: 12.5 }}>{value}</Text>
+    </View>
+  )
+}
+
 const styles = StyleSheet.create({
   top: {
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -1145,6 +1370,23 @@ const styles = StyleSheet.create({
   cwd: {
     flex: 1,
     fontSize: 11,
+  },
+  costPill: {
+    borderRadius: 9,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  liveBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingVertical: 5,
+  },
+  liveText: {
+    flex: 1,
+    fontSize: 11.5,
   },
   listContent: {
     paddingHorizontal: 14,

@@ -239,6 +239,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("GET /v1/sessions", g.guard(false, g.list))
 	g.mux.Handle("GET /v1/sessions/{ref}", g.guard(false, g.get))
 	g.mux.Handle("GET /v1/sessions/{ref}/agents", g.guard(false, g.childAgents))
+	g.mux.Handle("GET /v1/sessions/{ref}/cost", g.guard(false, g.sessionCost))
 	g.mux.Handle("GET /v1/sessions/{ref}/events", g.guard(false, g.events))
 	g.mux.Handle("GET /v1/sessions/{ref}/queue", g.guard(true, g.queue))
 	g.mux.Handle("GET /v1/machines", g.guard(false, g.machines))
@@ -251,6 +252,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("PUT /v1/workspaces/{id}/rules", g.guard(true, g.editWorkspaceRules))
 	g.mux.Handle("POST /v1/workspaces/merge", g.guard(true, g.mergeWorkspaces))
 	g.mux.Handle("POST /v1/sessions", g.guard(true, g.create))
+	g.mux.Handle("POST /v1/sessions/read", g.guard(true, g.markReads))
 	g.mux.Handle("POST /v1/sessions/{ref}/turns/{turn}/actions/{action}", g.guard(true, g.replyAction))
 	g.mux.Handle("GET /v1/sessions/{ref}/terminal", g.guard(true, g.openTerminal))
 	g.mux.Handle("GET /v1/ingest/sessions/{ref}/terminal/{id}", g.guardIngest(g.ingestTerminal))
@@ -261,6 +263,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("POST /v1/sessions/{ref}/cancel", g.guard(true, g.cancel))
 	g.mux.Handle("POST /v1/sessions/{ref}/stop", g.guard(true, g.stop))
 	g.mux.Handle("POST /v1/sessions/{ref}/archive", g.guard(true, g.archive))
+	g.mux.Handle("POST /v1/sessions/{ref}/read", g.guard(true, g.markRead))
 	g.mux.Handle("POST /v1/ingest/heartbeat", g.guardIngest(g.ingestHeartbeat))
 	g.mux.Handle("GET /v1/ingest/stream", g.guardIngest(g.ingestLive))
 	g.mux.Handle("POST /v1/ingest/sessions", g.guardIngest(g.ingestBatch))
@@ -392,6 +395,21 @@ func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]st
 		}
 		rows, total = kept, len(kept)
 	}
+	// Read marks are shared state, not part of the row the machine uploaded.
+	// A store that does not keep them leaves each device its own.
+	if marker, ok := g.store.(store.ReadMarker); ok && len(rows) > 0 {
+		refs := make([]store.Ref, len(rows))
+		for i := range rows {
+			refs[i] = rows[i].Ref
+		}
+		if marks, err := marker.ReadMarks(ctx, refs); err == nil {
+			for i := range rows {
+				if at, found := marks[rows[i].Ref.String()]; found {
+					rows[i].ReadAt = at
+				}
+			}
+		}
+	}
 	return rows, total, nil
 }
 
@@ -493,7 +511,9 @@ func (g *Gateway) machines(w http.ResponseWriter, r *http.Request) error {
 }
 
 // usage reports token totals per hour across the machines this token can read.
-// Pricing happens in the client, which knows the model rates of the day.
+// Each row also carries the money those tokens cost, priced here so a phone
+// needs no copy of the rate table; the desktop still prices its own rows for
+// the aliases and filters that live only in its preferences.
 func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) error {
 	querier, ok := g.store.(store.UsageQuerier)
 	if !ok {
@@ -535,7 +555,12 @@ func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) error {
 		}
 		rows = kept
 	}
-	writeJSON(w, http.StatusOK, rows)
+	priced := make([]pricedUsage, len(rows))
+	for i, row := range rows {
+		cost, ok := priceUsage(row)
+		priced[i] = pricedUsage{UsageRow: row, CostUSD: cost, Priced: ok}
+	}
+	writeJSON(w, http.StatusOK, priced)
 	return nil
 }
 

@@ -402,6 +402,7 @@ func (f *Fleet) buildLocalRows(ctx context.Context) ([]store.Session, error) {
 	f.nameWorkspaces(rows)
 	f.correctActivity(ctx, rows)
 	f.followNativeAfterFailure(ctx, rows)
+	f.applyGatewayReadMarks(rows)
 	return rows, nil
 }
 

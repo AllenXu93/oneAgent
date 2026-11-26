@@ -22,6 +22,23 @@ export function tokenCount(n?: number): string {
   return `${(value / 1_000_000).toFixed(1)}M`
 }
 
+// money keeps an estimate honest: cents for ordinary spend, four digits for a
+// fraction of a cent, and a dash when the gateway could not price the model.
+export function money(usd?: number, priced = true): string {
+  if (!priced) return '未定价'
+  const value = usd ?? 0
+  if (!Number.isFinite(value) || value <= 0) return '$0'
+  if (value < 0.01) return `$${value.toFixed(4)}`
+  if (value < 100) return `$${value.toFixed(2)}`
+  return `$${Math.round(value)}`
+}
+
+export function cacheHit(ratio?: number): string {
+  const value = ratio ?? 0
+  if (!Number.isFinite(value) || value <= 0) return '—'
+  return `${(value * 100).toFixed(value >= 0.1 ? 0 : 1)}%`
+}
+
 export function relative(iso?: string): string {
   if (!iso) return ''
   const at = new Date(iso).getTime()

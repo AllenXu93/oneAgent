@@ -82,7 +82,7 @@ export function CompletionTurn({ target, gateway, token, scope }: {
           done = result.blocks.some(block => block.kind === 'assistant' || block.kind === 'error')
           if (AppState.currentState === 'active') {
             viewport.turns.add(turn_id)
-            void markRead(session, result.finished, scope)
+            void markRead(session, result.finished, scope, { gateway, token, ref })
           }
         }
       } catch (err) {

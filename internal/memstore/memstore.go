@@ -53,6 +53,7 @@ type Store struct {
 	mu              sync.Mutex
 	seen            map[string]time.Time
 	sessions        map[store.Ref]store.Session
+	reads           map[store.Ref]time.Time
 	machines        map[string]store.MachineInfo
 	events          []event
 	seenAt          map[position]bool
@@ -69,7 +70,7 @@ type Store struct {
 // New returns an empty store.
 func New() *Store {
 	return &Store{
-		seen: map[string]time.Time{}, sessions: map[store.Ref]store.Session{}, machines: map[string]store.MachineInfo{}, seenAt: map[position]bool{},
+		seen: map[string]time.Time{}, sessions: map[store.Ref]store.Session{}, reads: map[store.Ref]time.Time{}, machines: map[string]store.MachineInfo{}, seenAt: map[position]bool{},
 		groups: map[string]*workspaceGroup{}, keyGroup: map[string]string{},
 		resultImages: map[resultImageKey]store.TurnImage{}, resultSummaries: map[resultImageKey]turnresult.Reply{}, resultUploads: map[resultUploadKey]resultUpload{}, requests: map[string]int64{},
 	}
@@ -367,6 +368,27 @@ func (s *Store) GetSession(_ context.Context, ref store.Ref) (store.Session, err
 		return row, fmt.Errorf("no session %s", ref)
 	}
 	return withStatus(row), nil
+}
+
+func (s *Store) ReadMarks(_ context.Context, refs []store.Ref) (map[string]time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]time.Time, len(refs))
+	for _, ref := range refs {
+		if at, ok := s.reads[ref]; ok {
+			out[ref.String()] = at
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) MarkRead(_ context.Context, ref store.Ref, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at.After(s.reads[ref]) {
+		s.reads[ref] = at
+	}
+	return nil
 }
 
 func (s *Store) EventCursorExists(_ context.Context, ref store.Ref, cursor int64) (bool, error) {

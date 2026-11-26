@@ -59,6 +59,12 @@ type daemonAPI interface {
 	Close()
 }
 
+// readSharer is the daemon client part that shares read marks with the gateway.
+// A test substitute that only lists rows does not implement it.
+type readSharer interface {
+	MarkRead(ctx context.Context, marks map[string]time.Time) error
+}
+
 // Sessions reads local transcripts from the daemon and remote archives through
 // that same daemon. It keeps only the window's own preferences.
 type Sessions struct {
@@ -70,9 +76,12 @@ type Sessions struct {
 	status string
 
 	// prefs keeps the desktop's own choices: pinned rows, titles for
-	// collected sessions, and the rows put away in this window.
-	prefsMu sync.RWMutex
-	prefs   uiPrefs
+	// collected sessions, and the rows put away in this window. sharedRead
+	// remembers which of those read marks the gateway already has, so each
+	// mark is sent once.
+	prefsMu    sync.RWMutex
+	prefs      uiPrefs
+	sharedRead map[string]time.Time
 
 	// The daemon pushes this machine's rows and the gateway's as two feeds.
 	// The window composes them here, because which machines it shows and how
@@ -153,6 +162,7 @@ func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
 	}
 	out := make([]model.Session, 0, len(list.Rows))
 	routes := make(map[string]route, len(list.Rows))
+	s.mergeReadAt(list.Rows)
 	for _, item := range list.Rows {
 		view, r := mapRow(item.Session, s.cfg.Machine)
 		view.Key = item.Key
@@ -596,10 +606,55 @@ func (s *Sessions) applyPrefs(view *model.Session) {
 	view.Unread = !view.Active && (!seen || view.Updated.After(readAt.Add(readSlack)))
 }
 
+// mergeReadAt folds the gateway's read marks into the window's own, and sends
+// back every mark newer than the gateway's. That makes a session read on the
+// phone read here, and one read here before the gateway kept marks read there.
+func (s *Sessions) mergeReadAt(rows []daemon.FleetRow) {
+	s.prefsMu.Lock()
+	if s.prefs.ReadAt == nil {
+		s.prefs.ReadAt = map[string]time.Time{}
+	}
+	if s.sharedRead == nil {
+		s.sharedRead = map[string]time.Time{}
+	}
+	changed := false
+	outbound := map[string]time.Time{}
+	for _, item := range rows {
+		local := s.prefs.ReadAt[item.Key]
+		if item.ReadAt.After(local) {
+			s.prefs.ReadAt[item.Key] = item.ReadAt
+			local = item.ReadAt
+			changed = true
+		}
+		if local.IsZero() || !local.After(item.ReadAt) || !local.After(s.sharedRead[item.Key]) {
+			continue
+		}
+		outbound[item.Key] = local
+		s.sharedRead[item.Key] = local
+	}
+	if changed {
+		_ = savePrefs(s.prefs)
+	}
+	s.prefsMu.Unlock()
+	s.shareReadMarks(outbound)
+}
+
+// shareReadMarks sends marks through the daemon without holding a list back:
+// the gateway may be slow, and the window already shows the rows as read.
+func (s *Sessions) shareReadMarks(marks map[string]time.Time) {
+	if len(marks) == 0 {
+		return
+	}
+	sharer, ok := s.conversations.(readSharer)
+	if !ok {
+		return
+	}
+	go func() { _ = sharer.MarkRead(context.Background(), marks) }()
+}
+
 // MarkRead persists the newest read timestamp for each session key.
 func (s *Sessions) MarkRead(_ context.Context, marks map[string]time.Time) error {
 	s.prefsMu.Lock()
-	defer s.prefsMu.Unlock()
 	if s.prefs.ReadAt == nil {
 		s.prefs.ReadAt = map[string]time.Time{}
 	}
@@ -611,9 +666,26 @@ func (s *Sessions) MarkRead(_ context.Context, marks map[string]time.Time) error
 		}
 	}
 	if !changed {
+		s.prefsMu.Unlock()
 		return nil
 	}
-	return savePrefs(s.prefs)
+	err := savePrefs(s.prefs)
+	shared := make(map[string]time.Time, len(marks))
+	if s.sharedRead == nil {
+		s.sharedRead = map[string]time.Time{}
+	}
+	for key := range marks {
+		if at := s.prefs.ReadAt[key]; !at.IsZero() && at.After(s.sharedRead[key]) {
+			shared[key] = at
+			s.sharedRead[key] = at
+		}
+	}
+	s.prefsMu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.shareReadMarks(shared)
+	return nil
 }
 
 // Theme is the palette chosen in the window.

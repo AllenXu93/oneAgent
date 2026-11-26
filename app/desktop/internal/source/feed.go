@@ -128,6 +128,13 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.Flee
 func (s *Sessions) compose(ctx context.Context, local, remote map[string]daemon.FleetRow, status, errText string, changed []string, full bool) SessionsUpdate {
 	out := make([]model.Session, 0, len(local)+len(remote))
 	routes := make(map[string]route, len(local)+len(remote))
+	merged := make([]daemon.FleetRow, 0, len(local)+len(remote))
+	for _, rows := range []map[string]daemon.FleetRow{remote, local} {
+		for _, item := range rows {
+			merged = append(merged, item)
+		}
+	}
+	s.mergeReadAt(merged)
 	for _, rows := range []map[string]daemon.FleetRow{remote, local} {
 		for _, item := range rows {
 			view, r := mapRow(item.Session, s.cfg.Machine)

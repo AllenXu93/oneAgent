@@ -1,4 +1,4 @@
-import { refOf, type Session } from './api'
+import { api, refOf, type Ref, type Session } from './api'
 import { isLive } from './format'
 import { readJSON, writeJSON } from './storage'
 
@@ -74,8 +74,18 @@ export function initializeRead(sessions: Session[], now: number): Promise<ReadSt
   return writing.then(() => initialized)
 }
 
-/** markRead records that a session was on screen up to at. */
-export function markRead(sessionKey: string, at?: string, scope?: string): Promise<void> {
+/** ReadShare is the gateway that should learn a read mark too. */
+export interface ReadShare {
+  gateway: string
+  token: string
+  ref: Ref
+}
+
+/**
+ * markRead records that a session was on screen up to at. With share, the mark
+ * also goes to the gateway, so the desktop and other phones drop the dot.
+ */
+export function markRead(sessionKey: string, at?: string, scope?: string, share?: ReadShare): Promise<void> {
   const when = parse(at)
   if (!sessionKey || !when) return writing
   writing = writing
@@ -97,6 +107,9 @@ export function markRead(sessionKey: string, at?: string, scope?: string): Promi
       }
       cache = next
       await writeJSON(key, next)
+      // Sharing is best effort: an old gateway or a dead link leaves the
+      // phone's own mark in charge.
+      if (share) void api.markRead(share.gateway, share.token, share.ref, stamp).catch(() => {})
     })
     .catch(() => {})
   return writing
@@ -112,7 +125,12 @@ export function unreadSessions(sessions: Session[], state: ReadState | null): Se
     if (session.archived || isLive(session)) continue
     const updated = parse(session.updated_at)
     if (!updated) continue
-    const readAt = parse(state.at[refOf(session)] ?? state.since)
+    // The gateway's mark covers every device signed in to it; the phone's own
+    // mark covers what it read before the gateway kept marks.
+    const readAt = Math.max(
+      parse(state.at[refOf(session)] ?? state.since),
+      parse(session.read_at),
+    )
     if (updated > readAt + slack) out.add(refOf(session))
   }
   return out

@@ -81,7 +81,7 @@ export const SessionRow = memo(function SessionRow({
           />
           <Text style={[styles.childCount, { color: c.muted }]}>{childCount}</Text>
         </Pressable>
-      ) : <View style={styles.disclosure} />}
+      ) : <View style={styles.spacer} />}
       <Pressable
         {...press}
         onPress={() => onPress(session)}
@@ -154,6 +154,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
+  },
+  // A row without child agents still leaves the disclosure's width. Eighteen
+  // points is exactly what puts its title under the parent directory's name:
+  // directory name = 16 + 12·depth + 14 + 6 + 14 + 6, and a session one level
+  // deeper starts at 8 + 12·(depth+1) + 18, both 56 + 12·depth.
+  spacer: {
+    width: 18,
+    minHeight: 44,
   },
   childCount: {
     fontSize: 10,

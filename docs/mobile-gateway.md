@@ -55,6 +55,7 @@ oneagent serve ──────► Postgres
 | `GET /healthz` | 存活与模式 | 无 |
 | `GET /v1/sessions` | 列表，支持 `machine/engine/cwd/workspace/workspace_id/active/managed/archived/limit`；`limit=0` 表示全部 | read |
 | `GET /v1/sessions/{ref}` | 单会话 | read |
+| `GET /v1/sessions/{ref}/cost` | 该会话按网关注价表汇总的调用、token、缓存命中与费用 | read |
 | `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标；`all=true` 忽略默认的 200 条上限 | read |
 | `POST /v1/sessions/{ref}/turns/{turn_id}/result` | 读取轮次摘要、分页改动、单文件补丁或已发布产物 | read |
 | `GET /v1/sessions/{ref}/attachments/{id}` | 查看一条消息中的图片，支持 `thumbnail=true` | read |
@@ -67,6 +68,8 @@ oneagent serve ──────► Postgres
 | `POST /v1/sessions/{ref}/cancel` | 取消当前轮 | control |
 | `POST /v1/sessions/{ref}/stop` | 停止会话 | control |
 | `POST /v1/sessions/{ref}/archive` | 归档/取消归档 | control |
+| `POST /v1/sessions/{ref}/read` | 上报已读时间 `{"at": "..."}`；列表的 `read_at` 由它更新 | control |
+| `POST /v1/sessions/read` | 批量上报 `{"marks": {"machine:engine:native_id": "..."}}`，桌面经 daemon 使用 | control |
 | `POST /v1/ingest/heartbeat` | daemon 心跳 | ingest |
 | `POST /v1/ingest/sessions` | 上传会话行和一批事件 | ingest |
 | `POST /v1/ingest/sessions/delete` | 删除已消失的会话 | ingest |
@@ -113,7 +116,7 @@ macbook = { secret = "...", ingest = true, machine = "macbook" }
 - `Idempotency-Key`：弱网重试可能重复发送，Phase 1 再补。
 - SSE/WebSocket：Phase 0 用轮询 `events?after=`；Phase 1 加增量变更流。
 - 多用户、设备配对、OIDC：Phase 0 是静态 token。
-- 已读/置顶同步：仍在桌面端本地，Phase 2 上移服务端。
+- 已读状态按会话存在网关（`session_reads`），同一网关下的设备共享；按用户隔离和置顶同步仍留到 Phase 2。
 
 ### 3.3 手机界面：PWA
 
@@ -181,7 +184,7 @@ Phase 1 之后：
 
 1. **变更流**：给 `sessions` 增加统一 `changes(seq bigserial, ...)`，或给会话行加 `seq`，让手机保存 `last_seq` 后增量拉取；不要依赖 `updated_at` 比较。
 2. **客户端缓存**：手机本地保存会话行 + 事件游标，断线重连按游标补齐后再渲染。
-3. **每用户状态**：`read_at`、置顶、草稿上移到服务端，按 `(user, session)` 存储。
+3. **每用户状态**：`read_at` 已上移到网关（一张 `session_reads` 表，同一网关的设备共享，尚无用户维度）；置顶、草稿仍需按 `(user, session)` 存储。
 4. **附件**：`POST /v1/uploads` + 对象存储，`store.Command` 携带附件 ID 和签名 URL，daemon 执行前落盘，跑完清理；命令版本升到 4。
 5. **幂等键**：`store.Command.IdempotencyKey` + `commands` 表唯一索引。
 

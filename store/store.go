@@ -190,6 +190,10 @@ type Session struct {
 	// Labels are the host's own metadata on a managed session, such as its agent ID and
 	// the session's purpose. Collected sessions have none.
 	Labels map[string]string `json:"labels,omitempty"`
+	// ReadAt is when a device last had the session on screen, when the backend
+	// shares read marks. Zero means never read, or a backend that keeps read
+	// state on each device.
+	ReadAt time.Time `json:"read_at,omitzero"`
 }
 
 // ApplyManagedStatus combines a managed attempt with the native conversation.
@@ -441,6 +445,17 @@ type MachineStatus struct {
 	Machine  string    `json:"machine"`
 	LastSeen time.Time `json:"last_seen"`
 	Online   bool      `json:"online"`
+}
+
+// ReadMarker is optional for a Store: read marks shared by the devices that open
+// sessions. Without it, each device keeps its own read state.
+type ReadMarker interface {
+	// ReadMarks returns the last read time of each requested session, keyed by
+	// Ref.String(). Sessions never read are left out.
+	ReadMarks(ctx context.Context, refs []Ref) (map[string]time.Time, error)
+	// MarkRead records that ref was read at at. An older mark does not replace
+	// a newer one.
+	MarkRead(ctx context.Context, ref Ref, at time.Time) error
 }
 
 // MachineLister is optional for a Store: a backend that remembers every machine

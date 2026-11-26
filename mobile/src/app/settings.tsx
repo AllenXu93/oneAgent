@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
+  Alert,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronRight, Eye, EyeOff, LogOut, X } from 'lucide-react-native'
 
 import { supportsSystem, useNotificationSettings } from '@/components/CompletionNotifications'
+import { sendTestNotification } from '@/lib/completionDevice'
 import { Sheet } from '@/components/Sheet'
 import {
   ApiError,
@@ -29,7 +32,7 @@ import { useAuth } from '@/lib/auth'
 import { deleteCache, readCache, writeCache } from '@/lib/cache'
 import { useGatewayFeed } from '@/lib/gatewayStream'
 import { normalizeGateway } from '@/lib/config'
-import { relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
+import { cacheHit, money, relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { workspaceIndex } from '@/lib/tree'
 
@@ -285,6 +288,14 @@ export default function SettingsScreen() {
   )
 }
 
+async function testNotification() {
+  try {
+    Alert.alert('通知测试', await sendTestNotification())
+  } catch (caught) {
+    Alert.alert('通知测试失败', errorMessage(caught))
+  }
+}
+
 function SignedIn({
   gateway,
   token,
@@ -327,19 +338,23 @@ function SignedIn({
         </Text>
       </View>
 
-      <Section title="通用">
+      {scope ? <FleetPanels key={scope} gateway={gateway} token={token} /> : null}
+
+      <Section title="通知">
         <Row label="系统通知" value={notifications.prefs.enabled ? notifications.status : '关闭'}
           onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
-        <Row label="预览会话标题" value={notifications.prefs.preview ? '已开启' : '关闭'}
+        <Row label="预览会话标题" value={notifications.prefs.preview ? '会话标题可见' : '只显示状态'}
           onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
+        <Row label="发送测试通知" value="验证系统权限" onPress={() => void testNotification()} />
+        {supportsSystem && notifications.status === '系统权限未开启' ? (
+          <Row label="打开系统设置" value="允许通知" onPress={() => void Linking.openSettings()} />
+        ) : null}
       </Section>
 
       <Section title="连接">
         <Row label="网关地址" value={gateway} onPress={() => onEdit('gateway')} />
         <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
       </Section>
-
-      {scope ? <FleetPanels key={scope} gateway={gateway} token={token} /> : null}
 
       <Section title="自动化">
         <Row label="定时任务" value="" onPress={() => router.push('/workflows')} />
@@ -388,7 +403,6 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
   const [error, setError] = useState('')
   const [machines, setMachines] = useState<MachineStatus[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
-  const [usage, setUsage] = useState<UsageRow[]>([])
   const [agents, setAgents] = useState<
     { machine: string; info?: MachineInfo; error?: string }[]
   >([])
@@ -446,10 +460,6 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
     void api.list(gateway, token, 500).then(data => {
       if (alive) setSessions(data.sessions)
     }).catch(() => {})
-    const from = new Date(Date.now() - 30 * 86_400_000)
-    void api.usage(gateway, token, from).then(rows => {
-      if (alive) setUsage(rows)
-    }).catch(() => {})
     return () => { alive = false }
   }, [scope, gateway, token])
 
@@ -503,43 +513,6 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
     return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
   }, [visibleSessions, workspaceGroups])
 
-  const models = useMemo(() => {
-    const groups = new Map<
-      string,
-      { model: string; machine: string; calls: number; input: number; output: number; cache: number }
-    >()
-    for (const row of usage) {
-      const machine = row.machine ?? ''
-      const key = `${row.model}\u0000${machine}`
-      let group = groups.get(key)
-      if (!group) {
-        group = { model: row.model, machine, calls: 0, input: 0, output: 0, cache: 0 }
-        groups.set(key, group)
-      }
-      group.calls += row.calls ?? 0
-      group.input += row.input ?? 0
-      group.output += row.output ?? 0
-      group.cache += (row.cache_read ?? 0) + (row.cache_write ?? 0)
-    }
-    return [...groups.values()].sort(
-      (a, b) => b.input + b.output - (a.input + a.output),
-    )
-  }, [usage])
-
-  const total = useMemo(
-    () =>
-      models.reduce(
-        (sum, row) => ({
-          calls: sum.calls + row.calls,
-          input: sum.input + row.input,
-          output: sum.output + row.output,
-          cache: sum.cache + row.cache,
-        }),
-        { calls: 0, input: 0, output: 0, cache: 0 },
-      ),
-    [models],
-  )
-
   if (loading && machines.length === 0) {
     return <ActivityIndicator style={{ marginVertical: 24 }} color={c.muted} />
   }
@@ -548,15 +521,17 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
     <>
       {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
 
-      <Section title="机器">
+      <UsagePanel gateway={gateway} token={token} />
+
+      <Section title={`设备 · ${machines.filter((machine) => machine.online).length}/${machines.length} 在线`}>
         {machines.length === 0 ? (
           <Row label="还没有机器" value="" />
         ) : (
           machines.map((machine) => (
             <Row
               key={machine.machine}
-              label={machine.machine}
-              value={`${machine.online ? '在线' : '离线'} · ${
+              label={`${machine.online ? '● ' : '○ '}${machine.machine}`}
+              value={`${
                 visibleSessions.filter((session) => session.machine === machine.machine).length
               } 个会话 · ${relative(machine.last_seen)}`}
             />
@@ -620,30 +595,154 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
         </Section>
       ))}
 
-      <Section title="用量 · 近 30 天">
-        {models.length === 0 ? (
-          <Row label="还没有用量" value="" />
+    </>
+  )
+}
+
+const usageSpans = [
+  { days: 1, label: '今天' },
+  { days: 7, label: '近 7 天' },
+  { days: 30, label: '近 30 天' },
+]
+
+// UsagePanel is the page's first card: what the machines spent, priced by the
+// gateway. It opens on the week — long enough to be a trend, short enough that
+// today's work still dominates the number.
+function UsagePanel({ gateway, token }: { gateway: string; token: string }) {
+  const { c } = useTheme()
+  const [days, setDays] = useState(7)
+  const [rows, setRows] = useState<UsageRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    const from = new Date()
+    from.setHours(0, 0, 0, 0)
+    from.setDate(from.getDate() - days + 1)
+    void api.usage(gateway, token, from).then((next) => {
+      if (!alive) return
+      setRows(next)
+      setError('')
+    }).catch((caught) => {
+      if (!alive) return
+      if (caught instanceof ApiError && caught.status === 401) return
+      setError(errorMessage(caught))
+    }).finally(() => {
+      if (alive) setLoading(false)
+    })
+    return () => { alive = false }
+  }, [gateway, token, days])
+
+  const summary = useMemo(() => {
+    const models = new Map<
+      string,
+      { model: string; calls: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }
+    >()
+    let calls = 0, input = 0, output = 0, cacheRead = 0, cacheWrite = 0, cost = 0
+    let priced = false, partial = false
+    for (const row of rows) {
+      const rowCost = row.cost_usd ?? 0
+      if (row.priced) priced = true
+      else partial = true
+      calls += row.calls ?? 0
+      input += row.input ?? 0
+      output += row.output ?? 0
+      cacheRead += row.cache_read ?? 0
+      cacheWrite += row.cache_write ?? 0
+      cost += rowCost
+      let model = models.get(row.model)
+      if (!model) {
+        model = { model: row.model, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
+        models.set(row.model, model)
+      }
+      model.calls += row.calls ?? 0
+      model.input += row.input ?? 0
+      model.output += row.output ?? 0
+      model.cacheRead += row.cache_read ?? 0
+      model.cacheWrite += row.cache_write ?? 0
+      model.cost += rowCost
+    }
+    const list = [...models.values()].sort((a, b) =>
+      b.cost - a.cost || (b.input + b.output) - (a.input + a.output))
+    const prompt = input + cacheRead + cacheWrite
+    return {
+      calls, input, output, cacheRead, cacheWrite, cost, priced, partial, list,
+      hit: prompt ? cacheRead / prompt : 0,
+    }
+  }, [rows])
+
+  const label = usageSpans.find((span) => span.days === days)?.label ?? ''
+  return (
+    <Section title="用量">
+      <View style={{ padding: 12, gap: 10 }}>
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          {usageSpans.map((span) => (
+            <Pressable
+              key={span.days}
+              onPress={() => {
+                if (span.days === days) return
+                setDays(span.days)
+                setLoading(true)
+              }}
+              style={({ pressed }) => ({
+                paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8,
+                backgroundColor: span.days === days ? c.accent : c.sidebar,
+                opacity: pressed ? 0.75 : 1,
+              })}
+            >
+              <Text style={{ color: span.days === days ? c.accentText : c.muted, fontSize: 12 }}>
+                {span.label}
+              </Text>
+            </Pressable>
+          ))}
+          {loading ? <ActivityIndicator size="small" color={c.muted} style={{ marginLeft: 4 }} /> : null}
+        </View>
+
+        {error && !rows.length ? (
+          <Text style={[styles.error, { color: c.danger }]}>{error}</Text>
+        ) : summary.calls === 0 && !loading ? (
+          <Text style={{ color: c.muted, fontSize: 13 }}>{label}还没有用量</Text>
         ) : (
           <>
-            <Row
-              label="合计"
-              value={`${total.calls} 次 · ${tokenCount(total.input)} in / ${tokenCount(
-                total.output,
-              )} out`}
-            />
-            {models.map((row) => (
-              <Row
-                key={`${row.model}:${row.machine}`}
-                label={row.model}
-                value={`${row.machine || '未知机器'} · ${row.calls} 次 · ${tokenCount(
-                  row.input,
-                )}/${tokenCount(row.output)}/${tokenCount(row.cache)}`}
-              />
-            ))}
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
+              <Text style={{ color: c.text, fontSize: 30, fontWeight: '700' }}>
+                {summary.priced ? (summary.partial ? `~${money(summary.cost)}` : money(summary.cost)) : '—'}
+              </Text>
+              <Text style={{ color: c.muted, fontSize: 12 }}>
+                {summary.calls} 次调用 · 缓存命中 {cacheHit(summary.hit)}
+              </Text>
+            </View>
+            <Text style={{ color: c.muted, fontSize: 12 }}>
+              输入 {tokenCount(summary.input)} · 输出 {tokenCount(summary.output)} ·
+              缓存读 {tokenCount(summary.cacheRead)} · 写 {tokenCount(summary.cacheWrite)}
+            </Text>
+            {summary.list.length ? (
+              <View style={{ gap: 7, marginTop: 2 }}>
+                {summary.list.slice(0, 5).map((model) => (
+                  <View key={model.model} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <Text style={{ color: c.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                      {model.model}
+                    </Text>
+                    <Text style={{ color: c.muted, fontSize: 11.5 }}>
+                      {model.calls} 次
+                    </Text>
+                    <Text style={{ color: c.text, fontSize: 12, minWidth: 54, textAlign: 'right' }}>
+                      {summary.priced ? money(model.cost) : tokenCount(model.input + model.output)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {!summary.priced && summary.calls > 0 ? (
+              <Text style={{ color: c.muted, fontSize: 11 }}>
+                网关未上报价格，显示的是 token 用量。
+              </Text>
+            ) : null}
           </>
         )}
-      </Section>
-    </>
+      </View>
+    </Section>
   )
 }
 

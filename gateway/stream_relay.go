@@ -73,6 +73,10 @@ func (g *Gateway) streamNotice(notice store.StreamNotice) {
 		g.hub.publish(store.Ref{}, streamTranscript|streamRevised|streamResults|streamDrafts|streamListChanged)
 	case "demand":
 		g.live.wakePublishers(notice.Key)
+	case "read":
+		// A read mark changes no session row, but it is part of every row the
+		// list reports, so subscribers read the list again.
+		g.hub.publish(store.Ref{}, streamListChanged)
 	default:
 		ref, err := store.ParseRef(notice.Key)
 		if err != nil || !g.machineAllowed(ref.Machine) {

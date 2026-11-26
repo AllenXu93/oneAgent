@@ -481,6 +481,31 @@ func (a *App) settingsGeneral(c *ui.Context) {
 			a.setNotificationsEnabled(enabled)
 		}
 	})
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		if ui.Button(c, "发送测试通知").Clicked() {
+			// The first notification may wait on the system's permission prompt,
+			// so it runs off the frame that asked for it.
+			go func() {
+				err := mygo.NewNotification(mygo.NotificationOptions{
+					Title: "oneAgent · 测试通知",
+					Body:  "系统通知已开启，任务完成和失败会在这里提醒你。",
+				}).ShowContext(context.Background())
+				if err == nil {
+					return
+				}
+				// A denied permission is otherwise invisible: the banner simply
+				// never appears. Surface it in the window's status line.
+				a.onMain(func() {
+					a.uiErr = "系统通知发送失败: " + err.Error()
+					if a.win != nil {
+						a.win.Invalidate()
+					}
+				})
+			}()
+		}
+		ui.Text(c, "会立即弹出一条通知；在系统设置里确认 oneAgent 的通知权限。").
+			FontSize(10.5).TextColor(t.TextMuted)
+	})
 }
 
 func (a *App) settingsWorkspaces(c *ui.Context) {

@@ -77,9 +77,16 @@ func (a *App) startCompletions(win *mygo.Window) {
 			a.receiveCompletions(items, foreground, func(opts mygo.NotificationOptions) {
 				// On first use the OS may wait for a permission decision.
 				go func() {
-					if err := mygo.NewNotification(opts).ShowContext(ctx); err != nil && ctx.Err() == nil {
-						log.Printf("桌面完成提醒: %v", err)
+					err := mygo.NewNotification(opts).ShowContext(ctx)
+					if err == nil || ctx.Err() != nil {
+						return
 					}
+					log.Printf("桌面完成提醒: %v", err)
+					// A denied permission is otherwise invisible: the banner simply
+					// never appears. Surface it once in the window's status line.
+					a.onMain(func() {
+						a.uiErr = "系统通知发送失败: " + err.Error()
+					})
 				}()
 			})
 		})

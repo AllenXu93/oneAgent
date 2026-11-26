@@ -147,6 +147,15 @@ CREATE TABLE IF NOT EXISTS commands (
 	error       text NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS commands_pending ON commands (machine, id) WHERE claimed_at IS NULL;
+-- Read marks belong to a session, not a device: every device signed in to this
+-- gateway shows the same dot. A personal gateway has one reader.
+CREATE TABLE IF NOT EXISTS session_reads (
+	machine   text NOT NULL,
+	engine    text NOT NULL,
+	native_id text NOT NULL,
+	read_at   timestamptz NOT NULL,
+	PRIMARY KEY (machine, engine, native_id)
+);
 `
 
 // Store is a connection pool. It reconnects by itself after a network failure.

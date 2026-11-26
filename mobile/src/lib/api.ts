@@ -35,6 +35,8 @@ export interface Session extends Ref {
   owner?: string
   archived?: boolean
   labels?: Record<string, string>
+  /** When another device last read this session, when the gateway shares marks. */
+  read_at?: string
 }
 
 export interface Usage {
@@ -170,6 +172,34 @@ export interface UsageRow {
   cache_read: number
   cache_write: number
   long_context?: boolean
+  /** Gateway estimate in USD; absent from gateways that only report tokens. */
+  cost_usd?: number
+  priced?: boolean
+}
+
+export interface CostModel {
+  model: string
+  calls: number
+  input: number
+  output: number
+  cache_read: number
+  cache_write: number
+  cost_usd: number
+  priced: boolean
+}
+
+/** SessionCost is priced by the gateway, so the phone needs no rate table. */
+export interface SessionCost {
+  cost_usd: number
+  calls: number
+  input: number
+  output: number
+  cache_read: number
+  cache_write: number
+  /** Cache reads over every prompt token, 0 when there were none. */
+  cache_hit: number
+  unpriced?: string[]
+  models: CostModel[]
 }
 
 // RunResult is what a cross-machine create leaves behind: the session the
@@ -359,6 +389,18 @@ export const api = {
 
   agents(gateway: string, token: string, ref: Ref): Promise<Session[]> {
     return request<Session[]>(gateway, token, sessionPath(ref) + '/agents')
+  },
+
+  sessionCost(gateway: string, token: string, ref: Ref): Promise<SessionCost> {
+    return request<SessionCost>(gateway, token, sessionPath(ref) + '/cost')
+  },
+
+  /** markRead shares the phone's read mark so other devices drop the dot. */
+  markRead(gateway: string, token: string, ref: Ref, at?: string): Promise<{ read_at: string }> {
+    return request<{ read_at: string }>(gateway, token, sessionPath(ref) + '/read', {
+      method: 'POST',
+      body: JSON.stringify(at ? { at } : {}),
+    }, 10_000)
   },
 
   events(

@@ -125,6 +125,16 @@ func (c *Client) List(ctx context.Context, q store.SessionQuery) ([]store.Sessio
 	return out.Sessions, out.Total, nil
 }
 
+// MarkReads shares read marks with the gateway, keyed by store.Ref.String(), so
+// this account's other devices stop showing those sessions unread. An older
+// mark does not replace a newer one.
+func (c *Client) MarkReads(ctx context.Context, marks map[string]time.Time) error {
+	if len(marks) == 0 {
+		return nil
+	}
+	return c.do(ctx, http.MethodPost, "/v1/sessions/read", map[string]any{"marks": marks}, nil)
+}
+
 // Machines lists every machine the gateway's database has heard from, most
 // recently seen first.
 func (c *Client) Machines(ctx context.Context) ([]store.MachineStatus, error) {

@@ -1,8 +1,9 @@
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { router, useRootNavigationState } from 'expo-router'
-import { AppState, Platform, Pressable, Text } from 'react-native'
+import { AppState, Platform, Pressable, Text, View } from 'react-native'
 import { FullWindowOverlay } from 'react-native-screens'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { X } from 'lucide-react-native'
 import type { DevicePushToken, NotificationResponse } from 'expo-notifications'
 
 import { api } from '@/lib/api'
@@ -21,7 +22,9 @@ import { useTheme } from '@/lib/theme'
 import { loadRead } from '@/lib/unread'
 
 const prefsKey = 'oneagent.notifications.preferences'
-const defaults: NotificationPrefs = { enabled: false, preview: false }
+// A remote-control app is useful only when a finished turn reaches the phone,
+// so system notifications start on. Titles stay private until asked for.
+const defaults: NotificationPrefs = { enabled: true, preview: false }
 
 interface Controls {
   prefs: NotificationPrefs
@@ -67,10 +70,18 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
     })
     void readSecret(prefsKey).then(raw => {
       let value = defaults
+      let saved = false
       try {
-        const parsed = JSON.parse(raw ?? '{}')
-        value = { enabled: parsed.enabled === true, preview: parsed.preview === true }
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          value = { enabled: parsed.enabled === true, preview: parsed.preview === true }
+          saved = true
+        }
       } catch { /* A fresh installation uses private previews. */ }
+      // No stored preference means this is the first launch with notifications
+      // on: ask for the permission now rather than waiting for a toggle the
+      // user may never find.
+      if (!saved && value.enabled) prompt.current = true
       preview.current = value.preview
       setPrefs(value)
     })
@@ -310,20 +321,35 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
       {children}
       {banner && (
         <BannerOverlay>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityHint="查看本轮回复"
-            onPress={() => { dismiss(); openTurn(banner, scope) }}
+          <View
             style={{
               position: 'absolute', top: insets.top + 4, left: 12, right: 12,
-              paddingHorizontal: 16, paddingVertical: 11, backgroundColor: c.surface,
+              flexDirection: 'row', alignItems: 'center', gap: 4,
+              paddingLeft: 16, paddingRight: 6, paddingVertical: 5,
+              backgroundColor: c.surface,
               borderWidth: 1, borderColor: c.border, borderRadius: 12, elevation: 5,
             }}
           >
-            <Text numberOfLines={1} style={{ color: banner.status === 'failed' ? c.danger : c.text }}>
-              {completionText(banner, prefs?.preview ? banner.title : undefined)}
-            </Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint="查看本轮回复"
+              onPress={() => { dismiss(); openTurn(banner, scope) }}
+              style={{ flex: 1, paddingVertical: 6 }}
+            >
+              <Text numberOfLines={1} style={{ color: banner.status === 'failed' ? c.danger : c.text }}>
+                {completionText(banner, prefs?.preview ? banner.title : undefined)}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={dismiss}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="关闭提示"
+              style={{ width: 34, height: 34, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <X size={16} color={c.muted} strokeWidth={1.9} />
+            </Pressable>
+          </View>
         </BannerOverlay>
       )}
     </Settings.Provider>

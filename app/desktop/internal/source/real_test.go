@@ -591,3 +591,75 @@ func TestReadMarksPersistWithoutMovingBackward(t *testing.T) {
 		t.Fatalf("unexpected persisted timestamps: %v", marks)
 	}
 }
+
+func TestListAdoptsTheGatewaysReadMarks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	at := time.Now().Add(-time.Hour)
+	const key = "r:cloud:claude:n1"
+	d := &fakeDaemon{list: daemon.FleetList{Rows: []daemon.FleetRow{{
+		Key: key,
+		Session: store.Session{
+			Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n1"}, Updated: at,
+		},
+	}}}}
+	// The gateway already holds the read mark: the row is not unread here,
+	// even though this window has never opened it.
+	d.list.Rows[0].ReadAt = at
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d, routes: map[string]route{},
+		prefs: uiPrefs{Initialized: true},
+	}
+	rows, err := s.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Unread {
+		t.Fatalf("rows = %+v, want one already read", rows)
+	}
+	if got := s.prefs.ReadAt[key]; !got.Equal(at) {
+		t.Fatalf("prefs read mark = %v, want %v", got, at)
+	}
+}
+
+// sharingDaemon records the marks the window sends to the gateway.
+type sharingDaemon struct {
+	*fakeDaemon
+	shared chan map[string]time.Time
+}
+
+func (d *sharingDaemon) MarkRead(_ context.Context, marks map[string]time.Time) error {
+	d.shared <- marks
+	return nil
+}
+
+func TestListSharesLocalReadMarksTheGatewayDoesNotHave(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	at := time.Now().Add(-time.Hour)
+	const key = "r:cloud:claude:n1"
+	d := &sharingDaemon{
+		fakeDaemon: &fakeDaemon{list: daemon.FleetList{Rows: []daemon.FleetRow{{
+			Key: key,
+			Session: store.Session{
+				Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n1"}, Updated: at,
+			},
+		}}}},
+		shared: make(chan map[string]time.Time, 4),
+	}
+	s := &Sessions{
+		cfg: config.Config{Machine: "mac"}, conversations: d, routes: map[string]route{},
+		prefs: uiPrefs{Initialized: true, ReadAt: map[string]time.Time{key: at}},
+	}
+	if _, err := s.List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case marks := <-d.shared:
+		if !marks[key].Equal(at) {
+			t.Fatalf("shared %v, want %s at %v", marks, key, at)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the local read mark was not shared")
+	}
+}

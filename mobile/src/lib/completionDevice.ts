@@ -55,6 +55,35 @@ export async function setupNotifications(show: (data: unknown) => Promise<boolea
   return sdk
 }
 
+// sendTestNotification asks for the system permission if it can, then posts a
+// local notification. Settings uses it to prove the whole path works without
+// waiting for a turn to finish.
+export async function sendTestNotification(): Promise<string> {
+  if (!supportsSystem) return '此平台不支持系统通知'
+  const sdk = await notifications()
+  if (Platform.OS === 'android') {
+    await sdk.setNotificationChannelAsync(channelId, {
+      name: '任务完成与失败', importance: sdk.AndroidImportance.DEFAULT, sound: null,
+      enableVibrate: false, lockscreenVisibility: sdk.AndroidNotificationVisibility.PRIVATE,
+    })
+  }
+  let permission = await sdk.getPermissionsAsync()
+  const allowed = () => permission.granted || permission.ios?.status === sdk.IosAuthorizationStatus.PROVISIONAL
+  if (!allowed() && permission.canAskAgain) {
+    permission = await sdk.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: false, allowBadge: false } })
+  }
+  if (!allowed()) return '系统权限未开启'
+  await sdk.scheduleNotificationAsync({
+    content: {
+      title: 'oneAgent · 测试通知',
+      body: '系统通知已开启，任务完成和失败会在这里提醒你。',
+      sound: false,
+    },
+    trigger: null,
+  })
+  return '已发送，请查看通知中心'
+}
+
 // The page the app polls for is the source for local banners; a push for the
 // same turn arrives with the device binding instead.
 export async function showLocalCompletion(target: CompletionTarget, scope: string, previewTitle?: string) {

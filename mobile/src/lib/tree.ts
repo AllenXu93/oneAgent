@@ -45,6 +45,45 @@ export function workspaceIndex(groups: WorkspaceGroup[]): WorkspaceIndex {
   return { byKey }
 }
 
+function cleanDir(value?: string): string {
+  return (value ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+function underDir(cwd: string, dir: string): boolean {
+  return cwd === dir || cwd.startsWith(dir + '/')
+}
+
+/**
+ * resolveWorkspaces fills in the workspace of sessions collected before their
+ * directory was registered. A session carries workspace_id only when the
+ * machine knew the registration at collection time; the desktop has always
+ * recovered the rest from cwd, so the phone groups the same sessions by
+ * looking each cwd up under the registered member paths (deepest wins).
+ */
+export function resolveWorkspaces(sessions: Session[], groups: WorkspaceGroup[]): Session[] {
+  if (!groups.length) return sessions
+  let changed = false
+  const resolved = sessions.map((session) => {
+    if (session.workspace_id?.trim() || session.workspace?.trim()) return session
+    const cwd = cleanDir(session.cwd)
+    if (!cwd) return session
+    let match: { group: WorkspaceGroup; key: string; depth: number } | undefined
+    for (const group of groups) {
+      for (const member of group.members ?? []) {
+        if (!member.key || (member.machine && member.machine !== session.machine)) continue
+        const dir = cleanDir(member.path)
+        if (!dir || !underDir(cwd, dir)) continue
+        const depth = dir.split('/').length
+        if (!match || depth > match.depth) match = { group, key: member.key, depth }
+      }
+    }
+    if (!match) return session
+    changed = true
+    return { ...session, workspace_id: match.key, workspace: match.group.name || session.workspace }
+  })
+  return changed ? resolved : sessions
+}
+
 /** Same public identity as the gateway; titles never identify a conversation. */
 export function sessionKey(session: Session): string {
   return `${session.machine}:${session.engine}:${session.native_id}`
@@ -338,7 +377,7 @@ function workspaceNode(id: string, name: string, children: TreeNode[] = []): Tre
 /** Follow view retains the activity window and registered workspace headings. */
 export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
-  const { projects, unassigned } = nativeProjects(sessionForest(sessions))
+  const { projects, unassigned } = nativeProjects(sessionForest(resolveWorkspaces(sessions, groups)))
   const workspaces = new Map<string, TreeNode>()
   const directories: TreeNode[] = []
   for (const node of unassigned) {
@@ -355,17 +394,17 @@ export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expa
 /** Registered empty workspaces remain visible; unknown old gateways fall back. */
 export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
-  const { projects, unassigned } = nativeProjects(sessionForest(sessions))
+  const resolved = resolveWorkspaces(sessions, groups)
+  const { projects, unassigned } = nativeProjects(sessionForest(resolved))
   const entries = new Map(groups.map((group) => [group.id, workspaceNode(group.id, group.name || group.id)]))
-  const fallback = groups.length === 0
   for (const node of unassigned) {
     const s = node.session!
     const id = s.workspace_id?.trim() || undefined
     const name = s.workspace?.trim()
-    // Keep orphan agents and unregistered parent families visible, even when
-    // ordinary sessions outside registered workspaces are omitted in this view.
-    if (!id && !fallback && !s.parent_thread_id && !node.children.length) continue
     const group = id ? index.byKey.get(id) : undefined
+    // A session outside every registered workspace stays visible under
+    // 未归类 instead of disappearing from this view: the same sessions the
+    // follow view shows must be reachable here too.
     const key = group?.id ?? id ?? (name ? `name:${name}` : '__none')
     if (!entries.has(key)) entries.set(key, workspaceNode(key, group?.name || name || id || '未归类'))
     entries.get(key)!.children.push(node)

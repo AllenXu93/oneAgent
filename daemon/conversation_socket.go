@@ -320,6 +320,15 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, struct{}{}, fleetService.Rename(ctx, p.Key, p.Name))
 	})
+	serveFleet("POST /fleet/mark-read", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Marks map[string]time.Time `json:"marks"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.MarkRead(ctx, p.Marks))
+	})
 	serveFleet("POST /fleet/attach", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Key string `json:"key"`
@@ -849,6 +858,14 @@ func (c *ConversationClient) Rename(ctx context.Context, key, name string) error
 		Key  string `json:"key"`
 		Name string `json:"name"`
 	}{key, name}, &struct{}{})
+}
+
+// MarkRead shares read marks for the given window keys through the gateway, so
+// this account's other devices show the same read state.
+func (c *ConversationClient) MarkRead(ctx context.Context, marks map[string]time.Time) error {
+	return c.post(ctx, "/fleet/mark-read", struct {
+		Marks map[string]time.Time `json:"marks"`
+	}{marks}, &struct{}{})
 }
 
 func (c *ConversationClient) ReplyAction(ctx context.Context, p FleetActionReply) error {

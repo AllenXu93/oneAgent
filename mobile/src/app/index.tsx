@@ -58,6 +58,7 @@ import {
   type ListRow,
   type MyMode,
 } from '@/lib/tree'
+import { applyTitles, loadTitles } from '@/lib/titles'
 import { radius, useTheme } from '@/lib/theme'
 
 const noSessions: Session[] = []
@@ -73,7 +74,11 @@ export default function SessionListScreen() {
   const { gateway, token, signOut } = useAuth()
 
   const { list, groups, error: feedError, refresh } = useGatewayFeed()
-  const sessions = list?.sessions ?? noSessions
+  const [titles, setTitles] = useState<Record<string, string>>({})
+  const sessions = useMemo(
+    () => applyTitles(list?.sessions ?? noSessions, titles),
+    [list, titles],
+  )
   const total = list?.total ?? 0
   const loading = list === null && !feedError
   const [refreshing, setRefreshing] = useState(false)
@@ -121,8 +126,10 @@ export default function SessionListScreen() {
       setFocused(true)
       setNow(Date.now())
       void readFollows().then(setFollowed)
-      // Returning from a conversation brings its new read mark with it.
+      // Returning from a conversation brings its new read mark and any title
+      // chosen there with it.
       void loadRead().then(setRead)
+      void loadTitles().then(setTitles)
       return () => setFocused(false)
     }, []),
   )

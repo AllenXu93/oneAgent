@@ -953,7 +953,10 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 				*open = !*open
 			}
 		} else {
-			ui.Row(c).Width(12)
+			// Sessions sit one level below their directory. The directory name
+			// starts after 9+7+13+7; eight points here plus 7+14+7 puts the
+			// session title at the same x, instead of a few points right of it.
+			ui.Row(c).Width(8)
 		}
 		engineAvatar(c, s.Engine, 14)
 		title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().Grow(1).Tooltip(tip)

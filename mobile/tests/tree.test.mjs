@@ -186,8 +186,10 @@ test('workspace and follow views preserve registered groups, empty groups and fa
   const rows = workspaceRows(groups, [child, parent, session('ordinary')], {})
   assert.equal(rows.find((row) => row.key === 'ws:known').name, '工作空间')
   assert.equal(rows.find((row) => row.key === 'ws:empty').count, 0)
-  assert.deepEqual(sessionRows(rows).map((row) => row.session.native_id), ['parent'])
+  assert.deepEqual(sessionRows(rows).map((row) => row.session.native_id), ['parent', 'ordinary'])
   assert.equal(rows.find((row) => row.key === 'ws:known').count, 2)
+  assert.equal(rows.find((row) => row.key === 'ws:__none').name, '未归类')
+  assert.equal(rows.find((row) => row.key === 'ws:__none').count, 1)
   assert.equal(activityRows([parent, child], groups, {}).find((row) => row.key === 'ws:known').count, 2)
   const orphan = session('orphan', { parent_thread_id: 'not-loaded' })
   assert.ok(sessionRows(workspaceRows(groups, [orphan], {})).some((row) => row.session === orphan))
@@ -196,6 +198,41 @@ test('workspace and follow views preserve registered groups, empty groups and fa
   assert.equal(sessionRows(workspaceRows(groups, [unregisteredFamily, unregisteredChild], {})).length, 1)
   assert.ok(workspaceRows([], [session('legacy', { workspace: '本机旧工作空间' })], {})
     .some((row) => row.workspace && row.name === '本机旧工作空间'))
+})
+
+test('a cwd under a registered member path joins its workspace in both views', () => {
+  const groups = [
+    { id: 'repo', name: '仓库', members: [
+      { key: 'mac-repo', machine: 'mac', path: '/work/repo' },
+      { key: 'mac-repo-sub', machine: 'mac', path: '/work/repo/packages/app' },
+    ] },
+    { id: 'other', name: '其他', members: [{ key: 'mac-other', machine: 'mac', path: '/work/other' }] },
+    { id: 'linux', name: '远端仓库', members: [{ key: 'linux-repo', machine: 'linux', path: '/work/repo' }] },
+  ]
+  // Collected before the directory was registered: no workspace_id at all.
+  const nested = session('nested', { cwd: '/work/repo/packages/app/src' })
+  const plain = session('plain', { cwd: '/work/repo/README' })
+  const elsewhere = session('elsewhere', { cwd: '/work/other' })
+  const remote = session('remote', { machine: 'linux', cwd: '/work/repo' })
+  const unrelated = session('unrelated', { cwd: '/tmp/scratch' })
+  const sessions = [nested, plain, elsewhere, remote, unrelated]
+  const saved = JSON.stringify(sessions)
+
+  for (const rows of [workspaceRows(groups, sessions, {}), activityRows(sessions, groups, {})]) {
+    const entry = (key) => rows.find((row) => row.key === key)
+    assert.equal(entry('ws:repo').count, 2)
+    assert.equal(entry('ws:other').count, 1)
+    assert.equal(entry('ws:linux').count, 1)
+  }
+  // A member key resolves to its group, so two member paths of one workspace
+  // stay one row; the machine field keeps another machine's same path apart.
+  // The follow view still places an unrelated cwd in the directory tree, while
+  // the workspace view keeps it reachable under 未归类.
+  const rows = workspaceRows(groups, sessions, {})
+  assert.ok(!rows.some((row) => row.key === 'ws:mac-repo-sub'))
+  assert.equal(rows.find((row) => row.key === 'ws:__none').count, 1)
+  assert.ok(activityRows(sessions, groups, {}).some((row) => row.path === '/tmp/scratch'))
+  assert.equal(JSON.stringify(sessions), saved)
 })
 
 test('empty and duplicate snapshots stay stable and metadata updates rebuild grouping', () => {

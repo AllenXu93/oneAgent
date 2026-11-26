@@ -45,6 +45,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS members(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(machine,key));
  CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,repo TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT,machine TEXT NOT NULL,body BLOB NOT NULL,created INTEGER NOT NULL,claimed INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,output TEXT NOT NULL DEFAULT '',failure TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS reads(ref TEXT PRIMARY KEY,at INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS command_request_key ON commands(machine,json_extract(body,'$.request_key'))
   WHERE json_extract(body,'$.request_key')<>'';
  DROP INDEX IF EXISTS command_request;
