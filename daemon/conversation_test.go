@@ -292,6 +292,38 @@ func TestConversationWindowCanReachHistoryBeforeFourThousandEvents(t *testing.T)
 	}
 }
 
+// A steer sent while a turn runs is written only to the worker journal, not to
+// the CLI's transcript. It must not stop the turn's opening prompt from being
+// matched to its native copy: the unmatched copy was published as a second user
+// message, and because it arrived with collection it appeared at the end.
+func TestSteerDoesNotSplitPromptFromItsNativeCopy(t *testing.T) {
+	at := time.Now().UTC()
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "paste", Time: at.Add(9 * time.Second)}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeThinking, Text: "found", Time: at.Add(37 * time.Second)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeAssistant, Text: "reply", Time: at.Add(59 * time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "paste", Time: at, TurnID: "turn"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeUser, Text: "steer", Time: at.Add(22 * time.Second), TurnID: "turn"}},
+		{source: "w/run/3", event: engine.Event{Type: engine.TypeThinking, Text: "found", Time: at.Add(38 * time.Second), TurnID: "turn"}},
+		{source: "w/run/4", event: engine.Event{Type: engine.TypeAssistant, Text: "reply", Time: at.Add(60 * time.Second), TurnID: "turn"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(70 * time.Second)})
+	if len(got) != 4 {
+		t.Fatalf("merged %d events, want the four worker messages once each: %+v", len(got), got)
+	}
+	if len(got[0].Sources) != 2 {
+		t.Fatalf("opening prompt was not matched to its native copy: %+v", got[0])
+	}
+	if got[1].Event.Text != "steer" || len(got[1].Sources) != 1 {
+		t.Fatalf("steer should stay a worker-only message: %+v", got[1])
+	}
+	if len(got[2].Sources) != 2 || len(got[3].Sources) != 2 {
+		t.Fatalf("turn output was not matched to the native transcript: %+v", got[2:])
+	}
+}
+
 // A CLI may stream an assistant line with zeroed usage and write the real counts
 // only to its own transcript. The native copy is matched as a duplicate of the
 // worker event; dropping it must not drop the usage it alone carries.

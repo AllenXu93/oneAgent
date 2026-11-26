@@ -538,9 +538,8 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		if turn != "" && latest.TurnID == turn && latest.Updated.After(end) {
 			limit = latest.Updated
 		}
-		if e.Type == engine.TypeUser {
-			nativeTurnEnd = -1
-		}
+		// A steer inside a managed turn is not a boundary in the native file;
+		// only a new turn resets the window, which the block above already does.
 		if id != "" && !e.Imported && !start.IsZero() {
 			candidates := byIdentity[id]
 			if e.Type == engine.TypeUser {
@@ -643,8 +642,11 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 	}
 	evidence := map[string]bool{}
 	for _, entry := range turn[1:] {
+		// A steer sent while the turn runs is a worker-only user message; the
+		// CLI does not write it to its transcript as a new prompt. It must not
+		// end the evidence that links the opening prompt to its native copy.
 		if entry.event.Type == engine.TypeUser {
-			break
+			continue
 		}
 		if entry.event.Type == engine.TypeAssistant || entry.event.CallID != "" {
 			if key := eventMatch(entry.event); key != "" {
