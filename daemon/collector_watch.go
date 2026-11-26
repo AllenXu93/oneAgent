@@ -260,7 +260,12 @@ func (c *collectorWatch) discover(ctx context.Context, root *collectionRoot, dir
 	previous := root.sources
 	root.sources = current
 	if repair {
-		return current, c.daemon.db.MarkMissingNativeSources(ctx, root.Engine, active)
+		err := c.daemon.db.MarkMissingNativeSources(ctx, root.Engine, active)
+		if err == nil {
+			// The align may have hidden rows; those keys are no longer named.
+			c.daemon.bus.PublishList()
+		}
+		return current, err
 	}
 	var failures []error
 	for path, old := range previous {
@@ -269,7 +274,11 @@ func (c *collectorWatch) discover(ctx context.Context, root *collectionRoot, dir
 		}
 		key := local.Key{Engine: old.Engine, NativeID: old.NativeID}
 		if !active[key] {
-			failures = append(failures, c.daemon.db.MarkMissingNativeSource(ctx, key))
+			if err := c.daemon.db.MarkMissingNativeSource(ctx, key); err != nil {
+				failures = append(failures, err)
+			} else {
+				c.daemon.publishNative(key)
+			}
 		}
 	}
 	return dirty, errors.Join(failures...)

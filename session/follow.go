@@ -20,11 +20,17 @@ import (
 )
 
 const (
-	// followPoll is how often Follow looks for new transcript lines.
-	followPoll = 50 * time.Millisecond
+	// followPoll is the fallback for a lost directory watch. A write wakes
+	// Follow through fsnotify; polling is only the one-second safety net.
+	followPoll = time.Second
 	// deltaGrace is how long Follow waits for a delta that should precede a complete
-	// event, so a host never sees the replacement before the text it replaces.
-	deltaGrace = 10 * time.Millisecond
+	// event, so a host never sees the replacement before the text it replaces. The
+	// worker publishes the delta before it writes the complete event, but they reach
+	// Follow on different connections, so the complete event is held for this long
+	// while any delta for it is still in flight. It replaces the slack the 50 ms
+	// poll used to provide: a journal write now wakes the loop immediately, so the
+	// wait must cover the delta's trip on its own.
+	deltaGrace = 50 * time.Millisecond
 	// deltaRetry is how long Follow waits before reconnecting to a worker, which may
 	// have exited or been replaced by a takeover. The wait doubles up to deltaMaxRetry
 	// while no worker is listening, so an idle subscription does not poll forever.
@@ -144,6 +150,8 @@ func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc,
 	lastInspect := time.Now()
 	timer := time.NewTicker(followPoll)
 	defer timer.Stop()
+	wake, stopWatch := watchSessionDir(filepath.Dir(path))
+	defer stopWatch()
 	var pending []FollowItem
 	finished := map[string]bool{}
 	emitDelta := func(item FollowItem) bool {
@@ -253,6 +261,9 @@ func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc,
 			// Reading the transcript again happens at the top of the loop, before
 			// this delta goes out.
 			pending = append(pending, item)
+		case <-wake:
+			// The journal may have grown; the loop reads it by offset and skips
+			// the pass when it did not.
 		case <-timer.C:
 		}
 	}

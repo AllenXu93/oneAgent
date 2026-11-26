@@ -83,7 +83,13 @@ func (d *daemon) listenSession(ctx context.Context, p SessionListen) (SessionWat
 			return watch, nil
 		}
 	}
-	return watch, d.saveSessionWatches(append(watches, watch))
+	if err = d.saveSessionWatches(append(watches, watch)); err != nil {
+		return watch, err
+	}
+	// syncSessionWatches is bus-driven now; without this notice the new watch
+	// would wait for the one-minute fallback.
+	d.bus.PublishConversation(watch.Target)
+	return watch, nil
 }
 
 func watchFinished(status string) bool {

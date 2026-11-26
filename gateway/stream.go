@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
 	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // The stream is the gateway's push side. A phone opens one WebSocket, asks for
@@ -141,16 +143,26 @@ type streamList struct {
 // streamWatch is one connection's conversation subscription. The push loop is
 // its only writer; the read loop only replaces or removes it.
 type streamWatch struct {
-	key         string
-	ref         store.Ref
-	resultTurn  string
-	view        session.View
-	tail        int
-	resume      int64
-	raw         []engine.Event
-	shown       []engine.Event
-	next        int64
-	status      string
+	key        string
+	ref        store.Ref
+	resultTurn string
+	// turnKey names the row a turn view returns. resultTurn stays empty for it,
+	// since the same request field carries two different kinds of name.
+	turnKey string
+	view    session.View
+	tail    int
+	resume  int64
+	raw     []engine.Event
+	shown   []engine.Event
+	next    int64
+	status  string
+	// hasEarlier and previous describe the window the raw events started from.
+	// Incremental reads do not repeat them, so the watch keeps them for its
+	// summary messages.
+	hasEarlier  bool
+	previous    int64
+	summaries   []turnview.TurnView
+	turn        *turnview.Turn
 	initialized bool
 	// awaitingReplacement preserves an open watch while an uploader replaces
 	// its row and events in separate database transactions.
@@ -314,15 +326,20 @@ func (c *streamConn) watchSession(req streamRequest) {
 		c.send(streamMessage{Type: "error", Session: req.Session, StatusCode: http.StatusForbidden, Message: "machine " + ref.Machine + " is not allowed"})
 		return
 	}
-	if req.TurnID != "" && !turnresult.ValidID(req.TurnID) {
-		c.send(streamMessage{Type: streamproto.TypeError, Session: req.Session, Message: "invalid result turn"})
-		return
-	}
 	view := session.View(req.View)
 	switch view {
-	case session.ViewDefault, session.ViewChat, session.ViewFull:
+	case session.ViewDefault, session.ViewChat, session.ViewFull, session.ViewSummary, session.ViewTurn:
 	default:
-		c.send(streamMessage{Type: "error", Session: req.Session, Message: "view must be chat, full or empty"})
+		c.send(streamMessage{Type: "error", Session: req.Session, Message: "view must be chat, full, summary, turn or empty"})
+		return
+	}
+	if view == session.ViewTurn {
+		if req.TurnID == "" {
+			c.send(streamMessage{Type: "error", Session: req.Session, Message: "a turn view needs turn_id"})
+			return
+		}
+	} else if req.TurnID != "" && !turnresult.ValidID(req.TurnID) {
+		c.send(streamMessage{Type: streamproto.TypeError, Session: req.Session, Message: "invalid result turn"})
 		return
 	}
 	tail := req.Tail
@@ -331,16 +348,26 @@ func (c *streamConn) watchSession(req streamRequest) {
 	}
 	tail = min(tail, streamproto.MaxWatchTail)
 	// The default view joins results into calls shown earlier, which a page
-	// starting at a cursor cannot do. A resumed default view starts over.
-	if view == session.ViewDefault && req.After > 0 {
+	// starting at a cursor cannot do. A resumed default view starts over. The
+	// folded views send whole rows — a summary of only the events after a
+	// cursor would replace the client's older rows with a partial list — so
+	// they restart from a window too. Row keys are stable, so the client can
+	// keep its open rows across the reset.
+	if req.After > 0 && (view == session.ViewDefault || view == session.ViewSummary || view == session.ViewTurn) {
 		req.After = 0
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	deltas := req.Deltas && (c.token.Machine == "" || c.token.Machine == ref.Machine)
+	resultTurn, turnKey := req.TurnID, ""
+	if view == session.ViewTurn {
+		// The same request field names a result turn for the event views and a
+		// turn row for this one; only one of the two is in play at a time.
+		resultTurn, turnKey = "", req.TurnID
+	}
 	if existing, ok := c.watches[req.Session]; ok {
-		if !req.Reset && existing.view == view && existing.resume == req.After && existing.deltas == deltas && existing.tail == tail && existing.resultTurn == req.TurnID {
+		if !req.Reset && existing.view == view && existing.resume == req.After && existing.deltas == deltas && existing.tail == tail && existing.resultTurn == resultTurn && existing.turnKey == turnKey {
 			return
 		}
 		if existing.deltas != deltas {
@@ -353,7 +380,7 @@ func (c *streamConn) watchSession(req streamRequest) {
 		c.g.live.watch(ref, true)
 	}
 	c.watches[req.Session] = &streamWatch{
-		key: req.Session, ref: ref, resultTurn: req.TurnID, view: view, tail: tail, resume: req.After, deltas: deltas,
+		key: req.Session, ref: ref, resultTurn: resultTurn, turnKey: turnKey, view: view, tail: tail, resume: req.After, deltas: deltas,
 	}
 	c.watches[req.Session].dirty.Store(uint32(streamTranscript | streamResults | streamDrafts))
 	c.kick()
@@ -428,8 +455,13 @@ func (c *streamConn) refresh() {
 				continue
 			}
 			if changed && c.current(w) {
-				first := max(0, len(w.raw)-streamproto.MaxWatchTail)
-				turns := resultTurns(w.raw[first:], w.resultTurn)
+				// The folded views carry no event cursors, so the turn-result
+				// side channel has nothing to attach to.
+				var turns []string
+				if w.view != session.ViewSummary && w.view != session.ViewTurn {
+					first := max(0, len(w.raw)-streamproto.MaxWatchTail)
+					turns = resultTurns(w.raw[first:], w.resultTurn)
+				}
 				if msg.Reset {
 					w.drafts, w.resultState = nil, nil
 				}
@@ -604,6 +636,19 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 	}
 
 	w.raw = engine.Canonicalize(append(w.raw, page.Events...))
+	if reset {
+		w.hasEarlier, w.previous = page.HasEarlier, page.Previous
+	}
+	// The summary and turn views fold the window into turns instead of
+	// projecting its events, so they never compare an entry list.
+	if w.view == session.ViewSummary || w.view == session.ViewTurn {
+		msg, changed, err := w.foldMessage(page.Status, page.Next, reset)
+		if err != nil {
+			return streamMessage{}, false, err
+		}
+		w.initialized, w.next, w.status = true, page.Next, page.Status
+		return msg, changed, nil
+	}
 	shown := session.Project(store.Transcript{Events: w.raw}, w.view).Events
 	msg := streamMessage{Type: "transcript", Session: w.key, Status: page.Status, Next: page.Next, View: wireView(w.view)}
 
@@ -635,6 +680,46 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 	}
 	w.shown, w.next, w.status, w.initialized = shown, page.Next, page.Status, true
 	return msg, true, nil
+}
+
+// foldMessage renders a summary or turn view from the raw window a watch has
+// accumulated. The message replaces the client's rows: a summary is small
+// enough that a patch would cost more than the whole list, and a turn view is
+// one row. It reports false when nothing on the client's screen would change.
+func (w *streamWatch) foldMessage(status string, next int64, reset bool) (streamMessage, bool, error) {
+	turns := turnview.Build(engine.CanonicalizeWindow(w.raw), "", "")
+	msg := streamMessage{
+		Type: streamproto.TypeTranscript, Session: w.key, Status: status, Next: next,
+		View: wireView(w.view), Reset: true,
+	}
+	msg.HasEarlier, msg.Previous = &w.hasEarlier, w.previous
+	statusChanged := status != w.status
+	if w.view == session.ViewSummary {
+		summaries := turnview.Summarize(turns)
+		changed := reset || statusChanged || !reflect.DeepEqual(w.summaries, summaries)
+		w.summaries = summaries
+		msg.Turns = summaries
+		return msg, changed, nil
+	}
+	turn := findTurnView(turns, w.turnKey)
+	if turn == nil {
+		return streamMessage{}, false, fmt.Errorf("turn %q is not in the transcript window", w.turnKey)
+	}
+	changed := reset || statusChanged || !reflect.DeepEqual(w.turn, turn)
+	w.turn = turn
+	msg.Turn = turn
+	return msg, changed, nil
+}
+
+// findTurnView accepts the summary's key, the turn's own id, or the prefixed
+// id, matching the daemon's local read.
+func findTurnView(turns []*turnview.Turn, key string) *turnview.Turn {
+	for _, turn := range turns {
+		if turn.Key == key || turn.ID == key || "id:"+turn.ID == key {
+			return turn
+		}
+	}
+	return nil
 }
 
 // resetsTranscript reports whether a page read after a cursor replays history

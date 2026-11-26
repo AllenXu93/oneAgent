@@ -8,10 +8,21 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // MaxWatchTail is the largest initial transcript window sent over the gateway stream.
 const MaxWatchTail = 4000
+
+// The views a watch can ask for. chat and full are event projections; summary
+// sends folded turns in Message.Turns, and turn sends one turn's blocks in
+// Message.Turn, named by Request.TurnID.
+const (
+	ViewChat    = "chat"
+	ViewFull    = "full"
+	ViewSummary = "summary"
+	ViewTurn    = "turn"
+)
 
 // The operations a client sends.
 const (
@@ -40,11 +51,14 @@ type Request struct {
 	TerminalID string `json:"terminal_id,omitempty"`
 	// TurnID optionally requests the summary of a notification target outside the transcript window.
 	TurnID string `json:"turn_id,omitempty"`
-	// View is chat, full, or empty for the default view. A watch keeps the view
-	// it was created with; ask again with another view to switch.
+	// View is chat, full, summary, turn, or empty for the default view. A watch
+	// keeps the view it was created with; ask again with another view to switch.
+	// A turn view names its turn in TurnID.
 	View string `json:"view,omitempty"`
 	// After resumes a transcript from a cursor the client already holds. Zero
-	// starts with a window of the newest events.
+	// starts with a window of the newest events. The default, summary and turn
+	// views always start over: they carry entries or rows rather than an
+	// append-only stream.
 	After int64 `json:"after,omitempty"`
 	// Tail is the size of that starting window; zero means the default.
 	Tail int `json:"tail,omitempty"`
@@ -88,6 +102,11 @@ type Message struct {
 	Previous   int64 `json:"previous_cursor,omitempty"`
 	// Updates replace entries the client already has, by index.
 	Updates []Update `json:"updates,omitempty"`
+	// Turns is a summary view's folded rows. It replaces the client's rows
+	// whenever Reset is set, and Events is empty.
+	Turns []turnview.TurnView `json:"turns,omitempty"`
+	// Turn is the blocks of the turn a turn view names. Events is empty.
+	Turn *turnview.Turn `json:"turn,omitempty"`
 	// Next is the stored-event cursor Events ends at. It is what a client
 	// sends back as After when it reconnects.
 	Next int64 `json:"next_cursor,omitempty"`

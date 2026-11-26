@@ -450,3 +450,64 @@ func TestStreamHubTargetsOnlyChangedSubscriptions(t *testing.T) {
 		t.Fatal("a transcript update did not reach the matched detail and list")
 	}
 }
+
+// A summary watch sends folded rows instead of events, and a turn watch sends
+// the blocks of the one row it names. Both use the same keys a client folding
+// the window itself would get.
+func TestStreamServesSummaryAndTurnViews(t *testing.T) {
+	f := newFixture(t)
+	server := httptest.NewServer(f.gateway)
+	defer server.Close()
+	now := time.Now().UTC()
+	row := store.Session{
+		Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "views"}, ManagedID: "m2",
+		Status: store.StatusCompleted, Updated: now,
+	}
+	ingest(t, f, row,
+		store.Event{Offset: 1, Event: engine.Event{Type: engine.TypeUser, Text: "build", TurnID: "turn_a", Turn: 1, Time: now}},
+		store.Event{Offset: 2, Event: engine.Event{Type: engine.TypeToolUse, Tool: "shell", CallID: "c1", TurnID: "turn_a", Turn: 1, Time: now.Add(time.Second)}},
+		store.Event{Offset: 3, Event: engine.Event{Type: engine.TypeToolResult, Tool: "shell", CallID: "c1", Output: "ok", TurnID: "turn_a", Turn: 1, Time: now.Add(2 * time.Second)}},
+		store.Event{Offset: 4, Event: engine.Event{Type: engine.TypeAssistant, Text: "built", TurnID: "turn_a", Turn: 1, Time: now.Add(3 * time.Second)}},
+		store.Event{Offset: 5, Event: engine.Event{Type: engine.TypeUser, Text: "ship", TurnID: "turn_b", Turn: 2, Time: now.Add(4 * time.Second)}},
+	)
+	viewer := dialStream(t, server, readToken)
+	sendStream(t, viewer, streamRequest{Op: "watch", Session: row.Ref.String(), View: streamproto.ViewSummary})
+	msg := readStream(t, viewer)
+	if msg.Type != streamproto.TypeTranscript || msg.View != streamproto.ViewSummary || !msg.Reset || len(msg.Events) != 0 {
+		t.Fatalf("summary frame = %+v", msg)
+	}
+	if len(msg.Turns) != 2 {
+		t.Fatalf("turns = %+v", msg.Turns)
+	}
+	if got := msg.Turns[0]; got.Key != "id:turn_a" || got.User != "build" || got.Reply != "built" || got.Tools != 1 {
+		t.Fatalf("first turn = %+v", got)
+	}
+	if msg.Turns[1].Status != "running" {
+		t.Fatalf("unfinished turn = %+v", msg.Turns[1])
+	}
+
+	// A new turn extends the window; the summary replaces the client's rows
+	// with the whole list, not only what changed.
+	ingest(t, f, row,
+		store.Event{Offset: 6, Event: engine.Event{Type: engine.TypeUser, Text: "done?", TurnID: "turn_b", Turn: 2, Time: now.Add(5 * time.Second)}},
+		store.Event{Offset: 7, Event: engine.Event{Type: engine.TypeAssistant, Text: "shipped", TurnID: "turn_b", Turn: 2, Time: now.Add(6 * time.Second)}},
+	)
+	update := readStream(t, viewer)
+	if update.Type != streamproto.TypeTranscript || !update.Reset || len(update.Turns) != 2 {
+		t.Fatalf("summary update = %+v", update)
+	}
+	if last := update.Turns[len(update.Turns)-1]; last.Key != "id:turn_b" || last.Reply != "shipped" || last.Status != "done" {
+		t.Fatalf("updated turn = %+v", last)
+	}
+
+	sendStream(t, viewer, streamRequest{
+		Op: "watch", Session: row.Ref.String(), View: streamproto.ViewTurn, TurnID: "id:turn_a",
+	})
+	one := readStream(t, viewer)
+	if one.Type != streamproto.TypeTranscript || one.View != streamproto.ViewTurn || one.Turn == nil {
+		t.Fatalf("turn frame = %+v", one)
+	}
+	if one.Turn.Key != "id:turn_a" || len(one.Turn.Blocks) == 0 || len(one.Events) != 0 {
+		t.Fatalf("turn = %+v", one.Turn)
+	}
+}

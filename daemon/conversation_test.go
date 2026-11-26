@@ -323,3 +323,60 @@ func TestMatchedNativeUsageFillsTheWorkerEvent(t *testing.T) {
 		t.Fatalf("usage id = %q, want msg_1", e.UsageID)
 	}
 }
+
+// A summary read folds the window into rows without shipping the blocks, and a
+// turn read returns the blocks of one row. Both keys match what a client
+// folding the same window itself would use.
+func TestConversationReadFoldsTurnsForSummaryAndTurnViews(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	m, err := session.NewManager(session.Options{StateDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := local.Open(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	key := local.Key{Engine: "codex", NativeID: "thread"}
+	base := time.Now().UTC().Add(-time.Minute)
+	events := []store.Event{
+		{Offset: 1, Event: engine.Event{Type: engine.TypeUser, Text: "build it", TurnID: "turn_a", Turn: 1, Time: base}},
+		{Offset: 2, Event: engine.Event{Type: engine.TypeToolUse, Tool: "shell", CallID: "c1", TurnID: "turn_a", Turn: 1, Time: base.Add(time.Second)}},
+		{Offset: 3, Event: engine.Event{Type: engine.TypeToolResult, Tool: "shell", CallID: "c1", Output: "ok", TurnID: "turn_a", Turn: 1, Time: base.Add(2 * time.Second)}},
+		{Offset: 4, Event: engine.Event{Type: engine.TypeAssistant, Text: "built", TurnID: "turn_a", Turn: 1, Time: base.Add(3 * time.Second)}},
+		{Offset: 5, Event: engine.Event{Type: engine.TypeUser, Text: "ship it", TurnID: "turn_b", Turn: 2, Time: base.Add(4 * time.Second)}},
+	}
+	if err := db.Commit(ctx, key, local.Step{Complete: true, Events: events, Meta: engine.SessionMeta{CWD: "/repo"}}); err != nil {
+		t.Fatal(err)
+	}
+	service := newConversations(m, db)
+	const ref = "codex:thread"
+
+	summary, err := service.Read(ctx, ConversationRead{ID: ref, View: session.ViewSummary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Events) != 0 || len(summary.Turns) != 2 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if summary.Turns[0].Key != "id:turn_a" || summary.Turns[0].User != "build it" ||
+		summary.Turns[0].Reply != "built" || summary.Turns[0].Tools != 1 {
+		t.Fatalf("first summary = %+v", summary.Turns[0])
+	}
+	if summary.Turns[1].Status != "running" {
+		t.Fatalf("unfinished turn = %+v", summary.Turns[1])
+	}
+
+	turn, err := service.Read(ctx, ConversationRead{ID: ref, View: session.ViewTurn, TurnKey: summary.Turns[0].Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Turn == nil || turn.Turn.Key != "id:turn_a" || len(turn.Turn.Blocks) == 0 || len(turn.Events) != 0 {
+		t.Fatalf("turn view = %+v", turn)
+	}
+	if _, err = service.Read(ctx, ConversationRead{ID: ref, View: session.ViewTurn, TurnKey: "id:missing"}); err == nil {
+		t.Fatal("a turn outside the window was returned")
+	}
+}

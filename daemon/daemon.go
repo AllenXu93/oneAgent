@@ -38,6 +38,13 @@ const (
 	// Opening the Sink again after a failure waits retryMin, doubling up to retryMax.
 	retryMin = 2 * time.Second
 	retryMax = time.Minute
+	// uploadMerge collects a burst of change notices into one upload pass, and
+	// uploadMaxWait caps how long continuous writing may defer it.
+	uploadMerge   = 200 * time.Millisecond
+	uploadMaxWait = 5 * time.Second
+	// uploadRetry is the fallback tick: a Sink that failed is tried again, and
+	// a lost notice cannot leave the outbox waiting forever.
+	uploadRetry = 30 * time.Second
 )
 
 // Options configures a daemon.
@@ -70,9 +77,13 @@ type daemon struct {
 	db            *local.Store
 	sessions      *session.Manager
 	conversations *Conversations
-	open          func(ctx context.Context) (store.Sink, error)
-	log           io.Writer
-	reparse       bool
+	// bus wakes followers and maintenance loops after a write. Nil when this
+	// daemon object only performs one pass (SyncOnce, Local).
+	bus      *Bus
+	journals *journalWatch
+	open     func(ctx context.Context) (store.Sink, error)
+	log      io.Writer
+	reparse  bool
 
 	// The managed sessions as last recorded, so only a change writes.
 	managed map[local.Key][2]string
@@ -101,9 +112,14 @@ func Run(ctx context.Context, opts Options) error {
 	defer release()
 	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v (store %s)\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil, time.Since(begin))
 	firstCollect := make(chan struct{})
+	// One bus carries the invalidation notices of every local writer.
+	d.bus = newBus()
 	service := newConversations(d.sessions, d.db)
+	service.bus = d.bus
 	d.conversations = service
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
+	fleetService.bus = d.bus
+	d.journals = newJournalWatch(d.bus, d.root, d.log)
 	fleetService.refresh = func(ctx context.Context) error {
 		before, _, _ := d.db.MachineInfo(ctx)
 		if err := d.refreshMachine(ctx); err != nil {
@@ -119,18 +135,14 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer closeSocket()
 	var loops sync.WaitGroup
+	loops.Go(func() { d.journals.run(ctx) })
 	loops.Go(func() { newCollectorWatch(d).run(ctx, firstCollect, collectionFallback) })
-	d.every(ctx, &loops, "managed sessions", syncEvery, func(ctx context.Context) error {
-		select {
-		case <-firstCollect:
-			return errors.Join(d.recordManaged(ctx), service.reclaimSettled(ctx))
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	d.watchLoop(ctx, &loops, "managed sessions", firstCollect, time.Second, func(ctx context.Context) error {
+		return errors.Join(d.recordManaged(ctx), service.reclaimSettled(ctx))
 	})
 	d.every(ctx, &loops, "turn completions", time.Second, fleetService.collectCompletions)
 	d.every(ctx, &loops, "gateway completions", syncEvery, fleetService.syncRemoteCompletions)
-	d.every(ctx, &loops, "session watches", time.Second, d.syncSessionWatches)
+	d.watchLoop(ctx, &loops, "session watches", nil, time.Second, d.syncSessionWatches)
 	// The windows listen to this daemon; this daemon listens to the gateway.
 	loops.Add(1)
 	go func() {
@@ -138,7 +150,7 @@ func Run(ctx context.Context, opts Options) error {
 		fleetService.watchGateway(ctx)
 	}()
 	if d.open != nil {
-		d.every(ctx, &loops, "upload", syncEvery, d.upload)
+		d.uploadLoop(ctx, &loops)
 	}
 	d.every(ctx, &loops, "machine info", machineEvery, fleetService.refresh)
 	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, fleetService.refreshInventory)
@@ -281,6 +293,148 @@ func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, 
 			}
 		}
 	}()
+}
+
+// watchLoop runs fn once, then after a bus notice, with at least minEvery
+// between runs. The one-minute ticker is the full-alignment fallback: a missed
+// fsnotify event must not leave the store behind. gate delays the first run
+// until the initial collection exists (nil means run now).
+func (d *daemon) watchLoop(ctx context.Context, loops *sync.WaitGroup, name string, gate <-chan struct{}, minEvery time.Duration, fn func(context.Context) error) {
+	loops.Add(1)
+	go func() {
+		defer loops.Done()
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return
+			}
+		}
+		cursor, wake, stop := d.bus.Subscribe()
+		defer stop()
+		fallback := time.NewTicker(time.Minute)
+		defer fallback.Stop()
+		var last time.Time
+		run := func() {
+			// Take the revision before fn reads, and acknowledge only what it
+			// could have seen. A write that lands while fn runs gets its own
+			// pass now; a write that lands during that pass keeps the cursor
+			// where it is and wakes the loop again.
+			for pass := 0; ; pass++ {
+				before := d.bus.ChangesSince(cursor).Next
+				started := time.Now()
+				if err := fn(ctx); err != nil && ctx.Err() == nil {
+					fmt.Fprintln(d.log, name+":", err)
+				}
+				if took := time.Since(started); took > time.Second {
+					fmt.Fprintln(d.log, name+": took", took)
+				}
+				last = time.Now()
+				changes := d.bus.ChangesSince(before)
+				if pass == 0 && (changes.List || changes.Overflow || len(changes.Keys) > 0) {
+					continue
+				}
+				cursor = before
+				return
+			}
+		}
+		run()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				changes := d.bus.ChangesSince(cursor)
+				if !changes.List && !changes.Overflow && len(changes.Keys) == 0 {
+					continue
+				}
+				cursor = changes.Next
+				if wait := minEvery - time.Since(last); wait > 0 {
+					timer := time.NewTimer(wait)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+					cursor = d.bus.ChangesSince(cursor).Next
+				}
+				run()
+			case <-fallback.C:
+				cursor = d.bus.ChangesSince(cursor).Next
+				run()
+			}
+		}
+	}()
+}
+
+// uploadLoop sends what a write notice left in the outbox instead of scanning
+// it on a timer. Notices within uploadMerge become one pass; continuous writing
+// still gets a pass at least every uploadMaxWait. uploadRetry is the fallback
+// when no notice arrives, such as after the Sink failed and needs another try.
+func (d *daemon) uploadLoop(ctx context.Context, loops *sync.WaitGroup) {
+	loops.Add(1)
+	go func() {
+		defer loops.Done()
+		cursor, wake, stop := d.bus.Subscribe()
+		defer stop()
+		retry := time.NewTicker(uploadRetry)
+		defer retry.Stop()
+		run := func() {
+			// Take the revision before reading, so a write that lands during
+			// the pass gets its own wake instead of being marked as read.
+			cursor = d.bus.ChangesSince(cursor).Next
+			started := time.Now()
+			if err := d.upload(ctx); err != nil && ctx.Err() == nil {
+				fmt.Fprintln(d.log, "upload:", err)
+			}
+			if took := time.Since(started); took > time.Second {
+				fmt.Fprintln(d.log, "upload: took", took)
+			}
+		}
+		run()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-retry.C:
+				run()
+			case <-wake:
+				if !waitUploadBurst(ctx, wake, uploadMerge, uploadMaxWait) {
+					return
+				}
+				run()
+			}
+		}
+	}()
+}
+
+// waitUploadBurst waits for a quiet gap of quiet after the first notice, but no
+// longer than max, and reports false when ctx ends first.
+func waitUploadBurst(ctx context.Context, wake <-chan struct{}, quiet, max time.Duration) bool {
+	first := time.Now()
+	timer := time.NewTimer(quiet)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return true
+		case <-wake:
+			left := max - time.Since(first)
+			if left <= 0 {
+				return true
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(min(quiet, left))
+		}
+	}
 }
 
 // refreshMachine lists the CLIs, their models and this machine's workspaces into

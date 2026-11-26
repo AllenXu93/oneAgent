@@ -52,6 +52,9 @@ type Fleet struct {
 	manager       *session.Manager
 	db            *local.Store
 	conversations *Conversations
+	// bus wakes the local feed after a write instead of the feed scanning the
+	// stores on a timer. Nil means the caller polls (tests and embedded hosts).
+	bus *Bus
 	// remote is the gateway client, nil when remote mode is off or the client
 	// could not be opened. remoteCfgMu guards it and the settings it came from,
 	// since the settings page can replace them while the daemon runs.
@@ -385,6 +388,14 @@ func (f *Fleet) localRows(ctx context.Context) ([]store.Session, error) {
 	return rows, err
 }
 
+// invalidateLocalRows makes the next localRows build read the stores instead
+// of reusing the previous second's answer. A bus wake is a write, not a poll.
+func (f *Fleet) invalidateLocalRows() {
+	f.localMu.Lock()
+	f.localAt = time.Time{}
+	f.localMu.Unlock()
+}
+
 func (f *Fleet) buildLocalRows(ctx context.Context) ([]store.Session, error) {
 	opts := session.ListOptions{SkipWorkspaceResolution: true}
 	rows, _, err := f.manager.ListMerged(ctx, f.db, opts)
@@ -566,6 +577,7 @@ func (f *Fleet) refreshRemote() {
 	// This path is the fallback when the gateway cannot push; the feed still
 	// has to hear that new rows arrived.
 	f.remoteFeed.wake()
+	f.bus.PublishList()
 }
 
 // workspacesByKey maps a machine workspace's own ID to the server workspace it
@@ -1154,6 +1166,9 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	if err != nil {
 		return FleetSendResult{}, err
 	}
+	// The caller lists after starting and sees the row anyway; another window
+	// or a feed does not, and would wait for the one-minute alignment.
+	f.bus.PublishList()
 	return FleetSendResult{Key: started.ID, Mode: "started", ManagedID: started.ID, Kind: "managed", TurnID: started.TurnID}, nil
 }
 
@@ -1256,6 +1271,8 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			QueueOnly: req.Queue || req.RequestID != "",
 		})
 		if err == nil {
+			// The turn or its queue changed before the worker wrote anything.
+			f.publishConversation(req.Key)
 			return FleetSendResult{Key: req.Key, Mode: sent.Mode, TurnID: sent.TurnID, Kind: "managed"}, nil
 		}
 		// A paused session resumes its native conversation under a new managed
@@ -1347,12 +1364,22 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			}
 		}
 		f.invalidateRemoteRefresh()
+		f.bus.PublishList()
 		return FleetSendResult{Key: req.Key, Mode: mode, TurnID: turnID, Kind: "remote"}, nil
 	}
 	return FleetSendResult{}, fmt.Errorf("未知 session %s", req.Key)
 }
 
+// publishConversation wakes a follower after a control action changed the
+// session. The list row changes too, so it is marked in the same notice.
+func (f *Fleet) publishConversation(key string) {
+	if key != "" {
+		f.bus.PublishConversations(key)
+	}
+}
+
 func (f *Fleet) adopt(key string, r fleetRoute, row store.Session, started session.Session) {
+	defer f.publishConversation(key)
 	f.mu.Lock()
 	f.routes[key] = fleetRoute{
 		kind: fleetManaged, engine: r.engine, native: r.native,
@@ -1405,6 +1432,7 @@ func (f *Fleet) Steer(ctx context.Context, key, turnID string) (FleetSendResult,
 		if err != nil {
 			return FleetSendResult{}, err
 		}
+		f.publishConversation(key)
 		return FleetSendResult{Key: key, Mode: sent.Mode, TurnID: sent.TurnID, Kind: "managed"}, nil
 	case fleetRemote:
 		client := f.remoteClient()
@@ -1421,6 +1449,7 @@ func (f *Fleet) Steer(ctx context.Context, key, turnID string) (FleetSendResult,
 		if err = json.Unmarshal([]byte(out), &receipt); err != nil {
 			return FleetSendResult{}, fmt.Errorf("读取远端回执: %w", err)
 		}
+		f.bus.PublishList()
 		return FleetSendResult{Key: key, Mode: receipt.Mode, TurnID: receipt.TurnID, Kind: "remote"}, nil
 	default:
 		return FleetSendResult{}, errors.New("只有托管 session 支持转到当前 turn")
@@ -1435,7 +1464,11 @@ func (f *Fleet) RemoveQueued(ctx context.Context, key, turnID string) error {
 	}
 	switch r.kind {
 	case fleetManaged:
-		return f.manager.RemoveQueued(ctx, r.managed, turnID)
+		if err := f.manager.RemoveQueued(ctx, r.managed, turnID); err != nil {
+			return err
+		}
+		f.publishConversation(key)
+		return nil
 	case fleetRemote:
 		client := f.remoteClient()
 		if client == nil {
@@ -1447,6 +1480,9 @@ func (f *Fleet) RemoveQueued(ctx context.Context, key, turnID string) error {
 		_, err := client.Dispatch(ctx, r.machine, store.Command{
 			Kind: "remove", ID: r.managed, Engine: r.engine, NativeID: r.native, TurnID: turnID,
 		})
+		if err == nil {
+			f.bus.PublishList()
+		}
 		return err
 	default:
 		return errors.New("只有托管 session 支持修改排队消息")
@@ -1465,6 +1501,9 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 	switch r.kind {
 	case fleetManaged:
 		_, err := f.manager.Cancel(ctx, r.managed, turnID)
+		if err == nil {
+			f.publishConversation(key)
+		}
 		return err
 	case fleetRemote:
 		client := f.remoteClient()
@@ -1477,6 +1516,9 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 		_, err := client.Dispatch(ctx, r.machine, store.Command{
 			Kind: "cancel", ID: r.managed, Engine: r.engine, NativeID: r.native, TurnID: turnID,
 		})
+		if err == nil {
+			f.bus.PublishList()
+		}
 		return err
 	default:
 		return errors.New("这个 session 正在别的终端里运行，无法从这里停止")
@@ -1508,6 +1550,7 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 		if err != nil {
 			return FleetSendResult{}, err
 		}
+		f.publishConversation(started.ID)
 		return FleetSendResult{Key: started.ID, Mode: "started", Kind: "managed", ManagedID: started.ID}, nil
 	case fleetRemote:
 		client := f.remoteClient()
@@ -1524,6 +1567,7 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 			return FleetSendResult{}, err
 		}
 		f.invalidateRemoteRefresh()
+		f.bus.PublishList()
 		return FleetSendResult{Key: key, Mode: "started", Kind: "remote"}, nil
 	}
 	return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
@@ -1545,6 +1589,7 @@ func (f *Fleet) Compact(ctx context.Context, key, prompt string) (FleetSendResul
 		if err != nil {
 			return FleetSendResult{}, err
 		}
+		f.publishConversation(key)
 		return FleetSendResult{Key: key, Mode: queued.Mode, TurnID: queued.TurnID, Kind: "managed"}, nil
 	case fleetLocal:
 		return FleetSendResult{}, errors.New("这个 session 还没有被 oneAgent 托管，先发送一条消息再压缩上下文")
@@ -1567,6 +1612,7 @@ func (f *Fleet) Compact(ctx context.Context, key, prompt string) (FleetSendResul
 			return FleetSendResult{}, fmt.Errorf("读取远端回执: %w", err)
 		}
 		f.invalidateRemoteRefresh()
+		f.bus.PublishList()
 		return FleetSendResult{Key: key, Mode: queued.Mode, TurnID: queued.TurnID, Kind: "remote"}, nil
 	}
 	return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
@@ -1640,6 +1686,9 @@ func (f *Fleet) Rename(ctx context.Context, key, name string) error {
 		return errors.New("只有托管 session 的名称在这里修改")
 	}
 	_, err := f.manager.Set(ctx, session.SetParams{ID: r.managed, Name: name})
+	if err == nil {
+		f.publishConversation(key)
+	}
 	return err
 }
 
@@ -1658,12 +1707,17 @@ func (f *Fleet) Archive(ctx context.Context, key string, archived bool) error {
 		if f.db != nil && found.NativeID != "" {
 			_ = f.db.SetArchived(ctx, local.Key{Engine: found.Engine, NativeID: found.NativeID}, archived)
 		}
+		f.publishConversation(key)
 		return nil
 	case fleetLocal:
 		if f.db == nil {
 			return errors.New("没有本地采集库")
 		}
-		return f.db.SetArchived(ctx, local.Key{Engine: r.engine, NativeID: r.native}, archived)
+		if err := f.db.SetArchived(ctx, local.Key{Engine: r.engine, NativeID: r.native}, archived); err != nil {
+			return err
+		}
+		f.publishConversation(key)
+		return nil
 	case fleetRemote:
 		client := f.remoteClient()
 		if client == nil {
@@ -1679,6 +1733,7 @@ func (f *Fleet) Archive(ctx context.Context, key string, archived bool) error {
 			return err
 		}
 		f.invalidateRemoteRefresh()
+		f.bus.PublishList()
 		return nil
 	}
 	return fmt.Errorf("未知 session %s", key)

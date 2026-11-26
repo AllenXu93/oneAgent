@@ -17,6 +17,7 @@ import (
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pullreview"
 	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // OfflineAfter is how long a machine may go without a heartbeat.
@@ -517,6 +518,12 @@ type Transcript struct {
 	// Pending lists tool calls in Events that have no result yet. Pass it back in a
 	// later Read's After request so the result joins the call across page boundaries.
 	Pending []engine.Event `json:"pending,omitempty"`
+	// Turns carries the folded turns when the reader asked for the summary
+	// view. Events is empty then: a shell renders the rows from these and asks
+	// for a turn's blocks only when it is opened.
+	Turns []turnview.TurnView `json:"turns,omitempty"`
+	// Turn carries one turn's blocks when the reader asked for that turn.
+	Turn *turnview.Turn `json:"turn,omitempty"`
 }
 
 // QueuedMessage is the part of a waiting turn a client needs to display.

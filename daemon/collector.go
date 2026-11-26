@@ -73,7 +73,11 @@ func (d *daemon) collectSources(ctx context.Context, sources []collect.Source, f
 func (d *daemon) collectFile(ctx context.Context, source collect.Source, key local.Key, have local.Progress, resolver *workspace.Resolver) error {
 	info, err := os.Stat(source.Path)
 	if errors.Is(err, os.ErrNotExist) {
-		return d.db.MarkMissingNativeSource(ctx, key)
+		if err = d.db.MarkMissingNativeSource(ctx, key); err != nil {
+			return err
+		}
+		d.publishNative(key)
+		return nil
 	}
 	if err != nil || !info.Mode().IsRegular() {
 		return err
@@ -88,7 +92,11 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			return nil
 		}
 		have.Path, have.Size, have.ModTime, have.Meta.CWD = source.Path, info.Size(), info.ModTime(), cwd
-		return d.db.Exclude(ctx, key, have)
+		if err = d.db.Exclude(ctx, key, have); err != nil {
+			return err
+		}
+		d.publishNative(key)
+		return nil
 	}
 	if have.Path != "" && d.reparse {
 		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
@@ -156,7 +164,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(), Complete: true,
 				Workspace: workspace, WorkspaceID: workspaceID, Stamp: stamp,
 			}
-			return d.db.Commit(ctx, key, step)
+			return d.commitNative(ctx, key, step)
 		}
 		if have.Missing || len(have.Stamp) == 0 {
 			return d.db.SaveNativeStamp(ctx, key, stamp)
@@ -172,7 +180,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
 	}
 	return d.readNative(ctx, source, key, have, info, identity, prior, resolver, func(step local.Step) error {
-		return d.db.Commit(ctx, key, step)
+		return d.commitNative(ctx, key, step)
 	})
 }
 
@@ -205,7 +213,11 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 				return commit(step)
 			}
 		case d.cfg.Excluded(meta.CWD):
-			return d.db.Exclude(ctx, key, local.Progress{Path: source.Path, Size: info.Size(), ModTime: info.ModTime(), Meta: meta})
+			if err = d.db.Exclude(ctx, key, local.Progress{Path: source.Path, Size: info.Size(), ModTime: info.ModTime(), Meta: meta}); err != nil {
+				return err
+			}
+			d.publishNative(key)
+			return nil
 		default:
 			if source.Engine == "codex" {
 				meta.CodexUserTextVersion = engine.CodexUserTextVersion
@@ -262,11 +274,34 @@ func (d *daemon) replaceNative(ctx context.Context, source collect.Source, key l
 		return err
 	}
 	reader := gob.NewDecoder(stage)
-	return d.db.CommitReplacement(ctx, key, func() (local.Step, error) {
+	err = d.db.CommitReplacement(ctx, key, func() (local.Step, error) {
 		var step local.Step
 		err := reader.Decode(&step)
 		return step, err
 	})
+	if err == nil {
+		d.publishNative(key)
+	}
+	return err
+}
+
+// commitNative stores one collected batch and publishes only after the
+// transaction succeeded, so a follower never reads older than its notice.
+func (d *daemon) commitNative(ctx context.Context, key local.Key, step local.Step) error {
+	if err := d.db.Commit(ctx, key, step); err != nil {
+		return err
+	}
+	d.publishNative(key)
+	return nil
+}
+
+// publishNative names a collected conversation. Its key is the same one a
+// client uses for a native session.
+func (d *daemon) publishNative(key local.Key) {
+	if key.NativeID == "" {
+		return
+	}
+	d.bus.PublishConversations(key.Engine + ":" + key.NativeID)
 }
 
 func codexUserTextReplay(ctx context.Context, source collect.Source, offset int64) (bool, error) {
@@ -360,6 +395,11 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The journal watches follow the sessions that can still write. A finished
+	// run is removed here and left to the one-minute alignment.
+	if d.journals != nil {
+		d.journals.setActive(sessions)
+	}
 	var receiptErrors []error
 	for _, s := range sessions {
 		if err := d.sessions.RestoreCompletionOutbox(s.ID); err != nil {
@@ -380,6 +420,12 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 			return err
 		}
 		d.managed[key] = now
+		// A turn, its queue or a takeover changed the row a window shows.
+		keys := []string{s.ID}
+		if key := conversationRefKey(store.Ref{Engine: s.Engine, NativeID: s.NativeID}); key != "" {
+			keys = append(keys, key)
+		}
+		d.bus.PublishConversations(keys...)
 	}
 	return errors.Join(receiptErrors...)
 }

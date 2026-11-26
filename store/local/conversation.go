@@ -87,9 +87,13 @@ var ErrConversationChanged = errors.New("collected transcript changed during rec
 // The events are canonicalized before they are stored: a turn id, a tool's
 // Kind/Summary/arguments and a CallID for every call are fixed here, in the
 // data layer, so a reader never has to know which CLI produced the transcript.
-func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, nativeTip int64, events []ConversationEvent) error {
+//
+// changed reports whether the stored conversation differs from what was
+// published before, so a caller can skip waking readers when a repeated
+// reconcile found nothing new.
+func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, nativeTip int64, events []ConversationEvent) (changed bool, err error) {
 	events = canonicalConversation(events)
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
 		var generation int64
 		replace := false
 		if ref.NativeID != "" {
@@ -164,7 +168,10 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			return err
 		}
 		var links []store.CompletionLink
+		// A replaced source generation may keep every payload identical yet
+		// still move identities, so it is a change even before the loop runs.
 		revised, reorder := replace, false
+		changed = replace
 		var lastCursor int64
 		visible := make(map[string]bool, len(events))
 		for _, item := range events {
@@ -207,12 +214,14 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 					VALUES (?, ?, ?)`, id, identity, string(payload)); err != nil {
 					return err
 				}
+				changed = true
 			} else if old, ok := stored[identity]; !ok || old != string(payload) {
 				if _, err = tx.ExecContext(ctx, `UPDATE conversation_events SET event = ?
 					WHERE conversation = ? AND identity = ?`, string(payload), id, identity); err != nil {
 					return err
 				}
 				revised = true
+				changed = true
 			}
 			if item.NativeLink != nil {
 				links = append(links, *item.NativeLink)
@@ -257,6 +266,7 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 				return err
 			}
 			revised = true
+			changed = true
 		}
 		if revised {
 			_, err = tx.ExecContext(ctx, `INSERT INTO conversation_revisions (conversation, revision) VALUES (?, 1)
@@ -265,6 +275,7 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 		}
 		return nil
 	})
+	return changed, err
 }
 
 func (s *Store) ConversationRevision(ctx context.Context, id string) (int64, error) {
@@ -345,6 +356,13 @@ func (s *Store) conversationWindow(ctx context.Context, id string, after, before
 		}
 		if err = json.Unmarshal(raw, &item.Event); err != nil {
 			return nil, err
+		}
+		if item.Event.MessageID == "" {
+			// A row written before identities were assigned still needs a turn
+			// key that does not depend on how a window was cut. The durable
+			// sequence supplies one, and it stays the same across pages and
+			// reparses because the row keeps its cursor.
+			item.Event.MessageID = store.MessageIdentity(fmt.Sprintf("seq/%s/%d", id, item.Cursor))
 		}
 		out = append(out, item)
 	}

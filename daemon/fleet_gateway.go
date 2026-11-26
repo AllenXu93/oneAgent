@@ -305,6 +305,8 @@ func (f *Fleet) handleGatewayMessage(ctx context.Context, msg streamproto.Messag
 		if revoked {
 			f.forgetRemoteCache(ctx, gen, cacheHistory, "r:"+msg.Session)
 			f.forgetResultCache(ctx, gen, msg.Session)
+			f.bus.PublishConversations(msg.Session)
+			f.bus.PublishList()
 		}
 	}
 }
@@ -346,6 +348,7 @@ func (f *Fleet) applyGatewayList(ctx context.Context, msg streamproto.Message, g
 	f.remoteCfgMu.RUnlock()
 	f.saveRemoteCache(ctx, gen, cacheSessions, "", rows, 1)
 	f.remoteFeed.wake()
+	f.bus.PublishList()
 }
 
 func (f *Fleet) applyGatewayTranscript(ctx context.Context, msg streamproto.Message, gen int) {
@@ -389,6 +392,8 @@ func (f *Fleet) applyGatewayTranscript(ctx context.Context, msg streamproto.Mess
 		HasEarlier: w.earlier == nil || *w.earlier, Previous: w.previous}
 	f.gwWatchMu.Unlock()
 	f.saveHistory(ctx, gen, key, page)
+	// The pushed window is now this machine's cached copy.
+	f.bus.PublishConversations(msg.Session)
 }
 
 func (w *remoteWatch) notify() {

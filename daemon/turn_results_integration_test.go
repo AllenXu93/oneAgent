@@ -129,12 +129,12 @@ func TestLocalTurnResultsOrderedImagesAndPublishedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	visible := local.ConversationEvent{Sources: []string{"test:visible"}, Event: transcript.Events[0]}
-	if err := db.PublishConversation(ctx, ref, refInfo, tip, []local.ConversationEvent{
+	if _, err := db.PublishConversation(ctx, ref, refInfo, tip, []local.ConversationEvent{
 		visible, {Sources: []string{"test:vanished"}, Event: engine.Event{Type: engine.TypeNotice, Text: "removed", TurnID: turn}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.PublishConversation(ctx, ref, refInfo, tip, []local.ConversationEvent{visible}); err != nil {
+	if _, err := db.PublishConversation(ctx, ref, refInfo, tip, []local.ConversationEvent{visible}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := db.ResultTurnImages(ctx, ref, turn); err != nil || len(got) != len(images) {

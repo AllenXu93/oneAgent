@@ -6,7 +6,7 @@
 
 ## 1. 目标
 
-- 空闲的 daemon 不轮询。启动时对齐一次，之后由写侧通知驱动。
+- 空闲的 daemon 不轮询。启动时对齐一次，之后由写侧通知驱动。两个已知例外不是数据轮询：`turn completions` 的 1s ticker 只 drain 内存里的回执队列（[daemon.go](../daemon/daemon.go#L143)），`followInspect` 的 1s 检查只面对已订阅的会话（[follow.go](../session/follow.go#L41)），都不扫库；订阅结束它们就停止。
 - 本地写入到本机订阅者可见的延迟目标 < 50ms；到远端存储 P95 < 1s，最坏 5s。
 - 一份变更总线同时驱动会话列表、会话详情和上传，不再各自定时扫描。
 - 订阅协议按「投影」统一：本机 App、手机、CLI 用同一套语义，只在投影和发送节奏上不同。
@@ -103,6 +103,7 @@ Bus
 - 监听**目录**而不是文件本身。worker 可能重建文件或原子替换，监听 inode 会失效；目录级的 Create/Write/Rename 都能看到。
 - 只有活动会话需要登记 watch。空闲会话从 watch 集合移除，靠 1 分钟兜底；这与 `maxCollectionPaths = 4096` 的预算一致（[collector_watch.go](../daemon/collector_watch.go#L26)）。
 - 唤醒后仍然走 `readTail`，按已读 offset 判断有没有新行；没有就跳过。fsnotify 只负责「可能变了」，不负责「变了多少」。
+- journal 监视共用一个 fsnotify 实例（[journalwatch](../journalwatch/journalwatch.go)）。daemon 的 journal 监视和每个 `session.Follow` 按目录引用计数订阅同一份 watch，所以一个会话目录只占一个 fd，与读者数量无关。macOS 的 kqueue 是每路径一个 fd，这一点直接决定 fd 预算。
 - 可选增强：worker 在写完后向 daemon socket 发一个 `dirty` 信号，比 fsnotify 精确且不占 fd。但 worker 不能因此依赖 daemon 存活，所以默认仍是 fsnotify。
 - `followPoll` 从 50ms 降到 1s 作为兜底，`followInspect` 保持 1s；这样 100 个活动会话的读放大量下降两个数量级。
 
@@ -130,8 +131,8 @@ projection:
 ```
 
 - 本机：Unix socket 上的长连接 NDJSON，现有 `POST /conversation/follow`、`/fleet/follow` 已经是这个形状（[conversation_socket.go](../daemon/conversation_socket.go#L73)）。
-- 远端：Gateway 的 WebSocket 推送，`streamproto` 已有 `list` / `watch` / `unwatch` 和 `View`（[streamproto.go](../streamproto/streamproto.go#L16)），把 `View` 从 `chat|full` 扩展为 `summary|turn` 即可。
-- 同一套投影代码要能被 daemon 和 Gateway 共用。`present` 目前在 `app/desktop/internal` 下，daemon 不能 import；需要把轮次摘要和 watch/compact 的解析移到共享包（暂名 `turnview`），desktop 改为消费它。这是 P1 的前置条件，不是可选项。
+- 远端：Gateway 的 WebSocket 推送，`streamproto` 已有 `list` / `watch` / `unwatch` 和 `View`（[streamproto.go](../streamproto/streamproto.go#L16)）；`View` 已从 `chat|full` 扩展为 `chat|full|summary|turn`。
+- 同一套投影代码要能被 daemon 和 Gateway 共用。`present` 目前在 `app/desktop/internal` 下，daemon 不能 import；轮次折叠、watch/compact 解析、计价和摘要投影（`TurnView` / `SessionView`、`Summarize`）都在共享包 [turnview](../turnview)，desktop 的 `model` 用类型别名消费折叠结果。daemon 的 `Read` 现在接受 `view=summary`（返回 `turns`）和 `view=turn` + `turn_key`（返回单个 turn 的 blocks）；网关的 `streamproto` 也支持同名视图，摘要走 `Message.Turns`，单轮走 `Message.Turn`。desktop 的渲染层改成只读摘要属于桌面 P2，不再是这里的协议前置。
 - **拓扑约束**：远端不能反过来「让 server 订阅内网 daemon」。daemon 必须主动 push 到 Gateway（现有 ingest），Gateway 落库，客户端再从 Gateway 订阅。所谓「App 和 server 对 daemon 的订阅是同一性质」，在 API 语义上成立，在连接方向上不成立。
 - 节奏是服务端策略，不是协议分支：本机逐条或 16ms 合并；远端 100–200ms 合并、慢客户端跳过中间草稿只收下一份快照。
 
@@ -160,7 +161,13 @@ projection:
 | worker 直写 SQLite | session → store/local 依赖倒置 | 多进程写同一库；schema、迁移、锁耦合；改 session 全包 |
 | worker → daemon → SQLite | daemon 单写者 | daemon 崩溃时当前 turn 无落盘，需要 durable outbox + ack + 重放；本质是把 journal 换成另一种日志 |
 
-建议：**保留 journal**。如果目标只是去掉 50ms 轮询，第 5 节的 fsnotify 已经解决，不需要动存储格式。真要去掉，按第二种形态做独立项目，先双写和校验，再切换，并把 CLI-only 场景覆盖进验收。
+**决定（2026-11-26）：保留 journal。** 三条理由：
+
+1. 这次要解决的「50ms 轮询」已经由第 5 节的 fsnotify 解决，journal 不再是延迟的来源。去掉它换不来用户能感知的改进。
+2. journal 是崩溃恢复和重放的唯一完整顺序源。daemon 单写者方案必须重新实现 durable outbox、ack 和重放，等于把 journal 换个名字，同时引入多进程写库或 daemon 成为单点的问题。
+3. session 包目前不依赖 SQLite，CLI、`SyncOnce` 和 `Local` 能在没有 daemon 时工作；改存储会把这层依赖倒置扩散到整个包。
+
+这条决策不阻塞 D1–D4，也不再作为待办保留。如果将来出现「journal 本身的 fsync/体积成为瓶颈」的实测数据，再按第 9 节的第二条路径单独立项，先双写和校验再切换。
 
 ## 10. 分期
 
@@ -169,10 +176,10 @@ projection:
 | D1 | 变更总线 + 列表订阅 + 本机详情订阅；取消 75/500ms、列表 1s 与 `session watches` 1s 定时 | 无 |
 | D2 | 托管 journal fsnotify；`followPoll` 降为 1s 兜底 | 无 |
 | D3 | 上传由总线触发 + 合并；保留 30s 重试 | D1 |
-| D4 | `turnview` 共享包；`summary` / `turn` 投影；`streamproto.View` 扩展 | desktop P1 |
-| D5 | journal 取舍（可不做） | D2 的观测数据 |
+| D4 | `turnview` 共享包（折叠规则、delta 合并、计价、摘要）；`summary` / `turn` 投影与 `streamproto.View` 扩展 | 已完成 |
+| D5 | journal 取舍：保留（见第 9 节） | D2 的观测数据 |
 
-D1–D3 可以独立上线，也可以和桌面 P0 并行。D4 是桌面 P1（摘要 + 按 turn 分页）的前置。D5 不阻塞任何事。
+D1–D3 可以独立上线，也可以和桌面 P0 并行。D4 已完成：`present.Detail`、`present.ApplyEvent`、窗口 delta 合并和计价都走 `turnview`；摘要投影（`TurnView` / `SessionView` / `Summarize`）已在同一包；daemon 的 `Read` 和网关的 `streamproto` 都支持 `summary` / `turn` 视图，wire 上的键与客户端自己折叠同一窗口得到的 `Turn.Key` 一致。D5 的结论是不动 journal，原因见第 9 节。
 
 ## 11. 风险
 
@@ -181,7 +188,7 @@ D1–D3 可以独立上线，也可以和桌面 P0 并行。D4 是桌面 P1（�
 | 漏通知 | 1 分钟全量对齐；空转的 sync 必须便宜 |
 | 惊群（一次写入唤醒所有订阅者） | 合并窗口 + 只发失效；订阅者按 key 过滤 |
 | 慢订阅者内存增长 | channel 容量 1；dirty 有上限；溢出转全量 |
-| fsnotify fd 上限 | 只 watch 活动会话；空闲靠兜底；现有 4096 上限 |
+| fsnotify fd 上限 | 进程共用一个 watcher，按目录引用计数；只 watch 活动会话，空闲靠兜底；现有 4096 上限 |
 | 发布早于提交导致读到旧状态 | 只在事务成功后发布；读路径按 revision 校验 |
 | 锁竞争 | 按 conversation 分锁；快照缓存按 revision 失效 |
 | revision 溢出 | uint64 足够；无需回绕处理 |

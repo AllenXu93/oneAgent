@@ -3,7 +3,10 @@ package local
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -760,5 +763,68 @@ func TestConversationMediaRoundTrip(t *testing.T) {
 	}
 	if scanned, loaded, _, err = s.LoadConversationMedia(ctx, ref); err != nil || scanned != 60 || len(loaded) != 3 {
 		t.Fatalf("replace = %d %+v %v", scanned, loaded, err)
+	}
+}
+
+// A repeated publish of the same transcript must not report a change: the
+// daemon uses that to skip an invalidation that would only wake itself.
+func TestPublishConversationReportsWhetherItChanged(t *testing.T) {
+	s := open(t)
+	ref := store.Ref{Engine: "claude", NativeID: "s"}
+	batch := []ConversationEvent{{
+		Sources: []string{"w/run/1"},
+		Event:   engine.Event{Type: engine.TypeUser, Text: "hi"},
+	}}
+	changed, err := s.PublishConversation(ctx, "claude:s", ref, 0, batch)
+	if err != nil || !changed {
+		t.Fatalf("first publish: changed=%t err=%v", changed, err)
+	}
+	changed, err = s.PublishConversation(ctx, "claude:s", ref, 0, batch)
+	if err != nil || changed {
+		t.Fatalf("unchanged republish: changed=%t err=%v", changed, err)
+	}
+	batch[0].Event.Text = "edited"
+	changed, err = s.PublishConversation(ctx, "claude:s", ref, 0, batch)
+	if err != nil || !changed {
+		t.Fatalf("edited republish: changed=%t err=%v", changed, err)
+	}
+}
+
+// A conversation stored before events carried identities still gets turn keys
+// that do not move with the window's composition: the durable sequence names
+// each row, so the same row reads back with the same identity in any window.
+func TestConversationWindowGivesLegacyRowsADurableIdentity(t *testing.T) {
+	s := open(t)
+	insert := func(index int, text string) {
+		t.Helper()
+		payload, err := json.Marshal(engine.Event{Type: engine.TypeUser, Text: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.db.ExecContext(ctx, `INSERT INTO conversation_events (conversation, identity, event)
+			VALUES (?, ?, ?)`, "claude:s", fmt.Sprintf("w/run/%d", index), string(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(1, "one")
+	insert(2, "two")
+
+	full, err := s.ConversationWindow(ctx, "claude:s", 0, 0)
+	if err != nil || len(full) != 2 {
+		t.Fatalf("full window = %+v, %v", full, err)
+	}
+	if full[0].Event.MessageID == "" || full[1].Event.MessageID == "" ||
+		full[0].Event.MessageID == full[1].Event.MessageID {
+		t.Fatalf("legacy identities = %q, %q", full[0].Event.MessageID, full[1].Event.MessageID)
+	}
+	tail, err := s.ConversationWindow(ctx, "claude:s", 0, 1)
+	if err != nil || len(tail) != 1 || tail[0].Event.MessageID != full[1].Event.MessageID {
+		t.Fatalf("tail identity = %+v, want %q", tail, full[1].Event.MessageID)
+	}
+	// The identity is what CanonicalizeWindow turns into a stable turn key.
+	window := []engine.Event{full[0].Event, full[1].Event}
+	turns := engine.CanonicalizeWindow(window)
+	if !strings.HasPrefix(turns[0].TurnID, "history_") || !strings.HasPrefix(turns[1].TurnID, "history_") {
+		t.Fatalf("turn ids = %q, %q", turns[0].TurnID, turns[1].TurnID)
 	}
 }

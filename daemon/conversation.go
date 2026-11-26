@@ -25,6 +25,7 @@ import (
 	"github.com/AllenXu93/oneAgent/streamproto"
 	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/AllenXu93/oneAgent/turnreview"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // ConversationCursorBase distinguishes the unified cursor from older byte and
@@ -37,12 +38,15 @@ const ConversationCursorBase int64 = 1 << 51
 const reconcileEvery = time.Second
 
 type ConversationRead struct {
-	ID      string         `json:"id"`
-	Before  int64          `json:"before,omitempty"`
-	After   int64          `json:"after,omitempty"`
-	Tail    int            `json:"tail,omitempty"`
-	View    session.View   `json:"view,omitempty"`
-	Raw     bool           `json:"raw,omitempty"`
+	ID     string       `json:"id"`
+	Before int64        `json:"before,omitempty"`
+	After  int64        `json:"after,omitempty"`
+	Tail   int          `json:"tail,omitempty"`
+	View   session.View `json:"view,omitempty"`
+	Raw    bool         `json:"raw,omitempty"`
+	// TurnKey names the turn a ViewTurn read returns. It accepts the summary's
+	// Key ("id:<turn id>"), the turn's own ID, or the same ID with the prefix.
+	TurnKey string         `json:"turn_key,omitempty"`
 	Pending []engine.Event `json:"pending,omitempty"`
 }
 
@@ -80,8 +84,11 @@ func (s *Conversations) cachedWindow(ctx context.Context, p ConversationRead) (s
 // Conversations is the local transcript service shared by the daemon socket and
 // embedded callers. It can project worker events while the collector is behind.
 type Conversations struct {
-	manager       *session.Manager
-	db            *local.Store
+	manager *session.Manager
+	db      *local.Store
+	// bus wakes followers after a successful write. It is nil for embedded
+	// hosts, which still poll because no writer publishes for them.
+	bus           *Bus
 	mu            sync.Mutex
 	seen          map[string]string
 	reconciled    map[string]time.Time
@@ -313,13 +320,77 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 			return c, t, err
 		}
 	}
-	if err = s.db.PublishConversation(ctx, c.ID, c.Ref, nativeTip, events); err != nil {
+	changed, err := s.db.PublishConversation(ctx, c.ID, c.Ref, nativeTip, events)
+	if err != nil {
 		return c, t, err
 	}
 	s.proofs[c.ID] = reclaimProof{tip: nativeTip, matches: matchedWorkerEvents(events)}
 	s.seen[c.ID] = key
 	s.reconciled[c.ID] = time.Now()
+	// The durable accepted this view. Publish after the transaction, so a
+	// follower woken here reads at least this state. A reconcile that found
+	// nothing new skips the notice: it would only wake the loop that ran it.
+	if changed {
+		s.notifyConversation(c)
+	}
 	return c, t, nil
+}
+
+// notifyConversation publishes an invalidation for a conversation. Both the
+// conversation ID and the native reference are named: a first managed run is
+// addressed by its run ID, while a resumed run and a native client are
+// addressed by engine:native_id.
+//
+// The merge writes the transcript, not the list row: every window following
+// this conversation reads it, but the list feed keeps its cached build. A row
+// changes on the events recordManaged and the control paths publish.
+func (s *Conversations) notifyConversation(c session.Conversation) {
+	if s.bus == nil {
+		return
+	}
+	keys := []string{c.ID}
+	if key := conversationRefKey(c.Ref); key != "" {
+		keys = append(keys, key)
+	}
+	s.bus.PublishConversation(keys...)
+}
+
+// conversationRefKey names a native conversation the way clients and the
+// collector address it. A managed session has no native reference until its
+// CLI reports one.
+func conversationRefKey(ref store.Ref) string {
+	if ref.NativeID == "" {
+		return ""
+	}
+	return ref.Engine + ":" + ref.NativeID
+}
+
+// busNames reports whether any of keys names one of wanted.
+func busNames(keys []string, wanted ...string) bool {
+	for _, key := range keys {
+		for _, want := range wanted {
+			if want != "" && key == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reconcileWaiting is how long the merge throttle has left for a conversation.
+// Follow schedules a wake for it when a bus notice arrived while the throttle
+// was still closed; otherwise the change would wait for the fallback.
+func (s *Conversations) reconcileWaiting(id string) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := s.reconciled[id]
+	if at.IsZero() {
+		return 0
+	}
+	if wait := reconcileEvery - time.Since(at); wait > 0 {
+		return wait
+	}
+	return 0
 }
 
 type reclaimProof struct {
@@ -631,15 +702,66 @@ func eventMatch(e engine.Event) string {
 	return ""
 }
 
+// summaryWindow bounds how much of a transcript one summary or turn read
+// folds. The answer names its cursors, so a reader pages back for older turns.
+const summaryWindow = 4000
+
 func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Transcript, error) {
 	if p.Tail < 0 || p.After < 0 || p.Tail > 0 && p.After > 0 {
 		return store.Transcript{}, errors.New("invalid transcript cursor or tail")
+	}
+	view := p.View
+	if view == session.ViewSummary || view == session.ViewTurn {
+		if view == session.ViewTurn && p.TurnKey == "" {
+			return store.Transcript{}, errors.New("a turn view needs a turn key")
+		}
+		// Both fold raw events; the view is applied after the page is read.
+		// The rows carry no append-only cursor, so a resumed read starts from
+		// a fresh window rather than a partial list of new turns.
+		p.After = 0
+		if p.Tail == 0 {
+			p.Tail = summaryWindow
+		}
+		p.Raw, p.View = true, ""
 	}
 	c, t, err := s.snapshot(ctx, p.ID, true)
 	if err != nil {
 		return t, err
 	}
-	return s.readPage(ctx, c, t, p, "", false)
+	t, err = s.readPage(ctx, c, t, p, "", false)
+	if err != nil {
+		return t, err
+	}
+	if view != session.ViewSummary && view != session.ViewTurn {
+		return t, nil
+	}
+	// Canonicalize the window before folding it, exactly as a reader holding
+	// the pages does, so a summary's key names the same row the details use.
+	turns := turnview.Build(engine.CanonicalizeWindow(t.Events), "", "")
+	switch view {
+	case session.ViewSummary:
+		t.Turns = turnview.Summarize(turns)
+	case session.ViewTurn:
+		turn := findTurn(turns, p.TurnKey)
+		if turn == nil {
+			return t, fmt.Errorf("turn %q is not in the transcript window", p.TurnKey)
+		}
+		t.Turn = turn
+	}
+	// The summary carries the folded turns; the events were only their source.
+	t.Events, t.Pending = nil, nil
+	return t, nil
+}
+
+// findTurn matches a summary's key, a turn's own id, or the prefixed id, so a
+// client can hand back whichever one it kept.
+func findTurn(turns []*turnview.Turn, key string) *turnview.Turn {
+	for _, turn := range turns {
+		if turn.Key == key || turn.ID == key || "id:"+turn.ID == key {
+			return turn
+		}
+	}
+	return nil
 }
 
 func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t store.Transcript, p ConversationRead, turn string, latest bool) (store.Transcript, error) {
@@ -706,9 +828,34 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 	if p.After < 0 || p.Tail < 0 || p.After > 0 && p.Tail > 0 {
 		return errors.New("invalid follow cursor or tail")
 	}
-	ticker := time.NewTicker(75 * time.Millisecond)
-	defer ticker.Stop()
-	poll := 75 * time.Millisecond
+	// With a bus, the loop waits for a writer's invalidation. The ticker is
+	// only the one-minute full-alignment fallback; an embedded host has no
+	// writer publishing for it and keeps polling.
+	fallback := time.NewTicker(time.Minute)
+	defer fallback.Stop()
+	poll := time.Minute
+	if s.bus == nil {
+		poll = 75 * time.Millisecond
+		fallback.Reset(poll)
+	}
+	var busCursor uint64
+	var busWake <-chan struct{}
+	if s.bus != nil {
+		var stop func()
+		busCursor, busWake, stop = s.bus.Subscribe()
+		defer stop()
+	}
+	// retry reopens the merge throttle after a notice that arrived while it was
+	// closed. Without it a change inside the throttle window would wait for the
+	// one-minute fallback.
+	var retry *time.Timer
+	var retryC <-chan time.Time
+	defer func() {
+		if retry != nil {
+			retry.Stop()
+		}
+	}()
+	wokeRelevant := false
 	var deltas <-chan session.FollowItem
 	var stopDeltas context.CancelFunc
 	var liveRun string
@@ -858,20 +1005,40 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 				return err
 			}
 		}
-		nextPoll := 75 * time.Millisecond
-		if session.Terminal(t.Status) {
-			nextPoll = 500 * time.Millisecond
-		}
-		if nextPoll != poll {
-			poll = nextPoll
-			ticker.Reset(poll)
+		if s.bus == nil {
+			nextPoll := 75 * time.Millisecond
+			if session.Terminal(t.Status) {
+				nextPoll = 500 * time.Millisecond
+			}
+			if nextPoll != poll {
+				poll = nextPoll
+				fallback.Reset(poll)
+			}
+		} else if wokeRelevant && retry == nil {
+			if wait := s.reconcileWaiting(c.ID); wait > 0 {
+				retry = time.NewTimer(wait)
+				retryC = retry.C
+			}
 		}
 		for waiting := true; waiting; {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-ticker.C:
+			case <-fallback.C:
 				waiting = false
+				wokeRelevant = true
+			case <-retryC:
+				retryC = nil
+				retry = nil
+				waiting = false
+				wokeRelevant = true
+			case <-busWake:
+				changes := s.bus.ChangesSince(busCursor)
+				busCursor = changes.Next
+				if changes.Overflow || busNames(changes.Keys, c.ID, conversationRefKey(c.Ref)) {
+					waiting = false
+					wokeRelevant = true
+				}
 			case item, ok := <-deltas:
 				if !ok {
 					deltas = nil

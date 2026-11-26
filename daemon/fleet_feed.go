@@ -25,6 +25,11 @@ const (
 // sends only what changed.
 const fleetFeedEvery = time.Second
 
+// feedListMerge merges the list notices of one burst into a single rebuild. A
+// turn ending in several sessions, or a send that changes both the queue and
+// the status, publishes more than once within a few milliseconds.
+const feedListMerge = 150 * time.Millisecond
+
 // FleetFeedMessage is one push of a feed. A full message replaces the source's
 // rows, which is what every connection gets first and what a reconnected
 // window needs. A later message names the rows that changed and the keys that
@@ -89,7 +94,19 @@ func (f *Fleet) FollowList(ctx context.Context, source string, send func(FleetFe
 }
 
 func (f *Fleet) followLocalRows(ctx context.Context, send func(FleetFeedMessage) error) error {
-	ticker := time.NewTicker(fleetFeedEvery)
+	// A bus wake means a writer finished, so the feed reads the stores again.
+	// Without a bus (an embedded host), keep the one-second scan; the fallback
+	// ticker is the minute-long full alignment either way.
+	period := fleetFeedEvery
+	var busCursor uint64
+	var busWake <-chan struct{}
+	if f.bus != nil {
+		var stop func()
+		busCursor, busWake, stop = f.bus.Subscribe()
+		defer stop()
+		period = time.Minute
+	}
+	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 	status := "本机 · " + f.cfg.Machine
 	var last map[string]FleetRow
@@ -118,10 +135,57 @@ func (f *Fleet) followLocalRows(ctx context.Context, send func(FleetFeedMessage)
 			}
 		}
 		lastErr, first = msg.Error, false
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
+		if f.bus == nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+			continue
+		}
+		for waiting := true; waiting; {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+				busCursor = f.bus.ChangesSince(busCursor).Next
+				f.invalidateLocalRows()
+				waiting = false
+			case <-busWake:
+				changes := f.bus.ChangesSince(busCursor)
+				busCursor = changes.Next
+				if !changes.List && !changes.Overflow {
+					// A transcript grew. Windows following that conversation
+					// read it; the rows a list feed sends did not change.
+					continue
+				}
+				// Merge the rest of the burst, so a turn that finishes several
+				// sessions does not rebuild the rows once per notice.
+				quiet := time.NewTimer(feedListMerge)
+				for merge := true; merge; {
+					select {
+					case <-ctx.Done():
+						quiet.Stop()
+						return ctx.Err()
+					case <-quiet.C:
+						merge = false
+					case <-busWake:
+						more := f.bus.ChangesSince(busCursor)
+						busCursor = more.Next
+						if more.List || more.Overflow {
+							if !quiet.Stop() {
+								select {
+								case <-quiet.C:
+								default:
+								}
+							}
+							quiet.Reset(feedListMerge)
+						}
+					}
+				}
+				f.invalidateLocalRows()
+				waiting = false
+			}
 		}
 	}
 }
