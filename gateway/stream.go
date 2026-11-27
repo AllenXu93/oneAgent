@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -159,8 +160,13 @@ type streamWatch struct {
 	// hasEarlier and previous describe the window the raw events started from.
 	// Incremental reads do not repeat them, so the watch keeps them for its
 	// summary messages.
-	hasEarlier  bool
-	previous    int64
+	hasEarlier bool
+	previous   int64
+	// model and effort are the session's fallbacks for usage rows that do not
+	// name a model. They are refreshed with the folded window so a summary's
+	// per-turn price matches the one the desktop computes locally.
+	model       string
+	effort      string
 	summaries   []turnview.TurnView
 	turn        *turnview.Turn
 	initialized bool
@@ -344,7 +350,12 @@ func (c *streamConn) watchSession(req streamRequest) {
 	}
 	tail := req.Tail
 	if tail <= 0 {
+		// Folded views need enough history to name the rows a client shows.
+		// The daemon reads the same window for its summary.
 		tail = streamDefaultTail
+		if view == session.ViewSummary || view == session.ViewTurn {
+			tail = streamproto.MaxWatchTail
+		}
 	}
 	tail = min(tail, streamproto.MaxWatchTail)
 	// The default view joins results into calls shown earlier, which a page
@@ -568,6 +579,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 	window := fleet.ReadParams{Ref: w.ref, Raw: true, SkipCanonical: true, Tail: w.tail}
 	p := window
 	resumed := false
+	folded := w.view == session.ViewSummary || w.view == session.ViewTurn
 	revised := w.revised.Swap(false) || w.awaitingReplacement
 	switch {
 	case revised:
@@ -619,6 +631,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 	}
 
 	reset := revised || !w.initialized
+	statusChanged := page.Status != w.status
 	if reset {
 		w.raw = nil
 	} else if resetsTranscript(w.raw, page.Events) {
@@ -629,8 +642,6 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 		w.raw = nil
 		reset = true
 	}
-
-	statusChanged := page.Status != w.status
 	if len(page.Events) == 0 && !reset && !statusChanged {
 		return streamMessage{}, false, nil
 	}
@@ -639,11 +650,43 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 	if reset {
 		w.hasEarlier, w.previous = page.HasEarlier, page.Previous
 	}
-	// The summary and turn views fold the window into turns instead of
-	// projecting its events, so they never compare an entry list.
-	if w.view == session.ViewSummary || w.view == session.ViewTurn {
+	// The summary and turn views fold their window into turns instead of
+	// projecting its events, so they never compare an entry list. Reads stay
+	// incremental; once the accumulated window passes twice the requested
+	// tail, it is re-read as a bounded window. That keeps memory and fold cost
+	// from growing with the session while avoiding a full window per update.
+	if folded {
+		if len(w.raw) > w.foldLimit() {
+			page, err = fleet.Read(ctx, g.store, window)
+			if err != nil {
+				return streamMessage{}, false, err
+			}
+			w.raw = engine.Canonicalize(page.Events)
+			w.hasEarlier, w.previous = page.HasEarlier, page.Previous
+			reset = true
+		}
+		if row, err := g.store.GetSession(ctx, w.ref); err == nil {
+			w.model, w.effort = row.Model, row.Effort
+		}
 		msg, changed, err := w.foldMessage(page.Status, page.Next, reset)
-		if err != nil {
+		switch {
+		case err == nil:
+		case errors.Is(err, errTurnOutsideWindow):
+			// A summary page or a notification can name a turn older than the
+			// window. Read that turn from the store; the watch keeps its blocks
+			// and still forwards later status changes.
+			turn, readErr := g.readStoredTurn(ctx, w)
+			if errors.Is(readErr, store.ErrTurnNotFound) {
+				return streamMessage{}, false, fmt.Errorf("turn %q is not in the transcript", w.turnKey)
+			}
+			if readErr != nil {
+				return streamMessage{}, false, readErr
+			}
+			w.turn = turn
+			msg = w.turnMessage(page.Status, page.Next)
+			msg.Turn = turn
+			changed = true
+		default:
 			return streamMessage{}, false, err
 		}
 		w.initialized, w.next, w.status = true, page.Next, page.Status
@@ -682,17 +725,50 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 	return msg, true, nil
 }
 
-// foldMessage renders a summary or turn view from the raw window a watch has
-// accumulated. The message replaces the client's rows: a summary is small
-// enough that a patch would cost more than the whole list, and a turn view is
-// one row. It reports false when nothing on the client's screen would change.
-func (w *streamWatch) foldMessage(status string, next int64, reset bool) (streamMessage, bool, error) {
-	turns := turnview.Build(engine.CanonicalizeWindow(w.raw), "", "")
+// foldLimit bounds the events a folded view keeps between window resets. Two
+// requested windows let a long-lived watch read incrementally most of the
+// time while keeping the fold bounded.
+func (w *streamWatch) foldLimit() int {
+	if w.tail <= 0 {
+		return 2 * streamproto.MaxWatchTail
+	}
+	return 2 * w.tail
+}
+
+// errTurnOutsideWindow says the accumulated window does not hold the turn a
+// turn view names. The caller reads that turn from the store instead.
+var errTurnOutsideWindow = errors.New("turn is not in the transcript window")
+
+// readStoredTurn finds one turn by key in pages of the stored transcript. It
+// is the fallback for a turn the watch window no longer holds.
+func (g *Gateway) readStoredTurn(ctx context.Context, w *streamWatch) (*turnview.Turn, error) {
+	readPage := func(ctx context.Context, before int64, tail int) (store.Transcript, error) {
+		p := fleet.ReadParams{Ref: w.ref, Raw: true, SkipCanonical: true, Tail: tail}
+		if before > 0 {
+			p.Before = before
+		}
+		return fleet.Read(ctx, g.store, p)
+	}
+	return fleet.FindTurn(ctx, readPage, w.turnKey, w.model, w.effort)
+}
+
+// turnMessage renders the replacement row a summary or turn view sends.
+func (w *streamWatch) turnMessage(status string, next int64) streamMessage {
 	msg := streamMessage{
 		Type: streamproto.TypeTranscript, Session: w.key, Status: status, Next: next,
 		View: wireView(w.view), Reset: true,
 	}
 	msg.HasEarlier, msg.Previous = &w.hasEarlier, w.previous
+	return msg
+}
+
+// foldMessage renders a summary or turn view from the bounded raw window a
+// watch holds. The message replaces the client's rows: a summary is small
+// enough that a patch would cost more than the whole list, and a turn view is
+// one row. It reports false when nothing on the client's screen would change.
+func (w *streamWatch) foldMessage(status string, next int64, reset bool) (streamMessage, bool, error) {
+	turns := turnview.Build(engine.CanonicalizeWindow(w.raw), w.model, w.effort)
+	msg := w.turnMessage(status, next)
 	statusChanged := status != w.status
 	if w.view == session.ViewSummary {
 		summaries := turnview.Summarize(turns)
@@ -701,25 +777,21 @@ func (w *streamWatch) foldMessage(status string, next int64, reset bool) (stream
 		msg.Turns = summaries
 		return msg, changed, nil
 	}
-	turn := findTurnView(turns, w.turnKey)
+	turn := turnview.Find(turns, w.turnKey)
 	if turn == nil {
-		return streamMessage{}, false, fmt.Errorf("turn %q is not in the transcript window", w.turnKey)
+		if w.turn == nil {
+			return streamMessage{}, false, errTurnOutsideWindow
+		}
+		// A finished turn can age out of the window while its row stays open.
+		// Keep the last blocks rather than failing the subscription; only a
+		// status change still needs to reach the client.
+		msg.Turn = w.turn
+		return msg, statusChanged, nil
 	}
 	changed := reset || statusChanged || !reflect.DeepEqual(w.turn, turn)
 	w.turn = turn
 	msg.Turn = turn
 	return msg, changed, nil
-}
-
-// findTurnView accepts the summary's key, the turn's own id, or the prefixed
-// id, matching the daemon's local read.
-func findTurnView(turns []*turnview.Turn, key string) *turnview.Turn {
-	for _, turn := range turns {
-		if turn.Key == key || turn.ID == key || "id:"+turn.ID == key {
-			return turn
-		}
-	}
-	return nil
 }
 
 // resetsTranscript reports whether a page read after a cursor replays history

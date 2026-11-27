@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // Timeout is how long a caller should allow a query or a command sent to another
@@ -144,6 +146,66 @@ func Read(ctx context.Context, db store.Reader, p ReadParams) (store.Transcript,
 		got.Events = engine.Canonicalize(got.Events)
 	}
 	return got, nil
+}
+
+// turnPageSize is how much history one FindTurn step reads. It matches the
+// window a summary folds, so opening an old turn costs the same per page as
+// paging the summary does.
+const turnPageSize = 4000
+
+// TurnPage reads one raw transcript page. before is the exclusive cursor of
+// an older page; zero asks for the newest.
+type TurnPage func(ctx context.Context, before int64, tail int) (store.Transcript, error)
+
+// FindTurn pages backwards until it holds every event of the turn key names.
+// A summary or a notification can name a turn that has aged out of the bounded
+// window; this reads only the pages that contain it instead of the whole
+// transcript. Only an id: key, or a bare turn id, can be resolved this way:
+// an n: key is an ordinal within one window and has no durable identity.
+func FindTurn(ctx context.Context, page TurnPage, key, fallbackModel, fallbackEffort string) (*turnview.Turn, error) {
+	if strings.HasPrefix(key, "n:") {
+		return nil, store.ErrTurnNotFound
+	}
+	turnID := strings.TrimPrefix(key, "id:")
+	if turnID == "" {
+		return nil, store.ErrTurnNotFound
+	}
+	// Pages arrive newest first. A turn can cross a page boundary, so keep
+	// walking back while the next page still has events of it.
+	var matched []engine.Event
+	found := false
+	before := int64(0)
+	for {
+		p, err := page(ctx, before, turnPageSize)
+		if err != nil {
+			return nil, err
+		}
+		var inPage []engine.Event
+		for _, e := range engine.CanonicalizeWindow(p.Events) {
+			if e.TurnID == turnID {
+				inPage = append(inPage, e)
+			}
+		}
+		if len(inPage) > 0 {
+			matched = append(inPage, matched...)
+			found = true
+		} else if found {
+			break
+		}
+		if !p.HasEarlier || p.Previous <= 0 || p.Previous == before {
+			break
+		}
+		before = p.Previous
+	}
+	if !found {
+		return nil, store.ErrTurnNotFound
+	}
+	turns := turnview.Build(engine.CanonicalizeWindow(matched), fallbackModel, fallbackEffort)
+	turn := turnview.Find(turns, key)
+	if turn == nil {
+		return nil, store.ErrTurnNotFound
+	}
+	return turn, nil
 }
 
 // Dispatch sends a command to a machine's daemon and returns its output once it has

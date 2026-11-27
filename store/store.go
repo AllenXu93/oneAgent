@@ -371,6 +371,11 @@ type EventWindowReader interface {
 
 var ErrHistoryCursor = errors.New("history changed; reload the conversation")
 
+// ErrTurnNotFound says a key names no turn in the session. It is the answer
+// when a client asks for a turn by a key from another session or a replaced
+// transcript.
+var ErrTurnNotFound = errors.New("turn is not in the transcript")
+
 // SearchOptions narrows a search over session titles and transcript text. CWD
 // matches that directory and everything below it.
 type SearchOptions struct {

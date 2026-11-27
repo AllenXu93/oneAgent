@@ -739,14 +739,23 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	}
 	// Canonicalize the window before folding it, exactly as a reader holding
 	// the pages does, so a summary's key names the same row the details use.
-	turns := turnview.Build(engine.CanonicalizeWindow(t.Events), "", "")
+	// Usage rows that do not name a model use the session's, matching what the
+	// desktop passes when it folds the same events locally.
+	model, effort := s.modelEffort(ctx, c)
+	turns := turnview.Build(engine.CanonicalizeWindow(t.Events), model, effort)
 	switch view {
 	case session.ViewSummary:
 		t.Turns = turnview.Summarize(turns)
 	case session.ViewTurn:
-		turn := findTurn(turns, p.TurnKey)
+		turn := turnview.Find(turns, p.TurnKey)
 		if turn == nil {
-			return t, fmt.Errorf("turn %q is not in the transcript window", p.TurnKey)
+			// The window is bounded. A turn from an older summary page or a
+			// notification can be outside it; read that turn alone instead of
+			// loading the whole transcript.
+			turn, err = s.storedTurn(ctx, c.ID, p.TurnKey, model, effort)
+			if err != nil {
+				return t, err
+			}
 		}
 		t.Turn = turn
 	}
@@ -755,15 +764,49 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	return t, nil
 }
 
-// findTurn matches a summary's key, a turn's own id, or the prefixed id, so a
-// client can hand back whichever one it kept.
-func findTurn(turns []*turnview.Turn, key string) *turnview.Turn {
-	for _, turn := range turns {
-		if turn.Key == key || turn.ID == key || "id:"+turn.ID == key {
-			return turn
+// modelEffort returns the fallbacks a fold uses for usage rows that do not
+// name a model. The store row is the source the gateway reads too; a managed
+// session that has not been collected yet falls back to its own setting.
+func (s *Conversations) modelEffort(ctx context.Context, c session.Conversation) (string, string) {
+	model, effort := "", ""
+	if c.Ref.NativeID != "" {
+		if row, err := s.db.GetSession(ctx, c.Ref); err == nil {
+			model, effort = row.Model, row.Effort
 		}
 	}
-	return nil
+	if len(c.Managed) > 0 {
+		latest := c.Managed[len(c.Managed)-1]
+		if model == "" {
+			model = latest.Model
+		}
+		if effort == "" {
+			effort = latest.Effort
+		}
+	}
+	return model, effort
+}
+
+// storedTurn reads one turn from the canonical conversation history. It is
+// the fallback when a turn has aged out of the read window; the stored rows
+// are already canonical, so they fold without renumbering.
+func (s *Conversations) storedTurn(ctx context.Context, conversation, key, model, effort string) (*turnview.Turn, error) {
+	items, index, err := s.db.ConversationTurn(ctx, conversation, key)
+	if errors.Is(err, store.ErrTurnNotFound) {
+		return nil, fmt.Errorf("turn %q is not in the transcript", key)
+	}
+	if err != nil {
+		return nil, err
+	}
+	events := make([]engine.Event, len(items))
+	for i, item := range items {
+		events[i] = item.Event
+	}
+	turns := turnview.Build(events, model, effort)
+	if len(turns) != 1 {
+		return nil, fmt.Errorf("turn %q spans %d turns", key, len(turns))
+	}
+	turns[0].Index = index
+	return turns[0], nil
 }
 
 func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t store.Transcript, p ConversationRead, turn string, latest bool) (store.Transcript, error) {

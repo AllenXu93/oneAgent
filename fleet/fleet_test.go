@@ -207,3 +207,63 @@ func TestDispatchStampsTheVersion(t *testing.T) {
 		}
 	}
 }
+
+// An aged-out turn can still be opened by the key a summary or a notification
+// kept. Only the pages that hold it are read, and a turn that crosses a page
+// boundary is assembled from both.
+func TestFindTurnReadsThePagesThatHoldIt(t *testing.T) {
+	ctx := context.Background()
+	db := memstore.New()
+	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+	const total = 5000
+	at := time.Now().UTC()
+	events := make([]store.Event, total)
+	for i := range events {
+		events[i] = store.Event{Index: i, Event: engine.Event{
+			Type: engine.TypeAssistant, Text: "filler", TurnID: "turn_fill", Turn: 1, Time: at,
+		}}
+	}
+	events[0].Event = engine.Event{Type: engine.TypeUser, Text: "old ask", TurnID: "turn_old", Turn: 2, Time: at}
+	events[1].Event = engine.Event{Type: engine.TypeAssistant, Text: "old reply", TurnID: "turn_old", Turn: 2, Time: at}
+	// This turn straddles the boundary between the two stored pages.
+	events[999].Event = engine.Event{Type: engine.TypeUser, Text: "split ask", TurnID: "turn_split", Turn: 3, Time: at}
+	events[1000].Event = engine.Event{Type: engine.TypeAssistant, Text: "split reply", TurnID: "turn_split", Turn: 3, Time: at}
+	if err := db.WriteBatch(ctx, store.Session{Ref: ref, Updated: at}, events); err != nil {
+		t.Fatal(err)
+	}
+	page := func(ctx context.Context, before int64, tail int) (store.Transcript, error) {
+		return Read(ctx, db, ReadParams{Ref: ref, Raw: true, SkipCanonical: true, Before: before, Tail: tail})
+	}
+	for _, tc := range []struct {
+		key    string
+		blocks []string
+	}{
+		{"id:turn_old", []string{"old ask", "old reply"}},
+		{"turn_split", []string{"split ask", "split reply"}},
+	} {
+		turn, err := FindTurn(ctx, page, tc.key, "", "")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.key, err)
+		}
+		if turn.Key != "id:"+strings.TrimPrefix(tc.key, "id:") || len(turn.Blocks) != len(tc.blocks) {
+			t.Fatalf("%s: turn %+v", tc.key, turn)
+		}
+		for i, text := range tc.blocks {
+			if turn.Blocks[i].Text != text {
+				t.Fatalf("%s: block %d = %q, want %q", tc.key, i, turn.Blocks[i].Text, text)
+			}
+		}
+	}
+	if _, err := FindTurn(ctx, page, "id:missing", "", ""); !errors.Is(err, store.ErrTurnNotFound) {
+		t.Fatalf("missing turn: %v", err)
+	}
+	// An ordinal key belongs to one window and names no durable turn, so it is
+	// rejected without reading the store.
+	unused := func(context.Context, int64, int) (store.Transcript, error) {
+		t.Fatal("an n: key was looked up")
+		return store.Transcript{}, nil
+	}
+	if _, err := FindTurn(ctx, unused, "n:3", "", ""); !errors.Is(err, store.ErrTurnNotFound) {
+		t.Fatalf("ordinal key: %v", err)
+	}
+}

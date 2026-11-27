@@ -62,3 +62,19 @@ func TestBuildKeepsAToolResultWithoutItsCall(t *testing.T) {
 		t.Fatalf("orphan result block = %+v", b)
 	}
 }
+
+// A client may call a turn by the summary's key, the bare id, or the
+// prefixed id; all three name the same row.
+func TestFindAcceptsEitherTurnName(t *testing.T) {
+	turns := Build([]engine.Event{
+		{Type: engine.TypeUser, Text: "go", Time: time.Now().UTC(), TurnID: "t1"},
+	}, "", "")
+	for _, key := range []string{"id:t1", "t1"} {
+		if got := Find(turns, key); got == nil || got.Key != "id:t1" {
+			t.Fatalf("Find(%q) = %+v", key, got)
+		}
+	}
+	if got := Find(turns, "id:other"); got != nil {
+		t.Fatalf("Find(other) = %+v", got)
+	}
+}

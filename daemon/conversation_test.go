@@ -377,10 +377,11 @@ func TestConversationReadFoldsTurnsForSummaryAndTurnViews(t *testing.T) {
 		{Offset: 1, Event: engine.Event{Type: engine.TypeUser, Text: "build it", TurnID: "turn_a", Turn: 1, Time: base}},
 		{Offset: 2, Event: engine.Event{Type: engine.TypeToolUse, Tool: "shell", CallID: "c1", TurnID: "turn_a", Turn: 1, Time: base.Add(time.Second)}},
 		{Offset: 3, Event: engine.Event{Type: engine.TypeToolResult, Tool: "shell", CallID: "c1", Output: "ok", TurnID: "turn_a", Turn: 1, Time: base.Add(2 * time.Second)}},
-		{Offset: 4, Event: engine.Event{Type: engine.TypeAssistant, Text: "built", TurnID: "turn_a", Turn: 1, Time: base.Add(3 * time.Second)}},
+		{Offset: 4, Event: engine.Event{Type: engine.TypeAssistant, Text: "built", TurnID: "turn_a", Turn: 1, Time: base.Add(3 * time.Second), Usage: &engine.TokenUsage{Input: 100, Output: 20}}},
 		{Offset: 5, Event: engine.Event{Type: engine.TypeUser, Text: "ship it", TurnID: "turn_b", Turn: 2, Time: base.Add(4 * time.Second)}},
+		{Offset: 6, Event: engine.Event{Type: engine.TypeToolUse, Tool: "shell", CallID: "c2", TurnID: "turn_b", Turn: 2, Time: base.Add(5 * time.Second)}},
 	}
-	if err := db.Commit(ctx, key, local.Step{Complete: true, Events: events, Meta: engine.SessionMeta{CWD: "/repo"}}); err != nil {
+	if err := db.Commit(ctx, key, local.Step{Complete: true, Events: events, Meta: engine.SessionMeta{CWD: "/repo", Model: "session-model"}}); err != nil {
 		t.Fatal(err)
 	}
 	service := newConversations(m, db)
@@ -400,6 +401,9 @@ func TestConversationReadFoldsTurnsForSummaryAndTurnViews(t *testing.T) {
 	if summary.Turns[1].Status != "running" {
 		t.Fatalf("unfinished turn = %+v", summary.Turns[1])
 	}
+	if byModel := summary.Turns[0].Cost.ByModel; len(byModel) != 1 || byModel[0].Model != "session-model" {
+		t.Fatalf("usage did not use the session model: %+v", summary.Turns[0].Cost)
+	}
 
 	turn, err := service.Read(ctx, ConversationRead{ID: ref, View: session.ViewTurn, TurnKey: summary.Turns[0].Key})
 	if err != nil {
@@ -408,6 +412,20 @@ func TestConversationReadFoldsTurnsForSummaryAndTurnViews(t *testing.T) {
 	if turn.Turn == nil || turn.Turn.Key != "id:turn_a" || len(turn.Turn.Blocks) == 0 || len(turn.Events) != 0 {
 		t.Fatalf("turn view = %+v", turn)
 	}
+
+	// A small window holds only turn_b. The turn view still opens turn_a by
+	// reading that turn from the canonical history, with its real position.
+	old, err := service.Read(ctx, ConversationRead{ID: ref, View: session.ViewTurn, TurnKey: summary.Turns[0].Key, Tail: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Turn == nil || old.Turn.Key != "id:turn_a" || old.Turn.Index != 1 {
+		t.Fatalf("aged-out turn = %+v", old.Turn)
+	}
+	if len(old.Turn.Blocks) < 2 || old.Turn.Blocks[0].Text != "build it" || old.Turn.Blocks[len(old.Turn.Blocks)-1].Text != "built" {
+		t.Fatalf("aged-out turn blocks = %+v", old.Turn.Blocks)
+	}
+
 	if _, err = service.Read(ctx, ConversationRead{ID: ref, View: session.ViewTurn, TurnKey: "id:missing"}); err == nil {
 		t.Fatal("a turn outside the window was returned")
 	}

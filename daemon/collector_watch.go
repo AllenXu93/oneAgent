@@ -21,9 +21,15 @@ import (
 )
 
 const (
+	// collectionFallback re-stats the files already known. A content change
+	// costs one stat; only a changed size or mtime reads the new bytes.
 	collectionFallback = time.Minute
-	collectionDebounce = 50 * time.Millisecond
-	maxCollectionPaths = 4096
+	// collectionDiscovery walks the roots and refreshes driver metadata. It
+	// also finds files and directories whose create event was dropped, but a
+	// full walk every minute is not what an idle daemon should pay.
+	collectionDiscovery = 5 * time.Minute
+	collectionDebounce  = 50 * time.Millisecond
+	maxCollectionPaths  = 4096
 )
 
 // Read notifications even during discovery and a slow initial import. A crowded
@@ -126,11 +132,15 @@ func (c *collectorWatch) run(ctx context.Context, ready chan<- struct{}, fallbac
 
 	poll := time.NewTicker(fallback)
 	defer poll.Stop()
+	discover := time.NewTicker(collectionDiscovery)
+	defer discover.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-poll.C:
+			logError(c.stat(ctx))
+		case <-discover.C:
 			logError(c.sync(ctx, nil, true))
 		case <-changes.wake:
 			timer := time.NewTimer(collectionDebounce)
@@ -144,6 +154,20 @@ func (c *collectorWatch) run(ctx context.Context, ready chan<- struct{}, fallbac
 			logError(c.sync(ctx, paths, repair))
 		}
 	}
+}
+
+// stat checks the files discovery already found. It is the one-minute
+// fallback: a missed write is caught by size and mtime, and an unchanged file
+// is never read. A new file or directory waits for the watcher or for the
+// slower discovery pass.
+func (c *collectorWatch) stat(ctx context.Context) error {
+	var sources []collect.Source
+	for i := range c.roots {
+		for _, source := range c.roots[i].sources {
+			sources = append(sources, source)
+		}
+	}
+	return c.daemon.collectSources(ctx, sources, true)
 }
 
 // sync runs on one goroutine. Transcripts known to still occupy their path take

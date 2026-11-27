@@ -73,6 +73,11 @@ func (d *daemon) collectSources(ctx context.Context, sources []collect.Source, f
 func (d *daemon) collectFile(ctx context.Context, source collect.Source, key local.Key, have local.Progress, resolver *workspace.Resolver) error {
 	info, err := os.Stat(source.Path)
 	if errors.Is(err, os.ErrNotExist) {
+		// The periodic stat pass sees the same absent path every minute. A row
+		// already marked missing needs no write or notice until it reappears.
+		if have.Missing {
+			return nil
+		}
 		if err = d.db.MarkMissingNativeSource(ctx, key); err != nil {
 			return err
 		}

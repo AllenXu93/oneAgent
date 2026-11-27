@@ -57,6 +57,50 @@ func (d *pauseDiscovery) Discover(path string) ([]engine.SessionFile, error) {
 	return files, err
 }
 
+type countDiscovery struct {
+	engine.SessionFiles
+	calls int
+}
+
+func (d *countDiscovery) Discover(path string) ([]engine.SessionFile, error) {
+	d.calls++
+	return d.SessionFiles.Discover(path)
+}
+
+// The one-minute fallback re-stats files discovery already found. It must not
+// walk the roots or read driver metadata again, which is the cost that made a
+// full alignment every minute unnecessary.
+func TestCollectorStatPassReadsKnownFilesWithoutDiscovery(t *testing.T) {
+	a := newMachine(t, nil, "watch")
+	path := a.writeClaude("known", claudeLine("/work", "first"))
+	watcher := newCollectorWatch(a.d)
+	var counted *countDiscovery
+	for i := range watcher.roots {
+		if watcher.roots[i].Engine == "claude" {
+			counted = &countDiscovery{SessionFiles: watcher.roots[i].Files}
+			watcher.roots[i].Files = counted
+		}
+	}
+	ctx := context.Background()
+	if err := watcher.sync(ctx, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if counted == nil || counted.calls == 0 {
+		t.Fatal("initial alignment did not discover")
+	}
+	calls := counted.calls
+	appendTo(t, path, claudeLine("/work", "second"))
+	if err := watcher.stat(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if counted.calls != calls {
+		t.Fatalf("stat pass rediscovered files: %d -> %d", calls, counted.calls)
+	}
+	if got := eventTexts(t, a.d.db, localRef("known")); !slices.Equal(got, []string{"first", "second"}) {
+		t.Fatalf("stat pass history = %q", got)
+	}
+}
+
 func TestCollectorWatchProcessesEventsDuringInitialDiscovery(t *testing.T) {
 	a := newMachine(t, nil, "watch")
 	a.writeClaude("existing", claudeLine("/work", "before"))

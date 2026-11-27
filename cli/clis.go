@@ -25,9 +25,9 @@ func applyConfigBins(opts *options) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Bin != nil {
-		engine.SetBinOverrides(cfg.Bin)
-	}
+	// Set even when there is no [bin] table: a previous load in this process
+	// may have left overrides behind, and the config is the only source.
+	engine.SetBinOverrides(cfg.Bin)
 	return nil
 }
 

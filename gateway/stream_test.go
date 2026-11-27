@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/internal/storetest"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -509,5 +510,125 @@ func TestStreamServesSummaryAndTurnViews(t *testing.T) {
 	}
 	if one.Turn.Key != "id:turn_a" || len(one.Turn.Blocks) == 0 || len(one.Events) != 0 {
 		t.Fatalf("turn = %+v", one.Turn)
+	}
+}
+
+// A summary watch keeps its accumulated window bounded: a small append is
+// folded incrementally, and passing twice the requested tail re-reads the
+// window instead of folding everything since it opened. It also prices a
+// usage row with the session's model when the CLI did not name one.
+func TestSummaryWatchKeepsABoundedWindow(t *testing.T) {
+	db := memstore.New()
+	if err := db.Heartbeat(context.Background(), "gpu-1"); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixtureWithStore(t, db)
+	now := time.Now().UTC()
+	row := store.Session{
+		Ref:    store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "bounded"},
+		Status: store.StatusCompleted, Model: "session-model", Updated: now,
+	}
+	const tail = 4
+	var events []store.Event
+	for i := 1; i <= tail; i++ {
+		events = append(events, store.Event{Offset: int64(i), Event: engine.Event{
+			Type: engine.TypeUser, Text: "first " + strconv.Itoa(i),
+			TurnID: "turn_" + strconv.Itoa(i), Turn: i, Time: now.Add(time.Duration(i) * time.Second),
+		}})
+	}
+	if err := db.WriteBatch(context.Background(), row, events); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	w := &streamWatch{key: row.Ref.String(), ref: row.Ref, view: session.ViewSummary, tail: tail}
+	msg, changed, err := f.gateway.refreshStreamWatch(ctx, w)
+	if err != nil || !changed || len(msg.Turns) != tail {
+		t.Fatalf("initial summary: %d turns, changed %t, error %v", len(msg.Turns), changed, err)
+	}
+	if len(w.raw) > tail || w.model != "session-model" {
+		t.Fatalf("window = %d events, model %q", len(w.raw), w.model)
+	}
+	if err := db.WriteBatch(context.Background(), row, []store.Event{
+		{Offset: tail + 1, Event: engine.Event{Type: engine.TypeUser, Text: "last", TurnID: "turn_last", Turn: tail + 1, Time: now.Add(time.Minute)}},
+		{Offset: tail + 2, Event: engine.Event{
+			Type: engine.TypeAssistant, Text: "answer", TurnID: "turn_last", Turn: tail + 1,
+			Time: now.Add(time.Minute + time.Second), Usage: &engine.TokenUsage{Input: 100, Output: 20},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msg, changed, err = f.gateway.refreshStreamWatch(ctx, w)
+	if err != nil || !changed {
+		t.Fatalf("summary refresh: changed %t, error %v", changed, err)
+	}
+	if len(w.raw) != tail+2 {
+		t.Fatalf("incremental summary window = %d events, want %d", len(w.raw), tail+2)
+	}
+	last := msg.Turns[len(msg.Turns)-1]
+	if last.Key != "id:turn_last" || len(last.Cost.ByModel) != 1 || last.Cost.ByModel[0].Model != "session-model" {
+		t.Fatalf("usage used the wrong model fallback: %+v", last)
+	}
+
+	// Growing past twice the requested window re-reads the window instead of
+	// folding an ever longer history.
+	var more []store.Event
+	for i := 0; i < 2; i++ {
+		turn := "turn_more_" + strconv.Itoa(i)
+		at := now.Add(2*time.Minute + time.Duration(i)*time.Second)
+		more = append(more,
+			store.Event{Offset: int64(tail + 3 + i*2), Event: engine.Event{Type: engine.TypeUser, Text: "more", TurnID: turn, Turn: tail + 2 + i, Time: at}},
+			store.Event{Offset: int64(tail + 4 + i*2), Event: engine.Event{Type: engine.TypeAssistant, Text: "ok", TurnID: turn, Turn: tail + 2 + i, Time: at.Add(time.Second)}},
+		)
+	}
+	if err := db.WriteBatch(context.Background(), row, more); err != nil {
+		t.Fatal(err)
+	}
+	msg, changed, err = f.gateway.refreshStreamWatch(ctx, w)
+	if err != nil || !changed {
+		t.Fatalf("overflow refresh: changed %t, error %v", changed, err)
+	}
+	if len(w.raw) > w.foldLimit() {
+		t.Fatalf("summary window grew to %d events past limit %d", len(w.raw), w.foldLimit())
+	}
+	if len(msg.Turns) == 0 || msg.Turns[len(msg.Turns)-1].Key != "id:turn_more_1" {
+		t.Fatalf("summary after reset = %+v", msg.Turns)
+	}
+}
+
+// A turn view can name a row older than the watch window. The store still has
+// it, so the watch reads that turn instead of failing the subscription.
+func TestTurnWatchFindsATurnOutsideTheWindow(t *testing.T) {
+	db := memstore.New()
+	if err := db.Heartbeat(context.Background(), "gpu-1"); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixtureWithStore(t, db)
+	now := time.Now().UTC()
+	row := store.Session{
+		Ref:    store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "aged"},
+		Status: store.StatusCompleted, Updated: now,
+	}
+	if err := db.WriteBatch(context.Background(), row, []store.Event{
+		{Offset: 1, Event: engine.Event{Type: engine.TypeUser, Text: "build", TurnID: "turn_a", Turn: 1, Time: now}},
+		{Offset: 2, Event: engine.Event{Type: engine.TypeAssistant, Text: "built", TurnID: "turn_a", Turn: 1, Time: now.Add(time.Second)}},
+		{Offset: 3, Event: engine.Event{Type: engine.TypeUser, Text: "ship", TurnID: "turn_b", Turn: 2, Time: now.Add(2 * time.Second)}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// The window holds only turn_b.
+	w := &streamWatch{key: row.Ref.String(), ref: row.Ref, view: session.ViewTurn, turnKey: "id:turn_a", tail: 1}
+	msg, changed, err := f.gateway.refreshStreamWatch(ctx, w)
+	if err != nil || !changed || !msg.Reset || msg.Turn == nil {
+		t.Fatalf("aged-out turn: changed %t, reset %t, turn %+v, error %v", changed, msg.Reset, msg.Turn, err)
+	}
+	if msg.Turn.Key != "id:turn_a" || len(msg.Turn.Blocks) != 2 ||
+		msg.Turn.Blocks[0].Text != "build" || msg.Turn.Blocks[1].Text != "built" {
+		t.Fatalf("aged-out turn = %+v", msg.Turn)
+	}
+
+	missing := &streamWatch{key: row.Ref.String(), ref: row.Ref, view: session.ViewTurn, turnKey: "id:missing", tail: 1}
+	if _, _, err = f.gateway.refreshStreamWatch(ctx, missing); err == nil || !strings.Contains(err.Error(), "not in the transcript") {
+		t.Fatalf("missing turn error = %v", err)
 	}
 }

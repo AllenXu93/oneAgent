@@ -251,6 +251,18 @@ func MergeWindowEvent(events []engine.Event, event engine.Event) []engine.Event 
 	return append(events, event)
 }
 
+// Find returns the turn key names. It accepts the summary's Key, the turn's
+// own ID, or the same ID with the prefix, so a client can hand back whichever
+// one it kept.
+func Find(turns []*Turn, key string) *Turn {
+	for _, turn := range turns {
+		if turn.Key == key || turn.ID == key || turn.ID != "" && "id:"+turn.ID == key {
+			return turn
+		}
+	}
+	return nil
+}
+
 // Key groups events of one turn. TurnID is preferred; older transcripts have
 // only Turn, and a session-level event with neither gets a turn of its own.
 // The window uses the same key to match a turn's whole-session price.

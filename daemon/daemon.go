@@ -111,6 +111,7 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 	defer release()
+	raiseOpenFileLimit(d.log)
 	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v (store %s)\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil, time.Since(begin))
 	firstCollect := make(chan struct{})
 	// One bus carries the invalidation notices of every local writer.

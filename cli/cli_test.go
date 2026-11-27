@@ -647,6 +647,10 @@ func fakeTools(t *testing.T, tools map[string]string) (dir string) {
 }
 
 func TestCLIListInstallUpgradeUsage(t *testing.T) {
+	// The config may name a binary per CLI. Without a home of its own, this
+	// test would see the machine's real config and ignore the fake PATH.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 	marks := filepath.Join(t.TempDir(), "marks")
 	t.Setenv("MARKS", marks)
 	tools := fakeTools(t, map[string]string{

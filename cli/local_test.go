@@ -326,6 +326,12 @@ func TestNativeFollowUsesReadCursor(t *testing.T) {
 			data := collectedSample + fmt.Sprintf(`{"type":"user","timestamp":%q,"cwd":"/work/app","message":{"content":"native continuation"}}`, time.Now().UTC().Format(time.RFC3339Nano)) + "\n"
 			return os.WriteFile(path, []byte(data), 0600)
 		}
+		// A collected write can be published as a status change before its
+		// events are committed, so an empty update may arrive first. It is a
+		// valid push of the new state; wait for the one that carries the line.
+		if len(update.Events) == 0 && !update.Done {
+			return nil
+		}
 		if len(update.Events) != 1 || update.Events[0].Text != "native continuation" || update.Next <= page.Next {
 			t.Fatalf("native continuation: %+v", update)
 		}

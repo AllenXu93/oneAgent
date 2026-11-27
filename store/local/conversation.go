@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
@@ -20,6 +21,11 @@ CREATE TABLE IF NOT EXISTS conversation_events (
 	UNIQUE (conversation, identity)
 );
 CREATE INDEX IF NOT EXISTS conversation_events_read ON conversation_events (conversation, seq);
+-- Opening one turn by key must not scan the whole conversation. Canonical
+-- rows always carry a turn id, so the expression index is the one lookup.
+-- A vanished payload is stored as an empty string; JSON functions reject it,
+-- so it stays out of the partial index.
+CREATE INDEX IF NOT EXISTS conversation_events_turn ON conversation_events (conversation, json_extract(event, '$.turn_id')) WHERE event <> '';
 CREATE TABLE IF NOT EXISTS conversation_revisions (
 	conversation TEXT PRIMARY KEY,
 	revision INTEGER NOT NULL
@@ -349,24 +355,77 @@ func (s *Store) conversationWindow(ctx context.Context, id string, after, before
 	defer rows.Close()
 	var out []CursorEvent
 	for rows.Next() {
-		var item CursorEvent
-		var raw []byte
-		if err = rows.Scan(&item.Cursor, &raw); err != nil {
+		item, err := scanConversationEvent(rows, id)
+		if err != nil {
 			return nil, err
-		}
-		if err = json.Unmarshal(raw, &item.Event); err != nil {
-			return nil, err
-		}
-		if item.Event.MessageID == "" {
-			// A row written before identities were assigned still needs a turn
-			// key that does not depend on how a window was cut. The durable
-			// sequence supplies one, and it stays the same across pages and
-			// reparses because the row keeps its cursor.
-			item.Event.MessageID = store.MessageIdentity(fmt.Sprintf("seq/%s/%d", id, item.Cursor))
 		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func scanConversationEvent(rows *sql.Rows, id string) (CursorEvent, error) {
+	var item CursorEvent
+	var raw []byte
+	if err := rows.Scan(&item.Cursor, &raw); err != nil {
+		return item, err
+	}
+	if err := json.Unmarshal(raw, &item.Event); err != nil {
+		return item, err
+	}
+	if item.Event.MessageID == "" {
+		// A row written before identities were assigned still needs a turn
+		// key that does not depend on how a window was cut. The durable
+		// sequence supplies one, and it stays the same across pages and
+		// reparses because the row keeps its cursor.
+		item.Event.MessageID = store.MessageIdentity(fmt.Sprintf("seq/%s/%d", id, item.Cursor))
+	}
+	return item, nil
+}
+
+// ConversationTurn returns every event of one canonical turn, in order, and
+// the turn's 1-based position among the session's turns. A key from a summary
+// names the turn; the fold's row is then reachable even when it has aged out
+// of the bounded window. Canonical rows always carry a turn id, so an ordinal
+// key names no stored turn.
+func (s *Store) ConversationTurn(ctx context.Context, id, key string) ([]CursorEvent, int, error) {
+	// A client may hand back the summary's key or the bare turn id. An n:
+	// key is a window ordinal, not a stored id, so it cannot be looked up.
+	if strings.HasPrefix(key, "n:") {
+		return nil, 0, store.ErrTurnNotFound
+	}
+	turn := strings.TrimPrefix(key, "id:")
+	if turn == "" {
+		return nil, 0, store.ErrTurnNotFound
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, event FROM conversation_events
+		WHERE conversation = ? AND event <> '' AND json_extract(event, '$.turn_id') = ?
+		ORDER BY seq`, id, turn)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []CursorEvent
+	for rows.Next() {
+		item, err := scanConversationEvent(rows, id)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, item)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(out) == 0 {
+		return nil, 0, store.ErrTurnNotFound
+	}
+	var before int
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT json_extract(event, '$.turn_id'))
+		FROM conversation_events WHERE conversation = ? AND event <> '' AND seq < ?`,
+		id, out[0].Cursor).Scan(&before); err != nil {
+		return nil, 0, err
+	}
+	return out, before + 1, nil
 }
 
 // clearCollectedConversation drops a collected-only payload when its original
