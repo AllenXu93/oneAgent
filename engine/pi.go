@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -369,7 +368,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
-	images, err := piImages(req.Images)
+	images, err := inlineImages(d.ID(), req.Images)
 	if err != nil {
 		return nil, err
 	}
@@ -652,24 +651,6 @@ var piCodec = rpcCodec{
 	refuse: func(id json.RawMessage) any {
 		return map[string]any{"type": "extension_ui_response", "id": id, "cancelled": true}
 	},
-}
-
-// piImages reads image files into the form pi's prompt takes.
-func piImages(paths []string) ([]map[string]string, error) {
-	types := map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
-	var images []map[string]string
-	for _, path := range paths {
-		mime := types[strings.ToLower(filepath.Ext(path))]
-		if mime == "" {
-			return nil, fmt.Errorf("%w: pi does not support image type %s", ErrUnsupported, path)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		images = append(images, map[string]string{"type": "image", "data": base64.StdEncoding.EncodeToString(data), "mimeType": mime})
-	}
-	return images, nil
 }
 
 // Compact opens the session in RPC mode and sends the compact command. The end of the

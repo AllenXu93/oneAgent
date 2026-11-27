@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -373,7 +374,19 @@ func (c *collectorWatch) addAncestor(path string) error {
 	if c.file == nil {
 		return nil
 	}
+	var home string
+	if runtime.GOOS == "darwin" {
+		home, _ = os.UserHomeDir()
+	}
 	for {
+		// kqueue opens each child of a watched directory. Watching the user's
+		// home or its ancestors can block on unrelated protected folders.
+		// Periodic discovery still detects roots created under these paths.
+		if home != "" {
+			if _, containsHome := pathWithin(path, home); containsHome {
+				return nil
+			}
+		}
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			return c.file.Add(path)
 		}

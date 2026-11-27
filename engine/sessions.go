@@ -123,8 +123,9 @@ type SessionMeta struct {
 	InitialCWD string `json:"initial_cwd,omitempty"`
 	// ParentThreadID and AgentPath describe an independently addressable child
 	// thread, not a transcript fragment (SessionFile.Parent).
-	ParentThreadID string `json:"parent_thread_id,omitempty"`
-	AgentPath      string `json:"agent_path,omitempty"`
+	ParentThreadID       string `json:"parent_thread_id,omitempty"`
+	AgentPath            string `json:"agent_path,omitempty"`
+	AgyToolOutputVersion int    `json:"agy_tool_output_version,omitempty"`
 	// CodexUserTextVersion records the rules used for the already parsed user entries.
 	CodexUserTextVersion int `json:"codex_user_text_version,omitempty"`
 	// CodexMetadataVersion records which session_meta relationships were parsed.

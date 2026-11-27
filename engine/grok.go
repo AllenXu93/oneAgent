@@ -27,6 +27,7 @@ func (grokDriver) Capabilities() Capabilities {
 		Steer:        SteerNative,
 		Fork:         true,
 		SystemPrompt: true,
+		Images:       true,
 		Efforts:      []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
 		ModelSwitch:  true,
 		Priority:     5,
@@ -125,6 +126,10 @@ func (d grokDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, e
 			if removeErr := os.Remove(filepath.Join(req.Dir, "stdin.fifo")); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 				return nil, removeErr
 			}
+		}
+		req, err = acpFallback(req, d.ID(), err)
+		if err != nil {
+			return nil, err
 		}
 		return startGrokHeadless(ctx, req, sink)
 	}

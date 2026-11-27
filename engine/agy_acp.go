@@ -13,17 +13,19 @@ import (
 )
 
 const (
-	agyFirstPrompt = 1 << 32
-	agyACPFile     = "agy-acp.json"
+	agyFirstPrompt       = 1 << 32
+	agyACPFile           = "agy-acp.json"
+	agyLoadReplayVersion = "1.5.15"
 )
 
 var errAgyACPUnavailable = errors.New("agy ACP is unavailable for this request")
 
 type agyACPState struct {
-	Session string
-	Model   string
-	Key     string
-	LastID  int64
+	Session     string
+	Model       string
+	Key         string
+	LastID      int64
+	LoadReplyID int64 `json:",omitempty"`
 }
 
 type agyACPTurn struct {
@@ -47,10 +49,11 @@ type agyACPTurn struct {
 	result   Result
 
 	// Only the stdout reader changes these fields.
-	text, thought strings.Builder
-	segment       int
-	output        string
-	tools         map[string]string
+	text, thought     strings.Builder
+	segment           int
+	output            string
+	tools             map[string]string
+	awaitingLoadReply int64
 }
 
 func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
@@ -69,6 +72,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 			return nil, firstErr(err, errors.New("agy ACP setup did not finish"))
 		}
 		t.active = t.state.LastID
+		t.awaitingLoadReply = t.state.LoadReplyID
 		sink.NativeID(t.state.Session)
 	}
 	args, err := agyWorkspaceArgs(req, []string{"acp", "--dangerously-skip-permissions"})
@@ -132,9 +136,7 @@ type agyACPOption struct {
 func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	setup, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	var init struct {
-		Version int `json:"protocolVersion"`
-	}
+	var init acpInitialization
 	err := rpc.call(setup, "initialize", map[string]any{
 		"protocolVersion": 1, "clientCapabilities": map[string]any{},
 		"clientInfo": map[string]string{"name": "oneagent", "version": "1"},
@@ -147,6 +149,19 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	}
 
 	req := t.req
+	if len(req.Images) > 0 && !init.Capabilities.Prompt.Image {
+		return fmt.Errorf("%w: CLI did not advertise image prompts", errAgyACPUnavailable)
+	}
+	promptReq := req
+	// Resumed ACP sessions may keep their opening workspace rules snapshot; prepend
+	// dynamic task-group context to the resumed turn prompt so newly linked peers are visible.
+	if req.Resume != "" && strings.TrimSpace(req.RuntimeContext) != "" {
+		promptReq.Prompt = "<oneagent-task-context>\n" + strings.TrimSpace(req.RuntimeContext) + "\n</oneagent-task-context>\n\n" + req.Prompt
+	}
+	prompt, err := acpPrompt(promptReq, "agy")
+	if err != nil {
+		return err
+	}
 	cwd, err := filepath.Abs(req.CWD)
 	if err != nil {
 		return err
@@ -155,6 +170,11 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
 	if req.Resume != "" {
 		method, params["sessionId"] = "session/resume", req.Resume
+		if init.Capabilities.LoadSession && versionAtLeast(init.AgentInfo.Version, agyLoadReplayVersion) {
+			// AGY can replay history during the first prompt after resume.
+			// Since 1.5.15, load finishes replay before replying, while the prompt is inactive.
+			method = "session/load"
+		}
 	}
 	var opened struct {
 		Session string `json:"sessionId"`
@@ -170,6 +190,11 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 			return ctx.Err()
 		}
 		return fmt.Errorf("%w: %s: %v", errAgyACPUnavailable, method, err)
+	}
+	var loadReplyID int64
+	if method == "session/load" {
+		// Setup is the only caller assigning RPC IDs until begin returns.
+		loadReplyID = rpc.nextID.Load()
 	}
 	session := req.Resume
 	if session == "" {
@@ -224,15 +249,9 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 			resolved = base + "-" + effort
 		}
 	}
-	promptText := req.Prompt
-	// Resumed ACP sessions may keep their opening workspace rules snapshot; prepend
-	// dynamic task-group context to the resumed turn prompt so newly linked peers are visible.
-	if req.Resume != "" && strings.TrimSpace(req.RuntimeContext) != "" {
-		promptText = "<oneagent-task-context>\n" + strings.TrimSpace(req.RuntimeContext) + "\n</oneagent-task-context>\n\n" + req.Prompt
-	}
 	t.mu.Lock()
-	t.state = agyACPState{Session: session, Model: resolved, Key: messageID()}
-	err = t.sendPrompt(rpc, promptText)
+	t.state = agyACPState{Session: session, Model: resolved, Key: messageID(), LoadReplyID: loadReplyID}
+	err = t.sendPrompt(rpc, prompt)
 	t.mu.Unlock()
 	if err == nil {
 		t.sink.NativeID(session)
@@ -269,7 +288,7 @@ func agyOption(options []agyACPOption, id, value string) (current string, suppor
 
 // sendPrompt is called with mu held. Record the request ID so a takeover worker
 // can distinguish an early handoff reply from completion of the latest prompt.
-func (t *agyACPTurn) sendPrompt(rpc *rpcConn, text string) error {
+func (t *agyACPTurn) sendPrompt(rpc *rpcConn, prompt []map[string]string) error {
 	state := t.state
 	state.LastID = max(agyFirstPrompt, state.LastID+1)
 	if err := t.saveState(state); err != nil {
@@ -277,7 +296,7 @@ func (t *agyACPTurn) sendPrompt(rpc *rpcConn, text string) error {
 	}
 	err := rpc.send(acpRPC.request(state.LastID, "session/prompt", map[string]any{
 		"sessionId": state.Session,
-		"prompt":    []map[string]string{{"type": "text", "text": text}},
+		"prompt":    prompt,
 	}))
 	if err != nil {
 		if t.state.LastID != 0 {
@@ -319,7 +338,7 @@ func (t *agyACPTurn) steer(ctx context.Context, rpc *rpcConn, text string) error
 	default:
 	}
 	prev := t.active
-	if err := t.sendPrompt(rpc, text); err != nil {
+	if err := t.sendPrompt(rpc, []map[string]string{{"type": "text", "text": text}}); err != nil {
 		t.mu.Unlock()
 		return err
 	}
@@ -349,7 +368,7 @@ func (t *agyACPTurn) steer(ctx context.Context, rpc *rpcConn, text string) error
 }
 
 func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
-	if method != "session/update" {
+	if method != "session/update" || t.awaitingLoadReply != 0 {
 		return
 	}
 	var message struct {
@@ -439,6 +458,9 @@ func (t *agyACPTurn) flush() {
 
 func (t *agyACPTurn) reply(in rpcIncoming) {
 	if in.callID < agyFirstPrompt {
+		if in.callID == t.awaitingLoadReply {
+			t.awaitingLoadReply = 0
+		}
 		return
 	}
 	t.mu.Lock()

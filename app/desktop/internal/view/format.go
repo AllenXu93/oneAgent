@@ -224,6 +224,11 @@ var searchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg"
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M15.4 15.4 21 21"/>
 </svg>`))
 
+var sidebarMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+<path fill="none" stroke="currentColor" stroke-width="1.7" d="M9 5v14"/>
+</svg>`))
+
 var globeMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/>
 <path fill="none" stroke="currentColor" stroke-width="1.7" d="M3 12h18M12 3c3.4 3.4 3.4 14.6 0 18M12 3c-3.4 3.4-3.4 14.6 0 18"/>
@@ -364,8 +369,8 @@ var trashMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" 
 func errorHint(text string) string {
 	switch {
 	case engine.IsWriterConflict(text):
-		return "这个 Codex 会话正在 Codex 应用或 CLI 里使用，oneAgent 不能同时写入。" +
-			"请先在 Codex 里关闭该会话，再在 oneAgent 发送；原生会话新写的内容仍会显示在这里。"
+		return "Codex 即使空闲也可能持有会话的写入权。可直接在原 Codex 会话发送，" +
+			"或退出持有该会话的 Codex 应用或 CLI 后，再从 oneAgent 发送。"
 	}
 	return ""
 }

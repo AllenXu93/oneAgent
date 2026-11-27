@@ -6,6 +6,7 @@ package view
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ type App struct {
 
 	// Sidebar controls and the last list read. theme is the color palette,
 	// remembered by the source across launches.
+	sidebarCollapsed bool
+
 	theme        string
 	mode         int
 	engineChoice string
@@ -77,7 +80,9 @@ type App struct {
 
 	// settings is the settings page, shown in place of a session. It owns its
 	// data so opening and closing it does not disturb the list.
-	settings *settingsState
+	settings        *settingsState
+	settingsQuotas  map[string]*settingsQuotas
+	quotaRefreshCtx context.Context
 
 	// newChat is the new-conversation window shown in place of a session.
 	// engines is what this machine's CLIs offer, read once and kept.
@@ -104,7 +109,8 @@ type App struct {
 	// grace on the way out, so a list row that lags a status change cannot
 	// flip the fold between frames.
 	liveTurns map[string]*liveTurnState
-	expanded map[string]bool
+	expanded  map[string]bool
+	terminals map[string]*sessionTerminal
 	// showAll is a branch the user explicitly opened past the first few
 	// sessions. Missing means the branch still lists only those few.
 	showAll   map[string]bool
@@ -165,13 +171,11 @@ type App struct {
 	// composer: the highlighted row, the command text it belongs to, and
 	// whether Escape hid it. slashCaret is where the next frame puts the
 	// caret after an inserted command; 0 means no command was just inserted.
-	slash      slashState
-	slashCaret int
-	// quoteText is the conversation text selected on the previous frame.
-	// quotes are the citations pinned above the composer, kept out of the draft.
-	quoteText   string
-	quotes      []string
-	quoteDrafts map[string][]string
+	slash       slashState
+	slashCaret  int
+	quotes      []draftQuote
+	quoteDrafts map[string][]draftQuote
+	annotations annotationPanel
 	// history is each session's sent prompts and whether its composer is still
 	// fresh, for Up and Down in the composer.
 	history map[string]*promptHistory
@@ -231,7 +235,7 @@ func newApp(src source.Source) *App {
 		drafts:           map[string]string{},
 		attachmentDrafts: map[string][]string{},
 		imageSendIDs:     map[string]imageSendIdentity{},
-		quoteDrafts:      map[string][]string{},
+		quoteDrafts:      map[string][]draftQuote{},
 		sending:          map[string]bool{},
 		inflight:         map[string]bool{},
 		stopping:         map[string]bool{},
@@ -281,8 +285,10 @@ func (a *App) Attach(win *mygo.Window) {
 		})
 	})
 	a.startCompletions(win)
+	a.startSettingsQuotaRefresh(win)
 	win.OnClosed(a.stopConversationFeed)
 	win.OnClosed(a.clearTurnResults)
+	win.OnClosed(a.closeTerminals)
 	win.OnClosed(func() {
 		a.syncFileWatch(nil)
 		a.syncComposerGit("")
@@ -312,26 +318,28 @@ func (a *App) View(c *ui.Context) {
 	if a.sidebarWidth < sidebarWidthMin {
 		a.sidebarWidth = sidebarWidthMin
 	}
-	if a.filePane != nil && a.settings == nil && width-a.sidebarWidth < 680 {
+	narrowFiles := a.filePane != nil && width-a.sidebarWidth < 680
+	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles)
+	main := func() {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
-			dragBand(c)
+			if sidebarHidden {
+				sidebarTitleBar(c, false, func() {
+					a.sidebarCollapsed = false
+					if narrowFiles {
+						a.filePane = nil
+					}
+				})
+			} else {
+				dragBand(c)
+			}
 			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
 		})
-		a.completionCard(c)
-		a.resultPreviewView(c)
-		return
 	}
-	ui.Split(c, &a.sidebarWidth, func() {
-		a.sidebar(c)
-	}, func() {
-		// The window hides its title bar, so the pane beside the sidebar
-		// starts with the band that moves it: without one, the top-right
-		// corner of the window does not drag.
-		ui.Column(c).Fill().Background(t.Background).Children(func() {
-			dragBand(c)
-			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
-		})
-	}).SplitReset(sidebarWidthMin).Fill()
+	if sidebarHidden {
+		main()
+	} else {
+		ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, main).SplitReset(sidebarWidthMin).Fill()
+	}
 	a.completionCard(c)
 	a.resultPreviewView(c)
 }
@@ -343,6 +351,29 @@ func dragBand(c *ui.Context) {
 	if bar := c.TitleBar(); bar.Height > 0 {
 		ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
 	}
+}
+
+func sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
+	bar := c.TitleBar()
+	t := c.Theme()
+	label := "展开侧边栏"
+	if expanded {
+		label = "收起侧边栏"
+	}
+	ui.Row(c).FillWidth().Height(max(34, bar.Height)).Padding(0, 0, 0, bar.Left+8).
+		AlignItems(ui.Center).DragWindow().Children(func() {
+		btn := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Tooltip(label).Size(28, 26).
+			Radius(7).Background(tint(t.TextMuted, 0.08))
+		if btn.Hovered() {
+			btn.Background(t.SurfaceHover)
+		}
+		btn.Children(func() {
+			ui.Icon(c, sidebarMark).Size(17, 17).TextColor(t.TextMuted)
+		})
+		if btn.Clicked() {
+			toggle()
+		}
+	})
 }
 
 func (a *App) sessionPanes(c *ui.Context) {
@@ -381,9 +412,7 @@ func (a *App) sidebar(c *ui.Context) {
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
-			// The window's controls float over the sidebar's top band; this
-			// row keeps the nav below them and lets that band drag the window.
-			dragBand(c)
+			sidebarTitleBar(c, true, func() { a.sidebarCollapsed = true })
 			// The sidebar leads with the two things a conversation list is
 			// for, as quiet rows rather than filled controls: start one, or
 			// find one. The search field appears in place of its row, so the
@@ -1034,6 +1063,9 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		if m.Item("重命名…").Chosen() {
 			a.beginSessionRename(s)
 		}
+		if sessionID := sessionCopyID(*s); sessionID != "" && m.Item("复制会话 ID").Chosen() {
+			copyText(sessionID)
+		}
 		if s.Followed {
 			if m.Item("取消关注").Chosen() {
 				a.setFollowed(s.Key, false)
@@ -1143,6 +1175,7 @@ func (a *App) main(c *ui.Context) {
 		if !completionOnly(a.detail.Session) {
 			a.composer(c)
 		}
+		a.terminalPanel(c)
 	})
 }
 
@@ -1270,7 +1303,8 @@ func (a *App) openSessionRoute(key string) {
 		a.quoteDrafts[a.selected] = a.quotes
 		a.draft = a.drafts[key]
 		a.attachments = append([]string(nil), a.attachmentDrafts[key]...)
-		a.quotes = append([]string(nil), a.quoteDrafts[key]...)
+		a.quotes = slices.Clone(a.quoteDrafts[key])
+		a.annotations = annotationPanel{}
 	}
 	// A saved draft is already edited text: Up moves inside it instead of
 	// replacing it. An empty composer is fresh, so Up may walk the history.

@@ -179,6 +179,14 @@ func fakeClaude() {
 
 func fakeAgy() {
 	args := os.Args[1:]
+	if fakeArg(args, "--print") == "/usage" {
+		fakeLog("args %q", args)
+		fakePrint("Gemini Models\tWeekly Limit Remaining\t57%\t2026-12-01T02:08:45Z",
+			"Gemini Models\tFive Hour Limit Remaining\t100%\t2026-11-26T04:52:29Z",
+			"Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t",
+			"ignore", "Gemini Models\tWeekly Limit Remaining\tNaN%\t")
+		return
+	}
 	if slices.Contains(args, "models") {
 		fakePrint("fast\tFast model", "deep\tDeep model", "")
 		return
@@ -477,7 +485,11 @@ func fakeGrokACP() {
 			if fakeMode() == "crash" {
 				fakeCrash()
 			}
-			respond(req.ID, `{"protocolVersion":1}`)
+			if fakeMode() == "acp-no-images" {
+				respond(req.ID, `{"protocolVersion":1}`)
+			} else {
+				respond(req.ID, `{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}`)
+			}
 		case "_x.ai/session/fork":
 			respond(req.ID, fmt.Sprintf(`{"newSessionId":%q}`, fakeForkID))
 		case "session/new":

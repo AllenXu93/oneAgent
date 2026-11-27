@@ -41,6 +41,7 @@ type Source interface {
 	// Attach opens a terminal window running the session's own CLI attached to
 	// its native session, so the user can take over the conversation there.
 	Attach(ctx context.Context, key string) error
+	AttachCommand(ctx context.Context, key string) (AttachCommand, error)
 	// Rename changes a session's title. A managed session keeps the name;
 	// a collected one is renamed in the desktop's own preferences.
 	Rename(ctx context.Context, key, name string) error
@@ -265,7 +266,10 @@ func (f failed) CancelTurn(context.Context, string, string) error   { return f.e
 func (f failed) Fork(context.Context, string, string, string) (SendResult, error) {
 	return SendResult{}, f.err
 }
-func (f failed) Attach(context.Context, string) error         { return f.err }
+func (f failed) Attach(context.Context, string) error { return f.err }
+func (f failed) AttachCommand(context.Context, string) (AttachCommand, error) {
+	return AttachCommand{}, f.err
+}
 func (f failed) Rename(context.Context, string, string) error { return f.err }
 func (f failed) SetArchived(context.Context, string, bool) error {
 	return f.err

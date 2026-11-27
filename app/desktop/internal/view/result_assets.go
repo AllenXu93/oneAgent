@@ -57,23 +57,27 @@ type resultPreview struct {
 	scroll        ui.ScrollState
 }
 
-func (a *App) markdownParts(c *ui.Context, v transcriptView, fallback string, parts []engine.MessagePart, streaming bool) {
+func (a *App) markdownParts(c *ui.Context, v transcriptView, anchor, fallback string, parts []engine.MessagePart, streaming bool) string {
 	if len(parts) == 0 {
 		if strings.TrimSpace(fallback) != "" {
-			a.markdownMessage(c, v.md, fallback, streaming)
+			return a.markdownMessage(c, v.md, anchor, fallback, streaming)
 		}
-		return
+		return ""
 	}
+	var selected []string
 	for _, part := range parts {
 		switch part.Type {
 		case "text":
 			if strings.TrimSpace(part.Text) != "" {
-				a.markdownMessage(c, v.md, part.Text, false)
+				if text := a.markdownMessage(c, v.md, anchor, part.Text, false); text != "" {
+					selected = append(selected, text)
+				}
 			}
 		case "image":
 			a.transcriptImage(c, v.detail.Session.Key, part.AttachmentID, part.Status)
 		}
 	}
+	return strings.Join(selected, "\n")
 }
 
 func (a *App) transcriptImage(c *ui.Context, key, id, status string) {
@@ -549,4 +553,3 @@ func resultArtifactDetail(asset turnresult.Asset) string {
 	}
 	return strings.Join(parts, " · ")
 }
-

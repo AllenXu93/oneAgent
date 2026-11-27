@@ -1,4 +1,7 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
+  import { composeQuotedMessage, type DraftQuote } from './draft-quote'
+
   let {
     sending = false,
     disabled = false,
@@ -6,7 +9,11 @@
     notice = '',
     canQueue = false,
     reviewTarget = '',
-    quotes = $bindable<string[]>([]),
+    quotes = $bindable<DraftQuote[]>([]),
+    queue = $bindable(true),
+    annotationOpen = false,
+    annotationPanel,
+    onannotations,
     onsend,
   }: {
     sending?: boolean
@@ -15,21 +22,22 @@
     notice?: string
     canQueue?: boolean
     reviewTarget?: string
-    quotes?: string[]
+    quotes?: DraftQuote[]
+    queue?: boolean
+    annotationOpen?: boolean
+    annotationPanel: Snippet<[string]>
+    onannotations: () => void
     onsend: (text: string, queue: boolean) => Promise<boolean>
   } = $props()
 
   let text = $state('')
-  let queue = $state(true)
   let textarea = $state<HTMLTextAreaElement | null>(null)
 
   async function submit() {
     const draft = text
     const cited = reviewTarget ? [] : quotes.slice()
     if ((!draft.trim() && !cited.length) || sending || disabled) return
-    const blocks = cited.map((quote) => quote.split('\n').map((line) => `> ${line}`).join('\n'))
-    blocks.push(draft.trim() || '请只处理上面引用的内容。')
-    if (!(await onsend(reviewTarget ? draft : blocks.join('\n\n'), canQueue && queue))) return
+    if (!(await onsend(reviewTarget ? draft : composeQuotedMessage(cited, draft), canQueue && queue))) return
     if (text === draft) text = ''
     quotes = quotes.filter((quote) => !cited.includes(quote))
     resize()
@@ -53,15 +61,10 @@
   {#if error}<p class="error">{error}</p>{/if}
   {#if notice}<p class="send-notice" role="status">{notice}</p>{/if}
   {#if !reviewTarget && quotes.length}
-    <ul class="composer-items draft-quotes" aria-label="草稿引用">
-      {#each quotes as quote (quote)}
-        <li>
-          <span class="item-label">引用</span>
-          <span class="item-text" title={quote}>{quote}</span>
-          <button type="button" aria-label="移除此条引用" onclick={() => (quotes = quotes.filter((item) => item !== quote))}>×</button>
-        </li>
-      {/each}
-    </ul>
+    <button class="annotation-summary" type="button" aria-expanded={annotationOpen} onclick={onannotations}>
+      {quotes.length} 条注释
+    </button>
+    {@render annotationPanel('')}
   {/if}
   <div class="box">
     <textarea

@@ -17,10 +17,12 @@ import (
 
 type agySessions struct{ plainFiles }
 
+const AgyToolOutputVersion = 1
+
 func (agySessions) WatchPlan() SessionWatchPlan {
 	return SessionWatchPlan{
 		Trees:       []string{"brain"},
-		Transcripts: []string{"brain/*/.system_generated/logs/transcript.jsonl"},
+		Transcripts: []string{"brain/*/.system_generated/logs/transcript_full.jsonl", "brain/*/.system_generated/logs/transcript.jsonl"},
 		Sidecars:    []string{"conversation_summaries.db", "conversation_summaries.db-wal", "history.jsonl", "cache/last_conversations.json"},
 	}
 }
@@ -40,11 +42,16 @@ func (agySessions) Discover(root string) ([]SessionFile, error) {
 	}
 	var files []SessionFile
 	for _, entry := range entries {
-		path := filepath.Join(root, "brain", entry.Name(), ".system_generated", "logs", "transcript.jsonl")
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			continue
+		dir := filepath.Join(root, "brain", entry.Name(), ".system_generated", "logs")
+		// The compact transcript truncates long replies, including their Markdown.
+		for _, name := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
+			path := filepath.Join(dir, name)
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() &&
+				(name != "transcript_full.jsonl" || info.Size() > 0) {
+				files = append(files, SessionFile{NativeID: entry.Name(), Path: path})
+				break
+			}
 		}
-		files = append(files, SessionFile{NativeID: entry.Name(), Path: path})
 	}
 	// Newer transcripts carry each model row's tokens, but older sessions kept
 	// them only in the conversation database, whose protobuf steps are the only
@@ -445,6 +452,12 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		if thinking := flexibleText(row.Thinking); thinking != "" {
 			events = append(events, Event{Type: TypeThinking, Text: thinking})
 		}
+		if row.Type == "GENERIC" && row.Status == "DONE" {
+			if result, ok := agyNativeToolResult(content); ok {
+				meta.State = StateOpen
+				return append(events, result), at
+			}
+		}
 		switch row.Status {
 		case "RUNNING":
 			// A step still running is not the turn's reply; its text is progress
@@ -485,6 +498,25 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		}
 	}
 	return events, at
+}
+
+func agyNativeToolResult(content string) (Event, bool) {
+	created, rest, _ := strings.Cut(content, "\n")
+	completed, body, _ := strings.Cut(rest, "\n")
+	createdAt, hasCreated := strings.CutPrefix(created, "Created At: ")
+	completedAt, hasCompleted := strings.CutPrefix(completed, "Completed At: ")
+	if !hasCreated || !hasCompleted || parseTime(createdAt).IsZero() || parseTime(completedAt).IsZero() {
+		return Event{}, false
+	}
+	// Native tool steps can repeat both timestamps. Keep the same output as ACP.
+	header := created + "\n" + completed + "\n"
+	body = strings.TrimPrefix(body, header)
+	result := Event{Type: TypeToolResult, Output: header + body}
+	if strings.HasPrefix(body, "Command exited with code ") {
+		result.Tool, result.Kind = "run_command", ToolKindShell
+		result.IsError = agyCommandFailed(body)
+	}
+	return result, true
 }
 
 // agy records the caller's prompt inside <USER_REQUEST> and appends context of its own

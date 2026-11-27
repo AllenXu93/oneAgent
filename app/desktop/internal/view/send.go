@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,13 +35,29 @@ func (a *App) send(text string) bool { return a.sendWith(text, false) }
 // the running turn as soon as the queue has a turn ID. Ctrl+Enter uses it, so
 // one keystroke writes and steers.
 func (a *App) sendWith(text string, steer bool) bool {
+	return a.sendDraft(text, steer, nil)
+}
+
+func (a *App) sendAnnotation(quote draftQuote) bool {
+	if strings.TrimSpace(quote.Text) == "" || (a.reviews.key != "" && a.reviews.key == a.selected) {
+		return false
+	}
+	return a.sendDraft("", false, &quote)
+}
+
+func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	if a.detail != nil && a.reviews.key != "" && a.reviews.key == a.selected {
 		a.draft = text
 		return a.sendReview(a.detail.Session)
 	}
 	text = strings.TrimSpace(text)
-	quotes := append([]string(nil), a.quotes...)
-	if (text == "" && len(quotes) == 0 && len(a.attachments) == 0) || a.detail == nil {
+	quotes := slices.Clone(a.quotes)
+	attachments := slices.Clone(a.attachments)
+	if annotation != nil {
+		quotes = []draftQuote{*annotation}
+		attachments = nil
+	}
+	if (text == "" && len(quotes) == 0 && len(attachments) == 0) || a.detail == nil {
 		return false
 	}
 	key := a.selected
@@ -62,7 +79,7 @@ func (a *App) sendWith(text string, steer bool) bool {
 
 	// Pictures go to the engine as images; other files are named in the
 	// prompt, which every engine can read.
-	images, files := splitAttachments(a.attachments)
+	images, files := splitAttachments(attachments)
 	if s.Remote && len(files) > 0 {
 		a.sendErr = "发送到远端会话只支持上传图片。请移除其他本机附件。"
 		return false
@@ -73,7 +90,6 @@ func (a *App) sendWith(text string, steer bool) bool {
 		text = hoistSkill(text, skills)
 	}
 	prompt := attachmentPrompt(composeMessage(quotes, text), images, files)
-	attachments := append([]string(nil), a.attachments...)
 
 	req := source.SendRequest{
 		Key:    key,
@@ -107,17 +123,26 @@ func (a *App) sendWith(text string, steer bool) bool {
 	// queued row and the receipt can say why instead of only that it is.
 	reason := steerReason(len(images), req.Model != "", req.Effort != "")
 	steerable := reason == ""
-	a.rememberPrompt(key, text)
+	if annotation != nil {
+		a.rememberPrompt(key, annotation.Comment)
+	} else {
+		a.rememberPrompt(key, text)
+	}
 
 	a.inflight[key] = true
 	a.sending[key] = true
 	a.sendErr = ""
 	a.receipt = ""
-	a.draft = ""
-	a.quotes = nil
-	a.attachments = nil
-	delete(a.attachmentDrafts, key)
-	delete(a.quoteDrafts, key)
+	if annotation == nil {
+		a.draft = ""
+		a.quotes = nil
+		if a.annotations.anchor == "" {
+			a.annotations = annotationPanel{}
+		}
+		a.attachments = nil
+		delete(a.attachmentDrafts, key)
+		delete(a.quoteDrafts, key)
+	}
 	// What is on screen now cannot be this message, so it is not its echo.
 	before := a.seenMessages(key)
 	var localID string
@@ -169,6 +194,9 @@ func (a *App) sendWith(text string, steer bool) bool {
 					delete(a.sending, key)
 				}
 				if a.selected != key {
+					if annotation != nil {
+						return
+					}
 					if a.drafts[key] == "" {
 						a.drafts[key] = text
 					}
@@ -180,11 +208,13 @@ func (a *App) sendWith(text string, steer bool) bool {
 				if unknown {
 					a.sendErr = "发送结果未知，可用原内容重试查询回执。"
 				}
-				if a.draft == "" {
-					a.draft = text
+				if annotation == nil {
+					if a.draft == "" {
+						a.draft = text
+					}
+					a.quotes = appendQuotes(quotes, a.quotes...)
+					a.attachments = append(attachments, a.attachments...)
 				}
-				a.quotes = appendQuotes(quotes, a.quotes...)
-				a.attachments = append(attachments, a.attachments...)
 				if a.win != nil {
 					a.win.Invalidate()
 				}
@@ -193,6 +223,18 @@ func (a *App) sendWith(text string, steer bool) bool {
 		}
 		if result.Key == "" {
 			result.Key = key
+		}
+
+		if annotation != nil {
+			a.onMain(func() {
+				if a.selected == key {
+					a.removeQuote(annotation.Source)
+				} else if saved := a.quoteDrafts[key]; len(saved) > 0 {
+					if i := quoteIndex(saved, annotation.Source); i >= 0 {
+						a.quoteDrafts[key] = slices.Delete(saved, i, i+1)
+					}
+				}
+			})
 		}
 
 		if result.Key != key {
@@ -220,10 +262,18 @@ func (a *App) sendWith(text string, steer bool) bool {
 					a.echo[result.Key] = e
 				}
 				a.sending[result.Key] = true
+				if annotation != nil && a.selected != key {
+					return
+				}
 				delete(a.drafts, key)
 				a.selected = result.Key
 				a.setSelected(result.Key)
-				a.draft = a.drafts[result.Key]
+				if annotation == nil {
+					a.draft = a.drafts[result.Key]
+				} else {
+					delete(a.quoteDrafts, key)
+					delete(a.attachmentDrafts, key)
+				}
 				if strings.TrimSpace(a.draft) != "" {
 					a.markEditing(result.Key)
 				} else {
@@ -483,7 +533,7 @@ type pendingSend struct {
 	// way out, and Attachments are the files that went with it, so editing can
 	// put both back in the composer.
 	Text        string
-	Quotes      []string
+	Quotes      []draftQuote
 	Attachments []string
 	// Steerable says the message can join the running turn. Pictures and a
 	// model or effort change belong to a turn of their own: the running
@@ -753,7 +803,8 @@ func (a *App) editPending(p pendingSend) {
 // send it again: the composer when its session is open, otherwise that
 // session's kept draft.
 func (a *App) restorePending(key string, items []pendingSend) {
-	var texts, quotes, attachments []string
+	var texts, attachments []string
+	var quotes []draftQuote
 	for _, p := range items {
 		if p.Text != "" {
 			texts = append(texts, p.Text)

@@ -108,11 +108,11 @@ func TestPiImages(t *testing.T) {
 	if err := os.WriteFile(path, []byte("png"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	images, err := piImages([]string{path})
+	images, err := inlineImages("pi", []string{path})
 	if err != nil || len(images) != 1 || images[0]["mimeType"] != "image/png" || images[0]["data"] != "cG5n" {
 		t.Fatalf("images = %v, %v", images, err)
 	}
-	if _, err = piImages([]string{filepath.Join(dir, "a.txt")}); err == nil {
+	if _, err = inlineImages("pi", []string{filepath.Join(dir, "a.txt")}); err == nil {
 		t.Fatal("text file accepted as an image")
 	}
 }

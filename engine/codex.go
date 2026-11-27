@@ -149,7 +149,14 @@ func (codexDriver) Usage(ctx context.Context, bin string, env []string) (Usage, 
 		if w.window == nil {
 			continue
 		}
-		window := UsageWindow{Name: w.name, UsedPercent: w.window.UsedPercent}
+		name := w.name
+		switch w.window.DurationMins {
+		case 300:
+			name = "Five Hour Limit"
+		case 10080:
+			name = "Weekly Limit"
+		}
+		window := UsageWindow{Name: name, UsedPercent: w.window.UsedPercent}
 		if w.window.ResetsAt != nil {
 			window.ResetsAt = time.Unix(*w.window.ResetsAt, 0).UTC()
 		}
@@ -159,8 +166,9 @@ func (codexDriver) Usage(ctx context.Context, bin string, env []string) (Usage, 
 }
 
 type codexWindow struct {
-	UsedPercent float64 `json:"usedPercent"`
-	ResetsAt    *int64  `json:"resetsAt"`
+	UsedPercent  float64 `json:"usedPercent"`
+	DurationMins int     `json:"windowDurationMins"`
+	ResetsAt     *int64  `json:"resetsAt"`
 }
 
 // codexTurn holds the state of one turn. Notifications can race ahead of the

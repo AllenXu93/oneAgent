@@ -489,7 +489,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		err = os.MkdirAll(dir, 0700)
 	}
 	var review *turnreview.Capture
-	if !compact && err == nil {
+	beginReview := func() {
 		var reviewErr error
 		review, reviewErr = turnreview.Begin(turnCtx, w.root, w.id, active.ID, session.CWD, req.Adopt != nil)
 		if reviewErr != nil {
@@ -501,10 +501,19 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if err != nil {
 		result.Err = err
 	} else {
+		// The existing Codex writer can still edit files while resume waits.
+		// Capture after resume succeeds and before the new turn starts.
+		reviewAfterResume := !compact && session.Engine == "codex" && req.Resume != "" && !req.Fork && req.Adopt == nil
+		if !compact && !reviewAfterResume {
+			beginReview()
+		}
 		sink := engine.Sink{
 			Event: w.parsedEvent,
 			NativeID: func(id string) {
 				w.save("save native ID", func(s *Session) { s.setNativeID(id) })
+				if reviewAfterResume {
+					beginReview()
+				}
 			},
 			Proc: func(proc engine.Proc) {
 				w.save("save process", func(s *Session) {
@@ -645,10 +654,19 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 		return w.engine.Start(ctx, req, sink)
 	}
 
+	const retryWindow = time.Minute
+	started := active.Started
+	if started.IsZero() {
+		started = time.Now()
+	}
+	retryUntil := started.Add(retryWindow)
 	retryDelay := 2 * time.Second
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if active.WaitingForWriter && !time.Now().Before(retryUntil) {
+			return nil, fmt.Errorf("等待 Codex 释放写入权超时，消息未发送: %w", engine.ErrSessionBusy)
 		}
 		turn, err := w.engine.Start(ctx, req, sink)
 		if err == nil && active.WaitingForWriter {
@@ -661,7 +679,7 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 		if !active.WaitingForWriter {
 			w.event(engine.Event{
 				Type: engine.TypeNotice, Kind: engine.NoticeWriterBusy,
-				Text: "Codex 正占用此会话，释放后会自动发送。",
+				Text: fmt.Sprintf("Codex 持有此会话的写入权，正在重试（最多 %d 秒）。", int(retryWindow/time.Second)),
 			})
 		}
 		// The rejected app-server has exited. A replacement worker can safely
@@ -678,7 +696,7 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 			return nil, fmt.Errorf("save turn waiting for Codex: %w", err)
 		}
 		active.WaitingForWriter = true
-		timer := time.NewTimer(retryDelay)
+		timer := time.NewTimer(min(retryDelay, time.Until(retryUntil)))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

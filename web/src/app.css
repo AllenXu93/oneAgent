@@ -744,7 +744,9 @@ button:disabled {
   gap: 8px;
 }
 
-.quote-action,
+.comment-action,
+.annotation-badge,
+.annotation-summary,
 .composer-items button {
   background: transparent;
   border: 0;
@@ -755,7 +757,9 @@ button:disabled {
   white-space: nowrap;
 }
 
-.quote-action:hover,
+.comment-action:hover,
+.annotation-badge:hover,
+.annotation-summary:hover,
 .composer-items button:hover {
   background: var(--panel-2);
 }
@@ -777,8 +781,134 @@ button:disabled {
   padding: 4px 12px 8px;
 }
 
-.draft-quotes {
+.annotation-badge,
+.annotation-summary {
+  background: var(--panel-2);
+}
+
+.annotation-summary {
   margin-bottom: 7px;
+  padding: 6px 9px;
+}
+
+.quote-context-menu {
+  position: fixed;
+  z-index: 5;
+  display: grid;
+  width: 160px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 5px 18px #0005;
+}
+
+.quote-context-menu button {
+  border: 0;
+  border-radius: 5px;
+  padding: 6px 8px;
+  background: transparent;
+  text-align: start;
+}
+
+.quote-context-menu button:hover,
+.quote-context-menu button:focus-visible {
+  background: var(--panel-2);
+}
+
+.annotation-panel {
+  width: min(100%, 360px);
+  margin: 0 0 7px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+}
+
+.msg.user .annotation-panel {
+  align-self: flex-end;
+}
+
+.annotation-form,
+.annotation-form label,
+.annotation-list {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.annotation-form label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.annotation-form textarea,
+.composer .annotation-form textarea {
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  resize: vertical;
+}
+
+.annotation-form textarea:focus-visible,
+.composer .annotation-form textarea:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.annotation-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.annotation-actions button {
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--panel-2);
+  font-size: 12px;
+}
+
+.annotation-actions button[type='submit'] {
+  color: var(--bg);
+  background: var(--accent);
+}
+
+.annotation-list {
+  max-height: min(270px, 36dvh);
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.annotation-list li {
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+
+.annotation-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.annotation-list blockquote {
+  margin: 0;
+  padding-inline-start: 7px;
+  border-inline-start: 2px solid var(--accent);
+  color: var(--muted);
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
+.annotation-list p {
+  margin: 3px 0 4px;
+  white-space: pre-wrap;
+  font-size: 13px;
 }
 
 .composer-items li {
@@ -789,10 +919,6 @@ button:disabled {
   border-radius: 7px;
   padding: 3px 8px;
   min-height: 30px;
-}
-
-.draft-quotes li {
-  border-inline-start: 2px solid var(--accent);
 }
 
 .composer-items .item-label,

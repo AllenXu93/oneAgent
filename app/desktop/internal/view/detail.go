@@ -48,7 +48,7 @@ func (a *App) header(c *ui.Context) {
 		a.agentFamily(c, s)
 
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, s.CWD).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1)
+			a.sessionWorkspaceLine(c, s)
 			if s.Workspace != "" {
 				ui.Text(c, s.Workspace).FontSize(11.5).TextColor(t.TextMuted)
 			}
@@ -103,6 +103,11 @@ func (a *App) header(c *ui.Context) {
 func (a *App) sessionActions(c *ui.Context) {
 	ui.Row(c).Padding(10, 28).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Spacer(c)
+		if sessionID := sessionCopyID(a.detail.Session); sessionID != "" {
+			if ui.Button(c, "复制会话 ID").Padding(4, 9).FontSize(11.5).Tooltip(sessionID).Clicked() {
+				copyText(sessionID)
+			}
+		}
 		files := ui.Button(c, "文件").Padding(4, 9).FontSize(11.5).Tooltip("展开或收起文件栏")
 		if a.filePane != nil && !a.filePane.listCollapsed {
 			files.Background(c.Theme().Selection)
@@ -110,40 +115,20 @@ func (a *App) sessionActions(c *ui.Context) {
 		if files.Clicked() {
 			a.toggleFileList()
 		}
-		a.terminalButton(c)
-	})
-}
-
-// terminalButton hands the session to its own CLI in a new terminal window. It
-// sits at the tab bar's right edge, where the raw and activity views used to
-// be: the way to keep working on a conversation outside the window.
-func (a *App) terminalButton(c *ui.Context) {
-	if a.detail == nil {
-		return
-	}
-	t := c.Theme()
-	btn := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(3, 9).Radius(6).
-		Tooltip("在终端里接管这个对话")
-	if btn.Hovered() {
-		btn.Background(t.SurfaceHover)
-	}
-	btn.Children(func() {
-		color := t.TextMuted
-		if btn.Hovered() {
-			color = t.Text
+		term := ui.Button(c, "终端").Padding(4, 9).FontSize(11.5).Tooltip("打开或关闭会话下方的终端")
+		if a.terminals[a.selected] != nil {
+			term.Background(c.Theme().Selection)
 		}
-		ui.Icon(c, terminalMark).Size(12, 12).TextColor(color)
-		ui.Text(c, "终端").FontSize(11.5).TextColor(color)
+		if term.Clicked() {
+			a.toggleTerminal()
+		}
 	})
-	if btn.Clicked() {
-		a.openTerminal()
-	}
 }
 
-// openTerminal asks the source to hand the open session to its own CLI in a new
+// openExternalTerminal asks the source to hand the open session to its own CLI in a new
 // terminal window. It runs off the UI thread: finding the CLI's arguments and
 // opening the terminal can each take a moment.
-func (a *App) openTerminal() {
+func (a *App) openExternalTerminal() {
 	if a.detail == nil {
 		return
 	}
@@ -169,7 +154,6 @@ func (a *App) openTerminal() {
 }
 
 func (a *App) conversation(c *ui.Context) {
-	a.quoteText = ""
 	d := a.detail
 	if a.completions.rendered != d && len(a.completions.unread) > 0 {
 		// The new transcript has no visible range until this frame is laid out.
@@ -232,8 +216,16 @@ func firstTurnID(d *model.Detail) string {
 	return d.Turns[0].ID
 }
 
+const conversationWidth = 900
+
+func (a *App) conversationSidePadding() float32 {
+	if a.filePane != nil {
+		return 12
+	}
+	return 44
+}
+
 func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, row func(int)) {
-	a.quoteText = ""
 	a.chat.Key = key
 	a.chat.FollowAnimation = &ui.Smooth
 	if a.scrollToLast {
@@ -246,7 +238,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 
 	transcript := ui.Column(c).Grow(1)
 	transcript.Children(func() {
-		list := ui.List(c, &a.chat, count, row).Grow(1).Padding(22, 44).Gap(26)
+		list := ui.List(c, &a.chat, count, row).Grow(1).Padding(22, a.conversationSidePadding()).Gap(26)
 		if count == 0 {
 			list.Children(func() {
 				ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
@@ -343,14 +335,14 @@ func forkPoints(d *model.Detail) map[*model.Block]string {
 }
 
 type transcriptView struct {
+	turn     *model.Turn
 	detail   *model.Detail
 	md       *markdown.Options
 	branches map[*model.Block]string
 }
 
-const conversationWidth = 840
-
 func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
+	v.turn = t
 	// A turn is folded by default, running or not: the prompts and every
 	// message the agent wrote are the conversation; the thinking and tools
 	// between them are on demand. A turn left unfinished before a restart can
@@ -651,7 +643,10 @@ func (a *App) stepDetails(c *ui.Context, v transcriptView, b *model.Block) {
 				a.toolDetails(c, v.detail.Session.Key, b.Tool)
 			}
 		case model.BlockAssistant:
-			a.markdownParts(c, v, b.Text, b.Parts, false)
+			selected := a.markdownParts(c, v, annotationAnchor(v, b), b.Text, b.Parts, false)
+			ui.Row(c).AlignSelf(ui.Start).Gap(3).Children(func() {
+				a.messageAnnotations(c, annotationAnchor(v, b), selected, b.Text)
+			})
 		case model.BlockThinking, model.BlockNotice, model.BlockWriterWait:
 			ui.Text(c, b.Text).FontSize(11.5).TextColor(tm.TextMuted).FillWidth()
 		}
@@ -883,10 +878,10 @@ func runningTool(t *model.Turn) *model.Tool {
 	return nil
 }
 
-// messageMeta shows the time and the quote, copy and branch actions. It is always there,
+// messageMeta shows the time and the comment, copy and branch actions. It is always there,
 // under the message, so hovering cannot move the conversation under the
 // pointer as a row that comes and goes would.
-func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft string, alignEnd bool, text string) {
+func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft string, alignEnd bool, text, selected string) {
 	tm := c.Theme()
 	row := ui.Row(c).Gap(2).AlignItems(ui.Center)
 	if alignEnd {
@@ -896,16 +891,7 @@ func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft
 	}
 	row.Children(func() {
 		ui.Text(c, clock(b.Time)).FontSize(9.5).TextColor(tm.TextMuted).Padding(0, 3, 0, 0)
-		if strings.TrimSpace(text) != "" {
-			quote := ui.Text(c, "引用").FontSize(9.5).TextColor(tm.TextMuted).
-				Padding(2, 3).Radius(4).Tooltip("引用整条消息")
-			if quote.Hovered() {
-				quote.Background(tm.SurfaceHover).TextColor(tm.Text)
-			}
-			if quote.Clicked() {
-				a.pinQuote(text)
-			}
-		}
+		a.messageAnnotations(c, annotationAnchor(v, b), selected, text)
 		a.iconAction(c, copyMark, "复制", func() {
 			c.WriteClipboard(text)
 			a.receipt = "已复制"
@@ -1100,6 +1086,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		}
 		col := ui.Column(c).FillWidth().Gap(3)
 		col.Children(func() {
+			var selected string
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 				ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
 					Background(colors.bubble).Gap(6).Children(func() {
@@ -1114,7 +1101,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 							a.openSessionFile(v.detail.Session, path)
 						}
 					}
-					a.markdownParts(c, v, body, parts, false)
+					selected = a.markdownParts(c, v, annotationAnchor(v, b), body, parts, false)
 				})
 			})
 			if b.Streaming {
@@ -1122,7 +1109,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 					ui.Text(c, b.SendState).FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)
 				})
 			} else {
-				a.messageMeta(c, v, b, body, true, body)
+				a.messageMeta(c, v, b, body, true, body, selected)
 			}
 		})
 
@@ -1130,12 +1117,14 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
 		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			a.markdownParts(c, v, b.Text, b.Parts, b.Streaming)
+			selected := a.markdownParts(c, v, annotationAnchor(v, b), b.Text, b.Parts, b.Streaming)
 			if b.Streaming {
-				ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
-			}
-			if !b.Streaming {
-				a.messageMeta(c, v, b, "", false, b.Text)
+				ui.Row(c).AlignSelf(ui.Start).Gap(4).Children(func() {
+					ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
+					a.messageAnnotations(c, annotationAnchor(v, b), selected, b.Text)
+				})
+			} else {
+				a.messageMeta(c, v, b, "", false, b.Text, selected)
 			}
 		})
 
@@ -1301,9 +1290,9 @@ func (a *App) diffState(sessionKey string, tool *model.Tool) *editor.DiffState {
 // composerPanel is the floating card both composers are drawn in — the one in
 // a conversation and the one on the new-chat page — so starting a conversation
 // and continuing one look like the same input.
-func composerPanel(c *ui.Context, maxWidth float32) ui.Element {
+func composerPanel(c *ui.Context) ui.Element {
 	t := c.Theme()
-	return ui.Column(c).FillWidth().MaxWidth(maxWidth).AlignSelf(ui.Center).
+	return ui.Column(c).FillWidth().AlignSelf(ui.Center).
 		Padding(13, 15, 12, 13).Gap(8).
 		Radius(20).Background(t.Surface).Border(1, t.Border)
 }
@@ -1331,10 +1320,9 @@ func (a *App) composer(c *ui.Context) {
 	sending := a.sending[s.Key]
 	inflight := a.inflight[s.Key]
 
-	pad := float32(44)
+	pad := a.conversationSidePadding()
 	narrow := false
 	if a.filePane != nil {
-		pad = 12
 		width, _ := c.Size()
 		if width-a.sidebarWidth >= 680 {
 			width -= a.sidebarWidth
@@ -1347,10 +1335,7 @@ func (a *App) composer(c *ui.Context) {
 		// clients do: the input has no look of its own, and the border is the
 		// card's. Its fill is the pane's own white, so the card reads by its
 		// edge and its lift rather than by a tint.
-		// The composer is as wide as the transcript column it answers, and
-		// centered on it, so the eye stays on one measure instead of
-		// spanning the whole pane.
-		panel := composerPanel(c, 840)
+		panel := composerPanel(c).MaxWidth(conversationWidth)
 		panel.Children(func() {
 			preparing := a.reviews.key == s.Key
 			for _, p := range a.pendings(s.Key) {
@@ -1358,8 +1343,7 @@ func (a *App) composer(c *ui.Context) {
 			}
 			a.reviewForm(c, s)
 			if !preparing {
-				a.quoteBar(c)
-				a.quoteCards(c)
+				a.annotationSummary(c, inflight)
 			}
 			if len(a.attachments) > 0 {
 				a.attachmentRow(c)
@@ -1473,10 +1457,9 @@ func (a *App) composer(c *ui.Context) {
 			// instead of sending: there is nothing to send, and stopping is the
 			// action that means something then.
 			stopping := !preparing && !hasDraft && !inflight && running
-			location := func() {
+			attachmentActions := func() {
 				a.attachButton(c)
 				a.pasteImageButton(c)
-				a.composerWorkspaceLine(c, s)
 			}
 			controls := func() {
 				if a.receipt != "" {
@@ -1497,14 +1480,15 @@ func (a *App) composer(c *ui.Context) {
 			}
 			row := func() ui.Element { return ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Height(30) }
 			if narrow {
-				row().Children(location)
+				row().Children(attachmentActions)
 				row().Children(func() {
 					ui.Spacer(c)
 					controls()
 				})
 			} else {
 				row().Children(func() {
-					location()
+					attachmentActions()
+					ui.Spacer(c)
 					controls()
 				})
 			}
@@ -1639,7 +1623,10 @@ func (a *App) queuedRow(c *ui.Context, p pendingSend) {
 	t := c.Theme()
 	text := p.Text
 	if text == "" && len(p.Quotes) > 0 {
-		text = p.Quotes[0]
+		text = p.Quotes[0].Comment
+		if text == "" {
+			text = p.Quotes[0].Text
+		}
 	}
 	label := oneLine(text, 60)
 	if label == "" {

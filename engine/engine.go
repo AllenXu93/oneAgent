@@ -319,7 +319,7 @@ func (sessionBusy) Is(target error) bool { return target == ErrSessionBusy }
 // writes this conversation. An error event carries text, not the original error
 // value, so the message is the only signal a host has.
 func IsWriterConflict(text string) bool {
-	return strings.Contains(text, "already has an active writer")
+	return strings.Contains(text, "already has an active writer") || strings.HasSuffix(text, ErrSessionBusy.Error())
 }
 
 // SteerMode says what happens to input sent while a turn runs.

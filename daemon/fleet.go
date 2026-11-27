@@ -1399,7 +1399,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			return FleetSendResult{}, errors.New("这个 session 没有工作目录，无法接管")
 		}
 		started, err := f.manager.Run(ctx, session.RunParams{
-			Engine: r.engine, CWD: r.cwd, Resume: r.native,
+			Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: r.engine == "codex",
 			AcceptOnLaunch: req.RequestID != "",
 			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},
 			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images},
@@ -1425,7 +1425,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 				return FleetSendResult{}, errors.New("这个远端 session 没有工作目录，无法接管")
 			}
 			command = store.Command{
-				Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native,
+				Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: r.engine == "codex",
 				Prompt: prompt, Images: req.Images, Model: req.Model, Effort: req.Effort,
 			}
 		}

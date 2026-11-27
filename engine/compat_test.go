@@ -163,22 +163,15 @@ hook(invalid); assert.equal(invalid.input.timeout, 0);
 }
 
 func TestDegradeUnsupportedRequest(t *testing.T) {
-	d, _ := Lookup("agy") // no system prompt or image argument
+	d, _ := Lookup("agy")
 	caps := d.Capabilities()
 	base := Request{Prompt: "hello"}
-	for _, change := range []func(*Request){
-		func(r *Request) { r.SystemPrompt = "rules" },
-		func(r *Request) { r.Images = []string{"/tmp/a.png"} },
-	} {
-		req := base
-		change(&req)
-		if _, err := checkRequest(d, caps, req); !errors.Is(err, ErrUnsupported) {
-			t.Fatalf("without Degrade: %v", err)
-		}
-	}
-
 	req := base
-	req.SystemPrompt, req.Degrade = "rules", true
+	req.SystemPrompt = "rules"
+	if err := Check(d, req); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("system prompt without Degrade: %v", err)
+	}
+	req.Degrade = true
 	got, err := checkRequest(d, caps, req)
 	if err != nil || got.SystemPrompt != "" || got.Prompt != "[system]\nrules\n[/system]\n\nhello" {
 		t.Fatalf("system prompt = %+v, %v", got, err)
@@ -193,8 +186,12 @@ func TestDegradeUnsupportedRequest(t *testing.T) {
 	}
 
 	req = base
-	req.Images, req.Degrade = []string{"/tmp/a.png", "/tmp/b.png"}, true
-	got, err = checkRequest(d, caps, req)
+	req.Images, req.NoTools = []string{"/tmp/a.png", "/tmp/b.png"}, true
+	if err := Check(d, req); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("tool-less images without Degrade: %v", err)
+	}
+	req.Degrade = true
+	got, err = checkRequest(d, CapabilitiesFor(d, req), req)
 	if err != nil || len(got.Images) != 0 || got.Prompt != "hello\n\nLocal image files:\n- /tmp/a.png\n- /tmp/b.png" {
 		t.Fatalf("images = %+v, %v", got, err)
 	}
@@ -203,7 +200,7 @@ func TestDegradeUnsupportedRequest(t *testing.T) {
 // The degraded prompt reaches the CLI, not just checkRequest's copy of the request.
 func TestDegradeReachesTheAgyPrompt(t *testing.T) {
 	d, _ := Lookup("agy")
-	h := newHarness(t, d, "ok")
+	h := newHarness(t, d, "acp-no-images")
 	req := h.request(false)
 	req.SystemPrompt, req.Images, req.Degrade = "rules", []string{"/tmp/a.png"}, true
 	if o := h.run(req); o.result.Err != nil {

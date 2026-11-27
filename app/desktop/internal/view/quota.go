@@ -127,24 +127,36 @@ func (a *App) quotaMenu(c *ui.Context, anchor ui.Element, engineID string) {
 					a.quota = nil
 				}
 			})
-			switch {
-			case tip.loading:
-				ui.Text(c, "正在读取额度…").FontSize(10.5).TextColor(t.TextMuted)
-			case tip.err != "":
-				ui.Text(c, tip.err).FontSize(10.5).TextColor(t.TextMuted)
-			case !tip.quota.Supported:
-				ui.Text(c, "这个 agent 不报告额度").FontSize(10.5).TextColor(t.TextMuted)
-			case tip.quota.Error != "":
-				ui.Text(c, tip.quota.Error).FontSize(10.5).TextColor(t.TextMuted)
-			default:
-				a.quotaBody(c, tip.quota)
-			}
+			a.quotaReport(c, tip)
 		})
 	})
 	if !open {
 		// A press outside the tip closed it, the same way the command menu
 		// closes.
 		a.quota = nil
+	}
+}
+
+func (a *App) quotaReport(c *ui.Context, tip *quotaTip) {
+	t := c.Theme()
+	switch {
+	case tip.loading:
+		ui.Text(c, "正在读取额度…").FontSize(10.5).TextColor(t.TextMuted)
+	case tip.err != "":
+		ui.Text(c, tip.err).FontSize(10.5).TextColor(t.TextMuted)
+	case !tip.quota.Supported && tip.engine == "grok":
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "前往 Grok 的设置 → Usage 查看额度").FontSize(10.5).TextColor(t.TextMuted)
+			if ui.Button(c, "打开 Grok").Clicked() {
+				c.OpenURL("https://grok.com/")
+			}
+		})
+	case !tip.quota.Supported:
+		ui.Text(c, "这个 agent 不报告额度").FontSize(10.5).TextColor(t.TextMuted)
+	case tip.quota.Error != "":
+		ui.Text(c, tip.quota.Error).FontSize(10.5).TextColor(t.TextMuted)
+	default:
+		a.quotaBody(c, tip.quota)
 	}
 }
 
@@ -161,7 +173,12 @@ func (a *App) quotaBody(c *ui.Context, quota source.AgentQuota) {
 		ui.Column(c).FillWidth().Gap(2).Padding(2, 0).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, window.Name).FontSize(11).FontWeight(600).SingleLine().Grow(1)
-				ui.Text(c, fmt.Sprintf("%.0f%% 已用", window.UsedPercent)).FontSize(11)
+				if window.Disabled {
+					ui.Text(c, "未启用").FontSize(11).TextColor(t.TextMuted)
+				} else {
+					ui.Text(c, fmt.Sprintf("%.0f%% 已用", window.UsedPercent)).FontSize(11)
+					ui.Text(c, fmt.Sprintf("%.0f%% 剩余", max(0, 100-window.UsedPercent))).FontSize(11)
+				}
 			})
 			if reset := quotaReset(window); reset != "" {
 				ui.Text(c, "重置 "+reset).FontSize(9.5).TextColor(t.TextMuted)

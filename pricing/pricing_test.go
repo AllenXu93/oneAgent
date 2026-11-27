@@ -230,6 +230,26 @@ func TestDeepseekRates(t *testing.T) {
 	}
 }
 
+func TestCarbonRates(t *testing.T) {
+	cutover := day(2026, 12, 1)
+	for _, tc := range []struct {
+		model                    string
+		at                       time.Time
+		input, cacheRead, output float64
+	}{
+		{"gemini-4-carbon-medium", cutover.Add(-time.Nanosecond), 2, 0.1, 10},
+		{"google/gemini-4-carbon-high", cutover, 4, 0.2, 20},
+	} {
+		rates, ok := RatesAt(tc.model, tc.at)
+		if !ok || rates.Model != "gemini-4-carbon" || rates.InputPerM != tc.input || rates.CacheReadPerM != tc.cacheRead || rates.OutputPerM != tc.output {
+			t.Fatalf("%s at %s: rates = %+v (%t)", tc.model, tc.at, rates, ok)
+		}
+	}
+	if _, ok := RatesAt("gemini-4-carbon-cyber-permissive", cutover); ok {
+		t.Fatal("the specialized Carbon SKU inherited the standard model's rates")
+	}
+}
+
 // agy and grok report effort and gateway spellings. The dollar amounts are the
 // list prices in force on 2026-11-19: Argon and 3.8 Flash are still on their
 // introductory rates, and a Grok prompt of 200k tokens pays the long-context row.

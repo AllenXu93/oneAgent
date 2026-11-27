@@ -64,10 +64,11 @@ type settingsState struct {
 	skillQuery  string
 	skillOpen   map[string]bool
 
-	usage       []model.UsageRow
-	usageWindow usageSpan
-	usageErr    string
-	usageLoad   bool
+	usage        []model.UsageRow
+	usageWindow  usageSpan
+	usageErr     string
+	usageLoad    bool
+	quotaMachine string
 	// usageAlias maps a model id a gateway reported onto the model it should
 	// be priced as. The rows stay as reported: the mapping is applied to a
 	// copy whenever the page aggregates them.
@@ -1952,6 +1953,7 @@ func sparseTicks(band chart.Band, labels []string, days int) []chart.Tick {
 func (a *App) settingsUsage(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
+	a.settingsQuotaOverview(c)
 	spans := []usageSpan{spanToday, spanYesterday, spanLast3, spanLast7, spanLast30}
 	selected := 0
 	for i, span := range spans {

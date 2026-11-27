@@ -256,6 +256,10 @@ func usageCommand(opts *options) *cobra.Command {
 				default:
 					fmt.Fprintf(stdout, "%s: %s\n", r.CLI, r.Usage.Plan)
 					for _, w := range r.Usage.Windows {
+						if w.Disabled {
+							fmt.Fprintf(stdout, "  %s: disabled\n", w.Name)
+							continue
+						}
 						resets := w.Resets
 						if !w.ResetsAt.IsZero() {
 							resets = w.ResetsAt.Local().Format("01-02 15:04")

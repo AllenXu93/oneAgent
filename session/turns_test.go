@@ -292,13 +292,14 @@ func TestUnsupportedRequestIsRefusedUpFront(t *testing.T) {
 		t.Fatalf("agy refused a tool-less system prompt: %v", err)
 	}
 	if err := (RunParams{
-		Engine: "agy",
-		Turn:   TurnSpec{Prompt: "x", Images: []string{"/tmp/a.png"}},
+		Engine:   "agy",
+		Settings: SessionSettings{NoTools: true},
+		Turn:     TurnSpec{Prompt: "x", Images: []string{"/tmp/a.png"}},
 	}).Validate(); err == nil {
-		t.Fatal("agy accepted an image")
+		t.Fatal("agy accepted an image in tool-less mode")
 	}
 	h := newHarness(t)
-	session := Session{Engine: "agy", Status: StatusCompleted}
+	session := Session{Engine: "agy", Status: StatusCompleted, SessionSettings: SessionSettings{NoTools: true}}
 	if err := createSession(h.manager.root, &session); err != nil {
 		t.Fatal(err)
 	}

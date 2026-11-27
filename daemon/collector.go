@@ -106,6 +106,10 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 	if have.Path != "" && d.reparse {
 		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
 	}
+	if source.Engine == "agy" && source.Parent == "" && have.Offset > 0 && !have.Excluded && have.Meta.AgyToolOutputVersion < engine.AgyToolOutputVersion {
+		source.CWD = cwd
+		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
+	}
 	// Existing rows only need their header refreshed. Keep their read offset and
 	// parsed events: replaying an entire rollout can be expensive and is unnecessary.
 	metadataChanged := false
@@ -224,6 +228,9 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 			d.publishNative(key)
 			return nil
 		default:
+			if source.Engine == "agy" && source.Parent == "" {
+				meta.AgyToolOutputVersion = engine.AgyToolOutputVersion
+			}
 			if source.Engine == "codex" {
 				meta.CodexUserTextVersion = engine.CodexUserTextVersion
 			}

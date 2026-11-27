@@ -283,6 +283,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			Model        string          `json:"model"`
 			Effort       string          `json:"effort"`
 			Role         string          `json:"role"`
+			Phase        string          `json:"phase"`
 			Content      json.RawMessage `json:"content"`
 			// Summary is the reasoning text on response_items, but turn_context
 			// writes "summary": "auto": one string, not an array. A type mismatch
@@ -385,7 +386,10 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		switch {
 		case value == "":
 		case p.Role == "assistant":
-			meta.State = StateDone
+			// Older rollouts omit the phase on their final replies.
+			if p.Phase == "final_answer" || p.Phase == "" {
+				meta.State = StateDone
+			}
 			return []Event{{Type: TypeAssistant, Text: value}}, at
 		case p.Role == "user":
 			events := codexUserText(value)

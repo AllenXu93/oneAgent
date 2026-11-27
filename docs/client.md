@@ -23,9 +23,10 @@
 | 4 | 继续发起对话 | 底部输入框；托管会话 `Send`，采集会话「接管」后 `Send`，远端走命令队列 | 回执正确显示 `started`/`queued`/`steered`；运行中会话能收到流式回复 |
 | 5 | 结构化内容，参考 Codex app | turn 分组 + 类型化 block；工具卡片、diff、命令输出、思考折叠、活动视图 | 默认视图不是一坨对话文本；每个工具调用都能展开输入/输出；失败可见 |
 
+终端渲染交给 mygo Terminal 插件。本机会话在底部面板打开工作目录的 Shell，远端会话复用已有的终端接管协议。
+
 非目标（一期）：
 
-- 不做终端模拟器。`attach` 留给「在终端中打开」按钮（复制命令或调用 mygo Terminal 插件）。
 - 不做审批 UI。所有会话仍是免审批运行，创建会话时明确提示。
 - 不修改 transcript；只读展示。
 - 不做 Windows。`session` 包本身是 `darwin || linux`，客户端一期也只做 macOS/Linux。
@@ -386,7 +387,7 @@ Open(key)
 
 - 采集会话若 `IsActive()`（推断正在运行），先弹确认：「它可能仍在另一个进程里运行，继续会共享同一份原生会话」。默认取消；强制继续时带 `Force`，并说明风险。
 - 托管会话的原生对话也可能被 Codex 应用或原 CLI 继续写。`managedEvents` 对已结算（completed / failed / incomplete / cancelled）的会话会读取原生采集，把托管 transcript 尚未包含的事件（按 `type+text`、`CallID`、`UsageID` 匹配去重）追加进来并按时间排序，所以原生侧的新消息、工具调用和回复会继续显示。失败 turn 的 user 事件不参与去重：同样的 prompt 在原应用里重发是一次新的用户操作。正在运行时不重读原生文件，复用上次读到的缓存，避免每 500ms 扫整个原生 transcript。列表状态同理：托管行是 failed、或 incomplete 且原因是 busy（发送被拒绝，一轮从未开始），但采集事件里有晚于托管 `updated_at` 的事件时，`followNativeAfterFailure` 用 `CollectedStatus` 覆盖显示状态（通常是 completed）——托管失败只说明 oneAgent 那次发送失败，原生对话继续后不该一直显示失败。没有采集事件、事件都早于失败时间、以及 timeout/等待回答等未完成原因的行保持原状态。
-- Codex 会话可写时直接发送。`thread/resume` 明确返回 `already has an active writer` 时，oneAgent 保留同一轮消息并提示 Codex 正在占用，之后重试接续。原端释放写入权后，消息在原 thread 发出。等待期间可取消，也受该轮截止时间约束。自动重试只适用于 `turn/start` 之前的明确写入冲突。
+- Codex 会话可写时直接发送。`thread/resume` 明确返回 `already has an active writer` 时，oneAgent 保留同一轮消息并提示写入权被占用，在本轮开始后最多重试 60 秒。期间写入权释放后，消息在原 thread 发出。超过重试窗口后结束为未发送，轮次原因是 `busy`。等待可以取消，也受该轮截止时间约束。自动重试只适用于 `turn/start` 之前的明确写入冲突。
 - 远端 `run` 要求 `cwd` 或 `workspace`；从行里取 `CWD`，为空则禁用续聊并提示。
 - 远端只接受结构化命令（`store.Command`），不能指定二进制或任意参数；客户端不绕过这条。
 

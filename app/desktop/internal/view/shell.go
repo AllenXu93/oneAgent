@@ -200,7 +200,7 @@ func (a *App) selectShell(sh *shellSession) {
 	a.receipt = ""
 	a.draft = a.drafts[sh.Key]
 	a.attachments = append([]string(nil), a.attachmentDrafts[sh.Key]...)
-	a.quotes = append([]string(nil), a.quoteDrafts[sh.Key]...)
+	a.quotes = append([]draftQuote(nil), a.quoteDrafts[sh.Key]...)
 	a.modelChoice = sh.Session.Model
 	a.sessionModel = sh.Session.Model
 	if a.modelChoice == "" {

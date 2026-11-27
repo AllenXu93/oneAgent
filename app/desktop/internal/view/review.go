@@ -340,9 +340,7 @@ func (a *App) reviewOverviewHeader(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			if main.CWD != "" {
-				ui.Text(c, main.CWD).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1)
-			}
+			a.sessionWorkspaceLine(c, main)
 			if main.Workspace != "" {
 				ui.Text(c, main.Workspace).FontSize(11.5).TextColor(t.TextMuted)
 			}
@@ -465,29 +463,46 @@ func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string)
 		form.err = "请先将当前目录登记为工作空间，再新建关联会话"
 		return
 	}
+	src, ok := a.src.(reviewSource)
+	if !ok {
+		form.err = "本机服务不支持工作区交接"
+		return
+	}
 	form.scanning = true
-	a.reviewAction(daemon.ReviewAction{Action: "scan", Key: source.Key, Request: handoff.Request{UseWorkspace: true}}, func(res daemon.ReviewResult) {
-		if a.reviews.create != form {
-			return
-		}
-		form.scanning = false
-		if res.Scope == nil {
-			return
-		}
-		form.scope = res.Scope
-		if res.Scope.Worktree != "" && !form.hasGroupWorktree {
-			form.useWorktree = true
-			form.hasGroupWorktree = true
-			form.groupWorktree = res.Scope.Worktree
-			form.worktree = res.Scope.Worktree
-		}
-		if form.machine == "" && len(res.Scope.Targets) > 0 {
-			form.machine = res.Scope.Targets[0].Machine
-		}
-		if form.machine != "" && a.reviews.catalogs[form.machine] == nil {
-			a.loadReviewCatalog(form.machine)
-		}
-	})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		defer cancel()
+		res, err := src.Review(ctx, daemon.ReviewAction{
+			Action: "scan", Key: source.Key, Request: handoff.Request{UseWorkspace: true},
+		})
+		a.onMain(func() {
+			if a.reviews.create != form {
+				return
+			}
+			form.scanning = false
+			if err != nil {
+				form.err = "读取工作区失败：" + err.Error()
+				return
+			}
+			if res.Scope == nil {
+				form.err = "读取工作区失败：未返回工作区信息"
+				return
+			}
+			form.scope = res.Scope
+			if res.Scope.Worktree != "" && !form.hasGroupWorktree {
+				form.useWorktree = true
+				form.hasGroupWorktree = true
+				form.groupWorktree = res.Scope.Worktree
+				form.worktree = res.Scope.Worktree
+			}
+			if form.machine == "" && len(res.Scope.Targets) > 0 {
+				form.machine = res.Scope.Targets[0].Machine
+			}
+			if form.machine != "" && a.reviews.catalogs[form.machine] == nil {
+				a.loadReviewCatalog(form.machine)
+			}
+		})
+	}()
 }
 
 func (a *App) sourceLastUserTurn(s model.Session) (prompt, turnID string) {
@@ -515,7 +530,7 @@ func (a *App) sourceLastUserTurn(s model.Session) (prompt, turnID string) {
 }
 
 func (a *App) submitLinkedCreate(form *linkedCreateForm) {
-	if form == nil || a.reviews.busy {
+	if form == nil || form.scanning || a.reviews.busy {
 		return
 	}
 	prompt := strings.TrimSpace(form.draft)
@@ -676,13 +691,13 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 		}
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "带入这轮任务").Disabled(a.reviews.busy).Clicked() {
+			if ui.Button(c, "带入这轮任务").Disabled(form.scanning || a.reviews.busy).Clicked() {
 				if prompt, _ := a.sourceLastUserTurn(form.source); prompt != "" {
 					form.draft = prompt
 				}
 			}
 			ui.Spacer(c)
-			if ui.PrimaryButton(c, "创建并发送").Disabled(a.reviews.busy || strings.TrimSpace(form.draft) == "").Clicked() {
+			if ui.PrimaryButton(c, "创建并发送").Disabled(form.scanning || a.reviews.busy || strings.TrimSpace(form.draft) == "").Clicked() {
 				a.submitLinkedCreate(form)
 			}
 		})
