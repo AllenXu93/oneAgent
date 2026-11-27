@@ -2,7 +2,9 @@ package view
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
@@ -131,6 +133,7 @@ func TestHandoffOverviewRendersSessionTurns(t *testing.T) {
 type fakeReviewSource struct {
 	*fakeSource
 	actions chan daemon.ReviewAction
+	scanErr error
 }
 
 func (f *fakeReviewSource) Review(_ context.Context, p daemon.ReviewAction) (daemon.ReviewResult, error) {
@@ -139,6 +142,9 @@ func (f *fakeReviewSource) Review(_ context.Context, p daemon.ReviewAction) (dae
 	}
 	switch p.Action {
 	case "scan":
+		if f.scanErr != nil {
+			return daemon.ReviewResult{}, f.scanErr
+		}
 		return daemon.ReviewResult{Scope: &handoff.ReviewScope{
 			Group:   "ws-k8s",
 			Targets: []store.WorkspaceRef{{Machine: "mac", Key: "ws-k8s", Name: "k8s-manager"}},
@@ -147,6 +153,40 @@ func (f *fakeReviewSource) Review(_ context.Context, p daemon.ReviewAction) (dae
 		return daemon.ReviewResult{Record: &handoff.Record{ID: "rec-linked-1"}}, nil
 	default:
 		return daemon.ReviewResult{}, nil
+	}
+}
+
+func TestLinkedCreateScanFinishes(t *testing.T) {
+	origin := model.Session{Key: "codex-source", Engine: "codex", Machine: "mac", WorkspaceID: "ws-k8s"}
+	for _, tc := range []struct {
+		name string
+		busy bool
+		err  error
+	}{
+		{name: "another handoff is busy", busy: true},
+		{name: "scan failed", err: errors.New("workspace unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				src := &fakeReviewSource{fakeSource: newFakeSource(t), scanErr: tc.err}
+				app := New(src)
+				app.reviews.busy = tc.busy
+				app.openLinkedCreate(origin, "claude", "继续核对")
+				synctest.Wait()
+
+				form := app.reviews.create
+				if form == nil || form.scanning {
+					t.Fatalf("linked create still shows workspace loading: %+v", form)
+				}
+				if tc.err != nil {
+					if form.err == "" || form.scope != nil {
+						t.Fatalf("scan error did not reach the form: %+v", form)
+					}
+				} else if form.err != "" || form.scope == nil {
+					t.Fatalf("scan scope did not reach the form: %+v", form)
+				}
+			})
+		})
 	}
 }
 
