@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -128,14 +130,21 @@ func buildTaskContext(tasks []handoff.Task, sessions []store.Session, machine, e
 	selfNative := store.Ref{Machine: machine, Engine: engineName, NativeID: nativeID}
 	selfManaged := store.Ref{Machine: machine, Engine: engineName, NativeID: managedID}
 	var targetRoot store.Ref
+	var source store.Ref
 	for _, task := range tasks {
 		root := rootOf(task.Source)
 		child := childRefOf(task)
-		if (nativeID != "" && (task.Source == selfNative || child == selfNative)) ||
+		if (nativeID != "" && child == selfNative) ||
 			(managedID != "" && task.Child != nil && task.Machine == machine && task.Engine == engineName && task.Child.ID == managedID) ||
 			(managedID != "" && child == selfManaged) {
 			targetRoot = root
+			if task.UseWorkspace && !task.OmitRequirement && task.Source != child {
+				source = task.Source
+			}
 			break
+		}
+		if nativeID != "" && task.Source == selfNative {
+			targetRoot = root
 		}
 	}
 	if targetRoot.NativeID == "" {
@@ -195,7 +204,11 @@ func buildTaskContext(tasks []handoff.Task, sessions []store.Session, machine, e
 	if len(peers) == 0 {
 		return ""
 	}
-	return formatTaskContext(targetRoot.String(), cwd, peers[0].id, func() []string {
+	readSource := ""
+	if source.NativeID != "" {
+		readSource = sourceReadCommand(source, machine)
+	}
+	return formatTaskContext(targetRoot.String(), cwd, readSource, func() []string {
 		lines := make([]string, 0, len(peers))
 		for _, p := range peers {
 			var parts []string
@@ -219,7 +232,21 @@ func buildTaskContext(tasks []handoff.Task, sessions []store.Session, machine, e
 	}())
 }
 
-func formatTaskContext(taskRoot, cwd, _ string, peerLines []string) string {
+func sourceReadCommand(source store.Ref, machine string) string {
+	const tail = 120
+	var body []byte
+	route := "/conversation/read"
+	if source.Machine == machine {
+		body, _ = json.Marshal(ConversationRead{ID: source.Engine + ":" + source.NativeID, View: session.ViewChat, Tail: tail})
+	} else {
+		route = "/fleet/read"
+		body, _ = json.Marshal(map[string]any{"key": remoteKey(source.Machine, source.Engine, source.NativeID), "tail": tail})
+	}
+	return fmt.Sprintf(`curl -fsS --max-time 20 --unix-socket "$(cat "$%s/socket-root")/daemon.sock" -H 'Content-Type: application/json' --data '%s' http://localhost%s`,
+		session.StateDirEnv, strings.ReplaceAll(string(body), "'", `'\''`), route)
+}
+
+func formatTaskContext(taskRoot, cwd, readSource string, peerLines []string) string {
 	var b strings.Builder
 	b.WriteString("[oneAgent Task Group]\n")
 	if taskRoot != "" {
@@ -232,7 +259,11 @@ func formatTaskContext(taskRoot, cwd, _ string, peerLines []string) string {
 	for _, line := range peerLines {
 		b.WriteString(line + "\n")
 	}
-	b.WriteString("hint: 当用户提到同任务组其他 Agent 的分析、结论或建议时，可用 `oneagent session read --chat <id>` 按需读取对应会话原文。")
+	if readSource != "" {
+		fmt.Fprintf(&b, "请先读取来源会话（运行 `%s`），从最近与当前任务相关的对话中找出最新的文档链接、PR/MR 链接和结论，再处理这条消息。", readSource)
+	} else {
+		b.WriteString("hint: 当用户提到同任务组其他 Agent 的分析、结论或建议时，可用 `oneagent session read --chat <id>` 按需读取对应会话原文。")
+	}
 	return b.String()
 }
 

@@ -687,7 +687,7 @@ func CreateWorktreeAt(repoPath, root, key, legacyKey, name string) (string, erro
 	// If any existing worktree (including the main checkout or a sibling worktree)
 	// already has this branch checked out, reuse it so all linked sessions targeting
 	// the same branch stay in one worktree instead of failing git worktree add.
-	if existing, err := ListWorktrees(top, ""); err == nil {
+	if existing, err := ListWorktreeRefs(top); err == nil {
 		for _, info := range existing {
 			if info.Branch == name && info.Path != "" {
 				return info.Path, nil
@@ -712,6 +712,24 @@ func CreateWorktreeAt(repoPath, root, key, legacyKey, name string) (string, erro
 // ListWorktrees lists git worktrees for repoPath. If managedRoot is non-empty,
 // worktrees located under managedRoot are marked Managed=true.
 func ListWorktrees(repoPath, managedRoot string) ([]WorktreeInfo, error) {
+	list, err := ListWorktreeRefs(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		cur := &list[i]
+		if managedRoot != "" {
+			cur.Managed = underDir(canonPath(cur.Path), canonPath(managedRoot))
+		}
+		if status, err := gitOutput(cur.Path, "status", "--porcelain"); err == nil && strings.TrimSpace(status) != "" {
+			cur.Dirty = true
+		}
+	}
+	return list, nil
+}
+
+// ListWorktreeRefs lists each worktree's path, branch and HEAD.
+func ListWorktreeRefs(repoPath string) ([]WorktreeInfo, error) {
 	out, err := gitOutput(repoPath, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, err
@@ -721,12 +739,6 @@ func ListWorktrees(repoPath, managedRoot string) ([]WorktreeInfo, error) {
 	flush := func() {
 		if cur == nil || cur.Path == "" {
 			return
-		}
-		if managedRoot != "" {
-			cur.Managed = underDir(canonPath(cur.Path), canonPath(managedRoot))
-		}
-		if status, err := gitOutput(cur.Path, "status", "--porcelain"); err == nil && strings.TrimSpace(status) != "" {
-			cur.Dirty = true
 		}
 		list = append(list, *cur)
 		cur = nil
