@@ -213,7 +213,7 @@ func TestSendAdoptsACollectedSession(t *testing.T) {
 		t.Fatalf("got %d, want 202: %s", rec.Code, rec.Body)
 	}
 	got := f.commands[0].command
-	if got.Kind != "run" || got.Engine != "codex" || got.Resume != "native" || got.CWD != "/repo" || got.Prompt != "continue" || got.Force {
+	if got.Kind != "run" || got.Engine != "codex" || got.Resume != "native" || got.CWD != "/repo" || got.Prompt != "continue" || !got.Force {
 		t.Fatalf("unexpected command: %+v", got)
 	}
 }

@@ -20,6 +20,24 @@ import (
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 
+func TestConversationMergesAgyNativeAndLiveCommandOutput(t *testing.T) {
+	at := time.Date(2026, 11, 26, 1, 42, 31, 0, time.UTC)
+	const output = "Created At: 2026-11-26T09:42:58+08:00\nCompleted At: 2026-11-26T09:43:02+08:00\nCommand exited with code 0.\n\nCommand output:\nhello"
+	native := []observedEvent{
+		{source: "n/0/0", event: engine.Event{Time: at.Add(time.Second), Type: engine.TypeUser, Text: "run the command"}},
+		{source: "n/1/0", event: engine.Event{Time: at.Add(2 * time.Second), Type: engine.TypeToolResult, Tool: "run_command", Output: output}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Time: at, Type: engine.TypeUser, Text: "run the command", TurnID: "turn"}},
+		{source: "w/run/2", event: engine.Event{Time: at.Add(3 * time.Second), Type: engine.TypeToolResult, Tool: "run_command", CallID: "call_1", Output: output, TurnID: "turn"}},
+	}
+	events := reconcileConversation(native, worker, session.Session{Engine: "agy"})
+	if len(events) != 2 || events[0].Event.Type != engine.TypeUser || events[1].Event.Type != engine.TypeToolResult ||
+		events[1].Event.CallID != "call_1" || len(events[1].Sources) != 2 {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
 func TestConversationCursorSurvivesAdoptionCatchupAndRestart(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
 	m, err := session.NewManager(session.Options{StateDir: root})

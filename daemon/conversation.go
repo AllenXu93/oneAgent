@@ -509,7 +509,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 	nativeTurnEnd := -1
 	byIdentity := make(map[string][]int)
 	for i, item := range native {
-		if id := eventMatch(item.event); id != "" {
+		if id := eventMatch(item.event, latest.Engine); id != "" {
 			byIdentity[id] = append(byIdentity[id], i)
 		}
 	}
@@ -533,7 +533,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		}
 		sources := []string{item.source}
 		var link *store.CompletionLink
-		id := eventMatch(e)
+		id := eventMatch(e, latest.Engine)
 		limit := end
 		if turn != "" && latest.TurnID == turn && latest.Updated.After(end) {
 			limit = latest.Updated
@@ -543,7 +543,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		if id != "" && !e.Imported && !start.IsZero() {
 			candidates := byIdentity[id]
 			if e.Type == engine.TypeUser {
-				candidates = nativePromptCandidates(native, candidates, worker[i:turnEnd], start, limit, seek)
+				candidates = nativePromptCandidates(native, candidates, worker[i:turnEnd], start, limit, seek, latest.Engine)
 			} else if nativeTurnEnd < 0 {
 				// A matching answer cannot attribute an entire CLI turn by itself.
 				candidates = nil
@@ -609,7 +609,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 // A native prompt is linked by a shared native ID, or by one matching prompt
 // accompanied by matching output before the next native prompt. Identical
 // prompts in the same window remain independent even if one answer matches.
-func nativePromptCandidates(native []observedEvent, candidates []int, turn []observedEvent, start, limit time.Time, seek int) []int {
+func nativePromptCandidates(native []observedEvent, candidates []int, turn []observedEvent, start, limit time.Time, seek int, engineID string) []int {
 	prompt := turn[0].event
 	exact := -1
 	match := -1
@@ -634,9 +634,11 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 	if count != 1 {
 		return nil
 	}
-	// Two placeholder image prompts have no comparable attachment identity.
-	if hasMessageImages(prompt.Text) || hasMessageImages(native[match].event.Text) {
-		if prompt.Text != native[match].event.Text {
+	nativeText := native[match].event.Text
+	if nativeHasImages := hasMessageImages(nativeText); prompt.Text != nativeText && (hasMessageImages(prompt.Text) || nativeHasImages) {
+		// AGY's history can omit images from a prompt. Match a text-only copy
+		// if the turn output below corroborates it, retaining the worker's images.
+		if engineID != "agy" || nativeHasImages || messageMatchText(prompt.Text) != strings.TrimSpace(nativeText) {
 			return nil
 		}
 	}
@@ -649,7 +651,7 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 			continue
 		}
 		if entry.event.Type == engine.TypeAssistant || entry.event.CallID != "" {
-			if key := eventMatch(entry.event); key != "" {
+			if key := eventMatch(entry.event, engineID); key != "" {
 				evidence[key] = true
 			}
 		}
@@ -658,7 +660,7 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 		if entry.event.Type == engine.TypeUser {
 			break
 		}
-		if evidence[eventMatch(entry.event)] {
+		if evidence[eventMatch(entry.event, engineID)] {
 			return []int{match}
 		}
 	}
@@ -678,7 +680,7 @@ func messageMatchText(text string) string {
 	return strings.TrimSpace(messageImages.ReplaceAllString(text, ""))
 }
 
-func eventMatch(e engine.Event) string {
+func eventMatch(e engine.Event, engineID string) string {
 	switch e.Type {
 	case engine.TypeUser:
 		text := messageMatchText(e.Text)
@@ -692,7 +694,13 @@ func eventMatch(e engine.Event) string {
 		if text := strings.TrimSpace(e.Text); text != "" {
 			return e.Type + "/" + text
 		}
-	case engine.TypeToolUse, engine.TypeToolResult:
+	case engine.TypeToolResult:
+		// agy omits the call ID in native history but retains the command's timestamped output.
+		if engineID == "agy" && e.Tool == "run_command" && strings.HasPrefix(e.Output, "Created At: ") {
+			return e.Type + "/" + e.Output
+		}
+		fallthrough
+	case engine.TypeToolUse:
 		if e.CallID != "" {
 			return e.Type + "/" + e.CallID
 		}
@@ -943,6 +951,9 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 	// should not start with an empty view and wait for it.
 	if p.After == 0 {
 		if c, err := s.manager.Conversation(ctx, p.ID); err == nil {
+			// Remember the revision before reading the page. The journal can be
+			// replaced while sending it, and the next iteration must reset it.
+			rev, revisionErr := s.db.ConversationRevision(ctx, c.ID)
 			t := store.Transcript{Session: c.ID, Events: []engine.Event{}}
 			if len(c.Managed) > 0 {
 				t.Status = c.Managed[len(c.Managed)-1].Status
@@ -950,7 +961,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			// A journal that says nothing yet is not a view: leave the read to the
 			// loop, which reconciles first and then applies latest-turn. Taking the
 			// empty page would move the cursor past zero and lose that cut.
-			if t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, p.LatestTurn); err == nil && len(t.Events) > 0 {
+			if t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, p.LatestTurn); err == nil && revisionErr == nil && len(t.Events) > 0 {
 				if err = send(ConversationUpdate{Transcript: t}); err != nil {
 					return err
 				}
@@ -958,9 +969,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 				p.After, p.Pending = t.Next, t.Pending
 				p.Tail = 0
 				first = false
-				if rev, rerr := s.db.ConversationRevision(ctx, c.ID); rerr == nil {
-					revision, lastID = rev, c.ID
-				}
+				revision, lastID = rev, c.ID
 			}
 		}
 	}

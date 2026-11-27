@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,24 @@ import (
 
 // ImageOnlyPrompt is the default text for a message containing only pictures.
 const ImageOnlyPrompt = "请查看附带的图片。"
+
+// inlineImages builds the image content blocks accepted by ACP and Pi.
+func inlineImages(engineID string, paths []string) ([]map[string]string, error) {
+	types := map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+	var images []map[string]string
+	for _, path := range paths {
+		mime := types[strings.ToLower(filepath.Ext(path))]
+		if mime == "" {
+			return nil, fmt.Errorf("%w: %s does not support image type %s", ErrUnsupported, engineID, path)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, map[string]string{"type": "image", "data": base64.StdEncoding.EncodeToString(data), "mimeType": mime})
+	}
+	return images, nil
+}
 
 // MessageWithImages keeps the image inputs in the transcript as file references.
 // The prompt sent to the model is unchanged; clients can render this same note

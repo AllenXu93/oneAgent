@@ -74,6 +74,33 @@ func TestAgyDiscoverWithoutSummaries(t *testing.T) {
 	}
 }
 
+func TestAgyNativeToolOutputIsNotAReply(t *testing.T) {
+	const header = "Created At: 2026-11-26T09:42:58+08:00\nCompleted At: 2026-11-26T09:43:02+08:00\n"
+	for _, tc := range []struct {
+		name, output, tool, kind string
+		failed                   bool
+	}{
+		{"shell", "Command exited with code 1.\n\nCommand output:\nmissing file", "run_command", ToolKindShell, true},
+		{"file read", "File contents:\nhello", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line, err := json.Marshal(map[string]any{
+				"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": header + header + tc.output,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := SessionMeta{State: StateOpen}
+			events, _ := (agySessions{}).ParseLine(line, &meta)
+			if len(events) != 1 || events[0].Type != TypeToolResult || events[0].Text != "" ||
+				events[0].Output != header+tc.output || events[0].Tool != tc.tool || events[0].Kind != tc.kind ||
+				events[0].IsError != tc.failed || meta.State != StateOpen {
+				t.Fatalf("events = %+v, state = %s", events, meta.State)
+			}
+		})
+	}
+}
+
 // A step that is still running, or that failed, is not a finished assistant reply.
 func TestAgyTranscriptReadsStatus(t *testing.T) {
 	for _, tc := range []struct {

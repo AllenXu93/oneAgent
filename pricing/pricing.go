@@ -115,8 +115,9 @@ var modelRates = map[string]Rates{
 	"gemini-3.8-flash":  {Provider: "google", Model: "gemini-3.8-flash", InputPerM: 1.5, CacheReadPerM: 0.15, CacheWritePerM: 1.5, OutputPerM: 7.5},
 	"gemini-4-hydrogen": {Provider: "google", Model: "gemini-4-hydrogen", InputPerM: 1.5, CacheReadPerM: 0.075, CacheWritePerM: 1.5, OutputPerM: 7.5},
 	// Argon's intro rate is in modelBands until 2026-12-01.
-	"gemini-4-argon": {Provider: "google", Model: "gemini-4-argon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20},
-	"gemini-4-neon":  {Provider: "google", Model: "gemini-4-neon", InputPerM: 3, CacheReadPerM: 0.15, CacheWritePerM: 3, OutputPerM: 15},
+	"gemini-4-argon":  {Provider: "google", Model: "gemini-4-argon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20},
+	"gemini-4-carbon": {Provider: "google", Model: "gemini-4-carbon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20},
+	"gemini-4-neon":   {Provider: "google", Model: "gemini-4-neon", InputPerM: 3, CacheReadPerM: 0.15, CacheWritePerM: 3, OutputPerM: 15},
 
 	// xAI, from docs.x.ai/developers/pricing. grok-4.7-build-fast is 2x the
 	// 4.7 rates and is served only in Cursor/Grok Build; the CLI still reports it.
@@ -176,6 +177,9 @@ var modelBands = map[string][]Band{
 		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, StartHour: 6, EndHour: 10},
 	},
 	"gemini-4-argon": {
+		{InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2, OutputPerM: 10, To: day(2026, 12, 1)},
+	},
+	"gemini-4-carbon": {
 		{InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2, OutputPerM: 10, To: day(2026, 12, 1)},
 	},
 	"gemini-3.8-flash": {
@@ -262,6 +266,7 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^gpt[-_]5$`), "gpt-5"},
 	{regexp.MustCompile(`^gemini-4-neon`), "gemini-4-neon"},
 	{regexp.MustCompile(`^gemini-4-argon`), "gemini-4-argon"},
+	{regexp.MustCompile(`^gemini-4-carbon-(low|medium|high|xhigh|max)$`), "gemini-4-carbon"},
 	{regexp.MustCompile(`^gemini-4-hydrogen`), "gemini-4-hydrogen"},
 	// 3.8 before the gemini-3 flash prefix, or agy's gemini-3.8-flash-high
 	// prices as Gemini 3 Flash.

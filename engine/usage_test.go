@@ -78,7 +78,7 @@ func TestUsageFromFakeCLIs(t *testing.T) {
 		t.Fatalf("codex = %+v, %v", got, err)
 	}
 	primary, secondary := got.Windows[0], got.Windows[1]
-	if primary.Name != "primary" || primary.UsedPercent != 42 || primary.ResetsAt.Unix() != 1793850000 || secondary.Name != "secondary" || !secondary.ResetsAt.IsZero() {
+	if primary.Name != "Five Hour Limit" || primary.UsedPercent != 42 || primary.ResetsAt.Unix() != 1793850000 || secondary.Name != "secondary" || !secondary.ResetsAt.IsZero() {
 		t.Fatalf("windows = %+v", got.Windows)
 	}
 
@@ -86,11 +86,29 @@ func TestUsageFromFakeCLIs(t *testing.T) {
 	if _, err = claude.(UsageReporter).Usage(context.Background(), "", nil); err == nil {
 		t.Fatal("no binary, no usage")
 	}
-	for _, id := range []string{"pi", "agy"} {
+	for _, id := range []string{"pi", "grok"} {
 		d, _ := Lookup(id)
 		if _, ok := d.(UsageReporter); ok {
 			t.Errorf("%s claims to report usage", id)
 		}
+	}
+}
+
+func TestAgyUsageFromCLI(t *testing.T) {
+	h := newHarness(t, agyDriver{}, "ok")
+	req := h.request(false)
+	usage, err := agyDriver{}.Usage(context.Background(), req.Bin, req.Env)
+	if err != nil || len(usage.Windows) != 3 {
+		t.Fatalf("agy quota = %+v, %v", usage, err)
+	}
+	week, fiveHour, disabled := usage.Windows[0], usage.Windows[1], usage.Windows[2]
+	if week.Name != "Gemini Models · Weekly Limit" || week.UsedPercent != 43 ||
+		week.ResetsAt.Format(time.RFC3339) != "2026-12-01T02:08:45Z" || fiveHour.UsedPercent != 0 ||
+		!disabled.Disabled || disabled.Name != "Claude and GPT models · Five Hour Limit" || !disabled.ResetsAt.IsZero() {
+		t.Fatalf("windows = %+v", usage.Windows)
+	}
+	if !strings.Contains(h.logged(), `"--print" "/usage"`) {
+		t.Fatalf("quota command = %q", h.logged())
 	}
 }
 

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -369,6 +370,64 @@ func TestContractTakeover(t *testing.T) {
 			}
 			if result.NativeID != req.Resume {
 				t.Fatalf("NativeID = %q, want %q", result.NativeID, req.Resume)
+			}
+		})
+	}
+}
+
+func TestACPImagePrompt(t *testing.T) {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3ioAAAAASUVORK5CYII="
+	data, err := base64.StdEncoding.DecodeString(png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []Driver{agyDriver{}, grokDriver{}} {
+		t.Run(d.ID(), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "image.png")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			h := newHarness(t, d, "ok")
+			req := h.request(false)
+			req.Images = []string{path}
+			if err := Check(d, req); err != nil {
+				t.Fatal(err)
+			}
+			if o := h.run(req); o.result.Err != nil {
+				t.Fatal(o.result.Err)
+			}
+			for _, line := range strings.Split(h.logged(), "\n") {
+				var rpc struct {
+					Method string
+					Params struct {
+						Prompt []map[string]string
+					}
+				}
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "rpc ")), &rpc) != nil || rpc.Method != "session/prompt" {
+					continue
+				}
+				blocks := rpc.Params.Prompt
+				if len(blocks) != 2 || blocks[0]["type"] != "text" || blocks[0]["text"] != req.Prompt ||
+					blocks[1]["type"] != "image" || blocks[1]["mimeType"] != "image/png" || blocks[1]["data"] != png {
+					t.Fatalf("prompt blocks = %+v", blocks)
+				}
+				return
+			}
+			t.Fatal("CLI received no ACP prompt")
+		})
+		t.Run(d.ID()+"/unsupported", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "image.png")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			h := newHarness(t, d, "acp-no-images")
+			req := h.request(false)
+			req.Images = []string{path}
+			if turn, err := d.Start(context.Background(), req, Sink{}); turn != nil || !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("Start = %v, %v", turn, err)
+			}
+			if log := h.logged(); !strings.Contains(log, `"method":"initialize"`) || strings.Contains(log, `"method":"session/prompt"`) {
+				t.Fatalf("CLI calls:\n%s", log)
 			}
 		})
 	}

@@ -190,6 +190,69 @@ func TestDetailMarksAnEventError(t *testing.T) {
 	}
 }
 
+func TestDetailFoldsRecoveredAgyToolErrors(t *testing.T) {
+	const message = "invalid line range: StartLine 450 is greater than EndLine 100"
+	const nativeError = "Created At: 2026-11-26T11:33:27+08:00\nCompleted At: 2026-11-26T11:33:29+08:00\nEncountered error in step execution: " + message
+	for _, tc := range []struct {
+		name, sessionStatus, wantStatus string
+		liveResult, reply, turnFailure  bool
+	}{
+		{name: "recovered with matching tool result", liveResult: true, reply: true, wantStatus: "done"},
+		{name: "recovered in native history", reply: true, wantStatus: "done"},
+		{name: "still running", sessionStatus: "in_progress", liveResult: true, wantStatus: "done"},
+		{name: "unrecovered", liveResult: true, wantStatus: "failed"},
+		{name: "separate turn failure", liveResult: true, reply: true, turnFailure: true, wantStatus: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testSession()
+			s.Engine, s.Status = "agy", tc.sessionStatus
+			events := []engine.Event{
+				{Time: at(0), TurnID: "t1", Type: engine.TypeUser, Text: "read it"},
+				{Time: at(1), TurnID: "t1", Type: engine.TypeError, Text: nativeError},
+			}
+			if tc.liveResult {
+				events = append(events,
+					engine.Event{Time: at(2), TurnID: "t1", Type: engine.TypeToolUse, Tool: "read_file", CallID: "read"},
+					engine.Event{Time: at(3), TurnID: "t1", Type: engine.TypeToolResult, CallID: "read", Output: message, IsError: true})
+			}
+			if tc.reply {
+				events = append(events, engine.Event{Time: at(4), TurnID: "t1", Type: engine.TypeAssistant, Text: "answered"})
+			}
+			if tc.turnFailure {
+				events = append(events, engine.Event{Time: at(5), TurnID: "t1", Type: engine.TypeError, Text: "model disconnected"})
+			}
+			d := Detail(s, events)
+			turn := d.Turns[0]
+			if turn.Status != tc.wantStatus {
+				t.Fatalf("status = %q, want %q", turn.Status, tc.wantStatus)
+			}
+			var toolErrors, turnErrors int
+			for _, block := range turn.Blocks {
+				if block.Kind == model.BlockTool && block.Tool.IsError && strings.Contains(block.Tool.Output, message) {
+					toolErrors++
+				}
+				if block.Kind == model.BlockError {
+					turnErrors++
+					if tc.turnFailure && block.Text != "model disconnected" {
+						t.Fatalf("wrong error in the conversation body: %q", block.Text)
+					}
+				}
+			}
+			wantTurnErrors := 0
+			if tc.wantStatus == "failed" {
+				wantTurnErrors = 1
+			}
+			if toolErrors != 1 || turnErrors != wantTurnErrors {
+				t.Fatalf("tool errors = %d, turn errors = %d, want 1 and %d", toolErrors, turnErrors, wantTurnErrors)
+			}
+			if events[1].Type != engine.TypeError || events[1].Text != nativeError ||
+				!strings.Contains(strings.Join(d.Raw, "\n"), "error           Created At:") {
+				t.Fatal("raw history must retain the original error")
+			}
+		})
+	}
+}
+
 // TestDetailDoesNotFailARefusedStart: another process owning the writer stops the
 // send before the turn runs. The turn is incomplete, not failed, and keeps the
 // error block so the reason stays visible.

@@ -106,15 +106,22 @@ type grokACPConfig struct {
 func (t *grokACPTurn) begin(ctx context.Context, rpc *rpcConn, req Request) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	var init acpInitialization
 	if err := grokSetupCall(ctx, rpc, "initialize", map[string]any{
 		"protocolVersion": 1, "clientCapabilities": map[string]any{},
 		"clientInfo": map[string]string{"name": "oneagent", "version": "1"},
-	}, nil); err != nil {
+	}, &init); err != nil {
+		return err
+	}
+	if len(req.Images) > 0 && !init.Capabilities.Prompt.Image {
+		return fmt.Errorf("%w: CLI did not advertise image prompts", errGrokACPUnavailable)
+	}
+	prompt, err := acpPrompt(req, "grok")
+	if err != nil {
 		return err
 	}
 	cwd := req.CWD
 	if cwd == "" {
-		var err error
 		if cwd, err = os.Getwd(); err != nil {
 			return err
 		}
@@ -211,7 +218,7 @@ func (t *grokACPTurn) begin(ctx context.Context, rpc *rpcConn, req Request) erro
 	t.sink.NativeID(id)
 	return rpc.send(acpRPC.request(grokPromptID, "session/prompt", map[string]any{
 		"sessionId": id,
-		"prompt":    []map[string]string{{"type": "text", "text": req.Prompt}},
+		"prompt":    prompt,
 	}))
 }
 

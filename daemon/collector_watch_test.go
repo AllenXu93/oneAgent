@@ -139,6 +139,44 @@ func TestCollectorWatchProcessesEventsDuringInitialDiscovery(t *testing.T) {
 	})
 }
 
+func TestCollectorWatchUpgradesAgyHistoryToFullTranscript(t *testing.T) {
+	a := newMachine(t, nil, "watch")
+	root := a.cfg.Collect.Dirs["agy"]
+	dir := filepath.Join(root, "brain", "agy-1", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const first = `{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"question"}` + "\n"
+	reply := func(step int, body string) string {
+		return fmt.Sprintf(`{"step_index":%d,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":%q}`+"\n", step, body)
+	}
+	const preview = "head\n<truncated 7360 bytes>\ntail"
+	full := "head\n" + strings.Repeat("a ", 3680) + "\ntail"
+	write(filepath.Join(root, "history.jsonl"), `{"conversationId":"agy-1","workspace":"/work"}`+"\n")
+	write(filepath.Join(dir, "transcript.jsonl"), first+reply(2, preview))
+	ctx := startCollectorWatch(t, a.d)
+	ref := store.Ref{Engine: "agy", NativeID: "agy-1"}
+	if got := eventTexts(t, a.d.db, ref); !slices.Equal(got, []string{"question", preview}) {
+		t.Fatal("the compact transcript should load when it is the only source")
+	}
+
+	path := filepath.Join(dir, "transcript_full.jsonl")
+	write(path, first+reply(2, full))
+	waitFor(t, ctx, "the full reply to replace the truncated history", func() bool {
+		return slices.Equal(eventTexts(t, a.d.db, ref), []string{"question", full})
+	})
+	write(path, first+reply(2, full)+reply(3, "later reply"))
+	waitFor(t, ctx, "later replies from the full transcript", func() bool {
+		return slices.Equal(eventTexts(t, a.d.db, ref), []string{"question", full, "later reply"})
+	})
+}
+
 func TestCollectorWatchDiscoversNewRootsAndCompletesPartialRecords(t *testing.T) {
 	a := newMachine(t, nil, "watch")
 	a.writeClaude("seed", claudeLine("/work", "initial"))
@@ -313,6 +351,45 @@ func TestCollectorWatchRepairsQueueOverflow(t *testing.T) {
 	}
 	if got := eventTexts(t, a.d.db, localRef("missed")); strings.Join(got, ",") != "first,second" {
 		t.Fatalf("history after repair = %q", got)
+	}
+}
+
+func TestFollowResetsWhenHistoryIsReplacedDuringInitialDelivery(t *testing.T) {
+	a := newMachine(t, nil, "watch")
+	const ref = "claude:rewrite-during-follow"
+	path := a.writeClaude("rewrite-during-follow", claudeLine("/work", "truncated reply"))
+	a.sync()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	service := newConversations(a.d.sessions, a.d.db)
+	params := ConversationRead{ID: ref, Raw: true}
+	if _, err := service.Read(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	var gotReset bool
+	frames := 0
+	err := service.Follow(ctx, ConversationFollow{ConversationRead: params}, func(update ConversationUpdate) error {
+		frames++
+		if frames == 1 {
+			if update.Reset || len(update.Events) != 1 || update.Events[0].Text != "truncated reply" {
+				t.Fatalf("initial history = %+v", update)
+			}
+			if err := os.WriteFile(path, []byte(claudeLine("/work", "restored full reply")), 0600); err != nil {
+				return err
+			}
+			a.sync()
+			// Publish the replacement from a competing reader before the first send returns.
+			_, err := service.Read(ctx, params)
+			return err
+		}
+		if update.Reset && len(update.Events) == 1 && update.Events[0].Text == "restored full reply" {
+			gotReset = true
+			cancel()
+		}
+		return nil
+	})
+	if !gotReset {
+		t.Fatalf("replacement should reset the already-sent history, got %d frames, error %v", frames, err)
 	}
 }
 

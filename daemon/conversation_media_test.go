@@ -69,3 +69,54 @@ func TestNativeImageCopiesEnrichWithoutDuplicateMessages(t *testing.T) {
 		t.Fatalf("same user message shown twice: %+v", got)
 	}
 }
+
+func TestAGYImagePromptWithTextOnlyNativeCopy(t *testing.T) {
+	at := time.Now().UTC()
+	const question = "look at this"
+	const answer = "the image shows a terminal"
+	workerPrompt := engine.MessageWithImages(question, []string{"/tmp/original.png"})
+	worker := []observedEvent{
+		{source: "worker-user", event: engine.Event{Type: engine.TypeUser, Text: workerPrompt, Time: at, TurnID: "turn"}},
+		{source: "worker-reply", event: engine.Event{Type: engine.TypeAssistant, Text: answer, Time: at.Add(4 * time.Second), TurnID: "turn"}},
+	}
+	for _, tt := range []struct {
+		name        string
+		engine      string
+		prompt      string
+		reply       string
+		repeat      bool
+		wantPrompts int
+	}{
+		{name: "same turn", engine: "agy", prompt: question, reply: answer, wantPrompts: 1},
+		{name: "no shared output", engine: "agy", prompt: question, reply: "different reply", wantPrompts: 2},
+		{name: "different attachment", engine: "agy", prompt: engine.MessageWithImages(question, []string{"/tmp/other.png"}), reply: answer, wantPrompts: 2},
+		{name: "ambiguous repeated prompt", engine: "agy", prompt: question, reply: answer, repeat: true, wantPrompts: 3},
+		{name: "other engine", engine: "codex", prompt: question, reply: answer, wantPrompts: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			native := []observedEvent{
+				{source: "native-user", event: engine.Event{Type: engine.TypeUser, Text: tt.prompt, Time: at.Add(time.Second)}},
+				{source: "native-reply", event: engine.Event{Type: engine.TypeAssistant, Text: tt.reply, Time: at.Add(2 * time.Second)}},
+			}
+			if tt.repeat {
+				native = append(native, observedEvent{source: "repeated-user", event: engine.Event{
+					Type: engine.TypeUser, Text: tt.prompt, Time: at.Add(3 * time.Second),
+				}})
+			}
+			got := reconcileConversation(native, worker, session.Session{Engine: tt.engine, TurnID: "turn", Status: session.StatusCompleted})
+			var prompts int
+			for _, event := range got {
+				if event.Event.Type == engine.TypeUser {
+					prompts++
+				}
+			}
+			if prompts != tt.wantPrompts {
+				t.Fatalf("user messages = %d, want %d", prompts, tt.wantPrompts)
+			}
+			if tt.wantPrompts == 1 && (len(got) != 2 || got[0].Event.Text != workerPrompt ||
+				got[1].Event.Text != answer || got[0].Event.TurnID != got[1].Event.TurnID) {
+				t.Fatalf("expected one turn retaining the image and reply, got %+v", got)
+			}
+		})
+	}
+}

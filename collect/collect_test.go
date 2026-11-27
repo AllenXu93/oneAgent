@@ -90,8 +90,43 @@ func TestReadCodex(t *testing.T) {
 	if string(records[1].Event.Input) != `{"cmd":"ls"}` || records[2].Event.Output != "a.txt" {
 		t.Fatalf("records = %+v", records)
 	}
-	if meta.CWD != "/work/codex" || meta.Title != "Run tests" {
+	if meta.CWD != "/work/codex" || meta.Title != "Run tests" || meta.State != engine.StateDone {
 		t.Fatalf("meta = %+v", meta)
+	}
+}
+
+func TestReadCodexTurnStateAcrossUpdates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	const rollout = `{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"I found the issue and will fix it."}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Fixed."}]}}
+{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"event_msg","payload":{"type":"task_complete"}}
+`
+	writeFile(t, path, rollout)
+	source := Source{Engine: "codex", Path: path}
+	var meta Meta
+	var offset int64
+	for _, step := range []struct {
+		name, state, text string
+	}{
+		{name: "start", state: engine.StateOpen},
+		{name: "commentary", state: engine.StateOpen, text: "I found the issue and will fix it."},
+		{name: "final", state: engine.StateDone, text: "Fixed."},
+		{name: "next turn", state: engine.StateOpen},
+		{name: "completion marker", state: engine.StateDone},
+	} {
+		records, next, err := Read(source, offset, 1, &meta)
+		if err != nil || next <= offset {
+			t.Fatalf("%s: read offset=%d next=%d err=%v", step.name, offset, next, err)
+		}
+		if meta.State != step.state || meta.StateFromFile != step.state {
+			t.Errorf("%s: state=%q file state=%q, want %q", step.name, meta.State, meta.StateFromFile, step.state)
+		}
+		if step.text != "" && (len(records) != 1 || records[0].Event.Type != engine.TypeAssistant || records[0].Event.Text != step.text) {
+			t.Errorf("%s: assistant message missing: %+v", step.name, records)
+		}
+		offset = next
 	}
 }
 

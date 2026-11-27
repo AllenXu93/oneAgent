@@ -712,7 +712,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 				return badRequest("session %s has no working directory to resume in", ref)
 			}
 			command = store.Command{
-				Kind: "run", Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID,
+				Kind: "run", Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.Engine == "codex",
 				Prompt: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
 			}
 		}

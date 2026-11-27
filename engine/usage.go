@@ -25,6 +25,7 @@ type UsageWindow struct {
 	Name        string    `json:"name"`
 	UsedPercent float64   `json:"used_percent"`
 	ResetsAt    time.Time `json:"resets_at,omitzero"`
+	Disabled    bool      `json:"disabled,omitempty"`
 	// Resets is the CLI's wording of the reset time when ResetsAt could not be read.
 	Resets string `json:"resets,omitempty"`
 }
@@ -37,6 +38,58 @@ type UsageReporter interface {
 
 // usageWait bounds a CLI that is asked for its usage.
 const usageWait = 30 * time.Second
+
+// Usage runs agy's standalone quota query, which returns a tab-separated report.
+func (agyDriver) Usage(ctx context.Context, bin string, env []string) (Usage, error) {
+	if bin == "" {
+		return Usage{}, exec.ErrNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, usageWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--print", "/usage")
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		return Usage{}, fmt.Errorf("agy /usage: %w", err)
+	}
+	return parseAgyUsage(string(out)), nil
+}
+
+func parseAgyUsage(text string) Usage {
+	usage := Usage{Windows: []UsageWindow{}, Raw: text}
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(fields) != 4 {
+			continue
+		}
+		group, limit := strings.TrimSpace(fields[0]), strings.TrimSpace(fields[1])
+		windowName, ok := strings.CutSuffix(limit, " Remaining")
+		if group == "" || windowName == "" || !ok {
+			continue
+		}
+		window := UsageWindow{Name: group + " · " + windowName}
+		value := strings.TrimSpace(fields[2])
+		if value == "disabled" {
+			window.Disabled = true
+		} else {
+			number, percent := strings.CutSuffix(value, "%")
+			remaining, err := strconv.ParseFloat(number, 64)
+			if !percent || err != nil || !(remaining >= 0 && remaining <= 100) {
+				continue
+			}
+			window.UsedPercent = 100 - remaining
+		}
+		if when := strings.TrimSpace(fields[3]); when != "" {
+			if at, err := time.Parse(time.RFC3339, when); err == nil {
+				window.ResetsAt = at.UTC()
+			} else {
+				window.Resets = when
+			}
+		}
+		usage.Windows = append(usage.Windows, window)
+	}
+	return usage
+}
 
 // Usage runs `claude -p /usage`, which prints the quota as text and calls no model.
 // Stdin is the null device, since claude waits for input otherwise.

@@ -104,7 +104,7 @@ func TestCodexTurnsAndResume(t *testing.T) {
 }
 
 func TestCodexSendWaitsForWriter(t *testing.T) {
-	for _, action := range []string{"release", "recover", "cancel"} {
+	for _, action := range []string{"release", "recover", "cancel", "expire"} {
 		t.Run(action, func(t *testing.T) {
 			h := newHarness(t)
 			writer := h.args + ".writer"
@@ -142,6 +142,7 @@ func TestCodexSendWaitsForWriter(t *testing.T) {
 				t.Fatalf("turn/start calls while busy = %d, want only the first turn", starts)
 			}
 			wantStatus, wantStarts := StatusCompleted, 2
+			resumes := strings.Count(h.calls(), "thread/resume thread=")
 			switch action {
 			case "recover":
 				h.killWorker(session.ID)
@@ -150,9 +151,21 @@ func TestCodexSendWaitsForWriter(t *testing.T) {
 					t.Fatalf("cancel returned %+v, %v", turn, err)
 				}
 				wantStatus, wantStarts = StatusCancelled, 1
+			case "expire":
+				// Recover a pending turn written before the retry cutoff was added.
+				if _, err = update(h.manager.root, session.ID, func(s *Session) error {
+					s.Active.Started = time.Now().Add(-2 * time.Minute)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				h.killWorker(session.ID)
+				wantStatus, wantStarts = StatusIncomplete, 1
 			}
-			if err := os.Remove(writer); err != nil {
-				t.Fatal(err)
+			if action != "expire" {
+				if err := os.Remove(writer); err != nil {
+					t.Fatal(err)
+				}
 			}
 			turn, err := h.manager.WaitTurn(ctx, session.ID, sent.TurnID)
 			if err != nil || turn.Status != wantStatus {
@@ -161,7 +174,17 @@ func TestCodexSendWaitsForWriter(t *testing.T) {
 			if wantStatus == StatusCompleted && (turn.Output != "echo second" || turn.NativeID != "thr-1") {
 				t.Fatalf("resumed turn = %+v", turn)
 			}
-			h.waitFor(session.ID, StatusCompleted)
+			if action == "expire" {
+				if turn.ErrorKind != ErrorKindBusy || !strings.Contains(turn.Error, "消息未发送") {
+					t.Fatalf("expired writer wait = %+v", turn)
+				}
+				h.waitFor(session.ID, StatusIncomplete)
+				if got := strings.Count(h.calls(), "thread/resume thread="); got != resumes {
+					t.Fatalf("resume calls after the cutoff = %d, want %d", got, resumes)
+				}
+			} else {
+				h.waitFor(session.ID, StatusCompleted)
+			}
 			if starts := strings.Count(h.calls(), "turn/start thread="); starts != wantStarts {
 				t.Fatalf("turn/start calls = %d, want %d", starts, wantStarts)
 			}
@@ -176,8 +199,8 @@ func TestCodexSendWaitsForWriter(t *testing.T) {
 				if event.Type == engine.TypeNotice && event.Kind == engine.NoticeWriterBusy {
 					notices++
 				}
-				if event.Type == engine.TypeError {
-					t.Fatalf("waiting or cancelled turn recorded an error: %s", event.Text)
+				if event.Type == engine.TypeError && (action != "expire" || !engine.IsWriterConflict(event.Text)) {
+					t.Fatalf("unexpected error in the transcript: %s", event.Text)
 				}
 			}
 			if prompts != 1 || notices != 1 {

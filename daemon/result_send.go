@@ -82,7 +82,7 @@ func (d *daemon) sendToNative(ctx context.Context, command store.Command) (sessi
 		return out, errors.New("target session has no working directory")
 	}
 	run, err := d.sessions.Run(ctx, session.RunParams{
-		Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.ManagedID != "",
+		Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.ManagedID != "" || row.Engine == "codex",
 		AcceptOnLaunch: command.RequestKey != "",
 		Settings:       session.SessionSettings{Model: command.Model, Effort: command.Effort},
 		Turn:           session.TurnSpec{Prompt: command.Text, Images: command.Images},

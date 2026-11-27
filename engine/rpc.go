@@ -131,6 +131,38 @@ var acpRPC = rpcCodec{
 	},
 }
 
+type acpInitialization struct {
+	Version   int `json:"protocolVersion"`
+	AgentInfo struct {
+		Version string `json:"version"`
+	} `json:"agentInfo"`
+	Capabilities struct {
+		LoadSession bool `json:"loadSession"`
+		Prompt      struct {
+			Image bool `json:"image"`
+		} `json:"promptCapabilities"`
+	} `json:"agentCapabilities"`
+}
+
+func acpPrompt(req Request, engineID string) ([]map[string]string, error) {
+	images, err := inlineImages(engineID, req.Images)
+	if err != nil {
+		return nil, err
+	}
+	return append([]map[string]string{{"type": "text", "text": req.Prompt}}, images...), nil
+}
+
+// A fallback that only takes text can send image paths when the caller allows degradation.
+func acpFallback(req Request, engineID string, reason error) (Request, error) {
+	if len(req.Images) == 0 {
+		return req, nil
+	}
+	if req.Degrade {
+		return degradeRequest(req, Capabilities{SystemPrompt: true}), nil
+	}
+	return req, fmt.Errorf("%w: %s needs ACP image support for this turn: %w", ErrUnsupported, engineID, reason)
+}
+
 // rpcHandlers receive what the server sends on its own. They run on the reading goroutine.
 type rpcHandlers struct {
 	notify      func(method string, params, raw json.RawMessage)

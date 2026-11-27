@@ -26,6 +26,7 @@ func (agyDriver) Capabilities() Capabilities {
 	return Capabilities{
 		Steer:       SteerNative,
 		NoTools:     true,
+		Images:      true,
 		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
 		ModelSwitch: true,
 		Deltas:      true,
@@ -35,12 +36,13 @@ func (agyDriver) Capabilities() Capabilities {
 	}
 }
 
-// RequestCapabilities turns the system prompt on in tool-less mode, where an agent file
-// carries it.
+// RequestCapabilities reflects tool-less print mode, where an agent file carries the
+// system prompt and the CLI does not take ACP image blocks.
 func (agyDriver) RequestCapabilities(req Request) Capabilities {
 	caps := agyDriver{}.Capabilities()
 	caps.SystemPrompt = req.NoTools
 	if req.NoTools {
+		caps.Images = false
 		caps.Steer = SteerQueued
 	}
 	return caps
@@ -130,14 +132,18 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 			return nil, err
 		}
 	} else if !req.NoTools {
-		turn, err := startAgyACP(ctx, req, sink)
-		if !errors.Is(err, errAgyACPUnavailable) {
-			return turn, err
+		turn, acpErr := startAgyACP(ctx, req, sink)
+		if !errors.Is(acpErr, errAgyACPUnavailable) {
+			return turn, acpErr
 		}
 		if req.Dir != "" {
 			if err := os.Remove(filepath.Join(req.Dir, "stdin.fifo")); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
+		}
+		req, err = acpFallback(req, d.ID(), acpErr)
+		if err != nil {
+			return nil, err
 		}
 	}
 	args, err := agyWorkspaceArgs(req, agyArgs(req))

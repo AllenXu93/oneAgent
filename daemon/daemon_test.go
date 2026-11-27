@@ -341,6 +341,48 @@ func TestReparseReadsUnchangedFilesAgain(t *testing.T) {
 	}
 }
 
+func TestAgyLegacyToolOutputIsReparsed(t *testing.T) {
+	m := newMachine(t, nil, "a")
+	ctx := context.Background()
+	const output = "Created At: 2026-11-26T09:42:58+08:00\nCompleted At: 2026-11-26T09:43:02+08:00\nCommand exited with code 0.\n\nCommand output:\nold output"
+	line, err := json.Marshal(map[string]any{
+		"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": output,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err = os.WriteFile(path, append(line, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := local.Key{Engine: "agy", NativeID: "old"}
+	if err = m.d.db.Commit(ctx, key, local.Step{
+		Path: path, Offset: info.Size(), Size: info.Size(), ModTime: info.ModTime(), Complete: true,
+		Meta: engine.SessionMeta{CWD: "/work"}, Events: []store.Event{{Event: engine.Event{Type: engine.TypeAssistant, Text: output}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sources := []collect.Source{{Engine: "agy", NativeID: key.NativeID, CWD: "/work", Path: path}}
+	ref := store.Ref{Engine: "agy", NativeID: key.NativeID}
+	for pass := 0; pass < 2; pass++ {
+		if err = m.d.collectSources(ctx, sources, true); err != nil {
+			t.Fatal(err)
+		}
+		events, _, err := m.d.db.ReadEvents(ctx, ref, 0, 0)
+		if err != nil || len(events) != 1 || events[0].Type != engine.TypeToolResult || events[0].Output != output {
+			t.Fatalf("pass %d: events = %+v, err = %v", pass, events, err)
+		}
+		progress, _, err := m.d.db.ProgressOf(ctx, key)
+		if err != nil || progress.Generation != 1 {
+			t.Fatalf("pass %d: generation = %d, err = %v", pass, progress.Generation, err)
+		}
+	}
+}
+
 // Sessions with thousands of lines are stored in batches, and a restart in the middle
 // of one carries on from the last committed batch.
 func TestLargeFileIsBatched(t *testing.T) {
