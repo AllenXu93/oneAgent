@@ -85,7 +85,9 @@ claude: subscription
   Current week (all models): 4% used, resets 11-12 10:00
 ```
 
-Claude 和 Codex 支持。`claude -p /usage` 不调用模型，不消耗额度。pi 和 agy 显示 `unsupported`。
+Claude、Codex 和 Antigravity CLI（agy）支持。agy 报告按模型组共享的周额度和五小时额度。Grok 订阅在原生 CLI 的 `/usage` 或 Grok 网页的设置中查看，Pi 取决于所选供应商。
+
+桌面端「设置 → 用量 → 订阅额度」可以查看各台机器上已安装 CLI 的账户额度。下方的 token 和花费统计仍按所选日期范围汇总。
 
 ## 运行 session
 
@@ -132,7 +134,7 @@ oneagent new --engine claude --env SENATE_BOT=kf-1 --cwd /repo "处理这个工�
 oneagent new --engine claude --system-prompt "回答尽量短" --cwd /repo "处理这个工单"
 ```
 
-`--image PATH` 给第一轮附一张图片，可重复（claude、codex）。带图片的消息单独成一轮：正在跑的进程加不了图片，所以它在 `send` 上会排队。
+`--image PATH` 给第一轮附一张图片，可重复。Claude、Codex、Pi 和支持 ACP 图片输入的 Grok、Antigravity CLI 可以接收图片。带图片的消息在 `send` 上会排到下一轮。
 
 `--label NAME=VALUE` 给 session 打标签，可重复，全部匹配才列出来。标签是给调用方用的，例如宿主记下自己的智能体 ID、用途；`session set --label` 和 `--unlabel` 修改，已结束的 session 也能改：
 

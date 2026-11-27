@@ -35,6 +35,7 @@ type fakeSource struct {
 	compacts      []string
 	compactNotes  []string
 	quotaCalls    []quotaCall
+	quotaReady    <-chan struct{}
 	followed      []string
 	attachKey     string
 	theme         string
@@ -233,6 +234,10 @@ func (f *fakeSource) Attach(_ context.Context, key string) error {
 	return nil
 }
 
+func (f *fakeSource) AttachCommand(context.Context, string) (source.AttachCommand, error) {
+	return source.AttachCommand{}, nil
+}
+
 func (f *fakeSource) RemoveQueued(context.Context, string, string) error { return nil }
 func (f *fakeSource) CancelTurn(_ context.Context, _, turnID string) error {
 	f.mu.Lock()
@@ -271,7 +276,14 @@ func (f *fakeSource) Compact(_ context.Context, key, prompt string) (source.Send
 }
 
 // Quota answers with a fixed subscription so the tip has something to draw.
-func (f *fakeSource) Quota(_ context.Context, engineID, machine string) (source.AgentQuota, error) {
+func (f *fakeSource) Quota(ctx context.Context, engineID, machine string) (source.AgentQuota, error) {
+	if f.quotaReady != nil {
+		select {
+		case <-f.quotaReady:
+		case <-ctx.Done():
+			return source.AgentQuota{}, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	f.quotaCalls = append(f.quotaCalls, quotaCall{engine: engineID, machine: machine})
 	f.mu.Unlock()
@@ -977,7 +989,7 @@ func TestQueuedMessageCanBeEditedAndDeleted(t *testing.T) {
 
 	app.pending = []pendingSend{{
 		Key: key, TurnID: "t1", Text: "queued text",
-		Quotes:      []string{"first reference", "second reference"},
+		Quotes:      []draftQuote{{Source: "first reference", Text: "first reference"}, {Source: "second reference", Text: "second reference"}},
 		Attachments: []string{"/tmp/a.png"},
 	}}
 	app.editPending(app.pending[0])
@@ -991,7 +1003,7 @@ func TestQueuedMessageCanBeEditedAndDeleted(t *testing.T) {
 	if !slices.Equal(app.attachments, []string{"/tmp/a.png"}) {
 		t.Fatalf("attachments = %v", app.attachments)
 	}
-	if !slices.Equal(app.quotes, []string{"first reference", "second reference"}) {
+	if !slices.Equal(app.quotes, []draftQuote{{Source: "first reference", Text: "first reference"}, {Source: "second reference", Text: "second reference"}}) {
 		t.Fatalf("quotes = %q after editing", app.quotes)
 	}
 
@@ -1031,7 +1043,7 @@ func TestSeveralQueuedMessages(t *testing.T) {
 
 func TestQueueSnapshotKeepsLocalDraftMetadata(t *testing.T) {
 	app := &App{pending: []pendingSend{
-		{Key: "local", TurnID: "B", Text: "draft", Quotes: []string{"reference"}},
+		{Key: "local", TurnID: "B", Text: "draft", Quotes: []draftQuote{{Source: "reference", Text: "reference"}}},
 		{Key: "local", TurnID: "done"},
 		{Key: "other", TurnID: "elsewhere"},
 	}}
@@ -1042,7 +1054,7 @@ func TestQueueSnapshotKeepsLocalDraftMetadata(t *testing.T) {
 	})
 	got := app.pendings("local")
 	if len(got) != 3 || got[0].TurnID != "A" || got[0].Text != "from another device" ||
-		got[1].TurnID != "B" || got[1].Text != "draft" || !slices.Equal(got[1].Quotes, []string{"reference"}) ||
+		got[1].TurnID != "B" || got[1].Text != "draft" || !slices.Equal(got[1].Quotes, []draftQuote{{Source: "reference", Text: "reference"}}) ||
 		got[2].TurnID != "C" || got[2].Steerable || !got[2].Uneditable {
 		t.Fatalf("queue = %+v", got)
 	}
@@ -1812,7 +1824,7 @@ func TestOpeningASessionWithADraftIsEditing(t *testing.T) {
 // to resolve, so the error block says what to do instead of only the RPC text.
 func TestActiveWriterErrorExplainsItself(t *testing.T) {
 	hint := errorHint("codex app-server thread/resume: rpc -32600: thread x already has an active writer")
-	if !strings.Contains(hint, "Codex") || !strings.Contains(hint, "关闭") {
+	if !strings.Contains(hint, "空闲") || !strings.Contains(hint, "退出") {
 		t.Fatalf("hint = %q", hint)
 	}
 	if hint := errorHint("something else"); hint != "" {
@@ -1850,15 +1862,13 @@ func TestSkinIsRemembered(t *testing.T) {
 	}
 }
 
-// TestTerminalButtonAttachesTheOpenSession: the tab bar's terminal action hands
-// the selected session to the source, which opens the CLI in a new window.
-func TestTerminalButtonAttachesTheOpenSession(t *testing.T) {
+func TestExternalTerminalAttachesTheOpenSession(t *testing.T) {
 	f := newFakeSource(t)
 	app := New(f)
 	if app.selected == "" || app.detail == nil {
 		t.Fatal("New did not open a session")
 	}
-	app.openTerminal()
+	app.openExternalTerminal()
 	app.watching.Wait()
 	if f.attachKey != app.selected {
 		t.Fatalf("attach key = %q, want %q", f.attachKey, app.selected)
@@ -2114,6 +2124,61 @@ func TestSidebarKeepsViewTabsOnOneLine(t *testing.T) {
 		if r.H > 30 {
 			t.Fatalf("%q wrapped at the minimum width: %+v", label, r)
 		}
+	}
+}
+
+func TestSidebarToggleRestoresNavigation(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.sidebarWidth = 340
+	app.draft = "keep the draft"
+	selected := app.selected
+	window := ui.NewTester(app.View, 1200, 800)
+	window.SetTitleBar(ui.TitleBar{Height: 30, Left: 76})
+	expanded, ok := window.Find("收起侧边栏")
+	if !ok || expanded.X < 76 || !window.HasText("新建对话") {
+		t.Fatalf("expanded sidebar missing or blocked by window controls: %v", window.Texts())
+	}
+	body, hasBody := window.Find("长上下文按档计价")
+	composer, hasComposer := window.Find("CLI · Claude")
+	if !hasBody || !hasComposer {
+		t.Fatal("missing conversation or composer in the expanded layout")
+	}
+	if err := window.Click("收起侧边栏"); err != nil {
+		t.Fatal(err)
+	}
+	wideBody, _ := window.Find("长上下文按档计价")
+	wideComposer, _ := window.Find("CLI · Claude")
+	bodyRight, wideRight := body.X+body.W, wideBody.X+wideBody.W
+	composerInset := (wideRight - wideComposer.X) - (bodyRight - composer.X)
+	if wideBody.W <= body.W || wideRight != 1050 || max(composerInset, -composerInset) > 1 {
+		t.Fatalf("closing the sidebar must expand the conversation and composer up to a centered 900-point column: body %+v to %+v, composer %+v to %+v",
+			body, wideBody, composer, wideComposer)
+	}
+	if window.HasText("新建对话") || !app.sidebarCollapsed {
+		t.Fatal("sidebar did not collapse")
+	}
+	collapsed, ok := window.Find("展开侧边栏")
+	if !ok || collapsed != expanded {
+		t.Fatalf("toggle moved from %+v to %+v", expanded, collapsed)
+	}
+	if err := window.Click("展开侧边栏"); err != nil {
+		t.Fatal(err)
+	}
+	if !window.HasText("新建对话") || app.sidebarCollapsed || app.sidebarWidth != 340 {
+		t.Fatal("sidebar and its width were not restored")
+	}
+	if app.selected != selected || app.draft != "keep the draft" {
+		t.Fatal("toggling the sidebar changed the active conversation")
+	}
+
+	window.SetSize(900, 800)
+	app.showFiles(workspaceFiles)
+	window.Frame()
+	if err := window.Click("展开侧边栏"); err != nil {
+		t.Fatal(err)
+	}
+	if !window.HasText("新建对话") || app.filePane != nil {
+		t.Fatal("the narrow window did not restore the sidebar")
 	}
 }
 

@@ -2,6 +2,8 @@ package view
 
 import (
 	"bytes"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,8 +14,99 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestTerminalPanelUsesTheOpenSessionsDirectory(t *testing.T) {
+	app := New(newFakeSource(t))
+	cwd := filepath.Join(t.TempDir(), "missing-worktree")
+	app.detail.Session.CWD = cwd
+	window := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			app.sessionActions(c)
+			app.terminalPanel(c)
+		})
+	}, 680, 520)
+	window.Frame()
+	if err := window.Click("终端"); err != nil {
+		t.Fatal(err)
+	}
+	app.watching.Wait()
+	window.Frame()
+	if !window.HasText(cwd) || !window.HasText("关闭终端") {
+		t.Fatal("terminal panel did not use the selected session's directory")
+	}
+	if pane := app.terminals[app.selected]; pane == nil || pane.err == nil || pane.term != nil {
+		t.Fatal("a missing working directory must not open a shell in another directory")
+	}
+	if err := window.Click("关闭终端"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if window.HasText("关闭终端") {
+		t.Fatal("terminal panel stayed open")
+	}
+}
+
+func TestSessionDetailsExposeCopyID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  model.Session
+		want bool
+	}{
+		{name: "native", row: model.Session{NativeID: "native-id", ManagedID: "managed-id"}, want: true},
+		{name: "managed only", row: model.Session{ManagedID: "managed-id"}, want: true},
+		{name: "no ID", row: model.Session{Key: "internal-key"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := New(newFakeSource(t))
+			app.detail = present.Detail(tc.row, nil)
+			window := ui.NewTester(app.sessionActions, 680, 80)
+			window.Frame()
+			if window.HasText("复制会话 ID") != tc.want {
+				t.Fatalf("visible copy action = %t, want %t", !tc.want, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionHeaderShowsDirectoryAndBranch(t *testing.T) {
+	app := New(newFakeSource(t))
+	const cwd, branch = "/workspace/projects/kubernetes", "feature/k8s-regression-develop"
+	app.detail.Session.CWD = cwd
+	app.detail.Session.Workspace = "kubernetes"
+	app.detail.Session.Machine = "local-test"
+	app.composerGit = &composerGit{dir: cwd, branch: branch}
+
+	header := ui.NewTester(app.header, 760, 160)
+	header.Frame()
+	ref := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Children(func() { ui.Text(c, "· "+branch).FontSize(11.5) })
+	}, 650, 50)
+	ref.Frame()
+	full, _ := ref.Find("· " + branch)
+	dir, hasDir := header.Find(cwd)
+	git, hasGit := header.Find("· " + branch)
+	if !hasDir || !hasGit || git.W+0.5 < full.W || git.H > full.H+0.5 || git.Y >= dir.Y+dir.H {
+		t.Fatalf("directory and branch should fit on one line at normal width: directory=%+v, branch=%+v, needed=%+v", dir, git, full)
+	}
+
+	composer := ui.NewTester(app.composer, 650, 260)
+	composer.Frame()
+	if composer.HasText(cwd) || composer.HasText("· "+branch) {
+		t.Fatal("the composer should not repeat session location")
+	}
+
+	longBranch := branch + "-" + strings.Repeat("long-topic-", 8) + "end"
+	app.composerGit.branch = longBranch
+	narrow := ui.NewTester(app.header, 410, 260)
+	narrow.Frame()
+	git, hasGit = narrow.Find("· " + longBranch)
+	workspace, hasWorkspace := narrow.Find("kubernetes")
+	if !hasGit || !hasWorkspace || git.H <= full.H || git.X+git.W > workspace.X {
+		t.Fatalf("the long branch should wrap before the workspace label: branch=%+v, workspace=%+v", git, workspace)
+	}
+}
+
 func TestCodexWriterWaitShowsInTurnStatus(t *testing.T) {
-	const waiting = "Codex 正占用此会话，释放后会自动发送。"
+	const waiting = "Codex 持有此会话的写入权，正在重试（最多 60 秒）。"
 	app := New(newFakeSource(t))
 	session := model.Session{Engine: "codex", Status: "in_progress"}
 	now := time.Now()

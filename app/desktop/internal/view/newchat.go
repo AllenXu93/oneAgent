@@ -386,7 +386,7 @@ func (a *App) newChatView(c *ui.Context) {
 					skills, agentName := a.newChatSkills(nc)
 					commands := a.newChatSlashCommands(nc)
 					items := slashItems(commands, skills)
-					panel := composerPanel(c, 760)
+					panel := composerPanel(c).MaxWidth(760)
 					panel.Children(func() {
 						if len(nc.Attachments) > 0 {
 							a.attachmentRowFor(c, &nc.Attachments)

@@ -146,7 +146,7 @@ func TestSlashCommandAtTakesOnlyExactWindowNames(t *testing.T) {
 // command at the start of the message, so a pinned quote follows it instead
 // of coming first.
 func TestComposeMessageKeepsCommandFirst(t *testing.T) {
-	got := composeMessage([]string{"先选 Cluster"}, "/review main")
+	got := composeMessage([]draftQuote{{Text: "先选 Cluster"}}, "/review main")
 	want := "/review main\n\n> 先选 Cluster"
 	if got != want {
 		t.Fatalf("sent = %q, want %q", got, want)
@@ -253,6 +253,8 @@ func focusComposer(t *testing.T, app *App, tt *ui.Tester) {
 // agent's quota, shown beside the composer rather than a page away.
 func TestUsageCommandShowsQuotaTip(t *testing.T) {
 	fs := newFakeSource(t)
+	ready := make(chan struct{})
+	fs.quotaReady = ready
 	app := New(fs)
 	app.engines = []source.EngineInfo{{ID: "claude", Name: "Claude Code", Skills: testSkills()}}
 	app.enginesLoaded, app.enginesProbed = true, true
@@ -263,6 +265,7 @@ func TestUsageCommandShowsQuotaTip(t *testing.T) {
 	tt.Type("/usage")
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
+	close(ready)
 	app.watching.Wait()
 
 	if app.draft != "" {

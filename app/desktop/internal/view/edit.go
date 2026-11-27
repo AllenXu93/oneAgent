@@ -460,7 +460,13 @@ func nodeRemote(n *tree.Node) bool {
 	return true
 }
 
-// copyText puts a directory's path on the clipboard.
+func sessionCopyID(s model.Session) string {
+	if s.NativeID != "" {
+		return s.NativeID
+	}
+	return s.ManagedID
+}
+
 func copyText(text string) {
 	if text == "" {
 		return

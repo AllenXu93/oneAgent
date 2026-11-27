@@ -90,12 +90,12 @@ func TestModelOptionsFollowEngine(t *testing.T) {
 	}
 }
 
-func TestComposerCLISelectionAndDirectory(t *testing.T) {
+func TestComposerCLISelectionAndHeaderDirectory(t *testing.T) {
 	app := New(newFakeSource(t))
 	window := ui.NewTester(app.View, 1200, 800)
 	window.Frame()
 	if !window.HasText("/repo/oneAgent") {
-		t.Fatal("composer does not show the current session directory")
+		t.Fatal("session header does not show the current directory")
 	}
 	if err := window.Click("CLI · Claude"); err != nil {
 		t.Fatal(err)
@@ -119,10 +119,13 @@ func TestComposerCLISelectionAndDirectory(t *testing.T) {
 		{ID: "codex", Models: []string{"codex-target-model"}, DefaultModel: "codex-target-model", Efforts: []string{"low"}},
 	}}
 	window.Frame()
-	workspace, hasWorkspace := window.Find("· task/review")
+	directory, hasDirectory := window.Find("/repo/oneAgent")
+	branch, hasBranch := window.Find("· task/review")
 	cli, hasCLI := window.Find("CLI · Grok")
-	if !hasWorkspace || !hasCLI || workspace.Y >= cli.Y+cli.H || cli.Y >= workspace.Y+workspace.H {
-		t.Fatalf("workspace and CLI must share a row: %+v %v, %+v %v", workspace, hasWorkspace, cli, hasCLI)
+	if !hasDirectory || !hasBranch || !hasCLI || directory.Y >= branch.Y+branch.H ||
+		branch.Y >= directory.Y+directory.H || branch.Y+branch.H >= cli.Y {
+		t.Fatalf("directory and branch must share a row above the CLI controls: directory=%+v %t, branch=%+v %t, CLI=%+v %t",
+			directory, hasDirectory, branch, hasBranch, cli, hasCLI)
 	}
 	for _, label := range []string{"默认（grok-default-model）", "grok-target-model", "默认", "高"} {
 		if err := window.Click(label); err != nil {

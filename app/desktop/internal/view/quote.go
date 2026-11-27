@@ -1,22 +1,37 @@
 package view
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// markdownMessage shows one message and keeps its text selectable with the
-// conversation's other messages. A selection can be cited into the composer.
-func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, text string, streaming bool) {
+func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, text string, streaming bool) string {
 	box := ui.Column(c).FillWidth().Selectable()
-	box.ContextMenu(func(m *ui.Menu) {
-		if m.Item("引用").Chosen() {
-			a.pinQuote(selectedPlain(box.SelectedTexts()))
+	click := ui.Local(box, "quote-click", func() annotationSelection { return annotationSelection{} })
+	boxID := box.ID()
+	box.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown {
+			*click = annotationSelection{}
+			if ev.Button == 1 {
+				*click = annotationSelection{boxID: boxID, point: ui.Point{X: ev.X, Y: ev.Y}}
+			}
 		}
-		m.Separator()
+	})
+	box.ContextMenu(func(m *ui.Menu) {
+		if selected := selectedPlain(box.SelectedTexts()); selected != "" {
+			if m.Item("引用到会话").Disabled(a.inflight[a.selected]).Chosen() {
+				a.addQuote(anchor, selected)
+				a.annotations.selection = *click
+				*click = annotationSelection{}
+			}
+			m.Separator()
+		}
 		m.EditItems()
 	})
 	box.Children(func() {
@@ -27,105 +42,317 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, text str
 			el = markdown.View(c, text, options)
 		}
 		el.FillWidth()
+		if a.annotations.open && a.annotations.selection.boxID == boxID && a.annotations.anchor == anchor {
+			a.selectionAnnotation(c, box, anchor)
+		}
 	})
-	if quoted := selectedPlain(box.SelectedTexts()); quoted != "" {
-		a.quoteText = quoted
-	}
+	return selectedPlain(box.SelectedTexts())
 }
 
-// quoteBar offers the current selection as its own citation. The selection
-// belongs to the previous frame, which is what SelectedTexts reports while
-// building. A selection already pinned is not offered again.
-func (a *App) quoteBar(c *ui.Context) {
-	text := strings.TrimSpace(a.quoteText)
-	if text == "" || slices.Contains(a.quotes, text) {
+type draftQuote struct {
+	Source  string
+	Anchor  string
+	Text    string
+	Comment string
+}
+
+type annotationPanel struct {
+	open      bool
+	anchor    string
+	editor    draftQuote
+	selection annotationSelection
+}
+
+type annotationSelection struct {
+	boxID uint64
+	point ui.Point
+}
+
+func annotationAnchor(v transcriptView, block *model.Block) string {
+	turn := v.turn.ID
+	if turn == "" {
+		turn = v.turn.Started.Format(time.RFC3339Nano)
+	}
+	index := 0
+	for _, item := range v.turn.Blocks {
+		if item == block {
+			break
+		}
+		if item.Kind == block.Kind {
+			index++
+		}
+	}
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", v.detail.Session.Key, turn, block.Kind, index)
+}
+
+func (a *App) openAnnotation(anchor, text string) {
+	key := anchor + "\x00" + text
+	if a.annotations.anchor == anchor && a.annotations.editor.Source == key {
+		a.annotations.open = true
+		a.annotations.selection = annotationSelection{}
 		return
 	}
+	if i := quoteIndex(a.quotes, key); i >= 0 {
+		a.annotations = annotationPanel{open: true, anchor: anchor, editor: a.quotes[i]}
+		return
+	}
+	a.annotations = annotationPanel{open: true, anchor: anchor, editor: draftQuote{Source: key, Anchor: anchor, Text: text}}
+}
+
+func (a *App) addQuote(anchor, text string) {
+	a.openAnnotation(anchor, text)
+	a.quotes = appendQuotes(a.quotes, a.annotations.editor)
+}
+
+func (a *App) toggleAnnotationList(anchor string) {
+	a.annotations = annotationPanel{open: !a.annotations.open || a.annotations.anchor != anchor, anchor: anchor}
+}
+
+func (a *App) messageAnnotations(c *ui.Context, anchor, selected, text string) {
 	t := c.Theme()
-	// Float above the composer instead of taking a row of its own: a
-	// selection changes as the pointer moves, and a row that comes and goes
-	// would resize the transcript under the user every time.
-	ui.Row(c).Absolute().Left(0).Right(0).Top(0).
-		TranslatePercent(0, -100).Translate(0, -6).
-		Gap(8).AlignItems(ui.Center).Padding(4, 8).Radius(8).
-		Background(tint(t.Text, 0.04)).Children(func() {
-		ui.Text(c, oneLine(text, 72)).FontSize(10.5).TextColor(t.TextMuted).
-			SingleLine().Grow(1)
-		btn := ui.Text(c, "引用").FontSize(11).FontWeight(600).TextColor(t.Text).
-			Padding(3, 8).Radius(6).Background(t.Surface)
-		if btn.Hovered() {
-			btn.Background(t.SurfaceHover)
+	sending := a.inflight[a.selected]
+	label, target := "评论", strings.TrimSpace(text)
+	if selected != "" {
+		label, target = "评论选中文本", selected
+	}
+	if target == "" {
+		return
+	}
+	action := ui.Button(c, label).FontSize(9.5).TextColor(t.TextMuted).
+		Padding(2, 3).Radius(4).Background(ui.Color{}).Border(0, ui.Color{}).Disabled(sending)
+	if action.Clicked() {
+		a.openAnnotation(anchor, target)
+	}
+	count := 0
+	for _, quote := range a.quotes {
+		if quote.Anchor == anchor {
+			count++
 		}
-		if btn.Clicked() {
-			a.pinQuote(text)
+	}
+	if count > 0 {
+		badge := ui.Button(c, fmt.Sprintf("%d 条评论", count)).FontSize(9.5).TextColor(t.Accent).
+			Padding(2, 5).Radius(5)
+		if badge.Clicked() {
+			a.toggleAnnotationList(anchor)
+		}
+	}
+	if a.annotations.selection.boxID == 0 {
+		a.annotationPopover(c, action, anchor, sending, 0)
+	}
+}
+
+func (a *App) annotationSummary(c *ui.Context, sending bool) {
+	if len(a.quotes) == 0 {
+		if a.annotations.anchor == "" {
+			a.annotations = annotationPanel{}
+		}
+		return
+	}
+	button := ui.Button(c, fmt.Sprintf("%d 条注释", len(a.quotes))).AlignSelf(ui.Start).
+		FontSize(11).Padding(5, 9).Radius(7)
+	if button.Clicked() {
+		a.toggleAnnotationList("")
+	}
+	a.annotationPopover(c, button, "", sending, 0)
+}
+
+const (
+	annotationPadding         = 10
+	annotationGap             = 8
+	annotationContentGap      = 7
+	annotationFooterHeight    = 34
+	annotationPreferredHeight = 368
+)
+
+func (a *App) selectionAnnotation(c *ui.Context, box ui.Element, key string) {
+	viewport := a.chat.Bounds(c)
+	if viewport.H <= 2*annotationGap {
+		return
+	}
+	point := a.annotations.selection.point
+	_, y := box.LocalToWindow(point.X, point.Y)
+	top, bottom := viewport.Y, viewport.Y+viewport.H
+	anchorY := min(max(y, top), bottom)
+	marker := ui.Box(c).Absolute().Left(point.X).Top(point.Y+(anchorY-y)).Size(1, 1).IgnoreInput(true)
+	above, below := anchorY-top-annotationGap, bottom-anchorY-annotationGap-1
+	if below < annotationPreferredHeight && above > below {
+		a.annotationPopover(c, marker, key, a.inflight[a.selected], above).
+			AttachTo(marker, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(0, 0, annotationGap)
+	} else {
+		a.annotationPopover(c, marker, key, a.inflight[a.selected], below).Margin(annotationGap, 0, 0)
+	}
+}
+
+func (a *App) annotationPopover(c *ui.Context, anchor ui.Element, key string, sending bool, availableHeight float32) ui.Element {
+	state := &a.annotations
+	if !state.open || state.anchor != key {
+		return ui.Element{}
+	}
+	t := c.Theme()
+	return ui.PopoverBase(c, anchor, &state.open, func(panel ui.Element) {
+		panel.Width(344).Padding(annotationPadding).Gap(annotationContentGap).Radius(10).
+			Background(t.Surface).Border(1, t.Border).Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+		panel.Children(func() {
+			if state.editor.Source != "" {
+				panel.Width(388)
+				a.annotationEditor(c, sending, availableHeight)
+			} else {
+				a.annotationList(c, key, sending)
+				if a.sendErr != "" {
+					ui.Text(c, a.sendErr).FontSize(10).TextColor(t.Danger).FillWidth()
+				}
+			}
+		})
+	})
+}
+
+func (a *App) annotationEditor(c *ui.Context, sending bool, availableHeight float32) {
+	state := &a.annotations
+	editor := &state.editor
+	t := c.Theme()
+	save := func() {
+		text := strings.TrimSpace(editor.Text)
+		if !state.open || sending || text == "" {
+			return
+		}
+		editor.Text = text
+		editor.Comment = strings.TrimSpace(editor.Comment)
+		if i := quoteIndex(a.quotes, editor.Source); i >= 0 {
+			a.quotes[i] = *editor
+		} else {
+			a.quotes = append(a.quotes, *editor)
+		}
+		state.open = false
+		state.editor = draftQuote{}
+	}
+	saveOnEnter := func(k ui.TextKey, value *string) bool {
+		if k.Key != ui.KeyEnter || k.Mods != 0 {
+			return false
+		}
+		*value = k.Text()
+		save()
+		return true
+	}
+	var fields ui.Element
+	if availableHeight > 0 {
+		maxFieldsHeight := availableHeight - 2*(annotationPadding+1) - annotationFooterHeight - annotationContentGap
+		fields = ui.Scroll(c).MaxHeight(max(1, maxFieldsHeight))
+	} else {
+		fields = ui.Column(c)
+	}
+	fields.FillWidth().Gap(annotationContentGap).Children(func() {
+		ui.Text(c, "原文片段").FontSize(10).TextColor(t.TextMuted)
+		ui.TextArea(c, &editor.Text).Lines(2, 4).FillWidth().Label("编辑原文片段").Disabled(sending).
+			OnTextKey(func(k ui.TextKey) bool { return saveOnEnter(k, &editor.Text) })
+		ui.Text(c, "评论（可选）").FontSize(10).TextColor(t.TextMuted)
+		ui.TextArea(c, &editor.Comment).Lines(2, 4).FillWidth().Label("评论内容").
+			Placeholder("添加可选评论…").Disabled(sending).AutoFocus().
+			OnTextKey(func(k ui.TextKey) bool { return saveOnEnter(k, &editor.Comment) })
+	})
+	ui.Row(c).FillWidth().Height(annotationFooterHeight).Shrink(0).Justify(ui.End).Gap(6).Children(func() {
+		closeLabel := "取消"
+		if quoteIndex(a.quotes, editor.Source) >= 0 {
+			closeLabel = "关闭"
+		}
+		if ui.Button(c, closeLabel).Disabled(sending).Clicked() {
+			state.open = false
+			state.editor = draftQuote{}
+		}
+		ready := strings.TrimSpace(editor.Text) != ""
+		if ui.PrimaryButton(c, "保存注释").Disabled(sending || !ready).
+			Tooltip("Enter 保存 · Shift+Enter 换行").Clicked() {
+			save()
 		}
 	})
 }
 
-// quoteCards shows the citations that will accompany the draft.
-func (a *App) quoteCards(c *ui.Context) {
+func (a *App) annotationList(c *ui.Context, anchor string, sending bool) {
 	t := c.Theme()
-	remove := -1
-	for i, text := range a.quotes {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(6, 8).Radius(8).
-			Background(tint(t.Text, 0.045)).Children(func() {
-			ui.Text(c, "引用").FontSize(10).FontWeight(600).TextColor(t.TextMuted)
-			ui.Text(c, oneLine(text, 80)).FontSize(11).TextColor(t.Text).
-				SingleLine().Grow(1).Tooltip(text)
-			close := ui.Text(c, "×").FontSize(14).TextColor(t.TextMuted).Padding(0, 4).Tooltip("移除此条引用")
-			if close.Hovered() {
-				close.TextColor(t.Text)
-			}
-			if close.Clicked() {
-				remove = i
+	var remove string
+	ui.Scroll(c).FillWidth().MaxHeight(320).Children(func() {
+		ui.Column(c).FillWidth().Gap(7).Children(func() {
+			for _, quote := range a.quotes {
+				if anchor != "" && quote.Anchor != anchor {
+					continue
+				}
+				c.Key(quote.Source)
+				ui.Column(c).FillWidth().Padding(8).Gap(5).Radius(7).Background(tint(t.Text, 0.04)).Children(func() {
+					ui.Text(c, oneLine(quote.Text, 85)).SingleLine().FillWidth().FontSize(10).
+						TextColor(t.TextMuted).Tooltip(quote.Text)
+					if quote.Comment != "" {
+						ui.Text(c, oneLine(quote.Comment, 100)).SingleLine().FillWidth().FontSize(11).Tooltip(quote.Comment)
+					}
+					ui.Row(c).FillWidth().Justify(ui.End).Gap(5).Children(func() {
+						if ui.Button(c, "编辑").Disabled(sending).Clicked() {
+							a.annotations.editor = quote
+						}
+						if ui.Button(c, "单独发送").Disabled(sending || a.reviews.key == a.selected).Clicked() {
+							a.sendAnnotation(quote)
+						}
+						if ui.Button(c, "移除").Disabled(sending).Clicked() {
+							remove = quote.Source
+						}
+					})
+				})
 			}
 		})
-	}
-	if remove >= 0 {
-		a.quotes = slices.Delete(a.quotes, remove, remove+1)
+	})
+	if remove != "" {
+		a.removeQuote(remove)
 	}
 }
 
-func (a *App) pinQuote(text string) {
-	quotes := appendQuotes(a.quotes, text)
-	if len(quotes) != len(a.quotes) {
-		a.receipt = "已引用"
+func (a *App) removeQuote(source string) {
+	if i := quoteIndex(a.quotes, source); i >= 0 {
+		anchor := a.quotes[i].Anchor
+		a.quotes = slices.Delete(a.quotes, i, i+1)
+		if a.annotations.anchor == anchor && !slices.ContainsFunc(a.quotes, func(quote draftQuote) bool {
+			return quote.Anchor == anchor
+		}) {
+			a.annotations = annotationPanel{}
+		}
 	}
-	a.quotes = quotes
 }
 
-func appendQuotes(quotes []string, more ...string) []string {
-	for _, text := range more {
-		text = strings.TrimSpace(text)
-		if text != "" && !slices.Contains(quotes, text) {
-			quotes = append(quotes, text)
+func quoteIndex(quotes []draftQuote, source string) int {
+	return slices.IndexFunc(quotes, func(quote draftQuote) bool { return quote.Source == source })
+}
+
+func appendQuotes(quotes []draftQuote, more ...draftQuote) []draftQuote {
+	for _, quote := range more {
+		if quoteIndex(quotes, quote.Source) < 0 {
+			quotes = append(quotes, quote)
 		}
 	}
 	return quotes
 }
 
-func quoteBlocks(quotes []string) []string {
+func composeMessage(quotes []draftQuote, text string) string {
 	var blocks []string
+	hasComment := false
 	for _, quote := range quotes {
-		if block := strings.TrimRight(formatQuote(quote), "\n"); block != "" {
-			blocks = append(blocks, block)
+		block := strings.TrimRight(formatQuote(quote.Text), "\n")
+		if block == "" {
+			continue
 		}
+		if comment := strings.TrimSpace(quote.Comment); comment != "" {
+			hasComment = true
+			block += "\n\n评论：" + comment
+		}
+		blocks = append(blocks, block)
 	}
-	return blocks
-}
-
-func composeMessage(quotes []string, text string) string {
-	blocks := quoteBlocks(quotes)
 	text = strings.TrimSpace(text)
-	if text == "" && len(blocks) > 0 {
-		text = "请只处理上面引用的内容。"
-	}
 	// A command has to start the message for the agent's CLI to read it as
 	// one; the quoted context follows it as the material it acts on.
 	if strings.HasPrefix(text, "/") && len(blocks) > 0 {
 		return text + "\n\n" + strings.Join(blocks, "\n\n")
 	}
-	return strings.Join(append(blocks, text), "\n\n")
+	if text != "" {
+		blocks = append(blocks, text)
+	} else if len(blocks) > 0 && !hasComment {
+		blocks = append(blocks, "请只处理上面引用的内容。")
+	}
+	return strings.Join(blocks, "\n\n")
 }
 
 // selectedPlain joins the selected parts of a message, in the order they

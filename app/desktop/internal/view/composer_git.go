@@ -97,7 +97,7 @@ func composerGitBranch(head string) string {
 	return ""
 }
 
-func (a *App) composerWorkspaceLine(c *ui.Context, s model.Session) {
+func (a *App) sessionWorkspaceLine(c *ui.Context, s model.Session) {
 	dir, branch, tip := s.CWD, "", s.CWD
 	if dir == "" {
 		dir, tip = "目录未上报", "目录未上报"
@@ -111,11 +111,11 @@ func (a *App) composerWorkspaceLine(c *ui.Context, s model.Session) {
 			branch = "游离 HEAD"
 		}
 	}
-	ui.Row(c).Grow(1).MinWidth(0).Gap(5).AlignItems(ui.Center).Tooltip(tip).Children(func() {
+	ui.Row(c).Grow(1).MinWidth(0).Wrap().Gap(5).AlignItems(ui.Center).Tooltip(tip).Children(func() {
 		color := c.Theme().TextMuted
-		ui.Text(c, dir).FontSize(11).TextColor(color).SingleLine().MinWidth(0)
+		ui.Text(c, dir).FontSize(11.5).TextColor(color).MinWidth(0)
 		if branch != "" {
-			ui.Text(c, "· "+branch).FontSize(11).TextColor(color).SingleLine().Shrink(0).MaxWidth(155).
+			ui.Text(c, "· "+branch).FontSize(11.5).TextColor(color).MinWidth(0).
 				Tooltip(branch + "\n" + tip)
 		}
 	})

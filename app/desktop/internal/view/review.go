@@ -340,9 +340,7 @@ func (a *App) reviewOverviewHeader(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			if main.CWD != "" {
-				ui.Text(c, main.CWD).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1)
-			}
+			a.sessionWorkspaceLine(c, main)
 			if main.Workspace != "" {
 				ui.Text(c, main.Workspace).FontSize(11.5).TextColor(t.TextMuted)
 			}
