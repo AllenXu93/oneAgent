@@ -1404,19 +1404,11 @@ func (a *App) composer(c *ui.Context) {
 					// to the agent. Ctrl+Enter stays a send: steering a command
 					// into a running turn is not what it means.
 					if k.Mods == 0 {
+						// Only a command that leads the message runs here; one
+						// written after other words is ordinary text.
 						if command, args, ok := slashCommandAt(commands, k.Text()); ok {
 							k.SetText("")
 							a.draft = ""
-							a.slash = slashState{}
-							a.invalidate()
-							command.run(args)
-							return true
-						}
-						// The command may follow ordinary text, which stays in
-						// the draft as the message it applies to.
-						if command, args, rest, ok := embeddedSlashCommand(commands, k.Text()); ok {
-							k.SetText(rest)
-							a.draft = rest
 							a.slash = slashState{}
 							a.invalidate()
 							command.run(args)
@@ -1471,6 +1463,7 @@ func (a *App) composer(c *ui.Context) {
 			if !preparing {
 				a.slashMenu(c, ta, agentName, items, &a.draft)
 				a.quotaMenu(c, ta, targetCLI)
+				a.watchPanel(c, ta)
 			}
 
 			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)

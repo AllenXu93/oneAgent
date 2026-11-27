@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
@@ -64,6 +65,12 @@ func TestSlashMatchesRanksCommandsBeforeSkills(t *testing.T) {
 	_, matches, _ = slashMatches(slashItems(commands, testSkills()), "/c")
 	if got := strings.Join(itemNames(matches), ","); got != "compact,commit,review-branch" {
 		t.Fatalf("sections = %s", got)
+	}
+	// After other words the same token is only a skill: window commands act on
+	// the window and are the first word of a message.
+	_, matches, _ = slashMatches(slashItems(commands, testSkills()), "先看 /c")
+	if got := strings.Join(itemNames(matches), ","); got != "commit,review-branch" {
+		t.Fatalf("mid-sentence matches = %s", got)
 	}
 
 	// Skills keep their own ranking: prefix, then substring, then subsequence.
@@ -370,19 +377,63 @@ func TestSlashModelAndEffortTakeArguments(t *testing.T) {
 	}
 }
 
-func TestWatchCommandFollowsTheConversation(t *testing.T) {
+// TestWatchCommandPicksTheSessionToFollow: /watch asks which session to keep
+// in 关注, listing this conversation's directory before the others; the words
+// after the command narrow the list.
+func TestWatchCommandPicksTheSessionToFollow(t *testing.T) {
 	fs := newFakeSource(t)
 	app := New(fs)
 
-	app.watchConversation()
-	if app.receipt != "已关注此会话" {
-		t.Fatalf("receipt = %q", app.receipt)
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+	focusComposer(t, app, tt)
+	tt.Type("/watch")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	if app.pickOpen != "watch" {
+		t.Fatalf("picker = %q, want watch", app.pickOpen)
 	}
-	waitUntil(t, "the followed session", func() bool {
+	if !tt.HasText("同目录 · oneAgent") || !tt.HasText("其他目录") {
+		t.Fatalf("picker does not group sessions by directory: %v", tt.Texts())
+	}
+	if !tt.HasText("当前会话") || !tt.HasText("Pagination test") {
+		t.Fatalf("picker does not list the sessions: %v", tt.Texts())
+	}
+
+	// Searching leaves one row, so Enter follows the session it names rather
+	// than whatever the list happened to start on.
+	tt.Type("Pagination")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	waitUntil(t, "the chosen session", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return len(fs.followed) == 1 && fs.followed[0] == "m:a"
+		return len(fs.followed) == 1 && fs.followed[0] == "c:codex:n2"
 	})
+	if app.receipt != "已关注：Pagination test" {
+		t.Fatalf("receipt = %q", app.receipt)
+	}
+	if app.pickOpen != "" {
+		t.Fatalf("picker stayed open: %q", app.pickOpen)
+	}
+}
+
+// TestWatchCommandFiltersAsItOpens: words written after /watch are the
+// picker's search, so "/watch 计价" starts on the matching rows.
+func TestWatchCommandFiltersAsItOpens(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.slashWatch("Pagination")
+	if app.pickOpen != "watch" || app.pickQuery != "Pagination" {
+		t.Fatalf("picker = %q, %q", app.pickOpen, app.pickQuery)
+	}
+	rows := pickOptions(pickSections(app.watchSpec(), app.pickQuery))
+	if len(rows) != 1 || rows[0].value != "c:codex:n2" {
+		t.Fatalf("filtered rows = %+v", rows)
+	}
 }
 
 func TestCompactCommandUsesTheAgentCLI(t *testing.T) {
@@ -432,26 +483,37 @@ func TestCompactCommandCarriesInstructionsWhereSupported(t *testing.T) {
 	}
 }
 
-// TestEmbeddedWindowCommandKeepsSurroundingText: a window command written
-// after other words runs, and the words before it stay in the draft.
-func TestEmbeddedWindowCommandKeepsSurroundingText(t *testing.T) {
-	var ran []string
-	commands := []slashItem{
-		{name: "usage", run: func(string) { ran = append(ran, "usage") }},
-		{name: "model", run: func(args string) { ran = append(ran, "model:"+args) }},
+// TestWindowCommandsOnlyRunAsTheFirstWord: a window command written after
+// other words is a message for the agent, not an action on the window. The
+// menu does not offer those commands there either.
+func TestWindowCommandsOnlyRunAsTheFirstWord(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	commands := app.conversationSlashCommands()
+
+	if _, _, ok := slashCommandAt(commands, "先看下 /usage"); ok {
+		t.Fatal("a trailing /usage was read as a window command")
 	}
-	command, args, rest, ok := embeddedSlashCommand(commands, "先看下 /model sonnet")
-	if !ok || command.name != "model" || args != "sonnet" || rest != "先看下" {
-		t.Fatalf("embedded = %q, %q, %q, %v", command.name, args, rest, ok)
+	if _, matches, typing := slashMatches(slashItems(commands, testSkills()), "先看下 /us"); typing && len(matches) > 0 {
+		t.Fatalf("mid-sentence window commands were offered: %v", itemNames(matches))
 	}
-	command, args, rest, ok = embeddedSlashCommand(commands, "/usage")
-	if !ok || command.name != "usage" || args != "" || rest != "" {
-		t.Fatalf("leading = %q, %q, %q, %v", command.name, args, rest, ok)
+
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+	focusComposer(t, app, tt)
+	tt.Type("先看下 /usage")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.quotaCalls) != 0 {
+		t.Fatal("mid-sentence /usage ran in the window")
 	}
-	for _, draft := range []string{"/review main", "没有任何命令"} {
-		if _, _, _, ok := embeddedSlashCommand(commands, draft); ok {
-			t.Fatalf("%q was read as a window command", draft)
-		}
+	events := fs.events["m:a"]
+	if len(events) == 0 || events[len(events)-2].Text != "先看下 /usage" {
+		t.Fatalf("the message was not sent as text: %+v", events)
 	}
 }
 
@@ -584,6 +646,73 @@ func TestNewAndWatchFollowsWhatItStarts(t *testing.T) {
 		defer fs.mu.Unlock()
 		return len(fs.followed) == 1 && fs.followed[0] == "m:new"
 	})
+}
+
+// TestNewAndWatchOnARemoteMachineWaitsForItsCatalog: a remote machine's CLIs
+// arrive after the window opens. The prompt must start the turn when they do,
+// on the same machine, agent, model and effort, instead of being left in a
+// window that still looks new.
+func TestNewAndWatchOnARemoteMachineWaitsForItsCatalog(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.detail = &model.Detail{Session: model.Session{
+		Key: "r:linuxbox:claude:n1", Engine: "claude", CWD: "/repo/docs",
+		Machine: "linuxbox", Remote: true, Model: "claude-sonnet-5", Effort: "high",
+	}}
+	app.modelChoice, app.effortChoice = "claude-sonnet-5", "high"
+
+	app.newConversation("修一下计价", true)
+	// The window starts the turn once the catalog arrives; waiting for the
+	// follow also waits for the request, without the remote watch's 15s tick.
+	waitUntil(t, "the remote session to start", func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.newReqs) == 1 && len(fs.followed) == 1
+	})
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.newReqs) != 1 {
+		t.Fatalf("remote /new-and-watch started %d sessions, want 1", len(fs.newReqs))
+	}
+	req := fs.newReqs[0]
+	if req.Text != "修一下计价" || req.Engine != "claude" || req.Dir != "/repo/docs" ||
+		req.Machine != "linuxbox" || req.Model != "claude-sonnet-5" || req.Effort != "high" {
+		t.Fatalf("started %+v, want the same machine, agent, model and effort", req)
+	}
+	if len(fs.followed) != 1 || fs.followed[0] != "r:linuxbox:claude:new" {
+		t.Fatalf("followed = %v, want the new session", fs.followed)
+	}
+	if app.newChat != nil {
+		t.Fatal("the new-conversation window is still open after the turn started")
+	}
+}
+
+// TestNewAndWatchWaitsForTheLocalCatalog: the same wait applies to this
+// machine when its first probe is still running, so a slow daemon does not
+// turn /new's prompt into a blank window.
+func TestNewAndWatchWaitsForTheLocalCatalog(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.detail = &model.Detail{Session: model.Session{
+		Key: "m:a", Engine: "claude", CWD: "/repo/oneAgent",
+	}}
+
+	app.newConversation("修一下计价", false)
+	waitUntil(t, "the first catalog to start the turn", func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.newReqs) == 1
+	})
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.newReqs) != 1 {
+		t.Fatalf("/new started %d sessions, want 1", len(fs.newReqs))
+	}
+	if req := fs.newReqs[0]; req.Text != "修一下计价" || req.Engine != "claude" || req.Dir != "/repo/oneAgent" {
+		t.Fatalf("started %+v, want the current agent and directory", req)
+	}
 }
 
 func TestNewCommandWithoutTextOpensTheWindow(t *testing.T) {

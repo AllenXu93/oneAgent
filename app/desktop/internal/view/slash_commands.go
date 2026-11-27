@@ -2,10 +2,12 @@ package view
 
 import (
 	"context"
+	"path"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/egoist/mygo/ui"
 )
 
 // conversationSlashCommands are the window commands a conversation's composer
@@ -18,7 +20,7 @@ func (a *App) conversationSlashCommands() []slashItem {
 		{name: "usage", desc: "查看这个 agent 的额度", run: func(string) { a.slashUsage() }},
 		{name: "compact", desc: "压缩上下文；/compact <提示词> 指定保留重点", run: func(args string) { a.compactConversation(args) }},
 		{name: "fork", desc: "从当前对话创建分支", run: a.slashFork},
-		{name: "watch", desc: "关注这个会话，完成后提醒", run: func(string) { a.watchConversation() }},
+		{name: "watch", desc: "关注一个会话；/watch <关键词> 筛选", run: a.slashWatch},
 		{name: "new", desc: "用当前 agent 和目录新建会话", run: func(args string) { a.newConversation(args, false) }},
 		{name: "new-and-watch", desc: "新建会话并关注它", run: func(args string) { a.newConversation(args, true) }},
 	}
@@ -155,16 +157,96 @@ func (a *App) slashFork(args string) {
 	a.openForkChat(s, "", strings.TrimSpace(args))
 }
 
-// watchConversation keeps the conversation in the 关注 view. The desktop
-// already watches the open turn; this is the choice that keeps the row there
-// after it ends, so a long task can be checked on later.
-func (a *App) watchConversation() {
+// slashWatch opens the session picker. Following a session keeps its row in
+// 关注 after it ends; the words after the command filter the list, so
+// "/watch 计价" finds it without scrolling.
+func (a *App) slashWatch(args string) {
 	if a.detail == nil {
 		return
 	}
-	a.receipt = "已关注此会话"
-	a.setFollowed(a.detail.Session.Key, true)
+	a.openSlashPicker("watch")
+	a.pickQuery = strings.TrimSpace(args)
 	a.invalidate()
+}
+
+// watchPanel draws the session picker /watch opened, below the composer. It is
+// a select without a chip of its own: the command is its trigger.
+func (a *App) watchPanel(c *ui.Context, anchor ui.Element) {
+	if a.pickOpen != "watch" {
+		return
+	}
+	open := true
+	a.pickPanel(c, anchor, &open, a.watchSpec(), func(key string) {
+		title := key
+		for _, s := range a.sessions {
+			if s.Key == key {
+				title = s.Title
+				break
+			}
+		}
+		if strings.TrimSpace(title) == "" {
+			title = key
+		}
+		a.receipt = "已关注：" + title
+		a.setFollowed(key, true)
+		a.invalidate()
+	})
+	if !open {
+		a.pickOpen = ""
+	}
+}
+
+// watchSpec lists the sessions /watch can follow. This conversation's own
+// directory comes first: those are the sessions it is most likely to mean,
+// and the rest stay one section below rather than mixed in.
+func (a *App) watchSpec() pickSpec {
+	spec := pickSpec{
+		search:      true,
+		placeholder: "选择要关注的会话",
+		min:         260,
+		max:         460,
+	}
+	if a.detail == nil {
+		return spec
+	}
+	cur := a.detail.Session
+	curDir := strings.TrimRight(cur.CWD, "/")
+	same := pickSection{title: "同目录"}
+	if curDir != "" {
+		if base := path.Base(curDir); base != "." && base != "/" {
+			same.title += " · " + base
+		}
+	}
+	other := pickSection{title: "其他目录"}
+	for _, s := range a.sessions {
+		if s.Key == "" || s.Archived {
+			continue
+		}
+		label := s.Title
+		if strings.TrimSpace(label) == "" {
+			label = s.Key
+		}
+		note := engineLabel(s.Engine)
+		switch {
+		case s.Key == cur.Key:
+			note = "当前会话"
+		case s.Remote || (s.Machine != "" && s.Machine != cur.Machine):
+			note = s.Machine + " · " + note
+		}
+		opt := pickOption{label: label, value: s.Key, note: note, tip: s.CWD, checked: s.Followed}
+		if curDir != "" && strings.TrimRight(s.CWD, "/") == curDir && s.Machine == cur.Machine {
+			same.options = append(same.options, opt)
+		} else {
+			other.options = append(other.options, opt)
+		}
+	}
+	if len(same.options) > 0 {
+		spec.sections = append(spec.sections, same)
+	}
+	if len(other.options) > 0 {
+		spec.sections = append(spec.sections, other)
+	}
+	return spec
 }
 
 // newConversation starts a conversation of its own with the agent, directory
@@ -193,6 +275,10 @@ func (a *App) newConversation(args string, follow bool) {
 		return
 	}
 	nc.Engine, nc.Model, nc.Effort = s.Engine, model, effort
+	// The new conversation starts with the settings the current one uses. A
+	// remote catalog arrives after this window opens, and syncing it must not
+	// replace the copied model and effort with the agent's defaults.
+	nc.preserveSettings = true
 	nc.follow = follow
 	nc.Draft = strings.TrimSpace(args)
 	if nc.Draft == "" {

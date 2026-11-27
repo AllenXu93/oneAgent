@@ -53,6 +53,11 @@ type newChatState struct {
 	// that has no session and is not a registered workspace yet.
 	editingDir bool
 	sending    bool
+	// pendingSend keeps the first message written before the agent catalog
+	// arrived. A remote machine reports its CLIs after the window opens, so
+	// /new from a remote conversation would otherwise leave the prompt in a
+	// window that still looks new; the turn starts when the catalog lands.
+	pendingSend bool
 	// focus asks the next frame to put the caret in the message, so the "+"
 	// button lands on typing rather than on choosing a directory again.
 	focus bool
@@ -159,10 +164,14 @@ func (a *App) loadNewChatEngines(nc *newChatState) {
 			nc.enginesLoading = false
 			if err != nil {
 				nc.enginesErr = "读取 " + nc.Machine + " 的 agent 失败: " + err.Error()
+				nc.pendingSend = false
 			} else {
 				nc.engines, nc.enginesErr, nc.enginesLoaded = list, "", true
 			}
 			a.syncNewChat(nc)
+			if err == nil {
+				a.sendPending(nc)
+			}
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -188,6 +197,35 @@ func (a *App) newChatEngineInfo(nc *newChatState, id string) (source.EngineInfo,
 	return source.EngineInfo{}, false
 }
 
+// newChatCatalogReady says whether the window has read the agent catalog it
+// consults: this machine's engines, or the remote machine's own list. Until it
+// has, an engine that is not in the list is missing because the answer has not
+// arrived, not because the machine lacks the CLI.
+func (a *App) newChatCatalogReady(nc *newChatState) bool {
+	if nc.Machine == "" {
+		return a.enginesLoaded
+	}
+	return nc.enginesLoaded
+}
+
+func (a *App) newChatCatalogErr(nc *newChatState) string {
+	if nc.Machine == "" {
+		return a.enginesErr
+	}
+	return nc.enginesErr
+}
+
+// sendPending starts the first message that was written before the catalog
+// arrived. It runs from the loaders' success paths, once syncNewChat has
+// validated the cloned engine, model and effort.
+func (a *App) sendPending(nc *newChatState) {
+	if nc == nil || !nc.pendingSend || a.newChat != nc || nc.sending || !a.newChatCatalogReady(nc) {
+		return
+	}
+	nc.pendingSend = false
+	a.createSession()
+}
+
 // loadEngines reads this machine's agent CLIs once. The window stays usable
 // while the catalogs are read; the agent field fills in when they arrive.
 func (a *App) loadEngines() {
@@ -206,6 +244,7 @@ func (a *App) loadEngines() {
 		a.engines, a.enginesLoaded = cached, true
 		if a.newChat != nil {
 			a.syncNewChat(a.newChat)
+			a.sendPending(a.newChat)
 		}
 	}
 	a.enginesProbed = true
@@ -220,10 +259,14 @@ func (a *App) loadEngines() {
 			a.enginesLoading = false
 			if err != nil {
 				a.enginesErr = "读取 agent 失败: " + err.Error()
+				if a.newChat != nil && a.newChat.Machine == "" {
+					a.newChat.pendingSend = false
+				}
 			} else {
 				a.engines, a.enginesErr, a.enginesLoaded = list, "", true
 				if a.newChat != nil {
 					a.syncNewChat(a.newChat)
+					a.sendPending(a.newChat)
 				}
 			}
 			if a.win != nil {
@@ -368,18 +411,11 @@ func (a *App) newChatView(c *ui.Context) {
 							}
 							if k.Key == ui.KeyEnter && k.Mods == 0 {
 								// A complete window command runs here instead of
-								// becoming the first message of the session.
+								// becoming the first message of the session. It
+								// counts only at the start, like in a conversation.
 								if command, args, ok := slashCommandAt(commands, k.Text()); ok {
 									k.SetText("")
 									nc.Draft = ""
-									a.slash = slashState{}
-									a.invalidate()
-									command.run(args)
-									return true
-								}
-								if command, args, rest, ok := embeddedSlashCommand(commands, k.Text()); ok {
-									k.SetText(rest)
-									nc.Draft = rest
 									a.slash = slashState{}
 									a.invalidate()
 									command.run(args)
@@ -848,15 +884,33 @@ func (a *App) createSession() bool {
 		}
 		return false
 	}
+	// Ask whether the catalog exists before looking in it. A remote machine's
+	// CLIs are read after the window opens, so the loader may publish them
+	// between the two checks; reading readiness first means that interleaving
+	// waits for the catalog instead of reporting an agent that did arrive.
+	if !a.newChatCatalogReady(nc) && a.newChatCatalogErr(nc) == "" {
+		// The catalog may still be on its way. That is the normal case for a
+		// remote machine, whose CLIs are read after the window opens: keep the
+		// message and start the turn when they arrive, instead of failing and
+		// leaving /new's prompt in a window that still looks new.
+		nc.pendingSend, nc.Err = true, ""
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+		return true
+	}
 	info, ok := a.newChatEngineInfo(nc, nc.Engine)
 	if !ok {
-		if nc.Machine != "" {
-			nc.Err = "正在读取 " + nc.Machine + " 的 agent，请稍后再试"
+		if err := a.newChatCatalogErr(nc); err != "" {
+			nc.Err = err
+		} else if nc.Machine != "" {
+			nc.Err = nc.Machine + " 上没有 agent：" + nc.Engine
 		} else {
-			nc.Err = "正在读取本机的 agent，请稍后再试"
+			nc.Err = "本机没有 agent：" + nc.Engine
 		}
 		return false
 	}
+	nc.pendingSend = false
 	text = hoistSkill(text, info.Skills)
 	prompt := attachmentPrompt(text, images, files)
 	dir := strings.TrimSpace(nc.Dir)

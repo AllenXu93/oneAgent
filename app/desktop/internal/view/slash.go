@@ -70,15 +70,23 @@ func slashMatches(items []slashItem, draft string) (query string, matches []slas
 	if len(items) == 0 {
 		return "", nil, false
 	}
-	if _, query, typing = slashSpan(draft); !typing {
+	start, query, typing := slashSpan(draft)
+	if !typing {
 		return "", nil, false
 	}
+	// A window command is the first word of a message: mid-sentence a "/"
+	// names a skill for the agent, never a command that acts on the window.
+	// Enter uses this list too, so the two can never disagree.
+	leading := start == 0
 	type ranked struct {
 		item  slashItem
 		score int
 	}
 	var kept []ranked
 	for _, item := range items {
+		if item.run != nil && !leading {
+			continue
+		}
 		if score := slashScore(query, item.name); score >= 0 {
 			kept = append(kept, ranked{item, score})
 		}
@@ -149,33 +157,6 @@ func slashCommandAt(commands []slashItem, draft string) (slashItem, string, bool
 		}
 	}
 	return slashItem{}, "", false
-}
-
-// embeddedSlashCommand finds a window command anywhere in a draft: the text
-// before it stays as the message it applies to, and the words after it are
-// its arguments. Only an exact name counts, like slashCommandAt.
-func embeddedSlashCommand(commands []slashItem, draft string) (slashItem, string, string, bool) {
-	for start := 0; start < len(draft); {
-		for start < len(draft) && unicode.IsSpace(rune(draft[start])) {
-			start++
-		}
-		end := start
-		for end < len(draft) && !unicode.IsSpace(rune(draft[end])) {
-			end++
-		}
-		token := draft[start:end]
-		if strings.HasPrefix(token, "/") {
-			for _, command := range commands {
-				if command.run != nil && strings.EqualFold(command.name, token[1:]) {
-					args := strings.TrimSpace(draft[end:])
-					rest := strings.TrimRight(draft[:start], " \t")
-					return command, args, rest, true
-				}
-			}
-		}
-		start = end
-	}
-	return slashItem{}, "", "", false
 }
 
 // slashReplace writes a chosen command over the token it was typed as,

@@ -1254,6 +1254,9 @@ func (a *App) openSessionRoute(key string) {
 	a.reviews.create = nil
 	a.slash = slashState{}
 	a.quota = nil
+	if a.pickOpen == "watch" {
+		a.pickOpen = ""
+	}
 	if a.filePane != nil && a.filePane.origin.Key != "" {
 		a.filePane = nil
 	}
