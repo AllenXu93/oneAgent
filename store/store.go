@@ -290,10 +290,31 @@ type MachineInfo struct {
 // WorkspaceRef is one workspace as a machine registered it. Key is the machine
 // workspace's own ID; the server gives the group it belongs to an ID of its own.
 type WorkspaceRef struct {
-	Machine string `json:"machine,omitempty"`
-	Key     string `json:"key"`
-	Name    string `json:"name,omitempty"`
-	Path    string `json:"path,omitempty"`
+	Machine string   `json:"machine,omitempty"`
+	Key     string   `json:"key"`
+	Name    string   `json:"name,omitempty"`
+	Path    string   `json:"path,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+}
+
+// AllPaths returns all registered directories for this workspace, falling back
+// to Path when Paths was not reported by an older machine.
+func (w WorkspaceRef) AllPaths() []string {
+	if len(w.Paths) > 0 {
+		out := make([]string, 0, len(w.Paths))
+		for _, p := range w.Paths {
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if w.Path != "" {
+		return []string{w.Path}
+	}
+	return nil
 }
 
 // WorkspaceGroup is a workspace on the server. Its ID is independent of every

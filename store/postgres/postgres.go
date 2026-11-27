@@ -130,9 +130,11 @@ CREATE TABLE IF NOT EXISTS workspace_members (
 	workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
 	name         text NOT NULL DEFAULT '',
 	path         text NOT NULL DEFAULT '',
+	paths        jsonb NOT NULL DEFAULT '[]'::jsonb,
 	updated_at   timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (machine, key)
 );
+ALTER TABLE workspace_members ADD COLUMN IF NOT EXISTS paths jsonb NOT NULL DEFAULT '[]'::jsonb;
 -- Every machine naming the same key reuses one server workspace; the lookup on
 -- upload is what makes sessions group after a merge.
 CREATE INDEX IF NOT EXISTS workspace_members_key ON workspace_members (key);
@@ -244,7 +246,7 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	if err != nil {
 		return err
 	}
-	if err = syncWorkspace(ctx, tx, row.Machine, row.WorkspaceID, row.Workspace, row.CWD); err != nil {
+	if err = syncWorkspace(ctx, tx, row.Machine, row.WorkspaceID, row.Workspace, row.CWD, nil); err != nil {
 		return err
 	}
 	batch := &pgx.Batch{}
@@ -321,7 +323,7 @@ func (s *Store) WriteMachine(ctx context.Context, machine string, info store.Mac
 	// The report names the registry even for a workspace with no session yet, so
 	// the app can merge it before anything runs there.
 	for _, w := range info.Workspaces {
-		if err = syncWorkspace(ctx, tx, machine, w.Key, w.Name, w.Path); err != nil {
+		if err = syncWorkspace(ctx, tx, machine, w.Key, w.Name, w.Path, w.Paths); err != nil {
 			return err
 		}
 	}
@@ -331,7 +333,7 @@ func (s *Store) WriteMachine(ctx context.Context, machine string, info store.Mac
 // syncWorkspace records one machine workspace in its server workspace. The
 // server ID is stable per key, but a key already merged into another workspace
 // keeps that one, so a repeat report does not split it apart again.
-func syncWorkspace(ctx context.Context, tx pgx.Tx, machine, key, name, path string) error {
+func syncWorkspace(ctx context.Context, tx pgx.Tx, machine, key, name, path string, paths []string) error {
 	if machine == "" || key == "" {
 		return nil
 	}
@@ -351,20 +353,33 @@ func syncWorkspace(ctx context.Context, tx pgx.Tx, machine, key, name, path stri
 		ON CONFLICT (id) DO NOTHING`, id, clean(name), store.WorkspaceRepo(key)); err != nil {
 		return err
 	}
+	pathsJSON := "[]"
+	if len(paths) > 0 {
+		cleaned := make([]string, 0, len(paths))
+		for _, p := range paths {
+			if cp := clean(p); cp != "" {
+				cleaned = append(cleaned, cp)
+			}
+		}
+		if encoded, err := json.Marshal(cleaned); err == nil {
+			pathsJSON = string(encoded)
+		}
+	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO workspace_members (machine, key, workspace_id, name, path)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO workspace_members (machine, key, workspace_id, name, path, paths)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb)
 		ON CONFLICT (machine, key) DO UPDATE SET
 			workspace_id = EXCLUDED.workspace_id,
 			name = CASE WHEN EXCLUDED.name = '' THEN workspace_members.name ELSE EXCLUDED.name END,
 			path = CASE WHEN EXCLUDED.path = '' THEN workspace_members.path ELSE EXCLUDED.path END,
-			updated_at = now()`, machine, key, id, clean(name), clean(path))
+			paths = CASE WHEN jsonb_array_length(EXCLUDED.paths) = 0 THEN workspace_members.paths ELSE EXCLUDED.paths END,
+			updated_at = now()`, machine, key, id, clean(name), clean(path), pathsJSON)
 	return err
 }
 
 func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT w.id, w.name, w.repo, m.machine, m.key, m.name, m.path
+		SELECT w.id, w.name, w.repo, m.machine, m.key, m.name, m.path, m.paths
 		FROM workspaces w
 		LEFT JOIN workspace_members m ON m.workspace_id = w.id
 		ORDER BY w.name, w.id, m.machine, m.key`)
@@ -377,7 +392,8 @@ func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 	for rows.Next() {
 		var id, name, repo string
 		var machine, key, memberName, memberPath *string
-		if err = rows.Scan(&id, &name, &repo, &machine, &key, &memberName, &memberPath); err != nil {
+		var memberPaths []byte
+		if err = rows.Scan(&id, &name, &repo, &machine, &key, &memberName, &memberPath, &memberPaths); err != nil {
 			return nil, err
 		}
 		i, ok := index[id]
@@ -387,8 +403,12 @@ func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 			out = append(out, store.WorkspaceGroup{ID: id, Name: name, Repo: repo, Members: []store.WorkspaceRef{}})
 		}
 		if machine != nil && key != nil {
+			var parsedPaths []string
+			if len(memberPaths) > 0 {
+				_ = json.Unmarshal(memberPaths, &parsedPaths)
+			}
 			out[i].Members = append(out[i].Members, store.WorkspaceRef{
-				Machine: *machine, Key: *key, Name: deref(memberName), Path: deref(memberPath),
+				Machine: *machine, Key: *key, Name: deref(memberName), Path: deref(memberPath), Paths: parsedPaths,
 			})
 		}
 	}
@@ -460,7 +480,7 @@ func (s *Store) readWorkspaceGroup(ctx context.Context, id string) (store.Worksp
 	if err := s.pool.QueryRow(ctx, `SELECT id, name, repo FROM workspaces WHERE id = $1`, id).Scan(&g.ID, &g.Name, &g.Repo); err != nil {
 		return g, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT machine, key, name, path FROM workspace_members WHERE workspace_id = $1 ORDER BY machine, key`, id)
+	rows, err := s.pool.Query(ctx, `SELECT machine, key, name, path, paths FROM workspace_members WHERE workspace_id = $1 ORDER BY machine, key`, id)
 	if err != nil {
 		return g, err
 	}
@@ -468,8 +488,12 @@ func (s *Store) readWorkspaceGroup(ctx context.Context, id string) (store.Worksp
 	g.Members = []store.WorkspaceRef{}
 	for rows.Next() {
 		var member store.WorkspaceRef
-		if err = rows.Scan(&member.Machine, &member.Key, &member.Name, &member.Path); err != nil {
+		var memberPaths []byte
+		if err = rows.Scan(&member.Machine, &member.Key, &member.Name, &member.Path, &memberPaths); err != nil {
 			return g, err
+		}
+		if len(memberPaths) > 0 {
+			_ = json.Unmarshal(memberPaths, &member.Paths)
 		}
 		g.Members = append(g.Members, member)
 	}

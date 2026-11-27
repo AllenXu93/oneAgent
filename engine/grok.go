@@ -88,8 +88,8 @@ func grokArgs(req Request) []string {
 	if req.SystemPrompt != "" {
 		args = append(args, "--system-prompt-override", req.SystemPrompt)
 	}
-	if req.WorkspaceRules != "" {
-		args = append(args, "--rules="+req.WorkspaceRules)
+	if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
+		args = append(args, "--rules="+extra)
 	}
 	if req.Resume != "" {
 		args = append(args, "--resume", req.Resume)

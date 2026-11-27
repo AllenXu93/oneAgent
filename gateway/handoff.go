@@ -47,7 +47,7 @@ func (g *Gateway) reviewSource(r *http.Request) (store.Session, store.WorkspaceG
 		return row, group, notFound(e)
 	}
 	if row.WorkspaceID == "" {
-		return row, group, badRequest("handoff requires a session in a registered Git workspace")
+		return row, group, badRequest("handoff requires a session in a registered workspace")
 	}
 	groups, e := g.store.WorkspaceGroups(r.Context())
 	if e != nil {
@@ -156,7 +156,10 @@ func (g *Gateway) publishReview(w http.ResponseWriter, r *http.Request) error {
 	if req.UseWorkspace || req.OmitRequirement {
 		capture.Requirement = ""
 	}
-	rec := handoff.Record{Workspace: group.ID, Source: row.Ref, SourceDir: row.CWD, Request: req, Requirement: capture.Requirement, TargetWorkspace: target}
+	rec := handoff.Record{
+		Workspace: group.ID, Source: row.Ref, SourceDir: row.CWD, Request: req, Requirement: capture.Requirement,
+		SourceDirIndex: capture.SourceDirIndex, SourceRemote: capture.SourceRemote, TargetWorkspace: target,
+	}
 	rec, e = handoff.Publish(r.Context(), g.handoffs, rec, capture.Snapshot)
 	if e != nil {
 		return e

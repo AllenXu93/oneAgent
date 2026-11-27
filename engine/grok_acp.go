@@ -124,8 +124,8 @@ func (t *grokACPTurn) begin(ctx context.Context, rpc *rpcConn, req Request) erro
 		effort = "none"
 	}
 	meta := map[string]string{}
-	if req.WorkspaceRules != "" {
-		meta["rules"] = req.WorkspaceRules
+	if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
+		meta["rules"] = extra
 	}
 	if req.SystemPrompt != "" {
 		meta["systemPromptOverride"] = req.SystemPrompt

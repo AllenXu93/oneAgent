@@ -226,6 +226,7 @@ type FleetNewSession struct {
 	Machine   string   `json:"machine,omitempty"`
 	Dir       string   `json:"dir,omitempty"`
 	Workspace string   `json:"workspace,omitempty"`
+	Worktree  string   `json:"worktree,omitempty"`
 	Text      string   `json:"text"`
 	Images    []string `json:"images,omitempty"`
 	RequestID string   `json:"request_id,omitempty"`
@@ -460,8 +461,13 @@ func (f *Fleet) workspacePaths() map[string][]store.WorkspaceRef {
 	out := map[string][]store.WorkspaceRef{}
 	for _, group := range groups {
 		for _, member := range group.Members {
-			if member.Machine != "" && member.Path != "" {
-				out[member.Machine] = append(out[member.Machine], member)
+			if member.Machine == "" {
+				continue
+			}
+			for _, p := range member.AllPaths() {
+				entry := member
+				entry.Path = p
+				out[member.Machine] = append(out[member.Machine], entry)
 			}
 		}
 	}
@@ -1163,6 +1169,7 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 		Engine:    req.Engine,
 		CWD:       dir,
 		Workspace: ws,
+		Worktree:  strings.TrimSpace(req.Worktree),
 		Settings: session.SessionSettings{
 			Model:  strings.TrimSpace(req.Model),
 			Effort: strings.TrimSpace(req.Effort),
@@ -1184,7 +1191,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 		return FleetSendResult{}, f.remoteUnavailable("在机器 " + machine + " 上新建对话")
 	}
 	command := store.Command{
-		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
+		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace), Worktree: strings.TrimSpace(req.Worktree),
 		Prompt: strings.TrimSpace(req.Text), Images: req.Images, Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
 	}
 	if err := f.uploadDesktopImages(ctx, machine, &command, req.RequestID); err != nil {

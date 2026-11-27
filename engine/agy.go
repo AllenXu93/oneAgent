@@ -107,8 +107,8 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 		return nil, err
 	}
 	if req.NoTools && req.Adopt == nil {
-		if req.WorkspaceRules != "" {
-			req.SystemPrompt = strings.TrimSpace(req.WorkspaceRules + "\n\n" + req.SystemPrompt)
+		if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
+			req.SystemPrompt = joinInstructions(extra, req.SystemPrompt)
 		}
 		if err := writeAgyAgent(req); err != nil {
 			return nil, err
@@ -148,7 +148,16 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 }
 
 func agyWorkspaceArgs(req Request, args []string) ([]string, error) {
-	if req.WorkspaceRules == "" || req.NoTools || req.Adopt != nil {
+	if req.NoTools || req.Adopt != nil {
+		return args, nil
+	}
+	for _, dir := range req.AdditionalDirs {
+		if dir = strings.TrimSpace(dir); dir != "" {
+			args = append(args, "--add-dir", dir)
+		}
+	}
+	rules := joinInstructions(req.WorkspaceRules, req.RuntimeContext)
+	if rules == "" {
 		return args, nil
 	}
 	if req.Dir == "" {
@@ -158,7 +167,7 @@ func agyWorkspaceArgs(req Request, args []string) ([]string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(req.WorkspaceRules), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(rules), 0600); err != nil {
 		return nil, err
 	}
 	return append(args, "--add-dir", dir), nil

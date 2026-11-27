@@ -96,6 +96,7 @@ type daemon struct {
 	retryAt  time.Time
 	// retryMin and retryMax are fields so that a test can shorten them.
 	retryMin, retryMax time.Duration
+	taskFeed           taskFeedCache
 }
 
 // Run collects this machine's sessions into its local store, uploads them to the Sink
@@ -234,10 +235,16 @@ func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon
 // start takes the state directory's lock, which one daemon or sync holds at a time, and
 // opens what it works on.
 func start(opts Options) (*daemon, func(), error) {
-	sessions, err := session.NewManager(session.Options{StateDir: opts.StateDir, Config: opts.Config, WorkspaceRules: gatewayclient.WorkspaceRulesLookup(opts.Config)})
+	var stateRoot string
+	sessions, err := session.NewManager(session.Options{
+		StateDir:       opts.StateDir,
+		Config:         opts.Config,
+		WorkspaceRules: workspaceRulesLookup(&stateRoot, opts.Config, gatewayclient.WorkspaceRulesLookup(opts.Config)),
+	})
 	if err != nil {
 		return nil, nil, err
 	}
+	stateRoot = sessions.Root()
 	lock, err := lockState(sessions.Root())
 	if err != nil {
 		return nil, nil, err
@@ -251,6 +258,7 @@ func start(opts Options) (*daemon, func(), error) {
 	// replaces it, and what it knew is not worth keeping.
 	_ = os.Remove(filepath.Join(sessions.Root(), "collect.json"))
 	d := newDaemon(opts, sessions, db)
+	sessions.SetTaskContext(d.taskContextFor)
 	return d, func() {
 		d.drop(false)
 		db.Close()
@@ -453,7 +461,14 @@ func (d *daemon) refreshMachine(ctx context.Context) error {
 		list := registry.List()
 		info.Workspaces = make([]store.WorkspaceRef, 0, len(list))
 		for _, w := range list {
-			info.Workspaces = append(info.Workspaces, store.WorkspaceRef{Key: w.ID, Name: w.Name, Path: w.Path})
+			dirs := w.Directories()
+			paths := make([]string, 0, len(dirs))
+			for _, dir := range dirs {
+				if dir.Path != "" {
+					paths = append(paths, dir.Path)
+				}
+			}
+			info.Workspaces = append(info.Workspaces, store.WorkspaceRef{Key: w.ID, Name: w.Name, Path: w.Path, Paths: paths})
 		}
 	}
 	info.CommandVersion = store.CommandVersion

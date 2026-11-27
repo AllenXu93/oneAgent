@@ -5,6 +5,8 @@ package cli
 import (
 	"fmt"
 	"io"
+	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -28,6 +30,7 @@ func workspaceCommand(opts *options) *cobra.Command {
 	cmd.AddCommand(
 		workspaceListCommand(opts),
 		workspaceCreateCommand(opts),
+		workspaceDirsCommand(opts),
 		workspaceShowCommand(opts),
 		workspaceRemoveCommand(opts),
 	)
@@ -66,6 +69,7 @@ func workspaceListCommand(opts *options) *cobra.Command {
 
 func workspaceCreateCommand(opts *options) *cobra.Command {
 	var cwd, id string
+	var addDirs []string
 	cmd := &cobra.Command{
 		Use:   "create NAME",
 		Short: "register a directory or a git repository",
@@ -75,7 +79,17 @@ func workspaceCreateCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			created, err := registry.CreateWithID(args[0], cwd, id)
+			var created workspace.Workspace
+			if len(addDirs) > 0 {
+				primary := cwd
+				if primary == "" {
+					primary = "."
+				}
+				paths := append([]string{primary}, addDirs...)
+				created, err = registry.CreateDirectoriesWithID(args[0], id, paths)
+			} else {
+				created, err = registry.CreateWithID(args[0], cwd, id)
+			}
 			if err != nil {
 				return err
 			}
@@ -83,7 +97,80 @@ func workspaceCreateCommand(opts *options) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&cwd, "cwd", "", "directory or git repository (default: the current directory)")
+	cmd.Flags().StringArrayVar(&addDirs, "add-dir", nil, "additional directory to include in the workspace (repeatable)")
 	cmd.Flags().StringVar(&id, "id", "", "cross-machine ID (default: the git remote, or name:NAME)")
+	return cmd
+}
+
+func workspaceDirsCommand(opts *options) *cobra.Command {
+	var addDirs, rmDirs []string
+	cmd := &cobra.Command{
+		Use:   "dirs NAME",
+		Short: "list or update directories in a workspace",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			registry, err := session.WorkspaceRegistry(opts.state)
+			if err != nil {
+				return err
+			}
+			found, err := registry.Get(args[0])
+			if err != nil {
+				return err
+			}
+			if len(addDirs) == 0 && len(rmDirs) == 0 {
+				return printWorkspace(found, opts, cmd.OutOrStdout())
+			}
+			canon := func(p string) string {
+				if abs, err := filepath.Abs(p); err == nil {
+					p = abs
+				}
+				if real, err := filepath.EvalSymlinks(p); err == nil {
+					return real
+				}
+				return filepath.Clean(p)
+			}
+			removeSet := map[string]bool{}
+			for _, d := range rmDirs {
+				if d = strings.TrimSpace(d); d != "" {
+					removeSet[canon(d)] = true
+					removeSet[filepath.Clean(d)] = true
+				}
+			}
+			var next []string
+			seen := map[string]bool{}
+			for _, d := range found.Directories() {
+				c := canon(d.Path)
+				if removeSet[c] || removeSet[filepath.Clean(d.Path)] {
+					continue
+				}
+				if !seen[c] {
+					seen[c] = true
+					next = append(next, d.Path)
+				}
+			}
+			for _, d := range addDirs {
+				d = strings.TrimSpace(d)
+				if d == "" {
+					continue
+				}
+				c := canon(d)
+				if !seen[c] {
+					seen[c] = true
+					next = append(next, d)
+				}
+			}
+			if err := registry.SetDirectories(args[0], next); err != nil {
+				return err
+			}
+			updated, err := registry.Get(args[0])
+			if err != nil {
+				return err
+			}
+			return printWorkspace(updated, opts, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringArrayVar(&addDirs, "add", nil, "directory to add to the workspace (repeatable)")
+	cmd.Flags().StringArrayVar(&rmDirs, "rm", nil, "directory to remove from the workspace (repeatable)")
 	return cmd
 }
 

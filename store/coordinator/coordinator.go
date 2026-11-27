@@ -42,7 +42,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,ref TEXT NOT NULL,pos INTEGER NOT NULL,idx INTEGER NOT NULL,body BLOB NOT NULL,UNIQUE(ref,pos,idx));
  CREATE INDEX IF NOT EXISTS by_session ON events(ref,id);
  CREATE TABLE IF NOT EXISTS machines(name TEXT PRIMARY KEY,seen INTEGER NOT NULL DEFAULT 0,info BLOB);
- CREATE TABLE IF NOT EXISTS members(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(machine,key));
+ CREATE TABLE IF NOT EXISTS members(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,paths TEXT NOT NULL DEFAULT '',PRIMARY KEY(machine,key));
  CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,repo TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT,machine TEXT NOT NULL,body BLOB NOT NULL,created INTEGER NOT NULL,claimed INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,output TEXT NOT NULL DEFAULT '',failure TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS reads(ref TEXT PRIMARY KEY,at INTEGER NOT NULL);
@@ -54,6 +54,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	_, _ = db.ExecContext(ctx, `ALTER TABLE members ADD COLUMN paths TEXT NOT NULL DEFAULT ''`)
 	return &Store{db}, nil
 }
 func (s *Store) Close() { _ = s.db.Close() }
@@ -100,7 +101,13 @@ func register(ctx context.Context, tx *sql.Tx, m string, w store.WorkspaceRef) e
 	if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO groups VALUES(?,?,?)", gid, w.Name, store.WorkspaceRepo(w.Key)); e != nil {
 		return e
 	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO members VALUES(?,?,?,?,?) ON CONFLICT(machine,key) DO UPDATE SET name=excluded.name,path=CASE WHEN excluded.path='' THEN members.path ELSE excluded.path END`, m, w.Key, gid, w.Name, w.Path)
+	pathsJSON := ""
+	if len(w.Paths) > 0 {
+		if encoded, err := json.Marshal(w.Paths); err == nil {
+			pathsJSON = string(encoded)
+		}
+	}
+	_, e = tx.ExecContext(ctx, `INSERT INTO members(machine,key,gid,name,path,paths) VALUES(?,?,?,?,?,?) ON CONFLICT(machine,key) DO UPDATE SET name=excluded.name,path=CASE WHEN excluded.path='' THEN members.path ELSE excluded.path END,paths=CASE WHEN excluded.paths='' THEN members.paths ELSE excluded.paths END`, m, w.Key, gid, w.Name, w.Path, pathsJSON)
 	return e
 }
 func (s *Store) WriteMachine(ctx context.Context, m string, info store.MachineInfo) error {
@@ -316,7 +323,7 @@ func (s *Store) readEventRows(ctx context.Context, ref store.Ref, after, before 
 }
 
 func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
-	rows, e := s.db.QueryContext(ctx, "SELECT g.id,g.name,g.repo,m.machine,m.key,m.name,m.path FROM groups g JOIN members m ON m.gid=g.id ORDER BY g.id,m.machine,m.key")
+	rows, e := s.db.QueryContext(ctx, "SELECT g.id,g.name,g.repo,m.machine,m.key,m.name,m.path,m.paths FROM groups g JOIN members m ON m.gid=g.id ORDER BY g.id,m.machine,m.key")
 	if e != nil {
 		return nil, e
 	}
@@ -325,8 +332,12 @@ func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 	for rows.Next() {
 		var g store.WorkspaceGroup
 		var m store.WorkspaceRef
-		if e = rows.Scan(&g.ID, &g.Name, &g.Repo, &m.Machine, &m.Key, &m.Name, &m.Path); e != nil {
+		var pathsJSON string
+		if e = rows.Scan(&g.ID, &g.Name, &g.Repo, &m.Machine, &m.Key, &m.Name, &m.Path, &pathsJSON); e != nil {
 			return nil, e
+		}
+		if pathsJSON != "" {
+			_ = json.Unmarshal([]byte(pathsJSON), &m.Paths)
 		}
 		if len(out) == 0 || out[len(out)-1].ID != g.ID {
 			out = append(out, g)

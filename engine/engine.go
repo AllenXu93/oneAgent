@@ -129,6 +129,17 @@ type Event struct {
 	synthetic bool
 }
 
+// joinInstructions joins non-empty trimmed instruction blocks with a blank line.
+func joinInstructions(parts ...string) string {
+	var kept []string
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	return strings.Join(kept, "\n\n")
+}
+
 // TokenUsage is one model call's token counts.
 type TokenUsage struct {
 	Model      string `json:"model,omitempty"`
@@ -160,6 +171,12 @@ type Request struct {
 	Adopt          *Proc
 	SystemPrompt   string
 	WorkspaceRules string
+	// RuntimeContext carries dynamic per-turn harness context (such as linked task-group
+	// session references) separate from static WorkspaceRules.
+	RuntimeContext string
+	// AdditionalDirs are the secondary directories of a multi-directory workspace
+	// (excluding CWD) that the CLI should grant access to.
+	AdditionalDirs []string
 	Images         []string
 	// NoTools and Fork fail before the CLI starts if the driver cannot honor them.
 	NoTools bool

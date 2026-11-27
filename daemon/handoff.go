@@ -62,13 +62,22 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 	if s.CWD != c.CWD || s.NativeID != c.NativeID || registry.Resolver().ID(s.CWD) != c.Workspace || c.Workspace == "" {
 		return nil, errors.New("source session or registered workspace changed")
 	}
-	revision, err := handoff.InspectRevision(ctx, s.CWD)
-	if err != nil {
-		return nil, err
+	var sourceWS workspace.Workspace
+	for _, member := range registry.List() {
+		if member.ID == c.Workspace {
+			sourceWS = member
+			break
+		}
+	}
+	var revPtr *handoff.Revision
+	if revision, revErr := handoff.InspectRevision(ctx, s.CWD); revErr == nil {
+		revPtr = &revision
+	} else if !req.UseWorkspace {
+		return nil, revErr
 	}
 	base := s.ReviewBase
-	if base == "" {
-		base = revision.Head
+	if base == "" && revPtr != nil {
+		base = revPtr.Head
 	}
 	var requirement, message string
 	var refs []handoff.MessageRef
@@ -95,27 +104,38 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 		refs = refs[len(refs)-20:]
 	}
 	if req.UseWorkspace {
-		subdir, err := handoff.RelativeDir(ctx, s.CWD)
+		dirIdx, sourceRoot := matchWorkspaceDir(sourceWS, s.CWD)
+		sourceRemote := workspace.GitRemote(sourceRoot)
+		if sourceRemote == "" && revPtr != nil {
+			sourceRemote = workspace.GitRemote(s.CWD)
+		}
+		subdir, err := workspaceRelativeDir(ctx, s.CWD, sourceRoot, revPtr != nil)
 		if err != nil {
 			return nil, err
 		}
 		if c.Kind == "handoff-scan" {
-			return handoff.Scope{SourceRevision: &revision, Subdir: subdir}, nil
+			return handoff.Scope{SourceRevision: revPtr, Subdir: subdir}, nil
 		}
-		if req.SourceRevision != nil && *req.SourceRevision != revision {
+		if req.SourceRevision != nil && (revPtr == nil || *req.SourceRevision != *revPtr) {
 			return nil, errors.New("source branch or commit changed; reopen the handoff")
 		}
-		return handoff.CaptureResult{Message: message, Snapshot: handoff.Snapshot{Subdir: subdir}, SourceRevision: &revision}, nil
+		return handoff.CaptureResult{
+			Message:        message,
+			Snapshot:       handoff.Snapshot{Subdir: subdir},
+			SourceRevision: revPtr,
+			SourceDirIndex: dirIdx,
+			SourceRemote:   sourceRemote,
+		}, nil
 	}
 	if c.Kind == "handoff-capture" {
 		if req.Base != base {
 			return nil, errors.New("review base changed; refresh the file selection")
 		}
-		if req.SourceRevision != nil && *req.SourceRevision != revision {
+		if req.SourceRevision != nil && (revPtr == nil || *req.SourceRevision != *revPtr) {
 			return nil, errors.New("source branch or commit changed; refresh the file selection")
 		}
 		snapshot, err := handoff.Capture(ctx, s.CWD, base, req.Paths)
-		return handoff.CaptureResult{Message: message, Snapshot: snapshot, Requirement: requirement, SourceRevision: &revision}, err
+		return handoff.CaptureResult{Message: message, Snapshot: snapshot, Requirement: requirement, SourceRevision: revPtr}, err
 	}
 	files, err := handoff.Changes(ctx, s.CWD, base)
 	if err != nil {
@@ -125,7 +145,58 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 	if err != nil {
 		return nil, err
 	}
-	return handoff.Scope{UserMessages: refs, Requirement: requirement, Base: base, Paths: files, KnownBaseline: s.ReviewBase != "", SourceRevision: &revision, Subdir: subdir}, nil
+	return handoff.Scope{UserMessages: refs, Requirement: requirement, Base: base, Paths: files, KnownBaseline: s.ReviewBase != "", SourceRevision: revPtr, Subdir: subdir}, nil
+}
+
+func matchWorkspaceDir(w workspace.Workspace, cwd string) (int, string) {
+	dirs := w.Directories()
+	bestIdx, bestLen := 0, -1
+	bestPath := w.Path
+	for i, d := range dirs {
+		if d.Path != "" && store.UnderDir(cwd, d.Path) && len(d.Path) > bestLen {
+			bestIdx, bestLen, bestPath = i, len(d.Path), d.Path
+		}
+	}
+	if bestLen >= 0 {
+		return bestIdx, bestPath
+	}
+	if cwdRemote := workspace.GitRemote(cwd); cwdRemote != "" {
+		for i, d := range dirs {
+			if d.Path != "" && workspace.GitRemote(d.Path) == cwdRemote {
+				return i, d.Path
+			}
+		}
+	}
+	return 0, w.Path
+}
+
+func resolveTargetWorkspaceDir(target workspace.Workspace, sourceDirIndex int, sourceRemote string) string {
+	dirs := target.Directories()
+	if sourceRemote != "" {
+		for _, d := range dirs {
+			if d.Path != "" && workspace.GitRemote(d.Path) == sourceRemote {
+				return d.Path
+			}
+		}
+	}
+	if sourceDirIndex >= 0 && sourceDirIndex < len(dirs) && dirs[sourceDirIndex].Path != "" {
+		return dirs[sourceDirIndex].Path
+	}
+	return target.Path
+}
+
+func workspaceRelativeDir(ctx context.Context, cwd, wsRoot string, isGit bool) (string, error) {
+	if isGit {
+		return handoff.RelativeDir(ctx, cwd)
+	}
+	if wsRoot == "" {
+		return "", nil
+	}
+	rel, err := filepath.Rel(wsRoot, cwd)
+	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || len(rel) >= 3 && rel[:3] == "../" {
+		return "", nil
+	}
+	return filepath.ToSlash(rel), nil
 }
 func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.Child, error) {
 	r := v.Record
@@ -144,8 +215,8 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 			break
 		}
 	}
-	if target.Kind != workspace.KindGit {
-		return empty, errors.New("target git workspace is not registered")
+	if target.ID == "" || (!r.UseWorkspace && target.Kind != workspace.KindGit) {
+		return empty, errors.New("target workspace is not registered")
 	}
 	root := registry.HandoffRoot(r.TargetWorkspace)
 	if err = os.MkdirAll(root, 0700); err != nil {
@@ -172,9 +243,26 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 		if !r.UseWorkspace {
 			dir, err = v.Snapshot.Restore(ctx, target.Path, root)
 		} else if r.Source.Machine != d.cfg.Machine {
-			dir, err = handoff.WorkingDir(target.Path, r.Subdir)
+			baseDir := resolveTargetWorkspaceDir(target, r.SourceDirIndex, r.SourceRemote)
+			if r.Worktree != "" {
+				var wt string
+				wt, err = workspace.CreateWorktreeAt(baseDir, filepath.Join(d.sessions.Root(), "worktrees"), target.ID, target.Name, r.Worktree)
+				if err == nil {
+					dir, err = handoff.WorkingDir(wt, r.Subdir)
+				}
+			} else {
+				dir, err = handoff.WorkingDir(baseDir, r.Subdir)
+			}
 		} else {
-			dir, err = handoff.WorkingDir(r.SourceDir, "")
+			if r.Worktree != "" {
+				var wt string
+				wt, err = workspace.CreateWorktreeAt(r.SourceDir, filepath.Join(d.sessions.Root(), "worktrees"), target.ID, target.Name, r.Worktree)
+				if err == nil {
+					dir, err = handoff.WorkingDir(wt, r.Subdir)
+				}
+			} else {
+				dir, err = handoff.WorkingDir(r.SourceDir, "")
+			}
 			if err == nil && registry.Resolver().ID(dir) != target.ID {
 				err = errors.New("source working directory no longer belongs to the selected workspace")
 			}
@@ -182,10 +270,12 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 		if err != nil {
 			return empty, err
 		}
+		effectiveRules := dedupLocalWorkspaceRules(d.sessions.Root(), target.ID, r.Engine, v.WorkspaceRules)
+		initialContext := d.initialLinkedTaskContext(ctx, r, dir)
 		child, err = d.sessions.Run(ctx, session.RunParams{
 			Engine: r.Engine, CWD: dir,
-			Settings: session.SessionSettings{Model: r.Model, Effort: r.Effort, Labels: labels, WorkspaceRules: &v.WorkspaceRules},
-			Turn:     session.TurnSpec{Prompt: r.Prompt()},
+			Settings: session.SessionSettings{Model: r.Model, Effort: r.Effort, Labels: labels, WorkspaceRules: &effectiveRules},
+			Turn:     session.TurnSpec{Prompt: r.Prompt(), RuntimeContext: initialContext},
 		})
 		if err != nil {
 			return empty, err

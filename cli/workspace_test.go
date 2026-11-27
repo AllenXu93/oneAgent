@@ -125,10 +125,38 @@ func TestNewInWorktree(t *testing.T) {
 	if started.Workspace != "repo" {
 		t.Fatalf("workspace = %q", started.Workspace)
 	}
-	if want := filepath.Join(h.state, "worktrees", "repo", "feature"); started.CWD != want {
-		t.Fatalf("cwd = %q, want %q", started.CWD, want)
+	if filepath.Dir(filepath.Dir(started.CWD)) != filepath.Join(h.state, "worktrees") || filepath.Base(started.CWD) != "feature" {
+		t.Fatalf("cwd = %q, want under %s/*/feature", started.CWD, filepath.Join(h.state, "worktrees"))
 	}
 	if _, err = os.Stat(filepath.Join(started.CWD, ".git")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceMultiDirCLI(t *testing.T) {
+	withHome(t)
+	h := newHarness(t)
+	d1, d2, d3 := t.TempDir(), t.TempDir(), t.TempDir()
+	out, code := h.cli("workspace", "create", "multi", "--cwd", d1, "--add-dir", d2)
+	if code != 0 {
+		t.Fatalf("create multi: %s", out)
+	}
+	var created workspace.Workspace
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("decode created: %v (%s)", err, out)
+	}
+	if len(created.Directories()) != 2 {
+		t.Fatalf("created dirs = %+v, want 2", created.Directories())
+	}
+	out, code = h.cli("workspace", "dirs", "multi", "--add", d3, "--rm", d2)
+	if code != 0 {
+		t.Fatalf("dirs update: %s", out)
+	}
+	var updated workspace.Workspace
+	if err := json.Unmarshal([]byte(out), &updated); err != nil {
+		t.Fatalf("decode updated: %v (%s)", err, out)
+	}
+	if len(updated.Directories()) != 2 {
+		t.Fatalf("updated dirs = %+v, want 2", updated.Directories())
 	}
 }

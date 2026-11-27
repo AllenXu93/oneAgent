@@ -2,9 +2,12 @@ package view
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
@@ -38,6 +41,8 @@ type newChatState struct {
 	// the directory afterwards releases the workspace, so the two fields
 	// cannot disagree about where the session runs.
 	workspacePath string
+	UseWorktree   bool
+	Worktree      string
 	Model         string
 	Effort        string
 	Draft         string
@@ -427,6 +432,7 @@ func (a *App) newChatView(c *ui.Context) {
 							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 								a.newChatDirChip(c, nc)
 								a.newChatWorkspaceChip(c, nc)
+								a.newChatWorktreeChip(c, nc)
 								if nc.Dir != "" {
 									ui.Text(c, nc.Dir).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
 								}
@@ -435,6 +441,13 @@ func (a *App) newChatView(c *ui.Context) {
 										TextColor(t.TextMuted).Padding(4, 0)
 								}
 							})
+							if nc.UseWorktree && nc.Machine == "" && isGitRepositoryDir(nc.Dir) {
+								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+									ui.TextInput(c, &nc.Worktree).Grow(1).Padding(4, 8).Radius(7).
+										Border(1, t.Border).Background(t.Surface).
+										Placeholder("Worktree / 分支名称（留空自动生成）")
+								})
+							}
 						}
 
 						if nc.Err != "" {
@@ -703,6 +716,52 @@ func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) {
 	})
 }
 
+func (a *App) newChatWorktreeChip(c *ui.Context, nc *newChatState) {
+	if nc.Machine != "" || !isGitRepositoryDir(nc.Dir) {
+		return
+	}
+	label := "共用目录"
+	if nc.UseWorktree {
+		label = "独立 Worktree"
+	}
+	opts := []pickOption{
+		{label: "共用工作目录", value: "shared", checked: !nc.UseWorktree},
+		{label: "新建独立 Worktree", value: "worktree", checked: nc.UseWorktree},
+	}
+	a.pickChip(c, "new-worktree", label, "在 Git 仓库中启用独立 Worktree 隔离改动", pickSpec{
+		min: 150, max: 240,
+		sections: []pickSection{{options: opts}},
+	}, func(v string) {
+		nc.UseWorktree = v == "worktree"
+	})
+}
+
+func isGitRepositoryDir(dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	cur := filepath.Clean(dir)
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+func defaultWorktreeName(prefix string) string {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		prefix = "wt"
+	}
+	return fmt.Sprintf("%s-%s", prefix, time.Now().Format("0102-150405"))
+}
+
 // directoryOptions are the directories this machine has sessions in, plus the
 // registered workspaces' paths. The menu lists them; a path that is not
 // listed can still be typed.
@@ -812,8 +871,15 @@ func (a *App) createSession() bool {
 		nc.Err = "选择目录或 workspace"
 		return false
 	}
+	worktree := ""
+	if nc.UseWorktree && (nc.Machine != "" || isGitRepositoryDir(nc.Dir)) {
+		worktree = strings.TrimSpace(nc.Worktree)
+		if worktree == "" {
+			worktree = defaultWorktreeName(info.ID)
+		}
+	}
 	req := source.NewSessionRequest{
-		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Text: prompt,
+		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Worktree: worktree, Text: prompt,
 		Images: images, Model: nc.Model, Effort: nc.Effort,
 	}
 	req.RequestID = nc.imageSendID.request(req, images)

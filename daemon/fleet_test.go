@@ -754,6 +754,27 @@ func TestRowsWithoutWorkspaceArePlacedByTheirMachinesDirectory(t *testing.T) {
 	}
 }
 
+func TestWorkspacePathsIndexesAllMultiDirPaths(t *testing.T) {
+	f := &Fleet{cfg: config.Config{Machine: "macbook"}}
+	f.remoteGroups = []store.WorkspaceGroup{{
+		ID: "ws_multi", Name: "multi",
+		Members: []store.WorkspaceRef{{
+			Machine: "cloud",
+			Key:     "name:multi",
+			Name:    "multi",
+			Path:    "/srv/primary",
+			Paths:   []string{"/srv/primary", "/srv/secondary"},
+		}},
+	}}
+	rows := []store.Session{
+		{Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "s1"}, CWD: "/srv/secondary/pkg/api"},
+	}
+	out, _, _ := f.fleetRowsFrom(rows, groupsByKey(f.remoteGroups))
+	if len(out) != 1 || out[0].WorkspaceGroupID != "ws_multi" || out[0].Session.Workspace != "multi" {
+		t.Fatalf("secondary directory row was not grouped: %+v", out)
+	}
+}
+
 func TestWorkspaceDirectoryEditsRegroupExistingSessions(t *testing.T) {
 	f, db := newTestFleet(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

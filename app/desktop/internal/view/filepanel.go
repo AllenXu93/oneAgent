@@ -372,6 +372,26 @@ func (a *App) directoryFileList(c *ui.Context, p *filePanel) {
 		filePanelNote(c, msg)
 		return
 	}
+	if roots := a.filePanelRoots(p, scope); len(roots) > 1 {
+		t := c.Theme()
+		ui.Row(c).FillWidth().Padding(6, 8, 2, 8).Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
+			for _, root := range roots {
+				active := sameOrUnderDir(dir.path, root)
+				btn := ui.ButtonBase(c).Padding(3, 7).Radius(5).Tooltip(root)
+				if active {
+					btn.Background(t.Selection)
+				} else if btn.Hovered() {
+					btn.Background(t.SurfaceHover)
+				}
+				btn.Children(func() {
+					ui.Text(c, filepath.Base(root)).FontSize(10.5).FontWeight(600).SingleLine()
+				})
+				if btn.Clicked() && filepath.Clean(dir.path) != filepath.Clean(root) {
+					a.readPanelPath(p, root, true)
+				}
+			}
+		})
+	}
 	ui.Row(c).FillWidth().Padding(7, 10).Gap(5).AlignItems(ui.Center).Children(func() {
 		parent := filepath.Dir(dir.path)
 		if fileButton(c, "↑", "上一级").Disabled(parent == dir.path).Clicked() {
@@ -533,4 +553,63 @@ func fileButton(c *ui.Context, label, description string) ui.Element {
 
 func filePanelNote(c *ui.Context, text string) {
 	ui.Text(c, text).FontSize(11).TextColor(c.Theme().TextMuted).FillWidth().Padding(8, 10)
+}
+
+func (a *App) filePanelRoots(p *filePanel, scope fileScope) []string {
+	if p.standalone || scope.remote {
+		return nil
+	}
+	cwd := localWorkingDir(scope.cwd)
+	wsName := ""
+	if p.origin.Key != "" {
+		wsName = p.origin.Workspace
+	} else if a.detail != nil {
+		wsName = a.detail.Session.Workspace
+	}
+	var dirs []string
+	for _, w := range a.workspaces {
+		matched := wsName != "" && w.Name == wsName
+		if !matched && cwd != "" {
+			for _, d := range w.Directories() {
+				if d != "" && sameOrUnderDir(cwd, d) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			dirs = w.Directories()
+			break
+		}
+	}
+	if len(dirs) <= 1 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if !filepath.IsAbs(path) {
+			return
+		}
+		clean := filepath.Clean(path)
+		if !seen[clean] {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+	add(cwd)
+	for _, d := range dirs {
+		add(d)
+	}
+	return out
+}
+
+func sameOrUnderDir(path, root string) bool {
+	path, root = filepath.Clean(path), filepath.Clean(root)
+	if path == root {
+		return true
+	}
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

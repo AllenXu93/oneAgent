@@ -308,8 +308,13 @@ func claudeArgs(req Request) []string {
 		}
 		args = append(args, "--system-prompt", req.SystemPrompt)
 	}
-	if req.WorkspaceRules != "" {
-		args = append(args, "--append-system-prompt", req.WorkspaceRules)
+	if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
+		args = append(args, "--append-system-prompt", extra)
+	}
+	for _, dir := range req.AdditionalDirs {
+		if dir = strings.TrimSpace(dir); dir != "" {
+			args = append(args, "--add-dir", dir)
+		}
 	}
 	if req.NoTools {
 		args = append(args, "--tools", "", "--strict-mcp-config")

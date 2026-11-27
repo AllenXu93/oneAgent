@@ -115,3 +115,34 @@ func TestRunRefusedBeforeWorkspaceSideEffects(t *testing.T) {
 		t.Fatal("the refused run registered the workspace")
 	}
 }
+
+func TestAdditionalWorkspaceDirsAndContext(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "repo-a")
+	b := filepath.Join(dir, "repo-b")
+	c := filepath.Join(dir, "repo-c")
+	for _, p := range []string{a, b, c} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stateDir := filepath.Join(dir, "state")
+	registry, err := workspace.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.CreateDirectories("multi", []string{a, b, c}); err != nil {
+		t.Fatal(err)
+	}
+	got := additionalWorkspaceDirs(stateDir, "multi", a)
+	if len(got) != 2 {
+		t.Fatalf("additionalWorkspaceDirs = %v, want 2 dirs", got)
+	}
+	ctxText := appendAdditionalDirsContext("", got)
+	if ctxText == "" || filepath.Base(got[0]) == "" {
+		t.Fatalf("expected non-empty runtime context, got %q", ctxText)
+	}
+	if again := appendAdditionalDirsContext(ctxText, got); again != ctxText {
+		t.Fatalf("appendAdditionalDirsContext should be idempotent, got %q", again)
+	}
+}

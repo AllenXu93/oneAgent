@@ -224,9 +224,15 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 			resolved = base + "-" + effort
 		}
 	}
+	promptText := req.Prompt
+	// Resumed ACP sessions may keep their opening workspace rules snapshot; prepend
+	// dynamic task-group context to the resumed turn prompt so newly linked peers are visible.
+	if req.Resume != "" && strings.TrimSpace(req.RuntimeContext) != "" {
+		promptText = "<oneagent-task-context>\n" + strings.TrimSpace(req.RuntimeContext) + "\n</oneagent-task-context>\n\n" + req.Prompt
+	}
 	t.mu.Lock()
 	t.state = agyACPState{Session: session, Model: resolved, Key: messageID()}
-	err = t.sendPrompt(rpc, req.Prompt)
+	err = t.sendPrompt(rpc, promptText)
 	t.mu.Unlock()
 	if err == nil {
 		t.sink.NativeID(session)

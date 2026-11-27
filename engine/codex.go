@@ -590,14 +590,11 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 			params["baseInstructions"] = req.SystemPrompt
 		}
 	}
-	instructions := req.WorkspaceRules
-	if !req.NoTools && req.SystemPrompt != "" {
-		if instructions != "" {
-			instructions += "\n\n"
-		}
-		instructions += req.SystemPrompt
+	var sysPrompt string
+	if !req.NoTools {
+		sysPrompt = req.SystemPrompt
 	}
-	if instructions != "" {
+	if instructions := joinInstructions(req.WorkspaceRules, req.RuntimeContext, sysPrompt); instructions != "" {
 		params["developerInstructions"] = instructions
 	}
 	if model != "" {
@@ -659,6 +656,28 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	thread := t.threadID
 	t.mu.Unlock()
 	turnParams := map[string]any{"threadId": thread, "input": codexInput(req.Prompt, req.Images), "cwd": req.CWD, "clientUserMessageId": messageID()}
+	if req.Interactive && !t.compact && !req.NoTools && len(req.AdditionalDirs) > 0 {
+		writableRoots := make([]string, 0, len(req.AdditionalDirs)+1)
+		seen := map[string]bool{}
+		addRoot := func(p string) {
+			p = strings.TrimSpace(p)
+			if p == "" || seen[p] {
+				return
+			}
+			seen[p] = true
+			writableRoots = append(writableRoots, p)
+		}
+		addRoot(req.CWD)
+		for _, dir := range req.AdditionalDirs {
+			addRoot(dir)
+		}
+		if len(writableRoots) > 0 {
+			turnParams["sandboxPolicy"] = map[string]any{
+				"type":          "workspaceWrite",
+				"writableRoots": writableRoots,
+			}
+		}
+	}
 	if req.Effort != "" {
 		turnParams["effort"] = req.Effort
 	} else if req.NoTools {

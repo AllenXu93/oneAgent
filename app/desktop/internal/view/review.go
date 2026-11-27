@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,21 @@ type reviewState struct {
 	busy                 bool
 	overview             store.Ref
 	histories            map[string]*reviewHistory
+	create               *linkedCreateForm
+}
+
+type linkedCreateForm struct {
+	source      model.Session
+	engine      string
+	model       string
+	effort      string
+	machine     string
+	useWorktree bool
+	worktree    string
+	draft       string
+	scope       *handoff.ReviewScope
+	scanning    bool
+	err         string
 }
 
 type reviewCatalog struct {
@@ -104,6 +120,12 @@ func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 		spec.actions = []pickAction{{label: "交接到其他机器…", run: func() { a.scanReview(s, s.Engine) }}}
 	}
 	a.pickChip(c, "composer-cli", "CLI · "+engineLabel(current), "选择此条消息的 CLI", spec, func(id string) {
+		if a.reviews.overview.NativeID != "" {
+			if id != s.Engine {
+				a.openLinkedCreate(s, id, a.draft)
+			}
+			return
+		}
 		if id == s.Engine && (st.key != s.Key || st.machine == s.Machine) {
 			if !st.busy {
 				st.key, st.form, a.sendErr = "", nil, ""
@@ -276,6 +298,312 @@ func (a *App) sendReview(s model.Session) bool {
 func (a *App) startReview(id string) {
 	a.reviewAction(daemon.ReviewAction{Action: "start", ID: id}, func(daemon.ReviewResult) { a.receipt = "接手会话已创建" })
 }
+func (a *App) reviewOverviewHeader(c *ui.Context) {
+	t := c.Theme()
+	ref := a.reviews.overview
+	groups, _ := a.reviewGroups()
+	group := groups[ref]
+	if group == nil || len(group.sessions) == 0 {
+		a.header(c)
+		return
+	}
+	main := group.source
+	if main.Key == "" {
+		main = group.sessions[0]
+	}
+	title := strings.TrimSpace(main.Title)
+	if title == "" {
+		title = "任务总览"
+	}
+	activeCount := 0
+	for _, s := range group.sessions {
+		if s.Active {
+			activeCount++
+		}
+	}
+	ui.Column(c).Padding(22, 32, 16, 32).Gap(10).Children(func() {
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			if main.Engine != "" {
+				engineAvatar(c, main.Engine, 28)
+			}
+			ui.Text(c, title).FontSize(20).FontWeight(700).LetterSpacing(-0.3).
+				SingleLine().Grow(1)
+			if activeCount > 0 {
+				badge(c, fmt.Sprintf("%d 个会话运行中", activeCount), t.Warning, tint(t.Warning, 0.14))
+			} else {
+				badge(c, "已完成", t.TextMuted, tint(t.Text, 0.07))
+			}
+		})
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			if main.CWD != "" {
+				ui.Text(c, main.CWD).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1)
+			}
+			if main.Workspace != "" {
+				ui.Text(c, main.Workspace).FontSize(11.5).TextColor(t.TextMuted)
+			}
+			if main.Machine != "" {
+				ui.Text(c, main.Machine).FontSize(11.5).TextColor(t.TextMuted)
+			}
+			ui.Text(c, fmt.Sprintf("%d 个关联会话", len(group.sessions))).FontSize(11.5).TextColor(t.TextMuted)
+		})
+	})
+}
+
+func reviewRecipientLabel(s model.Session, duplicate bool) string {
+	base := engineLabel(s.Engine)
+	if duplicate {
+		if title := strings.TrimSpace(s.Title); title != "" {
+			runes := []rune(title)
+			if len(runes) > 16 {
+				title = string(runes[:16]) + "…"
+			}
+			return base + " · " + title
+		}
+	}
+	if s.Machine != "" {
+		return base + " · " + s.Machine
+	}
+	return base
+}
+
+func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string) {
+	if source.Key == "" {
+		return
+	}
+	if targetEngine == "" {
+		targetEngine = source.Engine
+	}
+	modelChoice, effortChoice := "", ""
+	if targetEngine == source.Engine {
+		modelChoice, effortChoice = source.Model, source.Effort
+	}
+	form := &linkedCreateForm{
+		source:  source,
+		engine:  targetEngine,
+		model:   modelChoice,
+		effort:  effortChoice,
+		machine: source.Machine,
+		draft:   draft,
+	}
+	a.reviews.create = form
+	if a.reviews.catalogs == nil {
+		a.reviews.catalogs = make(map[string]*reviewCatalog)
+	}
+	if form.machine != "" && a.reviews.catalogs[form.machine] == nil {
+		a.loadReviewCatalog(form.machine)
+	}
+	if source.Workspace == "" && source.WorkspaceID == "" {
+		form.err = "请先将当前目录登记为工作空间，再新建关联会话"
+		return
+	}
+	form.scanning = true
+	a.reviewAction(daemon.ReviewAction{Action: "scan", Key: source.Key, Request: handoff.Request{UseWorkspace: true}}, func(res daemon.ReviewResult) {
+		if a.reviews.create != form {
+			return
+		}
+		form.scanning = false
+		if res.Scope == nil {
+			return
+		}
+		form.scope = res.Scope
+		if form.machine == "" && len(res.Scope.Targets) > 0 {
+			form.machine = res.Scope.Targets[0].Machine
+		}
+		if form.machine != "" && a.reviews.catalogs[form.machine] == nil {
+			a.loadReviewCatalog(form.machine)
+		}
+	})
+}
+
+func (a *App) sourceLastUserTurn(s model.Session) (prompt, turnID string) {
+	var d *model.Detail
+	if s.Key == a.selected && a.detail != nil {
+		d = a.detail
+	} else if h := a.reviews.histories[s.Key]; h != nil && h.detail != nil {
+		d = h.detail
+	} else if cached := a.details[s.Key]; cached != nil {
+		d = cached
+	}
+	if d == nil {
+		return "", ""
+	}
+	for i := len(d.Turns) - 1; i >= 0; i-- {
+		turn := d.Turns[i]
+		for j := len(turn.Blocks) - 1; j >= 0; j-- {
+			b := turn.Blocks[j]
+			if b.Kind == model.BlockUser && strings.TrimSpace(b.Text) != "" {
+				return strings.TrimSpace(b.Text), turn.ID
+			}
+		}
+	}
+	return "", ""
+}
+
+func (a *App) submitLinkedCreate(form *linkedCreateForm) {
+	if form == nil || a.reviews.busy {
+		return
+	}
+	prompt := strings.TrimSpace(form.draft)
+	if prompt == "" {
+		form.err = "输入任务或问题"
+		return
+	}
+	if form.source.Workspace == "" && form.source.WorkspaceID == "" {
+		form.err = "请先将当前目录登记为工作空间，再新建关联会话"
+		return
+	}
+	_, sourceTurnID := a.sourceLastUserTurn(form.source)
+	worktree := ""
+	if form.useWorktree {
+		worktree = strings.TrimSpace(form.worktree)
+		if worktree == "" {
+			worktree = defaultWorktreeName(form.engine)
+		}
+	}
+	req := handoff.Request{
+		UseWorkspace: true,
+		Machine:      form.machine,
+		Engine:       form.engine,
+		Model:        form.model,
+		Effort:       form.effort,
+		Instruction:  prompt,
+		SourceTurnID: sourceTurnID,
+		Worktree:     worktree,
+	}
+	if form.scope != nil {
+		req.SourceRevision = form.scope.SourceRevision
+	}
+	form.err = ""
+	a.reviewAction(daemon.ReviewAction{Action: "publish", Key: form.source.Key, Request: req}, func(res daemon.ReviewResult) {
+		if res.Record == nil {
+			return
+		}
+		if a.reviews.create == form {
+			a.reviews.create = nil
+		}
+		a.startReview(res.Record.ID)
+	})
+}
+
+func (a *App) linkedCreateFormView(c *ui.Context) {
+	form := a.reviews.create
+	if form == nil {
+		return
+	}
+	t := c.Theme()
+	ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).
+		Padding(12, 16).Gap(10).Radius(10).Border(1, t.Border).Background(t.Surface).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "新建关联会话").FontSize(13).FontWeight(650)
+			ui.Spacer(c)
+			if ui.Button(c, "关闭").Padding(2, 8).FontSize(11).Clicked() {
+				a.reviews.create = nil
+			}
+		})
+		sourceLabel := strings.TrimSpace(form.source.Title)
+		if sourceLabel == "" {
+			sourceLabel = engineLabel(form.source.Engine)
+		}
+		ui.Text(c, "来源会话 · "+sourceLabel).FontSize(11).TextColor(t.TextMuted).SingleLine()
+
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			var engineOpts []pickOption
+			for _, id := range engine.IDs() {
+				engineOpts = append(engineOpts, pickOption{label: engineLabel(id), value: id, checked: id == form.engine})
+			}
+			a.pickChip(c, "linked-engine", "CLI · "+engineLabel(form.engine), "选择新会话的 CLI",
+				pickSpec{min: 140, sections: []pickSection{{options: engineOpts}}}, func(id string) {
+					if id == form.engine {
+						return
+					}
+					form.engine = id
+					if id == form.source.Engine {
+						form.model, form.effort = form.source.Model, form.source.Effort
+					} else {
+						form.model, form.effort = "", ""
+					}
+				})
+
+			if catalog := a.reviews.catalogs[form.machine]; catalog != nil && !catalog.loading && catalog.err == nil {
+				for _, info := range catalog.engines {
+					if info.ID == form.engine {
+						if len(info.Models) > 0 {
+							a.startModelChip(c, "linked-model", info, &form.model)
+						}
+						a.startEffortChip(c, "linked-effort", info.Efforts, &form.effort)
+						break
+					}
+				}
+			}
+
+			if form.scope != nil {
+				var machines []string
+				for _, m := range form.scope.Targets {
+					if !slices.Contains(machines, m.Machine) {
+						machines = append(machines, m.Machine)
+					}
+				}
+				if len(machines) > 1 {
+					var mOpts []pickOption
+					for _, machine := range machines {
+						mOpts = append(mOpts, pickOption{label: machine, value: machine, checked: machine == form.machine})
+					}
+					a.pickChip(c, "linked-machine", form.machine, "选择目标机器",
+						pickSpec{min: 100, max: 200, sections: []pickSection{{options: mOpts}}}, func(machine string) {
+							if machine == form.machine {
+								return
+							}
+							form.machine, form.model, form.effort = machine, "", ""
+							if a.reviews.catalogs[machine] == nil {
+								a.loadReviewCatalog(machine)
+							}
+						})
+				}
+			}
+		})
+
+		if (form.scope != nil && form.scope.SourceRevision != nil) || (!form.source.Remote && isGitRepositoryDir(form.source.CWD)) {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				dirModeLabel := "共用工作区目录"
+				if form.useWorktree {
+					dirModeLabel = "独立 Worktree"
+				}
+				opts := []pickOption{
+					{label: "共用工作区目录", value: "shared", checked: !form.useWorktree},
+					{label: "新建独立 Worktree", value: "worktree", checked: form.useWorktree},
+				}
+				a.pickChip(c, "linked-dir-mode", dirModeLabel, "选择目录隔离模式",
+					pickSpec{min: 150, sections: []pickSection{{options: opts}}}, func(v string) {
+						form.useWorktree = v == "worktree"
+					})
+				if form.useWorktree {
+					ui.TextInput(c, &form.worktree).Placeholder("分支 / Worktree 名称（留空自动生成）").Grow(1)
+				}
+			})
+		}
+
+		ui.TextInput(c, &form.draft).Placeholder("想让这个关联会话做什么？").FillWidth()
+
+		if form.err != "" {
+			ui.Text(c, form.err).FontSize(11).TextColor(t.Danger).SingleLine().Tooltip(form.err)
+		} else if form.scanning {
+			ui.Text(c, "正在读取工作区…").FontSize(11).TextColor(t.TextMuted)
+		}
+
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, "带入这轮任务").Disabled(a.reviews.busy).Clicked() {
+				if prompt, _ := a.sourceLastUserTurn(form.source); prompt != "" {
+					form.draft = prompt
+				}
+			}
+			ui.Spacer(c)
+			if ui.PrimaryButton(c, "创建并发送").Disabled(a.reviews.busy || strings.TrimSpace(form.draft) == "").Clicked() {
+				a.submitLinkedCreate(form)
+			}
+		})
+	})
+}
+
 func (a *App) reviewOverview(c *ui.Context) {
 	ref := a.reviews.overview
 	groups, _ := a.reviewGroups()
@@ -284,29 +612,52 @@ func (a *App) reviewOverview(c *ui.Context) {
 		ui.Text(c, "任务总览暂不可用")
 		return
 	}
+	counts := map[[2]string]int{}
+	for _, s := range group.sessions {
+		counts[[2]string{s.Engine, s.Machine}]++
+	}
 	var recipients []pickOption
 	receiver := group.sessions[0]
 	for _, s := range group.sessions {
 		selected := s.Key == a.selected
-		recipients = append(recipients, pickOption{label: s.Engine + " · " + s.Machine, value: s.Key, checked: selected})
+		dup := counts[[2]string{s.Engine, s.Machine}] > 1
+		recipients = append(recipients, pickOption{label: reviewRecipientLabel(s, dup), value: s.Key, checked: selected})
 		if selected {
 			receiver = s
 		}
 	}
+	receiverDup := counts[[2]string{receiver.Engine, receiver.Machine}] > 1
+	main := group.source
+	if main.Key == "" {
+		main = group.sessions[0]
+	}
 	ui.Row(c).Padding(8, 14).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "任务总览")
-		a.pickChip(c, "review-recipient", "发给 "+receiver.Engine+" · "+receiver.Machine, "选择消息接收者",
-			pickSpec{min: 140, max: 220, sections: []pickSection{{options: recipients}}}, func(key string) {
+		a.pickChip(c, "review-recipient", "发给 "+reviewRecipientLabel(receiver, receiverDup), "选择消息接收者",
+			pickSpec{min: 140, max: 240, sections: []pickSection{{options: recipients}}}, func(key string) {
 				if key == a.selected {
 					return
 				}
 				histories := a.reviews.histories
+				create := a.reviews.create
 				followEnd, scrollToLast := a.chat.FollowEnd, a.scrollToLast
 				a.openSession(key)
-				a.reviews.overview, a.reviews.histories = ref, histories
+				a.reviews.overview, a.reviews.histories, a.reviews.create = ref, histories, create
 				a.chat.FollowEnd, a.scrollToLast = followEnd, scrollToLast
 			})
+		if ui.PrimaryButton(c, "＋ 新建关联会话").Padding(4, 10).FontSize(11.5).Clicked() {
+			if a.reviews.create != nil {
+				a.reviews.create = nil
+			} else {
+				a.openLinkedCreate(main, main.Engine, "")
+			}
+		}
 	})
+	if a.reviews.create != nil {
+		ui.Column(c).FillWidth().Padding(8, 14).Children(func() {
+			a.linkedCreateFormView(c)
+		})
+	}
 
 	type rowKey struct {
 		session, task string

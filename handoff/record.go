@@ -48,6 +48,8 @@ type Request struct {
 	Base            string    `json:"base"`
 	Paths           []string  `json:"paths"`
 	SourceRevision  *Revision `json:"source_revision,omitempty"`
+	SourceTurnID    string    `json:"source_turn_id,omitempty"`
+	Worktree        string    `json:"worktree,omitempty"`
 	UseWorkspace    bool      `json:"use_workspace,omitempty"`
 }
 type Record struct {
@@ -59,6 +61,8 @@ type Record struct {
 	Request
 	Tree            string `json:"tree"`
 	Subdir          string `json:"subdir,omitempty"`
+	SourceDirIndex  int    `json:"source_dir_index,omitempty"`
+	SourceRemote    string `json:"source_remote,omitempty"`
 	TargetWorkspace string `json:"target_workspace"`
 	DispatchID      string `json:"dispatch_id,omitempty"`
 }
@@ -255,6 +259,8 @@ type CaptureResult struct {
 	Snapshot       Snapshot  `json:"snapshot"`
 	Requirement    string    `json:"requirement,omitempty"`
 	SourceRevision *Revision `json:"source_revision,omitempty"`
+	SourceDirIndex int       `json:"source_dir_index,omitempty"`
+	SourceRemote   string    `json:"source_remote,omitempty"`
 }
 
 type ReviewScope struct {

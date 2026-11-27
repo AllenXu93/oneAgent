@@ -1096,7 +1096,11 @@ func (a *App) main(c *ui.Context) {
 			return
 		}
 		a.configureMarkdown()
-		a.header(c)
+		if a.reviews.overview.NativeID != "" {
+			a.reviewOverviewHeader(c)
+		} else {
+			a.header(c)
+		}
 		ui.Divider(c)
 		a.sessionActions(c)
 		ui.Divider(c)
@@ -1216,6 +1220,7 @@ func (a *App) openSessionRoute(key string) {
 	}
 	a.reviews.overview = store.Ref{}
 	a.reviews.histories = nil
+	a.reviews.create = nil
 	a.slash = slashState{}
 	a.quota = nil
 	if a.filePane != nil && a.filePane.origin.Key != "" {

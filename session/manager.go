@@ -59,6 +59,7 @@ type Options struct {
 	// TurnSpec.Env are merged after it and are not filtered.
 	EnvFilter      func([]string) []string
 	WorkspaceRules func(context.Context, string, string) (string, error)
+	TaskContext    func(ctx context.Context, machine, engine, nativeID, managedID, cwd string) string
 }
 
 // Manager creates, finds and drives managed sessions.
@@ -75,9 +76,11 @@ type Manager struct {
 	// can run git for a worktree, which a list that runs every few seconds
 	// cannot afford per row. resolverKey is the registry it was built from, so
 	// adding, renaming or removing a workspace starts a fresh cache.
-	resolverMu  sync.Mutex
-	resolver    *workspace.Resolver
-	resolverKey string
+	resolverMu    sync.Mutex
+	resolver      *workspace.Resolver
+	resolverKey   string
+	taskContextMu sync.RWMutex
+	taskContext   func(ctx context.Context, machine, engine, nativeID, managedID, cwd string) string
 }
 
 // NewManager prepares the state directory. A config's [bin] table is applied to the
@@ -95,7 +98,24 @@ func NewManager(opts Options) (*Manager, error) {
 	if opts.Config.Bin != nil {
 		engine.SetBinOverrides(opts.Config.Bin)
 	}
-	return &Manager{root: root, opts: opts}, nil
+	return &Manager{root: root, opts: opts, taskContext: opts.TaskContext}, nil
+}
+
+// SetTaskContext installs a dynamic per-turn task-group context provider.
+func (m *Manager) SetTaskContext(fn func(ctx context.Context, machine, engine, nativeID, managedID, cwd string) string) {
+	m.taskContextMu.Lock()
+	m.taskContext = fn
+	m.taskContextMu.Unlock()
+}
+
+func (m *Manager) taskContextFor(ctx context.Context, machine, engineName, nativeID, managedID, cwd string) string {
+	m.taskContextMu.RLock()
+	fn := m.taskContext
+	m.taskContextMu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn(ctx, machine, engineName, nativeID, managedID, cwd))
 }
 
 // Root is the resolved state directory.
@@ -163,6 +183,12 @@ type TurnSpec struct {
 	// CompactPrompt is the instruction a JobCompact runs with, where its CLI
 	// accepts one. A message turn leaves it empty.
 	CompactPrompt string `json:"compact_prompt,omitempty"`
+	// RuntimeContext carries dynamic per-turn harness context (such as task-group
+	// peer session IDs) generated right before a turn runs.
+	RuntimeContext string `json:"runtime_context,omitempty"`
+	// WorkspaceRules overrides the session's cached workspace rules for this turn
+	// when refreshed from the gateway or local cache.
+	WorkspaceRules *string `json:"workspace_rules,omitempty"`
 }
 
 // Steerable reports whether this message can join a turn that is already running.
@@ -268,8 +294,8 @@ func (p RunParams) Validate() error {
 	if p.Workspace != "" && p.CWD != "" {
 		return fail(ErrInvalid, "--cwd cannot be combined with --workspace: the workspace supplies the directory")
 	}
-	if p.Worktree != "" && p.Workspace == "" && p.CreateWorkspace == "" {
-		return fail(ErrInvalid, "--worktree needs --workspace or --create-workspace")
+	if p.Worktree != "" && p.Workspace == "" && p.CreateWorkspace == "" && p.CWD == "" {
+		return fail(ErrInvalid, "--worktree needs --workspace, --create-workspace, or --cwd")
 	}
 	if err = engine.CheckEnv(p.Settings.Env); err != nil {
 		return fail(ErrInvalid, "%v", err)
@@ -414,9 +440,11 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		}
 		rules, err := m.opts.WorkspaceRules(ctx, entry.ID, p.Engine)
 		if err != nil {
-			return Session{}, fmt.Errorf("读取工作区规则: %w", err)
-		}
-		if rules != "" {
+			opening = append(opening, engine.Event{
+				Time: time.Now().UTC(), Turn: 0, Type: engine.TypeNotice,
+				Text: "工作区规则读取失败，已降级继续运行: " + err.Error(),
+			})
+		} else if rules != "" {
 			p.Settings.WorkspaceRules = &rules
 		}
 	}
@@ -426,6 +454,9 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	resumedFrom, forkedFrom, nativeID := p.Resume, "", p.Resume
 	if p.Fork {
 		resumedFrom, forkedFrom, nativeID = "", p.Resume, ""
+	}
+	if p.Turn.RuntimeContext == "" {
+		p.Turn.RuntimeContext = m.taskContextFor(ctx, m.opts.Config.Machine, p.Engine, nativeID, "", dir)
 	}
 	if p.Engine == "codex" && m.opts.Config.Codex.Interactive {
 		p.Settings.Interactive = true
@@ -982,6 +1013,18 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 				return nil
 			}); err != nil {
 				return SendResult{}, err
+			}
+		}
+	}
+	if p.Turn.RuntimeContext == "" {
+		p.Turn.RuntimeContext = m.taskContextFor(ctx, session.Machine, session.Engine, session.NativeID, session.ID, session.CWD)
+	}
+	if p.Turn.WorkspaceRules == nil && session.Workspace != "" && m.opts.WorkspaceRules != nil {
+		if registry, regErr := workspace.Open(m.root); regErr == nil {
+			if entry, getErr := registry.Get(session.Workspace); getErr == nil {
+				if rules, rulesErr := m.opts.WorkspaceRules(ctx, entry.ID, session.Engine); rulesErr == nil {
+					p.Turn.WorkspaceRules = &rules
+				}
 			}
 		}
 	}

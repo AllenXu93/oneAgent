@@ -137,7 +137,7 @@ func TestGitWorkspaceCoversWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(state, "worktrees", "repo", "feature"); worktree != want {
+	if want := filepath.Join(state, "worktrees", shortHash(created.ID), "feature"); worktree != want {
 		t.Fatalf("worktree = %q, want %q", worktree, want)
 	}
 	if info, err := os.Stat(worktree); err != nil || !info.IsDir() {
@@ -348,4 +348,75 @@ func commitFile(t *testing.T, git, dir string) {
 	}
 	runGit(t, git, dir, "add", "README")
 	runGit(t, git, dir, "-c", "user.email=test@example.com", "-c", "user.name=test", "commit", "-m", "init")
+}
+
+func TestWorktreeUsesShortHashSurvivesRenameAndSafeRemove(t *testing.T) {
+	git := requireGit(t)
+	state, repo, wtRoot := t.TempDir(), t.TempDir(), t.TempDir()
+	runGit(t, git, repo, "init")
+	commitFile(t, git, repo)
+
+	registry, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := registry.Create("orig-name", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtPath, err := w.CreateWorktree(wtRoot, "feat-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSub := filepath.Join(wtRoot, shortHash(w.ID), "feat-1")
+	if !samePath(wtPath, wantSub) {
+		t.Fatalf("wtPath = %q, want %q", wtPath, wantSub)
+	}
+
+	// Renaming the workspace keeps reusing the same worktree directory.
+	if err := registry.Rename("orig-name", "renamed-ws"); err != nil {
+		t.Fatal(err)
+	}
+	w2, err := registry.Get("renamed-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reused, err := w2.CreateWorktree(wtRoot, "feat-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(reused, wtPath) {
+		t.Fatalf("reused = %q, want %q", reused, wtPath)
+	}
+
+	// ListWorktrees reports the managed worktree.
+	list, err := ListWorktrees(w2.Path, wtRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundManaged := false
+	for _, info := range list {
+		if samePath(info.Path, wtPath) && info.Managed && !info.Dirty {
+			foundManaged = true
+		}
+	}
+	if !foundManaged {
+		t.Fatalf("expected clean managed worktree in %+v", list)
+	}
+
+	// Dirty worktree is refused by RemoveWorktree(force=false).
+	if err := os.WriteFile(filepath.Join(wtPath, "dirty.txt"), []byte("uncommitted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveWorktree(w2.Path, wtPath, false); err == nil {
+		t.Fatal("expected RemoveWorktree to refuse dirty worktree")
+	}
+
+	// Removing untracked file makes it clean and removable.
+	if err := os.Remove(filepath.Join(wtPath, "dirty.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveWorktree(w2.Path, wtPath, false); err != nil {
+		t.Fatalf("RemoveWorktree clean failed: %v", err)
+	}
 }

@@ -222,6 +222,7 @@ type NewSessionRequest struct {
 	Machine   string // empty or this machine runs it locally; another machine through the gateway
 	Dir       string
 	Workspace string
+	Worktree  string
 	Text      string
 	Images    []string
 	Model     string

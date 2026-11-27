@@ -407,13 +407,20 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	env := engine.MergeEnv(os.Environ(), session.Env, active.Env, map[string]string{
 		SessionIDEnv: session.ID, StateDirEnv: w.root,
 	})
+	additionalDirs := additionalWorkspaceDirs(w.root, session.Workspace, session.CWD)
+	runtimeCtx := appendAdditionalDirsContext(active.RuntimeContext, additionalDirs)
 	req := session.SessionSettings.request(engine.Request{
 		Bin: session.Binary, CWD: session.CWD,
 		Resume: session.NativeID, Prompt: active.Prompt, Images: active.Images, Env: env, Dir: dir, Name: session.Name,
+		RuntimeContext: runtimeCtx,
+		AdditionalDirs: additionalDirs,
 		// Managed turns always ask for deltas; the worker publishes them to
 		// followers and never writes them into the transcript.
 		Deltas: true,
 	})
+	if active.WorkspaceRules != nil {
+		req.WorkspaceRules = *active.WorkspaceRules
+	}
 	// A job queued before jobs had a kind still says so with its prompt.
 	compact := active.Kind == JobCompact || active.Prompt == compactJob
 	switch {
