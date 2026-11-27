@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,32 @@ func startCollectorWatch(t *testing.T, d *daemon) context.Context {
 	case <-ctx.Done():
 		t.Fatal("initial collection did not finish")
 		return ctx
+	}
+}
+
+func TestCollectorWatchAvoidsHomeAncestorOnMac(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("kqueue watches the children of registered directories on macOS")
+	}
+	home := filepath.Join(t.TempDir(), "home")
+	sessions := filepath.Join(home, "sessions")
+	if err := os.MkdirAll(sessions, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	watch, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = watch.Close() })
+	collector := &collectorWatch{file: watch}
+	for _, path := range []string{home, filepath.Dir(home), filepath.Join(home, "missing", "sessions"), sessions} {
+		if err := collector.addAncestor(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := watch.WatchList(); !slices.Equal(got, []string{sessions}) {
+		t.Fatalf("watch paths = %v, want only %s", got, sessions)
 	}
 }
 
