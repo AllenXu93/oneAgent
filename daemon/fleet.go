@@ -280,10 +280,17 @@ type FleetAttach struct {
 // cross-machine identity, shared by the same workspace's directories elsewhere.
 // GroupID is the server workspace it belongs to, when a gateway is reachable.
 type FleetWorkspace struct {
-	ID      string `json:"id,omitempty"`
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	GroupID string `json:"group_id,omitempty"`
+	ID      string   `json:"id,omitempty"`
+	Name    string   `json:"name"`
+	Path    string   `json:"path"`
+	Paths   []string `json:"paths,omitempty"`
+	GroupID string   `json:"group_id,omitempty"`
+}
+
+type FleetWorkspaceDirectories struct {
+	Name   string   `json:"name"`
+	Paths  []string `json:"paths"`
+	Create bool     `json:"create,omitempty"`
 }
 
 func newFleet(cfg config.Config, cfgPath string, manager *session.Manager, db *local.Store, conversations *Conversations) *Fleet {
@@ -397,7 +404,7 @@ func (f *Fleet) invalidateLocalRows() {
 }
 
 func (f *Fleet) buildLocalRows(ctx context.Context) ([]store.Session, error) {
-	opts := session.ListOptions{SkipWorkspaceResolution: true}
+	opts := session.ListOptions{}
 	rows, _, err := f.manager.ListMerged(ctx, f.db, opts)
 	if err != nil {
 		return nil, fmt.Errorf("列出本机 session: %w", err)
@@ -410,7 +417,6 @@ func (f *Fleet) buildLocalRows(ctx context.Context) ([]store.Session, error) {
 		return nil, fmt.Errorf("列出已归档 session: %w", err)
 	}
 	rows = append(rows, archived...)
-	f.nameWorkspaces(rows)
 	f.correctActivity(ctx, rows)
 	f.followNativeAfterFailure(ctx, rows)
 	f.applyGatewayReadMarks(rows)
@@ -429,7 +435,7 @@ func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[string]store.Work
 		item := FleetRow{Key: key, Session: row}
 		if group, ok := groups[row.WorkspaceID]; ok {
 			item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
-		} else if member, ok := workspaceUnder(paths[row.Machine], row.CWD); ok {
+		} else if member, ok := workspaceUnder(paths[row.Machine], row.CWD); ok && row.Machine != f.cfg.Machine {
 			// A row uploaded before its machine reported its registry names no
 			// workspace. The server knows which directory on that machine is one,
 			// so the row still groups instead of falling into a directory.
@@ -1782,6 +1788,9 @@ func (f *Fleet) Workspaces(context.Context) ([]FleetWorkspace, error) {
 	out := make([]FleetWorkspace, 0, len(list))
 	for _, w := range list {
 		item := FleetWorkspace{ID: w.ID, Name: w.Name, Path: w.Path}
+		for _, dir := range w.Directories() {
+			item.Paths = append(item.Paths, dir.Path)
+		}
 		if group, ok := groups[w.ID]; ok {
 			item.GroupID = group.ID
 		}
@@ -1834,6 +1843,23 @@ func (f *Fleet) CreateWorkspace(_ context.Context, name, path string) error {
 	return nil
 }
 
+func (f *Fleet) SaveWorkspaceDirectories(_ context.Context, req FleetWorkspaceDirectories) error {
+	registry, err := workspace.Open(f.manager.Root())
+	if err != nil {
+		return err
+	}
+	if req.Create {
+		_, err = registry.CreateDirectories(req.Name, req.Paths)
+	} else {
+		err = registry.SetDirectories(req.Name, req.Paths)
+	}
+	if err != nil {
+		return err
+	}
+	f.reportMachine()
+	return nil
+}
+
 func (f *Fleet) RenameWorkspace(_ context.Context, oldName, newName string) error {
 	registry, err := workspace.Open(f.manager.Root())
 	if err != nil {
@@ -1862,6 +1888,8 @@ func (f *Fleet) RemoveWorkspace(_ context.Context, name string) error {
 // upload pass picks up the marked machine report, so a workspace created in the
 // window can be merged right away.
 func (f *Fleet) reportMachine() {
+	f.invalidateLocalRows()
+	f.bus.PublishList()
 	if f.refresh == nil {
 		return
 	}
@@ -1891,36 +1919,6 @@ func (f *Fleet) remoteUnavailable(action string) error {
 		return fmt.Errorf("无法%s: 远程模式已关闭", action)
 	}
 	return fmt.Errorf("无法%s: 未配置网关", action)
-}
-
-func (f *Fleet) nameWorkspaces(rows []store.Session) {
-	registry, err := workspace.Open(f.manager.Root())
-	if err != nil {
-		return
-	}
-	list := registry.List()
-	for i := range rows {
-		row := &rows[i]
-		var best workspace.Workspace
-		for _, w := range list {
-			if row.Workspace != "" {
-				if row.Workspace == w.Name {
-					best = w
-					break
-				}
-				continue
-			}
-			if len(w.Path) > len(best.Path) && store.UnderDir(row.CWD, w.Path) {
-				best = w
-			}
-		}
-		if row.Workspace == "" {
-			row.Workspace = best.Name
-		}
-		if row.WorkspaceID == "" {
-			row.WorkspaceID = best.ID
-		}
-	}
 }
 
 func (f *Fleet) correctActivity(ctx context.Context, rows []store.Session) {

@@ -140,6 +140,9 @@ func printWorkspace(w workspace.Workspace, opts *options, stdout io.Writer) erro
 	fmt.Fprintf(table, "id\t%s\n", w.ID)
 	fmt.Fprintf(table, "kind\t%s\n", w.Kind)
 	fmt.Fprintf(table, "path\t%s\n", w.Path)
+	for _, directory := range w.AdditionalDirectories {
+		fmt.Fprintf(table, "directory\t%s\n", directory.Path)
+	}
 	if w.Repo != "" && w.Repo != w.Path {
 		fmt.Fprintf(table, "repo\t%s\n", w.Repo)
 	}

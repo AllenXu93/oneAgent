@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -749,6 +751,69 @@ func TestRowsWithoutWorkspaceArePlacedByTheirMachinesDirectory(t *testing.T) {
 	}
 	if out[2].WorkspaceGroupID != "" || out[2].Session.WorkspaceID != "" {
 		t.Fatalf("an unrelated directory was placed: %+v", out[2].Session)
+	}
+}
+
+func TestWorkspaceDirectoryEditsRegroupExistingSessions(t *testing.T) {
+	f, db := newTestFleet(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d := daemon{sessions: f.manager, log: io.Discard}
+	ready := make(chan struct{})
+	close(ready)
+	stop, err := d.serveConversations(ctx, f.conversations, f, ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	client, err := ConnectConversations(ctx, Options{StateDir: f.manager.Root(), Config: f.cfg}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	first, second, third := t.TempDir(), t.TempDir(), t.TempDir()
+	for id, dir := range map[string]string{"first": first, "second": second, "third": third} {
+		if err := db.Commit(ctx, local.Key{Engine: "codex", NativeID: id}, local.Step{
+			Path: id + ".jsonl", Complete: true, Meta: engine.SessionMeta{CWD: dir},
+			Workspace: "stale", WorkspaceID: "name:stale",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkGroups := func(want map[string]string) {
+		t.Helper()
+		rows, err := f.localRows(ctx)
+		if err != nil || len(rows) != len(want) {
+			t.Fatalf("local rows = %+v, %v", rows, err)
+		}
+		for _, row := range rows {
+			if row.Workspace != want[row.NativeID] {
+				t.Fatalf("%s workspace = %q, want %q", row.NativeID, row.Workspace, want[row.NativeID])
+			}
+		}
+	}
+	req := FleetWorkspaceDirectories{Name: "project", Paths: []string{first, second}, Create: true}
+	if err := client.SaveWorkspaceDirectories(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	checkGroups(map[string]string{"first": "project", "second": "project", "third": ""})
+	req.Create, req.Paths = false, []string{second, third}
+	if err := client.SaveWorkspaceDirectories(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	checkGroups(map[string]string{"first": "", "second": "project", "third": "project"})
+	registered, err := client.Workspaces(ctx)
+	if err != nil || len(registered) != 1 || len(registered[0].Paths) != 2 {
+		t.Fatalf("registered workspaces = %+v, %v", registered, err)
+	}
+	for i, path := range req.Paths {
+		req.Paths[i], err = filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := registered[0]; !slices.Equal(got.Paths, req.Paths) || got.Path != req.Paths[0] {
+		t.Fatalf("workspace = %+v, want directories %v", got, req.Paths)
 	}
 }
 

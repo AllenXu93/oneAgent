@@ -50,6 +50,7 @@ type daemonAPI interface {
 	AttachInfo(ctx context.Context, key string) (daemon.FleetAttach, error)
 	Workspaces(ctx context.Context) ([]daemon.FleetWorkspace, error)
 	CreateWorkspace(ctx context.Context, name, path string) error
+	SaveWorkspaceDirectories(ctx context.Context, req daemon.FleetWorkspaceDirectories) error
 	RenameWorkspace(ctx context.Context, oldName, newName string) error
 	RemoveWorkspace(ctx context.Context, name string) error
 	WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error)
@@ -714,7 +715,7 @@ func (s *Sessions) Workspaces(ctx context.Context) ([]Workspace, error) {
 	}
 	out := make([]Workspace, 0, len(list))
 	for _, w := range list {
-		out = append(out, Workspace{ID: w.ID, Name: w.Name, Path: w.Path, GroupID: w.GroupID})
+		out = append(out, Workspace{ID: w.ID, Name: w.Name, Path: w.Path, Paths: w.Paths, GroupID: w.GroupID})
 	}
 	return out, nil
 }
@@ -744,6 +745,10 @@ func (s *Sessions) SetRemoteSettings(ctx context.Context, p RemoteSettingsChange
 // CreateWorkspace registers path under name.
 func (s *Sessions) CreateWorkspace(ctx context.Context, name, path string) error {
 	return s.conversations.CreateWorkspace(ctx, name, path)
+}
+
+func (s *Sessions) SaveWorkspaceDirectories(ctx context.Context, req daemon.FleetWorkspaceDirectories) error {
+	return s.conversations.SaveWorkspaceDirectories(ctx, req)
 }
 
 // RenameWorkspace changes a registered workspace's name.

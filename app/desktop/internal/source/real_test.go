@@ -277,6 +277,9 @@ func (f *fakeDaemon) Workspaces(context.Context) ([]daemon.FleetWorkspace, error
 }
 
 func (f *fakeDaemon) CreateWorkspace(context.Context, string, string) error { return f.err }
+func (f *fakeDaemon) SaveWorkspaceDirectories(context.Context, daemon.FleetWorkspaceDirectories) error {
+	return f.err
+}
 func (f *fakeDaemon) RenameWorkspace(context.Context, string, string) error { return f.err }
 func (f *fakeDaemon) RemoveWorkspace(context.Context, string) error         { return f.err }
 func (f *fakeDaemon) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, error) {

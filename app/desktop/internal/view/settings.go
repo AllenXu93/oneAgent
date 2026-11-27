@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/egoist/mygo"
@@ -25,12 +27,15 @@ type settingsState struct {
 	reloadPending bool
 	err           string
 
-	workspaces []source.Workspace
-	wsName     string
-	wsPath     string
-	wsErr      string
-	rename     string
-	renameText string
+	workspaces  []source.Workspace
+	wsName      string
+	wsPaths     []string
+	wsErr       string
+	wsSaving    bool
+	rename      string
+	renameText  string
+	wsEdit      string
+	wsEditPaths []string
 
 	// groups are the server's workspaces, each with its own ID and the machine
 	// workspaces merged into it. groupSel holds the ones chosen for a merge.
@@ -511,9 +516,25 @@ func (a *App) settingsGeneral(c *ui.Context) {
 func (a *App) settingsWorkspaces(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
-	ui.Text(c, "一个工作空间可以对应多台机器上的目录。有相同 workspace 的会话会在「工作空间」和「关注」里聚在一起。").
+	ui.Text(c, "一个工作空间可以关联多个目录。首个目录用于从工作空间开始新对话。").
 		FontSize(11.5).TextColor(t.TextMuted)
 	for _, w := range s.workspaces {
+		if s.wsEdit == w.Name {
+			ui.Column(c).FillWidth().Gap(8).Padding(10, 12).Radius(8).
+				Background(tint(t.Text, 0.03)).Children(func() {
+				ui.Text(c, w.Name).FontSize(12.5).FontWeight(600)
+				a.workspaceDirectoryInputs(c, s, &s.wsEditPaths)
+				ui.Row(c).Gap(8).Children(func() {
+					if ui.PrimaryButton(c, "保存目录").Disabled(s.wsSaving).Clicked() {
+						a.saveWorkspaceDirectories(s, false)
+					}
+					if ui.Button(c, "取消").Disabled(s.wsSaving).Clicked() {
+						s.wsEdit, s.wsEditPaths, s.wsErr = "", nil, ""
+					}
+				})
+			})
+			continue
+		}
 		w := w
 		row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
 			Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03))
@@ -535,9 +556,15 @@ func (a *App) settingsWorkspaces(c *ui.Context) {
 					name = w.ID
 				}
 				ui.Text(c, name).FontSize(12.5).FontWeight(600).SingleLine()
-				ui.Text(c, shortPath(w.Path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
-					Tooltip(w.Path)
+				for _, path := range w.Directories() {
+					ui.Text(c, shortPath(path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
+						Tooltip(path)
+				}
 			})
+			if ui.Button(c, "编辑目录").Disabled(s.wsSaving).Clicked() {
+				s.wsEdit, s.wsEditPaths = w.Name, slices.Clone(w.Directories())
+				s.rename, s.wsErr = "", ""
+			}
 			if ui.Button(c, "重命名").Clicked() {
 				s.rename, s.renameText = w.Name, w.Name
 			}
@@ -553,16 +580,11 @@ func (a *App) settingsWorkspaces(c *ui.Context) {
 
 	ui.Divider(c)
 	ui.Text(c, "新建工作空间").FontSize(12.5).FontWeight(600)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c, &s.wsName).Placeholder("名称").Width(180)
-		ui.TextInput(c, &s.wsPath).Placeholder("目录").Grow(1)
-		if ui.Button(c, "选择目录…").Clicked() {
-			a.pickSettingsWorkspaceDir()
-		}
-		if ui.PrimaryButton(c, "创建").Clicked() {
-			a.createSettingsWorkspace()
-		}
-	})
+	ui.TextInput(c, &s.wsName).Placeholder("名称").Width(180).Disabled(s.wsSaving)
+	a.workspaceDirectoryInputs(c, s, &s.wsPaths)
+	if ui.PrimaryButton(c, "创建").Disabled(s.wsSaving).Clicked() {
+		a.saveWorkspaceDirectories(s, true)
+	}
 	if s.wsErr != "" {
 		ui.Text(c, s.wsErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.wsErr)
 	}
@@ -759,28 +781,62 @@ func (a *App) mergeSelectedWorkspaces() {
 	}()
 }
 
-// pickSettingsWorkspaceDir opens the system's directory picker, off the
-// window's thread because the dialog blocks.
-func (a *App) pickSettingsWorkspaceDir() {
-	s := a.settings
-	if s == nil {
-		return
+func (a *App) workspaceDirectoryInputs(c *ui.Context, s *settingsState, paths *[]string) {
+	list := *paths
+	if len(list) == 0 {
+		list = []string{""}
+		*paths = list
 	}
+	remove := -1
+	for i := range list {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			label := "目录"
+			if i == 0 {
+				label = "默认目录"
+			}
+			ui.Text(c, label).FontSize(10.5).Width(56)
+			ui.TextInput(c, &list[i]).Placeholder("/路径").Grow(1).Disabled(s.wsSaving)
+			if ui.Button(c, "移除").Disabled(s.wsSaving || len(list) == 1).Clicked() {
+				remove = i
+			}
+		})
+	}
+	if remove >= 0 {
+		*paths = slices.Delete(list, remove, remove+1)
+	}
+	ui.Row(c).Gap(8).Children(func() {
+		if ui.Button(c, "添加目录").Disabled(s.wsSaving).Clicked() {
+			*paths = append(list, "")
+		}
+		if ui.Button(c, "选择目录…").Disabled(s.wsSaving).Clicked() {
+			a.pickSettingsWorkspaceDirs(s, paths)
+		}
+	})
+}
+
+func (a *App) pickSettingsWorkspaceDirs(s *settingsState, target *[]string) {
+	editing := s.wsEdit
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    a.win,
-			Title:     "选择 workspace 目录",
+			Title:     "选择工作空间目录",
 			Directory: true,
+			Multiple:  true,
 		})
 		if err != nil || len(paths) == 0 {
 			return
 		}
 		a.onMain(func() {
-			if a.settings != s {
+			if a.settings != s || s.wsSaving || target == &s.wsEditPaths && s.wsEdit != editing {
 				return
 			}
-			s.wsPath = paths[0]
-			if strings.TrimSpace(s.wsName) == "" {
+			*target = slices.DeleteFunc(*target, func(path string) bool { return strings.TrimSpace(path) == "" })
+			for _, path := range paths {
+				if !slices.Contains(*target, path) {
+					*target = append(*target, path)
+				}
+			}
+			if target == &s.wsPaths && strings.TrimSpace(s.wsName) == "" {
 				s.wsName = baseName(paths[0])
 			}
 			if a.win != nil {
@@ -798,32 +854,48 @@ func baseName(path string) string {
 	return path
 }
 
-func (a *App) createSettingsWorkspace() {
-	s := a.settings
-	if s == nil {
-		return
+func (a *App) saveWorkspaceDirectories(s *settingsState, create bool) {
+	name, paths := s.wsEdit, s.wsEditPaths
+	if create {
+		name, paths = strings.TrimSpace(s.wsName), s.wsPaths
 	}
-	name, path := strings.TrimSpace(s.wsName), strings.TrimSpace(s.wsPath)
-	switch {
-	case name == "":
+	if name == "" {
 		s.wsErr = "名称不能为空"
 		return
-	case path == "":
-		s.wsErr = "请选择目录"
+	}
+	paths = slices.Clone(paths)
+	for i := range paths {
+		paths[i] = strings.TrimSpace(paths[i])
+	}
+	paths = slices.DeleteFunc(paths, func(path string) bool { return path == "" })
+	if len(paths) == 0 {
+		s.wsErr = "请添加至少一个目录"
 		return
 	}
-	s.wsErr = ""
+	s.wsSaving, s.wsErr = true, ""
+	a.watching.Add(1)
 	go func() {
-		err := a.src.CreateWorkspace(context.Background(), name, path)
+		defer a.watching.Done()
+		err := a.src.SaveWorkspaceDirectories(context.Background(), daemon.FleetWorkspaceDirectories{
+			Name: name, Paths: paths, Create: create,
+		})
 		a.onMain(func() {
+			s.wsSaving = false
+			if err == nil {
+				a.reloadWorkspaces()
+				a.reloadList()
+			}
 			if a.settings != s {
 				return
 			}
 			if err != nil {
-				s.wsErr = "创建失败: " + err.Error()
+				s.wsErr = "保存工作空间目录失败: " + err.Error()
 			} else {
-				s.wsName, s.wsPath = "", ""
-				a.reloadWorkspaces()
+				if create {
+					s.wsName, s.wsPaths = "", nil
+				} else {
+					s.wsEdit, s.wsEditPaths = "", nil
+				}
 				a.reloadSettings()
 			}
 			if a.win != nil {

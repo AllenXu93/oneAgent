@@ -88,6 +88,7 @@ type Source interface {
 	Workspaces(ctx context.Context) ([]Workspace, error)
 	// CreateWorkspace registers path as a named workspace.
 	CreateWorkspace(ctx context.Context, name, path string) error
+	SaveWorkspaceDirectories(ctx context.Context, req daemon.FleetWorkspaceDirectories) error
 	// RenameWorkspace changes a workspace's name.
 	RenameWorkspace(ctx context.Context, oldName, newName string) error
 	// RemoveWorkspace unregisters a workspace; its sessions stay.
@@ -131,7 +132,15 @@ type Workspace struct {
 	ID      string
 	Name    string
 	Path    string
+	Paths   []string
 	GroupID string
+}
+
+func (w Workspace) Directories() []string {
+	if len(w.Paths) > 0 {
+		return w.Paths
+	}
+	return []string{w.Path}
 }
 
 // WorkspaceGroup is a server-side workspace: its own ID, and the machine
@@ -280,6 +289,9 @@ func (f failed) Workspaces(context.Context) ([]Workspace, error) {
 	return nil, f.err
 }
 func (f failed) CreateWorkspace(context.Context, string, string) error { return f.err }
+func (f failed) SaveWorkspaceDirectories(context.Context, daemon.FleetWorkspaceDirectories) error {
+	return f.err
+}
 func (f failed) RenameWorkspace(context.Context, string, string) error { return f.err }
 func (f failed) RemoveWorkspace(context.Context, string) error         { return f.err }
 func (f failed) WorkspaceGroups(context.Context) ([]WorkspaceGroup, error) {

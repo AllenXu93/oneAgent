@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -150,6 +151,54 @@ func TestGitWorkspaceCoversWorktrees(t *testing.T) {
 	}
 }
 
+func TestEditWorkspaceDirectoriesKeepsItsIdentity(t *testing.T) {
+	state, first, second, third := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	registry, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := registry.Create("project", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromAnotherWindow, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fromAnotherWindow.Create("other", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = registry.SetDirectories("project", []string{second, third}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.Get("project")
+	if err != nil || got.ID != legacy.ID || got.Created != legacy.Created || got.Path != realPath(t, second) {
+		t.Fatalf("updated workspace = %+v, %v", got, err)
+	}
+	want := []Directory{{Path: realPath(t, second)}, {Path: realPath(t, third)}}
+	if !slices.Equal(got.Directories(), want) {
+		t.Fatalf("saved directories = %+v, want %+v", got.Directories(), want)
+	}
+	other, err := reopened.Get("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.SetDirectories("project", []string{first, other.Path}); err == nil {
+		t.Fatal("another workspace's directory was accepted")
+	}
+	if err = reopened.SetDirectories("project", []string{second, second}); err == nil {
+		t.Fatal("duplicate directories were accepted")
+	}
+	if reopened.Resolve(first) != "" || reopened.Resolve(second) != "project" || reopened.Resolve(third) != "project" {
+		t.Fatal("directory membership changed after an invalid edit")
+	}
+}
+
 func TestWorkspaceIDIsTheRepositoryRemote(t *testing.T) {
 	git := requireGit(t)
 	state, repo := t.TempDir(), t.TempDir()
@@ -243,8 +292,8 @@ func TestOpenGivesVersionOneEntriesAnID(t *testing.T) {
 	if err = json.Unmarshal(saved, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != Version {
-		t.Fatalf("saved version = %d, want %d", got.Version, Version)
+	if got.Version != 2 {
+		t.Fatalf("saved version = %d, want 2 for single-directory entries", got.Version)
 	}
 }
 

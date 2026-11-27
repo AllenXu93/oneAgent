@@ -300,8 +300,10 @@ func (a *App) workspaceAt(path string) string {
 	}
 	clean := filepath.Clean(path)
 	for _, w := range a.workspaces {
-		if filepath.Clean(w.Path) == clean {
-			return w.Name
+		for _, directory := range w.Directories() {
+			if directory != "" && filepath.Clean(directory) == clean {
+				return w.Name
+			}
 		}
 	}
 	return ""

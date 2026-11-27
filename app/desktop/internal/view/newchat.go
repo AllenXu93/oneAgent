@@ -264,15 +264,16 @@ func (a *App) syncNewChat(nc *newChatState) {
 		nc.Workspace, nc.workspacePath = noWorkspace, ""
 		return
 	}
-	// A workspace sets the directory; editing the directory afterwards lets
-	// the workspace go, because the manager would otherwise run in the
-	// workspace and ignore the typed path.
-	if nc.workspacePath != "" && filepath.Clean(nc.Dir) != filepath.Clean(nc.workspacePath) {
-		nc.Workspace, nc.workspacePath = noWorkspace, ""
-	}
 	if ws := strings.TrimSpace(nc.Workspace); ws != "" && ws != noWorkspace {
-		if path, ok := a.workspacePath(ws); ok {
+		switch path, ok := a.workspacePath(ws); {
+		case !ok:
+			nc.Workspace, nc.workspacePath = noWorkspace, ""
+		case nc.workspacePath == "":
 			nc.Dir, nc.workspacePath = path, path
+		case a.workspaceAt(nc.Dir) == ws:
+			nc.workspacePath = nc.Dir
+		default:
+			nc.Workspace, nc.workspacePath = noWorkspace, ""
 		}
 	}
 }
@@ -714,8 +715,10 @@ func (a *App) directoryOptions() []string {
 		set[filepath.Clean(s.CWD)] = true
 	}
 	for _, w := range a.workspaces {
-		if w.Path != "" {
-			set[filepath.Clean(w.Path)] = true
+		for _, path := range w.Directories() {
+			if path != "" {
+				set[filepath.Clean(path)] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(set))
@@ -799,18 +802,15 @@ func (a *App) createSession() bool {
 	prompt := attachmentPrompt(text, images, files)
 	dir := strings.TrimSpace(nc.Dir)
 	ws := strings.TrimSpace(nc.Workspace)
-	if ws == noWorkspace || ws == "" {
+	if primary, ok := a.workspacePath(ws); ok && (dir == "" || filepath.Clean(primary) == filepath.Clean(dir)) {
+		dir = ""
+	} else {
+		// An explicit secondary directory must reach the manager as CWD.
 		ws = ""
-	} else if _, ok := a.workspacePath(ws); !ok {
-		ws = "" // typed text that is not a registered workspace
 	}
 	if dir == "" && ws == "" {
 		nc.Err = "选择目录或 workspace"
 		return false
-	}
-	// The workspace supplies the directory; the manager refuses both together.
-	if ws != "" {
-		dir = ""
 	}
 	req := source.NewSessionRequest{
 		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Text: prompt,

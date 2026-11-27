@@ -13,6 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
@@ -39,9 +40,10 @@ type fakeSource struct {
 	theme         string
 	groups        []source.WorkspaceGroup
 	mergedIDs     []string
-	notifications *bool
-	usageRows     []model.UsageRow
-	listCalls     int
+	notifications  *bool
+	usageRows      []model.UsageRow
+	listCalls      int
+	workspaceSaves chan daemon.FleetWorkspaceDirectories
 }
 
 func (f *fakeSource) NotificationsEnabled() bool {
@@ -375,6 +377,12 @@ func (f *fakeSource) Workspaces(context.Context) ([]source.Workspace, error) {
 	return nil, nil
 }
 func (f *fakeSource) CreateWorkspace(context.Context, string, string) error { return nil }
+func (f *fakeSource) SaveWorkspaceDirectories(_ context.Context, req daemon.FleetWorkspaceDirectories) error {
+	if f.workspaceSaves != nil {
+		f.workspaceSaves <- req
+	}
+	return nil
+}
 func (f *fakeSource) RenameWorkspace(context.Context, string, string) error { return nil }
 func (f *fakeSource) RemoveWorkspace(context.Context, string) error         { return nil }
 func (f *fakeSource) WorkspaceGroups(context.Context) ([]source.WorkspaceGroup, error) {
@@ -2123,4 +2131,71 @@ func TestSetSessionsForgetsClosedTurns(t *testing.T) {
 	if _, ok := app.liveTurns["kept"]; !ok {
 		t.Fatal("a session still in the list lost its live turn")
 	}
+}
+
+func TestNewChatUsesTheChosenWorkspaceDirectory(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.workspaces = []source.Workspace{{
+		Name: "oneAgent", Path: "/repo/oneAgent", Paths: []string{"/repo/oneAgent", "/other/checkout"},
+	}}
+	app.openNewChat("/other/checkout")
+	app.watching.Wait()
+	nc := app.newChat
+	if nc.Workspace != "oneAgent" || nc.Dir != "/other/checkout" || !contains(app.directoryOptions(), nc.Dir) {
+		t.Fatalf("new chat = %+v", nc)
+	}
+	nc.Draft = "Start in the other checkout"
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	app.watching.Wait()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.newReqs) != 1 || fs.newReqs[0].Dir != "/other/checkout" || fs.newReqs[0].Workspace != "" {
+		t.Fatalf("new session requests = %+v", fs.newReqs)
+	}
+}
+
+func TestSettingsEditsWorkspaceDirectories(t *testing.T) {
+	f := newFakeSource(t)
+	f.workspaceSaves = make(chan daemon.FleetWorkspaceDirectories)
+	app := New(f)
+	app.settings = &settingsState{
+		tab:        1,
+		workspaces: []source.Workspace{{Name: "oneAgent", Path: "/repo/oneAgent"}},
+		agents:     map[string][]source.EngineInfo{},
+		agentErrs:  map[string]string{},
+	}
+	window := ui.NewTester(app.View, 1200, 900)
+	window.Frame()
+	if err := window.Click("编辑目录"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if got := app.settings.wsEditPaths; !slices.Equal(got, []string{"/repo/oneAgent"}) {
+		t.Fatalf("opened editor with %v", got)
+	}
+	if err := window.Click("添加目录"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if len(app.settings.wsEditPaths) != 2 {
+		t.Fatal("a second directory field was not added")
+	}
+	app.settings.wsEditPaths[0] = "/new/oneAgent"
+	app.settings.wsEditPaths[1] = "/other/checkout"
+	window.Frame()
+	if err := window.Click("保存目录"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case req := <-f.workspaceSaves:
+		if req.Name != "oneAgent" || req.Create || !slices.Equal(req.Paths, []string{"/new/oneAgent", "/other/checkout"}) {
+			t.Fatalf("saved workspace directories = %+v", req)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("saving did not reach the source")
+	}
+	app.watching.Wait()
 }

@@ -363,6 +363,13 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, struct{}{}, fleetService.RenameWorkspace(ctx, p.Old, p.New))
 	})
+	serveFleet("POST /fleet/workspace/directories", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p FleetWorkspaceDirectories
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.SaveWorkspaceDirectories(ctx, p))
+	})
 	serveFleet("POST /fleet/workspace/remove", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Name string `json:"name"`
@@ -924,6 +931,10 @@ func (c *ConversationClient) CreateWorkspace(ctx context.Context, name, path str
 		Name string `json:"name"`
 		Path string `json:"path"`
 	}{name, path}, &struct{}{})
+}
+
+func (c *ConversationClient) SaveWorkspaceDirectories(ctx context.Context, req FleetWorkspaceDirectories) error {
+	return c.post(ctx, "/fleet/workspace/directories", req, &struct{}{})
 }
 
 func (c *ConversationClient) RenameWorkspace(ctx context.Context, oldName, newName string) error {

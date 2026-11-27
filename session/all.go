@@ -75,19 +75,23 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 	}
 	if !opts.SkipWorkspaceResolution {
 		resolver := m.resolverFor(registry)
-		cwds := make([]string, 0, len(rows))
-		for i := range rows {
-			if rows[i].Workspace == "" {
-				cwds = append(cwds, rows[i].CWD)
+		type membership struct{ name, id string }
+		byDir := make(map[string]membership)
+		var cwds []string
+		for _, row := range rows {
+			if _, ok := byDir[row.CWD]; row.CWD != "" && !ok {
+				byDir[row.CWD] = membership{}
+				cwds = append(cwds, row.CWD)
 			}
 		}
 		resolver.Prewarm(ctx, cwds)
+		for _, dir := range cwds {
+			name := resolver.Name(dir)
+			byDir[dir] = membership{name, registry.ID(name)}
+		}
 		for i := range rows {
-			if rows[i].Workspace == "" {
-				rows[i].Workspace = resolver.Name(rows[i].CWD)
-			}
-			if rows[i].WorkspaceID == "" {
-				rows[i].WorkspaceID = resolver.ID(rows[i].CWD)
+			if group, ok := byDir[rows[i].CWD]; ok {
+				rows[i].Workspace, rows[i].WorkspaceID = group.name, group.id
 			}
 		}
 	}
@@ -118,11 +122,12 @@ func (m *Manager) resolverFor(registry *workspace.Registry) *workspace.Resolver 
 		key.WriteByte(0)
 		key.WriteString(w.ID)
 		key.WriteByte(0)
-		key.WriteString(w.Path)
-		key.WriteByte(0)
-		key.WriteString(w.Kind)
-		key.WriteByte(0)
-		key.WriteString(w.Repo)
+		for _, dir := range w.Directories() {
+			key.WriteString(dir.Path)
+			key.WriteByte(0)
+			key.WriteString(dir.Repo)
+			key.WriteByte(0)
+		}
 		key.WriteByte('\n')
 	}
 	k := key.String()

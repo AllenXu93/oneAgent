@@ -15,8 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -24,8 +26,8 @@ import (
 const FileName = "workspaces.json"
 
 // Version is the format of the registry file. A reader refuses a higher one.
-// Version 2 added the cross-machine ID; a version 1 file is upgraded when read.
-const Version = 2
+// Version 2 added the cross-machine ID. Version 3 supports additional directories.
+const Version = 3
 
 // Kinds of workspace.
 const (
@@ -33,10 +35,8 @@ const (
 	KindGit = "git"
 )
 
-// Workspace is one named place to work. Path is the directory a session starts in;
-// for a git workspace it is the repository (or worktree) root. Repo is the main
-// repository root shared by every worktree, so sessions in another worktree still
-// belong to this workspace.
+// Workspace groups one or more directories. Path is the default for new sessions.
+// Repo is the repository root shared by worktrees of that default directory.
 //
 // ID is the workspace's identity across machines, independent of Path. A git
 // workspace defaults to the repository's remote, so two checkouts at different
@@ -44,12 +44,22 @@ const (
 // same name on two machines one workspace. CreateWithID overrides it for a name
 // that should not be inferred.
 type Workspace struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Path    string    `json:"path"`
-	Kind    string    `json:"kind"`
-	Repo    string    `json:"repo,omitempty"`
-	Created time.Time `json:"created_at"`
+	ID                    string      `json:"id"`
+	Name                  string      `json:"name"`
+	Path                  string      `json:"path"`
+	Kind                  string      `json:"kind"`
+	Repo                  string      `json:"repo,omitempty"`
+	Created               time.Time   `json:"created_at"`
+	AdditionalDirectories []Directory `json:"additional_directories,omitempty"`
+}
+
+type Directory struct {
+	Path string `json:"path"`
+	Repo string `json:"repo,omitempty"`
+}
+
+func (w Workspace) Directories() []Directory {
+	return append([]Directory{{Path: w.Path, Repo: w.Repo}}, w.AdditionalDirectories...)
 }
 
 // Registry is the workspaces on this machine, stored in the state directory.
@@ -69,19 +79,31 @@ func Open(stateDir string) (*Registry, error) {
 		stateDir = real
 	}
 	r := &Registry{path: filepath.Join(stateDir, FileName)}
-	data, err := os.ReadFile(r.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return r, nil
-	}
+	migrated, err := r.read()
 	if err != nil {
 		return nil, err
 	}
+	if migrated {
+		err = r.update(func() error { return nil })
+	}
+	return r, err
+}
+
+func (r *Registry) read() (bool, error) {
+	data, err := os.ReadFile(r.path)
+	if errors.Is(err, os.ErrNotExist) {
+		r.entries = nil
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	var saved file
 	if err = json.Unmarshal(data, &saved); err != nil {
-		return nil, fmt.Errorf("read %s: %w", r.path, err)
+		return false, fmt.Errorf("read %s: %w", r.path, err)
 	}
 	if saved.Version > Version {
-		return nil, fmt.Errorf("workspace file version %d is newer than this oneagent supports (%d)", saved.Version, Version)
+		return false, fmt.Errorf("workspace file version %d is newer than this oneagent supports (%d)", saved.Version, Version)
 	}
 	r.entries = saved.Workspaces
 	// Version 1 had no ID. Give those entries the ID they would get today and
@@ -93,18 +115,16 @@ func Open(stateDir string) (*Registry, error) {
 			migrated = true
 		}
 	}
-	if migrated {
-		if err = r.save(); err != nil {
-			return nil, err
-		}
-	}
-	return r, nil
+	return migrated, nil
 }
 
 // List returns the workspaces in the order they were created.
 func (r *Registry) List() []Workspace {
 	out := make([]Workspace, len(r.entries))
 	copy(out, r.entries)
+	for i := range out {
+		out[i].AdditionalDirectories = slices.Clone(out[i].AdditionalDirectories)
+	}
 	return out
 }
 
@@ -112,6 +132,7 @@ func (r *Registry) List() []Workspace {
 func (r *Registry) Get(name string) (Workspace, error) {
 	for _, w := range r.entries {
 		if w.Name == name {
+			w.AdditionalDirectories = slices.Clone(w.AdditionalDirectories)
 			return w, nil
 		}
 	}
@@ -129,6 +150,17 @@ func (r *Registry) Create(name, path string) (Workspace, error) {
 // CreateWithID registers name at path with an explicit cross-machine ID. An empty
 // id asks for the inferred one, which is what Create does.
 func (r *Registry) CreateWithID(name, path, id string) (Workspace, error) {
+	if path == "" {
+		path = "."
+	}
+	return r.create(name, id, []string{path}, true)
+}
+
+func (r *Registry) CreateDirectories(name string, paths []string) (Workspace, error) {
+	return r.create(name, "", paths, false)
+}
+
+func (r *Registry) create(name, id string, paths []string, repositoryRoot bool) (Workspace, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Workspace{}, errors.New("workspace name cannot be empty")
@@ -136,15 +168,99 @@ func (r *Registry) CreateWithID(name, path, id string) (Workspace, error) {
 	if strings.ContainsAny(name, `/\`) {
 		return Workspace{}, fmt.Errorf("workspace name %q cannot contain a path separator", name)
 	}
-	if _, err := r.Get(name); err == nil {
-		return Workspace{}, fmt.Errorf("workspace %q already exists", name)
-	}
-	if path == "" {
-		path = "."
-	}
-	abs, err := filepath.Abs(path)
+	w := Workspace{Name: name, ID: strings.TrimSpace(id), Created: time.Now().UTC()}
+	err := r.update(func() error {
+		if _, err := r.Get(name); err == nil {
+			return fmt.Errorf("workspace %q already exists", name)
+		}
+		if err := r.setDirectories(&w, paths, repositoryRoot); err != nil {
+			return err
+		}
+		if w.ID == "" {
+			w.ID = defaultID(w)
+		}
+		if err := checkID(w.ID); err != nil {
+			return err
+		}
+		for _, existing := range r.entries {
+			if existing.ID == w.ID {
+				return fmt.Errorf("workspace id %q is already used by %q", w.ID, existing.Name)
+			}
+		}
+		r.entries = append(r.entries, w)
+		return nil
+	})
 	if err != nil {
 		return Workspace{}, err
+	}
+	w.AdditionalDirectories = slices.Clone(w.AdditionalDirectories)
+	return w, nil
+}
+
+func (r *Registry) SetDirectories(name string, paths []string) error {
+	return r.update(func() error {
+		for i := range r.entries {
+			if r.entries[i].Name == name {
+				return r.setDirectories(&r.entries[i], paths, false)
+			}
+		}
+		return fmt.Errorf("unknown workspace %q; run oneagent workspace list", name)
+	})
+}
+
+func (r *Registry) setDirectories(w *Workspace, paths []string, repositoryRoot bool) error {
+	if len(paths) == 0 {
+		return errors.New("workspace needs at least one directory")
+	}
+	current := make(map[string]Directory)
+	if w.Path != "" {
+		for _, dir := range w.Directories() {
+			current[dir.Path] = dir
+		}
+	}
+	dirs := make([]Directory, 0, len(paths))
+	seen := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		if path == "" {
+			return errors.New("workspace directory cannot be empty")
+		}
+		dir, ok := current[path]
+		if !ok {
+			var err error
+			dir, err = inspectDirectory(path, repositoryRoot)
+			if err != nil {
+				return err
+			}
+		}
+		if seen[dir.Path] {
+			return fmt.Errorf("workspace directory %q is listed more than once", dir.Path)
+		}
+		seen[dir.Path] = true
+		for _, existing := range r.entries {
+			if existing.Name == w.Name {
+				continue
+			}
+			for _, registered := range existing.Directories() {
+				if dir.Path == registered.Path || dir.Repo != "" && dir.Repo == registered.Repo {
+					return fmt.Errorf("%s is already workspace %q", dir.Path, existing.Name)
+				}
+			}
+		}
+		dirs = append(dirs, dir)
+	}
+	w.Path, w.Repo = dirs[0].Path, dirs[0].Repo
+	w.Kind = KindDir
+	if w.Repo != "" {
+		w.Kind = KindGit
+	}
+	w.AdditionalDirectories = dirs[1:]
+	return nil
+}
+
+func inspectDirectory(path string, repositoryRoot bool) (Directory, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return Directory{}, err
 	}
 	// Store the real path, so a session's cwd compares the same way whether or not
 	// the user reached it through a symlink.
@@ -153,38 +269,16 @@ func (r *Registry) CreateWithID(name, path, id string) (Workspace, error) {
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return Workspace{}, err
+		return Directory{}, err
 	}
 	if !info.IsDir() {
-		return Workspace{}, fmt.Errorf("workspace %q must be a directory", abs)
+		return Directory{}, fmt.Errorf("workspace %q must be a directory", abs)
 	}
-	w := inspect(abs)
-	w.Name = name
-	w.ID = strings.TrimSpace(id)
-	if w.ID == "" {
-		w.ID = defaultID(w)
+	dir := inspect(abs)
+	if !repositoryRoot && dir.Path != abs {
+		return Directory{Path: abs}, nil
 	}
-	if err = checkID(w.ID); err != nil {
-		return Workspace{}, err
-	}
-	w.Created = time.Now().UTC()
-	for _, existing := range r.entries {
-		if existing.Kind == KindGit && w.Kind == KindGit && existing.Repo != "" && existing.Repo == w.Repo {
-			return Workspace{}, fmt.Errorf("%s is already workspace %q", w.Path, existing.Name)
-		}
-		if existing.Path == w.Path {
-			return Workspace{}, fmt.Errorf("%s is already workspace %q", w.Path, existing.Name)
-		}
-		if existing.ID == w.ID {
-			return Workspace{}, fmt.Errorf("workspace id %q is already used by %q", w.ID, existing.Name)
-		}
-	}
-	r.entries = append(r.entries, w)
-	if err = r.save(); err != nil {
-		r.entries = r.entries[:len(r.entries)-1]
-		return Workspace{}, err
-	}
-	return w, nil
+	return dir, nil
 }
 
 // ID returns the cross-machine ID registered for name, or the empty string.
@@ -208,33 +302,31 @@ func (r *Registry) Rename(oldName, newName string) error {
 	if newName == oldName {
 		return nil
 	}
-	if _, err := r.Get(newName); err == nil {
-		return fmt.Errorf("workspace %q already exists", newName)
-	}
-	for i := range r.entries {
-		if r.entries[i].Name != oldName {
-			continue
+	return r.update(func() error {
+		if _, err := r.Get(newName); err == nil {
+			return fmt.Errorf("workspace %q already exists", newName)
 		}
-		previous := r.entries[i].Name
-		r.entries[i].Name = newName
-		if err := r.save(); err != nil {
-			r.entries[i].Name = previous
-			return err
+		for i := range r.entries {
+			if r.entries[i].Name == oldName {
+				r.entries[i].Name = newName
+				return nil
+			}
 		}
-		return nil
-	}
-	return fmt.Errorf("unknown workspace %q; run oneagent workspace list", oldName)
+		return fmt.Errorf("unknown workspace %q; run oneagent workspace list", oldName)
+	})
 }
 
 // Remove forgets a workspace. The directory and the sessions in it stay.
 func (r *Registry) Remove(name string) error {
-	for i, w := range r.entries {
-		if w.Name == name {
-			r.entries = append(r.entries[:i], r.entries[i+1:]...)
-			return r.save()
+	return r.update(func() error {
+		for i, w := range r.entries {
+			if w.Name == name {
+				r.entries = slices.Delete(r.entries, i, i+1)
+				return nil
+			}
 		}
-	}
-	return fmt.Errorf("unknown workspace %q; run oneagent workspace list", name)
+		return fmt.Errorf("unknown workspace %q; run oneagent workspace list", name)
+	})
 }
 
 // Resolve names the workspace a directory belongs to: the longest path that holds it,
@@ -368,34 +460,24 @@ func (r *Registry) resolveUncached(cwd string) string {
 	}
 
 	best, bestLen := "", -1
+	repositories := make(map[string]string)
 	for _, w := range r.entries {
-		if underDir(cwd, w.Path) && len(w.Path) > bestLen {
-			best, bestLen = w.Name, len(w.Path)
+		for _, dir := range w.Directories() {
+			if underDir(cwd, dir.Path) && len(dir.Path) > bestLen {
+				best, bestLen = w.Name, len(dir.Path)
+			}
+			if dir.Repo != "" {
+				repositories[dir.Repo] = w.Name
+			}
 		}
 	}
 	if best != "" {
 		return best
 	}
-	hasGit := false
-	for _, w := range r.entries {
-		if w.Kind == KindGit && w.Repo != "" {
-			hasGit = true
-			break
-		}
-	}
-	if !hasGit {
+	if len(repositories) == 0 {
 		return ""
 	}
-	repo := repoRoot(cwd)
-	if repo == "" {
-		return ""
-	}
-	for _, w := range r.entries {
-		if w.Kind == KindGit && w.Repo == repo {
-			return w.Name
-		}
-	}
-	return ""
+	return repositories[repoRoot(cwd)]
 }
 
 // CreateWorktree makes a git worktree of the workspace in root/name and returns its
@@ -444,12 +526,42 @@ func canonPath(path string) string {
 	return filepath.Clean(path)
 }
 
-func (r *Registry) save() error {
-	data, err := json.MarshalIndent(file{Version: Version, Workspaces: r.entries}, "", "  ")
+func (r *Registry) update(change func() error) error {
+	if err := os.MkdirAll(filepath.Dir(r.path), 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(r.path+".lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(r.path), 0700); err != nil {
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	if _, err = r.read(); err != nil {
+		return err
+	}
+	previous := slices.Clone(r.entries)
+	if err = change(); err == nil {
+		err = r.save()
+	}
+	if err != nil {
+		r.entries = previous
+	}
+	return err
+}
+
+func (r *Registry) save() error {
+	// Single-directory entries remain writable by older clients.
+	version := 2
+	for _, w := range r.entries {
+		if len(w.AdditionalDirectories) > 0 {
+			version = Version
+			break
+		}
+	}
+	data, err := json.MarshalIndent(file{Version: version, Workspaces: r.entries}, "", "  ")
+	if err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(r.path), ".workspaces-")
@@ -471,12 +583,12 @@ func (r *Registry) save() error {
 
 // inspect describes a directory. For a git repository Path is the worktree root and
 // Repo the main repository root, which every linked worktree shares.
-func inspect(path string) Workspace {
+func inspect(path string) Directory {
 	top, err := gitOutput(path, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return Workspace{Path: path, Kind: KindDir}
+		return Directory{Path: path}
 	}
-	w := Workspace{Path: filepath.Clean(top), Kind: KindGit, Repo: filepath.Clean(top)}
+	w := Directory{Path: filepath.Clean(top), Repo: filepath.Clean(top)}
 	common, err := gitOutput(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		common, err = gitOutput(path, "rev-parse", "--git-common-dir")
