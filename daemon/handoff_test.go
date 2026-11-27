@@ -134,7 +134,8 @@ func verifyWorkspaceReview(t *testing.T, db store.Store, docs handoff.Documents)
 	if s.ReviewBase == "" || s.NativeID == "" {
 		t.Fatalf("missing baseline or native id: %+v", s)
 	}
-	const reviewMessage = "请保留原话，让另一个 CLI 审查。"
+	const mrURL = "https://git.example.invalid/team/app/-/merge_requests/59"
+	const reviewMessage = mrURL + "/diffs 请保留原话，让另一个 CLI 审查。"
 	if _, e = mac.d.sessions.Send(ctx, session.SendParams{ID: s.ID, Turn: session.TurnSpec{Prompt: reviewMessage}}); e != nil {
 		t.Fatal(e)
 	}
@@ -423,5 +424,48 @@ func verifyWorkspaceReview(t *testing.T, db store.Store, docs handoff.Documents)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+	}
+
+	const followUp = "请看 https://docs.example.invalid/notes"
+	record, err := client.PublishReview(ctx, ref, handoff.Request{
+		UseWorkspace: true, Machine: "cloud", Engine: "claude", Instruction: followUp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Prompt() != followUp {
+		t.Fatalf("linked prompt = %q, want untouched follow-up", record.Prompt())
+	}
+	// Only inspect the linked child's launch.
+	before, err := os.Stat(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.StartReview(ctx, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		args, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if int64(len(args)) > before.Size() {
+			newArgs := string(args[before.Size():])
+			if strings.Contains(newArgs, "--input-format stream-json") {
+				if !strings.Contains(newArgs, "--append-system-prompt") ||
+					!strings.Contains(newArgs, "先读取来源会话") ||
+					!strings.Contains(newArgs, "文档链接、PR/MR 链接和结论") ||
+					!strings.Contains(newArgs, remoteKey(ref.Machine, ref.Engine, ref.NativeID)) ||
+					!strings.Contains(newArgs, "http://localhost/fleet/read") ||
+					strings.Contains(newArgs, mrURL) {
+					t.Fatal("Claude's initial runtime context must tell it how to read the source session")
+				}
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

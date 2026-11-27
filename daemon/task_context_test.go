@@ -24,7 +24,7 @@ func TestBuildTaskContextListsPeersAndExcludesSelf(t *testing.T) {
 		{
 			Record: handoff.Record{
 				ID: "h1", Source: root,
-				Request: handoff.Request{Machine: "mac", Engine: "agy", Instruction: "审查回滚逻辑"},
+				Request: handoff.Request{Machine: "mac", Engine: "agy", Instruction: "审查回滚逻辑", UseWorkspace: true},
 			},
 			Child: &handoff.Child{ID: "m-agy", NativeID: agyChild.NativeID},
 		},
@@ -52,8 +52,11 @@ func TestBuildTaskContextListsPeersAndExcludesSelf(t *testing.T) {
 	if strings.Contains(got, "id=mac:agy:agy-native") {
 		t.Fatalf("self session must not appear as peer:\n%s", got)
 	}
-	if !strings.Contains(got, "oneagent session read --chat") {
-		t.Fatalf("missing read hint:\n%s", got)
+	if !strings.Contains(got, "先读取来源会话") ||
+		!strings.Contains(got, `"id":"codex:codex-main"`) ||
+		!strings.Contains(got, `"view":"chat"`) ||
+		!strings.Contains(got, "http://localhost/conversation/read") {
+		t.Fatalf("missing source session read command:\n%s", got)
 	}
 
 	// Unrelated session gets no task context.

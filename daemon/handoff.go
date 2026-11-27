@@ -194,7 +194,7 @@ func detectSessionWorktree(cwd string, events []engine.Event) (branch, wtPath st
 	if strings.TrimSpace(cwd) == "" {
 		return "", ""
 	}
-	wts, err := workspace.ListWorktrees(cwd, "")
+	wts, err := workspace.ListWorktreeRefs(cwd)
 	if err != nil || len(wts) <= 1 {
 		return "", ""
 	}
