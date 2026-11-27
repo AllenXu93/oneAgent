@@ -506,7 +506,7 @@ func agyUserText(content string) string {
 		if strings.TrimSpace(rest) == "" {
 			return ""
 		}
-		return content
+		return StripTaskContext(content)
 	}
 	rest = strings.TrimPrefix(rest, "<USER_REQUEST>")
 	// Context blocks after the request are agy's, even when they contain a closing tag
@@ -521,11 +521,11 @@ func agyUserText(content string) string {
 	}
 	// A prompt that mentions the closing tag itself stays whole, so cut at the last one.
 	if end := strings.LastIndex(body, "</USER_REQUEST>"); end >= 0 {
-		return strings.TrimSpace(body[:end])
+		return StripTaskContext(strings.TrimSpace(body[:end]))
 	}
 	// An unclosed request has no end to tell agy's context from the user's words, so
 	// keep the row as it was written.
-	return strings.TrimSpace(rest)
+	return StripTaskContext(strings.TrimSpace(rest))
 }
 
 // agyCutContextPrefix removes one complete context block from the start of text.

@@ -372,3 +372,35 @@ func readCodexProjectsDB(path string, catalog bool) (codexProjectDB, error) {
 	out.ProjectsKnown = true
 	return out, nil
 }
+
+// CodexProjectRoots returns the ordered root directories of a local Codex native
+// project, or nil if the project cannot be found.
+func CodexProjectRoots(projectID string) []string {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	snapshot := codexProjects(filepath.Join(home, ".codex"))
+	if snapshot == nil {
+		return nil
+	}
+	for _, candidate := range snapshot.Candidates {
+		if candidate.ID == projectID && len(candidate.Roots) > 0 {
+			out := make([]string, len(candidate.Roots))
+			copy(out, candidate.Roots)
+			return out
+		}
+	}
+	for _, assigned := range snapshot.Assignments {
+		if assigned.ID == projectID && len(assigned.Roots) > 0 {
+			out := make([]string, len(assigned.Roots))
+			copy(out, assigned.Roots)
+			return out
+		}
+	}
+	return nil
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -281,11 +282,14 @@ type FleetAttach struct {
 // cross-machine identity, shared by the same workspace's directories elsewhere.
 // GroupID is the server workspace it belongs to, when a gateway is reachable.
 type FleetWorkspace struct {
-	ID      string   `json:"id,omitempty"`
-	Name    string   `json:"name"`
-	Path    string   `json:"path"`
-	Paths   []string `json:"paths,omitempty"`
-	GroupID string   `json:"group_id,omitempty"`
+	ID            string   `json:"id,omitempty"`
+	Name          string   `json:"name"`
+	Path          string   `json:"path"`
+	Paths         []string `json:"paths,omitempty"`
+	GroupID       string   `json:"group_id,omitempty"`
+	SourceProject string   `json:"source_project,omitempty"`
+	Pinned        bool     `json:"pinned,omitempty"`
+	Position      int      `json:"position,omitempty"`
 }
 
 type FleetWorkspaceDirectories struct {
@@ -421,7 +425,87 @@ func (f *Fleet) buildLocalRows(ctx context.Context) ([]store.Session, error) {
 	f.correctActivity(ctx, rows)
 	f.followNativeAfterFailure(ctx, rows)
 	f.applyGatewayReadMarks(rows)
+	f.applyWorkspaceResolution(ctx, rows)
 	return rows, nil
+}
+
+// applyWorkspaceResolution enforces the fixed local workspace resolution priority:
+// explicit override > workspace dir/repo match > native project mapping > unassigned.
+func (f *Fleet) applyWorkspaceResolution(ctx context.Context, rows []store.Session) {
+	if len(rows) == 0 {
+		return
+	}
+	registry, err := workspace.Open(f.manager.Root())
+	if err != nil {
+		return
+	}
+	list := registry.List()
+	byID := make(map[string]workspace.Workspace, len(list))
+	byName := make(map[string]workspace.Workspace, len(list))
+	byProject := make(map[string]workspace.Workspace, len(list))
+	for _, w := range list {
+		byID[w.ID] = w
+		byName[w.Name] = w
+		if w.SourceProject != "" {
+			byProject[w.SourceProject] = w
+		}
+	}
+	var overrides map[string]string
+	if f.db != nil {
+		overrides, _ = f.db.WorkspaceOverrides(ctx)
+	}
+	lookupOverride := func(row store.Session) (string, bool) {
+		if len(overrides) == 0 {
+			return "", false
+		}
+		candidates := []string{
+			fleetKeyForRow(row, f.cfg.Machine),
+			row.ConversationID,
+			row.ManagedID,
+		}
+		if row.Engine != "" && row.NativeID != "" {
+			candidates = append(candidates, row.Engine+":"+row.NativeID)
+		}
+		if row.Ref.NativeID != "" {
+			candidates = append(candidates, row.Ref.String())
+		}
+		for _, k := range candidates {
+			if k == "" {
+				continue
+			}
+			if v, ok := overrides[k]; ok {
+				return v, true
+			}
+		}
+		return "", false
+	}
+	for i := range rows {
+		row := &rows[i]
+		// Priority 3: native project mapping when no dir/repo workspace matched.
+		if row.WorkspaceID == "" && row.Workspace == "" && row.ProjectID != "" {
+			if w, ok := byProject[row.Engine+":"+row.ProjectID]; ok {
+				row.Workspace, row.WorkspaceID = w.Name, w.ID
+			} else if w, ok := byProject[row.ProjectID]; ok {
+				row.Workspace, row.WorkspaceID = w.Name, w.ID
+			}
+		}
+		// Priority 1: explicit per-session override wins over everything.
+		if ov, ok := lookupOverride(*row); ok {
+			row.WorkspaceOverride = ov
+			if ov == local.WorkspaceOverrideNone {
+				row.Workspace, row.WorkspaceID = "", ""
+			} else if w, found := byID[ov]; found {
+				row.Workspace, row.WorkspaceID = w.Name, w.ID
+			} else if w, found := byName[ov]; found {
+				row.Workspace, row.WorkspaceID = w.Name, w.ID
+			}
+		}
+	}
+}
+
+func fleetKeyForRow(row store.Session, localMachine string) string {
+	key, _ := fleetKey(row, localMachine)
+	return key
 }
 
 // fleetRowsFrom turns stored sessions into the rows a window shows, with the
@@ -434,7 +518,9 @@ func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[string]store.Work
 	for _, row := range rows {
 		key, route := fleetKey(row, f.cfg.Machine)
 		item := FleetRow{Key: key, Session: row}
-		if group, ok := groups[row.WorkspaceID]; ok {
+		if row.WorkspaceOverride == local.WorkspaceOverrideNone {
+			item.Session.Workspace, item.Session.WorkspaceID = "", ""
+		} else if group, ok := groups[row.WorkspaceID]; ok {
 			item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
 		} else if member, ok := workspaceUnder(paths[row.Machine], row.CWD); ok && row.Machine != f.cfg.Machine {
 			// A row uploaded before its machine reported its registry names no
@@ -1791,10 +1877,14 @@ func (f *Fleet) Workspaces(context.Context) ([]FleetWorkspace, error) {
 		return nil, err
 	}
 	list := registry.List()
+	slices.SortStableFunc(list, workspace.CompareOrder)
 	groups := f.workspacesByKey()
 	out := make([]FleetWorkspace, 0, len(list))
 	for _, w := range list {
-		item := FleetWorkspace{ID: w.ID, Name: w.Name, Path: w.Path}
+		item := FleetWorkspace{
+			ID: w.ID, Name: w.Name, Path: w.Path,
+			SourceProject: w.SourceProject, Pinned: w.Pinned, Position: w.Position,
+		}
 		for _, dir := range w.Directories() {
 			item.Paths = append(item.Paths, dir.Path)
 		}
@@ -1888,6 +1978,83 @@ func (f *Fleet) RemoveWorkspace(_ context.Context, name string) error {
 		return err
 	}
 	f.reportMachine()
+	return nil
+}
+
+func (f *Fleet) SetWorkspacePinned(_ context.Context, name string, pinned bool) error {
+	registry, err := workspace.Open(f.manager.Root())
+	if err != nil {
+		return err
+	}
+	if err = registry.SetPinned(name, pinned); err != nil {
+		return err
+	}
+	f.reportMachine()
+	return nil
+}
+
+func (f *Fleet) MoveWorkspace(_ context.Context, name string, delta int) error {
+	registry, err := workspace.Open(f.manager.Root())
+	if err != nil {
+		return err
+	}
+	if err = registry.Move(name, delta); err != nil {
+		return err
+	}
+	f.reportMachine()
+	return nil
+}
+
+func (f *Fleet) ConvertProjectToWorkspace(_ context.Context, engineName, projectID, name, fallbackPath string) (FleetWorkspace, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return FleetWorkspace{}, errors.New("project id cannot be empty")
+	}
+	var paths []string
+	if engineName == "" || engineName == "codex" {
+		paths = engine.CodexProjectRoots(projectID)
+	}
+	if len(paths) == 0 && strings.TrimSpace(fallbackPath) != "" {
+		paths = []string{strings.TrimSpace(fallbackPath)}
+	}
+	if len(paths) == 0 {
+		return FleetWorkspace{}, errors.New("project has no local directories to register")
+	}
+	if strings.TrimSpace(name) == "" {
+		name = filepath.Base(filepath.Clean(paths[0]))
+	}
+	sourceProject := projectID
+	if engineName != "" {
+		sourceProject = engineName + ":" + projectID
+	}
+	registry, err := workspace.Open(f.manager.Root())
+	if err != nil {
+		return FleetWorkspace{}, err
+	}
+	w, err := registry.CreateFromProject(name, sourceProject, paths)
+	if err != nil {
+		return FleetWorkspace{}, err
+	}
+	f.reportMachine()
+	item := FleetWorkspace{
+		ID: w.ID, Name: w.Name, Path: w.Path,
+		SourceProject: w.SourceProject, Pinned: w.Pinned, Position: w.Position,
+	}
+	for _, dir := range w.Directories() {
+		item.Paths = append(item.Paths, dir.Path)
+	}
+	return item, nil
+}
+
+func (f *Fleet) SetSessionWorkspaceOverride(ctx context.Context, key, workspaceID string) error {
+	if f.db == nil {
+		return errors.New("local store is unavailable")
+	}
+	if err := f.db.SetWorkspaceOverride(ctx, key, workspaceID); err != nil {
+		return err
+	}
+	f.invalidateLocalRows()
+	f.bus.PublishList()
 	return nil
 }
 

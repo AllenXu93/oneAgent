@@ -555,12 +555,28 @@ func (a *App) settingsWorkspaces(c *ui.Context) {
 				if name == "" {
 					name = w.ID
 				}
+				if w.Pinned {
+					name = "★ " + name
+				}
 				ui.Text(c, name).FontSize(12.5).FontWeight(600).SingleLine()
 				for _, path := range w.Directories() {
 					ui.Text(c, shortPath(path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
 						Tooltip(path)
 				}
 			})
+			pinLabel := "置顶"
+			if w.Pinned {
+				pinLabel = "取消置顶"
+			}
+			if ui.Button(c, pinLabel).Disabled(s.wsSaving).Clicked() {
+				a.setWorkspacePinned(w.Name, !w.Pinned)
+			}
+			if ui.Button(c, "上移").Disabled(s.wsSaving).Clicked() {
+				a.moveWorkspace(w.Name, -1)
+			}
+			if ui.Button(c, "下移").Disabled(s.wsSaving).Clicked() {
+				a.moveWorkspace(w.Name, 1)
+			}
 			if ui.Button(c, "编辑目录").Disabled(s.wsSaving).Clicked() {
 				s.wsEdit, s.wsEditPaths = w.Name, slices.Clone(w.Directories())
 				s.rename, s.wsErr = "", ""

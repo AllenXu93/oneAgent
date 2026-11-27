@@ -24,8 +24,9 @@ type Session struct {
 	Engine         string `json:"engine"`
 	Title          string `json:"title"`
 	CWD            string `json:"cwd"`
-	Workspace      string `json:"workspace,omitempty"`
-	WorkspaceID    string `json:"workspace_id,omitempty"`
+	Workspace         string `json:"workspace,omitempty"`
+	WorkspaceID       string `json:"workspace_id,omitempty"`
+	WorkspaceOverride string `json:"workspace_override,omitempty"`
 	// WorkspaceGroup is the server workspace this row's machine workspace was
 	// merged into. Its ID is what groups rows across machines; WorkspaceID is
 	// still what the machine's registry calls the workspace.

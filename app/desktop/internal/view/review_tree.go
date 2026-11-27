@@ -100,6 +100,24 @@ func (a *App) reviewGroups() (map[store.Ref]*reviewGroup, map[string]store.Ref) 
 		}
 		group.reviews = append(group.reviews, review)
 	}
+	for _, group := range groups {
+		rootKey := group.source.Key
+		slices.SortStableFunc(group.sessions, func(a, b model.Session) int {
+			if a.Key == rootKey && b.Key != rootKey {
+				return -1
+			}
+			if b.Key == rootKey && a.Key != rootKey {
+				return 1
+			}
+			if cmp := reviewSessionTime(a).Compare(reviewSessionTime(b)); cmp != 0 {
+				return cmp
+			}
+			if cmp := a.Updated.Compare(b.Updated); cmp != 0 {
+				return cmp
+			}
+			return strings.Compare(a.Key, b.Key)
+		})
+	}
 	return groups, membership
 }
 
@@ -148,9 +166,50 @@ func groupReviewRows(roots []*tree.Node, groups map[store.Ref]*reviewGroup, memb
 		}
 		for _, task := range tasks {
 			slices.SortStableFunc(task.Children, func(a, b *tree.Node) int {
-				return reviewSessionTime(*b.Session).Compare(reviewSessionTime(*a.Session))
+				if cmp := reviewSessionTime(*b.Session).Compare(reviewSessionTime(*a.Session)); cmp != 0 {
+					return cmp
+				}
+				return b.Session.Updated.Compare(a.Session.Updated)
 			})
 		}
+		nodeUpdated := func(n *tree.Node) time.Time {
+			if n.Session != nil {
+				return n.Session.Updated
+			}
+			var latest time.Time
+			for _, ch := range n.Children {
+				if ch.Session != nil && ch.Session.Updated.After(latest) {
+					latest = ch.Session.Updated
+				}
+			}
+			return latest
+		}
+		nodePinned := func(n *tree.Node) bool {
+			if n.Session != nil {
+				return n.Session.Pinned
+			}
+			for _, ch := range n.Children {
+				if ch.Session != nil && ch.Session.Pinned {
+					return true
+				}
+			}
+			return false
+		}
+		slices.SortStableFunc(rows, func(a, b *tree.Node) int {
+			if a.Session == nil && a.Task == nil {
+				return 0
+			}
+			if b.Session == nil && b.Task == nil {
+				return 0
+			}
+			if pa, pb := nodePinned(a), nodePinned(b); pa != pb {
+				if pa {
+					return -1
+				}
+				return 1
+			}
+			return nodeUpdated(b).Compare(nodeUpdated(a))
+		})
 		root.Children = rows
 	}
 }

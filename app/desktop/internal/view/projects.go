@@ -57,9 +57,15 @@ func (a *App) projectMenu(m *ui.Menu, n *tree.Node, keys []string) {
 		}
 		// A native project row stands where its directory would be, so the
 		// workspace registration a directory row offers has to be here too.
-		if nodeMachine(n) == "" && !nodeRemote(n) && a.workspaceAt(path) == "" {
-			if m.Item("设为 workspace…").Chosen() {
-				a.beginWorkspaceCreate(path)
+		if nodeMachine(n) == "" && !nodeRemote(n) {
+			if n.ProjectID != "" {
+				if m.Item("转为 oneAgent 工作空间").Chosen() {
+					a.convertProjectToWorkspace(n)
+				}
+			} else if a.workspaceAt(path) == "" {
+				if m.Item("设为 workspace…").Chosen() {
+					a.beginWorkspaceCreate(path)
+				}
 			}
 		}
 		if len(keys) > 0 {

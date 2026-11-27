@@ -792,6 +792,9 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 		}
 		ui.Text(c, label).FontSize(12.5).FontWeight(550).SingleLine().Grow(1).
 			Tooltip(tip)
+		if n.Workspace && n.Pinned {
+			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
+		}
 		ui.Text(c, strconv.Itoa(n.Count)).FontSize(10).TextColor(t.TextMuted)
 		if n.MachineRoot {
 			return
@@ -876,6 +879,13 @@ func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) 
 					a.beginWorkspaceCreate(n.Path)
 				}
 			} else {
+				if a.workspacePinned(ws) {
+					if m.Item("取消置顶工作空间").Chosen() {
+						a.setWorkspacePinned(ws, false)
+					}
+				} else if m.Item("置顶工作空间").Chosen() {
+					a.setWorkspacePinned(ws, true)
+				}
 				if m.Item("重命名 workspace…").Chosen() {
 					a.beginWorkspaceRename(ws)
 				}
@@ -1037,6 +1047,27 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 			}
 		} else if m.Item("置顶").Chosen() {
 			a.setPinned(s.Key, true)
+		}
+		if !s.Remote && len(a.workspaces) > 0 {
+			m.Separator()
+			for _, w := range a.workspaces {
+				if w.ID != "" && w.ID == s.WorkspaceID {
+					continue
+				}
+				if m.Item("移入工作空间 · " + w.Name).Chosen() {
+					a.setSessionWorkspaceOverride(s.Key, w.ID)
+				}
+			}
+			if s.Workspace != "" || s.WorkspaceID != "" {
+				if m.Item("移出工作空间").Chosen() {
+					a.setSessionWorkspaceOverride(s.Key, "none")
+				}
+			}
+			if s.WorkspaceOverride != "" {
+				if m.Item("恢复自动归属").Chosen() {
+					a.setSessionWorkspaceOverride(s.Key, "")
+				}
+			}
 		}
 		if !completionOnly(*s) {
 			if s.Archived {

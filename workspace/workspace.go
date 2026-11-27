@@ -51,6 +51,9 @@ type Workspace struct {
 	Repo                  string      `json:"repo,omitempty"`
 	Created               time.Time   `json:"created_at"`
 	AdditionalDirectories []Directory `json:"additional_directories,omitempty"`
+	SourceProject         string      `json:"source_project,omitempty"`
+	Pinned                bool        `json:"pinned,omitempty"`
+	Position              int         `json:"position,omitempty"`
 }
 
 type Directory struct {
@@ -164,6 +167,147 @@ func (r *Registry) CreateDirectories(name string, paths []string) (Workspace, er
 // explicit cross-machine ID.
 func (r *Registry) CreateDirectoriesWithID(name, id string, paths []string) (Workspace, error) {
 	return r.create(name, id, paths, false)
+}
+
+// CreateFromProject converts a native provider project (such as a Codex project)
+// into a oneAgent workspace, recording SourceProject so the sidebar merges them.
+func (r *Registry) CreateFromProject(name, sourceProject string, paths []string) (Workspace, error) {
+	name = strings.TrimSpace(name)
+	sourceProject = strings.TrimSpace(sourceProject)
+	if name == "" {
+		return Workspace{}, errors.New("workspace name cannot be empty")
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return Workspace{}, fmt.Errorf("workspace name %q cannot contain a path separator", name)
+	}
+	if sourceProject == "" {
+		return Workspace{}, errors.New("source project cannot be empty")
+	}
+	w := Workspace{Name: name, SourceProject: sourceProject, Created: time.Now().UTC()}
+	err := r.update(func() error {
+		for _, existing := range r.entries {
+			if existing.SourceProject == sourceProject {
+				w = existing
+				return nil
+			}
+		}
+		// Ensure unique name if a workspace with the same name already exists.
+		base := w.Name
+		for suffix := 2; ; suffix++ {
+			if _, err := r.Get(w.Name); err != nil {
+				break
+			}
+			w.Name = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		if err := r.setDirectories(&w, paths, false); err != nil {
+			return err
+		}
+		if w.ID == "" {
+			w.ID = defaultID(w)
+		}
+		if err := checkID(w.ID); err != nil {
+			return err
+		}
+		for _, existing := range r.entries {
+			if existing.ID == w.ID {
+				return fmt.Errorf("workspace id %q is already used by %q", w.ID, existing.Name)
+			}
+		}
+		r.entries = append(r.entries, w)
+		return nil
+	})
+	if err != nil {
+		return Workspace{}, err
+	}
+	w.AdditionalDirectories = slices.Clone(w.AdditionalDirectories)
+	return w, nil
+}
+
+// CompareOrder compares two workspaces by Pinned > Position > Name.
+func CompareOrder(a, b Workspace) int {
+	if a.Pinned != b.Pinned {
+		if a.Pinned {
+			return -1
+		}
+		return 1
+	}
+	if a.Position != b.Position {
+		if a.Position > 0 && b.Position > 0 {
+			if a.Position < b.Position {
+				return -1
+			}
+			return 1
+		}
+		if a.Position > 0 {
+			return -1
+		}
+		if b.Position > 0 {
+			return 1
+		}
+	}
+	return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+}
+
+// SetPinned pins or unpins a workspace in the sidebar.
+func (r *Registry) SetPinned(name string, pinned bool) error {
+	return r.update(func() error {
+		for i := range r.entries {
+			if r.entries[i].Name == name {
+				r.entries[i].Pinned = pinned
+				return nil
+			}
+		}
+		return fmt.Errorf("unknown workspace %q; run oneagent workspace list", name)
+	})
+}
+
+// Move shifts a workspace up (delta < 0) or down (delta > 0) in manual order
+// within its pinned/unpinned group and persists explicit 1-based Position values.
+func (r *Registry) Move(name string, delta int) error {
+	if delta == 0 {
+		return nil
+	}
+	return r.update(func() error {
+		idx := -1
+		for i := range r.entries {
+			if r.entries[i].Name == name {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return fmt.Errorf("unknown workspace %q; run oneagent workspace list", name)
+		}
+		pinned := r.entries[idx].Pinned
+		var group []int
+		for i := range r.entries {
+			if r.entries[i].Pinned == pinned {
+				group = append(group, i)
+			}
+		}
+		slices.SortStableFunc(group, func(i, j int) int {
+			return CompareOrder(r.entries[i], r.entries[j])
+		})
+		pos := slices.Index(group, idx)
+		if pos < 0 {
+			return nil
+		}
+		target := pos + delta
+		if target < 0 {
+			target = 0
+		}
+		if target >= len(group) {
+			target = len(group) - 1
+		}
+		if target == pos {
+			return nil
+		}
+		group[pos], group[target] = group[target], group[pos]
+		for rank, entryIdx := range group {
+			r.entries[entryIdx].Position = rank + 1
+		}
+		return nil
+	})
 }
 
 // GitRemote returns the normalized git remote URL for path, or empty if none.
@@ -538,6 +682,16 @@ func CreateWorktreeAt(repoPath, root, key, legacyKey, name string) (string, erro
 		legacyPath := filepath.Join(root, legacyKey, name)
 		if wtTop, err := gitOutput(legacyPath, "rev-parse", "--show-toplevel"); err == nil && samePath(wtTop, legacyPath) {
 			return legacyPath, nil
+		}
+	}
+	// If any existing worktree (including the main checkout or a sibling worktree)
+	// already has this branch checked out, reuse it so all linked sessions targeting
+	// the same branch stay in one worktree instead of failing git worktree add.
+	if existing, err := ListWorktrees(top, ""); err == nil {
+		for _, info := range existing {
+			if info.Branch == name && info.Path != "" {
+				return info.Path, nil
+			}
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

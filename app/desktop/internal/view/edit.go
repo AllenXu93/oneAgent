@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -312,9 +313,111 @@ func (a *App) workspaceAt(path string) string {
 func (a *App) treeWorkspaces() []tree.Workspace {
 	out := make([]tree.Workspace, 0, len(a.workspaces))
 	for _, w := range a.workspaces {
-		out = append(out, tree.Workspace{ID: w.ID, Name: w.Name, Path: w.Path, GroupID: w.GroupID})
+		out = append(out, tree.Workspace{
+			ID: w.ID, Name: w.Name, Path: w.Path, GroupID: w.GroupID,
+			SourceProject: w.SourceProject, Pinned: w.Pinned, Position: w.Position,
+		})
 	}
 	return out
+}
+
+func (a *App) workspacePinned(name string) bool {
+	for _, w := range a.workspaces {
+		if w.Name == name {
+			return w.Pinned
+		}
+	}
+	return false
+}
+
+func (a *App) setWorkspacePinned(name string, pinned bool) {
+	org, ok := a.src.(source.WorkspaceOrganizer)
+	if !ok {
+		return
+	}
+	go func() {
+		err := org.SetWorkspacePinned(context.Background(), name, pinned)
+		a.onMain(func() {
+			if err == nil {
+				a.reloadWorkspaces()
+				if a.settings != nil {
+					a.reloadSettings()
+				}
+			} else if a.settings != nil {
+				a.settings.wsErr = "更新置顶状态失败: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+func (a *App) moveWorkspace(name string, delta int) {
+	org, ok := a.src.(source.WorkspaceOrganizer)
+	if !ok {
+		return
+	}
+	go func() {
+		err := org.MoveWorkspace(context.Background(), name, delta)
+		a.onMain(func() {
+			if err == nil {
+				a.reloadWorkspaces()
+				if a.settings != nil {
+					a.reloadSettings()
+				}
+			} else if a.settings != nil {
+				a.settings.wsErr = "调整工作空间顺序失败: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+func (a *App) convertProjectToWorkspace(n *tree.Node) {
+	if n == nil || !n.Project || n.ProjectID == "" {
+		return
+	}
+	org, ok := a.src.(source.WorkspaceOrganizer)
+	if !ok {
+		return
+	}
+	engineName, projectID, name, fallbackPath := n.ProjectEngine, n.ProjectID, n.Name, n.ProjectPath
+	go func() {
+		_, err := org.ConvertProjectToWorkspace(context.Background(), engineName, projectID, name, fallbackPath)
+		a.onMain(func() {
+			if err == nil {
+				a.reloadWorkspaces()
+				a.reloadList()
+				if a.settings != nil {
+					a.reloadSettings()
+				}
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
+func (a *App) setSessionWorkspaceOverride(key, workspaceID string) {
+	org, ok := a.src.(source.WorkspaceOrganizer)
+	if !ok {
+		return
+	}
+	go func() {
+		err := org.SetSessionWorkspaceOverride(context.Background(), key, workspaceID)
+		a.onMain(func() {
+			if err == nil {
+				a.reloadList()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
 }
 
 func (a *App) archivedCount() int {

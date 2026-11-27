@@ -39,6 +39,14 @@ func (f *Fleet) collectCompletions(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if r.NativeID != "" && f.db != nil {
+			if row, getErr := f.db.GetSession(ctx, store.Ref{Machine: f.cfg.Machine, Engine: r.Engine, NativeID: r.NativeID}); getErr == nil {
+				if row.Parent != "" || row.ParentThreadID != "" {
+					// Subagent completions are suppressed; wait for the parent agent to complete.
+					return nil
+				}
+			}
+		}
 		uploadRef := ""
 		for _, run := range c.Managed {
 			if run.ID == r.ManagedID && !f.cfg.Excluded(run.CWD) {

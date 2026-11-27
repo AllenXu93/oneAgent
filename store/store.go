@@ -164,8 +164,11 @@ type Session struct {
 	Workspace string `json:"workspace,omitempty"`
 	// WorkspaceID is the same workspace's identity across machines: a repository
 	// remote or a name, not a local path. See the workspace package.
-	WorkspaceID string     `json:"workspace_id,omitempty"`
-	Title       string     `json:"title,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	// WorkspaceOverride records an explicit user assignment: "" (automatic),
+	// "none" (explicitly removed from any workspace), or a workspace ID.
+	WorkspaceOverride string     `json:"workspace_override,omitempty"`
+	Title             string     `json:"title,omitempty"`
 	Started     *time.Time `json:"started_at,omitempty"`
 	Updated     time.Time  `json:"updated_at"`
 	// Model and Effort are the latest the session's file shows, or, for a session

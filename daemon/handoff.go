@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -32,14 +33,18 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 			return nil, err
 		}
 	}
-	readMessages := !req.UseWorkspace || req.MessageRef != ""
+	readMessages := !req.UseWorkspace || req.MessageRef != "" || c.Kind == "handoff-scan" || c.Kind == "handoff-capture"
 	var s session.Session
 	var transcript store.Transcript
 	var err error
 	if c.ID != "" {
 		s, err = d.sessions.Get(ctx, c.ID)
 		if err == nil && readMessages {
-			transcript, err = d.sessions.Read(ctx, session.ReadParams{ID: s.ID, View: session.ViewChat})
+			view := session.ViewChat
+			if req.UseWorkspace && req.MessageRef == "" {
+				view = session.ViewDefault
+			}
+			transcript, err = d.sessions.Read(ctx, session.ReadParams{ID: s.ID, View: view})
 		}
 	} else {
 		ref := store.Ref{Machine: d.cfg.Machine, Engine: c.Engine, NativeID: c.NativeID}
@@ -48,7 +53,11 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 		if err == nil {
 			s.CWD, s.NativeID = row.CWD, row.NativeID
 			if readMessages {
-				transcript, err = fleet.Read(ctx, d.db, fleet.ReadParams{Ref: ref, View: session.ViewChat})
+				view := session.ViewChat
+				if req.UseWorkspace && req.MessageRef == "" {
+					view = session.ViewDefault
+				}
+				transcript, err = fleet.Read(ctx, d.db, fleet.ReadParams{Ref: ref, View: view})
 			}
 		}
 	}
@@ -113,16 +122,45 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 		if err != nil {
 			return nil, err
 		}
-		if c.Kind == "handoff-scan" {
-			return handoff.Scope{SourceRevision: revPtr, Subdir: subdir}, nil
+		detectedWT, detectedWTPath := "", ""
+		var wtRevPtr *handoff.Revision
+		if revPtr != nil {
+			detectedWT, detectedWTPath = detectSessionWorktree(s.CWD, transcript.Events)
+			if detectedWTPath != "" {
+				if wtRev, wtErr := handoff.InspectRevision(ctx, detectedWTPath); wtErr == nil {
+					wtRevPtr = &wtRev
+				}
+			}
 		}
-		if req.SourceRevision != nil && (revPtr == nil || *req.SourceRevision != *revPtr) {
-			return nil, errors.New("source branch or commit changed; reopen the handoff")
+		if c.Kind == "handoff-scan" {
+			scanRev := revPtr
+			if wtRevPtr != nil {
+				scanRev = wtRevPtr
+			}
+			return handoff.Scope{
+				SourceRevision: scanRev,
+				Subdir:         subdir,
+				Worktree:       detectedWT,
+				WorktreePath:   detectedWTPath,
+			}, nil
+		}
+		effectiveRev := revPtr
+		if req.SourceRevision != nil {
+			switch {
+			case revPtr != nil && *req.SourceRevision == *revPtr:
+				effectiveRev = revPtr
+			case wtRevPtr != nil && *req.SourceRevision == *wtRevPtr:
+				effectiveRev = wtRevPtr
+			default:
+				return nil, errors.New("source branch or commit changed; reopen the handoff")
+			}
+		} else if wtRevPtr != nil && req.Worktree != "" && req.Worktree == detectedWT {
+			effectiveRev = wtRevPtr
 		}
 		return handoff.CaptureResult{
 			Message:        message,
 			Snapshot:       handoff.Snapshot{Subdir: subdir},
-			SourceRevision: revPtr,
+			SourceRevision: effectiveRev,
 			SourceDirIndex: dirIdx,
 			SourceRemote:   sourceRemote,
 		}, nil
@@ -146,6 +184,92 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 		return nil, err
 	}
 	return handoff.Scope{UserMessages: refs, Requirement: requirement, Base: base, Paths: files, KnownBaseline: s.ReviewBase != "", SourceRevision: revPtr, Subdir: subdir}, nil
+}
+
+// detectSessionWorktree inspects the git repository's worktrees and the source
+// session's transcript (newest events first) to detect whether the session is
+// actively working in a non-main git worktree (including external worktrees
+// created via `git worktree add` inside the session).
+func detectSessionWorktree(cwd string, events []engine.Event) (branch, wtPath string) {
+	if strings.TrimSpace(cwd) == "" {
+		return "", ""
+	}
+	wts, err := workspace.ListWorktrees(cwd, "")
+	if err != nil || len(wts) <= 1 {
+		return "", ""
+	}
+	canon := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(real)
+		}
+		return filepath.Clean(p)
+	}
+	cwdCanon := canon(cwd)
+	mainPath := canon(wts[0].Path)
+	// If cwd itself is already inside a non-main worktree, use it directly.
+	for _, wt := range wts[1:] {
+		if wt.Path == "" {
+			continue
+		}
+		if store.UnderDir(cwdCanon, canon(wt.Path)) && wt.Branch != "" {
+			return wt.Branch, wt.Path
+		}
+	}
+	if !store.UnderDir(cwdCanon, mainPath) {
+		return "", ""
+	}
+	isDefaultBranch := func(b string) bool {
+		switch strings.ToLower(strings.TrimSpace(b)) {
+		case "", "main", "master", "develop", "dev", "head":
+			return true
+		}
+		return false
+	}
+	type candidate struct {
+		branch string
+		path   string
+		canon  string
+	}
+	var candidates []candidate
+	for _, wt := range wts[1:] {
+		if wt.Path == "" || wt.Branch == "" {
+			continue
+		}
+		candidates = append(candidates, candidate{
+			branch: wt.Branch,
+			path:   wt.Path,
+			canon:  canon(wt.Path),
+		})
+	}
+	if len(candidates) == 0 {
+		return "", ""
+	}
+	// Scan events newest-first so the most recently referenced worktree wins.
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		haystacks := []string{ev.Path, ev.Command, ev.Text, string(ev.Input)}
+		for _, h := range haystacks {
+			if h == "" {
+				continue
+			}
+			for _, cand := range candidates {
+				if strings.Contains(h, cand.path) || (cand.canon != cand.path && strings.Contains(h, cand.canon)) {
+					return cand.branch, cand.path
+				}
+			}
+		}
+		for _, h := range haystacks {
+			if h == "" {
+				continue
+			}
+			for _, cand := range candidates {
+				if !isDefaultBranch(cand.branch) && strings.Contains(h, cand.branch) {
+					return cand.branch, cand.path
+				}
+			}
+		}
+	}
+	return "", ""
 }
 
 func matchWorkspaceDir(w workspace.Workspace, cwd string) (int, string) {

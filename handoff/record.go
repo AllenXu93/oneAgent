@@ -36,6 +36,8 @@ type Scope struct {
 	Requirement    string       `json:"requirement,omitempty"`
 	SourceRevision *Revision    `json:"source_revision,omitempty"`
 	Subdir         string       `json:"subdir,omitempty"`
+	Worktree       string       `json:"worktree,omitempty"`
+	WorktreePath   string       `json:"worktree_path,omitempty"`
 }
 type Request struct {
 	MessageRef      string    `json:"message_ref,omitempty"`

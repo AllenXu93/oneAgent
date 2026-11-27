@@ -6,11 +6,13 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	appsource "github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -236,5 +238,91 @@ func TestHandoffOverviewFixedHeaderAndLinkedCreate(t *testing.T) {
 	}
 	if !published || !started {
 		t.Fatalf("published=%v started=%v", published, started)
+	}
+}
+
+func TestLinkedCreateReusesTaskGroupWorktreeBranch(t *testing.T) {
+	now := time.Now()
+	origin := model.Session{
+		Key: "codex-root", Engine: "codex", Machine: "mac", NativeID: "root-1",
+		Title: "主任务", CWD: "/repo/app", Workspace: "app", WorkspaceID: "ws-app",
+		Updated: now,
+	}
+	child := model.Session{
+		Key: "agy-child", Engine: "agy", Machine: "mac", NativeID: "child-1", ManagedID: "m-1",
+		Title: "子任务", CWD: "/state/worktrees/abcdef123456/feat-shared", Workspace: "app", WorkspaceID: "ws-app",
+		Updated: now,
+	}
+	base := newFakeSource(t)
+	base.rows = []model.Session{origin, child}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 4)}
+	app := New(src)
+	ref := reviewRef(origin, origin.NativeID)
+	app.reviews.tasks = []handoff.Task{{
+		Record: handoff.Record{
+			ID: "handoff-wt", Source: ref,
+			Request: handoff.Request{Engine: "agy", Machine: "mac", Instruction: "审查", Worktree: "feat-shared"},
+		},
+		Child: &handoff.Child{ID: child.ManagedID, NativeID: child.NativeID},
+	}}
+
+	app.openLinkedCreate(origin, "claude", "核对测试")
+	if app.reviews.create == nil {
+		t.Fatal("expected linked create form")
+	}
+	if !app.reviews.create.useWorktree || !app.reviews.create.hasGroupWorktree || app.reviews.create.worktree != "feat-shared" {
+		t.Fatalf("expected form to inherit group worktree feat-shared, got %+v", app.reviews.create)
+	}
+}
+
+func TestReviewGroupsChronologicalOrderAndSubagentNotificationSuppressed(t *testing.T) {
+	baseTime := time.Date(2026, 11, 26, 18, 0, 0, 0, time.UTC)
+	root := model.Session{
+		Key: "codex-root", Engine: "codex", Machine: "mac", NativeID: "root-1",
+		Title: "主任务", Started: baseTime, Updated: baseTime.Add(5 * time.Minute),
+	}
+	older := model.Session{
+		Key: "agy-1", Engine: "agy", Machine: "mac", NativeID: "child-old", ManagedID: "m-old",
+		Title: "较早子会话", Started: baseTime.Add(10 * time.Minute), Updated: baseTime.Add(12 * time.Minute),
+	}
+	newer := model.Session{
+		Key: "codex-2", Engine: "codex", Machine: "mac", NativeID: "child-new", ManagedID: "m-new",
+		Title: "最新子会话", Started: baseTime.Add(30 * time.Minute), Updated: baseTime.Add(31 * time.Minute),
+	}
+	sub := model.Session{
+		Key: "codex-sub", Engine: "codex", Machine: "mac", NativeID: "sub-1",
+		ParentThreadID: "root-1", Title: "子 Agent", Updated: baseTime.Add(40 * time.Minute),
+	}
+	f := newFakeSource(t)
+	f.rows = []model.Session{root, older, newer, sub}
+	app := New(f)
+	app.sessions = f.rows
+	ref := reviewRef(root, root.NativeID)
+	// Deliberately put newer task before older task (like SHA-256 hash order).
+	app.reviews.tasks = []handoff.Task{
+		{
+			Record: handoff.Record{ID: "000-newer", Source: ref, Request: handoff.Request{Engine: "codex", Machine: "mac"}},
+			Child:  &handoff.Child{ID: newer.ManagedID, NativeID: newer.NativeID},
+		},
+		{
+			Record: handoff.Record{ID: "fff-older", Source: ref, Request: handoff.Request{Engine: "agy", Machine: "mac"}},
+			Child:  &handoff.Child{ID: older.ManagedID, NativeID: older.NativeID},
+		},
+	}
+	groups, _ := app.reviewGroups()
+	g := groups[ref]
+	if g == nil || len(g.sessions) != 3 {
+		t.Fatalf("group = %+v", g)
+	}
+	if g.sessions[0].Key != root.Key || g.sessions[1].Key != older.Key || g.sessions[2].Key != newer.Key {
+		t.Fatalf("unexpected chronological order: %s, %s, %s", g.sessions[0].Key, g.sessions[1].Key, g.sessions[2].Key)
+	}
+
+	notified := 0
+	app.receiveCompletions([]appsource.TurnCompletion{
+		{Session: sub.Key, TurnID: "t-sub", Status: "completed"},
+	}, false, func(mygo.NotificationOptions) { notified++ })
+	if notified != 0 || len(app.completions.unread) != 0 {
+		t.Fatalf("subagent completion should not notify: notified=%d unread=%d", notified, len(app.completions.unread))
 	}
 }

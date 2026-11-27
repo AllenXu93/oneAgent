@@ -129,11 +129,24 @@ type SendRequest struct {
 // workspace group together. GroupID is the server workspace it was merged
 // into, when a gateway is reachable; rows group by that when it is set.
 type Workspace struct {
-	ID      string
-	Name    string
-	Path    string
-	Paths   []string
-	GroupID string
+	ID            string
+	Name          string
+	Path          string
+	Paths         []string
+	GroupID       string
+	SourceProject string
+	Pinned        bool
+	Position      int
+}
+
+// WorkspaceOrganizer is the optional part of a Source that supports workspace
+// pinning, manual reordering, native project conversion, and per-session
+// explicit workspace overrides.
+type WorkspaceOrganizer interface {
+	SetWorkspacePinned(ctx context.Context, name string, pinned bool) error
+	MoveWorkspace(ctx context.Context, name string, delta int) error
+	ConvertProjectToWorkspace(ctx context.Context, engineName, projectID, name, fallbackPath string) (Workspace, error)
+	SetSessionWorkspaceOverride(ctx context.Context, key, workspaceID string) error
 }
 
 func (w Workspace) Directories() []string {

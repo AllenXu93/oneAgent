@@ -164,6 +164,18 @@ func completionLabel(e source.TurnCompletion) string {
 	return "任务完成"
 }
 
+func (a *App) isSubagentSession(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, s := range a.sessions {
+		if s.Key == key {
+			return s.ParentThreadID != ""
+		}
+	}
+	return false
+}
+
 func (a *App) receiveCompletions(items []source.TurnCompletion, foreground bool, notify func(mygo.NotificationOptions)) {
 	before := len(a.completions.unread)
 	for _, e := range items {
@@ -172,6 +184,9 @@ func (a *App) receiveCompletions(items []source.TurnCompletion, foreground bool,
 			continue
 		}
 		a.completions.seen[key] = true
+		if a.isSubagentSession(e.Session) {
+			continue
+		}
 		if foreground && a.completionVisible(e) {
 			continue
 		}

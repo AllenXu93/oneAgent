@@ -76,6 +76,7 @@ func Apply(t *Turn, e engine.Event) bool {
 	}
 	switch engine.NormalizeType(e.Type) {
 	case engine.TypeUser:
+		e.Text = engine.StripTaskContext(e.Text)
 		if strings.TrimSpace(e.Text) == "" && len(e.Parts) == 0 {
 			return true
 		}

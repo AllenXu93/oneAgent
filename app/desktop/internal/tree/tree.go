@@ -50,8 +50,13 @@ type Node struct {
 	Workspace bool
 	// Project is the provider's explicit project, separate from the execution
 	// directory and oneAgent's registered workspace.
-	Project     bool
-	ProjectPath string
+	Project       bool
+	ProjectID     string
+	ProjectEngine string
+	ProjectPath   string
+	// Pinned and Position carry workspace ordering metadata for sidebar sorting.
+	Pinned   bool
+	Position int
 	// Count is the number of sessions at or under the node.
 	Count int
 	// Depth is 0 at the top, to indent by.
@@ -70,10 +75,13 @@ type Node struct {
 type Workspace struct {
 	// ID is the machine workspace's own ID. GroupID, when set, is the server
 	// workspace it was merged into and is what two machines' rows share.
-	ID      string
-	Name    string
-	Path    string
-	GroupID string
+	ID            string
+	Name          string
+	Path          string
+	GroupID       string
+	SourceProject string
+	Pinned        bool
+	Position      int
 }
 
 // Branch reports whether the node opens to children.
@@ -101,9 +109,10 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	}
 	sessions = resolveWorkspaces(sessions, workspaces)
 	top, children := agentRoots(sessions)
+	mappedProjects := mappedSourceProjects(workspaces)
 	var projects []*Node
 	if mode != ByRemote {
-		projects, top = projectNodes(top, mode == ByActivity || mode == ByWorkspace)
+		projects, top = projectNodes(top, mode == ByActivity || mode == ByWorkspace, mappedProjects)
 	}
 	var roots []*Node
 	switch mode {
@@ -136,38 +145,66 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 // while collecting a file, but a session collected before its directory was
 // registered keeps the empty value forever, and would sit outside the
 // workspace it belongs to. The deepest workspace holding the directory wins.
+func mappedSourceProjects(workspaces []Workspace) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range workspaces {
+		if sp := strings.TrimSpace(w.SourceProject); sp != "" {
+			out[sp] = true
+		}
+	}
+	return out
+}
+
 func resolveWorkspaces(sessions []model.Session, workspaces []Workspace) []model.Session {
 	if len(workspaces) == 0 {
 		return sessions
+	}
+	byProject := map[string]Workspace{}
+	for _, w := range workspaces {
+		if sp := strings.TrimSpace(w.SourceProject); sp != "" {
+			byProject[sp] = w
+		}
 	}
 	out := sessions
 	copied := false
 	for i := range sessions {
 		s := &sessions[i]
-		if s.Remote || strings.TrimSpace(s.Workspace) != "" || s.CWD == "" {
+		if s.Remote || s.WorkspaceOverride == "none" || strings.TrimSpace(s.Workspace) != "" {
 			continue
 		}
 		best := -1
-		for j := range workspaces {
-			w := &workspaces[j]
-			if w.Path == "" || !store.UnderDir(s.CWD, w.Path) {
-				continue
-			}
-			if best < 0 || len(w.Path) > len(workspaces[best].Path) {
-				best = j
+		if s.CWD != "" {
+			for j := range workspaces {
+				w := &workspaces[j]
+				if w.Path == "" || !store.UnderDir(s.CWD, w.Path) {
+					continue
+				}
+				if best < 0 || len(w.Path) > len(workspaces[best].Path) {
+					best = j
+				}
 			}
 		}
-		if best < 0 {
+		var matched Workspace
+		found := false
+		if best >= 0 {
+			matched, found = workspaces[best], true
+		} else if s.ProjectID != "" {
+			if w, ok := byProject[s.Engine+":"+s.ProjectID]; ok {
+				matched, found = w, true
+			} else if w, ok := byProject[s.ProjectID]; ok {
+				matched, found = w, true
+			}
+		}
+		if !found {
 			continue
 		}
 		if !copied {
 			out = slices.Clone(sessions)
 			copied = true
 		}
-		w := workspaces[best]
-		out[i].Workspace, out[i].WorkspaceID = w.Name, w.ID
-		if w.GroupID != "" {
-			out[i].WorkspaceGroupID = w.GroupID
+		out[i].Workspace, out[i].WorkspaceID = matched.Name, matched.ID
+		if matched.GroupID != "" {
+			out[i].WorkspaceGroupID = matched.GroupID
 		}
 	}
 	return out
@@ -215,7 +252,7 @@ func byMachine(sessions []model.Session) []*Node {
 	slices.Sort(names)
 	roots := make([]*Node, 0, len(names))
 	for _, name := range names {
-		projects, unassigned := projectNodes(groups[name], false)
+		projects, unassigned := projectNodes(groups[name], false, nil)
 		children := byDirectoryWithProjects(unassigned, projects)
 		addDepth(children, 1)
 		n := &Node{
@@ -469,7 +506,7 @@ func byWorkspace(sessions []model.Session, workspaces []Workspace) []*Node {
 		seen[key] = true
 		roots = append(roots, workspaceNode(w, byKey[key]))
 	}
-	sortNodes(roots)
+	sortWorkspaceNodes(roots)
 	return roots
 }
 
@@ -578,7 +615,7 @@ func byActivity(sessions []model.Session, workspaces []Workspace, projects []*No
 		}
 		roots = append(roots, workspaceNode(w, list))
 	}
-	sortNodes(roots)
+	sortWorkspaceNodes(roots)
 	return append(roots, byDirectoryWithProjects(directories, projects)...)
 }
 
@@ -589,7 +626,10 @@ func workspaceNode(w Workspace, sessions []model.Session) *Node {
 	if name == "" {
 		name = key
 	}
-	n := &Node{Key: "ws:" + key, Name: name, Path: w.Path, Workspace: true}
+	n := &Node{
+		Key: "ws:" + key, Name: name, Path: w.Path, Workspace: true,
+		Pinned: w.Pinned, Position: w.Position,
+	}
 	for i := range sessions {
 		s := &sessions[i]
 		n.Children = append(n.Children, &Node{
@@ -600,6 +640,29 @@ func workspaceNode(w Workspace, sessions []model.Session) *Node {
 	sortSessionNodes(n.Children)
 	n.Count = len(n.Children)
 	return n
+}
+
+func sortWorkspaceNodes(nodes []*Node) {
+	slices.SortStableFunc(nodes, func(a, b *Node) int {
+		if a.Pinned != b.Pinned {
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		}
+		if a.Position != b.Position {
+			if a.Position > 0 && b.Position > 0 {
+				return cmp.Compare(a.Position, b.Position)
+			}
+			if a.Position > 0 {
+				return -1
+			}
+			if b.Position > 0 {
+				return 1
+			}
+		}
+		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
 }
 
 // sortSessionNodes keeps pinned sessions first, then the newest.

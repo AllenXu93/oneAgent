@@ -53,3 +53,13 @@ func TestAgyWorkspaceArgsIncludesAdditionalDirsAndRules(t *testing.T) {
 		t.Fatalf("expected AGENTS.md in %s: %v", rulesDir, err)
 	}
 }
+
+func TestAgyUserTextStripsInjectedTaskContext(t *testing.T) {
+	raw := "<USER_REQUEST><oneagent-task-context>\n[oneAgent Task Group]\ntask_root: mac:codex:1\n</oneagent-task-context>\n\n确认了两处边界问题</USER_REQUEST><ADDITIONAL_METADATA>cwd: /repo</ADDITIONAL_METADATA>"
+	if got := agyUserText(raw); got != "确认了两处边界问题" {
+		t.Fatalf("agyUserText = %q, want %q", got, "确认了两处边界问题")
+	}
+	if got := StripTaskContext("<oneagent-task-context>\nfoo\n</oneagent-task-context>\n\nhello"); got != "hello" {
+		t.Fatalf("StripTaskContext = %q, want %q", got, "hello")
+	}
+}

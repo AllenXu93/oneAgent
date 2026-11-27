@@ -22,6 +22,7 @@ export interface Session extends Ref {
   project_path?: string
   workspace?: string
   workspace_id?: string
+  workspace_override?: string
   title?: string
   started_at?: string
   updated_at: string
@@ -104,6 +105,7 @@ export interface WorkspaceMember {
   key: string
   name?: string
   path?: string
+  paths?: string[]
 }
 
 export interface WorkspaceGroup {

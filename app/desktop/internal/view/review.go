@@ -2,7 +2,10 @@ package view
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -34,17 +37,19 @@ type reviewState struct {
 }
 
 type linkedCreateForm struct {
-	source      model.Session
-	engine      string
-	model       string
-	effort      string
-	machine     string
-	useWorktree bool
-	worktree    string
-	draft       string
-	scope       *handoff.ReviewScope
-	scanning    bool
-	err         string
+	source           model.Session
+	engine           string
+	model            string
+	effort           string
+	machine          string
+	useWorktree      bool
+	worktree         string
+	groupWorktree    string
+	hasGroupWorktree bool
+	draft            string
+	scope            *handoff.ReviewScope
+	scanning         bool
+	err              string
 }
 
 type reviewCatalog struct {
@@ -345,8 +350,67 @@ func (a *App) reviewOverviewHeader(c *ui.Context) {
 				ui.Text(c, main.Machine).FontSize(11.5).TextColor(t.TextMuted)
 			}
 			ui.Text(c, fmt.Sprintf("%d 个关联会话", len(group.sessions))).FontSize(11.5).TextColor(t.TextMuted)
+			if wt := reviewGroupWorktree(group); wt != "" {
+				badge(c, "分支 · "+wt, t.Accent, tint(t.Accent, 0.12))
+			}
 		})
 	})
+}
+
+func reviewGroupWorktree(group *reviewGroup) string {
+	if group == nil {
+		return ""
+	}
+	for _, rev := range group.reviews {
+		if wt := strings.TrimSpace(rev.task.Worktree); wt != "" {
+			return wt
+		}
+	}
+	for _, s := range group.sessions {
+		if wt := managedWorktreeBranchFromCWD(s.CWD); wt != "" {
+			return wt
+		}
+	}
+	return ""
+}
+
+func managedWorktreeBranchFromCWD(cwd string) string {
+	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(cwd)))
+	idx := strings.Index(clean, "/worktrees/")
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimPrefix(clean[idx+len("/worktrees/"):], "/")
+	parts := strings.Split(rest, "/")
+	if len(parts) >= 2 && parts[1] != "" {
+		return parts[1]
+	}
+	return ""
+}
+
+func deterministicTaskWorktree(root store.Ref, fallbackKey string) string {
+	seed := root.String()
+	if root.NativeID == "" {
+		seed = fallbackKey
+	}
+	sum := sha256.Sum256([]byte(seed))
+	return "task-" + hex.EncodeToString(sum[:4])
+}
+
+func (a *App) taskGroupWorktree(source model.Session) (branch string, existing bool) {
+	groups, membership := a.reviewGroups()
+	if root, ok := membership[source.Key]; ok {
+		if g := groups[root]; g != nil {
+			if wt := reviewGroupWorktree(g); wt != "" {
+				return wt, true
+			}
+			return deterministicTaskWorktree(root, source.Key), false
+		}
+	}
+	if wt := managedWorktreeBranchFromCWD(source.CWD); wt != "" {
+		return wt, true
+	}
+	return deterministicTaskWorktree(reviewRef(source, source.NativeID), source.Key), false
 }
 
 func reviewRecipientLabel(s model.Session, duplicate bool) string {
@@ -377,13 +441,18 @@ func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string)
 	if targetEngine == source.Engine {
 		modelChoice, effortChoice = source.Model, source.Effort
 	}
+	groupWT, hasGroupWT := a.taskGroupWorktree(source)
 	form := &linkedCreateForm{
-		source:  source,
-		engine:  targetEngine,
-		model:   modelChoice,
-		effort:  effortChoice,
-		machine: source.Machine,
-		draft:   draft,
+		source:           source,
+		engine:           targetEngine,
+		model:            modelChoice,
+		effort:           effortChoice,
+		machine:          source.Machine,
+		useWorktree:      hasGroupWT,
+		worktree:         groupWT,
+		groupWorktree:    groupWT,
+		hasGroupWorktree: hasGroupWT,
+		draft:            draft,
 	}
 	a.reviews.create = form
 	if a.reviews.catalogs == nil {
@@ -406,6 +475,12 @@ func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string)
 			return
 		}
 		form.scope = res.Scope
+		if res.Scope.Worktree != "" && !form.hasGroupWorktree {
+			form.useWorktree = true
+			form.hasGroupWorktree = true
+			form.groupWorktree = res.Scope.Worktree
+			form.worktree = res.Scope.Worktree
+		}
 		if form.machine == "" && len(res.Scope.Targets) > 0 {
 			form.machine = res.Scope.Targets[0].Machine
 		}
@@ -456,6 +531,9 @@ func (a *App) submitLinkedCreate(form *linkedCreateForm) {
 	worktree := ""
 	if form.useWorktree {
 		worktree = strings.TrimSpace(form.worktree)
+		if worktree == "" {
+			worktree = form.groupWorktree
+		}
 		if worktree == "" {
 			worktree = defaultWorktreeName(form.engine)
 		}
@@ -564,22 +642,29 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 
 		if (form.scope != nil && form.scope.SourceRevision != nil) || (!form.source.Remote && isGitRepositoryDir(form.source.CWD)) {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				dirModeLabel := "共用工作区目录"
+				dirModeLabel := "共用工作区当前目录"
 				if form.useWorktree {
-					dirModeLabel = "独立 Worktree"
+					dirModeLabel = "任务组共享 Worktree"
 				}
 				opts := []pickOption{
-					{label: "共用工作区目录", value: "shared", checked: !form.useWorktree},
-					{label: "新建独立 Worktree", value: "worktree", checked: form.useWorktree},
+					{label: "任务组共享 Worktree（保证同分支）", value: "worktree", checked: form.useWorktree},
+					{label: "共用工作区当前目录", value: "shared", checked: !form.useWorktree},
 				}
-				a.pickChip(c, "linked-dir-mode", dirModeLabel, "选择目录隔离模式",
-					pickSpec{min: 150, sections: []pickSection{{options: opts}}}, func(v string) {
+				a.pickChip(c, "linked-dir-mode", dirModeLabel, "选择目录与分支隔离模式",
+					pickSpec{min: 190, sections: []pickSection{{options: opts}}}, func(v string) {
 						form.useWorktree = v == "worktree"
+						if form.useWorktree && strings.TrimSpace(form.worktree) == "" {
+							form.worktree = form.groupWorktree
+						}
 					})
 				if form.useWorktree {
-					ui.TextInput(c, &form.worktree).Placeholder("分支 / Worktree 名称（留空自动生成）").Grow(1)
+					ui.TextInput(c, &form.worktree).Placeholder("分支 / Worktree 名称（默认同任务组共享）").Grow(1)
 				}
 			})
+			if form.hasGroupWorktree && form.useWorktree {
+				ui.Text(c, "当前关联会话组已绑定分支 "+form.groupWorktree+"，新建会话将复用同一 Worktree").
+					FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+			}
 		}
 
 		ui.TextInput(c, &form.draft).Placeholder("想让这个关联会话做什么？").FillWidth()

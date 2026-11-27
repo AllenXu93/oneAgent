@@ -64,6 +64,7 @@ export function resolveWorkspaces(sessions: Session[], groups: WorkspaceGroup[])
   if (!groups.length) return sessions
   let changed = false
   const resolved = sessions.map((session) => {
+    if (session.workspace_override === 'none') return session
     if (session.workspace_id?.trim() || session.workspace?.trim()) return session
     const cwd = cleanDir(session.cwd)
     if (!cwd) return session
@@ -71,10 +72,13 @@ export function resolveWorkspaces(sessions: Session[], groups: WorkspaceGroup[])
     for (const group of groups) {
       for (const member of group.members ?? []) {
         if (!member.key || (member.machine && member.machine !== session.machine)) continue
-        const dir = cleanDir(member.path)
-        if (!dir || !underDir(cwd, dir)) continue
-        const depth = dir.split('/').length
-        if (!match || depth > match.depth) match = { group, key: member.key, depth }
+        const dirs = member.paths?.length ? member.paths : member.path ? [member.path] : []
+        for (const rawDir of dirs) {
+          const dir = cleanDir(rawDir)
+          if (!dir || !underDir(cwd, dir)) continue
+          const depth = dir.split('/').length
+          if (!match || depth > match.depth) match = { group, key: member.key, depth }
+        }
       }
     }
     if (!match) return session

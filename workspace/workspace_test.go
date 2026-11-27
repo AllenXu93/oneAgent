@@ -388,6 +388,14 @@ func TestWorktreeUsesShortHashSurvivesRenameAndSafeRemove(t *testing.T) {
 	if !samePath(reused, wtPath) {
 		t.Fatalf("reused = %q, want %q", reused, wtPath)
 	}
+	// Requesting the same branch from a different worktree root reuses the existing worktree holding that branch.
+	reusedElsewhere, err := CreateWorktreeAt(w2.Path, t.TempDir(), "other-key", "", "feat-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(reusedElsewhere, wtPath) {
+		t.Fatalf("reusedElsewhere = %q, want %q", reusedElsewhere, wtPath)
+	}
 
 	// ListWorktrees reports the managed worktree.
 	list, err := ListWorktrees(w2.Path, wtRoot)
@@ -418,5 +426,54 @@ func TestWorktreeUsesShortHashSurvivesRenameAndSafeRemove(t *testing.T) {
 	}
 	if err := RemoveWorktree(w2.Path, wtPath, false); err != nil {
 		t.Fatalf("RemoveWorktree clean failed: %v", err)
+	}
+}
+
+func TestWorkspaceProjectConversionPinningAndMove(t *testing.T) {
+	state := t.TempDir()
+	d1, d2, d3 := t.TempDir(), t.TempDir(), t.TempDir()
+	registry, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wAlpha, err := registry.Create("alpha", d1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wBeta, err := registry.CreateFromProject("beta", "codex:proj-1", []string{d2, d3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wBeta.SourceProject != "codex:proj-1" || len(wBeta.Directories()) != 2 {
+		t.Fatalf("converted = %+v", wBeta)
+	}
+	// Repeating conversion returns the existing mapped workspace.
+	again, err := registry.CreateFromProject("beta", "codex:proj-1", []string{d2, d3})
+	if err != nil || again.ID != wBeta.ID {
+		t.Fatalf("repeat convert = %+v, %v", again, err)
+	}
+	if err := registry.SetPinned(wBeta.Name, true); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := reopened.List()
+	slices.SortStableFunc(list, CompareOrder)
+	if list[0].Name != wBeta.Name || !list[0].Pinned || list[1].Name != wAlpha.Name {
+		t.Fatalf("ordered = %+v", list)
+	}
+	// Unpin both and move beta above alpha.
+	if err := reopened.SetPinned(wBeta.Name, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Move(wBeta.Name, -1); err != nil {
+		t.Fatal(err)
+	}
+	list = reopened.List()
+	slices.SortStableFunc(list, CompareOrder)
+	if list[0].Name != wBeta.Name || list[1].Name != wAlpha.Name {
+		t.Fatalf("after move ordered = %+v", list)
 	}
 }

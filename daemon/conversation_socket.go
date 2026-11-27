@@ -379,6 +379,49 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, struct{}{}, fleetService.RemoveWorkspace(ctx, p.Name))
 	})
+	serveFleet("POST /fleet/workspace/pin", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Name   string `json:"name"`
+			Pinned bool   `json:"pinned"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.SetWorkspacePinned(ctx, p.Name, p.Pinned))
+	})
+	serveFleet("POST /fleet/workspace/move", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Name  string `json:"name"`
+			Delta int    `json:"delta"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.MoveWorkspace(ctx, p.Name, p.Delta))
+	})
+	serveFleet("POST /fleet/workspace/from-project", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Engine       string `json:"engine"`
+			ProjectID    string `json:"project_id"`
+			Name         string `json:"name"`
+			FallbackPath string `json:"fallback_path"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.ConvertProjectToWorkspace(ctx, p.Engine, p.ProjectID, p.Name, p.FallbackPath)
+		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/session/workspace-override", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p struct {
+			Key         string `json:"key"`
+			WorkspaceID string `json:"workspace_id"`
+		}
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.SetSessionWorkspaceOverride(ctx, p.Key, p.WorkspaceID))
+	})
 	serveFleet("POST /fleet/review", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p ReviewAction
 		if !decodeRequest(w, r, &p) {
@@ -948,6 +991,38 @@ func (c *ConversationClient) RemoveWorkspace(ctx context.Context, name string) e
 	return c.post(ctx, "/fleet/workspace/remove", struct {
 		Name string `json:"name"`
 	}{name}, &struct{}{})
+}
+
+func (c *ConversationClient) SetWorkspacePinned(ctx context.Context, name string, pinned bool) error {
+	return c.post(ctx, "/fleet/workspace/pin", struct {
+		Name   string `json:"name"`
+		Pinned bool   `json:"pinned"`
+	}{name, pinned}, &struct{}{})
+}
+
+func (c *ConversationClient) MoveWorkspace(ctx context.Context, name string, delta int) error {
+	return c.post(ctx, "/fleet/workspace/move", struct {
+		Name  string `json:"name"`
+		Delta int    `json:"delta"`
+	}{name, delta}, &struct{}{})
+}
+
+func (c *ConversationClient) ConvertProjectToWorkspace(ctx context.Context, engineName, projectID, name, fallbackPath string) (FleetWorkspace, error) {
+	var out FleetWorkspace
+	err := c.post(ctx, "/fleet/workspace/from-project", struct {
+		Engine       string `json:"engine"`
+		ProjectID    string `json:"project_id"`
+		Name         string `json:"name"`
+		FallbackPath string `json:"fallback_path"`
+	}{engineName, projectID, name, fallbackPath}, &out)
+	return out, err
+}
+
+func (c *ConversationClient) SetSessionWorkspaceOverride(ctx context.Context, key, workspaceID string) error {
+	return c.post(ctx, "/fleet/session/workspace-override", struct {
+		Key         string `json:"key"`
+		WorkspaceID string `json:"workspace_id"`
+	}{key, workspaceID}, &struct{}{})
 }
 
 // RunChild runs an automatically started daemon until its context ends or its

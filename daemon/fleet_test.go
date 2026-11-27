@@ -28,6 +28,7 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/httpsink"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // fakeFleetRemote is the gateway with canned answers.
@@ -772,6 +773,48 @@ func TestWorkspacePathsIndexesAllMultiDirPaths(t *testing.T) {
 	out, _, _ := f.fleetRowsFrom(rows, groupsByKey(f.remoteGroups))
 	if len(out) != 1 || out[0].WorkspaceGroupID != "ws_multi" || out[0].Session.Workspace != "multi" {
 		t.Fatalf("secondary directory row was not grouped: %+v", out)
+	}
+}
+
+func TestWorkspaceResolutionPriority(t *testing.T) {
+	f, db := newTestFleet(t, nil)
+	ctx := context.Background()
+	dA, dB := t.TempDir(), t.TempDir()
+	registry, err := workspace.Open(f.manager.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsA, err := registry.Create("wsA", dA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsB, err := registry.CreateFromProject("wsB", "codex:p-b", []string{dB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// s1: in dA (auto wsA), overridden to wsB -> should land in wsB
+	// s2: in dA (auto wsA), overridden to "none" -> should be unassigned
+	// s3: outside dirs, has ProjectID "p-b" -> should map to wsB via SourceProject
+	if err := db.SetWorkspaceOverride(ctx, "codex:s1", wsB.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetWorkspaceOverride(ctx, "codex:s2", local.WorkspaceOverrideNone); err != nil {
+		t.Fatal(err)
+	}
+	rows := []store.Session{
+		{Ref: store.Ref{Machine: f.cfg.Machine, Engine: "codex", NativeID: "s1"}, CWD: dA, Workspace: wsA.Name, WorkspaceID: wsA.ID},
+		{Ref: store.Ref{Machine: f.cfg.Machine, Engine: "codex", NativeID: "s2"}, CWD: dA, Workspace: wsA.Name, WorkspaceID: wsA.ID},
+		{Ref: store.Ref{Machine: f.cfg.Machine, Engine: "codex", NativeID: "s3"}, CWD: "/tmp/other", ProjectID: "p-b"},
+	}
+	f.applyWorkspaceResolution(ctx, rows)
+	if rows[0].WorkspaceID != wsB.ID || rows[0].Workspace != "wsB" {
+		t.Fatalf("s1 override to wsB failed: %+v", rows[0])
+	}
+	if rows[1].WorkspaceID != "" || rows[1].Workspace != "" || rows[1].WorkspaceOverride != local.WorkspaceOverrideNone {
+		t.Fatalf("s2 override to none failed: %+v", rows[1])
+	}
+	if rows[2].WorkspaceID != wsB.ID || rows[2].Workspace != "wsB" {
+		t.Fatalf("s3 native project mapping failed: %+v", rows[2])
 	}
 }
 

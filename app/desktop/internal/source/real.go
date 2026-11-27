@@ -715,9 +715,58 @@ func (s *Sessions) Workspaces(ctx context.Context) ([]Workspace, error) {
 	}
 	out := make([]Workspace, 0, len(list))
 	for _, w := range list {
-		out = append(out, Workspace{ID: w.ID, Name: w.Name, Path: w.Path, Paths: w.Paths, GroupID: w.GroupID})
+		out = append(out, Workspace{
+			ID: w.ID, Name: w.Name, Path: w.Path, Paths: w.Paths, GroupID: w.GroupID,
+			SourceProject: w.SourceProject, Pinned: w.Pinned, Position: w.Position,
+		})
 	}
 	return out, nil
+}
+
+type workspaceOrganizerClient interface {
+	SetWorkspacePinned(ctx context.Context, name string, pinned bool) error
+	MoveWorkspace(ctx context.Context, name string, delta int) error
+	ConvertProjectToWorkspace(ctx context.Context, engineName, projectID, name, fallbackPath string) (daemon.FleetWorkspace, error)
+	SetSessionWorkspaceOverride(ctx context.Context, key, workspaceID string) error
+}
+
+func (s *Sessions) SetWorkspacePinned(ctx context.Context, name string, pinned bool) error {
+	c, ok := s.conversations.(workspaceOrganizerClient)
+	if !ok {
+		return errors.New("当前连接不支持工作空间置顶")
+	}
+	return c.SetWorkspacePinned(ctx, name, pinned)
+}
+
+func (s *Sessions) MoveWorkspace(ctx context.Context, name string, delta int) error {
+	c, ok := s.conversations.(workspaceOrganizerClient)
+	if !ok {
+		return errors.New("当前连接不支持工作空间排序")
+	}
+	return c.MoveWorkspace(ctx, name, delta)
+}
+
+func (s *Sessions) ConvertProjectToWorkspace(ctx context.Context, engineName, projectID, name, fallbackPath string) (Workspace, error) {
+	c, ok := s.conversations.(workspaceOrganizerClient)
+	if !ok {
+		return Workspace{}, errors.New("当前连接不支持转换原生项目")
+	}
+	w, err := c.ConvertProjectToWorkspace(ctx, engineName, projectID, name, fallbackPath)
+	if err != nil {
+		return Workspace{}, err
+	}
+	return Workspace{
+		ID: w.ID, Name: w.Name, Path: w.Path, Paths: w.Paths, GroupID: w.GroupID,
+		SourceProject: w.SourceProject, Pinned: w.Pinned, Position: w.Position,
+	}, nil
+}
+
+func (s *Sessions) SetSessionWorkspaceOverride(ctx context.Context, key, workspaceID string) error {
+	c, ok := s.conversations.(workspaceOrganizerClient)
+	if !ok {
+		return errors.New("当前连接不支持手动归属会话")
+	}
+	return c.SetSessionWorkspaceOverride(ctx, key, workspaceID)
 }
 
 // WorkspaceGroups reads the server's workspaces and their machine members.
@@ -780,9 +829,10 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 		NativeID:         row.NativeID,
 		ParentThreadID:   row.ParentThreadID,
 		AgentPath:        row.AgentPath,
-		ProjectID:        row.ProjectID,
-		ProjectName:      row.ProjectName,
-		ProjectPath:      row.ProjectPath,
+		ProjectID:         row.ProjectID,
+		ProjectName:       row.ProjectName,
+		ProjectPath:       row.ProjectPath,
+		WorkspaceOverride: row.WorkspaceOverride,
 		Address:          row.Address,
 		Engine:           row.Engine,
 		CWD:              row.CWD,

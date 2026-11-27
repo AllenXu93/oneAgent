@@ -140,6 +140,26 @@ func joinInstructions(parts ...string) string {
 	return strings.Join(kept, "\n\n")
 }
 
+// StripTaskContext removes any leading <oneagent-task-context>...</oneagent-task-context>
+// block injected into resumed CLI prompts so native transcript parsing and UI
+// rendering see only the user's original message.
+func StripTaskContext(text string) string {
+	const openTag = "<oneagent-task-context>"
+	const closeTag = "</oneagent-task-context>"
+	trimmed := strings.TrimSpace(text)
+	for strings.HasPrefix(trimmed, openTag) {
+		end := strings.Index(trimmed, closeTag)
+		if end < 0 {
+			break
+		}
+		trimmed = strings.TrimSpace(trimmed[end+len(closeTag):])
+	}
+	if trimmed == strings.TrimSpace(text) {
+		return text
+	}
+	return trimmed
+}
+
 // TokenUsage is one model call's token counts.
 type TokenUsage struct {
 	Model      string `json:"model,omitempty"`
