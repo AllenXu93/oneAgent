@@ -4,6 +4,8 @@
   import { shortPath, statusLabel, statusTone } from './format'
   import ReviewTasks from './ReviewTasks.svelte'
   import Composer from './Composer.svelte'
+  import AnnotationPanel from './AnnotationPanel.svelte'
+  import { composeQuotedMessage, type DraftQuote } from './draft-quote'
   import TranscriptView from './Transcript.svelte'
 
   let { session: anchor, route, token, onview, onmembers, onreceiver }: {
@@ -37,7 +39,9 @@
   let steering = $state('')
   let queued = $state<QueuedMessage[]>([])
   let queueError = $state('')
-  let quotes = $state<string[]>([])
+  let quotes = $state<DraftQuote[]>([])
+  let queue = $state(true)
+  let annotation = $state<{ anchor: string; draft?: DraftQuote } | null>(null)
   let atBottom = $state(true)
   let scrollEl = $state<HTMLDivElement | null>(null)
   let loadSequence = 0
@@ -79,6 +83,7 @@
     untrack(() => {
       if (key !== priorTarget) {
         priorTarget = key
+        annotation = null
         transcript = null
         queueSequence++
         queued = []
@@ -192,8 +197,36 @@
     }
   }
 
-  function addQuote(text: string) {
-    if (!quotes.includes(text)) quotes = [...quotes, text]
+  function commentOn(anchor: string, text: string, add = false) {
+    const source = JSON.stringify([anchor, text])
+    const existing = quotes.find((quote) => quote.source === source)
+    const draft = existing ?? { source, anchor, text, comment: '' }
+    if (add && !existing) quotes = [...quotes, draft]
+    atBottom = false
+    annotation = { anchor, draft }
+  }
+
+  function toggleAnnotations(anchor: string) {
+    if (anchor) atBottom = false
+    annotation = annotation?.anchor === anchor && !annotation.draft ? null : { anchor }
+  }
+
+  function saveAnnotation(quote: DraftQuote) {
+    quotes = quotes.some((item) => item.source === quote.source)
+      ? quotes.map((item) => item.source === quote.source ? quote : item)
+      : [...quotes, quote]
+    annotation = null
+  }
+
+  function removeAnnotation(quote: DraftQuote) {
+    quotes = quotes.filter((item) => item.source !== quote.source)
+    const open = annotation
+    if (open && !open.draft && !quotes.some((item) => !open.anchor || item.anchor === open.anchor)) annotation = null
+  }
+
+  async function sendAnnotation(quote: DraftQuote) {
+    if (reviewTarget) return
+    if (await send(composeQuotedMessage([quote], ''), !!session?.managed_id && queue)) removeAnnotation(quote)
   }
 
   function scrollToBottom() {
@@ -242,6 +275,19 @@
   })
 </script>
 
+{#snippet annotationPanel(spot: string)}
+  {#if annotation?.anchor === spot}
+    <AnnotationPanel
+      items={spot ? quotes.filter((quote) => quote.anchor === spot) : quotes}
+      draft={annotation.draft} sending={sending || !!steering} disabled={!!reviewTarget || !session}
+      error={sendError}
+      onclose={() => { annotation = null }}
+      onedit={(draft) => { annotation = { anchor: spot, draft } }}
+      onsave={saveAnnotation} onremove={removeAnnotation} onsend={sendAnnotation}
+    />
+  {/if}
+{/snippet}
+
 <div class="detail">
   <ReviewTasks {token} session={anchor} source={session} bind:this={reviewPanel} ontarget={(name, ready) => { reviewTarget = name; reviewReady = ready }}
     onitems={(items) => tasks = items} onselect={selectTarget} />
@@ -277,14 +323,16 @@
             </details>
           {/if}
           {#if history?.transcript}
-            <TranscriptView events={history.transcript.events ?? []} {quotes} onquote={addQuote} />
+            <TranscriptView events={history.transcript.events ?? []} sessionKey={refOf(ref)} {quotes}
+              {annotationPanel} openAnchor={annotation?.anchor} oncomment={commentOn} onquote={(spot, text) => commentOn(spot, text, true)} oncomments={toggleAnnotations} />
           {:else if history?.error}
             <p class="error">{history.error}</p>
           {:else}<p class="empty">加载中…</p>{/if}
         </section>
       {/each}
     {:else if transcript}
-      <TranscriptView events={transcript.events} {quotes} onquote={addQuote} />
+      <TranscriptView events={transcript.events} sessionKey={targetKey} {quotes}
+        {annotationPanel} openAnchor={annotation?.anchor} oncomment={commentOn} onquote={(spot, text) => commentOn(spot, text, true)} oncomments={toggleAnnotations} />
     {:else if loading}
       <p class="empty">加载中…</p>
     {/if}
@@ -319,7 +367,9 @@
     </label>
   {/if}
   <Composer sending={sending || !!steering} disabled={reviewTarget ? !reviewReady : !session} error={sendError || queueError} {notice}
-    canQueue={!!session?.managed_id && !reviewTarget} {reviewTarget} bind:quotes onsend={send} />
+    canQueue={!!session?.managed_id && !reviewTarget} {reviewTarget} bind:quotes bind:queue
+    annotationOpen={annotation?.anchor === ''} {annotationPanel}
+    onannotations={() => toggleAnnotations('')} onsend={send} />
 </div>
 
 <style>
