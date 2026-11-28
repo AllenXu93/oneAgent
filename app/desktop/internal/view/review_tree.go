@@ -126,17 +126,22 @@ func reviewRef(s model.Session, id string) store.Ref {
 }
 
 // groupReviewRows replaces the first visible member in a workspace with the
-// task and orders its visible member sessions by when they started.
-func groupReviewRows(roots []*tree.Node, groups map[store.Ref]*reviewGroup, membership map[string]store.Ref) {
+// task and orders its visible member sessions by when they started. The tree
+// it walks is cached across frames, so it returns a copy with the changed
+// workspaces and copies each row it moves.
+func groupReviewRows(roots []*tree.Node, groups map[store.Ref]*reviewGroup, membership map[string]store.Ref) []*tree.Node {
 	if len(membership) == 0 {
-		return
+		return roots
 	}
-	for _, root := range roots {
+	out := roots
+	copied := false
+	for i, root := range roots {
 		if !root.Workspace {
 			continue
 		}
 		tasks := map[store.Ref]*tree.Node{}
 		rows := make([]*tree.Node, 0, len(root.Children))
+		grouped := false
 		for _, row := range root.Children {
 			if row.Session == nil {
 				rows = append(rows, row)
@@ -160,9 +165,11 @@ func groupReviewRows(roots []*tree.Node, groups map[store.Ref]*reviewGroup, memb
 				tasks[ref] = group
 				rows = append(rows, group)
 			}
-			row.Depth++
-			group.Children = append(group.Children, row)
+			moved := *row
+			moved.Depth++
+			group.Children = append(group.Children, &moved)
 			group.Count++
+			grouped = true
 		}
 		for _, task := range tasks {
 			slices.SortStableFunc(task.Children, func(a, b *tree.Node) int {
@@ -210,8 +217,18 @@ func groupReviewRows(roots []*tree.Node, groups map[store.Ref]*reviewGroup, memb
 			}
 			return nodeUpdated(b).Compare(nodeUpdated(a))
 		})
-		root.Children = rows
+		if !grouped {
+			continue
+		}
+		if !copied {
+			out = slices.Clone(roots)
+			copied = true
+		}
+		clone := *root
+		clone.Children = rows
+		out[i] = &clone
 	}
+	return out
 }
 
 func reviewSessionTime(s model.Session) time.Time {

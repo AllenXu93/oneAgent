@@ -279,12 +279,18 @@ func (a *App) reloadList() {
 	}()
 }
 
+// setWorkspaces replaces the registry the sidebar groups by.
+func (a *App) setWorkspaces(list []source.Workspace) {
+	a.workspaces = list
+	a.workspacesRev++
+}
+
 func (a *App) reloadWorkspaces() {
 	go func() {
 		list, err := a.src.Workspaces(context.Background())
 		a.onMain(func() {
 			if err == nil {
-				a.workspaces = list
+				a.setWorkspaces(list)
 			}
 			if a.win != nil {
 				a.win.Invalidate()
