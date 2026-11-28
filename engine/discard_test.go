@@ -106,6 +106,9 @@ func TestCodexUserTextRules(t *testing.T) {
 		{"literal list within tags", "<recommended_plugins>\n- my plugin idea\n</recommended_plugins>", "user:<recommended_plugins>\n- my plugin idea\n</recommended_plugins>"},
 		{"aborted", "<turn_aborted>The user interrupted</turn_aborted>", "notice:turn interrupted"},
 		{"unclosed envelope", "<environment_context>never closed", ""},
+		{"codex apps page", `<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>`, ""},
+		{"apps page then prompt", "<external_codex_apps_open_page>{\"page_id\":null}</external_codex_apps_open_page>\nhello", "user:hello"},
+		{"in-app browser state", "<external_browser_tabs>\n<in-app-browser-context source=\"ambient-ui-state\">\nThe user has the in-app browser open.\n</in-app-browser-context>\n</external_browser_tabs>", ""},
 	}
 	for _, c := range cases {
 		content, _ := jsonString(c.text)
@@ -113,7 +116,9 @@ func TestCodexUserTextRules(t *testing.T) {
 		if got := describe(eventsOf(t, "codex", line)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
-		wantReplay := strings.HasPrefix(c.want, "user:<recommended_plugins>")
+		wantReplay := strings.HasPrefix(c.want, "user:<recommended_plugins>") ||
+			strings.Contains(c.text, "<external_codex_apps_open_page>") ||
+			strings.Contains(c.text, "<external_browser_tabs>")
 		if got := CodexUserTextNeedsReplay([]byte(line)); got != wantReplay {
 			t.Errorf("%s: needs replay = %v, want %v", c.name, got, wantReplay)
 		}

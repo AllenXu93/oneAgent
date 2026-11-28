@@ -18,7 +18,9 @@ import (
 const CodexMetadataVersion = 3
 
 // CodexUserTextVersion tracks changes that require replaying the rollout body.
-const CodexUserTextVersion = 1
+// Version 2 drops the UI context Codex writes as messages of the user role: an
+// opened app page and the in-app browser's ambient state.
+const CodexUserTextVersion = 2
 
 type codexSessions struct{}
 
@@ -170,6 +172,10 @@ var codexEnvelopes = []struct{ open, close string }{
 	{"# AGENTS.md", "</INSTRUCTIONS>"},
 	{"<environment_context>", "</environment_context>"},
 	{"<INSTRUCTIONS>", "</INSTRUCTIONS>"},
+	// The desktop app's own context: the page it opened and the in-app
+	// browser's ambient state, each written as a message of the user role.
+	{"<external_codex_apps_open_page>", "</external_codex_apps_open_page>"},
+	{"<external_browser_tabs>", "</external_browser_tabs>"},
 }
 
 // Rollouts may include the tool catalog's introductory line before the list.
@@ -220,10 +226,15 @@ func codexUserText(text string) []Event {
 	return []Event{{Type: TypeUser, Text: rest}}
 }
 
-// CodexUserTextNeedsReplay detects the literal user entries older collectors
-// stripped. Existing files without those entries only need a version stamp.
+// CodexUserTextNeedsReplay detects a user entry an older collector read
+// differently: literal plugin references it stripped, and the app's own context
+// it stored as something the user said. A rollout without those entries only
+// needs a version stamp.
 func CodexUserTextNeedsReplay(line []byte) bool {
-	if !bytes.Contains(line, []byte("recommended_plugins")) {
+	plugins := bytes.Contains(line, []byte("recommended_plugins"))
+	appContext := bytes.Contains(line, []byte("<external_codex_apps_open_page>")) ||
+		bytes.Contains(line, []byte("<external_browser_tabs>"))
+	if !plugins && !appContext {
 		return false
 	}
 	var row struct {
@@ -236,6 +247,11 @@ func CodexUserTextNeedsReplay(line []byte) bool {
 	}
 	if json.Unmarshal(line, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" || row.Payload.Role != "user" {
 		return false
+	}
+	if appContext {
+		// The stored turn was the context block, and possibly a prompt after
+		// it; a re-read keeps only the prompt.
+		return true
 	}
 	parsed := codexUserText(flexibleText(row.Payload.Content))
 	return len(parsed) > 0 && parsed[0].Type == TypeUser &&
