@@ -20,6 +20,7 @@ func (a *App) setSessions(rows []model.Session) {
 	a.applyReadMarks()
 	present.SortSessions(a.sessions)
 	a.pruneLiveTurns()
+	a.sessionsRev++
 }
 
 // pruneLiveTurns forgets the running-turn memory of sessions the list no
@@ -93,6 +94,8 @@ func (a *App) markSessionsRead(marks map[string]time.Time) {
 		}
 	}
 	a.applyReadMarks()
+	// The list changed in place, so the cached sidebar rows must be rebuilt.
+	a.sessionsRev++
 	go func() {
 		if err := a.src.MarkRead(context.Background(), marks); err != nil {
 			a.onMain(func() {

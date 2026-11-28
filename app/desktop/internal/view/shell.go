@@ -85,6 +85,7 @@ func (a *App) removeShell(sh *shellSession) {
 		}
 	}
 	a.sessions = rows
+	a.sessionsRev++
 }
 
 // startSessionShell shows the new conversation before the source has it and
@@ -115,6 +116,7 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 	}
 	a.shells = append(a.shells, sh)
 	a.sessions = append([]model.Session{sh.Session}, a.sessions...)
+	a.sessionsRev++
 	a.selectShell(sh)
 	// The composer stays readable, but one message at a time: the session it
 	// would send to does not exist yet.

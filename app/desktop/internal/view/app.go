@@ -63,8 +63,15 @@ type App struct {
 	// an empty sidebar is the calmer list, as in the reference client.
 	searching  bool
 	sessions   []model.Session
-	workspaces []source.Workspace
-	listErr    string
+	// treeCache keeps the last filtered rows and their tree. Rebuilding them
+	// per frame repeats a grouping and sort that only a new list, workspace
+	// registry, filter, or mode can change. The revisions move whenever the
+	// list or the registry is replaced.
+	treeCache     sidebarTreeCache
+	sessionsRev   uint64
+	workspacesRev uint64
+	workspaces    []source.Workspace
+	listErr       string
 	// listErrDetail keeps the daemon's raw failure behind the tooltip, so the
 	// line in the window can say what happened without the protocol noise.
 	listErrDetail string
@@ -407,8 +414,7 @@ func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	colors := a.colors(c)
 	all := a.sessions
-	visible := a.filteredSessions()
-	roots := tree.BuildWithWorkspaces(visible, tree.Mode(a.mode), a.treeWorkspaces())
+	visible, roots := a.sidebarTree()
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
@@ -697,7 +703,7 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 	if a.mode == int(tree.ByActivity) || a.mode == int(tree.ByWorkspace) {
 		var membership map[string]store.Ref
 		groups, membership = a.reviewGroups()
-		groupReviewRows(roots, groups, membership)
+		roots = groupReviewRows(roots, groups, membership)
 	}
 	defaults := tree.DefaultOpen(roots)
 	tr := ui.TreeBase(c)
@@ -1204,7 +1210,7 @@ func (a *App) refreshSync() {
 	a.setListErr("", "")
 	a.setSessions(sessions)
 	if list, err := a.src.Workspaces(context.Background()); err == nil {
-		a.workspaces = list
+		a.setWorkspaces(list)
 	}
 }
 
@@ -1239,7 +1245,7 @@ func (a *App) refreshAsync(openFirst bool) {
 			a.refreshing = false
 			a.status = status
 			if wsErr == nil {
-				a.workspaces = workspaces
+				a.setWorkspaces(workspaces)
 			}
 			if err != nil {
 				a.setListErr("读取 session 列表失败，稍后会自动重试", err.Error())
@@ -1529,6 +1535,42 @@ func (a *App) filteredSessions() []model.Session {
 	out = tree.WithAncestors(out, eligible)
 	present.SortSessions(out)
 	return out
+}
+
+// sidebarCacheFor bounds how long the filtered rows may outlive a change only
+// the clock makes: the activity window moves as time passes.
+const sidebarCacheFor = 30 * time.Second
+
+// sidebarTreeCache is the last filtered list and its tree, with the inputs
+// that produced them.
+type sidebarTreeCache struct {
+	valid                    bool
+	at                       time.Time
+	query, engine, window    string
+	mode                     int
+	activeOnly, showArchived bool
+	sessions, workspaces     uint64
+	visible                  []model.Session
+	roots                    []*tree.Node
+}
+
+// sidebarTree returns the rows the sidebar shows and their tree, rebuilding
+// them only when one of their inputs changed.
+func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
+	c := &a.treeCache
+	if c.valid && time.Since(c.at) < sidebarCacheFor &&
+		c.query == a.query && c.engine == a.engineChoice && c.window == a.windowChoice &&
+		c.mode == a.mode && c.activeOnly == a.activeOnly && c.showArchived == a.showArchived &&
+		c.sessions == a.sessionsRev && c.workspaces == a.workspacesRev {
+		return c.visible, c.roots
+	}
+	c.valid, c.at = true, time.Now()
+	c.query, c.engine, c.window = a.query, a.engineChoice, a.windowChoice
+	c.mode, c.activeOnly, c.showArchived = a.mode, a.activeOnly, a.showArchived
+	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
+	c.visible = a.filteredSessions()
+	c.roots = tree.BuildWithWorkspaces(c.visible, tree.Mode(a.mode), a.treeWorkspaces())
+	return c.visible, c.roots
 }
 
 func (a *App) windowOptions() []string {

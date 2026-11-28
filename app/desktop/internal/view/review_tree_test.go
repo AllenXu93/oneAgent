@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +18,36 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+// The sidebar caches its tree between frames, so grouping a frame must not
+// rewrite the tree the next frame reads.
+func TestGroupedReviewRowsLeaveTheTreeIntact(t *testing.T) {
+	now := time.Now()
+	origin := model.Session{Key: "c:codex:source", Machine: "mac", Engine: "codex", NativeID: "source",
+		Title: "source", CWD: "/repo/app", Workspace: "app", WorkspaceGroupID: "app",
+		Started: now.Add(-2 * time.Hour), Updated: now}
+	child := model.Session{Key: "m:review", Machine: "cloud", Engine: "agy", ManagedID: "review",
+		Title: "review", CWD: "/cloud/app", Workspace: "app", WorkspaceGroupID: "app",
+		Started: now.Add(-time.Hour), Updated: now.Add(-time.Minute), Remote: true}
+	source := newFakeSource(t)
+	source.rows = []model.Session{origin, child}
+	app := New(source)
+	app.reviews.tasks = []handoff.Task{{
+		CurrentWorkspace: "app",
+		Record:           handoff.Record{ID: "handoff", Workspace: "app", Source: reviewRef(origin, origin.NativeID)},
+		Child:            &handoff.Child{ID: child.ManagedID},
+	}}
+	roots := tree.BuildWithWorkspaces(source.rows, tree.ByWorkspace, nil)
+	groups, membership := app.reviewGroups()
+	first := groupReviewRows(roots, groups, membership)
+	second := groupReviewRows(roots, groups, membership)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("second frame differs from the first: %+v vs %+v", first, second)
+	}
+	if len(roots) != 1 || len(roots[0].Children) != 2 || roots[0].Children[0].Session == nil {
+		t.Fatalf("grouping rewrote the shared tree: %+v", roots)
+	}
+}
 
 func TestHandoffSidebarTree(t *testing.T) {
 	now := time.Now()
@@ -38,7 +69,7 @@ func TestHandoffSidebarTree(t *testing.T) {
 	for _, mode := range []tree.Mode{tree.ByActivity, tree.ByWorkspace} {
 		roots := tree.BuildWithWorkspaces(source.rows, mode, nil)
 		groups, membership := app.reviewGroups()
-		groupReviewRows(roots, groups, membership)
+		roots = groupReviewRows(roots, groups, membership)
 		if len(roots) != 1 || len(roots[0].Children) != 1 || roots[0].Count != 2 {
 			t.Fatalf("mode %v: linked sessions should only appear beneath one task", mode)
 		}
