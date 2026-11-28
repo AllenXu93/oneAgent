@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -394,9 +395,22 @@ func (f *Fleet) localRows(ctx context.Context) ([]store.Session, error) {
 	if !f.localAt.IsZero() && time.Since(f.localAt) < localRowsTTL {
 		return f.localBuild, f.localErr
 	}
-	rows, err := f.buildLocalRows(ctx)
+	rows, err := f.buildLocalRows(ctx, nil)
 	f.localAt = time.Now()
 	f.localBuild, f.localErr = rows, err
+	return rows, err
+}
+
+// localRowsFor builds only the named sessions. It bypasses the shared cache:
+// that cache holds a whole-list build, and a caller that knows which rows
+// changed must not be served a snapshot that predates the change. The cache is
+// dropped, so the next whole-list read sees them too.
+func (f *Fleet) localRowsFor(ctx context.Context, refs []store.Ref) ([]store.Session, error) {
+	if len(refs) == 0 {
+		return f.localRows(ctx)
+	}
+	rows, err := f.buildLocalRows(ctx, refs)
+	f.invalidateLocalRows()
 	return rows, err
 }
 
@@ -408,20 +422,18 @@ func (f *Fleet) invalidateLocalRows() {
 	f.localMu.Unlock()
 }
 
-func (f *Fleet) buildLocalRows(ctx context.Context) ([]store.Session, error) {
-	opts := session.ListOptions{}
-	rows, _, err := f.manager.ListMerged(ctx, f.db, opts)
+// buildLocalRows reads this machine's rows and applies what a window shows that
+// the store does not record. When refs is not empty only those sessions are
+// read; the corrections below work per row, so the answer for them is the same
+// as in a whole-list build.
+func (f *Fleet) buildLocalRows(ctx context.Context, refs []store.Ref) ([]store.Session, error) {
+	// Archived sessions are still listed: a window has its own archived panel
+	// and hides them from its tree itself. One pass returns both; reading them
+	// as two lists walked every session and its workspace twice.
+	rows, _, err := f.manager.ListMerged(ctx, f.db, session.ListOptions{IncludeArchived: true, Refs: refs})
 	if err != nil {
 		return nil, fmt.Errorf("列出本机 session: %w", err)
 	}
-	// Archived sessions are still listed: a window has its own archived panel
-	// and hides them from its tree itself.
-	opts.Archived = true
-	archived, _, err := f.manager.ListMerged(ctx, f.db, opts)
-	if err != nil {
-		return nil, fmt.Errorf("列出已归档 session: %w", err)
-	}
-	rows = append(rows, archived...)
 	f.correctActivity(ctx, rows)
 	f.followNativeAfterFailure(ctx, rows)
 	f.applyGatewayReadMarks(rows)
@@ -592,6 +604,20 @@ func (f *Fleet) rememberFleetRows(routes map[string]fleetRoute, stored map[strin
 	}
 }
 
+// forgetFleetRows drops keys the feed no longer sends, so a control request by
+// an old key does not reach a session under a row the window no longer shows.
+func (f *Fleet) forgetFleetRows(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, key := range keys {
+		delete(f.routes, key)
+		delete(f.rows, key)
+	}
+}
+
 // cachedRemote returns what the last gateway fetch found without waiting for
 // a new one.
 func (f *Fleet) cachedRemote() ([]store.Session, error) {
@@ -659,6 +685,7 @@ func (f *Fleet) refreshRemote() {
 		f.remoteRows = rows
 		f.remoteSynced = true
 	}
+	groupsChanged := groupErr == nil && !reflect.DeepEqual(f.remoteGroups, groups)
 	if groupErr == nil {
 		f.remoteGroups = groups
 	}
@@ -673,9 +700,14 @@ func (f *Fleet) refreshRemote() {
 		f.saveRemoteCache(ctx, gen, cacheGroups, "", groups, 1)
 	}
 	// This path is the fallback when the gateway cannot push; the feed still
-	// has to hear that new rows arrived.
+	// has to hear that new rows arrived. That is the remote feed only: the
+	// rows this machine lists did not change, and a local list notice would
+	// make every open window rebuild all of them on each fallback refresh.
 	f.remoteFeed.wake()
-	f.bus.PublishList()
+	if groupsChanged {
+		// A group decides how a local row is grouped, so its rows did change.
+		f.bus.PublishList()
+	}
 }
 
 // workspacesByKey maps a machine workspace's own ID to the server workspace it

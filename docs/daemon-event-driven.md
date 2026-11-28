@@ -6,7 +6,7 @@
 
 ## 1. 目标
 
-- 空闲的 daemon 不轮询。启动时对齐一次，之后由写侧通知驱动。两个已知例外不是数据轮询：`turn completions` 的 1s ticker 只 drain 内存里的回执队列（[daemon.go](../daemon/daemon.go#L143)），`followInspect` 的 1s 检查只面对已订阅的会话（[follow.go](../session/follow.go#L41)），都不扫库；订阅结束它们就停止。
+- 空闲的 daemon 不轮询。启动时对齐一次，之后由写侧通知驱动。两个已知例外不是数据轮询：`turn completions` 的 1s ticker 只 drain 内存里的回执队列（[daemon.go](../daemon/daemon.go#L149)），`followInspect` 的 1s 检查只面对已订阅的会话（[follow.go](../session/follow.go#L39)），都不扫库；订阅结束它们就停止。
 - 本地写入到本机订阅者可见的延迟目标 < 50ms；到远端存储 P95 < 1s，最坏 5s。
 - 一份变更总线同时驱动会话列表、会话详情和上传，不再各自定时扫描。
 - 订阅协议按「投影」统一：本机 App、手机、CLI 用同一套语义，只在投影和发送节奏上不同。
@@ -14,17 +14,19 @@
 
 非目标：本文不改变会话执行模型（worker 仍独立进程），也不承诺删除托管会话的 `events.jsonl`（见第 9 节）。
 
-## 2. 现状
+## 2. 改造前的现状（2026-11-25）
 
-| 数据源 | 现在怎么发现变化 | 位置 |
+这一节记录改造开始时各数据通路的样子，用来解释下面的设计取舍；当前实现见第 3–6 节，列表订阅的最终形态见 4.1。
+
+| 数据源 | 当时怎么发现变化 | 位置 |
 | --- | --- | --- |
-| 原生 agent 目录 | **已经是事件驱动**：fsnotify + 50ms 合并；1 分钟重 stat 已知文件，5 分钟全量发现；启动时 `sync(repair=true)` 全量对齐 | [collector_watch.go](../daemon/collector_watch.go#L23) |
-| 托管会话 `events.jsonl` | 每 50ms 读一次文件尾 | [follow.go](../session/follow.go#L24) |
-| 本地 SQLite 正式记录 | 每 75ms（活动）/500ms（终态）重读，另有 1s 的 reconcile 节流 | [conversation.go](../daemon/conversation.go#L709)、[conversation.go](../daemon/conversation.go#L37) |
-| 会话列表 | 每 1s 全量 list 并做 diff | [fleet_feed.go](../daemon/fleet_feed.go#L26) |
-| 会话完成回调 | 每 1s 扫描 `session-watches.json`，目标轮次结束时给 listener 入队一条通知 | [daemon.go](../daemon/daemon.go#L133)、[session_watch.go](../daemon/session_watch.go#L97) |
-| 远端 Gateway | 推送连接，daemon 是 gateway 的客户端 | [fleet_gateway.go](../daemon/fleet_gateway.go#L22) |
-| 上传 | 每 5s 定时批量推 | [daemon.go](../daemon/daemon.go#L34)、[uploader.go](../daemon/uploader.go#L27) |
+| 原生 agent 目录 | **已经是事件驱动**：fsnotify + 50ms 合并；1 分钟重 stat 已知文件，5 分钟全量发现；启动时 `sync(repair=true)` 全量对齐 | [collector_watch.go](../daemon/collector_watch.go) |
+| 托管会话 `events.jsonl` | 每 50ms 读一次文件尾 | [follow.go](../session/follow.go) |
+| 本地 SQLite 正式记录 | 每 75ms（活动）/500ms（终态）重读，另有 1s 的 reconcile 节流 | [conversation.go](../daemon/conversation.go) |
+| 会话列表 | 每 1s 全量 list 并做 diff | [fleet_feed.go](../daemon/fleet_feed.go) |
+| 会话完成回调 | 每 1s 扫描 `session-watches.json`，目标轮次结束时给 listener 入队一条通知 | [daemon.go](../daemon/daemon.go)、[session_watch.go](../daemon/session_watch.go) |
+| 远端 Gateway | 推送连接，daemon 是 gateway 的客户端 | [fleet_gateway.go](../daemon/fleet_gateway.go) |
+| 上传 | 每 5s 定时批量推 | [daemon.go](../daemon/daemon.go)、[uploader.go](../daemon/uploader.go) |
 
 结论：轮询不是设计选择，而是**缺少写侧通知**的补丁。前端并不轮询，网关链路也已经是推送；需要补的只有本机三个生产者的「写完了」信号。另外有两处定时器驱动的消费者（会话列表、会话完成回调），应改为由同一个总线唤醒，而不是各自按秒扫描。
 
@@ -72,7 +74,7 @@ Bus
 - 订阅者 channel 容量为 1，发送失败直接忽略。因为 `dirty` 保存的是每个 key 的最新 revision，醒来一次就能看到全部未处理的变化；丢掉中间唤醒不会丢状态。
 - `dirty` 有上限（先取 8192 个 key）。超出时置 `overflow`，所有订阅者做一次全量对齐，然后清空 `dirty`。
 - 总线是内存结构，不持久化。daemon 重启后订阅者重连，cursor 归零并重新取窗口；启动对齐负责把库补到最新。
-- 现有的 `conversation_revisions`（[conversation.go](../store/local/conversation.go#L23)）只在「重解析导致可见内容变化」时递增（[conversation.go](../store/local/conversation.go#L262)），不能直接当总线 revision 用。追加事件、状态变化也要让订阅者知道，所以总线自己维护计数；需要跨进程判断时仍读 `ConversationRevision` 作为补充。
+- 现有的 `conversation_revisions`（[conversation.go](../store/local/conversation.go#L29)）只在「重解析导致可见内容变化」时递增（[conversation.go](../store/local/conversation.go#L278)），不能直接当总线 revision 用。追加事件、状态变化也要让订阅者知道，所以总线自己维护计数；需要跨进程判断时仍读 `ConversationRevision` 作为补充。
 
 发布点：
 
@@ -88,6 +90,16 @@ Bus
 
 **delta 不走总线。** worker 的增量仍然走现有内存路径：worker `publish` → `session.Manager.Follow` → `Conversations.Follow` 转发。总线只承载「持久记录变了」，否则同一份文本会有两条通路，顺序和去重都会变复杂。
 
+### 4.1 列表订阅只重建变了的行
+
+列表订阅（`followLocalRows`，[fleet_feed.go](../daemon/fleet_feed.go#L104)）的第一条消息永远是全量快照；之后由总线唤醒，按通知里的 key 做增量：
+
+- `scopeFrom` 把 key 解析成窗口当前持有的行。key 可能是列表行 key（托管会话 ID 或 `engine:native`）、当前 run ID，也可能是同一会话更早 run 的 ID：后两种先经 `session.Manager` 或 store 解析成会话，再按 `engine:native` 找回已经发送过的行。
+- 命名行全部解析成功时，`localRowsFor` 只读这些 session（[fleet.go](../daemon/fleet.go#L408)），`mergeScopedRows` 替换同名行、追加新行、删掉消失的行。
+- 任何一个 key 无法映射到已发送的行（新会话、还没有 native ID 的托管会话），或单批命名超过 `maxScopedKeys`（32 个会话，按会话去重而不是按通知条数），就退回全量构建。
+- 没有 key 的列表通知（`PublishList`）和每分钟的对齐 ticker 走全量。
+- 一次 burst 内的多条列表通知按 150ms 安静期合并，最多等 1s（`feedListMerge` / `feedListMax`）；持续输出的会话不会给安静期，没有上限就会一直等到 turn 结束才推送。
+
 ## 5. 生产端通知
 
 | 生产者 | 通知方式 | 兜底 |
@@ -101,7 +113,7 @@ Bus
 托管会话的细节：
 
 - 监听**目录**而不是文件本身。worker 可能重建文件或原子替换，监听 inode 会失效；目录级的 Create/Write/Rename 都能看到。
-- 只有活动会话需要登记 watch。空闲会话从 watch 集合移除，靠 1 分钟兜底；这与 `maxCollectionPaths = 4096` 的预算一致（[collector_watch.go](../daemon/collector_watch.go#L26)）。
+- 只有活动会话需要登记 watch。空闲会话从 watch 集合移除，靠 1 分钟兜底；这与 `maxCollectionPaths = 4096` 的预算一致（[collector_watch.go](../daemon/collector_watch.go#L32)）。
 - 唤醒后仍然走 `readTail`，按已读 offset 判断有没有新行；没有就跳过。fsnotify 只负责「可能变了」，不负责「变了多少」。
 - journal 监视共用一个 fsnotify 实例（[journalwatch](../journalwatch/journalwatch.go)）。daemon 的 journal 监视和每个 `session.Follow` 按目录引用计数订阅同一份 watch，所以一个会话目录只占一个 fd，与读者数量无关。macOS 的 kqueue 是每路径一个 fd，这一点直接决定 fd 预算。
 - 可选增强：worker 在写完后向 daemon socket 发一个 `dirty` 信号，比 fsnotify 精确且不占 fd。但 worker 不能因此依赖 daemon 存活，所以默认仍是 fsnotify。
@@ -111,10 +123,10 @@ Bus
 
 - 启动时按数据源逐个读 checkpoint，stat `(size, mtime)`，只读 checkpoint 之后的部分。**不能只比 mtime**：同一秒内多次写、大小相同的内容变化都会漏；判据是 `(size, mtime, 已处理 offset/seq)`。本地 store 的 `CollectedTip` 已经是这个形状。
 - 全量对齐分两步：先扫描并记录「本轮看到的集合」，扫描完成后才把消失的源标记为 missing。避免会话正在被重写时被误删。
-- 扫描在后台进行，socket 先可用。现有 `serveConversations` 已经在首次采集完成前开始服务（[daemon.go](../daemon/daemon.go#L116)），列表订阅等 `firstCollect`；保持这个顺序，不要为了「数据完整」把监听推迟到扫描结束。
+- 扫描在后台进行，socket 先可用。现有 `serveConversations` 已经在首次采集完成前开始服务（[daemon.go](../daemon/daemon.go#L138)），列表订阅等 `firstCollect`；保持这个顺序，不要为了「数据完整」把监听推迟到扫描结束。
 - 采集兜底分两层：每分钟只 stat 已知文件（内容没变就不读），每 5 分钟才 `Discover` + `register` 全量发现。丢失的创建事件由后者修复，丢失的写入由前者修复；秒级变化仍由 fsnotify 立即送达。
-- 列表 reconcile 的兜底周期是 1 分钟，上传重试是 30 秒（[daemon.go](../daemon/daemon.go#L48)）。它们与采集兜底可以错开相位，避免同一秒争锁。
-- 进程内锁：`snapshot` 目前拿全局 flock（[conversation.go](../daemon/conversation.go#L168)）。通知变密之后，读路径要避免在持锁时做重活；按 conversation 分锁，或把合并视图缓存在内存并按 revision 失效。
+- 列表订阅的兜底是每分钟一次的全量对齐，上传重试是 30 秒（[daemon.go](../daemon/daemon.go#L48)）。它们与采集兜底可以错开相位，避免同一秒争锁。`watchLoop` 的 `minEvery`（[daemon.go](../daemon/daemon.go#L317)）同样限制总线通知的最快执行频率，通知再密也不会把 pass 叠加成忙等。
+- 进程内锁：`snapshot` 目前拿全局 flock（[conversation.go](../daemon/conversation.go#L186)）。通知变密之后，读路径要避免在持锁时做重活；按 conversation 分锁，或把合并视图缓存在内存并按 revision 失效。
 
 ## 7. 订阅协议统一
 
@@ -132,7 +144,7 @@ projection:
 ```
 
 - 本机：Unix socket 上的长连接 NDJSON，现有 `POST /conversation/follow`、`/fleet/follow` 已经是这个形状（[conversation_socket.go](../daemon/conversation_socket.go#L73)）。
-- 远端：Gateway 的 WebSocket 推送，`streamproto` 已有 `list` / `watch` / `unwatch` 和 `View`（[streamproto.go](../streamproto/streamproto.go#L16)）；`View` 已从 `chat|full` 扩展为 `chat|full|summary|turn`。
+- 远端：Gateway 的 WebSocket 推送，`streamproto` 已有 `list` / `watch` / `unwatch` 和 `View`（[streamproto.go](../streamproto/streamproto.go#L21)）；`View` 已从 `chat|full` 扩展为 `chat|full|summary|turn`。
 - 同一套投影代码要能被 daemon 和 Gateway 共用。`present` 目前在 `app/desktop/internal` 下，daemon 不能 import；轮次折叠、watch/compact 解析、计价和摘要投影（`TurnView` / `SessionView`、`Summarize`）都在共享包 [turnview](../turnview)，desktop 的 `model` 用类型别名消费折叠结果。daemon 的 `Read` 现在接受 `view=summary`（返回 `turns`）和 `view=turn` + `turn_key`（返回单个 turn 的 blocks）；网关的 `streamproto` 也支持同名视图，摘要走 `Message.Turns`，单轮走 `Message.Turn`。desktop 的渲染层改成只读摘要属于桌面 P2，不再是这里的协议前置。
 - 摘要是限界窗口，历史要按 `Before` 往前翻页；`view=turn` 的按键读取不受窗口限制：`id:<TurnID>`（或裸 TurnID）会按需从本地 `conversation_events` / 网关存储里只读该轮，因此摘要页或通知里已经滚出窗口的轮次仍能展开。`n:<序号>` 只是某个窗口内的位置，没有持久身份，窗口外无法解析。本地用 `json_extract(event, '$.turn_id')` 表达式索引按轮查询；远端从存储向前分页直到收集齐该轮事件，跨页的轮次会拼接完整。
 - **拓扑约束**：远端不能反过来「让 server 订阅内网 daemon」。daemon 必须主动 push 到 Gateway（现有 ingest），Gateway 落库，客户端再从 Gateway 订阅。所谓「App 和 server 对 daemon 的订阅是同一性质」，在 API 语义上成立，在连接方向上不成立。
@@ -142,7 +154,7 @@ projection:
 
 - 上传从「每 5s 扫一遍」改为「总线唤醒 + 200ms 合并 + 5s 上限」。200 条/批和 8MB 请求上限保持不变（[ingest.go](../gateway/ingest.go#L17)）。
 - 失败保留在本地 outbox（已有 `outbox`、`result_outbox` 表），按现有退避重试；上传标记只在 Sink 接受后推进。
-- 心跳 15s 不变（[uploader.go](../daemon/uploader.go#L20)）。机器信息、远端库存仍用现有周期，它们不是会话数据。
+- 心跳 15s 不变（[uploader.go](../daemon/uploader.go#L111)）。机器信息、远端库存仍用现有周期，它们不是会话数据。
 - 远端会话的读取仍是 Gateway 从存储读，不经过本机 daemon。本机 daemon 只负责把远端摘要和窗口缓存到本地，供桌面离线读取。
 
 ## 9. 托管会话是否继续写 `events.jsonl`
@@ -152,7 +164,7 @@ projection:
 约束：
 
 - worker 是独立进程，可以比 daemon 活得久。
-- CLI、`SyncOnce`、`Local` 可以没有 daemon 运行（[daemon.go](../daemon/daemon.go#L161)）。
+- CLI、`SyncOnce`、`Local` 可以没有 daemon 运行（[daemon.go](../daemon/daemon.go#L179)）。
 - `session` 包目前不依赖 SQLite；`Follow` 用字节 offset 游标。
 - journal 是 append-only 的真相源、崩溃恢复源和重放源。
 
@@ -181,7 +193,7 @@ projection:
 | D4 | `turnview` 共享包（折叠规则、delta 合并、计价、摘要）；`summary` / `turn` 投影与 `streamproto.View` 扩展 | 无 | 已完成 |
 | D5 | journal 取舍：保留（见第 9 节） | D2 的观测数据 | 已完成 |
 
-D1–D3 均已完成，各自可以独立上线，也可以和桌面 P0 并行。D4 已完成：`present.Detail`、`present.ApplyEvent`、窗口 delta 合并和计价都走 `turnview`；摘要投影（`TurnView` / `SessionView` / `Summarize`）已在同一包；daemon 的 `Read` 和网关的 `streamproto` 都支持 `summary` / `turn` 视图，wire 上的键与客户端自己折叠同一窗口得到的 `Turn.Key` 一致。D5 的结论是不动 journal，原因见第 9 节。
+D1–D3 均已完成，各自可以独立上线，也可以和桌面 P0 并行。D1 的列表订阅最终是「首条全量快照 + 按 key 增量 + 每分钟对齐」，而不是每次通知都重列全部会话；具体规则见 4.1，实测收益见 [性能与功耗](performance.md)。D4 已完成：`present.Detail`、`present.ApplyEvent`、窗口 delta 合并和计价都走 `turnview`；摘要投影（`TurnView` / `SessionView` / `Summarize`）已在同一包；daemon 的 `Read` 和网关的 `streamproto` 都支持 `summary` / `turn` 视图，wire 上的键与客户端自己折叠同一窗口得到的 `Turn.Key` 一致。D5 的结论是不动 journal，原因见第 9 节。
 
 ## 11. 风险
 

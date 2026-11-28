@@ -113,6 +113,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer release()
 	raiseOpenFileLimit(d.log)
+	startProfiling(d.log)
 	fmt.Fprintf(d.log, "oneagent daemon: machine=%s accept_commands=%v upload=%v (store %s)\n", d.cfg.Machine, d.cfg.Remote.AcceptCommands, d.open != nil, time.Since(begin))
 	firstCollect := make(chan struct{})
 	// One bus carries the invalidation notices of every local writer.
@@ -228,6 +229,8 @@ func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon
 	}
 	if d.log == nil {
 		d.log = io.Discard
+	} else if _, ok := d.log.(*timestampWriter); !ok {
+		d.log = newTimestampWriter(d.log)
 	}
 	return d
 }

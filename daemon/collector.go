@@ -413,6 +413,16 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 		d.journals.setActive(sessions)
 	}
 	var receiptErrors []error
+	// Runs of one conversation share a transcript, and the list row shows the
+	// newest one. An older run must not overwrite the record or publish a
+	// notice of its own on every pass; the list comes back to it only when a
+	// window asks for that run.
+	current := make(map[local.Key]string, len(sessions))
+	for _, s := range sessions {
+		if s.NativeID != "" {
+			current[local.Key{Engine: s.Engine, NativeID: s.NativeID}] = s.ID
+		}
+	}
 	for _, s := range sessions {
 		if err := d.sessions.RestoreCompletionOutbox(s.ID); err != nil {
 			receiptErrors = append(receiptErrors, err)
@@ -425,7 +435,7 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 			status = ""
 		}
 		now := [2]string{s.ID, status}
-		if s.NativeID == "" || d.managed[key] == now {
+		if s.NativeID == "" || current[key] != s.ID || d.managed[key] == now {
 			continue
 		}
 		if err = d.db.RecordManaged(ctx, key, s.ID, status); err != nil {

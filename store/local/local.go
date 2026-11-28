@@ -216,6 +216,22 @@ func Open(dir, machine string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
+	// The session list wants the rows it shows in updated order. The daemon
+	// rebuilds that list on every change, so the sort it used to do over the
+	// whole table is on the hot path; the partial index holds exactly the listed
+	// rows in the order the query asks for. A fixture older than the list query
+	// itself has no updated column, and is left without the index rather than
+	// failing to open.
+	if hasUpdated, err := hasColumn(db, "sessions", "updated"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	} else if hasUpdated {
+		if err = execSchema(db, `CREATE INDEX IF NOT EXISTS sessions_list ON sessions (updated DESC)
+			WHERE excluded = 0 AND cwd <> '' AND parent = ''`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open local store %s: %w", path, err)
+		}
+	}
 	return &Store{db: db, machine: machine}, nil
 }
 
@@ -236,12 +252,11 @@ func execSchema(db *sql.DB, query string) error {
 	return err
 }
 
-// ensureColumn adds a column that an older schema lacks. SQLite has no ADD COLUMN IF
-// NOT EXISTS, so the current columns are read first.
-func ensureColumn(db *sql.DB, table, column, decl string) error {
+// hasColumn reports whether table already has column.
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
 	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -249,14 +264,24 @@ func ensureColumn(db *sql.DB, table, column, decl string) error {
 		var name, kind string
 		var dflt sql.NullString
 		if err = rows.Scan(&cid, &name, &kind, &notNull, &dflt, &primary); err != nil {
-			return err
+			return false, err
 		}
 		if name == column {
-			return rows.Err()
+			return true, rows.Err()
 		}
 	}
-	if err = rows.Err(); err != nil {
+	return false, rows.Err()
+}
+
+// ensureColumn adds a column that an older schema lacks. SQLite has no ADD COLUMN IF
+// NOT EXISTS, so the current columns are read first.
+func ensureColumn(db *sql.DB, table, column, decl string) error {
+	exists, err := hasColumn(db, table, column)
+	if err != nil {
 		return err
+	}
+	if exists {
+		return nil
 	}
 	err = execSchema(db, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+decl)
 	// Another process opening the same old database may have added it between the read
@@ -720,6 +745,27 @@ func (s *Store) ListSessions(ctx context.Context, _ string, limit int) ([]store.
 	return sessions, rows.Err()
 }
 
+// ListSessionsRefs returns the named collected sessions. A ref with no listed
+// session is absent, not an error: the conversation may have been excluded or
+// archived since the caller last saw it.
+func (s *Store) ListSessionsRefs(ctx context.Context, refs []store.Ref) ([]store.Session, error) {
+	sessions := make([]store.Session, 0, len(refs))
+	for _, ref := range refs {
+		if ref.NativeID == "" {
+			continue
+		}
+		row, err := s.GetSession(ctx, ref)
+		if errors.Is(err, ErrSessionNotCollected) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, row)
+	}
+	return sessions, nil
+}
+
 // SearchSessions finds sessions whose title, message text or tool output contains
 // the query, newest first. It is a linear scan; the index on (engine, native_id)
 // keeps each session's events together.
@@ -851,7 +897,19 @@ func (s *Store) LastEvents(ctx context.Context, keys []Key) (map[Key]time.Time, 
 	// The events_latest index makes MAX(ts) a single index lookup per session.
 	// Asking key by key is much cheaper than one big row-value IN grouped by
 	// key, which has to walk every matching event in the table.
-	stmt, err := s.db.PrepareContext(ctx, `SELECT COALESCE(MAX(ts), 0) FROM events WHERE engine = ? AND native_id = ?`)
+	//
+	// Every key is asked inside one read transaction. A list asks this for
+	// every session it shows, and each query run on its own would take and
+	// release the WAL's shared lock again; the locking, not the index seek,
+	// was most of the cost. Read-only on purpose: the store's write
+	// transactions begin immediate, which would block the collector for the
+	// whole scan.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `SELECT COALESCE(MAX(ts), 0) FROM events WHERE engine = ? AND native_id = ?`)
 	if err != nil {
 		return nil, err
 	}

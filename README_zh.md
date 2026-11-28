@@ -289,7 +289,8 @@ flowchart TB
 git clone https://github.com/allenXu93/oneAgent.git
 cd oneAgent
 
-# 2. 编译核心二进制
+# 2. 编译核心二进制（在要运行它的机器上编译；Apple Silicon 上跑 x86_64
+#    二进制会走 Rosetta，白白多耗电）
 go build -o oneagent ./cmd/oneagent
 
 # 3. 检查本机已安装的 Agent CLI 状态与版本

@@ -366,3 +366,38 @@ func TestMergedBusyAttemptKeepsNativeConversationActive(t *testing.T) {
 		t.Fatalf("stale native session was treated as active: %+v", rows)
 	}
 }
+
+// A feed that learned from the bus which conversations changed reads only
+// those; a managed session it did not name must not be appended back in.
+func TestListMergedReadsOnlyNamedRefs(t *testing.T) {
+	dir, err := os.MkdirTemp("", "oa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	m, err := NewManager(Options{StateDir: filepath.Join(dir, "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := Session{Machine: "m", Origin: originManaged, Engine: "claude", CWD: "/work", NativeID: "n1", Status: StatusCompleted}
+	if err = createSession(m.root, &managed); err != nil {
+		t.Fatal(err)
+	}
+	db := memstore.New()
+	for _, nativeID := range []string{"n1", "n2"} {
+		row := store.Session{
+			Ref: store.Ref{Machine: "m", Engine: "claude", NativeID: nativeID}, CWD: "/work",
+			Updated: time.Now().UTC(),
+		}
+		if err = db.WriteBatch(context.Background(), row, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _, err := m.ListMerged(context.Background(), db, ListOptions{
+		IncludeArchived: true,
+		Refs:            []store.Ref{{Engine: "claude", NativeID: "n2"}},
+	})
+	if err != nil || len(rows) != 1 || rows[0].NativeID != "n2" {
+		t.Fatalf("scoped list = %+v, %v", rows, err)
+	}
+}

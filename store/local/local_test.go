@@ -828,3 +828,26 @@ func TestConversationWindowGivesLegacyRowsADurableIdentity(t *testing.T) {
 		t.Fatalf("turn ids = %q, %q", turns[0].TurnID, turns[1].TurnID)
 	}
 }
+
+// A feed reads only the sessions a bus notice named. A ref the list no longer
+// shows is absent rather than an error.
+func TestListSessionsRefs(t *testing.T) {
+	s := open(t)
+	for _, nativeID := range []string{"n1", "n2"} {
+		batch := step("/f-"+nativeID, 20, true, nativeID)
+		batch.Meta.Title = nativeID
+		if err := s.Commit(ctx, Key{Engine: "claude", NativeID: nativeID}, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.ListSessionsRefs(ctx, []store.Ref{
+		{Engine: "claude", NativeID: "n2"},
+		{Engine: "claude", NativeID: "gone"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].NativeID != "n2" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}

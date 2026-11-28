@@ -347,8 +347,10 @@ func (f *Fleet) applyGatewayList(ctx context.Context, msg streamproto.Message, g
 	f.remoteMu.Unlock()
 	f.remoteCfgMu.RUnlock()
 	f.saveRemoteCache(ctx, gen, cacheSessions, "", rows, 1)
+	// The remote rows have their own wake. The local list did not change, so
+	// the bus is left alone; a gateway that pushes often would otherwise make
+	// every local follower rebuild its rows on every remote update.
 	f.remoteFeed.wake()
-	f.bus.PublishList()
 }
 
 func (f *Fleet) applyGatewayTranscript(ctx context.Context, msg streamproto.Message, gen int) {

@@ -82,6 +82,56 @@ func (p SessionWatchPlan) Match(path string) (transcript, sidecar bool) {
 	return transcript, false
 }
 
+// Relevant reports whether a directory, relative to the driver's root, can
+// hold a file the plan matches or lead to one. On macOS a directory watch also
+// takes a descriptor for every file inside it, so arming a CLI that keeps a
+// large per-step scratch tree (agy writes thousands of chunk files) spends
+// minutes there and delays the first collection. A directory the plan cannot
+// reach is skipped instead.
+func (p SessionWatchPlan) Relevant(rel string) bool {
+	rel = filepath.Clean(rel)
+	if rel == "." {
+		return true
+	}
+	for _, tree := range p.Trees {
+		if filepath.Clean(tree) == rel {
+			// The tree root is where a new session directory appears.
+			return true
+		}
+		if len(p.RecursiveExtensions) > 0 {
+			if _, inside := strings.CutPrefix(rel, filepath.Clean(tree)+string(filepath.Separator)); inside {
+				return true
+			}
+		}
+	}
+	return patternCouldHold(p.Transcripts, rel) || patternCouldHold(p.Sidecars, rel)
+}
+
+// patternCouldHold reports whether rel is a directory prefix of a path one of
+// the patterns matches. Segments are compared in order, so a directory whose
+// name contradicts the pattern at the same depth leads nowhere and is skipped.
+func patternCouldHold(patterns []string, rel string) bool {
+	segments := strings.Split(rel, string(filepath.Separator))
+	for _, pattern := range patterns {
+		want := strings.Split(filepath.Clean(pattern), string(filepath.Separator))
+		if len(segments) > len(want) {
+			continue
+		}
+		holds := true
+		for i, segment := range segments {
+			match, err := filepath.Match(want[i], segment)
+			if err != nil || !match {
+				holds = false
+				break
+			}
+		}
+		if holds {
+			return true
+		}
+	}
+	return false
+}
+
 // SessionMetadata can refresh sidecar metadata without walking the transcript tree.
 type SessionMetadata interface {
 	RefreshMetadata(root string, files []SessionFile)

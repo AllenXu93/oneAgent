@@ -28,8 +28,11 @@ const (
 	// into an unbounded read.
 	earlierReads = 8
 	// deltaFrame is how long deltas gather before one repaint. A burst of
-	// tokens then costs one frame instead of one frame per token.
-	deltaFrame = 16 * time.Millisecond
+	// tokens then costs one frame instead of one frame per token. A frame
+	// rebuilds the whole window, sidebar included, and a large library makes
+	// that several milliseconds: repainting on every display frame costs more
+	// CPU than the text is worth, and one frame per 33 ms still reads as live.
+	deltaFrame = 33 * time.Millisecond
 )
 
 // loadEarlierRows is how near the top of the transcript the reader is when

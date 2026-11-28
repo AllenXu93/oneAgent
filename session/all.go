@@ -37,9 +37,17 @@ type ListOptions struct {
 	// Archived keeps only archived sessions; without it they are left out (List keeps
 	// every session until it is asked for archived ones).
 	Archived bool
+	// IncludeArchived returns active and archived sessions together, sorted as one
+	// list. A caller that shows both used to read the store twice, which also read
+	// and resolved every session twice.
+	IncludeArchived bool
 	// Labels keeps only managed sessions carrying all of these labels with these
 	// values. Collected sessions have none.
 	Labels map[string]string
+	// Refs keeps only these sessions. A caller that learned from the bus which
+	// conversations changed reads those rows only, instead of every session
+	// and its last event.
+	Refs []store.Ref
 }
 
 // ListMerged returns the managed sessions together with the sessions collected into
@@ -58,10 +66,15 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 			rows = append(rows, rowOf(s, m.opts.Config.Machine))
 		}
 	} else {
-		if rows, err = collected.ListSessions(ctx, "", 0); err != nil {
+		if rows, err = listSessions(ctx, collected, opts.Refs); err != nil {
 			return nil, 0, err
 		}
-		rows = mergeManaged(rows, managed, m.opts.Config.Machine)
+		overlay := managed
+		if len(opts.Refs) > 0 {
+			// A scoped read must not append managed sessions it did not ask for.
+			overlay = managedRefs(managed, opts.Refs)
+		}
+		rows = mergeManaged(rows, overlay, m.opts.Config.Machine)
 	}
 	setConversationIDs(rows, managed)
 	registry, err := workspace.Open(m.root)
@@ -97,7 +110,7 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 	}
 	rows = slices.DeleteFunc(rows, func(row store.Session) bool {
 		return (opts.Active && !row.IsActive()) ||
-			(opts.Archived != row.Archived) ||
+			(!opts.IncludeArchived && opts.Archived != row.Archived) ||
 			(opts.Engine != "" && row.Engine != opts.Engine) ||
 			(opts.CWD != "" && !store.UnderDir(row.CWD, opts.CWD)) ||
 			(opts.Workspace != "" && row.Workspace != opts.Workspace) ||
@@ -138,6 +151,48 @@ func (m *Manager) resolverFor(registry *workspace.Registry) *workspace.Resolver 
 		m.resolver, m.resolverKey = registry.Resolver(), k
 	}
 	return m.resolver
+}
+
+// listSessions reads the collected sessions a list shows: all of them, or the
+// named ones when refs is not empty. A reader without the optional ref method
+// still answers correctly, at the cost of the full scan it avoids.
+func listSessions(ctx context.Context, collected store.Reader, refs []store.Ref) ([]store.Session, error) {
+	if len(refs) == 0 {
+		return collected.ListSessions(ctx, "", 0)
+	}
+	if reader, ok := collected.(store.SessionRefsReader); ok {
+		return reader.ListSessionsRefs(ctx, refs)
+	}
+	rows, err := collected.ListSessions(ctx, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	wanted := refKeys(refs)
+	return slices.DeleteFunc(rows, func(row store.Session) bool {
+		_, ok := wanted[sessionRefKey{row.Engine, row.NativeID}]
+		return !ok
+	}), nil
+}
+
+// managedRefs keeps the managed sessions named by refs.
+func managedRefs(managed []Session, refs []store.Ref) []Session {
+	wanted := refKeys(refs)
+	return slices.DeleteFunc(slices.Clone(managed), func(s Session) bool {
+		_, ok := wanted[sessionRefKey{s.Engine, s.NativeID}]
+		return !ok
+	})
+}
+
+type sessionRefKey struct{ engine, native string }
+
+func refKeys(refs []store.Ref) map[sessionRefKey]struct{} {
+	out := make(map[sessionRefKey]struct{}, len(refs))
+	for _, ref := range refs {
+		if ref.NativeID != "" {
+			out[sessionRefKey{ref.Engine, ref.NativeID}] = struct{}{}
+		}
+	}
+	return out
 }
 
 // mergeManaged joins the managed sessions into the collected rows. A managed session

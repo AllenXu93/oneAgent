@@ -423,7 +423,15 @@ func matchedWorkerEvents(events []local.ConversationEvent) map[string]map[int64]
 type reclaimCheck struct {
 	tip int64
 	log session.WorkerLogRevision
+	at  time.Time
 }
+
+// reclaimEvery spaces the snapshots an in-progress multi-turn session asks
+// for. The collected tip moves with every appended line, and reconciling the
+// whole conversation for each of them costs more than the earlier turns'
+// positions are worth; a turn that runs for hours would pay it every second.
+// A finished turn is reclaimed without this wait.
+const reclaimEvery = 10 * time.Second
 
 func (s *Conversations) reclaimSettled(ctx context.Context) error {
 	runs, err := s.manager.List(ctx, session.ListOptions{})
@@ -443,11 +451,12 @@ func (s *Conversations) reclaimSettled(ctx context.Context) error {
 			// positions for earlier completed turns as collection catches up.
 			if run.Turns > 1 && s.db.HasCompletionRef(ctx, run.Engine, run.NativeID) {
 				ref := store.Ref{Engine: run.Engine, NativeID: run.NativeID}
+				check := s.reclaimChecks[run.ID]
 				tip, err := s.db.CollectedTip(ctx, ref)
-				if err == nil && tip != s.reclaimChecks[run.ID].tip {
+				if err == nil && tip != check.tip && time.Since(check.at) >= reclaimEvery {
 					_, _, err = s.snapshot(ctx, run.ID, true)
 					if err == nil {
-						s.reclaimChecks[run.ID] = reclaimCheck{tip: tip}
+						s.reclaimChecks[run.ID] = reclaimCheck{tip: tip, at: time.Now()}
 					}
 				}
 				if err != nil {
