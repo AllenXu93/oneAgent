@@ -13,7 +13,7 @@
 | 运行中的 turn 在工具调用之间来回折叠、展开 | `turnRunning` 依据列表行的 `Status == "in_progress"`；列表状态比详情早到或晚到，边界帧就翻转 | [detail.go](../app/desktop/internal/view/detail.go#L772) |
 | 发送的消息先出现在会话里，再「退回」队列 | `sendWith` 先写 `echo`，收到 `Mode == "queued"` 后再删除并插入 `pendingSend` | [send.go](../app/desktop/internal/view/send.go#L240) |
 | 新建会话发送后长时间卡顿 | `NewSession` → `List` → `Events` 三步都完成才切屏 | [newchat.go](../app/desktop/internal/view/newchat.go#L822) |
-| 已完成的会话最新消息不出现，队列不自动前进 | 终态后 Follow 不结束；`applyFeed` 对带流来源直接关掉一次性补读；cached 分支按事件数提前返回 | [conversation.go](../daemon/conversation.go#L812)、[follow.go](../app/desktop/internal/view/follow.go#L75) |
+| 已完成的会话最新消息不出现，队列不自动前进 | 终态后 Follow 不结束；`applyFeed` 对带流来源直接关掉一次性补读；cached 分支按事件数提前返回 | [conversation.go](../daemon/conversation.go#L539)、[follow.go](../app/desktop/internal/view/follow.go#L75) |
 | 「发送中」滞留或闪烁 | `echoLanded` 要求 Accepted + TurnID + 文本/图片完全一致；采集延迟、文本规范化差异都会让它一直不落地 | [send.go](../app/desktop/internal/view/send.go#L297) |
 
 共同点：**界面的内容单位是「事件窗口」，而不是「轮次」**。窗口里任何一个 delta 都会让整棵树重算，分页也按事件数切，于是所有边界问题都落在同一处。
@@ -129,7 +129,7 @@ sending --超时且无法核实--> unknown
 
 ## 9. 终态与漏推
 
-- 客户端收到 `Done` 后不立刻关闭流：先做一次最终读取，合并后关闭；失败则重试有限次。当前 daemon 的 Follow 在终态不会自己结束（[conversation.go](../daemon/conversation.go#L812) 的 `done` 只在 `UntilIdle` 或指定 `TurnID` 时为真），所以客户端必须自己收尾。
+- 客户端收到 `Done` 后不立刻关闭流：先做一次最终读取，合并后关闭；失败则重试有限次。当前 daemon 的 Follow 在终态不会自己结束（[conversation.go](../daemon/conversation.go#L539) 的 `done` 只在 `UntilIdle` 或指定 `TurnID` 时为真），所以客户端必须自己收尾。
 - `applyFeed` 的 `needsRead` 改为状态判定：会话 key 变化、`feed == nil`、`feed.idle`、或该行 `Updated` 变化时补读；不再按 `src` 的类型一刀切（[follow.go](../app/desktop/internal/view/follow.go#L75)）。
 - 队列自动前进以 turn 状态和回执为准：`Done` 或新 turn 出现时重新拉一次队列，不等列表的下一次刷新。
 - 上述三条一起覆盖「完成的会话看不到最新消息」。如果仍有漏推，用 instrumentation 区分是 daemon 没发还是客户端丢了：在 daemon 的 `send` 处和客户端的 `update` 处各记一条带 `(conversation, next, revision)` 的日志，按同一 key 对齐。

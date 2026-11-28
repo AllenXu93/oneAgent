@@ -43,9 +43,9 @@
 | 源机采集 | `engine/media.go` 识别若干原生块形态，将可解码的图片放到本机内容寻址缓存，消息用 Markdown 图片引用承载。历史回读可使用文件偏移与事件索引找到原生图。当前表示依赖消息文本和本地路径。 [媒体处理](../engine/media.go#L16) · [原生回读](../daemon/conversation_media.go#L27) |
 | 跨机与桌面 | 现有会话上传可传事件中的引用，未同步引用对应的图片字节。远端会话的 Markdown 加载器拒绝本机文件路径。 [会话上传](../daemon/uploader.go#L193) · [桌面图片加载](../app/desktop/internal/view/files.go#L178) |
 | 手机 | 当前发送 API 只带文本和选项。跨机图片上传、按附件下载与展示还需接入。 [移动端发送](../mobile/src/lib/api.ts#L296) |
-| 远端发送 | 现有远端命令携带 `Images` 路径。目标机能读取该路径才可送给 CLI。 [路由实现](../daemon/fleet.go#L1109) |
+| 远端发送 | 现有远端命令携带 `Images` 路径。目标机能读取该路径才可送给 CLI。 [路由实现](../daemon/fleet_sessions.go#L161) |
 
-此前已用真实 CLI 样本验证 Codex 的 data URL、Claude Code 的 Base64 图片块与 Pi 的 `@文件` 内嵌图片都被原生 JSONL 保存。oneAgent 当前解析可按图片出现顺序取到这三类样本的两份字节，完整图文交错的结构化位置，以及桌面、手机跨机展示，仍属本设计的验收范围。agy 和 Grok 图片能力待实测。当前桌面已支持纯图输入，并为 CLI 补一个默认提示。 [纯图发送](../daemon/fleet.go#L1067) · [样本及核验范围](cli-message-import-research.md)
+此前已用真实 CLI 样本验证 Codex 的 data URL、Claude Code 的 Base64 图片块与 Pi 的 `@文件` 内嵌图片都被原生 JSONL 保存。oneAgent 当前解析可按图片出现顺序取到这三类样本的两份字节，完整图文交错的结构化位置，以及桌面、手机跨机展示，仍属本设计的验收范围。agy 和 Grok 图片能力待实测。当前桌面已支持纯图输入，并为 CLI 补一个默认提示。 [纯图发送](../daemon/fleet_sessions.go#L142) · [样本及核验范围](cli-message-import-research.md)
 
 ### 消息位置和图片字节
 

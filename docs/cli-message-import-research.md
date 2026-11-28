@@ -32,7 +32,7 @@ Agents Anywhere 用各 CLI 的适配器生成统一的 `TimelineItem`。实时�
 | 环节 | 已有 | 要补的能力 |
 | --- | --- | --- |
 | 原生采集 | 原生 JSONL 逐行解析，底层事件按引擎、原生会话、文件偏移和行内索引去重。Codex、Claude、Pi 已能从支持的用户图片块生成 Markdown。Base64 在源机按内容缓存。 | 保留消息内的原始块索引，并把已提取的 Claude UUID 等原生标识用于正式会话，其他引擎补齐可用的消息／回合标识。只留路径时尽早在源机保存可读字节。Pi 当前按文件顺序读入，仍需按 `id` 和 `parentId` 投影活跃分支，否则切分支后的文本和图片会同屏混入。 [采集](../collect/collect.go#L120) · [消息去重](../store/local/local.go#L63) · [图片缓存](../engine/media.go#L23) · [Pi 采集](../engine/pi_sessions.go#L11) · [Claude UUID](../engine/claude_sessions.go#L109) |
-| 正式历史与 worker | daemon 已有统一会话和持久游标。历史补图用原始偏移和行内索引定位。worker 和 native 之间会按标准化文本、时间窗口和匹配顺序对齐，再按事件时间稳定排序。 | 统一消息身份应独立于可变正文和附件。当前 native alias 含 payload 哈希，worker 匹配会去掉图片，纯图片还共用 `[images]`。同文异图或两条纯图在同一窗口内可能串接。保留可信原生顺序和分支，限制启发式匹配的用途。 [来源身份](../daemon/conversation.go#L243) · [worker 对齐](../daemon/conversation.go#L369) · [匹配文本](../daemon/conversation.go#L460) · [旧记录补图](../daemon/conversation_media.go#L25) |
+| 正式历史与 worker | daemon 已有统一会话和持久游标。历史补图用原始偏移和行内索引定位。worker 和 native 之间会按标准化文本、时间窗口和匹配顺序对齐，再按事件时间稳定排序。 | 统一消息身份应独立于可变正文和附件。当前 native alias 含 payload 哈希，worker 匹配会去掉图片，纯图片还共用 `[images]`。同文异图或两条纯图在同一窗口内可能串接。保留可信原生顺序和分支，限制启发式匹配的用途。 [来源身份](../daemon/conversation_snapshot.go#L133) · [worker 对齐](../daemon/conversation_merge.go#L20) · [匹配文本](../daemon/conversation_merge.go#L218) · [旧记录补图](../daemon/conversation_media.go#L25) |
 | 跨端 | Gateway 同步采集事件里的引用，源机桌面能显示可读本地图片。 | 持久化图片与消息的关联，上传图片字节，按所属会话权限供桌面和手机取回。图片引用可先同步，图片到达后更新已有位置。 [上传采集事件](../daemon/uploader.go#L193) · [桌面远程文件处理](../app/desktop/internal/view/files.go#L178) |
 
 ## 4. 导入后如何保持顺序和归属

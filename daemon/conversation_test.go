@@ -495,3 +495,74 @@ func TestConversationReadFoldsTurnsForSummaryAndTurnViews(t *testing.T) {
 		t.Fatal("a turn outside the window was returned")
 	}
 }
+
+// A settled run was verified once; a restart must not snapshot it again just
+// to learn the log has not moved.
+func TestReclaimCheckSurvivesRestart(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	m, err := session.NewManager(session.Options{StateDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := local.Open(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	key := local.Key{Engine: "claude", NativeID: "native"}
+	if err = db.Commit(ctx, key, local.Step{Complete: true, Events: []store.Event{
+		{Offset: 1, Event: engine.Event{Type: engine.TypeUser, Text: "native turn"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	const managed = "abcdefabcdefabcdefabcdef"
+	dir := filepath.Join(root, managed)
+	if err = os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	run := session.Session{ID: managed, Engine: key.Engine, NativeID: key.NativeID, ResumedFrom: key.NativeID,
+		Status: session.StatusCompleted, TurnID: "turn", Created: now, Updated: now}
+	raw, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "metadata.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "events.jsonl")
+	log, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.NewEncoder(log).Encode(engine.Event{Time: now, Type: engine.TypeUser, Text: "worker turn"}); err != nil {
+		t.Fatal(err)
+	}
+	log.Close()
+
+	service := newConversations(m, db)
+	if err = service.reclaimSettled(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, ok, err := db.ReclaimCheck(ctx, managed)
+	if err != nil || !ok || saved.LogSize == 0 {
+		t.Fatalf("verified position was not stored: %+v, %v, %v", saved, ok, err)
+	}
+	restarted := newConversations(m, db)
+	check, err := restarted.reclaimCheck(ctx, managed)
+	if err != nil || check.tip != saved.Tip || check.log.Size != saved.LogSize ||
+		check.log.LogModified != saved.LogModified || check.log.ResultsModified != saved.ResultsModified {
+		t.Fatalf("position after restart = %+v, %v", check, err)
+	}
+
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = restarted.reclaimSettled(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err = db.ReclaimCheck(ctx, managed); err != nil || ok {
+		t.Fatalf("check outlived its log: %v, %v", ok, err)
+	}
+}
