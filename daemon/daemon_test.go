@@ -345,6 +345,7 @@ func TestAgyLegacyToolOutputIsReparsed(t *testing.T) {
 	m := newMachine(t, nil, "a")
 	ctx := context.Background()
 	const output = "Created At: 2026-11-26T09:42:58+08:00\nCompleted At: 2026-11-26T09:43:02+08:00\nCommand exited with code 0.\n\nCommand output:\nold output"
+	const wantOutput = "Command exited with code 0.\n\nCommand output:\nold output"
 	line, err := json.Marshal(map[string]any{
 		"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": output,
 	})
@@ -373,7 +374,7 @@ func TestAgyLegacyToolOutputIsReparsed(t *testing.T) {
 			t.Fatal(err)
 		}
 		events, _, err := m.d.db.ReadEvents(ctx, ref, 0, 0)
-		if err != nil || len(events) != 1 || events[0].Type != engine.TypeToolResult || events[0].Output != output {
+		if err != nil || len(events) != 1 || events[0].Type != engine.TypeToolResult || events[0].Output != wantOutput {
 			t.Fatalf("pass %d: events = %+v, err = %v", pass, events, err)
 		}
 		progress, _, err := m.d.db.ProgressOf(ctx, key)

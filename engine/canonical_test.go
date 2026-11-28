@@ -76,6 +76,25 @@ func TestCanonicalizeIsDeterministic(t *testing.T) {
 	}
 }
 
+// A CLI that names neither the call nor the tool writes one result per call, in
+// the order the calls were made, so each result belongs to the oldest call.
+func TestCanonicalizePairsUnnamedResultsInCallOrder(t *testing.T) {
+	events := Canonicalize([]Event{
+		{TurnID: "t", Type: TypeUser, Text: "read both"},
+		{TurnID: "t", Type: TypeToolUse, Tool: "Read", Input: json.RawMessage(`{"path":"a"}`)},
+		{TurnID: "t", Type: TypeToolUse, Tool: "Read", Input: json.RawMessage(`{"path":"b"}`)},
+		{TurnID: "t", Type: TypeToolResult, Output: "contents a"},
+		{TurnID: "t", Type: TypeToolResult, Output: "contents b"},
+	})
+	if events[3].CallID != events[1].CallID || events[4].CallID != events[2].CallID {
+		t.Fatalf("results paired with the wrong calls: %q %q, want %q %q",
+			events[3].CallID, events[4].CallID, events[1].CallID, events[2].CallID)
+	}
+	if events[3].Tool != "Read" || events[4].Tool != "Read" {
+		t.Fatalf("results did not take the call's tool: %+v", events[3:])
+	}
+}
+
 func TestCanonicalizePairsParallelResultsByName(t *testing.T) {
 	events := Canonicalize([]Event{
 		{TurnID: "t", Type: TypeToolUse, Tool: "Read", Input: json.RawMessage(`{"path":"a"}`)},
