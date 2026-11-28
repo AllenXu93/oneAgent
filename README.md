@@ -289,7 +289,8 @@ Requires **Go 1.26+** and at least one logged-in agent CLI (e.g. `claude`, `code
 git clone https://github.com/allenXu93/oneAgent.git
 cd oneAgent
 
-# Build the oneagent binary
+# Build the oneagent binary. Build on the machine that runs it: an x86_64
+# binary on Apple Silicon runs under Rosetta and costs battery for nothing.
 go build -o oneagent ./cmd/oneagent
 
 # Inspect installed CLIs, versions, and update statuses

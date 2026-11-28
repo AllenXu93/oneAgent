@@ -459,3 +459,23 @@ func TestNativeReplacementResetsItsViewInSourceOrder(t *testing.T) {
 		t.Fatalf("expected a single reset: before %d, after %d, error %v", revision, next, err)
 	}
 }
+
+// A CLI keeps writing its state databases while it runs. Refreshing every
+// session's title and project on each of those writes costs more than the
+// collection it accompanies, and neither value changes that often.
+func TestMetadataRefreshIsSpaced(t *testing.T) {
+	c := &collectorWatch{}
+	start := time.Now()
+	if !c.metadataDue("/codex", start) {
+		t.Fatal("first refresh skipped")
+	}
+	if c.metadataDue("/codex", start.Add(metadataRefreshEvery-time.Millisecond)) {
+		t.Fatal("a second refresh ran inside the interval")
+	}
+	if !c.metadataDue("/codex", start.Add(metadataRefreshEvery)) {
+		t.Fatal("the refresh after the interval was skipped")
+	}
+	if !c.metadataDue("/other", start.Add(time.Millisecond)) {
+		t.Fatal("another root waited for the first root's interval")
+	}
+}

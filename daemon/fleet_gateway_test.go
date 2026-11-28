@@ -190,6 +190,66 @@ func waitFor(t *testing.T, ctx context.Context, what string, ok func() bool) {
 	}
 }
 
+// TestApplyGatewayListWakesOnlyTheRemoteFeed checks that a remote list update
+// does not reach the local feed. The gateway pushes a list message whenever any
+// machine's rows change, including this one's, so a local list notice here made
+// every open window rebuild all of its rows on every remote update.
+func TestApplyGatewayListWakesOnlyTheRemoteFeed(t *testing.T) {
+	f, _ := newTestFleet(t, nil)
+	f.bus = newBus()
+	cursor, _, stop := f.bus.Subscribe()
+	defer stop()
+	wake, unwatch := f.remoteFeed.watch()
+	defer unwatch()
+
+	row := store.Session{Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "n1"}}
+	f.applyGatewayList(context.Background(), streamproto.Message{
+		Type: streamproto.TypeSessions, Full: true, Upsert: []store.Session{row},
+	}, f.remoteGen)
+
+	select {
+	case <-wake:
+	default:
+		t.Fatal("远端列表更新没有唤醒远端 feed")
+	}
+	changes := f.bus.ChangesSince(cursor)
+	if changes.List || len(changes.Keys) > 0 {
+		t.Fatalf("远端列表更新不应发布本机列表通知: %+v", changes)
+	}
+}
+
+// TestRefreshRemoteWakesTheLocalListOnlyForGroups checks the fallback fetch
+// that runs when the gateway cannot push. Its rows are remote rows, which the
+// remote feed carries; only a workspace group decides how a local row is
+// grouped, so only that change needs the local list rebuilt.
+func TestRefreshRemoteWakesTheLocalListOnlyForGroups(t *testing.T) {
+	remote := &fakeFleetRemote{groups: []store.WorkspaceGroup{{ID: "g1", Name: "one"}}}
+	f, _ := newTestFleet(t, remote)
+	f.remoteGroups = remote.groups
+	f.bus = newBus()
+	cursor, _, stop := f.bus.Subscribe()
+	defer stop()
+	wake, unwatch := f.remoteFeed.watch()
+	defer unwatch()
+
+	f.refreshRemote()
+
+	select {
+	case <-wake:
+	default:
+		t.Fatal("远端兜底刷新没有唤醒远端 feed")
+	}
+	if changes := f.bus.ChangesSince(cursor); changes.List || len(changes.Keys) > 0 {
+		t.Fatalf("分组没变时不应发布本机列表通知: %+v", changes)
+	}
+
+	remote.groups = []store.WorkspaceGroup{{ID: "g1", Name: "renamed"}}
+	f.refreshRemote()
+	if changes := f.bus.ChangesSince(cursor); !changes.List {
+		t.Fatalf("分组变化必须重建本机列表: %+v", changes)
+	}
+}
+
 func TestDiffFleetRows(t *testing.T) {
 	a := FleetRow{Key: "a", Session: store.Session{Ref: store.Ref{Engine: "claude"}}}
 	b := FleetRow{Key: "b", Session: store.Session{Ref: store.Ref{Engine: "claude"}}}

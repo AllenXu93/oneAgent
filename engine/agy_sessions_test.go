@@ -74,33 +74,6 @@ func TestAgyDiscoverWithoutSummaries(t *testing.T) {
 	}
 }
 
-func TestAgyNativeToolOutputIsNotAReply(t *testing.T) {
-	const header = "Created At: 2026-11-26T09:42:58+08:00\nCompleted At: 2026-11-26T09:43:02+08:00\n"
-	for _, tc := range []struct {
-		name, output, tool, kind string
-		failed                   bool
-	}{
-		{"shell", "Command exited with code 1.\n\nCommand output:\nmissing file", "run_command", ToolKindShell, true},
-		{"file read", "File contents:\nhello", "", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			line, err := json.Marshal(map[string]any{
-				"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": header + header + tc.output,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			meta := SessionMeta{State: StateOpen}
-			events, _ := (agySessions{}).ParseLine(line, &meta)
-			if len(events) != 1 || events[0].Type != TypeToolResult || events[0].Text != "" ||
-				events[0].Output != header+tc.output || events[0].Tool != tc.tool || events[0].Kind != tc.kind ||
-				events[0].IsError != tc.failed || meta.State != StateOpen {
-				t.Fatalf("events = %+v, state = %s", events, meta.State)
-			}
-		})
-	}
-}
-
 // A step that is still running, or that failed, is not a finished assistant reply.
 func TestAgyTranscriptReadsStatus(t *testing.T) {
 	for _, tc := range []struct {
@@ -111,12 +84,14 @@ func TestAgyTranscriptReadsStatus(t *testing.T) {
 	}{
 		{"running", `{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Tool is running"}`, StateOpen, "notice"},
 		{"running with a call", `{"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING","thinking":"hm","content":"Tool is running","tool_calls":[{"name":"run","args":{}}]}`, StateOpen, "thinking notice tool_use"},
-		{"error", `{"source":"MODEL","type":"GENERIC","status":"ERROR","content":"Encountered error in step execution"}`, StateFailed, "error"},
+		// A GENERIC row is a call's return value, so neither its success nor its
+		// failure ends the turn.
+		{"error", `{"source":"MODEL","type":"GENERIC","status":"ERROR","content":"Encountered error in step execution"}`, StateOpen, "tool_result"},
 		{"error with a call", `{"source":"MODEL","type":"PLANNER_RESPONSE","status":"ERROR","thinking":"hm","content":"boom","tool_calls":[{"name":"run","args":{}}]}`, StateFailed, "thinking error tool_use"},
-		{"invalid", `{"source":"MODEL","type":"GENERIC","status":"INVALID","content":"Error invalid tool call"}`, StateFailed, "error"},
-		{"done", `{"source":"MODEL","type":"GENERIC","status":"DONE","content":"answer"}`, StateDone, "assistant"},
+		{"invalid", `{"source":"MODEL","type":"GENERIC","status":"INVALID","content":"Error invalid tool call"}`, StateOpen, "tool_result"},
+		{"done", `{"source":"MODEL","type":"GENERIC","status":"DONE","content":"answer"}`, StateOpen, "tool_result"},
 		{"done with a tool", `{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"answer","tool_calls":[{"name":"run","args":{}}]}`, StateOpen, "assistant tool_use"},
-		{"thinking", `{"source":"MODEL","type":"GENERIC","status":"DONE","thinking":"hm","content":"answer"}`, StateDone, "thinking assistant"},
+		{"thinking", `{"source":"MODEL","type":"GENERIC","status":"DONE","thinking":"hm","content":"answer"}`, StateOpen, "thinking tool_result"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			meta := &SessionMeta{State: StateDone}
@@ -130,6 +105,56 @@ func TestAgyTranscriptReadsStatus(t *testing.T) {
 			}
 			if got := strings.Join(types, " "); got != tc.types {
 				t.Fatalf("types = %q, want %q", got, tc.types)
+			}
+		})
+	}
+}
+
+// A GENERIC row frames the tool's output with agy's own timestamps, and a
+// backgrounded call adds instructions meant for the model. What a tool block
+// shows is only what the tool returned.
+func TestAgyToolResultKeepsOnlyTheOutput(t *testing.T) {
+	header := `Created At: 2026-09-18T20:16:17+08:00\nCompleted At: 2026-09-18T20:16:18+08:00\n`
+	cases := []struct {
+		name, row, output, types string
+		isError                  bool
+	}{
+		{
+			"command output",
+			`{"source":"MODEL","type":"GENERIC","status":"DONE","content":"` + header + `\nThe command exited with code 70.\nOutput:\nfailed\n"}`,
+			"The command exited with code 70.\nOutput:\nfailed", "tool_result", true,
+		},
+		{
+			"successful call",
+			`{"source":"MODEL","type":"GENERIC","status":"DONE","content":"` + header + `\nThe command exited with code 0.\nOutput:\nok\n"}`,
+			"The command exited with code 0.\nOutput:\nok", "tool_result", false,
+		},
+		{
+			"failed call",
+			`{"source":"MODEL","type":"GENERIC","status":"ERROR","content":"` + header + `Error invalid tool call: bad args"}`,
+			"Error invalid tool call: bad args", "tool_result", true,
+		},
+		{
+			"background task",
+			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Created At: 2026-09-18T20:16:17+08:00\nTool is running as a background task with task id: t1\nTask logs are available at: file:///tmp/t1.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: A) work on"}`,
+			"Tool is running as a background task with task id: t1\nTask logs are available at: file:///tmp/t1.log", "notice", false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events, _ := (agySessions{}).ParseLine([]byte(tc.row), &SessionMeta{})
+			if len(events) != 1 || events[0].Type != tc.types {
+				t.Fatalf("events = %+v, want one %s", events, tc.types)
+			}
+			text := events[0].Text
+			if tc.types == TypeToolResult {
+				text = events[0].Output
+			}
+			if text != tc.output {
+				t.Fatalf("text = %q, want %q", text, tc.output)
+			}
+			if events[0].IsError != tc.isError {
+				t.Fatalf("is_error = %t, want %t", events[0].IsError, tc.isError)
 			}
 		})
 	}
@@ -247,12 +272,13 @@ func TestAgySummariesTolerateNullColumns(t *testing.T) {
 	}
 }
 
-// A notice after a failed row does not turn the failure into an open session.
-func TestAgySystemRowKeepsFailure(t *testing.T) {
+// A failed tool call is the tool's failure, not the turn's: agy goes on after
+// one, and a system message that follows does not make the session failed.
+func TestAgySystemRowAfterToolFailureStaysOpen(t *testing.T) {
 	meta := &SessionMeta{}
 	(agySessions{}).ParseLine([]byte(`{"source":"MODEL","type":"GENERIC","status":"ERROR","content":"boom"}`), meta)
 	(agySessions{}).ParseLine([]byte(`{"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"note"}`), meta)
-	if meta.State != StateFailed {
+	if meta.State != StateOpen {
 		t.Fatalf("state = %q", meta.State)
 	}
 }

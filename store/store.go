@@ -169,8 +169,8 @@ type Session struct {
 	// "none" (explicitly removed from any workspace), or a workspace ID.
 	WorkspaceOverride string     `json:"workspace_override,omitempty"`
 	Title             string     `json:"title,omitempty"`
-	Started     *time.Time `json:"started_at,omitempty"`
-	Updated     time.Time  `json:"updated_at"`
+	Started           *time.Time `json:"started_at,omitempty"`
+	Updated           time.Time  `json:"updated_at"`
 	// Model and Effort are the latest the session's file shows, or, for a session
 	// oneagent runs, the setting it asks for. A gateway may resolve a model alias
 	// to a different name on every call, so the file's name is not a stable label.
@@ -414,6 +414,14 @@ type SearchOptions struct {
 // query is matched case-insensitively in titles, message text and tool output.
 type Searcher interface {
 	SearchSessions(ctx context.Context, opts SearchOptions) ([]Session, error)
+}
+
+// SessionRefsReader is optional for a Reader: a store that reads named sessions
+// without scanning the list. A feed that learned from the bus which
+// conversations changed reads those rows only, so a transcript that grows does
+// not make every session's row and last event be read again.
+type SessionRefsReader interface {
+	ListSessionsRefs(ctx context.Context, refs []Ref) ([]Session, error)
 }
 
 // UsagePeriod is how a usage report groups time.

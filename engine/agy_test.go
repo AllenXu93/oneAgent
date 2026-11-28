@@ -42,6 +42,20 @@ func TestAgyParserKeepsToolOutputOnce(t *testing.T) {
 	}
 }
 
+// Some agy builds prefix a step's output with their own timestamps. The event
+// carries only what the tool returned, so the exit code still reads as a failure.
+func TestAgyParserStripsToolTimestamps(t *testing.T) {
+	_, events := feedAgy(t,
+		`{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","tool_name":"run_command","state":"DONE","tool_info":{"output":"Created At: 2026-11-16T21:37:16+08:00\nCompleted At: 2026-11-16T21:37:16+08:00\nCreated At: 2026-11-16T21:37:17+08:00\nCompleted At: 2026-11-16T21:37:17+08:00\nCommand exited with code 1.\nboom"}}}`,
+	)
+	if len(events) != 2 || events[1].Type != TypeToolResult {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[1].Output != "Command exited with code 1.\nboom" || !events[1].IsError {
+		t.Fatalf("result = %+v", events[1])
+	}
+}
+
 func TestAgyParserCommandExitCode(t *testing.T) {
 	for _, tc := range []struct {
 		output string
@@ -49,6 +63,8 @@ func TestAgyParserCommandExitCode(t *testing.T) {
 	}{
 		{"Command exited with code 1.\n\nCommand output:\nboom", true},
 		{"Command exited with code 0.\n\nCommand output:\nok", false},
+		{"The command exited with code 2.\nOutput:\nboom", true},
+		{"The command exited with code 0.\nOutput:\nok", false},
 		{"plain output", false},
 	} {
 		if got := agyCommandFailed(tc.output); got != tc.failed {

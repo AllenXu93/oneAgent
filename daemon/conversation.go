@@ -423,7 +423,15 @@ func matchedWorkerEvents(events []local.ConversationEvent) map[string]map[int64]
 type reclaimCheck struct {
 	tip int64
 	log session.WorkerLogRevision
+	at  time.Time
 }
+
+// reclaimEvery spaces the snapshots an in-progress multi-turn session asks
+// for. The collected tip moves with every appended line, and reconciling the
+// whole conversation for each of them costs more than the earlier turns'
+// positions are worth; a turn that runs for hours would pay it every second.
+// A finished turn is reclaimed without this wait.
+const reclaimEvery = 10 * time.Second
 
 func (s *Conversations) reclaimSettled(ctx context.Context) error {
 	runs, err := s.manager.List(ctx, session.ListOptions{})
@@ -443,11 +451,12 @@ func (s *Conversations) reclaimSettled(ctx context.Context) error {
 			// positions for earlier completed turns as collection catches up.
 			if run.Turns > 1 && s.db.HasCompletionRef(ctx, run.Engine, run.NativeID) {
 				ref := store.Ref{Engine: run.Engine, NativeID: run.NativeID}
+				check := s.reclaimChecks[run.ID]
 				tip, err := s.db.CollectedTip(ctx, ref)
-				if err == nil && tip != s.reclaimChecks[run.ID].tip {
+				if err == nil && tip != check.tip && time.Since(check.at) >= reclaimEvery {
 					_, _, err = s.snapshot(ctx, run.ID, true)
 					if err == nil {
-						s.reclaimChecks[run.ID] = reclaimCheck{tip: tip}
+						s.reclaimChecks[run.ID] = reclaimCheck{tip: tip, at: time.Now()}
 					}
 				}
 				if err != nil {
@@ -502,6 +511,11 @@ func (s *Conversations) reclaimSettled(ctx context.Context) error {
 func reconcileConversation(native, worker []observedEvent, latest session.Session) []local.ConversationEvent {
 	out := make([]local.ConversationEvent, 0, len(native)+len(worker))
 	used := make([]bool, len(native))
+	// covered marks the native rows of a turn the worker owns, by event kind.
+	// The worker saw the same turn with complete text and call ids, so a native
+	// row that did not match one-to-one (a truncated reply, a call the CLI did
+	// not name) is the same event, not another one.
+	covered := make([]bool, len(native))
 	var start, end, activeFrom time.Time
 	var turn string
 	turnEnd := 0
@@ -590,6 +604,17 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 					if _, images := engine.MessageParts(native[j].event.Text); len(images) > 0 {
 						e.Text = native[j].event.Text
 					}
+					// Every kind of event the worker recorded for this turn is
+					// already in the output, so a native row of that kind — a
+					// truncated reply, an unnamed call — is its duplicate. A kind
+					// the worker turn lacks came only from the CLI and stays.
+					owned := make(map[string]bool, turnEnd-i)
+					for _, item := range worker[i:turnEnd] {
+						owned[item.event.Type] = true
+					}
+					for k := j; k < nativeTurnEnd; k++ {
+						covered[k] = owned[native[k].event.Type]
+					}
 				}
 				seek = j + 1
 				break
@@ -598,7 +623,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		out = append(out, local.ConversationEvent{Sources: sources, Event: e, NativeLink: link})
 	}
 	for i, item := range native {
-		if !used[i] && (activeFrom.IsZero() || item.event.Time.Before(activeFrom)) {
+		if !used[i] && !covered[i] && (activeFrom.IsZero() || item.event.Time.Before(activeFrom)) {
 			out = append(out, local.ConversationEvent{Sources: []string{item.source}, Event: item.event})
 		}
 	}
@@ -650,7 +675,10 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 		if entry.event.Type == engine.TypeUser {
 			continue
 		}
-		if entry.event.Type == engine.TypeAssistant || entry.event.CallID != "" {
+		// Thinking counts: a CLI that truncates a long reply in its own
+		// transcript keeps the reasoning whole, so it still links the prompt to
+		// the copy the worker recorded.
+		if entry.event.Type == engine.TypeAssistant || entry.event.Type == engine.TypeThinking || entry.event.CallID != "" {
 			if key := eventMatch(entry.event, engineID); key != "" {
 				evidence[key] = true
 			}
@@ -695,9 +723,12 @@ func eventMatch(e engine.Event, engineID string) string {
 			return e.Type + "/" + text
 		}
 	case engine.TypeToolResult:
-		// agy omits the call ID in native history but retains the command's timestamped output.
-		if engineID == "agy" && e.Tool == "run_command" && strings.HasPrefix(e.Output, "Created At: ") {
-			return e.Type + "/" + e.Output
+		// agy names a call neither in its live steps nor in its native history,
+		// so the tool's own output is what identifies the same call on both sides.
+		if engineID == "agy" {
+			if text := strings.TrimSpace(e.Output); text != "" {
+				return e.Type + "/" + text
+			}
 		}
 		fallthrough
 	case engine.TypeToolUse:

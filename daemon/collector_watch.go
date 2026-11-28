@@ -76,6 +76,26 @@ type collectorWatch struct {
 	daemon *daemon
 	file   *fsnotify.Watcher
 	roots  []collectionRoot
+	metaAt map[string]time.Time
+}
+
+// metadataRefreshEvery spaces out the sidecar-driven metadata refresh. A CLI
+// process keeps writing its state databases while it runs (heartbeats, logs),
+// so an unthrottled refresh re-reads every session's title and project several
+// times a second; neither changes that often.
+const metadataRefreshEvery = 5 * time.Second
+
+// metadataDue reports whether a root's metadata may be refreshed now. The
+// caller passes the time so tests can move it.
+func (c *collectorWatch) metadataDue(root string, now time.Time) bool {
+	if last, ok := c.metaAt[root]; ok && now.Sub(last) < metadataRefreshEvery {
+		return false
+	}
+	if c.metaAt == nil {
+		c.metaAt = make(map[string]time.Time)
+	}
+	c.metaAt[root] = now
+	return true
 }
 
 func newCollectorWatch(d *daemon) *collectorWatch {
@@ -214,7 +234,7 @@ func (c *collectorWatch) sync(ctx context.Context, paths map[string]fsnotify.Op,
 			var err error
 			dirty, err = c.discover(ctx, root, dirty, paths, repair)
 			failures = append(failures, err)
-		} else if metadata {
+		} else if metadata && c.metadataDue(root.Path, time.Now()) {
 			if reader, ok := root.Files.(engine.SessionMetadata); ok {
 				rows := make([]collect.Source, 0, len(root.sources))
 				for _, source := range root.sources {
@@ -420,6 +440,12 @@ func (c *collectorWatch) register(ctx context.Context, root *collectionRoot) err
 				return nil
 			}
 			if entry.IsDir() {
+				rel, relErr := filepath.Rel(root.Path, path)
+				if relErr != nil || !root.plan.Relevant(rel) {
+					// Nothing this plan reads lives below it. Watching it
+					// anyway would arm a descriptor per file inside.
+					return filepath.SkipDir
+				}
 				failures = append(failures, c.file.Add(path))
 			}
 			return nil

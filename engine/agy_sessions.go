@@ -17,7 +17,11 @@ import (
 
 type agySessions struct{ plainFiles }
 
-const AgyToolOutputVersion = 1
+// AgyToolOutputVersion changes when an already parsed transcript row means
+// something else, so the collector reads it again. Version 1 reads the
+// MODEL/GENERIC rows as the tool results they are; before it, every one was an
+// assistant reply. Version 2 removes agy's own timestamps from those results.
+const AgyToolOutputVersion = 2
 
 func (agySessions) WatchPlan() SessionWatchPlan {
 	return SessionWatchPlan{
@@ -452,11 +456,31 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		if thinking := flexibleText(row.Thinking); thinking != "" {
 			events = append(events, Event{Type: TypeThinking, Text: thinking})
 		}
-		if row.Type == "GENERIC" && row.Status == "DONE" {
-			if result, ok := agyNativeToolResult(content); ok {
+		if row.Type == "GENERIC" {
+			// A GENERIC row is a tool's return value, not the model's words: agy
+			// writes one per call, headed by its own Created/Completed times. The
+			// status is the call's, so neither a finished nor a failed call ends
+			// the turn.
+			if meta.State != StateFailed {
 				meta.State = StateOpen
-				return append(events, result), at
 			}
+			if row.Status == "RUNNING" {
+				// A backgrounded call reaches its transcript only as "running", and
+				// its result never follows. A notice keeps the call open, so a
+				// result that does arrive still pairs with it.
+				if text := agyToolOutput(content); text != "" {
+					events = append(events, Event{Type: TypeNotice, Text: text})
+				}
+				return events, at
+			}
+			// A non-zero exit is the command's failure even though agy marks the
+			// call itself DONE, as its live step updates do.
+			output := agyToolOutput(content)
+			events = append(events, Event{
+				Type: TypeToolResult, Output: output,
+				IsError: row.Status == "ERROR" || row.Status == "INVALID" || agyCommandFailed(output),
+			})
+			return events, at
 		}
 		switch row.Status {
 		case "RUNNING":
@@ -500,25 +524,6 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 	return events, at
 }
 
-func agyNativeToolResult(content string) (Event, bool) {
-	created, rest, _ := strings.Cut(content, "\n")
-	completed, body, _ := strings.Cut(rest, "\n")
-	createdAt, hasCreated := strings.CutPrefix(created, "Created At: ")
-	completedAt, hasCompleted := strings.CutPrefix(completed, "Completed At: ")
-	if !hasCreated || !hasCompleted || parseTime(createdAt).IsZero() || parseTime(completedAt).IsZero() {
-		return Event{}, false
-	}
-	// Native tool steps can repeat both timestamps. Keep the same output as ACP.
-	header := created + "\n" + completed + "\n"
-	body = strings.TrimPrefix(body, header)
-	result := Event{Type: TypeToolResult, Output: header + body}
-	if strings.HasPrefix(body, "Command exited with code ") {
-		result.Tool, result.Kind = "run_command", ToolKindShell
-		result.IsError = agyCommandFailed(body)
-	}
-	return result, true
-}
-
 // agy records the caller's prompt inside <USER_REQUEST> and appends context of its own
 // after it: <ADDITIONAL_METADATA> and <USER_SETTINGS_CHANGE> blocks. Only what is inside
 // the request is the user's words, and agy's own conversation preview keeps just that.
@@ -558,6 +563,35 @@ func agyUserText(content string) string {
 	// An unclosed request has no end to tell agy's context from the user's words, so
 	// keep the row as it was written.
 	return StripTaskContext(strings.TrimSpace(rest))
+}
+
+// agyToolOutput is what a tool returned, without agy's framing: the Created
+// At/Completed At header a GENERIC row opens with (a call's own timestamps can
+// repeat the pair), and the instructions a backgrounded call appends for the
+// model. Only a line whose value is a timestamp is a header, so a tool that
+// prints these words itself keeps them.
+func agyToolOutput(content string) string {
+	for {
+		line, rest, ok := strings.Cut(content, "\n")
+		if !ok {
+			break
+		}
+		stamp, header := "", false
+		for _, prefix := range [...]string{"Created At: ", "Completed At: "} {
+			if value, found := strings.CutPrefix(line, prefix); found {
+				stamp, header = value, true
+				break
+			}
+		}
+		if !header || parseTime(stamp).IsZero() {
+			break
+		}
+		content = rest
+	}
+	if cut := strings.Index(content, "\nYOU MUST TAKE ONE OF THE FOLLOWING"); cut >= 0 {
+		content = content[:cut]
+	}
+	return strings.TrimSpace(content)
 }
 
 // agyCutContextPrefix removes one complete context block from the start of text.

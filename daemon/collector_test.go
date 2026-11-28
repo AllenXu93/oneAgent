@@ -161,7 +161,7 @@ func TestAgyStateReturnsToTheFileWhenTheTurnEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcript := `{"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>hi</USER_REQUEST>"}` + "\n" +
-		`{"source":"MODEL","type":"GENERIC","status":"DONE","content":"done"}` + "\n"
+		`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"done"}` + "\n"
 	if err := os.WriteFile(path, []byte(transcript), 0600); err != nil {
 		t.Fatal(err)
 	}

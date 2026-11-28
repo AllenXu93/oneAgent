@@ -20,6 +20,7 @@
 - [总体设计](design.md)、[客户端](client.md)、[移动端 App](mobile-app-design.md)、[移动端 Gateway](mobile-gateway.md)
 - [协议](protocol.md)、[驱动与同步现状](driver-and-sync.md)、[SDK](sdk.md)、[UHP 对齐](uhp-alignment.md)
 - [CLI 设计](cli-redesign.md)、[使用指南](usage.md)、[工作区交接](工作区交接指南.md)
+- [性能与功耗](performance.md)
 
 会话架构设计描述目标行为。现有产品与协议文档用于核对当前实现，等到相应功能交付时再更新协议和使用说明。
 

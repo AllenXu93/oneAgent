@@ -76,11 +76,25 @@ type Manager struct {
 	// can run git for a worktree, which a list that runs every few seconds
 	// cannot afford per row. resolverKey is the registry it was built from, so
 	// adding, renaming or removing a workspace starts a fresh cache.
-	resolverMu    sync.Mutex
-	resolver      *workspace.Resolver
-	resolverKey   string
+	resolverMu  sync.Mutex
+	resolver    *workspace.Resolver
+	resolverKey string
+	// metaCache keeps the last read metadata of finished sessions. A list is
+	// built on every daemon wake, and most sessions never change between
+	// them; the file's stat says whether the parse is still current.
+	metaMu        sync.Mutex
+	metaCache     map[string]metaStamp
 	taskContextMu sync.RWMutex
 	taskContext   func(ctx context.Context, machine, engine, nativeID, managedID, cwd string) string
+}
+
+// metaStamp is a parsed session and the metadata file stat it came from. Only a
+// session that inspect would return unchanged is kept: an active one may need
+// its worker recovered, which a stat cannot tell.
+type metaStamp struct {
+	session  Session
+	modified time.Time
+	size     int64
 }
 
 // NewManager prepares the state directory. A config's [bin] table is applied to the
@@ -735,18 +749,79 @@ func (m *Manager) list() ([]Session, error) {
 		return nil, err
 	}
 	sessions := []Session{}
+	present := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if !validID.MatchString(entry.Name()) {
+			continue
+		}
+		present[entry.Name()] = struct{}{}
+		if session, ok := m.cachedSession(entry.Name()); ok {
+			sessions = append(sessions, session)
 			continue
 		}
 		session, err := m.inspect(entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("read session %s: %w", entry.Name(), err)
 		}
+		m.rememberSession(session)
 		sessions = append(sessions, session)
 	}
+	m.forgetMissing(present)
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].Created.Before(sessions[j].Created) })
 	return sessions, nil
+}
+
+// forgetMissing drops cached metadata for sessions that no longer have a
+// directory, so a deleted session does not stay in memory for the life of the
+// daemon.
+func (m *Manager) forgetMissing(present map[string]struct{}) {
+	m.metaMu.Lock()
+	defer m.metaMu.Unlock()
+	for id := range m.metaCache {
+		if _, ok := present[id]; !ok {
+			delete(m.metaCache, id)
+		}
+	}
+}
+
+// cachedSession returns a finished session whose metadata file has not changed
+// since it was parsed. An active session or one with a queue is never returned:
+// inspect may need to recover its worker, which only running that check can tell.
+func (m *Manager) cachedSession(id string) (Session, bool) {
+	info, err := os.Stat(filepath.Join(m.root, id, "metadata.json"))
+	if err != nil {
+		return Session{}, false
+	}
+	m.metaMu.Lock()
+	defer m.metaMu.Unlock()
+	stamp, ok := m.metaCache[id]
+	if !ok || !stamp.modified.Equal(info.ModTime()) || stamp.size != info.Size() {
+		return Session{}, false
+	}
+	if stamp.session.Status == StatusInProgress || stamp.session.Status == StatusHeld || len(stamp.session.Queue) > 0 {
+		return Session{}, false
+	}
+	return stamp.session, true
+}
+
+// rememberSession caches what inspect read, keyed by the metadata file's stat.
+func (m *Manager) rememberSession(s Session) {
+	if s.ID == "" || s.Status == StatusInProgress || s.Status == StatusHeld || len(s.Queue) > 0 {
+		m.metaMu.Lock()
+		delete(m.metaCache, s.ID)
+		m.metaMu.Unlock()
+		return
+	}
+	info, err := os.Stat(filepath.Join(m.root, s.ID, "metadata.json"))
+	if err != nil {
+		return
+	}
+	m.metaMu.Lock()
+	if m.metaCache == nil {
+		m.metaCache = map[string]metaStamp{}
+	}
+	m.metaCache[s.ID] = metaStamp{session: s, modified: info.ModTime(), size: info.Size()}
+	m.metaMu.Unlock()
 }
 
 // Get returns one session.

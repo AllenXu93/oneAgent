@@ -102,9 +102,12 @@ func canonicalize(events []Event, window bool) []Event {
 					}
 				}
 			} else {
-				// Prefer the newest open call of the same tool, so parallel calls
-				// of different tools still pair with their own results.
-				for j := len(open) - 1; j >= 0; j-- {
+				// The oldest open call of the same tool: a CLI that omits call
+				// ids writes one result per call, in the order the calls were
+				// made, so the first result belongs to the first call. A bare
+				// result (agy names neither the call nor the tool) takes the
+				// oldest call whatever it was.
+				for j := 0; j < len(open); j++ {
 					idx := open[j]
 					if e.Tool == "" || out[idx].Tool == e.Tool {
 						match = j

@@ -271,11 +271,16 @@ func (a *agyParser) toolStep(index int, name string, input json.RawMessage) (str
 // exits non-zero. It sends no error field for this case.
 func agyCommandFailed(output string) bool {
 	line, _, _ := strings.Cut(output, "\n")
-	code, ok := strings.CutPrefix(strings.TrimSpace(line), "Command exited with code ")
-	if !ok {
+	line = strings.TrimSpace(line)
+	// The two agy builds disagree on the article.
+	if code, ok := strings.CutPrefix(line, "Command exited with code "); ok {
+		line = code
+	} else if code, ok := strings.CutPrefix(line, "The command exited with code "); ok {
+		line = code
+	} else {
 		return false
 	}
-	code = strings.TrimSuffix(strings.TrimSpace(code), ".")
+	code := strings.TrimSuffix(strings.TrimSpace(line), ".")
 	return code != "" && code != "0"
 }
 
@@ -414,7 +419,9 @@ func (a *agyParser) Feed(line []byte) (events []Event, native string) {
 				a.finished = map[int]bool{}
 			}
 			a.finished[step.Index] = true
-			output := flexibleText(step.ToolInfo.Output)
+			// Some agy builds prefix the result with their own timestamps; the
+			// tool block shows only what the tool returned.
+			output := agyToolOutput(flexibleText(step.ToolInfo.Output))
 			isError := false
 			if message := flexibleText(step.ToolInfo.Error); message != "" {
 				isError = true

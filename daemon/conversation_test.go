@@ -22,16 +22,18 @@ import (
 
 func TestConversationMergesAgyNativeAndLiveCommandOutput(t *testing.T) {
 	at := time.Date(2026, 11, 26, 1, 42, 31, 0, time.UTC)
-	const output = "Created At: 2026-11-26T09:42:58+08:00\nCompleted At: 2026-11-26T09:43:02+08:00\nCommand exited with code 0.\n\nCommand output:\nhello"
+	const output = "Command exited with code 0.\n\nCommand output:\nhello"
 	native := []observedEvent{
 		{source: "n/0/0", event: engine.Event{Time: at.Add(time.Second), Type: engine.TypeUser, Text: "run the command"}},
-		{source: "n/1/0", event: engine.Event{Time: at.Add(2 * time.Second), Type: engine.TypeToolResult, Tool: "run_command", Output: output}},
+		{source: "n/1/0", event: engine.Event{Time: at.Add(2 * time.Second), Type: engine.TypeToolResult, Output: output}},
 	}
 	worker := []observedEvent{
 		{source: "w/run/1", event: engine.Event{Time: at, Type: engine.TypeUser, Text: "run the command", TurnID: "turn"}},
 		{source: "w/run/2", event: engine.Event{Time: at.Add(3 * time.Second), Type: engine.TypeToolResult, Tool: "run_command", CallID: "call_1", Output: output, TurnID: "turn"}},
 	}
 	events := reconcileConversation(native, worker, session.Session{Engine: "agy"})
+	// agy's native history names neither the call nor the tool; the tool's own
+	// output is what names the same call on both sides.
 	if len(events) != 2 || events[0].Event.Type != engine.TypeUser || events[1].Event.Type != engine.TypeToolResult ||
 		events[1].Event.CallID != "call_1" || len(events[1].Sources) != 2 {
 		t.Fatalf("events = %+v", events)
@@ -339,6 +341,51 @@ func TestSteerDoesNotSplitPromptFromItsNativeCopy(t *testing.T) {
 	}
 	if len(got[2].Sources) != 2 || len(got[3].Sources) != 2 {
 		t.Fatalf("turn output was not matched to the native transcript: %+v", got[2:])
+	}
+}
+
+// agy truncates a long reply in its own transcript and leaves its tool rows
+// without call ids, so most of a managed turn cannot match row by row. The
+// worker's copy is complete, and the thinking that survives truncation links the
+// prompt; the rest of the native turn is the same turn, not a second one.
+func TestTruncatedNativeTurnIsCoveredByTheWorkerCopy(t *testing.T) {
+	at := time.Now().UTC()
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "analyse the team", Time: at}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeThinking, Text: "look at the middleware team", Time: at.Add(time.Second)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeToolUse, Tool: "read_file", Time: at.Add(2 * time.Second)}},
+		{source: "n/4/0", event: engine.Event{Type: engine.TypeAssistant, Text: "分析开头\n<truncated 9000 bytes>\n结尾", Time: at.Add(3 * time.Second)}},
+		{source: "n/5/0", event: engine.Event{Type: engine.TypeUsage, Usage: &engine.TokenUsage{Input: 10}, UsageID: "step-1", Time: at.Add(3 * time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "analyse the team", Time: at, TurnID: "turn"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeThinking, Text: "look at the middleware team", Time: at.Add(time.Second), TurnID: "turn"}},
+		{source: "w/run/3", event: engine.Event{Type: engine.TypeToolUse, Tool: "read_file", CallID: "call_1", Time: at.Add(2 * time.Second), TurnID: "turn"}},
+		{source: "w/run/4", event: engine.Event{Type: engine.TypeToolResult, CallID: "call_1", Output: "body", Time: at.Add(2 * time.Second), TurnID: "turn"}},
+		{source: "w/run/5", event: engine.Event{Type: engine.TypeAssistant, Text: "分析开头\n完整正文\n结尾", Time: at.Add(3 * time.Second), TurnID: "turn"}},
+		{source: "w/run/6", event: engine.Event{Type: engine.TypeUsage, Usage: &engine.TokenUsage{Input: 10, Output: 5}, UsageID: "oneagent-1", Time: at.Add(3 * time.Second), TurnID: "turn"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(4 * time.Second)})
+	if len(got) != len(worker) {
+		t.Fatalf("merged %d events, want the worker's %d once each: %+v", len(got), len(worker), got)
+	}
+	usage := 0
+	for _, item := range got {
+		if item.Event.Type == engine.TypeUsage {
+			usage++
+		}
+	}
+	if usage != 1 {
+		t.Fatalf("usage rows = %d, want only the worker's aggregate", usage)
+	}
+	if len(got[1].Sources) != 2 {
+		t.Fatalf("thinking was not matched to its native copy: %+v", got[1])
+	}
+	if got[0].Event.Text != "analyse the team" || len(got[0].Sources) != 2 {
+		t.Fatalf("prompt was not linked through the thinking: %+v", got[0])
+	}
+	if got[4].Event.Text != "分析开头\n完整正文\n结尾" {
+		t.Fatalf("the worker's complete reply was replaced: %q", got[4].Event.Text)
 	}
 }
 
