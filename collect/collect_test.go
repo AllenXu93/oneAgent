@@ -497,7 +497,7 @@ func TestRealSessionShrinks(t *testing.T) {
 func TestReadSourceStateWins(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	writeFile(t, path, `{"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>hi</USER_REQUEST>"}
-{"source":"MODEL","type":"GENERIC","status":"DONE","content":"done"}
+{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"done"}
 `)
 	meta := Meta{}
 	_, next, err := Read(Source{Engine: "agy", Path: path, State: engine.StateRunning}, 0, 100, &meta)
