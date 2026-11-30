@@ -1,0 +1,249 @@
+//go:build darwin || linux
+
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/streamproto"
+)
+
+func (g *Gateway) list(w http.ResponseWriter, r *http.Request) error {
+	values := r.URL.Query()
+	q := store.SessionQuery{
+		Machine:     values.Get("machine"),
+		Engine:      values.Get("engine"),
+		CWD:         values.Get("cwd"),
+		Workspace:   values.Get("workspace"),
+		WorkspaceID: values.Get("workspace_id"),
+		Active:      boolParam(values.Get("active")),
+		Managed:     boolParam(values.Get("managed")),
+		Archived:    boolParam(values.Get("archived")),
+		Limit:       intParam(values.Get("limit"), 100),
+	}
+	if q.Machine != "" && !g.machineAllowed(q.Machine) {
+		return forbidden("machine %s is not allowed", q.Machine)
+	}
+	rows, total, err := g.querySessions(r.Context(), q)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows, "total": total})
+	return nil
+}
+
+// querySessions reads a list and drops the machines this gateway does not
+// serve. The REST list and the stream share it, so both show the same rows.
+func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error) {
+	rows, total, err := g.store.QuerySessions(ctx, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(g.allowed) > 0 {
+		kept := rows[:0]
+		for _, row := range rows {
+			if g.machineAllowed(row.Machine) {
+				kept = append(kept, row)
+			}
+		}
+		rows, total = kept, len(kept)
+	}
+	// Read marks are shared state, not part of the row the machine uploaded.
+	// A store that does not keep them leaves each device its own.
+	if marker, ok := g.store.(store.ReadMarker); ok && len(rows) > 0 {
+		refs := make([]store.Ref, len(rows))
+		for i := range rows {
+			refs[i] = rows[i].Ref
+		}
+		if marks, err := marker.ReadMarks(ctx, refs); err == nil {
+			for i := range rows {
+				if at, found := marks[rows[i].Ref.String()]; found {
+					rows[i].ReadAt = at
+				}
+			}
+		}
+	}
+	return rows, total, nil
+}
+
+func (g *Gateway) get(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	row, err := fleet.Get(r.Context(), g.store, ref)
+	if err != nil {
+		return notFound(err)
+	}
+	writeJSON(w, http.StatusOK, row)
+	return nil
+}
+
+func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseRef(r)
+	if err != nil {
+		return err
+	}
+	values := r.URL.Query()
+	p := fleet.ReadParams{Ref: ref}
+	switch view := values.Get("view"); view {
+	case "", string(session.ViewChat), string(session.ViewFull):
+		p.View = session.View(view)
+	case "raw":
+		p.Raw = true
+	default:
+		return badRequest("view must be chat, full or raw")
+	}
+	if text := values.Get("after"); text != "" {
+		if p.After, err = strconv.ParseInt(text, 10, 64); err != nil {
+			return badRequest("after must be an integer")
+		}
+	}
+	if text := values.Get("tail"); text != "" {
+		if p.Tail, err = strconv.Atoi(text); err != nil || p.Tail < 0 {
+			return badRequest("tail must be a non-negative integer")
+		}
+	}
+	// A reader that appends pages to a transcript needs the stored events; it
+	// canonicalizes the whole transcript itself once the pages are joined.
+	p.Window = boolParam(values.Get("window"))
+	if value := values.Get("before"); value != "" {
+		p.Before, err = strconv.ParseInt(value, 10, 64)
+		if err != nil || p.Before <= 0 || p.After != 0 {
+			return badRequest("before must be a positive cursor without after")
+		}
+		p.Window = true
+	}
+	if p.Window {
+		if p.Tail == 0 {
+			p.Tail = 200
+		}
+		if p.Tail > streamproto.MaxWatchTail || p.After != 0 {
+			return badRequest("invalid history window")
+		}
+	}
+	p.SkipCanonical = boolParam(values.Get("skip_canonical"))
+	// A client that asks for all=true wants the whole transcript; the default
+	// tail keeps a phone's first load small.
+	if p.After == 0 && p.Tail == 0 && !boolParam(values.Get("all")) {
+		p.Tail = 200
+	}
+	transcript, err := fleet.Read(r.Context(), g.store, p)
+	if errors.Is(err, store.ErrHistoryCursor) {
+		return statusError{http.StatusConflict, err}
+	}
+	if err != nil {
+		return err
+	}
+	if p.Before > 0 {
+		transcript.ResultSummaries = g.historyResults(r.Context(), ref, transcript.Events)
+	}
+	writeJSON(w, http.StatusOK, transcript)
+	return nil
+}
+
+// machines lists every machine the database has heard from, with the ones this
+// token may read only.
+func (g *Gateway) machines(w http.ResponseWriter, r *http.Request) error {
+	lister, ok := g.store.(store.MachineLister)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("this gateway cannot list machines")}
+	}
+	list, err := lister.Machines(r.Context())
+	if err != nil {
+		return err
+	}
+	kept := make([]store.MachineStatus, 0, len(list))
+	for _, machine := range list {
+		if g.machineAllowed(machine.Machine) {
+			kept = append(kept, machine)
+		}
+	}
+	writeJSON(w, http.StatusOK, kept)
+	return nil
+}
+
+// usage reports token totals per hour across the machines this token can read.
+// Each row also carries the money those tokens cost, priced here so a phone
+// needs no copy of the rate table; the desktop still prices its own rows for
+// the aliases and filters that live only in its preferences.
+func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) error {
+	querier, ok := g.store.(store.UsageQuerier)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("this gateway cannot report usage")}
+	}
+	values := r.URL.Query()
+	opts := store.UsageOptions{Engine: values.Get("engine")}
+	from, err := timeParam(values.Get("from"))
+	if err != nil {
+		return badRequest("from: %v", err)
+	}
+	to, err := timeParam(values.Get("to"))
+	if err != nil {
+		return badRequest("to: %v", err)
+	}
+	opts.From, opts.To = from, to
+	rows, err := querier.Usage(r.Context(), opts)
+	if err != nil {
+		return err
+	}
+	if machine := values.Get("machine"); machine != "" {
+		if !g.machineAllowed(machine) {
+			return forbidden("machine %s is not allowed", machine)
+		}
+		kept := rows[:0]
+		for _, row := range rows {
+			if row.Machine == machine {
+				kept = append(kept, row)
+			}
+		}
+		rows = kept
+	}
+	if len(g.allowed) > 0 {
+		kept := rows[:0]
+		for _, row := range rows {
+			if g.machineAllowed(row.Machine) {
+				kept = append(kept, row)
+			}
+		}
+		rows = kept
+	}
+	priced := make([]pricedUsage, len(rows))
+	for i, row := range rows {
+		cost, ok := priceUsage(row)
+		priced[i] = pricedUsage{UsageRow: row, CostUSD: cost, Priced: ok}
+	}
+	writeJSON(w, http.StatusOK, priced)
+	return nil
+}
+
+// timeParam reads an RFC 3339 timestamp or a YYYY-MM-DD date in local time.
+func timeParam(value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	if at, err := time.Parse(time.RFC3339, value); err == nil {
+		return at, nil
+	}
+	return time.ParseInLocation("2006-01-02", value, time.Local)
+}
+
+func (g *Gateway) machine(w http.ResponseWriter, r *http.Request) error {
+	name := r.PathValue("machine")
+	if !g.machineAllowed(name) {
+		return forbidden("machine %s is not allowed", name)
+	}
+	info, err := fleet.Machine(r.Context(), g.store, name)
+	if err != nil {
+		return notFound(err)
+	}
+	writeJSON(w, http.StatusOK, info)
+	return nil
+}

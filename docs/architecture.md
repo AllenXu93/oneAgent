@@ -132,7 +132,7 @@
    `internal/daemonentry` 链入服务端，这是它的职责，不是回归。
 3. **按生命周期拆服务。** `daemon` 内的采集、会话、终端、结果各自有独立的输入输出；
    用窄接口注入 `store`、`session.Manager`、`Fleet`，再迁移为 `daemon/collector`、
-   `daemon/conversation` 等子包。
+   `daemon/conversation` 等子包。拆分顺序和边界见 [modules/daemon.md](modules/daemon.md)。
 4. **桌面视图按区域拆。** `app/desktop/internal/view` 已按 frame/sidebar/transcript/settings
    分文件；下一步是把无状态渲染与 App 状态解耦，再考虑子包。
 
