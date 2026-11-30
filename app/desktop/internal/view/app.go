@@ -184,9 +184,10 @@ type App struct {
 	receipt string
 	// quota is the tip /usage showed for a composer's agent, nil when closed.
 	quota *quotaTip
-	// watching counts sends whose follow-up poll is still running. It lets
-	// tests wait for the goroutine instead of sleeping.
-	watching sync.WaitGroup
+	// watching counts the work started with go, so a test can wait for it
+	// instead of sleeping. Waiting also applies the updates that work posted;
+	// see mainWait.
+	watching mainWait
 	// followOnce starts the background reader that keeps the list and the open
 	// session current without a manual refresh.
 	followOnce sync.Once
@@ -194,6 +195,15 @@ type App struct {
 	// thread changes it.
 	selMu  sync.RWMutex
 	selKey string
+	// mainGID is the goroutine that owns the state while there is no window.
+	// With a window mygo's loop plays that part; without one, as in tests, it
+	// is the goroutine that created the app, and work started with go hands
+	// its updates over through onMain instead of writing them itself.
+	mainGID uint64
+	// pendingMain holds updates posted by goroutines that do not own the
+	// state. The owner applies them at its next frame or wait.
+	pendingMainMu sync.Mutex
+	pendingMain   []func()
 
 	sidebarWidth float32
 	md           markdown.Options
@@ -248,6 +258,8 @@ func newApp(src source.Source) *App {
 		fileSplit:        44,
 		effortChoice:     "默认",
 	}
+	a.mainGID = goroutineID()
+	a.watching.app = a
 	a.completions.seen = make(map[[2]string]bool)
 	if prefs, ok := src.(completionPrefs); ok {
 		a.completions.unread = prefs.UnreadCompletions()

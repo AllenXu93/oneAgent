@@ -6,6 +6,11 @@ import (
 
 // View builds the window.
 func (a *App) View(c *ui.Context) {
+	if a.win == nil {
+		// Without a window the caller owns the state. Apply what work started
+		// with go posted since the last frame, so this one reads it.
+		a.drainMain()
+	}
 	// The window's own palette, applied on every frame so a change of the
 	// appearance or the chosen skin shows at once. Prose gets the theme one
 	// size up.

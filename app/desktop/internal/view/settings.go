@@ -126,7 +126,7 @@ func (a *App) reloadSettings() {
 	s.loading = true
 	s.err = ""
 	a.loadWorkspaceGroups()
-	go func() {
+	a.background(func() {
 		ctx := context.Background()
 		ws, wsErr := a.src.Workspaces(ctx)
 		machines, mErr := a.src.Machines(ctx)
@@ -202,7 +202,7 @@ func (a *App) reloadSettings() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // loadWorkspaceGroups reads the server's workspaces. A window with no gateway
@@ -212,7 +212,7 @@ func (a *App) loadWorkspaceGroups() {
 	if s == nil {
 		return
 	}
-	go func() {
+	a.background(func() {
 		groups, err := a.src.WorkspaceGroups(context.Background())
 		a.onMain(func() {
 			if a.settings != s {
@@ -238,7 +238,7 @@ func (a *App) loadWorkspaceGroups() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // loadSettingsUsage reads the token totals for the chosen window from every
@@ -251,7 +251,7 @@ func (a *App) loadSettingsUsage() {
 	span := s.usageWindow
 	start, days := span.bounds(time.Now())
 	s.usageLoad = true
-	go func() {
+	a.background(func() {
 		rows, err := a.src.Usage(context.Background(), source.UsageOptions{
 			From: start, To: start.AddDate(0, 0, days),
 		})
@@ -271,7 +271,7 @@ func (a *App) loadSettingsUsage() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // loadRemoteSettings reads the daemon's gateway configuration. The token is
@@ -283,7 +283,7 @@ func (a *App) loadRemoteSettings() {
 	if s == nil || !ok {
 		return
 	}
-	go func() {
+	a.background(func() {
 		st, err := src.RemoteSettings(context.Background())
 		a.onMain(func() {
 			if a.settings != s {
@@ -299,7 +299,7 @@ func (a *App) loadRemoteSettings() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // applyRemoteSettings puts the daemon's answer into the form. The token stays
@@ -322,7 +322,7 @@ func (a *App) saveRemoteSettings() {
 		Enabled: s.remoteOn, URL: s.remoteURL, Token: s.remoteToken, CA: s.remoteCA,
 	}
 	s.remoteSaving, s.remoteErr, s.remoteSaved = true, "", false
-	go func() {
+	a.background(func() {
 		st, err := src.SetRemoteSettings(context.Background(), change)
 		a.onMain(func() {
 			if err == nil {
@@ -345,7 +345,7 @@ func (a *App) saveRemoteSettings() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // settingsSidebar is the window's sidebar while settings are open: the
