@@ -43,12 +43,14 @@ func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request)
 	switch {
 	case req.Review.List && req.Review.Offset == 0:
 		res.Review.Files = []turnreview.File{{ID: "one", Path: "app.go", Added: 1, Deleted: 1}}
-		res.Review.HasMore, res.Review.NextOffset = true, 1
+		res.Review.HasMore, res.Review.NextOffset = count > 1, 1
 	case req.Review.List:
 		res.Review.Files = []turnreview.File{{ID: "two", Path: "second.go", Added: 1}}
 		res.Review.NextOffset = 2
 	case req.Review.FileID == "one":
 		res.Review.Patch = &turnreview.Patch{FileID: "one", Text: "--- a/app.go\n+++ b/app.go\n@@ -1 +1 @@\n-old\n+new\n"}
+	case req.Review.FileID == "two":
+		res.Review.Patch = &turnreview.Patch{FileID: "two", Text: "--- a/second.go\n+++ b/second.go\n@@ -1 +1,2 @@\n first\n+second\n"}
 	case req.AssetID == "report":
 		res.Content = &turnresult.Content{Name: "report.txt", MIME: "text/plain", Data: []byte("report test")}
 	default:
@@ -62,7 +64,7 @@ func (f *resultTestSource) TurnAttachment(_ context.Context, key, id string, thu
 	return turnresult.Content{Name: "image.png", MIME: "image/png", Data: f.imageData}, nil
 }
 
-func TestTurnResultsRequestsWholeTurnThenFilesThenOnePatch(t *testing.T) {
+func TestTurnResultsNavigatePatchesAcrossFilePages(t *testing.T) {
 	src := &resultTestSource{fakeSource: newFakeSource(t)}
 	session := src.rows[0]
 	session.Status, session.Active = "completed", false
@@ -94,23 +96,47 @@ func TestTurnResultsRequestsWholeTurnThenFilesThenOnePatch(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	click("本轮结果")
-	if len(src.requests) < 1 || src.requests[0] != (turnresult.Request{Key: session.Key, TurnID: testResultTurn}) {
-		t.Fatalf("summary request: %+v", src.requests)
+	click("查看本轮结果，2 个文件改动")
+	if len(src.requests) != 2 || src.requests[0] != (turnresult.Request{Key: session.Key, TurnID: testResultTurn}) ||
+		!src.requests[1].Review.List || src.requests[1].Review.Offset != 0 {
+		t.Fatalf("initial file list request: %+v", src.requests)
 	}
-	// Opening the panel loads the first page of files with the summary.
-	click("加载更多文件")
-	if len(src.requests) != 3 || !src.requests[1].Review.List || src.requests[1].Review.Offset != 0 ||
-		src.requests[2].Review.Offset != 1 {
-		t.Fatalf("file pagination requests: %+v", src.requests)
+	if _, ok := tt.Find("加载更多文件"); !ok || !tt.HasText("更多文件") {
+		t.Fatalf("the pagination action did not show its label on the file list: %v", tt.Texts())
 	}
 	click("app.go")
 	p := a.results.panel
-	if len(src.requests) != 4 || src.requests[3].Review.FileID != "one" || src.requests[3].Review.Version != "v1" ||
+	if len(src.requests) != 3 || src.requests[2].Review.FileID != "one" || src.requests[2].Review.Version != "v1" ||
 		p.patch == nil || p.diff == nil || p.diff.Editable {
 		t.Fatalf("per-file patch was not loaded as a read-only diff: %+v", src.requests)
 	}
-	click("返回文件清单")
+	click("上一个文件")
+	if len(src.requests) != 3 || p.patch == nil || p.patch.FileID != "one" {
+		t.Fatalf("previous file moved before the first file: %+v", src.requests)
+	}
+	click("下一个文件")
+	if len(src.requests) != 5 || !src.requests[3].Review.List || src.requests[3].Review.Offset != 1 ||
+		src.requests[4].Review.FileID != "two" || src.requests[4].Review.Version != "v1" ||
+		p.patch == nil || p.patch.FileID != "two" || !tt.HasText("second.go") {
+		t.Fatalf("next file did not open the first patch on the next page: %+v", src.requests)
+	}
+	if _, ok := tt.Find("加载更多文件"); ok {
+		t.Fatal("the pagination action remained visible after loading the last page")
+	}
+	click("下一个文件")
+	if len(src.requests) != 5 || p.patch == nil || p.patch.FileID != "two" {
+		t.Fatalf("next file moved past the last file: %+v", src.requests)
+	}
+	click("上一个文件")
+	if len(src.requests) != 6 || src.requests[5].Review.FileID != "one" ||
+		p.patch == nil || p.patch.FileID != "one" || !tt.HasText("app.go") {
+		t.Fatalf("previous file did not return to the prior page's patch: %+v", src.requests)
+	}
+	list, listed := tt.Find("文件改动")
+	previous, hasNavigation := tt.Find("上一个文件")
+	if !listed || !hasNavigation || list.X >= previous.X || !tt.HasText("已完成") {
+		t.Fatalf("opening the patch hid the conversation or file list: %v", tt.Texts())
+	}
 	click("report.txt")
 	if preview := a.results.preview; preview == nil || preview.text == nil || !preview.text.ReadOnly {
 		t.Fatal("published report did not open as plain, read-only text")
@@ -122,10 +148,10 @@ func TestTurnResultsRequestsWholeTurnThenFilesThenOnePatch(t *testing.T) {
 		t.Fatal("streamed version did not invalidate the old review or revoked preview")
 	}
 	tt.Frame()
+	click("返回对话")
 	if !tt.HasText("1 个文件改动") {
 		t.Fatal("streamed summary count did not reach the original turn")
 	}
-	click("关闭本轮结果")
 	if a.results.panel != nil || a.results.preview != nil || p.ctx.Err() == nil {
 		t.Fatal("scope change retained an open result")
 	}
@@ -167,19 +193,25 @@ func TestInlineImageUsesSessionAssetInsteadOfSourcePath(t *testing.T) {
 	}
 }
 
-func TestTurnResultsDrawerClosesWithEscapeAtNarrowWidth(t *testing.T) {
+func TestNarrowTurnReviewKeepsFileListBesideDiff(t *testing.T) {
 	a := New(&resultTestSource{fakeSource: newFakeSource(t)})
 	a.openTurnResult(a.selected, testResultTurn, false)
 	p := a.results.panel
 	tt := ui.NewTester(a.View, 760, 520)
 	tt.Frame()
-	if _, ok := tt.Find("app.go"); !ok {
-		t.Fatal("the result drawer did not open in the narrow window")
+	if err := tt.Click("app.go"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	files, listed := tt.Find("文件改动")
+	previous, hasNavigation := tt.Find("上一个文件")
+	if !listed || !hasNavigation || files.X >= previous.X {
+		t.Fatalf("the narrow review did not keep files beside the patch: %v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if a.results.panel != nil || p.ctx.Err() == nil {
-		t.Fatal("closing the drawer left the turn result request alive")
+		t.Fatal("closing the narrow review left the turn result request alive")
 	}
 }
 
@@ -212,9 +244,9 @@ func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.
 	a.openTurnResult(row.Key, testResultTurn, false)
 	p := a.results.panel
 	tt.Frame()
-	closeButton, ok := tt.Find("关闭本轮结果")
-	tabs, foundTabs := tt.Find("文件")
-	if !ok || !foundTabs || closeButton.Y > tabs.Y+tabs.H+52 {
+	closeButton, ok := tt.Find("返回对话")
+	files, foundFiles := tt.Find("文件改动")
+	if !ok || !foundFiles || closeButton.Y >= files.Y {
 		t.Fatalf("wide panel close button was not pinned to the top: %+v", closeButton)
 	}
 	tt.Key(0, ui.KeyEscape)
