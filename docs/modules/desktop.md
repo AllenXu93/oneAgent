@@ -12,6 +12,7 @@ daemon 或远端 gateway，不直接读数据库、不直接启动 CLI。
 | `internal/view/app.go` | `App` 状态与窗口装配 |
 | `view/frame.go` / `sidebar.go` / `reading.go` | 主框架、侧边栏、阅读区 |
 | `view/detail.go` / `transcript.go` / `composer.go` / `images.go` | 会话详情、事件渲染、输入框、图片 |
+| `source/summary.go` / `present/summary.go` / `view/summary_feed.go` | 摘要视图读取、折叠行合并、按需加载与计价 |
 | `view/settings*.go` / `usage.go` | 设置页与本机用量 |
 | `view/send.go` / `newchat.go` / `projects.go` | 发送、新建会话、项目 |
 

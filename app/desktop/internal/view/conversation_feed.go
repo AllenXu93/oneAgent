@@ -85,6 +85,28 @@ type conversationFeed struct {
 	costLoading bool
 	costFailed  bool
 	costFull    bool
+	// Summary mode folds the conversation on the daemon: the window keeps the
+	// folded rows, folds only the live tail, and asks for a turn's blocks when
+	// the reader opens it. A source without the summary view leaves these
+	// unused and the window folds the transcript itself.
+	summaries      []turnview.TurnView
+	summaryMode    bool
+	summaryPending bool
+	summaryPrev    int64
+	summaryEarlier bool
+	// loadedTurns holds the turns the reader opened, kept across rebuilds so a
+	// row does not fold back the moment a live frame arrives.
+	loadedTurns  map[string]*model.Turn
+	loadingTurns map[string]bool
+	turnErrors   map[string]string
+	// summaryTurns and summarySeen price the whole session from the summary
+	// pages, counting each turn once. summaryCostDone says every page has been
+	// read. summaryGen makes a read started before a reset apply nothing.
+	summaryTurns    map[string]model.CostSummary
+	summarySeen     map[string]bool
+	summaryCostDone bool
+	costSweep       bool
+	summaryGen      int
 	// revision is the transcript revision of the last cached frame that named
 	// one. A cached frame without a comparable revision is never treated as
 	// stale by its event count.
@@ -115,7 +137,7 @@ type conversationFeed struct {
 // pane does not jump away from what they are reading.
 func (a *App) autoloadEarlier(rows int) {
 	feed := a.conversationFeed
-	if feed == nil || feed.key != a.selected || !feed.hasEarlier ||
+	if feed == nil || feed.key != a.selected || !feed.earlierAvailable() ||
 		feed.loading || feed.paging || feed.loadError != "" {
 		return
 	}
@@ -193,6 +215,10 @@ func readEarlierTurns(ctx context.Context, reader earlierReader, key string, bef
 }
 
 func (a *App) loadEarlier(src windowFollower, feed *conversationFeed) {
+	if summary, ok := a.src.(summarySource); ok && feed.summaryMode {
+		a.loadEarlierSummary(summary, feed)
+		return
+	}
 	reader, ok := src.(earlierReader)
 	if !ok || feed.previous == 0 {
 		a.startConversationFeed(src, feed.key, feed.tail*2)
@@ -217,7 +243,7 @@ func (a *App) loadEarlier(src windowFollower, feed *conversationFeed) {
 			if err != nil {
 				feed.loadError = err.Error()
 			} else if row, ok := a.session(feed.key); ok {
-				before := firstTurnID(a.details[feed.key])
+				before := firstTurnKey(a.details[feed.key])
 				feed.earlier = slices.Concat(page.Events, feed.earlier)
 				feed.previous, feed.hasEarlier = page.Previous, page.HasEarlier
 				if feed.cost != nil {
@@ -235,7 +261,7 @@ func (a *App) loadEarlier(src windowFollower, feed *conversationFeed) {
 				// frame follows to notice the reader is still at the top:
 				// read on from this one. Otherwise the next layout has the
 				// answer, one frame later.
-				added := firstTurnID(a.details[feed.key]) != before
+				added := firstTurnKey(a.details[feed.key]) != before
 				feed.chain, feed.settle = len(page.Events) > 0, added
 			}
 			win.Invalidate()
@@ -285,6 +311,11 @@ func (a *App) startConversationFeed(src windowFollower, key string, tail int) {
 	}
 	a.conversationFeed = feed
 	a.detailLoading = a.detail == nil
+	// The folded rows are what the pane shows; the follow below only carries
+	// the live tail that is folded on top of them.
+	if summary, ok := a.src.(summarySource); ok {
+		a.startSummary(feed, summary)
+	}
 	win := a.win
 	go func() {
 		for ctx.Err() == nil {
@@ -488,6 +519,7 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 	feed.idle = false
 	if page.Revoked {
 		a.dropPendingDeltas(feed)
+		feed.resetSummaryState()
 		feed.earlier, feed.recent, feed.paging = nil, nil, false
 		feed.previous, feed.hasEarlier = 0, false
 		a.clearTurnResults()
@@ -525,7 +557,7 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 	}
 	// The price covers the whole session even when this push only repeats the
 	// window already on screen.
-	if page.HasEarlier {
+	if page.HasEarlier && !feed.summaryPending && !feed.summaryMode {
 		a.loadSessionCost(feed, key, false)
 	}
 	// A cached frame's event count says nothing about freshness. Only a
@@ -553,6 +585,9 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 	// messages.
 	widened := feed.tail > firstConversationPage
 	feed.loaded = len(page.Events)
+	if page.Reset {
+		a.resetSummary(feed)
+	}
 	if page.Reset || (feed.base != 0 && page.Previous != feed.base) || len(feed.earlier) == 0 && !feed.paging {
 		feed.earlier, feed.paging = nil, false
 		feed.previous, feed.hasEarlier = page.Previous, page.HasEarlier
@@ -566,13 +601,17 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 	feed.drafts = slices.ContainsFunc(page.Events, func(event engine.Event) bool {
 		return event.Type == engine.TypeAssistantDelta || event.Type == engine.TypeThinkingDelta
 	})
-	feed.cost.add(page.Events)
+	if !feed.summaryPending && !feed.summaryMode {
+		feed.cost.add(page.Events)
+	}
 	a.applyEvents(row, engine.CanonicalizeWindow(slices.Concat(feed.earlier, feed.recent)))
 	feed.applied, feed.anchor = len(feed.recent), engine.Event{}
 	if n := len(feed.recent); n > 0 {
 		feed.anchor = feed.recent[n-1]
 	}
-	a.applySessionCost(key, a.details[key], feed.cost, feed.costFull || !feed.hasEarlier)
+	if !feed.summaryPending && !feed.summaryMode {
+		a.applySessionCost(key, a.details[key], feed.cost, feed.costFull || !feed.hasEarlier)
+	}
 	if len(page.Results) > 0 {
 		a.applyTurnResults(key, page.Results)
 	}
@@ -653,8 +692,12 @@ func (a *App) applyWindowInPlace(feed *conversationFeed, key string, page source
 	if through := readThrough(row, fresh); through.After(d.LoadedThrough) {
 		d.LoadedThrough = through
 	}
-	feed.cost.add(fresh)
-	a.applySessionCost(key, d, feed.cost, feed.costFull || !feed.hasEarlier)
+	if !feed.summaryPending && !feed.summaryMode {
+		feed.cost.add(fresh)
+		a.applySessionCost(key, d, feed.cost, feed.costFull || !feed.hasEarlier)
+	} else {
+		a.applySummaryCost(feed, d)
+	}
 	a.observeLiveTurn(d)
 	a.dropStartedPending(fresh)
 	if echo, ok := a.echo[key]; ok && echoLanded(echo, fresh) {

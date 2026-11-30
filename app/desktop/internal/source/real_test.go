@@ -168,6 +168,8 @@ type fakeDaemon struct {
 	newReq        daemonapi.FleetNewSession
 	archived      []bool
 	readKey       string
+	readReq       daemonapi.ConversationRead
+	readReply     store.Transcript
 	err           error
 
 	completions     store.TurnCompletionPage
@@ -189,8 +191,9 @@ func (f *fakeDaemon) FollowList(ctx context.Context, source string, send func(da
 	return ctx.Err()
 }
 
-func (f *fakeDaemon) Read(context.Context, daemonapi.ConversationRead) (store.Transcript, error) {
-	return store.Transcript{}, f.err
+func (f *fakeDaemon) Read(_ context.Context, p daemonapi.ConversationRead) (store.Transcript, error) {
+	f.readReq = p
+	return f.readReply, f.err
 }
 
 func (f *fakeDaemon) Follow(context.Context, daemonapi.ConversationFollow, func(daemonapi.ConversationUpdate) error) error {

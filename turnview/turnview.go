@@ -54,6 +54,13 @@ type Turn struct {
 	// Open is view state: the intermediate steps expanded. A finished turn
 	// otherwise shows only the prompt and the final reply.
 	Open bool `json:"open,omitempty"`
+	// Summary marks a turn assembled from a TurnView: only the prompt, the
+	// reply preview and the notices are present, while ToolCount and
+	// ThinkingCount stand in for the work that was folded away. A client loads
+	// the whole turn before it shows the steps behind that count.
+	Summary       bool `json:"-"`
+	ToolCount     int  `json:"-"`
+	ThinkingCount int  `json:"-"`
 }
 
 // Block kinds.

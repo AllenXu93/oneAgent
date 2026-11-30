@@ -40,6 +40,33 @@ func TestSummarizeFoldsATurnWithoutItsBlocks(t *testing.T) {
 	}
 }
 
+// TestSummaryTurnBuildsARowWithoutTheWork: a row built from a summary shows
+// the prompt, the reply preview and the notices, and says how much work it
+// folds without carrying any of it.
+func TestSummaryTurnBuildsARowWithoutTheWork(t *testing.T) {
+	at := time.Now().UTC()
+	row := TurnView{
+		Key: "id:t1", ID: "t1", Index: 2, Status: "done",
+		User: "fix the build", Reply: "it builds now", Notices: []string{"compact: compacted"},
+		Tools: 3, Thinking: 2, Started: at, Finished: at.Add(time.Minute),
+		Cost: CostSummary{CostUSD: 0.5},
+	}
+	turn := SummaryTurn(row)
+	if !turn.Summary || turn.ToolCount != 3 || turn.ThinkingCount != 2 {
+		t.Fatalf("summary row = %+v", turn)
+	}
+	if turn.Key != "id:t1" || turn.Index != 2 || turn.Cost.CostUSD != 0.5 {
+		t.Fatalf("identity or price lost: %+v", turn)
+	}
+	var kinds []string
+	for _, b := range turn.Blocks {
+		kinds = append(kinds, b.Kind)
+	}
+	if got := strings.Join(kinds, ","); got != "user,assistant,notice" {
+		t.Fatalf("blocks = %s, want the row's preview only", got)
+	}
+}
+
 func TestSummarizeNamesTheLiveTurn(t *testing.T) {
 	at := time.Now().UTC()
 	turns := Build([]engine.Event{

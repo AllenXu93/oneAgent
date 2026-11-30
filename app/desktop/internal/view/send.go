@@ -1064,7 +1064,7 @@ func (a *App) finishWatch(key string) {
 	a.onMain(func() {
 		delete(a.sending, key)
 		updated := a.sessionUpdated(key)
-		if events, err := a.src.Events(context.Background(), key); err == nil {
+		if events, err := a.readKeyEvents(context.Background(), key); err == nil {
 			if n := len(events); n > 0 && events[n-1].Time.After(updated) {
 				updated = events[n-1].Time
 			}

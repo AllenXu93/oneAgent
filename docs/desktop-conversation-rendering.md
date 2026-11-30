@@ -20,7 +20,7 @@
 
 ## 2. 渲染状态模型
 
-> 状态（P0/P1 已落地，渲染层消费摘要待做）：桌面目前用 `model.Turn` / `model.Block` 承载详情，类型来自共享包 [turnview](../turnview)，折叠规则与 daemon 同一份。下面的 `SessionView` / `TurnView` 摘要已在 `turnview` 实现，daemon 的 `Read` 和网关的 `summary` / `turn` 视图都能直接给出；桌面仍从本地窗口的事件折叠详情，因为本地 socket 已带着完整窗口，再请求一次摘要只会多一次往返。把渲染层的折叠行改成只读摘要、展开时再取 `turn` 是 P2。P0 的做法是只重建 live turn，其余 turn 冻结。
+> 状态（P0/P1/P2 已落地）：桌面用 `model.Turn` / `model.Block` 承载详情，类型来自共享包 [turnview](../turnview)，折叠规则与 daemon 同一份。下面的 `SessionView` / `TurnView` 摘要由 `turnview` 实现，daemon 的 `Read` 和网关的 `summary` / `turn` 视图直接给出。桌面打开会话时读一页 `summary`：不展开的行用 `SummaryTurn`（prompt、回复预览、计数的折叠行），展开时再 `ReadTurn` 取该 turn 的 blocks；follow 的 live tail 仍由本地事件折叠，并按 turn key 合并进摘要行。价格由摘要页的后台 sweep 汇总，窗口不再为了计价读取整条 transcript。
 
 把会话拆成三种状态，界面上只有第一种会随 delta 变化：
 
@@ -94,7 +94,9 @@ turn 边界之后，旧 live turn 冻结为 frozen，新 turn 接替 live。预�
 - `loading` 只在初始窗口未到时为真，由首帧、空页、错误或超时清除；`paging` 由请求完成清除，空页也推进游标，不会留下永久 loading。
 - `cached` 早退按 revision 判断：`page.Cached && feed.revision != 0 && page.Revision == feed.revision` 才可能返回；没有 revision 时禁止走这个分支。
 - `hasEarlier` 由游标决定；游标不再前进（空页）时同时结束 `paging`。
-- 展开 frozen turn 时不再请求 `ReadTurn`：桌面首屏和翻页已经持有这些 turn 的完整 blocks。只有把渲染层改成「行只读摘要」之后，展开才需要请求 `turn` 视图并先显示固定高度的骨架行（P2）。
+- 首屏和翻页都走 `view=summary`（`source.ReadSummary`），一页最多 4000 事件，客户端只收 `turns`。展开一行时用它的 `Key` 请求 `view=turn`（`source.ReadTurn`），行保持展开，读回的 blocks 按 key 替换折叠行；失败时行头显示重试。live tail 仍在本地折叠，与摘要行按 key 合并，因此打开会话和补读都不会为了渲染传输整条 transcript。
+- 摘要页同时提供每个 turn 的 `cost`：后台 sweep 只翻摘要页、按 turn key 去重累加，读完后才把总价写进侧边栏；未读完时详情头显示「起」，侧边栏保留上一次的完整价。`loadSessionCost` 的整条 transcript 读取只在没有 summary 视图的数据源上使用。
+- `preserveOpen` 按 turn key（没有 key 时退回位置）迁移展开状态，向前翻页插入旧行不会把某个 turn 的展开状态错给另一行。
 - 布局帧承担 `settle` / `chain` 的衔接已经保留：读够多个 turn 后，绝大多数页会直接增加行，`chain` 只在「整页都属于已显示的 turn」时兜底一次。
 
 ## 7. 发送与队列

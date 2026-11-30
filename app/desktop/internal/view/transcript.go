@@ -88,7 +88,9 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool, hidden []*model.Block) {
 	tm := c.Theme()
 	elapsed := turnElapsed(t, running)
-	foldable := len(hidden) > 0
+	// A summary row is foldable even though its blocks hold no steps: the
+	// steps are on the daemon until the reader asks for them.
+	foldable := len(hidden) > 0 || t.Summary
 	if elapsed == "" && !running && !foldable {
 		return
 	}
@@ -97,10 +99,14 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 		// status header over it would only repeat that.
 		return
 	}
+	title := turnTitle(t, running)
+	if t.Summary {
+		title += " · 点击展开完整步骤"
+	}
 	// The work reads as a quiet aside, the way the reference client shows a
 	// thought: one small muted line at the message's left edge, no chip.
 	row := ui.Row(c).Gap(5).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Padding(1, 0).Tooltip(turnTitle(t, running))
+		Padding(1, 0).Tooltip(title)
 	if foldable && row.Hovered() {
 		row.Background(tint(tm.Text, 0.04))
 	}
@@ -120,6 +126,20 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 			if elapsed != "" {
 				ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
 			}
+		case t.Summary:
+			if elapsed != "" {
+				ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
+			}
+			switch {
+			case a.turnLoadError(v.detail, t) != "":
+				ui.Text(c, summaryFoldLabel(t)).FontSize(11.5).TextColor(tm.TextMuted)
+				ui.Text(c, "· 加载失败，点击重试").FontSize(11.5).TextColor(tm.Danger)
+			case a.turnLoading(v.detail, t):
+				ui.Spinner(c).Size(10, 10)
+				ui.Text(c, "正在加载完整内容…").FontSize(11.5).TextColor(tm.TextMuted)
+			default:
+				ui.Text(c, summaryFoldLabel(t)).FontSize(11.5).TextColor(tm.TextMuted)
+			}
 		case elapsed != "":
 			ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
 		default:
@@ -134,9 +154,18 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 		}
 	})
 	if foldable && row.Clicked() {
-		t.Open = !t.Open
+		if t.Summary {
+			// The click opens the row and brings its steps; a failed load
+			// leaves the row open so the next click can retry.
+			if !t.Open || a.turnLoadError(v.detail, t) != "" {
+				t.Open = true
+				a.loadSummaryTurn(v.detail.Session.Key, t)
+			}
+		} else {
+			t.Open = !t.Open
+		}
 	}
-	if !foldable || !t.Open {
+	if !foldable || !t.Open || t.Summary {
 		return
 	}
 
