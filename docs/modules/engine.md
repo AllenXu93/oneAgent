@@ -11,14 +11,34 @@
 | `proc.go` | 进程启动、进程组、输出跟随、超时与清理 |
 | `registry.go` | 驱动注册与按 ID 查找 |
 | `<cli>.go` | 该 CLI 的驱动实现 |
-| `<cli>_acp.go` / `<cli>_stream.go` | 该 CLI 的长连接/RPC 传输 |
+| `<cli>_acp.go` / `<cli>_stream.go` / `<cli>_rpc.go` | 该 CLI 的长连接/RPC 传输 |
+| `<cli>_compact.go` | 该 CLI 的上下文压缩 |
 | `<cli>_sessions.go` | 原生会话文件的发现和解析 |
 | `<cli>_hold.go` | 轮次结束后保留进程（finalizer） |
 | `canonical.go`、`message_parts.go`、`tool_kind.go` | 跨驱动的事件规范化 |
 | `models.go`、`effort.go`、`usage.go`、`version.go` | 模型、思考强度、配额、版本 |
 
 新增一个 CLI 时，先加 `<cli>.go` 实现 `Driver`，再在 `registry.go` 注册；可选能力用
-`Compactor`、`SkillLister` 等小接口断言，不要往 `Driver` 里加空实现的方法。
+`Compactor`、`SkillLister` 等小接口断言，不要往 `Driver` 里加空实现的方法。驱动自身超过
+800 行时按角色拆：`<cli>.go`（元数据与入口）、`<cli>_rpc.go`（传输与事件解析）、
+`<cli>_compact.go`（压缩）、`<cli>_sessions.go`（原生会话文件）。
+
+## 拆分计划（包约 19k 行）
+
+`engine` 保持在 10k 行以上时，新增能力不再写入本包，按下面的顺序迁移，每一步都可独立合并：
+
+1. **`engine/event`：跨驱动的事件规范化。** 迁 `canonical.go`、`message_parts.go`、
+   `tool_kind.go`、`trim.go` 与 `Event`/`Turn` 等纯数据类型；只依赖标准库。`engine` 保留
+   别名，驱动逐步改 import。
+2. **`engine/proc`：进程生命周期。** 迁 `proc.go` 与 `startRPC`/`rpcConn` 等传输无关部分，
+   通过 `Options` 接收路径、环境和日志 writer；不读配置、不打印。
+3. **`engine/driver/<cli>`：逐个驱动迁出。** 每个驱动只依赖 `engine` 的公开契约
+   （`Driver`、`Request`、`Sink`、`Capabilities`）与 `engine/event`、`engine/proc`。迁移一个
+   就删一个本包实现，`registry.go` 只在驱动包 init 时注册。
+4. `engine` 最终只留契约、注册表和兼容别名；新增 CLI 直接建 `engine/driver/<cli>`。
+
+顺序不能反：驱动依赖规范化与进程层，先迁驱动会复制这两层。`TestContract` 始终在本包运行，
+确保所有注册驱动仍满足同一套行为。
 
 ## 必须遵守
 

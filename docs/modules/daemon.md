@@ -39,6 +39,26 @@
   路由和编码。
 - `//go:build darwin || linux`：daemon 只在类 Unix 上构建。
 
+## 拆分计划（包约 19k 行）
+
+`daemon` 是编排层，拆包的目标是让每个后台生命周期有自己的输入输出。按顺序推进，每一步
+都能独立编译、测试和合并：
+
+1. **`daemon/conversation`：会话读取与跟随。** 迁 `conversation*.go`、`turn_results.go` 的
+   服务端部分；依赖 `store`、`session.Manager`、`turnview`，对上层只暴露 `daemonapi` 里的
+   请求/响应类型。`fleet` 和 HTTP handler 通过窄接口调用它。
+2. **`daemon/collector`：采集与上传。** 迁 `collector*.go`、`uploader.go`、`journal_watch.go`、
+   `native_stamp.go`。输入是会话目录与 `collect`，输出是 `store` 写入和变更通知；通知用
+   回调注入，不 import `daemon`。
+3. **`daemon/fleet`：本机/远端路由与订阅。** 迁 `fleet*.go` 的缓存和订阅部分，依赖
+   `daemon/conversation` 的接口与 `gatewayclient`；HTTP 层只做参数校验和编码。
+4. **`daemon/terminal`：终端接管。** 迁 `terminal.go`，依赖 `store`/`handoff`，生命周期独立。
+5. `daemon` 最终留下进程生命周期（`daemon.go`）、socket/HTTP 路由和以上子包的装配。
+
+约束：子包不 import `daemon`；需要宿主能力时由 `daemon` 注入接口。`daemonapi` 是唯一
+线上契约，子包不新增跨进程类型。先迁 conversation（调用面最清晰），再迁 collector；
+fleet 依赖前两者，放后面。
+
 ## 测试
 
 - 用临时状态目录和真实 SQLite（`store/local`），不要 mock 掉存储。
