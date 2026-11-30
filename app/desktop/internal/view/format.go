@@ -239,6 +239,10 @@ var fileMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M13 2.8V7.8h5"/>
 </svg>`))
 
+var filePublishMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M6 2.8h7l5 5V21H6Z M13 2.8v5h5 M12 17.8v-6 m-2.8 2.8 2.8-2.8 2.8 2.8"/>
+</svg>`))
+
 var pencilMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1Z"/>
 <path fill="none" stroke="currentColor" stroke-width="1.7" d="M14.5 6.5l3 3"/>

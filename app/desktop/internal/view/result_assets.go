@@ -7,6 +7,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +20,10 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 )
+
+type resultPublisher interface {
+	PublishTurnArtifact(context.Context, turnresult.PublishRequest) (turnresult.Asset, error)
+}
 
 type resultThumbnails struct {
 	key    string
@@ -472,6 +477,54 @@ func (a *App) saveResultPreview(p *resultPreview) {
 			}
 		})
 	}()
+}
+
+func (a *App) resultPublishAction(c *ui.Context, p *turnResultPanel) {
+	src, ok := a.src.(resultPublisher)
+	if !ok || a.detail == nil || a.detail.Session.Remote {
+		return
+	}
+	const label = "发布文件…"
+	if !resultAction(c, filePublishMark, label, "", p.publishing).Width(28).Tooltip(label).Clicked() {
+		return
+	}
+	p.publishing, p.assetErr = true, ""
+	win, cwd := a.win, a.detail.Session.CWD
+	go func() {
+		asset, err := pickResultArtifact(p.ctx, win, cwd, p.key, p.turn, src)
+		a.updateResultPanel(p, func() {
+			p.publishing = false
+			if err != nil {
+				p.assetErr = resultError(err)
+				return
+			}
+			res := p.summary
+			if asset.ID != "" && !slices.ContainsFunc(res.Artifacts, func(item turnresult.Asset) bool { return item.ID == asset.ID }) {
+				res.Artifacts = append(slices.Clone(res.Artifacts), asset)
+				a.applyTurnResults(p.key, []turnresult.Update{{TurnID: p.turn, Result: res}})
+			}
+		})
+	}()
+}
+
+func pickResultArtifact(ctx context.Context, win *mygo.Window, cwd, key, turn string, src resultPublisher) (turnresult.Asset, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent: win, Title: "发布本轮产物", DefaultPath: cwd, ButtonLabel: "选择",
+	})
+	if err != nil || len(paths) != 1 || ctx.Err() != nil {
+		return turnresult.Asset{}, err
+	}
+	choice, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent: win, Title: "发布 " + filepath.Base(paths[0]) + "？",
+		Message: "有权查看该会话的设备可以打开或下载这份文件。",
+		Buttons: []string{"发布", "取消"}, DefaultButton: 0, CancelButton: 1,
+	})
+	if err != nil || choice.Button != 0 || ctx.Err() != nil {
+		return turnresult.Asset{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return src.PublishTurnArtifact(ctx, turnresult.PublishRequest{Key: key, TurnID: turn, Path: paths[0]})
 }
 
 func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
