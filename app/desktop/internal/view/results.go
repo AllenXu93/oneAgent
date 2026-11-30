@@ -44,6 +44,7 @@ type turnResultPanel struct {
 	summaryGen  uint64
 	nextSummary time.Time
 	infoScroll  ui.ScrollState
+	chatAligned bool
 
 	files         []turnreview.File
 	filesLoaded   bool
@@ -488,7 +489,7 @@ func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 		a.loadResultFiles(p, nil)
 	}
 	ui.Row(c).FillWidth().Padding(6, 14).Gap(10).AlignItems(ui.Center).Children(func() {
-		back := ui.Button(c, "返回对话").Tooltip("关闭本轮结果（Esc）").Padding(4, 8)
+		back := ui.Button(c, "关闭 Diff").Tooltip("关闭 Diff（Esc）").Padding(4, 8)
 		if back.Clicked() || (a.results.preview == nil && c.Shortcut(0, ui.KeyEscape)) {
 			a.backToResultTurn(p)
 			c.AnimationFrame()
@@ -502,18 +503,24 @@ func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 		return
 	}
 	ui.Divider(c)
+	if !p.chatAligned {
+		a.scrollToResultTurn(p.turn)
+		p.chatAligned = true
+	}
 	width, _ := c.Size()
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).AlignItems(ui.Stretch).Clip().Children(func() {
-		if width >= 980 {
-			ui.Column(c).Width(min(width*0.33, 420)).Shrink(0).MinHeight(0).Clip().Children(func() {
-				a.conversation(c)
-				if !completionOnly(a.detail.Session) {
-					a.composer(c)
-				}
-				a.terminalPanel(c)
+		ui.Column(c).Width(min(width*0.40, conversationWidth)).Shrink(0).MinHeight(0).Clip().Children(func() {
+			ui.Row(c).FillWidth().Height(42).Shrink(0).Padding(4, 12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "对话").FontSize(13).Bold().SingleLine()
 			})
-		}
-		ui.Column(c).Width(min(width*0.22, 240)).Shrink(0).MinHeight(0).Clip().
+			ui.Divider(c)
+			a.conversation(c)
+			if !completionOnly(a.detail.Session) {
+				a.composer(c)
+			}
+			a.terminalPanel(c)
+		})
+		ui.Column(c).Width(min(width*0.20, 240)).Shrink(0).MinHeight(0).Clip().
 			BorderStartWidth(1).BorderEndWidth(1).BorderColor(t.Border).
 			Background(t.Surface).Children(func() { a.turnResultContents(c, p) })
 		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
@@ -788,19 +795,20 @@ func (a *App) resultTurnContext(p *turnResultPanel) string {
 }
 
 func (a *App) backToResultTurn(p *turnResultPanel) {
-	row := -1
-	if a.detail != nil {
-		for i, turn := range a.detail.Turns {
-			if turn.ID == p.turn {
-				row = i
-				break
-			}
-		}
-	}
 	a.closeTurnResult()
-	if row >= 0 {
-		a.chat.FollowEnd, a.scrollToLast = false, false
-		a.chat.ScrollTo(row, ui.Start)
+	a.scrollToResultTurn(p.turn)
+}
+
+func (a *App) scrollToResultTurn(id string) {
+	if a.detail == nil {
+		return
+	}
+	for i, turn := range a.detail.Turns {
+		if turn.ID == id {
+			a.chat.FollowEnd, a.scrollToLast = false, false
+			a.chat.ScrollTo(i, ui.Start)
+			break
+		}
 	}
 }
 

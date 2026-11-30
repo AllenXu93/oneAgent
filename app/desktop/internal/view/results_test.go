@@ -153,12 +153,65 @@ func TestTurnResultsNavigatePatchesAcrossFilePages(t *testing.T) {
 		t.Fatal("streamed version did not invalidate the old review or revoked preview")
 	}
 	tt.Frame()
-	click("返回对话")
+	click("关闭 Diff")
 	if !tt.HasText("1 个文件改动") {
 		t.Fatal("streamed summary count did not reach the original turn")
 	}
 	if a.results.panel != nil || a.results.preview != nil || p.ctx.Err() == nil {
 		t.Fatal("scope change retained an open result")
+	}
+}
+
+func TestResultReviewKeepsConversationVisible(t *testing.T) {
+	for _, size := range []struct {
+		name        string
+		width       int
+		minimumChat float32
+	}{
+		{name: "compact", width: 760, minimumChat: 280},
+		{name: "wide", width: 2560, minimumChat: 830},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			const reply = "所审阅轮次的回复"
+			const laterTurn = "turn_123456789abcdef00000002"
+			src := &resultTestSource{fakeSource: newFakeSource(t)}
+			session := src.rows[0]
+			session.Status, session.Active = "completed", false
+			src.rows[0] = session
+			now := time.Now()
+			src.events[session.Key] = []engine.Event{
+				{Type: engine.TypeUser, TurnID: testResultTurn, Text: "请修改文件", Time: now.Add(-time.Minute)},
+				{Type: engine.TypeAssistant, TurnID: testResultTurn, Text: reply, Time: now.Add(-time.Minute)},
+				{Type: engine.TypeUser, TurnID: laterTurn, Text: "后续问题", Time: now},
+				{Type: engine.TypeAssistant, TurnID: laterTurn, Text: strings.Repeat("这是一轮较长的后续回复。\n\n", 48), Time: now},
+			}
+			a := New(src)
+			a.openSession(session.Key)
+			tt := ui.NewTester(a.View, size.width, 780)
+			tt.Frame()
+			if first, _ := a.chat.Visible(); first != 1 {
+				t.Fatal("fixture should start scrolled to the newer turn")
+			}
+
+			a.openTurnResult(session.Key, testResultTurn, false)
+			tt.Frame()
+			for _, label := range []string{"app.go", "下一个文件"} {
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			chat, hasChat := tt.Find(reply)
+			files, hasFiles := tt.Find("文件改动")
+			patch, hasPatch := tt.Find("上一个文件")
+			if first, _ := a.chat.Visible(); first != 0 || !hasChat || !hasFiles || !hasPatch ||
+				files.X < size.minimumChat || chat.X >= files.X || files.X >= patch.X {
+				t.Fatalf("expected the reviewed reply, file list and patch from left to right: chat=%+v files=%+v patch=%+v", chat, files, patch)
+			}
+			if p := a.results.panel; p.patch == nil || p.patch.FileID != "two" {
+				t.Fatal("cross-page navigation did not open the second patch")
+			}
+		})
 	}
 }
 
@@ -298,7 +351,7 @@ func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.
 	a.openTurnResult(row.Key, testResultTurn, false)
 	p := a.results.panel
 	tt.Frame()
-	closeButton, ok := tt.Find("返回对话")
+	closeButton, ok := tt.Find("关闭 Diff")
 	files, foundFiles := tt.Find("文件改动")
 	if !ok || !foundFiles || closeButton.Y >= files.Y {
 		t.Fatalf("wide panel close button was not pinned to the top: %+v", closeButton)
