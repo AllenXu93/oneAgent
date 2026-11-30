@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -35,7 +36,7 @@ func daemonOptions(cfg config.Config, opts *options, log io.Writer) (daemon.Opti
 }
 
 func daemonCommand(opts *options) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "collect sessions and sync with the shared database",
 		Args:  cobra.NoArgs,
@@ -53,6 +54,21 @@ func daemonCommand(opts *options) *cobra.Command {
 			return daemon.Run(ctx, daemonOpts)
 		},
 	}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "stop",
+		Short: "stop the daemon serving the state directory",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := daemon.Stop(ctx, opts.state); err != nil {
+				return err
+			}
+			return output(map[string]bool{"stopped": true}, opts, cmd.OutOrStdout())
+		},
+	})
+	cmd.AddCommand(daemonInstallCommand(opts), daemonUninstallCommand(opts))
+	return cmd
 }
 
 func syncCommand(opts *options) *cobra.Command {
