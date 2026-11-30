@@ -186,6 +186,7 @@ func TestResultReviewKeepsConversationVisible(t *testing.T) {
 				{Type: engine.TypeAssistant, TurnID: laterTurn, Text: strings.Repeat("这是一轮较长的后续回复。\n\n", 48), Time: now},
 			}
 			a := New(src)
+			a.sidebarWidth = 340
 			a.openSession(session.Key)
 			tt := ui.NewTester(a.View, size.width, 780)
 			tt.Frame()
@@ -193,23 +194,55 @@ func TestResultReviewKeepsConversationVisible(t *testing.T) {
 				t.Fatal("fixture should start scrolled to the newer turn")
 			}
 
-			a.openTurnResult(session.Key, testResultTurn, false)
-			tt.Frame()
-			for _, label := range []string{"app.go", "下一个文件"} {
+			click := func(label string) {
+				t.Helper()
 				if err := tt.Click(label); err != nil {
 					t.Fatal(err)
 				}
 				tt.Frame()
 			}
+			var filePane *filePanel
+			if size.name == "compact" {
+				filePane = a.showFiles(workspaceFiles)
+			}
+			a.openTurnResult(session.Key, testResultTurn, false)
+			tt.Frame()
+			click("app.go")
+			click("下一个文件")
+
+			nav, hasNav := tt.Find("收起侧边栏")
 			chat, hasChat := tt.Find(reply)
 			files, hasFiles := tt.Find("文件改动")
 			patch, hasPatch := tt.Find("上一个文件")
-			if first, _ := a.chat.Visible(); first != 0 || !hasChat || !hasFiles || !hasPatch ||
-				files.X < size.minimumChat || chat.X >= files.X || files.X >= patch.X {
-				t.Fatalf("expected the reviewed reply, file list and patch from left to right: chat=%+v files=%+v patch=%+v", chat, files, patch)
+			if first, _ := a.chat.Visible(); first != 0 || !hasNav || !hasChat || !hasFiles || !hasPatch ||
+				nav.X >= chat.X || files.X <= chat.X || files.X >= patch.X || patch.X+patch.W > float32(size.width) {
+				t.Fatalf("expected navigation, reviewed reply, file list and patch from left to right: nav=%+v chat=%+v files=%+v patch=%+v", nav, chat, files, patch)
 			}
-			if p := a.results.panel; p.patch == nil || p.patch.FileID != "two" {
+			p := a.results.panel
+			if p.patch == nil || p.patch.FileID != "two" {
 				t.Fatal("cross-page navigation did not open the second patch")
+			}
+			click("收起侧边栏")
+			collapsed, hasCollapsed := tt.Find("展开侧边栏")
+			collapsedFiles, hasCollapsedFiles := tt.Find("文件改动")
+			if !hasCollapsed || collapsed != nav || tt.HasText("新建对话") || !hasCollapsedFiles ||
+				collapsedFiles.X < size.minimumChat || collapsedFiles.X >= files.X ||
+				a.results.panel != p || p.patch == nil || p.patch.FileID != "two" {
+				t.Fatalf("collapsing navigation should leave the same patch open with more space: files=%+v", collapsedFiles)
+			}
+			click("关闭 Diff")
+			if _, ok := tt.Find("展开侧边栏"); !ok || !a.sidebarCollapsed {
+				t.Fatal("closing Diff should keep navigation collapsed")
+			}
+			a.openTurnResult(session.Key, testResultTurn, false)
+			tt.Frame()
+			if _, ok := tt.Find("展开侧边栏"); !ok {
+				t.Fatal("reopening Diff should keep navigation collapsed")
+			}
+			click("展开侧边栏")
+			if _, ok := tt.Find("收起侧边栏"); !ok || !a.resultReviewOpen() ||
+				a.sidebarWidth != 340 || a.filePane != filePane {
+				t.Fatal("expanding navigation should restore its width and preserve the open Diff and workspace file pane")
 			}
 		})
 	}

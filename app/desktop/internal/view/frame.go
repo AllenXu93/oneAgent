@@ -26,12 +26,11 @@ func (a *App) View(c *ui.Context) {
 	if a.sidebarWidth < sidebarWidthMin {
 		a.sidebarWidth = sidebarWidthMin
 	}
-	narrowFiles := a.filePane != nil && width-a.sidebarWidth < 680
-	reviewOpen := a.resultReviewOpen()
-	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles || reviewOpen)
+	narrowFiles := a.filePane != nil && !a.resultReviewOpen() && width-a.sidebarWidth < 680
+	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles)
 	main := func() {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
-			if sidebarHidden && !reviewOpen {
+			if sidebarHidden {
 				sidebarTitleBar(c, false, func() {
 					a.sidebarCollapsed = false
 					if narrowFiles {

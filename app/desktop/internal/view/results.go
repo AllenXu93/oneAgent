@@ -507,9 +507,8 @@ func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 		a.scrollToResultTurn(p.turn)
 		p.chatAligned = true
 	}
-	width, _ := c.Size()
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).AlignItems(ui.Stretch).Clip().Children(func() {
-		ui.Column(c).Width(min(width*0.40, conversationWidth)).Shrink(0).MinHeight(0).Clip().Children(func() {
+		ui.Column(c).WidthPercent(40).MaxWidth(conversationWidth).Shrink(0).MinHeight(0).Clip().Children(func() {
 			ui.Row(c).FillWidth().Height(42).Shrink(0).Padding(4, 12).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "对话").FontSize(13).Bold().SingleLine()
 			})
@@ -520,7 +519,7 @@ func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 			}
 			a.terminalPanel(c)
 		})
-		ui.Column(c).Width(min(width*0.20, 240)).Shrink(0).MinHeight(0).Clip().
+		ui.Column(c).WidthPercent(20).MaxWidth(240).Shrink(0).MinHeight(0).Clip().
 			BorderStartWidth(1).BorderEndWidth(1).BorderColor(t.Border).
 			Background(t.Surface).Children(func() { a.turnResultContents(c, p) })
 		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
