@@ -152,7 +152,7 @@ func (a *App) loadNewChatEngines(nc *newChatState) {
 	}
 	nc.enginesLoading = true
 	a.watching.Add(1)
-	go func() {
+	a.background(func() {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
@@ -176,7 +176,7 @@ func (a *App) loadNewChatEngines(nc *newChatState) {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // newChatEngines is what this window offers: this machine's catalog, or the
@@ -250,7 +250,9 @@ func (a *App) loadEngines() {
 	a.enginesProbed = true
 	a.enginesLoading = true
 	a.watching.Add(1)
-	go func() {
+	// Without a window this runs inline, so a test that asks for the engine
+	// list sees it filled when the call returns, on the test's goroutine.
+	a.background(func() {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
@@ -273,7 +275,7 @@ func (a *App) loadEngines() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) engineInfo(id string) (source.EngineInfo, bool) {

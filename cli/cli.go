@@ -81,7 +81,14 @@ func output(value any, opts *options, stdout io.Writer) error {
 	return enc.Encode(value)
 }
 
+// versionStamp is set by release builds with -X, so an archive reports its tag
+// rather than the module version, which is "(devel)" outside `go install`.
+var versionStamp string
+
 func version() string {
+	if versionStamp != "" {
+		return "oneagent " + versionStamp
+	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "oneagent unknown"

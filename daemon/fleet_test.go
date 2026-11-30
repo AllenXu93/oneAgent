@@ -825,7 +825,7 @@ func TestWorkspaceDirectoryEditsRegroupExistingSessions(t *testing.T) {
 	d := daemon{sessions: f.manager, log: io.Discard}
 	ready := make(chan struct{})
 	close(ready)
-	stop, err := d.serveConversations(ctx, f.conversations, f, ready)
+	stop, err := d.serveConversations(ctx, f.conversations, f, ready, cancel)
 	if err != nil {
 		t.Fatal(err)
 	}

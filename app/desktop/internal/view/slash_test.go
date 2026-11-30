@@ -29,10 +29,14 @@ func itemNames(items []slashItem) []string {
 
 // waitUntil polls a background result the window reports from another
 // goroutine, such as the follow flag after a new session.
-func waitUntil(t *testing.T, what string, ok func() bool) {
+// waitUntil polls ok while applying what the work the app started posted, as
+// the window's frame loop would; without a window nothing else runs those
+// updates.
+func waitUntil(t *testing.T, app *App, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		app.drainMain()
 		if ok() {
 			return
 		}
@@ -412,7 +416,7 @@ func TestWatchCommandPicksTheSessionToFollow(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 
-	waitUntil(t, "the chosen session", func() bool {
+	waitUntil(t, app, "the chosen session", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		return len(fs.followed) == 1 && fs.followed[0] == "c:codex:n2"
@@ -644,7 +648,7 @@ func TestNewAndWatchFollowsWhatItStarts(t *testing.T) {
 	app.newConversation("修一下计价", true)
 	app.watching.Wait()
 
-	waitUntil(t, "the new session to be followed", func() bool {
+	waitUntil(t, app, "the new session to be followed", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		return len(fs.followed) == 1 && fs.followed[0] == "m:new"
@@ -667,7 +671,7 @@ func TestNewAndWatchOnARemoteMachineWaitsForItsCatalog(t *testing.T) {
 	app.newConversation("修一下计价", true)
 	// The window starts the turn once the catalog arrives; waiting for the
 	// follow also waits for the request, without the remote watch's 15s tick.
-	waitUntil(t, "the remote session to start", func() bool {
+	waitUntil(t, app, "the remote session to start", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		return len(fs.newReqs) == 1 && len(fs.followed) == 1
@@ -702,7 +706,7 @@ func TestNewAndWatchWaitsForTheLocalCatalog(t *testing.T) {
 	}}
 
 	app.newConversation("修一下计价", false)
-	waitUntil(t, "the first catalog to start the turn", func() bool {
+	waitUntil(t, app, "the first catalog to start the turn", func() bool {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		return len(fs.newReqs) == 1

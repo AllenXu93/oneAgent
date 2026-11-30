@@ -1,4 +1,5 @@
 /oneagent
+/dist/
 .claude/
 
 # Phone client: sources live in web/, the build is embedded from gateway/webdist.

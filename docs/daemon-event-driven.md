@@ -6,7 +6,7 @@
 
 ## 1. 目标
 
-- 空闲的 daemon 不轮询。启动时对齐一次，之后由写侧通知驱动。两个已知例外不是数据轮询：`turn completions` 的 1s ticker 只 drain 内存里的回执队列（[daemon.go](../daemon/daemon.go#L149)），`followInspect` 的 1s 检查只面对已订阅的会话（[follow.go](../session/follow.go#L39)），都不扫库；订阅结束它们就停止。
+- 空闲的 daemon 不轮询。启动时对齐一次，之后由写侧通知驱动。`followInspect` 的 1s 检查只面对已订阅的会话（[follow.go](../session/follow.go#L39)），不扫库，订阅结束就停止。会话完成回执由状态目录收件箱的 fsnotify 唤醒（[journal_watch.go](../daemon/journal_watch.go)、[daemon.go](../daemon/daemon.go)）；网关回执在没有远端连接时等设置变更的唤醒，不空转。
 - 本地写入到本机订阅者可见的延迟目标 < 50ms；到远端存储 P95 < 1s，最坏 5s。
 - 一份变更总线同时驱动会话列表、会话详情和上传，不再各自定时扫描。
 - 订阅协议按「投影」统一：本机 App、手机、CLI 用同一套语义，只在投影和发送节奏上不同。

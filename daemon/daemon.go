@@ -136,7 +136,11 @@ func Run(ctx context.Context, opts Options) error {
 		fleetService.notifyInventoryChange(before, after)
 		return nil
 	}
-	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect)
+	// A socket request may stop the daemon, so the lifetime of its loops is its
+	// own context, not only the caller's.
+	ctx, shutdown := context.WithCancel(ctx)
+	defer shutdown()
+	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect, shutdown)
 	if err != nil {
 		return err
 	}
@@ -147,8 +151,11 @@ func Run(ctx context.Context, opts Options) error {
 	d.watchLoop(ctx, &loops, "managed sessions", firstCollect, time.Second, func(ctx context.Context) error {
 		return errors.Join(d.recordManaged(ctx), service.reclaimSettled(ctx))
 	})
-	d.every(ctx, &loops, "turn completions", time.Second, fleetService.collectCompletions)
-	d.every(ctx, &loops, "gateway completions", testwait.Period(syncEvery), fleetService.syncRemoteCompletions)
+	// A completed turn writes a receipt into the state directory, and the
+	// journal watcher turns that into a bus notice. Polling for receipts would
+	// wake an idle machine every second for nothing.
+	d.watchLoop(ctx, &loops, "turn completions", firstCollect, time.Second, fleetService.collectCompletions)
+	loops.Go(func() { d.gatewayCompletions(ctx, fleetService) })
 	d.watchLoop(ctx, &loops, "session watches", nil, time.Second, d.syncSessionWatches)
 	// The windows listen to this daemon; this daemon listens to the gateway.
 	loops.Add(1)
@@ -309,6 +316,36 @@ func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, 
 			}
 		}
 	}()
+}
+
+// gatewayCompletions drains the gateway's completion feed while remote mode is
+// on. With remote mode off nothing can arrive, so it waits for a settings change
+// rather than asking every few seconds for an answer it knows is empty.
+func (d *daemon) gatewayCompletions(ctx context.Context, f *Fleet) {
+	for {
+		if f.remoteClient() == nil {
+			if !f.waitRemoteChange(ctx) {
+				return
+			}
+			continue
+		}
+		started := time.Now()
+		if err := f.syncRemoteCompletions(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintln(d.log, "gateway completions:", err)
+		}
+		if took := time.Since(started); took > time.Second {
+			fmt.Fprintln(d.log, "gateway completions: took", took)
+		}
+		timer := time.NewTimer(testwait.Period(syncEvery))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-f.completionsWake:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
 }
 
 // watchLoop runs fn once, then after a bus notice, with at least minEvery

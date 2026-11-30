@@ -943,10 +943,9 @@ func (a *App) watch(key string) {
 	idle := 0
 	found := false
 	active := true
-	remote := false
-	if s, ok := a.session(key); ok {
-		remote = s.Remote
-	}
+	// The loop runs off the window's thread, so it does not read the rows
+	// here; a remote session's key says it is one, as session() also assumes.
+	remote := strings.HasPrefix(key, "r:")
 	// The daemon pushes both local and remote transcripts; a remote one comes
 	// through its gateway connection. A source that cannot follow, such as one
 	// without a daemon, keeps the polling path below.
@@ -1115,14 +1114,50 @@ func receiptLabel(mode string) string {
 	}
 }
 
-// onMain applies state changes on the thread that builds the window. Without a
-// window, as in tests, it runs now.
+// onMain applies state changes on the thread that owns the state. With a
+// window that thread is mygo's loop, which runs fn at its next step. Without
+// one, as in tests, the state belongs to the goroutine that created the app:
+// work started with go posts its update for that goroutine to apply at its
+// next frame or wait, so the owner always reads its own writes.
 func (a *App) onMain(fn func()) {
 	if a.win != nil {
 		a.win.Update(fn)
 		return
 	}
+	if goroutineID() != a.mainGID {
+		a.queueMain(fn)
+		return
+	}
+	a.drainMain()
 	fn()
+}
+
+// queueMain holds fn for the owner goroutine.
+func (a *App) queueMain(fn func()) {
+	a.pendingMainMu.Lock()
+	a.pendingMain = append(a.pendingMain, fn)
+	a.pendingMainMu.Unlock()
+}
+
+// drainMain applies the updates posted from other goroutines. Only the owner
+// calls it, so the updates run in the order they were posted and never beside
+// a read of the state. It reports whether it applied any, since applying one
+// may start more work to wait for.
+func (a *App) drainMain() bool {
+	applied := false
+	for {
+		a.pendingMainMu.Lock()
+		fns := a.pendingMain
+		a.pendingMain = nil
+		a.pendingMainMu.Unlock()
+		if len(fns) == 0 {
+			return applied
+		}
+		applied = true
+		for _, fn := range fns {
+			fn()
+		}
+	}
 }
 
 // background runs work that may block. The goroutine exists so a window keeps
