@@ -24,6 +24,7 @@ import (
 	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/journalwatch"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -147,7 +148,7 @@ func Run(ctx context.Context, opts Options) error {
 		return errors.Join(d.recordManaged(ctx), service.reclaimSettled(ctx))
 	})
 	d.every(ctx, &loops, "turn completions", time.Second, fleetService.collectCompletions)
-	d.every(ctx, &loops, "gateway completions", syncEvery, fleetService.syncRemoteCompletions)
+	d.every(ctx, &loops, "gateway completions", testwait.Period(syncEvery), fleetService.syncRemoteCompletions)
 	d.watchLoop(ctx, &loops, "session watches", nil, time.Second, d.syncSessionWatches)
 	// The windows listen to this daemon; this daemon listens to the gateway.
 	loops.Add(1)
@@ -168,7 +169,7 @@ func Run(ctx context.Context, opts Options) error {
 		})
 	}
 	if d.cfg.Remote.AcceptCommands {
-		d.every(ctx, &loops, "commands", commandEvery, d.commandsOnce)
+		d.every(ctx, &loops, "commands", testwait.Period(commandEvery), d.commandsOnce)
 	}
 	loops.Wait()
 	return nil
@@ -393,7 +394,7 @@ func (d *daemon) uploadLoop(ctx context.Context, loops *sync.WaitGroup) {
 		defer loops.Done()
 		cursor, wake, stop := d.bus.Subscribe()
 		defer stop()
-		retry := time.NewTicker(uploadRetry)
+		retry := time.NewTicker(testwait.Period(uploadRetry))
 		defer retry.Stop()
 		run := func() {
 			// Take the revision before reading, so a write that lands during
@@ -415,7 +416,7 @@ func (d *daemon) uploadLoop(ctx context.Context, loops *sync.WaitGroup) {
 			case <-retry.C:
 				run()
 			case <-wake:
-				if !waitUploadBurst(ctx, wake, uploadMerge, uploadMaxWait) {
+				if !waitUploadBurst(ctx, wake, testwait.Period(uploadMerge), testwait.Period(uploadMaxWait)) {
 					return
 				}
 				run()

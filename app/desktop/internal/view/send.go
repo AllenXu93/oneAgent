@@ -1124,3 +1124,14 @@ func (a *App) onMain(fn func()) {
 	}
 	fn()
 }
+
+// background runs work that may block. The goroutine exists so a window keeps
+// painting; without one there is no loop to protect, so the work runs inline and a
+// test sees its result as soon as the call returns.
+func (a *App) background(fn func()) {
+	if a.win == nil {
+		fn()
+		return
+	}
+	go fn()
+}

@@ -451,16 +451,24 @@ func verifyWorkspaceReview(t *testing.T, db store.Store, docs handoff.Documents)
 		}
 		if int64(len(args)) > before.Size() {
 			newArgs := string(args[before.Size():])
-			if strings.Contains(newArgs, "--input-format stream-json") {
-				if !strings.Contains(newArgs, "--append-system-prompt") ||
-					!strings.Contains(newArgs, "先读取来源会话") ||
-					!strings.Contains(newArgs, "文档链接、PR/MR 链接和结论") ||
-					!strings.Contains(newArgs, remoteKey(ref.Machine, ref.Engine, ref.NativeID)) ||
-					!strings.Contains(newArgs, "http://localhost/fleet/read") ||
-					strings.Contains(newArgs, mrURL) {
-					t.Fatal("Claude's initial runtime context must tell it how to read the source session")
+			// The CLI appends its argv while this poll reads, and another turn that
+			// started after the snapshot can share the chunk. Only the last argv,
+			// which begins at "-p ", is the linked child's, and a chunk without its
+			// trailing newline is still being written.
+			start := strings.LastIndex(newArgs, "\n-p ")
+			if start >= 0 && strings.HasSuffix(newArgs, "\n") {
+				argv := newArgs[start+1:]
+				if strings.Contains(argv, "--input-format stream-json") {
+					if !strings.Contains(argv, "--append-system-prompt") ||
+						!strings.Contains(argv, "先读取来源会话") ||
+						!strings.Contains(argv, "文档链接、PR/MR 链接和结论") ||
+						!strings.Contains(argv, remoteKey(ref.Machine, ref.Engine, ref.NativeID)) ||
+						!strings.Contains(argv, "http://localhost/fleet/read") ||
+						strings.Contains(argv, mrURL) {
+						t.Fatalf("Claude's initial runtime context must tell it how to read the source session:\n%s", argv)
+					}
+					break
 				}
-				break
 			}
 		}
 		if ctx.Err() != nil {

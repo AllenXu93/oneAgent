@@ -92,7 +92,7 @@ func (a *App) reviewAction(p daemon.ReviewAction, done func(daemon.ReviewResult)
 	}
 	a.reviews.busy = true
 	a.sendErr = ""
-	go func() {
+	a.background(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
 		res, e := src.Review(ctx, p)
@@ -108,7 +108,7 @@ func (a *App) reviewAction(p daemon.ReviewAction, done func(daemon.ReviewResult)
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 	st := &a.reviews
@@ -176,7 +176,7 @@ func (a *App) loadReviewCatalog(machine string) {
 	catalog := &reviewCatalog{loading: true}
 	a.reviews.catalogs[machine] = catalog
 	a.watching.Add(1)
-	go func() {
+	a.background(func() {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
@@ -187,7 +187,7 @@ func (a *App) loadReviewCatalog(machine string) {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) reviewSettings(c *ui.Context) {
@@ -469,7 +469,7 @@ func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string)
 		return
 	}
 	form.scanning = true
-	go func() {
+	a.background(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
 		res, err := src.Review(ctx, daemon.ReviewAction{
@@ -502,7 +502,7 @@ func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string)
 				a.loadReviewCatalog(form.machine)
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) sourceLastUserTurn(s model.Session) (prompt, turnID string) {

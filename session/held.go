@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 // HeldTurn is one turn whose result is out while its CLI waits for the host's
@@ -123,6 +124,7 @@ func (m *Manager) Notify(ctx context.Context) <-chan struct{} {
 		if every == 0 {
 			every = 500 * time.Millisecond
 		}
+		every = testwait.Period(every)
 		go m.watchPending(ctx, every)
 	}
 	return m.notifyCh

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 func init() { Register(piDriver{}) }
@@ -468,7 +470,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 			_ = rpc.stdin.Close()
 			select {
 			case <-p.done:
-			case <-time.After(finishGrace):
+			case <-time.After(testwait.Period(finishGrace)):
 				p.terminate()
 				<-p.done
 			}
@@ -709,7 +711,7 @@ func (d piDriver) Compact(ctx context.Context, req Request, sink Sink) (*Turn, e
 			_ = rpc.stdin.Close()
 			select {
 			case <-p.done:
-			case <-time.After(finishGrace):
+			case <-time.After(testwait.Period(finishGrace)):
 				p.terminate()
 				<-p.done
 			}

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 // The idea of keeping Claude alive on `--input-format stream-json` and counting the
@@ -178,7 +180,7 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 			_ = writer.Close()
 			select {
 			case <-p.done:
-			case <-time.After(finishGrace):
+			case <-time.After(testwait.Period(finishGrace)):
 				p.terminate()
 				<-p.done
 			}

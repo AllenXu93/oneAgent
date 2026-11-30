@@ -14,6 +14,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/session"
 )
 
@@ -174,7 +175,7 @@ func followCommand(opts *options) *cobra.Command {
 				if !deadline.IsZero() && time.Now().After(deadline) {
 					return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", timeout)}
 				}
-				time.Sleep(followPoll)
+				time.Sleep(testwait.Period(followPoll))
 			}
 		},
 	}
@@ -296,7 +297,7 @@ func waitCommand(opts *options) *cobra.Command {
 				if !deadline.IsZero() && time.Now().After(deadline) {
 					return exitStatus{code: 124, msg: fmt.Sprintf("the session did not finish within %s", timeout)}
 				}
-				time.Sleep(followPoll)
+				time.Sleep(testwait.Period(followPoll))
 			}
 		},
 	}

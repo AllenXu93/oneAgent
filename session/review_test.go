@@ -10,12 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/turnreview"
 )
 
 func TestWorkerCapturesCompletedAndCancelledTurnReviews(t *testing.T) {
 	h := newHarness(t)
-	cwd := filepath.Join(filepath.Dir(h.fake), "repo")
+	cwd := filepath.Join(h.dir, "repo")
 	if err := os.Mkdir(cwd, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -36,19 +37,13 @@ func TestWorkerCapturesCompletedAndCancelledTurnReviews(t *testing.T) {
 	if err := os.WriteFile(path, []byte("user changes before the turn\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	script, err := os.ReadFile(h.fake)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The fake engine changes this file before greeting on every invocation.
-	lines := strings.SplitN(string(script), "\n", 2)
+	lines := strings.SplitN(fakecli.Claude, "\n", 2)
 	lines[0] += "\nprintf 'edit in turn\\n' > file"
 	lines[1] = strings.Replace(lines[1], "then exec sleep 60;", `then echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ready"}]}}'; exec sleep 60;`, 1)
-	if err := os.WriteFile(h.fake, []byte(strings.Join(lines, "\n")), 0700); err != nil {
-		t.Fatal(err)
-	}
+	bin := sharedCLI("claude-edit", strings.Join(lines, "\n"))
 	ctx := context.Background()
-	started, err := h.manager.Run(ctx, RunParams{Engine: "claude", Bin: h.fake, CWD: cwd, Turn: TurnSpec{Prompt: "first"}})
+	started, err := h.manager.Run(ctx, RunParams{Engine: "claude", Bin: bin, CWD: cwd, Turn: TurnSpec{Prompt: "first"}})
 	if err != nil {
 		t.Fatal(err)
 	}

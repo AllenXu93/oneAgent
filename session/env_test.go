@@ -17,7 +17,7 @@ import (
 // dumpEnv points the fake CLIs at a file that receives the FAKE_* variables each run
 // sees, so a test can read what environment a turn's process actually started with.
 func (h *harness) dumpEnv() string {
-	path := filepath.Join(filepath.Dir(h.fake), "env")
+	path := filepath.Join(h.dir, "env")
 	h.t.Setenv("FAKE_ENV_DUMP", path)
 	return path
 }
@@ -38,7 +38,7 @@ func TestEnvReachesEachTurn(t *testing.T) {
 	started, err := h.manager.Run(context.Background(), RunParams{
 		Engine:   "claude",
 		Bin:      h.fake,
-		CWD:      filepath.Dir(h.fake),
+		CWD:      h.dir,
 		Settings: SessionSettings{Env: map[string]string{"FAKE_BASE": "one"}},
 		Turn:     TurnSpec{Prompt: "first"},
 	})
@@ -161,7 +161,7 @@ func TestEnvFilterReachesWorkerAndCLI(t *testing.T) {
 	started, err := manager.Run(context.Background(), RunParams{
 		Engine:   "claude",
 		Bin:      h.fake,
-		CWD:      filepath.Dir(h.fake),
+		CWD:      h.dir,
 		Settings: SessionSettings{Env: map[string]string{"FAKE_BASE": "one"}},
 		Turn:     TurnSpec{Prompt: "first"},
 	})
@@ -228,7 +228,7 @@ func TestRunRefusesAnEmptyEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = manager.Run(context.Background(), RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Turn: TurnSpec{Prompt: "first"},
+		Engine: "claude", Bin: h.fake, CWD: h.dir, Turn: TurnSpec{Prompt: "first"},
 	})
 	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "environment") {
 		t.Fatalf("run = %v", err)
@@ -274,7 +274,7 @@ func TestManagedIdentityEnvironmentCannotBeOverridden(t *testing.T) {
 	dump := h.dumpEnv()
 	t.Setenv("FAKE_ENV_GREP", "^ONEAGENT_")
 	started, err := h.manager.Run(context.Background(), RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Engine: "claude", Bin: h.fake, CWD: h.dir,
 		Settings: SessionSettings{Env: map[string]string{SessionIDEnv: "wrong-parent", StateDirEnv: "/wrong"}},
 		Turn:     TurnSpec{Prompt: "first", Env: map[string]string{SessionIDEnv: "wrong-turn"}},
 	})

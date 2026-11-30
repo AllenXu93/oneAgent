@@ -17,7 +17,7 @@ import (
 func (h *harness) runFinalizer(prompt string, ttl time.Duration) Session {
 	h.t.Helper()
 	session, err := h.manager.Run(context.Background(), RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Engine: "claude", Bin: h.fake, CWD: h.dir,
 		Turn: TurnSpec{
 			Prompt: prompt, Finalizer: "test/compact", FinalizerTTL: ttl,
 			Labels: map[string]string{"dispatch": "d-1"},
@@ -556,7 +556,7 @@ func TestEnqueueDoesNotRepeatATurn(t *testing.T) {
 	h := newHarness(t)
 	turnID := "turn_" + strings.Repeat("a", 24)
 	session := Session{
-		Engine: "claude", Binary: h.fake, CWD: filepath.Dir(h.fake), NativeID: "native-1",
+		Engine: "claude", Binary: h.fake, CWD: h.dir, NativeID: "native-1",
 		Status: StatusInProgress, Phase: PhaseStarting,
 		Queue: []Job{{TurnID: turnID, TurnSpec: TurnSpec{Prompt: "waiting"}}},
 	}

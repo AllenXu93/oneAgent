@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnview"
@@ -253,7 +254,7 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 			}
 			return output, nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(testwait.Period(200 * time.Millisecond))
 	}
 	return "", fmt.Errorf("%w: command %d may still run; the other machine needs [remote] accept_commands", store.ErrSendUnknown, id)
 }

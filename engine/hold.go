@@ -5,6 +5,8 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 // A held turn keeps its CLI alive after the turn's result, so a host can compact the
@@ -95,7 +97,7 @@ func closeHeld(stdin io.Closer, p *proc) func() {
 			_ = stdin.Close()
 			select {
 			case <-p.done:
-			case <-time.After(finishGrace):
+			case <-time.After(testwait.Period(finishGrace)):
 				p.terminate()
 				<-p.done
 			}

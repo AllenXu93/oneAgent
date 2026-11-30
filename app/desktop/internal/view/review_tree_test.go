@@ -5,7 +5,6 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
@@ -198,122 +197,117 @@ func TestLinkedCreateScanFinishes(t *testing.T) {
 		{name: "scan failed", err: errors.New("workspace unavailable")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				src := &fakeReviewSource{fakeSource: newFakeSource(t), scanErr: tc.err}
-				app := New(src)
-				app.reviews.busy = tc.busy
-				app.openLinkedCreate(origin, "claude", "继续核对")
-				synctest.Wait()
+			src := &fakeReviewSource{fakeSource: newFakeSource(t), scanErr: tc.err}
+			app := New(src)
+			app.reviews.busy = tc.busy
+			// New has no window attached, so the scan runs before this returns.
+			app.openLinkedCreate(origin, "claude", "继续核对")
 
-				form := app.reviews.create
-				if form == nil || form.scanning {
-					t.Fatalf("linked create still shows workspace loading: %+v", form)
+			form := app.reviews.create
+			if form == nil || form.scanning {
+				t.Fatalf("linked create still shows workspace loading: %+v", form)
+			}
+			if tc.err != nil {
+				if form.err == "" || form.scope != nil {
+					t.Fatalf("scan error did not reach the form: %+v", form)
 				}
-				if tc.err != nil {
-					if form.err == "" || form.scope != nil {
-						t.Fatalf("scan error did not reach the form: %+v", form)
-					}
-				} else if form.err != "" || form.scope == nil {
-					t.Fatalf("scan scope did not reach the form: %+v", form)
-				}
-			})
+			} else if form.err != "" || form.scope == nil {
+				t.Fatalf("scan scope did not reach the form: %+v", form)
+			}
 		})
 	}
 }
 
 func TestHandoffOverviewFixedHeaderAndLinkedCreate(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		now := time.Now()
-		origin := model.Session{
-			Key: "codex-source", Engine: "codex", Machine: "mac", NativeID: "source",
-			Title: "启动 Velero 最新前后端", CWD: "/repo/k8s-manager", Workspace: "k8s-manager", WorkspaceID: "ws-k8s",
-			Model: "gpt-6.2-sol", Status: "completed", Updated: now,
-		}
-		child := model.Session{
-			Key: "agy-child", Engine: "agy", Machine: "mac", ManagedID: "review", NativeID: "agy-1",
-			Title: "Velero 代码审查与修复", CWD: "/repo/k8s-manager", Workspace: "k8s-manager", WorkspaceID: "ws-k8s",
-			Model: "gemini-4-neon-high", Status: "in_progress", Active: true, Updated: now,
-		}
-		base := newFakeSource(t)
-		base.rows = []model.Session{origin, child}
-		base.events[origin.Key] = []engine.Event{
-			{Time: now, TurnID: "turn-1", Type: engine.TypeUser, Text: "启动最新的 Velero 前后端"},
-			{Time: now, TurnID: "turn-1", Type: engine.TypeAssistant, Text: "已启动"},
-		}
-		base.events[child.Key] = []engine.Event{
-			{Time: now, TurnID: "turn-1", Type: engine.TypeUser, Text: "审查回滚逻辑"},
-		}
-		src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 8)}
-		app := New(src)
-		app.openSession(child.Key)
-		ref := reviewRef(origin, origin.NativeID)
-		app.reviews.overview = ref
-		app.reviews.tasks = []handoff.Task{{
-			Record: handoff.Record{
-				ID: "handoff-1", Source: ref,
-				Request: handoff.Request{Engine: "agy", Machine: "mac", Instruction: "审查回滚逻辑"},
-			},
-			Child: &handoff.Child{ID: child.ManagedID, NativeID: child.NativeID},
-		}}
+	now := time.Now()
+	origin := model.Session{
+		Key: "codex-source", Engine: "codex", Machine: "mac", NativeID: "source",
+		Title: "启动 Velero 最新前后端", CWD: "/repo/k8s-manager", Workspace: "k8s-manager", WorkspaceID: "ws-k8s",
+		Model: "gpt-6.2-sol", Status: "completed", Updated: now,
+	}
+	child := model.Session{
+		Key: "agy-child", Engine: "agy", Machine: "mac", ManagedID: "review", NativeID: "agy-1",
+		Title: "Velero 代码审查与修复", CWD: "/repo/k8s-manager", Workspace: "k8s-manager", WorkspaceID: "ws-k8s",
+		Model: "gemini-4-neon-high", Status: "in_progress", Active: true, Updated: now,
+	}
+	base := newFakeSource(t)
+	base.rows = []model.Session{origin, child}
+	base.events[origin.Key] = []engine.Event{
+		{Time: now, TurnID: "turn-1", Type: engine.TypeUser, Text: "启动最新的 Velero 前后端"},
+		{Time: now, TurnID: "turn-1", Type: engine.TypeAssistant, Text: "已启动"},
+	}
+	base.events[child.Key] = []engine.Event{
+		{Time: now, TurnID: "turn-1", Type: engine.TypeUser, Text: "审查回滚逻辑"},
+	}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 8)}
+	app := New(src)
+	app.openSession(child.Key)
+	ref := reviewRef(origin, origin.NativeID)
+	app.reviews.overview = ref
+	app.reviews.tasks = []handoff.Task{{
+		Record: handoff.Record{
+			ID: "handoff-1", Source: ref,
+			Request: handoff.Request{Engine: "agy", Machine: "mac", Instruction: "审查回滚逻辑"},
+		},
+		Child: &handoff.Child{ID: child.ManagedID, NativeID: child.NativeID},
+	}}
 
-		view := ui.NewTester(app.View, 1400, 900)
-		view.Frame()
-		// Even though composer recipient is child (agy-child), the overview header must stay fixed on the main task.
-		if !view.HasText("启动 Velero 最新前后端") || !view.HasText("1 个会话运行中") {
-			t.Fatalf("overview header must stay fixed on main task: %v", view.Texts())
+	view := ui.NewTester(app.View, 1400, 900)
+	view.Frame()
+	// Even though composer recipient is child (agy-child), the overview header must stay fixed on the main task.
+	if !view.HasText("启动 Velero 最新前后端") || !view.HasText("1 个会话运行中") {
+		t.Fatalf("overview header must stay fixed on main task: %v", view.Texts())
+	}
+	if err := view.Click("＋ 新建关联会话"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if app.reviews.create == nil || app.reviews.create.engine != "codex" {
+		t.Fatalf("linked create form did not default to main session engine: %+v", app.reviews.create)
+	}
+	// Wait for scan action.
+	select {
+	case act := <-src.actions:
+		if act.Action != "scan" || act.Key != origin.Key {
+			t.Fatalf("first action = %+v, want scan on origin", act)
 		}
-		if err := view.Click("＋ 新建关联会话"); err != nil {
-			t.Fatal(err)
-		}
-		view.Frame()
-		if app.reviews.create == nil || app.reviews.create.engine != "codex" {
-			t.Fatalf("linked create form did not default to main session engine: %+v", app.reviews.create)
-		}
-		// Wait for scan action.
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for scan")
+	}
+	view.Frame()
+	if err := view.Click("带入这轮任务"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if app.reviews.create.draft != "启动最新的 Velero 前后端" {
+		t.Fatalf("prefilled draft = %q", app.reviews.create.draft)
+	}
+	if err := view.Click("创建并发送"); err != nil {
+		t.Fatal(err)
+	}
+	var published, started bool
+	for range 2 {
 		select {
 		case act := <-src.actions:
-			if act.Action != "scan" || act.Key != origin.Key {
-				t.Fatalf("first action = %+v, want scan on origin", act)
+			switch act.Action {
+			case "publish":
+				if !act.Request.UseWorkspace || act.Request.Engine != "codex" || act.Request.Instruction != "启动最新的 Velero 前后端" {
+					t.Fatalf("unexpected publish request: %+v", act.Request)
+				}
+				published = true
+			case "start":
+				if act.ID != "rec-linked-1" {
+					t.Fatalf("unexpected start id: %q", act.ID)
+				}
+				started = true
 			}
 		case <-time.After(time.Second):
-			t.Fatal("timed out waiting for scan")
+			t.Fatal("timed out waiting for publish/start")
 		}
-		synctest.Wait()
-		view.Frame()
-		if err := view.Click("带入这轮任务"); err != nil {
-			t.Fatal(err)
-		}
-		view.Frame()
-		if app.reviews.create.draft != "启动最新的 Velero 前后端" {
-			t.Fatalf("prefilled draft = %q", app.reviews.create.draft)
-		}
-		if err := view.Click("创建并发送"); err != nil {
-			t.Fatal(err)
-		}
-		var published, started bool
-		for range 2 {
-			select {
-			case act := <-src.actions:
-				switch act.Action {
-				case "publish":
-					if !act.Request.UseWorkspace || act.Request.Engine != "codex" || act.Request.Instruction != "启动最新的 Velero 前后端" {
-						t.Fatalf("unexpected publish request: %+v", act.Request)
-					}
-					published = true
-				case "start":
-					if act.ID != "rec-linked-1" {
-						t.Fatalf("unexpected start id: %q", act.ID)
-					}
-					started = true
-				}
-			case <-time.After(time.Second):
-				t.Fatal("timed out waiting for publish/start")
-			}
-		}
-		if !published || !started {
-			t.Fatalf("published=%v started=%v", published, started)
-		}
-	})
+	}
+	if !published || !started {
+		t.Fatalf("published=%v started=%v", published, started)
+	}
 }
 
 func TestLinkedCreateReusesTaskGroupWorktreeBranch(t *testing.T) {

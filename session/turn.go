@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 // Turn statuses that a turn result can report besides the session's own. A turn that
@@ -365,7 +366,7 @@ func (m *Manager) WaitTurn(ctx context.Context, id, turnID string) (TurnResult, 
 		select {
 		case <-ctx.Done():
 			return TurnResult{}, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(testwait.Period(100 * time.Millisecond)):
 		}
 	}
 }
