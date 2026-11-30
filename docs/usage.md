@@ -275,7 +275,7 @@ status: completed
 
 失败时多一行 `error:`。同一条 `target + listener + turn` 只通知一次，发出后记录即删除；重复注册同一个目标是幂等的。`--json` 输出 `{target, listener, turn_id}`。
 
-和 `session wait` 的区别：`wait` 阻塞当前终端直到结束；`listen` 立即返回，把结果作为一条新消息交给接收方会话，接收方可以继续做别的事，结束时被唤醒。记录写在状态目录的 `session-watches.json`，daemon 每秒检查一次（监听机制见 [daemon 事件驱动](daemon-event-driven.md)）。
+和 `session wait` 的区别：`wait` 阻塞当前终端直到结束；`listen` 立即返回，把结果作为一条新消息交给接收方会话，接收方可以继续做别的事，结束时被唤醒。记录写在状态目录的 `session-watches.json`，daemon 在会话 journal 有写入时检查，空闲时不轮询（监听机制见 [daemon 事件驱动](daemon-event-driven.md)）。
 
 ### 接管会话（attach）
 
@@ -470,6 +470,16 @@ oneagent sync --reparse   # 所有会话文件从头重读，替换已存内容
 $ oneagent sync
 collected into the local database
 ```
+
+想让 daemon 随登录启动、退出后自动拉起，装成登录服务：
+
+```sh
+oneagent daemon install     # macOS: launchd agent；Linux: systemd 用户单元
+oneagent daemon uninstall   # 停止并移除
+oneagent daemon stop        # 停止当前状态目录下的 daemon（装成服务后会被自动拉起）
+```
+
+服务运行安装时这个二进制，并带上安装命令的 `--config`、`--state-dir`。安装前会先停掉手动启动的 daemon，否则它占着状态目录锁，服务会反复重启。macOS 日志在 `~/Library/Logs/oneagent/daemon.log`；Linux 用 `journalctl --user -u oneagent-daemon`，没有常驻登录会话的主机需要 `loginctl enable-linger $USER`。
 
 `session list` 默认把托管和采集到的 session 合在一起。没有 daemon 在运行时，它会先做一次增量采集：
 
