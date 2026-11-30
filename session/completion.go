@@ -22,15 +22,17 @@ type CompletionReceipt struct {
 	FinishedAt                                         time.Time
 }
 
-const receiptsDir = "turn-completions"
+// ReceiptsDir is the state directory's inbox of finished turns. The daemon
+// watches it so a completion is published without polling.
+const ReceiptsDir = "turn-completions"
 
 func prepareReceipt(root string, r CompletionReceipt) error {
-	if err := stageReceipt(filepath.Join(root, receiptsDir), r); err == nil {
+	if err := stageReceipt(filepath.Join(root, ReceiptsDir), r); err == nil {
 		return nil
 	}
 	// Keep the worker result and its receipt together on this machine even
 	// if the shared notification directory cannot currently be written.
-	return stageReceipt(filepath.Join(root, r.ManagedID, receiptsDir), r)
+	return stageReceipt(filepath.Join(root, r.ManagedID, ReceiptsDir), r)
 }
 
 func stageReceipt(dir string, r CompletionReceipt) error {
@@ -58,8 +60,8 @@ func stageReceipt(dir string, r CompletionReceipt) error {
 // Called under turns.lock before any writer can replace or prune a saved
 // result. After a process crash the exact saved result decides publication.
 func settleReceipt(root, id string, results []TurnResult) error {
-	return errors.Join(settleReceiptIn(filepath.Join(root, receiptsDir), id, results),
-		settleReceiptIn(filepath.Join(root, id, receiptsDir), id, results))
+	return errors.Join(settleReceiptIn(filepath.Join(root, ReceiptsDir), id, results),
+		settleReceiptIn(filepath.Join(root, id, ReceiptsDir), id, results))
 }
 
 func settleReceiptIn(dir, id string, results []TurnResult) error {
@@ -85,7 +87,7 @@ func settleReceiptIn(dir, id string, results []TurnResult) error {
 }
 
 func (m *Manager) DrainCompletions(ctx context.Context, save func(CompletionReceipt) error) error {
-	dir := filepath.Join(m.root, receiptsDir)
+	dir := filepath.Join(m.root, ReceiptsDir)
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -152,7 +154,7 @@ func (m *Manager) RestoreCompletionOutbox(id string) error {
 	if !validID.MatchString(id) {
 		return fail(ErrInvalid, "invalid session ID: %q", id)
 	}
-	dir := filepath.Join(m.root, id, receiptsDir)
+	dir := filepath.Join(m.root, id, ReceiptsDir)
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -160,7 +162,7 @@ func (m *Manager) RestoreCompletionOutbox(id string) error {
 	if err != nil {
 		return err
 	}
-	root := filepath.Join(m.root, receiptsDir)
+	root := filepath.Join(m.root, ReceiptsDir)
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
