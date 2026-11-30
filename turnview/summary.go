@@ -35,6 +35,28 @@ type SessionView struct {
 	Turns      []TurnView `json:"turns"`
 }
 
+// SummaryTurn builds the row a list shows for one folded turn. The blocks are
+// the prompt, the reply preview and the notices; the work itself stays on the
+// server until a reader opens the row, which keeps a long conversation cheap to
+// show. The counts are what the folded row says it holds.
+func SummaryTurn(v TurnView) *Turn {
+	t := &Turn{
+		ID: v.ID, Key: v.Key, Index: v.Index, Status: v.Status,
+		Started: v.Started, Finished: v.Finished, Cost: v.Cost,
+		Summary: true, ToolCount: v.Tools, ThinkingCount: v.Thinking,
+	}
+	if v.User != "" {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Time: v.Started})
+	}
+	if v.Reply != "" {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Text: v.Reply, Time: v.Finished})
+	}
+	for _, notice := range v.Notices {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockNotice, Text: notice, Time: v.Finished})
+	}
+	return t
+}
+
 // Summarize folds built turns into their summaries, keeping transcript order.
 func Summarize(turns []*Turn) []TurnView {
 	out := make([]TurnView, 0, len(turns))

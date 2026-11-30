@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -191,10 +192,19 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 		delete(a.echo, s.Key)
 	}
 	d := present.Detail(s, events)
+	feed := a.conversationFeed
+	summary := feed != nil && feed.key == s.Key && (feed.summaryMode || feed.summaryPending)
+	if summary && feed.summaryMode {
+		present.Summaries(d, feed.summaries, feed.loadedTurns)
+	}
 	d.LoadedThrough = readThrough(s, events)
 	preserveOpen(a.details[s.Key], d)
 	a.details[s.Key] = d
-	a.costs[s.Key] = d.Cost
+	if summary {
+		a.applySummaryCost(feed, d)
+	} else {
+		a.costs[s.Key] = d.Cost
+	}
 	a.observeLiveTurn(d)
 	if a.selected == s.Key {
 		a.detail = d
@@ -202,42 +212,56 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	}
 }
 
-// preserveOpen copies the expanded state of matching blocks by position and
-// tool identity. Positions are stable in an append-only transcript.
+// preserveOpen copies the expanded state of matching turns and blocks. A turn
+// is matched by its transcript key, so prepending older rows does not hand one
+// turn's open state to another; a block is matched by tool identity or by its
+// position among thinking blocks.
 func preserveOpen(old, next *model.Detail) {
 	if old == nil || next == nil || old.Session.Key != next.Session.Key {
 		return
 	}
-	tools := map[string]bool{}
-	var thinking []bool
-	for _, turn := range old.Turns {
+	type turnState struct {
+		open     bool
+		tools    map[string]bool
+		thinking []bool
+	}
+	states := make(map[string]*turnState, len(old.Turns))
+	for i, turn := range old.Turns {
+		key := turnStableKey(turn)
+		if key == "" {
+			key = "#" + strconv.Itoa(i)
+		}
+		st := &turnState{open: turn.Open, tools: map[string]bool{}}
 		for _, block := range turn.Blocks {
 			switch {
 			case block.Kind == model.BlockTool && block.Tool != nil:
 				if block.Open {
-					tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary] = true
+					st.tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary] = true
 				}
 			case block.Kind == model.BlockThinking:
-				thinking = append(thinking, block.Open)
+				st.thinking = append(st.thinking, block.Open)
 			}
 		}
+		states[key] = st
 	}
-	// Transcripts are append-only, so a turn keeps its position; that is
-	// enough to carry whether the user folded it open.
-	for i := range next.Turns {
-		if i < len(old.Turns) {
-			next.Turns[i].Open = old.Turns[i].Open
+	for i, turn := range next.Turns {
+		key := turnStableKey(turn)
+		if key == "" {
+			key = "#" + strconv.Itoa(i)
 		}
-	}
-	n := 0
-	for _, turn := range next.Turns {
+		st := states[key]
+		if st == nil {
+			continue
+		}
+		turn.Open = st.open
+		n := 0
 		for _, block := range turn.Blocks {
 			switch {
 			case block.Kind == model.BlockTool && block.Tool != nil:
-				block.Open = tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary]
+				block.Open = st.tools[block.Tool.CallID+"|"+block.Tool.Name+"|"+block.Tool.Summary]
 			case block.Kind == model.BlockThinking:
-				if n < len(thinking) {
-					block.Open = thinking[n]
+				if n < len(st.thinking) {
+					block.Open = st.thinking[n]
 				}
 				n++
 			}

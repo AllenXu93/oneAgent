@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
 )
 
 const (
@@ -147,6 +148,20 @@ func (a *App) needsTranscriptRead(key string) bool {
 	return feed == nil || feed.key != key || feed.idle
 }
 
+// readKeyEvents reads the events a refresh needs. When the open session is on
+// the summary view, the live tail is enough: the rows above it are already
+// folded, and the whole transcript is never transferred for a refresh.
+func (a *App) readKeyEvents(ctx context.Context, key string) ([]engine.Event, error) {
+	if reader, ok := a.src.(windowReader); ok {
+		if feed := a.conversationFeed; feed != nil && feed.key == key && (feed.summaryMode || feed.summaryPending) {
+			if page, err := reader.ReadWindow(ctx, key, feed.tail); err == nil {
+				return page.Events, nil
+			}
+		}
+	}
+	return a.src.Events(ctx, key)
+}
+
 // readOpenTranscript reads the open session once and applies it if it is still
 // the one on screen. The read runs off the window thread when there is one.
 func (a *App) readOpenTranscript(ctx context.Context, key string) {
@@ -154,7 +169,7 @@ func (a *App) readOpenTranscript(ctx context.Context, key string) {
 		return
 	}
 	if a.win == nil {
-		events, err := a.src.Events(ctx, key)
+		events, err := a.readKeyEvents(ctx, key)
 		if err != nil {
 			return
 		}
@@ -168,7 +183,7 @@ func (a *App) readOpenTranscript(ctx context.Context, key string) {
 	}
 	a.reading[key] = true
 	go func() {
-		events, err := a.src.Events(ctx, key)
+		events, err := a.readKeyEvents(ctx, key)
 		a.onMain(func() {
 			delete(a.reading, key)
 			if a.selected != key || err != nil {

@@ -246,7 +246,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		// loading in must not move the rows being read.
 		if feed := a.conversationFeed; feed != nil && feed.key == feedKey {
 			switch {
-			case (feed.loading || feed.paging) && feed.hasEarlier:
+			case (feed.loading || feed.paging) && feed.earlierAvailable():
 				ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).
 					IgnoreInput(true).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 10).Radius(999).
@@ -258,11 +258,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 			case feed.loadError != "":
 				ui.Row(c).Absolute().Top(8).Left(0).Right(0).Justify(ui.Center).Children(func() {
 					if ui.Button(c, "重试加载历史消息").Clicked() {
-						if feed.previous > 0 {
-							a.loadEarlier(a.src.(windowFollower), feed)
-						} else {
-							a.startConversationFeed(a.src.(windowFollower), feed.key, feed.tail)
-						}
+						a.loadEarlier(a.src.(windowFollower), feed)
 					}
 				})
 			}
