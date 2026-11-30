@@ -125,6 +125,8 @@ type ActiveTurn struct {
 	Proc    engine.Proc `json:"proc"`
 	// WaitingForWriter records that Codex rejected resume before the message ran.
 	WaitingForWriter bool `json:"waiting_for_writer,omitempty"`
+	// CodexQueue records a native submission attempt that must only be read back.
+	CodexQueue *engine.CodexQueueAttempt `json:"codex_queue,omitempty"`
 }
 
 // Session is one conversation. The worker process exists only while turns run, so

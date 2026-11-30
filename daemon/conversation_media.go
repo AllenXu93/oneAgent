@@ -20,8 +20,9 @@ type mediaSnapshot struct {
 	generation int64
 	// scanned is how far into the native file text holds media for. A growing
 	// session extends the map instead of scanning the whole file again.
-	scanned int64
-	text    map[[2]int64]string
+	scanned  int64
+	text     map[[2]int64]string
+	queueIDs map[int64]string
 	// savedAt is when this scan was last written to the store, so a live
 	// session does not write its map on every new line.
 	savedAt time.Time
@@ -87,12 +88,14 @@ func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev
 	start := int64(0)
 	text := map[[2]int64]string{}
 	var savedAt time.Time
+	var queueIDs map[int64]string
 	ref := key.Engine + ":" + key.NativeID
 	compressed := strings.HasSuffix(p.Path, ".zst")
 	// An append-only file keeps the offsets already scanned valid. A rewritten
 	// or truncated one starts over.
 	if have && prev.scanned > 0 && prev.scanned <= p.Offset && (compressed || info.Size() >= prev.scanned) {
 		start, text, savedAt = prev.scanned, prev.text, prev.savedAt
+		queueIDs = prev.queueIDs
 		if text == nil {
 			text = map[[2]int64]string{}
 		}
@@ -122,7 +125,7 @@ func (s *Conversations) readNativeMedia(ctx context.Context, key local.Key, prev
 			}
 		}
 		if next == offset || next >= p.Offset {
-			snap := mediaSnapshot{generation: p.Generation, scanned: p.Offset, text: text, savedAt: savedAt}
+			snap := mediaSnapshot{generation: p.Generation, scanned: p.Offset, text: text, queueIDs: queueIDs, savedAt: savedAt}
 			if savedAt.IsZero() || time.Since(savedAt) > 30*time.Second {
 				if err := s.db.SaveConversationMediaAtGeneration(ctx, key, p.Generation, p.Offset, text); err == nil {
 					snap.savedAt = time.Now()

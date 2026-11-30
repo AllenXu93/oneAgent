@@ -67,6 +67,7 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		t.Status, t.TurnID = latest.Status, latest.TurnID
 	}
 	var stamp strings.Builder
+	var nativePosition local.CollectedPosition
 	workerFiles := make(map[string]os.FileInfo, len(c.Managed))
 	if c.Ref.NativeID != "" {
 		row, err := s.db.GetSession(ctx, c.Ref)
@@ -76,14 +77,15 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		if latest.ID == "" {
 			t.Status = row.Status
 		} else if err == nil {
-			row.ApplyManagedStatus(latest.Status, latest.IncompleteReason, time.Now())
+			row.ApplyManagedStatus(latest.Status, latest.IncompleteReason, latest.Updated, time.Now())
 			t.Status = row.Status
 		}
-		n, err := s.db.CollectedTip(ctx, c.Ref)
+		position, err := s.db.CollectedPosition(ctx, c.Ref)
 		if err != nil {
 			return c, t, err
 		}
-		fmt.Fprintf(&stamp, "%s/%d;", c.Ref.String(), n)
+		nativePosition = position
+		fmt.Fprintf(&stamp, "%s/%d/%d/%d;", c.Ref.String(), position.Tip, position.ClientMessageRevision, position.Generation)
 	}
 	for _, run := range c.Managed {
 		info, err := os.Stat(filepath.Join(s.manager.Root(), run.ID, "events.jsonl"))
@@ -115,17 +117,19 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		clear(s.reconciled)
 	}
 	var native, worker []observedEvent
-	var nativeTip int64
 	if c.Ref.NativeID != "" {
 		events, tip, err := s.db.CollectedEvents(ctx, c.Ref)
 		if err != nil {
 			return c, t, err
 		}
-		nativeTip = tip
+		if tip != nativePosition.Tip {
+			return c, t, local.ErrConversationChanged
+		}
 		identities := make([]string, len(events))
 		for i, e := range events {
 			event := e.Event
-			event.MessageID = "" // Preserve the source aliases issued by older journals.
+			// Receipt metadata can arrive after the source alias was issued.
+			event.MessageID, event.ClientMessageID = "", ""
 			payload, err := json.Marshal(event)
 			if err != nil {
 				return c, t, err
@@ -144,7 +148,12 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		}
 		worker = append(worker, events...)
 	}
-	events := reconcileConversation(native, worker, latest)
+	var queueClientID func(int64) string
+	if c.Ref.Engine == "codex" && len(worker) > 0 {
+		key := local.Key{Engine: c.Ref.Engine, NativeID: c.Ref.NativeID}
+		queueClientID = func(offset int64) string { return s.codexQueueClientID(ctx, key, offset) }
+	}
+	events := reconcileConversation(native, worker, latest, queueClientID)
 	cwd := latest.CWD
 	if cwd == "" && c.Ref.NativeID != "" {
 		if row, e := s.db.GetSession(ctx, c.Ref); e == nil {
@@ -168,11 +177,11 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 			return c, t, err
 		}
 	}
-	changed, err := s.db.PublishConversation(ctx, c.ID, c.Ref, nativeTip, events)
+	changed, err := s.db.PublishConversation(ctx, c.ID, c.Ref, nativePosition, events)
 	if err != nil {
 		return c, t, err
 	}
-	s.proofs[c.ID] = reclaimProof{tip: nativeTip, matches: matchedWorkerEvents(events)}
+	s.proofs[c.ID] = reclaimProof{tip: nativePosition.Tip, matches: matchedWorkerEvents(events)}
 	s.seen[c.ID] = key
 	s.reconciled[c.ID] = time.Now()
 	// The durable accepted this view. Publish after the transaction, so a

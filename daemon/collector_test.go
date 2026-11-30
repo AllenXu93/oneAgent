@@ -12,9 +12,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/workspace"
@@ -421,5 +423,99 @@ func TestCodexLiteralRecommendationIsRecoveredFromExistingRollout(t *testing.T) 
 	again, next, err := a.d.db.ReadEvents(ctx, ref, 0, 0)
 	if err != nil || next != cursor || !reflect.DeepEqual(events, again) {
 		t.Fatalf("replayed an already repaired session: %+v %v", again, err)
+	}
+}
+
+func TestCodexReceiptLinksAnEarlierNativePromptAcrossCollectionBatches(t *testing.T) {
+	a := newMachine(t, nil, "test")
+	ctx := context.Background()
+	const thread = "019a0000-0000-7000-8000-000000000019"
+	const managed = "1234567890abcdef12345678"
+	const workerTurn = "turn_queue"
+	const prompt = "look at the screenshot"
+	const nativePrompt = "provider representation of the prompt"
+	const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
+	clientID := engine.CodexClientMessageID(workerTurn)
+	at := time.Now().UTC().Add(-time.Minute)
+	root := a.d.sessions.Root()
+	path := filepath.Join(a.cfg.Collect.Dirs["codex"], "sessions", "rollout-"+thread+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(
+		`{"type":"session_meta","timestamp":%q,"payload":{"id":%q,"cwd":%q}}`+"\n"+
+			`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":%q}],"internal_chat_message_metadata_passthrough":{"turn_id":"another-turn"}}}`+"\n"+
+			`{"type":"event_msg","payload":{"type":"item_completed","thread_id":%q,"turn_id":"another-turn","item":{"type":"UserMessage","client_id":"external-client"}}}`+"\n"+
+			`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":%q},{"type":"input_image","image_url":%q}],"internal_chat_message_metadata_passthrough":{"turn_id":"native-turn"}}}`+"\n"+
+			`{"type":"event_msg","payload":{"type":"item_completed","thread_id":"foreign-thread","turn_id":"native-turn","item":{"type":"UserMessage","client_id":"wrong-client"}}}`+"\n",
+		at.Format(time.RFC3339Nano), thread, root,
+		at.Add(time.Second).Format(time.RFC3339Nano), prompt, thread,
+		at.Add(55*time.Second).Format(time.RFC3339Nano), nativePrompt, image)
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, managed)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := session.Session{ID: managed, Engine: "codex", NativeID: thread, ResumedFrom: thread, Status: session.StatusCompleted,
+		TurnID: workerTurn, Created: at, Updated: at.Add(2 * time.Second)}
+	body, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "metadata.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	body, err = json.Marshal(engine.Event{Type: engine.TypeUser, Text: engine.MessageWithImages(prompt, []string{filepath.Join(root, "unavailable.png")}),
+		Time: at, TurnID: workerTurn, Turn: 1, ClientMessageID: clientID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), append(body, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	a.sync()
+	ref := store.Ref{Engine: "codex", NativeID: thread}
+	beforePos, err := a.d.db.CollectedPosition(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newConversations(a.d.sessions, a.d.db)
+	query := ConversationRead{ID: "codex:" + thread, Raw: true}
+	page, err := c.Read(ctx, query)
+	if err != nil || len(page.Events) != 3 {
+		t.Fatalf("want three independent events before a valid receipt, got %+v, %v", page.Events, err)
+	}
+	identity := page.Events[0].MessageID
+	raw += fmt.Sprintf(
+		`{"type":"event_msg","payload":{"type":"item_completed","thread_id":%q,"turn_id":"native-turn","item":{"type":"UserMessage","client_id":%q}}}`+"\n",
+		thread, clientID)
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	afterPos, err := a.d.db.CollectedPosition(ctx, ref)
+	if err != nil || beforePos.Tip != afterPos.Tip || afterPos.ClientMessageRevision != beforePos.ClientMessageRevision+1 {
+		t.Fatalf("receipt should change identity revision without appending a visible event: %v -> %v, %v", beforePos, afterPos, err)
+	}
+	events, _, err := a.d.db.CollectedEvents(ctx, ref)
+	if err != nil || len(events) != 2 || events[0].Event.ClientMessageID != "external-client" || events[1].Event.ClientMessageID != clientID {
+		t.Fatalf("durable receipts = %+v, %v", events, err)
+	}
+	// The original file is now unavailable. The already published source and
+	// the persisted receipt are sufficient when the view is built again.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	page, err = c.Read(ctx, query)
+	if err != nil || len(page.Events) != 2 {
+		t.Fatalf("want separate sends preserved, with only one bubble for the managed send: %+v, %v", page.Events, err)
+	}
+	got := page.Events[0]
+	if got.TurnID != workerTurn || got.MessageID != identity || messageMatchText(got.Text) != prompt ||
+		len(got.Parts) < 2 || got.Parts[1].Status != "ready" || page.Events[1].Text != prompt {
+		t.Fatalf("merged message lost its identity, authored text, attachment, or independent send: %+v", page.Events)
 	}
 }

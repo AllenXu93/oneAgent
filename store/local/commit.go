@@ -39,32 +39,50 @@ func commitStep(ctx context.Context, tx *sql.Tx, key Key, step Step) error {
 	if err != nil {
 		return err
 	}
-	if len(step.Events) == 0 {
-		return nil
-	}
-	insert, err := tx.PrepareContext(ctx, `
-			INSERT INTO events (engine, native_id, file_offset, idx, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
-	if err != nil {
-		return err
-	}
-	defer insert.Close()
-	for _, event := range step.Events {
-		e := event.Event
-		var usageModel string
-		var inTokens, outTokens, cacheRead, cacheWrite int64
-		if e.Usage != nil {
-			usageModel, inTokens, outTokens, cacheRead, cacheWrite = e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite
-		}
-		if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time),
-			e.Turn, e.TurnID, e.Type, e.Text, e.Tool, e.CallID, e.Kind, e.Command, e.Path, e.Pattern,
-			e.OldText, e.NewText, e.StreamID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
-			usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID, e.NativeMessageID); err != nil {
+	if len(step.Events) != 0 {
+		insert, err := tx.PrepareContext(ctx, `
+				INSERT INTO events (engine, native_id, file_offset, idx, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, client_message_id)
+				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
+				ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
+		if err != nil {
 			return err
 		}
+		defer insert.Close()
+		for _, event := range step.Events {
+			e := event.Event
+			var usageModel string
+			var inTokens, outTokens, cacheRead, cacheWrite int64
+			if e.Usage != nil {
+				usageModel, inTokens, outTokens, cacheRead, cacheWrite = e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite
+			}
+			if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time),
+				e.Turn, e.TurnID, e.Type, e.Text, e.Tool, e.CallID, e.Kind, e.Command, e.Path, e.Pattern,
+				e.OldText, e.NewText, e.StreamID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
+				usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID, e.NativeMessageID, e.ClientMessageID); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	linked := false
+	for _, link := range step.MessageLinks {
+		result, err := tx.ExecContext(ctx, `UPDATE events SET client_message_id = ?
+			WHERE engine = ? AND native_id = ? AND file_offset = ? AND idx = ?
+			AND type = 'user' AND client_message_id = ''`,
+			link.ClientMessageID, key.Engine, key.NativeID, link.Offset, link.Index)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		linked = linked || n > 0
+	}
+	if linked {
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET client_message_revision = client_message_revision + 1
+			WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID)
+	}
+	return err
 }
 
 // CommitReplacement atomically switches the native history. Parsing is done

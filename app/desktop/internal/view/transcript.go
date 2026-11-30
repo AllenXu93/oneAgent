@@ -113,7 +113,12 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 	row.Children(func() {
 		switch {
 		case running && len(t.Blocks) > 0 && t.Blocks[len(t.Blocks)-1].Kind == model.BlockWriterWait:
-			ui.Text(c, t.Blocks[len(t.Blocks)-1].Text).FontSize(11.5).TextColor(tm.Warning)
+			wait := t.Blocks[len(t.Blocks)-1].Text
+			if strings.HasPrefix(wait, "已加入 Codex 队列，") {
+				ui.Text(c, "Codex 排队中…").FontSize(11.5).TextColor(tm.TextMuted)
+			} else {
+				ui.Text(c, wait).FontSize(11.5).TextColor(tm.Warning)
+			}
 		case running:
 			ui.Spinner(c).Size(10, 10)
 			ui.Text(c, "正在执行…").FontSize(11.5).TextColor(tm.TextMuted)
@@ -296,7 +301,7 @@ func stepFace(tm *ui.Theme, b *model.Block) (*ui.SVG, string, string, ui.Color) 
 		return dotMark, label, oneLine(b.Text, 80), tm.TextMuted
 	case model.BlockAssistant:
 		return dotMark, "回复", oneLine(b.Text, 80), tm.TextMuted
-	case model.BlockNotice, model.BlockWriterWait:
+	case model.BlockNotice:
 		return dotMark, "提示", oneLine(b.Text, 80), tm.TextMuted
 	}
 	return dotMark, "", "", tm.TextMuted
@@ -346,7 +351,7 @@ func (a *App) stepDetails(c *ui.Context, v transcriptView, b *model.Block) {
 			ui.Row(c).AlignSelf(ui.Start).Gap(3).Children(func() {
 				a.messageAnnotations(c, annotationAnchor(v, b), selected, b.Text)
 			})
-		case model.BlockThinking, model.BlockNotice, model.BlockWriterWait:
+		case model.BlockThinking, model.BlockNotice:
 			ui.Text(c, b.Text).FontSize(11.5).TextColor(tm.TextMuted).FillWidth()
 		}
 	})
@@ -376,10 +381,13 @@ func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
 	var out []*model.Block
 	for _, b := range t.Blocks {
 		switch b.Kind {
-		case model.BlockUser, model.BlockError, model.BlockCompact, model.BlockWatch:
-			// A compaction and a watch notification keep their own line in the
-			// conversation instead of folding away with the work around them.
+		case model.BlockUser, model.BlockError, model.BlockCompact, model.BlockWatch, model.BlockWriterWait:
 			continue
+		case model.BlockNotice:
+			// Codex queues record this status transition as an untyped notice.
+			if b.Text == "Codex 已在原会话开始执行。" {
+				continue
+			}
 		case model.BlockAssistant:
 			if !foldReplies || b == final {
 				continue
@@ -670,19 +678,14 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		a.watchCard(c, b)
 
 	case model.BlockError:
-		// A writer conflict is a send that did not start, not a broken turn: show
-		// it as a warning so the session still reads as usable.
-		color, label := t.Danger, "错误"
 		if engine.IsWriterConflict(b.Text) {
-			color, label = t.Warning, "未发送"
+			ui.Text(c, "未发送").FontSize(11.5).TextColor(t.Warning).AlignSelf(ui.Start).Tooltip(b.Text)
+			return
 		}
 		ui.Column(c).FillWidth().Gap(4).Padding(8, 10).Radius(6).
-			Border(1, color).Children(func() {
-			ui.Text(c, label).FontSize(10).Bold().TextColor(color)
-			ui.Text(c, b.Text).FontSize(12).TextColor(color).FillWidth()
-			if hint := errorHint(b.Text); hint != "" {
-				ui.Text(c, hint).FontSize(11).TextColor(t.TextMuted).FillWidth()
-			}
+			Border(1, t.Danger).Children(func() {
+			ui.Text(c, "错误").FontSize(10).Bold().TextColor(t.Danger)
+			ui.Text(c, b.Text).FontSize(12).TextColor(t.Danger).FillWidth()
 		})
 	}
 }

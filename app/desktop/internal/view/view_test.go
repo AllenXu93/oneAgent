@@ -1820,18 +1820,6 @@ func TestOpeningASessionWithADraftIsEditing(t *testing.T) {
 	}
 }
 
-// TestActiveWriterErrorExplainsItself: the Codex writer conflict is the user's
-// to resolve, so the error block says what to do instead of only the RPC text.
-func TestActiveWriterErrorExplainsItself(t *testing.T) {
-	hint := errorHint("codex app-server thread/resume: rpc -32600: thread x already has an active writer")
-	if !strings.Contains(hint, "空闲") || !strings.Contains(hint, "退出") {
-		t.Fatalf("hint = %q", hint)
-	}
-	if hint := errorHint("something else"); hint != "" {
-		t.Fatalf("unrelated error got a hint: %q", hint)
-	}
-}
-
 // TestSkinIsRemembered: the color is part of the window's prefs, loaded when
 // the app opens and written when the user picks another one. An unknown saved
 // name falls back to the default rather than leaving the window colorless.

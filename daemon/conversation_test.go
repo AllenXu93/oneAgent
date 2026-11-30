@@ -29,7 +29,7 @@ func TestConversationMergesAgyNativeAndLiveCommandOutput(t *testing.T) {
 		{source: "w/run/1", event: engine.Event{Time: at, Type: engine.TypeUser, Text: "run the command", TurnID: "turn"}},
 		{source: "w/run/2", event: engine.Event{Time: at.Add(3 * time.Second), Type: engine.TypeToolResult, Tool: "run_command", CallID: "call_1", Output: output, TurnID: "turn"}},
 	}
-	events := reconcileConversation(native, worker, session.Session{Engine: "agy"})
+	events := reconcileConversation(native, worker, session.Session{Engine: "agy"}, nil)
 	// agy's native history names neither the call nor the tool; the tool's own
 	// output is what names the same call on both sides.
 	if len(events) != 2 || events[0].Event.Type != engine.TypeUser || events[1].Event.Type != engine.TypeToolResult ||
@@ -292,7 +292,7 @@ func TestSteerDoesNotSplitPromptFromItsNativeCopy(t *testing.T) {
 		{source: "w/run/3", event: engine.Event{Type: engine.TypeThinking, Text: "found", Time: at.Add(38 * time.Second), TurnID: "turn"}},
 		{source: "w/run/4", event: engine.Event{Type: engine.TypeAssistant, Text: "reply", Time: at.Add(60 * time.Second), TurnID: "turn"}},
 	}
-	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(70 * time.Second)})
+	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(70 * time.Second)}, nil)
 	if len(got) != 4 {
 		t.Fatalf("merged %d events, want the four worker messages once each: %+v", len(got), got)
 	}
@@ -328,7 +328,7 @@ func TestTruncatedNativeTurnIsCoveredByTheWorkerCopy(t *testing.T) {
 		{source: "w/run/5", event: engine.Event{Type: engine.TypeAssistant, Text: "分析开头\n完整正文\n结尾", Time: at.Add(3 * time.Second), TurnID: "turn"}},
 		{source: "w/run/6", event: engine.Event{Type: engine.TypeUsage, Usage: &engine.TokenUsage{Input: 10, Output: 5}, UsageID: "oneagent-1", Time: at.Add(3 * time.Second), TurnID: "turn"}},
 	}
-	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(4 * time.Second)})
+	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(4 * time.Second)}, nil)
 	if len(got) != len(worker) {
 		t.Fatalf("merged %d events, want the worker's %d once each: %+v", len(got), len(worker), got)
 	}
@@ -368,7 +368,7 @@ func TestMatchedNativeUsageFillsTheWorkerEvent(t *testing.T) {
 		{source: "w/run/2", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(2 * time.Second), TurnID: "turn"}},
 		{source: "w/run/3", event: engine.Event{Type: engine.TypeThinking, Text: "weigh it", Time: at.Add(4 * time.Second), TurnID: "turn"}},
 	}
-	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(5 * time.Second)})
+	got := reconcileConversation(native, worker, session.Session{TurnID: "turn", Status: session.StatusCompleted, Updated: at.Add(5 * time.Second)}, nil)
 	if len(got) != 3 {
 		t.Fatalf("merged %d events, want the three messages once each: %+v", len(got), got)
 	}
@@ -527,5 +527,114 @@ func TestReclaimCheckSurvivesRestart(t *testing.T) {
 	}
 	if _, ok, err = db.ReclaimCheck(ctx, managed); err != nil || ok {
 		t.Fatalf("check outlived its log: %v, %v", ok, err)
+	}
+}
+
+func TestCodexConversationFollowsNativeActivityAfterManagedCompletion(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "state")
+	m, err := session.NewManager(session.Options{StateDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := local.Open(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	at := time.Now().Add(-time.Minute)
+	run := session.Session{
+		ID: "1234567890abcdef12345678", Engine: "codex", NativeID: "native", ResumedFrom: "native",
+		Status: session.StatusCompleted, TurnID: "turn_previous", Created: at, Updated: at,
+	}
+	dir := filepath.Join(root, run.ID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "metadata.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := newConversations(m, db)
+	key := local.Key{Engine: "codex", NativeID: "native"}
+	for _, step := range []struct {
+		state, want string
+	}{
+		{engine.StateOpen, store.StatusInProgress},
+		{engine.StateDone, store.StatusCompleted},
+	} {
+		err := db.Commit(ctx, key, local.Step{Complete: true, Updated: at.Add(time.Second),
+			Meta: engine.SessionMeta{CWD: root, State: step.state}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := c.Read(ctx, ConversationRead{ID: "codex:native", Raw: true})
+		if err != nil || page.Status != step.want {
+			t.Fatalf("native %s: conversation %s, want %s, err %v", step.state, page.Status, step.want, err)
+		}
+		rows, _, err := m.ListMerged(ctx, db, session.ListOptions{})
+		if err != nil || len(rows) != 1 || rows[0].Status != step.want {
+			t.Fatalf("native %s: sidebar rows %+v, want %s, err %v", step.state, rows, step.want, err)
+		}
+	}
+}
+
+func TestCodexQueueLateDeliverySupersedesUnconfirmedError(t *testing.T) {
+	at := time.Now()
+	worker := []observedEvent{
+		{source: "worker-user", event: engine.Event{Type: engine.TypeUser, TurnID: "turn_queue", Time: at, Text: "question"}},
+		{source: "worker-queue", event: engine.Event{Type: engine.TypeNotice, Kind: engine.NoticeWriterBusy,
+			TurnID: "turn_queue", Time: at.Add(time.Second), Text: "已加入 Codex 队列，等待原会话执行。"}},
+		{source: "worker-error", event: engine.Event{Type: engine.TypeError, TurnID: "turn_queue",
+			Time: at.Add(19 * time.Second), Text: "暂时无法确认 Codex 队列或原会话中的消息状态，请在原会话核对。"}},
+	}
+	native := []observedEvent{
+		{source: "native-user", offset: 100, event: engine.Event{Type: engine.TypeUser, Time: at.Add(73 * time.Second), Text: "question"}},
+		{source: "native-reply", event: engine.Event{Type: engine.TypeAssistant, Time: at.Add(80 * time.Second), Text: "answer"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{Engine: "codex", Status: session.StatusFailed,
+		TurnID: "turn_queue", Updated: worker[2].event.Time}, func(offset int64) string {
+		if offset == 100 {
+			return "oneagent-turn_queue"
+		}
+		return ""
+	})
+	var users, replies int
+	for _, row := range got {
+		switch row.Event.Type {
+		case engine.TypeError:
+			t.Fatalf("stale error survived confirmed delivery: %+v", row)
+		case engine.TypeUser:
+			users++
+		case engine.TypeAssistant:
+			replies++
+		}
+	}
+	if users != 1 || replies != 1 {
+		t.Fatalf("got %d users and %d replies, want one each", users, replies)
+	}
+}
+
+func TestCodexClientMessageIDsKeepIdenticalSendsSeparateAcrossOrder(t *testing.T) {
+	at := time.Now()
+	first, second := engine.CodexClientMessageID("first"), engine.CodexClientMessageID("second")
+	worker := []observedEvent{
+		{source: "w1", event: engine.Event{Type: engine.TypeUser, TurnID: "first", ClientMessageID: first, Time: at, Text: "repeat"}},
+		{source: "w2", event: engine.Event{Type: engine.TypeUser, TurnID: "second", ClientMessageID: second, Time: at.Add(time.Second), Text: "repeat"}},
+	}
+	native := []observedEvent{
+		{source: "n2", offset: 8, event: engine.Event{Type: engine.TypeUser, ClientMessageID: second, Time: at.Add(10 * time.Second), Text: "repeat"}},
+		{source: "n1", offset: 16, event: engine.Event{Type: engine.TypeUser, ClientMessageID: first, Time: at.Add(20 * time.Second), Text: "repeat"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{Engine: "codex"}, func(offset int64) string {
+		t.Fatalf("persisted client IDs should not reopen the rollout at %d", offset)
+		return ""
+	})
+	if len(got) != 2 || got[0].NativeLink == nil || got[0].NativeLink.Offset != 16 ||
+		got[1].NativeLink == nil || got[1].NativeLink.Offset != 8 || got[0].Event.MessageID == got[1].Event.MessageID {
+		t.Fatalf("expected two independent messages matched by ID, got %+v", got)
 	}
 }

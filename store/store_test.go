@@ -81,3 +81,14 @@ func TestCommandRequiredVersion(t *testing.T) {
 		t.Errorf("fork_at = %d, newest = %d", got, CommandVersion)
 	}
 }
+
+func TestNewerCodexActivityPreservesManagedTimeoutAndInput(t *testing.T) {
+	now := time.Now()
+	for _, reason := range []string{ReasonTimeout, ReasonInputRequired} {
+		row := Session{Ref: Ref{Engine: "codex"}, Updated: now, State: engine.StateOpen}
+		row.ApplyManagedStatus(StatusIncomplete, reason, now.Add(-time.Second), now)
+		if row.Status != StatusIncomplete || row.IncompleteReason != reason {
+			t.Fatalf("new native activity replaced managed %s: %+v", reason, row)
+		}
+	}
+}

@@ -131,6 +131,60 @@ func TestCodexWriterWaitShowsInTurnStatus(t *testing.T) {
 	}
 }
 
+func TestCodexQueueAppearsOnlyInTheCurrentTurnStatus(t *testing.T) {
+	const queued = "已加入 Codex 队列，等待原会话执行。将沿用原会话的设置。"
+	const started = "Codex 已在原会话开始执行。"
+	const unsent = "等待 Codex 释放写入权超时，消息未发送: engine: session is in use by another writer"
+	const otherNotice = "已加载工作区规则"
+	app := New(newFakeSource(t))
+	session := model.Session{Engine: "codex", Status: "in_progress"}
+	now := time.Now()
+	events := []engine.Event{
+		{Time: now.Add(-2 * time.Minute), Turn: 1, Type: engine.TypeUser, Text: "先前请求"},
+		{Time: now.Add(-time.Minute), Turn: 1, Type: engine.TypeError, Text: unsent},
+		{Time: now, Turn: 2, Type: engine.TypeUser, Text: "新请求"},
+		{Time: now, Turn: 2, Type: engine.TypeNotice, Kind: engine.NoticeWriterBusy, Text: queued},
+	}
+	window := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			for _, turn := range app.detail.Turns {
+				turn.Open = true
+				app.turn(c, transcriptView{detail: app.detail, md: &app.md}, turn)
+			}
+		})
+	}, 840, 450)
+	render := func() {
+		app.detail = present.Detail(session, events)
+		window.Frame()
+	}
+	render()
+	if !window.HasText("未发送") || !window.HasText("Codex 排队中…") ||
+		window.HasText(unsent) || window.HasText(queued) || window.HasText("中间步骤 · 1 项") {
+		t.Fatalf("unexpected queue or historical warning: %v", window.Texts())
+	}
+
+	events = append(events, engine.Event{Time: now, Turn: 2, Type: engine.TypeNotice, Text: started})
+	render()
+	if !window.HasText("正在执行…") || window.HasText("Codex 排队中…") ||
+		window.HasText(queued) || window.HasText(started) || window.HasText("中间步骤 · 2 项") {
+		t.Fatalf("queue notices should not appear in the running trace: %v", window.Texts())
+	}
+
+	events = append(events, engine.Event{Time: now, Turn: 2, Type: engine.TypeNotice, Text: otherNotice})
+	render()
+	if !window.HasText(otherNotice) || !window.HasText("中间步骤 · 1 项") {
+		t.Fatalf("other notices should remain in the trace: %v", window.Texts())
+	}
+
+	events = append(events, engine.Event{Time: now.Add(time.Second), Turn: 2, Type: engine.TypeAssistant, Text: "完成"})
+	session.Status = "completed"
+	render()
+	if !window.HasText("完成") || !window.HasText("未发送") || window.HasText(queued) ||
+		window.HasText(started) || window.HasText("Codex 排队中…") || window.HasText("正在执行…") {
+		t.Fatalf("completed turns should retain their message and outcome: %v", window.Texts())
+	}
+}
+
 func TestCompletedSessionDotDisappearsAfterOpening(t *testing.T) {
 	f := newFakeSource(t)
 	app := New(f)

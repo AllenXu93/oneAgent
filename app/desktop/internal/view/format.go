@@ -10,7 +10,6 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
-	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/egoist/mygo/ui"
 )
@@ -368,17 +367,6 @@ var trashMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" 
 
 // effortLabel is the composer's word for a reasoning effort. The engine keeps
 // the protocol's names; only the window reads them in the user's language.
-// errorHint explains a failure whose cause is outside oneAgent itself, so the
-// raw message is not the only thing the user has to go on.
-func errorHint(text string) string {
-	switch {
-	case engine.IsWriterConflict(text):
-		return "Codex 即使空闲也可能持有会话的写入权。可直接在原 Codex 会话发送，" +
-			"或退出持有该会话的 Codex 应用或 CLI 后，再从 oneAgent 发送。"
-	}
-	return ""
-}
-
 func effortLabel(effort string) string {
 	switch effort {
 	case "off":
