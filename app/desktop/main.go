@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/view"
@@ -25,6 +26,14 @@ import (
 )
 
 func main() {
+	// MyGo's build hook also enables a bindings probe. It needs no daemon.
+	if os.Getenv("MYGO_GENERATE") != "" {
+		if err := mygo.App.Run(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	// A window opened from Finder or the Dock inherits launchd's PATH, which
 	// holds neither Homebrew nor ~/.local/bin. The agents live there, and the
 	// node scripts among them need the node beside them, so the path is fixed
@@ -93,15 +102,39 @@ func main() {
 	}
 }
 
-// ensurePath adds the directories agent CLIs are installed in on macOS and
-// Linux. It appends, so a PATH inherited from a terminal keeps its order.
+// ensurePath lets the daemon, workers and agents use the CLI shipped with this
+// app. The other CLI directories are appended in their usual order.
 func ensurePath() {
+	executable, _ := os.Executable()
+	path := pathWithBundledCLI(os.Getenv("PATH"), executable)
 	home, _ := os.UserHomeDir()
 	dirs := []string{"/opt/homebrew/bin", "/usr/local/bin"}
 	if home != "" {
 		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
 	}
-	_ = os.Setenv("PATH", pathWithDirs(os.Getenv("PATH"), dirs...))
+	_ = os.Setenv("PATH", pathWithDirs(path, dirs...))
+}
+
+func pathWithBundledCLI(path, executable string) string {
+	macOS := filepath.Dir(executable)
+	contents := filepath.Dir(macOS)
+	if filepath.Base(macOS) != "MacOS" || filepath.Base(contents) != "Contents" {
+		return path
+	}
+	dir := filepath.Join(contents, "Resources", "bin")
+	info, err := os.Stat(filepath.Join(dir, "oneagent"))
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return path
+	}
+	if path == "" {
+		return dir
+	}
+	sep := string(os.PathListSeparator)
+	first, _, _ := strings.Cut(path, sep)
+	if first == dir {
+		return path
+	}
+	return dir + sep + path
 }
 
 // pathWithDirs returns path with each dir that it does not already list

@@ -1,7 +1,7 @@
 # oneAgent desktop
 
 oneAgent 的本地桌面客户端，用 [mygo](https://github.com/egoist/mygo) 原生 UI
-构建：单二进制、不依赖 Node/Bun、不需要 WebView。
+构建，不依赖 Node/Bun，也不需要 WebView。
 [桌面客户端设计](../../docs/client.md) · [桌面布局与交互约束](../../docs/client.md#桌面布局与交互约束)
 
 读取的是真实数据：本机的托管 session、本机 collector 采集的 session，以及其他
@@ -24,6 +24,12 @@ GOTOOLCHAIN=auto go test ./...
 ```
 
 如果本机已安装 Go 1.27.3，可以省略 `GOTOOLCHAIN=auto`。
+
+macOS 安装包包含同一份源码构建的 `Contents/Resources/bin/oneagent`。桌面应用
+会把该目录放到它启动的 daemon、worker 和 Agent 的 `PATH` 前面。更新时将整个
+`.app` 换到原路径，已使用此入口的进程就能继续从该路径找到随包更新的 CLI。
+从未随包提供 CLI 的版本升级时，需重启一次仍在运行的本机桌面 daemon，
+让新启动的 Agent 继承该目录。
 
 启动时连接默认状态目录（`~/.local/state/oneagent`）下 daemon 的 unix socket；daemon
 负责读取本机 SQLite 和状态目录。配置里的 `[remote] url/token/ca` 存在时，daemon

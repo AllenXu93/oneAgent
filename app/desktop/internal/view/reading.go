@@ -21,6 +21,19 @@ func (a *App) openSession(key string) {
 }
 
 func (a *App) openSessionRoute(key string) {
+	a.openSessionWithDraft(key, false)
+}
+
+func (a *App) composerDraftKey() string {
+	if a.reviews.draftOwner != "" {
+		return a.reviews.draftOwner
+	}
+	return a.selected
+}
+
+// A task recipient can change while the draft still belongs to the session
+// where it was written. Opening a conversation from the sidebar restores its own draft.
+func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 	if key == "" {
 		return
 	}
@@ -54,13 +67,21 @@ func (a *App) openSessionRoute(key string) {
 	// a switch, so it leaves the draft alone.
 	if a.selected != "" && a.selected != key {
 		a.clearTurnResults()
-		a.drafts[a.selected] = a.draft
-		a.attachmentDrafts[a.selected] = a.attachments
-		a.quoteDrafts[a.selected] = a.quotes
+	}
+	owner := a.composerDraftKey()
+	if keepDraft {
+		a.reviews.draftOwner = owner
+	} else if owner != "" && owner != key {
+		a.drafts[owner] = a.draft
+		a.attachmentDrafts[owner] = a.attachments
+		a.quoteDrafts[owner] = a.quotes
 		a.draft = a.drafts[key]
 		a.attachments = append([]string(nil), a.attachmentDrafts[key]...)
 		a.quotes = slices.Clone(a.quoteDrafts[key])
 		a.annotations = annotationPanel{}
+	}
+	if !keepDraft || owner == key {
+		a.reviews.draftOwner = ""
 	}
 	// A saved draft is already edited text: Up moves inside it instead of
 	// replacing it. An empty composer is fresh, so Up may walk the history.
