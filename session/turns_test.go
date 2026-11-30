@@ -5,8 +5,6 @@ package session
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -226,7 +224,7 @@ func TestLabelsAreSetChangedAndListed(t *testing.T) {
 	session, err := h.manager.Run(ctx, RunParams{
 		Engine:   "claude",
 		Bin:      h.fake,
-		CWD:      filepath.Dir(h.fake),
+		CWD:      h.dir,
 		Settings: SessionSettings{Labels: map[string]string{"host": "senate", "purpose": "chat"}},
 		Turn:     TurnSpec{Prompt: "first"},
 	})
@@ -260,7 +258,7 @@ func TestSessionRequestFieldsReachTheCLI(t *testing.T) {
 	session, err := h.manager.Run(context.Background(), RunParams{
 		Engine:   "claude",
 		Bin:      h.fake,
-		CWD:      filepath.Dir(h.fake),
+		CWD:      h.dir,
 		Settings: SessionSettings{SystemPrompt: "be brief"},
 		Turn:     TurnSpec{Prompt: "first"},
 	})
@@ -313,7 +311,7 @@ func TestUnsupportedRequestIsRefusedUpFront(t *testing.T) {
 // an ID of its own.
 func TestQueueFromAnEarlierVersionGetsTurnIDs(t *testing.T) {
 	h := newHarness(t)
-	session := Session{Engine: "claude", Binary: h.fake, CWD: filepath.Dir(h.fake), Status: StatusInProgress, Phase: PhaseStarting, Queue: []Job{{TurnSpec: TurnSpec{Prompt: "old"}}}}
+	session := Session{Engine: "claude", Binary: h.fake, CWD: h.dir, Status: StatusInProgress, Phase: PhaseStarting, Queue: []Job{{TurnSpec: TurnSpec{Prompt: "old"}}}}
 	if err := createSession(h.manager.root, &session); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +336,7 @@ func TestTurnLabelsAreSavedWithTheTurn(t *testing.T) {
 	session, err := h.manager.Run(ctx, RunParams{
 		Engine:   "claude",
 		Bin:      h.fake,
-		CWD:      filepath.Dir(h.fake),
+		CWD:      h.dir,
 		Settings: SessionSettings{Labels: map[string]string{"host": "senate"}},
 		Turn:     TurnSpec{Prompt: "first", Labels: map[string]string{"stage": "one"}},
 	})
@@ -377,7 +375,7 @@ func TestTurnLabelsSurviveATakeover(t *testing.T) {
 	session, err := h.manager.Run(context.Background(), RunParams{
 		Engine: "claude",
 		Bin:    h.fake,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Turn:   TurnSpec{Prompt: "slow", Labels: map[string]string{"stage": "one"}},
 	})
 	if err != nil {
@@ -413,7 +411,7 @@ func TestDeadlineEndsATurnAndKeepsTheSession(t *testing.T) {
 	session, err := h.manager.Run(ctx, RunParams{
 		Engine: "claude",
 		Bin:    h.fake,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Turn:   TurnSpec{Prompt: "hang", Deadline: time.Now().Add(300 * time.Millisecond)},
 	})
 	if err != nil {
@@ -507,13 +505,10 @@ func TestDegradeAndToolTimeoutFollowTheSession(t *testing.T) {
 		t.Fatal("a negative tool timeout was accepted by send")
 	}
 	h := newHarness(t)
-	bin := filepath.Join(filepath.Dir(h.fake), "agy")
-	if err := os.WriteFile(bin, []byte(fakecli.Agy), 0700); err != nil {
-		t.Fatal(err)
-	}
+	bin := sharedCLI("agy", fakecli.Agy)
 	ctx := context.Background()
 	started, err := h.manager.Run(ctx, RunParams{
-		Engine: "agy", Bin: bin, CWD: filepath.Dir(h.fake),
+		Engine: "agy", Bin: bin, CWD: h.dir,
 		Settings: SessionSettings{SystemPrompt: "be brief", Degrade: true, ToolTimeout: time.Minute},
 		Turn:     TurnSpec{Prompt: "first"},
 	})
@@ -546,7 +541,7 @@ func TestDegradeAndToolTimeoutFollowTheSession(t *testing.T) {
 
 func TestUserTranscriptKeepsImageReferences(t *testing.T) {
 	h := newHarness(t)
-	saved, err := h.manager.Run(context.Background(), RunParams{Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Turn: TurnSpec{Prompt: "look", Images: []string{"/tmp/photo.png"}}})
+	saved, err := h.manager.Run(context.Background(), RunParams{Engine: "claude", Bin: h.fake, CWD: h.dir, Turn: TurnSpec{Prompt: "look", Images: []string{"/tmp/photo.png"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

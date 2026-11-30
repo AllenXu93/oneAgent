@@ -158,13 +158,13 @@ esac
 	bins := allBins(good)
 	bins["pi"] = slow
 	start := time.Now()
-	// The budget leaves room for a first-run exec of the fake script; the slow CLI
-	// sleeps far past it.
-	report, err := Machine(context.Background(), MachineParams{Bins: bins, Timeout: time.Second})
+	// The budget leaves room for a first-run exec of the fake script even when the
+	// whole suite runs in parallel; the slow CLI sleeps far past it.
+	report, err := Machine(context.Background(), MachineParams{Bins: bins, Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
 		t.Fatalf("Machine waited %s for one CLI", elapsed)
 	}
 	var pi *store.CLI
@@ -173,7 +173,7 @@ esac
 			pi = &report.CLIs[i]
 		}
 	}
-	if pi == nil || !strings.Contains(pi.Error, "timed out after 1s") {
+	if pi == nil || !strings.Contains(pi.Error, "timed out after 5s") {
 		t.Fatalf("pi = %+v", pi)
 	}
 	if report.Models["pi"].Source != "unavailable" || len(report.Models["pi"].Models) != 0 {

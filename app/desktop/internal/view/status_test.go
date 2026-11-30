@@ -194,7 +194,8 @@ func TestFinishedSessionStopsSpinning(t *testing.T) {
 	f.rows[0].Updated = now.Add(time.Minute)
 	done := f.rows[0]
 	f.mu.Unlock()
-	app.sessions = []model.Session{done}
+	// Use the path a list read takes, so the sidebar cache sees the new rows.
+	app.setSessions([]model.Session{done})
 	if app.detail != nil {
 		app.detail.Session.Status, app.detail.Session.Active = "completed", false
 	}

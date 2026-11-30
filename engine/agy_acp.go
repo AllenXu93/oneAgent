@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 const (
@@ -104,7 +106,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 			_ = rpc.stdin.Close()
 			select {
 			case <-p.done:
-			case <-time.After(finishGrace):
+			case <-time.After(testwait.Period(finishGrace)):
 				p.terminate()
 				<-p.done
 			}

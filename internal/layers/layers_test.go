@@ -106,7 +106,9 @@ func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {
 // and the store's transcript carries its folded rows.
 func TestLowerLayersImportNothingAbove(t *testing.T) {
 	allowed := map[string][]string{
-		"engine":         {},
+		// testwait is a leaf: it imports the standard library only, and caps the
+		// intervals a driver keeps for a real CLI.
+		"engine":         {"internal/testwait"},
 		"turnreview":     {},
 		"pullreview":     {},
 		"pricing":        {"engine"},

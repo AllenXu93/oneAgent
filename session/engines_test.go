@@ -5,7 +5,6 @@ package session
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +19,7 @@ func (h *harness) runEngine(engineName, bin string, flags []string, prompt strin
 	p := RunParams{
 		Engine: engineName,
 		Bin:    bin,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Turn:   TurnSpec{Prompt: prompt},
 	}
 	for i := 0; i < len(flags); i += 2 {
@@ -380,10 +379,7 @@ func TestSteerSelectedQueuedMessage(t *testing.T) {
 
 func TestAgyTurnsAndResume(t *testing.T) {
 	h := newHarness(t)
-	bin := filepath.Join(filepath.Dir(h.fake), "agy")
-	if err := os.WriteFile(bin, []byte(fakecli.Agy), 0700); err != nil {
-		t.Fatal(err)
-	}
+	bin := sharedCLI("agy", fakecli.Agy)
 	session := h.runEngine("agy", bin, []string{"--effort", "high", "--model", "gemini-3.8-flash-low"}, "first")
 	finished := h.waitFor(session.ID, StatusCompleted)
 	if finished.NativeID != "conv-1" {
@@ -413,14 +409,11 @@ func TestAgyTurnsAndResume(t *testing.T) {
 
 func TestAgyTurnRecordsFailureOnce(t *testing.T) {
 	h := newHarness(t)
-	bin := filepath.Join(filepath.Dir(h.fake), "agy")
 	const failure = "User location is not supported for the API use."
-	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+	bin := sharedCLI("agy-failing", `#!/bin/sh
 echo '{"event":"result","result":{"status":"ERROR","error":"`+failure+`"}}'
 exit 3
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
+`)
 	session := h.runEngine("agy", bin, nil, "first")
 	if finished := h.waitFor(session.ID, StatusFailed); finished.Error != failure {
 		t.Fatalf("session error = %q", finished.Error)

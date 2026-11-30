@@ -13,14 +13,6 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-// The feed sources a window composes. Local rows come from this machine's
-// stores; remote rows come from the gateway through the daemon. They are sent
-// as two streams so each window can decide for itself what to show.
-const (
-	FleetSourceLocal  = "local"
-	FleetSourceRemote = "remote"
-)
-
 // fleetFeedEvery is how often the local feed looks at this machine's stores.
 // The window no longer asks; the daemon diffs here, where the stores are, and
 // sends only what changed.
@@ -37,22 +29,6 @@ const feedListMerge = 150 * time.Millisecond
 // nothing until the turn ended. A list that is at most a second old is enough
 // for the rows a window shows.
 const feedListMax = time.Second
-
-// FleetFeedMessage is one push of a feed. A full message replaces the source's
-// rows, which is what every connection gets first and what a reconnected
-// window needs. A later message names the rows that changed and the keys that
-// no longer match. Status is the feed's line for the window's footer and Error
-// says why the source is missing rows.
-type FleetFeedMessage struct {
-	Source           string     `json:"source"`
-	Full             bool       `json:"full,omitempty"`
-	Rows             []FleetRow `json:"rows,omitempty"`
-	Upsert           []FleetRow `json:"upsert,omitempty"`
-	Removed          []string   `json:"removed,omitempty"`
-	Status           string     `json:"status,omitempty"`
-	Error            string     `json:"error,omitempty"`
-	InventoryChanged bool       `json:"inventory_changed,omitempty"`
-}
 
 // wakeFeed coalesces change notices for the connections following a feed. A
 // change that arrives while a wake is pending costs no extra wake: the

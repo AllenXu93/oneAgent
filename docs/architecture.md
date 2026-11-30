@@ -1,0 +1,131 @@
+# 架构与模块规范
+
+这份文档说明仓库的分层、包的职责、接口和类型放在哪里，以及每个模块的代码规范。
+协议细节见 [protocol.md](protocol.md)，驱动与同步的取舍见 [driver-and-sync.md](driver-and-sync.md)，
+各模块的具体指引见 [modules/](modules/README.md)。
+
+## 1. 不变量
+
+以下几条在任何改动中都不能破坏：
+
+1. **依赖只能向下。** 入口 → 能力 → 数据 → 驱动。低层不 import 高层，能力层不 import `cli`。
+2. **库不接管进程。** 不读 `os.Args`、不用 `flag`、不打印到 stdout/stderr、不调用 `os.Exit`。
+   需要输出时接收 `io.Writer` 或回调。唯一例外是 `session/serve.go` 的 worker 自举。
+3. **能力放在可 import 的包。** 外部项目（Senate 等）直接 import `session`、`daemon`、`engine`。
+   能力不放进 `internal/`；`internal/` 只放测试替身、测试夹具、测试等待缩放和进程入口胶水。
+4. **一个事实只有一个归属。** 会话内容归 store，会话执行归 session，CLI 差异归 engine。
+   跨包传递用共享类型，不在两边各定义一份。
+5. **公开类型是契约。** 带 JSON 标签的结构就是 CLI `--json`、daemon socket、gateway API 的响应。
+   改字段等于改协议，要同时更新文档和客户端。
+
+## 2. 分层与包清单
+
+```text
+入口     cmd/oneagent, app/desktop       只解析参数/事件，调用下面的包
+           │
+能力     session     托管会话、worker、队列、结果
+         daemon      本机后台服务：采集、上传、会话查询与命令
+         fleet       经共享数据库访问其他机器
+         gateway     手机/远端 HTTP 与 WebSocket 网关
+         gatewayclient  gateway 的 Go 客户端
+         clis        CLI 安装、升级、模型、用量
+         workspace   工作区注册表、worktree
+         collect     原生会话文件发现与解析
+           │
+数据     store       接口与共享类型；store/local（SQLite）；store/postgres
+         turnresult, turnview, turnreview, handoff, journalwatch
+           │
+驱动     engine      Driver 注册表、消息解析、模型与原生会话读取
+         pricing, streamproto, terminal
+```
+
+| 包 | 职责 | 不该做的事 |
+| --- | --- | --- |
+| `cli` | 命令行入口：解析 flag、调用能力包、格式化输出 | 业务规则、直接读写数据库 |
+| `session` | 托管会话生命周期、worker 进程、队列、事件日志、结果持久化 | 采集别人的原生文件 |
+| `daemon` | 本机服务：socket、采集器、上传器、会话/工作区/终端 API | 解析具体 CLI 的输出格式 |
+| `daemonapi` | daemon 的线上契约：请求/响应类型和 JSON 标签 | 实现、I/O、业务规则 |
+| `engine` | 每个 CLI 的驱动：启动、恢复、解析、压缩、配额 | 依赖数据库、读配置目录 |
+| `store` | `Sink`/`Reader` 等接口与跨实现类型 | 具体 SQL、驱动细节 |
+| `store/local` / `store/postgres` | 两个 `store` 实现 | 业务编排 |
+| `fleet` | 跨机器列表、读取、下发命令 | 启动本机 daemon |
+| `gateway` / `gatewayclient` | 远端协议的服务端与客户端 | 直接访问 SQLite |
+| `collect` | 发现并增量解析原生会话文件 | 写数据库、发通知 |
+| `workspace` | 工作区注册、路径解析、worktree | 渲染、网络 |
+| `turnresult` / `turnview` / `turnreview` | 客户端共用的结果、轮次投影、改动检查点契约 | 依赖上层编排 |
+
+`app/desktop/internal/view` 是桌面 UI 的内部实现，不对外提供能力；桌面通过
+`app/desktop/internal/source` 消费 `daemon` 的类型。
+
+依赖方向由 `internal/layers` 的测试检查：`go test ./internal/layers`。新增下层包时，
+把允许的 import 写进 `TestLowerLayersImportNothingAbove` 的 allowlist。
+
+## 3. 类型和接口放在哪里
+
+- **接口定义在消费方。** `store.Reader`、`fleetBackend`、`reviewBackend` 都只包含调用方真正用到的方法。
+  不要为了“以后可能扩展”预先造大接口；实现方只声明自己满足它。
+- **跨实现共享的类型放在最下层能共用的包。** 例如 `store.Transcript`、`engine.Event`、
+  `turnview.Turn`。上层不要复制一份再转换。
+- **线上契约与实现分开。** 请求/响应结构带 JSON 标签、不依赖实现状态；实现结构（`daemon`、
+  `Fleet`、`worker`）不导出字段。
+- **具体实现用构造函数注入。** 需要数据库、时钟、CLI 路径、日志的地方接收参数或窄接口，
+  不在包级变量里藏全局状态。
+- **兼容优先。** 已发布的导出类型改名时，在旧包保留 `type Old = newpkg.New` 别名并标注释，
+  至少跨一个 minor 版本再删除。
+
+## 4. 文件与包的体积
+
+- 单个文件超过 **800 行**必须按职责拆分。拆分的依据是“这一段负责什么”，不是行数平均切。
+  文件名用角色命名（`worker_run.go`、`settings_workspace.go`），不用 `part2.go`。
+- 单个包超过 **10k 行**时，新增功能优先放进新的子包；该包必须在
+  [modules/](modules/README.md) 里写明拆分计划和边界。当前需要关注的是 `daemon`（约 19k）、
+  `engine`（约 19k）、`session`（约 12k）。
+- 不为了拆包而拆包：一个包只有在有独立生命周期、独立依赖集合或独立测试面时才值得成为包。
+  仅按文件角色拆分就能解决的问题，不新建包。
+
+## 5. 错误、context、日志
+
+- 错误用 `%w` 包装，保留可用 `errors.Is`/`errors.As` 判断的哨兵错误
+  （`session.ErrNotFound`、`engine.ErrSessionBusy`、`store.ErrOffline`）。
+- 库返回错误，入口决定文案和退出码。面向用户的错误可以是中文；驱动和协议错误用英文，
+  便于日志检索和上游比对。
+- 每个可能阻塞的调用都接收 `context.Context`，并把它作为第一个参数。不要存 context。
+- 日志只在进程边界（`cli`、`daemon`、worker 的 `worker.log`）写。库接收 `io.Writer`，
+  或用回调上报进度。
+- 不忽略错误。确实可以忽略的（关闭文件、清理临时目录）写成 `_ =` 并加一行原因。
+
+## 6. 测试规范
+
+目标：单个包单独运行 **不超过 90 秒**，全仓 `go test ./...` 在 10 核开发机上约 2 分钟。
+测试慢通常是等待策略造成的，不是覆盖多造成的。
+
+- **用假 CLI，不用真 CLI。** `internal/fakecli` 提供脚本化的 agent；测试通过它驱动完整的
+  driver/worker 路径。
+- **不要用固定 sleep 等结果。** 用 channel、`sync.Cond`、轮询加超时，或者 `testing/synctest`。
+  桌面 `view` 是例外：mygo 的渲染线程池是包级状态，跨 bubble 会 panic，见
+  [modules/desktop.md](modules/desktop.md)。
+- **生产里的耐心间隔用 `internal/testwait.Period` 缩短。** 轮询、重试、退避在测试进程里
+  封顶到 5ms，生产值不变；新增的等待常量走这个函数，不要只改测试里的超时。
+- **假 CLI 脚本按内容共享。** 用 `sharedCLI`（session 包）一类夹具，一个测试进程写一次；
+  每写一个新脚本，操作系统第一次执行它都要做一次检查，这笔开销比测试本身还大。
+- **并发测试要能单独跑。** 共享临时目录、共享端口的测试不要 `t.Parallel()`；需要并行的测试
+  各自建目录。
+- **表驱动 + 子测试**用于解析、投影、参数校验；集成测试只覆盖一条主路径和已知的失败路径。
+- **测试不得依赖执行顺序、网络和用户目录。** 需要数据库时用 `internal/memstore` 或临时 SQLite。
+- **回归测试跟随缺陷。** 修 bug 时先加一个能失败的用例；纯机械改动不强制新增测试。
+
+## 7. 目标拆分路线
+
+大包不一次性重写，按下面的顺序做，每一步都能独立编译、测试和合并：
+
+1. **契约先行。** 已完成：客户端共用的请求/响应类型在 `daemonapi`，`daemon` 保留别名。
+   外部 import 不受影响，新客户端只依赖契约。
+2. **客户端与服务端分开。** 把 `ConversationClient`、`ConnectConversations` 及其扩展方法
+   移到 `daemon` 的子包，服务端不再被客户端依赖拖进编译单元。
+3. **按生命周期拆服务。** `daemon` 内的采集、会话、终端、结果各自有独立的输入输出；
+   用窄接口注入 `store`、`session.Manager`、`Fleet`，再迁移为 `daemon/collector`、
+   `daemon/conversation` 等子包。
+4. **桌面视图按区域拆。** `app/desktop/internal/view` 已按 frame/sidebar/transcript/settings
+   分文件；下一步是把无状态渲染与 App 状态解耦，再考虑子包。
+
+每一步的前置条件：`go build ./...`、相关包测试、`go test ./internal/layers` 全绿。

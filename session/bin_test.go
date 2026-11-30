@@ -33,7 +33,7 @@ func TestRunStoresTheConfiguredBinary(t *testing.T) {
 
 	started, err := h.manager.Run(context.Background(), RunParams{
 		Engine: "claude",
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Turn:   TurnSpec{Prompt: "hello"},
 	})
 	if err != nil {

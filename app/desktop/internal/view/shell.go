@@ -40,7 +40,7 @@ func (sh *shellSession) detail() *model.Detail {
 			ID: sh.Key, Key: sh.Key, Started: sh.At,
 			Blocks: []*model.Block{{
 				Kind: model.BlockUser, Time: sh.At, Streaming: true,
-				Text:     engine.MessageWithImages(sh.Prompt, sh.Images),
+				Text:      engine.MessageWithImages(sh.Prompt, sh.Images),
 				SendState: "正在创建…",
 			}},
 		}},

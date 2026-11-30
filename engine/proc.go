@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 const (
@@ -73,7 +75,7 @@ func launch(req Request, sink Sink, args []string, stdin io.Reader) (*proc, erro
 		go func() {
 			defer close(p.exited)
 			for req.Adopt.Alive() {
-				time.Sleep(adoptedPoll)
+				time.Sleep(testwait.Period(adoptedPoll))
 			}
 		}()
 		return p, nil

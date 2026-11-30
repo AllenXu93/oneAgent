@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -25,17 +26,50 @@ func TestMain(m *testing.M) {
 		return
 	}
 	ServeWorkerIfRequested()
-	os.Exit(m.Run())
+	code := m.Run()
+	if shared.dir != "" {
+		_ = os.RemoveAll(shared.dir)
+	}
+	os.Exit(code)
+}
+
+// shared holds the fake CLIs every test runs. The OS checks a newly written
+// executable the first time it runs, which costs more than the turn itself; a path
+// that has already run starts at once, and all tests can share it since the scripts
+// read their inputs from the environment.
+var shared struct {
+	once sync.Once
+	dir  string
+	err  error
+}
+
+// sharedCLI writes a fake CLI once and returns its path. name must differ for
+// different content.
+func sharedCLI(name, script string) string {
+	shared.once.Do(func() {
+		shared.dir, shared.err = os.MkdirTemp("", "oabin")
+	})
+	if shared.err != nil {
+		panic(shared.err)
+	}
+	path := filepath.Join(shared.dir, name)
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		panic(err)
+	}
+	return path
 }
 
 // text returns a pointer for a setting change, which nil leaves alone.
 func text(value string) *string { return &value }
 
 type harness struct {
-	t           *testing.T
-	manager     *Manager
-	state, args string
-	fake        string
+	t                *testing.T
+	manager          *Manager
+	state, args, dir string
+	fake             string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -46,10 +80,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	h := &harness{t: t, state: filepath.Join(dir, "state"), args: filepath.Join(dir, "args"), fake: filepath.Join(dir, "claude")}
-	if err = os.WriteFile(h.fake, []byte(fakecli.Claude), 0700); err != nil {
-		t.Fatal(err)
-	}
+	h := &harness{t: t, state: filepath.Join(dir, "state"), args: filepath.Join(dir, "args"), dir: dir, fake: sharedCLI("claude", fakecli.Claude)}
 	t.Setenv("FAKE_ARGS", h.args)
 	if h.manager, err = NewManager(Options{StateDir: h.state}); err != nil {
 		t.Fatal(err)
@@ -62,7 +93,7 @@ func (h *harness) run(prompt string) Session {
 	started, err := h.manager.Run(context.Background(), RunParams{
 		Engine: "claude",
 		Bin:    h.fake,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Turn:   TurnSpec{Prompt: prompt},
 	})
 	if err != nil {
@@ -594,7 +625,7 @@ func TestImportOpensWithAnotherConversation(t *testing.T) {
 	next, err := h.manager.Run(context.Background(), RunParams{
 		Engine: "claude",
 		Bin:    h.fake,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Import: &ImportSpec{From: first.ID, Events: source.Events},
 		Turn:   TurnSpec{Prompt: "what was the word?"},
 	})
@@ -633,7 +664,7 @@ func TestImportOverTheLimitCopiesNothing(t *testing.T) {
 	started, err := h.manager.Run(context.Background(), RunParams{
 		Engine: "claude",
 		Bin:    h.fake,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Import: &ImportSpec{From: "old:session", Events: many},
 		Turn:   TurnSpec{Prompt: "go"},
 	})
@@ -663,10 +694,7 @@ func TestImportOverTheLimitCopiesNothing(t *testing.T) {
 // --fork-session would write the task into the original conversation.
 func TestFailedForkTurnForksAgain(t *testing.T) {
 	h := newHarness(t)
-	failing := filepath.Join(filepath.Dir(h.fake), "claude-failing")
-	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	failing := sharedCLI("claude-failing", "#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\nexit 1\n")
 	started, err := h.manager.Run(context.Background(), RunParams{
 		Engine: "claude",
 		Bin:    failing,
@@ -711,7 +739,7 @@ func TestForkAtTurnResolvesToTheRecordedMessage(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	source, err := h.manager.Run(ctx, RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake), Turn: TurnSpec{Prompt: "first"},
+		Engine: "claude", Bin: h.fake, CWD: h.dir, Turn: TurnSpec{Prompt: "first"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -736,7 +764,7 @@ func TestForkAtTurnResolvesToTheRecordedMessage(t *testing.T) {
 	}
 
 	fork, err := h.manager.Run(ctx, RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Engine: "claude", Bin: h.fake, CWD: h.dir,
 		Resume: source.NativeID, Fork: true, ForkAt: "1", Turn: TurnSpec{Prompt: "again"},
 	})
 	if err != nil {
@@ -768,7 +796,7 @@ func TestForkAtPassesAMessageIDAndRefusesAMissingTurn(t *testing.T) {
 
 	const messageID = "3f2a9c1e-0b7d-4c55-9a1e-8d2f4b6c0a11"
 	fork, err := h.manager.Run(ctx, RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Engine: "claude", Bin: h.fake, CWD: h.dir,
 		Resume: source.NativeID, Fork: true, ForkAt: messageID, Turn: TurnSpec{Prompt: "again"},
 	})
 	if err != nil {
@@ -784,14 +812,14 @@ func TestForkAtPassesAMessageIDAndRefusesAMissingTurn(t *testing.T) {
 	}
 
 	if _, err := h.manager.Run(ctx, RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Engine: "claude", Bin: h.fake, CWD: h.dir,
 		Resume: source.NativeID, Fork: true, ForkAt: "turn:9", Turn: TurnSpec{Prompt: "again"},
 	}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("fork at a missing turn: %v", err)
 	}
 	// Choosing a point without the fork it belongs to is refused rather than ignored.
 	if _, err := h.manager.Run(ctx, RunParams{
-		Engine: "claude", Bin: h.fake, CWD: filepath.Dir(h.fake),
+		Engine: "claude", Bin: h.fake, CWD: h.dir,
 		Resume: source.NativeID, ForkAt: messageID, Turn: TurnSpec{Prompt: "again"},
 	}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("fork point without --fork: %v", err)
@@ -806,7 +834,7 @@ func TestResumeRefusedBehindAFinishedSession(t *testing.T) {
 		return RunParams{
 			Engine: "claude",
 			Bin:    h.fake,
-			CWD:    filepath.Dir(h.fake),
+			CWD:    h.dir,
 			Resume: "native-1",
 			Turn:   TurnSpec{Prompt: prompt},
 		}
@@ -842,10 +870,7 @@ func TestResumeRefusedBehindAFinishedSession(t *testing.T) {
 func TestForkRetryRunsWhileTheSourceIsBusy(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	failing := filepath.Join(filepath.Dir(h.fake), "claude-failing")
-	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	failing := sharedCLI("claude-failing", "#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\nexit 1\n")
 	fork, err := h.manager.Run(ctx, RunParams{
 		Engine: "claude",
 		Bin:    failing,
@@ -861,7 +886,7 @@ func TestForkRetryRunsWhileTheSourceIsBusy(t *testing.T) {
 	running, err := h.manager.Run(ctx, RunParams{
 		Engine: "claude",
 		Bin:    h.fake,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Resume: "native-1",
 		Turn:   TurnSpec{Prompt: "hang"},
 	})
@@ -884,7 +909,7 @@ func TestQueuedForkTurnBranchesWhileTheSourceIsBusy(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	marker := filepath.Join(filepath.Dir(h.args), "started")
-	half := filepath.Join(filepath.Dir(h.fake), "claude-half")
+	half := filepath.Join(h.dir, "claude-half")
 	script := "#!/bin/sh\necho \"$@\" >> \"$FAKE_ARGS\"\n" +
 		"if [ -f \"" + marker + "\" ]; then exec sleep 60; fi\n" +
 		"touch \"" + marker + "\"\nexit 1\n"
@@ -921,7 +946,7 @@ func TestQueuedForkTurnBranchesWhileTheSourceIsBusy(t *testing.T) {
 	running, err := h.manager.Run(ctx, RunParams{
 		Engine: "claude",
 		Bin:    h.fake,
-		CWD:    filepath.Dir(h.fake),
+		CWD:    h.dir,
 		Resume: "native-1",
 		Turn:   TurnSpec{Prompt: "hang"},
 	})

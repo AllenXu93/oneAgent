@@ -516,6 +516,11 @@ func TestRemoteCommands(t *testing.T) {
 		if out, err = dispatch(store.Command{Kind: "archive", Archived: true}); err == nil {
 			t.Fatalf("archive without a session accepted: %s", out)
 		}
+		// A turn that is still running is what stop cancels. The fake CLI's "hang"
+		// prompt waits until it is signalled, so the stop cannot race the turn's end.
+		if out, err = dispatch(store.Command{Kind: "send", ID: started.ID, Text: "hang"}); err != nil {
+			t.Fatalf("send hang: %s %v", out, err)
+		}
 		if out, err = dispatch(store.Command{Kind: "stop", ID: started.ID}); err != nil || !strings.Contains(out, session.StatusCancelled) {
 			t.Fatalf("stop: %s %v", out, err)
 		}

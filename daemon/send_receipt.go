@@ -13,11 +13,6 @@ import (
 	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
-type FleetSendReceipt struct {
-	Key       string `json:"key"`
-	RequestID string `json:"request_id"`
-}
-
 type sendReceiptBackend interface {
 	SendReceipt(context.Context, store.Ref, string) (store.SendReceipt, error)
 }

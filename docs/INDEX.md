@@ -1,5 +1,12 @@
 # oneAgent 文档索引
 
+## 工程与模块
+
+- [架构与模块规范](architecture.md)：分层、包职责、接口与类型归属、体积红线、测试规范
+- [模块指引](modules/README.md)：[engine](modules/engine.md)、[session](modules/session.md)、
+  [daemon](modules/daemon.md)、[store](modules/store.md)、[入口与能力包](modules/cli.md)、
+  [桌面](modules/desktop.md)
+
 ## 会话架构设计
 
 | 主题 | 文档 |

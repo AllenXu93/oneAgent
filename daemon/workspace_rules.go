@@ -60,11 +60,6 @@ func readWorkspaceAgents(state, id string) (string, error) {
 	return "", errors.New("workspace is not registered on this machine")
 }
 
-type WorkspaceRulesAction struct {
-	ID   string                         `json:"id"`
-	Save *handoff.WorkspaceRulesVersion `json:"save,omitempty"`
-}
-
 func (f *Fleet) WorkspaceRules(ctx context.Context, action WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error) {
 	client, ok := f.remoteClient().(*gatewayclient.Client)
 	if !ok {

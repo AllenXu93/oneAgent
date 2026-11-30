@@ -85,7 +85,7 @@
 1. **同任务组会话 ID 未自动注入**：给组内 AGY 发送“看 GPT 最新建议”时，AGY 不知道对应 Codex 会话的 ID，无法定位原文
 2. **共享 `AGENTS.md` 同机重复注入**：打开「设置 → 工作空间 → 规则」后，网关会把本机仓库根目录的 `AGENTS.md`（例如 19.5 KB）整份存为共享规则。同机启动 Codex 或 AGY 时，CLI 本身会读取仓库根目录 `AGENTS.md`，oneAgent 又把同一份文本通过 `developerInstructions`（Codex）或 `--add-dir <turnDir>/workspace-rules`（AGY）再注入一次，导致同内容双份占用上下文
 3. **规则固化且离线阻断**：
-   - 规则只在会话首次创建时读取并固化到 `SessionSettings.WorkspaceRules`（[session/manager.go](../session/manager.go#L406-L422)），既有会话续聊不会同步新规则
+   - 规则只在会话首次创建时读取并固化到 `SessionSettings.WorkspaceRules`（[session/manager.go](../session/run.go#L239-L255)），既有会话续聊不会同步新规则
    - 网关未监听或超时会导致 `Manager.Run` 直接返回错误，阻断本地新建会话
 
 ### 3.2 分层注入模型
@@ -109,7 +109,7 @@ type Request struct {
    - 对原生会自动读取目录 `AGENTS.md` 的 CLI（Codex、AGY），检查当前 `CWD` 对应仓库/工作区根目录的本地 `AGENTS.md`：若本地文件存在且规范化空白后的 SHA-256 与 `Shared` 一致，跳过注入 `Shared`，只注入 `CLI[engine]` 补充
    - 对跨机（远端本地无此文件或内容不一致）以及原生不读 `AGENTS.md` 的 CLI（如 Claude Code），完整注入 `Shared + CLI[engine]`
 2. **每轮刷新**：
-   - 除会话首次创建外，[session/worker.go](../session/worker.go#L403) 在每轮 `runTurn` 开始前通过可选回调获取该工作空间的最新规则，不再终身冻结在首次创建时的空值或旧版本
+   - 除会话首次创建外，[session/worker.go](../session/worker_run.go#L99) 在每轮 `runTurn` 开始前通过可选回调获取该工作空间的最新规则，不再终身冻结在首次创建时的空值或旧版本
 3. **本地缓存与离线降级**：
    - `daemon` 每次成功从网关拉取规则后写入本机 `store/local` 缓存表（按 `workspace_group_id` 与 `revision` 键存）
    - 创建会话或开新一轮时若网关不可达，回退到本机缓存规则（无缓存则按空处理），并写入一条 `TypeNotice` 说明“网关离线，使用本地缓存工作区规则”，绝不阻断本地启动
@@ -169,7 +169,7 @@ hint: 当用户提到其他 Agent 的分析或建议时，可用 `oneagent sessi
 
 ### 4.2 并行修改代码时的 Worktree 隔离
 
-- **修正目录路径键**：[workspace/workspace.go](../workspace/workspace.go#L493) 当前用 `filepath.Join(root, w.Name, name)` 建 worktree；重命名工作空间后，已有 worktree 目录名会与新 `w.Name` 失配。改为按 `filepath.Join(root, shortHash(w.ID), name)` 创建，查找复用时兼容检查旧 `w.Name` 路径
+- **修正目录路径键**：[workspace/workspace.go](../workspace/worktree.go#L28) 当前用 `filepath.Join(root, w.Name, name)` 建 worktree；重命名工作空间后，已有 worktree 目录名会与新 `w.Name` 失配。改为按 `filepath.Join(root, shortHash(w.ID), name)` 创建，查找复用时兼容检查旧 `w.Name` 路径
 - **全链路透传 `Worktree` 参数**：`source.NewSessionRequest`、`daemon.FleetNewSession`、`handoff.Request`、`store.Command` 补齐 `Worktree string`；桌面「新建对话」和「新建关联会话」在目标目录是 Git 仓库时提供 Worktree 开关
 - **安全清理**：提供 `workspace.ListWorktrees` 与 `RemoveWorktree`（先查 `git status --porcelain`，有未提交改动默认拒绝并提示，无脏改动时可随归档或手动清理）
 

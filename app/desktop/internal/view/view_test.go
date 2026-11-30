@@ -22,25 +22,25 @@ import (
 // fakeSource stands in for the session stores. It keeps the same shape as the
 // real source: a list, per-session events, and a send that appends a turn.
 type fakeSource struct {
-	defaults      map[string]source.AgentDefaults
-	mu            sync.Mutex
-	rows          []model.Session
-	events        map[string][]engine.Event
-	steers        int
-	cancels       []string
-	archived      []string
-	newReqs       []source.NewSessionRequest
-	newErr        error
-	forks         []forkCall
-	compacts      []string
-	compactNotes  []string
-	quotaCalls    []quotaCall
-	quotaReady    <-chan struct{}
-	followed      []string
-	attachKey     string
-	theme         string
-	groups        []source.WorkspaceGroup
-	mergedIDs     []string
+	defaults       map[string]source.AgentDefaults
+	mu             sync.Mutex
+	rows           []model.Session
+	events         map[string][]engine.Event
+	steers         int
+	cancels        []string
+	archived       []string
+	newReqs        []source.NewSessionRequest
+	newErr         error
+	forks          []forkCall
+	compacts       []string
+	compactNotes   []string
+	quotaCalls     []quotaCall
+	quotaReady     <-chan struct{}
+	followed       []string
+	attachKey      string
+	theme          string
+	groups         []source.WorkspaceGroup
+	mergedIDs      []string
 	notifications  *bool
 	usageRows      []model.UsageRow
 	listCalls      int

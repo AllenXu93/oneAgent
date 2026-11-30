@@ -10,13 +10,6 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-type FleetActionReply struct {
-	Key      string             `json:"key"`
-	TurnID   string             `json:"turn_id"`
-	ActionID string             `json:"action_id"`
-	Answer   engine.ActionReply `json:"answer"`
-}
-
 func (f *Fleet) ReplyAction(ctx context.Context, p FleetActionReply) error {
 	if err := engine.ValidateActionAnswer(p.ActionID, p.TurnID, p.Answer); err != nil {
 		return err

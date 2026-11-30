@@ -67,7 +67,7 @@
 
 ### 现有代码和参考实现
 
-- oneAgent 已有会话的工作目录、稳定轮次 ID、workspace/worktree 和桌面文件引用面板。文件面板从消息提取文件引用，远程文件目前提示路径所在机器。逐轮 Git 检查点、文件清单和补丁查询仍需新增。 [运行入口](../session/worker.go#L395) · [worktree](../workspace/workspace.go#L384) · [桌面文件面板](../app/desktop/internal/view/files.go#L214)
+- oneAgent 已有会话的工作目录、稳定轮次 ID、workspace/worktree 和桌面文件引用面板。文件面板从消息提取文件引用，远程文件目前提示路径所在机器。逐轮 Git 检查点、文件清单和补丁查询仍需新增。 [运行入口](../session/worker_run.go#L99) · [worktree](../workspace/worktree.go#L32) · [桌面文件面板](../app/desktop/internal/view/files.go#L214)
 - T3 Code 用隐藏 Git refs 保存检查点，Agent 回复完成和检查点可用分别更新。手机选中轮次才请求差异，归属环境的 T3 Server 比较 ref 并返回有大小上限的补丁。已加载的轮次 diff 可在断线时从内存读取。 [检查点](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/docs/internals/overview.md#turn-completion-and-checkpoints) · [手机请求](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/apps/mobile/src/features/review/useReviewSections.ts#L97-L125) · [服务端查询](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/apps/server/src/checkpointing/CheckpointDiffQuery.ts#L205-L264) · [手机内存](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/apps/mobile/src/state/reviewTurnDiffs.ts#L5-L37)
 
 ### 检查点和差异归属

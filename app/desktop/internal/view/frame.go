@@ -1,0 +1,182 @@
+package view
+
+import (
+	"github.com/egoist/mygo/ui"
+)
+
+// View builds the window.
+func (a *App) View(c *ui.Context) {
+	// The window's own palette, applied on every frame so a change of the
+	// appearance or the chosen skin shows at once. Prose gets the theme one
+	// size up.
+	t := themeFor(a.theme, c.Theme())
+	c.SetTheme(t)
+	// Menus are the window's own, not the desktop's: every select and context
+	// menu carries the same type, spacing and hover as the rest of the app.
+	c.SetMenuPresentation(ui.PopoverMenus)
+	a.md.Theme = markdownTheme(t)
+	width, _ := c.Size()
+	// The split's own floor is a sliver; keep the nav wide enough for its
+	// tabs here, so dragging the divider cannot squeeze them onto two lines.
+	if a.sidebarWidth < sidebarWidthMin {
+		a.sidebarWidth = sidebarWidthMin
+	}
+	narrowFiles := a.filePane != nil && width-a.sidebarWidth < 680
+	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles)
+	main := func() {
+		ui.Column(c).Fill().Background(t.Background).Children(func() {
+			if sidebarHidden {
+				sidebarTitleBar(c, false, func() {
+					a.sidebarCollapsed = false
+					if narrowFiles {
+						a.filePane = nil
+					}
+				})
+			} else {
+				dragBand(c)
+			}
+			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
+		})
+	}
+	if sidebarHidden {
+		main()
+	} else {
+		ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, main).SplitReset(sidebarWidthMin).Fill()
+	}
+	a.completionCard(c)
+	a.resultPreviewView(c)
+}
+
+// dragBand is the window's title bar area. The window hides its own bar and
+// floats the controls over the sidebar, so every pane starts with a strip of
+// its own that moves the window.
+func dragBand(c *ui.Context) {
+	if bar := c.TitleBar(); bar.Height > 0 {
+		ui.Row(c).FillWidth().Height(bar.Height).DragWindow()
+	}
+}
+
+func sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
+	bar := c.TitleBar()
+	t := c.Theme()
+	label := "展开侧边栏"
+	if expanded {
+		label = "收起侧边栏"
+	}
+	ui.Row(c).FillWidth().Height(max(34, bar.Height)).Padding(0, 0, 0, bar.Left+8).
+		AlignItems(ui.Center).DragWindow().Children(func() {
+		btn := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Tooltip(label).Size(28, 26).
+			Radius(7).Background(tint(t.TextMuted, 0.08))
+		if btn.Hovered() {
+			btn.Background(t.SurfaceHover)
+		}
+		btn.Children(func() {
+			ui.Icon(c, sidebarMark).Size(17, 17).TextColor(t.TextMuted)
+		})
+		if btn.Clicked() {
+			toggle()
+		}
+	})
+}
+
+func (a *App) sessionPanes(c *ui.Context) {
+	dir := ""
+	if a.settings == nil && a.newChat == nil && a.detail != nil && !a.detail.Session.Remote {
+		dir = a.detail.Session.CWD
+	}
+	a.syncComposerGit(dir)
+	p := a.filePane
+	if p == nil || a.settings != nil {
+		a.syncFileWatch(nil)
+		a.main(c)
+		return
+	}
+	if p.scope != a.fileScope() {
+		p = a.showFiles(workspaceFiles)
+	}
+	ui.SplitPercent(c, &a.fileSplit, func() {
+		a.main(c)
+	}, func() {
+		a.filePanelView(c, p)
+	}).SplitReset(44).Fill()
+	a.syncFileWatch(a.filePane)
+}
+
+func (a *App) main(c *ui.Context) {
+	a.syncConversationFeed()
+	a.syncTurnResults()
+	t := c.Theme()
+	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		if a.settings != nil {
+			a.settingsView(c)
+			return
+		}
+		if a.newChat != nil {
+			a.newChatView(c)
+			return
+		}
+		if a.detail == nil {
+			if a.reviews.overview.NativeID != "" {
+				a.reviewOverview(c)
+				return
+			}
+			ui.Column(c).Fill().Center().Gap(12).Padding(36).Children(func() {
+				switch {
+				case a.detailLoading:
+					ui.Text(c, "正在读取 session…").FontSize(12).TextColor(t.TextMuted)
+				case a.detailErr != "":
+					ui.Text(c, "打不开这个 session").FontSize(16).Bold().TextColor(t.Danger)
+					ui.Text(c, a.detailErr).FontSize(12).TextColor(t.TextMuted).TextAlign(ui.Center)
+					if ui.PrimaryButton(c, "重试").Clicked() {
+						a.openSessionRoute(a.selected)
+					}
+				case len(a.sessions) == 0:
+					a.mark(c)
+					ui.Text(c, "oneAgent").FontSize(22).Bold()
+					ui.Text(c, "还没有收集到 session").TextColor(t.TextMuted)
+					if a.listErr != "" {
+						ui.Text(c, a.listErr).FontSize(11).TextColor(t.Danger).TextAlign(ui.Center)
+					}
+					ui.Text(c, a.status).FontSize(11).TextColor(t.TextMuted)
+				default:
+					a.mark(c)
+					ui.Text(c, "oneAgent").FontSize(22).Bold()
+					ui.Text(c, "从左侧选择一个 session").TextColor(t.TextMuted)
+					ui.Text(c, "目录、工作空间与活跃对话三种视图；打开后才计算价格").FontSize(11).TextColor(t.TextMuted)
+				}
+			})
+			return
+		}
+		a.configureMarkdown()
+		if a.reviews.overview.NativeID != "" {
+			a.reviewOverviewHeader(c)
+		} else {
+			a.header(c)
+		}
+		ui.Divider(c)
+		a.sessionActions(c)
+		ui.Divider(c)
+		if a.reviews.overview.NativeID != "" {
+			a.reviewOverview(c)
+		} else {
+			a.conversationWithResults(c)
+		}
+		if !completionOnly(a.detail.Session) {
+			a.composer(c)
+		}
+		a.terminalPanel(c)
+	})
+}
+
+// setListErr shows a short line in the sidebar and keeps the daemon's raw
+// error for the tooltip, where it helps without crowding the window.
+func (a *App) setListErr(text, detail string) {
+	a.listErr, a.listErrDetail = text, detail
+}
+
+func (a *App) listErrTip() string {
+	if a.listErrDetail != "" {
+		return a.listErrDetail
+	}
+	return a.listErr
+}

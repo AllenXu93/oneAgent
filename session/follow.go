@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 const (
@@ -148,7 +149,7 @@ func (m *Manager) tailTranscript(ctx context.Context, cancel context.CancelFunc,
 	first := true
 	over := false
 	lastInspect := time.Now()
-	timer := time.NewTicker(followPoll)
+	timer := time.NewTicker(testwait.Period(followPoll))
 	defer timer.Stop()
 	wake, stopWatch := watchSessionDir(filepath.Dir(path))
 	defer stopWatch()
