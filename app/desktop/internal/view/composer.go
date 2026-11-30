@@ -42,8 +42,8 @@ func (a *App) composer(c *ui.Context) {
 	inflight := a.inflight[s.Key]
 
 	pad := a.conversationSidePadding()
-	narrow := false
-	if a.filePane != nil {
+	narrow := a.resultReviewOpen()
+	if a.filePane != nil && !narrow {
 		width, _ := c.Size()
 		if width-a.sidebarWidth >= 680 {
 			width -= a.sidebarWidth

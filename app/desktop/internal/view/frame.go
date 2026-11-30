@@ -22,10 +22,11 @@ func (a *App) View(c *ui.Context) {
 		a.sidebarWidth = sidebarWidthMin
 	}
 	narrowFiles := a.filePane != nil && width-a.sidebarWidth < 680
-	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles)
+	reviewOpen := a.resultReviewOpen()
+	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles || reviewOpen)
 	main := func() {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
-			if sidebarHidden {
+			if sidebarHidden && !reviewOpen {
 				sidebarTitleBar(c, false, func() {
 					a.sidebarCollapsed = false
 					if narrowFiles {
@@ -86,7 +87,7 @@ func (a *App) sessionPanes(c *ui.Context) {
 	}
 	a.syncComposerGit(dir)
 	p := a.filePane
-	if p == nil || a.settings != nil {
+	if p == nil || a.settings != nil || a.resultReviewOpen() {
 		a.syncFileWatch(nil)
 		a.main(c)
 		return
@@ -148,6 +149,10 @@ func (a *App) main(c *ui.Context) {
 			return
 		}
 		a.configureMarkdown()
+		if a.resultReviewOpen() {
+			a.resultReviewWorkspace(c, a.results.panel)
+			return
+		}
 		if a.reviews.overview.NativeID != "" {
 			a.reviewOverviewHeader(c)
 		} else {

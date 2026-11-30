@@ -216,7 +216,7 @@ func firstTurnID(d *model.Detail) string {
 const conversationWidth = 900
 
 func (a *App) conversationSidePadding() float32 {
-	if a.filePane != nil {
+	if a.filePane != nil || a.resultReviewOpen() {
 		return 12
 	}
 	return 44
