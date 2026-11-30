@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/session"
 )
 
@@ -74,7 +75,7 @@ func TestJournalWatchPublishesBusNotice(t *testing.T) {
 
 	select {
 	case <-wake:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Budget(2 * time.Second)):
 		t.Fatal("the journal append did not publish")
 	}
 	changes := bus.ChangesSince(cursor)
@@ -101,7 +102,7 @@ func TestJournalWatchPublishesListForNewSessionDir(t *testing.T) {
 
 	select {
 	case <-wake:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Budget(2 * time.Second)):
 		t.Fatal("a new session directory did not mark the list")
 	}
 	changes := bus.ChangesSince(cursor)

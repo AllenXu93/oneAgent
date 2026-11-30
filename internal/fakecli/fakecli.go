@@ -5,8 +5,10 @@ package fakecli
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -134,6 +136,30 @@ func Codex() {
 		}
 	}
 	logCall("app-server started")
+	// A killed worker leaves the server reading a FIFO that no one closes, so it
+	// would outlive the run as an orphan. Tests remove their temporary
+	// directory when they end; leaving with it keeps that from happening. A
+	// straggling client can create the directory again before this check runs,
+	// so the call log, which only the test's cleanup removes, is watched too.
+	if args := os.Getenv("FAKE_ARGS"); args != "" {
+		dir := filepath.Dir(args)
+		start, statErr := os.Stat(dir)
+		argsStart, argsErr := os.Stat(args)
+		go func() {
+			for {
+				time.Sleep(250 * time.Millisecond)
+				now, err := os.Stat(dir)
+				if errors.Is(err, os.ErrNotExist) ||
+					statErr == nil && err == nil && !os.SameFile(start, now) {
+					os.Exit(0)
+				}
+				if nowArgs, err := os.Stat(args); errors.Is(err, os.ErrNotExist) ||
+					argsErr == nil && err == nil && !os.SameFile(argsStart, nowArgs) {
+					os.Exit(0)
+				}
+			}
+		}()
+	}
 	if dump := os.Getenv("FAKE_ENV_DUMP"); dump != "" {
 		if f, err := os.OpenFile(dump, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
 			for _, entry := range os.Environ() {
