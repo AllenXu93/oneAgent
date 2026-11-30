@@ -32,7 +32,7 @@ const (
 	ReasonPartialCoverage = "partial_coverage"
 	ReasonCommitFallback  = "commit_fallback"
 
-	checkpointTime = 8 * time.Second
+	checkpointTime = 15 * time.Second
 	queryTime      = 3 * time.Second
 	maxPatch       = 128 << 10
 	maxList        = 100
@@ -103,7 +103,7 @@ type point struct {
 	HeadLog  string
 	Head     string
 	Branch   string
-	Bytes    int64
+	Bytes    int64 // Bytes written as blobs for this checkpoint.
 	Skipped  []string
 	Partial  bool
 	Unstable bool
