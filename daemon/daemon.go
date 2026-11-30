@@ -136,7 +136,11 @@ func Run(ctx context.Context, opts Options) error {
 		fleetService.notifyInventoryChange(before, after)
 		return nil
 	}
-	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect)
+	// A socket request may stop the daemon, so the lifetime of its loops is its
+	// own context, not only the caller's.
+	ctx, shutdown := context.WithCancel(ctx)
+	defer shutdown()
+	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect, shutdown)
 	if err != nil {
 		return err
 	}
