@@ -61,6 +61,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		return false
 	}
 	key := a.selected
+	draftKey := a.composerDraftKey()
 	// Another request is still on its way to the source. A running turn is
 	// not a reason to wait: the message is queued, and the composer can steer
 	// it into the current turn.
@@ -140,8 +141,9 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 			a.annotations = annotationPanel{}
 		}
 		a.attachments = nil
-		delete(a.attachmentDrafts, key)
-		delete(a.quoteDrafts, key)
+		delete(a.drafts, draftKey)
+		delete(a.attachmentDrafts, draftKey)
+		delete(a.quoteDrafts, draftKey)
 	}
 	// What is on screen now cannot be this message, so it is not its echo.
 	before := a.seenMessages(key)
@@ -193,15 +195,15 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				if startWatch {
 					delete(a.sending, key)
 				}
-				if a.selected != key {
+				if a.composerDraftKey() != draftKey {
 					if annotation != nil {
 						return
 					}
-					if a.drafts[key] == "" {
-						a.drafts[key] = text
+					if a.drafts[draftKey] == "" {
+						a.drafts[draftKey] = text
 					}
-					a.quoteDrafts[key] = appendQuotes(quotes, a.quoteDrafts[key]...)
-					a.attachmentDrafts[key] = append(attachments, a.attachmentDrafts[key]...)
+					a.quoteDrafts[draftKey] = appendQuotes(quotes, a.quoteDrafts[draftKey]...)
+					a.attachmentDrafts[draftKey] = append(attachments, a.attachmentDrafts[draftKey]...)
 					return
 				}
 				a.sendErr = "发送失败：" + err.Error()
@@ -227,11 +229,11 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 
 		if annotation != nil {
 			a.onMain(func() {
-				if a.selected == key {
+				if a.composerDraftKey() == draftKey {
 					a.removeQuote(annotation.Source)
-				} else if saved := a.quoteDrafts[key]; len(saved) > 0 {
+				} else if saved := a.quoteDrafts[draftKey]; len(saved) > 0 {
 					if i := quoteIndex(saved, annotation.Source); i >= 0 {
-						a.quoteDrafts[key] = slices.Delete(saved, i, i+1)
+						a.quoteDrafts[draftKey] = slices.Delete(saved, i, i+1)
 					}
 				}
 			})
@@ -262,17 +264,24 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 					a.echo[result.Key] = e
 				}
 				a.sending[result.Key] = true
-				if annotation != nil && a.selected != key {
+				if saved := a.drafts[key]; saved != "" && a.drafts[result.Key] == "" {
+					a.drafts[result.Key] = saved
+				}
+				a.quoteDrafts[result.Key] = appendQuotes(a.quoteDrafts[result.Key], a.quoteDrafts[key]...)
+				a.attachmentDrafts[result.Key] = append(a.attachmentDrafts[result.Key], a.attachmentDrafts[key]...)
+				delete(a.drafts, key)
+				delete(a.quoteDrafts, key)
+				delete(a.attachmentDrafts, key)
+				if a.reviews.draftOwner == key {
+					a.reviews.draftOwner = result.Key
+				}
+				if a.selected != key {
 					return
 				}
-				delete(a.drafts, key)
 				a.selected = result.Key
 				a.setSelected(result.Key)
-				if annotation == nil {
-					a.draft = a.drafts[result.Key]
-				} else {
-					delete(a.quoteDrafts, key)
-					delete(a.attachmentDrafts, key)
+				if a.reviews.draftOwner == result.Key {
+					a.reviews.draftOwner = ""
 				}
 				if strings.TrimSpace(a.draft) != "" {
 					a.markEditing(result.Key)
