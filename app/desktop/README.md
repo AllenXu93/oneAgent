@@ -1,8 +1,8 @@
 # oneAgent desktop
 
 oneAgent 的本地桌面客户端，用 [mygo](https://github.com/egoist/mygo) 原生 UI
-构建：单二进制、不依赖 Node/Bun、不需要 WebView。设计与取舍见
-[`docs/client.md`](../../docs/client.md)。
+构建：单二进制、不依赖 Node/Bun、不需要 WebView。
+[桌面客户端设计](../../docs/client.md) · [桌面布局与交互约束](../../docs/client.md#桌面布局与交互约束)
 
 读取的是真实数据：本机的托管 session、本机 collector 采集的 session，以及其他
 机器的 session。窗口只和本机 daemon 的 unix socket 交互，不直接打开 SQLite 或
