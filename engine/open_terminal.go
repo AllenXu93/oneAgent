@@ -34,7 +34,13 @@ func OpenInTerminal(cwd, bin string, args []string) error {
 		}
 		cmd := exec.Command(candidate[0], candidate[1:]...)
 		cmd.Env = AgentEnv()
-		return cmd.Start()
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		// The terminal emulator may outlive this call; wait so it is reaped
+		// instead of staying a zombie in the host.
+		go func() { _ = cmd.Wait() }()
+		return nil
 	}
 	return errors.New("no terminal program found; run attach inside a terminal")
 }
