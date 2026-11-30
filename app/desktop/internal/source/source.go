@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -89,7 +89,7 @@ type Source interface {
 	Workspaces(ctx context.Context) ([]Workspace, error)
 	// CreateWorkspace registers path as a named workspace.
 	CreateWorkspace(ctx context.Context, name, path string) error
-	SaveWorkspaceDirectories(ctx context.Context, req daemon.FleetWorkspaceDirectories) error
+	SaveWorkspaceDirectories(ctx context.Context, req daemonapi.FleetWorkspaceDirectories) error
 	// RenameWorkspace changes a workspace's name.
 	RenameWorkspace(ctx context.Context, oldName, newName string) error
 	// RemoveWorkspace unregisters a workspace; its sessions stay.
@@ -163,11 +163,11 @@ type WorkspaceGroup = store.WorkspaceGroup
 
 // RemoteSettings is the daemon's gateway client configuration. The token is
 // reported as set or not, never as a value.
-type RemoteSettings = daemon.RemoteSettings
+type RemoteSettings = daemonapi.RemoteSettings
 
 // RemoteSettingsChange is the settings page's save. An empty Token keeps the
 // stored one.
-type RemoteSettingsChange = daemon.RemoteSettingsChange
+type RemoteSettingsChange = daemonapi.RemoteSettingsChange
 
 // RemoteConfigurer is the part of a source that can read and change the
 // daemon's remote mode. It is optional so a source with no daemon behind it
@@ -307,7 +307,7 @@ func (f failed) Workspaces(context.Context) ([]Workspace, error) {
 	return nil, f.err
 }
 func (f failed) CreateWorkspace(context.Context, string, string) error { return f.err }
-func (f failed) SaveWorkspaceDirectories(context.Context, daemon.FleetWorkspaceDirectories) error {
+func (f failed) SaveWorkspaceDirectories(context.Context, daemonapi.FleetWorkspaceDirectories) error {
 	return f.err
 }
 func (f failed) RenameWorkspace(context.Context, string, string) error { return f.err }

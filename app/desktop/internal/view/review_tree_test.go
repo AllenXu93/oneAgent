@@ -10,7 +10,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	appsource "github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
@@ -162,30 +162,30 @@ func TestHandoffOverviewRendersSessionTurns(t *testing.T) {
 
 type fakeReviewSource struct {
 	*fakeSource
-	actions  chan daemon.ReviewAction
+	actions  chan daemonapi.ReviewAction
 	scanErr  error
 	startErr error
 }
 
-func (f *fakeReviewSource) Review(_ context.Context, p daemon.ReviewAction) (daemon.ReviewResult, error) {
+func (f *fakeReviewSource) Review(_ context.Context, p daemonapi.ReviewAction) (daemonapi.ReviewResult, error) {
 	if f.actions != nil && p.Action != "watch" {
 		f.actions <- p
 	}
 	switch p.Action {
 	case "scan":
 		if f.scanErr != nil {
-			return daemon.ReviewResult{}, f.scanErr
+			return daemonapi.ReviewResult{}, f.scanErr
 		}
-		return daemon.ReviewResult{Scope: &handoff.ReviewScope{
+		return daemonapi.ReviewResult{Scope: &handoff.ReviewScope{
 			Group:   "ws-k8s",
 			Targets: []store.WorkspaceRef{{Machine: "mac", Key: "ws-k8s", Name: "k8s-manager"}},
 		}}, nil
 	case "publish":
-		return daemon.ReviewResult{Record: &handoff.Record{ID: "rec-linked-1"}}, nil
+		return daemonapi.ReviewResult{Record: &handoff.Record{ID: "rec-linked-1"}}, nil
 	case "start":
-		return daemon.ReviewResult{}, f.startErr
+		return daemonapi.ReviewResult{}, f.startErr
 	default:
-		return daemon.ReviewResult{}, nil
+		return daemonapi.ReviewResult{}, nil
 	}
 }
 
@@ -201,7 +201,7 @@ func TestComposerReusesTaskRecipientAndPreservesDrafts(t *testing.T) {
 		Title: "另一任务", WorkspaceID: "app", CWD: "/repo/app", Updated: now.Add(time.Minute)}
 	base := newFakeSource(t)
 	base.rows = []model.Session{origin, first, second, unrelated}
-	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 4)}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 4)}
 	app := New(src)
 	root := reviewRef(origin, origin.NativeID)
 	for _, s := range []model.Session{first, second} {
@@ -254,7 +254,7 @@ func TestComposerReusesTaskRecipientAndPreservesDrafts(t *testing.T) {
 
 func TestComposerCreatesLinkedSessionOnlyOnSend(t *testing.T) {
 	base := newFakeSource(t)
-	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 8), startErr: errors.New("gateway disconnected")}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 8), startErr: errors.New("gateway disconnected")}
 	app := New(src)
 	app.draft = "独立审查重试逻辑"
 	view := ui.NewTester(app.View, 1400, 900)
@@ -268,7 +268,7 @@ func TestComposerCreatesLinkedSessionOnlyOnSend(t *testing.T) {
 			view.Frame()
 		}
 	}
-	next := func(kind string) daemon.ReviewAction {
+	next := func(kind string) daemonapi.ReviewAction {
 		t.Helper()
 		select {
 		case action := <-src.actions:
@@ -278,7 +278,7 @@ func TestComposerCreatesLinkedSessionOnlyOnSend(t *testing.T) {
 			return action
 		default:
 			t.Fatalf("missing %s action", kind)
-			return daemon.ReviewAction{}
+			return daemonapi.ReviewAction{}
 		}
 	}
 	click("CLI · Claude", "＋ 新建 Claude 关联会话")
@@ -359,7 +359,7 @@ func TestHandoffOverviewFixedHeaderAndLinkedCreate(t *testing.T) {
 	base.events[child.Key] = []engine.Event{
 		{Time: now, TurnID: "turn-1", Type: engine.TypeUser, Text: "审查回滚逻辑"},
 	}
-	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 8)}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 8)}
 	app := New(src)
 	app.openSession(child.Key)
 	ref := reviewRef(origin, origin.NativeID)
@@ -444,7 +444,7 @@ func TestLinkedCreateReusesTaskGroupWorktreeBranch(t *testing.T) {
 	}
 	base := newFakeSource(t)
 	base.rows = []model.Session{origin, child}
-	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 4)}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 4)}
 	app := New(src)
 	ref := reviewRef(origin, origin.NativeID)
 	app.reviews.tasks = []handoff.Task{{

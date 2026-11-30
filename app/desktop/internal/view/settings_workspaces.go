@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -391,7 +391,7 @@ func (a *App) saveWorkspaceDirectories(s *settingsState, create bool) {
 	a.watching.Add(1)
 	go func() {
 		defer a.watching.Done()
-		err := a.src.SaveWorkspaceDirectories(context.Background(), daemon.FleetWorkspaceDirectories{
+		err := a.src.SaveWorkspaceDirectories(context.Background(), daemonapi.FleetWorkspaceDirectories{
 			Name: name, Paths: paths, Create: create,
 		})
 		a.onMain(func() {

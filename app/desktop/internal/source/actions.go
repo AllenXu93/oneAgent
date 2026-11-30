@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 )
 
-func (s *Sessions) ReplyAgentAction(ctx context.Context, p daemon.FleetActionReply) error {
+func (s *Sessions) ReplyAgentAction(ctx context.Context, p daemonapi.FleetActionReply) error {
 	client, ok := s.conversations.(interface {
-		ReplyAction(context.Context, daemon.FleetActionReply) error
+		ReplyAction(context.Context, daemonapi.FleetActionReply) error
 	})
 	if !ok {
 		return errors.New("daemon 暂不支持回复 agent 请求")

@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 func TestTurnCompletionsUsesConfiguredDaemon(t *testing.T) {
-	event := daemon.TurnCompletion{
+	event := store.TurnCompletion{
 		ID: 73, Session: "r:mac:codex:123", TurnID: "turn_45", Status: "failed",
 		Title: "编译", Machine: "mac", FinishedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}
-	d := &fakeDaemon{completions: daemon.TurnCompletionPage{Items: []daemon.TurnCompletion{event}, Next: 73}}
+	d := &fakeDaemon{completions: store.TurnCompletionPage{Items: []store.TurnCompletion{event}, Next: 73}}
 	s := &Sessions{conversations: d}
 	page, err := s.TurnCompletions(t.Context(), 72, 8)
 	if err != nil || page.Next != 73 || !slices.Equal(page.Items, []TurnCompletion{event}) {

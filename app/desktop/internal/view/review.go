@@ -13,7 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
@@ -22,7 +22,7 @@ import (
 )
 
 type reviewSource interface {
-	Review(context.Context, daemon.ReviewAction) (daemon.ReviewResult, error)
+	Review(context.Context, daemonapi.ReviewAction) (daemonapi.ReviewResult, error)
 }
 type reviewState struct {
 	tasks                []handoff.Task
@@ -86,7 +86,7 @@ func (a *App) followReviews() {
 	}
 	after := ""
 	for {
-		res, e := src.Review(context.Background(), daemon.ReviewAction{Action: "watch", After: after})
+		res, e := src.Review(context.Background(), daemonapi.ReviewAction{Action: "watch", After: after})
 		if e != nil || res.Feed == nil {
 			after = ""
 			time.Sleep(5 * time.Second)
@@ -98,7 +98,7 @@ func (a *App) followReviews() {
 		after = res.Feed.Revision
 	}
 }
-func (a *App) reviewAction(p daemon.ReviewAction, done func(daemon.ReviewResult)) {
+func (a *App) reviewAction(p daemonapi.ReviewAction, done func(daemonapi.ReviewResult)) {
 	src, ok := a.src.(reviewSource)
 	if !ok || a.reviews.busy {
 		return
@@ -268,7 +268,7 @@ func (a *App) scanReview(s model.Session, target string) {
 		a.sendErr = "请先将当前目录登记为工作空间，再交接给其他 CLI"
 		return
 	}
-	a.reviewAction(daemon.ReviewAction{Action: "scan", Key: s.Key, Request: handoff.Request{UseWorkspace: true}}, func(res daemon.ReviewResult) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "scan", Key: s.Key, Request: handoff.Request{UseWorkspace: true}}, func(res daemonapi.ReviewResult) {
 		if st.key != s.Key || res.Scope == nil {
 			return
 		}
@@ -414,7 +414,7 @@ func (a *App) sendReview(s model.Session) bool {
 		UseWorkspace: true, Machine: st.machine, Engine: st.engine, Instruction: composeMessage(quotes, draft),
 		Model: st.model, Effort: st.effort, SourceRevision: st.form.SourceRevision,
 	}
-	a.reviewAction(daemon.ReviewAction{Action: "publish", Key: s.Key, Request: req}, func(res daemon.ReviewResult) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "publish", Key: s.Key, Request: req}, func(res daemonapi.ReviewResult) {
 		if res.Record == nil {
 			return
 		}
@@ -428,7 +428,7 @@ func (a *App) sendReview(s model.Session) bool {
 }
 
 func (a *App) launchReview(launch *reviewLaunch) {
-	a.reviewAction(daemon.ReviewAction{Action: "start", ID: launch.id}, func(daemon.ReviewResult) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "start", ID: launch.id}, func(daemonapi.ReviewResult) {
 		if a.reviews.launch == launch {
 			a.closeReviewComposer()
 		}
@@ -444,7 +444,7 @@ func (a *App) launchReview(launch *reviewLaunch) {
 	})
 }
 func (a *App) startReview(id string) {
-	a.reviewAction(daemon.ReviewAction{Action: "start", ID: id}, func(daemon.ReviewResult) { a.receipt = "接手会话已创建" })
+	a.reviewAction(daemonapi.ReviewAction{Action: "start", ID: id}, func(daemonapi.ReviewResult) { a.receipt = "接手会话已创建" })
 }
 func (a *App) reviewOverviewHeader(c *ui.Context) {
 	t := c.Theme()
@@ -627,7 +627,7 @@ func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string)
 	a.background(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
-		res, err := src.Review(ctx, daemon.ReviewAction{
+		res, err := src.Review(ctx, daemonapi.ReviewAction{
 			Action: "scan", Key: source.Key, Request: handoff.Request{UseWorkspace: true},
 		})
 		a.onMain(func() {
@@ -722,7 +722,7 @@ func (a *App) submitLinkedCreate(form *linkedCreateForm) {
 		req.SourceRevision = form.scope.SourceRevision
 	}
 	form.err = ""
-	a.reviewAction(daemon.ReviewAction{Action: "publish", Key: form.source.Key, Request: req}, func(res daemon.ReviewResult) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "publish", Key: form.source.Key, Request: req}, func(res daemonapi.ReviewResult) {
 		if res.Record == nil {
 			return
 		}

@@ -16,7 +16,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/view"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/internal/daemonentry"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -49,7 +49,7 @@ func main() {
 		return postgres.Open(ctx, url)
 	})
 
-	if len(os.Args) == 3 && os.Args[1] == daemon.TerminalArg {
+	if len(os.Args) == 3 && os.Args[1] == daemonclient.TerminalArg {
 		if err := runRemoteTerminal(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -164,7 +164,7 @@ func runRemoteTerminal(key string) error {
 		return err
 	}
 	ctx := context.Background()
-	client, err := daemon.ConnectConversations(ctx, daemon.Options{Config: cfg}, "")
+	client, err := daemonclient.ConnectConversations(ctx, daemonclient.Options{Config: cfg}, "")
 	if err != nil {
 		return err
 	}
