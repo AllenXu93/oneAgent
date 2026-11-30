@@ -1,0 +1,53 @@
+# Release archives for the oneagent command.
+#
+#   goreleaser release --clean          # tag the commit first
+#   goreleaser release --snapshot --clean   # check the archives without publishing
+#
+# The desktop app is a separate module with its own UI dependencies and is not
+# part of the oneagent archive.
+version: 2
+project_name: oneagent
+
+builds:
+  - id: oneagent
+    main: ./cmd/oneagent
+    binary: oneagent
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/AllenXu93/oneAgent/cli.versionStamp={{ .Version }}
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: oneagent
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - README_zh.md
+      - config.example.toml
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "^ci:"
+
+release:
+  draft: true
