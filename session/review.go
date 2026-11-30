@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/turnreview"
 )
@@ -14,12 +15,19 @@ func (m *Manager) Review(ctx context.Context, id, turnID string, query turnrevie
 	if err != nil {
 		return turnreview.Reply{}, err
 	}
-	reply, err := turnreview.Read(ctx, m.root, id, turnID, query)
-	if err != nil || reply.Summary.Status != turnreview.StatusUnavailable || reply.Summary.Reason != "no_baseline" {
+	var finished time.Time
+	reply, err := turnreview.ReadWithTurnEnd(ctx, m.root, id, turnID, query, func() time.Time {
+		saved, _ := savedTurnResult(m.root, id, turnID)
+		finished = saved.Finished
+		return finished
+	})
+	if err != nil || reply.Summary.Status != turnreview.StatusUnavailable {
 		return reply, err
 	}
-	// A just-started or queued turn has not written its checkpoint record yet.
-	if current.Active != nil && current.Active.ID == turnID || hasQueuedTurn(current.Queue, turnID) {
+	active := current.Active != nil && current.Active.ID == turnID
+	// A turn can still produce a result while its worker is active.
+	if reply.Summary.Reason == "no_baseline" && (active || hasQueuedTurn(current.Queue, turnID)) ||
+		reply.Summary.Reason == turnreview.ReasonWorktreeLimit && active && finished.IsZero() {
 		reply.Summary = turnreview.Summary{Status: turnreview.StatusPending}
 	}
 	return reply, nil

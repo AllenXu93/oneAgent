@@ -28,6 +28,10 @@ const (
 	ScopeTurn      = "turn"
 	ScopeWorkspace = "workspace"
 
+	ReasonWorktreeLimit   = "worktree_limit"
+	ReasonPartialCoverage = "partial_coverage"
+	ReasonCommitFallback  = "commit_fallback"
+
 	checkpointTime = 8 * time.Second
 	queryTime      = 3 * time.Second
 	maxPatch       = 128 << 10
@@ -112,6 +116,7 @@ type record struct {
 	Ref       string
 	Summary   Summary
 	Files     []File
+	StartedAt time.Time `json:",omitzero"`
 	ChangedAt time.Time
 }
 
@@ -157,9 +162,15 @@ func write(path string, value record) error {
 	return os.Rename(file.Name(), path)
 }
 
-// Read opens only the immutable snapshot for the requested turn and version.
-// Pathspecs come from the saved manifest, never from the API request.
+// Read opens the immutable Git objects for the requested turn and version.
+// Pathspecs come from the review manifest, never from the API request.
 func Read(ctx context.Context, state, session, turn string, q Query) (Reply, error) {
+	return ReadWithTurnEnd(ctx, state, session, turn, q, nil)
+}
+
+// ReadWithTurnEnd can recover a commit diff for a turn without a usable snapshot.
+// It asks for the turn's recorded end only after reading a coverage failure.
+func ReadWithTurnEnd(ctx context.Context, state, session, turn string, q Query, finished func() time.Time) (Reply, error) {
 	if session == "" || turn == "" || len(turn) > 200 || q.Offset < 0 || q.Limit < 0 ||
 		q.FileID != "" && q.List || !q.List && (q.Offset != 0 || q.Limit != 0) ||
 		(q.List || q.FileID != "") && q.Version == "" {
@@ -174,6 +185,10 @@ func Read(ctx context.Context, state, session, turn string, q Query) (Reply, err
 	}
 	if err != nil {
 		return Reply{}, err
+	}
+	if finished != nil && value.Summary.Status == StatusUnavailable &&
+		(value.Summary.Reason == ReasonWorktreeLimit || value.Summary.Reason == ReasonPartialCoverage) {
+		commitFallback(ctx, &value, finished())
 	}
 	reply := Reply{Summary: value.Summary}
 	if q.Version != "" && q.Version != value.Summary.Version {

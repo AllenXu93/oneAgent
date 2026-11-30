@@ -166,8 +166,15 @@ func (a *App) resultEntry(c *ui.Context, turn *model.Turn, running bool) {
 		res = p.summary
 	}
 	var counts []string
-	if count := resultFiles(res.Review.Summary); count > 0 {
-		counts = append(counts, fmt.Sprintf("%d 个文件改动", count))
+	review := res.Review.Summary
+	if count := resultFiles(review); count > 0 {
+		if review.Reason == turnreview.ReasonCommitFallback {
+			counts = append(counts, fmt.Sprintf("提交差异 · %d 个文件", count))
+		} else {
+			counts = append(counts, fmt.Sprintf("%d 个文件改动", count))
+		}
+	} else if !running && resultDiffUnavailable(review) {
+		counts = append(counts, "改动详情不可用")
 	}
 	if n := len(readyAssets(res.Images)); n > 0 {
 		counts = append(counts, fmt.Sprintf("%d 张图片", n))
@@ -198,6 +205,11 @@ func resultFiles(summary turnreview.Summary) int {
 		return 0
 	}
 	return summary.FileCount
+}
+
+func resultDiffUnavailable(summary turnreview.Summary) bool {
+	return summary.Status == turnreview.StatusUnavailable &&
+		(summary.Reason == turnreview.ReasonWorktreeLimit || summary.Reason == turnreview.ReasonPartialCoverage)
 }
 
 func readyAssets(assets []turnresult.Asset) []turnresult.Asset {
@@ -562,7 +574,9 @@ func (a *App) turnResultContents(c *ui.Context, p *turnResultPanel) {
 		ui.Row(c).FillWidth().Height(42).Padding(4, 10, 4, 12).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				title := "文件改动"
-				if review.Scope == turnreview.ScopeWorkspace {
+				if review.Reason == turnreview.ReasonCommitFallback {
+					title = "轮次期间的提交差异"
+				} else if review.Scope == turnreview.ScopeWorkspace {
 					title = "轮次期间工作区差异"
 				}
 				ui.Text(c, title).FontSize(13).Bold().SingleLine().Tooltip(title)
@@ -587,12 +601,14 @@ func (a *App) turnResultContents(c *ui.Context, p *turnResultPanel) {
 			}
 			if resultFiles(review) > 0 {
 				a.resultReviewSection(c, p, review)
+			} else if resultDiffUnavailable(review) {
+				ui.Text(c, resultReviewReason(review)).FontSize(11).TextColor(t.TextMuted).FillWidth()
 			}
 			a.resultAssetsView(c, p)
 			if p.assetErr != "" {
 				ui.Text(c, p.assetErr).FontSize(11).TextColor(t.Warning).FillWidth()
 			}
-			if p.summaryErr == "" && !p.summaryBusy && resultFiles(review) == 0 &&
+			if p.summaryErr == "" && !p.summaryBusy && resultFiles(review) == 0 && !resultDiffUnavailable(review) &&
 				len(readyAssets(p.summary.Images))+len(readyAssets(p.summary.Artifacts)) == 0 {
 				if resultPending(p.summary) {
 					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
@@ -802,8 +818,12 @@ func resultReviewReason(summary turnreview.Summary) string {
 		return "执行期间 Git 历史发生变化。"
 	case "interrupted_boundary":
 		return "执行中断，无法确认工作区的起止快照。"
-	case "worktree_limit":
-		return "工作区超出检查点的采集限制。"
+	case turnreview.ReasonCommitFallback:
+		return "工作区快照采集不完整。这里仅显示轮次期间已提交的改动。"
+	case turnreview.ReasonWorktreeLimit:
+		return "工作区超过快照采集上限，未能确认可查看的 Git 提交。"
+	case turnreview.ReasonPartialCoverage:
+		return "工作区快照采集不完整，未能确认可查看的 Git 提交。"
 	}
 	if summary.Partial {
 		return "部分文件未纳入快照。"

@@ -24,6 +24,7 @@ type resultTestSource struct {
 	*fakeSource
 	requests  []turnresult.Request
 	imageData []byte
+	summary   *turnreview.Summary
 }
 
 func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request) (turnresult.Reply, error) {
@@ -54,6 +55,10 @@ func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request)
 	case req.AssetID == "report":
 		res.Content = &turnresult.Content{Name: "report.txt", MIME: "text/plain", Data: []byte("report test")}
 	default:
+		if f.summary != nil {
+			res.Review.Summary = *f.summary
+			break
+		}
 		res.Artifacts = []turnresult.Asset{{ID: "report", Name: "report.txt", Status: "ready", Size: 11}}
 	}
 	return res, nil
@@ -154,6 +159,55 @@ func TestTurnResultsNavigatePatchesAcrossFilePages(t *testing.T) {
 	}
 	if a.results.panel != nil || a.results.preview != nil || p.ctx.Err() == nil {
 		t.Fatal("scope change retained an open result")
+	}
+}
+
+func TestTurnResultsKeepTheEntryWhenTheSnapshotExceedsLimits(t *testing.T) {
+	for _, summary := range []turnreview.Summary{
+		{Status: turnreview.StatusUnavailable, Reason: turnreview.ReasonWorktreeLimit},
+		{Status: turnreview.StatusReady, Version: "v1", Scope: turnreview.ScopeWorkspace, Reason: turnreview.ReasonCommitFallback, FileCount: 2},
+	} {
+		t.Run(summary.Reason, func(t *testing.T) {
+			src := &resultTestSource{fakeSource: newFakeSource(t), summary: &summary}
+			s := src.rows[0]
+			s.Status, s.Active = "completed", false
+			src.rows[0] = s
+			src.events[s.Key] = []engine.Event{
+				{Type: engine.TypeUser, TurnID: testResultTurn, Text: "修改文件", Time: time.Now()},
+				{Type: engine.TypeAssistant, TurnID: testResultTurn, Text: "已完成", Time: time.Now()},
+			}
+			a := New(src)
+			a.openSession(s.Key)
+			tt := ui.NewTester(a.View, 1200, 850)
+			tt.Frame()
+			a.applyTurnResults(s.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
+				Review: turnreview.Reply{Summary: summary},
+			}}})
+			tt.Frame()
+
+			entry, detail := "改动详情不可用", "工作区超过快照采集上限，未能确认可查看的 Git 提交。"
+			if summary.Status == turnreview.StatusReady {
+				entry, detail = "提交差异 · 2 个文件", "轮次期间的提交差异"
+			}
+			if err := tt.Click("查看本轮结果，" + entry); err != nil {
+				t.Fatalf("%v, screen: %q", err, tt.Texts())
+			}
+			tt.Frame()
+			if !tt.HasText(detail) {
+				t.Fatalf("missing result detail %q: %q", detail, tt.Texts())
+			}
+			if summary.Status == turnreview.StatusReady {
+				if err := tt.Click("app.go"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+				if p := a.results.panel; p.patch == nil || p.patch.FileID != "one" {
+					t.Fatal("commit fallback did not open the same file diff")
+				}
+			} else if len(src.requests) != 1 {
+				t.Fatalf("unavailable review made file requests: %+v", src.requests)
+			}
+		})
 	}
 }
 
