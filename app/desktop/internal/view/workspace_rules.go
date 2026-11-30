@@ -3,14 +3,14 @@ package view
 import (
 	"context"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/egoist/mygo/ui"
 )
 
 type workspaceRulesSource interface {
-	WorkspaceRules(context.Context, daemon.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error)
+	WorkspaceRules(context.Context, daemonapi.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error)
 }
 
 type workspaceRulesEditor struct {
@@ -43,7 +43,7 @@ func (a *App) loadWorkspaceRules(editor *workspaceRulesEditor, save *handoff.Wor
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
-		rules, err := src.WorkspaceRules(ctx, daemon.WorkspaceRulesAction{ID: editor.group, Save: save})
+		rules, err := src.WorkspaceRules(ctx, daemonapi.WorkspaceRulesAction{ID: editor.group, Save: save})
 		a.onMain(func() {
 			editor.busy = false
 			if err != nil {

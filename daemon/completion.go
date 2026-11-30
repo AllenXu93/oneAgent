@@ -21,12 +21,6 @@ type completionRequest struct {
 	Limit int   `json:"limit"`
 }
 
-func (c *ConversationClient) TurnCompletions(ctx context.Context, after int64, limit int) (TurnCompletionPage, error) {
-	var page TurnCompletionPage
-	err := c.post(ctx, "/fleet/turn-completions", completionRequest{after, limit}, &page)
-	return page, err
-}
-
 func (f *Fleet) collectCompletions(ctx context.Context) error {
 	f.completionMu.Lock()
 	defer f.completionMu.Unlock()

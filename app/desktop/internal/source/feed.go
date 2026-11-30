@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 )
 
 // SessionsUpdate is one push from the daemon's feeds: every row the window
@@ -36,11 +36,11 @@ func (s *Sessions) FollowSessions(ctx context.Context, update func(SessionsUpdat
 	defer cancel()
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
-	for _, name := range []string{daemon.FleetSourceLocal, daemon.FleetSourceRemote} {
+	for _, name := range []string{daemonapi.FleetSourceLocal, daemonapi.FleetSourceRemote} {
 		wg.Add(1)
 		go func(source string) {
 			defer wg.Done()
-			errs <- s.conversations.FollowList(feedCtx, source, func(msg daemon.FleetFeedMessage) error {
+			errs <- s.conversations.FollowList(feedCtx, source, func(msg daemonapi.FleetFeedMessage) error {
 				return s.applyFeed(feedCtx, source, msg, update)
 			})
 		}(name)
@@ -59,13 +59,13 @@ func (s *Sessions) FollowSessions(ctx context.Context, update func(SessionsUpdat
 // applyFeed folds one message into the source's rows and sends the composed
 // result. composeMu keeps the two feeds from delivering an older composed list
 // after a newer one.
-func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.FleetFeedMessage, update func(SessionsUpdate) error) error {
+func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemonapi.FleetFeedMessage, update func(SessionsUpdate) error) error {
 	s.composeMu.Lock()
 	defer s.composeMu.Unlock()
 
 	s.feedMu.Lock()
 	if s.feedRows == nil {
-		s.feedRows = map[string]map[string]daemon.FleetRow{}
+		s.feedRows = map[string]map[string]daemonapi.FleetRow{}
 	}
 	if s.feedStatus == nil {
 		s.feedStatus = map[string]string{}
@@ -75,7 +75,7 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.Flee
 	}
 	rows := s.feedRows[source]
 	if rows == nil || msg.Full {
-		rows = make(map[string]daemon.FleetRow, len(msg.Rows))
+		rows = make(map[string]daemonapi.FleetRow, len(msg.Rows))
 		for _, row := range msg.Rows {
 			rows[row.Key] = row
 		}
@@ -93,19 +93,19 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.Flee
 	}
 	s.feedErr[source] = msg.Error
 
-	local, remote := s.feedRows[daemon.FleetSourceLocal], s.feedRows[daemon.FleetSourceRemote]
-	status := s.feedStatus[daemon.FleetSourceLocal]
-	if part := s.feedStatus[daemon.FleetSourceRemote]; part != "" {
+	local, remote := s.feedRows[daemonapi.FleetSourceLocal], s.feedRows[daemonapi.FleetSourceRemote]
+	status := s.feedStatus[daemonapi.FleetSourceLocal]
+	if part := s.feedStatus[daemonapi.FleetSourceRemote]; part != "" {
 		if status != "" {
 			status += " · " + part
 		} else {
 			status = part
 		}
 	}
-	errText := s.feedErr[daemon.FleetSourceLocal]
+	errText := s.feedErr[daemonapi.FleetSourceLocal]
 	errRemote := false
 	if errText == "" {
-		errText = s.feedErr[daemon.FleetSourceRemote]
+		errText = s.feedErr[daemonapi.FleetSourceRemote]
 		errRemote = errText != ""
 	}
 	s.feedMu.Unlock()
@@ -125,17 +125,17 @@ func (s *Sessions) applyFeed(ctx context.Context, source string, msg daemon.Flee
 // compose turns both feeds into the rows the window shows, with its own
 // preferences and unread marks applied. Remote rows go first: a key this
 // machine also holds is shown from its local row, which is fresher.
-func (s *Sessions) compose(ctx context.Context, local, remote map[string]daemon.FleetRow, status, errText string, changed []string, full bool) SessionsUpdate {
+func (s *Sessions) compose(ctx context.Context, local, remote map[string]daemonapi.FleetRow, status, errText string, changed []string, full bool) SessionsUpdate {
 	out := make([]model.Session, 0, len(local)+len(remote))
 	routes := make(map[string]route, len(local)+len(remote))
-	merged := make([]daemon.FleetRow, 0, len(local)+len(remote))
-	for _, rows := range []map[string]daemon.FleetRow{remote, local} {
+	merged := make([]daemonapi.FleetRow, 0, len(local)+len(remote))
+	for _, rows := range []map[string]daemonapi.FleetRow{remote, local} {
 		for _, item := range rows {
 			merged = append(merged, item)
 		}
 	}
 	s.mergeReadAt(merged)
-	for _, rows := range []map[string]daemon.FleetRow{remote, local} {
+	for _, rows := range []map[string]daemonapi.FleetRow{remote, local} {
 		for _, item := range rows {
 			view, r := mapRow(item.Session, s.cfg.Machine)
 			view.Key = item.Key

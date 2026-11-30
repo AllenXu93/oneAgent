@@ -18,11 +18,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/daemonctl"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/journalwatch"
@@ -278,19 +278,9 @@ func start(opts Options) (*daemon, func(), error) {
 }
 
 // errStateLocked says another daemon or sync holds the state directory.
-var errStateLocked = errors.New("a daemon is already running in this state directory")
+var errStateLocked = daemonctl.ErrLocked
 
-func lockState(root string) (*os.File, error) {
-	lock, err := os.OpenFile(filepath.Join(root, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = lock.Close()
-		return nil, errStateLocked
-	}
-	return lock, nil
-}
+func lockState(root string) (*os.File, error) { return daemonctl.Lock(root) }
 
 // every runs fn now and then every period, until ctx ends. A failure is logged and
 // tried again on the next tick.

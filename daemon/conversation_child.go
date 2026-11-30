@@ -6,49 +6,16 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"syscall"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/daemonctl"
 	"github.com/AllenXu93/oneAgent/journalwatch"
 )
 
-const DaemonArg = "__oneagent_daemon"
-
-// spawnDaemon starts this program again as a daemon for the state directory. It is
-// detached, since the window that asked for it may close before the daemon does.
-func spawnDaemon(root, configPath, logPath string) error {
-	// The owner of the state directory may have removed it while the read that
-	// asked for this daemon was in flight, as a test does when it ends. A
-	// daemon started then would recreate the directory and outlive everyone
-	// waiting for it, so there is nothing to start for.
-	if _, err := os.Stat(root); err != nil {
-		return err
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer log.Close()
-	if configPath != "" {
-		if configPath, err = filepath.Abs(configPath); err != nil {
-			return err
-		}
-	}
-	cmd := exec.Command(exe, DaemonArg, "--state-dir", root, "--config", configPath)
-	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
-}
+// DaemonArg makes this binary run as a daemon. It is kept here for the hosts
+// and entry points that already import daemon; daemonctl owns the value.
+const DaemonArg = daemonctl.DaemonArg
 
 // RunChild runs an automatically started daemon until its context ends or its
 // state directory is removed.

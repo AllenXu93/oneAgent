@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/engine"
 )
 
@@ -33,7 +33,7 @@ func (s *Sessions) AttachCommand(ctx context.Context, key string) (AttachCommand
 		if err != nil {
 			return AttachCommand{}, err
 		}
-		return AttachCommand{Dir: filepath.Dir(bin), Args: []string{bin, daemon.TerminalArg, key}}, nil
+		return AttachCommand{Dir: filepath.Dir(bin), Args: []string{bin, daemonclient.TerminalArg, key}}, nil
 	}
 	info, err := s.conversations.AttachInfo(ctx, key)
 	if err != nil {

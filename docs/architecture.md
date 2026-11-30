@@ -25,6 +25,8 @@
            │
 能力     session     托管会话、worker、队列、结果
          daemon      本机后台服务：采集、上传、会话查询与命令
+         daemonclient  本机 daemon 的客户端；不依赖服务端
+         daemonctl   daemon 的状态目录锁与分离启动
          fleet       经共享数据库访问其他机器
          gateway     手机/远端 HTTP 与 WebSocket 网关
          gatewayclient  gateway 的 Go 客户端
@@ -45,6 +47,8 @@
 | `session` | 托管会话生命周期、worker 进程、队列、事件日志、结果持久化 | 采集别人的原生文件 |
 | `daemon` | 本机服务：socket、采集器、上传器、会话/工作区/终端 API | 解析具体 CLI 的输出格式 |
 | `daemonapi` | daemon 的线上契约：请求/响应类型和 JSON 标签 | 实现、I/O、业务规则 |
+| `daemonclient` | 调用本机 daemon 的客户端、连接与启动逻辑 | import `daemon` 服务端、业务规则 |
+| `daemonctl` | 状态目录锁、daemon 参数与分离启动 | 业务状态、网络 |
 | `engine` | 每个 CLI 的驱动：启动、恢复、解析、压缩、配额 | 依赖数据库、读配置目录 |
 | `store` | `Sink`/`Reader` 等接口与跨实现类型 | 具体 SQL、驱动细节 |
 | `store/local` / `store/postgres` | 两个 `store` 实现 | 业务编排 |
@@ -55,7 +59,9 @@
 | `turnresult` / `turnview` / `turnreview` | 客户端共用的结果、轮次投影、改动检查点契约 | 依赖上层编排 |
 
 `app/desktop/internal/view` 是桌面 UI 的内部实现，不对外提供能力；桌面通过
-`app/desktop/internal/source` 消费 `daemon` 的类型。
+`app/desktop/internal/source` 消费 `daemonapi` 的契约和 `daemonclient` 的客户端。
+桌面自己也能成为 daemon 宿主（`internal/daemonentry` 让同一个二进制以 daemon 身份运行），
+所以桌面二进制仍然包含服务端；不需要托管 daemon 的客户端只 import `daemonclient`。
 
 依赖方向由 `internal/layers` 的测试检查：`go test ./internal/layers`。新增下层包时，
 把允许的 import 写进 `TestLowerLayersImportNothingAbove` 的 allowlist。
@@ -120,8 +126,10 @@
 
 1. **契约先行。** 已完成：客户端共用的请求/响应类型在 `daemonapi`，`daemon` 保留别名。
    外部 import 不受影响，新客户端只依赖契约。
-2. **客户端与服务端分开。** 把 `ConversationClient`、`ConnectConversations` 及其扩展方法
-   移到 `daemon` 的子包，服务端不再被客户端依赖拖进编译单元。
+2. **客户端与服务端分开。** 已完成：`ConversationClient`、`ConnectConversations` 及其扩展方法
+   在 `daemonclient`，进程锁与分离启动在 `daemonctl`；`daemon` 保留别名和包装函数。
+   只调用本机 daemon 的程序不再编译服务端。桌面同时是 daemon 宿主，仍会通过
+   `internal/daemonentry` 链入服务端，这是它的职责，不是回归。
 3. **按生命周期拆服务。** `daemon` 内的采集、会话、终端、结果各自有独立的输入输出；
    用窄接口注入 `store`、`session.Manager`、`Fleet`，再迁移为 `daemon/collector`、
    `daemon/conversation` 等子包。

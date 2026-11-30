@@ -13,7 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
@@ -44,7 +44,7 @@ type fakeSource struct {
 	notifications  *bool
 	usageRows      []model.UsageRow
 	listCalls      int
-	workspaceSaves chan daemon.FleetWorkspaceDirectories
+	workspaceSaves chan daemonapi.FleetWorkspaceDirectories
 }
 
 func (f *fakeSource) NotificationsEnabled() bool {
@@ -389,7 +389,7 @@ func (f *fakeSource) Workspaces(context.Context) ([]source.Workspace, error) {
 	return nil, nil
 }
 func (f *fakeSource) CreateWorkspace(context.Context, string, string) error { return nil }
-func (f *fakeSource) SaveWorkspaceDirectories(_ context.Context, req daemon.FleetWorkspaceDirectories) error {
+func (f *fakeSource) SaveWorkspaceDirectories(_ context.Context, req daemonapi.FleetWorkspaceDirectories) error {
 	if f.workspaceSaves != nil {
 		f.workspaceSaves <- req
 	}
@@ -2224,7 +2224,7 @@ func TestNewChatUsesTheChosenWorkspaceDirectory(t *testing.T) {
 
 func TestSettingsEditsWorkspaceDirectories(t *testing.T) {
 	f := newFakeSource(t)
-	f.workspaceSaves = make(chan daemon.FleetWorkspaceDirectories)
+	f.workspaceSaves = make(chan daemonapi.FleetWorkspaceDirectories)
 	app := New(f)
 	app.settings = &settingsState{
 		tab:        1,

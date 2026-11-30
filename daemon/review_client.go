@@ -55,8 +55,3 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 		return out, errors.New("unknown review action")
 	}
 }
-func (c *ConversationClient) Review(ctx context.Context, p ReviewAction) (ReviewResult, error) {
-	var out ReviewResult
-	e := c.post(ctx, "/fleet/review", p, &out)
-	return out, e
-}
