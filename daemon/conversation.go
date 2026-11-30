@@ -17,54 +17,14 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/streamproto"
 	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/AllenXu93/oneAgent/turnreview"
 	"github.com/AllenXu93/oneAgent/turnview"
 )
 
-// ConversationCursorBase distinguishes the unified cursor from older byte and
-// collected-row cursors. The resulting numbers also fit in JSON clients' exact
-// integer range.
-const ConversationCursorBase int64 = 1 << 51
-
 // reconcileEvery bounds how often an active conversation's merged view is
 // republished. Deltas keep typing responsive in between.
 const reconcileEvery = time.Second
-
-type ConversationRead struct {
-	ID     string       `json:"id"`
-	Before int64        `json:"before,omitempty"`
-	After  int64        `json:"after,omitempty"`
-	Tail   int          `json:"tail,omitempty"`
-	View   session.View `json:"view,omitempty"`
-	Raw    bool         `json:"raw,omitempty"`
-	// TurnKey names the turn a ViewTurn read returns. It accepts the summary's
-	// Key ("id:<turn id>"), the turn's own ID, or the same ID with the prefix.
-	TurnKey string         `json:"turn_key,omitempty"`
-	Pending []engine.Event `json:"pending,omitempty"`
-}
-
-type ConversationFollow struct {
-	ConversationRead
-	LatestTurn bool   `json:"latest_turn,omitempty"`
-	UntilIdle  bool   `json:"until_idle,omitempty"`
-	TurnID     string `json:"turn_id,omitempty"`
-	Deltas     bool   `json:"deltas,omitempty"`
-}
-
-type ConversationUpdate struct {
-	Results []turnresult.Update `json:"results,omitempty"`
-	store.Transcript
-	// Reset tells the client to replace its transcript with Events instead of
-	// appending them. A remote follow uses it when the gateway rebuilds a
-	// window, so the client never merges an old history with a new one.
-	Reset   bool                       `json:"reset,omitempty"`
-	Drafts  *streamproto.DraftSnapshot `json:"drafts,omitempty"`
-	Revoked bool                       `json:"revoked,omitempty"`
-	Done    bool                       `json:"done,omitempty"`
-	Error   string                     `json:"error,omitempty"`
-}
 
 // cachedWindow only reads the published journal. Follow then reconciles any
 // newer worker and collector events.
@@ -502,6 +462,15 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 		c, t, err := s.snapshot(ctx, p.ID, first)
 		if err != nil {
 			return err
+		}
+		// The session file says the turn ended as soon as it does, while the rows
+		// behind the reconcile throttle can still lack its last events. Reconcile
+		// once more before reporting Done, or the final update stops at the
+		// previous second of a turn that finished right as the follower attached.
+		if p.UntilIdle && !first && len(c.Managed) > 0 && session.Terminal(c.Managed[len(c.Managed)-1].Status) {
+			if c, t, err = s.snapshot(ctx, p.ID, true); err != nil {
+				return err
+			}
 		}
 		nextRevision, err := s.db.ConversationRevision(ctx, c.ID)
 		if err != nil {

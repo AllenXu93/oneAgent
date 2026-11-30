@@ -24,7 +24,7 @@
 | 分享结果与访客协作 | Agents Anywhere 可以将选中的助手消息或会话存为分享快照。T3 Code 的访客链接能跟看会话，访客提交的消息须由所有者确认后才执行。 [AA 分享接口](https://github.com/anywhere-labs/Agents-Anywhere/blob/b364f42d2f3fa19797f633ea05d3d43b2d6f6e4a/server/agent_server/api/shares.py#L32-L104) · [T3 访客](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/docs/user/guest-links.md#L3-L33) | **未发现。** 现有设备读或控制令牌覆盖 Gateway 访问。协作有需求时先做单轮只读分享，创建者预览并选择正文和附件，支持过期和撤销；访客输入可后续评估。 [现有鉴权](../gateway/gateway.go#L245) |
 | 手机扫码接入 | Agents Anywhere 使用限时配对码，由登录方认领，设备端随后领取结果。 [AA 配对](https://github.com/anywhere-labs/Agents-Anywhere/blob/b364f42d2f3fa19797f633ea05d3d43b2d6f6e4a/server/agent_server/api/pairing.py#L21-L60) | **部分。** 已有手填 Gateway 和令牌。若新设备接入是痛点，可以用短期配对码兑换可撤销的设备凭据。 [现有登录](../mobile/src/lib/auth.tsx#L39) |
 | 语音输入 | T3 Code 手机默认在设备上转写，也可选指定环境转写。 [语音输入](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/docs/user/voice-input.md#L3-L35) | **未发现专用入口。** 现有文本输入可继续使用系统键盘听写。只有需要免手操作、专用术语或可选转写模型时，才值得独立做录音与转写流程。 |
-| 项目与机器级默认值 | T3 Code 单独显示设备偏好、环境默认值和项目覆盖，能看到某个设置的来源。 [配置继承](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/docs/user/project-settings.md#L3-L38) | **部分。** oneAgent 有 workspace、会话模型与桌面默认配置。跨端按项目和机器复用启动参数时，可以显式显示继承来源和回退规则。 [桌面默认配置](../app/desktop/internal/source/prefs.go#L11) · [会话配置](../session/manager.go#L97) |
+| 项目与机器级默认值 | T3 Code 单独显示设备偏好、环境默认值和项目覆盖，能看到某个设置的来源。 [配置继承](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/docs/user/project-settings.md#L3-L38) | **部分。** oneAgent 有 workspace、会话模型与桌面默认配置。跨端按项目和机器复用启动参数时，可以显式显示继承来源和回退规则。 [桌面默认配置](../app/desktop/internal/source/prefs.go#L11) · [会话配置](../session/manager.go#L92) |
 
 ## 建议顺序
 

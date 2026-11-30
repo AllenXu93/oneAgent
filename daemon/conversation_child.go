@@ -46,6 +46,10 @@ func spawnDaemon(root, configPath, logPath string) error {
 func RunChild(ctx context.Context, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// The directory's identity, not just its presence, says whether the caller still
+	// owns it. A collector or a held CLI can recreate the path after its owner removed
+	// it, and a daemon that only checks existence would then outlive the state it serves.
+	start, _ := os.Stat(opts.StateDir)
 	go func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -54,7 +58,8 @@ func RunChild(ctx context.Context, opts Options) error {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if _, err := os.Stat(opts.StateDir); errors.Is(err, os.ErrNotExist) {
+				now, err := os.Stat(opts.StateDir)
+				if errors.Is(err, os.ErrNotExist) || err == nil && start != nil && !os.SameFile(start, now) {
 					cancel()
 					return
 				}

@@ -13,18 +13,6 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 )
 
-type SessionListen struct {
-	Target   string `json:"target"`
-	Listener string `json:"listener"`
-}
-
-// SessionWatch tracks the last queued turn at registration, or the current
-// turn if none is queued. Later unrelated turns do not delay its notification.
-type SessionWatch struct {
-	SessionListen
-	TurnID string `json:"turn_id,omitempty"`
-}
-
 func (d *daemon) readSessionWatches() ([]SessionWatch, error) {
 	data, err := os.ReadFile(filepath.Join(d.root, "session-watches.json"))
 	if errors.Is(err, os.ErrNotExist) {

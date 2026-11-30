@@ -12,18 +12,18 @@ import (
 
 // Session is one row of the session tree.
 type Session struct {
-	Key            string `json:"key"`
-	ManagedID      string `json:"managed_id,omitempty"`
-	NativeID       string `json:"native_id,omitempty"`
-	ParentThreadID string `json:"parent_thread_id,omitempty"`
-	AgentPath      string `json:"agent_path,omitempty"`
-	ProjectID      string `json:"project_id,omitempty"`
-	ProjectName    string `json:"project_name,omitempty"`
-	ProjectPath    string `json:"project_path,omitempty"`
-	Address        string `json:"address,omitempty"`
-	Engine         string `json:"engine"`
-	Title          string `json:"title"`
-	CWD            string `json:"cwd"`
+	Key               string `json:"key"`
+	ManagedID         string `json:"managed_id,omitempty"`
+	NativeID          string `json:"native_id,omitempty"`
+	ParentThreadID    string `json:"parent_thread_id,omitempty"`
+	AgentPath         string `json:"agent_path,omitempty"`
+	ProjectID         string `json:"project_id,omitempty"`
+	ProjectName       string `json:"project_name,omitempty"`
+	ProjectPath       string `json:"project_path,omitempty"`
+	Address           string `json:"address,omitempty"`
+	Engine            string `json:"engine"`
+	Title             string `json:"title"`
+	CWD               string `json:"cwd"`
 	Workspace         string `json:"workspace,omitempty"`
 	WorkspaceID       string `json:"workspace_id,omitempty"`
 	WorkspaceOverride string `json:"workspace_override,omitempty"`

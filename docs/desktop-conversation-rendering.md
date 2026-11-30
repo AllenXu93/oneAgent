@@ -8,9 +8,9 @@
 
 | 症状 | 直接原因 | 位置 |
 | --- | --- | --- |
-| 工作中的会话每来一个 delta 就整体重绘，文字跳动、滚动不稳 | 每次推送都 `Clone` 全窗口并 `SortStableFunc` 重排，再 `CanonicalizeWindow` 全量复制，再由 `present.Detail` 重建整棵轮次树，最后 `Invalidate` | [window.go](../app/desktop/internal/source/window.go#L93)、[app.go](../app/desktop/internal/view/app.go#L1328)、[conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L283) |
-| 向上翻页经常一直显示「正在加载更早的消息」 | 分页按事件数切页，一页可能不足一屏，也可能整页都属于同一个 turn；`loading` 只在非 cached 页清除；`feed.loaded` 用事件数判断有没有新内容 | [conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L14)、[conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L259)、[detail.go](../app/desktop/internal/view/detail.go#L243) |
-| 运行中的 turn 在工具调用之间来回折叠、展开 | `turnRunning` 依据列表行的 `Status == "in_progress"`；列表状态比详情早到或晚到，边界帧就翻转 | [detail.go](../app/desktop/internal/view/detail.go#L772) |
+| 工作中的会话每来一个 delta 就整体重绘，文字跳动、滚动不稳 | 每次推送都 `Clone` 全窗口并 `SortStableFunc` 重排，再 `CanonicalizeWindow` 全量复制，再由 `present.Detail` 重建整棵轮次树，最后 `Invalidate` | [window.go](../app/desktop/internal/source/window.go#L93)、[app.go](../app/desktop/internal/view/reading.go#L23)、[conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L283) |
+| 向上翻页经常一直显示「正在加载更早的消息」 | 分页按事件数切页，一页可能不足一屏，也可能整页都属于同一个 turn；`loading` 只在非 cached 页清除；`feed.loaded` 用事件数判断有没有新内容 | [conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L14)、[conversation_feed.go](../app/desktop/internal/view/conversation_feed.go#L259)、[detail.go](../app/desktop/internal/view/detail.go#L238) |
+| 运行中的 turn 在工具调用之间来回折叠、展开 | `turnRunning` 依据列表行的 `Status == "in_progress"`；列表状态比详情早到或晚到，边界帧就翻转 | [detail.go](../app/desktop/internal/view/detail.go#L344) |
 | 发送的消息先出现在会话里，再「退回」队列 | `sendWith` 先写 `echo`，收到 `Mode == "queued"` 后再删除并插入 `pendingSend` | [send.go](../app/desktop/internal/view/send.go#L240) |
 | 新建会话发送后长时间卡顿 | `NewSession` → `List` → `Events` 三步都完成才切屏 | [newchat.go](../app/desktop/internal/view/newchat.go#L822) |
 | 已完成的会话最新消息不出现，队列不自动前进 | 终态后 Follow 不结束；`applyFeed` 对带流来源直接关掉一次性补读；cached 分支按事件数提前返回 | [conversation.go](../daemon/conversation.go#L539)、[follow.go](../app/desktop/internal/view/follow.go#L75) |
@@ -114,7 +114,7 @@ sending --超时且无法核实--> unknown
 规则：
 
 - 提交时先判断目标会话是否正在工作（`row.Active && liveTurnID != ""`，或本地已知该会话有待执行的消息）。是则**消息直接进入队列区**，不写进 transcript 的临时气泡。
-- 队列区固定在输入框上方，独立于虚拟列表，出现和消失不改变列表的滚动锚点。当前 `composer()` 里队列行和错误行会挤动布局（[detail.go](../app/desktop/internal/view/detail.go#L1230)），需要预留高度或使用浮层。
+- 队列区固定在输入框上方，独立于虚拟列表，出现和消失不改变列表的滚动锚点。当前 `composer()` 里队列行和错误行会挤动布局（[detail.go](../app/desktop/internal/view/transcript.go#L716)），需要预留高度或使用浮层。
 - 「发送中」只在采集结果里找不到这条消息时显示。匹配优先用 `RequestID`（回执里带），其次用规范化文本 + 附件数量。找到即删除临时条目，不再等 Accepted + TurnID + 全文完全一致。
 - `pending` 的移除由 turn 开始（依据 `TurnID`）或用户删除触发，不由列表轮询驱动。
 - 新会话和老会话共用同一状态机，差别只在会话 key 何时存在。

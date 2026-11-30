@@ -1,0 +1,182 @@
+package local
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
+)
+
+// Commit writes a step.
+func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
+	return s.tx(ctx, func(tx *sql.Tx) error { return commitStep(ctx, tx, key, step) })
+}
+
+func commitStep(ctx context.Context, tx *sql.Tx, key Key, step Step) error {
+	meta, err := json.Marshal(step.Meta)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+			INSERT INTO sessions (engine, native_id, path, size, mtime, read_offset, meta, excluded, cwd, parent, title, model, effort, state, started, updated, row_dirty, workspace, workspace_id, source_stamp, source_missing)
+			VALUES (?1, ?2, ?3, CASE WHEN ?16 THEN ?4 ELSE 0 END, CASE WHEN ?16 THEN ?5 ELSE 0 END, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 1, ?17, ?18, COALESCE(?19, X''), 0)
+			ON CONFLICT (engine, native_id) DO UPDATE SET
+				path = excluded.path, read_offset = excluded.read_offset, meta = excluded.meta, excluded = 0,
+				source_stamp = excluded.source_stamp, source_missing = 0,
+				size = CASE WHEN ?16 THEN excluded.size ELSE sessions.size END,
+				mtime = CASE WHEN ?16 THEN excluded.mtime ELSE sessions.mtime END,
+				cwd = excluded.cwd, parent = excluded.parent, workspace = excluded.workspace, workspace_id = excluded.workspace_id, title = excluded.title,
+				model = excluded.model, effort = excluded.effort,
+				state = excluded.state, started = excluded.started, updated = excluded.updated,
+				row_dirty = sessions.row_dirty + 1`,
+		key.Engine, key.NativeID, step.Path, step.Size, nano(step.ModTime), step.Offset, string(meta),
+		step.Meta.CWD, step.Parent, step.Meta.Title, step.Meta.Model, step.Meta.Effort, step.Meta.State,
+		nano(step.Meta.Started), nano(step.Updated), step.Complete, step.Workspace, step.WorkspaceID, step.Stamp)
+	if err != nil {
+		return err
+	}
+	if len(step.Events) == 0 {
+		return nil
+	}
+	insert, err := tx.PrepareContext(ctx, `
+			INSERT INTO events (engine, native_id, file_offset, idx, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (engine, native_id, file_offset, idx) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for _, event := range step.Events {
+		e := event.Event
+		var usageModel string
+		var inTokens, outTokens, cacheRead, cacheWrite int64
+		if e.Usage != nil {
+			usageModel, inTokens, outTokens, cacheRead, cacheWrite = e.Usage.Model, e.Usage.Input, e.Usage.Output, e.Usage.CacheRead, e.Usage.CacheWrite
+		}
+		if _, err = insert.ExecContext(ctx, key.Engine, key.NativeID, event.Offset, event.Index, nano(e.Time),
+			e.Turn, e.TurnID, e.Type, e.Text, e.Tool, e.CallID, e.Kind, e.Command, e.Path, e.Pattern,
+			e.OldText, e.NewText, e.StreamID, string(e.Input), e.Output, e.OutputBytes, e.IsError, e.Summary,
+			usageModel, inTokens, outTokens, cacheRead, cacheWrite, e.UsageID, e.NativeMessageID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CommitReplacement atomically switches the native history. Parsing is done
+// before taking the write lock; next reads the staged batches until io.EOF.
+func (s *Store) CommitReplacement(ctx context.Context, key Key, next func() (Step, error)) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := forget(ctx, tx, key, false); err != nil {
+			return err
+		}
+		if err := resetNativeMedia(ctx, tx, key); err != nil {
+			return err
+		}
+		ref := store.Ref{Machine: s.machine, Engine: key.Engine, NativeID: key.NativeID}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO result_outbox(session,turn_id,kind,revision)
+			SELECT session,turn_id,'summary',finished FROM turn_completions WHERE source='' AND upload_ref=?
+			ON CONFLICT DO NOTHING`, ref.String()); err != nil {
+			return err
+		}
+		for {
+			step, err := next()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err = commitStep(ctx, tx, key, step); err != nil {
+				return err
+			}
+		}
+	})
+}
+
+func resetNativeMedia(ctx context.Context, tx *sql.Tx, key Key) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_media WHERE ref = ?`, key.Engine+":"+key.NativeID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET source_generation = source_generation + 1 WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID)
+	return err
+}
+
+// forget deletes a session's events and, when the session was ever stored, queues the
+// same deletion for the Sink. A session that never got past a placeholder cannot have
+// reached it.
+func forget(ctx context.Context, tx *sql.Tx, key Key, clearConversation bool) error {
+	var stored bool
+	err := tx.QueryRowContext(ctx, `SELECT cwd <> '' FROM sessions WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM events WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID); err != nil {
+		return err
+	}
+	if clearConversation {
+		if err = clearCollectedConversation(ctx, tx, key); err != nil {
+			return err
+		}
+	}
+	if stored {
+		return queueDelete(ctx, tx, key)
+	}
+	return nil
+}
+
+// queueDelete adds a remote delete unless one is already waiting: it covers everything
+// uploaded so far, and the uploader runs the outbox before it uploads anything.
+func queueDelete(ctx context.Context, tx *sql.Tx, key Key) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO outbox (kind, engine, native_id)
+		SELECT 'delete', ?1, ?2
+		WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE kind = 'delete' AND engine = ?1 AND native_id = ?2)`,
+		key.Engine, key.NativeID)
+	return err
+}
+
+// Replace starts a session over because its file was replaced: the events go, the Sink
+// is told to drop them, and the file is read again from the start.
+func (s *Store) Replace(ctx context.Context, key Key) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := forget(ctx, tx, key, true); err != nil {
+			return err
+		}
+		if err := resetNativeMedia(ctx, tx, key); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			UPDATE sessions SET read_offset = 0, size = 0, mtime = 0, meta = '{}', excluded = 0, source_stamp = X'', source_missing = 0, row_dirty = row_dirty + 1
+			WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID)
+		return err
+	})
+}
+
+// Exclude treats a session in an excluded directory like a replaced one, and keeps
+// only enough to skip its file until it changes: the path, the stat, and the directory.
+func (s *Store) Exclude(ctx context.Context, key Key, p Progress) error {
+	meta, err := json.Marshal(engine.SessionMeta{CWD: p.Meta.CWD})
+	if err != nil {
+		return err
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := forget(ctx, tx, key, true); err != nil {
+			return err
+		}
+		if err := resetNativeMedia(ctx, tx, key); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO sessions (engine, native_id, path, size, mtime, meta, excluded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
+			ON CONFLICT (engine, native_id) DO UPDATE SET
+				path = excluded.path, size = excluded.size, mtime = excluded.mtime, meta = excluded.meta, excluded = 1,
+				read_offset = 0, cwd = '', title = '', model = '', effort = '', state = '', started = 0, row_dirty = 0, source_stamp = X'', source_missing = 0`,
+			key.Engine, key.NativeID, p.Path, p.Size, nano(p.ModTime), string(meta))
+		return err
+	})
+}

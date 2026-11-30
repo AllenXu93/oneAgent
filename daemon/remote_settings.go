@@ -13,28 +13,6 @@ import (
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 )
 
-// RemoteSettings is the gateway client configuration as a window reads it. The
-// token itself is never handed out, only whether one is stored, so the settings
-// page can say it is set without putting the secret back on screen.
-type RemoteSettings struct {
-	Enabled   bool   `json:"enabled"`
-	URL       string `json:"url"`
-	TokenSet  bool   `json:"token_set"`
-	CA        string `json:"ca"`
-	Connected bool   `json:"connected"`
-	Error     string `json:"error,omitempty"`
-}
-
-// RemoteSettingsChange is the settings page's save. An empty Token keeps the
-// stored one, so a page that never received the secret can still change the
-// other fields.
-type RemoteSettingsChange struct {
-	Enabled bool   `json:"enabled"`
-	URL     string `json:"url"`
-	Token   string `json:"token"`
-	CA      string `json:"ca"`
-}
-
 // remoteClient is the gateway client to use, or nil when remote mode is off or
 // the client could not be opened.
 func (f *Fleet) remoteClient() fleetBackend {

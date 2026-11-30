@@ -10,18 +10,6 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-type ReviewAction struct {
-	Action  string          `json:"action"`
-	Key     string          `json:"key,omitempty"`
-	ID      string          `json:"id,omitempty"`
-	After   string          `json:"after,omitempty"`
-	Request handoff.Request `json:"request,omitempty"`
-}
-type ReviewResult struct {
-	Scope  *handoff.ReviewScope `json:"scope,omitempty"`
-	Record *handoff.Record      `json:"record,omitempty"`
-	Feed   *handoff.Feed        `json:"feed,omitempty"`
-}
 type reviewBackend interface {
 	ReviewScope(context.Context, store.Ref) (handoff.ReviewScope, error)
 	WorkspaceScope(context.Context, store.Ref) (handoff.ReviewScope, error)
