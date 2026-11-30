@@ -108,7 +108,7 @@ func TestComposerCLISelectionAndHeaderDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	window.Frame()
-	if !window.HasText("CLI · Grok") || app.send("审查代码") {
+	if !window.HasText("CLI · Grok") || !window.HasText("新建 Grok 关联会话") || app.send("审查代码") {
 		t.Fatal("a pending handoff must keep Grok selected and prevent sending to Claude")
 	}
 	app.reviews.form = &handoff.ReviewScope{Scope: handoff.Scope{
@@ -145,7 +145,7 @@ func TestComposerCLISelectionAndHeaderDirectory(t *testing.T) {
 	if app.reviews.model != "" || app.reviews.effort != "" || !window.HasText("默认（codex-target-model）") {
 		t.Fatal("switching CLI must use the new catalog and clear the previous choices")
 	}
-	if err := window.Click("取消"); err != nil {
+	if err := window.Click("返回续聊"); err != nil {
 		t.Fatal(err)
 	}
 	window.Frame()
