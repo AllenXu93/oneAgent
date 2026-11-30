@@ -24,6 +24,7 @@ type resultTestSource struct {
 	*fakeSource
 	requests  []turnresult.Request
 	imageData []byte
+	summary   *turnreview.Summary
 }
 
 func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request) (turnresult.Reply, error) {
@@ -54,6 +55,10 @@ func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request)
 	case req.AssetID == "report":
 		res.Content = &turnresult.Content{Name: "report.txt", MIME: "text/plain", Data: []byte("report test")}
 	default:
+		if f.summary != nil {
+			res.Review.Summary = *f.summary
+			break
+		}
 		res.Artifacts = []turnresult.Asset{{ID: "report", Name: "report.txt", Status: "ready", Size: 11}}
 	}
 	return res, nil
@@ -148,12 +153,147 @@ func TestTurnResultsNavigatePatchesAcrossFilePages(t *testing.T) {
 		t.Fatal("streamed version did not invalidate the old review or revoked preview")
 	}
 	tt.Frame()
-	click("返回对话")
+	click("关闭 Diff")
 	if !tt.HasText("1 个文件改动") {
 		t.Fatal("streamed summary count did not reach the original turn")
 	}
 	if a.results.panel != nil || a.results.preview != nil || p.ctx.Err() == nil {
 		t.Fatal("scope change retained an open result")
+	}
+}
+
+func TestResultReviewKeepsConversationVisible(t *testing.T) {
+	for _, size := range []struct {
+		name        string
+		width       int
+		minimumChat float32
+	}{
+		{name: "compact", width: 760, minimumChat: 280},
+		{name: "wide", width: 2560, minimumChat: 830},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			const reply = "所审阅轮次的回复"
+			const laterTurn = "turn_123456789abcdef00000002"
+			src := &resultTestSource{fakeSource: newFakeSource(t)}
+			session := src.rows[0]
+			session.Status, session.Active = "completed", false
+			src.rows[0] = session
+			now := time.Now()
+			src.events[session.Key] = []engine.Event{
+				{Type: engine.TypeUser, TurnID: testResultTurn, Text: "请修改文件", Time: now.Add(-time.Minute)},
+				{Type: engine.TypeAssistant, TurnID: testResultTurn, Text: reply, Time: now.Add(-time.Minute)},
+				{Type: engine.TypeUser, TurnID: laterTurn, Text: "后续问题", Time: now},
+				{Type: engine.TypeAssistant, TurnID: laterTurn, Text: strings.Repeat("这是一轮较长的后续回复。\n\n", 48), Time: now},
+			}
+			a := New(src)
+			a.sidebarWidth = 340
+			a.openSession(session.Key)
+			tt := ui.NewTester(a.View, size.width, 780)
+			tt.Frame()
+			if first, _ := a.chat.Visible(); first != 1 {
+				t.Fatal("fixture should start scrolled to the newer turn")
+			}
+
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			var filePane *filePanel
+			if size.name == "compact" {
+				filePane = a.showFiles(workspaceFiles)
+			}
+			a.openTurnResult(session.Key, testResultTurn, false)
+			tt.Frame()
+			click("app.go")
+			click("下一个文件")
+
+			nav, hasNav := tt.Find("收起侧边栏")
+			chat, hasChat := tt.Find(reply)
+			files, hasFiles := tt.Find("文件改动")
+			patch, hasPatch := tt.Find("上一个文件")
+			if first, _ := a.chat.Visible(); first != 0 || !hasNav || !hasChat || !hasFiles || !hasPatch ||
+				nav.X >= chat.X || files.X <= chat.X || files.X >= patch.X || patch.X+patch.W > float32(size.width) {
+				t.Fatalf("expected navigation, reviewed reply, file list and patch from left to right: nav=%+v chat=%+v files=%+v patch=%+v", nav, chat, files, patch)
+			}
+			p := a.results.panel
+			if p.patch == nil || p.patch.FileID != "two" {
+				t.Fatal("cross-page navigation did not open the second patch")
+			}
+			click("收起侧边栏")
+			collapsed, hasCollapsed := tt.Find("展开侧边栏")
+			collapsedFiles, hasCollapsedFiles := tt.Find("文件改动")
+			if !hasCollapsed || collapsed != nav || tt.HasText("新建对话") || !hasCollapsedFiles ||
+				collapsedFiles.X < size.minimumChat || collapsedFiles.X >= files.X ||
+				a.results.panel != p || p.patch == nil || p.patch.FileID != "two" {
+				t.Fatalf("collapsing navigation should leave the same patch open with more space: files=%+v", collapsedFiles)
+			}
+			click("关闭 Diff")
+			if _, ok := tt.Find("展开侧边栏"); !ok || !a.sidebarCollapsed {
+				t.Fatal("closing Diff should keep navigation collapsed")
+			}
+			a.openTurnResult(session.Key, testResultTurn, false)
+			tt.Frame()
+			if _, ok := tt.Find("展开侧边栏"); !ok {
+				t.Fatal("reopening Diff should keep navigation collapsed")
+			}
+			click("展开侧边栏")
+			if _, ok := tt.Find("收起侧边栏"); !ok || !a.resultReviewOpen() ||
+				a.sidebarWidth != 340 || a.filePane != filePane {
+				t.Fatal("expanding navigation should restore its width and preserve the open Diff and workspace file pane")
+			}
+		})
+	}
+}
+
+func TestTurnResultsKeepTheEntryWhenTheSnapshotExceedsLimits(t *testing.T) {
+	for _, summary := range []turnreview.Summary{
+		{Status: turnreview.StatusUnavailable, Reason: turnreview.ReasonWorktreeLimit},
+		{Status: turnreview.StatusReady, Version: "v1", Scope: turnreview.ScopeWorkspace, Reason: turnreview.ReasonCommitFallback, FileCount: 2},
+	} {
+		t.Run(summary.Reason, func(t *testing.T) {
+			src := &resultTestSource{fakeSource: newFakeSource(t), summary: &summary}
+			s := src.rows[0]
+			s.Status, s.Active = "completed", false
+			src.rows[0] = s
+			src.events[s.Key] = []engine.Event{
+				{Type: engine.TypeUser, TurnID: testResultTurn, Text: "修改文件", Time: time.Now()},
+				{Type: engine.TypeAssistant, TurnID: testResultTurn, Text: "已完成", Time: time.Now()},
+			}
+			a := New(src)
+			a.openSession(s.Key)
+			tt := ui.NewTester(a.View, 1200, 850)
+			tt.Frame()
+			a.applyTurnResults(s.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
+				Review: turnreview.Reply{Summary: summary},
+			}}})
+			tt.Frame()
+
+			entry, detail := "改动详情不可用", "工作区超过快照采集上限，未能确认可查看的 Git 提交。"
+			if summary.Status == turnreview.StatusReady {
+				entry, detail = "提交差异 · 2 个文件", "轮次期间的提交差异"
+			}
+			if err := tt.Click("查看本轮结果，" + entry); err != nil {
+				t.Fatalf("%v, screen: %q", err, tt.Texts())
+			}
+			tt.Frame()
+			if !tt.HasText(detail) {
+				t.Fatalf("missing result detail %q: %q", detail, tt.Texts())
+			}
+			if summary.Status == turnreview.StatusReady {
+				if err := tt.Click("app.go"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+				if p := a.results.panel; p.patch == nil || p.patch.FileID != "one" {
+					t.Fatal("commit fallback did not open the same file diff")
+				}
+			} else if len(src.requests) != 1 {
+				t.Fatalf("unavailable review made file requests: %+v", src.requests)
+			}
+		})
 	}
 }
 
@@ -244,7 +384,7 @@ func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.
 	a.openTurnResult(row.Key, testResultTurn, false)
 	p := a.results.panel
 	tt.Frame()
-	closeButton, ok := tt.Find("返回对话")
+	closeButton, ok := tt.Find("关闭 Diff")
 	files, foundFiles := tt.Find("文件改动")
 	if !ok || !foundFiles || closeButton.Y >= files.Y {
 		t.Fatalf("wide panel close button was not pinned to the top: %+v", closeButton)

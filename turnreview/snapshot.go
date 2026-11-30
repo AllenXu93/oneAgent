@@ -20,8 +20,8 @@ import (
 const (
 	maxSnapshotBytes = 64 << 20
 	maxFileBytes     = 4 << 20
-	maxPathsBytes    = 2 << 20
-	maxSnapshotFiles = 12_000
+	maxPathsBytes    = 16 << 20
+	maxSnapshotFiles = 60_000
 )
 
 var (
