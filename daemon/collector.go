@@ -237,9 +237,16 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 			step.Offset, step.Meta, step.Complete = next, meta, done
 			step.Workspace = resolver.Name(meta.CWD)
 			step.WorkspaceID = resolver.ID(meta.CWD)
-			step.Events = make([]store.Event, len(records))
-			for i, record := range records {
-				step.Events[i] = store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event}
+			step.Events = make([]store.Event, 0, len(records))
+			step.MessageLinks = nil
+			for _, record := range records {
+				if record.ClientMessageID != "" {
+					step.MessageLinks = append(step.MessageLinks, local.MessageLink{
+						Offset: record.Offset, Index: record.Index, ClientMessageID: record.ClientMessageID,
+					})
+					continue
+				}
+				step.Events = append(step.Events, store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event})
 			}
 			step.Stamp, stamp, err = checkpointNative(source, info, identity, next, previous, stamp)
 			if err != nil {

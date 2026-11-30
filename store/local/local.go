@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	source_stamp BLOB NOT NULL DEFAULT X'',
 	source_missing INTEGER NOT NULL DEFAULT 0,
 	source_generation INTEGER NOT NULL DEFAULT 0,
+	client_message_revision INTEGER NOT NULL DEFAULT 0,
 	meta         TEXT NOT NULL DEFAULT '{}',
 	excluded     INTEGER NOT NULL DEFAULT 0,
 	cwd          TEXT NOT NULL DEFAULT '',
@@ -96,6 +97,7 @@ CREATE TABLE IF NOT EXISTS events (
 	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 	usage_id     TEXT NOT NULL DEFAULT '',
 	native_message_id TEXT NOT NULL DEFAULT '',
+	client_message_id TEXT NOT NULL DEFAULT '',
 	UNIQUE (engine, native_id, file_offset, idx)
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (engine, native_id, seq);
@@ -160,6 +162,7 @@ func Open(dir, machine string) (*Store, error) {
 		{"source_stamp", "BLOB NOT NULL DEFAULT X''"},
 		{"source_missing", "INTEGER NOT NULL DEFAULT 0"},
 		{"source_generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"client_message_revision", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err = ensureColumn(db, "sessions", column[0], column[1]); err != nil {
 			_ = db.Close()
@@ -187,6 +190,7 @@ func Open(dir, machine string) (*Store, error) {
 		{"new_text", "TEXT NOT NULL DEFAULT ''"},
 		{"stream_id", "TEXT NOT NULL DEFAULT ''"},
 		{"native_message_id", "TEXT NOT NULL DEFAULT ''"},
+		{"client_message_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err = ensureColumn(db, "events", column[0], column[1]); err != nil {
 			_ = db.Close()
@@ -340,6 +344,12 @@ type Progress struct {
 	WorkspaceID string
 }
 
+type MessageLink struct {
+	Offset          int64
+	Index           int
+	ClientMessageID string
+}
+
 // Step is one batch of a file: the events read, and where reading has got to. The
 // events and the offset are written in one transaction, so a crash repeats a batch at
 // worst, and events are keyed by position, so a repeat adds nothing.
@@ -355,8 +365,9 @@ type Step struct {
 	// WorkspaceID is that workspace's cross-machine identity.
 	WorkspaceID string
 	// Updated is the file's modification time.
-	Updated time.Time
-	Events  []store.Event
+	Updated      time.Time
+	Events       []store.Event
+	MessageLinks []MessageLink
 	// Complete says the file was read to its end as it was at Size and ModTime. Until
 	// then a restart carries on from Offset.
 	Complete bool

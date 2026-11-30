@@ -10,7 +10,7 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-const eventColumns = `seq, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id`
+const eventColumns = `seq, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, client_message_id`
 
 func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	var ts int64
@@ -21,7 +21,7 @@ func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
 	err = rows.Scan(&seq, &ts, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
 		&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
 		&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index,
-		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID)
+		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID, &e.ClientMessageID)
 	e.Time = fromNano(ts)
 	// A RawMessage must be valid JSON to be encoded again.
 	if input != "" && json.Valid([]byte(input)) {

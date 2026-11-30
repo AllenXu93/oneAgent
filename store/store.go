@@ -202,9 +202,16 @@ type Session struct {
 
 // ApplyManagedStatus combines a managed attempt with the native conversation.
 // A rejected send says nothing about the other writer's live turn.
-func (s *Session) ApplyManagedStatus(status, reason string, now time.Time) {
+func (s *Session) ApplyManagedStatus(status, reason string, managedUpdated, now time.Time) {
 	s.Status, s.IncompleteReason = status, reason
-	if status != StatusIncomplete || reason != ReasonBusy {
+	busy := status == StatusIncomplete && reason == ReasonBusy
+	if s.Engine == "codex" && s.State != "" && s.Updated.After(managedUpdated) &&
+		(status == StatusCompleted || status == StatusFailed || status == "cancelled" || busy) {
+		s.Status = CollectedStatus(s.State, s.Updated, now)
+		s.IncompleteReason = CollectedReason(s.State, s.Updated, now)
+		return
+	}
+	if !busy {
 		return
 	}
 	nativeStatus := CollectedStatus(s.State, s.Updated, now)

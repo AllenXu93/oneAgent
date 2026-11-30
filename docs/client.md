@@ -405,7 +405,8 @@ Open(key)
 
 - 采集会话若 `IsActive()`（推断正在运行），先弹确认：「它可能仍在另一个进程里运行，继续会共享同一份原生会话」。默认取消；强制继续时带 `Force`，并说明风险。
 - 托管会话的原生对话也可能被 Codex 应用或原 CLI 继续写。`managedEvents` 对已结算（completed / failed / incomplete / cancelled）的会话会读取原生采集，把托管 transcript 尚未包含的事件（按 `type+text`、`CallID`、`UsageID` 匹配去重）追加进来并按时间排序，所以原生侧的新消息、工具调用和回复会继续显示。失败 turn 的 user 事件不参与去重：同样的 prompt 在原应用里重发是一次新的用户操作。正在运行时不重读原生文件，复用上次读到的缓存，避免每 500ms 扫整个原生 transcript。列表状态同理：托管行是 failed、或 incomplete 且原因是 busy（发送被拒绝，一轮从未开始），但采集事件里有晚于托管 `updated_at` 的事件时，`followNativeAfterFailure` 用 `CollectedStatus` 覆盖显示状态（通常是 completed）——托管失败只说明 oneAgent 那次发送失败，原生对话继续后不该一直显示失败。没有采集事件、事件都早于失败时间、以及 timeout/等待回答等未完成原因的行保持原状态。
-- Codex 会话可写时直接发送。`thread/resume` 明确返回 `already has an active writer` 时，oneAgent 保留同一轮消息并提示写入权被占用，在本轮开始后最多重试 60 秒。期间写入权释放后，消息在原 thread 发出。超过重试窗口后结束为未发送，轮次原因是 `busy`。等待可以取消，也受该轮截止时间约束。自动重试只适用于 `turn/start` 之前的明确写入冲突。
+- Codex 会话可写时直接发送。`thread/resume` 明确返回写入冲突时，oneAgent 用 `thread/queue/add` 将文字和图片提交给原会话，由持有写入权的 Codex 执行。桌面在等待时显示「Codex 排队中…」，随后以原会话中的消息 ID 确认开始和结束，运行中同步原生历史已保存的中间步骤。发送和采集两端保存同一个客户端消息 ID，由会话视图按 ID 合并队列提问。排队时可以取消，已由原会话开始的轮次需要在 Codex 中停止。原会话执行时沿用它的模型、权限和上下文，审批也在原会话处理。
+- 若 Codex 版本不支持投递接口，或本轮要求 OneAgent 控制执行（例如禁用工具、指定系统提示词或由 finalizer 接手），沿用写入冲突后最多等待 60 秒的方式。期间释放写入权就发送，超时标为未发送（`busy`）。遇到无法确认的队列回执时，oneAgent 按消息 ID 读回确认，避免自动重复发送。
 - 远端 `run` 要求 `cwd` 或 `workspace`；从行里取 `CWD`，为空则禁用续聊并提示。
 - 远端只接受结构化命令（`store.Command`），不能指定二进制或任意参数；客户端不绕过这条。
 

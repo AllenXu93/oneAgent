@@ -97,7 +97,7 @@ func TestReadCodex(t *testing.T) {
 
 func TestReadCodexTurnStateAcrossUpdates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
-	const rollout = `{"type":"event_msg","payload":{"type":"task_started"}}
+	const rollout = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"native-turn"}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"I found the issue and will fix it."}]}}
 {"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Fixed."}]}}
 {"type":"event_msg","payload":{"type":"task_started"}}
@@ -112,7 +112,7 @@ func TestReadCodexTurnStateAcrossUpdates(t *testing.T) {
 	}{
 		{name: "start", state: engine.StateOpen},
 		{name: "commentary", state: engine.StateOpen, text: "I found the issue and will fix it."},
-		{name: "final", state: engine.StateDone, text: "Fixed."},
+		{name: "final", state: engine.StateOpen, text: "Fixed."},
 		{name: "next turn", state: engine.StateOpen},
 		{name: "completion marker", state: engine.StateDone},
 	} {

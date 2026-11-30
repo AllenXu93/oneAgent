@@ -139,6 +139,8 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if active.Proc.PID != 0 {
 		proc := active.Proc
 		req.Adopt = &proc
+	}
+	if req.Adopt != nil || active.CodexQueue != nil {
 		skip, err = lastSeq(w.log.Name(), active.N)
 	}
 	// A turn with a finalizer keeps its CLI alive after the result. The TTL starts when
@@ -179,8 +181,12 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		})
 		defer timer.Stop()
 	}
-	if req.Adopt == nil && !compact && !active.WaitingForWriter && !w.takeLogged(active.Prompt) {
-		w.event(engine.Event{Type: engine.TypeUser, Text: engine.MessageWithImages(active.Prompt, active.Images)})
+	if req.Adopt == nil && !compact && !active.WaitingForWriter && active.CodexQueue == nil && !w.takeLogged(active.Prompt) {
+		event := engine.Event{Type: engine.TypeUser, Text: engine.MessageWithImages(active.Prompt, active.Images)}
+		if session.Engine == "codex" && canUseCodexQueue(req) {
+			event.ClientMessageID = engine.CodexClientMessageID(active.ID)
+		}
+		w.event(event)
 	}
 	if err == nil {
 		err = os.MkdirAll(dir, 0700)
@@ -201,7 +207,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		// The existing Codex writer can still edit files while resume waits.
 		// Capture after resume succeeds and before the new turn starts.
 		reviewAfterResume := !compact && session.Engine == "codex" && req.Resume != "" && !req.Fork && req.Adopt == nil
-		if !compact && !reviewAfterResume {
+		if !compact && !reviewAfterResume && active.CodexQueue == nil {
 			beginReview()
 		}
 		sink := engine.Sink{
@@ -326,8 +332,9 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	var used string
 	w.save("end this turn", func(s *Session) {
+		queuedByCodex := s.Active != nil && s.Active.CodexQueue != nil
 		s.Active = nil
-		if result.Err == nil && !compact {
+		if result.Err == nil && !compact && !queuedByCodex {
 			used = s.noteUsed(session.Model, session.Effort, result)
 		}
 	})
@@ -337,6 +344,10 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(w.stderr, "clean up this turn's files:", err)
 	}
+}
+
+func canUseCodexQueue(req engine.Request) bool {
+	return req.Resume != "" && !req.NoTools && !req.Hold && req.SystemPrompt == ""
 }
 
 func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req engine.Request, sink engine.Sink) (*engine.Turn, error) {
@@ -350,6 +361,26 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 	if w.engine.ID() != "codex" || req.Adopt != nil {
 		return w.engine.Start(ctx, req, sink)
 	}
+
+	saveQueue := func(attempt *engine.CodexQueueAttempt) error {
+		_, err := update(w.root, w.id, func(s *Session) error {
+			if s.Active == nil || s.Active.ID != active.ID {
+				return context.Canceled
+			}
+			s.Active.Proc = engine.Proc{}
+			s.Active.CodexQueue = attempt
+			return nil
+		})
+		return err
+	}
+	if active.CodexQueue != nil {
+		return engine.StartCodexQueue(ctx, req, sink, active.ID, active.CodexQueue, func(attempt engine.CodexQueueAttempt) error {
+			return saveQueue(&attempt)
+		})
+	}
+	// An external writer cannot honor a managed system prompt, a tool-less
+	// sandbox, or a finalizer that needs control of its CLI.
+	tryQueue := canUseCodexQueue(req)
 
 	const retryWindow = time.Minute
 	started := active.Started
@@ -374,6 +405,21 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 		// Codex returns this only for a rejected thread/resume, before turn/start.
 		if !errors.Is(err, engine.ErrSessionBusy) || ctx.Err() != nil {
 			return turn, err
+		}
+		if tryQueue {
+			tryQueue = false
+			if err := saveQueue(nil); err != nil {
+				return nil, fmt.Errorf("clear rejected Codex process: %w", err)
+			}
+			queued, queueErr := engine.StartCodexQueue(ctx, req, sink, active.ID, nil, func(attempt engine.CodexQueueAttempt) error {
+				return saveQueue(&attempt)
+			})
+			if !errors.Is(queueErr, engine.ErrUnsupported) {
+				return queued, queueErr
+			}
+			if err := saveQueue(nil); err != nil {
+				return nil, fmt.Errorf("clear unsupported Codex queue attempt: %w", err)
+			}
 		}
 		if !active.WaitingForWriter {
 			w.event(engine.Event{

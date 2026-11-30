@@ -184,9 +184,11 @@ func Codex() {
 			ID     int64  `json:"id"`
 			Method string `json:"method"`
 			Params struct {
-				ThreadID string `json:"threadId"`
-				Effort   string `json:"effort"`
-				Input    []struct {
+				ThreadID     string `json:"threadId"`
+				Effort       string `json:"effort"`
+				ClientID     string `json:"clientUserMessageId"`
+				SubmissionID string `json:"queuedSubmissionId"`
+				Input        []struct {
 					Text string `json:"text"`
 				} `json:"input"`
 			} `json:"params"`
@@ -213,6 +215,14 @@ func Codex() {
 				continue
 			}
 			write(map[string]any{"id": req.ID, "result": map[string]any{}})
+		case "thread/queue/add", "thread/queue/list", "thread/queue/delete", "thread/turns/list":
+			if queuePath := os.Getenv("FAKE_CODEX_NATIVE_QUEUE"); queuePath != "" {
+				fakeCodexQueue(req.Method, queuePath, req.Params.ThreadID, req.Params.ClientID, req.Params.SubmissionID, text, scanner.Bytes(), func(result any) {
+					write(map[string]any{"id": req.ID, "result": result})
+				})
+				continue
+			}
+			write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
 		case "turn/start":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turn}}})
 			notify("turn/started", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn}})

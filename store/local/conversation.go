@@ -97,20 +97,18 @@ var ErrConversationChanged = errors.New("collected transcript changed during rec
 // changed reports whether the stored conversation differs from what was
 // published before, so a caller can skip waking readers when a repeated
 // reconcile found nothing new.
-func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, nativeTip int64, events []ConversationEvent) (changed bool, err error) {
+func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, native CollectedPosition, events []ConversationEvent) (changed bool, err error) {
 	events = canonicalConversation(events)
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		var generation int64
 		replace := false
+		var current CollectedPosition
 		if ref.NativeID != "" {
-			var tip, previousGeneration int64
-			if err := tx.QueryRowContext(ctx, `SELECT
-				COALESCE((SELECT MAX(seq) FROM events WHERE engine = ?1 AND native_id = ?2), 0),
-				COALESCE((SELECT source_generation FROM sessions WHERE engine = ?1 AND native_id = ?2), 0)`,
-				ref.Engine, ref.NativeID).Scan(&tip, &generation); err != nil {
+			var previousGeneration int64
+			if err := tx.QueryRowContext(ctx, collectedPositionQuery, ref.Engine, ref.NativeID).
+				Scan(&current.Tip, &current.ClientMessageRevision, &current.Generation); err != nil {
 				return err
 			}
-			if tip != nativeTip {
+			if current != native {
 				return ErrConversationChanged
 			}
 			err := tx.QueryRowContext(ctx, `SELECT source_generation FROM conversation_native
@@ -118,10 +116,10 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			replace = err == nil && previousGeneration != generation
+			replace = err == nil && previousGeneration != current.Generation
 			if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_native (engine, native_id, conversation, source_generation)
 				VALUES (?, ?, ?, ?) ON CONFLICT (engine, native_id, conversation) DO UPDATE SET source_generation = excluded.source_generation
-				WHERE source_generation <> excluded.source_generation`, ref.Engine, ref.NativeID, id, generation); err != nil {
+				WHERE source_generation <> excluded.source_generation`, ref.Engine, ref.NativeID, id, current.Generation); err != nil {
 				return err
 			}
 		}
@@ -199,7 +197,7 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			if identity == "" {
 				identity = item.Sources[0]
 				if replace {
-					identity = fmt.Sprintf("generation/%d/%s", generation, identity)
+					identity = fmt.Sprintf("generation/%d/%s", current.Generation, identity)
 				}
 				if visible[identity] {
 					identity += "/split"
@@ -446,4 +444,23 @@ func (s *Store) CollectedTip(ctx context.Context, ref store.Ref) (int64, error) 
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events
 		WHERE engine = ? AND native_id = ?`, ref.Engine, ref.NativeID).Scan(&seq)
 	return seq, err
+}
+
+// CollectedPosition identifies the native events and any receipt-only updates.
+type CollectedPosition struct {
+	Tip                   int64
+	ClientMessageRevision int64
+	Generation            int64
+}
+
+const collectedPositionQuery = `SELECT
+	COALESCE((SELECT MAX(seq) FROM events WHERE engine = ?1 AND native_id = ?2), 0),
+	COALESCE((SELECT client_message_revision FROM sessions WHERE engine = ?1 AND native_id = ?2), 0),
+	COALESCE((SELECT source_generation FROM sessions WHERE engine = ?1 AND native_id = ?2), 0)`
+
+func (s *Store) CollectedPosition(ctx context.Context, ref store.Ref) (CollectedPosition, error) {
+	var pos CollectedPosition
+	err := s.db.QueryRowContext(ctx, collectedPositionQuery, ref.Engine, ref.NativeID).
+		Scan(&pos.Tip, &pos.ClientMessageRevision, &pos.Generation)
+	return pos, err
 }

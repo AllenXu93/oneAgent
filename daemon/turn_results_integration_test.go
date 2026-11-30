@@ -124,7 +124,7 @@ func TestLocalTurnResultsOrderedImagesAndPublishedVersion(t *testing.T) {
 	// A reparse retains previous cursor assignments as empty tombstones.
 	// Those rows remain present while images and publication are queried.
 	refInfo := store.Ref{Machine: f.cfg.Machine, Engine: key.Engine, NativeID: key.NativeID}
-	tip, err := db.CollectedTip(ctx, refInfo)
+	tip, err := db.CollectedPosition(ctx, refInfo)
 	if err != nil {
 		t.Fatal(err)
 	}
