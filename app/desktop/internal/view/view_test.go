@@ -2146,7 +2146,7 @@ func TestSettingsNamesAMultiMachineWorkspace(t *testing.T) {
 // stays in the top half; another machine's list is saved through its own daemon.
 func TestSettingsEditsAnotherMachinesWorkspaceDirectories(t *testing.T) {
 	f := newFakeSource(t)
-	f.workspaceSaves = make(chan daemon.FleetWorkspaceDirectories, 1)
+	f.workspaceSaves = make(chan daemonapi.FleetWorkspaceDirectories, 1)
 	repo := "github.com/acme/oneAgent"
 	f.groups = []source.WorkspaceGroup{{ID: "ws_a", Name: "oneAgent", Repo: repo, Members: []store.WorkspaceRef{
 		{Machine: "macbook", Key: "git:" + repo, Name: "oneAgent", Paths: []string{"/repo/oneAgent"}},
@@ -2428,7 +2428,7 @@ func TestSettingsEditsWorkspaceDirectories(t *testing.T) {
 // the page: the name and its first directory are filled in and sent together.
 func TestSettingsCreatesAWorkspaceFromTheDialog(t *testing.T) {
 	f := newFakeSource(t)
-	f.workspaceSaves = make(chan daemon.FleetWorkspaceDirectories, 1)
+	f.workspaceSaves = make(chan daemonapi.FleetWorkspaceDirectories, 1)
 	app := New(f)
 	app.settings = &settingsState{
 		tab:       1,
