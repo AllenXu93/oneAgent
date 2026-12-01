@@ -298,7 +298,7 @@ func (a *App) Attach(win *mygo.Window) {
 		})
 	})
 	a.startCompletions(win)
-	a.startSettingsQuotaRefresh(win)
+	a.startSettingsQuotas(win)
 	win.OnClosed(a.stopConversationFeed)
 	win.OnClosed(a.clearTurnResults)
 	win.OnClosed(a.closeTerminals)
