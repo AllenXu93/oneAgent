@@ -114,16 +114,19 @@ type FleetMachine struct {
 // FleetNewSession is the first message of a new conversation. Machine empty
 // or equal to this machine's name starts it locally.
 type FleetNewSession struct {
-	Engine    string   `json:"engine"`
-	Machine   string   `json:"machine,omitempty"`
-	Dir       string   `json:"dir,omitempty"`
-	Workspace string   `json:"workspace,omitempty"`
-	Worktree  string   `json:"worktree,omitempty"`
-	Text      string   `json:"text"`
-	Images    []string `json:"images,omitempty"`
-	RequestID string   `json:"request_id,omitempty"`
-	Model     string   `json:"model,omitempty"`
-	Effort    string   `json:"effort,omitempty"`
+	Engine    string `json:"engine"`
+	Machine   string `json:"machine,omitempty"`
+	Dir       string `json:"dir,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	// CreateWorkspace registers Dir as a workspace of this name on the machine
+	// that runs the session, and starts there.
+	CreateWorkspace string   `json:"create_workspace,omitempty"`
+	Worktree        string   `json:"worktree,omitempty"`
+	Text            string   `json:"text"`
+	Images          []string `json:"images,omitempty"`
+	RequestID       string   `json:"request_id,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Effort          string   `json:"effort,omitempty"`
 }
 
 // FleetSend is one message to an existing conversation.
@@ -193,6 +196,9 @@ type FleetWorkspaceDirectories struct {
 	Name   string   `json:"name"`
 	Paths  []string `json:"paths"`
 	Create bool     `json:"create,omitempty"`
+	// Machine names another machine whose workspace should change. Empty means
+	// this machine, which is the local registry the other fields already edit.
+	Machine string `json:"machine,omitempty"`
 }
 
 // FleetQuota is what an agent's CLI reports about the account's subscription:

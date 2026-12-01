@@ -367,6 +367,10 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		if !decodeRequest(w, r, &p) {
 			return
 		}
+		if p.Machine != "" {
+			writeFleet(w, struct{}{}, fleetService.SaveWorkspaceDirectoriesOn(ctx, p))
+			return
+		}
 		writeFleet(w, struct{}{}, fleetService.SaveWorkspaceDirectories(ctx, p))
 	})
 	serveFleet("POST /fleet/workspace/remove", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {

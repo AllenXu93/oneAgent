@@ -356,8 +356,10 @@ func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) 
 		}
 	}
 	ids = unique
-	if len(ids) < 2 {
-		return empty, errors.New("select two or more workspaces")
+	// One ID with a name is not a merge but the "new multi-machine workspace"
+	// action: it names the group other machines will join.
+	if len(ids) == 0 || (len(ids) == 1 && strings.TrimSpace(name) == "") {
+		return empty, errors.New("select two or more workspaces, or a name")
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {

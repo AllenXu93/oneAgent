@@ -232,7 +232,16 @@ func (a *App) loadEarlier(src windowFollower, feed *conversationFeed) {
 		defer cancel()
 		page, err := readEarlierTurns(ctx, reader, feed.key, before, firstConversationTurns)
 		win.Update(func() {
-			if a.conversationFeed != feed || feed.previous != before || !feed.paging {
+			if a.conversationFeed != feed || !feed.paging {
+				return
+			}
+			if feed.previous != before {
+				// The window moved below this page while it was read, so the
+				// page belongs above a history the feed no longer holds. Drop
+				// it but clear the load: leaving paging set would stop every
+				// later page from being asked for.
+				feed.paging = false
+				win.Invalidate()
 				return
 			}
 			feed.paging = false
@@ -681,7 +690,14 @@ func (a *App) applyWindowInPlace(feed *conversationFeed, key string, page source
 	// compared against the same one.
 	feed.loaded = len(page.Events)
 	feed.recent = page.Events
-	feed.previous, feed.base, feed.hasEarlier = page.Previous, page.Previous, page.HasEarlier
+	feed.base = page.Previous
+	// The window keeps naming its own start on every frame of a live turn.
+	// Once a page has been read above it, the paging cursor is older than
+	// that start: taking the window's cursor back would reread the page just
+	// loaded, and the reader could never get further up.
+	if len(feed.earlier) == 0 {
+		feed.previous, feed.hasEarlier = page.Previous, page.HasEarlier
+	}
 	feed.applied = len(page.Events)
 	feed.anchor = page.Events[len(page.Events)-1]
 	if session.Terminal(row.Status) {

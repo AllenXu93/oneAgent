@@ -15,7 +15,7 @@ func TestSettingsQuotaOverview(t *testing.T) {
 	ready := make(chan struct{}, 1)
 	src.quotaReady = ready
 	app := New(src)
-	app.refreshSettingsQuotas()
+	app.loadSettingsQuotas("")
 	ready <- struct{}{}
 	app.watching.Wait()
 	localChecked := app.settingsQuotas[""].lastSuccess
@@ -38,7 +38,7 @@ func TestSettingsQuotaOverview(t *testing.T) {
 	if !window.HasText("68% 剩余") || !window.HasText(localTimeLabel) {
 		t.Fatalf("refresh hid the cached quota: %v", window.Texts())
 	}
-	app.refreshSettingsQuotas()
+	app.loadSettingsQuotas("")
 	ready <- struct{}{}
 	app.watching.Wait()
 	window.Frame()
@@ -92,13 +92,13 @@ func (s *failingQuotaSource) Quota(ctx context.Context, engineID, machine string
 func TestSettingsQuotaRefreshKeepsLastReportOnFailure(t *testing.T) {
 	src := &failingQuotaSource{fakeSource: newFakeSource(t)}
 	app := New(src)
-	app.refreshSettingsQuotas()
+	app.loadSettingsQuotas("")
 	app.watching.Wait()
 	lastSuccess := app.settingsQuotas[""].lastSuccess
 	timeLabel := quotaRefreshTime(lastSuccess)
 
 	src.fail = true
-	app.refreshSettingsQuotas()
+	app.loadSettingsQuotas("")
 	app.watching.Wait()
 	app.settings = &settingsState{}
 	window := ui.NewTester(app.settingsQuotaOverview, 900, 600)
@@ -110,7 +110,7 @@ func TestSettingsQuotaRefreshKeepsLastReportOnFailure(t *testing.T) {
 	}
 
 	src.fail = false
-	app.refreshSettingsQuotas()
+	app.loadSettingsQuotas("")
 	app.watching.Wait()
 	window.Frame()
 	if !window.HasText("68% 剩余") || window.HasText("部分额度刷新失败，保留上次结果") {

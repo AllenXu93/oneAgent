@@ -14,6 +14,7 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // commandsOnce runs pending commands through the same session manager that the local
@@ -132,6 +133,25 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 				result = quotaFromReport(reports[0])
 			}
 		}
+	case "workspace_dirs":
+		// Another machine's settings page edits this machine's registry. Only
+		// this daemon may write it, so the change travels as a command and is
+		// reported back at once.
+		if command.Name == "" || len(command.Paths) == 0 {
+			err = errors.New("workspace_dirs needs a workspace name and at least one directory")
+			break
+		}
+		var registry *workspace.Registry
+		if registry, err = workspace.Open(d.sessions.Root()); err != nil {
+			break
+		}
+		if err = registry.SetDirectories(command.Name, command.Paths); err != nil {
+			break
+		}
+		if d.workspaceChanged != nil {
+			d.workspaceChanged()
+		}
+		result = struct{}{}
 	case "stop":
 		result, err = d.sessions.Stop(ctx, command.ID)
 	case "archive":

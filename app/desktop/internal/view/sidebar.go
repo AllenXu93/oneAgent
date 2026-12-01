@@ -84,11 +84,21 @@ func (a *App) sidebar(c *ui.Context) {
 			ui.Column(c).Grow(1).FillWidth().Padding(6, 9, 4, 9).Children(func() {
 				ui.Scroll(c).TrackScroll(&a.tree).Grow(1).FillWidth().Padding(8, 6).
 					Children(func() {
+						// The workspace view only shows rows a workspace
+						// claims. Say where the rest are instead of letting
+						// them seem lost.
+						if a.mode == int(tree.ByWorkspace) {
+							if n := tree.Unassigned(visible, a.treeWorkspaces()); n > 0 {
+								a.unassignedHint(c, n)
+							}
+						}
 						if len(roots) == 0 {
 							message := "没有匹配的 session"
 							switch {
 							case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
-								message = "还没有工作空间"
+								message = "还没有工作空间。点右上角 + 从目录新建，或在目录的「…」菜单里设为 workspace。"
+							case a.mode == int(tree.ByWorkspace):
+								message = "还没有会话落在工作空间目录里"
 							case len(all) == 0 && a.listErr == "":
 								message = "还没有收集到 session"
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
@@ -182,6 +192,26 @@ func footerIcon(c *ui.Context, icon *ui.SVG, tip string) ui.Element {
 		ui.Icon(c, icon).Size(12, 12).TextColor(t.TextMuted)
 	})
 	return btn
+}
+
+// unassignedHint explains the one rule that makes the workspace view look
+// incomplete: rows no workspace claims are not listed here. It doubles as a
+// shortcut to the view that does list them.
+func (a *App) unassignedHint(c *ui.Context, n int) {
+	t := c.Theme()
+	row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
+		Padding(6, 8).Radius(7).Background(tint(t.Text, 0.03))
+	if row.Hovered() {
+		row.Background(t.SurfaceHover)
+	}
+	row.Children(func() {
+		ui.Text(c, fmt.Sprintf("%d 个会话不属于任何工作空间", n)).FontSize(11).
+			TextColor(t.TextMuted).Grow(1).SingleLine()
+		ui.Text(c, "在本地查看 →").FontSize(11).TextColor(t.Text).SingleLine()
+	})
+	if row.Clicked() {
+		a.mode = int(tree.ByLocal)
+	}
 }
 
 // sidebarRow is a navigation row: an icon, a label and nothing raised until

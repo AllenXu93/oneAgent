@@ -140,6 +140,20 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	return roots
 }
 
+// Unassigned counts the sessions the workspace view leaves out because no
+// registered workspace claims them. The view uses it to say where those rows
+// went instead of silently dropping them.
+func Unassigned(sessions []model.Session, workspaces []Workspace) int {
+	resolved := resolveWorkspaces(sessions, workspaces)
+	n := 0
+	for _, s := range resolved {
+		if sessionWorkspaceKey(s) == "" {
+			n++
+		}
+	}
+	return n
+}
+
 // resolveWorkspaces names the registered workspace holding a local session's
 // directory when its collected row names none. The daemon resolves the name
 // while collecting a file, but a session collected before its directory was

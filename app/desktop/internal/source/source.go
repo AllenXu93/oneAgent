@@ -236,12 +236,16 @@ type NewSessionRequest struct {
 	Machine   string // empty or this machine runs it locally; another machine through the gateway
 	Dir       string
 	Workspace string
-	Worktree  string
-	Text      string
-	Images    []string
-	Model     string
-	Effort    string
-	RequestID string
+	// CreateWorkspace registers Dir as a workspace on the machine that runs
+	// the session, then starts there. It is how a workspace is added to a
+	// remote machine without leaving this window.
+	CreateWorkspace string
+	Worktree        string
+	Text            string
+	Images          []string
+	Model           string
+	Effort          string
+	RequestID       string
 }
 
 // failed is a Source whose stores could not be opened. The window renders the

@@ -297,6 +297,10 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		}
 		body := map[string]any{"archived": command.Archived, "managed_id": command.ID}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/archive", body)
+
+	case "workspace_dirs":
+		body := map[string]any{"machine": machine, "name": command.Name, "paths": command.Paths}
+		return c.command(ctx, http.MethodPost, "/v1/workspaces/directories", body)
 	}
 	return "", fmt.Errorf("gateway: command %q is not supported", command.Kind)
 }

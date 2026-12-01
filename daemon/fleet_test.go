@@ -449,6 +449,38 @@ func TestFleetNewSessionOnARemoteMachineDispatchesARun(t *testing.T) {
 	}
 }
 
+// A remote new conversation can register its directory as a workspace on the
+// remote machine; the run command carries the name so the remote daemon
+// creates it before starting.
+func TestFleetNewSessionCreatesAWorkspaceOnARemoteMachine(t *testing.T) {
+	receipt, _ := json.Marshal(session.Session{ID: "m2", Machine: "cloud", Engine: "claude", NativeID: "n2"})
+	remote := &fakeFleetRemote{
+		receipt: string(receipt),
+		rows: []store.Session{{
+			Ref:       store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n2"},
+			ManagedID: "m2", CWD: "/srv/new", Status: store.StatusInProgress, Updated: time.Now(),
+		}},
+	}
+	f, _ := newTestFleet(t, remote)
+	if _, err := f.NewSession(context.Background(), FleetNewSession{
+		Engine: "claude", Machine: "cloud", Dir: "relative", CreateWorkspace: "demo", Text: "hello",
+	}); err == nil {
+		t.Fatal("a relative directory created a workspace on the remote machine")
+	}
+	if _, err := f.NewSession(context.Background(), FleetNewSession{
+		Engine: "claude", Machine: "cloud", Dir: "/srv/new", CreateWorkspace: "demo", Text: "hello",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.commands) != 1 {
+		t.Fatalf("commands = %+v", remote.commands)
+	}
+	if command := remote.commands[0]; command.Kind != "run" || command.CWD != "/srv/new" ||
+		command.CreateWorkspace != "demo" || command.Workspace != "" {
+		t.Fatalf("command = %+v", command)
+	}
+}
+
 func TestFleetSendDispatchesARemoteMessage(t *testing.T) {
 	remote := &fakeFleetRemote{receipt: `{"mode":"queued","turn_id":"t1"}`}
 	f, _ := newTestFleet(t, remote)

@@ -117,6 +117,11 @@ func (a *App) settingsAgents(c *ui.Context) {
 	if s.defaultsErr != "" {
 		ui.Text(c, s.defaultsErr).FontSize(11).TextColor(t.Danger)
 	}
+	// The subscription quota is part of an agent: it is the same answer
+	// /usage gives in a conversation, so it lives beside the machines and
+	// their CLIs rather than in the cost page.
+	a.settingsQuotaOverview(c)
+	ui.Divider(c)
 	for _, m := range s.machines {
 		a.settingsMachineHead(c, m)
 		if err := s.agentErrs[m.Name]; err != "" {
