@@ -516,6 +516,8 @@ type WorkspaceStore interface {
 	WorkspaceGroups(ctx context.Context) ([]WorkspaceGroup, error)
 	// MergeWorkspaces moves every member of ids[1:] into ids[0]. The requested
 	// groups must share a git address; name, when not empty, renames the target.
+	// A single ID with a name is allowed: it names that group without merging,
+	// which is how a machine workspace is made the head of a multi-machine one.
 	MergeWorkspaces(ctx context.Context, ids []string, name string) (WorkspaceGroup, error)
 }
 
@@ -631,7 +633,7 @@ func (c Command) RequiredVersion() int {
 type Command struct {
 	Handoff json.RawMessage `json:"handoff,omitempty"`
 	Version int             `json:"version,omitempty"`
-	Kind    string          `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage
+	Kind    string          `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
 	Engine  string          `json:"engine,omitempty"`
 	CWD     string          `json:"cwd,omitempty"`
 	Model   string          `json:"model,omitempty"`
@@ -646,9 +648,12 @@ type Command struct {
 	Prompt string `json:"prompt,omitempty"`
 	// Workspace, CreateWorkspace and Worktree mirror the new flags. A workspace
 	// registry belongs to one machine, so the other machine resolves the name.
-	Workspace       string   `json:"workspace,omitempty"`
-	CreateWorkspace string   `json:"create_workspace,omitempty"`
-	Worktree        string   `json:"worktree,omitempty"`
+	Workspace       string `json:"workspace,omitempty"`
+	CreateWorkspace string `json:"create_workspace,omitempty"`
+	Worktree        string `json:"worktree,omitempty"`
+	// Paths replaces a named workspace's directories on the machine that runs
+	// the command. The registry belongs to that machine, so only it can save.
+	Paths           []string `json:"paths,omitempty"`
 	ID              string   `json:"id,omitempty"`
 	Text            string   `json:"text,omitempty"`
 	Images          []string `json:"images,omitempty"`

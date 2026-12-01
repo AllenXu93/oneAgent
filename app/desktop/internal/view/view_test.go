@@ -40,7 +40,11 @@ type fakeSource struct {
 	attachKey      string
 	theme          string
 	groups         []source.WorkspaceGroup
+	workspaces     []source.Workspace
 	mergedIDs      []string
+	mergedName     string
+	renamedFrom    string
+	renamedTo      string
 	notifications  *bool
 	usageRows      []model.UsageRow
 	listCalls      int
@@ -386,7 +390,9 @@ func (f *fakeSource) NewSession(_ context.Context, req source.NewSessionRequest)
 }
 
 func (f *fakeSource) Workspaces(context.Context) ([]source.Workspace, error) {
-	return nil, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]source.Workspace(nil), f.workspaces...), nil
 }
 func (f *fakeSource) CreateWorkspace(context.Context, string, string) error { return nil }
 func (f *fakeSource) SaveWorkspaceDirectories(_ context.Context, req daemonapi.FleetWorkspaceDirectories) error {
@@ -395,8 +401,13 @@ func (f *fakeSource) SaveWorkspaceDirectories(_ context.Context, req daemonapi.F
 	}
 	return nil
 }
-func (f *fakeSource) RenameWorkspace(context.Context, string, string) error { return nil }
-func (f *fakeSource) RemoveWorkspace(context.Context, string) error         { return nil }
+func (f *fakeSource) RenameWorkspace(_ context.Context, old, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renamedFrom, f.renamedTo = old, name
+	return nil
+}
+func (f *fakeSource) RemoveWorkspace(context.Context, string) error { return nil }
 func (f *fakeSource) WorkspaceGroups(context.Context) ([]source.WorkspaceGroup, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -405,7 +416,8 @@ func (f *fakeSource) WorkspaceGroups(context.Context) ([]source.WorkspaceGroup, 
 func (f *fakeSource) MergeWorkspaces(_ context.Context, ids []string, name string) (source.WorkspaceGroup, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.mergedIDs = ids
+	f.mergedIDs = append([]string(nil), ids...)
+	f.mergedName = name
 	return source.WorkspaceGroup{ID: ids[0], Name: name}, nil
 }
 
@@ -1685,6 +1697,30 @@ func TestNewChatStartsOnARemoteMachine(t *testing.T) {
 	}
 }
 
+// TestNewChatCreatesAWorkspaceOnARemoteMachine: the remote window can name a
+// workspace for its directory; the first message creates it on that machine.
+func TestNewChatCreatesAWorkspaceOnARemoteMachine(t *testing.T) {
+	fs := newFakeSource(t)
+	app := New(fs)
+	app.openNewChatMachine("/srv/cloud", "cloud")
+	app.watching.Wait()
+
+	nc := app.newChat
+	nc.CreateWorkspace = "cloud-agent"
+	nc.Draft = "start here"
+	if !app.createSession() {
+		t.Fatalf("createSession refused: %s", nc.Err)
+	}
+	app.watching.Wait()
+
+	fs.mu.Lock()
+	req := fs.newReqs[0]
+	fs.mu.Unlock()
+	if req.Machine != "cloud" || req.Dir != "/srv/cloud" || req.CreateWorkspace != "cloud-agent" || req.Workspace != "" {
+		t.Fatalf("request = %+v", req)
+	}
+}
+
 // TestNewChatFieldsFollowEachOther: choosing a workspace sets the directory,
 // and editing the directory lets the workspace go, because the manager would
 // otherwise run in the workspace and ignore the typed path.
@@ -2026,10 +2062,10 @@ func TestSettingsRendersEveryTab(t *testing.T) {
 	}
 }
 
-// The workspace tab lists the server's workspaces with their own IDs; two with
-// the same git address can be chosen and merged, and the window asks the source
-// for exactly those IDs.
-func TestSettingsMergesServerWorkspaces(t *testing.T) {
+// The workspace tab is one list: a local workspace and its server group are a
+// single row, a group only other machines have is marked 远程, and a local
+// workspace can be folded into another server workspace with the same repo.
+func TestSettingsWorkspaceListMergesIntoAnExistingOne(t *testing.T) {
 	f := newFakeSource(t)
 	repo := "github.com/acme/oneAgent"
 	f.groups = []source.WorkspaceGroup{
@@ -2041,42 +2077,164 @@ func TestSettingsMergesServerWorkspaces(t *testing.T) {
 		}},
 		{ID: "ws_c", Name: "notes", Repo: "github.com/acme/notes"},
 	}
+	f.workspaces = []source.Workspace{{ID: "git:" + repo, Name: "oneAgent", Path: "/repo/oneAgent", GroupID: "ws_a"}}
 	app := New(f)
 	app.openSettings()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if app.settings != nil && len(app.settings.groups) == 3 {
+		if len(app.settings.groups) == 3 && len(app.settings.workspaces) == 1 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if len(app.settings.groups) != 3 {
-		t.Fatalf("groups = %+v", app.settings.groups)
+
+	rows := app.workspaceRows()
+	if len(rows) != 3 {
+		t.Fatalf("rows = %+v, want one local row and two remote ones", rows)
+	}
+	if rows[0].Local == nil || rows[0].Group == nil || rows[0].Remote {
+		t.Fatalf("first row = %+v, want the local workspace with its group", rows[0])
+	}
+	if !rows[1].Remote || !rows[2].Remote || rows[1].Group.ID != "ws_b" || rows[2].Group.ID != "ws_c" {
+		t.Fatalf("remote rows = %+v", rows[1:])
+	}
+	targets := workspaceMergeTargets(f.groups, rows[0].Group)
+	if len(targets) != 1 || targets[0].ID != "ws_b" {
+		t.Fatalf("merge targets = %+v, want only the same-repo workspace", targets)
 	}
 
-	if ok, reason := groupsShareRepo([]source.WorkspaceGroup{f.groups[0], f.groups[2]}); ok || reason == "" {
-		t.Fatal("workspaces with different git addresses were allowed to merge")
-	}
-	app.settings.groupSel["ws_a"], app.settings.groupSel["ws_b"] = true, true
+	app.openWorkspaceEdit(*rows[0].Local)
+	app.settings.wsEditMulti = true
 	app.settings.tab = 0
 	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
-		t.Fatal("the workspace tab rendered nil")
+		t.Fatal("the edit dialog rendered nil")
 	}
-	app.mergeSelectedWorkspaces()
-	deadline = time.Now().Add(5 * time.Second)
+	app.mergeWorkspaceInto("ws_a", "ws_b")
+	assertMerged(t, f, []string{"ws_a", "ws_b"}, "")
+}
+
+// Ticking 多机器 and saving names the local workspace's server group without
+// merging anything, which is the only server change a single-machine
+// workspace needs.
+func TestSettingsNamesAMultiMachineWorkspace(t *testing.T) {
+	f := newFakeSource(t)
+	repo := "github.com/acme/oneAgent"
+	f.groups = []source.WorkspaceGroup{{ID: "ws_a", Name: "oneAgent", Repo: repo}}
+	f.workspaces = []source.Workspace{{ID: "git:" + repo, Name: "oneAgent", Path: "/repo/oneAgent", GroupID: "ws_a"}}
+	app := New(f)
+	app.openSettings()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(app.settings.groups) == 1 && len(app.settings.workspaces) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	app.openWorkspaceEdit(app.settings.workspaces[0])
+	app.settings.wsEditName = "Shared agent"
+	app.settings.wsEditMulti = true
+	app.settings.tab = 0
+	if img := ui.Render(app.View, 1000, 700, 1); img == nil {
+		t.Fatal("the edit dialog rendered nil")
+	}
+	app.saveWorkspaceEdit()
+	assertMerged(t, f, []string{"ws_a"}, "Shared agent")
+}
+
+// A multi-machine workspace lists every machine's directories. The local list
+// stays in the top half; another machine's list is saved through its own daemon.
+func TestSettingsEditsAnotherMachinesWorkspaceDirectories(t *testing.T) {
+	f := newFakeSource(t)
+	f.workspaceSaves = make(chan daemon.FleetWorkspaceDirectories, 1)
+	repo := "github.com/acme/oneAgent"
+	f.groups = []source.WorkspaceGroup{{ID: "ws_a", Name: "oneAgent", Repo: repo, Members: []store.WorkspaceRef{
+		{Machine: "macbook", Key: "git:" + repo, Name: "oneAgent", Paths: []string{"/repo/oneAgent"}},
+		{Machine: "linuxbox", Key: "git:" + repo, Name: "oneAgent", Paths: []string{"/srv/oneAgent"}},
+	}}}
+	f.workspaces = []source.Workspace{{ID: "git:" + repo, Name: "oneAgent", Path: "/repo/oneAgent", GroupID: "ws_a"}}
+	app := New(f)
+	app.openSettings()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(app.settings.groups) == 1 && len(app.settings.workspaces) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	app.openWorkspaceEdit(app.settings.workspaces[0])
+	app.settings.wsEditMulti = true
+	app.settings.tab = 1
+	if img := ui.Render(app.View, 1200, 900, 1); img == nil {
+		t.Fatal("the multi-machine editor rendered nil")
+	}
+	member := f.groups[0].Members[1]
+	editor := app.remoteWorkspaceDirs(member)
+	if !slices.Equal(editor.paths, []string{"/srv/oneAgent"}) {
+		t.Fatalf("remote editor opened with %v", editor.paths)
+	}
+	editor.paths = []string{"/srv/oneAgent", "/srv/docs"}
+	app.saveRemoteWorkspaceDirs(member, editor)
+	select {
+	case req := <-f.workspaceSaves:
+		if req.Machine != "linuxbox" || req.Name != "oneAgent" || req.Create ||
+			!slices.Equal(req.Paths, []string{"/srv/oneAgent", "/srv/docs"}) {
+			t.Fatalf("saved workspace = %+v", req)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("saving another machine's directories did not reach the source")
+	}
+	app.watching.Wait()
+}
+
+// The shared rules belong to the server workspace, so they open in their own
+// dialog instead of unfolding under the list row.
+func TestWorkspaceRulesOpenAsADialog(t *testing.T) {
+	f := newFakeSource(t)
+	f.groups = []source.WorkspaceGroup{{ID: "ws_a", Name: "oneAgent", Repo: "github.com/acme/oneAgent"}}
+	f.workspaces = []source.Workspace{{ID: "git:github.com/acme/oneAgent", Name: "oneAgent", Path: "/repo/oneAgent", GroupID: "ws_a"}}
+	app := New(f)
+	app.openSettings()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(app.settings.groups) == 1 && len(app.settings.workspaces) == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	app.settings.tab = 1
+	app.openWorkspaceRules("ws_a")
+	if !app.settings.rulesOpen || app.settings.rules == nil || app.settings.rules.name != "oneAgent" {
+		t.Fatalf("rules dialog = %+v", app.settings.rules)
+	}
+	if img := ui.Render(app.View, 1200, 900, 1); img == nil {
+		t.Fatal("the rules dialog rendered nil")
+	}
+	app.settings.rulesOpen = false
+	ui.Render(app.View, 1200, 900, 1)
+	if app.settings.rules != nil {
+		t.Fatal("closing the dialog kept the editor")
+	}
+	app.watching.Wait()
+}
+
+func assertMerged(t *testing.T, f *fakeSource, ids []string, name string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		f.mu.Lock()
 		merged := append([]string(nil), f.mergedIDs...)
+		mergedName := f.mergedName
 		f.mu.Unlock()
-		if len(merged) == 2 {
-			if merged[0] != "ws_a" || merged[1] != "ws_b" {
-				t.Fatalf("merged = %v", merged)
+		if len(merged) == len(ids) {
+			if !slices.Equal(merged, ids) || mergedName != name {
+				t.Fatalf("merged = %v name = %q, want %v / %q", merged, mergedName, ids, name)
 			}
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("the window never asked to merge")
+	t.Fatal("the window never asked the source")
 }
 
 func (f *fakeSource) AgentDefaults(machine, agent string) source.AgentDefaults {
@@ -2222,12 +2380,18 @@ func TestSettingsEditsWorkspaceDirectories(t *testing.T) {
 	}
 	window := ui.NewTester(app.View, 1200, 900)
 	window.Frame()
-	if err := window.Click("编辑目录"); err != nil {
+	if err := window.RightClick("oneAgent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := window.ChooseMenuItem("编辑…"); err != nil {
 		t.Fatal(err)
 	}
 	window.Frame()
 	if got := app.settings.wsEditPaths; !slices.Equal(got, []string{"/repo/oneAgent"}) {
 		t.Fatalf("opened editor with %v", got)
+	}
+	if got := app.settings.wsEditName; got != "oneAgent" {
+		t.Fatalf("opened editor with name %q", got)
 	}
 	if err := window.Click("添加目录"); err != nil {
 		t.Fatal(err)
@@ -2236,19 +2400,66 @@ func TestSettingsEditsWorkspaceDirectories(t *testing.T) {
 	if len(app.settings.wsEditPaths) != 2 {
 		t.Fatal("a second directory field was not added")
 	}
+	app.settings.wsEditName = "oneAgent-main"
 	app.settings.wsEditPaths[0] = "/new/oneAgent"
 	app.settings.wsEditPaths[1] = "/other/checkout"
 	window.Frame()
-	if err := window.Click("保存目录"); err != nil {
+	if err := window.Click("保存"); err != nil {
 		t.Fatal(err)
+	}
+	f.mu.Lock()
+	renamedFrom, renamedTo := f.renamedFrom, f.renamedTo
+	f.mu.Unlock()
+	if renamedFrom != "oneAgent" || renamedTo != "oneAgent-main" {
+		t.Fatalf("renamed %q -> %q, want the edited name", renamedFrom, renamedTo)
 	}
 	select {
 	case req := <-f.workspaceSaves:
-		if req.Name != "oneAgent" || req.Create || !slices.Equal(req.Paths, []string{"/new/oneAgent", "/other/checkout"}) {
-			t.Fatalf("saved workspace directories = %+v", req)
+		if req.Name != "oneAgent-main" || req.Create || !slices.Equal(req.Paths, []string{"/new/oneAgent", "/other/checkout"}) {
+			t.Fatalf("saved workspace = %+v", req)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("saving did not reach the source")
 	}
 	app.watching.Wait()
+}
+
+// Creating is a dialog opened from the list header, not a form that sits on
+// the page: the name and its first directory are filled in and sent together.
+func TestSettingsCreatesAWorkspaceFromTheDialog(t *testing.T) {
+	f := newFakeSource(t)
+	f.workspaceSaves = make(chan daemon.FleetWorkspaceDirectories, 1)
+	app := New(f)
+	app.settings = &settingsState{
+		tab:       1,
+		agents:    map[string][]source.EngineInfo{},
+		agentErrs: map[string]string{},
+		machines:  []model.Machine{{Name: "macbook", Local: true}},
+	}
+	window := ui.NewTester(app.View, 1200, 900)
+	window.Frame()
+	if err := window.Click("新建…"); err != nil {
+		t.Fatal(err)
+	}
+	window.Frame()
+	if !app.settings.wsCreateOpen {
+		t.Fatal("the create button did not open the dialog")
+	}
+	app.settings.wsName, app.settings.wsPaths = "notes", []string{"/Users/me/notes"}
+	window.Frame()
+	if err := window.Click("创建工作空间"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case req := <-f.workspaceSaves:
+		if !req.Create || req.Name != "notes" || !slices.Equal(req.Paths, []string{"/Users/me/notes"}) {
+			t.Fatalf("created workspace = %+v", req)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("creating did not reach the source")
+	}
+	app.watching.Wait()
+	if app.settings.wsCreateOpen {
+		t.Fatal("the dialog stayed open after creating")
+	}
 }

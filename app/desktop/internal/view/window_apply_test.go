@@ -77,6 +77,71 @@ func TestToolFrameUpdatesTheLiveTurnWithoutARebuild(t *testing.T) {
 	}
 }
 
+// TestLiveFrameKeepsThePagingCursor: the window of a live turn names the same
+// start on every frame, but once a page has been read above it the paging
+// cursor is older. A frame folded into the live turn must leave that cursor
+// alone, or the next page reads the one just loaded and the reader cannot get
+// further up the transcript.
+func TestLiveFrameKeepsThePagingCursor(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	feed := feedFor(t, app, key)
+
+	base := []engine.Event{
+		userEvent(0, 1, "t1", "first"),
+		{Time: feedAt(1), Turn: 1, TurnID: "t1", Type: engine.TypeAssistant, Text: "done"},
+		userEvent(2, 2, "t2", "now this"),
+	}
+	app.applyWindowFrame(feed, key, source.ConversationWindow{
+		Events: base, Status: "in_progress", Previous: 5000, HasEarlier: true,
+	})
+	if feed.previous != 5000 || feed.base != 5000 || !feed.hasEarlier {
+		t.Fatalf("opened at previous=%d base=%d hasEarlier=%v, want the window's cursor", feed.previous, feed.base, feed.hasEarlier)
+	}
+	detail := app.details[key]
+
+	// A page read above moved the paging cursor past the window's own start.
+	feed.earlier = []engine.Event{userEvent(-5, 0, "t0", "older")}
+	feed.previous, feed.hasEarlier = 4000, true
+
+	// The live turn grows; the follow keeps sending the window's own cursor.
+	next := append(slices.Clone(base), engine.Event{
+		Time: feedAt(3), Turn: 2, TurnID: "t2", Type: engine.TypeToolUse,
+		Tool: "shell", CallID: "c1", Summary: "go test ./...",
+	})
+	app.applyWindowFrame(feed, key, source.ConversationWindow{
+		Events: next, Status: "in_progress", Previous: 5000, HasEarlier: true,
+	})
+
+	if app.details[key] != detail {
+		t.Fatal("the frame rebuilt the window instead of folding into the live turn")
+	}
+	if feed.previous != 4000 || !feed.hasEarlier {
+		t.Fatalf("a live frame moved the paging cursor to previous=%d hasEarlier=%v, want 4000/true",
+			feed.previous, feed.hasEarlier)
+	}
+	if feed.base != 5000 {
+		t.Fatalf("base = %d, want the window's own start 5000", feed.base)
+	}
+	if len(feed.earlier) == 0 {
+		t.Fatal("a live frame dropped the history read above the window")
+	}
+
+	// Having reached the very beginning, a live frame must not make the feed
+	// believe there is more above: the next ask would reread from the window.
+	feed.previous, feed.hasEarlier = 0, false
+	last := append(slices.Clone(next), engine.Event{
+		Time: feedAt(4), Turn: 2, TurnID: "t2", Type: engine.TypeAssistant, Text: "ok",
+	})
+	app.applyWindowFrame(feed, key, source.ConversationWindow{
+		Events: last, Status: "in_progress", Previous: 5000, HasEarlier: true,
+	})
+	if feed.previous != 0 || feed.hasEarlier {
+		t.Fatalf("a live frame reopened the paged-away history: previous=%d hasEarlier=%v",
+			feed.previous, feed.hasEarlier)
+	}
+}
+
 // TestTurnBoundaryRebuildsTheWindow: a window that starts a new turn cannot be
 // folded into the live one, so it takes the rebuild path.
 func TestTurnBoundaryRebuildsTheWindow(t *testing.T) {

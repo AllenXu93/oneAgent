@@ -18,23 +18,30 @@ type settingsState struct {
 	reloadPending bool
 	err           string
 
-	workspaces  []source.Workspace
-	wsName      string
-	wsPaths     []string
-	wsErr       string
-	wsSaving    bool
-	rename      string
-	renameText  string
-	wsEdit      string
-	wsEditPaths []string
+	workspaces   []source.Workspace
+	wsCreateOpen bool
+	wsName       string
+	wsPaths      []string
+	wsEditOpen   bool
+	wsEdit       string
+	wsEditName   string
+	wsEditPaths  []string
+	wsEditGroup  string
+	wsEditMulti  bool
+	wsErr        string
+	wsSaving     bool
+	// wsRemote holds the directory edits of the other machines in the edit
+	// dialog, keyed by machine and workspace key.
+	wsRemote map[string]*wsRemoteDirs
 
 	// groups are the server's workspaces, each with its own ID and the machine
-	// workspaces merged into it. groupSel holds the ones chosen for a merge.
+	// workspaces merged into it. The edit dialog uses wsEditGroup to find the
+	// one its multi-machine switch works on.
 	groups    []source.WorkspaceGroup
-	groupSel  map[string]bool
 	serverErr string
-	mergeErr  string
-	merging   bool
+	// rulesOpen shows the shared-rules dialog; rules is the workspace it edits
+	// and what the server last returned for it.
+	rulesOpen bool
 	rules     *workspaceRulesEditor
 
 	// remote is the daemon's gateway configuration. The token is never read
@@ -88,11 +95,11 @@ var settingsSections = []struct {
 	title, hint string
 }{
 	{gearMark, "通用", "系统通知与窗口行为"},
-	{workspaceMark, "工作空间", "把多台机器上的目录归到一起"},
+	{workspaceMark, "工作空间", "把一组目录当成同一个工作区"},
 	{globeMark, "远程", "网关地址与远程模式"},
-	{terminalMark, "Agent", "每台机器的在线状态、CLI 与模型"},
+	{terminalMark, "Agent", "Agent、模型与订阅额度"},
 	{terminalMark, "Skill", "按技能汇总机器与 Agent"},
-	{usageMark, "用量", "花费、token 与分布"},
+	{usageMark, "消耗统计", "花费、token 与分布"},
 }
 
 // openSettings shows the settings page and starts reading what it lists.
@@ -103,7 +110,6 @@ func (a *App) openSettings() {
 		skillOpen:   map[string]bool{},
 		agentErrs:   map[string]string{},
 		agents:      map[string][]source.EngineInfo{},
-		groupSel:    map[string]bool{},
 	}
 	if src, ok := a.src.(usageAliasSource); ok {
 		a.settings.usageAlias = src.UsageAliases(context.Background())
@@ -206,7 +212,7 @@ func (a *App) reloadSettings() {
 }
 
 // loadWorkspaceGroups reads the server's workspaces. A window with no gateway
-// still opens: only the merge section explains that it needs one.
+// still opens: the rows stay local and the multi-machine panel explains it.
 func (a *App) loadWorkspaceGroups() {
 	s := a.settings
 	if s == nil {
@@ -223,16 +229,6 @@ func (a *App) loadWorkspaceGroups() {
 			} else {
 				s.serverErr = ""
 				s.groups = groups
-				// A merge replaces the selected groups, so drop what is gone.
-				live := make(map[string]bool, len(groups))
-				for _, g := range groups {
-					live[g.ID] = true
-				}
-				for id := range s.groupSel {
-					if !live[id] {
-						delete(s.groupSel, id)
-					}
-				}
 			}
 			if a.win != nil {
 				a.win.Invalidate()

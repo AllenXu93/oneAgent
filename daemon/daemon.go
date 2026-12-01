@@ -98,6 +98,9 @@ type daemon struct {
 	// retryMin and retryMax are fields so that a test can shorten them.
 	retryMin, retryMax time.Duration
 	taskFeed           taskFeedCache
+	// workspaceChanged reports this machine's registry again after a command
+	// changed it, so the server sees the new directories without a restart.
+	workspaceChanged func()
 }
 
 // Run collects this machine's sessions into its local store, uploads them to the Sink
@@ -124,6 +127,9 @@ func Run(ctx context.Context, opts Options) error {
 	d.conversations = service
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
 	fleetService.bus = d.bus
+	// A cross-machine command that edits the registry must reach the server the
+	// same way a change made in this machine's window does.
+	d.workspaceChanged = fleetService.reportMachine
 	// The journal watcher is process-wide; its failures belong in this log.
 	journalwatch.SetLog(d.log)
 	d.journals = newJournalWatch(d.bus, d.root, d.log)

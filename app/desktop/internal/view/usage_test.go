@@ -306,7 +306,7 @@ func TestSettingsUsageRendersWithRows(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	for tab, section := range settingsSections {
-		if section.title == "用量" {
+		if section.title == "消耗统计" {
 			app.settings.tab = tab
 		}
 	}
