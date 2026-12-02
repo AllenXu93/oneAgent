@@ -62,19 +62,27 @@ type resultPreview struct {
 	scroll        ui.ScrollState
 }
 
-func (a *App) markdownParts(c *ui.Context, v transcriptView, anchor, fallback string, parts []engine.MessagePart, streaming bool) string {
+func (a *App) markdownParts(c *ui.Context, v transcriptView, block *model.Block, fallback string, parts []engine.MessagePart, streaming bool) string {
+	anchor := annotationAnchor(v, block)
+	paperKey := anchor
+	if block.Kind == model.BlockAssistant && block == finalReply(v.turn) {
+		paperKey = fmt.Sprintf("%s\x00%s\x00final", v.detail.Session.Key, turnStableKey(v.turn))
+		if turnStableKey(v.turn) == "" {
+			paperKey = anchor
+		}
+	}
 	if len(parts) == 0 {
 		if strings.TrimSpace(fallback) != "" {
-			return a.markdownMessage(c, v.md, anchor, fallback, streaming)
+			return a.markdownMessage(c, v.md, anchor, paperKey, 0, fallback, streaming)
 		}
 		return ""
 	}
 	var selected []string
-	for _, part := range parts {
+	for partIndex, part := range parts {
 		switch part.Type {
 		case "text":
 			if strings.TrimSpace(part.Text) != "" {
-				if text := a.markdownMessage(c, v.md, anchor, part.Text, false); text != "" {
+				if text := a.markdownMessage(c, v.md, anchor, paperKey, partIndex, part.Text, false); text != "" {
 					selected = append(selected, text)
 				}
 			}

@@ -36,6 +36,9 @@ type App struct {
 	// Sidebar controls and the last list read. theme is the color palette,
 	// remembered by the source across launches.
 	sidebarCollapsed bool
+	paperSidebarOpen bool
+	paper            paperReading
+	readingSession   string
 
 	theme        string
 	mode         int
@@ -232,6 +235,7 @@ func NewDeferred(src source.Source) *App { return newApp(src) }
 func newApp(src source.Source) *App {
 	a := &App{
 		src:              src,
+		paper:            newPaperReading(src),
 		theme:            normalizePalette(src.Theme(context.Background())),
 		mode:             int(tree.ByActivity),
 		engineChoice:     "全部引擎",
@@ -299,6 +303,7 @@ func (a *App) Attach(win *mygo.Window) {
 	})
 	a.startCompletions(win)
 	a.startSettingsQuotas(win)
+	win.OnClosed(a.rememberPaperPlace)
 	win.OnClosed(a.stopConversationFeed)
 	win.OnClosed(a.clearTurnResults)
 	win.OnClosed(a.closeTerminals)

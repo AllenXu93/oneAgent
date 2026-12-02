@@ -26,7 +26,10 @@ func (a *App) sidebar(c *ui.Context) {
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
-			sidebarTitleBar(c, true, func() { a.sidebarCollapsed = true })
+			sidebarTitleBar(c, true, func() {
+				a.sidebarCollapsed = true
+				a.paperSidebarOpen = false
+			})
 			// The sidebar leads with the two things a conversation list is
 			// for, as quiet rows rather than filled controls: start one, or
 			// find one. The search field appears in place of its row, so the
@@ -151,19 +154,16 @@ func (a *App) sidebar(c *ui.Context) {
 				if settings.Clicked() {
 					a.openSettings()
 				}
-				// One press switches the two appearances, shown by the one
-				// the window is in now.
-				icon, next := moonMark, "深色"
-				if a.theme == "enconvo-dark" {
-					icon, next = sunMark, "浅色"
+				icon, next := moonMark, "enconvo-dark"
+				switch a.theme {
+				case "enconvo-dark":
+					icon, next = sunMark, defaultPalette
+				case paperPalette:
+					icon, next = sunMark, defaultPalette
 				}
-				appearance := footerIcon(c, icon, appearanceLabel(a.theme)+" · 切换到"+next)
+				appearance := footerIcon(c, icon, appearanceLabel(a.theme)+" · 切换到"+appearanceLabel(next))
 				if appearance.Clicked() {
-					if a.theme == "enconvo-dark" {
-						a.setTheme("enconvo")
-					} else {
-						a.setTheme("enconvo-dark")
-					}
+					a.setTheme(next)
 				}
 				tip := "刷新"
 				if a.refreshing {
@@ -317,6 +317,8 @@ func (a *App) setTheme(name string) {
 		return
 	}
 	a.theme = name
+	a.readingSession = ""
+	a.paperSidebarOpen = false
 	a.uiErr = ""
 	go func() {
 		err := a.src.SetTheme(context.Background(), name)
@@ -638,6 +640,9 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		tip += "\n" + costShort(cs)
 	}
 	row.Children(func() {
+		if selected && a.theme == paperPalette {
+			ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(paperLight.fileInk).IgnoreInput(true)
+		}
 		if n.Branch() {
 			arrow := chevronRightMark
 			if *open {

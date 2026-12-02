@@ -23,7 +23,8 @@ type themeColors struct {
 	canvas, sidebar, list, input ui.Color
 	// bubble is the sheet behind an agent message, a shade off the pane so
 	// the answer reads as a card without drawing a border around it.
-	bubble ui.Color
+	bubble                                                           ui.Color
+	paperBack, paperShadow, deskTop, deskMiddle, deskBottom, fileInk ui.Color
 }
 
 type palette struct {
@@ -36,6 +37,7 @@ type palette struct {
 
 // defaultPalette is used until the window has a choice of its own.
 const defaultPalette = "enconvo"
+const paperPalette = "paper"
 
 // themeFor picks the palette named, falling back to the default for an empty
 // or unknown name.
@@ -77,6 +79,9 @@ func normalizePalette(name string) string {
 
 // appearanceLabel names the two appearances in the window's language.
 func appearanceLabel(name string) string {
+	if name == paperPalette {
+		return "纸笺"
+	}
 	if name == "enconvo-dark" {
 		return "深色"
 	}
@@ -116,11 +121,26 @@ var enconvoDark = themeColors{
 	bubble: ui.Hex("#2E2E2E"),
 }
 
-// palettes holds the window's two appearances. Each is chosen outright rather
-// than following the system, so switching one never depends on the desktop.
+var paperLight = themeColors{
+	bg: ui.Hex("#FCF4E7"), surface: ui.Hex("#FCF4E7"),
+	hover: ui.Hex("#F2E8DA"), pressed: ui.Hex("#E9DDCF"),
+	border: ui.Hex("#E2D6C7"), text: ui.Hex("#261E1A"), muted: ui.Hex("#695C51"),
+	accent: ui.Hex("#3A2C24"), accentHover: ui.Hex("#533A32"), accentPressed: ui.Hex("#271D18"),
+	accentText: ui.Hex("#FFF8EC"),
+	success:    ui.Hex("#34744A"), warning: ui.Hex("#885322"), danger: ui.Hex("#A63D46"),
+	selection: ui.RGBA(127, 72, 84, 0.18), focus: ui.RGBA(127, 72, 84, 0.54),
+	scrollbar: ui.RGBA(94, 68, 53, 0.38),
+	canvas:    ui.Hex("#FAECD7"), sidebar: ui.Hex("#EFE8DE"), list: ui.Hex("#EFE8DE"),
+	input: ui.Hex("#FCF4E7"), bubble: ui.Hex("#FBF1E3"),
+	paperBack: ui.Hex("#F3E3D0"), paperShadow: ui.RGBA(106, 63, 44, 0.21),
+	deskTop: ui.Hex("#F3B49D"), deskMiddle: ui.Hex("#F5CEC1"), deskBottom: ui.Hex("#FAECD7"),
+	fileInk: ui.Hex("#8D3152"),
+}
+
 var palettes = map[string]palette{
 	"enconvo":      {alwaysLight: true, light: enconvoLight, dark: enconvoDark},
 	"enconvo-dark": {alwaysDark: true, light: enconvoDark, dark: enconvoDark},
+	paperPalette:   {alwaysLight: true, light: paperLight},
 }
 
 // theme applies the palette. The system's light/dark appearance still decides

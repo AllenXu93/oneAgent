@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -62,7 +63,14 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	}
 
 	column := ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Gap(11)
+	if a.isReadingPaper() {
+		column.MaxWidth(740)
+	}
 	column.Children(func() {
+		if a.pairPaperMessages(c, v, t, running, hidden, messages, traceAt) {
+			a.resultEntry(c, t, running)
+			return
+		}
 		traced := false
 		for i, b := range t.Blocks {
 			if !traced && i == traceAt {
@@ -79,6 +87,57 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 		}
 		a.resultEntry(c, t, running)
 	})
+}
+
+func (a *App) pairPaperMessages(c *ui.Context, v transcriptView, turn *model.Turn, running bool,
+	hidden []*model.Block, messages map[*model.Block]bool, traceAt int,
+) bool {
+	if a.theme != paperPalette || a.isReadingPaper() || a.filePane != nil || a.results.panel != nil ||
+		len(turn.Blocks) < 2 || traceAt == 0 {
+		return false
+	}
+	width, _ := c.Size()
+	if !a.sidebarCollapsed && (width >= 880 || a.paperSidebarOpen) {
+		width -= a.sidebarWidth
+	}
+	if width < 714 {
+		return false
+	}
+	prompt, answer := turn.Blocks[0], turn.Blocks[len(turn.Blocks)-1]
+	if prompt.Kind != model.BlockUser || answer.Kind != model.BlockAssistant ||
+		!messages[prompt] || !messages[answer] || prompt.Streaming {
+		return false
+	}
+	for _, block := range turn.Blocks[1 : len(turn.Blocks)-1] {
+		if messages[block] {
+			return false
+		}
+	}
+	for _, part := range prompt.Parts {
+		if part.Type != "text" || utf8.RuneCountInString(part.Text) > 85 {
+			return false
+		}
+	}
+	if len(prompt.Parts) > 1 || utf8.RuneCountInString(prompt.Text) > 85 {
+		return false
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
+		ui.Column(c).WidthPercent(25).Padding(31, 0, 0, 1).Children(func() {
+			promptView := v
+			promptView.paperPromptWidth = true
+			a.block(c, promptView, prompt)
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Margin(0, 0, 0, -6).Gap(8).Children(func() {
+			if traceAt < len(turn.Blocks) {
+				a.trace(c, v, turn, running, hidden)
+			}
+			a.block(c, v, answer)
+			if traceAt == len(turn.Blocks) {
+				a.trace(c, v, turn, running, hidden)
+			}
+		})
+	})
+	return true
 }
 
 // trace is one disclosure: the status line is its header, and expanding it
@@ -347,7 +406,7 @@ func (a *App) stepDetails(c *ui.Context, v transcriptView, b *model.Block) {
 				a.toolDetails(c, v.detail.Session.Key, b.Tool)
 			}
 		case model.BlockAssistant:
-			selected := a.markdownParts(c, v, annotationAnchor(v, b), b.Text, b.Parts, false)
+			selected := a.markdownParts(c, v, b, b.Text, b.Parts, false)
 			ui.Row(c).AlignSelf(ui.Start).Gap(3).Children(func() {
 				a.messageAnnotations(c, annotationAnchor(v, b), selected, b.Text)
 			})
@@ -608,12 +667,31 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 				}
 			}
 		}
+		paper := a.theme == paperPalette
 		col := ui.Column(c).FillWidth().Gap(3)
 		col.Children(func() {
 			var selected string
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
-					Background(colors.bubble).Gap(6).Children(func() {
+			align := ui.End
+			if paper {
+				align = ui.Start
+			}
+			ui.Row(c).FillWidth().Justify(align).Children(func() {
+				sheet := ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
+					Background(colors.bubble).Gap(6)
+				if paper {
+					sheet.Background(ui.Transparent).Padding(12, 15, 12, 14)
+					if v.paperPromptWidth {
+						sheet.FillWidth().MaxWidthPercent(100).Padding(16, 17, 12, 14)
+					}
+				}
+				sheet.Children(func() {
+					if paper {
+						ui.Box(c).Absolute().Top(3).Left(4).Bottom(-4).Right(4).Radius(15).
+							Background(colors.paperBack).Rotate(-3).ZIndex(-2).IgnoreInput(true)
+						ui.Box(c).Absolute().Top(0).Left(0).Bottom(0).Right(0).Radius(15).
+							Background(colors.bubble).Rotate(-1.3).Shadow(0, 5, 12, -4, colors.paperShadow).ZIndex(-1).IgnoreInput(true)
+						ui.Text(c, "你的提问").FontSize(11).TextColor(t.TextMuted)
+					}
 					if len(b.Parts) == 0 {
 						a.messageImagesFrom(c, v.detail.Session, images, b.Streaming)
 					}
@@ -625,23 +703,30 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 							a.openSessionFile(v.detail.Session, path)
 						}
 					}
-					selected = a.markdownParts(c, v, annotationAnchor(v, b), body, parts, false)
+					selected = a.markdownParts(c, v, b, body, parts, false)
 				})
 			})
 			if b.Streaming {
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+				ui.Row(c).FillWidth().Justify(align).Children(func() {
 					ui.Text(c, b.SendState).FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)
 				})
 			} else {
-				a.messageMeta(c, v, b, body, true, body, selected)
+				a.messageMeta(c, v, b, body, !paper, body, selected)
 			}
 		})
 
 	case model.BlockAssistant:
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			selected := a.markdownParts(c, v, annotationAnchor(v, b), b.Text, b.Parts, b.Streaming)
+		reply := ui.Column(c).FillWidth().Gap(5)
+		if a.theme == paperPalette {
+			reply.Padding(17, 21, 13).Radius(18).Background(colors.surface).Shadow(0, 6, 16, -6, colors.paperShadow)
+		}
+		reply.Children(func() {
+			if a.theme == paperPalette {
+				ui.Text(c, engineLabel(v.detail.Session.Engine)).FontSize(11).TextColor(t.TextMuted)
+			}
+			selected := a.markdownParts(c, v, b, b.Text, b.Parts, b.Streaming)
 			if b.Streaming {
 				ui.Row(c).AlignSelf(ui.Start).Gap(4).Children(func() {
 					ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)

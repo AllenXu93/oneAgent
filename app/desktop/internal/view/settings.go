@@ -449,6 +449,19 @@ func (a *App) settingsView(c *ui.Context) {
 
 func (a *App) settingsGeneral(c *ui.Context) {
 	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(8).
+		Background(tint(t.Text, 0.03)).Children(func() {
+		ui.Text(c, "外观").FontSize(12.5).FontWeight(600).Grow(1)
+		for _, name := range []string{defaultPalette, "enconvo-dark", paperPalette} {
+			button := ui.Button(c, appearanceLabel(name)).FontSize(12)
+			if a.theme == name {
+				button.Background(t.Selection)
+			}
+			if button.Clicked() {
+				a.setTheme(name)
+			}
+		}
+	})
 	enabled := a.notificationsEnabled()
 	ui.Text(c, "任务完成或失败时，在系统通知中心显示提醒；点击提醒会打开对应轮次。关闭后只在应用内提示。").
 		FontSize(11.5).TextColor(t.TextMuted)
