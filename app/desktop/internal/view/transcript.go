@@ -686,7 +686,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 	colors := a.colors(c)
 	switch b.Kind {
 	case model.BlockUser:
-		// The prompt is a light-gray bubble on the right. Pictures take the
+		// The prompt is a tinted bubble on the right. Pictures take the
 		// place of the paths the CLI records for them, and the message's
 		// actions sit under it.
 		body, images := splitImageFiles(b.Text)

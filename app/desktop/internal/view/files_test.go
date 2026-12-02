@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -19,15 +20,20 @@ import (
 )
 
 func TestFileTargets(t *testing.T) {
-	for _, tc := range []struct{ dest, want string }{
-		{"src/main.go:12:3", "/repo/src/main.go"}, {"main.go:12", "/repo/main.go"},
-		{"file:///tmp/a%20b.pdf", "/tmp/a b.pdf"}, {"sandbox:/mnt/data/chart.png", "/mnt/data/chart.png"},
-		{"/repo/app.go#L10", "/repo/app.go"}, {"docs/a(b).md", "/repo/docs/a(b).md"},
-		{"https://example.com/report.pdf", ""}, {"javascript:alert(1)", ""}, {"#heading", ""}, {"file://other/tmp/a.png", ""},
+	for _, tc := range []struct {
+		dest, path string
+		line       int
+	}{
+		{"src/main.go:12:3", "/repo/src/main.go", 12}, {"main.go:12", "/repo/main.go", 12},
+		{"file:///tmp/a%20b.pdf", "/tmp/a b.pdf", 0}, {"sandbox:/mnt/data/chart.png", "/mnt/data/chart.png", 0},
+		{"/repo/app.go#L10", "/repo/app.go", 10}, {"docs/a(b).md", "/repo/docs/a(b).md", 0},
+		{"file:///tmp/report%20draft.md#L42C3", "/tmp/report draft.md", 42},
+		{"sandbox:/mnt/data/report.md:42", "/mnt/data/report.md", 42},
+		{"https://example.com/report.pdf#L42", "", 0}, {"javascript:alert(1)", "", 0}, {"#heading", "", 0}, {"file://other/tmp/a.png", "", 0},
 	} {
-		got, ok := fileTarget(tc.dest, "/repo")
-		if got != tc.want || ok != (tc.want != "") {
-			t.Errorf("%q => %q, %v; want %q", tc.dest, got, ok, tc.want)
+		path, line, ok := fileTargetAtLine(tc.dest, "/repo")
+		if path != tc.path || line != tc.line || ok != (tc.path != "") {
+			t.Errorf("%q => %q, %d, %v; want %q, %d", tc.dest, path, line, ok, tc.path, tc.line)
 		}
 	}
 }
@@ -69,6 +75,137 @@ func TestRemoteFileNeverOpensLocalCopy(t *testing.T) {
 	app.configureMarkdown()
 	if _, err := app.md.LoadImage("/tmp/report.png"); err == nil {
 		t.Fatal("remote image read from local filesystem")
+	}
+}
+
+func TestOrdinaryChatFileLinkOpensAndCopiesWithoutIcon(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(path, []byte("验证记录"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := newFakeSource(t)
+	src.rows[0].CWD = dir
+	src.events["m:a"] = []engine.Event{
+		{Type: engine.TypeUser, Text: "把结果记录下来。"},
+		{Type: engine.TypeAssistant, Text: "详见 [说明](https://example.com)。\n\n[工作记录](notes.txt:42)"},
+	}
+	app := New(src)
+	app.openSession("m:a")
+	w := ui.NewTester(app.View, 1120, 760)
+	w.Frame()
+	const introduction = "详见 说明。"
+	const text = introduction + "\n工作记录"
+	const withIcon = "\uFFFC\u2060工作记录"
+	r, ok := w.Find(introduction)
+	if !ok || !w.HasText(withIcon) {
+		t.Fatalf("expected the icon only on the file link: %v", w.Texts())
+	}
+	x, y := r.X+4, r.Y+r.H/2
+	w.ClickAt(x, y)
+	w.Key(ui.Cmd, ui.KeyA)
+	w.Key(ui.Cmd, ui.KeyC)
+	if got := w.Clipboard(); got != text {
+		t.Fatalf("clipboard = %q, want %q", got, text)
+	}
+	w.RightClickAt(x, y)
+	if err := w.Click("引用到会话"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.quotes) != 1 || app.quotes[0].Text != text {
+		t.Fatalf("quote = %+v, want %q", app.quotes, text)
+	}
+	if err := w.Click("保存注释"); err != nil {
+		t.Fatal(err)
+	}
+	link, ok := w.Find(withIcon)
+	if !ok {
+		t.Fatal("missing file link")
+	}
+	w.ClickAt(link.X+8, link.Y+link.H/2)
+	if app.filePane == nil || app.filePane.preview == nil {
+		t.Fatal("file link did not open a preview")
+	}
+	if got := app.filePane.preview.path; got != path {
+		t.Fatalf("opened %q, want %q", got, path)
+	}
+	app.filePane = nil
+	app.setTheme(paperPalette)
+	w.Frame()
+	if !w.HasText("工作记录") || w.HasText(withIcon) {
+		t.Fatalf("paper links should keep their own treatment: %v", w.Texts())
+	}
+	app.setTheme("enconvo-dark")
+	w.Frame()
+	if !w.HasText(withIcon) {
+		t.Fatalf("dark chat should restore the icon: %v", w.Texts())
+	}
+}
+
+func TestFileLinkJumpsToLineAcrossAppearances(t *testing.T) {
+	dir := t.TempDir()
+	var content strings.Builder
+	for i := 1; i <= 140; i++ {
+		fmt.Fprintf(&content, "第 %03d 行验证文本\n", i)
+	}
+	path := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(path, []byte(content.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, theme := range []string{defaultPalette, "enconvo-dark", paperPalette} {
+		t.Run(theme, func(t *testing.T) {
+			src := newFakeSource(t)
+			src.rows[0].CWD = dir
+			src.events["m:a"] = []engine.Event{
+				{Type: engine.TypeUser, Text: "核对两处记录"},
+				{Type: engine.TypeAssistant, Text: "[第 42 行](notes.md:42)\n\n[第 108 行](notes.md#L108)\n\n[第 200 行](notes.md:200)"},
+			}
+			app := New(src)
+			app.openSession("m:a")
+			app.setTheme(theme)
+			w := ui.NewTester(app.View, 1450, 760)
+			w.Frame()
+			check := func(line int) {
+				t.Helper()
+				p := app.filePane
+				if p == nil || p.preview == nil || p.preview.path != path || p.preview.code == nil || p.format != 1 {
+					t.Fatal("line link did not open Markdown source")
+				}
+				code := p.preview.code
+				first, last := code.VisibleLines()
+				if code.CursorPos().Line != line-1 || first > line-1 || last < line-1 {
+					t.Fatalf("line %d, cursor %v, viewport %d–%d", line, code.CursorPos(), first+1, last+1)
+				}
+				bg := code.LineBackgrounds
+				if theme == paperPalette {
+					if len(bg) != 0 || !code.NoActiveLine {
+						t.Fatal("paper preview added a line highlight")
+					}
+				} else if len(bg) != 1 || bg[0].First != line-1 || bg[0].Last != line-1 || bg[0].Color.A == 0 {
+					t.Fatalf("line %d backgrounds: %+v", line, bg)
+				}
+			}
+			clickLink := func(label string) {
+				t.Helper()
+				if theme != paperPalette {
+					label = "\uFFFC\u2060" + label
+				}
+				r, ok := w.Find(label)
+				if !ok {
+					t.Fatalf("missing link %q: %v", label, w.Texts())
+				}
+				w.ClickAt(r.X+8, r.Y+r.H/2)
+				w.Frame()
+			}
+			clickLink("第 42 行")
+			check(42)
+			clickLink("第 108 行")
+			check(108)
+			clickLink("第 200 行")
+			if !w.HasText("第 200 行不在当前文件预览范围内") || len(app.filePane.preview.code.LineBackgrounds) != 0 {
+				t.Fatal("out-of-range link should report the requested line without highlighting another line")
+			}
+		})
 	}
 }
 

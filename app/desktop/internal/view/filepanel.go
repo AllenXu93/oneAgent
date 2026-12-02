@@ -3,6 +3,7 @@ package view
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"image"
 	"io"
 	"net/url"
@@ -62,6 +63,8 @@ type panelPath struct {
 	markdown    string
 	reading     bool
 	reread      bool
+	targetLine  int
+	jumpToLine  bool
 }
 
 func (a *App) fileScope() fileScope {
@@ -122,19 +125,30 @@ func (a *App) browseFolder(path string) {
 }
 
 func (a *App) readPanelPath(p *filePanel, path string, directory bool) {
+	a.readPanelPathAtLine(p, path, directory, 0)
+}
+
+func (a *App) readPanelPathAtLine(p *filePanel, path string, directory bool, line int) {
 	path = filepath.Clean(path)
 	if !directory && p.preview != nil && p.preview.path == path {
+		p.preview.targetLine, p.preview.jumpToLine = line, line > 0
+		if line > 0 {
+			p.format = 1
+		}
 		if scope := p.directoryScope(); !scope.remote || p.standalone {
 			a.reloadPanelPath(p, p.preview, false)
 		}
 		return
 	}
-	item := &panelPath{path: path, loading: true}
+	item := &panelPath{path: path, loading: true, targetLine: line, jumpToLine: line > 0}
 	if directory {
 		p.dir, p.preview, p.list = item, nil, &ui.ListState{}
 	} else {
 		p.preview = item
 		p.format, p.scroll = 0, ui.ScrollState{}
+		if line > 0 {
+			p.format = 1
+		}
 		a.configureMarkdownFor(&p.renderer, model.Session{CWD: filepath.Dir(path)})
 		p.renderer.ShareSelection = false
 		p.renderer.OnLink = func(dest string) {
@@ -148,8 +162,8 @@ func (a *App) readPanelPath(p *filePanel, path string, directory bool) {
 			}
 			if u, err := url.Parse(dest); err == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") {
 				a.openTarget(dest)
-			} else if target, ok := fileTarget(dest, filepath.Dir(path)); ok {
-				a.readPanelPath(p, target, false)
+			} else if target, line, ok := fileTargetAtLine(dest, filepath.Dir(path)); ok {
+				a.readPanelPathAtLine(p, target, false, line)
 			}
 		}
 	}
@@ -184,6 +198,7 @@ func (a *App) reloadPanelPath(p *filePanel, item *panelPath, directory bool) {
 				}
 				result.code = item.code
 			}
+			result.targetLine, result.jumpToLine = item.targetLine, item.jumpToLine
 			*item = result
 			if !directory && result.directory {
 				p.mode, p.dir, p.preview, p.list = workspaceFiles, item, nil, &ui.ListState{}
@@ -537,7 +552,24 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 					})
 				})
 			} else {
-				editor.View(c, item.code).Grow(1).FillWidth()
+				code := item.code
+				line := item.targetLine
+				code.NoActiveLine = line > 0
+				code.LineBackgrounds = nil
+				if line > code.Buffer.LineCount() {
+					filePanelNote(c, fmt.Sprintf("第 %d 行不在当前文件预览范围内", line))
+				} else if line > 0 {
+					if item.jumpToLine && !item.reading {
+						code.GoTo(editor.Pos{Line: line - 1})
+						item.jumpToLine = false
+					}
+					if a.theme != paperPalette {
+						code.LineBackgrounds = []editor.LineBackground{{
+							First: line - 1, Last: line - 1, Color: a.colors(c).chatLink.Alpha(0.17),
+						}}
+					}
+				}
+				editor.View(c, code).Grow(1).FillWidth()
 			}
 		case item.image != nil:
 			ui.Row(c).Grow(1).FillWidth().Padding(10).Children(func() {
