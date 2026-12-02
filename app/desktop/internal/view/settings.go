@@ -18,23 +18,30 @@ type settingsState struct {
 	reloadPending bool
 	err           string
 
-	workspaces  []source.Workspace
-	wsName      string
-	wsPaths     []string
-	wsErr       string
-	wsSaving    bool
-	rename      string
-	renameText  string
-	wsEdit      string
-	wsEditPaths []string
+	workspaces   []source.Workspace
+	wsCreateOpen bool
+	wsName       string
+	wsPaths      []string
+	wsEditOpen   bool
+	wsEdit       string
+	wsEditName   string
+	wsEditPaths  []string
+	wsEditGroup  string
+	wsEditMulti  bool
+	wsErr        string
+	wsSaving     bool
+	// wsRemote holds the directory edits of the other machines in the edit
+	// dialog, keyed by machine and workspace key.
+	wsRemote map[string]*wsRemoteDirs
 
 	// groups are the server's workspaces, each with its own ID and the machine
-	// workspaces merged into it. groupSel holds the ones chosen for a merge.
+	// workspaces merged into it. The edit dialog uses wsEditGroup to find the
+	// one its multi-machine switch works on.
 	groups    []source.WorkspaceGroup
-	groupSel  map[string]bool
 	serverErr string
-	mergeErr  string
-	merging   bool
+	// rulesOpen shows the shared-rules dialog; rules is the workspace it edits
+	// and what the server last returned for it.
+	rulesOpen bool
 	rules     *workspaceRulesEditor
 
 	// remote is the daemon's gateway configuration. The token is never read
@@ -88,11 +95,11 @@ var settingsSections = []struct {
 	title, hint string
 }{
 	{gearMark, "通用", "系统通知与窗口行为"},
-	{workspaceMark, "工作空间", "把多台机器上的目录归到一起"},
+	{workspaceMark, "工作空间", "把一组目录当成同一个工作区"},
 	{globeMark, "远程", "网关地址与远程模式"},
-	{terminalMark, "Agent", "每台机器的在线状态、CLI 与模型"},
+	{terminalMark, "Agent", "Agent、模型与订阅额度"},
 	{terminalMark, "Skill", "按技能汇总机器与 Agent"},
-	{usageMark, "用量", "花费、token 与分布"},
+	{usageMark, "消耗统计", "花费、token 与分布"},
 }
 
 // openSettings shows the settings page and starts reading what it lists.
@@ -103,7 +110,6 @@ func (a *App) openSettings() {
 		skillOpen:   map[string]bool{},
 		agentErrs:   map[string]string{},
 		agents:      map[string][]source.EngineInfo{},
-		groupSel:    map[string]bool{},
 	}
 	if src, ok := a.src.(usageAliasSource); ok {
 		a.settings.usageAlias = src.UsageAliases(context.Background())
@@ -126,7 +132,7 @@ func (a *App) reloadSettings() {
 	s.loading = true
 	s.err = ""
 	a.loadWorkspaceGroups()
-	go func() {
+	a.background(func() {
 		ctx := context.Background()
 		ws, wsErr := a.src.Workspaces(ctx)
 		machines, mErr := a.src.Machines(ctx)
@@ -202,17 +208,17 @@ func (a *App) reloadSettings() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // loadWorkspaceGroups reads the server's workspaces. A window with no gateway
-// still opens: only the merge section explains that it needs one.
+// still opens: the rows stay local and the multi-machine panel explains it.
 func (a *App) loadWorkspaceGroups() {
 	s := a.settings
 	if s == nil {
 		return
 	}
-	go func() {
+	a.background(func() {
 		groups, err := a.src.WorkspaceGroups(context.Background())
 		a.onMain(func() {
 			if a.settings != s {
@@ -223,22 +229,12 @@ func (a *App) loadWorkspaceGroups() {
 			} else {
 				s.serverErr = ""
 				s.groups = groups
-				// A merge replaces the selected groups, so drop what is gone.
-				live := make(map[string]bool, len(groups))
-				for _, g := range groups {
-					live[g.ID] = true
-				}
-				for id := range s.groupSel {
-					if !live[id] {
-						delete(s.groupSel, id)
-					}
-				}
 			}
 			if a.win != nil {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // loadSettingsUsage reads the token totals for the chosen window from every
@@ -251,7 +247,7 @@ func (a *App) loadSettingsUsage() {
 	span := s.usageWindow
 	start, days := span.bounds(time.Now())
 	s.usageLoad = true
-	go func() {
+	a.background(func() {
 		rows, err := a.src.Usage(context.Background(), source.UsageOptions{
 			From: start, To: start.AddDate(0, 0, days),
 		})
@@ -271,7 +267,7 @@ func (a *App) loadSettingsUsage() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // loadRemoteSettings reads the daemon's gateway configuration. The token is
@@ -283,7 +279,7 @@ func (a *App) loadRemoteSettings() {
 	if s == nil || !ok {
 		return
 	}
-	go func() {
+	a.background(func() {
 		st, err := src.RemoteSettings(context.Background())
 		a.onMain(func() {
 			if a.settings != s {
@@ -299,7 +295,7 @@ func (a *App) loadRemoteSettings() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // applyRemoteSettings puts the daemon's answer into the form. The token stays
@@ -322,7 +318,7 @@ func (a *App) saveRemoteSettings() {
 		Enabled: s.remoteOn, URL: s.remoteURL, Token: s.remoteToken, CA: s.remoteCA,
 	}
 	s.remoteSaving, s.remoteErr, s.remoteSaved = true, "", false
-	go func() {
+	a.background(func() {
 		st, err := src.SetRemoteSettings(context.Background(), change)
 		a.onMain(func() {
 			if err == nil {
@@ -345,7 +341,7 @@ func (a *App) saveRemoteSettings() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // settingsSidebar is the window's sidebar while settings are open: the
@@ -453,6 +449,19 @@ func (a *App) settingsView(c *ui.Context) {
 
 func (a *App) settingsGeneral(c *ui.Context) {
 	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(8).
+		Background(tint(t.Text, 0.03)).Children(func() {
+		ui.Text(c, "外观").FontSize(12.5).FontWeight(600).Grow(1)
+		for _, name := range []string{defaultPalette, "enconvo-dark", paperPalette} {
+			button := ui.Button(c, appearanceLabel(name)).FontSize(12)
+			if a.theme == name {
+				button.Background(t.Selection)
+			}
+			if button.Clicked() {
+				a.setTheme(name)
+			}
+		}
+	})
 	enabled := a.notificationsEnabled()
 	ui.Text(c, "任务完成或失败时，在系统通知中心显示提醒；点击提醒会打开对应轮次。关闭后只在应用内提示。").
 		FontSize(11.5).TextColor(t.TextMuted)

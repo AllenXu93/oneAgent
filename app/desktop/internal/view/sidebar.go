@@ -26,7 +26,10 @@ func (a *App) sidebar(c *ui.Context) {
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
-			sidebarTitleBar(c, true, func() { a.sidebarCollapsed = true })
+			sidebarTitleBar(c, true, func() {
+				a.sidebarCollapsed = true
+				a.paperSidebarOpen = false
+			})
 			// The sidebar leads with the two things a conversation list is
 			// for, as quiet rows rather than filled controls: start one, or
 			// find one. The search field appears in place of its row, so the
@@ -84,11 +87,21 @@ func (a *App) sidebar(c *ui.Context) {
 			ui.Column(c).Grow(1).FillWidth().Padding(6, 9, 4, 9).Children(func() {
 				ui.Scroll(c).TrackScroll(&a.tree).Grow(1).FillWidth().Padding(8, 6).
 					Children(func() {
+						// The workspace view only shows rows a workspace
+						// claims. Say where the rest are instead of letting
+						// them seem lost.
+						if a.mode == int(tree.ByWorkspace) {
+							if n := tree.Unassigned(visible, a.treeWorkspaces()); n > 0 {
+								a.unassignedHint(c, n)
+							}
+						}
 						if len(roots) == 0 {
 							message := "没有匹配的 session"
 							switch {
 							case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
-								message = "还没有工作空间"
+								message = "还没有工作空间。点右上角 + 从目录新建，或在目录的「…」菜单里设为 workspace。"
+							case a.mode == int(tree.ByWorkspace):
+								message = "还没有会话落在工作空间目录里"
 							case len(all) == 0 && a.listErr == "":
 								message = "还没有收集到 session"
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
@@ -141,19 +154,16 @@ func (a *App) sidebar(c *ui.Context) {
 				if settings.Clicked() {
 					a.openSettings()
 				}
-				// One press switches the two appearances, shown by the one
-				// the window is in now.
-				icon, next := moonMark, "深色"
-				if a.theme == "enconvo-dark" {
-					icon, next = sunMark, "浅色"
+				icon, next := moonMark, "enconvo-dark"
+				switch a.theme {
+				case "enconvo-dark":
+					icon, next = sunMark, defaultPalette
+				case paperPalette:
+					icon, next = sunMark, defaultPalette
 				}
-				appearance := footerIcon(c, icon, appearanceLabel(a.theme)+" · 切换到"+next)
+				appearance := footerIcon(c, icon, appearanceLabel(a.theme)+" · 切换到"+appearanceLabel(next))
 				if appearance.Clicked() {
-					if a.theme == "enconvo-dark" {
-						a.setTheme("enconvo")
-					} else {
-						a.setTheme("enconvo-dark")
-					}
+					a.setTheme(next)
 				}
 				tip := "刷新"
 				if a.refreshing {
@@ -182,6 +192,26 @@ func footerIcon(c *ui.Context, icon *ui.SVG, tip string) ui.Element {
 		ui.Icon(c, icon).Size(12, 12).TextColor(t.TextMuted)
 	})
 	return btn
+}
+
+// unassignedHint explains the one rule that makes the workspace view look
+// incomplete: rows no workspace claims are not listed here. It doubles as a
+// shortcut to the view that does list them.
+func (a *App) unassignedHint(c *ui.Context, n int) {
+	t := c.Theme()
+	row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
+		Padding(6, 8).Radius(7).Background(tint(t.Text, 0.03))
+	if row.Hovered() {
+		row.Background(t.SurfaceHover)
+	}
+	row.Children(func() {
+		ui.Text(c, fmt.Sprintf("%d 个会话不属于任何工作空间", n)).FontSize(11).
+			TextColor(t.TextMuted).Grow(1).SingleLine()
+		ui.Text(c, "在本地查看 →").FontSize(11).TextColor(t.Text).SingleLine()
+	})
+	if row.Clicked() {
+		a.mode = int(tree.ByLocal)
+	}
 }
 
 // sidebarRow is a navigation row: an icon, a label and nothing raised until
@@ -287,6 +317,8 @@ func (a *App) setTheme(name string) {
 		return
 	}
 	a.theme = name
+	a.readingSession = ""
+	a.paperSidebarOpen = false
 	a.uiErr = ""
 	go func() {
 		err := a.src.SetTheme(context.Background(), name)
@@ -608,6 +640,9 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		tip += "\n" + costShort(cs)
 	}
 	row.Children(func() {
+		if selected && a.theme == paperPalette {
+			ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(paperLight.fileInk).IgnoreInput(true)
+		}
 		if n.Branch() {
 			arrow := chevronRightMark
 			if *open {

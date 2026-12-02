@@ -244,8 +244,10 @@ func (s *Store) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, error)
 
 func (s *Store) MergeWorkspaces(_ context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
 	ids = distinct(ids)
-	if len(ids) < 2 {
-		return store.WorkspaceGroup{}, errors.New("merge needs at least two workspaces")
+	// One ID with a name renames that workspace instead of merging: the
+	// desktop's "new multi-machine workspace".
+	if len(ids) == 0 || (len(ids) == 1 && strings.TrimSpace(name) == "") {
+		return store.WorkspaceGroup{}, errors.New("merge needs two workspaces, or a name for one")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

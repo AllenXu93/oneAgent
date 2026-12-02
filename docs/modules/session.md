@@ -29,6 +29,20 @@
 - **库不打印。** 诊断写 `worker.log`（通过传入的 writer），面向用户的事件走 `events.jsonl`。
 - **平台构建标签。** 会话执行只在 darwin/linux 可用；公共类型不要依赖平台文件。
 
+## 拆分计划（包约 12k 行）
+
+1. **`session/state`：会话文件与锁。** 迁 `state.go` 中 metadata 的读写、锁和路径解析；
+   只依赖文件系统与 `store` 类型，不 import `session`。
+2. **`session/worker`：worker 进程。** 迁 `worker*.go`、`finalizer.go`、`completion.go`、
+   `serve.go`；通过 `Options` 接收状态目录、事件 writer 和 manager 的窄接口。`serve.go`
+   仍是唯一读 `os.Args`/`os.Exit` 的文件。
+3. `session` 保留 manager 门面：`manager.go`、`run.go`、`send.go`、`lifecycle.go`、
+   `compact.go`、`list.go`、`conversation.go`，负责编排与对外 API。
+
+先迁 `state`（无反向依赖），再迁 worker；manager 的公开类型（`Session`、`RunParams`、
+`Options`）留在 `session`，子包 import 它们而不是复制。迁移期间 `daemon` 只调用 `session`
+门面，不直接依赖子包。
+
 ## 测试
 
 - 用 `internal/fakecli` 驱动完整路径，测试里把状态目录放在 `t.TempDir()`。

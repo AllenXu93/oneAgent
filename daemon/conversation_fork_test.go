@@ -249,7 +249,7 @@ func TestCodexNativeForkPointEnrichesOldManagedReply(t *testing.T) {
 		{source: "w/user", event: engine.Event{Type: engine.TypeUser, Text: "hello", Time: at, TurnID: "managed"}},
 		{source: "w/reply", event: engine.Event{Type: engine.TypeAssistant, Text: "done", Time: at.Add(time.Second), TurnID: "managed"}},
 	}
-	events := reconcileConversation(native, worker, session.Session{Engine: "codex"})
+	events := reconcileConversation(native, worker, session.Session{Engine: "codex"}, nil)
 	if len(events) != 2 || events[1].Event.NativeMessageID != point || events[1].Event.TurnID != "managed" {
 		t.Fatalf("merged = %+v", events)
 	}

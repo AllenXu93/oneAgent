@@ -218,3 +218,17 @@ func TestCodexNativeTurnSurvivesCollectionCheckpoint(t *testing.T) {
 		t.Fatalf("inherited stale boundary: %+v", events)
 	}
 }
+
+func TestCodexForkPointPreservesOpenTurnUntilNativeCompletion(t *testing.T) {
+	parser := codexSessions{}
+	meta := SessionMeta{}
+	parser.ParseLine([]byte(`{"type":"event_msg","payload":{"type":"task_started","turn_id":"`+testCodexTurn+`"}}`), &meta)
+	events, _ := parser.ParseLine([]byte(`{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":"done"}}`), &meta)
+	if len(events) != 1 || events[0].NativeMessageID != CodexForkPoint(testCodexTurn) || meta.State != StateOpen || meta.CodexOpenTurnID != testCodexTurn {
+		t.Fatalf("final reply lost native lifecycle or fork point: %+v %+v", events, meta)
+	}
+	parser.ParseLine([]byte(`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"`+testCodexTurn+`"}}`), &meta)
+	if meta.State != StateDone || meta.CodexOpenTurnID != "" || meta.CodexTurnID != testCodexTurn {
+		t.Fatalf("native completion lost lifecycle or historical turn ID: %+v", meta)
+	}
+}

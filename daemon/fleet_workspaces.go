@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
@@ -99,6 +100,67 @@ func (f *Fleet) SaveWorkspaceDirectories(_ context.Context, req FleetWorkspaceDi
 	}
 	f.reportMachine()
 	return nil
+}
+
+// SaveWorkspaceDirectoriesOn changes another machine's workspace directories.
+// The registry belongs to the machine that owns it, so the change travels as a
+// command; the wait afterwards lets the server see the machine's new report
+// before the settings page reloads the groups.
+func (f *Fleet) SaveWorkspaceDirectoriesOn(ctx context.Context, req FleetWorkspaceDirectories) error {
+	if req.Machine == "" {
+		return errors.New("machine is required")
+	}
+	if strings.TrimSpace(req.Name) == "" || len(req.Paths) == 0 {
+		return errors.New("workspace name and at least one directory are required")
+	}
+	client := f.remoteClient()
+	if client == nil {
+		return f.remoteUnavailable("设置其它机器的工作空间目录")
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+	defer cancel()
+	if _, err := client.Dispatch(ctx, req.Machine, store.Command{
+		Kind: "workspace_dirs", Name: req.Name, Paths: slices.Clone(req.Paths),
+	}); err != nil {
+		return err
+	}
+	groups, ok := client.(workspaceBackend)
+	if !ok {
+		return nil
+	}
+	f.remoteCfgMu.RLock()
+	gen := f.remoteGen
+	f.remoteCfgMu.RUnlock()
+	// The other machine reports through its own upload loop, so the first read
+	// can still be the old paths. Give it a moment, then keep what it has.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		f.refreshWorkspaceGroups(ctx, groups, gen)
+		if f.hasWorkspacePaths(req.Machine, req.Name, req.Paths) || time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+}
+
+// hasWorkspacePaths reports whether the last group snapshot shows the machine's
+// workspace with exactly these directories.
+func (f *Fleet) hasWorkspacePaths(machine, name string, paths []string) bool {
+	f.remoteMu.RLock()
+	groups := f.remoteGroups
+	f.remoteMu.RUnlock()
+	for _, group := range groups {
+		for _, member := range group.Members {
+			if member.Machine == machine && (member.Name == name || member.Key == name) {
+				return slices.Equal(member.AllPaths(), paths)
+			}
+		}
+	}
+	return false
 }
 
 func (f *Fleet) RenameWorkspace(_ context.Context, oldName, newName string) error {

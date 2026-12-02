@@ -601,14 +601,7 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noToolsModels map[string]bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	init := map[string]any{"clientInfo": map[string]any{"name": "oneagent", "version": "1"}}
-	if req.Interactive && !t.compact && !req.NoTools {
-		init["capabilities"] = map[string]any{"experimentalApi": true}
-	}
-	if err := rpc.call(ctx, "initialize", init, nil); err != nil {
-		return fmt.Errorf("codex app-server initialize: %w", err)
-	}
-	if err := rpc.notify("initialized", map[string]any{}); err != nil {
+	if err := initializeCodex(ctx, rpc, req.Interactive && !t.compact && !req.NoTools); err != nil {
 		return err
 	}
 	params := map[string]any{"cwd": req.CWD, "approvalPolicy": "never", "sandbox": "danger-full-access"}
@@ -748,6 +741,17 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	}
 	t.setTurn(started.Turn.ID)
 	return nil
+}
+
+func initializeCodex(ctx context.Context, rpc *rpcConn, experimental bool) error {
+	init := map[string]any{"clientInfo": map[string]any{"name": "oneagent", "version": "1"}}
+	if experimental {
+		init["capabilities"] = map[string]any{"experimentalApi": true}
+	}
+	if err := rpc.call(ctx, "initialize", init, nil); err != nil {
+		return fmt.Errorf("codex app-server initialize: %w", err)
+	}
+	return rpc.notify("initialized", map[string]any{})
 }
 
 func codexInput(text string, images []string) []map[string]any {

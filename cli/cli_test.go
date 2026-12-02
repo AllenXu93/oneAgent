@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/daemon"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/daemonentry"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
@@ -66,6 +67,23 @@ func newHarness(t *testing.T) *harness {
 		t.Setenv("ONEAGENT_DATABASE_URL", "")
 	}
 	h := &harness{t: t, state: filepath.Join(dir, "state"), args: filepath.Join(dir, "args"), fake: filepath.Join(dir, "claude")}
+	// A command such as follow starts a detached daemon, which would outlive
+	// the test and its state directory. Asking it to stop keeps the machine
+	// from filling with daemons for state directories that no longer exist.
+	t.Cleanup(func() {
+		// Remove the state directory first: a daemon that is still starting has
+		// no lock to stop yet, and one whose directory is gone exits on its own.
+		// spawnDaemon refuses to start into a missing directory, so a goroutine
+		// left over from the test cannot bring one back. Stop handles a daemon
+		// that already took the lock and survived the removal.
+		_ = os.RemoveAll(dir)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := daemon.Stop(ctx, h.state); err != nil {
+			t.Logf("stopping daemon: %v", err)
+		}
+		_ = os.RemoveAll(dir)
+	})
 	if err = os.WriteFile(h.fake, []byte(fakecli.Claude), 0700); err != nil {
 		t.Fatal(err)
 	}

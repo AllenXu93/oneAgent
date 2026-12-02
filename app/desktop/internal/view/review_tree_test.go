@@ -10,7 +10,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	appsource "github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
@@ -162,27 +162,147 @@ func TestHandoffOverviewRendersSessionTurns(t *testing.T) {
 
 type fakeReviewSource struct {
 	*fakeSource
-	actions chan daemon.ReviewAction
-	scanErr error
+	actions  chan daemonapi.ReviewAction
+	scanErr  error
+	startErr error
 }
 
-func (f *fakeReviewSource) Review(_ context.Context, p daemon.ReviewAction) (daemon.ReviewResult, error) {
+func (f *fakeReviewSource) Review(_ context.Context, p daemonapi.ReviewAction) (daemonapi.ReviewResult, error) {
 	if f.actions != nil && p.Action != "watch" {
 		f.actions <- p
 	}
 	switch p.Action {
 	case "scan":
 		if f.scanErr != nil {
-			return daemon.ReviewResult{}, f.scanErr
+			return daemonapi.ReviewResult{}, f.scanErr
 		}
-		return daemon.ReviewResult{Scope: &handoff.ReviewScope{
+		return daemonapi.ReviewResult{Scope: &handoff.ReviewScope{
 			Group:   "ws-k8s",
 			Targets: []store.WorkspaceRef{{Machine: "mac", Key: "ws-k8s", Name: "k8s-manager"}},
 		}}, nil
 	case "publish":
-		return daemon.ReviewResult{Record: &handoff.Record{ID: "rec-linked-1"}}, nil
+		return daemonapi.ReviewResult{Record: &handoff.Record{ID: "rec-linked-1"}}, nil
+	case "start":
+		return daemonapi.ReviewResult{}, f.startErr
 	default:
-		return daemon.ReviewResult{}, nil
+		return daemonapi.ReviewResult{}, nil
+	}
+}
+
+func TestComposerReusesTaskRecipientAndPreservesDrafts(t *testing.T) {
+	now := time.Now()
+	origin := model.Session{Key: "origin", Engine: "codex", Machine: "mac", NativeID: "root",
+		Title: "原任务", WorkspaceID: "app", CWD: "/repo/app", Updated: now}
+	first := model.Session{Key: "claude-1", Engine: "claude", Machine: "mac", NativeID: "review-one",
+		Title: "边界审查", WorkspaceID: "app", CWD: "/repo/app", Updated: now.Add(-time.Minute)}
+	second := model.Session{Key: "claude-2", Engine: "claude", Machine: "mac", NativeID: "review-two",
+		Title: "完整审查", WorkspaceID: "app", CWD: "/repo/app", Updated: now}
+	unrelated := model.Session{Key: "other", Engine: "claude", Machine: "mac", NativeID: "other-task",
+		Title: "另一任务", WorkspaceID: "app", CWD: "/repo/app", Updated: now.Add(time.Minute)}
+	base := newFakeSource(t)
+	base.rows = []model.Session{origin, first, second, unrelated}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 4)}
+	app := New(src)
+	root := reviewRef(origin, origin.NativeID)
+	for _, s := range []model.Session{first, second} {
+		app.reviews.tasks = append(app.reviews.tasks, handoff.Task{
+			Record: handoff.Record{ID: s.Key, Source: root, Request: handoff.Request{Engine: s.Engine, Machine: s.Machine}},
+			Child:  &handoff.Child{NativeID: s.NativeID},
+		})
+	}
+	app.openSession(origin.Key)
+	app.drafts[first.Key] = "Claude 单聊的草稿"
+	app.draft = "请检查重试失败"
+	view := ui.NewTester(app.View, 1400, 900)
+	view.Frame()
+	click := func(labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			if err := view.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			view.Frame()
+		}
+	}
+	click("发给 Codex · 原任务", "Claude")
+	if app.selected != second.Key || app.reviews.overview != root || app.draft != "请检查重试失败" {
+		t.Fatalf("default recipient = %s, task = %v, draft = %q", app.selected, app.reviews.overview, app.draft)
+	}
+	click("发给 Claude · 完整审查", "续聊 Claude · 边界审查")
+	click("发给 Claude · 边界审查", "Codex", "发给 Codex · 原任务", "Claude")
+	if app.selected != first.Key || app.draft != "请检查重试失败" {
+		t.Fatalf("switch back chose %s with draft %q", app.selected, app.draft)
+	}
+	if !app.send(app.draft) {
+		t.Fatal("could not send to the existing recipient")
+	}
+	app.watching.Wait()
+	events, _ := src.Events(context.Background(), first.Key)
+	if len(events) == 0 || events[0].Text != "请检查重试失败" {
+		t.Fatalf("existing recipient did not get the message: %+v", events)
+	}
+	select {
+	case action := <-src.actions:
+		t.Fatalf("continuing an existing session called handoff: %+v", action)
+	default:
+	}
+	app.openSession(first.Key)
+	if app.draft != "Claude 单聊的草稿" {
+		t.Fatalf("the recipient's previous draft was lost: %q", app.draft)
+	}
+}
+
+func TestComposerCreatesLinkedSessionOnlyOnSend(t *testing.T) {
+	base := newFakeSource(t)
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 8), startErr: errors.New("gateway disconnected")}
+	app := New(src)
+	app.draft = "独立审查重试逻辑"
+	view := ui.NewTester(app.View, 1400, 900)
+	view.Frame()
+	click := func(labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			if err := view.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			view.Frame()
+		}
+	}
+	next := func(kind string) daemonapi.ReviewAction {
+		t.Helper()
+		select {
+		case action := <-src.actions:
+			if action.Action != kind {
+				t.Fatalf("action = %+v, want %s", action, kind)
+			}
+			return action
+		default:
+			t.Fatalf("missing %s action", kind)
+			return daemonapi.ReviewAction{}
+		}
+	}
+	click("CLI · Claude", "＋ 新建 Claude 关联会话")
+	next("scan")
+	if !view.HasText("新建 Claude 关联会话") {
+		t.Fatal("new-session state is not visible")
+	}
+	click("返回续聊")
+	if app.draft != "独立审查重试逻辑" || len(src.actions) != 0 {
+		t.Fatal("returning to continue should preserve the draft and leave the handoff unpublished")
+	}
+	click("CLI · Claude", "＋ 新建 Claude 关联会话", "创建并发送")
+	next("scan")
+	if action := next("publish"); action.Request.Engine != "claude" || action.Request.Instruction != "独立审查重试逻辑" {
+		t.Fatalf("new session did not use the pending message: %+v", action)
+	}
+	failed := next("start")
+	if app.draft != "独立审查重试逻辑" {
+		t.Fatal("a failed start lost the draft")
+	}
+	src.startErr = nil
+	click("重试启动")
+	if retry := next("start"); retry.ID != failed.ID || app.draft != "" {
+		t.Fatalf("retry did not reuse the original handoff: %+v, draft = %q", retry, app.draft)
 	}
 }
 
@@ -239,7 +359,7 @@ func TestHandoffOverviewFixedHeaderAndLinkedCreate(t *testing.T) {
 	base.events[child.Key] = []engine.Event{
 		{Time: now, TurnID: "turn-1", Type: engine.TypeUser, Text: "审查回滚逻辑"},
 	}
-	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 8)}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 8)}
 	app := New(src)
 	app.openSession(child.Key)
 	ref := reviewRef(origin, origin.NativeID)
@@ -324,7 +444,7 @@ func TestLinkedCreateReusesTaskGroupWorktreeBranch(t *testing.T) {
 	}
 	base := newFakeSource(t)
 	base.rows = []model.Session{origin, child}
-	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemon.ReviewAction, 4)}
+	src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 4)}
 	app := New(src)
 	ref := reviewRef(origin, origin.NativeID)
 	app.reviews.tasks = []handoff.Task{{

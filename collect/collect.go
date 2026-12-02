@@ -27,6 +27,8 @@ type Record struct {
 	Offset int64
 	Index  int
 	Event  engine.Event
+	// ClientMessageID links the previously collected user event at this position.
+	ClientMessageID string
 }
 
 // Root is one driver's configured session storage.
@@ -183,7 +185,29 @@ func read(source Source, offset int64, limit int, meta *Meta, match func([]byte)
 		if meta.Model != model {
 			events = append([]engine.Event{{Type: engine.TypeNotice, Text: "model: " + meta.Model}}, events...)
 		}
+		if source.Engine == "codex" && match == nil {
+			row := meta.CodexUserRow
+			prompt := meta.CodexPrompt
+			if row.Completed && prompt != nil && prompt.TurnID == row.TurnID && prompt.Index >= 0 {
+				if row.ClientID != "" {
+					records = append(records, Record{Offset: prompt.Offset, Index: prompt.Index, ClientMessageID: row.ClientID})
+				}
+				meta.CodexPrompt = nil
+			}
+		}
 		for index, event := range events {
+			if event.Type == engine.TypeUser && source.Engine == "codex" && match == nil {
+				turn := meta.CodexUserRow.TurnID
+				switch {
+				case turn == "":
+					meta.CodexPrompt = nil
+				case meta.CodexPrompt != nil && meta.CodexPrompt.TurnID == turn:
+					// Two unconfirmed user rows in this turn cannot be attributed by position.
+					meta.CodexPrompt = &engine.CodexPromptPosition{TurnID: turn, Index: -1}
+				default:
+					meta.CodexPrompt = &engine.CodexPromptPosition{TurnID: turn, Offset: offset, Index: index}
+				}
+			}
 			event.Time = at
 			// A slash command says little, so the first real message replaces it.
 			if event.Type == "user" && (meta.Title == "" || (strings.HasPrefix(meta.Title, "/") && !strings.HasPrefix(event.Text, "/"))) {

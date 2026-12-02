@@ -575,4 +575,40 @@ func TestWorkspaceGroupRoutesSplitReadAndControl(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &merged); err != nil || merged.ID != a || len(merged.Members) != 2 {
 		t.Fatalf("merged = %+v, %v", merged, err)
 	}
+	// One ID with a name names that workspace; this is how the desktop's 新建
+	// makes a single-machine workspace the head of a multi-machine one.
+	named, _ := json.Marshal(map[string]any{"ids": []string{repo}, "name": "oneAgent shared"})
+	if rec = f.request(t, http.MethodPost, "/v1/workspaces/merge", controlToken, string(named)); rec.Code != http.StatusOK {
+		t.Fatalf("name one workspace: got %d, want 200 (body %s)", rec.Code, rec.Body)
+	}
+	var renamed store.WorkspaceGroup
+	if err := json.Unmarshal(rec.Body.Bytes(), &renamed); err != nil || renamed.ID != repo || renamed.Name != "oneAgent shared" {
+		t.Fatalf("renamed = %+v, %v", renamed, err)
+	}
+}
+
+// A machine's registry can only be written by its own daemon, so a directory
+// change is dispatched to that machine instead of written to the store.
+func TestWorkspaceDirectoriesDispatchToTheOwningMachine(t *testing.T) {
+	f := newFixture(t)
+	const body = `{"machine":"gpu-1","name":"oneAgent","paths":["/repo/oneAgent","/repo/docs"]}`
+	if rec := f.request(t, http.MethodPost, "/v1/workspaces/directories", readToken, body); rec.Code != http.StatusForbidden {
+		t.Fatalf("read token: got %d, want 403", rec.Code)
+	}
+	rec := f.request(t, http.MethodPost, "/v1/workspaces/directories", controlToken, body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("got %d, want 202: %s", rec.Code, rec.Body)
+	}
+	if len(f.commands) != 1 {
+		t.Fatalf("dispatched %d commands, want 1", len(f.commands))
+	}
+	got := f.commands[0]
+	if got.machine != "gpu-1" || got.command.Kind != "workspace_dirs" || got.command.Name != "oneAgent" ||
+		len(got.command.Paths) != 2 || got.command.Paths[0] != "/repo/oneAgent" || got.command.Paths[1] != "/repo/docs" {
+		t.Fatalf("unexpected command: %+v", got)
+	}
+	if rec = f.request(t, http.MethodPost, "/v1/workspaces/directories", controlToken,
+		`{"machine":"gpu-1","name":"oneAgent","paths":[]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty paths: got %d, want 400", rec.Code)
+	}
 }

@@ -131,7 +131,7 @@ func TestConcurrentNativePromptsDoNotInheritManagedTurn(t *testing.T) {
 		{source: "worker-1", event: engine.Event{Type: engine.TypeUser, Text: "repeat", Time: at, TurnID: "managed"}},
 		{source: "worker-2", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(5 * time.Second), TurnID: "managed"}},
 	}
-	got := reconcileConversation(native, worker, session.Session{TurnID: "managed", Status: session.StatusCompleted})
+	got := reconcileConversation(native, worker, session.Session{TurnID: "managed", Status: session.StatusCompleted}, nil)
 	if len(got) != len(native)+len(worker) {
 		t.Fatalf("independent observations merged: %+v", got)
 	}

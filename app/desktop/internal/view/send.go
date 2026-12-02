@@ -61,6 +61,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		return false
 	}
 	key := a.selected
+	draftKey := a.composerDraftKey()
 	// Another request is still on its way to the source. A running turn is
 	// not a reason to wait: the message is queued, and the composer can steer
 	// it into the current turn.
@@ -140,8 +141,9 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 			a.annotations = annotationPanel{}
 		}
 		a.attachments = nil
-		delete(a.attachmentDrafts, key)
-		delete(a.quoteDrafts, key)
+		delete(a.drafts, draftKey)
+		delete(a.attachmentDrafts, draftKey)
+		delete(a.quoteDrafts, draftKey)
 	}
 	// What is on screen now cannot be this message, so it is not its echo.
 	before := a.seenMessages(key)
@@ -193,15 +195,15 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				if startWatch {
 					delete(a.sending, key)
 				}
-				if a.selected != key {
+				if a.composerDraftKey() != draftKey {
 					if annotation != nil {
 						return
 					}
-					if a.drafts[key] == "" {
-						a.drafts[key] = text
+					if a.drafts[draftKey] == "" {
+						a.drafts[draftKey] = text
 					}
-					a.quoteDrafts[key] = appendQuotes(quotes, a.quoteDrafts[key]...)
-					a.attachmentDrafts[key] = append(attachments, a.attachmentDrafts[key]...)
+					a.quoteDrafts[draftKey] = appendQuotes(quotes, a.quoteDrafts[draftKey]...)
+					a.attachmentDrafts[draftKey] = append(attachments, a.attachmentDrafts[draftKey]...)
 					return
 				}
 				a.sendErr = "发送失败：" + err.Error()
@@ -227,11 +229,11 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 
 		if annotation != nil {
 			a.onMain(func() {
-				if a.selected == key {
+				if a.composerDraftKey() == draftKey {
 					a.removeQuote(annotation.Source)
-				} else if saved := a.quoteDrafts[key]; len(saved) > 0 {
+				} else if saved := a.quoteDrafts[draftKey]; len(saved) > 0 {
 					if i := quoteIndex(saved, annotation.Source); i >= 0 {
-						a.quoteDrafts[key] = slices.Delete(saved, i, i+1)
+						a.quoteDrafts[draftKey] = slices.Delete(saved, i, i+1)
 					}
 				}
 			})
@@ -262,17 +264,24 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 					a.echo[result.Key] = e
 				}
 				a.sending[result.Key] = true
-				if annotation != nil && a.selected != key {
+				if saved := a.drafts[key]; saved != "" && a.drafts[result.Key] == "" {
+					a.drafts[result.Key] = saved
+				}
+				a.quoteDrafts[result.Key] = appendQuotes(a.quoteDrafts[result.Key], a.quoteDrafts[key]...)
+				a.attachmentDrafts[result.Key] = append(a.attachmentDrafts[result.Key], a.attachmentDrafts[key]...)
+				delete(a.drafts, key)
+				delete(a.quoteDrafts, key)
+				delete(a.attachmentDrafts, key)
+				if a.reviews.draftOwner == key {
+					a.reviews.draftOwner = result.Key
+				}
+				if a.selected != key {
 					return
 				}
-				delete(a.drafts, key)
 				a.selected = result.Key
 				a.setSelected(result.Key)
-				if annotation == nil {
-					a.draft = a.drafts[result.Key]
-				} else {
-					delete(a.quoteDrafts, key)
-					delete(a.attachmentDrafts, key)
+				if a.reviews.draftOwner == result.Key {
+					a.reviews.draftOwner = ""
 				}
 				if strings.TrimSpace(a.draft) != "" {
 					a.markEditing(result.Key)
@@ -943,10 +952,9 @@ func (a *App) watch(key string) {
 	idle := 0
 	found := false
 	active := true
-	remote := false
-	if s, ok := a.session(key); ok {
-		remote = s.Remote
-	}
+	// The loop runs off the window's thread, so it does not read the rows
+	// here; a remote session's key says it is one, as session() also assumes.
+	remote := strings.HasPrefix(key, "r:")
 	// The daemon pushes both local and remote transcripts; a remote one comes
 	// through its gateway connection. A source that cannot follow, such as one
 	// without a daemon, keeps the polling path below.
@@ -1056,7 +1064,7 @@ func (a *App) finishWatch(key string) {
 	a.onMain(func() {
 		delete(a.sending, key)
 		updated := a.sessionUpdated(key)
-		if events, err := a.src.Events(context.Background(), key); err == nil {
+		if events, err := a.readKeyEvents(context.Background(), key); err == nil {
 			if n := len(events); n > 0 && events[n-1].Time.After(updated) {
 				updated = events[n-1].Time
 			}
@@ -1115,14 +1123,50 @@ func receiptLabel(mode string) string {
 	}
 }
 
-// onMain applies state changes on the thread that builds the window. Without a
-// window, as in tests, it runs now.
+// onMain applies state changes on the thread that owns the state. With a
+// window that thread is mygo's loop, which runs fn at its next step. Without
+// one, as in tests, the state belongs to the goroutine that created the app:
+// work started with go posts its update for that goroutine to apply at its
+// next frame or wait, so the owner always reads its own writes.
 func (a *App) onMain(fn func()) {
 	if a.win != nil {
 		a.win.Update(fn)
 		return
 	}
+	if goroutineID() != a.mainGID {
+		a.queueMain(fn)
+		return
+	}
+	a.drainMain()
 	fn()
+}
+
+// queueMain holds fn for the owner goroutine.
+func (a *App) queueMain(fn func()) {
+	a.pendingMainMu.Lock()
+	a.pendingMain = append(a.pendingMain, fn)
+	a.pendingMainMu.Unlock()
+}
+
+// drainMain applies the updates posted from other goroutines. Only the owner
+// calls it, so the updates run in the order they were posted and never beside
+// a read of the state. It reports whether it applied any, since applying one
+// may start more work to wait for.
+func (a *App) drainMain() bool {
+	applied := false
+	for {
+		a.pendingMainMu.Lock()
+		fns := a.pendingMain
+		a.pendingMain = nil
+		a.pendingMainMu.Unlock()
+		if len(fns) == 0 {
+			return applied
+		}
+		applied = true
+		for _, fn := range fns {
+			fn()
+		}
+	}
 }
 
 // background runs work that may block. The goroutine exists so a window keeps

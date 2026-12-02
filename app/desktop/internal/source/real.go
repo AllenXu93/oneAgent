@@ -15,7 +15,8 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
@@ -25,38 +26,38 @@ import (
 // the SQLite store, the session manager and the gateway connection, so the
 // window never opens a database or reaches another machine by itself.
 type daemonAPI interface {
-	List(ctx context.Context) (daemon.FleetList, error)
-	FollowList(ctx context.Context, source string, send func(daemon.FleetFeedMessage) error) error
-	Read(ctx context.Context, p daemon.ConversationRead) (store.Transcript, error)
-	Follow(ctx context.Context, p daemon.ConversationFollow, send func(daemon.ConversationUpdate) error) error
+	List(ctx context.Context) (daemonapi.FleetList, error)
+	FollowList(ctx context.Context, source string, send func(daemonapi.FleetFeedMessage) error) error
+	Read(ctx context.Context, p daemonapi.ConversationRead) (store.Transcript, error)
+	Follow(ctx context.Context, p daemonapi.ConversationFollow, send func(daemonapi.ConversationUpdate) error) error
 	ReadSession(ctx context.Context, key string) (store.Transcript, error)
-	TurnCompletions(ctx context.Context, after int64, limit int) (daemon.TurnCompletionPage, error)
-	LastEvents(ctx context.Context, keys []daemon.FleetEventKey) ([]daemon.FleetEventTime, error)
-	EnginesFor(ctx context.Context, machine string) ([]daemon.FleetEngine, error)
-	Agents(ctx context.Context, machine string) ([]daemon.FleetEngine, error)
-	Machines(ctx context.Context) ([]daemon.FleetMachine, error)
+	TurnCompletions(ctx context.Context, after int64, limit int) (store.TurnCompletionPage, error)
+	LastEvents(ctx context.Context, keys []daemonapi.FleetEventKey) ([]daemonapi.FleetEventTime, error)
+	EnginesFor(ctx context.Context, machine string) ([]daemonapi.FleetEngine, error)
+	Agents(ctx context.Context, machine string) ([]daemonapi.FleetEngine, error)
+	Machines(ctx context.Context) ([]daemonapi.FleetMachine, error)
 	Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error)
-	NewSession(ctx context.Context, p daemon.FleetNewSession) (daemon.FleetSendResult, error)
-	Send(ctx context.Context, p daemon.FleetSend) (daemon.FleetSendResult, error)
-	Steer(ctx context.Context, key, turnID string) (daemon.FleetSendResult, error)
+	NewSession(ctx context.Context, p daemonapi.FleetNewSession) (daemonapi.FleetSendResult, error)
+	Send(ctx context.Context, p daemonapi.FleetSend) (daemonapi.FleetSendResult, error)
+	Steer(ctx context.Context, key, turnID string) (daemonapi.FleetSendResult, error)
 	Queued(ctx context.Context, key string) ([]store.QueuedMessage, error)
 	RemoveQueued(ctx context.Context, key, turnID string) error
 	CancelTurn(ctx context.Context, key, turnID string) error
-	Fork(ctx context.Context, key, at, prompt string) (daemon.FleetSendResult, error)
-	Compact(ctx context.Context, key, prompt string) (daemon.FleetSendResult, error)
-	Quota(ctx context.Context, engine, machine string) (daemon.FleetQuota, error)
+	Fork(ctx context.Context, key, at, prompt string) (daemonapi.FleetSendResult, error)
+	Compact(ctx context.Context, key, prompt string) (daemonapi.FleetSendResult, error)
+	Quota(ctx context.Context, engine, machine string) (daemonapi.FleetQuota, error)
 	Archive(ctx context.Context, key string, archived bool) error
 	Rename(ctx context.Context, key, name string) error
-	AttachInfo(ctx context.Context, key string) (daemon.FleetAttach, error)
-	Workspaces(ctx context.Context) ([]daemon.FleetWorkspace, error)
+	AttachInfo(ctx context.Context, key string) (daemonapi.FleetAttach, error)
+	Workspaces(ctx context.Context) ([]daemonapi.FleetWorkspace, error)
 	CreateWorkspace(ctx context.Context, name, path string) error
-	SaveWorkspaceDirectories(ctx context.Context, req daemon.FleetWorkspaceDirectories) error
+	SaveWorkspaceDirectories(ctx context.Context, req daemonapi.FleetWorkspaceDirectories) error
 	RenameWorkspace(ctx context.Context, oldName, newName string) error
 	RemoveWorkspace(ctx context.Context, name string) error
 	WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error)
 	MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error)
-	RemoteSettings(ctx context.Context) (daemon.RemoteSettings, error)
-	SetRemoteSettings(ctx context.Context, p daemon.RemoteSettingsChange) (daemon.RemoteSettings, error)
+	RemoteSettings(ctx context.Context) (daemonapi.RemoteSettings, error)
+	SetRemoteSettings(ctx context.Context, p daemonapi.RemoteSettingsChange) (daemonapi.RemoteSettings, error)
 	Close()
 }
 
@@ -89,7 +90,7 @@ type Sessions struct {
 	// it labels their rows is its own business.
 	feedMu     sync.Mutex
 	composeMu  sync.Mutex
-	feedRows   map[string]map[string]daemon.FleetRow
+	feedRows   map[string]map[string]daemonapi.FleetRow
 	feedStatus map[string]string
 	feedErr    map[string]string
 
@@ -122,7 +123,7 @@ func Open(ctx context.Context) (*Sessions, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取 oneagent 配置: %w", err)
 	}
-	client, err := daemon.ConnectConversations(ctx, daemon.Options{Config: cfg}, "")
+	client, err := daemonclient.ConnectConversations(ctx, daemonclient.Options{Config: cfg}, "")
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +131,7 @@ func Open(ctx context.Context) (*Sessions, error) {
 		cfg: cfg, conversations: client,
 		routes: map[string]route{}, prefs: loadPrefs(),
 		status:     "本机 · " + cfg.Machine,
-		feedRows:   map[string]map[string]daemon.FleetRow{},
+		feedRows:   map[string]map[string]daemonapi.FleetRow{},
 		feedStatus: map[string]string{},
 		feedErr:    map[string]string{},
 	}, nil
@@ -206,7 +207,7 @@ func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
 // correctUnread clears an unread mark that came from a file's modification
 // time rather than a message.
 func (s *Sessions) correctUnread(ctx context.Context, rows []model.Session, routes map[string]route) {
-	indexes := make(map[daemon.FleetEventKey][]int)
+	indexes := make(map[daemonapi.FleetEventKey][]int)
 	for i := range rows {
 		if !rows[i].Unread {
 			continue
@@ -215,13 +216,13 @@ func (s *Sessions) correctUnread(ctx context.Context, rows []model.Session, rout
 		if !ok || r.engine == "" || r.native == "" || r.kind == routeRemote {
 			continue
 		}
-		key := daemon.FleetEventKey{Engine: r.engine, NativeID: r.native}
+		key := daemonapi.FleetEventKey{Engine: r.engine, NativeID: r.native}
 		indexes[key] = append(indexes[key], i)
 	}
 	if len(indexes) == 0 {
 		return
 	}
-	keys := make([]daemon.FleetEventKey, 0, len(indexes))
+	keys := make([]daemonapi.FleetEventKey, 0, len(indexes))
 	for key := range indexes {
 		keys = append(keys, key)
 	}
@@ -232,7 +233,7 @@ func (s *Sessions) correctUnread(ctx context.Context, rows []model.Session, rout
 	s.prefsMu.RLock()
 	defer s.prefsMu.RUnlock()
 	for _, item := range last {
-		key := daemon.FleetEventKey{Engine: item.Engine, NativeID: item.NativeID}
+		key := daemonapi.FleetEventKey{Engine: item.Engine, NativeID: item.NativeID}
 		for _, i := range indexes[key] {
 			if !item.At.Before(rows[i].Updated) {
 				continue
@@ -253,7 +254,7 @@ func (s *Sessions) Events(ctx context.Context, key string) ([]engine.Event, erro
 		t, err := s.conversations.ReadSession(ctx, key)
 		return t.Events, err
 	}
-	t, err := s.conversations.Read(ctx, daemon.ConversationRead{ID: key, Raw: true})
+	t, err := s.conversations.Read(ctx, daemonapi.ConversationRead{ID: key, Raw: true})
 	return t.Events, err
 }
 
@@ -263,10 +264,10 @@ func (s *Sessions) Events(ctx context.Context, key string) ([]engine.Event, erro
 // says the daemon replaced the transcript rather than appending to it.
 func (s *Sessions) Follow(ctx context.Context, key string, update func(reset bool, events []engine.Event)) error {
 	var events []engine.Event
-	return s.conversations.Follow(ctx, daemon.ConversationFollow{
-		ConversationRead: daemon.ConversationRead{ID: key, Raw: true},
+	return s.conversations.Follow(ctx, daemonapi.ConversationFollow{
+		ConversationRead: daemonapi.ConversationRead{ID: key, Raw: true},
 		UntilIdle:        true,
-	}, func(page daemon.ConversationUpdate) error {
+	}, func(page daemonapi.ConversationUpdate) error {
 		if page.Reset {
 			events = nil
 		}
@@ -284,12 +285,12 @@ func (s *Sessions) Follow(ctx context.Context, key string, update func(reset boo
 // a managed process, adopting a collected conversation, or dispatching to
 // another machine.
 func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error) {
-	result, err := s.conversations.Send(ctx, daemon.FleetSend{
+	result, err := s.conversations.Send(ctx, daemonapi.FleetSend{
 		Key: req.Key, Text: req.Text, Images: req.Images,
 		Model: req.Model, Effort: req.Effort, Queue: req.Queue, RequestID: req.RequestID,
 	})
 	receipts, supportsReceipts := s.conversations.(interface {
-		SendReceipt(context.Context, daemon.FleetSendReceipt) (store.SendReceipt, error)
+		SendReceipt(context.Context, daemonapi.FleetSendReceipt) (store.SendReceipt, error)
 	})
 	var network *url.Error
 	if err != nil && supportsReceipts && req.RequestID != "" &&
@@ -297,7 +298,7 @@ func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error
 			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrSendUnknown)) {
 		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		receipt, lookupErr := receipts.SendReceipt(lookup, daemon.FleetSendReceipt{Key: req.Key, RequestID: req.RequestID})
+		receipt, lookupErr := receipts.SendReceipt(lookup, daemonapi.FleetSendReceipt{Key: req.Key, RequestID: req.RequestID})
 		switch receipt.State {
 		case store.SendAccepted:
 			if decodeErr := json.Unmarshal(receipt.Result, &result); decodeErr == nil {
@@ -321,7 +322,7 @@ func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error
 // noteResult keeps this window's route map in step when a collected session
 // was adopted by a managed one, so a later rename or archive reaches the same
 // place as the daemon's route.
-func (s *Sessions) noteResult(result daemon.FleetSendResult) {
+func (s *Sessions) noteResult(result daemonapi.FleetSendResult) {
 	if result.Key == "" || result.Kind == "" {
 		return
 	}
@@ -343,7 +344,7 @@ func (s *Sessions) noteResult(result daemon.FleetSendResult) {
 	s.routes[result.Key] = r
 }
 
-func sendResult(result daemon.FleetSendResult) SendResult {
+func sendResult(result daemonapi.FleetSendResult) SendResult {
 	return SendResult{Key: result.Key, Mode: result.Mode, TurnID: result.TurnID, ManagedID: result.ManagedID}
 }
 
@@ -485,7 +486,7 @@ func (s *Sessions) Usage(ctx context.Context, opts UsageOptions) ([]model.UsageR
 	return out, nil
 }
 
-func engineInfo(e daemon.FleetEngine) EngineInfo {
+func engineInfo(e daemonapi.FleetEngine) EngineInfo {
 	return EngineInfo{
 		ID: e.ID, Name: e.Name, Installed: e.Installed, Version: e.Version, Path: e.Path,
 		Models: e.Models, DefaultModel: e.DefaultModel, Efforts: e.Efforts, Skills: e.Skills,
@@ -494,8 +495,9 @@ func engineInfo(e daemon.FleetEngine) EngineInfo {
 
 // NewSession starts a new managed session with its first message.
 func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendResult, error) {
-	result, err := s.conversations.NewSession(ctx, daemon.FleetNewSession{
-		Engine: req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace, Worktree: req.Worktree,
+	result, err := s.conversations.NewSession(ctx, daemonapi.FleetNewSession{
+		Engine: req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace,
+		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
 		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort, RequestID: req.RequestID,
 	})
 	if err != nil {
@@ -610,7 +612,7 @@ func (s *Sessions) applyPrefs(view *model.Session) {
 // mergeReadAt folds the gateway's read marks into the window's own, and sends
 // back every mark newer than the gateway's. That makes a session read on the
 // phone read here, and one read here before the gateway kept marks read there.
-func (s *Sessions) mergeReadAt(rows []daemon.FleetRow) {
+func (s *Sessions) mergeReadAt(rows []daemonapi.FleetRow) {
 	s.prefsMu.Lock()
 	if s.prefs.ReadAt == nil {
 		s.prefs.ReadAt = map[string]time.Time{}
@@ -726,7 +728,7 @@ func (s *Sessions) Workspaces(ctx context.Context) ([]Workspace, error) {
 type workspaceOrganizerClient interface {
 	SetWorkspacePinned(ctx context.Context, name string, pinned bool) error
 	MoveWorkspace(ctx context.Context, name string, delta int) error
-	ConvertProjectToWorkspace(ctx context.Context, engineName, projectID, name, fallbackPath string) (daemon.FleetWorkspace, error)
+	ConvertProjectToWorkspace(ctx context.Context, engineName, projectID, name, fallbackPath string) (daemonapi.FleetWorkspace, error)
 	SetSessionWorkspaceOverride(ctx context.Context, key, workspaceID string) error
 }
 
@@ -796,7 +798,7 @@ func (s *Sessions) CreateWorkspace(ctx context.Context, name, path string) error
 	return s.conversations.CreateWorkspace(ctx, name, path)
 }
 
-func (s *Sessions) SaveWorkspaceDirectories(ctx context.Context, req daemon.FleetWorkspaceDirectories) error {
+func (s *Sessions) SaveWorkspaceDirectories(ctx context.Context, req daemonapi.FleetWorkspaceDirectories) error {
 	return s.conversations.SaveWorkspaceDirectories(ctx, req)
 }
 
@@ -882,19 +884,19 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func (s *Sessions) Review(ctx context.Context, p daemon.ReviewAction) (daemon.ReviewResult, error) {
+func (s *Sessions) Review(ctx context.Context, p daemonapi.ReviewAction) (daemonapi.ReviewResult, error) {
 	c, ok := s.conversations.(interface {
-		Review(context.Context, daemon.ReviewAction) (daemon.ReviewResult, error)
+		Review(context.Context, daemonapi.ReviewAction) (daemonapi.ReviewResult, error)
 	})
 	if !ok {
-		return daemon.ReviewResult{}, errors.New("daemon does not support workspace handoff")
+		return daemonapi.ReviewResult{}, errors.New("daemon does not support workspace handoff")
 	}
 	return c.Review(ctx, p)
 }
 
-func (s *Sessions) WorkspaceRules(ctx context.Context, p daemon.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error) {
+func (s *Sessions) WorkspaceRules(ctx context.Context, p daemonapi.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error) {
 	c, ok := s.conversations.(interface {
-		WorkspaceRules(context.Context, daemon.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error)
+		WorkspaceRules(context.Context, daemonapi.WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error)
 	})
 	if !ok {
 		return handoff.WorkspaceRulesVersion{}, errors.New("本机服务不支持工作区规则")

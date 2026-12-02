@@ -437,7 +437,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			// replaced while sending it, and the next iteration must reset it.
 			rev, revisionErr := s.db.ConversationRevision(ctx, c.ID)
 			t := store.Transcript{Session: c.ID, Events: []engine.Event{}}
-			if len(c.Managed) > 0 {
+			if len(c.Managed) > 0 && (c.Ref.Engine != "codex" || c.Ref.NativeID == "") {
 				t.Status = c.Managed[len(c.Managed)-1].Status
 			}
 			// A journal that says nothing yet is not a view: leave the read to the

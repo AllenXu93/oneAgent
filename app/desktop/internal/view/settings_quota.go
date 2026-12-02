@@ -26,44 +26,22 @@ type settingsQuotaReport struct {
 	stale       bool
 }
 
-func (a *App) startSettingsQuotaRefresh(win *mygo.Window) {
+// startSettingsQuotas gives the page's quota reads a context that closing the
+// window cancels. Quota is read when the Agent section draws and when the
+// refresh button is pressed: each read runs the CLI, so a closed page must not
+// keep asking in the background.
+func (a *App) startSettingsQuotas(win *mygo.Window) {
 	if _, ok := a.src.(quotaSource); !ok {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.quotaRefreshCtx = ctx
 	win.OnClosed(cancel)
-	a.refreshSettingsQuotas()
-	go func() {
-		ticker := time.NewTicker(settingsQuotaRefreshInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				win.Update(func() {
-					if ctx.Err() == nil {
-						a.refreshSettingsQuotas()
-					}
-				})
-			}
-		}
-	}()
 }
 
-func (a *App) refreshSettingsQuotas() {
-	a.loadSettingsQuotas("")
-	if s := a.settings; s != nil && s.quotaMachine != "" {
-		for _, machine := range s.machines {
-			if machine.Name == s.quotaMachine && machine.Online {
-				a.loadSettingsQuotas(machine.Name)
-				break
-			}
-		}
-	}
-}
-
+// settingsQuotaFor returns a machine's quota, reading it the first time the
+// section draws and again once the cached answer is older than the refresh
+// interval.
 func (a *App) settingsQuotaFor(machine string) *settingsQuotas {
 	quotas := a.settingsQuotas[machine]
 	if quotas == nil || !quotas.loading && time.Since(quotas.checked) >= settingsQuotaRefreshInterval {

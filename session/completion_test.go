@@ -95,7 +95,7 @@ func TestCompletionRecoversOnlyCommittedTurn(t *testing.T) {
 
 func TestCompletionSpoolFailurePreservesTurn(t *testing.T) {
 	h := newHarness(t)
-	spool := filepath.Join(h.state, receiptsDir)
+	spool := filepath.Join(h.state, ReceiptsDir)
 	if err := os.WriteFile(spool, []byte("occupied"), 0600); err != nil {
 		t.Fatal(err)
 	}

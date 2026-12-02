@@ -297,6 +297,8 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent cli list --all --check
 ```
 
+The `Makefile` wraps the same build for the host architecture and stamps the version from `git describe`: `make build`, `make test`, `make race`, `make desktop`. Tagged releases are built into darwin/linux amd64/arm64 archives by `goreleaser release` from `.goreleaser.yaml`.
+
 ### 2. Essential Commands
 
 ```bash
@@ -358,6 +360,18 @@ Configure `~/.config/oneagent/config.toml` on your target machines (refer to [co
 ./oneagent session list --remote
 ```
 
+To keep the daemon running without starting it by hand, install it as a login service. It starts at login, restarts if it exits, and writes to `~/Library/Logs/oneagent/daemon.log` on macOS (`journalctl --user -u oneagent-daemon` on Linux):
+
+```bash
+# launchd agent on macOS, systemd user unit on Linux
+./oneagent daemon install
+
+# Stop it and remove the service
+./oneagent daemon uninstall
+```
+
+The service runs the same binary with the `--config` and `--state-dir` given to the install command. On a Linux host with no persistent login session, run `loginctl enable-linger $USER` once so the user unit keeps running after logout.
+
 ### 4. Running Gateway and Apps
 
 ```bash
@@ -404,6 +418,8 @@ tailscale serve --bg https / http://127.0.0.1:8787
 | | `upgrade [NAME]` / `install <NAME>` | Upgrade or install Agent CLIs |
 | | `usage [NAME]` | Check official subscription or quota usage |
 | **`oneagent daemon`** | `--config <PATH>` | Start background edge daemon for telemetry and execution |
+| | `install` / `uninstall` | Install as a launchd agent or systemd user unit, or remove it |
+| | `stop` | Stop the daemon serving the state directory |
 | **`oneagent serve`** | `--listen <ADDR>` | Start gateway API server with embedded Web PWA |
 
 ---

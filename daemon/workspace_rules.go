@@ -71,12 +71,6 @@ func (f *Fleet) WorkspaceRules(ctx context.Context, action WorkspaceRulesAction)
 	return client.OpenWorkspaceRules(ctx, action.ID, f.cfg.Machine)
 }
 
-func (c *ConversationClient) WorkspaceRules(ctx context.Context, action WorkspaceRulesAction) (handoff.WorkspaceRulesVersion, error) {
-	var rules handoff.WorkspaceRulesVersion
-	err := c.post(ctx, "/fleet/workspace-rules", action, &rules)
-	return rules, err
-}
-
 const workspaceRulesCacheFile = "workspace-rules-cache.json"
 
 type workspaceRulesCache struct {

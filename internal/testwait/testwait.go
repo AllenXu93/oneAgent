@@ -22,3 +22,15 @@ func Period(d time.Duration) time.Duration {
 	}
 	return d
 }
+
+// Budget lengthens a timeout meant for a CLI that answers at once. A test binary
+// shares the machine with the other packages' test binaries and often runs under
+// the race detector, where starting a process can take seconds; a probe that is
+// slow for that reason must not look like a broken CLI. Production binaries keep
+// the written value.
+func Budget(d time.Duration) time.Duration {
+	if testing.Testing() {
+		return d * 10
+	}
+	return d
+}

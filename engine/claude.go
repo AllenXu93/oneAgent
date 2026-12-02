@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 func init() { Register(claudeDriver{}) }
@@ -248,7 +250,7 @@ func (claudeDriver) AttachArgs(ctx context.Context, bin, id string) ([]string, e
 // session, which is what attach takes. An older CLI that does not answer leaves the
 // session to --resume.
 func claudeJobID(ctx context.Context, bin, id string) (string, bool) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, testwait.Budget(2*time.Second))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "agents", "--json")
 	cmd.Env = AgentEnv()

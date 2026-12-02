@@ -5,8 +5,10 @@ package fakecli
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -140,6 +142,30 @@ func Codex() {
 		}
 	}
 	logCall("app-server started")
+	// A killed worker leaves the server reading a FIFO that no one closes, so it
+	// would outlive the run as an orphan. Tests remove their temporary
+	// directory when they end; leaving with it keeps that from happening. A
+	// straggling client can create the directory again before this check runs,
+	// so the call log, which only the test's cleanup removes, is watched too.
+	if args := os.Getenv("FAKE_ARGS"); args != "" {
+		dir := filepath.Dir(args)
+		start, statErr := os.Stat(dir)
+		argsStart, argsErr := os.Stat(args)
+		go func() {
+			for {
+				time.Sleep(250 * time.Millisecond)
+				now, err := os.Stat(dir)
+				if errors.Is(err, os.ErrNotExist) ||
+					statErr == nil && err == nil && !os.SameFile(start, now) {
+					os.Exit(0)
+				}
+				if nowArgs, err := os.Stat(args); errors.Is(err, os.ErrNotExist) ||
+					argsErr == nil && err == nil && !os.SameFile(argsStart, nowArgs) {
+					os.Exit(0)
+				}
+			}
+		}()
+	}
 	if dump := os.Getenv("FAKE_ENV_DUMP"); dump != "" {
 		if f, err := os.OpenFile(dump, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
 			for _, entry := range os.Environ() {
@@ -164,9 +190,11 @@ func Codex() {
 			ID     int64  `json:"id"`
 			Method string `json:"method"`
 			Params struct {
-				ThreadID string `json:"threadId"`
-				Effort   string `json:"effort"`
-				Input    []struct {
+				ThreadID     string `json:"threadId"`
+				Effort       string `json:"effort"`
+				ClientID     string `json:"clientUserMessageId"`
+				SubmissionID string `json:"queuedSubmissionId"`
+				Input        []struct {
 					Text string `json:"text"`
 				} `json:"input"`
 			} `json:"params"`
@@ -196,6 +224,14 @@ func Codex() {
 				continue
 			}
 			write(map[string]any{"id": req.ID, "result": map[string]any{}})
+		case "thread/queue/add", "thread/queue/list", "thread/queue/delete", "thread/turns/list":
+			if queuePath := os.Getenv("FAKE_CODEX_NATIVE_QUEUE"); queuePath != "" {
+				fakeCodexQueue(req.Method, queuePath, req.Params.ThreadID, req.Params.ClientID, req.Params.SubmissionID, text, scanner.Bytes(), func(result any) {
+					write(map[string]any{"id": req.ID, "result": result})
+				})
+				continue
+			}
+			write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
 		case "turn/start":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"turn": map[string]any{"id": turn}}})
 			notify("turn/started", map[string]any{"threadId": thread, "turn": map[string]any{"id": turn}})

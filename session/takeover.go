@@ -42,7 +42,12 @@ func (m *Manager) spawnWorker(id string) error {
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	// Setsid detaches the worker from the host's terminal, not from its process
+	// table: without a wait, every worker that exits stays a zombie in the host
+	// for as long as the host runs. A duplicate worker exits at once, so this is
+	// the common path, not an error.
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // workerLive reports whether a worker holds this session's lock. The kernel drops a

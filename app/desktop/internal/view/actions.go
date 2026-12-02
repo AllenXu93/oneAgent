@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 )
@@ -29,7 +29,7 @@ var decisionLabels = map[string]string{
 func (a *App) agentActions(c *ui.Context) {
 	d := a.detail
 	api, ok := a.src.(interface {
-		ReplyAgentAction(context.Context, daemon.FleetActionReply) error
+		ReplyAgentAction(context.Context, daemonapi.FleetActionReply) error
 	})
 	current := map[actionKey]*actionForm{}
 	defer func() { a.actionForms = current }()
@@ -58,7 +58,7 @@ func (a *App) agentActions(c *ui.Context) {
 				defer a.watching.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 				defer cancel()
-				err := api.ReplyAgentAction(ctx, daemon.FleetActionReply{
+				err := api.ReplyAgentAction(ctx, daemonapi.FleetActionReply{
 					Key: key.session, TurnID: key.turn, ActionID: key.id, Answer: answer,
 				})
 				a.onMain(func() {

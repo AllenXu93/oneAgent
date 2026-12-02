@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package daemon
+package daemonclient
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 // system terminal. Its argument is only a session key.
 const TerminalArg = "__oneagent_terminal"
 
+// RunTerminal attaches the caller's terminal to a session through the daemon.
 func (c *ConversationClient) RunTerminal(ctx context.Context, key string, input *os.File, output io.Writer) error {
 	dial, stop := context.WithTimeout(ctx, 10*time.Second)
 	ws, response, err := websocket.Dial(dial, "ws://oneagent/fleet/terminal?"+url.Values{"session": {key}}.Encode(), &websocket.DialOptions{

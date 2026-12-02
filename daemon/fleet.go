@@ -61,6 +61,10 @@ type Fleet struct {
 	remoteSaveMu sync.Mutex
 	// gwWake wakes watchGateway when remote mode or its server changed.
 	gwWake chan struct{}
+	// completionsWake is the same notice for the completion reader, which has
+	// its own wait while remote mode is off. Two channels because a wake is
+	// consumed by exactly one waiter.
+	completionsWake chan struct{}
 	// refresh reports the machine again after a workspace changed, so a new
 	// registry reaches the server without waiting for the next timed report.
 	refresh func(context.Context) error
@@ -154,8 +158,9 @@ func newFleet(cfg config.Config, cfgPath string, manager *session.Manager, db *l
 		cfg: cfg, cfgPath: cfgPath, manager: manager, db: db, conversations: conversations,
 		routes: map[string]fleetRoute{}, rows: map[string]store.Session{},
 		localFeed: newWakeFeed(), remoteFeed: newWakeFeed(),
-		gwWake:    make(chan struct{}, 1),
-		gwWatches: map[string]*remoteWatch{},
+		gwWake:          make(chan struct{}, 1),
+		completionsWake: make(chan struct{}, 1),
+		gwWatches:       map[string]*remoteWatch{},
 	}
 	f.remoteURL, f.remoteToken, f.remoteCA = cfg.Remote.URL, cfg.Remote.Token, cfg.Remote.CA
 	if cfg.RemoteEnabled() {

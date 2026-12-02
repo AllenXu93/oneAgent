@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,6 +212,64 @@ func TestReviewCoverageAndPatchBound(t *testing.T) {
 			t.Fatalf("patch was missing: %+v", lookup(t, state, "large", Query{FileID: f.ID, Version: s.Version}))
 		}
 		t.Fatalf("patch not bounded: truncated=%v bytes=%d start=%q", patch.Truncated, len(patch.Text), patch.Text[:min(100, len(patch.Text))])
+	}
+}
+
+func TestReviewCapturesEditsAfterLargeUnchangedTrackedFiles(t *testing.T) {
+	dir, state := t.TempDir(), t.TempDir()
+	git(t, dir, "init", "-q")
+	const trackedBytes = 64 << 20
+	for i := range trackedBytes / maxFileBytes {
+		path := filepath.Join(dir, fmt.Sprintf("tracked-%02d.bin", i))
+		put(t, path, "")
+		if err := os.Truncate(path, maxFileBytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const document = "z-design.md"
+	put(t, filepath.Join(dir, document), "baseline\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-qm", "large tracked worktree")
+
+	c := capture(t, state, "large-tracked", dir)
+	const updated = "updated design\n"
+	put(t, filepath.Join(dir, document), updated)
+	finish(t, c)
+	if c.value.Before.Bytes != 0 || c.value.After.Bytes != int64(len(updated)) {
+		t.Errorf("blob input before/after: %d/%d", c.value.Before.Bytes, c.value.After.Bytes)
+	}
+	summary := lookup(t, state, "large-tracked", Query{}).Summary
+	if summary.Status != StatusReady || summary.Partial || summary.FileCount != 1 {
+		t.Fatalf("unchanged tracked files consumed the snapshot budget: %+v", summary)
+	}
+	page := lookup(t, state, "large-tracked", Query{List: true, Version: summary.Version})
+	if len(page.Files) != 1 || page.Files[0].Path != document {
+		t.Fatalf("file list: %+v", page)
+	}
+	patch := lookup(t, state, "large-tracked", Query{FileID: page.Files[0].ID, Version: summary.Version}).Patch
+	if patch == nil || !strings.Contains(patch.Text, "-baseline\n+updated design") {
+		t.Fatalf("patch: %+v", patch)
+	}
+}
+
+func TestReviewCapturesChangesAbovePreviousSnapshotLimit(t *testing.T) {
+	dir, state := repo(t), t.TempDir()
+	c := capture(t, state, "large-changes", dir)
+	const fileCount = 17
+	for i := range fileCount {
+		path := filepath.Join(dir, fmt.Sprintf("generated-%02d.bin", i))
+		put(t, path, "")
+		if err := os.Truncate(path, maxFileBytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish(t, c)
+	if c.value.After.Bytes != fileCount*maxFileBytes {
+		t.Errorf("blob input: got %d bytes, want %d", c.value.After.Bytes, fileCount*maxFileBytes)
+	}
+	summary := lookup(t, state, "large-changes", Query{}).Summary
+	if summary.Status != StatusReady || summary.Partial || summary.FileCount != fileCount {
+		t.Fatalf("large changes were not fully captured: %+v", summary)
 	}
 }
 

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -87,10 +87,10 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 	// finished says the turn that just ended was reconciled with a live read.
 	// It is cleared when the session starts working again.
 	finished := false
-	err := s.conversations.Follow(ctx, daemon.ConversationFollow{
-		ConversationRead: daemon.ConversationRead{ID: key, Raw: true, Tail: tail},
+	err := s.conversations.Follow(ctx, daemonapi.ConversationFollow{
+		ConversationRead: daemonapi.ConversationRead{ID: key, Raw: true, Tail: tail},
 		Deltas:           true,
-	}, func(page daemon.ConversationUpdate) error {
+	}, func(page daemonapi.ConversationUpdate) error {
 		if page.Revoked {
 			revoked = true
 			update(ConversationWindow{Revoked: true})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/jackc/pgx/v5"
@@ -97,8 +98,10 @@ func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 
 func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
 	ids = distinctIDs(ids)
-	if len(ids) < 2 {
-		return store.WorkspaceGroup{}, errors.New("merge needs at least two workspaces")
+	// A single ID with a name names that workspace instead of merging: the
+	// desktop uses it for "new multi-machine workspace".
+	if len(ids) == 0 || (len(ids) == 1 && strings.TrimSpace(name) == "") {
+		return store.WorkspaceGroup{}, errors.New("merge needs two workspaces, or a name for one")
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -136,13 +139,15 @@ func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) 
 			return store.WorkspaceGroup{}, fmt.Errorf("workspace %s has git address %q, %s has %q", id, repo, target, targetRepo)
 		}
 	}
-	if _, err = tx.Exec(ctx, `
-		UPDATE workspace_members SET workspace_id = $1, updated_at = now()
-		WHERE workspace_id = ANY($2)`, target, ids[1:]); err != nil {
-		return store.WorkspaceGroup{}, err
-	}
-	if _, err = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = ANY($1)`, ids[1:]); err != nil {
-		return store.WorkspaceGroup{}, err
+	if len(ids) > 1 {
+		if _, err = tx.Exec(ctx, `
+			UPDATE workspace_members SET workspace_id = $1, updated_at = now()
+			WHERE workspace_id = ANY($2)`, target, ids[1:]); err != nil {
+			return store.WorkspaceGroup{}, err
+		}
+		if _, err = tx.Exec(ctx, `DELETE FROM workspaces WHERE id = ANY($1)`, ids[1:]); err != nil {
+			return store.WorkspaceGroup{}, err
+		}
 	}
 	if name != "" {
 		if _, err = tx.Exec(ctx, `UPDATE workspaces SET name = $2, updated_at = now() WHERE id = $1`, target, clean(name)); err != nil {

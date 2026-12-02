@@ -8,7 +8,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -155,31 +155,33 @@ func TestMapRowPreservesNativeProjectWithoutChangingExecutionRoute(t *testing.T)
 // fakeDaemon is the local daemon API with canned answers. It records what the
 // window asked for, so the tests can check the request as well as the reply.
 type fakeDaemon struct {
-	list          daemon.FleetList
-	feeds         map[string][]daemon.FleetFeedMessage
-	engines       []daemon.FleetEngine
+	list          daemonapi.FleetList
+	feeds         map[string][]daemonapi.FleetFeedMessage
+	engines       []daemonapi.FleetEngine
 	agentsMachine string
-	machines      []daemon.FleetMachine
+	machines      []daemonapi.FleetMachine
 	usage         []store.UsageRow
-	last          []daemon.FleetEventTime
-	lastKeys      []daemon.FleetEventKey
-	newResult     daemon.FleetSendResult
-	send          daemon.FleetSend
-	newReq        daemon.FleetNewSession
+	last          []daemonapi.FleetEventTime
+	lastKeys      []daemonapi.FleetEventKey
+	newResult     daemonapi.FleetSendResult
+	send          daemonapi.FleetSend
+	newReq        daemonapi.FleetNewSession
 	archived      []bool
 	readKey       string
+	readReq       daemonapi.ConversationRead
+	readReply     store.Transcript
 	err           error
 
-	completions     daemon.TurnCompletionPage
+	completions     store.TurnCompletionPage
 	completionAfter int64
 	completionLimit int
 }
 
-func (f *fakeDaemon) List(context.Context) (daemon.FleetList, error) { return f.list, f.err }
+func (f *fakeDaemon) List(context.Context) (daemonapi.FleetList, error) { return f.list, f.err }
 
 // FollowList replays the canned messages for a source and then stays open like
 // the daemon does, so the caller can observe more than the first push.
-func (f *fakeDaemon) FollowList(ctx context.Context, source string, send func(daemon.FleetFeedMessage) error) error {
+func (f *fakeDaemon) FollowList(ctx context.Context, source string, send func(daemonapi.FleetFeedMessage) error) error {
 	for _, msg := range f.feeds[source] {
 		if err := send(msg); err != nil {
 			return err
@@ -189,11 +191,12 @@ func (f *fakeDaemon) FollowList(ctx context.Context, source string, send func(da
 	return ctx.Err()
 }
 
-func (f *fakeDaemon) Read(context.Context, daemon.ConversationRead) (store.Transcript, error) {
-	return store.Transcript{}, f.err
+func (f *fakeDaemon) Read(_ context.Context, p daemonapi.ConversationRead) (store.Transcript, error) {
+	f.readReq = p
+	return f.readReply, f.err
 }
 
-func (f *fakeDaemon) Follow(context.Context, daemon.ConversationFollow, func(daemon.ConversationUpdate) error) error {
+func (f *fakeDaemon) Follow(context.Context, daemonapi.ConversationFollow, func(daemonapi.ConversationUpdate) error) error {
 	return f.err
 }
 
@@ -202,26 +205,26 @@ func (f *fakeDaemon) ReadSession(_ context.Context, key string) (store.Transcrip
 	return store.Transcript{Events: []engine.Event{{Type: engine.TypeAssistant, Text: "remote"}}}, f.err
 }
 
-func (f *fakeDaemon) TurnCompletions(_ context.Context, after int64, limit int) (daemon.TurnCompletionPage, error) {
+func (f *fakeDaemon) TurnCompletions(_ context.Context, after int64, limit int) (store.TurnCompletionPage, error) {
 	f.completionAfter, f.completionLimit = after, limit
 	return f.completions, f.err
 }
 
-func (f *fakeDaemon) LastEvents(_ context.Context, keys []daemon.FleetEventKey) ([]daemon.FleetEventTime, error) {
+func (f *fakeDaemon) LastEvents(_ context.Context, keys []daemonapi.FleetEventKey) ([]daemonapi.FleetEventTime, error) {
 	f.lastKeys = keys
 	return f.last, f.err
 }
 
-func (f *fakeDaemon) EnginesFor(context.Context, string) ([]daemon.FleetEngine, error) {
+func (f *fakeDaemon) EnginesFor(context.Context, string) ([]daemonapi.FleetEngine, error) {
 	return f.engines, f.err
 }
 
-func (f *fakeDaemon) Agents(_ context.Context, machine string) ([]daemon.FleetEngine, error) {
+func (f *fakeDaemon) Agents(_ context.Context, machine string) ([]daemonapi.FleetEngine, error) {
 	f.agentsMachine = machine
 	return f.engines, f.err
 }
 
-func (f *fakeDaemon) Machines(context.Context) ([]daemon.FleetMachine, error) {
+func (f *fakeDaemon) Machines(context.Context) ([]daemonapi.FleetMachine, error) {
 	return f.machines, f.err
 }
 
@@ -229,17 +232,17 @@ func (f *fakeDaemon) Usage(context.Context, store.UsageOptions) ([]store.UsageRo
 	return f.usage, f.err
 }
 
-func (f *fakeDaemon) NewSession(_ context.Context, p daemon.FleetNewSession) (daemon.FleetSendResult, error) {
+func (f *fakeDaemon) NewSession(_ context.Context, p daemonapi.FleetNewSession) (daemonapi.FleetSendResult, error) {
 	f.newReq = p
 	return f.newResult, f.err
 }
 
-func (f *fakeDaemon) Send(_ context.Context, p daemon.FleetSend) (daemon.FleetSendResult, error) {
+func (f *fakeDaemon) Send(_ context.Context, p daemonapi.FleetSend) (daemonapi.FleetSendResult, error) {
 	f.send = p
 	return f.newResult, f.err
 }
 
-func (f *fakeDaemon) Steer(context.Context, string, string) (daemon.FleetSendResult, error) {
+func (f *fakeDaemon) Steer(context.Context, string, string) (daemonapi.FleetSendResult, error) {
 	return f.newResult, f.err
 }
 
@@ -249,16 +252,16 @@ func (f *fakeDaemon) Queued(context.Context, string) ([]store.QueuedMessage, err
 
 func (f *fakeDaemon) RemoveQueued(context.Context, string, string) error { return f.err }
 func (f *fakeDaemon) CancelTurn(context.Context, string, string) error   { return f.err }
-func (f *fakeDaemon) Fork(context.Context, string, string, string) (daemon.FleetSendResult, error) {
+func (f *fakeDaemon) Fork(context.Context, string, string, string) (daemonapi.FleetSendResult, error) {
 	return f.newResult, f.err
 }
 
-func (f *fakeDaemon) Compact(context.Context, string, string) (daemon.FleetSendResult, error) {
+func (f *fakeDaemon) Compact(context.Context, string, string) (daemonapi.FleetSendResult, error) {
 	return f.newResult, f.err
 }
 
-func (f *fakeDaemon) Quota(context.Context, string, string) (daemon.FleetQuota, error) {
-	return daemon.FleetQuota{Supported: true, Plan: "Max plan"}, f.err
+func (f *fakeDaemon) Quota(context.Context, string, string) (daemonapi.FleetQuota, error) {
+	return daemonapi.FleetQuota{Supported: true, Plan: "Max plan"}, f.err
 }
 
 func (f *fakeDaemon) Archive(_ context.Context, _ string, archived bool) error {
@@ -268,16 +271,16 @@ func (f *fakeDaemon) Archive(_ context.Context, _ string, archived bool) error {
 
 func (f *fakeDaemon) Rename(context.Context, string, string) error { return f.err }
 
-func (f *fakeDaemon) AttachInfo(context.Context, string) (daemon.FleetAttach, error) {
-	return daemon.FleetAttach{}, f.err
+func (f *fakeDaemon) AttachInfo(context.Context, string) (daemonapi.FleetAttach, error) {
+	return daemonapi.FleetAttach{}, f.err
 }
 
-func (f *fakeDaemon) Workspaces(context.Context) ([]daemon.FleetWorkspace, error) {
+func (f *fakeDaemon) Workspaces(context.Context) ([]daemonapi.FleetWorkspace, error) {
 	return nil, f.err
 }
 
 func (f *fakeDaemon) CreateWorkspace(context.Context, string, string) error { return f.err }
-func (f *fakeDaemon) SaveWorkspaceDirectories(context.Context, daemon.FleetWorkspaceDirectories) error {
+func (f *fakeDaemon) SaveWorkspaceDirectories(context.Context, daemonapi.FleetWorkspaceDirectories) error {
 	return f.err
 }
 func (f *fakeDaemon) RenameWorkspace(context.Context, string, string) error { return f.err }
@@ -288,19 +291,19 @@ func (f *fakeDaemon) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, e
 func (f *fakeDaemon) MergeWorkspaces(context.Context, []string, string) (store.WorkspaceGroup, error) {
 	return store.WorkspaceGroup{}, f.err
 }
-func (f *fakeDaemon) RemoteSettings(context.Context) (daemon.RemoteSettings, error) {
-	return daemon.RemoteSettings{}, f.err
+func (f *fakeDaemon) RemoteSettings(context.Context) (daemonapi.RemoteSettings, error) {
+	return daemonapi.RemoteSettings{}, f.err
 }
-func (f *fakeDaemon) SetRemoteSettings(context.Context, daemon.RemoteSettingsChange) (daemon.RemoteSettings, error) {
-	return daemon.RemoteSettings{}, f.err
+func (f *fakeDaemon) SetRemoteSettings(context.Context, daemonapi.RemoteSettingsChange) (daemonapi.RemoteSettings, error) {
+	return daemonapi.RemoteSettings{}, f.err
 }
 func (f *fakeDaemon) Close() {}
 
 func TestListUsesTheDaemonRowsAndKeys(t *testing.T) {
 	now := time.Now()
-	d := &fakeDaemon{list: daemon.FleetList{
+	d := &fakeDaemon{list: daemonapi.FleetList{
 		Status: "本机 · mac · 网关",
-		Rows: []daemon.FleetRow{
+		Rows: []daemonapi.FleetRow{
 			{Key: "m1", Session: store.Session{
 				Ref:       store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"},
 				ManagedID: "m1", Title: "local", CWD: "/repo", Updated: now, Status: store.StatusCompleted,
@@ -337,14 +340,14 @@ func TestListUsesTheDaemonRowsAndKeys(t *testing.T) {
 // and the gateway's separately, and the window shows one list.
 func TestFollowSessionsComposesTheTwoFeeds(t *testing.T) {
 	now := time.Now()
-	d := &fakeDaemon{feeds: map[string][]daemon.FleetFeedMessage{
-		daemon.FleetSourceLocal: {{Source: daemon.FleetSourceLocal, Full: true, Status: "本机 · mac",
-			Rows: []daemon.FleetRow{{Key: "m1", Session: store.Session{
+	d := &fakeDaemon{feeds: map[string][]daemonapi.FleetFeedMessage{
+		daemonapi.FleetSourceLocal: {{Source: daemonapi.FleetSourceLocal, Full: true, Status: "本机 · mac",
+			Rows: []daemonapi.FleetRow{{Key: "m1", Session: store.Session{
 				Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"}, ManagedID: "m1",
 				Title: "local", CWD: "/repo", Updated: now, Status: store.StatusCompleted,
 			}}}}},
-		daemon.FleetSourceRemote: {{Source: daemon.FleetSourceRemote, Full: true, Status: "网关",
-			Rows: []daemon.FleetRow{{Key: "r:linux:codex:n2", Session: store.Session{
+		daemonapi.FleetSourceRemote: {{Source: daemonapi.FleetSourceRemote, Full: true, Status: "网关",
+			Rows: []daemonapi.FleetRow{{Key: "r:linux:codex:n2", Session: store.Session{
 				Ref:   store.Ref{Machine: "linux", Engine: "codex", NativeID: "n2"},
 				Title: "remote", CWD: "/srv", Updated: now, Status: store.StatusCompleted,
 			}}}}},
@@ -394,24 +397,24 @@ func TestFollowSessionsComposesTheTwoFeeds(t *testing.T) {
 // only the rows that changed and the keys that are gone.
 func TestFollowSessionsAppliesDeltas(t *testing.T) {
 	now := time.Now()
-	local := daemon.FleetRow{Key: "m1", Session: store.Session{
+	local := daemonapi.FleetRow{Key: "m1", Session: store.Session{
 		Ref: store.Ref{Machine: "mac", Engine: "claude", NativeID: "n1"}, ManagedID: "m1",
 		Title: "before", CWD: "/repo", Updated: now, Status: store.StatusCompleted,
 	}}
 	changed := local
 	changed.Title = "after"
-	d := &fakeDaemon{feeds: map[string][]daemon.FleetFeedMessage{
-		daemon.FleetSourceLocal: {
-			{Source: daemon.FleetSourceLocal, Full: true, Status: "本机 · mac", Rows: []daemon.FleetRow{local}},
-			{Source: daemon.FleetSourceLocal, Upsert: []daemon.FleetRow{changed}},
+	d := &fakeDaemon{feeds: map[string][]daemonapi.FleetFeedMessage{
+		daemonapi.FleetSourceLocal: {
+			{Source: daemonapi.FleetSourceLocal, Full: true, Status: "本机 · mac", Rows: []daemonapi.FleetRow{local}},
+			{Source: daemonapi.FleetSourceLocal, Upsert: []daemonapi.FleetRow{changed}},
 		},
-		daemon.FleetSourceRemote: {
-			{Source: daemon.FleetSourceRemote, Full: true, Status: "网关",
-				Rows: []daemon.FleetRow{{Key: "r:linux:codex:n2", Session: store.Session{
+		daemonapi.FleetSourceRemote: {
+			{Source: daemonapi.FleetSourceRemote, Full: true, Status: "网关",
+				Rows: []daemonapi.FleetRow{{Key: "r:linux:codex:n2", Session: store.Session{
 					Ref:   store.Ref{Machine: "linux", Engine: "codex", NativeID: "n2"},
 					Title: "remote", CWD: "/srv", Updated: now, Status: store.StatusCompleted,
 				}}}},
-			{Source: daemon.FleetSourceRemote, Full: true, Status: "网关"},
+			{Source: daemonapi.FleetSourceRemote, Full: true, Status: "网关"},
 		},
 	}}
 	s := &Sessions{
@@ -447,7 +450,7 @@ func TestFollowSessionsAppliesDeltas(t *testing.T) {
 }
 
 func TestEnginesForConvertsTheDaemonCatalog(t *testing.T) {
-	d := &fakeDaemon{engines: []daemon.FleetEngine{{
+	d := &fakeDaemon{engines: []daemonapi.FleetEngine{{
 		ID: "claude", Name: "Claude Code", Models: []string{"m1", "m2"},
 		DefaultModel: "m1", Efforts: []string{"low", "high"},
 	}}}
@@ -466,7 +469,7 @@ func TestEnginesForConvertsTheDaemonCatalog(t *testing.T) {
 }
 
 func TestNewSessionSendsTheMachineAndKeepsTheRoute(t *testing.T) {
-	d := &fakeDaemon{newResult: daemon.FleetSendResult{
+	d := &fakeDaemon{newResult: daemonapi.FleetSendResult{
 		Key: "r:cloud:claude:n1", Mode: "started", ManagedID: "m1", Kind: "remote",
 	}}
 	s := &Sessions{cfg: config.Config{Machine: "mac"}, conversations: d, prefs: uiPrefs{}}
@@ -489,7 +492,7 @@ func TestNewSessionSendsTheMachineAndKeepsTheRoute(t *testing.T) {
 }
 
 func TestSendLetsTheDaemonDecideAndUpdatesTheRoute(t *testing.T) {
-	d := &fakeDaemon{newResult: daemon.FleetSendResult{
+	d := &fakeDaemon{newResult: daemonapi.FleetSendResult{
 		Key: "c:claude:n1", Mode: "started", Kind: "managed", ManagedID: "m2",
 	}}
 	s := &Sessions{cfg: config.Config{Machine: "mac"}, conversations: d, prefs: uiPrefs{}}
@@ -510,7 +513,7 @@ func TestSendLetsTheDaemonDecideAndUpdatesTheRoute(t *testing.T) {
 func TestCorrectUnreadAsksTheDaemonForLocalEvents(t *testing.T) {
 	now := time.Now()
 	read := now.Add(-24 * time.Hour)
-	d := &fakeDaemon{last: []daemon.FleetEventTime{{Engine: "codex", NativeID: "n1", At: read}}}
+	d := &fakeDaemon{last: []daemonapi.FleetEventTime{{Engine: "codex", NativeID: "n1", At: read}}}
 	s := &Sessions{
 		cfg: config.Config{Machine: "mac"}, conversations: d,
 		prefs: uiPrefs{Initialized: true, ReadAt: map[string]time.Time{"c:codex:n1": read}},
@@ -600,7 +603,7 @@ func TestListAdoptsTheGatewaysReadMarks(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	at := time.Now().Add(-time.Hour)
 	const key = "r:cloud:claude:n1"
-	d := &fakeDaemon{list: daemon.FleetList{Rows: []daemon.FleetRow{{
+	d := &fakeDaemon{list: daemonapi.FleetList{Rows: []daemonapi.FleetRow{{
 		Key: key,
 		Session: store.Session{
 			Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n1"}, Updated: at,
@@ -642,7 +645,7 @@ func TestListSharesLocalReadMarksTheGatewayDoesNotHave(t *testing.T) {
 	at := time.Now().Add(-time.Hour)
 	const key = "r:cloud:claude:n1"
 	d := &sharingDaemon{
-		fakeDaemon: &fakeDaemon{list: daemon.FleetList{Rows: []daemon.FleetRow{{
+		fakeDaemon: &fakeDaemon{list: daemonapi.FleetList{Rows: []daemonapi.FleetRow{{
 			Key: key,
 			Session: store.Session{
 				Ref: store.Ref{Machine: "cloud", Engine: "claude", NativeID: "n1"}, Updated: at,

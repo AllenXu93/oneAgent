@@ -101,6 +101,28 @@ func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {
 	}
 }
 
+// The client side of the daemon must stay usable without the server: a program
+// that only calls the local socket should not compile collection, upload,
+// gateways or stores. daemonctl is shared with the server, so it is held to the
+// same rule.
+func TestDaemonClientsDoNotImportTheServer(t *testing.T) {
+	found := 0
+	for _, p := range load(t) {
+		if p.path != "daemonclient" && p.path != "daemonctl" {
+			continue
+		}
+		found++
+		for _, name := range p.internal() {
+			if name == "daemon" || name == "cli" || strings.HasPrefix(name, "app/") {
+				t.Errorf("%s imports %s; the client side must not pull in the server or an entry point", p.path, name)
+			}
+		}
+	}
+	if found != 2 {
+		t.Fatalf("found %d of 2 client packages", found)
+	}
+}
+
 // The driver and result contracts sit below the stores and orchestration.
 // turnview is one of those contracts: it projects engine events and prices,
 // and the store's transcript carries its folded rows.

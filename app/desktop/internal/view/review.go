@@ -13,7 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
@@ -22,7 +22,7 @@ import (
 )
 
 type reviewSource interface {
-	Review(context.Context, daemon.ReviewAction) (daemon.ReviewResult, error)
+	Review(context.Context, daemonapi.ReviewAction) (daemonapi.ReviewResult, error)
 }
 type reviewState struct {
 	tasks                []handoff.Task
@@ -31,9 +31,22 @@ type reviewState struct {
 	model, effort        string
 	catalogs             map[string]*reviewCatalog
 	busy                 bool
+	launch               *reviewLaunch
 	overview             store.Ref
 	histories            map[string]*reviewHistory
 	create               *linkedCreateForm
+	draftOwner           string
+	recipients           map[reviewRecipientKey]store.Ref
+}
+
+type reviewRecipientKey struct {
+	task   store.Ref
+	engine string
+}
+
+type reviewLaunch struct {
+	id, draftKey, draft string
+	quotes              []draftQuote
 }
 
 type linkedCreateForm struct {
@@ -73,7 +86,7 @@ func (a *App) followReviews() {
 	}
 	after := ""
 	for {
-		res, e := src.Review(context.Background(), daemon.ReviewAction{Action: "watch", After: after})
+		res, e := src.Review(context.Background(), daemonapi.ReviewAction{Action: "watch", After: after})
 		if e != nil || res.Feed == nil {
 			after = ""
 			time.Sleep(5 * time.Second)
@@ -85,7 +98,7 @@ func (a *App) followReviews() {
 		after = res.Feed.Revision
 	}
 }
-func (a *App) reviewAction(p daemon.ReviewAction, done func(daemon.ReviewResult)) {
+func (a *App) reviewAction(p daemonapi.ReviewAction, done func(daemonapi.ReviewResult)) {
 	src, ok := a.src.(reviewSource)
 	if !ok || a.reviews.busy {
 		return
@@ -112,33 +125,67 @@ func (a *App) reviewAction(p daemon.ReviewAction, done func(daemon.ReviewResult)
 }
 func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 	st := &a.reviews
+	groups, members := a.reviewGroups()
+	root := members[s.Key]
+	group := groups[root]
 	current := s.Engine
-	if st.key == s.Key {
+	creating := st.key == s.Key
+	if creating {
 		current = st.engine
 	}
 	var options []pickOption
 	for _, id := range engine.IDs() {
-		options = append(options, pickOption{label: engineLabel(id), value: id, checked: current == id})
+		note := ""
+		if group != nil {
+			note = "新建关联会话"
+			if target := a.reviewRecipient(root, group, s, id); target.Key != "" {
+				note = "续聊已有会话"
+			}
+		}
+		options = append(options, pickOption{label: engineLabel(id), value: id, note: note, checked: current == id})
 	}
-	spec := pickSpec{min: 145, sections: []pickSection{{title: "选择 CLI", options: options}}}
-	if st.key != s.Key {
-		spec.actions = []pickAction{{label: "交接到其他机器…", run: func() { a.scanReview(s, s.Engine) }}}
+	spec := pickSpec{min: 175, max: 420, sections: []pickSection{{title: "选择 CLI", options: options}}}
+	if group != nil {
+		var sessions []pickOption
+		for _, candidate := range group.sessions {
+			if candidate.Engine == current && (!candidate.Archived || candidate.Key == s.Key) {
+				sessions = append(sessions, pickOption{
+					label: "续聊 " + reviewRecipientLabel(candidate), value: "session:" + candidate.Key,
+					note: a.reviewRecipientLocation(candidate, group), tip: candidate.CWD,
+					checked: !creating && candidate.Key == s.Key,
+				})
+			}
+		}
+		if len(sessions) > 0 {
+			spec.sections = append([]pickSection{{title: "当前任务的会话", options: sessions}}, spec.sections...)
+		}
 	}
-	a.pickChip(c, "composer-cli", "CLI · "+engineLabel(current), "选择此条消息的 CLI", spec, func(id string) {
-		if a.reviews.overview.NativeID != "" {
-			if id != s.Engine {
-				a.openLinkedCreate(s, id, a.draft)
+	if !creating {
+		spec.actions = []pickAction{{label: "＋ 新建 " + engineLabel(current) + " 关联会话", run: func() { a.scanReview(s, s.Engine) }}}
+	}
+	label := "CLI · " + engineLabel(current)
+	if group != nil && !creating {
+		label = "发给 " + reviewRecipientLabel(s)
+	}
+	a.pickChip(c, "composer-cli", label, "选择此条消息的接收者", spec, func(id string) {
+		if st.busy {
+			return
+		}
+		if key, ok := strings.CutPrefix(id, "session:"); ok && group != nil {
+			for _, candidate := range group.sessions {
+				if candidate.Key == key {
+					a.selectReviewRecipient(root, candidate)
+					return
+				}
 			}
 			return
 		}
-		if id == s.Engine && (st.key != s.Key || st.machine == s.Machine) {
-			if !st.busy {
-				st.key, st.form, a.sendErr = "", nil, ""
-			}
+		if target := a.reviewRecipient(root, group, s, id); target.Key != "" {
+			a.selectReviewRecipient(root, target)
 			return
 		}
-		if st.key == s.Key {
-			if !st.busy && st.engine != id {
+		if creating {
+			if st.engine != id {
 				st.engine, st.model, st.effort = id, "", ""
 			}
 			return
@@ -147,12 +194,73 @@ func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 	})
 }
 
+func (a *App) reviewRecipient(root store.Ref, group *reviewGroup, current model.Session, engineID string) model.Session {
+	if current.Engine == engineID {
+		return current
+	}
+	var target model.Session
+	if group == nil {
+		return target
+	}
+	last := a.reviews.recipients[reviewRecipientKey{root, engineID}]
+	for _, candidate := range group.sessions {
+		if candidate.Engine != engineID || candidate.Archived {
+			continue
+		}
+		if reviewRecipientRef(candidate) == last {
+			return candidate
+		}
+		if target.Key == "" || candidate.Updated.After(target.Updated) {
+			target = candidate
+		}
+	}
+	return target
+}
+
+func reviewRecipientRef(s model.Session) store.Ref {
+	id := s.NativeID
+	if id == "" {
+		id = s.Key
+	}
+	return reviewRef(s, id)
+}
+
+func (a *App) selectReviewRecipient(root store.Ref, target model.Session) {
+	st := &a.reviews
+	a.closeReviewComposer()
+	if root.NativeID != "" {
+		if st.recipients == nil {
+			st.recipients = make(map[reviewRecipientKey]store.Ref)
+		}
+		if current, ok := a.session(a.selected); ok {
+			st.recipients[reviewRecipientKey{root, current.Engine}] = reviewRecipientRef(current)
+		}
+		st.recipients[reviewRecipientKey{root, target.Engine}] = reviewRecipientRef(target)
+	}
+	if target.Key == a.selected {
+		return
+	}
+	histories := st.histories
+	create := st.create
+	followEnd, scrollToLast := a.chat.FollowEnd, a.scrollToLast
+	a.completions.target = source.TurnCompletion{}
+	a.openSessionWithDraft(target.Key, true)
+	st.overview, st.histories, st.create = root, histories, create
+	a.chat.FollowEnd, a.scrollToLast = followEnd, scrollToLast
+}
+
+func (a *App) closeReviewComposer() {
+	a.reviews.key, a.reviews.form, a.reviews.launch = "", nil, nil
+	a.sendErr = ""
+}
+
 func (a *App) scanReview(s model.Session, target string) {
 	st := &a.reviews
 	if st.busy {
 		return
 	}
 	st.key, st.engine, st.machine, st.form = s.Key, target, s.Machine, nil
+	st.launch = nil
 	st.model, st.effort = "", ""
 	st.catalogs = make(map[string]*reviewCatalog)
 	a.sendErr = ""
@@ -160,7 +268,7 @@ func (a *App) scanReview(s model.Session, target string) {
 		a.sendErr = "请先将当前目录登记为工作空间，再交接给其他 CLI"
 		return
 	}
-	a.reviewAction(daemon.ReviewAction{Action: "scan", Key: s.Key, Request: handoff.Request{UseWorkspace: true}}, func(res daemon.ReviewResult) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "scan", Key: s.Key, Request: handoff.Request{UseWorkspace: true}}, func(res daemonapi.ReviewResult) {
 		if st.key != s.Key || res.Scope == nil {
 			return
 		}
@@ -222,6 +330,24 @@ func (a *App) reviewForm(c *ui.Context, s model.Session) {
 	if st.key != s.Key {
 		return
 	}
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(7, 9).Radius(7).
+		Background(t.SurfaceHover).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, "新建 "+engineLabel(st.engine)+" 关联会话").FontSize(12).FontWeight(600)
+			location := "沿用当前工作区"
+			if st.machine != "" {
+				location += " · " + st.machine
+			}
+			if st.form != nil && st.form.SourceRevision != nil && st.form.SourceRevision.Branch != "" {
+				location += " · " + st.form.SourceRevision.Branch
+			}
+			ui.Text(c, location).FontSize(10.5).SingleLine().TextColor(t.TextMuted)
+		})
+		if ui.Button(c, "返回续聊").Disabled(st.busy).Clicked() {
+			a.closeReviewComposer()
+		}
+	})
 	if st.form == nil {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if st.busy {
@@ -230,9 +356,6 @@ func (a *App) reviewForm(c *ui.Context, s model.Session) {
 			}
 			if ui.Button(c, "重新读取工作区").Clicked() {
 				a.scanReview(s, st.engine)
-			}
-			if ui.Button(c, "取消交接").Clicked() {
-				st.key, a.sendErr = "", ""
 			}
 		})
 		return
@@ -243,14 +366,11 @@ func (a *App) reviewForm(c *ui.Context, s model.Session) {
 			machines = append(machines, m.Machine)
 		}
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		if len(machines) > 1 {
+	if len(machines) > 1 {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			a.reviewMachine(c, machines)
-		}
-		if ui.Button(c, "取消").Clicked() && !st.busy {
-			st.key, st.form, a.sendErr = "", nil, ""
-		}
-	})
+		})
+	}
 }
 
 func (a *App) reviewMachine(c *ui.Context, machines []string) {
@@ -275,6 +395,10 @@ func (a *App) sendReview(s model.Session) bool {
 	if st.form == nil || st.key != s.Key || st.busy {
 		return false
 	}
+	if st.launch != nil {
+		a.launchReview(st.launch)
+		return true
+	}
 	if len(a.attachments) > 0 {
 		a.sendErr = "交接只发送文字，请移除附件后再发送"
 		return false
@@ -284,24 +408,43 @@ func (a *App) sendReview(s model.Session) bool {
 		a.sendErr = "输入要交接的消息"
 		return false
 	}
+	quotes := slices.Clone(a.quotes)
+	scope, draftKey := st.form, a.composerDraftKey()
 	req := handoff.Request{
-		UseWorkspace: true, Machine: st.machine, Engine: st.engine, Instruction: draft,
+		UseWorkspace: true, Machine: st.machine, Engine: st.engine, Instruction: composeMessage(quotes, draft),
 		Model: st.model, Effort: st.effort, SourceRevision: st.form.SourceRevision,
 	}
-	a.reviewAction(daemon.ReviewAction{Action: "publish", Key: s.Key, Request: req}, func(res daemon.ReviewResult) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "publish", Key: s.Key, Request: req}, func(res daemonapi.ReviewResult) {
 		if res.Record == nil {
 			return
 		}
-		st.key, st.form = "", nil
-		if a.selected == s.Key && a.draft == draft {
-			a.draft = ""
+		launch := &reviewLaunch{id: res.Record.ID, draftKey: draftKey, draft: draft, quotes: quotes}
+		if st.key == s.Key && st.form == scope {
+			st.launch = launch
 		}
-		a.startReview(res.Record.ID)
+		a.launchReview(launch)
 	})
 	return true
 }
+
+func (a *App) launchReview(launch *reviewLaunch) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "start", ID: launch.id}, func(daemonapi.ReviewResult) {
+		if a.reviews.launch == launch {
+			a.closeReviewComposer()
+		}
+		if a.composerDraftKey() == launch.draftKey {
+			if a.draft == launch.draft && slices.Equal(a.quotes, launch.quotes) {
+				a.draft, a.quotes = "", nil
+			}
+		} else if a.drafts[launch.draftKey] == launch.draft && slices.Equal(a.quoteDrafts[launch.draftKey], launch.quotes) {
+			delete(a.drafts, launch.draftKey)
+			delete(a.quoteDrafts, launch.draftKey)
+		}
+		a.receipt = "接手会话已创建"
+	})
+}
 func (a *App) startReview(id string) {
-	a.reviewAction(daemon.ReviewAction{Action: "start", ID: id}, func(daemon.ReviewResult) { a.receipt = "接手会话已创建" })
+	a.reviewAction(daemonapi.ReviewAction{Action: "start", ID: id}, func(daemonapi.ReviewResult) { a.receipt = "接手会话已创建" })
 }
 func (a *App) reviewOverviewHeader(c *ui.Context) {
 	t := c.Theme()
@@ -411,21 +554,33 @@ func (a *App) taskGroupWorktree(source model.Session) (branch string, existing b
 	return deterministicTaskWorktree(reviewRef(source, source.NativeID), source.Key), false
 }
 
-func reviewRecipientLabel(s model.Session, duplicate bool) string {
+func reviewRecipientLabel(s model.Session) string {
 	base := engineLabel(s.Engine)
-	if duplicate {
-		if title := strings.TrimSpace(s.Title); title != "" {
-			runes := []rune(title)
-			if len(runes) > 16 {
-				title = string(runes[:16]) + "…"
-			}
-			return base + " · " + title
-		}
-	}
-	if s.Machine != "" {
-		return base + " · " + s.Machine
+	if title := oneLine(s.Title, 26); title != "" {
+		return base + " · " + title
 	}
 	return base
+}
+
+func (a *App) reviewRecipientLocation(s model.Session, group *reviewGroup) string {
+	branch := managedWorktreeBranchFromCWD(s.CWD)
+	if g := a.composerGit; !s.Remote && g != nil && g.dir == localWorkingDir(s.CWD) && g.branch != "" {
+		branch = g.branch
+	}
+	if branch == "" {
+		for _, rev := range group.reviews {
+			switch {
+			case rev.child.Key == s.Key && rev.task.Worktree != "":
+				branch = rev.task.Worktree
+			case reviewRef(s, s.NativeID) == rev.task.Source && rev.task.SourceRevision != nil:
+				branch = rev.task.SourceRevision.Branch
+			}
+		}
+	}
+	if branch != "" && s.Machine != "" {
+		return s.Machine + " · " + branch
+	}
+	return s.Machine + branch
 }
 
 func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string) {
@@ -472,7 +627,7 @@ func (a *App) openLinkedCreate(source model.Session, targetEngine, draft string)
 	a.background(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
-		res, err := src.Review(ctx, daemon.ReviewAction{
+		res, err := src.Review(ctx, daemonapi.ReviewAction{
 			Action: "scan", Key: source.Key, Request: handoff.Request{UseWorkspace: true},
 		})
 		a.onMain(func() {
@@ -567,7 +722,7 @@ func (a *App) submitLinkedCreate(form *linkedCreateForm) {
 		req.SourceRevision = form.scope.SourceRevision
 	}
 	form.err = ""
-	a.reviewAction(daemon.ReviewAction{Action: "publish", Key: form.source.Key, Request: req}, func(res daemon.ReviewResult) {
+	a.reviewAction(daemonapi.ReviewAction{Action: "publish", Key: form.source.Key, Request: req}, func(res daemonapi.ReviewResult) {
 		if res.Record == nil {
 			return
 		}
@@ -712,51 +867,26 @@ func (a *App) reviewOverview(c *ui.Context) {
 		ui.Text(c, "任务总览暂不可用")
 		return
 	}
-	counts := map[[2]string]int{}
-	for _, s := range group.sessions {
-		counts[[2]string{s.Engine, s.Machine}]++
-	}
-	var recipients []pickOption
-	receiver := group.sessions[0]
-	for _, s := range group.sessions {
-		selected := s.Key == a.selected
-		dup := counts[[2]string{s.Engine, s.Machine}] > 1
-		recipients = append(recipients, pickOption{label: reviewRecipientLabel(s, dup), value: s.Key, checked: selected})
-		if selected {
-			receiver = s
-		}
-	}
-	receiverDup := counts[[2]string{receiver.Engine, receiver.Machine}] > 1
 	main := group.source
 	if main.Key == "" {
 		main = group.sessions[0]
 	}
-	ui.Row(c).Padding(8, 14).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "任务总览")
-		a.pickChip(c, "review-recipient", "发给 "+reviewRecipientLabel(receiver, receiverDup), "选择消息接收者",
-			pickSpec{min: 140, max: 240, sections: []pickSection{{options: recipients}}}, func(key string) {
-				if key == a.selected {
-					return
+	if !a.isReadingPaper() {
+		ui.Row(c).Padding(8, 14).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "任务总览")
+			if ui.PrimaryButton(c, "＋ 新建关联会话").Padding(4, 10).FontSize(11.5).Clicked() {
+				if a.reviews.create != nil {
+					a.reviews.create = nil
+				} else {
+					a.openLinkedCreate(main, main.Engine, "")
 				}
-				histories := a.reviews.histories
-				create := a.reviews.create
-				followEnd, scrollToLast := a.chat.FollowEnd, a.scrollToLast
-				a.openSession(key)
-				a.reviews.overview, a.reviews.histories, a.reviews.create = ref, histories, create
-				a.chat.FollowEnd, a.scrollToLast = followEnd, scrollToLast
-			})
-		if ui.PrimaryButton(c, "＋ 新建关联会话").Padding(4, 10).FontSize(11.5).Clicked() {
-			if a.reviews.create != nil {
-				a.reviews.create = nil
-			} else {
-				a.openLinkedCreate(main, main.Engine, "")
 			}
-		}
-	})
-	if a.reviews.create != nil {
-		ui.Column(c).FillWidth().Padding(8, 14).Children(func() {
-			a.linkedCreateFormView(c)
 		})
+		if a.reviews.create != nil {
+			ui.Column(c).FillWidth().Padding(8, 14).Children(func() {
+				a.linkedCreateFormView(c)
+			})
+		}
 	}
 
 	type rowKey struct {

@@ -42,8 +42,8 @@ func (a *App) composer(c *ui.Context) {
 	inflight := a.inflight[s.Key]
 
 	pad := a.conversationSidePadding()
-	narrow := false
-	if a.filePane != nil {
+	narrow := a.resultReviewOpen()
+	if a.filePane != nil && !narrow {
 		width, _ := c.Size()
 		if width-a.sidebarWidth >= 680 {
 			width -= a.sidebarWidth
@@ -172,7 +172,10 @@ func (a *App) composer(c *ui.Context) {
 			}
 
 			hasDraft := strings.TrimSpace(a.draft) != "" || !preparing && (len(a.quotes) > 0 || len(a.attachments) > 0)
-			canSend := !inflight && hasDraft && (!preparing || (a.reviews.form != nil && !a.reviews.busy))
+			canSend := !inflight && hasDraft
+			if preparing {
+				canSend = !inflight && a.reviews.form != nil && !a.reviews.busy && (hasDraft || a.reviews.launch != nil)
+			}
 			running := sending || s.Active
 			// With nothing typed, the round button stops the running turn
 			// instead of sending: there is nothing to send, and stopping is the
@@ -195,6 +198,14 @@ func (a *App) composer(c *ui.Context) {
 				}
 				if stopping {
 					a.stopButton(c, s.Key)
+				} else if preparing {
+					label := "创建并发送"
+					if a.reviews.launch != nil {
+						label = "重试启动"
+					}
+					if ui.PrimaryButton(c, label).Disabled(!canSend).Clicked() {
+						a.send(a.draft)
+					}
 				} else {
 					a.sendButton(c, canSend)
 				}

@@ -775,16 +775,16 @@ func TestPublishConversationReportsWhetherItChanged(t *testing.T) {
 		Sources: []string{"w/run/1"},
 		Event:   engine.Event{Type: engine.TypeUser, Text: "hi"},
 	}}
-	changed, err := s.PublishConversation(ctx, "claude:s", ref, 0, batch)
+	changed, err := s.PublishConversation(ctx, "claude:s", ref, CollectedPosition{}, batch)
 	if err != nil || !changed {
 		t.Fatalf("first publish: changed=%t err=%v", changed, err)
 	}
-	changed, err = s.PublishConversation(ctx, "claude:s", ref, 0, batch)
+	changed, err = s.PublishConversation(ctx, "claude:s", ref, CollectedPosition{}, batch)
 	if err != nil || changed {
 		t.Fatalf("unchanged republish: changed=%t err=%v", changed, err)
 	}
 	batch[0].Event.Text = "edited"
-	changed, err = s.PublishConversation(ctx, "claude:s", ref, 0, batch)
+	changed, err = s.PublishConversation(ctx, "claude:s", ref, CollectedPosition{}, batch)
 	if err != nil || !changed {
 		t.Fatalf("edited republish: changed=%t err=%v", changed, err)
 	}

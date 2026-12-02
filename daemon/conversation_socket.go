@@ -15,7 +15,7 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-func (d *daemon) serveConversations(ctx context.Context, service *Conversations, fleetService *Fleet, firstCollect <-chan struct{}) (func(), error) {
+func (d *daemon) serveConversations(ctx context.Context, service *Conversations, fleetService *Fleet, firstCollect <-chan struct{}, shutdown func()) (func(), error) {
 	path, err := d.sessions.DaemonSocket()
 	if err != nil {
 		return nil, err
@@ -33,6 +33,13 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	mux.HandleFunc("GET /fleet/terminal", fleetService.serveTerminal)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /shutdown", func(w http.ResponseWriter, _ *http.Request) {
+		// Answer first: the caller waits for the state directory's lock to be
+		// released, and the response must survive the daemon's own shutdown.
+		w.WriteHeader(http.StatusNoContent)
+		_ = http.NewResponseController(w).Flush()
+		shutdown()
 	})
 	mux.HandleFunc("POST /session/listen", func(w http.ResponseWriter, r *http.Request) {
 		var p SessionListen
@@ -358,6 +365,10 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	serveFleet("POST /fleet/workspace/directories", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p FleetWorkspaceDirectories
 		if !decodeRequest(w, r, &p) {
+			return
+		}
+		if p.Machine != "" {
+			writeFleet(w, struct{}{}, fleetService.SaveWorkspaceDirectoriesOn(ctx, p))
 			return
 		}
 		writeFleet(w, struct{}{}, fleetService.SaveWorkspaceDirectories(ctx, p))

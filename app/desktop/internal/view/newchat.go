@@ -37,6 +37,11 @@ type newChatState struct {
 	enginesErr     string
 	Dir            string
 	Workspace      string
+	// CreateWorkspace registers Dir as a workspace on Machine when the first
+	// message is sent. The remote registry is not readable here, so this is
+	// how a workspace is added to another machine from this window.
+	CreateWorkspace  string
+	editingWorkspace bool
 	// workspacePath is the directory the chosen workspace stands for. Editing
 	// the directory afterwards releases the workspace, so the two fields
 	// cannot disagree about where the session runs.
@@ -152,7 +157,7 @@ func (a *App) loadNewChatEngines(nc *newChatState) {
 	}
 	nc.enginesLoading = true
 	a.watching.Add(1)
-	go func() {
+	a.background(func() {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
@@ -176,7 +181,7 @@ func (a *App) loadNewChatEngines(nc *newChatState) {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 // newChatEngines is what this window offers: this machine's catalog, or the
@@ -250,7 +255,9 @@ func (a *App) loadEngines() {
 	a.enginesProbed = true
 	a.enginesLoading = true
 	a.watching.Add(1)
-	go func() {
+	// Without a window this runs inline, so a test that asks for the engine
+	// list sees it filled when the call returns, on the test's goroutine.
+	a.background(func() {
 		defer a.watching.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 		defer cancel()
@@ -273,7 +280,7 @@ func (a *App) loadEngines() {
 				a.win.Invalidate()
 			}
 		})
-	}()
+	})
 }
 
 func (a *App) engineInfo(id string) (source.EngineInfo, bool) {
@@ -477,6 +484,9 @@ func (a *App) newChatView(c *ui.Context) {
 										TextColor(t.TextMuted).Padding(4, 0)
 								}
 							})
+							if nc.Machine != "" && nc.editingWorkspace {
+								a.newChatWorkspaceNameEditor(c, nc)
+							}
 							if nc.UseWorktree && nc.Machine == "" && isGitRepositoryDir(nc.Dir) {
 								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 									ui.TextInput(c, &nc.Worktree).Grow(1).Padding(4, 8).Radius(7).
@@ -670,7 +680,14 @@ func (a *App) newChatDirChip(c *ui.Context, nc *newChatState) {
 		min: 220, max: 460,
 		sections: []pickSection{{options: opts}},
 		actions:  actions,
-	}, func(v string) { nc.Dir = v; a.syncNewChat(nc) })
+	}, func(v string) {
+		nc.Dir = v
+		// A workspace name belongs to the directory it was created for.
+		if nc.Machine != "" {
+			nc.CreateWorkspace, nc.editingWorkspace = "", false
+		}
+		a.syncNewChat(nc)
+	})
 }
 
 // pickNewChatDir opens the system directory panel. It blocks, so it runs off
@@ -711,6 +728,9 @@ func (a *App) newChatDirEditor(c *ui.Context, nc *newChatState) {
 			switch k.Key {
 			case ui.KeyEnter:
 				nc.editingDir = false
+				if nc.Machine != "" {
+					nc.CreateWorkspace, nc.editingWorkspace = "", false
+				}
 				a.syncNewChat(nc)
 				return true
 			case ui.KeyEscape:
@@ -722,15 +742,22 @@ func (a *App) newChatDirEditor(c *ui.Context, nc *newChatState) {
 		if ui.Text(c, "完成").FontSize(10.5).TextColor(t.Text).
 			Padding(4, 10).Radius(7).Background(t.SurfaceHover).Clicked() {
 			nc.editingDir = false
+			if nc.Machine != "" {
+				nc.CreateWorkspace, nc.editingWorkspace = "", false
+			}
 			a.syncNewChat(nc)
 		}
 	})
 }
 
-// newChatWorkspaceChip chooses a workspace; a machine with none shows no chip,
-// because the directory select already answers where the session runs.
+// newChatWorkspaceChip chooses a local workspace. A remote machine has its own
+// registry, so it offers to create a workspace at the chosen directory instead.
 func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) {
-	if nc.Machine != "" || len(a.workspaces) == 0 {
+	if nc.Machine != "" {
+		a.newChatRemoteWorkspaceChip(c, nc)
+		return
+	}
+	if len(a.workspaces) == 0 {
 		return
 	}
 	label := "选择 workspace"
@@ -749,6 +776,68 @@ func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) {
 		nc.workspacePath = ""
 		nc.editingDir = false
 		a.syncNewChat(nc)
+	})
+}
+
+// newChatRemoteWorkspaceChip offers to register the chosen remote directory as
+// a workspace on that machine. This window cannot read the remote registry, so
+// the choice is to create one; it is created with the first message.
+func (a *App) newChatRemoteWorkspaceChip(c *ui.Context, nc *newChatState) {
+	if strings.TrimSpace(nc.Dir) == "" {
+		return
+	}
+	t := c.Theme()
+	name := strings.TrimSpace(nc.CreateWorkspace)
+	label, tip := "创建 workspace", "在这台远程机器上把当前目录注册为 workspace，并从这里开始"
+	if name != "" {
+		label, tip = "workspace · "+name, "新 workspace "+name+" 会创建在 "+nc.Dir
+	}
+	chip := ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, 8).Radius(7).
+		Border(1, t.Border).Background(t.Surface).Tooltip(tip)
+	if chip.Hovered() {
+		chip.Background(t.SurfaceHover)
+	}
+	chip.Children(func() {
+		ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine().MaxWidth(180)
+	})
+	if chip.Clicked() {
+		if name == "" {
+			nc.CreateWorkspace = baseName(nc.Dir)
+			if nc.CreateWorkspace == "" {
+				nc.CreateWorkspace = "workspace"
+			}
+		}
+		nc.editingWorkspace = true
+	}
+}
+
+// newChatWorkspaceNameEditor names the workspace the first message creates on
+// the remote machine.
+func (a *App) newChatWorkspaceNameEditor(c *ui.Context, nc *newChatState) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+		input := ui.TextInput(c, &nc.CreateWorkspace).Grow(1).Padding(4, 8).Radius(7).
+			Border(1, t.Border).Background(t.Surface).
+			Placeholder("workspace 名称").AutoFocus()
+		input.OnTextKey(func(k ui.TextKey) bool {
+			switch k.Key {
+			case ui.KeyEnter:
+				nc.editingWorkspace = false
+				return true
+			case ui.KeyEscape:
+				nc.editingWorkspace = false
+				return true
+			}
+			return false
+		})
+		if ui.Text(c, "完成").FontSize(10.5).TextColor(t.Text).
+			Padding(4, 10).Radius(7).Background(t.SurfaceHover).Clicked() {
+			nc.editingWorkspace = false
+		}
+		if ui.Text(c, "取消").FontSize(10.5).TextColor(t.TextMuted).
+			Padding(4, 8).Radius(7).Clicked() {
+			nc.CreateWorkspace, nc.editingWorkspace = "", false
+		}
 	})
 }
 
@@ -915,11 +1004,22 @@ func (a *App) createSession() bool {
 	prompt := attachmentPrompt(text, images, files)
 	dir := strings.TrimSpace(nc.Dir)
 	ws := strings.TrimSpace(nc.Workspace)
-	if primary, ok := a.workspacePath(ws); ok && (dir == "" || filepath.Clean(primary) == filepath.Clean(dir)) {
+	create := ""
+	if nc.Machine != "" {
+		create = strings.TrimSpace(nc.CreateWorkspace)
+	}
+	if create != "" {
+		// The new workspace is the location; it is registered at Dir.
+		ws = ""
+	} else if primary, ok := a.workspacePath(ws); ok && (dir == "" || filepath.Clean(primary) == filepath.Clean(dir)) {
 		dir = ""
 	} else {
 		// An explicit secondary directory must reach the manager as CWD.
 		ws = ""
+	}
+	if create != "" && dir == "" {
+		nc.Err = "创建 workspace 需要一个目录"
+		return false
 	}
 	if dir == "" && ws == "" {
 		nc.Err = "选择目录或 workspace"
@@ -933,7 +1033,8 @@ func (a *App) createSession() bool {
 		}
 	}
 	req := source.NewSessionRequest{
-		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Worktree: worktree, Text: prompt,
+		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws,
+		CreateWorkspace: create, Worktree: worktree, Text: prompt,
 		Images: images, Model: nc.Model, Effort: nc.Effort,
 	}
 	req.RequestID = nc.imageSendID.request(req, images)

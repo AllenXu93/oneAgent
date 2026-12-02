@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnresult"
@@ -27,8 +27,8 @@ func TestDraftSnapshotAndFinalReplaceTheSameBlock(t *testing.T) {
 
 type conversationWindowStub struct{ daemonAPI }
 
-func (conversationWindowStub) Follow(_ context.Context, _ daemon.ConversationFollow, send func(daemon.ConversationUpdate) error) error {
-	for _, page := range []daemon.ConversationUpdate{
+func (conversationWindowStub) Follow(_ context.Context, _ daemonapi.ConversationFollow, send func(daemonapi.ConversationUpdate) error) error {
+	for _, page := range []daemonapi.ConversationUpdate{
 		{Transcript: store.Transcript{HasEarlier: true, Events: []engine.Event{{Type: engine.TypeUser, Text: "recent"}}}},
 		{Transcript: store.Transcript{Events: []engine.Event{{Type: engine.TypeAssistantDelta, StreamID: "answer", Text: "live"}}}},
 		{Reset: true, Transcript: store.Transcript{Events: []engine.Event{{Type: engine.TypeUser, Text: "oldest"}}}},
@@ -77,8 +77,8 @@ func (s *liveWindowStub) ReadWindow(context.Context, string, int, bool) (store.T
 	}, nil
 }
 
-func (liveWindowStub) Follow(_ context.Context, _ daemon.ConversationFollow, send func(daemon.ConversationUpdate) error) error {
-	pages := []daemon.ConversationUpdate{
+func (liveWindowStub) Follow(_ context.Context, _ daemonapi.ConversationFollow, send func(daemonapi.ConversationUpdate) error) error {
+	pages := []daemonapi.ConversationUpdate{
 		{Transcript: store.Transcript{Status: "in_progress", Events: []engine.Event{
 			{Time: time.Now(), TurnID: "t1", Type: engine.TypeAssistantDelta, StreamID: "a", Text: "wor"},
 		}}},
@@ -126,8 +126,8 @@ func TestDeltaFramesExtendTheWindowAndTheEndReadsItAgain(t *testing.T) {
 
 type resultWindowStub struct{ daemonAPI }
 
-func (resultWindowStub) Follow(_ context.Context, _ daemon.ConversationFollow, send func(daemon.ConversationUpdate) error) error {
-	for _, page := range []daemon.ConversationUpdate{
+func (resultWindowStub) Follow(_ context.Context, _ daemonapi.ConversationFollow, send func(daemonapi.ConversationUpdate) error) error {
+	for _, page := range []daemonapi.ConversationUpdate{
 		{Results: []turnresult.Update{{TurnID: "turn_before_history"}}},
 		{Transcript: store.Transcript{Session: "thread", HasEarlier: true, Events: []engine.Event{{Type: engine.TypeUser, Text: "recent"}}}},
 		{Results: []turnresult.Update{{TurnID: "turn_after_history"}}},

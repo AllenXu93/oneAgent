@@ -70,6 +70,7 @@ func Begin(ctx context.Context, state, session, turn, cwd string, adopted bool) 
 	if err := capture.register(); err != nil {
 		return nil, errors.Join(err, capture.save(StatusFailed, "checkpoint_registration"))
 	}
+	capture.value.StartedAt = time.Now().UTC()
 	if err := write(path, capture.value); err != nil {
 		_ = os.Remove(capture.marker)
 		return nil, err
@@ -79,8 +80,8 @@ func Begin(ctx context.Context, state, session, turn, cwd string, adopted bool) 
 		_ = os.Remove(capture.marker)
 		capture.removeRefs()
 		status, reason := StatusFailed, "baseline_failed"
-		if errors.Is(err, errCoverage) {
-			status, reason = StatusUnavailable, "worktree_limit"
+		if errors.Is(err, errCoverage) || errors.Is(err, context.DeadlineExceeded) {
+			status, reason = StatusUnavailable, ReasonWorktreeLimit
 			err = nil
 		}
 		return nil, errors.Join(err, capture.save(status, reason))
@@ -115,8 +116,8 @@ func (c *Capture) Finish(ctx context.Context) error {
 	if err != nil {
 		c.removeRefs()
 		status, reason := StatusFailed, "endpoint_failed"
-		if errors.Is(err, errCoverage) {
-			status, reason = StatusUnavailable, "worktree_limit"
+		if errors.Is(err, errCoverage) || errors.Is(err, context.DeadlineExceeded) {
+			status, reason = StatusUnavailable, ReasonWorktreeLimit
 			err = nil
 		}
 		return errors.Join(err, c.save(status, reason))
@@ -124,6 +125,9 @@ func (c *Capture) Finish(ctx context.Context) error {
 	files, partial, err := manifest(ctx, repo, c.value.Before, c.value.After)
 	if err != nil {
 		c.removeRefs()
+		if errors.Is(err, errCoverage) || errors.Is(err, context.DeadlineExceeded) {
+			return c.save(StatusUnavailable, ReasonWorktreeLimit)
+		}
 		return errors.Join(err, c.save(StatusFailed, "diff_failed"))
 	}
 	summary := &c.value.Summary
@@ -142,7 +146,7 @@ func (c *Capture) Finish(ctx context.Context) error {
 	if len(files) == 0 {
 		// Partial coverage cannot prove that the worktree had no changes.
 		if partial {
-			summary.Status, summary.Reason = StatusUnavailable, "partial_coverage"
+			summary.Status, summary.Reason = StatusUnavailable, ReasonPartialCoverage
 		} else {
 			summary.Status = StatusEmpty
 		}

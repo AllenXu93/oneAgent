@@ -284,13 +284,22 @@ func CodexTitle(text string) string {
 }
 
 func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
+	meta.CodexUserRow = CodexUserRow{}
 	var row struct {
 		Type      string `json:"type"`
 		Timestamp string `json:"timestamp"`
 		Payload   struct {
-			ID             string          `json:"id"`
-			TurnID         string          `json:"turn_id"`
-			Type           string          `json:"type"`
+			ID       string `json:"id"`
+			Type     string `json:"type"`
+			TurnID   string `json:"turn_id"`
+			ThreadID string `json:"thread_id"`
+			Item     struct {
+				Type     string `json:"type"`
+				ClientID string `json:"client_id"`
+			} `json:"item"`
+			MessageMetadata struct {
+				TurnID string `json:"turn_id"`
+			} `json:"internal_chat_message_metadata_passthrough"`
 			CWD            string          `json:"cwd"`
 			ParentThreadID string          `json:"parent_thread_id"`
 			AgentPath      string          `json:"agent_path"`
@@ -382,11 +391,23 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	case "event_msg":
 		// Codex's own markers of a turn's end are surer than a lone assistant message.
 		switch p.Type {
+		case "item_completed":
+			if p.Item.Type == "UserMessage" && p.ThreadID != "" && p.ThreadID == meta.NativeID && p.TurnID != "" {
+				meta.CodexUserRow = CodexUserRow{TurnID: p.TurnID, ClientID: p.Item.ClientID, Completed: true}
+			}
 		case "task_started":
 			meta.CodexTurnID = p.TurnID
+			meta.CodexPrompt = nil
+			meta.CodexOpenTurnID = p.TurnID
 			meta.State = StateOpen
 		case "task_complete", "turn_aborted":
-			meta.State = StateDone
+			if meta.CodexPrompt != nil && (p.TurnID == "" || p.TurnID == meta.CodexPrompt.TurnID) {
+				meta.CodexPrompt = nil
+			}
+			if meta.CodexOpenTurnID == "" || p.TurnID == "" || p.TurnID == meta.CodexOpenTurnID {
+				meta.CodexOpenTurnID = ""
+				meta.State = StateDone
+			}
 		case "error":
 			meta.State = StateFailed
 		case "token_count":
@@ -409,14 +430,15 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			if p.Phase == "final_answer" {
 				event.NativeMessageID = CodexForkPoint(meta.CodexTurnID)
 			}
-			// Older rollouts omit the phase on their final replies.
-			if p.Phase == "final_answer" || p.Phase == "" {
+			// Legacy rollouts without a native start marker fall back to reply phase.
+			if meta.CodexOpenTurnID == "" && (p.Phase == "final_answer" || p.Phase == "") {
 				meta.State = StateDone
 			}
 			return []Event{event}, at
 		case p.Role == "user":
 			events := codexUserText(value)
-			if len(events) > 0 && events[0].Type == "user" {
+			if len(events) > 0 && events[0].Type == TypeUser {
+				meta.CodexUserRow = CodexUserRow{TurnID: p.MessageMetadata.TurnID}
 				meta.State = StateOpen
 			}
 			return events, at

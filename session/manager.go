@@ -91,14 +91,26 @@ type metaStamp struct {
 // A Manager created without a config leaves the engine's paths alone: most commands
 // create one only to reach the state directory, and must not undo what a host set.
 func NewManager(opts Options) (*Manager, error) {
-	root, err := stateDir(opts.StateDir)
+	root, err := PrepareStateDir(opts)
 	if err != nil {
 		return nil, err
+	}
+	return &Manager{root: root, opts: opts, taskContext: opts.TaskContext}, nil
+}
+
+// PrepareStateDir creates and checks the state directory Options names, with the
+// same privacy rules as NewManager, and applies a config's [bin] table to the
+// engine. A client that only needs the directory and the daemon socket calls
+// this instead of building a Manager.
+func PrepareStateDir(opts Options) (string, error) {
+	root, err := stateDir(opts.StateDir)
+	if err != nil {
+		return "", err
 	}
 	if opts.Config.Bin != nil {
 		engine.SetBinOverrides(opts.Config.Bin)
 	}
-	return &Manager{root: root, opts: opts, taskContext: opts.TaskContext}, nil
+	return root, nil
 }
 
 // Root is the resolved state directory.

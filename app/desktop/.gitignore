@@ -1,3 +1,5 @@
 /build/
 /.mygo/
+/resources/darwin-arm64/bin/oneagent
+/resources/darwin-amd64/bin/oneagent
 mygo_windows_*.syso

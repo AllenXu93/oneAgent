@@ -11,18 +11,19 @@ import (
 // A conversation shell renders every turn but the open one from these, so a
 // tool result joining its call cannot change the number of rows on screen.
 type TurnView struct {
-	Key      string      `json:"key"`
-	ID       string      `json:"id,omitempty"`
-	Index    int         `json:"index"`
-	Status   string      `json:"status"`
-	User     string      `json:"user,omitempty"`
-	Reply    string      `json:"reply,omitempty"`
-	Notices  []string    `json:"notices,omitempty"`
-	Tools    int         `json:"tools,omitempty"`
-	Thinking int         `json:"thinking,omitempty"`
-	Started  time.Time   `json:"started_at,omitzero"`
-	Finished time.Time   `json:"finished_at,omitzero"`
-	Cost     CostSummary `json:"cost"`
+	Key           string      `json:"key"`
+	ID            string      `json:"id,omitempty"`
+	Index         int         `json:"index"`
+	Status        string      `json:"status"`
+	User          string      `json:"user,omitempty"`
+	Reply         string      `json:"reply,omitempty"`
+	ReplyNativeID string      `json:"reply_native_id,omitempty"`
+	Notices       []string    `json:"notices,omitempty"`
+	Tools         int         `json:"tools,omitempty"`
+	Thinking      int         `json:"thinking,omitempty"`
+	Started       time.Time   `json:"started_at,omitzero"`
+	Finished      time.Time   `json:"finished_at,omitzero"`
+	Cost          CostSummary `json:"cost"`
 }
 
 // SessionView is one session's folded turns and the state its row shows. The
@@ -33,6 +34,28 @@ type SessionView struct {
 	Status     string     `json:"status,omitempty"`
 	LiveTurnID string     `json:"live_turn_id,omitempty"`
 	Turns      []TurnView `json:"turns"`
+}
+
+// SummaryTurn builds the row a list shows for one folded turn. The blocks are
+// the prompt, the reply preview and the notices; the work itself stays on the
+// server until a reader opens the row, which keeps a long conversation cheap to
+// show. The counts are what the folded row says it holds.
+func SummaryTurn(v TurnView) *Turn {
+	t := &Turn{
+		ID: v.ID, Key: v.Key, Index: v.Index, Status: v.Status,
+		Started: v.Started, Finished: v.Finished, Cost: v.Cost,
+		Summary: true, ToolCount: v.Tools, ThinkingCount: v.Thinking,
+	}
+	if v.User != "" {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Time: v.Started})
+	}
+	if v.Reply != "" {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Text: v.Reply, NativeID: v.ReplyNativeID, Time: v.Finished})
+	}
+	for _, notice := range v.Notices {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockNotice, Text: notice, Time: v.Finished})
+	}
+	return t
 }
 
 // Summarize folds built turns into their summaries, keeping transcript order.
@@ -65,10 +88,14 @@ func View(t *Turn) TurnView {
 				v.User = blockText(b)
 			}
 		case BlockAssistant:
+			v.ReplyNativeID = ""
 			if text := blockText(b); strings.TrimSpace(text) != "" {
 				// The preview is the start of the final reply, so it stays
 				// still while the reply streams.
 				v.Reply = preview(text)
+				if !b.Streaming {
+					v.ReplyNativeID = b.NativeID
+				}
 			}
 		case BlockThinking:
 			v.Thinking++

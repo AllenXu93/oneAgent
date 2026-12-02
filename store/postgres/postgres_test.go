@@ -215,6 +215,18 @@ func TestWorkspaceGroupsLinkMachinesAndMerge(t *testing.T) {
 		if group.Members[0].Machine != "cloud" || group.Members[1].Machine != "mac" {
 			t.Fatalf("members = %+v", group.Members)
 		}
+		// Naming one workspace without merging is the "new multi-machine
+		// workspace" action: no member moves, only the heading changes.
+		named, err := db.MergeWorkspaces(ctx, []string{group.ID}, "oneAgent shared")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if named.ID != group.ID || named.Name != "oneAgent shared" || len(named.Members) != 2 {
+			t.Fatalf("named = %+v", named)
+		}
+		if _, err = db.MergeWorkspaces(ctx, []string{group.ID}, " "); err == nil {
+			t.Fatal("naming one workspace without a name was allowed")
+		}
 
 		// Two directory workspaces on one machine are separate groups.
 		for _, key := range []string{"name:scratch", "name:notes"} {

@@ -239,6 +239,8 @@ func (a *App) openSessionFile(s model.Session, path string) {
 		a.sendErr = "文件位于远端机器 " + s.Machine + "，可复制路径后在该机器打开"
 		return
 	}
+	a.rememberPaperPlace()
+	a.readingSession = ""
 	p := a.filePane
 	origin := ""
 	if s.Key != a.selected {

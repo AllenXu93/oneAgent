@@ -163,7 +163,13 @@ func (m *Manager) WorkerEvents(id string, after int64) ([]engine.Event, []int64,
 
 // DaemonSocket locates the local API in the same private runtime directory as workers.
 func (m *Manager) DaemonSocket() (string, error) {
-	dir, err := socketRuntimeDir(m.root)
+	return DaemonSocket(m.root)
+}
+
+// DaemonSocket locates the local daemon's API socket for root in the same private
+// runtime directory as workers.
+func DaemonSocket(root string) (string, error) {
+	dir, err := socketRuntimeDir(root)
 	if err != nil {
 		return "", err
 	}

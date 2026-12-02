@@ -16,7 +16,6 @@ import (
 func (a *App) settingsUsage(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
-	a.settingsQuotaOverview(c)
 	spans := []usageSpan{spanToday, spanYesterday, spanLast3, spanLast7, spanLast30}
 	selected := 0
 	for i, span := range spans {

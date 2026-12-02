@@ -297,6 +297,8 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent cli list --all --check
 ```
 
+`Makefile` 封装了同样的构建，按本机架构编译并用 `git describe` 写入版本号：`make build`、`make test`、`make race`、`make desktop`。打 tag 后的发布包由 `goreleaser release` 按 `.goreleaser.yaml` 产出 darwin/linux 的 amd64/arm64 归档。
+
 ### 2. 常用操作精选
 
 ```bash
@@ -358,6 +360,18 @@ go build -o oneagent ./cmd/oneagent
 ./oneagent session list --remote
 ```
 
+不想每次手动拉起，可以安装成登录服务：登录即启动、异常退出自动重启，macOS 日志在 `~/Library/Logs/oneagent/daemon.log`，Linux 用 `journalctl --user -u oneagent-daemon` 查看：
+
+```bash
+# macOS 安装为 launchd agent，Linux 安装为 systemd 用户单元
+./oneagent daemon install
+
+# 停止并移除服务
+./oneagent daemon uninstall
+```
+
+服务运行的就是安装时这个二进制，并带上安装命令的 `--config` 与 `--state-dir`。Linux 主机若没有常驻登录会话，执行一次 `loginctl enable-linger $USER`，退出登录后用户单元也会继续运行。
+
 ### 4. 启动网关与多端体验 (Gateway & Web/Mobile)
 
 ```bash
@@ -404,6 +418,8 @@ tailscale serve --bg https / http://127.0.0.1:8787
 | | `upgrade [NAME]` / `install <NAME>` | 升级或安装指定的 Agent CLI |
 | | `usage [NAME]` | 查询指定 CLI 的官方订阅/配额使用情况 |
 | **`oneagent daemon`** | `--config <PATH>` | 启动边缘常驻守护进程（采集、上报、执行调度） |
+| | `install` / `uninstall` | 安装为 launchd agent 或 systemd 用户单元，或移除 |
+| | `stop` | 停止该状态目录下运行的守护进程 |
 | **`oneagent serve`** | `--listen <ADDR>` | 启动网关服务（提供 API、WebSocket 与 PWA） |
 
 ---

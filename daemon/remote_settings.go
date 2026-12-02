@@ -192,11 +192,14 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 	return f.RemoteSettings(), nil
 }
 
-// wakeGateway asks watchGateway to look at the remote settings again.
+// wakeGateway asks watchGateway and the completion reader to look at the
+// remote settings again.
 func (f *Fleet) wakeGateway() {
-	select {
-	case f.gwWake <- struct{}{}:
-	default:
+	for _, ch := range []chan struct{}{f.gwWake, f.completionsWake} {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -207,6 +210,17 @@ func (f *Fleet) waitGatewayChange(ctx context.Context) bool {
 	case <-ctx.Done():
 		return false
 	case <-f.gwWake:
+		return true
+	}
+}
+
+// waitRemoteChange is waitGatewayChange for the completion reader, which must
+// not consume the wake watchGateway is waiting for.
+func (f *Fleet) waitRemoteChange(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-f.completionsWake:
 		return true
 	}
 }

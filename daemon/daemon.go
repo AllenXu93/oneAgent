@@ -18,11 +18,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/config"
+	"github.com/AllenXu93/oneAgent/daemonctl"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/journalwatch"
@@ -98,6 +98,9 @@ type daemon struct {
 	// retryMin and retryMax are fields so that a test can shorten them.
 	retryMin, retryMax time.Duration
 	taskFeed           taskFeedCache
+	// workspaceChanged reports this machine's registry again after a command
+	// changed it, so the server sees the new directories without a restart.
+	workspaceChanged func()
 }
 
 // Run collects this machine's sessions into its local store, uploads them to the Sink
@@ -124,6 +127,9 @@ func Run(ctx context.Context, opts Options) error {
 	d.conversations = service
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
 	fleetService.bus = d.bus
+	// A cross-machine command that edits the registry must reach the server the
+	// same way a change made in this machine's window does.
+	d.workspaceChanged = fleetService.reportMachine
 	// The journal watcher is process-wide; its failures belong in this log.
 	journalwatch.SetLog(d.log)
 	d.journals = newJournalWatch(d.bus, d.root, d.log)
@@ -136,7 +142,11 @@ func Run(ctx context.Context, opts Options) error {
 		fleetService.notifyInventoryChange(before, after)
 		return nil
 	}
-	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect)
+	// A socket request may stop the daemon, so the lifetime of its loops is its
+	// own context, not only the caller's.
+	ctx, shutdown := context.WithCancel(ctx)
+	defer shutdown()
+	closeSocket, err := d.serveConversations(ctx, service, fleetService, firstCollect, shutdown)
 	if err != nil {
 		return err
 	}
@@ -147,8 +157,11 @@ func Run(ctx context.Context, opts Options) error {
 	d.watchLoop(ctx, &loops, "managed sessions", firstCollect, time.Second, func(ctx context.Context) error {
 		return errors.Join(d.recordManaged(ctx), service.reclaimSettled(ctx))
 	})
-	d.every(ctx, &loops, "turn completions", time.Second, fleetService.collectCompletions)
-	d.every(ctx, &loops, "gateway completions", testwait.Period(syncEvery), fleetService.syncRemoteCompletions)
+	// A completed turn writes a receipt into the state directory, and the
+	// journal watcher turns that into a bus notice. Polling for receipts would
+	// wake an idle machine every second for nothing.
+	d.watchLoop(ctx, &loops, "turn completions", firstCollect, time.Second, fleetService.collectCompletions)
+	loops.Go(func() { d.gatewayCompletions(ctx, fleetService) })
 	d.watchLoop(ctx, &loops, "session watches", nil, time.Second, d.syncSessionWatches)
 	// The windows listen to this daemon; this daemon listens to the gateway.
 	loops.Add(1)
@@ -271,19 +284,9 @@ func start(opts Options) (*daemon, func(), error) {
 }
 
 // errStateLocked says another daemon or sync holds the state directory.
-var errStateLocked = errors.New("a daemon is already running in this state directory")
+var errStateLocked = daemonctl.ErrLocked
 
-func lockState(root string) (*os.File, error) {
-	lock, err := os.OpenFile(filepath.Join(root, "daemon.lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = lock.Close()
-		return nil, errStateLocked
-	}
-	return lock, nil
-}
+func lockState(root string) (*os.File, error) { return daemonctl.Lock(root) }
 
 // every runs fn now and then every period, until ctx ends. A failure is logged and
 // tried again on the next tick.
@@ -309,6 +312,36 @@ func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, 
 			}
 		}
 	}()
+}
+
+// gatewayCompletions drains the gateway's completion feed while remote mode is
+// on. With remote mode off nothing can arrive, so it waits for a settings change
+// rather than asking every few seconds for an answer it knows is empty.
+func (d *daemon) gatewayCompletions(ctx context.Context, f *Fleet) {
+	for {
+		if f.remoteClient() == nil {
+			if !f.waitRemoteChange(ctx) {
+				return
+			}
+			continue
+		}
+		started := time.Now()
+		if err := f.syncRemoteCompletions(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintln(d.log, "gateway completions:", err)
+		}
+		if took := time.Since(started); took > time.Second {
+			fmt.Fprintln(d.log, "gateway completions: took", took)
+		}
+		timer := time.NewTimer(testwait.Period(syncEvery))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-f.completionsWake:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
 }
 
 // watchLoop runs fn once, then after a bus notice, with at least minEvery

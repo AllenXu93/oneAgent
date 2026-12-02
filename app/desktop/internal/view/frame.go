@@ -6,6 +6,11 @@ import (
 
 // View builds the window.
 func (a *App) View(c *ui.Context) {
+	if a.win == nil {
+		// Without a window the caller owns the state. Apply what work started
+		// with go posted since the last frame, so this one reads it.
+		a.drainMain()
+	}
 	// The window's own palette, applied on every frame so a change of the
 	// appearance or the chosen skin shows at once. Prose gets the theme one
 	// size up.
@@ -15,19 +20,35 @@ func (a *App) View(c *ui.Context) {
 	// menu carries the same type, spacing and hover as the rest of the app.
 	c.SetMenuPresentation(ui.PopoverMenus)
 	a.md.Theme = markdownTheme(t)
+	if a.theme == paperPalette {
+		for i := range a.md.Theme.Headings {
+			if i > 0 {
+				a.md.Theme.Headings[i].Size = 16.0 / 14
+			}
+		}
+		a.md.Theme.Link = paperLight.fileInk
+		a.md.Theme.LinkWeight = 650
+		a.md.Theme.Mark = ui.Hex("#FFDD9C")
+	}
+	if a.isReadingPaper() && c.Shortcut(0, ui.KeyEscape) {
+		a.readingSession = ""
+	}
 	width, _ := c.Size()
 	// The split's own floor is a sliver; keep the nav wide enough for its
 	// tabs here, so dragging the divider cannot squeeze them onto two lines.
 	if a.sidebarWidth < sidebarWidthMin {
 		a.sidebarWidth = sidebarWidthMin
 	}
-	narrowFiles := a.filePane != nil && width-a.sidebarWidth < 680
-	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles)
+	narrowFiles := a.filePane != nil && !a.resultReviewOpen() && width-a.sidebarWidth < 680
+	narrowPaper := a.theme == paperPalette && width < 880
+	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles ||
+		a.isReadingPaper() || narrowPaper && !a.paperSidebarOpen)
 	main := func() {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
-			if sidebarHidden {
+			if sidebarHidden && !a.isReadingPaper() {
 				sidebarTitleBar(c, false, func() {
 					a.sidebarCollapsed = false
+					a.paperSidebarOpen = narrowPaper
 					if narrowFiles {
 						a.filePane = nil
 					}
@@ -86,7 +107,7 @@ func (a *App) sessionPanes(c *ui.Context) {
 	}
 	a.syncComposerGit(dir)
 	p := a.filePane
-	if p == nil || a.settings != nil {
+	if p == nil || a.settings != nil || a.resultReviewOpen() || a.isReadingPaper() {
 		a.syncFileWatch(nil)
 		a.main(c)
 		return
@@ -148,6 +169,19 @@ func (a *App) main(c *ui.Context) {
 			return
 		}
 		a.configureMarkdown()
+		if a.resultReviewOpen() {
+			a.resultReviewWorkspace(c, a.results.panel)
+			return
+		}
+		if a.isReadingPaper() {
+			a.readingBar(c)
+			if a.reviews.overview.NativeID != "" {
+				a.reviewOverview(c)
+			} else {
+				a.conversation(c)
+			}
+			return
+		}
 		if a.reviews.overview.NativeID != "" {
 			a.reviewOverviewHeader(c)
 		} else {
@@ -165,6 +199,21 @@ func (a *App) main(c *ui.Context) {
 			a.composer(c)
 		}
 		a.terminalPanel(c)
+	})
+}
+
+func (a *App) isReadingPaper() bool {
+	return a.theme == paperPalette && a.readingSession != "" && a.readingSession == a.selected &&
+		a.settings == nil && a.newChat == nil && a.detail != nil && !a.resultReviewOpen()
+}
+
+func (a *App) readingBar(c *ui.Context) {
+	ui.Row(c).FillWidth().Padding(10, 22).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, a.detail.Session.Title).FontSize(13).Bold().SingleLine().Grow(1)
+		a.paperBookmarkButton(c)
+		if ui.Button(c, "退出专注").FontSize(12).Tooltip("退出专注阅读（Esc）").Clicked() {
+			a.readingSession = ""
+		}
 	})
 }
 

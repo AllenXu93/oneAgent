@@ -14,6 +14,7 @@ import (
 // rather than to the session stores. A managed session keeps its name in the
 // store; a collected one has no place for a name, so its title lives here.
 type uiPrefs struct {
+	Paper         PaperMarks               `json:"paper_marks,omitzero"`
 	AgentDefaults map[string]AgentDefaults `json:"agent_defaults,omitempty"`
 	Pinned        map[string]bool          `json:"pinned,omitempty"`
 	Followed      map[string]bool          `json:"followed,omitempty"`
@@ -229,6 +230,51 @@ func (s *Sessions) SetUsageAlias(_ context.Context, reported, target string) err
 		} else {
 			delete(s.prefs.UsageAliases, reported)
 		}
+		return err
+	}
+	return nil
+}
+
+// PaperPlace identifies a paragraph independently of the current window width.
+type PaperPlace struct {
+	Row, Message string
+	Block        int
+	Fingerprint  string
+	Pinned       bool
+}
+
+// PaperRange is a byte range in the original Markdown. Text verifies the
+// anchor before painting when a transcript has been refreshed.
+type PaperRange struct {
+	Start, End int
+	Text       string
+}
+
+type PaperBookmark struct {
+	Place   PaperPlace
+	Excerpt string `json:",omitempty"`
+	Note    string `json:",omitempty"`
+}
+
+type PaperMarks struct {
+	Bookmarks  map[string][]PaperBookmark `json:",omitempty"`
+	Places     map[string]PaperPlace
+	Highlights map[string][]PaperRange
+}
+
+func (s *Sessions) PaperMarks() PaperMarks {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return s.prefs.Paper
+}
+
+func (s *Sessions) SetPaperMarks(m PaperMarks) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	prev := s.prefs.Paper
+	s.prefs.Paper = m
+	if err := savePrefs(s.prefs); err != nil {
+		s.prefs.Paper = prev
 		return err
 	}
 	return nil

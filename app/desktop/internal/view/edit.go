@@ -490,5 +490,10 @@ func revealPath(path string) {
 	if runtime.GOOS != "darwin" {
 		cmd = exec.Command("xdg-open", path)
 	}
-	_ = cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	// The file manager may stay open for a while; wait so the child is reaped
+	// instead of remaining a zombie in the app.
+	go func() { _ = cmd.Wait() }()
 }

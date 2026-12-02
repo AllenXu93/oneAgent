@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 // cliVersionCache holds the version printed by each binary. The key includes the
@@ -55,7 +57,7 @@ func cliVersion(bin string, env []string) string {
 // probeVersion runs `<bin> --version` and takes the first version number in its output.
 // Some CLIs print it to stderr or exit nonzero after printing it.
 func probeVersion(bin string, env []string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), versionWait)
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(versionWait))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--version")
 	cmd.Env = env

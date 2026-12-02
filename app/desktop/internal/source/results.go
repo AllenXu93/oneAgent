@@ -30,3 +30,13 @@ func (s *Sessions) TurnAttachment(ctx context.Context, key, id string, thumbnail
 	}
 	return api.TurnAttachment(ctx, key, id, thumbnail)
 }
+
+func (s *Sessions) PublishTurnArtifact(ctx context.Context, req turnresult.PublishRequest) (turnresult.Asset, error) {
+	api, ok := s.conversations.(interface {
+		PublishTurnArtifact(context.Context, turnresult.PublishRequest) (turnresult.Asset, error)
+	})
+	if !ok {
+		return turnresult.Asset{}, errResultsUnsupported
+	}
+	return api.PublishTurnArtifact(ctx, req)
+}

@@ -214,7 +214,7 @@ func mergeManaged(rows []store.Session, managed []Session, machine string) []sto
 		}
 		row := &rows[i]
 		row.ManagedID = s.ID
-		row.ApplyManagedStatus(s.Status, s.IncompleteReason, time.Now())
+		row.ApplyManagedStatus(s.Status, s.IncompleteReason, s.Updated, time.Now())
 		// Either side can have put it away; only clearing both brings it back.
 		row.Archived = row.Archived || s.Archived
 		// A name someone chose wins. Otherwise the native transcript's title is

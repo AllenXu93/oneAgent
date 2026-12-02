@@ -5,14 +5,14 @@ import (
 	"slices"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemon"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 // TurnCompletion is the daemon's metadata for a completed or failed turn.
-type TurnCompletion = daemon.TurnCompletion
+type TurnCompletion = store.TurnCompletion
 
 // TurnCompletionPage is the daemon's page of turn completions and its cursor.
-type TurnCompletionPage = daemon.TurnCompletionPage
+type TurnCompletionPage = store.TurnCompletionPage
 
 func (s *Sessions) TurnCompletions(ctx context.Context, after int64, limit int) (TurnCompletionPage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

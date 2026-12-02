@@ -21,7 +21,11 @@ import (
 
 var validID = regexp.MustCompile(`^[a-f0-9]{24}$`)
 
-func stateDir(path string) (string, error) {
+// StateRoot resolves path to the state directory without creating it. An empty
+// path selects the default under the user's home. A caller that only reads the
+// directory, such as one asking a daemon to stop, uses this; NewManager creates
+// the directory and checks its privacy.
+func StateRoot(path string) (string, error) {
 	if path == "" {
 		root, err := os.UserHomeDir()
 		if err != nil {
@@ -29,7 +33,11 @@ func stateDir(path string) (string, error) {
 		}
 		path = filepath.Join(root, ".local", "state", "oneagent")
 	}
-	root, err := filepath.Abs(path)
+	return filepath.Abs(path)
+}
+
+func stateDir(path string) (string, error) {
+	root, err := StateRoot(path)
 	if err != nil {
 		return "", err
 	}

@@ -166,30 +166,47 @@ func (j *journalWatch) run(ctx context.Context) {
 	}
 }
 
-// watch follows the state root and every active session directory until ctx
-// ends.
+// watch follows the state root, its receipt inbox and every active session
+// directory until ctx ends.
 func (j *journalWatch) watch(ctx context.Context) error {
 	events := make(chan journalwatch.Event, 64)
-	rootWake, rootCancel := journalwatch.Shared().Subscribe(j.root, nil)
-	rootDone := make(chan struct{})
-	go func() {
-		defer close(rootDone)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case event, ok := <-rootWake:
-				if !ok {
-					return
-				}
+	// The inbox is where a finished turn's receipt lands. Creating it before
+	// subscribing means the first completion of a fresh state directory is
+	// noticed, not just the ones after a fallback pass made the directory.
+	receipts := filepath.Join(j.root, session.ReceiptsDir)
+	if err := os.MkdirAll(receipts, 0700); err != nil {
+		fmt.Fprintln(j.log, "journal watch:", err)
+	}
+	forward := func(dir string) (func(), chan struct{}) {
+		wake, cancel := journalwatch.Shared().Subscribe(dir, nil)
+		done := make(chan struct{})
+		if wake == nil {
+			// The directory cannot be watched; the fallback tick covers it.
+			close(done)
+			return cancel, done
+		}
+		go func() {
+			defer close(done)
+			for {
 				select {
-				case events <- event:
 				case <-ctx.Done():
 					return
+				case event, ok := <-wake:
+					if !ok {
+						return
+					}
+					select {
+					case events <- event:
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
-		}
-	}()
+		}()
+		return cancel, done
+	}
+	rootCancel, rootDone := forward(j.root)
+	receiptsCancel, receiptsDone := forward(receipts)
 	j.mu.Lock()
 	j.ctx, j.events = ctx, events
 	stops := j.syncLocked()
@@ -200,6 +217,8 @@ func (j *journalWatch) watch(ctx context.Context) error {
 	defer func() {
 		rootCancel()
 		<-rootDone
+		receiptsCancel()
+		<-receiptsDone
 		j.mu.Lock()
 		stops := make([]func(), 0, len(j.runs))
 		for _, run := range j.runs {
@@ -217,6 +236,7 @@ func (j *journalWatch) watch(ctx context.Context) error {
 
 	pending := map[string][]string{}
 	listPending := false
+	completionsPending := false
 	var batchStart time.Time
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -259,6 +279,12 @@ func (j *journalWatch) watch(ctx context.Context) error {
 			// The transcript grew; the session row did not change.
 			j.bus.PublishConversation(keys...)
 		}
+		if completionsPending {
+			completionsPending = false
+			// A finished turn changes the row's last event, so the list feed
+			// and the completion reader both look again.
+			j.bus.PublishList()
+		}
 		if listPending {
 			listPending = false
 			// A session this daemon did not start appeared (or vanished) in
@@ -271,6 +297,11 @@ func (j *journalWatch) watch(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case event := <-events:
+			if j.receiptEvent(event.Name) {
+				completionsPending = true
+				arm()
+				continue
+			}
 			if j.newSessionDir(event) {
 				// The directory watch for it is added by the next managed pass,
 				// which this list notice wakes.
@@ -290,6 +321,12 @@ func (j *journalWatch) watch(ctx context.Context) error {
 			flush()
 		}
 	}
+}
+
+// receiptEvent reports a change in the inbox of finished turns. The drain
+// moves the receipt into the store, so this is the completion's only wake.
+func (j *journalWatch) receiptEvent(name string) bool {
+	return filepath.Dir(filepath.Clean(name)) == filepath.Join(j.root, session.ReceiptsDir)
 }
 
 // newSessionDir reports a session directory created directly in the state

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -62,7 +63,14 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	}
 
 	column := ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Gap(11)
+	if a.isReadingPaper() {
+		column.MaxWidth(740)
+	}
 	column.Children(func() {
+		if a.pairPaperMessages(c, v, t, running, hidden, messages, traceAt) {
+			a.resultEntry(c, t, running)
+			return
+		}
 		traced := false
 		for i, b := range t.Blocks {
 			if !traced && i == traceAt {
@@ -81,6 +89,57 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	})
 }
 
+func (a *App) pairPaperMessages(c *ui.Context, v transcriptView, turn *model.Turn, running bool,
+	hidden []*model.Block, messages map[*model.Block]bool, traceAt int,
+) bool {
+	if a.theme != paperPalette || a.isReadingPaper() || a.filePane != nil || a.results.panel != nil ||
+		len(turn.Blocks) < 2 || traceAt == 0 {
+		return false
+	}
+	width, _ := c.Size()
+	if !a.sidebarCollapsed && (width >= 880 || a.paperSidebarOpen) {
+		width -= a.sidebarWidth
+	}
+	if width < 714 {
+		return false
+	}
+	prompt, answer := turn.Blocks[0], turn.Blocks[len(turn.Blocks)-1]
+	if prompt.Kind != model.BlockUser || answer.Kind != model.BlockAssistant ||
+		!messages[prompt] || !messages[answer] || prompt.Streaming {
+		return false
+	}
+	for _, block := range turn.Blocks[1 : len(turn.Blocks)-1] {
+		if messages[block] {
+			return false
+		}
+	}
+	for _, part := range prompt.Parts {
+		if part.Type != "text" || utf8.RuneCountInString(part.Text) > 85 {
+			return false
+		}
+	}
+	if len(prompt.Parts) > 1 || utf8.RuneCountInString(prompt.Text) > 85 {
+		return false
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Start).Children(func() {
+		ui.Column(c).WidthPercent(25).Padding(31, 0, 0, 1).Children(func() {
+			promptView := v
+			promptView.paperPromptWidth = true
+			a.block(c, promptView, prompt)
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Margin(0, 0, 0, -6).Gap(8).Children(func() {
+			if traceAt < len(turn.Blocks) {
+				a.trace(c, v, turn, running, hidden)
+			}
+			a.block(c, v, answer)
+			if traceAt == len(turn.Blocks) {
+				a.trace(c, v, turn, running, hidden)
+			}
+		})
+	})
+	return true
+}
+
 // trace is one disclosure: the status line is its header, and expanding it
 // shows the work under the header, before the answer. The header, the list
 // and the bottom-left collapse button all change the same state, so a turn
@@ -88,7 +147,9 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool, hidden []*model.Block) {
 	tm := c.Theme()
 	elapsed := turnElapsed(t, running)
-	foldable := len(hidden) > 0
+	// A summary row is foldable even though its blocks hold no steps: the
+	// steps are on the daemon until the reader asks for them.
+	foldable := len(hidden) > 0 || t.Summary
 	if elapsed == "" && !running && !foldable {
 		return
 	}
@@ -97,17 +158,26 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 		// status header over it would only repeat that.
 		return
 	}
+	title := turnTitle(t, running)
+	if t.Summary {
+		title += " · 点击展开完整步骤"
+	}
 	// The work reads as a quiet aside, the way the reference client shows a
 	// thought: one small muted line at the message's left edge, no chip.
 	row := ui.Row(c).Gap(5).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Padding(1, 0).Tooltip(turnTitle(t, running))
+		Padding(1, 0).Tooltip(title)
 	if foldable && row.Hovered() {
 		row.Background(tint(tm.Text, 0.04))
 	}
 	row.Children(func() {
 		switch {
 		case running && len(t.Blocks) > 0 && t.Blocks[len(t.Blocks)-1].Kind == model.BlockWriterWait:
-			ui.Text(c, t.Blocks[len(t.Blocks)-1].Text).FontSize(11.5).TextColor(tm.Warning)
+			wait := t.Blocks[len(t.Blocks)-1].Text
+			if strings.HasPrefix(wait, "已加入 Codex 队列，") {
+				ui.Text(c, "Codex 排队中…").FontSize(11.5).TextColor(tm.TextMuted)
+			} else {
+				ui.Text(c, wait).FontSize(11.5).TextColor(tm.Warning)
+			}
 		case running:
 			ui.Spinner(c).Size(10, 10)
 			ui.Text(c, "正在执行…").FontSize(11.5).TextColor(tm.TextMuted)
@@ -119,6 +189,20 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 			}
 			if elapsed != "" {
 				ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
+			}
+		case t.Summary:
+			if elapsed != "" {
+				ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
+			}
+			switch {
+			case a.turnLoadError(v.detail, t) != "":
+				ui.Text(c, summaryFoldLabel(t)).FontSize(11.5).TextColor(tm.TextMuted)
+				ui.Text(c, "· 加载失败，点击重试").FontSize(11.5).TextColor(tm.Danger)
+			case a.turnLoading(v.detail, t):
+				ui.Spinner(c).Size(10, 10)
+				ui.Text(c, "正在加载完整内容…").FontSize(11.5).TextColor(tm.TextMuted)
+			default:
+				ui.Text(c, summaryFoldLabel(t)).FontSize(11.5).TextColor(tm.TextMuted)
 			}
 		case elapsed != "":
 			ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
@@ -134,9 +218,18 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 		}
 	})
 	if foldable && row.Clicked() {
-		t.Open = !t.Open
+		if t.Summary {
+			// The click opens the row and brings its steps; a failed load
+			// leaves the row open so the next click can retry.
+			if !t.Open || a.turnLoadError(v.detail, t) != "" {
+				t.Open = true
+				a.loadSummaryTurn(v.detail.Session.Key, t)
+			}
+		} else {
+			t.Open = !t.Open
+		}
 	}
-	if !foldable || !t.Open {
+	if !foldable || !t.Open || t.Summary {
 		return
 	}
 
@@ -267,7 +360,7 @@ func stepFace(tm *ui.Theme, b *model.Block) (*ui.SVG, string, string, ui.Color) 
 		return dotMark, label, oneLine(b.Text, 80), tm.TextMuted
 	case model.BlockAssistant:
 		return dotMark, "回复", oneLine(b.Text, 80), tm.TextMuted
-	case model.BlockNotice, model.BlockWriterWait:
+	case model.BlockNotice:
 		return dotMark, "提示", oneLine(b.Text, 80), tm.TextMuted
 	}
 	return dotMark, "", "", tm.TextMuted
@@ -313,11 +406,11 @@ func (a *App) stepDetails(c *ui.Context, v transcriptView, b *model.Block) {
 				a.toolDetails(c, v.detail.Session.Key, b.Tool)
 			}
 		case model.BlockAssistant:
-			selected := a.markdownParts(c, v, annotationAnchor(v, b), b.Text, b.Parts, false)
+			selected := a.markdownParts(c, v, b, b.Text, b.Parts, false)
 			ui.Row(c).AlignSelf(ui.Start).Gap(3).Children(func() {
 				a.messageAnnotations(c, annotationAnchor(v, b), selected, b.Text)
 			})
-		case model.BlockThinking, model.BlockNotice, model.BlockWriterWait:
+		case model.BlockThinking, model.BlockNotice:
 			ui.Text(c, b.Text).FontSize(11.5).TextColor(tm.TextMuted).FillWidth()
 		}
 	})
@@ -347,10 +440,13 @@ func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
 	var out []*model.Block
 	for _, b := range t.Blocks {
 		switch b.Kind {
-		case model.BlockUser, model.BlockError, model.BlockCompact, model.BlockWatch:
-			// A compaction and a watch notification keep their own line in the
-			// conversation instead of folding away with the work around them.
+		case model.BlockUser, model.BlockError, model.BlockCompact, model.BlockWatch, model.BlockWriterWait:
 			continue
+		case model.BlockNotice:
+			// Codex queues record this status transition as an untyped notice.
+			if b.Text == "Codex 已在原会话开始执行。" {
+				continue
+			}
 		case model.BlockAssistant:
 			if !foldReplies || b == final {
 				continue
@@ -604,12 +700,31 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 				}
 			}
 		}
+		paper := a.theme == paperPalette
 		col := ui.Column(c).FillWidth().Gap(3)
 		col.Children(func() {
 			var selected string
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
-					Background(colors.bubble).Gap(6).Children(func() {
+			align := ui.End
+			if paper {
+				align = ui.Start
+			}
+			ui.Row(c).FillWidth().Justify(align).Children(func() {
+				sheet := ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
+					Background(colors.bubble).Gap(6)
+				if paper {
+					sheet.Background(ui.Transparent).Padding(12, 15, 12, 14)
+					if v.paperPromptWidth {
+						sheet.FillWidth().MaxWidthPercent(100).Padding(16, 17, 12, 14)
+					}
+				}
+				sheet.Children(func() {
+					if paper {
+						ui.Box(c).Absolute().Top(3).Left(4).Bottom(-4).Right(4).Radius(15).
+							Background(colors.paperBack).Rotate(-3).ZIndex(-2).IgnoreInput(true)
+						ui.Box(c).Absolute().Top(0).Left(0).Bottom(0).Right(0).Radius(15).
+							Background(colors.bubble).Rotate(-1.3).Shadow(0, 5, 12, -4, colors.paperShadow).ZIndex(-1).IgnoreInput(true)
+						ui.Text(c, "你的提问").FontSize(11).TextColor(t.TextMuted)
+					}
 					if len(b.Parts) == 0 {
 						a.messageImagesFrom(c, v.detail.Session, images, b.Streaming)
 					}
@@ -621,23 +736,30 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 							a.openSessionFile(v.detail.Session, path)
 						}
 					}
-					selected = a.markdownParts(c, v, annotationAnchor(v, b), body, parts, false)
+					selected = a.markdownParts(c, v, b, body, parts, false)
 				})
 			})
 			if b.Streaming {
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+				ui.Row(c).FillWidth().Justify(align).Children(func() {
 					ui.Text(c, b.SendState).FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)
 				})
 			} else {
-				a.messageMeta(c, v, b, body, true, body, selected)
+				a.messageMeta(c, v, b, body, !paper, body, selected)
 			}
 		})
 
 	case model.BlockAssistant:
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
-		ui.Column(c).FillWidth().Gap(5).Children(func() {
-			selected := a.markdownParts(c, v, annotationAnchor(v, b), b.Text, b.Parts, b.Streaming)
+		reply := ui.Column(c).FillWidth().Gap(5)
+		if a.theme == paperPalette {
+			reply.Padding(17, 21, 13).Radius(18).Background(colors.surface).Shadow(0, 6, 16, -6, colors.paperShadow)
+		}
+		reply.Children(func() {
+			if a.theme == paperPalette {
+				ui.Text(c, engineLabel(v.detail.Session.Engine)).FontSize(11).TextColor(t.TextMuted)
+			}
+			selected := a.markdownParts(c, v, b, b.Text, b.Parts, b.Streaming)
 			if b.Streaming {
 				ui.Row(c).AlignSelf(ui.Start).Gap(4).Children(func() {
 					ui.Text(c, "生成中…").FontSize(10).TextColor(t.TextMuted).Padding(2, 0)
@@ -674,19 +796,14 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		a.watchCard(c, b)
 
 	case model.BlockError:
-		// A writer conflict is a send that did not start, not a broken turn: show
-		// it as a warning so the session still reads as usable.
-		color, label := t.Danger, "错误"
 		if engine.IsWriterConflict(b.Text) {
-			color, label = t.Warning, "未发送"
+			ui.Text(c, "未发送").FontSize(11.5).TextColor(t.Warning).AlignSelf(ui.Start).Tooltip(b.Text)
+			return
 		}
 		ui.Column(c).FillWidth().Gap(4).Padding(8, 10).Radius(6).
-			Border(1, color).Children(func() {
-			ui.Text(c, label).FontSize(10).Bold().TextColor(color)
-			ui.Text(c, b.Text).FontSize(12).TextColor(color).FillWidth()
-			if hint := errorHint(b.Text); hint != "" {
-				ui.Text(c, hint).FontSize(11).TextColor(t.TextMuted).FillWidth()
-			}
+			Border(1, t.Danger).Children(func() {
+			ui.Text(c, "错误").FontSize(10).Bold().TextColor(t.Danger)
+			ui.Text(c, b.Text).FontSize(12).TextColor(t.Danger).FillWidth()
 		})
 	}
 }

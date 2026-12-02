@@ -11,10 +11,15 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, text string, streaming bool) string {
+func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, paperKey string, part int, text string, streaming bool) string {
 	box := ui.Column(c).FillWidth().Selectable()
 	click := ui.Local(box, "quote-click", func() annotationSelection { return annotationSelection{} })
 	boxID := box.ID()
+	var page *paperPage
+	if !streaming {
+		page = ui.Local(box, "paper-page", func() paperPage { return paperPage{} })
+		page.prepare(a, paperKey, part, text)
+	}
 	box.ObserveInput(func(ev ui.InputEvent) {
 		if ev.Kind == ui.InputPointerDown {
 			*click = annotationSelection{}
@@ -24,6 +29,9 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 		}
 	})
 	box.ContextMenu(func(m *ui.Menu) {
+		if page != nil {
+			page.menu(c, m, a, box, *click)
+		}
 		if selected := selectedPlain(box.SelectedTexts()); selected != "" {
 			if m.Item("引用到会话").Disabled(a.inflight[a.selected]).Chosen() {
 				a.addQuote(anchor, selected)
@@ -39,7 +47,7 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 		if streaming {
 			el = markdown.Stream(c, text, options)
 		} else {
-			el = markdown.View(c, text, options)
+			el = page.view(c, a, options)
 		}
 		el.FillWidth()
 		if a.annotations.open && a.annotations.selection.boxID == boxID && a.annotations.anchor == anchor {

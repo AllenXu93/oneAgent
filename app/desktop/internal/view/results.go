@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,6 +44,7 @@ type turnResultPanel struct {
 	summaryGen  uint64
 	nextSummary time.Time
 	infoScroll  ui.ScrollState
+	chatAligned bool
 
 	files         []turnreview.File
 	filesLoaded   bool
@@ -50,12 +52,15 @@ type turnResultPanel struct {
 	filesErr      string
 	nextOffset    int
 	hasMore       bool
-	selected      turnreview.File
+	selected      *turnreview.File
+	revealFile    string
 	patch         *turnreview.Patch
 	diff          *editor.DiffState
 	patchBusy     bool
 	patchErr      string
 	reviewVersion string
+	publishing    bool
+	assetErr      string
 }
 
 func (a *App) clearTurnResults() {
@@ -162,8 +167,15 @@ func (a *App) resultEntry(c *ui.Context, turn *model.Turn, running bool) {
 		res = p.summary
 	}
 	var counts []string
-	if count := resultFiles(res.Review.Summary); count > 0 {
-		counts = append(counts, fmt.Sprintf("%d 个文件改动", count))
+	review := res.Review.Summary
+	if count := resultFiles(review); count > 0 {
+		if review.Reason == turnreview.ReasonCommitFallback {
+			counts = append(counts, fmt.Sprintf("提交差异 · %d 个文件", count))
+		} else {
+			counts = append(counts, fmt.Sprintf("%d 个文件改动", count))
+		}
+	} else if !running && resultDiffUnavailable(review) {
+		counts = append(counts, "改动详情不可用")
 	}
 	if n := len(readyAssets(res.Images)); n > 0 {
 		counts = append(counts, fmt.Sprintf("%d 张图片", n))
@@ -183,21 +195,8 @@ func (a *App) resultEntry(c *ui.Context, turn *model.Turn, running bool) {
 		counts = append(counts, "准备中…")
 	}
 	detail := strings.Join(counts, " · ")
-	t := c.Theme()
-	row := ui.ButtonBase(c).AlignSelf(ui.Start).MaxWidthPercent(100).Clip().
-		Padding(5, 9).Radius(7).Gap(7).AlignItems(ui.Center).
-		BorderWidth(1).BorderColor(t.Border).Background(t.Surface).
-		Label("查看本轮结果，" + detail).
-		Tooltip("查看这轮的文件改动、图片和已发布产物")
-	if row.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
-	row.Children(func() {
-		ui.Icon(c, resultsMark).Size(13, 13).TextColor(t.TextMuted)
-		ui.Text(c, "本轮结果").FontSize(12).FontWeight(600).SingleLine()
-		ui.Text(c, detail).FontSize(11).TextColor(t.TextMuted).SingleLine()
-	})
-	if row.Clicked() {
+	label := "查看本轮结果，" + detail
+	if resultAction(c, resultsMark, label, detail, false).AlignSelf(ui.Start).Tooltip(label).Clicked() {
 		a.openTurnResult(key, turn.ID, running)
 	}
 }
@@ -207,6 +206,11 @@ func resultFiles(summary turnreview.Summary) int {
 		return 0
 	}
 	return summary.FileCount
+}
+
+func resultDiffUnavailable(summary turnreview.Summary) bool {
+	return summary.Status == turnreview.StatusUnavailable &&
+		(summary.Reason == turnreview.ReasonWorktreeLimit || summary.Reason == turnreview.ReasonPartialCoverage)
 }
 
 func readyAssets(assets []turnresult.Asset) []turnresult.Asset {
@@ -293,13 +297,13 @@ func (p *turnResultPanel) applySummary(res turnresult.Reply) {
 		p.files = nil
 		p.filesLoaded, p.filesBusy, p.hasMore = false, false, false
 		p.filesErr, p.patchErr, p.reviewVersion = "", "", ""
-		p.selected, p.patch, p.diff, p.patchBusy = turnreview.File{}, nil, nil, false
-		p.nextOffset = 0
+		p.selected, p.patch, p.diff, p.patchBusy = nil, nil, nil, false
+		p.nextOffset, p.revealFile = 0, ""
 	}
 	p.summary = res
 }
 
-func (a *App) loadResultFiles(p *turnResultPanel) {
+func (a *App) loadResultFiles(p *turnResultPanel, advanceFrom *turnreview.File) {
 	version := p.summary.Review.Summary.Version
 	if p.filesBusy || version == "" {
 		return
@@ -338,13 +342,17 @@ func (a *App) loadResultFiles(p *turnResultPanel) {
 			p.filesLoaded = true
 			p.hasMore = res.Review.HasMore && res.Review.NextOffset > p.nextOffset
 			p.nextOffset = res.Review.NextOffset
+			if advanceFrom != nil && p.selected == advanceFrom && len(res.Review.Files) > 0 {
+				a.loadResultPatch(p, res.Review.Files[0])
+			}
 		})
 	})
 }
 
 func (a *App) loadResultPatch(p *turnResultPanel, file turnreview.File) {
 	version := p.summary.Review.Summary.Version
-	p.selected, p.patch, p.diff, p.patchErr = file, nil, nil, ""
+	p.selected, p.patch, p.diff, p.patchErr = &file, nil, nil, ""
+	p.revealFile = file.ID
 	p.patchBusy = !file.Binary
 	if file.Binary {
 		return
@@ -359,7 +367,7 @@ func (a *App) loadResultPatch(p *turnResultPanel, file turnreview.File) {
 			diff = resultDiff(file.Path, patch.Text)
 		}
 		a.updateResultPanel(p, func() {
-			if p.reviewVersion != version || p.selected.ID != file.ID {
+			if p.reviewVersion != version || p.selected != &file {
 				return
 			}
 			p.patchBusy = false
@@ -446,9 +454,6 @@ func (a *App) conversationWithResults(c *ui.Context) {
 			back.Background(ui.RGBA(0, 0, 0, 0.28))
 			panel.Column().Width(min(width-48, 600)).MaxHeight(min(height-48, 630)).
 				Radius(12).Clip().Background(c.Theme().Surface)
-			if pane.selected.ID != "" {
-				panel.Height(min(height-48, 630))
-			}
 			panel.Children(func() {
 				a.turnResultView(c, pane)
 			})
@@ -471,8 +476,65 @@ func (a *App) conversationWithResults(c *ui.Context) {
 	})
 }
 
-func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
+func (a *App) resultReviewOpen() bool {
+	p := a.results.panel
+	return p != nil && a.detail != nil && p.key == a.detail.Session.Key && a.settings == nil &&
+		a.newChat == nil && a.reviews.overview.NativeID == "" && resultFiles(p.summary.Review.Summary) > 0
+}
+
+func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 	t := c.Theme()
+	a.refreshTurnResult(c, p)
+	if !p.summaryBusy && !p.filesLoaded && !p.filesBusy && p.filesErr == "" {
+		a.loadResultFiles(p, nil)
+	}
+	ui.Row(c).FillWidth().Padding(6, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+		back := ui.Button(c, "关闭 Diff").Tooltip("关闭 Diff（Esc）").Padding(4, 8)
+		if back.Clicked() || (a.results.preview == nil && c.Shortcut(0, ui.KeyEscape)) {
+			a.backToResultTurn(p)
+			c.AnimationFrame()
+		}
+		ui.Text(c, a.detail.Session.Title).SingleLine().MinWidth(0).Grow(1).FontSize(12).TextColor(t.TextMuted)
+		if turn := a.resultTurnContext(p); turn != "" {
+			ui.Text(c, turn).SingleLine().FontSize(11).TextColor(t.TextMuted)
+		}
+	})
+	if a.results.panel != p {
+		return
+	}
+	ui.Divider(c)
+	if !p.chatAligned {
+		a.scrollToResultTurn(p.turn)
+		p.chatAligned = true
+	}
+	ui.Row(c).FillWidth().Grow(1).MinHeight(0).AlignItems(ui.Stretch).Clip().Children(func() {
+		ui.Column(c).WidthPercent(40).MaxWidth(conversationWidth).Shrink(0).MinHeight(0).Clip().Children(func() {
+			ui.Row(c).FillWidth().Height(42).Shrink(0).Padding(4, 12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "对话").FontSize(13).Bold().SingleLine()
+			})
+			ui.Divider(c)
+			a.conversation(c)
+			if !completionOnly(a.detail.Session) {
+				a.composer(c)
+			}
+			a.terminalPanel(c)
+		})
+		ui.Column(c).WidthPercent(20).MaxWidth(240).Shrink(0).MinHeight(0).Clip().
+			BorderStartWidth(1).BorderEndWidth(1).BorderColor(t.Border).
+			Background(t.Surface).Children(func() { a.turnResultContents(c, p) })
+		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Clip().Children(func() {
+			if p.selected != nil {
+				a.resultPatchView(c, p)
+				return
+			}
+			ui.Column(c).Fill().Center().Children(func() {
+				ui.Text(c, "选择文件查看改动").FontSize(12).TextColor(t.TextMuted)
+			})
+		})
+	})
+}
+
+func (a *App) refreshTurnResult(c *ui.Context, p *turnResultPanel) {
 	if a.detail != nil {
 		for _, turn := range a.detail.Turns {
 			if turn.ID == p.turn {
@@ -481,19 +543,18 @@ func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
 			}
 		}
 	}
-	review := p.summary.Review.Summary
-	if !p.summaryBusy && p.summaryErr == "" && (p.running || resultPending(p.summary)) {
+	if !p.summaryBusy && !p.publishing && p.summaryErr == "" && (p.running || resultPending(p.summary)) {
 		if wait := time.Until(p.nextSummary); wait <= 0 {
 			a.loadResultSummary(p)
 		} else {
 			c.After(wait)
 		}
 	}
-	// The first page of files is what the panel is for; load it with the
-	// summary instead of making the user press an extra button.
-	if !p.summaryBusy && !p.filesLoaded && !p.filesBusy && p.filesErr == "" && resultFiles(review) > 0 {
-		a.loadResultFiles(p)
-	}
+}
+
+func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
+	t := c.Theme()
+	a.refreshTurnResult(c, p)
 	ui.Row(c).Padding(10, 14).Gap(8).AlignItems(ui.Center).FillWidth().Shrink(0).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, "本轮结果").FontSize(14).Bold().SingleLine()
@@ -509,9 +570,28 @@ func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
 		}
 	})
 	ui.Divider(c)
-	if p.selected.ID != "" {
-		a.resultPatchView(c, p)
-		return
+	a.turnResultContents(c, p)
+}
+
+func (a *App) turnResultContents(c *ui.Context, p *turnResultPanel) {
+	t := c.Theme()
+	review := p.summary.Review.Summary
+	if resultFiles(review) > 0 {
+		ui.Row(c).FillWidth().Height(42).Padding(4, 10, 4, 12).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				title := "文件改动"
+				if review.Reason == turnreview.ReasonCommitFallback {
+					title = "轮次期间的提交差异"
+				} else if review.Scope == turnreview.ScopeWorkspace {
+					title = "轮次期间工作区差异"
+				}
+				ui.Text(c, title).FontSize(13).Bold().SingleLine().Tooltip(title)
+				ui.Text(c, fmt.Sprintf("%d 个文件 · +%d / −%d", review.FileCount, review.Added, review.Deleted)).
+					FontSize(11).TextColor(t.TextMuted).SingleLine()
+			})
+			a.resultPublishAction(c, p)
+		})
+		ui.Divider(c)
 	}
 	ui.Scroll(c).Grow(1).MinHeight(0).MinWidth(0).FillWidth().TrackScroll(&p.infoScroll).Children(func() {
 		ui.Column(c).FillWidth().Padding(12, 14).Gap(14).Children(func() {
@@ -527,9 +607,14 @@ func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
 			}
 			if resultFiles(review) > 0 {
 				a.resultReviewSection(c, p, review)
+			} else if resultDiffUnavailable(review) {
+				ui.Text(c, resultReviewReason(review)).FontSize(11).TextColor(t.TextMuted).FillWidth()
 			}
 			a.resultAssetsView(c, p)
-			if p.summaryErr == "" && !p.summaryBusy && resultFiles(review) == 0 &&
+			if p.assetErr != "" {
+				ui.Text(c, p.assetErr).FontSize(11).TextColor(t.Warning).FillWidth()
+			}
+			if p.summaryErr == "" && !p.summaryBusy && resultFiles(review) == 0 && !resultDiffUnavailable(review) &&
 				len(readyAssets(p.summary.Images))+len(readyAssets(p.summary.Artifacts)) == 0 {
 				if resultPending(p.summary) {
 					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
@@ -561,28 +646,22 @@ func resultPending(res turnresult.Reply) bool {
 func (a *App) resultReviewSection(c *ui.Context, p *turnResultPanel, summary turnreview.Summary) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		title := "文件改动"
-		if summary.Scope == "workspace" {
-			title = "轮次期间工作区差异"
-		}
-		ui.Text(c, title).FontSize(13).Bold()
-		ui.Text(c, fmt.Sprintf("%d 个文件 · +%d / −%d", summary.FileCount, summary.Added, summary.Deleted)).
-			FontSize(11).TextColor(t.TextMuted)
-		for _, file := range p.files {
-			a.resultFileRow(c, p, file)
-		}
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
+			for _, file := range p.files {
+				a.resultFileRow(c, p, file)
+			}
+		})
 		if p.filesErr != "" {
 			ui.Text(c, p.filesErr).FontSize(11).TextColor(t.Warning)
 			if ui.Button(c, "重试读取文件清单").AlignSelf(ui.Start).Clicked() {
-				p.filesErr = ""
-				a.loadResultFiles(p)
+				a.loadResultFiles(p, nil)
 			}
 		}
 		if p.filesBusy {
 			ui.Text(c, "正在读取文件清单…").FontSize(11).TextColor(t.TextMuted)
 		} else if p.filesLoaded && p.hasMore {
-			if ui.Button(c, "加载更多文件").AlignSelf(ui.Start).Clicked() {
-				a.loadResultFiles(p)
+			if resultAction(c, chevronDownMark, "加载更多文件", "更多文件", false).AlignSelf(ui.Start).Clicked() {
+				a.loadResultFiles(p, nil)
 			}
 		}
 
@@ -590,6 +669,26 @@ func (a *App) resultReviewSection(c *ui.Context, p *turnResultPanel, summary tur
 			ui.Text(c, reason).FontSize(10.5).TextColor(t.TextMuted).FillWidth()
 		}
 	})
+}
+
+func resultAction(c *ui.Context, icon *ui.SVG, label, text string, disabled bool) ui.Element {
+	t := c.Theme()
+	button := ui.ButtonBase(c).Height(28).MinWidth(0).MaxWidthPercent(100).Clip().
+		Padding(0, 6).Gap(5).Radius(6).Label(label).Disabled(disabled)
+	color := tint(t.Text, 0.76)
+	if disabled {
+		color = t.TextMuted
+	} else if button.Hovered() {
+		button.Background(t.SurfaceHover)
+		color = t.Text
+	}
+	button.Children(func() {
+		ui.Icon(c, icon).Size(16, 16).Shrink(0).TextColor(color)
+		if text != "" {
+			ui.Text(c, text).FontSize(12).TextColor(color).SingleLine().MinWidth(0).Shrink(1)
+		}
+	})
+	return button
 }
 
 func (a *App) resultFileRow(c *ui.Context, p *turnResultPanel, file turnreview.File) {
@@ -603,9 +702,12 @@ func (a *App) resultFileRow(c *ui.Context, p *turnResultPanel, file turnreview.F
 		dir = ""
 	}
 	badge, color := resultFileBadge(t, file.Status)
-	row := ui.ButtonBase(c).FillWidth().Clip().Padding(5, 7).Radius(5).Gap(7).
-		AlignItems(ui.Center).Tooltip(file.Path)
-	if row.Hovered() {
+	selected := p.selected != nil && p.selected.ID == file.ID
+	row := ui.ButtonBase(c).FillWidth().MinWidth(0).Clip().Padding(5, 7).Radius(5).Gap(7).
+		AlignItems(ui.Center).Label(file.Path).Tooltip(file.Path).Selected(selected)
+	if selected {
+		row.Background(t.Selection).TextColor(t.Text)
+	} else if row.Hovered() {
 		row.Background(t.SurfaceHover)
 	}
 	row.Children(func() {
@@ -626,9 +728,12 @@ func (a *App) resultFileRow(c *ui.Context, p *turnResultPanel, file turnreview.F
 				ui.Text(c, fmt.Sprintf("−%d", file.Deleted)).FontSize(10).TextColor(t.Danger)
 			}
 		}
-		ui.Icon(c, chevronRightMark).Size(10, 10).TextColor(t.TextMuted)
 	})
-	if row.Clicked() {
+	if p.revealFile == file.ID {
+		row.ScrollIntoView()
+		p.revealFile = ""
+	}
+	if !selected && row.Clicked() {
 		a.loadResultPatch(p, file)
 	}
 }
@@ -689,19 +794,20 @@ func (a *App) resultTurnContext(p *turnResultPanel) string {
 }
 
 func (a *App) backToResultTurn(p *turnResultPanel) {
-	row := -1
-	if a.detail != nil {
-		for i, turn := range a.detail.Turns {
-			if turn.ID == p.turn {
-				row = i
-				break
-			}
-		}
-	}
 	a.closeTurnResult()
-	if row >= 0 {
-		a.chat.FollowEnd, a.scrollToLast = false, false
-		a.chat.ScrollTo(row, ui.Start)
+	a.scrollToResultTurn(p.turn)
+}
+
+func (a *App) scrollToResultTurn(id string) {
+	if a.detail == nil {
+		return
+	}
+	for i, turn := range a.detail.Turns {
+		if turn.ID == id {
+			a.chat.FollowEnd, a.scrollToLast = false, false
+			a.chat.ScrollTo(i, ui.Start)
+			break
+		}
 	}
 }
 
@@ -719,8 +825,12 @@ func resultReviewReason(summary turnreview.Summary) string {
 		return "执行期间 Git 历史发生变化。"
 	case "interrupted_boundary":
 		return "执行中断，无法确认工作区的起止快照。"
-	case "worktree_limit":
-		return "工作区超出检查点的采集限制。"
+	case turnreview.ReasonCommitFallback:
+		return "工作区快照采集不完整。这里仅显示轮次期间已提交的改动。"
+	case turnreview.ReasonWorktreeLimit:
+		return "工作区超过快照采集上限，未能确认可查看的 Git 提交。"
+	case turnreview.ReasonPartialCoverage:
+		return "工作区快照采集不完整，未能确认可查看的 Git 提交。"
 	}
 	if summary.Partial {
 		return "部分文件未纳入快照。"
@@ -730,22 +840,43 @@ func resultReviewReason(summary turnreview.Summary) string {
 
 func (a *App) resultPatchView(c *ui.Context, p *turnResultPanel) {
 	t := c.Theme()
-	ui.Row(c).Padding(8, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-		if ui.Button(c, "返回文件清单").Clicked() {
-			p.selected = turnreview.File{}
+	selected := p.selected
+	index := slices.IndexFunc(p.files, func(file turnreview.File) bool { return file.ID == selected.ID })
+	hasNext := index >= 0 && index+1 < len(p.files)
+	needsPage := index >= 0 && !hasNext && p.hasMore
+	ui.Row(c).Height(42).Padding(4, 12).Gap(6).FillWidth().AlignItems(ui.Center).Children(func() {
+		ui.Text(c, selected.Path).FontSize(12).FontWeight(600).SingleLine().MinWidth(0).Grow(1).
+			Tooltip(selected.Path)
+		if ui.Button(c, "‹").Size(27, 24).Label("上一个文件").Tooltip("上一个文件").Disabled(index <= 0).Clicked() {
+			a.loadResultPatch(p, p.files[index-1])
 		}
-		ui.Text(c, p.selected.Path).FontSize(11.5).SingleLine().Grow(1).
-			Tooltip(p.selected.Path)
+		if ui.Button(c, "›").Size(27, 24).Label("下一个文件").Tooltip("下一个文件").Disabled(!hasNext && (!needsPage || p.filesBusy)).Clicked() {
+			if hasNext {
+				a.loadResultPatch(p, p.files[index+1])
+			} else {
+				a.loadResultFiles(p, selected)
+			}
+		}
+		if needsPage && p.filesBusy {
+			ui.Spinner(c).Size(12, 12).Label("正在读取下一页文件")
+		}
 	})
+	ui.Divider(c)
+	if p.selected != selected {
+		return
+	}
+	if needsPage && p.filesErr != "" {
+		ui.Text(c, p.filesErr).Padding(0, 12, 6, 12).FontSize(11).TextColor(t.Warning)
+	}
 	switch {
-	case p.selected.Binary:
+	case selected.Binary:
 		ui.Text(c, "二进制文件没有文本补丁").Padding(8, 12).FontSize(11).TextColor(t.TextMuted)
 	case p.patchBusy:
 		ui.Text(c, "正在读取补丁…").Padding(8, 12).FontSize(11).TextColor(t.TextMuted)
 	case p.patchErr != "":
 		ui.Text(c, p.patchErr).Padding(8, 12).FontSize(11).TextColor(t.Warning)
 		if ui.Button(c, "重试读取补丁").AlignSelf(ui.Start).Clicked() {
-			a.loadResultPatch(p, p.selected)
+			a.loadResultPatch(p, *selected)
 		}
 	case p.patch != nil:
 		if p.patch.Truncated {

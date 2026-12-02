@@ -4,8 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -18,10 +22,10 @@ import (
 )
 
 const (
-	maxSnapshotBytes = 64 << 20
+	maxSnapshotBytes = 256 << 20
 	maxFileBytes     = 4 << 20
-	maxPathsBytes    = 2 << 20
-	maxSnapshotFiles = 12_000
+	maxPathsBytes    = 16 << 20
+	maxSnapshotFiles = 60_000
 )
 
 var (
@@ -135,17 +139,17 @@ func candidates(ctx context.Context, repo repository, commit string) (map[string
 }
 
 type sourceFile struct {
-	path, mode, oid string
-	file            *os.File
-	data            string
-	size            int64
-	modified        time.Time
+	mode, oid string
+	file      *os.File
+	data      string
+	size      int64
+	modified  time.Time
 }
 
 // worktreeFile reads working bytes without invoking clean filters or reading outside
 // the worktree. Sparse tracked entries carry their existing object when absent.
 func worktreeFile(root *os.Root, path string, entry candidate) (sourceFile, bool, error) {
-	file := sourceFile{path: path}
+	var file sourceFile
 	if !filepath.IsLocal(path) || entry.mode == "160000" || strings.HasSuffix(path, "/") {
 		return file, true, nil
 	}
@@ -244,27 +248,56 @@ func snapshot(ctx context.Context, repo repository, ref string) (point, error) {
 func writeSnapshot(ctx context.Context, w io.Writer, root *os.Root, ref string, paths []string, entries map[string]candidate, p *point) error {
 	var tree bytes.Buffer
 	parents := make(map[string]bool)
+	buffer := make([]byte, maxFileBytes)
+	var opened *os.Root
+	var openedPath string
+	closeParent := func() {
+		if opened == nil {
+			return
+		}
+		captured, capturedErr := opened.Stat(".")
+		current, currentErr := root.Lstat(openedPath)
+		if capturedErr != nil || currentErr != nil || !os.SameFile(captured, current) {
+			p.Unstable = true
+		}
+		opened.Close()
+	}
+	defer closeParent()
 	for i, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !directory(root, filepath.Dir(path), parents) {
+		parent := filepath.Dir(path)
+		entry := entries[path]
+		if !directory(root, parent, parents) {
 			// For example, a directory replaced by a symbolic link has
 			// no tracked children in the working tree. Sparseness is
 			// separate: an absent sparse directory keeps its index object.
-			entry := entries[path]
 			if entry.sparse && entry.mode != "160000" {
 				fmt.Fprintf(&tree, "M %s %s %s\n", entry.mode, entry.oid, quote(path))
-			} else if _, err := root.Lstat(filepath.Dir(path)); err == nil {
+			} else if _, err := root.Lstat(parent); err == nil {
 				p.Skipped = append(p.Skipped, path)
 			}
 			continue
 		}
-		f, skipped, err := worktreeFile(root, path, entries[path])
+		// Neighboring files share a parent. Keep one rooted directory open
+		// so we only traverse the full parent path once for each group.
+		fileRoot, filePath := root, path
+		if parent != "." && filepath.IsLocal(path) && !strings.HasSuffix(path, "/") {
+			if parent != openedPath {
+				closeParent()
+				opened, _ = root.OpenRoot(parent)
+				openedPath = parent
+			}
+			if opened != nil {
+				fileRoot, filePath = opened, filepath.Base(path)
+			}
+		}
+		f, skipped, err := worktreeFile(fileRoot, filePath, entry)
 		if err != nil {
 			return err
 		}
-		if skipped || f.size > maxSnapshotBytes-p.Bytes {
+		if skipped || entry.oid == "" && f.size > maxSnapshotBytes-p.Bytes {
 			if f.file != nil {
 				f.file.Close()
 			}
@@ -275,14 +308,26 @@ func writeSnapshot(ctx context.Context, w io.Writer, root *os.Root, ref string, 
 			continue
 		}
 		if f.oid == "" {
-			f.oid = ":" + strconv.Itoa(i+1)
-			if err := writeObject(w, f, p); err != nil {
+			data, err := readBlob(f, buffer, p)
+			if err != nil {
 				return err
 			}
+			if oid := entry.oid; matchesBlob(oid, data) {
+				f.oid = oid
+			} else {
+				if f.size > maxSnapshotBytes-p.Bytes {
+					p.Skipped = append(p.Skipped, path)
+					continue
+				}
+				f.oid = ":" + strconv.Itoa(i+1)
+				if err := writeObject(w, f.oid, data); err != nil {
+					return err
+				}
+				p.Bytes += f.size
+			}
 		}
-		p.Bytes += f.size
 		// Git paths are C-quoted, including arbitrary Unix filename bytes.
-		fmt.Fprintf(&tree, "M %s %s %s\n", f.mode, f.oid, quote(f.path))
+		fmt.Fprintf(&tree, "M %s %s %s\n", f.mode, f.oid, quote(path))
 	}
 	// A separate ref per boundary makes the write atomic and keeps both commits
 	// reachable for Git's normal garbage collector, without touching its index.
@@ -327,27 +372,46 @@ func headLog(repo repository) string {
 	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
 }
 
-func writeObject(w io.Writer, f sourceFile, p *point) error {
-	if f.file != nil {
-		defer f.file.Close()
+// Compare raw worktree bytes with the Git blob, without trusting index stat
+// flags or invoking the repository's clean filters.
+func matchesBlob(oid string, data []byte) bool {
+	var digest hash.Hash
+	switch len(oid) {
+	case 2 * sha1.Size:
+		digest = sha1.New()
+	case 2 * sha256.Size:
+		digest = sha256.New()
+	default:
+		return false
 	}
-	if _, err := fmt.Fprintf(w, "blob\nmark %s\ndata %d\n", f.oid, f.size); err != nil {
-		return err
-	}
-	var err error
+	header := strconv.AppendInt([]byte("blob "), int64(len(data)), 10)
+	_, _ = digest.Write(append(header, 0))
+	_, _ = digest.Write(data)
+	return hex.EncodeToString(digest.Sum(nil)) == oid
+}
+
+func readBlob(f sourceFile, buffer []byte, p *point) ([]byte, error) {
 	if f.file == nil {
-		_, err = io.WriteString(w, f.data)
-	} else {
-		_, err = io.CopyN(w, f.file, f.size)
-		info, statErr := f.file.Stat()
-		if statErr != nil || info.Size() != f.size || !info.ModTime().Equal(f.modified) {
-			p.Unstable = true
-		}
+		return []byte(f.data), nil
 	}
-	if err != nil {
+	defer f.file.Close()
+	data := buffer[:f.size]
+	_, err := io.ReadFull(f.file, data)
+	info, statErr := f.file.Stat()
+	if statErr != nil || info.Size() != f.size || !info.ModTime().Equal(f.modified) {
+		p.Unstable = true
+	}
+	return data, err
+}
+
+func writeObject(w io.Writer, oid string, data []byte) error {
+	if _, err := fmt.Fprintf(w, "blob\nmark %s\ndata %d\n", oid, len(data)); err != nil {
 		return err
 	}
-	_, err = io.WriteString(w, "\n")
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, "\n")
 	return err
 }
 

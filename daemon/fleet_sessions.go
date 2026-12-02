@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -42,10 +43,14 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 		return FleetSendResult{}, errors.New("新对话需要一条消息")
 	}
 	dir, ws := strings.TrimSpace(req.Dir), strings.TrimSpace(req.Workspace)
-	if dir == "" && ws == "" {
+	create := strings.TrimSpace(req.CreateWorkspace)
+	if dir == "" && ws == "" && create == "" {
 		return FleetSendResult{}, errors.New("新对话需要一个目录或 workspace")
 	}
 	if remote {
+		if create != "" && !filepath.IsAbs(dir) {
+			return FleetSendResult{}, errors.New("在远程机器上创建 workspace 需要一个绝对目录")
+		}
 		return f.newRemoteSession(ctx, machine, req)
 	}
 	if text == "" {
@@ -53,10 +58,11 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 	}
 	req.Images = cacheDesktopImages(req.Images)
 	started, err := f.manager.Run(ctx, session.RunParams{
-		Engine:    req.Engine,
-		CWD:       dir,
-		Workspace: ws,
-		Worktree:  strings.TrimSpace(req.Worktree),
+		Engine:          req.Engine,
+		CWD:             dir,
+		Workspace:       ws,
+		CreateWorkspace: create,
+		Worktree:        strings.TrimSpace(req.Worktree),
 		Settings: session.SessionSettings{
 			Model:  strings.TrimSpace(req.Model),
 			Effort: strings.TrimSpace(req.Effort),
@@ -78,7 +84,8 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 		return FleetSendResult{}, f.remoteUnavailable("在机器 " + machine + " 上新建对话")
 	}
 	command := store.Command{
-		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace), Worktree: strings.TrimSpace(req.Worktree),
+		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
+		CreateWorkspace: strings.TrimSpace(req.CreateWorkspace), Worktree: strings.TrimSpace(req.Worktree),
 		Prompt: strings.TrimSpace(req.Text), Images: req.Images, Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
 	}
 	if err := f.uploadDesktopImages(ctx, machine, &command, req.RequestID); err != nil {

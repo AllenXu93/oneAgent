@@ -10,7 +10,6 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
-	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/egoist/mygo/ui"
 )
@@ -239,6 +238,10 @@ var fileMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M13 2.8V7.8h5"/>
 </svg>`))
 
+var filePublishMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M6 2.8h7l5 5V21H6Z M13 2.8v5h5 M12 17.8v-6 m-2.8 2.8 2.8-2.8 2.8 2.8"/>
+</svg>`))
+
 var pencilMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1Z"/>
 <path fill="none" stroke="currentColor" stroke-width="1.7" d="M14.5 6.5l3 3"/>
@@ -364,17 +367,6 @@ var trashMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" 
 
 // effortLabel is the composer's word for a reasoning effort. The engine keeps
 // the protocol's names; only the window reads them in the user's language.
-// errorHint explains a failure whose cause is outside oneAgent itself, so the
-// raw message is not the only thing the user has to go on.
-func errorHint(text string) string {
-	switch {
-	case engine.IsWriterConflict(text):
-		return "Codex 即使空闲也可能持有会话的写入权。可直接在原 Codex 会话发送，" +
-			"或退出持有该会话的 Codex 应用或 CLI 后，再从 oneAgent 发送。"
-	}
-	return ""
-}
-
 func effortLabel(effort string) string {
 	switch effort {
 	case "off":
