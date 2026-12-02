@@ -116,6 +116,28 @@ echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_d
 echo '{"event":"result","result":{"conversation_id":"conv-1","response":"hello","status":"SUCCESS"}}'
 `
 
+// AgyImagesACP logs the ACP request bodies to FAKE_ARGS, including the exact
+// image blocks sent to session/prompt. It accepts new sessions and later resumes.
+const AgyImagesACP = `#!/bin/sh
+[ "$1" = acp ] || exit 2
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$FAKE_ARGS"
+  id=${line#*\"id\":}
+  id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*)
+      result='{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}' ;;
+    *'"method":"session/new"'*|*'"method":"session/resume"'*)
+      result='{"sessionId":"conv-branch","configOptions":[{"id":"mode","currentValue":"accept-edits"}]}' ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-branch","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
+      result='{"stopReason":"end_turn"}' ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+`
+
 // Codex speaks enough of `codex app-server` over stdio to run real turns. A test binary
 // re-enters here because the engine runs it as `<bin> app-server ...`. It logs each call
 // to the file named by FAKE_ARGS.

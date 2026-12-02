@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -58,12 +59,67 @@ func resultImageSource(cwd, source string) ([]byte, error) {
 	return readResultFile(cwd, path, turnresult.MaxImage)
 }
 
+// Agy writes uploaded images and rendered tool results outside the working
+// directory. The collected transcript identifies this particular conversation;
+// a path mentioned in a message cannot select another conversation's files.
+func agyResultImage(ctx context.Context, db *local.Store, ref store.Ref, source string) ([]byte, error) {
+	u, err := url.Parse(source)
+	if err != nil || u.Host != "" || u.Scheme != "" && u.Scheme != "file" || !filepath.IsAbs(u.Path) {
+		return nil, turnresult.ErrNotFound
+	}
+	p, ok, err := db.ProgressOf(ctx, local.Key{Engine: ref.Engine, NativeID: ref.NativeID})
+	if err != nil || !ok || p.Excluded {
+		return nil, turnresult.ErrNotFound
+	}
+	logDir := filepath.Dir(p.Path)
+	brain := filepath.Dir(filepath.Dir(logDir))
+	base := filepath.Base(p.Path)
+	if (base != "transcript_full.jsonl" && base != "transcript.jsonl") || filepath.Base(brain) != ref.NativeID ||
+		logDir != filepath.Join(brain, ".system_generated", "logs") {
+		return nil, turnresult.ErrNotFound
+	}
+	rel, err := filepath.Rel(brain, u.Path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, turnresult.ErrNotFound
+	}
+	subdir := filepath.Dir(rel)
+	if subdir != ".user_uploaded" && subdir != filepath.Join(".system_generated", "logs", "media") {
+		return nil, turnresult.ErrNotFound
+	}
+	dir, err := os.OpenRoot(brain)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	for _, component := range strings.Split(subdir, string(filepath.Separator)) {
+		expected, err := dir.Lstat(component)
+		if err != nil || !expected.IsDir() {
+			return nil, turnresult.ErrNotFound
+		}
+		child, err := dir.OpenRoot(component)
+		if err != nil {
+			return nil, err
+		}
+		defer child.Close()
+		actual, err := child.Stat(".")
+		if err != nil || !os.SameFile(expected, actual) {
+			return nil, turnresult.ErrNotFound
+		}
+		dir = child
+	}
+	return readResultInRoot(dir, filepath.Base(rel), turnresult.MaxImage)
+}
+
 func readResultFile(root, path string, limit int64) ([]byte, error) {
 	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
+	return readResultInRoot(dir, path, limit)
+}
+
+func readResultInRoot(dir *os.Root, path string, limit int64) ([]byte, error) {
 	info, err := dir.Stat(path)
 	if err != nil {
 		return nil, err
@@ -91,7 +147,41 @@ func nativeImageIdentity(offset int64, index int, e engine.Event) string {
 	return fmt.Sprintf("n/%d/%d/%d/%s/%s", offset, index, e.Time.UnixNano(), e.NativeMessageID, turnresult.Digest([]byte(messageMatchText(e.MediaText()))))
 }
 
-func materializeImages(ctx context.Context, db *local.Store, key, cwd, identity string, e *engine.Event) ([]turnresult.Asset, error) {
+func conversationImage(ctx context.Context, db *local.Store, ref store.Ref, cwd, source string) ([]byte, error) {
+	data, err := resultImageSource(cwd, source)
+	if err != nil && ref.Engine == "agy" && ref.NativeID != "" {
+		return agyResultImage(ctx, db, ref, source)
+	}
+	return data, err
+}
+
+func agyMatchingImages(ctx context.Context, db *local.Store, ref store.Ref, cwd, workerText, nativeText string) bool {
+	_, worker := engine.MessageParts(workerText)
+	_, native := engine.MessageParts(nativeText)
+	if len(worker) == 0 || len(worker) != len(native) {
+		return false
+	}
+	for i, a := range worker {
+		b := native[i]
+		if a.Source == "" || b.Source == "" {
+			return false
+		}
+		if a.Source == b.Source {
+			continue
+		}
+		w, err := conversationImage(ctx, db, ref, cwd, a.Source)
+		if err != nil {
+			return false
+		}
+		n, err := conversationImage(ctx, db, ref, cwd, b.Source)
+		if err != nil || !bytes.Equal(w, n) {
+			return false
+		}
+	}
+	return true
+}
+
+func materializeImages(ctx context.Context, db *local.Store, ref store.Ref, key, cwd, identity string, e *engine.Event) ([]turnresult.Asset, error) {
 	parts, images := engine.MessageParts(e.MediaText())
 	if len(parts) == 0 {
 		return nil, nil
@@ -115,7 +205,7 @@ func materializeImages(ctx context.Context, db *local.Store, key, cwd, identity 
 		}
 		var data []byte
 		if image.Source != "" {
-			b, readErr := resultImageSource(cwd, image.Source)
+			b, readErr := conversationImage(ctx, db, ref, cwd, image.Source)
 			if readErr == nil {
 				if mime, mimeErr := turnresult.ImageType(b); mimeErr == nil {
 					asset.MIME, asset.Version, asset.Size, asset.Status = mime, turnresult.Digest(b), int64(len(b)), "ready"

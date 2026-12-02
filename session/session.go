@@ -120,6 +120,9 @@ type ActiveTurn struct {
 	// Send is what the CLI receives instead of Prompt, when the turn opens with an
 	// imported conversation. The transcript records only Prompt.
 	Send string `json:"send,omitempty"`
+	// SendImages are already present in the imported journal. Only the CLI needs
+	// them again, ahead of the attachments belonging to this turn.
+	SendImages []string `json:"send_images,omitempty"`
 	// Started is when the worker took the turn, for the result it leaves behind.
 	Started time.Time   `json:"started_at,omitzero"`
 	Proc    engine.Proc `json:"proc"`
@@ -173,8 +176,9 @@ type Session struct {
 	ImportedFrom string `json:"imported_from,omitempty"`
 	// ImportPrompt is the first queued task with the imported conversation rendered
 	// ahead of it. The first turn takes it as ActiveTurn.Send.
-	ImportPrompt string `json:"import_prompt,omitempty"`
-	Status       string `json:"status"`
+	ImportPrompt string   `json:"import_prompt,omitempty"`
+	ImportImages []string `json:"import_images,omitempty"`
+	Status       string   `json:"status"`
 	// Phase is PhaseStarting while a worker has not taken the first turn yet.
 	Phase string `json:"phase,omitempty"`
 	// IncompleteReason says why an incomplete turn stopped short: input_required,
@@ -224,6 +228,7 @@ func (s *Session) noteUsed(askedModel, askedEffort string, result engine.Result)
 // cancel puts the session in its final cancelled state, with nothing left to run.
 func (s *Session) cancel() {
 	s.Status, s.Error, s.Queue, s.ImportPrompt, s.Active, s.Phase = StatusCancelled, "", nil, "", nil, ""
+	s.ImportImages = nil
 }
 
 func droppedNotice(n int) string {

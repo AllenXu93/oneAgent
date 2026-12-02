@@ -20,6 +20,10 @@ import (
 	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
+// AgyCopyPrefix marks a transcript-copy boundary, followed by the stable
+// oneAgent MessageID of the selected assistant reply.
+const AgyCopyPrefix = store.AgyCopyPrefix
+
 // ConversationCursorBase distinguishes the unified cursor from older byte and
 // collected-row cursors. The resulting numbers also fit in JSON clients' exact
 // integer range.

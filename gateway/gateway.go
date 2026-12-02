@@ -251,6 +251,8 @@ func (g *Gateway) routes() {
 	g.mux.Handle("POST /v1/workspaces/merge", g.guard(true, g.mergeWorkspaces))
 	g.mux.Handle("POST /v1/workspaces/directories", g.guard(true, g.workspaceDirectories))
 	g.mux.Handle("POST /v1/sessions", g.guard(true, g.create))
+	g.mux.Handle("POST /v1/sessions/copy", g.guard(true, g.create))
+	g.mux.Handle("POST /v1/sessions/copy-history", g.guard(true, g.create))
 	g.mux.Handle("POST /v1/sessions/read", g.guard(true, g.markReads))
 	g.mux.Handle("POST /v1/sessions/{ref}/turns/{turn}/actions/{action}", g.guard(true, g.replyAction))
 	g.mux.Handle("GET /v1/sessions/{ref}/terminal", g.guard(true, g.openTerminal))

@@ -48,7 +48,7 @@ func (d *daemon) uploadResultImages(ctx context.Context, sink store.Sink, row st
 		if link, ok := links[[2]int64{e.Offset, int64(e.Index)}]; ok {
 			mediaEvent.TurnID = link.TurnID
 		}
-		images, err := materializeImages(ctx, d.db, key, row.CWD, nativeImageIdentity(e.Offset, e.Index, mediaEvent), &mediaEvent)
+		images, err := materializeImages(ctx, d.db, row.Ref, key, row.CWD, nativeImageIdentity(e.Offset, e.Index, mediaEvent), &mediaEvent)
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -70,9 +71,9 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 			}
 			turn := ActiveTurn{
 				N: s.Turns, ID: turnID, Kind: job.Kind, TurnSpec: job.TurnSpec,
-				Send: s.ImportPrompt, Started: time.Now().UTC(),
+				Send: s.ImportPrompt, SendImages: s.ImportImages, Started: time.Now().UTC(),
 			}
-			s.Queue, s.ImportPrompt = s.Queue[1:], ""
+			s.Queue, s.ImportPrompt, s.ImportImages = s.Queue[1:], "", nil
 			s.Active = &turn
 			s.TurnID = turn.ID
 			copied := turn
@@ -126,6 +127,10 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		req.CompactPrompt = active.CompactPrompt
 	case active.Send != "":
 		req.Prompt = active.Send
+		if len(active.SendImages) > 0 {
+			req.Images = slices.Concat(active.SendImages, req.Images)
+			req.RequireImageContent = true
+		}
 	}
 	// A fork's session has no native ID until its CLI reports the new one, so every
 	// turn until then branches from ForkedFrom, at the same message. A failed first turn

@@ -13,10 +13,15 @@ import (
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 
+type nativeEvidence struct {
+	queueClientID func(int64) string
+	sameAgyImages func(worker, native string) bool
+}
+
 // reconcileConversation links user messages by their shared client ID when
 // available. Older transcripts still use ordered matching inside a turn's time
 // window.
-func reconcileConversation(native, worker []observedEvent, latest session.Session, queueClientID func(int64) string) []local.ConversationEvent {
+func reconcileConversation(native, worker []observedEvent, latest session.Session, evidence *nativeEvidence) []local.ConversationEvent {
 	out := make([]local.ConversationEvent, 0, len(native)+len(worker))
 	used := make([]bool, len(native))
 	// covered marks the native rows of a turn the worker owns, by event kind.
@@ -94,7 +99,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 					if queued {
 						legacyID = clientID
 					}
-					candidates, matchedQueueID = nativePromptCandidates(native, candidates, worker[i:turnEnd], start, limit, seek, latest.Engine, legacyID, queueClientID)
+					candidates, matchedQueueID = nativePromptCandidates(native, candidates, worker[i:turnEnd], start, limit, seek, latest.Engine, legacyID, evidence)
 				}
 			} else if nativeTurnEnd < 0 {
 				// A matching answer cannot attribute an entire CLI turn by itself.
@@ -135,6 +140,9 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 					if e.UsageID == "" {
 						e.UsageID = native[j].event.UsageID
 					}
+				}
+				if latest.Engine == "agy" && e.Type == engine.TypeToolResult && hasMessageImages(native[j].event.Output) {
+					e.Output = nativePromptImages(e.Output, native[j].event.Output)
 				}
 				if e.TurnID != "" {
 					link = &store.CompletionLink{Offset: native[j].offset, Index: native[j].index, TurnID: e.TurnID, Turn: e.Turn}
@@ -206,9 +214,9 @@ func isCodexQueuedPrompt(turn []observedEvent) bool {
 
 // Older native prompts are linked by their ID or by one matching prompt and
 // matching output inside the turn window.
-func nativePromptCandidates(native []observedEvent, candidates []int, turn []observedEvent, start, limit time.Time, seek int, engineID, queuedID string, queueClientID func(int64) string) ([]int, bool) {
+func nativePromptCandidates(native []observedEvent, candidates []int, turn []observedEvent, start, limit time.Time, seek int, engineID, queuedID string, evidence *nativeEvidence) ([]int, bool) {
 	prompt := turn[0].event
-	if queuedID != "" && queueClientID != nil {
+	if queuedID != "" && evidence != nil && evidence.queueClientID != nil {
 		var matches []int
 		var unknown []int
 		for _, j := range candidates {
@@ -217,7 +225,7 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 			}
 			id := native[j].event.ClientMessageID
 			if id == "" {
-				id = queueClientID(native[j].offset)
+				id = evidence.queueClientID(native[j].offset)
 			}
 			switch id {
 			case queuedID:
@@ -266,11 +274,13 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 		// AGY can omit images from its history. Keep the worker's attachments
 		// when the text-only copy is corroborated by the turn output below.
 		agyTextCopy := engineID == "agy" && !nativeHasImages && messageMatchText(prompt.Text) == strings.TrimSpace(nativeText)
-		if !sameCodexImages && !agyTextCopy {
+		// Newer Agy rows save copies of the same images under new paths.
+		sameAgyImages := engineID == "agy" && nativeHasImages && evidence != nil && evidence.sameAgyImages != nil && evidence.sameAgyImages(prompt.Text, nativeText)
+		if !sameCodexImages && !agyTextCopy && !sameAgyImages {
 			return nil, false
 		}
 	}
-	evidence := map[string]bool{}
+	seen := map[string]bool{}
 	for _, entry := range turn[1:] {
 		// A steer sent while the turn runs is a worker-only user message; the
 		// CLI does not write it to its transcript as a new prompt. It must not
@@ -283,7 +293,7 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 		// the copy the worker recorded.
 		if entry.event.Type == engine.TypeAssistant || entry.event.Type == engine.TypeThinking || entry.event.CallID != "" {
 			if key := eventMatch(entry.event, engineID); key != "" {
-				evidence[key] = true
+				seen[key] = true
 			}
 		}
 	}
@@ -291,7 +301,7 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 		if entry.event.Type == engine.TypeUser {
 			break
 		}
-		if evidence[eventMatch(entry.event, engineID)] {
+		if seen[eventMatch(entry.event, engineID)] {
 			return []int{match}, false
 		}
 	}
@@ -351,7 +361,7 @@ func eventMatch(e engine.Event, engineID string) string {
 		// agy names a call neither in its live steps nor in its native history,
 		// so the tool's own output is what identifies the same call on both sides.
 		if engineID == "agy" {
-			if text := strings.TrimSpace(e.Output); text != "" {
+			if text := messageMatchText(e.Output); text != "" {
 				return e.Type + "/" + text
 			}
 		}

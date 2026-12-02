@@ -200,6 +200,9 @@ type Request struct {
 	// (excluding CWD) that the CLI should grant access to.
 	AdditionalDirs []string
 	Images         []string
+	// RequireImageContent keeps historical images tied to their numbered
+	// references. Substituting a list of file paths would lose their contents.
+	RequireImageContent bool
 	// NoTools and Fork fail before the CLI starts if the driver cannot honor them.
 	NoTools bool
 	Fork    bool // branch from Resume into a new native session
@@ -522,7 +525,7 @@ func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 		err = fmt.Errorf("%w: forking at a message needs Fork", ErrUnsupported)
 	case req.SystemPrompt != "" && !caps.SystemPrompt && !req.Degrade:
 		err = refuse("system prompts")
-	case len(req.Images) > 0 && !caps.Images && !req.Degrade:
+	case len(req.Images) > 0 && !caps.Images && (!req.Degrade || req.RequireImageContent):
 		err = refuse("images")
 	case req.Hold && (!caps.Compact || req.NoTools || req.Fork):
 		err = refuse("holding this turn open")

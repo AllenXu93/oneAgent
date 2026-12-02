@@ -91,7 +91,9 @@ type Block struct {
 	// a message ID, or a completed native turn reference for Codex.
 	// A message the host wrote itself has none.
 	NativeID string `json:"native_id,omitempty"`
-	Error    string `json:"error,omitempty"`
+	// MessageID locates the completed reply in the published transcript.
+	MessageID string `json:"message_id,omitempty"`
+	Error     string `json:"error,omitempty"`
 	// TokensBefore and TokensAfter are the context sizes a compaction reported,
 	// when the CLI names them; both are zero when it does not.
 	TokensBefore int64 `json:"tokens_before,omitempty"`

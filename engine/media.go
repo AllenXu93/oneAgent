@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +20,9 @@ const ImageOnlyPrompt = "请查看附带的图片。"
 // inlineImages builds the image content blocks accepted by ACP and Pi.
 func inlineImages(engineID string, paths []string) ([]map[string]string, error) {
 	types := map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+	if engineID == "agy" {
+		types[".bmp"] = "image/bmp"
+	}
 	var images []map[string]string
 	for _, path := range paths {
 		mime := types[strings.ToLower(filepath.Ext(path))]
@@ -99,8 +104,17 @@ func SaveImage(data []byte, mime string) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	path := filepath.Join(dir, hex.EncodeToString(sum[:])+ext)
-	if _, err = os.Stat(path); err == nil {
-		return path, nil
+	// Restore the authoritative bytes when an old cache entry was modified.
+	// A matching name and size alone do not guarantee the same picture.
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
+		if f, err := os.Open(path); err == nil {
+			hash := sha256.New()
+			n, err := io.Copy(hash, io.LimitReader(f, int64(len(data))+1))
+			_ = f.Close()
+			if err == nil && n == int64(len(data)) && bytes.Equal(hash.Sum(nil), sum[:]) {
+				return path, nil
+			}
+		}
 	}
 	// Rename a complete private file so concurrent readers never see half an image.
 	f, err := os.CreateTemp(dir, ".image-*")

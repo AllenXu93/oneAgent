@@ -275,3 +275,106 @@ func TestQueuedCodexImagePromptWithResizedNativeCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyNativeMediaStaysWithinTheSourceConversation(t *testing.T) {
+	f, db := newTestFleet(t, nil)
+	ctx := t.Context()
+	root := t.TempDir()
+	brain := filepath.Join(root, "brain", "native-media")
+	logs := filepath.Join(brain, ".system_generated", "logs")
+	uploaded := filepath.Join(brain, ".user_uploaded")
+	rendered := filepath.Join(logs, "media")
+	for _, dir := range []string{uploaded, rendered} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := []byte("\x89PNG\r\n\x1a\nprotected sample image")
+	upload := filepath.Join(uploaded, "user.png")
+	result := filepath.Join(rendered, "result.png")
+	other := filepath.Join(root, "other.png")
+	for _, path := range []string{upload, result, other} {
+		if err := os.WriteFile(path, image, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	escape := filepath.Join(rendered, "outside.png")
+	if err := os.Symlink(other, escape); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(logs, "transcript_full.jsonl")
+	key := local.Key{Engine: "agy", NativeID: "native-media"}
+	now := time.Now().UTC()
+	events := []store.Event{
+		{Offset: 1, Event: engine.Event{Time: now, Type: engine.TypeUser, Text: "look\n\n![u](<" + upload + ">)"}},
+		{Offset: 2, Event: engine.Event{Time: now.Add(time.Second), Type: engine.TypeToolResult, Output: "result\n\n![r](<file://" + result + ">)\n\n![other](<" + other + ">)\n\n![escape](<" + escape + ">)"}},
+	}
+	if err := db.Commit(ctx, key, local.Step{Path: path, Complete: true, Events: events, Meta: engine.SessionMeta{CWD: t.TempDir()}}); err != nil {
+		t.Fatal(err)
+	}
+	conversation := key.Engine + ":" + key.NativeID
+	got, err := f.conversations.Read(ctx, ConversationRead{ID: conversation, Raw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statuses []string
+	for _, e := range got.Events {
+		for _, part := range e.Parts {
+			if part.Type != "image" {
+				continue
+			}
+			statuses = append(statuses, part.Status)
+			if part.Status == "ready" {
+				_, _, data, err := db.ResultAsset(ctx, conversation, part.AttachmentID, true)
+				if err != nil || string(data) != string(image) {
+					t.Fatalf("image = %d bytes, %v", len(data), err)
+				}
+			}
+		}
+	}
+	if joined := strings.Join(statuses, ","); joined != "ready,ready,missing,missing" {
+		t.Fatalf("asset statuses = %s", joined)
+	}
+	cwd := t.TempDir()
+	original := filepath.Join(cwd, "original.png")
+	if err := os.WriteFile(original, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerText := engine.MessageWithImages("look", []string{original})
+	nativeText := events[0].Event.Text
+	ref := store.Ref{Engine: key.Engine, NativeID: key.NativeID}
+	proof := &nativeEvidence{sameAgyImages: func(worker, native string) bool { return agyMatchingImages(ctx, db, ref, cwd, worker, native) }}
+	at := time.Now().UTC()
+	live := []observedEvent{
+		{source: "wu", event: engine.Event{Type: engine.TypeUser, Text: workerText, Time: at, TurnID: "t"}},
+		{source: "wt", event: engine.Event{Type: engine.TypeToolResult, Output: "rendered", Time: at.Add(time.Second), TurnID: "t", CallID: "call"}},
+		{source: "wa", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(4 * time.Second), TurnID: "t"}},
+	}
+	observed := []observedEvent{
+		{source: "nu", event: engine.Event{Type: engine.TypeUser, Text: nativeText, Time: at.Add(time.Second)}},
+		{source: "nt", event: engine.Event{Type: engine.TypeToolResult, Output: "rendered\n\n![r](<file://" + result + ">)", Time: at.Add(2 * time.Second)}},
+		{source: "na", event: engine.Event{Type: engine.TypeAssistant, Text: "answer", Time: at.Add(3 * time.Second)}},
+	}
+	match := reconcileConversation(observed, live, session.Session{Engine: "agy", Status: session.StatusCompleted}, proof)
+	if len(match) != 3 || len(match[0].Sources) != 2 || len(match[1].Sources) != 2 || !strings.Contains(match[1].Event.Output, result) {
+		t.Fatalf("merged prompt/tool images: %+v", match)
+	}
+	if err := os.WriteFile(original, append([]byte("different image"), image...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if proof.sameAgyImages(workerText, nativeText) {
+		t.Fatal("different images accepted")
+	}
+	inner := filepath.Join(brain, "private.png")
+	if err := os.WriteFile(inner, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	insideLink := filepath.Join(rendered, "link.png")
+	if err := os.Symlink(inner, insideLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agyResultImage(ctx, db, ref, insideLink); err == nil {
+		t.Fatal("read a sibling of the media directory through a symlink")
+	}
+
+}

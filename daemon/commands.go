@@ -87,13 +87,37 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		}
 		// The command queue deduplicates requests before execution. The original
 		// request waits for the worker, and retries replay that command's outcome.
-		result, err = d.sessions.Run(ctx, session.RunParams{
+		params := session.RunParams{
 			Engine: command.Engine, CWD: command.CWD, Resume: command.Resume, Fork: command.Fork, ForkAt: command.ForkAt,
 			Force: command.Force, Name: command.Name, Workspace: command.Workspace,
 			CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
 			Turn:     session.TurnSpec{Prompt: imagePrompt(command.Prompt, command.Images), Images: command.Images},
-		})
+		}
+		if command.IsAgyCopy() {
+			if command.Version < command.RequiredVersion() {
+				err = errors.New("Agy 对话复制需要更新网关和源机器的 oneAgent")
+				break
+			}
+			row, lookupErr := d.db.GetSession(ctx, store.Ref{Engine: "agy", NativeID: command.Resume})
+			if lookupErr != nil || row.Archived || row.Owner != "" || d.cfg.Excluded(row.CWD) {
+				err = errors.New("找不到可复制的远端 Agy 会话")
+				break
+			}
+			params.Resume, params.Fork, params.ForkAt = "", false, ""
+			params, err = agyCopyParams(ctx, d.resultConversations(), "agy:"+command.Resume, command.ForkAt, params)
+			if err != nil {
+				break
+			}
+		}
+		var started session.Session
+		started, err = d.sessions.Run(ctx, params)
+		result = started
+		if command.IsAgyCopy() && err == nil {
+			// Active.Send holds the imported transcript. The caller only needs
+			// identities to display the new session, not the worker's prompt.
+			result = map[string]string{"id": started.ID, "native_id": started.NativeID, "engine": started.Engine, "turn_id": started.TurnID}
+		}
 	case "send_attachment", "send_message":
 		result, err = d.sendToNative(ctx, command)
 	case "send":

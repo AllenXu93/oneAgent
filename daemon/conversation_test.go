@@ -596,12 +596,12 @@ func TestCodexQueueLateDeliverySupersedesUnconfirmedError(t *testing.T) {
 		{source: "native-reply", event: engine.Event{Type: engine.TypeAssistant, Time: at.Add(80 * time.Second), Text: "answer"}},
 	}
 	got := reconcileConversation(native, worker, session.Session{Engine: "codex", Status: session.StatusFailed,
-		TurnID: "turn_queue", Updated: worker[2].event.Time}, func(offset int64) string {
+		TurnID: "turn_queue", Updated: worker[2].event.Time}, &nativeEvidence{queueClientID: func(offset int64) string {
 		if offset == 100 {
 			return "oneagent-turn_queue"
 		}
 		return ""
-	})
+	}})
 	var users, replies int
 	for _, row := range got {
 		switch row.Event.Type {
@@ -629,10 +629,10 @@ func TestCodexClientMessageIDsKeepIdenticalSendsSeparateAcrossOrder(t *testing.T
 		{source: "n2", offset: 8, event: engine.Event{Type: engine.TypeUser, ClientMessageID: second, Time: at.Add(10 * time.Second), Text: "repeat"}},
 		{source: "n1", offset: 16, event: engine.Event{Type: engine.TypeUser, ClientMessageID: first, Time: at.Add(20 * time.Second), Text: "repeat"}},
 	}
-	got := reconcileConversation(native, worker, session.Session{Engine: "codex"}, func(offset int64) string {
+	got := reconcileConversation(native, worker, session.Session{Engine: "codex"}, &nativeEvidence{queueClientID: func(offset int64) string {
 		t.Fatalf("persisted client IDs should not reopen the rollout at %d", offset)
 		return ""
-	})
+	}})
 	if len(got) != 2 || got[0].NativeLink == nil || got[0].NativeLink.Offset != 16 ||
 		got[1].NativeLink == nil || got[1].NativeLink.Offset != 8 || got[0].Event.MessageID == got[1].Event.MessageID {
 		t.Fatalf("expected two independent messages matched by ID, got %+v", got)

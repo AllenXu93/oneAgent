@@ -462,6 +462,9 @@ func (a *App) newChatView(c *ui.Context) {
 							case nc.forkKey == "":
 								ui.Text(c, "这条消息之前没有内容，发送后会开一个新对话。").
 									FontSize(10.5).TextColor(t.TextMuted)
+							case nc.Engine == "agy":
+								ui.Text(c, "新聊天将带上截至这条回复的对话、已保存的图片、思考记录和工具结果。").
+									FontSize(10.5).TextColor(t.TextMuted)
 							case a.forkAtMessages(nc.Engine):
 								ui.Text(c, "新对话保留到这条消息为止，原对话不受影响。").
 									FontSize(10.5).TextColor(t.TextMuted)

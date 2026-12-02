@@ -1,10 +1,13 @@
 package view
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -101,5 +104,47 @@ func TestCodexBranchButtonOpensComposerAndOnlyForksOnSend(t *testing.T) {
 				t.Fatalf("fork requests = %+v, new sessions = %d", fs.forks, len(fs.newReqs))
 			}
 		})
+	}
+}
+
+// The summary can truncate two different replies to the same preview. Clicking
+// the copy button must carry the exact reply's durable ID through the composer.
+func TestAgyCopyFromSummaryUsesSelectedReplyID(t *testing.T) {
+	fs := newFakeSource(t)
+	fs.engineCatalog = []source.EngineInfo{{ID: "agy", Name: "Agy", Installed: true}}
+	app := New(fs)
+	defer app.watching.Wait()
+	s := model.Session{Key: "c:agy:original", NativeID: "original", Engine: "agy", Title: "Agy 测试", CWD: "/repo"}
+	events := []engine.Event{
+		{TurnID: "t1", Type: engine.TypeAssistant, Text: strings.Repeat("长", 220) + "1", MessageID: "first"},
+		{TurnID: "t2", Type: engine.TypeAssistant, Text: strings.Repeat("长", 220) + "2", MessageID: "second"},
+	}
+	d := &model.Detail{Session: s}
+	for _, row := range turnview.Summarize(turnview.Build(events, "", "")) {
+		d.Turns = append(d.Turns, turnview.SummaryTurn(row))
+	}
+	if len(d.Turns) != 2 {
+		t.Fatal("expected two summary turns")
+	}
+	b := finalReply(d.Turns[0])
+	if b == nil || b.Text != finalReply(d.Turns[1]).Text {
+		t.Fatal("expected identical reply previews")
+	}
+	v := transcriptView{detail: d, turn: d.Turns[0], branches: forkPoints(d)}
+	app.selected, app.detail = s.Key, d
+	tt := ui.NewTester(func(c *ui.Context) { app.messageMeta(c, v, b, "", false, b.Text, "") }, 480, 80)
+	tt.Frame()
+	if err := tt.Click("复制到新 Agy 聊天"); err != nil {
+		t.Fatal(err)
+	}
+	app.watching.Wait()
+	nc := app.newChat
+	if nc == nil || nc.forkKey != s.Key || nc.forkAt != "agy-copy:first" || nc.Draft != "" || len(fs.forks) != 0 {
+		t.Fatalf("wrong copy boundary or premature send: %+v", nc)
+	}
+	b.MessageID = ""
+	v.branches = forkPoints(d)
+	if app.messageBranchable(v, b) {
+		t.Fatal("a preview without a durable message ID offered a branch")
 	}
 }

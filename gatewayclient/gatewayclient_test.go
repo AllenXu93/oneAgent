@@ -146,6 +146,13 @@ func TestDispatchMapsCommandsToRoutes(t *testing.T) {
 			},
 		},
 		{
+			name: "copy Agy reply", path: "/v1/sessions/copy-history",
+			command: store.Command{Kind: "run", Engine: "agy", Resume: "source", Fork: true, ForkAt: store.AgyCopyPrefix + "msg_selected", CWD: "/repo", Prompt: "follow-up"},
+			check: func(body map[string]any) bool {
+				return body["resume"] == "source" && body["fork"] == true && body["fork_at"] == store.AgyCopyPrefix+"msg_selected" && body["prompt"] == "follow-up"
+			},
+		},
+		{
 			name: "send", path: "/v1/sessions/gpu-1:claude:n1/messages",
 			command: store.Command{Kind: "send", ID: "m1", Engine: "claude", NativeID: "n1", Text: "hi", Queue: true},
 			check: func(body map[string]any) bool {
