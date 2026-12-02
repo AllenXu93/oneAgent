@@ -7,12 +7,18 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
 
 func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, paperKey string, part int, text string, streaming bool) string {
 	box := ui.Column(c).FillWidth().Selectable()
+	if a.theme != paperPalette {
+		box.CopyData(func(parts []ui.SelectedText) transfer.Data {
+			return transfer.TextData(selectionText(parts))
+		})
+	}
 	click := ui.Local(box, "quote-click", func() annotationSelection { return annotationSelection{} })
 	boxID := box.ID()
 	var page *paperPage
@@ -366,6 +372,10 @@ func composeMessage(quotes []draftQuote, text string) string {
 // selectedPlain joins the selected parts of a message, in the order they
 // were built.
 func selectedPlain(parts []ui.SelectedText) string {
+	return strings.TrimSpace(selectionText(parts))
+}
+
+func selectionText(parts []ui.SelectedText) string {
 	var b strings.Builder
 	for _, p := range parts {
 		runes := []rune(p.Text)
@@ -378,12 +388,24 @@ func selectedPlain(parts []ui.SelectedText) string {
 		if p.Start >= p.End {
 			continue
 		}
+		text := string(runes[p.Start:p.End])
+		// The Markdown renderer inserts an object and a word joiner for the icon.
+		text = strings.ReplaceAll(text, "\uFFFC\u2060", "")
+		if p.Start > 0 && runes[p.Start-1] == '\uFFFC' {
+			text = strings.TrimPrefix(text, "\u2060")
+		}
+		if p.End < len(runes) && runes[p.End] == '\u2060' {
+			text = strings.TrimSuffix(text, "\uFFFC")
+		}
+		if text == "" {
+			continue
+		}
 		if b.Len() > 0 {
 			b.WriteByte('\n')
 		}
-		b.WriteString(string(runes[p.Start:p.End]))
+		b.WriteString(text)
 	}
-	return strings.TrimSpace(b.String())
+	return b.String()
 }
 
 // formatQuote is text as a Markdown block quote, with a blank line after it

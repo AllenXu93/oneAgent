@@ -20,10 +20,8 @@ type themeColors struct {
 	// own shade, so a region is recognized by its fill before its edges are
 	// read. The fills stay near white: the planes separate by tint and by
 	// the space between them, not by weight.
-	canvas, sidebar, list, input ui.Color
-	// bubble is the sheet behind an agent message, a shade off the pane so
-	// the answer reads as a card without drawing a border around it.
-	bubble                                                           ui.Color
+	canvas, sidebar, list, input                                     ui.Color
+	bubble, chatLink, chatHeading                                    ui.Color
 	paperBack, paperShadow, deskTop, deskMiddle, deskBottom, fileInk ui.Color
 }
 
@@ -102,7 +100,7 @@ var enconvoLight = themeColors{
 	scrollbar: ui.RGBA(51, 51, 51, 0.16),
 	canvas:    ui.Hex("#FFFFFF"), sidebar: ui.Hex("#F6F7F8"),
 	list: ui.Hex("#F6F7F8"), input: ui.Hex("#FFFFFF"),
-	bubble: ui.Hex("#F5F6F9"),
+	bubble: ui.Hex("#EAF1FA"), chatLink: ui.Hex("#244E9D"), chatHeading: ui.Hex("#24605D"),
 }
 
 // enconvoDark is the same language at night: near-black panes, a step for
@@ -118,7 +116,7 @@ var enconvoDark = themeColors{
 	scrollbar: ui.RGBA(255, 255, 255, 0.16),
 	canvas:    ui.Hex("#1C1C1E"), sidebar: ui.Hex("#151517"),
 	list: ui.Hex("#151517"), input: ui.Hex("#232429"),
-	bubble: ui.Hex("#2E2E2E"),
+	bubble: ui.Hex("#253449"), chatLink: ui.Hex("#A8CCFF"), chatHeading: ui.Hex("#83C9C0"),
 }
 
 var paperLight = themeColors{

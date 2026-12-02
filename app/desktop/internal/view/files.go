@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
@@ -20,7 +21,23 @@ type sessionFile struct{ Path, Origin string }
 
 var fileExtension = regexp.MustCompile(`^\.[a-z][a-z0-9]{0,9}$`)
 
-var fileLine = regexp.MustCompile(`(?::[0-9]+(?::[0-9]+)?|#L[0-9]+(?:C[0-9]+)?)$`)
+var fileLine = regexp.MustCompile(`(?::([0-9]+)(?::[0-9]+)?|#L([0-9]+)(?:C[0-9]+)?)$`)
+
+func splitFileLine(path string) (string, int) {
+	match := fileLine.FindStringSubmatchIndex(path)
+	if match == nil {
+		return path, 0
+	}
+	start, end := match[2], match[3]
+	if start < 0 {
+		start, end = match[4], match[5]
+	}
+	line, err := strconv.Atoi(path[start:end])
+	if err != nil {
+		line = 0
+	}
+	return path[:match[0]], line
+}
 
 func localWorkingDir(path string) string {
 	if relative, ok := strings.CutPrefix(path, "~/"); ok {
@@ -34,42 +51,51 @@ func localWorkingDir(path string) string {
 // fileTarget accepts local paths and file/sandbox links. Callers must check
 // Session.Remote before accessing the disk, even when a same-named file exists.
 func fileTarget(dest, cwd string) (string, bool) {
+	path, _, ok := fileTargetAtLine(dest, cwd)
+	return path, ok
+}
+
+func fileTargetAtLine(dest, cwd string) (string, int, bool) {
 	dest = strings.TrimSpace(dest)
 	if dest == "" || strings.HasPrefix(dest, "#") {
-		return "", false
+		return "", 0, false
 	}
-	dest = fileLine.ReplaceAllString(dest, "")
+	dest, line := splitFileLine(dest)
 	u, err := url.Parse(dest)
 	if err != nil {
-		return "", false
+		return "", 0, false
 	}
 	switch u.Scheme {
 	case "":
 		if u.Host != "" {
-			return "", false
+			return "", 0, false
 		}
 	case "file":
 		if u.Host != "" && u.Host != "localhost" {
-			return "", false
+			return "", 0, false
 		}
 	case "sandbox":
 	default:
-		return "", false
+		return "", 0, false
 	}
-	path := localWorkingDir(fileLine.ReplaceAllString(u.Path, ""))
+	path, pathLine := splitFileLine(u.Path)
+	if line == 0 {
+		line = pathLine
+	}
+	path = localWorkingDir(path)
 	if strings.HasPrefix(path, "~/") {
-		return "", false
+		return "", 0, false
 	}
 	if path == "" {
-		return "", false
+		return "", 0, false
 	}
 	if !filepath.IsAbs(path) {
 		if cwd == "" {
-			return "", false
+			return "", 0, false
 		}
 		path = filepath.Join(cwd, path)
 	}
-	return filepath.Clean(path), true
+	return filepath.Clean(path), line, true
 }
 
 func sessionFiles(d *model.Detail) []sessionFile {
@@ -193,6 +219,22 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
 		OnLink: func(dest string) {
 			a.openMessageLink(options, s, dest)
 		},
+		LinkIcon: func(dest string, size float32) (markdown.InlineObject, bool) {
+			if a.theme == paperPalette || options.Theme == nil || !options.ShareSelection {
+				return markdown.InlineObject{}, false
+			}
+			if _, ok := fileTarget(dest, s.CWD); !ok {
+				return markdown.InlineObject{}, false
+			}
+			color := options.Theme.Link
+			return markdown.InlineObject{
+				Width: size + 3, Height: size * 0.8, Depth: size * 0.2,
+				Draw: func(p *ui.Painter, r ui.Rect) {
+					r.W = size
+					p.Icon(fileMark, r, color)
+				},
+			}, true
+		},
 		Block: func(c *ui.Context, doc *parser.Document, i int) bool {
 			return a.imageParagraph(c, s, doc, i)
 		},
@@ -223,8 +265,8 @@ func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest s
 		a.openTarget(dest)
 		return
 	}
-	if path, ok := fileTarget(dest, s.CWD); ok {
-		a.openSessionFile(s, path)
+	if path, line, ok := fileTargetAtLine(dest, s.CWD); ok {
+		a.openSessionFileAtLine(s, path, line)
 	}
 }
 func (a *App) openFile(path string) {
@@ -235,6 +277,10 @@ func (a *App) openFile(path string) {
 }
 
 func (a *App) openSessionFile(s model.Session, path string) {
+	a.openSessionFileAtLine(s, path, 0)
+}
+
+func (a *App) openSessionFileAtLine(s model.Session, path string, line int) {
 	if s.Remote {
 		a.sendErr = "文件位于远端机器 " + s.Machine + "，可复制路径后在该机器打开"
 		return
@@ -249,7 +295,7 @@ func (a *App) openSessionFile(s model.Session, path string) {
 	if p == nil || p.scope != a.fileScope() || p.origin.Key != origin || p.standalone {
 		p = a.showConversationFiles(s)
 	}
-	a.readPanelPath(p, path, false)
+	a.readPanelPathAtLine(p, path, false, line)
 }
 func (a *App) openTarget(target string) {
 	go func() {

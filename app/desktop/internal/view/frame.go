@@ -29,6 +29,14 @@ func (a *App) View(c *ui.Context) {
 		a.md.Theme.Link = paperLight.fileInk
 		a.md.Theme.LinkWeight = 650
 		a.md.Theme.Mark = ui.Hex("#FFDD9C")
+	} else {
+		colors := a.colors(c)
+		a.md.Theme.BlockSpacing = 1
+		a.md.Theme.Link = colors.chatLink
+		a.md.Theme.LinkWeight = 600
+		for i := range a.md.Theme.Headings {
+			a.md.Theme.Headings[i].Color = colors.chatHeading
+		}
 	}
 	if a.isReadingPaper() && c.Shortcut(0, ui.KeyEscape) {
 		a.readingSession = ""
