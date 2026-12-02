@@ -128,12 +128,14 @@ type Result struct {
 | 能力 | claude | codex | pi | agy |
 |---|---|---|---|---|
 | 运行中追加 | native：`--input-format stream-json`，stdin 走 FIFO | native：`turn/steer` | native：RPC `steer` | queued |
-| 分叉 | `--fork-session`；`--resume-session-at M` 可在某条消息处分叉 | 无 | `--fork` | 无 |
+| 分叉 | `--fork-session`；`--resume-session-at M` 可在某条消息处分叉 | CLI ≥ 0.170.0：`thread/fork`，`lastTurnId` 保留该轮及之前上下文 | `--fork` | 无 |
 | 系统提示词 | `--system-prompt` | 实现时核实 | `--system-prompt` | 无原生参数，写入 prompt 不算支持 |
 | 无工具 | 实现时核实 Senate 现有参数 | Senate 的 judge 机制 | `--no-tools` 系列 | `--agent` 机制 |
 | 下一轮换模型 | `--model` | `turn/start` 参数 | `--model`、`--thinking` | `--model`、`--effort` |
 
 Senate 的 `SteerCapability` 已用真实 CLI 验证过 Claude 的 stream-json 追加（2026-10-21）。
+
+Codex 的精确分叉点使用 `codex-turn:<原生 turn_id>`，不能把 oneAgent 托管轮次 ID 当成原生 ID。`thread/fork` 返回独立 thread ID 后才向新会话发送消息；失败时不回退为源会话的 `thread/resume`。桌面仅在已完成轮次的最终回复显示分支入口，因为原生接口的截止位置是整轮，无法精确截在同轮过程消息中间。稳定协议字段见 [Codex App Server](https://learn.chatgpt.com/docs/app-server#api-overview)，最低版本依据 0.170.0 的稳定 schema。
 
 ## 4. pi 驱动
 

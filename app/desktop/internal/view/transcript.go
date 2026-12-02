@@ -580,13 +580,46 @@ func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft
 			c.WriteClipboard(text)
 			a.receipt = "已复制"
 		})
-		s, branchAt := v.detail.Session, v.branches[b]
-		if !completionOnly(s) && branchable(s.Engine, b.Kind, branchAt) {
-			a.iconAction(c, branchMark, "从这里分支", func() {
-				a.openForkChat(s, branchAt, draft)
+		if a.messageBranchable(v, b) {
+			a.branchAction(c, func() {
+				a.openForkChat(v.detail.Session, v.branches[b], draft)
 			})
 		}
 	})
+}
+
+// Codex forks at a completed native turn, rather than at an arbitrary item
+// inside it. Only its final reply is an honest message boundary: forking a
+// commentary would also copy the work that happened after that commentary.
+func (a *App) messageBranchable(v transcriptView, b *model.Block) bool {
+	if v.detail == nil || b == nil || b.Streaming || completionOnly(v.detail.Session) {
+		return false
+	}
+	s := v.detail.Session
+	at, known := v.branches[b]
+	if s.Engine == "codex" {
+		_, native := engine.ParseCodexForkPoint(at)
+		return known && b.Kind == model.BlockAssistant && v.turn != nil &&
+			b == finalReply(v.turn) && !a.turnRunning(v.turn, v.detail) &&
+			v.turn.Status != "failed" && v.turn.Status != "incomplete" &&
+			native
+	}
+	return branchable(s.Engine, b.Kind, at)
+}
+
+func (a *App) branchAction(c *ui.Context, run func()) {
+	tm := c.Theme()
+	btn := ui.ButtonBase(c).Role(ui.RoleButton).Label("分支到新聊天").
+		Tooltip("分支到新聊天").Size(22, 20).Radius(4)
+	color := tm.TextMuted
+	if btn.Hovered() {
+		btn.Background(tm.SurfaceHover)
+		color = tm.Text
+	}
+	btn.Children(func() { ui.Icon(c, branchMark).Size(11, 11).TextColor(color) })
+	if btn.Clicked() {
+		run()
+	}
 }
 
 // branchable reports whether a message can start a branch. An agent reply

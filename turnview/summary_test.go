@@ -15,7 +15,7 @@ func TestSummarizeFoldsATurnWithoutItsBlocks(t *testing.T) {
 		{Type: engine.TypeThinking, StreamID: "th", Text: "look", Time: at.Add(time.Second), TurnID: "t1"},
 		{Type: engine.TypeToolUse, CallID: "c1", Tool: "shell", Summary: "go build", Time: at.Add(2 * time.Second), TurnID: "t1"},
 		{Type: engine.TypeToolResult, CallID: "c1", Output: "ok", Time: at.Add(3 * time.Second), TurnID: "t1"},
-		{Type: engine.TypeAssistant, StreamID: "a", Text: "it builds now", Time: at.Add(4 * time.Second), TurnID: "t1"},
+		{Type: engine.TypeAssistant, StreamID: "a", Text: "it builds now", NativeMessageID: "native-final", Time: at.Add(4 * time.Second), TurnID: "t1"},
 		{Type: engine.TypeNotice, Kind: engine.NoticeCompact, Text: "compacted", Time: at.Add(5 * time.Second), TurnID: "t1"},
 		{Type: engine.TypeUser, Text: "thanks", Time: at.Add(6 * time.Second), TurnID: "t2"},
 	}
@@ -27,6 +27,9 @@ func TestSummarizeFoldsATurnWithoutItsBlocks(t *testing.T) {
 	first := views[0]
 	if first.Key != "id:t1" || first.User != "fix the build" || first.Reply != "it builds now" {
 		t.Fatalf("first summary = %+v", first)
+	}
+	if got := SummaryTurn(first).Blocks[1].NativeID; got != "native-final" {
+		t.Fatalf("folded reply lost its fork point: %q", got)
 	}
 	if first.Tools != 1 || first.Thinking != 1 {
 		t.Fatalf("counts = tools %d thinking %d", first.Tools, first.Thinking)

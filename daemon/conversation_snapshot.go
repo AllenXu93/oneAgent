@@ -112,11 +112,13 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 	if !known && len(s.seen) >= 32 {
 		clear(s.seen)
 		clear(s.media)
+		clear(s.forkPoints)
 		clear(s.workers)
 		clear(s.proofs)
 		clear(s.reconciled)
 	}
 	var native, worker []observedEvent
+	forkPointsReady := true
 	if c.Ref.NativeID != "" {
 		events, tip, err := s.db.CollectedEvents(ctx, c.Ref)
 		if err != nil {
@@ -137,6 +139,7 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 			identities[i] = fmt.Sprintf("n/%d/%d/%x", e.Offset, e.Index, sha256.Sum256(payload))
 		}
 		s.recoverMedia(ctx, c.Ref, tip, events)
+		forkPointsReady = s.recoverForkPoints(ctx, c.Ref, tip, events)
 		for i, e := range events {
 			native = append(native, observedEvent{source: identities[i], event: e.Event, offset: e.Offset, index: e.Index})
 		}
@@ -182,7 +185,13 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		return c, t, err
 	}
 	s.proofs[c.ID] = reclaimProof{tip: nativePosition.Tip, matches: matchedWorkerEvents(events)}
-	s.seen[c.ID] = key
+	if forkPointsReady {
+		s.seen[c.ID] = key
+	} else {
+		// A temporarily unavailable native file must be retried even when
+		// collection and the worker logs have not changed since this read.
+		delete(s.seen, c.ID)
+	}
 	s.reconciled[c.ID] = time.Now()
 	// The durable accepted this view. Publish after the transaction, so a
 	// follower woken here reads at least this state. A reconcile that found

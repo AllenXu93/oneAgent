@@ -429,10 +429,10 @@ tailscale serve --bg https / http://127.0.0.1:8787
 | Engine | Tool / CLI | Protocol Mode | Streaming | Native Resume / Fork | Thinking Effort | Cost Tracking |
 |:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **`claude`** | Claude Code | Stream-JSON | ✅ Full | Resume + Turn Fork (`--fork-at`) | `minimal` ~ `max` | ✅ Exact per-event pricing |
-| **`codex`** | OpenAI Codex CLI | AppServer (FIFO) | ✅ Full | Resume + Context Copy (`--from`) | `low` ~ `xhigh` | ✅ Cache delta calculations |
+| **`codex`** | OpenAI Codex CLI | AppServer (FIFO) | ✅ Full | Resume + Turn Fork (CLI ≥ 0.170.0) + Context Copy (`--from`) | `low` ~ `xhigh` | ✅ Cache delta calculations |
 | **`agy`** | Google Antigravity | Transcript Watch | ✅ Full | Resume + Context Copy (`--from`) | Inherited | ✅ Sidecar SQLite auto-conversion |
 | **`pi`** | Pi CLI | RPC / Extension | ✅ Full | Resume + Native Fork | Includes `off` | ✅ Price catalog translation |
-| **`grok`** | xAI Grok CLI | ACP / Native Mode | ✅ Full | Resume + Model Switch | `off` ~ `max` | ✅ Price catalog translation |
+| **`grok`** | xAI Grok CLI | ACP / Native Mode | ✅ Full | Resume + Fork at End + Model Switch | `off` ~ `max` | ✅ Price catalog translation |
 
 ---
 

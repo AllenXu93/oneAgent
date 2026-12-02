@@ -280,6 +280,12 @@ func writeAll(w io.Writer, data []byte) error {
 
 func (r *rpcConn) call(ctx context.Context, method string, params, out any) error {
 	id := r.nextID.Add(1)
+	return r.callID(ctx, id, method, params, out)
+}
+
+// callID reserves a recognizable reply for operations recovered from stdout
+// after worker takeover. Ordinary calls use the monotonically allocated IDs.
+func (r *rpcConn) callID(ctx context.Context, id int64, method string, params, out any) error {
 	ch := make(chan rpcResponse, 1)
 	r.mu.Lock()
 	r.pending[id] = ch

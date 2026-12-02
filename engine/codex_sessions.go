@@ -379,6 +379,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			meta.Forked = true
 		}
 		if row.Type == "turn_context" {
+			meta.CodexTurnID = p.TurnID
 			if p.Model != "" {
 				meta.Model = p.Model
 			}
@@ -395,6 +396,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 				meta.CodexUserRow = CodexUserRow{TurnID: p.TurnID, ClientID: p.Item.ClientID, Completed: true}
 			}
 		case "task_started":
+			meta.CodexTurnID = p.TurnID
 			meta.CodexPrompt = nil
 			meta.CodexOpenTurnID = p.TurnID
 			meta.State = StateOpen
@@ -424,11 +426,15 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		switch {
 		case value == "":
 		case p.Role == "assistant":
+			event := Event{Type: TypeAssistant, Text: value}
+			if p.Phase == "final_answer" {
+				event.NativeMessageID = CodexForkPoint(meta.CodexTurnID)
+			}
 			// Legacy rollouts without a native start marker fall back to reply phase.
 			if meta.CodexOpenTurnID == "" && (p.Phase == "final_answer" || p.Phase == "") {
 				meta.State = StateDone
 			}
-			return []Event{{Type: TypeAssistant, Text: value}}, at
+			return []Event{event}, at
 		case p.Role == "user":
 			events := codexUserText(value)
 			if len(events) > 0 && events[0].Type == TypeUser {

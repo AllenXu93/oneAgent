@@ -315,7 +315,7 @@ var fakeBaseURL = regexp.MustCompile(`base_url="([^"]+)"`)
 func fakeCodex() {
 	args := os.Args[1:]
 	if slices.Contains(args, "--version") {
-		fmt.Println("codex-fake 1.0")
+		fmt.Println("codex-fake 1.0.0")
 		return
 	}
 	if slices.Contains(args, "debug") {
@@ -336,7 +336,11 @@ func fakeCodex() {
 		fakePrint(fmt.Sprintf(`{"method":%q,"params":{"threadId":%q,"turnId":"turn-1",%s}}`, method, thread, params))
 	}
 	message := func(text string) {
-		notify("item/completed", fmt.Sprintf(`"item":{"type":"agentMessage","text":%q}`, text))
+		phase := "final_answer"
+		if text == fakeProcess {
+			phase = "commentary"
+		}
+		notify("item/completed", fmt.Sprintf(`"item":{"type":"agentMessage","phase":%q,"text":%q}`, phase, text))
 	}
 	complete := func(turn string) {
 		fakePrint(fmt.Sprintf(`{"method":"turn/completed","params":{"threadId":%q,"turn":%s}}`, thread, turn))
@@ -364,6 +368,18 @@ func fakeCodex() {
 			reply(req.ID, fmt.Sprintf(`{"config":{"model":%q}}`, fakeModel))
 		case "thread/start":
 			thread = fakeNewID
+			reply(req.ID, fmt.Sprintf(`{"thread":{"id":%q},"model":%q}`, thread, fakeModel))
+		case "thread/fork":
+			thread = fakeForkID
+			switch fakeMode() {
+			case "fork-empty":
+				thread = ""
+			case "fork-source":
+				thread = req.Params.ThreadID
+			case "fork-reject":
+				fakePrint(fmt.Sprintf(`{"id":%s,"error":{"code":-32600,"message":"unsupported lastTurnId"}}`, req.ID))
+				continue
+			}
 			reply(req.ID, fmt.Sprintf(`{"thread":{"id":%q},"model":%q}`, thread, fakeModel))
 		case "thread/resume":
 			thread = req.Params.ThreadID
