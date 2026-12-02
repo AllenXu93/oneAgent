@@ -513,6 +513,23 @@ func TestCreateDispatchesARun(t *testing.T) {
 	}
 }
 
+// Only an explicit copy can use this route. A missing field must never turn
+// the request into a plain resume against the original conversation.
+func TestCopyRouteRejectsPlainResumeAndRequiresNewDaemon(t *testing.T) {
+	f := newFixture(t)
+	const path = "/v1/sessions/copy-history"
+	rec := f.request(t, http.MethodPost, path, controlToken,
+		`{"machine":"gpu-1","engine":"agy","cwd":"/repo","resume":"source","prompt":"next"}`)
+	if rec.Code != http.StatusBadRequest || len(f.commands) != 0 {
+		t.Fatalf("plain resume dispatched: %d %+v", rec.Code, f.commands)
+	}
+	rec = f.request(t, http.MethodPost, path, controlToken,
+		`{"machine":"gpu-1","engine":"agy","cwd":"/repo","resume":"source","fork":true,"fork_at":"agy-copy:msg_selected","prompt":"next"}`)
+	if rec.Code != http.StatusAccepted || len(f.commands) != 1 || f.commands[0].command.RequiredVersion() != 9 {
+		t.Fatalf("copy protocol: %d %+v", rec.Code, f.commands)
+	}
+}
+
 func TestHealthNeedsNoToken(t *testing.T) {
 	f := newFixture(t)
 	rec := f.request(t, http.MethodGet, "/healthz", "", "")

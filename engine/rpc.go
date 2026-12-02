@@ -157,7 +157,7 @@ func acpFallback(req Request, engineID string, reason error) (Request, error) {
 	if len(req.Images) == 0 {
 		return req, nil
 	}
-	if req.Degrade {
+	if req.Degrade && !req.RequireImageContent {
 		return degradeRequest(req, Capabilities{SystemPrompt: true}), nil
 	}
 	return req, fmt.Errorf("%w: %s needs ACP image support for this turn: %w", ErrUnsupported, engineID, reason)

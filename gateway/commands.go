@@ -63,6 +63,9 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 		Name: req.Name, Prompt: req.Prompt, Model: req.Model, Effort: req.Effort,
 		Images: req.Images,
 	}
+	if (r.URL.Path == "/v1/sessions/copy-history" || r.URL.Path == "/v1/sessions/copy") && (!command.IsAgyCopy() || command.Resume == "") {
+		return badRequest("copy requires an Agy source session and message checkpoint")
+	}
 	if err := g.checkAttachments(r, &command, req.AttachmentIDs, req.RequestID); err != nil {
 		return err
 	}

@@ -122,6 +122,10 @@ func (p RunParams) Validate() error {
 	req := p.Settings.request(engine.Request{
 		Resume: p.Resume, Fork: p.Fork, ForkAt: p.ForkAt, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
 	})
+	if p.Import != nil && p.Import.AgyBranch && len(p.Import.Images) > 0 {
+		req.Images = append(append([]string{}, p.Import.Images...), req.Images...)
+		req.RequireImageContent = true
+	}
 	if err = engine.Check(driver, req); err != nil {
 		return kindError{err, ErrInvalid}
 	}
@@ -215,7 +219,14 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	}
 	var opening []engine.Event
 	importedFrom, importPrompt := "", ""
-	if p.Import != nil {
+	var importImages []string
+	if p.Import != nil && p.Import.AgyBranch {
+		rendered, events, err := prepareAgyBranch(*p.Import, p.Turn.Prompt)
+		if err != nil {
+			return Session{}, err
+		}
+		opening, importedFrom, importPrompt, importImages = events, p.Import.From, rendered, p.Import.Images
+	} else if p.Import != nil {
 		rendered, events, notice := prepareImport(*p.Import, p.Turn.Prompt)
 		opening = events
 		if len(opening) > 0 {
@@ -272,7 +283,7 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Turn.Prompt), Engine: p.Engine,
 		CWD: dir, Workspace: workspaceName, Binary: binary, NativeID: nativeID,
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkAt: p.ForkAt,
-		ImportedFrom: importedFrom, ImportPrompt: importPrompt, Status: StatusInProgress, Phase: PhaseStarting,
+		ImportedFrom: importedFrom, ImportPrompt: importPrompt, ImportImages: importImages, Status: StatusInProgress, Phase: PhaseStarting,
 		SessionSettings: p.Settings,
 		EnvNames:        names,
 		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}},
@@ -329,7 +340,7 @@ func (m *Manager) launch(id string, opening []engine.Event) error {
 	}
 	if err != nil {
 		_, _ = update(m.root, id, func(s *Session) error {
-			s.Status, s.Error, s.Queue, s.ImportPrompt, s.Phase = StatusFailed, err.Error(), nil, "", ""
+			s.Status, s.Error, s.Queue, s.ImportPrompt, s.ImportImages, s.Phase = StatusFailed, err.Error(), nil, "", nil, ""
 			return nil
 		})
 	}

@@ -11,19 +11,20 @@ import (
 // A conversation shell renders every turn but the open one from these, so a
 // tool result joining its call cannot change the number of rows on screen.
 type TurnView struct {
-	Key           string      `json:"key"`
-	ID            string      `json:"id,omitempty"`
-	Index         int         `json:"index"`
-	Status        string      `json:"status"`
-	User          string      `json:"user,omitempty"`
-	Reply         string      `json:"reply,omitempty"`
-	ReplyNativeID string      `json:"reply_native_id,omitempty"`
-	Notices       []string    `json:"notices,omitempty"`
-	Tools         int         `json:"tools,omitempty"`
-	Thinking      int         `json:"thinking,omitempty"`
-	Started       time.Time   `json:"started_at,omitzero"`
-	Finished      time.Time   `json:"finished_at,omitzero"`
-	Cost          CostSummary `json:"cost"`
+	Key            string      `json:"key"`
+	ID             string      `json:"id,omitempty"`
+	Index          int         `json:"index"`
+	Status         string      `json:"status"`
+	User           string      `json:"user,omitempty"`
+	Reply          string      `json:"reply,omitempty"`
+	ReplyMessageID string      `json:"reply_message_id,omitempty"`
+	ReplyNativeID  string      `json:"reply_native_id,omitempty"`
+	Notices        []string    `json:"notices,omitempty"`
+	Tools          int         `json:"tools,omitempty"`
+	Thinking       int         `json:"thinking,omitempty"`
+	Started        time.Time   `json:"started_at,omitzero"`
+	Finished       time.Time   `json:"finished_at,omitzero"`
+	Cost           CostSummary `json:"cost"`
 }
 
 // SessionView is one session's folded turns and the state its row shows. The
@@ -50,7 +51,7 @@ func SummaryTurn(v TurnView) *Turn {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Time: v.Started})
 	}
 	if v.Reply != "" {
-		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Text: v.Reply, NativeID: v.ReplyNativeID, Time: v.Finished})
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Text: v.Reply, NativeID: v.ReplyNativeID, MessageID: v.ReplyMessageID, Time: v.Finished})
 	}
 	for _, notice := range v.Notices {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockNotice, Text: notice, Time: v.Finished})
@@ -88,13 +89,13 @@ func View(t *Turn) TurnView {
 				v.User = blockText(b)
 			}
 		case BlockAssistant:
-			v.ReplyNativeID = ""
+			v.ReplyNativeID, v.ReplyMessageID = "", ""
 			if text := blockText(b); strings.TrimSpace(text) != "" {
 				// The preview is the start of the final reply, so it stays
 				// still while the reply streams.
 				v.Reply = preview(text)
 				if !b.Streaming {
-					v.ReplyNativeID = b.NativeID
+					v.ReplyNativeID, v.ReplyMessageID = b.NativeID, b.MessageID
 				}
 			}
 		case BlockThinking:

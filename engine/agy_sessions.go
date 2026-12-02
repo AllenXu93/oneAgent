@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -21,7 +22,8 @@ type agySessions struct{ plainFiles }
 // something else, so the collector reads it again. Version 1 reads the
 // MODEL/GENERIC rows as the tool results they are; before it, every one was an
 // assistant reply. Version 2 removes agy's own timestamps from those results.
-const AgyToolOutputVersion = 2
+// Version 3 retains native media and error-only rows.
+const AgyToolOutputVersion = 3
 
 func (agySessions) WatchPlan() SessionWatchPlan {
 	return SessionWatchPlan{
@@ -400,6 +402,28 @@ func agyWorkspaces(root string, summaries map[string]agySummary) map[string]stri
 	return out
 }
 
+type agyMedia struct {
+	MIME string `json:"mime_type"`
+	URI  string `json:"uri"`
+}
+
+func agyWithMedia(text string, media []agyMedia) string {
+	if len(media) == 0 {
+		return text
+	}
+	for _, item := range media {
+		source := item.URI
+		if strings.HasPrefix(item.MIME, "image/") {
+			text += "\n\n" + imageMarkdown(source)
+		} else if source != "" {
+			// Keep the recorded reference as text. A link alone does not
+			// authorize reading or publishing an arbitrary document.
+			text += "\n\n附件 (" + item.MIME + "): " + source
+		}
+	}
+	return strings.TrimSpace(text)
+}
+
 func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
 	var row struct {
 		StepIndex    int             `json:"step_index"`
@@ -412,6 +436,8 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		OutputTokens int64           `json:"output_tokens"`
 		CacheRead    int64           `json:"cache_read_tokens"`
 		Content      json.RawMessage `json:"content"`
+		Error        string          `json:"error"`
+		Media        []agyMedia      `json:"media"`
 		Thinking     json.RawMessage `json:"thinking"`
 		Usage        *TokenUsage     `json:"usage"`
 		UsageID      string          `json:"usage_id"`
@@ -436,7 +462,7 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 	case "USER_EXPLICIT":
 		// A row that carries only agy's own metadata has no user turn, so it must not
 		// reopen a finished session.
-		if text := agyUserText(content); text != "" {
+		if text := agyUserText(content, row.Media...); text != "" {
 			meta.State = StateOpen
 			events = append(events, Event{Type: TypeUser, Text: text})
 		}
@@ -475,7 +501,7 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 			}
 			// A non-zero exit is the command's failure even though agy marks the
 			// call itself DONE, as its live step updates do.
-			output := agyToolOutput(content)
+			output := agyWithMedia(agyToolOutput(content), row.Media)
 			events = append(events, Event{
 				Type: TypeToolResult, Output: output,
 				IsError: row.Status == "ERROR" || row.Status == "INVALID" || agyCommandFailed(output),
@@ -517,6 +543,9 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 		if meta.State != StateFailed {
 			meta.State = StateOpen
 		}
+		if row.Type == "ERROR_MESSAGE" && row.Error != "" && !strings.Contains(content, row.Error) {
+			content = strings.TrimSpace(content + "\n" + row.Error)
+		}
 		if content != "" {
 			events = append(events, Event{Type: TypeNotice, Tool: row.Type, Text: content})
 		}
@@ -524,10 +553,39 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 	return events, at
 }
 
-// agy records the caller's prompt inside <USER_REQUEST> and appends context of its own
-// after it: <ADDITIONAL_METADATA> and <USER_SETTINGS_CHANGE> blocks. Only what is inside
-// the request is the user's words, and agy's own conversation preview keeps just that.
-func agyUserText(content string) string {
+// Agy saves the branch's historical images next to fresh attachments in the
+// native user row. The history header identifies those already in the branch.
+func agyHistoryImageCount(body string) int {
+	const open = "<oneagent-task-context>"
+	for rest := strings.TrimSpace(body); strings.HasPrefix(rest, open); {
+		block, next, ok := strings.Cut(rest[len(open):], "</oneagent-task-context>")
+		if !ok {
+			break
+		}
+		first, _, _ := strings.Cut(strings.TrimSpace(block), "\n")
+		if number, found := strings.CutPrefix(first, "oneagent-history-images: "); found {
+			count, err := strconv.Atoi(number)
+			if err == nil && count > 0 {
+				return count
+			}
+		}
+		rest = strings.TrimSpace(next)
+	}
+	return 0
+}
+
+func agyUserText(content string, media ...agyMedia) string {
+	body := agyUserBody(content)
+	if len(media) > 0 {
+		count := agyHistoryImageCount(body)
+		media = media[min(count, len(media)):]
+	}
+	return agyWithMedia(StripTaskContext(body), media)
+}
+
+// Agy wraps the request with session metadata that is separate from the user's words.
+
+func agyUserBody(content string) string {
 	text := strings.TrimSpace(content)
 	rest := text
 	for {
@@ -543,7 +601,7 @@ func agyUserText(content string) string {
 		if strings.TrimSpace(rest) == "" {
 			return ""
 		}
-		return StripTaskContext(content)
+		return content
 	}
 	rest = strings.TrimPrefix(rest, "<USER_REQUEST>")
 	// Context blocks after the request are agy's, even when they contain a closing tag
@@ -558,11 +616,11 @@ func agyUserText(content string) string {
 	}
 	// A prompt that mentions the closing tag itself stays whole, so cut at the last one.
 	if end := strings.LastIndex(body, "</USER_REQUEST>"); end >= 0 {
-		return StripTaskContext(strings.TrimSpace(body[:end]))
+		return strings.TrimSpace(body[:end])
 	}
 	// An unclosed request has no end to tell agy's context from the user's words, so
 	// keep the row as it was written.
-	return StripTaskContext(strings.TrimSpace(rest))
+	return strings.TrimSpace(rest)
 }
 
 // agyToolOutput is what a tool returned, without agy's framing: the Created

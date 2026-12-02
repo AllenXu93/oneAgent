@@ -151,18 +151,23 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		}
 		worker = append(worker, events...)
 	}
-	var queueClientID func(int64) string
-	if c.Ref.Engine == "codex" && len(worker) > 0 {
-		key := local.Key{Engine: c.Ref.Engine, NativeID: c.Ref.NativeID}
-		queueClientID = func(offset int64) string { return s.codexQueueClientID(ctx, key, offset) }
-	}
-	events := reconcileConversation(native, worker, latest, queueClientID)
 	cwd := latest.CWD
 	if cwd == "" && c.Ref.NativeID != "" {
 		if row, e := s.db.GetSession(ctx, c.Ref); e == nil {
 			cwd = row.CWD
 		}
 	}
+	var evidence nativeEvidence
+	if len(worker) > 0 {
+		switch c.Ref.Engine {
+		case "codex":
+			key := local.Key{Engine: c.Ref.Engine, NativeID: c.Ref.NativeID}
+			evidence.queueClientID = func(offset int64) string { return s.codexQueueClientID(ctx, key, offset) }
+		case "agy":
+			evidence.sameAgyImages = func(worker, native string) bool { return agyMatchingImages(ctx, s.db, c.Ref, cwd, worker, native) }
+		}
+	}
+	events := reconcileConversation(native, worker, latest, &evidence)
 	for i := range events {
 		entry := &events[i]
 		if len(entry.Sources) == 0 || entry.Event.MediaText() == "" {
@@ -176,7 +181,7 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 				source = nativeImageIdentity(offset, index, entry.Event)
 			}
 		}
-		if _, err = materializeImages(ctx, s.db, c.ID, cwd, source, &entry.Event); err != nil {
+		if _, err = materializeImages(ctx, s.db, c.Ref, c.ID, cwd, source, &entry.Event); err != nil {
 			return c, t, err
 		}
 	}

@@ -429,3 +429,46 @@ func agyPBVarint(value uint64) []byte {
 	}
 	return append(out, byte(value))
 }
+
+func TestAgyNativeMediaAndHistoryEcho(t *testing.T) {
+	const attachments = `[{"mime_type":"image/png","uri":"/src/upload 1.png"},{"mime_type":"image/jpeg","uri":"file:///src/logs/media/second.jpg"}]`
+	for _, tc := range []struct {
+		name, source, typ, body string
+		want, absent            []string
+	}{
+		{"user", "USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>look</USER_REQUEST><ADDITIONAL_METADATA>private</ADDITIONAL_METADATA>", []string{"look", "![图片](</src/upload 1.png>)", "![图片](<file:///src/logs/media/second.jpg>)"}, []string{"private"}},
+		{"tool", "MODEL", "GENERIC", "Created At: 2026-09-18T20:16:17+08:00\nresult", []string{"result", "/src/upload 1.png", "second.jpg"}, []string{"Created At"}},
+		{"new task in branch", "USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST><oneagent-task-context>runtime details</oneagent-task-context>\n<oneagent-task-context>\noneagent-history-images: 1\nprior history</oneagent-task-context>\nquestion</USER_REQUEST>", []string{"question", "second.jpg"}, []string{"upload 1", "runtime details", "prior history"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := json.Marshal(map[string]any{"source": tc.source, "type": tc.typ, "content": tc.body, "media": json.RawMessage(attachments)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, _ := (agySessions{}).ParseLine(row, &SessionMeta{})
+			if len(events) != 1 {
+				t.Fatalf("events = %+v", events)
+			}
+			text := events[0].MediaText()
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q in %q", want, text)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(text, absent) {
+					t.Errorf("unexpected %q in %q", absent, text)
+				}
+			}
+		})
+	}
+	row := `{"source":"SYSTEM","type":"ERROR_MESSAGE","error":"execution interrupted"}`
+	events, _ := (agySessions{}).ParseLine([]byte(row), &SessionMeta{})
+	if len(events) != 1 || events[0].Text != "execution interrupted" || events[0].Type != TypeNotice {
+		t.Fatalf("error row = %+v", events)
+	}
+	text := agyUserText("<USER_REQUEST>file</USER_REQUEST>", agyMedia{MIME: "application/pdf", URI: "file:///work/brief.pdf"})
+	if !strings.Contains(text, "file:///work/brief.pdf") || strings.Contains(text, "![") {
+		t.Fatalf("non-image reference = %q", text)
+	}
+}

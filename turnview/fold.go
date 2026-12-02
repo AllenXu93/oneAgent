@@ -98,7 +98,7 @@ func Apply(t *Turn, e engine.Event) bool {
 		if e.StreamID != "" {
 			if b := streamBlock(t, BlockAssistant, e.StreamID); b != nil {
 				b.Text, b.Streaming, b.Time, b.Parts = e.Text, false, e.Time, e.Parts
-				b.StreamID = e.StreamID
+				b.StreamID, b.MessageID = e.StreamID, e.MessageID
 				if e.NativeMessageID != "" {
 					b.NativeID = e.NativeMessageID
 				}
@@ -110,7 +110,7 @@ func Apply(t *Turn, e engine.Event) bool {
 		}
 		t.Blocks = append(t.Blocks, &Block{
 			Kind: BlockAssistant, Time: e.Time, Text: e.Text,
-			Parts: e.Parts, NativeID: e.NativeMessageID, StreamID: e.StreamID,
+			Parts: e.Parts, NativeID: e.NativeMessageID, MessageID: e.MessageID, StreamID: e.StreamID,
 		})
 		return true
 

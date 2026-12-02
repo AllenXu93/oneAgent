@@ -45,6 +45,29 @@ func TestNativeImageInputsSurviveTrim(t *testing.T) {
 	}
 }
 
+func TestSaveImageRestoresModifiedContentAddressedFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	data, err := base64.StdEncoding.DecodeString(testPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := SaveImage(data, "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Equal length also catches caches that only check size or the digest in the name.
+	if err := os.WriteFile(path, bytes.Repeat([]byte{0}, len(data)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveImage(data, "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(restored, data) {
+		t.Fatalf("cached image differs from the saved original: %v", err)
+	}
+}
+
 func TestClaudeAndPiImageInputs(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	source := `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + testPNG + `"}}`

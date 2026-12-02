@@ -581,7 +581,11 @@ func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft
 			a.receipt = "已复制"
 		})
 		if a.messageBranchable(v, b) {
-			a.branchAction(c, func() {
+			label := "分支到新聊天"
+			if v.detail.Session.Engine == "agy" {
+				label = "复制到新 Agy 聊天"
+			}
+			a.branchAction(c, label, func() {
 				a.openForkChat(v.detail.Session, v.branches[b], draft)
 			})
 		}
@@ -597,6 +601,9 @@ func (a *App) messageBranchable(v transcriptView, b *model.Block) bool {
 	}
 	s := v.detail.Session
 	at, known := v.branches[b]
+	if s.Engine == "agy" {
+		return known && b.Kind == model.BlockAssistant && b.MessageID != ""
+	}
 	if s.Engine == "codex" {
 		_, native := engine.ParseCodexForkPoint(at)
 		return known && b.Kind == model.BlockAssistant && v.turn != nil &&
@@ -607,10 +614,10 @@ func (a *App) messageBranchable(v transcriptView, b *model.Block) bool {
 	return branchable(s.Engine, b.Kind, at)
 }
 
-func (a *App) branchAction(c *ui.Context, run func()) {
+func (a *App) branchAction(c *ui.Context, label string, run func()) {
 	tm := c.Theme()
-	btn := ui.ButtonBase(c).Role(ui.RoleButton).Label("分支到新聊天").
-		Tooltip("分支到新聊天").Size(22, 20).Radius(4)
+	btn := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).
+		Tooltip(label).Size(22, 20).Radius(4)
 	color := tm.TextMuted
 	if btn.Hovered() {
 		btn.Background(tm.SurfaceHover)

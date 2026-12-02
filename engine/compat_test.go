@@ -228,3 +228,21 @@ func TestStderrTailKeepsLastLines(t *testing.T) {
 		t.Fatalf("buffer kept %d bytes", len(buffer.data))
 	}
 }
+
+func TestAgyRequiresImageContentForCopiedHistory(t *testing.T) {
+	d, _ := Lookup("agy")
+	h := newHarness(t, d, "acp-no-images")
+	req := h.request(false)
+	req.Images = []string{"/tmp/saved-image.png"}
+	req.RequireImageContent, req.Degrade = true, true
+	if _, err := d.Start(context.Background(), req, Sink{}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("fallback with copied image bytes required: %v", err)
+	}
+	if strings.Contains(h.logged(), req.Images[0]) {
+		t.Fatal("substituted the file path for unavailable image support")
+	}
+	req.NoTools = true
+	if err := Check(d, req); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("validated image history in text-only mode: %v", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -343,6 +344,12 @@ func forkPoints(d *model.Detail) map[*model.Block]string {
 	last := ""
 	for _, t := range d.Turns {
 		for _, b := range t.Blocks {
+			if d.Session.Engine == "agy" {
+				if b.Kind == model.BlockAssistant && !b.Streaming && b.MessageID != "" {
+					out[b] = daemonapi.AgyCopyPrefix + b.MessageID
+				}
+				continue
+			}
 			switch b.Kind {
 			case model.BlockUser:
 				out[b] = last

@@ -95,13 +95,19 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 	if err != nil {
 		return FleetSendResult{}, err
 	}
+	return f.remoteRunResult(ctx, client, machine, req.Engine, req.Dir, out)
+}
+
+// remoteRunResult locates the newly created row even when the worker returned
+// its receipt before the CLI assigned a native ID.
+func (f *Fleet) remoteRunResult(ctx context.Context, client fleetBackend, machine, engineName, cwd, out string) (FleetSendResult, error) {
 	var started session.Session
-	if err = json.Unmarshal([]byte(out), &started); err != nil {
+	if err := json.Unmarshal([]byte(out), &started); err != nil {
 		return FleetSendResult{}, fmt.Errorf("读取远端回执: %w", err)
 	}
 	key := ""
 	if started.NativeID != "" {
-		key = remoteKey(machine, firstNonEmpty(started.Engine, req.Engine), started.NativeID)
+		key = remoteKey(machine, firstNonEmpty(started.Engine, engineName), started.NativeID)
 	}
 	// Run answers once the worker starts, which may be before the CLI has
 	// reported a native ID and before the row is uploaded. Wait for the row so
@@ -116,7 +122,8 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 					continue
 				}
 				if row.NativeID != "" {
-					key = remoteKey(machine, firstNonEmpty(row.Engine, started.Engine, req.Engine), row.NativeID)
+					started.NativeID = row.NativeID
+					key = remoteKey(machine, firstNonEmpty(row.Engine, started.Engine, engineName), row.NativeID)
 				}
 				break
 			}
@@ -132,9 +139,9 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 	if key != "" {
 		f.mu.Lock()
 		f.routes[key] = fleetRoute{
-			kind: fleetRemote, engine: firstNonEmpty(started.Engine, req.Engine),
+			kind: fleetRemote, engine: firstNonEmpty(started.Engine, engineName),
 			native: started.NativeID, managed: started.ID, machine: machine,
-			cwd: strings.TrimSpace(req.Dir),
+			cwd: strings.TrimSpace(cwd),
 		}
 		f.mu.Unlock()
 	}
@@ -432,8 +439,8 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 	}
 }
 
-// Fork branches a session into a new managed one. at is the native message the
-// branch keeps up to, empty for the end of the conversation.
+// Fork branches a session into a new managed one. at identifies the selected
+// boundary: a driver-native point or a copy of the recorded Agy history.
 func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResult, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -443,17 +450,27 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 	}
-	if r.native == "" {
+	if r.native == "" && (r.engine != "agy" || r.kind == fleetRemote) {
 		return FleetSendResult{}, errors.New("这个 session 还没有原生会话，无法分支")
 	}
 	name := row.Title + " · 分支"
 	switch r.kind {
 	case fleetManaged, fleetLocal:
-		started, err := f.manager.Run(ctx, session.RunParams{
-			Engine: r.engine, CWD: r.cwd, Resume: r.native, Fork: true, ForkAt: at, Name: name,
+		params := session.RunParams{
+			Engine: r.engine, CWD: r.cwd, Name: name,
 			Settings: session.SessionSettings{Model: row.Model, Effort: row.Effort},
 			Turn:     session.TurnSpec{Prompt: prompt},
-		})
+		}
+		if r.engine == "agy" {
+			var err error
+			params, err = agyCopyParams(ctx, f.conversations, key, at, params)
+			if err != nil {
+				return FleetSendResult{}, err
+			}
+		} else {
+			params.Resume, params.Fork, params.ForkAt = r.native, true, at
+		}
+		started, err := f.manager.Run(ctx, params)
 		if err != nil {
 			return FleetSendResult{}, err
 		}
@@ -467,11 +484,19 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 		if r.cwd == "" {
 			return FleetSendResult{}, errors.New("这个远端 session 没有工作目录，无法分支")
 		}
-		if _, err := client.Dispatch(ctx, r.machine, store.Command{
+		out, err := client.Dispatch(ctx, r.machine, store.Command{
 			Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native,
 			Fork: true, ForkAt: at, Name: name, Prompt: prompt, Model: row.Model, Effort: row.Effort,
-		}); err != nil {
+		})
+		if err != nil {
 			return FleetSendResult{}, err
+		}
+		if r.engine == "agy" {
+			result, err := f.remoteRunResult(ctx, client, r.machine, r.engine, r.cwd, out)
+			if err == nil {
+				f.bus.PublishList()
+			}
+			return result, err
 		}
 		f.invalidateRemoteRefresh()
 		f.bus.PublishList()

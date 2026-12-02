@@ -261,7 +261,13 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 			"prompt": command.Prompt, "model": command.Model, "effort": command.Effort,
 			"images": command.Images, "attachment_ids": command.AttachmentIDs, "request_id": command.RequestKey,
 		}
-		return c.command(ctx, http.MethodPost, "/v1/sessions", body)
+		// Older gateways may drop fork fields while translating the HTTP
+		// request. An explicit route makes those gateways reject a copy.
+		path := "/v1/sessions"
+		if command.IsAgyCopy() {
+			path += "/copy-history"
+		}
+		return c.command(ctx, http.MethodPost, path, body)
 
 	case "send":
 		ref, err := refOf(machine, command)

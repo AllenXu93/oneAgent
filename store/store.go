@@ -590,7 +590,9 @@ const WorkspaceRulesKind = "workspace-rules"
 // Version 5 carries turn result queries, machine-bound attachment tickets and image data URIs.
 // Version 6 carries native send receipts, approvals and pull request operations.
 // Version 7 adds workspace handoffs and rule import.
-const CommandVersion = 7
+// Version 8 copied only Agy message text. Version 9 also transfers saved tool
+// records and attachments into the new session on the source machine.
+const CommandVersion = 9
 
 const (
 	CommandImagePrefix   = "data:image/"
@@ -602,6 +604,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.IsAgyCopy() {
+		return 9
+	}
 	if strings.HasPrefix(c.Kind, "handoff-") {
 		return 7
 	}
@@ -626,6 +631,14 @@ func (c Command) RequiredVersion() int {
 		return 2
 	}
 	return 1
+}
+
+const AgyCopyPrefix = "agy-copy:"
+
+// IsAgyCopy identifies a prefix copied by oneAgent, before Agy starts a fresh
+// native conversation. A regular resume must never handle this request.
+func (c Command) IsAgyCopy() bool {
+	return c.Kind == "run" && c.Engine == "agy" && c.Fork && strings.HasPrefix(c.ForkAt, AgyCopyPrefix)
 }
 
 // Command is what a daemon accepts from another machine. It deliberately has no binary
