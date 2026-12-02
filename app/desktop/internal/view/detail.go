@@ -100,6 +100,12 @@ func (a *App) header(c *ui.Context) {
 func (a *App) sessionActions(c *ui.Context) {
 	ui.Row(c).Padding(10, 28).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Spacer(c)
+		a.paperBookmarkButton(c)
+		if a.theme == paperPalette {
+			if ui.Button(c, "专注阅读").Padding(4, 9).FontSize(11.5).Clicked() {
+				a.readingSession = a.selected
+			}
+		}
 		if sessionID := sessionCopyID(a.detail.Session); sessionID != "" {
 			if ui.Button(c, "复制会话 ID").Padding(4, 9).FontSize(11.5).Tooltip(sessionID).Clicked() {
 				copyText(sessionID)
@@ -219,6 +225,9 @@ func (a *App) conversationSidePadding() float32 {
 	if a.filePane != nil || a.resultReviewOpen() {
 		return 12
 	}
+	if a.theme == paperPalette {
+		return 24
+	}
 	return 44
 }
 
@@ -234,8 +243,31 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 	}
 
 	transcript := ui.Column(c).Grow(1)
+	if a.theme == paperPalette {
+		colors := a.colors(c)
+		transcript.LinearGradient(ui.LinearGradient{Angle: 158, Stops: []ui.GradientStop{
+			{Color: colors.deskTop, At: 0}, {Color: colors.deskMiddle, At: 0.48}, {Color: colors.deskBottom, At: 1},
+		}})
+	}
 	transcript.Children(func() {
-		list := ui.List(c, &a.chat, count, row).Grow(1).Padding(22, a.conversationSidePadding()).Gap(26)
+		a.beginPaperList(c, count, key, feedKey)
+		list := ui.List(c, &a.chat, count, func(i int) {
+			a.paper.row = paperRow(key(i))
+			row(i)
+			if a.paper.jump != "" && a.paper.jump == a.selected && a.paper.marks.Places[a.selected].Row == a.paper.row {
+				// A folded preview may omit the marked paragraph.
+				if feedKey != "" && a.detail != nil && i < len(a.detail.Turns) {
+					turn := a.detail.Turns[i]
+					if turn.Summary && a.turnLoadError(a.detail, turn) == "" && a.conversationFeed != nil && a.conversationFeed.summaryMode {
+						turn.Open = true
+						a.loadSummaryTurn(feedKey, turn)
+						return
+					}
+				}
+				a.paper.jump = ""
+				c.Toast("已到书签所在轮次，原段落未显示")
+			}
+		}).Grow(1).Padding(22, a.conversationSidePadding()).Gap(26)
 		if count == 0 {
 			list.Children(func() {
 				ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
@@ -328,10 +360,11 @@ func forkPoints(d *model.Detail) map[*model.Block]string {
 }
 
 type transcriptView struct {
-	turn     *model.Turn
-	detail   *model.Detail
-	md       *markdown.Options
-	branches map[*model.Block]string
+	turn             *model.Turn
+	detail           *model.Detail
+	md               *markdown.Options
+	branches         map[*model.Block]string
+	paperPromptWidth bool
 }
 
 // runningGrace keeps a turn folded-open briefly after the session stops

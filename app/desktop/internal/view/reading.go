@@ -92,6 +92,15 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 		a.resetComposer(key)
 	}
 	a.completions.rendered = nil
+	if a.selected != key {
+		a.rememberPaperPlace()
+		a.paper.candidate = source.PaperPlace{}
+		a.paper.jump = ""
+		a.paper.panel = paperBookmarkPanel{}
+		if place := a.paper.marks.Places[key]; a.completions.target.Session == "" && place.Message != "" && (a.theme == paperPalette || place.Pinned) {
+			a.paper.jump = key
+		}
+	}
 	a.selected = key
 	a.setSelected(key)
 	a.refreshQueued(key)

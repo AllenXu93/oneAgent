@@ -871,20 +871,22 @@ func (a *App) reviewOverview(c *ui.Context) {
 	if main.Key == "" {
 		main = group.sessions[0]
 	}
-	ui.Row(c).Padding(8, 14).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "任务总览")
-		if ui.PrimaryButton(c, "＋ 新建关联会话").Padding(4, 10).FontSize(11.5).Clicked() {
-			if a.reviews.create != nil {
-				a.reviews.create = nil
-			} else {
-				a.openLinkedCreate(main, main.Engine, "")
+	if !a.isReadingPaper() {
+		ui.Row(c).Padding(8, 14).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "任务总览")
+			if ui.PrimaryButton(c, "＋ 新建关联会话").Padding(4, 10).FontSize(11.5).Clicked() {
+				if a.reviews.create != nil {
+					a.reviews.create = nil
+				} else {
+					a.openLinkedCreate(main, main.Engine, "")
+				}
 			}
-		}
-	})
-	if a.reviews.create != nil {
-		ui.Column(c).FillWidth().Padding(8, 14).Children(func() {
-			a.linkedCreateFormView(c)
 		})
+		if a.reviews.create != nil {
+			ui.Column(c).FillWidth().Padding(8, 14).Children(func() {
+				a.linkedCreateFormView(c)
+			})
+		}
 	}
 
 	type rowKey struct {
