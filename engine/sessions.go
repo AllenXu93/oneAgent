@@ -179,6 +179,9 @@ type SessionMeta struct {
 	AgyToolOutputVersion int `json:"agy_tool_output_version,omitempty"`
 	// CodexUserTextVersion records the rules used for the already parsed user entries.
 	CodexUserTextVersion int `json:"codex_user_text_version,omitempty"`
+	// CodexTurnID is the native turn in the current rollout, independent of a
+	// managed oneAgent turn ID. It survives incremental collection checkpoints.
+	CodexTurnID string `json:"codex_turn_id,omitempty"`
 	// CodexMetadataVersion records which session_meta relationships were parsed.
 	CodexMetadataVersion int    `json:"codex_metadata_version,omitempty"`
 	CWD                  string `json:"cwd,omitempty"`

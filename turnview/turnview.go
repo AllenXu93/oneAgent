@@ -80,9 +80,9 @@ type Block struct {
 	// can be appended without rebuilding the transcript.
 	StreamID  string `json:"-"`
 	SendState string `json:"send_state,omitempty"`
-	// NativeID is the CLI's own ID for the message this block came from, when
-	// it reports one. A branch starts at a native message; a message the host
-	// wrote itself has none.
+	// NativeID is the driver's native fork point for this block, when known:
+	// a message ID, or a completed native turn reference for Codex.
+	// A message the host wrote itself has none.
 	NativeID string `json:"native_id,omitempty"`
 	Error    string `json:"error,omitempty"`
 	// TokensBefore and TokensAfter are the context sizes a compaction reported,

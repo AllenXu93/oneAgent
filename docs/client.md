@@ -419,7 +419,7 @@ Open(key)
 - 不做本地重复消息乐观插入的「假成功」：先插入 pending，收到回执后替换；回执失败则移除并保留草稿。
 - 附件：`＋ 附件` 用 `mygo.Dialog.Open` 多选；拖进窗口走 `Window.OnFileDrop`，拖进输入区走 composer 的 `DroppedFiles()`；粘贴走 `TextArea.OnPaste`（`Clipboard.ReadFiles` 取文件，`Clipboard.ReadFormat(transfer.PNG)` 把截图写成临时 PNG）。图片扩展名进 `TurnSpec.Images`；其他文件把绝对路径作为「附件文件」列表写进 prompt，任何引擎都能读。发送失败时附件和草稿一起恢复。发送请求在途时输入框仍可继续打字。
 - 图片回显：CLI 会把图片输入记成正文加一段 `Local image files, to read with the Read tool:` 和 `- /abs/path` 列表。渲染用户消息时 `splitImageFiles` 剥掉这段元数据，用 `ui.DecodeImage` 解码后在气泡里显示缩略图（按 200×140 等比缩放，缓存于 `App.images`）；文件已不存在或解码失败时显示文件名 chip。复制该消息只复制用户实际输入的文字；空正文的纯图片消息只显示图片。
-- 消息操作：用户/助手消息下方固定显示时间、复制图标和分支图标（悬浮提示「复制」「分支到新对话」）。固定显示避免悬浮时插入一行造成消息跳动。复制走 `Context.WriteClipboard`；分支用该轮的用户输入调用 `Run{Fork:true, Resume:native}`（远端为 `Command{Kind:"run", Fork:true}`），原生分叉从会话末尾开始，原会话不变。
+- 消息操作：消息下方固定显示时间、评论、复制和可用的「分支到新聊天」图标。点击分支先打开输入框，发送后才创建独立会话，保留原来的目录、引擎、模型和思考强度，原会话不变。Codex 0.170.0 起使用原生 `thread/fork` 的 `lastTurnId`，只在已完成轮次的最终回复提供入口，复制该轮及之前的完整上下文，不带入后续轮次；过程消息、运行中的回复和无法确认原生轮次的旧记录不提供入口。历史记录打开详情时按源文件位置补齐轮次标识，无需全量重导。Claude 保留按原生消息分叉；Pi 和 Grok 从会话末尾分叉，并在输入框说明会保留整段对话。远端沿用 `Command{Kind:"run", Fork:true, ForkAt:...}`，由源机器执行。
 - 运行提示：轮次顶部状态行显示 spinner、「正在执行…」、当前工具和已用时间；结束后同一行变成「用时 …」。展开的步骤列表在左下角固定「收起」。
 
 ### 8.3 新会话

@@ -413,10 +413,10 @@ tailscale serve --bg https / http://127.0.0.1:8787
 | 引擎代号 | 对应 CLI / 工具 | 交互模式 | 实时流式 | 续聊 / 分叉 | 思考强度档位 (Effort) | 成本精算 |
 |:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **`claude`** | Claude Code | Stream-JSON | ✅ 支持 | 原生续聊 + 指定轮次分叉 (`--fork-at`) | `minimal` ~ `max` | ✅ 精确按事件计价 |
-| **`codex`** | OpenAI Codex CLI | AppServer (FIFO) | ✅ 支持 | 原生续聊 + 对话继承 (`--from`) | `low` ~ `xhigh` | ✅ 支持缓存差分计算 |
+| **`codex`** | OpenAI Codex CLI | AppServer (FIFO) | ✅ 支持 | 原生续聊 + 按轮次分叉（CLI ≥ 0.170.0）+ 对话继承 (`--from`) | `low` ~ `xhigh` | ✅ 支持缓存差分计算 |
 | **`agy`** | Google Antigravity | Transcript Watch | ✅ 支持 | 原生续聊 + 对话继承 (`--from`) | 自动继承 | ✅ 侧边栏 DB 自动转换 |
 | **`pi`** | Pi CLI | RPC / Extension | ✅ 支持 | 原生续聊 + 原生分叉 | 含 `off` 档位 | ✅ 价格表换算去重 |
-| **`grok`** | xAI Grok CLI | ACP / Native Mode | ✅ 支持 | 原生续聊 + 模型动态切换 | `off` ~ `max` | ✅ 价格表匹配计算 |
+| **`grok`** | xAI Grok CLI | ACP / Native Mode | ✅ 支持 | 原生续聊 + 末尾分叉 + 模型动态切换 | `off` ~ `max` | ✅ 价格表匹配计算 |
 
 ---
 

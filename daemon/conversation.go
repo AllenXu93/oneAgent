@@ -48,6 +48,7 @@ type Conversations struct {
 	seen          map[string]string
 	reconciled    map[string]time.Time
 	media         map[local.Key]mediaSnapshot
+	forkPoints    map[local.Key]forkPointSnapshot
 	refresh       func(context.Context)
 	workers       map[string]workerSnapshot
 	proofs        map[string]reclaimProof
@@ -83,7 +84,7 @@ func OpenConversations(ctx context.Context, opts Options) (*Conversations, error
 }
 
 func newConversations(m *session.Manager, db *local.Store) *Conversations {
-	return &Conversations{manager: m, db: db, seen: map[string]string{}, reconciled: map[string]time.Time{}, media: map[local.Key]mediaSnapshot{}, workers: map[string]workerSnapshot{}, proofs: map[string]reclaimProof{}, reclaimChecks: map[string]reclaimCheck{}}
+	return &Conversations{manager: m, db: db, seen: map[string]string{}, reconciled: map[string]time.Time{}, media: map[local.Key]mediaSnapshot{}, forkPoints: map[local.Key]forkPointSnapshot{}, workers: map[string]workerSnapshot{}, proofs: map[string]reclaimProof{}, reclaimChecks: map[string]reclaimCheck{}}
 }
 
 func (s *Conversations) Close() { s.db.Close() }

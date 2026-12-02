@@ -23,6 +23,9 @@ const (
 	adoptWait = 10 * time.Second
 	// finishGrace lets the server flush its thread after the turn completes.
 	finishGrace = time.Second
+	// A replacement worker can recognize the fork reply before the new ID
+	// has reached the session metadata.
+	codexForkRequestID = 1 << 32
 )
 
 func init() { Register(codexDriver{}) }
@@ -42,6 +45,8 @@ func (codexDriver) Capabilities() Capabilities {
 		SystemPrompt: true,
 		NoTools:      true,
 		Images:       true,
+		Fork:         true,
+		ForkAt:       true,
 		Efforts:      []string{"low", "medium", "high", "xhigh"},
 		ModelSwitch:  true,
 		Compact:      true,
@@ -176,22 +181,23 @@ type codexWindow struct {
 // codexTurn holds the state of one turn. Notifications can race ahead of the
 // turn/start response, so they wait in queued until turnID is known.
 type codexTurn struct {
-	sink     Sink
-	adopting bool
-	compact  bool       // the turn is a compaction, which thread/compact/start begins
-	held     *codexHeld // set when the turn is held open
-	mu       sync.Mutex
-	threadID string
-	turnID   string
-	ready    bool
-	queued   []codexNotification
-	status   string
-	failure  string
-	reply    string // the last agent message
-	model    string
-	started  chan struct{}
-	done     chan struct{}
-	doneOnce sync.Once
+	sink       Sink
+	adopting   bool
+	compact    bool       // the turn is a compaction, which thread/compact/start begins
+	held       *codexHeld // set when the turn is held open
+	mu         sync.Mutex
+	threadID   string
+	forkSource string
+	turnID     string
+	ready      bool
+	queued     []codexNotification
+	status     string
+	failure    string
+	reply      string // the last agent message
+	model      string
+	started    chan struct{}
+	done       chan struct{}
+	doneOnce   sync.Once
 	// deltas asks the app-server's delta notifications through; without it the host
 	// only sees each item whole.
 	deltas bool
@@ -260,6 +266,7 @@ func (t *codexTurn) handle(n codexNotification) {
 			ID               string          `json:"id"`
 			Type             string          `json:"type"`
 			Text             string          `json:"text"`
+			Phase            string          `json:"phase"`
 			Summary          []string        `json:"summary"`
 			Command          string          `json:"command"`
 			AggregatedOutput string          `json:"aggregatedOutput"`
@@ -320,7 +327,11 @@ func (t *codexTurn) handle(n codexNotification) {
 		case "agentMessage":
 			if strings.TrimSpace(p.Item.Text) != "" {
 				t.reply = p.Item.Text
-				t.emit(n, Event{Type: TypeAssistant, Text: p.Item.Text, StreamID: codexStream(p.Item.ID)})
+				event := Event{Type: TypeAssistant, Text: p.Item.Text, StreamID: codexStream(p.Item.ID)}
+				if p.Item.Phase == "final_answer" {
+					event.NativeMessageID = CodexForkPoint(t.turnID)
+				}
+				t.emit(n, event)
 			}
 		case "reasoning":
 			if len(p.Item.Summary) > 0 {
@@ -406,6 +417,16 @@ func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, 
 	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
+	if req.Fork {
+		if req.ForkAt != "" {
+			if _, ok := ParseCodexForkPoint(req.ForkAt); !ok {
+				return nil, errors.New("codex fork requires a codex-turn:<UUID> fork point")
+			}
+		}
+		if !versionAtLeast(cliVersion(req.Bin, req.Env), "0.170.0") {
+			return nil, errors.New("codex fork requires Codex CLI 0.170.0 or newer (could not verify a supported version)")
+		}
+	}
 	return startCodex(ctx, req, sink, nil, false)
 }
 
@@ -434,6 +455,9 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		held = newCodexHeld()
 	}
 	t := &codexTurn{held: held, sink: sink, adopting: req.Adopt != nil || compact, compact: compact, deltas: req.Deltas, threadID: req.Resume, started: make(chan struct{}), done: make(chan struct{})}
+	if req.Fork {
+		t.threadID, t.forkSource = "", req.Resume
+	}
 	args := []string{"app-server", "--listen", "stdio://"}
 	var models map[string]bool
 	cleanup := func() {}
@@ -459,6 +483,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		interactive = actions.request
 	}
 	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, req, sink, args, rpcHandlers{
+		reply:       t.adoptForkReply,
 		interactive: interactive,
 		notify: func(method string, params, raw json.RawMessage) {
 			switch method {
@@ -562,6 +587,9 @@ func (t *codexTurn) result(req Request, procErr error) Result {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	result := Result{Err: err, NativeID: t.threadID, Model: t.model, Effort: req.Effort}
+	if req.Fork && strings.EqualFold(strings.TrimSpace(result.NativeID), strings.TrimSpace(req.Resume)) {
+		result.NativeID = ""
+	}
 	if err == nil {
 		result.Output = t.reply
 	}
@@ -610,7 +638,29 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 	if model != "" {
 		params["model"] = model
 	}
-	if req.Resume == "" {
+	if req.Fork {
+		params["threadId"] = req.Resume
+		params["excludeTurns"] = true
+		if req.ForkAt != "" {
+			turnID, ok := ParseCodexForkPoint(req.ForkAt)
+			if !ok {
+				return errors.New("codex fork requires a codex-turn:<UUID> fork point")
+			}
+			params["lastTurnId"] = turnID
+		}
+		var forked codexForkResponse
+		if err := rpc.callID(ctx, codexForkRequestID, "thread/fork", params, &forked); err != nil {
+			return fmt.Errorf("codex app-server thread/fork (requires Codex CLI 0.170.0+): %w", err)
+		}
+		id, err := forked.newID(req.Resume)
+		if err != nil {
+			return err
+		}
+		t.mu.Lock()
+		t.threadID, t.model = id, forked.Model
+		t.mu.Unlock()
+		t.sink.NativeID(id)
+	} else if req.Resume == "" {
 		var started struct {
 			Model  string `json:"model"`
 			Thread struct {

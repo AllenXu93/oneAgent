@@ -82,9 +82,9 @@ type Event struct {
 	CallID string          `json:"call_id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
 	Output string          `json:"output,omitempty"`
-	// NativeMessageID is the CLI's own ID for the message this event came from, where it
-	// reports one (Claude's uuid). A fork can start at the message, so this is what names
-	// a point in the conversation.
+	// NativeMessageID is a driver-owned native fork point for this message:
+	// Claude's message uuid, or codex-turn:<UUID> on a Codex final reply.
+	// Hosts pass it back unchanged; it is not a oneAgent message or turn ID.
 	NativeMessageID string `json:"native_message_id,omitempty"`
 	// OutputBytes is the size of the tool's output before Trim cut it, IsError says the
 	// tool failed, and Summary is the tool call's one line. See Trim and Summary.

@@ -118,6 +118,12 @@ echo '{"event":"result","result":{"conversation_id":"conv-1","response":"hello",
 // re-enters here because the engine runs it as `<bin> app-server ...`. It logs each call
 // to the file named by FAKE_ARGS.
 func Codex() {
+	for _, arg := range os.Args[1:] {
+		if arg == "--version" {
+			fmt.Println("codex-fake 1.0.0")
+			return
+		}
+	}
 	var mu sync.Mutex
 	write := func(value map[string]any) {
 		data, _ := json.Marshal(value)
@@ -177,6 +183,9 @@ func Codex() {
 		case "initialize":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"userAgent": "fake"}})
 		case "thread/start":
+			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
+		case "thread/fork":
+			thread = "thr-fork"
 			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
 		case "thread/resume":
 			thread = req.Params.ThreadID

@@ -207,6 +207,8 @@ func probeCodexNoTools(ctx context.Context, req Request, model string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, codexProbeWait)
 	defer cancel()
+	// Start from a fresh request: a probe must never inherit Resume, Fork or
+	// ForkAt and touch the user's source conversation.
 	probe := Request{Bin: req.Bin, Env: req.Env, CWD: root, Model: model, NoTools: true, SystemPrompt: "Answer OK.", Prompt: "Answer OK."}
 	first, err := runCodexProbeTurn(ctx, probe, args)
 	if err != nil {

@@ -22,6 +22,7 @@ import (
 // fakeSource stands in for the session stores. It keeps the same shape as the
 // real source: a list, per-session events, and a send that appends a turn.
 type fakeSource struct {
+	engineCatalog  []source.EngineInfo
 	defaults       map[string]source.AgentDefaults
 	mu             sync.Mutex
 	rows           []model.Session
@@ -320,6 +321,9 @@ func (f *fakeSource) EnginesFor(_ context.Context, machine string) ([]source.Eng
 }
 
 func (f *fakeSource) Engines(context.Context) ([]source.EngineInfo, error) {
+	if f.engineCatalog != nil {
+		return f.engineCatalog, nil
+	}
 	return []source.EngineInfo{{
 		ID: "claude", Name: "Claude Code", Installed: true,
 		Models:       []string{"claude-opus-5.5", "claude-sonnet-5"},

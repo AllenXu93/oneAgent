@@ -289,6 +289,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		Timestamp string `json:"timestamp"`
 		Payload   struct {
 			ID             string          `json:"id"`
+			TurnID         string          `json:"turn_id"`
 			Type           string          `json:"type"`
 			CWD            string          `json:"cwd"`
 			ParentThreadID string          `json:"parent_thread_id"`
@@ -369,6 +370,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			meta.Forked = true
 		}
 		if row.Type == "turn_context" {
+			meta.CodexTurnID = p.TurnID
 			if p.Model != "" {
 				meta.Model = p.Model
 			}
@@ -381,6 +383,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		// Codex's own markers of a turn's end are surer than a lone assistant message.
 		switch p.Type {
 		case "task_started":
+			meta.CodexTurnID = p.TurnID
 			meta.State = StateOpen
 		case "task_complete", "turn_aborted":
 			meta.State = StateDone
@@ -402,11 +405,15 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 		switch {
 		case value == "":
 		case p.Role == "assistant":
+			event := Event{Type: TypeAssistant, Text: value}
+			if p.Phase == "final_answer" {
+				event.NativeMessageID = CodexForkPoint(meta.CodexTurnID)
+			}
 			// Older rollouts omit the phase on their final replies.
 			if p.Phase == "final_answer" || p.Phase == "" {
 				meta.State = StateDone
 			}
-			return []Event{{Type: TypeAssistant, Text: value}}, at
+			return []Event{event}, at
 		case p.Role == "user":
 			events := codexUserText(value)
 			if len(events) > 0 && events[0].Type == "user" {

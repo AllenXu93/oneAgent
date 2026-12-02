@@ -85,6 +85,11 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 				}
 				sources = append(sources, native[j].source)
 				e.MessageID = native[j].event.MessageID
+				// Older workers did not preserve Codex's native turn boundary.
+				// Enrich the matched reply without changing its managed turn ID.
+				if latest.Engine == "codex" && e.NativeMessageID == "" {
+					e.NativeMessageID = native[j].event.NativeMessageID
+				}
 				// A CLI may stream an assistant line with zeroed usage and write
 				// the real counts to its own transcript. The native copy is the
 				// same API call, so its usage fills the worker's event instead of
