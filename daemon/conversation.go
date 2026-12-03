@@ -233,6 +233,11 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	// desktop passes when it folds the same events locally.
 	model, effort := s.modelEffort(ctx, c)
 	turns := turnview.Build(engine.CanonicalizeWindow(t.Events), model, effort)
+	engineName := c.Ref.Engine
+	if engineName == "" && len(c.Managed) > 0 {
+		engineName = c.Managed[len(c.Managed)-1].Engine
+	}
+	turnview.AttachForkActions(engineName, turns, t.Status == store.StatusInProgress)
 	switch view {
 	case session.ViewSummary:
 		t.Turns = turnview.Summarize(turns)

@@ -582,8 +582,8 @@ func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft
 		})
 		if a.messageBranchable(v, b) {
 			label := "分支到新聊天"
-			if v.detail.Session.Engine == "agy" {
-				label = "复制到新 Agy 聊天"
+			if v.branches[b].Copy {
+				label = "复制到新 " + engineLabel(v.detail.Session.Engine) + " 聊天"
 			}
 			a.branchAction(c, label, func() {
 				a.openForkChat(v.detail.Session, v.branches[b], draft)
@@ -599,19 +599,8 @@ func (a *App) messageBranchable(v transcriptView, b *model.Block) bool {
 	if v.detail == nil || b == nil || b.Streaming || completionOnly(v.detail.Session) {
 		return false
 	}
-	s := v.detail.Session
-	at, known := v.branches[b]
-	if s.Engine == "agy" {
-		return known && b.Kind == model.BlockAssistant && b.MessageID != ""
-	}
-	if s.Engine == "codex" {
-		_, native := engine.ParseCodexForkPoint(at)
-		return known && b.Kind == model.BlockAssistant && v.turn != nil &&
-			b == finalReply(v.turn) && !a.turnRunning(v.turn, v.detail) &&
-			v.turn.Status != "failed" && v.turn.Status != "incomplete" &&
-			native
-	}
-	return branchable(s.Engine, b.Kind, at)
+	action, ok := v.branches[b]
+	return ok && (!action.CompletedOnly || v.turn != nil && !a.turnRunning(v.turn, v.detail))
 }
 
 func (a *App) branchAction(c *ui.Context, label string, run func()) {
@@ -627,22 +616,6 @@ func (a *App) branchAction(c *ui.Context, label string, run func()) {
 	if btn.Clicked() {
 		run()
 	}
-}
-
-// branchable reports whether a message can start a branch. An agent reply
-// needs a native message to keep, so only an engine that can fork at one
-// offers it. A prompt opens the branch window with its text to edit; an engine
-// that can only fork at the end still branches there.
-func branchable(engineID, kind, at string) bool {
-	driver, err := engine.Lookup(engineID)
-	if err != nil {
-		return false
-	}
-	caps := driver.Capabilities()
-	if kind == model.BlockAssistant {
-		return caps.ForkAt && at != ""
-	}
-	return caps.Fork
 }
 
 // iconAction is a small icon button whose name is its tooltip, so the

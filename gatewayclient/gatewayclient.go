@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnresult"
 )
@@ -248,18 +249,47 @@ func (c *Client) Machine(ctx context.Context, machine string) (store.MachineInfo
 	return out, nil
 }
 
+// DispatchSession decodes the session identity once at the transport boundary.
+func DispatchSession(ctx context.Context, client interface {
+	Dispatch(context.Context, string, store.Command) (string, error)
+}, machine string, command store.Command) (gatewayapi.SessionReceipt, error) {
+	var receipt gatewayapi.SessionReceipt
+	out, err := client.Dispatch(ctx, machine, command)
+	if err != nil {
+		return receipt, err
+	}
+	if err = json.Unmarshal([]byte(out), &receipt); err != nil {
+		// Legacy sends may acknowledge acceptance without a structured receipt.
+		// A caller using a request ID verifies the turn identity separately.
+		if command.Kind == "send" || (command.Kind == "run" && command.Resume != "") {
+			return gatewayapi.SessionReceipt{}, nil
+		}
+		return receipt, fmt.Errorf("读取远端回执: %w", err)
+	}
+	if command.Kind == "fork" && receipt.ID == "" {
+		return receipt, errors.New("分支回执缺少新会话标识")
+	}
+	return receipt, nil
+}
+
 // Dispatch sends a command to a machine through the gateway and returns the
 // daemon's result as JSON, the same output fleet.Dispatch returns.
 func (c *Client) Dispatch(ctx context.Context, machine string, command store.Command) (string, error) {
 	switch command.Kind {
-	case "run":
-		body := map[string]any{
-			"machine": machine, "engine": command.Engine, "cwd": command.CWD,
-			"workspace": command.Workspace, "create_workspace": command.CreateWorkspace,
-			"worktree": command.Worktree, "resume": command.Resume, "fork": command.Fork,
-			"fork_at": command.ForkAt, "force": command.Force, "name": command.Name,
-			"prompt": command.Prompt, "model": command.Model, "effort": command.Effort,
-			"images": command.Images, "attachment_ids": command.AttachmentIDs, "request_id": command.RequestKey,
+	case "run", "fork":
+		body := gatewayapi.RunRequest{
+			Machine: machine, Engine: command.Engine, CWD: command.CWD,
+			Workspace: command.Workspace, CreateWorkspace: command.CreateWorkspace,
+			Worktree: command.Worktree, Resume: command.Resume, Fork: command.Fork,
+			ForkAt: command.ForkAt, Force: command.Force, Name: command.Name,
+			Prompt: command.Prompt, Model: command.Model, Effort: command.Effort,
+			Images: command.Images, AttachmentIDs: command.AttachmentIDs, RequestID: command.RequestKey,
+		}
+		if command.Kind == "fork" {
+			if command.ForkTarget == nil || !command.ForkTarget.Valid() {
+				return "", errors.New("invalid fork target")
+			}
+			return c.command(ctx, http.MethodPost, "/v1/sessions/fork", gatewayapi.ForkRequest{RunRequest: body, Target: *command.ForkTarget})
 		}
 		// Older gateways may drop fork fields while translating the HTTP
 		// request. An explicit route makes those gateways reject a copy.
@@ -274,10 +304,10 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		if err != nil {
 			return "", err
 		}
-		body := map[string]any{
-			"text": command.Text, "images": command.Images, "model": command.Model,
-			"effort": command.Effort, "queue": command.Queue, "turn_id": command.TurnID,
-			"managed_id": command.ID, "attachment_ids": command.AttachmentIDs, "request_id": command.RequestKey,
+		body := gatewayapi.SendRequest{
+			Text: command.Text, Images: command.Images, Model: command.Model,
+			Effort: command.Effort, Queue: command.Queue, TurnID: command.TurnID,
+			ManagedID: command.ID, AttachmentIDs: command.AttachmentIDs, RequestID: command.RequestKey,
 		}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages", body)
 
@@ -324,9 +354,7 @@ func refOf(machine string, command store.Command) (store.Ref, error) {
 // command posts a command and unwraps the daemon's JSON result from the
 // gateway's envelope.
 func (c *Client) command(ctx context.Context, method, path string, body any) (string, error) {
-	var out struct {
-		Result json.RawMessage `json:"result"`
-	}
+	var out gatewayapi.CommandReply[json.RawMessage]
 	if err := c.do(ctx, method, path, body, &out); err != nil {
 		return "", err
 	}

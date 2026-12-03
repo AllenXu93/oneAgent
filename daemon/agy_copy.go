@@ -9,27 +9,19 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
-// agyCopyParams runs on the machine that owns the source. Read the whole
-// canonical conversation rather than the visible (possibly truncated) page.
-func agyCopyParams(ctx context.Context, conversations *Conversations, key, at string, base session.RunParams) (session.RunParams, error) {
-	id, ok := strings.CutPrefix(at, daemonapi.AgyCopyPrefix)
-	if base.Engine != "agy" || !ok || id == "" || base.Resume != "" || base.Fork || base.ForkAt != "" {
-		return session.RunParams{}, errors.New("Agy 分支需要有效的消息位置和独立的新会话")
-	}
-	t, err := conversations.Read(ctx, ConversationRead{ID: key, Raw: true})
+// copyHistoryParams freezes the selected canonical prefix on the source machine.
+func copyHistoryParams(ctx context.Context, conversations *Conversations, key, id string, base session.RunParams) (session.RunParams, error) {
+	_, t, err := conversations.snapshot(ctx, key, true)
 	if err != nil {
 		return session.RunParams{}, err
 	}
-	if t.HasEarlier {
-		return session.RunParams{}, errors.New("无法取得完整的历史前缀，未创建分支")
-	}
-	events, err := agyBranchPrefix(t.Events, id)
+	events, err := readBranchPrefix(ctx, conversations.db, t.Session, id)
 	if err != nil {
 		return session.RunParams{}, err
 	}
@@ -41,49 +33,53 @@ func agyCopyParams(ctx context.Context, conversations *Conversations, key, at st
 	return base, nil
 }
 
-func agyBranchPrefix(events []engine.Event, id string) ([]engine.Event, error) {
-	cut := -1
-	for i, e := range events {
-		if e.MessageID == id {
-			if cut >= 0 || engine.NormalizeType(e.Type) != engine.TypeAssistant {
-				return nil, errors.New("所选位置不能唯一定位助手回复，请刷新会话")
-			}
-			cut = i
+func readBranchPrefix(ctx context.Context, db *local.Store, key, id string) ([]engine.Event, error) {
+	var prefix branchPrefix
+	err := db.VisitPrefixThrough(ctx, key, id, func(e engine.Event) error {
+		if e.MessageID == id && engine.NormalizeType(e.Type) != engine.TypeAssistant {
+			return errors.New("所选消息不是助手回复")
+		}
+		return prefix.add(e)
+	})
+
+	if err != nil {
+		return nil, err
+	}
+	return prefix.events, nil
+}
+
+type branchPrefix struct {
+	events    []engine.Event
+	textBytes int
+}
+
+func (p *branchPrefix) add(e engine.Event) error {
+	e.Type = engine.NormalizeType(e.Type)
+	switch e.Type {
+	case engine.TypeUser, engine.TypeAssistant, engine.TypeThinking, engine.TypeToolUse, engine.TypeToolResult, engine.TypeError, engine.TypeNotice:
+	default:
+		return nil // usage accounting and in-flight deltas do not run again in the branch
+	}
+	if e.Type == engine.TypeUser {
+		e.Text = engine.StripTaskContext(e.Text)
+		e.Parts = userBranchParts(e.Parts)
+		if e.Text == "" && len(e.Parts) == 0 {
+			return nil
 		}
 	}
-	if cut == -1 {
-		return nil, errors.New("所选回复已变更或不存在，请刷新会话")
+	p.textBytes += len(e.Input)
+	if len(e.Parts) > 0 {
+		for _, part := range e.Parts {
+			p.textBytes += len(part.Text)
+		}
+	} else {
+		p.textBytes += len(e.Text) + len(e.Output)
 	}
-	var kept []engine.Event
-	var textBytes int
-	for _, e := range events[:cut+1] {
-		e.Type = engine.NormalizeType(e.Type)
-		switch e.Type {
-		case engine.TypeUser, engine.TypeAssistant, engine.TypeThinking, engine.TypeToolUse, engine.TypeToolResult, engine.TypeError, engine.TypeNotice:
-		default:
-			continue // usage accounting and in-flight deltas do not run again in the branch
-		}
-		if e.Type == engine.TypeUser {
-			e.Text = engine.StripTaskContext(e.Text)
-			e.Parts = userBranchParts(e.Parts)
-			if e.Text == "" && len(e.Parts) == 0 {
-				continue
-			}
-		}
-		textBytes += len(e.Input)
-		if len(e.Parts) > 0 {
-			for _, part := range e.Parts {
-				textBytes += len(part.Text)
-			}
-		} else {
-			textBytes += len(e.Text) + len(e.Output)
-		}
-		if textBytes > session.MaxText {
-			return nil, errors.New("分支的历史超过 1 MiB，无法完整复制")
-		}
-		kept = append(kept, e)
+	if p.textBytes > session.MaxText {
+		return errors.New("分支的历史超过 1 MiB，无法完整复制")
 	}
-	return kept, nil
+	p.events = append(p.events, e)
+	return nil
 }
 
 // Strip the same leading runtime context from ordered parts as from Text. An

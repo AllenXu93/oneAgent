@@ -42,7 +42,7 @@ func (g *Gateway) sendReceipt(w http.ResponseWriter, r *http.Request) error {
 
 // digest covers the public request before the gateway chooses an implementation
 // based on the destination's version or its current managed run.
-func (req sendRequest) digest(ref store.Ref) (string, error) {
+func sendDigest(req sendRequest, ref store.Ref) (string, error) {
 	req.RequestID, req.ManagedID = "", ""
 	if len(req.Images) == 0 {
 		req.Images = nil

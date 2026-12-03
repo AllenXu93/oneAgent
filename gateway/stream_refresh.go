@@ -246,6 +246,7 @@ func (w *streamWatch) turnMessage(status string, next int64) streamMessage {
 // one row. It reports false when nothing on the client's screen would change.
 func (w *streamWatch) foldMessage(status string, next int64, reset bool) (streamMessage, bool, error) {
 	turns := turnview.Build(engine.CanonicalizeWindow(w.raw), w.model, w.effort)
+	turnview.AttachForkActions(w.ref.Engine, turns, status == store.StatusInProgress)
 	msg := w.turnMessage(status, next)
 	statusChanged := status != w.status
 	if w.view == session.ViewSummary {

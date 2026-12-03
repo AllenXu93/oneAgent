@@ -292,3 +292,9 @@ type RemoteSettingsChange struct {
 	Token   string `json:"token"`
 	CA      string `json:"ca"`
 }
+
+type ForkRequest struct {
+	Key    string            `json:"key"`
+	Target engine.ForkTarget `json:"target"`
+	Prompt string            `json:"prompt"`
+}

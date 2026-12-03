@@ -192,6 +192,7 @@ sess, err := manager.Run(ctx, session.RunParams{
 - 第一轮在后台继续跑；要等结果用第 7 节的 `WaitTurn`。
 - `Engine` 或能力不匹配返回 `ErrInvalid`；CLI 不存在返回普通错误。
 - `Resume` 续用一个 CLI 原生 session；`Fork: true` 从它分叉（原会话不动，需要驱动支持）；`ForkAt` 指定从哪条消息分叉，取原生消息 ID 或 `N`/`turn:N`（隐含 `Fork`，需要 `Capabilities.ForkAt`）；`Force` 跳过“原生 session 最近 2 分钟被写过”的保护；`Import` 把另一段对话作为新会话的开场（跨引擎续聊）。
+- 面向会话界面的分支使用 `engine.ForkTarget`，支持末尾、指定消息之前或之后。源机器调用 `engine.PlanFork`；普通原生驱动沿用 `Capabilities.Fork/ForkAt`，需要自定义边界的驱动实现 `engine.ForkPlanner`。驱动返回原生位置或待复制的历史消息 ID，会话和附件仍由宿主管理。
 - `Workspace` / `CreateWorkspace` / `Worktree` 用于命名工作区和 git worktree。
 - `Validate()` 不碰本机文件，可以在真正 `Run` 之前先做参数校验。
 

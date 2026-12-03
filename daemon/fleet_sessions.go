@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -91,7 +92,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 	if err := f.uploadDesktopImages(ctx, machine, &command, req.RequestID); err != nil {
 		return FleetSendResult{}, err
 	}
-	out, err := client.Dispatch(ctx, machine, command)
+	out, err := gatewayclient.DispatchSession(ctx, client, machine, command)
 	if err != nil {
 		return FleetSendResult{}, err
 	}
@@ -100,11 +101,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 
 // remoteRunResult locates the newly created row even when the worker returned
 // its receipt before the CLI assigned a native ID.
-func (f *Fleet) remoteRunResult(ctx context.Context, client fleetBackend, machine, engineName, cwd, out string) (FleetSendResult, error) {
-	var started session.Session
-	if err := json.Unmarshal([]byte(out), &started); err != nil {
-		return FleetSendResult{}, fmt.Errorf("读取远端回执: %w", err)
-	}
+func (f *Fleet) remoteRunResult(ctx context.Context, client fleetBackend, machine, engineName, cwd string, started gatewayapi.SessionReceipt) (FleetSendResult, error) {
 	key := ""
 	if started.NativeID != "" {
 		key = remoteKey(machine, firstNonEmpty(started.Engine, engineName), started.NativeID)
@@ -247,7 +244,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 		if err := f.uploadDesktopImages(ctx, r.machine, &command, req.RequestID); err != nil {
 			return FleetSendResult{}, err
 		}
-		out, err := client.Dispatch(ctx, r.machine, command)
+		receipt, err := gatewayclient.DispatchSession(ctx, client, r.machine, command)
 		if err != nil {
 			if req.RequestID != "" && gatewayclient.SendOutcomeUnknown(err) {
 				err = fmt.Errorf("%w: %v", store.ErrSendUnknown, err)
@@ -256,22 +253,18 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 		}
 		mode, turnID := "started", ""
 		if command.Kind == "send" {
-			var receipt session.SendResult
-			if json.Unmarshal([]byte(out), &receipt) == nil {
-				if receipt.Mode != "" {
-					mode = receipt.Mode
-				}
-				turnID = receipt.TurnID
+			if receipt.Mode != "" {
+				mode = receipt.Mode
 			}
+			turnID = receipt.TurnID
 			if req.RequestID != "" && turnID == "" {
 				return FleetSendResult{}, store.ErrSendUnknown
 			}
 		} else {
-			var started session.Session
-			if json.Unmarshal([]byte(out), &started) == nil && started.ID != "" {
+			if receipt.ID != "" {
 				f.mu.Lock()
 				if saved, ok := f.routes[req.Key]; ok {
-					saved.managed = started.ID
+					saved.managed = receipt.ID
 					f.routes[req.Key] = saved
 				}
 				f.mu.Unlock()
@@ -442,6 +435,17 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 // Fork branches a session into a new managed one. at identifies the selected
 // boundary: a driver-native point or a copy of the recorded Agy history.
 func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResult, error) {
+	r, ok := f.route(key)
+	if !ok {
+		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
+	}
+	return f.ForkTarget(ctx, key, legacyForkTarget(r.engine, at), prompt)
+}
+
+func (f *Fleet) ForkTarget(ctx context.Context, key string, target engine.ForkTarget, prompt string) (FleetSendResult, error) {
+	if !target.Valid() {
+		return FleetSendResult{}, errors.New("无效的分支位置")
+	}
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return FleetSendResult{}, errors.New("分支需要一个起始消息")
@@ -449,9 +453,6 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 	r, row, ok := f.lookup(key)
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
-	}
-	if r.native == "" && (r.engine != "agy" || r.kind == fleetRemote) {
-		return FleetSendResult{}, errors.New("这个 session 还没有原生会话，无法分支")
 	}
 	name := row.Title + " · 分支"
 	switch r.kind {
@@ -461,16 +462,7 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 			Settings: session.SessionSettings{Model: row.Model, Effort: row.Effort},
 			Turn:     session.TurnSpec{Prompt: prompt},
 		}
-		if r.engine == "agy" {
-			var err error
-			params, err = agyCopyParams(ctx, f.conversations, key, at, params)
-			if err != nil {
-				return FleetSendResult{}, err
-			}
-		} else {
-			params.Resume, params.Fork, params.ForkAt = r.native, true, at
-		}
-		started, err := f.manager.Run(ctx, params)
+		started, err := forkSession(ctx, f.conversations, key, r.native, target, params)
 		if err != nil {
 			return FleetSendResult{}, err
 		}
@@ -484,23 +476,18 @@ func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResu
 		if r.cwd == "" {
 			return FleetSendResult{}, errors.New("这个远端 session 没有工作目录，无法分支")
 		}
-		out, err := client.Dispatch(ctx, r.machine, store.Command{
-			Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native,
-			Fork: true, ForkAt: at, Name: name, Prompt: prompt, Model: row.Model, Effort: row.Effort,
+		out, err := gatewayclient.DispatchSession(ctx, client, r.machine, store.Command{
+			Kind: "fork", Engine: r.engine, CWD: r.cwd, Resume: r.native,
+			ForkTarget: &target, Name: name, Prompt: prompt, Model: row.Model, Effort: row.Effort,
 		})
 		if err != nil {
 			return FleetSendResult{}, err
 		}
-		if r.engine == "agy" {
-			result, err := f.remoteRunResult(ctx, client, r.machine, r.engine, r.cwd, out)
-			if err == nil {
-				f.bus.PublishList()
-			}
-			return result, err
+		result, err := f.remoteRunResult(ctx, client, r.machine, r.engine, r.cwd, out)
+		if err == nil {
+			f.bus.PublishList()
 		}
-		f.invalidateRemoteRefresh()
-		f.bus.PublishList()
-		return FleetSendResult{Key: key, Mode: "started", Kind: "remote"}, nil
+		return result, err
 	}
 	return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 }

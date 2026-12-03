@@ -12,6 +12,16 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
+// RFC3339 offsets and optional fractions do not sort lexically. SQLite's date
+// functions round fractions to milliseconds, so convert whole seconds alone
+// and use the padded nine-digit fraction as their exact tie breaker.
+const eventTS = `coalesce(json_extract(event,'$.ts'),'0001-01-01T00:00:00Z')`
+const eventZone = `(case when substr(` + eventTS + `,-1)='Z' then 'Z' else substr(` + eventTS + `,-6) end)`
+const eventSecond = `strftime('%s',substr(` + eventTS + `,1,19)||` + eventZone + `) + 0`
+const eventNano = `substr(substr(` + eventTS + `,21,max(0,length(` + eventTS + `)-20-length(` + eventZone + `)))||'000000000',1,9)`
+const eventOrder = eventSecond + "," + eventNano + ",seq"
+const eventMessageID = `coalesce(json_extract(event,'$.message_id'),'')`
+
 const conversationSchema = `
 CREATE TABLE IF NOT EXISTS conversation_events (
 	seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -26,6 +36,8 @@ CREATE INDEX IF NOT EXISTS conversation_events_read ON conversation_events (conv
 -- A vanished payload is stored as an empty string; JSON functions reject it,
 -- so it stays out of the partial index.
 CREATE INDEX IF NOT EXISTS conversation_events_turn ON conversation_events (conversation, json_extract(event, '$.turn_id')) WHERE event <> '';
+CREATE INDEX IF NOT EXISTS conversation_events_message ON conversation_events(conversation,` + eventMessageID + `) WHERE event <> '';
+CREATE INDEX IF NOT EXISTS conversation_events_time ON conversation_events(conversation,` + eventOrder + `) WHERE event <> '';
 CREATE TABLE IF NOT EXISTS conversation_revisions (
 	conversation TEXT PRIMARY KEY,
 	revision INTEGER NOT NULL
@@ -376,7 +388,7 @@ func scanConversationEvent(rows *sql.Rows, id string) (CursorEvent, error) {
 		// key that does not depend on how a window was cut. The durable
 		// sequence supplies one, and it stays the same across pages and
 		// reparses because the row keeps its cursor.
-		item.Event.MessageID = store.MessageIdentity(fmt.Sprintf("seq/%s/%d", id, item.Cursor))
+		item.Event.MessageID = legacyConversationMessageID(id, item.Cursor)
 	}
 	return item, nil
 }

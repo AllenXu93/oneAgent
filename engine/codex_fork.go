@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -93,4 +94,25 @@ func codexTurnUUID(id string) bool {
 		}
 	}
 	return true
+}
+
+func (d codexDriver) PlanFork(target ForkTarget, lookup ForkLookup) (ForkPlan, error) {
+	switch target.Kind {
+	case ForkBefore:
+		return ForkPlan{}, fmt.Errorf("%w: Codex cannot fork before a prompt", ErrUnsupported)
+	case ForkAfter:
+		m, err := lookup()
+		if err != nil {
+			return ForkPlan{}, err
+		}
+		if m.Role != TypeAssistant || !m.Final || !m.Completed {
+			return ForkPlan{}, fmt.Errorf("%w: Codex requires a completed final reply", ErrUnsupported)
+		}
+		if _, ok := ParseCodexForkPoint(m.NativeID); !ok {
+			return ForkPlan{}, fmt.Errorf("%w: missing Codex turn checkpoint", ErrUnsupported)
+		}
+		return ForkPlan{NativeAt: m.NativeID, CompletedOnly: true}, nil
+	default:
+		return nativeFork(d.Capabilities(), target, lookup)
+	}
 }

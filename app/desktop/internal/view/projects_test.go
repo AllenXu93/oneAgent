@@ -8,6 +8,8 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 func nativeProjectRow() model.Session {
@@ -69,7 +71,7 @@ func TestNativeProjectNewChatUsesProjectDirectoryWhileForkKeepsWorktree(t *testi
 		t.Fatalf("new project chat should prepare explicit project directory, not an unrelated workspace: %+v", app.newChat)
 	}
 	app.selected, app.detail = s.Key, &model.Detail{Session: s}
-	app.openForkChat(app.detail.Session, "message-id", "try another design")
+	app.openForkChat(app.detail.Session, turnview.ForkAction{Target: engine.ForkTarget{Kind: engine.ForkNative, ID: "message-id"}}, "try another design")
 	if app.newChat == nil || app.newChat.Dir != "/worktrees/task" || app.newChat.forkKey != s.Key {
 		t.Fatalf("fork inherited project directory instead of source execution CWD: %+v", app.newChat)
 	}

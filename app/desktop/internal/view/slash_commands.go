@@ -7,6 +7,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -154,7 +155,7 @@ func (a *App) slashFork(args string) {
 		a.invalidate()
 		return
 	}
-	a.openForkChat(s, "", strings.TrimSpace(args))
+	a.openForkChat(s, turnview.ForkAction{Target: engine.ForkTarget{Kind: engine.ForkEnd}}, strings.TrimSpace(args))
 }
 
 // slashWatch opens the session picker. Following a session keeps its row in

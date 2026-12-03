@@ -530,6 +530,30 @@ func TestCopyRouteRejectsPlainResumeAndRequiresNewDaemon(t *testing.T) {
 	}
 }
 
+func TestExplicitForkRoutePreservesBoundary(t *testing.T) {
+	f := newFixture(t)
+	const base = `{"machine":"gpu-1","engine":"agy","cwd":"/repo","resume":"source","prompt":"next"`
+	for _, suffix := range []string{`}`, `,"target":{"kind":"end","id":"unexpected"}}`, `,"target":{"kind":"after"}}`, `,"fork":true,"target":{"kind":"after","id":"reply"}}`} {
+		r := f.request(t, http.MethodPost, "/v1/sessions/fork", controlToken, base+suffix)
+		if r.Code != http.StatusBadRequest || len(f.commands) != 0 {
+			t.Fatalf("dispatched invalid target: %s %d", suffix, r.Code)
+		}
+	}
+	const body = base + `,"target":{"kind":"after","id":"reply"}}`
+	r := f.request(t, http.MethodPost, "/v1/sessions", controlToken, body)
+	if r.Code != http.StatusBadRequest || len(f.commands) != 0 {
+		t.Fatal("ordinary run accepted fork target")
+	}
+	r = f.request(t, http.MethodPost, "/v1/sessions/fork", controlToken, body)
+	if r.Code != http.StatusAccepted || len(f.commands) != 1 {
+		t.Fatalf("explicit fork: %d %s", r.Code, r.Body)
+	}
+	cmd := f.commands[0].command
+	if cmd.Kind != "fork" || cmd.RequiredVersion() != 10 || cmd.ForkTarget.ID != "reply" {
+		t.Fatalf("bad fork: %+v", cmd)
+	}
+}
+
 func TestHealthNeedsNoToken(t *testing.T) {
 	f := newFixture(t)
 	rec := f.request(t, http.MethodGet, "/healthz", "", "")

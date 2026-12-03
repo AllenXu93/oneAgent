@@ -34,10 +34,9 @@ type Source interface {
 	// stay queued and run next; the session stays usable.
 	CancelTurn(ctx context.Context, key, turnID string) error
 	// Fork branches a session into a new managed one and starts it with prompt.
-	// at names the native message the branch keeps up to; empty keeps the whole
-	// conversation, which is all an engine without per-message forks can do.
+	// The source resolves the selected boundary against its canonical transcript.
 	// The source session is left untouched.
-	Fork(ctx context.Context, key, at, prompt string) (SendResult, error)
+	Fork(ctx context.Context, key string, at engine.ForkTarget, prompt string) (SendResult, error)
 	// Attach opens a terminal window running the session's own CLI attached to
 	// its native session, so the user can take over the conversation there.
 	Attach(ctx context.Context, key string) error
@@ -267,7 +266,7 @@ func (f failed) Steer(context.Context, string, string) (SendResult, error) {
 }
 func (f failed) RemoveQueued(context.Context, string, string) error { return f.err }
 func (f failed) CancelTurn(context.Context, string, string) error   { return f.err }
-func (f failed) Fork(context.Context, string, string, string) (SendResult, error) {
+func (f failed) Fork(context.Context, string, engine.ForkTarget, string) (SendResult, error) {
 	return SendResult{}, f.err
 }
 func (f failed) Attach(context.Context, string) error { return f.err }
