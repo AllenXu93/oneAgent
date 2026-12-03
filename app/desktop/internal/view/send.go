@@ -311,6 +311,15 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 			if a.imageSendIDs[key].id == req.RequestID {
 				delete(a.imageSendIDs, key)
 			}
+			// A send that never starts because another writer holds the session
+			// can put its message back in the composer. Remember which turns
+			// came from this window so another client's send is left alone.
+			if result.TurnID != "" {
+				if a.sentTurns == nil {
+					a.sentTurns = map[string]bool{}
+				}
+				a.sentTurns[unsentTurn(result.Key, "id:"+result.TurnID)] = true
+			}
 			a.receipt = receiptLabel(result.Mode)
 			queued := pendingSend{
 				Key: result.Key, TurnID: result.TurnID,

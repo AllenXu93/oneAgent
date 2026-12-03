@@ -78,3 +78,41 @@ func TestFindAcceptsEitherTurnName(t *testing.T) {
 		t.Fatalf("Find(other) = %+v", got)
 	}
 }
+
+// A driver reports a writer conflict with the kind, not a phrase the host has to
+// know. The block and the turn carry it through to the view.
+func TestWriterBusyKindMarksIncompleteWithoutMatchingText(t *testing.T) {
+	at := time.Now().UTC()
+	events := []engine.Event{
+		{Type: engine.TypeUser, Text: "hello", Time: at, TurnID: "t1"},
+		{Type: engine.TypeError, Text: "the remote agent refused this turn", ErrorKind: engine.ErrorKindBusy, Time: at.Add(time.Second), TurnID: "t1"},
+	}
+	turns := Build(events, "", "")
+	if len(turns) != 1 {
+		t.Fatalf("built %d turns, want 1", len(turns))
+	}
+	if turns[0].Status != "incomplete" {
+		t.Fatalf("status = %q, want incomplete", turns[0].Status)
+	}
+	last := turns[0].Blocks[len(turns[0].Blocks)-1]
+	if last.Kind != BlockError || last.ErrorKind != engine.ErrorKindBusy {
+		t.Fatalf("block = %+v, want an error block carrying ErrorKindBusy", last)
+	}
+}
+
+// Older transcripts have no kind, so the shared phrase matcher still has to work.
+func TestWriterBusyTextStillMarksIncomplete(t *testing.T) {
+	at := time.Now().UTC()
+	events := []engine.Event{
+		{Type: engine.TypeUser, Text: "hello", Time: at, TurnID: "t1"},
+		{Type: engine.TypeError, Text: "Session is already in use", Time: at.Add(time.Second), TurnID: "t1"},
+	}
+	turns := Build(events, "", "")
+	if turns[0].Status != "incomplete" {
+		t.Fatalf("status = %q, want incomplete", turns[0].Status)
+	}
+	last := turns[0].Blocks[len(turns[0].Blocks)-1]
+	if last.ErrorKind != engine.ErrorKindBusy {
+		t.Fatalf("ErrorKind = %q, want busy", last.ErrorKind)
+	}
+}

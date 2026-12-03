@@ -83,7 +83,7 @@
 | `function_call_output` | `tool_result` | `call_id`、`output`、`output_bytes`、`is_error` |
 | `input_request` | `input_request`（新增） | `request_id`、`kind`、`prompt`、`options`、`expires_at` |
 | — | `notice`（扩展） | `text` |
-| — | `error`（扩展） | `text`（失败的轮次） |
+| — | `error`（扩展） | `text`（失败的轮次）、`error_kind`（`busy` 等可动作分类，见 `engine.ErrorKindOf`） |
 | — | `usage`（扩展） | `usage`（一次模型调用的 token 计数） |
 
 `usage` 字段（`type=usage` 事件的负载，或挂在 `assistant` 事件上）：`model`（本次调用的模型，可与 session 的不同）、`input`（未命中缓存的输入）、`output`、`cache_read`、`cache_write`（其他 CLI 叫 cache creation），单位 token，缺省 0。Claude 的 assistant 消息自带计数，挂在该消息的第一个事件上；Codex 的计数在 `token_count` 行里，单独成事件。没有计数的引擎（agy 的 transcript）不产生 `usage`。

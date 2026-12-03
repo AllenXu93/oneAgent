@@ -160,6 +160,14 @@ type App struct {
 	// so a send never looks lost while another process resumes or a remote
 	// machine catches up.
 	echo map[string]echoMessage
+	// sentTurns names the turns this window sent. Only those can be pulled back
+	// into the composer when another writer refuses to let them start; a turn
+	// another client started is left alone.
+	sentTurns map[string]bool
+	// unsentTurns holds the turns whose message went back to the composer. They
+	// stay in the transcript for other clients but are left out of the
+	// conversation here.
+	unsentTurns map[string]bool
 	// steering and pendingBusy name the queued turn an action is working on,
 	// so only that row shows 处理中….
 	steering    string
@@ -255,6 +263,8 @@ func newApp(src source.Source) *App {
 		inflight:         map[string]bool{},
 		stopping:         map[string]bool{},
 		echo:             map[string]echoMessage{},
+		sentTurns:        map[string]bool{},
+		unsentTurns:      map[string]bool{},
 		images:           map[string]ui.ImageSource{},
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},

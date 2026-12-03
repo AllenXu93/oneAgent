@@ -106,13 +106,15 @@ type Request struct {
 }
 
 type Result struct {
-    Err      error    // ErrSessionInvalid 表示 CLI 明确拒绝了续聊的 ID
+    Err      error    // ErrSessionInvalid：CLI 拒绝续聊的 ID；ErrSessionBusy：另一个 writer 持有会话
     Output   string   // 最终回复。没有终态就是空，不拼接过程文本
     NativeID string
     Model    string   // 实际使用的模型，未知时为空
     Effort   string   // 映射后的强度
 }
 ```
+
+**统一的占用错误**：CLI 报"会话已被另一个进程占用"时，驱动必须用 `engine.BusyError(err)` 包装，保留 CLI 原文，但让 `errors.Is(err, engine.ErrSessionBusy)` 成立。这样 session 层记 `busy`、宿主退回消息等处理都不必识别具体是哪个引擎或哪种措辞。驱动的 `TypeError` 事件如果已经是这种文案，写入 transcript 时也会被统一标上 `error_kind: busy`。
 
 `Event` 增加 `Raw json.RawMessage`（`json:"-"`），只在实时回调里给宿主，不写入 transcript。
 

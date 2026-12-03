@@ -75,6 +75,12 @@ func (w *worker) event(event engine.Event) {
 
 // writeLocked appends to the transcript. A write failure must not end a running turn.
 func (w *worker) writeLocked(event engine.Event) {
+	// A driver's error event carries words, not the error value. Classify it as it
+	// is written so every transcript, whichever driver produced it, lets a host
+	// recognize a writer conflict without matching the CLI's phrasing.
+	if event.Type == engine.TypeError && event.ErrorKind == "" {
+		event.ErrorKind = engine.ErrorKindOfText(event.Text)
+	}
 	event.Time = time.Now().UTC()
 	event.Turn, event.TurnID = w.turn, w.turnID
 	data, err := json.Marshal(engine.Trim(event))

@@ -209,6 +209,7 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	d.LoadedThrough = readThrough(s, events)
 	preserveOpen(a.details[s.Key], d)
 	a.details[s.Key] = d
+	a.retractUnsent(d)
 	if summary {
 		a.applySummaryCost(feed, d)
 	} else {
