@@ -90,7 +90,7 @@ func Apply(t *Turn, e engine.Event) bool {
 		}
 		t.Blocks = append(t.Blocks, &Block{
 			Kind: BlockUser, Time: e.Time, Text: e.Text,
-			Parts: e.Parts, NativeID: e.NativeMessageID,
+			Parts: e.Parts, NativeID: e.NativeMessageID, MessageID: e.MessageID,
 		})
 		return true
 

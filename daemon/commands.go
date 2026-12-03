@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/clis"
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -55,7 +56,7 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 	if command.Version > store.CommandVersion {
 		return "", fmt.Sprintf("command version %d is newer than this oneagent supports (%d)", command.Version, store.CommandVersion)
 	}
-	if (command.Kind == "run" || command.Kind == "send") && len(command.Images) > 0 {
+	if (command.Kind == "run" || command.Kind == "fork" || command.Kind == "send") && len(command.Images) > 0 {
 		if err := unpackCommandImages(command.Images); err != nil {
 			return "", err.Error()
 		}
@@ -80,7 +81,7 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 	case "reply_action":
 		err = d.replyAction(ctx, command)
 		result = struct{}{}
-	case "run":
+	case "run", "fork":
 		if command.CWD == "" && command.Workspace == "" && command.CreateWorkspace == "" {
 			err = errors.New("cross-machine run needs --cwd or --workspace")
 			break
@@ -94,29 +95,35 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
 			Turn:     session.TurnSpec{Prompt: imagePrompt(command.Prompt, command.Images), Images: command.Images},
 		}
-		if command.IsAgyCopy() {
+		if command.Kind == "fork" || command.Fork {
 			if command.Version < command.RequiredVersion() {
-				err = errors.New("Agy 对话复制需要更新网关和源机器的 oneAgent")
+				err = errors.New("分支需要更新网关和源机器的 oneAgent")
 				break
 			}
-			row, lookupErr := d.db.GetSession(ctx, store.Ref{Engine: "agy", NativeID: command.Resume})
-			if lookupErr != nil || row.Archived || row.Owner != "" || d.cfg.Excluded(row.CWD) {
-				err = errors.New("找不到可复制的远端 Agy 会话")
-				break
+			target := legacyForkTarget(command.Engine, command.ForkAt)
+			if command.Kind == "fork" {
+				if command.ForkTarget == nil || !command.ForkTarget.Valid() || command.Resume == "" || command.Fork || command.ForkAt != "" {
+					err = errors.New("无效的分支请求")
+					break
+				}
+				target = *command.ForkTarget
+			}
+			if command.Kind == "fork" || command.IsAgyCopy() {
+				row, lookupErr := d.db.GetSession(ctx, store.Ref{Engine: command.Engine, NativeID: command.Resume})
+				if lookupErr != nil || row.Archived || row.Owner != "" || d.cfg.Excluded(row.CWD) {
+					err = errors.New("找不到可分支的源会话")
+					break
+				}
 			}
 			params.Resume, params.Fork, params.ForkAt = "", false, ""
-			params, err = agyCopyParams(ctx, d.resultConversations(), "agy:"+command.Resume, command.ForkAt, params)
-			if err != nil {
-				break
+			var started session.Session
+			started, err = forkSession(ctx, d.resultConversations(), command.Engine+":"+command.Resume, command.Resume, target, params)
+			result = started
+			if command.Kind == "fork" || command.IsAgyCopy() {
+				result = gatewayapi.SessionReceipt{ID: started.ID, NativeID: started.NativeID, Engine: started.Engine, TurnID: started.TurnID}
 			}
-		}
-		var started session.Session
-		started, err = d.sessions.Run(ctx, params)
-		result = started
-		if command.IsAgyCopy() && err == nil {
-			// Active.Send holds the imported transcript. The caller only needs
-			// identities to display the new session, not the worker's prompt.
-			result = map[string]string{"id": started.ID, "native_id": started.NativeID, "engine": started.Engine, "turn_id": started.TurnID}
+		} else {
+			result, err = d.sessions.Run(ctx, params)
 		}
 	case "send_attachment", "send_message":
 		result, err = d.sendToNative(ctx, command)

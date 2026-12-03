@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -146,6 +147,13 @@ func TestDispatchMapsCommandsToRoutes(t *testing.T) {
 			},
 		},
 		{
+			name: "explicit fork", path: "/v1/sessions/fork",
+			command: store.Command{Kind: "fork", Engine: "agy", Resume: "src", CWD: "/repo", Prompt: "next", ForkTarget: &engine.ForkTarget{Kind: engine.ForkAfter, ID: "m"}},
+			check: func(body map[string]any) bool {
+				target, ok := body["target"].(map[string]any)
+				return ok && target["kind"] == "after" && target["id"] == "m" && body["resume"] == "src"
+			},
+		}, {
 			name: "copy Agy reply", path: "/v1/sessions/copy-history",
 			command: store.Command{Kind: "run", Engine: "agy", Resume: "source", Fork: true, ForkAt: store.AgyCopyPrefix + "msg_selected", CWD: "/repo", Prompt: "follow-up"},
 			check: func(body map[string]any) bool {

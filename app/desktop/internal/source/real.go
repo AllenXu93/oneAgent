@@ -43,7 +43,7 @@ type daemonAPI interface {
 	Queued(ctx context.Context, key string) ([]store.QueuedMessage, error)
 	RemoveQueued(ctx context.Context, key, turnID string) error
 	CancelTurn(ctx context.Context, key, turnID string) error
-	Fork(ctx context.Context, key, at, prompt string) (daemonapi.FleetSendResult, error)
+	ForkTarget(ctx context.Context, req daemonapi.ForkRequest) (daemonapi.FleetSendResult, error)
 	Compact(ctx context.Context, key, prompt string) (daemonapi.FleetSendResult, error)
 	Quota(ctx context.Context, engine, machine string) (daemonapi.FleetQuota, error)
 	Archive(ctx context.Context, key string, archived bool) error
@@ -371,8 +371,8 @@ func (s *Sessions) CancelTurn(ctx context.Context, key, turnID string) error {
 
 // Fork starts a new managed session that branches from this one's native
 // conversation, keeping it up to the native message at when one is named.
-func (s *Sessions) Fork(ctx context.Context, key, at, prompt string) (SendResult, error) {
-	result, err := s.conversations.Fork(ctx, key, at, prompt)
+func (s *Sessions) Fork(ctx context.Context, key string, at engine.ForkTarget, prompt string) (SendResult, error) {
+	result, err := s.conversations.ForkTarget(ctx, daemonapi.ForkRequest{Key: key, Target: at, Prompt: prompt})
 	if err != nil {
 		return SendResult{}, err
 	}

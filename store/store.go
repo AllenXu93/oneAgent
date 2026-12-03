@@ -592,7 +592,8 @@ const WorkspaceRulesKind = "workspace-rules"
 // Version 7 adds workspace handoffs and rule import.
 // Version 8 copied only Agy message text. Version 9 also transfers saved tool
 // records and attachments into the new session on the source machine.
-const CommandVersion = 9
+// Version 10 adds an explicit driver-planned fork.
+const CommandVersion = 10
 
 const (
 	CommandImagePrefix   = "data:image/"
@@ -604,6 +605,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Kind == "fork" {
+		return 10
+	}
 	if c.IsAgyCopy() {
 		return 9
 	}
@@ -644,15 +648,16 @@ func (c Command) IsAgyCopy() bool {
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
-	Handoff json.RawMessage `json:"handoff,omitempty"`
-	Version int             `json:"version,omitempty"`
-	Kind    string          `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
-	Engine  string          `json:"engine,omitempty"`
-	CWD     string          `json:"cwd,omitempty"`
-	Model   string          `json:"model,omitempty"`
-	Effort  string          `json:"effort,omitempty"`
-	Resume  string          `json:"resume,omitempty"`
-	Fork    bool            `json:"fork,omitempty"`
+	ForkTarget *engine.ForkTarget `json:"fork_target,omitempty"`
+	Handoff    json.RawMessage    `json:"handoff,omitempty"`
+	Version    int                `json:"version,omitempty"`
+	Kind       string             `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
+	Engine     string             `json:"engine,omitempty"`
+	CWD        string             `json:"cwd,omitempty"`
+	Model      string             `json:"model,omitempty"`
+	Effort     string             `json:"effort,omitempty"`
+	Resume     string             `json:"resume,omitempty"`
+	Fork       bool               `json:"fork,omitempty"`
 	// ForkAt is the native message the fork starts at, in the same forms as the CLI's
 	// --fork-at. The other machine resolves a turn from its own transcripts.
 	ForkAt string `json:"fork_at,omitempty"`

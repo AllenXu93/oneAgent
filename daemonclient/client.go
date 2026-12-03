@@ -380,6 +380,13 @@ func (c *ConversationClient) Fork(ctx context.Context, key, at, prompt string) (
 	return out, err
 }
 
+// ForkTarget submits an explicit boundary. A distinct path makes older daemons reject it.
+func (c *ConversationClient) ForkTarget(ctx context.Context, p daemonapi.ForkRequest) (daemonapi.FleetSendResult, error) {
+	var out daemonapi.FleetSendResult
+	err := c.post(ctx, "/fleet/fork-target", p, &out)
+	return out, err
+}
+
 // Compact asks the conversation's CLI to summarize its context. The turn it
 // queues is the one whose events report the compaction.
 func (c *ConversationClient) Compact(ctx context.Context, key, prompt string) (daemonapi.FleetSendResult, error) {

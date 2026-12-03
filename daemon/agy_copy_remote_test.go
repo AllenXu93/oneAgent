@@ -21,6 +21,12 @@ import (
 // The remote owner resolves the gateway's stable native message ID locally. Both the
 // queued request and the response contain only identities and the follow-up question.
 func TestRemoteAgyCopyReadsHistoryOnlyOnOwner(t *testing.T) {
+	for _, kind := range []string{"run", "fork"} {
+		t.Run(kind, func(t *testing.T) { testRemoteAgyFork(t, kind) })
+	}
+}
+
+func testRemoteAgyFork(t *testing.T, kind string) {
 	f, db := newTestFleet(t, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -54,9 +60,13 @@ func TestRemoteAgyCopyReadsHistoryOnlyOnOwner(t *testing.T) {
 		}
 		return d.execute(ctx, payload)
 	}
-	cmd.Version = 8 // previously copied only the transcript text
+	if kind == "fork" {
+		cmd.Kind, cmd.Fork, cmd.ForkAt = "fork", false, ""
+		cmd.ForkTarget = &engine.ForkTarget{Kind: engine.ForkAfter, ID: store.NativeMessageIdentity(ref, 20, 0)}
+	}
+	cmd.Version = cmd.RequiredVersion() - 1
 	if _, failure := send(); failure == "" {
-		t.Fatal("accepted a downgraded copy")
+		t.Fatal("accepted a downgraded fork")
 	}
 	cmd.Version = cmd.RequiredVersion()
 	d.cfg.Collect.ExcludeDirs = []string{dir}
@@ -101,7 +111,7 @@ func TestFleetRemoteAgyCopySelectsIndependentSession(t *testing.T) {
 		t.Fatalf("commands=%d remote history reads=%d", len(remote.commands), len(remote.reads))
 	}
 	cmd := remote.commands[0]
-	if cmd.ForkAt != at || cmd.Resume != "original" || cmd.Prompt != "new direction" || cmd.RequiredVersion() != 9 {
+	if cmd.Kind != "fork" || cmd.ForkTarget == nil || cmd.ForkTarget.ID != strings.TrimPrefix(at, store.AgyCopyPrefix) || cmd.Resume != "original" || cmd.Prompt != "new direction" || cmd.RequiredVersion() != 10 {
 		t.Fatalf("copy request=%+v", cmd)
 	}
 }

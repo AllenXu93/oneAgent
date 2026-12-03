@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,16 +32,27 @@ func TestAgyBranchPrefixRequiresUniqueAssistantBoundary(t *testing.T) {
 		{MessageID: "next", Type: engine.TypeUser, Text: "later"},
 		{MessageID: "last", Type: engine.TypeAssistant, Text: "same"},
 	}
-	got, err := agyBranchPrefix(events, "first")
+	_, db := newTestFleet(t, nil)
+	read := func(events []engine.Event, id string) ([]engine.Event, error) {
+		items := make([]local.ConversationEvent, len(events))
+		for i, e := range events {
+			items[i] = local.ConversationEvent{Sources: []string{fmt.Sprint(i)}, Event: e}
+		}
+		if _, err := db.PublishConversation(t.Context(), "test", store.Ref{}, local.CollectedPosition{}, items); err != nil {
+			t.Fatal(err)
+		}
+		return readBranchPrefix(t.Context(), db, "test", id)
+	}
+	got, err := read(events, "first")
 	if err != nil || len(got) != 3 || len(got[0].Parts) != 2 || got[0].Parts[0].Text != "question" || got[0].Parts[1].AttachmentID != "kept" || got[1].Output != "secret tool result" || got[2].Text != "same" {
 		t.Fatalf("prefix: %+v, %v", got, err)
 	}
 	for _, bad := range []string{"q", "missing", "tool"} {
-		if _, err := agyBranchPrefix(events, bad); err == nil {
+		if _, err := read(events, bad); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
 	}
-	if _, err := agyBranchPrefix(append(events, events[2]), "first"); err == nil {
+	if _, err := read(append(events, events[2]), "first"); err == nil {
 		t.Fatal("accepted ambiguous cutoff")
 	}
 }
@@ -142,7 +154,7 @@ func TestAgyFleetForkCopiesSavedEvidenceThroughSelectedReply(t *testing.T) {
 	if err != nil || !bytes.Equal(data, pixels) {
 		t.Fatalf("independent frozen image: %v", err)
 	}
-	recopy, err := agyCopyParams(ctx, f.conversations, saved.ID, daemonapi.AgyCopyPrefix+branch.Events[4].MessageID, session.RunParams{Engine: "agy"})
+	recopy, err := copyHistoryParams(ctx, f.conversations, saved.ID, branch.Events[4].MessageID, session.RunParams{Engine: "agy"})
 	if err != nil || len(recopy.Import.Images) != 1 || len(recopy.Import.Events) != 5 {
 		t.Fatalf("copy of a branch: %+v %v", recopy.Import, err)
 	}

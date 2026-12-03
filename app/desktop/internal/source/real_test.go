@@ -252,7 +252,7 @@ func (f *fakeDaemon) Queued(context.Context, string) ([]store.QueuedMessage, err
 
 func (f *fakeDaemon) RemoveQueued(context.Context, string, string) error { return f.err }
 func (f *fakeDaemon) CancelTurn(context.Context, string, string) error   { return f.err }
-func (f *fakeDaemon) Fork(context.Context, string, string, string) (daemonapi.FleetSendResult, error) {
+func (f *fakeDaemon) ForkTarget(context.Context, daemonapi.ForkRequest) (daemonapi.FleetSendResult, error) {
 	return f.newResult, f.err
 }
 

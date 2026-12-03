@@ -12,6 +12,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -67,10 +68,9 @@ type newChatState struct {
 	// button lands on typing rather than on choosing a directory again.
 	focus bool
 	// forkKey is the session this window branches from; empty means a fresh
-	// conversation. forkAt is the native message the branch keeps up to, and
-	// empty forks at the end for an engine with no per-message forks.
+	// conversation. forkAt carries the action selected in the transcript.
 	forkKey  string
-	forkAt   string
+	forkAt   turnview.ForkAction
 	forkFrom string
 	// follow keeps the session this window creates in the 关注 view, which is
 	// the only difference between /new and /new-and-watch.
@@ -115,7 +115,7 @@ func (a *App) openNewChatMachine(dir, machine string) {
 // and empty after an agent reply, where the user says what comes next. The
 // branch is created when that message is sent, so closing the window leaves
 // the original untouched and starts nothing.
-func (a *App) openForkChat(s model.Session, at, draft string) {
+func (a *App) openForkChat(s model.Session, at turnview.ForkAction, draft string) {
 	if s.Key == "" {
 		return
 	}
@@ -129,8 +129,8 @@ func (a *App) openForkChat(s model.Session, at, draft string) {
 	// An engine without per-message forks branches at the end. With them but
 	// nothing recorded before the message, there is nothing to keep: the text
 	// starts a conversation of its own, which is what the branch would hold.
-	if a.forkAtMessages(s.Engine) && at == "" {
-		nc.forkKey, nc.forkAt = "", ""
+	if at.Fresh {
+		nc.forkKey = ""
 	}
 	a.settings = nil
 	a.sendErr = ""
@@ -462,14 +462,16 @@ func (a *App) newChatView(c *ui.Context) {
 							case nc.forkKey == "":
 								ui.Text(c, "这条消息之前没有内容，发送后会开一个新对话。").
 									FontSize(10.5).TextColor(t.TextMuted)
-							case nc.Engine == "agy":
+							case nc.forkAt.Copy:
 								ui.Text(c, "新聊天将带上截至这条回复的对话、已保存的图片、思考记录和工具结果。").
 									FontSize(10.5).TextColor(t.TextMuted)
-							case a.forkAtMessages(nc.Engine):
+							case nc.forkAt.Target.Kind == engine.ForkBefore:
+								ui.Text(c, "新聊天将保留这条提问之前的对话。").FontSize(10.5).TextColor(t.TextMuted)
+							case nc.forkAt.Target.Kind != engine.ForkEnd:
 								ui.Text(c, "新对话保留到这条消息为止，原对话不受影响。").
 									FontSize(10.5).TextColor(t.TextMuted)
 							default:
-								ui.Text(c, "这个 agent 只能从对话末尾分支，新对话保留整段对话；原对话不受影响。").
+								ui.Text(c, "新聊天从会话末尾分支，保留整段对话。").
 									FontSize(10.5).TextColor(t.TextMuted)
 							}
 						} else if nc.editingDir {
@@ -522,13 +524,6 @@ func (a *App) newChatView(c *ui.Context) {
 			})
 		})
 	})
-}
-
-// forkAtMessages reports whether an engine can branch at a message rather than
-// only at the end of the conversation, which decides what a branch keeps.
-func (a *App) forkAtMessages(engineName string) bool {
-	driver, err := engine.Lookup(engineName)
-	return err == nil && driver.Capabilities().ForkAt
 }
 
 // forkContext names the agent and place a branch keeps from its source. The

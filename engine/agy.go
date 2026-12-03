@@ -467,3 +467,10 @@ func (agyDriver) SkillDirs(home string) []string {
 func (agyDriver) ProjectSkillDirs(cwd string) []string {
 	return []string{filepath.Join(cwd, ".agents", "skills")}
 }
+
+func (agyDriver) PlanFork(t ForkTarget, _ ForkLookup) (ForkPlan, error) {
+	if t.Kind != ForkAfter || t.ID == "" {
+		return ForkPlan{}, fmt.Errorf("%w: Agy needs a saved assistant reply", ErrUnsupported)
+	}
+	return ForkPlan{CopyThrough: t.ID}, nil
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -69,7 +70,10 @@ func (f *fakeSource) SetNotificationsEnabled(enabled bool) error {
 }
 
 // forkCall is one branch the window asked the source for.
-type forkCall struct{ key, at, prompt string }
+type forkCall struct {
+	key, prompt string
+	at          engine.ForkTarget
+}
 
 // quotaCall is one quota the window asked the source for.
 type quotaCall struct{ engine, machine string }
@@ -219,7 +223,7 @@ func (f *fakeSource) Steer(_ context.Context, key, turnID string) (source.SendRe
 	return source.SendResult{Key: key, Mode: "steered", TurnID: turnID}, nil
 }
 
-func (f *fakeSource) Fork(_ context.Context, key, at, prompt string) (source.SendResult, error) {
+func (f *fakeSource) Fork(_ context.Context, key string, at engine.ForkTarget, prompt string) (source.SendResult, error) {
 	f.mu.Lock()
 	f.forks = append(f.forks, forkCall{key: key, at: at, prompt: prompt})
 	// The branch is a session of its own, finished as soon as it starts, so
@@ -1560,7 +1564,7 @@ func TestForkPointsReplacePromptsAndKeepReplies(t *testing.T) {
 	tool2 := &model.Block{Kind: model.BlockTool, NativeID: "r3", Tool: &model.Tool{}}
 	u3 := &model.Block{Kind: model.BlockUser, Text: "three"}
 	a3 := &model.Block{Kind: model.BlockAssistant, NativeID: "a3"}
-	d := &model.Detail{Turns: []*model.Turn{
+	d := &model.Detail{Session: model.Session{Engine: "claude"}, Turns: []*model.Turn{
 		{Blocks: []*model.Block{u1, tool, a1}},
 		{Blocks: []*model.Block{u2, a2}},
 		{Blocks: []*model.Block{tool2, u3, a3}},
@@ -1573,8 +1577,8 @@ func TestForkPointsReplacePromptsAndKeepReplies(t *testing.T) {
 		u3: "r3", a3: "a3",
 	}
 	for block, at := range want {
-		if got[block] != at {
-			t.Fatalf("fork point for %q = %q, want %q", block.Kind, got[block], at)
+		if got[block].Target.ID != at {
+			t.Fatalf("fork point for %q = %q, want %q", block.Kind, got[block].Target.ID, at)
 		}
 	}
 }
@@ -1596,15 +1600,15 @@ func TestForkOpensTheComposerWithThePromptToEdit(t *testing.T) {
 			Blocks: []*model.Block{{Kind: model.BlockAssistant, Text: "done", NativeID: "msg-1"}},
 		}},
 	}
-	app.openForkChat(app.detail.Session, "msg-1", "改一下这句话")
+	app.openForkChat(app.detail.Session, turnview.ForkAction{Target: engine.ForkTarget{Kind: engine.ForkNative, ID: "msg-1"}}, "改一下这句话")
 	app.watching.Wait() // the engine catalog arrives
 
 	nc := app.newChat
 	if nc == nil {
 		t.Fatal("openForkChat did not open the window")
 	}
-	if nc.forkKey != "m:a" || nc.forkAt != "msg-1" || nc.Draft != "改一下这句话" {
-		t.Fatalf("fork window = key %q at %q draft %q", nc.forkKey, nc.forkAt, nc.Draft)
+	if nc.forkKey != "m:a" || nc.forkAt.Target.ID != "msg-1" || nc.Draft != "改一下这句话" {
+		t.Fatalf("fork window = key %q at %q draft %q", nc.forkKey, nc.forkAt.Target.ID, nc.Draft)
 	}
 	if nc.Engine != "claude" || nc.Dir != "/repo/oneAgent" || nc.Machine != "" {
 		t.Fatalf("fork window lost the source's place: %+v", nc)
@@ -1624,7 +1628,7 @@ func TestForkOpensTheComposerWithThePromptToEdit(t *testing.T) {
 	if len(fs.forks) != 1 {
 		t.Fatalf("forks = %d, want 1", len(fs.forks))
 	}
-	if got := fs.forks[0]; got.key != "m:a" || got.at != "msg-1" || got.prompt != "换个说法" {
+	if got := fs.forks[0]; got.key != "m:a" || got.at.ID != "msg-1" || got.prompt != "换个说法" {
 		t.Fatalf("fork = %+v, want the edited prompt at the message", got)
 	}
 	if len(fs.newReqs) != 0 {
@@ -1647,15 +1651,15 @@ func TestForkAtAnAgentReplyStartsWithAnEmptyComposer(t *testing.T) {
 			Blocks: []*model.Block{{Kind: model.BlockAssistant, Text: "done", NativeID: "msg-1"}},
 		}},
 	}
-	app.openForkChat(app.detail.Session, "msg-1", "")
+	app.openForkChat(app.detail.Session, turnview.ForkAction{Target: engine.ForkTarget{Kind: engine.ForkNative, ID: "msg-1"}}, "")
 	app.watching.Wait()
 
 	nc := app.newChat
 	if nc == nil {
 		t.Fatal("openForkChat did not open the window")
 	}
-	if nc.Draft != "" || nc.forkAt != "msg-1" {
-		t.Fatalf("fork window = draft %q at %q", nc.Draft, nc.forkAt)
+	if nc.Draft != "" || nc.forkAt.Target.ID != "msg-1" {
+		t.Fatalf("fork window = draft %q at %q", nc.Draft, nc.forkAt.Target.ID)
 	}
 	if app.createSession() {
 		t.Fatal("createSession accepted an empty branch message")

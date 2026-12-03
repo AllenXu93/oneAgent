@@ -83,7 +83,7 @@ func TestCodexBranchButtonOpensComposerAndOnlyForksOnSend(t *testing.T) {
 			}
 			app.watching.Wait()
 			nc := app.newChat
-			if nc == nil || nc.forkKey != s.Key || nc.forkAt != codexBranchPoint || nc.Draft != "" ||
+			if nc == nil || nc.forkKey != s.Key || nc.forkAt.Target.ID != codexBranchPoint || nc.Draft != "" ||
 				nc.Engine != s.Engine || nc.Dir != s.CWD || nc.Model != s.Model || nc.Effort != s.Effort || nc.Machine != s.Machine {
 				t.Fatalf("branch composer lost source or checkpoint: %+v", nc)
 			}
@@ -100,7 +100,7 @@ func TestCodexBranchButtonOpensComposerAndOnlyForksOnSend(t *testing.T) {
 			app.watching.Wait()
 			fs.mu.Lock()
 			defer fs.mu.Unlock()
-			if len(fs.forks) != 1 || fs.forks[0] != (forkCall{key: s.Key, at: codexBranchPoint, prompt: nc.Draft}) || len(fs.newReqs) != 0 {
+			if len(fs.forks) != 1 || fs.forks[0] != (forkCall{key: s.Key, at: engine.ForkTarget{Kind: engine.ForkNative, ID: codexBranchPoint}, prompt: nc.Draft}) || len(fs.newReqs) != 0 {
 				t.Fatalf("fork requests = %+v, new sessions = %d", fs.forks, len(fs.newReqs))
 			}
 		})
@@ -139,7 +139,7 @@ func TestAgyCopyFromSummaryUsesSelectedReplyID(t *testing.T) {
 	}
 	app.watching.Wait()
 	nc := app.newChat
-	if nc == nil || nc.forkKey != s.Key || nc.forkAt != "agy-copy:first" || nc.Draft != "" || len(fs.forks) != 0 {
+	if nc == nil || nc.forkKey != s.Key || nc.forkAt.Target != (engine.ForkTarget{Kind: engine.ForkAfter, ID: "first"}) || nc.Draft != "" || len(fs.forks) != 0 {
 		t.Fatalf("wrong copy boundary or premature send: %+v", nc)
 	}
 	b.MessageID = ""

@@ -9,8 +9,8 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -351,38 +351,15 @@ func echoTurn(e echoMessage) *model.Turn {
 // its own native message, so the branch holds exactly what led to it. A prompt
 // keeps what came before it: the branch replaces that message with what the
 // user types next instead of sending the same text twice.
-func forkPoints(d *model.Detail) map[*model.Block]string {
-	out := make(map[*model.Block]string)
-	last := ""
-	for _, t := range d.Turns {
-		for _, b := range t.Blocks {
-			if d.Session.Engine == "agy" {
-				if b.Kind == model.BlockAssistant && !b.Streaming && b.MessageID != "" {
-					out[b] = daemonapi.AgyCopyPrefix + b.MessageID
-				}
-				continue
-			}
-			switch b.Kind {
-			case model.BlockUser:
-				out[b] = last
-			case model.BlockAssistant:
-				if b.NativeID != "" {
-					out[b] = b.NativeID
-				}
-			}
-			if b.NativeID != "" {
-				last = b.NativeID
-			}
-		}
-	}
-	return out
+func forkPoints(d *model.Detail) map[*model.Block]turnview.ForkAction {
+	return turnview.ForkActions(d.Session.Engine, d.Turns, d.Session.Status == "in_progress")
 }
 
 type transcriptView struct {
 	turn             *model.Turn
 	detail           *model.Detail
 	md               *markdown.Options
-	branches         map[*model.Block]string
+	branches         map[*model.Block]turnview.ForkAction
 	paperPromptWidth bool
 }
 

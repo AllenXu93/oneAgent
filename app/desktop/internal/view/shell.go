@@ -137,7 +137,7 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 		var err error
 		failure := "创建 session 失败: "
 		if fork {
-			result, err = a.src.Fork(ctx, nc.forkKey, nc.forkAt, text)
+			result, err = a.src.Fork(ctx, nc.forkKey, nc.forkAt.Target, text)
 			failure = "分支失败: "
 		} else {
 			result, err = a.src.NewSession(ctx, req)

@@ -151,6 +151,27 @@ func assertRecoveredCodexFork(t *testing.T, s *Conversations, ref store.Ref) {
 	}
 }
 
+func TestCodexSummaryForkResolvesStableIDOnSource(t *testing.T) {
+	c, ref, _, _, _ := oldCodexForkService(t)
+	key := ref.Engine + ":" + ref.NativeID
+	summary, err := c.Read(t.Context(), ConversationRead{ID: key, View: session.ViewSummary})
+	if err != nil || len(summary.Turns) != 1 {
+		t.Fatalf("summary=%+v err=%v", summary, err)
+	}
+	row := summary.Turns[0]
+	if row.UserFork != nil || row.ReplyFork == nil || row.ReplyFork.Target.Kind != engine.ForkAfter || row.ReplyFork.Target.ID != row.ReplyMessageID {
+		t.Fatalf("incorrect fork actions: %+v", row)
+	}
+	driver, err := engine.Lookup(ref.Engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := engine.PlanFork(driver, row.ReplyFork.Target, func() (engine.ForkMessage, error) { return c.forkMessage(t.Context(), key, row.ReplyMessageID) })
+	if err != nil || plan.NativeAt != engine.CodexForkPoint("019a0000-0000-7000-8000-000000000001") {
+		t.Fatalf("plan=%+v err=%v", plan, err)
+	}
+}
+
 func TestCodexForkRecoveryRetriesSameTipAfterMissingFile(t *testing.T) {
 	s, ref, key, path, _ := oldCodexForkService(t)
 	if err := os.Rename(path, path+".away"); err != nil {

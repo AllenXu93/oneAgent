@@ -12,6 +12,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -264,6 +265,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			return
 		}
 		writeFleet(w, struct{}{}, fleetService.CancelTurn(ctx, p.Key, p.TurnID))
+	})
+	serveFleet("POST /fleet/fork-target", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p daemonapi.ForkRequest
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.ForkTarget(ctx, p.Key, p.Target, p.Prompt)
+		writeFleet(w, out, err)
 	})
 	serveFleet("POST /fleet/fork", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {

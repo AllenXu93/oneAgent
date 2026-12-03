@@ -10,31 +10,14 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
-type newRequest struct {
-	Machine         string   `json:"machine"`
-	Engine          string   `json:"engine"`
-	CWD             string   `json:"cwd"`
-	Workspace       string   `json:"workspace"`
-	CreateWorkspace string   `json:"create_workspace"`
-	Worktree        string   `json:"worktree"`
-	Resume          string   `json:"resume"`
-	Fork            bool     `json:"fork"`
-	ForkAt          string   `json:"fork_at"`
-	Force           bool     `json:"force"`
-	Name            string   `json:"name"`
-	Prompt          string   `json:"prompt"`
-	Model           string   `json:"model"`
-	Effort          string   `json:"effort"`
-	Images          []string `json:"images"`
-	AttachmentIDs   []string `json:"attachment_ids"`
-	RequestID       string   `json:"request_id"`
-}
+type newRequest = gatewayapi.RunRequest
 
 func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
-	var req newRequest
+	var req gatewayapi.ForkRequest
 	if err := decodeLimit(r, &req, store.CommandBodyLimit); err != nil {
 		return err
 	}
@@ -63,6 +46,15 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 		Name: req.Name, Prompt: req.Prompt, Model: req.Model, Effort: req.Effort,
 		Images: req.Images,
 	}
+	if r.URL.Path == "/v1/sessions/fork" {
+		if req.Resume == "" || !req.Target.Valid() || req.Fork || req.ForkAt != "" {
+			return badRequest("invalid fork source or target")
+		}
+		command.Kind, command.ForkTarget = "fork", &req.Target
+	}
+	if r.URL.Path != "/v1/sessions/fork" && (req.Target.Kind != "" || req.Target.ID != "") {
+		return badRequest("a fork target requires the fork endpoint")
+	}
 	if (r.URL.Path == "/v1/sessions/copy-history" || r.URL.Path == "/v1/sessions/copy") && (!command.IsAgyCopy() || command.Resume == "") {
 		return badRequest("copy requires an Agy source session and message checkpoint")
 	}
@@ -73,21 +65,11 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	writeJSON(w, http.StatusAccepted, gatewayapi.CommandReply[any]{Result: result})
 	return nil
 }
 
-type sendRequest struct {
-	Text          string   `json:"text"`
-	Images        []string `json:"images"`
-	Model         string   `json:"model"`
-	Effort        string   `json:"effort"`
-	Queue         bool     `json:"queue"`
-	TurnID        string   `json:"turn_id"`
-	ManagedID     string   `json:"managed_id"`
-	AttachmentIDs []string `json:"attachment_ids"`
-	RequestID     string   `json:"request_id"`
-}
+type sendRequest = gatewayapi.SendRequest
 
 func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 	ref, err := g.parseControlRef(r)
@@ -148,7 +130,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 	if req.RequestID != "" {
 		// Even legacy commands carry the ref for owner-scoped receipt reads.
 		command.Engine, command.NativeID = row.Engine, row.NativeID
-		if command.RequestDigest, err = req.digest(ref); err != nil {
+		if command.RequestDigest, err = sendDigest(req, ref); err != nil {
 			return err
 		}
 	}
@@ -159,7 +141,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	writeJSON(w, http.StatusAccepted, gatewayapi.CommandReply[any]{Result: result})
 	return nil
 }
 
@@ -184,7 +166,7 @@ func (g *Gateway) queue(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"result": result})
+	writeJSON(w, http.StatusOK, gatewayapi.CommandReply[any]{Result: result})
 	return nil
 }
 
@@ -229,7 +211,7 @@ func (g *Gateway) managedCommand(w http.ResponseWriter, r *http.Request, kind st
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	writeJSON(w, http.StatusAccepted, gatewayapi.CommandReply[any]{Result: result})
 	return nil
 }
 
@@ -261,7 +243,7 @@ func (g *Gateway) archive(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"result": result})
+	writeJSON(w, http.StatusAccepted, gatewayapi.CommandReply[any]{Result: result})
 	return nil
 }
 
