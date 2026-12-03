@@ -192,6 +192,18 @@ func (a *App) conversation(c *ui.Context) {
 func (a *App) conversationTurns(d *model.Detail) []*model.Turn {
 	// A message sent from here joins the list before the transcript has it.
 	turns := d.Turns
+	if len(a.unsentTurns) > 0 {
+		kept := make([]*model.Turn, 0, len(turns))
+		for _, t := range turns {
+			// A turn that gained work after the rollback (the native session
+			// continued elsewhere) is no longer just a refused message.
+			if a.unsentTurns[unsentTurn(d.Session.Key, turnStableKey(t))] && writerRefused(t) {
+				continue
+			}
+			kept = append(kept, t)
+		}
+		turns = kept
+	}
 	if e, ok := a.echo[d.Session.Key]; ok {
 		turns = append(append([]*model.Turn(nil), turns...), echoTurn(e))
 	}

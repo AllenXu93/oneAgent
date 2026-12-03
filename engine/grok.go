@@ -237,6 +237,8 @@ func (p *grokParser) Finish(procErr error) Result {
 		result.Err = procErr
 		if grokRejected(procErr.Error()) {
 			result.Err = fmt.Errorf("%w: %s", ErrSessionInvalid, procErr.Error())
+		} else {
+			result.Err = BusyError(result.Err)
 		}
 	case !p.sawEnd:
 		result.Err = errors.New("grok did not emit an end event")
@@ -248,7 +250,7 @@ func grokFailure(message string) error {
 	if grokRejected(message) {
 		return fmt.Errorf("%w: %s", ErrSessionInvalid, message)
 	}
-	return errors.New(message)
+	return BusyError(errors.New(message))
 }
 
 // grokRejected is the CLI saying the resumed id does not exist. A failed turn

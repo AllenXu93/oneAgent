@@ -803,7 +803,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		a.watchCard(c, b)
 
 	case model.BlockError:
-		if engine.IsWriterConflict(b.Text) {
+		if writerConflict(b) {
 			ui.Text(c, "未发送").FontSize(11.5).TextColor(t.Warning).AlignSelf(ui.Start).Tooltip(b.Text)
 			return
 		}

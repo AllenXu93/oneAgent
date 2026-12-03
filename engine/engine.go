@@ -93,6 +93,9 @@ type Event struct {
 	OutputBytes int    `json:"output_bytes,omitempty"`
 	IsError     bool   `json:"is_error,omitempty"`
 	Summary     string `json:"summary,omitempty"`
+	// ErrorKind names the actionable condition of a TypeError, so a host does not
+	// match the CLI's wording. See the ErrorKind constants; empty is a plain failure.
+	ErrorKind string `json:"error_kind,omitempty"`
 	// Kind is a notice subtype or a tool_use's normalized category (see ToolKind
 	// and ToolKinder). A tool_result carries no Kind; the host correlates it by CallID.
 	Kind string `json:"kind,omitempty"`
@@ -320,11 +323,93 @@ func (e sessionBusy) Unwrap() error { return e.error }
 
 func (sessionBusy) Is(target error) bool { return target == ErrSessionBusy }
 
+// BusyError marks err as ErrSessionBusy when its message says another process holds
+// the conversation. Every driver reports the CLI's own failure while keeping its
+// words, so the session layer and hosts can act on one sentinel rather than on each
+// CLI's phrasing.
+func BusyError(err error) error {
+	if err == nil || errors.Is(err, ErrSessionBusy) || !IsWriterConflict(err.Error()) {
+		return err
+	}
+	return sessionBusy{err}
+}
+
+// busyPhrases are the ways the CLIs say a conversation already has a writer. They
+// are matched case-insensitively on the whole message, which a driver keeps as the
+// user-facing text.
+var busyPhrases = []string{
+	"already has an active writer",
+	"already has an active session",
+	"session is already in use",
+	"session already in use",
+	"conversation is already in use",
+	"conversation already in use",
+	"session is currently in use",
+	"already in use by another",
+	"is being used by another process",
+	"already being used by another process",
+	"locked by another process",
+	"held by another process",
+	"another process is using this session",
+	"another process is writing",
+	"another writer is active",
+	"session is busy",
+	"session busy",
+}
+
 // IsWriterConflict reports whether a transcript error says another process already
 // writes this conversation. An error event carries text, not the original error
-// value, so the message is the only signal a host has.
+// value, so the message is the only signal a host has for older transcripts; new
+// events also carry Event.ErrorKind.
 func IsWriterConflict(text string) bool {
-	return strings.Contains(text, "already has an active writer") || strings.HasSuffix(text, ErrSessionBusy.Error())
+	if strings.HasSuffix(text, ErrSessionBusy.Error()) {
+		return true
+	}
+	text = strings.ToLower(text)
+	for _, phrase := range busyPhrases {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// Error kinds a turn result or transcript event carries, so a host acts on the
+// condition without matching a CLI's message.
+const (
+	// ErrorKindBusy means another process holds the conversation's writer and the
+	// turn never started. The session is fine; the message can be retried.
+	ErrorKindBusy = "busy"
+	// ErrorKindSessionInvalid means the CLI rejected the native session ID.
+	ErrorKindSessionInvalid = "session_invalid"
+	// ErrorKindInterrupted means the turn was interrupted rather than failing.
+	ErrorKindInterrupted = "interrupted"
+)
+
+// ErrorKindOf names the actionable part of a turn failure. Empty is an ordinary
+// failure a host has no special handling for.
+func ErrorKindOf(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrSessionBusy):
+		return ErrorKindBusy
+	case errors.Is(err, ErrSessionInvalid):
+		return ErrorKindSessionInvalid
+	case errors.Is(err, ErrInterrupted):
+		return ErrorKindInterrupted
+	}
+	return ""
+}
+
+// ErrorKindOfText classifies an error event's text. A driver's event carries only
+// words, so the shared busy matcher is what makes a writer conflict recognizable
+// when the event is written to the transcript.
+func ErrorKindOfText(text string) string {
+	if IsWriterConflict(text) {
+		return ErrorKindBusy
+	}
+	return ""
 }
 
 // SteerMode says what happens to input sent while a turn runs.

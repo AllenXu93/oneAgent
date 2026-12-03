@@ -418,7 +418,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 }
 
 func (t *piTurn) result(req Request, procErr error) Result {
-	err := t.outcome(procErr)
+	err := BusyError(t.outcome(procErr))
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	result := Result{Err: err, NativeID: t.native, Model: t.model, Effort: req.Effort}

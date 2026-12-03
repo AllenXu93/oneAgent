@@ -419,6 +419,10 @@ func (c *claudeParser) Finish(procErr error) Result {
 	}
 	if c.rejected {
 		result.Err = sessionInvalid{result.Err}
+	} else {
+		// Claude has no writer lock of its own, but a wrapped or hosted CLI can
+		// report one; classify it here so the whole stack sees ErrSessionBusy.
+		result.Err = BusyError(result.Err)
 	}
 	return result
 }

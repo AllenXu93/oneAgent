@@ -260,7 +260,7 @@ case session.StatusFailed, session.StatusCancelled:
 | `Finalizer` | finalizer 名称、状态、关联的压缩轮 ID |
 | `Compact` | 这一轮 finalizer 的压缩记录（如果做过） |
 
-`ErrorKind` 取值：`session_invalid`（CLI 拒绝续用的原生 session，宿主应丢弃该 ID）、`interrupted`（被中断）、`timeout`（到达 `Deadline`）。其它失败是普通错误。
+`ErrorKind` 取值：`session_invalid`（CLI 拒绝续用的原生 session，宿主应丢弃该 ID）、`interrupted`（被中断）、`timeout`（到达 `Deadline`）、`busy`（另一个进程持有会话 writer，消息未开始执行，会话仍可继续；宿主可退回消息让用户重发）。其它失败是普通错误。所有引擎的驱动都把占用报成同一个 `engine.ErrSessionBusy`，宿主不需要识别具体 CLI。
 
 `session.Terminal(status)` 判断状态是否不会再变。`session.StatusHeld` 是**会话**状态，不是轮次状态：这一轮的 `TurnResult.Status` 已经是 `completed` 或 `incomplete`，只是 CLI 还在等宿主处理 finalizer。此时再发消息会先结束这个 hold（finalizer 记成 `expired`），消息排到后面执行。
 

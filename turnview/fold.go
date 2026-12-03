@@ -172,7 +172,12 @@ func Apply(t *Turn, e engine.Event) bool {
 	case engine.TypeError:
 		// A refused start is a turn that never ran, not a broken session or a
 		// failed reply; the caller could send it again once the writer is free.
-		if engine.IsWriterConflict(e.Text) {
+		// New events carry the kind; older transcripts only have the text.
+		kind := e.ErrorKind
+		if kind == "" {
+			kind = engine.ErrorKindOfText(e.Text)
+		}
+		if kind == engine.ErrorKindBusy {
 			t.Status = "incomplete"
 		} else {
 			t.Status = "failed"
@@ -181,7 +186,7 @@ func Apply(t *Turn, e engine.Event) bool {
 			return true
 		}
 		t.Blocks = append(t.Blocks, &Block{
-			Kind: BlockError, Time: e.Time, Text: e.Text, Error: e.Text,
+			Kind: BlockError, Time: e.Time, Text: e.Text, Error: e.Text, ErrorKind: kind,
 		})
 		return true
 	}

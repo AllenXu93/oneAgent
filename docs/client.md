@@ -303,7 +303,7 @@ type Node struct {
 | `thinking` | 默认折叠为「思考 Ns」，展开后灰色 Markdown；流式可展开查看 |
 | `tool_use` + `tool_result` | 按 `call_id` 合并成一张工具卡；结果未到时显示 pending |
 | `notice` | 行内 chip（模型切换、上下文压缩、中断、导入上限等） |
-| `error` | 轮级红色错误块，带 `ErrorKind` 文案 |
+| `error` | 轮级红色错误块，带 `error_kind`；`busy` 显示为「未发送」并退回输入框 |
 | `usage` | 不单独显示，计入轮头/页脚 |
 | 未知 type | 忽略（协议要求），调试视图可见 |
 

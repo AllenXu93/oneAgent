@@ -328,7 +328,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if result.Err != nil && !stopping && !cancelled && !timedOut {
 		w.logMu.Lock()
 		if message := result.Err.Error(); message != w.lastParsedError {
-			w.writeLocked(engine.Event{Type: engine.TypeError, Text: message})
+			w.writeLocked(engine.Event{Type: engine.TypeError, Text: message, ErrorKind: engine.ErrorKindOf(result.Err)})
 		}
 		w.logMu.Unlock()
 	}

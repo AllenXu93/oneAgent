@@ -179,7 +179,7 @@ func (t *grokACPTurn) begin(ctx context.Context, rpc *rpcConn, req Request) erro
 			}
 			return fmt.Errorf("%w: %s", ErrSessionInvalid, err)
 		}
-		return err
+		return BusyError(err)
 	}
 	if id == "" {
 		id = session.ID

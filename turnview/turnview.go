@@ -94,6 +94,9 @@ type Block struct {
 	// MessageID locates the completed reply in the published transcript.
 	MessageID string `json:"message_id,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// ErrorKind names an error block's actionable condition, so a host can act on
+	// it without matching the message. See engine.ErrorKindOf.
+	ErrorKind string `json:"error_kind,omitempty"`
 	// TokensBefore and TokensAfter are the context sizes a compaction reported,
 	// when the CLI names them; both are zero when it does not.
 	TokensBefore int64 `json:"tokens_before,omitempty"`

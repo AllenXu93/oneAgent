@@ -28,15 +28,15 @@ const (
 const (
 	// ErrorKindSessionInvalid means the CLI rejected the native session ID it was
 	// asked to resume; the host should not keep using that ID.
-	ErrorKindSessionInvalid = "session_invalid"
+	ErrorKindSessionInvalid = engine.ErrorKindSessionInvalid
 	// ErrorKindInterrupted means the turn was interrupted rather than failing.
-	ErrorKindInterrupted = "interrupted"
+	ErrorKindInterrupted = engine.ErrorKindInterrupted
 	// ErrorKindTimeout means the turn reached the deadline it was given. The session
 	// stays usable.
 	ErrorKindTimeout = "timeout"
 	// ErrorKindBusy means another process holds the conversation's writer, so the turn
 	// could not start. The session stays usable; the send can be retried later.
-	ErrorKindBusy = "busy"
+	ErrorKindBusy = engine.ErrorKindBusy
 )
 
 // maxTurnResults is how many finished turns are kept for a session. Older ones are

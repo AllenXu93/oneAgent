@@ -126,7 +126,8 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 		// A turn started by print mode has no stdin FIFO to take over.
 		_, err = os.Stat(filepath.Join(req.Dir, "stdin.fifo"))
 		if err == nil {
-			return startAgyACP(ctx, req, sink)
+			turn, acpErr := startAgyACP(ctx, req, sink)
+			return turn, BusyError(acpErr)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -134,7 +135,7 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 	} else if !req.NoTools {
 		turn, acpErr := startAgyACP(ctx, req, sink)
 		if !errors.Is(acpErr, errAgyACPUnavailable) {
-			return turn, acpErr
+			return turn, BusyError(acpErr)
 		}
 		if req.Dir != "" {
 			if err := os.Remove(filepath.Join(req.Dir, "stdin.fifo")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -297,9 +298,9 @@ func (a *agyParser) Finish(procErr error) Result {
 	result := Result{Output: a.output, Model: a.modelName()}
 	switch {
 	case a.failure != "":
-		result.Err = errors.New(a.failure)
+		result.Err = BusyError(errors.New(a.failure))
 	case procErr != nil:
-		result.Err = procErr
+		result.Err = BusyError(procErr)
 	case !a.sawResult:
 		result.Err = errors.New("agy did not emit a result event")
 	}
