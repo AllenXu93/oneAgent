@@ -164,7 +164,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
   },
   childCount: {
-    fontSize: 10,
+    fontSize: 11.5,
   },
   main: {
     flex: 1,

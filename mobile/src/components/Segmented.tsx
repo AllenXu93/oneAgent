@@ -20,7 +20,7 @@ export function Segmented<T extends string>({ value, options, onChange }: Segmen
             onPress={() => onChange(option.value)}
             style={{
               paddingHorizontal: 10,
-              paddingVertical: 4,
+              paddingVertical: 8,
               borderRadius: 7,
               backgroundColor: active ? c.canvas : 'transparent',
               borderWidth: active ? 1 : 0,

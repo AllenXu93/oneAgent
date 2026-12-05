@@ -84,6 +84,7 @@ export function Composer({
         <Pressable
           onPress={() => void submit()}
           disabled={!ready}
+          hitSlop={4}
           accessibilityRole="button"
           accessibilityLabel="发送"
           style={[
@@ -134,6 +135,7 @@ function ToolChip({ label, onPress }: { label: string; onPress: () => void }) {
   return (
     <Pressable
       onPress={onPress}
+      hitSlop={{ top: 10, bottom: 10 }}
       accessibilityRole="button"
       style={({ pressed }) => [
         styles.tool,
@@ -213,6 +215,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    // The whole row is the checkbox; 44pt keeps it a comfortable target.
+    minHeight: 44,
   },
   check: {
     width: 15,

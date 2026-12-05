@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -31,6 +32,7 @@ import { SessionRow } from '@/components/SessionRow'
 import { SwipeRow } from '@/components/SwipeRow'
 import { ApiError, api, errorMessage, type Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { hapticLight } from '@/lib/haptics'
 import { readFollows, writeFollows } from '@/lib/follows'
 import {
   isLive,
@@ -73,7 +75,7 @@ export default function SessionListScreen() {
   const insets = useSafeAreaInsets()
   const { gateway, token, signOut } = useAuth()
 
-  const { list, groups, error: feedError, refresh } = useGatewayFeed()
+  const { list, groups, error: feedError, refresh, connected } = useGatewayFeed()
   const [titles, setTitles] = useState<Record<string, string>>({})
   const sessions = useMemo(
     () => applyTitles(list?.sessions ?? noSessions, titles),
@@ -100,7 +102,7 @@ export default function SessionListScreen() {
   const [read, setRead] = useState<ReadState | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   // Render stays pure: the clock advances when a push lands, not mid-render.
-  const [now, setNow] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
 
   const load = useCallback(async (mode: 'initial' | 'refresh') => {
     setError('')
@@ -142,6 +144,15 @@ export default function SessionListScreen() {
     return () => clearInterval(tick)
   }, [focused])
 
+  // Losing the socket is not an outage — HTTP polling still refreshes the
+  // list — so the banner names a reconnection, not being offline. A brief
+  // drop on launch or resume is not worth naming.
+  const [reconnecting, setReconnecting] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setReconnecting(!connected && focused), 3000)
+    return () => clearTimeout(timer)
+  }, [connected, focused])
+
   const sessionKey = useCallback(
     (session: Session) => `${session.machine}:${session.engine}:${session.native_id}`,
     [],
@@ -179,6 +190,28 @@ export default function SessionListScreen() {
       }
     },
     [gateway, token, signOut, refresh],
+  )
+
+  // A swipe is easy to trigger by accident, so archiving asks first.
+  const confirmArchive = useCallback(
+    (session: Session) => {
+      Alert.alert(
+        '归档会话？',
+        '从列表移出，记录仍然保留。',
+        [
+          { text: '返回', style: 'cancel' },
+          {
+            text: '归档',
+            style: 'destructive',
+            onPress: () => {
+              hapticLight()
+              void archive(session)
+            },
+          },
+        ],
+      )
+    },
+    [archive],
   )
 
   const machines = useMemo(
@@ -344,6 +377,7 @@ export default function SessionListScreen() {
               // no room for one, so the count doubles as the filter.
               <Pressable
                 onPress={() => setUnreadOnly((value) => !value)}
+                hitSlop={{ top: 9, bottom: 9 }}
                 accessibilityRole="button"
                 accessibilityState={{ selected: unreadOnly }}
                 accessibilityLabel={unreadOnly ? '显示全部会话' : `只看未读，${unreadCount} 条`}
@@ -362,7 +396,7 @@ export default function SessionListScreen() {
                   ]}
                 />
                 <Text
-                  style={{ fontSize: 11, color: unreadOnly ? c.accentText : c.text }}
+                  style={{ fontSize: 11.5, color: unreadOnly ? c.accentText : c.text }}
                 >
                   未读 {unreadCount}
                 </Text>
@@ -374,6 +408,7 @@ export default function SessionListScreen() {
             )}
             <Pressable
               onPress={() => setFilterOpen(true)}
+              hitSlop={{ top: 9, bottom: 9 }}
               accessibilityRole="button"
               accessibilityLabel="筛选"
               style={({ pressed }) => [
@@ -385,7 +420,7 @@ export default function SessionListScreen() {
               ]}
             >
               <SlidersHorizontal size={12} color={c.muted} strokeWidth={1.8} />
-              <Text style={{ color: c.muted, fontSize: 11 }}>{windowLabel(windowChoice)}</Text>
+              <Text style={{ color: c.muted, fontSize: 11.5 }}>{windowLabel(windowChoice)}</Text>
             </Pressable>
           </View>
         </View>
@@ -405,6 +440,10 @@ export default function SessionListScreen() {
             />
           ))}
         </ScrollView>
+
+        {reconnecting && !connected ? (
+          <Text style={[styles.reconnect, { color: c.muted }]}>实时连接重连中…</Text>
+        ) : null}
       </View>
 
       <FlatList
@@ -474,7 +513,7 @@ export default function SessionListScreen() {
                   icon: <Archive size={17} color={c.sidebar} strokeWidth={1.8} />,
                   background: c.muted,
                   foreground: c.sidebar,
-                  onPress: () => void archive(session),
+                  onPress: () => confirmArchive(session),
                 },
               ]}
             >
@@ -598,16 +637,28 @@ export default function SessionListScreen() {
               label="只看未读"
               detail="上次打开之后又有变化的会话，不受时间窗口限制"
               selected={unreadOnly}
+              toggle
               onPress={() => setUnreadOnly((value) => !value)}
             />
             <MenuRow
               label="只看活跃"
               detail="运行中，或停下来等待回答"
               selected={activeOnly}
+              toggle
               onPress={() => setActiveOnly((value) => !value)}
             />
           </SheetSection>
         </ScrollView>
+        <Pressable
+          onPress={() => setFilterOpen(false)}
+          accessibilityRole="button"
+          style={({ pressed }) => [
+            styles.sheetDone,
+            { backgroundColor: c.accent, opacity: pressed ? 0.82 : 1 },
+          ]}
+        >
+          <Text style={{ color: c.accentText, fontSize: 15, fontWeight: '600' }}>完成</Text>
+        </Pressable>
       </Sheet>
     </View>
   )
@@ -665,6 +716,8 @@ function Chip({ label, active, onPress }: { label: string; active: boolean; onPr
   return (
     <Pressable
       onPress={onPress}
+      hitSlop={{ top: 9, bottom: 9 }}
+      accessibilityRole="button"
       style={{
         paddingHorizontal: 11,
         paddingVertical: 5,
@@ -737,7 +790,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   count: {
-    fontSize: 11,
+    fontSize: 11.5,
   },
   unreadPill: {
     flexDirection: 'row',
@@ -767,6 +820,11 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 16,
     paddingVertical: 10,
+  },
+  reconnect: {
+    fontSize: 11.5,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
   },
   branch: {
     flexDirection: 'row',
@@ -830,6 +888,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingTop: 12,
     paddingBottom: 2,
+  },
+  sheetDone: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
   },
   fab: {
     position: 'absolute',

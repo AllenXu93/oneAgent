@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 
 import { api, errorMessage, type Ref, type TranscriptEvent } from '@/lib/api'
+import { hapticError, hapticSuccess } from '@/lib/haptics'
 import { useTheme } from '@/lib/theme'
 
 type Question = { id: string; header?: string; question: string; isOther?: boolean; options?: { label: string; description?: string }[] }
@@ -67,8 +68,10 @@ function ActionCard({ item, gateway, token, session }: { item: Item; gateway: st
     setError('')
     try {
       await api.replyAction(gateway, token, session, turn, action.id, decision ? { decision } : { answers })
+      hapticSuccess()
       setState('sent')
     } catch (err) {
+      hapticError()
       setError(errorMessage(err))
       setState('idle')
     }
@@ -119,5 +122,5 @@ const styles = StyleSheet.create({
   list: { flexGrow: 0, maxHeight: 260, paddingHorizontal: 12 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, padding: 10, gap: 7, marginVertical: 5 },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  button: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, minHeight: 34, paddingHorizontal: 9, paddingVertical: 6, justifyContent: 'center' },
+  button: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, minHeight: 44, paddingHorizontal: 9, paddingVertical: 6, justifyContent: 'center' },
 })

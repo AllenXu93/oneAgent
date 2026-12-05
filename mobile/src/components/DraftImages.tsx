@@ -34,7 +34,7 @@ export function AddImages({ images, disabled, onChange, onError }: {
   }
 
   return (
-    <Pressable onPress={() => void add()} disabled={unavailable} accessibilityRole="button"
+    <Pressable onPress={() => void add()} disabled={unavailable} hitSlop={4} accessibilityRole="button"
       accessibilityLabel="添加图片" style={[styles.add, { backgroundColor: c.sidebar, opacity: unavailable ? 0.6 : 1 }]}>
       {busy ? <ActivityIndicator size="small" color={c.muted} /> : <ImagePlus size={18} color={c.text} strokeWidth={1.7} />}
     </Pressable>
@@ -54,7 +54,7 @@ export function DraftImages({ images, onRemove }: {
           <Image source={{ uri: image.uri }} accessibilityLabel={image.fileName ?? `图片 ${index + 1}`} style={styles.image} />
           {onRemove ? (
             <Pressable accessibilityRole="button" accessibilityLabel={`移除图片 ${index + 1}`}
-              onPress={() => onRemove(index)} hitSlop={8} style={[styles.close, { backgroundColor: c.canvas }]}>
+              onPress={() => onRemove(index)} hitSlop={14} style={[styles.close, { backgroundColor: c.canvas }]}>
               <X size={13} color={c.text} />
             </Pressable>
           ) : null}

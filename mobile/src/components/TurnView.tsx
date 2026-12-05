@@ -343,7 +343,7 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
         accessibilityState={foldable ? { expanded: open } : undefined}
       >
         {running && !waiting ? (
-          <ActivityIndicator size="small" color={c.muted} style={styles.spinner} />
+          <ActivityIndicator size="small" color={c.warning} style={styles.spinner} />
         ) : null}
         <Text style={[styles.traceText, { color: c.muted }]}>
           {waiting ?? (running ? (elapsed ? `正在执行… · 用时 ${elapsed}` : '正在执行…') : elapsed ? `用时 ${elapsed}` : '运行步骤')}
@@ -528,7 +528,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   stamp: {
-    fontSize: 10,
+    fontSize: 11.5,
   },
   stampRow: {
     flexDirection: 'row',
@@ -560,7 +560,7 @@ const styles = StyleSheet.create({
     paddingBottom: 2,
   },
   stepsLabel: {
-    fontSize: 10.5,
+    fontSize: 11.5,
     paddingHorizontal: 2,
     paddingVertical: 3,
   },
@@ -595,7 +595,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   blockLabel: {
-    fontSize: 10,
+    fontSize: 11.5,
     fontWeight: '600',
   },
   detailLine: {
