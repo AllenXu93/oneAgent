@@ -45,10 +45,7 @@ function RootNavigator() {
           if (!params?.machine || !params.engine || !params.native_id) return undefined
           return JSON.stringify([params.machine, params.engine, params.native_id, params.turn_id ?? ''])
         }} />
-        <Stack.Screen
-          name="new"
-          options={{ presentation: 'modal', animation: 'slide_from_bottom' }}
-        />
+        <Stack.Screen name="new" />
         <Stack.Screen name="settings" />
       </Stack>
     </>
