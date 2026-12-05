@@ -100,10 +100,6 @@ type Detail struct {
 	TotalTurns int `json:"-"`
 	// LoadedThrough is independent of sidebar status and read marks.
 	LoadedThrough time.Time `json:"-"`
-	// Raw is the compact event log, one line per event, for the raw view. It
-	// is kept as lines so folding one live event in costs one append instead
-	// of copying the whole log.
-	Raw []string `json:"raw,omitempty"`
 }
 
 // Turn, Block, Tool and Watch are the folding model shared with the daemon.

@@ -73,11 +73,13 @@ func (a *App) sidebar(c *ui.Context) {
 			}
 
 			if a.listErr != "" {
-				ui.Text(c, a.listErr).FontSize(10).TextColor(t.Danger).Padding(2, 12).SingleLine().
+				// Errors are the one text the user has to read whole: a size
+				// up from the meta text, and two lines before the ellipsis.
+				ui.Text(c, a.listErr).FontSize(11.5).TextColor(t.Danger).Padding(2, 12).MaxLines(2).
 					Tooltip(a.listErrTip())
 			}
 			if a.uiErr != "" {
-				ui.Text(c, a.uiErr).FontSize(10).TextColor(t.Danger).Padding(2, 12).SingleLine().
+				ui.Text(c, a.uiErr).FontSize(11.5).TextColor(t.Danger).Padding(2, 12).MaxLines(2).
 					Tooltip(a.uiErr)
 			}
 
@@ -174,7 +176,7 @@ func (a *App) sidebar(c *ui.Context) {
 					a.refreshAsync(false)
 				}
 			})
-			ui.Text(c, a.status).FontSize(9).TextColor(t.TextMuted).SingleLine().
+			ui.Text(c, a.status).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
 				Padding(0, 12, 7, 12).Tooltip(a.status)
 		})
 }
@@ -614,18 +616,22 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 	t := c.Theme()
 	s := n.Session
 	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-		Padding(6, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(7)
+		Padding(7, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(8)
 	// Starting a new conversation means the list has no current row: the
 	// window is no longer showing the session it was on.
 	selected := a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
+	// The selected row is a raised card on the sidebar's plane — the one
+	// object lifted above the chrome, as the reference client's list does —
+	// rather than a darker smudge of the same gray.
 	switch {
 	case selected:
-		row.Background(tint(t.Text, 0.055))
+		row.Background(t.Surface).Border(1, t.Border)
 	case row.Hovered():
 		row.Background(tint(t.Text, 0.035))
 	}
-	// One line per conversation: mark, title, time. Status and cost stay in
-	// the tooltip, where they are available without competing with the title.
+	// One line per conversation: mark, title, state, time. Cost and the long
+	// status stay in the tooltip, where they are available without competing
+	// with the title.
 	tip := s.Title
 	if s.ParentThreadID != "" {
 		tip = tree.AgentLabel(*s) + "\n" + tip
@@ -639,6 +645,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 	if cs, ok := a.costs[s.Key]; ok && costShort(cs) != "" {
 		tip += "\n" + costShort(cs)
 	}
+	running := runningStatus(s.Status)
 	row.Children(func() {
 		if selected && a.theme == paperPalette {
 			ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(paperLight.fileInk).IgnoreInput(true)
@@ -668,6 +675,11 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		if selected {
 			title.FontWeight(600)
 		}
+		// Work in flight steps back: the row is alive but wants nothing, so
+		// its title dims and the spinner on the right carries the state.
+		if running && !s.Unread {
+			title.TextColor(t.TextMuted)
+		}
 		if s.Followed {
 			ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
 		}
@@ -677,7 +689,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		completed := s.Status == "completed" || s.Status == "done"
 		now := time.Now()
 		switch {
-		case runningStatus(s.Status):
+		case running:
 			// Work in flight is yellow and moving; a dot reads as an outcome.
 			ui.Spinner(c).Size(8, 8).TextColor(t.Warning).
 				Tooltip(statusLabel(s.Status, s.IncompleteReason))
@@ -690,9 +702,16 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 			}
 			ui.Row(c).Width(6).Height(6).Radius(3).Background(dot).Tooltip("未读")
 		case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, now):
-			ui.Row(c).Width(6).Height(6).Radius(3).
-				Background(statusColor(t, s.Status)).
-				Tooltip(statusLabel(s.Status, s.IncompleteReason))
+			// A turn that stopped short says so in words, not only in a
+			// colored dot: 「等回答」「失败」read at a glance, where amber and
+			// red dots had to be told apart by hue alone.
+			color := statusColor(t, s.Status)
+			ui.Row(c).Gap(4).AlignItems(ui.Center).
+				Tooltip(statusLabel(s.Status, s.IncompleteReason)).Children(func() {
+				ui.Row(c).Width(6).Height(6).Radius(3).Background(color)
+				ui.Text(c, statusLabel(s.Status, s.IncompleteReason)).
+					FontSize(10).FontWeight(600).TextColor(color).SingleLine()
+			})
 		}
 		when := t.TextMuted
 		if s.Unread {

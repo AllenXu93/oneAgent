@@ -578,7 +578,9 @@ func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft
 		a.messageAnnotations(c, annotationAnchor(v, b), selected, text)
 		a.iconAction(c, copyMark, "复制", func() {
 			c.WriteClipboard(text)
-			a.receipt = "已复制"
+			// A toast fades by itself; the composer's receipt line would keep
+			// "已复制" on screen until some later action cleared it.
+			c.Toast("已复制")
 		})
 		if a.messageBranchable(v, b) {
 			label := "分支到新聊天"

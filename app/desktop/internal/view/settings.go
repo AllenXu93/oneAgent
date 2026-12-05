@@ -452,7 +452,7 @@ func (a *App) settingsGeneral(c *ui.Context) {
 	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(8).
 		Background(tint(t.Text, 0.03)).Children(func() {
 		ui.Text(c, "外观").FontSize(12.5).FontWeight(600).Grow(1)
-		for _, name := range []string{defaultPalette, "enconvo-dark", paperPalette} {
+		for _, name := range []string{autoPalette, defaultPalette, "enconvo-dark", paperPalette} {
 			button := ui.Button(c, appearanceLabel(name)).FontSize(12)
 			if a.theme == name {
 				button.Background(t.Selection)

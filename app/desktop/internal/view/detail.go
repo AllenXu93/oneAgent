@@ -89,11 +89,7 @@ func (a *App) header(c *ui.Context) {
 			if d.TotalTurns > count {
 				count = d.TotalTurns
 			}
-			turns := fmt.Sprintf("%d turns", count)
-			if count == 1 {
-				turns = "1 turn"
-			}
-			ui.Text(c, turns).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, fmt.Sprintf("%d 轮", count)).FontSize(11).TextColor(t.TextMuted)
 		})
 	})
 }
@@ -283,7 +279,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		}).Grow(1).Padding(22, a.conversationSidePadding()).Gap(26)
 		if count == 0 {
 			list.Children(func() {
-				ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
+				ui.Text(c, "这个会话还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
 			})
 		}
 		// Reading up to the top of the pane loads the next page by itself. The
@@ -309,8 +305,10 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 			}
 		}
 		// Scrolling up leaves the list at the line the user is reading; this
-		// brings it back to the newest one without hunting for the end.
-		if !a.chat.FollowEnd {
+		// brings it back to the newest one without hunting for the end. The
+		// list itself knows whether it showed its end last frame, so the
+		// button appears exactly when there is somewhere to go back to.
+		if !a.chat.AtEnd() && !a.scrollToLast {
 			ui.Row(c).FillWidth().Justify(ui.End).Padding(0, 44, 6, 44).Children(func() {
 				btn := ui.Text(c, "↓ 回到底部").FontSize(10).TextColor(c.Theme().Text).
 					Padding(3, 8).Radius(6).Background(tint(c.Theme().Text, 0.06))

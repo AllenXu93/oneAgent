@@ -1395,9 +1395,6 @@ func TestSendAddsTheTurnAndItsCost(t *testing.T) {
 	if app.detail.Cost.CostUSD <= cost {
 		t.Fatalf("cost = %v, want more than %v", app.detail.Cost.CostUSD, cost)
 	}
-	if !strings.Contains(strings.Join(app.detail.Raw, "\n"), "assistant") {
-		t.Fatalf("raw log was not refreshed:\n%s", strings.Join(app.detail.Raw, "\n"))
-	}
 }
 
 // TestNewChatCreatesTheSessionFromTheFirstMessage: the window's choices become

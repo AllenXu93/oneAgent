@@ -14,6 +14,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/egoist/mygo"
 )
 
 const (
@@ -856,6 +857,25 @@ func (a *App) restorePending(key string, items []pendingSend) {
 	a.scrollToLast = true
 }
 
+// confirmDeletePending asks before dropping a queued message. Deletion is
+// the one queue action that puts nothing back — taking it back for editing
+// restores the text, deleting loses it — so a stray click on the small icon
+// must not silently lose a written message.
+func (a *App) confirmDeletePending(p pendingSend) {
+	if a.win != nil {
+		choice, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:  a.win,
+			Title:   "删除这条排队消息？",
+			Message: "删除后内容不会保留；想修改它，可以用旁边的「取回编辑」。",
+			Buttons: []string{"删除", "取消"}, DefaultButton: 1, CancelButton: 1,
+		})
+		if err != nil || choice.Button != 0 {
+			return
+		}
+	}
+	a.deletePending(p)
+}
+
 // deletePending removes one queued message without putting it anywhere.
 func (a *App) deletePending(p pendingSend) {
 	if p.TurnID == "" || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
@@ -1084,10 +1104,9 @@ func (a *App) finishWatch(key string) {
 		// A turn the user started in this window is read when it finishes,
 		// even if another session is open by then.
 		a.markRead(key, updated)
-		if a.selected == key {
-			a.chat.FollowEnd = false
-			a.chat.ScrollToEnd()
-		}
+		// Where the conversation sits is the reader's: a list following its
+		// end follows the finished turn by itself, and one the user scrolled
+		// up keeps the line being read.
 		if a.win != nil {
 			a.win.Invalidate()
 		}

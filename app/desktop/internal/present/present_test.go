@@ -73,9 +73,6 @@ func TestDetailPairsToolsAndBuildsTurns(t *testing.T) {
 	if d.Turns[1].Status != "running" {
 		t.Fatalf("second status = %q, want running", d.Turns[1].Status)
 	}
-	if !strings.Contains(strings.Join(d.Raw, "\n"), "tool_use") || !strings.Contains(strings.Join(d.Raw, "\n"), "Edit") {
-		t.Fatalf("raw log missing tool use:\n%s", strings.Join(d.Raw, "\n"))
-	}
 }
 
 // TestApplyDeltaExtendsTheLiveBlockInPlace: a delta frame updates the block it
@@ -245,8 +242,7 @@ func TestDetailFoldsRecoveredAgyToolErrors(t *testing.T) {
 			if toolErrors != 1 || turnErrors != wantTurnErrors {
 				t.Fatalf("tool errors = %d, turn errors = %d, want 1 and %d", toolErrors, turnErrors, wantTurnErrors)
 			}
-			if events[1].Type != engine.TypeError || events[1].Text != nativeError ||
-				!strings.Contains(strings.Join(d.Raw, "\n"), "error           Created At:") {
+			if events[1].Type != engine.TypeError || events[1].Text != nativeError {
 				t.Fatal("raw history must retain the original error")
 			}
 		})

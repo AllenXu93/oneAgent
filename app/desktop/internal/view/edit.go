@@ -91,7 +91,20 @@ func (a *App) editForm(c *ui.Context) {
 	e := a.edit
 	ui.Column(c).Padding(0, 10, 6, 10).Gap(5).Children(func() {
 		ui.Text(c, e.label).FontSize(10).TextColor(t.TextMuted).SingleLine().Tooltip(e.label)
-		ui.TextInput(c, &e.value).FillWidth()
+		input := ui.TextInput(c, &e.value).FillWidth().AutoFocus()
+		// The same keys the directory editor answers: Enter commits, Esc
+		// cancels, so a rename never needs the mouse.
+		input.OnTextKey(func(k ui.TextKey) bool {
+			switch k.Key {
+			case ui.KeyEnter:
+				a.commitEdit()
+				return true
+			case ui.KeyEscape:
+				a.edit = nil
+				return true
+			}
+			return false
+		})
 		if e.err != "" {
 			ui.Text(c, e.err).FontSize(10).TextColor(t.Danger).SingleLine().Tooltip(e.err)
 		}
@@ -212,10 +225,23 @@ func (a *App) setArchived(key string, archived bool) {
 }
 
 // archiveSessions puts away every session of a directory in one go, through
-// the same per-session call the row menu uses.
+// the same per-session call the row menu uses. Putting many away at once
+// asks first: the rows leave the list together, and a mis-aimed click should
+// not empty a directory.
 func (a *App) archiveSessions(keys []string) {
 	if len(keys) == 0 {
 		return
+	}
+	if a.win != nil {
+		choice, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:  a.win,
+			Title:   fmt.Sprintf("归档这 %d 个会话？", len(keys)),
+			Message: "归档的会话从列表收起；侧栏底部的「已归档」可以随时找回。",
+			Buttons: []string{"归档", "取消"}, DefaultButton: 0, CancelButton: 1,
+		})
+		if err != nil || choice.Button != 0 {
+			return
+		}
 	}
 	a.uiErr = ""
 	a.watching.Add(1)

@@ -37,6 +37,10 @@ type palette struct {
 const defaultPalette = "enconvo"
 const paperPalette = "paper"
 
+// autoPalette is enconvo without a fixed appearance: the system's light or
+// dark decides, so the window follows the desktop as it changes.
+const autoPalette = "enconvo-auto"
+
 // themeFor picks the palette named, falling back to the default for an empty
 // or unknown name.
 func themeFor(name string, base *ui.Theme) *ui.Theme {
@@ -75,13 +79,16 @@ func normalizePalette(name string) string {
 	return defaultPalette
 }
 
-// appearanceLabel names the two appearances in the window's language.
+// appearanceLabel names the appearances in the window's language.
 func appearanceLabel(name string) string {
 	if name == paperPalette {
 		return "纸笺"
 	}
 	if name == "enconvo-dark" {
 		return "深色"
+	}
+	if name == autoPalette {
+		return "跟随系统"
 	}
 	return "浅色"
 }
@@ -138,6 +145,7 @@ var paperLight = themeColors{
 var palettes = map[string]palette{
 	"enconvo":      {alwaysLight: true, light: enconvoLight, dark: enconvoDark},
 	"enconvo-dark": {alwaysDark: true, light: enconvoDark, dark: enconvoDark},
+	autoPalette:    {light: enconvoLight, dark: enconvoDark},
 	paperPalette:   {alwaysLight: true, light: paperLight},
 }
 

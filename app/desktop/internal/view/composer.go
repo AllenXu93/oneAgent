@@ -70,7 +70,7 @@ func (a *App) composer(c *ui.Context) {
 				a.attachmentRow(c)
 			}
 			if a.sendErr != "" {
-				ui.Text(c, a.sendErr).FontSize(10).TextColor(t.Danger).SingleLine().
+				ui.Text(c, a.sendErr).FontSize(11.5).TextColor(t.Danger).MaxLines(2).
 					Tooltip(a.sendErr)
 			}
 
@@ -376,9 +376,9 @@ func (a *App) queuedRow(c *ui.Context, p pendingSend) {
 			return
 		}
 		if !p.Uneditable {
-			a.queueIcon(c, pencilMark, "编辑", t.TextMuted, func() { a.editPending(p) })
+			a.queueIcon(c, pencilMark, "取回编辑", t.TextMuted, func() { a.editPending(p) })
 		}
-		a.queueIcon(c, trashMark, "删除", t.Danger, func() { a.deletePending(p) })
+		a.queueIcon(c, trashMark, "删除", t.Danger, func() { a.confirmDeletePending(p) })
 		a.steerButton(c, p)
 	})
 }
