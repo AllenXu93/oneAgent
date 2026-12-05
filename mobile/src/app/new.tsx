@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -13,7 +13,7 @@ import {
 } from 'react-native'
 import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { X } from 'lucide-react-native'
+import { ChevronLeft } from 'lucide-react-native'
 
 import { AddImages, DraftImages } from '@/components/DraftImages'
 import { ApiError, api, errorMessage, type Session } from '@/lib/api'
@@ -98,6 +98,11 @@ export default function NewSessionScreen() {
     if (next) setEngine(next)
   }
 
+  function back() {
+    if (router.canGoBack()) router.back()
+    else router.replace('/')
+  }
+
   async function create() {
     if (creating.current) return
     const m = machine.trim()
@@ -139,7 +144,7 @@ export default function NewSessionScreen() {
         return
       }
       Alert.alert('已发送', '会话已在目标机器上启动，稍后会出现在列表里。', [
-        { text: '好', onPress: () => router.back() },
+        { text: '好', onPress: back },
       ])
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
@@ -150,17 +155,27 @@ export default function NewSessionScreen() {
     }
   }
 
+  const canSend = !busy && (!!prompt.trim() || images.length > 0)
+
   return (
     <View style={{ flex: 1, backgroundColor: c.canvas }}>
-      <View style={[styles.header, { paddingTop: insets.top }]}>
+      <View
+        style={[
+          styles.header,
+          { paddingTop: insets.top, borderBottomColor: c.border, backgroundColor: c.canvas },
+        ]}
+      >
         <Pressable
-          onPress={() => router.back()}
+          onPress={back}
           hitSlop={8}
-          style={styles.iconButton}
           accessibilityRole="button"
-          accessibilityLabel="关闭"
+          accessibilityLabel="返回"
+          style={({ pressed }) => [
+            styles.iconButton,
+            { backgroundColor: pressed ? c.hover : 'transparent' },
+          ]}
         >
-          <X size={21} color={c.text} strokeWidth={1.8} />
+          <ChevronLeft size={23} color={c.text} strokeWidth={1.8} />
         </Pressable>
         <Text style={[styles.title, { color: c.text }]}>新建会话</Text>
         <View style={styles.iconButton} />
@@ -171,74 +186,104 @@ export default function NewSessionScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
-          contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 6 }}
+          contentContainerStyle={{ padding: 16, paddingBottom: 20, gap: 18 }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
         >
-          <Label text="机器" />
-          <Input value={machine} onChangeText={setMachine} placeholder="macbook" c={c} />
-          <Chips values={machines} active={machine} onPick={pickMachine} />
+          <Section title="运行位置">
+            <Field label="机器">
+              <Input value={machine} onChangeText={setMachine} placeholder="macbook" c={c} />
+              <Chips values={machines} active={machine} onPick={pickMachine} />
+            </Field>
 
-          <Label text="引擎" />
-          <Input value={engine} onChangeText={setEngine} placeholder="claude" c={c} />
-          <Chips values={engines} active={engine} onPick={setEngine} />
+            <Field label="引擎">
+              <Input value={engine} onChangeText={setEngine} placeholder="claude" c={c} />
+              <Chips values={engines} active={engine} onPick={setEngine} />
+            </Field>
 
-          <Label text="工作目录" />
-          <Input
-            value={cwd}
-            onChangeText={setCwd}
-            placeholder="/Users/you/code/project"
-            c={c}
-            autoCapitalize="none"
-          />
-          <Chips
-            values={dirs}
-            active={cwd}
-            onPick={setCwd}
-            format={(dir) => shortPath(dir)}
-          />
+            <Field label="工作目录">
+              <Input
+                value={cwd}
+                onChangeText={setCwd}
+                placeholder="/Users/you/code/project"
+                c={c}
+                autoCapitalize="none"
+              />
+              <Chips values={dirs} active={cwd} onPick={setCwd} format={(dir) => shortPath(dir)} />
+            </Field>
+          </Section>
 
-          <Label text="消息" />
-          <TextInput
-            value={prompt}
-            onChangeText={setPrompt}
-            placeholder="让 agent 做什么…"
-            placeholderTextColor={c.muted}
-            multiline
-            autoFocus
-            textAlignVertical="top"
-            style={[
-              styles.prompt,
-              { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
-            ]}
-          />
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <AddImages images={images} disabled={busy} onChange={added => { setError(''); setImages(previous => [...previous, ...added]) }} onError={setError} />
-            <DraftImages images={images} onRemove={busy ? undefined : index => setImages(current => current.filter((_, i) => i !== index))} />
-          </View>
-
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <View style={{ flex: 1 }}>
-              <Label text="模型（可选）" />
-              <Input value={model} onChangeText={setModel} placeholder="默认" c={c} autoCapitalize="none" />
+          <Section title="消息">
+            <TextInput
+              value={prompt}
+              onChangeText={setPrompt}
+              placeholder="让 agent 做什么…"
+              placeholderTextColor={c.muted}
+              multiline
+              textAlignVertical="top"
+              style={[
+                styles.prompt,
+                { color: c.text, backgroundColor: c.input, borderColor: c.border },
+              ]}
+            />
+            <View style={styles.images}>
+              <AddImages
+                images={images}
+                disabled={busy}
+                onChange={(added) => {
+                  setError('')
+                  setImages((previous) => [...previous, ...added])
+                }}
+                onError={setError}
+              />
+              <DraftImages
+                images={images}
+                onRemove={
+                  busy
+                    ? undefined
+                    : (index) => setImages((current) => current.filter((_, i) => i !== index))
+                }
+              />
             </View>
-            <View style={{ flex: 1 }}>
-              <Label text="Effort（可选）" />
-              <Input value={effort} onChangeText={setEffort} placeholder="默认" c={c} autoCapitalize="none" />
-            </View>
-          </View>
+          </Section>
 
+          <Section title="可选设置">
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Field label="模型">
+                  <Input value={model} onChangeText={setModel} placeholder="默认" c={c} autoCapitalize="none" />
+                </Field>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Field label="Effort">
+                  <Input value={effort} onChangeText={setEffort} placeholder="默认" c={c} autoCapitalize="none" />
+                </Field>
+              </View>
+            </View>
+          </Section>
+
+          <Text style={[styles.hint, { color: c.muted }]}>
+            会话由目标机器上的 oneAgent daemon 启动，该机器需要开启 [remote] accept_commands。
+          </Text>
+        </ScrollView>
+
+        <View
+          style={[
+            styles.footer,
+            {
+              paddingBottom: insets.bottom + 12,
+              backgroundColor: c.canvas,
+              borderTopColor: c.border,
+            },
+          ]}
+        >
           {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
-
           <Pressable
             onPress={() => void create()}
-            disabled={busy || (!prompt.trim() && !images.length)}
+            disabled={!canSend}
             style={({ pressed }) => [
               styles.primary,
-              {
-                backgroundColor: c.accent,
-                opacity: pressed || busy || (!prompt.trim() && !images.length) ? 0.6 : 1,
-              },
+              { backgroundColor: c.accent, opacity: pressed || !canSend ? 0.6 : 1 },
             ]}
           >
             {busy ? (
@@ -247,19 +292,32 @@ export default function NewSessionScreen() {
               <Text style={[styles.primaryText, { color: c.accentText }]}>创建并发送</Text>
             )}
           </Pressable>
-
-          <Text style={[styles.hint, { color: c.muted }]}>
-            会话由目标机器上的 oneAgent daemon 启动，该机器需要开启 [remote] accept_commands。
-          </Text>
-        </ScrollView>
+        </View>
       </KeyboardAvoidingView>
     </View>
   )
 }
 
-function Label({ text }: { text: string }) {
+function Section({ title, children }: { title: string; children: ReactNode }) {
   const { c } = useTheme()
-  return <Text style={[styles.label, { color: c.muted }]}>{text}</Text>
+  return (
+    <View style={styles.section}>
+      <Text style={[styles.sectionTitle, { color: c.muted }]}>{title}</Text>
+      <View style={[styles.card, { backgroundColor: c.sidebar, borderColor: c.border }]}>
+        {children}
+      </View>
+    </View>
+  )
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  const { c } = useTheme()
+  return (
+    <View style={styles.field}>
+      <Text style={[styles.label, { color: c.muted }]}>{label}</Text>
+      {children}
+    </View>
+  )
 }
 
 function Input({
@@ -283,7 +341,7 @@ function Input({
       placeholderTextColor={c.muted}
       autoCapitalize={autoCapitalize ?? 'none'}
       autoCorrect={false}
-      style={[styles.input, { color: c.text, backgroundColor: c.sidebar, borderColor: c.border }]}
+      style={[styles.input, { color: c.text, backgroundColor: c.input, borderColor: c.border }]}
     />
   )
 }
@@ -305,7 +363,7 @@ function Chips({
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{ gap: 8, paddingVertical: 4 }}
+      contentContainerStyle={{ gap: 8 }}
       keyboardShouldPersistTaps="handled"
     >
       {values.map((value) => {
@@ -315,10 +373,10 @@ function Chips({
             key={value}
             onPress={() => onPick(value)}
             style={{
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 13,
-              borderWidth: 1,
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
               borderColor: on ? c.accent : c.border,
               backgroundColor: on ? c.accent : 'transparent',
               maxWidth: 230,
@@ -326,7 +384,7 @@ function Chips({
           >
             <Text
               numberOfLines={1}
-              style={{ fontSize: 11, color: on ? c.accentText : c.muted }}
+              style={{ fontSize: 12, color: on ? c.accentText : c.muted }}
             >
               {format ? format(value) : value}
             </Text>
@@ -343,6 +401,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 8,
     paddingBottom: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   iconButton: {
     width: 36,
@@ -356,46 +415,76 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
+  section: {
+    gap: 8,
+  },
+  sectionTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.3,
+    paddingHorizontal: 2,
+  },
+  card: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    padding: 14,
+    gap: 14,
+  },
+  field: {
+    gap: 6,
+  },
   label: {
     fontSize: 12,
-    marginTop: 10,
   },
   input: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
+    fontSize: 15,
   },
   prompt: {
-    minHeight: 104,
+    minHeight: 120,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  error: {
-    fontSize: 12,
-    lineHeight: 17,
-    marginTop: 10,
-  },
-  primary: {
-    minHeight: 46,
-    borderRadius: radius,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 14,
-  },
-  primaryText: {
     fontSize: 15,
-    fontWeight: '600',
+    lineHeight: 21,
+  },
+  images: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  row: {
+    flexDirection: 'row',
+    gap: 10,
   },
   hint: {
     fontSize: 11,
     lineHeight: 17,
-    marginTop: 10,
     textAlign: 'center',
+    paddingHorizontal: 8,
+  },
+  footer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    gap: 8,
+  },
+  error: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  primary: {
+    minHeight: 48,
+    borderRadius: radius,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryText: {
+    fontSize: 15,
+    fontWeight: '600',
   },
 })
