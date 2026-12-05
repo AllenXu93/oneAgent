@@ -47,6 +47,7 @@ import {
 import { useAuth } from '@/lib/auth'
 import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
 import { notificationScope } from '@/lib/completionDevice'
+import { hapticError, hapticSuccess } from '@/lib/haptics'
 import {
   cacheHit,
   clock,
@@ -190,10 +191,13 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [olderEvents, setOlderEvents] = useState<TranscriptEvent[]>([])
   const historyCursor = useRef(0)
   const loadingOlder = useRef(false)
+  // The ref guards re-entry; the state lets the list header show the spinner.
+  const [olderBusy, setOlderBusy] = useState(false)
   const olderSeq = useRef(0)
   const resetOlder = useCallback((before: number) => {
     olderSeq.current++
     loadingOlder.current = false
+    setOlderBusy(false)
     historyCursor.current = before
     setOlderEvents([])
   }, [])
@@ -425,6 +429,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     if (!valid || !token || !before || loadingOlder.current) return
     const mine = ++olderSeq.current
     loadingOlder.current = true
+    setOlderBusy(true)
     try {
       // A 200-event page can consist entirely of events hidden by this view.
       let page: Transcript
@@ -447,7 +452,10 @@ function ConversationScreen({ scope }: { scope: string }) {
       if (caught instanceof ApiError && caught.status === 409) void load('silent')
       if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) dropCachedHistory()
     } finally {
-      if (mine === olderSeq.current) loadingOlder.current = false
+      if (mine === olderSeq.current) {
+        loadingOlder.current = false
+        setOlderBusy(false)
+      }
     }
   }, [valid, token, gateway, ref, view, sessionKey, signOut, scope, load, dropCachedHistory])
 
@@ -677,8 +685,10 @@ function ConversationScreen({ scope }: { scope: string }) {
         ) }, sessionKey, transcriptRef.current?.events ?? []))
       }
       await load('silent')
+      hapticSuccess()
       return true
     } catch (caught) {
+      hapticError()
       setEchoes((current) => ({
         session: sessionKey,
         items: current.session !== sessionKey ? [] : unknown
@@ -916,7 +926,10 @@ function ConversationScreen({ scope }: { scope: string }) {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <View style={{ flex: 1 }}>
-          {loading && !transcript ? (
+          {/* Until the chosen view's cache hydrates, the transcript below is
+              still the previous view's; show a placeholder rather than stale
+              turns. */}
+          {hydratedView !== view || (loading && !transcript) ? (
             <ActivityIndicator style={{ marginTop: 40 }} color={c.muted} />
           ) : error && !transcript ? (
             <View style={styles.failure}>
@@ -937,10 +950,17 @@ function ConversationScreen({ scope }: { scope: string }) {
               keyExtractor={(item) => item.key}
               renderItem={({ item }) => <TurnRow turn={item} result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
-                error ? (
-                  <Text style={[styles.banner, { color: c.danger, backgroundColor: c.sidebar }]}>
-                    {error}
-                  </Text>
+                olderBusy || error ? (
+                  <View>
+                    {olderBusy ? (
+                      <ActivityIndicator size="small" color={c.muted} style={{ marginBottom: 8 }} />
+                    ) : null}
+                    {error ? (
+                      <Text style={[styles.banner, { color: c.danger, backgroundColor: c.sidebar }]}>
+                        {error}
+                      </Text>
+                    ) : null}
+                  </View>
                 ) : undefined
               }
               ListEmptyComponent={
@@ -1365,7 +1385,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   sync: {
-    fontSize: 10.5,
+    fontSize: 11.5,
   },
   cwd: {
     flex: 1,
@@ -1422,7 +1442,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   queueTag: {
-    fontSize: 10,
+    fontSize: 11.5,
     fontWeight: '600',
   },
   queueText: {

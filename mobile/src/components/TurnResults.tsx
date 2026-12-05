@@ -58,7 +58,7 @@ export function TurnResultsEntry({ turnID, result, stamp, canShare }: {
       {(stamp || media && detail || share) ? <View style={styles.entryRow}>
         {stamp && <Text style={{ color: c.muted, fontSize: 10 }}>{stamp}</Text>}
         {media && detail ? <Pressable accessibilityRole="button" accessibilityLabel={`查看本轮结果，${detail}`}
-          onPress={() => setPage('home')}
+          onPress={() => setPage('home')} hitSlop={{ top: 4, bottom: 4 }}
           style={({ pressed }) => [styles.entry, { backgroundColor: pressed ? c.hover : c.canvas, borderColor: c.border }]}>
           <Layers size={13} color={c.muted} strokeWidth={1.8} />
           <Text style={{ color: c.text, fontSize: 12, fontWeight: '600' }}>本轮结果</Text>
@@ -513,7 +513,7 @@ function LoadError({ message, retry }: { message: string; retry: () => void }) {
 
 const styles = StyleSheet.create({
   entryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  shareButton: { width: 36, height: 40, justifyContent: 'center', alignItems: 'center' },
+  shareButton: { width: 44, height: 44, justifyContent: 'center', alignItems: 'center' },
   headerAction: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
   entry: { minHeight: 36, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, minHeight: 49, borderBottomWidth: StyleSheet.hairlineWidth },

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native'
+import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Check, ChevronRight } from 'lucide-react-native'
 
@@ -19,22 +19,29 @@ export function Sheet({ visible, onClose, title, children }: SheetProps) {
   const insets = useSafeAreaInsets()
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={[styles.backdrop, { backgroundColor: c.overlay }]} onPress={onClose}>
-        <Pressable
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: c.canvas,
-              paddingBottom: insets.bottom + 12,
-            },
-          ]}
-          onPress={() => {}}
-        >
-          <View style={[styles.grabber, { backgroundColor: c.border }]} />
-          {title ? <Text style={[styles.title, { color: c.text }]}>{title}</Text> : null}
-          {children}
+      {/* Sheets carry text inputs (rename, token); on iOS the keyboard would
+          cover them without the avoidance padding. */}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <Pressable style={[styles.backdrop, { backgroundColor: c.overlay }]} onPress={onClose}>
+          <Pressable
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: c.canvas,
+                paddingBottom: insets.bottom + 12,
+              },
+            ]}
+            onPress={() => {}}
+          >
+            <View style={[styles.grabber, { backgroundColor: c.border }]} />
+            {title ? <Text style={[styles.title, { color: c.text }]}>{title}</Text> : null}
+            {children}
+          </Pressable>
         </Pressable>
-      </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   )
 }
@@ -45,14 +52,18 @@ interface MenuRowProps {
   icon?: ReactNode
   danger?: boolean
   selected?: boolean
+  /** A switch row: the trailing mark is a check when on, nothing when off. */
+  toggle?: boolean
   onPress: () => void
 }
 
-export function MenuRow({ label, detail, icon, danger, selected, onPress }: MenuRowProps) {
+export function MenuRow({ label, detail, icon, danger, selected, toggle, onPress }: MenuRowProps) {
   const { c } = useTheme()
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole={toggle ? 'checkbox' : 'button'}
+      accessibilityState={toggle ? { checked: !!selected } : undefined}
       style={({ pressed }) => [
         styles.row,
         { backgroundColor: pressed ? c.hover : 'transparent' },
@@ -65,7 +76,7 @@ export function MenuRow({ label, detail, icon, danger, selected, onPress }: Menu
       </View>
       {selected ? (
         <Check size={17} color={c.accent} strokeWidth={2.2} />
-      ) : (
+      ) : toggle ? null : (
         <ChevronRight size={16} color={c.muted} strokeWidth={1.6} />
       )}
     </Pressable>

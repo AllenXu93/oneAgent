@@ -33,7 +33,8 @@ const light: Palette = {
   pressed: '#E8E9ED',
   border: '#E9EAED',
   text: '#333333',
-  muted: '#7C7F87',
+  // #6E7178 keeps muted text at 4.5:1 against sidebar #F6F7F8.
+  muted: '#6E7178',
   accent: '#333333',
   accentText: '#FFFFFF',
   success: '#29AC42',

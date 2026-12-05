@@ -199,7 +199,7 @@ v1 不做底部 Tab，只有一个主对象，用单栈导航：
 | surface / input | `#FFFFFF` | `#232429` |
 | bubble | `#F5F6F9` | `#2E2E2E` |
 | text | `#333333` | `#F2F2F2` |
-| muted | `#7C7F87` | `#8E929B` |
+| muted | `#6E7178` | `#8E929B` |
 | border | `#E9EAED` | `#3A3C42` |
 | success | `#29AC42` | `#79FF92` |
 | warning | `#E58A12` | `#FFA02C` |
