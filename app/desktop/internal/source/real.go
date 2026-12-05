@@ -727,6 +727,25 @@ func (s *Sessions) SetBubbleStyle(name string) error {
 	return savePrefs(s.prefs)
 }
 
+// HeaderAutoHide says whether the session header's toolbar waits for the
+// pointer.
+func (s *Sessions) HeaderAutoHide() bool {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return s.prefs.HeaderAutoHide
+}
+
+// SetHeaderAutoHide remembers the toolbar's hiding choice.
+func (s *Sessions) SetHeaderAutoHide(hide bool) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	if s.prefs.HeaderAutoHide == hide {
+		return nil
+	}
+	s.prefs.HeaderAutoHide = hide
+	return savePrefs(s.prefs)
+}
+
 // Workspaces lists the names registered on this machine.
 func (s *Sessions) Workspaces(ctx context.Context) ([]Workspace, error) {
 	list, err := s.conversations.Workspaces(ctx)

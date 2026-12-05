@@ -86,14 +86,14 @@ func TestPaperMarkAndBookmarkFromReadingMenu(t *testing.T) {
 	a.openSession("m:a")
 	w.Frame()
 	r = locate()
-	if r.Y < 155 || r.Y > 630 {
+	if r.Y < 30 || r.Y > 630 {
 		t.Fatalf("switch did not restore paragraph: %+v", r)
 	}
 	a = New(src)
 	w = ui.NewTester(a.View, 1200, 780)
 	w.Frame()
 	r = locate()
-	if r.Y < 155 || r.Y > 630 {
+	if r.Y < 30 || r.Y > 630 {
 		t.Fatalf("restart did not restore paragraph: %+v", r)
 	}
 	w.RightClickAt(r.X+8, r.Y+r.H/2)
@@ -219,10 +219,10 @@ func TestPaperBookmarkPickerJumpsToChosenParagraph(t *testing.T) {
 	w = ui.NewTester(a.View, 1200, 780)
 	w.Frame()
 	for _, target := range []struct{ note, excerpt string }{{"检查候选节点", first}, {"保留复测依据", second}} {
-		click("书签 · 2")
+		clickAccess(t, w, "书签")
 		click("跳转到：" + target.note)
 		r, _ := w.Find(target.excerpt)
-		if a.paper.panel.open || r.Y < 150 || r.Y > 625 {
+		if a.paper.panel.open || r.Y < 30 || r.Y > 625 {
 			t.Fatalf("jump to %s at %+v, picker open %v", target.note, r, a.paper.panel.open)
 		}
 	}
@@ -231,13 +231,13 @@ func TestPaperBookmarkPickerJumpsToChosenParagraph(t *testing.T) {
 		t.Fatal("session switch failed")
 	}
 	w.Frame()
-	click("书签")
+	clickAccess(t, w, "书签")
 	if w.HasText("检查候选节点") || w.HasText("保留复测依据") {
 		t.Fatal("another session's bookmarks leaked")
 	}
 	a.openSession("m:a")
 	w.Frame()
-	click("书签 · 2")
+	clickAccess(t, w, "书签")
 	click("备注")
 	click("书签备注内容")
 	w.Type("！")
@@ -313,13 +313,13 @@ func TestBookmarkWithOptionalNoteAcrossAppearances(t *testing.T) {
 			a.chat.ScrollToEnd()
 			w.Frame()
 			r, _ = w.Find(excerpt)
-			if r.H > 0 && r.W > 0 && r.Y >= 150 && r.Y < 625 {
+			if r.H > 0 && r.W > 0 && r.Y >= 30 && r.Y < 625 {
 				t.Fatalf("scroll did not move target out of view: %+v", r)
 			}
-			click("书签 · 1")
+			clickAccess(t, w, "书签")
 			click("跳转到：" + excerpt)
 			r, _ = w.Find(excerpt)
-			if r.H <= 0 || r.W <= 0 || r.Y < 150 || r.Y > 625 {
+			if r.H <= 0 || r.W <= 0 || r.Y < 30 || r.Y > 625 {
 				t.Fatalf("cross-theme jump missed target %+v", r)
 			}
 		})

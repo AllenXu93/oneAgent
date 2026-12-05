@@ -48,6 +48,12 @@ type App struct {
 	// bubbleStyle is the user bubble's look ("gray" for the neutral one,
 	// anything else the palette's tint), from the source's saved prefs.
 	bubbleStyle string
+	// headerDetail says the one-line header has its facts section unfolded:
+	// the model's rate card, the token ledger and the working directory.
+	headerDetail bool
+	// headerAutoHide keeps the header's toolbar hidden until the pointer is
+	// over the header; the ··· menu toggles it and the prefs remember it.
+	headerAutoHide bool
 	// The home list's own scoping: which machine's sessions it shows ("" is
 	// every machine, homeLocal is this one, anything else a remote name), the
 	// workspace chip chosen above it, and whether the older-than-a-month
@@ -291,6 +297,9 @@ func newApp(src source.Source) *App {
 	a.completions.seen = make(map[[2]string]bool)
 	if prefs, ok := src.(bubblePrefs); ok {
 		a.bubbleStyle = prefs.BubbleStyle()
+	}
+	if prefs, ok := src.(headerPrefs); ok {
+		a.headerAutoHide = prefs.HeaderAutoHide()
 	}
 	if prefs, ok := src.(completionPrefs); ok {
 		a.completions.unread = prefs.UnreadCompletions()

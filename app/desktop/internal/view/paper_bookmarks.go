@@ -106,18 +106,25 @@ func (a *App) chooseBookmark(place source.PaperPlace) {
 
 func (a *App) paperBookmarkButton(c *ui.Context) {
 	list := a.paper.marks.Bookmarks[a.selected]
-	label := "书签"
+	t := c.Theme()
+	tip := "查看、备注或跳转到本会话的书签"
 	if len(list) > 0 {
-		label = fmt.Sprintf("书签 · %d", len(list))
+		tip = fmt.Sprintf("%d 个书签：查看、备注或跳转", len(list))
 	}
-	button := ui.Button(c, label).FontSize(11.5).Padding(4, 9).Tooltip("查看、备注或跳转到本会话的书签")
+	button := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip).Label("书签")
 	if len(list) > 0 {
-		fill := c.Theme().Selection
+		fill := t.Selection
 		if a.theme == paperPalette {
 			fill = ui.Hex("#F5D6D3")
 		}
 		button.Background(fill)
+	} else if button.Hovered() {
+		button.Background(t.SurfaceHover)
 	}
+	button.Children(func() {
+		ui.Icon(c, starMark).Size(13, 13).TextColor(t.TextMuted)
+	})
 	p := &a.paper.panel
 	if button.Clicked() {
 		*p = paperBookmarkPanel{open: !p.open}
@@ -125,7 +132,6 @@ func (a *App) paperBookmarkButton(c *ui.Context) {
 	if !p.open {
 		return
 	}
-	t := c.Theme()
 	width, height := c.Size()
 	ui.PopoverBase(c, button, &p.open, func(panel ui.Element) {
 		panel.Width(min(344, width-16)).Padding(14).Gap(9).Radius(12).Background(t.Surface).

@@ -20,14 +20,10 @@ func TestTerminalPanelUsesTheOpenSessionsDirectory(t *testing.T) {
 	app.detail.Session.CWD = cwd
 	window := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() {
-			app.sessionActions(c)
 			app.terminalPanel(c)
 		})
 	}, 680, 520)
-	window.Frame()
-	if err := window.Click("终端"); err != nil {
-		t.Fatal(err)
-	}
+	app.toggleTerminal()
 	app.watching.Wait()
 	window.Frame()
 	if !window.HasText(cwd) || !window.HasText("关闭终端") {
@@ -49,19 +45,15 @@ func TestSessionDetailsExposeCopyID(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		row  model.Session
-		want bool
+		want string
 	}{
-		{name: "native", row: model.Session{NativeID: "native-id", ManagedID: "managed-id"}, want: true},
-		{name: "managed only", row: model.Session{ManagedID: "managed-id"}, want: true},
+		{name: "native", row: model.Session{NativeID: "native-id", ManagedID: "managed-id"}, want: "native-id"},
+		{name: "managed only", row: model.Session{ManagedID: "managed-id"}, want: "managed-id"},
 		{name: "no ID", row: model.Session{Key: "internal-key"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := New(newFakeSource(t))
-			app.detail = present.Detail(tc.row, nil)
-			window := ui.NewTester(app.sessionActions, 680, 80)
-			window.Frame()
-			if window.HasText("复制会话 ID") != tc.want {
-				t.Fatalf("visible copy action = %t, want %t", !tc.want, tc.want)
+			if got := sessionCopyID(tc.row); got != tc.want {
+				t.Fatalf("sessionCopyID = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -75,33 +67,45 @@ func TestSessionHeaderShowsDirectoryAndBranch(t *testing.T) {
 	app.detail.Session.Machine = "local-test"
 	app.composerGit = &composerGit{dir: cwd, branch: branch}
 
-	header := ui.NewTester(app.header, 760, 160)
+	// The one-line header carries the workspace and the branch; the full
+	// path waits in the detail section the ⓘ unfolds.
+	header := ui.NewTester(app.header, 900, 200)
 	header.Frame()
-	ref := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Children(func() { ui.Text(c, "· "+branch).FontSize(11.5) })
-	}, 650, 50)
-	ref.Frame()
-	full, _ := ref.Find("· " + branch)
-	dir, hasDir := header.Find(cwd)
-	git, hasGit := header.Find("· " + branch)
-	if !hasDir || !hasGit || git.W+0.5 < full.W || git.H > full.H+0.5 || git.Y >= dir.Y+dir.H {
-		t.Fatalf("directory and branch should fit on one line at normal width: directory=%+v, branch=%+v, needed=%+v", dir, git, full)
+	if !header.HasText("kubernetes") || !header.HasText(branch) {
+		t.Fatalf("header should show workspace and branch: %v", header.Texts())
 	}
+	if header.HasText(cwd) {
+		t.Fatal("the full path belongs to the folded detail section")
+	}
+
+	app.headerDetail = true
+	header.Frame()
+	if !header.HasText(cwd) {
+		t.Fatalf("the unfolded detail should show the full path: %v", header.Texts())
+	}
+	app.headerDetail = false
 
 	composer := ui.NewTester(app.composer, 650, 260)
 	composer.Frame()
-	if composer.HasText(cwd) || composer.HasText("· "+branch) {
+	if composer.HasText(cwd) || composer.HasText(branch) {
 		t.Fatal("the composer should not repeat session location")
 	}
 
+	// A long branch truncates on the one line instead of wrapping the header
+	// onto a second row.
+	short := ui.NewTester(app.header, 410, 260)
+	short.Frame()
+	shortHeight := float32(0)
+	if r, ok := short.Find(branch); ok {
+		shortHeight = r.H
+	}
 	longBranch := branch + "-" + strings.Repeat("long-topic-", 8) + "end"
 	app.composerGit.branch = longBranch
 	narrow := ui.NewTester(app.header, 410, 260)
 	narrow.Frame()
-	git, hasGit = narrow.Find("· " + longBranch)
-	workspace, hasWorkspace := narrow.Find("kubernetes")
-	if !hasGit || !hasWorkspace || git.H <= full.H || git.X+git.W > workspace.X {
-		t.Fatalf("the long branch should wrap before the workspace label: branch=%+v, workspace=%+v", git, workspace)
+	git, hasGit := narrow.Find(longBranch)
+	if !hasGit || git.H > shortHeight+0.5 {
+		t.Fatalf("a long branch should truncate on one line, not wrap: %+v vs height %v", git, shortHeight)
 	}
 }
 

@@ -384,6 +384,31 @@ func (a *App) setBubbleStyle(name string) {
 	}()
 }
 
+// setHeaderAutoHide switches whether the header's toolbar waits for the
+// pointer, and saves the choice for the next launch.
+func (a *App) setHeaderAutoHide(hide bool) {
+	if a.headerAutoHide == hide {
+		return
+	}
+	a.headerAutoHide = hide
+	a.uiErr = ""
+	go func() {
+		prefs, ok := a.src.(headerPrefs)
+		if !ok {
+			return
+		}
+		err := prefs.SetHeaderAutoHide(hide)
+		a.onMain(func() {
+			if err != nil {
+				a.uiErr = "保存工具栏设置失败: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
+}
+
 // setTheme switches the skin at once and saves it for the next launch. The
 // frame is repainted before the write finishes, so the choice never waits on
 // the disk.

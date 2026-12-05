@@ -173,6 +173,14 @@ var folderMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg"
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4L10.5 7h9A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5Z"/>
 </svg>`))
 
+// infoMark unfolds the session's facts — model, usage, directory — under
+// the one-line header.
+var infoMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 11v5"/>
+<circle cx="12" cy="7.6" r="1.3" fill="currentColor"/>
+</svg>`))
+
 // machineMark heads a machine's own tree in the remote view.
 var machineMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <rect x="3" y="4.5" width="18" height="12" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/>
