@@ -2,7 +2,6 @@ package present
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -79,9 +78,6 @@ func TestApplyEventBuildsTheLiveTurnInPlace(t *testing.T) {
 	}
 	if !live.Finished.Equal(at(7)) {
 		t.Fatalf("turn finished = %v, want the last event", live.Finished)
-	}
-	if !strings.Contains(strings.Join(d.Raw, "\n"), "tool_use") || !strings.Contains(strings.Join(d.Raw, "\n"), "boom") {
-		t.Fatalf("raw log did not grow with the applied events:\n%s", strings.Join(d.Raw, "\n"))
 	}
 }
 
@@ -165,10 +161,9 @@ func BenchmarkApplyEventLiveTurn(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				// Undo the previous iteration's append and log line so every
-				// iteration measures one frame of the same shape.
+				// Undo the previous iteration's append so every iteration
+				// measures one frame of the same shape.
 				turn.Blocks = turn.Blocks[:blocks]
-				d.Raw = d.Raw[:0]
 				if !ApplyEvent(d, event) {
 					b.Fatal("the live event was not applied")
 				}

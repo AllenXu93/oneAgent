@@ -80,6 +80,8 @@ func TestHandoffSidebarTree(t *testing.T) {
 		}
 	}
 
+	// The task row lives in the tree views; the home list is flat.
+	app.mode = int(tree.ByWorkspace)
 	view := ui.NewTester(app.View, 1200, 800)
 	view.Frame()
 	if err := view.Click(origin.Title); err != nil {

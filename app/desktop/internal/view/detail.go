@@ -89,11 +89,7 @@ func (a *App) header(c *ui.Context) {
 			if d.TotalTurns > count {
 				count = d.TotalTurns
 			}
-			turns := fmt.Sprintf("%d turns", count)
-			if count == 1 {
-				turns = "1 turn"
-			}
-			ui.Text(c, turns).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, fmt.Sprintf("%d 轮", count)).FontSize(11).TextColor(t.TextMuted).SingleLine()
 		})
 	})
 }
@@ -283,7 +279,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		}).Grow(1).Padding(22, a.conversationSidePadding()).Gap(26)
 		if count == 0 {
 			list.Children(func() {
-				ui.Text(c, "这个 session 还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
+				ui.Text(c, "这个会话还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
 			})
 		}
 		// Reading up to the top of the pane loads the next page by itself. The
@@ -309,8 +305,10 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 			}
 		}
 		// Scrolling up leaves the list at the line the user is reading; this
-		// brings it back to the newest one without hunting for the end.
-		if !a.chat.FollowEnd {
+		// brings it back to the newest one without hunting for the end. The
+		// list itself knows whether it showed its end last frame, so the
+		// button appears exactly when there is somewhere to go back to.
+		if !a.chat.AtEnd() && !a.scrollToLast {
 			ui.Row(c).FillWidth().Justify(ui.End).Padding(0, 44, 6, 44).Children(func() {
 				btn := ui.Text(c, "↓ 回到底部").FontSize(10).TextColor(c.Theme().Text).
 					Padding(3, 8).Radius(6).Background(tint(c.Theme().Text, 0.06))
@@ -322,6 +320,50 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 					a.chat.ScrollToEnd()
 				}
 			})
+		}
+		a.turnNavigator(c, count)
+	})
+}
+
+// navTicks caps the navigator's marks: a conversation longer than this maps
+// several turns to one tick rather than drawing a strip taller than the pane.
+const navTicks = 60
+
+// turnNavigator is the strip of ticks at the conversation's right edge while
+// the reader is scrolled up, as the reference client draws it: one tick per
+// turn, the visible one lit, a click jumps to that turn.
+func (a *App) turnNavigator(c *ui.Context, count int) {
+	if count < 4 || a.chat.AtEnd() || a.scrollToLast {
+		return
+	}
+	tm := c.Theme()
+	first, _ := a.chat.Visible()
+	step := 1
+	if count > navTicks {
+		step = (count + navTicks - 1) / navTicks
+	}
+	ui.Column(c).Absolute().Right(8).Top(0).Bottom(0).
+		Justify(ui.Center).AlignItems(ui.End).Gap(1).Children(func() {
+		for j := 0; j*step < count; j++ {
+			c.Key("nav#" + fmt.Sprint(j))
+			row := j * step
+			current := first >= row && first < row+step
+			tick := ui.Row(c).Padding(2, 4).Radius(3)
+			if tick.Hovered() {
+				tick.Background(tint(tm.Text, 0.06))
+			}
+			tick.Children(func() {
+				width := float32(9)
+				color := tint(tm.Text, 0.16)
+				if current {
+					width, color = 15, tint(tm.Text, 0.55)
+				}
+				ui.Row(c).Width(width).Height(2).Radius(1).Background(color)
+			})
+			if tick.Clicked() {
+				a.chat.FollowEnd = false
+				a.chat.ScrollTo(row, ui.Start)
+			}
 		}
 	})
 }

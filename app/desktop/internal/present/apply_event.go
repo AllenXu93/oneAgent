@@ -31,7 +31,6 @@ func ApplyEvent(d *model.Detail, e engine.Event) bool {
 	if t.Status != "failed" && t.Status != "incomplete" {
 		t.Status = turnview.Status(t)
 	}
-	d.Raw = appendRaw(d.Raw, e)
 	applyAction(&d.Actions, e)
 	return true
 }
@@ -69,9 +68,4 @@ func applyAction(pending *[]engine.PendingAction, e engine.Event) {
 		}
 		*pending = append(*pending, engine.PendingAction{Action: a, TurnID: e.TurnID})
 	}
-}
-
-// appendRaw adds one event's line to the raw log Detail builds.
-func appendRaw(lines []string, e engine.Event) []string {
-	return append(lines, rawEntry(e))
 }

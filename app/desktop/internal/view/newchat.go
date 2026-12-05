@@ -354,6 +354,18 @@ func (a *App) newChatView(c *ui.Context) {
 	a.syncNewChat(nc)
 	canAttach := nc.canAttach()
 
+	// Esc backs out one layer at a time: an open picker closes first, then
+	// the page itself. Focused fields (the directory editor, a slash query)
+	// consume their own Esc before this sees it.
+	if c.Shortcut(0, ui.KeyEscape) {
+		if a.pickOpen != "" {
+			a.pickOpen = ""
+		} else {
+			a.newChat = nil
+			return
+		}
+	}
+
 	// The page steps back so the dialog's white card is the one object on
 	// it, the way the reference client's home screen puts the composer on
 	// the canvas rather than on another pane.

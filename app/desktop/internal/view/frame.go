@@ -1,6 +1,7 @@
 package view
 
 import (
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,6 +41,21 @@ func (a *App) View(c *ui.Context) {
 	}
 	if a.isReadingPaper() && c.Shortcut(0, ui.KeyEscape) {
 		a.readingSession = ""
+	}
+	// The window-level keys the sidebar's controls already offer by mouse:
+	// refresh, and the four list modes in their tab order.
+	if a.settings == nil {
+		c.OnShortcut(ui.Cmd, ui.KeyR, func() {
+			if !a.refreshing {
+				a.refreshAsync(false)
+			}
+		})
+		if a.newChat == nil {
+			for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
+				mode := []int{modeHome, int(tree.ByActivity), int(tree.ByLocal), int(tree.ByWorkspace)}[i]
+				c.OnShortcut(ui.Cmd, key, func() { a.mode = mode })
+			}
+		}
 	}
 	width, _ := c.Size()
 	// The split's own floor is a sliver; keep the nav wide enough for its

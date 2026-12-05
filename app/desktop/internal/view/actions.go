@@ -110,7 +110,24 @@ func (a *App) agentActions(c *ui.Context) {
 					}
 				}
 				for _, decision := range action.Decisions {
-					if label := decisionLabels[decision]; label != "" && ui.Button(c, label).Disabled(!canAnswer).Clicked() {
+					label := decisionLabels[decision]
+					if label == "" {
+						continue
+					}
+					// The three decisions are not equals: approving is the
+					// action the card asks for, stopping the turn destroys
+					// work in flight, and declining sits between them.
+					var btn ui.Element
+					switch decision {
+					case "accept":
+						btn = ui.PrimaryButton(c, label)
+					case "cancel":
+						btn = ui.Button(c, label).TextColor(t.Danger).
+							Tooltip("结束当前 turn；排队消息保留")
+					default:
+						btn = ui.Button(c, label)
+					}
+					if btn.Disabled(!canAnswer).Clicked() {
 						submit(engine.ActionReply{Decision: decision})
 					}
 				}

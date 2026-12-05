@@ -474,40 +474,84 @@ func TestViewRendersWorkspaceEditing(t *testing.T) {
 	}
 }
 
-func TestDefaultActivityWindowIsOneDay(t *testing.T) {
+// TestHomeScopesAndGroups: the home list shows every age (the grouping, not
+// a window, carries time), scopes to the picked machine, and puts work in
+// flight in its own group.
+func TestHomeScopesAndGroups(t *testing.T) {
 	app := New(newFakeSource(t))
-	if app.mode != int(tree.ByActivity) {
-		t.Fatalf("default mode = %d, want activity", app.mode)
+	if app.mode != modeHome {
+		t.Fatalf("default mode = %d, want the home list", app.mode)
 	}
+	all := app.homeSessions()
+	if len(all) != 5 {
+		t.Fatalf("home sessions = %d, want all 5", len(all))
+	}
+
+	app.homeMachine = homeLocal
+	if got := len(app.homeSessions()); got != 4 {
+		t.Fatalf("本机 sessions = %d, want 4", got)
+	}
+	app.homeMachine = "linuxbox"
+	if got := len(app.homeSessions()); got != 1 {
+		t.Fatalf("linuxbox sessions = %d, want 1", got)
+	}
+
+	app.homeMachine = ""
+	groups, older := homeGroups(app.homeSessions(), time.Now())
+	running := 0
+	total := len(older)
+	for _, g := range groups {
+		total += len(g.sessions)
+		if g.label == "运行中" {
+			running = len(g.sessions)
+		}
+	}
+	if total != 5 {
+		t.Fatalf("grouped sessions = %d, want 5", total)
+	}
+	if running != 2 {
+		t.Fatalf("运行中 group = %d, want 2", running)
+	}
+	if len(older) != 0 {
+		t.Fatalf("older rows = %d, want 0 (nothing is a month old)", len(older))
+	}
+}
+
+func TestActivityWindowAndMachineScope(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.mode = int(tree.ByActivity)
 	if app.windowChoice != "1 天" {
 		t.Fatalf("default window = %q, want 1 天", app.windowChoice)
 	}
+	// The default day keeps the 48h-old row out of the activity tree.
 	if got := len(app.filteredSessions()); got != 4 {
-		t.Fatalf("sessions in one day = %d, want 4", got)
-	}
-
-	app.windowChoice = "1 小时"
-	if got := len(app.filteredSessions()); got != 3 {
-		t.Fatalf("sessions in one hour = %d, want 3", got)
+		t.Fatalf("activity sessions = %d, want 4", got)
 	}
 	app.windowChoice = "1 周"
 	if got := len(app.filteredSessions()); got != 5 {
-		t.Fatalf("sessions in one week = %d, want 5", got)
+		t.Fatalf("week activity sessions = %d, want 5", got)
 	}
-
-	// The window belongs to the activity view; the directory tree keeps all
-	// sessions.
-	app.windowChoice = "1 小时"
-	app.mode = int(tree.ByDirectory)
+	// A followed session stays past the window until the user lets it go.
+	app.windowChoice = "1 天"
+	app.sessions[4].Followed = true
 	if got := len(app.filteredSessions()); got != 5 {
-		t.Fatalf("directory sessions = %d, want 5", got)
+		t.Fatalf("followed past the window = %d, want 5", got)
+	}
+	// The machine picker scopes the tree tabs the same as the home list.
+	app.homeMachine = "linuxbox"
+	if got := app.filteredSessions(); len(got) != 1 || got[0].Key != "r:linuxbox:agy:n3" {
+		t.Fatalf("linuxbox tree sessions = %+v, want the one remote row", got)
+	}
+	app.homeMachine = homeLocal
+	if got := len(app.filteredSessions()); got != 4 {
+		t.Fatalf("本机 tree sessions = %d, want 4 (3 in the window + the followed one)", got)
 	}
 }
 
 func TestFilterActiveAndEngine(t *testing.T) {
 	app := New(newFakeSource(t))
-	if all := len(app.filteredSessions()); all != 4 {
-		t.Fatalf("all sessions in the default window = %d, want 4", all)
+	if all := len(app.filteredSessions()); all != 5 {
+		t.Fatalf("all sessions = %d, want 5", all)
 	}
 
 	app.mode = int(tree.ByDirectory)
@@ -1395,9 +1439,6 @@ func TestSendAddsTheTurnAndItsCost(t *testing.T) {
 	if app.detail.Cost.CostUSD <= cost {
 		t.Fatalf("cost = %v, want more than %v", app.detail.Cost.CostUSD, cost)
 	}
-	if !strings.Contains(strings.Join(app.detail.Raw, "\n"), "assistant") {
-		t.Fatalf("raw log was not refreshed:\n%s", strings.Join(app.detail.Raw, "\n"))
-	}
 }
 
 // TestNewChatCreatesTheSessionFromTheFirstMessage: the window's choices become
@@ -1972,8 +2013,8 @@ func TestSidebarLeavesOlderSessionsCollapsed(t *testing.T) {
 	}
 }
 
-// 关注 keeps a followed session after it stops being recent, and still shows
-// the ordinary recent ones.
+// The home list has no time window: a followed session stays reachable at
+// any age, folded only into its age group, never filtered away.
 func TestFollowViewKeepsFollowedSessions(t *testing.T) {
 	now := time.Now()
 	old := model.Session{Key: "old", Title: "old", Updated: now.Add(-72 * time.Hour), Followed: true}
@@ -1984,13 +2025,13 @@ func TestFollowViewKeepsFollowedSessions(t *testing.T) {
 		sessions: []model.Session{old, stale, recent},
 		expanded: map[string]bool{},
 	}
-	visible := app.filteredSessions()
+	visible := app.homeSessions()
 	keys := map[string]bool{}
 	for _, session := range visible {
 		keys[session.Key] = true
 	}
-	if !keys["old"] || !keys["recent"] || keys["stale"] {
-		t.Fatalf("visible = %v, want followed old and recent, not stale", keys)
+	if !keys["old"] || !keys["recent"] || !keys["stale"] {
+		t.Fatalf("visible = %v, want every session in the home list", keys)
 	}
 }
 
@@ -2268,7 +2309,7 @@ func TestSidebarKeepsViewTabsOnOneLine(t *testing.T) {
 	if app.sidebarWidth != sidebarWidthMin {
 		t.Fatalf("sidebar = %.0f, want the %.0f floor", app.sidebarWidth, sidebarWidthMin)
 	}
-	for _, label := range []string{"关注", "本地", "远程", "工作空间", "筛选"} {
+	for _, label := range []string{"会话", "活跃", "目录", "工作空间", "筛选"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("missing %q: %v", label, tt.Texts())

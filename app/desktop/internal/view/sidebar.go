@@ -22,7 +22,14 @@ func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	colors := a.colors(c)
 	all := a.sessions
-	visible, roots := a.sidebarTree()
+	home := a.mode == modeHome
+	var visible []model.Session
+	var roots []*tree.Node
+	if home {
+		visible = a.homeSessions()
+	} else {
+		visible, roots = a.sidebarTree()
+	}
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
@@ -35,6 +42,15 @@ func (a *App) sidebar(c *ui.Context) {
 			// find one. The search field appears in place of its row, so the
 			// list keeps the sidebar's width for rows.
 			ui.Column(c).Padding(8, 10, 6, 10).Gap(1).Children(func() {
+				// The machine picker scopes every tab, so it sits above them
+				// and stays put when the tab changes: the picker says whose
+				// conversations these are, the filter stays beside it.
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 0, 3, 0).
+					Children(func() {
+						a.machinePicker(c)
+						ui.Spacer(c)
+						a.filterButton(c)
+					})
 				a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") })
 				if a.searching || strings.TrimSpace(a.query) != "" {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(0, 2).Children(func() {
@@ -56,7 +72,12 @@ func (a *App) sidebar(c *ui.Context) {
 				}
 
 				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
-					a.lightTabs(c, &a.mode, "关注", "本地", "远程", "工作空间")
+					a.lightTabsOf(c, &a.mode, []sideTab{
+						{"会话", modeHome},
+						{"活跃", int(tree.ByActivity)},
+						{"目录", int(tree.ByLocal)},
+						{"工作空间", int(tree.ByWorkspace)},
+					})
 					ui.Spacer(c)
 					if a.mode == int(tree.ByWorkspace) {
 						add := footerIcon(c, plusMark, "新建工作空间")
@@ -64,8 +85,10 @@ func (a *App) sidebar(c *ui.Context) {
 							a.pickWorkspaceDir()
 						}
 					}
-					a.filterButton(c)
 				})
+				if home {
+					a.workspaceChips(c)
+				}
 			})
 
 			if a.edit != nil {
@@ -73,11 +96,13 @@ func (a *App) sidebar(c *ui.Context) {
 			}
 
 			if a.listErr != "" {
-				ui.Text(c, a.listErr).FontSize(10).TextColor(t.Danger).Padding(2, 12).SingleLine().
+				// Errors are the one text the user has to read whole: a size
+				// up from the meta text, and two lines before the ellipsis.
+				ui.Text(c, a.listErr).FontSize(11.5).TextColor(t.Danger).Padding(2, 12).MaxLines(2).
 					Tooltip(a.listErrTip())
 			}
 			if a.uiErr != "" {
-				ui.Text(c, a.uiErr).FontSize(10).TextColor(t.Danger).Padding(2, 12).SingleLine().
+				ui.Text(c, a.uiErr).FontSize(11.5).TextColor(t.Danger).Padding(2, 12).MaxLines(2).
 					Tooltip(a.uiErr)
 			}
 
@@ -87,6 +112,10 @@ func (a *App) sidebar(c *ui.Context) {
 			ui.Column(c).Grow(1).FillWidth().Padding(6, 9, 4, 9).Children(func() {
 				ui.Scroll(c).TrackScroll(&a.tree).Grow(1).FillWidth().Padding(8, 6).
 					Children(func() {
+						if home {
+							a.homeView(c, visible)
+							return
+						}
 						// The workspace view only shows rows a workspace
 						// claims. Say where the rest are instead of letting
 						// them seem lost.
@@ -106,10 +135,6 @@ func (a *App) sidebar(c *ui.Context) {
 								message = "还没有收集到 session"
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
 								message = "本机没有匹配的 session"
-							case len(visible) == 0 && a.mode == int(tree.ByRemote):
-								message = "没有其他机器的 session；在设置里查看机器"
-							case len(visible) == 0 && a.mode == int(tree.ByActivity):
-								message = "近期没有活跃的 session；关注一个会话可以常驻这里"
 							}
 							ui.Text(c, message).FontSize(12).TextColor(t.TextMuted).Padding(10)
 							return
@@ -117,7 +142,7 @@ func (a *App) sidebar(c *ui.Context) {
 						a.treeView(c, roots)
 					})
 			})
-			if a.mode == int(tree.ByActivity) {
+			if home {
 				a.unreadPanel(c)
 			}
 
@@ -174,7 +199,7 @@ func (a *App) sidebar(c *ui.Context) {
 					a.refreshAsync(false)
 				}
 			})
-			ui.Text(c, a.status).FontSize(9).TextColor(t.TextMuted).SingleLine().
+			ui.Text(c, a.status).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
 				Padding(0, 12, 7, 12).Tooltip(a.status)
 		})
 }
@@ -232,16 +257,32 @@ func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) 
 	}
 }
 
-// lightTabs is the small in-place switch the reference client uses for two or
-// three views: a quiet track, and a white pill on the choice. It replaces the
-// filled segmented control so the sidebar and header stay light.
+// sideTab is one choice of the sidebar's small in-place switch: the label
+// shown and the mode value it selects, which need not be its position.
+type sideTab struct {
+	label string
+	value int
+}
+
+// lightTabs is the index-valued switch, for callers whose choices are 0..n-1.
 func (a *App) lightTabs(c *ui.Context, selected *int, labels ...string) {
+	tabs := make([]sideTab, len(labels))
+	for i, label := range labels {
+		tabs[i] = sideTab{label, i}
+	}
+	a.lightTabsOf(c, selected, tabs)
+}
+
+// lightTabsOf is the small in-place switch the reference client uses for two
+// or three views: a quiet track, and a white pill on the choice. It replaces
+// the filled segmented control so the sidebar and header stay light.
+func (a *App) lightTabsOf(c *ui.Context, selected *int, tabs []sideTab) {
 	t := c.Theme()
 	ui.Row(c).Gap(1).Padding(2).Radius(8).Background(tint(t.Text, 0.045)).
 		Children(func() {
-			for i, label := range labels {
-				el := ui.Text(c, label).FontSize(11.5).Padding(4, 8).Radius(6)
-				if i == *selected {
+			for _, tab := range tabs {
+				el := ui.Text(c, tab.label).FontSize(11.5).Padding(4, 8).Radius(6)
+				if tab.value == *selected {
 					el.FontWeight(600).TextColor(t.Text).Background(t.Surface).
 						Border(1, tint(t.Text, 0.08))
 				} else {
@@ -251,7 +292,7 @@ func (a *App) lightTabs(c *ui.Context, selected *int, labels ...string) {
 					}
 				}
 				if el.Clicked() {
-					*selected = i
+					*selected = tab.value
 				}
 			}
 		})
@@ -305,7 +346,42 @@ func (a *App) filterButton(c *ui.Context) {
 // colors is the palette in use, including the planes that ui.Theme has no
 // fields for.
 func (a *App) colors(c *ui.Context) themeColors {
-	return colorsFor(a.theme, c.Theme().Dark)
+	cols := colorsFor(a.theme, c.Theme().Dark)
+	// The gray bubble is a choice over the palette's tint; the paper palette
+	// keeps its own paper-colored bubble either way.
+	if a.bubbleStyle == "gray" && a.theme != paperPalette {
+		if c.Theme().Dark {
+			cols.bubble = ui.Hex("#2E2F34")
+		} else {
+			cols.bubble = ui.Hex("#F0F0F2")
+		}
+	}
+	return cols
+}
+
+// setBubbleStyle switches the user bubble's look at once and saves it for
+// the next launch, the way setTheme does.
+func (a *App) setBubbleStyle(name string) {
+	if a.bubbleStyle == name {
+		return
+	}
+	a.bubbleStyle = name
+	a.uiErr = ""
+	go func() {
+		prefs, ok := a.src.(bubblePrefs)
+		if !ok {
+			return
+		}
+		err := prefs.SetBubbleStyle(name)
+		a.onMain(func() {
+			if err != nil {
+				a.uiErr = "保存气泡样式失败: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
 }
 
 // setTheme switches the skin at once and saves it for the next launch. The
@@ -614,35 +690,10 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 	t := c.Theme()
 	s := n.Session
 	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-		Padding(6, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(7)
-	// Starting a new conversation means the list has no current row: the
-	// window is no longer showing the session it was on.
-	selected := a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
-	switch {
-	case selected:
-		row.Background(tint(t.Text, 0.055))
-	case row.Hovered():
-		row.Background(tint(t.Text, 0.035))
-	}
-	// One line per conversation: mark, title, time. Status and cost stay in
-	// the tooltip, where they are available without competing with the title.
-	tip := s.Title
-	if s.ParentThreadID != "" {
-		tip = tree.AgentLabel(*s) + "\n" + tip
-	}
-	if s.Status != "" {
-		tip += "\n" + statusLabel(s.Status, s.IncompleteReason)
-	}
-	if s.Remote && s.Machine != "" {
-		tip += "\n远端 · " + s.Machine
-	}
-	if cs, ok := a.costs[s.Key]; ok && costShort(cs) != "" {
-		tip += "\n" + costShort(cs)
-	}
+		Padding(7, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(8)
+	selected := a.sessionRowSelected(s)
+	a.styleSessionRow(row, t, selected)
 	row.Children(func() {
-		if selected && a.theme == paperPalette {
-			ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(paperLight.fileInk).IgnoreInput(true)
-		}
 		if n.Branch() {
 			arrow := chevronRightMark
 			if *open {
@@ -660,55 +711,124 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 			// session title at the same x, instead of a few points right of it.
 			ui.Row(c).Width(8)
 		}
-		engineAvatar(c, s.Engine, 14)
-		title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().Grow(1).Tooltip(tip)
-		if n.Branch() {
-			ui.Text(c, fmt.Sprintf("子 Agent %d", n.Count-1)).FontSize(10).TextColor(t.TextMuted).SingleLine()
-		}
-		if selected {
-			title.FontWeight(600)
-		}
-		if s.Followed {
-			ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
-		}
-		if s.Pinned {
-			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
-		}
-		completed := s.Status == "completed" || s.Status == "done"
-		now := time.Now()
-		switch {
-		case runningStatus(s.Status):
-			// Work in flight is yellow and moving; a dot reads as an outcome.
-			ui.Spinner(c).Size(8, 8).TextColor(t.Warning).
-				Tooltip(statusLabel(s.Status, s.IncompleteReason))
-		case s.Unread && (completed || s.Status == ""):
-			// A finished answer stays green even as an unread mark; the accent
-			// is nearly black in this palette and reads as a hole, not a state.
-			dot := t.Accent
-			if completed {
-				dot = t.Success
-			}
-			ui.Row(c).Width(6).Height(6).Radius(3).Background(dot).Tooltip("未读")
-		case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, now):
-			ui.Row(c).Width(6).Height(6).Radius(3).
-				Background(statusColor(t, s.Status)).
-				Tooltip(statusLabel(s.Status, s.IncompleteReason))
-		}
-		when := t.TextMuted
-		if s.Unread {
-			when = t.Text
-			title.FontWeight(600)
-		}
-		at := s.Updated
-		if handoffMember {
-			at = reviewSessionTime(*s)
-		}
-		ui.Text(c, relative(at)).FontSize(10.5).TextColor(when).SingleLine()
+		a.sessionRowBody(c, s, selected, n.Count-1, handoffMember)
 	})
 	if row.Clicked() {
 		a.openSession(s.Key)
 	}
-	row.ContextMenu(func(m *ui.Menu) {
+	row.ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, s) })
+}
+
+// sessionRowSelected says whether the row is the conversation on screen.
+// Starting a new conversation means the list has no current row: the window
+// is no longer showing the session it was on.
+func (a *App) sessionRowSelected(s *model.Session) bool {
+	return a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
+}
+
+// styleSessionRow gives a session row its states. The selected row is a
+// raised card on the sidebar's plane — the one object lifted above the
+// chrome, as the reference client's list does — rather than a darker smudge
+// of the same gray.
+func (a *App) styleSessionRow(row ui.Element, t *ui.Theme, selected bool) {
+	switch {
+	case selected:
+		row.Background(t.Surface).Border(1, t.Border)
+	case row.Hovered():
+		row.Background(tint(t.Text, 0.035))
+	}
+}
+
+// sessionRowBody is what every session row shows, in the tree and in the
+// home list alike: mark, title, state, time. Cost and the long status stay
+// in the tooltip, where they are available without competing with the title.
+// subs is the count of folded sub-agent rows, zero in the flat list.
+func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, subs int, handoffMember bool) {
+	t := c.Theme()
+	if selected && a.theme == paperPalette {
+		ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(paperLight.fileInk).IgnoreInput(true)
+	}
+	engineAvatar(c, s.Engine, 14)
+	title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().Grow(1).Tooltip(a.sessionTip(s))
+	if subs > 0 {
+		ui.Text(c, fmt.Sprintf("子 Agent %d", subs)).FontSize(10).TextColor(t.TextMuted).SingleLine()
+	}
+	if selected {
+		title.FontWeight(600)
+	}
+	running := runningStatus(s.Status)
+	// Work in flight steps back: the row is alive but wants nothing, so its
+	// title dims and the spinner on the right carries the state.
+	if running && !s.Unread {
+		title.TextColor(t.TextMuted)
+	}
+	if s.Followed {
+		ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
+	}
+	if s.Pinned {
+		ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
+	}
+	completed := s.Status == "completed" || s.Status == "done"
+	now := time.Now()
+	switch {
+	case running:
+		// Work in flight is yellow and moving; a dot reads as an outcome.
+		ui.Spinner(c).Size(8, 8).TextColor(t.Warning).
+			Tooltip(statusLabel(s.Status, s.IncompleteReason))
+	case s.Unread && (completed || s.Status == ""):
+		// A finished answer stays green even as an unread mark; the accent
+		// is nearly black in this palette and reads as a hole, not a state.
+		dot := t.Accent
+		if completed {
+			dot = t.Success
+		}
+		ui.Row(c).Width(6).Height(6).Radius(3).Background(dot).Tooltip("未读")
+	case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, now):
+		// A turn that stopped short says so in words, not only in a colored
+		// dot: 「等回答」「失败」read at a glance, where amber and red dots had
+		// to be told apart by hue alone.
+		color := statusColor(t, s.Status)
+		ui.Row(c).Gap(4).AlignItems(ui.Center).
+			Tooltip(statusLabel(s.Status, s.IncompleteReason)).Children(func() {
+			ui.Row(c).Width(6).Height(6).Radius(3).Background(color)
+			ui.Text(c, statusLabel(s.Status, s.IncompleteReason)).
+				FontSize(10).FontWeight(600).TextColor(color).SingleLine()
+		})
+	}
+	when := t.TextMuted
+	if s.Unread {
+		when = t.Text
+		title.FontWeight(600)
+	}
+	at := s.Updated
+	if handoffMember {
+		at = reviewSessionTime(*s)
+	}
+	ui.Text(c, relative(at)).FontSize(10.5).TextColor(when).SingleLine()
+}
+
+// sessionTip is the hover text of a session row: the full title, then the
+// facts the one line has no room for.
+func (a *App) sessionTip(s *model.Session) string {
+	tip := s.Title
+	if s.ParentThreadID != "" {
+		tip = tree.AgentLabel(*s) + "\n" + tip
+	}
+	if s.Status != "" {
+		tip += "\n" + statusLabel(s.Status, s.IncompleteReason)
+	}
+	if s.Remote && s.Machine != "" {
+		tip += "\n远端 · " + s.Machine
+	}
+	if cs, ok := a.costs[s.Key]; ok && costShort(cs) != "" {
+		tip += "\n" + costShort(cs)
+	}
+	return tip
+}
+
+// sessionMenu is the row's context menu, the same in every list.
+func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
+	{
 		if m.Item("重命名…").Chosen() {
 			a.beginSessionRename(s)
 		}
@@ -759,7 +879,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 				a.setArchived(s.Key, true)
 			}
 		}
-	})
+	}
 }
 
 func (a *App) filteredSessions() []model.Session {
@@ -771,6 +891,10 @@ func (a *App) filteredSessions() []model.Session {
 	eligible := make([]model.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		if s.Archived && !a.showArchived {
+			continue
+		}
+		// The machine picker scopes every tab, the trees included.
+		if !a.homeMachineMatch(s) {
 			continue
 		}
 		switch tree.Mode(a.mode) {
@@ -813,12 +937,14 @@ func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
 	c := &a.treeCache
 	if c.valid && time.Since(c.at) < sidebarCacheFor &&
 		c.query == a.query && c.engine == a.engineChoice && c.window == a.windowChoice &&
+		c.machine == a.homeMachine &&
 		c.mode == a.mode && c.activeOnly == a.activeOnly && c.showArchived == a.showArchived &&
 		c.sessions == a.sessionsRev && c.workspaces == a.workspacesRev {
 		return c.visible, c.roots
 	}
 	c.valid, c.at = true, time.Now()
 	c.query, c.engine, c.window = a.query, a.engineChoice, a.windowChoice
+	c.machine = a.homeMachine
 	c.mode, c.activeOnly, c.showArchived = a.mode, a.activeOnly, a.showArchived
 	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
 	c.visible = a.filteredSessions()

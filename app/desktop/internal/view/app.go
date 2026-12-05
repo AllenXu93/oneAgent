@@ -44,8 +44,22 @@ type App struct {
 	mode         int
 	engineChoice string
 	activeOnly   bool
-	windowChoice string
 	query        string
+	// bubbleStyle is the user bubble's look ("gray" for the neutral one,
+	// anything else the palette's tint), from the source's saved prefs.
+	bubbleStyle string
+	// The home list's own scoping: which machine's sessions it shows ("" is
+	// every machine, homeLocal is this one, anything else a remote name), the
+	// workspace chip chosen above it, and whether the older-than-a-month
+	// rows are unfolded. machines is the last fleet reading, for the picker's
+	// online marks; the picker falls back to the names the rows carry.
+	homeMachine   string
+	homeWorkspace string
+	homeOlder     bool
+	machines      []model.Machine
+	// windowChoice is the activity view's time window ("1 小时" … "1 个月"):
+	// the tab shows sessions that were active at any point inside it.
+	windowChoice string
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
 	// time, so the three live here rather than in each caller.
@@ -245,9 +259,9 @@ func newApp(src source.Source) *App {
 		src:              src,
 		paper:            newPaperReading(src),
 		theme:            normalizePalette(src.Theme(context.Background())),
-		mode:             int(tree.ByActivity),
-		engineChoice:     "全部引擎",
+		mode:             modeHome,
 		windowChoice:     "1 天",
+		engineChoice:     "全部引擎",
 		details:          map[string]*model.Detail{},
 		liveTurns:        map[string]*liveTurnState{},
 		reading:          map[string]bool{},
@@ -275,6 +289,9 @@ func newApp(src source.Source) *App {
 	a.mainGID = goroutineID()
 	a.watching.app = a
 	a.completions.seen = make(map[[2]string]bool)
+	if prefs, ok := src.(bubblePrefs); ok {
+		a.bubbleStyle = prefs.BubbleStyle()
+	}
 	if prefs, ok := src.(completionPrefs); ok {
 		a.completions.unread = prefs.UnreadCompletions()
 		for _, e := range a.completions.unread {
@@ -372,11 +389,15 @@ func (a *App) refreshAsync(openFirst bool) {
 		sessions, err := a.src.List(ctx)
 		status := a.src.Status()
 		workspaces, wsErr := a.src.Workspaces(ctx)
+		machines, _ := a.src.Machines(ctx)
 		a.onMain(func() {
 			a.refreshing = false
 			a.status = status
 			if wsErr == nil {
 				a.setWorkspaces(workspaces)
+			}
+			if machines != nil {
+				a.machines = machines
 			}
 			if err != nil {
 				a.setListErr("读取 session 列表失败，稍后会自动重试", err.Error())
@@ -422,12 +443,17 @@ type sidebarTreeCache struct {
 	valid                    bool
 	at                       time.Time
 	query, engine, window    string
+	machine                  string
 	mode                     int
 	activeOnly, showArchived bool
 	sessions, workspaces     uint64
 	visible                  []model.Session
 	roots                    []*tree.Node
 }
+
+// modeHome is the sidebar's home list, the flat grouped view; every other
+// mode is a tree.Mode.
+const modeHome = -1
 
 func (a *App) windowOptions() []string {
 	return []string{"1 小时", "3 小时", "1 天", "1 周", "1 个月"}

@@ -110,8 +110,8 @@ func (a *App) workspaceRulesDialog(c *ui.Context) {
 		ui.Text(c, editor.name+"：这些规则会随会话发给每台机器上的 Agent。").
 			FontSize(10.5).TextColor(t.TextMuted).Width(520)
 		if editor.err != "" {
-			ui.Text(c, editor.err).FontSize(10.5).TextColor(t.Danger).Width(520).
-				SingleLine().Tooltip(editor.err)
+			ui.Text(c, editor.err).FontSize(11.5).TextColor(t.Danger).Width(520).
+				MaxLines(2).Tooltip(editor.err)
 		}
 		if editor.busy {
 			ui.Text(c, "正在同步工作区规则…").FontSize(11).TextColor(t.TextMuted)
