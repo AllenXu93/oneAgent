@@ -97,19 +97,32 @@ func composerGitBranch(head string) string {
 	return ""
 }
 
+// sessionBranch names the git branch the session works on, from the live
+// reading of its directory or the review's recorded revision. Empty when
+// neither knows one.
+func (a *App) sessionBranch(s model.Session) string {
+	if g := a.composerGit; !s.Remote && g != nil && g.dir == localWorkingDir(s.CWD) && g.branch != "" {
+		return g.branch
+	}
+	if a.reviews.key == s.Key && a.reviews.form != nil && a.reviews.form.SourceRevision != nil {
+		if branch := a.reviews.form.SourceRevision.Branch; branch != "" {
+			return branch
+		}
+		return "游离 HEAD"
+	}
+	return ""
+}
+
+// sessionWorkspaceLine is the review overview's directory line: the full
+// path with the branch after it, wrapping as one quiet row.
 func (a *App) sessionWorkspaceLine(c *ui.Context, s model.Session) {
-	dir, branch, tip := s.CWD, "", s.CWD
+	dir, tip := s.CWD, s.CWD
 	if dir == "" {
 		dir, tip = "目录未上报", "目录未上报"
 	}
+	branch := a.sessionBranch(s)
 	if g := a.composerGit; !s.Remote && g != nil && g.dir == localWorkingDir(s.CWD) && g.branch != "" {
-		branch = g.branch
 		tip += "\nGit 工作树 " + g.root + "\nGit 目录 " + g.git
-	} else if a.reviews.key == s.Key && a.reviews.form != nil && a.reviews.form.SourceRevision != nil {
-		branch = a.reviews.form.SourceRevision.Branch
-		if branch == "" {
-			branch = "游离 HEAD"
-		}
 	}
 	ui.Row(c).Grow(1).MinWidth(0).Wrap().Gap(5).AlignItems(ui.Center).Tooltip(tip).Children(func() {
 		color := c.Theme().TextMuted

@@ -275,7 +275,8 @@ func TestFilePanelBrowsesFoldersAndPreviewsText(t *testing.T) {
 		{Type: engine.TypeAssistant, Text: "默认配置在工作目录的 internal 子目录中。"},
 	})
 	window := ui.NewTester(app.View, 1120, 760)
-	for _, label := range []string{"文件", "internal", "config.go"} {
+	clickAccess(t, window, "展开或收起文件栏")
+	for _, label := range []string{"internal", "config.go"} {
 		if err := window.Click(label); err != nil {
 			t.Fatal(err)
 		}
@@ -319,7 +320,8 @@ func TestFilePanelBrowsesFoldersAndPreviewsText(t *testing.T) {
 	app.selected = "local"
 	app.applyEvents(model.Session{Key: "local", CWD: root, Title: "工作区文件", Engine: "codex"}, nil)
 	narrow := ui.NewTester(app.View, 760, 520)
-	for _, label := range []string{"文件", "internal", "config.go"} {
+	clickAccess(t, narrow, "展开或收起文件栏")
+	for _, label := range []string{"internal", "config.go"} {
 		if err := narrow.Click(label); err != nil {
 			t.Fatal(err)
 		}

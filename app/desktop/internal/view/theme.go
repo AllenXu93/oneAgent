@@ -48,6 +48,13 @@ type bubblePrefs interface {
 	SetBubbleStyle(string) error
 }
 
+// headerPrefs is the source capability behind the toolbar's auto-hide
+// choice; a source without it keeps the toolbar always shown.
+type headerPrefs interface {
+	HeaderAutoHide() bool
+	SetHeaderAutoHide(bool) error
+}
+
 // themeFor picks the palette named, falling back to the default for an empty
 // or unknown name.
 func themeFor(name string, base *ui.Theme) *ui.Theme {

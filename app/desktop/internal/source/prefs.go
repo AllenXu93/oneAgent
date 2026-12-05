@@ -29,6 +29,9 @@ type uiPrefs struct {
 	// Bubble is the user message bubble's style: empty or "blue" is the
 	// default tint, "gray" is the neutral one.
 	Bubble string `json:"bubble,omitempty"`
+	// HeaderAutoHide keeps the session header's toolbar hidden until the
+	// pointer rests on the header.
+	HeaderAutoHide bool `json:"header_autohide,omitempty"`
 	// Notifications gates OS banners for completed turns. Nil means on: an
 	// existing window gains the setting without first turning it off.
 	Notifications *bool `json:"notifications,omitempty"`

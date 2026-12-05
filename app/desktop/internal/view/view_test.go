@@ -2300,6 +2300,19 @@ func (f *fakeSource) SetAgentDefaults(machine, agent string, defaults source.Age
 // The nav's four view tabs, the workspace add button and the filter share one
 // line at the sidebar's minimum width. Below it the labels wrap, so the split
 // keeps the pane at the floor however far the divider is dragged.
+// clickAccess clicks an icon-only control by its accessibility label, the
+// way the pointer would: the control shows no text a Click could name.
+func clickAccess(t *testing.T, w *ui.Tester, name string) {
+	t.Helper()
+	w.Frame()
+	info, ok := w.Access(name)
+	if !ok {
+		t.Fatalf("no control named %q", name)
+	}
+	w.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	w.Frame()
+}
+
 func TestSidebarKeepsViewTabsOnOneLine(t *testing.T) {
 	app := New(newFakeSource(t))
 	app.mode = int(tree.ByWorkspace)

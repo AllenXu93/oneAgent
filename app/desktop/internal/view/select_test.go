@@ -92,6 +92,7 @@ func TestModelOptionsFollowEngine(t *testing.T) {
 
 func TestComposerCLISelectionAndHeaderDirectory(t *testing.T) {
 	app := New(newFakeSource(t))
+	app.headerDetail = true // the full path lives in the header's detail section
 	window := ui.NewTester(app.View, 1200, 800)
 	window.Frame()
 	if !window.HasText("/repo/oneAgent") {
@@ -120,11 +121,10 @@ func TestComposerCLISelectionAndHeaderDirectory(t *testing.T) {
 	}}
 	window.Frame()
 	directory, hasDirectory := window.Find("/repo/oneAgent")
-	branch, hasBranch := window.Find("· task/review")
+	branch, hasBranch := window.Find("task/review")
 	cli, hasCLI := window.Find("CLI · Grok")
-	if !hasDirectory || !hasBranch || !hasCLI || directory.Y >= branch.Y+branch.H ||
-		branch.Y >= directory.Y+directory.H || branch.Y+branch.H >= cli.Y {
-		t.Fatalf("directory and branch must share a row above the CLI controls: directory=%+v %t, branch=%+v %t, CLI=%+v %t",
+	if !hasDirectory || !hasBranch || !hasCLI || directory.Y >= cli.Y || branch.Y >= cli.Y {
+		t.Fatalf("directory and branch belong above the CLI controls: directory=%+v %t, branch=%+v %t, CLI=%+v %t",
 			directory, hasDirectory, branch, hasBranch, cli, hasCLI)
 	}
 	for _, label := range []string{"默认（grok-default-model）", "grok-target-model", "默认", "高"} {

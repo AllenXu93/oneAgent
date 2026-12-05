@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -20,18 +21,32 @@ func (a *App) mark(c *ui.Context) {
 	ui.Image(c, resources.AppIcon).Size(58, 58)
 }
 
+// header is one compact line: whose conversation this is and what state it
+// is in, with the price and the pane toggles at the right. The longer facts
+// — the model's rate card, the token ledger, the full directory — unfold
+// below it from the ⓘ icon.
 func (a *App) header(c *ui.Context) {
 	t := c.Theme()
 	d := a.detail
 	s := d.Session
 
-	ui.Column(c).Padding(22, 32, 16, 32).Gap(10).Children(func() {
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			engineAvatar(c, s.Engine, 28)
-			ui.Text(c, s.Title).FontSize(20).FontWeight(700).LetterSpacing(-0.3).
-				SingleLine().Grow(1)
-			color := engineColor(t, s.Engine)
-			badge(c, engineLabel(s.Engine), color, tint(color, 0.14))
+	ui.Column(c).Padding(6, 12).Gap(8).Children(func() {
+		row := ui.Row(c).Gap(8).AlignItems(ui.Center)
+		// With the toolbar auto-hidden the icons appear under the pointer;
+		// an open ··· menu keeps them on screen so its anchor stays put.
+		showIcons := !a.headerAutoHide || row.Hovered() || a.pickOpen == "header-more"
+		row.Children(func() {
+			engineAvatar(c, s.Engine, 22)
+			if prefix := sessionPrefix(s); prefix != "" {
+				ui.Text(c, prefix).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(s.CWD)
+				ui.Text(c, "/").FontSize(12).TextColor(tint(t.TextMuted, 0.55)).SingleLine()
+			}
+			ui.Text(c, s.Title).FontSize(15).FontWeight(600).LetterSpacing(-0.2).
+				SingleLine().Grow(1).MinWidth(0).Tooltip(s.Title)
+			if branch := a.sessionBranch(s); branch != "" {
+				ui.Icon(c, branchMark).Size(11, 11).TextColor(t.TextMuted)
+				ui.Text(c, branch).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(branch)
+			}
 			if s.Status != "" {
 				color := statusColor(t, s.Status)
 				// The header says how it ended; a conversation abandoned days
@@ -41,86 +56,174 @@ func (a *App) header(c *ui.Context) {
 				}
 				badge(c, statusLabel(s.Status, s.IncompleteReason), color, tint(color, 0.14))
 			}
+			ui.Text(c, relative(s.Updated)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			a.headerPrice(c)
+			a.headerIcons(c, showIcons)
 		})
-
 		a.agentFamily(c, s)
-
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			a.sessionWorkspaceLine(c, s)
-			if s.Workspace != "" {
-				ui.Text(c, s.Workspace).FontSize(11.5).TextColor(t.TextMuted)
-			}
-			if s.Machine != "" {
-				ui.Text(c, s.Machine).FontSize(11.5).TextColor(t.TextMuted)
-			}
-			ui.Text(c, "更新于 "+relative(s.Updated)).FontSize(11.5).TextColor(t.TextMuted)
-		})
-
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			// The estimate exists only because this session was opened in
-			// this run; before that the row had no price. While older pages
-			// are still being read the number is a lower bound, and saying
-			// "起" is what keeps it from looking like it changed by itself.
-			price := estimate(d.Cost)
-			if d.CostPartial && d.Cost.CostUSD > 0 {
-				price += " 起"
-			}
-			text := ui.Text(c, price).FontSize(14).Bold()
-			if d.CostPartial {
-				text.Tooltip("更早的对话还在读取；读完后显示整个会话的价格，只会更高")
-			}
-			tokens := ui.Text(c, tokenLine(d.Cost)).FontSize(11.5).TextColor(t.TextMuted)
-			if _, ok := cacheHitRate(d.Cost); ok {
-				tokens.Tooltip("缓存命中率 = 缓存读 / (输入 + 缓存读 + 缓存写)")
-			}
-			if len(d.Cost.Unpriced) > 0 {
-				ui.Text(c, "未定价: "+strings.Join(d.Cost.Unpriced, ", ")).
-					FontSize(11.5).TextColor(t.Warning)
-			}
-			if s.Model != "" {
-				ui.Text(c, s.Model).FontSize(11.5).TextColor(t.TextMuted)
-				if rate := rateLabel(s.Model); rate != "" {
-					ui.Text(c, rate).FontSize(10.5).TextColor(t.TextMuted).
-						Tooltip("每百万 token 的标价；估算按实际用量（含缓存读写）和计价档计算")
-				}
-			}
-			ui.Spacer(c)
-			count := len(d.Turns)
-			if d.TotalTurns > count {
-				count = d.TotalTurns
-			}
-			ui.Text(c, fmt.Sprintf("%d 轮", count)).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		})
+		if a.headerDetail {
+			a.headerDetails(c)
+		}
 	})
 }
 
-func (a *App) sessionActions(c *ui.Context) {
-	ui.Row(c).Padding(10, 28).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Spacer(c)
+// sessionPrefix names where the conversation lives in a word or two: its
+// workspace, else the directory's own name. The full path is in the detail
+// section, not the title line.
+func sessionPrefix(s model.Session) string {
+	if s.Workspace != "" {
+		return s.Workspace
+	}
+	if s.CWD == "" {
+		return ""
+	}
+	return path.Base(strings.TrimSuffix(s.CWD, "/"))
+}
+
+// headerPrice is the session's running total; the ⓘ detail says what is in
+// it. While older pages are still being read the number is a lower bound,
+// and saying "起" is what keeps it from looking like it changed by itself.
+func (a *App) headerPrice(c *ui.Context) {
+	d := a.detail
+	price := estimate(d.Cost)
+	if d.CostPartial && d.Cost.CostUSD > 0 {
+		price += " 起"
+	}
+	text := ui.Text(c, price).FontSize(12.5).Bold().SingleLine()
+	if d.CostPartial {
+		text.Tooltip("更早的对话还在读取；读完后显示整个会话的价格，只会更高")
+	}
+}
+
+// headerIcons is the compact toolbar: detail, copy id, file pane, terminal,
+// and the ··· menu that decides whether the toolbar hides until hovered.
+// Hidden icons keep their space so the title does not reflow under the
+// pointer.
+func (a *App) headerIcons(c *ui.Context, show bool) {
+	sessionID := sessionCopyID(a.detail.Session)
+	row := ui.Row(c).Gap(6).AlignItems(ui.Center)
+	if a.theme != paperPalette {
+		// Hidden icons keep their space so the title does not reflow under
+		// the pointer. The paper theme's 专注阅读 word button has no fixed
+		// width, and that theme keeps its toolbar anyway.
+		icons := 5 // detail, bookmark, files, terminal, ···
+		if sessionID != "" {
+			icons++
+		}
+		row.Width(float32(icons*26 + (icons-1)*6))
+		if !show {
+			return
+		}
+	}
+	row.Children(func() {
+		a.headerIcon(c, infoMark, "会话详情：模型、用量与目录", a.headerDetail, func() {
+			a.headerDetail = !a.headerDetail
+		})
 		a.paperBookmarkButton(c)
 		if a.theme == paperPalette {
 			if ui.Button(c, "专注阅读").Padding(4, 9).FontSize(11.5).Clicked() {
 				a.readingSession = a.selected
 			}
 		}
-		if sessionID := sessionCopyID(a.detail.Session); sessionID != "" {
-			if ui.Button(c, "复制会话 ID").Padding(4, 9).FontSize(11.5).Tooltip(sessionID).Clicked() {
+		if sessionID != "" {
+			a.headerIcon(c, copyMark, "复制会话 ID: "+sessionID, false, func() {
 				copyText(sessionID)
+			})
+		}
+		a.headerIcon(c, sidebarMark, "展开或收起文件栏", a.filePane != nil && !a.filePane.listCollapsed,
+			a.toggleFileList)
+		a.headerIcon(c, terminalMark, "打开或关闭会话下方的终端", a.terminals[a.selected] != nil,
+			a.toggleTerminal)
+		more := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+			Radius(7).Tooltip("工具栏选项")
+		if a.headerAutoHide {
+			more.Background(tint(c.Theme().TextMuted, 0.08))
+		}
+		if more.Hovered() {
+			more.Background(c.Theme().SurfaceHover)
+		}
+		more.Children(func() {
+			ui.Icon(c, moreMark).Size(13, 13).TextColor(c.Theme().TextMuted)
+		})
+		a.pickOpenOn(c, more, "header-more", pickSpec{min: 150, max: 220, sections: []pickSection{{
+			options: []pickOption{{label: "自动隐藏工具栏", value: "autohide", checked: a.headerAutoHide}},
+		}}}, func(string) {
+			a.setHeaderAutoHide(!a.headerAutoHide)
+		})
+	})
+}
+
+// headerIcon is one quiet glyph action, in the sidebar footer's style: a
+// small muted mark on a faint chip, the accent fill only while its pane is
+// open.
+func (a *App) headerIcon(c *ui.Context, mark *ui.SVG, tip string, active bool, onClick func()) {
+	t := c.Theme()
+	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip).Label(tip)
+	if active {
+		btn.Background(t.Selection)
+	} else if btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		ui.Icon(c, mark).Size(13, 13).TextColor(t.TextMuted)
+	})
+	if btn.Clicked() {
+		onClick()
+	}
+}
+
+// headerDetails is what ⓘ unfolds: the model and its rate card, the token
+// ledger, and the working directory with its own actions.
+func (a *App) headerDetails(c *ui.Context) {
+	t := c.Theme()
+	d := a.detail
+	s := d.Session
+	ui.Column(c).Gap(5).Padding(2, 0, 2, 30).Children(func() {
+		if s.Model != "" {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, s.Model).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+				if rate := rateLabel(s.Model); rate != "" {
+					ui.Text(c, rate).FontSize(11).TextColor(t.TextMuted).SingleLine().
+						Tooltip("每百万 token 的标价；估算按实际用量（含缓存读写）和计价档计算")
+				}
+			})
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			tokens := ui.Text(c, tokenLine(d.Cost)).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+			if _, ok := cacheHitRate(d.Cost); ok {
+				tokens.Tooltip("缓存命中率 = 缓存读 / (输入 + 缓存读 + 缓存写)")
 			}
+			if len(d.Cost.Unpriced) > 0 {
+				ui.Text(c, "未定价: "+strings.Join(d.Cost.Unpriced, ", ")).
+					FontSize(11.5).TextColor(t.Warning).SingleLine()
+			}
+		})
+		a.headerDirectory(c, s)
+	})
+}
+
+// headerDirectory is the detail section's directory line: the machine for a
+// remote row, the full path, and the two things one does with a path.
+func (a *App) headerDirectory(c *ui.Context, s model.Session) {
+	t := c.Theme()
+	dir := s.CWD
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		if s.Machine != "" {
+			ui.Text(c, s.Machine).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
 		}
-		files := ui.Button(c, "文件").Padding(4, 9).FontSize(11.5).Tooltip("展开或收起文件栏")
-		if a.filePane != nil && !a.filePane.listCollapsed {
-			files.Background(c.Theme().Selection)
+		if dir == "" {
+			ui.Text(c, "目录未上报").FontSize(11.5).TextColor(t.TextMuted)
+			return
 		}
-		if files.Clicked() {
-			a.toggleFileList()
+		ui.Text(c, dir).FontSize(11.5).TextColor(t.TextMuted).SingleLine().MinWidth(0)
+		if ui.Button(c, "复制路径").FontSize(10.5).Padding(2, 7).Clicked() {
+			copyText(dir)
 		}
-		term := ui.Button(c, "终端").Padding(4, 9).FontSize(11.5).Tooltip("打开或关闭会话下方的终端")
-		if a.terminals[a.selected] != nil {
-			term.Background(c.Theme().Selection)
-		}
-		if term.Clicked() {
-			a.toggleTerminal()
+		if !s.Remote {
+			if ui.Button(c, "在 Finder 中显示").FontSize(10.5).Padding(2, 7).Clicked() {
+				revealPath(localWorkingDir(dir))
+			}
 		}
 	})
 }
