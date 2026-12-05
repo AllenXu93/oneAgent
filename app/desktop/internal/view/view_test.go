@@ -479,7 +479,7 @@ func TestViewRendersWorkspaceEditing(t *testing.T) {
 // flight in its own group.
 func TestHomeScopesAndGroups(t *testing.T) {
 	app := New(newFakeSource(t))
-	if app.mode != int(tree.ByActivity) {
+	if app.mode != modeHome {
 		t.Fatalf("default mode = %d, want the home list", app.mode)
 	}
 	all := app.homeSessions()
@@ -514,6 +514,37 @@ func TestHomeScopesAndGroups(t *testing.T) {
 	}
 	if len(older) != 0 {
 		t.Fatalf("older rows = %d, want 0 (nothing is a month old)", len(older))
+	}
+}
+
+func TestActivityWindowAndMachineScope(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.mode = int(tree.ByActivity)
+	if app.windowChoice != "1 天" {
+		t.Fatalf("default window = %q, want 1 天", app.windowChoice)
+	}
+	// The default day keeps the 48h-old row out of the activity tree.
+	if got := len(app.filteredSessions()); got != 4 {
+		t.Fatalf("activity sessions = %d, want 4", got)
+	}
+	app.windowChoice = "1 周"
+	if got := len(app.filteredSessions()); got != 5 {
+		t.Fatalf("week activity sessions = %d, want 5", got)
+	}
+	// A followed session stays past the window until the user lets it go.
+	app.windowChoice = "1 天"
+	app.sessions[4].Followed = true
+	if got := len(app.filteredSessions()); got != 5 {
+		t.Fatalf("followed past the window = %d, want 5", got)
+	}
+	// The machine picker scopes the tree tabs the same as the home list.
+	app.homeMachine = "linuxbox"
+	if got := app.filteredSessions(); len(got) != 1 || got[0].Key != "r:linuxbox:agy:n3" {
+		t.Fatalf("linuxbox tree sessions = %+v, want the one remote row", got)
+	}
+	app.homeMachine = homeLocal
+	if got := len(app.filteredSessions()); got != 4 {
+		t.Fatalf("本机 tree sessions = %d, want 4 (3 in the window + the followed one)", got)
 	}
 }
 
@@ -2278,7 +2309,7 @@ func TestSidebarKeepsViewTabsOnOneLine(t *testing.T) {
 	if app.sidebarWidth != sidebarWidthMin {
 		t.Fatalf("sidebar = %.0f, want the %.0f floor", app.sidebarWidth, sidebarWidthMin)
 	}
-	for _, label := range []string{"会话", "目录", "工作空间", "筛选"} {
+	for _, label := range []string{"会话", "活跃", "目录", "工作空间", "筛选"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("missing %q: %v", label, tt.Texts())

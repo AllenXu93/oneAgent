@@ -709,6 +709,24 @@ func (s *Sessions) SetTheme(_ context.Context, name string) error {
 	return savePrefs(s.prefs)
 }
 
+// BubbleStyle is the user bubble's style; empty means the default tint.
+func (s *Sessions) BubbleStyle() string {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return s.prefs.Bubble
+}
+
+// SetBubbleStyle remembers the user bubble's style.
+func (s *Sessions) SetBubbleStyle(name string) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	if s.prefs.Bubble == name {
+		return nil
+	}
+	s.prefs.Bubble = name
+	return savePrefs(s.prefs)
+}
+
 // Workspaces lists the names registered on this machine.
 func (s *Sessions) Workspaces(ctx context.Context) ([]Workspace, error) {
 	list, err := s.conversations.Workspaces(ctx)

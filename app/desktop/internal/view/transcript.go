@@ -206,6 +206,14 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 			}
 		case elapsed != "":
 			ui.Text(c, "用时 "+elapsed).FontSize(11.5).TextColor(tm.TextMuted)
+			// A folded turn names what it holds, the way its summary row
+			// did before it was opened: opening and folding a turn again
+			// must not change how the folded line reads.
+			if !t.Open {
+				if label := foldCountLabel(hidden); label != "" {
+					ui.Text(c, "· "+label).FontSize(11.5).TextColor(tm.TextMuted)
+				}
+			}
 		default:
 			ui.Text(c, "运行步骤").FontSize(11.5).TextColor(tm.TextMuted)
 		}
@@ -264,6 +272,31 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 
 // stepsLabel names what the fold holds, the way the desktop clients do:
 // "运行了命令、已搜索网页" rather than a count of opaque items.
+// foldCountLabel counts what a folded turn holds from its blocks, in the
+// same words the summary row used, so a turn that was opened and folded
+// again reads exactly like the folded row it replaced.
+func foldCountLabel(hidden []*model.Block) string {
+	tools, thinking := 0, 0
+	for _, b := range hidden {
+		switch b.Kind {
+		case model.BlockTool:
+			if b.Tool != nil {
+				tools++
+			}
+		case model.BlockThinking:
+			thinking++
+		}
+	}
+	var parts []string
+	if tools > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个工具", tools))
+	}
+	if thinking > 0 {
+		parts = append(parts, fmt.Sprintf("%d 段思考", thinking))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func stepsLabel(hidden []*model.Block) string {
 	var parts []string
 	seen := map[string]bool{}

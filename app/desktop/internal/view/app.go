@@ -45,6 +45,9 @@ type App struct {
 	engineChoice string
 	activeOnly   bool
 	query        string
+	// bubbleStyle is the user bubble's look ("gray" for the neutral one,
+	// anything else the palette's tint), from the source's saved prefs.
+	bubbleStyle string
 	// The home list's own scoping: which machine's sessions it shows ("" is
 	// every machine, homeLocal is this one, anything else a remote name), the
 	// workspace chip chosen above it, and whether the older-than-a-month
@@ -54,6 +57,9 @@ type App struct {
 	homeWorkspace string
 	homeOlder     bool
 	machines      []model.Machine
+	// windowChoice is the activity view's time window ("1 小时" … "1 个月"):
+	// the tab shows sessions that were active at any point inside it.
+	windowChoice string
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
 	// time, so the three live here rather than in each caller.
@@ -253,7 +259,8 @@ func newApp(src source.Source) *App {
 		src:              src,
 		paper:            newPaperReading(src),
 		theme:            normalizePalette(src.Theme(context.Background())),
-		mode:             int(tree.ByActivity),
+		mode:             modeHome,
+		windowChoice:     "1 天",
 		engineChoice:     "全部引擎",
 		details:          map[string]*model.Detail{},
 		liveTurns:        map[string]*liveTurnState{},
@@ -282,6 +289,9 @@ func newApp(src source.Source) *App {
 	a.mainGID = goroutineID()
 	a.watching.app = a
 	a.completions.seen = make(map[[2]string]bool)
+	if prefs, ok := src.(bubblePrefs); ok {
+		a.bubbleStyle = prefs.BubbleStyle()
+	}
 	if prefs, ok := src.(completionPrefs); ok {
 		a.completions.unread = prefs.UnreadCompletions()
 		for _, e := range a.completions.unread {
@@ -432,12 +442,39 @@ const sidebarCacheFor = 30 * time.Second
 type sidebarTreeCache struct {
 	valid                    bool
 	at                       time.Time
-	query, engine            string
+	query, engine, window    string
+	machine                  string
 	mode                     int
 	activeOnly, showArchived bool
 	sessions, workspaces     uint64
 	visible                  []model.Session
 	roots                    []*tree.Node
+}
+
+// modeHome is the sidebar's home list, the flat grouped view; every other
+// mode is a tree.Mode.
+const modeHome = -1
+
+func (a *App) windowOptions() []string {
+	return []string{"1 小时", "3 小时", "1 天", "1 周", "1 个月"}
+}
+
+// windowCutoff is the oldest update time the activity view keeps. A month and
+// a week go by the calendar so "1 个月" means the same date last month.
+func (a *App) windowCutoff() time.Time {
+	now := time.Now()
+	switch a.windowChoice {
+	case "1 小时":
+		return now.Add(-time.Hour)
+	case "3 小时":
+		return now.Add(-3 * time.Hour)
+	case "1 周":
+		return now.AddDate(0, 0, -7)
+	case "1 个月":
+		return now.AddDate(0, -1, 0)
+	default:
+		return now.AddDate(0, 0, -1)
+	}
 }
 
 func (a *App) engineOptions() []string {

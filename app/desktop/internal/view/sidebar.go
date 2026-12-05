@@ -22,7 +22,7 @@ func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	colors := a.colors(c)
 	all := a.sessions
-	home := a.mode == int(tree.ByActivity)
+	home := a.mode == modeHome
 	var visible []model.Session
 	var roots []*tree.Node
 	if home {
@@ -42,17 +42,15 @@ func (a *App) sidebar(c *ui.Context) {
 			// find one. The search field appears in place of its row, so the
 			// list keeps the sidebar's width for rows.
 			ui.Column(c).Padding(8, 10, 6, 10).Gap(1).Children(func() {
-				if home {
-					// The home list is scoped to a machine first, as the
-					// reference client's sidebar is: the picker says whose
-					// conversations these are, the filter stays beside it.
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 0, 3, 0).
-						Children(func() {
-							a.machinePicker(c)
-							ui.Spacer(c)
-							a.filterButton(c)
-						})
-				}
+				// The machine picker scopes every tab, so it sits above them
+				// and stays put when the tab changes: the picker says whose
+				// conversations these are, the filter stays beside it.
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 0, 3, 0).
+					Children(func() {
+						a.machinePicker(c)
+						ui.Spacer(c)
+						a.filterButton(c)
+					})
 				a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") })
 				if a.searching || strings.TrimSpace(a.query) != "" {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(0, 2).Children(func() {
@@ -75,7 +73,8 @@ func (a *App) sidebar(c *ui.Context) {
 
 				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
 					a.lightTabsOf(c, &a.mode, []sideTab{
-						{"会话", int(tree.ByActivity)},
+						{"会话", modeHome},
+						{"活跃", int(tree.ByActivity)},
 						{"目录", int(tree.ByLocal)},
 						{"工作空间", int(tree.ByWorkspace)},
 					})
@@ -85,9 +84,6 @@ func (a *App) sidebar(c *ui.Context) {
 						if add.Clicked() {
 							a.pickWorkspaceDir()
 						}
-					}
-					if !home {
-						a.filterButton(c)
 					}
 				})
 				if home {
@@ -318,6 +314,13 @@ func (a *App) filterButton(c *ui.Context) {
 
 	var spec pickSpec
 	spec.min, spec.max = 110, 240
+	if a.mode == int(tree.ByActivity) {
+		opts := make([]pickOption, 0, len(a.windowOptions()))
+		for _, w := range a.windowOptions() {
+			opts = append(opts, pickOption{label: w, value: w, checked: w == a.windowChoice})
+		}
+		spec.sections = append(spec.sections, pickSection{title: "时间范围", options: opts})
+	}
 	engines := make([]pickOption, 0, len(a.engineOptions()))
 	for _, e := range a.engineOptions() {
 		engines = append(engines, pickOption{label: e, value: e, checked: e == a.engineChoice})
@@ -329,18 +332,56 @@ func (a *App) filterButton(c *ui.Context) {
 	})
 
 	a.pickOpenOn(c, btn, "filter", spec, func(v string) {
-		if v == "仅活跃" {
+		switch {
+		case v == "仅活跃":
 			a.activeOnly = !a.activeOnly
-			return
+		case contains(a.windowOptions(), v):
+			a.windowChoice = v
+		default:
+			a.engineChoice = v
 		}
-		a.engineChoice = v
 	})
 }
 
 // colors is the palette in use, including the planes that ui.Theme has no
 // fields for.
 func (a *App) colors(c *ui.Context) themeColors {
-	return colorsFor(a.theme, c.Theme().Dark)
+	cols := colorsFor(a.theme, c.Theme().Dark)
+	// The gray bubble is a choice over the palette's tint; the paper palette
+	// keeps its own paper-colored bubble either way.
+	if a.bubbleStyle == "gray" && a.theme != paperPalette {
+		if c.Theme().Dark {
+			cols.bubble = ui.Hex("#2E2F34")
+		} else {
+			cols.bubble = ui.Hex("#F0F0F2")
+		}
+	}
+	return cols
+}
+
+// setBubbleStyle switches the user bubble's look at once and saves it for
+// the next launch, the way setTheme does.
+func (a *App) setBubbleStyle(name string) {
+	if a.bubbleStyle == name {
+		return
+	}
+	a.bubbleStyle = name
+	a.uiErr = ""
+	go func() {
+		prefs, ok := a.src.(bubblePrefs)
+		if !ok {
+			return
+		}
+		err := prefs.SetBubbleStyle(name)
+		a.onMain(func() {
+			if err != nil {
+				a.uiErr = "保存气泡样式失败: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
 }
 
 // setTheme switches the skin at once and saves it for the next launch. The
@@ -844,10 +885,16 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 func (a *App) filteredSessions() []model.Session {
 	q := strings.ToLower(strings.TrimSpace(a.query))
 	engine := strings.ToLower(strings.TrimSpace(a.engineChoice))
+	byActivity := a.mode == int(tree.ByActivity)
+	cutoff := a.windowCutoff()
 	out := make([]model.Session, 0, len(a.sessions))
 	eligible := make([]model.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		if s.Archived && !a.showArchived {
+			continue
+		}
+		// The machine picker scopes every tab, the trees included.
+		if !a.homeMachineMatch(s) {
 			continue
 		}
 		switch tree.Mode(a.mode) {
@@ -864,7 +911,14 @@ func (a *App) filteredSessions() []model.Session {
 			continue
 		}
 		eligible = append(eligible, s)
-		if a.activeOnly && !s.Active {
+		// A recent window means "was active at any point", not "is active
+		// now", so the active-only switch belongs to the other modes. A
+		// followed session stays past the window until the user lets it go.
+		if byActivity {
+			if s.Updated.Before(cutoff) && !s.Followed {
+				continue
+			}
+		} else if a.activeOnly && !s.Active {
 			continue
 		}
 		if q != "" && !matches(s, q) {
@@ -882,13 +936,15 @@ func (a *App) filteredSessions() []model.Session {
 func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
 	c := &a.treeCache
 	if c.valid && time.Since(c.at) < sidebarCacheFor &&
-		c.query == a.query && c.engine == a.engineChoice &&
+		c.query == a.query && c.engine == a.engineChoice && c.window == a.windowChoice &&
+		c.machine == a.homeMachine &&
 		c.mode == a.mode && c.activeOnly == a.activeOnly && c.showArchived == a.showArchived &&
 		c.sessions == a.sessionsRev && c.workspaces == a.workspacesRev {
 		return c.visible, c.roots
 	}
 	c.valid, c.at = true, time.Now()
-	c.query, c.engine = a.query, a.engineChoice
+	c.query, c.engine, c.window = a.query, a.engineChoice, a.windowChoice
+	c.machine = a.homeMachine
 	c.mode, c.activeOnly, c.showArchived = a.mode, a.activeOnly, a.showArchived
 	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
 	c.visible = a.filteredSessions()

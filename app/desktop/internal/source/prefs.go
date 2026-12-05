@@ -26,6 +26,9 @@ type uiPrefs struct {
 	UnreadCompletions []TurnCompletion `json:"unread_completions,omitempty"`
 	// Theme is the window's color palette; empty means the default.
 	Theme string `json:"theme,omitempty"`
+	// Bubble is the user message bubble's style: empty or "blue" is the
+	// default tint, "gray" is the neutral one.
+	Bubble string `json:"bubble,omitempty"`
 	// Notifications gates OS banners for completed turns. Nil means on: an
 	// existing window gains the setting without first turning it off.
 	Notifications *bool `json:"notifications,omitempty"`

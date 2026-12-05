@@ -43,7 +43,7 @@ func (a *App) View(c *ui.Context) {
 		a.readingSession = ""
 	}
 	// The window-level keys the sidebar's controls already offer by mouse:
-	// refresh, and the three list modes in their tab order.
+	// refresh, and the four list modes in their tab order.
 	if a.settings == nil {
 		c.OnShortcut(ui.Cmd, ui.KeyR, func() {
 			if !a.refreshing {
@@ -51,8 +51,8 @@ func (a *App) View(c *ui.Context) {
 			}
 		})
 		if a.newChat == nil {
-			for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3} {
-				mode := []int{int(tree.ByActivity), int(tree.ByLocal), int(tree.ByWorkspace)}[i]
+			for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
+				mode := []int{modeHome, int(tree.ByActivity), int(tree.ByLocal), int(tree.ByWorkspace)}[i]
 				c.OnShortcut(ui.Cmd, key, func() { a.mode = mode })
 			}
 		}

@@ -127,7 +127,7 @@ func (a *App) workspaceChips(c *ui.Context) {
 	}
 	t := c.Theme()
 	ui.Column(c).FillWidth().Padding(2, 10, 4, 10).Gap(4).Children(func() {
-		ui.Text(c, "Workspaces").FontSize(10.5).TextColor(t.TextMuted).Padding(0, 2)
+		ui.Text(c, "工作空间").FontSize(10.5).TextColor(t.TextMuted).Padding(0, 2)
 		ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 			chip := func(label, value string) {
 				el := ui.Text(c, label).FontSize(11.5).Padding(3, 8).Radius(7).SingleLine()
@@ -218,6 +218,23 @@ type homeGroup struct {
 	sessions []model.Session
 }
 
+// attentionFor bounds how long a stopped-short turn keeps its place at the
+// top of the home list. A question waits for its answer however old it is;
+// a failure from last week is history, and would otherwise pin the group
+// open forever.
+const attentionFor = 48 * time.Hour
+
+// wantsAttention says a row belongs to the home list's first group: its
+// turn stopped short and the user is still the one who can move it. Unread
+// stays in its day group (bold, with the green dot) and in the bottom
+// panel; this group is only for rows that wait on the user now.
+func wantsAttention(s model.Session, now time.Time) bool {
+	if s.Status == "" || quietStatus(s.Status, s.IncompleteReason, s.Updated, now) {
+		return false
+	}
+	return s.IncompleteReason == "input_required" || now.Sub(s.Updated) <= attentionFor
+}
+
 // homeGroups partitions the filtered rows the way the reference client
 // does: what wants the user first, then work in flight, then settled days.
 // Rows older than a month return separately, for the folded 「更早」 row.
@@ -232,10 +249,7 @@ func homeGroups(sessions []model.Session, now time.Time) (groups []homeGroup, ol
 		switch {
 		case runningStatus(s.Status):
 			running.sessions = append(running.sessions, s)
-		case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, now):
-			// Unread stays in its day group (bold, with the green dot) and in
-			// the bottom panel; this group is only for turns that stopped
-			// short and wait on the user.
+		case wantsAttention(s, now):
 			attention.sessions = append(attention.sessions, s)
 		default:
 			switch age := now.Sub(s.Updated); {
@@ -273,42 +287,14 @@ func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 	t := c.Theme()
 	groups, older := homeGroups(sessions, time.Now())
 	if len(groups) == 0 && len(older) == 0 {
-		message := "还没有收集到 session"
-		switch {
-		case strings.TrimSpace(a.query) != "":
-			message = "没有匹配的 session"
-		case a.homeMachine != "" && a.homeMachine != homeLocal:
-			message = a.homeMachine + " 上没有匹配的 session"
-		case a.homeWorkspace != "":
-			message = "这个工作空间还没有会话"
-		case a.homeMachine == homeLocal:
-			message = "本机没有匹配的 session"
-		}
-		ui.Text(c, message).FontSize(12).TextColor(t.TextMuted).Padding(10)
+		a.homeEmpty(c)
 		return
-	}
-	row := func(s model.Session) {
-		c.Key(s.Key)
-		r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-			Padding(7, 8).Radius(8)
-		selected := a.sessionRowSelected(&s)
-		a.styleSessionRow(r, t, selected)
-		r.Children(func() {
-			a.sessionRowBody(c, &s, selected, 0, false)
-		})
-		if r.Clicked() {
-			a.openSession(s.Key)
-		}
-		r.ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, &s) })
-	}
-	header := func(label string) {
-		ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).Padding(6, 8, 2, 8)
 	}
 	for _, g := range groups {
 		c.Key("home#" + g.label)
-		header(g.label)
+		a.homeHeader(c, g.label)
 		for _, s := range g.sessions {
-			row(s)
+			a.homeRow(c, &s)
 		}
 	}
 	if len(older) > 0 {
@@ -333,8 +319,47 @@ func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 		if a.homeOlder {
 			for _, s := range older {
 				c.Key("home#old#" + s.Key)
-				row(s)
+				a.homeRow(c, &s)
 			}
 		}
 	}
 }
+
+// homeRow is one session in the home list, shared by both arrangements.
+func (a *App) homeRow(c *ui.Context, s *model.Session) {
+	t := c.Theme()
+	c.Key(s.Key)
+	r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Center).
+		Padding(7, 8).Radius(8)
+	selected := a.sessionRowSelected(s)
+	a.styleSessionRow(r, t, selected)
+	r.Children(func() {
+		a.sessionRowBody(c, s, selected, 0, false)
+	})
+	if r.Clicked() {
+		a.openSession(s.Key)
+	}
+	r.ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, s) })
+}
+
+// homeHeader is the small muted label above a run of rows.
+func (a *App) homeHeader(c *ui.Context, label string) {
+	ui.Text(c, label).FontSize(10.5).TextColor(c.Theme().TextMuted).Padding(6, 8, 2, 8)
+}
+
+// homeEmpty says why the list is empty, naming the filter that emptied it.
+func (a *App) homeEmpty(c *ui.Context) {
+	message := "还没有收集到 session"
+	switch {
+	case strings.TrimSpace(a.query) != "":
+		message = "没有匹配的 session"
+	case a.homeMachine != "" && a.homeMachine != homeLocal:
+		message = a.homeMachine + " 上没有匹配的 session"
+	case a.homeWorkspace != "":
+		message = "这个工作空间还没有会话"
+	case a.homeMachine == homeLocal:
+		message = "本机没有匹配的 session"
+	}
+	ui.Text(c, message).FontSize(12).TextColor(c.Theme().TextMuted).Padding(10)
+}
+

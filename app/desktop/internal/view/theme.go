@@ -41,6 +41,13 @@ const paperPalette = "paper"
 // dark decides, so the window follows the desktop as it changes.
 const autoPalette = "enconvo-auto"
 
+// bubblePrefs is the source capability behind the 用户气泡 setting; a source
+// without it just keeps the default tint.
+type bubblePrefs interface {
+	BubbleStyle() string
+	SetBubbleStyle(string) error
+}
+
 // themeFor picks the palette named, falling back to the default for an empty
 // or unknown name.
 func themeFor(name string, base *ui.Theme) *ui.Theme {
