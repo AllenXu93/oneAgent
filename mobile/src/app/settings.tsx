@@ -17,7 +17,7 @@ import { ChevronRight, Eye, EyeOff, LogOut, X } from 'lucide-react-native'
 
 import { supportsSystem, useNotificationSettings } from '@/components/CompletionNotifications'
 import { sendTestNotification } from '@/lib/completionDevice'
-import { Sheet } from '@/components/Sheet'
+import { Sheet, SheetSection } from '@/components/Sheet'
 import {
   ApiError,
   api,
@@ -296,6 +296,19 @@ async function testNotification() {
   }
 }
 
+type SettingsGroup = 'connection' | 'usage' | 'notifications' | 'appearance' | 'automation' | 'about'
+
+// The top level is an index, not the settings themselves. Each group opens a
+// second-level sheet, so the page stays short however many machines report in.
+const settingsGroups: { id: SettingsGroup; title: string }[] = [
+  { id: 'connection', title: '连接与机器' },
+  { id: 'usage', title: '用量与价格' },
+  { id: 'notifications', title: '通知' },
+  { id: 'appearance', title: '外观' },
+  { id: 'automation', title: '自动化' },
+  { id: 'about', title: '关于' },
+]
+
 function SignedIn({
   gateway,
   token,
@@ -312,83 +325,137 @@ function SignedIn({
   const { c } = useTheme()
   const { scope } = useGatewayFeed()
   const notifications = useNotificationSettings()
+  const [group, setGroup] = useState<SettingsGroup | null>(null)
+  const details: Record<SettingsGroup, string> = {
+    connection: '网关、令牌、设备与工作空间',
+    usage: '近 7 天花费与 token',
+    notifications: notifications.prefs.enabled ? notifications.status : '已关闭',
+    appearance: '主题跟随系统',
+    automation: '定时任务',
+    about: `版本 ${version}`,
+  }
   return (
-    <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 40 }}>
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: c.canvas, borderColor: c.border, padding: 14 },
-        ]}
-      >
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <View
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: 4,
-              backgroundColor: c.success,
-            }}
-          />
-          {/* The token is stored; the panels below say whether the gateway
-              actually answers. */}
-          <Text style={{ color: c.text, fontSize: 15, fontWeight: '600' }}>已登录</Text>
+    <>
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 40 }}>
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: c.canvas, borderColor: c.border, padding: 14 },
+          ]}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: c.success,
+              }}
+            />
+            {/* The token is stored; the groups below say whether the gateway
+                actually answers. */}
+            <Text style={{ color: c.text, fontSize: 15, fontWeight: '600' }}>已登录</Text>
+          </View>
+          <Text style={{ color: c.muted, fontSize: 12, marginTop: 6 }} numberOfLines={1}>
+            {gateway}
+          </Text>
         </View>
-        <Text style={{ color: c.muted, fontSize: 12, marginTop: 6 }} numberOfLines={1}>
-          {gateway}
+
+        <Section title="设置">
+          {settingsGroups.map((item) => (
+            <Row
+              key={item.id}
+              label={item.title}
+              value={details[item.id]}
+              onPress={() => setGroup(item.id)}
+            />
+          ))}
+        </Section>
+
+        <Pressable
+          onPress={onLeave}
+          style={({ pressed }) => [
+            styles.card,
+            {
+              backgroundColor: c.canvas,
+              borderColor: c.border,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              paddingVertical: 13,
+              opacity: pressed ? 0.7 : 1,
+            },
+          ]}
+        >
+          <LogOut size={16} color={c.danger} strokeWidth={1.8} />
+          <Text style={{ color: c.danger, fontSize: 14 }}>退出登录</Text>
+        </Pressable>
+
+        <Text style={[styles.hintText, { color: c.muted, textAlign: 'center' }]}>
+          令牌保存在系统钥匙串，不写入普通存储。
         </Text>
-      </View>
+      </ScrollView>
 
-      {scope ? <FleetPanels key={scope} gateway={gateway} token={token} /> : null}
-
-      <Section title="通知">
-        <Row label="系统通知" value={notifications.prefs.enabled ? notifications.status : '关闭'}
-          onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
-        <Row label="预览会话标题" value={notifications.prefs.preview ? '会话标题可见' : '只显示状态'}
-          onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
-        <Row label="发送测试通知" value="验证系统权限" onPress={() => void testNotification()} />
-        {supportsSystem && notifications.status === '系统权限未开启' ? (
-          <Row label="打开系统设置" value="允许通知" onPress={() => void Linking.openSettings()} />
-        ) : null}
-      </Section>
-
-      <Section title="连接">
-        <Row label="网关地址" value={gateway} onPress={() => onEdit('gateway')} />
-        <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
-      </Section>
-
-      <Section title="自动化">
-        <Row label="定时任务" value="" onPress={() => router.push('/workflows')} />
-      </Section>
-
-      <Section title="关于">
-        <Row label="版本" value={version} />
-        <Row label="主题" value="跟随系统" />
-      </Section>
-
-      <Pressable
-        onPress={onLeave}
-        style={({ pressed }) => [
-          styles.card,
-          {
-            backgroundColor: c.canvas,
-            borderColor: c.border,
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            paddingVertical: 13,
-            opacity: pressed ? 0.7 : 1,
-          },
-        ]}
+      <Sheet
+        visible={group !== null}
+        onClose={() => setGroup(null)}
+        title={settingsGroups.find((item) => item.id === group)?.title}
       >
-        <LogOut size={16} color={c.danger} strokeWidth={1.8} />
-        <Text style={{ color: c.danger, fontSize: 14 }}>退出登录</Text>
-      </Pressable>
+        <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          {group === 'connection' ? (
+            <>
+              <SheetSection>
+                <Row label="网关地址" value={gateway} onPress={() => onEdit('gateway')} />
+                <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
+              </SheetSection>
+              {scope ? (
+                <View style={{ paddingHorizontal: 8, paddingTop: 12 }}>
+                  <FleetPanels key={scope} gateway={gateway} token={token} />
+                </View>
+              ) : null}
+            </>
+          ) : null}
 
-      <Text style={[styles.hintText, { color: c.muted, textAlign: 'center' }]}>
-        令牌保存在系统钥匙串，不写入普通存储。
-      </Text>
-    </ScrollView>
+          {group === 'usage' ? (
+            <View style={{ paddingHorizontal: 8 }}>
+              <UsagePanel gateway={gateway} token={token} />
+            </View>
+          ) : null}
+
+          {group === 'notifications' ? (
+            <SheetSection>
+              <Row label="系统通知" value={notifications.prefs.enabled ? notifications.status : '关闭'}
+                onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
+              <Row label="预览会话标题" value={notifications.prefs.preview ? '会话标题可见' : '只显示状态'}
+                onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
+              <Row label="发送测试通知" value="验证系统权限" onPress={() => void testNotification()} />
+              {supportsSystem && notifications.status === '系统权限未开启' ? (
+                <Row label="打开系统设置" value="允许通知" onPress={() => void Linking.openSettings()} />
+              ) : null}
+            </SheetSection>
+          ) : null}
+
+          {group === 'appearance' ? (
+            <SheetSection>
+              <Row label="主题" value="跟随系统" />
+            </SheetSection>
+          ) : null}
+
+          {group === 'automation' ? (
+            <SheetSection>
+              <Row label="定时任务" value="" onPress={() => router.push('/workflows')} />
+            </SheetSection>
+          ) : null}
+
+          {group === 'about' ? (
+            <SheetSection>
+              <Row label="版本" value={version} />
+            </SheetSection>
+          ) : null}
+        </ScrollView>
+      </Sheet>
+    </>
   )
 }
 
@@ -520,8 +587,6 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
   return (
     <>
       {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
-
-      <UsagePanel gateway={gateway} token={token} />
 
       <Section title={`设备 · ${machines.filter((machine) => machine.online).length}/${machines.length} 在线`}>
         {machines.length === 0 ? (
