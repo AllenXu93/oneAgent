@@ -19,7 +19,7 @@ func sidebarAgentRows() []model.Session {
 }
 
 func TestAgentSidebarKeepsAncestorContextForRecentActiveAndSearchFilters(t *testing.T) {
-	app := &App{sessions: sidebarAgentRows(), windowChoice: "1 天", engineChoice: "全部引擎"}
+	app := &App{sessions: sidebarAgentRows(), engineChoice: "全部引擎"}
 	for _, scenario := range []struct {
 		name   string
 		mode   tree.Mode

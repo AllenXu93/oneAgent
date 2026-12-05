@@ -44,8 +44,16 @@ type App struct {
 	mode         int
 	engineChoice string
 	activeOnly   bool
-	windowChoice string
 	query        string
+	// The home list's own scoping: which machine's sessions it shows ("" is
+	// every machine, homeLocal is this one, anything else a remote name), the
+	// workspace chip chosen above it, and whether the older-than-a-month
+	// rows are unfolded. machines is the last fleet reading, for the picker's
+	// online marks; the picker falls back to the names the rows carry.
+	homeMachine   string
+	homeWorkspace string
+	homeOlder     bool
+	machines      []model.Machine
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
 	// time, so the three live here rather than in each caller.
@@ -247,7 +255,6 @@ func newApp(src source.Source) *App {
 		theme:            normalizePalette(src.Theme(context.Background())),
 		mode:             int(tree.ByActivity),
 		engineChoice:     "全部引擎",
-		windowChoice:     "1 天",
 		details:          map[string]*model.Detail{},
 		liveTurns:        map[string]*liveTurnState{},
 		reading:          map[string]bool{},
@@ -372,11 +379,15 @@ func (a *App) refreshAsync(openFirst bool) {
 		sessions, err := a.src.List(ctx)
 		status := a.src.Status()
 		workspaces, wsErr := a.src.Workspaces(ctx)
+		machines, _ := a.src.Machines(ctx)
 		a.onMain(func() {
 			a.refreshing = false
 			a.status = status
 			if wsErr == nil {
 				a.setWorkspaces(workspaces)
+			}
+			if machines != nil {
+				a.machines = machines
 			}
 			if err != nil {
 				a.setListErr("读取 session 列表失败，稍后会自动重试", err.Error())
@@ -421,34 +432,12 @@ const sidebarCacheFor = 30 * time.Second
 type sidebarTreeCache struct {
 	valid                    bool
 	at                       time.Time
-	query, engine, window    string
+	query, engine            string
 	mode                     int
 	activeOnly, showArchived bool
 	sessions, workspaces     uint64
 	visible                  []model.Session
 	roots                    []*tree.Node
-}
-
-func (a *App) windowOptions() []string {
-	return []string{"1 小时", "3 小时", "1 天", "1 周", "1 个月"}
-}
-
-// windowCutoff is the oldest update time the activity view keeps. A month and
-// a week go by the calendar so "1 个月" means the same date last month.
-func (a *App) windowCutoff() time.Time {
-	now := time.Now()
-	switch a.windowChoice {
-	case "1 小时":
-		return now.Add(-time.Hour)
-	case "3 小时":
-		return now.Add(-3 * time.Hour)
-	case "1 周":
-		return now.AddDate(0, 0, -7)
-	case "1 个月":
-		return now.AddDate(0, -1, 0)
-	default:
-		return now.AddDate(0, 0, -1)
-	}
 }
 
 func (a *App) engineOptions() []string {
