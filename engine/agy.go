@@ -468,9 +468,32 @@ func (agyDriver) ProjectSkillDirs(cwd string) []string {
 	return []string{filepath.Join(cwd, ".agents", "skills")}
 }
 
-func (agyDriver) PlanFork(t ForkTarget, _ ForkLookup) (ForkPlan, error) {
-	if t.Kind != ForkAfter || t.ID == "" {
-		return ForkPlan{}, fmt.Errorf("%w: Agy needs a saved assistant reply", ErrUnsupported)
+// PlanFork copies the transcript instead of forking Agy's native session:
+// agy has no branch or resume-at-message argument. A branch at a reply keeps
+// everything through it; a branch at a prompt keeps everything through the
+// reply before that prompt. With no earlier reply there is nothing to copy, so
+// the new conversation starts fresh.
+func (agyDriver) PlanFork(t ForkTarget, lookup ForkLookup) (ForkPlan, error) {
+	switch t.Kind {
+	case ForkAfter:
+		if t.ID != "" {
+			return ForkPlan{CopyThrough: t.ID}, nil
+		}
+	case ForkBefore:
+		if lookup == nil {
+			break
+		}
+		m, err := lookup()
+		if err != nil {
+			return ForkPlan{}, err
+		}
+		if m.Role != TypeUser {
+			return ForkPlan{}, fmt.Errorf("%w: Agy can only branch at a prompt or reply", ErrUnsupported)
+		}
+		if m.PreviousReply == "" {
+			return ForkPlan{Fresh: true}, nil
+		}
+		return ForkPlan{CopyThrough: m.PreviousReply}, nil
 	}
-	return ForkPlan{CopyThrough: t.ID}, nil
+	return ForkPlan{}, fmt.Errorf("%w: Agy needs a saved assistant reply", ErrUnsupported)
 }

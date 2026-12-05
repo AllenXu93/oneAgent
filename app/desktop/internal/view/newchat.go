@@ -474,6 +474,9 @@ func (a *App) newChatView(c *ui.Context) {
 							case nc.forkKey == "":
 								ui.Text(c, "这条消息之前没有内容，发送后会开一个新对话。").
 									FontSize(10.5).TextColor(t.TextMuted)
+							case nc.forkAt.Copy && nc.forkAt.Target.Kind == engine.ForkBefore:
+								ui.Text(c, "新聊天将带上这条提问之前的对话、已保存的图片、思考记录和工具结果。").
+									FontSize(10.5).TextColor(t.TextMuted)
 							case nc.forkAt.Copy:
 								ui.Text(c, "新聊天将带上截至这条回复的对话、已保存的图片、思考记录和工具结果。").
 									FontSize(10.5).TextColor(t.TextMuted)

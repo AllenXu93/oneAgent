@@ -86,6 +86,35 @@ func TestAgyParserMarksToolError(t *testing.T) {
 	}
 }
 
+// Agy has no native branch flag. A branch copies the saved transcript through
+// the selected reply, or through the reply before a selected prompt.
+func TestAgyPlanForkCopiesThroughTheSavedReply(t *testing.T) {
+	lookup := func(m ForkMessage) ForkLookup {
+		return func() (ForkMessage, error) { return m, nil }
+	}
+	plan, err := PlanFork(agyDriver{}, ForkTarget{Kind: ForkAfter, ID: "reply"}, nil)
+	if err != nil || plan.CopyThrough != "reply" {
+		t.Fatalf("after reply: %+v %v", plan, err)
+	}
+	plan, err = PlanFork(agyDriver{}, ForkTarget{Kind: ForkBefore, ID: "prompt"},
+		lookup(ForkMessage{Role: TypeUser, MessageID: "prompt", PreviousReply: "reply"}))
+	if err != nil || plan.CopyThrough != "reply" {
+		t.Fatalf("before prompt: %+v %v", plan, err)
+	}
+	plan, err = PlanFork(agyDriver{}, ForkTarget{Kind: ForkBefore, ID: "first"},
+		lookup(ForkMessage{Role: TypeUser, MessageID: "first"}))
+	if err != nil || !plan.Fresh || plan.CopyThrough != "" {
+		t.Fatalf("first prompt: %+v %v", plan, err)
+	}
+	if _, err = PlanFork(agyDriver{}, ForkTarget{Kind: ForkEnd}, nil); err == nil {
+		t.Fatal("agy accepted an unsupported end fork")
+	}
+	if _, err = PlanFork(agyDriver{}, ForkTarget{Kind: ForkBefore, ID: "reply"},
+		lookup(ForkMessage{Role: TypeAssistant, MessageID: "reply"})); err == nil {
+		t.Fatal("agy branched before an assistant message")
+	}
+}
+
 // The name can arrive after the step's first update; the call waits for it.
 func TestAgyParserWaitsForLateToolName(t *testing.T) {
 	_, events := feedAgy(t,
