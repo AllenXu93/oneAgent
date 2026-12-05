@@ -76,6 +76,8 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		result, err = d.handleHandoff(ctx, command)
 	case "pull_review":
 		result, err = d.commandPullReview(ctx, command)
+	case "read_file":
+		result, err = d.readSessionFile(ctx, command)
 	case "turn_result":
 		result, err = d.commandResult(ctx, command)
 	case "reply_action":

@@ -239,6 +239,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("GET /v1/sessions/{ref}/agents", g.guard(false, g.childAgents))
 	g.mux.Handle("GET /v1/sessions/{ref}/cost", g.guard(false, g.sessionCost))
 	g.mux.Handle("GET /v1/sessions/{ref}/events", g.guard(false, g.events))
+	g.mux.Handle("GET /v1/sessions/{ref}/file", g.guard(false, g.sessionFile))
 	g.mux.Handle("GET /v1/sessions/{ref}/queue", g.guard(true, g.queue))
 	g.mux.Handle("GET /v1/machines", g.guard(false, g.machines))
 	g.mux.Handle("GET /v1/machines/{machine}", g.guard(false, g.machine))
