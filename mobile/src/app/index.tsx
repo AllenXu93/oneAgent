@@ -346,7 +346,6 @@ export default function SessionListScreen() {
           </View>
           <Pressable
             onPress={() => router.push('/settings')}
-            hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel="设置"
             style={({ pressed }) => [
@@ -374,7 +373,6 @@ export default function SessionListScreen() {
               // no room for one, so the count doubles as the filter.
               <Pressable
                 onPress={() => setUnreadOnly((value) => !value)}
-                hitSlop={{ top: 9, bottom: 9 }}
                 accessibilityRole="button"
                 accessibilityState={{ selected: unreadOnly }}
                 accessibilityLabel={unreadOnly ? '显示全部会话' : `只看未读，${unreadCount} 条`}
@@ -393,7 +391,7 @@ export default function SessionListScreen() {
                   ]}
                 />
                 <Text
-                  style={{ fontSize: 11.5, color: unreadOnly ? c.accentText : c.text }}
+                  style={{ fontSize: 12, color: unreadOnly ? c.accentText : c.text }}
                 >
                   未读 {unreadCount}
                 </Text>
@@ -405,7 +403,6 @@ export default function SessionListScreen() {
             )}
             <Pressable
               onPress={() => setFilterOpen(true)}
-              hitSlop={{ top: 9, bottom: 9 }}
               accessibilityRole="button"
               accessibilityLabel="筛选"
               style={({ pressed }) => [
@@ -417,7 +414,7 @@ export default function SessionListScreen() {
               ]}
             >
               <SlidersHorizontal size={12} color={c.muted} strokeWidth={1.8} />
-              <Text style={{ color: c.muted, fontSize: 11.5 }}>{windowLabel(windowChoice)}</Text>
+              <Text style={{ color: c.muted, fontSize: 12 }}>{windowLabel(windowChoice)}</Text>
             </Pressable>
           </View>
         </View>
@@ -717,9 +714,12 @@ function Chip({ label, active, onPress }: { label: string; active: boolean; onPr
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={{ top: 9, bottom: 9 }}
       accessibilityRole="button"
       style={{
+        minWidth: 44,
+        minHeight: 44,
+        alignItems: 'center',
+        justifyContent: 'center',
         paddingHorizontal: 11,
         paddingVertical: 5,
         borderRadius: 14,
@@ -745,9 +745,9 @@ const styles = StyleSheet.create({
     paddingTop: 8,
   },
   iconButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -768,23 +768,26 @@ const styles = StyleSheet.create({
   },
   tabsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 16,
     marginTop: 12,
   },
   tabsTail: {
-    flex: 1,
+    marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 6,
   },
   count: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   unreadPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     gap: 5,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
@@ -799,6 +802,7 @@ const styles = StyleSheet.create({
   filterButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     gap: 4,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,

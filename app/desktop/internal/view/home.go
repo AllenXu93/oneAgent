@@ -183,24 +183,17 @@ func (a *App) homeWorkspaceMatch(s model.Session) bool {
 }
 
 // homeSessions filters the list for the home view: machine, workspace chip,
-// the shared search and engine filters, and the archived switch. Unlike the
+// the shared search, engine and status filters. Unlike the
 // old activity window there is no time cutoff — age is the grouping, and
 // the older-than-a-month rows fold under their own row instead of vanishing.
 func (a *App) homeSessions() []model.Session {
 	q := strings.ToLower(strings.TrimSpace(a.query))
-	engine := strings.ToLower(strings.TrimSpace(a.engineChoice))
 	out := make([]model.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
-		if s.Archived && !a.showArchived {
+		if !a.sidebarScopeMatch(s) || !a.homeMachineMatch(s) || !a.homeWorkspaceMatch(s) {
 			continue
 		}
-		if !a.homeMachineMatch(s) || !a.homeWorkspaceMatch(s) {
-			continue
-		}
-		if engine != "" && engine != "全部引擎" && strings.ToLower(s.Engine) != engine {
-			continue
-		}
-		if a.activeOnly && !s.Active {
+		if !a.statusFilter.matches(s) {
 			continue
 		}
 		if q != "" && !matches(s, q) {
@@ -362,4 +355,3 @@ func (a *App) homeEmpty(c *ui.Context) {
 	}
 	ui.Text(c, message).FontSize(12).TextColor(c.Theme().TextMuted).Padding(10)
 }
-

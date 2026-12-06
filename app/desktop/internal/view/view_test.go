@@ -556,7 +556,7 @@ func TestFilterActiveAndEngine(t *testing.T) {
 	}
 
 	app.mode = int(tree.ByDirectory)
-	app.activeOnly = true
+	app.statusFilter = sidebarActive
 	active := app.filteredSessions()
 	if len(active) != 2 {
 		t.Fatalf("active sessions = %d, want 2", len(active))
@@ -567,8 +567,8 @@ func TestFilterActiveAndEngine(t *testing.T) {
 		}
 	}
 
-	app.activeOnly = false
-	app.engineChoice = "codex"
+	app.statusFilter = ""
+	app.toggleSidebarEngine("codex")
 	codex := app.filteredSessions()
 	if len(codex) != 2 {
 		t.Fatalf("codex sessions = %d, want 2", len(codex))
@@ -582,6 +582,72 @@ func TestFilterActiveAndEngine(t *testing.T) {
 	app.query = "pagination"
 	if got := app.filteredSessions(); len(got) != 1 {
 		t.Fatalf("query sessions = %d, want 1", len(got))
+	}
+}
+
+func TestSidebarStatusAndEngineFilters(t *testing.T) {
+	now := time.Now()
+	app := &App{
+		mode: int(tree.ByActivity),
+		sessions: []model.Session{
+			{Key: "running", Engine: "codex", Status: "in_progress", Updated: now},
+			{Key: "waiting", Engine: "CLAUDE", Status: "incomplete", IncompleteReason: "input_required", Updated: now},
+			{Key: "complete", Engine: "codex", Status: "done", Updated: now},
+			{Key: "failed", Engine: "claude", Status: "error", Updated: now},
+			{Key: "timed-out", Engine: "agy", Status: "incomplete", IncompleteReason: "timeout", Updated: now},
+			{Key: "archived", Engine: "codex", Status: "completed", Archived: true, Updated: now.AddDate(0, -3, 0)},
+		},
+	}
+	check := func(want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		treeRows, _ := app.sidebarTree()
+		for mode, rows := range map[string][]model.Session{"home": app.homeSessions(), "tree": treeRows} {
+			got := make([]string, 0, len(rows))
+			for _, row := range rows {
+				got = append(got, row.Key)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s status %q engines %v: got %v, want %v", mode, app.statusFilter, app.engineChoices, got, want)
+			}
+		}
+	}
+
+	check("complete", "failed", "running", "timed-out", "waiting")
+	app.toggleSidebarEngine("codex")
+	app.toggleSidebarEngine("claude")
+	check("complete", "failed", "running", "waiting")
+	app.toggleSidebarEngine("codex")
+	check("failed", "waiting")
+	app.toggleSidebarEngine("")
+	for status, key := range map[sidebarStatus]string{
+		sidebarRunning: "running", sidebarWaiting: "waiting", sidebarCompleted: "complete",
+		sidebarFailed: "failed", sidebarArchived: "archived",
+	} {
+		app.statusFilter = status
+		check(key)
+	}
+}
+
+func TestSidebarFilterPanelKeepsSelectionsOpen(t *testing.T) {
+	app := &App{mode: modeHome, sessions: []model.Session{{Engine: "codex"}, {Engine: "claude"}}}
+	window := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { app.filterButton(c) })
+	}, 320, 520)
+	for _, label := range []string{"筛选", "claude", "codex", "待回答"} {
+		if err := window.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
+		}
+	}
+	if app.pickOpen != "filter" || !slices.Equal(app.engineChoices, []string{"claude", "codex"}) || app.statusFilter != sidebarWaiting {
+		t.Fatalf("filter panel closed or lost selections: open=%q engines=%v status=%q", app.pickOpen, app.engineChoices, app.statusFilter)
+	}
+	if err := window.Click("完成"); err != nil {
+		t.Fatal(err)
+	}
+	if app.pickOpen != "" {
+		t.Fatal("完成 did not dismiss the filter panel")
 	}
 }
 

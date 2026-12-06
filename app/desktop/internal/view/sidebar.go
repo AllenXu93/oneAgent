@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,7 +144,7 @@ func (a *App) sidebar(c *ui.Context) {
 						a.treeView(c, roots)
 					})
 			})
-			if home {
+			if home && a.statusFilter != sidebarArchived {
 				a.unreadPanel(c)
 			}
 
@@ -155,11 +156,11 @@ func (a *App) sidebar(c *ui.Context) {
 				ui.Text(c, fmt.Sprintf("%d / %d", len(visible), len(all))).
 					FontSize(10.5).TextColor(t.TextMuted).SingleLine().
 					Tooltip(fmt.Sprintf("共 %d 个会话，显示 %d 个", len(all), len(visible)))
-				if archived := a.archivedCount(); archived > 0 || a.showArchived {
-					tip := fmt.Sprintf("已归档 %d · 点击显示", archived)
+				if archived := a.archivedCount(); archived > 0 || a.statusFilter == sidebarArchived {
+					tip := fmt.Sprintf("已归档 %d · 仅看已归档", archived)
 					fg := t.TextMuted
-					if a.showArchived {
-						tip, fg = "隐藏已归档", t.Text
+					if a.statusFilter == sidebarArchived {
+						tip, fg = "返回未归档会话", t.Text
 					}
 					btn := ui.Row(c).Gap(3).AlignItems(ui.Center).
 						Padding(3, 6).Radius(6).Tooltip(tip)
@@ -172,7 +173,11 @@ func (a *App) sidebar(c *ui.Context) {
 							TextColor(fg).SingleLine()
 					})
 					if btn.Clicked() {
-						a.showArchived = !a.showArchived
+						if a.statusFilter == sidebarArchived {
+							a.statusFilter = ""
+						} else {
+							a.statusFilter = sidebarArchived
+						}
 					}
 				}
 				ui.Spacer(c)
@@ -309,12 +314,18 @@ func (a *App) filterButton(c *ui.Context) {
 		btn.Background(t.SurfaceHover)
 	}
 	btn.Children(func() {
-		ui.Text(c, "筛选").FontSize(11).TextColor(t.TextMuted)
+		label := "筛选"
+		if a.statusFilter != "" {
+			label += " · " + string(a.statusFilter)
+		} else if len(a.engineChoices) > 0 {
+			label += fmt.Sprintf(" · %d 个引擎", len(a.engineChoices))
+		}
+		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).SingleLine()
 		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted)
 	})
 
-	var spec pickSpec
-	spec.min, spec.max = 110, 240
+	spec := pickSpec{min: 130, max: 240, multi: true}
+	spec.actions = []pickAction{{label: "完成", run: func() { a.pickOpen = "" }}}
 	if a.mode == int(tree.ByActivity) {
 		opts := make([]pickOption, 0, len(a.windowOptions()))
 		for _, w := range a.windowOptions() {
@@ -322,26 +333,74 @@ func (a *App) filterButton(c *ui.Context) {
 		}
 		spec.sections = append(spec.sections, pickSection{title: "时间范围", options: opts})
 	}
-	engines := make([]pickOption, 0, len(a.engineOptions()))
+	engines := []pickOption{{label: "全部引擎", value: "engine:", checked: len(a.engineChoices) == 0}}
 	for _, e := range a.engineOptions() {
-		engines = append(engines, pickOption{label: e, value: e, checked: e == a.engineChoice})
+		engines = append(engines, pickOption{label: e, value: "engine:" + e, checked: slices.Contains(a.engineChoices, e)})
 	}
-	spec.sections = append(spec.sections, pickSection{title: "引擎", options: engines})
-	spec.sections = append(spec.sections, pickSection{
-		title:   "视图",
-		options: []pickOption{{label: "仅活跃", value: "仅活跃", checked: a.activeOnly}},
-	})
+	spec.sections = append(spec.sections, pickSection{title: "引擎（可多选）", options: engines})
+
+	statuses := []pickOption{{label: "全部", value: "status:", checked: a.statusFilter == ""}}
+	for _, status := range []sidebarStatus{sidebarActive, sidebarRunning, sidebarWaiting, sidebarCompleted, sidebarFailed, sidebarArchived} {
+		statuses = append(statuses, pickOption{
+			label: string(status), value: "status:" + string(status), checked: a.statusFilter == status,
+		})
+	}
+	spec.sections = append(spec.sections, pickSection{title: "状态", options: statuses})
 
 	a.pickOpenOn(c, btn, "filter", spec, func(v string) {
-		switch {
-		case v == "仅活跃":
-			a.activeOnly = !a.activeOnly
-		case contains(a.windowOptions(), v):
+		if engine, ok := strings.CutPrefix(v, "engine:"); ok {
+			a.toggleSidebarEngine(engine)
+		} else if status, ok := strings.CutPrefix(v, "status:"); ok {
+			a.statusFilter = sidebarStatus(status)
+		} else {
 			a.windowChoice = v
-		default:
-			a.engineChoice = v
 		}
+		a.invalidate()
 	})
+}
+
+type sidebarStatus string
+
+const (
+	sidebarActive    sidebarStatus = "仅活跃"
+	sidebarRunning   sidebarStatus = "运行中"
+	sidebarWaiting   sidebarStatus = "待回答"
+	sidebarCompleted sidebarStatus = "已完成"
+	sidebarFailed    sidebarStatus = "失败"
+	sidebarArchived  sidebarStatus = "已归档"
+)
+
+func (a *App) toggleSidebarEngine(engine string) {
+	if engine == "" {
+		a.engineChoices = nil
+	} else if i := slices.Index(a.engineChoices, engine); i >= 0 {
+		a.engineChoices = slices.Delete(a.engineChoices, i, i+1)
+	} else {
+		a.engineChoices = append(a.engineChoices, engine)
+	}
+}
+
+// sidebarScopeMatch scopes the rows eligible to appear in the grouped list.
+func (a *App) sidebarScopeMatch(s model.Session) bool {
+	if len(a.engineChoices) > 0 && !slices.Contains(a.engineChoices, strings.ToLower(s.Engine)) {
+		return false
+	}
+	return s.Archived == (a.statusFilter == sidebarArchived)
+}
+
+func (status sidebarStatus) matches(s model.Session) bool {
+	switch status {
+	case sidebarActive:
+		return s.Active
+	case sidebarRunning:
+		return runningStatus(s.Status) || s.Status == "held"
+	case sidebarWaiting:
+		return s.Status == "waiting" || s.Status == "incomplete" && s.IncompleteReason == "input_required"
+	case sidebarCompleted, sidebarFailed:
+		return statusLabel(s.Status, s.IncompleteReason) == string(status)
+	default:
+		return true
+	}
 }
 
 // colors is the palette in use, including the planes that ui.Theme has no
@@ -910,17 +969,13 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 
 func (a *App) filteredSessions() []model.Session {
 	q := strings.ToLower(strings.TrimSpace(a.query))
-	engine := strings.ToLower(strings.TrimSpace(a.engineChoice))
-	byActivity := a.mode == int(tree.ByActivity)
+	byActivity := a.mode == int(tree.ByActivity) && a.statusFilter != sidebarArchived
 	cutoff := a.windowCutoff()
 	out := make([]model.Session, 0, len(a.sessions))
 	eligible := make([]model.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
-		if s.Archived && !a.showArchived {
-			continue
-		}
 		// The machine picker scopes every tab, the trees included.
-		if !a.homeMachineMatch(s) {
+		if !a.sidebarScopeMatch(s) || !a.homeMachineMatch(s) {
 			continue
 		}
 		switch tree.Mode(a.mode) {
@@ -933,18 +988,14 @@ func (a *App) filteredSessions() []model.Session {
 				continue
 			}
 		}
-		if engine != "" && engine != "全部引擎" && strings.ToLower(s.Engine) != engine {
+		// Keep an eligible parent as context for a matching child agent.
+		eligible = append(eligible, s)
+		if !a.statusFilter.matches(s) {
 			continue
 		}
-		eligible = append(eligible, s)
-		// A recent window means "was active at any point", not "is active
-		// now", so the active-only switch belongs to the other modes. A
-		// followed session stays past the window until the user lets it go.
-		if byActivity {
-			if s.Updated.Before(cutoff) && !s.Followed {
-				continue
-			}
-		} else if a.activeOnly && !s.Active {
+		// Keep followed sessions past the activity window. Archived sessions
+		// are browsable regardless of when they were last active.
+		if byActivity && s.Updated.Before(cutoff) && !s.Followed {
 			continue
 		}
 		if q != "" && !matches(s, q) {
@@ -962,16 +1013,15 @@ func (a *App) filteredSessions() []model.Session {
 func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
 	c := &a.treeCache
 	if c.valid && time.Since(c.at) < sidebarCacheFor &&
-		c.query == a.query && c.engine == a.engineChoice && c.window == a.windowChoice &&
-		c.machine == a.homeMachine &&
-		c.mode == a.mode && c.activeOnly == a.activeOnly && c.showArchived == a.showArchived &&
+		c.query == a.query && c.window == a.windowChoice && slices.Equal(c.engines, a.engineChoices) &&
+		c.machine == a.homeMachine && c.mode == a.mode && c.status == a.statusFilter &&
 		c.sessions == a.sessionsRev && c.workspaces == a.workspacesRev {
 		return c.visible, c.roots
 	}
 	c.valid, c.at = true, time.Now()
-	c.query, c.engine, c.window = a.query, a.engineChoice, a.windowChoice
-	c.machine = a.homeMachine
-	c.mode, c.activeOnly, c.showArchived = a.mode, a.activeOnly, a.showArchived
+	c.query, c.window = a.query, a.windowChoice
+	c.engines = append(c.engines[:0], a.engineChoices...)
+	c.machine, c.mode, c.status = a.homeMachine, a.mode, a.statusFilter
 	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
 	c.visible = a.filteredSessions()
 	c.roots = tree.BuildWithWorkspaces(c.visible, tree.Mode(a.mode), a.treeWorkspaces())

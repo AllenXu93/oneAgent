@@ -161,7 +161,7 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 			// a model list taller than the window would push the field — and
 			// its rows — out of the panel's visible part.
 			list := ui.Scroll(c).FillWidth()
-			if spec.search {
+			if spec.search || spec.multi {
 				list.MaxHeight(280)
 			}
 			list.Children(func() {

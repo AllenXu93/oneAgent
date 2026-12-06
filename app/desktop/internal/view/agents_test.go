@@ -19,7 +19,7 @@ func sidebarAgentRows() []model.Session {
 }
 
 func TestAgentSidebarKeepsAncestorContextForRecentActiveAndSearchFilters(t *testing.T) {
-	app := &App{sessions: sidebarAgentRows(), engineChoice: "全部引擎"}
+	app := &App{sessions: sidebarAgentRows()}
 	for _, scenario := range []struct {
 		name   string
 		mode   tree.Mode
@@ -31,7 +31,10 @@ func TestAgentSidebarKeepsAncestorContextForRecentActiveAndSearchFilters(t *test
 		{name: "agent path search", mode: tree.ByLocal, query: "controller_impl"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			app.mode, app.activeOnly, app.query = int(scenario.mode), scenario.active, scenario.query
+			app.mode, app.query, app.statusFilter = int(scenario.mode), scenario.query, ""
+			if scenario.active {
+				app.statusFilter = sidebarActive
+			}
 			visible := app.filteredSessions()
 			if len(visible) != 2 {
 				t.Fatalf("filtered child lost ancestor context: %+v", visible)

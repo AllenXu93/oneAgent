@@ -61,7 +61,7 @@ func (a *App) markAllUnread() {
 	marks := make(map[string]time.Time)
 	now := time.Now()
 	for _, s := range a.sessions {
-		if s.Unread && (!s.Archived || a.showArchived) {
+		if s.Unread && !s.Archived {
 			at := s.Updated
 			if at.IsZero() {
 				at = now
@@ -134,7 +134,7 @@ func (a *App) unreadSessions() []unreadGroup {
 		if completed[s.Key] {
 			continue
 		}
-		if s.Archived && !a.showArchived {
+		if s.Archived {
 			continue
 		}
 		if !s.Unread {
