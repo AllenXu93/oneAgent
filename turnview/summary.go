@@ -14,6 +14,7 @@ type TurnView struct {
 	Key            string      `json:"key"`
 	ID             string      `json:"id,omitempty"`
 	Index          int         `json:"index"`
+	Order          int         `json:"order,omitempty"`
 	Status         string      `json:"status"`
 	User           string      `json:"user,omitempty"`
 	Reply          string      `json:"reply,omitempty"`
@@ -46,7 +47,7 @@ type SessionView struct {
 // show. The counts are what the folded row says it holds.
 func SummaryTurn(v TurnView) *Turn {
 	t := &Turn{
-		ID: v.ID, Key: v.Key, Index: v.Index, Status: v.Status,
+		ID: v.ID, Key: v.Key, Index: v.Index, Order: v.Order, Status: v.Status,
 		Started: v.Started, Finished: v.Finished, Cost: v.Cost,
 		Summary: true, ToolCount: v.Tools, ThinkingCount: v.Thinking,
 	}
@@ -80,6 +81,7 @@ func View(t *Turn) TurnView {
 		Key:      t.Key,
 		ID:       t.ID,
 		Index:    t.Index,
+		Order:    t.Order,
 		Status:   viewStatus(t),
 		Started:  t.Started,
 		Finished: t.Finished,

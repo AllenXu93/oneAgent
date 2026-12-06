@@ -3,10 +3,13 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int64) (bool, error) {
@@ -20,51 +23,70 @@ func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int
 // ReadEvents returns events after a cursor, or only the last tail of them, in order,
 // and the cursor to continue from.
 func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
-	events, ids, err := s.readEventRows(ctx, ref, ">", after, tail)
-	if err != nil || len(ids) == 0 {
-		return events, after, err
+	tx, err := s.transcriptRead(ctx, ref)
+	if err != nil {
+		return nil, after, err
 	}
-	return events, ids[len(ids)-1], nil
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	events, ids, err := readEventRows(ctx, tx, ref, after, 0, tail)
+	next := after
+	if len(ids) > 0 {
+		next = max(next, slices.Max(ids))
+	}
+	return events, next, err
 }
 
 func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
-	operator := ">"
-	if before > 0 {
-		operator = "<"
-	}
-	events, ids, err := s.readEventRows(ctx, ref, operator, before, tail+1)
+	tx, err := s.transcriptRead(ctx, ref)
 	if err != nil {
 		return store.Transcript{}, err
 	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var position int
 	if before > 0 {
-		valid, err := s.EventCursorExists(ctx, ref, before)
+		err = tx.QueryRow(ctx, `SELECT transcript_position FROM events WHERE
+			machine=$1 AND engine=$2 AND native_id=$3 AND id=$4`, ref.Machine, ref.Engine, ref.NativeID, before).Scan(&position)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return store.Transcript{}, store.ErrHistoryCursor
+		}
 		if err != nil {
 			return store.Transcript{}, err
 		}
-		if !valid {
-			return store.Transcript{}, store.ErrHistoryCursor
-		}
+	}
+	events, ids, err := readEventRows(ctx, tx, ref, 0, position, tail+1)
+	if err != nil {
+		return store.Transcript{}, err
 	}
 	page := store.Transcript{Events: events}
 	if len(ids) > tail {
-		page.Events = events[1:]
-		page.Previous, page.HasEarlier = ids[1], true
+		page.Events, ids = events[1:], ids[1:]
+		page.Previous, page.HasEarlier = ids[0], true
 	}
-	if len(ids) > 0 {
-		page.Next = ids[len(ids)-1]
+	if before == 0 {
+		// A late historical event can have the greatest transport cursor even
+		// though it is outside the most recent display window.
+		err = tx.QueryRow(ctx, `SELECT coalesce(max(id),0) FROM events WHERE machine=$1 AND engine=$2 AND native_id=$3`,
+			ref.Machine, ref.Engine, ref.NativeID).Scan(&page.Next)
+	} else if len(ids) > 0 {
+		page.Next = slices.Max(ids)
 	}
-	return page, nil
+	return page, err
 }
 
-func (s *Store) readEventRows(ctx context.Context, ref store.Ref, operator string, bound int64, tail int) ([]engine.Event, []int64, error) {
-	limit := "ORDER BY id"
-	args := []any{ref.Machine, ref.Engine, ref.NativeID, bound}
-	if tail > 0 {
-		limit = "ORDER BY id DESC LIMIT $5"
-		args = append(args, tail)
+func readEventRows(ctx context.Context, tx pgx.Tx, ref store.Ref, after int64, beforePosition, tail int) ([]engine.Event, []int64, error) {
+	query := `WHERE machine=$1 AND engine=$2 AND native_id=$3 AND id > $4`
+	args := []any{ref.Machine, ref.Engine, ref.NativeID, after}
+	if beforePosition > 0 {
+		args = append(args, beforePosition)
+		query += " AND transcript_position < $5"
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, ts, turn, turn_id, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, parts, file_offset, idx FROM events
-		WHERE machine = $1 AND engine = $2 AND native_id = $3 AND id `+operator+` $4 `+limit, args...)
+	if tail > 0 {
+		args = append(args, tail)
+		query += " ORDER BY transcript_position DESC LIMIT $" + itoa(len(args))
+	} else {
+		query += " ORDER BY transcript_position"
+	}
+	rows, err := tx.Query(ctx, `SELECT id, ts, turn, transcript_turn_id, transcript_position, transcript_turn_order, transcript_turn_started, type, body, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, parts, file_offset, idx FROM events `+query, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -73,14 +95,14 @@ func (s *Store) readEventRows(ctx context.Context, ref store.Ref, operator strin
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		var at *time.Time
+		var at, turnStarted *time.Time
 		var e engine.Event
 		var input string
 		var model string
 		var offset int64
 		var index int
 		var inTokens, outTokens, cacheRead, cacheWrite int64
-		if err = rows.Scan(&id, &at, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
+		if err = rows.Scan(&id, &at, &e.Turn, &e.TurnID, &e.Position, &e.TurnOrder, &turnStarted, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
 			&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
 			&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary,
 			&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID, &e.Parts, &offset, &index); err != nil {
@@ -88,6 +110,9 @@ func (s *Store) readEventRows(ctx context.Context, ref store.Ref, operator strin
 		}
 		if at != nil {
 			e.Time = *at
+		}
+		if turnStarted != nil {
+			e.TurnStarted = *turnStarted
 		}
 		// Clipping can cut the JSON, and a RawMessage must stay valid to be encoded.
 		if input != "" && json.Valid([]byte(input)) {

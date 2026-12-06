@@ -20,6 +20,7 @@ const eventZone = `(case when substr(` + eventTS + `,-1)='Z' then 'Z' else subst
 const eventSecond = `strftime('%s',substr(` + eventTS + `,1,19)||` + eventZone + `) + 0`
 const eventNano = `substr(substr(` + eventTS + `,21,max(0,length(` + eventTS + `)-20-length(` + eventZone + `)))||'000000000',1,9)`
 const eventOrder = eventSecond + "," + eventNano + ",seq"
+const conversationPosition = `coalesce(json_extract(event,'$.position'),seq)`
 const eventMessageID = `coalesce(json_extract(event,'$.message_id'),'')`
 
 const conversationSchema = `
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS conversation_events (
 	UNIQUE (conversation, identity)
 );
 CREATE INDEX IF NOT EXISTS conversation_events_read ON conversation_events (conversation, seq);
+CREATE INDEX IF NOT EXISTS conversation_events_position ON conversation_events (conversation,` + conversationPosition + `,seq) WHERE event <> '';
 -- Opening one turn by key must not scan the whole conversation. Canonical
 -- rows always carry a turn id, so the expression index is the one lookup.
 -- A vanished payload is stored as an empty string; JSON functions reject it,
@@ -110,7 +112,10 @@ var ErrConversationChanged = errors.New("collected transcript changed during rec
 // published before, so a caller can skip waking readers when a repeated
 // reconcile found nothing new.
 func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Ref, native CollectedPosition, events []ConversationEvent) (changed bool, err error) {
-	events = canonicalConversation(events)
+	if ref.Machine == "" {
+		ref.Machine = s.machine
+	}
+	events = canonicalConversation(ref, id, events)
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		replace := false
 		var current CollectedPosition
@@ -304,12 +309,27 @@ func (s *Store) ConversationRevision(ctx context.Context, id string) (int64, err
 
 // canonicalConversation applies the one normalization every stored event goes
 // through, without changing the caller's slice.
-func canonicalConversation(events []ConversationEvent) []ConversationEvent {
+func canonicalConversation(ref store.Ref, id string, events []ConversationEvent) []ConversationEvent {
 	flat := make([]engine.Event, len(events))
+	anchors := make([]string, len(events))
 	for i, item := range events {
 		flat[i] = item.Event
+		anchors[i] = flat[i].MessageID
+		for _, source := range item.Sources {
+			if native, ok := strings.CutPrefix(source, "n/"); ok {
+				var offset int64
+				var index int
+				if n, _ := fmt.Sscanf(native, "%d/%d/", &offset, &index); n == 2 {
+					anchors[i] = store.NativeMessageIdentity(ref, offset, index)
+					break
+				}
+			}
+		}
+		if anchors[i] == "" && len(item.Sources) != 0 {
+			anchors[i] = store.MessageIdentity(id + "/" + item.Sources[0])
+		}
 	}
-	flat = engine.Canonicalize(flat)
+	flat = engine.IndexTranscript(flat, anchors)
 	out := make([]ConversationEvent, len(events))
 	copy(out, events)
 	for i := range out {
@@ -333,11 +353,20 @@ func (s *Store) ConversationWindowBefore(ctx context.Context, id string, before 
 	return s.conversationWindow(ctx, id, 0, before, tail)
 }
 
+// ConversationHead is the latest delivery cursor, which can belong to an event
+// inserted earlier in transcript order.
+func (s *Store) ConversationHead(ctx context.Context, id string) (int64, error) {
+	var cursor int64
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(max(seq),0)
+		FROM conversation_events WHERE conversation = ? AND event <> ''`, id).Scan(&cursor)
+	return cursor, err
+}
+
 func (s *Store) conversationWindow(ctx context.Context, id string, after, before int64, tail int) ([]CursorEvent, error) {
-	if cursor := max(after, before); cursor > 0 {
+	if after > 0 {
 		var belongs bool
 		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events
-			WHERE seq = ? AND conversation = ?)`, cursor, id).Scan(&belongs); err != nil {
+			WHERE seq = ? AND conversation = ?)`, after, id).Scan(&belongs); err != nil {
 			return nil, err
 		}
 		if !belongs {
@@ -348,15 +377,25 @@ func (s *Store) conversationWindow(ctx context.Context, id string, after, before
 		WHERE conversation = ? AND seq > ? AND event <> ''`
 	args := []any{id, after}
 	if before > 0 {
-		query += " AND seq < ?"
-		args = append(args, before)
+		var position int64
+		err := s.db.QueryRowContext(ctx, `SELECT `+conversationPosition+` FROM conversation_events
+			WHERE seq = ? AND conversation = ? AND event <> ''`, before, id).Scan(&position)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, store.ErrHistoryCursor
+		}
+		if err != nil {
+			return nil, err
+		}
+		query += ` AND (` + conversationPosition + `,seq) < (?,?)`
+		args = append(args, position, before)
 	}
+	// The cursor acknowledges writes; the position determines what readers see.
 	if tail > 0 {
 		query = `SELECT seq, event FROM (` + query + `
-			ORDER BY seq DESC LIMIT ?) ORDER BY seq`
+			ORDER BY ` + conversationPosition + ` DESC, seq DESC LIMIT ?) ORDER BY ` + conversationPosition + `,seq`
 		args = append(args, tail)
 	} else {
-		query += " ORDER BY seq"
+		query += ` ORDER BY ` + conversationPosition + `,seq`
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -393,6 +432,17 @@ func scanConversationEvent(rows *sql.Rows, id string) (CursorEvent, error) {
 	return item, nil
 }
 
+// ConversationTurnIDAt reads a cursor's turn without loading its payload.
+func (s *Store) ConversationTurnIDAt(ctx context.Context, id string, cursor int64) (string, error) {
+	var turn string
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(event,'$.turn_id'),'') FROM conversation_events
+		WHERE conversation=? AND seq=? AND event<>''`, id, cursor).Scan(&turn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", store.ErrHistoryCursor
+	}
+	return turn, err
+}
+
 // ConversationTurn returns every event of one canonical turn, in order, and
 // the turn's 1-based position among the session's turns. A key from a summary
 // names the turn; the fold's row is then reachable even when it has aged out
@@ -409,8 +459,11 @@ func (s *Store) ConversationTurn(ctx context.Context, id, key string) ([]CursorE
 		return nil, 0, store.ErrTurnNotFound
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT seq, event FROM conversation_events
-		WHERE conversation = ? AND event <> '' AND json_extract(event, '$.turn_id') = ?
-		ORDER BY seq`, id, turn)
+		WHERE conversation = ? AND event <> '' AND json_extract(event, '$.turn_id') =
+			coalesce((SELECT json_extract(event, '$.turn_id') FROM conversation_events
+				WHERE conversation = ? AND event <> '' AND `+eventMessageID+` = ?
+				AND ? LIKE 'history_%' LIMIT 1), ?)
+		ORDER BY `+conversationPosition+`,seq`, id, id, strings.TrimPrefix(turn, "history_"), turn, turn)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -428,6 +481,9 @@ func (s *Store) ConversationTurn(ctx context.Context, id, key string) ([]CursorE
 	}
 	if len(out) == 0 {
 		return nil, 0, store.ErrTurnNotFound
+	}
+	if order := out[0].Event.TurnOrder; order > 0 {
+		return out, order, nil
 	}
 	var before int
 	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT json_extract(event, '$.turn_id'))

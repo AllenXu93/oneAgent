@@ -182,9 +182,13 @@ func FindTurn(ctx context.Context, page TurnPage, key, fallbackModel, fallbackEf
 			return nil, err
 		}
 		var inPage []engine.Event
-		for _, e := range engine.CanonicalizeWindow(p.Events) {
+		for _, e := range engine.TranscriptWindow(p.Events) {
 			if e.TurnID == turnID {
 				inPage = append(inPage, e)
+			} else if e.Position > 0 && e.MessageID != "" && turnID == "history_"+e.MessageID {
+				// A pre-index summary could use any message in the turn as
+				// its key. Resolve that alias, then open the canonical turn.
+				return FindTurn(ctx, page, e.TurnID, fallbackModel, fallbackEffort)
 			}
 		}
 		if len(inPage) > 0 {
@@ -201,7 +205,7 @@ func FindTurn(ctx context.Context, page TurnPage, key, fallbackModel, fallbackEf
 	if !found {
 		return nil, store.ErrTurnNotFound
 	}
-	turns := turnview.Build(engine.CanonicalizeWindow(matched), fallbackModel, fallbackEffort)
+	turns := turnview.Build(engine.TranscriptWindow(matched), fallbackModel, fallbackEffort)
 	turn := turnview.Find(turns, key)
 	if turn == nil {
 		return nil, store.ErrTurnNotFound

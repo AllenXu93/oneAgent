@@ -1,0 +1,76 @@
+package store
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/AllenXu93/oneAgent/engine"
+)
+
+// TranscriptRecord keeps a transport cursor separate from its event's place
+// in the conversation.
+type TranscriptRecord struct {
+	Cursor, Offset int64
+	Index          int
+	Event          engine.Event
+}
+
+// IndexTranscriptRecords prepares the transcript used by the directory and
+// in-memory stores. Postgres materializes the same index in its events table.
+func IndexTranscriptRecords(ref Ref, records []TranscriptRecord) {
+	slices.SortFunc(records, func(a, b TranscriptRecord) int {
+		return cmp.Or(a.Event.Time.Compare(b.Event.Time), cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Index, b.Index))
+	})
+	events := make([]engine.Event, len(records))
+	for i := range records {
+		records[i].Event.MessageID = NativeMessageIdentity(ref, records[i].Offset, records[i].Index)
+		events[i] = records[i].Event
+	}
+	for i, e := range engine.IndexTranscript(events, nil) {
+		// Keep raw message content and tool fields intact.
+		records[i].Event.TurnID = e.TurnID
+		records[i].Event.Position = e.Position
+		records[i].Event.TurnOrder = e.TurnOrder
+		records[i].Event.TurnStarted = e.TurnStarted
+	}
+}
+
+func TranscriptRecordsAfter(records []TranscriptRecord, after int64, tail int) ([]engine.Event, int64) {
+	next := after
+	out := make([]engine.Event, 0, len(records))
+	for _, record := range records {
+		if record.Cursor > after {
+			out = append(out, record.Event)
+			next = max(next, record.Cursor)
+		}
+	}
+	if tail > 0 && len(out) > tail {
+		out = out[len(out)-tail:]
+	}
+	return out, next
+}
+
+func TranscriptRecordWindow(records []TranscriptRecord, before int64, tail int) (Transcript, error) {
+	end := len(records)
+	if before > 0 {
+		end = slices.IndexFunc(records, func(r TranscriptRecord) bool { return r.Cursor == before })
+		if end < 0 {
+			return Transcript{}, ErrHistoryCursor
+		}
+	}
+	start := max(0, end-tail)
+	page := Transcript{Events: make([]engine.Event, 0, end-start), HasEarlier: start > 0}
+	if page.HasEarlier && start < end {
+		page.Previous = records[start].Cursor
+	}
+	for _, record := range records[start:end] {
+		page.Events = append(page.Events, record.Event)
+		page.Next = max(page.Next, record.Cursor)
+	}
+	if before == 0 {
+		for _, record := range records[:start] {
+			page.Next = max(page.Next, record.Cursor)
+		}
+	}
+	return page, nil
+}

@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	status     text,
 	PRIMARY KEY (machine, engine, native_id)
 );
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS transcript_indexed boolean NOT NULL DEFAULT false;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS effort text NOT NULL DEFAULT '';
@@ -74,6 +75,11 @@ CREATE TABLE IF NOT EXISTS events (
 	output      text NOT NULL DEFAULT '',
 	UNIQUE (machine, engine, native_id, file_offset, idx)
 );
+ALTER TABLE events ADD COLUMN IF NOT EXISTS transcript_position int NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS transcript_turn_order int NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS transcript_turn_started timestamptz;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS transcript_turn_id text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS events_transcript_position ON events(machine,engine,native_id,transcript_position);
 ALTER TABLE events ADD COLUMN IF NOT EXISTS output_bytes int NOT NULL DEFAULT 0;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS is_error boolean NOT NULL DEFAULT false;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS summary text NOT NULL DEFAULT '';

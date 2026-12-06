@@ -199,7 +199,11 @@ func windowEvents(events, drafts []engine.Event) []engine.Event {
 			next = append(next, draft)
 		}
 	}
-	slices.SortStableFunc(next, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
+	if slices.ContainsFunc(events, func(e engine.Event) bool { return e.Position > 0 }) {
+		engine.SortTranscript(next)
+	} else {
+		slices.SortStableFunc(next, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
+	}
 	return next
 }
 

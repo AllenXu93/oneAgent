@@ -57,6 +57,9 @@ export interface TranscriptEvent {
   ts: string
   turn?: number
   turn_id?: string
+  turn_order?: number
+  turn_started_at?: string
+  position?: number
   message_id?: string
   stream_id?: string
   type: string

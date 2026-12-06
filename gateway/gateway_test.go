@@ -423,8 +423,10 @@ func TestEventsSkipCanonicalForPageReaders(t *testing.T) {
 	if got := read("?view=raw&all=true"); len(got.Events) != 2 || got.Events[1].Turn != 2 || got.Events[1].TurnID == "" {
 		t.Fatalf("canonical page = %+v", got.Events)
 	}
-	if got := read("?view=raw&after=1&skip_canonical=true"); len(got.Events) != 1 || got.Events[0].Turn != 0 || got.Events[0].TurnID != "" {
-		t.Fatalf("stored page = %+v", got.Events)
+	if got := read("?view=raw&after=1&skip_canonical=true"); len(got.Events) != 1 ||
+		got.Events[0].Turn != 0 || got.Events[0].TurnOrder != 2 || got.Events[0].Position != 2 ||
+		got.Events[0].TurnID != "history_"+store.NativeMessageIdentity(ref, 2, 0) {
+		t.Fatalf("raw transcript lost its backend turn identity: %+v", got.Events)
 	}
 }
 

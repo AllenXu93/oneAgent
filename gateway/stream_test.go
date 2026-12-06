@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,6 +38,8 @@ func dialStream(t *testing.T, ts *httptest.Server, token string) *websocket.Conn
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Use the same bound as the production gateway client for an event page.
+	ws.SetReadLimit(16 << 20)
 	t.Cleanup(func() { _ = ws.CloseNow() })
 	return ws
 }
@@ -630,5 +633,36 @@ func TestTurnWatchFindsATurnOutsideTheWindow(t *testing.T) {
 	missing := &streamWatch{key: row.Ref.String(), ref: row.Ref, view: session.ViewTurn, turnKey: "id:missing", tail: 1}
 	if _, _, err = f.gateway.refreshStreamWatch(ctx, missing); err == nil || !strings.Contains(err.Error(), "not in the transcript") {
 		t.Fatalf("missing turn error = %v", err)
+	}
+}
+
+func TestStreamRefreshesOrderedWindowAfterLateEvent(t *testing.T) {
+	f := newFixture(t)
+	row := store.Session{Ref: store.Ref{Machine: "gpu-1", Engine: "claude", NativeID: "ordered"}}
+	now := time.Now().UTC()
+	event := func(offset int64, when time.Time, kind, text string) store.Event {
+		return store.Event{Offset: offset, Event: engine.Event{Time: when, Type: kind, Text: text}}
+	}
+	ingest(t, f, row,
+		event(10, now, engine.TypeUser, "old prompt"),
+		event(30, now.Add(time.Minute), engine.TypeAssistant, "old reply"),
+		event(40, now.Add(2*time.Minute), engine.TypeUser, "new prompt"),
+		event(50, now.Add(3*time.Minute), engine.TypeAssistant, "new reply"),
+	)
+	watch := &streamWatch{ref: row.Ref, view: session.ViewFull, tail: 2}
+	first, _, err := f.gateway.refreshStreamWatch(t.Context(), watch)
+	if err != nil || len(first.Events) != 2 {
+		t.Fatalf("initial stream window: %+v, %v", first, err)
+	}
+	ingest(t, f, row, event(20, now.Add(time.Second), engine.TypeThinking, "arrived late"))
+	second, changed, err := f.gateway.refreshStreamWatch(t.Context(), watch)
+	if err != nil || !changed || !second.Reset || len(second.Events) != 2 ||
+		second.Events[0].TurnID != first.Events[0].TurnID || second.Events[0].Position != first.Events[0].Position+1 {
+		t.Fatalf("late history did not reset the stream window: %+v, changed=%v err=%v", second, changed, err)
+	}
+	reopened := &streamWatch{ref: row.Ref, view: session.ViewFull, tail: 2}
+	fresh, _, err := f.gateway.refreshStreamWatch(t.Context(), reopened)
+	if err != nil || !reflect.DeepEqual(second.Events, fresh.Events) || second.Next != fresh.Next {
+		t.Fatalf("reconnect shows another transcript: %+v, %v", fresh, err)
 	}
 }

@@ -1,7 +1,9 @@
 package present
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/turnview"
@@ -71,5 +73,37 @@ func TestSummariesMatchByIDWhenKeysDisagree(t *testing.T) {
 	}
 	if d.Turns[0] != full || d.Turns[1].ID != "t8" {
 		t.Fatalf("turns = %+v, want the full turn kept and the other folded", d.Turns)
+	}
+}
+
+func TestSummariesMergeOverlappingWindowsInTranscriptOrder(t *testing.T) {
+	at := func(second int) time.Time { return time.Unix(int64(second), 0) }
+	// The follow page cuts through a long turn and names the fragment
+	// from its first tool instead of the original prompt.
+	fragment := &model.Turn{
+		Key: "id:history_fragment", ID: "history_fragment", Started: at(20), Finished: at(30),
+		Blocks: []*model.Block{{Kind: model.BlockAssistant, MessageID: "reply", Text: "same answer"}},
+	}
+	between := &model.Turn{Key: "id:between", ID: "between", Started: at(35), Finished: at(36)}
+	live := &model.Turn{Key: "id:live", ID: "live", Started: at(60), Finished: at(61)}
+	rows := []turnview.TurnView{
+		{Key: "id:history_old", ID: "history_old", User: "old question", Reply: "same answer",
+			ReplyMessageID: "reply", Started: at(10), Finished: at(30)},
+		{Key: "id:newer", ID: "newer", User: "next question", Started: at(40), Finished: at(50)},
+	}
+	for _, tail := range [][]*model.Turn{{fragment, between, live}, {fragment, live}, {fragment, between, live}} {
+		d := &model.Detail{Turns: tail}
+		Summaries(d, rows, nil)
+		var got []string
+		for _, turn := range d.Turns {
+			got = append(got, turn.ID)
+		}
+		want := []string{"history_old", "newer", "live"}
+		if len(tail) == 3 {
+			want = []string{"history_old", "between", "newer", "live"}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("turn order = %v, want %v", got, want)
+		}
 	}
 }

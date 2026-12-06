@@ -189,8 +189,9 @@ type SessionMeta struct {
 	AgentPath      string `json:"agent_path,omitempty"`
 	// AgyToolOutputVersion records how the already parsed agy tool rows were read.
 	AgyToolOutputVersion int `json:"agy_tool_output_version,omitempty"`
-	// CodexUserTextVersion records the rules used for the already parsed user entries.
-	CodexUserTextVersion int `json:"codex_user_text_version,omitempty"`
+	// CodexRolloutVersion records the parser version for the collected events.
+	// Keep the original checkpoint field so older user-text upgrades are recognized.
+	CodexRolloutVersion int `json:"codex_user_text_version,omitempty"`
 	// CodexTurnID is the native turn in the current rollout, independent of a
 	// managed oneAgent turn ID. It survives incremental collection checkpoints.
 	CodexTurnID string `json:"codex_turn_id,omitempty"`
@@ -198,6 +199,8 @@ type SessionMeta struct {
 	CodexMetadataVersion int `json:"codex_metadata_version,omitempty"`
 	// CodexOpenTurnID records a native task_started until its terminal marker.
 	CodexOpenTurnID string `json:"codex_open_turn_id,omitempty"`
+	// CodexAutomationTurn identifies a scheduled native turn that may have no prompt.
+	CodexAutomationTurn bool `json:"codex_automation_turn,omitempty"`
 	// CodexUserRow is the identity information from the line just parsed.
 	CodexUserRow CodexUserRow `json:"-"`
 	// CodexPrompt preserves the position of a user row across collector batches.

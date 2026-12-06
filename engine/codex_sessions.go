@@ -17,10 +17,11 @@ import (
 // CodexMetadataVersion changes when existing session headers need a metadata-only refresh.
 const CodexMetadataVersion = 3
 
-// CodexUserTextVersion tracks changes that require replaying the rollout body.
-// Version 2 drops the UI context Codex writes as messages of the user role: an
-// opened app page and the in-app browser's ambient state.
-const CodexUserTextVersion = 2
+// CodexRolloutVersion tracks parser changes that require replaying affected
+// rollouts. Version 3 preserves the boundaries of scheduled automation turns.
+const CodexRolloutVersion = 3
+
+const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
 type codexSessions struct{}
 
@@ -226,6 +227,19 @@ func codexUserText(text string) []Event {
 	return []Event{{Type: TypeUser, Text: rest}}
 }
 
+// CodexRolloutNeedsReplay reports whether this line uses a rollout feature
+// that the previous collector parsed differently.
+func CodexRolloutNeedsReplay(line []byte, version int) bool {
+	if version < 3 && bytes.Contains(line, []byte(codexScheduledAutomation)) {
+		var meta SessionMeta
+		(codexSessions{}).ParseLine(line, &meta)
+		if meta.CodexAutomationTurn && meta.CodexOpenTurnID != "" {
+			return true
+		}
+	}
+	return version < 2 && CodexUserTextNeedsReplay(line)
+}
+
 // CodexUserTextNeedsReplay detects a user entry an older collector read
 // differently: literal plugin references it stripped, and the app's own context
 // it stored as something the user said. A rollout without those entries only
@@ -283,17 +297,20 @@ func CodexTitle(text string) string {
 	return Title(text)
 }
 
-func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time) {
+func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, _ time.Time) {
 	meta.CodexUserRow = CodexUserRow{}
 	var row struct {
 		Type      string `json:"type"`
 		Timestamp string `json:"timestamp"`
 		Payload   struct {
-			ID       string `json:"id"`
-			Type     string `json:"type"`
-			TurnID   string `json:"turn_id"`
-			ThreadID string `json:"thread_id"`
-			Item     struct {
+			ID              string `json:"id"`
+			Type            string `json:"type"`
+			TurnID          string `json:"turn_id"`
+			ThreadID        string `json:"thread_id"`
+			TurnAttribution struct {
+				Trigger string `json:"turn_trigger"`
+			} `json:"turn_attribution"`
+			Item struct {
 				Type     string `json:"type"`
 				ClientID string `json:"client_id"`
 			} `json:"item"`
@@ -338,6 +355,15 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 	}
 	at := parseTime(row.Timestamp)
 	p := row.Payload
+	// Scheduled turns can have an answer without any user message. Preserve
+	// the recorded boundary so their events do not extend an old user turn.
+	if turn := meta.CodexOpenTurnID; meta.CodexAutomationTurn && turn != "" {
+		defer func() {
+			for i := range events {
+				events[i].TurnID = turn
+			}
+		}()
+	}
 	switch row.Type {
 	case "session_meta", "turn_context":
 		if row.Type == "session_meta" {
@@ -399,6 +425,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			meta.CodexTurnID = p.TurnID
 			meta.CodexPrompt = nil
 			meta.CodexOpenTurnID = p.TurnID
+			meta.CodexAutomationTurn = p.TurnAttribution.Trigger == codexScheduledAutomation
 			meta.State = StateOpen
 		case "task_complete", "turn_aborted":
 			if meta.CodexPrompt != nil && (p.TurnID == "" || p.TurnID == meta.CodexPrompt.TurnID) {
@@ -406,6 +433,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			}
 			if meta.CodexOpenTurnID == "" || p.TurnID == "" || p.TurnID == meta.CodexOpenTurnID {
 				meta.CodexOpenTurnID = ""
+				meta.CodexAutomationTurn = false
 				meta.State = StateDone
 			}
 		case "error":
@@ -436,7 +464,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Ti
 			}
 			return []Event{event}, at
 		case p.Role == "user":
-			events := codexUserText(value)
+			events = codexUserText(value)
 			if len(events) > 0 && events[0].Type == TypeUser {
 				meta.CodexUserRow = CodexUserRow{TurnID: p.MessageMetadata.TurnID}
 				meta.State = StateOpen

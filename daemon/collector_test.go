@@ -426,6 +426,73 @@ func TestCodexLiteralRecommendationIsRecoveredFromExistingRollout(t *testing.T) 
 	}
 }
 
+func TestCodexReplaySeparatesScheduledTurnsFromOlderPrompts(t *testing.T) {
+	a := newMachine(t, nil, "a")
+	ctx := t.Context()
+	const id = "019a0000-0000-7000-8000-000000000028"
+	const first = "019a0000-0000-7000-8000-000000000029"
+	const second = "019a0000-0000-7000-8000-000000000030"
+	path := filepath.Join(a.cfg.Collect.Dirs["codex"], "sessions", "rollout-"+id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/worktree"}}
+{"type":"response_item","timestamp":"2026-12-05T15:00:00Z","payload":{"type":"message","role":"user","content":"old question"}}
+{"type":"response_item","timestamp":"2026-12-05T15:04:00Z","payload":{"type":"message","role":"assistant","content":"old answer"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":%q,"turn_attribution":{"turn_trigger":"automation_heartbeat_scheduled"}}}
+{"type":"response_item","timestamp":"2026-12-06T01:56:00Z","payload":{"type":"function_call","name":"exec_command","call_id":"one","arguments":"{}"}}
+{"type":"response_item","timestamp":"2026-12-06T01:57:00Z","payload":{"type":"function_call_output","call_id":"one","output":"ok"}}
+{"type":"response_item","timestamp":"2026-12-06T02:07:00Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":"first scheduled answer"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":%q}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":%q,"turn_attribution":{"turn_trigger":"automation_heartbeat_scheduled"}}}
+{"type":"response_item","timestamp":"2026-12-06T10:05:00Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":"second scheduled answer"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":%q}}
+{"type":"response_item","timestamp":"2026-12-06T10:06:00Z","payload":{"type":"message","role":"user","content":"new question"}}
+`, id, first, first, second, second)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := local.Key{Engine: "codex", NativeID: id}
+	if err = a.d.db.Commit(ctx, key, local.Step{
+		Path: path, Offset: int64(len(body)), Size: info.Size(), Updated: info.ModTime(), ModTime: info.ModTime(), Complete: true,
+		Meta:   engine.SessionMeta{CWD: "/worktree", CodexRolloutVersion: 2},
+		Events: []store.Event{{Event: engine.Event{Type: engine.TypeUser, Text: "old question"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	a.sync()
+	conversations := newConversations(a.d.sessions, a.d.db)
+	read := ConversationRead{ID: key.Engine + ":" + key.NativeID, View: session.ViewSummary}
+	page, err := conversations.Read(ctx, read)
+	if err != nil || len(page.Turns) != 4 {
+		t.Fatalf("summary turns = %+v, err = %v", page.Turns, err)
+	}
+	old, firstRun, secondRun, next := page.Turns[0], page.Turns[1], page.Turns[2], page.Turns[3]
+	if old.User != "old question" || old.Reply != "old answer" ||
+		firstRun.ID != first || firstRun.User != "" || firstRun.Reply != "first scheduled answer" || firstRun.Tools != 1 ||
+		secondRun.ID != second || secondRun.User != "" || secondRun.Reply != "second scheduled answer" ||
+		next.User != "new question" {
+		t.Fatalf("summary grouped different rounds: %+v", page.Turns)
+	}
+	// A tail starting on the scheduled reply must keep the next prompt separate.
+	read.Tail = 2
+	tail, err := conversations.Read(ctx, read)
+	if err != nil || len(tail.Turns) != 2 || tail.Turns[0].Key != secondRun.Key || tail.Turns[1].Key != next.Key {
+		t.Fatalf("summary window changed its turn keys: %+v, err = %v", tail.Turns, err)
+	}
+	a.sync()
+	read.Tail = 0
+	again, err := conversations.Read(ctx, read)
+	if err != nil || !reflect.DeepEqual(again.Turns, page.Turns) {
+		t.Fatalf("reopening changed the repaired transcript: %+v, err = %v", again.Turns, err)
+	}
+}
+
 func TestCodexReceiptLinksAnEarlierNativePromptAcrossCollectionBatches(t *testing.T) {
 	a := newMachine(t, nil, "test")
 	ctx := context.Background()

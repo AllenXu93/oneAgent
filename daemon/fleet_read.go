@@ -201,7 +201,9 @@ func (f *Fleet) ReadEarlier(ctx context.Context, key string, before int64, tail 
 		if f.remoteGeneration() != gen {
 			return store.Transcript{}, f.remoteUnavailable("远程配置已更改")
 		}
-		if gatewayclient.IsStatus(err, http.StatusConflict) || err == nil && page.Next >= before {
+		if gatewayclient.IsStatus(err, http.StatusConflict) ||
+			err == nil && (page.Previous == before || page.Next == before ||
+				(len(page.Events) > 0 && page.Events[0].Position == 0 && page.Next > before)) {
 			return store.Transcript{}, store.ErrHistoryCursor
 		}
 		return page, err

@@ -91,7 +91,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 			if summary == "" {
 				summary = engine.Summary(e.Tool, e.Input)
 			}
-			shown := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, MessageID: e.MessageID, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
+			shown := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, Position: e.Position, TurnOrder: e.TurnOrder, TurnStarted: e.TurnStarted, MessageID: e.MessageID, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Summary: summary, Text: ToolPending}
 			c := &call{event: shown, index: len(out)}
 			order = append(order, c)
 			if e.CallID != "" {
@@ -110,7 +110,7 @@ func ProjectWith(events []engine.Event, view View, pending []engine.Event) ([]en
 			} else if len(anonymous) > 0 {
 				c, anonymous = anonymous[0], anonymous[1:]
 			}
-			done := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, MessageID: e.MessageID, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Text: ToolOK, IsError: e.IsError, Parts: e.Parts}
+			done := engine.Event{Time: e.Time, Turn: e.Turn, TurnID: e.TurnID, Position: e.Position, TurnOrder: e.TurnOrder, TurnStarted: e.TurnStarted, MessageID: e.MessageID, Type: ToolEvent, Tool: e.Tool, CallID: e.CallID, Text: ToolOK, IsError: e.IsError, Parts: e.Parts}
 			done.OutputBytes = e.OutputBytes
 			if done.OutputBytes == 0 {
 				done.OutputBytes = len(e.Output)
