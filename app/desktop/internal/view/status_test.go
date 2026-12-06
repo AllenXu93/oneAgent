@@ -27,10 +27,11 @@ func TestTerminalPanelUsesTheOpenSessionsDirectory(t *testing.T) {
 	app.toggleTerminal()
 	app.watching.Wait()
 	window.Frame()
-	if !window.HasText(cwd) || !window.HasText("目录终端") {
-		t.Fatal("terminal panel did not use the selected session's directory")
+	pane := app.terminals[app.selected]
+	if pane == nil || pane.cwd != cwd || pane.attach {
+		t.Fatalf("terminal pane = %+v, want a directory shell in the selected session's directory", pane)
 	}
-	if pane := app.terminals[app.selected]; pane == nil || pane.err == nil || pane.term != nil {
+	if pane.err == nil || pane.term != nil {
 		t.Fatal("a missing working directory must not open a shell in another directory")
 	}
 	clickAccess(t, window, "关闭终端")
@@ -58,8 +59,11 @@ func TestTerminalPanelAttachesTheSessionsCLI(t *testing.T) {
 		t.Fatalf("attach terminal = %+v, want a running attached CLI", pane)
 	}
 	defer app.closeTerminals()
-	if !window.HasText("接管 CLI") {
-		t.Fatal("attach pane did not name itself")
+	window.Frame()
+	clickAccess(t, window, "在外部终端打开")
+	app.watching.Wait()
+	if src.attachKey != app.selected {
+		t.Fatal("opening externally did not hand the session to the source's attach")
 	}
 }
 

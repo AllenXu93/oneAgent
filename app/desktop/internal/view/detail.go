@@ -47,7 +47,7 @@ func (a *App) header(c *ui.Context) {
 				LetterSpacing(-0.2).SingleLine().Grow(1).MinWidth(0).Tooltip(s.Title)
 			if branch := a.sessionBranch(s); branch != "" {
 				ui.Icon(c, branchMark).Size(11, 11).TextColor(t.TextMuted)
-				ui.Text(c, branch).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(branch)
+				ui.Text(c, branch).FontSize(11).TextColor(t.TextMuted).SingleLine()
 			}
 			if s.Status != "" {
 				color := statusColor(t, s.Status)
@@ -56,9 +56,10 @@ func (a *App) header(c *ui.Context) {
 				if abandoned(s.Status, s.IncompleteReason, s.Updated, time.Now()) {
 					color = t.TextMuted
 				}
-				badge(c, statusLabel(s.Status, s.IncompleteReason), color, tint(color, 0.14))
+				label := statusLabel(s.Status, s.IncompleteReason)
+				ui.Row(c).Size(8, 8).Radius(4).Background(color).Label(label).Tooltip(label)
 			}
-			ui.Text(c, relative(s.Updated)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, relative(s.Updated)).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 			a.headerPrice(c)
 			a.headerIcons(c, showIcons)
 		})
@@ -92,11 +93,14 @@ func sessionPrefix(s model.Session) string {
 // and saying "起" is what keeps it from looking like it changed by itself.
 func (a *App) headerPrice(c *ui.Context) {
 	d := a.detail
-	price := estimate(d.Cost)
+	price := usd(d.Cost.CostUSD)
+	if d.Cost.CostUSD <= 0 && len(d.Cost.Unpriced) > 0 {
+		price = "未定价"
+	}
 	if d.CostPartial && d.Cost.CostUSD > 0 {
 		price += " 起"
 	}
-	text := ui.Text(c, price).FontSize(12.5).Bold().SingleLine()
+	text := ui.Text(c, price).FontSize(11).SingleLine()
 	if d.CostPartial {
 		text.Tooltip("更早的对话还在读取；读完后显示整个会话的价格，只会更高")
 	}
@@ -139,7 +143,7 @@ func (a *App) headerIcons(c *ui.Context, show bool) {
 			ui.Row(c).Width(float32(n*26 + (n-1)*6))
 		}
 		more := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-			Radius(7).Tooltip("工具栏选项")
+			Radius(7).Label("工具栏选项")
 		if a.headerAutoHide {
 			more.Background(tint(c.Theme().TextMuted, 0.08))
 		}
@@ -172,7 +176,7 @@ func (a *App) headerIcon(c *ui.Context, mark *ui.SVG, tip string, active bool, o
 func (a *App) headerGlyph(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, active bool) ui.Element {
 	t := c.Theme()
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip).Label(tip)
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Label(tip)
 	if active {
 		btn.Background(t.Selection)
 	} else if btn.Hovered() {
@@ -210,7 +214,7 @@ func (a *App) terminalIcons(c *ui.Context) {
 				a.closeTerminal(a.selected)
 			})
 		} else {
-			a.headerIcon(c, terminalMark, "目录终端: 在会话目录打开 shell", false, func() {
+			a.headerIcon(c, terminalMark, "目录终端", false, func() {
 				a.openTerminal("shell")
 			})
 		}
@@ -220,15 +224,20 @@ func (a *App) terminalIcons(c *ui.Context) {
 	// A session the daemon is still driving refuses the attach, so the icon
 	// says so up front: dimmed, with the reason as its tooltip.
 	working := runningStatus(s.Status) && pane == nil
-	tip, active := "接管 CLI: 用会话自己的 CLI 继续对话", false
+	tip, active := "接管 CLI", false
 	switch {
 	case pane != nil && pane.attach:
 		tip, active = "关闭接管 CLI 的终端", true
 	case working:
+		// The one tip that stays: a dimmed icon is the only place that can
+		// say why the attach is unavailable.
 		tip = "会话正在运行，结束后才能接管 CLI"
 	}
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip).Label(tip)
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Label(tip)
+	if working {
+		btn.Tooltip(tip)
+	}
 	if active {
 		btn.Background(t.Selection)
 	} else if !working && btn.Hovered() {
@@ -262,6 +271,7 @@ func (a *App) headerDetails(c *ui.Context) {
 	d := a.detail
 	s := d.Session
 	ui.Column(c).Gap(5).Padding(2, 0, 2, 30).Children(func() {
+		a.headerDirectory(c, s)
 		if s.Model != "" {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, s.Model).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
@@ -281,7 +291,6 @@ func (a *App) headerDetails(c *ui.Context) {
 					FontSize(11.5).TextColor(t.Warning).SingleLine()
 			}
 		})
-		a.headerDirectory(c, s)
 	})
 }
 
@@ -299,20 +308,36 @@ func (a *App) headerDirectory(c *ui.Context, s model.Session) {
 			return
 		}
 		ui.Text(c, dir).FontSize(11.5).TextColor(t.TextMuted).SingleLine().MinWidth(0)
-		label := "复制路径"
+		mark, color := copyMark, t.TextMuted
 		if a.isCopied(dir) {
-			label = "✓ 已复制"
+			mark, color = checkMark, t.Success
 		}
-		if ui.Button(c, label).FontSize(10.5).Padding(2, 7).Clicked() {
+		a.detailIcon(c, mark, "复制路径", color, func() {
 			copyText(dir)
 			a.flashCopied(dir)
-		}
+		})
 		if !s.Remote {
-			if ui.Button(c, "在 Finder 中显示").FontSize(10.5).Padding(2, 7).Clicked() {
+			a.detailIcon(c, folderMark, "在 Finder 中显示", t.TextMuted, func() {
 				revealPath(localWorkingDir(dir))
-			}
+			})
 		}
 	})
+}
+
+// detailIcon is the detail rows' small glyph action, quieter than the
+// header's 26px chips so it sits inside an 11.5pt text line.
+func (a *App) detailIcon(c *ui.Context, mark *ui.SVG, label string, color ui.Color, onClick func()) {
+	btn := ui.Row(c).Size(18, 18).Justify(ui.Center).AlignItems(ui.Center).
+		Radius(5).Label(label)
+	if btn.Hovered() {
+		btn.Background(c.Theme().SurfaceHover)
+	}
+	btn.Children(func() {
+		ui.Icon(c, mark).Size(11, 11).TextColor(color)
+	})
+	if btn.Clicked() {
+		onClick()
+	}
 }
 
 // openExternalTerminal asks the source to hand the open session to its own CLI in a new
