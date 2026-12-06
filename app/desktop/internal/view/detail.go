@@ -30,7 +30,7 @@ func (a *App) header(c *ui.Context) {
 	d := a.detail
 	s := d.Session
 
-	ui.Column(c).Padding(6, 12).Gap(8).Children(func() {
+	ui.Column(c).Padding(6, 12, 6, 32).Gap(8).Children(func() {
 		row := ui.Row(c).Gap(8).AlignItems(ui.Center)
 		// With the toolbar auto-hidden the icons appear under the pointer;
 		// an open ··· menu keeps them on screen so its anchor stays put.
@@ -97,43 +97,40 @@ func (a *App) headerPrice(c *ui.Context) {
 
 // headerIcons is the compact toolbar: detail, copy id, file pane, terminal,
 // and the ··· menu that decides whether the toolbar hides until hovered.
-// Hidden icons keep their space so the title does not reflow under the
+// Auto-hide never takes ··· itself away — it is the visible way back — and
+// the hidden icons keep their space so the title does not reflow under the
 // pointer.
 func (a *App) headerIcons(c *ui.Context, show bool) {
 	sessionID := sessionCopyID(a.detail.Session)
-	row := ui.Row(c).Gap(6).AlignItems(ui.Center)
-	if a.theme != paperPalette {
-		// Hidden icons keep their space so the title does not reflow under
-		// the pointer. The paper theme's 专注阅读 word button has no fixed
-		// width, and that theme keeps its toolbar anyway.
-		icons := 5 // detail, bookmark, files, terminal, ···
-		if sessionID != "" {
-			icons++
-		}
-		row.Width(float32(icons*26 + (icons-1)*6))
-		if !show {
-			return
-		}
-	}
-	row.Children(func() {
-		a.headerIcon(c, infoMark, "会话详情：模型、用量与目录", a.headerDetail, func() {
-			a.headerDetail = !a.headerDetail
-		})
-		a.paperBookmarkButton(c)
-		if a.theme == paperPalette {
-			if ui.Button(c, "专注阅读").Padding(4, 9).FontSize(11.5).Clicked() {
-				a.readingSession = a.selected
-			}
-		}
-		if sessionID != "" {
-			a.headerIcon(c, copyMark, "复制会话 ID: "+sessionID, false, func() {
-				copyText(sessionID)
+	paper := a.theme == paperPalette
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		switch {
+		case paper || show:
+			a.headerIcon(c, infoMark, "会话详情：模型、用量与目录", a.headerDetail, func() {
+				a.headerDetail = !a.headerDetail
 			})
+			a.paperBookmarkButton(c)
+			if paper {
+				if ui.Button(c, "专注阅读").Padding(4, 9).FontSize(11.5).Clicked() {
+					a.readingSession = a.selected
+				}
+			}
+			if sessionID != "" {
+				a.headerIcon(c, copyMark, "复制会话 ID: "+sessionID, false, func() {
+					copyText(sessionID)
+				})
+			}
+			a.headerIcon(c, sidebarMark, "展开或收起文件栏", a.filePane != nil && !a.filePane.listCollapsed,
+				a.toggleFileList)
+			a.headerIcon(c, terminalMark, "打开或关闭会话下方的终端", a.terminals[a.selected] != nil,
+				a.toggleTerminal)
+		default:
+			n := 4 // detail, bookmark, files, terminal
+			if sessionID != "" {
+				n++
+			}
+			ui.Row(c).Width(float32(n*26 + (n-1)*6))
 		}
-		a.headerIcon(c, sidebarMark, "展开或收起文件栏", a.filePane != nil && !a.filePane.listCollapsed,
-			a.toggleFileList)
-		a.headerIcon(c, terminalMark, "打开或关闭会话下方的终端", a.terminals[a.selected] != nil,
-			a.toggleTerminal)
 		more := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 			Radius(7).Tooltip("工具栏选项")
 		if a.headerAutoHide {
