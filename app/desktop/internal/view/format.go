@@ -305,6 +305,11 @@ var copyMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/>
 </svg>`))
 
+// xMark closes a panel, like the terminal's.
+var xMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/>
+</svg>`))
+
 // branchMark is the message action that starts a new session from a prompt.
 var branchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <circle cx="6" cy="18" r="2.6" fill="none" stroke="currentColor" stroke-width="1.9"/>

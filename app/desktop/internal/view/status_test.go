@@ -9,6 +9,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
@@ -26,18 +27,53 @@ func TestTerminalPanelUsesTheOpenSessionsDirectory(t *testing.T) {
 	app.toggleTerminal()
 	app.watching.Wait()
 	window.Frame()
-	if !window.HasText(cwd) || !window.HasText("关闭终端") {
+	if !window.HasText(cwd) || !window.HasText("目录终端") {
 		t.Fatal("terminal panel did not use the selected session's directory")
 	}
 	if pane := app.terminals[app.selected]; pane == nil || pane.err == nil || pane.term != nil {
 		t.Fatal("a missing working directory must not open a shell in another directory")
 	}
-	if err := window.Click("关闭终端"); err != nil {
-		t.Fatal(err)
-	}
+	clickAccess(t, window, "关闭终端")
 	window.Frame()
-	if window.HasText("关闭终端") {
+	if app.terminals[app.selected] != nil {
 		t.Fatal("terminal panel stayed open")
+	}
+}
+
+// The pane's other kind: the session's own CLI attached to the conversation.
+func TestTerminalPanelAttachesTheSessionsCLI(t *testing.T) {
+	src := newFakeSource(t)
+	src.attachCmd = source.AttachCommand{Dir: t.TempDir(), Args: []string{"/bin/cat"}}
+	app := New(src)
+	window := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			app.terminalPanel(c)
+		})
+	}, 680, 520)
+	app.openTerminal("attach")
+	app.watching.Wait()
+	window.Frame()
+	pane := app.terminals[app.selected]
+	if pane == nil || !pane.attach || pane.err != nil || pane.term == nil {
+		t.Fatalf("attach terminal = %+v, want a running attached CLI", pane)
+	}
+	defer app.closeTerminals()
+	if !window.HasText("接管 CLI") {
+		t.Fatal("attach pane did not name itself")
+	}
+}
+
+// A copy control confirms its click: the mark flips to the check for the
+// flash window and returns to normal after it.
+func TestCopyFlashConfirmsTheCopy(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.flashCopied("text")
+	if !app.isCopied("text") {
+		t.Fatal("a fresh copy did not show its confirmation")
+	}
+	app.copied["text"] = time.Now().Add(-2 * copiedFlash)
+	if app.isCopied("text") {
+		t.Fatal("the confirmation outlived its flash")
 	}
 }
 

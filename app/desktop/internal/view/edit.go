@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
@@ -504,6 +505,34 @@ func copyText(text string) {
 		return
 	}
 	mygo.Clipboard.WriteText(text)
+}
+
+// copiedFlash is how long a copy control shows its confirmation before it
+// returns to the plain copy affordance.
+const copiedFlash = 1200 * time.Millisecond
+
+// flashCopied marks text as just copied, so the control that copied it can
+// show the check, and schedules the repaint that returns the control to
+// normal. isCopied is time-based, so a frame after the flash always draws the
+// plain control even before the cleanup lands.
+func (a *App) flashCopied(text string) {
+	if a.copied == nil {
+		a.copied = map[string]time.Time{}
+	}
+	a.copied[text] = time.Now()
+	time.AfterFunc(copiedFlash+150*time.Millisecond, func() {
+		a.onMain(func() {
+			delete(a.copied, text)
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	})
+}
+
+func (a *App) isCopied(text string) bool {
+	at, ok := a.copied[text]
+	return ok && time.Since(at) < copiedFlash
 }
 
 // revealPath opens a directory in the system's file manager: Finder on macOS,
