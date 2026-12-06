@@ -174,12 +174,10 @@ func TestRecapFiltersDirectoriesWithinTheSelectedWorkspace(t *testing.T) {
 		}
 	}
 	app := New(fs)
-	tt := ui.NewTester(app.View, 1200, 900)
-	tt.Frame()
-	if err := tt.Click("会话回顾"); err != nil {
-		t.Fatal(err)
-	}
+	app.openRecap()
 	app.watching.Wait()
+	// The sidebar has workspace chips with the same names as the popup rows.
+	tt := ui.NewTester(app.recapView, 900, 760)
 	tt.Frame()
 
 	if tt.HasText(recapAllDirs) {

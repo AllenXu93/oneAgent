@@ -133,6 +133,7 @@ const (
 func (a *App) openRecap() {
 	a.settings = nil
 	a.newChat = nil
+	a.pickOpen = ""
 	a.stopConversationFeed()
 	a.completions.target = source.TurnCompletion{}
 	st := &recapState{
@@ -632,20 +633,15 @@ func (a *App) recapFilters(c *ui.Context) {
 			}
 		}
 		ui.Box(c).Width(1).Height(16).Background(tint(t.TextMuted, 0.18))
-		workspace := a.recapSelect(c, &st.workspace, st.workspaces, 128, nil)
-		if workspace.Changed() {
+		a.recapSelect(c, "recap-workspace", &st.workspace, st.workspaces, nil, func() {
 			st.dir = recapAllDirs
 			a.recapRefreshDirs()
-		}
-		directoryChanged := false
+		})
 		if st.workspace != recapAllWorkspaces {
-			directoryChanged = a.recapSelect(c, &st.dir, st.dirs, 156, recapDirLabel).Changed()
+			a.recapSelect(c, "recap-directory", &st.dir, st.dirs, recapDirLabel, nil)
 		}
-		engine := a.recapSelect(c, &st.engine, st.engines, 100, nil)
-		modelFilter := a.recapSelect(c, &st.model, st.models, 136, nil)
-		if workspace.Changed() || directoryChanged || engine.Changed() || modelFilter.Changed() {
-			a.recapApplyFilters()
-		}
+		a.recapSelect(c, "recap-engine", &st.engine, st.engines, nil, nil)
+		a.recapSelect(c, "recap-model", &st.model, st.models, nil, nil)
 		ui.Spacer(c)
 		if st.jumpPreset != "" {
 			if a.recapChip(c, "回到最新", false) {
@@ -662,53 +658,27 @@ func recapDirLabel(dir string) string {
 	return filepath.Base(dir) + " · " + filepath.Dir(dir)
 }
 
-// recapSelect is a filter menu drawn at the chips' scale: the default button
-// height would stand a head taller than the pills beside it, and its popup
-// reads a size above the trigger's. The menu is built here so both halves
-// share the line's own type size.
-func (a *App) recapSelect(c *ui.Context, choice *string, options []string, width float32, label func(string) string) ui.Element {
-	t := c.Theme()
+// recapSelect uses the same compact, searchable menu as the usage page.
+func (a *App) recapSelect(c *ui.Context, id string, choice *string, options []string, label func(string) string, changed func()) {
 	if label == nil {
 		label = func(value string) string { return value }
 	}
-	sel := ui.SelectBase(c, choice)
-	b := sel.Trigger
-	b.Width(width).Height(24).PaddingY(2).PaddingX(8).Radius(8).
-		Background(t.Surface).Border(1, t.Border).Justify(ui.SpaceBetween)
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
+	items := make([]pickOption, 0, len(options))
+	for _, opt := range options {
+		items = append(items, pickOption{label: label(opt), value: opt, checked: opt == *choice, tip: opt})
 	}
-	b.Children(func() {
-		ui.Text(c, label(*choice)).FontSize(11.5).TextColor(t.Text).SingleLine().
-			MaxWidth(width - 24)
-		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted)
-	})
-	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(9).Background(t.Surface).Border(1, t.Border).
-			MinWidth(width).Shadow(0, 6, 18, 0, tint(t.Text, 0.12))
-		for _, opt := range options {
-			item := sel.Item(opt).Padding(3, 8).Radius(6)
-			selected := opt == *choice
-			switch {
-			case item.Highlighted():
-				item.Background(t.Accent).TextColor(t.AccentText)
-			case selected:
-				item.Background(t.SurfaceHover)
-			}
-			item.Children(func() {
-				text := ui.Text(c, label(opt)).FontSize(11).SingleLine().MaxWidth(width - 8)
-				switch {
-				case item.Highlighted():
-					text.TextColor(t.AccentText)
-				case selected:
-					text.FontWeight(600).TextColor(t.Text)
-				default:
-					text.TextColor(t.Text)
-				}
-			})
+	a.pickChip(c, id, label(*choice), *choice, pickSpec{
+		search: len(items) > 10, min: 120, max: 280, sections: []pickSection{{options: items}},
+	}, func(value string) {
+		if value == *choice {
+			return
 		}
+		*choice = value
+		if changed != nil {
+			changed()
+		}
+		a.recapApplyFilters()
 	})
-	return b
 }
 
 // recapChip is one of the time jumps: a quiet pill that marks itself when it
