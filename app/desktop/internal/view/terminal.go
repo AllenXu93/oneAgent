@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -116,8 +117,20 @@ func (a *App) terminalPanel(c *ui.Context) {
 	}
 	t := c.Theme()
 	_, height := c.Size()
-	ui.Divider(c)
 	ui.Column(c).FillWidth().Height(min(244, height*0.32)).Shrink(0).Clip().Background(t.Surface).Children(func() {
+		panelIcon := func(mark *ui.SVG, tip string, onClick func()) {
+			btn := ui.Row(c).Size(22, 22).Justify(ui.Center).AlignItems(ui.Center).
+				Radius(6).Tooltip(tip).Label(tip)
+			if btn.Hovered() {
+				btn.Background(t.SurfaceHover)
+			}
+			btn.Children(func() {
+				ui.Icon(c, mark).Size(11, 11).TextColor(t.TextMuted)
+			})
+			if btn.Clicked() {
+				onClick()
+			}
+		}
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(4, 10).Children(func() {
 			ui.Icon(c, terminalMark).Size(13, 13).TextColor(t.TextMuted)
 			label := "目录终端"
@@ -126,20 +139,16 @@ func (a *App) terminalPanel(c *ui.Context) {
 			}
 			ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
 			ui.Text(c, pane.cwd).FontSize(11).SingleLine().Grow(1).MinWidth(0).Tooltip(pane.cwd)
-			if !pane.remote && !pane.attach && ui.Button(c, "外部终端接管").Padding(3, 7).FontSize(11).Clicked() {
-				a.openExternalTerminal()
-			}
-			close := ui.Row(c).Size(22, 22).Justify(ui.Center).AlignItems(ui.Center).
-				Radius(6).Tooltip("关闭终端").Label("关闭终端")
-			if close.Hovered() {
-				close.Background(t.SurfaceHover)
-			}
-			close.Children(func() {
-				ui.Icon(c, xMark).Size(11, 11).TextColor(t.TextMuted)
+			panelIcon(externalMark, "在外部终端打开", func() {
+				if pane.attach {
+					a.openExternalTerminal()
+				} else {
+					a.openExternalShell(pane.cwd)
+				}
 			})
-			if close.Clicked() {
+			panelIcon(xMark, "关闭终端", func() {
 				a.closeTerminal(key)
-			}
+			})
 		})
 		if a.terminals[key] != pane {
 			return
@@ -153,6 +162,32 @@ func (a *App) terminalPanel(c *ui.Context) {
 			terminal.View(c, pane.term).FillWidth().Grow(1).MinHeight(0)
 		}
 	})
+}
+
+// openExternalShell hands the directory terminal's working directory to an
+// external terminal window running the user's shell, mirroring what the pane
+// itself runs.
+func (a *App) openExternalShell(cwd string) {
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/zsh"
+	}
+	a.sendErr = ""
+	a.receipt = "正在打开终端…"
+	a.watching.Add(1)
+	go func() {
+		defer a.watching.Done()
+		err := engine.OpenInTerminal(cwd, shell, nil)
+		a.onMain(func() {
+			a.receipt = ""
+			if err != nil {
+				a.sendErr = "无法打开终端: " + err.Error()
+			}
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	}()
 }
 
 func (a *App) closeTerminal(key string) {

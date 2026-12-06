@@ -27,7 +27,7 @@ const sidebarWidthMin float32 = 300
 // fileSplitDefault is the conversation's share of the room when the file
 // pane opens: the files are a side reference, so the conversation keeps the
 // majority until the divider is dragged.
-const fileSplitDefault float32 = 60
+const fileSplitDefault float32 = 70
 
 // App is the window's state.
 type App struct {

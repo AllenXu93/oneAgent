@@ -319,7 +319,7 @@ func TestFilePanelBrowsesFoldersAndPreviewsText(t *testing.T) {
 	app = New(newFakeSource(t))
 	app.selected = "local"
 	app.applyEvents(model.Session{Key: "local", CWD: root, Title: "工作区文件", Engine: "codex"}, nil)
-	narrow := ui.NewTester(app.View, 760, 520)
+	narrow := ui.NewTester(app.View, 1400, 520)
 	clickAccess(t, narrow, "展开或收起文件栏")
 	for _, label := range []string{"internal", "config.go"} {
 		if err := narrow.Click(label); err != nil {
@@ -373,7 +373,7 @@ func TestMarkdownFilePreviewKeepsSourceOpenAfterReload(t *testing.T) {
 	app.applyEvents(model.Session{Key: "local", CWD: root, Title: "工作区文件", Engine: "codex"}, nil)
 	app.openFile(path)
 	p := app.filePane
-	window := ui.NewTester(app.View, 1200, 760)
+	window := ui.NewTester(app.View, 1400, 760)
 	window.Frame()
 	if !window.HasText("Markdown 正文") || len(p.renderer.Code) == 0 {
 		t.Fatal("Markdown did not open in rendered mode with the chat code renderers")
