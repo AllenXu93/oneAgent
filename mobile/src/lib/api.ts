@@ -393,6 +393,13 @@ export const api = {
     return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }))
   },
 
+  searchSessions(gateway: string, token: string, options: {
+    q: string; machine?: string; engine?: string; active?: boolean; after?: string
+  }, signal: AbortSignal) {
+    return request<SessionList & { next_cursor: string }>(gateway, token,
+      '/v1/sessions/search' + query(options), { signal })
+  },
+
   workspaces(gateway: string, token: string): Promise<WorkspaceGroup[]> {
     return request<WorkspaceGroup[]>(gateway, token, '/v1/workspaces')
   },
@@ -515,11 +522,12 @@ export const api = {
     )
   },
 
-  machine(gateway: string, token: string, machine: string): Promise<MachineInfo> {
+  machine(gateway: string, token: string, machine: string, signal?: AbortSignal): Promise<MachineInfo> {
     return request<MachineInfo>(
       gateway,
       token,
       `/v1/machines/${encodeURIComponent(machine)}`,
+      { signal },
     )
   },
 
@@ -540,10 +548,10 @@ export const api = {
     })
   },
 
-  cancel(gateway: string, token: string, ref: Ref): Promise<{ result: unknown }> {
+  cancel(gateway: string, token: string, ref: Ref, turnID?: string): Promise<{ result: unknown }> {
     return request<{ result: unknown }>(gateway, token, sessionPath(ref) + '/cancel', {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify({ turn_id: turnID }),
     })
   },
 

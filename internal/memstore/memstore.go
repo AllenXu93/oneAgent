@@ -353,9 +353,19 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 			(q.ParentThreadID != "" && row.ParentThreadID != q.ParentThreadID) || (q.Managed && row.ManagedID == "") ||
 			(q.Engine != "" && row.Engine != q.Engine) || !store.UnderDir(row.CWD, q.CWD) ||
 			(q.Workspace != "" && row.Workspace != q.Workspace) ||
-			(q.WorkspaceID != "" && row.WorkspaceID != q.WorkspaceID)
+			(q.WorkspaceID != "" && row.WorkspaceID != q.WorkspaceID) ||
+			(len(q.Machines) != 0 && !slices.Contains(q.Machines, row.Machine)) || !q.MatchesMetadata(row)
 	})
 	total := len(rows)
+	if q.After != nil || q.Query != "" {
+		slices.SortFunc(rows, func(a, b store.Session) int {
+			if cmp := b.Updated.Compare(a.Updated); cmp != 0 {
+				return cmp
+			}
+			return strings.Compare(a.Ref.String(), b.Ref.String())
+		})
+		rows = slices.DeleteFunc(rows, func(row store.Session) bool { return !q.After.Includes(row) })
+	}
 	if q.Limit > 0 && len(rows) > q.Limit {
 		rows = rows[:q.Limit]
 	}

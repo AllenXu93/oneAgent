@@ -229,6 +229,9 @@ func (s *Store) querySessions(ctx context.Context, q store.SessionQuery, include
 		if r.Parent != "" || (!includeArchived && r.Archived != q.Archived) || q.Managed && r.ManagedID == "" || q.Active && !r.IsActive() || q.Engine != "" && r.Engine != q.Engine || q.Workspace != "" && r.Workspace != q.Workspace || q.WorkspaceID != "" && r.WorkspaceID != q.WorkspaceID || !store.UnderDir(r.CWD, q.CWD) {
 			continue
 		}
+		if len(q.Machines) != 0 && !slices.Contains(q.Machines, r.Machine) || !q.MatchesMetadata(r) {
+			continue
+		}
 		out = append(out, r)
 	}
 	slices.SortFunc(out, func(a, b store.Session) int {
@@ -238,7 +241,8 @@ func (s *Store) querySessions(ctx context.Context, q store.SessionQuery, include
 		return strings.Compare(a.Address, b.Address)
 	})
 	total := len(out)
-	if q.Limit > 0 && q.Limit < total {
+	out = slices.DeleteFunc(out, func(row store.Session) bool { return !q.After.Includes(row) })
+	if q.Limit > 0 && q.Limit < len(out) {
 		out = out[:q.Limit]
 	}
 	return out, total, rows.Err()

@@ -187,6 +187,15 @@ var machineMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 20h8M12 16.5V20"/>
 </svg>`))
 
+var activityMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 7.5V12l3 2"/>
+</svg>`))
+
+var filterMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3.5 5.5h17l-6.5 7v5.2l-4 1.8v-7Z"/>
+</svg>`))
+
 // workspaceMark marks a directory the user has named a workspace.
 var workspaceMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M12 3l9 4.5-9 4.5L3 7.5 12 3Z"/>

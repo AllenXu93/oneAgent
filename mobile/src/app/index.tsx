@@ -16,9 +16,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Archive,
   ChevronRight,
+  Clock3,
   Folder,
   FolderOpen,
   Layers,
+  Monitor,
   Plus,
   Search,
   Settings,
@@ -27,22 +29,23 @@ import {
 } from 'lucide-react-native'
 
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
-import { Segmented } from '@/components/Segmented'
 import { SessionRow } from '@/components/SessionRow'
 import { SwipeRow } from '@/components/SwipeRow'
-import { ApiError, api, errorMessage, type Session } from '@/lib/api'
+import { ApiError, api, errorMessage, refOf, type Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { hapticLight } from '@/lib/haptics'
 import { readFollows, writeFollows } from '@/lib/follows'
 import {
-  isLive,
+  listStatus,
+  listStatuses,
   title,
   windowCutoff,
-  windowLabel,
   windows,
+  type ListStatus,
   type Window,
 } from '@/lib/format'
 import { useGatewayFeed } from '@/lib/gatewayStream'
+import { useSessionSearch } from '@/lib/sessionSearch'
 import {
   initializeRead,
   loadRead,
@@ -51,11 +54,13 @@ import {
   type ReadState,
 } from '@/lib/unread'
 import {
-  activityRows,
-  directoryRows,
   matchesSession,
+  recentRows,
+  resolveWorkspaces,
+  sessionWorkspaceName,
   toggle,
   withAncestors,
+  workspaceIndex,
   workspaceRows,
   type ListRow,
   type MyMode,
@@ -65,17 +70,27 @@ import { radius, useTheme } from '@/lib/theme'
 
 const noSessions: Session[] = []
 
-// The phone follows the desktop's views: 关注 is the activity window plus
-// followed rows, 目录 nests sessions under their working directory, and
-// 工作空间 groups them by the server workspace that spans machines. Every
-// branch opens and closes, as in the desktop sidebar. Only the folders that
-// hold the newest few sessions start open, so the ones below them stay in view.
+type ListMenu = 'machine' | 'view' | 'filter' | null
+type FilterGroup = 'workspace' | 'agent' | 'status' | 'time' | 'display'
+
+const filterGroups: { id: FilterGroup; label: string }[] = [
+  { id: 'workspace', label: '工作空间' },
+  { id: 'agent', label: 'Agent' },
+  { id: 'status', label: '状态' },
+  { id: 'time', label: '最近更新时间' },
+  { id: 'display', label: '显示' },
+]
+
+function toggleChoice<T extends string>(current: T[], value: T): T[] {
+  return current.includes(value) ? current.filter(item => item !== value) : [...current, value]
+}
+
 export default function SessionListScreen() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
   const { gateway, token, signOut } = useAuth()
 
-  const { list, groups, error: feedError, refresh, connected } = useGatewayFeed()
+  const { list, groups, error: feedError, refresh, connected, scope } = useGatewayFeed()
   const [titles, setTitles] = useState<Record<string, string>>({})
   const sessions = useMemo(
     () => applyTitles(list?.sessions ?? noSessions, titles),
@@ -88,11 +103,14 @@ export default function SessionListScreen() {
   const error = actionError || feedError
   const [query, setQuery] = useState('')
   const [machine, setMachine] = useState('all')
-  const [engine, setEngine] = useState('all')
-  const [mode, setMode] = useState<MyMode>('follow')
-  const [windowChoice, setWindowChoice] = useState<Window>('1d')
-  const [activeOnly, setActiveOnly] = useState(false)
-  const [filterOpen, setFilterOpen] = useState(false)
+  const [engineChoices, setEngineChoices] = useState<string[]>([])
+  const [workspaceChoices, setWorkspaceChoices] = useState<string[]>([])
+  const [statusChoices, setStatusChoices] = useState<ListStatus[]>([])
+  const [mode, setMode] = useState<MyMode>('recent')
+  const [windowChoice, setWindowChoice] = useState<Window>('all')
+  const [followedOnly, setFollowedOnly] = useState(false)
+  const [menu, setMenu] = useState<ListMenu>(null)
+  const [filterGroup, setFilterGroup] = useState<FilterGroup>('workspace')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   // showAll is a branch whose sessions past the first few the user asked to see.
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
@@ -103,16 +121,36 @@ export default function SessionListScreen() {
   const [unreadOnly, setUnreadOnly] = useState(false)
   // Render stays pure: the clock advances when a push lands, not mid-render.
   const [now, setNow] = useState(() => Date.now())
+  const searchText = query.trim()
+  const search = useSessionSearch(gateway, token, scope, {
+    q: searchText, machine: machine === 'all' ? undefined : machine,
+    engine: engineChoices.length === 1 ? engineChoices[0] : undefined,
+  })
+  const retrySearch = search.retry
+
+  const searchable = useMemo(() => {
+    if (!search.page) return sessions
+    const byKey = new Map(applyTitles(search.page.sessions, titles).map(row => [refOf(row), row]))
+    for (const row of sessions) {
+      const key = refOf(row)
+      const found = byKey.get(key)
+      if (found
+        ? Date.parse(row.updated_at) >= Date.parse(found.updated_at)
+        : matchesSession(row, searchText)) byKey.set(key, row)
+    }
+    return Array.from(byKey.values())
+  }, [search.page, searchText, sessions, titles])
 
   const load = useCallback(async (mode: 'initial' | 'refresh') => {
     setError('')
     if (mode === 'refresh') setRefreshing(true)
+    if (searchText) retrySearch()
     try {
       await refresh()
     } finally {
       setRefreshing(false)
     }
-  }, [refresh])
+  }, [refresh, searchText, retrySearch])
 
   useEffect(() => {
     if (!list) return
@@ -132,17 +170,20 @@ export default function SessionListScreen() {
       // chosen there with it.
       void loadRead().then(setRead)
       void loadTitles().then(setTitles)
+      void refresh()
       return () => setFocused(false)
-    }, []),
+    }, [refresh]),
   )
 
-  // The pushes stop when nothing changes, so advance the clock that the
-  // relative times and the activity window read. This touches no network.
+  // Aging out of a native session's activity window may not send a push.
   useEffect(() => {
     if (!focused) return
-    const tick = setInterval(() => setNow(Date.now()), 60000)
+    const tick = setInterval(() => {
+      setNow(Date.now())
+      if (connected) void refresh()
+    }, 60_000)
     return () => clearInterval(tick)
-  }, [focused])
+  }, [focused, connected, refresh])
 
   // Losing the socket is not an outage — HTTP polling still refreshes the
   // list — so the banner names a reconnection, not being offline. A brief
@@ -183,13 +224,14 @@ export default function SessionListScreen() {
       try {
         await api.archive(gateway, token, session, true)
         setError('')
+        if (searchText) retrySearch()
         await refresh()
       } catch (caught) {
         if (caught instanceof ApiError && caught.status === 401) void signOut()
         setError(errorMessage(caught))
       }
     },
-    [gateway, token, signOut, refresh],
+    [gateway, token, signOut, refresh, searchText, retrySearch],
   )
 
   // A swipe is easy to trigger by accident, so archiving asks first.
@@ -220,80 +262,77 @@ export default function SessionListScreen() {
   )
 
   const engines = useMemo(
-    () => Array.from(new Set(sessions.map((session) => session.engine).filter(Boolean))).sort(),
-    [sessions],
+    () => Array.from(new Set([...sessions.map(session => session.engine).filter(Boolean), ...engineChoices])).sort(),
+    [sessions, engineChoices],
   )
+  const workspaces = useMemo(() => workspaceIndex(groups), [groups])
+  const workspaceNames = useMemo(() => {
+    const names = new Set(workspaceChoices)
+    for (const group of groups) {
+      if (machine === 'all' || group.members?.some(member => member.machine === machine)) names.add(group.name || group.id)
+    }
+    for (const session of sessions) {
+      if (machine !== 'all' && session.machine !== machine) continue
+      const name = sessionWorkspaceName(session, workspaces)
+      if (name) names.add(name)
+      if (session.workspace && session.workspace_override !== 'none') names.add(session.workspace)
+    }
+    return [...names].sort()
+  }, [groups, machine, sessions, workspaceChoices, workspaces])
+  const filterCount = workspaceChoices.length + engineChoices.length + statusChoices.length +
+    Number(windowChoice !== 'all') + Number(followedOnly) + Number(unreadOnly)
 
   const unread = useMemo(() => unreadSessions(sessions, read), [sessions, read])
+  const resultUnread = useMemo(
+    () => search.page ? unreadSessions(searchable, read) : unread,
+    [search.page, searchable, read, unread],
+  )
   const unreadCount = useMemo(
     () => unreadConversations(sessions, unread),
     [sessions, unread],
   )
 
   const selection = useMemo(() => {
-    const cutoff = now ? windowCutoff(windowChoice, now) : 0
-    const eligible = sessions.filter((session) => {
+    const cutoff = windowCutoff(windowChoice, now)
+    const candidates = workspaceChoices.length ? resolveWorkspaces(searchable, groups) : searchable
+    const eligible = candidates.filter(session => {
       if (machine !== 'all' && session.machine !== machine) return false
-      if (engine !== 'all' && session.engine !== engine) return false
-      return true
+      if (engineChoices.length && !engineChoices.includes(session.engine)) return false
+      return !workspaceChoices.length || workspaceChoices.includes(sessionWorkspaceName(session, workspaces)) ||
+        (session.workspace_override !== 'none' && workspaceChoices.includes(session.workspace ?? ''))
     })
-    const direct = eligible.filter((session) => {
-      // An unread row is worth seeing even when it has fallen out of the
-      // window; the desktop's unread panel ignores the range for the same
-      // reason. Looking only at unread also overrides 只看活跃, which a
-      // finished turn can never satisfy.
-      if (unreadOnly) {
-        if (!unread.has(sessionKey(session))) return false
-      } else if (mode === 'follow') {
-        // A followed row outlives the window; an old status alone does not.
-        // This is the desktop's rule, so a session whose file stopped moving
-        // does not sit in 关注 forever.
-        if (cutoff) {
-          const updated = Date.parse(session.updated_at)
-          const recent = Number.isFinite(updated) && updated >= cutoff
-          if (!recent && !followed.has(sessionKey(session))) return false
-        }
-      } else if (activeOnly && !isLive(session)) {
-        return false
-      }
-      return matchesSession(session, query)
+    const direct = eligible.filter(session => {
+      const key = sessionKey(session)
+      if (followedOnly && !followed.has(key)) return false
+      if (unreadOnly && !resultUnread.has(key)) return false
+      if (cutoff && Date.parse(session.updated_at.replace(/(\.\d{3})\d+/, '$1')) < cutoff) return false
+      const status = listStatus(session, now)
+      if (statusChoices.length && (!status || !statusChoices.includes(status))) return false
+      return !!search.page || matchesSession(session, searchText)
     })
     return {
-      rows: withAncestors(direct, eligible),
+      rows: withAncestors(direct, search.page ? [...sessions, ...eligible] : eligible),
       matches: new Set(direct.map(sessionKey)),
     }
-  }, [
-    sessions,
-    query,
-    machine,
-    engine,
-    mode,
-    windowChoice,
-    activeOnly,
-    now,
-    followed,
-    unreadOnly,
-    unread,
-    sessionKey,
-  ])
+  }, [searchable, sessions, search.page, searchText, machine, engineChoices, workspaceChoices, groups,
+    workspaces, windowChoice, statusChoices, now, followed, followedOnly, unreadOnly, resultUnread, sessionKey])
 
   const filtered = selection.rows
-  // Explicit filters reveal the matching child through folded ancestors, but
-  // never overwrite the disclosure choices restored when the filter clears.
-  const reveal = query.trim() || unreadOnly || (mode !== 'follow' && activeOnly)
-    ? selection.matches
-    : undefined
-
+  const reveal = searchText || filterCount ? selection.matches : undefined
   const rows = useMemo<ListRow[]>(() => {
-    switch (mode) {
-      case 'workspace':
-        return workspaceRows(groups, filtered, expanded, reveal, showAll)
-      case 'directory':
-        return directoryRows(filtered, expanded, 0, reveal, showAll)
-      default:
-        return activityRows(filtered, groups, expanded, reveal, showAll)
-    }
-  }, [mode, groups, filtered, expanded, reveal, showAll])
+    if (searchText) return recentRows(filtered, expanded, now, reveal, true)
+    if (mode === 'workspace') return workspaceRows(groups, filtered, expanded, reveal, showAll)
+    return recentRows(filtered, expanded, now, reveal, false, showAll['timeline:older'])
+  }, [mode, groups, filtered, expanded, reveal, showAll, searchText, now])
+
+  function resetFilters() {
+    setEngineChoices([])
+    setWorkspaceChoices([])
+    setStatusChoices([])
+    setWindowChoice('all')
+    setFollowedOnly(false)
+    setUnreadOnly(false)
+  }
 
   const toggleAgents = useCallback((session: Session) => {
     setExpanded((current) => toggle(current, `session:${sessionKey(session)}`, false))
@@ -313,12 +352,7 @@ export default function SessionListScreen() {
 
   if (!token) return <Redirect href="/settings" />
 
-  const filtering =
-    query.trim() !== '' ||
-    machine !== 'all' ||
-    engine !== 'all' ||
-    unreadOnly ||
-    (mode !== 'follow' && activeOnly)
+  const filtering = !!searchText || machine !== 'all' || filterCount > 0
 
   return (
     <View style={[styles.screen, { backgroundColor: c.sidebar }]}>
@@ -338,6 +372,7 @@ export default function SessionListScreen() {
               onChangeText={setQuery}
               placeholder="搜索标题、目录、项目或 Agent"
               placeholderTextColor={c.muted}
+              maxLength={128}
               autoCapitalize="none"
               autoCorrect={false}
               clearButtonMode="while-editing"
@@ -359,16 +394,13 @@ export default function SessionListScreen() {
         </View>
 
         <View style={styles.tabsRow}>
-          <Segmented
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: 'follow', label: '关注' },
-              { value: 'directory', label: '目录' },
-              { value: 'workspace', label: '工作空间' },
-            ]}
-          />
-          <View style={styles.tabsTail}>
+          <HeaderControl icon={Monitor} label={machine === 'all' ? '全部机器' : `机器 · ${machine}`}
+            active={machine !== 'all'} onPress={() => setMenu('machine')} />
+          <HeaderControl icon={mode === 'recent' ? Clock3 : Layers}
+            label={mode === 'recent' ? '视图 · 活跃时间' : '视图 · 工作空间'} onPress={() => setMenu('view')} />
+          <HeaderControl icon={SlidersHorizontal} label="筛选" count={filterCount} active={filterCount > 0}
+            onPress={() => { setFilterGroup('workspace'); setMenu('filter') }} />
+          <View style={[styles.tabsTail, { marginLeft: 'auto' }]}>
             {unreadCount > 0 || unreadOnly ? (
               // The desktop keeps unread in its own panel; a phone header has
               // no room for one, so the count doubles as the filter.
@@ -403,44 +435,8 @@ export default function SessionListScreen() {
                 {selection.matches.size} / {sessions.length}
               </Text>
             )}
-            <Pressable
-              onPress={() => setFilterOpen(true)}
-              hitSlop={{ top: 9, bottom: 9 }}
-              accessibilityRole="button"
-              accessibilityLabel="筛选"
-              style={({ pressed }) => [
-                styles.filterButton,
-                {
-                  borderColor: c.border,
-                  backgroundColor: pressed ? c.hover : 'transparent',
-                },
-              ]}
-            >
-              <SlidersHorizontal size={12} color={c.muted} strokeWidth={1.8} />
-              <Text style={{ color: c.muted, fontSize: 11.5 }}>{windowLabel(windowChoice)}</Text>
-            </Pressable>
           </View>
         </View>
-
-        {/* A single machine needs no chooser; the row only appears when there
-            is a choice to make or a machine filter to clear. */}
-        {machines.length > 1 || machine !== 'all' ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chips}
-          >
-            <Chip label="全部机器" active={machine === 'all'} onPress={() => setMachine('all')} />
-            {machines.map((name) => (
-              <Chip
-                key={name}
-                label={name}
-                active={machine === name}
-                onPress={() => setMachine(name)}
-              />
-            ))}
-          </ScrollView>
-        ) : null}
 
         {reconnecting && !connected ? (
           <Text style={[styles.reconnect, { color: c.muted }]}>实时连接重连中…</Text>
@@ -451,6 +447,9 @@ export default function SessionListScreen() {
         data={rows}
         keyExtractor={(item) => item.key}
         renderItem={({ item }) => {
+          if (item.kind === 'section') {
+            return <Text accessibilityRole="header" style={[styles.listSection, { color: c.muted }]}>{item.name}</Text>
+          }
           if (item.kind === 'dir') {
             return (
               <BranchRow
@@ -525,7 +524,7 @@ export default function SessionListScreen() {
                 expanded={item.expanded}
                 forcedOpen={item.forcedOpen}
                 depth={item.depth}
-                unread={unread.has(key)}
+                unread={unread.has(key) || resultUnread.has(key)}
                 followed={isFollowed}
                 onFollow={toggleFollow}
                 onToggle={toggleAgents}
@@ -535,15 +534,22 @@ export default function SessionListScreen() {
           )
         }}
         ListHeaderComponent={
-          error && sessions.length > 0 ? (
+          (search.error || error) && rows.length > 0 ? (
             <Text style={[styles.banner, { color: c.danger, backgroundColor: c.canvas }]}>
-              {error}
+              {search.error || error}
             </Text>
           ) : undefined
         }
         ListEmptyComponent={
-          loading ? (
+          loading || search.loading ? (
             <ActivityIndicator style={{ marginTop: 48 }} color={c.muted} />
+          ) : search.error ? (
+            <View style={styles.empty}>
+              <Text style={[styles.emptyText, { color: c.danger }]}>{search.error}</Text>
+              <Pressable onPress={retrySearch} style={[styles.retry, { borderColor: c.border }]}>
+                <Text style={{ color: c.text, fontSize: 13 }}>重试</Text>
+              </Pressable>
+            </View>
           ) : error ? (
             <View style={styles.empty}>
               <Text style={[styles.emptyText, { color: c.danger }]}>{error}</Text>
@@ -560,16 +566,18 @@ export default function SessionListScreen() {
                 ? '没有未读会话'
                 : filtering
                 ? '没有匹配的会话'
-                : mode === 'follow'
-                  ? `${windowLabel(windowChoice)}内没有会话，关注一个会话可以常驻这里`
-                  : mode === 'workspace'
-                    ? '还没有工作空间会话'
-                    : '还没有会话'}
+                : mode === 'workspace'
+                  ? '还没有工作空间会话'
+                  : '还没有会话'}
             </Text>
           )
         }
         ListFooterComponent={
-          total > sessions.length ? (
+          search.page?.next_cursor ? (
+            <Pressable accessibilityRole="button" disabled={search.loading} onPress={() => void search.more()}>
+              <Text style={[styles.more, { color: c.accent }]}>{search.loading ? '正在搜索…' : '加载更多结果'}</Text>
+            </Pressable>
+          ) : !searchText && total > sessions.length ? (
             <Text style={[styles.more, { color: c.muted }]}>
               仅显示最近 {sessions.length} 条，共 {total} 条
             </Text>
@@ -601,65 +609,66 @@ export default function SessionListScreen() {
         <Plus size={24} color={c.accentText} strokeWidth={2.1} />
       </Pressable>
 
-      <Sheet visible={filterOpen} onClose={() => setFilterOpen(false)} title="筛选">
-        <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 4 }}>
-          <Text style={[styles.sheetLabel, { color: c.muted }]}>时间窗口</Text>
+      <Sheet visible={menu === 'machine'} onClose={() => setMenu(null)} title="机器">
+        <ScrollView style={{ maxHeight: 360 }}>
           <SheetSection>
-            {windows.map((item) => (
-              <MenuRow
-                key={item.value}
-                label={item.label}
-                selected={windowChoice === item.value}
-                onPress={() => setWindowChoice(item.value)}
-              />
-            ))}
-          </SheetSection>
-
-          <Text style={[styles.sheetLabel, { color: c.muted }]}>引擎</Text>
-          <SheetSection>
-            <MenuRow
-              label="全部引擎"
-              selected={engine === 'all'}
-              onPress={() => setEngine('all')}
-            />
-            {engines.map((item) => (
-              <MenuRow
-                key={item}
-                label={item}
-                selected={engine === item}
-                onPress={() => setEngine(item)}
-              />
-            ))}
-          </SheetSection>
-
-          <Text style={[styles.sheetLabel, { color: c.muted }]}>显示</Text>
-          <SheetSection>
-            <MenuRow
-              label="只看未读"
-              detail="上次打开之后又有变化的会话，不受时间窗口限制"
-              selected={unreadOnly}
-              toggle
-              onPress={() => setUnreadOnly((value) => !value)}
-            />
-            <MenuRow
-              label="只看活跃"
-              detail="运行中，或停下来等待回答"
-              selected={activeOnly}
-              toggle
-              onPress={() => setActiveOnly((value) => !value)}
-            />
+            {['all', ...machines].map(name => <MenuRow key={name} label={name === 'all' ? '全部机器' : name}
+              selected={machine === name} onPress={() => {
+                if (machine !== name) setWorkspaceChoices([])
+                setMachine(name)
+                setMenu(null)
+              }} />)}
           </SheetSection>
         </ScrollView>
-        <Pressable
-          onPress={() => setFilterOpen(false)}
-          accessibilityRole="button"
-          style={({ pressed }) => [
-            styles.sheetDone,
-            { backgroundColor: c.accent, opacity: pressed ? 0.82 : 1 },
-          ]}
-        >
-          <Text style={{ color: c.accentText, fontSize: 15, fontWeight: '600' }}>完成</Text>
-        </Pressable>
+      </Sheet>
+      <Sheet visible={menu === 'view'} onClose={() => setMenu(null)} title="视图">
+        <SheetSection>
+          <MenuRow label="活跃时间" selected={mode === 'recent'} onPress={() => { setMode('recent'); setMenu(null) }} />
+          <MenuRow label="工作空间" selected={mode === 'workspace'} onPress={() => { setMode('workspace'); setMenu(null) }} />
+        </SheetSection>
+      </Sheet>
+      <Sheet visible={menu === 'filter'} onClose={() => setMenu(null)} title="筛选">
+        <View style={styles.filterColumns}>
+          <View style={[styles.filterCategories, { borderRightColor: c.border }]}>
+            {filterGroups.map(group => <MenuRow key={group.id} label={group.label} selected={filterGroup === group.id}
+              onPress={() => setFilterGroup(group.id)} />)}
+            <Pressable onPress={resetFilters} disabled={!filterCount}
+              accessibilityRole="button" accessibilityState={{ disabled: !filterCount }}
+              style={({ pressed }) => [styles.filterReset, { borderTopColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' }]}>
+              <Text style={{ color: filterCount ? c.text : c.muted }}>重置</Text>
+            </Pressable>
+          </View>
+          <ScrollView key={filterGroup} style={styles.filterOptions} keyboardShouldPersistTaps="handled">
+            <SheetSection>
+              {filterGroup === 'workspace' && <>
+                <MenuRow label="全部工作空间" selected={!workspaceChoices.length} onPress={() => setWorkspaceChoices([])} />
+                {workspaceNames.map(name => <MenuRow key={name} label={name} selected={workspaceChoices.includes(name)}
+                  onPress={() => setWorkspaceChoices(current => toggleChoice(current, name))} />)}
+              </>}
+              {filterGroup === 'agent' && <>
+                <MenuRow label="全部 Agent" selected={!engineChoices.length} onPress={() => setEngineChoices([])} />
+                {engines.map(name => <MenuRow key={name} label={name} selected={engineChoices.includes(name)}
+                  onPress={() => setEngineChoices(current => toggleChoice(current, name))} />)}
+              </>}
+              {filterGroup === 'status' && <>
+                <MenuRow label="全部状态" selected={!statusChoices.length} onPress={() => setStatusChoices([])} />
+                {listStatuses.map(status => <MenuRow key={status} label={status} selected={statusChoices.includes(status)}
+                  onPress={() => setStatusChoices(current => toggleChoice(current, status))} />)}
+              </>}
+              {filterGroup === 'time' && windows.map(item => <MenuRow key={item.value} label={item.label}
+                selected={windowChoice === item.value} onPress={() => setWindowChoice(item.value)} />)}
+              {filterGroup === 'display' && <>
+                <MenuRow label="仅关注" selected={followedOnly} toggle onPress={() => setFollowedOnly(value => !value)} />
+                <MenuRow label="只看未读" selected={unreadOnly} toggle onPress={() => setUnreadOnly(value => !value)} />
+              </>}
+            </SheetSection>
+          </ScrollView>
+        </View>
+        <View style={[styles.filterFooter, { borderTopColor: c.border }]}>
+          <Pressable onPress={() => setMenu(null)} accessibilityRole="button" style={styles.filterAction}>
+            <Text style={{ color: c.accent, fontWeight: '600' }}>完成</Text>
+          </Pressable>
+        </View>
       </Sheet>
     </View>
   )
@@ -712,28 +721,31 @@ function BranchRow({
   )
 }
 
-function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+function HeaderControl({ icon: Icon, label, active = false, count = 0, onPress }: {
+  icon: typeof Monitor
+  label: string
+  active?: boolean
+  count?: number
+  onPress: () => void
+}) {
   const { c } = useTheme()
   return (
-    <Pressable
-      onPress={onPress}
-      hitSlop={{ top: 9, bottom: 9 }}
-      accessibilityRole="button"
-      style={{
-        paddingHorizontal: 11,
-        paddingVertical: 5,
-        borderRadius: 14,
-        borderWidth: 1,
-        borderColor: active ? c.accent : c.border,
-        backgroundColor: active ? c.accent : 'transparent',
-      }}
-    >
-      <Text style={{ fontSize: 12, color: active ? c.accentText : c.muted }}>{label}</Text>
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
+      style={({ pressed }) => [styles.filterButton, { borderColor: c.border, backgroundColor: active || pressed ? c.hover : 'transparent' }]}>
+      <Icon size={15} color={active ? c.text : c.muted} strokeWidth={1.8} />
+      {count > 0 && <Text style={{ color: c.text, fontSize: 11 }}>{count}</Text>}
     </Pressable>
   )
 }
 
 const styles = StyleSheet.create({
+  filterColumns: { flexDirection: 'row', minHeight: 210, maxHeight: 340 },
+  filterCategories: { width: 116, borderRightWidth: StyleSheet.hairlineWidth, paddingRight: 4 },
+  filterReset: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7 },
+  filterOptions: { flex: 1, paddingLeft: 4 },
+  filterFooter: { flexDirection: 'row', justifyContent: 'flex-end', gap: 12, borderTopWidth: StyleSheet.hairlineWidth },
+  filterAction: { paddingHorizontal: 12, paddingVertical: 10 },
+  listSection: { fontSize: 11, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: 16 },
   screen: {
     flex: 1,
   },
@@ -771,6 +783,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     marginTop: 12,
+    gap: 6,
   },
   tabsTail: {
     flex: 1,
@@ -804,12 +817,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 8,
     paddingVertical: 4,
-  },
-  chips: {
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
   },
   reconnect: {
     fontSize: 11.5,
@@ -871,20 +878,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 16,
     paddingVertical: 7,
-  },
-  sheetLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    paddingHorizontal: 18,
-    paddingTop: 12,
-    paddingBottom: 2,
-  },
-  sheetDone: {
-    marginHorizontal: 16,
-    marginTop: 10,
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: 'center',
   },
   fab: {
     position: 'absolute',

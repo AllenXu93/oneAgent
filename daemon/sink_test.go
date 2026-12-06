@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
@@ -228,6 +229,44 @@ func (m *machine) sync2(t *testing.T) {
 	}
 	if err := m.d.upload(context.Background()); err == nil {
 		t.Fatal("upload to a dead sink succeeded")
+	}
+}
+
+func TestUploadFollowsNativeActivityAfterManagedFailure(t *testing.T) {
+	db := newFlaky()
+	a := newMachine(t, db, "mac")
+	now := time.Now().UTC()
+	line := func(at time.Time) string {
+		return strings.Replace(claudeLine("/work", "native message"), "2024-01-01T10:00:00Z", at.Format(time.RFC3339Nano), 1)
+	}
+	log := a.writeClaude("resumed", line(now.Add(-3*time.Minute)))
+	a.sync()
+	id := strings.Repeat("a", 24)
+	dir := filepath.Join(a.d.sessions.Root(), id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := json.Marshal(session.Session{
+		ID: id, NativeID: "resumed", Engine: "claude", CWD: "/work",
+		Status: session.StatusFailed, Created: now.Add(-3 * time.Minute), Updated: now.Add(-2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "metadata.json"), metadata, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	ref := store.Ref{Machine: "mac", Engine: "claude", NativeID: "resumed"}
+	row, err := db.GetSession(t.Context(), ref)
+	if err != nil || row.Status != store.StatusFailed {
+		t.Fatalf("before native activity: %+v, %v", row, err)
+	}
+	appendTo(t, log, line(now.Add(-time.Minute)))
+	a.sync()
+	row, err = db.GetSession(t.Context(), ref)
+	if err != nil || row.Status != store.StatusInProgress || row.ManagedID != id {
+		t.Fatalf("after native activity: %+v, %v", row, err)
 	}
 }
 

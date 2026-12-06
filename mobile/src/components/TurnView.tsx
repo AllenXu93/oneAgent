@@ -35,6 +35,7 @@ import {
 import { DraftImages } from './DraftImages'
 import { MessageParts } from './ResultMedia'
 import { TurnResultsEntry } from './TurnResults'
+import { CopyText } from './CopyText'
 
 const outputLimit = 20_000
 
@@ -441,6 +442,9 @@ function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
         rows.push(
           <View key={`assistant-${index}`} style={styles.assistant}>
             <MessageParts parts={block.parts} text={block.text ?? ''} />
+            <CopyText text={block.parts?.length
+              ? block.parts.flatMap(part => part.type === 'text' && part.text ? [part.text] : []).join('\n\n')
+              : block.text ?? ''} label="复制回复" />
             {block === parts.final && turn.id
               ? <TurnResultsEntry turnID={turn.id} result={result} stamp={clock(block.time)} canShare={!turn.running} />
               : <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>}

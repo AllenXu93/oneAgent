@@ -475,9 +475,8 @@ func TestViewRendersWorkspaceEditing(t *testing.T) {
 	}
 }
 
-// TestHomeScopesAndGroups: the home list shows every age (the grouping, not
-// a window, carries time), scopes to the picked machine, and puts work in
-// flight in its own group.
+// The timeline starts at all ages, respects the selected machine, and orders
+// every status by the same last-activity timestamp.
 func TestHomeScopesAndGroups(t *testing.T) {
 	app := New(newFakeSource(t))
 	if app.mode != modeHome {
@@ -498,20 +497,17 @@ func TestHomeScopesAndGroups(t *testing.T) {
 	}
 
 	app.homeMachine = ""
-	groups, older := homeGroups(app.homeSessions(), time.Now())
-	running := 0
+	rows := app.homeSessions()
+	if !slices.IsSortedFunc(rows, func(a, b model.Session) int { return b.Updated.Compare(a.Updated) }) {
+		t.Fatalf("timeline rows are not ordered by activity: %+v", rows)
+	}
+	groups, older := homeGroups(rows, time.Now())
 	total := len(older)
 	for _, g := range groups {
 		total += len(g.sessions)
-		if g.label == "运行中" {
-			running = len(g.sessions)
-		}
 	}
 	if total != 5 {
 		t.Fatalf("grouped sessions = %d, want 5", total)
-	}
-	if running != 2 {
-		t.Fatalf("运行中 group = %d, want 2", running)
 	}
 	if len(older) != 0 {
 		t.Fatalf("older rows = %d, want 0 (nothing is a month old)", len(older))
@@ -520,23 +516,21 @@ func TestHomeScopesAndGroups(t *testing.T) {
 
 func TestActivityWindowAndMachineScope(t *testing.T) {
 	app := New(newFakeSource(t))
-	app.mode = int(tree.ByActivity)
-	if app.windowChoice != "1 天" {
-		t.Fatalf("default window = %q, want 1 天", app.windowChoice)
+	if app.windowChoice != "" {
+		t.Fatalf("default window = %q, want all history", app.windowChoice)
 	}
-	// The default day keeps the 48h-old row out of the activity tree.
+	app.windowChoice = "1 天"
+	// The day filter keeps the 48h-old row out in both views.
 	if got := len(app.filteredSessions()); got != 4 {
 		t.Fatalf("activity sessions = %d, want 4", got)
+	}
+	app.mode = int(tree.ByWorkspace)
+	if got := len(app.filteredSessions()); got != 4 {
+		t.Fatalf("workspace sessions = %d, want 4", got)
 	}
 	app.windowChoice = "1 周"
 	if got := len(app.filteredSessions()); got != 5 {
 		t.Fatalf("week activity sessions = %d, want 5", got)
-	}
-	// A followed session stays past the window until the user lets it go.
-	app.windowChoice = "1 天"
-	app.sessions[4].Followed = true
-	if got := len(app.filteredSessions()); got != 5 {
-		t.Fatalf("followed past the window = %d, want 5", got)
 	}
 	// The machine picker scopes the tree tabs the same as the home list.
 	app.homeMachine = "linuxbox"
@@ -545,7 +539,7 @@ func TestActivityWindowAndMachineScope(t *testing.T) {
 	}
 	app.homeMachine = homeLocal
 	if got := len(app.filteredSessions()); got != 4 {
-		t.Fatalf("本机 tree sessions = %d, want 4 (3 in the window + the followed one)", got)
+		t.Fatalf("本机 tree sessions = %d, want 4", got)
 	}
 }
 
@@ -556,7 +550,7 @@ func TestFilterActiveAndEngine(t *testing.T) {
 	}
 
 	app.mode = int(tree.ByDirectory)
-	app.activeOnly = true
+	app.statusChoices = []string{"运行中"}
 	active := app.filteredSessions()
 	if len(active) != 2 {
 		t.Fatalf("active sessions = %d, want 2", len(active))
@@ -567,8 +561,8 @@ func TestFilterActiveAndEngine(t *testing.T) {
 		}
 	}
 
-	app.activeOnly = false
-	app.engineChoice = "codex"
+	app.statusChoices = nil
+	app.engineChoices = []string{"codex"}
 	codex := app.filteredSessions()
 	if len(codex) != 2 {
 		t.Fatalf("codex sessions = %d, want 2", len(codex))
@@ -1150,12 +1144,18 @@ func TestStopCancelsOnlyTheRunningTurn(t *testing.T) {
 	fs := newFakeSource(t)
 	app := New(fs)
 	key := app.selected
-	app.details[key] = &model.Detail{Session: model.Session{Status: "in_progress", Active: true}, Turns: []*model.Turn{
+	app.details[key] = &model.Detail{Session: fs.rows[0], Turns: []*model.Turn{
 		{ID: "t1", Status: "running"},
 	}}
+	app.detail = app.details[key]
+	app.draft = "next message"
 	app.pending = []pendingSend{{Key: key, TurnID: "t2", Text: "keep me"}}
 
-	app.stopTurn()
+	composer := ui.NewTester(app.composer, 650, 260)
+	composer.Frame()
+	if err := composer.Click("停止本轮"); err != nil {
+		t.Fatalf("stop button with draft: %v", err)
+	}
 	app.watching.Wait()
 
 	fs.mu.Lock()
@@ -1167,8 +1167,8 @@ func TestStopCancelsOnlyTheRunningTurn(t *testing.T) {
 	if len(app.pending) != 1 || app.pending[0].Text != "keep me" {
 		t.Fatalf("pending = %+v after stopping; the queue must stay", app.pending)
 	}
-	if app.draft != "" {
-		t.Fatalf("stop put %q in the draft", app.draft)
+	if app.draft != "next message" {
+		t.Fatalf("stop changed the draft to %q", app.draft)
 	}
 	if !strings.Contains(app.receipt, "排队消息会继续发送") {
 		t.Fatalf("receipt = %q", app.receipt)
@@ -2314,25 +2314,156 @@ func clickAccess(t *testing.T, w *ui.Tester, name string) {
 	w.Frame()
 }
 
-func TestSidebarKeepsViewTabsOnOneLine(t *testing.T) {
+func TestSidebarKeepsViewButtonBetweenMachineAndFilter(t *testing.T) {
 	app := New(newFakeSource(t))
-	app.mode = int(tree.ByWorkspace)
 	app.sidebarWidth = 180
 	tt := ui.NewTester(app.View, 1200, 800)
 	tt.Frame()
 	if app.sidebarWidth != sidebarWidthMin {
 		t.Fatalf("sidebar = %.0f, want the %.0f floor", app.sidebarWidth, sidebarWidthMin)
 	}
-	for _, label := range []string{"会话", "活跃", "目录", "工作空间", "筛选"} {
-		r, ok := tt.Find(label)
+	var x, y float32
+	for i, label := range []string{"机器", "视图", "筛选"} {
+		r, ok := tt.Access(label)
 		if !ok {
-			t.Fatalf("missing %q: %v", label, tt.Texts())
+			t.Fatalf("missing sidebar control %q", label)
 		}
-		// One line is a little over the font's height; a wrapped label
-		// doubles it.
-		if r.H > 30 {
-			t.Fatalf("%q wrapped at the minimum width: %+v", label, r)
+		center := r.Bounds.Y + r.Bounds.H/2
+		if i > 0 && (r.Bounds.X <= x || center-y > 4 || y-center > 4) {
+			t.Fatalf("%q is out of order or wrapped: %+v", label, r.Bounds)
 		}
+		x, y = r.Bounds.X, center
+	}
+	if tt.HasText("活跃时间") || tt.HasText("工作空间 · 全部") {
+		t.Fatalf("view options should be in the menu: %v", tt.Texts())
+	}
+	clickAccess(t, tt, "视图")
+	if !tt.HasText("活跃时间") {
+		t.Fatalf("missing activity view: %v", tt.Texts())
+	}
+	if err := tt.Click("工作空间"); err != nil {
+		t.Fatal(err)
+	}
+	if app.mode != int(tree.ByWorkspace) {
+		t.Fatalf("mode = %d, want workspace", app.mode)
+	}
+	clickAccess(t, tt, "筛选")
+	for _, label := range []string{"工作空间", "状态", "最近更新时间", "Agent"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing filter category %q", label)
+		}
+	}
+	choice, ok := tt.Find("最近更新时间")
+	if !ok {
+		t.Fatal("time category is missing")
+	}
+	tt.Move(choice.X+choice.W/2, choice.Y+choice.H/2)
+	if option, ok := tt.Find("1 天"); !ok || option.X <= choice.X+choice.W {
+		t.Fatalf("hover should open time options on the right: %+v", option)
+	}
+	if err := tt.Click("1 天"); err != nil {
+		t.Fatal(err)
+	}
+	if app.windowChoice != "1 天" {
+		t.Fatalf("time filter = %q, want 1 天", app.windowChoice)
+	}
+	if app.pickOpen != "filter" || !tt.HasText("状态") || !tt.HasText("重置") {
+		t.Fatal("choosing an option closed the filter panel")
+	}
+	reset, ok := tt.Find("重置")
+	if !ok || reset.X != choice.X || reset.Y <= choice.Y {
+		t.Fatalf("reset %+v must be below the left-hand categories at %+v", reset, choice)
+	}
+	if got := len(app.filteredSessions()); got != 4 {
+		t.Fatalf("filtered workspace sessions = %d, want 4", got)
+	}
+}
+
+func TestActivityFilterIncludesGroupNamesAndRegisteredDirectories(t *testing.T) {
+	app := New(newFakeSource(t))
+	now := time.Now()
+	app.setSessions([]model.Session{
+		{Key: "old", Machine: "macbook", Title: "附加目录的旧会话", CWD: "/secondary/sub", Updated: now, Engine: "codex", Status: "in_progress"},
+		{Key: "remote", Machine: "cloud", Remote: true, Title: "远端别名会话", WorkspaceID: "remote-id", Updated: now, Engine: "claude", Status: "completed"},
+		{Key: "unrelated", Machine: "cloud", Remote: true, Title: "其他会话", Workspace: "其他工作空间", Updated: now, Engine: "pi", Status: "failed"},
+	})
+	app.setWorkspaces([]source.Workspace{
+		{ID: "local-id", Name: "本地别名", Path: "/primary", Paths: []string{"/primary", "/secondary"}, GroupID: "group-id"},
+	})
+	app.setWorkspaceGroups([]source.WorkspaceGroup{
+		{ID: "group-id", Name: "跨机工作空间", Members: []store.WorkspaceRef{
+			{Machine: "cloud", Key: "remote-id", Name: "远端别名"},
+		}},
+		{ID: "empty-id", Name: "暂无会话的远端工作空间", Members: []store.WorkspaceRef{{Machine: "cloud", Key: "empty"}}},
+	})
+
+	tt := ui.NewTester(app.View, 1200, 800)
+	tt.Frame()
+	clickAccess(t, tt, "筛选")
+	if !tt.HasText("暂无会话的远端工作空间") || !tt.HasText("本地别名") {
+		t.Fatalf("workspace picker is missing registry entries: %v", tt.Texts())
+	}
+	if err := tt.Click("跨机工作空间"); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.homeSessions(); len(got) != 2 {
+		t.Fatalf("merged workspace filter = %+v, want old local and remote rows", got)
+	}
+	if err := tt.Click("其他工作空间"); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.homeSessions(); len(got) != 3 || app.pickOpen != "filter" {
+		t.Fatalf("workspace selections should combine in the open menu: %+v", got)
+	}
+	if err := tt.Click("跨机工作空间"); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.homeSessions(); len(got) != 1 || got[0].Key != "unrelated" {
+		t.Fatalf("deselecting one workspace should keep the other: %+v", got)
+	}
+	for _, item := range []string{"跨机工作空间", "Agent", "codex", "claude", "状态", "运行中", "已结束", "最近更新时间", "1 天"} {
+		if option, ok := tt.AccessByRole(ui.RoleCheckBox, item); ok {
+			tt.ClickAt(option.Bounds.X+option.Bounds.W/2, option.Bounds.Y+option.Bounds.H/2)
+		} else if err := tt.Click(item); err != nil {
+			t.Fatalf("%s: %v; open=%q category=%q, text=%v", item, err, app.pickOpen, app.filterSection, tt.Texts())
+		}
+	}
+	if got := app.homeSessions(); len(got) != 2 ||
+		!slices.Equal(app.engineChoices, []string{"codex", "claude"}) ||
+		!slices.Equal(app.statusChoices, []string{"运行中", "已结束"}) {
+		t.Fatalf("filters should combine within and across categories: %+v", got)
+	}
+	app.homeMachine = "cloud"
+	if opts := app.homeWorkspaceNames(); slices.Contains(opts, "本地别名") ||
+		!slices.Contains(opts, "跨机工作空间") || !slices.Contains(opts, "暂无会话的远端工作空间") {
+		t.Fatalf("remote machine workspace options = %v", opts)
+	}
+	if err := tt.Click("重置"); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.homeSessions(); len(got) != 2 || len(app.workspaceChoices)+len(app.engineChoices)+len(app.statusChoices) != 0 ||
+		app.windowChoice != "" || app.homeMachine != "cloud" || app.pickOpen != "filter" {
+		t.Fatalf("reset should clear the criteria and keep the machine and menu: %+v", got)
+	}
+}
+
+func TestWorkspaceViewHidesEmptyAndFilteredOutWorkspaces(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.mode = int(tree.ByWorkspace)
+	app.setWorkspaces([]source.Workspace{
+		{ID: "empty", Name: "空工作空间", Path: "/empty"},
+		{ID: "active", Name: "有会话的工作空间", Path: "/active"},
+	})
+	app.setSessions([]model.Session{{
+		Key: "row", Title: "样例会话", CWD: "/active", Status: "completed", Updated: time.Now(),
+	}})
+	_, roots := app.sidebarTree()
+	if len(roots) != 1 || roots[0].Name != "有会话的工作空间" {
+		t.Fatalf("workspace roots = %+v, want only the nonempty workspace", roots)
+	}
+	app.statusChoices = []string{"运行中"}
+	if _, roots := app.sidebarTree(); len(roots) != 0 {
+		t.Fatalf("workspace roots with all sessions filtered out = %+v", roots)
 	}
 }
 

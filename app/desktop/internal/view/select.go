@@ -87,19 +87,6 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 	}
 	t := c.Theme()
 	sections := pickSections(spec, a.pickQuery)
-	options := pickOptions(sections)
-	if spec.search {
-		if a.pickIndexQuery != a.pickQuery {
-			a.pickIndex, a.pickIndexQuery = 0, a.pickQuery
-			a.pickReveal = 0
-		}
-		if a.pickIndex >= len(options) {
-			a.pickIndex = len(options) - 1
-		}
-		if a.pickIndex < 0 {
-			a.pickIndex = 0
-		}
-	}
 	width := pickWidth(c, spec, sections)
 
 	ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
@@ -107,117 +94,13 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 			Background(t.Surface).Border(1, t.Border).
 			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
 		panel.Children(func() {
-			if spec.search {
-				// The field is a row so the magnifier can sit inside its
-				// border; pressing anywhere in the row puts the caret in the
-				// input, as a search field does.
-				var input ui.Element
-				row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
-					Padding(4, 8).Radius(7).Border(1, t.Border).
-					Background(t.SurfaceHover)
-				row.Children(func() {
-					ui.Icon(c, searchMark).Size(10, 10).TextColor(t.TextMuted)
-					input = ui.TextInput(c, &a.pickQuery).Grow(1).MinWidth(0).
-						Padding(0, 0).Border(0, t.SurfaceHover).
-						Background(t.SurfaceHover).
-						Placeholder(spec.placeholder).AutoFocus()
-				})
-				if row.Clicked() {
-					input.Focus()
+			a.pickChoiceList(c, spec, sections, func(value string) {
+				if spec.multi {
+					pick(value)
+					return
 				}
-				field := input
-				field.OnTextKey(func(k ui.TextKey) bool {
-					switch k.Key {
-					case ui.KeyDown:
-						if a.pickIndex < len(options)-1 {
-							a.pickIndex++
-							a.pickReveal = a.pickIndex
-						}
-						return len(options) > 0
-					case ui.KeyUp:
-						if a.pickIndex > 0 {
-							a.pickIndex--
-							a.pickReveal = a.pickIndex
-						}
-						return len(options) > 0
-					case ui.KeyEnter:
-						if len(options) > 0 {
-							if spec.multi {
-								pick(options[a.pickIndex].value)
-							} else {
-								a.pickValue(options[a.pickIndex].value, pick)
-								*open = false
-							}
-						}
-						return true
-					}
-					return false
-				})
-				ui.Row(c).Height(3)
-			}
-
-			row := 0
-			// A long catalog scrolls under the search field; without a bound,
-			// a model list taller than the window would push the field — and
-			// its rows — out of the panel's visible part.
-			list := ui.Scroll(c).FillWidth()
-			if spec.search {
-				list.MaxHeight(280)
-			}
-			list.Children(func() {
-				ui.Column(c).FillWidth().Gap(1).Children(func() {
-					for si, sec := range sections {
-						if si > 0 {
-							ui.Row(c).FillWidth().Height(1).Background(t.Border).Margin(4, 3)
-						}
-						if sec.title != "" {
-							ui.Text(c, sec.title).FontSize(9.5).FontWeight(600).
-								TextColor(t.TextMuted).Padding(5, 8, 2, 8)
-						}
-						for _, opt := range sec.options {
-							highlight := opt.checked
-							if spec.search && row == a.pickIndex {
-								highlight = true
-							}
-							el := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
-								Padding(5, 8).Radius(6)
-							if spec.search && row == a.pickReveal {
-								el.ScrollIntoView()
-							}
-							if el.Hovered() || highlight {
-								el.Background(tint(t.Text, 0.055))
-							}
-							el.Children(func() {
-								ui.Text(c, opt.label).FontSize(11.5).TextColor(t.Text).
-									SingleLine().Grow(1).Tooltip(opt.tip)
-								if opt.note != "" {
-									ui.Text(c, opt.note).FontSize(9.5).TextColor(t.TextMuted).
-										SingleLine()
-								}
-								if opt.checked {
-									ui.Icon(c, checkMark).Size(9, 9).TextColor(t.Text)
-								} else {
-									ui.Row(c).Width(9)
-								}
-							})
-							if el.Clicked() {
-								if spec.multi {
-									pick(opt.value)
-								} else {
-									a.pickValue(opt.value, pick)
-									*open = false
-								}
-							}
-							row++
-						}
-					}
-					if len(options) == 0 && len(spec.actions) == 0 {
-						ui.Text(c, "无匹配").FontSize(11).TextColor(t.TextMuted).Padding(5, 8)
-					}
-					// The reveal belongs to the pass that changed the
-					// highlight; later frames leave the user's scrolling be.
-					a.pickReveal = -1
-				})
+				a.pickValue(value, pick)
+				*open = false
 			})
 			if len(spec.actions) > 0 && len(sections) > 0 {
 				ui.Row(c).FillWidth().Height(1).Background(t.Border).Margin(4, 3)
@@ -235,6 +118,129 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 					*open = false
 				}
 			}
+		})
+	})
+}
+
+// pickChoiceList renders the searchable options inside the caller's panel.
+func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSection, pick func(string)) {
+	t := c.Theme()
+	options := pickOptions(sections)
+	if spec.search {
+		if a.pickIndexQuery != a.pickQuery {
+			a.pickIndex, a.pickIndexQuery = 0, a.pickQuery
+			a.pickReveal = 0
+		}
+		if a.pickIndex >= len(options) {
+			a.pickIndex = len(options) - 1
+		}
+		if a.pickIndex < 0 {
+			a.pickIndex = 0
+		}
+	}
+	if spec.search {
+		// The field is a row so the magnifier can sit inside its
+		// border; pressing anywhere in the row puts the caret in the
+		// input, as a search field does.
+		var input ui.Element
+		row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
+			Padding(4, 8).Radius(7).Border(1, t.Border).
+			Background(t.SurfaceHover)
+		row.Children(func() {
+			ui.Icon(c, searchMark).Size(10, 10).TextColor(t.TextMuted)
+			input = ui.TextInput(c, &a.pickQuery).Grow(1).MinWidth(0).
+				Padding(0, 0).Border(0, t.SurfaceHover).
+				Background(t.SurfaceHover).
+				Placeholder(spec.placeholder).AutoFocus()
+		})
+		if row.Clicked() {
+			input.Focus()
+		}
+		field := input
+		field.OnTextKey(func(k ui.TextKey) bool {
+			switch k.Key {
+			case ui.KeyDown:
+				if a.pickIndex < len(options)-1 {
+					a.pickIndex++
+					a.pickReveal = a.pickIndex
+				}
+				return len(options) > 0
+			case ui.KeyUp:
+				if a.pickIndex > 0 {
+					a.pickIndex--
+					a.pickReveal = a.pickIndex
+				}
+				return len(options) > 0
+			case ui.KeyEnter:
+				if len(options) > 0 {
+					pick(options[a.pickIndex].value)
+				}
+				return true
+			}
+			return false
+		})
+		ui.Row(c).Height(3)
+	}
+
+	row := 0
+	// A long catalog scrolls under the search field; without a bound,
+	// a model list taller than the window would push the field — and
+	// its rows — out of the panel's visible part.
+	list := ui.Scroll(c).FillWidth()
+	if spec.search {
+		list.MaxHeight(280)
+	}
+	list.Children(func() {
+		ui.Column(c).FillWidth().Gap(1).Children(func() {
+			for si, sec := range sections {
+				if si > 0 {
+					ui.Row(c).FillWidth().Height(1).Background(t.Border).Margin(4, 3)
+				}
+				if sec.title != "" {
+					ui.Text(c, sec.title).FontSize(9.5).FontWeight(600).
+						TextColor(t.TextMuted).Padding(5, 8, 2, 8)
+				}
+				for _, opt := range sec.options {
+					highlight := opt.checked
+					if spec.search && row == a.pickIndex {
+						highlight = true
+					}
+					el := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
+						Padding(5, 8).Radius(6)
+					if spec.multi {
+						el.Role(ui.RoleCheckBox).Label(opt.label).Checked(opt.checked)
+					}
+					if spec.search && row == a.pickReveal {
+						el.ScrollIntoView()
+					}
+					if el.Hovered() || highlight {
+						el.Background(tint(t.Text, 0.055))
+					}
+					el.Children(func() {
+						ui.Text(c, opt.label).FontSize(11.5).TextColor(t.Text).
+							SingleLine().Grow(1).Tooltip(opt.tip)
+						if opt.note != "" {
+							ui.Text(c, opt.note).FontSize(9.5).TextColor(t.TextMuted).
+								SingleLine()
+						}
+						if opt.checked {
+							ui.Icon(c, checkMark).Size(9, 9).TextColor(t.Text)
+						} else {
+							ui.Row(c).Width(9)
+						}
+					})
+					if el.Clicked() {
+						pick(opt.value)
+					}
+					row++
+				}
+			}
+			if len(options) == 0 && len(spec.actions) == 0 {
+				ui.Text(c, "无匹配").FontSize(11).TextColor(t.TextMuted).Padding(5, 8)
+			}
+			// The reveal belongs to the pass that changed the
+			// highlight; later frames leave the user's scrolling be.
+			a.pickReveal = -1
 		})
 	})
 }

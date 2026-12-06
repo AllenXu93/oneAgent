@@ -19,9 +19,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// sidebarWidthMin is the sidebar's opening width and its floor. Four view
-// tabs, the workspace add button and the filter only share one line from
-// here up; narrower, the labels wrap and the buttons squeeze.
+// sidebarWidthMin leaves room for session titles and their status marks.
 const sidebarWidthMin float32 = 300
 
 // fileSplitDefault is the conversation's share of the room when the file
@@ -45,11 +43,11 @@ type App struct {
 	paper            paperReading
 	readingSession   string
 
-	theme        string
-	mode         int
-	engineChoice string
-	activeOnly   bool
-	query        string
+	theme         string
+	mode          int
+	engineChoices []string
+	statusChoices []string
+	query         string
 	// bubbleStyle is the user bubble's look ("gray" for the neutral one,
 	// anything else the palette's tint), from the source's saved prefs.
 	bubbleStyle string
@@ -61,16 +59,16 @@ type App struct {
 	headerAutoHide bool
 	// The home list's own scoping: which machine's sessions it shows ("" is
 	// every machine, homeLocal is this one, anything else a remote name), the
-	// workspace chip chosen above it, and whether the older-than-a-month
+	// chosen workspaces, and whether the older-than-a-month
 	// rows are unfolded. machines is the last fleet reading, for the picker's
 	// online marks; the picker falls back to the names the rows carry.
-	homeMachine   string
-	homeWorkspace string
-	homeOlder     bool
-	machines      []model.Machine
-	// windowChoice is the activity view's time window ("1 小时" … "1 个月"):
-	// the tab shows sessions that were active at any point inside it.
-	windowChoice string
+	homeMachine      string
+	workspaceChoices []string
+	homeOlder        bool
+	machines         []model.Machine
+	// windowChoice limits either sidebar view by the last update time.
+	windowChoice  string
+	filterSection string
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
 	// time, so the three live here rather than in each caller.
@@ -89,11 +87,12 @@ type App struct {
 	// per frame repeats a grouping and sort that only a new list, workspace
 	// registry, filter, or mode can change. The revisions move whenever the
 	// list or the registry is replaced.
-	treeCache     sidebarTreeCache
-	sessionsRev   uint64
-	workspacesRev uint64
-	workspaces    []source.Workspace
-	listErr       string
+	treeCache       sidebarTreeCache
+	sessionsRev     uint64
+	workspacesRev   uint64
+	workspaces      []source.Workspace
+	workspaceGroups []source.WorkspaceGroup
+	listErr         string
 	// listErrDetail keeps the daemon's raw failure behind the tooltip, so the
 	// line in the window can say what happened without the protocol noise.
 	listErrDetail string
@@ -279,8 +278,6 @@ func newApp(src source.Source) *App {
 		paper:            newPaperReading(src),
 		theme:            normalizePalette(src.Theme(context.Background())),
 		mode:             modeHome,
-		windowChoice:     "1 天",
-		engineChoice:     "全部引擎",
 		details:          map[string]*model.Detail{},
 		liveTurns:        map[string]*liveTurnState{},
 		reading:          map[string]bool{},
@@ -411,12 +408,16 @@ func (a *App) refreshAsync(openFirst bool) {
 		sessions, err := a.src.List(ctx)
 		status := a.src.Status()
 		workspaces, wsErr := a.src.Workspaces(ctx)
+		groups, groupsErr := a.src.WorkspaceGroups(ctx)
 		machines, _ := a.src.Machines(ctx)
 		a.onMain(func() {
 			a.refreshing = false
 			a.status = status
 			if wsErr == nil {
 				a.setWorkspaces(workspaces)
+			}
+			if groupsErr == nil {
+				a.setWorkspaceGroups(groups)
 			}
 			if machines != nil {
 				a.machines = machines
@@ -462,15 +463,16 @@ const sidebarCacheFor = 30 * time.Second
 // sidebarTreeCache is the last filtered list and its tree, with the inputs
 // that produced them.
 type sidebarTreeCache struct {
-	valid                    bool
-	at                       time.Time
-	query, engine, window    string
-	machine                  string
-	mode                     int
-	activeOnly, showArchived bool
-	sessions, workspaces     uint64
-	visible                  []model.Session
-	roots                    []*tree.Node
+	valid                        bool
+	at                           time.Time
+	query, window                string
+	engines, statuses, workspace []string
+	machine                      string
+	mode                         int
+	showArchived                 bool
+	sessions, workspaces         uint64
+	visible                      []model.Session
+	roots                        []*tree.Node
 }
 
 // modeHome is the sidebar's home list, the flat grouped view; every other
@@ -478,10 +480,10 @@ type sidebarTreeCache struct {
 const modeHome = -1
 
 func (a *App) windowOptions() []string {
-	return []string{"1 小时", "3 小时", "1 天", "1 周", "1 个月"}
+	return []string{"不限时间", "1 小时", "3 小时", "1 天", "1 周", "1 个月"}
 }
 
-// windowCutoff is the oldest update time the activity view keeps. A month and
+// windowCutoff is the oldest update time the sidebar keeps. A month and
 // a week go by the calendar so "1 个月" means the same date last month.
 func (a *App) windowCutoff() time.Time {
 	now := time.Now()
@@ -490,17 +492,19 @@ func (a *App) windowCutoff() time.Time {
 		return now.Add(-time.Hour)
 	case "3 小时":
 		return now.Add(-3 * time.Hour)
+	case "1 天":
+		return now.AddDate(0, 0, -1)
 	case "1 周":
 		return now.AddDate(0, 0, -7)
 	case "1 个月":
 		return now.AddDate(0, -1, 0)
 	default:
-		return now.AddDate(0, 0, -1)
+		return time.Time{}
 	}
 }
 
 func (a *App) engineOptions() []string {
-	set := map[string]bool{"全部引擎": true}
+	set := map[string]bool{}
 	for _, s := range a.sessions {
 		if s.Engine != "" {
 			set[strings.ToLower(s.Engine)] = true
@@ -510,14 +514,6 @@ func (a *App) engineOptions() []string {
 	for e := range set {
 		opts = append(opts, e)
 	}
-	sort.Slice(opts, func(i, j int) bool {
-		if opts[i] == "全部引擎" {
-			return true
-		}
-		if opts[j] == "全部引擎" {
-			return false
-		}
-		return opts[i] < opts[j]
-	})
+	sort.Strings(opts)
 	return opts
 }

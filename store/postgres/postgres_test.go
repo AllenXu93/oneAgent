@@ -84,6 +84,39 @@ func TestSyncOpenIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestIngestReplacesDirectoryTitleWithSessionTitle(t *testing.T) {
+	db, _ := storetest.Postgres(t)
+	ctx := t.Context()
+	row := store.Session{Ref: store.Ref{Machine: "a", Engine: "codex", NativeID: "t"}, CWD: "/repo", Title: "/repo", Updated: time.Now()}
+	for _, update := range []struct{ title, want string }{{"/repo", "/repo"}, {"Real title", "Real title"}, {"New automatic title", "Real title"}} {
+		row.Title = update.title
+		if err := db.WriteBatch(ctx, row, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.GetSession(ctx, row.Ref)
+		if err != nil || got.Title != update.want {
+			t.Fatalf("title after %q = %q, %v", update.title, got.Title, err)
+		}
+	}
+	for _, id := range []string{"u", "v"} {
+		candidate := row
+		candidate.NativeID, candidate.Title = id, "Real title"
+		if err := db.WriteBatch(ctx, candidate, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _, err := db.QuerySessions(ctx, store.SessionQuery{Query: "REAL", Machines: []string{"a"}, Limit: 1})
+	if err != nil || len(rows) != 1 || rows[0].NativeID != "t" {
+		t.Fatalf("first page = %+v, %v", rows, err)
+	}
+	rows, _, err = db.QuerySessions(ctx, store.SessionQuery{
+		Query: "real", Limit: 1, After: &store.SessionPosition{Ref: rows[0].Ref, Updated: rows[0].Updated},
+	})
+	if err != nil || len(rows) != 1 || rows[0].NativeID != "u" {
+		t.Fatalf("second page = %+v, %v", rows, err)
+	}
+}
+
 // Filtering in the database gives the same rows as store.Session.IsActive on what is read
 // back, for every status word that can be stored.
 func TestQuerySessions(t *testing.T) {

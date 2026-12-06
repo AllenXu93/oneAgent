@@ -48,6 +48,7 @@ type recapState struct {
 
 	sessions  []model.Session
 	next      int
+	earlier   []recapPageRead
 	cursor    time.Time
 	loading   bool
 	exhausted bool
@@ -85,6 +86,12 @@ type recapState struct {
 	jumpTime    time.Time
 	jumpTarget  time.Time
 	jumpPending bool
+}
+
+type recapPageRead struct {
+	session model.Session
+	before  int64
+	through time.Time
 }
 
 // recapEntry is one user message on the timeline: the prompt, the reply the
@@ -280,14 +287,21 @@ func (a *App) loadRecapPage() {
 	if st == nil || st.loading || st.exhausted {
 		return
 	}
-	if st.next >= len(st.sessions) {
+	if st.next >= len(st.sessions) && len(st.earlier) == 0 {
 		st.exhausted = true
 		return
 	}
-	end := min(st.next+recapPage, len(st.sessions))
-	batch := st.sessions[st.next:end]
-	st.next = end
-	st.cursor = batch[len(batch)-1].Updated
+	sort.SliceStable(st.earlier, func(i, j int) bool { return st.earlier[i].through.After(st.earlier[j].through) })
+	var batch []recapPageRead
+	for len(batch) < recapPage && (st.next < len(st.sessions) || len(st.earlier) != 0) {
+		if len(st.earlier) != 0 && (st.next == len(st.sessions) || !st.earlier[0].through.Before(st.sessions[st.next].Updated)) {
+			batch, st.earlier = append(batch, st.earlier[0]), st.earlier[1:]
+			continue
+		}
+		s := st.sessions[st.next]
+		batch = append(batch, recapPageRead{session: s, through: s.Updated})
+		st.next++
+	}
 	st.loading, st.err = true, ""
 	gen, modelFilter := st.gen, st.model
 	a.watching.Add(1)
@@ -297,26 +311,28 @@ func (a *App) loadRecapPage() {
 		defer cancel()
 		var mu sync.Mutex
 		var got []*recapEntry
+		var earlier []recapPageRead
 		failed := 0
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, recapWorkers)
-		for _, s := range batch {
+		for _, page := range batch {
 			wg.Add(1)
-			go func(s model.Session) {
+			go func() {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				entries, err := a.recapReadSession(ctx, s, modelFilter)
+				entries, previous, err := a.recapReadSession(ctx, page, modelFilter)
+				mu.Lock()
+				defer mu.Unlock()
 				if err != nil {
-					mu.Lock()
 					failed++
-					mu.Unlock()
 					return
 				}
-				mu.Lock()
 				got = append(got, entries...)
-				mu.Unlock()
-			}(s)
+				if previous.before != 0 {
+					earlier = append(earlier, previous)
+				}
+			}()
 		}
 		wg.Wait()
 		a.onMain(func() {
@@ -324,8 +340,19 @@ func (a *App) loadRecapPage() {
 				return
 			}
 			st.loading = false
+			st.earlier = append(st.earlier, earlier...)
+			st.cursor = time.Time{}
+			if st.next < len(st.sessions) {
+				st.cursor = st.sessions[st.next].Updated
+			}
+			for _, page := range st.earlier {
+				if page.through.After(st.cursor) {
+					st.cursor = page.through
+				}
+			}
+			st.exhausted = st.next == len(st.sessions) && len(st.earlier) == 0
 			if failed == len(batch) && len(got) == 0 {
-				st.err = "读取会话回顾失败"
+				st.err = "读取时间轴失败"
 				st.exhausted = true
 			}
 			a.recapAdd(got)
@@ -341,18 +368,34 @@ func (a *App) loadRecapPage() {
 // summary view is used when it exists; otherwise the transcript is folded
 // here, which is what a store without the summary view needs. modelFilter is
 // the model menu's choice at the time the page was asked for.
-func (a *App) recapReadSession(ctx context.Context, s model.Session, modelFilter string) ([]*recapEntry, error) {
+func (a *App) recapReadSession(ctx context.Context, page recapPageRead, modelFilter string) ([]*recapEntry, recapPageRead, error) {
+	s := page.session
 	var views []turnview.TurnView
+	var previous recapPageRead
 	loaded := false
 	if summary, ok := a.src.(summarySource); ok {
-		if window, err := summary.ReadSummary(ctx, s.Key, 0, summaryPage); err == nil {
+		if window, err := summary.ReadSummary(ctx, s.Key, page.before, summaryPage); err == nil {
 			views, loaded = window.Turns, true
+			if window.HasEarlier && window.Previous > 0 && (page.before == 0 || window.Previous < page.before) {
+				previous = recapPageRead{session: s, before: window.Previous, through: page.through}
+				for _, view := range views {
+					at := view.Started
+					if at.IsZero() {
+						at = view.Finished
+					}
+					if !at.IsZero() && (previous.through.IsZero() || at.Before(previous.through)) {
+						previous.through = at
+					}
+				}
+			}
+		} else if page.before != 0 {
+			return nil, previous, err
 		}
 	}
 	if !loaded {
 		events, err := a.src.Events(ctx, s.Key)
 		if err != nil {
-			return nil, err
+			return nil, previous, err
 		}
 		views = turnview.Summarize(turnview.Build(events, s.Model, s.Effort))
 	}
@@ -401,7 +444,7 @@ func (a *App) recapReadSession(ctx context.Context, s model.Session, modelFilter
 			thinking: v.Thinking,
 		})
 	}
-	return out, nil
+	return out, previous, nil
 }
 
 func recapEntryKey(session string, v turnview.TurnView) string {
@@ -450,7 +493,7 @@ func (a *App) recapContinue() {
 		return
 	}
 	if st.jumpPending {
-		if st.exhausted || (!st.cursor.IsZero() && !st.jumpTarget.Before(st.cursor)) {
+		if st.exhausted || (!st.cursor.IsZero() && st.jumpTarget.After(st.cursor)) {
 			st.jumpPending = false
 			if row := a.recapJumpRow(st.jumpTarget); row >= 0 {
 				st.list.FollowEnd = false
@@ -539,7 +582,7 @@ func (a *App) recapRetry() {
 		return
 	}
 	st.gen++
-	st.next, st.cursor = 0, time.Time{}
+	st.next, st.cursor, st.earlier = 0, time.Time{}, nil
 	st.entries, st.byKey = nil, map[string]*recapEntry{}
 	st.exhausted, st.err = false, ""
 	a.loadRecapPage()
@@ -586,16 +629,16 @@ func (a *App) recapLine(c *ui.Context, row recapRow) {
 func (a *App) recapHeader(c *ui.Context) {
 	t := c.Theme()
 	st := a.recap
-	ui.Column(c).FillWidth().Padding(6, 24, 10, 24).Gap(9).Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, recapMark).Size(18, 18).TextColor(t.TextMuted)
-			ui.Text(c, "会话回顾").FontSize(19).FontWeight(700).LetterSpacing(-0.2)
-			ui.Text(c, "按时间看你说过的每一句话").FontSize(11.5).TextColor(t.TextMuted)
+	paneHeader(c).Children(func() {
+		ui.Row(c).FillWidth().MinHeight(26).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, recapMark).Size(22, 22).TextColor(t.TextMuted)
+			paneTitle(c, "时间轴")
+			ui.Text(c, "按时间看你说过的每一句话").FontSize(10).TextColor(t.TextMuted).SingleLine().Shrink(1)
 			ui.Spacer(c)
 			switch {
 			case st.loading:
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Label("正在读取会话回顾")
+					ui.Spinner(c).Label("正在读取时间轴")
 					ui.Text(c, "正在向上读取…").FontSize(10.5).TextColor(t.TextMuted)
 				})
 			case st.exhausted && len(st.entries) > 0:
@@ -606,6 +649,8 @@ func (a *App) recapHeader(c *ui.Context) {
 					TextColor(t.TextMuted)
 			}
 		})
+	})
+	ui.Column(c).FillWidth().Padding(0, 12, 10, paneHeaderLeft).Gap(8).Children(func() {
 		a.recapFilters(c)
 		if st.customOpen {
 			a.recapCustomPanel(c)
@@ -896,7 +941,7 @@ func (a *App) recapApplyFilters() {
 		return
 	}
 	st.gen++
-	st.next, st.cursor = 0, time.Time{}
+	st.next, st.cursor, st.earlier = 0, time.Time{}, nil
 	st.entries, st.byKey = nil, map[string]*recapEntry{}
 	st.expanded, st.full = map[string]bool{}, map[string]*model.Turn{}
 	st.loadingTurn, st.turnErr = map[string]bool{}, map[string]string{}
@@ -929,10 +974,10 @@ func (a *App) recapEmpty(c *ui.Context) {
 	ui.Column(c).Fill().Center().Gap(10).Padding(36).Children(func() {
 		switch {
 		case st.loading:
-			ui.Spinner(c).Label("正在读取会话回顾")
-			ui.Text(c, "正在读取会话回顾…").FontSize(12).TextColor(t.TextMuted)
+			ui.Spinner(c).Label("正在读取时间轴")
+			ui.Text(c, "正在读取时间轴…").FontSize(12).TextColor(t.TextMuted)
 		case st.err != "":
-			ui.Text(c, "打不开会话回顾").FontSize(16).Bold().TextColor(t.Danger)
+			ui.Text(c, "打不开时间轴").FontSize(16).Bold().TextColor(t.Danger)
 			ui.Text(c, st.err).FontSize(12).TextColor(t.TextMuted).TextAlign(ui.Center)
 			if ui.PrimaryButton(c, "重试").Clicked() {
 				a.recapRetry()

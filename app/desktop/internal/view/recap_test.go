@@ -1,6 +1,7 @@
 package view
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -8,9 +9,54 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 )
+
+type recapPagedSource struct {
+	*fakeSource
+	latest, older source.SummaryWindow
+}
+
+func (s *recapPagedSource) ReadSummary(_ context.Context, _ string, before int64, _ int) (source.SummaryWindow, error) {
+	if before == 0 {
+		return s.latest, nil
+	}
+	if before == s.latest.Previous {
+		return s.older, nil
+	}
+	return source.SummaryWindow{}, fmt.Errorf("unexpected cursor %d", before)
+}
+
+func (s *recapPagedSource) ReadTurn(context.Context, string, string) (*turnview.Turn, error) {
+	return nil, fmt.Errorf("unexpected full turn read")
+}
+
+func TestRecapJumpReadsEarlierSummariesInTheSameSession(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.Local)
+	old := now.Add(-48 * time.Hour)
+	fs := &recapPagedSource{
+		fakeSource: &fakeSource{rows: []model.Session{{Key: "m:long", CWD: "/repo/long", Updated: now}}},
+		latest:     source.SummaryWindow{HasEarlier: true, Previous: 42},
+		older:      source.SummaryWindow{Turns: []turnview.TurnView{{ID: "older", User: "older question", Started: old}}},
+	}
+	for i := range recapPage {
+		fs.latest.Turns = append(fs.latest.Turns, turnview.TurnView{ID: fmt.Sprint(i), User: "recent question", Started: now.Add(-time.Duration(i) * time.Minute)})
+	}
+	app := New(fs)
+	app.openRecap()
+	app.watching.Wait()
+	if got := len(app.recap.entries); got != recapPage || app.recap.exhausted {
+		t.Fatalf("first page: %d rows, exhausted=%v", got, app.recap.exhausted)
+	}
+	app.recapJump(old, old)
+	app.watching.Wait()
+	if got := len(app.recap.entries); got != recapPage+1 || app.recap.jumpPending || app.recap.entries[0].turnID != "older" {
+		t.Fatalf("jump: %d rows, pending=%v, first=%+v", got, app.recap.jumpPending, app.recap.entries[0])
+	}
+}
 
 // TestRecapReadsTurnsInTimeOrder: the review is every user message the
 // stores hold, oldest at the top so the newest sits at the end the page opens
@@ -64,13 +110,20 @@ func TestRecapReadsTurnsInTimeOrder(t *testing.T) {
 func TestRecapPageOpensFromSidebar(t *testing.T) {
 	fs := newFakeSource(t)
 	app := New(fs)
+	app.detail.Session.Title = "对齐测试会话"
+	app.detail.Session.CWD, app.detail.Session.Workspace = "", ""
 	tt := ui.NewTester(app.View, 1200, 900)
+	tt.SetTitleBar(ui.TitleBar{Height: 30, Left: 76})
 	tt.Frame()
 
-	if !tt.HasText("会话回顾") {
+	session, ok := tt.AccessByRole(ui.RoleHeading, "对齐测试会话")
+	if !ok {
+		t.Fatal("session title is missing")
+	}
+	if !tt.HasText("时间轴") {
 		t.Fatalf("sidebar has no review row: %v", tt.Texts())
 	}
-	if err := tt.Click("会话回顾"); err != nil {
+	if err := tt.Click("时间轴"); err != nil {
 		t.Fatalf("click review: %v", err)
 	}
 	app.watching.Wait()
@@ -78,6 +131,11 @@ func TestRecapPageOpensFromSidebar(t *testing.T) {
 
 	if app.recap == nil {
 		t.Fatal("review did not open")
+	}
+	timeline, ok := tt.AccessByRole(ui.RoleHeading, "时间轴")
+	if !ok || timeline.Bounds.X != session.Bounds.X || timeline.Bounds.Y != session.Bounds.Y ||
+		timeline.Bounds.H != session.Bounds.H {
+		t.Fatalf("timeline title %+v does not align with session title %+v", timeline.Bounds, session.Bounds)
 	}
 	if !tt.HasText("按时间看你说过的每一句话") || !tt.HasText("修复长上下文计价") {
 		t.Fatalf("review is not drawn: %v", tt.Texts())

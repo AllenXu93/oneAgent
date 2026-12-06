@@ -6,6 +6,7 @@ import {
   agentLabel,
   directoryRows,
   matchesSession,
+  recentRows,
   sessionKey,
   toggle,
   withAncestors,
@@ -23,6 +24,18 @@ function session(id, extra = {}) {
 function expandedFamilies(sessions) {
   return Object.fromEntries(sessions.map((s) => [`session:${sessionKey(s)}`, true]))
 }
+
+test('activity follows the last update across statuses and folds history older than a month', () => {
+  const now = Date.parse('2026-11-19T12:00:00Z')
+  const rows = recentRows([
+    session('completed'),
+    session('asking', { status: 'incomplete', incomplete_reason: 'input_required', updated_at: '2026-10-01T10:00:00Z' }),
+    session('active', { status: 'in_progress', project_id: 'deep-project', title: '/repo', updated_at: '2026-11-19T09:00:00Z' }),
+  ], {}, now)
+  assert.deepEqual(rows.map(row => row.session?.native_id ?? row.name), [
+    '今天', 'completed', 'active', '更早的会话 · 1',
+  ])
+})
 
 function sessionRows(rows) {
   return rows.filter((row) => row.session)
@@ -121,7 +134,7 @@ test('native project identity overrides workspace aliases and keeps directory co
     assert.ok(!rows.some((row) => row.kind === 'dir' && row.path === root.cwd))
     assert.equal(sessionRows(rows)[0].session, root)
   }
-  assert.ok(workspaceRows(groups, [root], {}).some((row) => row.project))
+  assert.ok(workspaceRows(groups, [root], {}).some((row) => row.workspace && row.name === '服务端工作空间'))
 })
 
 test('same-name projects retain separate identities and necessary shared path containers', () => {
@@ -178,17 +191,17 @@ test('search, unread and active selections retain and temporarily reveal ancesto
   assert.deepEqual(withAncestors([target], [target]).map((s) => s.native_id), ['target'])
 })
 
-test('workspace and follow views preserve registered groups, empty groups and family context', () => {
+test('workspace view hides empty groups and preserves family context', () => {
   const groups = [{ id: 'known', name: '工作空间', members: [{ key: 'local' }] },
     { id: 'empty', name: '空工作空间', members: [] }]
   const parent = session('parent', { workspace_id: 'local', workspace: '旧名' })
   const child = session('child', { parent_thread_id: 'parent', workspace_id: 'different' })
   const rows = workspaceRows(groups, [child, parent, session('ordinary')], {})
   assert.equal(rows.find((row) => row.key === 'ws:known').name, '工作空间')
-  assert.equal(rows.find((row) => row.key === 'ws:empty').count, 0)
+  assert.ok(!rows.some((row) => row.key === 'ws:empty'))
   assert.deepEqual(sessionRows(rows).map((row) => row.session.native_id), ['parent', 'ordinary'])
   assert.equal(rows.find((row) => row.key === 'ws:known').count, 2)
-  assert.equal(rows.find((row) => row.key === 'ws:__none').name, '未归类')
+  assert.equal(rows.find((row) => row.key === 'ws:__none').name, '未归组')
   assert.equal(rows.find((row) => row.key === 'ws:__none').count, 1)
   assert.equal(activityRows([parent, child], groups, {}).find((row) => row.key === 'ws:known').count, 2)
   const orphan = session('orphan', { parent_thread_id: 'not-loaded' })

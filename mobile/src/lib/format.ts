@@ -60,9 +60,10 @@ function pad(value: number): string {
 
 // The activity window is the desktop's filter. "1 个月" goes by the calendar,
 // so it means the same date last month rather than thirty days.
-export type Window = '1h' | '3h' | '1d' | '1w' | '1m'
+export type Window = 'all' | '1h' | '3h' | '1d' | '1w' | '1m'
 
 export const windows: { value: Window; label: string }[] = [
+  { value: 'all', label: '不限时间' },
   { value: '1h', label: '1 小时' },
   { value: '3h', label: '3 小时' },
   { value: '1d', label: '1 天' },
@@ -71,12 +72,14 @@ export const windows: { value: Window; label: string }[] = [
 ]
 
 export function windowLabel(value: Window): string {
-  return windows.find((item) => item.value === value)?.label ?? '1 天'
+  return windows.find((item) => item.value === value)?.label ?? '不限时间'
 }
 
 export function windowCutoff(value: Window, now: number): number {
   const at = new Date(now)
   switch (value) {
+    case 'all':
+      return 0
     case '1h':
       return now - 3_600_000
     case '3h':
@@ -196,6 +199,20 @@ export function statusTone(session: StatusLike): Tone {
 export function isLive(session: { status: string; incomplete_reason?: string }): boolean {
   if (session.status === 'in_progress' || session.status === 'held') return true
   return session.status === 'incomplete' && session.incomplete_reason === 'input_required'
+}
+
+export const listStatuses = ['运行中', '待处理', '已结束'] as const
+export type ListStatus = typeof listStatuses[number]
+
+/** The list filters use the same status groups as the desktop. */
+export function listStatus(session: StatusLike, now: number): ListStatus | undefined {
+  const { status, incomplete_reason: reason, updated_at } = session
+  if (['running', 'in_progress', 'working', 'starting', 'active'].includes(status)) return '运行中'
+  const age = now - Date.parse((updated_at ?? '').replace(/(\.\d{3})\d+/, '$1'))
+  if (['completed', 'done', 'idle', 'cancelled', 'stopped', 'archived'].includes(status) ||
+      (status === 'incomplete' && reason !== 'input_required' && age > abandonedAfter)) return '已结束'
+  if (status && (reason === 'input_required' || age <= 2 * abandonedAfter)) return '待处理'
+  return undefined
 }
 
 // Tool events of the default view carry ok / failed / pending in Text.

@@ -36,7 +36,8 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			managed_id = EXCLUDED.managed_id,
 			status = EXCLUDED.status,
 			owner = EXCLUDED.owner,
-			title = CASE WHEN sessions.title = '' THEN EXCLUDED.title ELSE sessions.title END,
+			title = CASE WHEN EXCLUDED.title <> '' AND (sessions.title = '' OR sessions.title = sessions.cwd)
+				THEN EXCLUDED.title ELSE sessions.title END,
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
 		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Parent), clean(row.Title), row.Started, row.Updated, row.State,

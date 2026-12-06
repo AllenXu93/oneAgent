@@ -2,11 +2,11 @@ import type { Session, WorkspaceGroup } from './api'
 
 // Build native session families before grouping them. A child follows its
 // parent even when its execution directory, project or workspace differs.
-export type MyMode = 'follow' | 'directory' | 'workspace'
+export type MyMode = 'recent' | 'workspace'
 
 export interface ListRow {
   key: string
-  kind: 'dir' | 'session' | 'more'
+  kind: 'dir' | 'session' | 'more' | 'section'
   branch?: string
   depth: number
   name: string
@@ -33,16 +33,20 @@ interface TreeNode {
 
 export interface WorkspaceIndex {
   byKey: Map<string, WorkspaceGroup>
+  byMachine: Map<string, WorkspaceGroup>
 }
 
 export function workspaceIndex(groups: WorkspaceGroup[]): WorkspaceIndex {
   const byKey = new Map<string, WorkspaceGroup>()
+  const byMachine = new Map<string, WorkspaceGroup>()
   for (const group of groups) {
     for (const member of group.members ?? []) {
-      if (member.key) byKey.set(member.key, group)
+      if (!member.key) continue
+      if (member.machine) byMachine.set(JSON.stringify([member.machine, member.key]), group)
+      else byKey.set(member.key, group)
     }
   }
-  return { byKey }
+  return { byKey, byMachine }
 }
 
 function cleanDir(value?: string): string {
@@ -155,8 +159,11 @@ export function agentLabel(session: Session): string {
   return session.title?.trim() || leaf(session.cwd) || `${session.engine} · ${session.native_id.slice(0, 8)}`
 }
 
+function stamp(node: TreeNode): number {
+  return Date.parse((node.session?.updated_at ?? '').replace(/(\.\d{3})\d+/, '$1')) || 0
+}
+
 function byUpdated(a: TreeNode, b: TreeNode): number {
-  const stamp = (node: TreeNode) => Date.parse(node.session?.updated_at ?? '') || 0
   return stamp(b) - stamp(a)
 }
 
@@ -175,6 +182,37 @@ function sessionForest(sessions: Session[]): TreeNode[] {
   }
   for (const node of nodes.values()) node.children.sort(byUpdated)
   return roots.sort(byUpdated)
+}
+
+/** Activity is ordered by last update, with the same date groups as the desktop. */
+export function recentRows(sessions: Session[], expanded: Record<string, boolean>, now: number, reveal?: ReadonlySet<string>, searching = false, showOlder = false): ListRow[] {
+  const roots = sessionForest(sessions)
+  if (searching) {
+    return flatten(roots, expanded, 0, reveal)
+  }
+  const midnight = new Date(now)
+  midnight.setHours(0, 0, 0, 0)
+  const today = midnight.getTime()
+  midnight.setDate(midnight.getDate() - 1)
+  const yesterday = midnight.getTime()
+  const buckets: [string, TreeNode[]][] = [
+    ['今天', []], ['昨天', []], ['过去 7 天', []], ['过去 30 天', []], ['更早的会话', []],
+  ]
+  for (const root of roots) {
+    const updated = stamp(root)
+    const age = now - updated
+    const bucket = updated >= today ? 0 : updated >= yesterday ? 1 : age <= 7 * 86_400_000 ? 2 : age <= 30 * 86_400_000 ? 3 : 4
+    buckets[bucket][1].push(root)
+  }
+  return buckets.flatMap(([name, nodes], index): ListRow[] => {
+    if (!nodes.length) return []
+    if (index === 4 && !showOlder && !reveal?.size) {
+      return [{ key: 'more:older', kind: 'more', branch: 'timeline:older', depth: 0,
+        name: `更早的会话 · ${nodes.length}`, count: nodes.length, expanded: false, forcedOpen: false }]
+    }
+    return [{ key: `section:${name}`, kind: 'section', depth: 0, name, count: nodes.length,
+      expanded: true, forcedOpen: false }, ...flatten(nodes, expanded, 0, reveal)]
+  })
 }
 
 /** Directories/workspaces open initially; child-agent disclosure does not. */
@@ -368,10 +406,16 @@ export function directoryRows(sessions: Session[], expanded: Record<string, bool
 }
 
 function workspaceOf(session: Session, index: WorkspaceIndex): { key: string; name: string } | undefined {
+  if (session.workspace_override === 'none') return undefined
   const id = session.workspace_id?.trim()
-  if (!id) return undefined
-  const group = index.byKey.get(id)
-  return { key: group?.id ?? id, name: group?.name || session.workspace?.trim() || id }
+  const name = session.workspace?.trim()
+  if (!id) return name ? { key: `name:${name}`, name } : undefined
+  const group = index.byMachine.get(JSON.stringify([session.machine, id])) ?? index.byKey.get(id)
+  return { key: group?.id ?? id, name: group?.name || name || id }
+}
+
+export function sessionWorkspaceName(session: Session, index: WorkspaceIndex): string {
+  return workspaceOf(session, index)?.name ?? ''
 }
 
 function workspaceNode(id: string, name: string, children: TreeNode[] = []): TreeNode {
@@ -395,28 +439,45 @@ export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expa
   return flatten([...workspaces.values()].sort(byName).concat(directoryTree(directories, projects)), expanded, 0, reveal, showAll)
 }
 
-/** Registered empty workspaces remain visible; unknown old gateways fall back. */
+/** The workspace view hides groups with no matching sessions. */
 export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
   const resolved = resolveWorkspaces(sessions, groups)
-  const { projects, unassigned } = nativeProjects(sessionForest(resolved))
+  const roots = sessionForest(resolved)
   const entries = new Map(groups.map((group) => [group.id, workspaceNode(group.id, group.name || group.id)]))
-  for (const node of unassigned) {
-    const s = node.session!
-    const id = s.workspace_id?.trim() || undefined
-    const name = s.workspace?.trim()
-    const group = id ? index.byKey.get(id) : undefined
-    // A session outside every registered workspace stays visible under
-    // 未归类 instead of disappearing from this view: the same sessions the
-    // follow view shows must be reachable here too.
-    const key = group?.id ?? id ?? (name ? `name:${name}` : '__none')
-    if (!entries.has(key)) entries.set(key, workspaceNode(key, group?.name || name || id || '未归类'))
+  const unassigned: TreeNode[] = []
+  for (const node of roots) {
+    const workspace = workspaceOf(node.session!, index)
+    if (!workspace) {
+      unassigned.push(node)
+      continue
+    }
+    const { key, name } = workspace
+    if (!entries.has(key)) entries.set(key, workspaceNode(key, name))
     entries.get(key)!.children.push(node)
   }
-  const branches = [...entries.values()].sort((a, b) => {
-    if (a.key === 'ws:__none') return 1
-    if (b.key === 'ws:__none') return -1
-    return byName(a, b)
-  })
-  return flatten([...projects, ...branches], expanded, 0, reveal, showAll)
+  const branches = [...entries.values()].filter(node => node.children.length > 0).sort(byName)
+  for (const branch of branches) {
+    const paths = (groups.find(group => branch.key === `ws:${group.id}`)?.members ?? [])
+      .flatMap(member => (member.paths?.length ? member.paths : [member.path]).map(path => [member.machine, cleanDir(path)]))
+    if (!paths.length) continue
+    const direct: TreeNode[] = []
+    const nested: TreeNode[] = []
+    for (const node of branch.children) {
+      const session = node.session!
+      const atRoot = paths.some(([machine, path]) => (!machine || session.machine === machine) && path === cleanDir(session.cwd))
+      if (atRoot || !session.cwd) direct.push(node)
+      else nested.push(node)
+    }
+    branch.children = [...direct, ...directoryTree(nested, []).map(dir => scopeDirectory(dir, branch.key))]
+  }
+  if (unassigned.length) {
+    const { projects, unassigned: directories } = nativeProjects(unassigned)
+    branches.push(workspaceNode('__none', '未归组', directoryTree(directories, projects)))
+  }
+  return flatten(branches, expanded, 0, reveal, showAll)
+}
+
+function scopeDirectory(node: TreeNode, scope: string): TreeNode {
+  return node.session ? node : { ...node, key: `${scope}:${node.key}`, children: node.children.map(child => scopeDirectory(child, scope)) }
 }
