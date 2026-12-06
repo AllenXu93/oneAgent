@@ -184,6 +184,9 @@ type App struct {
 	// into the composer when another writer refuses to let them start; a turn
 	// another client started is left alone.
 	sentTurns map[string]bool
+	// copied remembers what a copy control just put on the clipboard, so the
+	// control can flash its check; entries age out after copiedFlash.
+	copied map[string]time.Time
 	// unsentTurns holds the turns whose message went back to the composer. They
 	// stay in the transcript for other clients but are left out of the
 	// conversation here.

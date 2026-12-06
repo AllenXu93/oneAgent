@@ -116,14 +116,11 @@ func (a *App) headerIcons(c *ui.Context, show bool) {
 				}
 			}
 			if sessionID != "" {
-				a.headerIcon(c, copyMark, "复制会话 ID: "+sessionID, false, func() {
-					copyText(sessionID)
-				})
+				a.copyIcon(c, sessionID, "复制会话 ID: "+sessionID)
 			}
 			a.headerIcon(c, sidebarMark, "展开或收起文件栏", a.filePane != nil && !a.filePane.listCollapsed,
 				a.toggleFileList)
-			a.headerIcon(c, terminalMark, "打开或关闭会话下方的终端", a.terminals[a.selected] != nil,
-				a.toggleTerminal)
+			a.terminalIcon(c)
 		default:
 			n := 4 // detail, bookmark, files, terminal
 			if sessionID != "" {
@@ -154,6 +151,15 @@ func (a *App) headerIcons(c *ui.Context, show bool) {
 // small muted mark on a faint chip, the accent fill only while its pane is
 // open.
 func (a *App) headerIcon(c *ui.Context, mark *ui.SVG, tip string, active bool, onClick func()) {
+	if a.headerGlyph(c, mark, tip, c.Theme().TextMuted, active).Clicked() {
+		onClick()
+	}
+}
+
+// headerGlyph is headerIcon with the mark's color chosen by the caller, for
+// the copy control's green check. It returns the element so a caller that
+// opens a panel instead of running an action can hand it to pickOpenOn.
+func (a *App) headerGlyph(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, active bool) ui.Element {
 	t := c.Theme()
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip).Label(tip)
@@ -163,11 +169,50 @@ func (a *App) headerIcon(c *ui.Context, mark *ui.SVG, tip string, active bool, o
 		btn.Background(t.SurfaceHover)
 	}
 	btn.Children(func() {
-		ui.Icon(c, mark).Size(13, 13).TextColor(t.TextMuted)
+		ui.Icon(c, mark).Size(13, 13).TextColor(color)
 	})
-	if btn.Clicked() {
-		onClick()
+	return btn
+}
+
+// copyIcon is the header's copy control: after the click the copy mark flips
+// to a green check for a moment, so the copy visibly landed.
+func (a *App) copyIcon(c *ui.Context, text, tip string) {
+	mark, color := copyMark, c.Theme().TextMuted
+	if a.isCopied(text) {
+		mark, color = checkMark, c.Theme().Success
 	}
+	if a.headerGlyph(c, mark, tip, color, false).Clicked() {
+		copyText(text)
+		a.flashCopied(text)
+	}
+}
+
+// terminalIcon opens the pane's terminal. A session can have two: a shell in
+// its working directory, and its own CLI attached to the conversation. A
+// local session picks between them; a remote one only has the attach, since
+// there is no remote shell command. An open pane closes on click.
+func (a *App) terminalIcon(c *ui.Context) {
+	if a.terminals[a.selected] != nil {
+		a.headerIcon(c, terminalMark, "关闭终端", true, func() {
+			a.closeTerminal(a.selected)
+		})
+		return
+	}
+	if a.detail.Session.Remote {
+		a.headerIcon(c, terminalMark, "在终端里接管当前会话", false, func() {
+			a.openTerminal("attach")
+		})
+		return
+	}
+	btn := a.headerGlyph(c, terminalMark, "打开会话下方的终端", c.Theme().TextMuted, false)
+	a.pickOpenOn(c, btn, "terminal-kind", pickSpec{min: 180, max: 260, sections: []pickSection{{
+		options: []pickOption{
+			{label: "目录终端", value: "shell", note: "在会话目录打开 shell"},
+			{label: "接管 CLI", value: "attach", note: "用会话自己的 CLI 继续对话"},
+		}},
+	}}, func(kind string) {
+		a.openTerminal(kind)
+	})
 }
 
 // headerDetails is what ⓘ unfolds: the model and its rate card, the token
@@ -214,8 +259,13 @@ func (a *App) headerDirectory(c *ui.Context, s model.Session) {
 			return
 		}
 		ui.Text(c, dir).FontSize(11.5).TextColor(t.TextMuted).SingleLine().MinWidth(0)
-		if ui.Button(c, "复制路径").FontSize(10.5).Padding(2, 7).Clicked() {
+		label := "复制路径"
+		if a.isCopied(dir) {
+			label = "✓ 已复制"
+		}
+		if ui.Button(c, label).FontSize(10.5).Padding(2, 7).Clicked() {
 			copyText(dir)
+			a.flashCopied(dir)
 		}
 		if !s.Remote {
 			if ui.Button(c, "在 Finder 中显示").FontSize(10.5).Padding(2, 7).Clicked() {

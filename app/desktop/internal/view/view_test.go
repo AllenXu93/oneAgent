@@ -40,6 +40,7 @@ type fakeSource struct {
 	quotaReady     <-chan struct{}
 	followed       []string
 	attachKey      string
+	attachCmd      source.AttachCommand
 	theme          string
 	groups         []source.WorkspaceGroup
 	workspaces     []source.Workspace
@@ -244,7 +245,7 @@ func (f *fakeSource) Attach(_ context.Context, key string) error {
 }
 
 func (f *fakeSource) AttachCommand(context.Context, string) (source.AttachCommand, error) {
-	return source.AttachCommand{}, nil
+	return f.attachCmd, nil
 }
 
 func (f *fakeSource) RemoveQueued(context.Context, string, string) error { return nil }
