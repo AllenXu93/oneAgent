@@ -638,3 +638,56 @@ func TestCodexClientMessageIDsKeepIdenticalSendsSeparateAcrossOrder(t *testing.T
 		t.Fatalf("expected two independent messages matched by ID, got %+v", got)
 	}
 }
+
+func TestConversationOpensOldClaudeTurnByCanonicalAndLegacyKeys(t *testing.T) {
+	f, db := newTestFleet(t, nil)
+	ctx := t.Context()
+	key := local.Key{Engine: "claude", NativeID: "historic"}
+	id := "claude:historic"
+	f.routes[id] = fleetRoute{kind: fleetLocal, engine: key.Engine, native: key.NativeID}
+	at := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	events := []store.Event{
+		{Offset: 10, Event: engine.Event{Type: engine.TypeUser, Text: "old question", Time: at}},
+		{Offset: 20, Event: engine.Event{Type: engine.TypeAssistant, Text: "old answer", Time: at.Add(time.Second)}},
+		{Offset: 30, Event: engine.Event{Type: engine.TypeUser, Text: "new question", Time: at.Add(time.Hour)}},
+		{Offset: 40, Event: engine.Event{Type: engine.TypeAssistant, Text: "new answer", Time: at.Add(time.Hour + time.Second)}},
+	}
+	if err := db.Commit(ctx, key, local.Step{Complete: true, Events: events, Meta: engine.SessionMeta{CWD: "/repo"}}); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := f.ReadWindow(ctx, id, 2, false)
+	if err != nil || len(latest.Events) != 2 || latest.Previous == 0 {
+		t.Fatalf("latest page: %+v %v", latest, err)
+	}
+	older, err := f.ReadEarlier(ctx, id, latest.Previous, 2)
+	if err != nil || len(older.Events) != 2 {
+		t.Fatalf("older page: %+v %v", older, err)
+	}
+	canonical := "id:" + older.Events[0].TurnID
+	// A summary boundary through the old round keeps the complete prompt and reply.
+	for _, cursor := range []int64{latest.Previous, 0} {
+		tail := 1
+		if cursor == 0 {
+			tail = 3
+		}
+		page, err := f.conversations.Read(ctx, ConversationRead{ID: id, View: session.ViewSummary, Tail: tail, Before: cursor})
+		if err != nil || len(page.Turns) == 0 || page.Turns[0].Key != canonical ||
+			page.Turns[0].User != "old question" || page.Turns[0].Reply != "old answer" || !page.Turns[0].Started.Equal(at) {
+			t.Fatalf("clipped summary %d: %+v %v", cursor, page.Turns, err)
+		}
+	}
+	for _, lookup := range []string{
+		canonical,
+		"id:history_" + older.Events[0].MessageID,
+		"id:history_" + older.Events[1].MessageID,
+	} {
+		page, err := f.conversations.Read(ctx, ConversationRead{ID: id, View: session.ViewTurn, Tail: 1, TurnKey: lookup})
+		if err != nil || page.Turn == nil || page.Turn.Key != canonical || page.Turn.Order != 1 ||
+			len(page.Turn.Blocks) != 2 || page.Turn.Blocks[0].Text != "old question" || page.Turn.Blocks[1].Text != "old answer" {
+			t.Fatalf("lookup %q: turn=%+v error=%v", lookup, page.Turn, err)
+		}
+	}
+	if newTurn := latest.Events[1]; newTurn.TurnOrder != 2 || newTurn.Position != 4 || newTurn.TurnID == older.Events[0].TurnID {
+		t.Fatalf("tail has a page-local ordinal: %+v", newTurn)
+	}
+}

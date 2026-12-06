@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +32,12 @@ func (s *Conversations) cachedWindow(ctx context.Context, p ConversationRead) (s
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	return s.readPage(ctx, c, store.Transcript{Session: c.ID}, p, "", false)
+	page, err := s.readPage(ctx, c, store.Transcript{Session: c.ID}, p, "", false)
+	if err == nil && len(page.Events) > 0 && page.Events[0].Position == 0 {
+		// Existing caches were published before durable transcript order.
+		return s.Read(ctx, p)
+	}
+	return page, err
 }
 
 // Conversations is the local transcript service shared by the daemon socket and
@@ -227,12 +231,14 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	if view != session.ViewSummary && view != session.ViewTurn {
 		return t, nil
 	}
-	// Canonicalize the window before folding it, exactly as a reader holding
-	// the pages does, so a summary's key names the same row the details use.
-	// Usage rows that do not name a model use the session's, matching what the
-	// desktop passes when it folds the same events locally.
+	// The journal has already assigned each turn's identity and order.
 	model, effort := s.modelEffort(ctx, c)
-	turns := turnview.Build(engine.CanonicalizeWindow(t.Events), model, effort)
+	turns := turnview.Build(t.Events, model, effort)
+	if view == session.ViewSummary {
+		if err := s.completeSummaryEdges(ctx, c.ID, p.Before, t, turns, model, effort); err != nil {
+			return t, err
+		}
+	}
 	engineName := c.Ref.Engine
 	if engineName == "" && len(c.Managed) > 0 {
 		engineName = c.Managed[len(c.Managed)-1].Engine
@@ -243,7 +249,7 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 		t.Turns = turnview.Summarize(turns)
 	case session.ViewTurn:
 		turn := turnview.Find(turns, p.TurnKey)
-		if turn == nil {
+		if turn == nil || t.HasEarlier {
 			// The window is bounded. A turn from an older summary page or a
 			// notification can be outside it; read that turn alone instead of
 			// loading the whole transcript.
@@ -257,6 +263,43 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	// The summary carries the folded turns; the events were only their source.
 	t.Events, t.Pending = nil, nil
 	return t, nil
+}
+
+// completeSummaryEdges makes a turn that straddles an event page contribute
+// the same prompt, reply and cost on either side of the cursor.
+func (s *Conversations) completeSummaryEdges(ctx context.Context, id string, before int64, page store.Transcript, turns []*turnview.Turn, model, effort string) error {
+	if len(turns) == 0 {
+		return nil
+	}
+	clipped := map[string]bool{}
+	if page.HasEarlier && page.Previous > ConversationCursorBase {
+		prior, err := s.db.ConversationWindowBefore(ctx, id, page.Previous-ConversationCursorBase, 1)
+		if err != nil {
+			return err
+		}
+		if len(prior) > 0 && prior[0].Event.TurnID == page.Events[0].TurnID {
+			clipped[prior[0].Event.TurnID] = true
+		}
+	}
+	if before > ConversationCursorBase {
+		next, err := s.db.ConversationTurnIDAt(ctx, id, before-ConversationCursorBase)
+		if err != nil {
+			return err
+		}
+		if next == page.Events[len(page.Events)-1].TurnID {
+			clipped[next] = true
+		}
+	}
+	for i, turn := range turns {
+		if clipped[turn.ID] {
+			full, err := s.storedTurn(ctx, id, turn.Key, model, effort)
+			if err != nil {
+				return err
+			}
+			turns[i] = full
+		}
+	}
+	return nil
 }
 
 // modelEffort returns the fallbacks a fold uses for usage rows that do not
@@ -318,6 +361,13 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 	}
 	var items []local.CursorEvent
 	var err error
+	var head int64
+	if p.Before == 0 && after == 0 && tail > 0 {
+		head, err = s.db.ConversationHead(ctx, c.ID)
+		if err != nil {
+			return t, err
+		}
+	}
 	if p.Before > 0 {
 		if p.Before <= ConversationCursorBase || p.Tail <= 0 || !p.Raw || after != 0 {
 			return t, store.ErrHistoryCursor
@@ -336,13 +386,13 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 	}
 	t.Next = max(after, ConversationCursorBase)
 	for _, item := range items {
-		t.Next = item.Cursor + ConversationCursorBase
+		t.Next = max(t.Next, item.Cursor+ConversationCursorBase)
 		if turn == "" || item.Event.TurnID == turn {
 			t.Events = append(t.Events, item.Event)
 		}
 	}
-	if p.After == 0 {
-		slices.SortStableFunc(t.Events, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
+	if p.After == 0 && p.Before == 0 && tail > 0 {
+		t.Next = max(t.Next, head+ConversationCursorBase)
 	}
 	if latest {
 		for i := len(t.Events) - 1; i >= 0; i-- {
@@ -448,7 +498,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			// A journal that says nothing yet is not a view: leave the read to the
 			// loop, which reconciles first and then applies latest-turn. Taking the
 			// empty page would move the cursor past zero and lose that cut.
-			if t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, p.LatestTurn); err == nil && revisionErr == nil && len(t.Events) > 0 {
+			if t, err = s.readPage(ctx, c, t, p.ConversationRead, p.TurnID, p.LatestTurn); err == nil && revisionErr == nil && len(t.Events) > 0 && t.Events[0].Position > 0 {
 				if err = send(ConversationUpdate{Transcript: t}); err != nil {
 					return err
 				}

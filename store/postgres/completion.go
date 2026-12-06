@@ -151,11 +151,26 @@ func (s *Store) LinkCompletionEvents(ctx context.Context, b store.CompletionLink
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `WITH changed AS (UPDATE events e SET turn_id=l.turn_id,turn=l.turn
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Writers and index rebuilds share the session row lock.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM sessions WHERE machine=$1 AND engine=$2 AND native_id=$3 FOR UPDATE`,
+		b.Ref.Machine, b.Ref.Engine, b.Ref.NativeID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `WITH changed AS (UPDATE events e SET turn_id=l.turn_id,turn=l.turn
 		FROM jsonb_to_recordset($4::jsonb) AS l("offset" bigint,"index" int,turn_id text,turn int)
 		WHERE e.machine=$1 AND e.engine=$2 AND e.native_id=$3 AND e.file_offset=l."offset" AND e.idx=l."index"
 		AND (e.turn_id,e.turn) IS DISTINCT FROM (l.turn_id,l.turn)
-		AND EXISTS (SELECT 1 FROM turn_completions c WHERE c.session=$5 AND c.turn_id=l.turn_id) RETURNING 1)
+		AND EXISTS (SELECT 1 FROM turn_completions c WHERE c.session=$5 AND c.turn_id=l.turn_id) RETURNING 1),
+	invalidated AS (UPDATE sessions SET transcript_indexed=false
+		WHERE machine=$1 AND engine=$2 AND native_id=$3 AND EXISTS(SELECT 1 FROM changed))
 	SELECT `+streamNotification("'revision'", "$5::text")+` WHERE EXISTS(SELECT 1 FROM changed)`, b.Ref.Machine, b.Ref.Engine, b.Ref.NativeID, raw, b.Ref.String())
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

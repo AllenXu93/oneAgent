@@ -1,15 +1,20 @@
 package present
 
 import (
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // Summaries folds the rows of the summary view into a detail. A turn the
 // detail already holds — the live tail, or one the reader opened — is kept in
 // full; every other row becomes a folded SummaryTurn that loads its blocks
-// when opened. Rows stay in transcript order, and a turn the rows do not name
-// is appended after them.
+// when opened. A window can overlap the summaries while also holding new
+// turns, so merge them by turn start time.
 func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*model.Turn) {
 	if d == nil {
 		return
@@ -39,6 +44,7 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 	seen := make(map[string]bool, len(rows))
 	seenIDs := make(map[string]bool, len(rows))
 	turns := make([]*model.Turn, 0, len(rows)+len(d.Turns))
+	starts := make(map[*model.Turn]time.Time, len(rows))
 	for _, row := range rows {
 		if row.Key == "" || seen[row.Key] {
 			continue
@@ -52,21 +58,33 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 		if row.ID != "" {
 			seenIDs[row.ID] = true
 		}
-		if t, ok := full[row.Key]; ok {
-			turns = append(turns, t)
-			continue
+		t := full[row.Key]
+		if t == nil && row.ID != "" {
+			t = byID[row.ID]
 		}
-		// The rows and the live tail can name the same turn differently when
-		// only one of them has the turn id. The id still identifies it.
-		if row.ID != "" {
-			if t, ok := byID[row.ID]; ok {
-				turns = append(turns, t)
-				continue
+		if t == nil {
+			t = turnview.SummaryTurn(row)
+		} else if row.User != "" && !slices.ContainsFunc(t.Blocks, func(b *model.Block) bool {
+			return b.Kind == model.BlockUser && (row.UserMessageID == "" || row.UserMessageID == b.MessageID)
+		}) {
+			summary := turnview.SummaryTurn(row)
+			if !t.Finished.After(row.Finished) {
+				t = summary
+			} else {
+				// The latest frame extended a turn whose prompt lives above
+				// the event window. Keep its prompt and the new live blocks.
+				live := *t
+				live.Blocks = append([]*model.Block{summary.Blocks[0]}, t.Blocks...)
+				t = &live
 			}
 		}
-		turns = append(turns, turnview.SummaryTurn(row))
+		turns = append(turns, t)
+		if !row.Started.IsZero() {
+			// A clipped tail can only report the start of the fragment.
+			starts[t] = row.Started
+		}
 	}
-	for _, t := range d.Turns {
+	for i, t := range d.Turns {
 		if t == nil {
 			continue
 		}
@@ -74,6 +92,9 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 			continue
 		}
 		if t.ID != "" && seenIDs[t.ID] {
+			continue
+		}
+		if i == 0 && coveredTailFragment(t, rows) {
 			continue
 		}
 		if t.Key != "" {
@@ -84,5 +105,34 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 		}
 		turns = append(turns, t)
 	}
+	start := func(t *model.Turn) time.Time {
+		if at, ok := starts[t]; ok {
+			return at
+		}
+		return t.Started
+	}
+	if slices.ContainsFunc(turns, func(turn *model.Turn) bool { return turn.Order > 0 }) {
+		slices.SortStableFunc(turns, func(a, b *model.Turn) int { return engine.CompareTranscriptPosition(a.Order, b.Order) })
+	} else {
+		slices.SortStableFunc(turns, func(a, b *model.Turn) int { return start(a).Compare(start(b)) })
+	}
 	d.Turns = turns
+}
+
+// An older transcript may have no native turn ID. If the event window starts
+// inside such a turn, its synthetic key differs from the summary's. The same
+// reply ID and time range identify a fragment already represented by that row.
+func coveredTailFragment(t *model.Turn, rows []turnview.TurnView) bool {
+	if !strings.HasPrefix(t.ID, "history_") || t.Started.IsZero() ||
+		slices.ContainsFunc(t.Blocks, func(b *model.Block) bool { return b.Kind == model.BlockUser }) {
+		return false
+	}
+	for _, row := range rows {
+		if row.ReplyMessageID != "" && !row.Started.IsZero() &&
+			t.Started.After(row.Started) && !t.Finished.After(row.Finished) &&
+			slices.ContainsFunc(t.Blocks, func(b *model.Block) bool { return b.MessageID == row.ReplyMessageID }) {
+			return true
+		}
+	}
+	return false
 }

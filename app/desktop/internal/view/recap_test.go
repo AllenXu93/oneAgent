@@ -436,3 +436,33 @@ func TestRecapExpandedShowsWholeTurn(t *testing.T) {
 		t.Fatal("the card still says the full output is loading")
 	}
 }
+
+func TestRecapEnterConversationWithOtherVisibleCards(t *testing.T) {
+	fs := newFakeSource(t)
+	now := time.Now()
+	fs.events["c:codex:n1"] = []engine.Event{
+		{Type: engine.TypeUser, Text: "another timeline card", TurnID: "later", Time: now},
+		{Type: engine.TypeAssistant, Text: "done", TurnID: "later", Time: now.Add(time.Second)},
+	}
+	app := New(fs)
+	app.openRecap()
+	app.watching.Wait()
+	entry := app.recap.entries[0]
+	if len(app.recap.entries) < 2 {
+		t.Fatal("the list needs multiple visible cards")
+	}
+	app.toggleRecapEntry(entry)
+	app.watching.Wait()
+	tester := ui.NewTester(app.View, 1200, 1100)
+	tester.Frame()
+	if err := tester.Click("进入对话 →"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if app.recap != nil || app.selected != entry.session.Key || app.detail == nil {
+		t.Fatalf("timeline did not open the conversation: selection=%q", app.selected)
+	}
+	if app.completions.target.Session != "" {
+		t.Fatal("conversation did not locate its target turn")
+	}
+}

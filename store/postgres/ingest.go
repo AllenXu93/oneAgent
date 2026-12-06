@@ -70,6 +70,10 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 		if err = tx.SendBatch(ctx, batch).Close(); err != nil {
 			return err
 		}
+		if _, err = tx.Exec(ctx, `UPDATE sessions SET transcript_indexed=false
+			WHERE machine=$1 AND engine=$2 AND native_id=$3 AND transcript_indexed`, row.Machine, row.Engine, row.NativeID); err != nil {
+			return err
+		}
 	}
 	kind := "transcript"
 	for _, event := range events {
@@ -92,6 +96,11 @@ func (s *Store) DeleteSession(ctx context.Context, ref store.Ref) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Use the same lock order as ingest and transcript-index rebuilds.
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM sessions WHERE machine=$1 AND engine=$2 AND native_id=$3 FOR UPDATE`,
+		ref.Machine, ref.Engine, ref.NativeID); err != nil {
+		return err
+	}
 	for _, table := range []string{"events", "turn_images", "turn_result_summaries", "sessions"} {
 		if _, err = tx.Exec(ctx, "DELETE FROM "+table+" WHERE machine = $1 AND engine = $2 AND native_id = $3", ref.Machine, ref.Engine, ref.NativeID); err != nil {
 			return err

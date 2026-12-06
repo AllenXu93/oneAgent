@@ -145,6 +145,11 @@ func (a *App) autoloadEarlier(rows int) {
 	if !ok {
 		return
 	}
+	if target := a.completions.target; target.Session == feed.key && target.TurnID != "" {
+		// A timeline entry can be older than the first summary page.
+		a.loadEarlier(src, feed)
+		return
+	}
 	first, last := a.chat.Visible()
 	if last < first {
 		return
@@ -258,7 +263,7 @@ func (a *App) loadEarlier(src windowFollower, feed *conversationFeed) {
 				if feed.cost != nil {
 					feed.cost.add(page.Events)
 				}
-				a.applyEvents(row, engine.CanonicalizeWindow(slices.Concat(feed.earlier, feed.recent)))
+				a.applyEvents(row, engine.TranscriptWindow(slices.Concat(feed.earlier, feed.recent)))
 				a.applySessionCost(feed.key, a.details[feed.key], feed.cost, feed.costFull || !feed.hasEarlier)
 				a.applyTurnResults(feed.key, page.Results)
 				if feed.hasEarlier {
@@ -616,7 +621,7 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 	if !feed.summaryPending && !feed.summaryMode {
 		feed.cost.add(page.Events)
 	}
-	a.applyEvents(row, engine.CanonicalizeWindow(slices.Concat(feed.earlier, feed.recent)))
+	a.applyEvents(row, engine.TranscriptWindow(slices.Concat(feed.earlier, feed.recent)))
 	feed.applied, feed.anchor = len(feed.recent), engine.Event{}
 	if n := len(feed.recent); n > 0 {
 		feed.anchor = feed.recent[n-1]

@@ -218,7 +218,7 @@ func (a *App) rebuildSummaryDetail(feed *conversationFeed, results []turnresult.
 	if len(feed.earlier) > 0 {
 		events = slices.Concat(feed.earlier, feed.recent)
 	}
-	a.applyEvents(row, engine.CanonicalizeWindow(events))
+	a.applyEvents(row, engine.TranscriptWindow(events))
 	if a.selected == feed.key {
 		a.detailLoading = false
 	}

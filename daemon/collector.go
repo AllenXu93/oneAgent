@@ -113,15 +113,15 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 	// Existing rows only need their header refreshed. Keep their read offset and
 	// parsed events: replaying an entire rollout can be expensive and is unnecessary.
 	metadataChanged := false
-	if source.Engine == "codex" && have.Offset > 0 && !have.Excluded && have.Meta.CodexUserTextVersion < engine.CodexUserTextVersion {
-		replay, err := codexUserTextReplay(ctx, source, have.Offset)
+	if source.Engine == "codex" && have.Offset > 0 && !have.Excluded && have.Meta.CodexRolloutVersion < engine.CodexRolloutVersion {
+		replay, err := codexRolloutReplay(ctx, source, have.Offset, have.Meta.CodexRolloutVersion)
 		if err != nil {
 			return err
 		}
 		if replay {
 			return d.replaceNative(ctx, source, key, have, info, identity, resolver)
 		}
-		have.Meta.CodexUserTextVersion = engine.CodexUserTextVersion
+		have.Meta.CodexRolloutVersion = engine.CodexRolloutVersion
 		metadataChanged = true
 	}
 	if source.Engine == "codex" && have.Path != "" && have.Meta.CodexMetadataVersion < engine.CodexMetadataVersion &&
@@ -232,7 +232,7 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 				meta.AgyToolOutputVersion = engine.AgyToolOutputVersion
 			}
 			if source.Engine == "codex" {
-				meta.CodexUserTextVersion = engine.CodexUserTextVersion
+				meta.CodexRolloutVersion = engine.CodexRolloutVersion
 			}
 			step.Offset, step.Meta, step.Complete = next, meta, done
 			step.Workspace = resolver.Name(meta.CWD)
@@ -323,7 +323,7 @@ func (d *daemon) publishNative(key local.Key) {
 	d.bus.PublishConversations(key.Engine + ":" + key.NativeID)
 }
 
-func codexUserTextReplay(ctx context.Context, source collect.Source, offset int64) (bool, error) {
+func codexRolloutReplay(ctx context.Context, source collect.Source, offset int64, version int) (bool, error) {
 	driver, err := engine.Lookup("codex")
 	if err != nil {
 		return false, err
@@ -342,7 +342,7 @@ func codexUserTextReplay(ctx context.Context, source collect.Source, offset int6
 		if err != nil {
 			return false, err
 		}
-		if engine.CodexUserTextNeedsReplay(line) {
+		if engine.CodexRolloutNeedsReplay(line, version) {
 			return true, nil
 		}
 	}

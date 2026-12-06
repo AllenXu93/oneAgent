@@ -197,11 +197,25 @@ export function isLiveStatus(status?: string): boolean {
  * its fold at the bottom.
  */
 export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
-  const keys: string[] = []
-  const grouped = new Map<string, TranscriptEvent[]>()
-  let nativeTurn = ''
+  const indexes = new Map<string, number>()
+  const ordered: TranscriptEvent[] = []
   for (const event of events) {
-    const synthetic = /^c\d+$/.test(event.turn_id ?? '')
+    const index = event.message_id ? indexes.get(event.message_id) : undefined
+    if (index === undefined) {
+      if (event.message_id) indexes.set(event.message_id, ordered.length)
+      ordered.push(event)
+    } else {
+      ordered[index] = event
+    }
+  }
+  if (ordered.some(event => event.position)) {
+    ordered.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity))
+  }
+
+  const grouped = new Map<string, { order: number; events: TranscriptEvent[] }>()
+  let nativeTurn = ''
+  for (const event of ordered) {
+    const synthetic = !event.position && /^c\d+$/.test(event.turn_id ?? '')
     if (synthetic && (!nativeTurn || event.type === 'user' && (event.text?.trim() || event.parts?.length))) {
       nativeTurn = 'native:' + (event.message_id ?? event.ts)
     }
@@ -209,20 +223,20 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
       ? `id:${event.turn_id}`
       : `n:${event.turn ?? 0}`
     if (!synthetic) nativeTurn = ''
-    let list = grouped.get(key)
-    if (!list) {
-      list = []
-      grouped.set(key, list)
-      keys.push(key)
+    let group = grouped.get(key)
+    if (!group) {
+      group = { order: event.turn_order ?? Infinity, events: [] }
+      grouped.set(key, group)
     }
-    list.push(event)
+    group.order = Math.min(group.order, event.turn_order ?? Infinity)
+    group.events.push(event)
   }
 
+  const groups = [...grouped.entries()].sort(([, a], [, b]) => a.order - b.order)
   const turns: Turn[] = []
-  for (let index = 0; index < keys.length; index++) {
-    const key = keys[index]
-    const list = grouped.get(key) ?? []
-    const running = isLiveStatus(live) && index === keys.length - 1
+  for (const [index, [key, group]] of groups.entries()) {
+    const list = group.events
+    const running = isLiveStatus(live) && index === groups.length - 1
     const tools = new Map<string, TurnBlock>()
     const blocks: TurnBlock[] = []
     for (const event of list) {
@@ -235,7 +249,7 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
       events: list,
       blocks,
       running,
-      started: blocks[0]?.time ?? list[0]?.ts ?? '',
+      started: list[0]?.turn_started_at ?? blocks[0]?.time ?? list[0]?.ts ?? '',
       finished: blocks[blocks.length - 1]?.time ?? list[list.length - 1]?.ts ?? '',
     })
   }

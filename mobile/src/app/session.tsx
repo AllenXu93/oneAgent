@@ -228,7 +228,6 @@ function ConversationScreen({ scope }: { scope: string }) {
   const modelChoice = modelPick.session === sessionKey ? modelPick.value : ''
   const effortChoice = effortPick.session === sessionKey ? effortPick.value : ''
   // What a reconnect resumes from, and the view the socket is subscribed to.
-  const cursor = useRef(0)
   const currentView = useRef<TranscriptView>(view)
   const streamConnected = useRef(false)
   // The latest transcript and row, for the socket handler: a push may land
@@ -239,7 +238,6 @@ function ConversationScreen({ scope }: { scope: string }) {
     let active = true
     currentView.current = view
     seq.current++
-    cursor.current = 0
     olderSeq.current++
     historyCursor.current = 0
     loadingOlder.current = false
@@ -248,7 +246,6 @@ function ConversationScreen({ scope }: { scope: string }) {
       resetOlder(cached?.transcript.previous_cursor ?? 0)
       setDrafts([])
       transcriptRef.current = cached?.transcript ?? null
-      cursor.current = cached?.transcript.previous_cursor === undefined ? 0 : cached.transcript.next_cursor
       setTranscript(cached?.transcript ?? null)
       if (cached?.row && !sessionRef.current) {
         sessionRef.current = cached.row
@@ -318,13 +315,11 @@ function ConversationScreen({ scope }: { scope: string }) {
         const previousCount = transcriptRef.current?.events.length ?? 0
         const next = applyTranscript(transcriptRef.current, message)
         if (next && next !== transcriptRef.current) {
-          if (message.reset && (transcriptRef.current?.previous_cursor !== next.previous_cursor
-            || transcriptRef.current?.events[0]?.message_id !== next.events[0]?.message_id)) {
+          if (message.reset) {
             resetOlder(next.previous_cursor ?? 0)
           }
           setAuthorizedResults(true)
           transcriptRef.current = next
-          cursor.current = next.next_cursor ?? 0
           setTranscript(next)
           // A reset is a view change, not a new turn; only real growth while
           // the reader is scrolled away earns the "new messages" hint.
@@ -359,7 +354,9 @@ function ConversationScreen({ scope }: { scope: string }) {
         op: 'watch', deltas: true,
         session: sessionKey,
         view: view === 'default' ? undefined : view,
-        after: cursor.current,
+        // Refresh the indexed window on reconnect, including any earlier
+        // turns whose membership or positions changed while offline.
+        reset: true,
         tail: conversationPageSize,
       })
     },
@@ -411,7 +408,6 @@ function ConversationScreen({ scope }: { scope: string }) {
           resetOlder(tr.previous_cursor ?? 0)
         }
         transcriptRef.current = tr
-        cursor.current = tr.next_cursor ?? 0
         setTranscript(tr)
         saveConversation(scope, sessionKey, view, { row, transcript: tr })
         setEchoes((old) => settleEchoes(old, sessionKey, tr.events))
@@ -457,7 +453,8 @@ function ConversationScreen({ scope }: { scope: string }) {
       do {
         page = await api.events(gateway, token, ref, view, conversationPageSize, { before })
         if (mine !== olderSeq.current || currentView.current !== view) return
-        if (page.next_cursor >= before || (page.previous_cursor ?? 0) >= before) return
+        if (page.previous_cursor === before || page.next_cursor === before) return
+        if (page.events.length && !page.events[0].position && page.next_cursor > before) return
         before = page.previous_cursor ?? 0
         historyCursor.current = before
       } while (page.events.length === 0 && before > 0)
@@ -768,7 +765,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   }
 
   const runningTurn = turns.at(-1)
-  const runningTurnID = runningTurn?.running ? runningTurn.id : undefined
+  const runningTurnID = runningTurn?.running && !runningTurn.id?.startsWith('history_') ? runningTurn.id : undefined
 
   async function command(kind: 'cancel' | 'stop', turnID?: string) {
     if (stoppingNow.current) return

@@ -280,7 +280,11 @@ func resetsTranscript(kept, page []engine.Event) bool {
 	if len(kept) == 0 || len(page) == 0 {
 		return false
 	}
-	return page[0].Time.Before(kept[len(kept)-1].Time)
+	first, last := page[0], kept[len(kept)-1]
+	if first.Position > 0 && last.Position > 0 {
+		return first.Position <= last.Position
+	}
+	return first.Time.Before(last.Time)
 }
 
 // streamGone reports an error that means the session no longer exists, so the

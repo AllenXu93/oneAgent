@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Canonicalize fills the fields every transcript consumer reads, so a session
@@ -38,23 +41,22 @@ func canonicalize(events []Event, window bool) []Event {
 	copy(out, events)
 	turn := ""
 	ordinal := 0
-	haveUser := false
+	haveTurnBoundary := false
 	var open []int
 	toolNo := 0
 	for i := range out {
 		e := &out[i]
 		e.Type = NormalizeType(e.Type)
-		if window && strings.HasPrefix(e.TurnID, "c") {
-			if _, err := strconv.Atoi(strings.TrimPrefix(e.TurnID, "c")); err == nil {
-				if strings.HasPrefix(e.CallID, e.TurnID+":tool:") {
-					e.CallID = ""
-				}
-				e.TurnID, e.Turn = "", 0
+		if window && LegacyTurnID(e.TurnID) {
+			if strings.HasPrefix(e.CallID, e.TurnID+":tool:") {
+				e.CallID = ""
 			}
+			e.TurnID, e.Turn = "", 0
 		}
 		isUser := e.Type == TypeUser && (strings.TrimSpace(e.Text) != "" || window && len(e.Parts) > 0)
 		switch {
 		case e.TurnID != "":
+			haveTurnBoundary = true
 			if e.TurnID != turn {
 				turn = e.TurnID
 				open, toolNo = nil, 0
@@ -71,7 +73,7 @@ func canonicalize(events []Event, window bool) []Event {
 				ordinal++
 				e.Turn = ordinal
 			}
-		case isUser && haveUser:
+		case isUser && haveTurnBoundary:
 			ordinal++
 			turn = canonicalTurnID(*e, ordinal, window)
 			open, toolNo = nil, 0
@@ -83,7 +85,7 @@ func canonicalize(events []Event, window bool) []Event {
 			}
 			e.TurnID, e.Turn = turn, ordinal
 		}
-		haveUser = haveUser || isUser
+		haveTurnBoundary = haveTurnBoundary || isUser
 
 		switch e.Type {
 		case TypeToolUse:
@@ -129,6 +131,96 @@ func canonicalize(events []Event, window bool) []Event {
 				open = append(open[:match], open[match+1:]...)
 			}
 		}
+	}
+	return out
+}
+
+// LegacyTurnID reports whether an ID came from a page-relative ordinal.
+func LegacyTurnID(id string) bool {
+	_, err := strconv.Atoi(strings.TrimPrefix(id, "c"))
+	return strings.HasPrefix(id, "c") && err == nil
+}
+
+// IndexTranscript assigns identities and order from the whole conversation.
+// anchors supplies a durable source message ID for each event, independent of
+// the display message ID kept by a merged worker transcript.
+func IndexTranscript(events []Event, anchors []string) []Event {
+	input := make([]Event, len(events))
+	copy(input, events)
+	for i := range input {
+		if anchors != nil && anchors[i] != "" {
+			input[i].MessageID = anchors[i]
+		}
+	}
+	out := CanonicalizeWindow(input)
+	anchorsByTurn := make(map[string]string)
+	for _, e := range out {
+		if e.Type == TypeUser && strings.HasPrefix(e.TurnID, "history_") && anchorsByTurn[e.TurnID] == "" && e.MessageID != "" {
+			anchorsByTurn[e.TurnID] = "history_" + e.MessageID
+		}
+	}
+	orders := make(map[string]int)
+	started := make(map[string]time.Time)
+	for i := range out {
+		e := &out[i]
+		e.MessageID = events[i].MessageID
+		if id := anchorsByTurn[e.TurnID]; id != "" && id != e.TurnID {
+			if tail, ok := strings.CutPrefix(e.CallID, e.TurnID+":tool:"); ok {
+				e.CallID = id + ":tool:" + tail
+			}
+			e.TurnID = id
+		}
+		e.Position = i + 1
+		if orders[e.TurnID] == 0 {
+			orders[e.TurnID] = len(orders) + 1
+			started[e.TurnID] = e.Time
+		}
+		e.TurnOrder, e.TurnStarted = orders[e.TurnID], started[e.TurnID]
+	}
+
+	return out
+}
+
+// CompareTranscriptPosition keeps entries without a backend position (legacy
+// events or drafts) in encounter order after the indexed part.
+func CompareTranscriptPosition(a, b int) int {
+	if a == 0 {
+		if b == 0 {
+			return 0
+		}
+		return 1
+	}
+	if b == 0 {
+		return -1
+	}
+	return cmp.Compare(a, b)
+}
+
+// SortTranscript orders persisted events according to the backend. Unindexed
+// sources retain the order in which they were received.
+func SortTranscript(events []Event) {
+	slices.SortStableFunc(events, func(a, b Event) int { return CompareTranscriptPosition(a.Position, b.Position) })
+}
+
+// TranscriptWindow assembles event pages. Overlaps are replaced by message
+// identity, and only older backends still need client-side turn recovery.
+func TranscriptWindow(events []Event) []Event {
+	seen := make(map[string]bool, len(events))
+	out := make([]Event, 0, len(events))
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
+		if e.MessageID != "" {
+			if seen[e.MessageID] {
+				continue
+			}
+			seen[e.MessageID] = true
+		}
+		out = append(out, e)
+	}
+	slices.Reverse(out)
+	SortTranscript(out)
+	if len(out) > 0 && out[0].Position == 0 {
+		return CanonicalizeWindow(out)
 	}
 	return out
 }

@@ -29,15 +29,22 @@ func Build(events []engine.Event, fallbackModel, fallbackEffort string) []*Turn 
 			t = &Turn{
 				ID:     e.TurnID,
 				Key:    key,
-				Index:  len(order) + 1,
+				Index:  cmp.Or(e.TurnOrder, len(order)+1),
+				Order:  e.TurnOrder,
 				Status: "done",
 			}
 			turns[key] = t
 			order = append(order, key)
 		}
+		if t.Order == 0 && e.TurnOrder > 0 {
+			t.Order, t.Index = e.TurnOrder, e.TurnOrder
+		}
 		turnEvents[key] = append(turnEvents[key], e)
 		if t.Started.IsZero() {
-			t.Started = e.Time
+			t.Started = e.TurnStarted
+			if t.Started.IsZero() {
+				t.Started = e.Time
+			}
 		}
 		t.Finished = e.Time
 		if !Apply(t, e) && engine.NormalizeType(e.Type) == engine.TypeToolResult {
@@ -64,6 +71,7 @@ func Build(events []engine.Event, fallbackModel, fallbackEffort string) []*Turn 
 		}
 		out = append(out, t)
 	}
+	slices.SortStableFunc(out, func(a, b *Turn) int { return engine.CompareTranscriptPosition(a.Order, b.Order) })
 	return out
 }
 

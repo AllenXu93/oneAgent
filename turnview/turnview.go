@@ -44,6 +44,7 @@ type Turn struct {
 	// for one turn by it.
 	Key      string      `json:"key,omitempty"`
 	Index    int         `json:"index"`
+	Order    int         `json:"order,omitempty"`
 	Status   string      `json:"status"`
 	Model    string      `json:"model,omitempty"`
 	Effort   string      `json:"effort,omitempty"`

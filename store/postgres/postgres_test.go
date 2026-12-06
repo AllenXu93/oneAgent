@@ -329,3 +329,49 @@ func TestRequestDigestReusesFirstRoutedCommand(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncTranscriptOrderAcrossPagesAndLateWrites(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+		ctx := t.Context()
+		ref := store.Ref{Machine: "host", Engine: "claude", NativeID: "old-threads"}
+		base := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+		row := store.Session{Ref: ref, Updated: base.Add(2 * time.Hour)}
+		record := func(offset int64, minutes int, kind, text string) store.Event {
+			return store.Event{Offset: offset, Event: engine.Event{
+				Time: base.Add(time.Duration(minutes) * time.Minute), Type: kind, Text: text,
+			}}
+		}
+		if err := db.WriteBatch(ctx, row, []store.Event{
+			record(10, 0, engine.TypeUser, "first"),
+			record(30, 2, engine.TypeAssistant, "answer"),
+			record(50, 10, engine.TypeUser, "second"),
+			record(60, 11, engine.TypeAssistant, "next answer"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reader := db.(store.EventWindowReader)
+		tail, err := reader.ReadEventWindow(ctx, ref, 0, 3)
+		if err != nil || len(tail.Events) != 3 || tail.Previous == 0 {
+			t.Fatalf("tail: %+v, %v", tail, err)
+		}
+		oldKey := "history_" + store.NativeMessageIdentity(ref, 10, 0)
+		prompt, err := reader.ReadEventWindow(ctx, ref, tail.Previous, 3)
+		if err != nil || len(prompt.Events) != 1 || prompt.Events[0].TurnID != oldKey ||
+			tail.Events[0].TurnID != oldKey || tail.Events[0].TurnOrder != 1 || !tail.Events[0].TurnStarted.Equal(base) {
+			t.Fatalf("a page beginning mid-turn changed its identity or start: %+v %+v %v", prompt, tail, err)
+		}
+		if err := db.WriteBatch(ctx, row, []store.Event{record(20, 1, engine.TypeThinking, "late old step")}); err != nil {
+			t.Fatal(err)
+		}
+		latest, err := reader.ReadEventWindow(ctx, ref, 0, 2)
+		if err != nil || len(latest.Events) != 2 || latest.Events[0].Text != "second" ||
+			latest.Events[0].TurnID != tail.Events[1].TurnID || latest.Events[0].TurnOrder != 2 || latest.Next <= tail.Next {
+			t.Fatalf("late event moved or renamed the latest turn: %+v %v", latest, err)
+		}
+		older, err := reader.ReadEventWindow(ctx, ref, latest.Previous, 3)
+		if err != nil || len(older.Events) != 3 || older.Events[1].Text != "late old step" ||
+			older.Events[1].TurnID != oldKey || older.Events[1].Position != 2 {
+			t.Fatalf("late event did not appear in its historical round: %+v %v", older, err)
+		}
+	})
+}

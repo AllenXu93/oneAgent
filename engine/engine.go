@@ -72,6 +72,11 @@ type Event struct {
 	// TurnID names the turn this event belongs to, so a turn can be read or
 	// referenced on its own. Older transcripts have none.
 	TurnID string `json:"turn_id,omitempty"`
+	// Position and TurnOrder belong to the backend's complete transcript.
+	// Cursor IDs track delivery and can be allocated in a different order.
+	Position    int       `json:"position,omitempty"`
+	TurnOrder   int       `json:"turn_order,omitempty"`
+	TurnStarted time.Time `json:"turn_started_at,omitzero"`
 	// Seq counts this turn's parsed CLI events. Parsing is deterministic, so a worker
 	// taking over replays the CLI's output and skips the Seqs already written.
 	Seq    int             `json:"seq,omitempty"`

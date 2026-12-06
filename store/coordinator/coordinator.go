@@ -248,11 +248,17 @@ func (s *Store) querySessions(ctx context.Context, q store.SessionQuery, include
 	return out, total, rows.Err()
 }
 func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail int) ([]engine.Event, int64, error) {
-	events, ids, err := s.readEventRows(ctx, ref, after, 0, tail)
-	if len(ids) > 0 {
-		after = ids[len(ids)-1]
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, after, err
 	}
-	return events, after, err
+	defer tx.Rollback()
+	records, err := indexTranscript(ctx, tx, ref)
+	if err != nil {
+		return nil, after, err
+	}
+	events, next := store.TranscriptRecordsAfter(records, after, tail)
+	return events, next, loadTranscriptEvents(ctx, tx, records, events)
 }
 
 func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int64) (bool, error) {
@@ -262,68 +268,87 @@ func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int
 }
 
 func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
-	events, ids, err := s.readEventRows(ctx, ref, 0, before, tail+1)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	if before > 0 {
-		valid, err := s.EventCursorExists(ctx, ref, before)
-		if err != nil {
-			return store.Transcript{}, err
-		}
-		if !valid {
-			return store.Transcript{}, store.ErrHistoryCursor
-		}
+	defer tx.Rollback()
+	records, err := indexTranscript(ctx, tx, ref)
+	if err != nil {
+		return store.Transcript{}, err
 	}
-	page := store.Transcript{Events: events}
-	if len(ids) > tail {
-		page.Events, page.Previous, page.HasEarlier = events[1:], ids[1], true
+	page, err := store.TranscriptRecordWindow(records, before, tail)
+	if err != nil {
+		return page, err
 	}
-	if len(ids) > 0 {
-		page.Next = ids[len(ids)-1]
-	}
-	return page, nil
+	return page, loadTranscriptEvents(ctx, tx, records, page.Events)
 }
 
-func (s *Store) readEventRows(ctx context.Context, ref store.Ref, after, before int64, tail int) ([]engine.Event, []int64, error) {
-	query := "SELECT id,pos,idx,body FROM events WHERE ref=? AND id>?"
-	args := []any{ref.String(), after}
-	if before > 0 {
-		query += " AND id<?"
-		args = append(args, before)
-	}
-	query += " ORDER BY id"
-	if tail > 0 {
-		query += " DESC LIMIT ?"
-		args = append(args, tail)
-	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+// Read only grouping metadata for the session, then decode message payloads
+// for the requested page. Long tool outputs outside the page stay on disk.
+func indexTranscript(ctx context.Context, tx *sql.Tx, ref store.Ref) ([]store.TranscriptRecord, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,pos,idx,
+		coalesce(body->>'$.ts',''),coalesce(body->>'$.type',''),coalesce(body->>'$.turn_id',''),
+		CASE WHEN body->>'$.type'='user' AND
+			(trim(coalesce(body->>'$.text',''),char(9,10,13,32))<>'' OR json_array_length(body->'$.parts')>0)
+			THEN 'user' ELSE '' END
+		FROM events WHERE ref=?`, ref.String())
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
-	events := []engine.Event{}
-	var ids []int64
+	var records []store.TranscriptRecord
 	for rows.Next() {
-		var id, pos int64
-		var index int
-		var data []byte
-		if err = rows.Scan(&id, &pos, &index, &data); err != nil {
-			return nil, nil, err
+		var record store.TranscriptRecord
+		var at string
+		e := &record.Event
+		if err = rows.Scan(&record.Cursor, &record.Offset, &record.Index, &at, &e.Type, &e.TurnID, &e.Text); err != nil {
+			return nil, err
+		}
+		e.Time, _ = time.Parse(time.RFC3339Nano, at)
+		records = append(records, record)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	store.IndexTranscriptRecords(ref, records)
+	return records, nil
+}
+
+func loadTranscriptEvents(ctx context.Context, tx *sql.Tx, records []store.TranscriptRecord, page []engine.Event) error {
+	if len(page) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(page))
+	for i, event := range page {
+		ids[i] = records[event.Position-1].Cursor
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT page.key,e.body
+		FROM json_each(?) page CROSS JOIN events e ON e.id=page.value`, string(encoded))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var i int
+		var body []byte
+		if err = rows.Scan(&i, &body); err != nil {
+			return err
 		}
 		var event engine.Event
-		if err = json.Unmarshal(data, &event); err != nil {
-			return nil, nil, err
+		if err = json.Unmarshal(body, &event); err != nil {
+			return err
 		}
-		event.MessageID = store.NativeMessageIdentity(ref, pos, index)
-		events = append(events, event)
-		ids = append(ids, id)
+		meta := page[i]
+		event.MessageID, event.TurnID, event.Position = meta.MessageID, meta.TurnID, meta.Position
+		event.TurnOrder, event.TurnStarted = meta.TurnOrder, meta.TurnStarted
+		page[i] = event
 	}
-	if tail > 0 {
-		slices.Reverse(events)
-		slices.Reverse(ids)
-	}
-	return events, ids, rows.Err()
+	return rows.Err()
 }
 
 func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {

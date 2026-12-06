@@ -60,6 +60,7 @@ type recapState struct {
 	// newest is at the end the reader opens on.
 	entries []*recapEntry
 	byKey   map[string]*recapEntry
+	enter   *recapEntry
 
 	expanded    map[string]bool
 	full        map[string]*model.Turn
@@ -607,8 +608,14 @@ func (a *App) recapView(c *ui.Context) {
 		ui.List(c, &st.list, len(rows), func(i int) {
 			a.recapLine(c, rows[i])
 		}).Grow(1).FillWidth().Padding(0, 0, 12, 0)
-		a.recapAutoload()
+		if st.enter == nil {
+			a.recapAutoload()
+		}
 	})
+	// The list can still build sibling cards after handling the click.
+	if st.enter != nil {
+		a.enterRecapEntry(st.enter)
+	}
 }
 
 // recapLine places one row in the reading column. Day headers and entries
@@ -1071,7 +1078,7 @@ func (a *App) recapCard(c *ui.Context, e *recapEntry) {
 						enter := ui.Button(c, "进入对话 →").FontSize(11.5)
 						if enter.Clicked() {
 							action = true
-							a.enterRecapEntry(e)
+							st.enter = e
 						}
 						copyInput := ui.Button(c, "复制输入").FontSize(11.5)
 						if copyInput.Clicked() {
