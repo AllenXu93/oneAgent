@@ -40,6 +40,8 @@ func (a *App) composer(c *ui.Context) {
 	s := a.detail.Session
 	sending := a.sending[s.Key]
 	inflight := a.inflight[s.Key]
+	running := sending || s.Active
+	reconnecting := a.conversationFeed != nil && a.conversationFeed.key == s.Key && a.conversationFeed.idle
 
 	pad := a.conversationSidePadding()
 	narrow := a.resultReviewOpen()
@@ -72,6 +74,16 @@ func (a *App) composer(c *ui.Context) {
 			if a.sendErr != "" {
 				ui.Text(c, a.sendErr).FontSize(11.5).TextColor(t.Danger).MaxLines(2).
 					Tooltip(a.sendErr)
+			}
+			if !preparing {
+				switch {
+				case a.stopping[s.Key]:
+					ui.Text(c, "正在停止…").FontSize(10.5).TextColor(t.TextMuted)
+				case reconnecting:
+					ui.Text(c, "实时连接重试中…").FontSize(10.5).TextColor(t.TextMuted)
+				case running:
+					ui.Text(c, "正在执行").FontSize(10.5).TextColor(t.TextMuted)
+				}
 			}
 
 			// Typing stays possible while a send is on its way: the request
@@ -176,11 +188,7 @@ func (a *App) composer(c *ui.Context) {
 			if preparing {
 				canSend = !inflight && a.reviews.form != nil && !a.reviews.busy && (hasDraft || a.reviews.launch != nil)
 			}
-			running := sending || s.Active
-			// With nothing typed, the round button stops the running turn
-			// instead of sending: there is nothing to send, and stopping is the
-			// action that means something then.
-			stopping := !preparing && !hasDraft && !inflight && running
+			stopping := !preparing && running
 			attachmentActions := func() {
 				a.attachButton(c)
 				a.pasteImageButton(c)
@@ -198,7 +206,8 @@ func (a *App) composer(c *ui.Context) {
 				}
 				if stopping {
 					a.stopButton(c, s.Key)
-				} else if preparing {
+				}
+				if preparing {
 					label := "创建并发送"
 					if a.reviews.launch != nil {
 						label = "重试启动"
@@ -206,7 +215,7 @@ func (a *App) composer(c *ui.Context) {
 					if ui.PrimaryButton(c, label).Disabled(!canSend).Clicked() {
 						a.send(a.draft)
 					}
-				} else {
+				} else if hasDraft || !stopping {
 					a.sendButton(c, canSend)
 				}
 			}
@@ -255,14 +264,13 @@ func (a *App) attachButton(c *ui.Context) {
 	}
 }
 
-// stopButton ends the running turn. It takes the send button's place while
-// the composer is empty: with nothing to send, stopping is the useful action.
+// stopButton stays available while the user writes a follow-up.
 func (a *App) stopButton(c *ui.Context, key string) {
 	t := c.Theme()
 	busy := a.stopping[key]
 	btn := ui.Row(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).Background(t.SurfaceHover).
-		Tooltip("停止当前 turn；排队的消息会继续发送")
+		Label("停止本轮").Tooltip("停止本轮，保留排队消息")
 	if btn.Hovered() && !busy {
 		btn.Background(t.Border)
 	}

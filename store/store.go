@@ -237,7 +237,10 @@ func (s Session) IsActive() bool {
 // Archived keeps only archived sessions; without it they are left out.
 type SessionQuery struct {
 	Machine     string
+	Machines    []string
 	Limit       int
+	Query       string
+	After       *SessionPosition
 	Active      bool
 	Managed     bool
 	Engine      string
@@ -247,6 +250,27 @@ type SessionQuery struct {
 	Archived    bool
 	// ParentThreadID selects direct children of a native session (including archived children).
 	ParentThreadID string
+}
+
+// SessionPosition is an exclusive position in the newest-first session list.
+type SessionPosition struct {
+	Updated time.Time `json:"updated"`
+	Ref     Ref       `json:"ref"`
+}
+
+func (q SessionQuery) MatchesMetadata(row Session) bool {
+	if q.Query == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(strings.Join([]string{
+		row.Title, row.CWD, row.Workspace, row.Model, row.Status, row.Machine,
+		row.Engine, row.NativeID, row.AgentPath, row.ProjectID, row.ProjectName, row.ProjectPath,
+	}, "\x1f")), strings.ToLower(q.Query))
+}
+
+func (p *SessionPosition) Includes(row Session) bool {
+	return p == nil || row.Updated.Before(p.Updated) ||
+		row.Updated.Equal(p.Updated) && row.Ref.String() > p.Ref.String()
 }
 
 // ParseLocalRef reads engine:native_id, the way a session collected on this machine is

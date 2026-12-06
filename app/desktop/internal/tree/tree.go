@@ -16,10 +16,6 @@ import (
 // Mode is how the sidebar groups sessions.
 type Mode int
 
-// The constants are in the sidebar's order: the default activity view first,
-// then the local and remote views, then the workspace view. The segmented
-// control binds its index directly to the mode, so the order here is part of
-// the interface. ByDirectory is not a tab; it is the whole-list directory tree.
 const (
 	// ByActivity is a flat list of sessions active in a recent window.
 	ByActivity Mode = iota
@@ -78,6 +74,7 @@ type Workspace struct {
 	ID            string
 	Name          string
 	Path          string
+	Paths         []string
 	GroupID       string
 	SourceProject string
 	Pinned        bool
@@ -107,7 +104,7 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	} else if mode == ByRemote {
 		sessions = remoteOnly(sessions)
 	}
-	sessions = resolveWorkspaces(sessions, workspaces)
+	sessions = ResolveWorkspaces(sessions, workspaces)
 	top, children := agentRoots(sessions)
 	mappedProjects := mappedSourceProjects(workspaces)
 	var projects []*Node
@@ -117,16 +114,17 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	var roots []*Node
 	switch mode {
 	case ByWorkspace:
-		roots = append(projects, byWorkspace(top, workspaces)...)
-		// A filtered or missing parent must not hide an agent that has no
-		// workspace of its own.
-		var orphans []model.Session
+		roots = byWorkspace(top, workspaces)
+		var unassigned []model.Session
 		for _, s := range top {
-			if sessionWorkspaceKey(s) == "" && (s.ParentThreadID != "" || len(children[s.Key]) > 0) {
-				orphans = append(orphans, s)
+			if sessionWorkspaceKey(s) == "" {
+				unassigned = append(unassigned, s)
 			}
 		}
-		roots = append(roots, byDirectory(orphans)...)
+		if directories := byDirectoryWithProjects(unassigned, projects); len(directories) > 0 {
+			addDepth(directories, 1)
+			roots = append(roots, &Node{Key: "unassigned-workspace", Name: "未归组", Children: directories})
+		}
 	case ByActivity:
 		roots = byActivity(top, workspaces, projects)
 	case ByLocal:
@@ -140,25 +138,6 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	return roots
 }
 
-// Unassigned counts the sessions the workspace view leaves out because no
-// registered workspace claims them. The view uses it to say where those rows
-// went instead of silently dropping them.
-func Unassigned(sessions []model.Session, workspaces []Workspace) int {
-	resolved := resolveWorkspaces(sessions, workspaces)
-	n := 0
-	for _, s := range resolved {
-		if sessionWorkspaceKey(s) == "" {
-			n++
-		}
-	}
-	return n
-}
-
-// resolveWorkspaces names the registered workspace holding a local session's
-// directory when its collected row names none. The daemon resolves the name
-// while collecting a file, but a session collected before its directory was
-// registered keeps the empty value forever, and would sit outside the
-// workspace it belongs to. The deepest workspace holding the directory wins.
 func mappedSourceProjects(workspaces []Workspace) map[string]bool {
 	out := map[string]bool{}
 	for _, w := range workspaces {
@@ -169,7 +148,9 @@ func mappedSourceProjects(workspaces []Workspace) map[string]bool {
 	return out
 }
 
-func resolveWorkspaces(sessions []model.Session, workspaces []Workspace) []model.Session {
+// ResolveWorkspaces fills in the workspace for older local rows from their
+// registered directory or project. The deepest registered directory wins.
+func ResolveWorkspaces(sessions []model.Session, workspaces []Workspace) []model.Session {
 	if len(workspaces) == 0 {
 		return sessions
 	}
@@ -183,18 +164,23 @@ func resolveWorkspaces(sessions []model.Session, workspaces []Workspace) []model
 	copied := false
 	for i := range sessions {
 		s := &sessions[i]
-		if s.Remote || s.WorkspaceOverride == "none" || strings.TrimSpace(s.Workspace) != "" {
+		if s.Remote || s.WorkspaceOverride == "none" || s.Workspace != "" ||
+			s.WorkspaceID != "" || s.WorkspaceGroupID != "" || s.WorkspaceGroup != "" {
 			continue
 		}
 		best := -1
+		bestLength := 0
 		if s.CWD != "" {
 			for j := range workspaces {
 				w := &workspaces[j]
-				if w.Path == "" || !store.UnderDir(s.CWD, w.Path) {
-					continue
+				dirs := w.Paths
+				if len(dirs) == 0 {
+					dirs = []string{w.Path}
 				}
-				if best < 0 || len(w.Path) > len(workspaces[best].Path) {
-					best = j
+				for _, dir := range dirs {
+					if len(dir) > bestLength && store.UnderDir(s.CWD, dir) {
+						best, bestLength = j, len(dir)
+					}
 				}
 			}
 		}
@@ -518,10 +504,54 @@ func byWorkspace(sessions []model.Session, workspaces []Workspace) []*Node {
 			continue
 		}
 		seen[key] = true
-		roots = append(roots, workspaceNode(w, byKey[key]))
+		roots = append(roots, workspaceWithDirectories(w, byKey[key]))
 	}
 	sortWorkspaceNodes(roots)
 	return roots
+}
+
+// Keep sessions at the workspace root beside its directory branches.
+func workspaceWithDirectories(w Workspace, sessions []model.Session) *Node {
+	if w.Path == "" {
+		return workspaceNode(w, sessions)
+	}
+	root := newDir("", w.Path)
+	var direct, outside []model.Session
+	for _, s := range sessions {
+		relative, err := filepath.Rel(w.Path, s.CWD)
+		switch {
+		case s.CWD == "" || relative == ".":
+			direct = append(direct, s)
+		case err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)):
+			outside = append(outside, s)
+		default:
+			dir := root
+			for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
+				dir = dir.child(part)
+			}
+			dir.sessions = append(dir.sessions, &s)
+		}
+	}
+	n := workspaceNode(w, direct)
+	directories := byDirectory(outside)
+	addDepth(directories, 1)
+	for _, child := range root.children {
+		directories = append(directories, convert(child, 1))
+	}
+	sortNodes(directories)
+	var scopeKeys func([]*Node)
+	scopeKeys = func(nodes []*Node) {
+		for _, dir := range nodes {
+			if dir.Session == nil {
+				dir.Key = n.Key + ":" + dir.Key
+				scopeKeys(dir.Children)
+			}
+		}
+	}
+	scopeKeys(directories)
+	n.Children = append(n.Children, directories...)
+	n.Count = len(sessions)
+	return n
 }
 
 // mergeWorkspaces adds the workspaces the rows name but the machine's registry

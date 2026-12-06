@@ -24,6 +24,7 @@ import { RemoteTerminal } from '@/components/RemoteTerminal'
 import { AgentActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { Composer } from '@/components/Composer'
+import { ModelEffortSheets } from '@/components/ModelEffortSheets'
 import { ResultMediaContext, type PictureTarget } from '@/components/ResultMedia'
 import { OriginalImageModal } from '@/components/TurnResults'
 import { Segmented } from '@/components/Segmented'
@@ -85,12 +86,6 @@ function throughOf(events: TranscriptEvent[], fallback?: string): string {
     if (Number.isFinite(ts) && ts > at) at = ts
   }
   return Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : ''
-}
-
-/** activeStatus prefers either source that still says the turn is running. */
-function activeStatus(status: string, sessionStatus?: string): string {
-  if (isLiveStatus(status)) return status
-  return isLiveStatus(sessionStatus) ? (sessionStatus ?? '') : status
 }
 
 export default function SessionScreen() {
@@ -164,6 +159,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [sendError, setSendError] = useState('')
   const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const stoppingNow = useRef(false)
   const [menuOpen, setMenuOpen] = useState(false)
   // The header is one line by default; the model, path and view switch live
   // in this disclosure, reopened only when the user wants them.
@@ -541,15 +538,11 @@ function ConversationScreen({ scope }: { scope: string }) {
     })
   }, [valid, gateway, token, ref, sessionKey])
 
-  const live = {
-    status: transcript?.status || session?.status || '',
-    incomplete_reason: session?.incomplete_reason,
-  }
-  // The transcript is the page's freshest source, but a phone that resumes
-  // while a turn is running may still hold the completed transcript until the
-  // next push. Either side saying "active" keeps the running state visible.
-  const liveStatus = activeStatus(live.status, session?.status)
-  const tone = statusTone({ ...live, status: liveStatus })
+  // The watched transcript owns the turn state once it arrives.
+  const sessionStatus = session?.status
+  const liveStatus = transcript?.status || sessionStatus || ''
+  const live = { status: liveStatus, incomplete_reason: session?.incomplete_reason }
+  const tone = statusTone(live)
 
   // The transcript is read one turn at a time. A push leaves the earlier
   // turns' events untouched, and a memoized row compares by them, so only the
@@ -571,8 +564,8 @@ function ConversationScreen({ scope }: { scope: string }) {
       if (pending.call_id && shown.has(pending.call_id)) continue
       events.push(pending)
     }
-    return buildTurns(events, activeStatus(live.status, session?.status))
-  }, [olderEvents, transcript, live.status, session?.status, drafts, connected, focused])
+    return buildTurns(events, transcript?.status || sessionStatus || '')
+  }, [olderEvents, transcript, sessionStatus, drafts, connected, focused])
 
   useEffect(() => {
     void loadCost()
@@ -774,19 +767,25 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
   }
 
-  async function command(kind: 'cancel' | 'stop') {
+  const runningTurn = turns.at(-1)
+  const runningTurnID = runningTurn?.running ? runningTurn.id : undefined
+
+  async function command(kind: 'cancel' | 'stop', turnID?: string) {
+    if (stoppingNow.current) return
+    stoppingNow.current = true
     setMenuOpen(false)
-    setSending(true)
+    setStopping(true)
     setSendError('')
     try {
       if (kind === 'stop') await api.stop(gateway, token, ref)
-      else await api.cancel(gateway, token, ref)
+      else await api.cancel(gateway, token, ref, turnID)
       await load('silent')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
     } finally {
-      setSending(false)
+      stoppingNow.current = false
+      setStopping(false)
     }
   }
 
@@ -800,7 +799,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         {
           text: stopping ? '停止' : '取消回合',
           style: 'destructive',
-          onPress: () => void command(kind),
+          onPress: () => void command(kind, runningTurnID),
         },
       ],
     )
@@ -1127,6 +1126,12 @@ function ConversationScreen({ scope }: { scope: string }) {
             canQueue={managed && running}
             error={sendError}
             notice={notice}
+            status={stopping ? '正在停止…' : reconnecting && !connected ? '实时连接重试中…' : running ? '正在执行' : undefined}
+            stopping={stopping}
+            onStop={managed && running ? () => {
+              if (runningTurnID) void command('cancel', runningTurnID)
+              else setSendError('正在同步当前回合，请稍后再试')
+            } : undefined}
             modelLabel={models.length ? `模型 ${modelLabel}` : undefined}
             effortLabel={efforts.length ? `思考 ${effortLabel(effortText || '默认')}` : undefined}
             onPickModel={() => setPicker('model')}
@@ -1325,50 +1330,9 @@ function ConversationScreen({ scope }: { scope: string }) {
         </ScrollView>
       </Sheet>
 
-      <Sheet visible={picker === 'model'} onClose={() => setPicker(null)} title="选择模型">
-        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 4 }}>
-          <SheetSection>
-            {modelOptions.length ? (
-              modelOptions.map((model) => (
-                <MenuRow
-                  key={model.id}
-                  label={model.name || model.id}
-                  detail={model.name && model.name !== model.id ? model.id : undefined}
-                  selected={model.id === selectedModel}
-                  onPress={() => chooseModel(model.id)}
-                />
-              ))
-            ) : (
-              <MenuRow
-                label="没有可切换的模型"
-                detail="目标机器还没有上报模型列表"
-                onPress={() => setPicker(null)}
-              />
-            )}
-          </SheetSection>
-        </ScrollView>
-      </Sheet>
-
-      <Sheet
-        visible={picker === 'effort'}
-        onClose={() => setPicker(null)}
-        title="思考等级"
-      >
-        <SheetSection>
-          {effortOptions.map((level) => (
-            <MenuRow
-              key={level}
-              label={effortLabel(level)}
-              detail={level}
-              selected={level === effortText}
-              onPress={() => {
-                setEffortPick({ session: sessionKey, value: level })
-                setPicker(null)
-              }}
-            />
-          ))}
-        </SheetSection>
-      </Sheet>
+      <ModelEffortSheets picker={picker} models={modelOptions} efforts={effortOptions}
+        model={selectedModel} effort={effortText} onModel={chooseModel} onClose={() => setPicker(null)}
+        onEffort={level => { setEffortPick({ session: sessionKey, value: level }); setPicker(null) }} />
       {originalImage && <OriginalImageModal connection={resultConnection} target={originalImage} onClose={() => setOriginalImage(undefined)} />}
     </View>
   )

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { ArrowUp, Check, ChevronDown } from 'lucide-react-native'
+import { ArrowUp, Check, ChevronDown, Square } from 'lucide-react-native'
 
 import { useTheme } from '@/lib/theme'
 import type { DraftImage } from '@/lib/imageDrafts'
@@ -12,6 +12,9 @@ interface ComposerProps {
   error: string
   /** A quiet outcome line, such as where a steered message ended up. */
   notice?: string
+  status?: string
+  stopping?: boolean
+  onStop?: () => void
   modelLabel?: string
   effortLabel?: string
   onPickModel: () => void
@@ -24,6 +27,9 @@ export function Composer({
   canQueue,
   error,
   notice,
+  status,
+  stopping,
+  onStop,
   modelLabel,
   effortLabel,
   onPickModel,
@@ -55,6 +61,7 @@ export function Composer({
       {!imageError && !error && notice ? (
         <Text style={[styles.error, { color: c.muted }]}>{notice}</Text>
       ) : null}
+      {status ? <Text accessibilityLiveRegion="polite" style={[styles.footText, { color: c.muted }]}>{status}</Text> : null}
       <DraftImages images={images} onRemove={sending ? undefined : index => setImages(current => current.filter((_, i) => i !== index))} />
       <View style={styles.box}>
         <AddImages images={images} disabled={sending} onChange={added => { setImageError(''); setImages(previous => [...previous, ...added]) }} onError={setImageError} />
@@ -71,7 +78,15 @@ export function Composer({
             { color: c.text, backgroundColor: c.input, borderColor: c.border },
           ]}
         />
-        <Pressable
+        {onStop && (
+          <Pressable accessibilityRole="button" accessibilityLabel="停止本轮" accessibilityState={{ busy: stopping }}
+            onPress={onStop} disabled={stopping} hitSlop={4}
+            style={[styles.send, { backgroundColor: c.sidebar }]}
+          >
+            {stopping ? <ActivityIndicator size="small" color={c.muted} /> : <Square size={14} color={c.text} fill={c.text} />}
+          </Pressable>
+        )}
+        {(ready || sending || !onStop) && <Pressable
           onPress={() => void submit()}
           disabled={!ready}
           accessibilityRole="button"
@@ -86,7 +101,7 @@ export function Composer({
           ) : (
             <ArrowUp size={18} color={ready ? c.accentText : c.muted} strokeWidth={2.2} />
           )}
-        </Pressable>
+        </Pressable>}
       </View>
       {/* The model and effort pickers share the status line below the box:
           one compact row instead of a tools row plus a footer row. */}

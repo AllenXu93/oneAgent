@@ -76,8 +76,11 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 	// The closure runs on the window's thread later; keep this push's values
 	// in its own variables.
 	a.onMain(func() {
-		if update.InventoryChanged && a.settings != nil {
-			a.reloadSettings()
+		if update.InventoryChanged {
+			a.reloadWorkspaces()
+			if a.settings != nil {
+				a.reloadSettings()
+			}
 		}
 		if errText != "" {
 			a.setListErr(feedFailureText(update), errText)

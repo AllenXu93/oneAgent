@@ -2,18 +2,15 @@ package view
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/egoist/mygo/ui"
 )
 
-// The home list is the sidebar's default face, after the reference client:
-// a machine picker on top, workspace chips under it, and one flat list of
-// sessions grouped by what they want — attention first, then work in
-// flight, then days — instead of a tree the eye has to walk.
+// The home list is the sidebar's flat activity timeline.
 
 // homeLocal is the picker's value for this machine; "" is every machine and
 // anything else is a remote machine's name.
@@ -67,32 +64,22 @@ func (a *App) homeMachineOptions() []pickOption {
 	return opts
 }
 
-// machinePicker is the sidebar's top row in the home view: which machine's
-// conversations the list below belongs to.
+// machinePicker scopes both sidebar views to the same machine.
 func (a *App) machinePicker(c *ui.Context) {
-	t := c.Theme()
-	btn := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(5, 8).Radius(7).
-		Tooltip("选择要显示的机器")
-	if btn.Hovered() {
-		btn.Background(t.SurfaceHover)
-	}
-	btn.Children(func() {
-		ui.Icon(c, machineMark).Size(13, 13).TextColor(t.TextMuted)
-		ui.Text(c, a.homeMachineLabel()).FontSize(12.5).FontWeight(600).TextColor(t.Text).SingleLine()
-		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted)
-	})
+	btn := sidebarControl(c, machineMark, "机器", "机器 · "+a.homeMachineLabel(),
+		a.homeMachine != "" || a.pickOpen == "home-machine", 0)
 	spec := pickSpec{sections: []pickSection{{title: "机器", options: a.homeMachineOptions()}}}
 	spec.min, spec.max = 140, 260
 	a.pickOpenOn(c, btn, "home-machine", spec, func(v string) {
 		if a.homeMachine != v {
 			a.homeMachine = v
-			a.homeWorkspace = ""
+			a.workspaceChoices = nil
 			a.homeOlder = false
 		}
 	})
 }
 
-// homeWorkspaceNames lists the chips: the registry's workspaces for this
+// homeWorkspaceNames lists the filter options: the registry's workspaces for this
 // machine, plus the names the shown machine's rows carry, so a remote
 // machine's own workspaces filter too.
 func (a *App) homeWorkspaceNames() []string {
@@ -109,48 +96,34 @@ func (a *App) homeWorkspaceNames() []string {
 			add(w.Name)
 		}
 	}
+	for _, group := range a.workspaceGroups {
+		if a.homeMachine == "" {
+			add(group.Name)
+		} else if a.homeMachine == homeLocal {
+			for _, workspace := range a.workspaces {
+				if workspace.GroupID == group.ID {
+					add(group.Name)
+					break
+				}
+			}
+		} else {
+			for _, member := range group.Members {
+				if member.Machine == a.homeMachine {
+					add(group.Name)
+					add(member.Name)
+				}
+			}
+		}
+	}
 	for _, s := range a.sessions {
 		if !a.homeMachineMatch(s) {
 			continue
 		}
 		add(s.Workspace)
+		add(s.WorkspaceGroup)
 	}
+	slices.Sort(names)
 	return names
-}
-
-// workspaceChips is the row of filters under the machine picker: 全部 plus
-// one chip per workspace, the chosen one raised as a small card.
-func (a *App) workspaceChips(c *ui.Context) {
-	names := a.homeWorkspaceNames()
-	if len(names) == 0 {
-		return
-	}
-	t := c.Theme()
-	ui.Column(c).FillWidth().Padding(2, 10, 4, 10).Gap(4).Children(func() {
-		ui.Text(c, "工作空间").FontSize(10.5).TextColor(t.TextMuted).Padding(0, 2)
-		ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
-			chip := func(label, value string) {
-				el := ui.Text(c, label).FontSize(11.5).Padding(3, 8).Radius(7).SingleLine()
-				if a.homeWorkspace == value {
-					el.FontWeight(600).TextColor(t.Text).Background(t.Surface).
-						Border(1, tint(t.Text, 0.08))
-				} else {
-					el.TextColor(t.TextMuted)
-					if el.Hovered() {
-						el.TextColor(t.Text).Background(t.SurfaceHover)
-					}
-				}
-				if el.Clicked() {
-					a.homeWorkspace = value
-					a.homeOlder = false
-				}
-			}
-			chip("全部", "")
-			for _, name := range names {
-				chip(name, name)
-			}
-		})
-	})
 }
 
 // homeMachineMatch scopes a row to the picker's machine.
@@ -164,44 +137,51 @@ func (a *App) homeMachineMatch(s model.Session) bool {
 	return s.Remote && s.Machine == a.homeMachine
 }
 
-// homeWorkspaceMatch scopes a row to the chosen workspace chip.
+// homeWorkspaceMatch scopes a row to the chosen workspace filter.
 func (a *App) homeWorkspaceMatch(s model.Session) bool {
-	if a.homeWorkspace == "" {
+	if len(a.workspaceChoices) == 0 {
 		return true
 	}
-	if s.Workspace == a.homeWorkspace {
+	if s.WorkspaceOverride == "none" {
+		return false
+	}
+	if slices.Contains(a.workspaceChoices, s.Workspace) || slices.Contains(a.workspaceChoices, s.WorkspaceGroup) {
 		return true
 	}
 	// A registered workspace claims rows by ID even where a row's display
 	// name differs from the registry's.
 	for _, w := range a.workspaces {
-		if w.Name == a.homeWorkspace && w.ID != "" && s.WorkspaceID == w.ID {
+		if slices.Contains(a.workspaceChoices, w.Name) && !s.Remote && w.ID != "" && s.WorkspaceID == w.ID {
 			return true
+		}
+	}
+	for _, group := range a.workspaceGroups {
+		if slices.Contains(a.workspaceChoices, group.Name) && group.ID != "" && s.WorkspaceGroupID == group.ID {
+			return true
+		}
+		for _, member := range group.Members {
+			if member.Key != "" && member.Key == s.WorkspaceID && member.Machine == s.Machine &&
+				(slices.Contains(a.workspaceChoices, group.Name) || slices.Contains(a.workspaceChoices, member.Name)) {
+				return true
+			}
+		}
+		if !s.Remote && slices.Contains(a.workspaceChoices, group.Name) {
+			for _, w := range a.workspaces {
+				if w.GroupID == group.ID && w.ID != "" && w.ID == s.WorkspaceID {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
 
-// homeSessions filters the list for the home view: machine, workspace chip,
-// the shared search, engine and status filters. Unlike the
-// old activity window there is no time cutoff — age is the grouping, and
-// the older-than-a-month rows fold under their own row instead of vanishing.
+// homeSessions uses the same filters as the tree and orders rows by last activity.
 func (a *App) homeSessions() []model.Session {
-	q := strings.ToLower(strings.TrimSpace(a.query))
-	out := make([]model.Session, 0, len(a.sessions))
-	for _, s := range a.sessions {
-		if !a.sidebarScopeMatch(s) || !a.homeMachineMatch(s) || !a.homeWorkspaceMatch(s) {
-			continue
-		}
-		if !a.statusFilter.matches(s) {
-			continue
-		}
-		if q != "" && !matches(s, q) {
-			continue
-		}
-		out = append(out, s)
-	}
-	present.SortSessions(out)
+	out := a.filteredSessions()
+	slices.SortStableFunc(out, func(a, b model.Session) int {
+		return b.Updated.Compare(a.Updated)
+	})
 	return out
 }
 
@@ -211,16 +191,11 @@ type homeGroup struct {
 	sessions []model.Session
 }
 
-// attentionFor bounds how long a stopped-short turn keeps its place at the
-// top of the home list. A question waits for its answer however old it is;
-// a failure from last week is history, and would otherwise pin the group
-// open forever.
+// attentionFor limits recent stops in the attention filter. A question
+// still needs its answer regardless of age.
 const attentionFor = 48 * time.Hour
 
-// wantsAttention says a row belongs to the home list's first group: its
-// turn stopped short and the user is still the one who can move it. Unread
-// stays in its day group (bold, with the green dot) and in the bottom
-// panel; this group is only for rows that wait on the user now.
+// wantsAttention marks stopped-short turns the user can still move forward.
 func wantsAttention(s model.Session, now time.Time) bool {
 	if s.Status == "" || quietStatus(s.Status, s.IncompleteReason, s.Updated, now) {
 		return false
@@ -228,42 +203,26 @@ func wantsAttention(s model.Session, now time.Time) bool {
 	return s.IncompleteReason == "input_required" || now.Sub(s.Updated) <= attentionFor
 }
 
-// homeGroups partitions the filtered rows the way the reference client
-// does: what wants the user first, then work in flight, then settled days.
-// Rows older than a month return separately, for the folded 「更早」 row.
+// homeGroups partitions the timeline by date and folds rows older than a month.
 func homeGroups(sessions []model.Session, now time.Time) (groups []homeGroup, older []model.Session) {
 	y, m, d := now.Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+	yesterday := today.AddDate(0, 0, -1)
 	day := 24 * time.Hour
-	attention := homeGroup{label: "待处理"}
-	running := homeGroup{label: "运行中"}
 	buckets := []homeGroup{{label: "今天"}, {label: "昨天"}, {label: "过去 7 天"}, {label: "过去 30 天"}}
 	for _, s := range sessions {
-		switch {
-		case runningStatus(s.Status):
-			running.sessions = append(running.sessions, s)
-		case wantsAttention(s, now):
-			attention.sessions = append(attention.sessions, s)
+		switch age := now.Sub(s.Updated); {
+		case !s.Updated.Before(today):
+			buckets[0].sessions = append(buckets[0].sessions, s)
+		case !s.Updated.Before(yesterday):
+			buckets[1].sessions = append(buckets[1].sessions, s)
+		case age <= 7*day:
+			buckets[2].sessions = append(buckets[2].sessions, s)
+		case age <= 30*day:
+			buckets[3].sessions = append(buckets[3].sessions, s)
 		default:
-			switch age := now.Sub(s.Updated); {
-			case s.Updated.After(today):
-				buckets[0].sessions = append(buckets[0].sessions, s)
-			case s.Updated.After(today.Add(-day)):
-				buckets[1].sessions = append(buckets[1].sessions, s)
-			case age <= 7*day:
-				buckets[2].sessions = append(buckets[2].sessions, s)
-			case age <= 30*day:
-				buckets[3].sessions = append(buckets[3].sessions, s)
-			default:
-				older = append(older, s)
-			}
+			older = append(older, s)
 		}
-	}
-	if len(attention.sessions) > 0 {
-		groups = append(groups, attention)
-	}
-	if len(running.sessions) > 0 {
-		groups = append(groups, running)
 	}
 	for _, b := range buckets {
 		if len(b.sessions) > 0 {
@@ -348,7 +307,7 @@ func (a *App) homeEmpty(c *ui.Context) {
 		message = "没有匹配的 session"
 	case a.homeMachine != "" && a.homeMachine != homeLocal:
 		message = a.homeMachine + " 上没有匹配的 session"
-	case a.homeWorkspace != "":
+	case len(a.workspaceChoices) > 0:
 		message = "这个工作空间还没有会话"
 	case a.homeMachine == homeLocal:
 		message = "本机没有匹配的 session"

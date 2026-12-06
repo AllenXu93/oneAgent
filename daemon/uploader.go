@@ -210,6 +210,11 @@ func (d *daemon) managedRow(ctx context.Context, row *store.Session) {
 // with an owner sends its row alone: its content is kept elsewhere.
 func (d *daemon) pushSession(ctx context.Context, sink store.Sink, item local.Dirty) error {
 	d.managedRow(ctx, &item.Row)
+	if at, ok := nativeActivityAfterFailure(ctx, d.db, d.sessions, []store.Session{item.Row})[item.Key]; ok {
+		// The native conversation resumed. Let the gateway infer its current
+		// status from the file state and activity instead of the old run.
+		item.Row.Updated, item.Row.Status = at, ""
+	}
 	uploaded := item.Uploaded
 	for {
 		var events []store.Event

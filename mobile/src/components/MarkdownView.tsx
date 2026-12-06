@@ -1,10 +1,11 @@
 import { memo, useMemo, type ReactNode } from 'react'
-import { Linking, Text, useColorScheme, View, type TextStyle } from 'react-native'
+import { Linking, Text, useColorScheme, View, type TextStyle, type ViewStyle } from 'react-native'
 import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked'
 
 import { useFileLinks } from '@/lib/fileLinkContext'
 import { fileTargetAtLine } from '@/lib/fileLinks'
 import { mono, useTheme } from '@/lib/theme'
+import { CopyText } from './CopyText'
 
 // onPress returns true when the app handled the link itself, such as opening a
 // file preview; otherwise the renderer opens it the way every other link is.
@@ -22,6 +23,15 @@ class MessageRenderer extends Renderer {
     // Image bytes come from a session-scoped attachment request. A Markdown
     // URL from a legacy message must not open a local file or ping a remote host.
     return <Text key={this.getKey()}>{alt ? `［图片：${alt}］` : '［图片不可用］'}</Text>
+  }
+
+  override code(text: string, language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle) {
+    return (
+      <View key={this.getKey()}>
+        <CopyText text={text} label="复制代码" />
+        {super.code(text, language, containerStyle, textStyle)}
+      </View>
+    )
   }
 
   override link(children: string | ReactNode[], href: string, styles?: TextStyle, title?: string) {

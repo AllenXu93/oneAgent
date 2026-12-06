@@ -21,6 +21,17 @@ func (a *App) mark(c *ui.Context) {
 	ui.Image(c, resources.AppIcon).Size(58, 58)
 }
 
+const paneHeaderLeft float32 = 32
+
+func paneHeader(c *ui.Context) ui.Element {
+	return ui.Column(c).FillWidth().Padding(12, 12, 6, paneHeaderLeft).Gap(8).DragWindow()
+}
+
+func paneTitle(c *ui.Context, title string) ui.Element {
+	return ui.Text(c, title).Role(ui.RoleHeading).Level(1).FontSize(15).FontWeight(600).
+		LetterSpacing(-0.2).SingleLine().Shrink(1).MinWidth(0)
+}
+
 // header is one compact line: whose conversation this is and what state it
 // is in, with the price and the pane toggles at the right. The longer facts
 // — the model's rate card, the token ledger, the full directory — unfold
@@ -32,8 +43,8 @@ func (a *App) header(c *ui.Context) {
 
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
-	ui.Column(c).Padding(12, 12, 6, 32).Gap(8).DragWindow().Children(func() {
-		row := ui.Row(c).Gap(8).AlignItems(ui.Center)
+	paneHeader(c).Children(func() {
+		row := ui.Row(c).MinHeight(26).Gap(8).AlignItems(ui.Center)
 		// With the toolbar auto-hidden the icons appear under the pointer;
 		// an open ··· menu keeps them on screen so its anchor stays put.
 		showIcons := !a.headerAutoHide || row.Hovered() || a.pickOpen == "header-more"
@@ -45,8 +56,7 @@ func (a *App) header(c *ui.Context) {
 			}
 			// The title keeps its own width and the facts follow it directly,
 			// instead of a spacer pushing them to the window's far edge.
-			ui.Text(c, clipRunes(s.Title, headerTitleRunes)).FontSize(15).FontWeight(600).
-				LetterSpacing(-0.2).SingleLine().Shrink(1).MinWidth(0).Tooltip(s.Title)
+			paneTitle(c, clipRunes(s.Title, headerTitleRunes)).Tooltip(s.Title)
 			// The facts read as a footer line under the title's own size:
 			// smaller type, sitting on the title's baseline rather than
 			// floating at its middle.

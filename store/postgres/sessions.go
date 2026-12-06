@@ -100,6 +100,9 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 	if q.Machine != "" {
 		where += ` AND machine = ` + arg(q.Machine)
 	}
+	if len(q.Machines) != 0 {
+		where += ` AND machine = ANY(` + arg(q.Machines) + `)`
+	}
 	if q.Engine != "" {
 		where += ` AND engine = ` + arg(q.Engine)
 	}
@@ -130,11 +133,24 @@ func (s *Store) QuerySessions(ctx context.Context, q store.SessionQuery) ([]stor
 			OR (COALESCE(status, '') = '' AND state = ` + arg(engine.StateRunning) + `)
 			OR (COALESCE(status, '') = '' AND state = ` + arg(engine.StateOpen) + ` AND updated_at >= ` + arg(time.Now().Add(-store.ActiveWindow)) + `))`
 	}
+	if q.Query != "" {
+		where += ` AND strpos(lower(concat_ws(chr(31), title, cwd, workspace, model, status,
+			machine, engine, native_id, agent_path, project_id, project_name, project_path)), lower(` + arg(q.Query) + `)) > 0`
+	}
 	var total int
 	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM sessions WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	const refOrder = `(machine || ':' || engine || ':' || native_id) COLLATE "C"`
+	if p := q.After; p != nil {
+		at := arg(p.Updated)
+		where += ` AND (updated_at < ` + at + ` OR (updated_at = ` + at + ` AND
+			` + refOrder + ` > ` + arg(p.Ref.String()) + `))`
+	}
 	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE ` + where + ` ORDER BY updated_at DESC`
+	if q.After != nil || q.Query != "" {
+		query += `, ` + refOrder
+	}
 	if q.Limit > 0 {
 		query += ` LIMIT ` + arg(q.Limit)
 	}

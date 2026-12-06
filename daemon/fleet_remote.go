@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
@@ -183,48 +184,51 @@ func (f *Fleet) correctActivity(ctx context.Context, rows []store.Session) {
 }
 
 func (f *Fleet) followNativeAfterFailure(ctx context.Context, rows []store.Session) {
-	if f.db == nil {
-		return
-	}
-	indexes := make(map[local.Key][]int)
-	at := make(map[local.Key]time.Time)
+	last := nativeActivityAfterFailure(ctx, f.db, f.manager, rows)
+	now := time.Now()
 	for i := range rows {
-		if rows[i].ManagedID == "" {
+		key := local.Key{Engine: rows[i].Engine, NativeID: rows[i].NativeID}
+		if at, ok := last[key]; ok {
+			rows[i].Updated = at
+			rows[i].Status = store.CollectedStatus(rows[i].State, at, now)
+			rows[i].IncompleteReason = store.CollectedReason(rows[i].State, at, now)
+		}
+	}
+}
+
+// nativeActivityAfterFailure finds conversations whose own CLI wrote new
+// events after a managed attempt failed or discovered another active writer.
+func nativeActivityAfterFailure(ctx context.Context, db *local.Store, manager *session.Manager, rows []store.Session) map[local.Key]time.Time {
+	if db == nil || manager == nil {
+		return nil
+	}
+	failedAt := make(map[local.Key]time.Time)
+	for _, row := range rows {
+		if row.ManagedID == "" || (row.Status != store.StatusFailed &&
+			!(row.Status == store.StatusIncomplete && row.IncompleteReason == store.ReasonBusy)) {
 			continue
 		}
-		if rows[i].Status != store.StatusFailed &&
-			!(rows[i].Status == store.StatusIncomplete && rows[i].IncompleteReason == store.ReasonBusy) {
-			continue
-		}
-		managed, err := f.manager.Get(ctx, rows[i].ManagedID)
+		managed, err := manager.Get(ctx, row.ManagedID)
 		if err != nil {
 			continue
 		}
-		key := local.Key{Engine: rows[i].Engine, NativeID: rows[i].NativeID}
-		indexes[key] = append(indexes[key], i)
-		at[key] = managed.Updated
+		failedAt[local.Key{Engine: row.Engine, NativeID: row.NativeID}] = managed.Updated
 	}
-	if len(indexes) == 0 {
-		return
+	if len(failedAt) == 0 {
+		return nil
 	}
-	keys := make([]local.Key, 0, len(indexes))
-	for key := range indexes {
+	keys := make([]local.Key, 0, len(failedAt))
+	for key := range failedAt {
 		keys = append(keys, key)
 	}
-	last, err := f.db.LastEvents(ctx, keys)
+	last, err := db.LastEvents(ctx, keys)
 	if err != nil {
-		return
+		return nil
 	}
-	now := time.Now()
-	for key, eventAt := range last {
-		failed := at[key]
-		if !eventAt.After(failed) {
-			continue
-		}
-		for _, i := range indexes[key] {
-			rows[i].Updated = eventAt
-			rows[i].Status = store.CollectedStatus(rows[i].State, eventAt, now)
-			rows[i].IncompleteReason = store.CollectedReason(rows[i].State, eventAt, now)
+	for key, at := range last {
+		if !at.After(failedAt[key]) {
+			delete(last, key)
 		}
 	}
+	return last
 }

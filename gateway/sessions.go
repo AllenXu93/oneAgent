@@ -4,9 +4,14 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/fleet"
@@ -14,6 +19,47 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
 )
+
+func (g *Gateway) searchSessions(w http.ResponseWriter, r *http.Request) error {
+	values := r.URL.Query()
+	query := strings.TrimSpace(values.Get("q"))
+	if query == "" || len(query) > 512 {
+		return badRequest("q must contain 1–512 bytes")
+	}
+	limit := min(max(intParam(values.Get("limit"), 50), 1), 100)
+	q := store.SessionQuery{
+		Query: query, Machine: values.Get("machine"), Engine: values.Get("engine"),
+		Active: boolParam(values.Get("active")), Machines: slices.Collect(maps.Keys(g.allowed)), Limit: limit + 1,
+	}
+	if q.Machine != "" && !g.machineAllowed(q.Machine) {
+		return forbidden("machine %s is not allowed", q.Machine)
+	}
+	if cursor := values.Get("after"); cursor != "" {
+		var position store.SessionPosition
+		decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil || json.Unmarshal(decoded, &position) != nil || position.Updated.IsZero() ||
+			position.Ref.Machine == "" || position.Ref.Engine == "" || position.Ref.NativeID == "" {
+			return badRequest("invalid session cursor")
+		}
+		q.After = &position
+	}
+	rows, total, err := g.querySessions(r.Context(), q)
+	if err != nil {
+		return err
+	}
+	var next string
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		cursor, err := json.Marshal(store.SessionPosition{Ref: last.Ref, Updated: last.Updated})
+		if err != nil {
+			return err
+		}
+		next = base64.RawURLEncoding.EncodeToString(cursor)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows, "total": total, "next_cursor": next})
+	return nil
+}
 
 func (g *Gateway) list(w http.ResponseWriter, r *http.Request) error {
 	values := r.URL.Query()
@@ -53,7 +99,10 @@ func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]st
 				kept = append(kept, row)
 			}
 		}
-		rows, total = kept, len(kept)
+		rows = kept
+		if len(q.Machines) == 0 {
+			total = len(kept)
+		}
 	}
 	// Read marks are shared state, not part of the row the machine uploaded.
 	// A store that does not keep them leaves each device its own.

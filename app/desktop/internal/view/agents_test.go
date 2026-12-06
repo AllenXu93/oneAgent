@@ -23,17 +23,19 @@ func TestAgentSidebarKeepsAncestorContextForRecentActiveAndSearchFilters(t *test
 	for _, scenario := range []struct {
 		name   string
 		mode   tree.Mode
-		active bool
+		status string
 		query  string
+		window string
 	}{
-		{name: "recent", mode: tree.ByActivity},
-		{name: "active", mode: tree.ByLocal, active: true},
+		{name: "recent", mode: tree.ByActivity, window: "1 天"},
+		{name: "active", mode: tree.ByLocal, status: "运行中"},
 		{name: "agent path search", mode: tree.ByLocal, query: "controller_impl"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			app.mode, app.query, app.statusFilter = int(scenario.mode), scenario.query, ""
-			if scenario.active {
-				app.statusFilter = sidebarActive
+			app.mode, app.query, app.windowChoice = int(scenario.mode), scenario.query, scenario.window
+			app.statusChoices = nil
+			if scenario.status != "" {
+				app.statusChoices = []string{scenario.status}
 			}
 			visible := app.filteredSessions()
 			if len(visible) != 2 {

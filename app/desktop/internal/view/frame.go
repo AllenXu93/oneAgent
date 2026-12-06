@@ -42,8 +42,7 @@ func (a *App) View(c *ui.Context) {
 	if a.isReadingPaper() && c.Shortcut(0, ui.KeyEscape) {
 		a.readingSession = ""
 	}
-	// The window-level keys the sidebar's controls already offer by mouse:
-	// refresh, and the four list modes in their tab order.
+	// The sidebar's view switch also works with Command-1 and Command-2.
 	if a.settings == nil {
 		c.OnShortcut(ui.Cmd, ui.KeyR, func() {
 			if !a.refreshing {
@@ -51,8 +50,8 @@ func (a *App) View(c *ui.Context) {
 			}
 		})
 		if a.newChat == nil {
-			for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
-				mode := []int{modeHome, int(tree.ByActivity), int(tree.ByLocal), int(tree.ByWorkspace)}[i]
+			for i, key := range []ui.Key{ui.Key1, ui.Key2} {
+				mode := []int{modeHome, int(tree.ByWorkspace)}[i]
 				c.OnShortcut(ui.Cmd, key, func() {
 					a.mode = mode
 					a.recap = nil
@@ -61,8 +60,7 @@ func (a *App) View(c *ui.Context) {
 		}
 	}
 	width, _ := c.Size()
-	// The split's own floor is a sliver; keep the nav wide enough for its
-	// tabs here, so dragging the divider cannot squeeze them onto two lines.
+	// The split's own floor is a sliver; keep session rows readable.
 	if a.sidebarWidth < sidebarWidthMin {
 		a.sidebarWidth = sidebarWidthMin
 	}
@@ -81,8 +79,7 @@ func (a *App) View(c *ui.Context) {
 					}
 				})
 			} else if !a.headerShown() {
-				// A session's own header is the drag strip, so it sits at the
-				// very top; every other page keeps the plain title band.
+				// Pages with their own title strip sit at the top of the pane.
 				dragBand(c)
 			}
 			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
@@ -97,13 +94,13 @@ func (a *App) View(c *ui.Context) {
 	a.resultPreviewView(c)
 }
 
-// headerShown says the main pane opens with the session's own one-line
-// header, which doubles as the window's drag strip. Every other page — the
-// empty pane, a review workspace, settings — keeps the plain title band.
+// headerShown says the main pane supplies its own drag strip.
 func (a *App) headerShown() bool {
-	return a.settings == nil && a.newChat == nil &&
-		a.detail != nil && !a.resultReviewOpen() && !a.isReadingPaper() &&
-		a.reviews.overview.NativeID == ""
+	if a.settings != nil || a.newChat != nil {
+		return false
+	}
+	return a.recap != nil || (a.detail != nil && !a.resultReviewOpen() && !a.isReadingPaper() &&
+		a.reviews.overview.NativeID == "")
 }
 
 // dragBand is the window's title bar area. The window hides its own bar and

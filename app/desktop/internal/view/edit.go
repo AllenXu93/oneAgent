@@ -312,12 +312,21 @@ func (a *App) setWorkspaces(list []source.Workspace) {
 	a.workspacesRev++
 }
 
+func (a *App) setWorkspaceGroups(groups []source.WorkspaceGroup) {
+	a.workspaceGroups = groups
+	a.workspacesRev++
+}
+
 func (a *App) reloadWorkspaces() {
 	go func() {
 		list, err := a.src.Workspaces(context.Background())
+		groups, groupsErr := a.src.WorkspaceGroups(context.Background())
 		a.onMain(func() {
 			if err == nil {
 				a.setWorkspaces(list)
+			}
+			if groupsErr == nil {
+				a.setWorkspaceGroups(groups)
 			}
 			if a.win != nil {
 				a.win.Invalidate()
@@ -347,7 +356,7 @@ func (a *App) treeWorkspaces() []tree.Workspace {
 	out := make([]tree.Workspace, 0, len(a.workspaces))
 	for _, w := range a.workspaces {
 		out = append(out, tree.Workspace{
-			ID: w.ID, Name: w.Name, Path: w.Path, GroupID: w.GroupID,
+			ID: w.ID, Name: w.Name, Path: w.Path, Paths: w.Paths, GroupID: w.GroupID,
 			SourceProject: w.SourceProject, Pinned: w.Pinned, Position: w.Position,
 		})
 	}

@@ -337,6 +337,7 @@ func (a *App) startConversationFeed(src windowFollower, key string, tail int) {
 			win.Update(func() {
 				if a.conversationFeed == feed {
 					feed.idle = true
+					win.Invalidate()
 				}
 			})
 			if err != nil {
@@ -525,7 +526,9 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 		return
 	}
 	win := a.win
-	feed.idle = false
+	if !page.Cached {
+		feed.idle = false
+	}
 	if page.Revoked {
 		a.dropPendingDeltas(feed)
 		feed.resetSummaryState()

@@ -158,8 +158,8 @@ func TestByActivityGroupsByDirectory(t *testing.T) {
 }
 
 // TestByWorkspaceShowsEveryRegisteredWorkspace: the mode is the place to see
-// the names the user chose, so an empty workspace is still a row; a session
-// outside every workspace belongs to the directory mode instead.
+// the names the user chose, so an empty workspace is still a row. Sessions
+// outside a workspace remain available by directory.
 func TestByWorkspaceShowsEveryRegisteredWorkspace(t *testing.T) {
 	now := time.Now()
 	sessions := []model.Session{
@@ -174,14 +174,17 @@ func TestByWorkspaceShowsEveryRegisteredWorkspace(t *testing.T) {
 		{Name: "empty", Path: "/tmp/empty"},
 	}
 	roots := BuildWithWorkspaces(sessions, ByWorkspace, workspaces)
-	if got := names(roots); len(got) != 3 || got[0] != "alpha" || got[1] != "empty" || got[2] != "zebra" {
-		t.Fatalf("roots = %v, want alpha, empty, zebra", got)
+	if got := names(roots); len(got) != 4 || got[0] != "alpha" || got[1] != "empty" || got[2] != "zebra" || got[3] != "未归组" {
+		t.Fatalf("roots = %v, want alpha, empty, zebra, 未归组", got)
 	}
 	if roots[1].Count != 0 || roots[1].Key != "ws:empty" {
 		t.Fatalf("empty workspace = %+v", roots[1])
 	}
 	if roots[2].Count != 1 || roots[2].Children[0].Session.Key != "c" {
 		t.Fatalf("zebra = %+v", roots[2])
+	}
+	if roots[3].Count != 2 || roots[3].Children[0].Path != "/tmp" {
+		t.Fatalf("unassigned directory tree = %+v", roots[3])
 	}
 }
 
@@ -280,13 +283,17 @@ func TestCollectedRowsJoinTheirRegisteredWorkspace(t *testing.T) {
 	for _, n := range roots {
 		byName[n.Name] = n
 	}
-	for name, want := range map[string]string{"oneAgent": "old", "sub": "deep", "repo": "plain"} {
-		n := byName[name]
-		if n == nil || n.Count != 1 || n.Children[0].Session == nil || n.Children[0].Session.Key != want {
-			t.Fatalf("%s = %+v, want %s alone", name, n, want)
+	for workspace, want := range map[string]struct{ dir, key string }{
+		"oneAgent": {"ankhorage", "old"}, "sub": {"deeper", "deep"}, "repo": {"other", "plain"},
+	} {
+		n := byName[workspace]
+		if n == nil || n.Count != 1 || len(n.Children) != 1 || n.Children[0].Name != want.dir ||
+			len(n.Children[0].Children) != 1 || n.Children[0].Children[0].Session == nil ||
+			n.Children[0].Children[0].Session.Key != want.key {
+			t.Fatalf("%s = %+v, want %s under %s", workspace, n, want.key, want.dir)
 		}
 	}
-	if got := byName["repo"].Children[0].Session; got.Workspace != "repo" || got.WorkspaceID != "w-repo" {
+	if got := byName["repo"].Children[0].Children[0].Session; got.Workspace != "repo" || got.WorkspaceID != "w-repo" {
 		t.Fatalf("resolved row = %+v, want the repo workspace", got)
 	}
 }

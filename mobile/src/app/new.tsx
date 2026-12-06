@@ -16,10 +16,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronLeft } from 'lucide-react-native'
 
 import { AddImages, DraftImages } from '@/components/DraftImages'
-import { ApiError, api, errorMessage, type Session } from '@/lib/api'
+import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
+import { MenuRow } from '@/components/Sheet'
+import { ApiError, api, errorMessage, type MachineInfo, type MachineStatus, type Session } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { notificationScope } from '@/lib/completionDevice'
-import { shortPath } from '@/lib/format'
+import { effortLabel, shortPath } from '@/lib/format'
 import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
 import { radius, useTheme } from '@/lib/theme'
 
@@ -29,6 +31,9 @@ export default function NewSessionScreen() {
   const { token, gateway, signOut } = useAuth()
 
   const [sessions, setSessions] = useState<Session[]>([])
+  const [inventory, setInventory] = useState<MachineStatus[]>([])
+  const [catalog, setCatalog] = useState<{ machine: string; info: MachineInfo }>()
+  const [picker, setPicker] = useState<ModelPicker>(null)
   const [machine, setMachine] = useState('')
   const [engine, setEngine] = useState('claude')
   const [cwd, setCwd] = useState('')
@@ -45,14 +50,12 @@ export default function NewSessionScreen() {
     let active = true
     void (async () => {
       try {
-        const data = await api.list(gateway, token)
+        const [data, machines] = await Promise.all([api.list(gateway, token), api.machines(gateway, token).catch(() => [])])
         if (!active) return
         setSessions(data.sessions)
+        setInventory(machines)
         const first = data.sessions[0]
-        if (first) {
-          setMachine((current) => current || first.machine)
-          setEngine((current) => current || first.engine)
-        }
+        setMachine(current => current || machines.find(item => item.online)?.machine || machines[0]?.machine || first?.machine || '')
       } catch (caught) {
         if (!active) return
         setError(errorMessage(caught))
@@ -64,15 +67,43 @@ export default function NewSessionScreen() {
     }
   }, [gateway, token, signOut])
 
+  useEffect(() => {
+    const name = machine.trim()
+    if (!name || !token) return
+    const controller = new AbortController()
+    const debounce = setTimeout(() => {
+      void api.machine(gateway, token, name, controller.signal).then(info => {
+        if (controller.signal.aborted) return
+        setCatalog({ machine: name, info })
+        const installed = info.clis?.filter(cli => cli.installed) ?? []
+        if (installed.length) setEngine(current => installed.some(cli => cli.cli === current) ? current : installed[0].cli)
+      }).catch(error => {
+        if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) void signOut()
+      })
+    }, 200)
+    return () => {
+      clearTimeout(debounce)
+      controller.abort()
+    }
+  }, [gateway, token, machine, signOut])
+
   const machines = useMemo(
-    () => Array.from(new Set(sessions.map((session) => session.machine))).sort(),
-    [sessions],
+    () => Array.from(new Set([...inventory.map(item => item.machine), ...sessions.map(session => session.machine)])).sort(),
+    [inventory, sessions],
   )
 
+  const info = catalog?.machine === machine.trim() ? catalog.info : undefined
   const engines = useMemo(() => {
+    if (info?.clis?.length) return info.clis.filter(cli => cli.installed).map(cli => cli.cli)
     const pool = machine ? sessions.filter((session) => session.machine === machine) : sessions
     return Array.from(new Set(pool.map((session) => session.engine))).sort()
-  }, [sessions, machine])
+  }, [sessions, machine, info])
+  const noEngine = !!info?.clis?.length && !engines.length
+  const modelCatalog = info?.models?.[engine]
+  const models = modelCatalog?.models ?? []
+  const selectedModel = models.find(item => item.id === (model || modelCatalog?.default))
+  const cliEfforts = info?.clis?.find(cli => cli.cli === engine)?.capabilities?.efforts ?? []
+  const efforts = selectedModel?.efforts?.length ? selectedModel.efforts : cliEfforts
 
   const dirs = useMemo(() => {
     const pool = sessions.filter(
@@ -93,9 +124,18 @@ export default function NewSessionScreen() {
   }, [sessions, machine, engine])
 
   function pickMachine(name: string) {
+    if (name === machine) return
     setMachine(name)
+    setCwd('')
     const next = sessions.find((session) => session.machine === name)?.engine
-    if (next) setEngine(next)
+    pickEngine(next || 'claude')
+  }
+
+  function pickEngine(value: string) {
+    setEngine(value)
+    setModel('')
+    setEffort('')
+    setPicker(null)
   }
 
   function back() {
@@ -155,7 +195,7 @@ export default function NewSessionScreen() {
     }
   }
 
-  const canSend = !busy && (!!prompt.trim() || images.length > 0)
+  const canSend = !busy && !noEngine && (!!prompt.trim() || images.length > 0)
 
   return (
     <View style={{ flex: 1, backgroundColor: c.canvas }}>
@@ -192,13 +232,15 @@ export default function NewSessionScreen() {
         >
           <Section title="运行位置">
             <Field label="机器">
-              <Input value={machine} onChangeText={setMachine} placeholder="macbook" c={c} />
-              <Chips values={machines} active={machine} onPick={pickMachine} />
+              <Input value={machine} onChangeText={pickMachine} placeholder="macbook" c={c} />
+              <Chips values={machines} active={machine} onPick={pickMachine}
+                format={name => inventory.some(item => item.machine === name && item.online === false) ? `${name} · 离线` : name} />
             </Field>
 
             <Field label="引擎">
-              <Input value={engine} onChangeText={setEngine} placeholder="claude" c={c} />
-              <Chips values={engines} active={engine} onPick={setEngine} />
+              {noEngine && <Text style={[styles.hint, { color: c.muted }]}>这台机器没有上报已安装的引擎。</Text>}
+              {info?.clis?.length ? null : <Input value={engine} onChangeText={pickEngine} placeholder="claude" c={c} />}
+              <Chips values={engines} active={engine} onPick={pickEngine} />
             </Field>
 
             <Field label="工作目录">
@@ -251,12 +293,14 @@ export default function NewSessionScreen() {
             <View style={styles.row}>
               <View style={{ flex: 1 }}>
                 <Field label="模型">
-                  <Input value={model} onChangeText={setModel} placeholder="默认" c={c} autoCapitalize="none" />
+                  {models.length ? <MenuRow label={model ? selectedModel?.name || model : '默认模型'} onPress={() => setPicker('model')} /> :
+                    <Input value={model} onChangeText={setModel} placeholder="默认（可手动输入）" c={c} />}
                 </Field>
               </View>
               <View style={{ flex: 1 }}>
-                <Field label="Effort">
-                  <Input value={effort} onChangeText={setEffort} placeholder="默认" c={c} autoCapitalize="none" />
+                <Field label="思考等级">
+                  {efforts.length ? <MenuRow label={effort ? effortLabel(effort) : '默认'} onPress={() => setPicker('effort')} /> :
+                    <Input value={effort} onChangeText={setEffort} placeholder="默认" c={c} />}
                 </Field>
               </View>
             </View>
@@ -266,6 +310,15 @@ export default function NewSessionScreen() {
             会话由目标机器上的 oneAgent daemon 启动，该机器需要开启 [remote] accept_commands。
           </Text>
         </ScrollView>
+        <ModelEffortSheets picker={picker} models={models} efforts={efforts} model={model} effort={effort} allowDefault
+          onClose={() => setPicker(null)} onEffort={value => { setEffort(value); setPicker(null) }}
+          onModel={value => {
+            const next = models.find(item => item.id === (value || modelCatalog?.default))
+            const supported = next?.efforts?.length ? next.efforts : cliEfforts
+            setModel(value)
+            if (effort && !supported.includes(effort)) setEffort('')
+            setPicker(null)
+          }} />
 
         <View
           style={[

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,43 @@ func TestListNeedsAReadToken(t *testing.T) {
 	}
 	if len(body.Sessions) != 2 || body.Total != 2 {
 		t.Fatalf("got %d sessions (total %d), want 2", len(body.Sessions), body.Total)
+	}
+}
+
+func TestSearchSessionsPagesThroughHistoryOnAllowedMachines(t *testing.T) {
+	db := memstore.New()
+	now := time.Now().UTC()
+	for _, row := range []store.Session{
+		{Ref: store.Ref{Machine: "other", Engine: "codex", NativeID: "unlisted"}, Title: "needle", Updated: now},
+		{Ref: store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "newest"}, Title: "needle", Updated: now},
+		{Ref: store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "needle-tied"}, Updated: now},
+		{Ref: store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "old"}, CWD: "/work/NEEDLE", Updated: now.AddDate(0, 0, -20)},
+		{Ref: store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "archived"}, Title: "needle", Archived: true, Updated: now},
+	} {
+		if err := db.WriteBatch(t.Context(), row, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFixtureWithStore(t, db, "gpu-1")
+	after := ""
+	for _, want := range []string{"needle-tied", "newest", "old"} {
+		reply := f.request(t, http.MethodGet, "/v1/sessions/search?q=needle&limit=1&after="+url.QueryEscape(after), readToken, "")
+		var page struct {
+			Sessions []store.Session `json:"sessions"`
+			Next     string          `json:"next_cursor"`
+			Total    int             `json:"total"`
+		}
+		if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &page) != nil ||
+			page.Total != 3 || len(page.Sessions) != 1 || page.Sessions[0].NativeID != want {
+			t.Fatalf("page for %s: %d %s", want, reply.Code, reply.Body)
+		}
+		after = page.Next
+	}
+	if after != "" {
+		t.Fatal("last page still has a cursor")
+	}
+	if reply := f.request(t, http.MethodGet, "/v1/sessions/search?q=needle&after=invalid", readToken, ""); reply.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cursor returned %d", reply.Code)
 	}
 }
 

@@ -61,7 +61,8 @@ func TestWorkspaceOverrideNoneExcludesFromAutoGrouping(t *testing.T) {
 	}
 	workspaces := []Workspace{{ID: "name:A", Name: "A", Path: "/work/a"}}
 	roots := BuildWithWorkspaces(sessions, ByWorkspace, workspaces)
-	if len(roots) != 1 || roots[0].Count != 0 {
+	if len(roots) != 2 || roots[0].Name != "A" || roots[0].Count != 0 ||
+		roots[1].Name != "未归组" || roots[1].Count != 1 {
 		t.Fatalf("excluded session should not appear under workspace A: %+v", roots)
 	}
 }

@@ -43,15 +43,6 @@ func (a *App) sidebar(c *ui.Context) {
 			// find one. The search field appears in place of its row, so the
 			// list keeps the sidebar's width for rows.
 			ui.Column(c).Padding(8, 10, 6, 10).Gap(1).Children(func() {
-				// The machine picker scopes every tab, so it sits above them
-				// and stays put when the tab changes: the picker says whose
-				// conversations these are, the filter stays beside it.
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 0, 3, 0).
-					Children(func() {
-						a.machinePicker(c)
-						ui.Spacer(c)
-						a.filterButton(c)
-					})
 				a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") })
 				if a.searching || strings.TrimSpace(a.query) != "" {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(0, 2).Children(func() {
@@ -71,26 +62,13 @@ func (a *App) sidebar(c *ui.Context) {
 				} else {
 					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
 				}
-				a.sidebarRow(c, recapMark, "会话回顾", func() { a.openRecap() })
+				a.sidebarRow(c, recapMark, "时间轴", func() { a.openRecap() })
 
-				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
-					a.lightTabsOf(c, &a.mode, []sideTab{
-						{"会话", modeHome},
-						{"活跃", int(tree.ByActivity)},
-						{"目录", int(tree.ByLocal)},
-						{"工作空间", int(tree.ByWorkspace)},
-					})
-					ui.Spacer(c)
-					if a.mode == int(tree.ByWorkspace) {
-						add := footerIcon(c, plusMark, "新建工作空间")
-						if add.Clicked() {
-							a.pickWorkspaceDir()
-						}
-					}
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
+					a.machinePicker(c)
+					a.viewPicker(c)
+					a.filterButton(c)
 				})
-				if home {
-					a.workspaceChips(c)
-				}
 			})
 
 			if a.edit != nil {
@@ -118,21 +96,9 @@ func (a *App) sidebar(c *ui.Context) {
 							a.homeView(c, visible)
 							return
 						}
-						// The workspace view only shows rows a workspace
-						// claims. Say where the rest are instead of letting
-						// them seem lost.
-						if a.mode == int(tree.ByWorkspace) {
-							if n := tree.Unassigned(visible, a.treeWorkspaces()); n > 0 {
-								a.unassignedHint(c, n)
-							}
-						}
 						if len(roots) == 0 {
 							message := "没有匹配的 session"
 							switch {
-							case a.mode == int(tree.ByWorkspace) && len(a.workspaces) == 0:
-								message = "还没有工作空间。点右上角 + 从目录新建，或在目录的「…」菜单里设为 workspace。"
-							case a.mode == int(tree.ByWorkspace):
-								message = "还没有会话落在工作空间目录里"
 							case len(all) == 0 && a.listErr == "":
 								message = "还没有收集到 session"
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
@@ -144,7 +110,7 @@ func (a *App) sidebar(c *ui.Context) {
 						a.treeView(c, roots)
 					})
 			})
-			if home && a.statusFilter != sidebarArchived {
+			if home && !a.onlyArchived() {
 				a.unreadPanel(c)
 			}
 
@@ -156,10 +122,10 @@ func (a *App) sidebar(c *ui.Context) {
 				ui.Text(c, fmt.Sprintf("%d / %d", len(visible), len(all))).
 					FontSize(10.5).TextColor(t.TextMuted).SingleLine().
 					Tooltip(fmt.Sprintf("共 %d 个会话，显示 %d 个", len(all), len(visible)))
-				if archived := a.archivedCount(); archived > 0 || a.statusFilter == sidebarArchived {
+				if archived := a.archivedCount(); archived > 0 || a.onlyArchived() {
 					tip := fmt.Sprintf("已归档 %d · 仅看已归档", archived)
 					fg := t.TextMuted
-					if a.statusFilter == sidebarArchived {
+					if a.onlyArchived() {
 						tip, fg = "返回未归档会话", t.Text
 					}
 					btn := ui.Row(c).Gap(3).AlignItems(ui.Center).
@@ -173,10 +139,10 @@ func (a *App) sidebar(c *ui.Context) {
 							TextColor(fg).SingleLine()
 					})
 					if btn.Clicked() {
-						if a.statusFilter == sidebarArchived {
-							a.statusFilter = ""
+						if a.onlyArchived() {
+							a.statusChoices = nil
 						} else {
-							a.statusFilter = sidebarArchived
+							a.statusChoices = []string{sidebarArchived}
 						}
 					}
 				}
@@ -223,26 +189,6 @@ func footerIcon(c *ui.Context, icon *ui.SVG, tip string) ui.Element {
 		ui.Icon(c, icon).Size(12, 12).TextColor(t.TextMuted)
 	})
 	return btn
-}
-
-// unassignedHint explains the one rule that makes the workspace view look
-// incomplete: rows no workspace claims are not listed here. It doubles as a
-// shortcut to the view that does list them.
-func (a *App) unassignedHint(c *ui.Context, n int) {
-	t := c.Theme()
-	row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
-		Padding(6, 8).Radius(7).Background(tint(t.Text, 0.03))
-	if row.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
-	row.Children(func() {
-		ui.Text(c, fmt.Sprintf("%d 个会话不属于任何工作空间", n)).FontSize(11).
-			TextColor(t.TextMuted).Grow(1).SingleLine()
-		ui.Text(c, "在本地查看 →").FontSize(11).TextColor(t.Text).SingleLine()
-	})
-	if row.Clicked() {
-		a.mode = int(tree.ByLocal)
-	}
 }
 
 // sidebarRow is a navigation row: an icon, a label and nothing raised until
@@ -304,103 +250,204 @@ func (a *App) lightTabsOf(c *ui.Context, selected *int, tabs []sideTab) {
 		})
 }
 
-// filterButton keeps the list's filters in one panel sized to their labels,
-// instead of a chain of submenus that takes the menu system's wide minimum.
-func (a *App) filterButton(c *ui.Context) {
+func sidebarControl(c *ui.Context, icon *ui.SVG, label, tip string, selected bool, count int) ui.Element {
 	t := c.Theme()
-	btn := ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(4, 6).Radius(6).
-		Tooltip("筛选会话")
-	if btn.Hovered() {
+	btn := ui.Row(c).Gap(4).Height(30).Padding(0, 8).AlignItems(ui.Center).Radius(7).
+		Label(label).Tooltip(tip).Background(tint(t.Text, 0.045))
+	fg := t.TextMuted
+	if btn.Hovered() || selected {
 		btn.Background(t.SurfaceHover)
+		fg = t.Text
 	}
 	btn.Children(func() {
-		label := "筛选"
-		if a.statusFilter != "" {
-			label += " · " + string(a.statusFilter)
-		} else if len(a.engineChoices) > 0 {
-			label += fmt.Sprintf(" · %d 个引擎", len(a.engineChoices))
+		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
+		if count > 0 {
+			ui.Text(c, strconv.Itoa(count)).FontSize(10.5).TextColor(fg)
 		}
-		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted)
+		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(fg)
 	})
+	return btn
+}
 
-	spec := pickSpec{min: 130, max: 240, multi: true}
-	spec.actions = []pickAction{{label: "完成", run: func() { a.pickOpen = "" }}}
-	if a.mode == int(tree.ByActivity) {
-		opts := make([]pickOption, 0, len(a.windowOptions()))
-		for _, w := range a.windowOptions() {
-			opts = append(opts, pickOption{label: w, value: w, checked: w == a.windowChoice})
+func (a *App) viewPicker(c *ui.Context) {
+	workspace := a.mode == int(tree.ByWorkspace)
+	label, icon := "活跃时间", activityMark
+	if workspace {
+		label, icon = "工作空间", workspaceMark
+	}
+	btn := sidebarControl(c, icon, "视图", "视图 · "+label, a.pickOpen == "sidebar-view", 0)
+	a.pickOpenOn(c, btn, "sidebar-view", pickSpec{
+		min: 144, max: 220,
+		sections: []pickSection{{title: "视图", options: []pickOption{
+			{label: "活跃时间", value: "activity", checked: !workspace},
+			{label: "工作空间", value: "workspace", checked: workspace},
+		}}},
+		actions: []pickAction{{label: "新建工作空间", run: a.pickWorkspaceDir}},
+	}, func(value string) {
+		a.mode = modeHome
+		if value == "workspace" {
+			a.mode = int(tree.ByWorkspace)
 		}
-		spec.sections = append(spec.sections, pickSection{title: "时间范围", options: opts})
-	}
-	engines := []pickOption{{label: "全部引擎", value: "engine:", checked: len(a.engineChoices) == 0}}
-	for _, e := range a.engineOptions() {
-		engines = append(engines, pickOption{label: e, value: "engine:" + e, checked: slices.Contains(a.engineChoices, e)})
-	}
-	spec.sections = append(spec.sections, pickSection{title: "引擎（可多选）", options: engines})
+		a.recap = nil
+	})
+}
 
-	statuses := []pickOption{{label: "全部", value: "status:", checked: a.statusFilter == ""}}
-	for _, status := range []sidebarStatus{sidebarActive, sidebarRunning, sidebarWaiting, sidebarCompleted, sidebarFailed, sidebarArchived} {
-		statuses = append(statuses, pickOption{
-			label: string(status), value: "status:" + string(status), checked: a.statusFilter == status,
-		})
-	}
-	spec.sections = append(spec.sections, pickSection{title: "状态", options: statuses})
+type sidebarFilterGroup struct {
+	label   string
+	multi   bool
+	options []pickOption
+	pick    func(string)
+}
 
-	a.pickOpenOn(c, btn, "filter", spec, func(v string) {
-		if engine, ok := strings.CutPrefix(v, "engine:"); ok {
-			a.toggleSidebarEngine(engine)
-		} else if status, ok := strings.CutPrefix(v, "status:"); ok {
-			a.statusFilter = sidebarStatus(status)
+func multiSidebarFilter(label, all string, options []string, selection *[]string) sidebarFilterGroup {
+	rows := []pickOption{{label: all, checked: len(*selection) == 0}}
+	for _, option := range options {
+		rows = append(rows, pickOption{label: option, value: option, checked: slices.Contains(*selection, option)})
+	}
+	// A workspace or Agent can disappear from the live inventory while selected.
+	for _, value := range *selection {
+		if !slices.Contains(options, value) {
+			rows = append(rows, pickOption{label: value, value: value, checked: true})
+		}
+	}
+	return sidebarFilterGroup{label: label, multi: true, options: rows, pick: func(value string) {
+		switch pos := slices.Index(*selection, value); {
+		case value == "":
+			*selection = nil
+		case pos >= 0:
+			*selection = slices.Delete(*selection, pos, pos+1)
+		default:
+			*selection = append(*selection, value)
+		}
+	}}
+}
+
+func (a *App) filterButton(c *ui.Context) {
+	count := len(a.workspaceChoices) + len(a.engineChoices) + len(a.statusChoices)
+	if a.windowChoice != "" {
+		count++
+	}
+	btn := sidebarControl(c, filterMark, "筛选", "筛选会话", count > 0 || a.pickOpen == "filter", count)
+	if btn.Clicked() {
+		if a.pickOpen == "filter" {
+			a.pickOpen = ""
 		} else {
-			a.windowChoice = v
+			a.pickOpen, a.filterSection = "filter", "工作空间"
+			a.pickQuery, a.pickIndex, a.pickReveal = "", 0, -1
 		}
-		a.invalidate()
+	}
+	if a.pickOpen != "filter" {
+		return
+	}
+
+	windows := []pickOption{{label: "不限时间", checked: a.windowChoice == ""}}
+	for _, label := range a.windowOptions()[1:] {
+		windows = append(windows, pickOption{label: label, value: label, checked: a.windowChoice == label})
+	}
+	groups := []sidebarFilterGroup{
+		multiSidebarFilter("工作空间", "全部工作空间", a.homeWorkspaceNames(), &a.workspaceChoices),
+		multiSidebarFilter("Agent", "全部 Agent", a.engineOptions(), &a.engineChoices),
+		multiSidebarFilter("状态", "全部状态", []string{"仅活跃", "运行中", "待处理", "待回答", "已结束", "已完成", "失败", sidebarArchived}, &a.statusChoices),
+		{label: "最近更新时间", options: windows, pick: func(value string) { a.windowChoice = value }},
+	}
+	t := c.Theme()
+	width, _ := c.Size()
+	open := true
+	ui.PopoverBase(c, btn, &open, func(panel ui.Element) {
+		panel.Width(min(420, width-16)).Padding(6).Gap(5).Radius(10).
+			Background(t.Surface).Border(1, t.Border).Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.12))
+		panel.Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Stretch).Children(func() {
+				active := 0
+				ui.Column(c).Width(130).Gap(2).Children(func() {
+					for i, group := range groups {
+						row := ui.Row(c).FillWidth().Gap(5).Padding(7, 8).Radius(6).AlignItems(ui.Center).Label(group.label)
+						if (row.Clicked() || row.Hovered()) && a.filterSection != group.label {
+							a.filterSection = group.label
+							a.pickQuery, a.pickIndex, a.pickReveal = "", 0, -1
+							a.invalidate()
+						}
+						highlight := a.filterSection == group.label
+						fg := t.TextMuted
+						if highlight {
+							active = i
+							fg = t.Text
+							row.Background(t.SurfaceHover)
+						}
+						row.Children(func() {
+							ui.Text(c, group.label).FontSize(11.5).SingleLine().Grow(1).TextColor(fg)
+							ui.Icon(c, chevronRightMark).Size(7, 7).TextColor(fg)
+						})
+					}
+					ui.Box(c).FillWidth().Height(1).Margin(3, 4).Background(t.Border)
+					reset := ui.Row(c).FillWidth().Padding(5, 8).Radius(6).
+						Role(ui.RoleButton).Label("重置").Disabled(count == 0)
+					fg := t.TextMuted
+					if count > 0 && reset.Hovered() {
+						reset.Background(t.SurfaceHover)
+						fg = t.Text
+					}
+					reset.Children(func() {
+						ui.Text(c, "重置").FontSize(11.5).TextColor(fg)
+					})
+					if reset.Clicked() {
+						a.workspaceChoices, a.engineChoices, a.statusChoices = nil, nil, nil
+						a.windowChoice, a.pickQuery = "", ""
+						a.homeOlder = false
+						a.invalidate()
+					}
+				})
+				ui.Box(c).Width(1).Background(t.Border)
+
+				group := groups[active]
+				c.Key(group.label)
+				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+					spec := pickSpec{
+						multi:       group.multi,
+						search:      group.label == "工作空间" || len(group.options) > 9,
+						placeholder: "搜索" + group.label,
+						sections:    []pickSection{{options: group.options}},
+					}
+					a.pickChoiceList(c, spec, pickSections(spec, a.pickQuery), func(value string) {
+						group.pick(value)
+						a.homeOlder = false
+						a.invalidate()
+					})
+				})
+			})
+		})
 	})
-}
-
-type sidebarStatus string
-
-const (
-	sidebarActive    sidebarStatus = "仅活跃"
-	sidebarRunning   sidebarStatus = "运行中"
-	sidebarWaiting   sidebarStatus = "待回答"
-	sidebarCompleted sidebarStatus = "已完成"
-	sidebarFailed    sidebarStatus = "失败"
-	sidebarArchived  sidebarStatus = "已归档"
-)
-
-func (a *App) toggleSidebarEngine(engine string) {
-	if engine == "" {
-		a.engineChoices = nil
-	} else if i := slices.Index(a.engineChoices, engine); i >= 0 {
-		a.engineChoices = slices.Delete(a.engineChoices, i, i+1)
-	} else {
-		a.engineChoices = append(a.engineChoices, engine)
+	if !open && a.pickOpen == "filter" {
+		a.pickOpen = ""
 	}
 }
 
-// sidebarScopeMatch scopes the rows eligible to appear in the grouped list.
-func (a *App) sidebarScopeMatch(s model.Session) bool {
-	if len(a.engineChoices) > 0 && !slices.Contains(a.engineChoices, strings.ToLower(s.Engine)) {
-		return false
-	}
-	return s.Archived == (a.statusFilter == sidebarArchived)
+const sidebarArchived = "已归档"
+
+func (a *App) onlyArchived() bool {
+	return len(a.statusChoices) == 1 && a.statusChoices[0] == sidebarArchived
 }
 
-func (status sidebarStatus) matches(s model.Session) bool {
+func sidebarStatusMatches(status string, s model.Session, now time.Time) bool {
+	if s.Archived {
+		return status == sidebarArchived
+	}
+	running := runningStatus(s.Status) || s.Status == "" && s.Active
 	switch status {
-	case sidebarActive:
+	case "仅活跃":
 		return s.Active
-	case sidebarRunning:
-		return runningStatus(s.Status) || s.Status == "held"
-	case sidebarWaiting:
+	case "运行中":
+		return running
+	case "待处理":
+		return !running && wantsAttention(s, now)
+	case "待回答":
 		return s.Status == "waiting" || s.Status == "incomplete" && s.IncompleteReason == "input_required"
-	case sidebarCompleted, sidebarFailed:
-		return statusLabel(s.Status, s.IncompleteReason) == string(status)
-	default:
-		return true
+	case "已结束":
+		return !s.Active && quietStatus(s.Status, s.IncompleteReason, s.Updated, now)
+	case "已完成", "失败":
+		return statusLabel(s.Status, s.IncompleteReason) == status
 	}
+	return false
 }
 
 // colors is the palette in use, including the planes that ui.Theme has no
@@ -621,7 +668,10 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 		ui.Icon(c, icon).Size(13, 13).TextColor(color)
 		tip := n.ActionPath()
 		if tip == "" {
-			tip = "机器 · " + n.Name
+			tip = n.Name
+			if n.MachineRoot {
+				tip = "机器 · " + n.Name
+			}
 		}
 		if n.Project {
 			tip = "项目 · " + n.Name + "\n" + n.ProjectPath
@@ -969,13 +1019,22 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 
 func (a *App) filteredSessions() []model.Session {
 	q := strings.ToLower(strings.TrimSpace(a.query))
-	byActivity := a.mode == int(tree.ByActivity) && a.statusFilter != sidebarArchived
+	now := time.Now()
 	cutoff := a.windowCutoff()
-	out := make([]model.Session, 0, len(a.sessions))
-	eligible := make([]model.Session, 0, len(a.sessions))
-	for _, s := range a.sessions {
+	rows := a.sessions
+	if len(a.workspaceChoices) > 0 {
+		rows = tree.ResolveWorkspaces(rows, a.treeWorkspaces())
+	}
+	out := make([]model.Session, 0, len(rows))
+	eligible := make([]model.Session, 0, len(rows))
+	includeArchived := slices.Contains(a.statusChoices, sidebarArchived)
+	onlyArchived := a.onlyArchived()
+	for _, s := range rows {
+		if s.Archived && !includeArchived || !s.Archived && onlyArchived {
+			continue
+		}
 		// The machine picker scopes every tab, the trees included.
-		if !a.sidebarScopeMatch(s) || !a.homeMachineMatch(s) {
+		if !a.homeMachineMatch(s) || !a.homeWorkspaceMatch(s) {
 			continue
 		}
 		switch tree.Mode(a.mode) {
@@ -988,14 +1047,16 @@ func (a *App) filteredSessions() []model.Session {
 				continue
 			}
 		}
-		// Keep an eligible parent as context for a matching child agent.
-		eligible = append(eligible, s)
-		if !a.statusFilter.matches(s) {
+		if len(a.engineChoices) > 0 && !slices.Contains(a.engineChoices, strings.ToLower(s.Engine)) {
 			continue
 		}
-		// Keep followed sessions past the activity window. Archived sessions
-		// are browsable regardless of when they were last active.
-		if byActivity && s.Updated.Before(cutoff) && !s.Followed {
+		eligible = append(eligible, s)
+		if !s.Archived && !cutoff.IsZero() && s.Updated.Before(cutoff) && !(a.mode == int(tree.ByActivity) && s.Followed) {
+			continue
+		}
+		if len(a.statusChoices) > 0 && !slices.ContainsFunc(a.statusChoices, func(status string) bool {
+			return sidebarStatusMatches(status, s, now)
+		}) {
 			continue
 		}
 		if q != "" && !matches(s, q) {
@@ -1003,7 +1064,9 @@ func (a *App) filteredSessions() []model.Session {
 		}
 		out = append(out, s)
 	}
-	out = tree.WithAncestors(out, eligible)
+	if a.mode != modeHome {
+		out = tree.WithAncestors(out, eligible)
+	}
 	present.SortSessions(out)
 	return out
 }
@@ -1013,23 +1076,30 @@ func (a *App) filteredSessions() []model.Session {
 func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
 	c := &a.treeCache
 	if c.valid && time.Since(c.at) < sidebarCacheFor &&
-		c.query == a.query && c.window == a.windowChoice && slices.Equal(c.engines, a.engineChoices) &&
-		c.machine == a.homeMachine && c.mode == a.mode && c.status == a.statusFilter &&
+		c.query == a.query && c.window == a.windowChoice && c.machine == a.homeMachine &&
+		slices.Equal(c.engines, a.engineChoices) && slices.Equal(c.workspace, a.workspaceChoices) &&
+		slices.Equal(c.statuses, a.statusChoices) &&
+		c.mode == a.mode &&
 		c.sessions == a.sessionsRev && c.workspaces == a.workspacesRev {
 		return c.visible, c.roots
 	}
 	c.valid, c.at = true, time.Now()
-	c.query, c.window = a.query, a.windowChoice
-	c.engines = append(c.engines[:0], a.engineChoices...)
-	c.machine, c.mode, c.status = a.homeMachine, a.mode, a.statusFilter
+	c.query, c.window, c.machine = a.query, a.windowChoice, a.homeMachine
+	c.engines, c.workspace, c.statuses = slices.Clone(a.engineChoices), slices.Clone(a.workspaceChoices), slices.Clone(a.statusChoices)
+	c.mode = a.mode
 	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
 	c.visible = a.filteredSessions()
 	c.roots = tree.BuildWithWorkspaces(c.visible, tree.Mode(a.mode), a.treeWorkspaces())
+	if a.mode == int(tree.ByWorkspace) {
+		c.roots = slices.DeleteFunc(c.roots, func(root *tree.Node) bool {
+			return root.Count == 0
+		})
+	}
 	return c.visible, c.roots
 }
 
 func matches(s model.Session, q string) bool {
-	fields := []string{s.Title, s.CWD, s.Workspace, s.Engine, s.Machine, s.Model, s.Status, s.Key, s.AgentPath, s.ProjectID, s.ProjectName, s.ProjectPath}
+	fields := []string{s.Title, s.CWD, s.Workspace, s.WorkspaceGroup, s.Engine, s.Machine, s.Model, s.Status, s.Key, s.AgentPath, s.ProjectID, s.ProjectName, s.ProjectPath}
 	for _, f := range fields {
 		if strings.Contains(strings.ToLower(f), q) {
 			return true
