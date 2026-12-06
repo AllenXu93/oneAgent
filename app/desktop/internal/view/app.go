@@ -24,6 +24,11 @@ import (
 // here up; narrower, the labels wrap and the buttons squeeze.
 const sidebarWidthMin float32 = 300
 
+// fileSplitDefault is the conversation's share of the room when the file
+// pane opens: the files are a side reference, so the conversation keeps the
+// majority until the divider is dragged.
+const fileSplitDefault float32 = 60
+
 // App is the window's state.
 type App struct {
 	reviews     reviewState
@@ -292,7 +297,7 @@ func newApp(src source.Source) *App {
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},
 		sidebarWidth:     sidebarWidthMin,
-		fileSplit:        44,
+		fileSplit:        fileSplitDefault,
 		effortChoice:     "默认",
 	}
 	a.mainGID = goroutineID()

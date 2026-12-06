@@ -77,7 +77,9 @@ func (a *App) View(c *ui.Context) {
 						a.filePane = nil
 					}
 				})
-			} else {
+			} else if !a.headerShown() {
+				// A session's own header is the drag strip, so it sits at the
+				// very top; every other page keeps the plain title band.
 				dragBand(c)
 			}
 			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
@@ -90,6 +92,15 @@ func (a *App) View(c *ui.Context) {
 	}
 	a.completionCard(c)
 	a.resultPreviewView(c)
+}
+
+// headerShown says the main pane opens with the session's own one-line
+// header, which doubles as the window's drag strip. Every other page — the
+// empty pane, a review workspace, settings — keeps the plain title band.
+func (a *App) headerShown() bool {
+	return a.settings == nil && a.newChat == nil &&
+		a.detail != nil && !a.resultReviewOpen() && !a.isReadingPaper() &&
+		a.reviews.overview.NativeID == ""
 }
 
 // dragBand is the window's title bar area. The window hides its own bar and
@@ -143,7 +154,7 @@ func (a *App) sessionPanes(c *ui.Context) {
 		a.main(c)
 	}, func() {
 		a.filePanelView(c, p)
-	}).SplitReset(44).Fill()
+	}).SplitReset(fileSplitDefault).Fill()
 	a.syncFileWatch(a.filePane)
 }
 

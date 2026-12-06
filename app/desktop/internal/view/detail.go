@@ -30,7 +30,9 @@ func (a *App) header(c *ui.Context) {
 	d := a.detail
 	s := d.Session
 
-	ui.Column(c).Padding(6, 12, 6, 32).Gap(8).Children(func() {
+	// The header is the window's drag strip too, so it can sit at the very
+	// top of the pane with no title band above it.
+	ui.Column(c).Padding(6, 12, 6, 32).Gap(8).DragWindow().Children(func() {
 		row := ui.Row(c).Gap(8).AlignItems(ui.Center)
 		// With the toolbar auto-hidden the icons appear under the pointer;
 		// an open ··· menu keeps them on screen so its anchor stays put.
@@ -41,8 +43,8 @@ func (a *App) header(c *ui.Context) {
 				ui.Text(c, prefix).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(s.CWD)
 				ui.Text(c, "/").FontSize(12).TextColor(tint(t.TextMuted, 0.55)).SingleLine()
 			}
-			ui.Text(c, s.Title).FontSize(15).FontWeight(600).LetterSpacing(-0.2).
-				SingleLine().Grow(1).MinWidth(0).Tooltip(s.Title)
+			ui.Text(c, clipRunes(s.Title, headerTitleRunes)).FontSize(15).FontWeight(600).
+				LetterSpacing(-0.2).SingleLine().Grow(1).MinWidth(0).Tooltip(s.Title)
 			if branch := a.sessionBranch(s); branch != "" {
 				ui.Icon(c, branchMark).Size(11, 11).TextColor(t.TextMuted)
 				ui.Text(c, branch).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(branch)
@@ -66,6 +68,11 @@ func (a *App) header(c *ui.Context) {
 		}
 	})
 }
+
+// headerTitleRunes caps the header's title: past it the title clips with an
+// ellipsis and the tooltip carries the whole of it, so a long title cannot
+// push the status and the toolbar off the line.
+const headerTitleRunes = 20
 
 // sessionPrefix names where the conversation lives in a word or two: its
 // workspace, else the directory's own name. The full path is in the detail
