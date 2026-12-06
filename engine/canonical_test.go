@@ -61,6 +61,35 @@ func TestCanonicalizeKeepsRecordedTurns(t *testing.T) {
 	}
 }
 
+// A managed run merged into a native transcript numbers its own turns from 1.
+// Adopting that number would rewind the native counter, so the prompts after
+// the managed turn would reuse c2, c3 ... and a view keyed by turn id would
+// fold a turn from days earlier into the same turn.
+func TestCanonicalizeDoesNotRewindTurnsAcrossSources(t *testing.T) {
+	events := Canonicalize([]Event{
+		{Type: TypeUser, Text: "native one"},
+		{Type: TypeAssistant, Text: "a"},
+		{Type: TypeUser, Text: "native two"},
+		{Type: TypeAssistant, Text: "b"},
+		{Type: TypeUser, Text: "native three"},
+		{Turn: 1, TurnID: "turn-managed", Type: TypeUser, Text: "managed"},
+		{Turn: 1, TurnID: "turn-managed", Type: TypeError, Text: "failed"},
+		{Type: TypeUser, Text: "native four"},
+		{Type: TypeAssistant, Text: "c"},
+	})
+	want := []string{
+		"c1", "c1", "c2", "c2", "c3", "turn-managed", "turn-managed", "c4", "c4",
+	}
+	for i, id := range want {
+		if events[i].TurnID != id {
+			t.Fatalf("event %d turn id = %q, want %q", i, events[i].TurnID, id)
+		}
+	}
+	if events[7].Turn != 4 {
+		t.Fatalf("native four turn = %d, want 4", events[7].Turn)
+	}
+}
+
 func TestCanonicalizeIsDeterministic(t *testing.T) {
 	input, _ := json.Marshal(map[string]any{"command": "go test ./..."})
 	events := []Event{

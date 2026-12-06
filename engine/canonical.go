@@ -60,9 +60,13 @@ func canonicalize(events []Event, window bool) []Event {
 				open, toolNo = nil, 0
 			}
 			// Keep the counter in step with a recorded turn number, so an
-			// unlabelled event that follows it gets a sensible number too.
+			// unlabelled event that follows it gets a sensible number too. It
+			// may not rewind: a managed turn merged into a native transcript
+			// carries its own small numbering, and adopting it would give the
+			// next native prompt an id already used earlier in the same
+			// conversation, folding two unrelated turns into one.
 			if e.Turn != 0 {
-				ordinal = e.Turn
+				ordinal = max(ordinal, e.Turn)
 			} else {
 				ordinal++
 				e.Turn = ordinal
