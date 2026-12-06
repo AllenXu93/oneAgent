@@ -18,6 +18,11 @@ export function Segmented<T extends string>({ value, options, onChange }: Segmen
           <Pressable
             key={option.value}
             onPress={() => onChange(option.value)}
+            // The visible control stays ~30pt; the hit area reaches a
+            // comfortable 40pt without changing the layout.
+            hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
             style={{
               paddingHorizontal: 10,
               paddingVertical: 8,
