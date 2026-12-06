@@ -120,7 +120,7 @@ func (a *App) terminalPanel(c *ui.Context) {
 	ui.Column(c).FillWidth().Height(min(244, height*0.32)).Shrink(0).Clip().Background(t.Surface).Children(func() {
 		panelIcon := func(mark *ui.SVG, tip string, onClick func()) {
 			btn := ui.Row(c).Size(22, 22).Justify(ui.Center).AlignItems(ui.Center).
-				Radius(6).Tooltip(tip).Label(tip)
+				Radius(6).Label(tip)
 			if btn.Hovered() {
 				btn.Background(t.SurfaceHover)
 			}
@@ -131,14 +131,9 @@ func (a *App) terminalPanel(c *ui.Context) {
 				onClick()
 			}
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(4, 10).Children(func() {
-			ui.Icon(c, terminalMark).Size(13, 13).TextColor(t.TextMuted)
-			label := "目录终端"
-			if pane.attach {
-				label = "接管 CLI"
-			}
-			ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
-			ui.Text(c, pane.cwd).FontSize(11).SingleLine().Grow(1).MinWidth(0).Tooltip(pane.cwd)
+		// A thin strip of the pane's actions, separated from the conversation
+		// by a hairline; the terminal itself needs no title.
+		ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(4).Padding(3, 8).Children(func() {
 			panelIcon(externalMark, "在外部终端打开", func() {
 				if pane.attach {
 					a.openExternalTerminal()
@@ -150,6 +145,7 @@ func (a *App) terminalPanel(c *ui.Context) {
 				a.closeTerminal(key)
 			})
 		})
+		ui.Divider(c)
 		if a.terminals[key] != pane {
 			return
 		}

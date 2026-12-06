@@ -409,10 +409,10 @@ func (a *App) directoryFileList(c *ui.Context, p *filePanel) {
 	}
 	ui.Row(c).FillWidth().Padding(7, 10).Gap(5).AlignItems(ui.Center).Children(func() {
 		parent := filepath.Dir(dir.path)
-		if fileButton(c, "↑", "上一级").Disabled(parent == dir.path).Clicked() {
+		if fileButton(c, "←", "上一级").Disabled(parent == dir.path).Clicked() {
 			a.readPanelPath(p, parent, true)
 		}
-		ui.Text(c, filepath.Base(dir.path)).FontSize(11).FontWeight(600).SingleLine().Grow(1).Tooltip(dir.path)
+		a.dirBreadcrumb(c, p, scope, dir.path)
 		if fileButton(c, "刷新", "刷新目录").Clicked() {
 			a.reloadPanelPath(p, dir, true)
 		}
@@ -431,6 +431,60 @@ func (a *App) directoryFileList(c *ui.Context, p *filePanel) {
 			a.fileRow(c, p, filepath.Join(dir.path, e.Name()), "", e.IsDir())
 		}).Grow(1).FillWidth().Padding(2, 6, 8)
 	}
+}
+
+// dirBreadcrumb is the directory navigation: the whole path from the
+// session's working directory down to the open folder, every step a click
+// away, instead of a lone basename.
+func (a *App) dirBreadcrumb(c *ui.Context, p *filePanel, scope fileScope, path string) {
+	t := c.Theme()
+	crumbs := dirCrumbs(localWorkingDir(scope.cwd), path)
+	ui.Row(c).Gap(1).AlignItems(ui.Center).Grow(1).MinWidth(0).Wrap().Children(func() {
+		for i, crumb := range crumbs {
+			if i > 0 && crumbs[i-1] != string(filepath.Separator) {
+				ui.Text(c, "/").FontSize(10).TextColor(tint(t.TextMuted, 0.55))
+			}
+			label := filepath.Base(crumb)
+			if crumb == string(filepath.Separator) {
+				label = "/"
+			}
+			if i == len(crumbs)-1 {
+				ui.Text(c, label).FontSize(11).FontWeight(600).SingleLine()
+				continue
+			}
+			target := crumb
+			seg := ui.Row(c).Padding(1, 3).Radius(4)
+			if seg.Hovered() {
+				seg.Background(t.SurfaceHover)
+			}
+			seg.Children(func() {
+				ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+			})
+			if seg.Clicked() {
+				a.readPanelPath(p, target, true)
+			}
+		}
+	})
+}
+
+// dirCrumbs is the chain of directories from the session's working directory
+// down to path, both inclusive. A path outside the working directory crumbs
+// from the filesystem root instead.
+func dirCrumbs(cwd, path string) []string {
+	root, path := filepath.Clean(cwd), filepath.Clean(path)
+	if cwd == "" || !sameOrUnderDir(path, root) {
+		root = string(filepath.Separator)
+	}
+	crumbs := []string{path}
+	for cur := path; cur != root; {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		crumbs = append([]string{parent}, crumbs...)
+		cur = parent
+	}
+	return crumbs
 }
 
 func (a *App) conversationFileList(c *ui.Context, p *filePanel) {
@@ -580,7 +634,7 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 }
 
 func fileButton(c *ui.Context, label, description string) ui.Element {
-	return ui.Button(c, label).Padding(3, 6).FontSize(11).Label(description).Tooltip(description)
+	return ui.Button(c, label).Padding(3, 6).FontSize(11).Label(description)
 }
 
 func filePanelNote(c *ui.Context, text string) {

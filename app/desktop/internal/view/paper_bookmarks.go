@@ -107,12 +107,8 @@ func (a *App) chooseBookmark(place source.PaperPlace) {
 func (a *App) paperBookmarkButton(c *ui.Context) {
 	list := a.paper.marks.Bookmarks[a.selected]
 	t := c.Theme()
-	tip := "查看、备注或跳转到本会话的书签"
-	if len(list) > 0 {
-		tip = fmt.Sprintf("%d 个书签：查看、备注或跳转", len(list))
-	}
 	button := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip).Label("书签")
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Label("书签")
 	if len(list) > 0 {
 		fill := t.Selection
 		if a.theme == paperPalette {
@@ -123,7 +119,7 @@ func (a *App) paperBookmarkButton(c *ui.Context) {
 		button.Background(t.SurfaceHover)
 	}
 	button.Children(func() {
-		ui.Icon(c, starMark).Size(13, 13).TextColor(t.TextMuted)
+		ui.Icon(c, bookmarkMark).Size(13, 13).TextColor(t.TextMuted)
 	})
 	p := &a.paper.panel
 	if button.Clicked() {

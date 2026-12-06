@@ -305,6 +305,11 @@ var copyMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/>
 </svg>`))
 
+// bookmarkMark is the session's bookmarks: a ribbon, not the follow star.
+var bookmarkMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M6.5 3.5h11a1.5 1.5 0 0 1 1.5 1.5v15.5l-7-4.2-7 4.2V5a1.5 1.5 0 0 1 1.5-1.5z"/>
+</svg>`))
+
 // externalMark opens what a pane shows in an external window, like the
 // terminal's handoff to the desktop terminal.
 var externalMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
