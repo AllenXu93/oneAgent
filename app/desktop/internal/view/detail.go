@@ -47,22 +47,29 @@ func (a *App) header(c *ui.Context) {
 			// instead of a spacer pushing them to the window's far edge.
 			ui.Text(c, clipRunes(s.Title, headerTitleRunes)).FontSize(15).FontWeight(600).
 				LetterSpacing(-0.2).SingleLine().Shrink(1).MinWidth(0).Tooltip(s.Title)
-			if branch := a.sessionBranch(s); branch != "" {
-				ui.Icon(c, branchMark).Size(11, 11).TextColor(t.TextMuted)
-				ui.Text(c, branch).FontSize(11).TextColor(t.TextMuted).SingleLine()
-			}
-			if s.Status != "" {
-				color := statusColor(t, s.Status)
-				// The header says how it ended; a conversation abandoned days
-				// ago is history, not something still asking for attention.
-				if abandoned(s.Status, s.IncompleteReason, s.Updated, time.Now()) {
-					color = t.TextMuted
+			// The facts read as a footer line under the title's own size:
+			// smaller type, sitting on the title's baseline rather than
+			// floating at its middle.
+			meta := ui.Row(c).Gap(8).AlignItems(ui.End)
+			meta.Children(func() {
+				if branch := a.sessionBranch(s); branch != "" {
+					ui.Icon(c, branchMark).Size(10, 10).TextColor(t.TextMuted).Padding(0, 0, 2, 0)
+					ui.Text(c, branch).FontSize(10).TextColor(t.TextMuted).SingleLine()
 				}
-				label := statusLabel(s.Status, s.IncompleteReason)
-				ui.Row(c).Size(8, 8).Radius(4).Background(color).Label(label).Tooltip(label)
-			}
-			ui.Text(c, relative(s.Updated)).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
-			a.headerPrice(c)
+				if s.Status != "" {
+					color := statusColor(t, s.Status)
+					// The header says how it ended; a conversation abandoned
+					// days ago is history, not something still asking.
+					if abandoned(s.Status, s.IncompleteReason, s.Updated, time.Now()) {
+						color = t.TextMuted
+					}
+					label := statusLabel(s.Status, s.IncompleteReason)
+					ui.Row(c).Size(7, 7).Radius(3.5).Background(color).Label(label).Tooltip(label).
+						Margin(0, 0, 3, 0)
+				}
+				ui.Text(c, relative(s.Updated)).FontSize(10).TextColor(t.TextMuted).SingleLine()
+				a.headerPrice(c)
+			})
 			ui.Spacer(c)
 			a.headerIcons(c, showIcons)
 		})
@@ -103,7 +110,7 @@ func (a *App) headerPrice(c *ui.Context) {
 	if d.CostPartial && d.Cost.CostUSD > 0 {
 		price += " 起"
 	}
-	text := ui.Text(c, price).FontSize(11).SingleLine()
+	text := ui.Text(c, price).FontSize(10).SingleLine()
 	if d.CostPartial {
 		text.Tooltip("更早的对话还在读取；读完后显示整个会话的价格，只会更高")
 	}
