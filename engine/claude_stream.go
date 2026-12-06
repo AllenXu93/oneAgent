@@ -5,12 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/internal/testwait"
+)
+
+const (
+	claudeWriteWait  = 15 * time.Second
+	claudeErrorGrace = 10 * time.Second
 )
 
 // The idea of keeping Claude alive on `--input-format stream-json` and counting the
@@ -30,45 +38,85 @@ type claudeInput struct {
 	finished bool
 	done     chan struct{} // closed once the turn is over
 	writeMu  sync.Mutex
+	failure  *time.Timer
 }
 
 // send writes one user message. The count goes up first, so an echo never overtakes it.
-func (s *claudeInput) send(text string) error {
+func (s *claudeInput) send(ctx context.Context, text string) (bool, error) {
 	data, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 	if err != nil {
-		return err
+		return false, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	s.mu.Lock()
-	if s.finished {
+	if s.finished || s.failure != nil {
 		s.mu.Unlock()
-		return errors.New("claude turn already finished")
+		return false, errors.New("claude is finishing this turn")
 	}
 	if s.sentFile != "" {
 		if err = appendLine(s.sentFile); err != nil {
 			s.mu.Unlock()
-			return err
+			return false, err
 		}
 	}
 	s.sent++
 	s.mu.Unlock()
-	// A long message waits here for Claude to read it; the output must keep being read
-	// meanwhile, so the counters are not held.
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.stdin.Write(append(data, '\n'))
-	return err
+	return true, s.writeLine(ctx, append(data, '\n'))
 }
 
 // write sends a message outside the turn's count, for maintenance on a held turn.
-func (s *claudeInput) write(text string) error {
+func (s *claudeInput) write(ctx context.Context, text string) error {
 	data, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 	if err != nil {
 		return err
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err = s.stdin.Write(append(data, '\n'))
-	return err
+	return s.writeLine(ctx, append(data, '\n'))
+}
+
+func (s *claudeInput) writeLine(ctx context.Context, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, claudeWriteWait)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if s.stdin.SetWriteDeadline(deadline) == nil {
+		interrupted := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			_ = s.stdin.SetWriteDeadline(time.Now())
+			close(interrupted)
+		})
+		defer func() {
+			if !stop() {
+				<-interrupted
+			}
+			_ = s.stdin.SetWriteDeadline(time.Time{})
+		}()
+	}
+	for len(data) != 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := s.stdin.Write(data)
+		data = data[n:]
+		if err == nil || errors.Is(err, io.ErrShortWrite) {
+			continue
+		}
+		if !errors.Is(err, syscall.EAGAIN) {
+			return err
+		}
+		// On macOS Go does not poll FIFO descriptors. The writer was opened
+		// nonblocking, so a full FIFO can be retried while honoring cancellation.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(testwait.Period(followPoll)):
+		}
+	}
+	return nil
 }
 
 func appendLine(path string) error {
@@ -83,15 +131,37 @@ func appendLine(path string) error {
 	return err
 }
 
-// over is called at each result event, with how many messages Claude has echoed. The
-// turn is over when it has taken everything sent; otherwise more results will follow.
-func (s *claudeInput) over(echoed int) {
+// over finishes once the CLI has accounted for every input. After an error with an
+// empty CLI queue, missing echoes may never arrive. Give them a brief chance to
+// produce a subsequent result and send any new input through a fresh turn.
+func (s *claudeInput) over(echoed, queued int, failed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.finished && echoed >= s.sent {
-		s.finished = true
-		close(s.done)
+	if s.failure != nil {
+		s.failure.Stop()
+		s.failure = nil
 	}
+	if s.finished || queued != 0 {
+		return
+	}
+	if echoed >= s.sent {
+		s.finish()
+	} else if failed {
+		var timer *time.Timer
+		timer = time.AfterFunc(testwait.Period(claudeErrorGrace), func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.failure == timer {
+				s.finish()
+			}
+		})
+		s.failure = timer
+	}
+}
+
+func (s *claudeInput) finish() {
+	s.finished = true
+	close(s.done)
 }
 
 // claudeStream runs one turn with Claude reading its messages from stdin. The first
@@ -100,7 +170,14 @@ func (s *claudeInput) over(echoed int) {
 func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, parser *claudeParser) (*Turn, error) {
 	sink = sink.withDefaults()
 	args := append(claudeArgs(req), "--input-format", "stream-json", "--replay-user-messages")
-	child, writer, err := rpcStdin(req)
+	// A write-only FIFO reports a dead Claude instead of accepting input by virtue
+	// of the worker itself holding the read end open.
+	child, writer, err := rpcStdin(req, os.O_WRONLY|syscall.O_NONBLOCK)
+	if req.Adopt != nil && errors.Is(err, syscall.ENXIO) && !req.Adopt.Alive() {
+		// The process died before takeover. Drain its saved output to recover a
+		// result if it already finished, without reopening the dead input stream.
+		writer, err = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -145,12 +222,12 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 		for _, event := range events {
 			deliver(sink, event, raw)
 		}
-		if parser.results > results && parser.queued == 0 {
-			input.over(parser.replayed)
+		if parser.results > results {
+			input.over(parser.replayed, parser.queued, parser.failure != "")
 		}
 	})
 	if req.Adopt == nil {
-		if err = input.send(prompt); err != nil {
+		if _, err = input.send(ctx, prompt); err != nil {
 			p.kill()
 			<-p.done
 			_ = writer.Close()
@@ -169,12 +246,11 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 				result := parser.Finish(nil)
 				result.NativeID = native
 				parsing.Unlock()
-				if result.Err != nil {
-					result.Output = ""
+				if result.Err == nil {
+					result.Effort = req.Effort
+					done <- result
+					return
 				}
-				result.Effort = req.Effort
-				done <- result
-				return
 			}
 			// Attached, this EOF asks Claude to exit. With a FIFO it changes nothing.
 			_ = writer.Close()
@@ -199,12 +275,25 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 		result.NativeID, result.Effort = native, req.Effort
 		done <- result
 	}()
-	turn := &Turn{Steer: func(_ context.Context, text string) error { return input.send(text) }, Done: done}
+	steer := func(steerCtx context.Context, text string) error {
+		if req.Adopt != nil && !p.killGroup {
+			return ErrInterrupted
+		}
+		attempted, err := input.send(steerCtx, text)
+		if attempted && err != nil {
+			// The FIFO may contain part of a JSON record. Retire this process so
+			// the worker can use a fresh stream for the queued message.
+			go p.terminate()
+			return fmt.Errorf("write to Claude: %w", err)
+		}
+		return err
+	}
+	turn := &Turn{Steer: steer, Done: done}
 	if held != nil {
 		turn.Held = held
-		turn.Steer = func(_ context.Context, text string) error {
+		turn.Steer = func(ctx context.Context, text string) error {
 			held.markSteered()
-			return input.send(text)
+			return steer(ctx, text)
 		}
 	}
 	return turn, nil

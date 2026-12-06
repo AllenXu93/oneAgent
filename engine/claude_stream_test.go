@@ -146,3 +146,15 @@ func TestClaudeStopAfterResultIsNotAnError(t *testing.T) {
 		t.Fatal("steer accepted after the result")
 	}
 }
+
+func TestClaudeFailureFinishesWhenSteerIsNeverEchoed(t *testing.T) {
+	h := newHarness(t, claudeForTest(t), "failed-steer")
+	turn, _ := startAndWait(t, h, h.request(false))
+	if err := turn.Steer(context.Background(), "try again"); err != nil {
+		t.Fatal(err)
+	}
+	result := waitResult(t, turn)
+	if result.Err == nil || result.Err.Error() != "upstream 502" {
+		t.Fatalf("result = %+v", result)
+	}
+}

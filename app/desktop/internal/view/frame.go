@@ -53,7 +53,10 @@ func (a *App) View(c *ui.Context) {
 		if a.newChat == nil {
 			for i, key := range []ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4} {
 				mode := []int{modeHome, int(tree.ByActivity), int(tree.ByLocal), int(tree.ByWorkspace)}[i]
-				c.OnShortcut(ui.Cmd, key, func() { a.mode = mode })
+				c.OnShortcut(ui.Cmd, key, func() {
+					a.mode = mode
+					a.recap = nil
+				})
 			}
 		}
 	}
@@ -137,12 +140,12 @@ func sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 
 func (a *App) sessionPanes(c *ui.Context) {
 	dir := ""
-	if a.settings == nil && a.newChat == nil && a.detail != nil && !a.detail.Session.Remote {
+	if a.settings == nil && a.newChat == nil && a.recap == nil && a.detail != nil && !a.detail.Session.Remote {
 		dir = a.detail.Session.CWD
 	}
 	a.syncComposerGit(dir)
 	p := a.filePane
-	if p == nil || a.settings != nil || a.resultReviewOpen() || a.isReadingPaper() {
+	if p == nil || a.settings != nil || a.recap != nil || a.resultReviewOpen() || a.isReadingPaper() {
 		a.syncFileWatch(nil)
 		a.main(c)
 		return
@@ -169,6 +172,10 @@ func (a *App) main(c *ui.Context) {
 		}
 		if a.newChat != nil {
 			a.newChatView(c)
+			return
+		}
+		if a.recap != nil {
+			a.recapView(c)
 			return
 		}
 		if a.detail == nil {

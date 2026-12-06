@@ -87,6 +87,7 @@ func (a *App) openNewChat(dir string) {
 // conversation runs on machine, whose catalog replaces this machine's.
 func (a *App) openNewChatMachine(dir, machine string) {
 	a.settings = nil
+	a.recap = nil
 	nc := &newChatState{
 		Dir: strings.TrimSpace(dir), Workspace: noWorkspace, focus: true, Machine: machine,
 	}
@@ -133,6 +134,7 @@ func (a *App) openForkChat(s model.Session, at turnview.ForkAction, draft string
 		nc.forkKey = ""
 	}
 	a.settings = nil
+	a.recap = nil
 	a.sendErr = ""
 	a.newChat = nc
 	a.slash = slashState{}

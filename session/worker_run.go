@@ -28,6 +28,8 @@ func (w *worker) resting() (status, errText, reason string) {
 	case w.lastBusy:
 		// Another process held the conversation, so this send never ran.
 		return StatusIncomplete, "", store.ReasonBusy
+	case errors.Is(w.lastErr, engine.ErrInterrupted):
+		return StatusIncomplete, w.lastErr.Error(), store.ReasonInterrupted
 	case w.lastErr != nil:
 		return StatusFailed, w.lastErr.Error(), ""
 	default:
@@ -300,13 +302,6 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	if err := appendWorkerResult(w.root, w.id, saved, receipt); err != nil {
 		fmt.Fprintln(w.stderr, "save turn result:", err)
 	}
-	// A cancelled turn still has an endpoint. Finish before the worker can
-	// start another turn, even when its execution context was cancelled.
-	if review != nil {
-		if err := review.Finish(context.WithoutCancel(ctx)); err != nil {
-			fmt.Fprintln(w.stderr, "finish turn review:", err)
-		}
-	}
 	var hold *heldTurn
 	if willHold {
 		hold = &heldTurn{turnID: active.ID, cli: live.Held, holdUntil: holdUntil, done: make(chan struct{}), release: make(chan struct{})}
@@ -325,6 +320,13 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.turnDone = nil
 	w.mu.Unlock()
 	close(done)
+	// Capture a cancelled turn's endpoint before taking more work, but let the
+	// cancellation reply through and abandon this snapshot when the session stops.
+	if review != nil {
+		if err := review.Finish(ctx); err != nil {
+			fmt.Fprintln(w.stderr, "finish turn review:", err)
+		}
+	}
 	if result.Err != nil && !stopping && !cancelled && !timedOut {
 		w.logMu.Lock()
 		if message := result.Err.Error(); message != w.lastParsedError {
