@@ -1,14 +1,48 @@
-import { memo, useMemo } from 'react'
-import { Text, useColorScheme, View } from 'react-native'
+import { memo, useMemo, type ReactNode } from 'react'
+import { Linking, Text, useColorScheme, View, type TextStyle } from 'react-native'
 import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked'
 
+import { useFileLinks } from '@/lib/fileLinkContext'
+import { fileTargetAtLine } from '@/lib/fileLinks'
 import { mono, useTheme } from '@/lib/theme'
 
+// onPress returns true when the app handled the link itself, such as opening a
+// file preview; otherwise the renderer opens it the way every other link is.
+type LinkHandler = (href: string) => boolean
+
 class MessageRenderer extends Renderer {
+  private readonly onPress?: LinkHandler
+
+  constructor(onPress?: LinkHandler) {
+    super()
+    this.onPress = onPress
+  }
+
   override image(_uri: string, alt?: string) {
     // Image bytes come from a session-scoped attachment request. A Markdown
     // URL from a legacy message must not open a local file or ping a remote host.
     return <Text key={this.getKey()}>{alt ? `［图片：${alt}］` : '［图片不可用］'}</Text>
+  }
+
+  override link(children: string | ReactNode[], href: string, styles?: TextStyle, title?: string) {
+    return (
+      <Text
+        key={this.getKey()}
+        selectable
+        accessibilityRole="link"
+        accessibilityHint="打开链接"
+        accessibilityLabel={title || '链接'}
+        onPress={() => {
+          if (this.onPress?.(href)) return
+          Linking.openURL(href).catch(() => {
+            console.warn("URL can't be opened", href)
+          })
+        }}
+        style={styles}
+      >
+        {children}
+      </Text>
+    )
   }
 }
 
@@ -21,6 +55,7 @@ class MessageRenderer extends Renderer {
 // re-lex and re-parse the whole message while a turn streams.
 function MarkdownViewBase({ value }: { value: string }) {
   const { c } = useTheme()
+  const fileLinks = useFileLinks()
   const scheme = useColorScheme() === 'dark' ? 'dark' : 'light'
 
   const styles = useMemo<MarkedStyles>(
@@ -68,7 +103,16 @@ function MarkdownViewBase({ value }: { value: string }) {
     () => ({ colors: { text: c.text, code: c.bubble, link: c.text, border: c.border } }),
     [c],
   )
-  const renderer = useMemo(() => new MessageRenderer(), [])
+  const renderer = useMemo(
+    () => new MessageRenderer(href => {
+      if (!fileLinks) return false
+      const target = fileTargetAtLine(href, fileLinks.cwd)
+      if (!target) return false
+      fileLinks.open(target)
+      return true
+    }),
+    [fileLinks],
+  )
 
   const elements = useMarkdown(value, { colorScheme: scheme, theme, styles, renderer })
 

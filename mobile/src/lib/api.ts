@@ -97,6 +97,18 @@ export interface SessionList {
   total: number
 }
 
+/** SessionFile is one read-only preview from a session's working directory. */
+export interface SessionFile {
+  path: string
+  kind: 'text' | 'image'
+  content?: string
+  /** Base64 bytes for an image. */
+  data?: string
+  mime?: string
+  size: number
+  truncated?: boolean
+}
+
 // WorkspaceMember is one machine's registration under a server workspace. The
 // key is what the machine's sessions carry as workspace_id, so a phone can
 // group the same repository on two machines as one row.
@@ -395,6 +407,17 @@ export const api = {
 
   sessionCost(gateway: string, token: string, ref: Ref): Promise<SessionCost> {
     return request<SessionCost>(gateway, token, sessionPath(ref) + '/cost')
+  },
+
+  /** file reads one path under the session's working directory, on its machine. */
+  file(gateway: string, token: string, ref: Ref, path: string): Promise<SessionFile> {
+    return request<SessionFile>(
+      gateway,
+      token,
+      sessionPath(ref) + '/file' + query({ path }),
+      undefined,
+      40_000,
+    )
   },
 
   /** markRead shares the phone's read mark so other devices drop the dot. */

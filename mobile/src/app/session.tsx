@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, Pencil, RefreshCw, Square, Terminal, Wallet } from 'lucide-react-native'
 
 import { CompletionTurn } from '@/components/CompletionTurn'
+import { FilePreview } from '@/components/FilePreview'
 import { RemoteTerminal } from '@/components/RemoteTerminal'
 import { AgentActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
@@ -47,6 +48,8 @@ import {
 import { useAuth } from '@/lib/auth'
 import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
 import { notificationScope } from '@/lib/completionDevice'
+import { FileLinkContext } from '@/lib/fileLinkContext'
+import type { FileTarget } from '@/lib/fileLinks'
 import { hapticError, hapticSuccess } from '@/lib/haptics'
 import {
   cacheHit,
@@ -128,6 +131,10 @@ function ConversationScreen({ scope }: { scope: string }) {
   const valid = ref.machine !== '' && ref.engine !== '' && ref.native_id !== ''
 
   const [session, setSession] = useState<Session | null>(null)
+  const [fileTarget, setFileTarget] = useState<FileTarget | null>(null)
+  const openFile = useCallback((target: FileTarget) => setFileTarget(target), [])
+  const cwd = session?.cwd ?? ''
+  const fileLinks = useMemo(() => (cwd ? { cwd, open: openFile } : null), [cwd, openFile])
   const [terminalOpen, setTerminalOpen] = useState(false)
   const closeTerminal = useCallback(() => setTerminalOpen(false), [])
 
@@ -942,6 +949,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               </Pressable>
             </View>
           ) : (
+            <FileLinkContext.Provider value={fileLinks}>
             <ResultMediaContext.Provider value={authorizedResults ? resultMedia : null}>
             <FlatList
               ref={listRef}
@@ -1013,6 +1021,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               scrollEventThrottle={100}
             />
             </ResultMediaContext.Provider>
+            </FileLinkContext.Provider>
           )}
 
           {showJump ? (
@@ -1081,6 +1090,15 @@ function ConversationScreen({ scope }: { scope: string }) {
         {managed && running && transcript && <AgentActions events={transcript.events}
           gateway={gateway} token={token} session={ref} />}
       </KeyboardAvoidingView>
+
+      <FilePreview
+        visible={fileTarget !== null}
+        gateway={gateway}
+        token={token}
+        session={ref}
+        target={fileTarget}
+        onClose={() => setFileTarget(null)}
+      />
 
       <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)} title={heading}>
         <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 4 }}>

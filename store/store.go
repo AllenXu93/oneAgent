@@ -592,8 +592,12 @@ const WorkspaceRulesKind = "workspace-rules"
 // Version 7 adds workspace handoffs and rule import.
 // Version 8 copied only Agy message text. Version 9 also transfers saved tool
 // records and attachments into the new session on the source machine.
-// Version 10 adds an explicit driver-planned fork.
-const CommandVersion = 10
+// Version 10 adds an explicit driver-planned fork. Version 11 adds reading one
+// file under a session's working directory for a remote preview.
+const CommandVersion = 11
+
+// CommandReadFileVersion is the format that can read a session file.
+const CommandReadFileVersion = 11
 
 const (
 	CommandImagePrefix   = "data:image/"
@@ -605,6 +609,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Kind == "read_file" {
+		return CommandReadFileVersion
+	}
 	if c.Kind == "fork" {
 		return 10
 	}
@@ -654,6 +661,7 @@ type Command struct {
 	Kind       string             `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
 	Engine     string             `json:"engine,omitempty"`
 	CWD        string             `json:"cwd,omitempty"`
+	Path       string             `json:"path,omitempty"`
 	Model      string             `json:"model,omitempty"`
 	Effort     string             `json:"effort,omitempty"`
 	Resume     string             `json:"resume,omitempty"`

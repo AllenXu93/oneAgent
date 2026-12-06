@@ -29,7 +29,11 @@ func (t ForkTarget) Valid() bool {
 // ForkMessage describes a displayed or source-verified transcript boundary.
 type ForkMessage struct {
 	Role, MessageID, NativeID, PreviousNative string
-	Final, Completed                          bool
+	// PreviousReply is the durable ID of the last assistant reply before this
+	// message. A driver without native forks, such as Agy, copies the transcript
+	// through that reply when the user branches at a prompt.
+	PreviousReply    string
+	Final, Completed bool
 }
 
 type ForkPlan struct {

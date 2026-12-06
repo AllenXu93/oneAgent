@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/turnview"
@@ -150,12 +151,42 @@ func (a *App) slashFork(args string) {
 		return
 	}
 	s := a.detail.Session
-	if driver, err := engine.Lookup(s.Engine); err != nil || !driver.Capabilities().Fork {
+	driver, err := engine.Lookup(s.Engine)
+	if err != nil {
 		a.receipt = "当前 agent 不支持分支"
 		a.invalidate()
 		return
 	}
-	a.openForkChat(s, turnview.ForkAction{Target: engine.ForkTarget{Kind: engine.ForkEnd}}, strings.TrimSpace(args))
+	action := turnview.ForkAction{Target: engine.ForkTarget{Kind: engine.ForkEnd}}
+	if !driver.Capabilities().Fork {
+		// An engine without native forks can still start a branch at the end by
+		// copying the transcript through its last saved reply, as Agy does.
+		reply := lastReplyMessageID(a.detail.Turns)
+		copied, ok := engine.MessageFork(driver, engine.ForkMessage{
+			Role: engine.TypeAssistant, MessageID: reply, Final: true, Completed: true,
+		})
+		if reply == "" || !ok || !copied.Copy {
+			a.receipt = "当前 agent 不支持从对话末尾分支；请在某条回复上复制到新聊天"
+			a.invalidate()
+			return
+		}
+		action = copied
+	}
+	a.openForkChat(s, action, strings.TrimSpace(args))
+}
+
+// lastReplyMessageID names the newest completed assistant message: the copy
+// boundary for a branch at the end of an engine without native forks.
+func lastReplyMessageID(turns []*model.Turn) string {
+	for i := len(turns) - 1; i >= 0; i-- {
+		for j := len(turns[i].Blocks) - 1; j >= 0; j-- {
+			b := turns[i].Blocks[j]
+			if b.Kind == model.BlockAssistant && !b.Streaming && b.MessageID != "" {
+				return b.MessageID
+			}
+		}
+	}
+	return ""
 }
 
 // slashWatch opens the session picker. Following a session keeps its row in

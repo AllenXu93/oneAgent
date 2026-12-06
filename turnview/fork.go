@@ -12,7 +12,7 @@ type ForkAction = engine.ForkAction
 // revalidation uses the same final-reply and previous-message rules as the UI.
 func ForkMessages(turns []*Turn, running bool) iter.Seq2[*Block, engine.ForkMessage] {
 	return func(yield func(*Block, engine.ForkMessage) bool) {
-		previous := ""
+		previous, previousReply := "", ""
 		for i, t := range turns {
 			var final *Block
 			for _, b := range t.Blocks {
@@ -22,9 +22,12 @@ func ForkMessages(turns []*Turn, running bool) iter.Seq2[*Block, engine.ForkMess
 			}
 			completed := t.Status != "failed" && t.Status != "incomplete" && !(running && i == len(turns)-1)
 			for _, b := range t.Blocks {
-				message := engine.ForkMessage{Role: b.Kind, MessageID: b.MessageID, NativeID: b.NativeID, PreviousNative: previous, Final: b == final, Completed: completed}
+				message := engine.ForkMessage{Role: b.Kind, MessageID: b.MessageID, NativeID: b.NativeID, PreviousNative: previous, PreviousReply: previousReply, Final: b == final, Completed: completed}
 				if b.NativeID != "" {
 					previous = b.NativeID
+				}
+				if b.Kind == BlockAssistant && b.MessageID != "" {
+					previousReply = b.MessageID
 				}
 				if !b.Streaming && (b.Kind == BlockUser || b.Kind == BlockAssistant) && !yield(b, message) {
 					return

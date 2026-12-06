@@ -107,6 +107,65 @@ func TestCodexBranchButtonOpensComposerAndOnlyForksOnSend(t *testing.T) {
 	}
 }
 
+// Agy copies history, so a prompt branches through the reply before it and a
+// reply branches through itself.
+func TestAgyPromptBranchesThroughThePreviousReply(t *testing.T) {
+	turn := &model.Turn{ID: "t1", Status: "done", Blocks: []*model.Block{
+		{Kind: model.BlockUser, MessageID: "u1"},
+		{Kind: model.BlockAssistant, MessageID: "a1"},
+		{Kind: model.BlockUser, MessageID: "u2"},
+		{Kind: model.BlockAssistant, MessageID: "a2"},
+	}}
+	d := &model.Detail{Session: model.Session{Key: "c:agy:source", Engine: "agy", Status: "completed"}, Turns: []*model.Turn{turn}}
+	actions := forkPoints(d)
+	for _, tc := range []struct {
+		block int
+		want  engine.ForkTarget
+		copy  bool
+	}{
+		// The first prompt has nothing before it, so the new conversation starts fresh.
+		{0, engine.ForkTarget{Kind: engine.ForkBefore, ID: "u1"}, false},
+		{1, engine.ForkTarget{Kind: engine.ForkAfter, ID: "a1"}, true},
+		{2, engine.ForkTarget{Kind: engine.ForkBefore, ID: "u2"}, true},
+		{3, engine.ForkTarget{Kind: engine.ForkAfter, ID: "a2"}, true},
+	} {
+		action, ok := actions[turn.Blocks[tc.block]]
+		if !ok || action.Copy != tc.copy || action.Target != tc.want {
+			t.Fatalf("block %d = %+v (ok=%v), want copy=%v at %+v", tc.block, action, ok, tc.copy, tc.want)
+		}
+	}
+	if got := lastReplyMessageID(d.Turns); got != "a2" {
+		t.Fatalf("last reply = %q, want a2", got)
+	}
+}
+
+func TestAgySlashForkCopiesThroughTheLastReply(t *testing.T) {
+	fs := newFakeSource(t)
+	fs.engineCatalog = []source.EngineInfo{{ID: "agy", Name: "Agy", Installed: true}}
+	app := New(fs)
+	defer app.watching.Wait()
+	s := model.Session{Key: "c:agy:source", Engine: "agy", Title: "Agy", CWD: "/repo"}
+	turn := &model.Turn{ID: "t1", Status: "done", Blocks: []*model.Block{
+		{Kind: model.BlockUser, MessageID: "u1"},
+		{Kind: model.BlockAssistant, MessageID: "a1"},
+	}}
+	app.selected, app.detail = s.Key, &model.Detail{Session: s, Turns: []*model.Turn{turn}}
+	app.slashFork("换个方向")
+	app.watching.Wait()
+	nc := app.newChat
+	if nc == nil || nc.forkKey != s.Key || nc.Draft != "换个方向" ||
+		nc.forkAt.Target != (engine.ForkTarget{Kind: engine.ForkAfter, ID: "a1"}) || !nc.forkAt.Copy {
+		t.Fatalf("slash fork = %+v", nc)
+	}
+
+	app.newChat = nil
+	app.detail.Turns = []*model.Turn{{ID: "t2", Status: "done", Blocks: []*model.Block{{Kind: model.BlockUser, MessageID: "u1"}}}}
+	app.slashFork("")
+	if app.newChat != nil || !strings.Contains(app.receipt, "不支持从对话末尾分支") {
+		t.Fatalf("fork without a reply: %+v, receipt %q", app.newChat, app.receipt)
+	}
+}
+
 // The summary can truncate two different replies to the same preview. Clicking
 // the copy button must carry the exact reply's durable ID through the composer.
 func TestAgyCopyFromSummaryUsesSelectedReplyID(t *testing.T) {
