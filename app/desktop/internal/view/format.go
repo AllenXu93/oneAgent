@@ -305,6 +305,12 @@ var copyMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/>
 </svg>`))
 
+// externalMark opens what a pane shows in an external window, like the
+// terminal's handoff to the desktop terminal.
+var externalMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M14 4h6v6M20 4l-9 9M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>
+</svg>`))
+
 // xMark closes a panel, like the terminal's.
 var xMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/>

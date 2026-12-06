@@ -127,9 +127,12 @@ func (a *App) headerIcons(c *ui.Context, show bool) {
 			}
 			a.headerIcon(c, sidebarMark, "展开或收起文件栏", a.filePane != nil && !a.filePane.listCollapsed,
 				a.toggleFileList)
-			a.terminalIcon(c)
+			a.terminalIcons(c)
 		default:
-			n := 4 // detail, bookmark, files, terminal
+			n := 4 // detail, bookmark, files, CLI attach
+			if !a.detail.Session.Remote {
+				n++ // directory shell
+			}
 			if sessionID != "" {
 				n++
 			}
@@ -194,32 +197,62 @@ func (a *App) copyIcon(c *ui.Context, text, tip string) {
 	}
 }
 
-// terminalIcon opens the pane's terminal. A session can have two: a shell in
-// its working directory, and its own CLI attached to the conversation. A
-// local session picks between them; a remote one only has the attach, since
-// there is no remote shell command. An open pane closes on click.
-func (a *App) terminalIcon(c *ui.Context) {
-	if a.terminals[a.selected] != nil {
-		a.headerIcon(c, terminalMark, "关闭终端", true, func() {
-			a.closeTerminal(a.selected)
-		})
-		return
+// terminalIcons are the pane's two terminals, one icon each: the terminal
+// mark opens a shell in the session's directory, and the engine's own icon
+// attaches the session's CLI to the conversation. A remote session has no
+// shell — only the attach. The icon of the open pane is lit, and clicking it
+// closes the pane; clicking the other one switches the pane to it.
+func (a *App) terminalIcons(c *ui.Context) {
+	pane := a.terminals[a.selected]
+	if !a.detail.Session.Remote {
+		if pane != nil && !pane.attach {
+			a.headerIcon(c, terminalMark, "关闭目录终端", true, func() {
+				a.closeTerminal(a.selected)
+			})
+		} else {
+			a.headerIcon(c, terminalMark, "目录终端: 在会话目录打开 shell", false, func() {
+				a.openTerminal("shell")
+			})
+		}
 	}
-	if a.detail.Session.Remote {
-		a.headerIcon(c, terminalMark, "在终端里接管当前会话", false, func() {
-			a.openTerminal("attach")
-		})
-		return
+	t := c.Theme()
+	s := a.detail.Session
+	// A session the daemon is still driving refuses the attach, so the icon
+	// says so up front: dimmed, with the reason as its tooltip.
+	working := runningStatus(s.Status) && pane == nil
+	tip, active := "接管 CLI: 用会话自己的 CLI 继续对话", false
+	switch {
+	case pane != nil && pane.attach:
+		tip, active = "关闭接管 CLI 的终端", true
+	case working:
+		tip = "会话正在运行，结束后才能接管 CLI"
 	}
-	btn := a.headerGlyph(c, terminalMark, "打开会话下方的终端", c.Theme().TextMuted, false)
-	a.pickOpenOn(c, btn, "terminal-kind", pickSpec{min: 180, max: 260, sections: []pickSection{{
-		options: []pickOption{
-			{label: "目录终端", value: "shell", note: "在会话目录打开 shell"},
-			{label: "接管 CLI", value: "attach", note: "用会话自己的 CLI 继续对话"},
-		}},
-	}}, func(kind string) {
-		a.openTerminal(kind)
+	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
+		Radius(7).Background(tint(t.TextMuted, 0.08)).Tooltip(tip).Label(tip)
+	if active {
+		btn.Background(t.Selection)
+	} else if !working && btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		icon := ui.Row(c)
+		icon.Children(func() {
+			engineAvatar(c, s.Engine, 14)
+		})
+		if working {
+			icon.Opacity(0.35)
+		}
 	})
+	if working {
+		return
+	}
+	if btn.Clicked() {
+		if active {
+			a.closeTerminal(a.selected)
+		} else {
+			a.openTerminal("attach")
+		}
+	}
 }
 
 // headerDetails is what ⓘ unfolds: the model and its rate card, the token

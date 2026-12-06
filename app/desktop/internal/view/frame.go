@@ -222,7 +222,6 @@ func (a *App) main(c *ui.Context) {
 		} else {
 			a.header(c)
 		}
-		ui.Divider(c)
 		if a.reviews.overview.NativeID != "" {
 			a.reviewOverview(c)
 		} else {
