@@ -323,10 +323,26 @@ export default function SessionListScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: c.sidebar }]}>
       <View style={{ paddingTop: insets.top }}>
-        <View style={styles.brandRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.brand, { color: c.text }]}>oneAgent</Text>
-            <Text style={[styles.brandSub, { color: c.muted }]}>手机遥控器</Text>
+        {/* No brand block: the list starts at the search field. The settings
+            button rides along with it, so the chrome is one row shorter. */}
+        <View style={styles.searchRow}>
+          <View
+            style={[
+              styles.search,
+              { backgroundColor: c.canvas, borderColor: c.border },
+            ]}
+          >
+            <Search size={15} color={c.muted} strokeWidth={1.8} />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder="搜索标题、目录、项目或 Agent"
+              placeholderTextColor={c.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              clearButtonMode="while-editing"
+              style={[styles.searchInput, { color: c.text }]}
+            />
           </View>
           <Pressable
             onPress={() => router.push('/settings')}
@@ -340,25 +356,6 @@ export default function SessionListScreen() {
           >
             <Settings size={19} color={c.text} strokeWidth={1.7} />
           </Pressable>
-        </View>
-
-        <View
-          style={[
-            styles.search,
-            { backgroundColor: c.canvas, borderColor: c.border },
-          ]}
-        >
-          <Search size={15} color={c.muted} strokeWidth={1.8} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="搜索标题、目录、项目或 Agent"
-            placeholderTextColor={c.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            clearButtonMode="while-editing"
-            style={[styles.searchInput, { color: c.text }]}
-          />
         </View>
 
         <View style={styles.tabsRow}>
@@ -425,21 +422,25 @@ export default function SessionListScreen() {
           </View>
         </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chips}
-        >
-          <Chip label="全部机器" active={machine === 'all'} onPress={() => setMachine('all')} />
-          {machines.map((name) => (
-            <Chip
-              key={name}
-              label={name}
-              active={machine === name}
-              onPress={() => setMachine(name)}
-            />
-          ))}
-        </ScrollView>
+        {/* A single machine needs no chooser; the row only appears when there
+            is a choice to make or a machine filter to clear. */}
+        {machines.length > 1 || machine !== 'all' ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chips}
+          >
+            <Chip label="全部机器" active={machine === 'all'} onPress={() => setMachine('all')} />
+            {machines.map((name) => (
+              <Chip
+                key={name}
+                label={name}
+                active={machine === name}
+                onPress={() => setMachine(name)}
+              />
+            ))}
+          </ScrollView>
+        ) : null}
 
         {reconnecting && !connected ? (
           <Text style={[styles.reconnect, { color: c.muted }]}>实时连接重连中…</Text>
@@ -736,21 +737,12 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
   },
-  brandRow: {
+  searchRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 16,
     paddingTop: 8,
-  },
-  brand: {
-    fontSize: 26,
-    lineHeight: 32,
-    fontWeight: '700',
-    letterSpacing: -0.4,
-  },
-  brandSub: {
-    fontSize: 12,
-    marginTop: 1,
   },
   iconButton: {
     width: 34,
@@ -758,14 +750,12 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
   },
   search: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginHorizontal: 16,
-    marginTop: 12,
     height: 38,
     paddingHorizontal: 11,
     borderWidth: StyleSheet.hairlineWidth,

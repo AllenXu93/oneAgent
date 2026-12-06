@@ -16,7 +16,7 @@ import {
 } from 'react-native'
 import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Archive, ArrowDown, ChevronLeft, CircleSlash, Ellipsis, Pencil, RefreshCw, Square, Terminal, Wallet } from 'lucide-react-native'
+import { Archive, ArrowDown, ChevronDown, ChevronLeft, CircleSlash, Ellipsis, Pencil, RefreshCw, Square, Terminal, Wallet } from 'lucide-react-native'
 
 import { CompletionTurn } from '@/components/CompletionTurn'
 import { FilePreview } from '@/components/FilePreview'
@@ -165,6 +165,13 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [notice, setNotice] = useState('')
   const [sending, setSending] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  // The header is one line by default; the model, path and view switch live
+  // in this disclosure, reopened only when the user wants them.
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  // The session a message arrived in while the user was reading further up,
+  // so the jump button can say there is something new. Keying it by session
+  // hides the hint on a route change without an effect writing state.
+  const [newAt, setNewAt] = useState<string | null>(null)
   // The session whose history the user scrolled away from. Keying it by the
   // session means a route change hides the button without an effect writing
   // state during the render that opened the new conversation.
@@ -220,6 +227,7 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const sessionKey = refOf(ref)
   const showJump = jumpAt === sessionKey
+  const newBelow = newAt === sessionKey
   const modelChoice = modelPick.session === sessionKey ? modelPick.value : ''
   const effortChoice = effortPick.session === sessionKey ? effortPick.value : ''
   // What a reconnect resumes from, and the view the socket is subscribed to.
@@ -302,11 +310,15 @@ function ConversationScreen({ scope }: { scope: string }) {
       }
       if (message.type === 'drafts') {
         setDrafts(message.events ?? [])
+        // Streaming output is new content too; if the reader is further up,
+        // the jump button should say so rather than just offer to scroll.
+        if (userMoved.current && !atBottom.current) setNewAt(sessionKey)
         return
       }
       if (message.type === 'transcript') {
         if (message.reset) setDrafts([])
         seq.current++
+        const previousCount = transcriptRef.current?.events.length ?? 0
         const next = applyTranscript(transcriptRef.current, message)
         if (next && next !== transcriptRef.current) {
           if (message.reset && (transcriptRef.current?.previous_cursor !== next.previous_cursor
@@ -317,6 +329,11 @@ function ConversationScreen({ scope }: { scope: string }) {
           transcriptRef.current = next
           cursor.current = next.next_cursor ?? 0
           setTranscript(next)
+          // A reset is a view change, not a new turn; only real growth while
+          // the reader is scrolled away earns the "new messages" hint.
+          if (!message.reset && userMoved.current && !atBottom.current && next.events.length > previousCount) {
+            setNewAt(sessionKey)
+          }
           saveConversation(scope, sessionKey, view, { row: sessionRef.current ?? undefined, transcript: next })
           setLoading(false)
           // The real message replaces its echo, and a queued message whose
@@ -823,6 +840,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     atBottom.current = true
     userMoved.current = false
     setJumpAt(null)
+    setNewAt(null)
     listRef.current?.scrollToEnd({ animated: true })
   }
 
@@ -865,12 +883,30 @@ function ConversationScreen({ scope }: { scope: string }) {
           >
             <ChevronLeft size={23} color={c.text} strokeWidth={1.8} />
           </Pressable>
-          <View style={{ flex: 1, gap: 1 }}>
+          <Pressable
+            onPress={() => setDetailsOpen((value) => !value)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: detailsOpen }}
+            accessibilityLabel={`${heading}，${detailsOpen ? '收起' : '展开'}会话详情`}
+            style={({ pressed }) => [
+              styles.titleButton,
+              { backgroundColor: pressed ? c.hover : 'transparent' },
+            ]}
+          >
             <Text style={[styles.h1, { color: c.text }]} numberOfLines={1}>
               {heading}
             </Text>
-            <Text style={[styles.sub, { color: c.muted }]} numberOfLines={1}>
-              {subtitle}
+            <ChevronDown
+              size={16}
+              color={c.muted}
+              strokeWidth={1.8}
+              style={{ transform: [{ rotate: detailsOpen ? '180deg' : '0deg' }] }}
+            />
+          </Pressable>
+          <View style={styles.statusChip}>
+            <StatusDot tone={tone} c={c} />
+            <Text style={[styles.statusText, { color: toneColor(c, tone) }]} numberOfLines={1}>
+              {statusLabel({ ...live, status: liveStatus })}
             </Text>
           </View>
           <Pressable
@@ -887,45 +923,48 @@ function ConversationScreen({ scope }: { scope: string }) {
           </Pressable>
         </View>
 
-        <View style={styles.statusRow}>
-          <StatusDot tone={tone} c={c} />
-          <Text style={[styles.statusText, { color: toneColor(c, tone) }]}>
-            {statusLabel({ ...live, status: liveStatus })}
-          </Text>
-          {sessionCost && sessionCost.calls > 0 ? (
-            <Pressable
-              onPress={() => setCostOpen(true)}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="查看本轮会话费用"
-              style={({ pressed }) => [styles.costPill, { backgroundColor: pressed ? c.hover : c.sidebar }]}
-            >
-              <Text style={{ color: c.muted, fontSize: 11 }}>
-                {sessionCost.unpriced?.length ? `~${money(sessionCost.cost_usd)}` : money(sessionCost.cost_usd)}
-              </Text>
-            </Pressable>
-          ) : null}
-          {session?.cwd ? (
-            <Text style={[styles.cwd, { color: c.muted }]} numberOfLines={1}>
-              {shortPath(session.cwd)}
+        {detailsOpen ? (
+          <View style={styles.details}>
+            <Text style={[styles.sub, { color: c.muted }]} numberOfLines={1}>
+              {subtitle}
             </Text>
-          ) : (
-            <View style={{ flex: 1 }} />
-          )}
-          {reconnecting && !connected ? (
-            <Text style={[styles.sync, { color: c.muted }]}>同步中…</Text>
-          ) : null}
-          <Segmented
-            value={view}
-            onChange={setView}
-            options={[
-              { value: 'default', label: '对话' },
-              { value: 'full', label: '工具' },
-            ]}
-          />
-        </View>
+            <View style={styles.statusRow}>
+              {sessionCost && sessionCost.calls > 0 ? (
+                <Pressable
+                  onPress={() => setCostOpen(true)}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="查看本轮会话费用"
+                  style={({ pressed }) => [styles.costPill, { backgroundColor: pressed ? c.hover : c.sidebar }]}
+                >
+                  <Text style={{ color: c.muted, fontSize: 11 }}>
+                    {sessionCost.unpriced?.length ? `~${money(sessionCost.cost_usd)}` : money(sessionCost.cost_usd)}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {session?.cwd ? (
+                <Text style={[styles.cwd, { color: c.muted }]} numberOfLines={1}>
+                  {shortPath(session.cwd)}
+                </Text>
+              ) : (
+                <View style={{ flex: 1 }} />
+              )}
+              {reconnecting && !connected ? (
+                <Text style={[styles.sync, { color: c.muted }]}>同步中…</Text>
+              ) : null}
+              <Segmented
+                value={view}
+                onChange={setView}
+                options={[
+                  { value: 'default', label: '对话' },
+                  { value: 'full', label: '工具' },
+                ]}
+              />
+            </View>
+            {session && !readOnly ? <SessionAgents session={session} scope={scope} /> : null}
+          </View>
+        ) : null}
         {liveTurn ? <LiveProgress turn={liveTurn} /> : null}
-        {session && !readOnly ? <SessionAgents session={session} scope={scope} /> : null}
       </View>
 
       <KeyboardAvoidingView
@@ -1015,6 +1054,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                   contentSize.height - contentOffset.y - layoutMeasurement.height
                 atBottom.current = distance < 80
                 setJumpAt(distance >= 80 ? sessionKey : null)
+                if (distance < 80) setNewAt(null)
                 // Near the top, read the page above.
                 if (contentOffset.y < 160) void loadOlder()
               }}
@@ -1029,9 +1069,16 @@ function ConversationScreen({ scope }: { scope: string }) {
               onPress={jumpToLatest}
               style={[styles.jump, { backgroundColor: c.accent }]}
               accessibilityRole="button"
+              accessibilityLabel={newBelow ? '有新消息，回到最新' : '回到最新'}
             >
-              <ArrowDown size={13} color={c.accentText} strokeWidth={2} />
-              <Text style={{ color: c.accentText, fontSize: 12 }}>回到最新</Text>
+              {newBelow ? (
+                <View style={[styles.newDot, { backgroundColor: c.accentText }]} />
+              ) : (
+                <ArrowDown size={13} color={c.accentText} strokeWidth={2} />
+              )}
+              <Text style={{ color: c.accentText, fontSize: 12 }}>
+                {newBelow ? '新消息' : '回到最新'}
+              </Text>
             </Pressable>
           ) : null}
         </View>
@@ -1383,21 +1430,45 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  titleButton: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 2,
+    borderRadius: 8,
+  },
   h1: {
+    flex: 1,
+    minWidth: 0,
     fontSize: 16,
     lineHeight: 21,
     fontWeight: '600',
   },
+  statusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: 110,
+    paddingHorizontal: 4,
+  },
   sub: {
     fontSize: 11,
     lineHeight: 15,
+    paddingHorizontal: 16,
+  },
+  details: {
+    paddingTop: 6,
+    gap: 2,
   },
   statusRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 16,
-    paddingTop: 6,
+    paddingTop: 4,
   },
   statusText: {
     fontSize: 12,
@@ -1501,5 +1572,10 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 3 },
     elevation: 4,
+  },
+  newDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
 })

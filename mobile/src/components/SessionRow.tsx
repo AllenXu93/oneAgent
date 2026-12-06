@@ -48,9 +48,12 @@ export const SessionRow = memo(function SessionRow({
   // disclosure or the star lights the row too, so the feedback spans its width.
   const [pressed, setPressed] = useState(false)
   const press = { onPressIn: () => setPressed(true), onPressOut: () => setPressed(false) }
-  const meta = [isAgent ? '子 Agent' : '', session.engine, session.machine, session.model, relative(session.updated_at)]
+  const meta = [isAgent ? '子 Agent' : '', session.engine, session.machine, session.model]
     .filter(Boolean)
     .join(' · ')
+  // The time is its own element so a long engine/model never ellipsizes it
+  // away; the row always ends with "5 分钟前" when the clock is known.
+  const updated = relative(session.updated_at)
 
   return (
     <View
@@ -114,9 +117,16 @@ export const SessionRow = memo(function SessionRow({
               </Text>
             ) : null}
           </View>
-          <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
-            {meta}
-          </Text>
+          <View style={styles.metaRow}>
+            <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
+              {meta}
+            </Text>
+            {updated ? (
+              <Text style={[styles.time, { color: c.muted }]} numberOfLines={1}>
+                {updated}
+              </Text>
+            ) : null}
+          </View>
         </View>
       </Pressable>
       {onFollow ? (
@@ -205,7 +215,18 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
   },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   meta: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  time: {
     fontSize: 12,
     lineHeight: 16,
   },

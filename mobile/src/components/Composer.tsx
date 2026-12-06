@@ -55,16 +55,6 @@ export function Composer({
       {!imageError && !error && notice ? (
         <Text style={[styles.error, { color: c.muted }]}>{notice}</Text>
       ) : null}
-      {modelLabel || effortLabel ? (
-        <View style={styles.tools}>
-          {modelLabel ? (
-            <ToolChip label={modelLabel} onPress={onPickModel} />
-          ) : null}
-          {effortLabel ? (
-            <ToolChip label={effortLabel} onPress={onPickEffort} />
-          ) : null}
-        </View>
-      ) : null}
       <DraftImages images={images} onRemove={sending ? undefined : index => setImages(current => current.filter((_, i) => i !== index))} />
       <View style={styles.box}>
         <AddImages images={images} disabled={sending} onChange={added => { setImageError(''); setImages(previous => [...previous, ...added]) }} onError={setImageError} />
@@ -99,33 +89,41 @@ export function Composer({
           )}
         </Pressable>
       </View>
-      <View style={styles.foot}>
-        {canQueue && images.length ? (
-          <Text style={[styles.footText, { color: c.muted }]}>图片将在下一轮发送</Text>
-        ) : canQueue ? (
-          <Pressable
-            onPress={() => setQueue((value) => !value)}
-            style={styles.queue}
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: queue }}
-          >
-            <View
-              style={[
-                styles.check,
-                {
-                  borderColor: queue ? c.accent : c.border,
-                  backgroundColor: queue ? c.accent : 'transparent',
-                },
-              ]}
-            >
-              {queue ? <Check size={11} color={c.accentText} strokeWidth={3} /> : null}
-            </View>
-            <Text style={[styles.footText, { color: c.muted }]}>排队发送，不打断当前回合</Text>
-          </Pressable>
-        ) : (
-          <Text style={[styles.footText, { color: c.muted }]}>续聊这条会话</Text>
-        )}
-      </View>
+      {/* The model and effort pickers share the status line below the box:
+          one compact row instead of a tools row plus a footer row. */}
+      {modelLabel || effortLabel || canQueue ? (
+        <View style={styles.foot}>
+          <View style={styles.tools}>
+            {modelLabel ? <ToolChip label={modelLabel} onPress={onPickModel} /> : null}
+            {effortLabel ? <ToolChip label={effortLabel} onPress={onPickEffort} /> : null}
+          </View>
+          <View style={styles.footEnd}>
+            {canQueue && images.length ? (
+              <Text style={[styles.footText, { color: c.muted }]}>图片将在下一轮发送</Text>
+            ) : canQueue ? (
+              <Pressable
+                onPress={() => setQueue((value) => !value)}
+                style={styles.queue}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: queue }}
+              >
+                <View
+                  style={[
+                    styles.check,
+                    {
+                      borderColor: queue ? c.accent : c.border,
+                      backgroundColor: queue ? c.accent : 'transparent',
+                    },
+                  ]}
+                >
+                  {queue ? <Check size={11} color={c.accentText} strokeWidth={3} /> : null}
+                </View>
+                <Text style={[styles.footText, { color: c.muted }]}>排队发送</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
     </View>
   )
 }
@@ -166,6 +164,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexShrink: 1,
   },
   tool: {
     flexDirection: 'row',
@@ -209,7 +208,15 @@ const styles = StyleSheet.create({
   foot: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
     minHeight: 18,
+  },
+  footEnd: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: 'auto',
   },
   queue: {
     flexDirection: 'row',
