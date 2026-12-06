@@ -113,6 +113,11 @@ type App struct {
 	settingsQuotas  map[string]*settingsQuotas
 	quotaRefreshCtx context.Context
 
+	// recap is the session review page, shown in place of a session. It reads
+	// its own turns, so it neither disturbs the open conversation nor needs
+	// the reader to pick one first.
+	recap *recapState
+
 	// newChat is the new-conversation window shown in place of a session.
 	// engines is what this machine's CLIs offer, read once and kept.
 	newChat *newChatState

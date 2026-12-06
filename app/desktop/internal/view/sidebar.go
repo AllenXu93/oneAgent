@@ -70,6 +70,7 @@ func (a *App) sidebar(c *ui.Context) {
 				} else {
 					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
 				}
+				a.sidebarRow(c, recapMark, "会话回顾", func() { a.openRecap() })
 
 				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
 					a.lightTabsOf(c, &a.mode, []sideTab{

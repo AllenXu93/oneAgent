@@ -189,6 +189,7 @@ func (a *App) selectShell(sh *shellSession) {
 	}
 	a.newChat = nil
 	a.settings = nil
+	a.recap = nil
 	a.slash = slashState{}
 	a.quota = nil
 	a.completions.target = source.TurnCompletion{}

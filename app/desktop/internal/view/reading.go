@@ -42,6 +42,7 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 	// clicked row is the one that was open before it.
 	a.newChat = nil
 	a.settings = nil
+	a.recap = nil
 	s, ok := a.session(key)
 	if !ok {
 		return

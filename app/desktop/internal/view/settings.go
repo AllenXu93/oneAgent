@@ -104,6 +104,7 @@ var settingsSections = []struct {
 
 // openSettings shows the settings page and starts reading what it lists.
 func (a *App) openSettings() {
+	a.recap = nil
 	a.settings = &settingsState{
 		usageWindow: spanToday,
 		usageAlias:  map[string]string{},
