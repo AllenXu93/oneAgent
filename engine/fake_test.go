@@ -142,6 +142,11 @@ func fakeClaude() {
 	case "fail":
 		fakePrint(system, `{"type":"result","is_error":true,"subtype":"error","result":"boom"}`)
 		os.Exit(1)
+	case "failed-steer":
+		fakePrint(system, assistant)
+		_, _ = input.ReadString('\n')
+		fakePrint(`{"type":"result","is_error":true,"subtype":"error","result":"upstream 502","queued_turn_count":0}`)
+		idle()
 	case "reject":
 		message := "No conversation found with session ID: " + id
 		fmt.Fprintln(os.Stderr, message)

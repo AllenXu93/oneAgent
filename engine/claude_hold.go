@@ -300,7 +300,7 @@ func (c *claudeHeld) Compact(ctx context.Context, accepted func() error) Compact
 	c.armed = true
 	c.mu.Unlock()
 	reason := ""
-	if ctx.Err() != nil || c.input.write("/compact") != nil {
+	if ctx.Err() != nil || c.input.write(ctx, "/compact") != nil {
 		reason = "send-error-or-cancelled"
 	}
 	for reason == "" {

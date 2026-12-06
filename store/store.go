@@ -70,6 +70,9 @@ const ReasonTimeout = "timeout"
 // process holds the conversation's writer. The session itself stays usable.
 const ReasonBusy = "busy"
 
+// ReasonInterrupted marks a turn that ended early and whose session can continue.
+const ReasonInterrupted = engine.ErrorKindInterrupted
+
 // CollectedStatus is the status of a session that oneagent does not run, from the state
 // its CLI's driver read from the file and how long ago the file changed. An open
 // conversation is in progress only while the file is fresh, so in_progress and
@@ -101,7 +104,7 @@ func CollectedReason(state string, updated, now time.Time) string {
 		return ReasonInputRequired
 	case engine.StateOpen:
 		if now.Sub(updated) > ActiveWindow {
-			return "interrupted"
+			return ReasonInterrupted
 		}
 	}
 	return ""

@@ -406,14 +406,18 @@ type claudeParser struct {
 // and "exit status 1" says less.
 func (c *claudeParser) Finish(procErr error) Result {
 	result := Result{Output: c.output, Model: c.model}
+	var exitErr *exec.ExitError
 	switch {
 	case c.failure != "":
 		result.Err = errors.New(c.failure)
 	case procErr != nil:
 		result.Err = procErr
 		c.rejected = c.rejected || c.rejects(procErr.Error())
+		if !c.sawResult && errors.As(procErr, &exitErr) && exitErr.ExitCode() < 0 {
+			result.Err = interrupted(procErr.Error())
+		}
 	case !c.sawResult:
-		result.Err = errors.New("claude did not emit a result event")
+		result.Err = interrupted("claude exited without a result event")
 	case c.compact && !c.boundary:
 		result.Err = errors.New("claude did not finish compaction")
 	}

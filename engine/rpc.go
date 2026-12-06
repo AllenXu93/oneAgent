@@ -172,7 +172,7 @@ type rpcHandlers struct {
 }
 
 // rpcStdin opens the server's end, nil when taking over, and this side's end.
-func rpcStdin(req Request) (child, writer *os.File, err error) {
+func rpcStdin(req Request, writerFlags int) (child, writer *os.File, err error) {
 	if req.Dir == "" {
 		return os.Pipe()
 	}
@@ -185,8 +185,7 @@ func rpcStdin(req Request) (child, writer *os.File, err error) {
 			return nil, nil, err
 		}
 	}
-	// O_RDWR never blocks, even if the server is already gone.
-	if writer, err = os.OpenFile(fifo, os.O_RDWR, 0); err != nil {
+	if writer, err = os.OpenFile(fifo, writerFlags, 0); err != nil {
 		if child != nil {
 			_ = child.Close()
 		}
@@ -201,7 +200,8 @@ func startRPC(ctx context.Context, name string, codec rpcCodec, req Request, sin
 		// Replayed output holds responses to earlier IDs; never reuse one.
 		conn.nextID.Store(time.Now().UnixNano())
 	}
-	child, writer, err := rpcStdin(req)
+	// O_RDWR never blocks, even when the server is already gone.
+	child, writer, err := rpcStdin(req, os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
