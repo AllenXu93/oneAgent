@@ -451,13 +451,10 @@ func verifyWorkspaceReview(t *testing.T, db store.Store, docs handoff.Documents)
 		}
 		if int64(len(args)) > before.Size() {
 			newArgs := string(args[before.Size():])
-			// The CLI appends its argv while this poll reads, and another turn that
-			// started after the snapshot can share the chunk. Only the last argv,
-			// which begins at "-p ", is the linked child's, and a chunk without its
-			// trailing newline is still being written.
-			start := strings.LastIndex(newArgs, "\n-p ")
-			if start >= 0 && strings.HasSuffix(newArgs, "\n") {
-				argv := newArgs[start+1:]
+			// The linked child's argv can start at the snapshot offset or follow
+			// another invocation. Wait for its trailing newline before checking it.
+			argv := newArgs[strings.LastIndex(newArgs, "\n-p ")+1:]
+			if strings.HasPrefix(argv, "-p ") && strings.HasSuffix(argv, "\n") {
 				if strings.Contains(argv, "--input-format stream-json") {
 					if !strings.Contains(argv, "--append-system-prompt") ||
 						!strings.Contains(argv, "先读取来源会话") ||
