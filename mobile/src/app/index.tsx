@@ -36,7 +36,7 @@ import { useAuth } from '@/lib/auth'
 import { hapticLight } from '@/lib/haptics'
 import { readFollows, writeFollows } from '@/lib/follows'
 import {
-  listStatus,
+  listStatusMatches,
   listStatuses,
   title,
   windowCutoff,
@@ -306,8 +306,7 @@ export default function SessionListScreen() {
       if (followedOnly && !followed.has(key)) return false
       if (unreadOnly && !resultUnread.has(key)) return false
       if (cutoff && Date.parse(session.updated_at.replace(/(\.\d{3})\d+/, '$1')) < cutoff) return false
-      const status = listStatus(session, now)
-      if (statusChoices.length && (!status || !statusChoices.includes(status))) return false
+      if (statusChoices.length && !statusChoices.some(status => listStatusMatches(session, status, now))) return false
       return !!search.page || matchesSession(session, searchText)
     })
     return {
@@ -381,7 +380,6 @@ export default function SessionListScreen() {
           </View>
           <Pressable
             onPress={() => router.push('/settings')}
-            hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel="设置"
             style={({ pressed }) => [
@@ -400,13 +398,12 @@ export default function SessionListScreen() {
             label={mode === 'recent' ? '视图 · 活跃时间' : '视图 · 工作空间'} onPress={() => setMenu('view')} />
           <HeaderControl icon={SlidersHorizontal} label="筛选" count={filterCount} active={filterCount > 0}
             onPress={() => { setFilterGroup('workspace'); setMenu('filter') }} />
-          <View style={[styles.tabsTail, { marginLeft: 'auto' }]}>
+          <View style={styles.tabsTail}>
             {unreadCount > 0 || unreadOnly ? (
               // The desktop keeps unread in its own panel; a phone header has
               // no room for one, so the count doubles as the filter.
               <Pressable
                 onPress={() => setUnreadOnly((value) => !value)}
-                hitSlop={{ top: 9, bottom: 9 }}
                 accessibilityRole="button"
                 accessibilityState={{ selected: unreadOnly }}
                 accessibilityLabel={unreadOnly ? '显示全部会话' : `只看未读，${unreadCount} 条`}
@@ -425,7 +422,7 @@ export default function SessionListScreen() {
                   ]}
                 />
                 <Text
-                  style={{ fontSize: 11.5, color: unreadOnly ? c.accentText : c.text }}
+                  style={{ fontSize: 12, color: unreadOnly ? c.accentText : c.text }}
                 >
                   未读 {unreadCount}
                 </Text>
@@ -757,9 +754,9 @@ const styles = StyleSheet.create({
     paddingTop: 8,
   },
   iconButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -780,24 +777,26 @@ const styles = StyleSheet.create({
   },
   tabsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 16,
     marginTop: 12,
-    gap: 6,
   },
   tabsTail: {
-    flex: 1,
+    marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 6,
   },
   count: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   unreadPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     gap: 5,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
@@ -812,6 +811,9 @@ const styles = StyleSheet.create({
   filterButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 44,
+    minHeight: 44,
     gap: 4,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,

@@ -116,6 +116,62 @@ export default function SettingsScreen() {
     setError('')
   }
 
+  const connectionEditor = editing ? {
+    title: editing === 'gateway' ? '更换网关' : '更换令牌',
+    close: () => setEditing(null),
+    content: (
+      <ScrollView
+        key={editing}
+        style={{ flexShrink: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
+        keyboardShouldPersistTaps="handled"
+      >
+        {editing === 'gateway' ? (
+          <TextInput
+            value={editGateway}
+            onChangeText={setEditGateway}
+            placeholder="https://host:8443"
+            placeholderTextColor={c.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            style={[
+              styles.input,
+              { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
+            ]}
+          />
+        ) : (
+          <TextInput
+            value={editToken}
+            onChangeText={setEditToken}
+            placeholder="新令牌"
+            placeholderTextColor={c.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            style={[
+              styles.input,
+              { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
+            ]}
+          />
+        )}
+        {editError ? <Text style={[styles.error, { color: c.danger }]}>{editError}</Text> : null}
+        <Pressable
+          onPress={() => void saveEdit()}
+          style={({ pressed }) => [
+            styles.primary,
+            { backgroundColor: c.accent, opacity: pressed ? 0.82 : 1 },
+          ]}
+        >
+          <Text style={[styles.primaryText, { color: c.accentText }]}>保存</Text>
+        </Pressable>
+        {editing === 'token' ? (
+          <Text style={[styles.hintText, { color: c.muted }]}>保存前会用新令牌读取一次会话，确认权限正确。</Text>
+        ) : null}
+      </ScrollView>
+    ),
+  } : null
+
   return (
     <View style={{ flex: 1, backgroundColor: c.sidebar }}>
       <View
@@ -152,6 +208,7 @@ export default function SettingsScreen() {
           token={token}
           version={version}
           onEdit={openEdit}
+          connectionEditor={connectionEditor}
           onLeave={() => void leave()}
         />
       ) : (
@@ -234,56 +291,6 @@ export default function SettingsScreen() {
         </ScrollView>
       )}
 
-      <Sheet
-        visible={editing !== null}
-        onClose={() => setEditing(null)}
-        title={editing === 'gateway' ? '更换网关' : '更换令牌'}
-      >
-        <View style={{ paddingHorizontal: 16, gap: 12 }}>
-          {editing === 'gateway' ? (
-            <TextInput
-              value={editGateway}
-              onChangeText={setEditGateway}
-              placeholder="https://host:8443"
-              placeholderTextColor={c.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={[
-                styles.input,
-                { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
-              ]}
-            />
-          ) : (
-            <TextInput
-              value={editToken}
-              onChangeText={setEditToken}
-              placeholder="新令牌"
-              placeholderTextColor={c.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              style={[
-                styles.input,
-                { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
-              ]}
-            />
-          )}
-          {editError ? <Text style={[styles.error, { color: c.danger }]}>{editError}</Text> : null}
-          <Pressable
-            onPress={() => void saveEdit()}
-            style={({ pressed }) => [
-              styles.primary,
-              { backgroundColor: c.accent, opacity: pressed ? 0.82 : 1 },
-            ]}
-          >
-            <Text style={[styles.primaryText, { color: c.accentText }]}>保存</Text>
-          </Pressable>
-          <Text style={[styles.hintText, { color: c.muted }]}>
-            {editing === 'token' ? '保存前会用新令牌读取一次会话，确认权限正确。' : ''}
-          </Text>
-        </View>
-      </Sheet>
     </View>
   )
 }
@@ -314,12 +321,14 @@ function SignedIn({
   token,
   version,
   onEdit,
+  connectionEditor,
   onLeave,
 }: {
   gateway: string
   token: string
   version: string
   onEdit: (mode: EditMode) => void
+  connectionEditor: { title: string; close: () => void; content: ReactNode } | null
   onLeave: () => void
 }) {
   const { c } = useTheme()
@@ -399,61 +408,63 @@ function SignedIn({
 
       <Sheet
         visible={group !== null}
-        onClose={() => setGroup(null)}
-        title={settingsGroups.find((item) => item.id === group)?.title}
+        onClose={connectionEditor?.close ?? (() => setGroup(null))}
+        title={connectionEditor?.title ?? settingsGroups.find((item) => item.id === group)?.title}
       >
-        <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ paddingBottom: 12 }}>
-          {group === 'connection' ? (
-            <>
+        {connectionEditor?.content ?? (
+          <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ paddingBottom: 12 }}>
+            {group === 'connection' ? (
+              <>
+                <SheetSection>
+                  <Row label="网关地址" value={gateway} onPress={() => onEdit('gateway')} />
+                  <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
+                </SheetSection>
+                {scope ? (
+                  <View style={{ paddingHorizontal: 8, paddingTop: 12 }}>
+                    <FleetPanels key={scope} gateway={gateway} token={token} />
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+
+            {group === 'usage' ? (
+              <View style={{ paddingHorizontal: 8 }}>
+                <UsagePanel gateway={gateway} token={token} />
+              </View>
+            ) : null}
+
+            {group === 'notifications' ? (
               <SheetSection>
-                <Row label="网关地址" value={gateway} onPress={() => onEdit('gateway')} />
-                <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
+                <Row label="系统通知" value={notifications.prefs.enabled ? notifications.status : '关闭'}
+                  onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
+                <Row label="预览会话标题" value={notifications.prefs.preview ? '会话标题可见' : '只显示状态'}
+                  onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
+                <Row label="发送测试通知" value="验证系统权限" onPress={() => void testNotification()} />
+                {supportsSystem && notifications.status === '系统权限未开启' ? (
+                  <Row label="打开系统设置" value="允许通知" onPress={() => void Linking.openSettings()} />
+                ) : null}
               </SheetSection>
-              {scope ? (
-                <View style={{ paddingHorizontal: 8, paddingTop: 12 }}>
-                  <FleetPanels key={scope} gateway={gateway} token={token} />
-                </View>
-              ) : null}
-            </>
-          ) : null}
+            ) : null}
 
-          {group === 'usage' ? (
-            <View style={{ paddingHorizontal: 8 }}>
-              <UsagePanel gateway={gateway} token={token} />
-            </View>
-          ) : null}
+            {group === 'appearance' ? (
+              <SheetSection>
+                <Row label="主题" value="跟随系统" />
+              </SheetSection>
+            ) : null}
 
-          {group === 'notifications' ? (
-            <SheetSection>
-              <Row label="系统通知" value={notifications.prefs.enabled ? notifications.status : '关闭'}
-                onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
-              <Row label="预览会话标题" value={notifications.prefs.preview ? '会话标题可见' : '只显示状态'}
-                onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
-              <Row label="发送测试通知" value="验证系统权限" onPress={() => void testNotification()} />
-              {supportsSystem && notifications.status === '系统权限未开启' ? (
-                <Row label="打开系统设置" value="允许通知" onPress={() => void Linking.openSettings()} />
-              ) : null}
-            </SheetSection>
-          ) : null}
+            {group === 'automation' ? (
+              <SheetSection>
+                <Row label="定时任务" value="" onPress={() => router.push('/workflows')} />
+              </SheetSection>
+            ) : null}
 
-          {group === 'appearance' ? (
-            <SheetSection>
-              <Row label="主题" value="跟随系统" />
-            </SheetSection>
-          ) : null}
-
-          {group === 'automation' ? (
-            <SheetSection>
-              <Row label="定时任务" value="" onPress={() => router.push('/workflows')} />
-            </SheetSection>
-          ) : null}
-
-          {group === 'about' ? (
-            <SheetSection>
-              <Row label="版本" value={version} />
-            </SheetSection>
-          ) : null}
-        </ScrollView>
+            {group === 'about' ? (
+              <SheetSection>
+                <Row label="版本" value={version} />
+              </SheetSection>
+            ) : null}
+          </ScrollView>
+        )}
       </Sheet>
     </>
   )

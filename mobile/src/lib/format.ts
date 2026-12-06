@@ -201,11 +201,11 @@ export function isLive(session: { status: string; incomplete_reason?: string }):
   return session.status === 'incomplete' && session.incomplete_reason === 'input_required'
 }
 
-export const listStatuses = ['运行中', '待处理', '已结束'] as const
+export const listStatuses = ['仅活跃', '运行中', '待处理', '待回答', '已结束', '已完成', '失败'] as const
 export type ListStatus = typeof listStatuses[number]
 
 /** The list filters use the same status groups as the desktop. */
-export function listStatus(session: StatusLike, now: number): ListStatus | undefined {
+export function listStatus(session: StatusLike, now: number): '运行中' | '待处理' | '已结束' | undefined {
   const { status, incomplete_reason: reason, updated_at } = session
   if (['running', 'in_progress', 'working', 'starting', 'active'].includes(status)) return '运行中'
   const age = now - Date.parse((updated_at ?? '').replace(/(\.\d{3})\d+/, '$1'))
@@ -213,6 +213,20 @@ export function listStatus(session: StatusLike, now: number): ListStatus | undef
       (status === 'incomplete' && reason !== 'input_required' && age > abandonedAfter)) return '已结束'
   if (status && (reason === 'input_required' || age <= 2 * abandonedAfter)) return '待处理'
   return undefined
+}
+
+export function listStatusMatches(session: StatusLike, choice: ListStatus, now: number): boolean {
+  switch (choice) {
+    case '仅活跃':
+      return isLive(session)
+    case '待回答':
+      return session.status === 'waiting' || (session.status === 'incomplete' && session.incomplete_reason === 'input_required')
+    case '已完成':
+    case '失败':
+      return statusLabel(session) === choice
+    default:
+      return listStatus(session, now) === choice
+  }
 }
 
 // Tool events of the default view carry ok / failed / pending in Text.

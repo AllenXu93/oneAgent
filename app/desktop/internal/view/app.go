@@ -99,8 +99,6 @@ type App struct {
 	refreshing    bool
 	started       bool
 	status        string
-	// showArchived brings back the rows put away from the sidebar.
-	showArchived bool
 	// edit is the small inline form above the tree: renaming a session or a
 	// workspace, or giving a directory a workspace name.
 	edit  *inlineEdit
@@ -469,7 +467,6 @@ type sidebarTreeCache struct {
 	engines, statuses, workspace []string
 	machine                      string
 	mode                         int
-	showArchived                 bool
 	sessions, workspaces         uint64
 	visible                      []model.Session
 	roots                        []*tree.Node
@@ -504,7 +501,10 @@ func (a *App) windowCutoff() time.Time {
 }
 
 func (a *App) engineOptions() []string {
-	set := map[string]bool{}
+	set := make(map[string]bool, len(a.engineChoices))
+	for _, engine := range a.engineChoices {
+		set[engine] = true
+	}
 	for _, s := range a.sessions {
 		if s.Engine != "" {
 			set[strings.ToLower(s.Engine)] = true

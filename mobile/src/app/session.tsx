@@ -1246,7 +1246,11 @@ function ConversationScreen({ scope }: { scope: string }) {
       {terminalOpen && token && <RemoteTerminal gateway={gateway} token={token} session={ref} onClose={closeTerminal} />}
 
       <Sheet visible={renameOpen} onClose={() => setRenameOpen(false)} title="重命名会话">
-        <View style={{ paddingHorizontal: 16, gap: 12 }}>
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
+          keyboardShouldPersistTaps="handled"
+        >
           <TextInput
             value={renameText}
             onChangeText={setRenameText}
@@ -1275,7 +1279,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               <Text style={{ color: c.muted, fontSize: 13 }}>恢复原标题</Text>
             </Pressable>
           ) : null}
-        </View>
+        </ScrollView>
       </Sheet>
 
       <Sheet visible={costOpen} onClose={() => setCostOpen(false)} title="用量与费用">
@@ -1438,7 +1442,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   sync: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   cwd: {
     flex: 1,
@@ -1495,7 +1499,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   queueTag: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   queueText: {

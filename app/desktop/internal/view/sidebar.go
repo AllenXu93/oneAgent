@@ -110,7 +110,7 @@ func (a *App) sidebar(c *ui.Context) {
 						a.treeView(c, roots)
 					})
 			})
-			if home {
+			if home && !a.onlyArchived() {
 				a.unreadPanel(c)
 			}
 
@@ -122,11 +122,11 @@ func (a *App) sidebar(c *ui.Context) {
 				ui.Text(c, fmt.Sprintf("%d / %d", len(visible), len(all))).
 					FontSize(10.5).TextColor(t.TextMuted).SingleLine().
 					Tooltip(fmt.Sprintf("共 %d 个会话，显示 %d 个", len(all), len(visible)))
-				if archived := a.archivedCount(); archived > 0 || a.showArchived {
-					tip := fmt.Sprintf("已归档 %d · 点击显示", archived)
+				if archived := a.archivedCount(); archived > 0 || a.onlyArchived() {
+					tip := fmt.Sprintf("已归档 %d · 仅看已归档", archived)
 					fg := t.TextMuted
-					if a.showArchived {
-						tip, fg = "隐藏已归档", t.Text
+					if a.onlyArchived() {
+						tip, fg = "返回未归档会话", t.Text
 					}
 					btn := ui.Row(c).Gap(3).AlignItems(ui.Center).
 						Padding(3, 6).Radius(6).Tooltip(tip)
@@ -139,7 +139,11 @@ func (a *App) sidebar(c *ui.Context) {
 							TextColor(fg).SingleLine()
 					})
 					if btn.Clicked() {
-						a.showArchived = !a.showArchived
+						if a.onlyArchived() {
+							a.statusChoices = nil
+						} else {
+							a.statusChoices = []string{sidebarArchived}
+						}
 					}
 				}
 				ui.Spacer(c)
@@ -343,7 +347,7 @@ func (a *App) filterButton(c *ui.Context) {
 	groups := []sidebarFilterGroup{
 		multiSidebarFilter("工作空间", "全部工作空间", a.homeWorkspaceNames(), &a.workspaceChoices),
 		multiSidebarFilter("Agent", "全部 Agent", a.engineOptions(), &a.engineChoices),
-		multiSidebarFilter("状态", "全部状态", []string{"运行中", "待处理", "已结束"}, &a.statusChoices),
+		multiSidebarFilter("状态", "全部状态", []string{"仅活跃", "运行中", "待处理", "待回答", "已结束", "已完成", "失败", sidebarArchived}, &a.statusChoices),
 		{label: "最近更新时间", options: windows, pick: func(value string) { a.windowChoice = value }},
 	}
 	t := c.Theme()
@@ -416,6 +420,34 @@ func (a *App) filterButton(c *ui.Context) {
 	if !open && a.pickOpen == "filter" {
 		a.pickOpen = ""
 	}
+}
+
+const sidebarArchived = "已归档"
+
+func (a *App) onlyArchived() bool {
+	return len(a.statusChoices) == 1 && a.statusChoices[0] == sidebarArchived
+}
+
+func sidebarStatusMatches(status string, s model.Session, now time.Time) bool {
+	if s.Archived {
+		return status == sidebarArchived
+	}
+	running := runningStatus(s.Status) || s.Status == "" && s.Active
+	switch status {
+	case "仅活跃":
+		return s.Active
+	case "运行中":
+		return running
+	case "待处理":
+		return !running && wantsAttention(s, now)
+	case "待回答":
+		return s.Status == "waiting" || s.Status == "incomplete" && s.IncompleteReason == "input_required"
+	case "已结束":
+		return !s.Active && quietStatus(s.Status, s.IncompleteReason, s.Updated, now)
+	case "已完成", "失败":
+		return statusLabel(s.Status, s.IncompleteReason) == status
+	}
+	return false
 }
 
 // colors is the palette in use, including the planes that ui.Theme has no
@@ -995,8 +1027,10 @@ func (a *App) filteredSessions() []model.Session {
 	}
 	out := make([]model.Session, 0, len(rows))
 	eligible := make([]model.Session, 0, len(rows))
+	includeArchived := slices.Contains(a.statusChoices, sidebarArchived)
+	onlyArchived := a.onlyArchived()
 	for _, s := range rows {
-		if s.Archived && !a.showArchived {
+		if s.Archived && !includeArchived || !s.Archived && onlyArchived {
 			continue
 		}
 		// The machine picker scopes every tab, the trees included.
@@ -1017,18 +1051,13 @@ func (a *App) filteredSessions() []model.Session {
 			continue
 		}
 		eligible = append(eligible, s)
-		if !cutoff.IsZero() && s.Updated.Before(cutoff) && !(a.mode == int(tree.ByActivity) && s.Followed) {
+		if !s.Archived && !cutoff.IsZero() && s.Updated.Before(cutoff) && !(a.mode == int(tree.ByActivity) && s.Followed) {
 			continue
 		}
-		if len(a.statusChoices) > 0 {
-			running := runningStatus(s.Status) || (s.Status == "" && s.Active)
-			attention := !running && wantsAttention(s, now)
-			finished := !s.Active && quietStatus(s.Status, s.IncompleteReason, s.Updated, now)
-			if !(running && slices.Contains(a.statusChoices, "运行中") ||
-				attention && slices.Contains(a.statusChoices, "待处理") ||
-				finished && slices.Contains(a.statusChoices, "已结束")) {
-				continue
-			}
+		if len(a.statusChoices) > 0 && !slices.ContainsFunc(a.statusChoices, func(status string) bool {
+			return sidebarStatusMatches(status, s, now)
+		}) {
+			continue
 		}
 		if q != "" && !matches(s, q) {
 			continue
@@ -1050,14 +1079,14 @@ func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
 		c.query == a.query && c.window == a.windowChoice && c.machine == a.homeMachine &&
 		slices.Equal(c.engines, a.engineChoices) && slices.Equal(c.workspace, a.workspaceChoices) &&
 		slices.Equal(c.statuses, a.statusChoices) &&
-		c.mode == a.mode && c.showArchived == a.showArchived &&
+		c.mode == a.mode &&
 		c.sessions == a.sessionsRev && c.workspaces == a.workspacesRev {
 		return c.visible, c.roots
 	}
 	c.valid, c.at = true, time.Now()
 	c.query, c.window, c.machine = a.query, a.windowChoice, a.homeMachine
 	c.engines, c.workspace, c.statuses = slices.Clone(a.engineChoices), slices.Clone(a.workspaceChoices), slices.Clone(a.statusChoices)
-	c.mode, c.showArchived = a.mode, a.showArchived
+	c.mode = a.mode
 	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
 	c.visible = a.filteredSessions()
 	c.roots = tree.BuildWithWorkspaces(c.visible, tree.Mode(a.mode), a.treeWorkspaces())

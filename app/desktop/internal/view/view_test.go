@@ -579,6 +579,57 @@ func TestFilterActiveAndEngine(t *testing.T) {
 	}
 }
 
+func TestSidebarStatusAndEngineFilters(t *testing.T) {
+	now := time.Now()
+	app := &App{
+		mode: int(tree.ByActivity),
+		sessions: []model.Session{
+			{Key: "running", Engine: "codex", Status: "in_progress", Updated: now},
+			{Key: "waiting", Engine: "CLAUDE", Status: "incomplete", IncompleteReason: "input_required", Updated: now},
+			{Key: "complete", Engine: "codex", Status: "done", Updated: now},
+			{Key: "failed", Engine: "claude", Status: "error", Updated: now},
+			{Key: "timed-out", Engine: "agy", Status: "incomplete", IncompleteReason: "timeout", Updated: now},
+			{Key: "archived", Engine: "codex", Status: "completed", Archived: true, Updated: now.AddDate(0, -3, 0)},
+		},
+	}
+	check := func(want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		app.mode = modeHome
+		homeRows := app.homeSessions()
+		app.mode = int(tree.ByActivity)
+		treeRows, _ := app.sidebarTree()
+		for mode, rows := range map[string][]model.Session{"home": homeRows, "tree": treeRows} {
+			got := make([]string, 0, len(rows))
+			for _, row := range rows {
+				got = append(got, row.Key)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s status %q engines %v: got %v, want %v", mode, app.statusChoices, app.engineChoices, got, want)
+			}
+		}
+	}
+
+	check("complete", "failed", "running", "timed-out", "waiting")
+	app.engineChoices = []string{"codex", "claude"}
+	check("complete", "failed", "running", "waiting")
+	app.engineChoices = []string{"claude"}
+	check("failed", "waiting")
+	app.engineChoices = nil
+	for status, key := range map[string]string{
+		"运行中": "running", "待回答": "waiting", "已完成": "complete",
+		"失败": "failed", sidebarArchived: "archived",
+	} {
+		app.statusChoices = []string{status}
+		check(key)
+	}
+	app.statusChoices = []string{"运行中", "失败", sidebarArchived}
+	check("archived", "failed", "running")
+	app.windowChoice = "1 天"
+	check("archived", "failed", "running")
+}
+
 func TestFinishedTurnFoldsItsSteps(t *testing.T) {
 	turn := &model.Turn{Status: "done", Blocks: []*model.Block{
 		{Kind: model.BlockUser, Text: "ask"},
