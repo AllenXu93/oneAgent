@@ -86,8 +86,9 @@ func TestAgyParserMarksToolError(t *testing.T) {
 	}
 }
 
-// Agy has no native branch flag. A branch copies the saved transcript through
-// the selected reply, or through the reply before a selected prompt.
+// Agy has no branch flag in print mode; its /fork is interactive-only. A
+// branch copies the saved transcript through the selected reply, or through
+// the reply before a selected prompt.
 func TestAgyPlanForkCopiesThroughTheSavedReply(t *testing.T) {
 	lookup := func(m ForkMessage) ForkLookup {
 		return func() (ForkMessage, error) { return m, nil }

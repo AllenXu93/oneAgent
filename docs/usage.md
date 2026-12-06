@@ -368,7 +368,7 @@ oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69a
 oneagent new --engine claude --cwd /repo --resume c85cd6d2-2479-4dca-a5d7-c1b69aa62cdf --fork "换一种思路"
 ```
 
-`--fork` 只在 claude（`--fork-session`）和 pi（`--fork`）上可用，新 session 的 `forked_from` 记录来源，原会话不被修改。分叉会一直持续到 CLI 报出新的原生 ID（通常是第一轮）；在那之前就算某轮失败，下一轮也会重新从原会话分叉，不会写回原会话。重新分叉用的是原会话当时的最新内容，不是第一次 fork 时的内容。分叉只读原会话，所以原会话正在被使用时也能分叉，包括这一轮还没跑完；不带 `--fork` 的续聊才会报 busy。codex 和 agy 没有原生分叉，要复制对话请改用 `new --from`。
+`--fork` 只在 claude（`--fork-session`）和 pi（`--fork`）上可用，新 session 的 `forked_from` 记录来源，原会话不被修改。分叉会一直持续到 CLI 报出新的原生 ID（通常是第一轮）；在那之前就算某轮失败，下一轮也会重新从原会话分叉，不会写回原会话。重新分叉用的是原会话当时的最新内容，不是第一次 fork 时的内容。分叉只读原会话，所以原会话正在被使用时也能分叉，包括这一轮还没跑完；不带 `--fork` 的续聊才会报 busy。codex 和 agy 没有 `--fork` 可用的原生分叉参数（agy 的 `/fork` 只在交互式 TUI 里，print 模式会拒绝），要复制对话请改用 `new --from`。
 
 claude 还能从对话中间的某条消息分叉，用 `--fork-at`（隐含 `--fork`）：
 

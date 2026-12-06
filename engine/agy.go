@@ -468,11 +468,13 @@ func (agyDriver) ProjectSkillDirs(cwd string) []string {
 	return []string{filepath.Join(cwd, ".agents", "skills")}
 }
 
-// PlanFork copies the transcript instead of forking Agy's native session:
-// agy has no branch or resume-at-message argument. A branch at a reply keeps
-// everything through it; a branch at a prompt keeps everything through the
-// reply before that prompt. With no earlier reply there is nothing to copy, so
-// the new conversation starts fresh.
+// PlanFork copies the transcript instead of forking Agy's native session.
+// Agy's /fork exists only in its interactive TUI; print mode refuses it
+// ("/fork is not available in print mode") and --print has no branch or
+// resume-at-message argument, which is how oneAgent drives Agy. A branch at a
+// reply keeps everything through it; a branch at a prompt keeps everything
+// through the reply before that prompt. With no earlier reply there is nothing
+// to copy, so the new conversation starts fresh.
 func (agyDriver) PlanFork(t ForkTarget, lookup ForkLookup) (ForkPlan, error) {
 	switch t.Kind {
 	case ForkAfter:
