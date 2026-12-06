@@ -43,8 +43,10 @@ func (a *App) header(c *ui.Context) {
 				ui.Text(c, prefix).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(s.CWD)
 				ui.Text(c, "/").FontSize(12).TextColor(tint(t.TextMuted, 0.55)).SingleLine()
 			}
+			// The title keeps its own width and the facts follow it directly,
+			// instead of a spacer pushing them to the window's far edge.
 			ui.Text(c, clipRunes(s.Title, headerTitleRunes)).FontSize(15).FontWeight(600).
-				LetterSpacing(-0.2).SingleLine().Grow(1).MinWidth(0).Tooltip(s.Title)
+				LetterSpacing(-0.2).SingleLine().Shrink(1).MinWidth(0).Tooltip(s.Title)
 			if branch := a.sessionBranch(s); branch != "" {
 				ui.Icon(c, branchMark).Size(11, 11).TextColor(t.TextMuted)
 				ui.Text(c, branch).FontSize(11).TextColor(t.TextMuted).SingleLine()
@@ -61,6 +63,7 @@ func (a *App) header(c *ui.Context) {
 			}
 			ui.Text(c, relative(s.Updated)).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 			a.headerPrice(c)
+			ui.Spacer(c)
 			a.headerIcons(c, showIcons)
 		})
 		a.agentFamily(c, s)
