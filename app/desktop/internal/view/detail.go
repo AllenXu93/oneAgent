@@ -32,7 +32,7 @@ func (a *App) header(c *ui.Context) {
 
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
-	ui.Column(c).Padding(6, 12, 6, 32).Gap(8).DragWindow().Children(func() {
+	ui.Column(c).Padding(12, 12, 6, 32).Gap(8).DragWindow().Children(func() {
 		row := ui.Row(c).Gap(8).AlignItems(ui.Center)
 		// With the toolbar auto-hidden the icons appear under the pointer;
 		// an open ··· menu keeps them on screen so its anchor stays put.
