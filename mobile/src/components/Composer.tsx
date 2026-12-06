@@ -74,7 +74,6 @@ export function Composer({
         <Pressable
           onPress={() => void submit()}
           disabled={!ready}
-          hitSlop={4}
           accessibilityRole="button"
           accessibilityLabel="发送"
           style={[
@@ -133,7 +132,6 @@ function ToolChip({ label, onPress }: { label: string; onPress: () => void }) {
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={{ top: 10, bottom: 10 }}
       accessibilityRole="button"
       style={({ pressed }) => [
         styles.tool,
@@ -170,6 +168,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    minWidth: 44,
+    minHeight: 44,
     maxWidth: 230,
     paddingHorizontal: 9,
     paddingVertical: 4,
@@ -198,9 +198,9 @@ const styles = StyleSheet.create({
     lineHeight: 21,
   },
   send: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 2,

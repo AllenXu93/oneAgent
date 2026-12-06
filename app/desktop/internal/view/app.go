@@ -45,11 +45,11 @@ type App struct {
 	paper            paperReading
 	readingSession   string
 
-	theme        string
-	mode         int
-	engineChoice string
-	activeOnly   bool
-	query        string
+	theme         string
+	mode          int
+	engineChoices []string
+	statusFilter  sidebarStatus
+	query         string
 	// bubbleStyle is the user bubble's look ("gray" for the neutral one,
 	// anything else the palette's tint), from the source's saved prefs.
 	bubbleStyle string
@@ -100,8 +100,6 @@ type App struct {
 	refreshing    bool
 	started       bool
 	status        string
-	// showArchived brings back the rows put away from the sidebar.
-	showArchived bool
 	// edit is the small inline form above the tree: renaming a session or a
 	// workspace, or giving a directory a workspace name.
 	edit  *inlineEdit
@@ -280,7 +278,6 @@ func newApp(src source.Source) *App {
 		theme:            normalizePalette(src.Theme(context.Background())),
 		mode:             modeHome,
 		windowChoice:     "1 天",
-		engineChoice:     "全部引擎",
 		details:          map[string]*model.Detail{},
 		liveTurns:        map[string]*liveTurnState{},
 		reading:          map[string]bool{},
@@ -462,15 +459,16 @@ const sidebarCacheFor = 30 * time.Second
 // sidebarTreeCache is the last filtered list and its tree, with the inputs
 // that produced them.
 type sidebarTreeCache struct {
-	valid                    bool
-	at                       time.Time
-	query, engine, window    string
-	machine                  string
-	mode                     int
-	activeOnly, showArchived bool
-	sessions, workspaces     uint64
-	visible                  []model.Session
-	roots                    []*tree.Node
+	valid                bool
+	at                   time.Time
+	query, window        string
+	machine              string
+	engines              []string
+	status               sidebarStatus
+	mode                 int
+	sessions, workspaces uint64
+	visible              []model.Session
+	roots                []*tree.Node
 }
 
 // modeHome is the sidebar's home list, the flat grouped view; every other
@@ -500,7 +498,10 @@ func (a *App) windowCutoff() time.Time {
 }
 
 func (a *App) engineOptions() []string {
-	set := map[string]bool{"全部引擎": true}
+	set := make(map[string]bool, len(a.engineChoices))
+	for _, engine := range a.engineChoices {
+		set[engine] = true
+	}
 	for _, s := range a.sessions {
 		if s.Engine != "" {
 			set[strings.ToLower(s.Engine)] = true
@@ -510,14 +511,6 @@ func (a *App) engineOptions() []string {
 	for e := range set {
 		opts = append(opts, e)
 	}
-	sort.Slice(opts, func(i, j int) bool {
-		if opts[i] == "全部引擎" {
-			return true
-		}
-		if opts[j] == "全部引擎" {
-			return false
-		}
-		return opts[i] < opts[j]
-	})
+	sort.Strings(opts)
 	return opts
 }

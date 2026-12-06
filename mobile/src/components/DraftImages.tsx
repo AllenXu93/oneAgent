@@ -34,7 +34,7 @@ export function AddImages({ images, disabled, onChange, onError }: {
   }
 
   return (
-    <Pressable onPress={() => void add()} disabled={unavailable} hitSlop={4} accessibilityRole="button"
+    <Pressable onPress={() => void add()} disabled={unavailable} accessibilityRole="button"
       accessibilityLabel="添加图片" style={[styles.add, { backgroundColor: c.sidebar, opacity: unavailable ? 0.6 : 1 }]}>
       {busy ? <ActivityIndicator size="small" color={c.muted} /> : <ImagePlus size={18} color={c.text} strokeWidth={1.7} />}
     </Pressable>
@@ -65,7 +65,7 @@ export function DraftImages({ images, onRemove }: {
 }
 
 const styles = StyleSheet.create({
-  add: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
+  add: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   list: { gap: 7, paddingTop: 4, paddingRight: 5 },
   frame: { width: 58, height: 58 },
   image: { width: '100%', height: '100%', borderRadius: 8 },
