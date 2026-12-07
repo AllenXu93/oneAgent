@@ -16,7 +16,7 @@ import (
 )
 
 func TestCodexNativeQueueOnWriterConflict(t *testing.T) {
-	for _, action := range []string{"recover", "cancel", "missing receipt", "handoff gap"} {
+	for _, action := range []string{"recover", "cancel", "missing receipt", "handoff gap", "lost submission"} {
 		t.Run(action, func(t *testing.T) {
 			h := newHarness(t)
 			writer := filepath.Join(h.dir, "writer")
@@ -84,6 +84,20 @@ func TestCodexNativeQueueOnWriterConflict(t *testing.T) {
 				t.Fatalf("unexpected queued image: %+v", p.Input[1])
 			}
 
+			if action == "lost submission" {
+				if err := os.Remove(queue); err != nil {
+					t.Fatal(err)
+				}
+				result, err := h.manager.WaitTurn(ctx, started.ID, sent.TurnID)
+				if err != nil || result.Status != StatusIncomplete || result.Error != engine.CodexQueueUnconfirmed {
+					t.Fatalf("lost submission = %+v, %v", result, err)
+				}
+				h.waitFor(started.ID, StatusIncomplete)
+				if calls := strings.Count(h.calls(), "thread/queue/add thread="); calls != 1 {
+					t.Fatalf("lost submission was sent %d times, want once", calls)
+				}
+				return
+			}
 			if action == "cancel" {
 				result, err := h.manager.Cancel(ctx, started.ID, sent.TurnID)
 				if err != nil || result.Status != StatusCancelled {

@@ -38,6 +38,26 @@ func TestConversationMergesAgyNativeAndLiveCommandOutput(t *testing.T) {
 	}
 }
 
+func TestConversationKeepsNativeTurnsWhileCodexSubmissionWaits(t *testing.T) {
+	at := time.Now().UTC()
+	pending := observedEvent{source: "w/run/1", event: engine.Event{
+		Time: at, Type: engine.TypeUser, Text: "queued prompt", TurnID: "queued",
+		ClientMessageID: engine.CodexClientMessageID("queued"),
+	}}
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Time: at.Add(time.Second), Type: engine.TypeUser, Text: "native prompt"}},
+		{source: "n/2/0", event: engine.Event{Time: at.Add(2 * time.Second), Type: engine.TypeAssistant, Text: "native reply"}},
+	}
+	run := session.Session{Engine: "codex", TurnID: "queued", Status: session.StatusInProgress,
+		Active: &session.ActiveTurn{CodexQueue: &engine.CodexQueueAttempt{SubmissionID: "receipt"}},
+	}
+	got := reconcileConversation(native, []observedEvent{pending}, run, nil)
+	if len(got) != 3 || got[0].Event.TurnID != "queued" ||
+		got[1].Sources[0] != "n/1/0" || got[2].Sources[0] != "n/2/0" {
+		t.Fatalf("pending submission hid collected conversation: %+v", got)
+	}
+}
+
 func TestConversationCursorSurvivesAdoptionCatchupAndRestart(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
 	m, err := session.NewManager(session.Options{StateDir: root})

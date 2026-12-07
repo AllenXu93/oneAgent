@@ -208,8 +208,9 @@ type Session struct {
 func (s *Session) ApplyManagedStatus(status, reason string, managedUpdated, now time.Time) {
 	s.Status, s.IncompleteReason = status, reason
 	busy := status == StatusIncomplete && reason == ReasonBusy
+	interrupted := status == StatusIncomplete && reason == ReasonInterrupted
 	if s.Engine == "codex" && s.State != "" && s.Updated.After(managedUpdated) &&
-		(status == StatusCompleted || status == StatusFailed || status == "cancelled" || busy) {
+		(status == StatusCompleted || status == StatusFailed || status == "cancelled" || busy || interrupted) {
 		s.Status = CollectedStatus(s.State, s.Updated, now)
 		s.IncompleteReason = CollectedReason(s.State, s.Updated, now)
 		return

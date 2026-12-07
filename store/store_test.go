@@ -92,3 +92,12 @@ func TestNewerCodexActivityPreservesManagedTimeoutAndInput(t *testing.T) {
 		}
 	}
 }
+
+func TestNewerCodexActivitySupersedesManagedInterruption(t *testing.T) {
+	now := time.Now()
+	row := Session{Ref: Ref{Engine: "codex"}, Updated: now, State: engine.StateOpen}
+	row.ApplyManagedStatus(StatusIncomplete, ReasonInterrupted, now.Add(-time.Second), now)
+	if row.Status != StatusInProgress || row.IncompleteReason != "" {
+		t.Fatalf("fresh Codex activity was hidden by an old interruption: %+v", row)
+	}
+}
