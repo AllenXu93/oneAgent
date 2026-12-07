@@ -293,12 +293,13 @@ func (c *ConversationClient) Agents(ctx context.Context, machine string) ([]daem
 	return out, err
 }
 
-// SyncAgentModels refreshes the local catalogs and returns the CLIs whose
-// queries failed and kept their prior lists.
-func (c *ConversationClient) SyncAgentModels(ctx context.Context) ([]string, error) {
-	var failed []string
-	err := c.post(ctx, "/fleet/agents/sync-models", struct{}{}, &failed)
-	return failed, err
+// SyncAgentModels refreshes a single local agent catalog.
+func (c *ConversationClient) SyncAgentModels(ctx context.Context, agent string) (bool, error) {
+	var updated bool
+	err := c.post(ctx, "/fleet/agents/sync-models", struct {
+		Agent string `json:"agent"`
+	}{Agent: agent}, &updated)
+	return updated, err
 }
 
 // Machines lists this machine and the others the gateway reports.

@@ -65,8 +65,9 @@ type Fleet struct {
 	// its own wait while remote mode is off. Two channels because a wake is
 	// consumed by exactly one waiter.
 	completionsWake chan struct{}
-	// refresh reports the machine, optionally forcing a local model query.
-	refresh func(context.Context, bool) ([]string, error)
+	// refresh reports the local machine and syncModels refreshes one local CLI.
+	refresh    func(context.Context) error
+	syncModels func(context.Context, string) (bool, error)
 
 	mu     sync.RWMutex
 	routes map[string]fleetRoute

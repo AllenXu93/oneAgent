@@ -23,6 +23,7 @@ import (
 	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/daemonctl"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/journalwatch"
@@ -135,17 +136,27 @@ func Run(ctx context.Context, opts Options) error {
 	// The journal watcher is process-wide; its failures belong in this log.
 	journalwatch.SetLog(d.log)
 	d.journals = newJournalWatch(d.bus, d.root, d.log)
-	fleetService.refresh = func(ctx context.Context, forceModels bool) ([]string, error) {
-		before, _, _ := d.db.MachineInfo(ctx)
-		failed, err := d.refreshMachineInfo(ctx, forceModels)
-		if err != nil {
-			return nil, err
-		}
+	notifyInventory := func(ctx context.Context, before store.MachineInfo) {
 		after, _, _ := d.db.MachineInfo(ctx)
 		if fleetService.notifyInventoryChange(before, after) {
 			d.bus.PublishList()
 		}
-		return failed, nil
+	}
+	fleetService.refresh = func(ctx context.Context) error {
+		before, _, _ := d.db.MachineInfo(ctx)
+		if err := d.refreshMachine(ctx); err != nil {
+			return err
+		}
+		notifyInventory(ctx, before)
+		return nil
+	}
+	fleetService.syncModels = func(ctx context.Context, agent string) (bool, error) {
+		before, _, _ := d.db.MachineInfo(ctx)
+		ok, err := d.syncAgentModels(ctx, agent)
+		if ok && err == nil {
+			notifyInventory(ctx, before)
+		}
+		return ok, err
 	}
 	// A socket request may stop the daemon, so the lifetime of its loops is its
 	// own context, not only the caller's.
@@ -177,10 +188,7 @@ func Run(ctx context.Context, opts Options) error {
 	if d.open != nil {
 		d.uploadLoop(ctx, &loops)
 	}
-	d.every(ctx, &loops, "machine info", machineEvery, func(ctx context.Context) error {
-		_, err := fleetService.refresh(ctx, false)
-		return err
-	})
+	d.every(ctx, &loops, "machine info", machineEvery, fleetService.refresh)
 	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, fleetService.refreshInventory)
 	if route := d.cfg.DraftIngest(); route.URL != "" {
 		loops.Go(func() {
@@ -498,36 +506,27 @@ func waitUploadBurst(ctx context.Context, wake <-chan struct{}, quiet, max time.
 // the local store, which uploads them if they changed. The workspaces are part
 // of the report so the server knows a registry even before a session runs in it.
 func (d *daemon) refreshMachine(ctx context.Context) error {
-	_, err := d.refreshMachineInfo(ctx, false)
-	return err
-}
-
-func (d *daemon) refreshMachineInfo(ctx context.Context, forceModels bool) ([]string, error) {
 	d.machineInfoMu.Lock()
 	defer d.machineInfoMu.Unlock()
 	previous, found, err := d.db.MachineInfo(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	lastCheck, err := d.db.LastModelCheck(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	now := time.Now()
-	checkModels := forceModels || !found || lastCheck.After(now) || now.Sub(lastCheck) >= modelEvery
+	checkModels := !found || lastCheck.After(now) || now.Sub(lastCheck) >= modelEvery
 	info, err := clis.Machine(ctx, clis.MachineParams{
 		Skills: true, SkipModels: !checkModels, RetryModels: checkModels,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var failed []string
 	for _, cli := range info.CLIs {
 		if len(info.Models[cli.CLI].Models) > 0 {
 			continue
-		}
-		if checkModels {
-			failed = append(failed, cli.CLI)
 		}
 		if old, ok := previous.Models[cli.CLI]; ok {
 			info.Models[cli.CLI] = old
@@ -552,5 +551,35 @@ func (d *daemon) refreshMachineInfo(ctx context.Context, forceModels bool) ([]st
 	if checkModels {
 		checked = now
 	}
-	return failed, d.db.SetInfoWithModelCheck(ctx, info, checked)
+	return d.db.SetInfoWithModelCheck(ctx, info, checked)
+}
+
+// syncAgentModels updates one installed CLI without advancing the machine's
+// daily model-check schedule. An unavailable catalog leaves the saved one intact.
+func (d *daemon) syncAgentModels(ctx context.Context, agent string) (bool, error) {
+	d.machineInfoMu.Lock()
+	defer d.machineInfoMu.Unlock()
+	info, _, err := d.db.MachineInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, cli := range info.CLIs {
+		if cli.CLI != agent || !cli.Installed {
+			continue
+		}
+		list, err := clis.Models(ctx, clis.ModelsParams{Name: agent, Retry: true})
+		if err != nil {
+			return false, err
+		}
+		if err := ctx.Err(); err != nil || len(list.Models) == 0 {
+			return false, err
+		}
+		if info.Models == nil {
+			info.Models = make(map[string]engine.Catalog)
+		}
+		info.Models[agent] = list.Catalog
+		err = d.db.SetInfo(ctx, info)
+		return err == nil, err
+	}
+	return false, fmt.Errorf("本机未安装 Agent CLI %q", agent)
 }

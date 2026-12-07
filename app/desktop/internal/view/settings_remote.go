@@ -126,9 +126,6 @@ func (a *App) settingsAgents(c *ui.Context) {
 	ui.Divider(c)
 	for _, m := range s.machines {
 		a.settingsMachineHead(c, m)
-		if m.Local {
-			a.settingsModelSync(c)
-		}
 		if err := s.agentErrs[m.Name]; err != "" {
 			ui.Text(c, "读取失败: "+err).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(err)
 			continue
@@ -144,7 +141,7 @@ func (a *App) settingsAgents(c *ui.Context) {
 				Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
 				engineAvatar(c, e.ID, 18)
 				ui.Column(c).Grow(1).Gap(3).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, e.Name).FontSize(12.5).FontWeight(600)
 						if e.Installed {
 							badge(c, "已安装", t.Success, tint(t.Success, 0.14))
@@ -153,6 +150,10 @@ func (a *App) settingsAgents(c *ui.Context) {
 						}
 						if e.Version != "" {
 							ui.Text(c, e.Version).FontSize(10.5).TextColor(t.TextMuted)
+						}
+						if m.Local && e.Installed {
+							ui.Spacer(c)
+							a.settingsModelSync(c, e)
 						}
 					})
 					if e.Path != "" {
@@ -176,47 +177,47 @@ func (a *App) settingsAgents(c *ui.Context) {
 	}
 }
 
-func (a *App) settingsModelSync(c *ui.Context) {
+func (a *App) settingsModelSync(c *ui.Context, agent source.EngineInfo) {
 	src, ok := a.src.(interface {
-		SyncAgentModels(context.Context) ([]string, error)
+		SyncAgentModels(context.Context, string) (bool, error)
 	})
 	if !ok {
 		return
 	}
 	s, t := a.settings, c.Theme()
+	status := s.modelSync[agent.ID]
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		label := "同步模型"
-		if s.modelSyncBusy {
+		if status.busy {
 			label = "同步中…"
 		}
-		if ui.Button(c, label).Disabled(s.modelSyncBusy).Clicked() {
-			s.modelSyncBusy, s.modelSyncNote, s.modelSyncErr = true, "", ""
+		if ui.Button(c, label).Tooltip("同步 " + agent.Name + " 的模型").Disabled(status.busy).Clicked() {
+			s.modelSync[agent.ID] = modelSyncState{busy: true}
 			a.background(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				defer cancel()
-				failed, err := src.SyncAgentModels(ctx)
+				updated, err := src.SyncAgentModels(ctx, agent.ID)
 				a.onMain(func() {
 					if a.settings != s {
 						return
 					}
-					s.modelSyncBusy = false
+					result := modelSyncState{success: updated}
 					switch {
 					case err != nil:
-						s.modelSyncErr = err.Error()
-					case len(failed) > 0:
-						s.modelSyncErr = strings.Join(failed, "、") + " 同步失败，已保留原有列表"
-					default:
-						s.modelSyncNote = "模型已同步"
+						result.err = err.Error()
+					case !updated:
+						result.err = "同步失败，已保留原有列表"
 					}
+					s.modelSync[agent.ID] = result
 					a.reloadSettings()
 				})
 			})
 		}
-		if s.modelSyncErr != "" {
-			ui.Text(c, s.modelSyncErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.modelSyncErr)
+		if status.err != "" {
+			ui.Text(c, status.err).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(status.err)
 		}
-		if s.modelSyncNote != "" {
-			ui.Text(c, s.modelSyncNote).FontSize(10.5).TextColor(t.Success)
+		if status.success {
+			ui.Text(c, "模型已同步").FontSize(10.5).TextColor(t.Success)
 		}
 	})
 }

@@ -439,7 +439,9 @@ func TestModelSyncRetriesAndKeepsLastGoodCatalog(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "agy")
 	calls := filepath.Join(dir, "calls")
+	piCalls := filepath.Join(dir, "pi-calls")
 	t.Setenv("MODEL_PROBE_CALLS", calls)
+	t.Setenv("PI_PROBE_CALLS", piCalls)
 	t.Setenv("MODEL_PROBE_ONCE", filepath.Join(dir, "first-attempt"))
 	for _, id := range engine.IDs() {
 		t.Setenv("ONEAGENT_BIN_"+strings.ToUpper(id), filepath.Join(dir, id))
@@ -463,30 +465,63 @@ esac
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(`#!/bin/sh
+if [ "$1" = --list-models ]; then
+  echo query >> "$PI_PROBE_CALLS"
+  printf 'provider model context maxOut thinking images\nexample stable 10k 1k no no\n'
+else
+  echo 1.0
+fi
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
-	check := func(force bool, count int, want string, wantFailure bool) {
+	check := func(count, otherCount int, want string) {
 		t.Helper()
-		failed, err := a.d.refreshMachineInfo(ctx, force)
-		if err != nil || (len(failed) > 0) != wantFailure || wantFailure && (len(failed) != 1 || failed[0] != "agy") {
-			t.Fatalf("model sync returned failures %v, error %v", failed, err)
-		}
-		log, err := os.ReadFile(calls)
-		if err != nil || strings.Count(string(log), "query\n") != count {
-			t.Fatalf("queries = %q, want %d, error %v", log, count, err)
+		for path, expected := range map[string]int{calls: count, piCalls: otherCount} {
+			log, err := os.ReadFile(path)
+			if err != nil || strings.Count(string(log), "query\n") != expected {
+				t.Fatalf("%s queries = %q, want %d, error %v", filepath.Base(path), log, expected, err)
+			}
 		}
 		info, _, err := a.d.db.MachineInfo(ctx)
 		models := info.Models["agy"].Models
 		if err != nil || len(models) != 1 || models[0].ID != want {
 			t.Fatalf("cached models = %+v, want %s, error %v", models, want, err)
 		}
+		if models := info.Models["pi"].Models; len(models) != 1 || models[0].ID != "example/stable" {
+			t.Fatalf("other CLI's catalog changed: %+v", models)
+		}
 	}
 	t.Setenv("MODEL_PROBE_MODE", "")
-	check(false, 1, "initial", false)
-	check(false, 1, "initial", false)
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1, 1, "initial")
+	before, err := a.d.db.LastModelCheck(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1, 1, "initial")
 
 	t.Setenv("MODEL_PROBE_MODE", "retry")
-	check(true, 3, "updated", false)
+	if ok, err := a.d.syncAgentModels(ctx, "agy"); err != nil || !ok {
+		t.Fatalf("manual retry did not recover: %v, %v", ok, err)
+	}
+	check(3, 1, "updated")
+	if after, err := a.d.db.LastModelCheck(ctx); err != nil || !after.Equal(before) {
+		t.Fatalf("manual refresh changed the daily schedule: %v, %v", after, err)
+	}
 	a.sync()
+
+	t.Setenv("MODEL_PROBE_MODE", "fail")
+	if ok, err := a.d.syncAgentModels(ctx, "agy"); err != nil || ok {
+		t.Fatalf("manual sync after two failures: %v, %v", ok, err)
+	}
+	check(5, 1, "updated")
 
 	info, _, err := a.d.db.MachineInfo(ctx)
 	if err != nil {
@@ -495,9 +530,14 @@ esac
 	if err := a.d.db.SetInfoWithModelCheck(ctx, info, time.Now().Add(-modelEvery-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("MODEL_PROBE_MODE", "fail")
-	check(false, 5, "updated", true)
-	check(false, 5, "updated", false)
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(7, 2, "updated")
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(7, 2, "updated")
 	a.sync()
 	remote, err := sink.ReadMachine(ctx, "a")
 	if err != nil || len(remote.Models["agy"].Models) != 1 || remote.Models["agy"].Models[0].ID != "updated" {
