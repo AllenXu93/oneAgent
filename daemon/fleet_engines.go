@@ -50,7 +50,17 @@ const enginesProbeTimeout = 25 * time.Second
 
 func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
 	if f.db != nil {
-		if info, found, err := f.db.MachineInfo(ctx); err == nil && found {
+		info, found, err := f.db.MachineInfo(ctx)
+		if err == nil && !found && f.refresh != nil {
+			if err := f.refresh(ctx); err != nil {
+				return nil, err
+			}
+			info, found, err = f.db.MachineInfo(ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if found {
 			if len(info.CLIs) == 0 {
 				return nil, errors.New("没有找到可用的 agent CLI")
 			}

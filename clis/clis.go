@@ -21,6 +21,8 @@ type ModelsParams struct {
 	Name string
 	Bin  string
 	Env  []string
+	// Retry retries once if the CLI cannot provide a model list.
+	Retry bool
 }
 
 // ModelList is a CLI's models. Source says where they came from: cli, config, builtin
@@ -37,13 +39,16 @@ func Models(ctx context.Context, p ModelsParams) (ModelList, error) {
 		return ModelList{}, err
 	}
 	bin, _ := engine.Binary(driver, p.Bin)
-	return ModelList{CLI: driver.ID(), Catalog: catalog(ctx, driver, bin, probeEnv(p.Env))}, nil
+	return ModelList{CLI: driver.ID(), Catalog: catalog(ctx, driver, bin, probeEnv(p.Env), p.Retry)}, nil
 }
 
 // catalog asks a driver for its models and never returns a nil list, so the JSON is an
 // empty array rather than null.
-func catalog(ctx context.Context, driver engine.Driver, bin string, env []string) engine.Catalog {
+func catalog(ctx context.Context, driver engine.Driver, bin string, env []string, retry bool) engine.Catalog {
 	list := driver.Models(ctx, bin, env)
+	if retry && len(list.Models) == 0 && ctx.Err() == nil {
+		list = driver.Models(ctx, bin, env)
+	}
 	if list.Models == nil {
 		list.Models = []engine.Model{}
 	}
@@ -76,6 +81,10 @@ type MachineParams struct {
 	Home string
 	// Skills asks for each CLI's skills as well as its models.
 	Skills bool
+	// SkipModels reads only the CLI metadata and skills.
+	SkipModels bool
+	// RetryModels retries once if the driver could not provide a catalog.
+	RetryModels bool
 }
 
 // Machine is what a daemon reports about this machine: the installed CLIs, the models
@@ -122,7 +131,9 @@ func Machine(ctx context.Context, p MachineParams) (store.MachineInfo, error) {
 			continue
 		}
 		report.CLIs = append(report.CLIs, got.info)
-		report.Models[driver.ID()] = got.models
+		if !p.SkipModels {
+			report.Models[driver.ID()] = got.models
+		}
 		if p.Skills {
 			skills, _ := Skills(ctx, SkillsParams{Name: driver.ID(), Home: home, Env: env})
 			if skills == nil {
@@ -164,7 +175,11 @@ func machineCLI(ctx context.Context, driver engine.Driver, p MachineParams, env 
 		}
 		probed := base
 		probed.Path, probed.Version = detected.Path, detected.Version
-		done <- result{info: probed, catalog: catalog(runCtx, driver, detected.Path, env), installed: true}
+		var models engine.Catalog
+		if !p.SkipModels {
+			models = catalog(runCtx, driver, detected.Path, env, p.RetryModels)
+		}
+		done <- result{info: probed, catalog: models, installed: true}
 	}()
 	select {
 	case got := <-done:

@@ -197,7 +197,7 @@ func (f *Fleet) followNativeAfterFailure(ctx context.Context, rows []store.Sessi
 }
 
 // nativeActivityAfterFailure finds conversations whose own CLI wrote new
-// events after a managed attempt failed or discovered another active writer.
+// events after a managed attempt failed, was interrupted, or found another writer.
 func nativeActivityAfterFailure(ctx context.Context, db *local.Store, manager *session.Manager, rows []store.Session) map[local.Key]time.Time {
 	if db == nil || manager == nil {
 		return nil
@@ -205,11 +205,15 @@ func nativeActivityAfterFailure(ctx context.Context, db *local.Store, manager *s
 	failedAt := make(map[local.Key]time.Time)
 	for _, row := range rows {
 		if row.ManagedID == "" || (row.Status != store.StatusFailed &&
-			!(row.Status == store.StatusIncomplete && row.IncompleteReason == store.ReasonBusy)) {
+			!(row.Status == store.StatusIncomplete && (row.IncompleteReason == store.ReasonBusy || row.Engine == "codex"))) {
 			continue
 		}
 		managed, err := manager.Get(ctx, row.ManagedID)
 		if err != nil {
+			continue
+		}
+		if row.Status == store.StatusIncomplete && managed.IncompleteReason != store.ReasonBusy &&
+			managed.IncompleteReason != store.ReasonInterrupted {
 			continue
 		}
 		failedAt[local.Key{Engine: row.Engine, NativeID: row.NativeID}] = managed.Updated

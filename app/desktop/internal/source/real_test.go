@@ -179,6 +179,8 @@ type fakeDaemon struct {
 
 func (f *fakeDaemon) List(context.Context) (daemonapi.FleetList, error) { return f.list, f.err }
 
+func (f *fakeDaemon) SyncAgentModels(context.Context, string) (bool, error) { return false, f.err }
+
 // FollowList replays the canned messages for a source and then stays open like
 // the daemon does, so the caller can observe more than the first push.
 func (f *fakeDaemon) FollowList(ctx context.Context, source string, send func(daemonapi.FleetFeedMessage) error) error {

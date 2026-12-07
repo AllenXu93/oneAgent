@@ -223,8 +223,8 @@ func (q codexQueue) observed(ctx context.Context, before, nativeTurn string) (co
 }
 
 func (q codexQueue) follow(ctx context.Context, sink Sink, attempt CodexQueueAttempt, receipt codexQueuedSubmission, save func(CodexQueueAttempt) error) Result {
-	const interval = 2 * time.Second
-	ticker := time.NewTicker(testwait.Period(interval))
+	interval := testwait.Period(2 * time.Second)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	reported := false
@@ -296,16 +296,17 @@ func (q codexQueue) follow(ctx context.Context, sink Sink, attempt CodexQueueAtt
 		case pending.ID != "":
 			rememberReceipt(pending)
 			missingSince = time.Time{}
-		case accepted.ID != "" || observedTurn.turnID != "":
-			// Codex can dequeue before userMessage reaches the rollout. A known
-			// submission or turn remains owned by the native writer during that gap.
-			missingSince = time.Time{}
-		case queueErr != nil || historyErr != nil:
-			missingSince = time.Time{}
 		default:
+			// A receipt confirms acceptance once. After dequeuing, the history
+			// may lag, but neither an old receipt nor repeated read errors
+			// prove the submission is still being processed.
+			grace := 5 * interval
+			if accepted.ID != "" || observedTurn.turnID != "" || queueErr != nil || historyErr != nil {
+				grace = 30 * interval
+			}
 			if missingSince.IsZero() {
 				missingSince = time.Now()
-			} else if time.Since(missingSince) >= testwait.Period(10*time.Second) {
+			} else if time.Since(missingSince) >= grace {
 				return Result{NativeID: q.threadID, Err: interrupted(CodexQueueUnconfirmed)}
 			}
 		}

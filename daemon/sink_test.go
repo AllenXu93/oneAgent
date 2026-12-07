@@ -433,6 +433,118 @@ func TestMachineInfoUploadsOnChange(t *testing.T) {
 	}
 }
 
+func TestModelSyncRetriesAndKeepsLastGoodCatalog(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agy")
+	calls := filepath.Join(dir, "calls")
+	piCalls := filepath.Join(dir, "pi-calls")
+	t.Setenv("MODEL_PROBE_CALLS", calls)
+	t.Setenv("PI_PROBE_CALLS", piCalls)
+	t.Setenv("MODEL_PROBE_ONCE", filepath.Join(dir, "first-attempt"))
+	for _, id := range engine.IDs() {
+		t.Setenv("ONEAGENT_BIN_"+strings.ToUpper(id), filepath.Join(dir, id))
+	}
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+if [ "$1" != models ]; then
+  echo 1.0
+  exit 0
+fi
+echo query >> "$MODEL_PROBE_CALLS"
+case "$MODEL_PROBE_MODE" in
+  fail) exit 1 ;;
+  retry)
+    if [ ! -f "$MODEL_PROBE_ONCE" ]; then
+      touch "$MODEL_PROBE_ONCE"
+      exit 1
+    fi
+    printf 'updated\tUpdated model\n' ;;
+  *) printf 'initial\tInitial model\n' ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(`#!/bin/sh
+if [ "$1" = --list-models ]; then
+  echo query >> "$PI_PROBE_CALLS"
+  printf 'provider model context maxOut thinking images\nexample stable 10k 1k no no\n'
+else
+  echo 1.0
+fi
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	check := func(count, otherCount int, want string) {
+		t.Helper()
+		for path, expected := range map[string]int{calls: count, piCalls: otherCount} {
+			log, err := os.ReadFile(path)
+			if err != nil || strings.Count(string(log), "query\n") != expected {
+				t.Fatalf("%s queries = %q, want %d, error %v", filepath.Base(path), log, expected, err)
+			}
+		}
+		info, _, err := a.d.db.MachineInfo(ctx)
+		models := info.Models["agy"].Models
+		if err != nil || len(models) != 1 || models[0].ID != want {
+			t.Fatalf("cached models = %+v, want %s, error %v", models, want, err)
+		}
+		if models := info.Models["pi"].Models; len(models) != 1 || models[0].ID != "example/stable" {
+			t.Fatalf("other CLI's catalog changed: %+v", models)
+		}
+	}
+	t.Setenv("MODEL_PROBE_MODE", "")
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1, 1, "initial")
+	before, err := a.d.db.LastModelCheck(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(1, 1, "initial")
+
+	t.Setenv("MODEL_PROBE_MODE", "retry")
+	if ok, err := a.d.syncAgentModels(ctx, "agy"); err != nil || !ok {
+		t.Fatalf("manual retry did not recover: %v, %v", ok, err)
+	}
+	check(3, 1, "updated")
+	if after, err := a.d.db.LastModelCheck(ctx); err != nil || !after.Equal(before) {
+		t.Fatalf("manual refresh changed the daily schedule: %v, %v", after, err)
+	}
+	a.sync()
+
+	t.Setenv("MODEL_PROBE_MODE", "fail")
+	if ok, err := a.d.syncAgentModels(ctx, "agy"); err != nil || ok {
+		t.Fatalf("manual sync after two failures: %v, %v", ok, err)
+	}
+	check(5, 1, "updated")
+
+	info, _, err := a.d.db.MachineInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.db.SetInfoWithModelCheck(ctx, info, time.Now().Add(-modelEvery-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(7, 2, "updated")
+	if err := a.d.refreshMachine(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(7, 2, "updated")
+	a.sync()
+	remote, err := sink.ReadMachine(ctx, "a")
+	if err != nil || len(remote.Models["agy"].Models) != 1 || remote.Models["agy"].Models[0].ID != "updated" {
+		t.Fatalf("failed refresh changed uploaded catalog: %+v, %v", remote.Models["agy"], err)
+	}
+}
+
 // With ONEAGENT_REAL_CLAUDE set to a Claude config directory (read only), the same
 // interruption on real sessions: whatever the local store holds, the sink ends with.
 func TestSyncInterruptedSinkOnRealSessions(t *testing.T) {

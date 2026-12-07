@@ -1,8 +1,10 @@
 package view
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
@@ -139,7 +141,7 @@ func (a *App) settingsAgents(c *ui.Context) {
 				Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
 				engineAvatar(c, e.ID, 18)
 				ui.Column(c).Grow(1).Gap(3).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, e.Name).FontSize(12.5).FontWeight(600)
 						if e.Installed {
 							badge(c, "已安装", t.Success, tint(t.Success, 0.14))
@@ -148,6 +150,10 @@ func (a *App) settingsAgents(c *ui.Context) {
 						}
 						if e.Version != "" {
 							ui.Text(c, e.Version).FontSize(10.5).TextColor(t.TextMuted)
+						}
+						if m.Local && e.Installed {
+							ui.Spacer(c)
+							a.settingsModelSync(c, e)
 						}
 					})
 					if e.Path != "" {
@@ -169,6 +175,61 @@ func (a *App) settingsAgents(c *ui.Context) {
 			})
 		}
 	}
+}
+
+func (a *App) settingsModelSync(c *ui.Context, agent source.EngineInfo) {
+	src, ok := a.src.(interface {
+		SyncAgentModels(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return
+	}
+	s, t := a.settings, c.Theme()
+	status := s.modelSync[agent.ID]
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		label := "同步 " + agent.Name + " 的模型"
+		color := t.TextMuted
+		if status.busy {
+			label = agent.Name + " 正在同步模型"
+			color = tint(color, 0.45)
+		}
+		button := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Tooltip(label).
+			Size(24, 24).Radius(6).Background(tint(t.TextMuted, 0.08)).Disabled(status.busy)
+		if !status.busy && button.Hovered() {
+			button.Background(t.SurfaceHover)
+		}
+		button.Children(func() {
+			ui.Icon(c, refreshMark).Size(12, 12).TextColor(color)
+		})
+		if button.Clicked() {
+			s.modelSync[agent.ID] = modelSyncState{busy: true}
+			a.background(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				updated, err := src.SyncAgentModels(ctx, agent.ID)
+				a.onMain(func() {
+					if a.settings != s {
+						return
+					}
+					result := modelSyncState{success: updated}
+					switch {
+					case err != nil:
+						result.err = err.Error()
+					case !updated:
+						result.err = "同步失败，已保留原有列表"
+					}
+					s.modelSync[agent.ID] = result
+					a.reloadSettings()
+				})
+			})
+		}
+		if status.err != "" {
+			ui.Text(c, status.err).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(status.err)
+		}
+		if status.success {
+			ui.Text(c, "模型已同步").FontSize(10.5).TextColor(t.Success)
+		}
+	})
 }
 
 // agentModelsLine is the row's one line about the catalog: a few model names

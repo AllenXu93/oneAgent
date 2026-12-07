@@ -30,6 +30,9 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 	// not name) is the same event, not another one.
 	covered := make([]bool, len(native))
 	var start, end, activeFrom time.Time
+	// A Codex queue worker observes a turn owned by the native writer. It
+	// cannot hide later native turns just because its own submission is pending.
+	observingQueue := latest.Active != nil && latest.Active.CodexQueue != nil
 	var turn string
 	turnEnd := 0
 	seek := 0
@@ -63,7 +66,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 				end = next.Time
 				turnEnd = j + 1
 			}
-			if turn != "" && latest.TurnID == turn && (latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
+			if !observingQueue && turn != "" && latest.TurnID == turn && (latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
 				activeFrom = start
 			}
 		}

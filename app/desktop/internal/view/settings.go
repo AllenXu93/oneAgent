@@ -58,6 +58,7 @@ type settingsState struct {
 	machines    []model.Machine
 	agents      map[string][]source.EngineInfo
 	agentErrs   map[string]string
+	modelSync   map[string]modelSyncState
 	defaultsErr string
 	skillQuery  string
 	skillOpen   map[string]bool
@@ -88,6 +89,12 @@ type settingsState struct {
 	usageView *usageView
 }
 
+type modelSyncState struct {
+	busy    bool
+	success bool
+	err     string
+}
+
 // settingsSections is the settings sidebar, in the order it shows: the page
 // beside it draws the one chosen.
 var settingsSections = []struct {
@@ -111,6 +118,7 @@ func (a *App) openSettings() {
 		skillOpen:   map[string]bool{},
 		agentErrs:   map[string]string{},
 		agents:      map[string][]source.EngineInfo{},
+		modelSync:   map[string]modelSyncState{},
 	}
 	if src, ok := a.src.(usageAliasSource); ok {
 		a.settings.usageAlias = src.UsageAliases(context.Background())

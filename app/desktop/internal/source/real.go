@@ -35,6 +35,7 @@ type daemonAPI interface {
 	LastEvents(ctx context.Context, keys []daemonapi.FleetEventKey) ([]daemonapi.FleetEventTime, error)
 	EnginesFor(ctx context.Context, machine string) ([]daemonapi.FleetEngine, error)
 	Agents(ctx context.Context, machine string) ([]daemonapi.FleetEngine, error)
+	SyncAgentModels(ctx context.Context, agent string) (bool, error)
 	Machines(ctx context.Context) ([]daemonapi.FleetMachine, error)
 	Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error)
 	NewSession(ctx context.Context, p daemonapi.FleetNewSession) (daemonapi.FleetSendResult, error)
@@ -449,6 +450,11 @@ func (s *Sessions) Agents(ctx context.Context, machine string) ([]EngineInfo, er
 		out = append(out, engineInfo(e))
 	}
 	return out, nil
+}
+
+// SyncAgentModels refreshes the catalog of a single local agent.
+func (s *Sessions) SyncAgentModels(ctx context.Context, agent string) (bool, error) {
+	return s.conversations.SyncAgentModels(ctx, agent)
 }
 
 // Machines lists this machine and the others the daemon can reach.
