@@ -178,6 +178,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.Agents(ctx, p.Machine)
 		writeFleet(w, out, err)
 	})
+	serveFleet("POST /fleet/agents/sync-models", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
+		if fleetService.refresh == nil {
+			writeFleet(w, nil, errors.New("无法同步本机模型"))
+			return
+		}
+		failed, err := fleetService.refresh(ctx, true)
+		writeFleet(w, failed, err)
+	})
 	serveFleet("POST /fleet/machines", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
 		out, err := fleetService.Machines(ctx)
 		writeFleet(w, out, err)

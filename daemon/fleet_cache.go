@@ -182,11 +182,13 @@ type cachedCatalog struct {
 	Info store.MachineInfo
 }
 
-func (f *Fleet) notifyInventoryChange(before, after any) {
-	if !reflect.DeepEqual(before, after) {
-		f.inventoryVersion.Add(1)
-		f.remoteFeed.wake()
+func (f *Fleet) notifyInventoryChange(before, after any) bool {
+	if reflect.DeepEqual(before, after) {
+		return false
 	}
+	f.inventoryVersion.Add(1)
+	f.remoteFeed.wake()
+	return true
 }
 
 // refreshInventory runs outside the settings request. A failed refresh keeps

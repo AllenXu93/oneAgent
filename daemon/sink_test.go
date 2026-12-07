@@ -433,6 +433,78 @@ func TestMachineInfoUploadsOnChange(t *testing.T) {
 	}
 }
 
+func TestModelSyncRetriesAndKeepsLastGoodCatalog(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agy")
+	calls := filepath.Join(dir, "calls")
+	t.Setenv("MODEL_PROBE_CALLS", calls)
+	t.Setenv("MODEL_PROBE_ONCE", filepath.Join(dir, "first-attempt"))
+	for _, id := range engine.IDs() {
+		t.Setenv("ONEAGENT_BIN_"+strings.ToUpper(id), filepath.Join(dir, id))
+	}
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+if [ "$1" != models ]; then
+  echo 1.0
+  exit 0
+fi
+echo query >> "$MODEL_PROBE_CALLS"
+case "$MODEL_PROBE_MODE" in
+  fail) exit 1 ;;
+  retry)
+    if [ ! -f "$MODEL_PROBE_ONCE" ]; then
+      touch "$MODEL_PROBE_ONCE"
+      exit 1
+    fi
+    printf 'updated\tUpdated model\n' ;;
+  *) printf 'initial\tInitial model\n' ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	check := func(force bool, count int, want string, wantFailure bool) {
+		t.Helper()
+		failed, err := a.d.refreshMachineInfo(ctx, force)
+		if err != nil || (len(failed) > 0) != wantFailure || wantFailure && (len(failed) != 1 || failed[0] != "agy") {
+			t.Fatalf("model sync returned failures %v, error %v", failed, err)
+		}
+		log, err := os.ReadFile(calls)
+		if err != nil || strings.Count(string(log), "query\n") != count {
+			t.Fatalf("queries = %q, want %d, error %v", log, count, err)
+		}
+		info, _, err := a.d.db.MachineInfo(ctx)
+		models := info.Models["agy"].Models
+		if err != nil || len(models) != 1 || models[0].ID != want {
+			t.Fatalf("cached models = %+v, want %s, error %v", models, want, err)
+		}
+	}
+	t.Setenv("MODEL_PROBE_MODE", "")
+	check(false, 1, "initial", false)
+	check(false, 1, "initial", false)
+
+	t.Setenv("MODEL_PROBE_MODE", "retry")
+	check(true, 3, "updated", false)
+	a.sync()
+
+	info, _, err := a.d.db.MachineInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.d.db.SetInfoWithModelCheck(ctx, info, time.Now().Add(-modelEvery-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODEL_PROBE_MODE", "fail")
+	check(false, 5, "updated", true)
+	check(false, 5, "updated", false)
+	a.sync()
+	remote, err := sink.ReadMachine(ctx, "a")
+	if err != nil || len(remote.Models["agy"].Models) != 1 || remote.Models["agy"].Models[0].ID != "updated" {
+		t.Fatalf("failed refresh changed uploaded catalog: %+v, %v", remote.Models["agy"], err)
+	}
+}
+
 // With ONEAGENT_REAL_CLAUDE set to a Claude config directory (read only), the same
 // interruption on real sessions: whatever the local store holds, the sink ends with.
 func TestSyncInterruptedSinkOnRealSessions(t *testing.T) {

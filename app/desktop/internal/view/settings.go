@@ -55,12 +55,15 @@ type settingsState struct {
 	remoteSaved  bool
 	remoteSaving bool
 
-	machines    []model.Machine
-	agents      map[string][]source.EngineInfo
-	agentErrs   map[string]string
-	defaultsErr string
-	skillQuery  string
-	skillOpen   map[string]bool
+	machines      []model.Machine
+	agents        map[string][]source.EngineInfo
+	agentErrs     map[string]string
+	modelSyncBusy bool
+	modelSyncNote string
+	modelSyncErr  string
+	defaultsErr   string
+	skillQuery    string
+	skillOpen     map[string]bool
 
 	usage        []model.UsageRow
 	usageWindow  usageSpan

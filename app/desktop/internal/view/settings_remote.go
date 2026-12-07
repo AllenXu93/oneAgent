@@ -1,8 +1,10 @@
 package view
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
@@ -124,6 +126,9 @@ func (a *App) settingsAgents(c *ui.Context) {
 	ui.Divider(c)
 	for _, m := range s.machines {
 		a.settingsMachineHead(c, m)
+		if m.Local {
+			a.settingsModelSync(c)
+		}
 		if err := s.agentErrs[m.Name]; err != "" {
 			ui.Text(c, "读取失败: "+err).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(err)
 			continue
@@ -169,6 +174,51 @@ func (a *App) settingsAgents(c *ui.Context) {
 			})
 		}
 	}
+}
+
+func (a *App) settingsModelSync(c *ui.Context) {
+	src, ok := a.src.(interface {
+		SyncAgentModels(context.Context) ([]string, error)
+	})
+	if !ok {
+		return
+	}
+	s, t := a.settings, c.Theme()
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		label := "同步模型"
+		if s.modelSyncBusy {
+			label = "同步中…"
+		}
+		if ui.Button(c, label).Disabled(s.modelSyncBusy).Clicked() {
+			s.modelSyncBusy, s.modelSyncNote, s.modelSyncErr = true, "", ""
+			a.background(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				failed, err := src.SyncAgentModels(ctx)
+				a.onMain(func() {
+					if a.settings != s {
+						return
+					}
+					s.modelSyncBusy = false
+					switch {
+					case err != nil:
+						s.modelSyncErr = err.Error()
+					case len(failed) > 0:
+						s.modelSyncErr = strings.Join(failed, "、") + " 同步失败，已保留原有列表"
+					default:
+						s.modelSyncNote = "模型已同步"
+					}
+					a.reloadSettings()
+				})
+			})
+		}
+		if s.modelSyncErr != "" {
+			ui.Text(c, s.modelSyncErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.modelSyncErr)
+		}
+		if s.modelSyncNote != "" {
+			ui.Text(c, s.modelSyncNote).FontSize(10.5).TextColor(t.Success)
+		}
+	})
 }
 
 // agentModelsLine is the row's one line about the catalog: a few model names

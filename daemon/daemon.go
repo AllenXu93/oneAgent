@@ -35,8 +35,9 @@ import (
 const (
 	syncEvery    = 5 * time.Second
 	commandEvery = 2 * time.Second
-	// machineEvery is how often the CLIs and their models are listed again.
+	// Inventory is refreshed regularly. Model queries are gated separately.
 	machineEvery = 10 * time.Minute
+	modelEvery   = 24 * time.Hour
 	// Opening the Sink again after a failure waits retryMin, doubling up to retryMax.
 	retryMin = 2 * time.Second
 	retryMax = time.Minute
@@ -101,6 +102,7 @@ type daemon struct {
 	// workspaceChanged reports this machine's registry again after a command
 	// changed it, so the server sees the new directories without a restart.
 	workspaceChanged func()
+	machineInfoMu    sync.Mutex
 }
 
 // Run collects this machine's sessions into its local store, uploads them to the Sink
@@ -133,14 +135,17 @@ func Run(ctx context.Context, opts Options) error {
 	// The journal watcher is process-wide; its failures belong in this log.
 	journalwatch.SetLog(d.log)
 	d.journals = newJournalWatch(d.bus, d.root, d.log)
-	fleetService.refresh = func(ctx context.Context) error {
+	fleetService.refresh = func(ctx context.Context, forceModels bool) ([]string, error) {
 		before, _, _ := d.db.MachineInfo(ctx)
-		if err := d.refreshMachine(ctx); err != nil {
-			return err
+		failed, err := d.refreshMachineInfo(ctx, forceModels)
+		if err != nil {
+			return nil, err
 		}
 		after, _, _ := d.db.MachineInfo(ctx)
-		fleetService.notifyInventoryChange(before, after)
-		return nil
+		if fleetService.notifyInventoryChange(before, after) {
+			d.bus.PublishList()
+		}
+		return failed, nil
 	}
 	// A socket request may stop the daemon, so the lifetime of its loops is its
 	// own context, not only the caller's.
@@ -172,7 +177,10 @@ func Run(ctx context.Context, opts Options) error {
 	if d.open != nil {
 		d.uploadLoop(ctx, &loops)
 	}
-	d.every(ctx, &loops, "machine info", machineEvery, fleetService.refresh)
+	d.every(ctx, &loops, "machine info", machineEvery, func(ctx context.Context) error {
+		_, err := fleetService.refresh(ctx, false)
+		return err
+	})
 	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, fleetService.refreshInventory)
 	if route := d.cfg.DraftIngest(); route.URL != "" {
 		loops.Go(func() {
@@ -490,9 +498,40 @@ func waitUploadBurst(ctx context.Context, wake <-chan struct{}, quiet, max time.
 // the local store, which uploads them if they changed. The workspaces are part
 // of the report so the server knows a registry even before a session runs in it.
 func (d *daemon) refreshMachine(ctx context.Context) error {
-	info, err := clis.Machine(ctx, clis.MachineParams{Skills: true})
+	_, err := d.refreshMachineInfo(ctx, false)
+	return err
+}
+
+func (d *daemon) refreshMachineInfo(ctx context.Context, forceModels bool) ([]string, error) {
+	d.machineInfoMu.Lock()
+	defer d.machineInfoMu.Unlock()
+	previous, found, err := d.db.MachineInfo(ctx)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	lastCheck, err := d.db.LastModelCheck(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	checkModels := forceModels || !found || lastCheck.After(now) || now.Sub(lastCheck) >= modelEvery
+	info, err := clis.Machine(ctx, clis.MachineParams{
+		Skills: true, SkipModels: !checkModels, RetryModels: checkModels,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var failed []string
+	for _, cli := range info.CLIs {
+		if len(info.Models[cli.CLI].Models) > 0 {
+			continue
+		}
+		if checkModels {
+			failed = append(failed, cli.CLI)
+		}
+		if old, ok := previous.Models[cli.CLI]; ok {
+			info.Models[cli.CLI] = old
+		}
 	}
 	if registry, err := workspace.Open(d.root); err == nil {
 		list := registry.List()
@@ -509,5 +548,9 @@ func (d *daemon) refreshMachine(ctx context.Context) error {
 		}
 	}
 	info.CommandVersion = store.CommandVersion
-	return d.db.SetInfo(ctx, info)
+	var checked time.Time
+	if checkModels {
+		checked = now
+	}
+	return failed, d.db.SetInfoWithModelCheck(ctx, info, checked)
 }

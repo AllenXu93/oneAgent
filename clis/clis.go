@@ -76,6 +76,10 @@ type MachineParams struct {
 	Home string
 	// Skills asks for each CLI's skills as well as its models.
 	Skills bool
+	// SkipModels reads only the CLI metadata and skills.
+	SkipModels bool
+	// RetryModels retries once if the driver could not provide a catalog.
+	RetryModels bool
 }
 
 // Machine is what a daemon reports about this machine: the installed CLIs, the models
@@ -122,7 +126,9 @@ func Machine(ctx context.Context, p MachineParams) (store.MachineInfo, error) {
 			continue
 		}
 		report.CLIs = append(report.CLIs, got.info)
-		report.Models[driver.ID()] = got.models
+		if !p.SkipModels {
+			report.Models[driver.ID()] = got.models
+		}
 		if p.Skills {
 			skills, _ := Skills(ctx, SkillsParams{Name: driver.ID(), Home: home, Env: env})
 			if skills == nil {
@@ -164,7 +170,14 @@ func machineCLI(ctx context.Context, driver engine.Driver, p MachineParams, env 
 		}
 		probed := base
 		probed.Path, probed.Version = detected.Path, detected.Version
-		done <- result{info: probed, catalog: catalog(runCtx, driver, detected.Path, env), installed: true}
+		var models engine.Catalog
+		if !p.SkipModels {
+			models = catalog(runCtx, driver, detected.Path, env)
+			if p.RetryModels && len(models.Models) == 0 && runCtx.Err() == nil {
+				models = catalog(runCtx, driver, detected.Path, env)
+			}
+		}
+		done <- result{info: probed, catalog: models, installed: true}
 	}()
 	select {
 	case got := <-done:
