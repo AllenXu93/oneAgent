@@ -187,11 +187,21 @@ func (a *App) settingsModelSync(c *ui.Context, agent source.EngineInfo) {
 	s, t := a.settings, c.Theme()
 	status := s.modelSync[agent.ID]
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		label := "同步模型"
+		label := "同步 " + agent.Name + " 的模型"
+		color := t.TextMuted
 		if status.busy {
-			label = "同步中…"
+			label = agent.Name + " 正在同步模型"
+			color = tint(color, 0.45)
 		}
-		if ui.Button(c, label).Tooltip("同步 " + agent.Name + " 的模型").Disabled(status.busy).Clicked() {
+		button := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Tooltip(label).
+			Size(24, 24).Radius(6).Background(tint(t.TextMuted, 0.08)).Disabled(status.busy)
+		if !status.busy && button.Hovered() {
+			button.Background(t.SurfaceHover)
+		}
+		button.Children(func() {
+			ui.Icon(c, refreshMark).Size(12, 12).TextColor(color)
+		})
+		if button.Clicked() {
 			s.modelSync[agent.ID] = modelSyncState{busy: true}
 			a.background(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
