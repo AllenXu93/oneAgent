@@ -173,7 +173,7 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 			return nil, errors.New("source branch or commit changed; refresh the file selection")
 		}
 		snapshot, err := handoff.Capture(ctx, s.CWD, base, req.Paths)
-		return handoff.CaptureResult{Message: message, Snapshot: snapshot, Requirement: requirement, SourceRevision: revPtr}, err
+		return handoff.CaptureResult{Message: message, Snapshot: snapshot, Requirement: requirement, SourceRevision: revPtr, SourceRemote: workspace.GitRemote(s.CWD)}, err
 	}
 	files, err := handoff.Changes(ctx, s.CWD, base)
 	if err != nil {
@@ -365,17 +365,24 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 	} else {
 		var dir string
 		if !r.UseWorkspace {
+			if r.SourceRemote != "" && workspace.GitRemote(target.Path) != r.SourceRemote {
+				return empty, errors.New("snapshot source and target have different git remotes")
+			}
 			dir, err = v.Snapshot.Restore(ctx, target.Path, root)
 		} else if r.Source.Machine != d.cfg.Machine {
 			baseDir := resolveTargetWorkspaceDir(target, r.SourceDirIndex, r.SourceRemote)
+			subdir := r.Subdir
+			if r.SourceRemote != workspace.GitRemote(baseDir) {
+				subdir = ""
+			}
 			if r.Worktree != "" {
 				var wt string
 				wt, err = workspace.CreateWorktreeAt(baseDir, filepath.Join(d.sessions.Root(), "worktrees"), target.ID, target.Name, r.Worktree)
 				if err == nil {
-					dir, err = handoff.WorkingDir(wt, r.Subdir)
+					dir, err = handoff.WorkingDir(wt, subdir)
 				}
 			} else {
-				dir, err = handoff.WorkingDir(baseDir, r.Subdir)
+				dir, err = handoff.WorkingDir(baseDir, subdir)
 			}
 		} else {
 			if r.Worktree != "" {
@@ -394,11 +401,10 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 		if err != nil {
 			return empty, err
 		}
-		effectiveRules := dedupLocalWorkspaceRules(d.sessions.Root(), target.ID, r.Engine, v.WorkspaceRules)
 		initialContext := d.initialLinkedTaskContext(ctx, r, dir)
 		child, err = d.sessions.Run(ctx, session.RunParams{
 			Engine: r.Engine, CWD: dir,
-			Settings: session.SessionSettings{Model: r.Model, Effort: r.Effort, Labels: labels, WorkspaceRules: &effectiveRules},
+			Settings: session.SessionSettings{Model: r.Model, Effort: r.Effort, Labels: labels, WorkspaceRules: &v.WorkspaceRules},
 			Turn:     session.TurnSpec{Prompt: r.Prompt(), RuntimeContext: initialContext},
 		})
 		if err != nil {

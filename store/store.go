@@ -333,6 +333,7 @@ type WorkspaceRef struct {
 	Name    string   `json:"name,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	Paths   []string `json:"paths,omitempty"`
+	Mapped  bool     `json:"mapped,omitempty"`
 }
 
 // AllPaths returns all registered directories for this workspace, falling back
@@ -366,8 +367,20 @@ type WorkspaceGroup struct {
 	Members []WorkspaceRef `json:"members"`
 }
 
+// WorkspaceMapping changes the effective group of one registered machine workspace.
+type WorkspaceMapping struct {
+	Machine string `json:"machine"`
+	Key     string `json:"key"`
+	From    string `json:"from"`
+	To      string `json:"to,omitempty"` // Empty restores automatic grouping.
+}
+
+type WorkspaceMappingStore interface {
+	SetWorkspaceMapping(context.Context, WorkspaceMapping) error
+}
+
 // WorkspaceRepo is the git address a machine workspace key names, or "" for a
-// directory workspace. It is what two registrations must share to be merged.
+// directory workspace.
 func WorkspaceRepo(key string) string {
 	rest, ok := strings.CutPrefix(key, "git:")
 	if !ok {
@@ -621,8 +634,9 @@ const WorkspaceRulesKind = "workspace-rules"
 // Version 8 copied only Agy message text. Version 9 also transfers saved tool
 // records and attachments into the new session on the source machine.
 // Version 10 adds an explicit driver-planned fork. Version 11 adds reading one
-// file under a session's working directory for a remote preview.
-const CommandVersion = 11
+// file under a session's working directory for a remote preview. Version 12
+// adds remote workspace registration with optional directory creation.
+const CommandVersion = 12
 
 // CommandReadFileVersion is the format that can read a session file.
 const CommandReadFileVersion = 11
@@ -637,6 +651,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Kind == "workspace_create" {
+		return 12
+	}
 	if c.Kind == "read_file" {
 		return CommandReadFileVersion
 	}
@@ -708,6 +725,7 @@ type Command struct {
 	// Paths replaces a named workspace's directories on the machine that runs
 	// the command. The registry belongs to that machine, so only it can save.
 	Paths           []string `json:"paths,omitempty"`
+	CreateMissing   bool     `json:"create_missing,omitempty"`
 	ID              string   `json:"id,omitempty"`
 	Text            string   `json:"text,omitempty"`
 	Images          []string `json:"images,omitempty"`

@@ -96,6 +96,7 @@ type Source interface {
 	// WorkspaceGroups returns the server's workspaces, each with the machine
 	// workspaces merged into it. It needs a gateway.
 	WorkspaceGroups(ctx context.Context) ([]WorkspaceGroup, error)
+	SetWorkspaceMapping(ctx context.Context, req store.WorkspaceMapping) error
 	// MergeWorkspaces puts several server workspaces under one. The server
 	// refuses workspaces that do not share a git address.
 	MergeWorkspaces(ctx context.Context, ids []string, name string) (WorkspaceGroup, error)
@@ -317,6 +318,9 @@ func (f failed) RenameWorkspace(context.Context, string, string) error { return 
 func (f failed) RemoveWorkspace(context.Context, string) error         { return f.err }
 func (f failed) WorkspaceGroups(context.Context) ([]WorkspaceGroup, error) {
 	return nil, f.err
+}
+func (f failed) SetWorkspaceMapping(context.Context, store.WorkspaceMapping) error {
+	return f.err
 }
 func (f failed) MergeWorkspaces(context.Context, []string, string) (WorkspaceGroup, error) {
 	return WorkspaceGroup{}, f.err

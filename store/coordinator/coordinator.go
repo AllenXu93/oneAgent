@@ -44,6 +44,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS machines(name TEXT PRIMARY KEY,seen INTEGER NOT NULL DEFAULT 0,info BLOB);
  CREATE TABLE IF NOT EXISTS members(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,paths TEXT NOT NULL DEFAULT '',PRIMARY KEY(machine,key));
  CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,repo TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS workspace_mappings(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,PRIMARY KEY(machine,key));
  CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT,machine TEXT NOT NULL,body BLOB NOT NULL,created INTEGER NOT NULL,claimed INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,output TEXT NOT NULL DEFAULT '',failure TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS reads(ref TEXT PRIMARY KEY,at INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS command_request_key ON commands(machine,json_extract(body,'$.request_key'))
@@ -352,7 +353,11 @@ func loadTranscriptEvents(ctx context.Context, tx *sql.Tx, records []store.Trans
 }
 
 func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
-	rows, e := s.db.QueryContext(ctx, "SELECT g.id,g.name,g.repo,m.machine,m.key,m.name,m.path,m.paths FROM groups g JOIN members m ON m.gid=g.id ORDER BY g.id,m.machine,m.key")
+	rows, e := s.db.QueryContext(ctx, `SELECT g.id,g.name,g.repo,m.machine,m.key,m.name,m.path,m.paths,m.mapped
+		FROM groups g LEFT JOIN (
+			SELECT m.*,coalesce(o.gid,m.gid) AS effective_gid,o.gid IS NOT NULL AS mapped
+			FROM members m LEFT JOIN workspace_mappings o USING(machine,key)
+		) m ON m.effective_gid=g.id ORDER BY g.id,m.machine,m.key`)
 	if e != nil {
 		return nil, e
 	}
@@ -360,19 +365,21 @@ func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 	out := []store.WorkspaceGroup{}
 	for rows.Next() {
 		var g store.WorkspaceGroup
-		var m store.WorkspaceRef
-		var pathsJSON string
-		if e = rows.Scan(&g.ID, &g.Name, &g.Repo, &m.Machine, &m.Key, &m.Name, &m.Path, &pathsJSON); e != nil {
+		var machine, key, name, path, pathsJSON sql.NullString
+		var mapped sql.NullBool
+		if e = rows.Scan(&g.ID, &g.Name, &g.Repo, &machine, &key, &name, &path, &pathsJSON, &mapped); e != nil {
 			return nil, e
 		}
-		if pathsJSON != "" {
-			_ = json.Unmarshal([]byte(pathsJSON), &m.Paths)
-		}
 		if len(out) == 0 || out[len(out)-1].ID != g.ID {
+			g.Members = []store.WorkspaceRef{}
 			out = append(out, g)
 		}
-		last := &out[len(out)-1]
-		last.Members = append(last.Members, m)
+		if machine.Valid {
+			member := store.WorkspaceRef{Machine: machine.String, Key: key.String, Name: name.String, Path: path.String, Mapped: mapped.Bool}
+			_ = json.Unmarshal([]byte(pathsJSON.String), &member.Paths)
+			last := &out[len(out)-1]
+			last.Members = append(last.Members, member)
+		}
 	}
 	return out, rows.Err()
 }
@@ -408,10 +415,21 @@ func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) 
 			return empty, errors.New("workspaces must share a git address")
 		}
 	}
-	for _, id := range ids[1:] {
-		if id == ids[0] {
-			continue
+	if len(ids) > 1 {
+		encoded, _ := json.Marshal(ids)
+		var mapped bool
+		e = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM workspace_mappings o JOIN members m USING(machine,key)
+			WHERE o.gid IN (SELECT value FROM json_each(?)) OR m.gid IN (SELECT value FROM json_each(?))
+		)`, string(encoded), string(encoded)).Scan(&mapped)
+		if e != nil {
+			return empty, e
 		}
+		if mapped {
+			return empty, errors.New("remove explicit workspace mappings before merging these groups")
+		}
+	}
+	for _, id := range ids[1:] {
 		if _, e = tx.ExecContext(ctx, "UPDATE members SET gid=? WHERE gid=?", ids[0], id); e != nil {
 			return empty, e
 		}

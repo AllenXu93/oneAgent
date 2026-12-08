@@ -105,20 +105,22 @@ func (f *Fleet) refreshRemote() {
 	}
 }
 
-// workspacesByKey maps a machine workspace's own ID to the server workspace it
-// belongs to. The server keeps one key in one group, so the machine part of a
-// member is not needed to find it.
-func (f *Fleet) workspacesByKey() map[string]store.WorkspaceGroup {
+type workspaceMemberKey struct {
+	machine string
+	key     string
+}
+
+func (f *Fleet) workspacesByKey() map[workspaceMemberKey]store.WorkspaceGroup {
 	f.remoteMu.RLock()
 	defer f.remoteMu.RUnlock()
 	return groupsByKey(f.remoteGroups)
 }
 
-func groupsByKey(groups []store.WorkspaceGroup) map[string]store.WorkspaceGroup {
-	out := map[string]store.WorkspaceGroup{}
+func groupsByKey(groups []store.WorkspaceGroup) map[workspaceMemberKey]store.WorkspaceGroup {
+	out := map[workspaceMemberKey]store.WorkspaceGroup{}
 	for _, group := range groups {
 		for _, member := range group.Members {
-			out[member.Key] = group
+			out[workspaceMemberKey{member.Machine, member.Key}] = group
 		}
 	}
 	return out

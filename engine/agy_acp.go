@@ -77,7 +77,9 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		t.awaitingLoadReply = t.state.LoadReplyID
 		sink.NativeID(t.state.Session)
 	}
-	args, err := agyWorkspaceArgs(req, []string{"acp", "--dangerously-skip-permissions"})
+	dirReq := req
+	dirReq.WorkspaceRules, dirReq.RuntimeContext = "", ""
+	args, err := agyWorkspaceArgs(dirReq, []string{"acp", "--dangerously-skip-permissions"})
 	if err != nil {
 		return nil, err
 	}
@@ -155,10 +157,10 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 		return fmt.Errorf("%w: CLI did not advertise image prompts", errAgyACPUnavailable)
 	}
 	promptReq := req
-	// Resumed ACP sessions may keep their opening workspace rules snapshot; prepend
-	// dynamic task-group context to the resumed turn prompt so newly linked peers are visible.
-	if req.Resume != "" && strings.TrimSpace(req.RuntimeContext) != "" {
-		promptReq.Prompt = "<oneagent-task-context>\n" + strings.TrimSpace(req.RuntimeContext) + "\n</oneagent-task-context>\n\n" + req.Prompt
+	// The native transcript keeps the ACP prompt, so use the same context
+	// envelope the transcript parser already removes from user messages.
+	if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
+		promptReq.Prompt = "<oneagent-task-context>\n" + extra + "\n</oneagent-task-context>\n\n" + req.Prompt
 	}
 	prompt, err := acpPrompt(promptReq, "agy")
 	if err != nil {

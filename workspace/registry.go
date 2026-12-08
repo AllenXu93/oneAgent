@@ -78,17 +78,22 @@ func (r *Registry) CreateWithID(name, path, id string) (Workspace, error) {
 	if path == "" {
 		path = "."
 	}
-	return r.create(name, id, []string{path}, true)
+	return r.create(name, id, []string{path}, true, false)
 }
 
 func (r *Registry) CreateDirectories(name string, paths []string) (Workspace, error) {
-	return r.create(name, "", paths, false)
+	return r.create(name, "", paths, false, false)
+}
+
+// CreateDirectoriesAndParents creates missing directories before registering the workspace.
+func (r *Registry) CreateDirectoriesAndParents(name string, paths []string) (Workspace, error) {
+	return r.create(name, "", paths, false, true)
 }
 
 // CreateDirectoriesWithID registers name with multiple directories and an optional
 // explicit cross-machine ID.
 func (r *Registry) CreateDirectoriesWithID(name, id string, paths []string) (Workspace, error) {
-	return r.create(name, id, paths, false)
+	return r.create(name, id, paths, false, false)
 }
 
 // CreateFromProject converts a native provider project (such as a Codex project)
@@ -232,7 +237,7 @@ func (r *Registry) Move(name string, delta int) error {
 	})
 }
 
-func (r *Registry) create(name, id string, paths []string, repositoryRoot bool) (Workspace, error) {
+func (r *Registry) create(name, id string, paths []string, repositoryRoot, createMissing bool) (Workspace, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Workspace{}, errors.New("workspace name cannot be empty")
@@ -244,6 +249,23 @@ func (r *Registry) create(name, id string, paths []string, repositoryRoot bool) 
 	err := r.update(func() error {
 		if _, err := r.Get(name); err == nil {
 			return fmt.Errorf("workspace %q already exists", name)
+		}
+		if createMissing {
+			for _, path := range paths {
+				if !filepath.IsAbs(path) {
+					return fmt.Errorf("workspace directory must be absolute: %q", path)
+				}
+				if info, err := os.Stat(path); err == nil && !info.IsDir() {
+					return fmt.Errorf("workspace path is not a directory: %q", path)
+				} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			for _, path := range paths {
+				if err := os.MkdirAll(path, 0700); err != nil {
+					return err
+				}
+			}
 		}
 		if err := r.setDirectories(&w, paths, repositoryRoot); err != nil {
 			return err

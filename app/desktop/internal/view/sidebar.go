@@ -43,7 +43,7 @@ func (a *App) sidebar(c *ui.Context) {
 			// find one. The search field appears in place of its row, so the
 			// list keeps the sidebar's width for rows.
 			ui.Column(c).Padding(8, 10, 6, 10).Gap(1).Children(func() {
-				a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") })
+				a.sidebarNewConversation(c)
 				if a.searching || strings.TrimSpace(a.query) != "" {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(0, 2).Children(func() {
 						field := ui.SearchField(c, &a.query).Placeholder("搜索会话").Grow(1)
@@ -194,7 +194,7 @@ func footerIcon(c *ui.Context, icon *ui.SVG, tip string) ui.Element {
 // sidebarRow is a navigation row: an icon, a label and nothing raised until
 // the pointer is on it. The reference client uses this row for every place in
 // its sidebar, and its calm is what makes a long list readable.
-func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) {
+func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) ui.Element {
 	t := c.Theme()
 	row := ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Padding(6, 8).Radius(8)
 	if row.Hovered() {
@@ -207,6 +207,7 @@ func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) 
 	if row.Clicked() {
 		run()
 	}
+	return row
 }
 
 // sideTab is one choice of the sidebar's small in-place switch: the label

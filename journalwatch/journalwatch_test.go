@@ -61,6 +61,23 @@ func TestSetLogReceivesWatchFailures(t *testing.T) {
 	}
 }
 
+func TestCancelClosesSubscription(t *testing.T) {
+	wake, cancel := Shared().Subscribe(t.TempDir(), nil)
+	if wake == nil {
+		t.Fatal("directory was not watched")
+	}
+	cancel()
+	cancel()
+	select {
+	case _, open := <-wake:
+		if open {
+			t.Fatal("cancelled subscription is still open")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a journal forwarder would wait forever after cancellation")
+	}
+}
+
 func appendFile(t *testing.T, path string) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)

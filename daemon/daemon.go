@@ -272,7 +272,7 @@ func start(opts Options) (*daemon, func(), error) {
 	sessions, err := session.NewManager(session.Options{
 		StateDir:       opts.StateDir,
 		Config:         opts.Config,
-		WorkspaceRules: workspaceRulesLookup(&stateRoot, opts.Config, gatewayclient.WorkspaceRulesLookup(opts.Config)),
+		WorkspaceRules: workspaceRulesLookup(&stateRoot, gatewayclient.WorkspaceRulesLookup(opts.Config)),
 	})
 	if err != nil {
 		return nil, nil, err

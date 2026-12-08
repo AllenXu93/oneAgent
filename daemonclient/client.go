@@ -486,6 +486,10 @@ func (c *ConversationClient) SetRemoteSettings(ctx context.Context, p daemonapi.
 	return out, err
 }
 
+func (c *ConversationClient) SetWorkspaceMapping(ctx context.Context, req store.WorkspaceMapping) error {
+	return c.post(ctx, "/fleet/workspace-groups/mapping", req, &struct{}{})
+}
+
 // MergeWorkspaces merges workspaces into one group.
 func (c *ConversationClient) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
 	var out store.WorkspaceGroup
@@ -506,7 +510,11 @@ func (c *ConversationClient) CreateWorkspace(ctx context.Context, name, path str
 
 // SaveWorkspaceDirectories replaces the directories that form a workspace.
 func (c *ConversationClient) SaveWorkspaceDirectories(ctx context.Context, req daemonapi.FleetWorkspaceDirectories) error {
-	return c.post(ctx, "/fleet/workspace/directories", req, &struct{}{})
+	path := "/fleet/workspace/directories"
+	if req.Create && req.Machine != "" {
+		path = "/fleet/workspace/create-on"
+	}
+	return c.post(ctx, path, req, &struct{}{})
 }
 
 // RenameWorkspace renames a workspace.

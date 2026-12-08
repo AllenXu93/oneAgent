@@ -60,9 +60,11 @@ func syncWorkspace(ctx context.Context, tx pgx.Tx, machine, key, name, path stri
 
 func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT w.id, w.name, w.repo, m.machine, m.key, m.name, m.path, m.paths
-		FROM workspaces w
-		LEFT JOIN workspace_members m ON m.workspace_id = w.id
+		SELECT w.id, w.name, w.repo, m.machine, m.key, m.name, m.path, m.paths, m.mapped
+		FROM workspaces w LEFT JOIN (
+			SELECT m.*, coalesce(o.workspace_id, m.workspace_id) AS effective_id, o.workspace_id IS NOT NULL AS mapped
+			FROM workspace_members m LEFT JOIN workspace_mappings o USING(machine, key)
+		) m ON m.effective_id = w.id
 		ORDER BY w.name, w.id, m.machine, m.key`)
 	if err != nil {
 		return nil, err
@@ -74,7 +76,8 @@ func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 		var id, name, repo string
 		var machine, key, memberName, memberPath *string
 		var memberPaths []byte
-		if err = rows.Scan(&id, &name, &repo, &machine, &key, &memberName, &memberPath, &memberPaths); err != nil {
+		var mapped *bool
+		if err = rows.Scan(&id, &name, &repo, &machine, &key, &memberName, &memberPath, &memberPaths, &mapped); err != nil {
 			return nil, err
 		}
 		i, ok := index[id]
@@ -89,7 +92,7 @@ func (s *Store) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, er
 				_ = json.Unmarshal(memberPaths, &parsedPaths)
 			}
 			out[i].Members = append(out[i].Members, store.WorkspaceRef{
-				Machine: *machine, Key: *key, Name: deref(memberName), Path: deref(memberPath), Paths: parsedPaths,
+				Machine: *machine, Key: *key, Name: deref(memberName), Path: deref(memberPath), Paths: parsedPaths, Mapped: mapped != nil && *mapped,
 			})
 		}
 	}
@@ -109,7 +112,7 @@ func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) 
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	parent := map[string]string{}
-	rows, err := tx.Query(ctx, `SELECT id, name, repo FROM workspaces WHERE id = ANY($1)`, ids)
+	rows, err := tx.Query(ctx, `SELECT id, name, repo FROM workspaces WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids)
 	if err != nil {
 		return store.WorkspaceGroup{}, err
 	}
@@ -140,6 +143,17 @@ func (s *Store) MergeWorkspaces(ctx context.Context, ids []string, name string) 
 		}
 	}
 	if len(ids) > 1 {
+		var mapped bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM workspace_mappings o JOIN workspace_members m USING(machine,key)
+			WHERE o.workspace_id = ANY($1) OR m.workspace_id = ANY($1)
+		)`, ids).Scan(&mapped)
+		if err != nil {
+			return store.WorkspaceGroup{}, err
+		}
+		if mapped {
+			return store.WorkspaceGroup{}, errors.New("remove explicit workspace mappings before merging these groups")
+		}
 		if _, err = tx.Exec(ctx, `
 			UPDATE workspace_members SET workspace_id = $1, updated_at = now()
 			WHERE workspace_id = ANY($2)`, target, ids[1:]); err != nil {
@@ -165,7 +179,9 @@ func (s *Store) readWorkspaceGroup(ctx context.Context, id string) (store.Worksp
 	if err := s.pool.QueryRow(ctx, `SELECT id, name, repo FROM workspaces WHERE id = $1`, id).Scan(&g.ID, &g.Name, &g.Repo); err != nil {
 		return g, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT machine, key, name, path, paths FROM workspace_members WHERE workspace_id = $1 ORDER BY machine, key`, id)
+	rows, err := s.pool.Query(ctx, `SELECT m.machine, m.key, m.name, m.path, m.paths, o.workspace_id IS NOT NULL
+		FROM workspace_members m LEFT JOIN workspace_mappings o USING(machine, key)
+		WHERE coalesce(o.workspace_id, m.workspace_id) = $1 ORDER BY m.machine, m.key`, id)
 	if err != nil {
 		return g, err
 	}
@@ -174,7 +190,7 @@ func (s *Store) readWorkspaceGroup(ctx context.Context, id string) (store.Worksp
 	for rows.Next() {
 		var member store.WorkspaceRef
 		var memberPaths []byte
-		if err = rows.Scan(&member.Machine, &member.Key, &member.Name, &member.Path, &memberPaths); err != nil {
+		if err = rows.Scan(&member.Machine, &member.Key, &member.Name, &member.Path, &memberPaths, &member.Mapped); err != nil {
 			return g, err
 		}
 		if len(memberPaths) > 0 {

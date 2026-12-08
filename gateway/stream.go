@@ -50,6 +50,7 @@ const (
 	streamRevised
 	streamListChanged
 	streamReviewChanged
+	streamWorkspacesChanged
 )
 
 // streamHub only schedules the conversations affected by a write. List
@@ -96,6 +97,10 @@ func (h *streamHub) publish(ref store.Ref, change streamChange) {
 	for c := range h.conns {
 		c.mu.Lock()
 		dirty := false
+		if change&streamWorkspacesChanged != 0 {
+			c.workspacesDirty = true
+			dirty = true
+		}
 		if c.list != nil && change&streamListChanged != 0 {
 			c.listDirty = true
 			dirty = true
@@ -105,7 +110,7 @@ func (h *streamHub) publish(ref store.Ref, change streamChange) {
 			if ref != (store.Ref{}) && ref != w.ref && (ref.Engine != "" || ref.Machine != w.ref.Machine) {
 				continue
 			}
-			flags := change &^ streamListChanged
+			flags := change &^ (streamListChanged | streamWorkspacesChanged)
 			if !w.deltas {
 				flags &^= streamDrafts
 			}
@@ -187,10 +192,11 @@ type streamConn struct {
 	writeMu sync.Mutex
 	wake    chan struct{}
 
-	mu        sync.Mutex
-	list      *streamList
-	listDirty bool
-	watches   map[string]*streamWatch
+	mu              sync.Mutex
+	list            *streamList
+	listDirty       bool
+	workspacesDirty bool
+	watches         map[string]*streamWatch
 }
 
 // stream upgrades a request and serves it until the client leaves. The usual
@@ -417,6 +423,8 @@ func (c *streamConn) pushLoop() {
 
 func (c *streamConn) refresh() {
 	c.mu.Lock()
+	workspacesChanged := c.workspacesDirty
+	c.workspacesDirty = false
 	var list *streamList
 	if c.listDirty {
 		list, c.listDirty = c.list, false
@@ -429,6 +437,9 @@ func (c *streamConn) refresh() {
 	}
 	c.mu.Unlock()
 
+	if workspacesChanged {
+		c.send(streamMessage{Type: streamproto.TypeWorkspacesChanged})
+	}
 	if list != nil {
 		msg, changed, err := c.g.refreshStreamList(c.ctx, list)
 		if err != nil {

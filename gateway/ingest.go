@@ -106,6 +106,7 @@ func (g *Gateway) ingestMachine(w http.ResponseWriter, r *http.Request) error {
 	if err := g.store.WriteMachine(r.Context(), req.Machine, req.Info); err != nil {
 		return err
 	}
+	g.hub.publish(store.Ref{}, streamWorkspacesChanged)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }

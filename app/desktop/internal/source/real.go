@@ -56,6 +56,7 @@ type daemonAPI interface {
 	RenameWorkspace(ctx context.Context, oldName, newName string) error
 	RemoveWorkspace(ctx context.Context, name string) error
 	WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error)
+	SetWorkspaceMapping(ctx context.Context, req store.WorkspaceMapping) error
 	MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error)
 	RemoteSettings(ctx context.Context) (daemonapi.RemoteSettings, error)
 	SetRemoteSettings(ctx context.Context, p daemonapi.RemoteSettingsChange) (daemonapi.RemoteSettings, error)
@@ -817,6 +818,10 @@ func (s *Sessions) SetSessionWorkspaceOverride(ctx context.Context, key, workspa
 // WorkspaceGroups reads the server's workspaces and their machine members.
 func (s *Sessions) WorkspaceGroups(ctx context.Context) ([]WorkspaceGroup, error) {
 	return s.conversations.WorkspaceGroups(ctx)
+}
+
+func (s *Sessions) SetWorkspaceMapping(ctx context.Context, req store.WorkspaceMapping) error {
+	return s.conversations.SetWorkspaceMapping(ctx, req)
 }
 
 // MergeWorkspaces puts server workspaces with the same git address together.

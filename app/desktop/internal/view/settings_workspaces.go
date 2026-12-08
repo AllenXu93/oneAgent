@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -25,15 +26,16 @@ type workspaceListRow struct {
 func (a *App) settingsWorkspaces(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
-	ui.Text(c, "工作空间把一组目录当成同一个工作区：新建对话时可以直接选它，侧栏和手机上也能把属于它的会话归在一起。其它机器上的工作空间会标「远程」。").
+	ui.Text(c, "环境决定对话在哪台机器运行。工作区记录该环境下的目录，同一工作区可登记在多个环境。").
 		FontSize(11.5).TextColor(t.TextMuted)
 
 	head := ui.Row(c).FillWidth().AlignItems(ui.Center)
 	head.Children(func() {
 		ui.Text(c, "工作空间").FontSize(12.5).FontWeight(600)
 		ui.Spacer(c)
-		if ui.Button(c, "新建…").Tooltip("创建一个本机工作空间").Clicked() {
+		if ui.Button(c, "新建…").Tooltip("在本机或远端环境创建工作空间").Clicked() {
 			s.wsCreateOpen, s.wsName, s.wsPaths, s.wsErr = true, "", nil, ""
+			s.wsCreateMachine, s.wsCreateMissing = "", false
 		}
 	})
 	rows := a.workspaceRows()
@@ -47,6 +49,7 @@ func (a *App) settingsWorkspaces(c *ui.Context) {
 	a.workspaceEditDialog(c)
 	a.workspaceCreateDialog(c)
 	a.workspaceRulesDialog(c)
+	a.workspaceMappingDialog(c)
 }
 
 // workspaceCreateDialog fills in a new workspace in a modal, so the page is the
@@ -61,8 +64,12 @@ func (a *App) workspaceCreateDialog(c *ui.Context) {
 		ui.Text(c, "新建工作空间").FontSize(15).FontWeight(600)
 		ui.Text(c, "名称会出现在侧栏和新建对话的目录候选里；一个工作空间可以关联多个目录。").
 			FontSize(10.5).TextColor(t.TextMuted)
+		a.workspaceCreateEnvironment(c, s)
 		ui.TextInput(c, &s.wsName).Placeholder("名称").Width(320).Disabled(s.wsSaving)
-		a.workspaceDirectoryInputs(c, s, &s.wsPaths)
+		a.workspaceDirectoryInputs(c, s, &s.wsPaths, s.wsCreateMachine == "")
+		if s.wsCreateMachine != "" {
+			ui.Checkbox(c, &s.wsCreateMissing, "创建缺失目录").Disabled(s.wsSaving)
+		}
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 			if ui.Button(c, "取消").Disabled(s.wsSaving).Clicked() {
 				s.wsCreateOpen = false
@@ -78,6 +85,35 @@ func (a *App) workspaceCreateDialog(c *ui.Context) {
 	if !s.wsCreateOpen {
 		s.wsErr = ""
 	}
+}
+
+func (a *App) workspaceCreateEnvironment(c *ui.Context, s *settingsState) {
+	machine := s.wsCreateMachine
+	label := "本机"
+	if machine != "" {
+		label = machine
+	}
+	options := []pickOption{{label: "本机", checked: machine == ""}}
+	for _, m := range s.machines {
+		if m.Local || m.Name == "" {
+			continue
+		}
+		note := ""
+		if !m.Online {
+			note = "离线"
+		}
+		options = append(options, pickOption{label: m.Name, value: m.Name, checked: m.Name == machine, note: note})
+	}
+	if s.wsSaving {
+		ui.Text(c, "环境 · "+label).FontSize(11)
+		return
+	}
+	a.pickChip(c, "workspace-create-environment", "环境 · "+label, "选择创建工作空间的环境",
+		pickSpec{min: 150, sections: []pickSection{{title: "环境", options: options}}}, func(selected string) {
+			if selected != s.wsCreateMachine {
+				s.wsCreateMachine, s.wsCreateMissing, s.wsPaths, s.wsErr = selected, false, nil, ""
+			}
+		})
 }
 
 // workspaceRows lists this machine's workspaces in registry order, then the
@@ -130,8 +166,13 @@ func (a *App) settingsWorkspaceRow(c *ui.Context, rows []workspaceListRow, i int
 				a.openWorkspaceEdit(*r.Local)
 			}
 		}
-		if r.Group != nil && m.Item("共享规则…").Chosen() {
-			a.openWorkspaceRules(r.Group.ID)
+		if r.Group != nil {
+			if m.Item("目录映射…").Disabled(s.wsSaving).Chosen() {
+				s.wsMappingOpen, s.wsMappingGroup, s.wsRemote, s.wsErr = true, r.Group.ID, nil, ""
+			}
+			if m.Item("共享规则…").Chosen() {
+				a.openWorkspaceRules(r.Group.ID)
+			}
 		}
 		if r.Local == nil {
 			return
@@ -149,20 +190,14 @@ func (a *App) settingsWorkspaceRow(c *ui.Context, rows []workspaceListRow, i int
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, r.Name).FontSize(12.5).FontWeight(600).SingleLine()
-				switch {
-				case r.Remote:
-					workspaceBadge(c, "远程", t.TextMuted)
-				case r.Group != nil && len(remoteMembers(r.Group, localMachineName(s))) > 0:
-					workspaceBadge(c, "多机器", t.Accent)
-				}
 			})
 			if r.Local != nil {
 				for _, path := range r.Local.Directories() {
-					ui.Text(c, shortPath(path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
+					ui.Text(c, "本机 · "+shortPath(path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
 						Tooltip(path)
 				}
 				if others := remoteMembers(r.Group, localMachineName(s)); len(others) > 0 {
-					ui.Text(c, "另有 "+strings.Join(others, "、")).FontSize(10.5).
+					ui.Text(c, "其他环境 · "+strings.Join(others, "、")).FontSize(10.5).
 						TextColor(t.TextMuted).SingleLine().Tooltip(groupMemberPaths(*r.Group))
 				}
 				return
@@ -170,8 +205,16 @@ func (a *App) settingsWorkspaceRow(c *ui.Context, rows []workspaceListRow, i int
 			if r.Group.Repo != "" {
 				ui.Text(c, r.Group.Repo).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 			}
-			ui.Text(c, groupMembers(*r.Group, localMachineName(s))).FontSize(10.5).
-				TextColor(t.TextMuted).SingleLine().Tooltip(groupMemberPaths(*r.Group))
+			for _, member := range r.Group.Members {
+				paths := member.AllPaths()
+				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "环境 · "+member.Machine).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+					if len(paths) > 0 {
+						ui.Text(c, shortPath(paths[0])).MinWidth(0).Shrink(1).FontSize(10.5).
+							TextColor(t.TextMuted).SingleLine().Tooltip(strings.Join(paths, "\n"))
+					}
+				})
+			}
 		})
 		if r.Local == nil {
 			more := moreButton(c)
@@ -250,7 +293,7 @@ func (a *App) workspaceEditDialog(c *ui.Context) {
 		ui.Text(c, "编辑工作空间").FontSize(15).FontWeight(600)
 		ui.Text(c, "名称和目录一起保存。").FontSize(10.5).TextColor(t.TextMuted)
 		ui.TextInput(c, &s.wsEditName).Placeholder("名称").Width(320).Disabled(s.wsSaving)
-		a.workspaceDirectoryInputs(c, s, &s.wsEditPaths)
+		a.workspaceDirectoryInputs(c, s, &s.wsEditPaths, true)
 		a.workspaceMultiEditor(c)
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 			if ui.Button(c, "取消").Disabled(s.wsSaving).Clicked() {
@@ -283,7 +326,7 @@ func (a *App) workspaceMultiEditor(c *ui.Context) {
 	case s.serverErr != "":
 		hint := "服务器上还没有读到工作空间，暂时不能设置。"
 		if strings.Contains(s.serverErr, "未配置网关") {
-			hint = "未配置网关：在「远程」里填上网关地址和 token 后，才能让多台机器共用同一个工作空间。"
+			hint = "在「运行环境」里填上网关地址和 token，即可让多台机器共用一个工作空间。"
 		}
 		ui.Text(c, hint).FontSize(10.5).TextColor(t.TextMuted)
 		return
@@ -324,6 +367,136 @@ func (a *App) workspaceMultiEditor(c *ui.Context) {
 			}
 		})
 	}
+}
+
+func workspaceMappingOptions(groups []source.WorkspaceGroup, target *source.WorkspaceGroup) []pickSection {
+	occupied := make(map[string]bool, len(target.Members))
+	for _, member := range target.Members {
+		occupied[member.Machine] = true
+	}
+	byMachine := map[string][]pickOption{}
+	for _, group := range groups {
+		if group.ID == target.ID {
+			continue
+		}
+		for _, member := range group.Members {
+			paths := member.AllPaths()
+			if member.Machine == "" || occupied[member.Machine] || len(paths) == 0 {
+				continue
+			}
+			label := member.Name
+			if label == "" {
+				label = shortPath(paths[0])
+			}
+			key := group.ID + "\x00" + member.Machine + "\x00" + member.Key
+			byMachine[member.Machine] = append(byMachine[member.Machine], pickOption{
+				label: label, note: shortPath(paths[0]), tip: strings.Join(paths, "\n"), value: key,
+			})
+		}
+	}
+	machines := make([]string, 0, len(byMachine))
+	for machine := range byMachine {
+		machines = append(machines, machine)
+	}
+	slices.Sort(machines)
+	sections := make([]pickSection, 0, len(machines))
+	for _, machine := range machines {
+		sections = append(sections, pickSection{title: machine, options: byMachine[machine]})
+	}
+	return sections
+}
+
+func (a *App) openHandoffMapping(form *linkedCreateForm) {
+	a.openSettings()
+	a.settings.tab, a.settings.returnHandoff = 1, form
+	a.showHandoffMapping(form)
+}
+
+func (a *App) showHandoffMapping(form *linkedCreateForm) {
+	if form.scope != nil && a.workspaceGroup(form.scope.Group) != nil {
+		a.settings.wsMappingGroup, a.settings.wsMappingOpen = form.scope.Group, true
+	}
+}
+
+func (a *App) workspaceMappingDialog(c *ui.Context) {
+	s := a.settings
+	if !s.wsMappingOpen {
+		return
+	}
+	group := a.workspaceGroup(s.wsMappingGroup)
+	if group == nil {
+		s.wsMappingOpen = false
+		return
+	}
+	ui.Modal(c, &s.wsMappingOpen, func() {
+		ui.Text(c, "目录映射 · "+group.Name).FontSize(15).FontWeight(600).SingleLine()
+		ui.Text(c, "每个环境使用自己的目录，并读取此工作空间的共享规则。").
+			FontSize(10.5).TextColor(c.Theme().TextMuted)
+		for _, member := range group.Members {
+			a.workspaceMemberDirectories(c, member)
+			if member.Mapped && ui.Button(c, "恢复 "+member.Machine+" 的自动分组").Disabled(s.wsSaving).Clicked() {
+				a.saveWorkspaceMapping(store.WorkspaceMapping{Machine: member.Machine, Key: member.Key, From: group.ID})
+			}
+		}
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			sections := workspaceMappingOptions(s.groups, group)
+			if len(sections) > 0 && !s.wsSaving {
+				a.pickChip(c, "workspace-mapping", "添加环境目录…", "选择该环境已登记的工作空间",
+					pickSpec{search: true, placeholder: "搜索已登记的工作空间", min: 220, max: 400, sections: sections}, func(value string) {
+						parts := strings.SplitN(value, "\x00", 3)
+						if len(parts) == 3 {
+							a.saveWorkspaceMapping(store.WorkspaceMapping{From: parts[0], Machine: parts[1], Key: parts[2], To: group.ID})
+						}
+					})
+			} else if s.wsSaving {
+				ui.Text(c, "正在保存映射…").FontSize(11)
+			} else {
+				ui.Text(c, "没有可添加的已登记环境目录").FontSize(11).TextColor(c.Theme().TextMuted)
+			}
+			ui.Spacer(c)
+			if ui.Button(c, "完成").Disabled(s.wsSaving).Clicked() {
+				s.wsMappingOpen = false
+			}
+		})
+		if s.wsErr != "" {
+			ui.Text(c, s.wsErr).FontSize(11).TextColor(c.Theme().Danger).SingleLine().Tooltip(s.wsErr)
+		}
+	})
+}
+
+func (a *App) saveWorkspaceMapping(req store.WorkspaceMapping) {
+	s := a.settings
+	if s == nil || s.wsSaving {
+		return
+	}
+	s.wsSaving, s.wsErr = true, ""
+	a.background(func() {
+		err := a.src.SetWorkspaceMapping(context.Background(), req)
+		groups, readErr := a.src.WorkspaceGroups(context.Background())
+		workspaces, workspaceErr := a.src.Workspaces(context.Background())
+		a.onMain(func() {
+			if a.settings != s {
+				return
+			}
+			s.wsSaving = false
+			if readErr == nil {
+				s.groups = groups
+			}
+			if err != nil {
+				s.wsErr = err.Error()
+			} else if readErr != nil {
+				s.wsErr = readErr.Error()
+			}
+			if workspaceErr == nil {
+				s.workspaces = workspaces
+				a.setWorkspaces(workspaces)
+			}
+			if readErr == nil {
+				a.setWorkspaceGroups(groups)
+			}
+			a.invalidate()
+		})
+	})
 }
 
 // wsRemoteDirs is one other machine's directory list inside the edit dialog.
@@ -384,7 +557,7 @@ func (a *App) isLocalWorkspaceRef(member store.WorkspaceRef) bool {
 		return member.Machine == local
 	}
 	for _, w := range s.workspaces {
-		if w.Name == s.wsEdit && w.ID == member.Key {
+		if w.Name == member.Name && w.ID == member.Key {
 			return true
 		}
 	}
@@ -623,15 +796,6 @@ func remoteMembers(g *source.WorkspaceGroup, local string) []string {
 	return out
 }
 
-// workspaceBadge marks a row as remote or as shared with other machines. It is
-// text with a tinted background, so it stays legible at the muted font size.
-func workspaceBadge(c *ui.Context, label string, color ui.Color) {
-	ui.Row(c).Height(16).Padding(0, 6).Radius(8).AlignItems(ui.Center).
-		Background(tint(color, 0.12)).Children(func() {
-		ui.Text(c, label).FontSize(9.5).TextColor(color)
-	})
-}
-
 func moreButton(c *ui.Context) ui.Element {
 	t := c.Theme()
 	more := ui.Row(c).Width(20).Height(20).Radius(5).Shrink(0).
@@ -700,7 +864,7 @@ func groupMemberPaths(g source.WorkspaceGroup) string {
 	return strings.Join(lines, "\n\n")
 }
 
-func (a *App) workspaceDirectoryInputs(c *ui.Context, s *settingsState, paths *[]string) {
+func (a *App) workspaceDirectoryInputs(c *ui.Context, s *settingsState, paths *[]string, local bool) {
 	list := *paths
 	if len(list) == 0 {
 		list = []string{""}
@@ -727,7 +891,7 @@ func (a *App) workspaceDirectoryInputs(c *ui.Context, s *settingsState, paths *[
 		if ui.Button(c, "添加目录").Disabled(s.wsSaving).Clicked() {
 			*paths = append(list, "")
 		}
-		if ui.Button(c, "选择目录…").Disabled(s.wsSaving).Clicked() {
+		if local && ui.Button(c, "选择目录…").Disabled(s.wsSaving).Clicked() {
 			a.pickSettingsWorkspaceDirs(s, paths)
 		}
 	})
@@ -745,7 +909,8 @@ func (a *App) pickSettingsWorkspaceDirs(s *settingsState, target *[]string) {
 			return
 		}
 		a.onMain(func() {
-			if a.settings != s || s.wsSaving || target == &s.wsEditPaths && !s.wsEditOpen {
+			if a.settings != s || s.wsSaving || target == &s.wsEditPaths && !s.wsEditOpen ||
+				target == &s.wsPaths && (!s.wsCreateOpen || s.wsCreateMachine != "") {
 				return
 			}
 			*target = slices.DeleteFunc(*target, func(path string) bool { return strings.TrimSpace(path) == "" })
@@ -787,13 +952,29 @@ func (a *App) saveWorkspaceDirectories(s *settingsState) {
 		s.wsErr = "请添加至少一个目录"
 		return
 	}
+	machine := s.wsCreateMachine
+	if machine != "" {
+		for _, path := range paths {
+			if !filepath.IsAbs(path) {
+				s.wsErr = "请输入远端机器上的绝对路径"
+				return
+			}
+		}
+		for _, target := range s.machines {
+			if target.Name == machine && !target.Online {
+				s.wsErr = machine + " 已离线"
+				return
+			}
+		}
+	}
+	req := daemonapi.FleetWorkspaceDirectories{
+		Name: name, Paths: paths, Create: true, Machine: machine, CreateMissing: machine != "" && s.wsCreateMissing,
+	}
 	s.wsSaving, s.wsErr = true, ""
 	a.watching.Add(1)
 	go func() {
 		defer a.watching.Done()
-		err := a.src.SaveWorkspaceDirectories(context.Background(), daemonapi.FleetWorkspaceDirectories{
-			Name: name, Paths: paths, Create: true,
-		})
+		err := a.src.SaveWorkspaceDirectories(context.Background(), req)
 		a.onMain(func() {
 			s.wsSaving = false
 			if err == nil {

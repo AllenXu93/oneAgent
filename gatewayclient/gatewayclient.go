@@ -180,6 +180,10 @@ func (c *Client) Workspaces(ctx context.Context) ([]store.WorkspaceGroup, error)
 	return out, nil
 }
 
+func (c *Client) SetWorkspaceMapping(ctx context.Context, req store.WorkspaceMapping) error {
+	return c.do(ctx, http.MethodPut, "/v1/workspaces/mapping", req, nil)
+}
+
 // MergeWorkspaces moves the members of ids[1:] into ids[0]. The server refuses
 // workspaces that do not share a git address.
 func (c *Client) MergeWorkspaces(ctx context.Context, ids []string, name string) (store.WorkspaceGroup, error) {
@@ -334,9 +338,14 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		body := map[string]any{"archived": command.Archived, "managed_id": command.ID}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/archive", body)
 
-	case "workspace_dirs":
+	case "workspace_dirs", "workspace_create":
+		path := "/v1/workspaces/directories"
 		body := map[string]any{"machine": machine, "name": command.Name, "paths": command.Paths}
-		return c.command(ctx, http.MethodPost, "/v1/workspaces/directories", body)
+		if command.Kind == "workspace_create" {
+			path = "/v1/workspaces/create"
+			body["create_missing"] = command.CreateMissing
+		}
+		return c.command(ctx, http.MethodPost, path, body)
 	}
 	return "", fmt.Errorf("gateway: command %q is not supported", command.Kind)
 }

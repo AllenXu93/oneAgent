@@ -21,6 +21,7 @@ func (a *App) setSessions(rows []model.Session) {
 	present.SortSessions(a.sessions)
 	a.pruneLiveTurns()
 	a.sessionsRev++
+	a.openSyncedHandoff()
 }
 
 // pruneLiveTurns forgets the running-turn memory of sessions the list no

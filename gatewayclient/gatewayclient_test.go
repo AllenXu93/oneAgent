@@ -190,6 +190,13 @@ func TestDispatchMapsCommandsToRoutes(t *testing.T) {
 			check:   func(body map[string]any) bool { return body["managed_id"] == "m1" },
 		},
 		{
+			name: "create workspace", path: "/v1/workspaces/create",
+			command: store.Command{Kind: "workspace_create", Name: "project", Paths: []string{"/repo/project"}, CreateMissing: true},
+			check: func(body map[string]any) bool {
+				return body["machine"] == "gpu-1" && body["name"] == "project" && body["create_missing"] == true
+			},
+		},
+		{
 			name: "archive", path: "/v1/sessions/gpu-1:claude:n1/archive",
 			command: store.Command{Kind: "archive", ID: "m1", Engine: "claude", NativeID: "n1", Archived: true},
 			check: func(body map[string]any) bool {

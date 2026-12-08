@@ -32,6 +32,7 @@ type newChatState struct {
 	// this one. Remote catalogs are loaded into engines rather than reusing
 	// the local CLIs.
 	Machine        string
+	taskSource     model.Session
 	engines        []source.EngineInfo
 	enginesLoaded  bool
 	enginesLoading bool
@@ -383,7 +384,7 @@ func (a *App) newChatView(c *ui.Context) {
 			// The dialog sits in the middle of the pane while it fits, and
 			// grows into a scrolling page when the window is short.
 			ui.Column(c).FillWidth().MinHeight(paneH - 58).Justify(ui.Center).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(760).AlignSelf(ui.Center).
+				ui.Column(c).FillWidth().MaxWidth(820).AlignSelf(ui.Center).
 					Padding(40, 40, 40, 40).Gap(16).Children(func() {
 					// The question is the page: which CLI answers it, and what
 					// the task is. The controls stay under the input, not above.
@@ -395,6 +396,8 @@ func (a *App) newChatView(c *ui.Context) {
 							title = "从「" + nc.forkFrom + "」分支"
 						case nc.forkFrom != "":
 							title = "从这里分支"
+						case nc.taskSource.Key != "":
+							title = "发到其他工作区"
 						default:
 							if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
 								title = "需要 " + info.Name + " 帮你做些什么？"
@@ -402,6 +405,18 @@ func (a *App) newChatView(c *ui.Context) {
 						}
 						ui.Text(c, title).FontSize(25).FontWeight(650).LetterSpacing(-0.4).
 							TextAlign(ui.Center)
+						if nc.taskSource.Key != "" {
+							ui.Text(c, "目标会收到这段任务说明，并使用所选目录里的文件。").
+								FontSize(12).TextColor(t.TextMuted)
+							if ui.Button(c, "带入上一条提问").Clicked() {
+								if prompt, _ := a.sourceLastUserTurn(nc.taskSource); prompt != "" {
+									if strings.TrimSpace(nc.Draft) != "" {
+										nc.Draft += "\n\n上一条提问\n"
+									}
+									nc.Draft += prompt
+								}
+							}
+						}
 					})
 
 					skills, agentName := a.newChatSkills(nc)
@@ -451,26 +466,38 @@ func (a *App) newChatView(c *ui.Context) {
 						a.slashMenu(c, ta, agentName, items, &nc.Draft)
 						a.quotaMenu(c, ta, nc.Engine)
 
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Height(30).Children(func() {
-							if nc.forkFrom != "" {
-								ui.Text(c, a.forkContext(nc)).FontSize(10.5).
-									TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
-							} else {
-								if canAttach {
-									a.attachButtonFor(c, nc)
-									a.pasteImageButtonFor(c, nc)
-								}
-								a.newChatEngineChip(c, nc)
-								a.newChatModelChip(c, nc)
-								a.newChatEffortChip(c, nc)
+						workspaceLabel := ""
+						ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
+							if nc.forkFrom == "" {
+								// Keep the destination selectors together when the actions need a second line.
+								ui.Row(c).Basis(402).Grow(1).Shrink(1).MinWidth(0).Gap(4).AlignItems(ui.Center).MinHeight(24).Children(func() {
+									a.newChatMachineChip(c, nc)
+									workspaceLabel = a.newChatWorkspaceChip(c, nc)
+									a.newChatEngineChip(c, nc)
+									a.newChatModelChip(c, nc)
+								})
 							}
-							ui.Spacer(c)
-							a.newChatSendButton(c, nc)
+							actions := ui.Row(c).MinWidth(0).Gap(4).AlignItems(ui.Center).MinHeight(30).MarginStart(ui.Auto)
+							if nc.forkFrom != "" {
+								actions.Grow(1)
+							}
+							actions.Children(func() {
+								if nc.forkFrom != "" {
+									ui.Text(c, a.forkContext(nc)).FontSize(10.5).
+										TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
+									ui.Spacer(c)
+								} else {
+									if canAttach {
+										a.attachButtonFor(c, nc)
+										a.pasteImageButtonFor(c, nc)
+									}
+									a.newChatEffortChip(c, nc)
+									a.newChatWorktreeChip(c, nc)
+								}
+								a.newChatSendButton(c, nc)
+							})
 						})
 
-						// Where the conversation runs belongs in the input card,
-						// as a select beside the others rather than as form
-						// fields under it. A branch runs where its source did.
 						if nc.forkFrom != "" {
 							switch {
 							case nc.forkKey == "":
@@ -494,18 +521,16 @@ func (a *App) newChatView(c *ui.Context) {
 						} else if nc.editingDir {
 							a.newChatDirEditor(c, nc)
 						} else {
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-								a.newChatDirChip(c, nc)
-								a.newChatWorkspaceChip(c, nc)
-								a.newChatWorktreeChip(c, nc)
-								if nc.Dir != "" {
-									ui.Text(c, nc.Dir).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
-								}
+							if nc.Dir != "" {
+								location := nc.Dir
 								if nc.Machine != "" {
-									ui.Text(c, "远端 · "+nc.Machine).FontSize(10.5).
-										TextColor(t.TextMuted).Padding(4, 0)
+									location = nc.Machine + " · " + nc.Dir
+									if workspaceLabel != "" {
+										location = nc.Machine + " · " + workspaceLabel + " · " + nc.Dir
+									}
 								}
-							})
+								ui.Text(c, location).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Tooltip(location)
+							}
 							if nc.Machine != "" && nc.editingWorkspace {
 								a.newChatWorkspaceNameEditor(c, nc)
 							}
@@ -520,6 +545,8 @@ func (a *App) newChatView(c *ui.Context) {
 
 						if nc.Err != "" {
 							ui.Text(c, nc.Err).FontSize(11).TextColor(t.Danger)
+						} else if a.machineOffline(nc.Machine) {
+							ui.Text(c, nc.Machine+" 已离线，草稿已保留。").FontSize(11).TextColor(t.TextMuted)
 						}
 						if nc.enginesLoading {
 							ui.Text(c, "正在读取 "+nc.Machine+" 的 agent…").FontSize(11).TextColor(t.TextMuted)
@@ -564,13 +591,13 @@ func (a *App) forkContext(nc *newChatState) string {
 // newChatSendButton is the card's round send action. It waits for a message
 // and a directory, as createSession does.
 func (nc *newChatState) canAttach() bool {
-	return nc != nil && nc.forkKey == ""
+	return nc != nil && nc.forkKey == "" && nc.taskSource.Key == ""
 }
 
 func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 	t := c.Theme()
 	hasContent := strings.TrimSpace(nc.Draft) != "" || (nc.canAttach() && len(nc.Attachments) > 0)
-	canSend := !nc.sending && hasContent &&
+	canSend := !nc.sending && !a.machineOffline(nc.Machine) && hasContent &&
 		(nc.workspacePath != "" || strings.TrimSpace(nc.Dir) != "")
 	bg, fg := t.SurfaceHover, t.TextMuted
 	if canSend {
@@ -582,7 +609,7 @@ func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 	}
 	btn := ui.Row(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
-		Background(bg).Tooltip(label)
+		Background(bg).Label(label).Tooltip(label)
 	if canSend && btn.Hovered() {
 		btn.Background(t.Text.Mix(t.Background, 0.18))
 	}
@@ -606,8 +633,8 @@ func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
 	for _, e := range engines {
 		opts = append(opts, pickOption{label: e.Name, value: e.ID, checked: e.ID == nc.Engine})
 	}
-	a.pickChip(c, "new-engine", label, "选择 agent", pickSpec{
-		min: 100, max: 200,
+	a.pickChip(c, "new-engine", label, "选择 Agent", pickSpec{
+		min: 100, max: 200, triggerMax: 104, compact: true,
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { nc.Engine = v; a.syncNewChat(nc) })
 }
@@ -632,7 +659,7 @@ func (a *App) startModelChip(c *ui.Context, id string, info source.EngineInfo, c
 		opts = append(opts, pickOption{label: model, value: model, checked: model == *choice})
 	}
 	a.pickChip(c, id, label, "选择模型", pickSpec{
-		search: true, placeholder: "搜索模型", min: 180, max: 320,
+		search: true, placeholder: "搜索模型", min: 180, max: 320, triggerMax: 148, compact: id == "new-model",
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { *choice = v })
 }
@@ -658,51 +685,14 @@ func (a *App) startEffortChip(c *ui.Context, id string, levels []string, choice 
 			label: effortLabel(level), value: level, checked: level == *choice,
 		})
 	}
-	a.pickChip(c, id, label, "推理强度："+label, pickSpec{
-		min: 84, max: 160,
+	display := label
+	if id == "new-effort" {
+		display = "推理 · " + label
+	}
+	a.pickChip(c, id, display, "推理强度："+label, pickSpec{
+		min: 84, max: 160, compact: id == "new-effort",
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { *choice = v })
-}
-
-// newChatDirChip is where the conversation runs. It is a select like the
-// model and the agent, with the typed path reachable from the same menu.
-func (a *App) newChatDirChip(c *ui.Context, nc *newChatState) {
-	dir := strings.TrimSpace(nc.Dir)
-	label, tip := "选择目录", "选择会话将要运行的目录"
-	if dir != "" {
-		label, tip = filepath.Base(dir), shortPath(dir)
-	}
-	options := a.directoryOptions()
-	if nc.Machine != "" {
-		options = a.directoryOptionsFor(nc.Machine)
-	}
-	if dir != "" && !contains(options, filepath.Clean(dir)) {
-		options = append([]string{filepath.Clean(dir)}, options...)
-	}
-	opts := make([]pickOption, 0, len(options))
-	for _, path := range options {
-		opts = append(opts, pickOption{
-			label: shortPath(path), value: path, tip: path,
-			checked: dir != "" && filepath.Clean(path) == filepath.Clean(dir),
-		})
-	}
-	actions := []pickAction{{label: "输入路径…", run: func() { nc.editingDir = true }}}
-	if nc.Machine == "" {
-		actions = append(actions, pickAction{label: "在访达中选择…", run: func() { a.pickNewChatDir(nc) }})
-	}
-	a.pickChip(c, "dir", label, tip, pickSpec{
-		search: true, placeholder: "搜索目录",
-		min: 220, max: 460,
-		sections: []pickSection{{options: opts}},
-		actions:  actions,
-	}, func(v string) {
-		nc.Dir = v
-		// A workspace name belongs to the directory it was created for.
-		if nc.Machine != "" {
-			nc.CreateWorkspace, nc.editingWorkspace = "", false
-		}
-		a.syncNewChat(nc)
-	})
 }
 
 // pickNewChatDir opens the system directory panel. It blocks, so it runs off
@@ -765,65 +755,92 @@ func (a *App) newChatDirEditor(c *ui.Context, nc *newChatState) {
 	})
 }
 
-// newChatWorkspaceChip chooses a local workspace. A remote machine has its own
-// registry, so it offers to create a workspace at the chosen directory instead.
-func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) {
+// newChatWorkspaceChip lists the selected environment's workspaces and directories.
+func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) string {
+	dir := strings.TrimSpace(nc.Dir)
+	label, tip := "选择工作区", "选择当前环境的工作区或运行目录"
+	if dir != "" {
+		label, tip = filepath.Base(dir), dir
+	}
+	var workspaces []pickOption
+	var directories []string
 	if nc.Machine != "" {
-		a.newChatRemoteWorkspaceChip(c, nc)
-		return
+		workspaces = a.remoteNewChatWorkspaces(nc)
+		directories = a.directoryOptionsFor(nc.Machine)
+	} else {
+		for _, w := range a.workspaces {
+			if nc.taskSource.Key != "" && a.sameTaskWorkspace(nc, w.Path) {
+				continue
+			}
+			workspaces = append(workspaces, pickOption{
+				label: w.Name, value: "workspace:" + w.Name, tip: w.Path, checked: w.Name == nc.Workspace,
+			})
+		}
+		directories = a.directoryOptions()
 	}
-	if len(a.workspaces) == 0 {
-		return
+	registered := false
+	workspacePaths := make(map[string]bool, len(workspaces))
+	for i := range workspaces {
+		option := &workspaces[i]
+		if nc.Machine != "" {
+			option.value = "dir:" + option.value
+		}
+		if option.tip != "" {
+			workspacePaths[filepath.Clean(option.tip)] = true
+		}
+		if option.checked {
+			label, registered = option.label, true
+		}
 	}
-	label := "选择 workspace"
-	if ws := strings.TrimSpace(nc.Workspace); ws != "" && ws != noWorkspace {
-		label = ws
+	if nc.CreateWorkspace != "" {
+		label = nc.CreateWorkspace
 	}
-	opts := make([]pickOption, 0, len(a.workspaceOptions()))
-	for _, ws := range a.workspaceOptions() {
-		opts = append(opts, pickOption{label: ws, value: ws, checked: ws == nc.Workspace})
-	}
-	a.pickChip(c, "workspace", label, "选择 workspace；选后目录随之切换", pickSpec{
-		min: 140, max: 260,
-		sections: []pickSection{{options: opts}},
-	}, func(v string) {
-		nc.Workspace = v
-		nc.workspacePath = ""
-		nc.editingDir = false
-		a.syncNewChat(nc)
-	})
-}
 
-// newChatRemoteWorkspaceChip offers to register the chosen remote directory as
-// a workspace on that machine. This window cannot read the remote registry, so
-// the choice is to create one; it is created with the first message.
-func (a *App) newChatRemoteWorkspaceChip(c *ui.Context, nc *newChatState) {
-	if strings.TrimSpace(nc.Dir) == "" {
-		return
+	var paths []pickOption
+	for _, path := range directories {
+		if workspacePaths[filepath.Clean(path)] || (nc.taskSource.Key != "" && a.sameTaskWorkspace(nc, path)) {
+			continue
+		}
+		paths = append(paths, pickOption{
+			label: shortPath(path), value: "dir:" + path, tip: path,
+			checked: !registered && dir != "" && filepath.Clean(path) == filepath.Clean(dir),
+		})
 	}
-	t := c.Theme()
-	name := strings.TrimSpace(nc.CreateWorkspace)
-	label, tip := "创建 workspace", "在这台远程机器上把当前目录注册为 workspace，并从这里开始"
-	if name != "" {
-		label, tip = "workspace · "+name, "新 workspace "+name+" 会创建在 "+nc.Dir
-	}
-	chip := ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, 8).Radius(7).
-		Border(1, t.Border).Background(t.Surface).Tooltip(tip)
-	if chip.Hovered() {
-		chip.Background(t.SurfaceHover)
-	}
-	chip.Children(func() {
-		ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine().MaxWidth(180)
-	})
-	if chip.Clicked() {
-		if name == "" {
-			nc.CreateWorkspace = baseName(nc.Dir)
+	actions := []pickAction{{label: "输入目录路径…", run: func() { nc.editingDir = true }}}
+	if nc.Machine == "" {
+		actions = append(actions, pickAction{label: "在访达中选择目录…", run: func() { a.pickNewChatDir(nc) }})
+	} else if dir != "" && !registered {
+		actions = append(actions, pickAction{label: "登记当前目录为工作区…", run: func() {
 			if nc.CreateWorkspace == "" {
-				nc.CreateWorkspace = "workspace"
+				nc.CreateWorkspace = baseName(nc.Dir)
+			}
+			nc.editingWorkspace = true
+		}})
+	}
+	a.pickChip(c, "workspace", label, tip, pickSpec{
+		search: true, placeholder: "搜索工作区或目录", min: 190, max: 440, triggerMax: 112, compact: true,
+		sections: []pickSection{{title: "工作区", options: workspaces}, {title: "目录", options: paths}},
+		actions:  actions,
+	}, func(choice string) {
+		nc.editingDir = false
+		nc.CreateWorkspace, nc.editingWorkspace = "", false
+		if name, ok := strings.CutPrefix(choice, "workspace:"); ok {
+			nc.Workspace, nc.workspacePath = name, ""
+		} else if path, ok := strings.CutPrefix(choice, "dir:"); ok {
+			nc.Dir = path
+			if nc.Machine == "" {
+				nc.Workspace, nc.workspacePath = noWorkspace, ""
+				if name := a.workspaceAt(path); name != "" {
+					nc.Workspace, nc.workspacePath = name, path
+				}
 			}
 		}
-		nc.editingWorkspace = true
+		a.syncNewChat(nc)
+	})
+	if registered || nc.CreateWorkspace != "" {
+		return label
 	}
+	return ""
 }
 
 // newChatWorkspaceNameEditor names the workspace the first message creates on
@@ -869,7 +886,7 @@ func (a *App) newChatWorktreeChip(c *ui.Context, nc *newChatState) {
 		{label: "新建独立 Worktree", value: "worktree", checked: nc.UseWorktree},
 	}
 	a.pickChip(c, "new-worktree", label, "在 Git 仓库中启用独立 Worktree 隔离改动", pickSpec{
-		min: 150, max: 240,
+		min: 150, max: 240, compact: true,
 		sections: []pickSection{{options: opts}},
 	}, func(v string) {
 		nc.UseWorktree = v == "worktree"
@@ -955,20 +972,16 @@ func containsSession(sessions []model.Session, key string) bool {
 	return false
 }
 
-func (a *App) workspaceOptions() []string {
-	out := []string{noWorkspace}
-	for _, w := range a.workspaces {
-		out = append(out, w.Name)
-	}
-	return out
-}
-
 // createSession starts the conversation from the new-chat window. The first
 // message is the session's first turn; once the source returns the session,
 // the right pane switches to it and the window closes.
 func (a *App) createSession() bool {
 	nc := a.newChat
 	if nc == nil || nc.sending {
+		return false
+	}
+	if a.machineOffline(nc.Machine) {
+		nc.Err = nc.Machine + " 已离线，草稿已保留。"
 		return false
 	}
 	text := strings.TrimSpace(nc.Draft)
@@ -1039,6 +1052,16 @@ func (a *App) createSession() bool {
 	if dir == "" && ws == "" {
 		nc.Err = "选择目录或 workspace"
 		return false
+	}
+	if nc.taskSource.Key != "" {
+		targetDir := dir
+		if targetDir == "" {
+			targetDir = nc.Dir
+		}
+		if a.sameTaskWorkspace(nc, targetDir) {
+			nc.Err = "请选择其他工作区，或在原对话中使用「交接任务」。"
+			return false
+		}
 	}
 	worktree := ""
 	if nc.UseWorktree && (nc.Machine != "" || isGitRepositoryDir(nc.Dir)) {

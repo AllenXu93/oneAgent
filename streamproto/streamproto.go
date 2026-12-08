@@ -34,11 +34,12 @@ const (
 
 // The messages the gateway sends.
 const (
-	TypeSessions    = "sessions"
-	TypeTranscript  = "transcript"
-	TypeDrafts      = "drafts"
-	TypeTurnResults = "turn_results"
-	TypeError       = "error"
+	TypeSessions          = "sessions"
+	TypeWorkspacesChanged = "workspaces_changed"
+	TypeTranscript        = "transcript"
+	TypeDrafts            = "drafts"
+	TypeTurnResults       = "turn_results"
+	TypeError             = "error"
 )
 
 // Request is one client command.

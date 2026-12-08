@@ -213,7 +213,7 @@ func fleetKeyForRow(row store.Session, localMachine string) string {
 
 // fleetRowsFrom turns stored sessions into the rows a window shows, with the
 // key a client uses and where that key points.
-func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[string]store.WorkspaceGroup) ([]FleetRow, map[string]fleetRoute, map[string]store.Session) {
+func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[workspaceMemberKey]store.WorkspaceGroup) ([]FleetRow, map[string]fleetRoute, map[string]store.Session) {
 	out := make([]FleetRow, 0, len(rows))
 	routes := make(map[string]fleetRoute, len(rows))
 	stored := make(map[string]store.Session, len(rows))
@@ -223,14 +223,14 @@ func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[string]store.Work
 		item := FleetRow{Key: key, Session: row}
 		if row.WorkspaceOverride == local.WorkspaceOverrideNone {
 			item.Session.Workspace, item.Session.WorkspaceID = "", ""
-		} else if group, ok := groups[row.WorkspaceID]; ok {
+		} else if group, ok := groups[workspaceMemberKey{row.Machine, row.WorkspaceID}]; ok {
 			item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
 		} else if member, ok := workspaceUnder(paths[row.Machine], row.CWD); ok && row.Machine != f.cfg.Machine {
 			// A row uploaded before its machine reported its registry names no
 			// workspace. The server knows which directory on that machine is one,
 			// so the row still groups instead of falling into a directory.
 			item.Session.Workspace, item.Session.WorkspaceID = member.Name, member.Key
-			if group, found := groups[member.Key]; found {
+			if group, found := groups[workspaceMemberKey{row.Machine, member.Key}]; found {
 				item.WorkspaceGroup, item.WorkspaceGroupID = group.Name, group.ID
 			}
 		}

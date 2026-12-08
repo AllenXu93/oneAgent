@@ -27,6 +27,10 @@ import (
 
 // A worker started by a session manager is this test binary run again.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+		fakecli.Codex()
+		return
+	}
 	session.ServeWorkerIfRequested()
 	os.Exit(m.Run())
 }

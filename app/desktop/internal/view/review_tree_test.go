@@ -166,6 +166,7 @@ type fakeReviewSource struct {
 	*fakeSource
 	actions  chan daemonapi.ReviewAction
 	scanErr  error
+	scope    *handoff.ReviewScope
 	startErr error
 }
 
@@ -177,6 +178,9 @@ func (f *fakeReviewSource) Review(_ context.Context, p daemonapi.ReviewAction) (
 	case "scan":
 		if f.scanErr != nil {
 			return daemonapi.ReviewResult{}, f.scanErr
+		}
+		if f.scope != nil {
+			return daemonapi.ReviewResult{Scope: f.scope}, nil
 		}
 		return daemonapi.ReviewResult{Scope: &handoff.ReviewScope{
 			Group:   "ws-k8s",
@@ -515,5 +519,27 @@ func TestReviewGroupsChronologicalOrderAndSubagentNotificationSuppressed(t *test
 	}, false, func(mygo.NotificationOptions) { notified++ })
 	if notified != 0 || len(app.completions.unread) != 0 {
 		t.Fatalf("subagent completion should not notify: notified=%d unread=%d", notified, len(app.completions.unread))
+	}
+}
+
+func TestSidebarTaskTitleStaysOnOneLine(t *testing.T) {
+	app := New(newFakeSource(t))
+	ref := store.Ref{Machine: "mac", Engine: "codex", NativeID: "task"}
+	height := func(title string) float32 {
+		t.Helper()
+		open := false
+		view := ui.NewTester(func(c *ui.Context) {
+			row := ui.Row(c).Width(170)
+			app.reviewTaskRow(c, ui.TreeItemParts{Row: row}, &tree.Node{Name: title, Task: &ref, Depth: 1}, &open, nil)
+		}, 170, 160)
+		view.Frame()
+		item, ok := view.Access(title)
+		if !ok {
+			t.Fatalf("task title missing: %v", view.Texts())
+		}
+		return item.Bounds.H
+	}
+	if short, long := height("工作区交接"), height("核对共享工作区与运行规则后，在另一个环境打开关联会话并继续原任务"); short != long {
+		t.Fatalf("long task title uses a different row height: short %.1f, long %.1f", short, long)
 	}
 }

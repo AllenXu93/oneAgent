@@ -53,6 +53,10 @@ func (a *App) composer(c *ui.Context) {
 		narrow = width*a.fileSplit/100 < 570
 	}
 	ui.Column(c).Padding(12, pad, 20, pad).Children(func() {
+		if a.reviews.overview.NativeID == "" && a.reviews.create != nil {
+			a.linkedCreateFormView(c)
+			return
+		}
 		a.agentActions(c)
 		// One floating card holds the text and its actions, as the desktop
 		// clients do: the input has no look of its own, and the border is the
@@ -192,6 +196,9 @@ func (a *App) composer(c *ui.Context) {
 			attachmentActions := func() {
 				a.attachButton(c)
 				a.pasteImageButton(c)
+				if !preparing {
+					a.conversationActions(c, s)
+				}
 			}
 			controls := func() {
 				if a.receipt != "" {
@@ -372,11 +379,15 @@ func (a *App) queuedRow(c *ui.Context, p pendingSend) {
 	if label == "" {
 		label = fmt.Sprintf("附件 · %d", len(p.Attachments))
 	}
+	status := "已排队"
+	if p.awaitingReceipt() {
+		status = "正在发送…"
+	}
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(6, 10).Radius(7).
 		Background(t.Surface).Children(func() {
-		ui.Text(c, "已排队").FontSize(10).FontWeight(600).TextColor(t.TextMuted)
+		ui.Text(c, status).FontSize(10).FontWeight(600).TextColor(t.TextMuted)
 		ui.Text(c, label).FontSize(11).SingleLine().Grow(1).Tooltip(text)
-		if p.TurnID == "" {
+		if p.TurnID == "" || p.awaitingReceipt() {
 			return
 		}
 		if a.steering == p.TurnID || a.pendingBusy == p.TurnID {

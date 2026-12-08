@@ -33,7 +33,7 @@ func (f *Fleet) Workspaces(context.Context) ([]FleetWorkspace, error) {
 		for _, dir := range w.Directories() {
 			item.Paths = append(item.Paths, dir.Path)
 		}
-		if group, ok := groups[w.ID]; ok {
+		if group, ok := groups[workspaceMemberKey{f.cfg.Machine, w.ID}]; ok {
 			item.GroupID = group.ID
 		}
 		out = append(out, item)
@@ -71,6 +71,26 @@ func (f *Fleet) MergeWorkspaces(ctx context.Context, ids []string, name string) 
 	// The next list must not group by the groups that no longer exist.
 	f.refreshWorkspaceGroups(ctx, backend, gen)
 	return group, nil
+}
+
+func (f *Fleet) SetWorkspaceMapping(ctx context.Context, req store.WorkspaceMapping) error {
+	f.remoteCfgMu.RLock()
+	backend, ok := f.remote.(interface {
+		workspaceBackend
+		store.WorkspaceMappingStore
+	})
+	gen, on := f.remoteGen, f.remoteOn
+	f.remoteCfgMu.RUnlock()
+	if !ok || !on {
+		return f.remoteUnavailable("设置工作区目录映射")
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+	defer cancel()
+	if err := backend.SetWorkspaceMapping(ctx, req); err != nil {
+		return err
+	}
+	f.refreshWorkspaceGroups(ctx, backend, gen)
+	return nil
 }
 
 func (f *Fleet) CreateWorkspace(_ context.Context, name, path string) error {
@@ -119,9 +139,11 @@ func (f *Fleet) SaveWorkspaceDirectoriesOn(ctx context.Context, req FleetWorkspa
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
-	if _, err := client.Dispatch(ctx, req.Machine, store.Command{
-		Kind: "workspace_dirs", Name: req.Name, Paths: slices.Clone(req.Paths),
-	}); err != nil {
+	command := store.Command{Kind: "workspace_dirs", Name: req.Name, Paths: slices.Clone(req.Paths)}
+	if req.Create {
+		command.Kind, command.CreateMissing = "workspace_create", req.CreateMissing
+	}
+	if _, err := client.Dispatch(ctx, req.Machine, command); err != nil {
 		return err
 	}
 	groups, ok := client.(workspaceBackend)
