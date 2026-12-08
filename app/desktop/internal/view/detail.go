@@ -81,6 +81,10 @@ func (a *App) header(c *ui.Context) {
 				a.headerPrice(c)
 			})
 			ui.Spacer(c)
+			if ui.Button(c, "＋ 新建关联对话").Height(22).Padding(0, 8).FontSize(11).
+				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
+				a.openLinkedCreate(s, s.Engine, "")
+			}
 			a.headerIcons(c, showIcons)
 		})
 		a.agentFamily(c, s)

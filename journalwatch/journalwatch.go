@@ -80,7 +80,7 @@ func SetLog(w io.Writer) {
 // Subscribe wakes the caller when a watched path under dir changes. A nil
 // filter accepts every notice. The returned cancel must be called when the
 // subscription is no longer needed; the directory watch is removed with the
-// last subscriber.
+// last subscriber. Cancelling closes the returned channel.
 //
 // A nil channel means the directory could not be watched — usually because it
 // does not exist yet. The caller's fallback tick covers it, and it should try
@@ -109,6 +109,7 @@ func (w *Watcher) Subscribe(dir string, filter func(Event) bool) (<-chan Event, 
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			delete(w.subs, sub)
+			close(sub.wake)
 			w.refs[sub.dir]--
 			if w.refs[sub.dir] == 0 {
 				delete(w.refs, sub.dir)

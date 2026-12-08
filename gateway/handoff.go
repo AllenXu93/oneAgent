@@ -74,15 +74,31 @@ func (g *Gateway) handoffCommand(ctx context.Context, machine string, c store.Co
 	}
 	return nil
 }
+func snapshotWorkspaceCompatible(source store.Session, group store.WorkspaceGroup, target store.WorkspaceRef) bool {
+	if source.WorkspaceID == target.Key {
+		return true
+	}
+	sourceRepo, targetRepo := store.WorkspaceRepo(source.WorkspaceID), store.WorkspaceRepo(target.Key)
+	if sourceRepo != "" || targetRepo != "" {
+		return sourceRepo == targetRepo
+	}
+	// Legacy groups can contain custom keys for the same repository; the
+	// daemon still checks the underlying checkout and snapshot baseline.
+	return !target.Mapped && !slices.ContainsFunc(group.Members, func(member store.WorkspaceRef) bool {
+		return member.Machine == source.Machine && member.Key == source.WorkspaceID && member.Mapped
+	})
+}
+
 func (g *Gateway) scan(r *http.Request, row store.Session, group store.WorkspaceGroup) (handoff.ReviewScope, error) {
 	out := handoff.ReviewScope{Group: group.ID}
+	useWorkspace := r.URL.Query().Get("use_workspace") == "1"
 	for _, m := range group.Members {
-		if g.machineAllowed(m.Machine) {
+		if g.machineAllowed(m.Machine) && (useWorkspace || snapshotWorkspaceCompatible(row, group, m)) {
 			out.Targets = append(out.Targets, m)
 		}
 	}
 	var payload json.RawMessage
-	if r.URL.Query().Get("use_workspace") == "1" {
+	if useWorkspace {
 		payload, _ = json.Marshal(handoff.Request{UseWorkspace: true})
 	}
 	e := g.handoffCommand(r.Context(), row.Machine, store.Command{Kind: "handoff-scan", ID: row.ManagedID, Engine: row.Engine, NativeID: row.NativeID, CWD: row.CWD, Workspace: row.WorkspaceID, Handoff: payload}, &out.Scope)
@@ -123,13 +139,19 @@ func (g *Gateway) publishReview(w http.ResponseWriter, r *http.Request) error {
 	if !g.machineAllowed(req.Machine) {
 		return forbidden("target machine is not allowed")
 	}
-	target := ""
+	var target store.WorkspaceRef
 	for _, m := range group.Members {
-		if m.Machine == req.Machine && (target == "" || m.Key == row.WorkspaceID) {
-			target = m.Key
+		if !req.UseWorkspace && !snapshotWorkspaceCompatible(row, group, m) {
+			continue
+		}
+		if m.Machine == req.Machine && (target.Key == "" || m.Key == row.WorkspaceID) {
+			target = m
 		}
 	}
-	if target == "" {
+	if target.Key == "" {
+		if !req.UseWorkspace {
+			return badRequest("snapshot handoff requires a target checkout of the same repository")
+		}
 		return badRequest("target machine has no checkout registered in this workspace")
 	}
 	slices.Sort(req.Paths)
@@ -156,9 +178,12 @@ func (g *Gateway) publishReview(w http.ResponseWriter, r *http.Request) error {
 	if req.UseWorkspace || req.OmitRequirement {
 		capture.Requirement = ""
 	}
+	if req.UseWorkspace && req.Machine != row.Machine && !snapshotWorkspaceCompatible(row, group, target) {
+		capture.Snapshot.Subdir = ""
+	}
 	rec := handoff.Record{
 		Workspace: group.ID, Source: row.Ref, SourceDir: row.CWD, Request: req, Requirement: capture.Requirement,
-		SourceDirIndex: capture.SourceDirIndex, SourceRemote: capture.SourceRemote, TargetWorkspace: target,
+		SourceDirIndex: capture.SourceDirIndex, SourceRemote: capture.SourceRemote, TargetWorkspace: target.Key,
 	}
 	rec, e = handoff.Publish(r.Context(), g.handoffs, rec, capture.Snapshot)
 	if e != nil {
@@ -248,10 +273,11 @@ func (g *Gateway) reviewTasks(ctx context.Context, group string) ([]handoff.Task
 	if e != nil {
 		return nil, e
 	}
-	groupsByKey := map[string]store.WorkspaceGroup{}
+	type memberKey struct{ machine, key string }
+	groupsByKey := map[memberKey]store.WorkspaceGroup{}
 	for _, gr := range groups {
 		for _, m := range gr.Members {
-			groupsByKey[m.Key] = gr
+			groupsByKey[memberKey{m.Machine, m.Key}] = gr
 		}
 	}
 	byMachine := map[string]map[string]store.Session{}
@@ -260,7 +286,7 @@ func (g *Gateway) reviewTasks(ctx context.Context, group string) ([]handoff.Task
 		if e != nil {
 			return nil, e
 		}
-		current := groupsByKey[r.TargetWorkspace]
+		current := groupsByKey[memberKey{r.Machine, r.TargetWorkspace}]
 		if current.ID == "" {
 			current.ID = r.Workspace
 		}

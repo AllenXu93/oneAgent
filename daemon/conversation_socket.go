@@ -385,6 +385,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, struct{}{}, fleetService.RenameWorkspace(ctx, p.Old, p.New))
 	})
+	serveFleet("POST /fleet/workspace/create-on", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var req FleetWorkspaceDirectories
+		if !decodeRequest(w, r, &req) {
+			return
+		}
+		req.Create = true
+		writeFleet(w, struct{}{}, fleetService.SaveWorkspaceDirectoriesOn(ctx, req))
+	})
 	serveFleet("POST /fleet/workspace/directories", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p FleetWorkspaceDirectories
 		if !decodeRequest(w, r, &p) {
@@ -467,6 +475,13 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	serveFleet("POST /fleet/workspace-groups", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
 		out, err := fleetService.WorkspaceGroups(ctx)
 		writeFleet(w, out, err)
+	})
+	serveFleet("POST /fleet/workspace-groups/mapping", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var req store.WorkspaceMapping
+		if !decodeRequest(w, r, &req) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.SetWorkspaceMapping(ctx, req))
 	})
 	serveFleet("POST /fleet/workspace-groups/merge", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {

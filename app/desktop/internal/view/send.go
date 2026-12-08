@@ -152,7 +152,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	if working {
 		// A queued message belongs to the queue card from the start. Its id is
 		// local until the source names the turn the queue holds it behind.
-		localID = "local:" + req.RequestID
+		localID = pendingLocalPrefix + req.RequestID
 		a.addPending(pendingSend{
 			Key: key, TurnID: localID, Text: text, Quotes: quotes,
 			Attachments: attachments, Steerable: steerable, SteerReason: reason,
@@ -541,6 +541,8 @@ func normalizeText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+const pendingLocalPrefix = "local:"
+
 // pendingSend is a message queued behind a running turn. The composer keeps it
 // so the user can move it into the turn that is running, as the CLI's /steer
 // does, instead of waiting for the next turn, or take it back to edit or
@@ -561,6 +563,10 @@ type pendingSend struct {
 	Steerable   bool
 	SteerReason string
 	Uneditable  bool
+}
+
+func (p pendingSend) awaitingReceipt() bool {
+	return strings.HasPrefix(p.TurnID, pendingLocalPrefix)
 }
 
 // steerPrompt is the text a queued message carries into the turn, as the
@@ -718,7 +724,7 @@ func (a *App) dropStartedPending(events []engine.Event) {
 // steerPending moves one queued message into the running turn. If the turn
 // finished first the message keeps its own turn, and the receipt says so.
 func (a *App) steerPending(p pendingSend) bool {
-	if p.TurnID == "" || a.steering == p.TurnID {
+	if p.TurnID == "" || p.awaitingReceipt() || a.steering == p.TurnID {
 		return false
 	}
 	// Another queued message is being edited or removed; the queue is one
@@ -788,7 +794,7 @@ func (a *App) steerPending(p pendingSend) bool {
 // again. The queue is the engine's, so taking it back is a real removal; a
 // message that already started reports that instead.
 func (a *App) editPending(p pendingSend) {
-	if p.TurnID == "" || p.Uneditable || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
+	if p.TurnID == "" || p.awaitingReceipt() || p.Uneditable || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
 		return
 	}
 	a.pendingBusy = p.TurnID
@@ -878,7 +884,7 @@ func (a *App) confirmDeletePending(p pendingSend) {
 
 // deletePending removes one queued message without putting it anywhere.
 func (a *App) deletePending(p pendingSend) {
-	if p.TurnID == "" || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
+	if p.TurnID == "" || p.awaitingReceipt() || a.pendingBusy == p.TurnID || a.steering == p.TurnID {
 		return
 	}
 	a.pendingBusy = p.TurnID

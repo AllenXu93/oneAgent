@@ -670,6 +670,22 @@ func TestWorkspaceGroupRoutesSplitReadAndControl(t *testing.T) {
 
 // A machine's registry can only be written by its own daemon, so a directory
 // change is dispatched to that machine instead of written to the store.
+func TestWorkspaceCreationDispatchRequiresControl(t *testing.T) {
+	f := newFixture(t)
+	const body = `{"machine":"gpu-1","name":"project","paths":["/repo/project"],"create_missing":true}`
+	if rec := f.request(t, http.MethodPost, "/v1/workspaces/create", readToken, body); rec.Code != http.StatusForbidden {
+		t.Fatalf("read token: got %d, want 403", rec.Code)
+	}
+	rec := f.request(t, http.MethodPost, "/v1/workspaces/create", controlToken, body)
+	if rec.Code != http.StatusAccepted || len(f.commands) != 1 {
+		t.Fatalf("expected one command, status=202: %d %s", rec.Code, rec.Body)
+	}
+	got := f.commands[0]
+	if got.machine != "gpu-1" || got.command.Kind != "workspace_create" || !got.command.CreateMissing || got.command.RequiredVersion() != 12 {
+		t.Fatalf("unexpected command: %+v", got)
+	}
+}
+
 func TestWorkspaceDirectoriesDispatchToTheOwningMachine(t *testing.T) {
 	f := newFixture(t)
 	const body = `{"machine":"gpu-1","name":"oneAgent","paths":["/repo/oneAgent","/repo/docs"]}`

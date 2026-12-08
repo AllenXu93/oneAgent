@@ -255,10 +255,10 @@ func (a *App) reviewTaskRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, 
 		if *open {
 			arrow, tip = chevronDownMark, "收起会话"
 		}
-		button := ui.Row(c).Size(14, 16).Justify(ui.Center).AlignItems(ui.Center).Tooltip(tip)
+		button := ui.Row(c).Size(14, 16).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Tooltip(tip)
 		button.Children(func() { ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted) })
 		toggle = button.Clicked()
-		title := ui.Text(c, n.Name).FontSize(12.5).FontWeight(550).SingleLine().Grow(1).
+		title := ui.Text(c, n.Name).FontSize(12.5).FontWeight(550).SingleLine().Grow(1).Shrink(1).MinWidth(0).
 			Tooltip("任务总览 · " + n.Name)
 		if selected {
 			title.FontWeight(600)

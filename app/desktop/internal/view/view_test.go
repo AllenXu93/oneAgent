@@ -44,6 +44,7 @@ type fakeSource struct {
 	theme          string
 	groups         []source.WorkspaceGroup
 	workspaces     []source.Workspace
+	mapping        store.WorkspaceMapping
 	mergedIDs      []string
 	mergedName     string
 	renamedFrom    string
@@ -421,6 +422,12 @@ func (f *fakeSource) WorkspaceGroups(context.Context) ([]source.WorkspaceGroup, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]source.WorkspaceGroup(nil), f.groups...), nil
+}
+func (f *fakeSource) SetWorkspaceMapping(_ context.Context, req store.WorkspaceMapping) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mapping = req
+	return nil
 }
 func (f *fakeSource) MergeWorkspaces(_ context.Context, ids []string, name string) (source.WorkspaceGroup, error) {
 	f.mu.Lock()
@@ -2164,7 +2171,7 @@ func TestSettingsRendersEveryTab(t *testing.T) {
 }
 
 // The workspace tab is one list: a local workspace and its server group are a
-// single row, a group only other machines have is marked 远程, and a local
+// single row, a group only other machines have shows its environments, and a local
 // workspace can be folded into another server workspace with the same repo.
 func TestSettingsWorkspaceListMergesIntoAnExistingOne(t *testing.T) {
 	f := newFakeSource(t)

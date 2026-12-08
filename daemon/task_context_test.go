@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/workspace"
@@ -65,7 +64,7 @@ func TestBuildTaskContextListsPeersAndExcludesSelf(t *testing.T) {
 	}
 }
 
-func TestDedupLocalWorkspaceRulesAndOfflineCache(t *testing.T) {
+func TestWorkspaceRulesKeepSharedCopyAndOfflineCache(t *testing.T) {
 	stateDir := t.TempDir()
 	wsDir := t.TempDir()
 	shared := "# Repo Rules\nAlways run go test."
@@ -81,38 +80,21 @@ func TestDedupLocalWorkspaceRulesAndOfflineCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Exact match is deduplicated for codex and agy, but kept for claude.
-	if got := dedupLocalWorkspaceRules(stateDir, ws.ID, "codex", shared); got != "" {
-		t.Fatalf("codex exact duplicate = %q, want empty", got)
-	}
-	if got := dedupLocalWorkspaceRules(stateDir, ws.ID, "agy", shared); got != "" {
-		t.Fatalf("agy exact duplicate = %q, want empty", got)
-	}
-	if got := dedupLocalWorkspaceRules(stateDir, ws.ID, "claude", shared); got != shared {
-		t.Fatalf("claude should keep shared AGENTS.md, got %q", got)
-	}
-
-	// Edited or supplemented gateway rules are preserved intact.
-	withSupplement := shared + "\n\nAGY specific rule."
-	if got := dedupLocalWorkspaceRules(stateDir, ws.ID, "agy", withSupplement); got != withSupplement {
-		t.Fatalf("agy edited rules = %q, want full rules preserved", got)
-	}
-
 	// Offline fallback uses cached rules instead of failing.
 	online := true
-	lookup := workspaceRulesLookup(&stateDir, config.Config{}, func(_ context.Context, _, _ string) (string, error) {
+	lookup := workspaceRulesLookup(&stateDir, func(_ context.Context, _, _ string) (string, error) {
 		if !online {
 			return "", errors.New("connection refused")
 		}
-		return withSupplement, nil
+		return shared, nil
 	})
 	got, err := lookup(context.Background(), ws.ID, "agy")
-	if err != nil || got != withSupplement {
+	if err != nil || got != shared {
 		t.Fatalf("online lookup = %q, %v", got, err)
 	}
 	online = false
 	got, err = lookup(context.Background(), ws.ID, "agy")
-	if err != nil || got != withSupplement {
+	if err != nil || got != shared {
 		t.Fatalf("offline fallback = %q, %v", got, err)
 	}
 }

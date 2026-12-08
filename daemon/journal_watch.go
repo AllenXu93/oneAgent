@@ -132,6 +132,10 @@ func (j *journalWatch) syncLocked() []func() {
 // many readers subscribe to it.
 func (j *journalWatch) subscribeLocked(dir string) func() {
 	wake, cancel := journalwatch.Shared().Subscribe(dir, nil)
+	if wake == nil {
+		cancel()
+		return nil
+	}
 	done := make(chan struct{})
 	ctx, events := j.ctx, j.events
 	go func() {

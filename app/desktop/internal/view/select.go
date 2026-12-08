@@ -40,6 +40,8 @@ type pickSpec struct {
 	multi       bool
 	placeholder string
 	min, max    float32
+	triggerMax  float32
+	compact     bool
 	sections    []pickSection
 	actions     []pickAction
 }
@@ -49,14 +51,26 @@ type pickSpec struct {
 // minimum. A model list can be searched.
 func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick func(string)) {
 	t := c.Theme()
-	chip := ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, 8).Radius(7).
+	inset := float32(8)
+	if spec.compact {
+		inset = 5
+	}
+	chip := ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, inset).Radius(7).
 		Border(1, t.Border).Background(t.Surface).Tooltip(tip)
+	labelMax := float32(180)
+	if spec.triggerMax > 0 {
+		labelMax = spec.triggerMax
+		chip.Shrink(1).MinWidth(28)
+	}
 	if chip.Hovered() {
 		chip.Background(t.SurfaceHover)
 	}
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine().MaxWidth(180)
-		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted)
+		text := ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine().MaxWidth(labelMax)
+		if spec.triggerMax > 0 {
+			text.Shrink(1).MinWidth(0)
+		}
+		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted).Shrink(0)
 	})
 	a.pickOpenOn(c, chip, id, spec, pick)
 }
@@ -273,7 +287,7 @@ func pickSections(spec pickSpec, query string) []pickSection {
 		}
 		var kept []ranked
 		for i, opt := range sec.options {
-			haystack := opt.label
+			haystack := opt.label + " " + opt.note
 			if opt.tip != "" {
 				haystack += " " + opt.tip
 			}

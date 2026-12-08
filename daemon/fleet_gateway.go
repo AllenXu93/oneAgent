@@ -187,6 +187,12 @@ func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend, gen int
 		if f.remoteGeneration() != gen {
 			return nil
 		}
+		if msg.Type == streamproto.TypeWorkspacesChanged {
+			if workspaces, ok := backend.(workspaceBackend); ok {
+				f.refreshWorkspaceGroups(ctx, workspaces, gen)
+			}
+			continue
+		}
 		f.handleGatewayMessage(ctx, msg, gen)
 	}
 }
@@ -574,9 +580,7 @@ func (f *Fleet) followRemote(ctx context.Context, p ConversationFollow, r fleetR
 	}
 }
 
-// refreshWorkspaceGroups reads the server workspaces once per connection. A
-// failed read is not worth reporting: the rows keep their machine workspace
-// names until the next connection.
+// refreshWorkspaceGroups keeps the previous snapshot if the gateway read fails.
 func (f *Fleet) refreshWorkspaceGroups(ctx context.Context, backend workspaceBackend, gen int) {
 	rctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
 	defer cancel()
@@ -595,6 +599,7 @@ func (f *Fleet) refreshWorkspaceGroups(ctx context.Context, backend workspaceBac
 	f.remoteMu.Unlock()
 	f.remoteCfgMu.RUnlock()
 	f.saveRemoteCache(ctx, gen, cacheGroups, "", groups, 1)
-	f.notifyInventoryChange(before, groups)
-	f.remoteFeed.wake()
+	if f.notifyInventoryChange(before, groups) {
+		f.bus.PublishList()
+	}
 }

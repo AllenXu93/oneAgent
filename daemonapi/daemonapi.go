@@ -197,9 +197,10 @@ type FleetWorkspace struct {
 }
 
 type FleetWorkspaceDirectories struct {
-	Name   string   `json:"name"`
-	Paths  []string `json:"paths"`
-	Create bool     `json:"create,omitempty"`
+	Name          string   `json:"name"`
+	Paths         []string `json:"paths"`
+	Create        bool     `json:"create,omitempty"`
+	CreateMissing bool     `json:"create_missing,omitempty"`
 	// Machine names another machine whose workspace should change. Empty means
 	// this machine, which is the local registry the other fields already edit.
 	Machine string `json:"machine,omitempty"`

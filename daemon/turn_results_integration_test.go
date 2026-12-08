@@ -11,25 +11,31 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gateway"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
+	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/internal/storetest"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/store/coordinator"
 	"github.com/AllenXu93/oneAgent/store/httpsink"
 	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/AllenXu93/oneAgent/turnreview"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 func TestLocalTurnResultsOrderedImagesAndPublishedVersion(t *testing.T) {
@@ -280,6 +286,160 @@ func testSyncNativeImageThroughGateway(t *testing.T, db store.Store) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("repeat upload changed transcript: %+v %v", events, err)
 	}
+}
+
+func TestLinkedCodexSessionAfterImageSyncToSQLiteGateway(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	t.Setenv("HOME", t.TempDir())
+	codex, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONEAGENT_BIN_CODEX", codex)
+
+	db, err := coordinator.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	docs, err := handoff.OpenDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const machineName = "mac"
+	g, err := gateway.New(gateway.Options{Store: db, Handoffs: docs, Tokens: map[string]gateway.Token{
+		"control": {Secret: "control", Control: true},
+		"ingest":  {Secret: "ingest", Ingest: true, Machine: machineName},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var imageStatus atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/ingest/turn-images" {
+			response := httptest.NewRecorder()
+			g.ServeHTTP(response, r)
+			imageStatus.Store(int32(response.Code))
+			maps.Copy(w.Header(), response.Header())
+			w.WriteHeader(response.Code)
+			_, _ = w.Write(response.Body.Bytes())
+			return
+		}
+		g.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	sink, err := httpsink.Open(httpsink.Options{URL: server.URL, Token: "ingest", Machine: machineName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+
+	m := newMachine(t, nil, machineName)
+	registry, err := workspace.Open(m.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := registry.CreateWithID("app", t.TempDir(), "test:linked-codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.d.db.SetInfo(ctx, store.MachineInfo{Workspaces: []store.WorkspaceRef{{Key: ws.ID, Name: ws.Name, Path: ws.Path}}}); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	if err = png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(ws.Path, "source.png"), data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ref := store.Ref{Machine: machineName, Engine: "codex", NativeID: "source-image-thread"}
+	const sourceText = "original request\n\n![source](source.png)"
+	now := time.Now().UTC()
+	if err = m.d.db.Commit(ctx, local.Key{Engine: ref.Engine, NativeID: ref.NativeID}, local.Step{
+		Path: "source.jsonl", Offset: 1, Complete: true, Updated: now,
+		Meta: engine.SessionMeta{CWD: ws.Path}, Workspace: ws.Name, WorkspaceID: ws.ID,
+		Events: []store.Event{{Offset: 1, Event: engine.Event{Type: engine.TypeUser, Time: now, Text: sourceText}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	uploadErr := m.d.push(ctx, sink)
+	if status := imageStatus.Load(); status != http.StatusNotImplemented {
+		t.Fatalf("image upload status=%d, want 501; upload=%v", status, uploadErr)
+	}
+	if uploadErr != nil {
+		t.Fatalf("image endpoint returned 501 and blocked session upload: %v", uploadErr)
+	}
+	events, _, err := db.ReadEvents(ctx, ref, 0, 0)
+	if err != nil || len(events) != 1 || events[0].Text != sourceText {
+		t.Fatalf("source transcript did not sync: %+v, %v", events, err)
+	}
+
+	m.d.sink = sink
+	pollCtx, stopPoll := context.WithCancel(ctx)
+	pollDone := make(chan error, 1)
+	go func() {
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for pollCtx.Err() == nil {
+			if err := m.d.commandsOnce(pollCtx); err != nil && pollCtx.Err() == nil {
+				pollDone <- err
+				return
+			}
+			select {
+			case <-pollCtx.Done():
+			case <-tick.C:
+			}
+		}
+		pollDone <- nil
+	}()
+	defer func() {
+		stopPoll()
+		if err := <-pollDone; err != nil {
+			t.Error(err)
+		}
+	}()
+	cfg := m.cfg
+	cfg.Remote.URL, cfg.Remote.Token = server.URL, "control"
+	conversations := newConversations(m.d.sessions, m.d.db)
+	f := newFleet(cfg, "", m.d.sessions, m.d.db, conversations)
+	ready := make(chan struct{})
+	close(ready)
+	stop, err := m.d.serveConversations(ctx, conversations, f, ready, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	client, err := ConnectConversations(ctx, Options{StateDir: m.state, Config: cfg}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	list, err := client.List(ctx)
+	if err != nil || len(list.Rows) != 1 || list.Rows[0].NativeID != ref.NativeID {
+		t.Fatalf("desktop source list: %+v, %v", list.Rows, err)
+	}
+	action := ReviewAction{Action: "scan", Key: list.Rows[0].Key, Request: handoff.Request{UseWorkspace: true}}
+	scan, err := client.Review(ctx, action)
+	if err != nil || scan.Scope == nil || len(scan.Scope.Targets) != 1 || scan.Scope.Targets[0].Key != ws.ID {
+		t.Fatalf("desktop workspace scan: %+v, %v", scan.Scope, err)
+	}
+	action.Action = "publish"
+	action.Request.Machine, action.Request.Engine = machineName, "codex"
+	action.Request.Instruction = "follow-up Codex request"
+	published, err := client.Review(ctx, action)
+	if err != nil || published.Record == nil {
+		t.Fatalf("publish linked Codex session: %+v, %v", published.Record, err)
+	}
+	if _, err = client.Review(ctx, ReviewAction{Action: "start", ID: published.Record.ID}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, ctx, "linked Codex turn completes in the source workspace", func() bool {
+		children, err := m.d.sessions.List(ctx, session.ListOptions{Labels: map[string]string{"oneagent.handoff": published.Record.ID}})
+		return err == nil && len(children) == 1 && children[0].Engine == "codex" && children[0].CWD == ws.Path &&
+			children[0].Status == session.StatusCompleted
+	})
 }
 
 func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {

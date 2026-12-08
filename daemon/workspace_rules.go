@@ -10,12 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"unicode/utf8"
 
-	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/workspace"
@@ -138,38 +136,8 @@ func (c *workspaceRulesCache) put(stateDir, key, val string) {
 	}
 }
 
-// engineLoadsNativeAgents reports whether the CLI already reads the repository's
-// root AGENTS.md on its own, so injecting an identical shared copy would duplicate it.
-func engineLoadsNativeAgents(engineName string) bool {
-	return engineName == "codex" || engineName == "agy"
-}
-
-// dedupLocalWorkspaceRules drops the injected rules when they are byte-equivalent
-// (ignoring outer whitespace) to the workspace's local AGENTS.md and the target
-// CLI natively loads AGENTS.md. Edited or supplemented gateway rules are kept
-// intact so user overrides are never truncated.
-func dedupLocalWorkspaceRules(stateDir, workspaceID, engineName, rules string) string {
-	trimmed := strings.TrimSpace(rules)
-	if trimmed == "" || stateDir == "" || workspaceID == "" || !engineLoadsNativeAgents(engineName) {
-		return rules
-	}
-	localAgents, err := readWorkspaceAgents(stateDir, workspaceID)
-	if err != nil {
-		return rules
-	}
-	localTrimmed := strings.TrimSpace(localAgents)
-	if localTrimmed == "" {
-		return rules
-	}
-	if trimmed == localTrimmed {
-		return ""
-	}
-	return rules
-}
-
-// workspaceRulesLookup wraps a gateway lookup with local caching (for offline
-// fallback) and same-machine AGENTS.md deduplication.
-func workspaceRulesLookup(stateRoot *string, _ config.Config, upstream func(context.Context, string, string) (string, error)) func(context.Context, string, string) (string, error) {
+// workspaceRulesLookup caches gateway rules for offline use.
+func workspaceRulesLookup(stateRoot *string, upstream func(context.Context, string, string) (string, error)) func(context.Context, string, string) (string, error) {
 	if upstream == nil {
 		return nil
 	}
@@ -183,10 +151,10 @@ func workspaceRulesLookup(stateRoot *string, _ config.Config, upstream func(cont
 		rules, err := upstream(ctx, workspaceID, engineName)
 		if err == nil {
 			cache.put(root, key, rules)
-			return dedupLocalWorkspaceRules(root, workspaceID, engineName, rules), nil
+			return rules, nil
 		}
 		if cached, ok := cache.get(root, key); ok {
-			return dedupLocalWorkspaceRules(root, workspaceID, engineName, cached), nil
+			return cached, nil
 		}
 		return "", err
 	}

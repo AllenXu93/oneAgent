@@ -30,8 +30,11 @@ func (s *Sink) GetImageUpload(ctx context.Context, machine, owner, id string) (t
 func (s *Sink) resultPost(ctx context.Context, path string, in, out any) error {
 	err := s.post(ctx, path, in, out)
 	var failure *requestError
-	if errors.As(err, &failure) && (failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed) {
-		return store.ErrTurnResultsUnavailable
+	if errors.As(err, &failure) {
+		switch failure.Status {
+		case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+			return store.ErrTurnResultsUnavailable
+		}
 	}
 	return err
 }

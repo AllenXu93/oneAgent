@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/clis"
@@ -166,6 +167,8 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 				result = quotaFromReport(reports[0])
 			}
 		}
+	case "workspace_create":
+		result, err = d.createRemoteWorkspace(command)
 	case "workspace_dirs":
 		// Another machine's settings page edits this machine's registry. Only
 		// this daemon may write it, so the change travels as a command and is
@@ -217,4 +220,25 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		return "", err.Error()
 	}
 	return out.String(), ""
+}
+
+func (d *daemon) createRemoteWorkspace(command store.Command) (struct{}, error) {
+	for _, path := range command.Paths {
+		if !filepath.IsAbs(path) {
+			return struct{}{}, fmt.Errorf("workspace directory must be absolute: %q", path)
+		}
+	}
+	registry, err := workspace.Open(d.sessions.Root())
+	if err != nil {
+		return struct{}{}, err
+	}
+	if command.CreateMissing {
+		_, err = registry.CreateDirectoriesAndParents(command.Name, command.Paths)
+	} else {
+		_, err = registry.CreateDirectories(command.Name, command.Paths)
+	}
+	if err == nil && d.workspaceChanged != nil {
+		d.workspaceChanged()
+	}
+	return struct{}{}, err
 }

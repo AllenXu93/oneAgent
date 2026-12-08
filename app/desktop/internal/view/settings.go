@@ -18,18 +18,23 @@ type settingsState struct {
 	reloadPending bool
 	err           string
 
-	workspaces   []source.Workspace
-	wsCreateOpen bool
-	wsName       string
-	wsPaths      []string
-	wsEditOpen   bool
-	wsEdit       string
-	wsEditName   string
-	wsEditPaths  []string
-	wsEditGroup  string
-	wsEditMulti  bool
-	wsErr        string
-	wsSaving     bool
+	workspaces      []source.Workspace
+	wsCreateOpen    bool
+	wsCreateMachine string
+	wsCreateMissing bool
+	wsName          string
+	wsPaths         []string
+	wsEditOpen      bool
+	wsEdit          string
+	wsEditName      string
+	wsEditPaths     []string
+	wsEditGroup     string
+	wsEditMulti     bool
+	wsMappingOpen   bool
+	wsMappingGroup  string
+	returnHandoff   *linkedCreateForm
+	wsErr           string
+	wsSaving        bool
 	// wsRemote holds the directory edits of the other machines in the edit
 	// dialog, keyed by machine and workspace key.
 	wsRemote map[string]*wsRemoteDirs
@@ -103,7 +108,7 @@ var settingsSections = []struct {
 }{
 	{gearMark, "通用", "系统通知与窗口行为"},
 	{workspaceMark, "工作空间", "把一组目录当成同一个工作区"},
-	{globeMark, "远程", "网关地址与远程模式"},
+	{globeMark, "运行环境", "本机、远程机器与网关连接"},
 	{terminalMark, "Agent", "Agent、模型与订阅额度"},
 	{terminalMark, "Skill", "按技能汇总机器与 Agent"},
 	{usageMark, "消耗统计", "花费、token 与分布"},
@@ -238,6 +243,9 @@ func (a *App) loadWorkspaceGroups() {
 			} else {
 				s.serverErr = ""
 				s.groups = groups
+				if form := s.returnHandoff; form != nil && s.wsMappingGroup == "" {
+					a.showHandoffMapping(form)
+				}
 			}
 			if a.win != nil {
 				a.win.Invalidate()
@@ -359,6 +367,7 @@ func (a *App) saveRemoteSettings() {
 func (a *App) settingsSidebar(c *ui.Context) {
 	t := c.Theme()
 	colors := a.colors(c)
+	s := a.settings
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
 			dragBand(c)
@@ -384,6 +393,9 @@ func (a *App) settingsSidebar(c *ui.Context) {
 				})
 				if row.Clicked() {
 					a.settings = nil
+					if form := s.returnHandoff; form != nil && a.reviews.create == form {
+						a.scanLinkedForm(form)
+					}
 				}
 			})
 		})

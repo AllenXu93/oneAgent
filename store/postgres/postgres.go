@@ -132,6 +132,13 @@ CREATE TABLE IF NOT EXISTS workspace_members (
 	updated_at   timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (machine, key)
 );
+CREATE TABLE IF NOT EXISTS workspace_mappings (
+	machine text NOT NULL,
+	key text NOT NULL,
+	workspace_id text NOT NULL REFERENCES workspaces(id),
+	PRIMARY KEY (machine, key),
+	FOREIGN KEY (machine, key) REFERENCES workspace_members(machine, key) ON DELETE CASCADE
+);
 ALTER TABLE workspace_members ADD COLUMN IF NOT EXISTS paths jsonb NOT NULL DEFAULT '[]'::jsonb;
 -- Every machine naming the same key reuses one server workspace; the lookup on
 -- upload is what makes sessions group after a merge.

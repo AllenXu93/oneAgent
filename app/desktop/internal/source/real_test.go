@@ -290,6 +290,9 @@ func (f *fakeDaemon) RemoveWorkspace(context.Context, string) error         { re
 func (f *fakeDaemon) WorkspaceGroups(context.Context) ([]store.WorkspaceGroup, error) {
 	return nil, f.err
 }
+func (f *fakeDaemon) SetWorkspaceMapping(context.Context, store.WorkspaceMapping) error {
+	return f.err
+}
 func (f *fakeDaemon) MergeWorkspaces(context.Context, []string, string) (store.WorkspaceGroup, error) {
 	return store.WorkspaceGroup{}, f.err
 }
