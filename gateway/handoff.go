@@ -229,7 +229,17 @@ func (g *Gateway) startReview(w http.ResponseWriter, r *http.Request) error {
 	if e != nil {
 		return e
 	}
-	payload, e := json.Marshal(handoff.Delivery{Record: rec, Snapshot: handoff.Snapshot{Subdir: rec.Subdir, Base: rec.Base, Tree: rec.Tree, Patch: patch, Paths: rec.Paths}, WorkspaceRules: rules})
+	targetCWD := ""
+	if rec.Machine == rec.Source.Machine {
+		targetCWD = rec.SourceDir
+	}
+	taskCtx := g.taskContextFor(ctx, store.Ref{Machine: rec.Machine, Engine: rec.Engine}, "", targetCWD, &rec)
+	payload, e := json.Marshal(handoff.Delivery{
+		Record:         rec,
+		Snapshot:       handoff.Snapshot{Subdir: rec.Subdir, Base: rec.Base, Tree: rec.Tree, Patch: patch, Paths: rec.Paths},
+		WorkspaceRules: rules,
+		TaskContext:    taskCtx,
+	})
 	if e != nil {
 		return e
 	}
@@ -323,6 +333,49 @@ func (g *Gateway) reviewTasks(ctx context.Context, group string) ([]handoff.Task
 		tasks = append(tasks, task)
 	}
 	return tasks, nil
+}
+
+// taskContextFor builds authoritative task-group context on the gateway,
+// including cross-machine peer metadata and a bounded excerpt of the source
+// session's latest exchange. Pushing it on handoff-start and remote sends avoids
+// ingest-only worker machines failing with 403 when reading back /v1/handoffs.
+func (g *Gateway) taskContextFor(ctx context.Context, self store.Ref, managedID, cwd string, pending *handoff.Record) string {
+	if g.handoffs == nil {
+		return ""
+	}
+	tasks, err := g.reviewTasks(ctx, "")
+	if err != nil {
+		return ""
+	}
+	if pending != nil {
+		const pendingChildID = "__pending_child__"
+		managedID = pendingChildID
+		tasks = append(tasks, handoff.Task{
+			Record: *pending,
+			Child:  &handoff.Child{ID: pendingChildID},
+		})
+	}
+	if len(tasks) == 0 {
+		return ""
+	}
+	sessions, _ := g.store.ListSessions(ctx, "", 0)
+	return handoff.BuildTaskContext(handoff.TaskContextInput{
+		Tasks:     tasks,
+		Sessions:  sessions,
+		Self:      self,
+		ManagedID: managedID,
+		CWD:       cwd,
+		SourceSummary: func(source store.Ref) string {
+			events, _, err := g.store.ReadEvents(ctx, source, 0, 80)
+			if err != nil {
+				return ""
+			}
+			return handoff.SummarizeTranscript(events, 0)
+		},
+		ReadCommand: func(source store.Ref) string {
+			return handoff.SourceReadCommand(source, self.Machine)
+		},
+	})
 }
 
 func (g *Gateway) listReviews(w http.ResponseWriter, r *http.Request) error {

@@ -81,6 +81,7 @@ type daemon struct {
 	db            *local.Store
 	sessions      *session.Manager
 	conversations *Conversations
+	fleet         *Fleet
 	// bus wakes followers and maintenance loops after a write. Nil when this
 	// daemon object only performs one pass (SyncOnce, Local).
 	bus      *Bus
@@ -130,6 +131,8 @@ func Run(ctx context.Context, opts Options) error {
 	d.conversations = service
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
 	fleetService.bus = d.bus
+	fleetService.onReviewChange = d.invalidateTaskContext
+	d.fleet = fleetService
 	// A cross-machine command that edits the registry must reach the server the
 	// same way a change made in this machine's window does.
 	d.workspaceChanged = fleetService.reportMachine

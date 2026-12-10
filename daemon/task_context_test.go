@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/workspace"
@@ -96,5 +97,89 @@ func TestWorkspaceRulesKeepSharedCopyAndOfflineCache(t *testing.T) {
 	got, err = lookup(context.Background(), ws.ID, "agy")
 	if err != nil || got != shared {
 		t.Fatalf("offline fallback = %q, %v", got, err)
+	}
+}
+
+type fakeTaskContextBackend struct {
+	tasks   []handoff.Task
+	fetches int
+}
+
+func (b *fakeTaskContextBackend) List(context.Context, store.SessionQuery) ([]store.Session, int, error) {
+	return nil, 0, nil
+}
+func (b *fakeTaskContextBackend) Read(context.Context, fleet.ReadParams) (store.Transcript, error) {
+	return store.Transcript{}, nil
+}
+func (b *fakeTaskContextBackend) Machine(context.Context, string) (store.MachineInfo, error) {
+	return store.MachineInfo{}, nil
+}
+func (b *fakeTaskContextBackend) Machines(context.Context) ([]store.MachineStatus, error) {
+	return nil, nil
+}
+func (b *fakeTaskContextBackend) Usage(context.Context, store.UsageOptions) ([]store.UsageRow, error) {
+	return nil, nil
+}
+func (b *fakeTaskContextBackend) Dispatch(context.Context, string, store.Command) (string, error) {
+	return "", nil
+}
+func (b *fakeTaskContextBackend) ReviewScope(context.Context, store.Ref) (handoff.ReviewScope, error) {
+	return handoff.ReviewScope{}, nil
+}
+func (b *fakeTaskContextBackend) WorkspaceScope(context.Context, store.Ref) (handoff.ReviewScope, error) {
+	return handoff.ReviewScope{}, nil
+}
+func (b *fakeTaskContextBackend) PublishReview(_ context.Context, ref store.Ref, req handoff.Request) (handoff.Record, error) {
+	rec := handoff.Record{ID: "h-new", Source: ref, Request: req}
+	b.tasks = append(b.tasks, handoff.Task{
+		Record: rec,
+		Child:  &handoff.Child{ID: "m-cloud", NativeID: "cloud-agy-1"},
+	})
+	return rec, nil
+}
+func (b *fakeTaskContextBackend) StartReview(context.Context, string) (handoff.Child, error) {
+	return handoff.Child{ID: "m-cloud", NativeID: "cloud-agy-1"}, nil
+}
+func (b *fakeTaskContextBackend) ReviewFeed(context.Context, string, string) (handoff.Feed, error) {
+	b.fetches++
+	return handoff.Feed{Tasks: append([]handoff.Task(nil), b.tasks...)}, nil
+}
+
+func TestDaemonTaskContextRefreshesAfterFleetReviewPublishAndUsesRemoteMetadata(t *testing.T) {
+	ctx := context.Background()
+	backend := &fakeTaskContextBackend{}
+	f, _ := newTestFleet(t, backend)
+	f.routes["codex:src-1"] = fleetRoute{kind: fleetLocal, machine: "mac", engine: "codex", native: "src-1"}
+	f.remoteRows = []store.Session{
+		{
+			Ref:       store.Ref{Machine: "cloud", Engine: "agy", NativeID: "cloud-agy-1"},
+			ManagedID: "m-cloud", Title: "远端 AGY 核查", Model: "gemini-4", Status: store.StatusInProgress,
+		},
+	}
+	d := &daemon{fleet: f}
+	f.onReviewChange = d.invalidateTaskContext
+
+	// First call caches an empty feed (no linked peers yet).
+	if got := d.taskContextFor(ctx, "mac", "codex", "src-1", "", "/repo"); got != "" {
+		t.Fatalf("expected empty context before publish, got:\n%s", got)
+	}
+	if backend.fetches != 1 {
+		t.Fatalf("fetches = %d, want 1", backend.fetches)
+	}
+
+	// Publishing a linked review through Fleet must immediately invalidate the 5s cache.
+	if _, err := f.Review(ctx, ReviewAction{
+		Action:  "publish",
+		Key:     "codex:src-1",
+		Request: handoff.Request{UseWorkspace: true, Machine: "cloud", Engine: "agy", Instruction: "检查配置"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := d.taskContextFor(ctx, "mac", "codex", "src-1", "", "/repo")
+	if backend.fetches != 2 {
+		t.Fatalf("fetches after publish = %d, want 2 (cache not invalidated)", backend.fetches)
+	}
+	if !strings.Contains(got, "id=cloud:agy:cloud-agy-1") || !strings.Contains(got, `title="远端 AGY 核查"`) {
+		t.Fatalf("expected live remote peer metadata in refreshed task context:\n%s", got)
 	}
 }

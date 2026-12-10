@@ -61,6 +61,9 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 	if err := g.checkAttachments(r, &command, req.AttachmentIDs, req.RequestID); err != nil {
 		return err
 	}
+	if command.Kind == "run" && req.Resume != "" && !req.Fork {
+		command.TaskContext = g.taskContextFor(r.Context(), store.Ref{Machine: req.Machine, Engine: req.Engine, NativeID: req.Resume}, "", req.CWD, nil)
+	}
 	result, err := g.dispatchCommand(r, req.Machine, command)
 	if err != nil {
 		return err
@@ -137,6 +140,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 	if err = g.checkAttachments(r, &command, req.AttachmentIDs, req.RequestID); err != nil {
 		return err
 	}
+	command.TaskContext = g.taskContextFor(r.Context(), row.Ref, row.ManagedID, row.CWD, nil)
 	result, err := g.dispatchCommand(r, row.Machine, command)
 	if err != nil {
 		return err

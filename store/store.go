@@ -746,4 +746,7 @@ type Command struct {
 	// such as archive. Archived is the new state for that kind.
 	NativeID string `json:"native_id,omitempty"`
 	Archived bool   `json:"archived,omitempty"`
+	// TaskContext carries authoritative task-group context pushed by the gateway
+	// so worker machines do not need control-token readbacks to inject peers.
+	TaskContext string `json:"task_context,omitempty"`
 }

@@ -49,9 +49,28 @@ func TestClaudeSystemPromptSnapshotByVersion(t *testing.T) {
 	if args := claudeArgs(Request{Bin: unknown, SystemPrompt: "rules"}); slices.Contains(args, "--system-prompt-snapshot") {
 		t.Fatalf("an unknown version got the flag: %q", args)
 	}
-	// No system prompt means no flag at all.
+	// No system prompt, workspace rules, or runtime context means no flag at all.
 	if args := claudeArgs(Request{Bin: unknown}); slices.Contains(args, "--system-prompt-snapshot") {
 		t.Fatalf("an unused flag: %q", args)
+	}
+
+	// Resumed sessions carrying only RuntimeContext or WorkspaceRules must also
+	// disable the first-turn system prompt snapshot on supporting CLIs.
+	fresh := versionScript(t, filepath.Join(dir, "claude-new"), "2.1.257 (Claude Code)")
+	for _, tc := range []struct {
+		name string
+		req  Request
+		want bool
+	}{
+		{"runtime context only", Request{Bin: fresh, Resume: "s1", RuntimeContext: "[oneAgent Task Group]"}, true},
+		{"workspace rules only", Request{Bin: fresh, Resume: "s1", WorkspaceRules: "Always test"}, true},
+		{"none", Request{Bin: fresh, Resume: "s1"}, false},
+	} {
+		args := claudeArgs(tc.req)
+		has := slices.Contains(args, "--system-prompt-snapshot")
+		if has != tc.want {
+			t.Fatalf("%s: --system-prompt-snapshot present=%v, want %v (args=%q)", tc.name, has, tc.want, args)
+		}
 	}
 }
 

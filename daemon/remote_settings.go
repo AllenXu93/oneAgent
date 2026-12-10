@@ -162,6 +162,9 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 	f.transcriptsMu.Lock()
 	f.transcripts = nil
 	f.transcriptsMu.Unlock()
+	if f.onReviewChange != nil {
+		f.onReviewChange()
+	}
 
 	// Watchers of remote transcripts cannot continue across the change.
 	f.gwWatchMu.Lock()

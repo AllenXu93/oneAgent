@@ -254,6 +254,7 @@ type Delivery struct {
 	Record         Record   `json:"record"`
 	Snapshot       Snapshot `json:"snapshot"`
 	WorkspaceRules string   `json:"workspace_rules,omitempty"`
+	TaskContext    string   `json:"task_context,omitempty"`
 }
 
 type CaptureResult struct {

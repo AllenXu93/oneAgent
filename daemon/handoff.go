@@ -401,7 +401,10 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 		if err != nil {
 			return empty, err
 		}
-		initialContext := d.initialLinkedTaskContext(ctx, r, dir)
+		initialContext := v.TaskContext
+		if initialContext == "" {
+			initialContext = d.initialLinkedTaskContext(ctx, r, dir)
+		}
 		child, err = d.sessions.Run(ctx, session.RunParams{
 			Engine: r.Engine, CWD: dir,
 			Settings: session.SessionSettings{Model: r.Model, Effort: r.Effort, Labels: labels, WorkspaceRules: &v.WorkspaceRules},
