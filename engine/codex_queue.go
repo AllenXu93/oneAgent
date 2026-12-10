@@ -101,10 +101,7 @@ func StartCodexQueue(ctx context.Context, req Request, sink Sink, messageID stri
 		var response struct {
 			Submission codexQueuedSubmission `json:"queuedSubmission"`
 		}
-		queuedPrompt := req.Prompt
-		if extra := strings.TrimSpace(req.RuntimeContext); extra != "" {
-			queuedPrompt = "<oneagent-task-context>\n" + extra + "\n</oneagent-task-context>\n\n" + queuedPrompt
-		}
+		queuedPrompt := WrapTaskContext(req.Prompt, req.RuntimeContext)
 		err := queue.call(launchCtx, "thread/queue/add", map[string]any{
 			"input": codexInput(queuedPrompt, req.Images), "clientUserMessageId": queue.clientID,
 		}, &response)

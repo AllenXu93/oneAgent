@@ -26,6 +26,27 @@ func TestSummarizeTranscriptStripsTaskContextAndExtractsLatestExchange(t *testin
 	}
 }
 
+func TestSummarizeTranscriptDoesNotPairAnUnansweredPromptWithAnOlderReply(t *testing.T) {
+	events := []engine.Event{
+		{Type: engine.TypeUser, Text: "older question"},
+		{Type: engine.TypeAssistant, Text: "older answer"},
+		{Type: engine.TypeUser, Text: "latest question"},
+	}
+	if got, want := SummarizeTranscript(events, 400), "最新提问: latest question"; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+}
+
+func TestSummarizeTranscriptOmitsTextWithNoRuneBudget(t *testing.T) {
+	events := []engine.Event{
+		{Type: engine.TypeUser, Text: "a long question"},
+		{Type: engine.TypeAssistant, Text: "好呀"},
+	}
+	if got, want := SummarizeTranscript(events, 2), "最新回复: 好呀"; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+}
+
 func TestBuildTaskContextEmbedsSourceSummaryAndPeers(t *testing.T) {
 	root := store.Ref{Machine: "mac", Engine: "codex", NativeID: "root-1"}
 	child := store.Ref{Machine: "cloud", Engine: "agy", NativeID: "child-1"}

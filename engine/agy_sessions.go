@@ -556,9 +556,8 @@ func (agySessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.Time
 // Agy saves the branch's historical images next to fresh attachments in the
 // native user row. The history header identifies those already in the branch.
 func agyHistoryImageCount(body string) int {
-	const open = "<oneagent-task-context>"
-	for rest := strings.TrimSpace(body); strings.HasPrefix(rest, open); {
-		block, next, ok := strings.Cut(rest[len(open):], "</oneagent-task-context>")
+	for rest := strings.TrimSpace(body); strings.HasPrefix(rest, taskContextOpen); {
+		block, next, ok := strings.Cut(rest[len(taskContextOpen):], taskContextClose)
 		if !ok {
 			break
 		}

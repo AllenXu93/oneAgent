@@ -81,8 +81,8 @@ func agyArgs(req Request) []string {
 	// In print mode, --add-dir AGENTS.md may not refresh on --conversation
 	// resume. Carry per-turn RuntimeContext in the same envelope ACP uses and
 	// agyUserText strips from the transcript.
-	if !req.NoTools && strings.TrimSpace(req.RuntimeContext) != "" {
-		prompt = "<oneagent-task-context>\n" + strings.TrimSpace(req.RuntimeContext) + "\n</oneagent-task-context>\n\n" + prompt
+	if !req.NoTools {
+		prompt = WrapTaskContext(prompt, req.RuntimeContext)
 	}
 	// agy takes the prompt as an argument. A leading space keeps a prompt that
 	// starts with a dash from being read as an option.

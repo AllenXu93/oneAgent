@@ -12,6 +12,9 @@ import (
 
 const defaultSourceSummaryRunes = 1600
 
+// PendingChildID identifies the child while building context before it starts.
+const PendingChildID = "__pending_child__"
+
 // TaskContextInput holds everything needed to build the dynamic task-group
 // context block for a session turn, shared by both gateway push and local
 // daemon fallback.
@@ -229,16 +232,6 @@ func SummarizeTranscript(events []engine.Event, maxRunes int) string {
 			}
 		}
 	}
-	if lastAssistant == "" {
-		for i := len(events) - 1; i >= 0; i-- {
-			if engine.NormalizeType(events[i].Type) == engine.TypeAssistant {
-				if text := strings.TrimSpace(events[i].Text); text != "" {
-					lastAssistant = text
-					break
-				}
-			}
-		}
-	}
 	if lastUser == "" && lastAssistant == "" {
 		return ""
 	}
@@ -250,11 +243,11 @@ func SummarizeTranscript(events []engine.Event, maxRunes int) string {
 		userBudget = maxRunes
 	}
 	var lines []string
-	if lastUser != "" {
-		lines = append(lines, "最新提问: "+clipRunes(lastUser, userBudget))
+	if excerpt := clipRunes(lastUser, userBudget); excerpt != "" {
+		lines = append(lines, "最新提问: "+excerpt)
 	}
-	if lastAssistant != "" {
-		lines = append(lines, "最新回复: "+clipRunes(lastAssistant, replyBudget))
+	if excerpt := clipRunes(lastAssistant, replyBudget); excerpt != "" {
+		lines = append(lines, "最新回复: "+excerpt)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -286,8 +279,11 @@ func SourceReadCommand(source store.Ref, targetMachine string) string {
 }
 
 func clipRunes(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
 	s = strings.TrimSpace(s)
-	if limit <= 0 || utf8.RuneCountInString(s) <= limit {
+	if utf8.RuneCountInString(s) <= limit {
 		return s
 	}
 	runes := []rune(s)

@@ -20,13 +20,16 @@ import (
 const taskContextCacheTTL = 5 * time.Second
 
 type taskFeedCache struct {
-	mu      sync.Mutex
-	tasks   []handoff.Task
-	fetched time.Time
+	mu         sync.Mutex
+	tasks      []handoff.Task
+	fetched    time.Time
+	generation uint64
 }
 
 func (d *daemon) invalidateTaskContext() {
 	d.taskFeed.mu.Lock()
+	d.taskFeed.generation++
+	d.taskFeed.tasks = nil
 	d.taskFeed.fetched = time.Time{}
 	d.taskFeed.mu.Unlock()
 }
@@ -130,6 +133,7 @@ func (d *daemon) cachedReviewTasks(ctx context.Context) []handoff.Task {
 		d.taskFeed.mu.Unlock()
 		return out
 	}
+	generation := d.taskFeed.generation
 	d.taskFeed.mu.Unlock()
 
 	client := d.reviewReader()
@@ -139,34 +143,17 @@ func (d *daemon) cachedReviewTasks(ctx context.Context) []handoff.Task {
 	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	feed, err := client.ReviewFeed(qctx, "", "")
-	if err != nil {
-		if d.log != nil {
-			fmt.Fprintln(d.log, "task context review feed:", err)
-		}
-		d.taskFeed.mu.Lock()
-		out := slices.Clone(d.taskFeed.tasks)
-		d.taskFeed.mu.Unlock()
-		return out
+	if err != nil && d.log != nil {
+		fmt.Fprintln(d.log, "task context review feed:", err)
 	}
 	d.taskFeed.mu.Lock()
+	defer d.taskFeed.mu.Unlock()
+	if generation != d.taskFeed.generation || err != nil {
+		return slices.Clone(d.taskFeed.tasks)
+	}
 	d.taskFeed.tasks = feed.Tasks
 	d.taskFeed.fetched = time.Now()
-	d.taskFeed.mu.Unlock()
 	return feed.Tasks
-}
-
-// buildTaskContext keeps unit tests and callers on a single shared formatter.
-func buildTaskContext(tasks []handoff.Task, sessions []store.Session, machine, engineName, nativeID, managedID, cwd string) string {
-	return handoff.BuildTaskContext(handoff.TaskContextInput{
-		Tasks:     tasks,
-		Sessions:  sessions,
-		Self:      store.Ref{Machine: machine, Engine: engineName, NativeID: nativeID},
-		ManagedID: managedID,
-		CWD:       cwd,
-		ReadCommand: func(source store.Ref) string {
-			return handoff.SourceReadCommand(source, machine)
-		},
-	})
 }
 
 // initialLinkedTaskContext is the fallback when talking to an older gateway
@@ -174,7 +161,7 @@ func buildTaskContext(tasks []handoff.Task, sessions []store.Session, machine, e
 func (d *daemon) initialLinkedTaskContext(ctx context.Context, r handoff.Record, cwd string) string {
 	tasks := append(slices.Clone(d.cachedReviewTasks(ctx)), handoff.Task{
 		Record: r,
-		Child:  &handoff.Child{ID: "__pending_child__"},
+		Child:  &handoff.Child{ID: handoff.PendingChildID},
 	})
-	return d.buildLocalTaskContext(ctx, tasks, r.Machine, r.Engine, "", "__pending_child__", cwd)
+	return d.buildLocalTaskContext(ctx, tasks, r.Machine, r.Engine, "", handoff.PendingChildID, cwd)
 }

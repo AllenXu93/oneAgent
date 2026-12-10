@@ -348,11 +348,10 @@ func (g *Gateway) taskContextFor(ctx context.Context, self store.Ref, managedID,
 		return ""
 	}
 	if pending != nil {
-		const pendingChildID = "__pending_child__"
-		managedID = pendingChildID
+		managedID = handoff.PendingChildID
 		tasks = append(tasks, handoff.Task{
 			Record: *pending,
-			Child:  &handoff.Child{ID: pendingChildID},
+			Child:  &handoff.Child{ID: handoff.PendingChildID},
 		})
 	}
 	if len(tasks) == 0 {

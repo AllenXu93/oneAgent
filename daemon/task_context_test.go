@@ -4,7 +4,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +18,19 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/workspace"
 )
+
+func buildTaskContext(tasks []handoff.Task, sessions []store.Session, machine, engineName, nativeID, managedID, cwd string) string {
+	return handoff.BuildTaskContext(handoff.TaskContextInput{
+		Tasks:     tasks,
+		Sessions:  sessions,
+		Self:      store.Ref{Machine: machine, Engine: engineName, NativeID: nativeID},
+		ManagedID: managedID,
+		CWD:       cwd,
+		ReadCommand: func(source store.Ref) string {
+			return handoff.SourceReadCommand(source, machine)
+		},
+	})
+}
 
 func TestBuildTaskContextListsPeersAndExcludesSelf(t *testing.T) {
 	root := store.Ref{Machine: "mac", Engine: "codex", NativeID: "codex-main"}
@@ -103,6 +119,75 @@ func TestWorkspaceRulesKeepSharedCopyAndOfflineCache(t *testing.T) {
 type fakeTaskContextBackend struct {
 	tasks   []handoff.Task
 	fetches int
+}
+
+func TestTaskContextRefreshesAfterSetRemote(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		inFlight bool
+	}{
+		{name: "cached"},
+		{name: "in flight", inFlight: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			started, release := make(chan struct{}, 1), make(chan struct{})
+			gateway := func(id string, block bool) *httptest.Server {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet || r.URL.Path != "/v1/handoffs" {
+						http.NotFound(w, r)
+						return
+					}
+					if block {
+						started <- struct{}{}
+						select {
+						case <-release:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					_ = json.NewEncoder(w).Encode(handoff.Feed{Tasks: []handoff.Task{{Record: handoff.Record{ID: id}}}})
+				}))
+				t.Cleanup(server.Close)
+				return server
+			}
+			old, next := gateway("old", scenario.inFlight), gateway("new", false)
+			f, _ := newTestFleet(t, nil)
+			f.cfgPath = filepath.Join(t.TempDir(), "config.toml")
+			d := &daemon{fleet: f}
+			f.onReviewChange = d.invalidateTaskContext
+			setRemote := func(url string) {
+				t.Helper()
+				if _, err := f.SetRemote(RemoteSettingsChange{Enabled: true, URL: url, Token: "test"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(tasks []handoff.Task, id string) {
+				t.Helper()
+				if len(tasks) != 1 || tasks[0].Record.ID != id {
+					t.Fatalf("tasks = %+v, want only %q", tasks, id)
+				}
+			}
+			setRemote(old.URL)
+			if scenario.inFlight {
+				done := make(chan []handoff.Task, 1)
+				go func() { done <- d.cachedReviewTasks(t.Context()) }()
+				select {
+				case <-started:
+				case tasks := <-done:
+					t.Fatalf("old gateway fetch finished early: %+v", tasks)
+				}
+				setRemote(next.URL)
+				close(release)
+				if tasks := <-done; len(tasks) != 0 {
+					t.Errorf("in-flight response from old gateway was returned: %+v", tasks)
+				}
+			} else {
+				check(d.cachedReviewTasks(t.Context()), "old")
+				setRemote(next.URL)
+			}
+			check(d.cachedReviewTasks(t.Context()), "new")
+		})
+	}
 }
 
 func (b *fakeTaskContextBackend) List(context.Context, store.SessionQuery) ([]store.Session, int, error) {
