@@ -457,6 +457,27 @@ type Capabilities struct {
 	// number is tried first. Zero means the driver does not rank itself and sorts
 	// after every ranked driver. See Preferred.
 	Priority int `json:"priority,omitempty"`
+	// NativeFileOrder says the driver's native transcript byte offsets are
+	// strictly authoritative over event timestamps (for example when step-start
+	// CreatedAt values skew across parallel tools or live flush times).
+	NativeFileOrder bool `json:"native_file_order,omitempty"`
+	// NativeToolCallIDMissing says the driver's native transcript omits call IDs
+	// on tool_use and tool_result entries, so reconciliation correlates tools by
+	// normalized tool signature and output instead of CallID.
+	NativeToolCallIDMissing bool `json:"native_tool_call_id_missing,omitempty"`
+}
+
+// CapabilitiesOf returns the registered driver's declared capabilities, or the
+// zero value when the engine name is empty or unknown.
+func CapabilitiesOf(id string) Capabilities {
+	if id == "" {
+		return Capabilities{}
+	}
+	driver, err := Lookup(id)
+	if err != nil {
+		return Capabilities{}
+	}
+	return driver.Capabilities()
 }
 
 // FirstReplySecondsFor returns how long this CLI usually takes to answer a short

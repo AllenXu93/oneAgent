@@ -31,8 +31,10 @@ func (agyDriver) Capabilities() Capabilities {
 		ModelSwitch: true,
 		Deltas:      true,
 		// agy starts slower than the other CLIs; Senate used 45s for its routing check.
-		FirstReplySeconds: 45,
-		Priority:          3,
+		FirstReplySeconds:       45,
+		Priority:                3,
+		NativeFileOrder:         true,
+		NativeToolCallIDMissing: true,
 	}
 }
 
@@ -76,6 +78,12 @@ func (agyDriver) AttachArgs(_ context.Context, _, id string) ([]string, error) {
 
 func agyArgs(req Request) []string {
 	prompt := req.Prompt
+	// In print mode, --add-dir AGENTS.md may not refresh on --conversation
+	// resume. Carry per-turn RuntimeContext in the same envelope ACP uses and
+	// agyUserText strips from the transcript.
+	if !req.NoTools && strings.TrimSpace(req.RuntimeContext) != "" {
+		prompt = "<oneagent-task-context>\n" + strings.TrimSpace(req.RuntimeContext) + "\n</oneagent-task-context>\n\n" + prompt
+	}
 	// agy takes the prompt as an argument. A leading space keeps a prompt that
 	// starts with a dash from being read as an option.
 	if strings.HasPrefix(prompt, "-") {
@@ -163,7 +171,7 @@ func agyWorkspaceArgs(req Request, args []string) ([]string, error) {
 			args = append(args, "--add-dir", dir)
 		}
 	}
-	rules := joinInstructions(req.WorkspaceRules, req.RuntimeContext)
+	rules := strings.TrimSpace(req.WorkspaceRules)
 	if rules == "" {
 		return args, nil
 	}

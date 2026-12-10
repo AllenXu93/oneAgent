@@ -101,3 +101,24 @@ func TestNewerCodexActivitySupersedesManagedInterruption(t *testing.T) {
 		t.Fatalf("fresh Codex activity was hidden by an old interruption: %+v", row)
 	}
 }
+
+func TestIndexTranscriptRecordsPreservesAgyFileOrder(t *testing.T) {
+	base := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	ref := Ref{Machine: "mac", Engine: "agy", NativeID: "conv-1"}
+	records := []TranscriptRecord{
+		{Cursor: 1, Offset: 10, Index: 0, Event: Event{}.Event},
+		{Cursor: 2, Offset: 20, Index: 0, Event: Event{}.Event},
+		{Cursor: 3, Offset: 30, Index: 0, Event: Event{}.Event},
+	}
+	records[0].Event = engine.Event{Time: base, Type: engine.TypeUser, Text: "run"}
+	// Step 2 (tool call) has a later CreatedAt than step 3 (tool result from a parallel/background step).
+	records[1].Event = engine.Event{Time: base.Add(5 * time.Second), Type: engine.TypeToolUse, Tool: "run_command"}
+	records[2].Event = engine.Event{Time: base.Add(2 * time.Second), Type: engine.TypeToolResult, Output: "ok"}
+	IndexTranscriptRecords(ref, records)
+	if records[0].Event.Type != engine.TypeUser || records[1].Event.Type != engine.TypeToolUse || records[2].Event.Type != engine.TypeToolResult {
+		t.Fatalf("AGY native file order was scrambled by timestamp: %+v", records)
+	}
+	if records[1].Event.Position != 2 || records[2].Event.Position != 3 {
+		t.Fatalf("unexpected AGY positions: %d, %d", records[1].Event.Position, records[2].Event.Position)
+	}
+}

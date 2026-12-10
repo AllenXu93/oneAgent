@@ -53,9 +53,13 @@ func (s *Store) rebuildTranscriptIndex(ctx context.Context, ref store.Ref) error
 		return err
 	}
 
+	orderClause := "ORDER BY ts NULLS FIRST,file_offset,idx"
+	if engine.CapabilitiesOf(ref.Engine).NativeFileOrder {
+		orderClause = "ORDER BY file_offset,idx,ts NULLS FIRST"
+	}
 	rows, err := tx.Query(ctx, `SELECT id,file_offset,idx,type,turn_id,ts,
 		CASE WHEN type='user' AND (body ~ '[^[:space:]]' OR parts NOT IN ('null','[]')) THEN 'user' ELSE '' END
-		FROM events WHERE machine=$1 AND engine=$2 AND native_id=$3 ORDER BY ts NULLS FIRST,file_offset,idx`,
+		FROM events WHERE machine=$1 AND engine=$2 AND native_id=$3 `+orderClause,
 		ref.Machine, ref.Engine, ref.NativeID)
 	if err != nil {
 		return err

@@ -375,3 +375,34 @@ func TestSyncTranscriptOrderAcrossPagesAndLateWrites(t *testing.T) {
 		}
 	})
 }
+
+func TestSyncTranscriptOrderPreservesFileOrderForAgy(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db store.Store, _ string) {
+		ctx := t.Context()
+		ref := store.Ref{Machine: "mac", Engine: "agy", NativeID: "agy-file-order"}
+		base := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+		row := store.Session{Ref: ref, Updated: base.Add(time.Minute)}
+		// Offset 20 (tool_use) carries a later timestamp than offset 30 (tool_result).
+		// AGY declares NativeFileOrder, so both SQLite and Postgres must keep byte-offset order.
+		if err := db.WriteBatch(ctx, row, []store.Event{
+			{Offset: 10, Event: engine.Event{Time: base, Type: engine.TypeUser, Text: "run check"}},
+			{Offset: 20, Event: engine.Event{Time: base.Add(10 * time.Second), Type: engine.TypeToolUse, Tool: "run_command"}},
+			{Offset: 30, Event: engine.Event{Time: base.Add(3 * time.Second), Type: engine.TypeToolResult, Output: "ok"}},
+			{Offset: 40, Event: engine.Event{Time: base.Add(12 * time.Second), Type: engine.TypeAssistant, Text: "done"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reader := db.(store.EventWindowReader)
+		page, err := reader.ReadEventWindow(ctx, ref, 0, 10)
+		if err != nil || len(page.Events) != 4 {
+			t.Fatalf("ReadEventWindow = %+v, %v", page, err)
+		}
+		want := []string{engine.TypeUser, engine.TypeToolUse, engine.TypeToolResult, engine.TypeAssistant}
+		for i, kind := range want {
+			if page.Events[i].Type != kind || page.Events[i].Position != i+1 {
+				t.Fatalf("event[%d] = type:%s pos:%d, want type:%s pos:%d",
+					i, page.Events[i].Type, page.Events[i].Position, kind, i+1)
+			}
+		}
+	})
+}

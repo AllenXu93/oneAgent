@@ -18,26 +18,32 @@ type nativeEvidence struct {
 	sameAgyImages func(worker, native string) bool
 }
 
-// reconcileConversation links user messages by their shared client ID when
-// available. Older transcripts still use ordered matching inside a turn's time
-// window.
+// promptClockSkew tolerates small timestamp differences between a worker
+// logging an outgoing prompt and a file-ordered CLI stamping CreatedAt.
+const promptClockSkew = 2 * time.Second
+
+type mergedBlock struct {
+	start  time.Time
+	events []local.ConversationEvent
+}
+
+// reconcileConversation anchors matched worker turns onto their native slots in
+// file order instead of resorting every event globally by timestamp. Native
+// turns stay contiguous, steered native prompts extend the matched turn instead
+// of duplicating its tail, and unmatched worker turns slot cleanly between turns.
 func reconcileConversation(native, worker []observedEvent, latest session.Session, evidence *nativeEvidence) []local.ConversationEvent {
-	out := make([]local.ConversationEvent, 0, len(native)+len(worker))
+	caps := engine.CapabilitiesOf(latest.Engine)
 	used := make([]bool, len(native))
-	// covered marks the native rows of a turn the worker owns, by event kind.
+	// covered marks native rows of a turn the worker owns, by event kind.
 	// The worker saw the same turn with complete text and call ids, so a native
-	// row that did not match one-to-one (a truncated reply, a call the CLI did
-	// not name) is the same event, not another one.
+	// row that did not match one-to-one (a truncated reply, an unnamed tool) is
+	// the same event, not another one.
 	covered := make([]bool, len(native))
-	var start, end, activeFrom time.Time
+	var activeFrom time.Time
 	// A Codex queue worker observes a turn owned by the native writer. It
 	// cannot hide later native turns just because its own submission is pending.
 	observingQueue := latest.Active != nil && latest.Active.CodexQueue != nil
-	var turn string
-	turnEnd := 0
-	seek := 0
-	nativeTurnEnd, nativeSeek := -1, 0
-	queueDeliveryConfirmed := false
+
 	byIdentity := make(map[string][]int)
 	byClientID := make(map[string][]int)
 	for i, item := range native {
@@ -48,151 +54,311 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 			byIdentity[id] = append(byIdentity[id], i)
 		}
 	}
-	for i, item := range worker {
-		e := item.event
-		if e.Type == engine.TypeUser && e.ClientMessageID != "" {
-			e.MessageID = store.MessageIdentity("client/" + e.ClientMessageID)
-		}
-		if i == 0 || e.TurnID != turn || (e.TurnID == "" && e.Type == engine.TypeUser) {
-			turn, start, end = e.TurnID, e.Time, e.Time
-			nativeTurnEnd = -1
-			queueDeliveryConfirmed = false
-			turnEnd = i + 1
-			for j := i + 1; j < len(worker); j++ {
-				next := worker[j].event
-				if next.TurnID != turn || (turn == "" && next.Type == engine.TypeUser) {
-					break
-				}
-				end = next.Time
-				turnEnd = j + 1
-			}
-			if !observingQueue && turn != "" && latest.TurnID == turn && (latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
-				activeFrom = start
-			}
-		}
-		if queueDeliveryConfirmed && e.Type == engine.TypeError && e.Text == engine.CodexQueueUnconfirmed {
-			continue
-		}
-		sources := []string{item.source}
-		var link *store.CompletionLink
-		id := eventMatch(e, latest.Engine)
-		limit := end
-		if turn != "" && latest.TurnID == turn && latest.Updated.After(end) {
-			limit = latest.Updated
-		}
-		// A steer inside a managed turn is not a boundary in the native file;
-		// only a new turn resets the window, which the block above already does.
-		if !e.Imported && !start.IsZero() {
-			candidates := byIdentity[id]
-			matchedQueueID := false
-			if e.Type == engine.TypeUser {
-				clientID := e.ClientMessageID
-				queued := latest.Engine == "codex" && isCodexQueuedPrompt(worker[i:turnEnd])
-				if clientID == "" && queued {
-					clientID = engine.CodexClientMessageID(e.TurnID)
-				}
-				exact := byClientID[clientID]
-				switch {
-				case len(exact) == 1:
-					candidates, matchedQueueID = exact, true
-				case len(exact) > 1 || e.ClientMessageID != "" && queued:
-					candidates = nil
-				default:
-					var legacyID string
-					if queued {
-						legacyID = clientID
-					}
-					candidates, matchedQueueID = nativePromptCandidates(native, candidates, worker[i:turnEnd], start, limit, seek, latest.Engine, legacyID, evidence)
-				}
-			} else if nativeTurnEnd < 0 {
-				// A matching answer cannot attribute an entire CLI turn by itself.
-				candidates = nil
-			}
-			for _, j := range candidates {
-				at := native[j].event.Time
-				if used[j] {
-					continue
-				}
-				if !matchedQueueID {
-					if nativeTurnEnd >= 0 {
-						if j >= nativeTurnEnd {
-							break
-						}
-						if j < nativeSeek {
-							continue
-						}
-					} else if j < seek || at.Before(start) || at.After(limit) {
-						continue
-					}
-				}
-				sources = append(sources, native[j].source)
-				if !matchedQueueID || e.ClientMessageID == "" {
-					e.MessageID = native[j].event.MessageID
-				}
-				// Older workers did not preserve Codex's native turn boundary.
-				// Enrich the matched reply without changing its managed turn ID.
-				if latest.Engine == "codex" && e.NativeMessageID == "" {
-					e.NativeMessageID = native[j].event.NativeMessageID
-				}
-				// A CLI may stream an assistant line with zeroed usage and write
-				// the real counts to its own transcript. The native copy is the
-				// same API call, so its usage fills the worker's event instead of
-				// disappearing with the duplicate.
-				if e.Usage == nil && native[j].event.Usage != nil {
-					e.Usage = native[j].event.Usage
-					if e.UsageID == "" {
-						e.UsageID = native[j].event.UsageID
-					}
-				}
-				if latest.Engine == "agy" && e.Type == engine.TypeToolResult && hasMessageImages(native[j].event.Output) {
-					e.Output = nativePromptImages(e.Output, native[j].event.Output)
-				}
-				if e.TurnID != "" {
-					link = &store.CompletionLink{Offset: native[j].offset, Index: native[j].index, TurnID: e.TurnID, Turn: e.Turn}
-				}
-				used[j] = true
-				if e.Type == engine.TypeUser {
-					queueDeliveryConfirmed = queueDeliveryConfirmed || matchedQueueID
-					// Once the prompt is matched, the original file may
-					// timestamp its reply after the worker has finished.
-					// The next native prompt is the boundary in that file.
-					nativeTurnEnd = len(native)
-					for k := j + 1; k < len(native); k++ {
-						if native[k].event.Type == engine.TypeUser {
-							nativeTurnEnd = k
-							break
-						}
-					}
-					e.Text = nativePromptImages(e.Text, native[j].event.Text)
-					// Every kind of event the worker recorded for this turn is
-					// already in the output, so a native row of that kind — a
-					// truncated reply, an unnamed call — is its duplicate. A kind
-					// the worker turn lacks came only from the CLI and stays.
-					owned := make(map[string]bool, turnEnd-i)
-					for _, item := range worker[i:turnEnd] {
-						owned[item.event.Type] = true
-					}
-					for k := j; k < nativeTurnEnd; k++ {
-						covered[k] = owned[native[k].event.Type]
-					}
-				}
-				nativeSeek = j + 1
-				seek = max(seek, nativeSeek)
+
+	type matchedTurn struct {
+		turnID      string
+		turn        int
+		nativeStart int
+		nativeEnd   int
+		events      []local.ConversationEvent
+	}
+	matchedByStart := make(map[int]*matchedTurn)
+	var unmatched []mergedBlock
+
+	seek := 0
+	for i := 0; i < len(worker); {
+		turnID := worker[i].event.TurnID
+		turnNo := worker[i].event.Turn
+		start, end := worker[i].event.Time, worker[i].event.Time
+		turnEnd := i + 1
+		for j := i + 1; j < len(worker); j++ {
+			next := worker[j].event
+			if next.TurnID != turnID || (turnID == "" && next.Type == engine.TypeUser) {
 				break
 			}
+			if next.Time.After(end) {
+				end = next.Time
+			}
+			turnEnd = j + 1
 		}
-		out = append(out, local.ConversationEvent{Sources: sources, Event: e, NativeLink: link})
+		if !observingQueue && turnID != "" && latest.TurnID == turnID &&
+			(latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
+			activeFrom = start
+		}
+		limit := end
+		if turnID != "" && latest.TurnID == turnID && latest.Updated.After(end) {
+			limit = latest.Updated
+		}
+
+		// Collect event types owned by this worker turn so covered native rows
+		// across the opening prompt and any steered AGY prompt are suppressed.
+		owned := make(map[string]bool, turnEnd-i)
+		for _, item := range worker[i:turnEnd] {
+			owned[item.event.Type] = true
+		}
+
+		nativeStart, nativeTurnEnd, nativeSeek := -1, -1, 0
+		queueDeliveryConfirmed := false
+		turnEvents := make([]local.ConversationEvent, 0, turnEnd-i)
+
+		for idx := i; idx < turnEnd; idx++ {
+			item := worker[idx]
+			e := item.event
+			if e.Type == engine.TypeUser && e.ClientMessageID != "" {
+				e.MessageID = store.MessageIdentity("client/" + e.ClientMessageID)
+			}
+			if queueDeliveryConfirmed && e.Type == engine.TypeError && e.Text == engine.CodexQueueUnconfirmed {
+				continue
+			}
+			sources := []string{item.source}
+			var link *store.CompletionLink
+			id := eventMatch(e, latest.Engine)
+			if !e.Imported && !start.IsZero() {
+				candidates := byIdentity[id]
+				matchedQueueID := false
+				isUser := e.Type == engine.TypeUser
+				if isUser {
+					clientID := e.ClientMessageID
+					queued := latest.Engine == "codex" && isCodexQueuedPrompt(worker[idx:turnEnd])
+					if clientID == "" && queued {
+						clientID = engine.CodexClientMessageID(e.TurnID)
+					}
+					exact := byClientID[clientID]
+					switch {
+					case len(exact) == 1:
+						candidates, matchedQueueID = exact, true
+					case len(exact) > 1 || e.ClientMessageID != "" && queued:
+						candidates = nil
+					default:
+						var legacyID string
+						if queued {
+							legacyID = clientID
+						}
+						minStart := start
+						if caps.NativeFileOrder {
+							minStart = start.Add(-promptClockSkew)
+						}
+						searchFrom := seek
+						if nativeTurnEnd >= 0 {
+							searchFrom = max(searchFrom, nativeTurnEnd)
+						}
+						candidates, matchedQueueID = nativePromptCandidates(native, candidates, worker[idx:turnEnd], minStart, limit, searchFrom, latest.Engine, caps, legacyID, evidence)
+					}
+				} else if nativeTurnEnd < 0 {
+					// A matching answer cannot attribute an entire CLI turn by itself.
+					candidates = nil
+				}
+				for _, j := range candidates {
+					at := native[j].event.Time
+					if used[j] {
+						continue
+					}
+					if !matchedQueueID {
+						if isUser {
+							minStart := start
+							if caps.NativeFileOrder {
+								minStart = start.Add(-promptClockSkew)
+							}
+							searchFrom := seek
+							if nativeTurnEnd >= 0 {
+								searchFrom = max(searchFrom, nativeTurnEnd)
+							}
+							if j < searchFrom || at.Before(minStart) || at.After(limit) {
+								continue
+							}
+						} else if nativeTurnEnd >= 0 {
+							if j >= nativeTurnEnd {
+								break
+							}
+							if j < nativeSeek {
+								continue
+							}
+						} else if j < seek || at.Before(start) || at.After(limit) {
+							continue
+						}
+					}
+					sources = append(sources, native[j].source)
+					if !matchedQueueID || e.ClientMessageID == "" {
+						e.MessageID = native[j].event.MessageID
+					}
+					// Older workers did not preserve Codex's native turn boundary.
+					// Enrich the matched reply without changing its managed turn ID.
+					if latest.Engine == "codex" && e.NativeMessageID == "" {
+						e.NativeMessageID = native[j].event.NativeMessageID
+					}
+					// A CLI may stream an assistant line with zeroed usage and write
+					// the real counts to its own transcript. The native copy is the
+					// same API call, so its usage fills the worker's event instead of
+					// disappearing with the duplicate.
+					if e.Usage == nil && native[j].event.Usage != nil {
+						e.Usage = native[j].event.Usage
+						if e.UsageID == "" {
+							e.UsageID = native[j].event.UsageID
+						}
+					}
+					if latest.Engine == "agy" && e.Type == engine.TypeToolResult && hasMessageImages(native[j].event.Output) {
+						e.Output = nativePromptImages(e.Output, native[j].event.Output)
+					}
+					if e.TurnID != "" {
+						link = &store.CompletionLink{Offset: native[j].offset, Index: native[j].index, TurnID: e.TurnID, Turn: e.Turn}
+					}
+					used[j] = true
+					if isUser {
+						queueDeliveryConfirmed = queueDeliveryConfirmed || matchedQueueID
+						if nativeStart < 0 {
+							nativeStart = j
+						}
+						// Once the prompt is matched, the original file may
+						// timestamp its reply after the worker has finished.
+						// The next native prompt is the boundary in that file.
+						nextEnd := len(native)
+						for k := j + 1; k < len(native); k++ {
+							if native[k].event.Type == engine.TypeUser {
+								nextEnd = k
+								break
+							}
+						}
+						if nextEnd > nativeTurnEnd {
+							nativeTurnEnd = nextEnd
+						}
+						e.Text = nativePromptImages(e.Text, native[j].event.Text)
+						for k := j; k < nativeTurnEnd; k++ {
+							covered[k] = owned[native[k].event.Type]
+						}
+					}
+					nativeSeek = j + 1
+					seek = max(seek, nativeSeek)
+					break
+				}
+			}
+			turnEvents = append(turnEvents, local.ConversationEvent{Sources: sources, Event: e, NativeLink: link})
+		}
+
+		if nativeStart >= 0 {
+			// Any native row inside the matched turn slice that was neither
+			// directly matched nor covered (for example a native-only usage or
+			// notice row) belongs to this turn and stays inside its boundary.
+			var extras []local.ConversationEvent
+			for k := nativeStart; k < nativeTurnEnd; k++ {
+				if used[k] || covered[k] {
+					continue
+				}
+				ne := native[k].event
+				if turnID != "" && ne.TurnID == "" {
+					ne.TurnID = turnID
+					if turnNo != 0 && ne.Turn == 0 {
+						ne.Turn = turnNo
+					}
+				}
+				extras = append(extras, local.ConversationEvent{Sources: []string{native[k].source}, Event: ne})
+				used[k] = true
+			}
+			if len(extras) > 0 {
+				turnEvents = mergeTurnExtras(turnEvents, extras)
+			}
+			matchedByStart[nativeStart] = &matchedTurn{
+				turnID:      turnID,
+				turn:        turnNo,
+				nativeStart: nativeStart,
+				nativeEnd:   nativeTurnEnd,
+				events:      turnEvents,
+			}
+		} else {
+			unmatched = append(unmatched, mergedBlock{start: start, events: turnEvents})
+		}
+		i = turnEnd
 	}
-	for i, item := range native {
-		if !used[i] && !covered[i] && (activeFrom.IsZero() || item.event.Time.Before(activeFrom)) {
+
+	// Build native-ordered blocks: matched worker turns occupy their native
+	// turn slots, while unmatched native rows remain in exact native file order.
+	var blocks []mergedBlock
+	var currentNative *mergedBlock
+	flushNative := func() {
+		if currentNative != nil {
+			blocks = append(blocks, *currentNative)
+			currentNative = nil
+		}
+	}
+	for k := 0; k < len(native); {
+		if mt, ok := matchedByStart[k]; ok {
+			flushNative()
+			var bStart time.Time
+			if len(mt.events) > 0 {
+				bStart = mt.events[0].Event.Time
+			}
+			blocks = append(blocks, mergedBlock{start: bStart, events: mt.events})
+			k = mt.nativeEnd
+			continue
+		}
+		item := native[k]
+		if !used[k] && !covered[k] && (activeFrom.IsZero() || item.event.Time.Before(activeFrom)) {
 			e := item.event
 			if latest.Engine == "codex" && strings.HasPrefix(e.ClientMessageID, "oneagent-") && len(byClientID[e.ClientMessageID]) == 1 {
 				e.MessageID = store.MessageIdentity("client/" + e.ClientMessageID)
 			}
-			out = append(out, local.ConversationEvent{Sources: []string{item.source}, Event: e})
+			if e.Type == engine.TypeUser && currentNative != nil {
+				flushNative()
+			}
+			if currentNative == nil {
+				currentNative = &mergedBlock{start: e.Time}
+			}
+			currentNative.events = append(currentNative.events, local.ConversationEvent{Sources: []string{item.source}, Event: e})
 		}
+		k++
 	}
-	slices.SortStableFunc(out, func(a, b local.ConversationEvent) int { return a.Event.Time.Compare(b.Event.Time) })
+	flushNative()
+
+	// Drivers with NativeFileOrder keep native transcript file order
+	// authoritative because step-start timestamps can skew against live flushes.
+	// Other drivers preserve turn-level chronological order without splitting turns.
+	if !caps.NativeFileOrder {
+		slices.SortStableFunc(blocks, func(a, b mergedBlock) int {
+			return a.start.Compare(b.start)
+		})
+	}
+
+	// Insert unmatched worker turns between turn blocks by start time, never
+	// tearing open the middle of an existing turn.
+	for _, uw := range unmatched {
+		pos := len(blocks)
+		if !uw.start.IsZero() {
+			for idx, b := range blocks {
+				if !b.start.IsZero() && uw.start.Before(b.start) {
+					pos = idx
+					break
+				}
+			}
+		}
+		blocks = slices.Insert(blocks, pos, uw)
+	}
+
+	out := make([]local.ConversationEvent, 0, len(native)+len(worker))
+	for _, b := range blocks {
+		out = append(out, b.events...)
+	}
+	return out
+}
+
+// mergeTurnExtras places native-only rows (such as usage or notices) into their
+// matched worker turn in timestamp order without moving anything before the
+// turn's opening user prompt.
+func mergeTurnExtras(workerEvents, extras []local.ConversationEvent) []local.ConversationEvent {
+	if len(workerEvents) == 0 {
+		return extras
+	}
+	head := 0
+	if workerEvents[0].Event.Type == engine.TypeUser {
+		head = 1
+	}
+	tail := make([]local.ConversationEvent, 0, len(workerEvents)-head+len(extras))
+	tail = append(tail, workerEvents[head:]...)
+	tail = append(tail, extras...)
+	slices.SortStableFunc(tail, func(a, b local.ConversationEvent) int {
+		return a.Event.Time.Compare(b.Event.Time)
+	})
+	out := make([]local.ConversationEvent, 0, len(workerEvents)+len(extras))
+	out = append(out, workerEvents[:head]...)
+	out = append(out, tail...)
 	return out
 }
 
@@ -217,7 +383,7 @@ func isCodexQueuedPrompt(turn []observedEvent) bool {
 
 // Older native prompts are linked by their ID or by one matching prompt and
 // matching output inside the turn window.
-func nativePromptCandidates(native []observedEvent, candidates []int, turn []observedEvent, start, limit time.Time, seek int, engineID, queuedID string, evidence *nativeEvidence) ([]int, bool) {
+func nativePromptCandidates(native []observedEvent, candidates []int, turn []observedEvent, start, limit time.Time, seek int, engineID string, caps engine.Capabilities, queuedID string, evidence *nativeEvidence) ([]int, bool) {
 	prompt := turn[0].event
 	if queuedID != "" && evidence != nil && evidence.queueClientID != nil {
 		var matches []int
@@ -285,18 +451,24 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 	}
 	seen := map[string]bool{}
 	for _, entry := range turn[1:] {
-		// A steer sent while the turn runs is a worker-only user message; the
-		// CLI does not write it to its transcript as a new prompt. It must not
-		// end the evidence that links the opening prompt to its native copy.
+		// A steer sent while the turn runs is a worker-only user message for
+		// CLIs like Claude/Codex, and a native USER_EXPLICIT row for AGY. It
+		// must not end the evidence that links the opening prompt to native.
 		if entry.event.Type == engine.TypeUser {
 			continue
 		}
 		// Thinking counts: a CLI that truncates a long reply in its own
 		// transcript keeps the reasoning whole, so it still links the prompt to
 		// the copy the worker recorded.
-		if entry.event.Type == engine.TypeAssistant || entry.event.Type == engine.TypeThinking || entry.event.CallID != "" {
+		if entry.event.Type == engine.TypeAssistant || entry.event.Type == engine.TypeThinking || entry.event.CallID != "" ||
+			(caps.NativeToolCallIDMissing && entry.event.Type == engine.TypeToolUse) {
 			if key := eventMatch(entry.event, engineID); key != "" {
 				seen[key] = true
+			}
+			if caps.NativeToolCallIDMissing && entry.event.Type == engine.TypeToolUse {
+				if key := unnamedToolMatch(entry.event); key != "" {
+					seen[key] = true
+				}
 			}
 		}
 	}
@@ -307,8 +479,27 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 		if seen[eventMatch(entry.event, engineID)] {
 			return []int{match}, false
 		}
+		if caps.NativeToolCallIDMissing && entry.event.Type == engine.TypeToolUse && seen[unnamedToolMatch(entry.event)] {
+			return []int{match}, false
+		}
 	}
 	return nil, false
+}
+
+// unnamedToolMatch builds a call-ID-independent signature for drivers whose
+// native transcripts omit call IDs on tool_use rows.
+func unnamedToolMatch(e engine.Event) string {
+	if e.Type != engine.TypeToolUse || e.Tool == "" {
+		return ""
+	}
+	detail := e.Summary
+	if detail == "" {
+		detail = e.Command
+	}
+	if detail == "" {
+		detail = e.Path
+	}
+	return "unnamed_tool/" + e.Tool + "/" + strings.TrimSpace(detail)
 }
 
 func nativePromptImages(worker, native string) string {
@@ -361,9 +552,9 @@ func eventMatch(e engine.Event, engineID string) string {
 			return e.Type + "/" + text
 		}
 	case engine.TypeToolResult:
-		// agy names a call neither in its live steps nor in its native history,
-		// so the tool's own output is what identifies the same call on both sides.
-		if engineID == "agy" {
+		// Drivers whose native history omits call IDs identify the same tool
+		// result on both sides by its output text.
+		if engine.CapabilitiesOf(engineID).NativeToolCallIDMissing {
 			if text := messageMatchText(e.Output); text != "" {
 				return e.Type + "/" + text
 			}

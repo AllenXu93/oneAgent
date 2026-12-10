@@ -711,3 +711,72 @@ func TestConversationOpensOldClaudeTurnByCanonicalAndLegacyKeys(t *testing.T) {
 		t.Fatalf("tail has a page-local ordinal: %+v", newTurn)
 	}
 }
+
+func TestConversationAgySteeredTurnDoesNotDuplicateOrReorder(t *testing.T) {
+	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "initial task", Time: at.Add(time.Second)}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeThinking, Text: "step one", Time: at.Add(2 * time.Second)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeUser, Text: "actually focus on B", Time: at.Add(5 * time.Second)}},
+		{source: "n/4/0", event: engine.Event{Type: engine.TypeAssistant, Text: "done with B", Time: at.Add(8 * time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "initial task", Time: at, TurnID: "turn_1"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeThinking, Text: "step one", Time: at.Add(3 * time.Second), TurnID: "turn_1"}},
+		{source: "w/run/3", event: engine.Event{Type: engine.TypeUser, Text: "actually focus on B", Time: at.Add(5 * time.Second), TurnID: "turn_1"}},
+		{source: "w/run/4", event: engine.Event{Type: engine.TypeAssistant, Text: "done with B", Time: at.Add(10 * time.Second), TurnID: "turn_1"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{Engine: "agy", TurnID: "turn_1", Status: session.StatusCompleted, Updated: at.Add(12 * time.Second)}, nil)
+	if len(got) != 4 {
+		t.Fatalf("merged %d events, want 4 without duplicating steered tail: %+v", len(got), got)
+	}
+	for i, wantType := range []string{engine.TypeUser, engine.TypeThinking, engine.TypeUser, engine.TypeAssistant} {
+		if got[i].Event.Type != wantType || got[i].Event.TurnID != "turn_1" || len(got[i].Sources) != 2 {
+			t.Fatalf("event[%d] = %+v, want matched %s in turn_1", i, got[i], wantType)
+		}
+	}
+}
+
+func TestConversationAgyKeepsTurnContiguousAcrossTimestampSkew(t *testing.T) {
+	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	// Native turn 1 has a native-only notice/usage with an earlier CreatedAt,
+	// and native turn 2 begins slightly before worker's flushed assistant time.
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "turn one", Time: at}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeUsage, UsageID: "step-1", Usage: &engine.TokenUsage{Input: 100}, Time: at.Add(-500 * time.Millisecond)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeAssistant, Text: "reply one", Time: at.Add(4 * time.Second)}},
+		{source: "n/4/0", event: engine.Event{Type: engine.TypeUser, Text: "turn two", Time: at.Add(8 * time.Second)}},
+		{source: "n/5/0", event: engine.Event{Type: engine.TypeAssistant, Text: "reply two", Time: at.Add(9 * time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "turn one", Time: at.Add(200 * time.Millisecond), TurnID: "turn_1"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeAssistant, Text: "reply one", Time: at.Add(10 * time.Second), TurnID: "turn_1"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{Engine: "agy", TurnID: "turn_1", Status: session.StatusCompleted, Updated: at.Add(11 * time.Second)}, nil)
+	if len(got) != 5 {
+		t.Fatalf("merged %d events, want 5: %+v", len(got), got)
+	}
+	// Turn 1's opening prompt, native usage, and reply stay contiguous before Turn 2.
+	if got[0].Event.Text != "turn one" || got[1].Event.Type != engine.TypeUsage || got[1].Event.TurnID != "turn_1" ||
+		got[2].Event.Text != "reply one" || got[3].Event.Text != "turn two" || got[4].Event.Text != "reply two" {
+		t.Fatalf("turns interleaved across timestamp skew: %+v", got)
+	}
+}
+
+func TestConversationAgyCorroboratesPromptByUnnamedToolUse(t *testing.T) {
+	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "check git status", Time: at}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeToolUse, Tool: "run_command", Summary: "git status", Time: at.Add(time.Second)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeAssistant, Text: "truncated reply", Time: at.Add(3 * time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "check git status", Time: at.Add(200 * time.Millisecond), TurnID: "turn_1"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeToolUse, Tool: "run_command", CallID: "call_1", Summary: "git status", Time: at.Add(2 * time.Second), TurnID: "turn_1"}},
+		{source: "w/run/3", event: engine.Event{Type: engine.TypeAssistant, Text: "full worker reply", Time: at.Add(4 * time.Second), TurnID: "turn_1"}},
+	}
+	got := reconcileConversation(native, worker, session.Session{Engine: "agy", TurnID: "turn_1", Status: session.StatusCompleted, Updated: at.Add(5 * time.Second)}, nil)
+	if len(got) != 3 || len(got[0].Sources) != 2 || got[2].Event.Text != "full worker reply" {
+		t.Fatalf("AGY tool-corroborated turn duplicated or failed to link: %+v", got)
+	}
+}
