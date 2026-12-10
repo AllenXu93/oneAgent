@@ -141,25 +141,31 @@ func TestCodexSendWaitsForWriter(t *testing.T) {
 				t.Fatalf("turn/start calls while busy = %d, want only the first turn", starts)
 			}
 			wantStatus, wantStarts := StatusCompleted, 2
-			resumes := strings.Count(h.calls(), "thread/resume thread=")
+			var resumes int
 			switch action {
-			case "recover":
-				h.killWorker(session.ID)
 			case "cancel":
 				if turn, err := h.manager.Cancel(ctx, session.ID, sent.TurnID); err != nil || turn.Status != StatusCancelled {
 					t.Fatalf("cancel returned %+v, %v", turn, err)
 				}
 				wantStatus, wantStarts = StatusCancelled, 1
-			case "expire":
-				// Recover a pending turn written before the retry cutoff was added.
+			case "recover", "expire":
+				h.killWorker(session.ID)
+				// A retry can start between observing the wait and killing the worker.
+				// Leave a process-free wait on disk for the replacement worker.
 				if _, err = update(h.manager.root, session.ID, func(s *Session) error {
-					s.Active.Started = time.Now().Add(-2 * time.Minute)
+					s.Active.Proc.Kill()
+					s.Active.Proc = engine.Proc{}
+					if action == "expire" {
+						s.Active.Started = time.Now().Add(-2 * time.Minute)
+					}
 					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}
-				h.killWorker(session.ID)
-				wantStatus, wantStarts = StatusIncomplete, 1
+				if action == "expire" {
+					resumes = strings.Count(h.calls(), "thread/resume thread=")
+					wantStatus, wantStarts = StatusIncomplete, 1
+				}
 			}
 			if action != "expire" {
 				if err := os.Remove(writer); err != nil {
