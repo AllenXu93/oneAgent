@@ -44,7 +44,7 @@ const (
 	paperLongPreviewLines  = 5
 )
 
-func analyzePaperPrompt(body string, paired bool) paperPromptLayout {
+func analyzePaperPrompt(body string, forceNote bool) paperPromptLayout {
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
 		return paperPromptLayout{kind: paperPromptNote, lead: body}
@@ -52,7 +52,7 @@ func analyzePaperPrompt(body string, paired bool) paperPromptLayout {
 	rawLines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
 	lineCount := len(rawLines)
 	runeCount := utf8.RuneCountInString(trimmed)
-	if paired {
+	if forceNote {
 		return paperPromptLayout{kind: paperPromptNote, lead: body, lines: lineCount}
 	}
 	if runeCount >= paperSplitMinRunes || lineCount >= paperSplitMinLines {
