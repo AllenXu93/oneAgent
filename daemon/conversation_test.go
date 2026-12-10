@@ -763,6 +763,81 @@ func TestConversationAgyKeepsTurnContiguousAcrossTimestampSkew(t *testing.T) {
 	}
 }
 
+func TestConversationAgyMergesNativeExtrasInFileOrder(t *testing.T) {
+	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "run a check", Time: at}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeToolUse, Tool: "run_command", Time: at.Add(9 * time.Second)}},
+		{source: "n/3/0", event: engine.Event{Type: engine.TypeToolResult, Output: "ok", Time: at.Add(time.Second)}},
+		{source: "n/4/0", event: engine.Event{Type: engine.TypeAssistant, Text: "done", Time: at.Add(3 * time.Second)}},
+		{source: "n/5/0", event: engine.Event{Type: engine.TypeUsage, UsageID: "step-1", Time: at.Add(2 * time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "run a check", Time: at, TurnID: "turn"}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeThinking, Text: "checking", Time: at.Add(7 * time.Second), TurnID: "turn"}},
+		{source: "w/run/3", event: engine.Event{Type: engine.TypeAssistant, Text: "done", Time: at.Add(5 * time.Second), TurnID: "turn"}},
+	}
+	merged := reconcileConversation(native, worker, session.Session{Engine: "agy", TurnID: "turn", Status: session.StatusCompleted}, nil)
+	var nativeOrder, workerOrder []string
+	for _, event := range merged {
+		for _, source := range event.Sources {
+			if source[0] == 'n' {
+				nativeOrder = append(nativeOrder, source)
+			} else {
+				workerOrder = append(workerOrder, source)
+			}
+		}
+	}
+	if want := []string{"n/1/0", "n/2/0", "n/3/0", "n/4/0", "n/5/0"}; !reflect.DeepEqual(nativeOrder, want) {
+		t.Errorf("native order = %v, want %v", nativeOrder, want)
+	}
+	if want := []string{"w/run/1", "w/run/2", "w/run/3"}; !reflect.DeepEqual(workerOrder, want) {
+		t.Errorf("worker order = %v, want %v", workerOrder, want)
+	}
+}
+
+func TestConversationAgyActiveTurnGatesNativeRows(t *testing.T) {
+	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	latest := session.Session{Engine: "agy", TurnID: "active", Status: session.StatusInProgress}
+	previous := observedEvent{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "previous prompt", Time: at.Add(-10 * time.Second)}}
+	nativeActive := observedEvent{source: "n/3/0", event: engine.Event{Type: engine.TypeUser, Text: "active prompt", Time: at.Add(-time.Second)}}
+	workerActive := observedEvent{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "active prompt", Time: at, TurnID: "active"}}
+	for _, tc := range []struct {
+		name           string
+		native, worker []observedEvent
+		want           []string
+	}{
+		{
+			name: "matched uses the native index",
+			native: []observedEvent{
+				previous,
+				{source: "n/2/0", event: engine.Event{Type: engine.TypeAssistant, Text: "previous reply", Time: at.Add(5 * time.Second)}},
+				nativeActive,
+				{source: "n/4/0", event: engine.Event{Type: engine.TypeThinking, Text: "checking", Time: at.Add(time.Second)}},
+				{source: "n/5/0", event: engine.Event{Type: engine.TypeUser, Text: "later prompt", Time: at.Add(-4 * time.Second)}},
+			},
+			worker: []observedEvent{workerActive, {source: "w/run/2", event: engine.Event{Type: engine.TypeThinking, Text: "checking", Time: at.Add(2 * time.Second), TurnID: "active"}}},
+			want:   []string{"previous prompt", "previous reply", "active prompt", "checking"},
+		},
+		{
+			name:   "unmatched allows for a skewed native prompt",
+			native: []observedEvent{previous, nativeActive},
+			worker: []observedEvent{workerActive},
+			want:   []string{"previous prompt", "active prompt"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var texts []string
+			for _, row := range reconcileConversation(tc.native, tc.worker, latest, nil) {
+				texts = append(texts, row.Event.Text)
+			}
+			if !reflect.DeepEqual(texts, tc.want) {
+				t.Fatalf("conversation = %v, want %v", texts, tc.want)
+			}
+		})
+	}
+}
+
 func TestConversationAgyCorroboratesPromptByUnnamedToolUse(t *testing.T) {
 	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
 	native := []observedEvent{

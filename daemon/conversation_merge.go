@@ -40,6 +40,7 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 	// the same event, not another one.
 	covered := make([]bool, len(native))
 	var activeFrom time.Time
+	activeNativeStart := -1
 	// A Codex queue worker observes a turn owned by the native writer. It
 	// cannot hide later native turns just because its own submission is pending.
 	observingQueue := latest.Active != nil && latest.Active.CodexQueue != nil
@@ -81,10 +82,6 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 			}
 			turnEnd = j + 1
 		}
-		if !observingQueue && turnID != "" && latest.TurnID == turnID &&
-			(latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
-			activeFrom = start
-		}
 		limit := end
 		if turnID != "" && latest.TurnID == turnID && latest.Updated.After(end) {
 			limit = latest.Updated
@@ -100,6 +97,10 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		nativeStart, nativeTurnEnd, nativeSeek := -1, -1, 0
 		queueDeliveryConfirmed := false
 		turnEvents := make([]local.ConversationEvent, 0, turnEnd-i)
+		var workerAtNative map[int]int
+		if caps.NativeFileOrder {
+			workerAtNative = make(map[int]int)
+		}
 
 		for idx := i; idx < turnEnd; idx++ {
 			item := worker[idx]
@@ -203,6 +204,9 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 						link = &store.CompletionLink{Offset: native[j].offset, Index: native[j].index, TurnID: e.TurnID, Turn: e.Turn}
 					}
 					used[j] = true
+					if workerAtNative != nil {
+						workerAtNative[j] = len(turnEvents)
+					}
 					if isUser {
 						queueDeliveryConfirmed = queueDeliveryConfirmed || matchedQueueID
 						if nativeStart < 0 {
@@ -234,12 +238,30 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 			turnEvents = append(turnEvents, local.ConversationEvent{Sources: sources, Event: e, NativeLink: link})
 		}
 
+		if !observingQueue && turnID != "" && latest.TurnID == turnID &&
+			(latest.Status == session.StatusInProgress || latest.Status == session.StatusHeld) {
+			activeFrom = start
+			if caps.NativeFileOrder {
+				activeNativeStart = nativeStart
+				if !activeFrom.IsZero() {
+					activeFrom = activeFrom.Add(-promptClockSkew)
+				}
+			}
+		}
+
 		if nativeStart >= 0 {
 			// Any native row inside the matched turn slice that was neither
 			// directly matched nor covered (for example a native-only usage or
 			// notice row) belongs to this turn and stays inside its boundary.
-			var extras []local.ConversationEvent
+			var merged []local.ConversationEvent
+			nextWorker := 0
 			for k := nativeStart; k < nativeTurnEnd; k++ {
+				// A matched row anchors the worker prefix so native extras can
+				// keep their file positions without reordering worker events.
+				if anchor, ok := workerAtNative[k]; ok && anchor >= nextWorker {
+					merged = append(merged, turnEvents[nextWorker:anchor+1]...)
+					nextWorker = anchor + 1
+				}
 				if used[k] || covered[k] {
 					continue
 				}
@@ -250,11 +272,13 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 						ne.Turn = turnNo
 					}
 				}
-				extras = append(extras, local.ConversationEvent{Sources: []string{native[k].source}, Event: ne})
+				merged = append(merged, local.ConversationEvent{Sources: []string{native[k].source}, Event: ne})
 				used[k] = true
 			}
-			if len(extras) > 0 {
-				turnEvents = mergeTurnExtras(turnEvents, extras)
+			if caps.NativeFileOrder {
+				turnEvents = append(merged, turnEvents[nextWorker:]...)
+			} else if len(merged) > 0 {
+				turnEvents = mergeTurnExtras(turnEvents, merged)
 			}
 			matchedByStart[nativeStart] = &matchedTurn{
 				turnID:      turnID,
@@ -291,7 +315,11 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 			continue
 		}
 		item := native[k]
-		if !used[k] && !covered[k] && (activeFrom.IsZero() || item.event.Time.Before(activeFrom)) {
+		beforeActive := activeFrom.IsZero() || item.event.Time.Before(activeFrom)
+		if activeNativeStart >= 0 {
+			beforeActive = k < activeNativeStart
+		}
+		if !used[k] && !covered[k] && beforeActive {
 			e := item.event
 			if latest.Engine == "codex" && strings.HasPrefix(e.ClientMessageID, "oneagent-") && len(byClientID[e.ClientMessageID]) == 1 {
 				e.MessageID = store.MessageIdentity("client/" + e.ClientMessageID)
@@ -317,8 +345,8 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		})
 	}
 
-	// Insert unmatched worker turns between turn blocks by start time, never
-	// tearing open the middle of an existing turn.
+	// Worker turns without a native anchor use start time to slot between
+	// turn blocks, without splitting any existing turn.
 	for _, uw := range unmatched {
 		pos := len(blocks)
 		if !uw.start.IsZero() {
