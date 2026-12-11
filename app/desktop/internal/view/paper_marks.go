@@ -27,6 +27,8 @@ type paperReading struct {
 	candidateExcerpt  string
 	panel             paperBookmarkPanel
 	pins              map[source.PaperPlace]bool
+	promptSections    map[string]map[int]bool
+	promptExpanded    map[string]bool
 	targetY, distance float32
 	viewport          ui.Rect
 }

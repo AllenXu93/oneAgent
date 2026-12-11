@@ -159,9 +159,7 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	promptReq := req
 	// The native transcript keeps the ACP prompt, so use the same context
 	// envelope the transcript parser already removes from user messages.
-	if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
-		promptReq.Prompt = "<oneagent-task-context>\n" + extra + "\n</oneagent-task-context>\n\n" + req.Prompt
-	}
+	promptReq.Prompt = WrapTaskContext(req.Prompt, joinInstructions(req.WorkspaceRules, req.RuntimeContext))
 	prompt, err := acpPrompt(promptReq, "agy")
 	if err != nil {
 		return err

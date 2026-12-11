@@ -66,8 +66,9 @@ type Fleet struct {
 	// consumed by exactly one waiter.
 	completionsWake chan struct{}
 	// refresh reports the local machine and syncModels refreshes one local CLI.
-	refresh    func(context.Context) error
-	syncModels func(context.Context, string) (bool, error)
+	refresh        func(context.Context) error
+	syncModels     func(context.Context, string) (bool, error)
+	onReviewChange func()
 
 	mu     sync.RWMutex
 	routes map[string]fleetRoute

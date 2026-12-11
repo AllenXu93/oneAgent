@@ -116,7 +116,9 @@ type Request struct {
 
 #### 动态层：`RuntimeContext`（任务组关联会话引用）
 
-每次 `worker.runTurn` 启动新一轮前，按当前会话所属任务组动态组装一小段结构化文本（预算控制在 1–2 KiB 内）：
+远程发送或续聊时，网关通过 `store.Command.task_context` 下发目标会话的任务组上下文。启动关联子会话时，网关通过 `handoff.Delivery.task_context` 下发首轮上下文。上下文含同组会话引用，并在来源会话有可用文本时附带 `source_summary`，摘录最新提问及其后的回复。
+
+daemon 优先采用网关下发的非空上下文。本机操作或旧网关省略字段时，daemon 查询任务组并以可用的本机和远端会话数据组装上下文。任务组或来源摘要不可用时，可以继续执行该轮。`worker.runTurn` 将收到的结构化文本交给 CLI 驱动。
 
 ```text
 [oneAgent Task Group]

@@ -18,8 +18,8 @@ import (
 const CodexMetadataVersion = 3
 
 // CodexRolloutVersion tracks parser changes that require replaying affected
-// rollouts. Version 3 preserves the boundaries of scheduled automation turns.
-const CodexRolloutVersion = 3
+// rollouts. Version 4 removes the task context from queued prompts.
+const CodexRolloutVersion = 4
 
 const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
@@ -165,14 +165,14 @@ func (codexSessions) Open(path string) (io.ReadCloser, error) {
 	return zstdFile{decoder.IOReadCloser(), f}, nil
 }
 
-// Codex adds these to the user role itself; they are not what the user typed. What is
-// dropped follows AgentsView's parser (MIT, github.com/kenn-io/agentsview,
-// internal/parser/codex.go). A complete envelope at the start of a message goes and any
-// prompt after it stays; a message that is only one of the others goes whole.
+// Codex and oneAgent add these to the user role. A complete leading envelope
+// is removed while any following prompt stays. The Codex conventions follow
+// AgentsView's parser (MIT, github.com/kenn-io/agentsview/internal/parser/codex.go).
 var codexEnvelopes = []struct{ open, close string }{
 	{"# AGENTS.md", "</INSTRUCTIONS>"},
 	{"<environment_context>", "</environment_context>"},
 	{"<INSTRUCTIONS>", "</INSTRUCTIONS>"},
+	{taskContextOpen, taskContextClose},
 	// The desktop app's own context: the page it opened and the in-app
 	// browser's ambient state, each written as a message of the user role.
 	{"<external_codex_apps_open_page>", "</external_codex_apps_open_page>"},
@@ -230,6 +230,11 @@ func codexUserText(text string) []Event {
 // CodexRolloutNeedsReplay reports whether this line uses a rollout feature
 // that the previous collector parsed differently.
 func CodexRolloutNeedsReplay(line []byte, version int) bool {
+	if version < 4 && bytes.Contains(line, []byte(taskContextTag)) {
+		if text, ok := codexRolloutUserText(line); ok && strings.HasPrefix(strings.TrimLeft(text, "\r\n "), taskContextOpen) {
+			return true
+		}
+	}
 	if version < 3 && bytes.Contains(line, []byte(codexScheduledAutomation)) {
 		var meta SessionMeta
 		(codexSessions{}).ParseLine(line, &meta)
@@ -251,6 +256,21 @@ func CodexUserTextNeedsReplay(line []byte) bool {
 	if !plugins && !appContext {
 		return false
 	}
+	text, ok := codexRolloutUserText(line)
+	if !ok {
+		return false
+	}
+	if appContext {
+		// The stored turn was the context block, and possibly a prompt after
+		// it; a re-read keeps only the prompt.
+		return true
+	}
+	parsed := codexUserText(text)
+	return len(parsed) > 0 && parsed[0].Type == TypeUser &&
+		strings.HasPrefix(strings.TrimLeft(parsed[0].Text, "\r\n "), "<recommended_plugins>")
+}
+
+func codexRolloutUserText(line []byte) (string, bool) {
 	var row struct {
 		Type    string `json:"type"`
 		Payload struct {
@@ -260,16 +280,9 @@ func CodexUserTextNeedsReplay(line []byte) bool {
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" || row.Payload.Role != "user" {
-		return false
+		return "", false
 	}
-	if appContext {
-		// The stored turn was the context block, and possibly a prompt after
-		// it; a re-read keeps only the prompt.
-		return true
-	}
-	parsed := codexUserText(flexibleText(row.Payload.Content))
-	return len(parsed) > 0 && parsed[0].Type == TypeUser &&
-		strings.HasPrefix(strings.TrimLeft(parsed[0].Text, "\r\n "), "<recommended_plugins>")
+	return flexibleText(row.Payload.Content), true
 }
 
 // CodexTitle derives a display title from a native user message. The desktop

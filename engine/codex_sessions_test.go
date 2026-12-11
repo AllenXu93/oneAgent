@@ -187,6 +187,26 @@ func TestCodexMetadataCanBeAnchoredToDiscoveredNativeID(t *testing.T) {
 	}
 }
 
+func TestCodexRolloutStripsTaskContext(t *testing.T) {
+	const prompt = "Fix the compiler error."
+	const text = "<oneagent-task-context>\n[oneAgent Task Group]\ntask_root: mac:agy:1\n</oneagent-task-context>\n\n" + prompt
+	line, err := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": text}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta SessionMeta
+	events, _ := (codexSessions{}).ParseLine(line, &meta)
+	if len(events) != 1 || events[0].Type != TypeUser || events[0].Text != prompt {
+		t.Errorf("rollout events = %+v, want only the user prompt", events)
+	}
+	if title := CodexTitle(text); title != prompt {
+		t.Errorf("title = %q, want %q", title, prompt)
+	}
+	if !CodexRolloutNeedsReplay(line, 3) || CodexRolloutNeedsReplay(line, CodexRolloutVersion) {
+		t.Error("only a previously collected rollout should need to replay the injected prompt")
+	}
+}
+
 func TestCodexAttachmentEnvelopeAffectsOnlyDisplayTitle(t *testing.T) {
 	wrapped := "# Files mentioned by the user:\n\n## code: /repo/source.go (lines 1-20)\n\n## My request:\nFix the compiler error.\nKeep the public API."
 	for _, tc := range []struct{ name, text, want string }{

@@ -101,8 +101,9 @@ func StartCodexQueue(ctx context.Context, req Request, sink Sink, messageID stri
 		var response struct {
 			Submission codexQueuedSubmission `json:"queuedSubmission"`
 		}
+		queuedPrompt := WrapTaskContext(req.Prompt, req.RuntimeContext)
 		err := queue.call(launchCtx, "thread/queue/add", map[string]any{
-			"input": codexInput(req.Prompt, req.Images), "clientUserMessageId": queue.clientID,
+			"input": codexInput(queuedPrompt, req.Images), "clientUserMessageId": queue.clientID,
 		}, &response)
 		var rejected *rpcError
 		if errors.Is(err, ErrUnsupported) || errors.As(err, &rejected) && rejected.Code == -32600 {

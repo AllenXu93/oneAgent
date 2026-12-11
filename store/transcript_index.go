@@ -17,8 +17,14 @@ type TranscriptRecord struct {
 
 // IndexTranscriptRecords prepares the transcript used by the directory and
 // in-memory stores. Postgres materializes the same index in its events table.
+// Drivers declaring NativeFileOrder keep byte-offset order authoritative even
+// when step-start timestamps skew across parallel or background tools.
 func IndexTranscriptRecords(ref Ref, records []TranscriptRecord) {
+	fileOrder := engine.CapabilitiesOf(ref.Engine).NativeFileOrder
 	slices.SortFunc(records, func(a, b TranscriptRecord) int {
+		if fileOrder {
+			return cmp.Or(cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Index, b.Index), a.Event.Time.Compare(b.Event.Time))
+		}
 		return cmp.Or(a.Event.Time.Compare(b.Event.Time), cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Index, b.Index))
 	})
 	events := make([]engine.Event, len(records))

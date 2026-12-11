@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -170,6 +171,7 @@ type fakeDaemon struct {
 	readKey       string
 	readReq       daemonapi.ConversationRead
 	readReply     store.Transcript
+	updates       []daemonapi.ConversationUpdate
 	err           error
 
 	completions     store.TurnCompletionPage
@@ -198,7 +200,12 @@ func (f *fakeDaemon) Read(_ context.Context, p daemonapi.ConversationRead) (stor
 	return f.readReply, f.err
 }
 
-func (f *fakeDaemon) Follow(context.Context, daemonapi.ConversationFollow, func(daemonapi.ConversationUpdate) error) error {
+func (f *fakeDaemon) Follow(_ context.Context, _ daemonapi.ConversationFollow, send func(daemonapi.ConversationUpdate) error) error {
+	for _, page := range f.updates {
+		if err := send(page); err != nil {
+			return err
+		}
+	}
 	return f.err
 }
 
@@ -558,6 +565,32 @@ func TestArchiveFallsBackToPrefsOnlyForUnknownKeys(t *testing.T) {
 	}
 	if !s.prefs.Archived["unknown"] {
 		t.Fatal("the unknown key was not kept in prefs")
+	}
+}
+
+func TestFollowOrdersPositionedEventsAcrossPages(t *testing.T) {
+	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	result := engine.Event{Type: engine.TypeToolResult, Position: 2, Time: at, Text: "result"}
+	call := engine.Event{Type: engine.TypeToolUse, Position: 1, Time: at.Add(time.Second), Text: "call"}
+	live := engine.Event{Type: engine.TypeAssistant, Time: at.Add(-time.Second), Text: "live"}
+	d := &fakeDaemon{updates: []daemonapi.ConversationUpdate{
+		{Reset: true, Events: []engine.Event{result}},
+		{Events: []engine.Event{live, call}},
+	}}
+	s := &Sessions{conversations: d}
+	var got [][]string
+	if err := s.Follow(context.Background(), "agy:n1", func(_ bool, events []engine.Event) {
+		var texts []string
+		for _, event := range events {
+			texts = append(texts, event.Text)
+		}
+		got = append(got, texts)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"result"}, {"call", "result", "live"}}
+	if !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Fatalf("updates = %v, want %v", got, want)
 	}
 }
 

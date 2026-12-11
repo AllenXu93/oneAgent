@@ -2,7 +2,6 @@ package view
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -723,37 +722,18 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 			if paper {
 				align = ui.Start
 			}
-			ui.Row(c).FillWidth().Justify(align).Children(func() {
-				sheet := ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
-					Background(colors.bubble).Gap(6)
-				if paper {
-					sheet.Background(ui.Transparent).Padding(12, 15, 12, 14)
-					if v.paperPromptWidth {
-						sheet.FillWidth().MaxWidthPercent(100).Padding(16, 17, 12, 14)
-					}
-				}
-				sheet.Children(func() {
-					if paper {
-						ui.Box(c).Absolute().Top(3).Left(4).Bottom(-4).Right(4).Radius(15).
-							Background(colors.paperBack).Rotate(-3).ZIndex(-2).IgnoreInput(true)
-						ui.Box(c).Absolute().Top(0).Left(0).Bottom(0).Right(0).Radius(15).
-							Background(colors.bubble).Rotate(-1.3).Shadow(0, 5, 12, -4, colors.paperShadow).ZIndex(-1).IgnoreInput(true)
-						ui.Text(c, "你的提问").FontSize(11).TextColor(t.TextMuted)
-					}
-					if len(b.Parts) == 0 {
-						a.messageImagesFrom(c, v.detail.Session, images, b.Streaming)
-					}
-					for _, path := range files {
-						file := ui.Text(c, filepath.Base(path)).FontSize(12).
-							TextColor(t.Text).Padding(3, 8).Radius(6).
-							Background(t.SurfaceHover).Tooltip(path)
-						if file.Clicked() {
-							a.openSessionFile(v.detail.Session, path)
-						}
-					}
-					selected = a.markdownParts(c, v, b, body, parts, false)
+			if paper {
+				selected = a.paperUserBlock(c, v, b, body, images, files, parts)
+			} else {
+				ui.Row(c).FillWidth().Justify(align).Children(func() {
+					sheet := ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
+						Background(colors.bubble).Gap(6)
+					sheet.Children(func() {
+						a.renderPromptAttachments(c, v, b, images, files, len(b.Parts) == 0)
+						selected = a.markdownParts(c, v, b, body, parts, false)
+					})
 				})
-			})
+			}
 			if b.Streaming {
 				ui.Row(c).FillWidth().Justify(align).Children(func() {
 					ui.Text(c, b.SendState).FontSize(10).TextColor(t.TextMuted).Padding(0, 3, 0, 0)

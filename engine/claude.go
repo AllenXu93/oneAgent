@@ -302,15 +302,16 @@ func claudeArgs(req Request) []string {
 		// keeps the conversation through this message and drops the rest.
 		args = append(args, "--resume-session-at", req.ForkAt)
 	}
-	if req.SystemPrompt != "" {
+	extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext)
+	if (req.SystemPrompt != "" || extra != "") && claudePersistsSystemPrompt(req) {
 		// Claude otherwise reuses the first turn's system prompt snapshot on resume,
-		// even when the host's rules changed.
-		if claudePersistsSystemPrompt(req) {
-			args = append(args, "--system-prompt-snapshot", "off")
-		}
+		// ignoring updated workspace rules and per-turn linked task-group context.
+		args = append(args, "--system-prompt-snapshot", "off")
+	}
+	if req.SystemPrompt != "" {
 		args = append(args, "--system-prompt", req.SystemPrompt)
 	}
-	if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
+	if extra != "" {
 		args = append(args, "--append-system-prompt", extra)
 	}
 	for _, dir := range req.AdditionalDirs {

@@ -71,7 +71,7 @@ func (d *daemon) sendToNative(ctx context.Context, command store.Command) (sessi
 	}
 	if row.ManagedID != "" {
 		out, err = d.sessions.Send(ctx, session.SendParams{
-			ID: row.ManagedID, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images},
+			ID: row.ManagedID, Turn: session.TurnSpec{Prompt: command.Text, Images: command.Images, RuntimeContext: command.TaskContext},
 			Change: changeOf(command.Model, command.Effort), QueueOnly: command.Queue || command.RequestKey != "",
 		})
 		if !errors.Is(err, session.ErrStopped) && !errors.Is(err, session.ErrNotFound) {
@@ -85,7 +85,7 @@ func (d *daemon) sendToNative(ctx context.Context, command store.Command) (sessi
 		Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.ManagedID != "" || row.Engine == "codex",
 		AcceptOnLaunch: command.RequestKey != "",
 		Settings:       session.SessionSettings{Model: command.Model, Effort: command.Effort},
-		Turn:           session.TurnSpec{Prompt: command.Text, Images: command.Images},
+		Turn:           session.TurnSpec{Prompt: command.Text, Images: command.Images, RuntimeContext: command.TaskContext},
 	})
 	return session.SendResult{Mode: "started", TurnID: run.TurnID}, err
 }

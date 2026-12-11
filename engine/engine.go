@@ -150,19 +150,31 @@ func joinInstructions(parts ...string) string {
 	return strings.Join(kept, "\n\n")
 }
 
+const (
+	taskContextTag   = "oneagent-task-context"
+	taskContextOpen  = "<" + taskContextTag + ">"
+	taskContextClose = "</" + taskContextTag + ">"
+)
+
+// WrapTaskContext prepends a non-empty task context to the original prompt.
+func WrapTaskContext(prompt, taskContext string) string {
+	if taskContext = strings.TrimSpace(taskContext); taskContext == "" {
+		return prompt
+	}
+	return taskContextOpen + "\n" + taskContext + "\n" + taskContextClose + "\n\n" + prompt
+}
+
 // StripTaskContext removes any leading <oneagent-task-context>...</oneagent-task-context>
 // block injected into resumed CLI prompts so native transcript parsing and UI
 // rendering see only the user's original message.
 func StripTaskContext(text string) string {
-	const openTag = "<oneagent-task-context>"
-	const closeTag = "</oneagent-task-context>"
 	trimmed := strings.TrimSpace(text)
-	for strings.HasPrefix(trimmed, openTag) {
-		end := strings.Index(trimmed, closeTag)
+	for strings.HasPrefix(trimmed, taskContextOpen) {
+		end := strings.Index(trimmed, taskContextClose)
 		if end < 0 {
 			break
 		}
-		trimmed = strings.TrimSpace(trimmed[end+len(closeTag):])
+		trimmed = strings.TrimSpace(trimmed[end+len(taskContextClose):])
 	}
 	if trimmed == strings.TrimSpace(text) {
 		return text
@@ -457,6 +469,27 @@ type Capabilities struct {
 	// number is tried first. Zero means the driver does not rank itself and sorts
 	// after every ranked driver. See Preferred.
 	Priority int `json:"priority,omitempty"`
+	// NativeFileOrder says the driver's native transcript byte offsets are
+	// strictly authoritative over event timestamps (for example when step-start
+	// CreatedAt values skew across parallel tools or live flush times).
+	NativeFileOrder bool `json:"native_file_order,omitempty"`
+	// NativeToolCallIDMissing says the driver's native transcript omits call IDs
+	// on tool_use and tool_result entries, so reconciliation correlates tools by
+	// normalized tool signature and output instead of CallID.
+	NativeToolCallIDMissing bool `json:"native_tool_call_id_missing,omitempty"`
+}
+
+// CapabilitiesOf returns the registered driver's declared capabilities, or the
+// zero value when the engine name is empty or unknown.
+func CapabilitiesOf(id string) Capabilities {
+	if id == "" {
+		return Capabilities{}
+	}
+	driver, err := Lookup(id)
+	if err != nil {
+		return Capabilities{}
+	}
+	return driver.Capabilities()
 }
 
 // FirstReplySecondsFor returns how long this CLI usually takes to answer a short

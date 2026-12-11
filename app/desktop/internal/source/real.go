@@ -277,7 +277,11 @@ func (s *Sessions) Follow(ctx context.Context, key string, update func(reset boo
 			return nil
 		}
 		events = append(events, page.Events...)
-		slices.SortStableFunc(events, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
+		if slices.ContainsFunc(events, func(e engine.Event) bool { return e.Position > 0 }) {
+			engine.SortTranscript(events)
+		} else {
+			slices.SortStableFunc(events, func(a, b engine.Event) int { return a.Time.Compare(b.Time) })
+		}
 		update(page.Reset, slices.Clone(events))
 		return nil
 	})

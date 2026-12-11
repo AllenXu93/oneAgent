@@ -27,10 +27,16 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 	switch p.Action {
 	case "watch":
 		page, e := b.ReviewFeed(ctx, "", p.After)
+		if e == nil && len(page.Tasks) > 0 && f.onReviewChange != nil {
+			f.onReviewChange()
+		}
 		out.Feed = &page
 		return out, e
 	case "start":
 		_, e := b.StartReview(ctx, p.ID)
+		if e == nil && f.onReviewChange != nil {
+			f.onReviewChange()
+		}
 		return out, e
 	case "scan", "publish":
 		route, ok := f.route(p.Key)
@@ -49,6 +55,9 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 			return out, e
 		}
 		r, e := b.PublishReview(ctx, ref, p.Request)
+		if e == nil && f.onReviewChange != nil {
+			f.onReviewChange()
+		}
 		out.Record = &r
 		return out, e
 	default:
