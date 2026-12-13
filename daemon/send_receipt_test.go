@@ -171,7 +171,7 @@ func TestQueuedRemoteSendResumesAStoppedNativeConversation(t *testing.T) {
 	if err = db.Commit(ctx, key, local.Step{Complete: true, Meta: engine.SessionMeta{CWD: dir}}); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.RecordManaged(ctx, key, started.ManagedID, stopped.Status); err != nil {
+	if err = db.RecordManaged(ctx, key, started.ManagedID, stopped.Status, stopped.IncompleteReason, ""); err != nil {
 		t.Fatal(err)
 	}
 	command := store.Command{Kind: "send_message", Engine: key.Engine, NativeID: key.NativeID, Text: "scheduled follow-up", Queue: true}

@@ -537,24 +537,50 @@ func (f *Fleet) Compact(ctx context.Context, key, prompt string) (FleetSendResul
 	return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 }
 
-// Rename changes a managed session's name.
+// Rename saves the title on the machine that owns the session.
 func (f *Fleet) Rename(ctx context.Context, key, name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return errors.New("名称不能为空")
-	}
 	r, _, ok := f.lookup(key)
 	if !ok {
 		return fmt.Errorf("未知 session %s", key)
 	}
-	if r.kind != fleetManaged {
-		return errors.New("只有托管 session 的名称在这里修改")
+	var err error
+	if r.kind == fleetRemote {
+		client := f.remoteClient()
+		if client == nil {
+			return f.remoteUnavailable("重命名会话")
+		}
+		_, err = client.Dispatch(ctx, r.machine, store.Command{
+			Kind: "rename", Engine: r.engine, NativeID: r.native, Name: name,
+		})
+	} else {
+		err = renameLocalSession(ctx, f.manager, f.db, r.managed, local.Key{Engine: r.engine, NativeID: r.native}, name)
 	}
-	_, err := f.manager.Set(ctx, session.SetParams{ID: r.managed, Name: name})
 	if err == nil {
+		f.invalidateLocalRows()
 		f.publishConversation(key)
 	}
 	return err
+}
+
+func renameLocalSession(ctx context.Context, manager *session.Manager, db *local.Store, managedID string, key local.Key, name string) error {
+	name = engine.Title(name)
+	if managedID != "" {
+		s, err := manager.Rename(managedID, name)
+		if err != nil {
+			return err
+		}
+		key = local.Key{Engine: s.Engine, NativeID: s.NativeID}
+	}
+	if db != nil && key.NativeID != "" {
+		err := db.SetTitle(ctx, key, name)
+		if managedID == "" || !errors.Is(err, local.ErrSessionNotCollected) {
+			return err
+		}
+	}
+	if managedID != "" {
+		return nil
+	}
+	return errors.New("会话尚未进入本机列表")
 }
 
 // Archive hides or shows a session through the same stores the CLI uses.

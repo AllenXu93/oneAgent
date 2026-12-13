@@ -24,6 +24,8 @@ export interface Session extends Ref {
   workspace_id?: string
   workspace_override?: string
   title?: string
+  custom_title?: string
+  original_title?: string
   started_at?: string
   updated_at: string
   model?: string
@@ -405,6 +407,12 @@ export const api = {
 
   workspaces(gateway: string, token: string): Promise<WorkspaceGroup[]> {
     return request<WorkspaceGroup[]>(gateway, token, '/v1/workspaces')
+  },
+
+  rename(gateway: string, token: string, ref: Ref, title: string) {
+    return request<{ result: { title: string } }>(gateway, token, sessionPath(ref) + '/rename', {
+      method: 'POST', body: JSON.stringify({ title }),
+    })
   },
 
   get(gateway: string, token: string, ref: Ref): Promise<Session> {

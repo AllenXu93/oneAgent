@@ -4,6 +4,7 @@
 package model
 
 import (
+	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -23,6 +24,7 @@ type Session struct {
 	Address           string `json:"address,omitempty"`
 	Engine            string `json:"engine"`
 	Title             string `json:"title"`
+	SharedTitle       bool   `json:"-"`
 	CWD               string `json:"cwd"`
 	Workspace         string `json:"workspace,omitempty"`
 	WorkspaceID       string `json:"workspace_id,omitempty"`
@@ -53,6 +55,15 @@ type Session struct {
 	// Remote says the session belongs to another machine, whose daemon may
 	// take a few seconds to upload what a turn just produced.
 	Remote bool `json:"remote,omitempty"`
+}
+
+// CompareSessionActivity orders sessions newest first, with the shared ref
+// breaking ties at the millisecond precision the phone can display.
+func CompareSessionActivity(a, b Session) int {
+	if order := b.Updated.Truncate(time.Millisecond).Compare(a.Updated.Truncate(time.Millisecond)); order != 0 {
+		return order
+	}
+	return strings.Compare(a.Address, b.Address)
 }
 
 // CostSummary is a session's or a turn's token and money roll-up.

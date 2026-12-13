@@ -170,9 +170,8 @@ export default function SessionListScreen() {
       // chosen there with it.
       void loadRead().then(setRead)
       void loadTitles().then(setTitles)
-      void refresh()
       return () => setFocused(false)
-    }, [refresh]),
+    }, []),
   )
 
   // Aging out of a native session's activity window may not send a push.
@@ -180,10 +179,9 @@ export default function SessionListScreen() {
     if (!focused) return
     const tick = setInterval(() => {
       setNow(Date.now())
-      if (connected) void refresh()
     }, 60_000)
     return () => clearInterval(tick)
-  }, [focused, connected, refresh])
+  }, [focused])
 
   // Losing the socket is not an outage — HTTP polling still refreshes the
   // list — so the banner names a reconnection, not being offline. A brief

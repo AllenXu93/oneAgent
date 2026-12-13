@@ -269,6 +269,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("POST /v1/sessions/{ref}/cancel", g.guard(true, g.cancel))
 	g.mux.Handle("POST /v1/sessions/{ref}/stop", g.guard(true, g.stop))
 	g.mux.Handle("POST /v1/sessions/{ref}/archive", g.guard(true, g.archive))
+	g.mux.Handle("POST /v1/sessions/{ref}/rename", g.guard(true, g.rename))
 	g.mux.Handle("POST /v1/sessions/{ref}/read", g.guard(true, g.markRead))
 	g.mux.Handle("POST /v1/ingest/heartbeat", g.guardIngest(g.ingestHeartbeat))
 	g.mux.Handle("GET /v1/ingest/stream", g.guardIngest(g.ingestLive))

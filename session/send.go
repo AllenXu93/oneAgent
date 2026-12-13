@@ -99,6 +99,18 @@ func (m *Manager) Set(ctx context.Context, p SetParams) (Session, error) {
 	})
 }
 
+// Rename updates display metadata without advancing the conversation's activity.
+func (m *Manager) Rename(id, name string) (Session, error) {
+	return writeMetadata(m.root, id, func(s *Session) (bool, error) {
+		name = engine.Title(name)
+		if s.Name == name {
+			return false, nil
+		}
+		s.Name = name
+		return true, nil
+	})
+}
+
 func (m *Manager) applySwitch(id, name, model, effort string) (Session, error) {
 	current, err := readSession(m.root, id)
 	if err != nil {

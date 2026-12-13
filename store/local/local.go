@@ -159,6 +159,9 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
 	for _, column := range [][2]string{
+		{"custom_title", "TEXT NOT NULL DEFAULT ''"},
+		{"managed_title", "TEXT NOT NULL DEFAULT ''"},
+		{"managed_reason", "TEXT NOT NULL DEFAULT ''"},
 		{"source_stamp", "BLOB NOT NULL DEFAULT X''"},
 		{"source_missing", "INTEGER NOT NULL DEFAULT 0"},
 		{"source_generation", "INTEGER NOT NULL DEFAULT 0"},

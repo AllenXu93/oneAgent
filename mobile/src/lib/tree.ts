@@ -164,7 +164,9 @@ function stamp(node: TreeNode): number {
 }
 
 function byUpdated(a: TreeNode, b: TreeNode): number {
-  return stamp(b) - stamp(a)
+  const left = a.session && sessionKey(a.session)
+  const right = b.session && sessionKey(b.session)
+  return stamp(b) - stamp(a) || (left && right ? (left < right ? -1 : left > right ? 1 : 0) : 0)
 }
 
 function sessionForest(sessions: Session[]): TreeNode[] {

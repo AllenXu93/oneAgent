@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/clis"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -190,6 +191,28 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		result = struct{}{}
 	case "stop":
 		result, err = d.sessions.Stop(ctx, command.ID)
+	case "rename":
+		key := local.Key{Engine: command.Engine, NativeID: command.NativeID}
+		if key.Engine == "" || key.NativeID == "" {
+			err = errors.New("rename needs engine:native_id")
+			break
+		}
+		c, e := d.sessions.Conversation(ctx, key.Engine+":"+key.NativeID)
+		if e != nil {
+			err = e
+			break
+		}
+		managedID := ""
+		if len(c.Managed) > 0 {
+			managedID = c.Managed[len(c.Managed)-1].ID
+		}
+		err = renameLocalSession(ctx, d.sessions, d.db, managedID, key, command.Name)
+		if err == nil && d.bus != nil {
+			d.bus.PublishConversations(c.ID, key.Engine+":"+key.NativeID)
+		}
+		result = struct {
+			Title string `json:"title"`
+		}{Title: engine.Title(command.Name)}
 	case "archive":
 		switch {
 		case command.ID != "":

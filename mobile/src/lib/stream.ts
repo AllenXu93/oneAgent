@@ -16,7 +16,7 @@ export interface StreamUpdate {
 }
 
 export interface StreamMessage {
-  type: 'sessions' | 'transcript' | 'drafts' | 'turn_results' | 'error'
+  type: 'sessions' | 'transcript' | 'drafts' | 'turn_results' | 'workspaces_changed' | 'error'
   session?: string
   view?: TranscriptView
   status?: string
@@ -30,6 +30,7 @@ export interface StreamMessage {
   upsert?: Session[]
   removed?: string[]
   total?: number
+  all_sessions?: boolean
   /** A full list: replace the rows instead of patching them. */
   full?: boolean
   message?: string
@@ -37,7 +38,7 @@ export interface StreamMessage {
 }
 
 export type StreamCommand =
-  | { op: 'list'; limit?: number }
+  | { op: 'list'; limit?: number; all_sessions?: boolean }
   | {
       op: 'watch'
       session: string

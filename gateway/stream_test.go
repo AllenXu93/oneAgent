@@ -5,6 +5,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -133,6 +134,27 @@ func ingest(t *testing.T, f *fixture, row store.Session, events ...store.Event) 
 	rec := f.request(t, http.MethodPost, "/v1/ingest/sessions", ingestToken, string(body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ingest: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestFullListSubscriptionKeepsOldSessions(t *testing.T) {
+	db := memstore.New()
+	now := time.Now().UTC()
+	for i := range 3000 {
+		row := store.Session{Ref: store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: fmt.Sprint(i)},
+			Updated: now.Add(-time.Duration(i) * time.Minute)}
+		if err := db.WriteBatch(t.Context(), row, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFixtureWithStore(t, db)
+	ts := httptest.NewServer(f.gateway)
+	defer ts.Close()
+	ws := dialStream(t, ts, readToken)
+	sendStream(t, ws, streamRequest{Op: "list", AllSessions: true})
+	got := readStream(t, ws)
+	if got.Type != "sessions" || !got.Full || !got.AllSessions || len(got.Upsert) != 3000 || got.Total != 3000 {
+		t.Fatalf("full list: type=%s full=%v all=%v rows=%d total=%d", got.Type, got.Full, got.AllSessions, len(got.Upsert), got.Total)
 	}
 }
 

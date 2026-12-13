@@ -111,7 +111,7 @@ func relative(t time.Time) string {
 	case d < 7*24*time.Hour:
 		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
 	default:
-		return t.Format("2006-01-02")
+		return t.Local().Format("2006-01-02")
 	}
 }
 

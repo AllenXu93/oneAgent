@@ -33,6 +33,7 @@ export function GatewayStreamProvider({ children }: { children: ReactNode }) {
     [ready, gateway, token, changingConnection])
   const currentScope = useRef(scope)
   const sequence = useRef(0)
+  const [streamAll, setStreamAll] = useState(false)
   const active = useRef<Watch | null>(null)
   const listRef = useRef<Scoped<SessionList> | null>(null)
   const [snapshot, setSnapshot] = useState<Scoped<SessionList> | null>(null)
@@ -51,19 +52,34 @@ export function GatewayStreamProvider({ children }: { children: ReactNode }) {
     const next = { scope: owner, value }
     listRef.current = next
     setSnapshot(next)
-    if (persist) writeCache(owner, 'sessions', value)
+    if (persist) {
+      // The full index may exceed the on-disk cache budget. Keep a recent
+      // window for startup and replace it with the complete live index.
+      const recent = value.sessions.map(row => ({ row, updated: Date.parse(row.updated_at) || 0 }))
+        .sort((a, b) => b.updated - a.updated)
+        .slice(0, 200).map(({ row }) => row)
+      writeCache(owner, 'sessions', { sessions: recent, total: value.total })
+    }
   }, [])
+
+  const refreshGroups = useCallback(async () => {
+    if (!scope) return
+    try {
+      const value = await api.workspaces(gateway, token)
+      if (scope !== currentScope.current) return
+      setGroups({ scope, value })
+      writeCache(scope, 'workspaces', value)
+    } catch {
+      // Keep the existing workspace map if the gateway is unavailable.
+    }
+  }, [scope, gateway, token])
 
   const refresh = useCallback(async () => {
     if (!scope) return
     const mine = ++sequence.current
-    const readGroups = api.workspaces(gateway, token).then(value => {
-      if (scope !== currentScope.current) return
-      setGroups({ scope, value })
-      writeCache(scope, 'workspaces', value)
-    }).catch(() => {})
+    void refreshGroups()
     try {
-      const value = await api.list(gateway, token)
+      const value = await api.list(gateway, token, 0)
       if (mine !== sequence.current || scope !== currentScope.current) return
       receiveList(scope, value, true)
       setFailure(null)
@@ -72,24 +88,29 @@ export function GatewayStreamProvider({ children }: { children: ReactNode }) {
       setFailure({ scope, value: errorMessage(error) })
       if (error instanceof ApiError && (error.status === 401 || error.status === 403)) void signOut()
     }
-    void readGroups
-  }, [scope, gateway, token, receiveList, signOut])
+  }, [scope, gateway, token, receiveList, refreshGroups, signOut])
 
   const { connected, send } = useGatewayStream(gateway, token, !!scope, {
     onOpen: (write) => {
       if (!scope) return
-      write({ op: 'list', limit: 200 })
+      setStreamAll(false)
+      write({ op: 'list', all_sessions: true })
+      void refreshGroups()
       active.current?.onOpen(write)
     },
     onMessage: (message) => {
       if (!scope || scope !== currentScope.current) return
       if (message.type === 'sessions') {
+        // An older gateway caps the stream. Let HTTP keep the complete set.
+        if (!message.all_sessions) return
+        setStreamAll(true)
         sequence.current++
         const previous = listRef.current?.scope === scope ? listRef.current.value : null
         const sessions = message.full ? message.upsert ?? [] : applySessions(previous?.sessions ?? [], message)
-        const total = message.total ?? (message.full || sessions.length === 0 ? sessions.length : previous?.total ?? sessions.length)
-        receiveList(scope, { sessions, total }, true)
+        receiveList(scope, { sessions, total: sessions.length }, true)
         setFailure(null)
+      } else if (message.type === 'workspaces_changed') {
+        void refreshGroups()
       } else if (message.session && message.session === active.current?.key) {
         active.current.onMessage(message)
       } else if (message.type === 'error' && !message.session) {
@@ -112,10 +133,10 @@ export function GatewayStreamProvider({ children }: { children: ReactNode }) {
   }, [scope, receiveList, refresh])
 
   useEffect(() => {
-    if (!scope || connected) return
-    const timer = setInterval(() => void refresh(), 15_000)
+    if (!scope || (connected && streamAll)) return
+    const timer = setInterval(() => void refresh(), connected ? 60_000 : 15_000)
     return () => clearInterval(timer)
-  }, [scope, connected, refresh])
+  }, [scope, connected, streamAll, refresh])
 
   const subscribe = useCallback((watch: Watch) => {
     const previous = active.current

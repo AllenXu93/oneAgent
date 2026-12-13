@@ -425,7 +425,7 @@ func convert(d *dir, depth int) *Node {
 				}
 				return 1
 			}
-			return cmp.Compare(b.Session.Updated.Unix(), a.Session.Updated.Unix())
+			return model.CompareSessionActivity(*a.Session, *b.Session)
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})
@@ -718,7 +718,7 @@ func sortSessionNodes(nodes []*Node) {
 			}
 			return 1
 		}
-		return cmp.Compare(b.Session.Updated.Unix(), a.Session.Updated.Unix())
+		return model.CompareSessionActivity(*a.Session, *b.Session)
 	})
 }
 

@@ -17,8 +17,8 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16, $17, $18, $19, $20, $21, $22)
+		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path, custom_title, activity_at, incomplete_reason)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $25, $26)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = EXCLUDED.cwd,
 			parent = EXCLUDED.parent,
@@ -35,13 +35,16 @@ func (s *Store) WriteBatch(ctx context.Context, row store.Session, events []stor
 			effort = EXCLUDED.effort,
 			managed_id = EXCLUDED.managed_id,
 			status = EXCLUDED.status,
+			incomplete_reason = EXCLUDED.incomplete_reason,
 			owner = EXCLUDED.owner,
-			title = CASE WHEN EXCLUDED.title <> '' AND (sessions.title = '' OR sessions.title = sessions.cwd)
+			title = CASE WHEN EXCLUDED.title <> '' AND ($24 OR sessions.title = '' OR sessions.title = sessions.cwd)
 				THEN EXCLUDED.title ELSE sessions.title END,
+			custom_title = CASE WHEN $24 OR EXCLUDED.custom_title <> '' THEN EXCLUDED.custom_title ELSE sessions.custom_title END,
+			activity_at = COALESCE(EXCLUDED.activity_at, sessions.activity_at),
 			started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
 			updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)`,
 		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Parent), clean(row.Title), row.Started, row.Updated, row.State,
-		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), clean(row.WorkspaceID), row.Archived, clean(row.ParentThreadID), clean(row.AgentPath), clean(row.ProjectID), clean(row.ProjectName), clean(row.ProjectPath))
+		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), clean(row.WorkspaceID), row.Archived, clean(row.ParentThreadID), clean(row.AgentPath), clean(row.ProjectID), clean(row.ProjectName), clean(row.ProjectPath), clean(row.CustomTitle), row.TitleSynced, nullTime(row.Activity), clean(row.IncompleteReason))
 	if err != nil {
 		return err
 	}

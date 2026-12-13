@@ -7,6 +7,22 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 )
 
+// BackfillSessionMetadata queues existing rows once so the gateway receives
+// corrected titles and activity without replaying their transcripts.
+func (s *Store) BackfillSessionMetadata(ctx context.Context) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		added, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO machine(key, value) VALUES ('session_metadata_v1', '')`)
+		if err != nil {
+			return err
+		}
+		if n, err := added.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET row_dirty = row_dirty + 1 WHERE excluded = 0 AND cwd <> ''`)
+		return err
+	})
+}
+
 // Delete is a remote delete waiting in the outbox.
 type Delete struct {
 	ID int64
@@ -56,7 +72,8 @@ type Dirty struct {
 // Dirty returns the sessions whose row or events changed since they were uploaded. The
 // row's status is the managed status only.
 func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+sessionColumns+`, uploaded_seq, row_dirty FROM sessions
+	rows, err := s.db.QueryContext(ctx, `SELECT `+sessionColumns+`, uploaded_seq, row_dirty, managed_reason,
+		COALESCE((SELECT MAX(ts) FROM events WHERE engine = sessions.engine AND native_id = sessions.native_id), 0) FROM sessions
 		WHERE row_dirty > 0 AND excluded = 0 AND cwd <> ''`)
 	if err != nil {
 		return nil, err
@@ -65,15 +82,16 @@ func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
 	var out []Dirty
 	for rows.Next() {
 		var d Dirty
-		var started, updated int64
+		var started, updated, activity int64
 		var archived int
 		r := &d.Row
-		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &r.WorkspaceID, &archived, &r.ParentThreadID, &r.AgentPath, &r.ProjectID, &r.ProjectName, &r.ProjectPath, &d.Uploaded, &d.Gen); err != nil {
+		if err = rows.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &r.WorkspaceID, &archived, &r.ParentThreadID, &r.AgentPath, &r.ProjectID, &r.ProjectName, &r.ProjectPath, &r.CustomTitle, &d.Uploaded, &d.Gen, &r.IncompleteReason, &activity); err != nil {
 			return nil, err
 		}
 		r.Archived = archived != 0
 		r.Machine, r.Address, r.Updated = s.machine, r.Ref.String(), fromNano(updated)
 		r.Status = store.NormalizeStatus(r.Status)
+		r.Activity = fromNano(activity)
 		if started != 0 {
 			at := fromNano(started)
 			r.Started = &at

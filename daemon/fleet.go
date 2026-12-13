@@ -25,11 +25,6 @@ const remoteQueryTimeout = 10 * time.Second
 // is slow or down; a cached list is fine for this long.
 const remoteRefreshEvery = 15 * time.Second
 
-// activityLookback bounds the last-event lookup for the list. A session file
-// whose modification time is older than this cannot have a newer event,
-// because writing an event also writes the file.
-const activityLookback = 32 * 24 * time.Hour
-
 // Fleet is the session API a local client (the desktop window, and later the
 // CLI) sees. It answers from this machine's stores and reaches other machines
 // through the gateway, so clients never open SQLite or Postgres themselves.
