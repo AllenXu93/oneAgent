@@ -329,7 +329,7 @@ func TestRowCarriesModelAndManaged(t *testing.T) {
 	if err != nil || row.Model != "claude-x" || row.State != "done" || row.Status != store.StatusCompleted {
 		t.Fatalf("row = %+v, %v", row, err)
 	}
-	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), "m1", store.StatusInProgress); err != nil {
+	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), "m1", store.StatusInProgress, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	a.sync()
@@ -363,13 +363,50 @@ func TestRowKeepsTheManagedModel(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "metadata.json"), body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), managed.ID, store.StatusCompleted); err != nil {
+	if err = a.d.db.RecordManaged(context.Background(), localKey("s1"), managed.ID, store.StatusCompleted, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	a.sync()
 	row, err := sink.GetSession(context.Background(), store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"})
 	if err != nil || row.Model != managed.Model || row.Effort != "high" {
 		t.Fatalf("row = %+v, %v", row, err)
+	}
+}
+
+func TestManagedTitleChangesUploadWithoutNewEvents(t *testing.T) {
+	sink := newFlaky()
+	a := newMachine(t, sink, "a")
+	a.writeClaude("s1", claudeLine("/work", "original"))
+	a.sync()
+	ctx := t.Context()
+	managed := session.Session{
+		ID: "0123456789abcdef01234567", Name: "chosen", Machine: "a", Engine: "claude", CWD: "/work",
+		NativeID: "s1", Status: session.StatusCompleted,
+	}
+	body, err := json.Marshal(managed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.state, managed.ID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "metadata.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+	before, err := sink.GetSession(ctx, ref)
+	if err != nil || before.Title != "chosen" {
+		t.Fatalf("first name = %q, %v", before.Title, err)
+	}
+	if _, err := a.d.sessions.Rename(managed.ID, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	after, err := sink.GetSession(ctx, ref)
+	if err != nil || after.Title != "renamed" || !after.Updated.Equal(before.Updated) {
+		t.Fatalf("renamed = %q, updated %v, error %v", after.Title, after.Updated, err)
 	}
 }
 

@@ -330,6 +330,13 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		body := map[string]any{"turn_id": command.TurnID, "managed_id": command.ID}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/"+command.Kind, body)
 
+	case "rename":
+		ref, err := refOf(machine, command)
+		if err != nil {
+			return "", err
+		}
+		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/rename", map[string]string{"title": command.Name})
+
 	case "archive":
 		ref, err := refOf(machine, command)
 		if err != nil {

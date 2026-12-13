@@ -88,6 +88,9 @@ func (g *Gateway) list(w http.ResponseWriter, r *http.Request) error {
 // querySessions reads a list and drops the machines this gateway does not
 // serve. The REST list and the stream share it, so both show the same rows.
 func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]store.Session, int, error) {
+	if len(q.Machines) == 0 {
+		q.Machines = slices.Collect(maps.Keys(g.allowed))
+	}
 	rows, total, err := g.store.QuerySessions(ctx, q)
 	if err != nil {
 		return nil, 0, err
@@ -100,9 +103,6 @@ func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]st
 			}
 		}
 		rows = kept
-		if len(q.Machines) == 0 {
-			total = len(kept)
-		}
 	}
 	// Read marks are shared state, not part of the row the machine uploaded.
 	// A store that does not keep them leaves each device its own.

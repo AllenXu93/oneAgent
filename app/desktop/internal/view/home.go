@@ -179,9 +179,7 @@ func (a *App) homeWorkspaceMatch(s model.Session) bool {
 // homeSessions uses the same filters as the tree and orders rows by last activity.
 func (a *App) homeSessions() []model.Session {
 	out := a.filteredSessions()
-	slices.SortStableFunc(out, func(a, b model.Session) int {
-		return b.Updated.Compare(a.Updated)
-	})
+	slices.SortStableFunc(out, model.CompareSessionActivity)
 	return out
 }
 

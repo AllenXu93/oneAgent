@@ -117,6 +117,48 @@ func TestIngestReplacesDirectoryTitleWithSessionTitle(t *testing.T) {
 	}
 }
 
+func TestUploadedSessionMetadataUsesSharedTitleAndActivity(t *testing.T) {
+	db, _ := storetest.Postgres(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	old := store.Session{Ref: store.Ref{Machine: "mac", Engine: "codex", NativeID: "old"}, Title: "first prompt", Updated: now}
+	recent := store.Session{Ref: store.Ref{Machine: "mac", Engine: "codex", NativeID: "recent"}, Updated: now.Add(-time.Hour)}
+	if err := db.WriteBatch(ctx, old, []store.Event{{Offset: 1, Event: engine.Event{Time: now.Add(-12 * time.Hour), Type: engine.TypeUser}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteBatch(ctx, recent, nil); err != nil {
+		t.Fatal(err)
+	}
+	old.Title, old.CustomTitle, old.TitleSynced = "original title", "chosen title", true
+	if err := db.WriteBatch(ctx, old, nil); err != nil {
+		t.Fatal(err)
+	}
+	// An older daemon can still upload without clearing the shared override.
+	legacy := old
+	legacy.Title, legacy.CustomTitle, legacy.TitleSynced = "old metadata", "", false
+	if err := db.WriteBatch(ctx, legacy, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, total, err := db.QuerySessions(ctx, store.SessionQuery{Limit: 1})
+	if err != nil || total != 2 || len(rows) != 1 || rows[0].Ref != recent.Ref {
+		t.Fatalf("first page = %+v, %d, %v", rows, total, err)
+	}
+	rows, _, err = db.QuerySessions(ctx, store.SessionQuery{Limit: 1,
+		After: &store.SessionPosition{Ref: rows[0].Ref, Updated: rows[0].Updated}})
+	if err != nil || len(rows) != 1 || rows[0].Title != "chosen title" ||
+		rows[0].OriginalTitle != "original title" || !rows[0].Updated.Equal(now.Add(-12*time.Hour)) {
+		t.Fatalf("second page = %+v, %v", rows, err)
+	}
+	old.CustomTitle = ""
+	if err := db.WriteBatch(ctx, old, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetSession(ctx, old.Ref)
+	if err != nil || got.Title != "original title" || got.CustomTitle != "" || !got.Updated.Equal(rows[0].Updated) {
+		t.Fatalf("reset title = %+v, %v", got, err)
+	}
+}
+
 // Filtering in the database gives the same rows as store.Session.IsActive on what is read
 // back, for every status word that can be stored.
 func TestQuerySessions(t *testing.T) {
@@ -126,6 +168,7 @@ func TestQuerySessions(t *testing.T) {
 		stale := now.Add(-2 * store.ActiveWindow)
 		cases := []struct {
 			native, status, state string
+			reason                string
 			updated               time.Time
 			managed, active       bool
 		}{
@@ -136,6 +179,9 @@ func TestQuerySessions(t *testing.T) {
 			{native: "failed", state: engine.StateFailed, updated: now},
 			{native: "managed-running", status: store.StatusInProgress, state: engine.StateDone, updated: stale, managed: true, active: true},
 			{native: "managed-done", status: store.StatusCompleted, state: engine.StateAsking, updated: now, managed: true},
+			{native: "managed-held", status: store.StatusHeld, state: engine.StateDone, updated: stale, managed: true, active: true},
+			{native: "managed-question", status: store.StatusIncomplete, reason: store.ReasonInputRequired, state: engine.StateDone, updated: stale, managed: true, active: true},
+			{native: "managed-timeout", status: store.StatusIncomplete, reason: store.ReasonTimeout, state: engine.StateAsking, updated: stale, managed: true},
 			{native: "managed-open", status: store.StatusCompleted, state: engine.StateOpen, updated: now, managed: true},
 			{native: "old-working", status: "working", state: engine.StateDone, updated: stale, managed: true, active: true},
 			{native: "old-waiting", status: "waiting", state: engine.StateAsking, updated: stale, managed: true, active: true},
@@ -143,6 +189,7 @@ func TestQuerySessions(t *testing.T) {
 		}
 		for i, c := range cases {
 			row := store.Session{Ref: store.Ref{Machine: "a", Engine: "claude", NativeID: c.native}, Updated: c.updated.Add(time.Duration(i) * time.Millisecond), State: c.state, Status: c.status}
+			row.IncompleteReason = c.reason
 			if c.managed {
 				row.ManagedID = "m-" + c.native
 			}
@@ -167,10 +214,13 @@ func TestQuerySessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := names(rows)
-		wantActive := 0
+		wantActive, wantManaged := 0, 0
 		for _, c := range cases {
 			if c.active {
 				wantActive++
+			}
+			if c.managed {
+				wantManaged++
 			}
 			if got[c.native] != c.active {
 				t.Errorf("%s: active = %v, want %v", c.native, got[c.native], c.active)
@@ -191,7 +241,7 @@ func TestQuerySessions(t *testing.T) {
 		if rows[0].Updated.Before(rows[1].Updated) {
 			t.Fatalf("not newest first: %+v", rows)
 		}
-		if rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "a", Managed: true, Limit: 1}); err != nil || len(rows) != 1 || total != 6 || rows[0].ManagedID == "" {
+		if rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "a", Managed: true, Limit: 1}); err != nil || len(rows) != 1 || total != wantManaged || rows[0].ManagedID == "" {
 			t.Fatalf("managed: %+v, total %d, %v", rows, total, err)
 		}
 		if rows, total, err = db.QuerySessions(ctx, store.SessionQuery{Machine: "none"}); err != nil || len(rows) != 0 || total != 0 {

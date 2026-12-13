@@ -98,6 +98,22 @@ func (f *fixture) request(t *testing.T, method, path, token, body string) *httpt
 	return rec
 }
 
+func TestRenameRoutesToTheOwningMachine(t *testing.T) {
+	f := newFixture(t)
+	const path = "/v1/sessions/gpu-1:codex:native/rename"
+	if rec := f.request(t, http.MethodPost, path, readToken, `{"title":"shared"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("read-only rename = %d", rec.Code)
+	}
+	if rec := f.request(t, http.MethodPost, path, controlToken, `{"title":" shared "}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("rename = %d: %s", rec.Code, rec.Body)
+	}
+	if len(f.commands) != 1 || f.commands[0].machine != "gpu-1" ||
+		f.commands[0].command.Kind != "rename" || f.commands[0].command.NativeID != "native" ||
+		f.commands[0].command.Name != "shared" {
+		t.Fatalf("commands = %+v", f.commands)
+	}
+}
+
 func TestListNeedsAReadToken(t *testing.T) {
 	f := newFixture(t)
 	if rec := f.request(t, http.MethodGet, "/v1/sessions", "", ""); rec.Code != http.StatusUnauthorized {

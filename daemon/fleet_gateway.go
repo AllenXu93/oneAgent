@@ -167,7 +167,7 @@ func (f *Fleet) streamGateway(ctx context.Context, backend fleetBackend, gen int
 
 	// The list is the remote feed's source. The gateway sends the full set
 	// first, then only the rows that change.
-	if err = conn.Send(ctx, streamproto.Request{Op: streamproto.OpList, Limit: remoteListLimit}); err != nil {
+	if err = conn.Send(ctx, streamproto.Request{Op: streamproto.OpList, Limit: remoteListLimit, AllSessions: true}); err != nil {
 		return err
 	}
 	if err = f.resubscribeGatewayWatches(ctx); err != nil {

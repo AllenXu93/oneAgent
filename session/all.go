@@ -221,7 +221,8 @@ func mergeManaged(rows []store.Session, managed []Session, machine string) []sto
 		// the one that follows the conversation (the CLI's custom-title or
 		// ai-title); the managed title is only the prompt that started it and
 		// would rename an adopted session to the message that adopted it.
-		row.Title = firstOf(s.Name, row.Title, s.Title)
+		row.Title = firstOf(s.Name, row.CustomTitle, row.Title, s.Title)
+		row.CustomTitle = firstOf(s.Name, row.CustomTitle)
 		row.Labels = s.Labels
 		// What the session asks for beats what its file last reported. A gateway
 		// may resolve an alias to a different name on every call, so the file's
@@ -257,7 +258,7 @@ func setConversationIDs(rows []store.Session, managed []Session) {
 func rowOf(s Session, machine string) store.Session {
 	row := store.Session{
 		Ref: store.Ref{Machine: machine, Engine: s.Engine, NativeID: s.NativeID},
-		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), Updated: s.Updated,
+		CWD: s.CWD, Workspace: s.Workspace, Title: firstOf(s.Name, s.Title), CustomTitle: s.Name, Updated: s.Updated,
 		Model: firstOf(s.Model, s.ModelUsed), Effort: firstOf(s.Effort, s.EffortUsed),
 		ManagedID: s.ID, Status: s.Status, IncompleteReason: s.IncompleteReason,
 		Archived: s.Archived, Labels: s.Labels,

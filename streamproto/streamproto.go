@@ -47,6 +47,8 @@ type Request struct {
 	Op string `json:"op"` // list, watch, unwatch
 	// Limit is the session list's size; zero means 200.
 	Limit int `json:"limit,omitempty"`
+	// AllSessions asks for the full metadata list so client-side filters can see every session.
+	AllSessions bool `json:"all_sessions,omitempty"`
 	// Session is machine:engine:native_id for watch and unwatch.
 	Session    string `json:"session,omitempty"`
 	TerminalID string `json:"terminal_id,omitempty"`
@@ -117,6 +119,8 @@ type Message struct {
 	Removed []string `json:"removed,omitempty"`
 	// Total is how many rows matched before Limit.
 	Total int `json:"total,omitempty"`
+	// AllSessions distinguishes an unbounded list from an older gateway's limited view.
+	AllSessions bool `json:"all_sessions,omitempty"`
 	// Full marks a list that replaces the client's rows instead of patching
 	// them. The first list on a connection is full, so rows removed while the
 	// client was away do not linger.

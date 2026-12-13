@@ -73,6 +73,10 @@ type Options struct {
 	Log io.Writer
 }
 
+type recordedSession struct {
+	id, status, reason, name string
+}
+
 type daemon struct {
 	watchMu       sync.Mutex
 	cfg           config.Config
@@ -91,7 +95,7 @@ type daemon struct {
 	reparse  bool
 
 	// The managed sessions as last recorded, so only a change writes.
-	managed map[local.Key][2]string
+	managed map[local.Key]recordedSession
 
 	mu       sync.Mutex
 	sink     store.Sink // nil until opened
@@ -258,7 +262,7 @@ func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon
 	d := &daemon{
 		cfg: opts.Config, cfgPath: cfgPath, root: sessions.Root(), db: db, sessions: sessions,
 		open: opts.Open, log: opts.Log,
-		reparse: opts.Reparse, managed: map[local.Key][2]string{}, retryMin: retryMin, retryMax: retryMax,
+		reparse: opts.Reparse, managed: map[local.Key]recordedSession{}, retryMin: retryMin, retryMax: retryMax,
 	}
 	if d.log == nil {
 		d.log = io.Discard
@@ -289,6 +293,13 @@ func start(opts Options) (*daemon, func(), error) {
 	if err != nil {
 		_ = lock.Close()
 		return nil, nil, err
+	}
+	if opts.Open != nil {
+		if err = db.BackfillSessionMetadata(context.Background()); err != nil {
+			db.Close()
+			_ = lock.Close()
+			return nil, nil, err
+		}
 	}
 	// The progress file of the version that had no local store: the local store
 	// replaces it, and what it knew is not worth keeping.

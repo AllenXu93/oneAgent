@@ -286,6 +286,16 @@ func (c *streamConn) keepalive() {
 				c.cancel()
 				return
 			}
+			c.mu.Lock()
+			refreshList := c.list != nil && c.list.limit == 0
+			if refreshList {
+				// Inferred native status can age out without an upload.
+				c.listDirty = true
+			}
+			c.mu.Unlock()
+			if refreshList {
+				c.kick()
+			}
 		}
 	}
 }
@@ -309,10 +319,12 @@ func (c *streamConn) send(msg streamMessage) {
 
 func (c *streamConn) watchList(req streamRequest) {
 	limit := req.Limit
-	if limit <= 0 {
+	switch {
+	case req.AllSessions:
+		limit = 0
+	case limit <= 0:
 		limit = 200
-	}
-	if limit > streamMaxList {
+	case limit > streamMaxList:
 		limit = streamMaxList
 	}
 	c.mu.Lock()

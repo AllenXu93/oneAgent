@@ -239,12 +239,67 @@ func TestOwnerQueuesDeleteAndStaysThroughCollection(t *testing.T) {
 	}
 }
 
+func TestCustomTitleSurvivesCollection(t *testing.T) {
+	s := open(t)
+	ref := store.Ref{Engine: key.Engine, NativeID: key.NativeID}
+	first := step("/f", 10, true)
+	first.Meta.Title = "original"
+	if err := s.Commit(ctx, key, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTitle(ctx, key, "custom"); err != nil {
+		t.Fatal(err)
+	}
+	first.Meta.Title = "updated original"
+	if err := s.Commit(ctx, key, first); err != nil {
+		t.Fatal(err)
+	}
+	got := must(s.GetSession(ctx, ref))
+	if got.Title != "custom" || !got.Updated.Equal(first.Updated) {
+		t.Fatalf("renamed row = %+v", got)
+	}
+	dirty := must(s.Dirty(ctx))
+	if len(dirty) != 1 || dirty[0].Row.Title != "updated original" || dirty[0].Row.CustomTitle != "custom" {
+		t.Fatalf("upload = %+v", dirty)
+	}
+	if err := s.SetTitle(ctx, key, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got = must(s.GetSession(ctx, ref)); got.Title != "updated original" {
+		t.Fatalf("reset row = %+v", got)
+	}
+}
+
+func TestBackfillSessionMetadataKeepsUploadedEvents(t *testing.T) {
+	s := open(t)
+	if err := s.Commit(ctx, key, step("/f", 10, true, "original")); err != nil {
+		t.Fatal(err)
+	}
+	initial := must(s.Dirty(ctx))[0]
+	_, last, err := s.EventsAfter(ctx, key, 0, 10)
+	if err != nil || last == 0 {
+		t.Fatalf("last event = %d, %v", last, err)
+	}
+	if err = s.Uploaded(ctx, initial, last, true); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		if err = s.BackfillSessionMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirty := must(s.Dirty(ctx))
+	if len(dirty) != 1 || dirty[0].Uploaded != last || dirty[0].Gen != 1 {
+		t.Fatalf("backfill = %+v", dirty)
+	}
+}
+
 func TestManagedAndInfo(t *testing.T) {
 	s := open(t)
 	if err := s.Commit(ctx, key, step("/f", 10, true, "a")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordManaged(ctx, key, "m1", store.StatusInProgress); err != nil {
+	if err := s.RecordManaged(ctx, key, "m1", store.StatusInProgress, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	row, err := s.GetSession(ctx, store.Ref{Engine: "claude", NativeID: "s"})

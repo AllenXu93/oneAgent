@@ -71,7 +71,7 @@ import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/
 import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
 import { type TurnResult } from '@/lib/results'
 import { useTheme } from '@/lib/theme'
-import { loadTitles, renameSession } from '@/lib/titles'
+import { forgetLocalTitle, loadTitles } from '@/lib/titles'
 import { buildTurns, elapsedLabel, isLiveStatus, oneLine, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
 
@@ -804,9 +804,25 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   async function saveTitle(name: string) {
     if (!session) return
-    await renameSession(session, name)
-    setTitles(await loadTitles())
-    setRenameOpen(false)
+    setSendError('')
+    try {
+      const wanted = name.trim()
+      const changed = wanted || session.custom_title
+        ? await api.rename(gateway, token, ref, wanted)
+        : null
+      await forgetLocalTitle(session)
+      setTitles(await loadTitles())
+      setRenameOpen(false)
+      const shared = changed?.result.title
+      if (shared !== undefined) {
+        setSession(current => current && refOf(current) === sessionKey
+          ? { ...current, title: shared || current.original_title, custom_title: shared || undefined }
+          : current)
+      }
+    } catch (error) {
+      setRenameOpen(false)
+      setSendError(errorMessage(error))
+    }
   }
 
   async function toggleArchive() {
@@ -843,7 +859,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   if (!valid) return <Redirect href="/" />
   if (!token) return <Redirect href="/settings" />
 
-  const override = titles[sessionKey]
+  const override = session?.custom_title || titles[sessionKey]
   const sessionCost = cost?.key === sessionKey ? cost.value : null
   const heading = override || (session ? title(session) : (params.title ?? '会话'))
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')

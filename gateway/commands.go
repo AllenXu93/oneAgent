@@ -219,6 +219,33 @@ func (g *Gateway) managedCommand(w http.ResponseWriter, r *http.Request, kind st
 	return nil
 }
 
+func (g *Gateway) rename(w http.ResponseWriter, r *http.Request) error {
+	ref, err := g.parseControlRef(r)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Title *string `json:"title"`
+	}
+	if err := decode(r, &body); err != nil {
+		return err
+	}
+	if body.Title == nil {
+		return badRequest("title is required")
+	}
+	if _, err := fleet.Get(r.Context(), g.store, ref); err != nil {
+		return notFound(err)
+	}
+	result, err := g.dispatchCommand(r, ref.Machine, store.Command{
+		Kind: "rename", Engine: ref.Engine, NativeID: ref.NativeID, Name: strings.TrimSpace(*body.Title),
+	})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, gatewayapi.CommandReply[any]{Result: result})
+	return nil
+}
+
 func (g *Gateway) archive(w http.ResponseWriter, r *http.Request) error {
 	ref, err := g.parseControlRef(r)
 	if err != nil {

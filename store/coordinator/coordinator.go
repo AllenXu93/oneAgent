@@ -147,6 +147,25 @@ func (s *Store) WriteBatch(ctx context.Context, r store.Session, events []store.
 		return e
 	}
 	defer tx.Rollback()
+	var previous []byte
+	if e = tx.QueryRowContext(ctx, "SELECT body FROM sessions WHERE ref=?", r.Ref.String()).Scan(&previous); e == nil {
+		var old store.Session
+		if e = json.Unmarshal(previous, &old); e != nil {
+			return e
+		}
+		if !r.TitleSynced && r.CustomTitle == "" {
+			r.CustomTitle = old.CustomTitle
+		}
+		if r.Title == "" || !r.TitleSynced && old.Title != "" && old.Title != old.CWD {
+			r.Title = old.Title
+		}
+		if r.Activity.IsZero() {
+			r.Activity = old.Activity
+		}
+	} else if !errors.Is(e, sql.ErrNoRows) {
+		return e
+	}
+	r.TitleSynced = false
 	b, e := json.Marshal(r)
 	if e != nil {
 		return e
@@ -193,6 +212,12 @@ func decode(b []byte) (store.Session, error) {
 	}
 	if r.Status == store.StatusIncomplete && r.IncompleteReason == "" {
 		r.IncompleteReason = store.CollectedReason(r.State, r.Updated, time.Now())
+	}
+	if !r.Activity.IsZero() {
+		r.Updated, r.Activity = r.Activity, time.Time{}
+	}
+	if r.CustomTitle != "" {
+		r.OriginalTitle, r.Title = r.Title, r.CustomTitle
 	}
 	return r, nil
 }

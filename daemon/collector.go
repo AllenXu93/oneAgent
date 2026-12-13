@@ -435,17 +435,17 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 			receiptErrors = append(receiptErrors, err)
 		}
 		key := local.Key{Engine: s.Engine, NativeID: s.NativeID}
-		status := s.Status
-		if status == store.StatusIncomplete && s.IncompleteReason == store.ReasonBusy {
+		status, reason := s.Status, s.IncompleteReason
+		if status == store.StatusIncomplete && reason == store.ReasonBusy {
 			// The native writer still owns this conversation. A remote reader
 			// can infer liveness from the collected state and activity time.
-			status = ""
+			status, reason = "", ""
 		}
-		now := [2]string{s.ID, status}
+		now := recordedSession{id: s.ID, status: status, reason: reason, name: s.Name}
 		if s.NativeID == "" || current[key] != s.ID || d.managed[key] == now {
 			continue
 		}
-		if err = d.db.RecordManaged(ctx, key, s.ID, status); err != nil {
+		if err = d.db.RecordManaged(ctx, key, s.ID, status, reason, s.Name); err != nil {
 			return err
 		}
 		d.managed[key] = now

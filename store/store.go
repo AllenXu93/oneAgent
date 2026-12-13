@@ -170,10 +170,17 @@ type Session struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	// WorkspaceOverride records an explicit user assignment: "" (automatic),
 	// "none" (explicitly removed from any workspace), or a workspace ID.
-	WorkspaceOverride string     `json:"workspace_override,omitempty"`
-	Title             string     `json:"title,omitempty"`
-	Started           *time.Time `json:"started_at,omitempty"`
-	Updated           time.Time  `json:"updated_at"`
+	WorkspaceOverride string `json:"workspace_override,omitempty"`
+	Title             string `json:"title,omitempty"`
+	// CustomTitle is the user-chosen name on the owning machine.
+	CustomTitle   string `json:"custom_title,omitempty"`
+	OriginalTitle string `json:"original_title,omitempty"`
+	// TitleSynced goes on uploads that carry the owner's current title, including a reset.
+	TitleSynced bool       `json:"title_synced,omitempty"`
+	Started     *time.Time `json:"started_at,omitempty"`
+	Updated     time.Time  `json:"updated_at"`
+	// Activity carries the latest event time known by the uploader.
+	Activity time.Time `json:"activity_at,omitzero"`
 	// Model and Effort are the latest the session's file shows, or, for a session
 	// oneagent runs, the setting it asks for. A gateway may resolve a model alias
 	// to a different name on every call, so the file's name is not a stable label.
@@ -636,7 +643,8 @@ const WorkspaceRulesKind = "workspace-rules"
 // Version 10 adds an explicit driver-planned fork. Version 11 adds reading one
 // file under a session's working directory for a remote preview. Version 12
 // adds remote workspace registration with optional directory creation.
-const CommandVersion = 12
+// Version 13 adds renaming a native session on its owning machine.
+const CommandVersion = 13
 
 // CommandReadFileVersion is the format that can read a session file.
 const CommandReadFileVersion = 11
@@ -651,6 +659,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Kind == "rename" {
+		return 13
+	}
 	if c.Kind == "workspace_create" {
 		return 12
 	}

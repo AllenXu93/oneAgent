@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 	status     text,
 	PRIMARY KEY (machine, engine, native_id)
 );
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS activity_at timestamptz;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS custom_title text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS incomplete_reason text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS transcript_indexed boolean NOT NULL DEFAULT false;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model text NOT NULL DEFAULT '';
@@ -102,6 +105,7 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS native_message_id text NOT NULL DEFA
 ALTER TABLE events ADD COLUMN IF NOT EXISTS parts jsonb NOT NULL DEFAULT 'null';
 CREATE INDEX IF NOT EXISTS events_session_part ON events (machine,engine,native_id,id) WHERE parts <> 'null'::jsonb;
 CREATE INDEX IF NOT EXISTS events_session ON events (machine, engine, native_id, id);
+CREATE INDEX IF NOT EXISTS events_activity ON events (machine, engine, native_id, ts DESC) WHERE ts IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_usage ON events (machine, engine, usage_id) WHERE usage_id <> '';
 -- The usage report scans the priced rows of a time window and groups them;
 -- covering the grouped columns keeps that scan off the full event table.

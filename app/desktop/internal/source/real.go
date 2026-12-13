@@ -199,9 +199,7 @@ func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
 	}
 	s.prefsMu.Unlock()
 
-	// The daemon corrects event-based activity inside its lookback. An older
-	// row can still carry a file time that moved for metadata; only the few
-	// rows that would be unread need the extra event lookup.
+	// Older daemons can still report file time for historical rows.
 	s.correctUnread(ctx, out, routes)
 	return out, nil
 }
@@ -539,19 +537,21 @@ func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendR
 	return sendResult(result), nil
 }
 
-// Rename changes a managed session's name. A collected session has nowhere to
-// keep a name, so this window remembers the new title itself.
+// Rename writes the shared title and clears any old device-specific override.
 func (s *Sessions) Rename(ctx context.Context, key, name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("名称不能为空")
 	}
-	if r, ok := s.route(key); ok && r.kind == routeManaged {
-		return s.conversations.Rename(ctx, key, name)
+	if err := s.conversations.Rename(ctx, key, name); err != nil {
+		return err
 	}
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	setTitle(&s.prefs.Titles, key, name)
+	if _, exists := s.prefs.Titles[key]; !exists {
+		return nil
+	}
+	delete(s.prefs.Titles, key)
 	return savePrefs(s.prefs)
 }
 
@@ -607,7 +607,7 @@ const readSlack = 2 * time.Second
 func (s *Sessions) applyPrefs(view *model.Session) {
 	s.prefsMu.RLock()
 	defer s.prefsMu.RUnlock()
-	if title := s.prefs.Titles[view.Key]; title != "" {
+	if title := s.prefs.Titles[view.Key]; title != "" && !view.SharedTitle {
 		view.Title = title
 	}
 	view.Pinned = s.prefs.Pinned[view.Key]
@@ -905,7 +905,18 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 	if row.Started != nil {
 		view.Started = *row.Started
 	}
-	view.Title = firstNonEmpty(row.Title, filepath.Base(row.CWD), row.NativeID, "未命名 session")
+	view.SharedTitle = row.CustomTitle != ""
+	view.Title = strings.TrimSpace(row.Title)
+	if view.Title == "" {
+		if dir := filepath.Base(row.CWD); dir != "." && dir != string(filepath.Separator) {
+			view.Title = dir
+		} else if row.NativeID != "" {
+			id := []rune(row.NativeID)
+			view.Title = row.Engine + " · " + string(id[:min(8, len(id))])
+		} else {
+			view.Title = "未命名 session"
+		}
+	}
 
 	r := route{engine: row.Engine, native: row.NativeID, managed: row.ManagedID, cwd: row.CWD}
 	switch {

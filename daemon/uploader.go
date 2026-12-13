@@ -198,6 +198,12 @@ func (d *daemon) managedRow(ctx context.Context, row *store.Session) {
 	if err != nil {
 		return
 	}
+	if s.Name != "" {
+		row.CustomTitle = s.Name
+	}
+	if row.Title == "" {
+		row.Title = s.Title
+	}
 	if s.Model != "" {
 		row.Model = s.Model
 	}
@@ -209,11 +215,12 @@ func (d *daemon) managedRow(ctx context.Context, row *store.Session) {
 // pushSession sends a session's row with its new events, a batch at a time. A session
 // with an owner sends its row alone: its content is kept elsewhere.
 func (d *daemon) pushSession(ctx context.Context, sink store.Sink, item local.Dirty) error {
+	item.Row.TitleSynced = true
 	d.managedRow(ctx, &item.Row)
 	if at, ok := nativeActivityAfterFailure(ctx, d.db, d.sessions, []store.Session{item.Row})[item.Key]; ok {
 		// The native conversation resumed. Let the gateway infer its current
 		// status from the file state and activity instead of the old run.
-		item.Row.Updated, item.Row.Status = at, ""
+		item.Row.Updated, item.Row.Status, item.Row.IncompleteReason = at, "", ""
 	}
 	uploaded := item.Uploaded
 	for {

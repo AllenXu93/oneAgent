@@ -12,13 +12,29 @@ import (
 )
 
 // RecordManaged notes which managed session runs this native session, and its status.
-func (s *Store) RecordManaged(ctx context.Context, key Key, managedID, status string) error {
+func (s *Store) RecordManaged(ctx context.Context, key Key, managedID, status, reason, name string) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO sessions (engine, native_id, managed_id, status, row_dirty) VALUES (?1, ?2, ?3, ?4, 1)
-		ON CONFLICT (engine, native_id) DO UPDATE SET managed_id = excluded.managed_id, status = excluded.status, row_dirty = row_dirty + 1
-		WHERE sessions.managed_id <> excluded.managed_id OR sessions.status <> excluded.status`,
-		key.Engine, key.NativeID, managedID, status)
+		INSERT INTO sessions (engine, native_id, managed_id, status, managed_reason, managed_title, row_dirty)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
+		ON CONFLICT (engine, native_id) DO UPDATE SET managed_id = excluded.managed_id, status = excluded.status,
+			managed_reason = excluded.managed_reason, managed_title = excluded.managed_title, row_dirty = row_dirty + 1
+		WHERE sessions.managed_id <> excluded.managed_id OR sessions.status <> excluded.status
+			OR sessions.managed_reason <> excluded.managed_reason OR sessions.managed_title <> excluded.managed_title`,
+		key.Engine, key.NativeID, managedID, status, reason, name)
 	return err
+}
+
+// SetTitle stores the chosen name separately from the next collected CLI title.
+func (s *Store) SetTitle(ctx context.Context, key Key, title string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE sessions SET custom_title = ?, row_dirty = row_dirty + 1
+		WHERE engine = ? AND native_id = ? AND excluded = 0 AND cwd <> ''`, title, key.Engine, key.NativeID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 0 {
+		return err
+	}
+	return ErrSessionNotCollected
 }
 
 // SetArchived puts a session away or brings it back and marks the row for upload, so the
@@ -69,19 +85,22 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	})
 }
 
-const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, workspace_id, archived, coalesce(json_extract(meta, '$.parent_thread_id'), ''), coalesce(json_extract(meta, '$.agent_path'), ''), coalesce(json_extract(meta, '$.project_id'), ''), coalesce(json_extract(meta, '$.project_name'), ''), coalesce(json_extract(meta, '$.project_path'), '')`
+const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, workspace_id, archived, coalesce(json_extract(meta, '$.parent_thread_id'), ''), coalesce(json_extract(meta, '$.agent_path'), ''), coalesce(json_extract(meta, '$.project_id'), ''), coalesce(json_extract(meta, '$.project_name'), ''), coalesce(json_extract(meta, '$.project_path'), ''), custom_title`
 
 func (s *Store) scan(row scanner) (store.Session, error) {
 	var out store.Session
 	var started, updated int64
 	var archived int
-	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath)
+	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.CustomTitle)
 	if err != nil {
 		return out, err
 	}
 	out.Archived = archived != 0
 	out.Machine = s.machine
 	out.Address = out.Ref.String()
+	if out.CustomTitle != "" {
+		out.Title = out.CustomTitle
+	}
 	out.Status = store.NormalizeStatus(out.Status)
 	out.Updated = fromNano(updated)
 	if started != 0 {
@@ -157,7 +176,7 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 		WHERE excluded = 0 AND cwd <> '' AND parent = ''
 		AND (? = '' OR engine = ?)
 		AND (? = '' OR cwd = ? OR instr(cwd, ?) = 1)
-		AND (instr(lower(title), lower(?)) > 0 OR EXISTS (
+		AND (instr(lower(COALESCE(NULLIF(managed_title, ''), NULLIF(custom_title, ''), title)), lower(?)) > 0 OR EXISTS (
 			SELECT 1 FROM events e WHERE e.engine = s.engine AND e.native_id = s.native_id
 			AND (instr(lower(e.text), lower(?)) > 0 OR instr(lower(e.output), lower(?)) > 0)))
 		ORDER BY updated DESC`

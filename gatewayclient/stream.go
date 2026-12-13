@@ -13,8 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
-// streamReadLimit bounds one frame. A list page of a thousand rows is the
-// largest thing the gateway sends; anything past this is not ours.
+// streamReadLimit bounds one frame, including the session metadata snapshot.
 const streamReadLimit = 16 << 20
 
 // Stream is one open push connection to the gateway. It carries the same

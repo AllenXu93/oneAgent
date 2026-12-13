@@ -114,8 +114,14 @@ func (s *Store) WriteBatch(_ context.Context, row store.Session, events []store.
 	defer s.mu.Unlock()
 	row.Address = row.Ref.String()
 	if old, ok := s.sessions[row.Ref]; ok {
-		if old.Title != "" {
+		if row.Title == "" || !row.TitleSynced && old.Title != "" && old.Title != old.CWD {
 			row.Title = old.Title
+		}
+		if !row.TitleSynced && row.CustomTitle == "" {
+			row.CustomTitle = old.CustomTitle
+		}
+		if row.Activity.IsZero() {
+			row.Activity = old.Activity
 		}
 		if old.Started != nil {
 			row.Started = old.Started
@@ -124,6 +130,7 @@ func (s *Store) WriteBatch(_ context.Context, row store.Session, events []store.
 			row.Updated = old.Updated
 		}
 	}
+	row.TitleSynced = false
 	s.sessions[row.Ref] = row
 	s.registerWorkspaceLocked(row.Machine, row.WorkspaceID, row.Workspace, row.CWD)
 	for _, e := range events {
@@ -323,6 +330,12 @@ func withStatus(row store.Session) store.Session {
 	}
 	if row.Status == store.StatusIncomplete && row.IncompleteReason == "" {
 		row.IncompleteReason = store.CollectedReason(row.State, row.Updated, time.Now())
+	}
+	if !row.Activity.IsZero() {
+		row.Updated, row.Activity = row.Activity, time.Time{}
+	}
+	if row.CustomTitle != "" {
+		row.OriginalTitle, row.Title = row.Title, row.CustomTitle
 	}
 	return row
 }

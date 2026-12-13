@@ -161,10 +161,9 @@ func (f *Fleet) correctActivity(ctx context.Context, rows []store.Session) {
 	if f.db == nil {
 		return
 	}
-	cutoff := time.Now().Add(-activityLookback)
 	indexes := make(map[local.Key][]int, len(rows))
 	for i, row := range rows {
-		if row.Engine == "" || row.NativeID == "" || row.Updated.Before(cutoff) {
+		if row.Engine == "" || row.NativeID == "" {
 			continue
 		}
 		key := local.Key{Engine: row.Engine, NativeID: row.NativeID}

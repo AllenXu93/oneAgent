@@ -47,7 +47,7 @@ func (g *Gateway) refreshStreamList(ctx context.Context, l *streamList) (streamM
 		return streamMessage{}, false, nil
 	}
 	slices.Sort(removed)
-	return streamMessage{Type: "sessions", Upsert: upsert, Removed: removed, Total: total, Full: full}, true, nil
+	return streamMessage{Type: "sessions", Upsert: upsert, Removed: removed, Total: total, Full: full, AllSessions: l.limit == 0}, true, nil
 }
 
 // refreshStreamWatch reads what was appended since the last page and sends the
