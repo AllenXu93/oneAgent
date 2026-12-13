@@ -66,6 +66,7 @@ func (a *App) refreshQueued(key string) {
 }
 
 func (a *App) applyQueued(key string, items []store.QueuedMessage) {
+	echo := a.echo[key]
 	previous := make(map[string]pendingSend)
 	kept := a.pending[:0]
 	for _, message := range a.pending {
@@ -76,6 +77,10 @@ func (a *App) applyQueued(key string, items []store.QueuedMessage) {
 		}
 	}
 	for _, item := range items {
+		if hasStartedPrompt(a.details[key], item.TurnID) ||
+			(echo.Accepted && !echo.Steered && echo.TurnID != "" && echo.TurnID == item.TurnID) {
+			continue
+		}
 		message, ok := previous[item.TurnID]
 		if !ok || item.TurnID == "" {
 			message = pendingSend{Key: key, TurnID: item.TurnID, Text: item.Text, Uneditable: item.SeparateTurn}

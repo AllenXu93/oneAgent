@@ -194,7 +194,6 @@ func readThrough(s model.Session, events []engine.Event) time.Time {
 // and thinking blocks across a live refresh, so a running turn does not close
 // what the user opened.
 func (a *App) applyEvents(s model.Session, events []engine.Event) {
-	a.dropStartedPending(events)
 	// The message the composer echoed has reached the transcript; the real
 	// event takes over from here. The echo is kept only while the collected
 	// events cannot show the message itself.
@@ -207,6 +206,7 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	if summary && feed.summaryMode {
 		present.Summaries(d, feed.summaries, feed.loadedTurns)
 	}
+	a.dropStartedPending(d, events)
 	d.LoadedThrough = readThrough(s, events)
 	preserveOpen(a.details[s.Key], d)
 	a.details[s.Key] = d

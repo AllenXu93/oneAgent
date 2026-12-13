@@ -1101,6 +1101,7 @@ func (a *App) reviewOverview(c *ui.Context) {
 		session  model.Session
 		view     transcriptView
 		turn     *model.Turn
+		pending  *pendingSend
 		note     string
 		acceptID string
 	}
@@ -1117,6 +1118,9 @@ func (a *App) reviewOverview(c *ui.Context) {
 		v := transcriptView{detail: d, md: md, branches: forkPoints(d)}
 		for i, t := range a.conversationTurns(d) {
 			rows = append(rows, row{key: rowKey{session: s.Key, turn: turnKey(t, i)}, view: v, turn: t})
+		}
+		for _, p := range a.pendings(s.Key) {
+			rows = append(rows, row{key: rowKey{session: s.Key, turn: p.rowKey()}, pending: &p})
 		}
 	}
 	for _, review := range group.reviews {
@@ -1136,6 +1140,10 @@ func (a *App) reviewOverview(c *ui.Context) {
 		return rows[i].key
 	}, func(i int) {
 		r := rows[i]
+		if r.pending != nil {
+			a.queuedRow(c, *r.pending)
+			return
+		}
 		if r.turn != nil {
 			a.turn(c, r.view, r.turn)
 			return
@@ -1204,6 +1212,7 @@ func (a *App) reviewTranscript(s model.Session) (*model.Detail, *markdown.Option
 					d := present.Detail(s, events)
 					preserveOpen(next.detail, d)
 					next.detail = d
+					a.dropStartedPending(d, events)
 					if e, ok := a.echo[s.Key]; ok && echoLanded(e, events) {
 						delete(a.echo, s.Key)
 					}

@@ -415,13 +415,22 @@ func (a *App) conversation(c *ui.Context) {
 		}
 	}
 	turns := a.conversationTurns(d)
+	queued := a.pendings(d.Session.Key)
 	v := transcriptView{detail: d, md: &a.md, branches: forkPoints(d)}
-	a.conversationList(c, d.Session.Key, len(turns), func(i int) any {
+	count := len(turns) + len(queued)
+	a.conversationList(c, d.Session.Key, count, func(i int) any {
+		if i >= len(turns) {
+			return queued[i-len(turns)].rowKey()
+		}
 		return turnKey(turns[i], i)
 	}, func(i int) {
+		if i >= len(turns) {
+			a.queuedRow(c, queued[i-len(turns)])
+			return
+		}
 		a.turn(c, v, turns[i])
 	})
-	a.autoloadEarlier(len(turns))
+	a.autoloadEarlier(count)
 }
 
 func (a *App) conversationTurns(d *model.Detail) []*model.Turn {
@@ -620,7 +629,14 @@ func echoTurn(e echoMessage) *model.Turn {
 	case e.Unknown:
 		state = "发送结果未知"
 	}
+	key := ""
+	if e.TurnID != "" && !e.Steered {
+		key = "id:" + e.TurnID
+	} else if e.RequestID != "" {
+		key = pendingLocalPrefix + e.RequestID
+	}
 	return &model.Turn{
+		Key:     key,
 		Started: e.At,
 		Blocks: []*model.Block{{
 			Kind: model.BlockUser, Time: e.At, Text: engine.MessageWithImages(e.Text, e.Images), Streaming: true, SendState: state,
