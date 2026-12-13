@@ -393,7 +393,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		// A worker taking over learns that a run is active from the replay. Until then
 		// the input is queued instead of being sent to a pi that may be idle.
 		if !running {
-			return errors.New("pi has no active run")
+			return rejectedSteer{errors.New("pi has no active run")}
 		}
 		if held != nil {
 			held.markSteered()
@@ -408,7 +408,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		if ready {
 			t.finish()
 		}
-		return err
+		return steerRPCError(err)
 	}
 	turn := &Turn{Steer: steer, Done: done}
 	if held != nil {

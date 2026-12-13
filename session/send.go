@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
@@ -326,10 +327,15 @@ func (m *Manager) RemoveQueued(_ context.Context, id, turnID string) error {
 	return nil
 }
 
-// enqueue adds a job to the session's queue. A running worker takes it; a message joins
-// the running turn unless queueOnly. With no worker, a new one starts. The job's TurnID
-// is assigned by the caller so Send can return it before the turn starts.
 func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error) {
+	return m.enqueueInput(id, message{
+		TurnID: job.TurnID, Kind: job.Kind, Queue: queueOnly, SeparateTurn: job.SeparateTurn, TurnSpec: job.TurnSpec,
+	})
+}
+
+// enqueueInput sends input to a running worker. With no worker, it queues the input
+// and starts one. The caller assigns TurnID so Send can return it before the turn starts.
+func (m *Manager) enqueueInput(id string, input message) (SendResult, error) {
 	session, err := readSession(m.root, id)
 	if err != nil {
 		return SendResult{}, err
@@ -345,41 +351,62 @@ func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error
 		defer lock.Close()
 	}
 	mode := ""
-	if resp, err := request(m.root, id, message{
-		Type: "input", Queue: queueOnly, SeparateTurn: job.SeparateTurn,
-		TurnID: job.TurnID, Kind: job.Kind, TurnSpec: job.TurnSpec,
-	}); err == nil {
+	turnID := input.TurnID
+	input.Type = "input"
+	if resp, err := request(m.root, id, input); err == nil {
 		mode = resp.Mode
 		if mode == "steered" && resp.TurnID != "" {
 			// The message joined a turn that already had an ID.
-			job.TurnID = resp.TurnID
+			turnID = resp.TurnID
 		}
+	} else if input.Notification && resp.Error != "" {
+		return SendResult{}, err
 	}
 	if mode == "" {
 		// The worker may have queued the message and died, or sent it on without us
 		// hearing the answer. Its turn ID says whether this message is already somewhere:
 		// appending it again would run it twice.
-		if hasTurnResult(m.root, id, job.TurnID) {
-			return SendResult{ID: id, Mode: "done", TurnID: job.TurnID}, nil
+		if hasTurnResult(m.root, id, turnID) {
+			return SendResult{ID: id, Mode: "done", TurnID: turnID}, nil
 		}
 		queued := false
 		// No worker is running, or the one we reached is exiting. A new worker
 		// waits for the old one's lock, then drains the queue.
-		if _, err = update(m.root, id, func(s *Session) error {
+		if _, err = writeMetadata(m.root, id, func(s *Session) (bool, error) {
 			if s.Status == StatusCancelled {
-				return fail(ErrStopped, "session is cancelled")
+				return false, fail(ErrStopped, "session is cancelled")
 			}
-			if s.Active != nil && s.Active.ID == job.TurnID || hasQueuedTurn(s.Queue, job.TurnID) {
+			if input.Notification {
+				if steer, ok := s.NotificationSteers[turnID]; ok {
+					if !steer.Confirmed {
+						return false, errNotificationUnconfirmed
+					}
+					mode, turnID = "steered", steer.TurnID
+					return false, nil
+				}
+				// The worker may have finished while acquiring the metadata lock.
+				if hasTurnResult(m.root, id, turnID) {
+					mode = "done"
+					return false, nil
+				}
+			}
+			if s.Active != nil && s.Active.ID == turnID || hasQueuedTurn(s.Queue, turnID) {
 				queued = true
-				return nil
+				return false, nil
 			}
-			s.Queue = append(s.Queue, job)
+			s.Queue = append(s.Queue, Job{
+				TurnID: turnID, Kind: input.Kind, SeparateTurn: input.SeparateTurn, TurnSpec: input.TurnSpec,
+			})
 			s.Status = StatusInProgress
 			s.Phase = PhaseStarting
 			s.Error = ""
-			return nil
+			s.Updated = time.Now().UTC()
+			return true, nil
 		}); err != nil {
 			return SendResult{}, err
+		}
+		if mode != "" {
+			return SendResult{ID: id, Mode: mode, TurnID: turnID}, nil
 		}
 		if err = m.spawnWorker(id); err != nil {
 			return SendResult{}, err
@@ -389,5 +416,5 @@ func (m *Manager) enqueue(id string, job Job, queueOnly bool) (SendResult, error
 			mode = "queued"
 		}
 	}
-	return SendResult{ID: id, Mode: mode, TurnID: job.TurnID}, nil
+	return SendResult{ID: id, Mode: mode, TurnID: turnID}, nil
 }

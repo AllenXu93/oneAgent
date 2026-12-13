@@ -45,6 +45,19 @@ func (e *rpcError) Error() string {
 	return fmt.Sprintf("%s rpc %d: %s", e.name, e.Code, e.Message)
 }
 
+// A protocol rejection proves the request was refused. A transport failure
+// or internal server error may happen after the input has been accepted.
+func steerRPCError(err error) error {
+	var rpcErr *rpcError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case 0, -32600, -32601, -32602:
+			return rejectedSteer{err}
+		}
+	}
+	return err
+}
+
 type rpcResponse struct {
 	result json.RawMessage
 	err    error

@@ -277,16 +277,19 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, pa
 	}()
 	steer := func(steerCtx context.Context, text string) error {
 		if req.Adopt != nil && !p.killGroup {
-			return ErrInterrupted
+			return rejectedSteer{ErrInterrupted}
 		}
 		attempted, err := input.send(steerCtx, text)
-		if attempted && err != nil {
+		if err == nil {
+			return nil
+		}
+		if attempted {
 			// The FIFO may contain part of a JSON record. Retire this process so
 			// the worker can use a fresh stream for the queued message.
 			go p.terminate()
 			return fmt.Errorf("write to Claude: %w", err)
 		}
-		return err
+		return rejectedSteer{err}
 	}
 	turn := &Turn{Steer: steer, Done: done}
 	if held != nil {

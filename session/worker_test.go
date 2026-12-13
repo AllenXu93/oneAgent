@@ -3,6 +3,10 @@
 package session
 
 import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +16,40 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 )
+
+func TestWatchNotificationWithLostSteerReplyIsNeverResent(t *testing.T) {
+	m, err := NewManager(Options{StateDir: filepath.Join(t.TempDir(), "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Session{Engine: "codex", CWD: "/work", Status: StatusInProgress, Active: &ActiveTurn{ID: newTurnID()}}
+	if err = createSession(m.root, &s); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	w := &worker{root: m.root, id: s.ID, activeID: s.Active.ID, active: &engine.Turn{
+		Steer: func(context.Context, string) error {
+			calls++
+			return context.DeadlineExceeded
+		},
+	}}
+	sum := sha256.Sum256([]byte("watch/key"))
+	req := message{Type: "input", TurnID: fmt.Sprintf("turn_%x", sum[:12]), Notification: true, TurnSpec: TurnSpec{Prompt: "watch update"}}
+	for range 2 {
+		if got := w.input(req); !strings.Contains(got.Error, errNotificationUnconfirmed.Error()) {
+			t.Fatalf("input reply: %+v", got)
+		}
+	}
+	// Simulate a lost control connection too: enqueue's no-worker path must
+	// see the durable attempt and keep this input out of the queue.
+	if _, err = m.SendNotification(context.Background(), s.ID, "watch/key", req.Prompt); !errors.Is(err, errNotificationUnconfirmed) {
+		t.Fatalf("delivery with no control connection: %v", err)
+	}
+	got, err := readSession(m.root, s.ID)
+	if err != nil || calls != 1 || len(got.Queue) != 0 {
+		t.Fatalf("calls=%d, queue=%+v, error=%v", calls, got.Queue, err)
+	}
+}
 
 // A message that arrives as the worker finishes its last turn must not be appended
 // after next() has decided to exit: it would wait in the queue with no worker left

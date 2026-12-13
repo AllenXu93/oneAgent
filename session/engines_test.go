@@ -305,6 +305,73 @@ func TestFailedSteerIsQueuedAndLoggedOnce(t *testing.T) {
 	}
 }
 
+func TestCodexWatchNotificationJoinsActiveTurn(t *testing.T) {
+	for _, tc := range []struct{ prompt, mode, answer string }{
+		{"hang", "steered", "steered watch update"},
+		{"hang-no-steer", "queued", "echo watch update"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			h := newHarness(t)
+			started := h.runEngine("codex", testBinary(t), nil, tc.prompt)
+			h.waitForText(started.ID, "ready")
+			// The worker attaches the engine turn just after its first events.
+			time.Sleep(500 * time.Millisecond)
+			ctx := context.Background()
+			send := func() SendResult {
+				t.Helper()
+				sent, err := h.manager.SendNotification(ctx, started.ID, "watch/key", "watch update")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sent
+			}
+			sent := send()
+			if sent.Mode != tc.mode || (sent.TurnID == started.TurnID) != (tc.mode == "steered") {
+				t.Fatalf("delivery: %+v", sent)
+			}
+			if again := send(); again.TurnID != sent.TurnID {
+				t.Fatalf("repeated delivery: %+v, first %+v", again, sent)
+			}
+			if tc.mode == "queued" {
+				items, err := h.manager.Queued(started.ID)
+				if err != nil || len(items) != 1 || items[0].TurnID != sent.TurnID {
+					t.Fatalf("queue: %+v %v", items, err)
+				}
+				if slices.Contains(h.texts(started.ID), "watch update") {
+					t.Fatal("queued notification already appeared in the transcript")
+				}
+				if finish, err := h.send(started.ID, "finish"); err != nil || finish.Mode != "steered" {
+					t.Fatalf("finish: %+v %v", finish, err)
+				}
+			}
+			h.waitForText(started.ID, tc.answer)
+			finished := h.waitFor(started.ID, StatusCompleted)
+			if again := send(); again.TurnID != sent.TurnID {
+				t.Fatalf("delivery after completion: %+v, first %+v", again, sent)
+			}
+			turns := 1
+			if tc.mode == "queued" {
+				turns = 2
+			}
+			if finished.Turns != turns || len(finished.Queue) != 0 {
+				t.Fatalf("finished with %d turns and %d queued messages", finished.Turns, len(finished.Queue))
+			}
+			count := 0
+			for _, event := range h.transcript(started.ID).Events {
+				if event.Type == engine.TypeUser && event.Text == "watch update" {
+					count++
+					if event.TurnID != sent.TurnID {
+						t.Fatalf("notification event: %+v", event)
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatalf("notification appeared %d times", count)
+			}
+		})
+	}
+}
+
 func TestSteerSelectedQueuedMessage(t *testing.T) {
 	for _, tc := range []struct {
 		first   string

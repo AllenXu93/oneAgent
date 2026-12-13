@@ -300,6 +300,9 @@ type Result struct {
 type Turn struct {
 	ReplyAction func(string, ActionReply) error
 	Steer       func(context.Context, string) error
+	// SteerWithID lets the caller correlate a steer with the engine's transcript.
+	// Steer is used when the engine does not accept a client message ID.
+	SteerWithID func(context.Context, string, string) error
 	Done        <-chan Result
 	Held        Held // set only when Request.Hold was
 }
@@ -313,11 +316,20 @@ var (
 	// ErrInterrupted means the CLI reports the turn as interrupted or cancelled, which
 	// is not a failure of the turn's work.
 	ErrInterrupted = errors.New("engine: turn interrupted")
+	// ErrSteerRejected means the engine did not accept the input, so it can
+	// safely be sent as a new turn.
+	ErrSteerRejected = errors.New("engine: steer rejected")
 	// ErrSessionBusy means another process (the original app or a CLI) is writing the
 	// conversation, so this turn could not start. The session itself is fine; the send
 	// can be retried once that process lets go.
 	ErrSessionBusy = errors.New("engine: session is in use by another writer")
 )
+
+type rejectedSteer struct{ error }
+
+func (rejectedSteer) Is(target error) bool { return target == ErrSteerRejected }
+
+func (e rejectedSteer) Unwrap() error { return e.error }
 
 // interrupted marks a CLI's report of an interrupted turn without changing its message.
 type interrupted string

@@ -132,6 +132,14 @@ func (w *worker) input(req message) reply {
 	if turnID == "" {
 		turnID = newTurnID()
 	}
+	if req.Notification && !req.FromQueue {
+		req.TurnID, req.Queue = turnID, true
+		w.queueSteer.Lock()
+		defer w.queueSteer.Unlock()
+		if resp := w.steerNotification(req); resp != nil {
+			return *resp
+		}
+	}
 	w.mu.Lock()
 	if w.closing {
 		w.mu.Unlock()
@@ -178,8 +186,8 @@ func (w *worker) input(req message) reply {
 	// means this message either lands before that check and the same worker runs it,
 	// or the check has already closed the worker and Retry makes the sender start a
 	// new one. Without it, a message appended just after the check would wait in the
-	// queue with no worker left to run it. A FromQueue input already holds the lock.
-	if !req.FromQueue {
+	// queue with no worker left to run it. A queued steer or notification already holds it.
+	if !req.FromQueue && !req.Notification {
 		w.queueSteer.Lock()
 		defer w.queueSteer.Unlock()
 	}
