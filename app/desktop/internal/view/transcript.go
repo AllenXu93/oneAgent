@@ -435,7 +435,7 @@ func (a *App) stepDetails(c *ui.Context, v transcriptView, b *model.Block) {
 		switch b.Kind {
 		case model.BlockTool:
 			if b.Tool != nil {
-				a.toolDetails(c, v.detail.Session.Key, b.Tool)
+				a.toolDetails(c, v.detail.Session, b.Tool)
 			}
 		case model.BlockAssistant:
 			selected := a.markdownParts(c, v, b, b.Text, b.Parts, false)
@@ -771,7 +771,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		}).MaxWidthPercent(84).AlignSelf(ui.Start)
 
 	case model.BlockTool:
-		a.toolBlock(c, v.detail.Session.Key, b)
+		a.toolBlock(c, v.detail.Session, b)
 
 	case model.BlockNotice:
 		ui.Row(c).FillWidth().Gap(8).Padding(6, 10).Radius(6).Background(t.Surface).Children(func() {
@@ -803,7 +803,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 	}
 }
 
-func (a *App) toolBlock(c *ui.Context, key string, b *model.Block) {
+func (a *App) toolBlock(c *ui.Context, session model.Session, b *model.Block) {
 	t := c.Theme()
 	tool := b.Tool
 	if tool == nil {
@@ -837,12 +837,12 @@ func (a *App) toolBlock(c *ui.Context, key string, b *model.Block) {
 				tool.Open = !tool.Open
 			}
 			if tool.Open {
-				a.toolDetails(c, key, tool)
+				a.toolDetails(c, session, tool)
 			}
 		})
 }
 
-func (a *App) toolDetails(c *ui.Context, key string, tool *model.Tool) {
+func (a *App) toolDetails(c *ui.Context, session model.Session, tool *model.Tool) {
 	t := c.Theme()
 	ui.Divider(c)
 	ui.Column(c).Padding(10).Gap(8).Children(func() {
@@ -858,7 +858,7 @@ func (a *App) toolDetails(c *ui.Context, key string, tool *model.Tool) {
 
 		if tool.HasDiff() {
 			ui.Text(c, "变更").FontSize(10).Bold().TextColor(t.TextMuted)
-			editor.DiffView(c, a.diffState(key, tool)).FillWidth().Clip()
+			editor.DiffView(c, a.diffState(session.Key, tool)).FillWidth().Clip()
 		} else if tool.Input != "" && tool.Command == "" {
 			ui.Text(c, "参数").FontSize(10).Bold().TextColor(t.TextMuted)
 			a.code(c, tool.Input)
@@ -867,9 +867,10 @@ func (a *App) toolDetails(c *ui.Context, key string, tool *model.Tool) {
 		switch {
 		case len(tool.OutputParts) > 0:
 			ui.Text(c, "输出").FontSize(10).Bold().TextColor(t.TextMuted)
-			for _, part := range tool.OutputParts {
+			localImages := localMessageImages(session, tool.Output, tool.OutputParts)
+			for i, part := range tool.OutputParts {
 				if part.Type == "image" {
-					a.transcriptImage(c, key, part.AttachmentID, part.Status)
+					a.messagePartImage(c, session, part, localImages[i])
 				} else if part.Type == "text" {
 					a.code(c, clipLines(part.Text, 80))
 				}

@@ -723,7 +723,7 @@ func (a *App) applyWindowInPlace(feed *conversationFeed, key string, page source
 		a.applySummaryCost(feed, d)
 	}
 	a.observeLiveTurn(d)
-	a.dropStartedPending(fresh)
+	a.dropStartedPending(d, fresh)
 	a.retractUnsent(d)
 	if echo, ok := a.echo[key]; ok && echoLanded(echo, fresh) {
 		delete(a.echo, key)

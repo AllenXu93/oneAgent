@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/turnview"
 )
 
@@ -55,6 +56,20 @@ func TestSummariesPreferALoadedTurn(t *testing.T) {
 	}
 	if !d.Turns[1].Summary {
 		t.Fatal("the unopened row is not folded")
+	}
+}
+
+func TestSummariesPreserveImagesWhenThePromptIsAboveTheWindow(t *testing.T) {
+	reply := &model.Block{Kind: model.BlockAssistant, MessageID: "reply", Text: "complete reply",
+		Parts: []engine.MessagePart{{Type: "image", AttachmentID: "shot", Status: "ready"}}}
+	turn := &model.Turn{Key: "id:turn", ID: "turn", Blocks: []*model.Block{reply}}
+	detail := &model.Detail{Turns: []*model.Turn{turn}}
+	Summaries(detail, []turnview.TurnView{{
+		Key: turn.Key, ID: turn.ID, User: "original prompt", Reply: "preview", ReplyMessageID: reply.MessageID,
+	}}, nil)
+	got := detail.Turns[0]
+	if got.Summary || len(got.Blocks) != 2 || got.Blocks[0].Text != "original prompt" || got.Blocks[1] != reply {
+		t.Fatalf("the full reply should survive the summary merge: %+v", got)
 	}
 }
 

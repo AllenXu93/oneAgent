@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -72,5 +74,69 @@ func TestQueuedMessageActionsWaitForSendReceipt(t *testing.T) {
 	defer source.mu.Unlock()
 	if source.steers != 1 {
 		t.Fatalf("steer calls = %d, want 1", source.steers)
+	}
+}
+
+func TestQueueRowBecomesTheTranscriptTurn(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	const prompt = "wait for the previous turn"
+	pending := pendingSend{Key: key, TurnID: "next", Text: prompt}
+	app.addPending(pending)
+	composer := ui.NewTester(app.composer, 800, 260)
+	transcript := ui.NewTester(app.conversation, 800, 600)
+	composer.Frame()
+	transcript.Frame()
+	if composer.HasText(prompt) || !transcript.HasText(prompt) || !transcript.HasText("已排队") {
+		t.Fatalf("queue should appear in the transcript pane: composer %v, transcript %v", composer.Texts(), transcript.Texts())
+	}
+	if listKey := app.chat.Key(len(app.conversationTurns(app.detail))); listKey != pending.rowKey() {
+		t.Fatalf("queued row key = %v, want %v", listKey, pending.rowKey())
+	}
+	app.applyEvents(app.detail.Session, []engine.Event{{Type: engine.TypeUser, TurnID: pending.TurnID, Text: prompt}})
+	app.applyQueued(key, []store.QueuedMessage{{TurnID: pending.TurnID, Text: prompt}})
+	transcript.Frame()
+	if !transcript.HasText(prompt) || transcript.HasText("已排队") || len(app.pendings(key)) != 0 {
+		t.Fatalf("started prompt should replace the queue row: %v", transcript.Texts())
+	}
+	if listKey := app.chat.Key(0); listKey != pending.rowKey() {
+		t.Fatalf("started row key = %v, want %v", listKey, pending.rowKey())
+	}
+}
+
+func TestLateQueueReceiptDoesNotReviveStartedMessage(t *testing.T) {
+	receipt := make(chan struct{})
+	acknowledge := sync.OnceFunc(func() { close(receipt) })
+	app := New(delayedQueueReceiptSource{fakeSource: newFakeSource(t), receipt: receipt})
+	defer func() {
+		acknowledge()
+		app.watching.Wait()
+	}()
+	const prompt = "already in the transcript"
+	key := app.selected
+	app.sending[key] = true
+	app.scrollToLast = false
+	if !app.send(prompt) {
+		t.Fatal("send was refused")
+	}
+	app.applyEvents(app.detail.Session, []engine.Event{{Type: engine.TypeUser, TurnID: "t2", Text: prompt}})
+	if len(app.pendings(key)) != 0 {
+		t.Fatal("the queue row stayed visible after the prompt arrived")
+	}
+	acknowledge()
+	app.watching.Wait()
+	if len(app.pendings(key)) != 0 || app.echo[key].Text != "" || app.receipt != receiptLabel("started") || app.scrollToLast {
+		t.Fatalf("late receipt disturbed the transcript: pending=%+v echo=%+v receipt=%q scroll=%v",
+			app.pendings(key), app.echo[key], app.receipt, app.scrollToLast)
+	}
+}
+
+func TestQueueSnapshotDoesNotDuplicateAcceptedEcho(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	app.echo[key] = echoMessage{Text: "accepted", Accepted: true, TurnID: "next"}
+	app.applyQueued(key, []store.QueuedMessage{{TurnID: "next", Text: "accepted"}, {TurnID: "later", Text: "waiting"}})
+	if pending := app.pendings(key); len(pending) != 1 || pending[0].TurnID != "later" {
+		t.Fatalf("queue should only include the message still waiting: %+v", pending)
 	}
 }

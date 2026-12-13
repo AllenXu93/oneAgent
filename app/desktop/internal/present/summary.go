@@ -68,7 +68,12 @@ func Summaries(d *model.Detail, rows []turnview.TurnView, loaded map[string]*mod
 			return b.Kind == model.BlockUser && (row.UserMessageID == "" || row.UserMessageID == b.MessageID)
 		}) {
 			summary := turnview.SummaryTurn(row)
-			if !t.Finished.After(row.Finished) {
+			// The window can still hold the full final reply with its
+			// images even when the prompt starts above the window.
+			hasFinalReply := row.ReplyMessageID != "" && slices.ContainsFunc(t.Blocks, func(b *model.Block) bool {
+				return b.Kind == model.BlockAssistant && !b.Streaming && b.MessageID == row.ReplyMessageID
+			})
+			if !hasFinalReply && !t.Finished.After(row.Finished) {
 				t = summary
 			} else {
 				// The latest frame extended a turn whose prompt lives above

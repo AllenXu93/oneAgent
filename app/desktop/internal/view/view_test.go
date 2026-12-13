@@ -1188,7 +1188,7 @@ func TestStartedQueuedMessageLeavesTheQueue(t *testing.T) {
 		{Key: app.selected, TurnID: "t1", Text: "first"},
 		{Key: app.selected, TurnID: "t2", Text: "second"},
 	}
-	app.dropStartedPending([]engine.Event{
+	app.applyEvents(app.detail.Session, []engine.Event{
 		{Type: engine.TypeUser, TurnID: "t2", Text: "second"},
 	})
 	if len(app.pending) != 1 || app.pending[0].TurnID != "t1" {

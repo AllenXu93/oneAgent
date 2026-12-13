@@ -78,6 +78,36 @@ func TestRemoteFileNeverOpensLocalCopy(t *testing.T) {
 	}
 }
 
+func TestMissingImageUsesLocalFileOnlyOnOwningMachine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preview shot.png")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = png.Encode(f, image.NewRGBA(image.Rect(0, 0, 32, 16)))
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		t.Fatalf("write test image: %v, %v", err, closeErr)
+	}
+	body := "截图\n\n![预览](<" + path + ">)"
+	parts, _ := engine.MessageParts(body)
+	for _, remote := range []bool{false, true} {
+		app := New(newFakeSource(t))
+		session := model.Session{Key: app.selected, Remote: remote, CWD: t.TempDir()}
+		block := &model.Block{Kind: model.BlockAssistant, Text: body, Parts: parts}
+		turn := &model.Turn{ID: "test-image", Blocks: []*model.Block{block}}
+		detail := &model.Detail{Session: session, Turns: []*model.Turn{turn}}
+		app.detail = detail
+		app.configureMarkdown()
+		window := ui.NewTester(func(c *ui.Context) {
+			app.markdownParts(c, transcriptView{turn: turn, detail: detail, md: &app.md}, block, body, parts, false)
+		}, 700, 500)
+		window.Frame()
+		if loaded := app.images[path] != nil; loaded == remote || window.HasText("源图片已缺失") != remote {
+			t.Fatalf("remote=%v loaded=%v text=%v", remote, loaded, window.Texts())
+		}
+	}
+}
+
 func TestOrdinaryChatFileLinkOpensAndCopiesWithoutIcon(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "notes.txt")

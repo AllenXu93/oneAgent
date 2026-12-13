@@ -148,6 +148,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	}
 	// What is on screen now cannot be this message, so it is not its echo.
 	before := a.seenMessages(key)
+	optimistic := echoMessage{Text: prompt, Images: images, At: time.Now(), RequestID: req.RequestID, Before: before}
 	var localID string
 	if working {
 		// A queued message belongs to the queue card from the start. Its id is
@@ -156,12 +157,13 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		a.addPending(pendingSend{
 			Key: key, TurnID: localID, Text: text, Quotes: quotes,
 			Attachments: attachments, Steerable: steerable, SteerReason: reason,
+			sending: &optimistic,
 		})
 	} else {
 		// Show the message now. The transcript cannot confirm it until the
 		// machine has it, which for a collected session means resuming it
 		// first and for a remote one means another round trip.
-		a.echo[key] = echoMessage{Text: prompt, Images: images, At: time.Now(), RequestID: req.RequestID, Before: before}
+		a.echo[key] = optimistic
 		a.chat.FollowEnd = true
 		a.scrollToLast = true
 	}
@@ -185,7 +187,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				if unknown {
 					echo := a.echo[key]
 					if echo.Text == "" && localID != "" {
-						echo = echoMessage{Text: prompt, Images: images, At: time.Now(), RequestID: req.RequestID, Before: before}
+						echo = optimistic
 					}
 					echo.Unknown = true
 					a.echo[key] = echo
@@ -327,49 +329,18 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				Text: text, Quotes: quotes, Attachments: attachments,
 				Steerable: steerable, SteerReason: reason,
 			}
-			if localID != "" {
-				// The message has been in the queue area since the keystroke;
-				// the result says whether it stays there or leaves for the
-				// transcript, so it is never inserted into both.
+			detail := a.details[result.Key]
+			if result.Mode == "queued" && result.TurnID != "" {
+				delete(a.echo, result.Key)
 				switch {
-				case result.Mode == "queued" && result.TurnID != "":
-					a.renamePending(localID, result.TurnID)
-					if reason != "" {
-						a.receipt = "已排队：" + reason + "；本轮结束后自动运行"
-					}
-					if steer {
-						switch {
-						case reason != "":
-							a.sendErr = "消息已排队：" + reason + "；本轮结束后自动运行"
-						case !engineSteers(s.Engine):
-							a.receipt = "已排队：这个 agent 不支持中途插入；本轮结束后自动运行"
-						default:
-							if p, ok := a.pendingByID(result.TurnID); ok {
-								a.steerPending(p)
-							}
-						}
-					}
-				default:
-					// Steered, started or done: the message left the queue.
-					// Keep it on screen until the transcript has it.
+				case hasStartedPrompt(detail, result.TurnID):
+					// The transcript can arrive ahead of the queue receipt.
 					a.removePending(localID)
-					a.echo[result.Key] = echoMessage{
-						Text: prompt, Images: images, At: time.Now(),
-						Accepted: true, TurnID: result.TurnID,
-						Steered: result.Mode == "steered", RequestID: req.RequestID,
-						Before: before,
+					a.receipt = receiptLabel("started")
+				default:
+					if !a.renamePending(localID, result.TurnID) {
+						a.addPending(queued)
 					}
-					a.chat.FollowEnd = true
-					a.scrollToLast = true
-				}
-			} else {
-				switch {
-				case result.Mode == "queued" && result.TurnID != "":
-					// The session started working while the message was on
-					// its way: it belongs in the queue card, not in the
-					// conversation.
-					delete(a.echo, result.Key)
-					a.addPending(queued)
 					if reason != "" {
 						a.receipt = "已排队：" + reason + "；本轮结束后自动运行"
 					}
@@ -383,14 +354,20 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 							a.steerPending(queued)
 						}
 					}
-				case result.Mode == "steered" && result.TurnID != "":
+				}
+			} else {
+				a.removePending(localID)
+				if result.Mode == "steered" {
 					a.removePending(result.TurnID)
 				}
-				if echo, ok := a.echo[result.Key]; ok {
-					// The source answered; the echo now waits only for the
-					// transcript to show the message.
-					echo.TurnID = result.TurnID
-					echo.Accepted = true
+				echo, show := a.echo[result.Key]
+				if localID != "" && (result.Mode == "steered" || !hasStartedPrompt(detail, result.TurnID)) {
+					echo = optimistic
+					show = true
+				}
+				if show {
+					echo.TurnID, echo.Accepted = result.TurnID, true
+					echo.Steered = result.Mode == "steered"
 					a.echo[result.Key] = echo
 				}
 			}
@@ -543,7 +520,7 @@ func normalizeText(s string) string {
 
 const pendingLocalPrefix = "local:"
 
-// pendingSend is a message queued behind a running turn. The composer keeps it
+// pendingSend is a message queued behind a running turn. The transcript shows it
 // so the user can move it into the turn that is running, as the CLI's /steer
 // does, instead of waiting for the next turn, or take it back to edit or
 // delete it.
@@ -563,10 +540,32 @@ type pendingSend struct {
 	Steerable   bool
 	SteerReason string
 	Uneditable  bool
+	sending     *echoMessage
 }
 
 func (p pendingSend) awaitingReceipt() bool {
 	return strings.HasPrefix(p.TurnID, pendingLocalPrefix)
+}
+
+func (p pendingSend) rowKey() string {
+	if p.awaitingReceipt() {
+		return p.TurnID
+	}
+	return "id:" + p.TurnID
+}
+
+// hasStartedPrompt checks the visible transcript, including summary rows.
+func hasStartedPrompt(d *model.Detail, turnID string) bool {
+	if d == nil || turnID == "" {
+		return false
+	}
+	for _, turn := range d.Turns {
+		if turn.ID != turnID && turn.Key != "id:"+turnID {
+			continue
+		}
+		return slices.ContainsFunc(turn.Blocks, func(b *model.Block) bool { return b.Kind == model.BlockUser })
+	}
+	return false
 }
 
 // steerPrompt is the text a queued message carries into the turn, as the
@@ -614,7 +613,7 @@ func engineSteers(id string) bool {
 }
 
 // pendings are one session's queued messages, in the order they were sent.
-// The engine's queue holds them; this list is what the composer shows, so a
+// The engine's queue holds them; this list is what the conversation shows, so a
 // turn can have several waiting behind it.
 func (a *App) pendings(key string) []pendingSend {
 	var out []pendingSend
@@ -633,6 +632,9 @@ func (a *App) addPending(p pendingSend) {
 }
 
 func (a *App) removePending(turnID string) {
+	if turnID == "" {
+		return
+	}
 	for i, p := range a.pending {
 		if p.TurnID == turnID {
 			a.pending = append(a.pending[:i], a.pending[i+1:]...)
@@ -644,17 +646,19 @@ func (a *App) removePending(turnID string) {
 
 // renamePending gives an optimistic queue row the turn ID the source reported,
 // so it stays in the queue area without being added a second time.
-func (a *App) renamePending(oldID, newID string) {
+func (a *App) renamePending(oldID, newID string) bool {
 	if oldID == "" || newID == "" || oldID == newID {
-		return
+		return false
 	}
 	for i := range a.pending {
 		if a.pending[i].TurnID == oldID {
 			a.pending[i].TurnID = newID
+			a.pending[i].sending = nil
 			a.pendingRevision++
-			return
+			return true
 		}
 	}
+	return false
 }
 
 // retargetPending moves one queue row to the key of the session that adopted
@@ -693,25 +697,16 @@ func (a *App) dropPendingKey(key string) {
 	a.pending = kept
 }
 
-// dropStartedPending forgets queued messages whose turn is already in the
-// transcript: the engine started them, so they are no longer waiting to be
-// edited or steered.
-func (a *App) dropStartedPending(events []engine.Event) {
-	if len(a.pending) == 0 {
-		return
-	}
-	started := map[string]bool{}
-	for _, e := range events {
-		if e.TurnID != "" && engine.NormalizeType(e.Type) == engine.TypeUser {
-			started[e.TurnID] = true
-		}
-	}
-	if len(started) == 0 {
+// dropStartedPending replaces queue rows only once their prompt is visible.
+func (a *App) dropStartedPending(d *model.Detail, events []engine.Event) {
+	if len(a.pending) == 0 || d == nil {
 		return
 	}
 	kept := a.pending[:0]
 	for _, p := range a.pending {
-		if !started[p.TurnID] {
+		started := p.Key == d.Session.Key && (hasStartedPrompt(d, p.TurnID) ||
+			p.sending != nil && echoLanded(*p.sending, events))
+		if !started {
 			kept = append(kept, p)
 		}
 	}

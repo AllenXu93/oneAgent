@@ -77,6 +77,7 @@ func (a *App) markdownParts(c *ui.Context, v transcriptView, block *model.Block,
 		}
 		return ""
 	}
+	localImages := localMessageImages(v.detail.Session, fallback, parts)
 	var selected []string
 	for partIndex, part := range parts {
 		switch part.Type {
@@ -87,10 +88,51 @@ func (a *App) markdownParts(c *ui.Context, v transcriptView, block *model.Block,
 				}
 			}
 		case "image":
-			a.transcriptImage(c, v.detail.Session.Key, part.AttachmentID, part.Status)
+			a.messagePartImage(c, v.detail.Session, part, localImages[partIndex])
 		}
 	}
 	return strings.Join(selected, "\n")
+}
+
+// localMessageImages matches unavailable parts to their original local
+// Markdown paths. Remote conversations can only use their scoped assets.
+func localMessageImages(session model.Session, text string, parts []engine.MessagePart) map[int]string {
+	if session.Remote || !slices.ContainsFunc(parts, func(p engine.MessagePart) bool {
+		return p.Type == "image" && p.Status == "missing"
+	}) {
+		return nil
+	}
+	_, sources := engine.MessageParts(text)
+	paths := make(map[int]string)
+	i := 0
+	for index, part := range parts {
+		if part.Type != "image" {
+			continue
+		}
+		if i >= len(sources) {
+			return nil
+		}
+		if part.Status == "missing" {
+			if path, ok := fileTarget(sources[i].Source, session.CWD); ok {
+				paths[index] = path
+			}
+		}
+		i++
+	}
+	if i != len(sources) {
+		return nil
+	}
+	return paths
+}
+
+func (a *App) messagePartImage(c *ui.Context, session model.Session, part engine.MessagePart, path string) {
+	if path != "" {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() <= turnresult.MaxImage && a.loadImage(path) != nil {
+			a.messageImages(c, session, []string{path})
+			return
+		}
+	}
+	a.transcriptImage(c, session.Key, part.AttachmentID, part.Status)
 }
 
 func (a *App) transcriptImage(c *ui.Context, key, id, status string) {

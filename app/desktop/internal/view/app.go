@@ -176,7 +176,7 @@ type App struct {
 	sending          map[string]bool
 	inflight         map[string]bool
 	// pending are the messages queued behind running turns, in the order they
-	// were sent. The composer shows each one, and can move it into the running
+	// were sent. The conversation shows each one, and can move it into the running
 	// turn, take it back for editing, or delete it.
 	pending         []pendingSend
 	pendingRevision uint64

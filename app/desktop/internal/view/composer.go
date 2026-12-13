@@ -65,9 +65,6 @@ func (a *App) composer(c *ui.Context) {
 		panel := composerPanel(c).MaxWidth(conversationWidth)
 		panel.Children(func() {
 			preparing := a.reviews.key == s.Key
-			for _, p := range a.pendings(s.Key) {
-				a.queuedRow(c, p)
-			}
 			a.reviewForm(c, s)
 			if !preparing {
 				a.annotationSummary(c, inflight)
@@ -85,8 +82,6 @@ func (a *App) composer(c *ui.Context) {
 					ui.Text(c, "正在停止…").FontSize(10.5).TextColor(t.TextMuted)
 				case reconnecting:
 					ui.Text(c, "实时连接重试中…").FontSize(10.5).TextColor(t.TextMuted)
-				case running:
-					ui.Text(c, "正在执行").FontSize(10.5).TextColor(t.TextMuted)
 				}
 			}
 
@@ -383,7 +378,8 @@ func (a *App) queuedRow(c *ui.Context, p pendingSend) {
 	if p.awaitingReceipt() {
 		status = "正在发送…"
 	}
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(6, 10).Radius(7).
+	ui.Row(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Height(34).
+		Gap(6).AlignItems(ui.Center).Padding(0, 10).Radius(7).
 		Background(t.Surface).Children(func() {
 		ui.Text(c, status).FontSize(10).FontWeight(600).TextColor(t.TextMuted)
 		ui.Text(c, label).FontSize(11).SingleLine().Grow(1).Tooltip(text)
