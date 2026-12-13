@@ -331,12 +331,12 @@ func (t *agyACPTurn) steer(ctx context.Context, rpc *rpcConn, text string) error
 	t.mu.Lock()
 	if !t.ready || t.settling || t.ended || ctx.Err() != nil {
 		t.mu.Unlock()
-		return firstErr(ctx.Err(), errors.New("agy has no active prompt to steer"))
+		return rejectedSteer{firstErr(ctx.Err(), errors.New("agy has no active prompt to steer"))}
 	}
 	select {
 	case <-rpc.proc.done:
 		t.mu.Unlock()
-		return errors.New("agy ACP closed")
+		return rejectedSteer{errors.New("agy ACP closed")}
 	default:
 	}
 	prev := t.active
@@ -505,7 +505,7 @@ func (t *agyACPTurn) reply(in rpcIncoming) {
 	if t.ack != nil {
 		switch {
 		case refused && in.callID == t.next:
-			t.ack <- in.err
+			t.ack <- rejectedSteer{in.err}
 			t.ack = nil
 		case in.callID == t.next && !refused:
 			t.ack <- nil

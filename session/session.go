@@ -186,7 +186,10 @@ type Session struct {
 	IncompleteReason string `json:"incomplete_reason,omitempty"`
 	Error            string `json:"error,omitempty"`
 	Queue            []Job  `json:"queue,omitempty"`
-	Turns            int    `json:"turns,omitempty"`
+	// NotificationSteers tracks a watch delivery from just before submission
+	// until confirmation. Its key is the notification's deterministic turn ID.
+	NotificationSteers map[string]notificationSteer `json:"notification_steers,omitempty"`
+	Turns              int                          `json:"turns,omitempty"`
 	// Version is the metadata format. Older files have none and are version 1.
 	Version int `json:"version,omitempty"`
 	// TurnID is the most recent turn, running or finished. Events carry the same ID,
@@ -362,6 +365,7 @@ type message struct {
 	Queue        bool `json:"queue,omitempty"`
 	SeparateTurn bool `json:"separate_turn,omitempty"`
 	FromQueue    bool `json:"from_queue,omitempty"`
+	Notification bool `json:"notification,omitempty"`
 	// TurnID is what the sender calls this input's turn, and what cancel names.
 	TurnID string `json:"turn_id,omitempty"`
 	// Kind is what the input asks for, the same as a job's kind.

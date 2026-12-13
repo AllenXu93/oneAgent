@@ -240,11 +240,11 @@ func (t *grokACPTurn) steer(ctx context.Context, rpc *rpcConn, text string) erro
 	id, ready := t.id, t.ready && !t.ended
 	t.mu.Unlock()
 	if !ready {
-		return errors.New("grok has no active prompt to interject into")
+		return rejectedSteer{errors.New("grok has no active prompt to interject into")}
 	}
 	select {
 	case <-rpc.proc.done:
-		return errors.New("grok ACP closed")
+		return rejectedSteer{errors.New("grok ACP closed")}
 	default:
 	}
 	var ack struct {
@@ -253,10 +253,10 @@ func (t *grokACPTurn) steer(ctx context.Context, rpc *rpcConn, text string) erro
 		} `json:"result"`
 	}
 	if err := rpc.call(ctx, "_x.ai/interject", map[string]string{"sessionId": id, "text": text}, &ack); err != nil {
-		return err
+		return steerRPCError(err)
 	}
 	if ack.Result.Status != "queued" {
-		return errors.New("grok did not accept the interjection")
+		return rejectedSteer{errors.New("grok did not accept the interjection")}
 	}
 	return nil
 }

@@ -547,30 +547,31 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		cleanup()
 		done <- t.result(req, p.err)
 	}()
-	steer := func(steerCtx context.Context, text string) error {
+	steer := func(steerCtx context.Context, text, clientID string) error {
 		t.mu.Lock()
 		thread, turn, finished := t.threadID, t.turnID, t.status != ""
 		t.mu.Unlock()
 		if finished {
-			return errors.New("codex turn already finished")
+			return rejectedSteer{errors.New("codex turn already finished")}
 		}
 		// A worker taking over learns the turn ID from the replay. Until then the input
 		// is queued instead of being sent with no turn to apply to.
 		if turn == "" {
-			return errors.New("codex turn not ready")
+			return rejectedSteer{errors.New("codex turn not ready")}
 		}
 		if held != nil {
 			held.markSteered()
 		}
-		return rpc.call(steerCtx, "turn/steer", map[string]any{
+		return steerRPCError(rpc.call(steerCtx, "turn/steer", map[string]any{
 			"threadId": thread, "expectedTurnId": turn,
-			"input": codexInput(text, nil), "clientUserMessageId": messageID(),
-		}, nil)
+			"input": codexInput(text, nil), "clientUserMessageId": clientID,
+		}, nil))
 	}
-	if compact {
-		steer = nil
+	turn := &Turn{Done: done}
+	if !compact {
+		turn.SteerWithID = steer
+		turn.Steer = func(ctx context.Context, text string) error { return steer(ctx, text, messageID()) }
 	}
-	turn := &Turn{Steer: steer, Done: done}
 	if interactive != nil {
 		turn.ReplyAction = actions.reply
 	}
