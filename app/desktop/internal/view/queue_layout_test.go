@@ -152,11 +152,15 @@ func queueRowCenter(t *testing.T, w *ui.Tester, i int) float32 {
 	return cy
 }
 
+func isQueueListRow(name string) bool {
+	return strings.HasPrefix(name, "已排队") || strings.HasPrefix(name, "正在发送…")
+}
+
 func queueRowRect(t *testing.T, w *ui.Tester, i int) ui.Rect {
 	t.Helper()
 	idx := 0
 	for _, a := range queueListItems(w) {
-		if strings.HasPrefix(a.Name, "已排队") {
+		if isQueueListRow(a.Name) {
 			idx++
 			if idx == i {
 				return a.Bounds
@@ -196,14 +200,17 @@ func measureQueueRow(t *testing.T, w *ui.Tester, i int) queueRowGeom {
 		}
 	}
 	// queueIcon is a mouse-only Row without a Label, so mygo omits it from
-	// the accessibility tree. Measure the rendered pencil (muted gray) and
-	// trash (danger red) glyph boxes just left of the steer control instead.
-	g.Delete = queueGlyphBox(w, g, g.Steer.X-2, g.Steer.X-40, func(c color.RGBA) bool {
+	// the accessibility tree. Locate the glyph to place the pointer, then
+	// measure the actual hover hit box rather than treating glyph pixels as
+	// the button bounds.
+	trashGlyph := queueGlyphBox(w, g, g.Steer.X-2, g.Steer.X-40, func(c color.RGBA) bool {
 		return c.R > 180 && c.G < 120 && c.B < 120
 	})
-	g.Edit = queueGlyphBox(w, g, g.Delete.X-2, g.Delete.X-40, func(c color.RGBA) bool {
+	pencilGlyph := queueGlyphBox(w, g, trashGlyph.X-2, trashGlyph.X-40, func(c color.RGBA) bool {
 		return c.R < 180 && math.Abs(float64(c.R)-float64(c.B)) < 25
 	})
+	g.Delete = queueHoverHitBox(w, trashGlyph, g.Row)
+	g.Edit = queueHoverHitBox(w, pencilGlyph, g.Row)
 	return g
 }
 
@@ -237,6 +244,45 @@ func queueGlyphBox(w *ui.Tester, g queueRowGeom, xFrom, xTo float32, match func(
 	return box
 }
 
+// queueHoverHitBox hovers the glyph center and measures the non-background
+// hover box around it (icon ink plus its padded hit area).
+func queueHoverHitBox(w *ui.Tester, glyph, row ui.Rect) ui.Rect {
+	if glyph.W == 0 || glyph.H == 0 {
+		return ui.Rect{}
+	}
+	cx, cy := glyph.X+glyph.W/2, glyph.Y+glyph.H/2
+	w.Move(cx, cy)
+	img := w.Image()
+	b := img.Bounds()
+	ix, iy := min(max(int(cx), 0), b.Dx()-1), min(max(int(cy), 0), b.Dy()-1)
+	inside := func(x, y int) bool {
+		if x < 0 || y < 0 || x >= b.Dx() || y >= b.Dy() {
+			return false
+		}
+		c := img.RGBAAt(x, y)
+		return c.R < 250 || c.G < 250 || c.B < 250
+	}
+	top := iy
+	for top > int(row.Y) && inside(ix, top-1) {
+		top--
+	}
+	bot := iy
+	for bot < int(queueRectBottom(row))-1 && inside(ix, bot+1) {
+		bot++
+	}
+	left := ix
+	for left > int(row.X) && inside(left-1, iy) {
+		left--
+	}
+	right := ix
+	for right < int(queueRectRight(row))-1 && inside(right+1, iy) {
+		right++
+	}
+	// Park the pointer on empty row padding so later checks are unhovered.
+	w.Move(row.X+2, cy)
+	return ui.Rect{X: float32(left), Y: float32(top), W: float32(right - left + 1), H: float32(bot - top + 1)}
+}
+
 func assertQueueActionsUnclipped(t *testing.T, g queueRowGeom, winW float32) {
 	t.Helper()
 	controls := []struct {
@@ -244,13 +290,7 @@ func assertQueueActionsUnclipped(t *testing.T, g queueRowGeom, winW float32) {
 		r    ui.Rect
 	}{{"取回编辑", g.Edit}, {"删除", g.Delete}, {"steer", g.Steer}}
 	for i, c := range controls {
-		// Icon entries hold the rendered glyph ink box (~11×11 nominal at 1x
-		// scale); the text entry holds the steer label's ink box.
-		minW := float32(4)
-		if c.name == "steer" {
-			minW = 14
-		}
-		if c.r.W < minW || c.r.H < 6 {
+		if c.r.W < 14 || c.r.H < 12 {
 			t.Errorf("queue row %d %s control missing or clipped: %+v", g.Index, c.name, c.r)
 			continue
 		}
