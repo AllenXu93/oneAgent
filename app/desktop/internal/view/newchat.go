@@ -48,14 +48,24 @@ type newChatState struct {
 	// the directory afterwards releases the workspace, so the two fields
 	// cannot disagree about where the session runs.
 	workspacePath string
-	UseWorktree   bool
-	Worktree      string
-	Model         string
-	Effort        string
-	Draft         string
-	Attachments   []string
-	imageSendID   imageSendIdentity
-	Err           string
+	// workspaceAuto says the workspace was derived from Dir rather than picked
+	// by the user. A session directory below the workspace's root keeps the
+	// workspace as its group while the conversation still starts exactly in
+	// that directory; any choice the user makes clears the flag.
+	workspaceAuto bool
+	// sameDir marks a window opened from an existing session's own directory.
+	// Until the user picks another destination, its first message carries that
+	// exact directory with no workspace, creation or worktree redirect; the
+	// automatic workspace is only how the card labels it.
+	sameDir     bool
+	UseWorktree bool
+	Worktree    string
+	Model       string
+	Effort      string
+	Draft       string
+	Attachments []string
+	imageSendID imageSendIdentity
+	Err         string
 	// editingDir swaps the directory chip for a path input, for a directory
 	// that has no session and is not a registered workspace yet.
 	editingDir bool
@@ -328,7 +338,10 @@ func (a *App) syncNewChat(nc *newChatState) {
 			nc.Workspace, nc.workspacePath = noWorkspace, ""
 		case nc.workspacePath == "":
 			nc.Dir, nc.workspacePath = path, path
+			nc.workspaceAuto, nc.sameDir = false, false
 		case a.workspaceAt(nc.Dir) == ws:
+			nc.workspacePath = nc.Dir
+		case nc.workspaceAuto && a.workspaceOwns(ws, nc.Dir):
 			nc.workspacePath = nc.Dir
 		default:
 			nc.Workspace, nc.workspacePath = noWorkspace, ""
@@ -713,6 +726,7 @@ func (a *App) pickNewChatDir(nc *newChatState) {
 			}
 			nc.Dir = paths[0]
 			nc.editingDir = false
+			nc.workspaceAuto, nc.sameDir = false, false
 			a.syncNewChat(nc)
 			if a.win != nil {
 				a.win.Invalidate()
@@ -733,6 +747,7 @@ func (a *App) newChatDirEditor(c *ui.Context, nc *newChatState) {
 			switch k.Key {
 			case ui.KeyEnter:
 				nc.editingDir = false
+				nc.workspaceAuto, nc.sameDir = false, false
 				if nc.Machine != "" {
 					nc.CreateWorkspace, nc.editingWorkspace = "", false
 				}
@@ -747,6 +762,7 @@ func (a *App) newChatDirEditor(c *ui.Context, nc *newChatState) {
 		if ui.Text(c, "完成").FontSize(10.5).TextColor(t.Text).
 			Padding(4, 10).Radius(7).Background(t.SurfaceHover).Clicked() {
 			nc.editingDir = false
+			nc.workspaceAuto, nc.sameDir = false, false
 			if nc.Machine != "" {
 				nc.CreateWorkspace, nc.editingWorkspace = "", false
 			}
@@ -811,6 +827,7 @@ func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) string {
 		actions = append(actions, pickAction{label: "在访达中选择目录…", run: func() { a.pickNewChatDir(nc) }})
 	} else if dir != "" && !registered {
 		actions = append(actions, pickAction{label: "登记当前目录为工作区…", run: func() {
+			nc.sameDir, nc.workspaceAuto = false, false
 			if nc.CreateWorkspace == "" {
 				nc.CreateWorkspace = baseName(nc.Dir)
 			}
@@ -823,6 +840,7 @@ func (a *App) newChatWorkspaceChip(c *ui.Context, nc *newChatState) string {
 		actions:  actions,
 	}, func(choice string) {
 		nc.editingDir = false
+		nc.workspaceAuto, nc.sameDir = false, false
 		nc.CreateWorkspace, nc.editingWorkspace = "", false
 		if name, ok := strings.CutPrefix(choice, "workspace:"); ok {
 			nc.Workspace, nc.workspacePath = name, ""
@@ -890,6 +908,7 @@ func (a *App) newChatWorktreeChip(c *ui.Context, nc *newChatState) {
 		sections: []pickSection{{options: opts}},
 	}, func(v string) {
 		nc.UseWorktree = v == "worktree"
+		nc.workspaceAuto, nc.sameDir = false, false
 	})
 }
 
@@ -1036,22 +1055,41 @@ func (a *App) createSession() bool {
 	if nc.Machine != "" {
 		create = strings.TrimSpace(nc.CreateWorkspace)
 	}
-	if create != "" {
-		// The new workspace is the location; it is registered at Dir.
-		ws = ""
-	} else if primary, ok := a.workspacePath(ws); ok && (dir == "" || filepath.Clean(primary) == filepath.Clean(dir)) {
-		dir = ""
+	worktree := ""
+	if nc.sameDir && !nc.UseWorktree && create == "" {
+		// A same-directory launch starts at the exact directory it was
+		// opened on. Its automatic workspace is only a label; sending the
+		// workspace or a redirect could move the session if the registry
+		// changes before the first message is sent.
+		ws, create = "", ""
+		if dir == "" {
+			nc.Err = "选择目录或 workspace"
+			return false
+		}
 	} else {
-		// An explicit secondary directory must reach the manager as CWD.
-		ws = ""
-	}
-	if create != "" && dir == "" {
-		nc.Err = "创建 workspace 需要一个目录"
-		return false
-	}
-	if dir == "" && ws == "" {
-		nc.Err = "选择目录或 workspace"
-		return false
+		if create != "" {
+			// The new workspace is the location; it is registered at Dir.
+			ws = ""
+		} else if primary, ok := a.workspacePath(ws); ok && (dir == "" || filepath.Clean(primary) == filepath.Clean(dir)) {
+			dir = ""
+		} else {
+			// An explicit secondary directory must reach the manager as CWD.
+			ws = ""
+		}
+		if create != "" && dir == "" {
+			nc.Err = "创建 workspace 需要一个目录"
+			return false
+		}
+		if dir == "" && ws == "" {
+			nc.Err = "选择目录或 workspace"
+			return false
+		}
+		if nc.UseWorktree && (nc.Machine != "" || isGitRepositoryDir(nc.Dir)) {
+			worktree = strings.TrimSpace(nc.Worktree)
+			if worktree == "" {
+				worktree = defaultWorktreeName(info.ID)
+			}
+		}
 	}
 	if nc.taskSource.Key != "" {
 		targetDir := dir
@@ -1061,13 +1099,6 @@ func (a *App) createSession() bool {
 		if a.sameTaskWorkspace(nc, targetDir) {
 			nc.Err = "请选择其他工作区，或在原对话中使用「交接任务」。"
 			return false
-		}
-	}
-	worktree := ""
-	if nc.UseWorktree && (nc.Machine != "" || isGitRepositoryDir(nc.Dir)) {
-		worktree = strings.TrimSpace(nc.Worktree)
-		if worktree == "" {
-			worktree = defaultWorktreeName(info.ID)
 		}
 	}
 	req := source.NewSessionRequest{

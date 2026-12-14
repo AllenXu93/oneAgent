@@ -2380,8 +2380,17 @@ func TestSidebarKeepsViewButtonBetweenMachineAndFilter(t *testing.T) {
 	if app.sidebarWidth != sidebarWidthMin {
 		t.Fatalf("sidebar = %.0f, want the %.0f floor", app.sidebarWidth, sidebarWidthMin)
 	}
+	// The old 视图 dropdown was replaced by always-visible 活跃会话 / 工作空间
+	// rows at the top left, directly above the 机器 / 筛选 filter bar.
+	if _, ok := tt.Access("视图"); ok {
+		t.Fatal("the retired 视图 dropdown is still rendered in the sidebar")
+	}
+	active, ok := tt.Access("活跃会话")
+	if !ok {
+		t.Fatalf("missing 活跃会话 navigation row: %v", tt.Texts())
+	}
 	var x, y float32
-	for i, label := range []string{"机器", "视图", "筛选"} {
+	for i, label := range []string{"机器", "筛选"} {
 		r, ok := tt.Access(label)
 		if !ok {
 			t.Fatalf("missing sidebar control %q", label)
@@ -2392,18 +2401,25 @@ func TestSidebarKeepsViewButtonBetweenMachineAndFilter(t *testing.T) {
 		}
 		x, y = r.Bounds.X, center
 	}
-	if tt.HasText("活跃时间") || tt.HasText("工作空间 · 全部") {
-		t.Fatalf("view options should be in the menu: %v", tt.Texts())
+	if active.Bounds.Y >= y {
+		t.Fatalf("活跃会话 %+v should sit above the filter bar at y=%.1f", active.Bounds, y)
 	}
-	clickAccess(t, tt, "视图")
-	if !tt.HasText("活跃时间") {
-		t.Fatalf("missing activity view: %v", tt.Texts())
+	if tt.HasText("活跃时间") || tt.HasText("最近更新时间") || tt.HasText("工作空间 · 全部") {
+		t.Fatalf("view and filter options should stay behind 筛选: %v", tt.Texts())
 	}
 	if err := tt.Click("工作空间"); err != nil {
 		t.Fatal(err)
 	}
-	if app.mode != int(tree.ByWorkspace) {
-		t.Fatalf("mode = %d, want workspace", app.mode)
+	tt.Frame()
+	if app.mode != int(tree.ByWorkspace) || app.pickOpen != "" {
+		t.Fatalf("mode = %d pickOpen = %q, want direct workspace mode without a dropdown", app.mode, app.pickOpen)
+	}
+	if err := tt.Click("活跃会话"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.mode != modeHome {
+		t.Fatalf("mode = %d, want active sessions", app.mode)
 	}
 	clickAccess(t, tt, "筛选")
 	for _, label := range []string{"工作空间", "状态", "最近更新时间", "Agent"} {
