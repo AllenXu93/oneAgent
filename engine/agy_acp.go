@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,10 @@ const (
 	agyACPFile           = "agy-acp.json"
 	agyLoadReplayVersion = "1.5.15"
 )
+
+// The CLI sends these provider failures as text followed by a successful
+// end_turn, rather than as a JSON-RPC error.
+var agyACPFailure = regexp.MustCompile(`(?m)^[ \t]*⚠[ \t]+([A-Z][A-Z_]* \(code [45][0-9]{2}\): [^\r\n]+)[ \t\r\n]*\z`)
 
 var errAgyACPUnavailable = errors.New("agy ACP is unavailable for this request")
 
@@ -54,6 +59,7 @@ type agyACPTurn struct {
 	text, thought     strings.Builder
 	segment           int
 	output            string
+	providerError     error
 	tools             map[string]string
 	awaitingLoadReply int64
 }
@@ -121,7 +127,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		default:
 			t.flush()
 			done <- Result{NativeID: t.state.Session, Model: t.state.Model, Effort: req.Effort,
-				Err: firstErr(p.err, errors.New("agy ACP closed before prompt completion"))}
+				Err: firstErr(t.providerError, p.err, errors.New("agy ACP closed before prompt completion"))}
 		}
 	}()
 	return &Turn{Done: done, Steer: func(ctx context.Context, text string) error {
@@ -451,8 +457,15 @@ func (t *agyACPTurn) flush() {
 		t.thought.Reset()
 	}
 	if t.text.Len() > 0 {
-		t.output = t.text.String()
-		t.sink.Event(Event{Type: TypeAssistant, Text: t.output, StreamID: t.streamID("-text")})
+		text := t.text.String()
+		if failure := agyACPFailure.FindStringSubmatchIndex(text); failure != nil {
+			t.providerError = errors.New(strings.TrimSpace(text[failure[2]:failure[3]]))
+			text = strings.TrimRight(text[:failure[0]], "\r\n")
+		}
+		if strings.TrimSpace(text) != "" {
+			t.output = text
+			t.sink.Event(Event{Type: TypeAssistant, Text: text, StreamID: t.streamID("-text")})
+		}
 		t.text.Reset()
 	}
 	t.segment++
@@ -490,6 +503,7 @@ func (t *agyACPTurn) reply(in rpcIncoming) {
 	if !refused {
 		t.flush()
 		result = t.promptResult(state, in)
+		t.providerError = nil
 	}
 
 	t.mu.Lock()
@@ -544,7 +558,7 @@ func (t *agyACPTurn) promptResult(state agyACPState, in rpcIncoming) Result {
 	}
 	switch end.Reason {
 	case "end_turn", "max_tokens", "max_turn_requests":
-		result.Output = t.output
+		result.Output, result.Err = t.output, t.providerError
 	case "cancelled":
 		result.Err = interrupted("agy turn cancelled")
 	default:
