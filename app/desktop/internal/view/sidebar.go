@@ -261,7 +261,7 @@ func (a *App) sidebarSearch(c *ui.Context) {
 // rather than taking the accent a primary control would.
 func (a *App) sidebarModeRow(c *ui.Context, icon *ui.SVG, label string, selected bool, run, create func()) {
 	t := c.Theme()
-	row := ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Padding(5, 8).Radius(8)
+	row := ui.Row(c).FillWidth().Height(26).Gap(9).AlignItems(ui.Center).Padding(5, 8).Radius(8)
 	switch {
 	case selected:
 		row.Background(tint(t.Text, 0.05))

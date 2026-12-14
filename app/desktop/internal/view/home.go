@@ -327,7 +327,7 @@ func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta) {
 				// pointer. While a menu is open its anchor stays built, so
 				// moving the pointer into the menu does not remove it.
 				menuOpen := a.homeMenuState(s.Key)
-				ui.Row(c).Width(54).Shrink(0).Justify(ui.End).AlignItems(ui.Center).
+				ui.Row(c).Width(54).Height(20).Shrink(0).Justify(ui.End).AlignItems(ui.Center).
 					Gap(2).Children(func() {
 					if !r.Hovered() && !*menuOpen {
 						when := t.TextMuted
