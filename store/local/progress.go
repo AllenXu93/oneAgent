@@ -10,7 +10,7 @@ import (
 
 // Progress returns what is known of every session file, in one query.
 func (s *Store) Progress(ctx context.Context) (map[Key]Progress, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT engine, native_id, path, size, mtime, read_offset, meta, excluded, workspace, workspace_id, source_stamp, source_missing, source_generation FROM sessions WHERE path <> ''`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT engine, native_id, path, size, mtime, read_offset, meta, excluded, workspace, workspace_id, source_stamp, source_missing, source_generation FROM sessions WHERE path <> ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func (s *Store) ProgressOf(ctx context.Context, key Key) (Progress, bool, error)
 	var p Progress
 	var mtime int64
 	var meta string
-	err := s.db.QueryRowContext(ctx, `SELECT path, size, mtime, read_offset, meta, excluded, workspace, workspace_id, source_stamp, source_missing, source_generation
+	err := s.readDB.QueryRowContext(ctx, `SELECT path, size, mtime, read_offset, meta, excluded, workspace, workspace_id, source_stamp, source_missing, source_generation
 		FROM sessions WHERE engine=? AND native_id=? AND path <> ''`, key.Engine, key.NativeID).
 		Scan(&p.Path, &p.Size, &mtime, &p.Offset, &meta, &p.Excluded, &p.Workspace, &p.WorkspaceID, &p.Stamp, &p.Missing, &p.Generation)
 	if errors.Is(err, sql.ErrNoRows) {

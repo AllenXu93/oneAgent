@@ -32,6 +32,29 @@ func userEvent(sec int, turn int, id, text string) engine.Event {
 	return engine.Event{Time: feedAt(sec), Turn: turn, TurnID: id, Type: engine.TypeUser, Text: text}
 }
 
+func TestReconnectKeepsIdenticalReplyOnScreen(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	feed := feedFor(t, app, key)
+	page := source.ConversationWindow{Status: "completed", Events: []engine.Event{
+		userEvent(1, 1, "a", "question"),
+		{Time: feedAt(2), TurnID: "a", Type: engine.TypeAssistant, Text: "complete reply"},
+	}}
+	app.applyWindowFrame(feed, key, page)
+	previous := app.detail
+	page.Reset = true
+	page.Events = slices.Clone(page.Events)
+	app.applyWindowFrame(feed, key, page)
+	if app.detail != previous {
+		t.Fatal("an identical reconnect replaced the current detail")
+	}
+	page.Events[1].Text = "updated reply"
+	app.applyWindowFrame(feed, key, page)
+	if app.detail == previous || finalReply(app.detail.Turns[0]).Text != "updated reply" {
+		t.Fatal("a genuine correction did not replace the reply")
+	}
+}
+
 // TestToolFrameUpdatesTheLiveTurnWithoutARebuild: a frame that only adds a
 // tool call to the running turn is folded into the detail, so a tool-dense
 // turn costs one block per frame instead of a rebuild of the whole window.

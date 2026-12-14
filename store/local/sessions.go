@@ -207,7 +207,7 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 
 // GetSession returns one collected session. The ref's machine is ignored.
 func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, error) {
-	row, err := s.scan(s.db.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions
+	row, err := s.scan(s.readDB.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions
 		WHERE excluded = 0 AND cwd <> '' AND engine = ? AND native_id = ?`, ref.Engine, ref.NativeID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, fmt.Errorf("%s:%s: %w", ref.Engine, ref.NativeID, ErrSessionNotCollected)

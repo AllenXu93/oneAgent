@@ -89,12 +89,13 @@ type daemon struct {
 	fleet         *Fleet
 	// bus wakes followers and maintenance loops after a write. Nil when this
 	// daemon object only performs one pass (SyncOnce, Local).
-	bus      *Bus
-	journals *journalWatch
-	work     *workitem.Service
-	open     func(ctx context.Context) (store.Sink, error)
-	log      io.Writer
-	reparse  bool
+	bus        *Bus
+	journals   *journalWatch
+	collection *collectionQueue
+	work       *workitem.Service
+	open       func(ctx context.Context) (store.Sink, error)
+	log        io.Writer
+	reparse    bool
 
 	// The managed sessions as last recorded, so only a change writes.
 	managed map[local.Key]recordedSession
@@ -132,8 +133,10 @@ func Run(ctx context.Context, opts Options) error {
 	firstCollect := make(chan struct{})
 	// One bus carries the invalidation notices of every local writer.
 	d.bus = newBus()
+	d.collection = newCollectionQueue()
 	service := newConversations(d.sessions, d.db)
 	service.bus = d.bus
+	service.cache = &conversationCache{pages: make(map[conversationPageKey]cachedConversationPage)}
 	d.conversations = service
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
 	fleetService.bus = d.bus
@@ -190,7 +193,16 @@ func Run(ctx context.Context, opts Options) error {
 		loops.Go(func() { d.runWork(ctx, begin) })
 	}
 	loops.Go(func() { d.journals.run(ctx) })
-	loops.Go(func() { newCollectorWatch(d).run(ctx, firstCollect, collectionFallback) })
+	d.every(ctx, &loops, "conversation cache", time.Minute, func(context.Context) error {
+		service.cache.expire(time.Now())
+		return nil
+	})
+	collectorDone := make(chan struct{})
+	loops.Go(func() { d.writeCollected(ctx, collectorDone) })
+	loops.Go(func() {
+		defer close(collectorDone)
+		newCollectorWatch(d).run(ctx, firstCollect, collectionFallback)
+	})
 	d.watchLoop(ctx, &loops, "managed sessions", firstCollect, time.Second, func(ctx context.Context) error {
 		return errors.Join(d.recordManaged(ctx), service.reclaimSettled(ctx))
 	})

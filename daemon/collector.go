@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strings"
 
@@ -38,11 +39,18 @@ func (d *daemon) collectSources(ctx context.Context, sources []collect.Source, f
 	}
 	var known map[local.Key]local.Progress
 	if full {
+		// Take the in-memory checkpoints first. A concurrent commit and
+		// eviction may make one disappear while reading SQLite.
+		var checkpoints map[local.Key]local.Progress
+		if d.collection != nil {
+			checkpoints = d.collection.checkpoints()
+		}
 		var err error
 		known, err = d.db.Progress(ctx)
 		if err != nil {
 			return err
 		}
+		maps.Copy(known, checkpoints)
 	}
 	registry, err := workspace.Open(d.root)
 	if err != nil {
@@ -55,8 +63,10 @@ func (d *daemon) collectSources(ctx context.Context, sources []collect.Source, f
 			return ctx.Err()
 		}
 		key := local.Key{Engine: source.Engine, NativeID: source.NativeID}
-		have := known[key]
-		if !full {
+		have, cached := d.collection.progress(key)
+		if !cached && full {
+			have = known[key]
+		} else if !cached {
 			have, _, err = d.db.ProgressOf(ctx, key)
 			if err != nil {
 				failures = append(failures, err)
@@ -78,6 +88,9 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		if have.Missing {
 			return nil
 		}
+		if err = d.collection.drain(ctx, key); err != nil {
+			return err
+		}
 		if err = d.db.MarkMissingNativeSource(ctx, key); err != nil {
 			return err
 		}
@@ -97,6 +110,9 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			return nil
 		}
 		have.Path, have.Size, have.ModTime, have.Meta.CWD = source.Path, info.Size(), info.ModTime(), cwd
+		if err = d.collection.drain(ctx, key); err != nil {
+			return err
+		}
 		if err = d.db.Exclude(ctx, key, have); err != nil {
 			return err
 		}
@@ -173,9 +189,12 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(), Complete: true,
 				Workspace: workspace, WorkspaceID: workspaceID, Stamp: stamp,
 			}
-			return d.commitNative(ctx, key, step)
+			return d.commitNative(ctx, key, have, step)
 		}
 		if have.Missing || len(have.Stamp) == 0 {
+			if err = d.collection.drain(ctx, key); err != nil {
+				return err
+			}
 			return d.db.SaveNativeStamp(ctx, key, stamp)
 		}
 		return nil
@@ -189,7 +208,7 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		return d.replaceNative(ctx, source, key, have, info, identity, resolver)
 	}
 	return d.readNative(ctx, source, key, have, info, identity, prior, resolver, func(step local.Step) error {
-		return d.commitNative(ctx, key, step)
+		return d.commitNative(ctx, key, have, step)
 	})
 }
 
@@ -222,6 +241,9 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 				return commit(step)
 			}
 		case d.cfg.Excluded(meta.CWD):
+			if err = d.collection.drain(ctx, key); err != nil {
+				return err
+			}
 			if err = d.db.Exclude(ctx, key, local.Progress{Path: source.Path, Size: info.Size(), ModTime: info.ModTime(), Meta: meta}); err != nil {
 				return err
 			}
@@ -246,7 +268,9 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 					})
 					continue
 				}
-				step.Events = append(step.Events, store.Event{Offset: record.Offset, Index: record.Index, Event: record.Event})
+				event := record.Event
+				event.Raw = nil
+				step.Events = append(step.Events, store.Event{Offset: record.Offset, Index: record.Index, Event: event})
 			}
 			step.Stamp, stamp, err = checkpointNative(source, info, identity, next, previous, stamp)
 			if err != nil {
@@ -293,6 +317,9 @@ func (d *daemon) replaceNative(ctx context.Context, source collect.Source, key l
 		return err
 	}
 	reader := gob.NewDecoder(stage)
+	if err = d.collection.drain(ctx, key); err != nil {
+		return err
+	}
 	err = d.db.CommitReplacement(ctx, key, func() (local.Step, error) {
 		var step local.Step
 		err := reader.Decode(&step)
@@ -304,9 +331,12 @@ func (d *daemon) replaceNative(ctx context.Context, source collect.Source, key l
 	return err
 }
 
-// commitNative stores one collected batch and publishes only after the
-// transaction succeeded, so a follower never reads older than its notice.
-func (d *daemon) commitNative(ctx context.Context, key local.Key, step local.Step) error {
+// commitNative queues a batch during normal collection. One-shot imports
+// commit immediately so their caller can read the result before returning.
+func (d *daemon) commitNative(ctx context.Context, key local.Key, have local.Progress, step local.Step) error {
+	if d.collection != nil {
+		return d.collection.enqueue(ctx, key, have, step)
+	}
 	if err := d.db.Commit(ctx, key, step); err != nil {
 		return err
 	}

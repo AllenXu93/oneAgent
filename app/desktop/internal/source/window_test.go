@@ -62,12 +62,6 @@ type liveWindowStub struct {
 
 func (s *liveWindowStub) ReadWindow(context.Context, string, int, bool) (store.Transcript, error) {
 	s.reads++
-	if s.reads == 1 {
-		return store.Transcript{
-			Status: "in_progress",
-			Events: []engine.Event{{Time: time.Now(), Turn: 1, TurnID: "t1", Type: engine.TypeUser, Text: "go"}},
-		}, nil
-	}
 	return store.Transcript{
 		Status: "completed",
 		Events: []engine.Event{
@@ -96,8 +90,8 @@ func (liveWindowStub) Follow(_ context.Context, _ daemonapi.ConversationFollow, 
 }
 
 // TestDeltaFramesExtendTheWindowAndTheEndReadsItAgain: a frame of deltas only
-// does not rebuild the transcript, and the end of the turn does one final read
-// so the finished message is on screen even when the daemon stops pushing.
+// does not rebuild the transcript. An older daemon needs one final read
+// before the terminal frame can show the completed reply.
 func TestDeltaFramesExtendTheWindowAndTheEndReadsItAgain(t *testing.T) {
 	stub := &liveWindowStub{}
 	s := &Sessions{conversations: stub}
@@ -107,20 +101,18 @@ func TestDeltaFramesExtendTheWindowAndTheEndReadsItAgain(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The initial cached frame, the first frame that syncs the window, a
-	// frame of nothing but deltas, the terminal frame, the final read.
-	if len(got) != 5 {
-		t.Fatalf("frames = %d, want 5: %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("frames = %d, want 3: %+v", len(got), got)
 	}
-	if got[2].Events != nil || len(got[2].Delta) != 1 || got[2].Delta[0].Text != "k" {
-		t.Fatalf("delta frame rebuilt the window: %+v", got[2])
+	if got[1].Events != nil || len(got[1].Delta) != 1 || got[1].Delta[0].Text != "k" {
+		t.Fatalf("delta frame rebuilt the window: %+v", got[1])
 	}
 	last := got[len(got)-1]
 	if len(last.Events) != 2 || last.Events[1].Text != "finished" || last.Status != "completed" {
 		t.Fatalf("final read = %+v, want the finished message", last)
 	}
-	if stub.reads != 2 {
-		t.Fatalf("window reads = %d, want the cached read and the final one", stub.reads)
+	if stub.reads != 1 {
+		t.Fatalf("window reads = %d, want only the final one", stub.reads)
 	}
 }
 

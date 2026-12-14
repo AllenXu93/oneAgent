@@ -44,6 +44,8 @@ type ConversationRead struct {
 	Tail   int          `json:"tail,omitempty"`
 	View   session.View `json:"view,omitempty"`
 	Raw    bool         `json:"raw,omitempty"`
+	// Published lets a desktop summary use the same durable journal as its live follow.
+	Published bool `json:"published,omitempty"`
 	// TurnKey names the turn a ViewTurn read returns. It accepts the summary's
 	// Key ("id:<turn id>"), the turn's own ID, or the same ID with the prefix.
 	TurnKey string         `json:"turn_key,omitempty"`
@@ -64,7 +66,9 @@ type ConversationUpdate struct {
 	// Reset tells the client to replace its transcript with Events instead of
 	// appending them. A remote follow uses it when the gateway rebuilds a
 	// window, so the client never merges an old history with a new one.
-	Reset   bool                       `json:"reset,omitempty"`
+	Reset bool `json:"reset,omitempty"`
+	// Settled says the local follow reconciled this terminal status with its events.
+	Settled bool                       `json:"settled,omitempty"`
 	Drafts  *streamproto.DraftSnapshot `json:"drafts,omitempty"`
 	Revoked bool                       `json:"revoked,omitempty"`
 	Done    bool                       `json:"done,omitempty"`

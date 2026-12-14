@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +19,49 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
+
+func TestPublishedSummaryShowsFullLatestReplyWhileReconciliationIsBusy(t *testing.T) {
+	machine := newMachine(t, nil, "test")
+	service := newConversations(machine.d.sessions, machine.d.db)
+	ctx := t.Context()
+	ref := store.Ref{Engine: "codex", NativeID: "summary-thread"}
+	id := "codex:" + ref.NativeID
+	now := time.Now().UTC()
+	reply := strings.Repeat("完整回复", 100)
+	events := []local.ConversationEvent{
+		{Sources: []string{"u1"}, Event: engine.Event{Type: engine.TypeUser, Text: "first", TurnID: "first", Time: now}},
+		{Sources: []string{"a1"}, Event: engine.Event{Type: engine.TypeAssistant, Text: reply, TurnID: "first", Time: now.Add(time.Second)}},
+		{Sources: []string{"u2"}, Event: engine.Event{Type: engine.TypeUser, Text: "next", TurnID: "next", Time: now.Add(2 * time.Second)}},
+	}
+	if _, err := machine.d.db.PublishConversation(ctx, id, ref, local.CollectedPosition{}, events); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(machine.d.root, "conversation.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	query, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	page, err := service.Read(query, ConversationRead{ID: id, View: session.ViewSummary, Published: true})
+	if err != nil || len(page.Turns) != 2 || page.Turns[0].Reply != reply || page.Turns[1].Reply != "" {
+		t.Fatalf("published summary = %+v, %v", page.Turns, err)
+	}
+	stop := errors.New("received published page")
+	startup := make(chan struct{})
+	err = service.follow(query, ConversationFollow{ConversationRead: ConversationRead{ID: id, Raw: true, Tail: 50}}, startup, func(page ConversationUpdate) error {
+		if len(page.Events) != 3 || page.Events[1].Text != reply {
+			t.Fatalf("first frame = %+v", page.Events)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("follow did not publish before initial collection: %v", err)
+	}
+}
 
 func TestConversationMergesAgyNativeAndLiveCommandOutput(t *testing.T) {
 	at := time.Date(2026, 11, 26, 1, 42, 31, 0, time.UTC)

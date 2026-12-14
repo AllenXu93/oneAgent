@@ -169,6 +169,10 @@ func (f *Fleet) readLock(key string) *sync.Mutex {
 // remote one from the gateway's push stream. The window subscribes the
 // conversation it is showing rather than polling it.
 func (f *Fleet) Follow(ctx context.Context, p ConversationFollow, send func(ConversationUpdate) error) error {
+	return f.follow(ctx, p, nil, send)
+}
+
+func (f *Fleet) follow(ctx context.Context, p ConversationFollow, firstCollect <-chan struct{}, send func(ConversationUpdate) error) error {
 	if p.Tail < 0 {
 		return errors.New("无效的历史窗口")
 	}
@@ -176,7 +180,10 @@ func (f *Fleet) Follow(ctx context.Context, p ConversationFollow, send func(Conv
 	if ok && r.kind == fleetRemote {
 		return f.followRemote(ctx, p, r, send)
 	}
-	return f.conversations.Follow(ctx, p, send)
+	if !store.IsLocalRef(p.ID) {
+		firstCollect = nil
+	}
+	return f.conversations.follow(ctx, p, firstCollect, send)
 }
 
 func (f *Fleet) ReadEarlier(ctx context.Context, key string, before int64, tail int) (store.Transcript, error) {

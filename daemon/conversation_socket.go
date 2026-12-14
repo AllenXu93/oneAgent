@@ -84,16 +84,9 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			}
 			return http.NewResponseController(w).Flush()
 		}
-		if store.IsLocalRef(p.ID) {
-			select {
-			case <-firstCollect:
-			case <-r.Context().Done():
-				return
-			}
-		}
 		// Fleet decides whether the key is local or remote; a remote one is
 		// pushed by the gateway connection rather than read here.
-		if err := fleetService.Follow(r.Context(), p, send); err != nil && r.Context().Err() == nil {
+		if err := fleetService.follow(r.Context(), p, firstCollect, send); err != nil && r.Context().Err() == nil {
 			_ = send(ConversationUpdate{Error: err.Error()})
 		}
 	})

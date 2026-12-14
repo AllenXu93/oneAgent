@@ -16,6 +16,27 @@ func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
 	return s.tx(ctx, func(tx *sql.Tx) error { return commitStep(ctx, tx, key, step) })
 }
 
+// SessionStep retains each file's checkpoint alongside the events it covers.
+type SessionStep struct {
+	Key  Key
+	Step Step
+}
+
+// CommitBatch commits ordered steps from multiple sessions together.
+func (s *Store) CommitBatch(ctx context.Context, steps []SessionStep) error {
+	if len(steps) == 0 {
+		return nil
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, item := range steps {
+			if err := commitStep(ctx, tx, item.Key, item.Step); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func commitStep(ctx context.Context, tx *sql.Tx, key Key, step Step) error {
 	meta, err := json.Marshal(step.Meta)
 	if err != nil {
