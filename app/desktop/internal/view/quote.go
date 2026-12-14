@@ -14,18 +14,32 @@ import (
 
 func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, paperKey string, part int, text string, streaming bool) string {
 	box := ui.Column(c).FillWidth().Selectable()
-	if a.theme != paperPalette {
-		box.CopyData(func(parts []ui.SelectedText) transfer.Data {
-			return transfer.TextData(selectionText(parts))
-		})
-	}
+	state := ui.Local(box, "math-copy", func() mathCopyState { return mathCopyState{} })
 	click := ui.Local(box, "quote-click", func() annotationSelection { return annotationSelection{} })
 	boxID := box.ID()
 	var page *paperPage
+	renderText := text
+	var displayMap []int
 	if !streaming {
 		page = ui.Local(box, "paper-page", func() paperPage { return paperPage{} })
 		page.prepare(a, paperKey, part, text)
+		renderText = page.display
+		if renderText != text {
+			displayMap = mathDisplayToOriginal(renderText, text)
+		}
 	}
+	width := box.LayoutBounds().W
+	if width <= 0 {
+		width = 280
+		if !state.measureRequested {
+			state.measureRequested = true
+			c.Invalidate()
+		}
+	}
+	sanitized := state.prepare(text, renderText, streaming, options, markdownOptionSize(options, c), width, displayMap)
+	box.CopyData(func(parts []ui.SelectedText) transfer.Data {
+		return transfer.TextData(state.selectionText(parts))
+	})
 	box.ObserveInput(func(ev ui.InputEvent) {
 		if ev.Kind == ui.InputPointerDown {
 			*click = annotationSelection{}
@@ -38,7 +52,7 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 		if page != nil {
 			page.menu(c, m, a, box, *click)
 		}
-		if selected := selectedPlain(box.SelectedTexts()); selected != "" {
+		if selected := strings.TrimSpace(state.selectionText(box.SelectedTexts())); selected != "" {
 			if m.Item("引用到会话").Disabled(a.inflight[a.selected]).Chosen() {
 				a.addQuote(anchor, selected)
 				a.annotations.selection = *click
@@ -49,18 +63,24 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 		m.EditItems()
 	})
 	box.Children(func() {
+		previousBlock := options.Block
+		options.Block = state.wrapBlock(previousBlock)
 		var el ui.Element
 		if streaming {
-			el = markdown.Stream(c, text, options)
+			el = markdown.Stream(c, sanitized.text, options)
 		} else {
+			display := page.display
+			page.display = sanitized.text
 			el = page.view(c, a, options)
+			page.display = display
 		}
+		options.Block = previousBlock
 		el.FillWidth()
 		if a.annotations.open && a.annotations.selection.boxID == boxID && a.annotations.anchor == anchor {
 			a.selectionAnnotation(c, box, anchor)
 		}
 	})
-	return selectedPlain(box.SelectedTexts())
+	return strings.TrimSpace(state.selectionText(box.SelectedTexts()))
 }
 
 type draftQuote struct {

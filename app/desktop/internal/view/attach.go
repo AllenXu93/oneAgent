@@ -142,13 +142,25 @@ func (a *App) attachmentRow(c *ui.Context) {
 	a.attachmentRowFor(c, &a.attachments)
 }
 
+// attachmentRowCompact is the same row for the narrow card: one line capped in
+// height and scrolled sideways, so a stack of thumbnails cannot push the
+// card's action row out of a short window. Every thumbnail and its remove
+// button stay reachable.
+func (a *App) attachmentRowCompact(c *ui.Context) {
+	a.attachmentRowList(c, &a.attachments, true)
+}
+
 func (a *App) attachmentRowFor(c *ui.Context, list *[]string) {
+	a.attachmentRowList(c, list, false)
+}
+
+func (a *App) attachmentRowList(c *ui.Context, list *[]string, compact bool) {
 	if list == nil || len(*list) == 0 {
 		return
 	}
 	t := c.Theme()
 	remove := -1
-	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+	items := func() {
 		for i, path := range *list {
 			if isImagePath(path) {
 				if src := a.loadImage(path); src != nil {
@@ -188,7 +200,17 @@ func (a *App) attachmentRowFor(c *ui.Context, list *[]string) {
 				}
 			})
 		}
-	})
+	}
+	if compact {
+		// 66pt = the 56pt thumbnail plus its 3pt padding on each side and the
+		// card's 1pt border. ScrollHorizontal is a row that scrolls sideways,
+		// so content wider than the card scrolls instead of wrapping onto
+		// more lines; every thumbnail and its remove button stay reachable.
+		ui.ScrollHorizontal(c).FillWidth().MaxHeight(66).Gap(8).
+			AlignItems(ui.Center).Children(items)
+	} else {
+		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(items)
+	}
 	if remove >= 0 {
 		*list = slices.Delete(*list, remove, remove+1)
 	}

@@ -602,7 +602,12 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 				p.renderer.Theme = a.md.Theme
 				ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&p.scroll).Children(func() {
 					ui.Column(c).FillWidth().Padding(12, 14).Children(func() {
-						markdown.View(c, item.markdown, &p.renderer).FillWidth()
+						col := ui.Column(c).FillWidth()
+						width := col.LayoutBounds().W
+						col.Children(func() {
+							cfg := mathInlineConfigFor(&p.renderer, markdownOptionSize(&p.renderer, c), width)
+							markdown.View(c, mathSanitizeCachedWidth(item.markdown, cfg).text, &p.renderer).FillWidth()
+						})
 					})
 				})
 			} else {

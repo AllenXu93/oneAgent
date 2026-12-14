@@ -369,6 +369,10 @@ func (a *App) newChatView(c *ui.Context) {
 	nc := a.newChat
 	a.syncNewChat(nc)
 	canAttach := nc.canAttach()
+	barMode := a.newChatBarMode(c)
+	// A narrower pane trades the dialog's generous margin for room for the
+	// destination controls, as the conversation composer does.
+	pagePad := a.newChatPagePad(c)
 
 	// Esc backs out one layer at a time: an open picker closes first, then
 	// the page itself. Focused fields (the directory editor, a slash query)
@@ -397,8 +401,8 @@ func (a *App) newChatView(c *ui.Context) {
 			// The dialog sits in the middle of the pane while it fits, and
 			// grows into a scrolling page when the window is short.
 			ui.Column(c).FillWidth().MinHeight(paneH - 58).Justify(ui.Center).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(820).AlignSelf(ui.Center).
-					Padding(40, 40, 40, 40).Gap(16).Children(func() {
+				ui.Column(c).FillWidth().MaxWidth(newChatPageWidth).AlignSelf(ui.Center).
+					Padding(40, pagePad, 40, pagePad).Gap(16).Children(func() {
 					// The question is the page: which CLI answers it, and what
 					// the task is. The controls stay under the input, not above.
 					ui.Column(c).FillWidth().Center().Gap(12).Padding(0, 0, 8, 0).Children(func() {
@@ -435,12 +439,12 @@ func (a *App) newChatView(c *ui.Context) {
 					skills, agentName := a.newChatSkills(nc)
 					commands := a.newChatSlashCommands(nc)
 					items := slashItems(commands, skills)
-					panel := composerPanel(c).MaxWidth(760)
+					panel := composerPanel(c).MaxWidth(newChatCardWidth)
 					panel.Children(func() {
 						if len(nc.Attachments) > 0 {
 							a.attachmentRowFor(c, &nc.Attachments)
 						}
-						ta := a.composerInput(c, &nc.Draft, nc.Engine).
+						ta := a.composerInput(c, &nc.Draft, nc.Engine, 7).
 							Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起指令与技能")
 						if canAttach {
 							ta = ta.Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起指令与技能 · ⌘V 粘贴图片").OnPaste(func(string) bool {
@@ -480,35 +484,84 @@ func (a *App) newChatView(c *ui.Context) {
 						a.quotaMenu(c, ta, nc.Engine)
 
 						workspaceLabel := ""
-						ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
-							if nc.forkFrom == "" {
-								// Keep the destination selectors together when the actions need a second line.
-								ui.Row(c).Basis(402).Grow(1).Shrink(1).MinWidth(0).Gap(4).AlignItems(ui.Center).MinHeight(24).Children(func() {
-									a.newChatMachineChip(c, nc)
-									workspaceLabel = a.newChatWorkspaceChip(c, nc)
+						barGap := float32(6)
+						if barMode == newChatBarOneLine {
+							// One line spends its spare points on the controls:
+							// a 4pt gap is what lets the destination chips sit
+							// beside the actions in a 1180-point window.
+							barGap = 4
+						}
+						bar := ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center)
+						if barMode != newChatBarOneLine {
+							// Each row below fills the bar, so the next one
+							// wraps onto its own line; the send button is
+							// never pushed out.
+							bar.Wrap()
+						}
+						bar.Children(func() {
+							if nc.forkFrom != "" {
+								ui.Text(c, a.forkContext(nc)).FontSize(10.5).
+									TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(nc.Dir)
+								a.newChatSendButton(c, nc)
+								return
+							}
+							selectors := func() {
+								a.newChatMachineChip(c, nc)
+								workspaceLabel = a.newChatWorkspaceChip(c, nc)
+								a.newChatEngineChip(c, nc)
+								a.newChatModelChip(c, nc)
+							}
+							actions := func() {
+								if canAttach {
+									a.attachButtonFor(c, nc)
+									a.pasteImageButtonFor(c, nc)
+								}
+								a.newChatEffortChip(c, nc)
+								a.newChatWorktreeChip(c, nc)
+								ui.Spacer(c)
+								a.newChatSendButton(c, nc)
+							}
+							switch barMode {
+							case newChatBarNarrow:
+								// Agent and model keep their full names on the
+								// first line; the destination, effort,
+								// attachments and worktree take the second, with
+								// the send action pinned at its right edge.
+								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
+									MinHeight(32).Children(func() {
 									a.newChatEngineChip(c, nc)
 									a.newChatModelChip(c, nc)
 								})
+								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
+									MinHeight(32).Children(func() {
+									secondary := ui.Row(c).Grow(1).Shrink(1).
+										MinWidth(0).Gap(barGap).AlignItems(ui.Center).Wrap()
+									secondary.Children(func() {
+										a.newChatMachineChip(c, nc)
+										workspaceLabel = a.newChatWorkspaceChip(c, nc)
+										if canAttach {
+											a.attachButtonFor(c, nc)
+											a.pasteImageButtonFor(c, nc)
+										}
+										a.newChatEffortChip(c, nc)
+										a.newChatWorktreeChip(c, nc)
+									})
+									a.newChatSendButton(c, nc)
+								})
+							case newChatBarTwoLine:
+								// All four selectors still fit one line; the
+								// actions take the next, with the send at its end.
+								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
+									MinHeight(32).Children(selectors)
+								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
+									MinHeight(32).Children(actions)
+							default:
+								// The selectors take the room they need and the
+								// actions sit at the end of one bar.
+								ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(barGap).
+									AlignItems(ui.Center).Children(selectors)
+								ui.Row(c).Gap(barGap).AlignItems(ui.Center).MinHeight(32).Children(actions)
 							}
-							actions := ui.Row(c).MinWidth(0).Gap(4).AlignItems(ui.Center).MinHeight(30).MarginStart(ui.Auto)
-							if nc.forkFrom != "" {
-								actions.Grow(1)
-							}
-							actions.Children(func() {
-								if nc.forkFrom != "" {
-									ui.Text(c, a.forkContext(nc)).FontSize(10.5).
-										TextColor(t.TextMuted).SingleLine().Tooltip(nc.Dir)
-									ui.Spacer(c)
-								} else {
-									if canAttach {
-										a.attachButtonFor(c, nc)
-										a.pasteImageButtonFor(c, nc)
-									}
-									a.newChatEffortChip(c, nc)
-									a.newChatWorktreeChip(c, nc)
-								}
-								a.newChatSendButton(c, nc)
-							})
 						})
 
 						if nc.forkFrom != "" {
@@ -583,6 +636,61 @@ func (a *App) newChatView(c *ui.Context) {
 	})
 }
 
+// The new-conversation dialog is wide enough on a large screen for the
+// agent, model and thinking triggers to keep their full names on one line
+// beside the actions. A narrower pane stacks the destination controls
+// instead of clipping those names.
+const (
+	newChatPageWidth = 980
+	newChatCardWidth = 900
+)
+
+// The toolbar's three arrangements. The triggers keep their full names in
+// all of them: the destination chips join them on one line while the card
+// has the room, sit on a line of their own when only the selectors fit, and
+// leave the agent and model their own line in a narrow pane.
+const (
+	newChatBarOneLine = iota
+	newChatBarTwoLine
+	newChatBarNarrow
+)
+
+// newChatPagePad is the dialog's side margin: the generous 40 while the page
+// can still reach its full width, and 14 when the pane is narrower than that,
+// so the toolbar gets the difference instead of the margin.
+func (a *App) newChatPagePad(c *ui.Context) float32 {
+	if a.mainPaneWidth(c) < newChatPageWidth {
+		return 14
+	}
+	return 40
+}
+
+// newChatCardInner is the width the card's toolbar has to work with.
+func (a *App) newChatCardInner(c *ui.Context) float32 {
+	page := min(a.mainPaneWidth(c), newChatPageWidth)
+	return min(page-2*a.newChatPagePad(c), newChatCardWidth) - 28
+}
+
+// newChatBarMode picks the toolbar's arrangement from the room it has. The
+// one-line bar spends 4pt between controls; the agent, its model and the
+// effort need about 800 points for their full names, so a card that narrow
+// is where the destination chips move to their own line. The 850-point rule
+// this replaces treated a 1180-point window, whose card is wide enough, as
+// if it were the 760-point one.
+func (a *App) newChatBarMode(c *ui.Context) int {
+	inner := a.newChatCardInner(c)
+	switch {
+	case inner >= 800:
+		return newChatBarOneLine
+	case inner >= 540:
+		// The four selectors still fit one line together; the actions take
+		// the next one instead of splitting the destination chips.
+		return newChatBarTwoLine
+	default:
+		return newChatBarNarrow
+	}
+}
+
 // forkContext names the agent and place a branch keeps from its source. The
 // branch window has no pickers: the engine and directory are the ones the
 // messages being kept belong to.
@@ -644,10 +752,11 @@ func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
 	engines := a.newChatEngines(nc)
 	opts := make([]pickOption, 0, len(engines))
 	for _, e := range engines {
-		opts = append(opts, pickOption{label: e.Name, value: e.ID, checked: e.ID == nc.Engine})
+		opts = append(opts, pickOption{label: e.Name, value: e.ID, engine: e.ID, checked: e.ID == nc.Engine})
 	}
 	a.pickChip(c, "new-engine", label, "选择 Agent", pickSpec{
-		min: 100, max: 200, triggerMax: 104, compact: true,
+		large: true, engine: nc.Engine,
+		min: 140, max: 260, triggerMax: 170,
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { nc.Engine = v; a.syncNewChat(nc) })
 }
@@ -657,22 +766,25 @@ func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
 // it; the panel is searchable like the conversation's model select.
 func (a *App) newChatModelChip(c *ui.Context, nc *newChatState) {
 	info, _ := a.newChatEngineInfo(nc, nc.Engine)
-	a.startModelChip(c, "new-model", info, &nc.Model)
+	a.startModelChip(c, "new-model", info, &nc.Model, true)
 }
 
-func (a *App) startModelChip(c *ui.Context, id string, info source.EngineInfo, choice *string) {
+func (a *App) startModelChip(c *ui.Context, id string, info source.EngineInfo, choice *string, large bool) {
 	label := "默认"
 	if *choice != "" {
 		label = *choice
 	} else if info.DefaultModel != "" {
 		label = "默认（" + info.DefaultModel + "）"
+	} else if large {
+		label = "模型 · 默认"
 	}
 	opts := []pickOption{{label: "默认", value: "", note: info.DefaultModel, checked: *choice == ""}}
 	for _, model := range info.Models {
 		opts = append(opts, pickOption{label: model, value: model, checked: model == *choice})
 	}
 	a.pickChip(c, id, label, "选择模型", pickSpec{
-		search: true, placeholder: "搜索模型", min: 180, max: 320, triggerMax: 148, compact: id == "new-model",
+		search: true, placeholder: "搜索模型", large: large,
+		min: 180, max: 320, triggerMax: 170,
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { *choice = v })
 }
@@ -681,10 +793,10 @@ func (a *App) startModelChip(c *ui.Context, id string, info source.EngineInfo, c
 // has no chip.
 func (a *App) newChatEffortChip(c *ui.Context, nc *newChatState) {
 	info, _ := a.newChatEngineInfo(nc, nc.Engine)
-	a.startEffortChip(c, "new-effort", info.Efforts, &nc.Effort)
+	a.startEffortChip(c, "new-effort", info.Efforts, &nc.Effort, true)
 }
 
-func (a *App) startEffortChip(c *ui.Context, id string, levels []string, choice *string) {
+func (a *App) startEffortChip(c *ui.Context, id string, levels []string, choice *string, large bool) {
 	if len(levels) == 0 {
 		return
 	}
@@ -700,10 +812,12 @@ func (a *App) startEffortChip(c *ui.Context, id string, levels []string, choice 
 	}
 	display := label
 	if id == "new-effort" {
+		// The new-conversation card shows the model and effort defaults side
+		// by side; naming the effort keeps them apart.
 		display = "推理 · " + label
 	}
 	a.pickChip(c, id, display, "推理强度："+label, pickSpec{
-		min: 84, max: 160, compact: id == "new-effort",
+		large: large, min: 96, max: 180, triggerMax: 120,
 		sections: []pickSection{{options: opts}},
 	}, func(v string) { *choice = v })
 }
