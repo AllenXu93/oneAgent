@@ -2405,15 +2405,39 @@ func mathInlineCandidateOK(inner string, digitStart bool) bool {
 	return true
 }
 
-// mathFindSameLineCloser finds a closing dollar for the opener at i on the
-// same line. A candidate that spans prose is reported as bad so the opener is
-// escaped without eating a real formula later in the paragraph.
-func mathFindSameLineCloser(src string, i, lineEnd int, digitStart bool) (int, bool) {
-	for j := i + 1; j < lineEnd; {
-		switch src[j] {
-		case '\\':
-			if j+1 < lineEnd {
-				_, w := utf8.DecodeRuneInString(src[j+1 : lineEnd])
+// mathLineCloserScan records the closing-dollar candidates on one line in a
+// single forward pass, so openers on that line share the same skip ranges
+// (backslash escapes and excluded Markdown spans) and never rescan the line
+// tail. next[k] is the first eligible closer at or after offset k, or -1.
+type mathLineCloserScan struct {
+	start int
+	next  []int32
+}
+
+func newMathLineCloserScan(src string, start, end int, excludedAt func(int) (int, bool)) mathLineCloserScan {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(src) {
+		end = len(src)
+	}
+	if start > end {
+		start = end
+	}
+	n := end - start
+	closeOK := make([]bool, n)
+	for j := start; j < end; {
+		if excludedAt != nil {
+			if skip, ok := excludedAt(j); ok {
+				if skip > j {
+					j = min(skip, end)
+					continue
+				}
+			}
+		}
+		if src[j] == '\\' {
+			if j+1 < end {
+				_, w := utf8.DecodeRuneInString(src[j+1 : end])
 				if w <= 0 {
 					w = 1
 				}
@@ -2421,26 +2445,68 @@ func mathFindSameLineCloser(src string, i, lineEnd int, digitStart bool) (int, b
 			} else {
 				j++
 			}
-		case '$':
-			prev := src[j-1]
-			if prev == ' ' || prev == '\t' || prev == '\n' ||
-				j+1 < lineEnd && src[j+1] >= '0' && src[j+1] <= '9' {
-				j++
-				continue
+			continue
+		}
+		if src[j] == '$' {
+			prev := byte('\n')
+			if j > 0 {
+				prev = src[j-1]
 			}
-			if !mathInlineCandidateOK(src[i+1:j], digitStart) {
-				return -1, true
+			if prev != ' ' && prev != '\t' && prev != '\n' &&
+				!(j+1 < end && src[j+1] >= '0' && src[j+1] <= '9') {
+				closeOK[j-start] = true
 			}
-			return j, false
-		default:
-			_, w := utf8.DecodeRuneInString(src[j:lineEnd])
-			if w <= 0 {
-				w = 1
-			}
-			j += w
+		}
+		_, w := utf8.DecodeRuneInString(src[j:end])
+		if w <= 0 {
+			w = 1
+		}
+		j += w
+	}
+	next := make([]int32, n+1)
+	next[n] = -1
+	for k := n - 1; k >= 0; k-- {
+		if closeOK[k] {
+			next[k] = int32(k)
+		} else {
+			next[k] = next[k+1]
 		}
 	}
-	return -1, false
+	return mathLineCloserScan{start: start, next: next}
+}
+
+func (s mathLineCloserScan) after(i int) int {
+	off := i + 1 - s.start
+	if off < 0 {
+		off = 0
+	}
+	if off >= len(s.next) {
+		return -1
+	}
+	rel := s.next[off]
+	if rel < 0 {
+		return -1
+	}
+	return s.start + int(rel)
+}
+
+func (s mathLineCloserScan) find(src string, i int, digitStart bool) (int, bool) {
+	j := s.after(i)
+	if j < 0 {
+		return -1, false
+	}
+	if !mathInlineCandidateOK(src[i+1:j], digitStart) {
+		return -1, true
+	}
+	return j, false
+}
+
+// mathFindSameLineCloser finds a closing dollar for the opener at i on the
+// same line. A candidate that spans prose is reported as bad so the opener is
+// escaped without eating a real formula later in the paragraph.
+func mathFindSameLineCloser(src string, i, lineEnd int, digitStart bool) (int, bool) {
+	scan := newMathLineCloserScan(src, i, lineEnd, nil)
+	return scan.find(src, i, digitStart)
 }
 
 func mathEnvVarAt(src string, i, end int) bool {
@@ -2626,6 +2692,7 @@ func mathSanitizeSourceWithConfig(src string, cfg mathInlineWidthConfig) mathSan
 		index      int
 	}
 	var blocks, excluded []span
+	var nativeMathEscapes []int
 	for i := 1; i < doc.Len(); i++ {
 		b := doc.Block(i)
 		switch b.Kind {
@@ -2637,6 +2704,16 @@ func mathSanitizeSourceWithConfig(src string, cfg mathInlineWidthConfig) mathSan
 				switch n.Kind {
 				case parser.Code, parser.HTML, parser.Math, parser.Image:
 					excluded = append(excluded, span{n.Start, n.End, 0})
+					if n.Kind == parser.Math && !n.Display && cfg.width > 0 &&
+						n.Start >= 0 && n.End <= len(src) && n.End-n.Start >= 4 {
+						raw := src[n.Start:n.End]
+						if strings.HasPrefix(raw, `\(`) && strings.HasSuffix(raw, `\)`) {
+							inlineW, inlineSize := mathBlockInlineLimit(doc, i, cfg)
+							if mathInlineTooWide(n.Text, inlineSize, cfg.family, inlineW) {
+								nativeMathEscapes = append(nativeMathEscapes, n.Start, n.End-2)
+							}
+						}
+					}
 				case parser.Link:
 					if n.Auto {
 						excluded = append(excluded, span{n.Start, n.End, 0})
@@ -2693,6 +2770,7 @@ func mathSanitizeSourceWithConfig(src string, cfg mathInlineWidthConfig) mathSan
 		return 0, false
 	}
 	var escapes []int
+	escapes = append(escapes, nativeMathEscapes...)
 	var rewrites map[int]byte
 	nextRune := func(i, end int) int {
 		if i >= end {
@@ -2750,12 +2828,14 @@ func mathSanitizeSourceWithConfig(src string, cfg mathInlineWidthConfig) mathSan
 		// closer, so they need no second pass over the same range.
 		noCloserUntil := start
 		lineEnd := start
+		var closerScan mathLineCloserScan
 		for i := start; i < end; {
 			if i >= lineEnd {
 				lineEnd = end
 				if k := strings.IndexByte(src[i:end], '\n'); k >= 0 {
 					lineEnd = i + k
 				}
+				closerScan = newMathLineCloserScan(src, i, lineEnd, excludedAt)
 			}
 			if skip, ok := excludedAt(i); ok {
 				if skip > i {
@@ -2796,19 +2876,25 @@ func mathSanitizeSourceWithConfig(src string, cfg mathInlineWidthConfig) mathSan
 				if closer := mathPureNumericCloser(src, i, end); closer >= 0 {
 					// A complete numeric formula like $500$ reads as money to the
 					// single-dollar parser; render it with explicit math
-					// delimiters. Real $$ math spans are excluded spans, so their
-					// dollars are not rewritten.
+					// delimiters unless it is wider than the container, where
+					// readable wrapping source wins. Real $$ math spans are
+					// excluded spans, so their dollars are not rewritten.
 					if _, excluded := excludedAt(closer); !excluded {
-						if rewrites == nil {
-							rewrites = map[int]byte{}
+						if mathInlineTooWide(src[i+1:closer], inlineSize, cfg.family, inlineW) {
+							escapeAt(i)
+							escapeAt(closer)
+						} else {
+							if rewrites == nil {
+								rewrites = map[int]byte{}
+							}
+							rewrites[i] = '('
+							rewrites[closer] = ')'
 						}
-						rewrites[i] = '('
-						rewrites[closer] = ')'
 						i = closer + 1
 						continue
 					}
 				}
-				closer, bad := mathFindSameLineCloser(src, i, lineEnd, true)
+				closer, bad := closerScan.find(src, i, true)
 				_ = bad
 				if closer >= 0 {
 					if mathInlineTooWide(src[i+1:closer], inlineSize, cfg.family, inlineW) {
@@ -2834,7 +2920,7 @@ func mathSanitizeSourceWithConfig(src string, cfg mathInlineWidthConfig) mathSan
 				i++
 				continue
 			}
-			closer, bad := mathFindSameLineCloser(src, i, lineEnd, false)
+			closer, bad := closerScan.find(src, i, false)
 			if bad {
 				// The next dollar starts prose or a later real formula: escape
 				// only this opener and keep scanning after it.
