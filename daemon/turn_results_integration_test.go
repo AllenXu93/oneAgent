@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -109,6 +110,22 @@ func TestLocalTurnResultsOrderedImagesAndPublishedVersion(t *testing.T) {
 			t.Fatalf("image %d: %+v %v", i, r, err)
 		}
 	}
+	t.Run("ready image does not wait for reconciliation", func(t *testing.T) {
+		lock, err := os.OpenFile(filepath.Join(f.manager.Root(), "conversation.lock"), os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		r, err := query.read(ctx, turnresult.Request{Key: ref, AssetID: images[0], Thumbnail: true})
+		if err != nil || r.Content == nil || !bytes.Equal(r.Content.Data, one) {
+			t.Fatalf("read ready thumbnail with busy reconciliation: %+v %v", r, err)
+		}
+	})
 
 	path := write("report.txt", []byte("published revision"))
 	artifact, err := query.publish(ctx, turnresult.PublishRequest{Key: ref, TurnID: turn, Path: path})

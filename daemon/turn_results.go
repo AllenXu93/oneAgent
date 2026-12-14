@@ -285,33 +285,43 @@ func (q resultQueries) read(ctx context.Context, req turnresult.Request) (turnre
 	if err != nil {
 		return turnresult.Reply{}, err
 	}
+	if req.AssetID != "" {
+		// An attachment already published in this conversation can be
+		// served while another transcript holds the reconciliation lock.
+		out, err := q.readAsset(ctx, c, req)
+		if !errors.Is(err, turnresult.ErrNotFound) {
+			return out, err
+		}
+	}
 	_, _, err = q.conversations.snapshot(ctx, c.ID, true)
 	if err != nil {
 		return turnresult.Reply{}, err
 	}
 	if req.AssetID != "" {
-		turn, asset, data, err := q.db.ResultAsset(ctx, c.ID, req.AssetID, true)
-		if errors.Is(err, turnresult.ErrNotFound) && c.Ref.NativeID != "" {
-			// The upload view of a native event uses an ID based on its original
-			// file position even when the managed journal has another observation.
-			turn, asset, data, err = q.db.ResultAsset(ctx, c.Ref.Engine+":"+c.Ref.NativeID, req.AssetID, true)
-		}
-		if err != nil {
-			return turnresult.Reply{}, err
-		}
-		if (req.TurnID != "" && turn != req.TurnID) || (req.TurnID == "" && strings.HasPrefix(req.AssetID, "file_")) {
-			return turnresult.Reply{}, turnresult.ErrNotFound
-		}
-		if asset.Status != "ready" {
-			return turnresult.Reply{}, turnresult.ErrNotFound
-		}
-		content := turnresult.Content{Name: asset.Name, MIME: asset.MIME, Data: data}
-		if req.Thumbnail {
-			content = turnresult.Thumbnail(content)
-		}
-		return turnresult.Reply{Content: &content}, nil
+		return q.readAsset(ctx, c, req)
 	}
 	return q.summary(ctx, c, req.TurnID, req.Review)
+}
+
+func (q resultQueries) readAsset(ctx context.Context, c session.Conversation, req turnresult.Request) (turnresult.Reply, error) {
+	turn, asset, data, err := q.db.ResultAsset(ctx, c.ID, req.AssetID, true)
+	if errors.Is(err, turnresult.ErrNotFound) && c.Ref.NativeID != "" {
+		// The upload view of a native event uses an ID based on its original
+		// file position even when the managed journal has another observation.
+		turn, asset, data, err = q.db.ResultAsset(ctx, c.Ref.Engine+":"+c.Ref.NativeID, req.AssetID, true)
+	}
+	if err != nil {
+		return turnresult.Reply{}, err
+	}
+	if asset.Status != "ready" || (req.TurnID != "" && turn != req.TurnID) ||
+		(req.TurnID == "" && strings.HasPrefix(req.AssetID, "file_")) {
+		return turnresult.Reply{}, turnresult.ErrNotFound
+	}
+	content := turnresult.Content{Name: asset.Name, MIME: asset.MIME, Data: data}
+	if req.Thumbnail {
+		content = turnresult.Thumbnail(content)
+	}
+	return turnresult.Reply{Content: &content}, nil
 }
 
 func (q resultQueries) publish(ctx context.Context, req turnresult.PublishRequest) (turnresult.Asset, error) {

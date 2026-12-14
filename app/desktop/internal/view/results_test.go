@@ -320,12 +320,16 @@ func TestInlineImageUsesSessionAssetInsteadOfSourcePath(t *testing.T) {
 	if len(src.requests) != 1 || src.requests[0] != (turnresult.Request{Key: s.Key, AssetID: "img-original", Thumbnail: true}) {
 		t.Fatalf("inline image request: %+v", src.requests)
 	}
-	if err := tt.Click("查看图片"); err != nil {
+	if err := tt.Click("查看原图"); err != nil {
 		t.Fatal(err)
 	}
 	if len(src.requests) != 2 || src.requests[1] != (turnresult.Request{Key: s.Key, AssetID: "img-original"}) ||
 		a.results.preview == nil || a.results.preview.image == nil {
 		t.Fatalf("original image request: %+v", src.requests)
+	}
+	tt.Frame()
+	if !tt.HasText("关闭预览") || !tt.HasText("下载") {
+		t.Fatalf("preview actions missing: %v", tt.Texts())
 	}
 	a.openSession(src.rows[0].Key)
 	if a.results.preview != nil || a.results.thumbs != nil {
