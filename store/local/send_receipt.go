@@ -32,7 +32,7 @@ func (s *Store) BeginSend(ctx context.Context, scope, key, digest string) (bool,
 		return n > 0, err
 	}
 	var previousScope, previousDigest string
-	err = s.db.QueryRowContext(ctx, `SELECT scope, digest FROM local_send_receipts WHERE request_key=?`, key).
+	err = s.readDB.QueryRowContext(ctx, `SELECT scope, digest FROM local_send_receipts WHERE request_key=?`, key).
 		Scan(&previousScope, &previousDigest)
 	if err == nil && (previousScope != scope || previousDigest != digest) {
 		return false, store.ErrRequestConflict
@@ -49,7 +49,7 @@ func (s *Store) FinishSend(ctx context.Context, key string, receipt store.SendRe
 func (s *Store) SendReceipt(ctx context.Context, scope, key string) (store.SendReceipt, error) {
 	var result, failure string
 	var finished, stale bool
-	err := s.db.QueryRowContext(ctx, `SELECT result,failure,finished,started < unixepoch() - 120
+	err := s.readDB.QueryRowContext(ctx, `SELECT result,failure,finished,started < unixepoch() - 120
         FROM local_send_receipts WHERE request_key=? AND scope=?`, key, scope).Scan(&result, &failure, &finished, &stale)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.SendReceipt{State: store.SendUnknown}, nil

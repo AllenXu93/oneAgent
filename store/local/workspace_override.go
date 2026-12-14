@@ -44,7 +44,7 @@ func (s *Store) SetWorkspaceOverride(ctx context.Context, sessionKey, workspaceI
 // WorkspaceOverrides returns all explicit per-session workspace overrides keyed
 // by session key.
 func (s *Store) WorkspaceOverrides(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT session_key, workspace_id FROM session_workspace_overrides`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT session_key, workspace_id FROM session_workspace_overrides`)
 	if err != nil {
 		return nil, err
 	}

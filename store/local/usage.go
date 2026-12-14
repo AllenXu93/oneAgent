@@ -58,7 +58,7 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		}
 	}
 	query += ` GROUP BY 1, e.engine, e.model, 4, 5 ORDER BY 1`
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -131,7 +131,7 @@ func (s *Store) ListSessions(ctx context.Context, _ string, limit int) ([]store.
 		query += ` LIMIT ?`
 		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 		query += ` LIMIT ?`
 		args = append(args, opts.Limit)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
