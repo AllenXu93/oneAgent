@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -54,26 +55,33 @@ type cleanupPlan struct {
 
 func workCleanupCommand(opts *options) *cobra.Command {
 	var root, manifest, approved string
-	var dryRun, apply, restore bool
+	var dryRun, apply, restore, purge bool
 	cmd := &cobra.Command{
-		Use: "cleanup [absolute-file...]", Short: "preview or recover files using an explicitly approved cleanup manifest",
+		Use: "cleanup [absolute-file...]", Short: "preview, move, restore, or purge files using a cleanup manifest",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if (apply && restore) || ((apply || restore) && (dryRun || len(args) != 0 || root != "")) {
-				return errors.New("choose one of preview, --apply, or --restore; apply and restore take paths from the manifest")
+			if (apply && (restore || purge)) || (restore && purge) ||
+				((apply || restore || purge) && (dryRun || len(args) != 0 || root != "")) {
+				return errors.New("choose one of preview, --apply, --restore, or --purge; approved operations take paths from the manifest")
 			}
-			if apply || restore {
+			if apply || restore || purge {
 				plan, raw, err := readCleanupPlan(manifest, approved)
 				if err != nil {
 					return err
 				}
-				journal, err := executeCleanup(cmd.Context(), opts, plan, raw, approved, restore)
+				action := cleanupApply
+				if restore {
+					action = cleanupRestore
+				} else if purge {
+					action = cleanupPurge
+				}
+				journal, err := executeCleanup(cmd.Context(), opts, plan, raw, approved, action, time.Now())
 				if journal != "" {
 					fmt.Fprintln(cmd.ErrOrStderr(), journal)
 				}
 				return err
 			}
 			if manifest != "" || approved != "" {
-				return errors.New("--manifest and --approve require --apply or --restore")
+				return errors.New("--manifest and --approve require --apply, --restore, or --purge")
 			}
 			plan, err := previewCleanup(cmd.Context(), opts, root, args)
 			if err != nil {
@@ -91,6 +99,7 @@ func workCleanupCommand(opts *options) *cobra.Command {
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview only, the default")
 	cmd.Flags().BoolVar(&apply, "apply", false, "move files into local recovery")
 	cmd.Flags().BoolVar(&restore, "restore", false, "recover files to their original paths")
+	cmd.Flags().BoolVar(&purge, "purge", false, "permanently delete approved files held in recovery for at least 30 days")
 	cmd.Flags().StringVar(&manifest, "manifest", "", "path to a reviewed JSON cleanup manifest")
 	cmd.Flags().StringVar(&approved, "approve", "", "SHA-256 of the reviewed manifest")
 	return cmd

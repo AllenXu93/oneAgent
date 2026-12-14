@@ -11,12 +11,21 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/config"
 	"golang.org/x/sys/unix"
 )
 
-func executeCleanup(ctx context.Context, opts *options, plan cleanupPlan, raw []byte, approval string, restore bool) (string, error) {
+type cleanupAction int
+
+const (
+	cleanupApply cleanupAction = iota
+	cleanupRestore
+	cleanupPurge
+)
+
+func executeCleanup(ctx context.Context, opts *options, plan cleanupPlan, raw []byte, approval string, action cleanupAction, now time.Time) (string, error) {
 	cfg, root, stat, err := cleanupRoot(opts, plan.Root)
 	if err != nil {
 		return "", err
@@ -33,7 +42,7 @@ func executeCleanup(ctx context.Context, opts *options, plan cleanupPlan, raw []
 		return "", errors.New("cleanup manifest belongs to a different local work database")
 	}
 	journal, err := openCleanupRecovery(root, approval, false)
-	if errors.Is(err, os.ErrNotExist) && !restore {
+	if errors.Is(err, os.ErrNotExist) && action == cleanupApply {
 		if _, err := verifyCleanupBatch(ctx, root, nil, cfg, plan, guard, false); err != nil {
 			return "", err
 		}
@@ -47,9 +56,13 @@ func executeCleanup(ctx context.Context, opts *options, plan cleanupPlan, raw []
 		return "", errors.New("cleanup manifest is currently in use")
 	}
 	journalPath := filepath.Join(plan.Root, recoveryDirectory, approval, recoveryManifest)
-	if err := ensureCleanupJournal(journal, raw, !restore); err != nil {
+	if err := ensureCleanupJournal(journal, raw, action == cleanupApply); err != nil {
 		return "", err
 	}
+	if action == cleanupPurge {
+		return journalPath, purgeCleanupBatch(ctx, opts, root, journal, cfg, plan, raw, guard, now)
+	}
+	restore := action == cleanupRestore
 	moves, err := verifyCleanupBatch(ctx, root, journal, cfg, plan, guard, restore)
 	if err != nil {
 		return journalPath, err
