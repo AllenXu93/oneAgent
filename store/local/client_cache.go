@@ -24,7 +24,7 @@ CREATE INDEX IF NOT EXISTS client_cache_age ON client_cache (scope, kind, touche
 // upload tables.
 func (s *Store) ClientCache(ctx context.Context, scope, kind, key string, dst any) (bool, error) {
 	var data []byte
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM client_cache
+	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM client_cache
 		WHERE scope = ? AND kind = ? AND key = ?`, scope, kind, key).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

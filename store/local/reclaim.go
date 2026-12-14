@@ -28,7 +28,7 @@ type ReclaimCheck struct {
 
 func (s *Store) ReclaimCheck(ctx context.Context, runID string) (ReclaimCheck, bool, error) {
 	var check ReclaimCheck
-	err := s.db.QueryRowContext(ctx, `SELECT tip, log_size, log_modified, results_modified
+	err := s.readDB.QueryRowContext(ctx, `SELECT tip, log_size, log_modified, results_modified
 		FROM conversation_reclaim_checks WHERE run_id=?`, runID).
 		Scan(&check.Tip, &check.LogSize, &check.LogModified, &check.ResultsModified)
 	if errors.Is(err, sql.ErrNoRows) {

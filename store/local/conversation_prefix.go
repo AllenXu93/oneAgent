@@ -12,7 +12,7 @@ import (
 
 // VisitPrefixThrough reads one snapshot in the same order as a full transcript.
 func (s *Store) VisitPrefixThrough(ctx context.Context, conversation, message string, visit func(engine.Event) error) error {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}

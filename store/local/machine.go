@@ -19,7 +19,7 @@ const (
 func (s *Store) MachineInfo(ctx context.Context) (store.MachineInfo, bool, error) {
 	var info store.MachineInfo
 	var data []byte
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM machine WHERE key = ?`, infoKey).Scan(&data)
+	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM machine WHERE key = ?`, infoKey).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return info, false, nil
 	}
@@ -39,7 +39,7 @@ func (s *Store) SetInfo(ctx context.Context, info store.MachineInfo) error {
 // LastModelCheck tracks the latest model probe across daemon restarts.
 func (s *Store) LastModelCheck(ctx context.Context) (time.Time, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM machine WHERE key = ?`, modelCheckKey).Scan(&raw)
+	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM machine WHERE key = ?`, modelCheckKey).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, nil
 	}
@@ -73,7 +73,7 @@ func (s *Store) SetInfoWithModelCheck(ctx context.Context, info store.MachineInf
 // PendingInfo returns the machine report if it has not been uploaded. The text is what
 // InfoUploaded takes back.
 func (s *Store) PendingInfo(ctx context.Context) (info store.MachineInfo, text string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT value FROM machine WHERE key = ? AND dirty = 1`, infoKey).Scan(&text)
+	err = s.readDB.QueryRowContext(ctx, `SELECT value FROM machine WHERE key = ? AND dirty = 1`, infoKey).Scan(&text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return info, "", nil
 	}

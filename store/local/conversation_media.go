@@ -29,7 +29,7 @@ type MediaEntry struct {
 func (s *Store) LoadConversationMedia(ctx context.Context, ref string) (int64, map[[2]int64]string, bool, error) {
 	var scanned int64
 	var text string
-	err := s.db.QueryRowContext(ctx, `SELECT scanned, text FROM conversation_media WHERE ref = ?`, ref).Scan(&scanned, &text)
+	err := s.readDB.QueryRowContext(ctx, `SELECT scanned, text FROM conversation_media WHERE ref = ?`, ref).Scan(&scanned, &text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil, false, nil
 	}

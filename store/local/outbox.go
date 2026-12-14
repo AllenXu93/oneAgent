@@ -31,7 +31,7 @@ type Delete struct {
 
 // Outbox returns the remote deletes to run, oldest first.
 func (s *Store) Outbox(ctx context.Context) ([]Delete, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, engine, native_id FROM outbox WHERE kind = 'delete' ORDER BY id`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT id, engine, native_id FROM outbox WHERE kind = 'delete' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ type Dirty struct {
 // Dirty returns the sessions whose row or events changed since they were uploaded. The
 // row's status is the managed status only.
 func (s *Store) Dirty(ctx context.Context) ([]Dirty, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+sessionColumns+`, uploaded_seq, row_dirty, managed_reason,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+sessionColumns+`, uploaded_seq, row_dirty, managed_reason,
 		COALESCE((SELECT MAX(ts) FROM events WHERE engine = sessions.engine AND native_id = sessions.native_id), 0) FROM sessions
 		WHERE row_dirty > 0 AND excluded = 0 AND cwd <> ''`)
 	if err != nil {

@@ -60,10 +60,10 @@ func (s *Store) ResultAsset(ctx context.Context, session, id string, withData bo
 	var data []byte
 	var err error
 	if withData {
-		err = s.db.QueryRowContext(ctx, `SELECT a.turn_id,a.asset,b.data FROM result_assets a LEFT JOIN result_blobs b ON b.digest=a.digest
+		err = s.readDB.QueryRowContext(ctx, `SELECT a.turn_id,a.asset,b.data FROM result_assets a LEFT JOIN result_blobs b ON b.digest=a.digest
 		WHERE a.session=? AND a.id=?`, session, id).Scan(&turn, &body, &data)
 	} else {
-		err = s.db.QueryRowContext(ctx, `SELECT turn_id,asset FROM result_assets WHERE session=? AND id=?`, session, id).Scan(&turn, &body)
+		err = s.readDB.QueryRowContext(ctx, `SELECT turn_id,asset FROM result_assets WHERE session=? AND id=?`, session, id).Scan(&turn, &body)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = turnresult.ErrNotFound
@@ -75,7 +75,7 @@ func (s *Store) ResultAsset(ctx context.Context, session, id string, withData bo
 }
 
 func (s *Store) ResultArtifacts(ctx context.Context, session, turn string) ([]turnresult.Asset, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT asset FROM result_assets WHERE session=? AND turn_id=? AND artifact=1 ORDER BY id LIMIT ?`,
+	rows, err := s.readDB.QueryContext(ctx, `SELECT asset FROM result_assets WHERE session=? AND turn_id=? AND artifact=1 ORDER BY id LIMIT ?`,
 		session, turn, turnresult.MaxAssets)
 	if err != nil {
 		return nil, err
@@ -115,7 +115,7 @@ func (s *Store) RevokeResultArtifact(ctx context.Context, session, turn, id stri
 // ResultTurnImages returns occurrence IDs in message order. The JSON event
 // journal is the authority for ordering and turn association after reconciliation.
 func (s *Store) ResultTurnImages(ctx context.Context, session, turn string) ([]turnresult.Asset, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.asset, e.seq, CAST(p.key AS INTEGER)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT DISTINCT a.asset, e.seq, CAST(p.key AS INTEGER)
 		FROM conversation_events e JOIN json_each(NULLIF(e.event,''),'$.parts') p
 		JOIN result_assets a ON a.session=e.conversation AND a.id=json_extract(p.value,'$.attachment_id')
 		WHERE e.conversation=? AND json_extract(NULLIF(e.event,''),'$.turn_id')=? ORDER BY e.seq,CAST(p.key AS INTEGER) LIMIT ?`,
@@ -142,7 +142,7 @@ func (s *Store) ResultTurnImages(ctx context.Context, session, turn string) ([]t
 
 func (s *Store) HasResultTurn(ctx context.Context, session, turn string) (bool, error) {
 	var exists bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events WHERE conversation=? AND json_extract(NULLIF(event,''),'$.turn_id')=?)`,
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events WHERE conversation=? AND json_extract(NULLIF(event,''),'$.turn_id')=?)`,
 		session, turn).Scan(&exists)
 	return exists, err
 }
@@ -159,7 +159,7 @@ type ResultPending struct {
 }
 
 func (s *Store) PendingResultSummaries(ctx context.Context) ([]ResultPending, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT session,turn_id,revision FROM result_outbox WHERE kind='summary' ORDER BY revision LIMIT 100`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT session,turn_id,revision FROM result_outbox WHERE kind='summary' ORDER BY revision LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +201,7 @@ func (s *Store) BackfillResultSummaries(ctx context.Context) error {
 // MediaLinks resolves file positions that unified reconciliation already
 // matched. It never adds a guessed managed turn to a native-only event.
 func (s *Store) MediaLinks(ctx context.Context, ref store.Ref, first, last int64) (map[[2]int64]store.CompletionLink, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT e.file_offset,e.idx,l.turn_id,l.turn FROM events e
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.file_offset,e.idx,l.turn_id,l.turn FROM events e
 		JOIN completion_event_links l ON l.seq=e.seq
 		WHERE e.engine=? AND e.native_id=? AND e.file_offset BETWEEN ? AND ?`, ref.Engine, ref.NativeID, first, last)
 	if err != nil {
@@ -246,7 +246,7 @@ func (s *Store) ResultImageBackfill(ctx context.Context) (store.Ref, int64, bool
 	var ref store.Ref
 	var key string
 	var cursor int64
-	err := s.db.QueryRowContext(ctx, `SELECT session,revision FROM result_outbox WHERE kind='image-history' ORDER BY revision,session LIMIT 1`).Scan(&key, &cursor)
+	err := s.readDB.QueryRowContext(ctx, `SELECT session,revision FROM result_outbox WHERE kind='image-history' ORDER BY revision,session LIMIT 1`).Scan(&key, &cursor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ref, 0, false, nil
 	}
@@ -258,7 +258,7 @@ func (s *Store) ResultImageBackfill(ctx context.Context) (store.Ref, int64, bool
 }
 
 func (s *Store) ResultImageHistory(ctx context.Context, ref store.Ref, after int64) ([]store.Event, int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM events e
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+eventColumns+` FROM events e
 		WHERE engine=? AND native_id=? AND seq>? AND seq<=(SELECT uploaded_seq FROM sessions s WHERE s.engine=e.engine AND s.native_id=e.native_id)
 		AND (instr(text,'![')>0 OR instr(text,'Local image files, to read with the Read tool:')>0
 			OR instr(output,'![')>0 OR instr(text,'[图片无法读取]')>0 OR instr(text,'[图片未提供可读取的地址]')>0)

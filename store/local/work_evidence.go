@@ -34,7 +34,7 @@ func (s *Store) WorkRecentEvents(ctx context.Context, ref store.Ref, since time.
 }
 
 func (s *Store) readWorkEvents(ctx context.Context, ref store.Ref, filter string, args ...any) ([]store.Event, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+eventColumns+" FROM events WHERE engine = ? AND native_id = ? "+filter,
+	rows, err := s.readDB.QueryContext(ctx, "SELECT "+eventColumns+" FROM events WHERE engine = ? AND native_id = ? "+filter,
 		append([]any{ref.Engine, ref.NativeID}, args...)...)
 	if err != nil {
 		return nil, err
@@ -58,7 +58,7 @@ func (s *Store) readWorkEvents(ctx context.Context, ref store.Ref, filter string
 
 // WorkCanonicalEvent locates a native observation after the ordinary merge.
 func (s *Store) WorkCanonicalEvent(ctx context.Context, conversation, source string) (engine.Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT e.seq,e.event FROM conversation_sources src
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.seq,e.event FROM conversation_sources src
 		JOIN conversation_events e ON e.conversation = src.conversation AND e.identity = src.identity
 		WHERE src.conversation = ? AND src.source = ? AND e.event <> ''`, conversation, source)
 	if err != nil {
@@ -88,7 +88,7 @@ func (s *Store) WorkCanonicalPair(ctx context.Context, conversation, callSource,
 // WorkCanonicalWorkerReceipt finds the unique worker result when neither native
 // tool observation survived the merge as a source alias.
 func (s *Store) WorkCanonicalWorkerReceipt(ctx context.Context, conversation, callSource, resultSource, receipt string) (engine.Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT e.seq,e.event FROM conversation_events e
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.seq,e.event FROM conversation_events e
 		WHERE e.conversation = ? AND e.event <> '' AND json_extract(e.event,'$.type') = 'tool_result'
 		AND instr(json_extract(e.event,'$.output'), ?) > 0
 		AND EXISTS (SELECT 1 FROM conversation_sources worker WHERE worker.conversation = e.conversation
@@ -112,7 +112,7 @@ func (s *Store) WorkCanonicalWorkerReceipt(ctx context.Context, conversation, ca
 // WorkManagedTurn verifies that the managed journal contributed the turn's user message.
 func (s *Store) WorkManagedTurn(ctx context.Context, conversation, turn, managed string) (bool, error) {
 	var matches bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events e
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events e
 		JOIN conversation_sources src ON src.conversation = e.conversation AND src.identity = e.identity
 		WHERE e.conversation = ? AND e.event <> '' AND json_extract(e.event, '$.turn_id') = ?
 		AND json_extract(e.event, '$.type') = 'user' AND substr(src.source, 1, length(?)) = ?)`,
@@ -122,7 +122,7 @@ func (s *Store) WorkManagedTurn(ctx context.Context, conversation, turn, managed
 
 // WorkRecentlyCompletedRefs bounds recovery after a dropped bus notification.
 func (s *Store) WorkRecentlyCompletedRefs(ctx context.Context, since time.Time) ([]store.Ref, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT engine,native_id FROM sessions
+	rows, err := s.readDB.QueryContext(ctx, `SELECT engine,native_id FROM sessions
 		WHERE excluded = 0 AND cwd <> '' AND parent = '' AND owner = '' AND archived = 0
 		AND updated >= ? AND state = ? AND engine IN ('codex','claude') ORDER BY updated DESC LIMIT 256`,
 		since.UnixNano(), engine.StateDone)

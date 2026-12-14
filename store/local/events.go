@@ -45,7 +45,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		query += ` DESC LIMIT ?`
 		args = append(args, tail)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, after, err
 	}
@@ -101,7 +101,7 @@ func (s *Store) LastEvents(ctx context.Context, keys []Key) (map[Key]time.Time, 
 	// was most of the cost. Read-only on purpose: the store's write
 	// transactions begin immediate, which would block the collector for the
 	// whole scan.
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (s *Store) LastEvents(ctx context.Context, keys []Key) (map[Key]time.Time, 
 // EventsAfter returns up to limit events of a session after an event sequence number,
 // and the last one's number.
 func (s *Store) EventsAfter(ctx context.Context, key Key, after int64, limit int) ([]store.Event, int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM events
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+eventColumns+` FROM events
 		WHERE engine = ? AND native_id = ? AND seq > ? ORDER BY seq LIMIT ?`, key.Engine, key.NativeID, after, limit)
 	if err != nil {
 		return nil, after, err

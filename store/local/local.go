@@ -137,7 +137,11 @@ func Open(dir, machine string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(8)
+	// One writer connection per process. Writers wait in database/sql's
+	// context-aware queue instead of racing each other for SQLite's writer
+	// lock and surfacing SQLITE_BUSY. The busy timeout still covers another
+	// process holding the same database.
+	db.SetMaxOpenConns(1)
 	if err = execSchema(db, schema+conversationSchema+conversationMediaSchema+workerArchiveSchema+completionSchema+clientCacheSchema+turnResultSchema+sendReceiptSchema+workspaceOverrideSchema+reclaimCheckSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)

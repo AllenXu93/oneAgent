@@ -41,7 +41,7 @@ func (s *Store) SaveCompletion(ctx context.Context, event store.TurnCompletion, 
 
 func (s *Store) CompletionCursor(ctx context.Context, source string) (int64, error) {
 	var cursor int64
-	err := s.db.QueryRowContext(ctx, "SELECT cursor FROM completion_cursors WHERE source=?", source).Scan(&cursor)
+	err := s.readDB.QueryRowContext(ctx, "SELECT cursor FROM completion_cursors WHERE source=?", source).Scan(&cursor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -75,10 +75,10 @@ func (s *Store) TurnCompletions(ctx context.Context, after int64, limit int, sou
 	}
 	// 0 requests a baseline. 1 represents an initialized, empty journal.
 	if after == 0 {
-		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0)+1 FROM turn_completions WHERE source IN ('',?)`, source).Scan(&page.Next)
+		err = s.readDB.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0)+1 FROM turn_completions WHERE source IN ('',?)`, source).Scan(&page.Next)
 		return page, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq+1,session,turn_id,status,title,machine,finished FROM turn_completions WHERE seq>? AND source IN ('',?) ORDER BY seq LIMIT ?`, after-1, source, limit)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT seq+1,session,turn_id,status,title,machine,finished FROM turn_completions WHERE seq>? AND source IN ('',?) ORDER BY seq LIMIT ?`, after-1, source, limit)
 	if err != nil {
 		return page, err
 	}
@@ -104,7 +104,7 @@ func (s *Store) UploadCompletions(ctx context.Context, sink store.CompletionSink
 	for {
 		var e store.TurnCompletion
 		var seq, ns int64
-		err := s.db.QueryRowContext(ctx, `SELECT seq,upload_ref,turn_id,status,title,machine,finished FROM turn_completions WHERE uploaded=0 AND upload_ref<>'' ORDER BY seq LIMIT 1`).Scan(&seq, &e.Session, &e.TurnID, &e.Status, &e.Title, &e.Machine, &ns)
+		err := s.readDB.QueryRowContext(ctx, `SELECT seq,upload_ref,turn_id,status,title,machine,finished FROM turn_completions WHERE uploaded=0 AND upload_ref<>'' ORDER BY seq LIMIT 1`).Scan(&seq, &e.Session, &e.TurnID, &e.Status, &e.Title, &e.Machine, &ns)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -123,7 +123,7 @@ func (s *Store) UploadCompletions(ctx context.Context, sink store.CompletionSink
 
 func (s *Store) HasCompletionSession(ctx context.Context, source, session string) bool {
 	var exists bool
-	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM turn_completions WHERE source=? AND session=?)", source, session).Scan(&exists)
+	err := s.readDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM turn_completions WHERE source=? AND session=?)", source, session).Scan(&exists)
 	return err == nil && exists
 }
 
@@ -136,7 +136,7 @@ func (s *Store) UploadCompletionLinks(ctx context.Context, sink store.Completion
 		// Each completion owns the links of its own turn. Starting from the
 		// uploaded completions (usually none or a handful) keeps an unlinked
 		// backlog from turning every upload tick into a full scan of the table.
-		rows, err := s.db.QueryContext(ctx, `SELECT c.machine,e.seq,e.engine,e.native_id,e.file_offset,e.idx,l.turn_id,l.turn
+		rows, err := s.readDB.QueryContext(ctx, `SELECT c.machine,e.seq,e.engine,e.native_id,e.file_offset,e.idx,l.turn_id,l.turn
 			FROM turn_completions c
 			JOIN completion_event_links l ON l.conversation=c.session AND l.turn_id=c.turn_id AND l.sent=0
 			JOIN events e ON e.seq=l.seq
@@ -184,6 +184,6 @@ func (s *Store) UploadCompletionLinks(ctx context.Context, sink store.Completion
 func (s *Store) HasCompletionRef(ctx context.Context, engine, native string) bool {
 	ref := store.Ref{Machine: s.machine, Engine: engine, NativeID: native}
 	var exists bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM turn_completions WHERE upload_ref<>'' AND upload_ref=?)`, ref.String()).Scan(&exists)
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM turn_completions WHERE upload_ref<>'' AND upload_ref=?)`, ref.String()).Scan(&exists)
 	return err == nil && exists
 }

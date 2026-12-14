@@ -69,7 +69,7 @@ func (s *Store) MarkMissingNativeSource(ctx context.Context, key Key) error {
 
 // MarkMissingNativeSources also covers files removed while the daemon was stopped.
 func (s *Store) MarkMissingNativeSources(ctx context.Context, engine string, active map[Key]bool) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT native_id FROM sessions WHERE engine = ? AND path <> '' AND source_missing = 0`, engine)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT native_id FROM sessions WHERE engine = ? AND path <> '' AND source_missing = 0`, engine)
 	if err != nil {
 		return err
 	}
