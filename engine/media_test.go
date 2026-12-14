@@ -119,6 +119,34 @@ func TestCodexLiveGeneratedFiles(t *testing.T) {
 	}
 }
 
+func TestCodexRolloutRestoresGeneratedImageFromExtension(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	line := []byte(`{"timestamp":"2026-12-13T16:43:46Z","type":"event_msg","payload":{
+		"type":"item_completed","thread_id":"thread","turn_id":"turn","item":{
+			"type":"Extension","kind":"image_gen.generation","status":"completed",
+			"savedPath":"/gone/image.png","result":"` + testPNG + `"}}}`)
+	if !CodexRolloutNeedsReplay(line, 4) || CodexRolloutNeedsReplay(line, CodexRolloutVersion) {
+		t.Fatal("expected only older collectors to replay the generation")
+	}
+	f := codexSessions{}
+	events, _ := f.ParseLine(line, &SessionMeta{NativeID: "thread"})
+	if len(events) != 1 || events[0].Type != TypeAssistant {
+		t.Fatalf("generated image events = %+v", events)
+	}
+	_, sources := MessageParts(events[0].Text)
+	if len(sources) != 1 || sources[0].Source == "/gone/image.png" {
+		t.Fatalf("generated image sources = %+v", sources)
+	}
+	want, _ := base64.StdEncoding.DecodeString(testPNG)
+	got, err := os.ReadFile(sources[0].Source)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("cached image = %d bytes, %v", len(got), err)
+	}
+	if events, _ = f.ParseLine(line, &SessionMeta{NativeID: "other"}); len(events) != 0 {
+		t.Fatalf("copied image from a different thread: %+v", events)
+	}
+}
+
 func TestMessagePartsDoNotTreatCodeAsAnAttachment(t *testing.T) {
 	text := "inline `![example](a.png)`\n\n```md\n![example](b.png)\n```\n\n![shown](c.png)\n\nrest"
 	parts, images := MessageParts(text)

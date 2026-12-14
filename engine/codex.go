@@ -352,10 +352,10 @@ func (t *codexTurn) handle(n codexNotification) {
 			}
 			t.emit(n, Event{Type: TypeToolResult, Tool: p.Item.Tool, CallID: p.Item.ID, Output: flexibleText(output), IsError: p.Item.Status == "failed" || (p.Item.Success != nil && !*p.Item.Success)})
 		case "imageGeneration":
-			if p.Item.SavedPath != "" {
-				t.emit(n, Event{Type: TypeAssistant, Text: imageMarkdown(p.Item.SavedPath), StreamID: codexStream(p.Item.ID)})
-			} else if p.Item.Status == "failed" {
+			if p.Item.Status == "failed" {
 				t.emit(n, Event{Type: TypeNotice, Text: "图片生成失败"})
+			} else if text := codexGeneratedImage(p.Item.Result, p.Item.SavedPath); text != "" {
+				t.emit(n, Event{Type: TypeAssistant, Text: text, StreamID: codexStream(p.Item.ID)})
 			}
 		case "userMessage":
 		case "contextCompaction":
@@ -376,6 +376,27 @@ func (t *codexTurn) handle(n codexNotification) {
 // the item type commandExecution, but its own rollout transcript names the tool
 // shell/exec_command; using that name keeps live and collected events consistent.
 const codexShellTool = "shell"
+
+const codexImageExtension = "image_gen.generation"
+
+// The desktop CLI embeds a PNG in its generation event. Keeping its bytes in
+// the attachment cache also works after Codex moves or removes the original.
+func codexGeneratedImage(raw json.RawMessage, savedPath string) string {
+	var result string
+	_ = json.Unmarshal(raw, &result)
+	if result != "" {
+		if !strings.HasPrefix(result, "data:image/") {
+			result = "data:image/png;base64," + result
+		}
+		if path, err := SaveImageDataURI(result); err == nil {
+			return imageMarkdown(path)
+		}
+	}
+	if savedPath != "" {
+		return imageMarkdown(savedPath)
+	}
+	return ""
+}
 
 // codexStream is the StreamID of one item's deltas and its completed event.
 func codexStream(itemID string) string {

@@ -11,24 +11,26 @@ import (
 // A conversation shell renders every turn but the open one from these, so a
 // tool result joining its call cannot change the number of rows on screen.
 type TurnView struct {
-	Key            string      `json:"key"`
-	ID             string      `json:"id,omitempty"`
-	Index          int         `json:"index"`
-	Order          int         `json:"order,omitempty"`
-	Status         string      `json:"status"`
-	User           string      `json:"user,omitempty"`
-	Reply          string      `json:"reply,omitempty"`
-	UserFork       *ForkAction `json:"user_fork,omitempty"`
-	ReplyFork      *ForkAction `json:"reply_fork,omitempty"`
-	UserMessageID  string      `json:"user_message_id,omitempty"`
-	ReplyMessageID string      `json:"reply_message_id,omitempty"`
-	ReplyNativeID  string      `json:"reply_native_id,omitempty"`
-	Notices        []string    `json:"notices,omitempty"`
-	Tools          int         `json:"tools,omitempty"`
-	Thinking       int         `json:"thinking,omitempty"`
-	Started        time.Time   `json:"started_at,omitzero"`
-	Finished       time.Time   `json:"finished_at,omitzero"`
-	Cost           CostSummary `json:"cost"`
+	Key            string               `json:"key"`
+	ID             string               `json:"id,omitempty"`
+	Index          int                  `json:"index"`
+	Order          int                  `json:"order,omitempty"`
+	Status         string               `json:"status"`
+	User           string               `json:"user,omitempty"`
+	Reply          string               `json:"reply,omitempty"`
+	ReplyParts     []engine.MessagePart `json:"reply_parts,omitempty"`
+	Images         []engine.MessagePart `json:"images,omitempty"`
+	UserFork       *ForkAction          `json:"user_fork,omitempty"`
+	ReplyFork      *ForkAction          `json:"reply_fork,omitempty"`
+	UserMessageID  string               `json:"user_message_id,omitempty"`
+	ReplyMessageID string               `json:"reply_message_id,omitempty"`
+	ReplyNativeID  string               `json:"reply_native_id,omitempty"`
+	Notices        []string             `json:"notices,omitempty"`
+	Tools          int                  `json:"tools,omitempty"`
+	Thinking       int                  `json:"thinking,omitempty"`
+	Started        time.Time            `json:"started_at,omitzero"`
+	Finished       time.Time            `json:"finished_at,omitzero"`
+	Cost           CostSummary          `json:"cost"`
 }
 
 // SessionView is one session's folded turns and the state its row shows. The
@@ -54,8 +56,11 @@ func SummaryTurn(v TurnView) *Turn {
 	if v.User != "" {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Fork: v.UserFork, MessageID: v.UserMessageID, Time: v.Started})
 	}
-	if v.Reply != "" {
-		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Text: v.Reply, NativeID: v.ReplyNativeID, Fork: v.ReplyFork, MessageID: v.ReplyMessageID, Time: v.Finished})
+	if len(v.Images) > 0 {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Parts: v.Images, Time: v.Finished})
+	}
+	if v.Reply != "" || len(v.ReplyParts) > 0 {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Text: v.Reply, Parts: v.ReplyParts, NativeID: v.ReplyNativeID, Fork: v.ReplyFork, MessageID: v.ReplyMessageID, Time: v.Finished})
 	}
 	for _, notice := range v.Notices {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockNotice, Text: notice, Time: v.Finished})
@@ -87,6 +92,7 @@ func View(t *Turn) TurnView {
 		Finished: t.Finished,
 		Cost:     t.Cost,
 	}
+	var reply *Block
 	for _, b := range t.Blocks {
 		switch b.Kind {
 		case BlockUser:
@@ -96,16 +102,24 @@ func View(t *Turn) TurnView {
 				v.UserFork = b.Fork
 			}
 		case BlockAssistant:
+			if reply != nil && ImageOnly(reply) {
+				v.Images = append(v.Images, reply.Parts...)
+			}
+			reply = b
 			v.ReplyFork = nil
 			v.ReplyNativeID, v.ReplyMessageID = "", ""
 			if text := blockText(b); strings.TrimSpace(text) != "" {
 				// The preview is the start of the final reply, so it stays
 				// still while the reply streams.
 				v.Reply = preview(text)
+				v.ReplyParts = previewParts(b.Parts)
 				if !b.Streaming {
 					v.ReplyFork = b.Fork
 					v.ReplyNativeID, v.ReplyMessageID = b.NativeID, b.MessageID
 				}
+			} else if ImageOnly(b) {
+				v.Reply = ""
+				v.ReplyParts = b.Parts
 			}
 		case BlockThinking:
 			v.Thinking++
@@ -118,6 +132,41 @@ func View(t *Turn) TurnView {
 		}
 	}
 	return v
+}
+
+// ImageOnly identifies an assistant block that should stay visible when the
+// surrounding tool steps and intermediate text are folded.
+func ImageOnly(b *Block) bool {
+	hasImage := false
+	for _, part := range b.Parts {
+		if part.Type == "image" {
+			hasImage = true
+		} else if strings.TrimSpace(part.Text) != "" {
+			return false
+		}
+	}
+	return hasImage
+}
+
+// previewParts keeps every attachment and caps the amount of text in the
+// folded row. Cutting raw Markdown could cut off the image destination.
+func previewParts(parts []engine.MessagePart) []engine.MessagePart {
+	remaining := previewLimit
+	preview := make([]engine.MessagePart, 0, len(parts))
+	for _, part := range parts {
+		if part.Type != "image" {
+			if remaining == 0 {
+				continue
+			}
+			runes := []rune(part.Text)
+			if len(runes) > remaining {
+				part.Text = string(runes[:remaining]) + "…"
+			}
+			remaining -= min(remaining, len(runes))
+		}
+		preview = append(preview, part)
+	}
+	return preview
 }
 
 // SessionOf summarizes a session's turns for a shell. A live turn the caller
@@ -198,12 +247,13 @@ func noticeText(b *Block) string {
 
 // preview is the start of a reply, short enough for a folded row. It is cut
 // on a rune boundary so a multibyte character is never split.
+const previewLimit = 200
+
 func preview(text string) string {
 	text = strings.TrimSpace(text)
-	const limit = 200
 	runes := []rune(text)
-	if len(runes) <= limit {
+	if len(runes) <= previewLimit {
 		return text
 	}
-	return string(runes[:limit]) + "…"
+	return string(runes[:previewLimit]) + "…"
 }

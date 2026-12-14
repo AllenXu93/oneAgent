@@ -7,6 +7,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -20,9 +21,8 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	// exists.
 	running := a.turnRunning(t, v.detail)
 	// While a turn runs, every reply streams in and stays visible. Once it
-	// ends, only the final answer stays out: the replies that came before it
-	// fold away with the work, so a steered turn does not read as one long
-	// wall of text.
+	// ends, keep the final answer and standalone images visible. Intermediate
+	// text folds away with the work.
 	hidden := intermediateBlocks(t, !running)
 	hiddenSet := map[*model.Block]bool{}
 	for _, b := range hidden {
@@ -480,7 +480,7 @@ func intermediateBlocks(t *model.Turn, foldReplies bool) []*model.Block {
 				continue
 			}
 		case model.BlockAssistant:
-			if !foldReplies || b == final {
+			if !foldReplies || b == final || turnview.ImageOnly(b) {
 				continue
 			}
 		}

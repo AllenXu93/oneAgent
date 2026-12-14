@@ -18,8 +18,8 @@ import (
 const CodexMetadataVersion = 3
 
 // CodexRolloutVersion tracks parser changes that require replaying affected
-// rollouts. Version 4 removes the task context from queued prompts.
-const CodexRolloutVersion = 4
+// rollouts. Version 5 restores images from image generation extension items.
+const CodexRolloutVersion = 5
 
 const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
@@ -230,6 +230,22 @@ func codexUserText(text string) []Event {
 // CodexRolloutNeedsReplay reports whether this line uses a rollout feature
 // that the previous collector parsed differently.
 func CodexRolloutNeedsReplay(line []byte, version int) bool {
+	if version < 5 && bytes.Contains(line, []byte(codexImageExtension)) {
+		var row struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type string `json:"type"`
+				Item struct {
+					Type string `json:"type"`
+					Kind string `json:"kind"`
+				} `json:"item"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.Type == "event_msg" &&
+			row.Payload.Type == "item_completed" && row.Payload.Item.Type == "Extension" && row.Payload.Item.Kind == codexImageExtension {
+			return true
+		}
+	}
 	if version < 4 && bytes.Contains(line, []byte(taskContextTag)) {
 		if text, ok := codexRolloutUserText(line); ok && strings.HasPrefix(strings.TrimLeft(text, "\r\n "), taskContextOpen) {
 			return true
@@ -324,8 +340,12 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 				Trigger string `json:"turn_trigger"`
 			} `json:"turn_attribution"`
 			Item struct {
-				Type     string `json:"type"`
-				ClientID string `json:"client_id"`
+				Type      string          `json:"type"`
+				ClientID  string          `json:"client_id"`
+				Kind      string          `json:"kind"`
+				Status    string          `json:"status"`
+				SavedPath string          `json:"savedPath"`
+				Result    json.RawMessage `json:"result"`
 			} `json:"item"`
 			MessageMetadata struct {
 				TurnID string `json:"turn_id"`
@@ -433,6 +453,12 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 		case "item_completed":
 			if p.Item.Type == "UserMessage" && p.ThreadID != "" && p.ThreadID == meta.NativeID && p.TurnID != "" {
 				meta.CodexUserRow = CodexUserRow{TurnID: p.TurnID, ClientID: p.Item.ClientID, Completed: true}
+			}
+			if p.Item.Type == "Extension" && p.Item.Kind == codexImageExtension && p.Item.Status == "completed" &&
+				p.ThreadID != "" && p.ThreadID == meta.NativeID {
+				if text := codexGeneratedImage(p.Item.Result, p.Item.SavedPath); text != "" {
+					return []Event{{Type: TypeAssistant, Text: text}}, at
+				}
 			}
 		case "task_started":
 			meta.CodexTurnID = p.TurnID

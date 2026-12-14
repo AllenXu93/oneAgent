@@ -43,6 +43,24 @@ func TestSummarizeFoldsATurnWithoutItsBlocks(t *testing.T) {
 	}
 }
 
+func TestSummaryPreservesStandaloneImagesAndReplyAttachments(t *testing.T) {
+	generated := engine.MessagePart{Type: "image", AttachmentID: "generation", Status: "ready"}
+	screenshot := engine.MessagePart{Type: "image", AttachmentID: "screenshot", Status: "ready"}
+	reply := strings.Repeat("字", 240)
+	turn := &Turn{Blocks: []*Block{
+		{Kind: BlockAssistant, Parts: []engine.MessagePart{generated}},
+		{Kind: BlockAssistant, Text: reply, Parts: []engine.MessagePart{{Type: "text", Text: reply}, screenshot}},
+	}}
+	folded := SummaryTurn(View(turn))
+	if len(folded.Blocks) != 2 || len(folded.Blocks[0].Parts) != 1 || folded.Blocks[0].Parts[0] != generated {
+		t.Fatalf("folded generation = %+v", folded.Blocks)
+	}
+	parts := folded.Blocks[1].Parts
+	if len(parts) != 2 || parts[1] != screenshot || len([]rune(parts[0].Text)) != 201 {
+		t.Fatalf("folded reply parts = %+v", parts)
+	}
+}
+
 // TestSummaryTurnBuildsARowWithoutTheWork: a row built from a summary shows
 // the prompt, the reply preview and the notices, and says how much work it
 // folds without carrying any of it.
