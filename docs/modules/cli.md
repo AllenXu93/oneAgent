@@ -1,6 +1,6 @@
 # 入口与能力包指引
 
-覆盖 `cli`、`clis`、`collect`、`workspace`、`fleet`、`gatewayclient` 这些围绕入口的包。
+覆盖 `cli`、`clis`、`collect`、`workspace`、`workitem`、`workinstruction`、`fleet`、`gatewayclient` 这些围绕入口的包。
 
 ## cli
 
@@ -28,6 +28,13 @@
 - 注册表是唯一事实来源；路径解析、worktree 创建都走 `Registry`/`Resolver`。
 - 不假设目录存在；所有文件操作返回可判断的错误。
 - 跨机器身份（workspace ID）与本机路径分开，不要把绝对路径写进共享数据。
+
+## workitem / workinstruction
+
+- `workitem` 负责内容校验、去重、事项归属和检索。读写走 `store.WorkRepository`，由 `store/local` 维护独立的 `work.db`。检索由 `session` 组合只读存储与事项服务，复用已确认事项的汇总规则。只有 daemon 能提交已核对的会话和轮次。
+- `workinstruction` 负责生成和维护个人指令。安装与移除都先生成变更计划，显式应用时再校验文件内容。不得顺带更改 Hook 或工具权限。
+- `work status` 复用只读事项库入口，以聚合查询统计回执，不读取上报内容。`work storage` 独立读取本机目录和进程占用，跳过受保护路径，不连接 daemon。
+- 命令与参数见[使用指南](../usage.md#本地事项管理)，本机 socket 契约见[协议](../protocol.md#本地事项扩展)。
 
 ## fleet / gatewayclient
 

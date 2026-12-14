@@ -32,6 +32,11 @@ url = "postgres://user:pass@db.example.com/oneagent"
 exclude_dirs = ["~/private"]       # sessions under these directories are not collected
 # <engine>_dir, such as claude_dir, overrides where that CLI keeps its sessions.
 
+# Local work reporting and automatic file-write attribution are off by default.
+# Only enable them for selected projects. collect.exclude_dirs still applies.
+# [work]
+# roots = ["/absolute/path/to/project"]
+
 [remote]
 accept_commands = false            # true lets anyone with database access start agents here
 # github_reviews = true            # use gh credentials to read the GitHub origin of a session

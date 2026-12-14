@@ -30,6 +30,7 @@ func newRoot(opts *options) *cobra.Command {
 		handoffCommand(opts),
 		sessionCommand(opts),
 		workspaceCommand(opts),
+		workCommand(opts),
 		cliCommand(opts),
 		daemonCommand(opts),
 		syncCommand(opts),

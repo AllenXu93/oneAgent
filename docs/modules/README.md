@@ -9,7 +9,7 @@
 | session | [session.md](session.md) | 托管会话、worker、队列、结果 |
 | daemon | [daemon.md](daemon.md) | 本机服务、采集、上传、跨机器命令；客户端 `daemonclient`、`daemonctl` |
 | store | [store.md](store.md) | 存储接口与 SQLite/PostgreSQL 实现 |
-| 入口与能力包 | [cli.md](cli.md) | `cli`、`clis`、`collect`、`workspace`、`fleet`、`gatewayclient` |
+| 入口与能力包 | [cli.md](cli.md) | `cli`、`clis`、`collect`、`workspace`、`workitem`、`workinstruction`、`fleet`、`gatewayclient` |
 | 桌面 | [desktop.md](desktop.md) | `app/desktop` 的状态、渲染与交互 |
 
 写代码前先回答三个问题：

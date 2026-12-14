@@ -273,6 +273,20 @@ agent 需要人回答时：
 
 preview 裁剪、`--limit`、列宽都是投影，不改变协议数据；`--raw` 是协议事件的原样编码。`attach` 不属于协议：它把终端交给引擎自己的交互程序（Claude Code 的活后台 job 用 `claude attach`，其余用各 CLI 的交互式续聊），oneagent 退出，之后的轮次由 CLI 自己写文件，采集照常看见。
 
+### 本地事项扩展
+
+本机 daemon 的 Unix socket 提供以下接口。共享类型见 [store/work.go](../store/work.go)。Gateway、远程命令和 UHP 均不转发这些请求。[历史事项检索](usage.md#找回历史事项)直接只读访问本地库，无新增 socket 接口。
+
+| 操作 | 请求 | 响应 |
+| --- | --- | --- |
+| `POST /work/report` | `WorkRequest` 含 CLI 生成的 `request_id`、当前目录 `cwd`、来源线索 `engine`、`native_id`、可选 `managed_id` 和 `report` | `WorkReceipt` 含 `state=received` 和随机 `receipt`，表示暂存成功 |
+| `POST /work/register` | `WorkFileRequest` 含当前目录 `cwd` 和 `report`，至少一条文件交付 | `WorkItem` 包含 `origin=file`，由解析后的首个交付文件路径确定 ID |
+| `POST /work/list` | 空对象 | `WorkItem[]`，按最近进展倒序，含 `id`、`goal`、`progress`、`updated_at`，可选字段包括 `primary`、`outputs`、`local_outputs`、`original_outputs`、`references` 和 `sources` |
+| `POST /work/prepare` | `selector` 指向现有事项。提供绝对 `root` 时，`selector` 是新事项的稳定目录名 | 事项 `id`、实际 `directory` 和 `primary` |
+| `POST /work/attach` | `selector`、本机交付或参考文件的绝对 `path`、`kind` 为 `output` 或 `reference` | 更新关联后的 `WorkItem` |
+
+同一请求 ID 和相同内容返回原回执。来源线索不决定轮次，daemon 从采集到的工具结果核对回执和调用，按合并后的对话与轮次去重。回执没有读取历史或改变工作区的权限。未匹配的暂存记录在后台运行期间按 24 小时有效期清理。命令行只接收 [report 正文](usage.md#本地事项管理)。
+
 ## 10. 与 UHP 的交换
 
 我们的资源在语义上是 UHP 的子集 + 扩展。若将来需要接入 UHP 客户端或服务端：
