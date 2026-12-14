@@ -44,20 +44,10 @@ type ConversationClient struct {
 // ConnectConversations connects to the daemon for opts.StateDir, starting one
 // when this process can take the state directory's lock.
 func ConnectConversations(ctx context.Context, opts Options, configPath string) (*ConversationClient, error) {
-	root, err := session.PrepareStateDir(session.Options{StateDir: opts.StateDir, Config: opts.Config})
+	client, root, err := localConversationClient(opts)
 	if err != nil {
 		return nil, err
 	}
-	path, err := session.DaemonSocket(root)
-	if err != nil {
-		return nil, err
-	}
-	dialer := &net.Dialer{Timeout: time.Second}
-	client := &ConversationClient{http: &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "unix", path)
-		},
-	}}}
 	if client.ready(ctx) {
 		return client, nil
 	}
@@ -91,6 +81,27 @@ func ConnectConversations(ctx context.Context, opts Options, configPath string) 
 		case <-tick.C:
 		}
 	}
+}
+
+func localConversationClient(opts Options) (*ConversationClient, string, error) {
+	root, err := session.PrepareStateDir(session.Options{StateDir: opts.StateDir, Config: opts.Config})
+	if err != nil {
+		return nil, "", err
+	}
+	path, err := session.DaemonSocket(root)
+	if err != nil {
+		return nil, "", err
+	}
+	return socketConversationClient(path), root, nil
+}
+
+func socketConversationClient(path string) *ConversationClient {
+	dialer := &net.Dialer{Timeout: time.Second}
+	return &ConversationClient{http: &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", path)
+		},
+	}}}
 }
 
 func (c *ConversationClient) ready(ctx context.Context) bool {

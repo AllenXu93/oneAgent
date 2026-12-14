@@ -30,6 +30,8 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		return nil, err
 	}
 	mux := http.NewServeMux()
+	d.serveWork(mux)
+	d.serveWorkFiles(mux)
 	fleetService.serveTurnResults(mux)
 	mux.HandleFunc("GET /fleet/terminal", fleetService.serveTerminal)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {

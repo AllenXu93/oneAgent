@@ -537,6 +537,170 @@ bailian/glm-5.2      1318   2.3M    371.2K  69.9M   -
 
 本地库在 `~/.local/state/oneagent/oneagent.db`。一台有 2435 个原生 session 的机器首次采集约 80 秒，本地库约 460 MB；之后文件没变化时每次约 1 秒（主要花在检查文件 mtime）。常驻 `oneagent daemon` 可以让 `session list` 直接读库，不再现采。
 
+## 本地事项管理
+
+OneAgent 可以把本机 Agent 的进展与已有工作记录整理到独立的 `work.db`。默认关闭。启用后，已有的 daemon 负责核对会话和轮次，后台按规则补记文件交付，无需再运行模型或独立服务。
+
+### 选定目录
+
+在 `~/.config/oneagent/config.toml` 中加入允许记录的项目目录，使用项目的实际路径。原有 `[collect].exclude_dirs` 继续生效。建议从一个项目开始。
+
+```toml
+[work]
+roots = ["/absolute/path/to/project"]
+```
+
+配置由 daemon 启动时读取。确保 CLI 和正在运行的 daemon 都支持 `work`，并且两者使用同一个状态目录。现有 daemon 若由桌面托管，需同步更新宿主。只更新命令行程序不会给旧 daemon 增加接口。没有运行中的 daemon 时可用 `oneagent daemon` 在前台启动。用 `oneagent work list --json` 检查，空列表为 `[]`。命令不会自行启动或替换服务。
+
+### 让原生 Agent 主动记录
+
+只需要自动补记时可跳过本节。下面的命令预览实际的可执行文件路径、个人指令文件和改动。选用哪个入口就安装哪一个。
+
+```sh
+oneagent work instructions install codex
+oneagent work instructions install claude
+oneagent work instructions install gemini
+```
+
+加 `--apply` 才写入。Codex 优先选择 `$CODEX_HOME/AGENTS.override.md` 中已有的非空规则，否则使用 `AGENTS.md`，默认目录为 `~/.codex`。Claude Code 使用 `$CLAUDE_CONFIG_DIR/CLAUDE.md`，默认目录为 `~/.claude`。工具只管理带标记和校验值的一段内容，手改该段会停止自动替换。模板绑定当前程序的绝对路径和安装时的项目目录范围。变更程序路径或配置后，重新预览并应用。
+
+| 入口 | 归属方式 |
+| --- | --- |
+| Codex、Claude Code | 采集匹配的调用与回执，核对合并后的会话与轮次。无有效上报时，部分单文件写入可补记 |
+| Gemini CLI | 在本机对应项目的近期 JSONL 中查找唯一有效回执，关联原生会话、用户消息及工具调用。指令文件为 `~/.gemini/GEMINI.md` |
+| AGY、Pi、Grok、OpenCode | 用 `agy`、`pi`、`grok`、`opencode` 管理各入口。无可靠会话标识时仅登记本轮实际交付文件。AGY 与 Gemini 在默认路径共用一个受管段，移除该段会同时影响两者 |
+
+个人指令在其他目录也可能被加载。目录限制由 daemon 执行。若只希望指定项目能看到指令，可用 `oneagent work instructions generate codex` 或 `generate claude` 取出模板，按项目的指令管理方式启用。安装器不会修改工具权限、Hook 或项目文件。
+
+新会话里，Agent 可以在最终答复前用 `oneagent work report --stdin` 提交进展。仅限能运行本机命令、可访问当前 daemon 的 Unix socket 的入口。受限环境可能禁止连接，例如 macOS 上 Codex 的 `workspace-write`。可按 [Codex 权限文档](https://developers.openai.com/codex/permissions)核对特定 socket 的许可。允许该 socket 意味着可访问同一 daemon 的其他本机接口。无需为记录事项放开全部网络或关闭沙箱。工具不可用时继续原任务。指令不保证每轮都会触发调用。判断是否主动记录，应核对原生工具调用和已关联回执，单看列表可能包含后台补记。
+
+Claude Code 的指令使用固定路径和 `--stdin --format lines`。如果客户端提示需要许可，可按[Claude Code 命令权限说明](https://code.claude.com/docs/en/permissions#wildcard-patterns)核对具体命令。不要为上报放行整个 Shell。
+
+| 输入 | 字段 |
+| --- | --- |
+| 默认 JSON | 单个对象，必填 `goal` 和 `progress`。按需填写 `next`、字符串数组 `outputs` 和 `references` |
+| `--format lines` | 每行一个 `字段: 值`。必填 `goal` 和 `progress`，可选 `next`。可多行填写 `output` 和 `reference`。Claude 模板使用这种格式 |
+
+两种格式均为 UTF-8，最多 4096 字节。内容先脱敏，只写简短的事实和可定位的产物。不要提交原始对话、凭据或授权。CLI 与 daemon 会校验常见敏感模式，无法识别所有私密信息。命令正文仍可能进入原生工具历史，随原有会话同步。事项库独立保存在状态目录，默认是 `~/.local/state/oneagent/work.db`，文件权限为 `0600`，不加入会话上传队列。
+
+如果用户要求只读或不留档，指令要求 Agent 跳过调用。daemon 也会检查已采集的请求。新会话的采集可能晚于上报，若 Agent 仍然调用，脱敏正文可能短暂写入事项库。后台一旦核对到该轮禁止留档，会删除暂存报告。未能核对的暂存记录在 daemon 运行时按 24 小时有效期清理。对必须保证不写入事项库的目录，请直接排除该目录或保持功能关闭。
+
+显式登记或无会话标识时的文件登记只核对本地路径，无法回查用户的原始请求。只读和不留档要求由调用方在执行前落实。
+
+### 登记已有文件
+
+在允许目录内运行下列命令。第一条产物路径是长期入口。daemon 要求所有产物均为当前目录或其子目录内可核对的普通文件，检查符号链接的实际目标和目录排除项。文件正文不进入事项库。
+
+```sh
+oneagent work register --stdin <<'JSON'
+{"goal":"项目 / 交接验收","progress":"已登记现有工作记录","outputs":["工作记录.md"]}
+JSON
+```
+
+再次登记同一主文件会更新同一条目，时间取文件修改时间。返回 `registered` 和条目 ID，列表 JSON 的 `origin` 为 `file`。这类条目不产生会话、轮次或用量。原生指令中的 `work report --stdin --format lines --file-fallback` 仅在没有会话标识时进入这条路径，身份冲突、接口失败或单纯缺少回执均不触发降级。
+
+### 找回历史事项
+
+在任意目录给出一个到几个关键词，可用项目名、问题特征、产物名或事项 ID。
+
+```sh
+oneagent work search LXCFS /proc
+oneagent work search "工作区 交接" --limit 3 --json
+```
+
+空格分隔的词须全部命中同一事项，顺序不限，忽略大小写。默认返回前 5 条，`--limit` 可选 1 到 50。搜索在已确认事项的目标、进展、下一步、产物、参考资料与 ID 中匹配关键词，优先展示 ID、目标或交付路径命中的结果，分数相同的按最近进展排列。没有命中时，JSON 输出为 `[]`。可减少关键词重试，或回到项目索引查找。
+
+搜索只查事项元数据，不扫描文件正文或原始聊天。只传关键词，不要把对话、凭据等私密内容写入命令行。个人指令会引导 Agent 在找回旧资料或复用旧事项时先检索。用户明确要求不查历史时跳过。
+
+收件时按 CLI 实际工作目录核对已经存在的普通文件。回执归属确认后，列表和检索可用绝对路径打开产物，原始拼写仍可搜索。同一来源的后续会话沿用相同 `goal`，且产物的已核对绝对路径唯一命中既有会话事项时，复用该事项。会话事项与登记主报告唯一匹配时，合并展示登记 ID、会话进展与来源，原会话事项 ID 仍可查询。不同目标争用同一路径、或有多个会话事项匹配时，保留各自入口。历史上报已明确保存的规范绝对输出可直接定位。历史相对路径仍保留原样，需要回原项目资料核对。使用 `--json` 获取与 `work list --json` 相同的事项字段。
+
+搜索直接以只读模式打开已有的 `work.db`，无需启动后台、访问 socket 或连接模型。指定状态目录的优先级为 `--state-dir`、`ONEAGENT_STATE_DIR`、`~/.local/state/oneagent`。只读沙箱需要能读取该库。关闭记录或收窄目录后，能读取该库的本机用户仍可搜索历史事项。
+
+状态目录和库文件应归当前用户私有。命令只读取受支持的 SQLite 回滚日志格式。为避免生成共享内存文件，遇到 WAL 格式会退出。无法打开时命令返回非零状态，不初始化、迁移或修复数据库。
+
+### 定位事项与复用目录
+
+```sh
+oneagent work search "项目 交接"
+oneagent work resolve '/绝对路径/项目/工作记录.md'
+oneagent work show '<事项ID>' --json
+oneagent work prepare '<事项ID>' --json
+```
+
+`resolve` 接受完整事项 ID、已核对的绝对交付路径，或完整的 HTTPS MR、PR、Issue 链接。多条匹配时返回冲突和候选 ID。使用 `show` 查看主报告位置、来源、进展、交付物和参考。会话目标与登记标题不同时，文本输出会显示来源中的 `Goal`，续做时沿用该值。文件移走后，仍可使用保存的绝对路径检索，含符号链接的目录前缀按仍存在的祖先解析。两个命令与 `search` 共用只读事项库，可离线运行，主报告正文仍在原文件中。`prepare <事项ID>` 经本机 daemon 核对主报告仍在启用范围后返回原目录。`prepare --new` 以指定父目录和稳定目录名确定位置，可重复调用，已有报告内容和事项进展均保留。`prepare` 分别提示事项缺少唯一主报告、主报告缺失或超出允许范围。
+
+```sh
+oneagent work prepare --new --root '/授权的项目事项目录' '2026-12-14-交接验收' --json
+oneagent work attach '<事项ID>' '/授权范围内/验证报告.md' --kind output
+oneagent work attach '<事项ID>' '/授权范围内/背景设计.md' --kind reference
+```
+
+`attach` 校验实际文件和允许范围，保存关联，原文件始终留在原处。同一关联可以重复提交，切换既有附件角色时会返回冲突。事项原本没有主报告时，唯一的本地交付物会成为主报告。显式关联为参考的文件之后即使出现在会话的交付声明里，仍按参考展示，也无从按该文件路径解析到该事项。准备目录和关联附件需要本机 daemon 已启用事项功能。只读和不留档场景可使用已有入口查看。
+
+### 核对上报状态
+
+`oneagent work status` 只读统计本机仍保留的回执，按入口、状态、主动上报或后台补记分组。加 `--json` 可得到 `engine`、`state`、`supplement`、`count`，不返回回执、会话标识或正文。文件登记不产生回执。数量不能用来统计独立事项或未发起的上报。
+
+| 状态 | 含义 |
+| --- | --- |
+| `received` | 已暂存，等待关联。缺少可靠证据时仍会暂存，后台按 24 小时有效期清理 |
+| `matched` | 已核验轮次。能否进入事项列表还取决于交付和进展条件 |
+| `duplicate` / `superseded` | 同轮重复，或补记被主动上报替代 |
+| `conflicted` | 同轮归属有冲突，不能作为已确认的进展 |
+
+Codex 的原生调用和 OneAgent 托管执行有时使用不同调用 ID。合并会话只有托管工具事件时，后台会对照原生用户轮次、实际执行命令以及同一随机回执，证据一致才补齐归属。
+
+Code Mode 单次上报可以只返回标准输出，也可以返回完整的工具结果。完整结果须有明确的成功退出码和有效回执。若指定正整数 `max_output_tokens`，还会对照完整结果中的原始输出长度。回执被截断、调用不唯一或找不到轮次时，暂存记录会继续等待核验。用户明确要求只读或不记录时仍跳过。
+
+遇到 `received` 时先等后台核验，再用 `work search` 确认进展。出现 `conflicted` 表示同一轮上报了不同目标，后台会隔离冲突记录。已过期且被清除的暂存记录不再进入统计。
+
+### 盘点本机存储
+
+```sh
+oneagent work storage
+oneagent work storage ~/ai ~/.codex/worktrees --json
+oneagent work storage ~/go/src/example --verify-duplicates --json
+```
+
+不传路径时检查当前用户的常用开发目录和工具缓存。指定路径时只检查提供的目录。按需运行，无需后台、模型或网络。命令只给出盘点结果，不会根据分类执行清理、移动、上传或修改配置。检查大目录可能需要几分钟。
+
+默认每个根目录最多检查 1,000,000 个条目。达到上限时只报告已走访的部分。可缩小检查范围或用 `--max-entries 0` 解除数量限制，受保护路径仍然跳过。Go 默认模块库与 GVM 版本库单列为 `dependency_cache`，其中可能包含私有依赖，不参与普通重复文件核对。
+
+- 优先看 `roots`、`categories` 和按分配量排序的 `locations`。三者是同一批文件的不同视图，不相加。逻辑字节与文件分配块分开计算，硬链接只计一次。APFS 共享块、打开中的文件和快照会影响实际回收量。
+- 结合 `open_files_checked`、`observed_open_files`、`skipped` 和分类依据判断覆盖。检查进程只反映当时可见的活动。未观察到使用也不能据此删除工作树、唯一依赖或交付物。目录中可能有未提交改动和发布包。
+- 默认按大小列出至少 1 MiB 的候选。加 `--verify-duplicates` 后在预算内读取文件，仅 `sha256_verified` 表示实际内容核对一致。受保护、正在使用、近期变化、超限或读取失败的文件不能据此推断重复。同内容文件也可能承担不同用途。明细可能含本机路径，分享前先脱敏。
+
+### 预览清理、按清单回收与恢复
+
+预览只检查明确给出的普通文件。根目录必须在所用配置的 `[work].roots` 内，路径应使用绝对路径，每次最多 32 项。配置和状态目录使用与 daemon 相同的值。直接运行 `work cleanup` 返回空预览，也可以显式传 `--dry-run`。
+
+```sh
+oneagent --config ./oneagent.toml --state-dir /绝对路径/state work cleanup --dry-run \
+  --root '/允许的工作目录/临时资料' '/允许的工作目录/临时资料/过期预览.html' > cleanup.json
+shasum -a 256 cleanup.json
+# 核对清单后，将上面的 SHA-256 填到 --approve。
+oneagent --config ./oneagent.toml --state-dir /绝对路径/state work cleanup --apply \
+  --manifest cleanup.json --approve '<核准的SHA-256>'
+```
+
+执行前绑定事项库、根目录和清单字节，复查保护范围、可见的打开文件和工作目录，以及文件的身份、时间和内容。已登记文件、已知主报告目录、活动或排队的托管会话目录、当前可见进程正在使用的文件、链接、跨文件系统项和排除路径均会阻断对应清单。使用本机 `lsof` 核对当前用户可见的占用；无法完成核对时命令退出。
+
+回收将文件移到根目录下的私有 `.oneagent-recovery/<清单SHA-256>/`。命令把保存的 `manifest.json` 路径写到标准错误。清单里的 `original_path` 可用于找回原文件，第 1 项对应同目录的 `0001`，其余依次编号。恢复可用这份保存的清单，原路径被占用时会退出，原文件名和清单始终可核对。
+
+```sh
+oneagent --config ./oneagent.toml --state-dir /绝对路径/state work cleanup --restore \
+  --manifest '/允许的工作目录/临时资料/.oneagent-recovery/<清单SHA-256>/manifest.json' \
+  --approve '<核准的SHA-256>'
+```
+
+回收区与原文件位于同一文件系统，移动后磁盘占用仍保留。复查反映执行时可见状态，外部进程仍可能在复查与移动间使用文件。批次部分完成时可以按保留的清单恢复已回收的文件。恢复跳过回收区里没有备份的条目，原路径即使已变化或消失，也不影响其他条目的恢复。
+
+### 查看和停用
+
+`oneagent work list` 按最近进展显示事项，`--json` 同时返回产物和参考资料。收到 `received` 只表示已暂存。后台核对来源、工具调用和轮次后，有产物或同一目标有两轮不同进展才会显示。记录的进展来自 Agent 或工具事件，不能代替验收。跨会话关联要求同一来源、同一目标，以及唯一匹配的完整交付链接或已定位本地输出。详见[归属规则](本地事项管理设计.md#本次实现范围)。
+
+停用指令时运行 `oneagent work instructions remove codex` 或 `oneagent work instructions remove claude` 预览，加 `--apply` 删除受管段。要同时停止主动接收和后台补记，将 `[work]` 下的 `roots` 改为 `[]` 并重启对应 daemon。既有记录会保留。缩小允许目录只限制后续采集，已存事项仍可在功能启用时查看。
+
 ## 多台机器
 
 配置文件 `~/.config/oneagent/config.toml`，完整示例见 `config.example.toml`：

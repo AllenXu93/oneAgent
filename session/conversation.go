@@ -175,3 +175,15 @@ func DaemonSocket(root string) (string, error) {
 	}
 	return filepath.Join(dir, "daemon.sock"), nil
 }
+
+// ExistingDaemonSocket resolves the daemon socket without preparing the state directory.
+func ExistingDaemonSocket(root string) (string, error) {
+	if err := checkPrivateDir(root, "state"); err != nil {
+		return "", err
+	}
+	dir, err := readSocketRoot(filepath.Join(root, "socket-root"))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "daemon.sock"), nil
+}

@@ -32,6 +32,8 @@
          gatewayclient  gateway 的 Go 客户端
          clis        CLI 安装、升级、模型、用量
          workspace   工作区注册表、worktree
+         workitem    本地事项的上报校验、归属、去重、汇总与检索
+         workinstruction  个人指令的生成、预览与受管段更新
          collect     原生会话文件发现与解析
            │
 数据     store       接口与共享类型；store/local（SQLite）；store/postgres
@@ -56,6 +58,8 @@
 | `gateway` / `gatewayclient` | 远端协议的服务端与客户端 | 直接访问 SQLite |
 | `collect` | 发现并增量解析原生会话文件 | 写数据库、发通知 |
 | `workspace` | 工作区注册、路径解析、worktree | 渲染、网络 |
+| `workitem` | 基于 `store.WorkRepository` 核对回执、关联与检索事项 | 直接访问 SQLite、解析原生文件 |
+| `workinstruction` | Codex、Claude 个人指令管理 | 调用模型、改动工具权限 |
 | `turnresult` / `turnview` / `turnreview` | 客户端共用的结果、轮次投影、改动检查点契约 | 依赖上层编排 |
 
 `app/desktop/internal/view` 是桌面 UI 的内部实现，不对外提供能力；桌面通过

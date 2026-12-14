@@ -35,6 +35,9 @@ type Config struct {
 		// is a key named <engine>_dir.
 		Dirs map[string]string `toml:"-"`
 	} `toml:"collect"`
+	Work struct {
+		Roots []string `toml:"roots"`
+	} `toml:"work"`
 	Remote struct {
 		// AcceptCommands lets anyone with database access start agents here.
 		AcceptCommands    bool `toml:"accept_commands"`
@@ -180,6 +183,9 @@ func Load(path string) (Config, error) {
 		if cfg.Machine, err = os.Hostname(); err != nil {
 			return cfg, err
 		}
+	}
+	for i, dir := range cfg.Work.Roots {
+		cfg.Work.Roots[i] = expand(dir, home)
 	}
 	for i, dir := range cfg.Collect.ExcludeDirs {
 		cfg.Collect.ExcludeDirs[i] = expand(dir, home)

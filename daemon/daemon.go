@@ -30,6 +30,7 @@ import (
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
+	"github.com/AllenXu93/oneAgent/workitem"
 	"github.com/AllenXu93/oneAgent/workspace"
 )
 
@@ -90,6 +91,7 @@ type daemon struct {
 	// daemon object only performs one pass (SyncOnce, Local).
 	bus      *Bus
 	journals *journalWatch
+	work     *workitem.Service
 	open     func(ctx context.Context) (store.Sink, error)
 	log      io.Writer
 	reparse  bool
@@ -137,6 +139,15 @@ func Run(ctx context.Context, opts Options) error {
 	fleetService.bus = d.bus
 	fleetService.onReviewChange = d.invalidateTaskContext
 	d.fleet = fleetService
+	if len(d.cfg.Work.Roots) != 0 {
+		workDB, workErr := local.OpenWork(d.root)
+		if workErr != nil {
+			fmt.Fprintln(d.log, "local work database unavailable")
+		} else {
+			defer workDB.Close()
+			d.work = workitem.NewScoped(workDB, func(path string) bool { return d.workPath(path, false) })
+		}
+	}
 	// A cross-machine command that edits the registry must reach the server the
 	// same way a change made in this machine's window does.
 	d.workspaceChanged = fleetService.reportMachine
@@ -175,6 +186,9 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer closeSocket()
 	var loops sync.WaitGroup
+	if d.work != nil {
+		loops.Go(func() { d.runWork(ctx, begin) })
+	}
 	loops.Go(func() { d.journals.run(ctx) })
 	loops.Go(func() { newCollectorWatch(d).run(ctx, firstCollect, collectionFallback) })
 	d.watchLoop(ctx, &loops, "managed sessions", firstCollect, time.Second, func(ctx context.Context) error {

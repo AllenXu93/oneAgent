@@ -12,6 +12,7 @@
 | `fleet*.go` | `Fleet` 服务：请求路由到本机或远端，行缓存与订阅 |
 | `conversation*.go` | 统一会话读取/跟随、合并 worker 与采集事件 |
 | `collector*.go` / `uploader.go` | 采集循环、文件监听、增量上传 |
+| `work.go` | 本地事项的可见范围、回执核对、补记和 socket 入口。调用 `engine` 识别工具结果，调用 `workitem` 关联事项 |
 | `journal_watch.go` | worker 事件日志监听 |
 | `turn_results.go` / `result_upload.go` / `completion.go` | 轮次结果、附件、完成回执 |
 | `handoff.go` / `task_context.go` / `workspace_rules.go` | 工作区交接与运行上下文 |

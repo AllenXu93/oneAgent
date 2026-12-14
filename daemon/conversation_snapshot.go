@@ -129,14 +129,11 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		}
 		identities := make([]string, len(events))
 		for i, e := range events {
-			event := e.Event
-			// Receipt metadata can arrive after the source alias was issued.
-			event.MessageID, event.ClientMessageID = "", ""
-			payload, err := json.Marshal(event)
+			id, err := nativeObservationIdentity(e)
 			if err != nil {
 				return c, t, err
 			}
-			identities[i] = fmt.Sprintf("n/%d/%d/%x", e.Offset, e.Index, sha256.Sum256(payload))
+			identities[i] = id
 		}
 		s.recoverMedia(ctx, c.Ref, tip, events)
 		forkPointsReady = s.recoverForkPoints(ctx, c.Ref, tip, events)
@@ -205,4 +202,15 @@ func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (s
 		s.notifyConversation(c)
 	}
 	return c, t, nil
+}
+
+func nativeObservationIdentity(e store.Event) (string, error) {
+	event := e.Event
+	// Receipt metadata can arrive after the source alias was issued.
+	event.MessageID, event.ClientMessageID = "", ""
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("n/%d/%d/%x", e.Offset, e.Index, sha256.Sum256(payload)), nil
 }
