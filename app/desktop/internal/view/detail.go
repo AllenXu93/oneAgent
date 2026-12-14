@@ -535,6 +535,23 @@ func rowTopInset(i int, isQueued func(int) bool) float32 {
 	return gap - conversationListGap
 }
 
+// conversationPaneWidth is the actual width of the column conversationList is
+// laid out in: the main pane after the sidebar and file split, then narrowed by
+// the result review's 40% column or by the ordinary result side panel when it
+// sits beside the conversation rather than in a drawer.
+func (a *App) conversationPaneWidth(c *ui.Context) float32 {
+	pane := a.mainPaneWidth(c)
+	if a.resultReviewOpen() {
+		return min(pane*0.40, conversationWidth)
+	}
+	if !a.isReadingPaper() && a.reviews.overview.NativeID == "" {
+		if resultW, shown := a.resultSidePanelWidth(c); shown {
+			pane = max(pane-resultW, 0)
+		}
+	}
+	return pane
+}
+
 // conversationFreeGutter is the space between the row column's right edge and
 // the pane's right edge: the side padding, or the centering margin of the
 // 900pt column when the pane is wider than it.
@@ -542,10 +559,7 @@ func (a *App) conversationFreeGutter(c *ui.Context, side float32) float32 {
 	if side >= conversationControlGutter {
 		return side
 	}
-	pane := a.mainPaneWidth(c)
-	if a.resultReviewOpen() {
-		pane = min(pane*0.40, conversationWidth)
-	}
+	pane := a.conversationPaneWidth(c)
 	if content := pane - 2*side; content > conversationWidth {
 		return (pane - conversationWidth) / 2
 	}

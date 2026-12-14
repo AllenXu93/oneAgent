@@ -441,6 +441,20 @@ func (a *App) discardResultSession(key string) {
 	}
 }
 
+// resultSidePanelWidth is the width of the ordinary turn-result side column
+// when conversationWithResults lays it out beside the conversation. A drawer
+// takes no width from the conversation column.
+func (a *App) resultSidePanelWidth(c *ui.Context) (float32, bool) {
+	if a.results.panel == nil {
+		return 0, false
+	}
+	width, _ := c.Size()
+	if width-a.sidebarWidth < 790 {
+		return 0, false
+	}
+	return min((width-a.sidebarWidth)*0.46, 540), true
+}
+
 func (a *App) conversationWithResults(c *ui.Context) {
 	pane := a.results.panel
 	if pane == nil {
@@ -448,7 +462,8 @@ func (a *App) conversationWithResults(c *ui.Context) {
 		return
 	}
 	width, height := c.Size()
-	if width-a.sidebarWidth < 790 {
+	resultW, sideBySide := a.resultSidePanelWidth(c)
+	if !sideBySide {
 		a.conversation(c)
 		ui.DialogBase(c, &pane.drawer, func(back, panel ui.Element) {
 			back.Background(ui.RGBA(0, 0, 0, 0.28))
@@ -470,7 +485,7 @@ func (a *App) conversationWithResults(c *ui.Context) {
 	}
 	ui.Row(c).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch).Clip().Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() { a.conversation(c) })
-		ui.Column(c).Width(min((width-a.sidebarWidth)*0.46, 540)).Shrink(0).MinHeight(0).Clip().
+		ui.Column(c).Width(resultW).Shrink(0).MinHeight(0).Clip().
 			BorderStartWidth(1).BorderColor(c.Theme().Border).
 			Background(c.Theme().Surface).Children(func() { a.turnResultView(c, pane) })
 	})
