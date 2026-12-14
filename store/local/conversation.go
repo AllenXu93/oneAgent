@@ -74,7 +74,7 @@ type CursorEvent struct {
 
 // CollectedEvents returns source positions along with the stored events.
 func (s *Store) CollectedEvents(ctx context.Context, ref store.Ref) ([]store.Event, int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+eventColumns+` FROM events
+	rows, err := s.readDB.QueryContext(ctx, `SELECT `+eventColumns+` FROM events
 		WHERE engine = ? AND native_id = ? ORDER BY seq`, ref.Engine, ref.NativeID)
 	if err != nil {
 		return nil, 0, err
@@ -499,6 +499,9 @@ func (s *Store) ConversationTurn(ctx context.Context, id, key string) ([]CursorE
 	if err = rows.Err(); err != nil {
 		return nil, 0, err
 	}
+	// Release the read connection before the next lookup so concurrent turns
+	// cannot pin every connection in the pool while waiting for another.
+	_ = rows.Close()
 	if len(out) == 0 {
 		return nil, 0, store.ErrTurnNotFound
 	}
@@ -540,7 +543,7 @@ func clearCollectedConversation(ctx context.Context, tx *sql.Tx, key Key) error 
 
 func (s *Store) CollectedTip(ctx context.Context, ref store.Ref) (int64, error) {
 	var seq int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events
+	err := s.readDB.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events
 		WHERE engine = ? AND native_id = ?`, ref.Engine, ref.NativeID).Scan(&seq)
 	return seq, err
 }
@@ -559,7 +562,7 @@ const collectedPositionQuery = `SELECT
 
 func (s *Store) CollectedPosition(ctx context.Context, ref store.Ref) (CollectedPosition, error) {
 	var pos CollectedPosition
-	err := s.db.QueryRowContext(ctx, collectedPositionQuery, ref.Engine, ref.NativeID).
+	err := s.readDB.QueryRowContext(ctx, collectedPositionQuery, ref.Engine, ref.NativeID).
 		Scan(&pos.Tip, &pos.ClientMessageRevision, &pos.Generation)
 	return pos, err
 }
