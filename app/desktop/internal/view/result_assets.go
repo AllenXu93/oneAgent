@@ -166,7 +166,7 @@ func (a *App) resultImage(c *ui.Context, id, name, status string) {
 		a.revealResultImage(id, el)
 		return
 	}
-	label := "查看图片"
+	label := "查看原图"
 	if name != "" {
 		label = name
 	}
@@ -196,7 +196,8 @@ func (a *App) resultImage(c *ui.Context, id, name, status string) {
 	w, h := ui.ImageSize(thumb.src)
 	scale := min(float32(1), 210/max(w, 1), 142/max(h, 1))
 	box := ui.ButtonBase(c).Width(w * scale).Height(h * scale).MaxWidthPercent(100).Clip().
-		Radius(7).Background(c.Theme().SurfaceHover).AlignSelf(ui.Start).Label(label).Tooltip(label)
+		Radius(7).Background(c.Theme().SurfaceHover).AlignSelf(ui.Start).Cursor(ui.CursorPointer).
+		Role(ui.RoleButton).Label(label).Tooltip("点击查看原图")
 	box.Children(func() {
 		ui.Image(c, thumb.src).Fill().Fit(ui.Contain)
 	})
