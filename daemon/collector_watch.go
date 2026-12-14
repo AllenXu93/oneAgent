@@ -148,6 +148,7 @@ func (c *collectorWatch) run(ctx context.Context, ready chan<- struct{}, fallbac
 		logError(c.addAncestor(d.root))
 	}
 	logError(c.sync(ctx, nil, true))
+	logError(d.collection.drain(ctx, local.Key{}))
 	logError(d.recordManaged(ctx))
 	close(ready)
 
@@ -305,6 +306,9 @@ func (c *collectorWatch) discover(ctx context.Context, root *collectionRoot, dir
 	previous := root.sources
 	root.sources = current
 	if repair {
+		if err := c.daemon.collection.drainMissing(ctx, root.Engine, active); err != nil {
+			return current, err
+		}
 		err := c.daemon.db.MarkMissingNativeSources(ctx, root.Engine, active)
 		if err == nil {
 			// The align may have hidden rows; those keys are no longer named.
@@ -319,6 +323,10 @@ func (c *collectorWatch) discover(ctx context.Context, root *collectionRoot, dir
 		}
 		key := local.Key{Engine: old.Engine, NativeID: old.NativeID}
 		if !active[key] {
+			if err := c.daemon.collection.drain(ctx, key); err != nil {
+				failures = append(failures, err)
+				continue
+			}
 			if err := c.daemon.db.MarkMissingNativeSource(ctx, key); err != nil {
 				failures = append(failures, err)
 			} else {

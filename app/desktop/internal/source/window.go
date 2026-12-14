@@ -73,9 +73,6 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 		ReadWindow(context.Context, string, int, bool) (store.Transcript, error)
 	}); ok {
 		readWindow = reader.ReadWindow
-		if page, err := readWindow(ctx, key, tail, true); err == nil && len(page.Events) > 0 {
-			update(ConversationWindow{Events: page.Events, Status: page.Status, Cached: true, HasEarlier: page.HasEarlier, Previous: page.Previous, Results: page.ResultSummaries})
-		}
 	}
 	var events []engine.Event
 	var drafts []engine.Event
@@ -118,9 +115,24 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 			events = mergeWindowEvent(events, event)
 		}
 		terminal := page.Status != "" && session.Terminal(page.Status)
+		results := page.Results
 		if terminal {
+			// Older local daemons and remote sources may publish completion before
+			// the finished output. Resolve it once before handing the frame to the UI.
+			if !page.Settled && !finished && !wasFirst && readWindow != nil {
+				if final, err := readWindow(ctx, key, tail, false); err == nil && len(final.Events) > 0 {
+					events = final.Events
+					hasEarlier, previous = final.HasEarlier, final.Previous
+					if final.Status != "" {
+						status = final.Status
+					}
+					results = append(results, final.ResultSummaries...)
+				}
+			}
 			events = slices.DeleteFunc(events, temporaryDraft)
+			drafts = nil
 		}
+		finished = terminal
 		// A frame of nothing but deltas leaves the window's shape — and every
 		// frozen turn — untouched. Send only the deltas so the reader does not
 		// rebuild the whole transcript for each token.
@@ -135,30 +147,8 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 			update(ConversationWindow{
 				Events: windowEvents(events, drafts), Status: status,
 				HasEarlier: hasEarlier, Previous: previous, Reset: reset,
-				Done: page.Done, Results: page.Results,
+				Done: page.Done, Results: results,
 			})
-		}
-		// The daemon's follow does not end when a turn does, and the last frame
-		// it published may predate the turn's final events. Read the window once
-		// more so the finished message is on screen before the next turn starts.
-		if terminal && !finished && !wasFirst && readWindow != nil {
-			finished = true
-			if final, readErr := readWindow(ctx, key, tail, false); readErr == nil {
-				events = final.Events
-				hasEarlier, previous = final.HasEarlier, final.Previous
-				if final.Status != "" {
-					status = final.Status
-				}
-				update(ConversationWindow{
-					Events: windowEvents(events, nil), Status: status,
-					HasEarlier: hasEarlier, Previous: previous,
-				})
-			}
-		} else if terminal {
-			finished = true
-		}
-		if !terminal {
-			finished = false
 		}
 		if page.Done {
 			return errFollowDone
@@ -169,9 +159,9 @@ func (s *Sessions) FollowWindow(ctx context.Context, key string, tail int, updat
 		return nil
 	}
 	// Older or disconnected gateways may only answer regular requests.
-	if err != nil && !revoked && ctx.Err() == nil && readWindow != nil {
-		if page, readErr := readWindow(ctx, key, tail, false); readErr == nil {
-			update(ConversationWindow{Events: page.Events, Status: page.Status, HasEarlier: page.HasEarlier, Previous: page.Previous})
+	if err != nil && first && !revoked && ctx.Err() == nil && readWindow != nil {
+		if page, readErr := readWindow(ctx, key, tail, true); readErr == nil && len(page.Events) > 0 {
+			update(ConversationWindow{Events: page.Events, Status: page.Status, Cached: true, HasEarlier: page.HasEarlier, Previous: page.Previous, Results: page.ResultSummaries})
 		}
 	}
 	return err

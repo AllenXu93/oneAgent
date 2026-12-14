@@ -70,18 +70,49 @@ func SummaryTurn(v TurnView) *Turn {
 
 // Summarize folds built turns into their summaries, keeping transcript order.
 func Summarize(turns []*Turn) []TurnView {
+	return summarize(turns, false)
+}
+
+// SummarizeWithLatestReply keeps the first page's newest reply complete,
+// including when a newer turn is still waiting for its first reply.
+func SummarizeWithLatestReply(turns []*Turn) []TurnView {
+	return summarize(turns, true)
+}
+
+func summarize(turns []*Turn, fullLatest bool) []TurnView {
+	latest := -1
+	if fullLatest {
+		for i := len(turns) - 1; i >= 0; i-- {
+			if turns[i] == nil {
+				continue
+			}
+			for _, block := range turns[i].Blocks {
+				if block.Kind == BlockAssistant && (strings.TrimSpace(blockText(block)) != "" || ImageOnly(block)) {
+					latest = i
+					break
+				}
+			}
+			if latest >= 0 {
+				break
+			}
+		}
+	}
 	out := make([]TurnView, 0, len(turns))
-	for _, t := range turns {
+	for i, t := range turns {
 		if t == nil {
 			continue
 		}
-		out = append(out, View(t))
+		out = append(out, view(t, i == latest))
 	}
 	return out
 }
 
 // View is one turn's summary.
 func View(t *Turn) TurnView {
+	return view(t, false)
+}
+
+func view(t *Turn, fullReply bool) TurnView {
 	v := TurnView{
 		Key:      t.Key,
 		ID:       t.ID,
@@ -111,8 +142,11 @@ func View(t *Turn) TurnView {
 			if text := blockText(b); strings.TrimSpace(text) != "" {
 				// The preview is the start of the final reply, so it stays
 				// still while the reply streams.
-				v.Reply = preview(text)
-				v.ReplyParts = previewParts(b.Parts)
+				v.Reply, v.ReplyParts = text, b.Parts
+				if !fullReply {
+					v.Reply = preview(text)
+					v.ReplyParts = previewParts(b.Parts)
+				}
 				if !b.Streaming {
 					v.ReplyFork = b.Fork
 					v.ReplyNativeID, v.ReplyMessageID = b.NativeID, b.MessageID

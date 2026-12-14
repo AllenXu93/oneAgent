@@ -301,10 +301,25 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 
 func (s *Store) ConversationRevision(ctx context.Context, id string) (int64, error) {
 	var revision int64
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((
+	err := s.readDB.QueryRowContext(ctx, `SELECT COALESCE((
 		SELECT revision FROM conversation_revisions WHERE conversation = ?
 	), 0)`, id).Scan(&revision)
 	return revision, err
+}
+
+// ConversationVersion changes when the journal appends or rewrites an event.
+type ConversationVersion struct {
+	Revision int64
+	Head     int64
+}
+
+func (s *Store) ConversationVersion(ctx context.Context, id string) (ConversationVersion, error) {
+	var version ConversationVersion
+	err := s.readDB.QueryRowContext(ctx, `SELECT
+		coalesce((SELECT revision FROM conversation_revisions WHERE conversation = ?1), 0),
+		coalesce((SELECT max(seq) FROM conversation_events WHERE conversation = ?1 AND event <> ''), 0)`,
+		id).Scan(&version.Revision, &version.Head)
+	return version, err
 }
 
 // canonicalConversation applies the one normalization every stored event goes
@@ -357,7 +372,7 @@ func (s *Store) ConversationWindowBefore(ctx context.Context, id string, before 
 // inserted earlier in transcript order.
 func (s *Store) ConversationHead(ctx context.Context, id string) (int64, error) {
 	var cursor int64
-	err := s.db.QueryRowContext(ctx, `SELECT coalesce(max(seq),0)
+	err := s.readDB.QueryRowContext(ctx, `SELECT coalesce(max(seq),0)
 		FROM conversation_events WHERE conversation = ? AND event <> ''`, id).Scan(&cursor)
 	return cursor, err
 }
@@ -365,7 +380,7 @@ func (s *Store) ConversationHead(ctx context.Context, id string) (int64, error) 
 func (s *Store) conversationWindow(ctx context.Context, id string, after, before int64, tail int) ([]CursorEvent, error) {
 	if after > 0 {
 		var belongs bool
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events
+		if err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events
 			WHERE seq = ? AND conversation = ?)`, after, id).Scan(&belongs); err != nil {
 			return nil, err
 		}
@@ -373,12 +388,17 @@ func (s *Store) conversationWindow(ctx context.Context, id string, after, before
 			return nil, store.ErrHistoryCursor
 		}
 	}
-	query := `SELECT seq, event FROM conversation_events
-		WHERE conversation = ? AND seq > ? AND event <> ''`
-	args := []any{id, after}
+	query := `SELECT seq, event FROM conversation_events WHERE conversation = ? AND event <> ''`
+	args := []any{id}
+	// A first page can seek straight to the tail of the position index.
+	// Adding seq > 0 makes SQLite walk the sequence index and sort the history.
+	if after > 0 {
+		query += ` AND seq > ?`
+		args = append(args, after)
+	}
 	if before > 0 {
 		var position int64
-		err := s.db.QueryRowContext(ctx, `SELECT `+conversationPosition+` FROM conversation_events
+		err := s.readDB.QueryRowContext(ctx, `SELECT `+conversationPosition+` FROM conversation_events
 			WHERE seq = ? AND conversation = ? AND event <> ''`, before, id).Scan(&position)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, store.ErrHistoryCursor
@@ -397,7 +417,7 @@ func (s *Store) conversationWindow(ctx context.Context, id string, after, before
 	} else {
 		query += ` ORDER BY ` + conversationPosition + `,seq`
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -435,7 +455,7 @@ func scanConversationEvent(rows *sql.Rows, id string) (CursorEvent, error) {
 // ConversationTurnIDAt reads a cursor's turn without loading its payload.
 func (s *Store) ConversationTurnIDAt(ctx context.Context, id string, cursor int64) (string, error) {
 	var turn string
-	err := s.db.QueryRowContext(ctx, `SELECT coalesce(json_extract(event,'$.turn_id'),'') FROM conversation_events
+	err := s.readDB.QueryRowContext(ctx, `SELECT coalesce(json_extract(event,'$.turn_id'),'') FROM conversation_events
 		WHERE conversation=? AND seq=? AND event<>''`, id, cursor).Scan(&turn)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", store.ErrHistoryCursor
@@ -458,7 +478,7 @@ func (s *Store) ConversationTurn(ctx context.Context, id, key string) ([]CursorE
 	if turn == "" {
 		return nil, 0, store.ErrTurnNotFound
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, event FROM conversation_events
+	rows, err := s.readDB.QueryContext(ctx, `SELECT seq, event FROM conversation_events
 		WHERE conversation = ? AND event <> '' AND json_extract(event, '$.turn_id') =
 			coalesce((SELECT json_extract(event, '$.turn_id') FROM conversation_events
 				WHERE conversation = ? AND event <> '' AND `+eventMessageID+` = ?
@@ -486,7 +506,7 @@ func (s *Store) ConversationTurn(ctx context.Context, id, key string) ([]CursorE
 		return out, order, nil
 	}
 	var before int
-	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT json_extract(event, '$.turn_id'))
+	if err = s.readDB.QueryRowContext(ctx, `SELECT COUNT(DISTINCT json_extract(event, '$.turn_id'))
 		FROM conversation_events WHERE conversation = ? AND event <> '' AND seq < ?`,
 		id, out[0].Cursor).Scan(&before); err != nil {
 		return nil, 0, err
@@ -497,13 +517,24 @@ func (s *Store) ConversationTurn(ctx context.Context, id, key string) ([]CursorE
 // clearCollectedConversation drops a collected-only payload when its original
 // archive is removed. The row still reserves its previously issued cursor.
 func clearCollectedConversation(ctx context.Context, tx *sql.Tx, key Key) error {
-	_, err := tx.ExecContext(ctx, `UPDATE conversation_events AS e SET event = ''
+	result, err := tx.ExecContext(ctx, `UPDATE conversation_events AS e SET event = ''
 		WHERE e.event <> '' AND e.conversation IN (
 			SELECT conversation FROM conversation_native WHERE engine = ? AND native_id = ?
 		) AND NOT EXISTS (
 			SELECT 1 FROM conversation_sources s WHERE s.conversation = e.conversation
 			AND s.identity = e.identity AND s.source LIKE 'w/%'
 		)`, key.Engine, key.NativeID)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed == 0 {
+		return err
+	}
+	// Removing a native payload can change an older turn without moving
+	// the head when later worker events remain in the journal.
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_revisions (conversation, revision)
+		SELECT conversation, 1 FROM conversation_native WHERE engine = ? AND native_id = ?
+		ON CONFLICT (conversation) DO UPDATE SET revision = revision + 1`, key.Engine, key.NativeID)
 	return err
 }
 

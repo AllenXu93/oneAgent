@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS machine (
 // for each other.
 type Store struct {
 	db      *sql.DB
+	readDB  *sql.DB
 	machine string
 }
 
@@ -237,7 +238,17 @@ func Open(dir, machine string) (*Store, error) {
 			return nil, fmt.Errorf("open local store %s: %w", path, err)
 		}
 	}
-	return &Store{db: db, machine: machine}, nil
+	// Give readers their own pool. In WAL mode they can read committed rows
+	// while a writer holds SQLite's lock, but they cannot use a connection
+	// drawn from a pool full of writers waiting for that lock.
+	readQuery := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(10000)"}}
+	readDB, err := sql.Open("sqlite", "file:"+path+"?"+readQuery.Encode())
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(8)
+	return &Store{db: db, readDB: readDB, machine: machine}, nil
 }
 
 // execSchema runs DDL that may race another process opening the same file at
@@ -298,7 +309,10 @@ func ensureColumn(db *sql.DB, table, column, decl string) error {
 }
 
 // Close releases the database.
-func (s *Store) Close() { _ = s.db.Close() }
+func (s *Store) Close() {
+	_ = s.readDB.Close()
+	_ = s.db.Close()
+}
 
 func nano(t time.Time) int64 {
 	if t.IsZero() {

@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -551,6 +552,21 @@ func (a *App) applyWindowFrame(feed *conversationFeed, key string, page source.C
 		return
 	}
 	if len(page.Results) > 0 && page.Events == nil && len(page.Delta) == 0 && page.Status == "" {
+		a.applyTurnResults(key, page.Results)
+		if win != nil {
+			win.Invalidate()
+		}
+		return
+	}
+	// A reconnect or status heartbeat can resend the same window. A reset
+	// still matters if it can replace earlier history outside that window.
+	resetEarlier := page.Reset && (page.HasEarlier || len(feed.earlier) > 0 || feed.summaryEarlier)
+	if a.detail != nil && !feed.drafts && len(page.Events) > 0 && len(page.Delta) == 0 &&
+		!resetEarlier && page.Previous == feed.base && (page.Status == "" || page.Status == a.detail.Session.Status) &&
+		reflect.DeepEqual(page.Events, feed.recent) {
+		if !page.Cached {
+			feed.loading, feed.loadError = false, ""
+		}
 		a.applyTurnResults(key, page.Results)
 		if win != nil {
 			win.Invalidate()

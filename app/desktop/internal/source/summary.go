@@ -31,7 +31,7 @@ type SummaryWindow struct {
 // cursor it returns reads the page before it.
 func (s *Sessions) ReadSummary(ctx context.Context, key string, before int64, tail int) (SummaryWindow, error) {
 	t, err := s.conversations.Read(ctx, daemonapi.ConversationRead{
-		ID: key, Before: before, Tail: tail, View: session.ViewSummary,
+		ID: key, Before: before, Tail: tail, View: session.ViewSummary, Published: true,
 	})
 	if err == nil && t.Turns == nil && len(t.Events) > 0 {
 		err = errSummaryUnsupported

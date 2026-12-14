@@ -48,6 +48,7 @@ type Conversations struct {
 	// bus wakes followers after a successful write. It is nil for embedded
 	// hosts, which still poll because no writer publishes for them.
 	bus           *Bus
+	cache         *conversationCache
 	mu            sync.Mutex
 	seen          map[string]string
 	reconciled    map[string]time.Time
@@ -220,19 +221,63 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 		}
 		p.Raw, p.View = true, ""
 	}
-	c, t, err := s.snapshot(ctx, p.ID, true)
-	if err != nil {
-		return t, err
+	// The common desktop summary wraps the same published page as the
+	// live stream. Other query shapes keep the normal history path.
+	if s.cache != nil && view == session.ViewSummary && p.Published && p.Before == 0 && p.Tail == summaryWindow {
+		c, err := s.manager.Conversation(ctx, p.ID)
+		if err != nil {
+			return store.Transcript{}, err
+		}
+		t, loaded, err := s.readPublishedSummary(ctx, c, p)
+		if loaded || err != nil {
+			return t, err
+		}
+		p.Published = false
 	}
-	t, err = s.readPage(ctx, c, t, p, "", false)
+	c, t, err := s.readConversationPage(ctx, p)
 	if err != nil {
 		return t, err
 	}
 	if view != session.ViewSummary && view != session.ViewTurn {
 		return t, nil
 	}
-	// The journal has already assigned each turn's identity and order.
 	model, effort := s.modelEffort(ctx, c)
+	return s.foldPage(ctx, c, t, view, p, model, effort)
+}
+
+func (s *Conversations) readPublishedSummary(ctx context.Context, c session.Conversation, p ConversationRead) (store.Transcript, bool, error) {
+	t := publishedTranscript(c)
+	journal, err := s.db.ConversationVersion(ctx, c.ID)
+	if err != nil || journal.Head == 0 {
+		return t, false, err
+	}
+	model, effort := s.modelEffort(ctx, c)
+	key := conversationPageKey{id: c.ID, tail: p.Tail, summary: true}
+	version := conversationPageVersion{journal: journal, status: t.Status, turnID: t.TurnID, model: model, effort: effort}
+	if page, ok := s.cache.get(key, version); ok {
+		return page, true, nil
+	}
+	t, err = s.readPage(ctx, c, t, p, "", false)
+	if err != nil || len(t.Events) == 0 || t.Events[0].Position == 0 {
+		return t, false, err
+	}
+	t, err = s.foldPage(ctx, c, t, session.ViewSummary, p, model, effort)
+	if err == nil {
+		s.cache.put(key, version, t)
+	}
+	return t, true, err
+}
+
+func publishedTranscript(c session.Conversation) store.Transcript {
+	t := store.Transcript{Session: c.ID, Events: []engine.Event{}}
+	if n := len(c.Managed); n > 0 {
+		t.Status, t.TurnID = c.Managed[n-1].Status, c.Managed[n-1].TurnID
+	}
+	return t
+}
+
+func (s *Conversations) foldPage(ctx context.Context, c session.Conversation, t store.Transcript, view session.View, p ConversationRead, model, effort string) (store.Transcript, error) {
+	// The journal has already assigned each turn's identity and order.
 	turns := turnview.Build(t.Events, model, effort)
 	if view == session.ViewSummary {
 		if err := s.completeSummaryEdges(ctx, c.ID, p.Before, t, turns, model, effort); err != nil {
@@ -246,13 +291,18 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	turnview.AttachForkActions(engineName, turns, t.Status == store.StatusInProgress)
 	switch view {
 	case session.ViewSummary:
-		t.Turns = turnview.Summarize(turns)
+		if p.Before == 0 {
+			t.Turns = turnview.SummarizeWithLatestReply(turns)
+		} else {
+			t.Turns = turnview.Summarize(turns)
+		}
 	case session.ViewTurn:
 		turn := turnview.Find(turns, p.TurnKey)
 		if turn == nil || t.HasEarlier {
 			// The window is bounded. A turn from an older summary page or a
 			// notification can be outside it; read that turn alone instead of
 			// loading the whole transcript.
+			var err error
 			turn, err = s.storedTurn(ctx, c.ID, p.TurnKey, model, effort)
 			if err != nil {
 				return t, err
@@ -263,6 +313,26 @@ func (s *Conversations) Read(ctx context.Context, p ConversationRead) (store.Tra
 	// The summary carries the folded turns; the events were only their source.
 	t.Events, t.Pending = nil, nil
 	return t, nil
+}
+
+func (s *Conversations) readConversationPage(ctx context.Context, p ConversationRead) (session.Conversation, store.Transcript, error) {
+	if p.Published {
+		c, err := s.manager.Conversation(ctx, p.ID)
+		if err != nil {
+			return c, store.Transcript{}, err
+		}
+		t := publishedTranscript(c)
+		page, err := s.readPage(ctx, c, t, p, "", false)
+		if err != nil || (len(page.Events) > 0 && page.Events[0].Position > 0) || p.Before > 0 {
+			return c, page, err
+		}
+	}
+	c, t, err := s.snapshot(ctx, p.ID, true)
+	if err != nil {
+		return c, t, err
+	}
+	t, err = s.readPage(ctx, c, t, p, "", false)
+	return c, t, err
 }
 
 // completeSummaryEdges makes a turn that straddles an event page contribute
@@ -359,10 +429,26 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 			tail++
 		}
 	}
+	var key conversationPageKey
+	var version conversationPageVersion
+	cacheable := s.cache != nil && p.Before == 0 && after == 0 && tail > 0 && p.Tail <= conversationCacheRawTail
+	if cacheable {
+		journal, err := s.db.ConversationVersion(ctx, c.ID)
+		if err != nil {
+			return t, err
+		}
+		key = conversationPageKey{id: c.ID, tail: p.Tail}
+		version = conversationPageVersion{journal: journal, status: t.Status, turnID: t.TurnID}
+		if page, ok := s.cache.get(key, version); ok {
+			return page, nil
+		}
+	}
 	var items []local.CursorEvent
 	var err error
 	var head int64
-	if p.Before == 0 && after == 0 && tail > 0 {
+	if cacheable {
+		head = version.journal.Head
+	} else if p.Before == 0 && after == 0 && tail > 0 {
 		head, err = s.db.ConversationHead(ctx, c.ID)
 		if err != nil {
 			return t, err
@@ -409,12 +495,19 @@ func (s *Conversations) readPage(ctx context.Context, c session.Conversation, t 
 		t.HasEarlier = true
 		t.Events = t.Events[len(t.Events)-p.Tail:]
 	}
+	if cacheable && len(t.Events) > 0 && t.Events[0].Position > 0 {
+		s.cache.put(key, version, t)
+	}
 	return t, nil
 }
 
 // Follow serves a single resumable stream. Complete events are published to the
 // journal before delivery, and transient deltas keep the last durable cursor.
 func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send func(ConversationUpdate) error) error {
+	return s.follow(ctx, p, nil, send)
+}
+
+func (s *Conversations) follow(ctx context.Context, p ConversationFollow, firstCollect <-chan struct{}, send func(ConversationUpdate) error) error {
 	if p.After < 0 || p.Tail < 0 || p.After > 0 && p.Tail > 0 {
 		return errors.New("invalid follow cursor or tail")
 	}
@@ -483,6 +576,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 		}
 	}
 	lastRefresh := time.Now()
+	initialReconcile := true
 	// The published journal is already on disk. Send it before reconciling:
 	// catching up a large state directory can take seconds, and a follower
 	// should not start with an empty view and wait for it.
@@ -510,20 +604,29 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			}
 		}
 	}
+	// After a restart the first collection pass may still be scanning files.
+	// Existing conversations have a journal to display while that happens.
+	if firstCollect != nil {
+		select {
+		case <-firstCollect:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	for {
 		if s.refresh != nil && time.Since(lastRefresh) >= syncEvery {
 			s.refresh(ctx)
 			lastRefresh = time.Now()
 		}
-		c, t, err := s.snapshot(ctx, p.ID, first)
+		force := initialReconcile || first
+		initialReconcile = false
+		c, t, err := s.snapshot(ctx, p.ID, force)
 		if err != nil {
 			return err
 		}
-		// The session file says the turn ended as soon as it does, while the rows
-		// behind the reconcile throttle can still lack its last events. Reconcile
-		// once more before reporting Done, or the final update stops at the
-		// previous second of a turn that finished right as the follower attached.
-		if p.UntilIdle && !first && len(c.Managed) > 0 && session.Terminal(c.Managed[len(c.Managed)-1].Status) {
+		// Flush the throttled tail once on transition to a terminal status.
+		// A desktop follower stays subscribed across turns and needs this too.
+		if !force && session.Terminal(t.Status) && (lastStatus != t.Status || p.UntilIdle) {
 			if c, t, err = s.snapshot(ctx, p.ID, true); err != nil {
 				return err
 			}
@@ -562,7 +665,7 @@ func (s *Conversations) Follow(ctx context.Context, p ConversationFollow, send f
 			done = err == nil && result.Status != session.TurnQueued && result.Status != session.TurnInProgress
 		}
 		if first || reset || len(t.Events) > 0 || done || t.Status != lastStatus {
-			if err = send(ConversationUpdate{Transcript: t, Done: done, Reset: reset}); err != nil || done {
+			if err = send(ConversationUpdate{Transcript: t, Done: done, Reset: reset, Settled: session.Terminal(t.Status)}); err != nil || done {
 				return err
 			}
 		}

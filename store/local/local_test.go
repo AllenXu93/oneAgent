@@ -845,6 +845,103 @@ func TestPublishConversationReportsWhetherItChanged(t *testing.T) {
 	}
 }
 
+func TestConversationWindowDoesNotWaitForWritePool(t *testing.T) {
+	s := open(t)
+	const id = "agy:session"
+	ref := store.Ref{Engine: "agy", NativeID: "session"}
+	if err := s.Commit(ctx, Key{Engine: ref.Engine, NativeID: ref.NativeID}, step("/f", 20, true, "hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO conversation_events (conversation, identity, event)
+		VALUES (?, 'event', '{"type":"user","text":"hello","position":1}')`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	writer, err := s.db.BeginTx(readCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	for i := 1; i < s.db.Stats().MaxOpenConnections; i++ {
+		conn, err := s.db.Conn(readCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+	}
+
+	if _, err := s.GetSession(readCtx, ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ConversationRevision(readCtx, id); err != nil {
+		t.Fatal(err)
+	}
+	head, err := s.ConversationHead(readCtx, id)
+	if err != nil || head == 0 {
+		t.Fatalf("head = %d, %v", head, err)
+	}
+	page, err := s.ConversationWindow(readCtx, id, 0, 200)
+	if err != nil || len(page) != 1 || page[0].Cursor != head || page[0].Event.Text != "hello" {
+		t.Fatalf("page = %+v, %v", page, err)
+	}
+}
+
+func TestCommitBatchRollsBackEverySessionOnWriteFailure(t *testing.T) {
+	s := open(t)
+	batch := []SessionStep{
+		{Key: Key{Engine: "agy", NativeID: "first"}, Step: step("/first", 20, true, "first")},
+		{Key: Key{Engine: "agy", NativeID: "second"}, Step: step("/second", 30, true, "second")},
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER reject_test_batch BEFORE INSERT ON sessions
+		WHEN new.native_id = 'second' BEGIN SELECT RAISE(ABORT, 'test write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitBatch(ctx, batch); err == nil {
+		t.Fatal("expected the second session write to fail")
+	}
+	for _, item := range batch {
+		if p, exists, err := s.ProgressOf(ctx, item.Key); err != nil || exists {
+			t.Fatalf("failed batch left a checkpoint: %+v, %v, %v", p, exists, err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `DROP TRIGGER reject_test_batch`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range batch {
+		ref := store.Ref{Engine: item.Key.Engine, NativeID: item.Key.NativeID}
+		if events, _, err := s.CollectedEvents(ctx, ref); err != nil || len(events) != 1 ||
+			events[0].Event.Text != item.Key.NativeID {
+			t.Fatalf("retried batch = %+v, %v", events, err)
+		}
+	}
+}
+
+func TestConversationVersionChangesWhenEarlierPayloadIsRemoved(t *testing.T) {
+	s := open(t)
+	ref := store.Ref{Engine: "agy", NativeID: "mixed"}
+	id := "agy:mixed"
+	events := []ConversationEvent{
+		{Sources: []string{"n/0/0/native"}, Event: engine.Event{Type: engine.TypeUser, Text: "native"}},
+		{Sources: []string{"w/run/5"}, Event: engine.Event{Type: engine.TypeAssistant, Text: "worker"}},
+	}
+	if _, err := s.PublishConversation(ctx, id, ref, CollectedPosition{}, events); err != nil {
+		t.Fatal(err)
+	}
+	before := must(s.ConversationVersion(ctx, id))
+	if err := s.Exclude(ctx, Key{Engine: ref.Engine, NativeID: ref.NativeID}, Progress{}); err != nil {
+		t.Fatal(err)
+	}
+	after := must(s.ConversationVersion(ctx, id))
+	if after.Head != before.Head || after.Revision <= before.Revision {
+		t.Fatalf("before = %+v, after = %+v", before, after)
+	}
+}
+
 // A conversation stored before events carried identities still gets turn keys
 // that do not move with the window's composition: the durable sequence names
 // each row, so the same row reads back with the same identity in any window.

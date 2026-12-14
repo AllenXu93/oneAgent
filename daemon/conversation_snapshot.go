@@ -21,8 +21,20 @@ import (
 )
 
 func (s *Conversations) snapshot(ctx context.Context, id string, force bool) (session.Conversation, store.Transcript, error) {
+	for {
+		c, t, err := s.snapshotOnce(ctx, id, force)
+		if !errors.Is(err, local.ErrConversationChanged) {
+			return c, t, err
+		}
+	}
+}
+
+func (s *Conversations) snapshotOnce(ctx context.Context, id string, force bool) (session.Conversation, store.Transcript, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return session.Conversation{}, store.Transcript{}, err
+	}
 	// A daemon and an embedded host may share this state directory. Serialize
 	// their snapshots so an older worker view cannot overwrite a newer one.
 	lock, err := os.OpenFile(filepath.Join(s.manager.Root(), "conversation.lock"), os.O_CREATE|os.O_RDWR, 0600)
@@ -44,15 +56,7 @@ func (s *Conversations) snapshot(ctx context.Context, id string, force bool) (se
 		case <-time.After(15 * time.Millisecond):
 		}
 	}
-	for {
-		c, t, err := s.reconcile(ctx, id, force)
-		if !errors.Is(err, local.ErrConversationChanged) {
-			return c, t, err
-		}
-		if err = ctx.Err(); err != nil {
-			return c, t, err
-		}
-	}
+	return s.reconcile(ctx, id, force)
 }
 
 func (s *Conversations) reconcile(ctx context.Context, id string, force bool) (session.Conversation, store.Transcript, error) {
