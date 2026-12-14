@@ -6,7 +6,18 @@
   import Composer from './Composer.svelte'
   import AnnotationPanel from './AnnotationPanel.svelte'
   import { composeQuotedMessage, type DraftQuote } from './draft-quote'
+  import { draftKey, type HandoffStatus, type HandoffView } from './composer-draft'
   import TranscriptView from './Transcript.svelte'
+
+  interface ComposerDraft {
+    text: string
+    quotes: DraftQuote[]
+    queue: boolean
+    // Bumped on every text edit so a late send response can tell "unchanged"
+    // from "edited away and typed back to the same string".
+    textRev: number
+  }
+  const BLANK_DRAFT: ComposerDraft = { text: '', quotes: [], queue: true, textRev: 0 }
 
   let { session: anchor, route, token, onview, onmembers, onreceiver }: {
     session: Session; route: Ref & { overview: boolean }; token: string
@@ -16,8 +27,10 @@
   } = $props()
 
   let reviewPanel: ReturnType<typeof ReviewTasks>
-  let reviewTarget = $state('')
-  let reviewReady = $state(false)
+  let handoffActive = $state(false)
+  let handoffMachine = $state('')
+  let handoffEngine = $state('')
+  let handoffStatus = $state<HandoffStatus>('idle')
   let tasks = $state<ReviewTask[]>([])
   let taskRecipient = $state<Ref | null>(null)
   let taskView = $derived(route.overview)
@@ -29,6 +42,15 @@
     t.child?.native_id ? [{ machine: t.machine, engine: t.engine, native_id: t.child.native_id }] : [])] : [anchor])
   let targetKey = $derived(refOf(target))
   let memberKeys = $derived(members.map(refOf).join('\n'))
+  let normalKey = $derived(draftKey(targetKey))
+  let handoffTarget = $derived(handoffActive ? { machine: handoffMachine, engine: handoffEngine } : null)
+  let draftScope = $derived(draftKey(targetKey, handoffTarget))
+  let drafts = $state<Record<string, ComposerDraft>>({})
+  let currentDraft = $derived(drafts[draftScope] ?? BLANK_DRAFT)
+  let normalDraft = $derived(drafts[normalKey] ?? BLANK_DRAFT)
+  let quotes = $derived(normalDraft.quotes)
+  let handoffLabel = $derived(handoffActive && handoffMachine ? `${handoffEngine} · ${handoffMachine}` : '')
+  let canCopyPlain = $derived(handoffActive && !currentDraft.text.trim() && !!normalDraft.text.trim())
   let view = $state<'chat' | 'tools'>('chat')
   let transcript = $state<Transcript | null>(null)
   let loading = $state(false)
@@ -39,8 +61,6 @@
   let steering = $state('')
   let queued = $state<QueuedMessage[]>([])
   let queueError = $state('')
-  let quotes = $state<DraftQuote[]>([])
-  let queue = $state(true)
   let annotation = $state<{ anchor: string; draft?: DraftQuote } | null>(null)
   let atBottom = $state(true)
   let scrollEl = $state<HTMLDivElement | null>(null)
@@ -55,8 +75,27 @@
     incomplete_reason: session?.incomplete_reason,
   })
 
+  function draftFor(key: string): ComposerDraft {
+    return drafts[key] ?? BLANK_DRAFT
+  }
+
+  function writeDraft(key: string, patch: Partial<ComposerDraft>) {
+    drafts = { ...drafts, [key]: { ...draftFor(key), ...patch } }
+  }
+
+  function editText(key: string, text: string) {
+    writeDraft(key, { text, textRev: draftFor(key).textRev + 1 })
+  }
+
+  function applyHandoff(view: HandoffView) {
+    handoffActive = view.active
+    handoffMachine = view.target?.machine ?? ''
+    handoffEngine = view.target?.engine ?? ''
+    handoffStatus = view.status
+  }
+
   function selectTarget(ref: Ref, showTask: boolean) {
-    if (sending || steering || reviewTarget) return
+    if (sending || steering || handoffActive) return
     if (showTask) taskRecipient = ref
     onview(ref, showTask)
   }
@@ -146,15 +185,16 @@
     }
   }
 
-  async function send(text: string, queue: boolean) {
-    if (sending || steering || (!session && !reviewTarget)) return false
+  async function deliver(text: string, queue: boolean, isHandoff: boolean) {
+    if (sending || steering) return false
+    if (!isHandoff && !session) return false
     const receiver = session
     queueSequence++
     sending = true
     sendError = ''
     notice = ''
     try {
-      if (reviewTarget) return await reviewPanel.sendReview(text)
+      if (isHandoff) return reviewPanel ? await reviewPanel.sendReview(text) : false
       if (!receiver) return false
       const { result } = await api.send(token, receiver, text, queue)
       if (result?.mode === 'queued') {
@@ -172,6 +212,36 @@
       sending = false
       void syncQueue()
     }
+  }
+
+  // Capture the draft version before awaiting so a late response only clears
+  // the draft it was sent from, never the one the user switched to meanwhile.
+  async function submitDraft(request: { text: string; quotes: DraftQuote[]; queue: boolean }) {
+    const inHandoff = handoffActive
+    if (inHandoff && handoffStatus !== 'ready') return false
+    const key = draftScope
+    const snapshot = draftFor(key)
+    const text = inHandoff ? request.text : composeQuotedMessage(request.quotes, request.text)
+    const queue = !inHandoff && !!session?.managed_id && request.queue
+    if (!(await deliver(text, queue, inHandoff))) return false
+    clearSubmitted(key, snapshot, request.quotes)
+    return true
+  }
+
+  function clearSubmitted(key: string, snapshot: ComposerDraft, sent: DraftQuote[]) {
+    const current = draftFor(key)
+    const next: ComposerDraft = { ...current }
+    // Only clear text that was not edited while the request was in flight.
+    if (current.textRev === snapshot.textRev) next.text = ''
+    if (sent.length) next.quotes = current.quotes.filter((quote) => !sent.includes(quote))
+    writeDraft(key, next)
+  }
+
+  function removeQuote(key: string, quote: DraftQuote) {
+    const remaining = draftFor(key).quotes.filter((item) => item.source !== quote.source)
+    writeDraft(key, { quotes: remaining })
+    const open = annotation
+    if (key === normalKey && open && !open.draft && !remaining.some((item) => !open.anchor || item.anchor === open.anchor)) annotation = null
   }
 
   async function steer(item: QueuedMessage) {
@@ -201,7 +271,7 @@
     const source = JSON.stringify([anchor, text])
     const existing = quotes.find((quote) => quote.source === source)
     const draft = existing ?? { source, anchor, text, comment: '' }
-    if (add && !existing) quotes = [...quotes, draft]
+    if (add && !existing) writeDraft(normalKey, { quotes: [...quotes, draft] })
     atBottom = false
     annotation = { anchor, draft }
   }
@@ -212,21 +282,29 @@
   }
 
   function saveAnnotation(quote: DraftQuote) {
-    quotes = quotes.some((item) => item.source === quote.source)
-      ? quotes.map((item) => item.source === quote.source ? quote : item)
-      : [...quotes, quote]
+    writeDraft(normalKey, {
+      quotes: quotes.some((item) => item.source === quote.source)
+        ? quotes.map((item) => item.source === quote.source ? quote : item)
+        : [...quotes, quote],
+    })
     annotation = null
   }
 
   function removeAnnotation(quote: DraftQuote) {
-    quotes = quotes.filter((item) => item.source !== quote.source)
-    const open = annotation
-    if (open && !open.draft && !quotes.some((item) => !open.anchor || item.anchor === open.anchor)) annotation = null
+    removeQuote(normalKey, quote)
   }
 
   async function sendAnnotation(quote: DraftQuote) {
-    if (reviewTarget) return
-    if (await send(composeQuotedMessage([quote], ''), !!session?.managed_id && queue)) removeAnnotation(quote)
+    if (handoffActive) return
+    const key = normalKey
+    if (await deliver(composeQuotedMessage([quote], ''), !!session?.managed_id && draftFor(key).queue, false)) removeQuote(key, quote)
+  }
+
+  function copyPlainToHandoff() {
+    if (!handoffActive) return
+    const plain = draftFor(normalKey).text
+    if (!plain.trim()) return
+    editText(draftScope, plain)
   }
 
   function scrollToBottom() {
@@ -279,7 +357,7 @@
   {#if annotation?.anchor === spot}
     <AnnotationPanel
       items={spot ? quotes.filter((quote) => quote.anchor === spot) : quotes}
-      draft={annotation.draft} sending={sending || !!steering} disabled={!!reviewTarget || !session}
+      draft={annotation.draft} sending={sending || !!steering} disabled={handoffActive || !session}
       error={sendError}
       onclose={() => { annotation = null }}
       onedit={(draft) => { annotation = { anchor: spot, draft } }}
@@ -289,7 +367,7 @@
 {/snippet}
 
 <div class="detail">
-  <ReviewTasks {token} session={anchor} source={session} bind:this={reviewPanel} ontarget={(name, ready) => { reviewTarget = name; reviewReady = ready }}
+  <ReviewTasks {token} session={anchor} source={session} bind:this={reviewPanel} ontarget={applyHandoff}
     onitems={(items) => tasks = items} onselect={selectTarget} />
   <div class="detail-bar">
     {#if taskView}<span>任务总览</span>{:else}<span>{target.engine} · {target.machine}</span>{/if}
@@ -354,7 +432,7 @@
     </ul>
   {/if}
 
-  {#if taskView && !reviewTarget}
+  {#if taskView && !handoffActive}
     <label class="task-recipient">发给
       <select value={refOf(target)} disabled={sending || !!steering} onchange={(event) => {
         const ref = members.find(r => refOf(r) === event.currentTarget.value)
@@ -366,10 +444,23 @@
       </select>
     </label>
   {/if}
-  <Composer sending={sending || !!steering} disabled={reviewTarget ? !reviewReady : !session} error={sendError || queueError} {notice}
-    canQueue={!!session?.managed_id && !reviewTarget} {reviewTarget} bind:quotes bind:queue
+  <Composer
+    text={currentDraft.text}
+    quotes={quotes}
+    queue={normalDraft.queue}
+    sending={sending || !!steering}
+    disabled={handoffActive ? handoffStatus !== 'ready' : !session}
+    error={sendError || queueError} {notice}
+    canQueue={!!session?.managed_id && !handoffActive}
+    handoff={handoffActive} handoffStatus={handoffStatus} reviewTarget={handoffLabel}
+    canCopyPlain={canCopyPlain}
     annotationOpen={annotation?.anchor === ''} {annotationPanel}
-    onannotations={() => toggleAnnotations('')} onsend={send} />
+    onannotations={() => toggleAnnotations('')}
+    ontext={(value) => editText(draftScope, value)}
+    onqueue={(value) => writeDraft(normalKey, { queue: value })}
+    onsend={submitDraft}
+    onexit={() => reviewPanel?.cancel()}
+    oncopyplain={copyPlainToHandoff} />
 </div>
 
 <style>
