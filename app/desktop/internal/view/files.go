@@ -253,6 +253,7 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
 			return markdown.FileImages("")(path)
 		},
 	}
+	applyMathOptions(options)
 }
 func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest string) {
 	if strings.HasPrefix(dest, "#") {

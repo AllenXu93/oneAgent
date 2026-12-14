@@ -14,6 +14,9 @@ type pickOption struct {
 	note    string
 	tip     string
 	checked bool
+	// engine is the real engine ID whose icon heads the row, when the row
+	// chooses an agent. It is never a composite value such as a session key.
+	engine string
 }
 
 // pickSection groups rows under a small title. A select without a title still
@@ -42,8 +45,15 @@ type pickSpec struct {
 	min, max    float32
 	triggerMax  float32
 	compact     bool
-	sections    []pickSection
-	actions     []pickAction
+	// large is the input area's explicit size: the trigger is tall enough to
+	// be a real button, and the panel's rows match it. Every other select
+	// keeps the compact form.
+	large bool
+	// engine is the real engine ID whose icon heads the trigger, when the
+	// trigger chooses an agent.
+	engine   string
+	sections []pickSection
+	actions  []pickAction
 }
 
 // pickChip is the window's one select trigger: a bordered value and a chevron
@@ -51,12 +61,23 @@ type pickSpec struct {
 // minimum. A model list can be searched.
 func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick func(string)) {
 	t := c.Theme()
-	inset := float32(8)
-	if spec.compact {
-		inset = 5
+	labelSize, arrowSize := float32(10.5), float32(7)
+	var chip ui.Element
+	if spec.large {
+		// The input area's controls are buttons first: a 32px hit area, a
+		// 13px value, 12px of horizontal padding and an 11px arrow, so they
+		// are easy to read and to hit.
+		chip = ui.Row(c).Gap(6).AlignItems(ui.Center).Height(32).Padding(0, 12).
+			Radius(8).Border(1, t.Border).Background(t.Surface).Tooltip(tip)
+		labelSize, arrowSize = 13, 11
+	} else {
+		inset := float32(8)
+		if spec.compact {
+			inset = 5
+		}
+		chip = ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, inset).Radius(7).
+			Border(1, t.Border).Background(t.Surface).Tooltip(tip)
 	}
-	chip := ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, inset).Radius(7).
-		Border(1, t.Border).Background(t.Surface).Tooltip(tip)
 	labelMax := float32(180)
 	if spec.triggerMax > 0 {
 		labelMax = spec.triggerMax
@@ -66,11 +87,18 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 		chip.Background(t.SurfaceHover)
 	}
 	chip.Children(func() {
-		text := ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine().MaxWidth(labelMax)
+		if spec.large && spec.engine != "" {
+			engineAvatar(c, spec.engine, 17)
+		}
+		text := ui.Text(c, label).FontSize(labelSize).TextColor(t.TextMuted).SingleLine().MaxWidth(labelMax)
+		if spec.large {
+			// A narrow pane shortens the value; the full one stays a hover away.
+			text.Tooltip(label)
+		}
 		if spec.triggerMax > 0 {
 			text.Shrink(1).MinWidth(0)
 		}
-		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(c, chevronDownMark).Size(arrowSize, arrowSize).TextColor(t.TextMuted).Shrink(0)
 	})
 	a.pickOpenOn(c, chip, id, spec, pick)
 }
@@ -121,11 +149,16 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 			}
 			for _, act := range spec.actions {
 				el := ui.Row(c).FillWidth().Padding(5, 8).Radius(6)
+				actSize := float32(11.5)
+				if spec.large {
+					el.Padding(8, 10).Radius(7)
+					actSize = 13
+				}
 				if el.Hovered() {
 					el.Background(tint(t.Text, 0.055))
 				}
 				el.Children(func() {
-					ui.Text(c, act.label).FontSize(11.5).TextColor(t.TextMuted)
+					ui.Text(c, act.label).FontSize(actSize).TextColor(t.TextMuted)
 				})
 				if el.Clicked() {
 					act.run()
@@ -134,6 +167,17 @@ func (a *App) pickPanel(c *ui.Context, anchor ui.Element, open *bool, spec pickS
 			}
 		})
 	})
+}
+
+// pickListHeight is how tall a panel's rows may grow. A panel opens against
+// the composer at the window's bottom, so the rows have to leave room for the
+// panel's own padding, a possible search field and the actions below them.
+// 280 points shows a long model or session list without towering over the
+// window; shorter windows shrink it so the last rows stay scrollable into
+// view instead of hanging off the screen.
+func pickListHeight(c *ui.Context) float32 {
+	_, height := c.Size()
+	return max(120, min(280, height-160))
 }
 
 // pickChoiceList renders the searchable options inside the caller's panel.
@@ -196,14 +240,18 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 		ui.Row(c).Height(3)
 	}
 
-	row := 0
-	// A long catalog scrolls under the search field; without a bound,
-	// a model list taller than the window would push the field — and
-	// its rows — out of the panel's visible part.
-	list := ui.Scroll(c).FillWidth()
-	if spec.search || spec.multi {
-		list.MaxHeight(280)
+	labelSize, noteSize, checkSize, titleSize := float32(11.5), float32(9.5), float32(9), float32(9.5)
+	if spec.large {
+		labelSize, noteSize, checkSize, titleSize = 13, 11, 11, 11.5
 	}
+	row := 0
+	// A long catalog scrolls under the search field, and a CLI menu that
+	// lists linked sessions is just as long without a search field. Bound
+	// every list by the room the window leaves for the panel: a menu taller
+	// than that would put its own rows, or the actions under them, out of
+	// reach. Short menus stay their natural height; the cap only bites when
+	// the content is taller.
+	list := ui.Scroll(c).FillWidth().MaxHeight(pickListHeight(c))
 	list.Children(func() {
 		ui.Column(c).FillWidth().Gap(1).Children(func() {
 			for si, sec := range sections {
@@ -211,7 +259,7 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 					ui.Row(c).FillWidth().Height(1).Background(t.Border).Margin(4, 3)
 				}
 				if sec.title != "" {
-					ui.Text(c, sec.title).FontSize(9.5).FontWeight(600).
+					ui.Text(c, sec.title).FontSize(titleSize).FontWeight(600).
 						TextColor(t.TextMuted).Padding(5, 8, 2, 8)
 				}
 				for _, opt := range sec.options {
@@ -221,6 +269,9 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 					}
 					el := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
 						Padding(5, 8).Radius(6)
+					if spec.large {
+						el.Gap(8).Height(34).Padding(0, 10).Radius(7)
+					}
 					if spec.multi {
 						el.Role(ui.RoleCheckBox).Label(opt.label).Checked(opt.checked)
 					}
@@ -231,16 +282,19 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 						el.Background(tint(t.Text, 0.055))
 					}
 					el.Children(func() {
-						ui.Text(c, opt.label).FontSize(11.5).TextColor(t.Text).
+						if spec.large && opt.engine != "" {
+							engineAvatar(c, opt.engine, 17)
+						}
+						ui.Text(c, opt.label).FontSize(labelSize).TextColor(t.Text).
 							SingleLine().Grow(1).Tooltip(opt.tip)
 						if opt.note != "" {
-							ui.Text(c, opt.note).FontSize(9.5).TextColor(t.TextMuted).
+							ui.Text(c, opt.note).FontSize(noteSize).TextColor(t.TextMuted).
 								SingleLine()
 						}
 						if opt.checked {
-							ui.Icon(c, checkMark).Size(9, 9).TextColor(t.Text)
+							ui.Icon(c, checkMark).Size(checkSize, checkSize).TextColor(t.Text)
 						} else {
-							ui.Row(c).Width(9)
+							ui.Row(c).Width(checkSize)
 						}
 					})
 					if el.Clicked() {
@@ -357,18 +411,25 @@ func pickWidth(c *ui.Context, spec pickSpec, sections []pickSection) float32 {
 		tw, _ := c.MeasureText(0, ui.Span{Text: text, Size: size})
 		return tw
 	}
+	labelSize, noteSize, titleSize, rowPad := float32(11.5), float32(9.5), float32(9.5), float32(52)
+	if spec.large {
+		labelSize, noteSize, titleSize, rowPad = 13, 11, 11.5, 64
+	}
 	for _, sec := range sections {
-		w = max(w, measure(sec.title, 9.5)+16)
+		w = max(w, measure(sec.title, titleSize)+16)
 		for _, opt := range sec.options {
-			line := measure(opt.label, 11.5) + 52
+			line := measure(opt.label, labelSize) + rowPad
+			if spec.large && opt.engine != "" {
+				line += 23
+			}
 			if opt.note != "" {
-				line += measure(opt.note, 9.5) + 6
+				line += measure(opt.note, noteSize) + 6
 			}
 			w = max(w, line)
 		}
 	}
 	for _, act := range spec.actions {
-		w = max(w, measure(act.label, 11.5)+52)
+		w = max(w, measure(act.label, labelSize)+rowPad)
 	}
 	if spec.search {
 		w = max(w, 220)

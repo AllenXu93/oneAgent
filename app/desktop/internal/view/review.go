@@ -157,9 +157,15 @@ func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 				note = "续聊已有会话"
 			}
 		}
-		options = append(options, pickOption{label: engineLabel(id), value: id, note: note, checked: current == id})
+		options = append(options, pickOption{
+			label: engineLabel(id), value: id, note: note, engine: id, checked: current == id,
+		})
 	}
-	spec := pickSpec{min: 175, max: 420, sections: []pickSection{{title: "选择 CLI", options: options}}}
+	spec := pickSpec{
+		large: true, engine: current,
+		min: 175, max: 420, triggerMax: 160,
+		sections: []pickSection{{title: "选择 CLI", options: options}},
+	}
 	if group != nil {
 		var sessions []pickOption
 		for _, candidate := range group.sessions {
@@ -167,7 +173,7 @@ func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 				sessions = append(sessions, pickOption{
 					label: "续聊 " + reviewRecipientLabel(candidate), value: "session:" + candidate.Key,
 					note: a.reviewRecipientLocation(candidate, group), tip: candidate.CWD,
-					checked: !creating && candidate.Key == s.Key,
+					engine: candidate.Engine, checked: !creating && candidate.Key == s.Key,
 				})
 			}
 		}
@@ -178,6 +184,9 @@ func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 	if !creating {
 		spec.actions = []pickAction{{label: "＋ 新建 " + engineLabel(current) + " 关联会话", run: func() { a.scanReview(s, s.Engine) }}}
 	}
+	// The chip carries the engine's icon and the agent's name under the same
+	// "CLI · " label the compact form uses, so the two read alike; with a
+	// group the value names the recipient instead.
 	label := "CLI · " + engineLabel(current)
 	if group != nil && !creating {
 		label = "发给 " + reviewRecipientLabel(s)
@@ -332,9 +341,9 @@ func (a *App) reviewSettings(c *ui.Context) {
 	for _, info := range catalog.engines {
 		if info.ID == st.engine {
 			if len(info.Models) > 0 {
-				a.startModelChip(c, "review-model", info, &st.model)
+				a.startModelChip(c, "review-model", info, &st.model, true)
 			}
-			a.startEffortChip(c, "review-effort", info.Efforts, &st.effort)
+			a.startEffortChip(c, "review-effort", info.Efforts, &st.effort, true)
 			return
 		}
 	}
@@ -1024,9 +1033,9 @@ func (a *App) linkedNewSessionOptions(c *ui.Context, form *linkedCreateForm) {
 			for _, info := range catalog.engines {
 				if info.ID == form.engine {
 					if len(info.Models) > 0 {
-						a.startModelChip(c, "linked-model", info, &form.model)
+						a.startModelChip(c, "linked-model", info, &form.model, false)
 					}
-					a.startEffortChip(c, "linked-effort", info.Efforts, &form.effort)
+					a.startEffortChip(c, "linked-effort", info.Efforts, &form.effort, false)
 					break
 				}
 			}
@@ -1138,6 +1147,8 @@ func (a *App) reviewOverview(c *ui.Context) {
 	}
 	a.conversationList(c, "", len(rows), func(i int) any {
 		return rows[i].key
+	}, func(i int) bool {
+		return rows[i].pending != nil
 	}, func(i int) {
 		r := rows[i]
 		if r.pending != nil {

@@ -1,6 +1,7 @@
 package view
 
 import (
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,6 +15,114 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
 )
+
+// newChatHitBox returns the outer clickable box of a new-chat toolbar
+// control: the 30×30 button bounds for role=button, or the bordered chip
+// box (30pt interior + 2pt border for 13pt selectors, ~20pt for compact
+// destination/worktree chips) for text-labelled triggers.
+func newChatHitBox(view *ui.Tester, label string) (ui.Rect, bool) {
+	item, ok := view.Access(label)
+	if !ok || item.Bounds.W <= 0 || item.Bounds.H <= 0 {
+		return ui.Rect{}, false
+	}
+	if item.Role == ui.RoleButton || item.Bounds.H >= 24 {
+		// Primary buttons already report their outer 30×30 hit bounds.
+		return item.Bounds, true
+	}
+	r := item.Bounds
+	img := view.Image()
+	b := img.Bounds()
+	clamp := func(v, lo, hi int) int { return min(max(v, lo), hi) }
+	dist := func(a, c color.RGBA) int {
+		d := func(x, y uint8) int { return int(math.Abs(float64(x) - float64(y))) }
+		return max(d(a.R, c.R), d(a.G, c.G), d(a.B, c.B))
+	}
+	x := clamp(int(r.X)+1, 0, b.Dx()-1)
+	yAbove := clamp(int(r.Y)-1, 0, b.Dy()-1)
+	yBelow := clamp(int(r.Y+r.H)+1, 0, b.Dy()-1)
+	bgA, bgB := img.RGBAAt(x, yAbove), img.RGBAAt(x, yBelow)
+	top, bot := yAbove, yBelow
+	for top > 0 && dist(img.RGBAAt(x, top-1), bgA) < 18 {
+		top--
+	}
+	for bot < b.Dy()-1 && dist(img.RGBAAt(x, bot+1), bgB) < 18 {
+		bot++
+	}
+	midY := clamp(int(r.Y+r.H/2), 0, b.Dy()-1)
+	bgL := img.RGBAAt(clamp(int(r.X)-1, 0, b.Dx()-1), midY)
+	bgR := img.RGBAAt(clamp(int(r.X+r.W)+1, 0, b.Dx()-1), midY)
+	left, right := clamp(int(r.X)-1, 0, b.Dx()-1), clamp(int(r.X+r.W)+1, 0, b.Dx()-1)
+	for left > 0 && dist(img.RGBAAt(left-1, midY), bgL) < 18 {
+		left--
+	}
+	for right < b.Dx()-1 && dist(img.RGBAAt(right+1, midY), bgR) < 18 {
+		right++
+	}
+	return ui.Rect{X: float32(left), Y: float32(top - 1), W: float32(right - left + 1), H: float32(bot - top + 3)}, true
+}
+
+// assertNewChatToolbarLayout checks that every toolbar control stays inside
+// the window with non-overlapping outer hit boxes, that the 13pt Agent and
+// Model names remain legible, and that the Agent menu opens on click. At
+// 1512pt the whole bar must fit on one line; in narrower windows the
+// Agent/Model group and the action row may wrap when space runs out.
+func assertNewChatToolbarLayout(t *testing.T, view *ui.Tester, width int, singleLine bool, agent, model string, rest ...string) {
+	t.Helper()
+	view.Frame()
+	labels := append([]string{agent, model, "创建并发送"}, rest...)
+	hits := make(map[string]ui.Rect, len(labels))
+	ink := make(map[string]ui.Rect, len(labels))
+	centers := make(map[string]float32, len(labels))
+	for _, label := range labels {
+		item, ok := view.Access(label)
+		if !ok {
+			t.Fatalf("%d: toolbar control %q missing", width, label)
+		}
+		box, _ := newChatHitBox(view, label)
+		if box.X < 0 || box.Y < 0 || box.X+box.W > float32(width) || box.Y+box.H > 800 {
+			t.Fatalf("%d: toolbar control %q hit box outside window: %+v", width, label, box)
+		}
+		hits[label], ink[label] = box, item.Bounds
+		centers[label] = box.Y + box.H/2
+	}
+	for _, label := range []string{agent, model} {
+		if r := ink[label]; r.W < 60 || r.H < 14.2 {
+			t.Fatalf("%d: selector %q clipped or too small to read: %+v", width, label, r)
+		}
+	}
+	for i, a := range labels {
+		for _, b := range labels[i+1:] {
+			ra, rb := hits[a], hits[b]
+			if ra.X < rb.X+rb.W-1 && rb.X < ra.X+ra.W-1 && ra.Y < rb.Y+rb.H-1 && rb.Y < ra.Y+ra.H-1 {
+				t.Fatalf("%d: toolbar hit boxes %q and %q overlap: %+v vs %+v", width, a, b, ra, rb)
+			}
+		}
+	}
+	oneLine := true
+	for _, label := range labels[1:] {
+		if math.Abs(float64(centers[label]-centers[agent])) > 0.5 {
+			oneLine = false
+			break
+		}
+	}
+	if singleLine && !oneLine {
+		t.Fatalf("wide toolbar takes two lines at %dpt: agent=%.1f send=%.1f", width, centers[agent], centers["创建并发送"])
+	}
+	if !singleLine && !oneLine {
+		if math.Abs(float64(centers[agent]-centers[model])) > 0.5 {
+			t.Fatalf("%d: stacked toolbar split Agent and Model apart: %.1f vs %.1f", width, centers[agent], centers[model])
+		}
+		if centers["创建并发送"] <= centers[agent]+4 {
+			t.Fatalf("%d: narrow toolbar did not wrap actions below the selectors: agent=%.1f send=%.1f", width, centers[agent], centers["创建并发送"])
+		}
+	}
+	if err := view.Click(agent); err != nil {
+		t.Fatalf("%d: agent selector %q not clickable: %v", width, agent, err)
+	}
+	view.Frame()
+	view.Key(0, ui.KeyEscape)
+	view.Frame()
+}
 
 func TestNewChatToolbarFitsOneLineWhenThereIsSpace(t *testing.T) {
 	worktree := t.TempDir()
@@ -30,35 +139,11 @@ func TestNewChatToolbarFitsOneLineWhenThereIsSpace(t *testing.T) {
 	app.openNewChat(worktree)
 	app.newChat.Model = "gemini-4-neon-medium"
 
-	for _, width := range []int{1180, 760} {
+	for _, width := range []int{1512, 1180, 1040, 760} {
 		view := ui.NewTester(app.View, width, 800)
-		view.Frame()
-		center := func(label string) float32 {
-			t.Helper()
-			item, ok := view.Access(label)
-			if !ok || item.Bounds.W <= 0 || item.Bounds.X+item.Bounds.W > float32(width) {
-				t.Fatalf("%d: toolbar control %q outside window: %+v", width, label, item.Bounds)
-			}
-			return item.Bounds.Y + item.Bounds.H/2
-		}
-		top := center("环境 · 本机")
-		for _, label := range []string{"k8s-manager", "Antigravity CLI", "gemini-4-neon-medium"} {
-			if math.Abs(float64(center(label)-top)) > 0.5 {
-				t.Fatalf("%d: selector %q split from the environment", width, label)
-			}
-		}
-		action := center("创建并发送")
-		for _, label := range []string{"推理 · 默认", "共用目录"} {
-			if math.Abs(float64(center(label)-action)) > 0.5 {
-				t.Fatalf("%d: action %q split from the send button", width, label)
-			}
-		}
-		if width == 1180 && math.Abs(float64(action-top)) > 0.5 {
-			t.Fatalf("wide toolbar takes two lines: selectors %.1f, actions %.1f", top, action)
-		}
-		if width == 760 && action <= top {
-			t.Fatalf("narrow toolbar did not wrap after the selectors: selectors %.1f, actions %.1f", top, action)
-		}
+		assertNewChatToolbarLayout(t, view, width, width == 1512,
+			"Antigravity CLI", "gemini-4-neon-medium",
+			"环境 · 本机", "k8s-manager", "推理 · 默认", "共用目录")
 	}
 }
 
@@ -89,28 +174,11 @@ func TestGlobalNewChatSelectsRemoteWorkspaceAndRetainsDraftOffline(t *testing.T)
 	if nc.Dir != "/srv/workspace" {
 		t.Fatalf("selected directory = %q", nc.Dir)
 	}
-	want := []string{"环境 · demo-cloud", "腾讯云工作区", "Claude Code (demo-cloud)", "默认（claude-opus-5.5）"}
-	for _, width := range []int{1040, 760} {
+	for _, width := range []int{1512, 1040, 760} {
 		tester := ui.NewTester(app.View, width, 800)
-		tester.Frame()
-		first, ok := tester.Access(want[0])
-		if !ok {
-			t.Fatalf("environment missing at %v: %v", width, tester.Texts())
-		}
-		for _, label := range want[1:] {
-			item, ok := tester.Access(label)
-			center := item.Bounds.Y + item.Bounds.H/2
-			baseline := first.Bounds.Y + first.Bounds.H/2
-			if !ok || math.Abs(float64(center-baseline)) > 0.5 || item.Bounds.X+item.Bounds.W > float32(width) {
-				t.Fatalf("control %q at %v: %+v (environment %+v)", label, width, item.Bounds, first.Bounds)
-			}
-		}
-	}
-	view.Frame()
-	env, envOK := view.Access("环境 · demo-cloud")
-	send, sendOK := view.Access("创建并发送")
-	if !envOK || !sendOK || math.Abs(float64(env.Bounds.Y+env.Bounds.H/2-send.Bounds.Y-send.Bounds.H/2)) > 0.5 {
-		t.Fatalf("remote controls should fit on one line at 1040 points: environment %+v, send %+v", env.Bounds, send.Bounds)
+		assertNewChatToolbarLayout(t, tester, width, width == 1512,
+			"Claude Code (demo-cloud)", "默认（claude-opus-5.5）",
+			"环境 · demo-cloud", "腾讯云工作区", "推理 · 默认")
 	}
 	app.machines[1].Online = false
 	if app.createSession() || !strings.Contains(nc.Err, "离线") || nc.Draft != "仅在云端运行" {

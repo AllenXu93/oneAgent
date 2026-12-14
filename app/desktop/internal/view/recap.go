@@ -1173,7 +1173,12 @@ func (a *App) recapFullBody(c *ui.Context, e *recapEntry) {
 	}
 	// The reply is written in Markdown; render it as the conversation does
 	// rather than showing its source.
-	markdown.View(c, output, &a.md)
+	col := ui.Column(c).FillWidth()
+	width := col.LayoutBounds().W
+	col.Children(func() {
+		cfg := mathInlineConfigFor(&a.md, markdownOptionSize(&a.md, c), width)
+		markdown.View(c, mathSanitizeCachedWidth(output, cfg).text, &a.md)
+	})
 }
 
 // recapReplyPreview is the folded reply as a reader would say it: the

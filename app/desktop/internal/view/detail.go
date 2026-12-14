@@ -423,6 +423,8 @@ func (a *App) conversation(c *ui.Context) {
 			return queued[i-len(turns)].rowKey()
 		}
 		return turnKey(turns[i], i)
+	}, func(i int) bool {
+		return i >= len(turns)
 	}, func(i int) {
 		if i >= len(turns) {
 			a.queuedRow(c, queued[i-len(turns)])
@@ -488,7 +490,69 @@ func (a *App) conversationSidePadding() float32 {
 	return 44
 }
 
-func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, row func(int)) {
+// conversationListGap is the base spacing between rows; the row wrapper adds
+// top padding to reach the larger gap normal turns keep. Queued rows sit
+// closer together and closer to the turn they follow than turns do to one
+// another, while a normal row keeps its full separation from whatever follows.
+const (
+	conversationListGap     = 5
+	conversationTurnGap     = 26
+	conversationTurnToQueue = 9
+)
+
+// backToBottomMark is the floating button that returns the list to its end.
+var backToBottomMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5.5 12.5 12 19l6.5-6.5"/>
+</svg>`))
+
+// The back-to-bottom button lives in the list's right gutter, clear of the
+// scrollbar track and centered in the 44pt reading margin. Narrower side
+// padding (file pane, result review, paper) widens that gutter so the button
+// never covers row content or its action buttons.
+const (
+	conversationBackButtonSize   = 24
+	conversationBackButtonRight  = 16
+	conversationBackButtonBottom = 10
+	conversationControlGutter    = conversationBackButtonRight + conversationBackButtonSize + 4
+)
+
+// rowTopInset is the extra top padding that turns the list's base gap into the
+// spacing the row at i wants from the row above it.
+func rowTopInset(i int, isQueued func(int) bool) float32 {
+	if i == 0 {
+		return 0
+	}
+	prevQueued := isQueued != nil && isQueued(i-1)
+	curQueued := isQueued != nil && isQueued(i)
+	gap := float32(conversationTurnGap)
+	if curQueued {
+		if prevQueued {
+			gap = conversationListGap
+		} else {
+			gap = conversationTurnToQueue
+		}
+	}
+	return gap - conversationListGap
+}
+
+// conversationFreeGutter is the space between the row column's right edge and
+// the pane's right edge: the side padding, or the centering margin of the
+// 900pt column when the pane is wider than it.
+func (a *App) conversationFreeGutter(c *ui.Context, side float32) float32 {
+	if side >= conversationControlGutter {
+		return side
+	}
+	pane := a.mainPaneWidth(c)
+	if a.resultReviewOpen() {
+		pane = min(pane*0.40, conversationWidth)
+	}
+	if content := pane - 2*side; content > conversationWidth {
+		return (pane - conversationWidth) / 2
+	}
+	return side
+}
+
+func (a *App) conversationList(c *ui.Context, feedKey string, count int, key func(int) any, isQueued func(int) bool, row func(int)) {
 	a.chat.Key = key
 	a.chat.FollowAnimation = &ui.Smooth
 	if a.scrollToLast {
@@ -506,11 +570,25 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 			{Color: colors.deskTop, At: 0}, {Color: colors.deskMiddle, At: 0.48}, {Color: colors.deskBottom, At: 1},
 		}})
 	}
+	// With the composer below it, the list leaves only a thin strip at the
+	// bottom (the composer adds its own top pad); focused reading has no
+	// composer and keeps the page's reading margin.
+	bottom := float32(22)
+	if a.detail != nil && !a.isReadingPaper() && !completionOnly(a.detail.Session) {
+		bottom = 4
+	}
+	side := a.conversationSidePadding()
+	right := side
+	if a.conversationFreeGutter(c, side) < conversationControlGutter {
+		right = conversationControlGutter
+	}
 	transcript.Children(func() {
 		a.beginPaperList(c, count, key, feedKey)
 		list := ui.List(c, &a.chat, count, func(i int) {
 			a.paper.row = paperRow(key(i))
-			row(i)
+			ui.Column(c).FillWidth().Padding(rowTopInset(i, isQueued), 0, 0, 0).Children(func() {
+				row(i)
+			})
 			if a.paper.jump != "" && a.paper.jump == a.selected && a.paper.marks.Places[a.selected].Row == a.paper.row {
 				// A folded preview may omit the marked paragraph.
 				if feedKey != "" && a.detail != nil && i < len(a.detail.Turns) {
@@ -524,7 +602,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 				a.paper.jump = ""
 				c.Toast("已到书签所在轮次，原段落未显示")
 			}
-		}).Grow(1).Padding(22, a.conversationSidePadding()).Gap(26)
+		}).Grow(1).Padding(22, right, bottom, side).Gap(conversationListGap)
 		if count == 0 {
 			list.Children(func() {
 				ui.Text(c, "这个会话还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
@@ -555,14 +633,21 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		// Scrolling up leaves the list at the line the user is reading; this
 		// brings it back to the newest one without hunting for the end. The
 		// list itself knows whether it showed its end last frame, so the
-		// button appears exactly when there is somewhere to go back to.
+		// button appears exactly when there is somewhere to go back to. It is
+		// a child of the list (out of the flow) so the wheel over it reaches
+		// the list instead of dropping on a sibling overlay.
 		if !a.chat.AtEnd() && !a.scrollToLast {
-			ui.Row(c).FillWidth().Justify(ui.End).Padding(0, 44, 6, 44).Children(func() {
-				btn := ui.Text(c, "↓ 回到底部").FontSize(10).TextColor(c.Theme().Text).
-					Padding(3, 8).Radius(6).Background(tint(c.Theme().Text, 0.06))
+			list.Children(func() {
+				btn := ui.ButtonBase(c).Role(ui.RoleButton).Label("回到底部").Tooltip("回到底部").
+					Absolute().Bottom(conversationBackButtonBottom).Right(conversationBackButtonRight).
+					Size(conversationBackButtonSize, conversationBackButtonSize).Radius(conversationBackButtonSize/2).
+					Background(c.Theme().Surface).Border(1, c.Theme().Border)
 				if btn.Hovered() {
-					btn.Background(tint(c.Theme().Text, 0.1))
+					btn.Background(c.Theme().SurfaceHover)
 				}
+				btn.Children(func() {
+					ui.Icon(c, backToBottomMark).Size(13, 13).TextColor(c.Theme().Text)
+				})
 				if btn.Clicked() {
 					a.chat.FollowEnd = true
 					a.chat.ScrollToEnd()
@@ -590,7 +675,7 @@ func (a *App) turnNavigator(c *ui.Context, count int) {
 	if count > navTicks {
 		step = (count + navTicks - 1) / navTicks
 	}
-	ui.Column(c).Absolute().Right(8).Top(0).Bottom(0).
+	ui.Column(c).Absolute().Right(8).Top(0).Bottom(conversationControlGutter).
 		Justify(ui.Center).AlignItems(ui.End).Gap(1).Children(func() {
 		for j := 0; j*step < count; j++ {
 			c.Key("nav#" + fmt.Sprint(j))

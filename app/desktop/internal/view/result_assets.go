@@ -477,10 +477,16 @@ func (a *App) resultPreviewView(c *ui.Context) {
 					if p.renderer.Theme == nil {
 						p.renderer = markdown.Options{Theme: a.md.Theme, ShareSelection: true,
 							LoadImage: func(string) (ui.ImageSource, error) { return nil, os.ErrNotExist }}
+						applyMathOptions(&p.renderer)
 					}
 					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&p.scroll).Children(func() {
 						ui.Column(c).FillWidth().Padding(12, 18).Children(func() {
-							markdown.View(c, p.markdown, &p.renderer).FillWidth()
+							col := ui.Column(c).FillWidth()
+							width := col.LayoutBounds().W
+							col.Children(func() {
+								cfg := mathInlineConfigFor(&p.renderer, markdownOptionSize(&p.renderer, c), width)
+								markdown.View(c, mathSanitizeCachedWidth(p.markdown, cfg).text, &p.renderer).FillWidth()
+							})
 						})
 					})
 					return
