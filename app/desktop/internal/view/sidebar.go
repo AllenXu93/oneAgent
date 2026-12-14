@@ -11,7 +11,6 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
-	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -45,28 +44,26 @@ func (a *App) sidebar(c *ui.Context) {
 			ui.Column(c).Padding(8, 10, 6, 10).Gap(1).Children(func() {
 				a.sidebarNewConversation(c)
 				if a.searching || strings.TrimSpace(a.query) != "" {
-					ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(0, 2).Children(func() {
-						field := ui.SearchField(c, &a.query).Placeholder("搜索会话").Grow(1)
-						if a.searching {
-							field.AutoFocus()
-						}
-						close := ui.Text(c, "取消").FontSize(11).TextColor(t.TextMuted).
-							Padding(4, 6).Radius(6)
-						if close.Hovered() {
-							close.Background(t.SurfaceHover).TextColor(t.Text)
-						}
-						if close.Clicked() {
-							a.searching, a.query = false, ""
-						}
-					})
+					a.sidebarSearch(c)
 				} else {
 					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
 				}
 				a.sidebarRow(c, recapMark, "时间轴", func() { a.openRecap() })
 
+				// The two arrangements are always visible, one above the
+				// other, rather than hidden behind a view select. Their
+				// weight is quiet: the chosen one is tinted, not filled.
+				ui.Column(c).FillWidth().Gap(1).Padding(2, 0).Children(func() {
+					a.sidebarModeRow(c, activityMark, "活跃会话", a.mode == modeHome, func() {
+						a.switchSidebarMode(modeHome)
+					}, nil)
+					a.sidebarModeRow(c, workspaceMark, "工作空间", a.mode == int(tree.ByWorkspace), func() {
+						a.switchSidebarMode(int(tree.ByWorkspace))
+					}, func() { a.pickWorkspaceDir() })
+				})
+
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
 					a.machinePicker(c)
-					a.viewPicker(c)
 					a.filterButton(c)
 				})
 			})
@@ -85,12 +82,16 @@ func (a *App) sidebar(c *ui.Context) {
 				ui.Text(c, a.uiErr).FontSize(11.5).TextColor(t.Danger).Padding(2, 12).MaxLines(2).
 					Tooltip(a.uiErr)
 			}
+			if a.sidebarHint != "" {
+				ui.Text(c, a.sidebarHint).FontSize(11).TextColor(t.TextMuted).Padding(2, 12).MaxLines(2).
+					Tooltip(a.sidebarHint)
+			}
 
 			// The rows sit on the sidebar itself, as they do in the client
 			// this window answers to: the list is not a second sheet, and a
 			// selected row is the only thing raised above the chrome.
 			ui.Column(c).Grow(1).FillWidth().Padding(6, 9, 4, 9).Children(func() {
-				ui.Scroll(c).TrackScroll(&a.tree).Grow(1).FillWidth().Padding(8, 6).
+				ui.Scroll(c).TrackScroll(a.sidebarScroll()).Grow(1).FillWidth().Padding(8, 6).
 					Children(func() {
 						if home {
 							a.homeView(c, visible)
@@ -191,12 +192,18 @@ func footerIcon(c *ui.Context, icon *ui.SVG, tip string) ui.Element {
 	return btn
 }
 
+// sidebarRowHeight is the shared height of the sidebar's leading rows and of
+// the search field that stands in for one, so swapping between them moves
+// nothing below.
+const sidebarRowHeight float32 = 28
+
 // sidebarRow is a navigation row: an icon, a label and nothing raised until
 // the pointer is on it. The reference client uses this row for every place in
 // its sidebar, and its calm is what makes a long list readable.
 func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) ui.Element {
 	t := c.Theme()
-	row := ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Padding(6, 8).Radius(8)
+	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Gap(9).AlignItems(ui.Center).
+		Padding(6, 8).Radius(8)
 	if row.Hovered() {
 		row.Background(t.SurfaceHover)
 	}
@@ -208,6 +215,136 @@ func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) 
 		run()
 	}
 	return row
+}
+
+// sidebarSearch is the sidebar's conversation search, shown in place of its
+// navigation row. Every state — collapsed, focused, holding text with its
+// clear button, or with 取消 beside it — keeps the same 28 DIP row height so
+// the list below never shifts. The field itself is 26 DIPs high and takes a
+// compact copy of the active theme for its subtree only: the framework's
+// compact widget spacing keeps the magnifier and clear button proportioned
+// and unclipped without changing the window's theme or the chat input.
+func (a *App) sidebarSearch(c *ui.Context) {
+	t := c.Theme()
+	compact := *t
+	compact.Spacing = 3
+	compact.FontSize = 12.5
+	compact.Radius = 6
+	ui.Row(c).FillWidth().Height(sidebarRowHeight).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Themed(c, &compact).Background(ui.Transparent).Grow(1).Shrink(1).MinWidth(0).Height(26).
+			Children(func() {
+				// The field's border sits at the row's left edge and its 7 DIP
+				// padding puts the magnifier on the same left line as the
+				// sidebar's 15 DIP icons (10 column inset + 1 border + 7).
+				field := ui.SearchField(c, &a.query).Placeholder("搜索会话").
+					FillWidth().Height(26).Padding(2, 7).Radius(6)
+				if a.searching {
+					field.AutoFocus()
+				}
+			})
+		var closeText ui.Element
+		close := ui.Row(c).Height(26).Padding(0, 6).Radius(6).AlignItems(ui.Center).Children(func() {
+			closeText = ui.Text(c, "取消").FontSize(12).TextColor(t.TextMuted).SingleLine()
+		})
+		if close.Hovered() {
+			close.Background(t.SurfaceHover)
+			closeText.TextColor(t.Text)
+		}
+		if close.Clicked() {
+			a.searching, a.query = false, ""
+		}
+	})
+}
+
+// sidebarModeRow is one of the two always-visible arrangements. It stays a
+// quiet row; the chosen one is tinted and its icon and label step forward,
+// rather than taking the accent a primary control would.
+func (a *App) sidebarModeRow(c *ui.Context, icon *ui.SVG, label string, selected bool, run, create func()) {
+	t := c.Theme()
+	row := ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Padding(5, 8).Radius(8)
+	switch {
+	case selected:
+		row.Background(tint(t.Text, 0.05))
+	case row.Hovered():
+		row.Background(tint(t.Text, 0.03))
+	}
+	fg, weight := t.TextMuted, 500
+	if selected {
+		fg, weight = t.Text, 600
+	}
+	created := false
+	row.Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
+		ui.Text(c, label).FontSize(13).FontWeight(weight).TextColor(fg).SingleLine().Grow(1).
+			Shrink(1).MinWidth(0)
+		if create != nil && row.Hovered() {
+			add := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).Justify(ui.Center).
+				AlignItems(ui.Center).Role(ui.RoleButton).Label("新建工作空间").
+				Tooltip("新建工作空间").OnClick(create)
+			if add.Hovered() {
+				add.Background(t.SurfaceHover)
+			}
+			add.Children(func() {
+				ui.Icon(c, plusMark).Size(13, 13).TextColor(t.TextMuted)
+			})
+			created = add.Clicked()
+		}
+	})
+	if row.Clicked() && !created {
+		run()
+	}
+}
+
+// switchSidebarMode changes the list without disturbing the conversation on
+// the right, the draft, the filters, or the other list's scroll position.
+func (a *App) switchSidebarMode(mode int) {
+	changed := a.mode != mode
+	exitedRecap := a.recap != nil
+	a.mode = mode
+	a.recap = nil
+	if changed {
+		a.locateKey, a.locateReveal, a.sidebarHint = "", "", ""
+	}
+	if changed || exitedRecap {
+		a.invalidate()
+	}
+}
+
+// expandSidebar restores the sidebar with the frame's own visibility rules:
+// a narrow window's file pane yields to it and a narrow paper window keeps it
+// open, while a normal-width file pane, the open conversation and its draft
+// stay where they are. The frame's expand button and locating from the top
+// bar share this.
+func (a *App) expandSidebar() {
+	width := a.layoutWidth
+	if width <= 0 && a.win != nil {
+		w, _ := a.win.Size()
+		width = float32(w)
+	}
+	narrowFiles := a.filePane != nil && !a.resultReviewOpen() && width > 0 && width-a.sidebarWidth < 680
+	narrowPaper := a.theme == paperPalette && width > 0 && width < 880
+	a.sidebarCollapsed = false
+	a.paperSidebarOpen = narrowPaper
+	if narrowFiles {
+		a.filePane = nil
+	}
+	if a.isReadingPaper() {
+		a.readingSession = ""
+	}
+}
+
+// sidebarScroll is the scroll state of the arrangement on screen, kept per
+// mode so switching back returns to the same place.
+func (a *App) sidebarScroll() *ui.ScrollState {
+	if a.treeScrolls == nil {
+		a.treeScrolls = map[int]*ui.ScrollState{}
+	}
+	scroll := a.treeScrolls[a.mode]
+	if scroll == nil {
+		scroll = &ui.ScrollState{}
+		a.treeScrolls[a.mode] = scroll
+	}
+	return scroll
 }
 
 // sideTab is one choice of the sidebar's small in-place switch: the label
@@ -262,35 +399,13 @@ func sidebarControl(c *ui.Context, icon *ui.SVG, label, tip string, selected boo
 	}
 	btn.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
+		ui.Text(c, label).FontSize(11.5).TextColor(fg).SingleLine().Shrink(1).MinWidth(0)
 		if count > 0 {
 			ui.Text(c, strconv.Itoa(count)).FontSize(10.5).TextColor(fg)
 		}
 		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(fg)
 	})
 	return btn
-}
-
-func (a *App) viewPicker(c *ui.Context) {
-	workspace := a.mode == int(tree.ByWorkspace)
-	label, icon := "活跃时间", activityMark
-	if workspace {
-		label, icon = "工作空间", workspaceMark
-	}
-	btn := sidebarControl(c, icon, "视图", "视图 · "+label, a.pickOpen == "sidebar-view", 0)
-	a.pickOpenOn(c, btn, "sidebar-view", pickSpec{
-		min: 144, max: 220,
-		sections: []pickSection{{title: "视图", options: []pickOption{
-			{label: "活跃时间", value: "activity", checked: !workspace},
-			{label: "工作空间", value: "workspace", checked: workspace},
-		}}},
-		actions: []pickAction{{label: "新建工作空间", run: a.pickWorkspaceDir}},
-	}, func(value string) {
-		a.mode = modeHome
-		if value == "workspace" {
-			a.mode = int(tree.ByWorkspace)
-		}
-		a.recap = nil
-	})
 }
 
 type sidebarFilterGroup struct {
@@ -548,12 +663,7 @@ func (a *App) setTheme(name string) {
 // Writing that default back would freeze it, so a folder stays closed even
 // after a newer conversation lands in it.
 func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
-	var groups map[store.Ref]*reviewGroup
-	if a.mode == int(tree.ByActivity) || a.mode == int(tree.ByWorkspace) {
-		var membership map[string]store.Ref
-		groups, membership = a.reviewGroups()
-		roots = groupReviewRows(roots, groups, membership)
-	}
+	roots, groups := a.finalTreeRoots(roots)
 	defaults := tree.DefaultOpen(roots)
 	tr := ui.TreeBase(c)
 	tr.Root.Gap(4).Children(func() {
@@ -829,6 +939,15 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		Padding(7, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(8)
 	selected := a.sessionRowSelected(s)
 	a.styleSessionRow(row, t, selected)
+	locate := a.locateKey == s.Key
+	if locate && !selected {
+		row.Background(tint(t.Accent, 0.07)).Border(1, tint(t.Accent, 0.3))
+	}
+	reveal := a.locateReveal == s.Key
+	if reveal {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+		a.locateReveal = ""
+	}
 	row.Children(func() {
 		if n.Branch() {
 			arrow := chevronRightMark
@@ -904,10 +1023,27 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 	if s.Pinned {
 		ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 	}
+	a.sessionStateMark(c, s)
+	when := t.TextMuted
+	if s.Unread {
+		when = t.Text
+		title.FontWeight(600)
+	}
+	at := s.Updated
+	if handoffMember {
+		at = reviewSessionTime(*s)
+	}
+	ui.Text(c, relative(at)).FontSize(10.5).TextColor(when).SingleLine()
+}
+
+// sessionStateMark draws the row's live state beside its title: a spinner
+// while work is in flight, an unread dot, or the words that name a turn that
+// stopped short. Both the one-line tree row and the active list use it.
+func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
+	t := c.Theme()
 	completed := s.Status == "completed" || s.Status == "done"
-	now := time.Now()
 	switch {
-	case running:
+	case runningStatus(s.Status):
 		// Work in flight is yellow and moving; a dot reads as an outcome.
 		ui.Spinner(c).Size(8, 8).TextColor(t.Warning).
 			Tooltip(statusLabel(s.Status, s.IncompleteReason))
@@ -919,7 +1055,7 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 			dot = t.Success
 		}
 		ui.Row(c).Width(6).Height(6).Radius(3).Background(dot).Tooltip("未读")
-	case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, now):
+	case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, time.Now()):
 		// A turn that stopped short says so in words, not only in a colored
 		// dot: 「等回答」「失败」read at a glance, where amber and red dots had
 		// to be told apart by hue alone.
@@ -931,16 +1067,6 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 				FontSize(10).FontWeight(600).TextColor(color).SingleLine()
 		})
 	}
-	when := t.TextMuted
-	if s.Unread {
-		when = t.Text
-		title.FontWeight(600)
-	}
-	at := s.Updated
-	if handoffMember {
-		at = reviewSessionTime(*s)
-	}
-	ui.Text(c, relative(at)).FontSize(10.5).TextColor(when).SingleLine()
 }
 
 // sessionTip is the hover text of a session row: the full title, then the
@@ -965,6 +1091,20 @@ func (a *App) sessionTip(s *model.Session) string {
 // sessionMenu is the row's context menu, the same in every list.
 func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 	{
+		same := m.Item("在同目录新建对话").Tooltip(s.CWD)
+		same.Disabled(!canOpenSameDirChat(*s))
+		if same.Chosen() {
+			a.openSameDirChat(*s)
+		}
+		if m.Item("在工作空间中定位").Chosen() {
+			a.locateSessionWorkspace(*s)
+		}
+		if s.CWD != "" {
+			if m.Item("复制工作目录").Chosen() {
+				copyText(s.CWD)
+			}
+		}
+		m.Separator()
 		if m.Item("重命名…").Chosen() {
 			a.beginSessionRename(s)
 		}

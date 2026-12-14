@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -240,11 +241,14 @@ func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 		a.homeEmpty(c)
 		return
 	}
+	// Resolve every row's workspace and directory once, before drawing.
+	// Labelling each row as it draws would rescan the registry per row.
+	metas := a.homeRowMetas(sessions)
 	for _, g := range groups {
 		c.Key("home#" + g.label)
 		a.homeHeader(c, g.label)
 		for _, s := range g.sessions {
-			a.homeRow(c, &s)
+			a.homeRow(c, &s, metas[s.Key])
 		}
 	}
 	if len(older) > 0 {
@@ -269,27 +273,127 @@ func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 		if a.homeOlder {
 			for _, s := range older {
 				c.Key("home#old#" + s.Key)
-				a.homeRow(c, &s)
+				a.homeRow(c, &s, metas[s.Key])
 			}
 		}
 	}
 }
 
-// homeRow is one session in the home list, shared by both arrangements.
-func (a *App) homeRow(c *ui.Context, s *model.Session) {
+// homeRow is one session in the active list. It carries two lines: the
+// conversation itself, and where it lives. The entire row — title, location
+// line and the blank space beside them — opens the conversation and keeps
+// the active list as it is. Locating a conversation in the workspace tree is
+// an explicit action in the session menu and the session header, never an
+// implicit click on the second line.
+func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta) {
 	t := c.Theme()
 	c.Key(s.Key)
-	r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-		Padding(7, 8).Radius(8)
 	selected := a.sessionRowSelected(s)
+	r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Start).
+		Padding(4, 8).MinHeight(43).Radius(8).
+		Role(ui.RoleListItem).Label(tree.AgentLabel(*s))
 	a.styleSessionRow(r, t, selected)
 	r.Children(func() {
-		a.sessionRowBody(c, s, selected, 0, false)
+		if selected && a.theme == paperPalette {
+			ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).
+				Background(paperLight.fileInk).IgnoreInput(true)
+		}
+		ui.Row(c).Height(18).AlignItems(ui.Center).Children(func() {
+			engineAvatar(c, s.Engine, 14)
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().
+					Grow(1).Shrink(1).MinWidth(0).Tooltip(a.sessionTip(s))
+				if selected {
+					title.FontWeight(600)
+				}
+				running := runningStatus(s.Status)
+				if running && !s.Unread {
+					title.TextColor(t.TextMuted)
+				}
+				if s.Unread {
+					title.FontWeight(600)
+				}
+				if s.Followed {
+					ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
+				}
+				if s.Pinned {
+					ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
+				}
+				a.sessionStateMark(c, s)
+				// The right slot keeps its width whether it shows the time
+				// or the hover actions, so a row never rewraps under the
+				// pointer. While a menu is open its anchor stays built, so
+				// moving the pointer into the menu does not remove it.
+				menuOpen := a.homeMenuState(s.Key)
+				ui.Row(c).Width(54).Shrink(0).Justify(ui.End).AlignItems(ui.Center).
+					Gap(2).Children(func() {
+					if !r.Hovered() && !*menuOpen {
+						when := t.TextMuted
+						if s.Unread {
+							when = t.Text
+						}
+						ui.Text(c, relative(s.Updated)).FontSize(10.5).TextColor(when).SingleLine()
+						return
+					}
+					if canOpenSameDirChat(*s) {
+						action := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).
+							Justify(ui.Center).AlignItems(ui.Center).
+							Role(ui.RoleButton).Label("在同目录新建对话").
+							Tooltip("在同目录新建对话").
+							OnClick(func() { a.openSameDirChat(*s) })
+						if action.Hovered() {
+							action.Background(t.SurfaceHover)
+						}
+						action.Children(func() {
+							ui.Icon(c, plusMark).Size(12, 12).TextColor(t.TextMuted)
+						})
+					}
+					more := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).
+						Justify(ui.Center).AlignItems(ui.Center).
+						Tooltip("更多操作").
+						PopoverMenuButton(func(m *ui.Menu) { a.sessionMenu(m, s) },
+							ui.PopoverMenuButtonOptions{Open: menuOpen})
+					if more.Hovered() {
+						more.Background(t.SurfaceHover)
+					}
+					more.Children(func() {
+						ui.Icon(c, moreMark).Size(13, 13).TextColor(t.TextMuted)
+					})
+				})
+			})
+			// The location line only names where the conversation lives and
+			// explains it on hover; it has no click action of its own, so a
+			// click anywhere on the row opens the conversation.
+			line := ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).
+				Tooltip(meta.tip)
+			line.Children(func() {
+				ui.Text(c, meta.label).FontSize(10.5).TextColor(t.TextMuted).
+					SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(meta.tip)
+			})
+		})
 	})
 	if r.Clicked() {
 		a.openSession(s.Key)
 	}
 	r.ContextMenu(func(m *ui.Menu) { a.sessionMenu(m, s) })
+}
+
+// homeMenuState is the persistent open state of one active-list row's
+// menu. A menu button writes it through PopoverMenuButtonOptions; the row
+// reads it next frame to keep its anchor built while the pointer is in the
+// menu rather than over the row.
+func (a *App) homeMenuState(key string) *bool {
+	if a.homeMenus == nil {
+		a.homeMenus = map[string]*bool{}
+	}
+	open := a.homeMenus[key]
+	if open == nil {
+		open = new(bool)
+		a.homeMenus[key] = open
+	}
+	return open
 }
 
 // homeHeader is the small muted label above a run of rows.

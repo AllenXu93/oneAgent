@@ -51,7 +51,7 @@ func (a *App) header(c *ui.Context) {
 		row.Children(func() {
 			engineAvatar(c, s.Engine, 22)
 			if prefix := sessionPrefix(s); prefix != "" {
-				ui.Text(c, prefix).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(s.CWD)
+				a.sessionDirectoryTrigger(c, s, prefix)
 				ui.Text(c, "/").FontSize(12).TextColor(tint(t.TextMuted, 0.55)).SingleLine()
 			}
 			// The title keeps its own width and the facts follow it directly,

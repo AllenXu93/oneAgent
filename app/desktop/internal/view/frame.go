@@ -49,17 +49,15 @@ func (a *App) View(c *ui.Context) {
 				a.refreshAsync(false)
 			}
 		})
-		if a.newChat == nil {
-			for i, key := range []ui.Key{ui.Key1, ui.Key2} {
-				mode := []int{modeHome, int(tree.ByWorkspace)}[i]
-				c.OnShortcut(ui.Cmd, key, func() {
-					a.mode = mode
-					a.recap = nil
-				})
-			}
+		for i, key := range []ui.Key{ui.Key1, ui.Key2} {
+			mode := []int{modeHome, int(tree.ByWorkspace)}[i]
+			c.OnShortcut(ui.Cmd, key, func() {
+				a.switchSidebarMode(mode)
+			})
 		}
 	}
 	width, _ := c.Size()
+	a.layoutWidth = width
 	// The split's own floor is a sliver; keep session rows readable.
 	if a.sidebarWidth < sidebarWidthMin {
 		a.sidebarWidth = sidebarWidthMin
@@ -71,13 +69,7 @@ func (a *App) View(c *ui.Context) {
 	main := func() {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
 			if sidebarHidden && !a.isReadingPaper() {
-				sidebarTitleBar(c, false, func() {
-					a.sidebarCollapsed = false
-					a.paperSidebarOpen = narrowPaper
-					if narrowFiles {
-						a.filePane = nil
-					}
-				})
+				sidebarTitleBar(c, false, a.expandSidebar)
 			} else if !a.headerShown() {
 				// Pages with their own title strip sit at the top of the pane.
 				dragBand(c)

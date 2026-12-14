@@ -156,6 +156,24 @@ type App struct {
 
 	chat ui.ListState
 	tree ui.ScrollState
+	// treeScrolls keeps each sidebar arrangement's own place. Switching
+	// between the active list and the workspace tree returns to where that
+	// list was scrolled, rather than carrying one offset into the other.
+	treeScrolls map[int]*ui.ScrollState
+	// locateKey is the row 「在工作空间中定位」 marked in the workspace tree;
+	// locateReveal asks the next frame to scroll that row into view.
+	locateKey    string
+	locateReveal string
+	// sidebarHint explains why a locate could not show its row, without
+	// changing the filters that hid it.
+	sidebarHint string
+	// layoutWidth is the width of the last frame, so actions triggered from a
+	// menu can apply the frame's own sidebar visibility rules.
+	layoutWidth float32
+	// homeMenus keeps each active-list row's menu open state across frames.
+	// The row keeps its anchor while its menu is open, even after the pointer
+	// moves off the row and into the menu.
+	homeMenus map[string]*bool
 	// scrollToLast asks the next frame to put the last turn's header at the
 	// top, rather than the end of a long reply.
 	scrollToLast bool
@@ -299,6 +317,7 @@ func newApp(src source.Source) *App {
 		sidebarWidth:     sidebarWidthMin,
 		fileSplit:        fileSplitDefault,
 		effortChoice:     "默认",
+		treeScrolls:      map[int]*ui.ScrollState{},
 	}
 	a.mainGID = goroutineID()
 	a.watching.app = a

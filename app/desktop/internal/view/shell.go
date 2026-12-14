@@ -3,11 +3,13 @@ package view
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 // shellSession is a conversation this window is starting. The row and the
@@ -103,12 +105,21 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 	if dir == "" {
 		dir = nc.workspacePath
 	}
+	// The temporary row is routed the same way as the session it becomes:
+	// a non-empty machine means a remote launch, even before the source has
+	// uploaded the real row. Without Remote, the row's own actions and menus
+	// would treat the remote directory as local.
+	machine := strings.TrimSpace(req.Machine)
+	if machine == "" {
+		machine = strings.TrimSpace(nc.Machine)
+	}
+	remote := machine != ""
 	key := shKey(a.shellSeq)
 	sh := &shellSession{
 		Key: key,
 		Session: model.Session{
 			Key: key, Engine: info.ID, CWD: dir, Workspace: req.Workspace,
-			Machine: nc.Machine, Model: nc.Model, Effort: nc.Effort,
+			Machine: machine, Remote: remote, Model: nc.Model, Effort: nc.Effort,
 			Title: title, Status: "in_progress", Active: true, Started: now, Updated: now,
 		},
 		NC: nc, Text: text, Prompt: prompt, Images: images,
@@ -183,10 +194,22 @@ func shKey(seq int) string { return fmt.Sprintf("shell:%d", seq) }
 func (a *App) selectShell(sh *shellSession) {
 	if a.selected != "" && a.selected != sh.Key {
 		a.clearTurnResults()
-		a.drafts[a.selected] = a.draft
-		a.attachmentDrafts[a.selected] = a.attachments
-		a.quoteDrafts[a.selected] = a.quotes
 	}
+	// A recipient switch can leave the composer showing a draft that still
+	// belongs to the session it was written in. Save it under that real owner
+	// before the shell opens so it neither moves to the session selected in
+	// the meantime nor overwrites that session's own saved draft.
+	if owner := a.composerDraftKey(); owner != "" && owner != sh.Key {
+		a.drafts[owner] = a.draft
+		a.attachmentDrafts[owner] = a.attachments
+		a.quoteDrafts[owner] = a.quotes
+	}
+	a.reviews.draftOwner = ""
+	// A shell is a new, independent conversation: an overview still belonging
+	// to a task recipient must not stay on screen once this one is selected.
+	a.reviews.overview = store.Ref{}
+	a.reviews.histories = nil
+	a.reviews.create = nil
 	a.newChat = nil
 	a.settings = nil
 	a.recap = nil
