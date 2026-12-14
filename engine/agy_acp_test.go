@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const agyRegionFailure = "FAILED_PRECONDITION (code 400): User location is not supported for the API use."
+
 func fakeAgyACP() {
 	var active int64
 	var replayOnPrompt bool
@@ -107,6 +109,13 @@ func fakeAgyACP() {
 				fakeCrash()
 			case "fail", "reject":
 				fail(active, -32603, "boom")
+			case "provider-failure", "provider-failure-after-text":
+				if fakeMode() == "provider-failure-after-text" {
+					chunk("partial answer")
+				}
+				chunk("\n⚠ ")
+				chunk(agyRegionFailure + "\n")
+				reply(active, end)
 			case "noresult":
 				chunk(fakeProcess)
 				ready()
@@ -124,6 +133,26 @@ func fakeAgyACP() {
 				reply(active, end)
 			}
 		}
+	}
+}
+
+func TestAgyACPProviderFailureIsNotAnAnswer(t *testing.T) {
+	for _, tc := range []struct{ mode, output string }{
+		{"provider-failure", ""},
+		{"provider-failure-after-text", "partial answer"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			h := newHarness(t, agyDriver{}, tc.mode)
+			out := h.run(h.request(false))
+			if out.result.Err == nil || out.result.Err.Error() != agyRegionFailure || out.result.Output != tc.output {
+				t.Fatalf("result = %+v", out.result)
+			}
+			for _, event := range out.events {
+				if event.Type == TypeAssistant && event.Text != tc.output {
+					t.Fatalf("persisted an error as a reply: %+v", event)
+				}
+			}
+		})
 	}
 }
 

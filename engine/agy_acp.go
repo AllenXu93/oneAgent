@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,16 @@ const (
 	agyFirstPrompt       = 1 << 32
 	agyACPFile           = "agy-acp.json"
 	agyLoadReplayVersion = "1.5.15"
+)
+
+// The CLI sends these provider failures as text followed by a successful
+// end_turn, rather than as a JSON-RPC error. A real failure arrives as its
+// own warning-prefix chunk after a newline and ends the final prompt text
+// with a known gRPC status, so ordinary replies that quote such a line are
+// left alone.
+var (
+	agyCLIWarningChunk = regexp.MustCompile(`^(?:\r?\n)[ \t]*⚠[ \t]*$`)
+	agyACPFailure      = regexp.MustCompile(`^[ \t]*⚠[ \t]+((?:CANCELLED|UNKNOWN|INVALID_ARGUMENT|DEADLINE_EXCEEDED|NOT_FOUND|ALREADY_EXISTS|PERMISSION_DENIED|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|ABORTED|OUT_OF_RANGE|UNIMPLEMENTED|INTERNAL|UNAVAILABLE|DATA_LOSS|UNAUTHENTICATED) \(code [45][0-9]{2}\): [^\r\n]*\S)[ \t\r\n]*\z`)
 )
 
 var errAgyACPUnavailable = errors.New("agy ACP is unavailable for this request")
@@ -54,6 +65,8 @@ type agyACPTurn struct {
 	text, thought     strings.Builder
 	segment           int
 	output            string
+	providerError     error
+	warningAt         int
 	tools             map[string]string
 	awaitingLoadReply int64
 }
@@ -62,7 +75,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	sink = sink.withDefaults()
 	t := &agyACPTurn{
 		sink: sink, req: req, done: make(chan struct{}), tools: map[string]string{},
-		replies: map[int64]Result{}, refused: map[int64]bool{},
+		replies: map[int64]Result{}, refused: map[int64]bool{}, warningAt: -1,
 	}
 	if req.Adopt != nil {
 		data, err := os.ReadFile(filepath.Join(req.Dir, agyACPFile))
@@ -121,7 +134,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		default:
 			t.flush()
 			done <- Result{NativeID: t.state.Session, Model: t.state.Model, Effort: req.Effort,
-				Err: firstErr(p.err, errors.New("agy ACP closed before prompt completion"))}
+				Err: firstErr(t.providerError, p.err, errors.New("agy ACP closed before prompt completion"))}
 		}
 	}()
 	return &Turn{Done: done, Steer: func(ctx context.Context, text string) error {
@@ -438,6 +451,9 @@ func (t *agyACPTurn) streamID(suffix string) string {
 
 func (t *agyACPTurn) chunk(kind, suffix string, buffer *strings.Builder, text string, raw json.RawMessage) {
 	if text != "" {
+		if suffix == "-text" && agyCLIWarningChunk.MatchString(text) {
+			t.warningAt = buffer.Len()
+		}
 		buffer.WriteString(text)
 		if t.req.Deltas {
 			deliver(t.sink, Event{Type: kind, Text: text, StreamID: t.streamID(suffix)}, raw)
@@ -445,17 +461,50 @@ func (t *agyACPTurn) chunk(kind, suffix string, buffer *strings.Builder, text st
 	}
 }
 
-func (t *agyACPTurn) flush() {
+func (t *agyACPTurn) flush() { t.flushText(false) }
+
+func (t *agyACPTurn) finish() { t.flushText(true) }
+
+func (t *agyACPTurn) flushText(final bool) {
 	if t.thought.Len() > 0 {
 		t.sink.Event(Event{Type: TypeThinking, Text: t.thought.String(), StreamID: t.streamID("-thought")})
 		t.thought.Reset()
 	}
 	if t.text.Len() > 0 {
-		t.output = t.text.String()
-		t.sink.Event(Event{Type: TypeAssistant, Text: t.output, StreamID: t.streamID("-text")})
+		text := t.text.String()
+		if failure, before, ok := t.providerFailure(text, final); ok {
+			t.providerError = errors.New(failure)
+			text = before
+		}
+		if strings.TrimSpace(text) != "" {
+			t.output = text
+			t.sink.Event(Event{Type: TypeAssistant, Text: text, StreamID: t.streamID("-text")})
+		}
 		t.text.Reset()
 	}
+	t.warningAt = -1
 	t.segment++
+}
+
+func (t *agyACPTurn) providerFailure(text string, final bool) (string, string, bool) {
+	if !final || t.warningAt < 0 || t.warningAt >= len(text) {
+		return "", text, false
+	}
+	rest := text[t.warningAt:]
+	prefix := ""
+	switch {
+	case strings.HasPrefix(rest, "\r\n"):
+		prefix = "\r\n"
+	case strings.HasPrefix(rest, "\n"):
+		prefix = "\n"
+	default:
+		return "", text, false
+	}
+	match := agyACPFailure.FindStringSubmatch(rest[len(prefix):])
+	if match == nil {
+		return "", text, false
+	}
+	return strings.TrimSpace(match[1]), strings.TrimRight(text[:t.warningAt], "\r\n"), true
 }
 
 func (t *agyACPTurn) reply(in rpcIncoming) {
@@ -488,8 +537,9 @@ func (t *agyACPTurn) reply(in rpcIncoming) {
 	t.mu.Unlock()
 	var result Result
 	if !refused {
-		t.flush()
+		t.finish()
 		result = t.promptResult(state, in)
+		t.providerError = nil
 	}
 
 	t.mu.Lock()
@@ -544,7 +594,7 @@ func (t *agyACPTurn) promptResult(state agyACPState, in rpcIncoming) Result {
 	}
 	switch end.Reason {
 	case "end_turn", "max_tokens", "max_turn_requests":
-		result.Output = t.output
+		result.Output, result.Err = t.output, t.providerError
 	case "cancelled":
 		result.Err = interrupted("agy turn cancelled")
 	default:
