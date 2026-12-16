@@ -32,7 +32,7 @@ type sessionToolbox struct {
 	document                             string
 	viewer                               documentViewer
 	local                                *toolboxLocal
-	loaded                               time.Time
+	environment                          *environmentLoad
 	data                                 *model.Detail
 	tail                                 *model.Turn
 	blocks                               int
@@ -57,6 +57,7 @@ func (a *App) syncToolbox() {
 	if a.detail == nil || a.newChat != nil || a.settings != nil || a.recap != nil || a.reviews.overview.NativeID != "" || a.isReadingPaper() {
 		b.clearPreview()
 		b.stopContext()
+		b.stopEnvironment()
 		*b = sessionToolbox{}
 		return
 	}
@@ -64,12 +65,40 @@ func (a *App) syncToolbox() {
 	if scope := a.fileScope(); scope != b.scope || b.engine != s.Engine || b.group != s.WorkspaceGroupID {
 		b.clearPreview()
 		b.stopContext()
+		b.stopEnvironment()
 		*b = sessionToolbox{scope: scope, engine: s.Engine, group: s.WorkspaceGroupID, tab: boxContext}
 	}
 	if !b.open {
-		b.data, b.tail, b.last = nil, nil, nil
-		b.files, b.sections, b.tools = nil, nil, nil
+		b.files = nil
+		if b.data != a.detail {
+			b.data, b.tail, b.last = nil, nil, nil
+			b.sections, b.tools = nil, nil
+		}
 	}
+}
+
+// Keep the current session warm independently of the popover and selected tab.
+func (a *App) prepareToolbox(c *ui.Context, force bool) {
+	b, d := &a.toolbox, a.detail
+	s := d.Session
+	if s.Key != a.selected {
+		b.clearPreview()
+		b.stopEnvironment()
+		return
+	}
+	var last *model.Turn
+	if len(d.Turns) > 0 {
+		last = d.Turns[len(d.Turns)-1]
+	}
+	id := turnStableKey(last)
+	running := s.Status == "in_progress"
+	finished := b.changeRunning && !running
+	changed := b.changeTurn != id
+	b.changeTurn, b.changeRunning = id, running
+	if force || finished || changed && !running || b.environment == nil {
+		b.loadLocal(a, s)
+	}
+	a.prepareChanges(c, force, changed, finished)
 }
 
 func (a *App) toolboxButton(c *ui.Context) {
@@ -120,9 +149,8 @@ func (a *App) toolboxButton(c *ui.Context) {
 		b.open = !b.open
 		b.scroll[boxFiles] = ui.ScrollState{}
 		delete(b.expanded[boxFiles], "全部改动")
-		b.loaded = time.Time{}
 	}
-	a.prepareChanges(c, false)
+	a.prepareToolbox(c, false)
 	b.wasOpen = b.open
 	b.openedBefore = b.openedBefore || b.open
 	if !b.open {
@@ -161,9 +189,6 @@ func (a *App) toolboxButton(c *ui.Context) {
 						}
 					})
 					if btn.Clicked() {
-						if i == boxEnvironment && i != b.tab {
-							b.loaded = time.Time{}
-						}
 						b.tab = i
 					}
 				}
@@ -171,7 +196,10 @@ func (a *App) toolboxButton(c *ui.Context) {
 				if b.tab == boxFiles && a.headerGlyph(c, refreshMark, "刷新文件列表", t.TextMuted, false).Tooltip("重新读取会话文件和改动").Clicked() {
 					b.files = nil
 					b.scroll[boxFiles] = ui.ScrollState{}
-					a.prepareChanges(c, true)
+					a.prepareToolbox(c, true)
+				}
+				if b.tab == boxEnvironment && a.headerGlyph(c, refreshMark, "刷新环境", t.TextMuted, false).Tooltip("重新读取工作区和 Git 状态").Clicked() {
+					a.prepareToolbox(c, true)
 				}
 				if fileButton(c, "×", "收起工具箱").Clicked() {
 					b.open = false
@@ -287,7 +315,6 @@ func (b *sessionToolbox) disclosure(c *ui.Context, icon *ui.SVG, label, value st
 func (a *App) toolboxEnvironment(c *ui.Context) {
 	b := &a.toolbox
 	s := a.detail.Session
-	b.loadLocal(a, s)
 	boxTitle(c, "工作区")
 	if name := homeFirstText(s.WorkspaceGroup, s.Workspace); name != "" {
 		boxLine(c, workspaceMark, "名称", name, nil, false)

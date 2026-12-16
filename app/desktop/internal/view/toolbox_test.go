@@ -41,6 +41,10 @@ func TestToolboxNavigation(t *testing.T) {
 	a.openSession(s.Key)
 	tt := ui.NewTester(a.View, 1200, 850)
 	tt.Frame()
+	preloaded := a.toolbox.local
+	if a.toolbox.open || preloaded == nil || len(preloaded.rules) < 3 {
+		t.Fatal("environment was not prepared on session entry")
+	}
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -62,6 +66,18 @@ func TestToolboxNavigation(t *testing.T) {
 	click("对话消息")
 	check("用户消息")
 	click("工具箱 · 环境")
+	if a.toolbox.local != preloaded {
+		t.Fatal("switching tabs reloaded the workspace")
+	}
+	click("收起工具箱")
+	click("会话工具箱")
+	if a.toolbox.local != preloaded {
+		t.Fatal("reopening the toolbox reloaded the workspace")
+	}
+	click("刷新环境")
+	if a.toolbox.local == preloaded {
+		t.Fatal("manual environment refresh did not run")
+	}
 	click("会话信息")
 	click("Connector")
 
@@ -398,14 +414,24 @@ func TestToolboxImportedWorktree(t *testing.T) {
 		t.Fatal("Git was not prefetched on entry")
 	}
 	first := a.toolbox.preview
+	env := a.toolbox.local
+	if env == nil || env.git.changed != 1 {
+		t.Fatal("Git status was not prepared on entry")
+	}
 	a.detail.Session.Status, a.detail.Session.Active = "in_progress", true
 	w.Frame()
 	if err := os.WriteFile(filepath.Join(dir, "example.go"), []byte("package example\n// updated\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("# updated"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	a.detail.Session.Status, a.detail.Session.Active = "completed", false
 	w.Frame()
-	if a.toolbox.preview == first || a.toolbox.preview.summary.Review.Summary.Added != 2 || first.ctx.Err() == nil {
+	if a.toolbox.local == env || a.toolbox.local.git.changed != 2 || len(a.toolbox.local.rules) == 0 {
+		t.Fatal("environment was not refreshed on completion")
+	}
+	if a.toolbox.preview == first || a.toolbox.preview.summary.Review.Summary.Added != 3 || first.ctx.Err() == nil {
 		t.Fatal("Git was not refreshed on completion")
 	}
 	warm := a.toolbox.preview
@@ -418,7 +444,7 @@ func TestToolboxImportedWorktree(t *testing.T) {
 	}
 	click("会话工具箱")
 	click("工具箱 · 文件")
-	if a.toolbox.preview != warm || !w.HasText("改动文件 · 1 个文件") || !w.HasText("+2") {
+	if a.toolbox.preview != warm || !w.HasText("改动文件 · 2 个文件") || !w.HasText("+3") {
 		t.Fatalf("missing Git changes %v", w.Texts())
 	}
 	click("example.go")
@@ -433,10 +459,20 @@ func TestToolboxImportedWorktree(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "example.go")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(filepath.Join(dir, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
 	click("收起工具箱")
 	click("会话工具箱")
-	if w.HasText("改动文件 · 1 个文件") {
+	if w.HasText("改动文件 · 2 个文件") || w.HasText("改动文件 · 1 个文件") {
 		t.Fatal("stale changes after reopening")
+	}
+	old := a.toolbox.preview
+	oldEnv := a.toolbox.environment
+	a.openSession(src.rows[1].Key)
+	w.Frame()
+	if old.ctx.Err() == nil || a.toolbox.environment == oldEnv || a.toolbox.scope.key != src.rows[1].Key {
+		t.Fatal("previous workspace was retained after switching sessions")
 	}
 }
 

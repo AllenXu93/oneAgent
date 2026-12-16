@@ -30,38 +30,61 @@ type toolboxLocal struct {
 	rules, memory []toolboxDocument
 }
 
-func (b *sessionToolbox) loadLocal(a *App, s model.Session) {
-	if !b.loaded.IsZero() {
-		return
+type environmentLoad struct {
+	cancel context.CancelFunc
+}
+
+func (b *sessionToolbox) stopEnvironment() {
+	if b.environment != nil {
+		b.environment.cancel()
+		b.environment = nil
 	}
-	stamp := time.Now()
-	b.loaded = stamp
+}
+
+func (b *sessionToolbox) loadLocal(a *App, s model.Session) {
+	b.stopEnvironment()
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &environmentLoad{cancel: cancel}
+	b.environment = job
 	src, _ := a.src.(workspaceRulesSource)
-	a.resultTask(context.Background(), func(ctx context.Context) {
+	a.resultTask(ctx, func(ctx context.Context) {
+		defer cancel()
 		info := inspectToolbox(ctx, s)
-		if src != nil && s.WorkspaceGroupID != "" {
-			read, cancel := context.WithTimeout(ctx, 3*time.Second)
-			rules, err := src.WorkspaceRules(read, daemonapi.WorkspaceRulesAction{PreviewID: s.WorkspaceGroupID})
-			cancel()
-			if err == nil {
-				if text := rules.ForCLI(s.Engine); text != "" {
-					name := homeFirstText(s.WorkspaceGroup, s.Workspace, s.WorkspaceGroupID)
-					info.rules = append(info.rules, toolboxDocument{"工作区指令", name + " · " + engineLabel(s.Engine), text})
-				}
-			}
+		if ctx.Err() != nil {
+			return
 		}
+		// Publish local data without waiting for the workspace service.
 		a.onMain(func() {
-			if b.loaded == stamp {
+			if b.environment == job {
 				b.local = info
 				a.invalidate()
 			}
 		})
+		if src == nil || s.WorkspaceGroupID == "" {
+			return
+		}
+		read, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+		rules, err := src.WorkspaceRules(read, daemonapi.WorkspaceRulesAction{PreviewID: s.WorkspaceGroupID})
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		if text := rules.ForCLI(s.Engine); text != "" {
+			name := homeFirstText(s.WorkspaceGroup, s.Workspace, s.WorkspaceGroupID)
+			doc := toolboxDocument{"工作区指令", name + " · " + engineLabel(s.Engine), text}
+			a.onMain(func() {
+				if b.environment == job {
+					info.rules = append(info.rules, doc)
+					a.invalidate()
+				}
+			})
+		}
 	})
 }
 
 func inspectToolbox(ctx context.Context, s model.Session) *toolboxLocal {
 	info := &toolboxLocal{}
-	if s.Remote {
+	if s.Remote || ctx.Err() != nil {
 		return info
 	}
 	dir := localWorkingDir(s.CWD)
@@ -82,6 +105,9 @@ func inspectToolbox(ctx context.Context, s model.Session) *toolboxLocal {
 				info.git.remote = workspace.GitRemote(dir)
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return info
 	}
 	home := ""
 	if driver, err := engine.Lookup(s.Engine); err == nil && driver.Sessions() != nil {

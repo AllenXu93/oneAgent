@@ -26,25 +26,13 @@ func (b *sessionToolbox) latestTurn(a *App) *model.Turn {
 
 // Prepare only the current turn. A live feed can replace a pending summary
 // while the toolbox is closed. Patches are fetched only after a selection.
-func (a *App) prepareChanges(c *ui.Context, force bool) {
+func (a *App) prepareChanges(c *ui.Context, force, changed, finished bool) {
 	b, d := &a.toolbox, a.detail
 	s := d.Session
-	if a.results.denied == s.Key || s.Key != a.selected {
+	if a.results.denied == s.Key {
 		b.clearPreview()
 		return
 	}
-	if s.Remote && (!b.open || b.tab != boxFiles) {
-		return
-	}
-	var last *model.Turn
-	if len(d.Turns) > 0 {
-		last = d.Turns[len(d.Turns)-1]
-	}
-	id := turnStableKey(last)
-	running := s.Status == "in_progress"
-	finished := b.changeRunning && !running
-	changed := b.changeTurn != id
-	b.changeTurn, b.changeRunning = id, running
 	turn := b.latestTurn(a)
 	var res turnresult.Reply
 	var known bool
@@ -63,7 +51,7 @@ func (a *App) prepareChanges(c *ui.Context, force bool) {
 	if p == nil || p.turn != turn.ID || force || finished && p.summaryBusy {
 		b.clearPreview()
 		ctx, cancel := context.WithCancel(context.Background())
-		p = &turnResultPanel{key: s.Key, turn: turn.ID, ctx: ctx, cancel: cancel, running: running}
+		p = &turnResultPanel{key: s.Key, turn: turn.ID, ctx: ctx, cancel: cancel, running: b.changeRunning}
 		b.preview = p
 		if known {
 			p.applySummary(res)
@@ -80,7 +68,7 @@ func (a *App) prepareChanges(c *ui.Context, force bool) {
 	}
 	// While hidden rely on the feed for live updates. A pending review can
 	// settle after the last message, so recheck it until its status changes.
-	if (!b.open || b.tab != boxFiles) && !running && p.summary.Review.Summary.Status == turnreview.StatusPending && !p.summaryBusy && p.summaryErr == "" {
+	if !s.Remote && (!b.open || b.tab != boxFiles) && !b.changeRunning && p.summary.Review.Summary.Status == turnreview.StatusPending && !p.summaryBusy && p.summaryErr == "" {
 		if delay := time.Until(p.nextSummary); delay > 0 {
 			c.After(delay)
 		} else {
