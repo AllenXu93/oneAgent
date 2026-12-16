@@ -900,3 +900,19 @@ func TestConversationAgyCorroboratesPromptByUnnamedToolUse(t *testing.T) {
 		t.Fatalf("AGY tool-corroborated turn duplicated or failed to link: %+v", got)
 	}
 }
+
+func TestContextSnapshotPreservesNativeBilling(t *testing.T) {
+	at := time.Now().UTC()
+	native := []observedEvent{
+		{source: "n/1/0", event: engine.Event{Type: engine.TypeUser, Text: "hello", ClientMessageID: "oneagent-test", Time: at}},
+		{source: "n/2/0", event: engine.Event{Type: engine.TypeUsage, Usage: &engine.TokenUsage{Input: 100}, Time: at.Add(time.Second)}},
+	}
+	worker := []observedEvent{
+		{source: "w/run/1", event: engine.Event{Type: engine.TypeUser, Text: "hello", ClientMessageID: "oneagent-test", TurnID: "t", Time: at}},
+		{source: "w/run/2", event: engine.Event{Type: engine.TypeUsage, Kind: engine.ContextSnapshotKind, Input: []byte(`{"window":1000,"tokens":50}`), TurnID: "t", Time: at.Add(2 * time.Second)}},
+	}
+	got := reconcileConversation(native, worker, session.Session{Engine: "codex", TurnID: "t", Status: session.StatusCompleted, Updated: at.Add(3 * time.Second)}, nil)
+	if len(got) != 3 || got[1].Event.Usage == nil || got[1].Event.Usage.Input != 100 || got[2].Event.Usage != nil {
+		t.Fatalf("unexpected merge %+v", got)
+	}
+}

@@ -395,7 +395,8 @@ type claudeParser struct {
 	// usageSeen is the message IDs whose API-call usage has been reported. Claude
 	// writes one assistant line per content block, repeating the same message.usage
 	// on each, so only the first line's usage may count.
-	usageSeen map[string]bool
+	usageSeen     map[string]bool
+	contextSample ContextSnapshot
 	// replayed counts the user messages Claude echoed back, which is how a message sent
 	// on stdin is known to have been taken. results counts the result events.
 	replayed int
@@ -452,9 +453,11 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 		IsReplay bool     `json:"isReplay"`
 		Errors   []string `json:"errors"`
 		// TerminalReason says why the turn ended, without relying on the CLI's prose.
-		TerminalReason string  `json:"terminal_reason"`
-		Parent         *string `json:"parent_tool_use_id"`
-		Queued         int     `json:"queued_turn_count"`
+		TerminalReason string                      `json:"terminal_reason"`
+		Parent         *string                     `json:"parent_tool_use_id"`
+		ModelUsage     map[string]claudeModelUsage `json:"modelUsage"`
+		Servers        []ContextServer             `json:"mcp_servers"`
+		Queued         int                         `json:"queued_turn_count"`
 		Compact        struct {
 			Before int `json:"pre_tokens"`
 			After  int `json:"post_tokens"`
@@ -494,10 +497,14 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 	native = msg.SessionID
 	switch msg.Type {
 	case "system":
+		if msg.Subtype == "init" {
+			c.contextSample.Servers = msg.Servers
+		}
 		if msg.Model != "" {
 			c.model = msg.Model
 		}
 		if msg.Subtype == "compact_boundary" {
+			c.contextSample.Tokens = 0
 			c.boundary = true
 			events = append(events, Event{Type: TypeNotice, Kind: NoticeCompact, Text: fmt.Sprintf("compacted: %d → %d tokens", msg.Compact.Before, msg.Compact.After)})
 		}
@@ -525,6 +532,13 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			}
 		}
 	case "assistant", "user":
+		if msg.Type == "assistant" && !msg.IsReplay && (msg.Parent == nil || *msg.Parent == "") {
+			c.contextSample.Model = msg.Message.Model
+			c.contextSample.Tokens = 0
+			if u := msg.Message.Usage; u != nil {
+				c.contextSample.Tokens = TokenUsage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}.ContextTokens()
+			}
+		}
 		if msg.Message.Model != "" {
 			c.model = msg.Message.Model
 		}
@@ -592,6 +606,11 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			break // a subagent's result, not this turn's
 		}
 		c.sawResult = true
+		sample := c.contextSample
+		sample.Window = int64(claudeContextWindow(msg.ModelUsage, sample.Model))
+		if (sample.Window > 0 && sample.Tokens > 0) || len(sample.Servers) > 0 {
+			events = append(events, sample.event())
+		}
 		c.results++
 		c.queued = msg.Queued
 		c.failure, c.output, c.rejected = "", msg.Result, false

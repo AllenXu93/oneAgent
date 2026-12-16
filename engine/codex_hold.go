@@ -50,6 +50,20 @@ func (c *codexHeld) markSteered() {
 	c.mu.Unlock()
 }
 
+type codexContextUsage struct {
+	Last struct {
+		InputTokens  int `json:"inputTokens"`
+		OutputTokens int `json:"outputTokens"`
+		TotalTokens  int `json:"totalTokens"`
+	} `json:"last"`
+	ModelContextWindow int `json:"modelContextWindow"`
+}
+
+func (usage codexContextUsage) valid() bool {
+	u := usage.Last
+	return u.InputTokens > 0 && u.OutputTokens >= 0 && u.TotalTokens == u.InputTokens+u.OutputTokens && usage.ModelContextWindow > 0
+}
+
 func (c *codexHeld) observe(method string, raw json.RawMessage) {
 	var p struct {
 		ThreadID string `json:"threadId"`
@@ -64,14 +78,7 @@ func (c *codexHeld) observe(method string, raw json.RawMessage) {
 			Status    string `json:"status"`
 			ProcessID string `json:"processId"`
 		} `json:"item"`
-		TokenUsage struct {
-			Last struct {
-				InputTokens  int `json:"inputTokens"`
-				OutputTokens int `json:"outputTokens"`
-				TotalTokens  int `json:"totalTokens"`
-			} `json:"last"`
-			ModelContextWindow int `json:"modelContextWindow"`
-		} `json:"tokenUsage"`
+		TokenUsage codexContextUsage `json:"tokenUsage"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return
@@ -97,7 +104,7 @@ func (c *codexHeld) observe(method string, raw json.RawMessage) {
 			u := p.TokenUsage.Last
 			// total is cumulative consumption and is deliberately not decoded. Zero
 			// input or estimated post-compaction totals do not establish occupancy.
-			if u.InputTokens > 0 && u.OutputTokens >= 0 && u.TotalTokens == u.InputTokens+u.OutputTokens && p.TokenUsage.ModelContextWindow > 0 {
+			if p.TokenUsage.valid() {
 				c.usage = ContextUsage{Tokens: u.TotalTokens, Window: p.TokenUsage.ModelContextWindow, Source: "codex.last-model-call", WindowSource: "codex.thread/tokenUsage.modelContextWindow", At: time.Now().UTC()}
 			} else {
 				c.usage = ContextUsage{}

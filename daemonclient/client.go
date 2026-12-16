@@ -157,6 +157,9 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusNotFound && path == "/fleet/btw" {
+			return nil, ErrAsideUnavailable
+		}
 		if resp.StatusCode == http.StatusGatewayTimeout {
 			return nil, fmt.Errorf("%w: %s", store.ErrSendUnknown, msg)
 		}
@@ -386,6 +389,16 @@ func (c *ConversationClient) CancelTurn(ctx context.Context, key, turnID string)
 		Key    string `json:"key"`
 		TurnID string `json:"turn_id"`
 	}{key, turnID}, &struct{}{})
+}
+
+var ErrAsideUnavailable = errors.New("本机后台暂不支持分叉提问")
+
+// AnswerAside uses a dedicated endpoint so older daemons never create an
+// unlabelled fork for a side question.
+func (c *ConversationClient) AnswerAside(ctx context.Context, key, question string) (string, error) {
+	var answer string
+	err := c.post(ctx, "/fleet/btw", daemonapi.BTWRequest{Key: key, Question: question}, &answer)
+	return answer, err
 }
 
 // Fork branches a conversation. at is the native message to keep up to, empty

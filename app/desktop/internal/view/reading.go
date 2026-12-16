@@ -53,6 +53,9 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 		a.selectShell(sh)
 		return
 	}
+	if a.btw != nil && a.btw.key != key {
+		a.closeBTW()
+	}
 	a.reviews.overview = store.Ref{}
 	a.reviews.histories = nil
 	a.reviews.create = nil

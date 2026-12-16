@@ -22,13 +22,12 @@ import (
 // sidebarWidthMin leaves room for session titles and their status marks.
 const sidebarWidthMin float32 = 300
 
-// fileSplitDefault is the conversation's share of the room when the file
-// pane opens: the files are a side reference, so the conversation keeps the
-// majority until the divider is dragged.
-const fileSplitDefault float32 = 70
+// All inspectors share one adjustable split. Nested lists divide the right pane.
+const fileSplitDefault float32 = 64
 
 // App is the window's state.
 type App struct {
+	btw         *btwQuestion
 	reviews     reviewState
 	src         source.Source
 	win         *mygo.Window
@@ -271,6 +270,7 @@ type App struct {
 	fileSplit    float32
 	fileWatch    *filePanelWatch
 	composerGit  *composerGit
+	toolbox      sessionToolbox
 	diffs        map[string]*editor.DiffState
 }
 

@@ -25,6 +25,7 @@ func (agyDriver) Command() string     { return "agy" }
 func (agyDriver) Capabilities() Capabilities {
 	return Capabilities{
 		Steer:       SteerNative,
+		Fork:        true,
 		NoTools:     true,
 		Images:      true,
 		Efforts:     []string{"low", "medium", "high", "xhigh", "max"},
@@ -38,7 +39,7 @@ func (agyDriver) Capabilities() Capabilities {
 	}
 }
 
-// RequestCapabilities reflects tool-less print mode, where an agent file carries the
+// RequestCapabilities reflects tool-less mode, where an agent file carries the
 // system prompt and the CLI does not take ACP image blocks.
 func (agyDriver) RequestCapabilities(req Request) Capabilities {
 	caps := agyDriver{}.Capabilities()
@@ -117,12 +118,22 @@ func (d agyDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, er
 		return nil, err
 	}
 	if req.NoTools && req.Adopt == nil {
+		// Keep managed tool-less agents out of the user's project.
+		if req.Dir != "" {
+			req.CWD = filepath.Join(req.Dir, "agy-agent")
+		}
 		if extra := joinInstructions(req.WorkspaceRules, req.RuntimeContext); extra != "" {
 			req.SystemPrompt = joinInstructions(extra, req.SystemPrompt)
 		}
 		if err := writeAgyAgent(req); err != nil {
 			return nil, err
 		}
+	}
+	// A print fallback with --conversation would write into the parent.
+	// Never fall back for a fork, even after a failed ACP handshake.
+	if req.Fork {
+		turn, err := startAgyACP(ctx, req, sink)
+		return turn, BusyError(err)
 	}
 	parser := &agyParser{started: map[int]bool{}, deltas: req.Deltas}
 	// The catalog lists model variants such as gemini-3.8-flash-high. agy
@@ -476,15 +487,12 @@ func (agyDriver) ProjectSkillDirs(cwd string) []string {
 	return []string{filepath.Join(cwd, ".agents", "skills")}
 }
 
-// PlanFork copies the transcript instead of forking Agy's native session.
-// Agy's /fork exists only in its interactive TUI; print mode refuses it
-// ("/fork is not available in print mode") and --print has no branch or
-// resume-at-message argument, which is how oneAgent drives Agy. A branch at a
-// reply keeps everything through it; a branch at a prompt keeps everything
-// through the reply before that prompt. With no earlier reply there is nothing
-// to copy, so the new conversation starts fresh.
+// ACP can fork at the current tip. An earlier message still needs
+// the transcript copy path because ACP has no message boundary.
 func (agyDriver) PlanFork(t ForkTarget, lookup ForkLookup) (ForkPlan, error) {
 	switch t.Kind {
+	case ForkEnd:
+		return ForkPlan{}, nil
 	case ForkAfter:
 		if t.ID != "" {
 			return ForkPlan{CopyThrough: t.ID}, nil

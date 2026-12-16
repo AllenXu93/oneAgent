@@ -321,11 +321,12 @@ func (a *App) expandSidebar() {
 		w, _ := a.win.Size()
 		width = float32(w)
 	}
-	narrowFiles := a.filePane != nil && !a.resultReviewOpen() && width > 0 && width-a.sidebarWidth < 680
+	narrowFiles := a.hasSidePane() && width > 0 && width-a.sidebarWidth < 680
 	narrowPaper := a.theme == paperPalette && width > 0 && width < 880
 	a.sidebarCollapsed = false
 	a.paperSidebarOpen = narrowPaper
 	if narrowFiles {
+		a.closeTurnResult()
 		a.filePane = nil
 	}
 	if a.isReadingPaper() {
@@ -939,6 +940,13 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		Padding(7, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(8)
 	selected := a.sessionRowSelected(s)
 	a.styleSessionRow(row, t, selected)
+	btw := 0
+	for _, child := range n.Children {
+		if child.Session != nil && child.Session.BTW {
+			btw++
+		}
+	}
+	family := childSummary(len(n.Children), btw)
 	locate := a.locateKey == s.Key
 	if locate && !selected {
 		row.Background(tint(t.Accent, 0.07)).Border(1, tint(t.Accent, 0.3))
@@ -955,7 +963,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 				arrow = chevronDownMark
 			}
 			toggle := ui.Row(c).Width(12).Height(18).AlignItems(ui.Center).
-				Tooltip(fmt.Sprintf("子 Agent %d · 点击展开或折叠", n.Count-1))
+				Tooltip(family + " · 点击展开或折叠")
 			toggle.Children(func() { ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted) })
 			if toggle.Clicked() {
 				*open = !*open
@@ -966,7 +974,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 			// session title at the same x, instead of a few points right of it.
 			ui.Row(c).Width(8)
 		}
-		a.sessionRowBody(c, s, selected, n.Count-1, handoffMember)
+		a.sessionRowBody(c, s, selected, family, handoffMember)
 	})
 	if row.Clicked() {
 		a.openSession(s.Key)
@@ -997,16 +1005,16 @@ func (a *App) styleSessionRow(row ui.Element, t *ui.Theme, selected bool) {
 // sessionRowBody is what every session row shows, in the tree and in the
 // home list alike: mark, title, state, time. Cost and the long status stay
 // in the tooltip, where they are available without competing with the title.
-// subs is the count of folded sub-agent rows, zero in the flat list.
-func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, subs int, handoffMember bool) {
+// subs summarizes direct children, including folded side questions.
+func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, subs string, handoffMember bool) {
 	t := c.Theme()
 	if selected && a.theme == paperPalette {
 		ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(paperLight.fileInk).IgnoreInput(true)
 	}
 	engineAvatar(c, s.Engine, 14)
 	title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().Grow(1).Tooltip(a.sessionTip(s))
-	if subs > 0 {
-		ui.Text(c, fmt.Sprintf("子 Agent %d", subs)).FontSize(10).TextColor(t.TextMuted).SingleLine()
+	if subs != "" {
+		ui.Text(c, subs).FontSize(10).TextColor(t.TextMuted).SingleLine()
 	}
 	if selected {
 		title.FontWeight(600)
@@ -1073,7 +1081,7 @@ func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
 // facts the one line has no room for.
 func (a *App) sessionTip(s *model.Session) string {
 	tip := s.Title
-	if s.ParentThreadID != "" {
+	if s.ParentThreadID != "" && !s.BTW {
 		tip = tree.AgentLabel(*s) + "\n" + tip
 	}
 	if s.Status != "" {

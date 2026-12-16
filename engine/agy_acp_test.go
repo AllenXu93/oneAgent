@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,7 +50,9 @@ func fakeAgyACP() {
 		}
 		switch m.Method {
 		case "initialize":
-			if fakeMode() == "acp-no-images" {
+			if strings.HasPrefix(fakeMode(), "fork-") {
+				reply(m.ID, `{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"fork":{}}}}`)
+			} else if fakeMode() == "acp-no-images" {
 				reply(m.ID, `{"protocolVersion":1}`)
 			} else if fakeMode() == "acp-replays-history" {
 				reply(m.ID, `{"protocolVersion":1,"agentInfo":{"version":"1.5.18"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}`)
@@ -58,6 +61,20 @@ func fakeAgyACP() {
 			} else {
 				reply(m.ID, `{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true}}}`)
 			}
+		case "session/fork":
+			switch fakeMode() {
+			case "fork-error":
+				fail(m.ID, -32602, "cannot fork")
+				continue
+			case "fork-parent":
+				sid = m.Params.Session
+			case "fork-empty":
+				sid = ""
+			default:
+				sid = fakeForkID
+			}
+			chunk("old reply")
+			reply(m.ID, fmt.Sprintf(`{"sessionId":%q,"models":{"currentModelId":"gemini-4-neon"},"configOptions":[{"id":"model","currentValue":"gemini-4-neon"},{"id":"thought_level","currentValue":"high"},{"id":"mode","currentValue":"default"}]}`, sid))
 		case "session/new", "session/resume", "session/load":
 			if m.Params.Session != "" {
 				sid = m.Params.Session
@@ -100,6 +117,15 @@ func fakeAgyACP() {
 				continue
 			}
 			active = m.ID
+			if strings.HasPrefix(fakeMode(), "fork-") {
+				if m.Params.Session != fakeForkID || len(m.Params.Prompt) != 1 || m.Params.Prompt[0].Text != "hello" {
+					fail(m.ID, -32602, "wrong prompt or session")
+					continue
+				}
+				chunk(fakeReply)
+				reply(active, end)
+				continue
+			}
 			if replayOnPrompt {
 				chunk("old reply")
 				ready()
@@ -347,4 +373,36 @@ func startAgySteeringTest(t *testing.T, h *harness, req Request) (*Turn, <-chan 
 		t.Fatal(err)
 	}
 	return turn, ready
+}
+
+func TestAgyACPAsideFork(t *testing.T) {
+	h := newHarness(t, agyDriver{}, "fork-ok")
+	req := h.request(true)
+	req.Fork, req.Resume, req.NoTools, req.Model = true, "parent", true, "gemini-4-neon-high"
+	out := h.run(req)
+	log := h.logged()
+	if out.result.Err != nil || out.result.NativeID != fakeForkID || out.result.Output != fakeReply || out.hasText("old reply") {
+		t.Fatalf("result %+v log %s", out.result, log)
+	}
+	if !strings.Contains(log, `"--agent" "oneagent-notools-`) || strings.Contains(log, "--dangerously") || strings.Contains(log, "--print") || strings.Count(log, `"method":"session/fork"`) != 1 || strings.Count(log, `"method":"session/prompt"`) != 1 || strings.Count(log, `"sessionId":"parent"`) != 1 || strings.Contains(log, "session/set_config_option") {
+		t.Fatal(log)
+	}
+	if _, err := os.Stat(filepath.Join(req.CWD, ".agents")); !os.IsNotExist(err) {
+		t.Fatal("wrote a private agent to the project")
+	}
+}
+
+func TestAgyForkNeverFallsBackToParent(t *testing.T) {
+	for _, mode := range []string{"legacy", "ok", "fork-error", "fork-parent", "fork-empty"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t, agyDriver{}, mode)
+			req := h.request(false)
+			req.Fork, req.Resume, req.NoTools = true, "parent", true
+			out := h.run(req)
+			log := h.logged()
+			if out.result.Err == nil || out.result.NativeID != "" || len(out.natives) > 0 || strings.Contains(log, "session/prompt") || strings.Contains(log, "--print") || strings.Contains(log, "session/resume") || strings.Contains(log, "session/load") {
+				t.Fatalf("%+v %s", out.result, log)
+			}
+		})
+	}
 }

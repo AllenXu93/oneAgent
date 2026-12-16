@@ -62,7 +62,7 @@ func (a *App) View(c *ui.Context) {
 	if a.sidebarWidth < sidebarWidthMin {
 		a.sidebarWidth = sidebarWidthMin
 	}
-	narrowFiles := a.filePane != nil && !a.resultReviewOpen() && width-a.sidebarWidth < 680
+	narrowFiles := a.hasSidePane() && width-a.sidebarWidth < 680
 	narrowPaper := a.theme == paperPalette && width < 880
 	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles ||
 		a.isReadingPaper() || narrowPaper && !a.paperSidebarOpen)
@@ -91,7 +91,7 @@ func (a *App) headerShown() bool {
 	if a.settings != nil || a.newChat != nil {
 		return false
 	}
-	return a.recap != nil || (a.detail != nil && !a.resultReviewOpen() && !a.isReadingPaper() &&
+	return a.recap != nil || (a.detail != nil && !a.isReadingPaper() &&
 		a.reviews.overview.NativeID == "")
 }
 
@@ -127,6 +127,10 @@ func sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 	})
 }
 
+func (a *App) hasSidePane() bool {
+	return a.filePane != nil || a.results.panel != nil
+}
+
 func (a *App) sessionPanes(c *ui.Context) {
 	dir := ""
 	if a.settings == nil && a.newChat == nil && a.recap == nil && a.detail != nil && !a.detail.Session.Remote {
@@ -134,18 +138,38 @@ func (a *App) sessionPanes(c *ui.Context) {
 	}
 	a.syncComposerGit(dir)
 	p := a.filePane
-	if p == nil || a.settings != nil || a.recap != nil || a.resultReviewOpen() || a.isReadingPaper() {
+	if p != nil && p.scope != a.fileScope() && p.listCollapsed {
+		// A preview belongs to its session. Do not turn it into an open
+		// directory when the user selects another conversation.
+		a.filePane, p = nil, nil
+	}
+	result := a.results.panel
+	if !a.hasSidePane() || a.settings != nil || a.recap != nil || a.isReadingPaper() {
 		a.syncFileWatch(nil)
 		a.main(c)
 		return
 	}
-	if p.scope != a.fileScope() {
+	if result != nil && a.resultReviewOpen() && !result.chatAligned {
+		a.scrollToResultTurn(result.turn)
+		result.chatAligned = true
+	}
+	if result == nil && p.scope != a.fileScope() {
 		p = a.showFiles(workspaceFiles)
 	}
-	ui.SplitPercent(c, &a.fileSplit, func() {
-		a.main(c)
-	}, func() {
-		a.filePanelView(c, p)
+	ui.SplitPercent(c, &a.fileSplit, func() { a.main(c) }, func() {
+		if result != nil {
+			if a.results.panel == result {
+				ui.Column(c).Fill().MinWidth(0).Clip().Background(c.Theme().Surface).Children(func() {
+					if a.resultReviewOpen() {
+						a.resultReviewWorkspace(c, result)
+					} else {
+						a.turnResultView(c, result)
+					}
+				})
+			}
+		} else if a.filePane == p {
+			a.filePanelView(c, p)
+		}
 	}).SplitReset(fileSplitDefault).Fill()
 	a.syncFileWatch(a.filePane)
 }
@@ -153,6 +177,10 @@ func (a *App) sessionPanes(c *ui.Context) {
 func (a *App) main(c *ui.Context) {
 	a.syncConversationFeed()
 	a.syncTurnResults()
+	if a.btw != nil && (a.btw.key != a.selected || a.newChat != nil) {
+		a.closeBTW()
+	}
+	a.syncToolbox()
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
 		if a.settings != nil {
@@ -200,10 +228,6 @@ func (a *App) main(c *ui.Context) {
 			return
 		}
 		a.configureMarkdown()
-		if a.resultReviewOpen() {
-			a.resultReviewWorkspace(c, a.results.panel)
-			return
-		}
 		if a.isReadingPaper() {
 			a.readingBar(c)
 			if a.reviews.overview.NativeID != "" {
@@ -221,7 +245,7 @@ func (a *App) main(c *ui.Context) {
 		if a.reviews.overview.NativeID != "" {
 			a.reviewOverview(c)
 		} else {
-			a.conversationWithResults(c)
+			a.conversation(c)
 		}
 		if !completionOnly(a.detail.Session) {
 			a.composer(c)

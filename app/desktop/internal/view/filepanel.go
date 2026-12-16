@@ -25,7 +25,7 @@ const (
 	conversationFiles
 )
 
-const fileListWidth float32 = 212
+const fileListPercent float32 = 38
 
 type fileScope struct {
 	key, cwd, machine string
@@ -41,7 +41,7 @@ type filePanel struct {
 	preview       *panelPath
 	list          *ui.ListState
 	sessionList   ui.ListState
-	listWidth     float32
+	listPercent   float32
 	listCollapsed bool
 	filesDetail   *model.Detail
 	files         []sessionFile
@@ -83,7 +83,7 @@ func (a *App) showFiles(mode int) *filePanel {
 		if scope.remote {
 			mode = conversationFiles
 		}
-		p = &filePanel{scope: scope, listWidth: fileListWidth}
+		p = &filePanel{scope: scope, listPercent: fileListPercent}
 		a.filePane = p
 	}
 	p.mode = mode
@@ -94,9 +94,32 @@ func (a *App) showConversationFiles(s model.Session) *filePanel {
 	if s.Key == a.selected {
 		return a.showFiles(conversationFiles)
 	}
-	p := &filePanel{scope: a.fileScope(), origin: s, mode: conversationFiles, listWidth: fileListWidth}
+	p := &filePanel{scope: a.fileScope(), origin: s, mode: conversationFiles, listPercent: fileListPercent}
 	a.filePane = p
 	return p
+}
+
+// expandWorkingDirectory is also used from the toolbox path row. There
+// the path means the session root, even after browsing into a subfolder.
+func (a *App) expandWorkingDirectory() {
+	a.dismissResultForFile()
+	p := a.showFiles(workspaceFiles)
+	p.listCollapsed = false
+	p.dir = nil
+}
+
+func (a *App) toggleWorkspaceDirectory() {
+	if a.results.panel != nil {
+		a.expandWorkingDirectory()
+		return
+	}
+	p := a.filePane
+	if p != nil && !p.standalone && !p.scope.remote && p.mode != workspaceFiles {
+		p.mode = workspaceFiles
+		p.listCollapsed = false
+		return
+	}
+	a.toggleFileList()
 }
 
 func (a *App) toggleFileList() {
@@ -119,7 +142,7 @@ func (p *filePanel) directoryScope() fileScope {
 }
 
 func (a *App) browseFolder(path string) {
-	p := &filePanel{scope: a.fileScope(), standalone: true, listWidth: fileListWidth}
+	p := &filePanel{scope: a.fileScope(), standalone: true, listPercent: fileListPercent}
 	a.filePane = p
 	a.readPanelPath(p, path, true)
 }
@@ -130,6 +153,9 @@ func (a *App) readPanelPath(p *filePanel, path string, directory bool) {
 
 func (a *App) readPanelPathAtLine(p *filePanel, path string, directory bool, line int) {
 	path = filepath.Clean(path)
+	if !directory && (p.standalone || !p.directoryScope().remote) && a.openLocalMedia(path) {
+		return
+	}
 	if !directory && p.preview != nil && p.preview.path == path {
 		p.preview.targetLine, p.preview.jumpToLine = line, line > 0
 		if line > 0 {
@@ -368,7 +394,7 @@ func (a *App) filePanelView(c *ui.Context, p *filePanel) {
 		list()
 		return
 	}
-	ui.Split(c, &p.listWidth, list, func() { a.filePreview(c, p) }).SplitReset(fileListWidth).Fill()
+	ui.SplitPercent(c, &p.listPercent, list, func() { a.filePreview(c, p) }).SplitReset(fileListPercent).Fill()
 }
 
 func (a *App) directoryFileList(c *ui.Context, p *filePanel) {
@@ -529,10 +555,10 @@ func (a *App) fileRow(c *ui.Context, p *filePanel, path, origin string, director
 		}
 		ui.Icon(c, mark).Size(13, 13).TextColor(t.TextMuted)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine()
+			ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine().TruncateMiddle().FillWidth()
 			if origin != "" {
 				parent := filepath.Base(filepath.Dir(path))
-				ui.Text(c, origin+" · "+parent).FontSize(10).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, origin+" · "+parent).FontSize(10).TextColor(t.TextMuted).SingleLine().TruncateMiddle().FillWidth()
 			}
 		})
 		if directory {
@@ -559,7 +585,7 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 		ui.Column(c).FillWidth().Padding(6, 10).Gap(4).Children(func() {
 			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, fileMark).Size(13, 13).TextColor(t.TextMuted)
-				ui.Text(c, filepath.Base(item.path)).FontSize(12).Bold().SingleLine().Grow(1).MinWidth(0).Tooltip(item.path)
+				ui.Text(c, filepath.Base(item.path)).FontSize(12).Bold().SingleLine().TruncateMiddle().Grow(1).MinWidth(0).Tooltip(item.path)
 				if fileButton(c, "×", "关闭预览").Clicked() {
 					p.preview = nil
 					if p.listCollapsed {

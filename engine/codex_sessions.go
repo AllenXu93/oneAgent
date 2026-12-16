@@ -380,6 +380,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 				Model           string              `json:"model"`
 				TotalTokenUsage *codexUsageSnapshot `json:"total_token_usage"`
 				LastTokenUsage  *codexUsageSnapshot `json:"last_token_usage"`
+				Window          int64               `json:"model_context_window"`
 			} `json:"info"`
 		} `json:"payload"`
 	}
@@ -479,7 +480,13 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 			meta.State = StateFailed
 		case "token_count":
 			if p.Info != nil {
-				return codexUsageEvents(meta, p.Info.TotalTokenUsage, p.Info.LastTokenUsage, firstNonEmpty(p.Info.Model, meta.Model)), at
+				model := firstNonEmpty(p.Info.Model, meta.Model)
+				events := codexUsageEvents(meta, p.Info.TotalTokenUsage, p.Info.LastTokenUsage, model)
+				if last := p.Info.LastTokenUsage; last != nil && len(events) > 0 {
+					snapshot := ContextSnapshot{Tokens: last.usage(model).ContextTokens(), Window: p.Info.Window, Model: model}.event()
+					events[0].Kind, events[0].Input = snapshot.Kind, snapshot.Input
+				}
+				return events, at
 			}
 		}
 		return nil, at

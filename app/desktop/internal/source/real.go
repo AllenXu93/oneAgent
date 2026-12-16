@@ -19,6 +19,7 @@ import (
 	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -902,6 +903,9 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 		Archived:          row.Archived,
 		Remote:            !local,
 	}
+	if parent := row.Labels[session.BTWParentLabel]; parent != "" {
+		view.BTW, view.ParentThreadID = true, parent
+	}
 	if row.Started != nil {
 		view.Started = *row.Started
 	}
@@ -965,4 +969,27 @@ func (s *Sessions) WorkspaceRules(ctx context.Context, p daemonapi.WorkspaceRule
 		return handoff.WorkspaceRulesVersion{}, errors.New("本机服务不支持工作区规则")
 	}
 	return c.WorkspaceRules(ctx, p)
+}
+
+func (s *Sessions) AnswerAside(ctx context.Context, row model.Session, prompt string) (string, error) {
+	if row.Remote {
+		return "", errors.New("远端会话暂不支持临时提问")
+	}
+	client, ok := s.conversations.(interface {
+		AnswerAside(context.Context, string, string) (string, error)
+	})
+	if !ok {
+		return "", errors.New("本机服务不支持分叉提问")
+	}
+	answer, err := client.AnswerAside(ctx, row.Key, prompt)
+	if !errors.Is(err, daemonclient.ErrAsideUnavailable) {
+		return answer, err
+	}
+	// A pre-BTW daemon rejected the endpoint before starting any work. Use
+	// the CLI's managed worker path only in that case, never retry a timeout.
+	m, err := session.NewManager(session.Options{Config: s.cfg})
+	if err != nil {
+		return "", err
+	}
+	return m.AnswerAside(ctx, session.Aside{Engine: row.Engine, CWD: row.CWD, ManagedID: row.ManagedID, NativeID: row.NativeID, Model: row.Model, Effort: row.Effort, Question: prompt}, nil)
 }

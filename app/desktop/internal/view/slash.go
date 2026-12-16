@@ -312,7 +312,7 @@ func (a *App) slashMenu(c *ui.Context, anchor ui.Element, agentName string, item
 						if row.Clicked() {
 							a.slash = slashState{}
 							a.invalidate()
-							if item.run != nil {
+							if item.run != nil && item.name != "btw" {
 								*draft = slashRemove(*draft, start)
 							} else {
 								cmd := "/" + item.name + " "
@@ -389,7 +389,7 @@ func (a *App) slashKey(k ui.TextKey, items []slashItem, draft *string) bool {
 	case ui.KeyEnter:
 		item := matches[index]
 		a.slash = slashState{}
-		if item.run != nil {
+		if item.run != nil && item.name != "btw" {
 			text := slashRemove(k.Text(), start)
 			k.SetText(text)
 			*draft = text

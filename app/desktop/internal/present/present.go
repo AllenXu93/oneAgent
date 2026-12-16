@@ -25,8 +25,45 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 			events = foldRecoveredAgyToolErrors(events, s.Status == "in_progress")
 		}
 		d.Turns = turnview.Build(events, s.Model, s.Effort)
+		for _, e := range events {
+			applyContext(d, e)
+		}
 	}
 	return d
+}
+
+// A billing delta can cover several requests (notably Codex's token_count).
+// Only use explicit snapshots or known per-message counters, never Cost.
+func applyContext(d *model.Detail, e engine.Event) {
+	if e.Imported {
+		return
+	}
+	prev := d.Context
+	if e.Type == engine.TypeNotice {
+		if _, after, ok := turnview.CompactNotice(e); ok {
+			d.Context.Tokens = max(after, 0)
+			d.ContextAt = e.Time
+		}
+		return
+	}
+	s, ok := e.ContextSnapshot()
+	if !ok {
+		if e.Usage == nil || (d.Session.Engine != "claude" && d.Session.Engine != "pi" && d.Session.Engine != "agy") {
+			return
+		}
+		s = engine.ContextSnapshot{Model: e.Usage.Model, Tokens: e.Usage.ContextTokens()}
+	}
+	if s.Servers == nil {
+		s.Servers = prev.Servers
+	}
+	if s.Window == 0 && s.Model != "" && s.Model == prev.Model {
+		s.Window = prev.Window
+	}
+	if s.Tokens == 0 {
+		d.Context.Servers = s.Servers
+		return
+	}
+	d.Context, d.ContextAt = s, e.Time
 }
 
 // AGY can record the same tool failure in its native history and the live

@@ -16,6 +16,7 @@ type Session struct {
 	Key               string `json:"key"`
 	ManagedID         string `json:"managed_id,omitempty"`
 	NativeID          string `json:"native_id,omitempty"`
+	BTW               bool   `json:"btw,omitempty"`
 	ParentThreadID    string `json:"parent_thread_id,omitempty"`
 	AgentPath         string `json:"agent_path,omitempty"`
 	ProjectID         string `json:"project_id,omitempty"`
@@ -99,10 +100,12 @@ type ModelUsage = turnview.ModelUsage
 
 // Detail is one session's structured conversation.
 type Detail struct {
-	Actions []engine.PendingAction `json:"-"`
-	Session Session                `json:"session"`
-	Turns   []*Turn                `json:"turns"`
-	Cost    CostSummary            `json:"cost"`
+	Context   engine.ContextSnapshot `json:"-"`
+	ContextAt time.Time              `json:"-"`
+	Actions   []engine.PendingAction `json:"-"`
+	Session   Session                `json:"session"`
+	Turns     []*Turn                `json:"turns"`
+	Cost      CostSummary            `json:"cost"`
 	// CostPartial says Cost covers only the pages read so far: older calls
 	// are still being read, so the price can only grow.
 	CostPartial bool `json:"-"`

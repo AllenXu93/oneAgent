@@ -140,6 +140,9 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	// session or lose the point the branch was chosen for.
 	if !compact && session.NativeID == "" && session.ForkedFrom != "" {
 		req.Resume, req.Fork, req.ForkAt = session.ForkedFrom, true, session.ForkAt
+		if session.Labels[BTWParentLabel] == session.ForkedFrom {
+			req.Prompt = engine.WrapTaskContext(req.Prompt, asideContext)
+		}
 	}
 	skip := 0
 	var err error

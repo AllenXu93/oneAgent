@@ -190,3 +190,27 @@ func BenchmarkRebuildWindow(b *testing.B) {
 		})
 	}
 }
+
+func TestContextTracksLastCallAndCompaction(t *testing.T) {
+	session := model.Session{Engine: "codex"}
+	events := []engine.Event{
+		{Time: at(0), Type: engine.TypeUsage, Usage: &engine.TokenUsage{Input: 900000}},
+		{Time: at(1), Type: engine.TypeUsage, Kind: engine.ContextSnapshotKind, Input: []byte(`{"tokens":12345,"window":100000}`)},
+		{Time: at(2), Type: engine.TypeUsage, Usage: &engine.TokenUsage{Input: 90000}},
+	}
+	if d := Detail(session, events[:1]); d.Context.Tokens != 0 {
+		t.Fatal("billing delta interpreted as occupancy")
+	}
+	d := Detail(session, events)
+	if d.Context.Tokens != 12345 || d.Context.Window != 100000 || d.ContextAt != at(1) {
+		t.Fatalf("snapshot %+v", d.Context)
+	}
+	applyContext(d, engine.Event{Time: at(3), Type: engine.TypeNotice, Kind: engine.NoticeCompact, Text: "compacted: 12345 → 2500 tokens"})
+	if d.Context.Tokens != 2500 || d.Context.Window != 100000 {
+		t.Fatalf("post-compaction %+v", d.Context)
+	}
+	applyContext(d, engine.Event{Time: at(4), Type: engine.TypeNotice, Kind: engine.NoticeCompact, Text: "context compacted"})
+	if d.Context.Tokens != 0 {
+		t.Fatal("kept stale usage after compaction")
+	}
+}

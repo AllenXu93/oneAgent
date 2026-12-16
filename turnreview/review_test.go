@@ -302,3 +302,41 @@ func TestReviewUnbornAndLinkedWorktree(t *testing.T) {
 		t.Fatalf("linked path: %+v", f)
 	}
 }
+
+func TestWorktreeLiveReview(t *testing.T) {
+	ctx := context.Background()
+	d := repo(t)
+	w := filepath.Join(t.TempDir(), "linked")
+	git(t, d, "worktree", "add", "-qb", "linked", w)
+	w, err := filepath.EvalSymlinks(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(d, "unrelated"), "wrong")
+	put(t, filepath.Join(w, "keep"), "staged\n")
+	git(t, w, "add", "keep")
+	put(t, filepath.Join(w, "keep"), "working\n")
+	put(t, filepath.Join(w, "ignored.png"), "ignored")
+	put(t, filepath.Join(w, "new name"), "line\nsecond")
+	put(t, filepath.Join(w, "binary"), "a\x00b")
+	before := git(t, w, "status", "--porcelain")
+	got, err := ReadWorktree(ctx, d, w)
+	if err != nil || got == nil || got.Branch != "linked" || got.Summary.FileCount != 3 || got.Summary.Added != 3 || got.Summary.Deleted != 1 {
+		t.Fatalf("bad workspace %+v %v", got, err)
+	}
+	for _, f := range got.Files {
+		if f.Path == "binary" && f.Binary {
+			continue
+		}
+		patch, err := got.Patch(ctx, f.ID)
+		if err != nil || !(strings.Contains(patch.Text, "+working") || strings.Contains(patch.Text, "+second")) {
+			t.Fatalf("bad patch %v %v", patch, err)
+		}
+	}
+	if git(t, w, "status", "--porcelain") != before {
+		t.Fatal("changed worktree")
+	}
+	if _, err := ReadWorktree(ctx, d, repo(t)); err == nil {
+		t.Fatal("followed unrelated worktree")
+	}
+}

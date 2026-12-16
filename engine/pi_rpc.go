@@ -20,17 +20,19 @@ type piTurn struct {
 	sink Sink
 	mu   sync.Mutex
 	// native is the session ID. A taken-over turn gets it from Request.Resume.
-	native   string
-	model    string
-	reply    string // the last assistant text
-	failure  string // the last assistant message's error, cleared when a later one succeeds
-	running  bool   // a run is active, so input can be steered into it
-	settled  bool
-	inflight int     // steers not answered yet; the turn stays open for them
-	held     *piHeld // set when the turn is held open
-	aborted  bool
-	done     chan struct{}
-	doneOnce sync.Once
+	native      string
+	model       string
+	windowModel string
+	window      int64
+	reply       string // the last assistant text
+	failure     string // the last assistant message's error, cleared when a later one succeeds
+	running     bool   // a run is active, so input can be steered into it
+	settled     bool
+	inflight    int     // steers not answered yet; the turn stays open for them
+	held        *piHeld // set when the turn is held open
+	aborted     bool
+	done        chan struct{}
+	doneOnce    sync.Once
 	// deltas reports incremental text. streamBase names the message being streamed,
 	// and streams holds one ID per kind of text, since thinking and the reply are two
 	// streams even when they are in one message.
@@ -206,6 +208,13 @@ func (t *piTurn) update(raw json.RawMessage, emit func(Event)) {
 // sent them, and system messages carry the prompt and tools, so neither is an event.
 func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 	var m struct {
+		Usage struct {
+			Input      int64 `json:"input"`
+			Output     int64 `json:"output"`
+			CacheRead  int64 `json:"cacheRead"`
+			CacheWrite int64 `json:"cacheWrite"`
+			Total      int64 `json:"totalTokens"`
+		} `json:"usage"`
 		Role         string          `json:"role"`
 		Content      json.RawMessage `json:"content"`
 		Provider     string          `json:"provider"`
@@ -228,6 +237,17 @@ func (t *piTurn) message(raw json.RawMessage, emit func(Event)) {
 		}
 	}
 	joined := strings.Join(text, "")
+	u := m.Usage
+	count := TokenUsage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}.ContextTokens()
+	if count > 0 && count == u.Total {
+		t.mu.Lock()
+		var window int64
+		if m.Model == t.windowModel {
+			window = t.window
+		}
+		t.mu.Unlock()
+		emit(ContextSnapshot{Model: piModelName(m.Provider, m.Model), Tokens: count, Window: window}.event())
+	}
 	if strings.TrimSpace(joined) != "" {
 		// Every text block's deltas share one ID, and this joined event replaces them.
 		emit(Event{Type: TypeAssistant, Text: joined, StreamID: t.streamID("text", 0)})
@@ -472,6 +492,7 @@ func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []
 	}
 	if state.Model.ID != "" {
 		t.model = piModelName(state.Model.Provider, state.Model.ID)
+		t.windowModel, t.window = state.Model.ID, int64(state.Model.ContextWindow)
 	}
 	native := t.native
 	t.mu.Unlock()

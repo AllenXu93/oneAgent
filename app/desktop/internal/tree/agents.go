@@ -101,6 +101,9 @@ func attachAgents(nodes []*Node, children map[string][]model.Session) {
 // AgentLabel is a display label only; the original title remains available in
 // the conversation and its tooltip.
 func AgentLabel(s model.Session) string {
+	if s.BTW {
+		return "BTW · " + s.Title
+	}
 	if s.ParentThreadID == "" {
 		return s.Title
 	}

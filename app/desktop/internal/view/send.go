@@ -36,6 +36,16 @@ func (a *App) send(text string) bool { return a.sendWith(text, false) }
 // the running turn as soon as the queue has a turn ID. Ctrl+Enter uses it, so
 // one keystroke writes and steers.
 func (a *App) sendWith(text string, steer bool) bool {
+	// Button sends and Ctrl+Enter bypass the slash menu. A side question
+	// must never enter the normal turn queue, even when the agent is busy.
+	if a.detail != nil && a.reviews.key != a.selected {
+		if cmd, args, ok := slashCommandAt(a.conversationSlashCommands(), strings.TrimSpace(text)); ok && cmd.name == "btw" {
+			a.draft = ""
+			a.slash = slashState{}
+			cmd.run(args)
+			return a.draft == ""
+		}
+	}
 	return a.sendDraft(text, steer, nil)
 }
 

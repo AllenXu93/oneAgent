@@ -56,6 +56,10 @@ func fileTarget(dest, cwd string) (string, bool) {
 }
 
 func fileTargetAtLine(dest, cwd string) (string, int, bool) {
+	return resolveFileTarget(dest, cwd, false)
+}
+
+func resolveFileTarget(dest, cwd string, remote bool) (string, int, bool) {
 	dest = strings.TrimSpace(dest)
 	if dest == "" || strings.HasPrefix(dest, "#") {
 		return "", 0, false
@@ -82,6 +86,9 @@ func fileTargetAtLine(dest, cwd string) (string, int, bool) {
 	if line == 0 {
 		line = pathLine
 	}
+	if remote && strings.HasPrefix(path, "~/") {
+		return path, line, true
+	}
 	path = localWorkingDir(path)
 	if strings.HasPrefix(path, "~/") {
 		return "", 0, false
@@ -102,7 +109,7 @@ func sessionFiles(d *model.Detail) []sessionFile {
 	var out []sessionFile
 	seen := map[string]bool{}
 	add := func(dest, origin string) {
-		path, ok := fileTarget(dest, d.Session.CWD)
+		path, _, ok := resolveFileTarget(dest, d.Session.CWD, d.Session.Remote)
 		if !ok || seen[path] {
 			return
 		}
@@ -117,6 +124,9 @@ func sessionFiles(d *model.Detail) []sessionFile {
 				case parser.Link, parser.Image:
 					add(in.Dest, origin)
 				case parser.Code:
+					if origin == "工具输出" {
+						continue
+					}
 					if !strings.ContainsAny(in.Text, "\n\t =(){};*?") && fileExtension.MatchString(filepath.Ext(fileLine.ReplaceAllString(in.Text, ""))) {
 						add(in.Text, origin)
 					}
@@ -126,6 +136,9 @@ func sessionFiles(d *model.Detail) []sessionFile {
 	}
 	for _, turn := range d.Turns {
 		for _, b := range turn.Blocks {
+			if b.Streaming {
+				continue
+			}
 			switch b.Kind {
 			case model.BlockUser:
 				body, images := splitImageFiles(b.Text)
@@ -146,6 +159,8 @@ func sessionFiles(d *model.Detail) []sessionFile {
 				tool := b.Tool
 				if tool.Kind == model.ToolWrite || tool.Kind == model.ToolEdit {
 					add(tool.Path, "创建或修改")
+				} else if tool.Kind == model.ToolRead {
+					add(tool.Path, "读取")
 				}
 				markdownFiles(tool.Output, "工具输出")
 				var patch string
@@ -277,15 +292,19 @@ func (a *App) openFile(path string) {
 	a.openSessionFile(a.detail.Session, path)
 }
 
-func (a *App) openSessionFile(s model.Session, path string) {
-	a.openSessionFileAtLine(s, path, 0)
+func (a *App) openSessionFile(s model.Session, path string) *filePanel {
+	return a.openSessionFileAtLine(s, path, 0)
 }
 
-func (a *App) openSessionFileAtLine(s model.Session, path string, line int) {
+func (a *App) openSessionFileAtLine(s model.Session, path string, line int) *filePanel {
 	if s.Remote {
 		a.sendErr = "文件位于远端机器 " + s.Machine + "，可复制路径后在该机器打开"
-		return
+		return nil
 	}
+	if a.openLocalMedia(path) {
+		return nil
+	}
+	a.dismissResultForFile()
 	a.rememberPaperPlace()
 	a.readingSession = ""
 	p := a.filePane
@@ -295,9 +314,43 @@ func (a *App) openSessionFileAtLine(s model.Session, path string, line int) {
 	}
 	if p == nil || p.scope != a.fileScope() || p.origin.Key != origin || p.standalone {
 		p = a.showConversationFiles(s)
+		// Message links and attachments open a preview alone. A directory
+		// the user explicitly opened alongside it stays where it was.
+		p.listCollapsed = true
+		if !s.Remote {
+			p.mode = workspaceFiles
+		}
 	}
 	a.readPanelPathAtLine(p, path, false, line)
+	return p
 }
+
+// Media opens above or outside the session without disturbing the current
+// right pane. Callers check the owning machine before dispatching local paths.
+func (a *App) openLocalMedia(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	if isImagePath(path) || ext == ".svg" {
+		a.openLocalImage(path)
+		return true
+	}
+	if ext == ".html" || ext == ".htm" {
+		target, err := filepath.Abs(path)
+		if err != nil {
+			a.sendErr = err.Error()
+			return true
+		}
+		a.openTarget((&url.URL{Scheme: "file", Path: filepath.ToSlash(target)}).String())
+		return true
+	}
+	return false
+}
+
+func (a *App) dismissResultForFile() {
+	if a.results.panel != nil {
+		a.closeTurnResult()
+	}
+}
+
 func (a *App) openTarget(target string) {
 	go func() {
 		command := "open"
