@@ -9,11 +9,12 @@ import (
 
 // pickOption is one row in a select's panel.
 type pickOption struct {
-	label   string
-	value   string
-	note    string
-	tip     string
-	checked bool
+	label    string
+	value    string
+	note     string
+	tip      string
+	checked  bool
+	disabled bool
 	// engine is the real engine ID whose icon heads the row, when the row
 	// chooses an agent. It is never a composite value such as a session key.
 	engine string
@@ -70,6 +71,10 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 		chip = ui.Row(c).Gap(6).AlignItems(ui.Center).Height(32).Padding(0, 12).
 			Radius(8).Border(1, t.Border).Background(t.Surface).Tooltip(tip)
 		labelSize, arrowSize = 13, 11
+		if a.composerPaneWidth(c) < 620 {
+			chip.Padding(0, 5).Gap(3)
+			arrowSize = 9
+		}
 	} else {
 		inset := float32(8)
 		if spec.compact {
@@ -82,6 +87,9 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 	if spec.triggerMax > 0 {
 		labelMax = spec.triggerMax
 		chip.Shrink(1).MinWidth(28)
+		if spec.large && spec.engine != "" && strings.HasPrefix(label, "CLI · ") {
+			chip.Shrink(0)
+		}
 	}
 	if chip.Hovered() {
 		chip.Background(t.SurfaceHover)
@@ -230,7 +238,7 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 				}
 				return len(options) > 0
 			case ui.KeyEnter:
-				if len(options) > 0 {
+				if len(options) > 0 && !options[a.pickIndex].disabled {
 					pick(options[a.pickIndex].value)
 				}
 				return true
@@ -278,14 +286,18 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 					if spec.search && row == a.pickReveal {
 						el.ScrollIntoView()
 					}
-					if el.Hovered() || highlight {
+					if !opt.disabled && (el.Hovered() || highlight) {
 						el.Background(tint(t.Text, 0.055))
 					}
 					el.Children(func() {
 						if spec.large && opt.engine != "" {
 							engineAvatar(c, opt.engine, 17)
 						}
-						ui.Text(c, opt.label).FontSize(labelSize).TextColor(t.Text).
+						fg := t.Text
+						if opt.disabled {
+							fg = t.TextMuted
+						}
+						ui.Text(c, opt.label).FontSize(labelSize).TextColor(fg).
 							SingleLine().Grow(1).Tooltip(opt.tip)
 						if opt.note != "" {
 							ui.Text(c, opt.note).FontSize(noteSize).TextColor(t.TextMuted).
@@ -297,7 +309,7 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 							ui.Row(c).Width(checkSize)
 						}
 					})
-					if el.Clicked() {
+					if !opt.disabled && el.Clicked() {
 						pick(opt.value)
 					}
 					row++

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -59,4 +60,27 @@ func expandBin(path string) string {
 		return filepath.Join(home, path[2:])
 	}
 	return path
+}
+
+// App bundles install their own CLI without necessarily adding it to PATH.
+// Resolve on every probe so upgrades, removal and reinstalls are visible.
+func bundledCodexPaths() []string {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	var roots []string
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		roots = append(roots, filepath.Join(home, "Applications"))
+	}
+	roots = append(roots, "/Applications")
+	var paths []string
+	for _, root := range roots {
+		for _, name := range []string{"ChatGPT.app", "Codex.app"} {
+			resources := filepath.Join(root, name, "Contents", "Resources")
+			paths = append(paths,
+				filepath.Join(resources, "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+				filepath.Join(resources, "codex"))
+		}
+	}
+	return paths
 }

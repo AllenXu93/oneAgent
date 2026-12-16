@@ -156,9 +156,16 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 	serveFleet("POST /fleet/engines", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p struct {
 			Machine string `json:"machine"`
+			Startup bool   `json:"startup"`
 		}
 		if !decodeRequest(w, r, &p) {
 			return
+		}
+		if p.Startup && p.Machine == "" && fleetService.refresh != nil {
+			if err := fleetService.refresh(ctx); err != nil {
+				writeFleet(w, nil, err)
+				return
+			}
 		}
 		out, err := fleetService.EnginesFor(ctx, p.Machine)
 		writeFleet(w, out, err)

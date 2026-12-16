@@ -64,8 +64,8 @@ func newChatHitBox(view *ui.Tester, label string) (ui.Rect, bool) {
 // assertNewChatToolbarLayout checks that every toolbar control stays inside
 // the window with non-overlapping outer hit boxes, that the 13pt Agent and
 // Model names remain legible, and that the Agent menu opens on click. At
-// 1512pt the whole bar must fit on one line; in narrower windows the
-// Agent/Model group and the action row may wrap when space runs out.
+// The shared send controls occupy one row on wide windows. The destination
+// stays below the card at every width.
 func assertNewChatToolbarLayout(t *testing.T, view *ui.Tester, width int, singleLine bool, agent, model string, rest ...string) {
 	t.Helper()
 	view.Frame()
@@ -86,7 +86,11 @@ func assertNewChatToolbarLayout(t *testing.T, view *ui.Tester, width int, single
 		centers[label] = box.Y + box.H/2
 	}
 	for _, label := range []string{agent, model} {
-		if r := ink[label]; r.W < 60 || r.H < 14.2 {
+		minWidth := float32(60)
+		if label == "CLI · Agy" {
+			minWidth = 55 // Full short name is just over 56pt at 13pt.
+		}
+		if r := ink[label]; r.W < minWidth || r.H < 14.2 {
 			t.Fatalf("%d: selector %q clipped or too small to read: %+v", width, label, r)
 		}
 	}
@@ -98,22 +102,14 @@ func assertNewChatToolbarLayout(t *testing.T, view *ui.Tester, width int, single
 			}
 		}
 	}
-	oneLine := true
-	for _, label := range labels[1:] {
-		if math.Abs(float64(centers[label]-centers[agent])) > 0.5 {
-			oneLine = false
-			break
+	for _, label := range []string{model, "推理 · 默认", "创建并发送"} {
+		if singleLine && math.Abs(float64(centers[label]-centers[agent])) > 0.5 {
+			t.Fatalf("%d: %s is not aligned with the CLI picker", width, label)
 		}
 	}
-	if singleLine && !oneLine {
-		t.Fatalf("wide toolbar takes two lines at %dpt: agent=%.1f send=%.1f", width, centers[agent], centers["创建并发送"])
-	}
-	if !singleLine && !oneLine {
-		if math.Abs(float64(centers[agent]-centers[model])) > 0.5 {
-			t.Fatalf("%d: stacked toolbar split Agent and Model apart: %.1f vs %.1f", width, centers[agent], centers[model])
-		}
-		if centers["创建并发送"] <= centers[agent]+4 {
-			t.Fatalf("%d: narrow toolbar did not wrap actions below the selectors: agent=%.1f send=%.1f", width, centers[agent], centers["创建并发送"])
+	for _, label := range rest {
+		if label != "推理 · 默认" && centers[label] <= centers["创建并发送"] {
+			t.Fatalf("%d: destination %q should follow the composer", width, label)
 		}
 	}
 	if err := view.Click(agent); err != nil {
@@ -142,7 +138,7 @@ func TestNewChatToolbarFitsOneLineWhenThereIsSpace(t *testing.T) {
 	for _, width := range []int{1512, 1180, 1040, 760} {
 		view := ui.NewTester(app.View, width, 800)
 		assertNewChatToolbarLayout(t, view, width, width == 1512,
-			"Antigravity CLI", "gemini-4-neon-medium",
+			"CLI · Agy", "gemini-4-neon-medium",
 			"环境 · 本机", "k8s-manager", "推理 · 默认", "共用目录")
 	}
 }
@@ -176,8 +172,12 @@ func TestGlobalNewChatSelectsRemoteWorkspaceAndRetainsDraftOffline(t *testing.T)
 	}
 	for _, width := range []int{1512, 1040, 760} {
 		tester := ui.NewTester(app.View, width, 800)
+		model := "默认（claude-opus-5.5）"
+		if width == 760 {
+			model = "模型 · 默认"
+		}
 		assertNewChatToolbarLayout(t, tester, width, width == 1512,
-			"Claude Code (demo-cloud)", "默认（claude-opus-5.5）",
+			"CLI · Claude", model,
 			"环境 · demo-cloud", "腾讯云工作区", "推理 · 默认")
 	}
 	app.machines[1].Online = false

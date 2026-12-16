@@ -148,23 +148,22 @@ func (a *App) reviewCLI(c *ui.Context, s model.Session) {
 	if creating {
 		current = st.engine
 	}
-	var options []pickOption
-	for _, id := range engine.IDs() {
-		note := ""
+	list, ready := a.sessionCatalog(s)
+	if creating {
+		if cat := st.catalogs[st.machine]; cat != nil {
+			list, ready = cat.engines, !cat.loading
+		}
+	}
+	spec := composerCLISpec(list, ready, current)
+	for i := range spec.sections[0].options {
+		opt := &spec.sections[0].options[i]
 		if group != nil {
-			note = "新建关联会话"
-			if target := a.reviewRecipient(root, group, s, id); target.Key != "" {
-				note = "续聊已有会话"
+			if target := a.reviewRecipient(root, group, s, opt.value); target.Key != "" {
+				opt.note, opt.disabled = "续聊已有会话", false
+			} else if !opt.disabled {
+				opt.note = "新建关联会话"
 			}
 		}
-		options = append(options, pickOption{
-			label: engineLabel(id), value: id, note: note, engine: id, checked: current == id,
-		})
-	}
-	spec := pickSpec{
-		large: true, engine: current,
-		min: 175, max: 420, triggerMax: 160,
-		sections: []pickSection{{title: "选择 CLI", options: options}},
 	}
 	if group != nil {
 		var sessions []pickOption
@@ -304,9 +303,25 @@ func (a *App) scanReview(s model.Session, target string) {
 	})
 }
 
+func (a *App) sessionCatalog(s model.Session) ([]source.EngineInfo, bool) {
+	if !s.Remote {
+		a.loadEngines()
+		return a.engines, a.enginesLoaded
+	}
+	if a.remoteMachine != s.Machine || a.remoteCatalog == nil {
+		a.remoteMachine = s.Machine
+		a.remoteCatalog = &reviewCatalog{loading: true}
+		a.fetchCatalog(s.Machine, a.remoteCatalog)
+	}
+	return a.remoteCatalog.engines, !a.remoteCatalog.loading
+}
+
 func (a *App) loadReviewCatalog(machine string) {
 	catalog := &reviewCatalog{loading: true}
 	a.reviews.catalogs[machine] = catalog
+	a.fetchCatalog(machine, catalog)
+}
+func (a *App) fetchCatalog(machine string, catalog *reviewCatalog) {
 	a.watching.Add(1)
 	a.background(func() {
 		defer a.watching.Done()
@@ -315,7 +330,7 @@ func (a *App) loadReviewCatalog(machine string) {
 		items, err := a.src.EnginesFor(ctx, machine)
 		a.onMain(func() {
 			catalog.engines, catalog.err, catalog.loading = items, err, false
-			if a.win != nil && a.reviews.catalogs[a.reviews.machine] == catalog {
+			if a.win != nil && (a.reviews.catalogs[a.reviews.machine] == catalog || a.remoteCatalog == catalog) {
 				a.win.Invalidate()
 			}
 		})

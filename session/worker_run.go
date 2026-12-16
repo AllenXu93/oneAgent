@@ -109,8 +109,15 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	})
 	additionalDirs := additionalWorkspaceDirs(w.root, session.Workspace, session.CWD)
 	runtimeCtx := appendAdditionalDirsContext(active.RuntimeContext, additionalDirs)
+	bin := session.Binary
+	// Existing sessions remember the absolute path used on their first turn.
+	if filepath.Base(bin) == w.engine.Command() {
+		if _, err := os.Stat(bin); os.IsNotExist(err) {
+			bin = ""
+		}
+	}
 	req := session.SessionSettings.request(engine.Request{
-		Bin: session.Binary, CWD: session.CWD,
+		Bin: bin, CWD: session.CWD,
 		Resume: session.NativeID, Prompt: active.Prompt, Images: active.Images, Env: env, Dir: dir, Name: session.Name,
 		RuntimeContext: runtimeCtx,
 		AdditionalDirs: additionalDirs,

@@ -115,7 +115,7 @@ type App struct {
 	recap *recapState
 
 	// newChat is the new-conversation window shown in place of a session.
-	// engines is what this machine's CLIs offer, read once and kept.
+	// engines is what this machine's CLIs offer, updated by the daemon inventory feed.
 	newChat *newChatState
 	// shells are the sessions this window is starting. Their rows and first
 	// messages show before the source has the session, so a new conversation
@@ -125,6 +125,9 @@ type App struct {
 	engines        []source.EngineInfo
 	enginesLoaded  bool
 	enginesProbed  bool
+	enginesDirty   bool
+	remoteCatalog  *reviewCatalog
+	remoteMachine  string
 	enginesLoading bool
 	enginesErr     string
 

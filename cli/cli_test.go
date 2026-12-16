@@ -665,6 +665,7 @@ func fakeTools(t *testing.T, tools map[string]string) (dir string) {
 }
 
 func TestCLIListInstallUpgradeUsage(t *testing.T) {
+	t.Setenv("ONEAGENT_BIN_CODEX", filepath.Join(t.TempDir(), "codex"))
 	// The config may name a binary per CLI. Without a home of its own, this
 	// test would see the machine's real config and ignore the fake PATH.
 	t.Setenv("HOME", t.TempDir())
@@ -731,6 +732,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 // The cli group does not create a Manager, so it must read [bin] itself; otherwise the
 // docs' recommended configuration would be ignored by the command that needs it most.
 func TestCLICommandsReadBinConfig(t *testing.T) {
+	t.Setenv("ONEAGENT_BIN_CODEX", filepath.Join(t.TempDir(), "codex"))
 	t.Cleanup(func() { engine.SetBinOverrides(nil) })
 	h := newHarness(t)
 	other := filepath.Join(t.TempDir(), "claude")

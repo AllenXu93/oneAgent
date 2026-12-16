@@ -36,6 +36,7 @@ type newChatState struct {
 	engines        []source.EngineInfo
 	enginesLoaded  bool
 	enginesLoading bool
+	enginesDirty   bool
 	enginesErr     string
 	Dir            string
 	Workspace      string
@@ -165,10 +166,10 @@ func (a *App) openForkChat(s model.Session, at turnview.ForkAction, draft string
 // uploads that catalog, so it answers quickly and describes what actually
 // exists on the other machine.
 func (a *App) loadNewChatEngines(nc *newChatState) {
-	if nc.Machine == "" || nc.enginesLoaded || nc.enginesLoading {
+	if nc.Machine == "" || nc.enginesLoaded && !nc.enginesDirty || nc.enginesLoading {
 		return
 	}
-	nc.enginesLoading = true
+	nc.enginesLoading, nc.enginesDirty = true, false
 	a.watching.Add(1)
 	a.background(func() {
 		defer a.watching.Done()
@@ -180,6 +181,10 @@ func (a *App) loadNewChatEngines(nc *newChatState) {
 				return
 			}
 			nc.enginesLoading = false
+			if nc.enginesDirty {
+				a.loadNewChatEngines(nc)
+				return
+			}
 			if err != nil {
 				nc.enginesErr = "读取 " + nc.Machine + " 的 agent 失败: " + err.Error()
 				nc.pendingSend = false
@@ -244,21 +249,34 @@ func (a *App) sendPending(nc *newChatState) {
 	a.createSession()
 }
 
-// loadEngines reads this machine's agent CLIs once. The window stays usable
+func (a *App) refreshComposerCatalogs() {
+	a.enginesDirty = true
+	a.loadEngines()
+	if nc := a.newChat; nc != nil && nc.Machine != "" {
+		nc.enginesDirty = true
+		a.loadNewChatEngines(nc)
+	}
+	a.remoteCatalog = nil
+	if a.reviews.form != nil && a.reviews.catalogs != nil {
+		a.loadReviewCatalog(a.reviews.machine)
+	}
+}
+
+// loadEngines reads this machine's agent CLIs on startup and inventory changes. The window stays usable
 // while the catalogs are read; the agent field fills in when they arrive.
 func (a *App) loadEngines() {
-	if a.enginesProbed || a.enginesLoading {
+	if a.enginesProbed && !a.enginesDirty || a.enginesLoading {
 		return
 	}
 	// A catalog already in hand needs no read; this is the injected state the
 	// tests set, and the state after a probe has answered.
-	if a.enginesLoaded {
+	if a.enginesLoaded && !a.enginesDirty {
 		a.enginesProbed = true
 		return
 	}
 	// The last catalog is on disk, so the agent and model chips have choices
 	// before the CLIs answer; the probe below replaces it when it finishes.
-	if cached := a.src.CachedEngines(); len(cached) > 0 {
+	if cached := a.src.CachedEngines(); !a.enginesProbed && len(cached) > 0 {
 		a.engines, a.enginesLoaded = cached, true
 		if a.newChat != nil {
 			a.syncNewChat(a.newChat)
@@ -266,7 +284,7 @@ func (a *App) loadEngines() {
 		}
 	}
 	a.enginesProbed = true
-	a.enginesLoading = true
+	a.enginesLoading, a.enginesDirty = true, false
 	a.watching.Add(1)
 	// Without a window this runs inline, so a test that asks for the engine
 	// list sees it filled when the call returns, on the test's goroutine.
@@ -277,6 +295,10 @@ func (a *App) loadEngines() {
 		list, err := a.src.Engines(ctx)
 		a.onMain(func() {
 			a.enginesLoading = false
+			if a.enginesDirty {
+				a.loadEngines()
+				return
+			}
 			if err != nil {
 				a.enginesErr = "读取 agent 失败: " + err.Error()
 				if a.newChat != nil && a.newChat.Machine == "" {
@@ -297,7 +319,13 @@ func (a *App) loadEngines() {
 }
 
 func (a *App) engineInfo(id string) (source.EngineInfo, bool) {
-	for _, e := range a.engines {
+	list := a.engines
+	if a.newChat != nil {
+		list = a.newChatEngines(a.newChat)
+	} else if a.detail != nil && a.detail.Session.Remote {
+		list, _ = a.sessionCatalog(a.detail.Session)
+	}
+	for _, e := range list {
 		if e.ID == id || e.Name == id {
 			return e, true
 		}
@@ -369,10 +397,7 @@ func (a *App) newChatView(c *ui.Context) {
 	nc := a.newChat
 	a.syncNewChat(nc)
 	canAttach := nc.canAttach()
-	barMode := a.newChatBarMode(c)
-	// A narrower pane trades the dialog's generous margin for room for the
-	// destination controls, as the conversation composer does.
-	pagePad := a.newChatPagePad(c)
+	pagePad := a.composerPad(c)
 
 	// Esc backs out one layer at a time: an open picker closes first, then
 	// the page itself. Focused fields (the directory editor, a slash query)
@@ -401,7 +426,7 @@ func (a *App) newChatView(c *ui.Context) {
 			// The dialog sits in the middle of the pane while it fits, and
 			// grows into a scrolling page when the window is short.
 			ui.Column(c).FillWidth().MinHeight(paneH - 58).Justify(ui.Center).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(newChatPageWidth).AlignSelf(ui.Center).
+				ui.Column(c).FillWidth().MaxWidth(conversationWidth+2*pagePad).AlignSelf(ui.Center).
 					Padding(40, pagePad, 40, pagePad).Gap(16).Children(func() {
 					// The question is the page: which CLI answers it, and what
 					// the task is. The controls stay under the input, not above.
@@ -439,12 +464,12 @@ func (a *App) newChatView(c *ui.Context) {
 					skills, agentName := a.newChatSkills(nc)
 					commands := a.newChatSlashCommands(nc)
 					items := slashItems(commands, skills)
-					panel := composerPanel(c).MaxWidth(newChatCardWidth)
+					panel := a.composerCard(c)
 					panel.Children(func() {
 						if len(nc.Attachments) > 0 {
-							a.attachmentRowFor(c, &nc.Attachments)
+							a.attachmentRowList(c, &nc.Attachments, a.composerNarrow(c))
 						}
-						ta := a.composerInput(c, &nc.Draft, nc.Engine, 7).
+						ta := a.composerInput(c, &nc.Draft, nc.Engine).
 							Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起指令与技能")
 						if canAttach {
 							ta = ta.Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起指令与技能 · ⌘V 粘贴图片").OnPaste(func(string) bool {
@@ -483,86 +508,35 @@ func (a *App) newChatView(c *ui.Context) {
 						a.slashMenu(c, ta, agentName, items, &nc.Draft)
 						a.quotaMenu(c, ta, nc.Engine)
 
-						workspaceLabel := ""
-						barGap := float32(6)
-						if barMode == newChatBarOneLine {
-							// One line spends its spare points on the controls:
-							// a 4pt gap is what lets the destination chips sit
-							// beside the actions in a 1180-point window.
-							barGap = 4
-						}
-						bar := ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center)
-						if barMode != newChatBarOneLine {
-							// Each row below fills the bar, so the next one
-							// wraps onto its own line; the send button is
-							// never pushed out.
-							bar.Wrap()
-						}
-						bar.Children(func() {
-							if nc.forkFrom != "" {
-								ui.Text(c, a.forkContext(nc)).FontSize(10.5).
-									TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(nc.Dir)
+						if nc.forkFrom != "" {
+							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, a.forkContext(nc)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(nc.Dir)
 								a.newChatSendButton(c, nc)
-								return
-							}
-							selectors := func() {
-								a.newChatMachineChip(c, nc)
-								workspaceLabel = a.newChatWorkspaceChip(c, nc)
-								a.newChatEngineChip(c, nc)
-								a.newChatModelChip(c, nc)
-							}
-							actions := func() {
+							})
+						} else {
+							a.composerBar(c, func() {
 								if canAttach {
 									a.attachButtonFor(c, nc)
 									a.pasteImageButtonFor(c, nc)
 								}
+							}, func() {
+								a.newChatEngineChip(c, nc)
+								a.newChatModelChip(c, nc)
 								a.newChatEffortChip(c, nc)
+							}, func() { a.newChatSendButton(c, nc) })
+						}
+					})
+
+					// Destination belongs to the new conversation, outside the shared card.
+					ui.Column(c).FillWidth().Gap(6).Children(func() {
+						workspaceLabel := ""
+						if nc.forkFrom == "" {
+							ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+								a.newChatMachineChip(c, nc)
+								workspaceLabel = a.newChatWorkspaceChip(c, nc)
 								a.newChatWorktreeChip(c, nc)
-								ui.Spacer(c)
-								a.newChatSendButton(c, nc)
-							}
-							switch barMode {
-							case newChatBarNarrow:
-								// Agent and model keep their full names on the
-								// first line; the destination, effort,
-								// attachments and worktree take the second, with
-								// the send action pinned at its right edge.
-								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
-									MinHeight(32).Children(func() {
-									a.newChatEngineChip(c, nc)
-									a.newChatModelChip(c, nc)
-								})
-								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
-									MinHeight(32).Children(func() {
-									secondary := ui.Row(c).Grow(1).Shrink(1).
-										MinWidth(0).Gap(barGap).AlignItems(ui.Center).Wrap()
-									secondary.Children(func() {
-										a.newChatMachineChip(c, nc)
-										workspaceLabel = a.newChatWorkspaceChip(c, nc)
-										if canAttach {
-											a.attachButtonFor(c, nc)
-											a.pasteImageButtonFor(c, nc)
-										}
-										a.newChatEffortChip(c, nc)
-										a.newChatWorktreeChip(c, nc)
-									})
-									a.newChatSendButton(c, nc)
-								})
-							case newChatBarTwoLine:
-								// All four selectors still fit one line; the
-								// actions take the next, with the send at its end.
-								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
-									MinHeight(32).Children(selectors)
-								ui.Row(c).FillWidth().Gap(barGap).AlignItems(ui.Center).
-									MinHeight(32).Children(actions)
-							default:
-								// The selectors take the room they need and the
-								// actions sit at the end of one bar.
-								ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(barGap).
-									AlignItems(ui.Center).Children(selectors)
-								ui.Row(c).Gap(barGap).AlignItems(ui.Center).MinHeight(32).Children(actions)
-							}
-						})
+							})
+						}
 
 						if nc.forkFrom != "" {
 							switch {
@@ -614,11 +588,11 @@ func (a *App) newChatView(c *ui.Context) {
 						} else if a.machineOffline(nc.Machine) {
 							ui.Text(c, nc.Machine+" 已离线，草稿已保留。").FontSize(11).TextColor(t.TextMuted)
 						}
-						if nc.enginesLoading {
+						if nc.enginesLoading && !nc.enginesLoaded {
 							ui.Text(c, "正在读取 "+nc.Machine+" 的 agent…").FontSize(11).TextColor(t.TextMuted)
 						} else if nc.enginesErr != "" {
 							ui.Text(c, nc.enginesErr).FontSize(11).TextColor(t.Danger)
-						} else if nc.Machine == "" && a.enginesLoading {
+						} else if nc.Machine == "" && a.enginesLoading && !a.enginesLoaded {
 							ui.Text(c, "正在检测本机的 agent…").FontSize(11).TextColor(t.TextMuted)
 						}
 						if nc.Machine == "" && a.enginesErr != "" {
@@ -634,61 +608,6 @@ func (a *App) newChatView(c *ui.Context) {
 			})
 		})
 	})
-}
-
-// The new-conversation dialog is wide enough on a large screen for the
-// agent, model and thinking triggers to keep their full names on one line
-// beside the actions. A narrower pane stacks the destination controls
-// instead of clipping those names.
-const (
-	newChatPageWidth = 980
-	newChatCardWidth = 900
-)
-
-// The toolbar's three arrangements. The triggers keep their full names in
-// all of them: the destination chips join them on one line while the card
-// has the room, sit on a line of their own when only the selectors fit, and
-// leave the agent and model their own line in a narrow pane.
-const (
-	newChatBarOneLine = iota
-	newChatBarTwoLine
-	newChatBarNarrow
-)
-
-// newChatPagePad is the dialog's side margin: the generous 40 while the page
-// can still reach its full width, and 14 when the pane is narrower than that,
-// so the toolbar gets the difference instead of the margin.
-func (a *App) newChatPagePad(c *ui.Context) float32 {
-	if a.mainPaneWidth(c) < newChatPageWidth {
-		return 14
-	}
-	return 40
-}
-
-// newChatCardInner is the width the card's toolbar has to work with.
-func (a *App) newChatCardInner(c *ui.Context) float32 {
-	page := min(a.mainPaneWidth(c), newChatPageWidth)
-	return min(page-2*a.newChatPagePad(c), newChatCardWidth) - 28
-}
-
-// newChatBarMode picks the toolbar's arrangement from the room it has. The
-// one-line bar spends 4pt between controls; the agent, its model and the
-// effort need about 800 points for their full names, so a card that narrow
-// is where the destination chips move to their own line. The 850-point rule
-// this replaces treated a 1180-point window, whose card is wide enough, as
-// if it were the 760-point one.
-func (a *App) newChatBarMode(c *ui.Context) int {
-	inner := a.newChatCardInner(c)
-	switch {
-	case inner >= 800:
-		return newChatBarOneLine
-	case inner >= 540:
-		// The four selectors still fit one line together; the actions take
-		// the next one instead of splitting the destination chips.
-		return newChatBarTwoLine
-	default:
-		return newChatBarNarrow
-	}
 }
 
 // forkContext names the agent and place a branch keeps from its source. The
@@ -716,49 +635,49 @@ func (nc *newChatState) canAttach() bool {
 }
 
 func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
-	t := c.Theme()
 	hasContent := strings.TrimSpace(nc.Draft) != "" || (nc.canAttach() && len(nc.Attachments) > 0)
+	_, available := a.newChatEngineInfo(nc, nc.Engine)
 	canSend := !nc.sending && !a.machineOffline(nc.Machine) && hasContent &&
-		(nc.workspacePath != "" || strings.TrimSpace(nc.Dir) != "")
-	bg, fg := t.SurfaceHover, t.TextMuted
-	if canSend {
-		bg, fg = t.Text, t.Background
-	}
+		(available || !a.newChatCatalogReady(nc)) && (nc.workspacePath != "" || strings.TrimSpace(nc.Dir) != "")
 	label := "创建并发送"
 	if nc.forkKey != "" {
 		label = "创建分支"
 	}
-	btn := ui.Row(c).Width(30).Height(30).Radius(15).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Background(bg).Label(label).Tooltip(label)
-	if canSend && btn.Hovered() {
-		btn.Background(t.Text.Mix(t.Background, 0.18))
-	}
-	btn.Children(func() {
-		ui.Icon(c, arrowUpMark).Size(14, 14).TextColor(fg)
-	})
-	if canSend && btn.Clicked() {
-		a.createSession()
-	}
+	composerSend(c, label, canSend, func() { a.createSession() })
 }
 
-// newChatEngineChip chooses the agent. Its panel names the installed CLIs,
-// and the choice is the engine ID the session starts with.
+// Both composers show the same installed engines and unavailable drivers.
+// A linked session can still be reached on another machine.
+func composerCLISpec(list []source.EngineInfo, ready bool, current string) pickSpec {
+	var options []pickOption
+	seen := map[string]bool{}
+	for _, e := range list {
+		if seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		options = append(options, pickOption{label: engineLabel(e.ID), value: e.ID, engine: e.ID, checked: e.ID == current, tip: e.Name})
+	}
+	for _, id := range engine.IDs() {
+		if seen[id] {
+			continue
+		}
+		note := "未检测到"
+		if !ready {
+			note = "检测中"
+		}
+		options = append(options, pickOption{label: engineLabel(id), value: id, engine: id, checked: current == id, note: note, disabled: true})
+	}
+	return pickSpec{large: true, engine: current, min: 175, max: 420, triggerMax: 160, sections: []pickSection{{title: "选择 CLI", options: options}}}
+}
+
 func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
-	label := "选择 agent"
-	if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
-		label = info.Name
+	label := "选择 CLI"
+	if nc.Engine != "" {
+		label = "CLI · " + engineLabel(nc.Engine)
 	}
-	engines := a.newChatEngines(nc)
-	opts := make([]pickOption, 0, len(engines))
-	for _, e := range engines {
-		opts = append(opts, pickOption{label: e.Name, value: e.ID, engine: e.ID, checked: e.ID == nc.Engine})
-	}
-	a.pickChip(c, "new-engine", label, "选择 Agent", pickSpec{
-		large: true, engine: nc.Engine,
-		min: 140, max: 260, triggerMax: 170,
-		sections: []pickSection{{options: opts}},
-	}, func(v string) { nc.Engine = v; a.syncNewChat(nc) })
+	spec := composerCLISpec(a.newChatEngines(nc), a.newChatCatalogReady(nc), nc.Engine)
+	a.pickChip(c, "new-engine", label, "选择 CLI", spec, func(v string) { nc.Engine = v; a.syncNewChat(nc) })
 }
 
 // newChatModelChip shows the model the first turn asks for. An empty choice is
@@ -771,14 +690,15 @@ func (a *App) newChatModelChip(c *ui.Context, nc *newChatState) {
 
 func (a *App) startModelChip(c *ui.Context, id string, info source.EngineInfo, choice *string, large bool) {
 	label := "默认"
-	if *choice != "" {
+	defaulted := *choice == "" || *choice == "默认"
+	if !defaulted {
 		label = *choice
-	} else if info.DefaultModel != "" {
+	} else if info.DefaultModel != "" && a.composerPaneWidth(c) >= 620 {
 		label = "默认（" + info.DefaultModel + "）"
 	} else if large {
 		label = "模型 · 默认"
 	}
-	opts := []pickOption{{label: "默认", value: "", note: info.DefaultModel, checked: *choice == ""}}
+	opts := []pickOption{{label: "默认", value: "", note: info.DefaultModel, checked: defaulted}}
 	for _, model := range info.Models {
 		opts = append(opts, pickOption{label: model, value: model, checked: model == *choice})
 	}
@@ -801,19 +721,19 @@ func (a *App) startEffortChip(c *ui.Context, id string, levels []string, choice 
 		return
 	}
 	label := "默认"
-	if *choice != "" {
+	defaulted := *choice == "" || *choice == "默认"
+	if !defaulted {
 		label = effortLabel(*choice)
 	}
-	opts := []pickOption{{label: "默认", value: "", checked: *choice == ""}}
+	opts := []pickOption{{label: "默认", value: "", checked: defaulted}}
 	for _, level := range levels {
 		opts = append(opts, pickOption{
 			label: effortLabel(level), value: level, checked: level == *choice,
 		})
 	}
 	display := label
-	if id == "new-effort" {
-		// The new-conversation card shows the model and effort defaults side
-		// by side; naming the effort keeps them apart.
+	if (id == "new-effort" || id == "effort") && defaulted {
+		// Name the default effort to distinguish the two adjacent defaults.
 		display = "推理 · " + label
 	}
 	a.pickChip(c, id, display, "推理强度："+label, pickSpec{

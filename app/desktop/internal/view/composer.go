@@ -88,6 +88,67 @@ func (a *App) composerInnerWidth(c *ui.Context, pad float32) float32 {
 	return a.composerPaneWidth(c) - 2*pad - 28
 }
 
+func (a *App) composerPad(c *ui.Context) float32 {
+	if a.composerNarrow(c) {
+		return 8
+	}
+	if a.composerPaneWidth(c) < 620 {
+		return 14
+	}
+	return a.conversationSidePadding()
+}
+
+func (a *App) composerCard(c *ui.Context) ui.Element {
+	if a.composerNarrow(c) {
+		return composerPanelNarrow(c).MaxWidth(conversationWidth)
+	}
+	return composerPanel(c).MaxWidth(conversationWidth)
+}
+
+func (a *App) composerBar(c *ui.Context, attachmentActions, controls, actions func()) {
+	narrow := a.composerNarrow(c)
+	stacked := a.composerInnerWidth(c, a.composerPad(c)) < 560
+	actionBar := func(grow bool) {
+		// One line of pickers: when the room runs out the chips shorten
+		// rather than wrap, so the action never lands on a line of its
+		// own. Only a wide pane may wrap, where there is room to spare.
+		pickers := ui.Row(c).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center)
+		if grow {
+			pickers.Grow(1)
+		} else {
+			pickers.Wrap()
+		}
+		pickers.Children(controls)
+		actions()
+	}
+	row := func() ui.Element { return ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).MinHeight(32) }
+	switch {
+	case narrow:
+		// The narrowest card stacks every group instead of squeezing
+		// them together: attachments and conversation actions wrap,
+		// each selector gets a line it can wrap on, and stop/send keep
+		// the last row at the right edge. Nothing is hidden and nothing
+		// is drawn over anything else.
+		row().Wrap().Children(attachmentActions)
+		row().Wrap().Children(controls)
+		row().Children(func() {
+			ui.Spacer(c)
+			actions()
+		})
+	case stacked:
+		row().Children(attachmentActions)
+		row().Children(func() { actionBar(true) })
+	default:
+		// Wide panes keep the pickers by the send button at the right,
+		// as the message column does.
+		row().Children(func() {
+			attachmentActions()
+			ui.Spacer(c)
+			actionBar(false)
+		})
+	}
+}
+
 // composerPlaceholder names the agent the message will go to, when the catalog
 // knows it.
 func (a *App) composerPlaceholder(engineID string) string {
@@ -101,7 +162,11 @@ func (a *App) composerPlaceholder(engineID string) string {
 // its own, because the card around it carries both. maxLines caps how far it
 // grows before the field scrolls; the narrow card grows less so the action row
 // keeps its place in a short window.
-func (a *App) composerInput(c *ui.Context, draft *string, engineID string, maxLines int) ui.Element {
+func (a *App) composerInput(c *ui.Context, draft *string, engineID string) ui.Element {
+	maxLines := 7
+	if a.composerNarrow(c) {
+		maxLines = 3
+	}
 	return ui.TextArea(c, draft).Lines(1, maxLines).FillWidth().
 		MinHeight(38).Padding(6, 6).Background(c.Theme().Surface).Border(0, c.Theme().Surface).
 		Placeholder(a.composerPlaceholder(engineID))
@@ -115,25 +180,7 @@ func (a *App) composer(c *ui.Context) {
 	running := sending || s.Active
 	reconnecting := a.conversationFeed != nil && a.conversationFeed.key == s.Key && a.conversationFeed.idle
 
-	pad := a.conversationSidePadding()
-	pane := a.composerPaneWidth(c)
-	// A narrow pane spends its few spare points on the controls instead of on
-	// margin: 14pt at the sides keeps them usable in a 760×520 window. Wider
-	// panes keep the reading column's margin, so the card still lines up with
-	// the messages above it.
-	if pane < 620 {
-		pad = 14
-	}
-	// The narrowest column — result review beside a 300pt sidebar — gives the
-	// card 8pt of margin so its tighter inset still leaves the selectors a
-	// readable line.
-	narrow := a.composerNarrow(c)
-	if narrow {
-		pad = 8
-	}
-	// The card's action bar stacks once its controls no longer fit beside the
-	// attachments, so nothing is clipped in a 760×520 window.
-	stacked := !narrow && a.composerInnerWidth(c, pad) < 560
+	pad := a.composerPad(c)
 	ui.Column(c).Padding(6, pad, 20, pad).Children(func() {
 		if a.reviews.overview.NativeID == "" && a.reviews.create != nil {
 			a.linkedCreateFormView(c)
@@ -141,18 +188,7 @@ func (a *App) composer(c *ui.Context) {
 		}
 		a.agentActions(c)
 		a.btwView(c)
-		// One floating card holds the text and its actions, as the desktop
-		// clients do: the input has no look of its own, and the border is the
-		// card's. Its fill is the pane's own white, so the card reads by its
-		// edge and its lift rather than by a tint.
-		// Only one card is built: the narrow column gets the tighter inset,
-		// every other pane the standard one.
-		var panel ui.Element
-		if narrow {
-			panel = composerPanelNarrow(c).MaxWidth(conversationWidth)
-		} else {
-			panel = composerPanel(c).MaxWidth(conversationWidth)
-		}
+		panel := a.composerCard(c)
 		panel.Children(func() {
 			preparing := a.reviews.key == s.Key
 			a.reviewForm(c, s)
@@ -163,7 +199,7 @@ func (a *App) composer(c *ui.Context) {
 				// The narrow card keeps its attachments on one height-capped,
 				// sideways-scrolling line: a stack of thumbnails would
 				// otherwise push the action row out of a short window.
-				if narrow {
+				if a.composerNarrow(c) {
 					a.attachmentRowCompact(c)
 				} else {
 					a.attachmentRow(c)
@@ -197,14 +233,7 @@ func (a *App) composer(c *ui.Context) {
 				commands = a.conversationSlashCommands()
 			}
 			items := slashItems(commands, skills)
-			// The narrow card lets the draft grow three lines and then scrolls
-			// inside the field, so a long message cannot take the message area
-			// or the action row with it.
-			maxLines := 7
-			if narrow {
-				maxLines = 3
-			}
-			ta := a.composerInput(c, &a.draft, targetCLI, maxLines).
+			ta := a.composerInput(c, &a.draft, targetCLI).
 				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · / 唤起指令与技能 · ⌘V 粘贴图片")
 			ta = ta.OnPaste(a.takePaste)
 			if a.toolbox.focusDraft {
@@ -341,47 +370,7 @@ func (a *App) composer(c *ui.Context) {
 					action()
 				}
 			}
-			actionBar := func(grow bool) {
-				// One line of pickers: when the room runs out the chips shorten
-				// rather than wrap, so the action never lands on a line of its
-				// own. Only a wide pane may wrap, where there is room to spare.
-				pickers := ui.Row(c).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center)
-				if grow {
-					pickers.Grow(1)
-				} else {
-					pickers.Wrap()
-				}
-				pickers.Children(controls)
-				if stopping || action != nil {
-					actions()
-				}
-			}
-			row := func() ui.Element { return ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).MinHeight(32) }
-			switch {
-			case narrow:
-				// The narrowest card stacks every group instead of squeezing
-				// them together: attachments and conversation actions wrap,
-				// each selector gets a line it can wrap on, and stop/send keep
-				// the last row at the right edge. Nothing is hidden and nothing
-				// is drawn over anything else.
-				row().Wrap().Children(attachmentActions)
-				row().Wrap().Children(controls)
-				row().Children(func() {
-					ui.Spacer(c)
-					actions()
-				})
-			case stacked:
-				row().Children(attachmentActions)
-				row().Children(func() { actionBar(true) })
-			default:
-				// Wide panes keep the pickers by the send button at the right,
-				// as the message column does.
-				row().Children(func() {
-					attachmentActions()
-					ui.Spacer(c)
-					actionBar(false)
-				})
-			}
+			a.composerBar(c, attachmentActions, controls, actions)
 		})
 		// Files dropped on the composer join the attachments, just as the
 		// window-level drop does; this keeps the drop inside the conversation
@@ -438,6 +427,10 @@ func (a *App) stopButton(c *ui.Context, key string) {
 // sendButton is the round arrow at the composer's right. It is the only
 // control that waits while a request is on its way.
 func (a *App) sendButton(c *ui.Context, canSend bool) {
+	composerSend(c, "发送", canSend, func() { a.send(a.draft) })
+}
+
+func composerSend(c *ui.Context, label string, canSend bool, send func()) {
 	t := c.Theme()
 	bg, fg := t.SurfaceHover, t.TextMuted
 	if canSend {
@@ -447,7 +440,7 @@ func (a *App) sendButton(c *ui.Context, canSend bool) {
 	}
 	btn := ui.Row(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
-		Background(bg).Role(ui.RoleButton).Label("发送").Tooltip("发送")
+		Background(bg).Role(ui.RoleButton).Label(label).Tooltip(label)
 	if canSend && btn.Hovered() {
 		btn.Background(t.Text.Mix(t.Background, 0.18))
 	}
@@ -455,67 +448,20 @@ func (a *App) sendButton(c *ui.Context, canSend bool) {
 		ui.Icon(c, arrowUpMark).Size(13, 13).TextColor(fg)
 	})
 	if canSend && btn.Clicked() {
-		a.send(a.draft)
+		send()
 	}
 }
 
-// modelChip shows the model the next turn uses; its panel can be searched, as
-// a model list is long and its names are typed more often than browsed.
+// Existing conversations keep their selected model even if the latest
+// inventory no longer lists it.
 func (a *App) modelChip(c *ui.Context) {
-	model := a.modelChoice
-	if model == "" {
-		model = "默认"
-	}
-	label := model
-	if model == "默认" {
-		// The model and effort chips sit side by side; naming the field keeps
-		// their two defaults from looking alike.
-		label = "模型 · 默认"
-	}
-	options := make([]pickOption, 0, len(a.modelOptions()))
-	for _, opt := range a.modelOptions() {
-		options = append(options, pickOption{label: opt, value: opt, checked: opt == model})
-	}
-	a.pickChip(c, "model", label, "选择模型", pickSpec{
-		search: true, placeholder: "搜索模型", large: true,
-		min: 180, max: 320, triggerMax: 170,
-		sections: []pickSection{{options: options}},
-	}, func(v string) { a.modelChoice = v })
+	info, _ := a.engineInfo(a.detail.Session.Engine)
+	info.Models = a.modelOptions()[1:]
+	a.startModelChip(c, "model", info, &a.modelChoice, true)
 }
 
-// effortChip is the reasoning effort's own control, next to the model's: the
-// current level is visible (or "推理强度" until one is chosen), and its panel
-// lists the levels the session's engine accepts. It has no counterpart on an
-// engine that does not reason.
 func (a *App) effortChip(c *ui.Context) {
-	options := a.effortOptions()
-	if len(options) <= 1 {
-		return
-	}
-	effort := a.effortChoice
-	if effort == "" {
-		effort = "默认"
-	}
-	short := "默认"
-	if effort != "默认" {
-		short = effortLabel(effort)
-	}
-	// A chosen level needs no field name; only the default does, so it is not
-	// mistaken for the model's default beside it.
-	label := short
-	if short == "默认" {
-		label = "推理 · 默认"
-	}
-	opts := make([]pickOption, 0, len(options))
-	for _, opt := range options {
-		opts = append(opts, pickOption{
-			label: effortLabel(opt), value: opt, checked: opt == effort,
-		})
-	}
-	a.pickChip(c, "effort", label, "推理强度："+short, pickSpec{
-		large: true, min: 96, max: 180, triggerMax: 120,
-		sections: []pickSection{{options: opts}},
-	}, func(v string) { a.effortChoice = v })
+	a.startEffortChip(c, "effort", a.effortOptions()[1:], &a.effortChoice, true)
 }
 
 // queuedRow is one message waiting behind the running turn: it can move into

@@ -112,6 +112,8 @@ func environment(t *testing.T, installed ...string) string {
 		}
 	}
 	t.Setenv("PATH", bin)
+	// Keep discovery inside the fixture even when macOS has ChatGPT installed.
+	t.Setenv("ONEAGENT_BIN_CODEX", filepath.Join(bin, "codex"))
 	t.Setenv("TOOL_MARKS", marksFile)
 	return marksFile
 }
@@ -447,4 +449,22 @@ func waitCode(err error) int {
 		return exit.ExitCode()
 	}
 	return -1
+}
+
+func TestSkipBundledCodexUpgrade(t *testing.T) {
+	environment(t)
+	path := filepath.Join(t.TempDir(), "ChatGPT.app", "Contents", "Resources", "codex")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'codex 1.2.3'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONEAGENT_BIN_CODEX", path)
+	if _, err := Upgrade(t.Context(), RunParams{Name: "codex", DryRun: true}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("upgrade = %v", err)
+	}
+	if actions, err := Upgrade(t.Context(), RunParams{DryRun: true}); err != nil || len(actions) != 0 {
+		t.Fatalf("unexpected bundled upgrade %v %v", actions, err)
+	}
 }

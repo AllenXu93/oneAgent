@@ -4,8 +4,10 @@ package daemonclient
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,4 +47,34 @@ func TestConversationClientWaitsForDaemonSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	body.Close()
+}
+
+func TestProbeOnlyOnFirstLocalCatalogRequest(t *testing.T) {
+	type request struct {
+		Machine string `json:"machine"`
+		Startup bool   `json:"startup"`
+	}
+	requests := make(chan request, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		requests <- req
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer server.Close()
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}}
+	defer transport.CloseIdleConnections()
+	client := &ConversationClient{http: &http.Client{Transport: transport}}
+	for _, want := range []request{{Machine: "remote"}, {Startup: true}, {}, {}} {
+		if _, err := client.EnginesFor(t.Context(), want.Machine); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-requests; got != want {
+			t.Fatalf("request = %+v, want %+v", got, want)
+		}
+	}
 }
