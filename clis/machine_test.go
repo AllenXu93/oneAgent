@@ -73,7 +73,7 @@ func TestMachineReportsCapabilitiesModelsAndOverrides(t *testing.T) {
 	if caps := byID["claude"].Capabilities; caps.Steer != engine.SteerNative || !caps.Fork || !caps.SystemPrompt || !caps.Images {
 		t.Fatalf("claude capabilities = %+v", caps)
 	}
-	if caps := byID["agy"].Capabilities; caps.Fork || caps.SystemPrompt || !caps.NoTools {
+	if caps := byID["agy"].Capabilities; !caps.Fork || caps.ForkAt || caps.SystemPrompt || !caps.NoTools {
 		t.Fatalf("agy capabilities = %+v", caps)
 	}
 	// Env decides Claude's catalog: the alias key names the models this key can run.
