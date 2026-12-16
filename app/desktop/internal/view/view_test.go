@@ -2675,12 +2675,6 @@ func TestSettingsEditsWorkspaceDirectories(t *testing.T) {
 	if err := window.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	renamedFrom, renamedTo := f.renamedFrom, f.renamedTo
-	f.mu.Unlock()
-	if renamedFrom != "oneAgent" || renamedTo != "oneAgent-main" {
-		t.Fatalf("renamed %q -> %q, want the edited name", renamedFrom, renamedTo)
-	}
 	select {
 	case req := <-f.workspaceSaves:
 		if req.Name != "oneAgent-main" || req.Create || !slices.Equal(req.Paths, []string{"/new/oneAgent", "/other/checkout"}) {
@@ -2688,6 +2682,12 @@ func TestSettingsEditsWorkspaceDirectories(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("saving did not reach the source")
+	}
+	f.mu.Lock()
+	renamedFrom, renamedTo := f.renamedFrom, f.renamedTo
+	f.mu.Unlock()
+	if renamedFrom != "oneAgent" || renamedTo != "oneAgent-main" {
+		t.Fatalf("renamed %q -> %q, want the edited name", renamedFrom, renamedTo)
 	}
 	app.watching.Wait()
 }
