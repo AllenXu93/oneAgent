@@ -275,6 +275,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, struct{}{}, fleetService.CancelTurn(ctx, p.Key, p.TurnID))
 	})
+	serveFleet("POST /fleet/btw", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p daemonapi.BTWRequest
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		answer, err := fleetService.answerAside(ctx, p.Key, p.Question)
+		writeFleet(w, answer, err)
+	})
 	serveFleet("POST /fleet/fork-target", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p daemonapi.ForkRequest
 		if !decodeRequest(w, r, &p) {

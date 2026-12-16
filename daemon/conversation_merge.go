@@ -91,6 +91,11 @@ func reconcileConversation(native, worker []observedEvent, latest session.Sessio
 		// across the opening prompt and any steered AGY prompt are suppressed.
 		owned := make(map[string]bool, turnEnd-i)
 		for _, item := range worker[i:turnEnd] {
+			// A window gauge from the running CLI is not billing
+			// evidence. Keep the native usage deltas for this turn.
+			if item.event.Type == engine.TypeUsage && item.event.Kind == engine.ContextSnapshotKind && item.event.Usage == nil {
+				continue
+			}
 			owned[item.event.Type] = true
 		}
 

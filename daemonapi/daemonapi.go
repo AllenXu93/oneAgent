@@ -260,8 +260,11 @@ type ReviewResult struct {
 }
 
 type WorkspaceRulesAction struct {
-	ID   string                         `json:"id"`
-	Save *handoff.WorkspaceRulesVersion `json:"save,omitempty"`
+	// PreviewID is separate from ID so an older daemon cannot accidentally
+	// initialize a group's rules by opening the editor for a preview.
+	PreviewID string                         `json:"preview_id,omitempty"`
+	ID        string                         `json:"id"`
+	Save      *handoff.WorkspaceRulesVersion `json:"save,omitempty"`
 }
 
 type SessionListen struct {
@@ -296,6 +299,11 @@ type RemoteSettingsChange struct {
 	URL     string `json:"url"`
 	Token   string `json:"token"`
 	CA      string `json:"ca"`
+}
+
+type BTWRequest struct {
+	Key      string `json:"key"`
+	Question string `json:"question"`
 }
 
 type ForkRequest struct {

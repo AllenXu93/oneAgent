@@ -484,7 +484,7 @@ func TestForkBranchesTheNativeSession(t *testing.T) {
 	if out, code := h.cli("new", "--engine", "claude", "--bin", h.fake, "--fork", "--", "x"); code == 0 {
 		t.Fatalf("fork without --resume accepted: %s", out)
 	}
-	if out, code := h.cli("new", "--engine", "agy", "--bin", h.fake, "--resume", "x", "--fork", "--", "x"); code == 0 || !strings.Contains(out, "does not support forking") {
+	if out, code := h.cli("new", "--engine", "agy", "--bin", h.fake, "--resume", "x", "--fork-at", "message", "--", "x"); code == 0 || !strings.Contains(out, "does not support forking at a message") {
 		t.Fatalf("agy fork: %d %s", code, out)
 	}
 }

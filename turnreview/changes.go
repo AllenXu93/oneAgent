@@ -25,6 +25,10 @@ func manifest(ctx context.Context, repo repository, before, after point) ([]File
 	for _, path := range slices.Concat(before.Skipped, after.Skipped) {
 		skipped[path] = true
 	}
+	return parseManifest(out, skipped, before.Partial || after.Partial)
+}
+
+func parseManifest(out []byte, skipped map[string]bool, partial bool) ([]File, bool, error) {
 	var files []File
 	byPath := make(map[string]int)
 	items := bytes.Split(out, []byte{0})
@@ -80,7 +84,7 @@ func manifest(ctx context.Context, repo repository, before, after point) ([]File
 		}
 	}
 	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
-	return files, before.Partial || after.Partial, nil
+	return files, partial, nil
 }
 
 func statFields(line string, raw bool) (string, string, string, error) {

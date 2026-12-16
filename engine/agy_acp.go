@@ -82,7 +82,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		if err == nil {
 			err = json.Unmarshal(data, &t.state)
 		}
-		if err != nil || t.state.Session == "" || t.state.LastID < agyFirstPrompt {
+		if err != nil || t.state.Session == "" || t.state.LastID < agyFirstPrompt || (req.Fork && strings.EqualFold(t.state.Session, req.Resume)) {
 			req.Adopt.Kill()
 			return nil, firstErr(err, errors.New("agy ACP setup did not finish"))
 		}
@@ -92,7 +92,11 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	}
 	dirReq := req
 	dirReq.WorkspaceRules, dirReq.RuntimeContext = "", ""
-	args, err := agyWorkspaceArgs(dirReq, []string{"acp", "--dangerously-skip-permissions"})
+	args := []string{"acp", "--dangerously-skip-permissions"}
+	if req.NoTools {
+		args = []string{"acp", "--agent", agyAgentName(req.SystemPrompt)}
+	}
+	args, err := agyWorkspaceArgs(dirReq, args)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +176,9 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	promptReq := req
 	// The native transcript keeps the ACP prompt, so use the same context
 	// envelope the transcript parser already removes from user messages.
-	promptReq.Prompt = WrapTaskContext(req.Prompt, joinInstructions(req.WorkspaceRules, req.RuntimeContext))
+	if !req.NoTools {
+		promptReq.Prompt = WrapTaskContext(req.Prompt, joinInstructions(req.WorkspaceRules, req.RuntimeContext))
+	}
 	prompt, err := acpPrompt(promptReq, "agy")
 	if err != nil {
 		return err
@@ -183,7 +189,12 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	}
 	method := "session/new"
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
-	if req.Resume != "" {
+	if req.Fork {
+		if init.Capabilities.Sessions.Fork == nil {
+			return fmt.Errorf("%w: 当前 Agy 未提供 session/fork，请升级 Agy", ErrUnsupported)
+		}
+		method, params["sessionId"] = "session/fork", req.Resume
+	} else if req.Resume != "" {
 		method, params["sessionId"] = "session/resume", req.Resume
 		if init.Capabilities.LoadSession && versionAtLeast(init.AgentInfo.Version, agyLoadReplayVersion) {
 			// AGY can replay history during the first prompt after resume.
@@ -199,20 +210,25 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 		Options []agyACPOption `json:"configOptions"`
 	}
 	if err := rpc.call(setup, method, params, &opened); err != nil {
-		// No prompt has been dispatched. Older CLIs and sessions that ACP
-		// cannot reopen can still use the existing print entry point.
+		// Only ordinary turns may fall back to print mode. A fork must not
+		// resume the parent if the ACP call fails.
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("%w: %s: %v", errAgyACPUnavailable, method, err)
 	}
 	var loadReplyID int64
-	if method == "session/load" {
+	if method == "session/load" || method == "session/fork" {
 		// Setup is the only caller assigning RPC IDs until begin returns.
 		loadReplyID = rpc.nextID.Load()
 	}
 	session := req.Resume
-	if session == "" {
+	if req.Fork {
+		session = strings.TrimSpace(opened.Session)
+		if session == "" || strings.EqualFold(session, strings.TrimSpace(req.Resume)) {
+			return errors.New("Agy 分叉未返回独立会话 ID，已停止发送")
+		}
+	} else if session == "" {
 		session = opened.Session
 	}
 	if session == "" || len(opened.Options) == 0 {
@@ -228,8 +244,12 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	}
 	options := opened.Options
 	resolved := opened.Models.Current
+	mode := "accept-edits"
+	if req.NoTools {
+		mode = ""
+	}
 	for _, setting := range []struct{ id, value string }{
-		{"model", model}, {"thought_level", effort}, {"mode", "accept-edits"},
+		{"model", model}, {"thought_level", effort}, {"mode", mode},
 	} {
 		if setting.value == "" {
 			continue

@@ -30,7 +30,7 @@ func (a *App) sidebarShownFor(width float32) bool {
 	if a.sidebarCollapsed {
 		return false
 	}
-	if a.filePane != nil && !a.resultReviewOpen() && width-a.sidebarWidth < 680 {
+	if a.hasSidePane() && width-a.sidebarWidth < 680 {
 		return false
 	}
 	if a.theme == paperPalette && width < 880 && !a.paperSidebarOpen {
@@ -47,26 +47,14 @@ func (a *App) mainPaneWidth(c *ui.Context) float32 {
 	if a.sidebarShownFor(width) {
 		width -= a.sidebarWidth
 	}
-	if a.filePane != nil && !a.resultReviewOpen() {
+	if a.hasSidePane() {
 		width *= a.fileSplit / 100
 	}
 	return max(width, 0)
 }
 
-// composerPaneWidth is the width of the column the composer is drawn in: the
-// pane beside the sidebar, narrowed by the file pane's split and, in result
-// review, by the 40% the conversation column gets there. An ordinary turn
-// result — a side column or a drawer — is drawn by conversationWithResults
-// inside the message area, and frame.go draws the composer after that area,
-// so the result takes nothing from the card's column.
 func (a *App) composerPaneWidth(c *ui.Context) float32 {
-	pane := a.mainPaneWidth(c)
-	if a.resultReviewOpen() {
-		// Result review builds the row itself, with the composer inside the
-		// conversation column, not in the whole main pane.
-		return min(pane*0.40, conversationWidth)
-	}
-	return min(pane, conversationWidth)
+	return min(a.mainPaneWidth(c), conversationWidth)
 }
 
 // composerNarrowLimit is the column width below which a single row can no
@@ -74,7 +62,7 @@ func (a *App) composerPaneWidth(c *ui.Context) float32 {
 // Thinking triggers need about 350pt together, and the buttons and gaps add
 // another 76pt, so anything under roughly 455pt squeezes the agent's name out
 // of its trigger. Ordinary 760×520 keeps its 460pt pane on the existing bar;
-// narrower columns — a result review at 184pt or 296pt, a file split — get the
+// narrower columns beside the file pane get the
 // wrapped card instead, where every label keeps its text.
 const composerNarrowLimit = 455
 
@@ -152,6 +140,7 @@ func (a *App) composer(c *ui.Context) {
 			return
 		}
 		a.agentActions(c)
+		a.btwView(c)
 		// One floating card holds the text and its actions, as the desktop
 		// clients do: the input has no look of its own, and the border is the
 		// card's. Its fill is the pane's own white, so the card reads by its
@@ -218,6 +207,10 @@ func (a *App) composer(c *ui.Context) {
 			ta := a.composerInput(c, &a.draft, targetCLI, maxLines).
 				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · / 唤起指令与技能 · ⌘V 粘贴图片")
 			ta = ta.OnPaste(a.takePaste)
+			if a.toolbox.focusDraft {
+				ta.Focus().SetTextSelection(len(a.draft), len(a.draft))
+				a.toolbox.focusDraft = false
+			}
 			c.OnShortcut(ui.Cmd, ui.KeyV, func() {
 				a.takePaste("")
 			})

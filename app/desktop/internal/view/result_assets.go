@@ -42,6 +42,7 @@ type resultThumbnail struct {
 }
 
 type resultPreview struct {
+	localImage    string
 	key, turn, id string
 	name          string
 	open          bool
@@ -327,6 +328,14 @@ func decodeResultImage(data []byte) (ui.ImageSource, error) {
 	return ui.DecodeBitmap(data)
 }
 
+func (a *App) openLocalImage(path string) {
+	a.closeResultPreview()
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &resultPreview{key: a.selected, name: filepath.Base(path), localImage: path, ctx: ctx, cancel: cancel, open: true}
+	a.results.preview = p
+	a.loadResultPreview(p)
+}
+
 func (a *App) openResultPreview(key, turn, id, name string, thumb ui.ImageSource) {
 	a.closeResultPreview()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -373,6 +382,20 @@ func (a *App) updateResultPreview(p *resultPreview, update func()) {
 func (a *App) loadResultPreview(p *resultPreview) {
 	p.loading, p.loadErr = true, ""
 	a.resultTask(p.ctx, func(ctx context.Context) {
+		if p.localImage != "" {
+			item := readPanelContent(p.localImage, false)
+			a.onMain(func() {
+				if a.results.preview != p || p.ctx.Err() != nil {
+					return
+				}
+				p.image, p.loading = item.image, false
+				if item.image == nil {
+					p.loadErr = homeFirstText(item.message, "无法显示这张图片")
+				}
+				a.invalidate()
+			})
+			return
+		}
 		content, err := a.readResultAsset(ctx, p.key, p.turn, p.id)
 		var picture ui.ImageSource
 		if err == nil && strings.HasPrefix(content.MIME, "image/") {
@@ -424,6 +447,8 @@ func (a *App) loadResultPreview(p *resultPreview) {
 	})
 }
 
+var previewDownloadMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
+
 func (a *App) resultPreviewView(c *ui.Context) {
 	p := a.results.preview
 	if p == nil {
@@ -431,14 +456,18 @@ func (a *App) resultPreviewView(c *ui.Context) {
 	}
 	w, h := c.Size()
 	t := c.Theme()
+	picture := p.localImage != "" || p.image != nil
 	ui.DialogBase(c, &p.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.48))
 		panel.Column().Width(min(w-56, 900)).Height(min(h-56, 700)).Radius(12).Clip().
 			Background(t.Surface).Children(func() {
 			ui.Row(c).FillWidth().Padding(10, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, p.name).FontSize(13).Bold().SingleLine().Grow(1).Tooltip(p.name)
+				ui.Text(c, p.name).FontSize(13).Bold().SingleLine().TruncateMiddle().Grow(1).MinWidth(0).Tooltip(p.name)
 				if p.markdown != "" {
 					ui.Segmented(c, &p.format, "预览", "源码").FontSize(11)
+				}
+				if picture {
+					return
 				}
 				if ui.Button(c, "下载").Disabled(p.content == nil || p.saving).Clicked() {
 					a.saveResultPreview(p)
@@ -500,6 +529,21 @@ func (a *App) resultPreviewView(c *ui.Context) {
 				ui.Text(c, "正在读取预览…").Padding(12, 14).FontSize(11).TextColor(t.TextMuted)
 			case p.content != nil:
 				ui.Text(c, "此格式可下载查看").Padding(12, 14).FontSize(11).TextColor(t.TextMuted)
+			}
+			if picture {
+				ui.Row(c).FillWidth().Padding(9, 13).Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Spacer(c)
+					if p.localImage != "" {
+						if a.headerGlyph(c, externalMark, "用系统应用打开", t.Text, false).Tooltip("用系统应用打开").Clicked() {
+							a.openTarget(p.localImage)
+						}
+					} else if a.headerGlyph(c, previewDownloadMark, "下载", t.Text, false).Tooltip("下载原图").Disabled(p.content == nil || p.saving).Clicked() {
+						a.saveResultPreview(p)
+					}
+					if a.headerGlyph(c, xMark, "关闭预览", t.Text, false).Tooltip("关闭预览（Esc）").Clicked() {
+						p.open = false
+					}
+				})
 			}
 		})
 	})
@@ -608,6 +652,12 @@ func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		ui.Text(c, "已发布产物").FontSize(13).Bold()
 		for _, asset := range artifacts {
+			if p.selected != nil {
+				if ui.Button(c, asset.Name).FillWidth().Padding(4, 5).SingleLine().TruncateMiddle().Tooltip(asset.Name + " · " + resultArtifactDetail(asset)).Clicked() {
+					a.openResultPreview(p.key, p.turn, asset.ID, asset.Name, nil)
+				}
+				continue
+			}
 			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, resultArtifactMark(asset)).Size(15, 15).TextColor(t.TextMuted)
 				if ui.Button(c, asset.Name).Grow(1).MinWidth(0).SingleLine().Tooltip(asset.Name).Clicked() {

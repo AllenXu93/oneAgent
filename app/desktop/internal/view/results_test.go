@@ -82,18 +82,12 @@ func TestTurnResultsNavigatePatchesAcrossFilePages(t *testing.T) {
 	a.openSession(session.Key)
 	tt := ui.NewTester(a.View, 1200, 850)
 	tt.Frame()
-	if len(src.requests) != 0 {
-		t.Fatal("render fetched an unopened turn")
+	if len(src.requests) != 2 || !src.requests[1].Review.List || src.requests[1].Review.FileID != "" || a.toolbox.open {
+		t.Fatalf("expected background summary and first page only: %+v", src.requests)
 	}
-	if tt.HasText("本轮结果") {
-		t.Fatal("unconfirmed turn showed an empty entry")
+	if !tt.HasText("2 个文件改动") {
+		t.Fatal("prefetched summary was not reflected in the turn")
 	}
-	a.applyTurnResults(session.Key, []turnresult.Update{{
-		TurnID: testResultTurn, Result: turnresult.Reply{Review: turnreview.Reply{
-			Summary: turnreview.Summary{Status: turnreview.StatusReady, Version: "v1", FileCount: 2},
-		}},
-	}})
-	tt.Frame()
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -101,7 +95,7 @@ func TestTurnResultsNavigatePatchesAcrossFilePages(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	click("查看本轮结果，2 个文件改动")
+	click("查看本轮结果，2 个文件改动 · 1 个产物")
 	if len(src.requests) != 2 || src.requests[0] != (turnresult.Request{Key: session.Key, TurnID: testResultTurn}) ||
 		!src.requests[1].Review.List || src.requests[1].Review.Offset != 0 {
 		t.Fatalf("initial file list request: %+v", src.requests)
@@ -168,7 +162,9 @@ func TestResultReviewKeepsConversationVisible(t *testing.T) {
 		width       int
 		minimumChat float32
 	}{
-		{name: "compact", width: 760, minimumChat: 280},
+		// Allow 680pt beside the expanded sidebar. Narrower windows
+		// automatically fold navigation for all right-side panes.
+		{name: "compact", width: 1040, minimumChat: 430},
 		{name: "wide", width: 2560, minimumChat: 830},
 	} {
 		t.Run(size.name, func(t *testing.T) {
@@ -328,7 +324,9 @@ func TestInlineImageUsesSessionAssetInsteadOfSourcePath(t *testing.T) {
 		t.Fatalf("original image request: %+v", src.requests)
 	}
 	tt.Frame()
-	if !tt.HasText("关闭预览") || !tt.HasText("下载") {
+	_, closeOK := tt.Find("关闭预览")
+	_, downloadOK := tt.Find("下载")
+	if !closeOK || !downloadOK {
 		t.Fatalf("preview actions missing: %v", tt.Texts())
 	}
 	a.openSession(src.rows[0].Key)
@@ -367,6 +365,7 @@ func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.
 	src.events[row.Key] = []engine.Event{{Type: engine.TypeAssistant, TurnID: testResultTurn, Text: "只有回复"}}
 	a := New(src)
 	a.openSession(row.Key)
+	a.applyTurnResults(row.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{Review: turnreview.Reply{Summary: turnreview.Summary{Status: turnreview.StatusEmpty}}}}})
 	tt := ui.NewTester(a.View, 1300, 740)
 	for _, status := range []string{turnreview.StatusEmpty, turnreview.StatusUnavailable} {
 		a.applyTurnResults(row.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
@@ -375,7 +374,7 @@ func TestTurnResultEntriesRequireContentAndWidePanelClosesWithEscape(t *testing.
 		}}})
 		tt.Frame()
 		if tt.HasText("本轮结果") || len(src.requests) > 0 {
-			t.Fatalf("non-viewable result %q rendered or made a request", status)
+			t.Fatalf("non-viewable result %q rendered or made a request %+v", status, src.requests)
 		}
 	}
 	a.applyTurnResults(row.Key, []turnresult.Update{{TurnID: testResultTurn, Result: turnresult.Reply{
@@ -501,5 +500,49 @@ func TestRunningTurnDoesNotAdvertiseAnEmptyResult(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("准备中…") {
 		t.Fatalf("settled turn lost its preparing entry: %q", tt.Texts())
+	}
+}
+
+func TestSessionInspectorSharesSplit(t *testing.T) {
+	a := New(&resultTestSource{fakeSource: newFakeSource(t)})
+	w := ui.NewTester(a.View, 1440, 860)
+	a.fileSplit = 61
+	a.openFile("/tmp/test-file-in-preview.go")
+	w.Frame()
+	anchor := func() ui.Rect {
+		t.Helper()
+		w.Frame()
+		info, ok := w.Access("会话工具箱")
+		if !ok {
+			t.Fatal("missing conversation toolbox")
+		}
+		return info.Bounds
+	}
+	expected := anchor()
+	check := func() {
+		t.Helper()
+		if got := anchor(); got != expected || a.fileSplit != 61 {
+			t.Fatalf("chat changed from %+v to %+v", expected, got)
+		}
+	}
+	clickAccess(t, w, "展开文件栏")
+	check()
+	a.openTurnResult(a.selected, testResultTurn, false)
+	check()
+	clickAccess(t, w, "app.go")
+	check()
+	closeButton, ok := w.Find("关闭 Diff")
+	if !ok || closeButton.X < 1390 || closeButton.Y > 40 {
+		t.Fatalf("close button is not in the right header: %+v", closeButton)
+	}
+	clickAccess(t, w, "展开或收起改动列表")
+	check()
+	if w.HasText("文件改动") || a.results.panel.diff == nil {
+		t.Fatal("closing the list should preserve the patch")
+	}
+	clickAccess(t, w, "关闭 Diff")
+	check()
+	if a.filePane == nil || a.filePane.preview == nil {
+		t.Fatal("lost previous preview")
 	}
 }

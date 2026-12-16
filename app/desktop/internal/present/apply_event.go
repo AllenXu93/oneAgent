@@ -32,6 +32,7 @@ func ApplyEvent(d *model.Detail, e engine.Event) bool {
 		t.Status = turnview.Status(t)
 	}
 	applyAction(&d.Actions, e)
+	applyContext(d, e)
 	return true
 }
 

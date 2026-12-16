@@ -135,7 +135,7 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&params.Settings.Model, "model", "", "model for the first turn")
 	flags.StringVar(&params.Settings.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
 	flags.StringVar(&params.Resume, "resume", "", "continue the CLI's own session by its native ID")
-	flags.BoolVar(&params.Fork, "fork", false, "branch the resumed session instead of continuing it (claude, pi)")
+	flags.BoolVar(&params.Fork, "fork", false, "branch the resumed session instead of continuing it")
 	flags.StringVar(&params.ForkAt, "fork-at", "", "branch at this point instead of the end: a native message ID, or a turn of the resumed session (claude; implies --fork)")
 	flags.StringVar(&params.Name, "name", "", "name; also shown in the CLI itself (claude, pi)")
 	flags.StringVar(&params.Bin, "bin", "", "CLI binary (default: the CLI on PATH)")

@@ -40,6 +40,7 @@ func (a *App) header(c *ui.Context) {
 	t := c.Theme()
 	d := a.detail
 	s := d.Session
+	compact := a.hasSidePane() && a.mainPaneWidth(c) < 620
 
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
@@ -50,7 +51,7 @@ func (a *App) header(c *ui.Context) {
 		showIcons := !a.headerAutoHide || row.Hovered() || a.pickOpen == "header-more"
 		row.Children(func() {
 			engineAvatar(c, s.Engine, 22)
-			if prefix := sessionPrefix(s); prefix != "" {
+			if prefix := sessionPrefix(s); prefix != "" && (!compact || s.Title == "") {
 				a.sessionDirectoryTrigger(c, s, prefix)
 				ui.Text(c, "/").FontSize(12).TextColor(tint(t.TextMuted, 0.55)).SingleLine()
 			}
@@ -62,7 +63,7 @@ func (a *App) header(c *ui.Context) {
 			// floating at its middle.
 			meta := ui.Row(c).Gap(8).AlignItems(ui.End)
 			meta.Children(func() {
-				if branch := a.sessionBranch(s); branch != "" {
+				if branch := a.sessionBranch(s); !compact && branch != "" {
 					ui.Icon(c, branchMark).Size(10, 10).TextColor(t.TextMuted).Padding(0, 0, 2, 0)
 					ui.Text(c, branch).FontSize(10).TextColor(t.TextMuted).SingleLine()
 				}
@@ -77,11 +78,17 @@ func (a *App) header(c *ui.Context) {
 					ui.Row(c).Size(7, 7).Radius(3.5).Background(color).Label(label).Tooltip(label).
 						Margin(0, 0, 3, 0)
 				}
-				ui.Text(c, relative(s.Updated)).FontSize(10).TextColor(t.TextMuted).SingleLine()
-				a.headerPrice(c)
+				if !compact {
+					ui.Text(c, relative(s.Updated)).FontSize(10).TextColor(t.TextMuted).SingleLine()
+					a.headerPrice(c)
+				}
 			})
 			ui.Spacer(c)
-			if ui.Button(c, "＋ 新建关联对话").Height(22).Padding(0, 8).FontSize(11).
+			linkedLabel := "＋ 新建关联对话"
+			if compact {
+				linkedLabel = "＋"
+			}
+			if ui.Button(c, linkedLabel).Label("＋ 新建关联对话").Tooltip("新建关联对话").Height(22).Padding(0, 8).FontSize(11).
 				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
 				a.openLinkedCreate(s, s.Engine, "")
 			}
@@ -153,8 +160,15 @@ func (a *App) headerIcons(c *ui.Context, show bool) {
 			if sessionID != "" {
 				a.copyIcon(c, sessionID, "复制会话 ID: "+sessionID)
 			}
-			a.headerIcon(c, sidebarMark, "展开或收起文件栏", a.filePane != nil && !a.filePane.listCollapsed,
-				a.toggleFileList)
+			p := a.filePane
+			expanded := a.results.panel == nil && p != nil && !p.listCollapsed && (p.mode == workspaceFiles || p.scope.remote)
+			icon, tip := folderMark, "展开或收起工作目录"
+			if a.detail.Session.Remote {
+				icon, tip = sidebarMark, "展开或收起会话文件"
+			}
+			if a.headerGlyph(c, icon, "展开或收起文件栏", c.Theme().TextMuted, expanded).Tooltip(tip).Clicked() {
+				a.toggleWorkspaceDirectory()
+			}
 			a.terminalIcons(c)
 		default:
 			n := 4 // detail, bookmark, files, CLI attach
@@ -481,7 +495,7 @@ func firstTurnID(d *model.Detail) string {
 const conversationWidth = 900
 
 func (a *App) conversationSidePadding() float32 {
-	if a.filePane != nil || a.resultReviewOpen() {
+	if a.hasSidePane() {
 		return 12
 	}
 	if a.theme == paperPalette {
@@ -535,23 +549,6 @@ func rowTopInset(i int, isQueued func(int) bool) float32 {
 	return gap - conversationListGap
 }
 
-// conversationPaneWidth is the actual width of the column conversationList is
-// laid out in: the main pane after the sidebar and file split, then narrowed by
-// the result review's 40% column or by the ordinary result side panel when it
-// sits beside the conversation rather than in a drawer.
-func (a *App) conversationPaneWidth(c *ui.Context) float32 {
-	pane := a.mainPaneWidth(c)
-	if a.resultReviewOpen() {
-		return min(pane*0.40, conversationWidth)
-	}
-	if !a.isReadingPaper() && a.reviews.overview.NativeID == "" {
-		if resultW, shown := a.resultSidePanelWidth(c); shown {
-			pane = max(pane-resultW, 0)
-		}
-	}
-	return pane
-}
-
 // conversationFreeGutter is the space between the row column's right edge and
 // the pane's right edge: the side padding, or the centering margin of the
 // 900pt column when the pane is wider than it.
@@ -559,7 +556,7 @@ func (a *App) conversationFreeGutter(c *ui.Context, side float32) float32 {
 	if side >= conversationControlGutter {
 		return side
 	}
-	pane := a.conversationPaneWidth(c)
+	pane := a.mainPaneWidth(c)
 	if content := pane - 2*side; content > conversationWidth {
 		return (pane - conversationWidth) / 2
 	}
@@ -577,6 +574,11 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		a.scrollToLast = false
 	}
 
+	showToolbox := a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
+	top := float32(22)
+	if showToolbox {
+		top = 43
+	}
 	transcript := ui.Column(c).Grow(1)
 	if a.theme == paperPalette {
 		colors := a.colors(c)
@@ -616,7 +618,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 				a.paper.jump = ""
 				c.Toast("已到书签所在轮次，原段落未显示")
 			}
-		}).Grow(1).Padding(22, right, bottom, side).Gap(conversationListGap)
+		}).Grow(1).Padding(top, right, bottom, side).Gap(conversationListGap)
 		if count == 0 {
 			list.Children(func() {
 				ui.Text(c, "这个会话还没有事件").FontSize(12).TextColor(c.Theme().TextMuted)
@@ -669,6 +671,9 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 			})
 		}
 		a.turnNavigator(c, count)
+		if showToolbox {
+			a.toolboxButton(c)
+		}
 	})
 }
 

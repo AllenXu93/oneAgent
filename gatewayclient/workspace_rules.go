@@ -10,6 +10,13 @@ import (
 	"github.com/AllenXu93/oneAgent/handoff"
 )
 
+// ReadWorkspaceRules retrieves existing rules without importing a local file.
+func (c *Client) ReadWorkspaceRules(ctx context.Context, group string) (handoff.WorkspaceRulesVersion, error) {
+	var rules handoff.WorkspaceRulesVersion
+	err := c.do(ctx, http.MethodGet, "/v1/workspaces/"+url.PathEscape(group)+"/rules", nil, &rules)
+	return rules, err
+}
+
 func (c *Client) OpenWorkspaceRules(ctx context.Context, group, machine string) (handoff.WorkspaceRulesVersion, error) {
 	var rules handoff.WorkspaceRulesVersion
 	err := c.do(ctx, http.MethodPost, "/v1/workspaces/"+url.PathEscape(group)+"/rules", map[string]string{"machine": machine}, &rules)

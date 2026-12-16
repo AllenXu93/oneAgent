@@ -266,8 +266,8 @@ func TestFilesAndAttachmentViewsRender(t *testing.T) {
 		name := "attachments.png"
 		if preview {
 			app.openFile(path)
-			if app.filePane == nil || app.filePane.preview.image == nil {
-				t.Fatal("image did not open in the file panel")
+			if app.filePane != nil || app.results.preview == nil || app.results.preview.image == nil {
+				t.Fatal("image did not open in a dialog")
 			}
 			name = "files.png"
 		}
@@ -411,9 +411,14 @@ func TestMarkdownFilePreviewKeepsSourceOpenAfterReload(t *testing.T) {
 	if err := window.Click("源码"); err != nil {
 		t.Fatal(err)
 	}
-	if err := window.Click("收起文件栏"); err != nil {
-		t.Fatal(err)
+	if !p.listCollapsed || p.dir != nil || window.HasText("工作目录") {
+		t.Fatal("opening a conversation link expanded the directory")
 	}
+	clickAccess(t, window, "展开或收起文件栏")
+	if p.listCollapsed || p.dir == nil || p.dir.path != root || p.preview == nil {
+		t.Fatal("header did not open workspace beside preview")
+	}
+	clickAccess(t, window, "展开或收起文件栏")
 	window.Frame()
 	editor := p.preview.code
 	write("# 已更新\n")
@@ -471,5 +476,55 @@ func TestRecoveredAttachmentsChangeEventSignature(t *testing.T) {
 	after[0].Text = engine.MessageWithImages("look", []string{"/tmp/recovered.png"})
 	if eventSignature(before) == eventSignature(after) {
 		t.Fatal("poll ignored an attachment recovered in an earlier message")
+	}
+}
+
+func TestLocalMediaKeepsExistingPane(t *testing.T) {
+	dir := t.TempDir()
+	picture := filepath.Join(dir, "chart.svg")
+	if err := os.WriteFile(picture, []byte(`<svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5"/></svg>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := New(newFakeSource(t))
+	p := a.showFiles(workspaceFiles)
+	a.readPanelPath(p, dir, true)
+	w := ui.NewTester(a.View, 1200, 800)
+	w.Frame()
+	a.readPanelPath(p, picture, false)
+	w.Frame()
+	if a.results.preview == nil || a.results.preview.image == nil || p.preview != nil || p.dir.path != dir {
+		t.Fatal("image replaced the file panel")
+	}
+	openPos, ok := w.Find("用系统应用打开")
+	closePos, canClose := w.Find("关闭预览")
+	if !ok || !canClose || openPos.X < 800 || closePos.X <= openPos.X || openPos.Y < 600 || closePos.Y != openPos.Y || closePos.W > 32 {
+		t.Fatalf("unexpected image controls %+v %+v", openPos, closePos)
+	}
+	if err := w.Click("关闭预览"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if a.results.preview != nil || a.filePane != p {
+		t.Fatal("closing the image changed the underlying panel")
+	}
+	for _, cmd := range []string{"open", "xdg-open"} {
+		if err := os.WriteFile(filepath.Join(dir, cmd), []byte("#!/bin/sh\nprintf '%s' \"$1\" > \"$OUT\"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "out")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("OUT", out)
+	target := filepath.Join(dir, "demo #1.HTML")
+	if err := os.WriteFile(target, []byte("<p>hello</p>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.openSessionFile(a.detail.Session, target)
+	waitUntil(t, a, "HTML open", func() bool {
+		data, _ := os.ReadFile(out)
+		return strings.HasPrefix(string(data), "file:///") && strings.HasSuffix(string(data), "/demo%20%231.HTML")
+	})
+	if a.filePane != p || p.preview != nil || a.results.preview != nil {
+		t.Fatal("HTML appeared in the session viewer")
 	}
 }

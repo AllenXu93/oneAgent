@@ -236,7 +236,19 @@ func homeGroups(sessions []model.Session, now time.Time) (groups []homeGroup, ol
 // the list ends somewhere visible instead of scrolling forever.
 func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 	t := c.Theme()
-	groups, older := homeGroups(sessions, time.Now())
+	// Keep an orphan visible if its parent was filtered out. Only BTW
+	// branches fold here, leaving ordinary forks and agents in the timeline.
+	parents := tree.ParentKeys(sessions)
+	children := make(map[string][]model.Session)
+	var roots []model.Session
+	for _, s := range sessions {
+		if parent := parents[s.Key]; s.BTW && parent != "" {
+			children[parent] = append(children[parent], s)
+		} else {
+			roots = append(roots, s)
+		}
+	}
+	groups, older := homeGroups(roots, time.Now())
 	if len(groups) == 0 && len(older) == 0 {
 		a.homeEmpty(c)
 		return
@@ -248,7 +260,7 @@ func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 		c.Key("home#" + g.label)
 		a.homeHeader(c, g.label)
 		for _, s := range g.sessions {
-			a.homeRow(c, &s, metas[s.Key])
+			a.homeFamily(c, s, metas, children, 0)
 		}
 	}
 	if len(older) > 0 {
@@ -273,8 +285,18 @@ func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 		if a.homeOlder {
 			for _, s := range older {
 				c.Key("home#old#" + s.Key)
-				a.homeRow(c, &s, metas[s.Key])
+				a.homeFamily(c, s, metas, children, 0)
 			}
+		}
+	}
+}
+
+func (a *App) homeFamily(c *ui.Context, s model.Session, metas map[string]homeRowMeta, children map[string][]model.Session, depth int) {
+	key := "session:" + s.Key
+	a.homeRow(c, &s, metas[s.Key], depth, len(children[s.Key]))
+	if a.expanded[key] {
+		for _, child := range children[s.Key] {
+			a.homeFamily(c, child, metas, children, depth+1)
 		}
 	}
 }
@@ -285,12 +307,12 @@ func (a *App) homeView(c *ui.Context, sessions []model.Session) {
 // the active list as it is. Locating a conversation in the workspace tree is
 // an explicit action in the session menu and the session header, never an
 // implicit click on the second line.
-func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta) {
+func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta, depth, btw int) {
 	t := c.Theme()
 	c.Key(s.Key)
 	selected := a.sessionRowSelected(s)
 	r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Start).
-		Padding(4, 8).MinHeight(43).Radius(8).
+		Padding(4, 8).PaddingStart(8 + float32(min(depth, 3))*12).MinHeight(43).Radius(8).
 		Role(ui.RoleListItem).Label(tree.AgentLabel(*s))
 	a.styleSessionRow(r, t, selected)
 	r.Children(func() {
@@ -307,6 +329,24 @@ func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta) {
 					Grow(1).Shrink(1).MinWidth(0).Tooltip(a.sessionTip(s))
 				if selected {
 					title.FontWeight(600)
+				}
+				if btw > 0 {
+					key := "session:" + s.Key
+					mark := chevronRightMark
+					if a.expanded[key] {
+						mark = chevronDownMark
+					}
+					fold := ui.ButtonBase(c).Label("展开或收起 BTW · "+s.Key).Gap(3).AlignItems(ui.Center).Padding(2, 4).Radius(5).Background(tint(t.TextMuted, .08))
+					fold.Children(func() {
+						ui.Icon(c, mark).Size(9, 9).TextColor(t.TextMuted)
+						ui.Text(c, fmt.Sprintf("BTW %d", btw)).FontSize(10.5).TextColor(t.TextMuted)
+					})
+					if fold.Clicked() {
+						if a.expanded == nil {
+							a.expanded = map[string]bool{}
+						}
+						a.expanded[key] = !a.expanded[key]
+					}
 				}
 				running := runningStatus(s.Status)
 				if running && !s.Unread {

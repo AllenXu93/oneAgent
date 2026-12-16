@@ -197,6 +197,7 @@ func fakeAgy() {
 		return
 	}
 	if slices.Contains(args, "acp") {
+		fakeLog("args %q", args)
 		if fakeMode() != "legacy" {
 			fakeAgyACP()
 		}

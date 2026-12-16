@@ -63,6 +63,9 @@ func (f *Fleet) WorkspaceRules(ctx context.Context, action WorkspaceRulesAction)
 	if !ok {
 		return handoff.WorkspaceRulesVersion{}, f.remoteUnavailable("读取工作区规则")
 	}
+	if action.PreviewID != "" {
+		return client.ReadWorkspaceRules(ctx, action.PreviewID)
+	}
 	if action.Save != nil {
 		return client.SaveWorkspaceRules(ctx, action.ID, *action.Save)
 	}

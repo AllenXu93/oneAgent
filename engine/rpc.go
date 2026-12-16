@@ -151,7 +151,10 @@ type acpInitialization struct {
 	} `json:"agentInfo"`
 	Capabilities struct {
 		LoadSession bool `json:"loadSession"`
-		Prompt      struct {
+		Sessions    struct {
+			Fork *struct{} `json:"fork"`
+		} `json:"sessionCapabilities"`
+		Prompt struct {
 			Image bool `json:"image"`
 		} `json:"promptCapabilities"`
 	} `json:"agentCapabilities"`

@@ -21,6 +21,7 @@ func (a *App) conversationSlashCommands() []slashItem {
 		{name: "effort", desc: "选择推理强度；/effort <级别> 直接切换", run: a.slashEffort},
 		{name: "usage", desc: "查看这个 agent 的额度", run: func(string) { a.slashUsage() }},
 		{name: "compact", desc: "压缩上下文；/compact <提示词> 指定保留重点", run: func(args string) { a.compactConversation(args) }},
+		{name: "btw", desc: "从当前会话分叉提问，不打断主对话", run: a.askBTW},
 		{name: "fork", desc: "从当前对话创建分支", run: a.slashFork},
 		{name: "watch", desc: "关注一个会话；/watch <关键词> 筛选", run: a.slashWatch},
 		{name: "new", desc: "用当前 agent 和目录新建会话", run: func(args string) { a.newConversation(args, false) }},
@@ -158,9 +159,9 @@ func (a *App) slashFork(args string) {
 		return
 	}
 	action := turnview.ForkAction{Target: engine.ForkTarget{Kind: engine.ForkEnd}}
-	if !driver.Capabilities().Fork {
-		// An engine without native forks can still start a branch at the end by
-		// copying the transcript through its last saved reply, as Agy does.
+	if !driver.Capabilities().Fork || s.Engine == "agy" && s.NativeID == "" {
+		// A session without a native fork target can still start a branch at the end by
+		// copying the transcript through its last saved reply.
 		reply := lastReplyMessageID(a.detail.Turns)
 		copied, ok := engine.MessageFork(driver, engine.ForkMessage{
 			Role: engine.TypeAssistant, MessageID: reply, Final: true, Completed: true,

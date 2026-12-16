@@ -11,6 +11,7 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -125,6 +126,19 @@ func TestMapRowFallsBackToTheDirectoryAsTitle(t *testing.T) {
 	}, "mac")
 	if view.Title != "oneAgent" {
 		t.Fatalf("title = %q, want oneAgent", view.Title)
+	}
+}
+
+func TestMapRowBTWLabel(t *testing.T) {
+	row := store.Session{Ref: store.Ref{Engine: "codex", NativeID: "child"}, Title: "BTW · ordinary fork"}
+	view, _ := mapRow(row, "mac")
+	if view.BTW || view.ParentThreadID != "" {
+		t.Fatal("ordinary fork grouped by title")
+	}
+	row.Labels = map[string]string{session.BTWParentLabel: "parent"}
+	view, _ = mapRow(row, "mac")
+	if !view.BTW || view.ParentThreadID != "parent" {
+		t.Fatal("lost BTW parent")
 	}
 }
 

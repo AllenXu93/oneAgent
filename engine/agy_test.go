@@ -107,8 +107,8 @@ func TestAgyPlanForkCopiesThroughTheSavedReply(t *testing.T) {
 	if err != nil || !plan.Fresh || plan.CopyThrough != "" {
 		t.Fatalf("first prompt: %+v %v", plan, err)
 	}
-	if _, err = PlanFork(agyDriver{}, ForkTarget{Kind: ForkEnd}, nil); err == nil {
-		t.Fatal("agy accepted an unsupported end fork")
+	if plan, err = PlanFork(agyDriver{}, ForkTarget{Kind: ForkEnd}, nil); err != nil || plan != (ForkPlan{}) {
+		t.Fatalf("Agy tip should be a native fork: %+v %v", plan, err)
 	}
 	if _, err = PlanFork(agyDriver{}, ForkTarget{Kind: ForkBefore, ID: "reply"},
 		lookup(ForkMessage{Role: TypeAssistant, MessageID: "reply"})); err == nil {

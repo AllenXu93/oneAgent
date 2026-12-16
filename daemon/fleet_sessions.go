@@ -492,6 +492,16 @@ func (f *Fleet) ForkTarget(ctx context.Context, key string, target engine.ForkTa
 	return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 }
 
+// answerAside forks at the native end, including when the parent is busy.
+// Wait on exactly the new turn, never the last assistant event in copied history.
+func (f *Fleet) answerAside(ctx context.Context, key, question string) (string, error) {
+	r, row, ok := f.lookup(key)
+	if !ok || (r.kind != fleetManaged && r.kind != fleetLocal) {
+		return "", errors.New("请选择本机会话进行临时提问")
+	}
+	return f.manager.AnswerAside(ctx, session.Aside{Engine: r.engine, CWD: r.cwd, ManagedID: r.managed, NativeID: r.native, Model: row.Model, Effort: row.Effort, Question: question}, f.publishConversation)
+}
+
 // Compact summarizes a conversation's context through its CLI. The CLI runs it
 // as a job of its own, so it waits behind a running turn instead of competing
 // with it. A collected session has no managed run to compact: sending one

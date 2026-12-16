@@ -257,8 +257,9 @@ func (t *codexTurn) setTurnLocked(id string) {
 // notifications; only this thread and turn belong to the transcript.
 func (t *codexTurn) handle(n codexNotification) {
 	var p struct {
-		ThreadID string `json:"threadId"`
-		TurnID   string `json:"turnId"`
+		ThreadID   string            `json:"threadId"`
+		TurnID     string            `json:"turnId"`
+		TokenUsage codexContextUsage `json:"tokenUsage"`
 		// Delta notifications name their item and the text they add.
 		ItemID string `json:"itemId"`
 		Delta  string `json:"delta"`
@@ -278,6 +279,7 @@ func (t *codexTurn) handle(n codexNotification) {
 			ContentItems     json.RawMessage `json:"contentItems"`
 			SavedPath        string          `json:"savedPath"`
 			Tool             string          `json:"tool"`
+			Server           string          `json:"server"`
 			Success          *bool           `json:"success"`
 		} `json:"item"`
 		Turn struct {
@@ -301,7 +303,16 @@ func (t *codexTurn) handle(n codexNotification) {
 	if p.ThreadID != t.threadID || turn != t.turnID {
 		return
 	}
+	// Keep a connector's namespace, even when several servers expose
+	// the same tool name. This is also the form used by native MCP calls.
+	if p.Item.Type == "mcpToolCall" && p.Item.Server != "" && p.Item.Tool != "" && !strings.HasPrefix(p.Item.Tool, "mcp__") {
+		p.Item.Tool = "mcp__" + p.Item.Server + "__" + p.Item.Tool
+	}
 	switch n.method {
+	case "thread/tokenUsage/updated":
+		if u := p.TokenUsage; u.valid() {
+			t.emit(n, ContextSnapshot{Tokens: int64(u.Last.TotalTokens), Window: int64(u.ModelContextWindow)}.event())
+		}
 	case "item/agentMessage/delta":
 		if t.deltas && p.Delta != "" {
 			t.emit(n, Event{Type: TypeAssistantDelta, Text: p.Delta, StreamID: codexStream(p.ItemID)})
