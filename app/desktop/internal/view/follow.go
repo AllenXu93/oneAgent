@@ -77,6 +77,7 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 	// in its own variables.
 	a.onMain(func() {
 		if update.InventoryChanged {
+			a.refreshComposerCatalogs()
 			a.reloadWorkspaces()
 			if a.settings != nil {
 				a.reloadSettings()

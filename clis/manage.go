@@ -193,7 +193,7 @@ func Upgrade(ctx context.Context, p RunParams) ([]Action, error) {
 			continue
 		}
 		action, err := upgrade(ctx, driver, installer, p)
-		if errors.Is(err, ErrNotInstalled) {
+		if errors.Is(err, ErrNotInstalled) || errors.Is(err, errBundledCLI) {
 			continue
 		}
 		actions = append(actions, action)
@@ -203,6 +203,8 @@ func Upgrade(ctx context.Context, p RunParams) ([]Action, error) {
 	}
 	return actions, errors.Join(failures...)
 }
+
+var errBundledCLI = errors.New("codex is managed by its desktop app; update the app to upgrade it")
 
 // upgrade runs one CLI's upgrade under its install lock. A CLI with no upgrade command
 // but a downloaded installer script is upgraded by running that script again.
@@ -217,8 +219,13 @@ func upgrade(ctx context.Context, driver engine.Driver, installer engine.Install
 	}
 	defer unlock()
 	// The lock may have waited for another process that removed the CLI.
-	if _, err = engine.Detect(driver, engine.DetectParams{Env: env}); err != nil {
+	found, err := engine.Detect(driver, engine.DetectParams{Env: env})
+	if err != nil {
 		return Action{}, fail(ErrNotInstalled, "%s is not installed; install it with cli install %s", driver.ID(), driver.ID())
+	}
+	if driver.ID() == "codex" && strings.Contains(found.Path, ".app/Contents/Resources/") {
+		// npm would install a second CLI instead of updating this binary.
+		return Action{}, kindError{errBundledCLI, ErrUnsupported}
 	}
 	command, err := installer.UpgradeCommand()
 	if err != nil {

@@ -2,7 +2,9 @@ package engine
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -96,6 +98,21 @@ func Binary(d Driver, override string) (string, error) {
 		bin = d.Command()
 	}
 	path, err := exec.LookPath(bin)
+	// Installers move standard binaries. Never substitute a caller's explicit
+	// choice, an environment override, or a custom wrapper.
+	if err != nil && override == "" && os.Getenv("ONEAGENT_BIN_"+envKey(d.ID())) == "" &&
+		filepath.Base(bin) == d.Command() && (errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound)) {
+		if bin != d.Command() {
+			path, err = exec.LookPath(d.Command())
+		}
+		if err != nil && d.ID() == "codex" {
+			for _, candidate := range bundledCodexPaths() {
+				if resolved, lookupErr := exec.LookPath(candidate); lookupErr == nil {
+					return resolved, nil
+				}
+			}
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("cannot find the %s CLI (set [bin].%s in the oneagent config or ONEAGENT_BIN_%s): %w", d.ID(), d.ID(), envKey(d.ID()), err)
 	}

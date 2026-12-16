@@ -91,7 +91,9 @@ func TestModelOptionsFollowEngine(t *testing.T) {
 }
 
 func TestComposerCLISelectionAndHeaderDirectory(t *testing.T) {
-	app := New(newFakeSource(t))
+	src := layoutFakeSource(t)
+	src.engineCatalog = append(src.engineCatalog, source.EngineInfo{ID: "grok", Name: "Grok", Installed: true})
+	app := New(src)
 	app.headerDetail = true // the full path lives in the header's detail section
 	window := ui.NewTester(app.View, 1200, 800)
 	window.Frame()
@@ -151,5 +153,63 @@ func TestComposerCLISelectionAndHeaderDirectory(t *testing.T) {
 	window.Frame()
 	if !window.HasText("CLI · Claude") || app.draft != "审查代码" {
 		t.Fatal("cancel should restore the source CLI and preserve the draft")
+	}
+}
+
+func TestComposerCatalogRefreshPreservesDraft(t *testing.T) {
+	src := layoutFakeSource(t)
+	app := New(src)
+	app.openNewChat("/repo")
+	nc := app.newChat
+	nc.Engine = "codex"
+	nc.Draft = "continue here"
+	app.syncNewChat(nc)
+	all := src.engineCatalog
+	check := func(want bool) {
+		t.Helper()
+		catalog, ready := app.sessionCatalog(src.rows[0])
+		for _, spec := range []pickSpec{
+			composerCLISpec(app.newChatEngines(nc), app.newChatCatalogReady(nc), nc.Engine),
+			composerCLISpec(catalog, ready, src.rows[0].Engine),
+		} {
+			found := false
+			for _, opt := range spec.sections[0].options {
+				if opt.value == "codex" {
+					found = true
+					if opt.disabled == want {
+						t.Fatalf("codex availability: %+v", opt)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("missing Codex option")
+			}
+		}
+		if nc.Engine != "codex" || nc.Draft != "continue here" {
+			t.Fatal("changed draft or target on inventory update")
+		}
+	}
+	check(true)
+	src.engineCatalog = all[:1]
+	app.refreshComposerCatalogs()
+	check(false)
+	src.engineCatalog = all
+	app.refreshComposerCatalogs()
+	check(true)
+}
+
+func TestComposerCardGeometryMatches(t *testing.T) {
+	for _, size := range desktopLayoutSizes {
+		a, w := newDesktopLayoutTester(t, size[0], size[1])
+		first, ok := w.AccessByRole(ui.RoleTextField, "")
+		if !ok {
+			t.Fatal("session input missing")
+		}
+		a.openNewChat("/repo/oneAgent")
+		w.Frame()
+		next, ok := w.AccessByRole(ui.RoleTextField, "")
+		if !ok || first.Bounds.X != next.Bounds.X || first.Bounds.W != next.Bounds.W || first.Bounds.H != next.Bounds.H {
+			t.Fatalf("%v: session=%v new=%v", size, first.Bounds, next.Bounds)
+		}
 	}
 }

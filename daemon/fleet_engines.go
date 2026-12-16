@@ -5,8 +5,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -40,9 +38,6 @@ func (f *Fleet) EnginesFor(ctx context.Context, machine string) ([]FleetEngine, 
 		entry := fleetEngine(cli, info)
 		out = append(out, entry)
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("机器 %s 没有上报可用的 agent", machine)
-	}
 	return out, nil
 }
 
@@ -61,9 +56,6 @@ func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
 			return nil, err
 		}
 		if found {
-			if len(info.CLIs) == 0 {
-				return nil, errors.New("没有找到可用的 agent CLI")
-			}
 			out := make([]FleetEngine, 0, len(info.CLIs))
 			for _, cli := range info.CLIs {
 				out = append(out, fleetEngine(cli, info))
@@ -111,9 +103,6 @@ func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
 		if r.ok {
 			out = append(out, r.info)
 		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("没有找到可用的 agent CLI")
 	}
 	return out, nil
 }
@@ -233,8 +222,8 @@ func sortMachines(list []FleetMachine) {
 func (f *Fleet) reportMachine() {
 	f.invalidateLocalRows()
 	f.bus.PublishList()
-	if f.refresh == nil {
+	if f.refreshWorkspaces == nil {
 		return
 	}
-	go func() { _ = f.refresh(context.Background()) }()
+	go func() { _ = f.refreshWorkspaces(context.Background()) }()
 }

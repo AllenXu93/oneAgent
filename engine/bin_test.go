@@ -164,3 +164,26 @@ func TestFirstReplySecondsPerModel(t *testing.T) {
 		t.Fatalf("capabilities = %s", data)
 	}
 }
+
+func TestMovedCommand(t *testing.T) {
+	t.Setenv("ONEAGENT_BIN_CODEX", "")
+	t.Cleanup(func() { SetBinOverrides(nil) })
+	stale := filepath.Join(t.TempDir(), "codex")
+	SetBinOverrides(map[string]string{"codex": stale})
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	current := filepath.Join(dir, "codex")
+	if err := os.WriteFile(current, []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Binary(codexDriver{}, ""); err != nil || got != current {
+		t.Fatalf("moved CLI = %q, %v", got, err)
+	}
+	if _, err := Binary(codexDriver{}, stale); err == nil {
+		t.Fatal("ignored explicit override")
+	}
+	t.Setenv("ONEAGENT_BIN_CODEX", stale)
+	if _, err := Binary(codexDriver{}, ""); err == nil {
+		t.Fatal("ignored environment override")
+	}
+}

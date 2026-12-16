@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,7 +39,8 @@ type Options struct {
 // ConversationClient calls the local daemon. Embedded callers can use
 // Conversations directly with the same request and response types.
 type ConversationClient struct {
-	http *http.Client
+	http                  *http.Client
+	localCatalogRequested atomic.Bool
 }
 
 // ConnectConversations connects to the daemon for opts.StateDir, starting one
@@ -292,9 +294,14 @@ func (c *ConversationClient) LastEvents(ctx context.Context, keys []daemonapi.Fl
 // EnginesFor lists a machine's agent CLI catalog.
 func (c *ConversationClient) EnginesFor(ctx context.Context, machine string) ([]daemonapi.FleetEngine, error) {
 	var out []daemonapi.FleetEngine
+	startup := machine == "" && c.localCatalogRequested.CompareAndSwap(false, true)
 	err := c.post(ctx, "/fleet/engines", struct {
 		Machine string `json:"machine"`
-	}{Machine: machine}, &out)
+		Startup bool   `json:"startup,omitempty"`
+	}{Machine: machine, Startup: startup}, &out)
+	if startup && err != nil {
+		c.localCatalogRequested.Store(false)
+	}
 	return out, err
 }
 

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -37,8 +38,6 @@ import (
 const (
 	syncEvery    = 5 * time.Second
 	commandEvery = 2 * time.Second
-	// Inventory is refreshed regularly. Model queries are gated separately.
-	machineEvery = 10 * time.Minute
 	modelEvery   = 24 * time.Hour
 	// Opening the Sink again after a failure waits retryMin, doubling up to retryMax.
 	retryMin = 2 * time.Second
@@ -112,6 +111,7 @@ type daemon struct {
 	// changed it, so the server sees the new directories without a restart.
 	workspaceChanged func()
 	machineInfoMu    sync.Mutex
+	startupCLIs      map[string]cliFile
 }
 
 // Run collects this machine's sessions into its local store, uploads them to the Sink
@@ -165,7 +165,22 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	fleetService.refresh = func(ctx context.Context) error {
 		before, _, _ := d.db.MachineInfo(ctx)
-		if err := d.refreshMachine(ctx); err != nil {
+		if err := d.probeAtStartup(ctx); err != nil {
+			return err
+		}
+		notifyInventory(ctx, before)
+		return nil
+	}
+	fleetService.refreshWorkspaces = func(ctx context.Context) error {
+		d.machineInfoMu.Lock()
+		defer d.machineInfoMu.Unlock()
+		before, found, err := d.db.MachineInfo(ctx)
+		if err != nil || !found {
+			return err // The startup probe will include the current workspace registry.
+		}
+		info := before
+		d.readWorkspaces(&info)
+		if err := d.db.SetInfo(ctx, info); err != nil {
 			return err
 		}
 		notifyInventory(ctx, before)
@@ -221,7 +236,13 @@ func Run(ctx context.Context, opts Options) error {
 	if d.open != nil {
 		d.uploadLoop(ctx, &loops)
 	}
-	d.every(ctx, &loops, "machine info", machineEvery, fleetService.refresh)
+	// Probe at startup only. A desktop that starts later asks for a fresh
+	// check with its first local catalog read.
+	loops.Go(func() {
+		if err := fleetService.refresh(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintln(d.log, "machine info:", err)
+		}
+	})
 	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, fleetService.refreshInventory)
 	if route := d.cfg.DraftIngest(); route.URL != "" {
 		loops.Go(func() {
@@ -542,12 +563,52 @@ func waitUploadBurst(ctx context.Context, wake <-chan struct{}, quiet, max time.
 	}
 }
 
+type cliFile struct {
+	path     string
+	size     int64
+	modified time.Time
+}
+
+func cliFiles() map[string]cliFile {
+	files := make(map[string]cliFile)
+	for _, d := range engine.All() {
+		path, err := engine.Binary(d, "")
+		if err != nil {
+			continue
+		}
+		if stat, err := os.Stat(path); err == nil {
+			files[d.ID()] = cliFile{path, stat.Size(), stat.ModTime()}
+		}
+	}
+	return files
+}
+
+// A cold desktop may start the daemon and immediately ask it for its
+// catalog. Serialize those two probes and only launch each CLI once.
+func (d *daemon) probeAtStartup(ctx context.Context) error {
+	d.machineInfoMu.Lock()
+	defer d.machineInfoMu.Unlock()
+	current := cliFiles()
+	if d.startupCLIs != nil && maps.Equal(current, d.startupCLIs) {
+		return nil
+	}
+	if err := d.refreshMachineLocked(ctx); err != nil {
+		return err
+	}
+	d.startupCLIs = current
+	return nil
+}
+
 // refreshMachine lists the CLIs, their models and this machine's workspaces into
 // the local store, which uploads them if they changed. The workspaces are part
 // of the report so the server knows a registry even before a session runs in it.
 func (d *daemon) refreshMachine(ctx context.Context) error {
 	d.machineInfoMu.Lock()
 	defer d.machineInfoMu.Unlock()
+	return d.refreshMachineLocked(ctx)
+}
+
+func (d *daemon) refreshMachineLocked(ctx context.Context) error {
 	previous, found, err := d.db.MachineInfo(ctx)
 	if err != nil {
 		return err
@@ -565,6 +626,22 @@ func (d *daemon) refreshMachine(ctx context.Context) error {
 		return err
 	}
 	for _, cli := range info.CLIs {
+		if !checkModels {
+			// A new installation should not wait for the daily model refresh.
+			var unchanged bool
+			for _, old := range previous.CLIs {
+				if old.CLI == cli.CLI && old.Path == cli.Path && old.Version == cli.Version {
+					unchanged = true
+					break
+				}
+			}
+			if !unchanged {
+				list, err := clis.Models(ctx, clis.ModelsParams{Name: cli.CLI, Bin: cli.Path})
+				if err == nil {
+					info.Models[cli.CLI] = list.Catalog
+				}
+			}
+		}
 		if len(info.Models[cli.CLI].Models) > 0 {
 			continue
 		}
@@ -572,6 +649,16 @@ func (d *daemon) refreshMachine(ctx context.Context) error {
 			info.Models[cli.CLI] = old
 		}
 	}
+	d.readWorkspaces(&info)
+	info.CommandVersion = store.CommandVersion
+	var checked time.Time
+	if checkModels {
+		checked = now
+	}
+	return d.db.SetInfoWithModelCheck(ctx, info, checked)
+}
+
+func (d *daemon) readWorkspaces(info *store.MachineInfo) {
 	if registry, err := workspace.Open(d.root); err == nil {
 		list := registry.List()
 		info.Workspaces = make([]store.WorkspaceRef, 0, len(list))
@@ -586,12 +673,6 @@ func (d *daemon) refreshMachine(ctx context.Context) error {
 			info.Workspaces = append(info.Workspaces, store.WorkspaceRef{Key: w.ID, Name: w.Name, Path: w.Path, Paths: paths})
 		}
 	}
-	info.CommandVersion = store.CommandVersion
-	var checked time.Time
-	if checkModels {
-		checked = now
-	}
-	return d.db.SetInfoWithModelCheck(ctx, info, checked)
 }
 
 // syncAgentModels updates one installed CLI without advancing the machine's

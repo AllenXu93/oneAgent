@@ -371,7 +371,7 @@ func TestComposerTriggersGeometryAndMenus(t *testing.T) {
 		app.openNewChat("/repo/oneAgent")
 		app.watching.Wait()
 		w.Frame()
-		for _, label := range []string{"Claude Code", "默认（claude-opus-5.5）", "推理 · 默认"} {
+		for _, label := range []string{"CLI · Claude", "默认（claude-opus-5.5）", "推理 · 默认"} {
 			g := measureTrigger(t, w, label, testSidebarWidth)
 			assertTrigger32(t, g)
 		}
@@ -385,10 +385,10 @@ func TestComposerTriggersGeometryAndMenus(t *testing.T) {
 		w.Frame()
 		assertMenuCheckMark(t, w, "推理 · 默认", "默认")
 		closePicker(t, w)
-		if pitch, ok := menuRowPitch(t, w, "Claude Code", "Claude Code", "Codex"); !ok || pitch < 20 || pitch > 40 {
+		if pitch, ok := menuRowPitch(t, w, "CLI · Claude", "Claude", "Codex"); !ok || pitch < 20 || pitch > 40 {
 			t.Errorf("new-chat agent menu row pitch = %.2f ok=%v, want single-line uniform rows", pitch, ok)
 		}
-		if err := w.Click("Claude Code"); err != nil {
+		if err := w.Click("CLI · Claude"); err != nil {
 			t.Fatal(err)
 		}
 		w.Advance(200 * time.Millisecond)
@@ -722,12 +722,16 @@ func TestDesktopUILayoutCapture(t *testing.T) {
 		app.openNewChat("/repo/oneAgent")
 		app.watching.Wait()
 		w.Frame()
+		defaultLabel := "默认（claude-opus-5.5）"
+		if size[0] == 760 {
+			defaultLabel = "模型 · 默认"
+		}
 		ncTriggers := []triggerGeom{
-			measureTrigger(t, w, "Claude Code", testSidebarWidth),
-			measureTrigger(t, w, "默认（claude-opus-5.5）", testSidebarWidth),
+			measureTrigger(t, w, "CLI · Claude", testSidebarWidth),
+			measureTrigger(t, w, defaultLabel, testSidebarWidth),
 			measureTrigger(t, w, "推理 · 默认", testSidebarWidth),
 		}
-		ncPitch, ncPitchOK := menuRowPitch(t, w, "Claude Code", "Claude Code", "Codex")
+		ncPitch, ncPitchOK := menuRowPitch(t, w, "CLI · Claude", "Claude", "Codex")
 		save(w, size, "newchat", ncTriggers, map[string]any{
 			"agent_menu_pitch": ncPitch, "agent_menu_found": ncPitchOK,
 		})

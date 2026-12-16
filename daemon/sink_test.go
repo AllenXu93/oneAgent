@@ -668,3 +668,37 @@ func TestRefusedSessionDoesNotBlockOthers(t *testing.T) {
 	delete(want, "s0")
 	checkSink(t, sink, "a", want)
 }
+
+func TestStartupProbeReusesCatalogUntilBinaryChanges(t *testing.T) {
+	a := newMachine(t, newFlaky(), "startup")
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	for _, id := range engine.IDs() {
+		t.Setenv("ONEAGENT_BIN_"+strings.ToUpper(id), filepath.Join(dir, id))
+	}
+	path := filepath.Join(dir, "claude")
+	count := filepath.Join(dir, "probes")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1 >> \"$HOME/probes\"; fi\necho 1.0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := a.d.probeAtStartup(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls, err := os.ReadFile(count); err != nil || string(calls) != "1\n" {
+		t.Fatalf("calls = %q, err = %v", calls, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if cached, _, err := a.d.db.MachineInfo(t.Context()); err != nil || len(cached.CLIs) != 1 {
+		t.Fatalf("cached list changed without startup: %v", err)
+	}
+	if err := a.d.probeAtStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if info, _, err := a.d.db.MachineInfo(t.Context()); err != nil || len(info.CLIs) != 0 {
+		t.Fatalf("stale CLI after restart: %v", err)
+	}
+}
