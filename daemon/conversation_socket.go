@@ -95,6 +95,17 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			handler(r.Context(), r, w)
 		})
 	}
+	serveFleet("POST /fleet/desktop-state", func(ctx context.Context, _ *http.Request, w http.ResponseWriter) {
+		entries, err := fleetService.db.DesktopState(ctx)
+		writeFleet(w, entries, err)
+	})
+	serveFleet("POST /fleet/desktop-state/save", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var update store.DesktopUpdate
+		if !decodeRequest(w, r, &update) {
+			return
+		}
+		writeFleet(w, struct{}{}, fleetService.saveDesktopState(ctx, update))
+	})
 	serveFleet("POST /fleet/turn-completions", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p completionRequest
 		if !decodeRequest(w, r, &p) {

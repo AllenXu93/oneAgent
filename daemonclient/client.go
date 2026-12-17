@@ -159,6 +159,9 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusNotFound && (path == "/fleet/desktop-state" || path == "/fleet/desktop-state/save") {
+			return nil, errors.New("当前 daemon 不支持桌面状态数据库，请升级并重启本机 oneagent daemon")
+		}
 		if resp.StatusCode == http.StatusNotFound && path == "/fleet/btw" {
 			return nil, ErrAsideUnavailable
 		}

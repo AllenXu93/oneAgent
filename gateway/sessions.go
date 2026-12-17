@@ -106,15 +106,26 @@ func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]st
 	}
 	// Read marks are shared state, not part of the row the machine uploaded.
 	// A store that does not keep them leaves each device its own.
-	if marker, ok := g.store.(store.ReadMarker); ok && len(rows) > 0 {
+	if len(rows) > 0 {
 		refs := make([]store.Ref, len(rows))
 		for i := range rows {
 			refs[i] = rows[i].Ref
 		}
-		if marks, err := marker.ReadMarks(ctx, refs); err == nil {
+		if flags, ok := g.store.(store.SessionFlagStore); ok {
+			values, err := flags.SessionFlags(ctx, refs)
+			if err != nil {
+				return nil, 0, err
+			}
 			for i := range rows {
-				if at, found := marks[rows[i].Ref.String()]; found {
-					rows[i].ReadAt = at
+				rows[i].SessionFlags = values[rows[i].Ref.String()]
+			}
+		}
+		if marker, ok := g.store.(store.ReadMarker); ok {
+			if marks, err := marker.ReadMarks(ctx, refs); err == nil {
+				for i := range rows {
+					if at, found := marks[rows[i].Ref.String()]; found {
+						rows[i].ReadAt = at
+					}
 				}
 			}
 		}

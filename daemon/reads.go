@@ -48,10 +48,10 @@ func (f *Fleet) applyGatewayReadMarks(rows []store.Session) {
 		f.remoteMu.RUnlock()
 		return
 	}
-	marks := make(map[string]time.Time)
+	marks := make(map[string]store.Session)
 	for _, row := range f.remoteRows {
-		if row.Machine == f.cfg.Machine && row.NativeID != "" && !row.ReadAt.IsZero() {
-			marks[row.Engine+":"+row.NativeID] = row.ReadAt
+		if row.Machine == f.cfg.Machine && row.NativeID != "" {
+			marks[row.Engine+":"+row.NativeID] = row
 		}
 	}
 	f.remoteMu.RUnlock()
@@ -59,8 +59,11 @@ func (f *Fleet) applyGatewayReadMarks(rows []store.Session) {
 		if rows[i].NativeID == "" {
 			continue
 		}
-		if at, found := marks[rows[i].Engine+":"+rows[i].NativeID]; found && at.After(rows[i].ReadAt) {
-			rows[i].ReadAt = at
+		if mark, found := marks[rows[i].Engine+":"+rows[i].NativeID]; found {
+			rows[i].SessionFlags = mark.SessionFlags
+			if mark.ReadAt.After(rows[i].ReadAt) {
+				rows[i].ReadAt = mark.ReadAt
+			}
 		}
 	}
 }

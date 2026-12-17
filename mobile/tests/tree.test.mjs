@@ -283,3 +283,12 @@ test('recent sessions cap directories while filtered child agents remain reachab
   const filtered = directoryRows(matches, { [more.branch]: false }, 0, new Set([sessionKey(child)]))
   assert.deepEqual(sessionRows(filtered).map((row) => row.session), [recent[5], child])
 })
+
+test('pins remain visible above recent conversations until explicitly removed', () => {
+  const now = Date.parse('2026-11-19T12:00:00Z')
+  const old = session('old', { updated_at: '2026-01-01T00:00:00Z', pin: { value: true, at: 1 } })
+  const rows = () => recentRows([session('today'), old], {}, now).map(row => row.session?.native_id ?? row.name)
+  assert.deepEqual(rows(), ['置顶', 'old', '今天', 'today'])
+  old.pin = { value: false, at: 2 }
+  assert.deepEqual(rows(), ['今天', 'today', '更早的会话 · 1'])
+})

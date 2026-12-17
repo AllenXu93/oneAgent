@@ -481,3 +481,7 @@ func SendOutcomeUnknown(err error) bool {
 	return IsStatus(err, http.StatusGatewayTimeout) || errors.As(err, &network) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)
 }
+
+func (c *Client) SetSessionFlags(ctx context.Context, changes map[string]store.SessionFlags) error {
+	return c.do(ctx, http.MethodPost, "/v1/sessions/flags", changes, nil)
+}

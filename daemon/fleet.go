@@ -29,6 +29,9 @@ const remoteRefreshEvery = 15 * time.Second
 // CLI) sees. It answers from this machine's stores and reaches other machines
 // through the gateway, so clients never open SQLite or Postgres themselves.
 type Fleet struct {
+	flagsMu       sync.Mutex
+	flagsGen      int
+	flagAttempts  map[string]flagAttempt
 	completionMu  sync.Mutex
 	cfg           config.Config
 	cfgPath       string

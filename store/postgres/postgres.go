@@ -160,6 +160,10 @@ CREATE TABLE IF NOT EXISTS commands (
 CREATE INDEX IF NOT EXISTS commands_pending ON commands (machine, id) WHERE claimed_at IS NULL;
 -- Read marks belong to a session, not a device: every device signed in to this
 -- gateway shows the same dot. A personal gateway has one reader.
+CREATE TABLE IF NOT EXISTS session_flags (
+	ref TEXT PRIMARY KEY, pinned BOOLEAN NOT NULL, pinned_at BIGINT NOT NULL,
+	followed BOOLEAN NOT NULL, followed_at BIGINT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS session_reads (
 	machine   text NOT NULL,
 	engine    text NOT NULL,

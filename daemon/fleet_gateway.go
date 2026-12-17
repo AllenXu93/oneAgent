@@ -327,6 +327,7 @@ func (f *Fleet) applyGatewayList(ctx context.Context, msg streamproto.Message, g
 		return
 	}
 	f.remoteMu.Lock()
+	changed := f.localMarksChanged(f.remoteRows, msg.Upsert)
 	if msg.Full {
 		f.remoteRows = append([]store.Session(nil), msg.Upsert...)
 	} else {
@@ -353,9 +354,10 @@ func (f *Fleet) applyGatewayList(ctx context.Context, msg streamproto.Message, g
 	f.remoteMu.Unlock()
 	f.remoteCfgMu.RUnlock()
 	f.saveRemoteCache(ctx, gen, cacheSessions, "", rows, 1)
-	// The remote rows have their own wake. The local list did not change, so
-	// the bus is left alone; a gateway that pushes often would otherwise make
-	// every local follower rebuild its rows on every remote update.
+	if changed {
+		f.invalidateLocalRows()
+		f.bus.PublishList()
+	}
 	f.remoteFeed.wake()
 }
 

@@ -1,16 +1,14 @@
 package source
 
 import (
-	"os"
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/config"
 )
 
 func TestAgentDefaultsPersistAndNormalizeLocalMachine(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	s := &Sessions{cfg: config.Config{Machine: "mac"}}
+	db := testState(t)
+	s := &Sessions{state: db, cfg: config.Config{Machine: "mac"}}
 	local := AgentDefaults{Model: "m1", Effort: "high"}
 	remote := AgentDefaults{Model: "m2", Effort: "low"}
 	if err := s.SetAgentDefaults("mac", "codex", local); err != nil {
@@ -19,23 +17,17 @@ func TestAgentDefaultsPersistAndNormalizeLocalMachine(t *testing.T) {
 	if err := s.SetAgentDefaults("cloud", "codex", remote); err != nil {
 		t.Fatal(err)
 	}
-	restored := &Sessions{cfg: s.cfg, prefs: loadPrefs()}
+	restored := &Sessions{state: db, cfg: s.cfg, prefs: savedPrefs(t, db)}
 	if restored.AgentDefaults("", "codex") != local || restored.AgentDefaults("cloud", "codex") != remote || restored.AgentDefaults("", "claude") != (AgentDefaults{}) {
 		t.Fatal("preferences did not retain machine/agent scope")
 	}
 	if err := restored.SetAgentDefaults("", "codex", AgentDefaults{}); err != nil {
 		t.Fatal(err)
 	}
-	if again := (&Sessions{cfg: s.cfg, prefs: loadPrefs()}).AgentDefaults("mac", "codex"); again != (AgentDefaults{}) {
+	if again := (&Sessions{state: db, cfg: s.cfg, prefs: savedPrefs(t, db)}).AgentDefaults("mac", "codex"); again != (AgentDefaults{}) {
 		t.Fatal("reset was not persisted")
 	}
-	path, _ := prefsPath()
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
+	restored.state = failedState{db}
 	if err := restored.SetAgentDefaults("cloud", "codex", local); err == nil {
 		t.Fatal("expected save error")
 	}

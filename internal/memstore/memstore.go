@@ -54,6 +54,7 @@ type Store struct {
 	seen            map[string]time.Time
 	sessions        map[store.Ref]store.Session
 	reads           map[store.Ref]time.Time
+	flags           map[string]store.SessionFlags
 	machines        map[string]store.MachineInfo
 	events          []event
 	seenAt          map[position]bool
@@ -580,4 +581,35 @@ func (s *Store) CommandReceipt(_ context.Context, ref store.Ref, key string) (st
 		}
 	}
 	return store.SendReceipt{State: store.SendUnknown}, nil
+}
+
+func (s *Store) SessionFlags(_ context.Context, refs []store.Ref) (map[string]store.SessionFlags, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]store.SessionFlags{}
+	for _, ref := range refs {
+		if flags, ok := s.flags[ref.String()]; ok {
+			out[ref.String()] = flags
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) SetSessionFlags(_ context.Context, changes map[string]store.SessionFlags) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.flags == nil {
+		s.flags = map[string]store.SessionFlags{}
+	}
+	for key, change := range changes {
+		old := s.flags[key]
+		if change.Pin.At > old.Pin.At {
+			old.Pin = change.Pin
+		}
+		if change.Follow.At > old.Follow.At {
+			old.Follow = change.Follow
+		}
+		s.flags[key] = old
+	}
+	return nil
 }
