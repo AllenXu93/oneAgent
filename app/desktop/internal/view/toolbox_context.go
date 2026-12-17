@@ -334,7 +334,8 @@ func (a *App) toolboxContext(c *ui.Context) {
 		}
 	}
 	driver, err := engine.Lookup(d.Session.Engine)
-	if err == nil && driver.Capabilities().Compact && !completionOnly(d.Session) {
+	canCompact := err == nil && driver.Capabilities().Compact && !completionOnly(d.Session)
+	if canCompact || (used > 0 && limit > 0) {
 		ui.Divider(c)
 		ui.Row(c).FillWidth().Padding(4, 7).AlignItems(ui.Center).Children(func() {
 			caption := engineLabel(d.Session.Engine)
@@ -342,13 +343,18 @@ func (a *App) toolboxContext(c *ui.Context) {
 				caption += " · " + name
 			}
 			ui.Text(c, caption).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine()
-			if fileButton(c, "压缩上下文", "填入 /compact，发送后执行").Clicked() {
-				if a.draft != "" || len(a.attachments) > 0 || len(a.quotes) > 0 {
-					c.Toast("请先处理当前草稿")
-					return
+			if canCompact {
+				if fileButton(c, "压缩上下文", "填入 /compact，发送后执行").Clicked() {
+					if a.draft != "" || len(a.attachments) > 0 || len(a.quotes) > 0 {
+						c.Toast("请先处理当前草稿")
+						return
+					}
+					a.draft = "/compact "
+					b.focusDraft, b.open = true, false
 				}
-				a.draft = "/compact "
-				b.focusDraft, b.open = true, false
+			} else if !hint {
+				ui.Text(c, "实测窗口").FontSize(10).FontWeight(500).TextColor(ui.Hex("#2F80ED")).
+					Padding(2, 6).Radius(4).Background(tint(ui.Hex("#2F80ED"), .09))
 			}
 		})
 	}

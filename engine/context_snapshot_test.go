@@ -61,3 +61,32 @@ func TestContextSnapshotLiveCodex(t *testing.T) {
 		t.Fatalf("incorrect live usage %+v", events[0])
 	}
 }
+
+func TestContextSnapshotAgyACP(t *testing.T) {
+	var events []Event
+	turn := agyACPTurn{
+		active: agyFirstPrompt,
+		state:  agyACPState{Session: "s1", Model: "gemini-4-neon", Key: "k1"},
+		sink:   Sink{Event: func(e Event) { events = append(events, e) }},
+	}
+	turn.notify("session/update", []byte(`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":183733,"size":512000}}`), nil)
+	if len(events) != 1 {
+		t.Fatalf("events = %+v, want 1 snapshot", events)
+	}
+	s, ok := events[0].ContextSnapshot()
+	if !ok || s.Tokens != 183733 || s.Window != 512000 || s.Model != "gemini-4-neon" || events[0].Usage != nil {
+		t.Fatalf("bad agy live snapshot %+v %+v", s, events[0])
+	}
+	// promptResult keeps billing usage intact while attaching the measured context occupancy.
+	turn.promptResult(turn.state, rpcIncoming{
+		callID: agyFirstPrompt,
+		result: []byte(`{"stopReason":"end_turn","usage":{"inputTokens":900000,"outputTokens":2000,"cachedReadTokens":100000}}`),
+	})
+	if len(events) != 2 || events[1].Usage == nil || events[1].Usage.Input != 900000 {
+		t.Fatalf("billing usage broken: %+v", events)
+	}
+	endSnap, ok := events[1].ContextSnapshot()
+	if !ok || endSnap.Tokens != 183733 || endSnap.Window != 512000 || endSnap.Model != "gemini-4-neon" {
+		t.Fatalf("end snapshot = %+v (ok=%v)", endSnap, ok)
+	}
+}

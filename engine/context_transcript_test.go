@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestCodexTranscriptInventoryDelta(t *testing.T) {
@@ -93,5 +95,139 @@ func TestCodexMCPNamespacesAndCalls(t *testing.T) {
 	inv := r.inventory()
 	if !slices.Equal(inv.MCPTools, []string{"mcp__docs__find", "mcp__docs__list"}) || !slices.Equal(inv.MCPCalls, []string{"mcp__docs__find"}) {
 		t.Fatalf("unexpected inventory %+v", inv)
+	}
+}
+
+func pbVarint(v uint64) []byte {
+	var out []byte
+	for {
+		b := byte(v & 0x7f)
+		v >>= 7
+		if v != 0 {
+			b |= 0x80
+		}
+		out = append(out, b)
+		if v == 0 {
+			return out
+		}
+	}
+}
+
+func pbFieldVarint(num int, v uint64) []byte {
+	return append(pbVarint(uint64(num<<3)), pbVarint(v)...)
+}
+
+func pbFieldBytes(num int, data []byte) []byte {
+	out := pbVarint(uint64(num<<3 | 2))
+	out = append(out, pbVarint(uint64(len(data)))...)
+	return append(out, data...)
+}
+
+func TestAgyTranscriptInventory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "conv-1.db")
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob)`,
+		`CREATE TABLE executor_metadata (idx integer PRIMARY KEY, data blob)`,
+		`CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, metadata blob)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makeGroup := func(name string, kind uint64, tokens uint64, children [][2]any) []byte {
+		var g []byte
+		g = append(g, pbFieldBytes(1, []byte(name))...)
+		g = append(g, pbFieldVarint(2, kind)...)
+		g = append(g, pbFieldVarint(4, tokens)...)
+		for _, ch := range children {
+			var c []byte
+			c = append(c, pbFieldBytes(1, []byte(ch[0].(string)))...)
+			c = append(c, pbFieldVarint(3, uint64(ch[1].(int)))...)
+			g = append(g, pbFieldBytes(5, c)...)
+		}
+		return pbFieldBytes(1, g)
+	}
+	var breakdown []byte
+	breakdown = append(breakdown, makeGroup("System Prompt", 1, 3126, nil)...)
+	breakdown = append(breakdown, makeGroup("Tools", 2, 8614, [][2]any{{"read_file", 254}, {"run_command", 691}})...)
+	breakdown = append(breakdown, makeGroup("Rules", 3, 1698, nil)...)
+	breakdown = append(breakdown, makeGroup("Mcp Tools", 4, 485, [][2]any{{"mcp_servers", 485}})...)
+	breakdown = append(breakdown, makeGroup("Skills", 5, 6196, nil)...)
+	breakdown = append(breakdown, makeGroup("Subagents", 6, 606, nil)...)
+	breakdown = append(breakdown, makeGroup("Chat Messages", 7, 163008, [][2]any{
+		{"0: USER_INPUT", 1800}, {"1: PLANNER_RESPONSE", 119208}, {"2: GENERIC", 42000},
+	})...)
+
+	var ctxMeta []byte
+	ctxMeta = append(ctxMeta, pbFieldVarint(1, 183733)...)
+	ctxMeta = append(ctxMeta, pbFieldBytes(3, breakdown)...)
+	ctxMeta = append(ctxMeta, pbFieldVarint(4, 512000)...)
+	var genInner []byte
+	genInner = append(genInner, pbFieldBytes(9, pbFieldBytes(10, ctxMeta))...)
+	genInner = append(genInner, pbFieldBytes(19, []byte("gemini-4-neon"))...)
+	genBlob := pbFieldBytes(1, genInner)
+	if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (1, ?)`, genBlob); err != nil {
+		t.Fatal(err)
+	}
+
+	var execBlob []byte
+	for _, p := range []string{"/skills/code-review/SKILL.md", "/skills/tdd-workflow/SKILL.md"} {
+		execBlob = append(execBlob, pbFieldBytes(18, pbFieldBytes(1, pbFieldBytes(3, []byte(p))))...)
+	}
+	if _, err := db.Exec(`INSERT INTO executor_metadata VALUES (1, ?)`, execBlob); err != nil {
+		t.Fatal(err)
+	}
+
+	stamp := time.Date(2026, 12, 17, 10, 34, 0, 0, time.UTC)
+	stepMeta := pbFieldBytes(1, pbFieldVarint(1, uint64(stamp.Unix())))
+	if _, err := db.Exec(`INSERT INTO steps VALUES (1, 15, ?)`, stepMeta); err != nil {
+		t.Fatal(err)
+	}
+
+	var r TranscriptContext
+	inv := r.Refresh(context.Background(), "agy", "conv-1")
+	if inv.Sample.Model != "gemini-4-neon" || inv.Sample.Tokens != 183733 || inv.Sample.Window != 512000 {
+		t.Fatalf("bad Agy sample: %+v", inv.Sample)
+	}
+	if !inv.At.Equal(stamp) {
+		t.Fatalf("At = %v, want %v", inv.At, stamp)
+	}
+	if inv.SystemPrompt != 3126 || inv.ToolDefinitions != 8614 || inv.Instructions != 1698 || inv.MCPText != 485 || inv.SkillTokens != 6196 || !inv.SkillMeasured || inv.AgentText != 606 {
+		t.Fatalf("bad Agy counters: %+v", inv)
+	}
+	if inv.Text != (ContextText{User: 1800, Assistant: 119208, Output: 42000}) {
+		t.Fatalf("bad Agy text breakdown: %+v", inv.Text)
+	}
+	if !slices.Equal(inv.SystemTools, []string{"read_file", "run_command"}) || !slices.Equal(inv.Skills, []string{"code-review", "tdd-workflow"}) {
+		t.Fatalf("bad Agy lists: tools=%v skills=%v", inv.SystemTools, inv.Skills)
+	}
+
+	// A newer stripped gen_metadata row keeps the latest tokens and falls back to the previous breakdown.
+	var strippedMeta []byte
+	strippedMeta = append(strippedMeta, pbFieldVarint(1, 190000)...)
+	strippedMeta = append(strippedMeta, pbFieldVarint(4, 512000)...)
+	strippedBlob := pbFieldBytes(1, append(pbFieldBytes(9, pbFieldBytes(10, strippedMeta)), pbFieldBytes(19, []byte("gemini-4-neon"))...))
+	if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (2, ?)`, strippedBlob); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure mtime/size changes are visible even on coarse filesystem timestamps.
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(dbPath, future, future)
+
+	updated := r.Refresh(context.Background(), "agy", "conv-1")
+	if updated.Sample.Tokens != 190000 || updated.Sample.Window != 512000 || updated.ToolDefinitions != 8614 {
+		t.Fatalf("bad updated Agy inventory: %+v", updated)
 	}
 }

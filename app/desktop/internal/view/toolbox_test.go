@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -529,5 +530,102 @@ func TestConnectorServiceCounts(t *testing.T) {
 	rows = b.connectorRows(nil)
 	if len(rows) != 2 || rows[0].name != "Drive" || rows[0].cached != 1 || len(rows[1].tools) != 0 {
 		t.Fatalf("unexpected catalog %+v", rows)
+	}
+}
+
+func TestToolboxAgyContextWindow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "conv-1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob)`,
+		`CREATE TABLE executor_metadata (idx integer PRIMARY KEY, data blob)`,
+		`CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, metadata blob)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	varint := func(v uint64) []byte {
+		var out []byte
+		for {
+			b := byte(v & 0x7f)
+			v >>= 7
+			if v != 0 {
+				b |= 0x80
+			}
+			out = append(out, b)
+			if v == 0 {
+				return out
+			}
+		}
+	}
+	fVar := func(num int, v uint64) []byte { return append(varint(uint64(num<<3)), varint(v)...) }
+	fBytes := func(num int, b []byte) []byte {
+		return append(append(varint(uint64(num<<3|2)), varint(uint64(len(b)))...), b...)
+	}
+	group := func(name string, kind, tokens uint64, kids ...[2]any) []byte {
+		var g []byte
+		g = append(g, fBytes(1, []byte(name))...)
+		g = append(g, fVar(2, kind)...)
+		g = append(g, fVar(4, tokens)...)
+		for _, k := range kids {
+			c := append(fBytes(1, []byte(k[0].(string))), fVar(3, uint64(k[1].(int)))...)
+			g = append(g, fBytes(5, c)...)
+		}
+		return fBytes(1, g)
+	}
+	var bd []byte
+	bd = append(bd, group("System Prompt", 1, 3126)...)
+	bd = append(bd, group("Tools", 2, 8614, [2]any{"edit_file", 949}, [2]any{"run_command", 691})...)
+	bd = append(bd, group("Skills", 5, 6196)...)
+	bd = append(bd, group("Chat Messages", 7, 165797, [2]any{"0: USER_INPUT", 1800}, [2]any{"1: PLANNER_RESPONSE", 121997}, [2]any{"2: GENERIC", 42000})...)
+	ctxMeta := append(append(fVar(1, 183733), fBytes(3, bd)...), fVar(4, 512000)...)
+	genBlob := fBytes(1, append(fBytes(9, fBytes(10, ctxMeta)), fBytes(19, []byte("gemini-4-neon"))...))
+	if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (1, ?)`, genBlob); err != nil {
+		t.Fatal(err)
+	}
+	execBlob := fBytes(18, fBytes(1, fBytes(3, []byte("/skills/code-review/SKILL.md"))))
+	if _, err := db.Exec(`INSERT INTO executor_metadata VALUES (1, ?)`, execBlob); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := db.Exec(`INSERT INTO steps VALUES (1, 15, ?)`, fBytes(1, fVar(1, uint64(now.Unix())))); err != nil {
+		t.Fatal(err)
+	}
+
+	s := model.Session{
+		Key: "agy-1", Engine: "agy", NativeID: "conv-1", Title: "Agy Context",
+		Model: "gemini-4-neon-high", CWD: t.TempDir(), Updated: now,
+	}
+	src := newFakeSource(t)
+	src.rows = []model.Session{s}
+	src.events[s.Key] = []engine.Event{
+		{Type: engine.TypeUser, Text: "hi", Time: now.Add(-2 * time.Second)},
+		{Type: engine.TypeUsage, Usage: &engine.TokenUsage{Model: "gemini-4-neon-high", Input: 100000, Output: 2000, CacheRead: 81733}, Time: now},
+	}
+	a := New(src)
+	a.openSession(s.Key)
+	w := ui.NewTester(a.View, 1200, 850)
+	w.Frame()
+	if !w.HasText("36%") {
+		t.Fatalf("expected 36%% pill on toolbox anchor, got %q", w.Texts())
+	}
+	clickAccess(t, w, "会话工具箱")
+	for _, want := range []string{"36% 已用", "184k / 512k tokens", "剩余 328k tokens", "系统工具", "技能", "实测窗口", "Agy · gemini-4-neon"} {
+		if !w.HasText(want) {
+			t.Fatalf("missing %q in toolbox texts %q", want, w.Texts())
+		}
+	}
+	if w.HasText("未提供窗口上限") {
+		t.Fatalf("unexpected unknown-window note in %q", w.Texts())
 	}
 }

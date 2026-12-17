@@ -69,6 +69,8 @@ type agyACPTurn struct {
 	warningAt         int
 	tools             map[string]string
 	awaitingLoadReply int64
+	contextUsed       int64
+	contextWindow     int64
 }
 
 func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
@@ -417,6 +419,8 @@ func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
 			Status  string          `json:"status"`
 			Input   json.RawMessage `json:"rawInput"`
 			Output  json.RawMessage `json:"rawOutput"`
+			Used    int64           `json:"used"`
+			Size    int64           `json:"size"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(params, &message) != nil {
@@ -428,6 +432,7 @@ func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
 		t.mu.Unlock()
 		return
 	}
+	model := t.state.Model
 	switch update.Type {
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "usage_update":
 		t.ready = true
@@ -440,6 +445,16 @@ func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
 	}
 	t.mu.Unlock()
 	switch update.Type {
+	case "usage_update":
+		if update.Size > 0 {
+			t.contextWindow = update.Size
+		}
+		if update.Used > 0 {
+			t.contextUsed = update.Used
+		}
+		if t.contextUsed > 0 {
+			deliver(t.sink, ContextSnapshot{Model: model, Tokens: t.contextUsed, Window: t.contextWindow}.event(), raw)
+		}
 	case "agent_message_chunk":
 		t.chunk(TypeAssistantDelta, "-text", &t.text, flexibleText(update.Content), raw)
 	case "agent_thought_chunk":
@@ -608,9 +623,20 @@ func (t *agyACPTurn) promptResult(state agyACPState, in rpcIncoming) Result {
 		return result
 	}
 	if end.Usage != nil {
-		t.sink.Event(Event{Type: TypeUsage, UsageID: fmt.Sprintf("%s:%d", state.Key, in.callID),
-			Usage: &TokenUsage{Model: state.Model, Input: end.Usage.Input, Output: end.Usage.Output,
-				CacheRead: end.Usage.Read, CacheWrite: end.Usage.Write}})
+		usage := &TokenUsage{Model: state.Model, Input: end.Usage.Input, Output: end.Usage.Output,
+			CacheRead: end.Usage.Read, CacheWrite: end.Usage.Write}
+		ev := Event{Type: TypeUsage, UsageID: fmt.Sprintf("%s:%d", state.Key, in.callID), Usage: usage}
+		if t.contextUsed > 0 || t.contextWindow > 0 {
+			tokens := t.contextUsed
+			if tokens <= 0 {
+				tokens = usage.ContextTokens()
+			}
+			if tokens > 0 {
+				snapshot := ContextSnapshot{Model: state.Model, Tokens: tokens, Window: t.contextWindow}.event()
+				ev.Kind, ev.Input = snapshot.Kind, snapshot.Input
+			}
+		}
+		t.sink.Event(ev)
 	}
 	switch end.Reason {
 	case "end_turn", "max_tokens", "max_turn_requests":

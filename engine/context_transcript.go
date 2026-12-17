@@ -93,6 +93,7 @@ type TranscriptContext struct {
 	path               string
 	worktree           string
 	file               os.FileInfo
+	wal                os.FileInfo
 	pos                int64
 	data               ContextInventory
 	skills             map[string]map[string]string
@@ -103,12 +104,15 @@ type TranscriptContext struct {
 }
 
 func (r *TranscriptContext) Refresh(ctx context.Context, id, native string) ContextInventory {
-	if (id != "codex" && id != "claude") || native == "" || strings.ContainsAny(native, "/\\*?[]") {
+	if (id != "codex" && id != "claude" && id != "agy") || native == "" || strings.ContainsAny(native, "/\\*?[]") {
 		return ContextInventory{}
 	}
 	driver, err := Lookup(id)
 	if err != nil {
 		return ContextInventory{}
+	}
+	if id == "agy" {
+		return r.refreshAgy(ctx, driver.Sessions().DefaultRoot(), native)
 	}
 	root, err := os.OpenRoot(driver.Sessions().DefaultRoot())
 	if err != nil {

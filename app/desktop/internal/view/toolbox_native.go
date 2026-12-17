@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
@@ -28,7 +29,7 @@ func (b *sessionToolbox) refreshContext(a *App, c *ui.Context, s model.Session) 
 	if b.native != nil && b.native.id != s.NativeID {
 		b.stopContext()
 	}
-	if s.Remote || s.NativeID == "" || (s.Engine != "codex" && s.Engine != "claude") {
+	if s.Remote || s.NativeID == "" || (s.Engine != "codex" && s.Engine != "claude" && s.Engine != "agy") {
 		return
 	}
 	if b.native == nil {
@@ -73,18 +74,39 @@ func (b *sessionToolbox) inventory() engine.ContextInventory {
 	return engine.ContextInventory{}
 }
 
+func sameContextModel(engineID, a, b string) bool {
+	if a == b || a == "" || b == "" {
+		return true
+	}
+	if engineID != "agy" {
+		return false
+	}
+	strip := func(name string) string {
+		for _, suffix := range []string{"-low", "-medium", "-high", "-xhigh", "-max"} {
+			if base, ok := strings.CutSuffix(name, suffix); ok {
+				return base
+			}
+		}
+		return name
+	}
+	return strip(a) == strip(b)
+}
+
 func (b *sessionToolbox) contextSample(d *model.Detail) (engine.ContextSnapshot, time.Time, bool) {
 	info := b.inventory()
 	current := d.Context
 	// Prefer a measured window over a model suffix, including when the
 	// transcript arrives just after the worker's result for the same call.
-	if info.Sample.Tokens > 0 && (d.ContextAt.IsZero() || info.At.After(d.ContextAt)) {
-		if current.Window > 0 && (info.WindowHint || info.Sample.Window == 0) && current.Model == info.Sample.Model {
+	if info.Sample.Tokens > 0 && (d.ContextAt.IsZero() || !info.At.Before(d.ContextAt)) {
+		if current.Window > 0 && (info.WindowHint || info.Sample.Window == 0) && sameContextModel(d.Session.Engine, current.Model, info.Sample.Model) {
 			info.Sample.Window, info.WindowHint = current.Window, false
 		}
 		return info.Sample, info.At, info.WindowHint
 	}
-	if current.Tokens > 0 && current.Window == 0 && info.Sample.Window > 0 && (current.Model == info.Sample.Model || current.Tokens == info.Sample.Tokens) {
+	if current.Tokens > 0 && current.Window == 0 && info.Sample.Window > 0 && (sameContextModel(d.Session.Engine, current.Model, info.Sample.Model) || current.Tokens == info.Sample.Tokens) {
+		if d.Session.Engine == "agy" && info.Sample.Tokens > 0 && info.Text != (engine.ContextText{}) && d.ContextAt.Sub(info.At) <= 5*time.Second {
+			return info.Sample, info.At, info.WindowHint
+		}
 		current.Window = info.Sample.Window
 		return current, d.ContextAt, info.WindowHint
 	}
