@@ -91,7 +91,7 @@ func TestModelsFromEachCLI(t *testing.T) {
 		t.Fatalf("codex = %+v", codex)
 	}
 	// ultra is not on the unified scale, and a hidden model is not offered.
-	if m := codex.Models[0]; m.Name != "Fake" || !m.Images || !slices.Equal(m.Efforts, []string{"low", "high"}) {
+	if m := codex.Models[0]; m.Name != "Fake" || !m.Images || !m.Fast || !slices.Equal(m.Efforts, []string{"low", "high"}) {
 		t.Fatalf("codex model = %+v", m)
 	}
 

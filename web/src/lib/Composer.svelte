@@ -12,6 +12,8 @@
     error = '',
     notice = '',
     canQueue = false,
+    canFast = false,
+    fast = false,
     handoff = false,
     handoffStatus = 'idle',
     reviewTarget = '',
@@ -21,6 +23,7 @@
     onannotations,
     ontext,
     onqueue,
+    onfast,
     onsend,
     onexit,
     oncopyplain,
@@ -33,6 +36,8 @@
     error?: string
     notice?: string
     canQueue?: boolean
+    canFast?: boolean
+    fast?: boolean
     handoff?: boolean
     handoffStatus?: HandoffStatus
     reviewTarget?: string
@@ -42,6 +47,7 @@
     onannotations: () => void
     ontext: (value: string) => void
     onqueue: (value: boolean) => void
+    onfast?: (value: boolean) => void
     onsend: (request: { text: string; quotes: DraftQuote[]; queue: boolean }) => Promise<boolean>
     onexit: () => void
     oncopyplain: () => void
@@ -117,14 +123,36 @@
     </button>
   </div>
   <div class="composer-foot">
-    {#if canQueue && !handoff}
-      <label class="queue">
-        <input type="checkbox" checked={queue} onchange={(event) => onqueue(event.currentTarget.checked)} />
-        排队发送
-      </label>
-    {:else}
-      <span>{handoff ? '交接模式' : '续聊这条会话'}</span>
-    {/if}
+    <div class="foot-left">
+      {#if canQueue && !handoff}
+        <label class="queue">
+          <input type="checkbox" checked={queue} onchange={(event) => onqueue(event.currentTarget.checked)} />
+          排队发送
+        </label>
+      {:else}
+        <span>{handoff ? '交接模式' : '续聊这条会话'}</span>
+      {/if}
+      {#if canFast && !handoff && onfast}
+        <button
+          type="button"
+          class="fast-toggle"
+          class:active={fast}
+          aria-pressed={fast}
+          disabled={sending}
+          title={fast ? 'Codex Fast 模式已开启（点击切回标准模式）' : '开启 Codex Fast 模式（2x 速度，额度消耗更高）'}
+          onclick={() => onfast(!fast)}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+            {#if fast}
+              <path fill="currentColor" d="M13.6 2.5L4.8 13.6h6.1l-.9 7.9 8.8-11.1h-6.1l.9-7.9Z"/>
+            {:else}
+              <path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M13.6 2.5L4.8 13.6h6.1l-.9 7.9 8.8-11.1h-6.1l.9-7.9Z"/>
+            {/if}
+          </svg>
+          <span>Fast</span>
+        </button>
+      {/if}
+    </div>
     <span class="hint">⌘/Ctrl + Enter</span>
   </div>
 </div>
@@ -133,6 +161,35 @@
   .handoff-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 2px; font-size: .82rem; }
   .handoff-target { font-weight: 600; }
   .handoff-note { color: var(--muted); }
+  .foot-left { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .fast-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--line, #E9EAED);
+    background: var(--panel, #FFFFFF);
+    color: var(--muted, #6B7280);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .fast-toggle.active {
+    background: rgba(229, 138, 18, 0.13);
+    border-color: rgba(229, 138, 18, 0.5);
+    color: #B86506;
+    font-weight: 600;
+  }
+  @media (prefers-color-scheme: dark) {
+    .fast-toggle.active {
+      background: rgba(255, 160, 44, 0.16);
+      border-color: rgba(255, 160, 44, 0.52);
+      color: #FFA02C;
+    }
+  }
   .handoff-note.bad { color: var(--fail); }
   .handoff-action { margin-left: auto; padding: 2px 8px; font-size: .78rem; }
   .handoff-action + .handoff-action { margin-left: 0; }

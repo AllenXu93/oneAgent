@@ -93,6 +93,9 @@ func (f *Fleet) localEngines(ctx context.Context) ([]FleetEngine, error) {
 			for _, model := range list.Models {
 				if model.ID != "" {
 					results[i].info.Models = append(results[i].info.Models, model.ID)
+					if model.Fast && id == "codex" {
+						results[i].info.FastModels = append(results[i].info.FastModels, model.ID)
+					}
 				}
 			}
 		}(i)
@@ -118,6 +121,9 @@ func fleetEngine(cli store.CLI, info store.MachineInfo) FleetEngine {
 		for _, model := range catalog.Models {
 			if model.ID != "" {
 				entry.Models = append(entry.Models, model.ID)
+				if model.Fast && entry.ID == "codex" {
+					entry.FastModels = append(entry.FastModels, model.ID)
+				}
 			}
 		}
 	}

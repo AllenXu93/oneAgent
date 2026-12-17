@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { ArrowUp, Check, ChevronDown, Square } from 'lucide-react-native'
+import { ArrowUp, Check, ChevronDown, Square, Zap } from 'lucide-react-native'
 
 import { useTheme } from '@/lib/theme'
 import type { DraftImage } from '@/lib/imageDrafts'
@@ -17,6 +17,9 @@ interface ComposerProps {
   onStop?: () => void
   modelLabel?: string
   effortLabel?: string
+  canFast?: boolean
+  fastActive?: boolean
+  onToggleFast?: () => void
   onPickModel: () => void
   onPickEffort: () => void
   onSend: (text: string, queue: boolean, images: DraftImage[]) => Promise<boolean>
@@ -32,6 +35,9 @@ export function Composer({
   onStop,
   modelLabel,
   effortLabel,
+  canFast,
+  fastActive,
+  onToggleFast,
   onPickModel,
   onPickEffort,
   onSend,
@@ -105,11 +111,14 @@ export function Composer({
       </View>
       {/* The model and effort pickers share the status line below the box:
           one compact row instead of a tools row plus a footer row. */}
-      {modelLabel || effortLabel || canQueue ? (
+      {modelLabel || effortLabel || canFast || canQueue ? (
         <View style={styles.foot}>
           <View style={styles.tools}>
             {modelLabel ? <ToolChip label={modelLabel} onPress={onPickModel} /> : null}
             {effortLabel ? <ToolChip label={effortLabel} onPress={onPickEffort} /> : null}
+            {canFast && onToggleFast ? (
+              <FastChip active={!!fastActive} onPress={onToggleFast} />
+            ) : null}
           </View>
           <View style={styles.footEnd}>
             {canQueue && images.length ? (
@@ -157,6 +166,44 @@ function ToolChip({ label, onPress }: { label: string; onPress: () => void }) {
         {label}
       </Text>
       <ChevronDown size={12} color={c.muted} strokeWidth={1.8} />
+    </Pressable>
+  )
+}
+
+function FastChip({ active, onPress }: { active: boolean; onPress: () => void }) {
+  const { c, scheme } = useTheme()
+  const activeBg = scheme === 'dark' ? 'rgba(255,160,44,0.16)' : 'rgba(229,138,18,0.12)'
+  const activeBorder = scheme === 'dark' ? 'rgba(255,160,44,0.52)' : 'rgba(229,138,18,0.48)'
+  const activeText = scheme === 'dark' ? c.warning : '#B86506'
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel="Fast 模式"
+      accessibilityState={{ selected: active }}
+      style={({ pressed }) => [
+        styles.tool,
+        {
+          backgroundColor: active ? activeBg : pressed ? c.hover : c.sidebar,
+          borderColor: active ? activeBorder : c.border,
+        },
+      ]}
+    >
+      <Zap
+        size={12}
+        color={active ? activeText : c.muted}
+        fill={active ? activeText : 'none'}
+        strokeWidth={2}
+      />
+      <Text
+        style={[
+          styles.toolText,
+          { color: active ? activeText : c.muted, fontWeight: active ? '600' : '500' },
+        ]}
+        numberOfLines={1}
+      >
+        Fast
+      </Text>
     </Pressable>
   )
 }

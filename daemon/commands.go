@@ -97,7 +97,7 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 			Force: command.Force, Name: command.Name, Workspace: command.Workspace,
 			CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
 			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
-			Turn:     session.TurnSpec{Prompt: imagePrompt(command.Prompt, command.Images), Images: command.Images, RuntimeContext: command.TaskContext},
+			Turn:     session.TurnSpec{Prompt: imagePrompt(command.Prompt, command.Images), Images: command.Images, RuntimeContext: command.TaskContext, ServiceTier: command.ServiceTier},
 		}
 		if command.Kind == "fork" || command.Fork {
 			if command.Version < command.RequiredVersion() {
@@ -133,7 +133,7 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 		result, err = d.sendToNative(ctx, command)
 	case "send":
 		send := session.SendParams{ID: command.ID, QueueOnly: command.Queue, Turn: session.TurnSpec{
-			Prompt: imagePrompt(command.Text, command.Images), Images: command.Images, RuntimeContext: command.TaskContext,
+			Prompt: imagePrompt(command.Text, command.Images), Images: command.Images, RuntimeContext: command.TaskContext, ServiceTier: command.ServiceTier,
 		}}
 		if command.Model != "" {
 			send.Change = &session.SettingsChange{Model: &command.Model}

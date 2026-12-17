@@ -183,7 +183,7 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 		}
 	}
 	req := settings.request(engine.Request{
-		Resume: session.NativeID, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
+		Resume: session.NativeID, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "", ServiceTier: p.Turn.ServiceTier,
 	})
 	if err = engine.Check(driver, req); err != nil {
 		return SendResult{}, kindError{err, ErrInvalid}

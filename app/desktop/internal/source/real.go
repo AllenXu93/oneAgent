@@ -287,7 +287,7 @@ func (s *Sessions) Follow(ctx context.Context, key string, update func(reset boo
 func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error) {
 	result, err := s.conversations.Send(ctx, daemonapi.FleetSend{
 		Key: req.Key, Text: req.Text, Images: req.Images,
-		Model: req.Model, Effort: req.Effort, Queue: req.Queue, RequestID: req.RequestID,
+		Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier, Queue: req.Queue, RequestID: req.RequestID,
 	})
 	receipts, supportsReceipts := s.conversations.(interface {
 		SendReceipt(context.Context, daemonapi.FleetSendReceipt) (store.SendReceipt, error)
@@ -494,7 +494,7 @@ func (s *Sessions) Usage(ctx context.Context, opts UsageOptions) ([]model.UsageR
 func engineInfo(e daemonapi.FleetEngine) EngineInfo {
 	return EngineInfo{
 		ID: e.ID, Name: e.Name, Installed: e.Installed, Version: e.Version, Path: e.Path,
-		Models: e.Models, DefaultModel: e.DefaultModel, Efforts: e.Efforts, Skills: e.Skills,
+		Models: e.Models, DefaultModel: e.DefaultModel, Efforts: e.Efforts, FastModels: e.FastModels, Skills: e.Skills,
 	}
 }
 
@@ -503,7 +503,7 @@ func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendR
 	result, err := s.conversations.NewSession(ctx, daemonapi.FleetNewSession{
 		Engine: req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace,
 		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
-		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort, RequestID: req.RequestID,
+		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier, RequestID: req.RequestID,
 	})
 	if err != nil {
 		return SendResult{}, err

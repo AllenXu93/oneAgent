@@ -116,6 +116,9 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	if a.effortChoice != "" && a.effortChoice != "默认" && a.effortChoice != a.sessionEffort {
 		req.Effort = a.effortChoice
 	}
+	if prefs, info, ok := a.sessionSpeedOptions(s); ok {
+		req.ServiceTier = codexSpeed(info, a.composerModel(), prefs.SessionSpeed(key))
+	}
 	{
 		pending := a.imageSendIDs[key]
 		// Queue is chosen from live session state, so it can change while
@@ -134,6 +137,9 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	// join its turn; it waits for its own. The reason is kept with it so the
 	// queued row and the receipt can say why instead of only that it is.
 	reason := steerReason(len(images), req.Model != "", req.Effort != "")
+	if reason == "" && req.ServiceTier != "" {
+		reason = "指定 Fast / 标准速度的消息需要单独一轮"
+	}
 	steerable := reason == ""
 	if annotation != nil {
 		a.rememberPrompt(key, annotation.Comment)

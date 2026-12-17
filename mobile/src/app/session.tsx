@@ -192,6 +192,10 @@ function ConversationScreen({ scope }: { scope: string }) {
     session: '',
     value: '',
   })
+  const [speedPick, setSpeedPick] = useState<{ session: string; value: '' | 'default' | 'priority' }>({
+    session: '',
+    value: '',
+  })
   const [picker, setPicker] = useState<'model' | 'effort' | null>(null)
 
   const seq = useRef(0)
@@ -593,6 +597,10 @@ function ConversationScreen({ scope }: { scope: string }) {
     ? (models.find((model) => model.id === selectedModel)?.name || selectedModel)
     : '默认'
   const effortText = effortChoice || sessionEffort
+  const canFast =
+    ref.engine === 'codex' &&
+    (selectedInfo ? !!selectedInfo.fast : models.some((model) => !!model.fast))
+  const serviceTier: '' | 'default' | 'priority' = canFast && speedPick.session === sessionKey ? speedPick.value : ''
 
   function chooseModel(id: string) {
     setModelPick({ session: sessionKey, value: id })
@@ -602,6 +610,9 @@ function ConversationScreen({ scope }: { scope: string }) {
       : (cli?.capabilities?.efforts ?? [])
     if (accepted.length && effortChoice && !accepted.includes(effortChoice)) {
       setEffortPick({ session: sessionKey, value: '' })
+    }
+    if (ref.engine === 'codex' && next && !next.fast && speedPick.session === sessionKey && speedPick.value === 'priority') {
+      setSpeedPick({ session: sessionKey, value: '' })
     }
     setPicker(null)
   }
@@ -628,11 +639,12 @@ function ConversationScreen({ scope }: { scope: string }) {
     sendingNow.current = true
     const model = modelChoice && modelChoice !== sessionModel ? modelChoice : undefined
     const effort = effortChoice && effortChoice !== sessionEffort ? effortChoice : undefined
+    const tier = serviceTier || undefined
     // Queueing only means something while a turn runs; otherwise the message
     // starts the next turn anyway.
-    const useQueue = (queue || images.length > 0) && managed && running
-    const attempt = imageSend(imageAttempt.current, [gateway, scope, sessionKey, text, modelChoice, effortChoice, queue], images)
-    attempt.sendOptions ??= { queue: useQueue, model, effort }
+    const useQueue = (queue || images.length > 0 || !!tier) && managed && running
+    const attempt = imageSend(imageAttempt.current, [gateway, scope, sessionKey, text, modelChoice, effortChoice, tier ?? '', queue], images)
+    attempt.sendOptions ??= { queue: useQueue, model, effort, ...(tier ? { service_tier: tier } : {}) }
     imageAttempt.current = attempt
     const echo: Echo = {
       id: nextEcho.current++,
@@ -690,7 +702,7 @@ function ConversationScreen({ scope }: { scope: string }) {
           session: sessionKey,
           items: [
             ...(current.session === sessionKey ? current.items : []),
-            { turnID, text, images, steerable: steerCapable(!!model || !!effort || images.length > 0) },
+            { turnID, text, images, steerable: steerCapable(!!model || !!effort || !!tier || images.length > 0) },
           ],
         }, sessionKey, transcriptRef.current?.events ?? []))
       } else {
@@ -1147,6 +1159,14 @@ function ConversationScreen({ scope }: { scope: string }) {
             } : undefined}
             modelLabel={models.length ? `模型 ${modelLabel}` : undefined}
             effortLabel={efforts.length ? `思考 ${effortLabel(effortText || '默认')}` : undefined}
+            canFast={canFast}
+            fastActive={serviceTier === 'priority'}
+            onToggleFast={() =>
+              setSpeedPick({
+                session: sessionKey,
+                value: serviceTier === 'priority' ? 'default' : 'priority',
+              })
+            }
             onPickModel={() => setPicker('model')}
             onPickEffort={() => setPicker('effort')}
             onSend={send}

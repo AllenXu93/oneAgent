@@ -21,7 +21,7 @@ import (
 
 // A worker is this test binary run again: ServeWorkerIfRequested handles it and exits.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+	if len(os.Args) > 1 && (os.Args[1] == "app-server" || os.Args[1] == "--version") {
 		fakecli.Codex()
 		return
 	}

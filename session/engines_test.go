@@ -102,6 +102,35 @@ func TestCodexTurnsAndResume(t *testing.T) {
 	}
 }
 
+func TestCodexServiceTierFollowsEachQueuedTurn(t *testing.T) {
+	h := newHarness(t)
+	started, err := h.manager.Run(context.Background(), RunParams{
+		Engine: "codex", Bin: testBinary(t), CWD: t.TempDir(),
+		Turn: TurnSpec{Prompt: "hang", ServiceTier: engine.CodexFast},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.waitForText(started.ID, "ready")
+	sent, err := h.manager.Send(context.Background(), SendParams{
+		ID: started.ID, Turn: TurnSpec{Prompt: "standard", ServiceTier: engine.CodexStandard},
+	})
+	if err != nil || sent.Mode != "queued" {
+		t.Fatalf("send with tier override = %+v %v, want queued", sent, err)
+	}
+	if _, err := h.manager.Send(context.Background(), SendParams{
+		ID: started.ID, Turn: TurnSpec{Prompt: "unblock"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor(started.ID, StatusCompleted)
+	calls := h.calls()
+	if !strings.Contains(calls, "turn/start thread=thr-1 effort= tier=priority") ||
+		!strings.Contains(calls, "turn/start thread=thr-1 effort= tier=default") {
+		t.Fatalf("calls = %s", calls)
+	}
+}
+
 func TestCodexSendWaitsForWriter(t *testing.T) {
 	for _, action := range []string{"release", "recover", "cancel", "expire"} {
 		t.Run(action, func(t *testing.T) {

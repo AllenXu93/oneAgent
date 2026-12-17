@@ -645,7 +645,8 @@ const WorkspaceRulesKind = "workspace-rules"
 // file under a session's working directory for a remote preview. Version 12
 // adds remote workspace registration with optional directory creation.
 // Version 13 adds renaming a native session on its owning machine.
-const CommandVersion = 13
+// Version 14 adds per-turn Codex service tier overrides (Fast / Standard).
+const CommandVersion = 14
 
 // CommandReadFileVersion is the format that can read a session file.
 const CommandReadFileVersion = 11
@@ -660,6 +661,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.ServiceTier != "" {
+		return 14
+	}
 	if c.Kind == "rename" {
 		return 13
 	}
@@ -719,9 +723,10 @@ type Command struct {
 	Engine     string             `json:"engine,omitempty"`
 	CWD        string             `json:"cwd,omitempty"`
 	Path       string             `json:"path,omitempty"`
-	Model      string             `json:"model,omitempty"`
-	Effort     string             `json:"effort,omitempty"`
-	Resume     string             `json:"resume,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Effort      string `json:"effort,omitempty"`
+	ServiceTier string `json:"service_tier,omitempty"`
+	Resume      string `json:"resume,omitempty"`
 	Fork       bool               `json:"fork,omitempty"`
 	// ForkAt is the native message the fork starts at, in the same forms as the CLI's
 	// --fork-at. The other machine resolves a turn from its own transcripts.

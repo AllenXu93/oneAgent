@@ -325,7 +325,7 @@ func fakeCodex() {
 		return
 	}
 	if slices.Contains(args, "debug") {
-		fmt.Printf(`{"models":[{"slug":%q,"display_name":"Fake","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"ultra"}],"input_modalities":["text","image"]},{"slug":"internal","visibility":"hide"}]}`+"\n", fakeModel)
+		fmt.Printf(`{"models":[{"slug":%q,"display_name":"Fake","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"ultra"}],"input_modalities":["text","image"],"service_tiers":[{"id":"priority"}]},{"slug":"internal","visibility":"hide"}]}`+"\n", fakeModel)
 		return
 	}
 	fakeLog("args %q", args)

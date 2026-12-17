@@ -286,7 +286,7 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 			Workspace: command.Workspace, CreateWorkspace: command.CreateWorkspace,
 			Worktree: command.Worktree, Resume: command.Resume, Fork: command.Fork,
 			ForkAt: command.ForkAt, Force: command.Force, Name: command.Name,
-			Prompt: command.Prompt, Model: command.Model, Effort: command.Effort,
+			Prompt: command.Prompt, Model: command.Model, Effort: command.Effort, ServiceTier: command.ServiceTier,
 			Images: command.Images, AttachmentIDs: command.AttachmentIDs, RequestID: command.RequestKey,
 		}
 		if command.Kind == "fork" {
@@ -310,7 +310,7 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		}
 		body := gatewayapi.SendRequest{
 			Text: command.Text, Images: command.Images, Model: command.Model,
-			Effort: command.Effort, Queue: command.Queue, TurnID: command.TurnID,
+			Effort: command.Effort, ServiceTier: command.ServiceTier, Queue: command.Queue, TurnID: command.TurnID,
 			ManagedID: command.ID, AttachmentIDs: command.AttachmentIDs, RequestID: command.RequestKey,
 		}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages", body)

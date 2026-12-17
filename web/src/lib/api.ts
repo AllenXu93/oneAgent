@@ -151,10 +151,14 @@ export const api = {
     return request<Transcript>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}/events?${params}`)
   },
 
-  send(token: string, ref: Ref, text: string, queue: boolean): Promise<{ result: SendResult }> {
+  send(token: string, ref: Ref, text: string, queue: boolean, options?: { service_tier?: 'default' | 'priority' }): Promise<{ result: SendResult }> {
     return request<{ result: SendResult }>(token, `/v1/sessions/${encodeURIComponent(refOf(ref))}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text, queue }),
+      body: JSON.stringify({
+        text,
+        queue,
+        ...(options?.service_tier ? { service_tier: options.service_tier } : {}),
+      }),
     })
   },
 
@@ -220,7 +224,7 @@ export const reviews = {
   catalog: (token: string, machine: string, signal: AbortSignal) =>
     request<{
       clis: { cli: string; installed: boolean; capabilities: { efforts?: string[] } }[]
-      models: Record<string, { models?: { id: string }[]; default?: string }>
+      models: Record<string, { models?: { id: string; fast?: boolean }[]; default?: string }>
     }>(token, '/v1/machines/' + encodeURIComponent(machine), { signal }),
   publish: (token: string, session: Ref, data: ReviewRequest) =>
     request<ReviewTask>(token, `/v1/sessions/${encodeURIComponent(refOf(session))}/handoff`, { method: 'POST', body: JSON.stringify(data) }),

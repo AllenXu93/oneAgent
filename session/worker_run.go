@@ -119,7 +119,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	req := session.SessionSettings.request(engine.Request{
 		Bin: bin, CWD: session.CWD,
 		Resume: session.NativeID, Prompt: active.Prompt, Images: active.Images, Env: env, Dir: dir, Name: session.Name,
-		RuntimeContext: runtimeCtx,
+		RuntimeContext: runtimeCtx, ServiceTier: active.ServiceTier,
 		AdditionalDirs: additionalDirs,
 		// Managed turns always ask for deltas; the worker publishes them to
 		// followers and never writes them into the transcript.

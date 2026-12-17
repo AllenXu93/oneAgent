@@ -53,7 +53,7 @@ func (s SessionSettings) request(req engine.Request) engine.Request {
 // without it.
 func (t TurnSpec) Steerable() bool {
 	return len(t.Images) == 0 && len(t.Env) == 0 && len(t.Labels) == 0 && t.Deadline.IsZero() &&
-		t.Finalizer == "" && t.CompactPrompt == ""
+		t.Finalizer == "" && t.CompactPrompt == "" && t.ServiceTier == ""
 }
 
 // withFinalizerTTL applies the default TTL to a turn that has a finalizer.
@@ -120,7 +120,7 @@ func (p RunParams) Validate() error {
 	// the host can still choose another engine. The same check is what Start does, and
 	// Degrade is part of the request, so a driver that can approximate is not refused.
 	req := p.Settings.request(engine.Request{
-		Resume: p.Resume, Fork: p.Fork, ForkAt: p.ForkAt, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
+		Resume: p.Resume, Fork: p.Fork, ForkAt: p.ForkAt, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "", ServiceTier: p.Turn.ServiceTier,
 	})
 	if p.Import != nil && p.Import.AgyBranch && len(p.Import.Images) > 0 {
 		req.Images = append(append([]string{}, p.Import.Images...), req.Images...)

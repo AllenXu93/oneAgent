@@ -13,7 +13,7 @@ import {
 } from 'react-native'
 import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ChevronLeft } from 'lucide-react-native'
+import { ChevronLeft, Zap } from 'lucide-react-native'
 
 import { AddImages, DraftImages } from '@/components/DraftImages'
 import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
@@ -40,6 +40,7 @@ export default function NewSessionScreen() {
   const [prompt, setPrompt] = useState('')
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
+  const [serviceTier, setServiceTier] = useState<'' | 'default' | 'priority'>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [images, setImages] = useState<DraftImage[]>([])
@@ -104,6 +105,7 @@ export default function NewSessionScreen() {
   const selectedModel = models.find(item => item.id === (model || modelCatalog?.default))
   const cliEfforts = info?.clis?.find(cli => cli.cli === engine)?.capabilities?.efforts ?? []
   const efforts = selectedModel?.efforts?.length ? selectedModel.efforts : cliEfforts
+  const canFast = engine === 'codex' && (selectedModel ? !!selectedModel.fast : models.some(item => !!item.fast))
 
   const dirs = useMemo(() => {
     const pool = sessions.filter(
@@ -135,6 +137,7 @@ export default function NewSessionScreen() {
     setEngine(value)
     setModel('')
     setEffort('')
+    setServiceTier('')
     setPicker(null)
   }
 
@@ -157,7 +160,11 @@ export default function NewSessionScreen() {
     setBusy(true)
     setError('')
     try {
-      const settings = { model: model.trim() || undefined, effort: effort.trim() || undefined }
+      const settings = {
+        model: model.trim() || undefined,
+        effort: effort.trim() || undefined,
+        ...(canFast && serviceTier ? { service_tier: serviceTier } : {}),
+      }
       const send = imageSend(attempt.current, [notificationScope(gateway, token), m, e, dir, text, settings], images)
       attempt.current = send
       const ids = await uploadImages(gateway, token, m, images, send)
@@ -304,6 +311,42 @@ export default function NewSessionScreen() {
                 </Field>
               </View>
             </View>
+            {canFast ? (
+              <Field label="速度模式">
+                <Pressable
+                  onPress={() => setServiceTier(current => (current === 'priority' ? 'default' : 'priority'))}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: serviceTier === 'priority' }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    alignSelf: 'flex-start',
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    height: 36,
+                    borderRadius: radius,
+                    borderWidth: 1,
+                    borderColor: serviceTier === 'priority' ? c.warning : c.border,
+                    backgroundColor: serviceTier === 'priority' ? 'rgba(229,138,18,0.12)' : c.input,
+                  }}
+                >
+                  <Zap
+                    size={14}
+                    color={serviceTier === 'priority' ? c.warning : c.muted}
+                    fill={serviceTier === 'priority' ? c.warning : 'none'}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: serviceTier === 'priority' ? '600' : '500',
+                      color: serviceTier === 'priority' ? c.warning : c.text,
+                    }}
+                  >
+                    {serviceTier === 'priority' ? 'Fast 已开启' : '开启 Fast'}
+                  </Text>
+                </Pressable>
+              </Field>
+            ) : null}
           </Section>
 
           <Text style={[styles.hint, { color: c.muted }]}>
@@ -317,6 +360,7 @@ export default function NewSessionScreen() {
             const supported = next?.efforts?.length ? next.efforts : cliEfforts
             setModel(value)
             if (effort && !supported.includes(effort)) setEffort('')
+            if (next && !next.fast && serviceTier === 'priority') setServiceTier('')
             setPicker(null)
           }} />
 

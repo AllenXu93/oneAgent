@@ -178,6 +178,11 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 			events, evErr = a.src.Events(ctx, key)
 		}
 		a.onMain(func() {
+			if prefs, ok := a.src.(sessionSpeedPrefs); ok && req.ServiceTier != "" && key != "" {
+				if err := prefs.SetSessionSpeed(key, req.ServiceTier); err != nil && a.selected == key {
+					a.sendErr = "保存会话速度失败：" + err.Error()
+				}
+			}
 			a.finishShell(sh, result, key, sessions, listErr, events, evErr)
 		})
 		if key != "" {
