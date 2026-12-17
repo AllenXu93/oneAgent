@@ -2,7 +2,9 @@ package source
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,38 +32,57 @@ func TestTurnCompletionsUsesConfiguredDaemon(t *testing.T) {
 }
 
 func TestUnreadCompletionsSurviveRestart(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	s := &Sessions{}
+	db := testState(t)
+	s := &Sessions{state: db}
 	items := []TurnCompletion{{Session: "remote", TurnID: "turn", Status: "completed"}}
 	if err := s.SetUnreadCompletions(items); err != nil {
 		t.Fatal(err)
 	}
-	reopened := &Sessions{prefs: loadPrefs()}
+	reopened := &Sessions{state: db, prefs: savedPrefs(t, db)}
 	if !slices.Equal(reopened.UnreadCompletions(), items) {
 		t.Fatal("unread turn lost across restart")
 	}
 	if err := reopened.SetUnreadCompletions(nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(loadPrefs().UnreadCompletions) != 0 {
+	if len(savedPrefs(t, db).UnreadCompletions) != 0 {
 		t.Fatal("acknowledged turn returned after restart")
 	}
 }
 
+func TestConcurrentUnreadCompletionSaves(t *testing.T) {
+	db := testState(t)
+
+	// Each desktop instance has its own prefsMu but shares the daemon database.
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			s := &Sessions{state: db}
+			items := []TurnCompletion{{ID: int64(i + 1), Session: "remote", TurnID: fmt.Sprint(i)}}
+			<-start
+			if err := s.SetUnreadCompletions(items); err != nil {
+				t.Errorf("save unread completions: %v", err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got := savedPrefs(t, db).UnreadCompletions; len(got) != 16 {
+		t.Fatalf("unread completions after concurrent saves = %+v", got)
+	}
+}
+
 func TestNotificationPreferenceSurvivesRestart(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	s := &Sessions{}
+	db := testState(t)
+	s := &Sessions{state: db}
 	if !s.NotificationsEnabled() {
 		t.Fatal("notifications should default on")
 	}
 	if err := s.SetNotificationsEnabled(false); err != nil {
 		t.Fatal(err)
 	}
-	reopened := &Sessions{prefs: loadPrefs()}
+	reopened := &Sessions{state: db, prefs: savedPrefs(t, db)}
 	if reopened.NotificationsEnabled() {
 		t.Fatal("disabled preference lost across restart")
 	}

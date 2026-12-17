@@ -208,6 +208,7 @@ type Session struct {
 	// shares read marks. Zero means never read, or a backend that keeps read
 	// state on each device.
 	ReadAt time.Time `json:"read_at,omitzero"`
+	SessionFlags
 }
 
 // ApplyManagedStatus combines a managed attempt with the native conversation.

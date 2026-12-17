@@ -76,6 +76,7 @@ func (f *Fleet) refreshRemote() {
 		return
 	}
 	f.remoteMu.Lock()
+	marksChanged := err == nil && f.localMarksChanged(f.remoteRows, rows)
 	if err == nil {
 		f.remoteRows = rows
 		f.remoteSynced = true
@@ -99,7 +100,8 @@ func (f *Fleet) refreshRemote() {
 	// rows this machine lists did not change, and a local list notice would
 	// make every open window rebuild all of them on each fallback refresh.
 	f.remoteFeed.wake()
-	if groupsChanged {
+	if groupsChanged || marksChanged {
+		f.invalidateLocalRows()
 		// A group decides how a local row is grouped, so its rows did change.
 		f.bus.PublishList()
 	}

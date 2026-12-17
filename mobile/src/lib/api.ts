@@ -11,7 +11,12 @@ export interface Ref {
   native_id: string
 }
 
-export interface Session extends Ref {
+export interface SessionFlags {
+  pin?: { value: boolean; at: number }
+  follow?: { value: boolean; at: number }
+}
+
+export interface Session extends Ref, SessionFlags {
   address: string
   cwd: string
   parent?: string
@@ -436,6 +441,12 @@ export const api = {
       undefined,
       40_000,
     )
+  },
+
+  setSessionFlags(gateway: string, token: string, changes: Record<string, SessionFlags>) {
+    return request<{ ok: boolean }>(gateway, token, '/v1/sessions/flags', {
+      method: 'POST', body: JSON.stringify(changes),
+    }, 10_000)
   },
 
   /** markRead shares the phone's read mark so other devices drop the dot. */

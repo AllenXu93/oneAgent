@@ -142,7 +142,7 @@ func Open(dir, machine string) (*Store, error) {
 	// lock and surfacing SQLITE_BUSY. The busy timeout still covers another
 	// process holding the same database.
 	db.SetMaxOpenConns(1)
-	if err = execSchema(db, schema+conversationSchema+conversationMediaSchema+workerArchiveSchema+completionSchema+clientCacheSchema+turnResultSchema+sendReceiptSchema+workspaceOverrideSchema+reclaimCheckSchema); err != nil {
+	if err = execSchema(db, schema+desktopSchema+conversationSchema+conversationMediaSchema+workerArchiveSchema+completionSchema+clientCacheSchema+turnResultSchema+sendReceiptSchema+workspaceOverrideSchema+reclaimCheckSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}

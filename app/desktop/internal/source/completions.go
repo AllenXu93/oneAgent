@@ -31,8 +31,13 @@ func (s *Sessions) UnreadCompletions() []TurnCompletion {
 func (s *Sessions) SetUnreadCompletions(items []TurnCompletion) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
+	var c changes
+	c.unread(s.prefs.UnreadCompletions, items)
+	if err := s.save(c); err != nil {
+		return err
+	}
 	s.prefs.UnreadCompletions = slices.Clone(items)
-	return savePrefs(s.prefs)
+	return nil
 }
 
 // NotificationsEnabled reports whether completed turns use OS notifications.
@@ -46,6 +51,9 @@ func (s *Sessions) NotificationsEnabled() bool {
 func (s *Sessions) SetNotificationsEnabled(enabled bool) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
+	if err := s.saveOne("notifications", "", enabled); err != nil {
+		return err
+	}
 	s.prefs.Notifications = &enabled
-	return savePrefs(s.prefs)
+	return nil
 }

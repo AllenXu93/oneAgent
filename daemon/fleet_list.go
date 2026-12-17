@@ -238,6 +238,7 @@ func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[workspaceMemberKe
 		routes[key] = route
 		stored[key] = row
 	}
+	f.mergeSessionFlags(out)
 	return out, routes, stored
 }
 

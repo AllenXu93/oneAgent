@@ -3,7 +3,6 @@ package source
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/daemonapi"
@@ -134,7 +133,7 @@ func (s *Sessions) compose(ctx context.Context, local, remote map[string]daemona
 			merged = append(merged, item)
 		}
 	}
-	s.mergeReadAt(merged)
+	s.mergeSharedState(merged)
 	for _, rows := range []map[string]daemonapi.FleetRow{remote, local} {
 		for _, item := range rows {
 			view, r := mapRow(item.Session, s.cfg.Machine)
@@ -157,19 +156,7 @@ func (s *Sessions) compose(ctx context.Context, local, remote map[string]daemona
 	s.mu.Unlock()
 
 	// The first rows start everything read, the same as the first list.
-	s.prefsMu.Lock()
-	if !s.prefs.Initialized {
-		if s.prefs.ReadAt == nil {
-			s.prefs.ReadAt = map[string]time.Time{}
-		}
-		for i := range out {
-			s.prefs.ReadAt[out[i].Key] = out[i].Updated
-			out[i].Unread = false
-		}
-		s.prefs.Initialized = true
-		_ = savePrefs(s.prefs)
-	}
-	s.prefsMu.Unlock()
+	s.initializeRead(out)
 
 	// Like the list, the daemon corrects event-based activity; only rows that
 	// would be unread need the extra lookup.

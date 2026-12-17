@@ -166,7 +166,8 @@ function stamp(node: TreeNode): number {
 function byUpdated(a: TreeNode, b: TreeNode): number {
   const left = a.session && sessionKey(a.session)
   const right = b.session && sessionKey(b.session)
-  return stamp(b) - stamp(a) || (left && right ? (left < right ? -1 : left > right ? 1 : 0) : 0)
+  const pins = Number(!!b.session?.pin?.value) - Number(!!a.session?.pin?.value)
+  return pins || stamp(b) - stamp(a) || (left && right ? (left < right ? -1 : left > right ? 1 : 0) : 0)
 }
 
 function sessionForest(sessions: Session[]): TreeNode[] {
@@ -198,17 +199,17 @@ export function recentRows(sessions: Session[], expanded: Record<string, boolean
   midnight.setDate(midnight.getDate() - 1)
   const yesterday = midnight.getTime()
   const buckets: [string, TreeNode[]][] = [
-    ['今天', []], ['昨天', []], ['过去 7 天', []], ['过去 30 天', []], ['更早的会话', []],
+    ['置顶', []], ['今天', []], ['昨天', []], ['过去 7 天', []], ['过去 30 天', []], ['更早的会话', []],
   ]
   for (const root of roots) {
     const updated = stamp(root)
     const age = now - updated
     const bucket = updated >= today ? 0 : updated >= yesterday ? 1 : age <= 7 * 86_400_000 ? 2 : age <= 30 * 86_400_000 ? 3 : 4
-    buckets[bucket][1].push(root)
+    buckets[root.session?.pin?.value ? 0 : bucket + 1][1].push(root)
   }
   return buckets.flatMap(([name, nodes], index): ListRow[] => {
     if (!nodes.length) return []
-    if (index === 4 && !showOlder && !reveal?.size) {
+    if (index === buckets.length - 1 && !showOlder && !reveal?.size) {
       return [{ key: 'more:older', kind: 'more', branch: 'timeline:older', depth: 0,
         name: `更早的会话 · ${nodes.length}`, count: nodes.length, expanded: false, forcedOpen: false }]
     }

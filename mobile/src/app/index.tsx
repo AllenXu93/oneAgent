@@ -21,6 +21,7 @@ import {
   FolderOpen,
   Layers,
   Monitor,
+  Pin,
   Plus,
   Search,
   Settings,
@@ -31,10 +32,10 @@ import {
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { SessionRow } from '@/components/SessionRow'
 import { SwipeRow } from '@/components/SwipeRow'
-import { ApiError, api, errorMessage, refOf, type Session } from '@/lib/api'
+import { ApiError, api, errorMessage, refOf, type Session, type SessionFlags } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { hapticLight } from '@/lib/haptics'
-import { readFollows, writeFollows } from '@/lib/follows'
+import { legacyFollows, readFollows, writeFollows } from '@/lib/follows'
 import {
   listStatusMatches,
   listStatuses,
@@ -197,22 +198,39 @@ export default function SessionListScreen() {
     [],
   )
 
-  const toggleFollow = useCallback(
-    (session: Session) => {
-      const key = sessionKey(session)
-      setFollowed((current) => {
-        const next = new Set(current)
-        if (next.has(key)) {
-          next.delete(key)
-        } else {
-          next.add(key)
-        }
-        void writeFollows(next)
-        return next
-      })
+  // A legacy follow predates explicit edits on other devices. A confirmed
+  // removal also retires the old entry, so it cannot return after a restart.
+  useEffect(() => {
+    if (!token || !followed.size || !sessions.length) return
+    const { remaining, changes } = legacyFollows(sessions, followed)
+    if (remaining.size !== followed.size) {
+      void writeFollows(remaining).then(() => setFollowed(remaining)).catch(() => {})
+    }
+    if (Object.keys(changes).length) {
+      void api.setSessionFlags(gateway, token, changes).catch(() => {})
+    }
+  }, [gateway, token, sessions, followed])
+
+  const toggleFlag = useCallback(
+    async (session: Session, field: keyof SessionFlags) => {
+      if (!token) return
+      const key = refOf(session)
+      const current = session[field]
+      const value = !(current?.value ?? (field === 'follow' && followed.has(key)))
+      const at = Math.max(Date.now(), (current?.at ?? 0) + 1)
+      try {
+        await api.setSessionFlags(gateway, token, { [key]: { [field]: { value, at } } })
+        setError('')
+        if (searchText) retrySearch()
+        await refresh()
+      } catch (caught) {
+        if (caught instanceof ApiError && caught.status === 401) void signOut()
+        setError(errorMessage(caught))
+      }
     },
-    [sessionKey],
+    [gateway, token, followed, signOut, refresh, searchText, retrySearch],
   )
+  const toggleFollow = useCallback((session: Session) => void toggleFlag(session, 'follow'), [toggleFlag])
 
   // Archiving is a command to the machine that owns the session. The feed
   // owns the list, so re-read it once the machine has taken the row.
@@ -301,9 +319,9 @@ export default function SessionListScreen() {
     })
     const direct = eligible.filter(session => {
       const key = sessionKey(session)
-      if (followedOnly && !followed.has(key)) return false
+      if (followedOnly && !(session.follow?.value ?? followed.has(key))) return false
       if (unreadOnly && !resultUnread.has(key)) return false
-      if (cutoff && Date.parse(session.updated_at.replace(/(\.\d{3})\d+/, '$1')) < cutoff) return false
+      if (cutoff && !session.pin?.value && Date.parse(session.updated_at.replace(/(\.\d{3})\d+/, '$1')) < cutoff) return false
       if (statusChoices.length && !statusChoices.some(status => listStatusMatches(session, status, now))) return false
       return !!search.page || matchesSession(session, searchText)
     })
@@ -477,7 +495,7 @@ export default function SessionListScreen() {
           const session = item.session
           if (!session) return null
           const key = sessionKey(session)
-          const isFollowed = followed.has(key)
+          const isFollowed = session.follow?.value ?? followed.has(key)
           return (
             <SwipeRow
               open={openRow === item.key}
@@ -501,6 +519,14 @@ export default function SessionListScreen() {
                   background: c.warning,
                   foreground: c.sidebar,
                   onPress: () => toggleFollow(session),
+                },
+                {
+                  key: 'pin',
+                  label: session.pin?.value ? '取消置顶' : '置顶',
+                  icon: <Pin size={17} color={c.sidebar} strokeWidth={1.8} />,
+                  background: c.accent,
+                  foreground: c.sidebar,
+                  onPress: () => void toggleFlag(session, 'pin'),
                 },
                 {
                   key: 'archive',

@@ -80,10 +80,8 @@ type Sessions struct {
 	routes map[string]route
 	status string
 
-	// prefs keeps the desktop's own choices: pinned rows, titles for
-	// collected sessions, and the rows put away in this window. sharedRead
-	// remembers which of those read marks the gateway already has, so each
-	// mark is sent once.
+	// The daemon owns persistence. prefsMu protects the window's read cache.
+	state      desktopStore
 	prefsMu    sync.RWMutex
 	prefs      uiPrefs
 	sharedRead map[string]time.Time
@@ -130,9 +128,18 @@ func Open(ctx context.Context) (*Sessions, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := importPrefs(ctx, client); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("迁移桌面配置: %w", err)
+	}
+	prefs, err := loadPrefs(ctx, client)
+	if err != nil {
+		client.Close()
+		return nil, fmt.Errorf("读取桌面状态: %w", err)
+	}
 	return &Sessions{
-		cfg: cfg, conversations: client,
-		routes: map[string]route{}, prefs: loadPrefs(),
+		cfg: cfg, conversations: client, state: client,
+		routes: map[string]route{}, prefs: prefs,
 		status:     "本机 · " + cfg.Machine,
 		feedRows:   map[string]map[string]daemonapi.FleetRow{},
 		feedStatus: map[string]string{},
@@ -167,7 +174,7 @@ func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
 	}
 	out := make([]model.Session, 0, len(list.Rows))
 	routes := make(map[string]route, len(list.Rows))
-	s.mergeReadAt(list.Rows)
+	s.mergeSharedState(list.Rows)
 	for _, item := range list.Rows {
 		view, r := mapRow(item.Session, s.cfg.Machine)
 		view.Key = item.Key
@@ -186,19 +193,7 @@ func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
 
 	// The first list starts everything read. After that, a row is unread when
 	// its latest update is newer than what the window last saw.
-	s.prefsMu.Lock()
-	if !s.prefs.Initialized {
-		if s.prefs.ReadAt == nil {
-			s.prefs.ReadAt = map[string]time.Time{}
-		}
-		for i := range out {
-			s.prefs.ReadAt[out[i].Key] = out[i].Updated
-			out[i].Unread = false
-		}
-		s.prefs.Initialized = true
-		_ = savePrefs(s.prefs)
-	}
-	s.prefsMu.Unlock()
+	s.initializeRead(out)
 
 	// Older daemons can still report file time for historical rows.
 	s.correctUnread(ctx, out, routes)
@@ -436,7 +431,7 @@ func (s *Sessions) EnginesFor(ctx context.Context, machine string) ([]EngineInfo
 	if machine == "" || machine == s.cfg.Machine {
 		s.prefsMu.Lock()
 		s.prefs.Engines = out
-		_ = savePrefs(s.prefs)
+		_ = s.saveOne("engines", "", out)
 		s.prefsMu.Unlock()
 	}
 	return out, nil
@@ -552,8 +547,11 @@ func (s *Sessions) Rename(ctx context.Context, key, name string) error {
 	if _, exists := s.prefs.Titles[key]; !exists {
 		return nil
 	}
+	if err := s.saveOne("titles", key, nil); err != nil {
+		return err
+	}
 	delete(s.prefs.Titles, key)
-	return savePrefs(s.prefs)
+	return nil
 }
 
 // SetArchived hides a session through the daemon's stores, so `oneagent ls`
@@ -564,41 +562,85 @@ func (s *Sessions) SetArchived(ctx context.Context, key string, archived bool) e
 		if err := s.conversations.Archive(ctx, key, archived); err != nil {
 			return err
 		}
-		s.forgetArchived(key)
-		return nil
+		return s.forgetArchived(key)
 	}
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
+	var value any
+	if archived {
+		value = true
+	}
+	if err := s.saveOne("archived", key, value); err != nil {
+		return err
+	}
 	setKey(&s.prefs.Archived, key, archived)
-	return savePrefs(s.prefs)
+	return nil
 }
 
 // forgetArchived drops the window's old local mark once a store owns the
 // answer.
-func (s *Sessions) forgetArchived(key string) {
+func (s *Sessions) forgetArchived(key string) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
 	if !s.prefs.Archived[key] {
-		return
+		return nil
+	}
+	if err := s.saveOne("archived", key, nil); err != nil {
+		return err
 	}
 	delete(s.prefs.Archived, key)
-	_ = savePrefs(s.prefs)
+	return nil
 }
 
 // SetPinned keeps a session above the others in its group.
 func (s *Sessions) SetPinned(_ context.Context, key string, pinned bool) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	setKey(&s.prefs.Pinned, key, pinned)
-	return savePrefs(s.prefs)
+	return s.setFlag(&s.prefs.Pinned, "pinned", key, pinned)
 }
 
 // SetFollowed keeps a session in the 关注 view after it stops being recent.
 func (s *Sessions) SetFollowed(_ context.Context, key string, followed bool) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	setKey(&s.prefs.Followed, key, followed)
-	return savePrefs(s.prefs)
+	return s.setFlag(&s.prefs.Followed, "followed", key, followed)
+}
+
+func (s *Sessions) setFlag(flags *map[string]store.SessionFlag, kind, key string, value bool) error {
+	flag := store.SessionFlag{Value: value, At: max(time.Now().UnixMilli(), (*flags)[key].At+1)}
+	if err := s.saveOne(kind, key, flag); err != nil {
+		return err
+	}
+	if *flags == nil {
+		*flags = map[string]store.SessionFlag{}
+	}
+	(*flags)[key] = flag
+	return nil
+}
+
+func (s *Sessions) initializeRead(rows []model.Session) {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	if s.prefs.Initialized || len(rows) == 0 {
+		return
+	}
+	var c changes
+	c.set("initialized", "", true)
+	for _, row := range rows {
+		if row.Updated.After(s.prefs.ReadAt[row.Key]) {
+			c.set("read_at", row.Key, row.Updated)
+		}
+	}
+	if s.save(c) != nil {
+		return
+	}
+	s.prefs.Initialized = true
+	for i, row := range rows {
+		if row.Updated.After(s.prefs.ReadAt[row.Key]) {
+			s.prefs.ReadAt[row.Key] = row.Updated
+		}
+		rows[i].Unread = false
+	}
 }
 
 // readSlack is how far past a read mark an update may still count as read.
@@ -611,8 +653,8 @@ func (s *Sessions) applyPrefs(view *model.Session) {
 	if title := s.prefs.Titles[view.Key]; title != "" && !view.SharedTitle {
 		view.Title = title
 	}
-	view.Pinned = s.prefs.Pinned[view.Key]
-	view.Followed = s.prefs.Followed[view.Key]
+	view.Pinned = s.prefs.Pinned[view.Key].Value
+	view.Followed = s.prefs.Followed[view.Key].Value
 	if s.prefs.Archived[view.Key] {
 		view.Archived = true
 	}
@@ -621,10 +663,9 @@ func (s *Sessions) applyPrefs(view *model.Session) {
 	view.Unread = !view.Active && (!seen || view.Updated.After(readAt.Add(readSlack)))
 }
 
-// mergeReadAt folds the gateway's read marks into the window's own, and sends
-// back every mark newer than the gateway's. That makes a session read on the
-// phone read here, and one read here before the gateway kept marks read there.
-func (s *Sessions) mergeReadAt(rows []daemonapi.FleetRow) {
+// mergeSharedState adopts flags reconciled by the daemon and exchanges read
+// marks with the gateway. The newest transcript timestamp always wins.
+func (s *Sessions) mergeSharedState(rows []daemonapi.FleetRow) {
 	s.prefsMu.Lock()
 	if s.prefs.ReadAt == nil {
 		s.prefs.ReadAt = map[string]time.Time{}
@@ -632,14 +673,25 @@ func (s *Sessions) mergeReadAt(rows []daemonapi.FleetRow) {
 	if s.sharedRead == nil {
 		s.sharedRead = map[string]time.Time{}
 	}
-	changed := false
+	var c changes
 	outbound := map[string]time.Time{}
 	for _, item := range rows {
+		if item.Pin.At > 0 && item.Pin.At >= s.prefs.Pinned[item.Key].At {
+			if s.prefs.Pinned == nil {
+				s.prefs.Pinned = map[string]store.SessionFlag{}
+			}
+			s.prefs.Pinned[item.Key] = item.Pin
+		}
+		if item.Follow.At > 0 && item.Follow.At >= s.prefs.Followed[item.Key].At {
+			if s.prefs.Followed == nil {
+				s.prefs.Followed = map[string]store.SessionFlag{}
+			}
+			s.prefs.Followed[item.Key] = item.Follow
+		}
 		local := s.prefs.ReadAt[item.Key]
 		if item.ReadAt.After(local) {
-			s.prefs.ReadAt[item.Key] = item.ReadAt
+			c.set("read_at", item.Key, item.ReadAt)
 			local = item.ReadAt
-			changed = true
 		}
 		if local.IsZero() || !local.After(item.ReadAt) || !local.After(s.sharedRead[item.Key]) {
 			continue
@@ -647,8 +699,12 @@ func (s *Sessions) mergeReadAt(rows []daemonapi.FleetRow) {
 		outbound[item.Key] = local
 		s.sharedRead[item.Key] = local
 	}
-	if changed {
-		_ = savePrefs(s.prefs)
+	if len(c.entries) > 0 && s.save(c) == nil {
+		for _, item := range rows {
+			if item.ReadAt.After(s.prefs.ReadAt[item.Key]) {
+				s.prefs.ReadAt[item.Key] = item.ReadAt
+			}
+		}
 	}
 	s.prefsMu.Unlock()
 	s.shareReadMarks(outbound)
@@ -664,7 +720,21 @@ func (s *Sessions) shareReadMarks(marks map[string]time.Time) {
 	if !ok {
 		return
 	}
-	go func() { _ = sharer.MarkRead(context.Background(), marks) }()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := sharer.MarkRead(ctx, marks); err != nil {
+			// Allow the next feed update to retry failed marks, without
+			// forgetting a newer in-flight update for the same session.
+			s.prefsMu.Lock()
+			defer s.prefsMu.Unlock()
+			for key, at := range marks {
+				if s.sharedRead[key].Equal(at) {
+					delete(s.sharedRead, key)
+				}
+			}
+		}
+	}()
 }
 
 // MarkRead persists the newest read timestamp for each session key.
@@ -673,18 +743,23 @@ func (s *Sessions) MarkRead(_ context.Context, marks map[string]time.Time) error
 	if s.prefs.ReadAt == nil {
 		s.prefs.ReadAt = map[string]time.Time{}
 	}
-	changed := false
+	var c changes
 	for key, at := range marks {
 		if key != "" && at.After(s.prefs.ReadAt[key]) {
-			s.prefs.ReadAt[key] = at
-			changed = true
+			c.set("read_at", key, at)
 		}
 	}
-	if !changed {
+	if len(c.entries) == 0 {
 		s.prefsMu.Unlock()
 		return nil
 	}
-	err := savePrefs(s.prefs)
+	if err := s.save(c); err != nil {
+		s.prefsMu.Unlock()
+		return err
+	}
+	for _, e := range c.entries {
+		s.prefs.ReadAt[e.Key] = marks[e.Key]
+	}
 	shared := make(map[string]time.Time, len(marks))
 	if s.sharedRead == nil {
 		s.sharedRead = map[string]time.Time{}
@@ -696,9 +771,6 @@ func (s *Sessions) MarkRead(_ context.Context, marks map[string]time.Time) error
 		}
 	}
 	s.prefsMu.Unlock()
-	if err != nil {
-		return err
-	}
 	s.shareReadMarks(shared)
 	return nil
 }
@@ -717,8 +789,11 @@ func (s *Sessions) SetTheme(_ context.Context, name string) error {
 	if s.prefs.Theme == name {
 		return nil
 	}
+	if err := s.saveOne("theme", "", name); err != nil {
+		return err
+	}
 	s.prefs.Theme = name
-	return savePrefs(s.prefs)
+	return nil
 }
 
 // BubbleStyle is the user bubble's style; empty means the default tint.
@@ -735,8 +810,11 @@ func (s *Sessions) SetBubbleStyle(name string) error {
 	if s.prefs.Bubble == name {
 		return nil
 	}
+	if err := s.saveOne("bubble", "", name); err != nil {
+		return err
+	}
 	s.prefs.Bubble = name
-	return savePrefs(s.prefs)
+	return nil
 }
 
 // HeaderAutoHide says whether the session header's toolbar waits for the
@@ -754,8 +832,11 @@ func (s *Sessions) SetHeaderAutoHide(hide bool) error {
 	if s.prefs.HeaderAutoHide == hide {
 		return nil
 	}
+	if err := s.saveOne("header_autohide", "", hide); err != nil {
+		return err
+	}
 	s.prefs.HeaderAutoHide = hide
-	return savePrefs(s.prefs)
+	return nil
 }
 
 // Workspaces lists the names registered on this machine.

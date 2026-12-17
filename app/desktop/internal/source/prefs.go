@@ -2,25 +2,21 @@ package source
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/store"
 )
 
-// uiPrefs is the desktop's own state: the choices that belong to the window
-// rather than to the session stores. A managed session keeps its name in the
-// store; a collected one has no place for a name, so its title lives here.
+// uiPrefs caches the database rows used by the window. JSON tags describe the legacy import.
 type uiPrefs struct {
-	Paper         PaperMarks               `json:"paper_marks,omitzero"`
-	AgentDefaults map[string]AgentDefaults `json:"agent_defaults,omitempty"`
-	Pinned        map[string]bool          `json:"pinned,omitempty"`
-	Followed      map[string]bool          `json:"followed,omitempty"`
-	Titles        map[string]string        `json:"titles,omitempty"`
-	Archived      map[string]bool          `json:"archived,omitempty"`
-	ReadAt        map[string]time.Time     `json:"read_at,omitempty"`
+	Paper         PaperMarks                   `json:"paper_marks,omitzero"`
+	AgentDefaults map[string]AgentDefaults     `json:"agent_defaults,omitempty"`
+	Pinned        map[string]store.SessionFlag `json:"-"`
+	Followed      map[string]store.SessionFlag `json:"-"`
+	Titles        map[string]string            `json:"titles,omitempty"`
+	Archived      map[string]bool              `json:"archived,omitempty"`
+	ReadAt        map[string]time.Time         `json:"read_at,omitempty"`
 	// UnreadCompletions keeps each unseen turn, including those in a session
 	// that the desktop has already marked read at the session level.
 	UnreadCompletions []TurnCompletion `json:"unread_completions,omitempty"`
@@ -48,56 +44,7 @@ type uiPrefs struct {
 	Initialized bool `json:"initialized,omitempty"`
 }
 
-// prefsPath is the file under the user's config directory. It is deliberately
-// not in the state directory: deleting oneAgent's state must not need the
-// window to forget a pinned row, and the window may run before any state
-// exists.
-func prefsPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "oneagent", "desktop.json"), nil
-}
-
-func loadPrefs() uiPrefs {
-	p := uiPrefs{}
-	path, err := prefsPath()
-	if err != nil {
-		return p
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return p
-	}
-	_ = json.Unmarshal(data, &p)
-	return p
-}
-
-func savePrefs(p uiPrefs) error {
-	path, err := prefsPath()
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("创建配置目录: %w", err)
-	}
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err = os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-// setKey sets or removes a key of one of the maps, keeping the file compact.
+// setKey sets or removes a key of one of the maps, keeping only active flags.
 func setKey(m *map[string]bool, key string, value bool) {
 	if *m == nil {
 		*m = map[string]bool{}
@@ -109,7 +56,7 @@ func setKey(m *map[string]bool, key string, value bool) {
 	delete(*m, key)
 }
 
-func setTitle(m *map[string]string, key, value string) {
+func setAlias(m *map[string]string, key, value string) {
 	if *m == nil {
 		*m = map[string]string{}
 	}
@@ -120,42 +67,89 @@ func setTitle(m *map[string]string, key, value string) {
 	delete(*m, key)
 }
 
-// migratePrefs carries window preferences forward from the old source-based keys.
+// migratePrefs moves old source-based keys once their canonical row is known.
 func (s *Sessions) migratePrefs(key string, aliases ...string) {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	changed := false
+	var c changes
+	p := &s.prefs
+	pin, follow := p.Pinned[key], p.Followed[key]
+	title, read, archived := p.Titles[key], p.ReadAt[key], p.Archived[key]
 	for _, alias := range aliases {
-		if alias == key {
+		if alias == key || alias == "m:" {
 			continue
 		}
-		if s.prefs.Pinned[alias] {
-			setKey(&s.prefs.Pinned, key, true)
-			delete(s.prefs.Pinned, alias)
-			changed = true
-		}
-		if s.prefs.Archived[alias] {
-			setKey(&s.prefs.Archived, key, true)
-			delete(s.prefs.Archived, alias)
-			changed = true
-		}
-		if title, ok := s.prefs.Titles[alias]; ok {
-			if s.prefs.Titles[key] == "" {
-				setTitle(&s.prefs.Titles, key, title)
+		if v, ok := p.Pinned[alias]; ok {
+			if v.At > pin.At {
+				pin = v
 			}
-			delete(s.prefs.Titles, alias)
-			changed = true
+			c.set("pinned", alias, nil)
 		}
-		if at, ok := s.prefs.ReadAt[alias]; ok {
-			if at.After(s.prefs.ReadAt[key]) {
-				s.prefs.ReadAt[key] = at
+		if v, ok := p.Followed[alias]; ok {
+			if v.At > follow.At {
+				follow = v
 			}
-			delete(s.prefs.ReadAt, alias)
-			changed = true
+			c.set("followed", alias, nil)
+		}
+		if p.Archived[alias] {
+			archived = true
+			c.set("archived", alias, nil)
+		}
+		if v, ok := p.Titles[alias]; ok {
+			if title == "" {
+				title = v
+			}
+			c.set("titles", alias, nil)
+		}
+		if v, ok := p.ReadAt[alias]; ok {
+			if v.After(read) {
+				read = v
+			}
+			c.set("read_at", alias, nil)
 		}
 	}
-	if changed {
-		_ = savePrefs(s.prefs)
+	if pin != p.Pinned[key] {
+		c.set("pinned", key, pin)
+	}
+	if follow != p.Followed[key] {
+		c.set("followed", key, follow)
+	}
+	if title != p.Titles[key] {
+		c.set("titles", key, title)
+	}
+	if read.After(p.ReadAt[key]) {
+		c.set("read_at", key, read)
+	}
+	if archived != p.Archived[key] {
+		c.set("archived", key, archived)
+	}
+	if len(c.entries) == 0 || s.save(c) != nil {
+		return
+	}
+	for _, alias := range aliases {
+		if alias == key || alias == "m:" {
+			continue
+		}
+		delete(p.Pinned, alias)
+		delete(p.Followed, alias)
+		delete(p.ReadAt, alias)
+		delete(p.Titles, alias)
+		delete(p.Archived, alias)
+	}
+	if pin.At > 0 {
+		p.Pinned[key] = pin
+	}
+	if follow.At > 0 {
+		p.Followed[key] = follow
+	}
+	if title != "" {
+		p.Titles[key] = title
+	}
+	if !read.IsZero() {
+		p.ReadAt[key] = read
+	}
+	if archived {
+		p.Archived[key] = true
 	}
 }
 
@@ -180,19 +174,16 @@ func (s *Sessions) SetAgentDefaults(machine, agent string, defaults AgentDefault
 	if s.prefs.AgentDefaults == nil {
 		s.prefs.AgentDefaults = map[string]AgentDefaults{}
 	}
-	previous, existed := s.prefs.AgentDefaults[key]
 	if defaults == (AgentDefaults{}) {
+		if err := s.saveOne("agent_defaults", key, nil); err != nil {
+			return err
+		}
 		delete(s.prefs.AgentDefaults, key)
 	} else {
-		s.prefs.AgentDefaults[key] = defaults
-	}
-	if err := savePrefs(s.prefs); err != nil {
-		if existed {
-			s.prefs.AgentDefaults[key] = previous
-		} else {
-			delete(s.prefs.AgentDefaults, key)
+		if err := s.saveOne("agent_defaults", key, defaults); err != nil {
+			return err
 		}
-		return err
+		s.prefs.AgentDefaults[key] = defaults
 	}
 	return nil
 }
@@ -218,26 +209,17 @@ func (s *Sessions) SetUsageAlias(_ context.Context, reported, target string) err
 	}
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	previous, existed := s.prefs.UsageAliases[reported]
-	if previous == target {
+	if s.prefs.UsageAliases[reported] == target {
 		return nil
 	}
-	if s.prefs.UsageAliases == nil {
-		s.prefs.UsageAliases = map[string]string{}
+	var value any
+	if target != "" {
+		value = target
 	}
-	if target == "" {
-		delete(s.prefs.UsageAliases, reported)
-	} else {
-		s.prefs.UsageAliases[reported] = target
-	}
-	if err := savePrefs(s.prefs); err != nil {
-		if existed {
-			s.prefs.UsageAliases[reported] = previous
-		} else {
-			delete(s.prefs.UsageAliases, reported)
-		}
+	if err := s.saveOne("usage_aliases", reported, value); err != nil {
 		return err
 	}
+	setAlias(&s.prefs.UsageAliases, reported, target)
 	return nil
 }
 
@@ -277,11 +259,11 @@ func (s *Sessions) PaperMarks() PaperMarks {
 func (s *Sessions) SetPaperMarks(m PaperMarks) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	prev := s.prefs.Paper
-	s.prefs.Paper = m
-	if err := savePrefs(s.prefs); err != nil {
-		s.prefs.Paper = prev
+	var c changes
+	c.paper(s.prefs.Paper, m)
+	if err := s.save(c); err != nil {
 		return err
 	}
+	s.prefs.Paper = m
 	return nil
 }

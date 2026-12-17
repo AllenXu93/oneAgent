@@ -85,3 +85,41 @@ func clampReadAt(at, now time.Time) time.Time {
 	}
 	return at
 }
+
+// Updates carry independent timestamps so changing a pin never changes a follow.
+func (g *Gateway) setSessionFlags(w http.ResponseWriter, r *http.Request) error {
+	db, ok := g.store.(store.SessionFlagStore)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("session flags unavailable")}
+	}
+	var changes map[string]store.SessionFlags
+	if err := decode(r, &changes); err != nil {
+		return err
+	}
+	if len(changes) == 0 {
+		return badRequest("missing session flags")
+	}
+	now := time.Now().UnixMilli()
+	for key, f := range changes {
+		ref, err := store.ParseRef(key)
+		if err != nil || ref.String() != key {
+			return badRequest("invalid session ref")
+		}
+		if !g.machineAllowed(ref.Machine) {
+			return forbidden("machine %s is not allowed", ref.Machine)
+		}
+		if err := checkControlRef(ref); err != nil {
+			return err
+		}
+		if f.Pin.At < 0 || f.Follow.At < 0 || (f.Pin.At == 0 && f.Follow.At == 0) || f.Pin.At > now+60000 || f.Follow.At > now+60000 {
+			return badRequest("invalid flag timestamp")
+		}
+		changes[key] = f
+	}
+	if err := db.SetSessionFlags(r.Context(), changes); err != nil {
+		return err
+	}
+	g.publishLocalStoreChange(store.Ref{}, streamListChanged)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	return nil
+}
