@@ -23,6 +23,7 @@ import { useAuth } from '@/lib/auth'
 import { notificationScope } from '@/lib/completionDevice'
 import { effortLabel, shortPath } from '@/lib/format'
 import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
+import { saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
 import { radius, useTheme } from '@/lib/theme'
 
 export default function NewSessionScreen() {
@@ -40,7 +41,7 @@ export default function NewSessionScreen() {
   const [prompt, setPrompt] = useState('')
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
-  const [serviceTier, setServiceTier] = useState<'' | 'default' | 'priority'>('')
+  const [serviceTier, setServiceTier] = useState<SessionSpeed | ''>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [images, setImages] = useState<DraftImage[]>([])
@@ -105,7 +106,7 @@ export default function NewSessionScreen() {
   const selectedModel = models.find(item => item.id === (model || modelCatalog?.default))
   const cliEfforts = info?.clis?.find(cli => cli.cli === engine)?.capabilities?.efforts ?? []
   const efforts = selectedModel?.efforts?.length ? selectedModel.efforts : cliEfforts
-  const canFast = engine === 'codex' && (selectedModel ? !!selectedModel.fast : models.some(item => !!item.fast))
+  const canFast = engine === 'codex' && supportsFast(modelCatalog, model)
 
   const dirs = useMemo(() => {
     const pool = sessions.filter(
@@ -165,7 +166,8 @@ export default function NewSessionScreen() {
         effort: effort.trim() || undefined,
         ...(canFast && serviceTier ? { service_tier: serviceTier } : {}),
       }
-      const send = imageSend(attempt.current, [notificationScope(gateway, token), m, e, dir, text, settings], images)
+      const scope = notificationScope(gateway, token)
+      const send = imageSend(attempt.current, [scope, m, e, dir, text, settings], images)
       attempt.current = send
       const ids = await uploadImages(gateway, token, m, images, send)
       const { result } = await api.create(gateway, token, {
@@ -178,6 +180,14 @@ export default function NewSessionScreen() {
         ...(ids.length ? { attachment_ids: ids } : {}),
       })
       attempt.current = null
+      if (settings.service_tier) {
+        const ref = { machine: m, engine: result.engine || e, native_id: result.native_id ?? '' }
+        try {
+          await saveSessionSpeed(scope, ref, settings.service_tier, result.id)
+        } catch {
+          Alert.alert('会话已启动', '无法保存续聊速度。')
+        }
+      }
       if (result.engine && result.native_id) {
         router.replace({
           pathname: '/session',
@@ -342,7 +352,7 @@ export default function NewSessionScreen() {
                       color: serviceTier === 'priority' ? c.warning : c.text,
                     }}
                   >
-                    {serviceTier === 'priority' ? 'Fast 已开启' : '开启 Fast'}
+                    {serviceTier === 'priority' ? 'Fast 已开启' : serviceTier === 'default' ? '标准速度' : '跟随 CLI'}
                   </Text>
                 </Pressable>
               </Field>

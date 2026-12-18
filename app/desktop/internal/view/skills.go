@@ -51,7 +51,7 @@ func (a *App) settingsAgentDefaults(c *ui.Context, machine string, e source.Engi
 				}, func(v string) { next := a.src.AgentDefaults(machine, e.ID); next.Effort = v; save(next) })
 			})
 		}
-		if e.ID == "codex" && len(e.FastModels) > 0 {
+		if hasFastSpeed(e, d.Model) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "默认速度").FontSize(11)
 				active := codexSpeed(e, d.Model, d.ServiceTier)

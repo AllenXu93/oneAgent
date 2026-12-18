@@ -51,9 +51,11 @@ func (s SessionSettings) request(req engine.Request) engine.Request {
 // Steerable reports whether this message can join a turn that is already running.
 // Anything that belongs to its turn alone cannot: the running process was started
 // without it.
-func (t TurnSpec) Steerable() bool {
+func (t TurnSpec) Steerable() bool { return t.steerableWith("") }
+
+func (t TurnSpec) steerableWith(activeTier string) bool {
 	return len(t.Images) == 0 && len(t.Env) == 0 && len(t.Labels) == 0 && t.Deadline.IsZero() &&
-		t.Finalizer == "" && t.CompactPrompt == "" && t.ServiceTier == ""
+		t.Finalizer == "" && t.CompactPrompt == "" && t.ServiceTier == activeTier
 }
 
 // withFinalizerTTL applies the default TTL to a turn that has a finalizer.

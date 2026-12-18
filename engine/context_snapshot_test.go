@@ -90,3 +90,22 @@ func TestContextSnapshotAgyACP(t *testing.T) {
 		t.Fatalf("end snapshot = %+v (ok=%v)", endSnap, ok)
 	}
 }
+
+func TestAgyPromptWithoutWindowUpdateDoesNotReusePreviousGauge(t *testing.T) {
+	var events []Event
+	turn := agyACPTurn{
+		active: agyFirstPrompt,
+		state:  agyACPState{Session: "s1", Model: "gemini-4-neon", Key: "k1"},
+		sink:   Sink{Event: func(e Event) { events = append(events, e) }},
+	}
+	turn.notify("session/update", []byte(`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":20000,"size":512000}}`), nil)
+	turn.active++
+	turn.promptResult(turn.state, rpcIncoming{
+		callID: turn.active,
+		result: []byte(`{"stopReason":"end_turn","usage":{"inputTokens":50000}}`),
+	})
+	e := events[len(events)-1]
+	if sample, ok := e.ContextSnapshot(); ok || e.Usage == nil || e.Usage.Input != 50000 {
+		t.Fatalf("new prompt inherited the old gauge: %+v, usage %+v", sample, e.Usage)
+	}
+}

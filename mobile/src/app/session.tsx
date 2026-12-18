@@ -70,6 +70,7 @@ import { dropStarted, settleEchoes, type Echo, type Queued } from '@/lib/echoes'
 import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
 import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
 import { type TurnResult } from '@/lib/results'
+import { loadSessionSpeed, saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
 import { useTheme } from '@/lib/theme'
 import { forgetLocalTitle, loadTitles } from '@/lib/titles'
 import { buildTurns, elapsedLabel, isLiveStatus, oneLine, type Turn } from '@/lib/turns'
@@ -192,10 +193,22 @@ function ConversationScreen({ scope }: { scope: string }) {
     session: '',
     value: '',
   })
-  const [speedPick, setSpeedPick] = useState<{ session: string; value: '' | 'default' | 'priority' }>({
-    session: '',
-    value: '',
-  })
+  const [speedPick, setSpeedPick] = useState<SessionSpeed | ''>('')
+  const [speedReady, setSpeedReady] = useState(false)
+  const speedChanged = useRef(false)
+  const managedSpeedID = session?.managed_id
+  const speedSessionLoaded = session != null
+
+  useEffect(() => {
+    if (!speedSessionLoaded || !scope || ref.engine !== 'codex' || speedChanged.current) return
+    let active = true
+    void loadSessionSpeed(scope, ref, managedSpeedID).then(speed => {
+      if (!active || speedChanged.current) return
+      setSpeedPick(speed)
+      setSpeedReady(true)
+    })
+    return () => { active = false }
+  }, [speedSessionLoaded, scope, ref, managedSpeedID])
   const [picker, setPicker] = useState<'model' | 'effort' | null>(null)
 
   const seq = useRef(0)
@@ -597,10 +610,15 @@ function ConversationScreen({ scope }: { scope: string }) {
     ? (models.find((model) => model.id === selectedModel)?.name || selectedModel)
     : '默认'
   const effortText = effortChoice || sessionEffort
-  const canFast =
-    ref.engine === 'codex' &&
-    (selectedInfo ? !!selectedInfo.fast : models.some((model) => !!model.fast))
-  const serviceTier: '' | 'default' | 'priority' = canFast && speedPick.session === sessionKey ? speedPick.value : ''
+  const canFast = ref.engine === 'codex' && speedReady && supportsFast(catalog, selectedModel)
+  const serviceTier = ref.engine === 'codex' && (canFast || !machineInfo) ? speedPick : ''
+
+  function toggleFast() {
+    const speed = speedPick === 'priority' ? 'default' : 'priority'
+    speedChanged.current = true
+    setSpeedPick(speed)
+    void saveSessionSpeed(scope, ref, speed).catch(() => setSendError('无法保存续聊速度'))
+  }
 
   function chooseModel(id: string) {
     setModelPick({ session: sessionKey, value: id })
@@ -610,9 +628,6 @@ function ConversationScreen({ scope }: { scope: string }) {
       : (cli?.capabilities?.efforts ?? [])
     if (accepted.length && effortChoice && !accepted.includes(effortChoice)) {
       setEffortPick({ session: sessionKey, value: '' })
-    }
-    if (ref.engine === 'codex' && next && !next.fast && speedPick.session === sessionKey && speedPick.value === 'priority') {
-      setSpeedPick({ session: sessionKey, value: '' })
     }
     setPicker(null)
   }
@@ -636,13 +651,17 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   async function send(text: string, queue: boolean, images: DraftImage[]): Promise<boolean> {
     if (sendingNow.current) return false
+    if (ref.engine === 'codex' && !speedReady) {
+      setSendError('正在读取会话速度配置，请稍后发送')
+      return false
+    }
     sendingNow.current = true
     const model = modelChoice && modelChoice !== sessionModel ? modelChoice : undefined
     const effort = effortChoice && effortChoice !== sessionEffort ? effortChoice : undefined
     const tier = serviceTier || undefined
     // Queueing only means something while a turn runs; otherwise the message
     // starts the next turn anyway.
-    const useQueue = (queue || images.length > 0 || !!tier) && managed && running
+    const useQueue = (queue || images.length > 0) && managed && running
     const attempt = imageSend(imageAttempt.current, [gateway, scope, sessionKey, text, modelChoice, effortChoice, tier ?? '', queue], images)
     attempt.sendOptions ??= { queue: useQueue, model, effort, ...(tier ? { service_tier: tier } : {}) }
     imageAttempt.current = attempt
@@ -705,6 +724,16 @@ function ConversationScreen({ scope }: { scope: string }) {
             { turnID, text, images, steerable: steerCapable(!!model || !!effort || !!tier || images.length > 0) },
           ],
         }, sessionKey, transcriptRef.current?.events ?? []))
+        if (tier) {
+          void api.queue(gateway, token, ref).then(({ result: pending }) => {
+            const state = pending?.find(item => item.turn_id === turnID)
+            if (!state) return
+            setQueued(current => current.session === sessionKey ? {
+              ...current,
+              items: current.items.map(item => item.turnID === turnID ? { ...item, steerable: state.steerable } : item),
+            } : current)
+          }).catch(() => {})
+        }
       } else {
         setEchoes(current => settleEchoes({ session: sessionKey, items: current.items.map(item =>
           item.id === echo.id ? { ...item, accepted: true, turnID: result.turn_id } : item,
@@ -1161,12 +1190,8 @@ function ConversationScreen({ scope }: { scope: string }) {
             effortLabel={efforts.length ? `思考 ${effortLabel(effortText || '默认')}` : undefined}
             canFast={canFast}
             fastActive={serviceTier === 'priority'}
-            onToggleFast={() =>
-              setSpeedPick({
-                session: sessionKey,
-                value: serviceTier === 'priority' ? 'default' : 'priority',
-              })
-            }
+            inheritsSpeed={serviceTier === ''}
+            onToggleFast={toggleFast}
             onPickModel={() => setPicker('model')}
             onPickEffort={() => setPicker('effort')}
             onSend={send}

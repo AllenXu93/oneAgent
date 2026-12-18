@@ -19,6 +19,7 @@ interface ComposerProps {
   effortLabel?: string
   canFast?: boolean
   fastActive?: boolean
+  inheritsSpeed?: boolean
   onToggleFast?: () => void
   onPickModel: () => void
   onPickEffort: () => void
@@ -37,6 +38,7 @@ export function Composer({
   effortLabel,
   canFast,
   fastActive,
+  inheritsSpeed,
   onToggleFast,
   onPickModel,
   onPickEffort,
@@ -117,7 +119,7 @@ export function Composer({
             {modelLabel ? <ToolChip label={modelLabel} onPress={onPickModel} /> : null}
             {effortLabel ? <ToolChip label={effortLabel} onPress={onPickEffort} /> : null}
             {canFast && onToggleFast ? (
-              <FastChip active={!!fastActive} onPress={onToggleFast} />
+              <FastChip active={!!fastActive} inheritsSpeed={!!inheritsSpeed} onPress={onToggleFast} />
             ) : null}
           </View>
           <View style={styles.footEnd}>
@@ -170,7 +172,7 @@ function ToolChip({ label, onPress }: { label: string; onPress: () => void }) {
   )
 }
 
-function FastChip({ active, onPress }: { active: boolean; onPress: () => void }) {
+function FastChip({ active, inheritsSpeed, onPress }: { active: boolean; inheritsSpeed: boolean; onPress: () => void }) {
   const { c, scheme } = useTheme()
   const activeBg = scheme === 'dark' ? 'rgba(255,160,44,0.16)' : 'rgba(229,138,18,0.12)'
   const activeBorder = scheme === 'dark' ? 'rgba(255,160,44,0.52)' : 'rgba(229,138,18,0.48)'
@@ -180,6 +182,7 @@ function FastChip({ active, onPress }: { active: boolean; onPress: () => void })
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel="Fast 模式"
+      accessibilityHint={inheritsSpeed ? "当前跟随 Codex CLI，点击指定 Fast" : undefined}
       accessibilityState={{ selected: active }}
       style={({ pressed }) => [
         styles.tool,

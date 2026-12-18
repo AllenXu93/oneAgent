@@ -69,6 +69,7 @@ type agyACPTurn struct {
 	warningAt         int
 	tools             map[string]string
 	awaitingLoadReply int64
+	contextPrompt     int64
 	contextUsed       int64
 	contextWindow     int64
 }
@@ -432,7 +433,12 @@ func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
 		t.mu.Unlock()
 		return
 	}
-	model := t.state.Model
+	model, prompt := t.state.Model, t.active
+	if t.prev != 0 && t.active == t.next {
+		if _, handedOff := t.replies[t.prev]; !handedOff {
+			prompt = t.prev
+		}
+	}
 	switch update.Type {
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "usage_update":
 		t.ready = true
@@ -450,9 +456,9 @@ func (t *agyACPTurn) notify(method string, params, raw json.RawMessage) {
 			t.contextWindow = update.Size
 		}
 		if update.Used > 0 {
-			t.contextUsed = update.Used
-		}
-		if t.contextUsed > 0 {
+			t.contextPrompt, t.contextUsed = prompt, update.Used
+			deliver(t.sink, ContextSnapshot{Model: model, Tokens: t.contextUsed, Window: t.contextWindow}.event(), raw)
+		} else if t.contextPrompt == prompt && t.contextUsed > 0 && update.Size > 0 {
 			deliver(t.sink, ContextSnapshot{Model: model, Tokens: t.contextUsed, Window: t.contextWindow}.event(), raw)
 		}
 	case "agent_message_chunk":
@@ -626,15 +632,9 @@ func (t *agyACPTurn) promptResult(state agyACPState, in rpcIncoming) Result {
 		usage := &TokenUsage{Model: state.Model, Input: end.Usage.Input, Output: end.Usage.Output,
 			CacheRead: end.Usage.Read, CacheWrite: end.Usage.Write}
 		ev := Event{Type: TypeUsage, UsageID: fmt.Sprintf("%s:%d", state.Key, in.callID), Usage: usage}
-		if t.contextUsed > 0 || t.contextWindow > 0 {
-			tokens := t.contextUsed
-			if tokens <= 0 {
-				tokens = usage.ContextTokens()
-			}
-			if tokens > 0 {
-				snapshot := ContextSnapshot{Model: state.Model, Tokens: tokens, Window: t.contextWindow}.event()
-				ev.Kind, ev.Input = snapshot.Kind, snapshot.Input
-			}
+		if t.contextPrompt == in.callID && t.contextUsed > 0 {
+			snapshot := ContextSnapshot{Model: state.Model, Tokens: t.contextUsed, Window: t.contextWindow}.event()
+			ev.Kind, ev.Input = snapshot.Kind, snapshot.Input
 		}
 		t.sink.Event(ev)
 	}

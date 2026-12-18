@@ -181,6 +181,8 @@ func (s *Sessions) List(ctx context.Context) ([]model.Session, error) {
 		view.WorkspaceGroup, view.WorkspaceGroupID = item.WorkspaceGroup, item.WorkspaceGroupID
 		if !view.Remote {
 			s.migratePrefs(view.Key, "c:"+item.Engine+":"+item.NativeID, "m:"+item.ManagedID, "m:"+view.Key)
+		} else if item.ManagedID != "" {
+			s.migratePrefs(view.Key, PendingRemoteSpeedKey(view.Machine, item.ManagedID))
 		}
 		s.applyPrefs(&view)
 		out = append(out, view)

@@ -248,7 +248,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 			result.Err = err
 		} else {
 			w.mu.Lock()
-			w.active, live = turn, turn
+			w.active, live, w.activeTier = turn, turn, req.ServiceTier
 			w.mu.Unlock()
 			result = <-turn.Done
 		}
@@ -256,7 +256,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	w.mu.Lock()
 	cancelled := w.cancelled == active.ID
 	timedOut := w.timedOut == active.ID
-	w.active, w.activeID, w.turnCancel = nil, "", nil
+	w.active, w.activeID, w.activeTier, w.turnCancel = nil, "", "", nil
 	w.timedOut = ""
 	w.ran = true
 	stopping := w.stopping
@@ -364,7 +364,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 }
 
 func canUseCodexQueue(req engine.Request) bool {
-	return req.Resume != "" && !req.NoTools && !req.Hold && req.SystemPrompt == ""
+	return req.Resume != "" && !req.NoTools && !req.Hold && req.SystemPrompt == "" && req.ServiceTier == ""
 }
 
 func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req engine.Request, sink engine.Sink) (*engine.Turn, error) {
@@ -417,6 +417,11 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 		}
 		turn, err := w.engine.Start(ctx, req, sink)
 		if err == nil && active.WaitingForWriter {
+			w.save("clear native writer wait", func(s *Session) {
+				if s.Active != nil && s.Active.ID == active.ID {
+					s.Active.WaitingForWriter = false
+				}
+			})
 			w.event(engine.Event{Type: engine.TypeNotice, Text: "Codex 已释放写入权，消息已自动发送。"})
 		}
 		// Codex returns this only for a rejected thread/resume, before turn/start.

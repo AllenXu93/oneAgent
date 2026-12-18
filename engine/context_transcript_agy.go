@@ -44,7 +44,6 @@ func (r *TranscriptContext) refreshAgy(ctx context.Context, rootDir, native stri
 
 	inv, ok := readAgyContextDB(ctx, db)
 	if !ok {
-		r.file, r.wal = stat, walStat
 		return r.data
 	}
 	if inv.At.IsZero() {
@@ -72,6 +71,7 @@ type agyTokenChild struct {
 
 type agyGenRecord struct {
 	model       string
+	usageID     string
 	usageTokens int64
 	used        int64
 	window      int64
@@ -79,66 +79,56 @@ type agyGenRecord struct {
 }
 
 func readAgyContextDB(ctx context.Context, db *sql.DB) (ContextInventory, bool) {
-	rows, err := db.QueryContext(ctx, `SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 6`)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return ContextInventory{}, false
 	}
-	defer rows.Close()
+	defer tx.Rollback()
 
-	var model string
-	var used, usageTokens, window int64
-	var groups []agyTokenGroup
+	rows, err := tx.QueryContext(ctx, `SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 6`)
+	if err != nil {
+		return ContextInventory{}, false
+	}
+	var rec agyGenRecord
 	for rows.Next() {
 		var blob []byte
-		if rows.Scan(&blob) != nil || len(blob) == 0 {
+		if rows.Scan(&blob) != nil {
 			continue
 		}
-		rec := parseAgyGenRecord(blob)
-		if model == "" && rec.model != "" {
-			model = rec.model
-		}
-		if used == 0 && rec.used > 0 {
-			used = rec.used
-		}
-		if usageTokens == 0 && rec.usageTokens > 0 {
-			usageTokens = rec.usageTokens
-		}
-		if window == 0 && rec.window > 0 {
-			window = rec.window
-		}
-		if len(groups) == 0 && len(rec.groups) > 0 {
-			groups = rec.groups
-		}
-		if model != "" && (used > 0 || usageTokens > 0) && window > 0 && len(groups) > 0 {
+		rec = parseAgyGenRecord(blob)
+		if rec.model != "" || rec.used > 0 || rec.usageTokens > 0 || rec.window > 0 {
 			break
 		}
 	}
+	_ = rows.Close()
+	if rows.Err() != nil {
+		return ContextInventory{}, false
+	}
 
-	at, stepTokens := readAgyLatestStep(ctx, db)
-	tokens := used
+	// Agy strips older breakdowns. A missing field in the newest generation
+	// cannot be filled from another call just because both share a session.
+	at, stepTokens := readAgyGenerationStep(ctx, tx, rec.usageID)
+	tokens := rec.used
 	if tokens <= 0 {
-		tokens = usageTokens
+		tokens = rec.usageTokens
 	}
 	if tokens <= 0 {
 		tokens = stepTokens
 	}
-	if tokens <= 0 && window <= 0 {
+	if tokens <= 0 && rec.window <= 0 {
 		return ContextInventory{}, false
 	}
-
 	inv := ContextInventory{
-		Sample: ContextSnapshot{
-			Model:  model,
-			Tokens: max(0, tokens),
-			Window: max(0, window),
-		},
-		At: at,
+		Sample: ContextSnapshot{Model: rec.model, Tokens: max(0, tokens), Window: max(0, rec.window)},
+		At:     at,
 	}
-	applyAgyBreakdown(&inv, groups)
-	if skills := readAgyExecutorSkills(ctx, db); len(skills) > 0 {
+	if rec.used > 0 {
+		applyAgyBreakdown(&inv, rec.groups)
+	}
+	if skills := readAgyExecutorSkills(ctx, tx); len(skills) > 0 {
 		inv.Skills = skills
 	}
-	return inv, true
+	return inv, ctx.Err() == nil
 }
 
 func parseAgyGenRecord(blob []byte) agyGenRecord {
@@ -160,6 +150,10 @@ func parseAgyGenRecord(blob []byte) agyGenRecord {
 							u.Output = int64(part.val)
 						case 5:
 							u.CacheRead = int64(part.val)
+						case 11:
+							if part.wire == 2 && len(part.data) > 0 {
+								rec.usageID = string(part.data)
+							}
 						}
 					}
 					if n := u.ContextTokens(); n > 0 {
@@ -281,10 +275,13 @@ func applyAgyBreakdown(inv *ContextInventory, groups []agyTokenGroup) {
 				kind = 7
 			}
 		}
+		var parts *[]ContextPart
 		switch kind {
 		case 1:
+			parts = &inv.AgyParts.SystemPrompt
 			inv.SystemPrompt += tokens
 		case 2:
+			parts = &inv.AgyParts.Tools
 			inv.ToolDefinitions += tokens
 			for _, child := range g.children {
 				if child.name != "" {
@@ -292,8 +289,10 @@ func applyAgyBreakdown(inv *ContextInventory, groups []agyTokenGroup) {
 				}
 			}
 		case 3:
+			parts = &inv.AgyParts.Rules
 			inv.Instructions += tokens
 		case 4:
+			parts = &inv.AgyParts.MCP
 			inv.MCPText += tokens
 			for _, child := range g.children {
 				if child.name != "" && child.name != "mcp_servers" {
@@ -301,11 +300,13 @@ func applyAgyBreakdown(inv *ContextInventory, groups []agyTokenGroup) {
 				}
 			}
 		case 5:
+			parts = &inv.AgyParts.Skills
 			inv.SkillTokens += tokens
 			if tokens > 0 {
 				inv.SkillMeasured = true
 			}
 		case 6:
+			parts = &inv.AgyParts.Agents
 			inv.AgentText += tokens
 			for _, child := range g.children {
 				if child.name != "" && child.name != "subagents" {
@@ -324,6 +325,8 @@ func applyAgyBreakdown(inv *ContextInventory, groups []agyTokenGroup) {
 				switch {
 				case strings.Contains(upper, "USER_INPUT"):
 					inv.Text.User += n
+				case strings.Contains(upper, "SYSTEM_MESSAGE"):
+					inv.Text.Developer += n
 				case strings.Contains(upper, "GENERIC") || strings.Contains(upper, "TOOL"):
 					inv.Text.Output += n
 				default:
@@ -332,6 +335,24 @@ func applyAgyBreakdown(inv *ContextInventory, groups []agyTokenGroup) {
 			}
 			if rem := tokens - sum; rem > 0 {
 				inv.Text.Assistant += rem
+			}
+		}
+		if parts != nil {
+			for _, child := range g.children {
+				name := child.name
+				if name == "" || child.tokens <= 0 {
+					continue
+				}
+				if kind == 5 && strings.EqualFold(filepath.Base(name), "SKILL.md") {
+					name = filepath.Dir(name)
+				}
+				if kind == 3 || kind == 5 {
+					name = filepath.Base(name)
+				}
+				if isAgyGroupWrapper(kind, name, len(g.children)) {
+					continue
+				}
+				*parts = append(*parts, ContextPart{Name: name, Tokens: child.tokens})
 			}
 		}
 	}
@@ -346,22 +367,47 @@ func applyAgyBreakdown(inv *ContextInventory, groups []agyTokenGroup) {
 	}
 }
 
-func readAgyLatestStep(ctx context.Context, db *sql.DB) (time.Time, int64) {
-	var meta []byte
-	if err := db.QueryRowContext(ctx, `SELECT metadata FROM steps WHERE step_type = 15 ORDER BY idx DESC LIMIT 1`).Scan(&meta); err != nil {
-		return time.Time{}, 0
+func isAgyGroupWrapper(kind uint64, name string, childCount int) bool {
+	switch kind {
+	case 3:
+		return childCount == 1 && name == "user_rules"
+	case 4:
+		return name == "mcp_servers"
+	case 5:
+		return name == "skills"
+	case 6:
+		return name == "subagents"
+	default:
+		return false
 	}
-	at, usage, _ := agyStepUsage(meta)
-	var tokens int64
-	if usage != nil {
-		tokens = usage.ContextTokens()
-	}
-	return at, tokens
 }
 
-func readAgyExecutorSkills(ctx context.Context, db *sql.DB) []string {
+func readAgyGenerationStep(ctx context.Context, tx *sql.Tx, usageID string) (time.Time, int64) {
+	rows, err := tx.QueryContext(ctx, `SELECT metadata FROM steps WHERE step_type = 15 ORDER BY idx DESC LIMIT 8`)
+	if err != nil {
+		return time.Time{}, 0
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var meta []byte
+		if rows.Scan(&meta) != nil {
+			continue
+		}
+		at, usage, id := agyStepUsage(meta)
+		if usageID != "" && id != usageID {
+			continue
+		}
+		if usage != nil {
+			return at, usage.ContextTokens()
+		}
+		return at, 0
+	}
+	return time.Time{}, 0
+}
+
+func readAgyExecutorSkills(ctx context.Context, tx *sql.Tx) []string {
 	var blob []byte
-	if err := db.QueryRowContext(ctx, `SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1`).Scan(&blob); err != nil || len(blob) == 0 {
+	if err := tx.QueryRowContext(ctx, `SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1`).Scan(&blob); err != nil || len(blob) == 0 {
 		return nil
 	}
 	names := map[string]bool{}

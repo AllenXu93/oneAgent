@@ -103,6 +103,12 @@ func (b *sessionToolbox) contextSample(d *model.Detail) (engine.ContextSnapshot,
 		}
 		return info.Sample, info.At, info.WindowHint
 	}
+	// ACP and SQLite timestamp the same sample at different points in the call.
+	if d.Session.Engine == "agy" && current.Tokens > 0 && current.Tokens == info.Sample.Tokens &&
+		current.Window > 0 && current.Window == info.Sample.Window && d.ContextAt.Sub(info.At) <= 5*time.Second &&
+		current.Model != "" && info.Sample.Model != "" && sameContextModel("agy", current.Model, info.Sample.Model) {
+		return current, info.At, false
+	}
 	if current.Tokens > 0 && current.Window == 0 && info.Sample.Window > 0 && (sameContextModel(d.Session.Engine, current.Model, info.Sample.Model) || current.Tokens == info.Sample.Tokens) {
 		if d.Session.Engine == "agy" && info.Sample.Tokens > 0 && info.Text != (engine.ContextText{}) && d.ContextAt.Sub(info.At) <= 5*time.Second {
 			return info.Sample, info.At, info.WindowHint

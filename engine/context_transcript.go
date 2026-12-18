@@ -71,6 +71,15 @@ func (t *ContextText) add(item codexContextItem) {
 	}
 }
 
+type ContextPart struct {
+	Name   string
+	Tokens int64
+}
+
+type AgyContextParts struct {
+	SystemPrompt, Tools, Rules, MCP, Skills, Agents []ContextPart
+}
+
 // ContextInventory contains only names and counters. Prompt text, full file
 // paths, server configuration and tool schemas never leave the reader.
 type ContextInventory struct {
@@ -83,6 +92,7 @@ type ContextInventory struct {
 	Skills, MCP, SystemTools, Agents                                             []string
 	SkillTokens, MCPText, SystemPrompt, Instructions, ToolDefinitions, AgentText int64
 	SkillMeasured                                                                bool
+	AgyParts                                                                     AgyContextParts
 }
 
 // TranscriptContext follows one local native log independently of the billing

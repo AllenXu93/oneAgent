@@ -202,6 +202,10 @@ func (s *Sessions) SetAgentDefaults(machine, agent string, defaults AgentDefault
 	return nil
 }
 
+func PendingRemoteSpeedKey(machine, managedID string) string {
+	return "remote-speed:" + machine + ":" + managedID
+}
+
 func (s *Sessions) SessionSpeed(key string) string {
 	s.prefsMu.RLock()
 	defer s.prefsMu.RUnlock()

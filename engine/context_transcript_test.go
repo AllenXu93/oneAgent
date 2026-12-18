@@ -160,14 +160,14 @@ func TestAgyTranscriptInventory(t *testing.T) {
 		return pbFieldBytes(1, g)
 	}
 	var breakdown []byte
-	breakdown = append(breakdown, makeGroup("System Prompt", 1, 3126, nil)...)
+	breakdown = append(breakdown, makeGroup("System Prompt", 1, 3126, [][2]any{{"identity", 99}, {"artifacts", 1177}})...)
 	breakdown = append(breakdown, makeGroup("Tools", 2, 8614, [][2]any{{"read_file", 254}, {"run_command", 691}})...)
-	breakdown = append(breakdown, makeGroup("Rules", 3, 1698, nil)...)
+	breakdown = append(breakdown, makeGroup("Rules", 3, 1698, [][2]any{{"user_rules", 1698}})...)
 	breakdown = append(breakdown, makeGroup("Mcp Tools", 4, 485, [][2]any{{"mcp_servers", 485}})...)
-	breakdown = append(breakdown, makeGroup("Skills", 5, 6196, nil)...)
-	breakdown = append(breakdown, makeGroup("Subagents", 6, 606, nil)...)
+	breakdown = append(breakdown, makeGroup("Skills", 5, 6196, [][2]any{{"skills", 6196}})...)
+	breakdown = append(breakdown, makeGroup("Subagents", 6, 606, [][2]any{{"subagents", 606}})...)
 	breakdown = append(breakdown, makeGroup("Chat Messages", 7, 163008, [][2]any{
-		{"0: USER_INPUT", 1800}, {"1: PLANNER_RESPONSE", 119208}, {"2: GENERIC", 42000},
+		{"0: USER_INPUT", 1800}, {"1: PLANNER_RESPONSE", 118208}, {"2: GENERIC", 42000}, {"3: SYSTEM_MESSAGE", 1000},
 	})...)
 
 	var ctxMeta []byte
@@ -207,14 +207,20 @@ func TestAgyTranscriptInventory(t *testing.T) {
 	if inv.SystemPrompt != 3126 || inv.ToolDefinitions != 8614 || inv.Instructions != 1698 || inv.MCPText != 485 || inv.SkillTokens != 6196 || !inv.SkillMeasured || inv.AgentText != 606 {
 		t.Fatalf("bad Agy counters: %+v", inv)
 	}
-	if inv.Text != (ContextText{User: 1800, Assistant: 119208, Output: 42000}) {
+	if inv.Text != (ContextText{User: 1800, Assistant: 118208, Developer: 1000, Output: 42000}) {
 		t.Fatalf("bad Agy text breakdown: %+v", inv.Text)
 	}
 	if !slices.Equal(inv.SystemTools, []string{"read_file", "run_command"}) || !slices.Equal(inv.Skills, []string{"code-review", "tdd-workflow"}) {
 		t.Fatalf("bad Agy lists: tools=%v skills=%v", inv.SystemTools, inv.Skills)
 	}
+	if len(inv.AgyParts.SystemPrompt) != 2 || len(inv.AgyParts.Tools) != 2 {
+		t.Fatalf("expected measured AgyParts for SystemPrompt and Tools, got %+v", inv.AgyParts)
+	}
+	if len(inv.AgyParts.Rules) != 0 || len(inv.AgyParts.MCP) != 0 || len(inv.AgyParts.Skills) != 0 || len(inv.AgyParts.Agents) != 0 {
+		t.Fatalf("generic container wrappers should not populate AgyParts: %+v", inv.AgyParts)
+	}
 
-	// A newer stripped gen_metadata row keeps the latest tokens and falls back to the previous breakdown.
+	// A newer generation has its own window and occupancy, even when Agy omits its breakdown.
 	var strippedMeta []byte
 	strippedMeta = append(strippedMeta, pbFieldVarint(1, 190000)...)
 	strippedMeta = append(strippedMeta, pbFieldVarint(4, 512000)...)
@@ -227,7 +233,44 @@ func TestAgyTranscriptInventory(t *testing.T) {
 	_ = os.Chtimes(dbPath, future, future)
 
 	updated := r.Refresh(context.Background(), "agy", "conv-1")
-	if updated.Sample.Tokens != 190000 || updated.Sample.Window != 512000 || updated.ToolDefinitions != 8614 {
+	if updated.Sample.Tokens != 190000 || updated.Sample.Window != 512000 || updated.ToolDefinitions != 0 || updated.Text != (ContextText{}) {
 		t.Fatalf("bad updated Agy inventory: %+v", updated)
+	}
+
+	// A canceled read with an otherwise unchanged database can be retried.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var retry TranscriptContext
+	if got := retry.Refresh(ctx, "agy", "conv-1"); got.Sample.Tokens != 0 {
+		t.Fatalf("canceled refresh returned a snapshot: %+v", got.Sample)
+	}
+	if got := retry.Refresh(t.Context(), "agy", "conv-1"); got.Sample.Tokens != 190000 {
+		t.Fatalf("refresh after cancellation returned %+v", got.Sample)
+	}
+
+	// A newer model may only supply native step usage. It must not get
+	// Gemini's measured occupancy or assume that Gemini's limit applies.
+	usage := append(pbFieldVarint(2, 20480), pbFieldBytes(11, []byte("gen-3"))...)
+	newModel := pbFieldBytes(1, append(pbFieldBytes(4, usage), pbFieldBytes(19, []byte("new-model"))...))
+	if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (3, ?)`, newModel); err != nil {
+		t.Fatal(err)
+	}
+	gen3At := stamp.Add(10 * time.Second)
+	otherAt := stamp.Add(20 * time.Second)
+	stepFor := func(at time.Time, id string) []byte {
+		ts := pbFieldBytes(1, pbFieldVarint(1, uint64(at.Unix())))
+		u := pbFieldBytes(9, pbFieldBytes(11, []byte(id)))
+		return append(ts, u...)
+	}
+	if _, err := db.Exec(`INSERT INTO steps VALUES (2, 15, ?), (3, 15, ?)`, stepFor(gen3At, "gen-3"), stepFor(otherAt, "gen-other")); err != nil {
+		t.Fatal(err)
+	}
+	r = TranscriptContext{}
+	switched := r.Refresh(t.Context(), "agy", "conv-1")
+	if (switched.Sample.Model != "new-model" || switched.Sample.Tokens != 20480 || switched.Sample.Window != 0) || switched.ToolDefinitions != 0 {
+		t.Fatalf("new model inherited old context data: %+v", switched)
+	}
+	if !switched.At.Equal(gen3At) {
+		t.Fatalf("switched.At = %v, want matching usageID step time %v", switched.At, gen3At)
 	}
 }

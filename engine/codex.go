@@ -116,7 +116,29 @@ func (codexDriver) Models(ctx context.Context, bin string, env []string) Catalog
 	if len(catalog.Models) == 0 {
 		return unavailable
 	}
+	if slices.ContainsFunc(catalog.Models, func(model Model) bool { return model.Fast }) {
+		catalog.Default = probeCodexDefaultModel(ctx, bin, env)
+	}
 	return catalog
+}
+
+func probeCodexDefaultModel(ctx context.Context, bin string, env []string) string {
+	ctx, cancel := context.WithTimeout(ctx, versionWait)
+	defer cancel()
+	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, Request{Bin: bin, Env: env}, Sink{}.withDefaults(),
+		[]string{"app-server", "--listen", "stdio://"}, rpcHandlers{
+			notify:  func(string, json.RawMessage, json.RawMessage) {},
+			request: func(string) {},
+		})
+	if err != nil {
+		return ""
+	}
+	defer closeHeld(rpc.stdin, rpc.proc)()
+	if err := initializeCodex(ctx, rpc, false); err != nil {
+		return ""
+	}
+	model, _ := codexDefaultModel(ctx, rpc)
+	return model
 }
 
 func (codexDriver) Sessions() SessionFiles { return codexSessions{} }

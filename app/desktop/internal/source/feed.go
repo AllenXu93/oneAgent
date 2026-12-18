@@ -141,6 +141,8 @@ func (s *Sessions) compose(ctx context.Context, local, remote map[string]daemona
 			view.WorkspaceGroup, view.WorkspaceGroupID = item.WorkspaceGroup, item.WorkspaceGroupID
 			if !view.Remote {
 				s.migratePrefs(view.Key, "c:"+item.Engine+":"+item.NativeID, "m:"+item.ManagedID, "m:"+view.Key)
+			} else if item.ManagedID != "" {
+				s.migratePrefs(view.Key, PendingRemoteSpeedKey(view.Machine, item.ManagedID))
 			}
 			s.applyPrefs(&view)
 			if _, seen := routes[view.Key]; seen {

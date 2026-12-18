@@ -14,6 +14,7 @@
     canQueue = false,
     canFast = false,
     fast = false,
+    inheritsSpeed = false,
     handoff = false,
     handoffStatus = 'idle',
     reviewTarget = '',
@@ -38,6 +39,7 @@
     canQueue?: boolean
     canFast?: boolean
     fast?: boolean
+    inheritsSpeed?: boolean
     handoff?: boolean
     handoffStatus?: HandoffStatus
     reviewTarget?: string
@@ -137,9 +139,10 @@
           type="button"
           class="fast-toggle"
           class:active={fast}
-          aria-pressed={fast}
+          aria-pressed={inheritsSpeed ? 'mixed' : fast}
           disabled={sending}
-          title={fast ? 'Codex Fast 模式已开启（点击切回标准模式）' : '开启 Codex Fast 模式（2x 速度，额度消耗更高）'}
+          title={inheritsSpeed ? '跟随 Codex CLI 的速度设置。点击指定 Fast'
+            : fast ? 'Fast 已开启。点击切回标准速度' : '标准速度。点击开启 Fast'}
           onclick={() => onfast(!fast)}
         >
           <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">

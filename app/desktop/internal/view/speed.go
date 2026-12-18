@@ -25,17 +25,12 @@ func hasFastSpeed(info source.EngineInfo, modelID string) bool {
 	if modelID == "" {
 		modelID = info.DefaultModel
 	}
-	if modelID == "" {
-		return true
-	}
-	return contains(info.FastModels, modelID)
+	return modelID != "" && contains(info.FastModels, modelID)
 }
 
 func codexSpeed(info source.EngineInfo, modelID, speed string) string {
-	if info.ID == "codex" && len(info.FastModels) > 0 {
-		if speed == engine.CodexStandard || speed == engine.CodexFast && hasFastSpeed(info, modelID) {
-			return speed
-		}
+	if hasFastSpeed(info, modelID) && (speed == engine.CodexStandard || speed == engine.CodexFast) {
+		return speed
 	}
 	return ""
 }
@@ -83,9 +78,11 @@ func (a *App) fastToggleButton(c *ui.Context, id string, info source.EngineInfo,
 		padX, gap, fontSize, iconSize = 8, 4, 12.5, 12
 	}
 
-	tip := "开启 Codex Fast 模式（2x 速度，额度消耗更高）"
-	if active {
-		tip = "Codex Fast 模式已开启（priority · 点击切回标准模式）"
+	tip := "标准速度。点击开启 Fast"
+	if speed == "" {
+		tip = "跟随 Codex CLI 的速度设置。点击指定 Fast"
+	} else if active {
+		tip = "Fast 已开启。点击切回标准速度"
 	}
 	bg, border, fg := t.Surface, t.Border, t.TextMuted
 	mark := boltOutlineMark

@@ -253,3 +253,44 @@ func TestCodexNativeQueueDeliversRuntimeContext(t *testing.T) {
 		t.Fatalf("cancel = %+v, %v", res, err)
 	}
 }
+
+func TestCodexWaitsForWriterWithExplicitServiceTier(t *testing.T) {
+	h := newHarness(t)
+	writer := filepath.Join(h.dir, "writer")
+	t.Setenv("FAKE_CODEX_WRITER", writer)
+	t.Setenv("FAKE_CODEX_NATIVE_QUEUE", filepath.Join(h.dir, "native-queue"))
+	started := h.runEngine("codex", testBinary(t), nil, "first")
+	t.Cleanup(func() { _, _ = h.manager.Stop(context.Background(), started.ID) })
+	h.waitFor(started.ID, StatusCompleted)
+	if err := os.WriteFile(writer, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.manager.Send(t.Context(), SendParams{
+		ID: started.ID, Turn: TurnSpec{Prompt: "second", ServiceTier: engine.CodexFast},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(4 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if strings.Contains(h.calls(), "thread/queue/add thread=") {
+			t.Fatal("explicit Fast request was submitted to an external queue without its tier")
+		}
+		current, err := readSession(h.manager.root, started.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Active != nil && current.Active.WaitingForWriter {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never waited for the native writer")
+		}
+	}
+	if err := os.Remove(writer); err != nil {
+		t.Fatal(err)
+	}
+	h.waitForText(started.ID, "echo second")
+	if calls := h.calls(); !strings.Contains(calls, "turn/start thread=thr-1 effort= tier=priority") ||
+		strings.Contains(calls, "thread/queue/add thread=") {
+		t.Fatalf("expected the requested tier on turn/start after resume: %s", calls)
+	}
+}

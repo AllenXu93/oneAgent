@@ -354,7 +354,6 @@ func (a *App) syncNewChat(nc *newChatState) {
 		if nc.Effort != "" && !contains(info.Efforts, nc.Effort) {
 			nc.Effort = ""
 		}
-		nc.ServiceTier = codexSpeed(info, nc.Model, nc.ServiceTier)
 	}
 	// A remote machine has its own registry, which this window does not read;
 	// its conversations start from a directory.

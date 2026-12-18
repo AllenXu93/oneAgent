@@ -594,3 +594,30 @@ func TestUnchangedPassOverManyFilesIsCheap(t *testing.T) {
 		t.Fatalf("an unchanged pass over %d files took %v", files, took)
 	}
 }
+
+func TestNeedsCodexFastCatalog(t *testing.T) {
+	if needsCodexFastCatalog("agy", store.MachineInfo{CommandVersion: 13}) {
+		t.Fatal("non-codex CLI should not trigger codex fast catalog refresh")
+	}
+	if !needsCodexFastCatalog("codex", store.MachineInfo{CommandVersion: store.CommandServiceTierVersion - 1}) {
+		t.Fatal("older command version should trigger codex catalog refresh")
+	}
+	missingDefault := store.MachineInfo{
+		CommandVersion: store.CommandServiceTierVersion,
+		Models: map[string]engine.Catalog{
+			"codex": {Models: []engine.Model{{ID: "gpt-6.2-sol", Fast: true}}},
+		},
+	}
+	if !needsCodexFastCatalog("codex", missingDefault) {
+		t.Fatal("codex catalog with Fast models and missing Default should trigger refresh")
+	}
+	resolved := store.MachineInfo{
+		CommandVersion: store.CommandServiceTierVersion,
+		Models: map[string]engine.Catalog{
+			"codex": {Default: "gpt-6.2-sol", Models: []engine.Model{{ID: "gpt-6.2-sol", Fast: true}}},
+		},
+	}
+	if needsCodexFastCatalog("codex", resolved) {
+		t.Fatal("codex catalog with resolved Default should not force refresh")
+	}
+}

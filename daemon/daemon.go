@@ -18,6 +18,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -635,7 +636,7 @@ func (d *daemon) refreshMachineLocked(ctx context.Context) error {
 					break
 				}
 			}
-			if !unchanged {
+			if !unchanged || needsCodexFastCatalog(cli.CLI, previous) {
 				list, err := clis.Models(ctx, clis.ModelsParams{Name: cli.CLI, Bin: cli.Path})
 				if err == nil {
 					info.Models[cli.CLI] = list.Catalog
@@ -656,6 +657,17 @@ func (d *daemon) refreshMachineLocked(ctx context.Context) error {
 		checked = now
 	}
 	return d.db.SetInfoWithModelCheck(ctx, info, checked)
+}
+
+func needsCodexFastCatalog(cli string, previous store.MachineInfo) bool {
+	if cli != "codex" {
+		return false
+	}
+	if previous.CommandVersion < store.CommandServiceTierVersion {
+		return true
+	}
+	prev := previous.Models[cli]
+	return prev.Default == "" && slices.ContainsFunc(prev.Models, func(m engine.Model) bool { return m.Fast })
 }
 
 func (d *daemon) readWorkspaces(info *store.MachineInfo) {

@@ -119,7 +119,7 @@ func TestCodexServiceTierFollowsEachQueuedTurn(t *testing.T) {
 		t.Fatalf("send with tier override = %+v %v, want queued", sent, err)
 	}
 	if _, err := h.manager.Send(context.Background(), SendParams{
-		ID: started.ID, Turn: TurnSpec{Prompt: "unblock"},
+		ID: started.ID, Turn: TurnSpec{Prompt: "unblock", ServiceTier: engine.CodexFast},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -535,4 +535,73 @@ func (h *harness) waitForSocketGone(string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	h.t.Fatal("second turn never started")
+}
+
+func TestCodexSameServiceTierCanJoinActiveTurn(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		name := "immediate"
+		if queued {
+			name = "from queue"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			ctx := t.Context()
+			started, err := h.manager.Run(ctx, RunParams{
+				Engine: "codex", Bin: testBinary(t), CWD: h.dir,
+				Turn: TurnSpec{Prompt: "hang", ServiceTier: engine.CodexFast},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.waitForText(started.ID, "ready")
+			sent, err := h.manager.Send(ctx, SendParams{
+				ID: started.ID, QueueOnly: queued,
+				Turn: TurnSpec{Prompt: "unblock", ServiceTier: engine.CodexFast},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				items, err := h.manager.Queued(started.ID)
+				if err != nil || len(items) != 1 || !items[0].Steerable || items[0].SeparateTurn {
+					t.Fatalf("queue = %+v, %v, want one steerable message", items, err)
+				}
+				sent, err = h.manager.Steer(ctx, started.ID, sent.TurnID)
+			}
+			if err != nil || sent.Mode != "steered" {
+				t.Fatalf("same-tier follow-up = %+v, %v, want steered", sent, err)
+			}
+			h.waitFor(started.ID, StatusCompleted)
+		})
+	}
+}
+
+func TestCodexInheritedTierDoesNotJoinExplicitFastTurn(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	started, err := h.manager.Run(ctx, RunParams{
+		Engine: "codex", Bin: testBinary(t), CWD: h.dir,
+		Turn: TurnSpec{Prompt: "hang", ServiceTier: engine.CodexFast},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = h.manager.Stop(context.Background(), started.ID) })
+	h.waitForText(started.ID, "ready")
+	sent, err := h.manager.Send(ctx, SendParams{ID: started.ID, Turn: TurnSpec{Prompt: "inherit"}})
+	if err != nil || sent.Mode != "queued" {
+		t.Fatalf("inherited follow-up = %+v, %v, want queued", sent, err)
+	}
+	if _, err := h.manager.Steer(ctx, started.ID, sent.TurnID); err == nil {
+		t.Fatal("queued inherited follow-up joined an explicit Fast turn")
+	}
+	if _, err := h.manager.Send(ctx, SendParams{
+		ID: started.ID, Turn: TurnSpec{Prompt: "unblock", ServiceTier: engine.CodexFast},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitForText(started.ID, "echo inherit")
+	if !strings.Contains(h.calls(), "turn/start thread=thr-1 effort=\n") {
+		t.Fatalf("queued follow-up did not inherit CLI settings: %s", h.calls())
+	}
 }

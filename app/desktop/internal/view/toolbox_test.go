@@ -584,10 +584,10 @@ func TestToolboxAgyContextWindow(t *testing.T) {
 		return fBytes(1, g)
 	}
 	var bd []byte
-	bd = append(bd, group("System Prompt", 1, 3126)...)
+	bd = append(bd, group("System Prompt", 1, 3126, [2]any{"identity", 99}, [2]any{"artifacts", 1177})...)
 	bd = append(bd, group("Tools", 2, 8614, [2]any{"edit_file", 949}, [2]any{"run_command", 691})...)
-	bd = append(bd, group("Skills", 5, 6196)...)
-	bd = append(bd, group("Chat Messages", 7, 165797, [2]any{"0: USER_INPUT", 1800}, [2]any{"1: PLANNER_RESPONSE", 121997}, [2]any{"2: GENERIC", 42000})...)
+	bd = append(bd, group("Skills", 5, 6196, [2]any{"skills", 6196})...)
+	bd = append(bd, group("Chat Messages", 7, 165797, [2]any{"0: USER_INPUT", 1800}, [2]any{"1: PLANNER_RESPONSE", 120997}, [2]any{"2: GENERIC", 42000}, [2]any{"3: SYSTEM_MESSAGE", 1000})...)
 	ctxMeta := append(append(fVar(1, 183733), fBytes(3, bd)...), fVar(4, 512000)...)
 	genBlob := fBytes(1, append(fBytes(9, fBytes(10, ctxMeta)), fBytes(19, []byte("gemini-4-neon"))...))
 	if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (1, ?)`, genBlob); err != nil {
@@ -627,5 +627,57 @@ func TestToolboxAgyContextWindow(t *testing.T) {
 	}
 	if w.HasText("未提供窗口上限") {
 		t.Fatalf("unexpected unknown-window note in %q", w.Texts())
+	}
+	clickAccess(t, w, "系统工具")
+	for _, want := range []string{"2", "edit_file", "949", "run_command", "691"} {
+		if !w.HasText(want) {
+			t.Fatalf("missing measured tool detail %q in %q", want, w.Texts())
+		}
+	}
+	clickAccess(t, w, "系统提示")
+	for _, want := range []string{"系统与开发者消息", "identity", "artifacts"} {
+		if !w.HasText(want) {
+			t.Fatalf("missing system prompt detail %q in %q", want, w.Texts())
+		}
+	}
+	clickAccess(t, w, "技能")
+	if !w.HasText("技能清单 · 实测") || w.HasText("skills") {
+		t.Fatalf("skills wrapper should keep localized label, got %q", w.Texts())
+	}
+}
+
+func TestAgyToolboxUsesNativeBreakdownForMatchingLiveSample(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 34, 0, 0, time.UTC)
+	sample := engine.ContextSnapshot{Model: "gemini-4-neon", Tokens: 380000, Window: 512000}
+	inv := engine.ContextInventory{At: at, Sample: sample, Text: engine.ContextText{User: 300000}}
+	b := sessionToolbox{native: &nativeContext{data: inv}}
+	d := &model.Detail{
+		Session: model.Session{Engine: "agy", Model: sample.Model},
+		Context: sample, ContextAt: at.Add(time.Second),
+	}
+	b.syncData(d)
+	for _, group := range b.sections {
+		if group.name == "对话消息" && group.tokens == 300000 {
+			return
+		}
+	}
+	t.Fatalf("matching sample should show 300000 conversation tokens, got %+v", b.sections)
+}
+
+func TestAgyToolboxDoesNotReuseStaleMatchingSample(t *testing.T) {
+	liveAt := time.Date(2026, 12, 17, 10, 34, 0, 0, time.UTC)
+	sample := engine.ContextSnapshot{Model: "gemini-4-neon", Tokens: 380000, Window: 512000}
+	inv := engine.ContextInventory{At: liveAt.Add(-time.Minute), Sample: sample, Text: engine.ContextText{User: 300000}, ToolDefinitions: 1200}
+	b := sessionToolbox{native: &nativeContext{data: inv}}
+	d := &model.Detail{Session: model.Session{Engine: "agy"}, Context: sample, ContextAt: liveAt}
+	_, got, _ := b.contextSample(d)
+	if !got.Equal(liveAt) {
+		t.Fatalf("matching counters reused an older call's composition: %v", got)
+	}
+	b.syncData(d)
+	for _, group := range b.sections {
+		if group.name == "系统工具" {
+			t.Fatalf("live sample still shows the older tool counters: %+v", group)
+		}
 	}
 }

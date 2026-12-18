@@ -522,6 +522,10 @@ export const api = {
     return request<SendReceipt>(gateway, token, sessionPath(ref) + '/messages/' + encodeURIComponent(requestID), undefined, 5_000)
   },
 
+  queue(gateway: string, token: string, ref: Ref): Promise<{ result: { turn_id: string; steerable: boolean }[] }> {
+    return request(gateway, token, sessionPath(ref) + '/queue')
+  },
+
   steer(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: SendResult }> {
     return request<{ result: SendResult }>(gateway, token, sessionPath(ref) + '/steer', {
       method: 'POST',

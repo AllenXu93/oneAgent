@@ -87,7 +87,7 @@ func TestModelsFromEachCLI(t *testing.T) {
 	}
 
 	codex := catalog("codex")
-	if codex.Source != "cli" || modelIDs(codex) != fakeModel {
+	if codex.Source != "cli" || modelIDs(codex) != fakeModel || codex.Default != fakeModel {
 		t.Fatalf("codex = %+v", codex)
 	}
 	// ultra is not on the unified scale, and a hidden model is not offered.
