@@ -47,6 +47,7 @@ func (a *App) openSameDirChat(s model.Session) {
 	// Reuse the source's CLI and its last choices where the target's catalog
 	// still offers them; syncNewChat clears either when it does not.
 	nc.Engine, nc.Model, nc.Effort = s.Engine, s.Model, s.Effort
+	nc.ServiceTier = a.src.AgentDefaults(machine, s.Engine).ServiceTier
 	nc.preserveSettings = true
 	nc.Draft, nc.Attachments = "", nil
 	nc.taskSource, nc.follow = model.Session{}, false

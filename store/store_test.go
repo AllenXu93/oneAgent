@@ -80,6 +80,9 @@ func TestCommandRequiredVersion(t *testing.T) {
 	if got := (Command{Kind: "run", Fork: true, ForkAt: "m1"}).RequiredVersion(); got != 4 || got > CommandVersion {
 		t.Errorf("fork_at = %d, newest = %d", got, CommandVersion)
 	}
+	if got := (Command{Kind: "send", ServiceTier: "priority"}).RequiredVersion(); got != 14 || got > CommandVersion {
+		t.Errorf("service_tier = %d, newest = %d", got, CommandVersion)
+	}
 }
 
 func TestNewerCodexActivityPreservesManagedTimeoutAndInput(t *testing.T) {

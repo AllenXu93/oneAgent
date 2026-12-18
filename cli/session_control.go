@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -15,8 +16,28 @@ import (
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 
+func resolveCodexServiceTier(tier string, fast bool) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "":
+		if fast {
+			return engine.CodexFast, nil
+		}
+		return "", nil
+	case "default", "standard":
+		if fast {
+			return "", errors.New("--fast cannot be combined with --service-tier default")
+		}
+		return engine.CodexStandard, nil
+	case "priority", "fast":
+		return engine.CodexFast, nil
+	default:
+		return "", fmt.Errorf("unsupported --service-tier %q; choose default|standard|priority|fast", tier)
+	}
+}
+
 func sendCommand(opts *options) *cobra.Command {
-	var machine, model, effort, systemPrompt string
+	var machine, model, effort, systemPrompt, serviceTier string
+	var fast bool
 	var envFlags, imageFlags []string
 	cmd := &cobra.Command{
 		Use:   "send S TEXT",
@@ -32,9 +53,13 @@ func sendCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			tier, err := resolveCodexServiceTier(serviceTier, fast)
+			if err != nil {
+				return err
+			}
 			params := session.SendParams{
 				ID:   args[0],
-				Turn: session.TurnSpec{Prompt: args[1], Images: imageFlags, Env: env},
+				Turn: session.TurnSpec{Prompt: args[1], Images: imageFlags, Env: env, ServiceTier: tier},
 			}
 			if model != "" || effort != "" || systemPrompt != "" {
 				params.Change = &session.SettingsChange{}
@@ -55,7 +80,7 @@ func sendCommand(opts *options) *cobra.Command {
 				if len(env) > 0 || len(imageFlags) > 0 || systemPrompt != "" {
 					return errors.New("--env, --image and --system-prompt cannot be combined with --machine")
 				}
-				command := store.Command{Kind: "send", ID: params.ID, Text: params.Turn.Prompt, Model: model, Effort: effort}
+				command := store.Command{Kind: "send", ID: params.ID, Text: params.Turn.Prompt, Model: model, Effort: effort, ServiceTier: tier}
 				if opts.json {
 					return dispatch(machine, command, opts, stdout)
 				}
@@ -84,6 +109,8 @@ func sendCommand(opts *options) *cobra.Command {
 	flags.StringVar(&machine, "machine", "", "run on that machine's daemon")
 	flags.StringVar(&model, "model", "", "switch model from the next turn")
 	flags.StringVar(&effort, "effort", "", "switch effort from the next turn: "+strings.Join(engine.Efforts, "|"))
+	flags.BoolVar(&fast, "fast", false, "use Codex Fast mode (priority service tier) for this turn")
+	flags.StringVar(&serviceTier, "service-tier", "", "Codex speed tier for this turn: default|priority (aliases: standard|fast)")
 	flags.StringArrayVar(&envFlags, "env", nil, "environment for this turn: NAME=VALUE (repeatable; implies queuing)")
 	flags.StringVar(&systemPrompt, "system-prompt", "", "replace the session's system prompt from this message on")
 	flags.StringArrayVar(&imageFlags, "image", nil, "image for this turn, by path (repeatable; implies queuing)")

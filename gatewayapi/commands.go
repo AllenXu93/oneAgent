@@ -18,6 +18,7 @@ type RunRequest struct {
 	Prompt          string   `json:"prompt"`
 	Model           string   `json:"model"`
 	Effort          string   `json:"effort"`
+	ServiceTier     string   `json:"service_tier,omitempty"`
 	Images          []string `json:"images"`
 	AttachmentIDs   []string `json:"attachment_ids"`
 	RequestID       string   `json:"request_id"`
@@ -28,6 +29,7 @@ type SendRequest struct {
 	Images        []string `json:"images"`
 	Model         string   `json:"model"`
 	Effort        string   `json:"effort"`
+	ServiceTier   string   `json:"service_tier,omitempty"`
 	Queue         bool     `json:"queue"`
 	TurnID        string   `json:"turn_id"`
 	ManagedID     string   `json:"managed_id"`

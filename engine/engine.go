@@ -193,12 +193,14 @@ type TokenUsage struct {
 
 // Request describes one turn. Resume is the CLI's native session ID.
 type Request struct {
-	Bin    string
-	CWD    string
-	Model  string
-	Effort string
-	Resume string
-	Prompt string
+	// ServiceTier overrides Codex's configured speed for this turn.
+	ServiceTier string
+	Bin         string
+	CWD         string
+	Model       string
+	Effort      string
+	Resume      string
+	Prompt      string
 	// CompactPrompt is the instruction a compaction runs with, where the CLI
 	// accepts one (see Capabilities.CompactPrompt). It is ignored otherwise.
 	CompactPrompt string
@@ -532,6 +534,7 @@ type Model struct {
 	// empty string is the honest unknown of a writer that does not know the field.
 	Efforts   []string `json:"efforts,omitempty"`
 	Reasoning string   `json:"reasoning"`
+	Fast      bool     `json:"fast,omitempty"`
 	Images    bool     `json:"images,omitempty"`
 }
 
@@ -554,7 +557,7 @@ func checkCompact(d Driver, req Request) (Request, error) {
 	if req.Resume == "" {
 		return req, fmt.Errorf("%w: compaction needs Resume", ErrUnsupported)
 	}
-	req.NoTools, req.Fork, req.ForkAt, req.SystemPrompt, req.Images, req.Hold = false, false, "", "", nil, false
+	req.NoTools, req.Fork, req.ForkAt, req.SystemPrompt, req.Images, req.Hold, req.ServiceTier = false, false, "", "", nil, false, ""
 	// A compaction's incremental text is of no use to a host, and it has no message
 	// a host would replace with a complete event.
 	req.Deltas = false
@@ -648,6 +651,10 @@ func checkRequest(d Driver, caps Capabilities, req Request) (Request, error) {
 	refuse := func(what string) error { return fmt.Errorf("%w: %s does not support %s", ErrUnsupported, id, what) }
 	var err error
 	switch {
+	case req.ServiceTier != "" && id != "codex":
+		err = refuse("service tier overrides")
+	case req.ServiceTier != "" && req.ServiceTier != CodexStandard && req.ServiceTier != CodexFast:
+		err = fmt.Errorf("%w: invalid Codex service tier %q", ErrUnsupported, req.ServiceTier)
 	case req.NoTools && !caps.NoTools:
 		err = refuse("tools-off mode")
 	case req.Fork && !caps.Fork:

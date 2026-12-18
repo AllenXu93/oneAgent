@@ -124,7 +124,10 @@ func (w *worker) input(req message) reply {
 		if job == nil {
 			return reply{Error: "this message is no longer queued"}
 		}
-		if !job.steerable() {
+		if !job.steerable(s.Active) {
+			if s.Active != nil && job.ServiceTier != s.Active.serviceTier() {
+				return reply{Error: codexSpeedSteerError}
+			}
 			return reply{Error: "this message needs a turn of its own"}
 		}
 		req.Kind, req.TurnSpec = job.Kind, job.TurnSpec
@@ -145,7 +148,7 @@ func (w *worker) input(req message) reply {
 		w.mu.Unlock()
 		return reply{Retry: true}
 	}
-	turn, activeID := w.active, w.activeID
+	turn, activeID, activeTier := w.active, w.activeID, w.activeTier
 	w.mu.Unlock()
 	logged := false
 	// A steered message joins the process already running, so anything that belongs to
@@ -153,7 +156,7 @@ func (w *worker) input(req message) reply {
 	// A message cannot join the turn it already is: that is a steer of a queued
 	// message that has since started, and joining it would run the prompt twice.
 	if turn != nil && turn.Steer != nil && !req.Queue && req.Kind != JobCompact &&
-		req.TurnSpec.Steerable() && turnID != activeID {
+		!req.SeparateTurn && req.TurnSpec.steerableWith(activeTier) && turnID != activeID {
 		// Record it first, or the CLI's answer can land in the transcript before it.
 		w.event(engine.Event{Type: engine.TypeUser, Text: req.Prompt})
 		logged = true

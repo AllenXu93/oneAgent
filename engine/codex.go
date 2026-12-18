@@ -30,6 +30,12 @@ const (
 
 func init() { Register(codexDriver{}) }
 
+const (
+	CodexStandard        = "default"
+	CodexFast            = "priority"
+	codexTurnTierVersion = "0.151.0"
+)
+
 // codex app-server is the only Codex CLI transport with same-turn input (turn/steer).
 // One process lives for one turn; the thread ID carries the conversation between
 // turns. Adapted from Senate daemon/engine/codex_appserver.go.
@@ -74,12 +80,17 @@ func (codexDriver) Models(ctx context.Context, bin string, env []string) Catalog
 			Levels     []struct {
 				Effort string `json:"effort"`
 			} `json:"supported_reasoning_levels"`
-			Modalities []string `json:"input_modalities"`
+			Modalities   []string `json:"input_modalities"`
+			ServiceTiers []struct {
+				ID string `json:"id"`
+			} `json:"service_tiers"`
+			AdditionalSpeedTiers []string `json:"additional_speed_tiers"`
 		} `json:"models"`
 	}
 	if json.Unmarshal(data, &list) != nil {
 		return unavailable
 	}
+	supportsTurnTier := versionAtLeast(cliVersion(bin, env), codexTurnTierVersion)
 	catalog := Catalog{Source: "cli"}
 	for _, m := range list.Models {
 		if m.Slug == "" || m.Visibility == "hide" {
@@ -93,12 +104,41 @@ func (codexDriver) Models(ctx context.Context, bin string, env []string) Catalog
 		if len(levels) > 0 {
 			reasoning = ReasoningSupported
 		}
-		catalog.Models = append(catalog.Models, Model{ID: m.Slug, Name: m.Name, Efforts: onScale(levels), Reasoning: reasoning, Images: slices.Contains(m.Modalities, "image")})
+		fast := slices.Contains(m.AdditionalSpeedTiers, "fast")
+		for _, tier := range m.ServiceTiers {
+			fast = fast || tier.ID == CodexFast
+		}
+		catalog.Models = append(catalog.Models, Model{
+			ID: m.Slug, Name: m.Name, Efforts: onScale(levels), Reasoning: reasoning,
+			Images: slices.Contains(m.Modalities, "image"), Fast: supportsTurnTier && fast,
+		})
 	}
 	if len(catalog.Models) == 0 {
 		return unavailable
 	}
+	if slices.ContainsFunc(catalog.Models, func(model Model) bool { return model.Fast }) {
+		catalog.Default = probeCodexDefaultModel(ctx, bin, env)
+	}
 	return catalog
+}
+
+func probeCodexDefaultModel(ctx context.Context, bin string, env []string) string {
+	ctx, cancel := context.WithTimeout(ctx, versionWait)
+	defer cancel()
+	rpc, err := startRPC(ctx, "codex app-server", jsonRPC, Request{Bin: bin, Env: env}, Sink{}.withDefaults(),
+		[]string{"app-server", "--listen", "stdio://"}, rpcHandlers{
+			notify:  func(string, json.RawMessage, json.RawMessage) {},
+			request: func(string) {},
+		})
+	if err != nil {
+		return ""
+	}
+	defer closeHeld(rpc.stdin, rpc.proc)()
+	if err := initializeCodex(ctx, rpc, false); err != nil {
+		return ""
+	}
+	model, _ := codexDefaultModel(ctx, rpc)
+	return model
 }
 
 func (codexDriver) Sessions() SessionFiles { return codexSessions{} }
@@ -449,6 +489,9 @@ func (d codexDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, 
 	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
+	if req.ServiceTier != "" && !versionAtLeast(cliVersion(req.Bin, req.Env), codexTurnTierVersion) {
+		return nil, fmt.Errorf("%w: choosing a speed for one turn requires Codex CLI %s or later", ErrUnsupported, codexTurnTierVersion)
+	}
 	if req.Fork {
 		if req.ForkAt != "" {
 			if _, ok := ParseCodexForkPoint(req.ForkAt); !ok {
@@ -768,6 +811,9 @@ func (t *codexTurn) begin(ctx context.Context, rpc *rpcConn, req Request, noTool
 		turnParams["effort"] = req.Effort
 	} else if req.NoTools {
 		turnParams["effort"] = "low" // a tool-less turn is a short judgment
+	}
+	if req.ServiceTier != "" {
+		turnParams["serviceTierForTurn"] = req.ServiceTier
 	}
 	if err := rpc.call(ctx, "turn/start", turnParams, &started); err != nil {
 		return fmt.Errorf("codex app-server turn/start: %w", err)

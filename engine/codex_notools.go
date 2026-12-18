@@ -115,35 +115,44 @@ func prepareCodexNoTools(ctx context.Context, req Request, verify bool) (*codexN
 	return &codexNoTools{args: args, models: models, cleanup: cleanup}, nil
 }
 
+// codexDefaultModel asks the app-server to resolve the active configuration.
+func codexDefaultModel(ctx context.Context, rpc *rpcConn) (string, error) {
+	var configured struct {
+		Config struct {
+			Model string `json:"model"`
+		} `json:"config"`
+	}
+	if err := rpc.call(ctx, "config/read", map[string]any{}, &configured); err != nil {
+		return "", fmt.Errorf("%w: cannot determine codex's default model: %v", ErrUnsupported, err)
+	}
+	if configured.Config.Model != "" {
+		return configured.Config.Model, nil
+	}
+	var listed struct {
+		Data []struct {
+			ID        string `json:"id"`
+			IsDefault bool   `json:"isDefault"`
+		} `json:"data"`
+	}
+	if err := rpc.call(ctx, "model/list", map[string]any{}, &listed); err != nil {
+		return "", fmt.Errorf("%w: cannot determine codex's default model: %v", ErrUnsupported, err)
+	}
+	for _, entry := range listed.Data {
+		if entry.IsDefault {
+			return entry.ID, nil
+		}
+	}
+	return "", nil
+}
+
 // codexNoToolsModel settles the model up front: one missing from the stripped catalog
 // would run with its default tools.
 func codexNoToolsModel(ctx context.Context, rpc *rpcConn, model string, allowed map[string]bool) (string, error) {
 	if model == "" {
-		var configured struct {
-			Config struct {
-				Model string `json:"model"`
-			} `json:"config"`
-		}
-		if err := rpc.call(ctx, "config/read", map[string]any{}, &configured); err != nil {
-			return "", fmt.Errorf("%w: cannot determine codex's default model: %v", ErrUnsupported, err)
-		}
-		model = configured.Config.Model
-	}
-	if model == "" {
-		var listed struct {
-			Data []struct {
-				ID        string `json:"id"`
-				IsDefault bool   `json:"isDefault"`
-			} `json:"data"`
-		}
-		if err := rpc.call(ctx, "model/list", map[string]any{}, &listed); err != nil {
-			return "", fmt.Errorf("%w: cannot determine codex's default model: %v", ErrUnsupported, err)
-		}
-		for _, entry := range listed.Data {
-			if entry.IsDefault {
-				model = entry.ID
-				break
-			}
+		var err error
+		model, err = codexDefaultModel(ctx, rpc)
+		if err != nil {
+			return "", err
 		}
 	}
 	if !allowed[model] {

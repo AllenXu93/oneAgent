@@ -9,8 +9,8 @@ import (
 func TestAgentDefaultsPersistAndNormalizeLocalMachine(t *testing.T) {
 	db := testState(t)
 	s := &Sessions{state: db, cfg: config.Config{Machine: "mac"}}
-	local := AgentDefaults{Model: "m1", Effort: "high"}
-	remote := AgentDefaults{Model: "m2", Effort: "low"}
+	local := AgentDefaults{Model: "m1", Effort: "high", ServiceTier: "priority"}
+	remote := AgentDefaults{Model: "m2", Effort: "low", ServiceTier: "default"}
 	if err := s.SetAgentDefaults("mac", "codex", local); err != nil {
 		t.Fatal(err)
 	}
@@ -33,5 +33,31 @@ func TestAgentDefaultsPersistAndNormalizeLocalMachine(t *testing.T) {
 	}
 	if restored.AgentDefaults("cloud", "codex") != remote {
 		t.Fatal("failed save changed live preferences")
+	}
+}
+
+func TestSessionSpeedPersistsAndMigrates(t *testing.T) {
+	db := testState(t)
+	s := &Sessions{state: db, cfg: config.Config{Machine: "mac"}}
+	if err := s.SetSessionSpeed("c:codex:thr-1", "priority"); err != nil {
+		t.Fatal(err)
+	}
+	restored := &Sessions{state: db, cfg: s.cfg, prefs: savedPrefs(t, db)}
+	if got := restored.SessionSpeed("c:codex:thr-1"); got != "priority" {
+		t.Fatalf("restored speed = %q, want priority", got)
+	}
+	restored.migratePrefs("m-1", "c:codex:thr-1")
+	again := &Sessions{state: db, cfg: s.cfg, prefs: savedPrefs(t, db)}
+	if got := again.SessionSpeed("m-1"); got != "priority" {
+		t.Fatalf("migrated speed = %q, want priority", got)
+	}
+	if got := again.SessionSpeed("c:codex:thr-1"); got != "" {
+		t.Fatalf("old alias still kept speed = %q", got)
+	}
+	if err := again.SetSessionSpeed("m-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if cleared := (&Sessions{state: db, cfg: s.cfg, prefs: savedPrefs(t, db)}).SessionSpeed("m-1"); cleared != "" {
+		t.Fatalf("cleared speed = %q", cleared)
 	}
 }

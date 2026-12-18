@@ -63,6 +63,7 @@ type newChatState struct {
 	Worktree    string
 	Model       string
 	Effort      string
+	ServiceTier string
 	Draft       string
 	Attachments []string
 	imageSendID imageSendIdentity
@@ -344,7 +345,7 @@ func (a *App) syncNewChat(nc *newChatState) {
 	if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
 		if !nc.preserveSettings && nc.forkFrom == "" && nc.defaultsEngine != info.ID {
 			defaults := a.src.AgentDefaults(nc.Machine, info.ID)
-			nc.Model, nc.Effort = defaults.Model, defaults.Effort
+			nc.Model, nc.Effort, nc.ServiceTier = defaults.Model, defaults.Effort, defaults.ServiceTier
 			nc.defaultsEngine = info.ID
 		}
 		if nc.Model != "" && !contains(info.Models, nc.Model) {
@@ -523,6 +524,9 @@ func (a *App) newChatView(c *ui.Context) {
 								a.newChatEngineChip(c, nc)
 								a.newChatModelChip(c, nc)
 								a.newChatEffortChip(c, nc)
+								if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
+									a.fastToggleButton(c, "new-speed", info, nc.Model, nc.ServiceTier, func(v string) { nc.ServiceTier = v })
+								}
 							}, func() { a.newChatSendButton(c, nc) })
 						}
 					})
@@ -677,7 +681,13 @@ func (a *App) newChatEngineChip(c *ui.Context, nc *newChatState) {
 		label = "CLI · " + engineLabel(nc.Engine)
 	}
 	spec := composerCLISpec(a.newChatEngines(nc), a.newChatCatalogReady(nc), nc.Engine)
-	a.pickChip(c, "new-engine", label, "选择 CLI", spec, func(v string) { nc.Engine = v; a.syncNewChat(nc) })
+	a.pickChip(c, "new-engine", label, "选择 CLI", spec, func(v string) {
+		if nc.Engine != v {
+			nc.ServiceTier = ""
+		}
+		nc.Engine = v
+		a.syncNewChat(nc)
+	})
 }
 
 // newChatModelChip shows the model the first turn asks for. An empty choice is
@@ -1139,6 +1149,7 @@ func (a *App) createSession() bool {
 		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws,
 		CreateWorkspace: create, Worktree: worktree, Text: prompt,
 		Images: images, Model: nc.Model, Effort: nc.Effort,
+		ServiceTier: codexSpeed(info, nc.Model, nc.ServiceTier),
 	}
 	req.RequestID = nc.imageSendID.request(req, images)
 	nc.Err = ""

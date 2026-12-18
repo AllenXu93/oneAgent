@@ -379,6 +379,15 @@ var moonMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" v
 <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M20.5 14.3A8.7 8.7 0 0 1 9.7 3.5a8.8 8.8 0 1 0 10.8 10.8Z"/>
 </svg>`))
 
+// boltOutlineMark and boltSolidMark show Codex Fast mode off and on.
+var boltOutlineMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" d="M13.6 2.5L4.8 13.6h6.1l-.9 7.9 8.8-11.1h-6.1l.9-7.9Z"/>
+</svg>`))
+
+var boltSolidMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path fill="currentColor" d="M13.6 2.5L4.8 13.6h6.1l-.9 7.9 8.8-11.1h-6.1l.9-7.9Z"/>
+</svg>`))
+
 // refreshMark rereads the session stores.
 var refreshMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M20 12a8 8 0 1 1-2.6-5.9"/>

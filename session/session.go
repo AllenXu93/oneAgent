@@ -61,8 +61,8 @@ type Job struct {
 	TurnSpec
 }
 
-func (j Job) steerable() bool {
-	return j.TurnID != "" && j.Kind != JobCompact && !j.SeparateTurn && j.TurnSpec.Steerable()
+func (j Job) steerable(active *ActiveTurn) bool {
+	return j.TurnID != "" && j.Kind != JobCompact && !j.SeparateTurn && j.TurnSpec.steerableWith(active.serviceTier())
 }
 
 // UnmarshalJSON also accepts the older form of a queue entry, a bare prompt string.
@@ -130,6 +130,13 @@ type ActiveTurn struct {
 	WaitingForWriter bool `json:"waiting_for_writer,omitempty"`
 	// CodexQueue records a native submission attempt that must only be read back.
 	CodexQueue *engine.CodexQueueAttempt `json:"codex_queue,omitempty"`
+}
+
+func (a *ActiveTurn) serviceTier() string {
+	if a == nil || a.WaitingForWriter || a.CodexQueue != nil {
+		return ""
+	}
+	return a.ServiceTier
 }
 
 // Session is one conversation. The worker process exists only while turns run, so

@@ -130,6 +130,8 @@ func (p *uiPrefs) decode(e store.DesktopEntry) error {
 		return decodeMap(&p.ReadAt, e)
 	case "agent_defaults":
 		return decodeMap(&p.AgentDefaults, e)
+	case "session_speed":
+		return decodeMap(&p.SessionSpeed, e)
 	case "usage_aliases":
 		return decodeMap(&p.UsageAliases, e)
 	case "place":
@@ -215,6 +217,7 @@ func importPrefs(ctx context.Context, db desktopStore) error {
 	diffMap(&c, "archived", nil, p.Archived)
 	diffMap(&c, "read_at", nil, p.ReadAt)
 	diffMap(&c, "agent_defaults", nil, p.AgentDefaults)
+	diffMap(&c, "session_speed", nil, p.SessionSpeed)
 	diffMap(&c, "usage_aliases", nil, p.UsageAliases)
 	c.paper(PaperMarks{}, p.Paper)
 	c.unread(nil, p.UnreadCompletions)

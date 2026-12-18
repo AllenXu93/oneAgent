@@ -85,6 +85,11 @@ func (a *App) applyQueued(key string, items []store.QueuedMessage) {
 		if !ok || item.TurnID == "" {
 			message = pendingSend{Key: key, TurnID: item.TurnID, Text: item.Text, Uneditable: item.SeparateTurn}
 		}
+		if !item.Steerable && message.SteerReason == "" && message.ServiceTier != "" {
+			message.SteerReason = speedSteerReason
+		} else if item.Steerable && message.SteerReason == speedSteerReason {
+			message.SteerReason = ""
+		}
 		message.Steerable = item.Steerable && message.SteerReason == ""
 		kept = append(kept, message)
 	}

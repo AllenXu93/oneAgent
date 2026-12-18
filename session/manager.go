@@ -171,6 +171,9 @@ type TurnSpec struct {
 	// WorkspaceRules overrides the session's cached workspace rules for this turn
 	// when refreshed from the gateway or local cache.
 	WorkspaceRules *string `json:"workspace_rules,omitempty"`
+	// ServiceTier overrides Codex's configured speed for this turn.
+	// Empty inherits the CLI's own configuration.
+	ServiceTier string `json:"service_tier,omitempty"`
 }
 
 // SettingsChange is what a message changes about its session from its turn on. A nil

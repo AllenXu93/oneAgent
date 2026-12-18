@@ -342,6 +342,7 @@ func (a *App) composer(c *ui.Context) {
 				} else {
 					a.modelChip(c)
 					a.effortChip(c)
+					a.sessionSpeedChip(c, s)
 				}
 			}
 			// The send action stays pinned at the right; the pickers shrink
@@ -450,6 +451,13 @@ func composerSend(c *ui.Context, label string, canSend bool, send func()) {
 	if canSend && btn.Clicked() {
 		send()
 	}
+}
+
+func (a *App) composerModel() string {
+	if a.modelChoice != "" && a.modelChoice != "默认" {
+		return a.modelChoice
+	}
+	return a.sessionModel
 }
 
 // Existing conversations keep their selected model even if the latest

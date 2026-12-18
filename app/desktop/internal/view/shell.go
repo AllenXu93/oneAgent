@@ -157,6 +157,13 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 			a.onMain(func() { a.failShell(sh, failure+err.Error()) })
 			return
 		}
+		var speedErr error
+		prefs, hasSpeedPrefs := a.src.(sessionSpeedPrefs)
+		speedPending := hasSpeedPrefs && req.ServiceTier != "" && result.Key == "" && req.Machine != "" && result.ManagedID != ""
+		if speedPending {
+			// The inventory migrates this preference when the native row appears.
+			speedErr = prefs.SetSessionSpeed(source.PendingRemoteSpeedKey(req.Machine, result.ManagedID), req.ServiceTier)
+		}
 		sessions, listErr := a.src.List(context.Background())
 		key := result.Key
 		if key == "" || !containsSession(sessions, key) {
@@ -178,7 +185,14 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 			events, evErr = a.src.Events(ctx, key)
 		}
 		a.onMain(func() {
+			if hasSpeedPrefs && req.ServiceTier != "" && key != "" && (!speedPending || speedErr != nil) {
+				speedErr = prefs.SetSessionSpeed(key, req.ServiceTier)
+			}
+			selected := a.selected == sh.Key
 			a.finishShell(sh, result, key, sessions, listErr, events, evErr)
+			if speedErr != nil && selected {
+				a.sendErr = "保存会话速度失败：" + speedErr.Error()
+			}
 		})
 		if key != "" {
 			a.watch(key)

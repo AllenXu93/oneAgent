@@ -19,6 +19,7 @@ type contextGroup struct {
 	contextPart
 	parts []contextPart
 	names []string
+	count int
 }
 
 func (g *contextGroup) add(name string, text string) {
@@ -42,8 +43,53 @@ func (g *contextGroup) addTokens(name string, n int64) {
 	g.parts = append(g.parts, contextPart{name, n})
 }
 
+func (g *contextGroup) replaceMeasuredPart(label string, parts []engine.ContextPart) {
+	if len(parts) == 0 {
+		return
+	}
+	idx := slices.IndexFunc(g.parts, func(part contextPart) bool { return part.name == label })
+	if idx < 0 {
+		return
+	}
+	target := g.parts[idx].tokens
+	if target <= 0 {
+		return
+	}
+	var named contextGroup
+	for _, part := range parts {
+		named.addTokens(part.Name, part.Tokens)
+	}
+	if named.tokens <= 0 {
+		return
+	}
+	if named.tokens > target {
+		budget, weight := target, named.tokens
+		named.tokens = 0
+		for i, part := range named.parts {
+			n := budget * part.tokens / weight
+			weight -= part.tokens
+			budget -= n
+			named.parts[i].tokens = n
+			named.tokens += n
+		}
+	} else if named.tokens < target {
+		named.addTokens("其他", target-named.tokens)
+	}
+	g.parts = slices.Replace(g.parts, idx, idx+1, named.parts...)
+	if len(g.names) > g.count {
+		g.count = len(g.names)
+	}
+	g.names = slices.DeleteFunc(slices.Clone(g.names), func(name string) bool {
+		return slices.ContainsFunc(parts, func(part engine.ContextPart) bool { return part.Name == name })
+	})
+}
+
 // Join visible history since compaction with the native prompt inventory.
 func estimateInventory(d *model.Detail, inv engine.ContextInventory, used int64, at time.Time) ([]contextGroup, []string) {
+	// Agy's tool and instruction counts also belong to the measured call.
+	if d.Session.Engine == "agy" && (!inv.At.Equal(at) || inv.Sample.Tokens != used) {
+		inv = engine.ContextInventory{}
+	}
 	var groups [9]contextGroup
 	var tools []string
 	names := []string{"对话消息", "工具调用", "技能", "MCP 工具", "推理摘要", "系统提示", "系统工具", "指令文件", "子代理"}
@@ -139,6 +185,15 @@ func estimateInventory(d *model.Detail, inv engine.ContextInventory, used int64,
 				g.tokens += g.parts[j].tokens
 			}
 		}
+	}
+	if d.Session.Engine == "agy" && inv.At.Equal(at) && inv.Sample.Tokens == used {
+		parts := inv.AgyParts
+		groups[2].replaceMeasuredPart(skillLabel, parts.Skills)
+		groups[3].replaceMeasuredPart("工具与服务说明", parts.MCP)
+		groups[5].replaceMeasuredPart("系统提示文本", parts.SystemPrompt)
+		groups[6].replaceMeasuredPart("工具定义", parts.Tools)
+		groups[7].replaceMeasuredPart("加载的指令", parts.Rules)
+		groups[8].replaceMeasuredPart("代理清单", parts.Agents)
 	}
 	var out []contextGroup
 	for i, g := range groups {
@@ -287,8 +342,8 @@ func (a *App) toolboxContext(c *ui.Context) {
 			row.Children(func() {
 				ui.Box(c).Size(9, 9).Radius(3).Background(contextColor(g.name))
 				ui.Text(c, g.name).FontSize(12)
-				if len(g.names) > 0 {
-					ui.Text(c, fmt.Sprintf("%d", len(g.names))).FontSize(10.5).TextColor(t.TextMuted).Padding(1, 4).Radius(4).Background(tint(t.TextMuted, .09))
+				if badgeCount := max(g.count, len(g.names)); badgeCount > 0 {
+					ui.Text(c, fmt.Sprintf("%d", badgeCount)).FontSize(10.5).TextColor(t.TextMuted).Padding(1, 4).Radius(4).Background(tint(t.TextMuted, .09))
 				}
 				ui.Spacer(c)
 				contextAmount(c, g.tokens, limit)
@@ -334,7 +389,8 @@ func (a *App) toolboxContext(c *ui.Context) {
 		}
 	}
 	driver, err := engine.Lookup(d.Session.Engine)
-	if err == nil && driver.Capabilities().Compact && !completionOnly(d.Session) {
+	canCompact := err == nil && driver.Capabilities().Compact && !completionOnly(d.Session)
+	if canCompact || (used > 0 && limit > 0) {
 		ui.Divider(c)
 		ui.Row(c).FillWidth().Padding(4, 7).AlignItems(ui.Center).Children(func() {
 			caption := engineLabel(d.Session.Engine)
@@ -342,13 +398,18 @@ func (a *App) toolboxContext(c *ui.Context) {
 				caption += " · " + name
 			}
 			ui.Text(c, caption).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine()
-			if fileButton(c, "压缩上下文", "填入 /compact，发送后执行").Clicked() {
-				if a.draft != "" || len(a.attachments) > 0 || len(a.quotes) > 0 {
-					c.Toast("请先处理当前草稿")
-					return
+			if canCompact {
+				if fileButton(c, "压缩上下文", "填入 /compact，发送后执行").Clicked() {
+					if a.draft != "" || len(a.attachments) > 0 || len(a.quotes) > 0 {
+						c.Toast("请先处理当前草稿")
+						return
+					}
+					a.draft = "/compact "
+					b.focusDraft, b.open = true, false
 				}
-				a.draft = "/compact "
-				b.focusDraft, b.open = true, false
+			} else if !hint {
+				ui.Text(c, "实测窗口").FontSize(10).FontWeight(500).TextColor(ui.Hex("#2F80ED")).
+					Padding(2, 6).Radius(4).Background(tint(ui.Hex("#2F80ED"), .09))
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 type uiPrefs struct {
 	Paper         PaperMarks                   `json:"paper_marks,omitzero"`
 	AgentDefaults map[string]AgentDefaults     `json:"agent_defaults,omitempty"`
+	SessionSpeed  map[string]string            `json:"session_speed,omitempty"`
 	Pinned        map[string]store.SessionFlag `json:"-"`
 	Followed      map[string]store.SessionFlag `json:"-"`
 	Titles        map[string]string            `json:"titles,omitempty"`
@@ -74,7 +75,7 @@ func (s *Sessions) migratePrefs(key string, aliases ...string) {
 	var c changes
 	p := &s.prefs
 	pin, follow := p.Pinned[key], p.Followed[key]
-	title, read, archived := p.Titles[key], p.ReadAt[key], p.Archived[key]
+	title, read, archived, speed := p.Titles[key], p.ReadAt[key], p.Archived[key], p.SessionSpeed[key]
 	for _, alias := range aliases {
 		if alias == key || alias == "m:" {
 			continue
@@ -107,6 +108,12 @@ func (s *Sessions) migratePrefs(key string, aliases ...string) {
 			}
 			c.set("read_at", alias, nil)
 		}
+		if v, ok := p.SessionSpeed[alias]; ok {
+			if speed == "" {
+				speed = v
+			}
+			c.set("session_speed", alias, nil)
+		}
 	}
 	if pin != p.Pinned[key] {
 		c.set("pinned", key, pin)
@@ -123,6 +130,9 @@ func (s *Sessions) migratePrefs(key string, aliases ...string) {
 	if archived != p.Archived[key] {
 		c.set("archived", key, archived)
 	}
+	if speed != p.SessionSpeed[key] {
+		c.set("session_speed", key, speed)
+	}
 	if len(c.entries) == 0 || s.save(c) != nil {
 		return
 	}
@@ -135,6 +145,7 @@ func (s *Sessions) migratePrefs(key string, aliases ...string) {
 		delete(p.ReadAt, alias)
 		delete(p.Titles, alias)
 		delete(p.Archived, alias)
+		delete(p.SessionSpeed, alias)
 	}
 	if pin.At > 0 {
 		p.Pinned[key] = pin
@@ -150,6 +161,9 @@ func (s *Sessions) migratePrefs(key string, aliases ...string) {
 	}
 	if archived {
 		p.Archived[key] = true
+	}
+	if speed != "" {
+		setAlias(&p.SessionSpeed, key, speed)
 	}
 }
 
@@ -185,6 +199,37 @@ func (s *Sessions) SetAgentDefaults(machine, agent string, defaults AgentDefault
 		}
 		s.prefs.AgentDefaults[key] = defaults
 	}
+	return nil
+}
+
+func PendingRemoteSpeedKey(machine, managedID string) string {
+	return "remote-speed:" + machine + ":" + managedID
+}
+
+func (s *Sessions) SessionSpeed(key string) string {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return s.prefs.SessionSpeed[key]
+}
+
+func (s *Sessions) SetSessionSpeed(key, speed string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil
+	}
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	if s.prefs.SessionSpeed[key] == speed {
+		return nil
+	}
+	var value any
+	if speed != "" {
+		value = speed
+	}
+	if err := s.saveOne("session_speed", key, value); err != nil {
+		return err
+	}
+	setAlias(&s.prefs.SessionSpeed, key, speed)
 	return nil
 }
 

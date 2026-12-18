@@ -101,6 +101,7 @@ type worker struct {
 	// activeID names the running turn, and turnCancel ends it on request. turnDone
 	// closes once its result is saved, so a cancel can answer with it.
 	activeID   string
+	activeTier string
 	turnCancel context.CancelFunc
 	turnDone   chan struct{}
 	// cancelled is the turn a cancel asked to end; its result is reported as cancelled

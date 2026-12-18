@@ -214,6 +214,7 @@ func Codex() {
 			Params struct {
 				ThreadID     string `json:"threadId"`
 				Effort       string `json:"effort"`
+				ServiceTier  string `json:"serviceTierForTurn"`
 				ClientID     string `json:"clientUserMessageId"`
 				SubmissionID string `json:"queuedSubmissionId"`
 				Input        []struct {
@@ -228,7 +229,11 @@ func Codex() {
 		if len(req.Params.Input) > 0 {
 			text = req.Params.Input[0].Text
 		}
-		logCall(req.Method + " thread=" + req.Params.ThreadID + " effort=" + req.Params.Effort)
+		line := req.Method + " thread=" + req.Params.ThreadID + " effort=" + req.Params.Effort
+		if req.Params.ServiceTier != "" {
+			line += " tier=" + req.Params.ServiceTier
+		}
+		logCall(line)
 		switch req.Method {
 		case "initialize":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"userAgent": "fake"}})

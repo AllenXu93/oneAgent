@@ -71,6 +71,15 @@ func (t *ContextText) add(item codexContextItem) {
 	}
 }
 
+type ContextPart struct {
+	Name   string
+	Tokens int64
+}
+
+type AgyContextParts struct {
+	SystemPrompt, Tools, Rules, MCP, Skills, Agents []ContextPart
+}
+
 // ContextInventory contains only names and counters. Prompt text, full file
 // paths, server configuration and tool schemas never leave the reader.
 type ContextInventory struct {
@@ -83,6 +92,7 @@ type ContextInventory struct {
 	Skills, MCP, SystemTools, Agents                                             []string
 	SkillTokens, MCPText, SystemPrompt, Instructions, ToolDefinitions, AgentText int64
 	SkillMeasured                                                                bool
+	AgyParts                                                                     AgyContextParts
 }
 
 // TranscriptContext follows one local native log independently of the billing
@@ -93,6 +103,7 @@ type TranscriptContext struct {
 	path               string
 	worktree           string
 	file               os.FileInfo
+	wal                os.FileInfo
 	pos                int64
 	data               ContextInventory
 	skills             map[string]map[string]string
@@ -103,12 +114,15 @@ type TranscriptContext struct {
 }
 
 func (r *TranscriptContext) Refresh(ctx context.Context, id, native string) ContextInventory {
-	if (id != "codex" && id != "claude") || native == "" || strings.ContainsAny(native, "/\\*?[]") {
+	if (id != "codex" && id != "claude" && id != "agy") || native == "" || strings.ContainsAny(native, "/\\*?[]") {
 		return ContextInventory{}
 	}
 	driver, err := Lookup(id)
 	if err != nil {
 		return ContextInventory{}
+	}
+	if id == "agy" {
+		return r.refreshAgy(ctx, driver.Sessions().DefaultRoot(), native)
 	}
 	root, err := os.OpenRoot(driver.Sessions().DefaultRoot())
 	if err != nil {

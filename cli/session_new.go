@@ -21,7 +21,8 @@ import (
 
 func newCommand(opts *options) *cobra.Command {
 	var params session.RunParams
-	var approval, promptFile, from, machine string
+	var approval, promptFile, from, machine, serviceTier string
+	var fast bool
 	var envFlags, imageFlags, labelFlags []string
 	cmd := &cobra.Command{
 		Use:   "new (TEXT | --prompt-file PATH)",
@@ -40,6 +41,11 @@ func newCommand(opts *options) *cobra.Command {
 				return err
 			}
 			params.Turn.Prompt = prompt
+			tier, err := resolveCodexServiceTier(serviceTier, fast)
+			if err != nil {
+				return err
+			}
+			params.Turn.ServiceTier = tier
 			env, err := parseEnv(envFlags)
 			if err != nil {
 				return err
@@ -78,7 +84,8 @@ func newCommand(opts *options) *cobra.Command {
 				}
 				command := store.Command{
 					Kind: "run", Engine: params.Engine, CWD: params.CWD, Model: params.Settings.Model, Effort: params.Settings.Effort,
-					Resume: params.Resume, Fork: params.Fork, ForkAt: params.ForkAt, Force: params.Force, Name: params.Name, Prompt: prompt,
+					ServiceTier: params.Turn.ServiceTier,
+					Resume:      params.Resume, Fork: params.Fork, ForkAt: params.ForkAt, Force: params.Force, Name: params.Name, Prompt: prompt,
 					Workspace: params.Workspace, CreateWorkspace: params.CreateWorkspace, Worktree: params.Worktree,
 				} // Kind is the cross-machine protocol and stays "run".
 				if opts.json {
@@ -134,6 +141,8 @@ func newCommand(opts *options) *cobra.Command {
 	flags.StringVar(&params.Worktree, "worktree", "", "create a git worktree of the workspace and start in it")
 	flags.StringVar(&params.Settings.Model, "model", "", "model for the first turn")
 	flags.StringVar(&params.Settings.Effort, "effort", "", "effort for the first turn: "+strings.Join(engine.Efforts, "|"))
+	flags.BoolVar(&fast, "fast", false, "use Codex Fast mode (priority service tier) for the first turn")
+	flags.StringVar(&serviceTier, "service-tier", "", "Codex speed tier for the first turn: default|priority (aliases: standard|fast)")
 	flags.StringVar(&params.Resume, "resume", "", "continue the CLI's own session by its native ID")
 	flags.BoolVar(&params.Fork, "fork", false, "branch the resumed session instead of continuing it")
 	flags.StringVar(&params.ForkAt, "fork-at", "", "branch at this point instead of the end: a native message ID, or a turn of the resumed session (claude; implies --fork)")

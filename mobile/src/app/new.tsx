@@ -13,7 +13,7 @@ import {
 } from 'react-native'
 import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ChevronLeft } from 'lucide-react-native'
+import { ChevronLeft, Zap } from 'lucide-react-native'
 
 import { AddImages, DraftImages } from '@/components/DraftImages'
 import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
@@ -23,6 +23,7 @@ import { useAuth } from '@/lib/auth'
 import { notificationScope } from '@/lib/completionDevice'
 import { effortLabel, shortPath } from '@/lib/format'
 import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
+import { saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
 import { radius, useTheme } from '@/lib/theme'
 
 export default function NewSessionScreen() {
@@ -40,6 +41,7 @@ export default function NewSessionScreen() {
   const [prompt, setPrompt] = useState('')
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
+  const [serviceTier, setServiceTier] = useState<SessionSpeed | ''>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [images, setImages] = useState<DraftImage[]>([])
@@ -104,6 +106,7 @@ export default function NewSessionScreen() {
   const selectedModel = models.find(item => item.id === (model || modelCatalog?.default))
   const cliEfforts = info?.clis?.find(cli => cli.cli === engine)?.capabilities?.efforts ?? []
   const efforts = selectedModel?.efforts?.length ? selectedModel.efforts : cliEfforts
+  const canFast = engine === 'codex' && supportsFast(modelCatalog, model)
 
   const dirs = useMemo(() => {
     const pool = sessions.filter(
@@ -135,6 +138,7 @@ export default function NewSessionScreen() {
     setEngine(value)
     setModel('')
     setEffort('')
+    setServiceTier('')
     setPicker(null)
   }
 
@@ -157,8 +161,13 @@ export default function NewSessionScreen() {
     setBusy(true)
     setError('')
     try {
-      const settings = { model: model.trim() || undefined, effort: effort.trim() || undefined }
-      const send = imageSend(attempt.current, [notificationScope(gateway, token), m, e, dir, text, settings], images)
+      const settings = {
+        model: model.trim() || undefined,
+        effort: effort.trim() || undefined,
+        ...(canFast && serviceTier ? { service_tier: serviceTier } : {}),
+      }
+      const scope = notificationScope(gateway, token)
+      const send = imageSend(attempt.current, [scope, m, e, dir, text, settings], images)
       attempt.current = send
       const ids = await uploadImages(gateway, token, m, images, send)
       const { result } = await api.create(gateway, token, {
@@ -171,6 +180,14 @@ export default function NewSessionScreen() {
         ...(ids.length ? { attachment_ids: ids } : {}),
       })
       attempt.current = null
+      if (settings.service_tier) {
+        const ref = { machine: m, engine: result.engine || e, native_id: result.native_id ?? '' }
+        try {
+          await saveSessionSpeed(scope, ref, settings.service_tier, result.id)
+        } catch {
+          Alert.alert('会话已启动', '无法保存续聊速度。')
+        }
+      }
       if (result.engine && result.native_id) {
         router.replace({
           pathname: '/session',
@@ -304,6 +321,42 @@ export default function NewSessionScreen() {
                 </Field>
               </View>
             </View>
+            {canFast ? (
+              <Field label="速度模式">
+                <Pressable
+                  onPress={() => setServiceTier(current => (current === 'priority' ? 'default' : 'priority'))}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: serviceTier === 'priority' }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    alignSelf: 'flex-start',
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    height: 36,
+                    borderRadius: radius,
+                    borderWidth: 1,
+                    borderColor: serviceTier === 'priority' ? c.warning : c.border,
+                    backgroundColor: serviceTier === 'priority' ? 'rgba(229,138,18,0.12)' : c.input,
+                  }}
+                >
+                  <Zap
+                    size={14}
+                    color={serviceTier === 'priority' ? c.warning : c.muted}
+                    fill={serviceTier === 'priority' ? c.warning : 'none'}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: serviceTier === 'priority' ? '600' : '500',
+                      color: serviceTier === 'priority' ? c.warning : c.text,
+                    }}
+                  >
+                    {serviceTier === 'priority' ? 'Fast 已开启' : serviceTier === 'default' ? '标准速度' : '跟随 CLI'}
+                  </Text>
+                </Pressable>
+              </Field>
+            ) : null}
           </Section>
 
           <Text style={[styles.hint, { color: c.muted }]}>
@@ -317,6 +370,7 @@ export default function NewSessionScreen() {
             const supported = next?.efforts?.length ? next.efforts : cliEfforts
             setModel(value)
             if (effort && !supported.includes(effort)) setEffort('')
+            if (next && !next.fast && serviceTier === 'priority') setServiceTier('')
             setPicker(null)
           }} />
 

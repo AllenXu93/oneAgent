@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,8 +19,8 @@ func (a *App) settingsAgentDefaults(c *ui.Context, machine string, e source.Engi
 			a.settings.defaultsErr = "保存默认配置失败: " + err.Error()
 		}
 	}
-	// Both defaults belong to the same call, so they share one line.
-	ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+	// Defaults belong to the same call, so they share a wrapping row.
+	ui.Row(c).Gap(16).Wrap().AlignItems(ui.Center).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "默认模型").FontSize(11)
 			label := d.Model
@@ -48,6 +49,20 @@ func (a *App) settingsAgentDefaults(c *ui.Context, machine string, e source.Engi
 				a.pickChip(c, "default-effort/"+machine+"/"+e.ID, label, "默认思考强度", pickSpec{
 					min: 100, max: 200, sections: []pickSection{{options: opts}},
 				}, func(v string) { next := a.src.AgentDefaults(machine, e.ID); next.Effort = v; save(next) })
+			})
+		}
+		if hasFastSpeed(e, d.Model) {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "默认速度").FontSize(11)
+				active := codexSpeed(e, d.Model, d.ServiceTier)
+				opts := []pickOption{
+					{label: "跟随 CLI", value: "", note: "使用本机配置", checked: active == ""},
+					{label: "标准", value: engine.CodexStandard, note: "default", checked: active == engine.CodexStandard},
+					{label: "Fast", value: engine.CodexFast, note: "priority", checked: active == engine.CodexFast},
+				}
+				a.pickChip(c, "default-speed/"+machine+"/"+e.ID, speedLabel(active), "Codex 默认速度", pickSpec{
+					min: 140, max: 220, sections: []pickSection{{options: opts}},
+				}, func(v string) { next := a.src.AgentDefaults(machine, e.ID); next.ServiceTier = v; save(next) })
 			})
 		}
 	})

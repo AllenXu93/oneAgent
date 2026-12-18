@@ -116,6 +116,15 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	if a.effortChoice != "" && a.effortChoice != "默认" && a.effortChoice != a.sessionEffort {
 		req.Effort = a.effortChoice
 	}
+	if prefs, ok := a.src.(sessionSpeedPrefs); ok && s.Engine == "codex" {
+		savedSpeed := prefs.SessionSpeed(key)
+		if info, found := a.engineInfo(s.Engine); found {
+			req.ServiceTier = codexSpeed(info, a.composerModel(), savedSpeed)
+		} else {
+			// A catalog failure does not change an explicit setting the user saved.
+			req.ServiceTier = savedSpeed
+		}
+	}
 	{
 		pending := a.imageSendIDs[key]
 		// Queue is chosen from live session state, so it can change while
@@ -134,7 +143,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	// join its turn; it waits for its own. The reason is kept with it so the
 	// queued row and the receipt can say why instead of only that it is.
 	reason := steerReason(len(images), req.Model != "", req.Effort != "")
-	steerable := reason == ""
+	steerable := reason == "" && req.ServiceTier == ""
 	if annotation != nil {
 		a.rememberPrompt(key, annotation.Comment)
 	} else {
@@ -167,7 +176,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		a.addPending(pendingSend{
 			Key: key, TurnID: localID, Text: text, Quotes: quotes,
 			Attachments: attachments, Steerable: steerable, SteerReason: reason,
-			sending: &optimistic,
+			ServiceTier: req.ServiceTier, sending: &optimistic,
 		})
 	} else {
 		// Show the message now. The transcript cannot confirm it until the
@@ -338,6 +347,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				Key: result.Key, TurnID: result.TurnID,
 				Text: text, Quotes: quotes, Attachments: attachments,
 				Steerable: steerable, SteerReason: reason,
+				ServiceTier: req.ServiceTier,
 			}
 			detail := a.details[result.Key]
 			if result.Mode == "queued" && result.TurnID != "" {
@@ -549,9 +559,12 @@ type pendingSend struct {
 	// so the row can explain itself.
 	Steerable   bool
 	SteerReason string
+	ServiceTier string
 	Uneditable  bool
 	sending     *echoMessage
 }
+
+const speedSteerReason = "切换 Fast / 标准速度的消息需要单独一轮"
 
 func (p pendingSend) awaitingReceipt() bool {
 	return strings.HasPrefix(p.TurnID, pendingLocalPrefix)
@@ -756,7 +769,20 @@ func (a *App) steerPending(p pendingSend) bool {
 			}
 			switch {
 			case err != nil:
-				a.sendErr = "转到当前 turn 失败: " + err.Error()
+				if strings.Contains(err.Error(), "switching Codex speed needs a turn of its own") ||
+					(p.ServiceTier != "" && strings.Contains(err.Error(), "needs a turn of its own")) {
+					a.sendErr = "消息已排队：" + speedSteerReason + "；本轮结束后自动运行"
+					for i := range a.pending {
+						if a.pending[i].TurnID == p.TurnID {
+							a.pending[i].Steerable = false
+							a.pending[i].SteerReason = speedSteerReason
+							a.pendingRevision++
+							break
+						}
+					}
+				} else {
+					a.sendErr = "转到当前 turn 失败: " + err.Error()
+				}
 			case result.Mode == "steered":
 				a.receipt = "已加入当前 turn"
 				a.removePending(p.TurnID)

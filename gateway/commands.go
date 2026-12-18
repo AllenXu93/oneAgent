@@ -43,7 +43,7 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 		Kind: "run", Engine: req.Engine, CWD: req.CWD, Workspace: req.Workspace,
 		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
 		Resume: req.Resume, Fork: req.Fork, ForkAt: req.ForkAt, Force: req.Force,
-		Name: req.Name, Prompt: req.Prompt, Model: req.Model, Effort: req.Effort,
+		Name: req.Name, Prompt: req.Prompt, Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier,
 		Images: req.Images,
 	}
 	if r.URL.Path == "/v1/sessions/fork" {
@@ -92,7 +92,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 	}
 	command := store.Command{
 		Kind: "send", Text: req.Text, Images: req.Images, Model: req.Model,
-		Effort: req.Effort, Queue: req.Queue, TurnID: req.TurnID,
+		Effort: req.Effort, ServiceTier: req.ServiceTier, Queue: req.Queue, TurnID: req.TurnID,
 	}
 	id := req.ManagedID
 	if req.RequestID != "" {
@@ -126,7 +126,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request) error {
 			}
 			command = store.Command{
 				Kind: "run", Engine: row.Engine, CWD: row.CWD, Resume: row.NativeID, Force: row.Engine == "codex",
-				Prompt: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort,
+				Prompt: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier,
 			}
 		}
 	}

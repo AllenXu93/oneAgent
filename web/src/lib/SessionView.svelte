@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { api, ApiError, errorMessage, refOf, type QueuedMessage, type Ref, type ReviewTask, type Session, type Transcript } from './api'
+  import { api, ApiError, errorMessage, refOf, reviews, type QueuedMessage, type Ref, type ReviewTask, type Session, type Transcript } from './api'
   import { shortPath, statusLabel, statusTone } from './format'
   import ReviewTasks from './ReviewTasks.svelte'
   import Composer from './Composer.svelte'
+  import { loadSessionSpeed, saveSessionSpeed, type SessionSpeed } from './session-speed'
   import AnnotationPanel from './AnnotationPanel.svelte'
   import { composeQuotedMessage, type DraftQuote } from './draft-quote'
   import { draftKey, type HandoffStatus, type HandoffView } from './composer-draft'
@@ -46,9 +47,28 @@
   let handoffTarget = $derived(handoffActive ? { machine: handoffMachine, engine: handoffEngine } : null)
   let draftScope = $derived(draftKey(targetKey, handoffTarget))
   let drafts = $state<Record<string, ComposerDraft>>({})
+  let speeds = $state<Record<string, SessionSpeed>>({})
+  let codexFastCatalog = $state<Record<string, { models: { id: string; fast?: boolean }[]; default?: string }>>({})
   let currentDraft = $derived(drafts[draftScope] ?? BLANK_DRAFT)
   let normalDraft = $derived(drafts[normalKey] ?? BLANK_DRAFT)
   let quotes = $derived(normalDraft.quotes)
+  let codexCanFast = $derived.by(() => {
+    if (!session || session.engine !== 'codex') return false
+    const cat = codexFastCatalog[session.machine]
+    if (!cat?.models?.length) return false
+    const activeModel = session.model || cat.default || ''
+    return !!activeModel && cat.models.some((model) => model.id === activeModel && model.fast === true)
+  })
+  let preferredSpeed = $derived(speeds[targetKey] ?? loadSessionSpeed(targetKey))
+  let serviceTier = $derived<SessionSpeed | ''>(
+    session?.engine === 'codex' && (codexCanFast || !codexFastCatalog[session.machine]) ? preferredSpeed : '',
+  )
+
+  function toggleFast(on: boolean) {
+    const speed = on ? 'priority' : 'default'
+    speeds = { ...speeds, [targetKey]: speed }
+    saveSessionSpeed(targetKey, speed)
+  }
   let handoffLabel = $derived(handoffActive && handoffMachine ? `${handoffEngine} · ${handoffMachine}` : '')
   let canCopyPlain = $derived(handoffActive && !currentDraft.text.trim() && !!normalDraft.text.trim())
   let view = $state<'chat' | 'tools'>('chat')
@@ -196,7 +216,7 @@
     try {
       if (isHandoff) return reviewPanel ? await reviewPanel.sendReview(text) : false
       if (!receiver) return false
-      const { result } = await api.send(token, receiver, text, queue)
+      const { result } = await api.send(token, receiver, text, queue, serviceTier ? { service_tier: serviceTier } : undefined)
       if (result?.mode === 'queued') {
         notice = '已排队'
       } else if (result?.mode === 'steered') {
@@ -351,6 +371,21 @@
   $effect(() => {
     if (session?.managed_id) untrack(() => void syncQueue())
   })
+
+  $effect(() => {
+    const machine = session?.engine === 'codex' ? session.machine : ''
+    if (!machine || codexFastCatalog[machine]) return
+    const controller = new AbortController()
+    void reviews.catalog(token, machine, controller.signal).then((info) => {
+      if (controller.signal.aborted) return
+      const codex = info?.models?.codex
+      codexFastCatalog = {
+        ...codexFastCatalog,
+        [machine]: { models: codex?.models ?? [], default: codex?.default },
+      }
+    }).catch(() => {})
+    return () => controller.abort()
+  })
 </script>
 
 {#snippet annotationPanel(spot: string)}
@@ -452,12 +487,15 @@
     disabled={handoffActive ? handoffStatus !== 'ready' : !session}
     error={sendError || queueError} {notice}
     canQueue={!!session?.managed_id && !handoffActive}
+    canFast={codexCanFast && !handoffActive}
+    fast={serviceTier === 'priority'} inheritsSpeed={serviceTier === ''}
     handoff={handoffActive} handoffStatus={handoffStatus} reviewTarget={handoffLabel}
     canCopyPlain={canCopyPlain}
     annotationOpen={annotation?.anchor === ''} {annotationPanel}
     onannotations={() => toggleAnnotations('')}
     ontext={(value) => editText(draftScope, value)}
     onqueue={(value) => writeDraft(normalKey, { queue: value })}
+    onfast={toggleFast}
     onsend={submitDraft}
     onexit={() => reviewPanel?.cancel()}
     oncopyplain={copyPlainToHandoff} />

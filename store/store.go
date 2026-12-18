@@ -645,7 +645,11 @@ const WorkspaceRulesKind = "workspace-rules"
 // file under a session's working directory for a remote preview. Version 12
 // adds remote workspace registration with optional directory creation.
 // Version 13 adds renaming a native session on its owning machine.
-const CommandVersion = 13
+// Version 14 adds per-turn Codex service tier overrides (Fast / Standard).
+const CommandVersion = CommandServiceTierVersion
+
+// CommandServiceTierVersion is the format that can carry a Codex service tier.
+const CommandServiceTierVersion = 14
 
 // CommandReadFileVersion is the format that can read a session file.
 const CommandReadFileVersion = 11
@@ -660,6 +664,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.ServiceTier != "" {
+		return CommandServiceTierVersion
+	}
 	if c.Kind == "rename" {
 		return 13
 	}
@@ -712,17 +719,18 @@ func (c Command) IsAgyCopy() bool {
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
-	ForkTarget *engine.ForkTarget `json:"fork_target,omitempty"`
-	Handoff    json.RawMessage    `json:"handoff,omitempty"`
-	Version    int                `json:"version,omitempty"`
-	Kind       string             `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
-	Engine     string             `json:"engine,omitempty"`
-	CWD        string             `json:"cwd,omitempty"`
-	Path       string             `json:"path,omitempty"`
-	Model      string             `json:"model,omitempty"`
-	Effort     string             `json:"effort,omitempty"`
-	Resume     string             `json:"resume,omitempty"`
-	Fork       bool               `json:"fork,omitempty"`
+	ForkTarget  *engine.ForkTarget `json:"fork_target,omitempty"`
+	Handoff     json.RawMessage    `json:"handoff,omitempty"`
+	Version     int                `json:"version,omitempty"`
+	Kind        string             `json:"kind"` // run, send, queue, steer, remove, cancel, compact, stop, archive, usage, workspace_dirs
+	Engine      string             `json:"engine,omitempty"`
+	CWD         string             `json:"cwd,omitempty"`
+	Path        string             `json:"path,omitempty"`
+	Model       string             `json:"model,omitempty"`
+	Effort      string             `json:"effort,omitempty"`
+	ServiceTier string             `json:"service_tier,omitempty"`
+	Resume      string             `json:"resume,omitempty"`
+	Fork        bool               `json:"fork,omitempty"`
 	// ForkAt is the native message the fork starts at, in the same forms as the CLI's
 	// --fork-at. The other machine resolves a turn from its own transcripts.
 	ForkAt string `json:"fork_at,omitempty"`

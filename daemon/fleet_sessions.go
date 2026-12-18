@@ -68,7 +68,7 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 			Model:  strings.TrimSpace(req.Model),
 			Effort: strings.TrimSpace(req.Effort),
 		},
-		Turn: session.TurnSpec{Prompt: text, Images: req.Images},
+		Turn: session.TurnSpec{Prompt: text, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 	})
 	if err != nil {
 		return FleetSendResult{}, err
@@ -88,6 +88,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
 		CreateWorkspace: strings.TrimSpace(req.CreateWorkspace), Worktree: strings.TrimSpace(req.Worktree),
 		Prompt: strings.TrimSpace(req.Text), Images: req.Images, Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
+		ServiceTier: strings.TrimSpace(req.ServiceTier),
 	}
 	if err := f.uploadDesktopImages(ctx, machine, &command, req.RequestID); err != nil {
 		return FleetSendResult{}, err
@@ -177,7 +178,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 	case fleetManaged:
 		sent, err := f.manager.Send(ctx, session.SendParams{
 			ID:        r.managed,
-			Turn:      session.TurnSpec{Prompt: prompt, Images: req.Images},
+			Turn:      session.TurnSpec{Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 			Change:    changeOf(req.Model, req.Effort),
 			QueueOnly: req.Queue || req.RequestID != "",
 		})
@@ -195,7 +196,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: true,
 			AcceptOnLaunch: req.RequestID != "",
 			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},
-			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images},
+			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 		})
 		if runErr != nil {
 			return FleetSendResult{}, runErr
@@ -214,7 +215,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: r.engine == "codex",
 			AcceptOnLaunch: req.RequestID != "",
 			Settings:       session.SessionSettings{Model: req.Model, Effort: req.Effort},
-			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images},
+			Turn:           session.TurnSpec{Prompt: prompt, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 		})
 		if err != nil {
 			return FleetSendResult{}, err
@@ -230,7 +231,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 		command := store.Command{
 			Kind: "send", ID: r.managed, Engine: r.engine, NativeID: r.native,
 			Text: prompt, Images: req.Images,
-			Model: req.Model, Effort: req.Effort, Queue: req.Queue,
+			Model: req.Model, Effort: req.Effort, ServiceTier: strings.TrimSpace(req.ServiceTier), Queue: req.Queue,
 		}
 		if r.managed == "" && len(req.Images) == 0 && req.RequestID == "" {
 			if r.cwd == "" {
@@ -238,7 +239,7 @@ func (f *Fleet) continueSend(ctx context.Context, req FleetSend, r fleetRoute, r
 			}
 			command = store.Command{
 				Kind: "run", Engine: r.engine, CWD: r.cwd, Resume: r.native, Force: r.engine == "codex",
-				Prompt: prompt, Images: req.Images, Model: req.Model, Effort: req.Effort,
+				Prompt: prompt, Images: req.Images, Model: req.Model, Effort: req.Effort, ServiceTier: strings.TrimSpace(req.ServiceTier),
 			}
 		}
 		if err := f.uploadDesktopImages(ctx, r.machine, &command, req.RequestID); err != nil {

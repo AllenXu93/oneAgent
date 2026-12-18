@@ -308,6 +308,9 @@ func (a *App) newConversation(args string, follow bool) {
 		return
 	}
 	nc.Engine, nc.Model, nc.Effort = s.Engine, model, effort
+	if prefs, ok := a.src.(sessionSpeedPrefs); ok && s.Engine == "codex" {
+		nc.ServiceTier = prefs.SessionSpeed(s.Key)
+	}
 	// The new conversation starts with the settings the current one uses. A
 	// remote catalog arrives after this window opens, and syncing it must not
 	// replace the copied model and effort with the agent's defaults.

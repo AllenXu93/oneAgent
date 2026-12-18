@@ -112,10 +112,11 @@ type Source interface {
 // SendRequest is one message from the composer. Model and Effort are empty
 // when the user did not change them.
 type SendRequest struct {
-	Key    string
-	Text   string
-	Model  string
-	Effort string
+	Key         string
+	Text        string
+	Model       string
+	Effort      string
+	ServiceTier string
 	// RequestID retains the identity of a message across retries.
 	RequestID string
 	// Images are local image paths that belong to this turn only.
@@ -210,8 +211,9 @@ type AgentQuota struct {
 
 // AgentDefaults is the desktop's saved choice for one machine and agent.
 type AgentDefaults struct {
-	Model  string `json:"model,omitempty"`
-	Effort string `json:"effort,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Effort      string `json:"effort,omitempty"`
+	ServiceTier string `json:"service_tier,omitempty"`
 }
 
 // EngineInfo is one agent CLI and what it can start with. Models and Efforts
@@ -226,6 +228,7 @@ type EngineInfo struct {
 	Models       []string
 	DefaultModel string
 	Efforts      []string
+	FastModels   []string
 }
 
 // NewSessionRequest is the new-conversation window's first message, with the
@@ -245,6 +248,7 @@ type NewSessionRequest struct {
 	Images          []string
 	Model           string
 	Effort          string
+	ServiceTier     string
 	RequestID       string
 }
 

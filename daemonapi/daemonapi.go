@@ -106,6 +106,7 @@ type FleetEngine struct {
 	Models       []string      `json:"models,omitempty"`
 	DefaultModel string        `json:"default_model,omitempty"`
 	Efforts      []string      `json:"efforts,omitempty"`
+	FastModels   []string      `json:"fast_models,omitempty"`
 }
 
 // FleetMachine is one machine a client can see: this one or another the gateway
@@ -135,6 +136,7 @@ type FleetNewSession struct {
 	RequestID       string   `json:"request_id,omitempty"`
 	Model           string   `json:"model,omitempty"`
 	Effort          string   `json:"effort,omitempty"`
+	ServiceTier     string   `json:"service_tier,omitempty"`
 }
 
 // FleetSend is one message to an existing conversation.
@@ -143,9 +145,10 @@ type FleetSend struct {
 	Text      string   `json:"text"`
 	Images    []string `json:"images,omitempty"`
 	RequestID string   `json:"request_id,omitempty"`
-	Model     string   `json:"model,omitempty"`
-	Effort    string   `json:"effort,omitempty"`
-	Queue     bool     `json:"queue,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	Effort      string   `json:"effort,omitempty"`
+	ServiceTier string   `json:"service_tier,omitempty"`
+	Queue       bool     `json:"queue,omitempty"`
 }
 
 // FleetSendResult names the key that now carries the turn and how it was

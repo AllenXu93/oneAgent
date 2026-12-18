@@ -250,3 +250,26 @@ func TestAttachedCLIWithLingeringChildFinishes(t *testing.T) {
 		t.Fatalf("waited %v for a pipe the child still held", time.Since(began))
 	}
 }
+
+func TestCodexServiceTier(t *testing.T) {
+	codex, _ := Lookup("codex")
+	h := newHarness(t, codex, "ok")
+	req := h.request(false)
+	req.ServiceTier = CodexFast
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatalf("fast turn failed: %+v", o.result)
+	}
+	if !strings.Contains(h.logged(), `"serviceTierForTurn":"priority"`) {
+		t.Fatalf("missing serviceTierForTurn in log:\n%s", h.logged())
+	}
+
+	req.ServiceTier = "turbo"
+	if err := Check(codex, req); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("invalid tier err = %v, want ErrUnsupported", err)
+	}
+	claude, _ := Lookup("claude")
+	req.ServiceTier = CodexFast
+	if err := Check(claude, req); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("non-codex tier err = %v, want ErrUnsupported", err)
+	}
+}

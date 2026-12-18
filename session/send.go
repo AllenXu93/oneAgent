@@ -183,7 +183,7 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 		}
 	}
 	req := settings.request(engine.Request{
-		Resume: session.NativeID, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "",
+		Resume: session.NativeID, Images: p.Turn.Images, Hold: p.Turn.Finalizer != "", ServiceTier: p.Turn.ServiceTier,
 	})
 	if err = engine.Check(driver, req); err != nil {
 		return SendResult{}, kindError{err, ErrInvalid}
@@ -225,7 +225,7 @@ func (m *Manager) Send(ctx context.Context, p SendParams) (SendResult, error) {
 	}
 	// A message that cannot join a running turn gets one of its own, and so does one
 	// that changes the session: the running process was started with the old settings.
-	queueOnly := p.QueueOnly || switching || !p.Turn.Steerable()
+	queueOnly := p.QueueOnly || switching
 	return m.enqueue(p.ID, Job{
 		TurnID: newTurnID(), Kind: JobMessage, SeparateTurn: switching, TurnSpec: withFinalizerTTL(p.Turn),
 	}, queueOnly)
@@ -248,12 +248,14 @@ func (m *Manager) Queued(id string) ([]store.QueuedMessage, error) {
 			continue
 		}
 		items = append(items, store.QueuedMessage{
-			TurnID: job.TurnID, Text: job.Prompt, Steerable: canSteer && job.steerable(),
-			SeparateTurn: job.SeparateTurn || !job.TurnSpec.Steerable(),
+			TurnID: job.TurnID, Text: job.Prompt, Steerable: canSteer && job.steerable(s.Active),
+			SeparateTurn: job.SeparateTurn || !job.TurnSpec.steerableWith(s.Active.serviceTier()),
 		})
 	}
 	return items, nil
 }
+
+const codexSpeedSteerError = "switching Codex speed needs a turn of its own"
 
 // Steer moves a queued message into the turn that is running, when the session's CLI
 // can take it there. The message keeps its place in the queue until the worker
@@ -276,7 +278,10 @@ func (m *Manager) Steer(ctx context.Context, id, turnID string) (SendResult, err
 	if queued == nil {
 		return SendResult{}, fail(ErrInvalid, "turn %s is not queued", turnID)
 	}
-	if !queued.steerable() {
+	if !queued.steerable(session.Active) {
+		if session.Active != nil && queued.ServiceTier != session.Active.serviceTier() {
+			return SendResult{}, fail(ErrInvalid, codexSpeedSteerError)
+		}
 		return SendResult{}, fail(ErrInvalid, "this message needs a turn of its own")
 	}
 	resp, err := requestCtx(ctx, m.root, id, message{

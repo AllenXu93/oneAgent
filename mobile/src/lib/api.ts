@@ -144,6 +144,7 @@ export interface ModelInfo {
   name?: string
   efforts?: string[]
   reasoning?: string
+  fast?: boolean
   images?: boolean
 }
 
@@ -241,6 +242,7 @@ export interface SendOptions {
   queue?: boolean
   model?: string
   effort?: string
+  service_tier?: 'default' | 'priority'
   attachment_ids?: string[]
   request_id?: string
 }
@@ -270,6 +272,7 @@ export interface NewSession {
   prompt: string
   model?: string
   effort?: string
+  service_tier?: 'default' | 'priority'
   attachment_ids?: string[]
   request_id?: string
 }
@@ -506,6 +509,7 @@ export const api = {
           queue: options.queue ?? false,
           ...(options.model ? { model: options.model } : {}),
           ...(options.effort ? { effort: options.effort } : {}),
+          ...(options.service_tier ? { service_tier: options.service_tier } : {}),
           ...(options.attachment_ids?.length ? { attachment_ids: options.attachment_ids } : {}),
           ...(options.request_id ? { request_id: options.request_id } : {}),
         }),
@@ -516,6 +520,10 @@ export const api = {
 
   sendReceipt(gateway: string, token: string, ref: Ref, requestID: string): Promise<SendReceipt> {
     return request<SendReceipt>(gateway, token, sessionPath(ref) + '/messages/' + encodeURIComponent(requestID), undefined, 5_000)
+  },
+
+  queue(gateway: string, token: string, ref: Ref): Promise<{ result: { turn_id: string; steerable: boolean }[] }> {
+    return request(gateway, token, sessionPath(ref) + '/queue')
   },
 
   steer(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: SendResult }> {
