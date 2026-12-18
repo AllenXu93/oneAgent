@@ -214,3 +214,44 @@ func TestContextTracksLastCallAndCompaction(t *testing.T) {
 		t.Fatal("kept stale usage after compaction")
 	}
 }
+
+func TestAgyContextIgnoresCumulativeACPBillingTotals(t *testing.T) {
+	session := model.Session{Engine: "agy"}
+	// Historical or steered Agy ACP promptResult usage has UsageID "oneagent-..."
+	// without ContextSnapshotKind and sums every LLM call in the turn.
+	billingOnly := []engine.Event{
+		{
+			Time: at(0), Type: engine.TypeUsage, UsageID: "oneagent-a1b2c3d4e5f60708:4294967296",
+			Usage: &engine.TokenUsage{Model: "gemini-4-neon-xhigh", Input: 20000, CacheRead: 914000},
+		},
+	}
+	if d := Detail(session, billingOnly); d.Context.Tokens != 0 {
+		t.Fatalf("cumulative Agy ACP usage interpreted as occupancy: %+v", d.Context)
+	}
+
+	// Native per-step usage and explicit ACP ContextSnapshot events still update occupancy,
+	// and a subsequent cumulative ACP billing total must not overwrite them.
+	events := []engine.Event{
+		{
+			Time: at(1), Type: engine.TypeUsage, UsageID: "step-12",
+			Usage: &engine.TokenUsage{Model: "gemini-4-neon-xhigh", Input: 10000, CacheRead: 110000},
+		},
+		{
+			Time: at(2), Type: engine.TypeUsage, Kind: engine.ContextSnapshotKind,
+			UsageID: "oneagent-a1b2c3d4e5f60708:4294967296",
+			Usage:   &engine.TokenUsage{Model: "gemini-4-neon-xhigh", Input: 20000, CacheRead: 914000},
+			Input:   []byte(`{"model":"gemini-4-neon-xhigh","tokens":180000,"window":512000}`),
+		},
+		{
+			Time: at(3), Type: engine.TypeUsage, UsageID: "oneagent-a1b2c3d4e5f60708:4294967297",
+			Usage: &engine.TokenUsage{Model: "gemini-4-neon-xhigh", Input: 30000, CacheRead: 904000},
+		},
+	}
+	if d := Detail(session, events[:1]); d.Context.Tokens != 120000 {
+		t.Fatalf("native per-step Agy usage = %+v, want 120000", d.Context)
+	}
+	d := Detail(session, events)
+	if d.Context.Tokens != 180000 || d.Context.Window != 512000 || !d.ContextAt.Equal(at(2)) {
+		t.Fatalf("context = %+v at %v, want 180000/512000 at %v", d.Context, d.ContextAt, at(2))
+	}
+}

@@ -32,8 +32,9 @@ func Detail(s model.Session, events []engine.Event) *model.Detail {
 	return d
 }
 
-// A billing delta can cover several requests (notably Codex's token_count).
-// Only use explicit snapshots or known per-message counters, never Cost.
+// A billing delta can cover several requests (notably Codex's token_count and
+// Agy ACP's prompt-level usage). Only use explicit snapshots or known
+// per-message counters, never Cost.
 func applyContext(d *model.Detail, e engine.Event) {
 	if e.Imported {
 		return
@@ -49,6 +50,12 @@ func applyContext(d *model.Detail, e engine.Event) {
 	s, ok := e.ContextSnapshot()
 	if !ok {
 		if e.Usage == nil || (d.Session.Engine != "claude" && d.Session.Engine != "pi" && d.Session.Engine != "agy") {
+			return
+		}
+		// Agy ACP prompt responses report cumulative billing across every model
+		// call in the turn (UsageID = "oneagent-<key>:<callID>"). Without an
+		// explicit ContextSnapshot they are not single-call context occupancy.
+		if d.Session.Engine == "agy" && strings.HasPrefix(e.UsageID, "oneagent-") {
 			return
 		}
 		s = engine.ContextSnapshot{Model: e.Usage.Model, Tokens: e.Usage.ContextTokens()}
