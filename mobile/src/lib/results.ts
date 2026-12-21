@@ -16,6 +16,7 @@ export interface ResultAsset {
 export interface ResultContent {
   name: string
   mime: string
+  version?: string
   data: string
 }
 
@@ -163,4 +164,176 @@ export function matchesImagePrompt(parts: MessagePart[] | undefined, text: strin
   // The source parser may split or pad text around image placeholders.
   const prompt = parts.filter(part => part.type === 'text').map(part => part.text ?? '').join('').trim()
   return prompt === text || (!text && prompt === '请查看附带的图片。')
+}
+
+export function validTurnID(turnID?: string): string | undefined {
+  return turnID && /^[A-Za-z0-9_-]{16,80}$/.test(turnID) ? turnID : undefined
+}
+
+export function resultImageCacheKey(id: string, thumbnail: boolean, turnID?: string, version?: string): string {
+  const validTurn = validTurnID(turnID)
+  const ver = version?.trim() || ''
+  if (ver) return JSON.stringify([id, thumbnail, validTurn ?? '', ver])
+  return validTurn ? JSON.stringify([id, thumbnail, validTurn]) : JSON.stringify([id, thumbnail])
+}
+
+export function resultImageItemIdentity(id: string, turnID?: string): string {
+  const validTurn = validTurnID(turnID)
+  return validTurn ? JSON.stringify([id, validTurn]) : JSON.stringify([id])
+}
+
+export function parseResultImageCacheKey(key: string): { id: string; thumbnail: boolean; turnID?: string; version?: string } | undefined {
+  try {
+    const parsed = JSON.parse(key)
+    if (!Array.isArray(parsed) || parsed.length < 2 || typeof parsed[0] !== 'string' || typeof parsed[1] !== 'boolean') {
+      return undefined
+    }
+    const turnID = typeof parsed[2] === 'string' ? validTurnID(parsed[2]) : undefined
+    const version = typeof parsed[3] === 'string' && parsed[3].trim() ? parsed[3].trim() : undefined
+    return { id: parsed[0], thumbnail: parsed[1], turnID, version }
+  } catch {
+    return undefined
+  }
+}
+
+export function isSha256Hex(value?: string): boolean {
+  return Boolean(value && /^[0-9a-f]{64}$/i.test(value.trim()))
+}
+
+const sha256K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+])
+
+function decodeBase64Bytes(input: string): Uint8Array | undefined {
+  const clean = input.replace(/\s+/g, '')
+  if (clean.length === 0) return new Uint8Array(0)
+  if (clean.length % 4 !== 0) return undefined
+  const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0
+  const out = new Uint8Array((clean.length / 4) * 3 - pad)
+  let o = 0
+  const val = (code: number): number => {
+    if (code >= 65 && code <= 90) return code - 65
+    if (code >= 97 && code <= 122) return code - 71
+    if (code >= 48 && code <= 57) return code + 4
+    if (code === 43) return 62
+    if (code === 47) return 63
+    return -1
+  }
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = val(clean.charCodeAt(i))
+    const b = val(clean.charCodeAt(i + 1))
+    const cEq = clean.charCodeAt(i + 2) === 61
+    const dEq = clean.charCodeAt(i + 3) === 61
+    const c = cEq ? 0 : val(clean.charCodeAt(i + 2))
+    const d = dEq ? 0 : val(clean.charCodeAt(i + 3))
+    if (a < 0 || b < 0 || c < 0 || d < 0) return undefined
+    const n = (a << 18) | (b << 12) | (c << 6) | d
+    out[o++] = (n >>> 16) & 0xff
+    if (!cEq) out[o++] = (n >>> 8) & 0xff
+    if (!dEq) out[o++] = n & 0xff
+  }
+  return out
+}
+
+// Synchronous FIPS 180-4 SHA-256 over base64-encoded bytes (works in Hermes,
+// Web, and Node without async WebCrypto dependencies).
+export function sha256Base64(data: string): string | undefined {
+  const bytes = decodeBase64Bytes(data)
+  if (!bytes) return undefined
+  const bitLenHi = Math.floor((bytes.length * 8) / 0x100000000) >>> 0
+  const bitLenLo = (bytes.length * 8) >>> 0
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64
+  const buf = new Uint8Array(paddedLen)
+  buf.set(bytes)
+  buf[bytes.length] = 0x80
+  const view = new DataView(buf.buffer)
+  view.setUint32(paddedLen - 8, bitLenHi, false)
+  view.setUint32(paddedLen - 4, bitLenLo, false)
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19
+  const w = new Uint32Array(64)
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4, false)
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3)
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10)
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + S1 + ch + sha256K[i] + w[i]) >>> 0
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (S0 + maj) >>> 0
+      h = g; g = f; f = e; e = (d + temp1) >>> 0
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0
+  }
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0')
+  return hex(h0) + hex(h1) + hex(h2) + hex(h3) + hex(h4) + hex(h5) + hex(h6) + hex(h7)
+}
+
+export interface GalleryPicture {
+  id: string
+  name?: string
+  version?: string
+  turnID?: string
+}
+
+// Keeps the open lightbox picture aligned with the latest gallery metadata when
+// an attachment updates its version in place (for example v1 -> v2), preserving
+// gallery position and triggering a reload of the updated version.
+export function resolveGalleryTarget<T extends GalleryPicture>(target: T, gallery?: T[]): {
+  target: T
+  items: T[]
+  index: number
+} {
+  if (!gallery || gallery.length === 0) {
+    return { target, items: [target], index: 0 }
+  }
+  const sameTurn = (item: T) => (item.turnID ?? '') === (target.turnID ?? '')
+  const exact = gallery.findIndex(item => item.id === target.id && sameTurn(item) && item.version === target.version)
+  const matched = exact >= 0
+    ? exact
+    : gallery.findIndex(item => item.id === target.id && sameTurn(item))
+  const fallback = matched >= 0 ? matched : gallery.findIndex(item => item.id === target.id)
+  if (fallback < 0) {
+    return { target, items: [target], index: 0 }
+  }
+  const resolved = gallery[fallback]
+  const items = gallery.length > 1 ? gallery : [resolved]
+  return { target: resolved, items, index: items.length > 1 ? fallback : 0 }
+}
+
+// 128-bit deterministic content fingerprint over mime + base64 payload + length
+// so cached filenames change whenever the server replaces an attachment's bytes.
+export function resultImageContentTag(mime: string, data: string): string {
+  let h1 = 0x811c9dc5 | 0
+  let h2 = 0x9e3779b1 | 0
+  let h3 = 0x85ebca6b | 0
+  let h4 = 0xc2b2ae35 | 0
+  const mix = (code: number) => {
+    h1 = Math.imul(h1 ^ code, 0x01000193)
+    h2 = Math.imul(h2 ^ ((code << 3) | (code >>> 29)), 0x85ebca77)
+    h3 = Math.imul(h3 ^ (code + 0x9e37), 0xc2b2ae3d)
+    h4 = Math.imul(h4 ^ ((code * 31) ^ (h1 >>> 16)), 0x27d4eb2f)
+  }
+  for (let i = 0; i < mime.length; i++) mix(mime.charCodeAt(i))
+  mix(0)
+  for (let i = 0; i < data.length; i++) mix(data.charCodeAt(i))
+  mix(data.length)
+  mix(data.length >>> 16)
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0')
+  return hex(h1) + hex(h2) + hex(h3) + hex(h4)
 }

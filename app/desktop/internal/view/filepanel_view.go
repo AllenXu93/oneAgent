@@ -2,6 +2,7 @@ package view
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
@@ -313,9 +314,18 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 				if item.markdown != "" {
 					ui.Segmented(c, &p.format, "预览", "源码").FontSize(11)
 				}
+				if item.image != nil {
+					if iw, ih := ui.ImageSize(item.image); iw > 0 && ih > 0 {
+						ui.Text(c, fmt.Sprintf("%d × %d", int(math.Round(float64(iw))), int(math.Round(float64(ih))))).
+							FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+					}
+				}
 				ui.Spacer(c)
 				if dirOffTarget && fileButton(c, "定位", "在左侧目录中定位当前文件").Clicked() {
 					a.locateFileInDirectory(p, item.path)
+				}
+				if item.image != nil && fileButton(c, "全窗预览", "全窗放大预览图片").Clicked() {
+					a.openFilePanelLightbox(p)
 				}
 				if fileButton(c, "复制路径", "复制文件路径").Clicked() {
 					c.WriteClipboard(item.path)
@@ -373,8 +383,8 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 				editor.View(c, code).Grow(1).FillWidth()
 			}
 		case item.image != nil:
-			ui.Row(c).Grow(1).FillWidth().Padding(10).Children(func() {
-				ui.Image(c, item.image).Fill().Fit(ui.Contain)
+			a.embeddedImageView(c, &item.view, item.image, func() {
+				a.openFilePanelLightbox(p)
 			})
 		}
 	})

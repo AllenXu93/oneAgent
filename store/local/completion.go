@@ -3,7 +3,6 @@ package local
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -24,6 +23,7 @@ CREATE TABLE IF NOT EXISTS completion_event_links (
 );
 CREATE INDEX IF NOT EXISTS completion_links_pending ON completion_event_links(seq) WHERE sent=0;
 CREATE INDEX IF NOT EXISTS completion_links_turn ON completion_event_links(conversation, turn_id) WHERE sent=0;
+CREATE INDEX IF NOT EXISTS completion_links_conversation ON completion_event_links(conversation);
 CREATE TRIGGER IF NOT EXISTS removed_completion_link AFTER DELETE ON events BEGIN
 	DELETE FROM completion_event_links WHERE seq=OLD.seq;
 END;
@@ -130,13 +130,19 @@ func (s *Store) HasCompletionSession(ctx context.Context, source, session string
 // The native and worker observations may reconcile before or after either
 // the event upload or the completion. Join their durable records at delivery.
 func (s *Store) UploadCompletionLinks(ctx context.Context, sink store.CompletionLinkSink) error {
+	type ackLink struct {
+		seq          int64
+		conversation string
+		turnID       string
+		turn         int
+	}
 	for {
-		var refs []int64
+		var acks []ackLink
 		var batch store.CompletionLinks
 		// Each completion owns the links of its own turn. Starting from the
 		// uploaded completions (usually none or a handful) keeps an unlinked
 		// backlog from turning every upload tick into a full scan of the table.
-		rows, err := s.readDB.QueryContext(ctx, `SELECT c.machine,e.seq,e.engine,e.native_id,e.file_offset,e.idx,l.turn_id,l.turn
+		rows, err := s.readDB.QueryContext(ctx, `SELECT c.machine,e.seq,l.conversation,e.engine,e.native_id,e.file_offset,e.idx,l.turn_id,l.turn
 			FROM turn_completions c
 			JOIN completion_event_links l ON l.conversation=c.session AND l.turn_id=c.turn_id AND l.sent=0
 			JOIN events e ON e.seq=l.seq
@@ -151,31 +157,37 @@ func (s *Store) UploadCompletionLinks(ctx context.Context, sink store.Completion
 		for rows.Next() {
 			var ref store.Ref
 			var seq int64
+			var conv string
 			var link store.CompletionLink
-			if err = rows.Scan(&ref.Machine, &seq, &ref.Engine, &ref.NativeID, &link.Offset, &link.Index, &link.TurnID, &link.Turn); err != nil {
+			if err = rows.Scan(&ref.Machine, &seq, &conv, &ref.Engine, &ref.NativeID, &link.Offset, &link.Index, &link.TurnID, &link.Turn); err != nil {
 				rows.Close()
 				return err
 			}
-			if len(refs) > 0 && batch.Ref != ref {
+			if len(acks) > 0 && batch.Ref != ref {
 				break
 			}
 			batch.Ref = ref
 			batch.Items = append(batch.Items, link)
-			refs = append(refs, seq)
+			acks = append(acks, ackLink{seq: seq, conversation: conv, turnID: link.TurnID, turn: link.Turn})
 		}
 		err = rows.Err()
 		rows.Close()
-		if err != nil || len(refs) == 0 {
+		if err != nil || len(acks) == 0 {
 			return err
 		}
 		if err = sink.LinkCompletionEvents(ctx, batch); err != nil {
 			return err
 		}
-		ids, err := json.Marshal(refs)
-		if err != nil {
-			return err
-		}
-		if _, err = s.db.ExecContext(ctx, `UPDATE completion_event_links SET sent=1 WHERE seq IN (SELECT value FROM json_each(?))`, string(ids)); err != nil {
+		if err = s.tx(ctx, func(tx *sql.Tx) error {
+			for _, a := range acks {
+				if _, err := tx.ExecContext(ctx, `UPDATE completion_event_links SET sent=1
+					WHERE seq=? AND conversation=? AND turn_id=? AND turn=?`,
+					a.seq, a.conversation, a.turnID, a.turn); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}

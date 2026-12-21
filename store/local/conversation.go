@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
@@ -49,6 +51,14 @@ CREATE TABLE IF NOT EXISTS conversation_native (
 	native_id TEXT NOT NULL,
 	conversation TEXT NOT NULL,
 	source_generation INTEGER NOT NULL DEFAULT 0,
+	root_created INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (engine, native_id, conversation)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS conversation_roots (
+	engine TEXT NOT NULL,
+	native_id TEXT NOT NULL,
+	conversation TEXT NOT NULL,
+	root_created INTEGER NOT NULL,
 	PRIMARY KEY (engine, native_id, conversation)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS conversation_sources (
@@ -74,19 +84,33 @@ type CursorEvent struct {
 
 // CollectedEvents returns source positions along with the stored events.
 func (s *Store) CollectedEvents(ctx context.Context, ref store.Ref) ([]store.Event, int64, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT `+eventColumns+` FROM events
-		WHERE engine = ? AND native_id = ? ORDER BY seq`, ref.Engine, ref.NativeID)
+	events, cursor, _, _, err := s.CollectedEventsWithGen(ctx, ref)
+	return events, cursor, err
+}
+
+// CollectedEventsWithGen atomically returns collected native events, the latest
+// sequence cursor, the session's source_generation, and its cwd from the same
+// SQLite snapshot.
+func (s *Store) CollectedEventsWithGen(ctx context.Context, ref store.Ref) ([]store.Event, int64, int64, string, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT
+		COALESCE((SELECT s.source_generation FROM sessions s WHERE s.engine = e.engine AND s.native_id = e.native_id), 0),
+		COALESCE((SELECT s.cwd FROM sessions s WHERE s.engine = e.engine AND s.native_id = e.native_id AND s.excluded = 0), ''), `+eventColumns+` FROM events e
+		WHERE e.engine = ? AND e.native_id = ? ORDER BY e.seq`, ref.Engine, ref.NativeID)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, "", err
 	}
 	defer rows.Close()
 	var events []store.Event
-	var cursor int64
+	var cursor, srcGen int64
+	var cwd string
 	for rows.Next() {
-		seq, event, err := scanEvent(rows)
+		var gen int64
+		var rowCWD string
+		seq, event, err := scanEventRow(rows, &gen, &rowCWD)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, "", err
 		}
+		srcGen, cwd = gen, rowCWD
 		event.Event.Type = engine.NormalizeType(event.Event.Type)
 		source := ref
 		if source.Machine == "" {
@@ -96,7 +120,7 @@ func (s *Store) CollectedEvents(ctx context.Context, ref store.Ref) ([]store.Eve
 		events = append(events, event)
 		cursor = seq
 	}
-	return events, cursor, rows.Err()
+	return events, cursor, srcGen, cwd, rows.Err()
 }
 
 var ErrConversationChanged = errors.New("collected transcript changed during reconciliation")
@@ -189,6 +213,7 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			return err
 		}
 		var links []store.CompletionLink
+		liveNativePos := map[[2]int64]bool{}
 		// A replaced source generation may keep every payload identical yet
 		// still move identities, so it is a change even before the loop runs.
 		revised, reorder := replace, false
@@ -246,9 +271,13 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			}
 			if item.NativeLink != nil {
 				links = append(links, *item.NativeLink)
+				liveNativePos[[2]int64{item.NativeLink.Offset, int64(item.NativeLink.Index)}] = true
 			}
 			visible[identity] = true
 			for _, source := range item.Sources {
+				if off, idx, ok := parseNativeSourcePos(source); ok {
+					liveNativePos[[2]int64{off, int64(idx)}] = true
+				}
 				if sources[source] == identity {
 					continue
 				}
@@ -260,6 +289,42 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 				sources[source] = identity
 			}
 		}
+		// Remove stale completion links for native events that no longer belong
+		// to this conversation (for example after a chain split removes another
+		// chain's native events), while preserving links for surviving native
+		// events even after settled worker logs are reclaimed.
+		if ref.NativeID != "" {
+			linkRows, lerr := tx.QueryContext(ctx, `SELECT l.seq, e.file_offset, e.idx
+				FROM completion_event_links l
+				JOIN events e ON e.seq = l.seq
+				WHERE l.conversation = ? AND e.engine = ? AND e.native_id = ?`,
+				id, ref.Engine, ref.NativeID)
+			if lerr != nil {
+				return lerr
+			}
+			var staleSeqs []int64
+			for linkRows.Next() {
+				var seq, off int64
+				var idx int
+				if serr := linkRows.Scan(&seq, &off, &idx); serr != nil {
+					_ = linkRows.Close()
+					return serr
+				}
+				if !liveNativePos[[2]int64{off, int64(idx)}] {
+					staleSeqs = append(staleSeqs, seq)
+				}
+			}
+			lerr = linkRows.Err()
+			_ = linkRows.Close()
+			if lerr != nil {
+				return lerr
+			}
+			for _, seq := range staleSeqs {
+				if _, derr := tx.ExecContext(ctx, `DELETE FROM completion_event_links WHERE seq = ? AND conversation = ?`, seq, id); derr != nil {
+					return derr
+				}
+			}
+		}
 		// Store only positions verified against the native tip in this transaction.
 		if len(links) > 0 {
 			data, err := json.Marshal(links)
@@ -269,9 +334,17 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 			// CROSS JOIN keeps json_each on the outer side. With a plain JOIN the
 			// planner drives from events, re-parsing every link for every event
 			// of the session, which turns a publish into a multi-minute scan.
-			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO completion_event_links(seq,conversation,turn_id,turn)
+			_, err = tx.ExecContext(ctx, `INSERT INTO completion_event_links(seq,conversation,turn_id,turn)
 				SELECT e.seq,?,j.value->>'turn_id',j.value->>'turn' FROM json_each(?) j CROSS JOIN events e
-				ON e.engine=? AND e.native_id=? AND e.file_offset=j.value->>'offset' AND e.idx=j.value->>'index'`,
+				WHERE e.engine=? AND e.native_id=? AND e.file_offset=j.value->>'offset' AND e.idx=j.value->>'index'
+				ON CONFLICT(seq) DO UPDATE SET
+					conversation = excluded.conversation,
+					turn_id = excluded.turn_id,
+					turn = excluded.turn,
+					sent = 0
+				WHERE completion_event_links.conversation <> excluded.conversation
+				   OR completion_event_links.turn_id <> excluded.turn_id
+				   OR completion_event_links.turn <> excluded.turn`,
 				id, string(data), ref.Engine, ref.NativeID)
 			if err != nil {
 				return err
@@ -297,6 +370,27 @@ func (s *Store) PublishConversation(ctx context.Context, id string, ref store.Re
 		return nil
 	})
 	return changed, err
+}
+
+func parseNativeSourcePos(source string) (int64, int, bool) {
+	rest, ok := strings.CutPrefix(source, "n/")
+	if !ok {
+		return 0, 0, false
+	}
+	offStr, rem, ok := strings.Cut(rest, "/")
+	if !ok {
+		return 0, 0, false
+	}
+	idxStr, _, _ := strings.Cut(rem, "/")
+	off, err := strconv.ParseInt(offStr, 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	idx, err := strconv.Atoi(idxStr)
+	if err != nil {
+		return 0, 0, false
+	}
+	return off, idx, true
 }
 
 func (s *Store) ConversationRevision(ctx context.Context, id string) (int64, error) {
@@ -565,4 +659,243 @@ func (s *Store) CollectedPosition(ctx context.Context, ref store.Ref) (Collected
 	err := s.readDB.QueryRowContext(ctx, collectedPositionQuery, ref.Engine, ref.NativeID).
 		Scan(&pos.Tip, &pos.ClientMessageRevision, &pos.Generation)
 	return pos, err
+}
+
+// ConversationWorkerRunIDs returns the distinct managed worker run IDs that
+// have contributed events to conversation in conversation_sources.
+func (s *Store) ConversationWorkerRunIDs(ctx context.Context, conversation string) ([]string, error) {
+	if conversation == "" {
+		return nil, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `SELECT source FROM conversation_sources
+		WHERE conversation = ? AND source >= 'w/' AND source < 'w0'`, conversation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]struct{}{}
+	var out []string
+	for rows.Next() {
+		var src string
+		if err = rows.Scan(&src); err != nil {
+			return nil, err
+		}
+		if rest, ok := strings.CutPrefix(src, "w/"); ok {
+			if runID, _, ok := strings.Cut(rest, "/"); ok && runID != "" {
+				if _, dup := seen[runID]; !dup {
+					seen[runID] = struct{}{}
+					out = append(out, runID)
+				}
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
+// ConversationOwnersForWorkerRun returns the conversation IDs linked to ref
+// that have recorded worker events from runID in conversation_sources.
+func (s *Store) ConversationOwnersForWorkerRun(ctx context.Context, ref store.Ref, runID string) ([]string, error) {
+	if ref.Engine == "" || ref.NativeID == "" || runID == "" {
+		return nil, nil
+	}
+	lo := "w/" + runID + "/"
+	hi := "w/" + runID + "0"
+	rows, err := s.readDB.QueryContext(ctx, `SELECT cn.conversation
+		FROM conversation_native cn
+		WHERE cn.engine = ?1 AND cn.native_id = ?2
+		  AND EXISTS (
+		      SELECT 1 FROM conversation_sources cs
+		      WHERE cs.conversation = cn.conversation
+		        AND cs.source >= ?3 AND cs.source < ?4
+		  )
+		ORDER BY cn.conversation`, ref.Engine, ref.NativeID, lo, hi)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var conv string
+		if err = rows.Scan(&conv); err != nil {
+			return nil, err
+		}
+		out = append(out, conv)
+	}
+	return out, rows.Err()
+}
+
+// ConversationRootRecord identifies a managed root conversation linked to a
+// native session and its creation timestamp.
+type ConversationRootRecord struct {
+	Conversation string
+	RootCreated  time.Time
+}
+
+// RecordConversationRoot persists the creation timestamp of a managed root
+// conversation in conversation_roots (without fabricating a synthetic
+// conversation_native sync row) so chain boundaries remain deterministic if
+// its directory is later deleted before its first snapshot.
+func (s *Store) RecordConversationRoot(ctx context.Context, ref store.Ref, conversation string, created time.Time) error {
+	if ref.Engine == "" || ref.NativeID == "" || conversation == "" || store.IsLocalRef(conversation) || created.IsZero() {
+		return nil
+	}
+	ns := created.UTC().UnixNano()
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO conversation_roots (engine, native_id, conversation, root_created)
+		VALUES (?1, ?2, ?3, ?4)
+		ON CONFLICT (engine, native_id, conversation) DO UPDATE SET root_created = excluded.root_created
+		WHERE conversation_roots.root_created = 0 OR conversation_roots.root_created <> excluded.root_created`,
+		ref.Engine, ref.NativeID, conversation, ns); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE conversation_native SET root_created = ?4
+		WHERE engine = ?1 AND native_id = ?2 AND conversation = ?3
+		  AND (root_created = 0 OR root_created <> ?4)`,
+		ref.Engine, ref.NativeID, conversation, ns)
+	return err
+}
+
+// ConversationRootsForRef returns all non-local-ref managed root conversations
+// recorded in conversation_roots or conversation_native for ref along with
+// their creation timestamp (falling back to the earliest worker event
+// timestamp for pre-migration rows).
+func (s *Store) ConversationRootsForRef(ctx context.Context, ref store.Ref) ([]ConversationRootRecord, error) {
+	if ref.Engine == "" || ref.NativeID == "" {
+		return nil, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `SELECT conv, MAX(root_created) FROM (
+		SELECT conversation AS conv, root_created FROM conversation_roots WHERE engine = ?1 AND native_id = ?2
+		UNION ALL
+		SELECT conversation AS conv, root_created FROM conversation_native WHERE engine = ?1 AND native_id = ?2
+	) GROUP BY conv ORDER BY conv`, ref.Engine, ref.NativeID)
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		conv string
+		ns   int64
+	}
+	for rows.Next() {
+		var conv string
+		var ns int64
+		if err = rows.Scan(&conv, &ns); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if conv != "" && !store.IsLocalRef(conv) {
+			raw = append(raw, struct {
+				conv string
+				ns   int64
+			}{conv: conv, ns: ns})
+		}
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	out := make([]ConversationRootRecord, 0, len(raw))
+	for _, r := range raw {
+		rec := ConversationRootRecord{Conversation: r.conv}
+		if r.ns > 0 {
+			rec.RootCreated = time.Unix(0, r.ns).UTC()
+		} else if t, ferr := s.ConversationFirstEventTime(ctx, r.conv); ferr == nil && !t.IsZero() {
+			rec.RootCreated = t.UTC()
+		} else if t, ferr := s.conversationAnyWorkerEventTime(ctx, r.conv); ferr == nil && !t.IsZero() {
+			rec.RootCreated = t.UTC().Add(-time.Nanosecond)
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+// ConversationRootsByRef returns recorded non-local-ref conversation roots
+// grouped by (engine, native_id) in one query so session listings can cheaply
+// identify refs with deleted roots.
+func (s *Store) ConversationRootsByRef(ctx context.Context) (map[store.Ref][]ConversationRootRecord, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT engine, native_id, conv, MAX(root_created) FROM (
+		SELECT engine, native_id, conversation AS conv, root_created FROM conversation_roots
+		UNION ALL
+		SELECT engine, native_id, conversation AS conv, root_created FROM conversation_native
+	) GROUP BY engine, native_id, conv ORDER BY engine, native_id, conv`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[store.Ref][]ConversationRootRecord{}
+	for rows.Next() {
+		var eng, nativeID, conv string
+		var ns int64
+		if err = rows.Scan(&eng, &nativeID, &conv, &ns); err != nil {
+			return nil, err
+		}
+		if eng == "" || nativeID == "" || conv == "" || store.IsLocalRef(conv) {
+			continue
+		}
+		rec := ConversationRootRecord{Conversation: conv}
+		if ns > 0 {
+			rec.RootCreated = time.Unix(0, ns).UTC()
+		}
+		ref := store.Ref{Engine: eng, NativeID: nativeID}
+		out[ref] = append(out[ref], rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) conversationAnyWorkerEventTime(ctx context.Context, conversation string) (time.Time, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.event FROM conversation_events e
+		WHERE e.conversation = ?1 AND e.event <> ''
+		  AND EXISTS (
+		      SELECT 1 FROM conversation_sources cs
+		      WHERE cs.conversation = e.conversation AND cs.identity = e.identity
+		        AND cs.source >= 'w/' AND cs.source < 'w0'
+		  )
+		ORDER BY e.seq LIMIT 8`, conversation)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err = rows.Scan(&raw); err != nil {
+			return time.Time{}, err
+		}
+		var ev engine.Event
+		if json.Unmarshal(raw, &ev) == nil && !ev.Time.IsZero() {
+			return ev.Time, nil
+		}
+	}
+	return time.Time{}, rows.Err()
+}
+
+// ConversationFirstEventTime returns the earliest non-zero timestamp of a
+// worker event belonging to conversation itself in conversation_events, if any.
+func (s *Store) ConversationFirstEventTime(ctx context.Context, conversation string) (time.Time, error) {
+	if conversation == "" {
+		return time.Time{}, nil
+	}
+	lo := "w/" + conversation + "/"
+	hi := "w/" + conversation + "0"
+	rows, err := s.readDB.QueryContext(ctx, `SELECT e.event FROM conversation_events e
+		WHERE e.conversation = ?1 AND e.event <> ''
+		  AND EXISTS (
+		      SELECT 1 FROM conversation_sources cs
+		      WHERE cs.conversation = e.conversation AND cs.identity = e.identity
+		        AND cs.source >= ?2 AND cs.source < ?3
+		  )
+		ORDER BY e.seq LIMIT 8`, conversation, lo, hi)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err = rows.Scan(&raw); err != nil {
+			return time.Time{}, err
+		}
+		var ev engine.Event
+		if json.Unmarshal(raw, &ev) == nil && !ev.Time.IsZero() {
+			return ev.Time, nil
+		}
+	}
+	return time.Time{}, rows.Err()
 }

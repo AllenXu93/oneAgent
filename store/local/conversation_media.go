@@ -71,8 +71,21 @@ func (s *Store) saveConversationMedia(ctx context.Context, ref string, scanned i
 	if len(data) > 4<<20 {
 		return nil
 	}
+	if key != nil {
+		_, err = s.db.ExecContext(ctx, `INSERT INTO conversation_media (ref, scanned, text)
+			SELECT ?, ?, ? WHERE NOT EXISTS (
+				SELECT 1 FROM sessions WHERE engine = ? AND native_id = ? AND (source_generation <> ? OR excluded <> 0)
+			)
+			ON CONFLICT (ref) DO UPDATE SET scanned = excluded.scanned, text = excluded.text
+			WHERE excluded.scanned > conversation_media.scanned
+			   OR (excluded.scanned = conversation_media.scanned AND length(excluded.text) >= length(conversation_media.text))`,
+			ref, scanned, string(data), key.Engine, key.NativeID, generation)
+		return err
+	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO conversation_media (ref, scanned, text) VALUES (?, ?, ?)
-		ON CONFLICT (ref) DO UPDATE SET scanned = excluded.scanned, text = excluded.text`,
+		ON CONFLICT (ref) DO UPDATE SET scanned = excluded.scanned, text = excluded.text
+		WHERE excluded.scanned > conversation_media.scanned
+		   OR (excluded.scanned = conversation_media.scanned AND length(excluded.text) >= length(conversation_media.text))`,
 		ref, scanned, string(data))
 	return err
 }

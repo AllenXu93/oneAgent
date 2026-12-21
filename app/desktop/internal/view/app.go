@@ -189,17 +189,20 @@ type App struct {
 	// choice that differs from them is a change to send, not the default.
 	// drafts keeps the unsent text of every session this run has visited, so
 	// switching away and back does not lose it.
-	draft            string
-	drafts           map[string]string
-	attachments      []string
-	attachmentDrafts map[string][]string
-	imageSendIDs     map[string]imageSendIdentity
-	modelChoice      string
-	effortChoice     string
-	sessionModel     string
-	sessionEffort    string
-	sending          map[string]bool
-	inflight         map[string]bool
+	draft                 string
+	drafts                map[string]string
+	attachments           []string
+	attachmentsScroll     ui.ScrollState
+	attachmentsFileScroll ui.ScrollState
+	attachmentsScrollKey  string
+	attachmentDrafts      map[string][]string
+	imageSendIDs          map[string]imageSendIdentity
+	modelChoice           string
+	effortChoice          string
+	sessionModel          string
+	sessionEffort         string
+	sending               map[string]bool
+	inflight              map[string]bool
 	// pending are the messages queued behind running turns, in the order they
 	// were sent. The conversation shows each one, and can move it into the running
 	// turn, take it back for editing, or delete it.
@@ -230,7 +233,11 @@ type App struct {
 	// stopping names the session whose running turn this window is stopping.
 	stopping map[string]bool
 	// images caches decoded pictures shown in user messages, by path.
-	images map[string]ui.ImageSource
+	images       map[string]cachedImage
+	imageUse     uint64
+	imageFrame   uint64
+	imageInFrame bool
+	lightbox     *imageLightbox
 	// diagrams caches rendered mermaid blocks, keyed by the source.
 	diagrams  map[string]*diagram
 	diagramMu sync.Mutex
@@ -325,7 +332,7 @@ func newApp(src source.Source) *App {
 		echo:             map[string]echoMessage{},
 		sentTurns:        map[string]bool{},
 		unsentTurns:      map[string]bool{},
-		images:           map[string]ui.ImageSource{},
+		images:           map[string]cachedImage{},
 		history:          map[string]*promptHistory{},
 		diffs:            map[string]*editor.DiffState{},
 		sidebarWidth:     sidebarWidthMin,

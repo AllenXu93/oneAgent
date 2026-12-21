@@ -28,9 +28,13 @@ CREATE INDEX IF NOT EXISTS events_share_turn ON events(machine,engine,native_id,
 `
 
 func (s *Store) ShareMessages(ctx context.Context, ref store.Ref, turn string, includeUser bool) ([]store.ShareMessage, error) {
-	rows, err := s.pool.Query(ctx, `SELECT CASE WHEN type='user' THEN 'user' ELSE 'assistant' END, left(body,262145)
-		FROM events WHERE machine=$1 AND engine=$2 AND native_id=$3 AND turn_id=$4
-		AND (type IN ('assistant','text') OR ($5 AND type='user')) AND body <> '' ORDER BY id LIMIT 257`,
+	rows, err := s.pool.Query(ctx, `SELECT CASE WHEN e.type='user' THEN 'user' ELSE 'assistant' END, left(e.body,262145)
+		FROM events e WHERE e.machine=$1 AND e.engine=$2 AND e.native_id=$3 AND e.turn_id=$4
+		AND NOT EXISTS (
+			SELECT 1 FROM sessions s
+			WHERE s.machine=e.machine AND s.engine=e.engine AND s.native_id=e.native_id AND s.owner<>''
+		)
+		AND (e.type IN ('assistant','text') OR ($5 AND e.type='user')) AND e.body <> '' ORDER BY e.id LIMIT 257`,
 		ref.Machine, ref.Engine, ref.NativeID, turn, includeUser)
 	if err != nil {
 		return nil, err

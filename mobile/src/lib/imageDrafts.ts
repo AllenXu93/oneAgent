@@ -8,7 +8,10 @@ import {
 import { api } from './api'
 import { base64Size, imageMime, maxDraftImageBytes, maxDraftImages } from './results'
 
-export type DraftImage = Pick<ImagePickerAsset, 'uri' | 'file' | 'fileName' | 'fileSize'>
+export type DraftImage = Pick<ImagePickerAsset, 'uri' | 'file' | 'fileName' | 'fileSize'> & {
+  width?: number
+  height?: number
+}
 
 export async function pickImages(remaining: number): Promise<DraftImage[]> {
   if (remaining < 1) return []

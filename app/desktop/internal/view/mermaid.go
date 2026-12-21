@@ -125,6 +125,20 @@ func (a *App) mermaidBlock(c *ui.Context, b *markdown.CodeBlockView) {
 			a.diagramChoice(c, d, "图片", !showCode, false)
 			a.diagramChoice(c, d, "代码", showCode, true)
 			ui.Spacer(c)
+			if !showCode && img != nil {
+				zoom := ui.ButtonBase(c).Height(24).Padding(0, 7).Gap(4).Radius(6).
+					AlignItems(ui.Center).Label("放大查看").Tooltip("放大查看流程图")
+				if zoom.Hovered() {
+					zoom.Background(tint(t.Text, 0.06))
+				}
+				zoom.Children(func() {
+					ui.Icon(c, expandMark).Size(12, 12).TextColor(t.TextMuted)
+					ui.Text(c, "放大").FontSize(11).TextColor(t.TextMuted).SingleLine()
+				})
+				if zoom.Clicked() {
+					a.openSourceImageLightbox("Mermaid 流程图", img)
+				}
+			}
 			b.CopyButton(c)
 		})
 		switch {
@@ -138,10 +152,14 @@ func (a *App) mermaidBlock(c *ui.Context, b *markdown.CodeBlockView) {
 			b.Body(c)
 		default:
 			w, h := ui.ImageSize(img)
-			ui.Row(c).FillWidth().Padding(8).Children(func() {
+			box := ui.Row(c).FillWidth().Padding(8).Cursor(ui.CursorZoomIn).Tooltip("点击放大查看流程图")
+			box.Children(func() {
 				ui.Image(c, img).Width(min(w, 800)).MaxWidthPercent(100).
 					AspectRatio(w / h).Fit(ui.Contain).Label("Mermaid 流程图")
 			})
+			if box.Clicked() {
+				a.openSourceImageLightbox("Mermaid 流程图", img)
+			}
 		}
 	})
 }

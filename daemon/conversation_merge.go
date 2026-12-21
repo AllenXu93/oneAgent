@@ -13,6 +13,26 @@ import (
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 
+func nativeEventAfterNextChain(at, _ /* rootCreated */, nextChainAt time.Time) bool {
+	if nextChainAt.IsZero() || at.IsZero() {
+		return false
+	}
+	return !at.Before(nextChainAt)
+}
+
+func reconcileConversationBounded(native, worker []observedEvent, latest session.Session, rootCreated, nextChainAt time.Time, evidence *nativeEvidence) []local.ConversationEvent {
+	if !nextChainAt.IsZero() {
+		bounded := make([]observedEvent, 0, len(native))
+		for _, item := range native {
+			if !nativeEventAfterNextChain(item.event.Time, rootCreated, nextChainAt) {
+				bounded = append(bounded, item)
+			}
+		}
+		native = bounded
+	}
+	return reconcileConversation(native, worker, latest, evidence)
+}
+
 type nativeEvidence struct {
 	queueClientID func(int64) string
 	sameAgyImages func(worker, native string) bool

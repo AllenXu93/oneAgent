@@ -39,7 +39,8 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	}
 	_, err = db.ExecContext(ctx, `
  CREATE TABLE IF NOT EXISTS sessions(ref TEXT PRIMARY KEY,machine TEXT NOT NULL,body BLOB NOT NULL);
- CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,ref TEXT NOT NULL,pos INTEGER NOT NULL,idx INTEGER NOT NULL,body BLOB NOT NULL,UNIQUE(ref,pos,idx));
+ CREATE TABLE IF NOT EXISTS session_generation_floors(ref TEXT PRIMARY KEY,min_generation INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,ref TEXT NOT NULL,pos INTEGER NOT NULL,idx INTEGER NOT NULL,body BLOB NOT NULL,source_generation INTEGER NOT NULL DEFAULT 0,UNIQUE(ref,pos,idx));
  CREATE INDEX IF NOT EXISTS by_session ON events(ref,id);
  CREATE TABLE IF NOT EXISTS machines(name TEXT PRIMARY KEY,seen INTEGER NOT NULL DEFAULT 0,info BLOB);
  CREATE TABLE IF NOT EXISTS members(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,name TEXT NOT NULL,path TEXT NOT NULL,paths TEXT NOT NULL DEFAULT '',PRIMARY KEY(machine,key));
@@ -60,7 +61,80 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 	_, _ = db.ExecContext(ctx, `ALTER TABLE members ADD COLUMN paths TEXT NOT NULL DEFAULT ''`)
+	if err = migrateCoordinatorEventGeneration(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db}, nil
+}
+
+func migrateCoordinatorEventGeneration(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(events)`)
+	if err != nil {
+		return err
+	}
+	hasSourceGen := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err = rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "source_generation" {
+			hasSourceGen = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if hasSourceGen {
+		return nil
+	}
+	if _, err = tx.ExecContext(ctx, `ALTER TABLE events ADD COLUMN source_generation INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	sRows, err := tx.QueryContext(ctx, `SELECT ref, body FROM sessions`)
+	if err != nil {
+		return err
+	}
+	type sessGen struct {
+		ref string
+		gen int64
+	}
+	var toBackfill []sessGen
+	for sRows.Next() {
+		var ref string
+		var raw []byte
+		if err = sRows.Scan(&ref, &raw); err != nil {
+			sRows.Close()
+			return err
+		}
+		var sess store.Session
+		if json.Unmarshal(raw, &sess) == nil && sess.SourceGeneration > 0 {
+			toBackfill = append(toBackfill, sessGen{ref: ref, gen: sess.SourceGeneration})
+		}
+	}
+	if err = sRows.Err(); err != nil {
+		sRows.Close()
+		return err
+	}
+	sRows.Close()
+	for _, item := range toBackfill {
+		if _, err = tx.ExecContext(ctx, `UPDATE events SET source_generation = ? WHERE ref = ? AND source_generation = 0`, item.gen, item.ref); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 func (s *Store) Close() { _ = s.db.Close() }
 func (s *Store) Heartbeat(ctx context.Context, m string) error {
@@ -146,16 +220,42 @@ func (s *Store) ReadMachine(ctx context.Context, m string) (store.MachineInfo, e
 	return info, e
 }
 func (s *Store) WriteBatch(ctx context.Context, r store.Session, events []store.Event) error {
+	_, err := s.WriteBatchWithRevision(ctx, r, events)
+	return err
+}
+
+func (s *Store) WriteBatchWithRevision(ctx context.Context, r store.Session, events []store.Event) (bool, error) {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return e
+		return false, e
 	}
 	defer tx.Rollback()
-	var previous []byte
-	if e = tx.QueryRowContext(ctx, "SELECT body FROM sessions WHERE ref=?", r.Ref.String()).Scan(&previous); e == nil {
-		var old store.Session
-		if e = json.Unmarshal(previous, &old); e != nil {
-			return e
+	refKey := r.Ref.String()
+	var floor int64
+	if e = tx.QueryRowContext(ctx, "SELECT min_generation FROM session_generation_floors WHERE ref=?", refKey).Scan(&floor); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return false, e
+	}
+	var prevBody []byte
+	prevErr := tx.QueryRowContext(ctx, "SELECT body FROM sessions WHERE ref=?", refKey).Scan(&prevBody)
+	if prevErr != nil && !errors.Is(prevErr, sql.ErrNoRows) {
+		return false, prevErr
+	}
+	remoteGen := floor
+	var old store.Session
+	if prevErr == nil {
+		if e = json.Unmarshal(prevBody, &old); e != nil {
+			return false, e
+		}
+		if old.SourceGeneration > remoteGen {
+			remoteGen = old.SourceGeneration
+		}
+	}
+	if r.SourceGeneration < remoteGen {
+		return false, &store.StaleGenerationError{CurrentGeneration: remoteGen, Owner: old.Owner, OwnerKnown: prevErr == nil}
+	}
+	if prevErr == nil {
+		if r.CWD == "" && old.CWD != "" {
+			r.CWD = old.CWD
 		}
 		if !r.TitleSynced && r.CustomTitle == "" {
 			r.CustomTitle = old.CustomTitle
@@ -166,30 +266,243 @@ func (s *Store) WriteBatch(ctx context.Context, r store.Session, events []store.
 		if r.Activity.IsZero() {
 			r.Activity = old.Activity
 		}
-	} else if !errors.Is(e, sql.ErrNoRows) {
-		return e
+
+		if old.Started != nil {
+			r.Started = old.Started
+		}
+		if old.Updated.After(r.Updated) {
+			r.Updated = old.Updated
+		}
 	}
 	r.TitleSynced = false
 	b, e := json.Marshal(r)
 	if e != nil {
-		return e
+		return false, e
 	}
-	if _, e = tx.ExecContext(ctx, "INSERT INTO sessions VALUES(?,?,?) ON CONFLICT(ref) DO UPDATE SET body=excluded.body", r.Ref.String(), r.Machine, b); e != nil {
-		return e
+	if _, e = tx.ExecContext(ctx, "INSERT INTO sessions VALUES(?,?,?) ON CONFLICT(ref) DO UPDATE SET body=excluded.body", refKey, r.Machine, b); e != nil {
+		return false, e
 	}
 	if e = register(ctx, tx, r.Machine, store.WorkspaceRef{Key: r.WorkspaceID, Name: r.Workspace}); e != nil {
-		return e
+		return false, e
+	}
+	revised := prevErr == nil && old.Owner != r.Owner
+	cwdChanged := prevErr == nil && old.CWD != "" && r.CWD != "" && filepath.Clean(old.CWD) != filepath.Clean(r.CWD)
+	var incomingReadyIDs map[string]bool
+	var batchRelIDs map[string]bool
+	var downgradedRelIDs map[string]bool
+	if cwdChanged {
+		cutoffGen := r.SourceGeneration
+		if r.SourceGeneration == old.SourceGeneration {
+			cutoffGen = r.SourceGeneration + 1
+		}
+		for _, ev := range events {
+			for id := range store.RelativeImageAttachmentIDs(ev.Event) {
+				if batchRelIDs == nil {
+					batchRelIDs = map[string]bool{}
+				}
+				batchRelIDs[id] = true
+			}
+		}
+		if len(events) > 0 {
+			type effectiveEvent struct {
+				sourceGen int64
+				ev        engine.Event
+				invalid   bool
+			}
+			effectiveByPos := map[[2]int64]effectiveEvent{}
+			acceptedPos := make(map[[2]int64]bool, len(events))
+			for _, ev := range events {
+				pos := [2]int64{ev.Offset, int64(ev.Index)}
+				cur, exists := effectiveByPos[pos]
+				if !exists {
+					var prevEvBody []byte
+					var prevEvGen int64
+					err := tx.QueryRowContext(ctx, "SELECT body, source_generation FROM events WHERE ref=? AND pos=? AND idx=?", refKey, ev.Offset, ev.Index).Scan(&prevEvBody, &prevEvGen)
+					if err == nil {
+						exists = true
+						var existingEv engine.Event
+						if json.Unmarshal(prevEvBody, &existingEv) != nil {
+							cur = effectiveEvent{sourceGen: prevEvGen, invalid: true}
+						} else {
+							cur = effectiveEvent{sourceGen: prevEvGen, ev: existingEv}
+						}
+					} else if !errors.Is(err, sql.ErrNoRows) {
+						return false, err
+					}
+				}
+				var targetEv engine.Event
+				acceptedIncoming := false
+				if exists {
+					higherGen := r.SourceGeneration > cur.sourceGen
+					if cur.invalid {
+						if !higherGen {
+							effectiveByPos[pos] = cur
+							continue
+						}
+						acceptedIncoming = len(ev.Event.Parts) > 0 && store.ValidEventImageParts(ev.Event, ev.Event.Parts)
+						targetEv = ev.Event
+					} else {
+						sameContent := store.SameEventContent(cur.ev, ev.Event)
+						if !higherGen && !sameContent {
+							effectiveByPos[pos] = cur
+							continue
+						}
+						if sameContent {
+							merged := store.MergeEventPartsAtGen(cur.ev.Parts, ev.Event.Parts, cur.ev, true, higherGen, nil)
+							acceptedIncoming = len(ev.Event.Parts) > 0 && slices.Equal(merged, ev.Event.Parts) && store.ValidEventImageParts(cur.ev, merged)
+							targetEv = cur.ev
+							targetEv.Parts = merged
+						} else {
+							acceptedIncoming = len(ev.Event.Parts) > 0 && store.ValidEventImageParts(ev.Event, ev.Event.Parts)
+							targetEv = ev.Event
+						}
+					}
+					effectiveByPos[pos] = effectiveEvent{sourceGen: r.SourceGeneration, ev: targetEv}
+				} else {
+					acceptedIncoming = len(ev.Event.Parts) > 0 && store.ValidEventImageParts(ev.Event, ev.Event.Parts)
+					targetEv = ev.Event
+					effectiveByPos[pos] = effectiveEvent{sourceGen: r.SourceGeneration, ev: targetEv}
+				}
+				if acceptedIncoming {
+					acceptedPos[pos] = true
+				}
+			}
+			for pos := range acceptedPos {
+				targetEv := effectiveByPos[pos].ev
+				if len(targetEv.Parts) == 0 || !store.ValidEventImageParts(targetEv, targetEv.Parts) {
+					continue
+				}
+				for id := range store.ReadyRelativeImageAttachmentIDs(targetEv) {
+					if incomingReadyIDs == nil {
+						incomingReadyIDs = map[string]bool{}
+					}
+					incomingReadyIDs[id] = true
+				}
+			}
+		}
+		rows, qerr := tx.QueryContext(ctx, "SELECT id, body FROM events WHERE ref=? AND source_generation < ?", refKey, cutoffGen)
+		if qerr != nil {
+			return false, qerr
+		}
+		type pendingDowngrade struct {
+			id   int64
+			body []byte
+		}
+		var updates []pendingDowngrade
+		for rows.Next() {
+			var id int64
+			var raw []byte
+			if serr := rows.Scan(&id, &raw); serr != nil {
+				rows.Close()
+				return false, serr
+			}
+			var existingEv engine.Event
+			if json.Unmarshal(raw, &existingEv) != nil || len(existingEv.Parts) == 0 {
+				continue
+			}
+			relIDs := store.RelativeImageAttachmentIDs(existingEv)
+			if len(relIDs) == 0 {
+				continue
+			}
+			changed := false
+			for idx, p := range existingEv.Parts {
+				if p.Type == "image" && relIDs[p.AttachmentID] && !incomingReadyIDs[p.AttachmentID] {
+					if downgradedRelIDs == nil {
+						downgradedRelIDs = map[string]bool{}
+					}
+					downgradedRelIDs[p.AttachmentID] = true
+					if p.Status != "missing" {
+						existingEv.Parts[idx].Status = "missing"
+						changed = true
+					}
+				}
+			}
+			if changed {
+				nb, merr := json.Marshal(existingEv)
+				if merr != nil {
+					rows.Close()
+					return false, merr
+				}
+				updates = append(updates, pendingDowngrade{id: id, body: nb})
+			}
+		}
+		if rerr := rows.Err(); rerr != nil {
+			rows.Close()
+			return false, rerr
+		}
+		rows.Close()
+		for _, u := range updates {
+			if _, uerr := tx.ExecContext(ctx, "UPDATE events SET body=? WHERE id=?", u.body, u.id); uerr != nil {
+				return false, uerr
+			}
+			revised = true
+		}
+	}
+	hasReady := func(id string) bool {
+		if downgradedRelIDs[id] {
+			return false
+		}
+		if cwdChanged && batchRelIDs[id] && !incomingReadyIDs[id] {
+			return false
+		}
+		return true
 	}
 	for _, ev := range events {
-		b, e = json.Marshal(ev.Event)
-		if e != nil {
-			return e
+		nextEv := ev.Event
+		var prevEvBody []byte
+		var prevEvGen int64
+		evErr := tx.QueryRowContext(ctx, "SELECT body, source_generation FROM events WHERE ref=? AND pos=? AND idx=?", refKey, ev.Offset, ev.Index).Scan(&prevEvBody, &prevEvGen)
+		if evErr == nil {
+			eventHigherGen := r.SourceGeneration > prevEvGen
+			var existingEv engine.Event
+			if json.Unmarshal(prevEvBody, &existingEv) == nil {
+				sameContent := store.SameEventContent(existingEv, nextEv)
+				if sameContent {
+					merged := store.MergeEventPartsAtGen(existingEv.Parts, nextEv.Parts, existingEv, true, eventHigherGen, hasReady)
+					if slices.Equal(existingEv.Parts, merged) {
+						if eventHigherGen {
+							if _, uerr := tx.ExecContext(ctx, "UPDATE events SET source_generation=? WHERE ref=? AND pos=? AND idx=?", r.SourceGeneration, refKey, ev.Offset, ev.Index); uerr != nil {
+								return false, uerr
+							}
+						}
+						continue
+					}
+					nextEv = existingEv
+					nextEv.Parts = merged
+					revised = true
+				} else if !eventHigherGen {
+					// Never overwrite existing event content within the same generation.
+					continue
+				} else {
+					if preservable := store.PreservableImageAttachmentIDs(existingEv, nextEv); len(preservable) > 0 {
+						nextEv.Parts = store.MergeEventParts(existingEv.Parts, nextEv.Parts, true, func(id string) bool {
+							return preservable[id] && hasReady(id)
+						})
+					}
+					revised = true
+				}
+			} else if !eventHigherGen {
+				continue
+			} else {
+				revised = true
+			}
+		} else if !errors.Is(evErr, sql.ErrNoRows) {
+			return false, evErr
+		} else if len(nextEv.Parts) > 0 {
+			revised = true
 		}
-		if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO events(ref,pos,idx,body) VALUES(?,?,?,?)", r.Ref.String(), ev.Offset, ev.Index, b); e != nil {
-			return e
+		b, e = json.Marshal(nextEv)
+		if e != nil {
+			return false, e
+		}
+		if _, e = tx.ExecContext(ctx, "INSERT INTO events(ref,pos,idx,body,source_generation) VALUES(?,?,?,?,?) ON CONFLICT(ref,pos,idx) DO UPDATE SET body=excluded.body, source_generation=excluded.source_generation", refKey, ev.Offset, ev.Index, b, r.SourceGeneration); e != nil {
+			return false, e
 		}
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return false, e
+	}
+	return revised, nil
 }
 func (s *Store) DeleteSession(ctx context.Context, ref store.Ref) error {
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -197,12 +510,140 @@ func (s *Store) DeleteSession(ctx context.Context, ref store.Ref) error {
 		return e
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"events", "sessions"} {
+	for _, table := range []string{"events", "sessions", "session_generation_floors"} {
 		if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE ref=?", ref.String()); e != nil {
 			return e
 		}
 	}
 	return tx.Commit()
+}
+func (s *Store) DeleteSessionBefore(ctx context.Context, ref store.Ref, beforeGeneration int64) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	refKey := ref.String()
+	var floor int64
+	if e = tx.QueryRowContext(ctx, "SELECT min_generation FROM session_generation_floors WHERE ref=?", refKey).Scan(&floor); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return e
+	}
+	var prevBody []byte
+	prevErr := tx.QueryRowContext(ctx, "SELECT body FROM sessions WHERE ref=?", refKey).Scan(&prevBody)
+	if prevErr != nil && !errors.Is(prevErr, sql.ErrNoRows) {
+		return prevErr
+	}
+	remoteGen := floor
+	var old store.Session
+	if prevErr == nil {
+		if e = json.Unmarshal(prevBody, &old); e != nil {
+			return e
+		}
+		if old.SourceGeneration > remoteGen {
+			remoteGen = old.SourceGeneration
+		}
+	}
+	if beforeGeneration <= 0 {
+		if remoteGen > 0 {
+			return &store.StaleGenerationError{CurrentGeneration: remoteGen, Owner: old.Owner, OwnerKnown: prevErr == nil}
+		}
+		for _, table := range []string{"events", "sessions"} {
+			if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE ref=?", refKey); e != nil {
+				return e
+			}
+		}
+		return tx.Commit()
+	}
+	if beforeGeneration < floor || (prevErr == nil && old.SourceGeneration >= beforeGeneration) {
+		return &store.StaleGenerationError{CurrentGeneration: remoteGen, Owner: old.Owner, OwnerKnown: prevErr == nil}
+	}
+	if _, e = tx.ExecContext(ctx, `INSERT INTO session_generation_floors(ref,min_generation) VALUES(?,?)
+		ON CONFLICT(ref) DO UPDATE SET min_generation=MAX(session_generation_floors.min_generation,excluded.min_generation)`, refKey, beforeGeneration); e != nil {
+		return e
+	}
+	for _, table := range []string{"events", "sessions"} {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE ref=?", refKey); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func (s *Store) TakeoverSessionBefore(ctx context.Context, ref store.Ref, beforeGeneration int64, owner string) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	refKey := ref.String()
+	var floor int64
+	if e = tx.QueryRowContext(ctx, "SELECT min_generation FROM session_generation_floors WHERE ref=?", refKey).Scan(&floor); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return e
+	}
+	var prevBody []byte
+	prevErr := tx.QueryRowContext(ctx, "SELECT body FROM sessions WHERE ref=?", refKey).Scan(&prevBody)
+	if prevErr != nil && !errors.Is(prevErr, sql.ErrNoRows) {
+		return prevErr
+	}
+	remoteGen := floor
+	var old store.Session
+	if prevErr == nil {
+		if e = json.Unmarshal(prevBody, &old); e != nil {
+			return e
+		}
+		if old.SourceGeneration > remoteGen {
+			remoteGen = old.SourceGeneration
+		}
+	}
+	if beforeGeneration <= 0 {
+		if remoteGen > 0 {
+			return &store.StaleGenerationError{CurrentGeneration: remoteGen, Owner: old.Owner, OwnerKnown: prevErr == nil}
+		}
+		if prevErr == nil {
+			old.Owner = owner
+			nb, merr := json.Marshal(old)
+			if merr != nil {
+				return merr
+			}
+			if _, e = tx.ExecContext(ctx, "UPDATE sessions SET body=? WHERE ref=?", nb, refKey); e != nil {
+				return e
+			}
+		}
+		return tx.Commit()
+	}
+	if beforeGeneration < floor || (prevErr == nil && old.SourceGeneration >= beforeGeneration) {
+		return &store.StaleGenerationError{CurrentGeneration: remoteGen, Owner: old.Owner, OwnerKnown: prevErr == nil}
+	}
+	if _, e = tx.ExecContext(ctx, `INSERT INTO session_generation_floors(ref,min_generation) VALUES(?,?)
+		ON CONFLICT(ref) DO UPDATE SET min_generation=MAX(session_generation_floors.min_generation,excluded.min_generation)`, refKey, beforeGeneration); e != nil {
+		return e
+	}
+	if prevErr == nil {
+		old.Owner = owner
+		old.SourceGeneration = beforeGeneration
+		nb, merr := json.Marshal(old)
+		if merr != nil {
+			return merr
+		}
+		if _, e = tx.ExecContext(ctx, "UPDATE sessions SET body=? WHERE ref=?", nb, refKey); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func (s *Store) sessionOwned(ctx context.Context, ref store.Ref) (bool, error) {
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, "SELECT body FROM sessions WHERE ref=?", ref.String()).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var sess store.Session
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return false, err
+	}
+	return sess.Owner != "", nil
 }
 func decode(b []byte) (store.Session, error) {
 	var r store.Session
@@ -292,8 +733,12 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 }
 
 func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int64) (bool, error) {
+	owned, err := s.sessionOwned(ctx, ref)
+	if err != nil || owned {
+		return false, err
+	}
 	var exists bool
-	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM events WHERE ref=? AND id=?)", ref.String(), cursor).Scan(&exists)
+	err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM events WHERE ref=? AND id=?)", ref.String(), cursor).Scan(&exists)
 	return exists, err
 }
 
@@ -322,7 +767,7 @@ func indexTranscript(ctx context.Context, tx *sql.Tx, ref store.Ref) ([]store.Tr
 		CASE WHEN body->>'$.type'='user' AND
 			(trim(coalesce(body->>'$.text',''),char(9,10,13,32))<>'' OR json_array_length(body->'$.parts')>0)
 			THEN 'user' ELSE '' END
-		FROM events WHERE ref=?`, ref.String())
+		FROM events WHERE ref=? AND NOT EXISTS (SELECT 1 FROM sessions WHERE ref=? AND coalesce(body->>'$.owner','')<>'')`, ref.String(), ref.String())
 	if err != nil {
 		return nil, err
 	}
@@ -588,6 +1033,9 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 		row, err := decode(raw)
 		if err != nil {
 			return nil, err
+		}
+		if row.Owner != "" && !strings.Contains(strings.ToLower(row.Title), strings.ToLower(opts.Query)) {
+			continue
 		}
 		if store.UnderDir(row.CWD, opts.CWD) {
 			matches = append(matches, row)

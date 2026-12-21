@@ -47,6 +47,8 @@ func (d *daemon) upload(ctx context.Context) error {
 // on the next pass, and the Sink stays open for everything else.
 type sessionsRefused struct{ error }
 
+func (e sessionsRefused) Unwrap() error { return e.error }
+
 // connect returns the open Sink, opening it if needed. It returns neither a Sink nor an
 // error while waiting out a failure.
 func (d *daemon) connect(ctx context.Context) (store.Sink, error) {
@@ -115,6 +117,94 @@ func (d *daemon) beat(ctx context.Context, sink store.Sink) error {
 	return nil
 }
 
+var errSessionRebased = errors.New("session generation rebased")
+
+func (d *daemon) drainOutbox(ctx context.Context, sink store.Sink) (map[local.Key]bool, []error, error) {
+	rebasedOutbox := map[int64]bool{}
+	blocked := map[local.Key]bool{}
+	var rejected []error
+	for range 6 {
+		outbox, err := d.db.Outbox(ctx)
+		if err != nil {
+			return blocked, rejected, err
+		}
+		progressed := false
+		for _, del := range outbox {
+			if blocked[del.Key] {
+				continue
+			}
+			stillPending, err := d.db.OutboxPending(ctx, del)
+			if err != nil {
+				return blocked, rejected, err
+			}
+			if !stillPending {
+				progressed = true
+				continue
+			}
+			ref := store.Ref{Machine: d.cfg.Machine, Engine: del.Engine, NativeID: del.NativeID}
+			if del.OwnerOnly && del.Owner != "" {
+				if os, ok := sink.(store.OwnerTakeoverSink); ok {
+					err = os.TakeoverSessionBefore(ctx, ref, del.BeforeGeneration, del.Owner)
+				} else if del.BeforeGeneration > 0 {
+					if fs, ok := sink.(store.FencedDeleteSink); ok {
+						err = fs.DeleteSessionBefore(ctx, ref, del.BeforeGeneration)
+					} else {
+						err = sink.DeleteSession(ctx, ref)
+					}
+				} else {
+					err = sink.DeleteSession(ctx, ref)
+				}
+			} else if del.BeforeGeneration > 0 {
+				if fs, ok := sink.(store.FencedDeleteSink); ok {
+					err = fs.DeleteSessionBefore(ctx, ref, del.BeforeGeneration)
+				} else {
+					err = sink.DeleteSession(ctx, ref)
+				}
+			} else {
+				err = sink.DeleteSession(ctx, ref)
+			}
+			if err != nil {
+				if errors.Is(err, store.ErrOwnerTakeoverUnsupported) {
+					blocked[del.Key] = true
+					rejected = append(rejected, fmt.Errorf("%s/%s: %w", del.Engine, del.NativeID, err))
+					continue
+				}
+				var stale *store.StaleGenerationError
+				if errors.As(err, &stale) && !rebasedOutbox[del.ID] {
+					rerr := d.db.RebaseOutboxDelete(ctx, del, stale.CurrentGeneration, stale.Owner, stale.OwnerKnown)
+					if rerr == nil {
+						rebasedOutbox[del.ID] = true
+						progressed = true
+						continue
+					}
+					if errors.Is(rerr, local.ErrConversationChanged) {
+						progressed = true
+						continue
+					}
+				}
+				return blocked, rejected, err
+			}
+			if err = d.db.Deleted(ctx, del); err != nil {
+				return blocked, rejected, err
+			}
+			progressed = true
+		}
+		if !progressed {
+			return blocked, rejected, nil
+		}
+	}
+	outbox, err := d.db.Outbox(ctx)
+	if err != nil {
+		return blocked, rejected, err
+	}
+	for _, del := range outbox {
+		if !blocked[del.Key] {
+			return blocked, rejected, local.ErrConversationChanged
+		}
+	}
+	return blocked, rejected, nil
+}
+
 // push runs one upload pass. Deletes go first, so that a replaced or excluded session
 // is cleared before its new content arrives.
 func (d *daemon) push(ctx context.Context, sink store.Sink) error {
@@ -122,17 +212,9 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 	if err := d.beat(ctx, sink); err != nil {
 		return err
 	}
-	outbox, err := d.db.Outbox(ctx)
+	blockedOutbox, rejected, err := d.drainOutbox(ctx, sink)
 	if err != nil {
 		return err
-	}
-	for _, del := range outbox {
-		if err = sink.DeleteSession(ctx, store.Ref{Machine: d.cfg.Machine, Engine: del.Engine, NativeID: del.NativeID}); err != nil {
-			return err
-		}
-		if err = d.db.Deleted(ctx, del); err != nil {
-			return err
-		}
 	}
 	dirty, err := d.db.Dirty(ctx)
 	if err != nil {
@@ -140,9 +222,29 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 	}
 	// One session the Sink refuses must not hold back the others. If the Sink itself is
 	// gone, the heartbeat fails too and the pass ends.
-	var rejected []error
+	pushHadOldReplica := false
 	for _, item := range dirty {
-		if err = d.pushSession(ctx, sink, item); err != nil {
+		if blockedOutbox[item.Key] {
+			continue
+		}
+		hadOld, err := d.pushSession(ctx, sink, item, true)
+		if hadOld {
+			pushHadOldReplica = true
+		}
+		if errors.Is(err, errSessionRebased) {
+			if fresh, ok, ferr := d.db.DirtySession(ctx, item.Key); ferr != nil {
+				err = ferr
+			} else if ok {
+				var hadOld2 bool
+				hadOld2, err = d.pushSession(ctx, sink, fresh, false)
+				if hadOld2 {
+					pushHadOldReplica = true
+				}
+			} else {
+				err = nil
+			}
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return err
 			}
@@ -174,11 +276,20 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 			rejected = append(rejected, err)
 		}
 	}
-	if err = d.uploadEarlierImages(ctx, sink); err != nil && ctx.Err() == nil {
-		rejected = append(rejected, err)
+	earlierErr := d.uploadEarlierImages(ctx, sink)
+	if earlierErr != nil && ctx.Err() == nil {
+		rejected = append(rejected, earlierErr)
 	}
-	if err = d.uploadTurnSummaries(ctx, sink); err != nil && ctx.Err() == nil {
-		rejected = append(rejected, err)
+	summaryErr := d.uploadTurnSummaries(ctx, sink)
+	if summaryErr != nil && ctx.Err() == nil {
+		rejected = append(rejected, summaryErr)
+	}
+	if len(rejected) == 0 && !pushHadOldReplica && earlierErr == nil && summaryErr == nil && ctx.Err() == nil {
+		if _, ok := sink.(store.TurnResultSink); ok && sinkSupportsImageRepair(sink) {
+			if err = d.db.TryCompleteImageRepair(ctx); err != nil && ctx.Err() == nil {
+				rejected = append(rejected, err)
+			}
+		}
 	}
 	if len(rejected) > 0 {
 		return sessionsRefused{errors.Join(rejected...)}
@@ -214,7 +325,7 @@ func (d *daemon) managedRow(ctx context.Context, row *store.Session) {
 
 // pushSession sends a session's row with its new events, a batch at a time. A session
 // with an owner sends its row alone: its content is kept elsewhere.
-func (d *daemon) pushSession(ctx context.Context, sink store.Sink, item local.Dirty) error {
+func (d *daemon) pushSession(ctx context.Context, sink store.Sink, item local.Dirty, allowRebase bool) (bool, error) {
 	item.Row.TitleSynced = true
 	d.managedRow(ctx, &item.Row)
 	if at, ok := nativeActivityAfterFailure(ctx, d.db, d.sessions, []store.Session{item.Row})[item.Key]; ok {
@@ -223,31 +334,70 @@ func (d *daemon) pushSession(ctx context.Context, sink store.Sink, item local.Di
 		item.Row.Updated, item.Row.Status, item.Row.IncompleteReason = at, "", ""
 	}
 	uploaded := item.Uploaded
+	sessionHadOldReplica := false
 	for {
 		var events []store.Event
 		last := uploaded
+		srcGen := item.SourceGen
 		if item.Row.Owner == "" {
+			var eventCWD string
 			var err error
-			if events, last, err = d.db.EventsAfter(ctx, item.Key, uploaded, uploadBatch); err != nil {
-				return err
+			if events, last, srcGen, eventCWD, err = d.db.EventsAfterWithGen(ctx, item.Key, uploaded, uploadBatch); err != nil {
+				return sessionHadOldReplica, err
+			}
+			if len(events) > 0 && (srcGen != item.SourceGen || (eventCWD != "" && eventCWD != item.Row.CWD)) {
+				return sessionHadOldReplica, local.ErrConversationChanged
+			}
+			if len(events) == 0 {
+				srcGen = item.SourceGen
 			}
 		}
-		if err := d.uploadResultImages(ctx, sink, item.Row, events); err != nil && !errors.Is(err, store.ErrTurnResultsUnavailable) {
-			return err
+		beforeGen, err := d.db.ResultImageBackfillGen(ctx, item.Row.Ref)
+		if err != nil {
+			return sessionHadOldReplica, err
 		}
+		sentMissing, hadOldReplica, err := d.uploadResultImages(ctx, sink, item.Row, events, srcGen)
+		if hadOldReplica {
+			sessionHadOldReplica = true
+		}
+		if err != nil && !errors.Is(err, store.ErrTurnResultsUnavailable) {
+			var stale *store.StaleGenerationError
+			if errors.As(err, &stale) && allowRebase {
+				if _, rerr := d.db.RebaseGeneration(ctx, item.Key, srcGen, stale.CurrentGeneration, stale.Owner, stale.OwnerKnown); rerr == nil {
+					return sessionHadOldReplica, errSessionRebased
+				}
+			}
+			return sessionHadOldReplica, err
+		}
+		if srcGen >= 0 {
+			curGen, curOwner, excluded, pendingDelete, gerr := d.db.NativeUploadState(ctx, item.Row.Ref)
+			if gerr != nil {
+				return sessionHadOldReplica, gerr
+			}
+			if excluded || pendingDelete || curGen != srcGen || curOwner != item.Row.Owner {
+				return sessionHadOldReplica, local.ErrConversationChanged
+			}
+		}
+		item.Row.SourceGeneration = max(srcGen, 0)
 		if err := sink.WriteBatch(ctx, item.Row, events); err != nil {
-			return err
+			var stale *store.StaleGenerationError
+			if errors.As(err, &stale) && allowRebase {
+				if _, rerr := d.db.RebaseGeneration(ctx, item.Key, srcGen, stale.CurrentGeneration, stale.Owner, stale.OwnerKnown); rerr == nil {
+					return sessionHadOldReplica, errSessionRebased
+				}
+			}
+			return sessionHadOldReplica, err
 		}
 		more := len(events) == uploadBatch
-		if err := d.db.Uploaded(ctx, item, last, !more); err != nil {
-			return err
+		if err := d.db.UploadedWithImageBackfill(ctx, item, last, !more, sentMissing, beforeGen, hadOldReplica, srcGen); err != nil {
+			return sessionHadOldReplica, err
 		}
 		if !more {
-			return nil
+			return sessionHadOldReplica, nil
 		}
 		uploaded = last
 		if err := d.beat(ctx, sink); err != nil {
-			return err
+			return sessionHadOldReplica, err
 		}
 	}
 }

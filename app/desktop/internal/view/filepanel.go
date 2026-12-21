@@ -66,6 +66,7 @@ type panelPath struct {
 	entries     []os.DirEntry
 	code        *editor.State
 	image       ui.ImageSource
+	view        imageViewport
 	message     string
 	truncated   bool
 	unsupported bool
@@ -242,14 +243,29 @@ func (a *App) readPanelPathAtLine(p *filePanel, path string, directory bool, lin
 	a.openPanelFile(p, path, line, true)
 }
 
+func (a *App) readPathInPane(p *filePanel, path string, directory bool, line int) {
+	if directory {
+		a.openPanelDirectory(p, path, "")
+		return
+	}
+	a.openPanelFileInPane(p, path, line, true)
+}
+
 func (a *App) openPanelFile(p *filePanel, path string, line int, syncDir bool) {
 	a.fileRequest++
 	path = filepath.Clean(path)
 	scope := p.directoryScope()
-	local := !scope.remote || p.standalone
-	if local && a.openLocalMedia(path) {
+	if (!scope.remote || p.standalone) && a.openLocalMedia(path) {
 		return
 	}
+	a.openPanelFileInPane(p, path, line, syncDir)
+}
+
+func (a *App) openPanelFileInPane(p *filePanel, path string, line int, syncDir bool) {
+	a.fileRequest++
+	path = filepath.Clean(path)
+	scope := p.directoryScope()
+	local := !scope.remote || p.standalone
 	if p.opening != nil && p.opening.path == path {
 		p.opening.targetLine, p.opening.jumpToLine = line, line > 0
 		return
@@ -381,6 +397,10 @@ func (a *App) reloadPanelPath(p *filePanel, item *panelPath, directory bool) {
 				result.code = item.code
 			}
 			result.targetLine, result.jumpToLine = item.targetLine, item.jumpToLine
+			if item.image != nil && result.image != nil {
+				result.view = item.view
+				result.view.syncSource(result.image, true)
+			}
 			*item = result
 			if directory && p.revealPending && p.revealPath != "" && filepath.Dir(p.revealPath) == item.path {
 				scrollPanelListToPath(p, p.revealPath, true)

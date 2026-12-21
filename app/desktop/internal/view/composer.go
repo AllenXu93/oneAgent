@@ -200,14 +200,9 @@ func (a *App) composer(c *ui.Context) {
 				a.annotationSummary(c, inflight)
 			}
 			if len(a.attachments) > 0 {
-				// The narrow card keeps its attachments on one height-capped,
-				// sideways-scrolling line: a stack of thumbnails would
-				// otherwise push the action row out of a short window.
-				if a.composerNarrow(c) {
-					a.attachmentRowCompact(c)
-				} else {
-					a.attachmentRow(c)
-				}
+				a.attachmentRow(c)
+			} else {
+				a.resetAttachmentsScroll()
 			}
 			if a.sendErr != "" {
 				ui.Text(c, a.sendErr).FontSize(11.5).TextColor(t.Danger).MaxLines(2).

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/store"
@@ -36,10 +37,24 @@ type Options struct {
 
 // Sink is an HTTP client for the gateway's /v1/ingest endpoints.
 type Sink struct {
-	base    string
-	token   string
-	machine string
-	client  *http.Client
+	base                     string
+	token                    string
+	machine                  string
+	client                   *http.Client
+	imageRepairSupported     atomic.Bool
+	summaryRevisionSupported atomic.Bool
+}
+
+// SupportsCorruptImageRepair reports whether the gateway advertised support
+// for replacing legacy corrupt stored turn images on backfill.
+func (s *Sink) SupportsCorruptImageRepair() bool {
+	return s.imageRepairSupported.Load()
+}
+
+// SupportsSummaryRevision reports whether the last turn image or turn summary
+// upload hit a gateway replica advertising monotonic summary_revision support.
+func (s *Sink) SupportsSummaryRevision() bool {
+	return s.summaryRevisionSupported.Load()
 }
 
 // Open validates the options and returns a Sink. It makes no network request;
@@ -99,6 +114,21 @@ func (s *Sink) WriteBatch(ctx context.Context, row store.Session, events []store
 
 func (s *Sink) DeleteSession(ctx context.Context, ref store.Ref) error {
 	return s.post(ctx, "/v1/ingest/sessions/delete", ref, nil)
+}
+
+func (s *Sink) DeleteSessionBefore(ctx context.Context, ref store.Ref, beforeGeneration int64) error {
+	return s.post(ctx, "/v1/ingest/sessions/delete", struct {
+		store.Ref
+		BeforeGeneration int64 `json:"before_generation,omitempty"`
+	}{ref, beforeGeneration}, nil)
+}
+
+func (s *Sink) TakeoverSessionBefore(ctx context.Context, ref store.Ref, beforeGeneration int64, owner string) error {
+	return s.post(ctx, "/v1/ingest/sessions/takeover", struct {
+		store.Ref
+		BeforeGeneration int64  `json:"before_generation,omitempty"`
+		Owner            string `json:"owner"`
+	}{ref, beforeGeneration, owner}, nil)
 }
 
 func (s *Sink) WriteMachine(ctx context.Context, machine string, info store.MachineInfo) error {
@@ -163,20 +193,51 @@ func (s *Sink) post(ctx context.Context, path string, in, out any) error {
 	}
 	data, readErr := turnresult.ReadBounded(resp.Body, limit)
 	if resp.StatusCode/100 != 2 {
+		if path == "/v1/ingest/turn-images" && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed) {
+			s.imageRepairSupported.Store(false)
+			s.summaryRevisionSupported.Store(false)
+		}
 		message := strings.TrimSpace(string(data))
 		var envelope struct {
-			Error string `json:"error"`
+			Error             string `json:"error"`
+			CurrentGeneration int64  `json:"current_generation"`
+			CurrentRevision   int64  `json:"current_revision"`
+			Owner             string `json:"owner"`
+			OwnerKnown        bool   `json:"owner_known"`
 		}
-		if json.Unmarshal(data, &envelope) == nil && envelope.Error != "" {
-			message = envelope.Error
+		if json.Unmarshal(data, &envelope) == nil {
+			if resp.StatusCode == http.StatusConflict && envelope.CurrentGeneration > 0 {
+				return &store.StaleGenerationError{
+					CurrentGeneration: envelope.CurrentGeneration,
+					Owner:             envelope.Owner,
+					OwnerKnown:        envelope.OwnerKnown,
+				}
+			}
+			if resp.StatusCode == http.StatusConflict && envelope.CurrentRevision > 0 {
+				return &store.StaleSummaryRevisionError{
+					CurrentRevision: envelope.CurrentRevision,
+				}
+			}
+			if envelope.Error != "" {
+				message = envelope.Error
+			}
 		}
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
+		}
+		if path == "/v1/ingest/sessions/takeover" && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+			return fmt.Errorf("%w: %s", store.ErrOwnerTakeoverUnsupported, message)
 		}
 		return &requestError{Status: resp.StatusCode, Message: message}
 	}
 	if readErr != nil {
 		return readErr
+	}
+	if path == "/v1/ingest/heartbeat" || path == "/v1/ingest/turn-images" {
+		s.imageRepairSupported.Store(resp.Header.Get("X-OneAgent-Image-Repair") == "1")
+	}
+	if path == "/v1/ingest/turn-images" || path == "/v1/ingest/turn-results" {
+		s.summaryRevisionSupported.Store(resp.Header.Get("X-OneAgent-Summary-Revision") == "1")
 	}
 	if out != nil && len(data) > 0 {
 		return json.Unmarshal(data, out)
