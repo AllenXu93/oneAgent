@@ -14,10 +14,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/session"
@@ -25,38 +27,438 @@ import (
 	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/turnresult"
 	"github.com/AllenXu93/oneAgent/turnreview"
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 var cachedImageName = regexp.MustCompile(`^[a-f0-9]{64}\.(png|jpg|gif|webp|bmp)$`)
 
-func resultImageSource(cwd, source string) ([]byte, error) {
+// resultImagePolicy defines which local directories materializeImages may read
+// image files from: the private attachment cache, the session's cwd (which also
+// resolves relative Markdown links), and registered workspace directories.
+type resultImagePolicy struct {
+	cwd         string
+	stateDir    string
+	excludeDirs []string
+	rootsLoaded bool
+	roots       []string
+}
+
+func newResultImagePolicy(cwd, stateDir string, cfg config.Config) *resultImagePolicy {
+	return &resultImagePolicy{
+		cwd:         cwd,
+		stateDir:    stateDir,
+		excludeDirs: cfg.Collect.ExcludeDirs,
+	}
+}
+
+func (p *resultImagePolicy) workspaceRoots() []string {
+	if p == nil {
+		return nil
+	}
+	if !p.rootsLoaded {
+		p.roots = workspaceImageRoots(p.stateDir)
+		p.rootsLoaded = true
+	}
+	return p.roots
+}
+
+func workspaceImageRoots(stateDir string) []string {
+	if stateDir == "" {
+		return nil
+	}
+	reg, err := workspace.Open(stateDir)
+	if err != nil {
+		return nil
+	}
+	var roots []string
+	seen := map[string]struct{}{}
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || !filepath.IsAbs(dir) {
+			return
+		}
+		dir = filepath.Clean(dir)
+		if dir == string(filepath.Separator) {
+			return
+		}
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real == string(filepath.Separator) {
+			return
+		}
+		if _, ok := seen[dir]; ok {
+			return
+		}
+		seen[dir] = struct{}{}
+		roots = append(roots, dir)
+	}
+	for _, w := range reg.List() {
+		for _, d := range w.Directories() {
+			add(d.Path)
+			add(d.Repo)
+		}
+	}
+	return roots
+}
+
+func workspacePolicyFingerprint(stateDir string, cfg config.Config) string {
+	roots := slices.Clone(workspaceImageRoots(stateDir))
+	slices.Sort(roots)
+	excludes := make([]string, 0, len(cfg.Collect.ExcludeDirs))
+	for _, dir := range cfg.Collect.ExcludeDirs {
+		if dir = strings.TrimSpace(dir); dir != "" {
+			excludes = append(excludes, filepath.Clean(dir))
+		}
+	}
+	slices.Sort(excludes)
+	var b strings.Builder
+	b.WriteString("v1\x00roots\x00")
+	for _, r := range roots {
+		b.WriteString(r)
+		b.WriteByte(0)
+	}
+	b.WriteString("exclude\x00")
+	for _, e := range excludes {
+		b.WriteString(e)
+		b.WriteByte(0)
+	}
+	return turnresult.Digest([]byte(b.String()))
+}
+
+func workspaceStamp(stateDir string) string {
+	if stateDir == "" {
+		return ""
+	}
+	info, err := os.Stat(filepath.Join(stateDir, workspace.FileName))
+	if err != nil {
+		return "ws:none;"
+	}
+	var dev, ino uint64
+	var ctime int64
+	if _, ok := info.Sys().(*syscall.Stat_t); ok {
+		id := nativeFileIdentity(info)
+		dev, ino, ctime = id.Device, id.Inode, id.Change
+	}
+	return fmt.Sprintf("ws:%d/%d/%d/%d/%d;", dev, ino, info.Size(), info.ModTime().UnixNano(), ctime)
+}
+
+func pathMatchesExcludeDirs(p string, excludeDirs []string) bool {
+	if len(excludeDirs) == 0 || p == "" {
+		return false
+	}
+	cleanP := filepath.Clean(p)
+	realP, realErr := filepath.EvalSymlinks(cleanP)
+	var realDirP string
+	if realErr != nil {
+		if rd, err := filepath.EvalSymlinks(filepath.Dir(cleanP)); err == nil {
+			realDirP = filepath.Join(rd, filepath.Base(cleanP))
+		}
+	}
+	within := func(cand, dir string) bool {
+		if cand == "" || dir == "" {
+			return false
+		}
+		return cand == dir || strings.HasPrefix(cand, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
+	}
+	for _, raw := range excludeDirs {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		cleanDir := filepath.Clean(raw)
+		realDir := cleanDir
+		if r, err := filepath.EvalSymlinks(cleanDir); err == nil {
+			realDir = r
+		}
+		if within(cleanP, cleanDir) || within(cleanP, realDir) {
+			return true
+		}
+		if realErr == nil && (within(realP, cleanDir) || within(realP, realDir)) {
+			return true
+		}
+		if realDirP != "" && (within(realDirP, cleanDir) || within(realDirP, realDir)) {
+			return true
+		}
+	}
+	return false
+}
+
+type missingFileProbe struct {
+	path   string
+	exists bool
+	size   int64
+	mtime  int64
+	mode   os.FileMode
+	dev    uint64
+	ino    uint64
+	ctime  int64
+	uid    uint32
+	gid    uint32
+}
+
+func probeMissingFile(path string) missingFileProbe {
+	p := missingFileProbe{path: path}
+	info, err := os.Stat(path)
+	if err != nil {
+		return p
+	}
+	p.exists = true
+	p.size = info.Size()
+	p.mtime = info.ModTime().UnixNano()
+	p.mode = info.Mode()
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		id := nativeFileIdentity(info)
+		p.dev = id.Device
+		p.ino = id.Inode
+		p.ctime = id.Change
+		p.uid = st.Uid
+		p.gid = st.Gid
+	}
+	return p
+}
+
+func missingProbesChanged(probes []missingFileProbe) bool {
+	for _, want := range probes {
+		if probeMissingFile(want.path) != want {
+			return true
+		}
+	}
+	return false
+}
+
+func evalExistingPrefix(path string) (string, bool) {
+	cur := filepath.Clean(path)
+	var tail []string
+	for {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				real = filepath.Join(real, tail[i])
+			}
+			return real, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func rawPathTraversesExclude(base, raw string, excludeDirs []string) bool {
+	if len(excludeDirs) == 0 || raw == "" {
+		return false
+	}
+	cur := base
+	if filepath.IsAbs(raw) {
+		cur = string(filepath.Separator)
+	}
+	if cur != "" && pathMatchesExcludeDirs(cur, excludeDirs) {
+		return true
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(raw), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		if pathMatchesExcludeDirs(cur, excludeDirs) {
+			return true
+		}
+	}
+	return false
+}
+
+func resultImageSource(policy *resultImagePolicy, source string) ([]byte, missingFileProbe, error) {
 	u, err := url.Parse(source)
 	if err != nil || source == "" || (u.Scheme != "" && (u.Scheme != "file" || u.Host != "")) || u.Host != "" {
-		return nil, turnresult.ErrNotFound
+		return nil, missingFileProbe{}, turnresult.ErrNotFound
 	}
 	path := u.Path
 	if cache, err := engine.CachedImageDir(); err == nil {
 		if filepath.Dir(path) == cache && cachedImageName.MatchString(filepath.Base(path)) {
+			// Probe before reading so a file created or finished concurrently
+			// after a failed read always differs on the next check.
+			probe := probeMissingFile(path)
 			data, err := readResultFile(cache, filepath.Base(path), turnresult.MaxImage)
 			if err == nil && turnresult.Digest(data) == strings.SplitN(filepath.Base(path), ".", 2)[0] {
-				return data, nil
+				return data, probe, nil
 			}
-			return nil, turnresult.ErrNotFound
+			return nil, probe, turnresult.ErrNotFound
 		}
 	}
-	if cwd == "" {
-		return nil, turnresult.ErrNotFound
+	if policy == nil {
+		return nil, missingFileProbe{}, turnresult.ErrNotFound
 	}
-	if filepath.IsAbs(path) {
-		path, err = filepath.Rel(cwd, path)
-		if err != nil {
-			return nil, err
+	if !filepath.IsAbs(path) {
+		// Relative Markdown image links resolve only within the session's own cwd,
+		// never against unrelated registered workspaces. Clean before both exclude
+		// checks and os.OpenRoot so the checked path and opened path always match.
+		if policy.cwd == "" || !filepath.IsLocal(path) {
+			return nil, missingFileProbe{}, turnresult.ErrNotFound
+		}
+		if rawPathTraversesExclude(policy.cwd, path, policy.excludeDirs) {
+			return nil, missingFileProbe{}, turnresult.ErrNotFound
+		}
+		cleanRel := filepath.Clean(path)
+		if !filepath.IsLocal(cleanRel) {
+			return nil, missingFileProbe{}, turnresult.ErrNotFound
+		}
+		full := filepath.Join(policy.cwd, cleanRel)
+		probe := probeMissingFile(full)
+		data, err, blocked := readResultFileChecked(policy.cwd, cleanRel, turnresult.MaxImage, full, policy.excludeDirs)
+		if blocked {
+			return nil, missingFileProbe{}, turnresult.ErrNotFound
+		}
+		return data, probe, err
+	}
+	if rawPathTraversesExclude("", path, policy.excludeDirs) {
+		return nil, missingFileProbe{}, turnresult.ErrNotFound
+	}
+	var retryProbe missingFileProbe
+	cleanCWD := ""
+	if policy.cwd != "" {
+		cleanCWD = filepath.Clean(policy.cwd)
+		if data, probe, err, matched, blocked := readImageUnderRoot(cleanCWD, path, policy.excludeDirs); matched {
+			if blocked {
+				return nil, missingFileProbe{}, turnresult.ErrNotFound
+			}
+			if err == nil {
+				return data, probe, nil
+			}
+			if retryProbe.path == "" && probe.path != "" {
+				retryProbe = probe
+			}
 		}
 	}
-	if !filepath.IsLocal(path) {
-		return nil, turnresult.ErrNotFound
+	for _, root := range policy.workspaceRoots() {
+		if root == cleanCWD {
+			continue
+		}
+		if data, probe, err, matched, blocked := readImageUnderRoot(root, path, policy.excludeDirs); matched {
+			if blocked {
+				return nil, missingFileProbe{}, turnresult.ErrNotFound
+			}
+			if err == nil {
+				return data, probe, nil
+			}
+			if retryProbe.path == "" && probe.path != "" {
+				retryProbe = probe
+			}
+		}
 	}
-	return readResultFile(cwd, path, turnresult.MaxImage)
+	return nil, retryProbe, turnresult.ErrNotFound
+}
+
+func readImageUnderRoot(root, path string, excludeDirs []string) (data []byte, probe missingFileProbe, err error, matched bool, blocked bool) {
+	root = filepath.Clean(root)
+	if root == "" || !filepath.IsAbs(root) || root == string(filepath.Separator) {
+		return nil, missingFileProbe{}, nil, false, false
+	}
+	realRoot, realRootErr := filepath.EvalSymlinks(root)
+	if realRootErr == nil && realRoot == string(filepath.Separator) {
+		return nil, missingFileProbe{}, nil, false, false
+	}
+	cleanPath := filepath.Clean(path)
+	if rel, rerr := filepath.Rel(root, cleanPath); rerr == nil && filepath.IsLocal(rel) {
+		probe = probeMissingFile(cleanPath)
+		data, err, blocked = readResultFileChecked(root, rel, turnresult.MaxImage, cleanPath, excludeDirs)
+		if blocked {
+			return nil, missingFileProbe{}, err, true, true
+		}
+		return data, probe, err, true, false
+	}
+	// Handle canonicalized workspace roots when path traverses a host prefix
+	// symlink (such as /var -> /private/var on macOS). Resolve only root and
+	// path's parent directory so a leaf symlink outside allowed roots cannot
+	// reach into a registered workspace. Keep probing the lexical cleanPath so
+	// retargeting a directory symlink within the workspace invalidates cache.
+	if realRootErr != nil {
+		return nil, missingFileProbe{}, nil, false, false
+	}
+	realDir, derr := filepath.EvalSymlinks(filepath.Dir(cleanPath))
+	if derr != nil {
+		// Parent directory may not exist yet for a late-arriving image inside a
+		// registered workspace (for example via /var -> /private/var on macOS).
+		if resolved, ok := evalExistingPrefix(cleanPath); ok {
+			if rel, rerr := filepath.Rel(realRoot, resolved); rerr == nil && filepath.IsLocal(rel) {
+				if len(excludeDirs) > 0 && (pathMatchesExcludeDirs(cleanPath, excludeDirs) || pathMatchesExcludeDirs(resolved, excludeDirs)) {
+					return nil, missingFileProbe{}, turnresult.ErrNotFound, true, true
+				}
+				return nil, probeMissingFile(cleanPath), os.ErrNotExist, true, false
+			}
+		}
+		return nil, missingFileProbe{}, nil, false, false
+	}
+	candidate := filepath.Join(realDir, filepath.Base(cleanPath))
+	rel, rerr := filepath.Rel(realRoot, candidate)
+	if rerr != nil || !filepath.IsLocal(rel) {
+		return nil, missingFileProbe{}, nil, false, false
+	}
+	probe = probeMissingFile(cleanPath)
+	data, err, blocked = readResultFileChecked(realRoot, rel, turnresult.MaxImage, cleanPath, excludeDirs)
+	if blocked {
+		return nil, missingFileProbe{}, err, true, true
+	}
+	return data, probe, err, true, false
+}
+
+func readResultFileChecked(root, rel string, limit int64, refPath string, excludeDirs []string) ([]byte, error, bool) {
+	rel = filepath.Clean(rel)
+	if !filepath.IsLocal(rel) {
+		return nil, turnresult.ErrNotFound, false
+	}
+	if len(excludeDirs) > 0 {
+		if refPath != "" && pathMatchesExcludeDirs(refPath, excludeDirs) {
+			return nil, turnresult.ErrNotFound, true
+		}
+		cur := root
+		if pathMatchesExcludeDirs(cur, excludeDirs) {
+			return nil, turnresult.ErrNotFound, true
+		}
+		if rel != "." {
+			for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+				cur = filepath.Join(cur, seg)
+				if pathMatchesExcludeDirs(cur, excludeDirs) {
+					return nil, turnresult.ErrNotFound, true
+				}
+			}
+		}
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err, false
+	}
+	defer dir.Close()
+	info, err := dir.Stat(rel)
+	if err != nil {
+		return nil, err, false
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, turnresult.ErrInvalid, false
+	}
+	file, err := dir.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err, false
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, turnresult.ErrInvalid, false
+	}
+	if len(excludeDirs) > 0 {
+		// Bind the exclusion check to the exact inode opened via os.OpenRoot.
+		realTarget, rerr := filepath.EvalSymlinks(filepath.Join(root, rel))
+		if rerr != nil {
+			return nil, turnresult.ErrNotFound, true
+		}
+		targetInfo, serr := os.Stat(realTarget)
+		if serr != nil || !os.SameFile(opened, targetInfo) || pathMatchesExcludeDirs(realTarget, excludeDirs) {
+			return nil, turnresult.ErrNotFound, true
+		}
+	}
+	data, err := turnresult.ReadBounded(file, limit)
+	return data, err, false
 }
 
 // Agy writes uploaded images and rendered tool results outside the working
@@ -140,15 +542,15 @@ func readResultInRoot(dir *os.Root, path string, limit int64) ([]byte, error) {
 }
 
 func imageOccurrence(identity string, index int) string {
-	return "img_" + turnresult.Digest(fmt.Appendf(nil, "%s\x00%d", identity, index))
+	return local.ImageOccurrence(identity, index)
 }
 
 func nativeImageIdentity(offset int64, index int, e engine.Event) string {
-	return fmt.Sprintf("n/%d/%d/%d/%s/%s", offset, index, e.Time.UnixNano(), e.NativeMessageID, turnresult.Digest([]byte(messageMatchText(e.MediaText()))))
+	return local.NativeImageIdentity(offset, index, e)
 }
 
 func conversationImage(ctx context.Context, db *local.Store, ref store.Ref, cwd, source string) ([]byte, error) {
-	data, err := resultImageSource(cwd, source)
+	data, _, err := resultImageSource(&resultImagePolicy{cwd: cwd, rootsLoaded: true}, source)
 	if err != nil && ref.Engine == "agy" && ref.NativeID != "" {
 		return agyResultImage(ctx, db, ref, source)
 	}
@@ -181,46 +583,195 @@ func agyMatchingImages(ctx context.Context, db *local.Store, ref store.Ref, cwd,
 	return true
 }
 
-func materializeImages(ctx context.Context, db *local.Store, ref store.Ref, key, cwd, identity string, e *engine.Event) ([]turnresult.Asset, error) {
+type imageMaterializeOptions struct {
+	queueUpload            bool
+	mirrorSession          string
+	mirrorAssetIDs         []string
+	guardNativeGen         bool
+	nativeGen              int64
+	rejectUnpinnedRelative bool
+	storedFallback         func(imageIndex int, occurrenceID, sourceURL string, requireSourceMatch bool) (turnresult.Asset, []byte, string, bool, error)
+}
+
+func materializeImages(ctx context.Context, db *local.Store, key string, ref store.Ref, policy *resultImagePolicy, identity string, e *engine.Event, opts imageMaterializeOptions) ([]turnresult.Asset, []missingFileProbe, error) {
 	parts, images := engine.MessageParts(e.MediaText())
 	if len(parts) == 0 {
-		return nil, nil
+		return nil, nil, nil
+	}
+	expectedNativeGen := int64(-1)
+	if opts.guardNativeGen {
+		expectedNativeGen = opts.nativeGen
 	}
 	assets := make([]turnresult.Asset, 0, len(images))
+	var retryProbes []missingFileProbe
 	for i, image := range images {
 		id := imageOccurrence(identity, i)
+		mirrorID := ""
+		if opts.mirrorSession != "" && opts.mirrorSession != key && i < len(opts.mirrorAssetIDs) {
+			mirrorID = opts.mirrorAssetIDs[i]
+		}
 		part := &parts[image.Part]
 		part.AttachmentID = id
-		_, asset, _, err := db.ResultAsset(ctx, key, id, false)
+		_, asset, digest, validated, cachedSource, err := db.ResultAssetMeta(ctx, key, id)
 		if err != nil && !errors.Is(err, turnresult.ErrNotFound) {
-			return nil, err
+			return nil, nil, err
 		}
-		if asset.Status == "ready" {
-			part.Status = asset.Status
-			assets = append(assets, asset)
-			continue
+		inferredLegacySource := false
+		if asset.Status == "ready" && cachedSource == "" {
+			inferred, ierr := db.LegacyAssetSource(ctx, key, id)
+			if ierr != nil {
+				return nil, nil, ierr
+			}
+			if inferred != "" {
+				cachedSource = inferred
+				inferredLegacySource = true
+			}
+		}
+		var data []byte
+		var probe missingFileProbe
+		replaceDigest := ""
+		policyCWD := ""
+		if policy != nil {
+			policyCWD = policy.cwd
+		}
+		effectiveSource := local.EffectiveImageSource(policyCWD, image.Source)
+		unpinnedLegacyRel := cachedSource != "" && store.IsRelativeImageSource(image.Source) && policyCWD != "" && cachedSource != effectiveSource
+		sourceChanged := cachedSource != "" && image.Source != "" && (!local.CacheSourceMatches(cachedSource, image.Source, effectiveSource) || (opts.rejectUnpinnedRelative && unpinnedLegacyRel))
+		upgradeSource := ""
+		if !sourceChanged && inferredLegacySource {
+			// Preserve unpinned legacy relative sources as raw relative paths so
+			// historical screenshots are neither overwritten by later files at
+			// the same path nor falsely bound to the current working directory.
+			upgradeSource = cachedSource
+		}
+		if asset.Status == "ready" && !sourceChanged {
+			if digest != "" && validated {
+				if upgradeSource != "" {
+					_ = db.SetResultAssetSource(ctx, key, id, digest, upgradeSource)
+				}
+				if mirrorID != "" {
+					if err := db.MirrorConversationImageAsset(ctx, key, id, opts.mirrorSession, mirrorID, e.TurnID, ref, opts.queueUpload, expectedNativeGen); err != nil {
+						return nil, nil, err
+					}
+				}
+				part.Status = asset.Status
+				assets = append(assets, asset)
+				continue
+			}
+			// Unvalidated or older-version blob: load directly by immutable
+			// digest so a concurrent repair can never cause an old corrupt
+			// digest to be marked validated.
+			if digest != "" {
+				cachedData, derr := db.ResultBlob(ctx, digest)
+				if derr != nil && !errors.Is(derr, turnresult.ErrNotFound) {
+					return nil, nil, derr
+				}
+				if derr == nil && turnresult.Digest(cachedData) == digest {
+					if _, validErr := turnresult.ImageType(cachedData); validErr == nil {
+						_ = db.MarkResultBlobValidated(ctx, digest)
+						if upgradeSource != "" {
+							_ = db.SetResultAssetSource(ctx, key, id, digest, upgradeSource)
+						}
+						if mirrorID != "" {
+							if err := db.MirrorConversationImageAsset(ctx, key, id, opts.mirrorSession, mirrorID, e.TurnID, ref, opts.queueUpload, expectedNativeGen); err != nil {
+								return nil, nil, err
+							}
+						}
+						part.Status = asset.Status
+						assets = append(assets, asset)
+						continue
+					}
+				}
+			}
+			// Cached blob failed strict image validation (for example a
+			// half-written PNG or truncated progressive JPEG cached under
+			// an older validator); re-read from disk or downgrade to
+			// missing via CAS on replaceDigest so uploads do not get stuck
+			// on HTTP 400 and concurrent repairs cannot be clobbered.
+			replaceDigest = digest
+			name := asset.Name
+			if name == "" {
+				name = fmt.Sprintf("图片 %d", i+1)
+			}
+			asset = turnresult.Asset{ID: id, Name: name, Status: "missing"}
+		} else if asset.Status == "ready" && sourceChanged {
+			// The message's image link changed while keeping the same
+			// occurrence identity (for example a rewritten native log replacing
+			// old.png with new.png); re-read the new source and replace via CAS.
+			replaceDigest = digest
+			name := asset.Name
+			if name == "" {
+				name = fmt.Sprintf("图片 %d", i+1)
+			}
+			asset = turnresult.Asset{ID: id, Name: name, Status: "missing"}
 		}
 		if asset.ID == "" {
 			asset = turnresult.Asset{ID: id, Name: fmt.Sprintf("图片 %d", i+1), Status: "missing"}
 		}
-		var data []byte
-		if image.Source != "" {
-			b, readErr := conversationImage(ctx, db, ref, cwd, image.Source)
+		storeSource := effectiveSource
+		if len(data) == 0 && opts.storedFallback != nil {
+			_, storedData, storedSource, ok, ferr := opts.storedFallback(i, id, image.Source, true)
+			if ferr != nil {
+				return nil, nil, ferr
+			}
+			// When the current session's own cache already proved a source/CWD
+			// conflict (for example rel:/dirA vs rel:/dirB), never let an
+			// unpinned legacy relative fallback preempt reading disk in policyCWD.
+			if ok && sourceChanged && store.IsRelativeImageSource(image.Source) && policyCWD != "" && storedSource != effectiveSource {
+				ok = false
+			}
+			if ok && len(storedData) > 0 {
+				if mime, mimeErr := turnresult.ImageType(storedData); mimeErr == nil {
+					asset.MIME, asset.Version, asset.Size, asset.Status = mime, turnresult.Digest(storedData), int64(len(storedData)), "ready"
+					data = storedData
+					if storedSource != "" {
+						storeSource = storedSource
+					}
+				}
+			}
+		}
+		if len(data) == 0 && image.Source != "" {
+			b, candProbe, readErr := resultImageSource(policy, image.Source)
+			probe = candProbe
+			if readErr != nil && ref.Engine == "agy" && ref.NativeID != "" {
+				b, readErr = agyResultImage(ctx, db, ref, image.Source)
+			}
 			if readErr == nil {
 				if mime, mimeErr := turnresult.ImageType(b); mimeErr == nil {
 					asset.MIME, asset.Version, asset.Size, asset.Status = mime, turnresult.Digest(b), int64(len(b)), "ready"
 					data = b
+					storeSource = effectiveSource
 				}
 			}
 		}
-		if err = db.PutResultAsset(ctx, key, e.TurnID, false, asset, data); err != nil {
-			return nil, err
+		if len(data) == 0 && !sourceChanged && opts.storedFallback != nil {
+			_, storedData, storedSource, ok, ferr := opts.storedFallback(i, id, image.Source, false)
+			if ferr != nil {
+				return nil, nil, ferr
+			}
+			if ok && len(storedData) > 0 {
+				if mime, mimeErr := turnresult.ImageType(storedData); mimeErr == nil {
+					asset.MIME, asset.Version, asset.Size, asset.Status = mime, turnresult.Digest(storedData), int64(len(storedData)), "ready"
+					data = storedData
+					if storedSource != "" {
+						storeSource = storedSource
+					}
+				}
+			}
+		}
+		actual, _, err := db.PutConversationImageAsset(ctx, key, ref, e.TurnID, asset, data, storeSource, opts.mirrorSession, mirrorID, opts.queueUpload, replaceDigest, expectedNativeGen)
+		if err != nil {
+			return nil, nil, err
+		}
+		asset = actual
+		if asset.Status != "ready" && probe.path != "" {
+			retryProbes = append(retryProbes, probe)
 		}
 		part.Status = asset.Status
 		assets = append(assets, asset)
 	}
 	e.Parts = parts
-	return assets, nil
+	return assets, retryProbes, nil
 }
 
 type resultQueries struct {
@@ -230,7 +781,7 @@ type resultQueries struct {
 }
 
 func (q resultQueries) resolve(ctx context.Context, key string) (session.Conversation, error) {
-	c, err := q.manager.Conversation(ctx, key)
+	c, err := resolveConversation(ctx, q.manager, q.db, key)
 	if err != nil {
 		return c, err
 	}
@@ -276,6 +827,36 @@ func (q resultQueries) summary(ctx context.Context, c session.Conversation, turn
 	return out, err
 }
 
+func (q resultQueries) liveImageAsset(ctx context.Context, c session.Conversation, assetID string) (bool, error) {
+	if has, err := q.db.HasConversationImage(ctx, c.ID, assetID); err != nil || has {
+		return has, err
+	}
+	if c.Ref.NativeID == "" {
+		return false, nil
+	}
+	events, tip, _, _, err := q.db.CollectedEventsWithGen(ctx, c.Ref)
+	if err != nil {
+		return false, err
+	}
+	q.conversations.recoverNativeMedia(ctx, c.Ref, tip, events)
+	for _, item := range events {
+		ev := item.Event
+		ev.Type = engine.NormalizeType(ev.Type)
+		if nativeEventAfterNextChain(ev.Time, c.RootCreated, c.NextChainAt) {
+			continue
+		}
+		if _, imgs := engine.MessageParts(ev.MediaText()); len(imgs) > 0 {
+			base := nativeImageIdentity(item.Offset, item.Index, ev)
+			for idx := range imgs {
+				if imageOccurrence(base, idx) == assetID {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
 func (q resultQueries) read(ctx context.Context, req turnresult.Request) (turnresult.Reply, error) {
 	if (req.TurnID != "" && !turnresult.ValidID(req.TurnID)) || (req.AssetID != "" && !turnresult.ValidID(req.AssetID)) ||
 		(req.AssetID == "" && req.TurnID == "") || (req.AssetID != "" && req.Review != (turnreview.Query{})) {
@@ -285,7 +866,7 @@ func (q resultQueries) read(ctx context.Context, req turnresult.Request) (turnre
 	if err != nil {
 		return turnresult.Reply{}, err
 	}
-	if req.AssetID != "" {
+	if req.AssetID != "" && q.conversations.chainBoundaryReconciled(c) {
 		// An attachment already published in this conversation can be
 		// served while another transcript holds the reconciliation lock.
 		out, err := q.readAsset(ctx, c, req)
@@ -293,7 +874,7 @@ func (q resultQueries) read(ctx context.Context, req turnresult.Request) (turnre
 			return out, err
 		}
 	}
-	_, _, err = q.conversations.snapshot(ctx, c.ID, true)
+	c, _, err = q.conversations.snapshot(ctx, req.Key, true)
 	if err != nil {
 		return turnresult.Reply{}, err
 	}
@@ -304,20 +885,51 @@ func (q resultQueries) read(ctx context.Context, req turnresult.Request) (turnre
 }
 
 func (q resultQueries) readAsset(ctx context.Context, c session.Conversation, req turnresult.Request) (turnresult.Reply, error) {
+	if strings.HasPrefix(req.AssetID, "img_") {
+		live, lerr := q.liveImageAsset(ctx, c, req.AssetID)
+		if lerr != nil {
+			return turnresult.Reply{}, lerr
+		}
+		if !live {
+			return turnresult.Reply{}, turnresult.ErrNotFound
+		}
+	}
 	turn, asset, data, err := q.db.ResultAsset(ctx, c.ID, req.AssetID, true)
 	if errors.Is(err, turnresult.ErrNotFound) && c.Ref.NativeID != "" {
 		// The upload view of a native event uses an ID based on its original
 		// file position even when the managed journal has another observation.
-		turn, asset, data, err = q.db.ResultAsset(ctx, c.Ref.Engine+":"+c.Ref.NativeID, req.AssetID, true)
+		nativeKey := c.Ref.Engine + ":" + c.Ref.NativeID
+		if nativeKey != c.ID {
+			turn, asset, data, err = q.db.ResultAsset(ctx, nativeKey, req.AssetID, true)
+		}
+		if errors.Is(err, turnresult.ErrNotFound) {
+			if aliases, aerr := q.db.ConversationAliasesForRef(ctx, c.Ref); aerr == nil {
+				for _, alias := range aliases {
+					if alias == "" || alias == c.ID || alias == nativeKey {
+						continue
+					}
+					if t, a, d, rerr := q.db.ResultAsset(ctx, alias, req.AssetID, true); rerr == nil {
+						turn, asset, data, err = t, a, d, nil
+						break
+					}
+				}
+			}
+		}
 	}
 	if err != nil {
 		return turnresult.Reply{}, err
 	}
-	if asset.Status != "ready" || (req.TurnID != "" && turn != req.TurnID) ||
-		(req.TurnID == "" && strings.HasPrefix(req.AssetID, "file_")) {
+	if (req.TurnID != "" && turn != req.TurnID) || (req.TurnID == "" && strings.HasPrefix(req.AssetID, "file_")) {
 		return turnresult.Reply{}, turnresult.ErrNotFound
 	}
-	content := turnresult.Content{Name: asset.Name, MIME: asset.MIME, Data: data}
+	if asset.Status != "ready" {
+		return turnresult.Reply{}, turnresult.ErrNotFound
+	}
+	version := asset.Version
+	if version == "" && len(data) > 0 {
+		version = turnresult.Digest(data)
+	}
+	content := turnresult.Content{Name: asset.Name, MIME: asset.MIME, Version: version, Data: data}
 	if req.Thumbnail {
 		content = turnresult.Thumbnail(content)
 	}
@@ -332,7 +944,7 @@ func (q resultQueries) publish(ctx context.Context, req turnresult.PublishReques
 	if err != nil {
 		return turnresult.Asset{}, err
 	}
-	if _, _, err = q.conversations.snapshot(ctx, c.ID, true); err != nil {
+	if c, _, err = q.conversations.snapshot(ctx, req.Key, true); err != nil {
 		return turnresult.Asset{}, err
 	}
 	if ok, err := q.db.HasResultTurn(ctx, c.ID, req.TurnID); err != nil || !ok {

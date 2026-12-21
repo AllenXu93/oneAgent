@@ -102,7 +102,7 @@ func TestMissingImageUsesLocalFileOnlyOnOwningMachine(t *testing.T) {
 			app.markdownParts(c, transcriptView{turn: turn, detail: detail, md: &app.md}, block, body, parts, false)
 		}, 700, 500)
 		window.Frame()
-		if loaded := app.images[path] != nil; loaded == remote || window.HasText("源图片已缺失") != remote {
+		if loaded := app.images[path].src != nil; loaded == remote || window.HasText("源图片已缺失") != remote {
 			t.Fatalf("remote=%v loaded=%v text=%v", remote, loaded, window.Texts())
 		}
 	}
@@ -497,7 +497,7 @@ func TestLocalMediaKeepsExistingPane(t *testing.T) {
 	}
 	openPos, ok := w.Find("用系统应用打开")
 	closePos, canClose := w.Find("关闭预览")
-	if !ok || !canClose || openPos.X < 800 || closePos.X <= openPos.X || openPos.Y < 600 || closePos.Y != openPos.Y || closePos.W > 32 {
+	if !ok || !canClose || openPos.X < 800 || closePos.X <= openPos.X || openPos.Y > 80 || closePos.Y+closePos.H/2 != openPos.Y+openPos.H/2 || closePos.W > 34 {
 		t.Fatalf("unexpected image controls %+v %+v", openPos, closePos)
 	}
 	if err := w.Click("关闭预览"); err != nil {

@@ -65,21 +65,99 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	key := Key{engineID, nativeID}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		var have string
-		err := tx.QueryRowContext(ctx, `SELECT owner FROM sessions WHERE engine = ? AND native_id = ?`, engineID, nativeID).Scan(&have)
+		var oldGen int64
+		err := tx.QueryRowContext(ctx, `SELECT owner, source_generation FROM sessions WHERE engine = ? AND native_id = ?`, engineID, nativeID).Scan(&have, &oldGen)
 		if err == nil && have == owner {
 			return nil
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `
-			INSERT INTO sessions (engine, native_id, owner, row_dirty) VALUES (?1, ?2, ?3, 1)
-			ON CONFLICT (engine, native_id) DO UPDATE SET owner = excluded.owner, row_dirty = row_dirty + 1`,
-			engineID, nativeID, owner); err != nil {
+		hadRow := err == nil
+		var newGen int64
+		if owner != "" {
+			if err = tx.QueryRowContext(ctx, `
+				INSERT INTO sessions (engine, native_id, owner, row_dirty, source_generation) VALUES (?1, ?2, ?3, 1, 1)
+				ON CONFLICT (engine, native_id) DO UPDATE SET owner = excluded.owner, row_dirty = row_dirty + 1, source_generation = source_generation + 1
+				RETURNING source_generation`,
+				engineID, nativeID, owner).Scan(&newGen); err != nil {
+				return err
+			}
+			if hadRow {
+				if _, err = tx.ExecContext(ctx, `UPDATE conversation_native SET source_generation = ?
+					WHERE engine = ? AND native_id = ? AND source_generation = ?`,
+					newGen, engineID, nativeID, oldGen); err != nil {
+					return err
+				}
+			}
+			return queueOwnerDelete(ctx, tx, key, newGen)
+		}
+		if err = tx.QueryRowContext(ctx, `
+			INSERT INTO sessions (engine, native_id, owner, row_dirty, source_generation) VALUES (?1, ?2, '', 1, 1)
+			ON CONFLICT (engine, native_id) DO UPDATE SET owner = '', row_dirty = row_dirty + 1, source_generation = source_generation + 1, uploaded_seq = 0
+			RETURNING source_generation`,
+			engineID, nativeID).Scan(&newGen); err != nil {
 			return err
 		}
-		if owner != "" {
-			return queueDelete(ctx, tx, key)
+		if hadRow {
+			if _, err = tx.ExecContext(ctx, `UPDATE conversation_native SET source_generation = ?
+				WHERE engine = ? AND native_id = ? AND source_generation = ?`,
+				newGen, engineID, nativeID, oldGen); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `
+			DELETE FROM outbox WHERE kind = 'delete' AND engine = ?1 AND native_id = ?2 AND owner_only = 1`,
+			engineID, nativeID); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `
+			UPDATE outbox SET source_generation = MAX(source_generation, ?3)
+			WHERE kind = 'delete' AND engine = ?1 AND native_id = ?2 AND owner_only = 0`,
+			engineID, nativeID, newGen); err != nil {
+			return err
+		}
+		if hadRow && have != "" {
+			// Ownership returned to this machine after a takeover deleted the
+			// remote session; re-queue known turns from summary-missing,
+			// result_assets, and turn_completions (including upload_ref matches)
+			// so gateway summaries and late-file recovery resume even if an
+			// older daemon pruned summary-missing or managed_id moved on.
+			nativeKey := engineID + ":" + nativeID
+			uploadRef := store.Ref{Machine: s.machine, Engine: engineID, NativeID: nativeID}.String()
+			var managedID string
+			_ = tx.QueryRowContext(ctx, `SELECT managed_id FROM sessions WHERE engine = ? AND native_id = ?`, engineID, nativeID).Scan(&managedID)
+			if _, err = tx.ExecContext(ctx, `INSERT INTO result_outbox(session,turn_id,kind,revision)
+				SELECT DISTINCT session, turn_id, 'summary', ?1 FROM (
+					SELECT session, turn_id FROM result_outbox
+					WHERE kind = 'summary-missing' AND turn_id <> '' AND (
+						session = ?2
+						OR (?3 <> '' AND session = ?3)
+						OR session IN (SELECT conversation FROM conversation_native WHERE engine = ?4 AND native_id = ?5)
+						OR session IN (SELECT session FROM turn_completions WHERE source = '' AND upload_ref <> '' AND (upload_ref = ?6 OR upload_ref = machine || ':' || ?2))
+					)
+					UNION
+					SELECT session, turn_id FROM result_assets
+					WHERE turn_id <> '' AND (
+						session = ?2
+						OR (?3 <> '' AND session = ?3)
+						OR session IN (SELECT conversation FROM conversation_native WHERE engine = ?4 AND native_id = ?5)
+						OR session IN (SELECT session FROM turn_completions WHERE source = '' AND upload_ref <> '' AND (upload_ref = ?6 OR upload_ref = machine || ':' || ?2))
+					)
+					UNION
+					SELECT session, turn_id FROM turn_completions
+					WHERE source = '' AND upload_ref <> '' AND turn_id <> '' AND (
+						upload_ref = ?6
+						OR upload_ref = machine || ':' || ?2
+						OR session = ?2
+						OR (?3 <> '' AND session = ?3)
+						OR session IN (SELECT conversation FROM conversation_native WHERE engine = ?4 AND native_id = ?5)
+					)
+				) AS src WHERE true
+				ON CONFLICT(session,turn_id,kind) DO UPDATE SET revision=MAX(result_outbox.revision+1, excluded.revision)`,
+				time.Now().UnixNano(), nativeKey, managedID, engineID, nativeID, uploadRef); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -207,10 +285,37 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 
 // GetSession returns one collected session. The ref's machine is ignored.
 func (s *Store) GetSession(ctx context.Context, ref store.Ref) (store.Session, error) {
-	row, err := s.scan(s.readDB.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions
-		WHERE excluded = 0 AND cwd <> '' AND engine = ? AND native_id = ?`, ref.Engine, ref.NativeID))
+	row, _, err := s.GetSessionWithGen(ctx, ref)
+	return row, err
+}
+
+// GetSessionWithGen atomically returns one collected session alongside its
+// current source_generation so callers do not race a concurrent SetOwner or
+// replacement between separate reads.
+func (s *Store) GetSessionWithGen(ctx context.Context, ref store.Ref) (store.Session, int64, error) {
+	var out store.Session
+	var started, updated, srcGen int64
+	var archived int
+	err := s.readDB.QueryRowContext(ctx, `SELECT `+sessionColumns+`, source_generation FROM sessions
+		WHERE excluded = 0 AND cwd <> '' AND engine = ? AND native_id = ?`, ref.Engine, ref.NativeID).Scan(
+		&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.CustomTitle, &srcGen)
 	if errors.Is(err, sql.ErrNoRows) {
-		return row, fmt.Errorf("%s:%s: %w", ref.Engine, ref.NativeID, ErrSessionNotCollected)
+		return out, 0, fmt.Errorf("%s:%s: %w", ref.Engine, ref.NativeID, ErrSessionNotCollected)
 	}
-	return withStatus(row), err
+	if err != nil {
+		return out, 0, err
+	}
+	out.Archived = archived != 0
+	if out.CustomTitle != "" {
+		out.Title = out.CustomTitle
+	}
+	out.Machine = s.machine
+	out.Address = out.Ref.String()
+	out.Status = store.NormalizeStatus(out.Status)
+	out.Updated = fromNano(updated)
+	if started != 0 {
+		at := fromNano(started)
+		out.Started = &at
+	}
+	return withStatus(out), srcGen, nil
 }

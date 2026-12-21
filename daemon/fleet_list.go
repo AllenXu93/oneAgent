@@ -125,11 +125,48 @@ func (f *Fleet) buildLocalRows(ctx context.Context, refs []store.Ref) ([]store.S
 	if err != nil {
 		return nil, fmt.Errorf("列出本机 session: %w", err)
 	}
+	f.applyConversationRoots(ctx, rows)
 	f.correctActivity(ctx, rows)
 	f.followNativeAfterFailure(ctx, rows)
 	f.applyGatewayReadMarks(rows)
 	f.applyWorkspaceResolution(ctx, rows)
 	return rows, nil
+}
+
+// applyConversationRoots reconciles managed row ConversationIDs against durable
+// root boundaries so deleting a later root B while its resumed run B2 survives
+// keeps the list row keyed under B instead of collapsing onto an earlier root A.
+func (f *Fleet) applyConversationRoots(ctx context.Context, rows []store.Session) {
+	if f.db == nil || f.manager == nil || len(rows) == 0 {
+		return
+	}
+	rootsByRef, err := f.db.ConversationRootsByRef(ctx)
+	if err != nil || len(rootsByRef) == 0 {
+		return
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.ManagedID == "" || row.Engine == "" || row.NativeID == "" {
+			continue
+		}
+		roots := rootsByRef[store.Ref{Engine: row.Engine, NativeID: row.NativeID}]
+		if len(roots) == 0 {
+			continue
+		}
+		needsResolve := false
+		for _, r := range roots {
+			if r.Conversation != "" && r.Conversation != row.ConversationID {
+				needsResolve = true
+				break
+			}
+		}
+		if !needsResolve {
+			continue
+		}
+		if c, rerr := resolveConversation(ctx, f.manager, f.db, row.ManagedID); rerr == nil && c.ID != "" {
+			row.ConversationID = c.ID
+		}
+	}
 }
 
 // applyWorkspaceResolution enforces the fixed local workspace resolution priority:

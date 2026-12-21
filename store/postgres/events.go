@@ -15,7 +15,12 @@ import (
 func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int64) (bool, error) {
 	var exists bool
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM events WHERE id = $1 AND machine = $2 AND engine = $3 AND native_id = $4
+		SELECT 1 FROM events e
+		WHERE e.id = $1 AND e.machine = $2 AND e.engine = $3 AND e.native_id = $4
+		AND NOT EXISTS (
+			SELECT 1 FROM sessions s
+			WHERE s.machine = e.machine AND s.engine = e.engine AND s.native_id = e.native_id AND s.owner <> ''
+		)
 	)`, cursor, ref.Machine, ref.Engine, ref.NativeID).Scan(&exists)
 	return exists, err
 }
@@ -74,7 +79,7 @@ func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64
 }
 
 func readEventRows(ctx context.Context, tx pgx.Tx, ref store.Ref, after int64, beforePosition, tail int) ([]engine.Event, []int64, error) {
-	query := `WHERE machine=$1 AND engine=$2 AND native_id=$3 AND id > $4`
+	query := `WHERE machine=$1 AND engine=$2 AND native_id=$3 AND id > $4 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.machine=$1 AND s.engine=$2 AND s.native_id=$3 AND s.owner <> '')`
 	args := []any{ref.Machine, ref.Engine, ref.NativeID, after}
 	if beforePosition > 0 {
 		args = append(args, beforePosition)

@@ -1,17 +1,19 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { ArrowDown, ChevronLeft, ChevronRight, FileDiff, FileText, Layers, Share2, X } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { ApiError, api, errorMessage, refOf } from '@/lib/api'
 import { purgeResults, readResult, readReview, saveResult, saveReview } from '@/lib/resultCache'
-import { exportResultFile } from '@/lib/resultFiles'
-import { assetKind, displayableResults, imageExtension, resultPending, reviewStatus, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
+import { exportResultFile, retainResultImageSlot } from '@/lib/resultFiles'
+import { assetKind, displayableResults, imageExtension, resolveGalleryTarget, resultImageCacheKey, resultPending, reviewStatus, validTurnID, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
 import { mono, useTheme } from '@/lib/theme'
+import { ImageLightbox } from './ImageLightbox'
 import { ReportPreview } from './ReportPreview'
 import { InlinePicture, ResultMediaContext, useResultImage, type PictureTarget, type ResultConnection } from './ResultMedia'
 import { MenuRow } from './Sheet'
 import { ShareTurn } from './ShareTurn'
+import { ZoomableImage } from './ZoomableImage'
 
 interface LoadState<T> {
   value?: T
@@ -128,7 +130,11 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
   }, [query, key, scope, turnID, attempt, connection.online, pushed, onSummary])
   const current = load.error && !load.offline ? undefined
     : (pushed !== load.readAfter ? pushed : undefined) ?? load.value ?? summary
-  const active: ResultPage = validPage(page, current) ? page : { kind: 'home' }
+  const pageValid = validPage(page, current)
+  const active: ResultPage = pageValid ? page : { kind: 'home' }
+  if (!pageValid && page.kind !== 'home') {
+    setPage({ kind: 'home' })
+  }
   const back = () => {
     if (active.kind === 'home' || (active.kind === 'share' && initialPage === 'share')) onClose()
     else if (active.kind === 'patch') setPage({ kind: 'files', version: active.version })
@@ -142,6 +148,76 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
   if (active.kind === 'picture') title = active.image.name || '原图'
   const status = current?.review.summary
   const { files, images, artifacts } = displayableResults(current)
+  const normalizedTurnID = validTurnID(turnID)
+  const imageSlotsKey = useMemo(
+    () => images.map(image => `${image.id}\x1f${image.version ?? ''}`).join('\0'),
+    [images],
+  )
+  const retainedThumbsRef = useRef<Map<string, () => void>>(new Map())
+  useEffect(() => {
+    const retained = retainedThumbsRef.current
+    const desired = new Set<string>()
+    if (scope && imageSlotsKey) {
+      for (const entry of imageSlotsKey.split('\0')) {
+        if (!entry) continue
+        const sep = entry.indexOf('\x1f')
+        const imageID = sep >= 0 ? entry.slice(0, sep) : entry
+        const imageVersion = sep >= 0 ? entry.slice(sep + 1) : ''
+        if (!imageID) continue
+        const slotID = `${scope}\0${key}\0${normalizedTurnID ?? ''}\0${imageID}\0${imageVersion}`
+        desired.add(slotID)
+        if (!retained.has(slotID)) {
+          retained.set(slotID, retainResultImageSlot(scope, key, resultImageCacheKey(imageID, true, normalizedTurnID, imageVersion || undefined)))
+        }
+      }
+    }
+    for (const [slotID, release] of [...retained.entries()]) {
+      if (!desired.has(slotID)) {
+        retained.delete(slotID)
+        release()
+      }
+    }
+  }, [scope, key, normalizedTurnID, imageSlotsKey])
+  useEffect(() => {
+    const retained = retainedThumbsRef.current
+    return () => {
+      for (const release of retained.values()) release()
+      retained.clear()
+    }
+  }, [])
+  const pictureGallery = useMemo<PictureTarget[]>(
+    () => images.map(image => ({
+      id: image.id,
+      name: image.name,
+      version: image.version,
+      ...(normalizedTurnID ? { turnID: normalizedTurnID } : {}),
+    })),
+    [images, normalizedTurnID],
+  )
+  const resolvedPicture = active.kind === 'picture' ? resolveGalleryTarget(active.image, pictureGallery) : undefined
+  if (
+    active.kind === 'picture'
+    && resolvedPicture
+    && (resolvedPicture.target.version !== active.image.version
+      || resolvedPicture.target.name !== active.image.name
+      || resolvedPicture.target.turnID !== active.image.turnID)
+  ) {
+    setPage({ kind: 'picture', image: resolvedPicture.target })
+  }
+
+  if (active.kind === 'picture') {
+    const resolved = resolvedPicture ?? resolveGalleryTarget(active.image, pictureGallery)
+    return (
+      <PictureLightbox
+        connection={connection}
+        target={resolved.target}
+        gallery={pictureGallery}
+        onSelect={image => setPage({ kind: 'picture', image })}
+        onBack={back}
+        onClose={onClose}
+      />
+    )
+  }
 
   return (
     <PreviewModal title={title} close={onClose}
@@ -163,7 +239,7 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
             <Text style={[styles.label, { color: c.text }]}>图片</Text>
             <View style={styles.pictures}>
               {images.map((image, index) => (
-                <ResultPicture key={`${image.id}:${index}`} connection={connection} image={image}
+                <ResultPicture key={`${image.id}:${index}`} connection={connection} image={image} turnID={normalizedTurnID}
                   choose={picture => setPage({ kind: 'picture', image: picture })} />
               ))}
             </View>
@@ -199,7 +275,6 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
       {active.kind === 'patch' && <ChangedPatch key={active.file.id} connection={connection} turnID={turnID} version={active.version}
         query={query} file={active.file} />}
       {active.kind === 'artifact' && <ArtifactPreview key={active.file.id} connection={connection} file={active.file} query={query} />}
-      {active.kind === 'picture' && <PicturePreview connection={connection} target={active.image} />}
     </PreviewModal>
   )
 }
@@ -209,48 +284,85 @@ function validPage(page: ResultPage, result?: TurnResult): boolean {
     case 'home':
     case 'share': return true
     case 'artifact': return !!result?.artifacts?.some(file => file.id === page.file.id)
-    case 'picture': return !!result?.images?.some(image => image.id === page.image.id)
+    case 'picture': return !!result
     case 'files':
     case 'patch': return result?.review.summary.version === page.version
   }
 }
 
-function ResultPicture({ connection, image, choose }: {
+function ResultPicture({ connection, image, turnID, choose }: {
   connection: ResultConnection
   image: ResultAsset
+  turnID?: string
   choose: (image: PictureTarget) => void
 }) {
   return (
     <ResultMediaContext.Provider value={{ connection, openImage: choose }}>
-      <InlinePicture target={{ id: image.id, name: image.name, version: image.version }} status={image.status} />
+      <InlinePicture
+        target={{
+          id: image.id,
+          name: image.name,
+          version: image.version,
+          ...(turnID ? { turnID } : {}),
+        }}
+        status={image.status}
+      />
     </ResultMediaContext.Provider>
   )
 }
 
-export function OriginalImageModal({ connection, target, onClose }: {
+export function OriginalImageModal({ connection, target, gallery, onClose }: {
   connection: ResultConnection
   target: PictureTarget
+  gallery?: PictureTarget[]
   onClose: () => void
 }) {
-  return <PreviewModal title={target.name || '原图'} close={onClose}><PicturePreview connection={connection} target={target} /></PreviewModal>
+  const [picked, setPicked] = useState<{ root: PictureTarget; current: PictureTarget }>()
+  const selected = picked?.root === target ? picked.current : target
+  const resolved = resolveGalleryTarget(selected, gallery)
+  if (resolved.target.version !== selected.version
+    || resolved.target.name !== selected.name
+    || resolved.target.turnID !== selected.turnID) {
+    setPicked({ root: target, current: resolved.target })
+  }
+  return (
+    <PictureLightbox
+      connection={connection}
+      target={resolved.target}
+      gallery={gallery}
+      onSelect={next => setPicked({ root: target, current: next })}
+      onClose={onClose}
+    />
+  )
 }
 
-function PicturePreview({ connection, target }: { connection: ResultConnection; target: PictureTarget }) {
-  const { c } = useTheme()
+function PictureLightbox({ connection, target, gallery, onSelect, onBack, onClose }: {
+  connection: ResultConnection
+  target: PictureTarget
+  gallery?: PictureTarget[]
+  onSelect?: (next: PictureTarget) => void
+  onBack?: () => void
+  onClose: () => void
+}) {
   const [retry, setRetry] = useState(0)
-  const picture = useResultImage(connection, target, false, retry)
+  const { target: activeTarget, items, index } = resolveGalleryTarget(target, gallery)
+  const picture = useResultImage(connection, activeTarget, false, retry)
   return (
-    <View style={{ flex: 1, padding: 12, gap: 8, justifyContent: 'center' }}>
-      {picture.uri ? (
-        <ScrollView maximumZoomScale={3} minimumZoomScale={1} centerContent
-          style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}>
-          <Image source={{ uri: picture.uri }} style={{ flex: 1, width: '100%' }} resizeMode="contain" />
-        </ScrollView>
-      )
-        : !picture.error ? <ActivityIndicator color={c.muted} /> : null}
-      {picture.error ? <LoadError message={picture.error} retry={() => setRetry(value => value + 1)} />
-        : picture.offline ? <Text style={{ textAlign: 'center', color: c.muted }}>离线图片</Text> : null}
-    </View>
+    <ImageLightbox
+      title={activeTarget.name || '原图'}
+      uri={picture.uri}
+      resetKey={activeTarget.turnID ? `${activeTarget.id}:${activeTarget.turnID}:${activeTarget.version ?? ''}` : `${activeTarget.id}:${activeTarget.version ?? ''}`}
+      loading={picture.loading && !picture.uri && !picture.error}
+      statusText={picture.offline ? '离线图片' : undefined}
+      errorText={picture.error}
+      onRetry={() => setRetry(value => value + 1)}
+      index={index}
+      total={items.length}
+      onPrev={onSelect && index > 0 ? () => onSelect(items[index - 1]) : undefined}
+      onNext={onSelect && index < items.length - 1 ? () => onSelect(items[index + 1]) : undefined}
+      onBack={onBack}
+      onClose={onClose}
+    />
   )
 }
 
@@ -457,8 +569,16 @@ function ArtifactPreview({ connection, file, query }: {
           </Pressable>
         </View>
         {!!exportState.error && !load.error ? <Text style={{ color: c.danger, padding: 12 }}>{exportState.error}</Text> : null}
-        {imageExtension(mime) ? <Image source={{ uri: `data:${mime};base64,${value.data}` }} resizeMode="contain" style={{ flex: 1, width: '100%' }} />
-          : text !== undefined && mime === 'text/html' ? <ReportPreview background={c.canvas} html={text} />
+        {imageExtension(mime) ? (
+          <ZoomableImage
+            uri={`data:${mime};base64,${value.data}`}
+            fileName={file.name}
+            resetKey={file.id}
+            darkSurface={false}
+            showControls
+            keyboardEnabled
+          />
+        ) : text !== undefined && mime === 'text/html' ? <ReportPreview background={c.canvas} html={text} />
             : text !== undefined ? (
               <ScrollView contentContainerStyle={styles.body}><Text selectable style={{ color: c.text, fontFamily: mono }}>
                 {text.slice(0, 128_000)}{text.length > 128_000 ? '\n… 预览已截断' : ''}

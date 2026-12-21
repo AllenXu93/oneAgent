@@ -169,6 +169,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	before := a.seenMessages(key)
 	optimistic := echoMessage{Text: prompt, Images: images, At: time.Now(), RequestID: req.RequestID, Before: before}
 	var localID string
+	a.resetAttachmentsScroll()
 	if working {
 		// A queued message belongs to the queue card from the start. Its id is
 		// local until the source names the turn the queue holds it behind.
@@ -225,7 +226,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 						a.drafts[draftKey] = text
 					}
 					a.quoteDrafts[draftKey] = appendQuotes(quotes, a.quoteDrafts[draftKey]...)
-					a.attachmentDrafts[draftKey] = append(attachments, a.attachmentDrafts[draftKey]...)
+					a.attachmentDrafts[draftKey] = appendAttachments(attachments, a.attachmentDrafts[draftKey]...)
 					return
 				}
 				a.sendErr = "发送失败：" + err.Error()
@@ -237,7 +238,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 						a.draft = text
 					}
 					a.quotes = appendQuotes(quotes, a.quotes...)
-					a.attachments = append(attachments, a.attachments...)
+					a.attachments = appendAttachments(attachments, a.attachments...)
 				}
 				if a.win != nil {
 					a.win.Invalidate()
@@ -866,7 +867,7 @@ func (a *App) restorePending(key string, items []pendingSend) {
 			texts = append(texts, p.Text)
 		}
 		quotes = appendQuotes(quotes, p.Quotes...)
-		attachments = append(attachments, p.Attachments...)
+		attachments = appendAttachments(attachments, p.Attachments...)
 	}
 	text := strings.Join(texts, "\n\n")
 	if key != a.selected {
@@ -877,7 +878,7 @@ func (a *App) restorePending(key string, items []pendingSend) {
 				a.drafts[key] = text
 			}
 		}
-		a.attachmentDrafts[key] = append(a.attachmentDrafts[key], attachments...)
+		a.attachmentDrafts[key] = appendAttachments(a.attachmentDrafts[key], attachments...)
 		a.quoteDrafts[key] = appendQuotes(a.quoteDrafts[key], quotes...)
 		return
 	}
@@ -888,7 +889,7 @@ func (a *App) restorePending(key string, items []pendingSend) {
 			a.draft = text
 		}
 	}
-	a.attachments = append(a.attachments, attachments...)
+	a.attachments = appendAttachments(a.attachments, attachments...)
 	a.quotes = appendQuotes(a.quotes, quotes...)
 	a.chat.FollowEnd = true
 	a.scrollToLast = true

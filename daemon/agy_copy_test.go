@@ -63,7 +63,7 @@ func TestAgyFleetForkCopiesSavedEvidenceThroughSelectedReply(t *testing.T) {
 	defer cancel()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
-	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6l9sAAAAASUVORK5CYII="
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"
 	pixels, err := base64.StdEncoding.DecodeString(png)
 	if err != nil {
 		t.Fatal(err)

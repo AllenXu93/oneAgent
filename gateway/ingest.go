@@ -31,6 +31,7 @@ func (g *Gateway) ingestHeartbeat(w http.ResponseWriter, r *http.Request) error 
 	if err := g.store.Heartbeat(r.Context(), req.Machine); err != nil {
 		return err
 	}
+	w.Header().Set("X-OneAgent-Image-Repair", "1")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
 }
@@ -48,20 +49,40 @@ func (g *Gateway) ingestBatch(w http.ResponseWriter, r *http.Request) error {
 	if req.Session.Machine == "" || req.Session.Engine == "" || req.Session.NativeID == "" {
 		return badRequest("session needs machine, engine and native_id")
 	}
+	if req.Session.SourceGeneration < 0 {
+		return badRequest("session source_generation must be non-negative")
+	}
 	if err := g.checkIngestMachine(r, req.Session.Machine); err != nil {
 		return err
 	}
 	if len(req.Events) > 2000 {
 		return badRequest("a batch holds at most 2000 events")
 	}
-	if err := g.store.WriteBatch(r.Context(), req.Session, req.Events); err != nil {
+	revised := false
+	if br, ok := g.store.(store.BatchRevisionSink); ok {
+		var err error
+		revised, err = br.WriteBatchWithRevision(r.Context(), req.Session, req.Events)
+		if err != nil {
+			if writeStaleGeneration(w, err) {
+				return nil
+			}
+			return err
+		}
+	} else if err := g.store.WriteBatch(r.Context(), req.Session, req.Events); err != nil {
+		if writeStaleGeneration(w, err) {
+			return nil
+		}
 		return err
 	}
 	change := streamTranscript | streamListChanged
-	for _, e := range req.Events {
-		if len(e.Event.Parts) > 0 {
-			change |= streamRevised
-			break
+	if revised {
+		change |= streamRevised
+	} else {
+		for _, e := range req.Events {
+			if len(e.Event.Parts) > 0 {
+				change |= streamRevised
+				break
+			}
 		}
 	}
 	g.publishLocalStoreChange(req.Session.Ref, change)
@@ -69,23 +90,124 @@ func (g *Gateway) ingestBatch(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type deleteRequest struct {
+	store.Ref
+	BeforeGeneration int64  `json:"before_generation,omitempty"`
+	Owner            string `json:"owner,omitempty"`
+}
+
 func (g *Gateway) ingestDelete(w http.ResponseWriter, r *http.Request) error {
-	var ref store.Ref
-	if err := decodeLimit(r, &ref, 1<<20); err != nil {
+	var req deleteRequest
+	if err := decodeLimit(r, &req, 1<<20); err != nil {
 		return err
 	}
-	if ref.Engine == "" || ref.NativeID == "" {
+	if req.Engine == "" || req.NativeID == "" {
 		return badRequest("ref needs machine, engine and native_id")
 	}
-	if err := g.checkIngestMachine(r, ref.Machine); err != nil {
+	if req.BeforeGeneration < 0 {
+		return badRequest("before_generation must be non-negative")
+	}
+	if err := g.checkIngestMachine(r, req.Machine); err != nil {
 		return err
 	}
-	if err := g.store.DeleteSession(r.Context(), ref); err != nil {
+	// Compatibility with Round-37 daemons that sent owner takeovers on /delete:
+	// never degrade an owner-tagged request into a physical DeleteSession.
+	if req.Owner != "" {
+		ts, ok := g.store.(store.OwnerTakeoverSink)
+		if !ok {
+			return statusError{http.StatusNotImplemented, errors.New("non-destructive owner takeover unavailable")}
+		}
+		if err := ts.TakeoverSessionBefore(r.Context(), req.Ref, req.BeforeGeneration, req.Owner); err != nil {
+			if writeStaleGeneration(w, err) {
+				return nil
+			}
+			return err
+		}
+		g.publishLocalStoreChange(req.Ref, streamTranscript|streamListChanged|streamRevised)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return nil
+	}
+	var err error
+	if fs, ok := g.store.(store.FencedDeleteSink); ok {
+		err = fs.DeleteSessionBefore(r.Context(), req.Ref, req.BeforeGeneration)
+	} else {
+		err = g.store.DeleteSession(r.Context(), req.Ref)
+	}
+	if err != nil {
+		if writeStaleGeneration(w, err) {
+			return nil
+		}
 		return err
 	}
-	g.publishLocalStoreChange(ref, streamTranscript|streamListChanged)
+	g.publishLocalStoreChange(req.Ref, streamTranscript|streamListChanged)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	return nil
+}
+
+type takeoverRequest struct {
+	store.Ref
+	BeforeGeneration int64  `json:"before_generation,omitempty"`
+	Owner            string `json:"owner"`
+}
+
+func (g *Gateway) ingestTakeover(w http.ResponseWriter, r *http.Request) error {
+	var req takeoverRequest
+	if err := decodeLimit(r, &req, 1<<20); err != nil {
+		return err
+	}
+	if req.Engine == "" || req.NativeID == "" || req.Owner == "" {
+		return badRequest("takeover needs machine, engine, native_id and owner")
+	}
+	if req.BeforeGeneration < 0 {
+		return badRequest("before_generation must be non-negative")
+	}
+	if err := g.checkIngestMachine(r, req.Machine); err != nil {
+		return err
+	}
+	ts, ok := g.store.(store.OwnerTakeoverSink)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("non-destructive owner takeover unavailable")}
+	}
+	if err := ts.TakeoverSessionBefore(r.Context(), req.Ref, req.BeforeGeneration, req.Owner); err != nil {
+		if writeStaleGeneration(w, err) {
+			return nil
+		}
+		return err
+	}
+	g.publishLocalStoreChange(req.Ref, streamTranscript|streamListChanged|streamRevised)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	return nil
+}
+
+func writeStaleGeneration(w http.ResponseWriter, err error) bool {
+	var stale *store.StaleGenerationError
+	if !errors.As(err, &stale) {
+		return false
+	}
+	payload := map[string]any{
+		"error":              stale.Error(),
+		"current_generation": stale.CurrentGeneration,
+	}
+	if stale.OwnerKnown {
+		payload["owner_known"] = true
+		payload["owner"] = stale.Owner
+	} else if stale.Owner != "" {
+		payload["owner"] = stale.Owner
+	}
+	writeJSON(w, http.StatusConflict, payload)
+	return true
+}
+
+func writeStaleSummaryRevision(w http.ResponseWriter, err error) bool {
+	var stale *store.StaleSummaryRevisionError
+	if !errors.As(err, &stale) {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error":            stale.Error(),
+		"current_revision": stale.CurrentRevision,
+	})
+	return true
 }
 
 type machineInfoRequest struct {

@@ -138,7 +138,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [drafts, setDrafts] = useState<TranscriptEvent[]>([])
   const [turnResults, setTurnResults] = useState(() => new Map<string, TurnResult>())
   const [authorizedResults, setAuthorizedResults] = useState(true)
-  const [originalImage, setOriginalImage] = useState<PictureTarget>()
+  const [originalImage, setOriginalImage] = useState<{ target: PictureTarget; gallery?: PictureTarget[] }>()
   // The default view keeps the tool calls, so the work is visible while it
   // happens; 工具 adds their input, output and the thinking between them.
   const [view, setView] = useState<TranscriptView>('default')
@@ -388,8 +388,11 @@ function ConversationScreen({ scope }: { scope: string }) {
   }, [connected, focused])
 
   useEffect(() => { streamConnected.current = connected }, [connected])
-  const resultConnection = useMemo(() => ({ gateway, token, scope, session: ref, online: connected }), [gateway, token, scope, ref, connected])
-  const resultMedia = useMemo(() => ({ connection: resultConnection, openImage: setOriginalImage }), [resultConnection])
+  const resultConnection = useMemo(() => ({ gateway, token, scope, session: ref, online: connected, turnResults }), [gateway, token, scope, ref, connected, turnResults])
+  const resultMedia = useMemo(() => ({
+    connection: resultConnection,
+    openImage: (target: PictureTarget, gallery?: PictureTarget[]) => setOriginalImage({ target, gallery }),
+  }), [resultConnection])
 
   const load = useCallback(
     async (mode: 'initial' | 'silent') => {
@@ -1391,7 +1394,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       <ModelEffortSheets picker={picker} models={modelOptions} efforts={effortOptions}
         model={selectedModel} effort={effortText} onModel={chooseModel} onClose={() => setPicker(null)}
         onEffort={level => { setEffortPick({ session: sessionKey, value: level }); setPicker(null) }} />
-      {originalImage && <OriginalImageModal connection={resultConnection} target={originalImage} onClose={() => setOriginalImage(undefined)} />}
+      {originalImage && <OriginalImageModal connection={resultConnection} target={originalImage.target} gallery={originalImage.gallery} onClose={() => setOriginalImage(undefined)} />}
     </View>
   )
 }

@@ -29,7 +29,8 @@ func (s *Store) Usage(ctx context.Context, opts store.UsageOptions) ([]store.Usa
 		sum(e.cache_read_tokens), sum(e.cache_write_tokens)
 		FROM events e
 		LEFT JOIN sessions s ON s.machine = e.machine AND s.engine = e.engine AND s.native_id = e.native_id
-		WHERE (e.input_tokens > 0 OR e.output_tokens > 0 OR e.cache_read_tokens > 0 OR e.cache_write_tokens > 0)
+		WHERE coalesce(s.owner, '') = ''
+		AND (e.input_tokens > 0 OR e.output_tokens > 0 OR e.cache_read_tokens > 0 OR e.cache_write_tokens > 0)
 		AND (e.usage_id = '' OR e.id = (SELECT min(d.id) FROM events d
 			WHERE d.machine = e.machine AND d.engine = e.engine AND d.usage_id = e.usage_id AND d.usage_id <> ''))`
 	var args []any

@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react'
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { ImagePlus, X } from 'lucide-react-native'
 
 import { errorMessage } from '@/lib/api'
 import { pickImages, type DraftImage } from '@/lib/imageDrafts'
 import { maxDraftImages } from '@/lib/results'
 import { useTheme } from '@/lib/theme'
+import { ImageLightbox } from './ImageLightbox'
+import { SafeThumbnail } from './SafeThumbnail'
 
 export function AddImages({ images, disabled, onChange, onError }: {
   images: DraftImage[]
@@ -46,21 +48,55 @@ export function DraftImages({ images, onRemove }: {
   onRemove?: (index: number) => void
 }) {
   const { c } = useTheme()
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   if (!images.length) return null
+  const activeIndex = previewIndex !== null && previewIndex < images.length ? previewIndex : null
+  const active = activeIndex !== null ? images[activeIndex] : undefined
   return (
-    <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
-      {images.map((image, index) => (
-        <View key={`${index}:${image.uri}`} style={styles.frame}>
-          <Image source={{ uri: image.uri }} accessibilityLabel={image.fileName ?? `图片 ${index + 1}`} style={styles.image} />
-          {onRemove ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={`移除图片 ${index + 1}`}
-              onPress={() => onRemove(index)} hitSlop={14} style={[styles.close, { backgroundColor: c.canvas }]}>
-              <X size={13} color={c.text} />
+    <>
+      <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
+        {images.map((image, index) => (
+          <View key={`${index}:${image.uri}`} style={styles.frame}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={image.fileName ? `预览 ${image.fileName}` : `预览图片 ${index + 1}`}
+              onPress={() => setPreviewIndex(index)}
+              style={styles.thumb}
+            >
+              <SafeThumbnail
+                uri={image.uri}
+                fileName={image.fileName ?? undefined}
+                knownSize={image.width && image.height ? { width: image.width, height: image.height } : undefined}
+                accessibilityLabel={image.fileName ?? `图片 ${index + 1}`}
+                style={styles.image}
+              />
             </Pressable>
-          ) : null}
-        </View>
-      ))}
-    </ScrollView>
+            {onRemove ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={`移除图片 ${index + 1}`}
+                onPress={() => {
+                  if (previewIndex === index) setPreviewIndex(null)
+                  else if (previewIndex !== null && previewIndex > index) setPreviewIndex(previewIndex - 1)
+                  onRemove(index)
+                }} hitSlop={8} style={[styles.close, { backgroundColor: c.canvas }]}>
+                <X size={13} color={c.text} />
+              </Pressable>
+            ) : null}
+          </View>
+        ))}
+      </ScrollView>
+      {active && activeIndex !== null ? (
+        <ImageLightbox
+          title={active.fileName ?? `图片 ${activeIndex + 1}`}
+          uri={active.uri}
+          resetKey={`${activeIndex}:${active.uri}`}
+          index={activeIndex}
+          total={images.length}
+          onPrev={activeIndex > 0 ? () => setPreviewIndex(activeIndex - 1) : undefined}
+          onNext={activeIndex < images.length - 1 ? () => setPreviewIndex(activeIndex + 1) : undefined}
+          onClose={() => setPreviewIndex(null)}
+        />
+      ) : null}
+    </>
   )
 }
 
@@ -68,6 +104,7 @@ const styles = StyleSheet.create({
   add: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   list: { gap: 7, paddingTop: 4, paddingRight: 5 },
   frame: { width: 58, height: 58 },
+  thumb: { width: '100%', height: '100%' },
   image: { width: '100%', height: '100%', borderRadius: 8 },
   close: { position: 'absolute', right: 0, top: 0, padding: 2, borderRadius: 10 },
 })

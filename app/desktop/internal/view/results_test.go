@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -22,9 +23,10 @@ const testResultTurn = "turn_123456789abcdef12345678"
 
 type resultTestSource struct {
 	*fakeSource
-	requests  []turnresult.Request
-	imageData []byte
-	summary   *turnreview.Summary
+	requests   []turnresult.Request
+	imageData  []byte
+	summary    *turnreview.Summary
+	turnImages map[string][]byte
 }
 
 func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request) (turnresult.Reply, error) {
@@ -54,6 +56,9 @@ func (f *resultTestSource) TurnResult(_ context.Context, req turnresult.Request)
 		res.Review.Patch = &turnreview.Patch{FileID: "two", Text: "--- a/second.go\n+++ b/second.go\n@@ -1 +1,2 @@\n first\n+second\n"}
 	case req.AssetID == "report":
 		res.Content = &turnresult.Content{Name: "report.txt", MIME: "text/plain", Data: []byte("report test")}
+	case req.AssetID != "" && f.turnImages[req.TurnID] != nil:
+		data := f.turnImages[req.TurnID]
+		res.Content = &turnresult.Content{MIME: "image/png", Data: data, Version: turnresult.Digest(data)}
 	default:
 		if f.summary != nil {
 			res.Review.Summary = *f.summary
@@ -290,6 +295,48 @@ func TestTurnResultsKeepTheEntryWhenTheSnapshotExceedsLimits(t *testing.T) {
 				t.Fatalf("unavailable review made file requests: %+v", src.requests)
 			}
 		})
+	}
+}
+
+func TestResultImagesKeepTurnAcrossPanelAndGallery(t *testing.T) {
+	const current = "turn_current_01234567"
+	red := makeTestPNG(t, 8, 5, color.RGBA{R: 255, A: 255})
+	blue := makeTestPNG(t, 13, 7, color.RGBA{B: 255, A: 255})
+	src := &resultTestSource{fakeSource: newFakeSource(t), imageData: blue, turnImages: map[string][]byte{testResultTurn: red, current: blue}}
+	a := New(src)
+	key := src.rows[0].Key
+	a.openSession(key)
+	panel := &turnResultPanel{key: key}
+	a.results.panel = panel
+	tt := ui.NewTester(func(c *ui.Context) { a.resultAssetsView(c, panel) }, 1000, 700)
+	for _, turn := range []string{current, testResultTurn} {
+		src.requests = nil
+		version := turnresult.Digest(src.turnImages[turn])
+		panel.turn = turn
+		panel.summary.Images = []turnresult.Asset{
+			{ID: "img_reused_01234567", Name: "first.png", Status: "ready", Version: version},
+			{ID: "img_second_01234567", Name: "second.png", Status: "ready", Version: version},
+		}
+		tt.Frame()
+		tt.Frame()
+		if err := tt.Click("first.png"); err != nil {
+			t.Fatal(err)
+		}
+		a.applyTurnResults(key, []turnresult.Update{{TurnID: turn, Result: panel.summary}})
+		a.switchResultPreview(a.results.preview, 1)
+		p := a.results.preview
+		if p == nil || p.content == nil || p.id != "img_second_01234567" || !bytes.Equal(p.content.Data, src.turnImages[turn]) {
+			t.Fatalf("wrong gallery content for %s, requests %+v", turn, src.requests)
+		}
+		if len(src.requests) != 4 {
+			t.Fatalf("expected two thumbnails and two originals for %s, got %+v", turn, src.requests)
+		}
+		for i, req := range src.requests {
+			if req.TurnID != turn || req.Thumbnail != (i < 2) {
+				t.Fatalf("wrong image request for %s: %+v", turn, req)
+			}
+		}
+		a.closeResultPreview()
 	}
 }
 

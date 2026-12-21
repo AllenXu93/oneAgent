@@ -240,7 +240,7 @@ function ToolDetails({ tool }: { tool: TurnTool }) {
 
 // StepRow is one line of the activity log: what ran, and the command or path it
 // ran on. Tapping the line shows its details under it.
-function StepRow({ block }: { block: TurnBlock }) {
+function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
   const { c } = useTheme()
   const [open, setOpen] = useState(false)
   const face = stepFace(block, c)
@@ -288,11 +288,11 @@ function StepRow({ block }: { block: TurnBlock }) {
           {block.kind === 'tool' && block.tool ? (
             <>
               <ToolDetails tool={block.parts?.length ? { ...block.tool, output: undefined, outputBytes: undefined } : block.tool} />
-              {!!block.parts?.length && <MessageParts parts={block.parts} text={block.tool.output ?? ''}
+              {!!block.parts?.length && <MessageParts parts={block.parts} text={block.tool.output ?? ''} turnID={turnID}
                 renderText={value => <CodeBlock label="输出" text={clipped(value)} />} />}
             </>
           ) : block.kind === 'assistant' ? (
-            <MessageParts parts={block.parts} text={block.text ?? ''} />
+            <MessageParts parts={block.parts} text={block.text ?? ''} turnID={turnID} />
           ) : (
             <Text selectable style={[styles.stepBody, { color: c.muted }]}>
               {clipped(block.text)}
@@ -373,7 +373,7 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
           <ScrollView style={styles.steps} nestedScrollEnabled>
             <View style={{ gap: 1 }}>
               {hidden.map((block, index) => (
-                <StepRow key={block.tool?.callId || `${block.kind}-${index}`} block={block} />
+                <StepRow key={block.tool?.callId || `${block.kind}-${index}`} block={block} turnID={turn.id} />
               ))}
             </View>
           </ScrollView>
@@ -393,12 +393,12 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
   )
 }
 
-function UserBlock({ block }: { block: TurnBlock }) {
+function UserBlock({ block, turnID }: { block: TurnBlock; turnID?: string }) {
   const { c } = useTheme()
   return (
     <View style={styles.userWrap}>
       <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
-        <MessageParts parts={block.parts} text={block.text ?? ''}
+        <MessageParts parts={block.parts} text={block.text ?? ''} turnID={turnID}
           renderText={value => value ? <Text selectable style={[styles.body, { color: c.text }]}>{value}</Text> : null} />
       </View>
       <View style={styles.stampRow}>
@@ -436,12 +436,12 @@ function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
     if (!parts.visible.has(block)) return
     switch (block.kind) {
       case 'user':
-        rows.push(<UserBlock key={`user-${index}`} block={block} />)
+        rows.push(<UserBlock key={`user-${index}`} block={block} turnID={turn.id} />)
         break
       case 'assistant':
         rows.push(
           <View key={`assistant-${index}`} style={styles.assistant}>
-            <MessageParts parts={block.parts} text={block.text ?? ''} />
+            <MessageParts parts={block.parts} text={block.text ?? ''} turnID={turn.id} />
             <CopyText text={block.parts?.length
               ? block.parts.flatMap(part => part.type === 'text' && part.text ? [part.text] : []).join('\n\n')
               : block.text ?? ''} label="复制回复" />

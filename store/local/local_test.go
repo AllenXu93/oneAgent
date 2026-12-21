@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -1001,5 +1002,239 @@ func TestListSessionsRefs(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].NativeID != "n2" {
 		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestDelayedDelete409DoesNotRevertNewerOwnerRelease(t *testing.T) {
+	s := open(t)
+	if err := s.Commit(ctx, key, step("/f", 10, true, "one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOwner(ctx, key.Engine, key.NativeID, "senate"); err != nil {
+		t.Fatal(err)
+	}
+	out := must(s.Outbox(ctx))
+	if len(out) != 1 || out[0].BeforeGeneration != 1 {
+		t.Fatalf("outbox after SetOwner(senate) = %+v", out)
+	}
+	inFlightDel := out[0]
+
+	// Release ownership while the gen-1 owner-only delete is in flight:
+	// local advances to gen 2 and cancels the owner-only outbox delete.
+	if err := s.SetOwner(ctx, key.Engine, key.NativeID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if outAfterRelease := must(s.Outbox(ctx)); len(outAfterRelease) != 0 {
+		t.Fatalf("expected owner-only delete cancelled on release, got %+v", outAfterRelease)
+	}
+	if err := s.RebaseOutboxDelete(ctx, inFlightDel, 1, "senate", true); !errors.Is(err, ErrConversationChanged) {
+		t.Fatalf("expected ErrConversationChanged for cancelled in-flight delete, got %v", err)
+	}
+	row, gen, err := s.GetSessionWithGen(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+	if err != nil || row.Owner != "" || gen != 2 {
+		t.Fatalf("delayed delete 409 reverted released owner: row=%+v gen=%d err=%v", row, gen, err)
+	}
+	if dirty := must(s.Dirty(ctx)); len(dirty) != 1 || dirty[0].Row.Owner != "" {
+		t.Fatalf("delayed delete 409 cleared dirty state: %+v", dirty)
+	}
+
+	// Even if a pre-upgrade DB still had a lagging non-owner outbox row
+	// (outbox.source_generation=1 while sessions.source_generation=2),
+	// RebaseOutboxDelete must realign it without reverting owner or clearing row_dirty.
+	res, err := s.db.ExecContext(ctx, `INSERT INTO outbox (kind, engine, native_id, source_generation, owner_only) VALUES ('delete', ?, ?, 1, 0)`, key.Engine, key.NativeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lagID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lagDel := Delete{ID: lagID, Key: key, BeforeGeneration: 1}
+	if err := s.RebaseOutboxDelete(ctx, lagDel, 3, "senate", true); !errors.Is(err, ErrConversationChanged) {
+		t.Fatalf("expected ErrConversationChanged for lagging outbox row, got %v", err)
+	}
+	row, gen, err = s.GetSessionWithGen(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+	if err != nil || row.Owner != "" || gen != 2 {
+		t.Fatalf("lagging outbox 409 reverted released owner: row=%+v gen=%d err=%v", row, gen, err)
+	}
+	if dirty := must(s.Dirty(ctx)); len(dirty) != 1 || dirty[0].Row.Owner != "" {
+		t.Fatalf("lagging outbox 409 cleared dirty state: %+v", dirty)
+	}
+	outAfter := must(s.Outbox(ctx))
+	if len(outAfter) != 1 || outAfter[0].BeforeGeneration != 2 {
+		t.Fatalf("expected lagging outbox row aligned to gen 2, got %+v", outAfter)
+	}
+}
+
+func TestOutboxExplicitReplaceAndExcludeNeverCancelledByOwnerReleaseOrMigration(t *testing.T) {
+	// 1. Legacy migration must preserve an explicit Replace queued while owned.
+	dir := t.TempDir()
+	s1, err := Open(dir, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.Commit(ctx, key, step("/f", 10, true, "one")); err != nil {
+		s1.Close()
+		t.Fatal(err)
+	}
+	if err := s1.SetOwner(ctx, key.Engine, key.NativeID, "senate"); err != nil {
+		s1.Close()
+		t.Fatal(err)
+	}
+	if err := s1.Replace(ctx, key); err != nil {
+		s1.Close()
+		t.Fatal(err)
+	}
+	// Simulate upgrading from Round 34 (owner_only col present, no migration marker).
+	if _, err := s1.db.ExecContext(ctx, `DELETE FROM result_outbox WHERE kind LIKE 'outbox-owner-only-%'`); err != nil {
+		s1.Close()
+		t.Fatal(err)
+	}
+	s1.Close()
+
+	s2, err := Open(dir, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	// RebaseOutboxDelete on same-gen remote release must adopt empty owner AND keep the explicit Replace delete.
+	outBefore := must(s2.Outbox(ctx))
+	if len(outBefore) != 1 {
+		t.Fatalf("expected 1 replace delete in outbox after migration, got %+v", outBefore)
+	}
+	if err := s2.RebaseOutboxDelete(ctx, outBefore[0], outBefore[0].BeforeGeneration, "", true); err != nil {
+		t.Fatalf("RebaseOutboxDelete on explicit Replace: %v", err)
+	}
+	row, gen, err := s2.GetSessionWithGen(ctx, store.Ref{Engine: key.Engine, NativeID: key.NativeID})
+	if err != nil || row.Owner != "" || gen != outBefore[0].BeforeGeneration+1 {
+		t.Fatalf("expected adopted empty owner at nextGen=%d, got row=%+v gen=%d err=%v", outBefore[0].BeforeGeneration+1, row, gen, err)
+	}
+	outRebased := must(s2.Outbox(ctx))
+	if len(outRebased) != 1 || outRebased[0].BeforeGeneration != gen {
+		t.Fatalf("explicit Replace delete was wrongly dropped on released-owner 409: %+v", outRebased)
+	}
+
+	// 2. Releasing ownership after Replace must keep the explicit Replace delete in outbox.
+	k2 := Key{Engine: "claude", NativeID: "replace-then-release"}
+	if err := s2.Commit(ctx, k2, step("/f2", 10, true, "one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.SetOwner(ctx, k2.Engine, k2.NativeID, "senate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Replace(ctx, k2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.SetOwner(ctx, k2.Engine, k2.NativeID, ""); err != nil {
+		t.Fatal(err)
+	}
+	foundK2 := false
+	for _, d := range must(s2.Outbox(ctx)) {
+		if d.Key == k2 {
+			foundK2 = true
+		}
+	}
+	if !foundK2 {
+		t.Fatalf("explicit Replace delete cancelled by SetOwner(\"\"): %+v", must(s2.Outbox(ctx)))
+	}
+
+	// 3. Exclude on an uncollected placeholder session with SetOwner("senate") must clear owner_only.
+	k3 := Key{Engine: "claude", NativeID: "placeholder-exclude"}
+	if err := s2.SetOwner(ctx, k3.Engine, k3.NativeID, "senate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Exclude(ctx, k3, Progress{Path: "/f3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.SetOwner(ctx, k3.Engine, k3.NativeID, ""); err != nil {
+		t.Fatal(err)
+	}
+	foundK3 := false
+	for _, d := range must(s2.Outbox(ctx)) {
+		if d.Key == k3 {
+			foundK3 = true
+		}
+	}
+	if !foundK3 {
+		t.Fatalf("placeholder Exclude delete cancelled by SetOwner(\"\"): %+v", must(s2.Outbox(ctx)))
+	}
+}
+
+type blockingCompletionLinkSink struct {
+	onLink func(store.CompletionLinks) error
+}
+
+func (b blockingCompletionLinkSink) LinkCompletionEvents(_ context.Context, links store.CompletionLinks) error {
+	return b.onLink(links)
+}
+
+func TestUploadCompletionLinksAckDoesNotSwallowConcurrentRebind(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	k := Key{Engine: "codex", NativeID: "r67-rebind-ack"}
+	ref := store.Ref{Machine: "mac", Engine: k.Engine, NativeID: k.NativeID}
+	uploadRef := ref.String()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.Commit(ctx, k, Step{
+		Path: "/rollout.jsonl", Offset: 100, Complete: true, Updated: now,
+		Meta:   engine.SessionMeta{CWD: "/repo"},
+		Events: []store.Event{{Offset: 100, Index: 0, Event: engine.Event{Time: now, Type: engine.TypeAssistant, Text: "reply"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dirty, err := s.Dirty(ctx)
+	if err != nil || len(dirty) != 1 {
+		t.Fatalf("expected 1 dirty session, got %d err=%v", len(dirty), err)
+	}
+	tip, err := s.CollectedPosition(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Uploaded(ctx, dirty[0], tip.Tip, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []store.TurnCompletion{
+		{Session: "convA", TurnID: "turn_r67_a_000001", Status: "completed", Title: "A", Machine: "mac", FinishedAt: now},
+		{Session: "convB", TurnID: "turn_r67_b_000002", Status: "completed", Title: "B", Machine: "mac", FinishedAt: now},
+	} {
+		if err := s.SaveCompletion(ctx, tc, uploadRef); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE turn_completions SET uploaded=1 WHERE upload_ref=?`, uploadRef); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PublishConversation(ctx, "convA", ref, tip, []ConversationEvent{{
+		Sources:    []string{"w/convA/1", "n/100/0/a"},
+		Event:      engine.Event{Time: now, Turn: 1, TurnID: "turn_r67_a_000001", Type: engine.TypeAssistant, Text: "reply"},
+		NativeLink: &store.CompletionLink{Offset: 100, Index: 0, TurnID: "turn_r67_a_000001", Turn: 1},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var delivered []string
+	sink := blockingCompletionLinkSink{
+		onLink: func(batch store.CompletionLinks) error {
+			for _, it := range batch.Items {
+				delivered = append(delivered, it.TurnID)
+				if it.TurnID == "turn_r67_a_000001" {
+					// Concurrent rebind to convB while A's link upload is in-flight
+					// (before UploadCompletionLinks runs its ack UPDATE).
+					if _, err := s.PublishConversation(ctx, "convB", ref, tip, []ConversationEvent{{
+						Sources:    []string{"w/convB/1", "n/100/0/a"},
+						Event:      engine.Event{Time: now, Turn: 1, TurnID: "turn_r67_b_000002", Type: engine.TypeAssistant, Text: "reply"},
+						NativeLink: &store.CompletionLink{Offset: 100, Index: 0, TurnID: "turn_r67_b_000002", Turn: 1},
+					}}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		},
+	}
+	if err := s.UploadCompletionLinks(ctx, sink); err != nil {
+		t.Fatalf("UploadCompletionLinks: %v", err)
+	}
+	if len(delivered) != 2 || delivered[0] != "turn_r67_a_000001" || delivered[1] != "turn_r67_b_000002" {
+		t.Fatalf("concurrent rebind link was swallowed by stale ack: delivered=%v", delivered)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -57,6 +58,7 @@ type panelPath struct {
 	entries     []os.DirEntry
 	code        *editor.State
 	image       ui.ImageSource
+	view        imageViewport
 	message     string
 	truncated   bool
 	unsupported bool
@@ -156,6 +158,10 @@ func (a *App) readPanelPathAtLine(p *filePanel, path string, directory bool, lin
 	if !directory && (p.standalone || !p.directoryScope().remote) && a.openLocalMedia(path) {
 		return
 	}
+	a.readPathInPane(p, path, directory, line)
+}
+
+func (a *App) readPathInPane(p *filePanel, path string, directory bool, line int) {
 	if !directory && p.preview != nil && p.preview.path == path {
 		p.preview.targetLine, p.preview.jumpToLine = line, line > 0
 		if line > 0 {
@@ -225,6 +231,10 @@ func (a *App) reloadPanelPath(p *filePanel, item *panelPath, directory bool) {
 				result.code = item.code
 			}
 			result.targetLine, result.jumpToLine = item.targetLine, item.jumpToLine
+			if item.image != nil && result.image != nil {
+				result.view = item.view
+				result.view.syncSource(result.image, true)
+			}
 			*item = result
 			if !directory && result.directory {
 				p.mode, p.dir, p.preview, p.list = workspaceFiles, item, nil, &ui.ListState{}
@@ -600,7 +610,16 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 				if item.markdown != "" {
 					ui.Segmented(c, &p.format, "预览", "源码").FontSize(11)
 				}
+				if item.image != nil {
+					if iw, ih := ui.ImageSize(item.image); iw > 0 && ih > 0 {
+						ui.Text(c, fmt.Sprintf("%d × %d", int(math.Round(float64(iw))), int(math.Round(float64(ih))))).
+							FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+					}
+				}
 				ui.Spacer(c)
+				if item.image != nil && fileButton(c, "全窗预览", "全窗放大预览图片").Clicked() {
+					a.openFilePanelLightbox(p)
+				}
 				if fileButton(c, "复制路径", "复制文件路径").Clicked() {
 					c.WriteClipboard(item.path)
 				}
@@ -657,8 +676,8 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 				editor.View(c, code).Grow(1).FillWidth()
 			}
 		case item.image != nil:
-			ui.Row(c).Grow(1).FillWidth().Padding(10).Children(func() {
-				ui.Image(c, item.image).Fill().Fit(ui.Contain)
+			a.embeddedImageView(c, &item.view, item.image, func() {
+				a.openFilePanelLightbox(p)
 			})
 		}
 	})

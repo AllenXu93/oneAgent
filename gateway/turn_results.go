@@ -140,7 +140,8 @@ func (g *Gateway) ingestTurnImage(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	if req.Ref.Engine == "" || req.Ref.NativeID == "" || !strings.HasPrefix(req.Asset.ID, "img_") ||
-		!turnresult.ValidID(req.Asset.ID) || (req.TurnID != "" && !turnresult.ValidID(req.TurnID)) {
+		!turnresult.ValidID(req.Asset.ID) || (req.TurnID != "" && !turnresult.ValidID(req.TurnID)) ||
+		req.SourceGeneration < 0 || req.SummaryRevision < 0 {
 		return badRequest("invalid image occurrence")
 	}
 	if len(req.Data) > 0 {
@@ -157,16 +158,22 @@ func (g *Gateway) ingestTurnImage(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	if err = st.PutTurnImage(r.Context(), req); err != nil {
+		if writeStaleGeneration(w, err) || writeStaleSummaryRevision(w, err) {
+			return nil
+		}
 		return err
 	}
+	w.Header().Set("X-OneAgent-Image-Repair", "1")
+	w.Header().Set("X-OneAgent-Summary-Revision", "1")
 	writeJSON(w, http.StatusOK, struct{}{})
 	return nil
 }
 
 type resultSummaryUpload struct {
-	Ref    store.Ref        `json:"ref"`
-	Turn   string           `json:"turn_id"`
-	Result turnresult.Reply `json:"result"`
+	Ref              store.Ref        `json:"ref"`
+	Turn             string           `json:"turn_id"`
+	Result           turnresult.Reply `json:"result"`
+	SourceGeneration int64            `json:"source_generation,omitempty"`
 }
 
 func (g *Gateway) ingestTurnResult(w http.ResponseWriter, r *http.Request) error {
@@ -178,6 +185,7 @@ func (g *Gateway) ingestTurnResult(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	if req.Ref.Engine == "" || req.Ref.NativeID == "" || !turnresult.ValidID(req.Turn) ||
+		req.SourceGeneration < 0 || req.Result.Revision < 0 ||
 		req.Result.Content != nil || len(req.Result.Review.Files) > 0 || req.Result.Review.Patch != nil ||
 		len(req.Result.Images) > turnresult.MaxAssets || len(req.Result.Artifacts) > turnresult.MaxAssets {
 		return badRequest("invalid turn result summary")
@@ -186,10 +194,19 @@ func (g *Gateway) ingestTurnResult(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	if err = st.PutTurnSummary(r.Context(), req.Ref, req.Turn, req.Result); err != nil {
+	if fs, ok := st.(store.FencedSummarySink); ok {
+		err = fs.PutTurnSummaryAt(r.Context(), req.Ref, req.Turn, req.Result, req.SourceGeneration)
+	} else {
+		err = st.PutTurnSummary(r.Context(), req.Ref, req.Turn, req.Result)
+	}
+	if err != nil {
+		if writeStaleGeneration(w, err) || writeStaleSummaryRevision(w, err) {
+			return nil
+		}
 		return err
 	}
 	g.publishLocalStoreChange(req.Ref, streamResults)
+	w.Header().Set("X-OneAgent-Summary-Revision", "1")
 	writeJSON(w, http.StatusOK, struct{}{})
 	return nil
 }
@@ -232,9 +249,25 @@ func (g *Gateway) turnResult(w http.ResponseWriter, r *http.Request) error {
 		return badRequest("asset and review queries must be separate")
 	}
 	if strings.HasPrefix(q.AssetID, "img_") {
+		byTurn, hasByTurn := st.(store.TurnImageForTurnStore)
 		img, err := st.GetTurnImage(ctx, ref, q.AssetID)
-		if err == nil && img.TurnID == q.TurnID && img.Asset.Status == "ready" {
-			return writeResultContent(w, img, q.Thumbnail, true)
+		if err == nil && img.Asset.Status == "ready" {
+			match, merr := cachedTurnImageMatchesExplicitTurn(ctx, st, ref, q.TurnID, img, hasByTurn)
+			if merr != nil {
+				return merr
+			}
+			if match {
+				return writeResultContent(w, img, q.Thumbnail, true)
+			}
+		}
+		if hasByTurn {
+			tImg, terr := byTurn.GetTurnImageForTurn(ctx, ref, q.TurnID, q.AssetID)
+			if terr == nil && tImg.Asset.Status == "ready" {
+				return writeResultContent(w, tImg, q.Thumbnail, true)
+			}
+			if terr != nil && !errors.Is(terr, turnresult.ErrNotFound) {
+				return terr
+			}
 		}
 	}
 	var saved turnresult.Reply
@@ -251,7 +284,25 @@ func (g *Gateway) turnResult(w http.ResponseWriter, r *http.Request) error {
 	}
 	result, err := g.queryTurnResult(ctx, ref, q)
 	if err != nil {
+		if strings.HasPrefix(q.AssetID, "img_") && errors.Is(err, fleet.ErrOffline) && turnSummaryRemovedImage(ctx, st, ref, q.TurnID, q.AssetID) {
+			return statusError{http.StatusNotFound, turnresult.ErrNotFound}
+		}
 		return err
+	}
+	if strings.HasPrefix(q.AssetID, "img_") && result.Content != nil {
+		verified, verr := verifyLiveTurnImage(ctx, st, ref, q.TurnID, q.AssetID, result.Content, q.Thumbnail, func() (*turnresult.Content, error) {
+			fullReq := q
+			fullReq.Thumbnail = false
+			fullReply, ferr := g.queryTurnResult(ctx, ref, fullReq)
+			if ferr != nil {
+				return nil, ferr
+			}
+			return fullReply.Content, nil
+		})
+		if verr != nil {
+			return verr
+		}
+		result.Content = verified
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
@@ -272,20 +323,213 @@ func (g *Gateway) turnAttachment(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	thumb := boolParam(r.URL.Query().Get("thumbnail"))
+	turnID := r.URL.Query().Get("turn_id")
+	if turnID != "" && !turnresult.ValidID(turnID) {
+		return badRequest("invalid turn id")
+	}
+	byTurn, hasByTurn := st.(store.TurnImageForTurnStore)
+	cachedTurnID := ""
 	img, err := st.GetTurnImage(r.Context(), ref, id)
-	if err == nil && img.Asset.Status == "ready" {
-		return writeResultContent(w, img, thumb, false)
+	if err == nil {
+		cachedTurnID = img.TurnID
+		if img.Asset.Status == "ready" {
+			var match bool
+			var merr error
+			if turnID != "" {
+				match, merr = cachedTurnImageMatchesExplicitTurn(r.Context(), st, ref, turnID, img, hasByTurn)
+			} else {
+				match, merr = cachedTurnImageMatchesSummary(r.Context(), st, ref, "", img, hasByTurn)
+			}
+			if merr != nil {
+				return merr
+			}
+			if match {
+				return writeResultContent(w, img, thumb, false)
+			}
+		}
 	}
 	if err != nil && !errors.Is(err, turnresult.ErrNotFound) {
 		return err
 	}
-	reply, err := g.queryTurnResult(r.Context(), ref, turnresult.Request{AssetID: id, Thumbnail: thumb})
+	if hasByTurn {
+		tImg, terr := byTurn.GetTurnImageForTurn(r.Context(), ref, turnID, id)
+		if terr == nil && tImg.Asset.Status == "ready" {
+			return writeResultContent(w, tImg, thumb, false)
+		}
+		if terr != nil && !errors.Is(terr, turnresult.ErrNotFound) {
+			return terr
+		}
+	}
+	reply, err := g.queryTurnResult(r.Context(), ref, turnresult.Request{TurnID: turnID, AssetID: id, Thumbnail: thumb})
 	if err != nil {
+		if turnID != "" && errors.Is(err, fleet.ErrOffline) && turnSummaryRemovedImage(r.Context(), st, ref, turnID, id) {
+			return statusError{http.StatusNotFound, turnresult.ErrNotFound}
+		}
 		return err
+	}
+	if reply.Content != nil {
+		// On attachment downloads with explicit turn_id, verify against that
+		// turn's summary; without turn_id, prefer the latest generation/revision
+		// summary referencing id so a re-attributed attachment is never
+		// validated against an obsolete turn's summary.
+		verifyTurnID := turnID
+		if verifyTurnID == "" {
+			if _, hasLookup := st.(store.TurnSummaryAssetLookup); !hasLookup {
+				verifyTurnID = cachedTurnID
+			}
+		}
+		verified, verr := verifyLiveTurnImage(r.Context(), st, ref, verifyTurnID, id, reply.Content, thumb, func() (*turnresult.Content, error) {
+			fullReply, ferr := g.queryTurnResult(r.Context(), ref, turnresult.Request{TurnID: turnID, AssetID: id, Thumbnail: false})
+			if ferr != nil {
+				return nil, ferr
+			}
+			return fullReply.Content, nil
+		})
+		if verr != nil {
+			return verr
+		}
+		reply.Content = verified
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, reply.Content)
 	return nil
+}
+
+func lookupSummaryAsset(ctx context.Context, st store.TurnResultStore, ref store.Ref, turnID, assetID string) (turnresult.Asset, bool, error) {
+	if turnID != "" {
+		summary, err := st.GetTurnSummary(ctx, ref, turnID)
+		if errors.Is(err, turnresult.ErrNotFound) {
+			return turnresult.Asset{}, false, nil
+		}
+		if err != nil {
+			return turnresult.Asset{}, false, err
+		}
+		for _, item := range summary.Images {
+			if item.ID == assetID {
+				return item, true, nil
+			}
+		}
+		return turnresult.Asset{}, false, nil
+	}
+	if lookup, ok := st.(store.TurnSummaryAssetLookup); ok {
+		return lookup.LookupTurnSummaryAsset(ctx, ref, assetID)
+	}
+	return turnresult.Asset{}, false, nil
+}
+
+func verifyLiveTurnImage(ctx context.Context, st store.TurnResultStore, ref store.Ref, turnID, assetID string, content *turnresult.Content, thumbnail bool, fetchFull func() (*turnresult.Content, error)) (*turnresult.Content, error) {
+	if content == nil {
+		return nil, nil
+	}
+	expected, found, err := lookupSummaryAsset(ctx, st, ref, turnID, assetID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || expected.Status != "ready" || expected.Version == "" {
+		return content, nil
+	}
+	if content.Version != "" {
+		if content.Version != expected.Version {
+			return nil, statusError{http.StatusConflict, turnreview.ErrVersion}
+		}
+		if !thumbnail && len(content.Data) > 0 && len(expected.Version) == 64 && turnresult.Digest(content.Data) != expected.Version {
+			return nil, statusError{http.StatusConflict, turnreview.ErrVersion}
+		}
+		return content, nil
+	}
+	if len(content.Data) > 0 && len(expected.Version) == 64 && turnresult.Digest(content.Data) == expected.Version {
+		return content, nil
+	}
+	if !thumbnail {
+		return nil, statusError{http.StatusConflict, turnreview.ErrVersion}
+	}
+	// Legacy daemon returned an unversioned thumbnail whose digest does not
+	// match the full-size summary version (either resized fresh bytes or stale
+	// bytes). Fetch the full image to verify its digest before thumbnailing.
+	if fetchFull == nil {
+		return nil, statusError{http.StatusConflict, turnreview.ErrVersion}
+	}
+	full, err := fetchFull()
+	if err != nil {
+		return nil, err
+	}
+	if full == nil || len(full.Data) == 0 {
+		return nil, statusError{http.StatusConflict, turnreview.ErrVersion}
+	}
+	if full.Version != "" && full.Version != expected.Version {
+		return nil, statusError{http.StatusConflict, turnreview.ErrVersion}
+	}
+	if len(expected.Version) == 64 && turnresult.Digest(full.Data) != expected.Version {
+		return nil, statusError{http.StatusConflict, turnreview.ErrVersion}
+	}
+	thumbContent := turnresult.Thumbnail(*full)
+	return &thumbContent, nil
+}
+
+func cachedImageMatchesAsset(img store.TurnImage, expected turnresult.Asset) bool {
+	if expected.Status != "ready" {
+		return false
+	}
+	if expected.Version != "" {
+		if img.Asset.Version != "" && img.Asset.Version != expected.Version {
+			return false
+		}
+		if len(img.Data) > 0 && len(expected.Version) == 64 && turnresult.Digest(img.Data) != expected.Version {
+			return false
+		}
+	}
+	return true
+}
+
+func turnSummaryRemovedImage(ctx context.Context, st store.TurnResultStore, ref store.Ref, turnID, id string) bool {
+	if turnID == "" || id == "" {
+		return false
+	}
+	if checker, ok := st.(store.TurnImageRemovalChecker); ok {
+		removed, err := checker.IsTurnImageRemoved(ctx, ref, turnID, id)
+		return err == nil && removed
+	}
+	return false
+}
+
+func cachedTurnImageMatchesExplicitTurn(ctx context.Context, st store.TurnResultStore, ref store.Ref, turnID string, img store.TurnImage, deferUnversioned bool) (bool, error) {
+	summary, err := st.GetTurnSummary(ctx, ref, turnID)
+	if errors.Is(err, turnresult.ErrNotFound) {
+		return img.TurnID == turnID, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, expected := range summary.Images {
+		if expected.ID != img.Asset.ID {
+			continue
+		}
+		if expected.Status == "ready" && expected.Version == "" && deferUnversioned {
+			return false, nil
+		}
+		return cachedImageMatchesAsset(img, expected), nil
+	}
+	return img.TurnID == turnID && len(summary.Images) >= turnresult.MaxAssets, nil
+}
+
+func cachedTurnImageMatchesSummary(ctx context.Context, st store.TurnResultStore, ref store.Ref, explicitTurnID string, img store.TurnImage, deferUnversioned bool) (bool, error) {
+	turnID := explicitTurnID
+	if turnID == "" {
+		if _, hasLookup := st.(store.TurnSummaryAssetLookup); !hasLookup {
+			turnID = img.TurnID
+		}
+	}
+	expected, found, err := lookupSummaryAsset(ctx, st, ref, turnID, img.Asset.ID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return true, nil
+	}
+	if expected.Status == "ready" && expected.Version == "" && deferUnversioned {
+		return false, nil
+	}
+	return cachedImageMatchesAsset(img, expected), nil
 }
 
 func (g *Gateway) queryTurnResult(ctx context.Context, ref store.Ref, q turnresult.Request) (turnresult.Reply, error) {
@@ -311,7 +555,11 @@ func (g *Gateway) queryTurnResult(ctx context.Context, ref store.Ref, q turnresu
 }
 
 func writeResultContent(w http.ResponseWriter, item store.TurnImage, thumbnail, wrapped bool) error {
-	c := turnresult.Content{Name: item.Asset.Name, MIME: item.Asset.MIME, Data: item.Data}
+	version := item.Asset.Version
+	if version == "" && len(item.Data) > 0 {
+		version = turnresult.Digest(item.Data)
+	}
+	c := turnresult.Content{Name: item.Asset.Name, MIME: item.Asset.MIME, Version: version, Data: item.Data}
 	if thumbnail {
 		c = turnresult.Thumbnail(c)
 	}

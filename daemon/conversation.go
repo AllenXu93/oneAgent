@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,12 +27,243 @@ import (
 // republished. Deltas keep typing responsive in between.
 const reconcileEvery = time.Second
 
+func hasManagedRun(runs []session.Session, id string) bool {
+	for _, run := range runs {
+		if run.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func isDeletedManagedRun(ctx context.Context, mgr *session.Manager, id string) bool {
+	if mgr == nil || id == "" || store.IsLocalRef(id) {
+		return false
+	}
+	_, err := mgr.Get(ctx, id)
+	return errors.Is(err, session.ErrNotFound)
+}
+
+func trimForeignResumedTail(ctx context.Context, mgr *session.Manager, db *local.Store, c session.Conversation, startIdx int) session.Conversation {
+	if db == nil || c.Ref.NativeID == "" || store.IsLocalRef(c.ID) || len(c.Managed) <= startIdx {
+		return c
+	}
+	explicitChain := map[string]bool{c.ID: true}
+	for i := 0; i < startIdx && i < len(c.Managed); i++ {
+		explicitChain[c.Managed[i].ID] = true
+	}
+	trimmed := false
+	for i := startIdx; i < len(c.Managed); i++ {
+		run := c.Managed[i]
+		if run.ResumedFrom == "" {
+			break
+		}
+		if run.ResumedFrom != c.Ref.NativeID && explicitChain[run.ResumedFrom] {
+			explicitChain[run.ID] = true
+			continue
+		}
+		owners, err := db.ConversationOwnersForWorkerRun(ctx, c.Ref, run.ID)
+		if err != nil || len(owners) == 0 || slices.Contains(owners, c.ID) {
+			continue
+		}
+		foreign := false
+		for _, owner := range owners {
+			if owner != "" && owner != c.ID && !hasManagedRun(c.Managed[:i], owner) {
+				foreign = true
+				break
+			}
+		}
+		if foreign {
+			c.Managed = c.Managed[:i]
+			trimmed = true
+			break
+		}
+	}
+	if trimmed && len(c.Managed) > 0 {
+		last := len(c.Managed) - 1
+		if c.Managed[last].Status == session.StatusInProgress || c.Managed[last].Status == session.StatusHeld {
+			if checked, err := mgr.Get(ctx, c.Managed[last].ID); err == nil {
+				c.Managed[last] = checked
+			}
+		}
+	}
+	return c
+}
+
+func deletedGhostRoots(ctx context.Context, mgr *session.Manager, roots []local.ConversationRootRecord, skipIDs map[string]bool) ([]session.GhostRoot, map[string]bool) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	var ghosts []session.GhostRoot
+	timed := map[string]bool{}
+	for _, r := range roots {
+		if r.Conversation == "" || store.IsLocalRef(r.Conversation) || skipIDs[r.Conversation] {
+			continue
+		}
+		if !isDeletedManagedRun(ctx, mgr, r.Conversation) {
+			continue
+		}
+		if !r.RootCreated.IsZero() {
+			ghosts = append(ghosts, session.GhostRoot{ID: r.Conversation, Created: r.RootCreated})
+			timed[r.Conversation] = true
+		}
+	}
+	return ghosts, timed
+}
+
+func recordedOwnersForRef(ctx context.Context, db *local.Store, ref store.Ref, roots []local.ConversationRootRecord) map[string][]string {
+	owners := map[string][]string{}
+	addConv := func(conv string) {
+		if conv == "" {
+			return
+		}
+		runIDs, err := db.ConversationWorkerRunIDs(ctx, conv)
+		if err != nil {
+			return
+		}
+		for _, rid := range runIDs {
+			if rid == "" || rid == conv {
+				continue
+			}
+			if !slices.Contains(owners[rid], conv) {
+				owners[rid] = append(owners[rid], conv)
+			}
+		}
+	}
+	addConv(ref.Engine + ":" + ref.NativeID)
+	for _, r := range roots {
+		addConv(r.Conversation)
+	}
+	return owners
+}
+
+func resolveConversation(ctx context.Context, mgr *session.Manager, db *local.Store, id string) (session.Conversation, error) {
+	c, err := mgr.Conversation(ctx, id)
+	if err != nil {
+		if !errors.Is(err, session.ErrNotFound) || db == nil || store.IsLocalRef(id) {
+			return c, err
+		}
+		ref, ok, rerr := db.ConversationNativeRef(ctx, id)
+		if rerr != nil || !ok {
+			return c, err
+		}
+		roots, _ := db.ConversationRootsForRef(ctx, ref)
+		ghosts, timed := deletedGhostRoots(ctx, mgr, roots, nil)
+		owners := recordedOwnersForRef(ctx, db, ref, roots)
+		chains, cerr := mgr.ResolveChains(ctx, ref, ghosts, owners)
+		if cerr != nil {
+			return session.Conversation{}, cerr
+		}
+		for _, ch := range chains {
+			if ch.ID == id {
+				return mgr.RefreshConversation(ctx, ch)
+			}
+		}
+		// If id was recorded as a timed ghost root and produced zero surviving
+		// runs in ResolveChains, do not steal runs from sibling or earlier chains.
+		if timed[id] {
+			return c, err
+		}
+		// Untimed legacy deleted root (for example recorded only in
+		// turn_completions before any snapshot): allow explicit ResumedFrom or
+		// conversation_sources matches, or an unclaimed leading adopted prefix.
+		known, _ := db.ConversationWorkerRunIDs(ctx, id)
+		minCreated, _ := db.ConversationFirstEventTime(ctx, id)
+		if chain, found, serr := mgr.SurvivingChain(ctx, ref, id, known, minCreated); serr != nil {
+			return session.Conversation{}, serr
+		} else if found {
+			chain = trimForeignResumedTail(ctx, mgr, db, chain, 0)
+			if len(chain.Managed) > 0 {
+				// Never claim runs already placed onto a distinct root chain by ResolveChains.
+				nativeKey := ref.Engine + ":" + ref.NativeID
+				var filtered []session.Session
+				for _, run := range chain.Managed {
+					placedOther := false
+					for _, ch := range chains {
+						if ch.ID != nativeKey && ch.ID != id && hasManagedRun(ch.Managed, run.ID) {
+							placedOther = true
+							break
+						}
+					}
+					if !placedOther {
+						filtered = append(filtered, run)
+					}
+				}
+				if len(filtered) > 0 {
+					chain.Managed = filtered
+					return mgr.RefreshConversation(ctx, chain)
+				}
+			}
+		}
+		return c, err
+	}
+	if db == nil || c.Ref.NativeID == "" {
+		return c, nil
+	}
+	roots, _ := db.ConversationRootsForRef(ctx, c.Ref)
+	if len(roots) == 0 {
+		return c, nil
+	}
+	skip := make(map[string]bool, len(c.Managed))
+	for _, run := range c.Managed {
+		skip[run.ID] = true
+	}
+	ghosts, _ := deletedGhostRoots(ctx, mgr, roots, skip)
+	if len(ghosts) == 0 {
+		return c, nil
+	}
+	owners := recordedOwnersForRef(ctx, db, c.Ref, roots)
+	chains, cerr := mgr.ResolveChains(ctx, c.Ref, ghosts, owners)
+	if cerr != nil {
+		return session.Conversation{}, cerr
+	}
+	if len(chains) == 0 {
+		return c, nil
+	}
+	if store.IsLocalRef(id) {
+		last := chains[len(chains)-1]
+		if !last.NextChainAt.IsZero() {
+			if _, gerr := db.GetSession(ctx, c.Ref); gerr == nil {
+				return session.Conversation{ID: id, Ref: c.Ref}, nil
+			}
+		}
+		return mgr.RefreshConversation(ctx, last)
+	}
+	for _, ch := range chains {
+		if ch.ID == id || hasManagedRun(ch.Managed, id) {
+			return mgr.RefreshConversation(ctx, ch)
+		}
+	}
+	return c, nil
+}
+
+func (s *Conversations) chainBoundaryReconciled(c session.Conversation) bool {
+	if c.NextChainAt.IsZero() {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, known := s.seen[c.ID]
+	return known && s.seenNextChain[c.ID] == c.NextChainAt.UnixNano()
+}
+
 // cachedWindow only reads the published journal. Follow then reconciles any
-// newer worker and collector events.
+// newer worker and collector events. If an earlier chain has a NextChainAt
+// boundary that has not yet been reconciled into the journal in this process
+// (for example pre-upgrade leaked rows or a later root discovered after an
+// earlier read), reconcile once for that boundary before paging so ReadEarlier
+// never serves cross-chain messages.
 func (s *Conversations) cachedWindow(ctx context.Context, p ConversationRead) (store.Transcript, error) {
-	c, err := s.manager.Conversation(ctx, p.ID)
+	c, err := resolveConversation(ctx, s.manager, s.db, p.ID)
 	if err != nil {
 		return store.Transcript{}, err
+	}
+	if !s.chainBoundaryReconciled(c) {
+		cSnap, _, serr := s.snapshot(ctx, p.ID, true)
+		if serr != nil {
+			return store.Transcript{}, serr
+		}
+		c = cSnap
 	}
 	page, err := s.readPage(ctx, c, store.Transcript{Session: c.ID}, p, "", false)
 	if err == nil && len(page.Events) > 0 && page.Events[0].Position == 0 {
@@ -51,7 +284,9 @@ type Conversations struct {
 	cache         *conversationCache
 	mu            sync.Mutex
 	seen          map[string]string
+	seenNextChain map[string]int64
 	reconciled    map[string]time.Time
+	missingProbes map[string][]missingFileProbe
 	media         map[local.Key]mediaSnapshot
 	forkPoints    map[local.Key]forkPointSnapshot
 	refresh       func(context.Context)
@@ -89,7 +324,7 @@ func OpenConversations(ctx context.Context, opts Options) (*Conversations, error
 }
 
 func newConversations(m *session.Manager, db *local.Store) *Conversations {
-	return &Conversations{manager: m, db: db, seen: map[string]string{}, reconciled: map[string]time.Time{}, media: map[local.Key]mediaSnapshot{}, forkPoints: map[local.Key]forkPointSnapshot{}, workers: map[string]workerSnapshot{}, proofs: map[string]reclaimProof{}, reclaimChecks: map[string]reclaimCheck{}}
+	return &Conversations{manager: m, db: db, seen: map[string]string{}, seenNextChain: map[string]int64{}, reconciled: map[string]time.Time{}, missingProbes: map[string][]missingFileProbe{}, media: map[local.Key]mediaSnapshot{}, forkPoints: map[local.Key]forkPointSnapshot{}, workers: map[string]workerSnapshot{}, proofs: map[string]reclaimProof{}, reclaimChecks: map[string]reclaimCheck{}}
 }
 
 func (s *Conversations) Close() { s.db.Close() }
@@ -102,33 +337,75 @@ type observedEvent struct {
 }
 
 type workerSnapshot struct {
-	size, after int64
-	modified    time.Time
-	events      []observedEvent
+	size, base, after int64
+	modified          time.Time
+	dev, ino          uint64
+	ctime             int64
+	tailHash          [32]byte
+	events            []observedEvent
 }
 
 func (s *Conversations) workerEvents(id string, info os.FileInfo) ([]observedEvent, error) {
-	cached := s.workers[id]
+	origCached, hadCached := s.workers[id]
+	cached := origCached
 	if info == nil {
 		delete(s.workers, id)
 		return nil, nil
 	}
-	if cached.size == info.Size() && cached.modified.Equal(info.ModTime()) {
+	fid := nativeFileIdentity(info)
+	if hadCached && cached.size == info.Size() && cached.modified.Equal(info.ModTime()) &&
+		cached.dev == fid.Device && cached.ino == fid.Inode && cached.ctime == fid.Change {
 		return cached.events, nil
 	}
-	if info.Size() <= cached.size {
+	origValid := hadCached && info.Size() > origCached.size && origCached.dev == fid.Device && origCached.ino == fid.Inode
+	if !origValid {
 		cached = workerSnapshot{}
 	}
-	events, ends, err := s.manager.WorkerEvents(id, cached.after)
+	events, ends, newBase, newAfter, reset, sum, err := s.manager.WorkerEventsChecked(id, cached.base, cached.after, cached.tailHash)
+	eventsPath := filepath.Join(s.manager.Root(), id, "events.jsonl")
+	afterInfo, serr := os.Stat(eventsPath)
+	fileChanged := serr != nil
+	var afid nativeIdentity
+	if serr == nil {
+		afid = nativeFileIdentity(afterInfo)
+		fileChanged = afterInfo.Size() != info.Size() || !afterInfo.ModTime().Equal(info.ModTime()) ||
+			afid.Device != fid.Device || afid.Inode != fid.Inode || afid.Change != fid.Change
+	}
+	if fileChanged {
+		// The worker log mutated concurrently during the read; refuse to
+		// publish a potentially mixed prefix+suffix snapshot and let snapshot()
+		// retry cleanly. Keep origCached on normal same-inode appends so the
+		// retry verifies tailHash and reads only the live delta without
+		// decompressing worker_archive.
+		if !origValid || reset || serr != nil || afterInfo.Size() <= origCached.size ||
+			afid.Device != origCached.dev || afid.Inode != origCached.ino {
+			delete(s.workers, id)
+		}
+		return nil, local.ErrConversationChanged
+	}
 	if err != nil {
+		if cached.after > 0 {
+			// A concurrent in-place rewrite during the fast path on a
+			// coarse-timestamp filesystem can yield a mid-line parse error even
+			// when stat metadata appears unchanged; drop the cached cursor once
+			// and retry cleanly from logical offset 0.
+			delete(s.workers, id)
+			return nil, local.ErrConversationChanged
+		}
 		return nil, err
+	}
+	if reset {
+		cached.events = nil
 	}
 	for i, e := range events {
 		e.Type = engine.NormalizeType(e.Type)
 		cached.events = append(cached.events, observedEvent{source: fmt.Sprintf("w/%s/%d", id, ends[i]), event: e})
-		cached.after = ends[i]
 	}
+	cached.base = newBase
+	cached.after = newAfter
+	cached.tailHash = sum
 	cached.size, cached.modified = info.Size(), info.ModTime()
+	cached.dev, cached.ino, cached.ctime = fid.Device, fid.Inode, fid.Change
 	s.workers[id] = cached
 	return cached.events, nil
 }
@@ -581,7 +858,7 @@ func (s *Conversations) follow(ctx context.Context, p ConversationFollow, firstC
 	// catching up a large state directory can take seconds, and a follower
 	// should not start with an empty view and wait for it.
 	if p.After == 0 {
-		if c, err := s.manager.Conversation(ctx, p.ID); err == nil {
+		if c, err := resolveConversation(ctx, s.manager, s.db, p.ID); err == nil && s.chainBoundaryReconciled(c) {
 			// Remember the revision before reading the page. The journal can be
 			// replaced while sending it, and the next iteration must reset it.
 			rev, revisionErr := s.db.ConversationRevision(ctx, c.ID)

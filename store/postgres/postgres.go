@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS events (
 	call_id     text NOT NULL DEFAULT '',
 	input       text NOT NULL DEFAULT '',
 	output      text NOT NULL DEFAULT '',
+	source_generation bigint NOT NULL DEFAULT 0,
 	UNIQUE (machine, engine, native_id, file_offset, idx)
 );
 ALTER TABLE events ADD COLUMN IF NOT EXISTS transcript_position int NOT NULL DEFAULT 0;
@@ -175,7 +176,8 @@ CREATE TABLE IF NOT EXISTS session_reads (
 
 // Store is a connection pool. It reconnects by itself after a network failure.
 type Store struct {
-	pool *pgxpool.Pool
+	pool                  *pgxpool.Pool
+	hasLegacyPrunedPending bool
 }
 
 // Open connects and creates any missing tables.
@@ -200,7 +202,17 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool}, nil
+	var hasLegacyPrunedPending bool
+	if err = pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_attribute
+		WHERE attrelid = 'turn_image_pruned'::regclass
+		  AND attname = 'pending_digest'
+		  AND NOT attisdropped
+	)`).Scan(&hasLegacyPrunedPending); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &Store{pool: pool, hasLegacyPrunedPending: hasLegacyPrunedPending}, nil
 }
 
 // Close releases the connections.

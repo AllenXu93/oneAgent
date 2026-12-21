@@ -481,8 +481,9 @@ export const api = {
     }, 40_000)
   },
 
-  attachment(gateway: string, token: string, ref: Ref, id: string, thumbnail: boolean, signal?: AbortSignal) {
-    return request<ResultContent>(gateway, token, sessionPath(ref) + `/attachments/${encodeURIComponent(id)}` + query({ thumbnail }), { signal }, 40_000)
+  attachment(gateway: string, token: string, ref: Ref, id: string, thumbnail: boolean, signal?: AbortSignal, turnID?: string) {
+    const validTurn = turnID && /^[A-Za-z0-9_-]{16,80}$/.test(turnID) ? turnID : undefined
+    return request<ResultContent>(gateway, token, sessionPath(ref) + `/attachments/${encodeURIComponent(id)}` + query({ thumbnail, turn_id: validTurn }), { signal }, 40_000)
   },
 
   uploadImage(gateway: string, token: string, machine: string, mime: string, data: string) {

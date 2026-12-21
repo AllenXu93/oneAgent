@@ -84,11 +84,11 @@ func (s *Store) SearchSessions(ctx context.Context, opts store.SearchOptions) ([
 		AND ($1 = '' OR machine = $1)
 		AND ($2 = '' OR engine = $2)
 		AND ($3 = '' OR cwd = $3 OR left(cwd, length($4)) = $4)
-		AND (strpos(lower(` + sessionTitle + `), lower($5)) > 0 OR EXISTS (
+		AND (strpos(lower(` + sessionTitle + `), lower($5)) > 0 OR (s.owner = '' AND EXISTS (
 			SELECT 1 FROM events e
 			WHERE e.machine = s.machine AND e.engine = s.engine AND e.native_id = s.native_id
-			AND (strpos(lower(e.body), lower($5)) > 0 OR strpos(lower(e.output), lower($5)) > 0)))
-		ORDER BY ` + sessionActivity + ` DESC`
+			AND (strpos(lower(e.body), lower($5)) > 0 OR strpos(lower(e.output), lower($5)) > 0))))
+		ORDER BY updated_at DESC`
 	args := []any{opts.Machine, opts.Engine, opts.CWD, prefix, opts.Query}
 	if opts.Limit > 0 {
 		query += fmt.Sprintf(` LIMIT $%d`, len(args)+1)

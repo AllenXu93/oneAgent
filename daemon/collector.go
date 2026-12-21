@@ -455,9 +455,22 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 	// notice of its own on every pass; the list comes back to it only when a
 	// window asks for that run.
 	current := make(map[local.Key]string, len(sessions))
+	if d.recordedRoots == nil {
+		d.recordedRoots = make(map[string]struct{})
+	}
 	for _, s := range sessions {
 		if s.NativeID != "" {
 			current[local.Key{Engine: s.Engine, NativeID: s.NativeID}] = s.ID
+			if s.ResumedFrom == "" && !s.Created.IsZero() {
+				rootKey := s.Engine + "\x00" + s.NativeID + "\x00" + s.ID
+				if _, seen := d.recordedRoots[rootKey]; !seen {
+					if err := d.db.RecordConversationRoot(ctx, store.Ref{Engine: s.Engine, NativeID: s.NativeID}, s.ID, s.Created); err != nil {
+						receiptErrors = append(receiptErrors, err)
+					} else {
+						d.recordedRoots[rootKey] = struct{}{}
+					}
+				}
+			}
 		}
 	}
 	for _, s := range sessions {

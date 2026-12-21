@@ -916,3 +916,54 @@ func TestContextSnapshotPreservesNativeBilling(t *testing.T) {
 		t.Fatalf("unexpected merge %+v", got)
 	}
 }
+
+func TestReconcileConversationBoundedIgnoresNativeEventsAfterNextChainAt(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	nextChainAt := t0.Add(10 * time.Second)
+	worker := []observedEvent{
+		{source: "w/runA/1", event: engine.Event{Type: engine.TypeUser, Text: "same prompt", Time: t0, Turn: 1, TurnID: "turn_a1"}},
+		{source: "w/runA/2", event: engine.Event{Type: engine.TypeAssistant, Text: "same reply", Time: t0.Add(20 * time.Second), Turn: 1, TurnID: "turn_a1"}},
+	}
+	native := []observedEvent{
+		{source: "n/500/0", offset: 500, index: 0, event: engine.Event{Type: engine.TypeUser, Text: "same prompt", Time: t0.Add(12 * time.Second), MessageID: "msg-B-user"}},
+		{source: "n/600/0", offset: 600, index: 0, event: engine.Event{Type: engine.TypeAssistant, Text: "same reply", Time: t0.Add(13 * time.Second), MessageID: "msg-B-asst"}},
+	}
+	latest := session.Session{Engine: "codex", TurnID: "turn_a1", Status: session.StatusCompleted, Updated: t0.Add(20 * time.Second)}
+	got := reconcileConversationBounded(native, worker, latest, t0, nextChainAt, nil)
+	if len(got) != 2 {
+		t.Fatalf("got %d events, want 2 worker events only: %+v", len(got), got)
+	}
+	for _, ev := range got {
+		if ev.Event.MessageID != "" {
+			t.Fatalf("chain A matched subsequent chain B native MessageID %q: %+v", ev.Event.MessageID, ev)
+		}
+		if ev.NativeLink != nil {
+			t.Fatalf("chain A attached subsequent chain B NativeLink %+v: %+v", ev.NativeLink, ev)
+		}
+		for _, src := range ev.Sources {
+			if strings.HasPrefix(src, "n/") {
+				t.Fatalf("chain A pulled subsequent chain B native source %q: %+v", src, ev)
+			}
+		}
+	}
+	// Same-timestamp roots (rootCreated == nextChainAt == t0): a native event at
+	// exact boundary t0 must also be excluded from chain A (neither unmatched nor
+	// matched to A's worker turn).
+	nativeAtBoundary := []observedEvent{
+		{source: "n/700/0", offset: 700, index: 0, event: engine.Event{Type: engine.TypeUser, Text: "same prompt", Time: t0, MessageID: "msg-B-boundary-user"}},
+		{source: "n/800/0", offset: 800, index: 0, event: engine.Event{Type: engine.TypeAssistant, Text: "same reply", Time: t0, MessageID: "msg-B-boundary-asst"}},
+		{source: "n/900/0", offset: 900, index: 0, event: engine.Event{Type: engine.TypeAssistant, Text: "unmatched B boundary", Time: t0, MessageID: "msg-B-boundary-only"}},
+	}
+	gotSameTS := reconcileConversationBounded(nativeAtBoundary, worker, latest, t0, t0, nil)
+	if len(gotSameTS) != 2 {
+		t.Fatalf("same-timestamp boundary leaked native event into chain A: %+v", gotSameTS)
+	}
+	for _, ev := range gotSameTS {
+		if ev.Event.MessageID != "" || ev.NativeLink != nil {
+			t.Fatalf("same-timestamp boundary matched chain B native event into chain A: %+v", ev)
+		}
+		if strings.Contains(ev.Event.Text, "unmatched B boundary") {
+			t.Fatalf("same-timestamp boundary emitted chain B event into chain A: %+v", ev)
+		}
+	}
+}

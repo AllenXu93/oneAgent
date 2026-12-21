@@ -151,14 +151,13 @@ func (a *App) applyTurnResults(key string, updates []turnresult.Update) {
 			p.applySummary(update.Result)
 		}
 		if p := a.results.preview; p != nil && p.key == key && p.turn == update.TurnID {
-			allowed := false
-			for _, asset := range update.Result.Artifacts {
-				if asset.ID == p.id {
-					allowed = true
-					break
-				}
+			assets := update.Result.Artifacts
+			if len(p.gallery) > 0 {
+				assets = update.Result.Images
 			}
-			if !allowed {
+			if !slices.ContainsFunc(assets, func(asset turnresult.Asset) bool {
+				return asset.ID == p.id && (p.version == "" || p.version == asset.Version)
+			}) {
 				a.closeResultPreview()
 			}
 		}

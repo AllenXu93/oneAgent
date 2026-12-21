@@ -21,9 +21,10 @@ type MessagePart struct {
 type MessageImage struct {
 	Part   int
 	Source string
+	Alt    string
 }
 
-var imageParts = regexp.MustCompile(`!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\)\n]+))\)|\[(图片无法读取|图片未提供可读取的地址)\]`)
+var imageParts = regexp.MustCompile(`!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^\)\n]+))\)|\[(图片无法读取|图片未提供可读取的地址)\]`)
 
 // MessageParts preserves the positions of pictures already represented by the
 // native drivers as Markdown, including explicit unreadable placeholders.
@@ -57,14 +58,18 @@ func MessageParts(text string) ([]MessagePart, []MessageImage) {
 		if m[0] > start {
 			parts = append(parts, MessagePart{Type: "text", Text: text[start:m[0]]})
 		}
+		alt := ""
+		if m[2] >= 0 {
+			alt = text[m[2]:m[3]]
+		}
 		source := ""
 		switch {
-		case m[2] >= 0:
-			source = text[m[2]:m[3]]
 		case m[4] >= 0:
 			source = text[m[4]:m[5]]
+		case m[6] >= 0:
+			source = text[m[6]:m[7]]
 		}
-		images = append(images, MessageImage{Part: len(parts), Source: source})
+		images = append(images, MessageImage{Part: len(parts), Source: source, Alt: alt})
 		parts = append(parts, MessagePart{Type: "image", Status: "missing"})
 		start = m[1]
 	}
