@@ -208,13 +208,20 @@ func (a *App) toolboxFiles(c *ui.Context) {
 	b := &a.toolbox
 	// Freeze this list while the user is reading it. Summary hydration,
 	// streaming responses and context samples must not reorder visible rows.
-	if b.files == nil {
-		b.files = sessionFiles(a.detail)
-		if b.files == nil {
-			b.files = []sessionFile{}
-		}
+	if b.fileLoad == nil {
+		d := a.detail
+		b.fileLoad = d
+		a.loadSessionFiles(d, func(files []sessionFile) {
+			if b.fileLoad == d {
+				b.files = files
+			}
+		})
 	}
 	a.toolboxChanges(c)
+	if b.files == nil {
+		boxNote(c, "正在读取会话文件…")
+		return
+	}
 	if !fileGroup(c, &b.filesFolded, "会话文件", fmt.Sprintf("会话文件 · %d", len(b.files)), 0, 0) {
 		return
 	}

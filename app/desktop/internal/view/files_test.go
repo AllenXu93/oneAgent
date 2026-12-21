@@ -46,7 +46,7 @@ func TestSessionFilesCollectsAttachmentsAndOutputs(t *testing.T) {
 		{Type: engine.TypeToolResult, CallID: "p", Output: "![generated](/tmp/generated.png)"},
 	}
 	d := present.Detail(model.Session{CWD: "/repo"}, events)
-	files := sessionFiles(d)
+	files := resolveSessionFiles(d.Session, sessionFileRefs(d), nil)
 	seen := map[string]bool{}
 	for _, f := range files {
 		if seen[f.Path] {
@@ -328,8 +328,17 @@ func TestFilePanelBrowsesFoldersAndPreviewsText(t *testing.T) {
 	if err := window.Click("上一级"); err != nil {
 		t.Fatal(err)
 	}
-	if app.filePane.dir.path != root || app.filePane.preview != nil {
-		t.Fatal("going up did not restore the parent listing")
+	if app.filePane.dir.path != root || app.filePane.preview == nil || app.filePane.preview.path != path {
+		t.Fatalf("going up should browse parent while preserving preview: dir=%+v preview=%+v", app.filePane.dir, app.filePane.preview)
+	}
+	if !window.HasText("定位") {
+		t.Fatal("preview header should show locate action after leaving file directory")
+	}
+	if err := window.Click("关闭预览"); err != nil {
+		t.Fatal(err)
+	}
+	if app.filePane == nil || app.filePane.preview != nil || app.filePane.dir.path != root {
+		t.Fatal("closing preview with directory open should return to directory drawer")
 	}
 
 	app.openMessageLink(&app.md, app.detail.Session, "internal")

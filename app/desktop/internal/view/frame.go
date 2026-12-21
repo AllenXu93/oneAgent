@@ -7,6 +7,7 @@ import (
 
 // View builds the window.
 func (a *App) View(c *ui.Context) {
+	defer a.flushFileStats()
 	if a.win == nil {
 		// Without a window the caller owns the state. Apply what work started
 		// with go posted since the last frame, so this one reads it.
@@ -131,6 +132,61 @@ func (a *App) hasSidePane() bool {
 	return a.filePane != nil || a.results.panel != nil
 }
 
+func (a *App) directoryDrawerOnly() bool {
+	return a.results.panel == nil && a.filePane != nil && a.filePane.preview == nil && !a.filePane.listCollapsed
+}
+
+func (a *App) sessionPanesTotalWidth(c *ui.Context) float32 {
+	width, _ := c.Size()
+	if a.sidebarShownFor(width) {
+		width -= a.sidebarWidth
+	}
+	return max(width, 0)
+}
+
+func directoryDrawerCap(total float32) float32 {
+	if total <= 0 {
+		return fileDrawerWidthMax
+	}
+	return min(fileDrawerWidthMax, max(fileDrawerWidthMin, total*0.40))
+}
+
+func clampFloat32(v, lo, hi float32) float32 {
+	if hi < lo {
+		hi = lo
+	}
+	return min(max(v, lo), hi)
+}
+
+func (a *App) effectiveDrawerWidth(total float32) float32 {
+	w := a.fileDrawerWidth
+	if w <= 0 {
+		w = fileDrawerWidthDefault
+	}
+	capW := directoryDrawerCap(total)
+	w = clampFloat32(w, fileDrawerWidthMin, capW)
+	if total > 0 {
+		w = min(w, max(total*0.48, 80))
+	}
+	return w
+}
+
+func (a *App) previewSplit(total float32) float32 {
+	return min(a.fileSplit, a.maxPreviewSplit(total))
+}
+
+func (a *App) maxPreviewSplit(total float32) float32 {
+	p := a.filePane
+	if a.results.panel != nil || p == nil || p.preview == nil || total <= 1 {
+		return 100
+	}
+	minWidth := float32(240)
+	if !p.listCollapsed {
+		minWidth += fileListWidthMin + 1
+	}
+	return max(30, 100*(1-minWidth/(total-1)))
+}
+
 func (a *App) sessionPanes(c *ui.Context) {
 	dir := ""
 	if a.settings == nil && a.newChat == nil && a.recap == nil && a.detail != nil && !a.detail.Session.Remote {
@@ -156,7 +212,35 @@ func (a *App) sessionPanes(c *ui.Context) {
 	if result == nil && p.scope != a.fileScope() {
 		p = a.showFiles(workspaceFiles)
 	}
-	ui.SplitPercent(c, &a.fileSplit, func() { a.main(c) }, func() {
+	if result == nil && a.directoryDrawerOnly() {
+		total := a.sessionPanesTotalWidth(c)
+		capW := directoryDrawerCap(total)
+		if a.fileDrawerTotal > 0 && a.fileDrawerLastMain > 0 && a.fileDrawerMain != a.fileDrawerLastMain {
+			a.fileDrawerWidth = clampFloat32(a.fileDrawerTotal-1-a.fileDrawerMain, fileDrawerWidthMin, capW)
+		}
+		drawerW := a.effectiveDrawerWidth(total)
+		mainW := max(total-1-drawerW, 120)
+		if total <= 1 {
+			mainW = 480
+		}
+		a.fileDrawerMain = mainW
+		a.fileDrawerLastMain = mainW
+		a.fileDrawerTotal = total
+		resetMain := max(total-1-min(fileDrawerWidthDefault, capW), 120)
+		c.Key("file-drawer-split")
+		ui.Split(c, &a.fileDrawerMain, func() { a.main(c) }, func() {
+			if a.filePane == p {
+				a.filePanelView(c, p)
+			}
+		}).SplitReset(resetMain).Fill()
+		a.syncFileWatch(a.filePane)
+		return
+	}
+	c.Key("file-preview-split")
+	limit := a.maxPreviewSplit(a.sessionPanesTotalWidth(c))
+	split := min(a.fileSplit, limit)
+	before := split
+	ui.SplitPercent(c, &split, func() { a.main(c) }, func() {
 		if result != nil {
 			if a.results.panel == result {
 				ui.Column(c).Fill().MinWidth(0).Clip().Background(c.Theme().Surface).Children(func() {
@@ -171,6 +255,9 @@ func (a *App) sessionPanes(c *ui.Context) {
 			a.filePanelView(c, p)
 		}
 	}).SplitReset(fileSplitDefault).Fill()
+	if split != before && (before < limit || split < limit || split == fileSplitDefault) {
+		a.fileSplit = split
+	}
 	a.syncFileWatch(a.filePane)
 }
 

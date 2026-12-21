@@ -22,11 +22,13 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 	var displayMap []int
 	if !streaming {
 		page = ui.Local(box, "paper-page", func() paperPage { return paperPage{} })
-		page.prepare(a, paperKey, part, text)
-		renderText = page.display
-		if renderText != text {
-			displayMap = mathDisplayToOriginal(renderText, text)
+		var roots []string
+		if s, ok := a.sessionForMarkdownOptions(options); ok {
+			roots = a.sessionFileRoots(s)
 		}
+		page.prepareFor(a, paperKey, part, text, roots)
+		renderText = page.display
+		displayMap = page.displayMap
 	}
 	width := box.LayoutBounds().W
 	if width <= 0 {
