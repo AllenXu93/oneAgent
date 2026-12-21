@@ -48,7 +48,11 @@ func (a *App) mainPaneWidth(c *ui.Context) float32 {
 		width -= a.sidebarWidth
 	}
 	if a.hasSidePane() {
-		width *= a.fileSplit / 100
+		if a.directoryDrawerOnly() {
+			width = max(width-1-a.effectiveDrawerWidth(width), 0)
+		} else {
+			width *= a.previewSplit(width) / 100
+		}
 	}
 	return max(width, 0)
 }

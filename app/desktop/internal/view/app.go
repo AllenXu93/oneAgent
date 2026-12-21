@@ -23,7 +23,12 @@ import (
 const sidebarWidthMin float32 = 300
 
 // All inspectors share one adjustable split. Nested lists divide the right pane.
-const fileSplitDefault float32 = 64
+const (
+	fileSplitDefault       float32 = 64
+	fileDrawerWidthDefault float32 = 280
+	fileDrawerWidthMin     float32 = 200
+	fileDrawerWidthMax     float32 = 380
+)
 
 // App is the window's state.
 type App struct {
@@ -273,15 +278,21 @@ type App struct {
 	pendingMainMu sync.Mutex
 	pendingMain   []func()
 
-	sidebarWidth float32
-	md           markdown.Options
-	mdKey        string
-	filePane     *filePanel
-	fileSplit    float32
-	fileWatch    *filePanelWatch
-	composerGit  *composerGit
-	toolbox      sessionToolbox
-	diffs        map[string]*editor.DiffState
+	sidebarWidth       float32
+	md                 markdown.Options
+	mdKey              string
+	filePane           *filePanel
+	fileSplit          float32
+	fileDrawerWidth    float32
+	fileDrawerMain     float32
+	fileDrawerLastMain float32
+	fileDrawerTotal    float32
+	fileWatch          *filePanelWatch
+	fileStatCache      *localFileStatCache
+	fileRequest        uint64
+	composerGit        *composerGit
+	toolbox            sessionToolbox
+	diffs              map[string]*editor.DiffState
 }
 
 // New creates the app, reads the session list, and opens the most recent
@@ -326,6 +337,7 @@ func newApp(src source.Source) *App {
 		diffs:            map[string]*editor.DiffState{},
 		sidebarWidth:     sidebarWidthMin,
 		fileSplit:        fileSplitDefault,
+		fileDrawerWidth:  fileDrawerWidthDefault,
 		effortChoice:     "默认",
 		treeScrolls:      map[int]*ui.ScrollState{},
 	}

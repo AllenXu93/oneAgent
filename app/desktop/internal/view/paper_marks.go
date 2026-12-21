@@ -139,32 +139,54 @@ type paperPage struct {
 	doc                    *parser.Document
 	revision               uint64
 	decorates              bool
+	rootsKey               string
+	fileChecks             map[string]fileCheck
+	displayMap             []int
 	paragraphs             map[int]paperParagraph
 	fingerprints           map[int]string
 	excerpts               map[int]string
 	headingAliases         map[string]string
 }
 
+type fileCheck struct{ exists, dir bool }
+
+// Recheck only the paths this page consulted, including negative results.
+// A file appearing in another message must not rebuild the entire transcript.
+func (p *paperPage) filesUnchanged(a *App) bool {
+	for path, prev := range p.fileChecks {
+		exists, dir := a.localFileStat(path)
+		if prev.exists != exists || prev.dir != dir {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *paperPage) prepare(a *App, anchor string, part int, text string) {
+	p.prepareFor(a, anchor, part, text, nil)
+}
+
+func (p *paperPage) prepareFor(a *App, anchor string, part int, text string, roots []string) {
 	key := fmt.Sprintf("%s\x00%d", anchor, part)
 	decorates := a.theme == paperPalette
-	if p.doc != nil && p.decorates == decorates && p.key == key && p.original == text && p.revision == a.paper.revision {
+	rootsKey := strings.Join(roots, "\x00")
+	if p.doc != nil && p.decorates == decorates && p.rootsKey == rootsKey && p.key == key && p.original == text && p.revision == a.paper.revision && p.filesUnchanged(a) {
 		return
 	}
 	if p.doc == nil {
 		p.doc = parser.New(parser.Default)
 	}
 	p.doc.Set(text)
-	p.key, p.original, p.revision = key, text, a.paper.revision
+	p.key, p.original, p.revision, p.rootsKey = key, text, a.paper.revision, rootsKey
 	p.paragraphs = make(map[int]paperParagraph)
 	p.fingerprints = make(map[int]string)
 	p.excerpts = make(map[int]string)
 	p.decorates = decorates
-	var paint []source.PaperRange
+	var userHighlights []source.PaperRange
 	if decorates {
 		for _, r := range a.paper.marks.Highlights[key] {
 			if r.Start >= 0 && r.End <= len(text) && r.Start < r.End && text[r.Start:r.End] == r.Text {
-				paint = append(paint, r)
+				userHighlights = append(userHighlights, r)
 			}
 		}
 	}
@@ -175,25 +197,23 @@ func (p *paperPage) prepare(a *App, anchor string, part int, text string) {
 			p.fingerprints[i] = fmt.Sprintf("%x", sum[:8])
 			p.excerpts[i] = oneLine(parser.PlainText(p.doc.Inlines(i)), 96)
 		}
-		if !decorates {
-			continue
-		}
-		in := p.doc.Inlines(i)
-		for _, n := range in {
-			if n.Kind == parser.Link && !n.Auto && n.Start < n.End {
-				if _, ok := fileTarget(n.Dest, "/"); ok {
-					paint = append(paint, source.PaperRange{Start: n.Start, End: n.End})
-				}
-			}
-		}
 	}
-	p.display = paperPaint(text, paint)
+	clear(p.fileChecks)
+	lookup := fileLookup(func(path string) (bool, bool) {
+		exists, dir := a.localFileStat(path)
+		if p.fileChecks == nil {
+			p.fileChecks = make(map[string]fileCheck)
+		}
+		p.fileChecks[path] = fileCheck{exists, dir}
+		return exists, dir
+	})
+	p.display, p.displayMap = lookup.buildPaperDisplay(text, p.doc, roots, decorates, userHighlights)
 	p.headingAliases = nil
 	if p.display != text && strings.Contains(p.display, "<mark>") {
 		var marked *parser.Document
 		for i := 1; i < p.doc.Len(); i++ {
 			b := p.doc.Block(i)
-			if b.Kind != parser.Heading || !slices.ContainsFunc(paint, func(r source.PaperRange) bool { return r.Start >= b.Start && r.End <= b.End }) {
+			if b.Kind != parser.Heading {
 				continue
 			}
 			if marked == nil {
@@ -203,39 +223,16 @@ func (p *paperPage) prepare(a *App, anchor string, part int, text string) {
 			if i >= marked.Len() || marked.Block(i).Kind != parser.Heading {
 				continue
 			}
-			if p.headingAliases == nil {
-				p.headingAliases = map[string]string{}
+			origSlug := markdown.Slug(parser.PlainText(p.doc.Inlines(i)))
+			nextSlug := markdown.Slug(parser.PlainText(marked.Inlines(i)))
+			if origSlug != nextSlug {
+				if p.headingAliases == nil {
+					p.headingAliases = map[string]string{}
+				}
+				p.headingAliases[origSlug] = nextSlug
 			}
-			slug := markdown.Slug(parser.PlainText(p.doc.Inlines(i)))
-			p.headingAliases[slug] = markdown.Slug(parser.PlainText(marked.Inlines(i)))
 		}
 	}
-}
-
-// Apply each stroke to its literal inline leaf, leaving link destinations,
-// code fences and emphasis delimiters in their original Markdown positions.
-func paperPaint(text string, paint []source.PaperRange) string {
-	if len(paint) == 0 {
-		return text
-	}
-	slices.SortFunc(paint, func(x, y source.PaperRange) int { return x.Start - y.Start })
-	var out strings.Builder
-	pos := 0
-	for i := 0; i < len(paint); {
-		start, end := paint[i].Start, paint[i].End
-		i++
-		for i < len(paint) && paint[i].Start <= end {
-			end = max(end, paint[i].End)
-			i++
-		}
-		out.WriteString(text[pos:start])
-		out.WriteString("<mark>")
-		out.WriteString(text[start:end])
-		out.WriteString("</mark>")
-		pos = end
-	}
-	out.WriteString(text[pos:])
-	return out.String()
 }
 
 func (p *paperPage) view(c *ui.Context, a *App, o *markdown.Options) ui.Element {

@@ -221,6 +221,9 @@ func (a *App) applyEvents(s model.Session, events []engine.Event) {
 	}
 	a.observeLiveTurn(d)
 	if a.selected == s.Key {
+		if c := a.fileStatCache; c != nil && !s.Remote && len(events) > 0 && (events[len(events)-1].Type == engine.TypeToolResult || events[len(events)-1].Type == engine.TypeAssistant) {
+			c.missingBefore = time.Now()
+		}
 		a.detail = d
 		a.detailErr = ""
 	}

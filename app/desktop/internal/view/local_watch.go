@@ -60,6 +60,9 @@ func (a *App) syncFileWatch(p *filePanel) {
 			if a.fileWatch != w || a.filePane != p || a.settings != nil {
 				return
 			}
+			if changed != 0 {
+				a.invalidateLocalFileStatCache()
+			}
 			if changed&watchDirectory != 0 && !p.listCollapsed && p.mode == workspaceFiles && p.dir != nil && p.dir.path == dir {
 				a.reloadPanelPath(p, p.dir, true)
 			}

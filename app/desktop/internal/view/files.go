@@ -105,30 +105,44 @@ func resolveFileTarget(dest, cwd string, remote bool) (string, int, bool) {
 	return filepath.Clean(path), line, true
 }
 
-func sessionFiles(d *model.Detail) []sessionFile {
-	var out []sessionFile
-	seen := map[string]bool{}
+type sessionFileRef struct {
+	dest, origin string
+	plain        bool
+}
+
+// Snapshot the references on the UI thread. The model can change while
+// the worker verifies local paths.
+func sessionFileRefs(d *model.Detail) []sessionFileRef {
+	var refs []sessionFileRef
 	add := func(dest, origin string) {
-		path, _, ok := resolveFileTarget(dest, d.Session.CWD, d.Session.Remote)
-		if !ok || seen[path] {
-			return
-		}
-		seen[path] = true
-		out = append(out, sessionFile{path, origin})
+		refs = append(refs, sessionFileRef{dest: dest, origin: origin})
 	}
 	markdownFiles := func(text, origin string) {
 		doc := parser.Parse(text)
 		for i := 0; i < doc.Len(); i++ {
-			for _, in := range doc.Inlines(i) {
-				switch in.Kind {
+			in := doc.Inlines(i)
+			for k := 0; k < len(in); k++ {
+				n := in[k]
+				switch n.Kind {
 				case parser.Link, parser.Image:
-					add(in.Dest, origin)
+					add(n.Dest, origin)
+					k = max(k, n.Next-1)
 				case parser.Code:
-					if origin == "工具输出" {
+					if origin == "工具输出" || !inlineFileCandidate(n.Text) {
 						continue
 					}
-					if !strings.ContainsAny(in.Text, "\n\t =(){};*?") && fileExtension.MatchString(filepath.Ext(fileLine.ReplaceAllString(in.Text, ""))) {
-						add(in.Text, origin)
+					bare, _ := splitFileLine(n.Text)
+					if hasRecognizedFileExt(bare) {
+						add(n.Text, origin)
+					} else if !d.Session.Remote {
+						refs = append(refs, sessionFileRef{n.Text, origin, true})
+					}
+				case parser.Text:
+					if d.Session.Remote || origin == "工具输出" {
+						continue
+					}
+					for _, sp := range findPlainFileSpans(n.Text) {
+						refs = append(refs, sessionFileRef{n.Text[sp.start:sp.end], origin, true})
 					}
 				}
 			}
@@ -188,7 +202,42 @@ func sessionFiles(d *model.Detail) []sessionFile {
 			}
 		}
 	}
+	return refs
+}
+
+func resolveSessionFiles(s model.Session, refs []sessionFileRef, roots []string) []sessionFile {
+	out := []sessionFile{}
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		path, _, ok := resolveFileTarget(ref.dest, s.CWD, s.Remote)
+		if ref.plain {
+			if s.Remote || len(roots) == 0 {
+				continue
+			}
+			path, _, _, ok = fileLookup(statLocalFile).plain(ref.dest, roots, false)
+		} else if ok && !s.Remote {
+			path = workspaceFileTarget(ref.dest, path, roots)
+		}
+		if !ok || seen[path] {
+			continue
+		}
+		seen[path] = true
+		out = append(out, sessionFile{path, ref.origin})
+	}
 	return out
+}
+
+func (a *App) loadSessionFiles(d *model.Detail, done func([]sessionFile)) {
+	s, refs, roots := d.Session, sessionFileRefs(d), a.sessionFileRoots(d.Session)
+	a.background(func() {
+		files := resolveSessionFiles(s, refs, roots)
+		a.onMain(func() {
+			done(files)
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		})
+	})
 }
 
 func splitFileAttachments(text string) (string, []string) {
@@ -268,6 +317,22 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
 			return markdown.FileImages("")(path)
 		},
 	}
+	if !s.Remote {
+		if filepath.IsAbs(localWorkingDir(s.CWD)) || s.Workspace != "" {
+			options.CodeLink = func(code string) (string, bool) {
+				if !inlineFileCandidate(code) {
+					return "", false
+				}
+				bare, _ := splitFileLine(strings.TrimSpace(code))
+				allowDir := strings.Contains(bare, "/")
+				absPath, line, ok := fileLookup(a.localFileStat).resolve(code, a.sessionFileRoots(s), allowDir)
+				if !ok {
+					return "", false
+				}
+				return localFileURL(absPath, line), true
+			}
+		}
+	}
 	applyMathOptions(options)
 }
 func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest string) {
@@ -281,9 +346,25 @@ func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest s
 		a.openTarget(dest)
 		return
 	}
-	if path, line, ok := fileTargetAtLine(dest, s.CWD); ok {
-		a.openSessionFileAtLine(s, path, line)
+	path, line, ok := resolveFileTarget(dest, s.CWD, s.Remote)
+	if !ok {
+		return
 	}
+	roots := a.sessionFileRoots(s)
+	if len(roots) < 2 || err != nil || u.Scheme != "" || filepath.IsAbs(u.Path) {
+		a.openSessionFileAtLine(s, path, line)
+		return
+	}
+	a.fileRequest++
+	request, scope, pane := a.fileRequest, a.fileScope(), a.filePane
+	a.background(func() {
+		target := workspaceFileTarget(dest, path, roots)
+		a.onMain(func() {
+			if a.fileRequest == request && scope == a.fileScope() && pane == a.filePane {
+				a.openSessionFileAtLine(s, target, line)
+			}
+		})
+	})
 }
 func (a *App) openFile(path string) {
 	if a.detail == nil {
@@ -297,6 +378,7 @@ func (a *App) openSessionFile(s model.Session, path string) *filePanel {
 }
 
 func (a *App) openSessionFileAtLine(s model.Session, path string, line int) *filePanel {
+	a.fileRequest++
 	if s.Remote {
 		a.sendErr = "文件位于远端机器 " + s.Machine + "，可复制路径后在该机器打开"
 		return nil

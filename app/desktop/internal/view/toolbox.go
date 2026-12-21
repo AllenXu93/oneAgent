@@ -37,6 +37,7 @@ type sessionToolbox struct {
 	tail                                 *model.Turn
 	blocks                               int
 	files                                []sessionFile
+	fileLoad                             *model.Detail
 	sections                             []contextGroup
 	tools                                []string
 	preview                              *turnResultPanel
@@ -69,7 +70,7 @@ func (a *App) syncToolbox() {
 		*b = sessionToolbox{scope: scope, engine: s.Engine, group: s.WorkspaceGroupID, tab: boxContext}
 	}
 	if !b.open {
-		b.files = nil
+		b.files, b.fileLoad = nil, nil
 		if b.data != a.detail {
 			b.data, b.tail, b.last = nil, nil, nil
 			b.sections, b.tools = nil, nil
@@ -194,7 +195,7 @@ func (a *App) toolboxButton(c *ui.Context) {
 				}
 				ui.Spacer(c)
 				if b.tab == boxFiles && a.headerGlyph(c, refreshMark, "刷新文件列表", t.TextMuted, false).Tooltip("重新读取会话文件和改动").Clicked() {
-					b.files = nil
+					b.files, b.fileLoad = nil, nil
 					b.scroll[boxFiles] = ui.ScrollState{}
 					a.prepareToolbox(c, true)
 				}
