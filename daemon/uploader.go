@@ -271,9 +271,15 @@ func (d *daemon) push(ctx context.Context, sink store.Sink) error {
 			rejected = append(rejected, err)
 		}
 	}
-	if cs, ok := sink.(store.CompletionLinkSink); ok {
-		if err := d.db.UploadCompletionLinks(ctx, cs); err != nil && !errors.Is(err, store.ErrNotificationsUnavailable) {
+	if cs, ok := sink.(store.CompletionLinkSink); ok && (d.bus == nil || !time.Now().Before(d.linkRetry.next)) {
+		err := d.db.UploadCompletionLinks(ctx, cs)
+		switch {
+		case errors.Is(err, store.ErrNotificationsUnavailable):
+			d.linkRetry.unavailable(time.Now())
+		case err != nil:
 			rejected = append(rejected, err)
+		default:
+			d.linkRetry = resultRetry{}
 		}
 	}
 	earlierErr := d.uploadEarlierImages(ctx, sink)

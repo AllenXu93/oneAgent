@@ -141,7 +141,7 @@ func probeCodexDefaultModel(ctx context.Context, bin string, env []string) strin
 	return model
 }
 
-func (codexDriver) Sessions() SessionFiles { return codexSessions{} }
+func (codexDriver) Sessions() SessionFiles { return codexSessions{titles: new(sync.Map)} }
 
 // AttachArgs resumes the thread in Codex's interactive program.
 func (codexDriver) AttachArgs(_ context.Context, _, id string) ([]string, error) {

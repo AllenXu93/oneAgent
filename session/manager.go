@@ -8,6 +8,7 @@ package session
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
 
@@ -79,8 +80,9 @@ type Manager struct {
 // its worker recovered, which a stat cannot tell.
 type metaStamp struct {
 	session  Session
-	modified time.Time
-	size     int64
+	info     os.FileInfo
+	logInfo  os.FileInfo
+	logEmpty bool
 }
 
 // NewManager prepares the state directory. A config's [bin] table is applied to the

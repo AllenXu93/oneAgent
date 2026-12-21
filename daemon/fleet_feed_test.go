@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -94,20 +95,20 @@ func TestScopeFromReadsOnlyTheNamedRows(t *testing.T) {
 		"claude:n1": {Key: "claude:n1", Session: store.Session{Ref: store.Ref{Engine: "claude", NativeID: "n1"}, Title: "n1"}},
 		"claude:n2": {Key: "claude:n2", Session: store.Session{Ref: store.Ref{Engine: "claude", NativeID: "n2"}, Title: "n2"}},
 	}
-	scope := f.scopeFrom(ctx, last, []string{"claude:n2"}, false)
+	scope := f.scopeFrom(ctx, indexSentRows(last), []string{"claude:n2"}, false)
 	if scope.mode != scopeSome || len(scope.refs) != 1 || scope.refs[0].NativeID != "n2" {
 		t.Fatalf("scope = %+v", scope)
 	}
 	if keys := scope.previous[scope.refs[0]]; len(keys) != 1 || keys[0] != "claude:n2" {
 		t.Fatalf("previous keys = %+v", keys)
 	}
-	if got := f.scopeFrom(ctx, last, []string{"claude:sub"}, false); got.mode != scopeNone {
+	if got := f.scopeFrom(ctx, indexSentRows(last), []string{"claude:sub"}, false); got.mode != scopeNone {
 		t.Fatalf("subagent scope = %+v", got)
 	}
-	if got := f.scopeFrom(ctx, last, []string{"claude:new"}, false); got.mode != scopeWholeList {
+	if got := f.scopeFrom(ctx, indexSentRows(last), []string{"claude:new"}, false); got.mode != scopeWholeList {
 		t.Fatalf("new session scope = %+v", got)
 	}
-	if got := f.scopeFrom(ctx, last, nil, false); got.mode != scopeWholeList {
+	if got := f.scopeFrom(ctx, indexSentRows(last), nil, false); got.mode != scopeWholeList {
 		t.Fatalf("unnamed list scope = %+v", got)
 	}
 }
@@ -122,7 +123,7 @@ func TestScopeFromKnowsTheConversationID(t *testing.T) {
 			Ref: store.Ref{Engine: "claude", NativeID: "n1"}, ConversationID: "conv1", ManagedID: "run2",
 		}},
 	}
-	scope := f.scopeFrom(context.Background(), last, []string{"conv1"}, false)
+	scope := f.scopeFrom(context.Background(), indexSentRows(last), []string{"conv1"}, false)
 	if scope.mode != scopeSome || len(scope.refs) != 1 || scope.refs[0].NativeID != "n1" {
 		t.Fatalf("scope = %+v", scope)
 	}
@@ -170,7 +171,7 @@ func TestScopeFromResolvesAnOlderRunID(t *testing.T) {
 			Ref: store.Ref{Engine: "claude", NativeID: native}, ConversationID: key, ManagedID: newRun,
 		}},
 	}
-	scope := f.scopeFrom(ctx, last, []string{oldRun}, false)
+	scope := f.scopeFrom(ctx, indexSentRows(last), []string{oldRun}, false)
 	if scope.mode != scopeSome || len(scope.refs) != 1 || scope.refs[0].NativeID != native {
 		t.Fatalf("scope = %+v", scope)
 	}
@@ -178,7 +179,7 @@ func TestScopeFromResolvesAnOlderRunID(t *testing.T) {
 		t.Fatalf("previous keys = %+v", got)
 	}
 	// An ID that names no run changes nothing.
-	if got := f.scopeFrom(ctx, last, []string{"cccccccccccccccccccccccc"}, false); got.mode != scopeNone {
+	if got := f.scopeFrom(ctx, indexSentRows(last), []string{"cccccccccccccccccccccccc"}, false); got.mode != scopeNone {
 		t.Fatalf("unknown run scope = %+v", got)
 	}
 }
@@ -195,7 +196,7 @@ func TestScopeFromCountsSessionsNotNotices(t *testing.T) {
 	for range maxScopedKeys * 2 {
 		keys = append(keys, "claude:n1")
 	}
-	scope := f.scopeFrom(context.Background(), last, keys, false)
+	scope := f.scopeFrom(context.Background(), indexSentRows(last), keys, false)
 	if scope.mode != scopeSome || len(scope.refs) != 1 {
 		t.Fatalf("scope = %+v", scope)
 	}
@@ -211,9 +212,13 @@ func TestMergeScopedRowsReplacesMovedKeys(t *testing.T) {
 	}
 	ref := store.Ref{Engine: "claude", NativeID: "n1"}
 	last := map[string]FleetRow{"old": row("old", "first"), "other": row("other", "kept")}
-	upsert, removed := mergeScopedRows(last, []FleetRow{row("new", "second")}, map[store.Ref][]string{ref: {"old"}})
+	index := indexSentRows(last)
+	upsert, removed := mergeScopedRows(index, []FleetRow{row("new", "second")}, map[store.Ref][]string{ref: {"old"}})
 	if len(upsert) != 1 || upsert[0].Key != "new" || len(removed) != 1 || removed[0] != "old" {
 		t.Fatalf("upsert = %+v, removed = %+v", upsert, removed)
+	}
+	if len(index.byBusKey["old"]) != 0 || len(index.byBusKey["new"]) != 1 || len(index.byRef[ref]) != 2 {
+		t.Fatalf("stale index after move: %+v", index)
 	}
 	if _, ok := last["old"]; ok {
 		t.Fatal("the old key stayed in the window's rows")
@@ -267,5 +272,28 @@ func TestListFeedSendsOnlyTheChangedRow(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("no message for the changed row")
+	}
+}
+
+func TestScopeFromSingleNoticeCost(t *testing.T) {
+	f, _ := newTestFleet(t, nil)
+	cost := func(n int) float64 {
+		last := make(map[string]FleetRow, n)
+		for i := range n {
+			id := strconv.Itoa(i)
+			last[id] = FleetRow{Key: id, Session: store.Session{Ref: store.Ref{Engine: "codex", NativeID: id}, ManagedID: "run" + id}}
+		}
+		index := indexSentRows(last)
+		return testing.AllocsPerRun(5, func() {
+			scope := f.scopeFrom(t.Context(), index, []string{"codex:1"}, false)
+			if scope.mode != scopeSome || len(scope.refs) != 1 || scope.refs[0].NativeID != "1" {
+				t.Fatalf("wrong scope %+v", scope)
+			}
+		})
+	}
+	small, large := cost(10), cost(5000)
+	t.Logf("allocations per notice: 10 rows %.0f, 5000 rows %.0f", small, large)
+	if large > small*2 {
+		t.Fatal("single notice rebuilds the whole index")
 	}
 }

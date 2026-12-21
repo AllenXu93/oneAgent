@@ -365,6 +365,12 @@ func (m *Manager) conversationRuns(ref store.Ref) ([]Session, error) {
 		if !validID.MatchString(entry.Name()) {
 			continue
 		}
+		// Skip unrelated finished runs. Read matches afresh so callers
+		// never share mutable session fields with the list cache.
+		cached, info, ok := m.cachedSession(entry.Name())
+		if ok && (cached.Engine != ref.Engine || cached.NativeID != ref.NativeID) {
+			continue
+		}
 		run, err := readSession(m.root, entry.Name())
 		if errors.Is(err, ErrNotFound) {
 			// The manager may be publishing a new session directory.
@@ -375,6 +381,8 @@ func (m *Manager) conversationRuns(ref store.Ref) ([]Session, error) {
 		}
 		if run.Engine == ref.Engine && run.NativeID == ref.NativeID {
 			runs = append(runs, run)
+		} else {
+			m.rememberSession(run, info)
 		}
 	}
 	slices.SortFunc(runs, func(a, b Session) int {

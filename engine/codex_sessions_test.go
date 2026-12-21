@@ -234,3 +234,43 @@ func TestCodexAttachmentEnvelopeAffectsOnlyDisplayTitle(t *testing.T) {
 		t.Fatalf("attachment context was removed from event: %+v", events)
 	}
 }
+
+func TestCodexMetadataRefreshReusesUnchangedTitleStores(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "state_5.sqlite")
+	catalog := filepath.Join(root, "sqlite", "codex.db")
+	execTestDB(t, state, "CREATE TABLE threads(id TEXT PRIMARY KEY,title TEXT)", "INSERT INTO threads VALUES('1','state')")
+	execTestDB(t, catalog, "CREATE TABLE local_thread_catalog(thread_id TEXT,display_title TEXT)", "INSERT INTO local_thread_catalog VALUES('1','catalog')")
+	reader := codexDriver{}.Sessions().(SessionMetadata)
+	files := []SessionFile{{NativeID: "1"}}
+	refresh := func() { reader.RefreshMetadata(root, files) }
+	small := testing.AllocsPerRun(3, refresh)
+	execTestDB(t, state, "WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO threads SELECT i,'unchanged title' FROM n")
+	large := testing.AllocsPerRun(3, refresh)
+	if files[0].Title != "catalog" {
+		t.Fatalf("catalog lost: %q", files[0].Title)
+	}
+	t.Logf("unchanged refresh allocations: 1 row %.0f, 2000 rows %.0f", small, large)
+	if large > small*2 {
+		t.Error("unchanged refresh still processes every title")
+	}
+	db, err := sql.Open("sqlite", catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; UPDATE local_thread_catalog SET display_title='renamed'"); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if files[0].Title != "renamed" {
+		t.Fatalf("missed WAL rename: %q", files[0].Title)
+	}
+	if _, err = db.Exec("DELETE FROM local_thread_catalog"); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if files[0].Title != "state" {
+		t.Fatalf("missing fallback: %q", files[0].Title)
+	}
+}
