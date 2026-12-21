@@ -25,13 +25,18 @@ func (f *Fleet) collectCompletions(ctx context.Context) error {
 	f.completionMu.Lock()
 	defer f.completionMu.Unlock()
 	return f.manager.DrainCompletions(ctx, func(r session.CompletionReceipt) error {
-		c, err := f.manager.Conversation(ctx, r.ManagedID)
+		c, err := resolveConversation(ctx, f.manager, f.db, r.ManagedID)
 		if errors.Is(err, session.ErrNotFound) {
 			// The run was removed before the daemon could publish it.
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if f.db != nil && c.Ref.NativeID != "" && len(c.Managed) > 0 && c.Managed[0].ID == c.ID && c.Managed[0].ResumedFrom == "" && !c.Managed[0].Created.IsZero() {
+			if recErr := f.db.RecordConversationRoot(ctx, c.Ref, c.ID, c.Managed[0].Created); recErr != nil {
+				return recErr
+			}
 		}
 		if r.NativeID != "" && f.db != nil {
 			if row, getErr := f.db.GetSession(ctx, store.Ref{Machine: f.cfg.Machine, Engine: r.Engine, NativeID: r.NativeID}); getErr == nil {
@@ -143,6 +148,32 @@ func (f *Fleet) turnCompletions(ctx context.Context, p completionRequest) (TurnC
 func (f *Fleet) readRoute(ctx context.Context, key string) (fleetRoute, bool) {
 	if route, ok := f.route(key); ok {
 		return route, true
+	}
+	if !strings.HasPrefix(key, "r:") && f.manager != nil {
+		if c, err := resolveConversation(ctx, f.manager, f.db, key); err == nil {
+			if len(c.Managed) > 0 {
+				last := c.Managed[len(c.Managed)-1]
+				return fleetRoute{
+					kind:    fleetManaged,
+					machine: f.cfg.Machine,
+					engine:  c.Ref.Engine,
+					native:  c.Ref.NativeID,
+					managed: last.ID,
+					cwd:     last.CWD,
+				}, true
+			}
+			if f.db != nil && c.Ref.NativeID != "" {
+				if row, gerr := f.db.GetSession(ctx, c.Ref); gerr == nil {
+					return fleetRoute{
+						kind:    fleetLocal,
+						machine: f.cfg.Machine,
+						engine:  c.Ref.Engine,
+						native:  c.Ref.NativeID,
+						cwd:     row.CWD,
+					}, true
+				}
+			}
+		}
 	}
 	f.remoteCfgMu.RLock()
 	defer f.remoteCfgMu.RUnlock()

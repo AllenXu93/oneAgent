@@ -62,7 +62,7 @@ func (d *daemon) sendToNative(ctx context.Context, command store.Command) (sessi
 		return out, turnresult.ErrNotFound
 	}
 	// Collector status may still point to an older run immediately after adoption.
-	conversation, err := d.sessions.Conversation(ctx, row.Engine+":"+row.NativeID)
+	conversation, err := resolveConversation(ctx, d.sessions, d.db, row.Engine+":"+row.NativeID)
 	if err != nil {
 		return out, err
 	}

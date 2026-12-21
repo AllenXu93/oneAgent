@@ -13,15 +13,22 @@ import (
 const eventColumns = `seq, ts, turn, turn_id, type, text, tool, call_id, kind, command, path, pattern, old_text, new_text, stream_id, input, output, output_bytes, is_error, summary, file_offset, idx, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usage_id, native_message_id, client_message_id`
 
 func scanEvent(rows *sql.Rows) (seq int64, event store.Event, err error) {
+	return scanEventRow(rows)
+}
+
+func scanEventRow(rows *sql.Rows, extra ...any) (seq int64, event store.Event, err error) {
 	var ts int64
 	var input string
 	var model string
 	var inTokens, outTokens, cacheRead, cacheWrite int64
 	e := &event.Event
-	err = rows.Scan(&seq, &ts, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
+	dest := make([]any, 0, len(extra)+29)
+	dest = append(dest, extra...)
+	dest = append(dest, &seq, &ts, &e.Turn, &e.TurnID, &e.Type, &e.Text, &e.Tool, &e.CallID, &e.Kind,
 		&e.Command, &e.Path, &e.Pattern, &e.OldText, &e.NewText, &e.StreamID,
 		&input, &e.Output, &e.OutputBytes, &e.IsError, &e.Summary, &event.Offset, &event.Index,
 		&model, &inTokens, &outTokens, &cacheRead, &cacheWrite, &e.UsageID, &e.NativeMessageID, &e.ClientMessageID)
+	err = rows.Scan(dest...)
 	e.Time = fromNano(ts)
 	// A RawMessage must be valid JSON to be encoded again.
 	if input != "" && json.Valid([]byte(input)) {
@@ -129,21 +136,51 @@ func (s *Store) LastEvents(ctx context.Context, keys []Key) (map[Key]time.Time, 
 // EventsAfter returns up to limit events of a session after an event sequence number,
 // and the last one's number.
 func (s *Store) EventsAfter(ctx context.Context, key Key, after int64, limit int) ([]store.Event, int64, error) {
-	rows, err := s.readDB.QueryContext(ctx, `SELECT `+eventColumns+` FROM events
-		WHERE engine = ? AND native_id = ? AND seq > ? ORDER BY seq LIMIT ?`, key.Engine, key.NativeID, after, limit)
+	events, last, _, _, err := s.EventsAfterWithGen(ctx, key, after, limit)
+	return events, last, err
+}
+
+// EventsAfterWithGen atomically returns up to limit events after a sequence
+// number along with the session's current source_generation and cwd from the
+// same SQLite snapshot.
+func (s *Store) EventsAfterWithGen(ctx context.Context, key Key, after int64, limit int) ([]store.Event, int64, int64, string, error) {
+	rows, err := s.readDB.QueryContext(ctx, `SELECT
+		COALESCE((SELECT s.source_generation FROM sessions s WHERE s.engine = e.engine AND s.native_id = e.native_id), 0),
+		COALESCE((SELECT s.cwd FROM sessions s WHERE s.engine = e.engine AND s.native_id = e.native_id), ''), `+eventColumns+` FROM events e
+		WHERE e.engine = ? AND e.native_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`, key.Engine, key.NativeID, after, limit)
 	if err != nil {
-		return nil, after, err
+		return nil, after, 0, "", err
 	}
 	defer rows.Close()
 	var events []store.Event
 	last := after
+	var srcGen int64
+	var cwd string
 	for rows.Next() {
-		seq, event, err := scanEvent(rows)
+		var gen int64
+		var rowCWD string
+		seq, event, err := scanEventRow(rows, &gen, &rowCWD)
 		if err != nil {
-			return nil, after, err
+			return nil, after, 0, "", err
 		}
+		srcGen, cwd = gen, rowCWD
 		events = append(events, event)
 		last = seq
 	}
-	return events, last, rows.Err()
+	return events, last, srcGen, cwd, rows.Err()
+}
+
+// NativeSourceGeneration returns the current native log replacement generation
+// for ref, or ErrConversationChanged if the session row no longer exists.
+func (s *Store) NativeSourceGeneration(ctx context.Context, ref store.Ref) (int64, error) {
+	if ref.NativeID == "" {
+		return 0, nil
+	}
+	var gen int64
+	err := s.readDB.QueryRowContext(ctx, `SELECT source_generation FROM sessions WHERE engine = ? AND native_id = ?`,
+		ref.Engine, ref.NativeID).Scan(&gen)
+	if err == sql.ErrNoRows {
+		return 0, ErrConversationChanged
+	}
+	return gen, err
 }

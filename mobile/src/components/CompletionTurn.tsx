@@ -26,7 +26,7 @@ export function CompletionTurn({ target, gateway, token, scope }: {
   const [focused, setFocused] = useState(false)
   const [denied, setDenied] = useState(false)
   const [result, setResult] = useState<TurnResult>()
-  const [originalImage, setOriginalImage] = useState<PictureTarget>()
+  const [originalImage, setOriginalImage] = useState<{ target: PictureTarget; gallery?: PictureTarget[] }>()
   const retry = useRef<() => void>(() => {})
   const ref = useMemo(() => completionRef(session)!, [session])
 
@@ -51,8 +51,14 @@ export function CompletionTurn({ target, gateway, token, scope }: {
       }
     },
   })
-  const connection = useMemo(() => ({ gateway, token, scope, session: ref, online: connected }), [gateway, token, scope, ref, connected])
-  const media = useMemo(() => ({ connection, openImage: setOriginalImage }), [connection])
+  const connection = useMemo(() => ({
+    gateway, token, scope, session: ref, online: connected,
+    turnResults: result ? new Map([[turn_id, result]]) : undefined,
+  }), [gateway, token, scope, ref, connected, turn_id, result])
+  const media = useMemo(() => ({
+    connection,
+    openImage: (target: PictureTarget, gallery?: PictureTarget[]) => setOriginalImage({ target, gallery }),
+  }), [connection])
 
   useFocusEffect(useCallback(() => {
     setFocused(true)
@@ -135,7 +141,7 @@ export function CompletionTurn({ target, gateway, token, scope }: {
         ) : !ready && <Text style={{ color: c.muted }}>本轮结果正在准备…</Text>}
       </ScrollView>
       </ResultMediaContext.Provider>
-      {originalImage && <OriginalImageModal connection={connection} target={originalImage} onClose={() => setOriginalImage(undefined)} />}
+      {originalImage && <OriginalImageModal connection={connection} target={originalImage.target} gallery={originalImage.gallery} onClose={() => setOriginalImage(undefined)} />}
     </SafeAreaView>
   )
 }

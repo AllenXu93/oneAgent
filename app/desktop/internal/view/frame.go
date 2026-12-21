@@ -7,6 +7,12 @@ import (
 
 // View builds the window.
 func (a *App) View(c *ui.Context) {
+	a.imageFrame++
+	a.imageInFrame = true
+	defer func() {
+		a.imageInFrame = false
+		a.trimImageCache("", a.imageFrame)
+	}()
 	if a.win == nil {
 		// Without a window the caller owns the state. Apply what work started
 		// with go posted since the last frame, so this one reads it.
@@ -84,6 +90,7 @@ func (a *App) View(c *ui.Context) {
 	}
 	a.completionCard(c)
 	a.resultPreviewView(c)
+	a.imageLightboxView(c)
 }
 
 // headerShown says the main pane supplies its own drag strip.

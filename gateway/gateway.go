@@ -276,6 +276,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("GET /v1/ingest/stream", g.guardIngest(g.ingestLive))
 	g.mux.Handle("POST /v1/ingest/sessions", g.guardIngest(g.ingestBatch))
 	g.mux.Handle("POST /v1/ingest/sessions/delete", g.guardIngest(g.ingestDelete))
+	g.mux.Handle("POST /v1/ingest/sessions/takeover", g.guardIngest(g.ingestTakeover))
 	g.mux.Handle("POST /v1/ingest/machine", g.guardIngest(g.ingestMachine))
 	g.mux.Handle("POST /v1/ingest/commands/claim", g.guardIngest(g.ingestClaim))
 	g.mux.Handle("POST /v1/ingest/commands/{id}/finish", g.guardIngest(g.ingestFinish))

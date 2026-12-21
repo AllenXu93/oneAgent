@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
+	"github.com/AllenXu93/oneAgent/store/local"
 )
 
 const (
@@ -315,6 +317,102 @@ func readTail(path string, after int64) ([]engine.Event, []int64, error) {
 		}
 		return nil, nil, err
 	}
+}
+
+// readTailChecked verifies the SHA-256 of only the live unarchived on-disk
+// prefix [base, after) in the same file open that reads subsequent complete
+// lines, avoiding re-reading or decompressing the immutable SQLite archive
+// [0, base) on normal appends. If base changed, the file shrunk, or the live
+// prefix no longer matches wantTailHash, it re-reads from logical offset 0
+// with reset=true. The returned tailHash always reflects the exact live bytes
+// [newBase, newAfter) that produced the live events.
+func readTailChecked(path string, baseHint, after int64, wantTailHash [32]byte) ([]engine.Event, []int64, int64, int64, bool, [32]byte, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, 0, 0, true, [32]byte{}, nil
+	}
+	if err != nil {
+		return nil, nil, 0, 0, false, [32]byte{}, err
+	}
+	defer f.Close()
+	base, header, size, err := logOffsets(f)
+	if err != nil {
+		return nil, nil, 0, 0, false, [32]byte{}, err
+	}
+	parseLines := func(r io.Reader, startOffset int64, h io.Writer, events []engine.Event, ends []int64) ([]engine.Event, []int64, int64, error) {
+		reader := bufio.NewReader(r)
+		offset := startOffset
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err == nil {
+				if h != nil {
+					_, _ = h.Write(line)
+				}
+				offset += int64(len(line))
+				if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+					var event engine.Event
+					if uerr := json.Unmarshal(trimmed, &event); uerr != nil {
+						return nil, nil, 0, uerr
+					}
+					events = append(events, event)
+					ends = append(ends, offset)
+				}
+				continue
+			}
+			if errors.Is(err, io.EOF) {
+				return events, ends, offset, nil
+			}
+			return nil, nil, 0, err
+		}
+	}
+	// Fast path: cursor is within the live file for the same immutable archive base.
+	if after > 0 && base == baseHint && after >= base && after <= base+size-header {
+		livePrefixLen := after - base
+		live := io.NewSectionReader(f, header, size-header)
+		h := sha256.New()
+		matched := true
+		if livePrefixLen > 0 {
+			if _, err := io.CopyN(h, live, livePrefixLen); err != nil {
+				matched = false
+			}
+		}
+		if matched {
+			var got [32]byte
+			h.Sum(got[:0])
+			if got == wantTailHash {
+				events, ends, newAfter, err := parseLines(live, after, h, nil, nil)
+				if err != nil {
+					return nil, nil, 0, 0, false, [32]byte{}, err
+				}
+				var sum [32]byte
+				h.Sum(sum[:0])
+				return events, ends, base, newAfter, false, sum, nil
+			}
+		}
+	}
+	// Full read from logical offset 0: archived prefix (if any) + full live tail.
+	var events []engine.Event
+	var ends []int64
+	if base > 0 {
+		dir := filepath.Dir(path)
+		archived, err := local.ReadWorkerPrefix(filepath.Dir(dir), filepath.Base(dir), 0, base)
+		if err != nil {
+			return nil, nil, 0, 0, false, [32]byte{}, err
+		}
+		events, ends, _, err = parseLines(bytes.NewReader(archived), 0, nil, events, ends)
+		if err != nil {
+			return nil, nil, 0, 0, false, [32]byte{}, err
+		}
+	}
+	h := sha256.New()
+	live := io.NewSectionReader(f, header, size-header)
+	events, ends, newAfter, err := parseLines(live, base, h, events, ends)
+	if err != nil {
+		return nil, nil, 0, 0, false, [32]byte{}, err
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return events, ends, base, newAfter, true, sum, nil
 }
 
 // streamDeltas keeps a subscription to whichever worker serves the session. Workers

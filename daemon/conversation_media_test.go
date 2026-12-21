@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -289,7 +290,10 @@ func TestAgyNativeMediaStaysWithinTheSourceConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	image := []byte("\x89PNG\r\n\x1a\nprotected sample image")
+	image, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC")
+	if err != nil {
+		t.Fatal(err)
+	}
 	upload := filepath.Join(uploaded, "user.png")
 	result := filepath.Join(rendered, "result.png")
 	other := filepath.Join(root, "other.png")

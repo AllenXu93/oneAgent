@@ -688,3 +688,65 @@ func TestStreamRefreshesOrderedWindowAfterLateEvent(t *testing.T) {
 		t.Fatalf("reconnect shows another transcript: %+v, %v", fresh, err)
 	}
 }
+
+func TestOpenWebSocketReceivesPlainTextSameOffsetRevision(t *testing.T) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := db.Heartbeat(ctx, "gpu-1"); err != nil {
+			t.Fatal(err)
+		}
+		f := newFixtureWithStore(t, db)
+		server := httptest.NewServer(f.gateway)
+		defer server.Close()
+
+		now := time.Now().UTC().Truncate(time.Second)
+		ref := store.Ref{Machine: "gpu-1", Engine: "codex", NativeID: "same-offset-ws-rev"}
+		postBatch := func(gen int64, text string) {
+			t.Helper()
+			payload, err := json.Marshal(batchRequest{
+				Session: store.Session{
+					Ref: ref, CWD: "/tmp/ws-rev", Status: store.StatusCompleted,
+					Updated: now.Add(time.Duration(gen) * time.Second), SourceGeneration: gen,
+				},
+				Events: []store.Event{
+					{Offset: 1, Event: engine.Event{Time: now, Type: engine.TypeAssistant, Text: "first"}},
+					{Offset: 2, Event: engine.Event{Time: now.Add(time.Second), Type: engine.TypeAssistant, Text: text}},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/ingest/sessions", strings.NewReader(string(payload)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+ingestToken)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("ingest gen %d status = %d", gen, resp.StatusCode)
+			}
+		}
+
+		postBatch(2, "old plain text")
+		viewer := dialStream(t, server, readToken)
+		sendStream(t, viewer, streamRequest{Op: "watch", Session: ref.String()})
+		initial := readStream(t, viewer)
+		if initial.Type != streamproto.TypeTranscript || len(initial.Events) != 2 || initial.Events[1].Text != "old plain text" {
+			t.Fatalf("initial stream page: %+v", initial)
+		}
+
+		// Replace offset 2 at a higher generation with plain text (no Parts).
+		postBatch(3, "revised plain text")
+
+		updated := readStream(t, viewer)
+		if updated.Type != streamproto.TypeTranscript || !updated.Reset || len(updated.Events) != 2 || updated.Events[1].Text != "revised plain text" {
+			t.Fatalf("open websocket did not receive plain-text same-offset revision: %+v", updated)
+		}
+	})
+}

@@ -209,6 +209,9 @@ type Session struct {
 	// state on each device.
 	ReadAt time.Time `json:"read_at,omitzero"`
 	SessionFlags
+	// SourceGeneration monotonically increases on native log replacements and
+	// exclusions so delayed ingest requests cannot overwrite a newer generation.
+	SourceGeneration int64 `json:"source_generation,omitempty"`
 }
 
 // ApplyManagedStatus combines a managed attempt with the native conversation.

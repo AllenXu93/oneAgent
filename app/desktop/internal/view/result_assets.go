@@ -29,7 +29,7 @@ type resultThumbnails struct {
 	key    string
 	ctx    context.Context
 	cancel context.CancelFunc
-	items  map[string]resultThumbnail
+	items  map[resultAssetRef]resultThumbnail
 	used   uint64
 	busy   int
 }
@@ -41,11 +41,21 @@ type resultThumbnail struct {
 	used uint64
 }
 
+type resultAssetRef struct {
+	turn, id, version string
+}
+
+type resultGalleryItem struct {
+	resultAssetRef
+	name string
+}
+
 type resultPreview struct {
-	localImage    string
-	key, turn, id string
-	name          string
+	localImage string
+	resultGalleryItem
+	key           string
 	open          bool
+	isImage       bool
 	ctx           context.Context
 	cancel        context.CancelFunc
 	loading       bool
@@ -54,6 +64,9 @@ type resultPreview struct {
 	saveErr       string
 	content       *turnresult.Content
 	image         ui.ImageSource
+	view          imageViewport
+	gallery       []resultGalleryItem
+	galleryIndex  int
 	text          *editor.State
 	markdown      string
 	format        int
@@ -89,7 +102,7 @@ func (a *App) markdownParts(c *ui.Context, v transcriptView, block *model.Block,
 				}
 			}
 		case "image":
-			a.messagePartImage(c, v.detail.Session, part, localImages[partIndex])
+			a.messagePartImage(c, v, part, localImages[partIndex])
 		}
 	}
 	return strings.Join(selected, "\n")
@@ -126,22 +139,44 @@ func localMessageImages(session model.Session, text string, parts []engine.Messa
 	return paths
 }
 
-func (a *App) messagePartImage(c *ui.Context, session model.Session, part engine.MessagePart, path string) {
+func (a *App) messagePartImage(c *ui.Context, v transcriptView, part engine.MessagePart, path string) {
 	if path != "" {
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() <= turnresult.MaxImage && a.loadImage(path) != nil {
-			a.messageImages(c, session, []string{path})
+			a.messageImages(c, v.detail.Session, []string{path})
 			return
 		}
 	}
-	a.transcriptImage(c, session.Key, part.AttachmentID, part.Status)
+	a.transcriptImage(c, v, part.AttachmentID, part.Status)
 }
 
-func (a *App) transcriptImage(c *ui.Context, key, id, status string) {
+func (a *App) transcriptImage(c *ui.Context, v transcriptView, id, status string) {
+	key := v.detail.Session.Key
 	if key == a.selected {
-		a.resultImage(c, id, "", status)
+		ref := resultAssetRef{id: id}
+		if v.turn != nil {
+			ref = a.transcriptImageRef(key, v.turn.ID, id)
+		}
+		a.resultImage(c, resultGalleryItem{resultAssetRef: ref}, status)
 	} else if ui.Button(c, "在会话中查看图片").Clicked() {
 		a.openSession(key)
 	}
+}
+
+func (a *App) transcriptImageRef(key, turn, id string) resultAssetRef {
+	ref := resultAssetRef{id: id}
+	if !turnresult.ValidID(turn) {
+		return ref
+	}
+	ref.turn = turn
+	if a.results.summaryKey == key {
+		for _, img := range a.results.summaries[turn].Images {
+			if img.ID == id {
+				ref.version = img.Version
+				break
+			}
+		}
+	}
+	return ref
 }
 
 func resultImageStatus(status string) string {
@@ -157,7 +192,8 @@ func resultImageStatus(status string) string {
 	}
 }
 
-func (a *App) resultImage(c *ui.Context, id, name, status string) {
+func (a *App) resultImage(c *ui.Context, item resultGalleryItem, status string) {
+	id := item.id
 	if a.detail == nil {
 		return
 	}
@@ -167,13 +203,12 @@ func (a *App) resultImage(c *ui.Context, id, name, status string) {
 		a.revealResultImage(id, el)
 		return
 	}
-	label := "查看原图"
-	if name != "" {
-		label = name
+	if item.name == "" {
+		item.name = "查看原图"
 	}
 	thumb := resultThumbnail{}
 	if id != "" && status == "ready" {
-		thumb = a.resultThumbnail(key, id)
+		thumb = a.resultThumbnail(key, item.resultAssetRef)
 	}
 	if thumb.src == nil {
 		t := c.Theme()
@@ -185,7 +220,7 @@ func (a *App) resultImage(c *ui.Context, id, name, status string) {
 		case thumb.err != "":
 			el := ui.Button(c, "重试加载图片").AlignSelf(ui.Start).Tooltip(thumb.err)
 			if el.Clicked() {
-				delete(a.results.thumbs.items, id)
+				delete(a.results.thumbs.items, item.resultAssetRef)
 			}
 			a.revealResultImage(id, el)
 		default:
@@ -197,13 +232,14 @@ func (a *App) resultImage(c *ui.Context, id, name, status string) {
 	w, h := ui.ImageSize(thumb.src)
 	scale := min(float32(1), 210/max(w, 1), 142/max(h, 1))
 	box := ui.ButtonBase(c).Width(w * scale).Height(h * scale).MaxWidthPercent(100).Clip().
-		Radius(7).Background(c.Theme().SurfaceHover).AlignSelf(ui.Start).Cursor(ui.CursorPointer).
-		Role(ui.RoleButton).Label(label).Tooltip("点击查看原图")
+		Radius(7).Background(c.Theme().SurfaceHover).AlignSelf(ui.Start).Cursor(ui.CursorZoomIn).
+		Role(ui.RoleButton).Label(item.name).Tooltip("点击查看原图")
 	box.Children(func() {
 		ui.Image(c, thumb.src).Fill().Fit(ui.Contain)
 	})
 	if box.Clicked() {
-		a.openResultPreview(key, "", id, label, thumb.src)
+		gallery, idx := a.resultImageGallery(key, item)
+		a.openResultPreviewGallery(key, item, thumb.src, true, gallery, idx)
 	}
 	a.revealResultImage(id, box)
 }
@@ -250,9 +286,8 @@ func (a *App) goToResultImage(row int, turn *model.Turn, block *model.Block, id 
 	a.results.reveal = id
 }
 
-func (a *App) resultThumbnail(key, id string) resultThumbnail {
-	src, ok := a.src.(resultReader)
-	if !ok {
+func (a *App) resultThumbnail(key string, ref resultAssetRef) resultThumbnail {
+	if _, ok := a.src.(resultReader); !ok {
 		return resultThumbnail{err: "当前连接无法读取图片"}
 	}
 	pool := a.results.thumbs
@@ -261,13 +296,13 @@ func (a *App) resultThumbnail(key, id string) resultThumbnail {
 			pool.cancel()
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		pool = &resultThumbnails{key: key, ctx: ctx, cancel: cancel, items: map[string]resultThumbnail{}}
+		pool = &resultThumbnails{key: key, ctx: ctx, cancel: cancel, items: map[resultAssetRef]resultThumbnail{}}
 		a.results.thumbs = pool
 	}
 	pool.used++
-	if existing, ok := pool.items[id]; ok {
+	if existing, ok := pool.items[ref]; ok {
 		existing.used = pool.used
-		pool.items[id] = existing
+		pool.items[ref] = existing
 		return existing
 	}
 	if pool.busy >= 3 {
@@ -275,7 +310,7 @@ func (a *App) resultThumbnail(key, id string) resultThumbnail {
 	}
 	if len(pool.items) == 40 {
 		oldest := pool.used
-		var evict string
+		var evict resultAssetRef
 		for id, thumbnail := range pool.items {
 			if !thumbnail.busy && thumbnail.used < oldest {
 				oldest, evict = thumbnail.used, id
@@ -283,10 +318,10 @@ func (a *App) resultThumbnail(key, id string) resultThumbnail {
 		}
 		delete(pool.items, evict)
 	}
-	pool.items[id] = resultThumbnail{busy: true, used: pool.used}
+	pool.items[ref] = resultThumbnail{busy: true, used: pool.used}
 	pool.busy++
 	a.resultTask(pool.ctx, func(ctx context.Context) {
-		content, err := src.TurnAttachment(ctx, key, id, true)
+		content, err := a.readResultAsset(ctx, key, ref, true)
 		var bitmap ui.ImageSource
 		if err == nil {
 			bitmap, err = decodeResultImage(content.Data)
@@ -303,18 +338,18 @@ func (a *App) resultThumbnail(key, id string) resultThumbnail {
 				}
 				return
 			}
-			item := pool.items[id]
+			item := pool.items[ref]
 			item.src, item.busy = bitmap, false
 			if err != nil {
 				item.err = resultError(err)
 			}
-			pool.items[id] = item
+			pool.items[ref] = item
 			if a.win != nil {
 				a.win.Invalidate()
 			}
 		})
 	})
-	return pool.items[id]
+	return pool.items[ref]
 }
 
 func decodeResultImage(data []byte) (ui.ImageSource, error) {
@@ -331,18 +366,96 @@ func decodeResultImage(data []byte) (ui.ImageSource, error) {
 func (a *App) openLocalImage(path string) {
 	a.closeResultPreview()
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &resultPreview{key: a.selected, name: filepath.Base(path), localImage: path, ctx: ctx, cancel: cancel, open: true}
+	p := &resultPreview{key: a.selected, resultGalleryItem: resultGalleryItem{name: filepath.Base(path)}, localImage: path, ctx: ctx, cancel: cancel, open: true}
 	a.results.preview = p
 	a.loadResultPreview(p)
 }
 
 func (a *App) openResultPreview(key, turn, id, name string, thumb ui.ImageSource) {
+	a.openResultPreviewGallery(key, resultGalleryItem{resultAssetRef{turn: turn, id: id}, name}, thumb, thumb != nil, nil, 0)
+}
+
+func (a *App) resultImageGallery(key string, target resultGalleryItem) ([]resultGalleryItem, int) {
+	id := target.id
+	if p := a.results.panel; p != nil && p.key == key && p.turn == target.turn {
+		ready := readyAssets(p.summary.Images)
+		for i, img := range ready {
+			if img.ID == id {
+				items := make([]resultGalleryItem, len(ready))
+				for j, item := range ready {
+					name := item.Name
+					if name == "" {
+						name = "查看图片"
+					}
+					items[j] = resultGalleryItem{resultAssetRef{p.turn, item.ID, item.Version}, name}
+				}
+				return items, i
+			}
+		}
+	}
+	if a.detail != nil && a.detail.Session.Key == key {
+		for _, turn := range a.detail.Turns {
+			if target.turn != "" && turn.ID != target.turn {
+				continue
+			}
+			var items []resultGalleryItem
+			found := -1
+			collect := func(parts []engine.MessagePart) {
+				for _, part := range parts {
+					if part.Type != "image" || part.AttachmentID == "" || part.Status != "ready" {
+						continue
+					}
+					if part.AttachmentID == id && found < 0 {
+						found = len(items)
+					}
+					items = append(items, resultGalleryItem{a.transcriptImageRef(key, turn.ID, part.AttachmentID), "查看图片"})
+				}
+			}
+			for _, b := range turn.Blocks {
+				collect(b.Parts)
+				if b.Tool != nil {
+					collect(b.Tool.OutputParts)
+				}
+			}
+			if found >= 0 {
+				items[found] = target
+				return items, found
+			}
+		}
+	}
+	return nil, 0
+}
+
+func (a *App) openResultPreviewGallery(key string, item resultGalleryItem, thumb ui.ImageSource, isImage bool, gallery []resultGalleryItem, index int) {
+	a.closeImageLightbox()
 	a.closeResultPreview()
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &resultPreview{key: key, turn: turn, id: id, name: name, ctx: ctx, cancel: cancel, open: true,
-		image: thumb, fromThumbnail: thumb != nil}
+	p := &resultPreview{
+		key: key, resultGalleryItem: item, open: true, isImage: isImage,
+		ctx: ctx, cancel: cancel,
+		image: thumb, fromThumbnail: thumb != nil,
+		view:    imageViewport{lightbox: true},
+		gallery: gallery, galleryIndex: index,
+	}
+	if thumb != nil {
+		p.view.syncSource(thumb, false)
+	}
 	a.results.preview = p
 	a.loadResultPreview(p)
+}
+
+func (a *App) switchResultPreview(p *resultPreview, nextIdx int) {
+	if p == nil || nextIdx < 0 || nextIdx >= len(p.gallery) || nextIdx == p.galleryIndex {
+		return
+	}
+	item := p.gallery[nextIdx]
+	var thumb ui.ImageSource
+	if pool := a.results.thumbs; pool != nil && pool.key == p.key {
+		if existing, ok := pool.items[item.resultAssetRef]; ok {
+			thumb = existing.src
+		}
+	}
+	a.openResultPreviewGallery(p.key, item, thumb, true, p.gallery, nextIdx)
 }
 
 func (a *App) closeResultPreview() {
@@ -352,17 +465,20 @@ func (a *App) closeResultPreview() {
 	}
 }
 
-func (a *App) readResultAsset(ctx context.Context, key, turn, id string) (turnresult.Content, error) {
+func (a *App) readResultAsset(ctx context.Context, key string, ref resultAssetRef, thumbnail bool) (turnresult.Content, error) {
 	src := a.src.(resultReader)
-	if turn == "" {
-		return src.TurnAttachment(ctx, key, id, false)
+	if ref.turn == "" {
+		return src.TurnAttachment(ctx, key, ref.id, thumbnail)
 	}
-	reply, err := src.TurnResult(ctx, turnresult.Request{Key: key, TurnID: turn, AssetID: id})
+	reply, err := src.TurnResult(ctx, turnresult.Request{Key: key, TurnID: ref.turn, AssetID: ref.id, Thumbnail: thumbnail})
 	if err != nil {
 		return turnresult.Content{}, err
 	}
 	if reply.Content == nil {
 		return turnresult.Content{}, turnresult.ErrNotFound
+	}
+	if ref.version != "" && reply.Content.Version != ref.version {
+		return turnresult.Content{}, fmt.Errorf("图片版本已更新，请重新查看")
 	}
 	return *reply.Content, nil
 }
@@ -396,7 +512,7 @@ func (a *App) loadResultPreview(p *resultPreview) {
 			})
 			return
 		}
-		content, err := a.readResultAsset(ctx, p.key, p.turn, p.id)
+		content, err := a.readResultAsset(ctx, p.key, p.resultAssetRef, false)
 		var picture ui.ImageSource
 		if err == nil && strings.HasPrefix(content.MIME, "image/") {
 			picture, _ = decodeResultImage(content.Data)
@@ -438,7 +554,14 @@ func (a *App) loadResultPreview(p *resultPreview) {
 			p.markdown = rendered
 			p.format = 0
 			if picture != nil || !p.fromThumbnail {
+				preserve := p.image != nil && picture != nil
 				p.image, p.fromThumbnail = picture, false
+				if picture != nil {
+					p.isImage = true
+					p.view.syncSource(picture, preserve)
+				} else {
+					p.isImage = false
+				}
 			}
 			if content.Name != "" {
 				p.name = content.Name
@@ -447,16 +570,58 @@ func (a *App) loadResultPreview(p *resultPreview) {
 	})
 }
 
-var previewDownloadMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
-
 func (a *App) resultPreviewView(c *ui.Context) {
 	p := a.results.preview
 	if p == nil {
 		return
 	}
+	if p.image != nil || p.isImage || p.localImage != "" {
+		statusText := ""
+		if p.fromThumbnail {
+			if p.loading {
+				statusText = "正在读取原图…"
+			} else {
+				statusText = "当前仅有缩略图"
+			}
+		}
+		errText := p.loadErr
+		if errText == "" {
+			errText = p.saveErr
+		}
+		cfg := lightboxPresentation{
+			open:           &p.open,
+			name:           p.name,
+			statusText:     statusText,
+			errorText:      errText,
+			loading:        p.loading,
+			src:            p.image,
+			preserveSource: true,
+			view:           &p.view,
+			index:          p.galleryIndex,
+			total:          len(p.gallery),
+			downloading:    p.saving,
+		}
+		if p.loadErr != "" {
+			cfg.onRetry = func() { a.loadResultPreview(p) }
+		}
+		if p.localImage != "" {
+			cfg.onOpenSys = func() { a.openTarget(p.localImage) }
+		}
+		if p.content != nil {
+			cfg.onDownload = func() { a.saveResultPreview(p) }
+		}
+		if len(p.gallery) > 1 {
+			cfg.onPrev = func() { a.switchResultPreview(p, p.galleryIndex-1) }
+			cfg.onNext = func() { a.switchResultPreview(p, p.galleryIndex+1) }
+		}
+		a.renderImageLightbox(c, cfg)
+		if !p.open {
+			a.closeResultPreview()
+		}
+		return
+	}
 	w, h := c.Size()
 	t := c.Theme()
-	picture := p.localImage != "" || p.image != nil
 	ui.DialogBase(c, &p.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.48))
 		panel.Column().Width(min(w-56, 900)).Height(min(h-56, 700)).Radius(12).Clip().
@@ -465,9 +630,6 @@ func (a *App) resultPreviewView(c *ui.Context) {
 				ui.Text(c, p.name).FontSize(13).Bold().SingleLine().TruncateMiddle().Grow(1).MinWidth(0).Tooltip(p.name)
 				if p.markdown != "" {
 					ui.Segmented(c, &p.format, "预览", "源码").FontSize(11)
-				}
-				if picture {
-					return
 				}
 				if ui.Button(c, "下载").Disabled(p.content == nil || p.saving).Clicked() {
 					a.saveResultPreview(p)
@@ -489,15 +651,6 @@ func (a *App) resultPreviewView(c *ui.Context) {
 				ui.Text(c, p.saveErr).FontSize(11).TextColor(t.Warning).Padding(8, 14)
 			}
 			switch {
-			case p.image != nil:
-				if p.fromThumbnail {
-					label := "正在读取原图…"
-					if !p.loading {
-						label = "当前仅有缩略图"
-					}
-					ui.Text(c, label).Padding(8, 14, 0, 14).FontSize(11).TextColor(t.TextMuted)
-				}
-				ui.Image(c, p.image).Grow(1).MinHeight(0).MaxWidthPercent(100).FillWidth().Fit(ui.Contain)
 			case p.text != nil:
 				if p.truncated {
 					ui.Text(c, "预览已截断，可下载完整内容").Padding(6, 14).FontSize(11).TextColor(t.TextMuted)
@@ -530,21 +683,7 @@ func (a *App) resultPreviewView(c *ui.Context) {
 			case p.content != nil:
 				ui.Text(c, "此格式可下载查看").Padding(12, 14).FontSize(11).TextColor(t.TextMuted)
 			}
-			if picture {
-				ui.Row(c).FillWidth().Padding(9, 13).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Spacer(c)
-					if p.localImage != "" {
-						if a.headerGlyph(c, externalMark, "用系统应用打开", t.Text, false).Tooltip("用系统应用打开").Clicked() {
-							a.openTarget(p.localImage)
-						}
-					} else if a.headerGlyph(c, previewDownloadMark, "下载", t.Text, false).Tooltip("下载原图").Disabled(p.content == nil || p.saving).Clicked() {
-						a.saveResultPreview(p)
-					}
-					if a.headerGlyph(c, xMark, "关闭预览", t.Text, false).Tooltip("关闭预览（Esc）").Clicked() {
-						p.open = false
-					}
-				})
-			}
+
 		})
 	})
 	if !p.open {
@@ -561,7 +700,7 @@ func (a *App) saveResultPreview(p *resultPreview) {
 			ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
 			// Recheck the session's access and the immutable published version
 			// after the picker closes, before writing bytes outside the app.
-			content, fetchErr := a.readResultAsset(ctx, p.key, p.turn, p.id)
+			content, fetchErr := a.readResultAsset(ctx, p.key, p.resultAssetRef, false)
 			cancel()
 			err = fetchErr
 			if err == nil && p.ctx.Err() == nil {
@@ -636,7 +775,7 @@ func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
 			ui.Text(c, "图片").FontSize(13).Bold()
 			for _, image := range images {
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
-					a.resultImage(c, image.ID, image.Name, image.Status)
+					a.resultImage(c, resultGalleryItem{resultAssetRef{p.turn, image.ID, image.Version}, image.Name}, image.Status)
 					if row, turn, block := a.findResultImage(p.turn, image.ID); block != nil &&
 						ui.Button(c, "在对话中定位").AlignSelf(ui.Start).Tooltip(image.Name).Clicked() {
 						a.goToResultImage(row, turn, block, image.ID)
@@ -661,7 +800,8 @@ func (a *App) resultAssetsView(c *ui.Context, p *turnResultPanel) {
 			ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, resultArtifactMark(asset)).Size(15, 15).TextColor(t.TextMuted)
 				if ui.Button(c, asset.Name).Grow(1).MinWidth(0).SingleLine().Tooltip(asset.Name).Clicked() {
-					a.openResultPreview(p.key, p.turn, asset.ID, asset.Name, nil)
+					isImg := strings.HasPrefix(strings.ToLower(asset.MIME), "image/") || isImagePath(asset.Name) || strings.EqualFold(filepath.Ext(asset.Name), ".svg")
+					a.openResultPreviewGallery(p.key, resultGalleryItem{resultAssetRef{turn: p.turn, id: asset.ID}, asset.Name}, nil, isImg, nil, 0)
 				}
 				ui.Text(c, resultArtifactDetail(asset)).FontSize(10).TextColor(t.TextMuted)
 			})

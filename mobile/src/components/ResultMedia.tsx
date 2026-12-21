@@ -1,13 +1,31 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import { ImageOff } from 'lucide-react-native'
 
-import { ApiError, api, errorMessage, refOf, type Ref } from '@/lib/api'
-import { assetStatus, imageExtension, type AssetStatus, type MessagePart } from '@/lib/results'
-import { deleteResultImage, readResultImage, saveResultImage } from '@/lib/resultFiles'
-import { purgeResults } from '@/lib/resultCache'
+import { api, refOf, type Ref } from '@/lib/api'
+import { assetStatus, resultImageCacheKey, validTurnID, type AssetStatus, type MessagePart, type TurnResult } from '@/lib/results'
+import {
+  beginResultImageRequest,
+  finishResultImageRequest,
+  getResultImageSlotOutcome,
+  hasActiveSlotRequest,
+  isResultImageRequestValid,
+  isResultImageTokenScopeCurrent,
+  readResultImage,
+  recordResultImageSlotOutcome,
+  recordResultImageSuccess,
+  retainResultImageSlot,
+  revokeResultImage,
+  saveResultImageWithToken,
+  subscribeResultImageSlot,
+  subscribeResultImageSlotKey,
+  wasResultImagePreviewFallback,
+} from '@/lib/resultFiles'
+import { loadResultImage, type ResultImageState } from '@/lib/resultImageLoader'
+import { purgeResults, readResult } from '@/lib/resultCache'
 import { useTheme } from '@/lib/theme'
 import { MarkdownView } from './MarkdownView'
+import { SafeThumbnail } from './SafeThumbnail'
 
 export interface ResultConnection {
   gateway: string
@@ -15,23 +33,40 @@ export interface ResultConnection {
   scope: string
   session: Ref
   online: boolean
+  turnResults?: ReadonlyMap<string, TurnResult>
 }
 
 export interface PictureTarget {
   id: string
   name?: string
   version?: string
+  turnID?: string
 }
 
 export const ResultMediaContext = createContext<{
   connection: ResultConnection
-  openImage: (image: PictureTarget) => void
+  openImage: (image: PictureTarget, gallery?: PictureTarget[]) => void
 } | null>(null)
 
-interface PictureState {
-  uri?: string
-  error?: string
-  offline?: boolean
+type PictureState = ResultImageState
+
+const resultImageDeps = {
+  fetchAttachment: api.attachment,
+  purgeResults,
+  readResultImage,
+  beginResultImageRequest,
+  finishResultImageRequest,
+  hasActiveSlotRequest,
+  isResultImageTokenScopeCurrent,
+  isResultImageRequestValid,
+  saveResultImageWithToken,
+  revokeResultImage,
+  recordResultImageSuccess,
+  recordResultImageSlotOutcome,
+  getResultImageSlotOutcome,
+  subscribeResultImageSlot,
+  subscribeResultImageSlotKey,
+  wasResultImagePreviewFallback,
 }
 
 export function useResultImage(
@@ -46,57 +81,68 @@ export function useResultImage(
   const engine = connection?.session.engine
   const nativeID = connection?.session.native_id
   const id = target?.id
-  const version = target?.version
-  const [state, setState] = useState<{ key: string; value: PictureState }>()
-  const requestKey = JSON.stringify([scope, machine, engine, nativeID, id, version, thumbnail, attempt])
+  const turnID = validTurnID(target?.turnID)
+  const summary = turnID ? connection?.turnResults?.get(turnID) : undefined
+  const version = target?.version ?? summary?.images?.find(image => image.id === id)?.version
+  const [state, setState] = useState<{ key: string; attempt: number; value: PictureState }>()
+  const slotIdentity = JSON.stringify([scope, machine, engine, nativeID, id, turnID ?? '', thumbnail])
+  const imageKey = JSON.stringify([scope, machine, engine, nativeID, id, turnID ?? '', version, thumbnail])
+  const currentValue = state?.key === imageKey
+    ? (state.attempt === attempt || state.value.uri ? state.value : undefined)
+    : undefined
+  const retainThumb = thumbnail || (!currentValue?.uri && !currentValue?.error) || Boolean(currentValue?.previewFallback)
+  const retainedPreviewFallbackRef = useRef<boolean | undefined>(undefined)
+  const retainedIdentityRef = useRef({ slotIdentity, imageKey })
+  useEffect(() => {
+    if (retainedIdentityRef.current.imageKey !== imageKey) {
+      const sameSlotVersionChange = retainedIdentityRef.current.slotIdentity === slotIdentity
+      retainedIdentityRef.current = { slotIdentity, imageKey }
+      retainedPreviewFallbackRef.current = sameSlotVersionChange ? false : undefined
+    }
+  }, [slotIdentity, imageKey])
+  useEffect(() => {
+    if (!scope || !machine || !engine || !nativeID || !id || !retainThumb) return
+    const sessionRef = refOf({ machine, engine, native_id: nativeID })
+    return retainResultImageSlot(scope, sessionRef, resultImageCacheKey(id, true, turnID, version))
+  }, [scope, machine, engine, nativeID, id, turnID, version, retainThumb])
   useEffect(() => {
     if (!gateway || !token || !scope || !machine || !engine || !nativeID || !id) return
     const session = { machine, engine, native_id: nativeID }
-    const ref = refOf(session)
-    const cachedKey = JSON.stringify([id, thumbnail])
-    const previewKey = JSON.stringify([id, true])
     const controller = new AbortController()
-    const cached = readResultImage(scope, ref, cachedKey)
-    const preview = thumbnail ? undefined : readResultImage(scope, ref, previewKey)
     const set = (value: PictureState) => {
-      if (!controller.signal.aborted) setState({ key: requestKey, value })
+      if (controller.signal.aborted) return
+      retainedPreviewFallbackRef.current = !thumbnail && Boolean(value.previewFallback)
+      setState({ key: imageKey, attempt, value })
     }
-    // Validate cached images after reconnect; a server that knows the grant
-    // was revoked must take precedence over the device's cached bytes.
-    if (!online && cached) {
-      const timer = setTimeout(() => set({ uri: cached, offline: true }), 0)
-      return () => { clearTimeout(timer); controller.abort() }
+    const load = (expected?: string) => loadResultImage({
+      gateway,
+      token,
+      scope,
+      session,
+      id,
+      turnID,
+      version: expected,
+      thumbnail,
+      online,
+      retainedPreviewFallback: retainedPreviewFallbackRef.current,
+      signal: controller.signal,
+      onState: set,
+      deps: resultImageDeps,
+    })
+    if (!online && turnID && !version) {
+      void readResult(scope, refOf(session), turnID).then(cached => {
+        if (!controller.signal.aborted) return load(cached?.images?.find(image => image.id === id)?.version)
+      })
+    } else {
+      void load(version)
     }
-    void (async () => {
-      try {
-        const content = await api.attachment(gateway, token, session, id, thumbnail, controller.signal)
-        if (controller.signal.aborted) return
-        if (!content || !imageExtension(content.mime) || !content.data) throw new Error('图片数据不可读取')
-        const saved = cached ?? await saveResultImage(scope, ref, cachedKey, content, controller.signal).catch(() => undefined)
-        set({ uri: saved ?? `data:${content.mime};base64,${content.data}` })
-      } catch (error) {
-        if (controller.signal.aborted) return
-        if (error instanceof ApiError) {
-          if ([401, 403].includes(error.status)) {
-            purgeResults(scope, ref)
-          } else if ([404, 410].includes(error.status)) {
-            deleteResultImage(scope, ref, JSON.stringify([id, true]))
-            deleteResultImage(scope, ref, JSON.stringify([id, false]))
-          } else if ([0, 502, 503, 504].includes(error.status)) {
-            const uri = cached || preview
-            set({ uri, offline: !!uri, error: cached ? undefined : preview ? '仅有缩略图，原图需要源机在线' : '暂时无法连接图片来源' })
-            return
-          }
-        }
-        set({ error: errorMessage(error) })
-      }
-    })()
     return () => controller.abort()
-  }, [gateway, token, scope, online, machine, engine, nativeID, id, version, thumbnail, requestKey, attempt])
-  return state?.key === requestKey ? state.value : {}
+  }, [gateway, token, scope, online, machine, engine, nativeID, id, turnID, version, thumbnail, imageKey, attempt])
+  const enabled = Boolean(gateway && token && scope && machine && engine && nativeID && id)
+  return currentValue ?? { loading: enabled }
 }
 
-export function InlinePicture({ target, status }: { target?: PictureTarget; status?: AssetStatus }) {
+export function InlinePicture({ target, status, gallery }: { target?: PictureTarget; status?: AssetStatus; gallery?: PictureTarget[] }) {
   const { c } = useTheme()
   const media = useContext(ResultMediaContext)
   const ready = status === undefined || status === 'ready'
@@ -107,13 +153,13 @@ export function InlinePicture({ target, status }: { target?: PictureTarget; stat
     <View style={styles.inline}>
       <Pressable
         disabled={!enabled}
-        onPress={() => { if (enabled) media.openImage(target) }}
+        onPress={() => { if (enabled) media.openImage(target, gallery) }}
         accessibilityRole={enabled ? 'button' : undefined}
         accessibilityLabel={target?.name || '查看原图'}
         style={[styles.thumb, { backgroundColor: c.bubble, borderColor: c.border }]}
       >
         {picture.uri ? (
-          <Image source={{ uri: picture.uri }} style={styles.image} resizeMode="contain" />
+          <SafeThumbnail uri={picture.uri} fileName={target?.name} style={styles.image} resizeMode="contain" />
         ) : ready && target && !picture.error ? (
           <ActivityIndicator size="small" color={c.muted} />
         ) : (
@@ -127,21 +173,43 @@ export function InlinePicture({ target, status }: { target?: PictureTarget; stat
   )
 }
 
-export function MessageParts({ parts, text, renderText }: {
+export function MessageParts({ parts, text, turnID, renderText }: {
   parts?: MessagePart[]
   text: string
+  turnID?: string
   renderText?: (text: string) => ReactNode
 }) {
   const { c } = useTheme()
   const render = renderText ?? ((value: string) => <MarkdownView value={value} />)
   if (!parts?.length) return <>{render(text)}</>
+  const normalizedTurnID = validTurnID(turnID)
+  const seen = new Set<string>()
+  const gallery: PictureTarget[] = []
+  for (const part of parts) {
+    if (part.type !== 'image' || !part.attachment_id) continue
+    if (part.status !== undefined && part.status !== 'ready') continue
+    const key = `${part.attachment_id}:${normalizedTurnID ?? ''}:${part.version ?? ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    gallery.push({
+      id: part.attachment_id,
+      version: part.version,
+      ...(normalizedTurnID ? { turnID: normalizedTurnID } : {}),
+    })
+  }
   return (
     <View style={{ gap: 5 }}>
       {parts.map((part, index) => {
         if (part.type === 'text') return part.text?.trim() ? <View key={`text:${index}`}>{render(part.text)}</View> : null
         if (part.type !== 'image') return null
         return <InlinePicture key={`image:${part.attachment_id ?? ''}:${index}`}
-          status={part.status} target={part.attachment_id ? { id: part.attachment_id, version: part.version } : undefined} />
+          status={part.status}
+          gallery={gallery.length > 1 ? gallery : undefined}
+          target={part.attachment_id ? {
+            id: part.attachment_id,
+            version: part.version,
+            ...(normalizedTurnID ? { turnID: normalizedTurnID } : {}),
+          } : undefined} />
       })}
       {!!parts.length && !parts.some(part => part.type === 'image' || part.type === 'text') && (
         <Text style={{ color: c.muted }}>消息内容暂不可显示</Text>

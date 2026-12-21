@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
@@ -13,7 +15,19 @@ import (
 
 // Commit writes a step.
 func (s *Store) Commit(ctx context.Context, key Key, step Step) error {
-	return s.tx(ctx, func(tx *sql.Tx) error { return commitStep(ctx, tx, key, step) })
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var prevCWD string
+		if err := tx.QueryRowContext(ctx, `SELECT cwd FROM sessions WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID).Scan(&prevCWD); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := commitStep(ctx, tx, key, step); err != nil {
+			return err
+		}
+		if prevCWD != "" && step.Meta.CWD != "" && filepath.Clean(prevCWD) != filepath.Clean(step.Meta.CWD) {
+			return s.invalidateRelativeAssetsOnCWDChangeTx(ctx, tx, key, prevCWD)
+		}
+		return nil
+	})
 }
 
 // SessionStep retains each file's checkpoint alongside the events it covers.
@@ -110,22 +124,28 @@ func commitStep(ctx context.Context, tx *sql.Tx, key Key, step Step) error {
 // before taking the write lock; next reads the staged batches until io.EOF.
 func (s *Store) CommitReplacement(ctx context.Context, key Key, next func() (Step, error)) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := forget(ctx, tx, key, false); err != nil {
+		if err := backfillNativeAssetSourcesTx(ctx, tx, key, nil); err != nil {
 			return err
 		}
-		if err := resetNativeMedia(ctx, tx, key); err != nil {
+		snap, err := s.snapshotNativeAssetsTx(ctx, tx, key)
+		if err != nil {
 			return err
 		}
-		ref := store.Ref{Machine: s.machine, Engine: key.Engine, NativeID: key.NativeID}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO result_outbox(session,turn_id,kind,revision)
-			SELECT session,turn_id,'summary',finished FROM turn_completions WHERE source='' AND upload_ref=?
-			ON CONFLICT DO NOTHING`, ref.String()); err != nil {
+		newGen, err := resetNativeMedia(ctx, tx, key, false)
+		if err != nil {
 			return err
 		}
+		if err := forget(ctx, tx, key, false, newGen); err != nil {
+			return err
+		}
+		if err := bumpTurnSummariesTx(ctx, tx, key, s.machine); err != nil {
+			return err
+		}
+		var newEvents []store.Event
 		for {
 			step, err := next()
 			if errors.Is(err, io.EOF) {
-				return nil
+				break
 			}
 			if err != nil {
 				return err
@@ -133,22 +153,59 @@ func (s *Store) CommitReplacement(ctx context.Context, key Key, next func() (Ste
 			if err = commitStep(ctx, tx, key, step); err != nil {
 				return err
 			}
+			for _, ev := range step.Events {
+				if eventMayHaveImage(ev.Event) {
+					newEvents = append(newEvents, ev)
+				}
+			}
 		}
+		return remapNativeAssetsTx(ctx, tx, key, snap, newEvents)
 	})
 }
 
-func resetNativeMedia(ctx context.Context, tx *sql.Tx, key Key) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_media WHERE ref = ?`, key.Engine+":"+key.NativeID); err != nil {
+func bumpTurnSummariesTx(ctx context.Context, tx *sql.Tx, key Key, machine string) error {
+	now := time.Now().UnixNano()
+	ref := store.Ref{Machine: machine, Engine: key.Engine, NativeID: key.NativeID}
+	// Bump any already-pending summary outbox rows for this session so an
+	// in-flight upload holding the old revision cannot delete the refreshed job.
+	if _, err := tx.ExecContext(ctx, `UPDATE result_outbox
+		SET revision = MAX(revision + 1, ?1)
+		WHERE kind = 'summary' AND (
+			session = ?2
+			OR session IN (SELECT managed_id FROM sessions WHERE engine = ?3 AND native_id = ?4 AND managed_id <> '')
+			OR session IN (SELECT conversation FROM conversation_native WHERE engine = ?3 AND native_id = ?4)
+		)`, now, key.Engine+":"+key.NativeID, key.Engine, key.NativeID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE sessions SET source_generation = source_generation + 1 WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID)
+	_, err := tx.ExecContext(ctx, `INSERT INTO result_outbox(session,turn_id,kind,revision)
+		SELECT session,turn_id,'summary',MAX(finished, ?1) FROM turn_completions WHERE source='' AND upload_ref=?2
+		ON CONFLICT(session,turn_id,kind) DO UPDATE SET revision=MAX(result_outbox.revision+1, excluded.revision)`,
+		now, ref.String())
 	return err
+}
+
+func resetNativeMedia(ctx context.Context, tx *sql.Tx, key Key, clearAssets bool) (int64, error) {
+	ref := key.Engine + ":" + key.NativeID
+	if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_media WHERE ref = ?`, ref); err != nil {
+		return 0, err
+	}
+	if clearAssets {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM result_assets WHERE session = ? AND artifact = 0`, ref); err != nil {
+			return 0, err
+		}
+	}
+	var newGen int64
+	err := tx.QueryRowContext(ctx, `UPDATE sessions SET source_generation = source_generation + 1 WHERE engine = ? AND native_id = ? RETURNING source_generation`, key.Engine, key.NativeID).Scan(&newGen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return newGen, err
 }
 
 // forget deletes a session's events and, when the session was ever stored, queues the
 // same deletion for the Sink. A session that never got past a placeholder cannot have
 // reached it.
-func forget(ctx context.Context, tx *sql.Tx, key Key, clearConversation bool) error {
+func forget(ctx context.Context, tx *sql.Tx, key Key, clearConversation bool, beforeGen int64) error {
 	var stored bool
 	err := tx.QueryRowContext(ctx, `SELECT cwd <> '' FROM sessions WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID).Scan(&stored)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -163,19 +220,64 @@ func forget(ctx context.Context, tx *sql.Tx, key Key, clearConversation bool) er
 		}
 	}
 	if stored {
-		return queueDelete(ctx, tx, key)
+		return queueDelete(ctx, tx, key, beforeGen)
 	}
-	return nil
+	// If a remote delete is already pending (for example a repeated Exclude
+	// after cwd was cleared, or Exclude on a placeholder with an owner-only
+	// delete), align its before-generation and clear owner_only so releasing
+	// ownership later cannot cancel an explicit exclusion.
+	_, err = tx.ExecContext(ctx, `UPDATE outbox SET source_generation = MAX(source_generation, ?3), owner_only = 0
+		WHERE kind = 'delete' AND engine = ?1 AND native_id = ?2`,
+		key.Engine, key.NativeID, beforeGen)
+	return err
 }
 
 // queueDelete adds a remote delete unless one is already waiting: it covers everything
 // uploaded so far, and the uploader runs the outbox before it uploads anything.
-func queueDelete(ctx context.Context, tx *sql.Tx, key Key) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO outbox (kind, engine, native_id)
-		SELECT 'delete', ?1, ?2
-		WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE kind = 'delete' AND engine = ?1 AND native_id = ?2)`,
-		key.Engine, key.NativeID)
+func queueDelete(ctx context.Context, tx *sql.Tx, key Key, beforeGen int64) error {
+	res, err := tx.ExecContext(ctx, `
+		UPDATE outbox SET source_generation = MAX(source_generation, ?3), owner_only = 0
+		WHERE kind = 'delete' AND engine = ?1 AND native_id = ?2`,
+		key.Engine, key.NativeID, beforeGen)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO outbox (kind, engine, native_id, source_generation, owner_only)
+		VALUES ('delete', ?1, ?2, ?3, 0)`,
+		key.Engine, key.NativeID, beforeGen)
+	return err
+}
+
+// queueOwnerDelete records a remote delete caused solely by setting a non-empty
+// session owner. If a replacement/exclusion delete is already queued, it keeps
+// owner_only = 0 so releasing ownership later cannot cancel a real replacement.
+func queueOwnerDelete(ctx context.Context, tx *sql.Tx, key Key, beforeGen int64) error {
+	res, err := tx.ExecContext(ctx, `
+		UPDATE outbox SET source_generation = MAX(source_generation, ?3)
+		WHERE kind = 'delete' AND engine = ?1 AND native_id = ?2`,
+		key.Engine, key.NativeID, beforeGen)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO outbox (kind, engine, native_id, source_generation, owner_only)
+		VALUES ('delete', ?1, ?2, ?3, 1)`,
+		key.Engine, key.NativeID, beforeGen)
 	return err
 }
 
@@ -183,13 +285,20 @@ func queueDelete(ctx context.Context, tx *sql.Tx, key Key) error {
 // is told to drop them, and the file is read again from the start.
 func (s *Store) Replace(ctx context.Context, key Key) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := forget(ctx, tx, key, true); err != nil {
+		if err := backfillNativeAssetSourcesTx(ctx, tx, key, nil); err != nil {
 			return err
 		}
-		if err := resetNativeMedia(ctx, tx, key); err != nil {
+		newGen, err := resetNativeMedia(ctx, tx, key, false)
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `
+		if err := forget(ctx, tx, key, true, newGen); err != nil {
+			return err
+		}
+		if err := bumpTurnSummariesTx(ctx, tx, key, s.machine); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
 			UPDATE sessions SET read_offset = 0, size = 0, mtime = 0, meta = '{}', excluded = 0, source_stamp = X'', source_missing = 0, row_dirty = row_dirty + 1
 			WHERE engine = ? AND native_id = ?`, key.Engine, key.NativeID)
 		return err
@@ -204,13 +313,14 @@ func (s *Store) Exclude(ctx context.Context, key Key, p Progress) error {
 		return err
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := forget(ctx, tx, key, true); err != nil {
+		newGen, err := resetNativeMedia(ctx, tx, key, true)
+		if err != nil {
 			return err
 		}
-		if err := resetNativeMedia(ctx, tx, key); err != nil {
+		if err := forget(ctx, tx, key, true, newGen); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO sessions (engine, native_id, path, size, mtime, meta, excluded) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
 			ON CONFLICT (engine, native_id) DO UPDATE SET
 				path = excluded.path, size = excluded.size, mtime = excluded.mtime, meta = excluded.meta, excluded = 1,

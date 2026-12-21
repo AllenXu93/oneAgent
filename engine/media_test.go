@@ -150,9 +150,28 @@ func TestCodexRolloutRestoresGeneratedImageFromExtension(t *testing.T) {
 func TestMessagePartsDoNotTreatCodeAsAnAttachment(t *testing.T) {
 	text := "inline `![example](a.png)`\n\n```md\n![example](b.png)\n```\n\n![shown](c.png)\n\nrest"
 	parts, images := MessageParts(text)
-	if len(parts) != 3 || len(images) != 1 || images[0].Source != "c.png" ||
+	if len(parts) != 3 || len(images) != 1 || images[0].Source != "c.png" || images[0].Alt != "shown" ||
 		!strings.Contains(parts[0].Text, "![example](a.png)") || !strings.Contains(parts[0].Text, "![example](b.png)") ||
 		!strings.Contains(parts[2].Text, "rest") {
 		t.Fatalf("parts: %+v; sources: %+v", parts, images)
+	}
+}
+
+func TestMessagePartsRetainsAltText(t *testing.T) {
+	text := "![Before](latest.png) ![After](<file:///tmp/my latest.png>) ![](empty.png) [图片无法读取]"
+	_, images := MessageParts(text)
+	if len(images) != 4 {
+		t.Fatalf("expected 4 images, got %+v", images)
+	}
+	want := []struct{ alt, src string }{
+		{"Before", "latest.png"},
+		{"After", "file:///tmp/my latest.png"},
+		{"", "empty.png"},
+		{"", ""},
+	}
+	for i, w := range want {
+		if images[i].Alt != w.alt || images[i].Source != w.src {
+			t.Fatalf("image[%d] = %+v, want alt=%q src=%q", i, images[i], w.alt, w.src)
+		}
 	}
 }

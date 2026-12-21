@@ -116,6 +116,9 @@ func PrepareStateDir(opts Options) (string, error) {
 // Root is the resolved state directory.
 func (m *Manager) Root() string { return m.root }
 
+// Config returns the manager's configured settings.
+func (m *Manager) Config() config.Config { return m.opts.Config }
+
 // SessionSettings are what every turn of a session asks for. A change applies from the
 // next turn on; a CLI process that is already running keeps what it has.
 type SessionSettings struct {

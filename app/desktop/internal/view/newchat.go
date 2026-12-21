@@ -58,16 +58,17 @@ type newChatState struct {
 	// Until the user picks another destination, its first message carries that
 	// exact directory with no workspace, creation or worktree redirect; the
 	// automatic workspace is only how the card labels it.
-	sameDir     bool
-	UseWorktree bool
-	Worktree    string
-	Model       string
-	Effort      string
-	ServiceTier string
-	Draft       string
-	Attachments []string
-	imageSendID imageSendIdentity
-	Err         string
+	sameDir                                  bool
+	UseWorktree                              bool
+	Worktree                                 string
+	Model                                    string
+	Effort                                   string
+	ServiceTier                              string
+	Draft                                    string
+	Attachments                              []string
+	attachmentsScroll, attachmentsFileScroll ui.ScrollState
+	imageSendID                              imageSendIdentity
+	Err                                      string
 	// editingDir swaps the directory chip for a path input, for a directory
 	// that has no session and is not a registered workspace yet.
 	editingDir bool
@@ -468,7 +469,9 @@ func (a *App) newChatView(c *ui.Context) {
 					panel := a.composerCard(c)
 					panel.Children(func() {
 						if len(nc.Attachments) > 0 {
-							a.attachmentRowList(c, &nc.Attachments, a.composerNarrow(c))
+							a.attachmentRowFor(c, &nc.Attachments, &nc.attachmentsScroll, &nc.attachmentsFileScroll, true)
+						} else {
+							nc.attachmentsScroll, nc.attachmentsFileScroll = ui.ScrollState{}, ui.ScrollState{}
 						}
 						ta := a.composerInput(c, &nc.Draft, nc.Engine).
 							Tooltip("Enter 创建并发送 · Shift+Enter 换行 · / 唤起指令与技能")

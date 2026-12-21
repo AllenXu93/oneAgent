@@ -105,7 +105,9 @@ CREATE TABLE IF NOT EXISTS outbox (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
 	kind      TEXT NOT NULL,
 	engine    TEXT NOT NULL,
-	native_id TEXT NOT NULL
+	native_id TEXT NOT NULL,
+	source_generation INTEGER NOT NULL DEFAULT 0,
+	owner_only INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS machine (
 	key   TEXT PRIMARY KEY,
@@ -120,6 +122,7 @@ type Store struct {
 	db      *sql.DB
 	readDB  *sql.DB
 	machine string
+	dir     string
 }
 
 // Key identifies a session on this machine.
@@ -177,7 +180,27 @@ func Open(dir, machine string) (*Store, error) {
 			return nil, fmt.Errorf("open local store %s: %w", path, err)
 		}
 	}
+	if err = ensureColumn(db, "outbox", "source_generation", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	if err = migrateOutboxOwnerOnly(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
 	if err = ensureColumn(db, "conversation_native", "source_generation", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	if err = ensureColumn(db, "conversation_native", "root_created", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	if err = ensureColumn(db, "result_blobs", "validated", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	if err = ensureColumn(db, "result_assets", "source", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open local store %s: %w", path, err)
 	}
@@ -252,7 +275,18 @@ func Open(dir, machine string) (*Store, error) {
 		return nil, err
 	}
 	readDB.SetMaxOpenConns(8)
-	return &Store{db: db, readDB: readDB, machine: machine}, nil
+	st := &Store{db: db, readDB: readDB, machine: machine, dir: dir}
+	if err = st.migrateLegacyOutboxDeletes(context.Background()); err != nil {
+		_ = readDB.Close()
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	if err = st.backfillLegacyAssetSources(context.Background()); err != nil {
+		_ = readDB.Close()
+		_ = db.Close()
+		return nil, fmt.Errorf("open local store %s: %w", path, err)
+	}
+	return st, nil
 }
 
 // execSchema runs DDL that may race another process opening the same file at
@@ -291,6 +325,138 @@ func hasColumn(db *sql.DB, table, column string) (bool, error) {
 		}
 	}
 	return false, rows.Err()
+}
+
+func migrateOutboxOwnerOnly(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`PRAGMA table_info(outbox)`)
+	if err != nil {
+		return err
+	}
+	hasOwnerOnly := false
+	for rows.Next() {
+		var cid, notNull, primary int
+		var name, kind string
+		var dflt sql.NullString
+		if err = rows.Scan(&cid, &name, &kind, &notNull, &dflt, &primary); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "owner_only" {
+			hasOwnerOnly = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if !hasOwnerOnly {
+		if _, err = tx.Exec(`ALTER TABLE outbox ADD COLUMN owner_only INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	var migrated bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM result_outbox WHERE session='' AND turn_id='' AND kind='outbox-owner-only-v2')`).Scan(&migrated); err != nil {
+		return err
+	}
+	if hasOwnerOnly && migrated {
+		return tx.Commit()
+	}
+	// Older test fixtures may predate sessions.owner/excluded/cwd/read_offset/
+	// source_generation/uploaded_seq; only backfill owner_only when sessions
+	// carries those columns.
+	sRows, err := tx.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return err
+	}
+	sessCols := map[string]bool{}
+	for sRows.Next() {
+		var cid, notNull, primary int
+		var name, kind string
+		var dflt sql.NullString
+		if err = sRows.Scan(&cid, &name, &kind, &notNull, &dflt, &primary); err != nil {
+			_ = sRows.Close()
+			return err
+		}
+		sessCols[name] = true
+	}
+	if err = sRows.Err(); err != nil {
+		_ = sRows.Close()
+		return err
+	}
+	_ = sRows.Close()
+	if sessCols["owner"] && sessCols["excluded"] && sessCols["cwd"] && sessCols["read_offset"] && sessCols["source_generation"] && sessCols["uploaded_seq"] {
+		// 1. Mark legacy pre-upgrade pure owner-takeover deletes while leaving
+		// explicit Replace (even if already re-collected before sync) and
+		// Exclude deletes as owner_only = 0:
+		// - Pre-branch DBs (commit 69f3b63 and earlier) lack outbox.source_generation
+		//   (so outbox.source_generation = 0), and SetOwner never incremented
+		//   sessions.source_generation while Replace always incremented it (>= 1)
+		//   and deleted all events. Thus for outbox.source_generation = 0, a row
+		//   is pure SetOwner iff sessions.source_generation = 0 or uploaded events
+		//   at seq <= uploaded_seq still exist.
+		// - Intermediate DBs with outbox.source_generation > 0: outbox.gen = 1
+		//   and sessions.gen = 1 cannot have run both SetOwner and Replace; or
+		//   uploaded events at seq <= uploaded_seq prove Replace did not run.
+		if _, err = tx.Exec(`UPDATE outbox SET owner_only = 1
+			WHERE kind = 'delete' AND owner_only = 0 AND EXISTS (
+				SELECT 1 FROM sessions s
+				WHERE s.engine = outbox.engine AND s.native_id = outbox.native_id
+				  AND s.owner <> '' AND s.excluded = 0
+				  AND (
+					  (outbox.source_generation = 0 AND s.source_generation = 0)
+					  OR (outbox.source_generation = 1 AND s.source_generation = 1)
+					  OR (s.uploaded_seq > 0 AND EXISTS (
+						  SELECT 1 FROM events e
+						  WHERE e.engine = s.engine AND e.native_id = s.native_id AND e.seq <= s.uploaded_seq
+					  ))
+				  )
+			)`); err != nil {
+			return err
+		}
+		// 2. Drop leftover pure owner-takeover deletes where SetOwner("")
+		// already ran before upgrade:
+		// - Pre-branch DBs (outbox.source_generation = 0): Replace always bumped
+		//   sessions.source_generation >= 1 and deleted uploaded events, so
+		//   sessions.source_generation = 0 (or surviving seq <= uploaded_seq)
+		//   exact-identifies a released SetOwner delete without touching Replace.
+		// - Intermediate pre-owner_only DBs (outbox.source_generation > 0 and
+		//   strictly less than sessions.source_generation while owner = ''):
+		//   fail safe against wiping gateway-only history when collected events
+		//   or placeholder state remain.
+		if _, err = tx.Exec(`DELETE FROM outbox
+			WHERE kind = 'delete' AND owner_only = 0 AND EXISTS (
+				SELECT 1 FROM sessions s
+				WHERE s.engine = outbox.engine AND s.native_id = outbox.native_id
+				  AND s.owner = '' AND s.excluded = 0
+				  AND (
+					  (outbox.source_generation = 0 AND (
+						  s.source_generation = 0
+						  OR (s.uploaded_seq > 0 AND EXISTS (
+							  SELECT 1 FROM events e
+							  WHERE e.engine = s.engine AND e.native_id = s.native_id AND e.seq <= s.uploaded_seq
+						  ))
+					  ))
+					  OR (outbox.source_generation > 0 AND outbox.source_generation < s.source_generation
+						  AND (s.cwd = '' OR s.read_offset > 0 OR EXISTS (
+							  SELECT 1 FROM events e WHERE e.engine = s.engine AND e.native_id = s.native_id
+						  ))
+					  )
+				  )
+			)`); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`INSERT INTO result_outbox(session, turn_id, kind, revision) VALUES('', '', 'outbox-owner-only-v2', 1)
+		ON CONFLICT DO NOTHING`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ensureColumn adds a column that an older schema lacks. SQLite has no ADD COLUMN IF

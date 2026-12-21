@@ -304,6 +304,13 @@ func (a *App) openSessionFileAtLine(s model.Session, path string, line int) *fil
 	if a.openLocalMedia(path) {
 		return nil
 	}
+	return a.openFileInPane(s, path, line)
+}
+
+func (a *App) openFileInPane(s model.Session, path string, line int) *filePanel {
+	if s.Remote {
+		return nil
+	}
 	a.dismissResultForFile()
 	a.rememberPaperPlace()
 	a.readingSession = ""
@@ -321,7 +328,7 @@ func (a *App) openSessionFileAtLine(s model.Session, path string, line int) *fil
 			p.mode = workspaceFiles
 		}
 	}
-	a.readPanelPathAtLine(p, path, false, line)
+	a.readPathInPane(p, filepath.Clean(path), false, line)
 	return p
 }
 
