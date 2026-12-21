@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/session"
@@ -211,9 +212,24 @@ func sinkSupportsSummaryRevision(sink any) bool {
 	return true
 }
 
+// Only the upload loop touches these timers. Live events and each backfill
+// queue have independent delivery paths, even on the same gateway.
+type resultRetry struct {
+	delay time.Duration
+	next  time.Time
+}
+
+func (r *resultRetry) unavailable(now time.Time) {
+	r.delay = min(max(2*r.delay, uploadRetry), 15*time.Minute)
+	r.next = now.Add(r.delay)
+}
+
 func (d *daemon) uploadTurnSummaries(ctx context.Context, sink store.Sink) error {
 	resultSink, ok := sink.(store.TurnResultSink)
 	if !ok {
+		return nil
+	}
+	if d.bus != nil && time.Now().Before(d.summaryRetry.next) {
 		return nil
 	}
 	if err := d.db.BackfillResultSummaries(ctx); err != nil {
@@ -234,20 +250,28 @@ func (d *daemon) uploadTurnSummaries(ctx context.Context, sink store.Sink) error
 		return err
 	}
 	q := resultQueries{d.sessions, d.db, d.resultConversations()}
+	var retry bool
 	for _, item := range pending {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		done, hadOldReplica, err := d.uploadTurnSummary(ctx, q, resultSink, item.Session, item.Turn)
 		if errors.Is(err, store.ErrTurnResultsUnavailable) {
-			return nil
+			retry = true
+			break
 		}
+		retry = retry || hadOldReplica
 		if done && err == nil && !hadOldReplica {
 			err = d.db.ResultSummaryUploaded(ctx, item)
 		}
 		if err != nil {
 			failures = append(failures, err)
 		}
+	}
+	if retry {
+		d.summaryRetry.unavailable(time.Now())
+	} else {
+		d.summaryRetry = resultRetry{}
 	}
 	return errors.Join(failures...)
 }
@@ -870,6 +894,9 @@ func (d *daemon) uploadEarlierImages(ctx context.Context, sink store.Sink) error
 	if _, ok := sink.(store.TurnResultSink); !ok {
 		return nil
 	}
+	if d.bus != nil && time.Now().Before(d.imageRetry.next) {
+		return nil
+	}
 	if err := d.db.BackfillResultImages(ctx); err != nil {
 		return err
 	}
@@ -879,6 +906,9 @@ func (d *daemon) uploadEarlierImages(ctx context.Context, sink store.Sink) error
 	for range 4 {
 		ref, cursor, gen, ok, err := d.db.ResultImageBackfill(ctx)
 		if err != nil || !ok {
+			if err == nil {
+				d.imageRetry = resultRetry{}
+			}
 			return err
 		}
 		row, rowGen, err := d.db.GetSessionWithGen(ctx, ref)
@@ -942,7 +972,11 @@ func (d *daemon) uploadEarlierImages(ctx context.Context, sink store.Sink) error
 				_, _ = d.db.RebaseGeneration(ctx, local.Key{Engine: ref.Engine, NativeID: ref.NativeID}, srcGen, stale.CurrentGeneration, stale.Owner, stale.OwnerKnown)
 				return nil
 			}
-			if errors.Is(err, store.ErrTurnResultsUnavailable) || errors.Is(err, local.ErrConversationChanged) {
+			if errors.Is(err, store.ErrTurnResultsUnavailable) {
+				d.imageRetry.unavailable(time.Now())
+				return nil
+			}
+			if errors.Is(err, local.ErrConversationChanged) {
 				return nil
 			}
 			return err
@@ -980,8 +1014,10 @@ func (d *daemon) uploadEarlierImages(ctx context.Context, sink store.Sink) error
 			// replica that does not advertise full image-repair and
 			// summary-revision support; leave the backfill cursor intact so a
 			// later push retries against an upgraded replica.
+			d.imageRetry.unavailable(time.Now())
 			return nil
 		}
+		d.imageRetry = resultRetry{}
 		if err = d.db.AdvanceResultImageBackfill(ctx, ref, next, gen, len(events) < 24); err != nil {
 			return err
 		}

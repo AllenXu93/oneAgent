@@ -101,12 +101,13 @@ type daemon struct {
 	managed       map[local.Key]recordedSession
 	recordedRoots map[string]struct{}
 
-	mu                   sync.Mutex
-	sink                 store.Sink // nil until opened
-	lastBeat             time.Time
-	summaryMissingProbes map[string]summaryMissingBaseline
-	wait                 time.Duration
-	retryAt              time.Time
+	mu                                  sync.Mutex
+	sink                                store.Sink // nil until opened
+	lastBeat                            time.Time
+	summaryMissingProbes                map[string]summaryMissingBaseline
+	imageRetry, summaryRetry, linkRetry resultRetry
+	wait                                time.Duration
+	retryAt                             time.Time
 	// retryMin and retryMax are fields so that a test can shorten them.
 	retryMin, retryMax time.Duration
 	taskFeed           taskFeedCache

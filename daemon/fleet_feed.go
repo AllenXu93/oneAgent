@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -93,7 +94,7 @@ func (f *Fleet) followLocalRows(ctx context.Context, send func(FleetFeedMessage)
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 	status := "本机 · " + f.cfg.Machine
-	var last map[string]FleetRow
+	var last sentRows
 	lastErr := ""
 	first := true
 	// The zero scope rebuilds the whole list, which is what the first message
@@ -115,9 +116,9 @@ func (f *Fleet) followLocalRows(ctx context.Context, send func(FleetFeedMessage)
 				if first {
 					msg.Full, msg.Rows = true, built
 				} else {
-					msg.Upsert, msg.Removed = diffFleetRows(last, built)
+					msg.Upsert, msg.Removed = diffFleetRows(last.rows, built)
 				}
-				last = indexFleetRows(built)
+				last = indexSentRows(indexFleetRows(built))
 			}
 		case scope.mode == scopeSome:
 			// Only the sessions named by the burst are read. A transcript that
@@ -240,8 +241,8 @@ type feedScope struct {
 // manager, and either row is new, which is a whole-list change, or the list
 // hides it (a subagent's transcript, or one in an excluded directory), which
 // changes nothing.
-func (f *Fleet) scopeFrom(ctx context.Context, last map[string]FleetRow, keys []string, overflow bool) feedScope {
-	if overflow || len(keys) == 0 || len(last) == 0 {
+func (f *Fleet) scopeFrom(ctx context.Context, last sentRows, keys []string, overflow bool) feedScope {
+	if overflow || len(keys) == 0 || len(last.rows) == 0 {
 		return feedScope{}
 	}
 	// A burst names a session once per commit, so the same key repeats. The
@@ -253,11 +254,10 @@ func (f *Fleet) scopeFrom(ctx context.Context, last map[string]FleetRow, keys []
 	if len(named) > maxScopedKeys {
 		return feedScope{}
 	}
-	byBusKey, byRef := indexSentRows(last)
 	out := feedScope{mode: scopeSome, previous: map[store.Ref][]string{}}
 	seen := make(map[string]bool, len(named))
 	for _, busKey := range keys {
-		fleetKeys, known := byBusKey[busKey]
+		fleetKeys, known := last.byBusKey[busKey]
 		if !known {
 			// A managed run publishes its own ID, and an older run keeps doing
 			// so after the conversation's row moved to a newer run. Resolve the
@@ -266,7 +266,7 @@ func (f *Fleet) scopeFrom(ctx context.Context, last map[string]FleetRow, keys []
 			if !listable {
 				continue
 			}
-			fleetKeys = byRef[ref]
+			fleetKeys = last.byRef[ref]
 			if len(fleetKeys) == 0 {
 				// A session the window was never sent is a new row.
 				return feedScope{}
@@ -277,7 +277,7 @@ func (f *Fleet) scopeFrom(ctx context.Context, last map[string]FleetRow, keys []
 				continue
 			}
 			seen[fleetKey] = true
-			row := last[fleetKey]
+			row := last.rows[fleetKey]
 			if row.NativeID == "" {
 				// A managed session with no collected transcript is not read
 				// by ref.
@@ -294,26 +294,50 @@ func (f *Fleet) scopeFrom(ctx context.Context, last map[string]FleetRow, keys []
 	return out
 }
 
-// indexSentRows names each row the window holds by every key a notice may use:
-// the row's own key (a managed conversation keeps its first run's ID), the
-// conversation's engine:native, and the current run's ID. byRef lets a notice
-// that only names some run of the conversation find the same row.
-func indexSentRows(last map[string]FleetRow) (byBusKey map[string][]string, byRef map[store.Ref][]string) {
-	byBusKey = make(map[string][]string, 3*len(last))
-	byRef = make(map[store.Ref][]string, len(last))
-	for key, row := range last {
-		byBusKey[key] = append(byBusKey[key], key)
-		if row.NativeID != "" {
-			ref := store.Ref{Engine: row.Engine, NativeID: row.NativeID}
-			byRef[ref] = append(byRef[ref], key)
-			busKey := row.Engine + ":" + row.NativeID
-			byBusKey[busKey] = append(byBusKey[busKey], key)
-		}
-		if row.ManagedID != "" {
-			byBusKey[row.ManagedID] = append(byBusKey[row.ManagedID], key)
+// sentRows belongs to one local subscription. Keep reverse lookups across
+// bursts so updating one row does not rebuild the entire window's index.
+type sentRows struct {
+	rows     map[string]FleetRow
+	byBusKey map[string][]string
+	byRef    map[store.Ref][]string
+}
+
+func indexSentRows(rows map[string]FleetRow) sentRows {
+	last := sentRows{rows: rows, byBusKey: make(map[string][]string, 2*len(rows)), byRef: make(map[store.Ref][]string, len(rows))}
+	for _, row := range rows {
+		last.index(row, true)
+	}
+	return last
+}
+
+func updateRowKeys[K comparable](index map[K][]string, alias K, key string, add bool) {
+	if add {
+		index[alias] = append(index[alias], key)
+		return
+	}
+	keys := index[alias]
+	if i := slices.Index(keys, key); i >= 0 {
+		keys = slices.Delete(keys, i, i+1)
+	}
+	if len(keys) == 0 {
+		delete(index, alias)
+	} else {
+		index[alias] = keys
+	}
+}
+
+func (last sentRows) index(row FleetRow, add bool) {
+	updateRowKeys(last.byBusKey, row.Key, row.Key, add)
+	if row.NativeID != "" {
+		ref := store.Ref{Engine: row.Engine, NativeID: row.NativeID}
+		updateRowKeys(last.byRef, ref, row.Key, add)
+		if alias := row.Engine + ":" + row.NativeID; alias != row.Key {
+			updateRowKeys(last.byBusKey, alias, row.Key, add)
 		}
 	}
-	return byBusKey, byRef
+	if row.ManagedID != "" && row.ManagedID != row.Key {
+		updateRowKeys(last.byBusKey, row.ManagedID, row.Key, add)
+	}
 }
 
 // busKeyRef resolves a key a notice named to the session it is about, and
@@ -343,21 +367,28 @@ func (f *Fleet) busKeyRef(ctx context.Context, busKey string) (store.Ref, bool) 
 // mergeScopedRows applies a partial build to the rows the window holds. A row
 // that changed is upserted, a row that moved to another key names the old key
 // as removed, and a row the list no longer shows is removed.
-func mergeScopedRows(last map[string]FleetRow, built []FleetRow, previous map[store.Ref][]string) (upsert []FleetRow, removed []string) {
+func mergeScopedRows(last sentRows, built []FleetRow, previous map[store.Ref][]string) (upsert []FleetRow, removed []string) {
 	current := make(map[string]struct{}, len(built))
 	for _, row := range built {
 		current[row.Key] = struct{}{}
-		if old, ok := last[row.Key]; !ok || !reflect.DeepEqual(old, row) {
-			upsert = append(upsert, row)
+		old, ok := last.rows[row.Key]
+		if ok && reflect.DeepEqual(old, row) {
+			continue
 		}
-		last[row.Key] = row
+		if ok {
+			last.index(old, false)
+		}
+		last.index(row, true)
+		last.rows[row.Key] = row
+		upsert = append(upsert, row)
 	}
 	for _, keys := range previous {
 		for _, key := range keys {
 			if _, ok := current[key]; ok {
 				continue
 			}
-			delete(last, key)
+			last.index(last.rows[key], false)
+			delete(last.rows, key)
 			removed = append(removed, key)
 		}
 	}

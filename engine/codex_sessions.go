@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -23,7 +24,9 @@ const CodexRolloutVersion = 5
 
 const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
-type codexSessions struct{}
+type codexSessions struct {
+	titles *sync.Map // database path -> codexTitleStore, scoped to one discovery root
+}
 
 func (codexSessions) WatchPlan() SessionWatchPlan {
 	return SessionWatchPlan{
@@ -43,7 +46,7 @@ func (codexSessions) DefaultRoot() string {
 
 var codexUUID = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-func (codexSessions) Discover(root string) ([]SessionFile, error) {
+func (s codexSessions) Discover(root string) ([]SessionFile, error) {
 	byID := map[string]SessionFile{}
 	for _, dir := range []string{"sessions", "archived_sessions"} {
 		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, entry os.DirEntry, err error) error {
@@ -71,73 +74,91 @@ func (codexSessions) Discover(root string) ([]SessionFile, error) {
 	for _, file := range byID {
 		files = append(files, file)
 	}
-	codexSessions{}.RefreshMetadata(root, files)
+	if s.titles != nil {
+		s.titles.Clear()
+	}
+	s.RefreshMetadata(root, files)
 	sort.Slice(files, func(i, j int) bool { return files[i].NativeID < files[j].NativeID })
 	return files, nil
 }
 
-func (codexSessions) RefreshMetadata(root string, files []SessionFile) {
-	titles := codexTitles(root)
+func (s codexSessions) RefreshMetadata(root string, files []SessionFile) {
+	states, _ := filepath.Glob(filepath.Join(root, "state_*.sqlite"))
+	catalogs, _ := filepath.Glob(filepath.Join(root, "sqlite", "codex*.db"))
+	var stores []map[string]string
+	for _, path := range states {
+		stores = append(stores, s.readTitles(path, false))
+	}
+	for _, path := range catalogs {
+		stores = append(stores, s.readTitles(path, true))
+	}
 	projects := codexProjects(root)
 	for i := range files {
-		files[i].Title = titles[files[i].NativeID]
+		files[i].Title = ""
+		// A newer catalog entry takes precedence over the state fallback.
+		for _, titles := range stores {
+			if title, ok := titles[files[i].NativeID]; ok {
+				files[i].Title = title
+			}
+		}
 		files[i].Projects = projects
 	}
 }
 
-// codexTitles reads the name codex gives a thread. The desktop app keeps its current
-// catalog in sqlite/codex*.db; older versions kept a name and the first message in
-// state_*.sqlite. Either store may be missing, and a title is a nicety: any failure
-// means no name, and the first user message names the session instead.
-func codexTitles(root string) map[string]string {
-	out := map[string]string{}
-	states, _ := filepath.Glob(filepath.Join(root, "state_*.sqlite"))
-	for _, path := range states {
-		db, err := openEngineDB(path)
-		if err != nil {
+type codexTitleStore struct {
+	file, wal os.FileInfo
+	titles    map[string]string
+}
+
+// Sidecar notifications cover several independent databases. Only re-read
+// changed stores, including uncheckpointed SQLite writes in their WAL.
+func (s codexSessions) readTitles(path string, catalog bool) map[string]string {
+	file, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	wal, err := os.Stat(path + "-wal")
+	cacheable := s.titles != nil && (err == nil || os.IsNotExist(err))
+	if cacheable {
+		if value, ok := s.titles.Load(path); ok {
+			prev := value.(codexTitleStore)
+			if sameFileStamp(prev.file, file) && sameFileStamp(prev.wal, wal) {
+				return prev.titles
+			}
+		}
+	}
+	db, err := openEngineDB(path)
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	query := "SELECT id,coalesce(nullif(name,''),title,'') FROM threads"
+	if catalog {
+		query = "SELECT thread_id,coalesce(display_title,'') FROM local_thread_catalog"
+	}
+	rows, err := db.Query(query)
+	if err != nil && !catalog {
+		rows, err = db.Query("SELECT id,coalesce(title,'') FROM threads")
+	}
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	titles := make(map[string]string)
+	for rows.Next() {
+		var id, title string
+		if rows.Scan(&id, &title) != nil {
+			cacheable = false
 			continue
 		}
-		rows, err := db.Query(`SELECT id, coalesce(name, ''), title FROM threads`)
-		if err != nil {
-			rows, err = db.Query(`SELECT id, '', title FROM threads`)
+		if id != "" && title != "" {
+			titles[id] = Title(title)
 		}
-		if err == nil {
-			for rows.Next() {
-				var id, name, title string
-				if rows.Scan(&id, &name, &title) != nil || id == "" {
-					continue
-				}
-				if name != "" {
-					title = name
-				}
-				if title != "" {
-					out[id] = Title(title)
-				}
-			}
-			rows.Close()
-		}
-		_ = db.Close()
 	}
-	// The catalog is newer, so its name replaces the older store's.
-	catalogs, _ := filepath.Glob(filepath.Join(root, "sqlite", "codex*.db"))
-	for _, path := range catalogs {
-		db, err := openEngineDB(path)
-		if err != nil {
-			continue
-		}
-		rows, err := db.Query(`SELECT thread_id, display_title FROM local_thread_catalog`)
-		if err == nil {
-			for rows.Next() {
-				var id, title string
-				if rows.Scan(&id, &title) == nil && id != "" && title != "" {
-					out[id] = Title(title)
-				}
-			}
-			rows.Close()
-		}
-		_ = db.Close()
+	if cacheable && rows.Err() == nil {
+		s.titles.Store(path, codexTitleStore{file: file, wal: wal, titles: titles})
 	}
-	return out
+	return titles
 }
 
 type zstdFile struct {

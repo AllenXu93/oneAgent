@@ -95,20 +95,43 @@ func (m *Manager) ReclaimableWorkerLog(id string) (WorkerLogRevision, bool) {
 	if err != nil {
 		return WorkerLogRevision{}, false
 	}
-	f, err := os.Open(filepath.Join(dir, "events.jsonl"))
+	path := filepath.Join(dir, "events.jsonl")
+	info, err := os.Stat(path)
 	if err != nil {
 		return WorkerLogRevision{}, false
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
+	// An archived log may contain only its offset marker. Cache that
+	// distinction with the finished run, but always check the finalizer.
+	m.metaMu.Lock()
+	stamp := m.metaCache[id]
+	m.metaMu.Unlock()
+	empty := stamp.logEmpty
+	if !sameSessionFile(stamp.logInfo, info) {
+		f, err := os.Open(path)
+		if err != nil {
+			return WorkerLogRevision{}, false
+		}
+		defer f.Close()
+		info, err = f.Stat()
+		if err != nil {
+			return WorkerLogRevision{}, false
+		}
+		_, header, size, err := logOffsets(f)
+		if err != nil {
+			return WorkerLogRevision{}, false
+		}
+		empty = size <= header
+		m.metaMu.Lock()
+		if current, ok := m.metaCache[id]; ok {
+			current.logInfo, current.logEmpty = info, empty
+			m.metaCache[id] = current
+		}
+		m.metaMu.Unlock()
+	}
+	if empty {
 		return WorkerLogRevision{}, false
 	}
-	_, header, size, err := logOffsets(f)
-	if err != nil || size <= header {
-		return WorkerLogRevision{}, false
-	}
-	revision := WorkerLogRevision{Size: size, LogModified: info.ModTime().UnixNano()}
+	revision := WorkerLogRevision{Size: info.Size(), LogModified: info.ModTime().UnixNano()}
 	if results, err := os.Stat(filepath.Join(dir, "turns.jsonl")); err == nil {
 		revision.ResultsModified = results.ModTime().UnixNano()
 	}

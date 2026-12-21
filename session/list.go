@@ -56,15 +56,16 @@ func (m *Manager) list() ([]Session, error) {
 			continue
 		}
 		present[entry.Name()] = struct{}{}
-		if session, ok := m.cachedSession(entry.Name()); ok {
+		session, info, ok := m.cachedSession(entry.Name())
+		if ok {
 			sessions = append(sessions, session)
 			continue
 		}
-		session, err := m.inspect(entry.Name())
+		session, err = m.inspect(entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("read session %s: %w", entry.Name(), err)
 		}
-		m.rememberSession(session)
+		m.rememberSession(session, info)
 		sessions = append(sessions, session)
 	}
 	m.forgetMissing(present)
@@ -88,41 +89,37 @@ func (m *Manager) forgetMissing(present map[string]struct{}) {
 // cachedSession returns a finished session whose metadata file has not changed
 // since it was parsed. An active session or one with a queue is never returned:
 // inspect may need to recover its worker, which only running that check can tell.
-func (m *Manager) cachedSession(id string) (Session, bool) {
+func (m *Manager) cachedSession(id string) (Session, os.FileInfo, bool) {
 	info, err := os.Stat(filepath.Join(m.root, id, "metadata.json"))
 	if err != nil {
-		return Session{}, false
+		return Session{}, nil, false
 	}
 	m.metaMu.Lock()
-	defer m.metaMu.Unlock()
 	stamp, ok := m.metaCache[id]
-	if !ok || !stamp.modified.Equal(info.ModTime()) || stamp.size != info.Size() {
-		return Session{}, false
+	m.metaMu.Unlock()
+	if !ok || !sameSessionFile(stamp.info, info) {
+		return Session{}, info, false
 	}
-	if stamp.session.Status == StatusInProgress || stamp.session.Status == StatusHeld || len(stamp.session.Queue) > 0 {
-		return Session{}, false
-	}
-	return stamp.session, true
+	return stamp.session, info, true
 }
 
-// rememberSession caches what inspect read, keyed by the metadata file's stat.
-func (m *Manager) rememberSession(s Session) {
-	if s.ID == "" || s.Status == StatusInProgress || s.Status == StatusHeld || len(s.Queue) > 0 {
-		m.metaMu.Lock()
-		delete(m.metaCache, s.ID)
-		m.metaMu.Unlock()
-		return
-	}
-	info, err := os.Stat(filepath.Join(m.root, s.ID, "metadata.json"))
-	if err != nil {
-		return
-	}
+func sameSessionFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+}
+
+// Use the stat from before the read. A concurrent atomic replacement must
+// never associate stale metadata with the new file's identity.
+func (m *Manager) rememberSession(s Session, info os.FileInfo) {
 	m.metaMu.Lock()
+	defer m.metaMu.Unlock()
+	if info == nil || s.ID == "" || s.Status == StatusInProgress || s.Status == StatusHeld || len(s.Queue) > 0 {
+		delete(m.metaCache, s.ID)
+		return
+	}
 	if m.metaCache == nil {
 		m.metaCache = map[string]metaStamp{}
 	}
-	m.metaCache[s.ID] = metaStamp{session: s, modified: info.ModTime(), size: info.Size()}
-	m.metaMu.Unlock()
+	m.metaCache[s.ID] = metaStamp{session: s, info: info}
 }
 
 // Get returns one session.

@@ -3098,6 +3098,13 @@ func (s *Store) BackfillResultImages(ctx context.Context) error {
 	})
 }
 
+// Missing, excluded and transferred sessions must remain selectable for cleanup.
+// Build the set of unuploaded sessions once per query, not once per queued image.
+const eligibleImageHistory = `o.kind='image-history' AND o.session NOT IN (
+	SELECT engine||':'||native_id FROM sessions
+	WHERE excluded=0 AND owner='' AND uploaded_seq<=0
+)`
+
 func (s *Store) ResultImageBackfill(ctx context.Context) (store.Ref, int64, int64, bool, error) {
 	var ref store.Ref
 	var key string
@@ -3105,9 +3112,7 @@ func (s *Store) ResultImageBackfill(ctx context.Context) (store.Ref, int64, int6
 	err := s.readDB.QueryRowContext(ctx, `SELECT o.session,o.revision,
 		COALESCE((SELECT g.revision FROM result_outbox g WHERE g.session=o.session AND g.turn_id='' AND g.kind='image-history-gen'),0)
 		FROM result_outbox o
-		LEFT JOIN sessions s ON s.engine||':'||s.native_id = o.session
-		WHERE o.kind='image-history'
-		AND (s.native_id IS NULL OR s.excluded<>0 OR s.owner<>'' OR s.uploaded_seq>0)
+		WHERE `+eligibleImageHistory+`
 		ORDER BY o.revision,o.session LIMIT 1`).Scan(&key, &cursor, &gen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ref, 0, 0, false, nil
@@ -3257,15 +3262,20 @@ func (s *Store) SyncWorkspaceImageBackfill(ctx context.Context, fingerprint stri
 		if _, err := tx.ExecContext(ctx, `INSERT INTO result_outbox(session,turn_id,kind,revision) VALUES('',?,'image-workspace-sync',0)`, fingerprint); err != nil {
 			return err
 		}
-		sessionQuery := `SELECT DISTINCT s.engine||':'||s.native_id
-			FROM sessions s
-			JOIN result_assets a ON (
-				a.session=s.engine||':'||s.native_id
-				OR (s.managed_id<>'' AND a.session=s.managed_id)
-				OR EXISTS(SELECT 1 FROM conversation_native cn WHERE cn.engine=s.engine AND cn.native_id=s.native_id AND cn.conversation=a.session)
-			)
-			WHERE s.excluded=0 AND s.owner='' AND s.uploaded_seq>0
-			AND a.artifact=0`
+		// Expand aliases once. Correlated lookups per (session, asset) pair
+		// can monopolize the only writer for the entire startup backfill.
+		sessionQuery := `WITH eligible AS (
+			SELECT engine, native_id, engine||':'||native_id AS ref, managed_id
+			FROM sessions WHERE excluded=0 AND owner='' AND uploaded_seq>0
+		), aliases(ref, asset_session) AS (
+			SELECT ref, ref FROM eligible
+			UNION ALL SELECT ref, managed_id FROM eligible WHERE managed_id<>''
+			UNION ALL SELECT e.ref, cn.conversation FROM eligible e
+				JOIN conversation_native cn USING(engine,native_id)
+		)
+		SELECT DISTINCT x.ref FROM aliases x
+		JOIN result_assets a ON a.session=x.asset_session
+		WHERE a.artifact=0`
 		if !needFullRecovery {
 			sessionQuery += ` AND a.digest=''`
 		}
@@ -3293,19 +3303,18 @@ func (s *Store) SyncWorkspaceImageBackfill(ctx context.Context, fingerprint stri
 			}
 		}
 		now := time.Now().UnixNano()
-		summaryQuery := `INSERT INTO result_outbox(session,turn_id,kind,revision)
+		summaryQuery := `WITH aliases(session, asset_session) AS (
+			SELECT DISTINCT session, session FROM turn_completions WHERE source='' AND upload_ref<>''
+			UNION ALL SELECT conversation, engine||':'||native_id FROM conversation_native
+			UNION ALL SELECT managed_id, engine||':'||native_id FROM sessions WHERE managed_id<>''
+			UNION ALL SELECT engine||':'||native_id, managed_id FROM sessions WHERE managed_id<>''
+		)
+		INSERT INTO result_outbox(session,turn_id,kind,revision)
 			SELECT DISTINCT c.session, c.turn_id, 'summary', ?
-			FROM turn_completions c
-			JOIN result_assets a ON (
-				a.session=c.session
-				OR EXISTS(SELECT 1 FROM conversation_native cn WHERE cn.conversation=c.session AND a.session=cn.engine||':'||cn.native_id)
-				OR EXISTS(SELECT 1 FROM sessions s WHERE s.managed_id<>'' AND (
-					(s.managed_id=c.session AND a.session=s.engine||':'||s.native_id)
-					OR (s.engine||':'||s.native_id=c.session AND a.session=s.managed_id)
-				))
-			)
-			WHERE c.source='' AND c.upload_ref<>''
-			AND a.artifact=0
+			FROM aliases x
+			JOIN turn_completions c ON c.session=x.session
+			JOIN result_assets a ON a.session=x.asset_session
+			WHERE c.source='' AND c.upload_ref<>'' AND a.artifact=0
 			AND (a.turn_id='' OR a.turn_id=c.turn_id)`
 		if !needFullRecovery {
 			summaryQuery += ` AND a.digest=''`
@@ -3319,7 +3328,10 @@ func (s *Store) SyncWorkspaceImageBackfill(ctx context.Context, fingerprint stri
 				SELECT DISTINCT a.session, a.turn_id, 'summary', ?
 				FROM result_assets a
 				WHERE a.artifact=0 AND a.turn_id<>''
-				AND NOT EXISTS(SELECT 1 FROM sessions s WHERE (s.engine||':'||s.native_id=a.session OR (s.managed_id<>'' AND s.managed_id=a.session)) AND (s.excluded<>0 OR s.owner<>'' OR s.uploaded_seq=0))
+				AND a.session NOT IN (
+					SELECT engine||':'||native_id FROM sessions WHERE excluded<>0 OR owner<>'' OR uploaded_seq=0
+					UNION ALL SELECT managed_id FROM sessions WHERE managed_id<>'' AND (excluded<>0 OR owner<>'' OR uploaded_seq=0)
+				)
 				ON CONFLICT(session,turn_id,kind) DO UPDATE SET revision=MAX(result_outbox.revision+1, excluded.revision)`, now); err != nil {
 				return err
 			}
@@ -3366,9 +3378,7 @@ func (s *Store) TryCompleteImageRepair(ctx context.Context) error {
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
 			SELECT 1 FROM result_outbox o
-			LEFT JOIN sessions s ON s.engine||':'||s.native_id = o.session
-			WHERE o.kind='image-history'
-			AND (s.native_id IS NULL OR s.excluded<>0 OR s.owner<>'' OR s.uploaded_seq>0)
+			WHERE `+eligibleImageHistory+`
 		)`).Scan(&hasHistory); err != nil || hasHistory {
 			return err
 		}
