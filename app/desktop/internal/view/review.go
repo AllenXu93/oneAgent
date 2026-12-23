@@ -287,10 +287,6 @@ func (a *App) scanReview(s model.Session, target string) {
 	st.model, st.effort = "", ""
 	st.catalogs = make(map[string]*reviewCatalog)
 	a.sendErr = ""
-	if s.Workspace == "" && s.WorkspaceID == "" {
-		a.sendErr = "请先将当前目录登记为工作空间，再交接给其他 CLI"
-		return
-	}
 	a.reviewAction(daemonapi.ReviewAction{Action: "scan", Key: s.Key, Request: handoff.Request{UseWorkspace: true}}, func(res daemonapi.ReviewResult) {
 		if st.key != s.Key || res.Scope == nil {
 			return
@@ -374,7 +370,10 @@ func (a *App) reviewForm(c *ui.Context, s model.Session) {
 		Background(t.SurfaceHover).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, "新建 "+engineLabel(st.engine)+" 关联会话").FontSize(12).FontWeight(600)
-			location := "沿用当前工作区"
+			location := "沿用当前目录"
+			if st.machine != s.Machine {
+				location = "使用目标工作区目录"
+			}
 			if st.machine != "" {
 				location += " · " + st.machine
 			}
@@ -390,10 +389,10 @@ func (a *App) reviewForm(c *ui.Context, s model.Session) {
 	if st.form == nil {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if st.busy {
-				ui.Text(c, "正在读取工作区…").FontSize(11)
+				ui.Text(c, "正在读取会话目录…").FontSize(11)
 				return
 			}
-			if ui.Button(c, "重新读取工作区").Clicked() {
+			if ui.Button(c, "重新读取会话目录").Clicked() {
 				a.scanReview(s, st.engine)
 			}
 		})
@@ -672,10 +671,6 @@ func (a *App) openLinkedForm(source model.Session, targetEngine, draft string, h
 }
 
 func (a *App) scanLinkedForm(form *linkedCreateForm) {
-	if form.source.Workspace == "" && form.source.WorkspaceID == "" {
-		form.err = "请先将当前目录登记为工作空间，再新建关联会话"
-		return
-	}
 	src, ok := a.src.(reviewSource)
 	if !ok {
 		form.err = "本机服务不支持工作区交接"
@@ -694,14 +689,17 @@ func (a *App) scanLinkedForm(form *linkedCreateForm) {
 			}
 			form.scanning = false
 			if err != nil {
-				form.err = "读取工作区失败：" + err.Error()
+				form.err = "读取会话目录失败：" + err.Error()
 				return
 			}
 			if res.Scope == nil {
-				form.err = "读取工作区失败：未返回工作区信息"
+				form.err = "读取会话目录失败：未返回目录信息"
 				return
 			}
 			form.scope = res.Scope
+			if form.scope.Group == "" && form.recipient == "" {
+				form.machine = form.source.Machine
+			}
 			if res.Scope.Worktree != "" && !form.hasGroupWorktree {
 				form.useWorktree = true
 				form.hasGroupWorktree = true
@@ -767,10 +765,10 @@ func (a *App) submitLinkedCreate(form *linkedCreateForm) {
 		return
 	}
 	if form.scope == nil {
-		form.err = "请先读取来源工作区。"
+		form.err = "请先读取来源会话目录。"
 		return
 	}
-	if form.targetWorkspace().Key == "" {
+	if !form.hasTarget() {
 		form.err = "请先配置目标环境的工作空间目录。"
 		return
 	}
@@ -844,8 +842,16 @@ func (form *linkedCreateForm) targetWorkspace() store.WorkspaceRef {
 	return found
 }
 
+func (form *linkedCreateForm) hasTarget() bool {
+	target := form.targetWorkspace()
+	return target.Key != "" || (target.Machine == form.source.Machine && target.Path != "")
+}
+
 func (form *linkedCreateForm) worktreeAvailable() bool {
-	hasGit := form.scope != nil && form.scope.SourceRevision != nil
+	if form.scope == nil || form.targetWorkspace().Key == "" {
+		return false
+	}
+	hasGit := form.scope.SourceRevision != nil
 	if form.machine == form.source.Machine {
 		return hasGit || !form.source.Remote && isGitRepositoryDir(form.source.CWD)
 	}
@@ -885,7 +891,9 @@ func (a *App) linkedDestination(c *ui.Context, form *linkedCreateForm) {
 		machine = "本机"
 	}
 	location := "目标 · " + machine + " · " + group
-	if workspace != "" && workspace != group {
+	if form.recipient == "" && form.machine == form.source.Machine && (!form.useWorktree || !form.worktreeAvailable()) && path != "" {
+		location = "目标 · " + machine + " · " + path
+	} else if workspace != "" && workspace != group {
 		location += " · " + workspace
 	}
 	ui.Text(c, location).FontSize(11).TextColor(c.Theme().TextMuted).SingleLine().Tooltip(path)
@@ -944,7 +952,7 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 			}
 		})
 		if form.recipient == "" {
-			if form.scope != nil && form.targetWorkspace().Key == "" {
+			if form.scope != nil && !form.hasTarget() {
 				ui.Text(c, form.machine+" 尚未映射到这个工作空间。").FontSize(11).TextColor(t.TextMuted)
 				if form.scope.Group != "" && ui.Button(c, "配置目录映射").Clicked() {
 					a.openHandoffMapping(form)
@@ -963,7 +971,7 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 		} else if a.machineOffline(form.machine) {
 			ui.Text(c, form.machine+" 已离线，草稿已保留。").FontSize(11).TextColor(t.TextMuted)
 		} else if form.scanning && form.recipient == "" {
-			ui.Text(c, "正在读取工作区…").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, "正在读取会话目录…").FontSize(11).TextColor(t.TextMuted)
 		}
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -973,7 +981,7 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 				}
 			}
 			ui.Spacer(c)
-			unavailable := form.recipient == "" && (form.scope == nil || form.scanning || form.targetWorkspace().Key == "")
+			unavailable := form.recipient == "" && (form.scope == nil || form.scanning || !form.hasTarget())
 			if ui.PrimaryButton(c, submit).Disabled(unavailable || a.machineOffline(form.machine) || strings.TrimSpace(form.draft) == "").Clicked() {
 				a.submitLinkedCreate(form)
 			}
@@ -982,7 +990,7 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 }
 
 func (a *App) linkedEnvironmentPicker(c *ui.Context, form *linkedCreateForm) {
-	if form.scope == nil {
+	if form.scope == nil || form.scope.Group == "" {
 		return
 	}
 	mapped := map[string]bool{}
@@ -1059,13 +1067,17 @@ func (a *App) linkedNewSessionOptions(c *ui.Context, form *linkedCreateForm) {
 	})
 	if form.worktreeAvailable() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			dirModeLabel := "共用工作区当前目录"
+			sharedLabel := "共用当前目录"
+			if form.machine != form.source.Machine {
+				sharedLabel = "使用目标工作区目录"
+			}
+			dirModeLabel := sharedLabel
 			if form.useWorktree {
 				dirModeLabel = "任务组共享 Worktree"
 			}
 			opts := []pickOption{
 				{label: "任务组共享 Worktree（保证同分支）", value: "worktree", checked: form.useWorktree},
-				{label: "共用工作区当前目录", value: "shared", checked: !form.useWorktree},
+				{label: sharedLabel, value: "shared", checked: !form.useWorktree},
 			}
 			a.pickChip(c, "linked-dir-mode", dirModeLabel, "选择目录与分支隔离模式",
 				pickSpec{min: 190, sections: []pickSection{{options: opts}}}, func(v string) {

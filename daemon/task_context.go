@@ -143,6 +143,9 @@ func (d *daemon) cachedReviewTasks(ctx context.Context) []handoff.Task {
 	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	feed, err := client.ReviewFeed(qctx, "", "")
+	if d.fleet != nil && d.fleet.links != nil && err == nil {
+		feed.Tasks = append(feed.Tasks, d.fleet.links.tasks(ctx)...)
+	}
 	if err != nil && d.log != nil {
 		fmt.Fprintln(d.log, "task context review feed:", err)
 	}

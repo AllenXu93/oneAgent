@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gateway"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/handoff"
@@ -24,6 +26,7 @@ import (
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/coordinator"
 	"github.com/AllenXu93/oneAgent/store/httpsink"
+	"github.com/AllenXu93/oneAgent/store/local"
 	"github.com/AllenXu93/oneAgent/store/postgres"
 	"github.com/AllenXu93/oneAgent/workspace"
 )
@@ -473,4 +476,131 @@ func verifyWorkspaceReview(t *testing.T, db store.Store, docs handoff.Documents)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+
+	t.Run("unregistered source directory", func(t *testing.T) {
+		cwd := t.TempDir()
+		ref := store.Ref{Machine: "mac", Engine: "codex", NativeID: "outside-workspace"}
+		key := local.Key{Engine: ref.Engine, NativeID: ref.NativeID}
+		if err := mac.d.db.Commit(ctx, key, local.Step{Meta: engine.SessionMeta{CWD: cwd}, Complete: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.WriteBatch(ctx, store.Session{Ref: ref, CWD: cwd}, nil); err != nil {
+			t.Fatal(err)
+		}
+		f := newFleet(mac.cfg, "", mac.d.sessions, mac.d.db, nil)
+		sessionKey := ref.Engine + ":" + ref.NativeID
+		const sidebarWorkspace = "git:example.invalid/team/app"
+		if err := f.SetSessionWorkspaceOverride(ctx, sessionKey, sidebarWorkspace); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.List(ctx); err != nil {
+			t.Fatal(err)
+		}
+		_, row, ok := f.lookup(sessionKey)
+		if !ok || row.WorkspaceID != sidebarWorkspace || row.CWD != cwd {
+			t.Fatalf("sidebar move: %+v", row)
+		}
+		f.remote, f.remoteOn = client, true
+		result, err := f.Review(ctx, ReviewAction{Action: "scan", Key: sessionKey, Request: handoff.Request{UseWorkspace: true}})
+		scope := result.Scope
+		if err != nil || scope == nil || scope.Group != "" || len(scope.Targets) != 1 || scope.Targets[0].Machine != ref.Machine || scope.Targets[0].Path != cwd || scope.Targets[0].Key != "" {
+			t.Fatalf("directory scope: %+v %v", scope, err)
+		}
+		if _, err := delegate.WorkspaceScope(ctx, ref); err == nil {
+			t.Fatal("directory scan expanded delegated access")
+		}
+		if _, err := client.ReviewScope(ctx, ref); err == nil {
+			t.Fatal("snapshot scan accepted an unregistered directory")
+		}
+		req := handoff.Request{UseWorkspace: true, Machine: "cloud", Engine: "agy", Instruction: "核对当前目录"}
+		if _, err := client.PublishReview(ctx, ref, req); err == nil {
+			t.Fatal("cross-machine handoff accepted an unregistered directory")
+		}
+		req.Machine = ref.Machine
+		rec, err := client.PublishReview(ctx, ref, req)
+		if err != nil || rec.TargetWorkspace != "" || rec.SourceDir != cwd {
+			t.Fatalf("directory record: %+v %v", rec, err)
+		}
+		child, err := client.StartReview(ctx, rec.ID)
+		if err != nil || child.CWD != cwd {
+			t.Fatalf("child in source directory: %+v %v, want %s", child, err, cwd)
+		}
+		started := waitTurn(child.ID)
+		if started.CWD != cwd || started.WorkspaceRules != nil && *started.WorkspaceRules != "" {
+			t.Fatalf("unexpected child directory or rules: %q %v", started.CWD, started.WorkspaceRules)
+		}
+
+		t.Run("older gateway", func(t *testing.T) {
+			legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/handoff") {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(`{"error":"handoff requires a session in a registered workspace"}`))
+					return
+				}
+				g.ServeHTTP(w, r)
+			}))
+			defer legacy.Close()
+			backend, err := gatewayclient.Open(gatewayclient.Options{URL: legacy.URL, Token: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.remote = backend
+			mac.d.fleet = f
+			f.links = mac.d.openLocalLinks()
+			f.onReviewChange = mac.d.invalidateTaskContext
+			scan, err := f.Review(ctx, ReviewAction{Action: "scan", Key: sessionKey, Request: req})
+			if err != nil || scan.Scope == nil || len(scan.Scope.Targets) != 1 || scan.Scope.Targets[0].Path != cwd {
+				t.Fatalf("local scan: %+v %v", scan, err)
+			}
+			publish := ReviewAction{Action: "publish", Key: sessionKey, Request: req}
+			publish.Request.Machine = "cloud"
+			if _, err := f.Review(ctx, publish); err == nil {
+				t.Fatal("unmapped remote target accepted")
+			}
+			publish.Request.Machine = ref.Machine
+			result, err := f.Review(ctx, publish)
+			if err != nil || result.Record == nil {
+				t.Fatalf("local publish: %+v %v", result, err)
+			}
+			id := result.Record.ID
+			before, err := f.Review(ctx, ReviewAction{Action: "watch"})
+			if err != nil || before.Feed == nil {
+				t.Fatal("missing initial task feed", err)
+			}
+			for range 2 {
+				if _, err := f.Review(ctx, ReviewAction{Action: "start", ID: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			children, err := mac.d.sessions.List(ctx, session.ListOptions{Labels: map[string]string{"oneagent.handoff": id}})
+			if err != nil || len(children) != 1 || children[0].CWD != cwd {
+				t.Fatalf("local start: %d children, %v", len(children), err)
+			}
+			waitTurn(children[0].ID)
+			page, err := f.Review(ctx, ReviewAction{Action: "watch", After: before.Feed.Revision})
+			if err != nil || page.Feed == nil || len(page.Feed.Tasks) < 2 {
+				t.Fatalf("combined tasks: %v", err)
+			}
+			task := page.Feed.Tasks[len(page.Feed.Tasks)-1]
+			if task.ID != id || task.Source != ref || task.Child == nil || task.Child.ID != children[0].ID {
+				t.Fatalf("missing local link: %+v", task)
+			}
+			f.links = mac.d.openLocalLinks()
+			tasks := f.links.tasks(ctx)
+			if len(tasks) != 1 || tasks[0].ID != id {
+				t.Fatal("local link missing after reopening")
+			}
+		})
+
+		stale, err := client.PublishReview(ctx, ref, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mac.d.db.Commit(ctx, key, local.Step{Meta: engine.SessionMeta{CWD: source}, Complete: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.StartReview(ctx, stale.ID); err == nil || !strings.Contains(err.Error(), "source session directory changed") {
+			t.Fatalf("start did not reject a changed directory: %v", err)
+		}
+	})
 }

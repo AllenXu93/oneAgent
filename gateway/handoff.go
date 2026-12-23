@@ -33,7 +33,7 @@ func (g *Gateway) reviewGuard(fn handler) http.Handler {
 	})
 }
 
-func (g *Gateway) reviewSource(r *http.Request) (store.Session, store.WorkspaceGroup, error) {
+func (g *Gateway) reviewSource(r *http.Request, useWorkspace bool) (store.Session, store.WorkspaceGroup, error) {
 	var group store.WorkspaceGroup
 	if g.handoffs == nil {
 		return store.Session{}, group, statusError{http.StatusNotImplemented, errors.New("workspace sharing is not configured")}
@@ -46,19 +46,28 @@ func (g *Gateway) reviewSource(r *http.Request) (store.Session, store.WorkspaceG
 	if e != nil {
 		return row, group, notFound(e)
 	}
-	if row.WorkspaceID == "" {
-		return row, group, badRequest("handoff requires a session in a registered workspace")
-	}
-	groups, e := g.store.WorkspaceGroups(r.Context())
-	if e != nil {
-		return row, group, e
-	}
-	for _, gr := range groups {
-		for _, m := range gr.Members {
-			if m.Machine == ref.Machine && m.Key == row.WorkspaceID {
-				return row, gr, nil
+	if row.WorkspaceID != "" {
+		groups, e := g.store.WorkspaceGroups(r.Context())
+		if e != nil {
+			return row, group, e
+		}
+		for _, gr := range groups {
+			for _, m := range gr.Members {
+				if m.Machine == ref.Machine && m.Key == row.WorkspaceID {
+					return row, gr, nil
+				}
 			}
 		}
+	}
+	// A sidebar assignment does not register a checkout. Only the source
+	// machine can use the session's own directory without a workspace key.
+	if useWorkspace && authOf(r).Token.Control && row.CWD != "" {
+		row.WorkspaceID = ""
+		group.Members = []store.WorkspaceRef{{Machine: ref.Machine, Path: row.CWD}}
+		return row, group, nil
+	}
+	if row.WorkspaceID == "" {
+		return row, group, badRequest("handoff requires a session in a registered workspace")
 	}
 	return row, group, badRequest("workspace registration has not reached the gateway")
 }
@@ -89,9 +98,8 @@ func snapshotWorkspaceCompatible(source store.Session, group store.WorkspaceGrou
 	})
 }
 
-func (g *Gateway) scan(r *http.Request, row store.Session, group store.WorkspaceGroup) (handoff.ReviewScope, error) {
+func (g *Gateway) scan(r *http.Request, row store.Session, group store.WorkspaceGroup, useWorkspace bool) (handoff.ReviewScope, error) {
 	out := handoff.ReviewScope{Group: group.ID}
-	useWorkspace := r.URL.Query().Get("use_workspace") == "1"
 	for _, m := range group.Members {
 		if g.machineAllowed(m.Machine) && (useWorkspace || snapshotWorkspaceCompatible(row, group, m)) {
 			out.Targets = append(out.Targets, m)
@@ -105,23 +113,24 @@ func (g *Gateway) scan(r *http.Request, row store.Session, group store.Workspace
 	return out, e
 }
 func (g *Gateway) scanReview(w http.ResponseWriter, r *http.Request) error {
-	row, group, e := g.reviewSource(r)
+	useWorkspace := r.URL.Query().Get("use_workspace") == "1"
+	row, group, e := g.reviewSource(r, useWorkspace)
 	if e != nil {
 		return e
 	}
-	out, e := g.scan(r, row, group)
+	out, e := g.scan(r, row, group, useWorkspace)
 	if e == nil {
 		writeJSON(w, 200, out)
 	}
 	return e
 }
 func (g *Gateway) publishReview(w http.ResponseWriter, r *http.Request) error {
-	row, group, e := g.reviewSource(r)
-	if e != nil {
+	var req handoff.Request
+	if e := decode(r, &req); e != nil {
 		return e
 	}
-	var req handoff.Request
-	if e = decode(r, &req); e != nil {
+	row, group, e := g.reviewSource(r, req.UseWorkspace)
+	if e != nil {
 		return e
 	}
 	if authOf(r).Token.HandoffOnly && (req.Instruction != "" || !handoff.ValidID(req.MessageRef)) {
@@ -148,11 +157,14 @@ func (g *Gateway) publishReview(w http.ResponseWriter, r *http.Request) error {
 			target = m
 		}
 	}
-	if target.Key == "" {
+	if target.Machine == "" {
 		if !req.UseWorkspace {
 			return badRequest("snapshot handoff requires a target checkout of the same repository")
 		}
 		return badRequest("target machine has no checkout registered in this workspace")
+	}
+	if target.Key == "" && req.Worktree != "" {
+		return badRequest("a separate worktree requires a registered workspace")
 	}
 	slices.Sort(req.Paths)
 	req.Paths = slices.Compact(req.Paths)

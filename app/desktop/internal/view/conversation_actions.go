@@ -250,6 +250,9 @@ func (a *App) handoffRecipientPicker(c *ui.Context, form *linkedCreateForm) {
 				a.selectHandoffRecipient(form, target)
 			} else {
 				form.recipient, form.err = "", ""
+				if form.scope != nil && form.scope.Group == "" {
+					form.machine = form.source.Machine
+				}
 				if form.scope == nil && !form.scanning {
 					a.scanLinkedForm(form)
 				}
