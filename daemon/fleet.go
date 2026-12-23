@@ -68,6 +68,7 @@ type Fleet struct {
 	refreshWorkspaces func(context.Context) error
 	syncModels        func(context.Context, string) (bool, error)
 	onReviewChange    func()
+	links             *localLinks
 
 	mu     sync.RWMutex
 	routes map[string]fleetRoute

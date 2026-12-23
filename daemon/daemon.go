@@ -145,6 +145,7 @@ func Run(ctx context.Context, opts Options) error {
 	fleetService := newFleet(d.cfg, d.cfgPath, d.sessions, d.db, service)
 	fleetService.bus = d.bus
 	fleetService.onReviewChange = d.invalidateTaskContext
+	fleetService.links = d.openLocalLinks()
 	d.fleet = fleetService
 	if len(d.cfg.Work.Roots) != 0 {
 		workDB, workErr := local.OpenWork(d.root)

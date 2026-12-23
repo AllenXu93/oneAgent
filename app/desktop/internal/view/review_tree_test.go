@@ -312,6 +312,46 @@ func TestComposerCreatesLinkedSessionOnlyOnSend(t *testing.T) {
 	}
 }
 
+func TestLinkedCreateUsesSourceDirectoryWithoutRegistration(t *testing.T) {
+	for _, workspace := range []string{"", "sidebar-only"} {
+		t.Run("workspace="+workspace, func(t *testing.T) {
+			base := newFakeSource(t)
+			origin := base.rows[0]
+			origin.Machine, origin.NativeID, origin.CWD = "mac", "native", "/repo/nested"
+			origin.Workspace, origin.WorkspaceID, origin.WorkspaceOverride = workspace, workspace, workspace
+			base.rows = []model.Session{origin}
+			src := &fakeReviewSource{fakeSource: base, actions: make(chan daemonapi.ReviewAction, 8),
+				scope: &handoff.ReviewScope{Targets: []store.WorkspaceRef{{Machine: origin.Machine, Path: origin.CWD}}}}
+			app := New(src)
+			app.openSession(origin.Key)
+			app.openLinkedCreate(origin, "claude", "继续核对")
+			view := ui.NewTester(app.View, 1400, 900)
+			view.Frame()
+			if form := app.reviews.create; form == nil || form.err != "" || form.scope == nil {
+				t.Fatalf("directory scan failed: %+v", form)
+			}
+			if !view.HasText("目标 · mac · " + origin.CWD) {
+				t.Fatalf("missing current directory: %v", view.Texts())
+			}
+			if err := view.Click("创建并发送"); err != nil {
+				t.Fatal(err)
+			}
+			if len(src.actions) != 3 {
+				t.Fatalf("expected scan, publish and start, got %d actions: %v", len(src.actions), view.Texts())
+			}
+			scan, publish, start := <-src.actions, <-src.actions, <-src.actions
+			if scan.Action != "scan" || publish.Action != "publish" || publish.Key != origin.Key ||
+				!publish.Request.UseWorkspace || publish.Request.Machine != origin.Machine || start.Action != "start" {
+				t.Fatalf("unexpected actions: %+v %+v %+v", scan, publish, start)
+			}
+			app.scanReview(origin, "agy")
+			if app.reviews.form == nil || app.sendErr != "" {
+				t.Fatalf("composer did not scan the source directory: %s", app.sendErr)
+			}
+		})
+	}
+}
+
 func TestLinkedCreateScanFinishes(t *testing.T) {
 	origin := model.Session{Key: "codex-source", Engine: "codex", Machine: "mac", WorkspaceID: "ws-k8s"}
 	for _, tc := range []struct {

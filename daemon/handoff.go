@@ -33,7 +33,11 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 			return nil, err
 		}
 	}
-	readMessages := !req.UseWorkspace || req.MessageRef != "" || c.Kind == "handoff-scan" || c.Kind == "handoff-capture"
+	directoryOnly := c.Workspace == ""
+	if directoryOnly && (!req.UseWorkspace || req.Worktree != "" || (c.Kind == "handoff-capture" && req.Machine != d.cfg.Machine)) {
+		return nil, errors.New("unregistered directory requires a same-machine handoff")
+	}
+	readMessages := !directoryOnly || req.MessageRef != ""
 	var s session.Session
 	var transcript store.Transcript
 	var err error
@@ -51,7 +55,7 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 		var row store.Session
 		row, err = d.db.GetSession(ctx, ref)
 		if err == nil {
-			s.CWD, s.NativeID = row.CWD, row.NativeID
+			s.Engine, s.CWD, s.NativeID = row.Engine, row.CWD, row.NativeID
 			if readMessages {
 				view := session.ViewChat
 				if req.UseWorkspace && req.MessageRef == "" {
@@ -64,18 +68,27 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 	if err != nil {
 		return nil, err
 	}
-	registry, err := workspace.Open(d.sessions.Root())
-	if err != nil {
-		return nil, err
-	}
-	if s.CWD != c.CWD || s.NativeID != c.NativeID || registry.Resolver().ID(s.CWD) != c.Workspace || c.Workspace == "" {
-		return nil, errors.New("source session or registered workspace changed")
+	if s.CWD != c.CWD || s.NativeID != c.NativeID || s.Engine != c.Engine {
+		return nil, errors.New("source session changed")
 	}
 	var sourceWS workspace.Workspace
-	for _, member := range registry.List() {
-		if member.ID == c.Workspace {
-			sourceWS = member
-			break
+	if directoryOnly {
+		if _, err := handoff.WorkingDir(s.CWD, ""); err != nil {
+			return nil, err
+		}
+	} else {
+		registry, err := workspace.Open(d.sessions.Root())
+		if err != nil {
+			return nil, err
+		}
+		if registry.Resolver().ID(s.CWD) != c.Workspace {
+			return nil, errors.New("source session or registered workspace changed")
+		}
+		for _, member := range registry.List() {
+			if member.ID == c.Workspace {
+				sourceWS = member
+				break
+			}
 		}
 	}
 	var revPtr *handoff.Revision
@@ -111,6 +124,12 @@ func (d *daemon) handleHandoff(ctx context.Context, c store.Command) (any, error
 	}
 	if len(refs) > 20 {
 		refs = refs[len(refs)-20:]
+	}
+	if directoryOnly {
+		if c.Kind == "handoff-scan" {
+			return handoff.Scope{SourceRevision: revPtr}, nil
+		}
+		return handoff.CaptureResult{Message: message, SourceRevision: revPtr}, nil
 	}
 	if req.UseWorkspace {
 		dirIdx, sourceRoot := matchWorkspaceDir(sourceWS, s.CWD)
@@ -339,7 +358,8 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 			break
 		}
 	}
-	if target.ID == "" || (!r.UseWorkspace && target.Kind != workspace.KindGit) {
+	directoryOnly := r.TargetWorkspace == "" && r.UseWorkspace && r.Source.Machine == d.cfg.Machine && r.Worktree == ""
+	if !directoryOnly && (target.ID == "" || (!r.UseWorkspace && target.Kind != workspace.KindGit)) {
 		return empty, errors.New("target workspace is not registered")
 	}
 	root := registry.HandoffRoot(r.TargetWorkspace)
@@ -364,7 +384,18 @@ func (d *daemon) startReview(ctx context.Context, v handoff.Delivery) (handoff.C
 		child = prior[0]
 	} else {
 		var dir string
-		if !r.UseWorkspace {
+		if directoryOnly {
+			rows, _, lookupErr := d.sessions.ListMerged(ctx, d.db, session.ListOptions{
+				Refs: []store.Ref{r.Source}, IncludeArchived: true, SkipWorkspaceResolution: true,
+			})
+			if lookupErr != nil {
+				return empty, lookupErr
+			}
+			if len(rows) != 1 || rows[0].CWD != r.SourceDir {
+				return empty, errors.New("source session directory changed; reopen the handoff")
+			}
+			dir, err = handoff.WorkingDir(r.SourceDir, "")
+		} else if !r.UseWorkspace {
 			if r.SourceRemote != "" && workspace.GitRemote(target.Path) != r.SourceRemote {
 				return empty, errors.New("snapshot source and target have different git remotes")
 			}

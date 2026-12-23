@@ -26,14 +26,14 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 	}
 	switch p.Action {
 	case "watch":
-		page, e := b.ReviewFeed(ctx, "", p.After)
+		page, e := f.reviewFeed(ctx, b, p.After)
 		if e == nil && len(page.Tasks) > 0 && f.onReviewChange != nil {
 			f.onReviewChange()
 		}
 		out.Feed = &page
 		return out, e
 	case "start":
-		_, e := b.StartReview(ctx, p.ID)
+		e := f.launchReview(ctx, b, p.ID)
 		if e == nil && f.onReviewChange != nil {
 			f.onReviewChange()
 		}
@@ -47,6 +47,9 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 		if p.Action == "scan" {
 			if p.Request.UseWorkspace {
 				s, e := b.WorkspaceScope(ctx, ref)
+				if f.legacyDirectory(route, e) {
+					s, e = directoryScope(ctx, route)
+				}
 				out.Scope = &s
 				return out, e
 			}
@@ -55,6 +58,9 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 			return out, e
 		}
 		r, e := b.PublishReview(ctx, ref, p.Request)
+		if p.Request.UseWorkspace && p.Request.Machine == route.machine && f.legacyDirectory(route, e) {
+			r, e = f.links.publish(ctx, ref, route, p.Request)
+		}
 		if e == nil && f.onReviewChange != nil {
 			f.onReviewChange()
 		}
