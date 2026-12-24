@@ -69,6 +69,9 @@ type Fleet struct {
 	syncModels        func(context.Context, string) (bool, error)
 	onReviewChange    func()
 	links             *localLinks
+	reviewOps         chan reviewOp
+	reviewDone        chan struct{}
+	reviewStatuses    atomic.Pointer[map[string]reviewSummary]
 
 	mu     sync.RWMutex
 	routes map[string]fleetRoute
@@ -156,6 +159,7 @@ type fleetRoute struct {
 
 func newFleet(cfg config.Config, cfgPath string, manager *session.Manager, db *local.Store, conversations *Conversations) *Fleet {
 	f := &Fleet{
+		reviewOps: make(chan reviewOp), reviewDone: make(chan struct{}),
 		cfg: cfg, cfgPath: cfgPath, manager: manager, db: db, conversations: conversations,
 		routes: map[string]fleetRoute{}, rows: map[string]store.Session{},
 		localFeed: newWakeFeed(), remoteFeed: newWakeFeed(),

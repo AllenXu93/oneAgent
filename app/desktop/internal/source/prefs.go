@@ -10,6 +10,7 @@ import (
 
 // uiPrefs caches the database rows used by the window. JSON tags describe the legacy import.
 type uiPrefs struct {
+	Reviewer      Reviewer                     `json:"reviewer,omitzero"`
 	Paper         PaperMarks                   `json:"paper_marks,omitzero"`
 	AgentDefaults map[string]AgentDefaults     `json:"agent_defaults,omitempty"`
 	SessionSpeed  map[string]string            `json:"session_speed,omitempty"`
@@ -165,6 +166,32 @@ func (s *Sessions) migratePrefs(key string, aliases ...string) {
 	if speed != "" {
 		setAlias(&p.SessionSpeed, key, speed)
 	}
+}
+
+// Reviewer remembers the choice of agent, never a recipient from another task.
+type Reviewer struct {
+	Engine string `json:"engine"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
+
+func (s *Sessions) LastReviewer() Reviewer {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return s.prefs.Reviewer
+}
+
+func (s *Sessions) SetLastReviewer(r Reviewer) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	if s.prefs.Reviewer == r {
+		return nil
+	}
+	if err := s.saveOne("reviewer", "", r); err != nil {
+		return err
+	}
+	s.prefs.Reviewer = r
+	return nil
 }
 
 // agentPrefsKey normalizes the local machine so settings and new-chat use the same key.

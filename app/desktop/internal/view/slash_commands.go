@@ -23,6 +23,7 @@ func (a *App) conversationSlashCommands() []slashItem {
 		{name: "compact", desc: "压缩上下文；/compact <提示词> 指定保留重点", run: func(args string) { a.compactConversation(args) }},
 		{name: "btw", desc: "从当前会话分叉提问，不打断主对话", run: a.askBTW},
 		{name: "fork", desc: "从当前对话创建分支", run: a.slashFork},
+		{name: "review", desc: "选择评审 Agent 并自动修复 · /review agy · status / stop / resume", run: a.slashReview},
 		{name: "watch", desc: "关注一个会话；/watch <关键词> 筛选", run: a.slashWatch},
 		{name: "new", desc: "用当前 agent 和目录新建会话", run: func(args string) { a.newConversation(args, false) }},
 		{name: "new-and-watch", desc: "新建会话并关注它", run: func(args string) { a.newConversation(args, true) }},

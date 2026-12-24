@@ -21,6 +21,11 @@ func (a *App) setSessions(rows []model.Session) {
 	present.SortSessions(a.sessions)
 	a.pruneLiveTurns()
 	a.sessionsRev++
+	if p := a.reviews.timeline; p != nil {
+		if s, ok := a.session(p.key); ok && s.ReviewRevision != p.revision {
+			a.loadReviewTimeline(s)
+		}
+	}
 	a.openSyncedHandoff()
 }
 

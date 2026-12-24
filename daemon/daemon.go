@@ -209,6 +209,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer closeSocket()
 	var loops sync.WaitGroup
+	loops.Go(func() { fleetService.runReviewLoops(ctx) })
 	if d.work != nil {
 		loops.Go(func() { d.runWork(ctx, begin) })
 	}

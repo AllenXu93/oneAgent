@@ -79,6 +79,8 @@ type ConversationUpdate struct {
 // WorkspaceGroup is the server workspace the row's machine workspace belongs
 // to; it is empty when no gateway is configured or the server has not seen it.
 type FleetRow struct {
+	ReviewRevision   string `json:"review_revision,omitempty"`
+	ReviewStatus     string `json:"review_status,omitempty"`
 	Key              string `json:"key"`
 	WorkspaceGroup   string `json:"workspace_group,omitempty"`
 	WorkspaceGroupID string `json:"workspace_group_id,omitempty"`
@@ -249,17 +251,32 @@ type FleetActionReply struct {
 }
 
 type ReviewAction struct {
-	Action  string          `json:"action"`
-	Key     string          `json:"key,omitempty"`
-	ID      string          `json:"id,omitempty"`
-	After   string          `json:"after,omitempty"`
-	Request handoff.Request `json:"request,omitempty"`
+	ReviewerKey string          `json:"reviewer_key,omitempty"`
+	Action      string          `json:"action"`
+	Key         string          `json:"key,omitempty"`
+	ID          string          `json:"id,omitempty"`
+	After       string          `json:"after,omitempty"`
+	Request     handoff.Request `json:"request,omitempty"`
+}
+
+// ReviewEvent addresses one side of a managed turn. The transcript remains
+// the sole source of message content.
+type ReviewEvent struct {
+	At        time.Time `json:"at"`
+	Kind      string    `json:"kind"`
+	ManagedID string    `json:"managed_id"`
+	TurnID    string    `json:"turn_id"`
+	Reply     bool      `json:"reply,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
 }
 
 type ReviewResult struct {
-	Scope  *handoff.ReviewScope `json:"scope,omitempty"`
-	Record *handoff.Record      `json:"record,omitempty"`
-	Feed   *handoff.Feed        `json:"feed,omitempty"`
+	Timeline    []ReviewEvent        `json:"timeline,omitempty"`
+	LoopStarted bool                 `json:"loop_started,omitempty"`
+	LoopStatus  string               `json:"loop_status,omitempty"`
+	Scope       *handoff.ReviewScope `json:"scope,omitempty"`
+	Record      *handoff.Record      `json:"record,omitempty"`
+	Feed        *handoff.Feed        `json:"feed,omitempty"`
 }
 
 type WorkspaceRulesAction struct {

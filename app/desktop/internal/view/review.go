@@ -22,9 +22,14 @@ import (
 )
 
 type reviewSource interface {
+	LastReviewer() source.Reviewer
+	SetLastReviewer(source.Reviewer) error
 	Review(context.Context, daemonapi.ReviewAction) (daemonapi.ReviewResult, error)
 }
 type reviewState struct {
+	timeline               *reviewTimeline
+	jump                   *reviewJump
+	picker                 *reviewPicker
 	tasks                  []handoff.Task
 	form                   *handoff.ReviewScope
 	key, machine, engine   string

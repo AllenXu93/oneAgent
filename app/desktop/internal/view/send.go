@@ -36,10 +36,10 @@ func (a *App) send(text string) bool { return a.sendWith(text, false) }
 // the running turn as soon as the queue has a turn ID. Ctrl+Enter uses it, so
 // one keystroke writes and steers.
 func (a *App) sendWith(text string, steer bool) bool {
-	// Button sends and Ctrl+Enter bypass the slash menu. A side question
-	// must never enter the normal turn queue, even when the agent is busy.
+	// Button sends and Ctrl+Enter bypass the slash menu. Keep side questions
+	// and review controls out of the normal turn queue.
 	if a.detail != nil && a.reviews.key != a.selected {
-		if cmd, args, ok := slashCommandAt(a.conversationSlashCommands(), strings.TrimSpace(text)); ok && cmd.name == "btw" {
+		if cmd, args, ok := slashCommandAt(a.conversationSlashCommands(), strings.TrimSpace(text)); ok && (cmd.name == "btw" || cmd.name == "review") {
 			a.draft = ""
 			a.slash = slashState{}
 			cmd.run(args)
@@ -154,6 +154,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	a.sending[key] = true
 	a.sendErr = ""
 	a.receipt = ""
+	a.reviews.picker = nil
 	if annotation == nil {
 		a.draft = ""
 		a.quotes = nil

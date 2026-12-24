@@ -274,6 +274,14 @@ agent 需要人回答时：
 
 preview 裁剪、`--limit`、列宽都是投影，不改变协议数据；`--raw` 是协议事件的原样编码。`attach` 不属于协议：它把终端交给引擎自己的交互程序（Claude Code 的活后台 job 用 `claude attach`，其余用各 CLI 的交互式续聊），oneagent 退出，之后的轮次由 CLI 自己写文件，采集照常看见。
 
+### 桌面自动评审
+
+本机 Unix socket 的 `POST /fleet/review` 接受 `loop-start`、`loop-status`、`loop-stop` 和 `loop-resume`。请求的 `key` 指定本机托管会话，启动时用实现会话的 `key`，通过 `request.instruction` 提供本次需求。用 `request.engine`、`request.model`、`request.effort` 指定评审配置。省略引擎时沿用实现会话的配置。可选的 `reviewer_key` 指定要复用的已有会话，复用时遵循该会话自己的模型与推理强度。新任务被接受后返回 `loop_started: true`，桌面据此保存上次选择，重复启动只返回当前进度。响应的 `loop_status` 和两侧 `FleetRow.review_status` 供桌面显示。控制请求不经 Gateway。
+
+主会话的 `FleetRow.review_revision` 标记时间线版本。桌面展开时和展开期间版本变化时通过 `loop-status` 按需读取 `timeline`。事件按调度顺序排列，包含 `at`、`kind`、`managed_id`、`turn_id` 和可选的 `reason`。`reply: true` 指向最终回复，省略时指向本轮指令。事件不复制消息正文。
+
+daemon 在状态目录的 `review-loops.json` 记录双方会话、轮次、阶段、修复计数和本次评审的时间线。仅接受指定轮次成功完成的输出，要求正文非空且末行单独给出唯一判定。评审方使用 `[REVIEW_PASS]`、`[REVIEW_FIX]` 或 `[REVIEW_BLOCKED]`，实现方使用 `[FIX_READY]` 或 `[FIX_BLOCKED]`。无效结论暂停调度。首次创建复用交接记录，之后的发送按任务、恢复次数、目标阶段及双方轮次查询发送回执，避免重启后重复发起。
+
 ### 本地事项扩展
 
 本机 daemon 的 Unix socket 提供以下接口。共享类型见 [store/work.go](../store/work.go)。Gateway、远程命令和 UHP 均不转发这些请求。[历史事项检索](usage.md#找回历史事项)直接只读访问本地库，无新增 socket 接口。

@@ -6,6 +6,19 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 )
 
+func TestLastReviewerPersistsIndependently(t *testing.T) {
+	db := testState(t)
+	s := &Sessions{state: db}
+	want := Reviewer{Engine: "agy", Model: "gemini-4-neon-high", Effort: "high"}
+	if err := s.SetLastReviewer(want); err != nil {
+		t.Fatal(err)
+	}
+	next := &Sessions{state: db, prefs: savedPrefs(t, db)}
+	if next.LastReviewer() != want || next.AgentDefaults("", "agy") != (AgentDefaults{}) {
+		t.Fatal("reviewer did not persist independently")
+	}
+}
+
 func TestAgentDefaultsPersistAndNormalizeLocalMachine(t *testing.T) {
 	db := testState(t)
 	s := &Sessions{state: db, cfg: config.Config{Machine: "mac"}}

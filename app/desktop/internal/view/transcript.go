@@ -716,6 +716,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		}
 		paper := a.theme == paperPalette
 		col := ui.Column(c).FillWidth().Gap(3)
+		a.revealReviewMessage(c, v, b, col)
 		col.Children(func() {
 			var selected string
 			align := ui.End
@@ -747,6 +748,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
 		reply := ui.Column(c).FillWidth().Gap(5)
+		a.revealReviewMessage(c, v, b, reply)
 		if a.theme == paperPalette {
 			reply.Padding(17, 21, 13).Radius(18).Background(colors.surface).Shadow(0, 6, 16, -6, colors.paperShadow)
 		}

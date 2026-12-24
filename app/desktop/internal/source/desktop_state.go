@@ -128,6 +128,8 @@ func (p *uiPrefs) decode(e store.DesktopEntry) error {
 		return decodeMap(&p.Archived, e)
 	case "read_at":
 		return decodeMap(&p.ReadAt, e)
+	case "reviewer":
+		return json.Unmarshal(e.Value, &p.Reviewer)
 	case "agent_defaults":
 		return decodeMap(&p.AgentDefaults, e)
 	case "session_speed":

@@ -504,54 +504,10 @@ func byWorkspace(sessions []model.Session, workspaces []Workspace) []*Node {
 			continue
 		}
 		seen[key] = true
-		roots = append(roots, workspaceWithDirectories(w, byKey[key]))
+		roots = append(roots, workspaceNode(w, byKey[key]))
 	}
 	sortWorkspaceNodes(roots)
 	return roots
-}
-
-// Keep sessions at the workspace root beside its directory branches.
-func workspaceWithDirectories(w Workspace, sessions []model.Session) *Node {
-	if w.Path == "" {
-		return workspaceNode(w, sessions)
-	}
-	root := newDir("", w.Path)
-	var direct, outside []model.Session
-	for _, s := range sessions {
-		relative, err := filepath.Rel(w.Path, s.CWD)
-		switch {
-		case s.CWD == "" || relative == ".":
-			direct = append(direct, s)
-		case err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)):
-			outside = append(outside, s)
-		default:
-			dir := root
-			for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
-				dir = dir.child(part)
-			}
-			dir.sessions = append(dir.sessions, &s)
-		}
-	}
-	n := workspaceNode(w, direct)
-	directories := byDirectory(outside)
-	addDepth(directories, 1)
-	for _, child := range root.children {
-		directories = append(directories, convert(child, 1))
-	}
-	sortNodes(directories)
-	var scopeKeys func([]*Node)
-	scopeKeys = func(nodes []*Node) {
-		for _, dir := range nodes {
-			if dir.Session == nil {
-				dir.Key = n.Key + ":" + dir.Key
-				scopeKeys(dir.Children)
-			}
-		}
-	}
-	scopeKeys(directories)
-	n.Children = append(n.Children, directories...)
-	n.Count = len(sessions)
-	return n
 }
 
 // mergeWorkspaces adds the workspaces the rows name but the machine's registry
