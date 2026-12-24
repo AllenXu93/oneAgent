@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/handoff"
@@ -58,7 +59,7 @@ func directoryScope(ctx context.Context, route fleetRoute) (handoff.ReviewScope,
 	return scope, nil
 }
 
-func (l *localLinks) publish(ctx context.Context, ref store.Ref, route fleetRoute, req handoff.Request) (handoff.Record, error) {
+func (l *localLinks) publish(ctx context.Context, ref store.Ref, route fleetRoute, req handoff.Request, requirement string) (handoff.Record, error) {
 	var empty handoff.Record
 	if req.Engine == "" || req.MessageRef != "" || req.Base != "" || len(req.Paths) != 0 || req.Worktree != "" {
 		return empty, errors.New("本机关联仅支持在当前目录发送新消息")
@@ -74,7 +75,7 @@ func (l *localLinks) publish(ctx context.Context, ref store.Ref, route fleetRout
 		return empty, errors.New("来源分支或提交已变更，请重新打开关联对话")
 	}
 	req.SourceRevision = scope.SourceRevision
-	return handoff.Publish(ctx, l.docs, handoff.Record{Request: req, Source: ref, SourceDir: route.cwd}, handoff.Snapshot{})
+	return handoff.Publish(ctx, l.docs, handoff.Record{Request: req, Requirement: requirement, Source: ref, SourceDir: route.cwd}, handoff.Snapshot{})
 }
 
 func (f *Fleet) launchReview(ctx context.Context, b reviewBackend, id string) error {
@@ -91,17 +92,23 @@ func (f *Fleet) launchReview(ctx context.Context, b reviewBackend, id string) er
 	if err != nil {
 		return err
 	}
+	_, err = f.launchLocalReview(ctx, rec)
+	return err
+}
+
+func (f *Fleet) launchLocalReview(ctx context.Context, rec handoff.Record) (string, error) {
+	l := f.links
 	child, err := l.start(ctx, handoff.Delivery{Record: rec})
 	if err != nil {
-		return err
+		return "", err
 	}
 	child.Status, child.NativeID = "", ""
 	receipt, err := json.Marshal(child)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err = l.docs.PutHandoff(ctx, "child", id, receipt); err != nil {
-		return err
+	if err = l.docs.PutHandoff(ctx, "child", rec.ID, receipt); err != nil {
+		return "", err
 	}
 	l.mu.Lock()
 	l.version++
@@ -110,7 +117,24 @@ func (f *Fleet) launchReview(ctx context.Context, b reviewBackend, id string) er
 	l.mu.Unlock()
 	f.invalidateLocalRows()
 	f.bus.PublishList()
-	return nil
+	return child.ID, nil
+}
+
+func (l *localLinks) localFeed(ctx context.Context, after string) (handoff.Feed, error) {
+	l.mu.Lock()
+	changed, revision := l.changed, "local:"+strconv.Itoa(l.version)
+	l.mu.Unlock()
+	if after != revision {
+		return handoff.Feed{Revision: revision, Tasks: l.tasks(ctx)}, nil
+	}
+	select {
+	case <-ctx.Done():
+		return handoff.Feed{}, ctx.Err()
+	case <-changed.Done():
+		return l.localFeed(ctx, "")
+	case <-time.After(20 * time.Second):
+		return handoff.Feed{Revision: revision}, nil
+	}
 }
 
 func (l *localLinks) tasks(ctx context.Context) []handoff.Task {

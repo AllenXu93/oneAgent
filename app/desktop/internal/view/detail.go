@@ -414,21 +414,37 @@ func (a *App) conversation(c *ui.Context) {
 	}
 	a.readVisibleCompletions()
 	a.completions.rendered = d
+	turns := a.conversationTurns(d)
 	if target := a.completions.target; target.Session == d.Session.Key {
-		for i, turn := range d.Turns {
+		for i, turn := range turns {
 			if turn.ID == target.TurnID {
 				a.chat.FollowEnd = false
-				a.chat.ScrollTo(i, ui.End)
+				align := ui.End
+				if jump := a.reviews.jump; jump != nil {
+					if jump.Reply && finalReply(turn) == nil && a.reviewHistoryLoaded(d.Session) {
+						jump.Reply = false
+						c.Toast("这一轮没有回复，已定位到指令")
+					}
+					if !jump.Reply {
+						align = ui.Start
+					}
+				}
+				a.chat.ScrollTo(i, align)
 				a.scrollToLast = false
 				a.completions.target = source.TurnCompletion{}
 				break
 			}
 		}
 		if a.completions.target.TurnID != "" {
-			ui.Text(c, "正在等待目标轮次同步…").FontSize(11).TextColor(c.Theme().TextMuted)
+			if a.reviews.jump != nil && a.reviewHistoryLoaded(d.Session) {
+				a.completions.target = source.TurnCompletion{}
+				a.reviews.jump = nil
+				c.Toast("当前会话找不到对应的评审消息")
+			} else {
+				ui.Text(c, "正在等待目标轮次同步…").FontSize(11).TextColor(c.Theme().TextMuted)
+			}
 		}
 	}
-	turns := a.conversationTurns(d)
 	queued := a.pendings(d.Session.Key)
 	v := transcriptView{detail: d, md: &a.md, branches: forkPoints(d)}
 	count := len(turns) + len(queued)

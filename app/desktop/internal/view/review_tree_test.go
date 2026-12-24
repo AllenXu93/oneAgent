@@ -163,6 +163,7 @@ func TestHandoffOverviewRendersSessionTurns(t *testing.T) {
 }
 
 type fakeReviewSource struct {
+	last appsource.Reviewer
 	*fakeSource
 	actions  chan daemonapi.ReviewAction
 	scanErr  error
@@ -170,11 +171,16 @@ type fakeReviewSource struct {
 	startErr error
 }
 
+func (f *fakeReviewSource) LastReviewer() appsource.Reviewer           { return f.last }
+func (f *fakeReviewSource) SetLastReviewer(r appsource.Reviewer) error { f.last = r; return nil }
+
 func (f *fakeReviewSource) Review(_ context.Context, p daemonapi.ReviewAction) (daemonapi.ReviewResult, error) {
 	if f.actions != nil && p.Action != "watch" {
 		f.actions <- p
 	}
 	switch p.Action {
+	case "loop-start":
+		return daemonapi.ReviewResult{LoopStarted: true}, f.startErr
 	case "scan":
 		if f.scanErr != nil {
 			return daemonapi.ReviewResult{}, f.scanErr

@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -283,17 +284,13 @@ func TestCollectedRowsJoinTheirRegisteredWorkspace(t *testing.T) {
 	for _, n := range roots {
 		byName[n.Name] = n
 	}
-	for workspace, want := range map[string]struct{ dir, key string }{
-		"oneAgent": {"ankhorage", "old"}, "sub": {"deeper", "deep"}, "repo": {"other", "plain"},
-	} {
+	for workspace, key := range map[string]string{"oneAgent": "old", "sub": "deep", "repo": "plain"} {
 		n := byName[workspace]
-		if n == nil || n.Count != 1 || len(n.Children) != 1 || n.Children[0].Name != want.dir ||
-			len(n.Children[0].Children) != 1 || n.Children[0].Children[0].Session == nil ||
-			n.Children[0].Children[0].Session.Key != want.key {
-			t.Fatalf("%s = %+v, want %s under %s", workspace, n, want.key, want.dir)
+		if n == nil || n.Count != 1 || len(n.Children) != 1 || n.Children[0].Session == nil || n.Children[0].Session.Key != key {
+			t.Fatalf("%s = %+v, want session %s", workspace, n, key)
 		}
 	}
-	if got := byName["repo"].Children[0].Children[0].Session; got.Workspace != "repo" || got.WorkspaceID != "w-repo" {
+	if got := byName["repo"].Children[0].Session; got.Workspace != "repo" || got.WorkspaceID != "w-repo" {
 		t.Fatalf("resolved row = %+v, want the repo workspace", got)
 	}
 }
@@ -396,6 +393,33 @@ func TestByWorkspaceGroupsAcrossMachinesByID(t *testing.T) {
 	one := roots[1]
 	if one.Count != 2 || one.Key != "ws:oneagent" {
 		t.Fatalf("oneAgent = %+v, want two sessions under ws:oneagent", one)
+	}
+}
+
+func TestByWorkspaceListsSessionsTogetherAcrossDirectories(t *testing.T) {
+	now := time.Now()
+	build := session("build", "/work/arsenal-dynamo", "dynamo", now.Add(-time.Hour))
+	discussion := session("discussion", "/work/dynamo", "dynamo", now)
+	discussion.NativeID = "discussion-thread"
+	child := session("child", "/work/dynamo", "dynamo", now.Add(time.Minute))
+	child.ParentThreadID = discussion.NativeID
+	nested := session("nested", "/work/arsenal-dynamo/components", "dynamo", now.Add(-2*time.Hour))
+	workspaces := []Workspace{{Name: "dynamo", Path: "/work/arsenal-dynamo"}}
+
+	roots := BuildWithWorkspaces([]model.Session{build, child, nested, discussion}, ByWorkspace, workspaces)
+	if len(roots) != 1 || roots[0].Count != 4 {
+		t.Fatalf("roots = %v, want one workspace containing all four sessions", names(roots))
+	}
+	workspace := roots[0]
+	if got := names(workspace.Children); !slices.Equal(got, []string{"discussion", "build", "nested"}) {
+		t.Fatalf("workspace rows = %v, want discussion, build, nested", got)
+	}
+	first := workspace.Children[0]
+	if first.Session == nil || first.Session.CWD != "/work/dynamo" || workspace.ActionPath() != "/work/arsenal-dynamo" {
+		t.Fatalf("discussion = %+v, workspace action path = %q", first.Session, workspace.ActionPath())
+	}
+	if len(first.Children) != 1 || first.Children[0].Session == nil || first.Children[0].Session.Key != "child" {
+		t.Fatalf("discussion children = %v, want the child agent", names(first.Children))
 	}
 }
 

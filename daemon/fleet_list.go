@@ -255,9 +255,14 @@ func (f *Fleet) fleetRowsFrom(rows []store.Session, groups map[workspaceMemberKe
 	routes := make(map[string]fleetRoute, len(rows))
 	stored := make(map[string]store.Session, len(rows))
 	paths := f.workspacePaths()
+	reviews := f.reviewStatuses.Load()
 	for _, row := range rows {
 		key, route := fleetKey(row, f.cfg.Machine)
 		item := FleetRow{Key: key, Session: row}
+		if reviews != nil && route.kind == fleetManaged {
+			review := (*reviews)[route.managed]
+			item.ReviewStatus, item.ReviewRevision = review.status, review.revision
+		}
 		if row.WorkspaceOverride == local.WorkspaceOverrideNone {
 			item.Session.Workspace, item.Session.WorkspaceID = "", ""
 		} else if group, ok := groups[workspaceMemberKey{row.Machine, row.WorkspaceID}]; ok {

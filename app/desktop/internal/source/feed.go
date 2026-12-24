@@ -138,6 +138,8 @@ func (s *Sessions) compose(ctx context.Context, local, remote map[string]daemona
 		for _, item := range rows {
 			view, r := mapRow(item.Session, s.cfg.Machine)
 			view.Key = item.Key
+			view.ReviewStatus = item.ReviewStatus
+			view.ReviewRevision = item.ReviewRevision
 			view.WorkspaceGroup, view.WorkspaceGroupID = item.WorkspaceGroup, item.WorkspaceGroupID
 			if !view.Remote {
 				s.migratePrefs(view.Key, "c:"+item.Engine+":"+item.NativeID, "m:"+item.ManagedID, "m:"+view.Key)

@@ -59,6 +59,8 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 	a.reviews.overview = store.Ref{}
 	a.reviews.histories = nil
 	a.reviews.create = nil
+	a.reviews.picker = nil
+	a.reviews.jump = nil
 	a.slash = slashState{}
 	a.quota = nil
 	if a.pickOpen == "watch" {

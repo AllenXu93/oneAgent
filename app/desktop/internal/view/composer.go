@@ -192,6 +192,8 @@ func (a *App) composer(c *ui.Context) {
 		}
 		a.agentActions(c)
 		a.btwView(c)
+		a.reviewPickerView(c, s)
+		a.reviewProgress(c, s)
 		panel := a.composerCard(c)
 		panel.Children(func() {
 			preparing := a.reviews.key == s.Key
@@ -248,6 +250,19 @@ func (a *App) composer(c *ui.Context) {
 				a.settleHistory(s.Key, from, to)
 			}
 			ta = ta.OnTextKey(func(k ui.TextKey) bool {
+				if p := a.reviews.picker; p != nil && p.key == s.Key && k.Mods == 0 && a.pickOpen == "" {
+					switch k.Key {
+					case ui.KeyEscape:
+						a.reviews.picker = nil
+						a.invalidate()
+						return true
+					case ui.KeyEnter:
+						if k.Text() == "" {
+							a.startReviewChoice(s, *p)
+							return true
+						}
+					}
+				}
 				if !preparing && a.slashKey(k, items, &a.draft) {
 					return true
 				}

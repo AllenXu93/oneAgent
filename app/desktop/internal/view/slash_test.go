@@ -1,12 +1,15 @@
 package view
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
 )
@@ -198,6 +201,130 @@ func TestSlashMenuInsertsSkillInNewChat(t *testing.T) {
 	}
 	if fs.newReqs[0].Text != "/commit the change" {
 		t.Fatalf("sent = %q, want the chosen command", fs.newReqs[0].Text)
+	}
+}
+
+func TestReviewCommandInConversation(t *testing.T) {
+	fs := &fakeReviewSource{fakeSource: newFakeSource(t), actions: make(chan daemonapi.ReviewAction, 8)}
+	app := New(fs)
+	tt := ui.NewTester(app.View, 1200, 800)
+	focusComposer(t, app, tt)
+	tt.Type("/review")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(fs.actions) != 0 || !tt.HasText("开始评审") {
+		t.Fatal("expected reviewer picker before dispatch")
+	}
+	tt.Key(0, ui.KeyEnter)
+	app.watching.Wait()
+	check := func(action, scope string) {
+		t.Helper()
+		select {
+		case p := <-fs.actions:
+			if p.Key != "m:a" || p.Action != "loop-"+action || p.Request.Instruction != scope {
+				t.Fatalf("action=%+v", p)
+			}
+		default:
+			t.Fatalf("missing %s action; draft=%q", action, app.draft)
+		}
+	}
+	check("start", "修复长上下文计价")
+	for _, action := range []string{"status", "stop", "resume"} {
+		if !app.send("/review " + action) {
+			t.Fatalf("button rejected %s", action)
+		}
+		app.watching.Wait()
+		check(action, "")
+	}
+	app.sendWith("/review start 只检查计价", true)
+	app.watching.Wait()
+	check("start", "只检查计价")
+	fs.engineCatalog = []source.EngineInfo{{ID: "claude", Installed: true}, {ID: "agy", Installed: true, Models: []string{"gemini-4-neon-high"}}}
+	app.engines, app.enginesLoaded, app.enginesProbed = fs.engineCatalog, true, true
+	_ = fs.SetAgentDefaults("", "agy", source.AgentDefaults{Model: "gemini-4-neon-high"})
+	app.send("/review agy 只看缓存")
+	app.watching.Wait()
+	select {
+	case p := <-fs.actions:
+		if p.Request.Engine != "agy" || p.Request.Model != "gemini-4-neon-high" || p.Request.Effort != "" || p.Request.Instruction != "只看缓存" {
+			t.Fatalf("explicit reviewer %+v", p)
+		}
+	default:
+		t.Fatal("explicit agent did not start")
+	}
+	app.send("/review")
+	tt.Frame()
+	if !tt.HasText("评审 · Agy") || !tt.HasText("gemini-4-neon-high") {
+		t.Fatal("last reviewer not selected")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("开始评审") || len(fs.actions) > 0 {
+		t.Fatal("cancel launched review")
+	}
+	if _, _, ok := slashCommandAt(app.conversationSlashCommands(), "/review main"); ok {
+		t.Fatal("intercepted agent review arguments")
+	}
+}
+
+func TestReviewChoiceUsesSelectedModel(t *testing.T) {
+	fs := &fakeReviewSource{fakeSource: newFakeSource(t), actions: make(chan daemonapi.ReviewAction, 2)}
+	fs.engineCatalog = []source.EngineInfo{{ID: "claude", Installed: true}, {ID: "agy", Installed: true, Models: []string{"gemini-test"}}}
+	app := New(fs)
+	tt := ui.NewTester(app.View, 1200, 800)
+	focusComposer(t, app, tt)
+	app.send("/review")
+	tt.Frame()
+	for _, label := range []string{"评审 · Claude", "Agy", "默认", "gemini-test", "开始评审"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		tt.Frame()
+	}
+	select {
+	case p := <-fs.actions:
+		if p.Request.Engine != "agy" || p.Request.Model != "gemini-test" || p.Request.Effort != "" || p.ReviewerKey != "" {
+			t.Fatalf("wrong reviewer %+v", p)
+		}
+	default:
+		t.Fatal("not started")
+	}
+	fs.startErr = errors.New("unavailable")
+	app.send("/review claude")
+	if fs.last.Engine != "agy" || fs.last.Model != "gemini-test" {
+		t.Fatal("rejected start replaced saved reviewer")
+	}
+}
+
+func TestReviewChooseLinkedAgent(t *testing.T) {
+	fs := &fakeReviewSource{fakeSource: newFakeSource(t), actions: make(chan daemonapi.ReviewAction, 3)}
+	fs.rows[0].NativeID = "src"
+	peer := model.Session{Key: "peer", ManagedID: "peer", NativeID: "target", Title: "现有评审", Engine: "agy", Model: "gemini", Status: "completed", Machine: "macbook", CWD: fs.rows[0].CWD}
+	fs.rows = append(fs.rows, peer)
+	app := New(fs)
+	tt := ui.NewTester(app.View, 1200, 800)
+	focusComposer(t, app, tt)
+	app.reviews.tasks = []handoff.Task{{Record: handoff.Record{Source: reviewRef(fs.rows[0], "src"), Request: handoff.Request{Machine: peer.Machine, Engine: peer.Engine}}, Child: &handoff.Child{ID: peer.ManagedID}}}
+	app.send("/review")
+	tt.Frame()
+	for _, label := range []string{"评审 · Claude", "Agy · 现有评审", "开始评审"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		tt.Frame()
+	}
+	select {
+	case p := <-fs.actions:
+		if p.ReviewerKey != peer.Key || p.Key != "m:a" || p.Request.Engine != peer.Engine || p.Request.Model != peer.Model {
+			t.Fatalf("wrong peer: %+v", p)
+		}
+	default:
+		t.Fatal("review did not start")
+	}
+	app.send("/review")
+	if p := app.reviews.picker; p == nil || p.peer != "" || p.Engine != peer.Engine {
+		t.Fatalf("should remember agent only, got %+v", p)
 	}
 }
 

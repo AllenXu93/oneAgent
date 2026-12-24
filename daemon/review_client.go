@@ -20,7 +20,16 @@ type reviewBackend interface {
 
 func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error) {
 	var out ReviewResult
+	switch p.Action {
+	case "loop-start", "loop-status", "loop-stop", "loop-resume":
+		return f.controlReviewLoop(ctx, p)
+	}
 	b, ok := f.remoteClient().(reviewBackend)
+	if !ok && p.Action == "watch" && f.links != nil {
+		page, err := f.links.localFeed(ctx, p.After)
+		out.Feed = &page
+		return out, err
+	}
 	if !ok {
 		return out, f.remoteUnavailable("工作区交接")
 	}
@@ -59,7 +68,7 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 		}
 		r, e := b.PublishReview(ctx, ref, p.Request)
 		if p.Request.UseWorkspace && p.Request.Machine == route.machine && f.legacyDirectory(route, e) {
-			r, e = f.links.publish(ctx, ref, route, p.Request)
+			r, e = f.links.publish(ctx, ref, route, p.Request, "")
 		}
 		if e == nil && f.onReviewChange != nil {
 			f.onReviewChange()

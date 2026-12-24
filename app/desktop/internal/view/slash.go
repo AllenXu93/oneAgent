@@ -153,6 +153,9 @@ func slashCommandAt(commands []slashItem, draft string) (slashItem, string, bool
 	}
 	for _, command := range commands {
 		if command.run != nil && strings.EqualFold(command.name, token) {
+			if command.name == "review" && !reviewCommandArgs(args) {
+				return slashItem{}, "", false
+			}
 			return command, args, true
 		}
 	}
@@ -312,7 +315,7 @@ func (a *App) slashMenu(c *ui.Context, anchor ui.Element, agentName string, item
 						if row.Clicked() {
 							a.slash = slashState{}
 							a.invalidate()
-							if item.run != nil && item.name != "btw" {
+							if item.run != nil && item.name != "btw" && item.name != "review" {
 								*draft = slashRemove(*draft, start)
 							} else {
 								cmd := "/" + item.name + " "
@@ -389,7 +392,7 @@ func (a *App) slashKey(k ui.TextKey, items []slashItem, draft *string) bool {
 	case ui.KeyEnter:
 		item := matches[index]
 		a.slash = slashState{}
-		if item.run != nil && item.name != "btw" {
+		if item.run != nil && item.name != "btw" && (item.name != "review" || query == "review") {
 			text := slashRemove(k.Text(), start)
 			k.SetText(text)
 			*draft = text

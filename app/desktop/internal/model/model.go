@@ -13,6 +13,8 @@ import (
 
 // Session is one row of the session tree.
 type Session struct {
+	ReviewStatus      string `json:"review_status,omitempty"`
+	ReviewRevision    string `json:"review_revision,omitempty"`
 	Key               string `json:"key"`
 	ManagedID         string `json:"managed_id,omitempty"`
 	NativeID          string `json:"native_id,omitempty"`
