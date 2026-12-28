@@ -15,6 +15,8 @@ export interface ListRow {
   workspace?: boolean
   project?: boolean
   session?: Session
+  /** Agent nesting only, excluding workspace and directory levels. */
+  agentDepth?: number
   childCount?: number
   expanded: boolean
   forcedOpen: boolean
@@ -155,7 +157,9 @@ function leaf(path?: string): string {
 
 /** Display only: retain the native title and actual CWD on the session. */
 export function agentLabel(session: Session): string {
-  if (session.parent_thread_id) return `Agent · ${leaf(session.agent_path) || session.native_id}`
+  if (session.parent_thread_id && session.parent_thread_id !== session.native_id) {
+    return `Agent · ${leaf(session.agent_path) || session.title?.trim() || session.native_id}`
+  }
   return session.title?.trim() || leaf(session.cwd) || `${session.engine} · ${session.native_id.slice(0, 8)}`
 }
 
@@ -270,19 +274,19 @@ function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: nu
   }
   nodes.forEach(mark)
   const rows: ListRow[] = []
-  const walk = (node: TreeNode, at: number) => {
+  const walk = (node: TreeNode, at: number, agentDepth = 0) => {
     const total = count(node)
     const forcedOpen = matchingAncestors.has(node.key) || pinnedAncestors.has(node.key)
     const expandedNow = forcedOpen || open(expanded, node.key, defaults.has(node.key))
     rows.push({
       key: node.key, kind: node.kind, depth: at, name: node.name, path: node.path,
       count: total, workspace: node.workspace, project: node.project, session: node.session,
-      childCount: node.session ? total - 1 : undefined, expanded: expandedNow,
+      agentDepth, childCount: node.session ? total - 1 : undefined, expanded: expandedNow,
       forcedOpen,
     })
     if (!expandedNow) return
     if (node.session || showAll[node.key] || matchingAncestors.has(node.key)) {
-      node.children.forEach((child) => walk(child, at + 1))
+      node.children.forEach((child) => walk(child, at + 1, node.session ? agentDepth + 1 : 0))
       return
     }
     const sessions = node.children.filter((child) => child.kind === 'session')

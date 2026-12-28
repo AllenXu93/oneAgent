@@ -1,12 +1,22 @@
 import { memo, useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { ChevronRight, Folder, FolderOpen, Layers, Pin, Star } from 'lucide-react-native'
+import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
+import { ChevronDown, ChevronRight, CornerDownRight, Folder, FolderOpen, Layers, Pin, Star } from 'lucide-react-native'
 
 import type { ListRow } from '@/lib/tree'
 import type { Session } from '@/lib/api'
 import { relative, statusLabel, statusTone, title } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
-import { StatusDot, toneColor } from './StatusDot'
+import { StatusDot } from './StatusDot'
+
+// Same icons as app/desktop/resources/engines, plus Grok from
+// @lobehub/icons-static-png@2.13.0/dark/grok.png (see assets/engines/LobeHub-LICENSE.txt).
+const engineIcons = new Map<string, ImageSourcePropType>([
+  ['agy', require('../../assets/engines/agy.png')],
+  ['claude', require('../../assets/engines/claude.png')],
+  ['codex', require('../../assets/engines/codex.png')],
+  ['grok', require('../../assets/engines/grok.png')],
+  ['pi', require('../../assets/engines/pi.png')],
+])
 
 const statusNames = new Map([
   ['waiting', '待回答'],
@@ -25,6 +35,7 @@ export const SessionRow = memo(function SessionRow({
   followed,
   unread,
   label,
+  agentDepth = 0,
   childCount = 0,
   expanded = false,
   forcedOpen = false,
@@ -42,6 +53,7 @@ export const SessionRow = memo(function SessionRow({
   unread?: boolean
   /** Display label; the native title remains on the original session. */
   label?: string
+  agentDepth?: number
   childCount?: number
   expanded?: boolean
   forcedOpen?: boolean
@@ -63,12 +75,21 @@ export const SessionRow = memo(function SessionRow({
   // disclosure or the star lights the row too, so the feedback spans its width.
   const [pressed, setPressed] = useState(false)
   const press = { onPressIn: () => setPressed(true), onPressOut: () => setPressed(false) }
-  const meta = [session.engine, session.machine, isAgent ? '子 Agent' : '', session.model]
+  const engine = session.engine?.trim().toLowerCase()
+  const icon = engineIcons.get(engine)
+  const directoryDepth = depth - agentDepth
+  const inset = workspaceTree && directoryDepth > 0 ? 24 + Math.min(directoryDepth - 1, 3) * 12 : 12
+  const hasChildren = childCount > 0 && !!onToggle
+  const Disclosure = expanded ? ChevronDown : ChevronRight
+  const meta = [session.machine, session.model]
     .filter(Boolean)
     .join(' · ')
   // The time is its own element so a long engine/model never ellipsizes it
   // away; the row always ends with "5 分钟前" when the clock is known.
   const updated = relative(session.updated_at)
+  const time = updated ? (
+    <Text style={[styles.time, { color: c.muted }]} numberOfLines={1}>{updated}</Text>
+  ) : null
   const rowLabel = [
     `打开${isAgent ? '子 Agent' : '会话'} ${name}`,
     state, session.pin?.value ? '已置顶' : '', unread ? '未读' : '', session.machine, session.engine, session.model, updated,
@@ -79,7 +100,7 @@ export const SessionRow = memo(function SessionRow({
       style={[
         styles.row,
         {
-          paddingLeft: 16 + Math.min(depth, 4) * 12 + (workspaceTree && depth > 0 ? 28 : 0),
+          paddingLeft: inset + Math.min(Math.max(agentDepth - 1, 0), 2) * 20,
           backgroundColor: pressed ? c.hover : 'transparent',
           borderColor: c.border,
         },
@@ -98,22 +119,41 @@ export const SessionRow = memo(function SessionRow({
         accessibilityLabel={rowLabel}
         style={styles.main}
       >
+        {agentDepth > 0 ? (
+          <View style={styles.connector}>
+            <CornerDownRight size={14} strokeWidth={1.6} color={c.muted} />
+          </View>
+        ) : null}
+        <View style={styles.avatar}>
+          {icon ? (
+            <Image
+              source={icon}
+              style={[styles.engineIcon, engine === 'pi' && styles.tile, engine === 'grok' && styles.grok]}
+              accessible={false}
+              fadeDuration={0}
+            />
+          ) : (
+            <Text style={[styles.initial, { color: c.text, backgroundColor: c.hover }]}>
+              {engine?.[0]?.toUpperCase() || '?'}
+            </Text>
+          )}
+          {attention ? (
+            <View style={[styles.state, { borderColor: pressed ? c.hover : c.sidebar }]}>
+              <StatusDot size={7} tone={tone} c={c} />
+            </View>
+          ) : null}
+        </View>
         <View style={styles.text}>
           <View style={styles.head}>
             <Text
-              style={[styles.title, { color: c.text, fontWeight: unread ? '700' : '600' }]}
-              numberOfLines={2}
+              style={[styles.title, { color: c.text, fontWeight: unread ? '600' : '400' }]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
             >
               {name}
             </Text>
             {unread ? (
-              <View style={[styles.unread, { backgroundColor: c.accent }]} />
-            ) : null}
-            {attention ? (
-              <View style={styles.state}>
-                <StatusDot size={6} tone={tone} c={c} />
-                <Text style={[styles.stateLabel, { color: toneColor(c, tone) }]}>{state}</Text>
-              </View>
+              <View style={[styles.unread, { backgroundColor: tone === 'ok' ? c.success : c.accent }]} />
             ) : null}
           </View>
           <View style={styles.metaRow}>
@@ -121,15 +161,11 @@ export const SessionRow = memo(function SessionRow({
             <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
               {meta}
             </Text>
-            {updated ? (
-              <Text style={[styles.time, { color: c.muted }]} numberOfLines={1}>
-                {updated}
-              </Text>
-            ) : null}
+            {!hasChildren ? time : null}
           </View>
         </View>
       </Pressable>
-      {childCount > 0 && onToggle ? (
+      {hasChildren ? (
         <Pressable
           {...press}
           onPress={() => onToggle(session)}
@@ -140,13 +176,11 @@ export const SessionRow = memo(function SessionRow({
           accessibilityHint={forcedOpen ? '已展开以显示匹配或置顶的会话' : undefined}
           style={styles.disclosure}
         >
-          <ChevronRight
-            size={14}
-            color={c.muted}
-            strokeWidth={1.8}
-            style={{ transform: [{ rotate: expanded ? '90deg' : '0deg' }] }}
-          />
-          <Text style={[styles.childCount, { color: c.muted }]}>{childCount}</Text>
+          <View style={styles.childSummary}>
+            <Text style={[styles.childCount, { color: c.muted }]} numberOfLines={1}>{childCount}</Text>
+            <Disclosure size={13} color={c.muted} strokeWidth={1.8} />
+          </View>
+          {time}
         </Pressable>
       ) : null}
       {onFollow ? (
@@ -159,7 +193,7 @@ export const SessionRow = memo(function SessionRow({
           style={styles.follow}
         >
           <Star
-            size={17}
+            size={15}
             color={followed ? c.accent : c.muted}
             fill={followed ? c.accent : 'transparent'}
             strokeWidth={1.7}
@@ -180,6 +214,7 @@ export function BranchRow({
   onPress: () => void
 }) {
   const { c } = useTheme()
+  const Disclosure = open ? ChevronDown : ChevronRight
   return (
     <Pressable
       onPress={onPress}
@@ -196,12 +231,7 @@ export function BranchRow({
         },
       ]}
     >
-      <ChevronRight
-        size={14}
-        color={c.muted}
-        strokeWidth={1.8}
-        style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
-      />
+      <Disclosure size={14} color={c.muted} strokeWidth={1.8} />
       {row.workspace || row.project ? (
         <Layers size={14} color={c.muted} strokeWidth={1.7} />
       ) : open ? (
@@ -239,56 +269,82 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingRight: 8,
-    minHeight: 60,
+    minHeight: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   disclosure: {
-    width: 44,
+    minWidth: 44,
     minHeight: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
+    paddingLeft: 6,
+    alignItems: 'flex-end',
     justifyContent: 'center',
     gap: 2,
   },
+  childSummary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
   childCount: {
-    fontSize: 11.5,
+    fontSize: 11,
+    lineHeight: 19,
+    fontVariant: ['tabular-nums'],
   },
   main: {
     flex: 1,
     minWidth: 0,
-    minHeight: 60,
+    minHeight: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 7,
+  },
+  connector: { width: 20, alignItems: 'center' },
+  avatar: {
+    width: 24,
+    height: 24,
+    alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
+    marginRight: 8,
+  },
+  engineIcon: { width: 24, height: 24 },
+  tile: { width: 20, height: 20 },
+  grok: { width: 20, height: 20, backgroundColor: '#141414', borderRadius: 5 },
+  initial: {
+    width: 20,
+    lineHeight: 20,
+    borderRadius: 5,
+    overflow: 'hidden',
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  state: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    borderWidth: 1.5,
+    borderRadius: 5,
   },
   text: {
-    gap: 3,
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
   },
   head: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   title: {
     flex: 1,
     minWidth: 0,
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  state: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexShrink: 1,
-    gap: 4,
-  },
-  stateLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    flexShrink: 1,
+    fontSize: 14,
+    lineHeight: 19,
   },
   unread: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   metaRow: {
     flexDirection: 'row',
@@ -298,12 +354,12 @@ const styles = StyleSheet.create({
   meta: {
     flex: 1,
     minWidth: 0,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 11,
+    lineHeight: 15,
   },
   time: {
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 11,
+    lineHeight: 15,
   },
   follow: {
     width: 44,

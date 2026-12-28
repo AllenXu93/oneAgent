@@ -98,6 +98,23 @@ test('child agents follow their parent across projects and worktrees, folded ini
   assert.equal(JSON.stringify(input), saved)
 })
 
+test('agent indentation follows the visible family independently of workspace depth', () => {
+  const input = [
+    session('root'),
+    session('child', { parent_thread_id: 'root', title: '检查接口' }),
+    session('leaf', { parent_thread_id: 'child', agent_path: '/root/check/tests' }),
+  ]
+  const expanded = expandedFamilies(input)
+  const now = Date.parse('2026-11-19T12:00:00Z')
+  for (const rows of [recentRows(input, expanded, now), workspaceRows([], input, expanded)]) {
+    const family = sessionRows(rows)
+    assert.deepEqual(family.map(row => row.agentDepth), [0, 1, 2])
+    assert.equal(family[1].name, 'Agent · 检查接口')
+    assert.equal(family[2].name, 'Agent · tests')
+  }
+  assert.equal(sessionRows(recentRows([input[1]], {}, now))[0].agentDepth, 0)
+})
+
 test('an ordinary fork, self reference and missing parent never disappear', () => {
   const rows = [session('main'), session('fork', { forked_from_id: 'main' }),
     session('orphan', { parent_thread_id: 'missing', agent_path: '/root/orphan' }),

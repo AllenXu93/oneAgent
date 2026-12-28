@@ -489,6 +489,7 @@ function SessionList() {
                 rowKey={item.key}
                 onReveal={setOpenRow}
                 label={item.name}
+                agentDepth={item.agentDepth}
                 childCount={item.childCount}
                 expanded={item.expanded}
                 forcedOpen={item.forcedOpen}
@@ -691,9 +692,9 @@ const styles = StyleSheet.create({
   },
   screenTitle: {
     flex: 1,
-    fontSize: 28,
-    fontWeight: '700',
-    lineHeight: 38,
+    fontSize: 20,
+    fontWeight: '600',
+    lineHeight: 27,
   },
   machine: {
     flexDirection: 'row',
@@ -717,10 +718,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   listSection: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
-    marginTop: 10,
-    marginBottom: 4,
+    marginTop: 8,
+    marginBottom: 2,
     marginHorizontal: 16,
   },
   moreRow: {
