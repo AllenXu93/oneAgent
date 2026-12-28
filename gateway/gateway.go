@@ -244,6 +244,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("GET /v1/sessions/{ref}/queue", g.guard(true, g.queue))
 	g.mux.Handle("GET /v1/machines", g.guard(false, g.machines))
 	g.mux.Handle("GET /v1/machines/{machine}", g.guard(false, g.machine))
+	g.mux.Handle("GET /v1/machines/{machine}/runs/{request_id}", g.guard(true, g.createReceipt))
 	g.mux.Handle("GET /v1/usage", g.guard(false, g.usage))
 	g.mux.Handle("GET /v1/workspaces", g.guard(false, g.workspaces))
 	g.mux.Handle("GET /v1/workspaces/rules", g.authenticated(g.machineWorkspaceRules))

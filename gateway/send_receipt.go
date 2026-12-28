@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnresult"
 )
@@ -20,12 +21,29 @@ func (g *Gateway) sendReceipt(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if _, err = fleet.Get(r.Context(), g.store, ref); err != nil {
+		return notFound(err)
+	}
+	return g.commandReceipt(w, r, ref)
+}
+
+// A new run has no native session ID yet. It can only be looked up by the
+// original control credential, machine, engine and request ID.
+func (g *Gateway) createReceipt(w http.ResponseWriter, r *http.Request) error {
+	ref := store.Ref{Machine: r.PathValue("machine"), Engine: r.URL.Query().Get("engine")}
+	if !g.machineAllowed(ref.Machine) {
+		return forbidden("machine %s is not allowed", ref.Machine)
+	}
+	if ref.Engine == "" {
+		return badRequest("engine is required")
+	}
+	return g.commandReceipt(w, r, ref)
+}
+
+func (g *Gateway) commandReceipt(w http.ResponseWriter, r *http.Request, ref store.Ref) error {
 	requestID := r.PathValue("request_id")
 	if !turnresult.ValidID(requestID) {
 		return badRequest("invalid request_id")
-	}
-	if _, err = fleet.Get(r.Context(), g.store, ref); err != nil {
-		return notFound(err)
 	}
 	receipts, ok := g.store.(store.CommandReceiptStore)
 	if !ok {
@@ -34,6 +52,19 @@ func (g *Gateway) sendReceipt(w http.ResponseWriter, r *http.Request) error {
 	receipt, err := receipts.CommandReceipt(r.Context(), ref, sendRequestKey(r, requestID))
 	if err != nil {
 		return err
+	}
+	// A run may return the entire session, including its queue and settings.
+	// Recovery needs only the identity of the accepted run.
+	if ref.NativeID == "" && receipt.State == store.SendAccepted {
+		var result gatewayapi.SessionReceipt
+		if json.Unmarshal(receipt.Result, &result) != nil || result.ID == "" {
+			receipt = store.SendReceipt{State: store.SendUnknown}
+		} else {
+			receipt.Result, err = json.Marshal(result)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, receipt)

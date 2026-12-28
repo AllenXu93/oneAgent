@@ -162,6 +162,8 @@ func testCreateTextSessionReplaysARequestAfterTimeout(t *testing.T, db store.Sto
 	}
 	g, err := New(Options{Store: db, Timeout: 40 * time.Millisecond, Tokens: map[string]Token{
 		"control": {Secret: controlToken, Control: true},
+		"other":   {Secret: "other", Control: true},
+		"read":    {Secret: readToken},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -171,13 +173,33 @@ func testCreateTextSessionReplaysARequestAfterTimeout(t *testing.T, db store.Sto
 	if first := f.request(t, http.MethodPost, "/v1/sessions", controlToken, body); first.Code != http.StatusGatewayTimeout {
 		t.Fatalf("first request = %d %s", first.Code, first.Body)
 	}
+	const path = "/v1/machines/gpu-1/runs/create_text_session_1?engine=codex"
+	receipt := func(url, token, state string) {
+		t.Helper()
+		response := f.request(t, http.MethodGet, url, token, "")
+		var got store.SendReceipt
+		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" ||
+			strings.Contains(response.Body.String(), "private-prompt") ||
+			json.Unmarshal(response.Body.Bytes(), &got) != nil || got.State != state ||
+			(state == store.SendAccepted) != strings.Contains(string(got.Result), "accepted-run") {
+			t.Fatalf("create receipt: %d %s, want %s", response.Code, response.Body, state)
+		}
+	}
+	receipt(path, controlToken, store.SendPending)
+	if rec := f.request(t, http.MethodGet, path, readToken, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("read-only receipt = %d", rec.Code)
+	}
 	id, _, err := db.Claim(ctx, "gpu-1")
 	if err != nil || id == 0 {
 		t.Fatalf("claim original command: %d %v", id, err)
 	}
-	if err = db.Finish(ctx, id, `{"id":"accepted-run"}`, ""); err != nil {
+	if err = db.Finish(ctx, id, `{"id":"accepted-run","engine":"codex","queue":[{"prompt":"private-prompt"}]}`, ""); err != nil {
 		t.Fatal(err)
 	}
+	receipt(path, controlToken, store.SendAccepted)
+	receipt(path, "other", store.SendUnknown)
+	receipt(strings.Replace(path, "codex", "claude", 1), controlToken, store.SendUnknown)
+	receipt(strings.Replace(path, "gpu-1", "gpu-2", 1), controlToken, store.SendUnknown)
 	if again := f.request(t, http.MethodPost, "/v1/sessions", controlToken, body); again.Code != http.StatusAccepted || !strings.Contains(again.Body.String(), "accepted-run") {
 		t.Fatalf("replay = %d %s", again.Code, again.Body)
 	}
