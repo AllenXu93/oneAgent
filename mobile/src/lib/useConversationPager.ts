@@ -1,0 +1,164 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import type { FlatList, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native'
+
+import { pageOffset } from './conversationPaging'
+
+interface Options<Item> {
+  listRef: RefObject<FlatList<Item> | null>
+  turns: readonly { key: string }[]
+  view: string
+  atBottomRef: RefObject<boolean>
+  userMovedRef: RefObject<boolean>
+  hasOlder: boolean
+  olderError: string
+  loadOlder: () => Promise<void>
+  setNewAt: (value: null) => void
+}
+
+export function useConversationPager<Item extends { key: string }>({
+  listRef, turns, view, atBottomRef, userMovedRef, hasOlder, olderError, loadOlder, setNewAt,
+}: Options<Item>) {
+  const position = useRef({ offset: 0, content: 0, height: 0 })
+  const [height, setHeight] = useState(0)
+  const [overflow, setOverflow] = useState(false)
+  const [atStart, setAtStart] = useState(true)
+  const [showJump, setShowJump] = useState(false)
+  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const target = useRef<string | null>(null)
+
+  function cancelJump() {
+    clearTimeout(retry.current)
+    target.current = null
+  }
+
+  useLayoutEffect(() => {
+    position.current = { offset: 0, content: 0, height: 0 }
+    userMovedRef.current = false
+    atBottomRef.current = true
+    return cancelJump
+  }, [view, atBottomRef, userMovedRef])
+
+  function followEnd(animated: boolean) {
+    cancelJump()
+    atBottomRef.current = true
+    userMovedRef.current = false
+    const p = position.current
+    p.offset = Math.max(0, p.content - p.height)
+    setAtStart(p.offset <= 1)
+    setShowJump(false)
+    setNewAt(null)
+    // FlatList's last-item estimate omits content padding and can miss a
+    // variable-height footer. Use the end of the measured scroll range.
+    if (p.height > 0 && p.content > 0) listRef.current?.scrollToOffset({ offset: p.offset, animated })
+  }
+
+  function measure() {
+    const p = position.current
+    const end = Math.max(0, p.content - p.height)
+    setOverflow(end > 1)
+    if (!userMovedRef.current || atBottomRef.current || (end <= 1 && !hasOlder)) {
+      followEnd(false)
+    } else {
+      p.offset = Math.min(p.offset, end)
+      setAtStart(p.offset <= 1)
+    }
+  }
+
+  function beginReading() {
+    cancelJump()
+    userMovedRef.current = true
+    atBottomRef.current = false
+    setShowJump(true)
+  }
+
+  function earlier() {
+    beginReading()
+    void loadOlder()
+  }
+
+  function page(direction: -1 | 1) {
+    const p = position.current
+    const offset = pageOffset(p, direction)
+    if (direction > 0 && offset >= p.content - p.height) {
+      followEnd(true)
+      return
+    }
+    if (direction < 0 && p.offset <= 1) {
+      if (hasOlder) earlier()
+      return
+    }
+    beginReading()
+    // Update synchronously so rapid taps accumulate between native scroll events.
+    p.offset = offset
+    setAtStart(offset <= 1)
+    listRef.current?.scrollToOffset({ offset, animated: false })
+  }
+
+  function jumpToTurn(index: number) {
+    if (index === 0) {
+      if (position.current.offset <= 1) {
+        if (hasOlder) earlier()
+        return
+      }
+      beginReading()
+      position.current.offset = 0
+      setAtStart(true)
+      listRef.current?.scrollToOffset({ offset: 0, animated: false })
+      return
+    }
+    if (!turns[index]) return
+    beginReading()
+    target.current = turns[index].key
+    listRef.current?.scrollToIndex({ index, animated: false })
+  }
+
+  function onScrollToIndexFailed({ index, averageItemLength }: { index: number; averageItemLength: number }) {
+    // Variable-height turns outside the measured window need an approximate
+    // first jump. Retry once, only if prepending history hasn't moved the turn.
+    const key = target.current
+    listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false })
+    if (!key || turns[index]?.key !== key) return
+    target.current = null
+    retry.current = setTimeout(() => {
+      if (listRef.current?.props.data?.[index]?.key === key) {
+        listRef.current.scrollToIndex({ index, animated: false })
+      }
+    }, 120)
+  }
+
+  function onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
+    const { contentOffset, layoutMeasurement, contentSize } = nativeEvent
+    if (!userMovedRef.current) return
+    const end = Math.max(0, contentSize.height - layoutMeasurement.height)
+    const y = Math.min(end, Math.max(0, contentOffset.y))
+    position.current = { offset: y, height: layoutMeasurement.height, content: contentSize.height }
+    setAtStart(y <= 1)
+    atBottomRef.current = end - y <= Math.min(80, end / 2)
+    setShowJump(!atBottomRef.current)
+    if (atBottomRef.current) setNewAt(null)
+    if (hasOlder && y < 160 && !olderError && !atBottomRef.current) void loadOlder()
+  }
+
+  return {
+    showJump, earlier,
+    visible: height >= 104 && (overflow || hasOlder),
+    controls: {
+      height, count: turns.length, canGoUp: !atStart || hasOlder, canGoDown: showJump,
+      onPage: page, onTurn: jumpToTurn, onLatest: () => followEnd(true),
+    },
+    listProps: {
+      onScroll,
+      onScrollBeginDrag: () => { cancelJump(); userMovedRef.current = true },
+      onScrollToIndexFailed,
+      onLayout: (event: LayoutChangeEvent) => {
+        position.current.height = event.nativeEvent.layout.height
+        setHeight(position.current.height)
+        measure()
+      },
+      onContentSizeChange: (_width: number, content: number) => {
+        position.current.content = content
+        measure()
+      },
+    },
+  }
+}
