@@ -36,7 +36,6 @@ type inlineEdit struct {
 }
 
 func (a *App) beginSessionRename(s *model.Session) {
-	a.uiErr = ""
 	a.edit = &inlineEdit{
 		kind:  editSessionTitle,
 		key:   s.Key,
@@ -68,7 +67,6 @@ func (a *App) pickWorkspaceDir() {
 }
 
 func (a *App) beginWorkspaceCreate(path string) {
-	a.uiErr = ""
 	a.edit = &inlineEdit{
 		kind:  editWorkspaceNew,
 		path:  path,
@@ -78,7 +76,6 @@ func (a *App) beginWorkspaceCreate(path string) {
 }
 
 func (a *App) beginWorkspaceRename(name string) {
-	a.uiErr = ""
 	a.edit = &inlineEdit{
 		kind:    editWorkspaceRename,
 		oldName: name,
@@ -174,13 +171,11 @@ func (a *App) runEdit(e *inlineEdit, run func(context.Context) error, workspaces
 }
 
 func (a *App) setPinned(key string, pinned bool) {
-	a.uiErr = ""
 	go func() {
 		err := a.src.SetPinned(context.Background(), key, pinned)
 		a.onMain(func() {
-			if err != nil {
-				a.uiErr = "置顶失败: " + err.Error()
-			} else {
+			a.sidebarResult("置顶", err)
+			if err == nil {
 				a.reloadList()
 			}
 			if a.win != nil {
@@ -192,13 +187,11 @@ func (a *App) setPinned(key string, pinned bool) {
 
 // setFollowed keeps a session in the 关注 view, or lets it age out again.
 func (a *App) setFollowed(key string, followed bool) {
-	a.uiErr = ""
 	go func() {
 		err := a.src.SetFollowed(context.Background(), key, followed)
 		a.onMain(func() {
-			if err != nil {
-				a.uiErr = "关注失败: " + err.Error()
-			} else {
+			a.sidebarResult("关注", err)
+			if err == nil {
 				a.reloadList()
 			}
 			if a.win != nil {
@@ -209,13 +202,11 @@ func (a *App) setFollowed(key string, followed bool) {
 }
 
 func (a *App) setArchived(key string, archived bool) {
-	a.uiErr = ""
 	go func() {
 		err := a.src.SetArchived(context.Background(), key, archived)
 		a.onMain(func() {
-			if err != nil {
-				a.uiErr = "归档失败: " + err.Error()
-			} else {
+			a.sidebarResult("归档", err)
+			if err == nil {
 				a.reloadList()
 			}
 			if a.win != nil {
@@ -244,7 +235,6 @@ func (a *App) archiveSessions(keys []string) {
 			return
 		}
 	}
-	a.uiErr = ""
 	a.watching.Add(1)
 	go func() {
 		defer a.watching.Done()
@@ -257,10 +247,11 @@ func (a *App) archiveSessions(keys []string) {
 				}
 			}
 		}
+		if firstErr != nil {
+			firstErr = fmt.Errorf("%d 个会话未归档，首个错误为 %w", failed, firstErr)
+		}
 		a.onMain(func() {
-			if failed > 0 {
-				a.uiErr = fmt.Sprintf("归档失败 %d 个: %v", failed, firstErr)
-			}
+			a.sidebarResult("归档", firstErr)
 			a.reloadList()
 			if a.win != nil {
 				a.win.Invalidate()
@@ -270,13 +261,11 @@ func (a *App) archiveSessions(keys []string) {
 }
 
 func (a *App) removeWorkspace(name string) {
-	a.uiErr = ""
 	go func() {
 		err := a.src.RemoveWorkspace(context.Background(), name)
 		a.onMain(func() {
-			if err != nil {
-				a.uiErr = "取消 workspace 失败: " + err.Error()
-			} else {
+			a.sidebarResult("取消工作空间", err)
+			if err == nil {
 				a.reloadList()
 				a.reloadWorkspaces()
 			}
@@ -295,8 +284,9 @@ func (a *App) reloadList() {
 		sessions, err := a.src.List(ctx)
 		a.onMain(func() {
 			if err != nil {
-				a.uiErr = "刷新列表失败: " + err.Error()
+				a.setListErr("刷新列表失败，等待列表更新", err.Error())
 			} else {
+				a.setListErr("", "")
 				a.setSessions(sessions)
 			}
 			if a.win != nil {

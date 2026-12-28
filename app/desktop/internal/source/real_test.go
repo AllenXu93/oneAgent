@@ -724,3 +724,63 @@ func TestListSharesLocalReadMarksTheGatewayDoesNotHave(t *testing.T) {
 		t.Fatal("the local read mark was not shared")
 	}
 }
+
+type delayedReceiptDaemon struct {
+	*fakeDaemon
+	writes, reads int
+}
+
+func (d *delayedReceiptDaemon) Send(ctx context.Context, p daemonapi.FleetSend) (daemonapi.FleetSendResult, error) {
+	d.writes++
+	return d.fakeDaemon.Send(ctx, p)
+}
+
+func (d *delayedReceiptDaemon) NewSession(ctx context.Context, p daemonapi.FleetNewSession) (daemonapi.FleetSendResult, error) {
+	d.writes++
+	return d.fakeDaemon.NewSession(ctx, p)
+}
+
+func (d *delayedReceiptDaemon) SendReceipt(_ context.Context, p daemonapi.FleetSendReceipt) (store.SendReceipt, error) {
+	d.reads++
+	if d.reads == 1 {
+		return store.SendReceipt{State: store.SendPending}, nil
+	}
+	if p.RequestID != "same-request" || p.Key != d.send.Key {
+		return store.SendReceipt{State: store.SendRejected, Failure: "wrong receipt"}, nil
+	}
+	return store.SendReceipt{State: store.SendAccepted, Result: []byte(`{"key":"k","turn_id":"t","kind":"managed","mode":"started"}`)}, nil
+}
+
+func TestDelayedReceiptDoesNotResend(t *testing.T) {
+	for _, create := range []bool{false, true} {
+		d := &delayedReceiptDaemon{fakeDaemon: &fakeDaemon{err: store.ErrSendUnknown}}
+		s := &Sessions{conversations: d}
+		var result SendResult
+		var err error
+		if create {
+			result, err = s.NewSession(t.Context(), NewSessionRequest{RequestID: "same-request"})
+		} else {
+			result, err = s.Send(t.Context(), SendRequest{Key: "k", RequestID: "same-request"})
+		}
+		if err != nil || result.TurnID != "t" || d.writes != 1 || d.reads != 2 {
+			t.Errorf("create=%v got=%+v writes=%d reads=%d err=%v", create, result, d.writes, d.reads, err)
+		}
+	}
+}
+
+func TestReceiptRecoveryRejectsOtherSessionsAndExplicitFailures(t *testing.T) {
+	d := &delayedReceiptDaemon{fakeDaemon: &fakeDaemon{err: store.ErrSendUnknown}}
+	s := &Sessions{conversations: d}
+	req := SendRequest{Key: "different", RequestID: "same-request"}
+	if result, err := s.Send(t.Context(), req); !errors.Is(err, store.ErrSendUnknown) || result.Key != "" || d.writes != 1 || d.reads != 2 {
+		t.Fatalf("unrelated receipt accepted: %+v %v writes=%d reads=%d", result, err, d.writes, d.reads)
+	}
+	d.err = errors.New("permission denied")
+	if _, err := s.Send(t.Context(), req); err != d.err || d.writes != 2 || d.reads != 2 {
+		t.Fatal("explicit rejection must not be retried")
+	}
+	d.err = store.ErrSendUnknown
+	if _, err := s.NewSession(t.Context(), NewSessionRequest{Machine: "remote", RequestID: "same-request"}); err != d.err || d.writes != 3 || d.reads != 2 {
+		t.Fatal("remote creation must not consume a local receipt")
+	}
+}

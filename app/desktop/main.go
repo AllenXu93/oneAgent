@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
-	"github.com/AllenXu93/oneAgent/app/desktop/internal/view"
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/daemonclient"
@@ -57,18 +55,8 @@ func main() {
 		return
 	}
 
-	var src source.Source
-	real, err := source.Open(context.Background())
-	if err != nil {
-		// Keep the window usable: the error is shown in the sidebar and the
-		// main pane instead of exiting before anything is drawn.
-		src = source.Failed(err)
-	} else {
-		src = real
-		defer real.Close()
-	}
-	app := view.NewDeferred(src)
-	mygo.App.OnNotificationClick(app.NotificationClick)
+	desktop := &desktopStartup{}
+	mygo.App.OnNotificationClick(desktop.notificationClick)
 
 	mygo.App.WhenReady(func() {
 		// A process started with go run has no bundle icon, so the Dock
@@ -88,13 +76,11 @@ func main() {
 			MinWidth:      760,
 			MinHeight:     520,
 			StateKey:      "main",
-			Content:       ui.View(app.View),
+			Content:       ui.View(desktop.render),
 		})
-		app.Attach(win)
-		// The window is on screen before the daemon answers: a daemon that is
-		// slow, restarting, or holding a large list delays the rows, not the
-		// window.
-		app.Start()
+		ctx, cancel := context.WithCancel(context.Background())
+		win.OnClosed(cancel)
+		desktop.connect(ctx, win)
 	})
 
 	if err := mygo.App.Run(); err != nil {

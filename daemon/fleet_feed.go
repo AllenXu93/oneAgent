@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -96,6 +97,7 @@ func (f *Fleet) followLocalRows(ctx context.Context, send func(FleetFeedMessage)
 	status := "本机 · " + f.cfg.Machine
 	var last sentRows
 	lastErr := ""
+	retry := time.Second
 	first := true
 	// The zero scope rebuilds the whole list, which is what the first message
 	// and the one-minute alignment need.
@@ -114,6 +116,10 @@ func (f *Fleet) followLocalRows(ctx context.Context, send func(FleetFeedMessage)
 				built, routes, stored := f.fleetRowsFrom(rows, f.workspacesByKey())
 				f.rememberFleetRows(routes, stored)
 				if first {
+					if last.rows != nil {
+						_, removed := diffFleetRows(last.rows, built)
+						f.forgetFleetRows(removed)
+					}
 					msg.Full, msg.Rows = true, built
 				} else {
 					msg.Upsert, msg.Removed = diffFleetRows(last.rows, built)
@@ -138,12 +144,26 @@ func (f *Fleet) followLocalRows(ctx context.Context, send func(FleetFeedMessage)
 			}
 		}
 		scope = feedScope{}
-		if first || msg.Error != lastErr || len(msg.Upsert) > 0 || len(msg.Removed) > 0 {
+		if msg.Full || msg.Error != lastErr || len(msg.Upsert) > 0 || len(msg.Removed) > 0 {
 			if err := send(msg); err != nil {
 				return err
 			}
 		}
-		lastErr, first = msg.Error, false
+		lastErr = msg.Error
+		if lastErr != "" {
+			// A missed delta also invalidates the baseline for the next diff.
+			// Rebuild even if the writer never publishes another notice.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(testwait.Period(retry)):
+			}
+			retry = min(2*retry, 15*time.Second)
+			f.invalidateLocalRows()
+			first = true
+			continue
+		}
+		first, retry = false, time.Second
 		if f.bus == nil {
 			select {
 			case <-ctx.Done():

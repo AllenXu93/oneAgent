@@ -13,7 +13,12 @@ import (
 
 type reviewPicker struct {
 	key, scope, peer string
+	origin, reviewer *daemonapi.ReviewTarget
 	source.Reviewer
+}
+
+func reviewTarget(s model.Session) *daemonapi.ReviewTarget {
+	return &daemonapi.ReviewTarget{ManagedID: s.ManagedID, NativeID: s.NativeID, CWD: s.CWD}
 }
 
 func reviewCommandArgs(args string) bool {
@@ -64,7 +69,7 @@ func (a *App) slashReview(args string) {
 		a.sendErr = "请用 /review start <范围> 指定本次需求"
 		return
 	}
-	p := reviewPicker{key: s.Key, scope: scope, Reviewer: a.reviewChoice(s, name)}
+	p := reviewPicker{key: s.Key, origin: reviewTarget(s), scope: scope, Reviewer: a.reviewChoice(s, name)}
 	if args == "" {
 		a.sendErr = ""
 		a.reviews.picker = &p
@@ -85,7 +90,7 @@ func (a *App) startReviewChoice(s model.Session, p reviewPicker) {
 		a.sendErr = "所选评审会话已变化，请重新选择"
 		return
 	}
-	req := daemonapi.ReviewAction{Key: s.Key, Action: "loop-start", ReviewerKey: p.peer}
+	req := daemonapi.ReviewAction{Key: s.Key, Action: "loop-start", ReviewerKey: p.peer, SourceTarget: p.origin, ReviewerTarget: p.reviewer}
 	req.Request.Engine, req.Request.Model, req.Request.Effort = p.Engine, p.Model, p.Effort
 	req.Request.Instruction = p.scope
 	a.reviews.picker = nil
@@ -96,7 +101,7 @@ func (a *App) sendReviewControl(s model.Session, p daemonapi.ReviewAction) {
 	a.reviewAction(p, func(result daemonapi.ReviewResult) {
 		if result.LoopStarted {
 			r := source.Reviewer{Engine: p.Request.Engine, Model: p.Request.Model, Effort: p.Request.Effort}
-			if err := a.src.(reviewSource).SetLastReviewer(r); err != nil {
+			if err := a.src.(reviewSource).SetLastReviewer(r); err != nil && a.selected == s.Key {
 				a.sendErr = "评审已启动，保存上次选择失败：" + err.Error()
 			}
 		}
@@ -153,6 +158,7 @@ func (a *App) reviewPickerView(c *ui.Context, s model.Session) {
 				for _, peer := range peers {
 					if peer.Key == key {
 						p.peer = key
+						p.reviewer = reviewTarget(peer)
 						p.Reviewer = source.Reviewer{Engine: peer.Engine, Model: peer.Model, Effort: peer.Effort}
 						return
 					}
@@ -160,6 +166,7 @@ func (a *App) reviewPickerView(c *ui.Context, s model.Session) {
 				return
 			}
 			p.peer = ""
+			p.reviewer = nil
 			p.Reviewer = a.reviewChoice(s, v)
 		})
 		if p.peer == "" {

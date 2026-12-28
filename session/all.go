@@ -214,6 +214,9 @@ func mergeManaged(rows []store.Session, managed []Session, machine string) []sto
 		}
 		row := &rows[i]
 		row.ManagedID = s.ID
+		// A native transcript may report a subdirectory visited by the CLI.
+		// Controls and linked sessions must use the managed execution directory.
+		row.CWD = firstOf(s.CWD, row.CWD)
 		row.ApplyManagedStatus(s.Status, s.IncompleteReason, s.Updated, time.Now())
 		// Either side can have put it away; only clearing both brings it back.
 		row.Archived = row.Archived || s.Archived

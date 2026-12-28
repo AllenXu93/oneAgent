@@ -53,8 +53,9 @@ func newPaperReading(src source.Source) paperReading {
 
 func (a *App) savePaper(m source.PaperMarks) bool {
 	if p, ok := a.src.(paperPrefs); ok {
-		if err := p.SetPaperMarks(m); err != nil {
-			a.uiErr = "保存阅读标记失败：" + err.Error()
+		err := p.SetPaperMarks(m)
+		a.sidebarResult("保存阅读标记", err)
+		if err != nil {
 			return false
 		}
 	}

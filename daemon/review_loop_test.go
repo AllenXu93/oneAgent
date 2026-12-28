@@ -11,12 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store/local"
 )
 
 func TestReviewLoop(t *testing.T) {
-	for _, scenario := range []string{"restart", "stop", "limit", "conflict", "wait", "intervene", "fix-blocked", "no-verdict", "branch", "agent"} {
+	for _, scenario := range []string{"save-recovery", "recovery", "restart", "stop", "limit", "conflict", "wait", "intervene", "fix-blocked", "no-verdict", "branch", "agent"} {
 		t.Run(scenario, func(t *testing.T) { testReviewLoop(t, scenario) })
 	}
 }
@@ -48,7 +51,7 @@ printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$id"
 case "$SCENARIO:$id:$data" in
  *用户已恢复*) ;;
  stop:peer:*|wait:main:*) exec sleep 20 ;;
- intervene:peer:*|branch:peer:*) while [ ! -f "$FAKE_CALLS.release" ]; do sleep 0.1; done ;;
+ save-recovery:peer:*|intervene:peer:*|branch:peer:*) while [ ! -f "$FAKE_CALLS.release" ]; do sleep 0.1; done ;;
 esac
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$answer"
 printf '{"type":"result","subtype":"success","session_id":"%s","result":"%s"}\n' "$id" "$answer"
@@ -126,6 +129,11 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-peer","respons
 		go func() { defer close(done); f.runReviewLoops(run) }()
 		return func() { cancel(); <-done; client.Close(); closeSocket() }
 	}
+	if scenario == "recovery" {
+		if err := m.d.db.Commit(ctx, local.Key{Engine: "claude", NativeID: "main"}, local.Step{Complete: true, Meta: engine.SessionMeta{CWD: t.TempDir(), State: engine.StateDone}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stop := start(m.d)
 	defer func() { stop() }()
 	key := source.ID
@@ -161,6 +169,70 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-peer","respons
 		if err != nil || strings.Join(strings.Fields(string(calls)), " ") != want {
 			t.Fatalf("want %q, calls=%q, err=%v", want, calls, err)
 		}
+	}
+	if scenario == "recovery" {
+		r, _ := f.route(key)
+		if r.cwd != source.CWD {
+			t.Errorf("list routed managed session to transcript directory %q", r.cwd)
+		}
+		f.forgetFleetRows([]string{key})
+		if _, err := client.Queued(ctx, key); err != nil {
+			t.Errorf("queue after cache loss: %v", err)
+		}
+		setRoute := func(route fleetRoute) { f.mu.Lock(); f.routes[key] = route; f.mu.Unlock() }
+		bad := r
+		bad.native = "unrelated"
+		setRoute(bad)
+		if _, err := client.Review(ctx, ReviewAction{Action: "loop-start", Key: key, Request: handoff.Request{Instruction: "原始需求"}}); err == nil {
+			t.Fatal("followed a different native ID")
+		}
+		setRoute(r)
+		for _, selection := range []daemonapi.ReviewTarget{{NativeID: "changed"}, {ManagedID: "changed"}, {CWD: t.TempDir()}} {
+			_, err := client.Review(ctx, ReviewAction{Action: "loop-start", Key: key, SourceTarget: &selection, Request: handoff.Request{Instruction: "原始需求"}})
+			if err == nil {
+				t.Fatalf("reviewed a changed target: %+v", selection)
+			}
+		}
+		checkCalls("main")
+		r.native = ""
+		setRoute(r)
+		action("start")
+		f.forgetFleetRows([]string{key})
+		action("status")
+		wait("已通过")
+		checkCalls("main peer main peer")
+		return
+	}
+	if scenario == "save-recovery" {
+		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		action("start")
+		wait("评审中")
+		// Simulate an unavailable progress file after the first dispatch.
+		tmp := filepath.Join(m.state, "review-loops.json.tmp")
+		if err := os.Mkdir(tmp, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bin+".calls.release", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f.bus.PublishList()
+		waitFor(t, ctx, "blocked progress save", func() bool {
+			f.bus.PublishList()
+			_, err := client.Review(ctx, ReviewAction{Action: "loop-status", Key: key})
+			return err != nil && strings.Contains(err.Error(), "保存自动评审进度失败")
+		})
+		if err := os.Remove(tmp); err != nil {
+			t.Fatal(err)
+		}
+		f.bus.PublishList()
+		waitFor(t, ctx, "resumed review progress", func() bool {
+			f.bus.PublishList()
+			result, err := client.Review(ctx, ReviewAction{Action: "loop-status", Key: key})
+			return err == nil && strings.Contains(result.LoopStatus, "已通过")
+		})
+		checkCalls("main peer main peer")
+		return
 	}
 	action("start")
 	action("start")

@@ -316,6 +316,9 @@ func TestReviewChooseLinkedAgent(t *testing.T) {
 	}
 	select {
 	case p := <-fs.actions:
+		if p.SourceTarget == nil || p.SourceTarget.NativeID != "src" || p.SourceTarget.CWD != peer.CWD || p.ReviewerTarget == nil || p.ReviewerTarget.ManagedID != peer.ManagedID || p.ReviewerTarget.NativeID != peer.NativeID {
+			t.Fatalf("missing review selection: %+v", p)
+		}
 		if p.ReviewerKey != peer.Key || p.Key != "m:a" || p.Request.Engine != peer.Engine || p.Request.Model != peer.Model {
 			t.Fatalf("wrong peer: %+v", p)
 		}
@@ -904,5 +907,44 @@ func TestNewChatModelCommandAppliesToTheWindow(t *testing.T) {
 	defer fs.mu.Unlock()
 	if len(fs.newReqs) != 0 {
 		t.Fatalf("/model started %d sessions, want 0", len(fs.newReqs))
+	}
+}
+
+func TestReviewErrorStaysInItsComposer(t *testing.T) {
+	fs := &fakeReviewSource{fakeSource: newFakeSource(t), actions: make(chan daemonapi.ReviewAction, 8), startErr: errors.New("目录已变更")}
+	app := New(fs)
+	tt := ui.NewTester(app.View, 1200, 800)
+	focusComposer(t, app, tt)
+	app.uiErr = "保存通知设置失败"
+	app.send("/review claude")
+	if app.sendErr != fs.startErr.Error() || app.uiErr != "保存通知设置失败" {
+		t.Errorf("composer=%q sidebar=%q", app.sendErr, app.uiErr)
+	}
+	fs.startErr = nil
+	app.send("/review claude")
+	if fs.last.Engine != "claude" || app.sendErr != "" || app.uiErr != "保存通知设置失败" {
+		t.Errorf("retry composer=%q sidebar=%q", app.sendErr, app.uiErr)
+	}
+	fs.startErr = errors.New("other")
+	app.send("/review claude")
+	app.openSession(fs.rows[1].Key)
+	if app.sendErr != "" || app.uiErr != "保存通知设置失败" {
+		t.Errorf("switch composer=%q sidebar=%q", app.sendErr, app.uiErr)
+	}
+}
+
+func TestSidebarResultClearsOnlyItsOwnFailure(t *testing.T) {
+	app := New(newFakeSource(t))
+	app.sidebarResult("保存通知设置", errors.New("unavailable"))
+	app.sidebarResult("保存外观", nil)
+	app.beginWorkspaceCreate("/workspace")
+	app.beginWorkspaceRename("workspace")
+	app.beginSessionRename(&app.detail.Session)
+	if app.uiErr == "" {
+		t.Fatal("unrelated success hid the notification error")
+	}
+	app.setNotificationsEnabled(true)
+	if app.uiErr != "" {
+		t.Fatal(app.uiErr)
 	}
 }

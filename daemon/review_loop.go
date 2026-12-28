@@ -16,6 +16,7 @@ import (
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -133,21 +134,34 @@ func (c *reviewCoordinator) save(r reviewLoop) error {
 	return nil
 }
 
+func (c *reviewCoordinator) load() error {
+	data, err := os.ReadFile(c.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var loops map[string]reviewLoop
+	if err := json.Unmarshal(data, &loops); err != nil {
+		return err
+	}
+	if loops == nil {
+		return errors.New("自动评审记录为空")
+	}
+	c.loops = loops
+	return nil
+}
+
 func (f *Fleet) runReviewLoops(ctx context.Context) {
 	defer close(f.reviewDone)
 	if f.links == nil {
 		return
 	}
 	c := reviewCoordinator{fleet: f, path: filepath.Join(f.manager.Root(), "review-loops.json"), loops: map[string]reviewLoop{}}
-	data, loadErr := os.ReadFile(c.path)
-	if errors.Is(loadErr, os.ErrNotExist) {
-		loadErr = nil
-	} else if loadErr == nil {
-		loadErr = json.Unmarshal(data, &c.loops)
-		if c.loops == nil {
-			loadErr = errors.New("自动评审记录为空")
-		}
-	}
+	var pending *reviewLoop
+	retry := time.Second
+	loadErr := c.load()
 	_, wake, stop := f.bus.Subscribe()
 	defer stop()
 	if loadErr == nil {
@@ -177,7 +191,27 @@ func (f *Fleet) runReviewLoops(ctx context.Context) {
 			scheduled = false
 			timer.Reset(time.Minute)
 			if loadErr != nil {
-				continue
+				if pending != nil {
+					// The turn has already been sent. Retry only the durable
+					// checkpoint, never advance the previous state again.
+					loadErr = c.save(*pending)
+					if loadErr != nil {
+						loadErr = fmt.Errorf("保存自动评审进度失败：%w", loadErr)
+					}
+				} else {
+					loadErr = c.load()
+					if loadErr == nil {
+						c.publish()
+					}
+				}
+				if loadErr != nil {
+					timer.Reset(testwait.Period(retry))
+					scheduled = true
+					retry = min(2*retry, 15*time.Second)
+					continue
+				}
+				pending = nil
+				retry = time.Second
 			}
 			for _, r := range c.loops {
 				if !r.running() || ctx.Err() != nil {
@@ -206,7 +240,10 @@ func (f *Fleet) runReviewLoops(ctx context.Context) {
 						r.note(kind, false, time.Time{})
 					}
 					if err := c.save(r); err != nil {
+						pending = &r
 						loadErr = fmt.Errorf("保存自动评审进度失败：%w", err)
+						scheduled = true
+						timer.Reset(testwait.Period(retry))
 						break
 					}
 				}
@@ -220,7 +257,7 @@ func (c *reviewCoordinator) command(ctx context.Context, p ReviewAction) (Review
 		return ReviewResult{}, err
 	}
 	f := c.fleet
-	route, ok := f.route(p.Key)
+	route, ok := f.controlRoute(ctx, p.Key)
 	if !ok || route.kind != fleetManaged {
 		return ReviewResult{}, errors.New("自动评审需要本机托管会话，请先在 OneAgent 中续聊该会话")
 	}
@@ -298,16 +335,14 @@ func (c *reviewCoordinator) command(ctx context.Context, p ReviewAction) (Review
 		if found && r.Reviewer == route.managed {
 			return ReviewResult{}, errors.New("请从实现会话启动新的评审")
 		}
-		source, err := f.manager.Get(ctx, route.managed)
+		source, err := f.reviewSession(ctx, p.Key, route, p.SourceTarget)
 		if err != nil {
 			return ReviewResult{}, err
 		}
 		if source.NativeID == "" || source.TurnID == "" || source.Archived || source.Status == session.StatusCancelled || len(source.Queue) > 0 {
 			return ReviewResult{}, errors.New("需要已有原生 ID 且没有排队消息的可用会话")
 		}
-		if source.CWD != route.cwd || source.NativeID != route.native {
-			return ReviewResult{}, errors.New("会话目录或身份已变更，请刷新")
-		}
+		route.cwd, route.native = source.CWD, source.NativeID
 		scope := strings.TrimSpace(p.Request.Instruction)
 		if found && source.TurnID == r.SourceTurn && strings.HasPrefix(scope, fixRules) {
 			previous, err := handoff.Load(ctx, f.links.docs, r.ID)
@@ -328,15 +363,15 @@ func (c *reviewCoordinator) command(ctx context.Context, p ReviewAction) (Review
 		}
 		r = reviewLoop{Source: source.ID, SourceTurn: source.TurnID, Phase: "waiting", Budget: reviewFixLimit, Engine: agent}
 		if p.ReviewerKey != "" {
-			target, ok := f.route(p.ReviewerKey)
+			target, ok := f.controlRoute(ctx, p.ReviewerKey)
 			if !ok || target.kind != fleetManaged || target.managed == source.ID || target.machine != route.machine {
 				return ReviewResult{}, errors.New("请选择另一个本机托管的评审会话")
 			}
-			peer, err := f.manager.Get(ctx, target.managed)
+			peer, err := f.reviewSession(ctx, p.ReviewerKey, target, p.ReviewerTarget)
 			if err != nil {
 				return ReviewResult{}, err
 			}
-			if !reviewIdle(peer) || peer.Status != session.StatusCompleted || peer.TurnID == "" || peer.NativeID == "" || peer.NativeID != target.native || peer.CWD != source.CWD || peer.Engine != agent {
+			if !reviewIdle(peer) || peer.Status != session.StatusCompleted || peer.TurnID == "" || peer.NativeID == "" || peer.CWD != source.CWD || peer.Engine != agent {
 				return ReviewResult{}, errors.New("评审会话须已完成、空闲且与实现会话位于同一目录")
 			}
 			for _, other := range c.loops {

@@ -48,7 +48,7 @@ func (f *Fleet) Review(ctx context.Context, p ReviewAction) (ReviewResult, error
 		}
 		return out, e
 	case "scan", "publish":
-		route, ok := f.route(p.Key)
+		route, ok := f.controlRoute(ctx, p.Key)
 		if !ok || route.native == "" {
 			return out, errors.New("会话尚未同步到共享网关")
 		}

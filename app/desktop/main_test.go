@@ -1,9 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestPathWithDirs(t *testing.T) {
@@ -48,5 +56,39 @@ func TestPathWithBundledCLI(t *testing.T) {
 	}
 	if got := pathWithBundledCLI(want, executable); got != want {
 		t.Fatalf("PATH in a child process = %q, want %q", got, want)
+	}
+}
+
+func TestStartupDelay(t *testing.T) {
+	for _, err := range []error{context.DeadlineExceeded, &url.Error{Op: "Post", Err: syscall.ECONNREFUSED}, io.ErrUnexpectedEOF} {
+		for attempt, want := range []int{1, 2, 4, 8, 15, 0} {
+			if got := startupDelay(err, attempt); got != time.Duration(want)*time.Second {
+				t.Errorf("attempt %d for %v: %v", attempt, err, got)
+			}
+		}
+	}
+	for _, err := range []error{nil, os.ErrPermission, context.Canceled, &url.Error{Op: "Post", Err: context.Canceled}, errors.New("invalid desktop preferences")} {
+		if startupDelay(err, 0) != 0 {
+			t.Errorf("unexpected automatic retry for %v", err)
+		}
+	}
+}
+
+func TestStartupReconnectAction(t *testing.T) {
+	d := &desktopStartup{failure: context.DeadlineExceeded}
+	screen := ui.NewTester(d.render, 960, 640)
+	screen.Frame()
+	if !screen.HasText("连接中断，稍后自动重试") || screen.HasText("重新连接") {
+		t.Fatal("wrong state during backoff")
+	}
+	clicked := 0
+	d.retry = func() { clicked++; d.failure = nil; d.retry = nil }
+	screen.Frame()
+	if err := screen.Click("重新连接"); err != nil {
+		t.Fatal(err)
+	}
+	screen.Frame()
+	if clicked != 1 || !screen.HasText("正在连接本机服务…") {
+		t.Fatal("manual connection did not restart")
 	}
 }

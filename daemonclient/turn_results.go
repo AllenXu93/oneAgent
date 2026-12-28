@@ -11,7 +11,7 @@ import (
 // TurnResult reads a turn's artifacts.
 func (c *ConversationClient) TurnResult(ctx context.Context, req turnresult.Request) (turnresult.Reply, error) {
 	var out turnresult.Reply
-	err := c.post(ctx, "/fleet/turn-result", req, &out)
+	err := c.read(ctx, "/fleet/turn-result", req, &out)
 	return out, err
 }
 

@@ -16,6 +16,6 @@ type completionRequest struct {
 // TurnCompletions reads finished turns after a cursor.
 func (c *ConversationClient) TurnCompletions(ctx context.Context, after int64, limit int) (store.TurnCompletionPage, error) {
 	var page store.TurnCompletionPage
-	err := c.post(ctx, "/fleet/turn-completions", completionRequest{after, limit}, &page)
+	err := c.read(ctx, "/fleet/turn-completions", completionRequest{after, limit}, &page)
 	return page, err
 }

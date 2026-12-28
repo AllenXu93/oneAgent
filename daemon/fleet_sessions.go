@@ -158,7 +158,7 @@ func (f *Fleet) Send(ctx context.Context, req FleetSend) (FleetSendResult, error
 	if prompt == "" {
 		prompt = engine.ImageOnlyPrompt
 	}
-	r, row, ok := f.lookup(req.Key)
+	r, row, ok := f.controlRow(ctx, req.Key)
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", req.Key)
 	}
@@ -302,7 +302,7 @@ func (f *Fleet) adopt(key string, r fleetRoute, row store.Session, started sessi
 
 // Queued returns the actual queue on the machine that owns the session.
 func (f *Fleet) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
-	r, _, ok := f.lookup(key)
+	r, _, ok := f.controlRow(ctx, key)
 	if !ok {
 		return nil, fmt.Errorf("未知 session %s", key)
 	}
@@ -330,7 +330,7 @@ func (f *Fleet) Queued(ctx context.Context, key string) ([]store.QueuedMessage, 
 
 // Steer moves a queued message into the turn that is running now.
 func (f *Fleet) Steer(ctx context.Context, key, turnID string) (FleetSendResult, error) {
-	r, _, ok := f.lookup(key)
+	r, _, ok := f.controlRow(ctx, key)
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 	}
@@ -366,7 +366,7 @@ func (f *Fleet) Steer(ctx context.Context, key, turnID string) (FleetSendResult,
 
 // RemoveQueued takes a queued message out of the queue.
 func (f *Fleet) RemoveQueued(ctx context.Context, key, turnID string) error {
-	r, _, ok := f.lookup(key)
+	r, _, ok := f.controlRow(ctx, key)
 	if !ok {
 		return fmt.Errorf("未知 session %s", key)
 	}
@@ -402,7 +402,7 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 	if turnID == "" {
 		return errors.New("不知道当前 turn 的 ID，暂时无法停止")
 	}
-	r, _, ok := f.lookup(key)
+	r, _, ok := f.controlRow(ctx, key)
 	if !ok {
 		return fmt.Errorf("未知 session %s", key)
 	}
@@ -436,7 +436,7 @@ func (f *Fleet) CancelTurn(ctx context.Context, key, turnID string) error {
 // Fork branches a session into a new managed one. at identifies the selected
 // boundary: a driver-native point or a copy of the recorded Agy history.
 func (f *Fleet) Fork(ctx context.Context, key, at, prompt string) (FleetSendResult, error) {
-	r, ok := f.route(key)
+	r, ok := f.controlRoute(ctx, key)
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 	}
@@ -451,7 +451,7 @@ func (f *Fleet) ForkTarget(ctx context.Context, key string, target engine.ForkTa
 	if prompt == "" {
 		return FleetSendResult{}, errors.New("分支需要一个起始消息")
 	}
-	r, row, ok := f.lookup(key)
+	r, row, ok := f.controlRow(ctx, key)
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 	}
@@ -496,7 +496,7 @@ func (f *Fleet) ForkTarget(ctx context.Context, key string, target engine.ForkTa
 // answerAside forks at the native end, including when the parent is busy.
 // Wait on exactly the new turn, never the last assistant event in copied history.
 func (f *Fleet) answerAside(ctx context.Context, key, question string) (string, error) {
-	r, row, ok := f.lookup(key)
+	r, row, ok := f.controlRow(ctx, key)
 	if !ok || (r.kind != fleetManaged && r.kind != fleetLocal) {
 		return "", errors.New("请选择本机会话进行临时提问")
 	}
@@ -509,7 +509,7 @@ func (f *Fleet) answerAside(ctx context.Context, key, question string) (string, 
 // message adopts it, and the command can be repeated then. The prompt is the
 // instruction the CLI follows, where it accepts one.
 func (f *Fleet) Compact(ctx context.Context, key, prompt string) (FleetSendResult, error) {
-	r, ok := f.route(key)
+	r, ok := f.controlRoute(ctx, key)
 	if !ok {
 		return FleetSendResult{}, fmt.Errorf("未知 session %s", key)
 	}
@@ -550,7 +550,7 @@ func (f *Fleet) Compact(ctx context.Context, key, prompt string) (FleetSendResul
 
 // Rename saves the title on the machine that owns the session.
 func (f *Fleet) Rename(ctx context.Context, key, name string) error {
-	r, _, ok := f.lookup(key)
+	r, _, ok := f.controlRow(ctx, key)
 	if !ok {
 		return fmt.Errorf("未知 session %s", key)
 	}
@@ -596,7 +596,7 @@ func renameLocalSession(ctx context.Context, manager *session.Manager, db *local
 
 // Archive hides or shows a session through the same stores the CLI uses.
 func (f *Fleet) Archive(ctx context.Context, key string, archived bool) error {
-	r, ok := f.route(key)
+	r, ok := f.controlRoute(ctx, key)
 	if !ok {
 		return fmt.Errorf("未知 session %s", key)
 	}
@@ -644,7 +644,7 @@ func (f *Fleet) Archive(ctx context.Context, key string, archived bool) error {
 // AttachInfo returns what a window needs to open a terminal on a local
 // session. A remote one cannot be attached from this machine.
 func (f *Fleet) AttachInfo(ctx context.Context, key string) (FleetAttach, error) {
-	r, _, ok := f.lookup(key)
+	r, _, ok := f.controlRow(ctx, key)
 	if !ok {
 		return FleetAttach{}, fmt.Errorf("未知 session %s", key)
 	}

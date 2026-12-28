@@ -123,6 +123,7 @@ func (a *App) reviewAction(p daemonapi.ReviewAction, done func(daemonapi.ReviewR
 	if !ok || a.reviews.busy {
 		return
 	}
+	owner := a.selected
 	a.reviews.busy = true
 	a.sendErr = ""
 	a.background(func() {
@@ -132,8 +133,9 @@ func (a *App) reviewAction(p daemonapi.ReviewAction, done func(daemonapi.ReviewR
 		a.onMain(func() {
 			a.reviews.busy = false
 			if e != nil {
-				a.sendErr = e.Error()
-				a.uiErr = e.Error()
+				if a.selected == owner {
+					a.sendErr = e.Error()
+				}
 			} else {
 				done(res)
 			}
