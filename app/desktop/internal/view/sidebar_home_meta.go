@@ -120,7 +120,7 @@ func (a *App) homeRowMetas(rows []model.Session) map[string]homeRowMeta {
 	for i := range rows {
 		workspace, found := idx.resolve(rows[i])
 		resolved[i] = rowWorkspace{workspace: workspace, found: found}
-		if !found {
+		if !found && !rows[i].IsWorktree {
 			unregistered = append(unregistered, rows[i].CWD)
 		}
 	}
@@ -133,7 +133,13 @@ func (a *App) homeRowMetas(rows []model.Session) map[string]homeRowMeta {
 		if tip == "" {
 			tip = "未记录工作目录"
 		}
-		if resolved.found {
+		if s.IsWorktree {
+			label = "未归组"
+			if resolved.found {
+				label = resolved.workspace.name
+			}
+			tip = label + " · 独立工作树"
+		} else if resolved.found {
 			label = resolved.workspace.name
 			if relative, dir := workspaceRelative(resolved.workspace.dirs, s.CWD); relative != "" {
 				label += " / " + relative

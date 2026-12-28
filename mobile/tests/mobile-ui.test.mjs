@@ -359,3 +359,19 @@ test('an unmeasured turn gets a bounded retry which a new drag cancels', t => {
   t.mock.timers.tick(200)
   assert.equal(calls.at(-1), 1500)
 })
+
+test('only linked worktrees get a branch icon and screen reader label, without a path', () => {
+  const { SessionRow } = component('components/SessionRow.tsx', {
+    ...surfaces,
+    'lucide-react-native': { GitBranch: () => createElement('i', null, 'branch-icon') },
+    '@/lib/format': component('lib/format.ts', {}),
+    './StatusDot': component('components/StatusDot.tsx', surfaces),
+  })
+  const row = is_worktree => renderToStaticMarkup(createElement(SessionRow, {
+    session: { title: 'review', cwd: '/private/worktrees/demo', is_worktree, status: 'done', machine: 'mac' },
+  }))
+  assert.match(row(true), /独立工作树/)
+  assert.match(row(true), /branch-icon/)
+  assert.doesNotMatch(row(true), /private\/worktrees/)
+  assert.doesNotMatch(row(undefined), /branch-icon|独立工作树/)
+})

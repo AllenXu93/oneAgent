@@ -24,6 +24,7 @@ type Session struct {
 	ProjectID         string `json:"project_id,omitempty"`
 	ProjectName       string `json:"project_name,omitempty"`
 	ProjectPath       string `json:"project_path,omitempty"`
+	IsWorktree        bool   `json:"is_worktree,omitempty"`
 	Address           string `json:"address,omitempty"`
 	Engine            string `json:"engine"`
 	Title             string `json:"title"`

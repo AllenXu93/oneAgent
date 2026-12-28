@@ -162,6 +162,7 @@ type Session struct {
 	ProjectID   string `json:"project_id,omitempty"`
 	ProjectName string `json:"project_name,omitempty"`
 	ProjectPath string `json:"project_path,omitempty"`
+	IsWorktree  bool   `json:"is_worktree,omitempty"`
 	// Workspace is the named workspace the session belongs to, when one holds its cwd.
 	// The machine that collected the session records the name it knew.
 	Workspace string `json:"workspace,omitempty"`

@@ -181,6 +181,7 @@ type SessionMeta struct {
 	ProjectID   string `json:"project_id,omitempty"`
 	ProjectName string `json:"project_name,omitempty"`
 	ProjectPath string `json:"project_path,omitempty"`
+	IsWorktree  bool   `json:"is_worktree,omitempty"`
 	// InitialCWD is the original session directory; CWD follows turn execution.
 	InitialCWD string `json:"initial_cwd,omitempty"`
 	// ParentThreadID and AgentPath describe an independently addressable child

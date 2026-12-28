@@ -160,21 +160,27 @@ export function agentLabel(session: Session): string {
   if (session.parent_thread_id && session.parent_thread_id !== session.native_id) {
     return `Agent · ${leaf(session.agent_path) || session.title?.trim() || session.native_id}`
   }
-  return session.title?.trim() || leaf(session.cwd) || `${session.engine} · ${session.native_id.slice(0, 8)}`
+  const title = session.title?.trim()
+  if (session.is_worktree && (!title || title === session.cwd)) return '未命名会话'
+  return title || leaf(session.cwd) || `${session.engine} · ${session.native_id.slice(0, 8)}`
 }
 
 function stamp(node: TreeNode): number {
   return Date.parse((node.session?.updated_at ?? '').replace(/(\.\d{3})\d+/, '$1')) || 0
 }
 
-function byUpdated(a: TreeNode, b: TreeNode): number {
+function chronological(a: TreeNode, b: TreeNode): number {
   const left = a.session && sessionKey(a.session)
   const right = b.session && sessionKey(b.session)
-  const pins = Number(!!b.session?.pin?.value) - Number(!!a.session?.pin?.value)
-  return pins || stamp(b) - stamp(a) || (left && right ? (left < right ? -1 : left > right ? 1 : 0) : 0)
+  return stamp(b) - stamp(a) || (left && right ? (left < right ? -1 : left > right ? 1 : 0) : 0)
 }
 
-function sessionForest(sessions: Session[]): TreeNode[] {
+function byUpdated(a: TreeNode, b: TreeNode): number {
+  const pins = Number(!!b.session?.pin?.value) - Number(!!a.session?.pin?.value)
+  return pins || chronological(a, b)
+}
+
+function sessionForest(sessions: Session[], order = byUpdated): TreeNode[] {
   const unique = [...new Map(sessions.map((s) => [sessionKey(s), s])).values()]
   const parents = parentKeys(unique)
   const nodes = new Map(unique.map((session): [string, TreeNode] => [sessionKey(session), {
@@ -188,7 +194,7 @@ function sessionForest(sessions: Session[]): TreeNode[] {
     else roots.push(node)
   }
   for (const node of nodes.values()) node.children.sort(byUpdated)
-  return roots.sort(byUpdated)
+  return roots.sort(order)
 }
 
 function containsPin(node: TreeNode): boolean {
@@ -483,7 +489,9 @@ export function activityRows(sessions: Session[], groups: WorkspaceGroup[], expa
 export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], expanded: Record<string, boolean>, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const index = workspaceIndex(groups)
   const resolved = resolveWorkspaces(sessions, groups)
-  const roots = sessionForest(resolved)
+  // Every checkout shares the workspace timeline. Keep cwd on the session
+  // for search and detail, never as an extra branch inside the workspace.
+  const roots = sessionForest(resolved, chronological)
   const entries = new Map(groups.map((group) => [group.id, workspaceNode(group.id, group.name || group.id)]))
   const unassigned: TreeNode[] = []
   for (const node of roots) {
@@ -497,27 +505,11 @@ export function workspaceRows(groups: WorkspaceGroup[], sessions: Session[], exp
     entries.get(key)!.children.push(node)
   }
   const branches = [...entries.values()].filter(node => node.children.length > 0).sort(byName)
-  for (const branch of branches) {
-    const paths = (groups.find(group => branch.key === `ws:${group.id}`)?.members ?? [])
-      .flatMap(member => (member.paths?.length ? member.paths : [member.path]).map(path => [member.machine, cleanDir(path)]))
-    if (!paths.length) continue
-    const direct: TreeNode[] = []
-    const nested: TreeNode[] = []
-    for (const node of branch.children) {
-      const session = node.session!
-      const atRoot = paths.some(([machine, path]) => (!machine || session.machine === machine) && path === cleanDir(session.cwd))
-      if (atRoot || !session.cwd) direct.push(node)
-      else nested.push(node)
-    }
-    branch.children = [...direct, ...directoryTree(nested, []).map(dir => scopeDirectory(dir, branch.key))]
-  }
   if (unassigned.length) {
-    const { projects, unassigned: directories } = nativeProjects(unassigned)
-    branches.push(workspaceNode('__none', '未归组', directoryTree(directories, projects)))
+    const { projects, unassigned: loose } = nativeProjects(unassigned)
+    const worktrees = loose.filter(node => node.session!.is_worktree)
+    const directories = directoryTree(loose.filter(node => !node.session!.is_worktree), projects)
+    branches.push(workspaceNode('__none', '未归组', [...worktrees, ...directories]))
   }
   return flatten(branches, expanded, 0, reveal, showAll)
-}
-
-function scopeDirectory(node: TreeNode, scope: string): TreeNode {
-  return node.session ? node : { ...node, key: `${scope}:${node.key}`, children: node.children.map(child => scopeDirectory(child, scope)) }
 }

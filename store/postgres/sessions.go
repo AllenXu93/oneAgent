@@ -21,12 +21,12 @@ const sessionActivity = `COALESCE(GREATEST(s.activity_at, (SELECT e.ts FROM even
 	WHERE e.machine = s.machine AND e.engine = s.engine AND e.native_id = s.native_id AND e.ts IS NOT NULL
 	ORDER BY e.ts DESC LIMIT 1)), s.updated_at)`
 const sessionTitle = `COALESCE(NULLIF(custom_title, ''), title)`
-const sessionColumns = `machine, engine, native_id, cwd, parent, ` + sessionTitle + `, started_at, ` + sessionActivity + `, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path, custom_title, title, updated_at, incomplete_reason`
+const sessionColumns = `machine, engine, native_id, cwd, parent, ` + sessionTitle + `, started_at, ` + sessionActivity + `, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path, is_worktree, custom_title, title, updated_at, incomplete_reason`
 
 func scanSession(row pgx.Row) (store.Session, error) {
 	var out store.Session
 	var metadataUpdated time.Time
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.WorkspaceID, &out.Archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.CustomTitle, &out.OriginalTitle, &metadataUpdated, &out.IncompleteReason)
+	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.WorkspaceID, &out.Archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.IsWorktree, &out.CustomTitle, &out.OriginalTitle, &metadataUpdated, &out.IncompleteReason)
 	out.Address = out.Ref.String()
 	if out.CustomTitle == "" {
 		out.OriginalTitle = ""

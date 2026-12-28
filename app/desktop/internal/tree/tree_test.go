@@ -461,3 +461,21 @@ func TestServerWorkspaceGroupsRowsWithDifferentMachineIDs(t *testing.T) {
 		t.Fatalf("activity roots = %+v", roots)
 	}
 }
+
+func TestWorkspaceWorktreeTimeline(t *testing.T) {
+	now := time.Now()
+	wt := session("linked", "/elsewhere/topic", "repo", now)
+	wt.IsWorktree = true
+	sub := session("sub", "/repo/src", "repo", now.Add(-time.Minute))
+	root := session("main", "/repo", "repo", now.Add(-time.Hour))
+	root.Pinned = true
+	loose := session("loose", "/elsewhere/unassigned", "", now)
+	loose.IsWorktree = true
+	roots := BuildWithWorkspaces([]model.Session{root, sub, loose, wt}, ByWorkspace, []Workspace{{Name: "repo", Path: "/repo"}})
+	if len(roots) != 2 || !slices.Equal(names(roots[0].Children), []string{"linked", "sub", "main"}) || !slices.Equal(names(roots[1].Children), []string{"loose"}) {
+		t.Fatalf("unexpected workspace rows: %+v", roots)
+	}
+	if got := roots[0].Children[0].Session; got == nil || !got.IsWorktree || got.CWD != wt.CWD {
+		t.Fatalf("lost execution directory: %+v", got)
+	}
+}

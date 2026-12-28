@@ -51,6 +51,7 @@ export interface ZoomableImageProps {
   /** Extra bottom clearance for the floating zoom capsule (e.g. SafeArea bottom inset). */
   controlsBottom?: number
   onNaturalSize?: (size: Size) => void
+  onError?: () => void
   onTapImage?: () => void
   onTapBackdrop?: () => void
 }
@@ -64,6 +65,7 @@ export function ZoomableImage({
   keyboardEnabled = false,
   controlsBottom = 18,
   onNaturalSize,
+  onError,
   onTapImage,
   onTapBackdrop,
 }: ZoomableImageProps) {
@@ -504,6 +506,7 @@ export function ZoomableImage({
           <Image
             source={{ uri }}
             onLoad={handleLoad}
+            onError={onError}
             resizeMode="contain"
             resizeMethod={android ? (fullDecode ? 'none' : 'resize') : undefined}
             resizeMultiplier={android ? (fullDecode ? 1 : renderScale) : undefined}

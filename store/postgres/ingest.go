@@ -111,8 +111,8 @@ func (s *Store) WriteBatchWithRevision(ctx context.Context, row store.Session, e
 		return false, &store.StaleGenerationError{CurrentGeneration: remoteGen, Owner: existingOwner, OwnerKnown: prevErr == nil}
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path, custom_title, activity_at, incomplete_reason, source_generation)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $25, $26, $27)
+		INSERT INTO sessions (machine, engine, native_id, cwd, parent, title, started_at, updated_at, state, model, effort, managed_id, status, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path, custom_title, activity_at, incomplete_reason, source_generation, is_worktree)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::text, ''), NULLIF($13::text, ''), $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $25, $26, $27, $28)
 		ON CONFLICT (machine, engine, native_id) DO UPDATE SET
 			cwd = CASE WHEN EXCLUDED.cwd = '' THEN sessions.cwd ELSE EXCLUDED.cwd END,
 			parent = EXCLUDED.parent,
@@ -121,6 +121,7 @@ func (s *Store) WriteBatchWithRevision(ctx context.Context, row store.Session, e
 			project_id = EXCLUDED.project_id,
 			project_name = EXCLUDED.project_name,
 			project_path = EXCLUDED.project_path,
+			is_worktree = CASE WHEN EXCLUDED.cwd = '' THEN sessions.is_worktree ELSE EXCLUDED.is_worktree END,
 			workspace = EXCLUDED.workspace,
 			workspace_id = EXCLUDED.workspace_id,
 			archived = EXCLUDED.archived,
@@ -140,7 +141,7 @@ func (s *Store) WriteBatchWithRevision(ctx context.Context, row store.Session, e
 			source_generation = GREATEST(sessions.source_generation, EXCLUDED.source_generation)
 		WHERE EXCLUDED.source_generation >= sessions.source_generation`,
 		row.Machine, row.Engine, row.NativeID, clean(row.CWD), clean(row.Parent), clean(row.Title), row.Started, row.Updated, row.State,
-		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), clean(row.WorkspaceID), row.Archived, clean(row.ParentThreadID), clean(row.AgentPath), clean(row.ProjectID), clean(row.ProjectName), clean(row.ProjectPath), clean(row.CustomTitle), row.TitleSynced, nullTime(row.Activity), clean(row.IncompleteReason), row.SourceGeneration)
+		clean(row.Model), clean(row.Effort), row.ManagedID, row.Status, clean(row.Owner), clean(row.Workspace), clean(row.WorkspaceID), row.Archived, clean(row.ParentThreadID), clean(row.AgentPath), clean(row.ProjectID), clean(row.ProjectName), clean(row.ProjectPath), clean(row.CustomTitle), row.TitleSynced, nullTime(row.Activity), clean(row.IncompleteReason), row.SourceGeneration, row.IsWorktree)
 	if err != nil {
 		return false, err
 	}

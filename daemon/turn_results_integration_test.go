@@ -492,8 +492,17 @@ func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {
 		}
 		git("add", "file")
 		git("commit", "-qm", "initial")
+		var snapshot bytes.Buffer
+		if err := png.Encode(&snapshot, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+			t.Fatal(err)
+		}
+		fixture := filepath.Join(bin, "input.png")
+		if err := os.WriteFile(fixture, snapshot.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TEST_PNG", fixture)
 		fake := filepath.Join(bin, "claude")
-		script := strings.Replace(fakecli.Claude, "#!/bin/sh\n", "#!/bin/sh\nprintf 'changed\\n' > file\n", 1)
+		script := strings.Replace(fakecli.Claude, "#!/bin/sh\n", "#!/bin/sh\nprintf 'changed\\n' > file\ncp \"$TEST_PNG\" pi.png\n", 1)
 		if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -616,12 +625,12 @@ func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {
 			t.Fatal(err)
 		}
 		result, err := c.TurnResult(ctx, ref, turnresult.Request{TurnID: run.TurnID})
-		if err != nil || result.Review.Summary.Status != turnreview.StatusReady || result.Review.Summary.FileCount != 1 {
+		if err != nil || result.Review.Summary.Status != turnreview.StatusReady || result.Review.Summary.FileCount != 2 {
 			t.Fatalf("remote summary: %+v %v", result, err)
 		}
 		version := result.Review.Summary.Version
 		files, err := c.TurnResult(ctx, ref, turnresult.Request{TurnID: run.TurnID, Review: turnreview.Query{List: true, Version: version}})
-		if err != nil || len(files.Review.Files) != 1 || files.Review.Files[0].Path != "file" {
+		if err != nil || len(files.Review.Files) != 2 || files.Review.Files[0].Path != "file" {
 			t.Fatalf("remote files: %+v %v", files, err)
 		}
 		patch, err := c.TurnResult(ctx, ref, turnresult.Request{TurnID: run.TurnID, Review: turnreview.Query{Version: version, FileID: files.Review.Files[0].ID}})
@@ -629,7 +638,38 @@ func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {
 			t.Fatalf("remote patch: %+v %v", patch, err)
 		}
 
+		changed := files.Review.Files[1]
+		if !changed.Binary || changed.Path != "pi.png" {
+			t.Fatalf("image manifest: %+v", changed)
+		}
+		if err := os.WriteFile(filepath.Join(cwd, "pi.png"), []byte("later version"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		preview, err := c.TurnResult(ctx, ref, turnresult.Request{TurnID: run.TurnID, Review: turnreview.Query{Version: version, FileID: changed.ID}})
+		if err != nil || preview.Review.Patch == nil || preview.Review.Patch.FileID != changed.ID || preview.Content == nil || preview.Content.MIME != "image/png" || !bytes.Equal(preview.Content.Data, snapshot.Bytes()) {
+			t.Fatalf("snapshot preview: %+v %v", preview, err)
+		}
 	})
+}
+
+func TestSnapshotPreviewPolicy(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	policy := resultImagePolicy{cwd: dir, excludeDirs: []string{filepath.Join(dir, "private")}}
+	for _, path := range []string{filepath.Join(dir, "private", "a.png"), filepath.Join(filepath.Dir(dir), "outside.png")} {
+		if policy.snapshotPreview(&turnreview.SnapshotBlob{Path: path, Data: b.Bytes()}) != nil {
+			t.Fatal("out of scope image")
+		}
+	}
+	if policy.snapshotPreview(&turnreview.SnapshotBlob{Path: filepath.Join(dir, "a.png"), Data: []byte("not a PNG")}) != nil {
+		t.Fatal("invalid image")
+	}
 }
 
 func TestLocalDetailWatchIncludesResultsFromAnEarlierTurn(t *testing.T) {

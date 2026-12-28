@@ -129,6 +129,15 @@ func TestGitWorkspaceCoversWorktrees(t *testing.T) {
 	if name := registry.Resolve(linked); name != "repo" {
 		t.Fatalf("worktree resolve = %q, want the repository workspace", name)
 	}
+	resolver := registry.Resolver()
+	if got := resolver.Lookup(nested); got.IsWorktree || got.ID != created.ID {
+		t.Fatalf("main checkout: %+v", got)
+	}
+	for _, dir := range []string{linked, filepath.Join(linked, "src")} {
+		if got := resolver.Lookup(dir); !got.IsWorktree || got.ID != created.ID {
+			t.Fatalf("linked checkout %s: %+v", dir, got)
+		}
+	}
 	if _, err = registry.Create("again", linked); err == nil {
 		t.Fatal("a second workspace for the same repository was accepted")
 	}

@@ -162,10 +162,12 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 		changed := state != "" && state != have.Meta.State
 		// A registry change, or a server that first learns about workspace IDs,
 		// must reach the row even when the session file itself did not change.
-		workspace := resolver.Name(have.Meta.CWD)
-		workspaceID := resolver.ID(have.Meta.CWD)
-		moved := workspace != have.Workspace || workspaceID != have.WorkspaceID
 		cwd := source.CWD != "" && source.CWD != have.Meta.CWD
+		if cwd {
+			have.Meta.CWD = source.CWD
+		}
+		location := resolver.Lookup(have.Meta.CWD)
+		moved := location.Name != have.Workspace || location.ID != have.WorkspaceID || location.IsWorktree != have.Meta.IsWorktree
 		stamp := have.Stamp
 		if len(stamp) == 0 {
 			stamp, _, err = checkpointNative(source, info, identity, have.Offset, 0, nativeStamp{})
@@ -180,14 +182,11 @@ func (d *daemon) collectFile(ctx context.Context, source collect.Source, key loc
 			if changed {
 				have.Meta.State = state
 			}
-			if cwd {
-				have.Meta.CWD = source.CWD
-				workspace, workspaceID = resolver.Name(source.CWD), resolver.ID(source.CWD)
-			}
+			have.Meta.IsWorktree = location.IsWorktree
 			step := local.Step{
 				Path: source.Path, Offset: have.Offset, Meta: have.Meta, Parent: source.Parent,
 				Updated: info.ModTime().UTC(), Size: info.Size(), ModTime: info.ModTime(), Complete: true,
-				Workspace: workspace, WorkspaceID: workspaceID, Stamp: stamp,
+				Workspace: location.Name, WorkspaceID: location.ID, Stamp: stamp,
 			}
 			return d.commitNative(ctx, key, have, step)
 		}
@@ -257,8 +256,8 @@ func (d *daemon) readNative(ctx context.Context, source collect.Source, key loca
 				meta.CodexRolloutVersion = engine.CodexRolloutVersion
 			}
 			step.Offset, step.Meta, step.Complete = next, meta, done
-			step.Workspace = resolver.Name(meta.CWD)
-			step.WorkspaceID = resolver.ID(meta.CWD)
+			location := resolver.Lookup(meta.CWD)
+			step.Workspace, step.WorkspaceID, step.Meta.IsWorktree = location.Name, location.ID, location.IsWorktree
 			step.Events = make([]store.Event, 0, len(records))
 			step.MessageLinks = nil
 			for _, record := range records {

@@ -47,6 +47,22 @@ export interface ReviewPatch {
   truncated?: boolean
 }
 
+// The same relative path can have different bytes in every turn. A preview
+// must accompany the selected patch, never a matching filename alone.
+export function reviewImageUri(result: TurnResult, version: string, id: string): string | undefined {
+  const { review, content } = result
+  if (!content || review.summary.status !== 'ready' || review.summary.version !== version ||
+    review.patch?.file_id !== id || review.patch.truncated) return undefined
+  const { data, mime } = content
+  if (!data || !imageExtension(mime) || base64Size(data) > 4 * 1024 * 1024) return undefined
+  try {
+    if (imageMime(data) !== mime) return undefined
+  } catch {
+    return undefined
+  }
+  return `data:${mime};base64,${data}`
+}
+
 export interface TurnResult {
   review: {
     summary: ReviewSummary

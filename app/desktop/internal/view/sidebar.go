@@ -1049,6 +1049,9 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 // stopped short. Both the one-line tree row and the active list use it.
 func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
 	t := c.Theme()
+	if s.IsWorktree {
+		ui.Icon(c, branchMark).Size(12, 12).TextColor(t.TextMuted).Label("独立工作树").Tooltip("独立工作树")
+	}
 	completed := s.Status == "completed" || s.Status == "done"
 	switch {
 	case runningStatus(s.Status):

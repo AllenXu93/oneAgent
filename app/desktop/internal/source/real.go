@@ -996,6 +996,7 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 		ProjectID:         row.ProjectID,
 		ProjectName:       row.ProjectName,
 		ProjectPath:       row.ProjectPath,
+		IsWorktree:        row.IsWorktree,
 		WorkspaceOverride: row.WorkspaceOverride,
 		Address:           row.Address,
 		Engine:            row.Engine,
@@ -1021,7 +1022,9 @@ func mapRow(row store.Session, localMachine string) (model.Session, route) {
 	view.SharedTitle = row.CustomTitle != ""
 	view.Title = strings.TrimSpace(row.Title)
 	if view.Title == "" {
-		if dir := filepath.Base(row.CWD); dir != "." && dir != string(filepath.Separator) {
+		if row.IsWorktree {
+			view.Title = "未命名会话"
+		} else if dir := filepath.Base(row.CWD); dir != "." && dir != string(filepath.Separator) {
 			view.Title = dir
 		} else if row.NativeID != "" {
 			id := []rune(row.NativeID)

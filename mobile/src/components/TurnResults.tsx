@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { ApiError, api, errorMessage, refOf } from '@/lib/api'
 import { purgeResults, readResult, readReview, saveResult, saveReview } from '@/lib/resultCache'
 import { exportResultFile, retainResultImageSlot } from '@/lib/resultFiles'
-import { assetKind, displayableResults, imageExtension, resolveGalleryTarget, resultImageCacheKey, resultPending, reviewStatus, validTurnID, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
+import { assetKind, displayableResults, imageExtension, resolveGalleryTarget, resultImageCacheKey, resultPending, reviewImageUri, reviewStatus, validTurnID, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
 import { mono, useTheme } from '@/lib/theme'
 import { ImageLightbox } from './ImageLightbox'
 import { ReportPreview } from './ReportPreview'
@@ -295,7 +295,7 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
             query={query} choose={file => setPage({ kind: 'patch', version: active.version, file })} />
         </View>
       )}
-      {active.kind === 'patch' && <ChangedPatch key={active.file.id} connection={connection} turnID={turnID} version={active.version}
+      {active.kind === 'patch' && <ChangedPatch key={JSON.stringify([scope, key, turnID, active.version, active.file.id])} connection={connection} turnID={turnID} version={active.version}
         query={query} file={active.file} />}
       {active.kind === 'artifact' && <ArtifactPreview key={active.file.id} connection={connection} file={active.file} query={query} />}
     </PreviewModal>
@@ -441,7 +441,7 @@ function ChangedFiles({ connection, turnID, version, query, choose }: {
       {files.map(file => (
         <MenuRow key={file.id} label={file.path}
           detail={[fileStatus(file.status), file.old_path ? `原路径 ${file.old_path}` : '',
-            file.binary ? '二进制文件' : `+${file.added ?? 0} −${file.deleted ?? 0}`].filter(Boolean).join(' · ')}
+            file.binary ? (imagePath(file.path) ? '图片' : '二进制文件') : `+${file.added ?? 0} −${file.deleted ?? 0}`].filter(Boolean).join(' · ')}
           icon={<FileDiff size={17} color={c.muted} />} onPress={() => choose(file)} />
       ))}
       {!files.length && !load.looking && !load.error ? <Text style={{ color: c.muted }}>无改动</Text> : null}
@@ -457,8 +457,12 @@ function ChangedFiles({ connection, turnID, version, query, choose }: {
   )
 }
 
+function imagePath(path: string) {
+  return /\.(png|jpe?g|webp|gif|bmp)$/i.test(path)
+}
+
 function fileStatus(status: string): string {
-  switch (status[0]) {
+  switch (status[0]?.toUpperCase()) {
     case 'A': return '新增'
     case 'D': return '删除'
     case 'R': return '重命名'
@@ -479,25 +483,30 @@ function ChangedPatch({ connection, turnID, version, query, file }: {
   const { c } = useTheme()
   const { scope, online } = connection
   const session = refOf(connection.session)
-  const [load, setLoad] = useState<LoadState<ReviewPatch>>({ looking: !file.binary })
+  const [load, setLoad] = useState<LoadState<ReviewPatch> & { image?: string }>({ looking: true })
   const [retry, setRetry] = useState(0)
   const id = file.id
   const binary = file.binary
   useEffect(() => {
-    if (binary) return
     const controller = new AbortController()
     void (async () => {
-      const cached = await readReview(scope, session, turnID, version, id, 0)
+      const cached = binary ? undefined : await readReview(scope, session, turnID, version, id, 0)
       if (controller.signal.aborted) return
       setLoad({ looking: true, value: online ? undefined : cached?.patch, offline: !online && !!cached?.patch })
       try {
-        const { review } = await query({ review: { version, file_id: id } }, controller.signal)
+        const result = await query({ review: { version, file_id: id } }, controller.signal)
         if (controller.signal.aborted) return
-        if (review.summary.version !== version || !review.patch || review.patch.file_id !== id) {
+        const { review } = result
+        if (review.summary.status !== 'ready' || review.summary.version !== version || !review.patch || review.patch.file_id !== id) {
           throw new Error('补丁已更新或不可用，请返回后重试')
         }
-        saveReview(scope, session, turnID, version, id, 0, review)
-        setLoad({ value: review.patch })
+        if (binary) {
+          // Keep image bytes out of the text patch cache.
+          setLoad({ value: review.patch, image: reviewImageUri(result, version, id) })
+        } else {
+          saveReview(scope, session, turnID, version, id, 0, review)
+          setLoad({ value: review.patch })
+        }
       } catch (error) {
         if (controller.signal.aborted) return
         if (denied(error)) purgeResults(scope, session)
@@ -508,14 +517,36 @@ function ChangedPatch({ connection, turnID, version, query, file }: {
     return () => controller.abort()
   }, [query, scope, session, turnID, version, id, binary, retry, online])
   const patch = load.value
+  if (load.image) {
+    const deleted = file.status.toUpperCase().startsWith('D')
+    return (
+      <View style={{ flex: 1 }}>
+        <Text style={{ padding: 12, color: c.muted }}>{deleted ? '删除前的图片' : '本轮结束时的图片'}</Text>
+        <ZoomableImage
+          uri={load.image}
+          fileName={file.path}
+          resetKey={id}
+          darkSurface={false}
+          keyboardEnabled
+          onError={() => setLoad({ error: '无法解码这张图片' })}
+        />
+      </View>
+    )
+  }
   return (
     <ScrollView contentContainerStyle={styles.body}>
-      {file.binary ? <Text style={{ color: c.muted }}>二进制文件，没有文本补丁</Text> : null}
+      {binary && patch ? (
+        <Text style={{ color: c.muted }}>
+          {patch.truncated ? '文件超过图片预览上限（4 MiB）' : imagePath(file.path)
+            ? '未取得本轮图片快照，请检查来源机器的 oneAgent 版本和图片格式。'
+            : '此二进制文件不支持预览'}
+        </Text>
+      ) : null}
       {load.looking && !patch ? <ActivityIndicator color={c.muted} /> : null}
       {load.error ? <LoadError message={load.offline ? '源机暂不可达，显示已缓存的补丁' : load.error}
         retry={() => setRetry(value => value + 1)} /> : null}
-      {!patch?.text && patch ? <Text style={{ color: c.muted }}>文件内容没有文本行差异</Text> : null}
-      {!!patch?.text && (
+      {!binary && !patch?.text && patch ? <Text style={{ color: c.muted }}>文件内容没有文本行差异</Text> : null}
+      {!binary && !!patch?.text && (
         <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
           <Text selectable style={{ fontFamily: mono, fontSize: 12, lineHeight: 18 }}>
             {patch.text.match(/[^\n]*\n|[^\n]+$/g)?.map((line, index) => (
@@ -524,7 +555,7 @@ function ChangedPatch({ connection, turnID, version, query, file }: {
           </Text>
         </ScrollView>
       )}
-      {patch?.truncated ? <Text style={{ color: c.warning }}>补丁超过显示上限，已截断</Text> : null}
+      {!binary && patch?.truncated ? <Text style={{ color: c.warning }}>补丁超过显示上限，已截断</Text> : null}
     </ScrollView>
   )
 }

@@ -358,7 +358,7 @@ func (s *Store) scanDirty(row scanner) (Dirty, error) {
 	var started, updated, activity int64
 	var archived int
 	r := &d.Row
-	if err := row.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &r.WorkspaceID, &archived, &r.ParentThreadID, &r.AgentPath, &r.ProjectID, &r.ProjectName, &r.ProjectPath, &r.CustomTitle, &d.Uploaded, &d.Gen, &d.SourceGen, &r.IncompleteReason, &activity); err != nil {
+	if err := row.Scan(&r.Engine, &r.NativeID, &r.CWD, &r.Parent, &r.Title, &started, &updated, &r.Model, &r.Effort, &r.ManagedID, &r.State, &r.Status, &r.Owner, &r.Workspace, &r.WorkspaceID, &archived, &r.ParentThreadID, &r.AgentPath, &r.ProjectID, &r.ProjectName, &r.ProjectPath, &r.IsWorktree, &r.CustomTitle, &d.Uploaded, &d.Gen, &d.SourceGen, &r.IncompleteReason, &activity); err != nil {
 		return d, err
 	}
 	r.Archived = archived != 0

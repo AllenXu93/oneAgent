@@ -219,6 +219,8 @@ in_progress ──► completed
 
 ## 6. 版本与兼容
 
+- 轮次结果的单文件请求使用 `review.version` 和 `review.file_id`。对于可预览的二进制图片，响应在 `review.patch.file_id` 之外复用可选的 `content` 返回文件名、MIME、内容摘要和 Base64 字节。客户端先核对轮次版本与文件 ID。旧服务端或不可预览的文件可能没有 `content`，清单和摘要请求均不含图片字节。
+- 会话列表、搜索和详情中的 `store.Session` 可带 `is_worktree: true`，表示来源机器识别到当前工作目录位于 Git 的独立工作树。缺省时客户端不展示标记。此字段只用于展示，不作为工作空间身份或执行路径，仍使用原有的 `workspace_id` 和 `cwd`。
 - 持久化实体带 `version`（整数，从 1 开始）：`metadata.json`、`store.Command`。transcript 的版本由 `metadata.json` 决定。
 - 读到**高于**本机的版本：拒绝（`oa_unsupported_version`），不得猜字段。**低于**：按已知规则升级（`NormalizeType` / `NormalizeStatus` 是这类规则）。
 - 加字段兼容；改语义、单位、枚举值是破坏性变更，必须升版本。`store.Command` 版本 2 增加 `fork`：旧 daemon 必须拒绝这条命令，否则会把分叉当成普通续聊、写进原会话。版本 4 增加 `fork_at`：旧 daemon 不认识它，会退化成整段分叉，把分支必须丢掉的后续消息留下，所以同样必须拒绝。只有带这些字段的命令才标记对应版本，其余仍是 1，所以滚动升级期间旧 daemon 还能执行 `stop` 等命令。

@@ -191,7 +191,8 @@ type Node struct {
 **工作空间模式**：
 
 - 顶层是 `workspace.Registry.List()` 的全部条目，包括还没有 session 的；`store.Session.Workspace` 已由 `ListMerged` 解析，worktree 归到同一个 workspace。
-- 不属于任何 workspace 的行不在这个模式里；它们仍在目录模式和会话列表里。
+- 同一工作空间的主目录、普通子目录和独立工作树会话按更新时间倒序混排，保留子 Agent 层级。独立工作树用分支图标标识，完整路径在对话详情查看。
+- 无工作空间归属的会话在「未归组」下展示，独立工作树不额外展开执行路径。
 - 「仅活跃」和搜索只过滤 workspace 下的 session，不隐藏 workspace 本身。
 - 远端行带机器自己的 workspace 名，不重新解析。
 

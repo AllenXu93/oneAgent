@@ -761,6 +761,7 @@ func TestProjectMetadataRoundTrip(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st.Meta.ProjectID, st.Meta.ProjectName, st.Meta.ProjectPath = tc.id, tc.title, tc.path
+			st.Meta.IsWorktree = tc.id != ""
 			if err := s.Commit(ctx, key, st); err != nil {
 				t.Fatal(err)
 			}
@@ -768,7 +769,7 @@ func TestProjectMetadataRoundTrip(t *testing.T) {
 			check := func(row store.Session) {
 				t.Helper()
 				if row.ProjectID != tc.id || row.ProjectName != tc.title || row.ProjectPath != tc.path ||
-					row.CWD != "/native/worktree" || row.Workspace != "manual workspace" || row.WorkspaceID != "manual-id" ||
+					row.IsWorktree != st.Meta.IsWorktree || row.CWD != "/native/worktree" || row.Workspace != "manual workspace" || row.WorkspaceID != "manual-id" ||
 					row.ParentThreadID != "parent" || row.AgentPath != "/root/worker" {
 					t.Fatalf("project metadata changed unrelated session fields: %+v", row)
 				}
