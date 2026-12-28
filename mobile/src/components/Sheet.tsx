@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Check, ChevronRight } from 'lucide-react-native'
+import { Check, ChevronRight, Square, X } from 'lucide-react-native'
 
 import { radius, useTheme } from '@/lib/theme'
 
@@ -25,22 +25,19 @@ export function Sheet({ visible, onClose, title, children }: SheetProps) {
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Pressable style={[styles.backdrop, { backgroundColor: c.overlay }]} onPress={onClose}>
-          <Pressable
-            style={[
-              styles.sheet,
-              {
-                backgroundColor: c.canvas,
-                paddingBottom: insets.bottom + 12,
-              },
-            ]}
-            onPress={() => {}}
-          >
-            <View style={[styles.grabber, { backgroundColor: c.border }]} />
-            {title ? <Text style={[styles.title, { color: c.text }]}>{title}</Text> : null}
+        <View style={[styles.backdrop, { backgroundColor: c.overlay }]}>
+          <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={onClose} />
+          <View style={[styles.sheet, { backgroundColor: c.canvas, paddingBottom: insets.bottom + 12 }]}>
+            <View style={[styles.header, { borderBottomColor: c.border }]}>
+              <Text accessibilityRole="header" numberOfLines={2} style={[styles.title, { color: c.text }]}>{title}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="关闭" onPress={onClose}
+                style={({ pressed }) => [styles.close, { backgroundColor: pressed ? c.hover : 'transparent' }]}>
+                <X size={20} color={c.text} />
+              </Pressable>
+            </View>
             {children}
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </KeyboardAvoidingView>
     </Modal>
   )
@@ -52,18 +49,19 @@ interface MenuRowProps {
   icon?: ReactNode
   danger?: boolean
   selected?: boolean
-  /** A switch row: the trailing mark is a check when on, nothing when off. */
+  disabled?: boolean
   toggle?: boolean
   onPress: () => void
 }
 
-export function MenuRow({ label, detail, icon, danger, selected, toggle, onPress }: MenuRowProps) {
+export function MenuRow({ label, detail, icon, danger, selected, toggle, disabled, onPress }: MenuRowProps) {
   const { c } = useTheme()
   return (
     <Pressable
       onPress={onPress}
+      disabled={disabled}
       accessibilityRole={toggle ? 'checkbox' : 'button'}
-      accessibilityState={toggle ? { checked: !!selected } : undefined}
+      accessibilityState={toggle ? { checked: !!selected, disabled } : { selected, disabled }}
       style={({ pressed }) => [
         styles.row,
         { backgroundColor: pressed ? c.hover : 'transparent' },
@@ -71,14 +69,16 @@ export function MenuRow({ label, detail, icon, danger, selected, toggle, onPress
     >
       {icon ? <View style={styles.rowIcon}>{icon}</View> : null}
       <View style={styles.rowText}>
-        <Text style={[styles.rowLabel, { color: danger ? c.danger : c.text }]}>{label}</Text>
+        <Text style={[styles.rowLabel, { color: disabled ? c.muted : danger ? c.danger : c.text }]}>{label}</Text>
         {detail ? <Text style={[styles.rowDetail, { color: c.muted }]}>{detail}</Text> : null}
       </View>
       {selected ? (
         <Check size={17} color={c.accent} strokeWidth={2.2} />
-      ) : toggle ? null : (
+      ) : toggle ? (
+        <Square size={17} color={c.muted} />
+      ) : selected === undefined && !danger ? (
         <ChevronRight size={16} color={c.muted} strokeWidth={1.6} />
-      )}
+      ) : null}
     </Pressable>
   )
 }
@@ -98,19 +98,17 @@ const styles = StyleSheet.create({
     maxHeight: '86%',
     paddingTop: 8,
   },
-  grabber: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    alignSelf: 'center',
-    marginBottom: 8,
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 18,
+    paddingRight: 8,
+    paddingBottom: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    marginBottom: 6,
   },
-  title: {
-    fontSize: 15,
-    fontWeight: '600',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
+  close: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  title: { flex: 1, fontSize: 17, fontWeight: '600' },
   section: {
     paddingHorizontal: 8,
   },
@@ -135,6 +133,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   rowDetail: {
-    fontSize: 12,
+    fontSize: 13,
   },
 })

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, type AppStateStatus } from 'react-native'
 
-import type { Session, Transcript, TranscriptEvent, TranscriptView } from './api'
+import type { Session, TranscriptEvent, TranscriptView } from './api'
 import { refOf } from './api'
 import type { TurnResultUpdate } from './results'
+export { applyTranscript } from './transcript'
 
 // The gateway's push protocol. A connection asks for the session list and for
 // the conversations it shows, then receives only what changed. Each transcript
@@ -27,6 +28,7 @@ export interface StreamMessage {
   results?: TurnResultUpdate[]
   next_cursor?: number
   previous_cursor?: number
+  has_earlier?: boolean
   upsert?: Session[]
   removed?: string[]
   total?: number
@@ -70,58 +72,6 @@ export const Socket = WebSocket as unknown as SocketConstructor
 /** streamUrl turns the gateway's http address into the WebSocket one. */
 export function streamUrl(gateway: string): string {
   return gateway.replace(/\/+$/, '').replace(/^http/i, 'ws') + '/v1/stream'
-}
-
-/**
- * applyTranscript folds one push into the transcript on screen. A reset means
- * the server replaced its window (a first load, a view switch, or a reparse).
- * Otherwise updates fill entries already shown and events are appended. A page
- * whose first event predates the last one we have is a replay under an old
- * cursor, so it replaces the history rather than duplicating it.
- */
-export function applyTranscript(current: Transcript | null, msg: StreamMessage): Transcript | null {
-  const events = msg.events ?? []
-  const updates = msg.updates ?? []
-  // A message with no entries can still move the cursor, such as when every
-  // new event was filtered out of the chat view. Keep it for the next resume.
-  const changed =
-    msg.reset ||
-    updates.length > 0 ||
-    events.length > 0 ||
-    msg.status !== undefined ||
-    msg.next_cursor !== undefined
-  if (!changed) return current
-  if (msg.reset || !current) {
-    return {
-      session: msg.session ?? current?.session ?? '',
-      status: msg.status ?? current?.status ?? '',
-      events,
-      next_cursor: msg.next_cursor ?? 0,
-      previous_cursor: msg.previous_cursor ?? 0,
-    }
-  }
-  const merged = [...current.events]
-  for (const update of updates) {
-    const id = update.event.message_id
-    const index = id && merged[update.index]?.message_id !== id
-      ? merged.findIndex(event => event.message_id === id)
-      : update.index
-    if (index >= 0 && index < merged.length) merged[index] = update.event
-  }
-  if (events.length) {
-    const last = merged[merged.length - 1]
-    if (last && Date.parse(events[0].ts) < Date.parse(last.ts)) {
-      merged.splice(0, merged.length, ...events)
-    } else {
-      merged.push(...events)
-    }
-  }
-  return {
-    ...current,
-    status: msg.status ?? current.status,
-    events: merged,
-    next_cursor: msg.next_cursor ?? current.next_cursor,
-  }
 }
 
 /** applySessions replaces the rows a push names and drops the ones it removed. */
@@ -212,11 +162,10 @@ export function useGatewayStream(
         }
       }
       socket.onclose = () => {
-        if (socketRef.current === socket) {
-          socketRef.current = null
-          sendRef.current = () => {}
-          setConnected(false)
-        }
+        if (socketRef.current !== socket) return
+        socketRef.current = null
+        sendRef.current = () => {}
+        setConnected(false)
         schedule()
       }
     }
@@ -237,7 +186,11 @@ export function useGatewayStream(
           clearTimeout(timer)
           timer = null
         }
-        socketRef.current?.close()
+        const socket = socketRef.current
+        socketRef.current = null
+        sendRef.current = () => {}
+        setConnected(false)
+        socket?.close()
         return
       }
       // Back in front: reconnect at once, and let onOpen resubscribe from the

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
-  AppState,
   Alert,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,7 +24,9 @@ import { RemoteTerminal } from '@/components/RemoteTerminal'
 import { AgentActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
 import { Composer } from '@/components/Composer'
-import { ModelEffortSheets } from '@/components/ModelEffortSheets'
+import { useQueueSync } from '@/lib/queueSync'
+import { MessageQueue } from '@/components/MessageQueue'
+import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
 import { ResultMediaContext, type PictureTarget } from '@/components/ResultMedia'
 import { OriginalImageModal } from '@/components/TurnResults'
 import { Segmented } from '@/components/Segmented'
@@ -46,6 +48,8 @@ import {
   type TranscriptEvent,
   type TranscriptView,
 } from '@/lib/api'
+import { saveComposerDraft } from '@/lib/composerDrafts'
+import { cancelTarget, incompatibleSetting } from '@/lib/sessionControls'
 import { useAuth } from '@/lib/auth'
 import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
 import { notificationScope } from '@/lib/completionDevice'
@@ -64,24 +68,28 @@ import {
   title,
   tokenCount,
 } from '@/lib/format'
-import { applyTranscript } from '@/lib/stream'
 import { useConversationStream } from '@/lib/gatewayStream'
 import { dropStarted, settleEchoes, type Echo, type Queued } from '@/lib/echoes'
-import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
+import type { DraftImage } from '@/lib/imageDrafts'
+import { prepareSend } from '@/lib/pendingSend'
+import { PendingDelivery, usePendingDelivery } from '@/components/PendingDelivery'
 import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
+import { useAppForeground, useSingleFlight } from '@/lib/polling'
 import { type TurnResult } from '@/lib/results'
 import { loadSessionSpeed, saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
 import { useTheme } from '@/lib/theme'
 import { forgetLocalTitle, loadTitles } from '@/lib/titles'
-import { buildTurns, elapsedLabel, isLiveStatus, oneLine, type Turn } from '@/lib/turns'
+import { applyTranscript, reconcileHistoryWindow, type OlderHistory } from '@/lib/transcript'
+import { buildTurns, elapsedLabel, isLiveStatus, oneLine, projectActiveDrafts, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
 
 const conversationPageSize = 200
+const turnViewability = { itemVisiblePercentThreshold: 1 }
 
-function throughOf(events: TranscriptEvent[], fallback?: string): string {
-  let at = Date.parse(fallback ?? '')
-  // Without a fallback the first event must still be able to win.
-  if (!Number.isFinite(at)) at = 0
+type ConversationItem = Turn | { key: string; readThrough: string }
+
+function throughOf(events: TranscriptEvent[]): string {
+  let at = 0
   for (const event of events) {
     const ts = Date.parse(event.ts)
     if (Number.isFinite(ts) && ts > at) at = ts
@@ -105,10 +113,31 @@ export default function SessionScreen() {
   return <CompletionTurn key={JSON.stringify([scope, completionKey(target)])} target={target} gateway={gateway} token={token} scope={scope} />
 }
 
+function leaveConversation() {
+  if (router.canGoBack()) router.back()
+  else router.replace('/')
+}
+
+// On iOS keyboard avoidance supplies the bottom padding while typing.
+// Android resizes the window. Only reserve the home indicator with the keyboard down.
+function BottomInset() {
+  const { bottom } = useSafeAreaInsets()
+  const [visible, setVisible] = useState(() => Keyboard.isVisible())
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setVisible(true))
+    const hide = Keyboard.addListener('keyboardDidHide', () => setVisible(false))
+    return () => {
+      show.remove()
+      hide.remove()
+    }
+  }, [])
+  return visible ? null : <View style={{ height: bottom }} />
+}
+
 function ConversationScreen({ scope }: { scope: string }) {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
-  const { token, gateway, signOut } = useAuth()
+  const { token, gateway, signOut, isCurrentConnection } = useAuth()
   const params = useLocalSearchParams<{
     machine?: string
     engine?: string
@@ -184,7 +213,6 @@ function ConversationScreen({ scope }: { scope: string }) {
   // the previous conversation from showing under the new one's header.
   const [cost, setCost] = useState<{ key: string; value: SessionCost | null } | null>(null)
   const [costOpen, setCostOpen] = useState(false)
-  const costSeq = useRef(0)
   // A pick is a change for the next message, not the session's setting; it
   // clears once the message carries it. Keying it by session keeps one
   // conversation's pick from reaching another.
@@ -209,26 +237,49 @@ function ConversationScreen({ scope }: { scope: string }) {
     })
     return () => { active = false }
   }, [speedSessionLoaded, scope, ref, managedSpeedID])
-  const [picker, setPicker] = useState<'model' | 'effort' | null>(null)
+  const [picker, setPicker] = useState<ModelPicker>(null)
 
-  const seq = useRef(0)
-  const nextEcho = useRef(1)
-  const imageAttempt = useRef<ImageSend | null>(null)
+  const transcriptRevision = useRef(0)
+  const accessEpoch = useRef(0)
+  const [composerVersion, setComposerVersion] = useState(0)
   const sendingNow = useRef(false)
-  const listRef = useRef<FlatList<Turn>>(null)
-  const [olderEvents, setOlderEvents] = useState<TranscriptEvent[]>([])
-  const historyCursor = useRef(0)
-  const loadingOlder = useRef(false)
-  // The ref guards re-entry; the state lets the list header show the spinner.
+  const listRef = useRef<FlatList<ConversationItem>>(null)
+  const [olderHistory, setOlderHistory] = useState<OlderHistory>({ events: [], before: 0 })
+  const olderRef = useRef(olderHistory)
+  const olderRequest = useRef<AbortController | null>(null)
+  const invalidHistoryCursor = useRef(false)
   const [olderBusy, setOlderBusy] = useState(false)
-  const olderSeq = useRef(0)
-  const resetOlder = useCallback((before: number) => {
-    olderSeq.current++
-    loadingOlder.current = false
-    setOlderBusy(false)
-    historyCursor.current = before
-    setOlderEvents([])
+  const [olderError, setOlderError] = useState('')
+  const replaceOlder = useCallback((next: OlderHistory) => {
+    olderRef.current = next
+    setOlderHistory(next)
   }, [])
+  const cancelOlder = useCallback(() => {
+    olderRequest.current?.abort()
+    olderRequest.current = null
+    setOlderBusy(false)
+  }, [])
+  const resetOlder = useCallback((before: number) => {
+    cancelOlder()
+    setOlderError('')
+    replaceOlder({ events: [], before })
+  }, [cancelOlder, replaceOlder])
+  const reconcileOlder = useCallback((previous: Transcript | null, next: Transcript) => {
+    const older = olderRef.current
+    if (invalidHistoryCursor.current) {
+      invalidHistoryCursor.current = false
+      cancelOlder()
+      replaceOlder({ events: [], before: next.previous_cursor ?? 0 })
+      return
+    }
+    const result = reconcileHistoryWindow(previous, next, older)
+    if (result === older) return
+    if (older.before !== result.before || older.events.length > result.events.length || !result.events.length) {
+      cancelOlder()
+      setOlderError('')
+    }
+    replaceOlder(result)
+  }, [cancelOlder, replaceOlder])
   // The conversation opens at its newest message. Until the user drags the
   // list, every layout pass follows the end; after a drag, only a list already
   // at the bottom keeps following. Measuring distance before that would let
@@ -246,18 +297,18 @@ function ConversationScreen({ scope }: { scope: string }) {
   const effortChoice = effortPick.session === sessionKey ? effortPick.value : ''
   // What a reconnect resumes from, and the view the socket is subscribed to.
   const currentView = useRef<TranscriptView>(view)
-  const streamConnected = useRef(false)
+  const [watchReady, setWatchReady] = useState(false)
   // The latest transcript and row, for the socket handler: a push may land
   // between renders, and the echo/read decisions need the merged result.
   const transcriptRef = useRef<Transcript | null>(null)
   const sessionRef = useRef<Session | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     let active = true
     currentView.current = view
-    seq.current++
-    olderSeq.current++
-    historyCursor.current = 0
-    loadingOlder.current = false
+    transcriptRevision.current++
+    invalidHistoryCursor.current = false
+    olderRequest.current?.abort()
+    olderRequest.current = null
     void readCache<CachedConversation>(scope, 'history', historyKey(sessionKey, view)).then(cached => {
       if (!active) return
       resetOlder(cached?.transcript.previous_cursor ?? 0)
@@ -270,20 +321,32 @@ function ConversationScreen({ scope }: { scope: string }) {
         setSessionModel(cached.row.model ?? '')
         setSessionEffort(cached.row.effort ?? '')
       }
-      if (cached) setLoading(false)
+      setLoading(!cached)
       setHydratedView(view)
     })
     return () => { active = false }
   }, [scope, sessionKey, view, resetOlder])
 
   const dropCachedHistory = useCallback(() => {
+    accessEpoch.current++
+    transcriptRevision.current++
     for (const choice of ['default', 'chat', 'full'] as const) {
       deleteCache(scope, 'history', historyKey(sessionKey, choice))
     }
     transcriptRef.current = null
     resetOlder(0)
+    setWatchReady(false)
     purgeResults(scope, sessionKey)
     setAuthorizedResults(false)
+    sessionRef.current = null
+    setSession(null)
+    setDrafts([])
+    setFileTarget(null)
+    setTerminalOpen(false)
+    setMenuOpen(false)
+    setCost(null)
+    setQueued({ session: sessionKey, items: [] })
+    setEchoes({ session: sessionKey, items: [] })
     setOriginalImage(undefined)
     setTurnResults(new Map())
     setTranscript(null)
@@ -293,10 +356,13 @@ function ConversationScreen({ scope }: { scope: string }) {
   // Only the session in front holds a socket. Leaving it closes the watch, so
   // a stack of visited sessions does not keep waking up.
   const viewport = useRef({ scope, session: sessionKey, turns: new Set<string>() })
-  const onVisible = useCallback(({ viewableItems }: { viewableItems: { item: Turn }[] }) => {
+  const [visibleReadMarker, setVisibleReadMarker] = useState('')
+  const onVisible = useCallback(({ viewableItems }: { viewableItems: { item: ConversationItem }[] }) => {
     viewport.current.turns = new Set(viewableItems.flatMap(({ item }) => item.key.startsWith('id:') ? [item.key.slice(3)] : []))
+    setVisibleReadMarker(viewableItems.find(({ item }) => 'readThrough' in item)?.item.key ?? '')
   }, [])
   const [focused, setFocused] = useState(false)
+  const foreground = useAppForeground()
   useFocusEffect(
     useCallback(() => {
       setFocused(true)
@@ -308,11 +374,14 @@ function ConversationScreen({ scope }: { scope: string }) {
       }
     }, []),
   )
+  useLayoutEffect(() => {
+    if (focused && foreground) return cancelOlder
+  }, [focused, foreground, cancelOlder])
 
   // Watch the focused conversation on the app's existing gateway connection.
-  const { send: streamSend, connected } = useConversationStream(sessionKey, focused && valid && hydratedView === view, {
+  const { send: streamSend, connected } = useConversationStream(sessionKey, focused && foreground && valid && authorizedResults && hydratedView === view, {
     onMessage: (message) => {
-      if (message.session !== sessionKey || hydratedView !== view || (message.view && message.view !== view)) return
+      if (!isCurrentConnection() || message.session !== sessionKey || hydratedView !== view || (message.view && message.view !== view)) return
       if (message.type === 'turn_results' && message.results?.length) {
         const updates = message.results
         for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
@@ -327,20 +396,19 @@ function ConversationScreen({ scope }: { scope: string }) {
         return
       }
       if (message.type === 'transcript') {
+        setWatchReady(true)
         if (message.reset) setDrafts([])
-        seq.current++
-        const previousCount = transcriptRef.current?.events.length ?? 0
-        const next = applyTranscript(transcriptRef.current, message)
-        if (next && next !== transcriptRef.current) {
-          if (message.reset) {
-            resetOlder(next.previous_cursor ?? 0)
-          }
+        const previous = transcriptRef.current
+        const next = applyTranscript(previous, message)
+        if (next && next !== previous) {
+          transcriptRevision.current++
+          if (message.reset || !previous) reconcileOlder(previous, next)
           setAuthorizedResults(true)
           transcriptRef.current = next
           setTranscript(next)
           // A reset is a view change, not a new turn; only real growth while
           // the reader is scrolled away earns the "new messages" hint.
-          if (!message.reset && userMoved.current && !atBottom.current && next.events.length > previousCount) {
+          if (!message.reset && userMoved.current && !atBottom.current && next.events.length > (previous?.events.length ?? 0)) {
             setNewAt(sessionKey)
           }
           saveConversation(scope, sessionKey, view, { row: sessionRef.current ?? undefined, transcript: next })
@@ -349,22 +417,17 @@ function ConversationScreen({ scope }: { scope: string }) {
           // turn has started stops waiting.
           setEchoes((current) => settleEchoes(current, sessionKey, next.events))
           setQueued((current) => dropStarted(current, sessionKey, next.events))
-          // Watching a live turn is reading it.
-          if (AppState.currentState === 'active') {
-            void markRead(sessionKey, throughOf(next.events, sessionRef.current?.updated_at), scope, { gateway, token, ref })
-          }
-        }
-        const status = message.status
-        if (status) {
-          setSession((current) => (current ? { ...current, status } : current))
         }
         setError('')
       } else if (message.type === 'error') {
+        setWatchReady(false)
         setError(message.message || '同步失败')
+        if (message.status_code === 401) void signOut()
         if (message.status_code === 403 || message.status_code === 404) dropCachedHistory()
       }
     },
     onOpen: (send) => {
+      setWatchReady(false)
       setDrafts([])
       // The gateway knows "chat", "full" and empty; the default view is empty.
       send({
@@ -387,70 +450,69 @@ function ConversationScreen({ scope }: { scope: string }) {
     return () => clearTimeout(timer)
   }, [connected, focused])
 
-  useEffect(() => { streamConnected.current = connected }, [connected])
   const resultConnection = useMemo(() => ({ gateway, token, scope, session: ref, online: connected, turnResults }), [gateway, token, scope, ref, connected, turnResults])
   const resultMedia = useMemo(() => ({
     connection: resultConnection,
     openImage: (target: PictureTarget, gallery?: PictureTarget[]) => setOriginalImage({ target, gallery }),
   }), [resultConnection])
 
-  const load = useCallback(
-    async (mode: 'initial' | 'silent') => {
-      if (!valid || !token || hydratedView !== view) return
-      const mine = ++seq.current
-      const current = () => currentView.current === view
-      if (mode === 'initial' && !transcriptRef.current) setLoading(true)
-      const rowRequest = api.get(gateway, token, ref).then(row => {
-        if (!current()) return row
-        sessionRef.current = row
-        setSession(row)
-        setAuthorizedResults(true)
-        if (!switched.current) {
-          setSessionModel(row.model ?? '')
-          setSessionEffort(row.effort ?? '')
-        }
-        switched.current = false
-        if (transcriptRef.current) saveConversation(scope, sessionKey, view, { row, transcript: transcriptRef.current })
-        return row
-      })
-      try {
-        if (mode === 'initial' && streamConnected.current && transcriptRef.current) {
-          await rowRequest
-          return
-        }
-        const [row, tr] = await Promise.all([
-          rowRequest,
-          api.events(gateway, token, ref, view, conversationPageSize, {}),
-        ])
-        if (!current() || mine !== seq.current) return
+  const pollingKey = JSON.stringify([scope, sessionKey, view])
+  const canLoad = focused && foreground && valid && !!token && hydratedView === view
+  const load = useSingleFlight(pollingKey, canLoad, async (signal, mode: 'initial' | 'silent') => {
+    const mine = transcriptRevision.current
+    const access = accessEpoch.current
+    const current = () => !signal.aborted && isCurrentConnection() && currentView.current === view && access === accessEpoch.current
+    if (mode === 'initial' && !transcriptRef.current) setLoading(true)
+    try {
+      const readWindow = mode !== 'initial' || !connected || !transcriptRef.current
+      const [rowReply, windowReply] = await Promise.allSettled([
+        api.get(gateway, token, ref, signal),
+        readWindow ? api.events(gateway, token, ref, view, conversationPageSize, {}, signal) : undefined,
+      ])
+      if (!current()) return
+      // A transient row failure must not hide a concurrent access revocation.
+      const denied = [rowReply, windowReply].find(reply => reply.status === 'rejected' &&
+        reply.reason instanceof ApiError && [401, 403, 404].includes(reply.reason.status))
+      if (denied?.status === 'rejected') throw denied.reason
+      if (rowReply.status === 'rejected') throw rowReply.reason
+      if (windowReply.status === 'rejected') throw windowReply.reason
+      const row = rowReply.value
+      const next = windowReply.value
+      setAuthorizedResults(true)
+      sessionRef.current = row
+      setSession(row)
+      if (!switched.current) {
+        setSessionModel(row.model ?? '')
+        setSessionEffort(row.effort ?? '')
+      }
+      switched.current = false
+      // A push during this request may already have newer stream state.
+      if (next && mine === transcriptRevision.current) {
         const previous = transcriptRef.current
-        if (!previous || previous.previous_cursor !== tr.previous_cursor || previous.events[0]?.message_id !== tr.events[0]?.message_id) {
-          resetOlder(tr.previous_cursor ?? 0)
+        reconcileOlder(previous, next)
+        transcriptRef.current = next
+        setTranscript(next)
+        if (previous && next.next_cursor > previous.next_cursor && userMoved.current && !atBottom.current) {
+          setNewAt(sessionKey)
         }
-        transcriptRef.current = tr
-        setTranscript(tr)
-        saveConversation(scope, sessionKey, view, { row, transcript: tr })
-        setEchoes((old) => settleEchoes(old, sessionKey, tr.events))
-        setQueued((old) => dropStarted(old, sessionKey, tr.events))
-        if (AppState.currentState === 'active' && visibleTurns.current === viewport.current) {
-          void markRead(sessionKey, throughOf(tr.events, row.updated_at), scope, { gateway, token, ref })
-        }
-        setError('')
+        setEchoes((old) => settleEchoes(old, sessionKey, next.events))
+        setQueued((old) => dropStarted(old, sessionKey, next.events))
         streamSend({
           op: 'watch', deltas: true, session: sessionKey, view: view === 'default' ? undefined : view,
           tail: conversationPageSize, reset: true,
         })
-      } catch (caught) {
-        if (!current()) return
-        if (caught instanceof ApiError && caught.status === 401) void signOut()
-        if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) dropCachedHistory()
-        if (mine === seq.current || !transcriptRef.current) setError(errorMessage(caught))
-      } finally {
-        if (current()) setLoading(false)
       }
-    },
-    [valid, gateway, token, ref, view, hydratedView, sessionKey, streamSend, signOut, scope, dropCachedHistory, resetOlder],
-  )
+      if (transcriptRef.current) saveConversation(scope, sessionKey, view, { row, transcript: transcriptRef.current })
+      setError('')
+    } catch (caught) {
+      if (!current()) return
+      if (caught instanceof ApiError && caught.status === 401) void signOut()
+      if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) dropCachedHistory()
+      if (mine === transcriptRevision.current || !transcriptRef.current) setError(errorMessage(caught))
+    } finally {
+      if (current()) setLoading(false)
+    }
+  })
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -462,59 +524,68 @@ function ConversationScreen({ scope }: { scope: string }) {
   }, [load])
 
   const loadOlder = useCallback(async () => {
-    let before = historyCursor.current
-    if (!valid || !token || !before || loadingOlder.current) return
-    const mine = ++olderSeq.current
-    loadingOlder.current = true
+    let before = olderRef.current.before
+    if (!canLoad || !isCurrentConnection() || !before || olderRequest.current) return
+    const request = new AbortController()
+    olderRequest.current = request
     setOlderBusy(true)
+    setOlderError('')
     try {
       // A 200-event page can consist entirely of events hidden by this view.
       let page: Transcript
+      const requested = new Set<number>()
       do {
-        page = await api.events(gateway, token, ref, view, conversationPageSize, { before })
-        if (mine !== olderSeq.current || currentView.current !== view) return
-        if (page.previous_cursor === before || page.next_cursor === before) return
-        if (page.events.length && !page.events[0].position && page.next_cursor > before) return
+        requested.add(before)
+        page = await api.events(gateway, token, ref, view, conversationPageSize, { before }, request.signal)
+        if (request.signal.aborted || !isCurrentConnection() || currentView.current !== view) return
+        if ((page.previous_cursor && requested.has(page.previous_cursor)) || page.next_cursor === before ||
+          (page.events.length && !page.events[0].position && page.next_cursor > before)) {
+          throw new Error('更早消息的分页位置无效')
+        }
         before = page.previous_cursor ?? 0
-        historyCursor.current = before
       } while (page.events.length === 0 && before > 0)
-      setOlderEvents(previous => [...page.events, ...previous])
+      replaceOlder({ events: [...page.events, ...olderRef.current.events], before })
       const updates = page.result_summaries ?? []
       if (updates.length) {
         for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
         setTurnResults(current => mergeResults(current, updates))
       }
     } catch (caught) {
-      if (mine !== olderSeq.current) return
+      if (request.signal.aborted || !isCurrentConnection()) return
       if (caught instanceof ApiError && caught.status === 401) void signOut()
-      if (caught instanceof ApiError && caught.status === 409) void load('silent')
-      if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) dropCachedHistory()
+      if (caught instanceof ApiError && caught.status === 409) {
+        invalidHistoryCursor.current = true
+        void load('silent')
+      }
+      if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) {
+        dropCachedHistory()
+        setError(errorMessage(caught))
+      } else {
+        setOlderError(errorMessage(caught))
+      }
     } finally {
-      if (mine === olderSeq.current) {
-        loadingOlder.current = false
+      if (olderRequest.current === request) {
+        olderRequest.current = null
         setOlderBusy(false)
       }
     }
-  }, [valid, token, gateway, ref, view, sessionKey, signOut, scope, load, dropCachedHistory])
+  }, [canLoad, token, gateway, ref, view, sessionKey, isCurrentConnection, signOut, scope, load, dropCachedHistory, replaceOlder])
 
   useEffect(() => {
-    if (transcript?.events.length === 0 && olderEvents.length === 0 && historyCursor.current > 0) {
+    if (transcript?.events.length === 0 && olderHistory.events.length === 0 && olderHistory.before && !olderError) {
       void loadOlder()
     }
-  }, [transcript, olderEvents.length, loadOlder])
-
-  useFocusEffect(
-    useCallback(() => {
-      void load('initial')
-      return undefined
-    }, [load]),
-  )
+  }, [transcript, olderHistory.events.length, olderHistory.before, olderError, loadOlder])
 
   useEffect(() => {
-    if (!focused || !valid || !token || connected) return
+    if (canLoad) void load('initial')
+  }, [canLoad, pollingKey, load])
+
+  useEffect(() => {
+    if (!canLoad || (connected && watchReady)) return
     const tick = setInterval(() => void load('silent'), 15000)
     return () => clearInterval(tick)
-  }, [focused, valid, token, connected, load])
+  }, [canLoad, connected, watchReady, load])
 
   useEffect(() => {
     if (!valid || !token || !ref.machine) return
@@ -537,23 +608,31 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   useEffect(() => {
     let live = true
-    void loadTitles().then((saved) => {
+    void loadTitles(scope).then((saved) => {
       if (live) setTitles(saved)
     })
     return () => { live = false }
-  }, [sessionKey])
+  }, [scope, sessionKey])
 
-  const loadCost = useCallback(() => {
-    if (!valid || !token) return
-    const mine = ++costSeq.current
+  const canLoadCost = authorizedResults && focused && foreground && valid && !!token
+  const costRevision = useRef(0)
+  const loadCost = useSingleFlight(JSON.stringify([scope, sessionKey]), canLoadCost, async signal => {
     // An older gateway has no priced endpoint; the conversation still works
     // and the header simply carries no estimate.
-    void api.sessionCost(gateway, token, ref).then((next) => {
-      if (mine === costSeq.current) setCost({ key: sessionKey, value: next })
-    }).catch(() => {
-      if (mine === costSeq.current) setCost({ key: sessionKey, value: null })
-    })
-  }, [valid, gateway, token, ref, sessionKey])
+    try {
+      for (;;) {
+        const revision = costRevision.current
+        const value = await api.sessionCost(gateway, token, ref, signal)
+        if (signal.aborted) return
+        setCost({ key: sessionKey, value })
+        if (revision === costRevision.current) return
+      }
+    } catch (error) {
+      if (!signal.aborted && error instanceof ApiError && [403, 404, 501].includes(error.status)) {
+        setCost({ key: sessionKey, value: null })
+      }
+    }
+  })
 
   // The watched transcript owns the turn state once it arrives.
   const sessionStatus = session?.status
@@ -561,37 +640,59 @@ function ConversationScreen({ scope }: { scope: string }) {
   const live = { status: liveStatus, incomplete_reason: session?.incomplete_reason }
   const tone = statusTone(live)
 
-  // The transcript is read one turn at a time. A push leaves the earlier
-  // turns' events untouched, and a memoized row compares by them, so only the
-  // turn that grew re-renders.
-  const turns = useMemo(() => {
-    const events = [...olderEvents, ...(transcript?.events ?? [])]
+  // Draft snapshots reuse the indexed formal history when the active turn is known.
+  const formal = useMemo(() => {
+    const events = [...olderHistory.events, ...(transcript?.events ?? [])]
     const completed = new Set(events.flatMap(event => event.stream_id ? [event.stream_id] : []))
-    if (connected && focused) {
-      for (const draft of drafts) {
-        if (!draft.stream_id || completed.has(draft.stream_id)) continue
-        const type = draft.type === 'assistant_delta' ? 'assistant' : draft.type === 'thinking_delta' ? 'thinking' : ''
-        if (type) events.push({ ...draft, type })
-      }
-    }
     // Pending calls are the calls whose result is not on this page; a call
     // that is already an event is that same call, not a second one.
     const shown = new Set(events.map((event) => event.call_id).filter(Boolean))
-    for (const pending of transcript?.pending ?? []) {
-      if (pending.call_id && shown.has(pending.call_id)) continue
-      events.push(pending)
-    }
-    return buildTurns(events, transcript?.status || sessionStatus || '')
-  }, [olderEvents, transcript, sessionStatus, drafts, connected, focused])
+    const pending = (transcript?.pending ?? []).filter(call => !call.call_id || !shown.has(call.call_id))
+    return { completed, events, pending, turns: buildTurns([...events, ...pending], liveStatus) }
+  }, [olderHistory.events, transcript?.events, transcript?.pending, liveStatus])
 
+  const turns = useMemo(() => {
+    if (!connected || !focused || !drafts.length) return formal.turns
+    const activeDrafts: TranscriptEvent[] = []
+    for (const draft of drafts) {
+      if (!draft.stream_id || formal.completed.has(draft.stream_id)) continue
+      const type = draft.type === 'assistant_delta' ? 'assistant' : draft.type === 'thinking_delta' ? 'thinking' : ''
+      if (type) activeDrafts.push({ ...draft, type })
+    }
+    if (!activeDrafts.length) return formal.turns
+    const projected = !formal.pending.length && projectActiveDrafts(formal.turns, activeDrafts, liveStatus)
+    if (projected) return projected
+    const calls = new Set(activeDrafts.map(draft => draft.call_id).filter(Boolean))
+    const pending = formal.pending.filter(call => !call.call_id || !calls.has(call.call_id))
+    return buildTurns([...formal.events, ...activeDrafts, ...pending], liveStatus)
+  }, [formal, drafts, connected, focused, liveStatus])
+
+  // The marker follows the last formal turn. It has to enter the viewport
+  // before a new cursor can advance the read mark, including after a push.
+  const readThrough = authorizedResults && turns.length && transcript?.events.length
+    ? throughOf(transcript.events)
+    : ''
+  const readMarker = readThrough ? `read:${view}:${transcript?.next_cursor}:${readThrough}` : ''
+  const conversationItems = useMemo<ConversationItem[]>(() => (
+    readMarker ? [...turns, { key: readMarker, readThrough }] : turns
+  ), [turns, readMarker, readThrough])
   useEffect(() => {
+    if (canLoad && visibleTurns.current === viewport.current && readMarker && readMarker === visibleReadMarker) {
+      void markRead(sessionKey, readThrough, scope, { gateway, token, ref })
+    }
+  }, [canLoad, gateway, readMarker, readThrough, ref, scope, sessionKey, token, visibleReadMarker])
+
+  const liveCost = isLiveStatus(liveStatus)
+  useEffect(() => {
+    if (!canLoadCost) return
+    costRevision.current++
     void loadCost()
-    if (!isLiveStatus(liveStatus)) return
+    if (!liveCost) return
     // A running turn spends as it works; a slow poll keeps the header honest
     // without fetching for every streamed delta.
     const timer = setInterval(loadCost, 15000)
     return () => clearInterval(timer)
-  }, [liveStatus, loadCost])
+  }, [canLoadCost, liveCost, loadCost])
 
   // The catalog comes from the machine that runs the session. Its CLI also
   // says which efforts it accepts; a model's own list wins when it has one.
@@ -608,11 +709,12 @@ function ConversationScreen({ scope }: { scope: string }) {
     ? selectedInfo.efforts
     : (cli?.capabilities?.efforts ?? [])
   const effortOptions = [...efforts]
-  if (effortChoice && !effortOptions.includes(effortChoice)) effortOptions.push(effortChoice)
   const modelLabel = selectedModel
     ? (models.find((model) => model.id === selectedModel)?.name || selectedModel)
     : '默认'
-  const effortText = effortChoice || sessionEffort
+  const requestedEffort = effortChoice || sessionEffort
+  const incompatibleEffort = incompatibleSetting(requestedEffort, efforts)
+  const effortText = incompatibleEffort ? '' : requestedEffort
   const canFast = ref.engine === 'codex' && speedReady && supportsFast(catalog, selectedModel)
   const serviceTier = ref.engine === 'codex' && (canFast || !machineInfo) ? speedPick : ''
 
@@ -632,7 +734,6 @@ function ConversationScreen({ scope }: { scope: string }) {
     if (accepted.length && effortChoice && !accepted.includes(effortChoice)) {
       setEffortPick({ session: sessionKey, value: '' })
     }
-    setPicker(null)
   }
 
   function steerCapable(changed: boolean): boolean {
@@ -652,8 +753,25 @@ function ConversationScreen({ scope }: { scope: string }) {
     )
   }
 
+  const delivery = usePendingDelivery(scope, ref, (attempt, accepted) => {
+    if (attempt.kind !== 'send' || accepted.kind !== 'send') return
+    setSendError('')
+    setNotice(accepted.result.mode === 'queued' ? '已确认排队' : '已确认接收')
+    saveComposerDraft(isCurrentConnection, sessionKey)
+    setComposerVersion(value => value + 1)
+    setModelPick({ session: sessionKey, value: '' })
+    setEffortPick({ session: sessionKey, value: '' })
+    void load('silent')
+  }, setSendError)
+  const recovering = !!(delivery.recovery || delivery.readError)
+
   async function send(text: string, queue: boolean, images: DraftImage[]): Promise<boolean> {
-    if (sendingNow.current) return false
+    if (sendingNow.current || delivery.checking || recovering) return false
+    if (incompatibleEffort) {
+      setSendError('当前模型不支持原思考等级，请在生成设置中重新选择')
+      setPicker('settings')
+      return false
+    }
     if (ref.engine === 'codex' && !speedReady) {
       setSendError('正在读取会话速度配置，请稍后发送')
       return false
@@ -665,40 +783,32 @@ function ConversationScreen({ scope }: { scope: string }) {
     // Queueing only means something while a turn runs; otherwise the message
     // starts the next turn anyway.
     const useQueue = (queue || images.length > 0) && managed && running
-    const attempt = imageSend(imageAttempt.current, [gateway, scope, sessionKey, text, modelChoice, effortChoice, tier ?? '', queue], images)
-    attempt.sendOptions ??= { queue: useQueue, model, effort, ...(tier ? { service_tier: tier } : {}) }
-    imageAttempt.current = attempt
+    const attempt = prepareSend({
+      kind: 'send', ref, text, options: { queue: useQueue, model, effort, service_tier: tier },
+    }, images)
     const echo: Echo = {
-      id: nextEcho.current++,
-      requestID: attempt.id,
+      id: attempt.id,
       text,
       at: new Date().toISOString(),
       after: throughOf(transcriptRef.current?.events ?? []),
+      afterPosition: transcriptRef.current?.events.at(-1)?.position,
       images,
     }
     setEchoes((current) => ({
       session: sessionKey,
-      items: [...(current.session === sessionKey ? current.items.filter(item => item.requestID !== attempt.id) : []), echo],
+      items: [...(current.session === sessionKey ? current.items : []), echo],
     }))
     setSending(true)
     setSendError('')
     setNotice('')
-    let unknown = false
     try {
-      const ids = await uploadImages(gateway, token, ref.machine, images, attempt)
-      const { result } = await api.send(gateway, token, ref, text, {
-        ...attempt.sendOptions,
-        attachment_ids: ids,
-        request_id: attempt.id,
-      }).catch(async caught => {
-        if (!(caught instanceof ApiError) || (caught.status !== 0 && caught.status < 500)) throw caught
-        const receipt = await api.sendReceipt(gateway, token, ref, attempt.id).catch(() => undefined)
-        if (receipt?.state === 'accepted' && receipt.result) return { result: receipt.result }
-        if (receipt?.state === 'rejected') throw new Error(receipt.failure || '归属机器拒绝了这条消息')
-        if (caught.status !== 502 || receipt?.state === 'pending') unknown = true
-        throw caught
-      })
-      imageAttempt.current = null
+      const accepted = await delivery.send(attempt)
+      if (accepted?.kind !== 'send') {
+        setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== echo.id) }))
+        return false
+      }
+      saveComposerDraft(isCurrentConnection, sessionKey)
+      const result = accepted.result
       // The daemon keeps the switch with the session from here on, so the
       // pickers go back to showing the session's setting. Sending a pick that
       // was already applied would re-pin a model the user chose once.
@@ -723,38 +833,24 @@ function ConversationScreen({ scope }: { scope: string }) {
         setQueued((current) => dropStarted({
           session: sessionKey,
           items: [
-            ...(current.session === sessionKey ? current.items : []),
+            ...(current.session === sessionKey ? current.items.filter(item => item.turnID !== turnID) : []),
             { turnID, text, images, steerable: steerCapable(!!model || !!effort || !!tier || images.length > 0) },
           ],
         }, sessionKey, transcriptRef.current?.events ?? []))
-        if (tier) {
-          void api.queue(gateway, token, ref).then(({ result: pending }) => {
-            const state = pending?.find(item => item.turn_id === turnID)
-            if (!state) return
-            setQueued(current => current.session === sessionKey ? {
-              ...current,
-              items: current.items.map(item => item.turnID === turnID ? { ...item, steerable: state.steerable } : item),
-            } : current)
-          }).catch(() => {})
-        }
       } else {
         setEchoes(current => settleEchoes({ session: sessionKey, items: current.items.map(item =>
           item.id === echo.id ? { ...item, accepted: true, turnID: result.turn_id } : item,
         ) }, sessionKey, transcriptRef.current?.events ?? []))
       }
-      await load('silent')
+      // The receipt already confirmed delivery. A slow follow-up read must
+      // not block the next draft or keep queue management disabled.
+      void load('silent')
       hapticSuccess()
       return true
     } catch (caught) {
       hapticError()
-      setEchoes((current) => ({
-        session: sessionKey,
-        items: current.session !== sessionKey ? [] : unknown
-          ? current.items.map(item => item.id === echo.id ? { ...item, unknown: true } : item)
-          : current.items.filter(item => item.id !== echo.id),
-      }))
-      if (caught instanceof ApiError && caught.status === 401) void signOut()
-      setSendError(unknown ? '发送结果未知，可用原内容重试查询回执。' : errorMessage(caught))
+      setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== echo.id) }))
+      setSendError(errorMessage(caught))
       return false
     } finally {
       sendingNow.current = false
@@ -808,18 +904,22 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
   }
 
-  const runningTurn = turns.at(-1)
-  const runningTurnID = runningTurn?.running && !runningTurn.id?.startsWith('history_') ? runningTurn.id : undefined
+  const running = isLive(live)
+  const runningTurnID = cancelTarget(running, turns.at(-1)?.id)
 
   async function command(kind: 'cancel' | 'stop', turnID?: string) {
     if (stoppingNow.current) return
+    if (kind === 'cancel' && !turnID) {
+      setSendError('正在同步当前回合，请稍后再试')
+      return
+    }
     stoppingNow.current = true
     setMenuOpen(false)
     setStopping(true)
     setSendError('')
     try {
       if (kind === 'stop') await api.stop(gateway, token, ref)
-      else await api.cancel(gateway, token, ref, turnID)
+      else if (turnID) await api.cancel(gateway, token, ref, turnID)
       await load('silent')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
@@ -854,8 +954,8 @@ function ConversationScreen({ scope }: { scope: string }) {
       const changed = wanted || session.custom_title
         ? await api.rename(gateway, token, ref, wanted)
         : null
-      await forgetLocalTitle(session)
-      setTitles(await loadTitles())
+      await forgetLocalTitle(scope, session)
+      setTitles(await loadTitles(scope))
       setRenameOpen(false)
       const shared = changed?.result.title
       if (shared !== undefined) {
@@ -875,7 +975,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     setSendError('')
     try {
       await api.archive(gateway, token, ref, !session?.archived)
-      router.back()
+      leaveConversation()
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
@@ -900,6 +1000,10 @@ function ConversationScreen({ scope }: { scope: string }) {
     listRef.current?.scrollToEnd({ animated: true })
   }
 
+  const queueError = useQueueSync(gateway, token, ref, session?.managed_id,
+    valid && authorizedResults && focused && foreground && !completionOnly(ref), connected, running,
+    sending || stopping || delivery.checking, transcriptRef, setQueued, signOut)
+
   if (!valid) return <Redirect href="/" />
   if (!token) return <Redirect href="/settings" />
 
@@ -907,10 +1011,9 @@ function ConversationScreen({ scope }: { scope: string }) {
   const sessionCost = cost?.key === sessionKey ? cost.value : null
   const heading = override || (session ? title(session) : (params.title ?? '会话'))
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
-  const readOnly = completionOnly(ref)
+  const readOnly = !authorizedResults || completionOnly(ref)
   const managed = !readOnly && !!session?.managed_id
-  const running = isLive({ ...live, status: liveStatus })
-  const queuedItems = queued.session === sessionKey ? queued.items : []
+  const queuedItems = !readOnly && queued.session === sessionKey ? queued.items : []
   const currentTurn = turns.length ? turns[turns.length - 1] : undefined
   const liveTurn = running && currentTurn?.running ? currentTurn : undefined
 
@@ -928,8 +1031,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       >
         <View style={styles.topRow}>
           <Pressable
-            onPress={() => router.back()}
-            hitSlop={8}
+            onPress={leaveConversation}
             accessibilityRole="button"
             accessibilityLabel="返回"
             style={({ pressed }) => [
@@ -967,7 +1069,6 @@ function ConversationScreen({ scope }: { scope: string }) {
           </View>
           <Pressable
             onPress={() => setMenuOpen(true)}
-            hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel="更多"
             style={({ pressed }) => [
@@ -1020,7 +1121,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             {session && !readOnly ? <SessionAgents session={session} scope={scope} /> : null}
           </View>
         ) : null}
-        {liveTurn ? <LiveProgress turn={liveTurn} /> : null}
+        {liveTurn && tone === 'run' && (showJump || detailsOpen) ? <LiveProgress turn={liveTurn} /> : null}
       </View>
 
       <KeyboardAvoidingView
@@ -1048,23 +1149,42 @@ function ConversationScreen({ scope }: { scope: string }) {
             <ResultMediaContext.Provider value={authorizedResults ? resultMedia : null}>
             <FlatList
               ref={listRef}
-              data={turns}
+              data={conversationItems}
               onViewableItemsChanged={onVisible}
+              viewabilityConfig={turnViewability}
               keyExtractor={(item) => item.key}
-              renderItem={({ item }) => <TurnRow turn={item} result={item.id ? turnResults.get(item.id) : undefined} />}
+              renderItem={({ item }) => 'readThrough' in item
+                ? <View style={styles.readMarker} />
+                : <TurnRow turn={item} result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
-                olderBusy || error ? (
-                  <View>
-                    {olderBusy ? (
-                      <ActivityIndicator size="small" color={c.muted} style={{ marginBottom: 8 }} />
-                    ) : null}
-                    {error ? (
-                      <Text style={[styles.banner, { color: c.danger, backgroundColor: c.sidebar }]}>
-                        {error}
-                      </Text>
-                    ) : null}
-                  </View>
-                ) : undefined
+                <View>
+                  {olderHistory.before > 0 && (
+                    <View style={styles.historyHeader}>
+                      {olderError && <Text style={[styles.historyError, { color: c.danger }]}>{olderError}</Text>}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityState={{ busy: olderBusy, disabled: olderBusy }}
+                        disabled={olderBusy}
+                        onPress={() => {
+                          userMoved.current = true
+                          atBottom.current = false
+                          void loadOlder()
+                        }}
+                        style={({ pressed }) => [styles.historyAction, pressed && { backgroundColor: c.hover }]}
+                      >
+                        {olderBusy && <ActivityIndicator size="small" color={c.muted} />}
+                        <Text style={{ color: c.text, fontSize: 13 }}>
+                          {olderBusy ? '正在加载更早消息…' : olderError ? '重试加载更早消息' : '加载更早消息'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
+                  {error ? (
+                    <Text style={[styles.banner, { color: c.danger, backgroundColor: c.sidebar }]}>
+                      {error}
+                    </Text>
+                  ) : null}
+                </View>
               }
               ListEmptyComponent={
                 <Text style={[styles.empty, { color: c.muted }]}>还没有消息</Text>
@@ -1073,7 +1193,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                 <>
                   {echoes.session === sessionKey
                     ? echoes.items.map((echo) => (
-                        <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images} state={echo.accepted ? "已接受" : echo.unknown ? "发送结果未知" : "发送中"} />
+                        <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images} state={echo.accepted ? '已接受' : '发送中'} />
                       ))
                     : null}
                   <UsageFooter events={transcript?.events ?? []} />
@@ -1112,7 +1232,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                 setJumpAt(distance >= 80 ? sessionKey : null)
                 if (distance < 80) setNewAt(null)
                 // Near the top, read the page above.
-                if (contentOffset.y < 160) void loadOlder()
+                if (contentOffset.y < 160 && !olderError) void loadOlder()
               }}
               scrollEventThrottle={100}
             />
@@ -1140,68 +1260,34 @@ function ConversationScreen({ scope }: { scope: string }) {
         </View>
 
         {queuedItems.length ? (
-          <View style={[styles.queue, { borderTopColor: c.border }]}>
-            {queuedItems.map((item) => (
-              <View
-                key={item.turnID}
-                style={[styles.queueRow, { backgroundColor: c.sidebar, borderColor: c.border }]}
-              >
-                <Text style={[styles.queueTag, { color: c.muted }]}>已排队</Text>
-                <Text style={[styles.queueText, { color: c.text }]} numberOfLines={1}>
-                  {item.text || `${item.images.length} 张图片`}
-                </Text>
-                {item.steerable ? (
-                  <Pressable
-                    onPress={() => void steerQueued(item)}
-                    disabled={sending}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="把这条消息加入正在运行的回合"
-                  >
-                    <Text style={[styles.queueAction, { color: c.accent }]}>转入当前</Text>
-                  </Pressable>
-                ) : (
-                  <Text style={[styles.queueAction, { color: c.muted }]}>需单独一轮</Text>
-                )}
-                <Pressable
-                  onPress={() => void takeBackQueued(item)}
-                  disabled={sending}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="撤回排队消息"
-                >
-                  <Text style={[styles.queueAction, { color: c.danger }]}>撤回</Text>
-                </Pressable>
-              </View>
-            ))}
-          </View>
+          <MessageQueue items={queuedItems} sending={sending} onSteer={steerQueued} onRemove={takeBackQueued} />
         ) : null}
 
+        {!readOnly && recovering && <PendingDelivery delivery={delivery} />}
         {!readOnly && (
+          <View style={recovering ? { display: 'none' } : undefined}>
           <Composer
-            sending={sending}
+            key={composerVersion}
+            session={sessionKey}
+            connection={isCurrentConnection}
+            sending={sending || delivery.checking}
             canQueue={managed && running}
             error={sendError}
-            notice={notice}
-            status={stopping ? '正在停止…' : reconnecting && !connected ? '实时连接重试中…' : running ? '正在执行' : undefined}
+            notice={notice || queueError}
+            status={stopping ? '正在停止…' : managed && running && !runningTurnID ? '正在同步当前回合…' : reconnecting && !connected ? '实时连接重试中…' : undefined}
             stopping={stopping}
-            onStop={managed && running ? () => {
-              if (runningTurnID) void command('cancel', runningTurnID)
-              else setSendError('正在同步当前回合，请稍后再试')
-            } : undefined}
-            modelLabel={models.length ? `模型 ${modelLabel}` : undefined}
-            effortLabel={efforts.length ? `思考 ${effortLabel(effortText || '默认')}` : undefined}
-            canFast={canFast}
-            fastActive={serviceTier === 'priority'}
-            inheritsSpeed={serviceTier === ''}
-            onToggleFast={toggleFast}
-            onPickModel={() => setPicker('model')}
-            onPickEffort={() => setPicker('effort')}
+            onStop={managed && runningTurnID ? () => void command('cancel', runningTurnID) : undefined}
+            modelLabel={models.length ? modelLabel : undefined}
+            effortLabel={incompatibleEffort ? '请选择思考等级' : efforts.length ? effortLabel(effortText || '默认') : undefined}
+            fast={canFast ? serviceTier || 'inherited' : undefined}
+            onPickSettings={() => setPicker('settings')}
             onSend={send}
           />
+          </View>
         )}
         {managed && running && transcript && <AgentActions events={transcript.events}
           gateway={gateway} token={token} session={ref} />}
+        <BottomInset />
       </KeyboardAvoidingView>
 
       <FilePreview
@@ -1219,7 +1305,7 @@ function ConversationScreen({ scope }: { scope: string }) {
           {!readOnly && session ? (
             <MenuRow
               label="重命名会话"
-              detail="只改这台手机上的显示名"
+              detail="标题会同步到其他设备"
               icon={<Pencil size={16} color={c.text} strokeWidth={1.7} />}
               onPress={() => {
                 setMenuOpen(false)
@@ -1240,7 +1326,8 @@ function ConversationScreen({ scope }: { scope: string }) {
           {managed && running ? (
             <MenuRow
               label="取消当前回合"
-              detail="只结束这一轮，保留会话和记录"
+              disabled={!runningTurnID || stopping}
+              detail={runningTurnID ? '只结束这一轮，保留会话和记录' : '正在同步当前回合，请稍后再试'}
               icon={<CircleSlash size={17} color={c.text} strokeWidth={1.7} />}
               onPress={() => {
                 setMenuOpen(false)
@@ -1393,15 +1480,14 @@ function ConversationScreen({ scope }: { scope: string }) {
 
       <ModelEffortSheets picker={picker} models={modelOptions} efforts={effortOptions}
         model={selectedModel} effort={effortText} onModel={chooseModel} onClose={() => setPicker(null)}
-        onEffort={level => { setEffortPick({ session: sessionKey, value: level }); setPicker(null) }} />
+        fast={canFast ? { active: serviceTier === 'priority', inherited: serviceTier === '', onToggle: toggleFast } : undefined}
+        onEffort={level => setEffortPick({ session: sessionKey, value: level })} />
       {originalImage && <OriginalImageModal connection={resultConnection} target={originalImage.target} gallery={originalImage.gallery} onClose={() => setOriginalImage(undefined)} />}
     </View>
   )
 }
 
-// LiveProgress is the running turn's state in the fixed header, where it stays
-// visible however far the transcript is scrolled. The inline trace says the
-// same thing; this is the line a user can find without hunting.
+// The inline trace covers normal reading. Repeat progress when browsing history or details.
 function LiveProgress({ turn }: { turn: Turn }) {
   const { c } = useTheme()
   const [, setTick] = useState(0)
@@ -1422,7 +1508,7 @@ function LiveProgress({ turn }: { turn: Turn }) {
   }
   return (
     <View style={[styles.liveBar, { backgroundColor: c.sidebar, borderTopColor: c.border }]}>
-      <ActivityIndicator size="small" color={c.warning} />
+      <ActivityIndicator size="small" color={c.running} />
       <Text style={[styles.liveText, { color: c.muted }]} numberOfLines={1}>
         正在执行{elapsed ? ` · ${elapsed}` : ''}{tool ? ` · ${oneLine(tool, 48)}` : ''}
       </Text>
@@ -1453,16 +1539,16 @@ const styles = StyleSheet.create({
     paddingTop: 4,
   },
   iconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
   titleButton: {
     flex: 1,
     minWidth: 0,
-    minHeight: 36,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -1472,8 +1558,8 @@ const styles = StyleSheet.create({
   h1: {
     flex: 1,
     minWidth: 0,
-    fontSize: 16,
-    lineHeight: 21,
+    fontSize: 17,
+    lineHeight: 23,
     fontWeight: '600',
   },
   statusChip: {
@@ -1500,7 +1586,8 @@ const styles = StyleSheet.create({
     paddingTop: 4,
   },
   statusText: {
-    fontSize: 12,
+    flexShrink: 1,
+    fontSize: 13,
   },
   sync: {
     fontSize: 12,
@@ -1531,6 +1618,18 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 20,
   },
+  readMarker: { height: 1 },
+  historyHeader: { alignItems: 'center', marginBottom: 8 },
+  historyError: { alignSelf: 'stretch', fontSize: 13, lineHeight: 19 },
+  historyAction: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
   banner: {
     marginBottom: 10,
     paddingHorizontal: 10,
@@ -1543,32 +1642,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 13,
     marginTop: 40,
-  },
-  queue: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingTop: 8,
-    gap: 6,
-  },
-  queueRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  queueTag: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  queueText: {
-    flex: 1,
-    fontSize: 12,
-  },
-  queueAction: {
-    fontSize: 11,
   },
   failure: {
     alignItems: 'center',

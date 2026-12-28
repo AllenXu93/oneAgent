@@ -13,15 +13,17 @@ registerHooks({
   },
 })
 
-const { legacyFollows, readFollows, writeFollows } = await import('../src/lib/follows.ts')
+const { legacyFollows, mergeSessionFlags, readFollows, writeFollows } = await import('../src/lib/follows.ts')
 const { api } = await import('../src/lib/api.ts')
+const { writeSecret } = await import('../src/lib/storage.ts')
 
 test('legacy follows retire only after confirmation and respect remote removals', async t => {
+  const owner = 'owner-scope'
   const refs = ['a', 'b', 'c'].map(native_id => ({ machine: 'mac', engine: 'codex', native_id }))
   const old = new Set(['mac:codex:a', 'mac:codex:b', 'mac:codex:c'])
-  await writeFollows(old)
+  await writeFollows(owner, old)
   const visible = [refs[0], { ...refs[1], follow: { value: false, at: 12 } }]
-  const { remaining, changes } = legacyFollows(visible, await readFollows())
+  const { remaining, changes } = legacyFollows(visible, await readFollows(owner))
   assert.deepEqual(remaining, new Set(['mac:codex:a', 'mac:codex:c']))
   assert.deepEqual(changes, { 'mac:codex:a': { follow: { value: true, at: 1 } } })
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -35,4 +37,26 @@ test('legacy follows retire only after confirmation and respect remote removals'
   const confirmed = legacyFollows(visible, remaining)
   assert.deepEqual(confirmed.changes, {})
   assert.deepEqual(confirmed.remaining, new Set(['mac:codex:c']))
+})
+
+test('device-wide follows cannot affect an account whose visible session has the same ref', async () => {
+  const session = { machine: 'mac', engine: 'codex', native_id: 'shared' }
+  const ref = 'mac:codex:shared'
+  await writeSecret('oneagent.followed', JSON.stringify([ref]))
+  const first = 'first-scope'
+  const second = 'second-scope'
+  assert.deepEqual(legacyFollows([session], await readFollows(first)).changes, {})
+  await writeFollows(first, new Set([ref]))
+  assert.deepEqual(legacyFollows([session], await readFollows(second)).changes, {})
+  await writeFollows(second, new Set())
+  await writeFollows('', new Set([ref]))
+  assert.deepEqual(await readFollows(first), new Set([ref]))
+  assert.deepEqual(await readFollows(''), new Set())
+})
+
+test('search and live copies merge follow and pin by their own versions', () => {
+  const live = { title: 'Current title', follow: { value: true, at: 10 }, pin: { value: false, at: 30 } }
+  const result = { title: 'Earlier title', follow: { value: false, at: 20 }, pin: { value: true, at: 15 } }
+  assert.deepEqual(mergeSessionFlags(live, result), { ...live, follow: result.follow })
+  assert.deepEqual(mergeSessionFlags(result, live), { ...result, pin: live.pin })
 })

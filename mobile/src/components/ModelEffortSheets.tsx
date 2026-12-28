@@ -1,11 +1,13 @@
-import { ScrollView } from 'react-native'
+import { ScrollView, StyleSheet, Text } from 'react-native'
+import { Zap } from 'lucide-react-native'
 import { MenuRow, Sheet, SheetSection } from './Sheet'
 import type { ModelInfo } from '@/lib/api'
 import { effortLabel } from '@/lib/format'
+import { useTheme } from '@/lib/theme'
 
-export type ModelPicker = 'model' | 'effort' | null
+export type ModelPicker = 'model' | 'effort' | 'settings' | null
 
-export function ModelEffortSheets({ picker, models, efforts, model, effort, onModel, onEffort, onClose, allowDefault }: {
+export function ModelEffortSheets({ picker, models, efforts, model, effort, onModel, onEffort, onClose, allowDefault, fast }: {
   picker: ModelPicker
   models: ModelInfo[]
   efforts: string[]
@@ -15,27 +17,45 @@ export function ModelEffortSheets({ picker, models, efforts, model, effort, onMo
   onEffort: (value: string) => void
   onClose: () => void
   allowDefault?: boolean
+  fast?: { active: boolean; inherited: boolean; onToggle: () => void }
 }) {
+  const { c } = useTheme()
+  const combined = picker === 'settings'
+  const title = combined ? '生成设置' : picker === 'model' ? '选择模型' : '思考等级'
+  const heading = [styles.heading, { color: c.muted }]
   return (
-    <>
-      <Sheet visible={picker === 'model'} onClose={onClose} title="选择模型">
-        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 4 }}>
+    <Sheet visible={picker !== null} onClose={onClose} title={title}>
+      <ScrollView keyboardShouldPersistTaps="handled">
+        {combined && fast ? (
           <SheetSection>
+            <MenuRow label="Fast 模式" toggle selected={fast.active} onPress={fast.onToggle}
+              icon={<Zap size={18} color={fast.active ? c.warning : c.muted} />}
+              detail={fast.inherited ? '当前跟随 Codex CLI' : fast.active ? '已启用加速' : '标准速度'} />
+          </SheetSection>
+        ) : null}
+        {picker === 'model' || (combined && models.length > 0) ? (
+          <SheetSection>
+            {combined ? <Text accessibilityRole="header" style={heading}>模型</Text> : null}
             {allowDefault && <MenuRow label="默认模型" selected={!model} onPress={() => onModel('')} />}
             {models.map(item => <MenuRow key={item.id} label={item.name || item.id}
               detail={item.name && item.name !== item.id ? item.id : undefined}
               selected={item.id === model} onPress={() => onModel(item.id)} />)}
             {!models.length && !allowDefault && <MenuRow label="没有可切换的模型" detail="目标机器还没有上报模型列表" onPress={onClose} />}
           </SheetSection>
-        </ScrollView>
-      </Sheet>
-      <Sheet visible={picker === 'effort'} onClose={onClose} title="思考等级">
-        <SheetSection>
-          {allowDefault && <MenuRow label="默认" selected={!effort} onPress={() => onEffort('')} />}
-          {efforts.map(level => <MenuRow key={level} label={effortLabel(level)} detail={level}
-            selected={level === effort} onPress={() => onEffort(level)} />)}
-        </SheetSection>
-      </Sheet>
-    </>
+        ) : null}
+        {picker === 'effort' || (combined && efforts.length > 0) ? (
+          <SheetSection>
+            {combined ? <Text accessibilityRole="header" style={heading}>思考等级</Text> : null}
+            {allowDefault && <MenuRow label="默认" selected={!effort} onPress={() => onEffort('')} />}
+            {efforts.map(level => <MenuRow key={level} label={effortLabel(level)} detail={level}
+              selected={level === effort} onPress={() => onEffort(level)} />)}
+          </SheetSection>
+        ) : null}
+      </ScrollView>
+    </Sheet>
   )
 }
+
+const styles = StyleSheet.create({
+  heading: { fontSize: 13, fontWeight: '600', marginTop: 14, paddingHorizontal: 10, paddingBottom: 4 },
+})

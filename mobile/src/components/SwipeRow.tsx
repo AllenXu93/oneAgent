@@ -58,19 +58,19 @@ export function SwipeRow({
     [translateX],
   )
 
-  // The parent closes every other row when one opens.
+  // A long press can also open a row. The parent closes every other row.
   useEffect(() => {
-    if (!open && openRef.current) {
-      openRef.current = false
-      setRevealed(false)
+    if (open !== openRef.current) {
+      openRef.current = open
+      setRevealed(open)
       Animated.spring(translateX, {
-        toValue: 0,
+        toValue: open ? -total : 0,
         useNativeDriver: true,
         speed: 22,
         bounciness: 0,
       }).start()
     }
-  }, [open, translateX])
+  }, [open, total, translateX])
 
   // The handlers below run on touch, never while rendering; the rule cannot
   // see that once they are handed to PanResponder.
@@ -99,10 +99,14 @@ export function SwipeRow({
 
   return (
     <View style={styles.wrap} {...responder.panHandlers}>
-      <View style={[styles.actions, { width: total }]}>
+      <View pointerEvents={revealed ? 'auto' : 'none'} style={[styles.actions, { width: total }]}
+        accessibilityElementsHidden={!revealed}
+        importantForAccessibility={revealed ? 'auto' : 'no-hide-descendants'}>
         {actions.map((action) => (
           <Pressable
             key={action.key}
+            disabled={!revealed}
+            focusable={revealed}
             onPress={() => {
               settle(0)
               action.onPress()
@@ -124,7 +128,9 @@ export function SwipeRow({
       <Animated.View
         style={{ backgroundColor: c.sidebar, transform: [{ translateX }] }}
       >
-        {children}
+        <View accessibilityElementsHidden={revealed} importantForAccessibility={revealed ? 'no-hide-descendants' : 'auto'}>
+          {children}
+        </View>
         {revealed ? (
           <Pressable
             style={StyleSheet.absoluteFill}

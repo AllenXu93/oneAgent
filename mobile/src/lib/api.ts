@@ -175,8 +175,6 @@ export interface MachineInfo {
   updated_at?: string
 }
 
-// RunResult is what a cross-machine create leaves behind: the session the
-// machine started, already named the way every other route names it.
 // MachineStatus is one machine the gateway has heard from.
 export interface MachineStatus {
   machine: string
@@ -251,6 +249,7 @@ export interface SendOptions {
 // the running turn, or steered into it. A queued message carries the turn ID
 // that steer/remove act on.
 export interface SendResult {
+  id?: string
   key?: string
   mode?: string
   turn_id?: string
@@ -258,9 +257,16 @@ export interface SendResult {
   kind?: string
 }
 
-export interface SendReceipt {
+export interface QueueEntry {
+  turn_id: string
+  text: string
+  steerable: boolean
+  separate_turn?: boolean
+}
+
+export interface SendReceipt<T = SendResult> {
   state: 'accepted' | 'rejected' | 'pending' | 'unknown'
-  result?: SendResult
+  result?: T
   failure?: string
 }
 
@@ -402,8 +408,8 @@ export const api = {
     return request<void>(gateway, token, '/v1/notifications/devices', { method, body: JSON.stringify(device) })
   },
 
-  list(gateway: string, token: string, limit = 200): Promise<SessionList> {
-    return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }))
+  list(gateway: string, token: string, limit = 200, signal?: AbortSignal): Promise<SessionList> {
+    return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }), { signal })
   },
 
   searchSessions(gateway: string, token: string, options: {
@@ -413,8 +419,8 @@ export const api = {
       '/v1/sessions/search' + query(options), { signal })
   },
 
-  workspaces(gateway: string, token: string): Promise<WorkspaceGroup[]> {
-    return request<WorkspaceGroup[]>(gateway, token, '/v1/workspaces')
+  workspaces(gateway: string, token: string, signal?: AbortSignal): Promise<WorkspaceGroup[]> {
+    return request<WorkspaceGroup[]>(gateway, token, '/v1/workspaces', { signal })
   },
 
   rename(gateway: string, token: string, ref: Ref, title: string) {
@@ -423,16 +429,16 @@ export const api = {
     })
   },
 
-  get(gateway: string, token: string, ref: Ref): Promise<Session> {
-    return request<Session>(gateway, token, sessionPath(ref))
+  get(gateway: string, token: string, ref: Ref, signal?: AbortSignal): Promise<Session> {
+    return request<Session>(gateway, token, sessionPath(ref), { signal })
   },
 
   agents(gateway: string, token: string, ref: Ref): Promise<Session[]> {
     return request<Session[]>(gateway, token, sessionPath(ref) + '/agents')
   },
 
-  sessionCost(gateway: string, token: string, ref: Ref): Promise<SessionCost> {
-    return request<SessionCost>(gateway, token, sessionPath(ref) + '/cost')
+  sessionCost(gateway: string, token: string, ref: Ref, signal?: AbortSignal): Promise<SessionCost> {
+    return request<SessionCost>(gateway, token, sessionPath(ref) + '/cost', { signal })
   },
 
   /** file reads one path under the session's working directory, on its machine. */
@@ -467,11 +473,13 @@ export const api = {
     view: TranscriptView = 'default',
     tail = 200,
     window?: { before?: number },
+    signal?: AbortSignal,
   ): Promise<Transcript> {
     return request<Transcript>(
       gateway,
       token,
       sessionPath(ref) + '/events' + query({ view: view === 'default' ? '' : view, tail, window: !!window || undefined, before: window?.before }),
+      { signal },
     )
   },
 
@@ -523,8 +531,18 @@ export const api = {
     return request<SendReceipt>(gateway, token, sessionPath(ref) + '/messages/' + encodeURIComponent(requestID), undefined, 5_000)
   },
 
-  queue(gateway: string, token: string, ref: Ref): Promise<{ result: { turn_id: string; steerable: boolean }[] }> {
-    return request(gateway, token, sessionPath(ref) + '/queue')
+  createReceipt(gateway: string, token: string, machine: string, engine: string, requestID: string): Promise<SendReceipt<RunResult>> {
+    const path = '/v1/machines/' + encodeURIComponent(machine) + '/runs/' + encodeURIComponent(requestID)
+    return request(gateway, token, path + query({ engine }), undefined, 5_000)
+  },
+
+  async queue(gateway: string, token: string, ref: Ref, signal?: AbortSignal) {
+    const reply = await request<{ result: QueueEntry[] }>(gateway, token, sessionPath(ref) + '/queue', { signal })
+    if (!Array.isArray(reply?.result) || reply.result.some(row =>
+      typeof row?.turn_id !== 'string' || !row.turn_id || typeof row.text !== 'string' ||
+      typeof row.steerable !== 'boolean' || (row.separate_turn != null && typeof row.separate_turn !== 'boolean')
+    )) throw new Error('排队列表格式无效')
+    return reply
   },
 
   steer(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: SendResult }> {
@@ -579,7 +597,7 @@ export const api = {
     })
   },
 
-  cancel(gateway: string, token: string, ref: Ref, turnID?: string): Promise<{ result: unknown }> {
+  cancel(gateway: string, token: string, ref: Ref, turnID: string): Promise<{ result: unknown }> {
     return request<{ result: unknown }>(gateway, token, sessionPath(ref) + '/cancel', {
       method: 'POST',
       body: JSON.stringify({ turn_id: turnID }),

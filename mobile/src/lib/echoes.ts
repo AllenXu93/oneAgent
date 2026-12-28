@@ -1,4 +1,4 @@
-import type { TranscriptEvent } from './api'
+import type { QueueEntry, TranscriptEvent } from './api'
 import type { DraftImage } from './imageDrafts'
 import { matchesImagePrompt } from './results.ts'
 
@@ -6,18 +6,17 @@ import { matchesImagePrompt } from './results.ts'
 // is drawn as the user's own bubble with a sending mark until the real event
 // arrives, so a send never looks lost while a machine resumes or uploads.
 export interface Echo {
-  id: number
-  requestID: string
+  id: string
   text: string
   at: string
   images: DraftImage[]
   /** The send receipt binds a draft to the CLI's formal user event. */
   accepted?: boolean
-  unknown?: boolean
   turnID?: string
   // The newest event the transcript had when this message was sent. A real
   // event at or after it is the one this echo was waiting for, so matching
   // stays off the phone's clock, which may differ from the machine's.
+  afterPosition?: number
   after: string
 }
 
@@ -38,8 +37,12 @@ export interface Queued {
 function belongsToEcho(event: TranscriptEvent, echo: Echo): boolean {
   if (event.type !== 'user') return false
   if (event.turn_id && event.turn_id !== echo.turnID && event.turn_id.startsWith('turn_')) return false
-  const from = Date.parse(echo.after)
-  if (Number.isFinite(from) && Date.parse(event.ts) < from) return false
+  if (echo.afterPosition && event.position) {
+    if (event.position <= echo.afterPosition) return false
+  } else {
+    const from = Date.parse(echo.after)
+    if (Number.isFinite(from) && Date.parse(event.ts) < from) return false
+  }
   return echo.images.length
     ? matchesImagePrompt(event.parts, echo.text, echo.images.length)
     : event.text === echo.text
@@ -79,4 +82,28 @@ export function dropStarted(
   const started = new Set(events.map((event) => event.turn_id).filter(Boolean))
   const kept = state.items.filter((item) => !started.has(item.turnID))
   return kept.length === state.items.length ? state : { session, items: kept }
+}
+
+// Only a full successful snapshot can remove tasks withdrawn on another device.
+// Local image previews are useful while mounted but never supply the queue order.
+export function reconcileQueue(
+  current: { session: string; items: Queued[] },
+  session: string,
+  rows: QueueEntry[],
+  events: TranscriptEvent[],
+) {
+  const local = new Map(current.session === session ? current.items.map(item => [item.turnID, item]) : [])
+  const seen = new Set<string>()
+  const items: Queued[] = []
+  for (const row of rows) {
+    if (!row.turn_id || seen.has(row.turn_id)) continue
+    seen.add(row.turn_id)
+    items.push({
+      turnID: row.turn_id,
+      text: row.text || '',
+      images: local.get(row.turn_id)?.images ?? [],
+      steerable: !!row.steerable && !row.separate_turn,
+    })
+  }
+  return dropStarted({ session, items }, session, events)
 }

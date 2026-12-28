@@ -124,7 +124,7 @@ export function SessionAgents({ session, scope }: { session: Session; scope: str
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingHorizontal: 16, marginTop: 3 },
-  button: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 30 },
+  button: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44 },
   text: { fontSize: 12 },
   error: { fontSize: 12, paddingHorizontal: 16 },
   list: { maxHeight: 420 },

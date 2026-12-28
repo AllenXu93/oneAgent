@@ -132,12 +132,14 @@ test('resultFiles uses content-addressed URIs and fences delete and out-of-order
   const fsMod = moduleURL(`
     export const files = new Map()
     export const dirs = new Set(['file:///cache'])
+    export const listed = []
     export const pendingWrites = []
     export let deferWrites = false
     export function setDeferWrites(v) { deferWrites = v }
     export const Paths = { cache: 'file:///cache' }
     export class Directory {
       constructor(parent, name) {
+        if (name === 'unavailable-fs') throw new Error('filesystem unavailable')
         const base = typeof parent === 'string' ? parent : parent.uri
         this.name = name
         this.uri = base.replace(/\\/$/, '') + '/' + name
@@ -151,6 +153,7 @@ test('resultFiles uses content-addressed URIs and fences delete and out-of-order
         }
       }
       list() {
+        listed.push(this.uri)
         const out = []
         const prefix = this.uri + '/'
         const seenDirs = new Set()
@@ -227,13 +230,18 @@ test('resultFiles uses content-addressed URIs and fences delete and out-of-order
   const pngB = { name: 'chart.png', mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' }
   assert.notEqual(resultImageContentTag(pngA.mime, pngA.data), resultImageContentTag(pngB.mime, pngB.data))
 
+  assert.doesNotThrow(() => rf.clearResultFiles('unavailable-fs'))
   rf.activateResultFiles(scope)
   const ctrl = new AbortController()
 
   // 1. Replacing bytes produces a brand-new URI and removes the stale file.
   const uriA = await rf.saveResultImage(scope, session, key, pngA, ctrl.signal)
   assert.ok(uriA && fsState.files.get(uriA)?.data === pngA.data)
+  const parent = 'file:///cache/oneAgent-results/' + scope
+  assert.ok(fsState.listed.includes(parent))
+  fsState.listed.length = 0
   const uriB = await rf.saveResultImage(scope, session, key, pngB, ctrl.signal)
+  assert.equal(fsState.listed.includes(parent), false, 'under-budget writes should not rescan other sessions')
   assert.ok(uriB && uriB !== uriA)
   assert.equal(fsState.files.has(uriA), false)
   assert.equal(fsState.files.get(uriB)?.data, pngB.data)

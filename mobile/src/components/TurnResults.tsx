@@ -30,8 +30,12 @@ function denied(error: unknown) {
   return error instanceof ApiError && [401, 403].includes(error.status)
 }
 
-export function TurnResultsEntry({ turnID, result, stamp, canShare }: {
-  turnID: string; result?: TurnResult; stamp?: string; canShare?: boolean
+export function TurnResultsEntry({ turnID, result, copyAction, stamp, canShare }: {
+  turnID?: string
+  result?: TurnResult
+  copyAction?: React.ReactNode
+  stamp?: string
+  canShare?: boolean
 }) {
   const { c } = useTheme()
   const media = useContext(ResultMediaContext)
@@ -40,7 +44,7 @@ export function TurnResultsEntry({ turnID, result, stamp, canShare }: {
   const scope = media?.connection.scope
   const session = media && refOf(media.connection.session)
   useEffect(() => {
-    if (!scope || !session || result) return
+    if (!scope || !session || !turnID || result) return
     let active = true
     void readResult(scope, session, turnID).then(value => { if (active) setCached(value) })
     return () => { active = false }
@@ -54,25 +58,44 @@ export function TurnResultsEntry({ turnID, result, stamp, canShare }: {
     artifacts.length > 0 && `${artifacts.length} 个产物`,
   ].filter(Boolean).join(' · ')
   const detail = hints || (resultPending(summary) ? '准备中…' : '')
-  const share = media && canShare && /^[A-Za-z0-9_-]{16,80}$/.test(turnID)
+  const showResults = !!(media && turnID && detail)
+  const share = !!(media && turnID && canShare && /^[A-Za-z0-9_-]{16,80}$/.test(turnID))
+  const showActions = !!(copyAction || share || stamp)
   return (
     <>
-      {(stamp || media && detail || share) ? <View style={styles.entryRow}>
-        {stamp && <Text style={{ color: c.muted, fontSize: 10 }}>{stamp}</Text>}
-        {media && detail ? <Pressable accessibilityRole="button" accessibilityLabel={`查看本轮结果，${detail}`}
-          onPress={() => setPage('home')} hitSlop={{ top: 4, bottom: 4 }}
-          style={({ pressed }) => [styles.entry, { backgroundColor: pressed ? c.hover : c.canvas, borderColor: c.border }]}>
-          <Layers size={13} color={c.muted} strokeWidth={1.8} />
-          <Text style={{ color: c.text, fontSize: 12, fontWeight: '600' }}>本轮结果</Text>
-          <Text style={{ color: c.muted, fontSize: 11 }}>{detail}</Text>
-          <ChevronRight size={13} color={c.muted} />
-        </Pressable> : null}
-        {share ? <Pressable accessibilityRole="button" accessibilityLabel="分享本轮"
-          onPress={() => setPage('share')} style={styles.shareButton}>
-          <Share2 size={15} color={c.muted} />
-        </Pressable> : null}
-      </View> : null}
-      {media && page && <TurnResultsScreen connection={media.connection} turnID={turnID} summary={summary} pushed={result}
+      {showResults && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`查看本轮结果，${detail}`}
+          onPress={() => setPage('home')}
+          style={({ pressed }) => [styles.entry, { backgroundColor: pressed ? c.pressed : c.hover, borderColor: c.border }]}
+        >
+          <Layers size={18} color={c.text} strokeWidth={1.7} />
+          <View style={styles.entryText}>
+            <Text style={[styles.entryTitle, { color: c.text }]}>本轮结果</Text>
+            <Text style={[styles.entryDetail, { color: c.muted }]}>{detail}</Text>
+          </View>
+          <ChevronRight size={16} color={c.muted} />
+        </Pressable>
+      )}
+      {showActions && (
+        <View style={styles.actions}>
+          {copyAction}
+          {share && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="分享本轮"
+              onPress={() => setPage('share')}
+              style={({ pressed }) => [styles.shareButton, pressed && { backgroundColor: c.pressed }]}
+            >
+              <Share2 size={15} color={c.muted} strokeWidth={1.8} />
+              <Text style={[styles.actionLabel, { color: c.muted }]}>分享</Text>
+            </Pressable>
+          )}
+          {stamp ? <Text style={[styles.stamp, { color: c.muted }]}>{stamp}</Text> : null}
+        </View>
+      )}
+      {media && turnID && page && <TurnResultsScreen connection={media.connection} turnID={turnID} summary={summary} pushed={result}
         initialPage={page} onSummary={setCached} onClose={() => setPage(undefined)} />}
     </>
   )
@@ -632,10 +655,21 @@ function LoadError({ message, retry }: { message: string; retry: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  entryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  shareButton: { width: 44, height: 44, justifyContent: 'center', alignItems: 'center' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 4 },
+  shareButton: {
+    minWidth: 44, minHeight: 44, maxWidth: '100%', borderRadius: 8, flexDirection: 'row',
+    alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 5,
+  },
+  actionLabel: { flexShrink: 1, fontSize: 12 },
+  stamp: { flexShrink: 1, marginStart: 'auto', fontSize: 12, fontVariant: ['tabular-nums'] },
   headerAction: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
-  entry: { minHeight: 36, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8 },
+  entry: {
+    minHeight: 44, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row',
+    alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 10,
+  },
+  entryText: { flex: 1, minWidth: 0, gap: 2 },
+  entryTitle: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
+  entryDetail: { fontSize: 12, lineHeight: 18 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, minHeight: 49, borderBottomWidth: StyleSheet.hairlineWidth },
   body: { padding: 14, gap: 11, paddingBottom: 25 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 3 },

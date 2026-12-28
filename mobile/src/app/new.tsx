@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -11,7 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native'
-import { router } from 'expo-router'
+import { Redirect, router, useFocusEffect } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronLeft, Zap } from 'lucide-react-native'
 
@@ -19,17 +19,28 @@ import { AddImages, DraftImages } from '@/components/DraftImages'
 import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
 import { MenuRow } from '@/components/Sheet'
 import { ApiError, api, errorMessage, type MachineInfo, type MachineStatus, type Session } from '@/lib/api'
+import { incompatibleSetting } from '@/lib/sessionControls'
 import { useAuth } from '@/lib/auth'
 import { notificationScope } from '@/lib/completionDevice'
 import { effortLabel, shortPath } from '@/lib/format'
-import { imageSend, uploadImages, type DraftImage, type ImageSend } from '@/lib/imageDrafts'
+import type { DraftImage } from '@/lib/imageDrafts'
+import { prepareSend, type PendingSend, type Accepted } from '@/lib/pendingSend'
+import { PendingDelivery, usePendingDelivery } from '@/components/PendingDelivery'
 import { saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
 import { radius, useTheme } from '@/lib/theme'
 
 export default function NewSessionScreen() {
+  const { gateway, token, changingConnection } = useAuth()
+  if (changingConnection) return <Redirect href="/" />
+  if (!token) return <Redirect href="/settings" />
+  const scope = notificationScope(gateway, token)
+  return <NewSessionForm key={scope} scope={scope} />
+}
+
+function NewSessionForm({ scope }: { scope: string }) {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
-  const { token, gateway, signOut } = useAuth()
+  const { token, gateway, signOut, isCurrentConnection } = useAuth()
 
   const [sessions, setSessions] = useState<Session[]>([])
   const [inventory, setInventory] = useState<MachineStatus[]>([])
@@ -45,7 +56,14 @@ export default function NewSessionScreen() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [images, setImages] = useState<DraftImage[]>([])
-  const attempt = useRef<ImageSend | null>(null)
+  const focused = useRef(false)
+  useFocusEffect(useCallback(() => {
+    focused.current = true
+    return () => { focused.current = false }
+  }, []))
+  const delivery = usePendingDelivery(scope, undefined, (draft, accepted) => void finishCreate(draft, accepted), setError)
+  const recovering = !!(delivery.recovery || delivery.readError)
+  const frozen = busy || recovering || delivery.checking
   const creating = useRef(false)
 
   useEffect(() => {
@@ -77,8 +95,6 @@ export default function NewSessionScreen() {
       void api.machine(gateway, token, name, controller.signal).then(info => {
         if (controller.signal.aborted) return
         setCatalog({ machine: name, info })
-        const installed = info.clis?.filter(cli => cli.installed) ?? []
-        if (installed.length) setEngine(current => installed.some(cli => cli.cli === current) ? current : installed[0].cli)
       }).catch(error => {
         if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) void signOut()
       })
@@ -101,6 +117,12 @@ export default function NewSessionScreen() {
     return Array.from(new Set(pool.map((session) => session.engine))).sort()
   }, [sessions, machine, info])
   const noEngine = !!info?.clis?.length && !engines.length
+  // A late catalog can replace the default engine. Apply the same reset as
+  // a manual change, including after a failed send has unfrozen the form.
+  const fallback = info?.clis?.length && !engines.includes(engine) ? engines[0] : undefined
+  useEffect(() => {
+    if (!frozen && fallback) pickEngine(fallback)
+  }, [fallback, frozen])
   const modelCatalog = info?.models?.[engine]
   const models = modelCatalog?.models ?? []
   const selectedModel = models.find(item => item.id === (model || modelCatalog?.default))
@@ -148,7 +170,12 @@ export default function NewSessionScreen() {
   }
 
   async function create() {
-    if (creating.current) return
+    if (creating.current || frozen || fallback || noEngine) return
+    if (incompatibleSetting(effort.trim(), efforts)) {
+      setError('请为当前模型重新选择思考等级')
+      setPicker('effort')
+      return
+    }
     const m = machine.trim()
     const e = engine.trim()
     const dir = cwd.trim()
@@ -166,43 +193,11 @@ export default function NewSessionScreen() {
         effort: effort.trim() || undefined,
         ...(canFast && serviceTier ? { service_tier: serviceTier } : {}),
       }
-      const scope = notificationScope(gateway, token)
-      const send = imageSend(attempt.current, [scope, m, e, dir, text, settings], images)
-      attempt.current = send
-      const ids = await uploadImages(gateway, token, m, images, send)
-      const { result } = await api.create(gateway, token, {
-        machine: m,
-        engine: e,
-        cwd: dir,
-        prompt: text,
-        ...settings,
-        request_id: send.id,
-        ...(ids.length ? { attachment_ids: ids } : {}),
-      })
-      attempt.current = null
-      if (settings.service_tier) {
-        const ref = { machine: m, engine: result.engine || e, native_id: result.native_id ?? '' }
-        try {
-          await saveSessionSpeed(scope, ref, settings.service_tier, result.id)
-        } catch {
-          Alert.alert('会话已启动', '无法保存续聊速度。')
-        }
-      }
-      if (result.engine && result.native_id) {
-        router.replace({
-          pathname: '/session',
-          params: {
-            machine: m,
-            engine: result.engine,
-            native_id: result.native_id,
-            title: result.title ?? (text.slice(0, 60) || '图片会话'),
-          },
-        })
-        return
-      }
-      Alert.alert('已发送', '会话已在目标机器上启动，稍后会出现在列表里。', [
-        { text: '好', onPress: back },
-      ])
+      const draft = prepareSend({
+        kind: 'create', input: { machine: m, engine: e, cwd: dir, prompt: text, ...settings },
+      }, images)
+      const accepted = await delivery.send(draft)
+      if (accepted) await finishCreate(draft, accepted)
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setError(errorMessage(caught))
@@ -212,7 +207,37 @@ export default function NewSessionScreen() {
     }
   }
 
-  const canSend = !busy && !noEngine && (!!prompt.trim() || images.length > 0)
+  async function finishCreate(draft: PendingSend, accepted: Accepted) {
+    if (draft.kind !== 'create' || accepted.kind !== 'create') return
+    const { result } = accepted
+    const { machine: m, engine: e, prompt: text, service_tier } = draft.input
+    if (service_tier) {
+      const ref = { machine: m, engine: result.engine || e, native_id: result.native_id ?? '' }
+      try {
+        await saveSessionSpeed(scope, ref, service_tier, result.id)
+      } catch {
+        if (focused.current && isCurrentConnection()) Alert.alert('会话已启动', '无法保存续聊速度。')
+      }
+    }
+    if (!focused.current || !isCurrentConnection()) return
+    if (result.engine && result.native_id) {
+      router.replace({
+        pathname: '/session',
+        params: {
+          machine: m,
+          engine: result.engine,
+          native_id: result.native_id,
+          title: result.title ?? (text.slice(0, 60) || '图片会话'),
+        },
+      })
+      return
+    }
+    Alert.alert('已发送', '会话已在目标机器上启动，稍后会出现在列表里。', [
+      { text: '好', onPress: back },
+    ])
+  }
+
+  const canSend = !frozen && !fallback && !noEngine && (!!prompt.trim() || images.length > 0)
 
   return (
     <View style={{ flex: 1, backgroundColor: c.canvas }}>
@@ -224,7 +249,6 @@ export default function NewSessionScreen() {
       >
         <Pressable
           onPress={back}
-          hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel="返回"
           style={({ pressed }) => [
@@ -243,25 +267,29 @@ export default function NewSessionScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          pointerEvents={frozen ? 'none' : 'auto'}
+          accessibilityElementsHidden={frozen}
+          importantForAccessibility={frozen ? 'no-hide-descendants' : 'auto'}
           contentContainerStyle={{ padding: 16, paddingBottom: 20, gap: 18 }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
         >
           <Section title="运行位置">
             <Field label="机器">
-              <Input value={machine} onChangeText={pickMachine} placeholder="macbook" c={c} />
+              <Input disabled={frozen} value={machine} onChangeText={pickMachine} placeholder="macbook" c={c} />
               <Chips values={machines} active={machine} onPick={pickMachine}
                 format={name => inventory.some(item => item.machine === name && item.online === false) ? `${name} · 离线` : name} />
             </Field>
 
             <Field label="引擎">
               {noEngine && <Text style={[styles.hint, { color: c.muted }]}>这台机器没有上报已安装的引擎。</Text>}
-              {info?.clis?.length ? null : <Input value={engine} onChangeText={pickEngine} placeholder="claude" c={c} />}
+              {info?.clis?.length ? null : <Input disabled={frozen} value={engine} onChangeText={pickEngine} placeholder="claude" c={c} />}
               <Chips values={engines} active={engine} onPick={pickEngine} />
             </Field>
 
             <Field label="工作目录">
               <Input
+                disabled={frozen}
                 value={cwd}
                 onChangeText={setCwd}
                 placeholder="/Users/you/code/project"
@@ -274,6 +302,8 @@ export default function NewSessionScreen() {
 
           <Section title="消息">
             <TextInput
+              accessibilityLabel="首条消息"
+              editable={!frozen}
               value={prompt}
               onChangeText={setPrompt}
               placeholder="让 agent 做什么…"
@@ -288,7 +318,7 @@ export default function NewSessionScreen() {
             <View style={styles.images}>
               <AddImages
                 images={images}
-                disabled={busy}
+                disabled={frozen}
                 onChange={(added) => {
                   setError('')
                   setImages((previous) => [...previous, ...added])
@@ -298,7 +328,7 @@ export default function NewSessionScreen() {
               <DraftImages
                 images={images}
                 onRemove={
-                  busy
+                  frozen
                     ? undefined
                     : (index) => setImages((current) => current.filter((_, i) => i !== index))
                 }
@@ -311,13 +341,13 @@ export default function NewSessionScreen() {
               <View style={{ flex: 1 }}>
                 <Field label="模型">
                   {models.length ? <MenuRow label={model ? selectedModel?.name || model : '默认模型'} onPress={() => setPicker('model')} /> :
-                    <Input value={model} onChangeText={setModel} placeholder="默认（可手动输入）" c={c} />}
+                    <Input disabled={frozen} value={model} onChangeText={setModel} placeholder="默认（可手动输入）" c={c} />}
                 </Field>
               </View>
               <View style={{ flex: 1 }}>
                 <Field label="思考等级">
                   {efforts.length ? <MenuRow label={effort ? effortLabel(effort) : '默认'} onPress={() => setPicker('effort')} /> :
-                    <Input value={effort} onChangeText={setEffort} placeholder="默认" c={c} />}
+                    <Input disabled={frozen} value={effort} onChangeText={setEffort} placeholder="默认" c={c} />}
                 </Field>
               </View>
             </View>
@@ -333,7 +363,7 @@ export default function NewSessionScreen() {
                     alignSelf: 'flex-start',
                     gap: 6,
                     paddingHorizontal: 12,
-                    height: 36,
+                    minHeight: 44,
                     borderRadius: radius,
                     borderWidth: 1,
                     borderColor: serviceTier === 'priority' ? c.warning : c.border,
@@ -385,8 +415,12 @@ export default function NewSessionScreen() {
           ]}
         >
           {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
+          {recovering ? <PendingDelivery delivery={delivery} /> : (
           <Pressable
             onPress={() => void create()}
+            accessibilityRole="button"
+            accessibilityLabel="创建并发送"
+            accessibilityState={{ disabled: !canSend, busy }}
             disabled={!canSend}
             style={({ pressed }) => [
               styles.primary,
@@ -399,6 +433,7 @@ export default function NewSessionScreen() {
               <Text style={[styles.primaryText, { color: c.accentText }]}>创建并发送</Text>
             )}
           </Pressable>
+          )}
         </View>
       </KeyboardAvoidingView>
     </View>
@@ -428,12 +463,14 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function Input({
+  disabled,
   value,
   onChangeText,
   placeholder,
   c,
   autoCapitalize,
 }: {
+  disabled: boolean
   value: string
   onChangeText: (text: string) => void
   placeholder: string
@@ -442,6 +479,7 @@ function Input({
 }) {
   return (
     <TextInput
+      editable={!disabled}
       value={value}
       onChangeText={onChangeText}
       placeholder={placeholder}
@@ -479,10 +517,15 @@ function Chips({
           <Pressable
             key={value}
             onPress={() => onPick(value)}
+            accessibilityRole="button"
+            accessibilityState={{ selected: on }}
+            accessibilityLabel={format ? format(value) : value}
             style={{
               paddingHorizontal: 12,
               paddingVertical: 6,
-              borderRadius: 999,
+              minHeight: 44,
+              justifyContent: 'center',
+              borderRadius: 22,
               borderWidth: StyleSheet.hairlineWidth,
               borderColor: on ? c.accent : c.border,
               backgroundColor: on ? c.accent : 'transparent',
@@ -511,8 +554,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   iconButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -526,7 +569,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '600',
     letterSpacing: 0.3,
     paddingHorizontal: 2,
@@ -544,6 +587,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   input: {
+    minHeight: 44,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius,
     paddingHorizontal: 12,
@@ -556,8 +600,8 @@ const styles = StyleSheet.create({
     borderRadius: radius,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 15,
-    lineHeight: 21,
+    fontSize: 16,
+    lineHeight: 24,
   },
   images: {
     flexDirection: 'row',
@@ -569,8 +613,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   hint: {
-    fontSize: 11,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 19,
     textAlign: 'center',
     paddingHorizontal: 8,
   },

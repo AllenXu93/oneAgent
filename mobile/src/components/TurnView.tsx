@@ -32,10 +32,10 @@ import {
   type TurnBlock,
   type TurnTool,
 } from '@/lib/turns'
+import { CopyText } from './CopyText'
 import { DraftImages } from './DraftImages'
 import { MessageParts } from './ResultMedia'
 import { TurnResultsEntry } from './TurnResults'
-import { CopyText } from './CopyText'
 
 const outputLimit = 20_000
 
@@ -62,7 +62,7 @@ function stepFace(block: TurnBlock, c: Palette): { mark: ReactNode; label: strin
     const tool = block.tool
     if (!tool) return { mark: <Circle size={11} color={c.muted} strokeWidth={2} />, label: '工具', text: '', color: c.muted }
     const face = toolFace(tool, c)
-    if (tool.status === 'pending') return { ...face, label: '运行中…', color: c.warning }
+    if (tool.status === 'pending') return { ...face, label: '运行中…', color: c.running }
     if (tool.status === 'failed') return { ...face, label: '失败', color: c.danger }
     return face
   }
@@ -187,7 +187,7 @@ function CodeBlock({ label, text, color }: { label?: string; text: string; color
   return (
     <View style={{ gap: 4 }}>
       {label ? <Text style={[styles.blockLabel, { color: c.muted }]}>{label}</Text> : null}
-      <Text selectable style={[styles.monoText, { color: color ?? c.text, backgroundColor: c.canvas }]}>
+      <Text selectable style={[styles.monoText, { color: color ?? c.text, backgroundColor: c.bubble }]}>
         {text}
       </Text>
     </View>
@@ -204,15 +204,16 @@ function ToolDetails({ tool }: { tool: TurnTool }) {
   return (
     <View style={styles.details}>
       {tool.command ? <CodeBlock text={`$ ${tool.command}`} /> : null}
-      {tool.path ? <Text style={[styles.detailLine, { color: c.muted }]}>{tool.path}</Text> : null}
-      {tool.pattern ? <Text style={[styles.detailLine, { color: c.muted }]}>pattern {tool.pattern}</Text> : null}
+      {tool.path ? <Text selectable style={[styles.detailLine, { color: c.text }]}>{tool.path}</Text> : null}
+      {tool.pattern ? <Text selectable style={[styles.detailLine, { color: c.text }]}>pattern {tool.pattern}</Text> : null}
       {diff.length ? (
         <View style={{ gap: 4 }}>
           <Text style={[styles.blockLabel, { color: c.muted }]}>变更</Text>
-          <View style={[styles.diff, { backgroundColor: c.canvas }]}>
+          <View style={[styles.diff, { backgroundColor: c.bubble }]}>
             {diff.map((line, index) => (
               <Text
                 key={index}
+                selectable
                 style={[
                   styles.diffLine,
                   { color: line.sign === '-' ? c.danger : c.success },
@@ -258,25 +259,26 @@ function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
   return (
     <View>
       <Pressable
-        onPress={() => expandable && setOpen((value) => !value)}
-        style={styles.stepRow}
+        onPress={expandable ? () => setOpen((value) => !value) : undefined}
+        style={({ pressed }) => [styles.stepRow, pressed && { backgroundColor: c.pressed }]}
+        accessible={expandable}
         accessibilityRole={expandable ? 'button' : undefined}
         accessibilityState={expandable ? { expanded: open } : undefined}
       >
         {face.mark}
-        <Text style={[styles.stepLabel, { color: face.color }]} numberOfLines={1}>
-          {face.label}
-        </Text>
-        {face.text ? (
-          <Text style={[styles.stepText, { color: c.muted }]} numberOfLines={1}>
-            {face.text}
+        <View style={styles.stepSummary}>
+          <Text style={[styles.stepLabel, { color: face.color }]}>
+            {face.label}
           </Text>
-        ) : (
-          <View style={{ flex: 1 }} />
-        )}
+          {face.text ? (
+            <Text style={[styles.stepText, { color: c.text }]} numberOfLines={1}>
+              {face.text}
+            </Text>
+          ) : null}
+        </View>
         {expandable ? (
           <ChevronRight
-            size={11}
+            size={14}
             color={c.muted}
             strokeWidth={1.8}
             style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
@@ -335,30 +337,33 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
   if (!running && !foldable && !elapsed) return null
 
   const runningText = runningTool ? toolText(runningTool) : ''
+  const duration = elapsed ? `用时 ${elapsed}` : ''
+  const status = waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
   return (
     <View style={styles.trace}>
       <Pressable
-        onPress={() => foldable && setOpen((value) => !value)}
-        style={styles.traceHead}
+        onPress={foldable ? () => setOpen((value) => !value) : undefined}
+        style={({ pressed }) => [styles.traceHead, pressed && { backgroundColor: c.pressed }]}
+        accessible={foldable}
         accessibilityRole={foldable ? 'button' : undefined}
         accessibilityState={foldable ? { expanded: open } : undefined}
       >
-        {running && !waiting ? (
-          <ActivityIndicator size="small" color={c.warning} style={styles.spinner} />
-        ) : null}
-        <Text style={[styles.traceText, { color: c.muted }]}>
-          {waiting ?? (running ? (elapsed ? `正在执行… · 用时 ${elapsed}` : '正在执行…') : elapsed ? `用时 ${elapsed}` : '运行步骤')}
-        </Text>
-        {running && runningText ? (
-          <Text style={[styles.traceText, { color: c.muted, flexShrink: 1 }]} numberOfLines={1}>
-            · {oneLine(runningText, 50)}
+        {running && !waiting
+          ? <ActivityIndicator size="small" color={c.running} />
+          : <Clock size={16} color={waiting ? c.warning : c.muted} strokeWidth={1.8} />}
+        <View style={styles.stepSummary}>
+          <Text style={[styles.traceText, { color: waiting ? c.warning : running ? c.running : c.muted }]}>
+            {status}
           </Text>
-        ) : (
-          <View style={{ flex: 1 }} />
-        )}
+          {running && runningText ? (
+            <Text style={[styles.traceText, { color: c.muted }]} numberOfLines={1}>
+              {oneLine(runningText, 50)}
+            </Text>
+          ) : null}
+        </View>
         {foldable ? (
           <ChevronRight
-            size={11}
+            size={14}
             color={c.muted}
             strokeWidth={1.8}
             style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
@@ -366,8 +371,8 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
         ) : null}
       </Pressable>
       {open && foldable ? (
-        <View style={styles.traceBody}>
-          <Text style={[styles.stepsLabel, { color: c.muted }]} numberOfLines={1}>
+        <View style={[styles.traceBody, { borderColor: c.border }]}>
+          <Text style={[styles.stepsLabel, { color: c.muted }]}>
             {stepsLabel(hidden)}
           </Text>
           <ScrollView style={styles.steps} nestedScrollEnabled>
@@ -377,14 +382,13 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
               ))}
             </View>
           </ScrollView>
-          <View style={[styles.divider, { backgroundColor: c.border }]} />
           <Pressable
             onPress={() => setOpen(false)}
-            style={styles.collapse}
+            style={({ pressed }) => [styles.collapse, pressed && { backgroundColor: c.pressed }]}
             accessibilityRole="button"
             accessibilityLabel="收起运行步骤"
           >
-            <ChevronUp size={11} color={c.muted} strokeWidth={1.8} />
+            <ChevronUp size={14} color={c.muted} strokeWidth={1.8} />
             <Text style={[styles.traceText, { color: c.muted }]}>收起</Text>
           </Pressable>
         </View>
@@ -426,7 +430,6 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
 // TurnRow draws one turn: the messages that are the conversation, and the
 // single fold that holds the work between them.
 function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
-  const { c } = useTheme()
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
   const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} />
@@ -438,19 +441,25 @@ function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
       case 'user':
         rows.push(<UserBlock key={`user-${index}`} block={block} turnID={turn.id} />)
         break
-      case 'assistant':
+      case 'assistant': {
+        const turnID = block === parts.final ? turn.id : undefined
+        const replyText = block.parts?.length
+          ? block.parts.flatMap(part => part.type === 'text' && part.text ? [part.text] : []).join('\n\n')
+          : block.text ?? ''
         rows.push(
           <View key={`assistant-${index}`} style={styles.assistant}>
             <MessageParts parts={block.parts} text={block.text ?? ''} turnID={turn.id} />
-            <CopyText text={block.parts?.length
-              ? block.parts.flatMap(part => part.type === 'text' && part.text ? [part.text] : []).join('\n\n')
-              : block.text ?? ''} label="复制回复" />
-            {block === parts.final && turn.id
-              ? <TurnResultsEntry turnID={turn.id} result={result} stamp={clock(block.time)} canShare={!turn.running} />
-              : <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>}
+            <TurnResultsEntry
+              turnID={turnID}
+              result={turnID ? result : undefined}
+              copyAction={replyText ? <CopyText text={replyText} label="复制回复" /> : undefined}
+              stamp={clock(block.time)}
+              canShare={!turn.running}
+            />
           </View>,
         )
         break
+      }
       case 'error':
         rows.push(<ErrorBlock key={`error-${index}`} block={block} />)
         break
@@ -511,62 +520,63 @@ export function UsageFooter({ events }: { events: TranscriptEvent[] }) {
 
 const styles = StyleSheet.create({
   turn: {
-    marginBottom: 16,
+    marginBottom: 20,
   },
   userWrap: {
     alignItems: 'flex-end',
-    marginBottom: 10,
+    marginBottom: 12,
   },
   userBubble: {
-    maxWidth: '82%',
+    maxWidth: '88%',
     borderRadius: 12,
     borderBottomRightRadius: 4,
-    paddingHorizontal: 13,
-    paddingVertical: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
   assistant: {
-    marginBottom: 10,
+    gap: 4,
+    marginBottom: 12,
   },
   body: {
-    fontSize: 15,
-    lineHeight: 22,
+    fontSize: 16,
+    lineHeight: 24,
   },
   stamp: {
-    fontSize: 11.5,
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
   },
   stampRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    marginTop: 4,
+    gap: 4,
+    marginTop: 6,
   },
   trace: {
-    marginBottom: 10,
+    marginBottom: 12,
   },
   traceHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    alignSelf: 'flex-start',
-    paddingVertical: 3,
-  },
-  spinner: {
-    transform: [{ scale: 0.6 }],
-    marginHorizontal: -4,
+    gap: 8,
+    minHeight: 44,
+    borderRadius: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
   },
   traceText: {
-    fontSize: 11.5,
+    fontSize: 13,
+    lineHeight: 19,
   },
   traceBody: {
-    marginTop: 2,
-    paddingLeft: 4,
-    paddingRight: 2,
-    paddingBottom: 2,
+    marginStart: 12,
+    borderStartWidth: StyleSheet.hairlineWidth,
+    paddingStart: 8,
   },
   stepsLabel: {
-    fontSize: 11.5,
-    paddingHorizontal: 2,
-    paddingVertical: 3,
+    fontSize: 13,
+    lineHeight: 19,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
   },
   steps: {
     maxHeight: 240,
@@ -574,65 +584,74 @@ const styles = StyleSheet.create({
   stepRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 8,
+    minHeight: 44,
+    borderRadius: 8,
     paddingVertical: 5,
-    paddingHorizontal: 2,
+    paddingHorizontal: 6,
+  },
+  stepSummary: {
+    flex: 1,
+    minWidth: 0,
   },
   stepLabel: {
-    fontSize: 11,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
   },
   stepText: {
-    flex: 1,
-    fontSize: 11.5,
+    fontSize: 13,
+    lineHeight: 18,
   },
   stepDetails: {
-    paddingLeft: 26,
-    paddingBottom: 6,
-    paddingRight: 2,
-    gap: 6,
+    paddingStart: 26,
+    paddingEnd: 6,
+    paddingBottom: 8,
+    gap: 8,
   },
   stepBody: {
-    fontSize: 11.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 19,
   },
   details: {
     gap: 8,
   },
   blockLabel: {
-    fontSize: 11.5,
+    fontSize: 13,
+    lineHeight: 19,
     fontWeight: '600',
   },
   detailLine: {
-    fontSize: 11,
+    fontSize: 13,
+    lineHeight: 19,
   },
   monoText: {
     fontFamily: mono,
-    fontSize: 11.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 19,
     borderRadius: 6,
-    padding: 8,
+    padding: 10,
   },
   diff: {
     borderRadius: 6,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
     gap: 1,
   },
   diffLine: {
     fontFamily: mono,
-    fontSize: 11,
-    lineHeight: 16,
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    marginTop: 4,
+    fontSize: 13,
+    lineHeight: 19,
   },
   collapse: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    minHeight: 44,
+    minWidth: 44,
+    borderRadius: 8,
     paddingVertical: 6,
-    paddingHorizontal: 2,
+    paddingHorizontal: 6,
     alignSelf: 'flex-start',
   },
   error: {
@@ -645,12 +664,13 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   errorLabel: {
-    fontSize: 10,
+    fontSize: 13,
+    lineHeight: 19,
     fontWeight: '600',
   },
   errorBody: {
-    fontSize: 12,
-    lineHeight: 18,
+    fontSize: 13,
+    lineHeight: 19,
   },
   usage: {
     fontSize: 11,

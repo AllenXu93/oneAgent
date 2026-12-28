@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useFocusEffect } from 'expo-router'
+import { useCallback, useRef, useState } from 'react'
 import { api, ApiError, errorMessage, refOf, type Session } from './api'
 
 type Options = Parameters<typeof api.searchSessions>[2]
@@ -12,35 +13,46 @@ export function useSessionSearch(gateway: string, token: string, scope: string, 
   const [state, setState] = useState<{ key: string; page?: Page; error?: string; loading?: boolean }>()
   const controller = useRef<AbortController | null>(null)
   const fetching = useRef(false)
+  const completed = useRef('')
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!scope || !q) return
     const next = new AbortController()
     controller.current = next
     fetching.current = false
-    const debounce = setTimeout(() => {
-      void api.searchSessions(gateway, token, { q, machine, engine, active }, next.signal).then(page => {
-        if (!next.signal.aborted) setState({ key, page })
-      }).catch(error => {
-        if (next.signal.aborted) return
-        const message = error instanceof ApiError && (error.status === 400 || error.status === 404)
-          ? '此网关暂不支持历史搜索，已显示近期匹配会话。'
-          : `历史搜索失败，已显示近期匹配会话。${errorMessage(error)}`
-        setState({ key, error: message })
-      })
-    }, 250)
+    let debounce: ReturnType<typeof setTimeout> | undefined
+    if (completed.current === key) {
+      // Leave already loaded pages in place when coming back from a conversation.
+      setState(previous => previous?.key === key && previous.loading ? { ...previous, loading: false } : previous)
+    } else {
+      debounce = setTimeout(() => {
+        void api.searchSessions(gateway, token, { q, machine, engine, active }, next.signal).then(page => {
+          if (next.signal.aborted) return
+          completed.current = key
+          setState({ key, page })
+        }).catch(error => {
+          if (next.signal.aborted) return
+          const message = error instanceof ApiError && (error.status === 400 || error.status === 404)
+            ? '此网关暂不支持历史搜索，已显示近期匹配会话。'
+            : `历史搜索失败，已显示近期匹配会话。${errorMessage(error)}`
+          completed.current = key
+          setState({ key, error: message })
+        })
+      }, 250)
+    }
     return () => {
       clearTimeout(debounce)
       next.abort()
+      if (controller.current === next) controller.current = null
     }
-  }, [key, scope, q, machine, engine, active, gateway, token])
+  }, [key, scope, q, machine, engine, active, gateway, token]))
 
   const current = state?.key === key ? state : undefined
 
   async function more() {
     const after = current?.page?.next_cursor
     const request = controller.current
-    if (!after || !request || fetching.current) return
+    if (!after || !request || request.signal.aborted || fetching.current) return
     fetching.current = true
     setState(previous => previous?.key === key ? { ...previous, loading: true, error: undefined } : previous)
     try {
@@ -61,5 +73,5 @@ export function useSessionSearch(gateway: string, token: string, scope: string, 
     }
   }
 
-  return { page: current?.page, error: current?.error, loading: !!q && (!current || !!current.loading), more, retry }
+  return { page: current?.page, error: current?.error, loading: !!scope && !!q && (!current || !!current.loading), more, retry }
 }

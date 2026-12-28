@@ -8,34 +8,28 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native'
 import { Redirect, router, useFocusEffect } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Archive,
-  ChevronRight,
-  Clock3,
-  Folder,
-  FolderOpen,
-  Layers,
+  ChevronDown,
   Monitor,
   Pin,
   Plus,
-  Search,
   Settings,
-  SlidersHorizontal,
   Star,
 } from 'lucide-react-native'
 
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
-import { SessionRow } from '@/components/SessionRow'
+import { BranchRow, SessionRow } from '@/components/SessionRow'
+import { SessionListHeader, summaryStatuses } from '@/components/SessionListHeader'
 import { SwipeRow } from '@/components/SwipeRow'
 import { ApiError, api, errorMessage, refOf, type Session, type SessionFlags } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { hapticLight } from '@/lib/haptics'
-import { legacyFollows, readFollows, writeFollows } from '@/lib/follows'
+import { legacyFollows, mergeSessionFlags, readFollows, writeFollows } from '@/lib/follows'
 import {
   listStatusMatches,
   listStatuses,
@@ -58,10 +52,11 @@ import {
   matchesSession,
   recentRows,
   resolveWorkspaces,
-  sessionWorkspaceName,
   toggle,
   withAncestors,
   workspaceIndex,
+  workspaceFilters,
+  workspaceOf,
   workspaceRows,
   type ListRow,
   type MyMode,
@@ -71,7 +66,7 @@ import { radius, useTheme } from '@/lib/theme'
 
 const noSessions: Session[] = []
 
-type ListMenu = 'machine' | 'view' | 'filter' | null
+type ListMenu = 'machine' | 'filter' | null
 type FilterGroup = 'workspace' | 'agent' | 'status' | 'time' | 'display'
 
 const filterGroups: { id: FilterGroup; label: string }[] = [
@@ -87,6 +82,12 @@ function toggleChoice<T extends string>(current: T[], value: T): T[] {
 }
 
 export default function SessionListScreen() {
+  // A list can stay mounted behind Settings. Never replay its query on a new connection.
+  const { scope } = useGatewayFeed()
+  return <SessionList key={scope} />
+}
+
+function SessionList() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
   const { gateway, token, signOut } = useAuth()
@@ -120,6 +121,7 @@ export default function SessionListScreen() {
   const [openRow, setOpenRow] = useState<string | null>(null)
   const [read, setRead] = useState<ReadState | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
+  const [focused, setFocused] = useState(false)
   // Render stays pure: the clock advances when a push lands, not mid-render.
   const [now, setNow] = useState(() => Date.now())
   const searchText = query.trim()
@@ -135,9 +137,12 @@ export default function SessionListScreen() {
     for (const row of sessions) {
       const key = refOf(row)
       const found = byKey.get(key)
-      if (found
-        ? Date.parse(row.updated_at) >= Date.parse(found.updated_at)
-        : matchesSession(row, searchText)) byKey.set(key, row)
+      if (found) {
+        const newer = Date.parse(row.updated_at) >= Date.parse(found.updated_at)
+        byKey.set(key, newer ? mergeSessionFlags(row, found) : mergeSessionFlags(found, row))
+      } else if (matchesSession(row, searchText)) {
+        byKey.set(key, row)
+      }
     }
     return Array.from(byKey.values())
   }, [search.page, searchText, sessions, titles])
@@ -154,25 +159,29 @@ export default function SessionListScreen() {
   }, [refresh, searchText, retrySearch])
 
   useEffect(() => {
-    if (!list) return
+    if (!scope || !list) return
     const at = Date.now()
-    void initializeRead(list.sessions, at).then((next) => {
-      if (next) setRead(next)
+    void initializeRead(scope, list.sessions, at).then((next) => {
+      if (next) setRead(current => current?.since ? current : next)
     })
-  }, [list])
+  }, [list, scope])
 
-  const [focused, setFocused] = useState(false)
   useFocusEffect(
     useCallback(() => {
+      if (!scope) return
+      let alive = true
       setFocused(true)
       setNow(Date.now())
-      void readFollows().then(setFollowed)
       // Returning from a conversation brings its new read mark and any title
       // chosen there with it.
-      void loadRead().then(setRead)
-      void loadTitles().then(setTitles)
-      return () => setFocused(false)
-    }, []),
+      void readFollows(scope).then(saved => { if (alive) setFollowed(saved) })
+      void loadRead(scope).then(saved => { if (alive) setRead(current => saved.since ? saved : current ?? saved) })
+      void loadTitles(scope).then(saved => { if (alive) setTitles(saved) })
+      return () => {
+        alive = false
+        setFocused(false)
+      }
+    }, [scope]),
   )
 
   // Aging out of a native session's activity window may not send a push.
@@ -201,15 +210,15 @@ export default function SessionListScreen() {
   // A legacy follow predates explicit edits on other devices. A confirmed
   // removal also retires the old entry, so it cannot return after a restart.
   useEffect(() => {
-    if (!token || !followed.size || !sessions.length) return
+    if (!scope || !token || !followed.size || !sessions.length) return
     const { remaining, changes } = legacyFollows(sessions, followed)
     if (remaining.size !== followed.size) {
-      void writeFollows(remaining).then(() => setFollowed(remaining)).catch(() => {})
+      void writeFollows(scope, remaining).then(() => setFollowed(remaining)).catch(() => {})
     }
     if (Object.keys(changes).length) {
       void api.setSessionFlags(gateway, token, changes).catch(() => {})
     }
-  }, [gateway, token, sessions, followed])
+  }, [gateway, token, scope, sessions, followed])
 
   const toggleFlag = useCallback(
     async (session: Session, field: keyof SessionFlags) => {
@@ -282,19 +291,10 @@ export default function SessionListScreen() {
     [sessions, engineChoices],
   )
   const workspaces = useMemo(() => workspaceIndex(groups), [groups])
-  const workspaceNames = useMemo(() => {
-    const names = new Set(workspaceChoices)
-    for (const group of groups) {
-      if (machine === 'all' || group.members?.some(member => member.machine === machine)) names.add(group.name || group.id)
-    }
-    for (const session of sessions) {
-      if (machine !== 'all' && session.machine !== machine) continue
-      const name = sessionWorkspaceName(session, workspaces)
-      if (name) names.add(name)
-      if (session.workspace && session.workspace_override !== 'none') names.add(session.workspace)
-    }
-    return [...names].sort()
-  }, [groups, machine, sessions, workspaceChoices, workspaces])
+  const workspaceOptions = useMemo(
+    () => workspaceFilters(search.page ? [...sessions, ...search.page.sessions] : sessions, groups, machine, workspaces),
+    [search.page, sessions, groups, machine, workspaces],
+  )
   const filterCount = workspaceChoices.length + engineChoices.length + statusChoices.length +
     Number(windowChoice !== 'all') + Number(followedOnly) + Number(unreadOnly)
 
@@ -303,31 +303,29 @@ export default function SessionListScreen() {
     () => search.page ? unreadSessions(searchable, read) : unread,
     [search.page, searchable, read, unread],
   )
-  const unreadCount = useMemo(
-    () => unreadConversations(sessions, unread),
-    [sessions, unread],
-  )
-
   const selection = useMemo(() => {
     const cutoff = windowCutoff(windowChoice, now)
     const candidates = workspaceChoices.length ? resolveWorkspaces(searchable, groups) : searchable
     const eligible = candidates.filter(session => {
       if (machine !== 'all' && session.machine !== machine) return false
       if (engineChoices.length && !engineChoices.includes(session.engine)) return false
-      return !workspaceChoices.length || workspaceChoices.includes(sessionWorkspaceName(session, workspaces)) ||
-        (session.workspace_override !== 'none' && workspaceChoices.includes(session.workspace ?? ''))
+      return !workspaceChoices.length || workspaceChoices.includes(workspaceOf(session, workspaces)?.key ?? '')
     })
-    const direct = eligible.filter(session => {
+    const matches = eligible.filter(session => {
       const key = sessionKey(session)
       if (followedOnly && !(session.follow?.value ?? followed.has(key))) return false
       if (unreadOnly && !resultUnread.has(key)) return false
       if (cutoff && !session.pin?.value && Date.parse(session.updated_at.replace(/(\.\d{3})\d+/, '$1')) < cutoff) return false
-      if (statusChoices.length && !statusChoices.some(status => listStatusMatches(session, status, now))) return false
       return !!search.page || matchesSession(session, searchText)
     })
+    const direct = statusChoices.length
+      ? matches.filter(session => statusChoices.some(status => listStatusMatches(session, status, now)))
+      : matches
     return {
       rows: withAncestors(direct, search.page ? [...sessions, ...eligible] : eligible),
       matches: new Set(direct.map(sessionKey)),
+      unreadCount: unreadConversations(direct, resultUnread),
+      summary: summaryStatuses.map(status => matches.filter(session => listStatusMatches(session, status, now)).length),
     }
   }, [searchable, sessions, search.page, searchText, machine, engineChoices, workspaceChoices, groups,
     workspaces, windowChoice, statusChoices, now, followed, followedOnly, unreadOnly, resultUnread, sessionKey])
@@ -347,6 +345,12 @@ export default function SessionListScreen() {
     setWindowChoice('all')
     setFollowedOnly(false)
     setUnreadOnly(false)
+  }
+
+  function clearConditions() {
+    setQuery('')
+    setMachine('all')
+    resetFilters()
   }
 
   const toggleAgents = useCallback((session: Session) => {
@@ -371,89 +375,31 @@ export default function SessionListScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: c.sidebar }]}>
-      <View style={{ paddingTop: insets.top }}>
-        {/* No brand block: the list starts at the search field. The settings
-            button rides along with it, so the chrome is one row shorter. */}
-        <View style={styles.searchRow}>
-          <View
-            style={[
-              styles.search,
-              { backgroundColor: c.canvas, borderColor: c.border },
-            ]}
-          >
-            <Search size={15} color={c.muted} strokeWidth={1.8} />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder="搜索标题、目录、项目或 Agent"
-              placeholderTextColor={c.muted}
-              maxLength={128}
-              autoCapitalize="none"
-              autoCorrect={false}
-              clearButtonMode="while-editing"
-              style={[styles.searchInput, { color: c.text }]}
-            />
-          </View>
-          <Pressable
-            onPress={() => router.push('/settings')}
-            accessibilityRole="button"
-            accessibilityLabel="设置"
-            style={({ pressed }) => [
-              styles.iconButton,
-              { backgroundColor: pressed ? c.hover : 'transparent' },
-            ]}
-          >
-            <Settings size={19} color={c.text} strokeWidth={1.7} />
-          </Pressable>
-        </View>
-
-        <View style={styles.tabsRow}>
-          <HeaderControl icon={Monitor} label={machine === 'all' ? '全部机器' : `机器 · ${machine}`}
-            active={machine !== 'all'} onPress={() => setMenu('machine')} />
-          <HeaderControl icon={mode === 'recent' ? Clock3 : Layers}
-            label={mode === 'recent' ? '视图 · 活跃时间' : '视图 · 工作空间'} onPress={() => setMenu('view')} />
-          <HeaderControl icon={SlidersHorizontal} label="筛选" count={filterCount} active={filterCount > 0}
-            onPress={() => { setFilterGroup('workspace'); setMenu('filter') }} />
-          <View style={styles.tabsTail}>
-            {unreadCount > 0 || unreadOnly ? (
-              // The desktop keeps unread in its own panel; a phone header has
-              // no room for one, so the count doubles as the filter.
-              <Pressable
-                onPress={() => setUnreadOnly((value) => !value)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: unreadOnly }}
-                accessibilityLabel={unreadOnly ? '显示全部会话' : `只看未读，${unreadCount} 条`}
-                style={({ pressed }) => [
-                  styles.unreadPill,
-                  {
-                    borderColor: unreadOnly ? c.accent : c.border,
-                    backgroundColor: unreadOnly ? c.accent : pressed ? c.hover : 'transparent',
-                  },
-                ]}
-              >
-                <View
-                  style={[
-                    styles.unreadDot,
-                    { backgroundColor: unreadOnly ? c.accentText : c.accent },
-                  ]}
-                />
-                <Text
-                  style={{ fontSize: 12, color: unreadOnly ? c.accentText : c.text }}
-                >
-                  未读 {unreadCount}
-                </Text>
-              </Pressable>
-            ) : (
-              <Text style={[styles.count, { color: c.muted }]}>
-                {selection.matches.size} / {sessions.length}
-              </Text>
-            )}
-          </View>
-        </View>
-
-        {reconnecting && !connected ? (
-          <Text style={[styles.reconnect, { color: c.muted }]}>实时连接重连中…</Text>
-        ) : null}
+      <View style={[styles.header, { paddingTop: insets.top }]}>
+        <Text accessibilityRole="header" style={[styles.screenTitle, { color: c.text }]}>会话</Text>
+        <Pressable
+          onPress={() => setMenu('machine')}
+          accessibilityRole="button"
+          accessibilityLabel={machine === 'all' ? '全部机器，切换机器' : `当前机器 ${machine}，切换机器`}
+          style={({ pressed }) => [
+            styles.machine,
+            { backgroundColor: machine !== 'all' || pressed ? c.hover : 'transparent' },
+          ]}
+        >
+          <Monitor size={15} color={c.muted} strokeWidth={1.8} />
+          <Text style={[styles.machineLabel, { color: machine === 'all' ? c.muted : c.text }]} numberOfLines={1}>
+            {machine === 'all' ? '全部机器' : machine}
+          </Text>
+          <ChevronDown size={13} color={c.muted} strokeWidth={1.8} />
+        </Pressable>
+        <Pressable
+          onPress={() => router.push('/settings')}
+          accessibilityRole="button"
+          accessibilityLabel="设置"
+          style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? c.hover : 'transparent' }]}
+        >
+          <Settings size={20} color={c.text} strokeWidth={1.7} />
+        </Pressable>
       </View>
 
       <FlatList
@@ -507,7 +453,7 @@ export default function SessionListScreen() {
               actions={[
                 {
                   key: 'favorite',
-                  label: isFollowed ? '取消收藏' : '收藏',
+                  label: isFollowed ? '取消关注' : '关注',
                   icon: (
                     <Star
                       size={17}
@@ -540,11 +486,14 @@ export default function SessionListScreen() {
             >
               <SessionRow
                 session={session}
+                rowKey={item.key}
+                onReveal={setOpenRow}
                 label={item.name}
                 childCount={item.childCount}
                 expanded={item.expanded}
                 forcedOpen={item.forcedOpen}
                 depth={item.depth}
+                workspaceTree={mode === 'workspace' && !searchText}
                 unread={unread.has(key) || resultUnread.has(key)}
                 followed={isFollowed}
                 onFollow={toggleFollow}
@@ -554,12 +503,32 @@ export default function SessionListScreen() {
             </SwipeRow>
           )
         }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         ListHeaderComponent={
-          (search.error || error) && rows.length > 0 ? (
-            <Text style={[styles.banner, { color: c.danger, backgroundColor: c.canvas }]}>
-              {search.error || error}
-            </Text>
-          ) : undefined
+          <SessionListHeader
+            loading={loading}
+            summary={selection.summary}
+            statusChoices={statusChoices}
+            selectStatus={status => setStatusChoices(current => current.length === 1 && current[0] === status ? [] : [status])}
+            query={query}
+            setQuery={setQuery}
+            mode={mode}
+            setMode={setMode}
+            followedOnly={followedOnly}
+            toggleFollowed={() => setFollowedOnly(value => !value)}
+            filterCount={filterCount}
+            openFilters={() => { setFilterGroup('workspace'); setMenu('filter') }}
+            unreadCount={selection.unreadCount}
+            unreadOnly={unreadOnly}
+            toggleUnread={() => setUnreadOnly(value => !value)}
+            resultCount={selection.matches.size}
+            searching={search.loading}
+            filtering={filtering}
+            clearConditions={clearConditions}
+            reconnecting={reconnecting && !connected}
+            error={search.error || error}
+          />
         }
         ListEmptyComponent={
           loading || search.loading ? (
@@ -567,7 +536,7 @@ export default function SessionListScreen() {
           ) : search.error ? (
             <View style={styles.empty}>
               <Text style={[styles.emptyText, { color: c.danger }]}>{search.error}</Text>
-              <Pressable onPress={retrySearch} style={[styles.retry, { borderColor: c.border }]}>
+              <Pressable onPress={retrySearch} accessibilityRole="button" style={[styles.retry, { borderColor: c.border }]}>
                 <Text style={{ color: c.text, fontSize: 13 }}>重试</Text>
               </Pressable>
             </View>
@@ -576,21 +545,33 @@ export default function SessionListScreen() {
               <Text style={[styles.emptyText, { color: c.danger }]}>{error}</Text>
               <Pressable
                 onPress={() => void load('initial')}
+                accessibilityRole="button"
                 style={[styles.retry, { borderColor: c.border }]}
               >
                 <Text style={{ color: c.text, fontSize: 13 }}>重试</Text>
               </Pressable>
             </View>
           ) : (
-            <Text style={[styles.emptyText, { color: c.muted, marginTop: 48 }]}>
-              {unreadOnly
-                ? '没有未读会话'
-                : filtering
-                ? '没有匹配的会话'
-                : mode === 'workspace'
-                  ? '还没有工作空间会话'
-                  : '还没有会话'}
-            </Text>
+            <View style={styles.empty}>
+              <Text accessibilityRole="header" style={[styles.emptyTitle, { color: c.text }]}>
+                {unreadOnly
+                  ? '没有未读会话'
+                  : filtering
+                    ? '没有匹配的会话'
+                    : mode === 'workspace'
+                      ? '还没有工作空间会话'
+                      : '还没有会话'}
+              </Text>
+              {filtering ? (
+                <Pressable
+                  onPress={clearConditions}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.retry, { borderColor: c.border, backgroundColor: pressed ? c.hover : c.canvas }]}
+                >
+                  <Text style={{ color: c.text, fontSize: 14 }}>清除条件</Text>
+                </Pressable>
+              ) : null}
+            </View>
           )
         }
         ListFooterComponent={
@@ -622,7 +603,7 @@ export default function SessionListScreen() {
           styles.fab,
           {
             backgroundColor: c.accent,
-            bottom: insets.bottom + 20,
+            bottom: insets.bottom + 16,
             opacity: pressed ? 0.86 : 1,
           },
         ]}
@@ -642,15 +623,9 @@ export default function SessionListScreen() {
           </SheetSection>
         </ScrollView>
       </Sheet>
-      <Sheet visible={menu === 'view'} onClose={() => setMenu(null)} title="视图">
-        <SheetSection>
-          <MenuRow label="活跃时间" selected={mode === 'recent'} onPress={() => { setMode('recent'); setMenu(null) }} />
-          <MenuRow label="工作空间" selected={mode === 'workspace'} onPress={() => { setMode('workspace'); setMenu(null) }} />
-        </SheetSection>
-      </Sheet>
       <Sheet visible={menu === 'filter'} onClose={() => setMenu(null)} title="筛选">
         <View style={styles.filterColumns}>
-          <View style={[styles.filterCategories, { borderRightColor: c.border }]}>
+          <ScrollView style={[styles.filterCategories, { borderRightColor: c.border }]} keyboardShouldPersistTaps="handled">
             {filterGroups.map(group => <MenuRow key={group.id} label={group.label} selected={filterGroup === group.id}
               onPress={() => setFilterGroup(group.id)} />)}
             <Pressable onPress={resetFilters} disabled={!filterCount}
@@ -658,13 +633,14 @@ export default function SessionListScreen() {
               style={({ pressed }) => [styles.filterReset, { borderTopColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' }]}>
               <Text style={{ color: filterCount ? c.text : c.muted }}>重置</Text>
             </Pressable>
-          </View>
+          </ScrollView>
           <ScrollView key={filterGroup} style={styles.filterOptions} keyboardShouldPersistTaps="handled">
             <SheetSection>
               {filterGroup === 'workspace' && <>
                 <MenuRow label="全部工作空间" selected={!workspaceChoices.length} onPress={() => setWorkspaceChoices([])} />
-                {workspaceNames.map(name => <MenuRow key={name} label={name} selected={workspaceChoices.includes(name)}
-                  onPress={() => setWorkspaceChoices(current => toggleChoice(current, name))} />)}
+                {workspaceOptions.map(({ key, name, detail }) => <MenuRow key={key} label={name} detail={detail}
+                  selected={workspaceChoices.includes(key)}
+                  onPress={() => setWorkspaceChoices(current => toggleChoice(current, key))} />)}
               </>}
               {filterGroup === 'agent' && <>
                 <MenuRow label="全部 Agent" selected={!engineChoices.length} onPress={() => setEngineChoices([])} />
@@ -695,179 +671,60 @@ export default function SessionListScreen() {
   )
 }
 
-function BranchRow({
-  row,
-  open,
-  onPress,
-}: {
-  row: ListRow
-  open: boolean
-  onPress: () => void
-}) {
-  const { c } = useTheme()
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={row.forcedOpen}
-      accessibilityRole="button"
-      accessibilityState={{ expanded: open, disabled: row.forcedOpen }}
-      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}`}
-      accessibilityHint={row.forcedOpen ? '筛选结果的祖先已展开' : row.path}
-      style={({ pressed }) => [
-        styles.branch,
-        {
-          paddingLeft: 16 + Math.min(row.depth, 4) * 12,
-          backgroundColor: pressed ? c.hover : 'transparent',
-        },
-      ]}
-    >
-      <ChevronRight
-        size={14}
-        color={c.muted}
-        strokeWidth={1.8}
-        style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
-      />
-      {row.workspace || row.project ? (
-        <Layers size={14} color={c.muted} strokeWidth={1.7} />
-      ) : open ? (
-        <FolderOpen size={14} color={c.muted} strokeWidth={1.7} />
-      ) : (
-        <Folder size={14} color={c.muted} strokeWidth={1.7} />
-      )}
-      <Text style={[styles.branchName, { color: c.text }]} numberOfLines={1}>
-        {row.name}
-      </Text>
-      <Text style={[styles.branchCount, { color: c.muted }]}>{row.count ?? 0}</Text>
-    </Pressable>
-  )
-}
-
-function HeaderControl({ icon: Icon, label, active = false, count = 0, onPress }: {
-  icon: typeof Monitor
-  label: string
-  active?: boolean
-  count?: number
-  onPress: () => void
-}) {
-  const { c } = useTheme()
-  return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label}
-      style={({ pressed }) => [styles.filterButton, { borderColor: c.border, backgroundColor: active || pressed ? c.hover : 'transparent' }]}>
-      <Icon size={15} color={active ? c.text : c.muted} strokeWidth={1.8} />
-      {count > 0 && <Text style={{ color: c.text, fontSize: 11 }}>{count}</Text>}
-    </Pressable>
-  )
-}
-
 const styles = StyleSheet.create({
-  filterColumns: { flexDirection: 'row', minHeight: 210, maxHeight: 340 },
-  filterCategories: { width: 116, borderRightWidth: StyleSheet.hairlineWidth, paddingRight: 4 },
-  filterReset: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7 },
+  filterColumns: { flexDirection: 'row', height: 320, flexShrink: 1 },
+  filterCategories: { width: 116, flexGrow: 0, flexShrink: 0, borderRightWidth: StyleSheet.hairlineWidth, paddingRight: 4 },
+  filterReset: { minHeight: 44, justifyContent: 'center', borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7 },
   filterOptions: { flex: 1, paddingLeft: 4 },
   filterFooter: { flexDirection: 'row', justifyContent: 'flex-end', gap: 12, borderTopWidth: StyleSheet.hairlineWidth },
-  filterAction: { paddingHorizontal: 12, paddingVertical: 10 },
-  listSection: { fontSize: 11, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: 16 },
+  filterAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 10 },
   screen: {
     flex: 1,
   },
-  searchRow: {
+  header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 16,
-    paddingTop: 8,
+    paddingLeft: 16,
+    paddingRight: 8,
+    paddingBottom: 6,
   },
-  iconButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  search: {
+  screenTitle: {
     flex: 1,
+    fontSize: 28,
+    fontWeight: '700',
+    lineHeight: 38,
+  },
+  machine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    height: 38,
-    paddingHorizontal: 11,
-    borderWidth: StyleSheet.hairlineWidth,
+    minHeight: 44,
+    maxWidth: '56%',
     borderRadius: radius,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 14,
-    paddingVertical: 0,
-  },
-  tabsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 16,
-    marginTop: 12,
-  },
-  tabsTail: {
-    marginLeft: 'auto',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 6,
-  },
-  count: {
-    fontSize: 12,
-  },
-  unreadPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 44,
-    gap: 5,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
     paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  unreadDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  filterButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    minWidth: 44,
-    minHeight: 44,
-    gap: 4,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  reconnect: {
-    fontSize: 11.5,
-    paddingHorizontal: 16,
-    paddingBottom: 8,
-  },
-  branch: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: 6,
-    minHeight: 44,
-    paddingRight: 16,
-    paddingVertical: 7,
   },
-  branchName: {
-    flex: 1,
-    minWidth: 0,
+  machineLabel: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '500',
   },
-  branchCount: {
-    fontSize: 11,
+  iconButton: {
+    width: 44,
+    minHeight: 44,
+    borderRadius: radius,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listSection: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 10,
+    marginBottom: 4,
+    marginHorizontal: 16,
   },
   moreRow: {
-    minHeight: 36,
+    minHeight: 44,
     justifyContent: 'center',
     paddingRight: 16,
     paddingVertical: 6,
@@ -875,31 +732,30 @@ const styles = StyleSheet.create({
   moreLabel: {
     fontSize: 12,
   },
-  banner: {
-    marginHorizontal: 16,
-    marginTop: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    fontSize: 12,
-    overflow: 'hidden',
-  },
   empty: {
     alignItems: 'center',
     marginTop: 48,
     gap: 14,
     paddingHorizontal: 32,
   },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
   emptyText: {
     fontSize: 13,
     textAlign: 'center',
   },
   more: {
-    fontSize: 11,
+    minHeight: 44,
+    fontSize: 13,
     textAlign: 'center',
     paddingTop: 18,
   },
   retry: {
+    minHeight: 44,
+    justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 8,
     paddingHorizontal: 16,
@@ -907,15 +763,15 @@ const styles = StyleSheet.create({
   },
   fab: {
     position: 'absolute',
-    right: 20,
+    right: 16,
     width: 52,
     height: 52,
     borderRadius: 26,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: '#000',
-    shadowOpacity: 0.18,
-    shadowRadius: 12,
+    shadowOpacity: 0.13,
+    shadowRadius: 8,
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
   },

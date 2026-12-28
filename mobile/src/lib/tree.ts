@@ -187,6 +187,10 @@ function sessionForest(sessions: Session[]): TreeNode[] {
   return roots.sort(byUpdated)
 }
 
+function containsPin(node: TreeNode): boolean {
+  return !!node.session?.pin?.value || node.children.some(containsPin)
+}
+
 /** Activity is ordered by last update, with the same date groups as the desktop. */
 export function recentRows(sessions: Session[], expanded: Record<string, boolean>, now: number, reveal?: ReadonlySet<string>, searching = false, showOlder = false): ListRow[] {
   const roots = sessionForest(sessions)
@@ -205,7 +209,8 @@ export function recentRows(sessions: Session[], expanded: Record<string, boolean
     const updated = stamp(root)
     const age = now - updated
     const bucket = updated >= today ? 0 : updated >= yesterday ? 1 : age <= 7 * 86_400_000 ? 2 : age <= 30 * 86_400_000 ? 3 : 4
-    buckets[root.session?.pin?.value ? 0 : bucket + 1][1].push(root)
+    // Keep a pinned child under its parent while lifting the branch above the timeline.
+    buckets[containsPin(root) ? 0 : bucket + 1][1].push(root)
   }
   return buckets.flatMap(([name, nodes], index): ListRow[] => {
     if (!nodes.length) return []
@@ -247,36 +252,43 @@ function defaultOpen(nodes: TreeNode[]): Set<string> {
   return new Set(roots.slice(0, visibleSessions).flatMap((root) => root.ancestors))
 }
 
-// Reveal a match through folded ancestors without writing the user's fold map.
-// Removing the query restores their choices.
+// Reveal matches and pins through folded ancestors without writing the fold map.
 function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: number, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
   const defaults = defaultOpen(nodes)
-  const forced = new Set<string>()
+  const matchingAncestors = new Set<string>()
+  const pinnedBranches = new Set<string>()
+  const pinnedAncestors = new Set<string>()
   const mark = (node: TreeNode): boolean => {
-    let descendant = false
-    for (const child of node.children) descendant = mark(child) || descendant
-    if (descendant) forced.add(node.key)
-    return descendant || !!(node.session && reveal?.has(sessionKey(node.session)))
+    let descendantMatch = false
+    for (const child of node.children) {
+      if (mark(child)) descendantMatch = true
+      if (pinnedBranches.has(child.key)) pinnedAncestors.add(node.key)
+    }
+    if (descendantMatch) matchingAncestors.add(node.key)
+    if (node.session?.pin?.value || pinnedAncestors.has(node.key)) pinnedBranches.add(node.key)
+    return descendantMatch || !!(node.session && reveal?.has(sessionKey(node.session)))
   }
-  if (reveal?.size) nodes.forEach(mark)
+  nodes.forEach(mark)
   const rows: ListRow[] = []
   const walk = (node: TreeNode, at: number) => {
     const total = count(node)
-    const expandedNow = forced.has(node.key) || open(expanded, node.key, defaults.has(node.key))
+    const forcedOpen = matchingAncestors.has(node.key) || pinnedAncestors.has(node.key)
+    const expandedNow = forcedOpen || open(expanded, node.key, defaults.has(node.key))
     rows.push({
       key: node.key, kind: node.kind, depth: at, name: node.name, path: node.path,
       count: total, workspace: node.workspace, project: node.project, session: node.session,
       childCount: node.session ? total - 1 : undefined, expanded: expandedNow,
-      forcedOpen: forced.has(node.key),
+      forcedOpen,
     })
     if (!expandedNow) return
-    if (node.session || showAll[node.key] || forced.has(node.key)) {
+    if (node.session || showAll[node.key] || matchingAncestors.has(node.key)) {
       node.children.forEach((child) => walk(child, at + 1))
       return
     }
     const sessions = node.children.filter((child) => child.kind === 'session')
-    const hidden = sessions.length - visibleSessions
-    sessions.slice(0, visibleSessions).forEach((child) => walk(child, at + 1))
+    const shown = sessions.filter((child, index) => index < visibleSessions || pinnedBranches.has(child.key))
+    const hidden = sessions.length - shown.length
+    shown.forEach((child) => walk(child, at + 1))
     if (hidden > 0) {
       rows.push({
         key: `more:${node.key}`, kind: 'more', branch: node.key, depth: at + 1,
@@ -408,7 +420,7 @@ export function directoryRows(sessions: Session[], expanded: Record<string, bool
   return flatten(directoryTree(unassigned, projects), expanded, depth, reveal, showAll)
 }
 
-function workspaceOf(session: Session, index: WorkspaceIndex): { key: string; name: string } | undefined {
+export function workspaceOf(session: Session, index: WorkspaceIndex): { key: string; name: string } | undefined {
   if (session.workspace_override === 'none') return undefined
   const id = session.workspace_id?.trim()
   const name = session.workspace?.trim()
@@ -417,8 +429,29 @@ function workspaceOf(session: Session, index: WorkspaceIndex): { key: string; na
   return { key: group?.id ?? id, name: group?.name || name || id }
 }
 
-export function sessionWorkspaceName(session: Session, index: WorkspaceIndex): string {
-  return workspaceOf(session, index)?.name ?? ''
+export function workspaceFilters(
+  sessions: Session[],
+  groups: WorkspaceGroup[],
+  machine: string,
+  index: WorkspaceIndex,
+): { key: string; name: string; detail?: string }[] {
+  const entries = new Map<string, { key: string; name: string }>()
+  for (const group of groups) {
+    if (machine === 'all' || group.members?.some(member => !member.machine || member.machine === machine)) {
+      entries.set(group.id, { key: group.id, name: group.name || group.id })
+    }
+  }
+  for (const session of sessions) {
+    if (machine !== 'all' && session.machine !== machine) continue
+    const workspace = workspaceOf(session, index)
+    if (workspace) entries.set(workspace.key, workspace)
+  }
+  const counts = new Map<string, number>()
+  for (const entry of entries.values()) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1)
+  return [...entries.values()].sort(byName).map(entry => ({
+    ...entry,
+    detail: (counts.get(entry.name) ?? 0) > 1 ? entry.key : undefined,
+  }))
 }
 
 function workspaceNode(id: string, name: string, children: TreeNode[] = []): TreeNode {

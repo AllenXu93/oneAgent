@@ -1,9 +1,9 @@
 import { memo, useMemo, type ReactNode } from 'react'
-import { Linking, Text, useColorScheme, View, type TextStyle, type ViewStyle } from 'react-native'
+import { Alert, Linking, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native'
 import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked'
 
 import { useFileLinks } from '@/lib/fileLinkContext'
-import { fileTargetAtLine } from '@/lib/fileLinks'
+import { externalWebLink, fileTargetAtLine } from '@/lib/fileLinks'
 import { mono, useTheme } from '@/lib/theme'
 import { CopyText } from './CopyText'
 
@@ -12,11 +12,8 @@ import { CopyText } from './CopyText'
 type LinkHandler = (href: string) => boolean
 
 class MessageRenderer extends Renderer {
-  private readonly onPress?: LinkHandler
-
-  constructor(onPress?: LinkHandler) {
+  constructor(private readonly codeBackground: string, private readonly onPress: LinkHandler) {
     super()
-    this.onPress = onPress
   }
 
   override image(_uri: string, alt?: string) {
@@ -27,11 +24,17 @@ class MessageRenderer extends Renderer {
 
   override code(text: string, language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle) {
     return (
-      <View key={this.getKey()}>
-        <CopyText text={text} label="复制代码" />
+      <View key={this.getKey()} style={[layout.code, { backgroundColor: this.codeBackground }]}>
+        <View style={layout.codeActions}>
+          <CopyText text={text} label="复制代码" />
+        </View>
         {super.code(text, language, containerStyle, textStyle)}
       </View>
     )
+  }
+
+  override heading(text: string | ReactNode[], style?: TextStyle) {
+    return <Text key={this.getKey()} selectable accessibilityRole="header" style={style}>{text}</Text>
   }
 
   override link(children: string | ReactNode[], href: string, styles?: TextStyle, title?: string) {
@@ -40,13 +43,15 @@ class MessageRenderer extends Renderer {
         key={this.getKey()}
         selectable
         accessibilityRole="link"
-        accessibilityHint="打开链接"
-        accessibilityLabel={title || '链接'}
+        accessibilityHint={title || '打开链接'}
         onPress={() => {
-          if (this.onPress?.(href)) return
-          Linking.openURL(href).catch(() => {
-            console.warn("URL can't be opened", href)
-          })
+          if (this.onPress(href)) return
+          const url = externalWebLink(href)
+          if (!url) {
+            Alert.alert('无法打开链接', '仅支持网页地址和当前会话内可预览的文件。')
+            return
+          }
+          Linking.openURL(url).catch(() => Alert.alert('无法打开网页'))
         }}
         style={styles}
       >
@@ -64,38 +69,35 @@ class MessageRenderer extends Renderer {
 // keys its parser on their identities, so a fresh object on every render would
 // re-lex and re-parse the whole message while a turn streams.
 function MarkdownViewBase({ value }: { value: string }) {
-  const { c } = useTheme()
+  const { c, scheme } = useTheme()
   const fileLinks = useFileLinks()
-  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light'
 
   const styles = useMemo<MarkedStyles>(
     () => ({
-      text: { fontSize: 15, lineHeight: 22, color: c.text },
-      paragraph: { marginTop: 0, marginBottom: 8 },
+      text: { fontSize: 16, lineHeight: 24, color: c.text },
+      paragraph: { marginTop: 0, marginBottom: 10 },
       strong: { fontWeight: '600' },
       em: { fontStyle: 'italic' },
       link: { color: c.text, textDecorationLine: 'underline' },
-      h1: { fontSize: 21, lineHeight: 27, fontWeight: '700', marginTop: 8, marginBottom: 6, color: c.text },
-      h2: { fontSize: 19, lineHeight: 25, fontWeight: '700', marginTop: 8, marginBottom: 6, color: c.text },
-      h3: { fontSize: 17, lineHeight: 23, fontWeight: '600', marginTop: 6, marginBottom: 4, color: c.text },
-      h4: { fontSize: 16, lineHeight: 22, fontWeight: '600', marginTop: 6, marginBottom: 4, color: c.text },
-      h5: { fontSize: 15, lineHeight: 21, fontWeight: '600', color: c.text },
-      h6: { fontSize: 15, lineHeight: 21, fontWeight: '600', color: c.muted },
+      h1: { fontSize: 22, lineHeight: 29, fontWeight: '700', marginTop: 12, marginBottom: 6, color: c.text },
+      h2: { fontSize: 20, lineHeight: 27, fontWeight: '700', marginTop: 10, marginBottom: 6, color: c.text },
+      h3: { fontSize: 18, lineHeight: 26, fontWeight: '600', marginTop: 8, marginBottom: 4, color: c.text },
+      h4: { fontSize: 16, lineHeight: 24, fontWeight: '600', marginTop: 8, marginBottom: 4, color: c.text },
+      h5: { fontSize: 16, lineHeight: 24, fontWeight: '600', color: c.text },
+      h6: { fontSize: 16, lineHeight: 24, fontWeight: '600', color: c.muted },
       blockquote: {
         borderLeftWidth: 3,
         borderLeftColor: c.border,
-        paddingLeft: 10,
-        marginVertical: 6,
+        paddingLeft: 12,
+        marginVertical: 8,
       },
-      list: { marginVertical: 4 },
-      li: { fontSize: 15, lineHeight: 22, color: c.text },
+      list: { marginVertical: 6 },
+      li: { fontSize: 16, lineHeight: 24, color: c.text },
       code: {
-        backgroundColor: c.bubble,
-        borderRadius: 8,
-        padding: 10,
-        marginVertical: 6,
+        paddingHorizontal: 12,
+        paddingBottom: 12,
       },
-      codeText: { fontFamily: mono, fontSize: 12.5, lineHeight: 18, color: c.text },
+      codeText: { fontFamily: mono, fontSize: 13, lineHeight: 19, color: c.text },
       codespan: {
         fontFamily: mono,
         fontSize: 13,
@@ -114,14 +116,14 @@ function MarkdownViewBase({ value }: { value: string }) {
     [c],
   )
   const renderer = useMemo(
-    () => new MessageRenderer(href => {
+    () => new MessageRenderer(c.bubble, href => {
       if (!fileLinks) return false
       const target = fileTargetAtLine(href, fileLinks.cwd)
       if (!target) return false
       fileLinks.open(target)
       return true
     }),
-    [fileLinks],
+    [c.bubble, fileLinks],
   )
 
   const elements = useMarkdown(value, { colorScheme: scheme, theme, styles, renderer })
@@ -130,3 +132,8 @@ function MarkdownViewBase({ value }: { value: string }) {
 }
 
 export const MarkdownView = memo(MarkdownViewBase)
+
+const layout = StyleSheet.create({
+  code: { borderRadius: 10, marginVertical: 8, overflow: 'hidden' },
+  codeActions: { alignItems: 'flex-end', paddingHorizontal: 4 },
+})

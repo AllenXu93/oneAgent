@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 
 // Native boundaries only. The tests exercise the real API and SecureStore adapters.
@@ -36,3 +37,5 @@ export const scheduleNotificationAsync = async options => {
 }
 export const clearLastNotificationResponse = () => calls.push(['clear-response'])
 export const dismissAllNotificationsAsync = async () => { calls.push(['clear-tray']) }
+export const dismissNotificationAsync = async id => calls.push(['dismiss', id])
+export const cancelScheduledNotificationAsync = async id => calls.push(['cancel', id])

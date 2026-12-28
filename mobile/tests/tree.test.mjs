@@ -10,6 +10,9 @@ import {
   sessionKey,
   toggle,
   withAncestors,
+  workspaceFilters,
+  workspaceIndex,
+  workspaceOf,
   workspaceRows,
 } from '../src/lib/tree.ts'
 
@@ -20,6 +23,20 @@ function session(id, extra = {}) {
     status: 'completed', ...extra,
   }
 }
+
+test('workspace filters distinguish registered workspaces with the same display name', () => {
+  const groups = [
+    { id: 'team-1', name: 'Shared', members: [{ machine: 'mac', key: 'alpha' }] },
+    { id: 'team-2', name: 'Shared', members: [{ machine: 'remote', key: 'alpha' }] },
+  ]
+  const first = session('one', { workspace_id: 'alpha', workspace: 'Old name' })
+  const second = session('two', { machine: 'remote', workspace_id: 'alpha' })
+  const ignored = session('ignored', { workspace_id: 'alpha', workspace_override: 'none' })
+  const index = workspaceIndex(groups)
+  assert.deepEqual(workspaceFilters([first, second, ignored], groups, 'all', index).map(choice => choice.key), ['team-1', 'team-2'])
+  assert.deepEqual([first, second, ignored].filter(row => workspaceOf(row, index)?.key === 'team-2'), [second])
+  assert.deepEqual(workspaceFilters([first, second], groups, 'mac', index).map(choice => choice.key), ['team-1'])
+})
 
 function expandedFamilies(sessions) {
   return Object.fromEntries(sessions.map((s) => [`session:${sessionKey(s)}`, true]))
@@ -291,4 +308,34 @@ test('pins remain visible above recent conversations until explicitly removed', 
   assert.deepEqual(rows(), ['置顶', 'old', '今天', 'today'])
   old.pin = { value: false, at: 2 }
   assert.deepEqual(rows(), ['今天', 'today', '更早的会话 · 1'])
+})
+
+test('pinning a child agent reveals its branch above the timeline and through folded workspaces', () => {
+  const now = Date.parse('2026-11-19T12:00:00Z')
+  const updated_at = '2026-01-01T00:00:00Z'
+  const parent = session('parent', { updated_at })
+  const middle = session('middle', { updated_at, parent_thread_id: 'parent' })
+  const pin = session('pin', { updated_at, parent_thread_id: 'middle', pin: { value: true, at: 1 } })
+  const recent = Array.from({ length: 6 }, (_, index) => session(`recent-${index}`))
+  const input = [...recent, parent, middle, pin]
+  const groups = [{ id: 'known', name: '工作空间', members: [{ key: 'execution', machine: 'mac', path: parent.cwd }] }]
+  const expanded = {
+    'ws:known': false,
+    [`session:${sessionKey(parent)}`]: false,
+    [`session:${sessionKey(middle)}`]: false,
+  }
+  const recentRowsForInput = () => recentRows(input, expanded, now)
+  const workspaceRowsForInput = () => workspaceRows(groups, input, expanded)
+  assert.deepEqual(recentRowsForInput().slice(0, 4).map(row => row.session?.native_id ?? row.name), ['置顶', 'parent', 'middle', 'pin'])
+  for (const rows of [recentRowsForInput(), workspaceRowsForInput()]) {
+    const ancestors = ancestorsOf(rows, `session:${sessionKey(pin)}`)
+    assert.ok(ancestors.every(row => row.forcedOpen))
+    assert.deepEqual(sessionRows(ancestors).map(row => row.session.native_id), ['parent', 'middle'])
+    assert.equal(sessionRows(rows).filter(row => row.session.native_id === 'pin').length, 1)
+  }
+  assert.equal(workspaceRowsForInput().find(row => row.kind === 'more')?.count, 1)
+  pin.pin = { value: false, at: 2 }
+  assert.equal(recentRowsForInput().at(-1).kind, 'more')
+  assert.deepEqual(sessionRows(workspaceRowsForInput()), [])
+  assert.deepEqual(Object.values(expanded), [false, false, false])
 })

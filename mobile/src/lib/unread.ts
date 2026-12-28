@@ -2,10 +2,7 @@ import { api, refOf, type Ref, type Session } from './api'
 import { isLive } from './format'
 import { readJSON, writeJSON } from './storage'
 
-// The phone keeps its own read state, as the desktop window does: the agent
-// CLIs store no notion of having been read. A session is unread when it has
-// changed since the user last opened it, and a running turn is not unread
-// until it finishes.
+// The phone keeps a separate baseline and read marks for each connection.
 const key = 'oneagent.read'
 // A mark written just before a file's modified time must not leave a dot
 // behind; the desktop allows the same two seconds.
@@ -16,62 +13,77 @@ export interface ReadState {
   since: string
   /** Sessions opened since then, with the update time that was on screen. */
   at: Record<string, string>
-  /** Completion suppression is local to the gateway and its bearer. */
-  completionAt?: Record<string, Record<string, string>>
+  /** Completion suppression tracks openings even before the first list. */
+  completionAt?: Record<string, string>
 }
 
-let cache: ReadState | null = null
-let loading: Promise<ReadState> | null = null
-let writing: Promise<void> = Promise.resolve()
+type ScopedRead = {
+  state: Promise<ReadState>
+  writing: Promise<ReadState | null>
+}
+
+const scopes = new Map<string, ScopedRead>()
 
 function parse(iso?: string): number {
   const at = iso ? Date.parse(iso) : NaN
   return Number.isFinite(at) ? at : 0
 }
 
-export function loadRead(): Promise<ReadState> {
-  if (cache) return Promise.resolve(cache)
-  if (!loading) {
-    loading = readJSON<ReadState>(key).then((saved) => {
-      if (
-        saved &&
-        typeof saved.since === 'string' &&
-        saved.at &&
-        typeof saved.at === 'object' &&
-        !Array.isArray(saved.at)
-      ) {
-        cache = saved
-      } else {
-        cache = { since: '', at: {} }
-      }
-      return cache
-    })
+function validMarks(value: unknown): value is Record<string, string> {
+  return !!value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.values(value).every(item => typeof item === 'string')
+}
+
+async function restoreRead(scope: string): Promise<ReadState> {
+  const saved = await readJSON<ReadState>(`${key}.${scope}`)
+  if (saved && typeof saved.since === 'string' && validMarks(saved.at)) {
+    return { since: saved.since, at: saved.at, completionAt: validMarks(saved.completionAt) ? saved.completionAt : undefined }
   }
-  return loading
+  // Older completion marks already recorded their connection. Only those
+  // have an owner that can be verified in the old device-wide record.
+  const legacy = await readJSON<{ completionAt?: Record<string, unknown> }>(key)
+  const completionAt = legacy?.completionAt?.[scope]
+  return { since: '', at: {}, completionAt: validMarks(completionAt) ? completionAt : undefined }
+}
+
+function scopedRead(scope: string): ScopedRead {
+  let entry = scopes.get(scope)
+  if (!entry) {
+    entry = { state: restoreRead(scope), writing: Promise.resolve(null) }
+    scopes.set(scope, entry)
+  }
+  return entry
+}
+
+export function loadRead(scope: string): Promise<ReadState> {
+  return scope ? scopedRead(scope).state : Promise.resolve({ since: '', at: {} })
+}
+
+function updateRead(scope: string, update: (state: ReadState) => ReadState | null): Promise<ReadState | null> {
+  if (!scope) return Promise.resolve(null)
+  const entry = scopedRead(scope)
+  entry.writing = entry.writing.then(async () => {
+    const next = update(await entry.state)
+    if (next) {
+      entry.state = Promise.resolve(next)
+      await writeJSON(`${key}.${scope}`, next).catch(() => {})
+    }
+    return next
+  }).catch(() => null)
+  return entry.writing
 }
 
 /**
- * initializeRead starts everything on the first list as read: a fresh install
- * must not open with every session the machine ever ran marked unread. It
- * returns the state it stored, or null when the list was initialized already.
+ * initializeRead starts everything on the first list as read: a fresh connection
+ * must not open with every session the machine ever ran marked unread.
  */
-export function initializeRead(sessions: Session[], now: number): Promise<ReadState | null> {
-  let initialized: ReadState | null = null
-  writing = writing
-    .then(async () => {
-      const state = await loadRead()
-      if (state.since) return
-      // The newest row seen is the mark: every row listed now is read, and
-      // anything that changes afterwards is newer than it.
-      let since = 0
-      for (const session of sessions) since = Math.max(since, parse(session.updated_at))
-      if (!since) since = now
-      initialized = { ...state, since: new Date(since).toISOString(), at: {} }
-      cache = initialized
-      await writeJSON(key, initialized)
-    })
-    .catch(() => {})
-  return writing.then(() => initialized)
+export function initializeRead(scope: string, sessions: Session[], now: number): Promise<ReadState | null> {
+  return updateRead(scope, state => {
+    if (state.since) return null
+    let since = 0
+    for (const session of sessions) since = Math.max(since, parse(session.updated_at))
+    return { ...state, since: new Date(since || now).toISOString() }
+  })
 }
 
 /** ReadShare is the gateway that should learn a read mark too. */
@@ -85,34 +97,23 @@ export interface ReadShare {
  * markRead records that a session was on screen up to at. With share, the mark
  * also goes to the gateway, so the desktop and other phones drop the dot.
  */
-export function markRead(sessionKey: string, at?: string, scope?: string, share?: ReadShare): Promise<void> {
+export async function markRead(sessionKey: string, at: string | undefined, scope: string, share?: ReadShare): Promise<void> {
   const when = parse(at)
-  if (!sessionKey || !when) return writing
-  writing = writing
-    .then(async () => {
-      const state = await loadRead()
-      // Anything not newer than the first-list mark is read already.
-      const readAt = parse(state.at[sessionKey] ?? state.since)
-      const scopeAt = scope ? state.completionAt?.[scope] : undefined
-      const scoped = scope && when > parse(scopeAt?.[sessionKey])
-      const updateRead = state.since && when > readAt
-      if (!scoped && !updateRead) return
-      const stamp = new Date(when).toISOString()
-      const next: ReadState = {
-        ...state,
-        at: updateRead ? { ...state.at, [sessionKey]: stamp } : state.at,
-        completionAt: scoped
-          ? { ...state.completionAt, [scope]: { ...scopeAt, [sessionKey]: stamp } }
-          : state.completionAt,
-      }
-      cache = next
-      await writeJSON(key, next)
-      // Sharing is best effort: an old gateway or a dead link leaves the
-      // phone's own mark in charge.
-      if (share) void api.markRead(share.gateway, share.token, share.ref, stamp).catch(() => {})
-    })
-    .catch(() => {})
-  return writing
+  if (!sessionKey || !when || !scope) return
+  const stamp = new Date(when).toISOString()
+  const next = await updateRead(scope, state => {
+    const readAt = Math.max(parse(state.at[sessionKey]), parse(state.since))
+    const updateOrdinary = when > readAt
+    const updateCompletion = when > parse(state.completionAt?.[sessionKey])
+    if (!updateOrdinary && !updateCompletion) return null
+    return {
+      ...state,
+      at: updateOrdinary ? { ...state.at, [sessionKey]: stamp } : state.at,
+      completionAt: updateCompletion ? { ...state.completionAt, [sessionKey]: stamp } : state.completionAt,
+    }
+  })
+  // Sharing is best effort. The local mark still applies if the gateway is unreachable.
+  if (next && share) void api.markRead(share.gateway, share.token, share.ref, stamp).catch(() => {})
 }
 
 /** unreadSessions names the rows that changed since they were last read. */
@@ -128,7 +129,8 @@ export function unreadSessions(sessions: Session[], state: ReadState | null): Se
     // The gateway's mark covers every device signed in to it; the phone's own
     // mark covers what it read before the gateway kept marks.
     const readAt = Math.max(
-      parse(state.at[refOf(session)] ?? state.since),
+      since,
+      parse(state.at[refOf(session)]),
       parse(session.read_at),
     )
     if (updated > readAt + slack) out.add(refOf(session))

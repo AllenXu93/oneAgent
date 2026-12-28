@@ -1,4 +1,5 @@
 import type { Ref, Transcript } from './api'
+import type { Turn } from './turns'
 
 export interface CompletionTarget {
   session: string
@@ -92,6 +93,10 @@ export function shouldShowCompletion(item: Completion, visible: Viewport | null,
   return !(Date.parse(readAt ?? '') >= Date.parse(item.finished_at))
 }
 
+export function completionReady(turn?: Pick<Turn, 'blocks'> | null) {
+  return turn?.blocks.some(block => block.kind === 'assistant' || block.kind === 'error') ?? false
+}
+
 // Zero establishes a silent baseline. A stored cursor resumes a device that
 // reconnects or restarts.
 export function completionFeed(cursor = 0) {
@@ -132,7 +137,7 @@ export function completionFeed(cursor = 0) {
 
 const firstWindow = 200
 const largestWindow = 1600
-export interface TurnCheckpoint { tail: number; cursor: number; limited: boolean }
+export interface TurnCheckpoint { tail: number; cursor: number; limited: boolean; before?: number }
 
 // The gateway exposes bounded tail windows. Expand geometrically, discard
 // unrelated records on each step, and stop at a fixed ceiling.
@@ -149,7 +154,8 @@ export async function readCompletionTurn(
     const records = transcript.events ?? []
     const cursor = transcript.next_cursor
     const first = records.findIndex(event => event.turn_id === turnId)
-    const needsOlder = records.length === tail && first <= 0
+    const before = transcript.previous_cursor
+    const needsOlder = (!!before || (records.length === tail && !records[0]?.position)) && first <= 0
     if (needsOlder && tail < largestWindow) {
       // A fresh recent window is enough to detect appended events. A known
       // older window only needs revisiting when the transcript changes.
@@ -159,8 +165,31 @@ export async function readCompletionTurn(
     }
     return {
       events: records.filter(event => event.turn_id === turnId),
-      checkpoint: { tail, cursor, limited: needsOlder },
+      checkpoint: { tail, cursor, limited: needsOlder, before: needsOlder ? before : undefined },
     }
   }
   return null
+}
+
+// One explicit tap reads one preceding raw window. Cursors are opaque, so
+// late imports can legally make a preceding page's cursor numerically larger.
+export async function earlierCompletionTurn(
+  turnId: string,
+  current: NonNullable<Awaited<ReturnType<typeof readCompletionTurn>>>,
+  read: (tail: number, before: number) => Promise<Transcript>,
+  live: () => boolean,
+) {
+  const before = current.checkpoint.before
+  if (!before || !live()) return null
+  const page = await read(largestWindow, before)
+  if (!live()) return null
+  if (page.previous_cursor === before || page.next_cursor === before) throw new Error('历史分页位置无效，请重试本轮')
+  const records = page.events ?? []
+  const first = records.findIndex(event => event.turn_id === turnId)
+  const more = first <= 0 && (first === 0 || !records.length || !current.events.length)
+    ? page.previous_cursor : undefined
+  return {
+    events: [...records.filter(event => event.turn_id === turnId), ...current.events],
+    checkpoint: { ...current.checkpoint, limited: !!more, before: more },
+  }
 }

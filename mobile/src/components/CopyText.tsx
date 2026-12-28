@@ -1,24 +1,57 @@
 import { useState } from 'react'
-import { Pressable, Text } from 'react-native'
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
+import { Check, Copy } from 'lucide-react-native'
 import { useTheme } from '@/lib/theme'
+
+const copiedLabel = '已复制'
+const failedLabel = '复制失败，重试'
 
 export function CopyText({ text, label }: { text: string; label: string }) {
   const { c } = useTheme()
   const [result, setResult] = useState<{ text: string; copied: boolean }>()
   if (!text) return null
   async function copy() {
+    let copied = false
     try {
-      setResult({ text, copied: await Clipboard.setStringAsync(text) })
+      copied = await Clipboard.setStringAsync(text)
     } catch {
-      setResult({ text, copied: false })
+      // A rejected clipboard write uses the same feedback as a false result.
+    }
+    setResult({ text, copied })
+    if (Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibility(copied ? copiedLabel : failedLabel)
     }
   }
-  const visible = result?.text === text ? result.copied ? '已复制' : '复制失败，重试' : label
+  const current = result?.text === text ? result : undefined
+  const visible = current ? (current.copied ? copiedLabel : failedLabel) : label
+  const color = current ? (current.copied ? c.success : c.danger) : c.muted
+  const Icon = current?.copied ? Check : Copy
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} hitSlop={6}
-      onPress={() => void copy()} style={{ alignSelf: 'flex-end', paddingHorizontal: 6, paddingVertical: 4 }}>
-      <Text accessibilityLiveRegion="polite" style={{ color: c.muted, fontSize: 11 }}>{visible}</Text>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={current ? `${label}，${visible}` : label}
+      onPress={() => void copy()}
+      style={({ pressed }) => [styles.button, pressed && { backgroundColor: c.pressed }]}
+    >
+      <Icon size={15} color={color} strokeWidth={1.8} />
+      <Text accessibilityLiveRegion="polite" style={[styles.label, { color }]}>{visible}</Text>
     </Pressable>
   )
 }
+
+const styles = StyleSheet.create({
+  button: {
+    minWidth: 44,
+    minHeight: 44,
+    maxWidth: '100%',
+    borderRadius: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  label: { flexShrink: 1, fontSize: 12 },
+})

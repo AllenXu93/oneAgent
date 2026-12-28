@@ -1,10 +1,10 @@
-import type { DevicePushToken } from 'expo-notifications'
+import type { DevicePushToken, NotificationContent } from 'expo-notifications'
 import { uuid } from 'expo'
 import Constants, { ExecutionEnvironment } from 'expo-constants'
 import { Platform } from 'react-native'
 
 import { api } from './api'
-import { completionText, type CompletionTarget, type DeviceRegistration } from './completions'
+import { completionTarget, completionText, type CompletionTarget, type DeviceRegistration } from './completions'
 import { deleteSecret, readSecret, writeSecret } from './storage'
 
 const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId
@@ -21,6 +21,8 @@ export function notificationScope(gateway: string, token: string) {
 }
 const registrationKey = (scope: string) => 'oneagent.notifications.registration.' + scope
 const revocationsKey = 'oneagent.notifications.revocations'
+const prefsKey = 'oneagent.notifications.preferences'
+const previewKey = (scope: string) => 'oneagent.notifications.preview.' + scope
 
 interface StoredRegistration extends DeviceRegistration {
   phase?: 'registering' | 'active' | 'revoking'
@@ -30,8 +32,10 @@ interface StoredRegistration extends DeviceRegistration {
 const channelId = 'expo_notifications_fallback_notification_channel'
 
 const notifications = () => import('expo-notifications')
+let pendingTest: { id: string; allowed: () => boolean } | undefined
 
 export async function clearCompletionPushes() {
+  pendingTest = undefined
   if (!supportsSystem) return
   try {
     const sdk = await notifications()
@@ -44,11 +48,14 @@ export async function clearCompletionPushes() {
   } catch { /* Credentials can change even when the native module is unavailable. */ }
 }
 
-export async function setupNotifications(show: (data: unknown) => Promise<boolean>) {
+export async function setupNotifications(show: (data: unknown, content: NotificationContent) => Promise<boolean>) {
   const sdk = await notifications()
   sdk.setNotificationHandler({
     handleNotification: async notification => {
-      const visible = await show(notification.request.content.data)
+      const { identifier, content } = notification.request
+      const test = pendingTest?.id === identifier ? pendingTest : undefined
+      if (test) pendingTest = undefined
+      const visible = test ? test.allowed() : await show(content.data, content)
       return { shouldShowBanner: visible, shouldShowList: visible, shouldPlaySound: false, shouldSetBadge: false }
     },
   })
@@ -58,8 +65,10 @@ export async function setupNotifications(show: (data: unknown) => Promise<boolea
 // sendTestNotification asks for the system permission if it can, then posts a
 // local notification. Settings uses it to prove the whole path works without
 // waiting for a turn to finish.
-export async function sendTestNotification(): Promise<string> {
+export async function sendTestNotification(current: () => boolean): Promise<string> {
   if (!supportsSystem) return '此平台不支持系统通知'
+  const disabled = '系统通知已关闭或连接已经更改'
+  if (!current()) return disabled
   const sdk = await notifications()
   if (Platform.OS === 'android') {
     await sdk.setNotificationChannelAsync(channelId, {
@@ -69,62 +78,111 @@ export async function sendTestNotification(): Promise<string> {
   }
   let permission = await sdk.getPermissionsAsync()
   const allowed = () => permission.granted || permission.ios?.status === sdk.IosAuthorizationStatus.PROVISIONAL
-  if (!allowed() && permission.canAskAgain) {
+  if (!allowed() && permission.canAskAgain && current()) {
     permission = await sdk.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: false, allowBadge: false } })
   }
+  if (!current()) return disabled
   if (!allowed()) return '系统权限未开启'
-  await sdk.scheduleNotificationAsync({
-    content: {
-      title: 'oneAgent · 测试通知',
-      body: '系统通知已开启，任务完成和失败会在这里提醒你。',
-      sound: false,
-    },
-    trigger: null,
-  })
+  const test = { id: uuid.v4(), allowed: current }
+  pendingTest = test
+  let identifier: string
+  try {
+    identifier = await sdk.scheduleNotificationAsync({
+      identifier: test.id,
+      content: {
+        title: 'oneAgent · 测试通知',
+        body: '系统通知已开启，任务完成和失败会在这里提醒你。',
+        sound: false,
+      },
+      trigger: null,
+    })
+  } catch (error) {
+    if (pendingTest === test) pendingTest = undefined
+    throw error
+  }
+  if (!current()) {
+    await discardScheduled(sdk, identifier)
+    return disabled
+  }
   return '已发送，请查看通知中心'
+}
+
+async function discardScheduled(sdk: Awaited<ReturnType<typeof notifications>>, identifier: string) {
+  await Promise.allSettled([
+    sdk.cancelScheduledNotificationAsync(identifier),
+    sdk.dismissNotificationAsync(identifier),
+  ])
 }
 
 // The page the app polls for is the source for local banners; a push for the
 // same turn arrives with the device binding instead.
-export async function showLocalCompletion(target: CompletionTarget, scope: string, previewTitle?: string) {
+export async function showLocalCompletion(
+  target: CompletionTarget, scope: string, current: () => { previewTitle?: string } | undefined,
+) {
+  const payload = completionTarget(target)
+  if (!supportsSystem || !scope || !payload || !current()) return false
   const sdk = await notifications()
   const permission = await sdk.getPermissionsAsync()
-  if (!permission.granted && permission.ios?.status !== sdk.IosAuthorizationStatus.PROVISIONAL) return false
-  await sdk.scheduleNotificationAsync({
+  const settings = current()
+  if (!settings || (!permission.granted && permission.ios?.status !== sdk.IosAuthorizationStatus.PROVISIONAL)) return false
+  const identifier = await sdk.scheduleNotificationAsync({
     content: {
-      title: completionText(target, previewTitle),
-      data: { ...target, local_scope: scope },
+      title: completionText(payload, settings.previewTitle),
+      data: { ...payload, local_scope: scope },
       sound: false,
     },
     trigger: null,
   })
+  const latest = current()
+  if (!latest || latest.previewTitle !== settings.previewTitle) {
+    await discardScheduled(sdk, identifier)
+    return false
+  }
   return true
 }
 
 async function readRegistration(scope: string): Promise<StoredRegistration | null> {
-  const raw = await readSecret(registrationKey(scope))
+  const raw = await readSecret(registrationKey(scope), true)
   return raw ? JSON.parse(raw) as StoredRegistration : null
 }
 
+const blockedBindings = new Set<string>()
+
+function pausePushBinding(scope: string) {
+  if (scope) blockedBindings.add(scope)
+}
+
 export async function pushBinding(scope: string) {
-  if (!scope) return undefined
-  const registration = await readRegistration(scope)
-  return registration?.phase === 'active' ? registration.device_id : undefined
+  if (!scope || blockedBindings.has(scope)) return undefined
+  const [registration, pending] = await Promise.all([readRegistration(scope), pendingRevocations()])
+  return !blockedBindings.has(scope) && !pending.includes(scope) && registration?.phase === 'active'
+    ? registration.device_id : undefined
 }
 
 async function pendingRevocations(): Promise<string[]> {
-  return JSON.parse(await readSecret(revocationsKey) ?? '[]') as string[]
+  const scopes: unknown = JSON.parse(await readSecret(revocationsKey, true) ?? '[]')
+  if (!Array.isArray(scopes) || !scopes.every(scope => typeof scope === 'string')) {
+    throw new Error('无法读取待撤销的设备')
+  }
+  return scopes
 }
 
 export async function hasPendingRevocation() {
   return (await pendingRevocations()).length > 0
 }
 
-async function markRevocation(scope: string, pending: boolean) {
-  const scopes = new Set(await pendingRevocations())
-  if (pending) scopes.add(scope)
-  else scopes.delete(scope)
-  await writeSecret(revocationsKey, JSON.stringify([...scopes]))
+let writingRevocations = Promise.resolve()
+
+function markRevocation(scope: string, pending: boolean) {
+  const next = writingRevocations.then(async () => {
+    const scopes = new Set(await pendingRevocations())
+    if (pending === scopes.has(scope)) return
+    if (pending) scopes.add(scope)
+    else scopes.delete(scope)
+    await writeSecret(revocationsKey, JSON.stringify([...scopes]))
+  })
+  writingRevocations = next.catch(() => {})
+  return next
 }
 
 // Serialize token rollover, preference changes and credential replacement so
@@ -139,23 +197,66 @@ function serialize<T>(work: () => Promise<T>) {
 async function removeDevice(gateway: string, token: string) {
   const scope = notificationScope(gateway, token)
   const previous = await readRegistration(scope)
-  if (!previous) return
+  if (!previous) {
+    await markRevocation(scope, false)
+    return
+  }
   const { device_id, push_token, preview_titles } = previous
   const device = { device_id, push_token, preview_titles }
   await writeSecret(registrationKey(scope), JSON.stringify({ ...device, phase: 'revoking' }))
   await markRevocation(scope, true)
   await api.device(gateway, token, 'DELETE', device)
+  await deleteSecret(registrationKey(scope), true)
   await markRevocation(scope, false)
-  await deleteSecret(registrationKey(scope))
 }
 
 let generation = 0
-export function revokeDevice(gateway: string, token: string) {
+export function beginDeviceRevocation(gateway: string, token: string) {
+  const scope = notificationScope(gateway, token)
   generation++
-  return serialize(() => removeDevice(gateway, token))
+  pausePushBinding(scope)
+  // Record the outgoing binding even when its POST is still awaiting a reply.
+  const recorded = readRegistration(scope).then(registration =>
+    registration ? markRevocation(scope, true) : undefined,
+  )
+  const done = serialize(async () => {
+    await recorded.catch(() => {})
+    await removeDevice(gateway, token)
+  })
+  return { recorded, done }
+}
+
+export function revokeDevice(gateway: string, token: string) {
+  return beginDeviceRevocation(gateway, token).done
 }
 
 export interface NotificationPrefs { enabled: boolean; preview: boolean }
+
+let writingPrefs = Promise.resolve()
+
+export async function readNotificationEnabled() {
+  try {
+    const raw = await readSecret(prefsKey, true)
+    if (!raw) return { enabled: true, prompt: true }
+    return { enabled: JSON.parse(raw)?.enabled === true, prompt: false }
+  } catch {
+    return { enabled: false, prompt: false }
+  }
+}
+
+export async function readNotificationPreview(scope: string) {
+  await writingPrefs
+  return !!scope && (await readSecret(previewKey(scope))) === 'true'
+}
+
+export function saveNotificationPrefs(scope: string, value: NotificationPrefs) {
+  const next = writingPrefs.then(async () => {
+    await writeSecret(prefsKey, JSON.stringify({ enabled: value.enabled }))
+    await writeSecret(previewKey(scope), String(value.preview))
+  })
+  writingPrefs = next.catch(() => {})
+  return next
+}
 
 export async function syncDevice(
   gateway: string, token: string, prefs: NotificationPrefs, prompt: boolean,
@@ -166,6 +267,7 @@ export async function syncDevice(
   if (!current()) return ''
   const remove = () => serialize(() => current() ? removeDevice(gateway, token) : Promise.resolve())
   if (!prefs.enabled || !supportsSystem) {
+    pausePushBinding(notificationScope(gateway, token))
     await remove()
     return '仅 App 内'
   }
@@ -199,7 +301,8 @@ export async function syncDevice(
     if (!current()) return ''
     const scope = notificationScope(gateway, token)
     let previous = await readRegistration(scope)
-    if (previous && (!previous.phase || previous.phase === 'revoking')) {
+    const pending = await pendingRevocations()
+    if (pending.includes(scope) || (previous && (!previous.phase || previous.phase === 'revoking'))) {
       await removeDevice(gateway, token)
       previous = null
     }
@@ -209,8 +312,10 @@ export async function syncDevice(
     // registered this installation, and a later opt-out must revoke it.
     const phase = previous?.phase === 'active' ? 'active' : 'registering'
     await writeSecret(registrationKey(scope), JSON.stringify({ ...device, phase }))
+    if (!current()) return ''
     await api.device(gateway, token, 'POST', device)
     await writeSecret(registrationKey(scope), JSON.stringify({ ...device, phase: 'active' }))
+    if (current()) blockedBindings.delete(scope)
     return '系统通知已开启'
   })
 }

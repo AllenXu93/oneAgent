@@ -7,12 +7,14 @@ import { api, ApiError, errorMessage, type SessionList, type WorkspaceGroup } fr
 import { useAuth } from './auth'
 import { activateCache, readCache, writeCache } from './cache'
 import { notificationScope } from './completionDevice'
+import { useAppForeground, useSingleFlight } from './polling'
 import { activateResultFiles } from './resultFiles'
 import { applySessions, useGatewayStream, type StreamCommand, type StreamMessage } from './stream'
 
 type Sender = (command: StreamCommand) => void
 type Watch = { key: string; onOpen: (send: Sender) => void; onMessage: (message: StreamMessage) => void }
-type Scoped<T> = { scope: string; value: T }
+type FeedOwner = { scope: string; isCurrentConnection: () => boolean }
+type Scoped<T> = { owner: FeedOwner; value: T }
 
 interface GatewayFeed {
   scope: string
@@ -28,93 +30,121 @@ interface GatewayFeed {
 const FeedContext = createContext<GatewayFeed | null>(null)
 
 export function GatewayStreamProvider({ children }: { children: ReactNode }) {
-  const { gateway, token, ready, changingConnection, signOut } = useAuth()
+  const { gateway, token, ready, changingConnection, isCurrentConnection, signOut } = useAuth()
   const scope = useMemo(() => ready && token && !changingConnection ? notificationScope(gateway, token) : '',
     [ready, gateway, token, changingConnection])
-  const currentScope = useRef(scope)
+  // Storage keys can repeat after A → B → A; in-memory rows belong to one login.
+  const owner = useMemo(() => ({ scope, isCurrentConnection }), [scope, isCurrentConnection])
+  const currentOwner = useRef<FeedOwner>(owner)
+  const foreground = useAppForeground()
   const sequence = useRef(0)
+  const workspaceRevision = useRef(0)
   const [streamAll, setStreamAll] = useState(false)
-  const active = useRef<Watch | null>(null)
+  const active = useRef<Scoped<Watch> | null>(null)
   const listRef = useRef<Scoped<SessionList> | null>(null)
   const [snapshot, setSnapshot] = useState<Scoped<SessionList> | null>(null)
   const [groups, setGroups] = useState<Scoped<WorkspaceGroup[]> | null>(null)
   const [failure, setFailure] = useState<Scoped<string> | null>(null)
+  const pendingCache = useRef<Scoped<SessionList> | null>(null)
+  const cacheTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useLayoutEffect(() => {
-    currentScope.current = scope
+    currentOwner.current = owner
     sequence.current++
     activateCache(scope)
     activateResultFiles(scope)
-  }, [scope])
+    return () => {
+      if (cacheTimer.current) clearTimeout(cacheTimer.current)
+      cacheTimer.current = null
+      pendingCache.current = null
+    }
+  }, [owner, scope])
 
-  const receiveList = useCallback((owner: string, value: SessionList, persist: boolean) => {
-    if (owner !== currentScope.current) return
-    const next = { scope: owner, value }
+  const flushListCache = useCallback(() => {
+    if (cacheTimer.current) clearTimeout(cacheTimer.current)
+    cacheTimer.current = null
+    const pending = pendingCache.current
+    pendingCache.current = null
+    if (!pending || pending.owner !== currentOwner.current || !pending.owner.isCurrentConnection()) return
+    // The full index may exceed the cache budget; keep its recent window.
+    const recent = pending.value.sessions.map(row => ({ row, updated: Date.parse(row.updated_at) || 0 }))
+      .sort((a, b) => b.updated - a.updated)
+      .slice(0, 200).map(({ row }) => row)
+    writeCache(pending.owner.scope, 'sessions', { sessions: recent, total: pending.value.total })
+  }, [])
+
+  const receiveList = useCallback((owner: FeedOwner, value: SessionList, persist: boolean) => {
+    if (owner !== currentOwner.current) return
+    const next = { owner, value }
     listRef.current = next
     setSnapshot(next)
     if (persist) {
-      // The full index may exceed the on-disk cache budget. Keep a recent
-      // window for startup and replace it with the complete live index.
-      const recent = value.sessions.map(row => ({ row, updated: Date.parse(row.updated_at) || 0 }))
-        .sort((a, b) => b.updated - a.updated)
-        .slice(0, 200).map(({ row }) => row)
-      writeCache(owner, 'sessions', { sessions: recent, total: value.total })
+      pendingCache.current = next
+      cacheTimer.current ??= setTimeout(flushListCache, 1000)
     }
-  }, [])
+  }, [flushListCache])
 
-  const refreshGroups = useCallback(async () => {
-    if (!scope) return
+  useEffect(() => {
+    if (!foreground) flushListCache()
+  }, [foreground, flushListCache])
+
+  const refreshGroups = useSingleFlight(owner, !!scope && foreground, async (signal) => {
     try {
-      const value = await api.workspaces(gateway, token)
-      if (scope !== currentScope.current) return
-      setGroups({ scope, value })
-      writeCache(scope, 'workspaces', value)
+      for (;;) {
+        const revision = workspaceRevision.current
+        const value = await api.workspaces(gateway, token, signal)
+        if (signal.aborted || owner !== currentOwner.current || !isCurrentConnection()) return
+        if (revision !== workspaceRevision.current) continue
+        setGroups({ owner, value })
+        writeCache(scope, 'workspaces', value)
+        return
+      }
     } catch {
       // Keep the existing workspace map if the gateway is unavailable.
     }
-  }, [scope, gateway, token])
+  })
 
-  const refresh = useCallback(async () => {
-    if (!scope) return
-    const mine = ++sequence.current
+  const refresh = useSingleFlight(owner, !!scope && foreground, async (signal) => {
+    const mine = sequence.current
     void refreshGroups()
     try {
-      const value = await api.list(gateway, token, 0)
-      if (mine !== sequence.current || scope !== currentScope.current) return
-      receiveList(scope, value, true)
+      const value = await api.list(gateway, token, 0, signal)
+      if (signal.aborted || mine !== sequence.current || owner !== currentOwner.current || !isCurrentConnection()) return
+      receiveList(owner, value, true)
       setFailure(null)
     } catch (error) {
-      if (mine !== sequence.current || scope !== currentScope.current) return
-      setFailure({ scope, value: errorMessage(error) })
+      if (signal.aborted || mine !== sequence.current || owner !== currentOwner.current || !isCurrentConnection()) return
+      setFailure({ owner, value: errorMessage(error) })
       if (error instanceof ApiError && (error.status === 401 || error.status === 403)) void signOut()
     }
-  }, [scope, gateway, token, receiveList, refreshGroups, signOut])
+  })
 
   const { connected, send } = useGatewayStream(gateway, token, !!scope, {
     onOpen: (write) => {
-      if (!scope) return
+      if (!scope || !isCurrentConnection()) return
       setStreamAll(false)
       write({ op: 'list', all_sessions: true })
       void refreshGroups()
-      active.current?.onOpen(write)
+      if (active.current?.owner === owner) active.current.value.onOpen(write)
     },
     onMessage: (message) => {
-      if (!scope || scope !== currentScope.current) return
+      if (!scope || owner !== currentOwner.current || !isCurrentConnection()) return
       if (message.type === 'sessions') {
         // An older gateway caps the stream. Let HTTP keep the complete set.
         if (!message.all_sessions) return
         setStreamAll(true)
         sequence.current++
-        const previous = listRef.current?.scope === scope ? listRef.current.value : null
+        const previous = listRef.current?.owner === owner ? listRef.current.value : null
         const sessions = message.full ? message.upsert ?? [] : applySessions(previous?.sessions ?? [], message)
-        receiveList(scope, { sessions, total: sessions.length }, true)
+        receiveList(owner, { sessions, total: sessions.length }, true)
         setFailure(null)
       } else if (message.type === 'workspaces_changed') {
+        workspaceRevision.current++
         void refreshGroups()
-      } else if (message.session && message.session === active.current?.key) {
-        active.current.onMessage(message)
+      } else if (active.current?.owner === owner && message.session === active.current.value.key) {
+        active.current.value.onMessage(message)
       } else if (message.type === 'error' && !message.session) {
-        setFailure({ scope, value: message.message || '同步失败' })
+        setFailure({ owner, value: message.message || '同步失败' })
       }
     },
   })
@@ -123,43 +153,50 @@ export function GatewayStreamProvider({ children }: { children: ReactNode }) {
     if (!scope) return
     let alive = true
     void readCache<SessionList>(scope, 'sessions').then(cached => {
-      if (alive && cached && listRef.current?.scope !== scope) receiveList(scope, cached, false)
+      if (alive && cached && isCurrentConnection() && listRef.current?.owner !== owner) receiveList(owner, cached, false)
     })
     void readCache<WorkspaceGroup[]>(scope, 'workspaces').then(cached => {
-      if (alive && cached) setGroups(current => current?.scope === scope ? current : { scope, value: cached })
+      if (alive && cached && owner === currentOwner.current && isCurrentConnection()) {
+        setGroups(current => current?.owner === owner ? current : { owner, value: cached })
+      }
     })
-    void Promise.resolve().then(() => { if (alive) void refresh() })
     return () => { alive = false }
-  }, [scope, receiveList, refresh])
+  }, [owner, scope, receiveList, isCurrentConnection])
 
   useEffect(() => {
-    if (!scope || (connected && streamAll)) return
+    if (scope && foreground) void refresh()
+  }, [scope, foreground, refresh])
+
+  useEffect(() => {
+    if (!scope || !foreground || (connected && streamAll)) return
     const timer = setInterval(() => void refresh(), connected ? 60_000 : 15_000)
     return () => clearInterval(timer)
-  }, [scope, connected, streamAll, refresh])
+  }, [scope, foreground, connected, streamAll, refresh])
 
   const subscribe = useCallback((watch: Watch) => {
     const previous = active.current
-    if (previous && previous.key !== watch.key) send({ op: 'unwatch', session: previous.key })
-    active.current = watch
+    if (previous?.owner === owner && previous.value.key !== watch.key) send({ op: 'unwatch', session: previous.value.key })
+    const enrollment = { owner, value: watch }
+    active.current = enrollment
     watch.onOpen(send)
     return () => {
-      if (active.current !== watch) return
+      if (active.current !== enrollment) return
       active.current = null
-      send({ op: 'unwatch', session: watch.key })
+      if (currentOwner.current === owner) send({ op: 'unwatch', session: watch.key })
     }
-  }, [send])
+  }, [owner, send])
 
   const sendFor = useCallback((key: string, command: StreamCommand) => {
-    if (active.current?.key === key) send(command)
+    const watch = active.current
+    if (watch?.owner === currentOwner.current && watch.value.key === key && watch.owner.isCurrentConnection()) send(command)
   }, [send])
 
   return (
     <FeedContext.Provider value={{
-      scope, list: snapshot?.scope === scope ? snapshot.value : null,
-      groups: groups?.scope === scope ? groups.value : [],
-      error: failure?.scope === scope ? failure.value : '',
-      connected, refresh, subscribe, sendFor,
+      scope, list: snapshot?.owner === owner ? snapshot.value : null,
+      groups: groups?.owner === owner ? groups.value : [],
+      error: failure?.owner === owner ? failure.value : '',
+      connected: !!scope && connected, refresh, subscribe, sendFor,
     }}>
       {children}
     </FeedContext.Provider>

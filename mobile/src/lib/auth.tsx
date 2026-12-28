@@ -9,15 +9,15 @@ import {
   type ReactNode,
 } from 'react'
 
-import { clearCompletionPushes, hasPendingRevocation, notificationScope, revokeDevice } from './completionDevice'
+import { beginDeviceRevocation, clearCompletionPushes, hasPendingRevocation, notificationScope } from './completionDevice'
 import { clearCache } from './cache'
-import { DEFAULT_GATEWAY, normalizeGateway } from './config'
+import { DEFAULT_GATEWAY } from './config'
 import { clearResultFiles } from './resultFiles'
-import { deleteSecret, readSecret, writeSecret } from './storage'
+import { checkedConnection, forgetToken, readConnection, saveConnection, type Connection } from './connection'
+import { clearPending } from './pendingSend'
 
-const TOKEN_KEY = 'oneagent.token'
-const GATEWAY_KEY = 'oneagent.gateway'
-const pendingRevokeNotice = '原连接的系统通知撤销尚未确认。恢复原连接后可在设置中关闭系统通知。'
+const pendingRevokeNotice = '有系统通知撤销尚未确认。可回到对应网关的通知设置重试。'
+const deletionError = '无法确认已删除本机的网关令牌，请重试退出登录。'
 
 interface AuthValue {
   ready: boolean
@@ -26,107 +26,111 @@ interface AuthValue {
   signedIn: boolean
   changingConnection: boolean
   deviceNotice: string
+  logoutError: string
+  isCurrentConnection(): boolean
   refreshDeviceNotice(): Promise<void>
   signIn(gateway: string, token: string): Promise<void>
   signOut(): Promise<void>
-  saveGateway(gateway: string): Promise<void>
 }
 
 const AuthContext = createContext<AuthValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false)
-  const [token, setToken] = useState('')
-  const [gateway, setGateway] = useState(DEFAULT_GATEWAY)
+  const [connection, setConnection] = useState<Connection>({ gateway: DEFAULT_GATEWAY, token: '' })
+  const current = useRef(connection)
+  const { gateway, token } = connection
+  const publish = useCallback((next: Connection) => {
+    current.current = next
+    setConnection(next)
+  }, [])
 
   const [deviceNotice, setDeviceNotice] = useState('')
+  const [logoutError, setLogoutError] = useState('')
   const [changingConnection, setChangingConnection] = useState(false)
   const switching = useRef(false)
+  // Capture the connection object, not its address or token. A queued 401
+  // must not affect a later login even if the user returned to the same pair.
+  const isCurrentConnection = useCallback(() => current.current === connection && !switching.current, [connection])
   const refreshDeviceNotice = useCallback(async () => {
     const pending = await hasPendingRevocation()
     setDeviceNotice(pending ? pendingRevokeNotice : '')
   }, [])
 
-  const disconnectDevice = useCallback(async () => {
+  const revokeConnectionDevice = useCallback(async () => {
     if (!token) return
-    try {
-      await revokeDevice(gateway, token)
-      await refreshDeviceNotice()
-    } catch {
-      // Local logout must still discard the bearer when offline.
-      setDeviceNotice(pendingRevokeNotice)
-    }
+    // The old bearer is used only for revocation. A slow gateway does not
+    // delay local credential removal, cache cleanup or activating a new pair.
+    const revocation = beginDeviceRevocation(gateway, token)
+    void revocation.done.then(
+      () => refreshDeviceNotice().catch(() => {}),
+      () => setDeviceNotice(pendingRevokeNotice),
+    )
+    await revocation.recorded.catch(() => setDeviceNotice(pendingRevokeNotice))
   }, [gateway, token, refreshDeviceNotice])
 
+  const cleanUpConnection = useCallback(async () => {
+    if (!token) return
+    const scope = notificationScope(gateway, token)
+    clearResultFiles(scope)
+    const pushes = clearCompletionPushes()
+    await clearPending(scope)
+    await Promise.all([clearCache(scope), pushes])
+  }, [gateway, token])
+
   const changeConnection = useCallback(async (update: () => Promise<void>) => {
-    if (switching.current) return
     switching.current = true
     setChangingConnection(true)
     try {
-      await clearCompletionPushes()
-      if (token) {
-        const scope = notificationScope(gateway, token)
-        clearResultFiles(scope)
-        await clearCache(scope)
-      }
-      await disconnectDevice()
       await update()
     } finally {
-      // Another OS notification can arrive during the revoke request.
-      await clearCompletionPushes()
       switching.current = false
       setChangingConnection(false)
     }
-  }, [disconnectDevice, gateway, token])
+  }, [])
 
   useEffect(() => {
     let active = true
     void (async () => {
-      const [savedToken, savedGateway, pending] = await Promise.all([
-        readSecret(TOKEN_KEY),
-        readSecret(GATEWAY_KEY),
+      const [saved, pending] = await Promise.all([
+        readConnection(),
         hasPendingRevocation().catch(() => false),
       ])
       if (!active) return
-      if (savedGateway) setGateway(normalizeGateway(savedGateway))
-      if (savedToken) setToken(savedToken)
+      publish({ gateway: saved.gateway || DEFAULT_GATEWAY, token: saved.token })
+      if (saved.deletionPending) setLogoutError(deletionError)
       if (pending) setDeviceNotice(pendingRevokeNotice)
       setReady(true)
     })()
     return () => {
       active = false
     }
-  }, [])
+  }, [publish])
 
   const signIn = useCallback(async (nextGateway: string, nextToken: string) => {
-    const origin = normalizeGateway(nextGateway)
-    const secret = nextToken.trim()
-    if (!origin) throw new Error('请填写网关地址')
-    if (!secret) throw new Error('请填写网关令牌')
-    if (gateway === origin && token === secret) return
+    if (!isCurrentConnection() || logoutError) throw new Error('连接正在更改，请稍后重试')
+    const next = checkedConnection(nextGateway, nextToken)
+    if (gateway === next.gateway && token === next.token) return
     await changeConnection(async () => {
-      await Promise.all([writeSecret(TOKEN_KEY, secret), writeSecret(GATEWAY_KEY, origin)])
-      setGateway(origin)
-      setToken(secret)
+      await revokeConnectionDevice()
+      await saveConnection(next)
+      await cleanUpConnection()
+      publish(next)
     })
-  }, [changeConnection, gateway, token])
+  }, [changeConnection, cleanUpConnection, gateway, isCurrentConnection, logoutError, publish, revokeConnectionDevice, token])
 
   const signOut = useCallback(async () => {
+    if (!isCurrentConnection() || (!token && !logoutError)) return
     await changeConnection(async () => {
-      await deleteSecret(TOKEN_KEY)
-      setToken('')
+      publish({ gateway, token: '' })
+      setLogoutError('')
+      await revokeConnectionDevice()
+      await Promise.all([
+        forgetToken().catch(() => setLogoutError(deletionError)),
+        cleanUpConnection(),
+      ])
     })
-  }, [changeConnection])
-
-  const saveGateway = useCallback(async (nextGateway: string) => {
-    const origin = normalizeGateway(nextGateway)
-    if (!origin) throw new Error('请填写网关地址')
-    if (origin === gateway) return
-    await changeConnection(async () => {
-      await writeSecret(GATEWAY_KEY, origin)
-      setGateway(origin)
-    })
-  }, [changeConnection, gateway])
+  }, [changeConnection, cleanUpConnection, gateway, isCurrentConnection, logoutError, publish, revokeConnectionDevice, token])
 
   const value = useMemo<AuthValue>(
     () => ({
@@ -136,12 +140,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signedIn: token !== '',
       changingConnection,
       deviceNotice,
+      logoutError,
+      isCurrentConnection,
       refreshDeviceNotice,
       signIn,
       signOut,
-      saveGateway,
     }),
-    [ready, token, gateway, changingConnection, deviceNotice, refreshDeviceNotice, signIn, signOut, saveGateway],
+    [ready, token, gateway, changingConnection, deviceNotice, logoutError, isCurrentConnection, refreshDeviceNotice, signIn, signOut],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

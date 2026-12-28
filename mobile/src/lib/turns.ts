@@ -1,5 +1,6 @@
 import type { TranscriptEvent } from './api'
 import type { MessagePart } from './results'
+import { mergeTranscriptEvents } from './transcript.ts'
 
 // A transcript is read one turn at a time, the way the desktop does it: a turn
 // is one prompt and everything the agent did for it. The messages stay visible;
@@ -197,24 +198,9 @@ export function isLiveStatus(status?: string): boolean {
  * its fold at the bottom.
  */
 export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
-  const indexes = new Map<string, number>()
-  const ordered: TranscriptEvent[] = []
-  for (const event of events) {
-    const index = event.message_id ? indexes.get(event.message_id) : undefined
-    if (index === undefined) {
-      if (event.message_id) indexes.set(event.message_id, ordered.length)
-      ordered.push(event)
-    } else {
-      ordered[index] = event
-    }
-  }
-  if (ordered.some(event => event.position)) {
-    ordered.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity))
-  }
-
   const grouped = new Map<string, { order: number; events: TranscriptEvent[] }>()
   let nativeTurn = ''
-  for (const event of ordered) {
+  for (const event of mergeTranscriptEvents([], events)) {
     const synthetic = !event.position && /^c\d+$/.test(event.turn_id ?? '')
     if (synthetic && (!nativeTurn || event.type === 'user' && (event.text?.trim() || event.parts?.length))) {
       nativeTurn = 'native:' + (event.message_id ?? event.ts)
@@ -232,7 +218,11 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
     group.events.push(event)
   }
 
-  const groups = [...grouped.entries()].sort(([, a], [, b]) => a.order - b.order)
+  const entries = [...grouped.entries()]
+  const indexed = entries.filter(([, group]) => Number.isFinite(group.order))
+    .sort(([, a], [, b]) => a.order - b.order)
+  let index = 0
+  const groups = entries.map(entry => Number.isFinite(entry[1].order) ? indexed[index++] : entry)
   const turns: Turn[] = []
   for (const [index, [key, group]] of groups.entries()) {
     const list = group.events
@@ -254,6 +244,24 @@ export function buildTurns(events: TranscriptEvent[], live: string): Turn[] {
     })
   }
   return turns
+}
+
+/**
+ * Drafts with the latest turn's stable ID can be projected without rebuilding
+ * history. A new, unindexed or differently ordered turn needs the full input.
+ */
+export function projectActiveDrafts(turns: Turn[], drafts: TranscriptEvent[], live: string): Turn[] | undefined {
+  const active = turns[turns.length - 1]
+  if (!active?.id || !active.running) return undefined
+  let order = Infinity
+  for (const event of active.events) order = Math.min(order, event.turn_order ?? Infinity)
+  const belongsToActive = drafts.every(draft =>
+    draft.turn_id === active.id && !draft.position && !draft.message_id &&
+    (draft.turn_order === undefined || draft.turn_order === order),
+  )
+  if (!belongsToActive) return undefined
+  const [updated] = buildTurns([...active.events, ...drafts], live)
+  return [...turns.slice(0, -1), updated]
 }
 
 /**
