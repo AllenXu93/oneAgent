@@ -169,10 +169,22 @@ export function assetKind(asset: Pick<ResultAsset, 'name' | 'mime'>): string {
 export function assetStatus(status?: AssetStatus): string {
   switch (status) {
     case 'ready': return '可查看'
-    case 'missing': return '源图片已缺失'
+    case 'missing': return '图片暂未同步'
     case 'unavailable': return '暂不可用'
     default: return '正在准备'
   }
+}
+
+// Backfill can publish a versioned turn result before the transcript is
+// refreshed. Only restore the same occurrence within its own turn.
+export function resolveMessageImages(parts: MessagePart[], result?: TurnResult): MessagePart[] {
+  if (!result?.images?.length) return parts
+  return parts.map(part => {
+    if (part.type !== 'image' || !part.attachment_id || (part.status !== 'missing' && part.status !== 'pending')) return part
+    const image = result.images?.find(asset => asset.id === part.attachment_id)
+    if (image?.status !== 'ready' || !image.version || (part.version && part.version !== image.version)) return part
+    return { ...part, status: 'ready', version: image.version }
+  })
 }
 
 export function matchesImagePrompt(parts: MessagePart[] | undefined, text: string, imageCount: number): boolean {

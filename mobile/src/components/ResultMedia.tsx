@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ImageOff } from 'lucide-react-native'
 
 import { api, refOf, type Ref } from '@/lib/api'
-import { assetStatus, resultImageCacheKey, validTurnID, type AssetStatus, type MessagePart, type TurnResult } from '@/lib/results'
+import { assetStatus, resolveMessageImages, resultImageCacheKey, validTurnID, type AssetStatus, type MessagePart, type TurnResult } from '@/lib/results'
 import {
   beginResultImageRequest,
   finishResultImageRequest,
@@ -146,26 +146,40 @@ export function InlinePicture({ target, status, gallery }: { target?: PictureTar
   const { c } = useTheme()
   const media = useContext(ResultMediaContext)
   const ready = status === undefined || status === 'ready'
-  const picture = useResultImage(media?.connection, ready ? target : undefined, true)
-  const enabled = !!media && !!target && ready
+  const connection = media?.connection
+  const retryKey = status === 'missing' && target && connection
+    ? JSON.stringify([connection.scope, refOf(connection.session), target.turnID, target.id, target.version])
+    : undefined
+  const [retry, setRetry] = useState<{ key: string; attempt: number }>()
+  const attempt = retry && retry.key === retryKey ? retry.attempt : 0
+  const picture = useResultImage(connection, ready || attempt ? target : undefined, true, attempt)
   if (!media) return null
+  // An offline fallback cannot confirm that a missing attachment is available again.
+  const uri = ready || !picture.offline ? picture.uri : undefined
+  const canOpen = !!target && (ready || !!uri)
+  const canRetry = !!retryKey && !uri && !picture.loading
+  const enabled = canOpen || canRetry
   return (
     <View style={styles.inline}>
       <Pressable
         disabled={!enabled}
-        onPress={() => { if (enabled) media.openImage(target, gallery) }}
+        onPress={() => {
+          if (canOpen && target) media.openImage(target, ready ? gallery : undefined)
+          else if (canRetry && retryKey) setRetry({ key: retryKey, attempt: attempt + 1 })
+        }}
         accessibilityRole={enabled ? 'button' : undefined}
-        accessibilityLabel={target?.name || '查看原图'}
+        accessibilityLabel={canRetry ? '重新加载图片' : canOpen ? target?.name || '查看原图' : assetStatus(status)}
         style={[styles.thumb, { backgroundColor: c.bubble, borderColor: c.border }]}
       >
-        {picture.uri ? (
-          <SafeThumbnail uri={picture.uri} fileName={target?.name} style={styles.image} resizeMode="contain" />
-        ) : ready && target && !picture.error ? (
+        {uri ? (
+          <SafeThumbnail uri={uri} fileName={target?.name} style={styles.image} resizeMode="contain" />
+        ) : picture.loading ? (
           <ActivityIndicator size="small" color={c.muted} />
         ) : (
           <View style={{ alignItems: 'center', gap: 5, padding: 8 }}>
             <ImageOff size={18} color={c.muted} />
-            <Text style={{ color: c.muted, fontSize: 12 }}>{picture.error || (target || status ? assetStatus(status) : '图片不可用')}</Text>
+            <Text numberOfLines={2} style={{ color: c.muted, fontSize: 12 }}>{picture.error || (target || status ? assetStatus(status) : '图片不可用')}</Text>
+            {canRetry ? <Text style={{ color: c.text, fontSize: 12 }}>点击重试</Text> : null}
           </View>
         )}
       </Pressable>
@@ -180,12 +194,14 @@ export function MessageParts({ parts, text, turnID, renderText }: {
   renderText?: (text: string) => ReactNode
 }) {
   const { c } = useTheme()
+  const media = useContext(ResultMediaContext)
   const render = renderText ?? ((value: string) => <MarkdownView value={value} />)
   if (!parts?.length) return <>{render(text)}</>
   const normalizedTurnID = validTurnID(turnID)
+  const resolved = resolveMessageImages(parts, normalizedTurnID ? media?.connection.turnResults?.get(normalizedTurnID) : undefined)
   const seen = new Set<string>()
   const gallery: PictureTarget[] = []
-  for (const part of parts) {
+  for (const part of resolved) {
     if (part.type !== 'image' || !part.attachment_id) continue
     if (part.status !== undefined && part.status !== 'ready') continue
     const key = `${part.attachment_id}:${normalizedTurnID ?? ''}:${part.version ?? ''}`
@@ -199,7 +215,7 @@ export function MessageParts({ parts, text, turnID, renderText }: {
   }
   return (
     <View style={{ gap: 5 }}>
-      {parts.map((part, index) => {
+      {resolved.map((part, index) => {
         if (part.type === 'text') return part.text?.trim() ? <View key={`text:${index}`}>{render(part.text)}</View> : null
         if (part.type !== 'image') return null
         return <InlinePicture key={`image:${part.attachment_id ?? ''}:${index}`}
