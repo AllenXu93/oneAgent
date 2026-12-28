@@ -301,13 +301,14 @@ test('recent sessions cap directories while filtered child agents remain reachab
     cwd: '/projects/recent', updated_at: `2026-11-19T10:0${5 - i}:00Z`,
   }))
   const older = session('older', { cwd: '/projects/older', updated_at: '2026-11-18T10:00:00Z' })
-  const child = session('child', { parent_thread_id: 'recent-5' })
+  const child = session('child', { parent_thread_id: 'recent-5', status: 'running' })
   const input = [...recent, older, child]
   const rows = directoryRows(input, {})
   assert.deepEqual(sessionRows(rows).map((row) => row.session), recent.slice(0, 5))
   assert.equal(rows.find((row) => row.path === older.cwd).expanded, false)
   const more = rows.find((row) => row.kind === 'more')
   assert.equal(more.count, 1)
+  assert.equal(more.hiddenRunning, true)
 
   const all = directoryRows(input, {}, 0, undefined, { [more.branch]: true })
   assert.deepEqual(sessionRows(all).map((row) => row.session), recent)
@@ -375,4 +376,26 @@ test('workspace is a single timeline across linked checkouts, main and ordinary 
   assert.equal(limited[1].name, 'linked')
   assert.equal(limited.at(-1).count, 2)
   assert.equal(sessionRows(workspaceRows(groups, [...many, wt], {}, undefined, { 'ws:repo': true })).length, 7)
+})
+
+test('running state reaches folded ancestors and clears after the nested agent stops', () => {
+  const now = Date.parse('2026-11-19T12:00:00Z')
+  const parent = session('parent', { workspace: 'App' })
+  const child = session('child', { parent_thread_id: 'parent' })
+  const leaf = session('leaf', { parent_thread_id: 'child', status: 'in_progress' })
+  const all = [parent, child, leaf]
+  const folded = recentRows(all, {}, now).filter(row => row.session)
+  assert.equal(folded.length, 1)
+  assert.equal(folded[0].hiddenRunning, true)
+  const partial = sessionRows(recentRows(all, expandedFamilies([parent]), now))
+  assert.deepEqual(partial.map(row => row.hiddenRunning), [false, true])
+  const expanded = sessionRows(recentRows(all, expandedFamilies(all), now))
+  assert.deepEqual(expanded.map(row => row.hiddenRunning), [false, false, false])
+  const older = recentRows(all, {}, now + 40 * 86400000)
+  assert.equal(older[0].hiddenRunning, true)
+  const branch = workspaceRows([], all, { 'ws:name:App': false }).find(row => row.name === 'App')
+  assert.equal(branch.hiddenRunning, true)
+  assert.equal(branch.expanded, false)
+  const done = recentRows([parent, child, { ...leaf, status: 'completed' }], {}, now)
+  assert.equal(done.find(row => row.session).hiddenRunning, false)
 })

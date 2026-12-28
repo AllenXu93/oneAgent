@@ -1,10 +1,10 @@
 import { memo, useState } from 'react'
-import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
 import { ChevronDown, ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranch, Layers, Pin, Star } from 'lucide-react-native'
 
 import type { ListRow } from '@/lib/tree'
 import type { Session } from '@/lib/api'
-import { relative, statusLabel, statusTone, title } from '@/lib/format'
+import { relative, sessionLocation, statusLabel, statusTone, title } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { StatusDot } from './StatusDot'
 
@@ -35,6 +35,8 @@ export const SessionRow = memo(function SessionRow({
   followed,
   unread,
   label,
+  workspaceName,
+  hiddenRunning,
   agentDepth = 0,
   childCount = 0,
   expanded = false,
@@ -53,6 +55,8 @@ export const SessionRow = memo(function SessionRow({
   unread?: boolean
   /** Display label; the native title remains on the original session. */
   label?: string
+  workspaceName?: string
+  hiddenRunning?: boolean
   agentDepth?: number
   childCount?: number
   expanded?: boolean
@@ -66,7 +70,6 @@ export const SessionRow = memo(function SessionRow({
 }) {
   const { c } = useTheme()
   const tone = statusTone(session)
-  const attention = tone === 'run' || tone === 'wait' || tone === 'fail'
   const status = statusLabel(session)
   const state = statusNames.get(status) ?? status
   const name = label || title(session)
@@ -81,10 +84,11 @@ export const SessionRow = memo(function SessionRow({
   const inset = workspaceTree && directoryDepth > 0 ? 24 + Math.min(directoryDepth - 1, 3) * 12 : 12
   const hasChildren = childCount > 0 && !!onToggle
   const Disclosure = expanded ? ChevronDown : ChevronRight
-  const meta = [session.machine, session.model]
+  const location = sessionLocation(session, workspaceName)
+  const meta = [location, session.machine]
     .filter(Boolean)
     .join(' · ')
-  // The time is its own element so a long engine/model never ellipsizes it
+  // The time is its own element so a long project name never ellipsizes it
   // away; the row always ends with "5 分钟前" when the clock is known.
   const updated = relative(session.updated_at)
   const time = updated ? (
@@ -92,7 +96,7 @@ export const SessionRow = memo(function SessionRow({
   ) : null
   const rowLabel = [
     `打开${isAgent ? '子 Agent' : '会话'} ${name}`,
-    state, session.is_worktree ? '独立工作树' : '', session.pin?.value ? '已置顶' : '', unread ? '未读' : '', session.machine, session.engine, session.model, updated,
+    state, session.is_worktree ? '独立工作树' : '', session.pin?.value ? '已置顶' : '', unread ? '未读' : '', session.machine, session.engine, location, updated,
   ].filter(Boolean).join('，')
 
   return (
@@ -137,11 +141,6 @@ export const SessionRow = memo(function SessionRow({
               {engine?.[0]?.toUpperCase() || '?'}
             </Text>
           )}
-          {attention ? (
-            <View style={[styles.state, { borderColor: pressed ? c.hover : c.sidebar }]}>
-              <StatusDot size={7} tone={tone} c={c} />
-            </View>
-          ) : null}
         </View>
         <View style={styles.text}>
           <View style={styles.head}>
@@ -152,6 +151,11 @@ export const SessionRow = memo(function SessionRow({
             >
               {name}
             </Text>
+            {tone === 'run' ? (
+              <ActivityIndicator size="small" color={c.running} style={styles.running} />
+            ) : tone === 'wait' || tone === 'fail' ? (
+              <StatusDot size={9} tone={tone} c={c} />
+            ) : null}
             {unread ? (
               <View style={[styles.unread, { backgroundColor: tone === 'ok' ? c.success : c.accent }]} />
             ) : null}
@@ -173,12 +177,13 @@ export const SessionRow = memo(function SessionRow({
           disabled={forcedOpen}
           accessibilityRole="button"
           accessibilityState={{ expanded, disabled: forcedOpen }}
-          accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个`}
+          accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个${hiddenRunning ? '，有子 Agent 运行中' : ''}`}
           accessibilityHint={forcedOpen ? '已展开以显示匹配或置顶的会话' : undefined}
           style={styles.disclosure}
         >
           <View style={styles.childSummary}>
-            <Text style={[styles.childCount, { color: c.muted }]} numberOfLines={1}>{childCount}</Text>
+            {hiddenRunning && tone !== 'run' ? <ActivityIndicator size="small" color={c.running} style={styles.running} /> : null}
+            <Text style={[styles.childCount, { color: hiddenRunning ? c.running : c.muted }]} numberOfLines={1}>{childCount}</Text>
             <Disclosure size={13} color={c.muted} strokeWidth={1.8} />
           </View>
           {time}
@@ -222,7 +227,7 @@ export function BranchRow({
       disabled={row.forcedOpen}
       accessibilityRole="button"
       accessibilityState={{ expanded: open, disabled: row.forcedOpen }}
-      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}`}
+      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}${row.hiddenRunning ? '，有会话运行中' : ''}`}
       accessibilityHint={row.forcedOpen ? '已展开以显示匹配或置顶的会话' : row.path}
       style={({ pressed }) => [
         styles.branch,
@@ -243,6 +248,7 @@ export function BranchRow({
       <Text style={[styles.branchName, { color: c.text }]} numberOfLines={1}>
         {row.name}
       </Text>
+      {row.hiddenRunning ? <ActivityIndicator size="small" color={c.running} style={styles.running} /> : null}
       <Text style={[styles.branchCount, { color: c.muted }]}>{row.count ?? 0}</Text>
     </Pressable>
   )
@@ -319,13 +325,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  state: {
-    position: 'absolute',
-    right: -2,
-    bottom: -2,
-    borderWidth: 1.5,
-    borderRadius: 5,
-  },
+  running: { width: 18, height: 18 },
   text: {
     flex: 1,
     minWidth: 0,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { listStatus, listStatusMatches, statusLabel, statusTone, windowCutoff } from '../src/lib/format.ts'
+import { listStatus, listStatusMatches, sessionLocation, statusLabel, statusTone, windowCutoff } from '../src/lib/format.ts'
 
 function at(daysAgo) {
   return new Date(Date.now() - daysAgo * 86_400_000).toISOString()
@@ -61,4 +61,30 @@ test('nanosecond timestamps still tell a recent stop from an old one', () => {
     statusTone({ status: 'incomplete', incomplete_reason: 'timeout', updated_at: nanos(2) }),
     'idle',
   )
+})
+
+test('session location uses compact project-relative paths or the last two directory components', () => {
+  const project = { project_name: 'App', project_path: '/src/repo', workspace: 'Work' }
+  assert.equal(sessionLocation({ ...project, cwd: '/src/repo/' }), 'App')
+  assert.equal(sessionLocation({ ...project, cwd: '/src/repo/packages/mobile' }), 'App/packages/mobile')
+  assert.equal(sessionLocation({ ...project, cwd: '/src/repo/packages/mobile/src' }), 'App/…/src')
+  assert.equal(sessionLocation({ ...project, cwd: '/other/repo/tmp' }), 'App')
+  assert.equal(sessionLocation({ cwd: '/src/team-a/api' }), 'team-a/api')
+  assert.equal(sessionLocation({ cwd: 'C:\\src\\team-b\\api\\' }), 'team-b/api')
+  assert.equal(sessionLocation({ project_path: '/work/repo', cwd: '/work/repo/web' }), 'repo/web')
+  assert.equal(sessionLocation({ cwd: '/src/team-a/api', workspace: 'Old' }, 'team-a'), 'team-a/api')
+  assert.equal(sessionLocation({ cwd: '/src/team-a/api', workspace_override: 'none' }, 'Old'), 'team-a/api')
+  assert.equal(sessionLocation({ cwd: '/private/checkout', is_worktree: true, workspace: 'App' }), 'App')
+  assert.equal(sessionLocation({ cwd: '/private/checkout', is_worktree: true }), '未归组')
+  assert.equal(sessionLocation({ cwd: '/Users/alexx/demo', workspace_id: 'id' }, 'id'), '~/demo')
+  assert.equal(sessionLocation({}), '')
+})
+
+test('all running statuses use the same indicator, summary and activity filters', () => {
+  for (const status of ['in_progress', 'running', 'working', 'starting', 'active']) {
+    assert.equal(statusTone({ status }), 'run')
+    assert.equal(statusLabel({ status }), '运行中')
+    assert.equal(listStatusMatches({ status }, '运行中', Date.now()), true)
+    assert.equal(listStatusMatches({ status }, '仅活跃', Date.now()), true)
+  }
 })

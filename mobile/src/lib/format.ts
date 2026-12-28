@@ -11,6 +11,39 @@ export function title(session: Session): string {
   return `${session.engine} · ${session.native_id.slice(0, 8)}`
 }
 
+export function cleanDir(path?: string): string {
+  return (path?.trim() ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+// Keep the project and the most specific directory visible in a single line.
+// A linked checkout belongs to the project, regardless of its physical path.
+export function sessionLocation(session: Session, workspaceName?: string): string {
+  const project = cleanDir(session.project_path)
+  const registered = workspaceName === session.workspace_id?.trim() ? undefined : workspaceName
+  const workspace = session.workspace_override === 'none' ? '' : registered?.trim() || session.workspace?.trim()
+  const name = session.project_name?.trim() || project.split('/').pop() || workspace
+  if (session.is_worktree) return name || '未归组'
+
+  const cwd = cleanDir(session.cwd)
+  if (!cwd) return name || (session.cwd?.trim() === '/' ? '/' : '')
+  if (!name) {
+    const local = cwd.replace(/^(?:\/(?:Users|home)|[A-Za-z]:\/Users)\/[^/]+(?=\/|$)/, '~')
+    return local.split('/').filter(Boolean).slice(-2).join('/')
+  }
+  const parts = cwd.split('/')
+  const root = project ? project.split('/').length - 1 : parts.lastIndexOf(name)
+  if (root < 0 || (project && !cwd.startsWith(project + '/'))) return name
+  const relative = parts.slice(root + 1)
+  if (!relative.length) return name
+  return name + '/' + (relative.length > 2 ? '…/' + relative.at(-1) : relative.join('/'))
+}
+
+const runningStatuses = new Set(['running', 'in_progress', 'working', 'starting', 'active'])
+
+export function isRunningStatus(status: string): boolean {
+  return runningStatuses.has(status)
+}
+
 // tokenCount keeps a usage figure readable: exact below a thousand, then k and
 // M with one decimal.
 export function tokenCount(n?: number): string {
@@ -104,13 +137,8 @@ export function clock(iso?: string): string {
 // statusLabel says how a session ended. "incomplete" alone is too vague, so
 // the reason names the way it stopped; 未完成 is only the fallback.
 export function statusLabel(session: { status: string; incomplete_reason?: string }): string {
+  if (isRunningStatus(session.status)) return '运行中'
   switch (session.status) {
-    case 'running':
-    case 'in_progress':
-    case 'working':
-    case 'starting':
-    case 'active':
-      return '运行中'
     case 'held':
       return '收尾中'
     case 'incomplete':
@@ -162,13 +190,8 @@ function abandoned(session: StatusLike): boolean {
 }
 
 export function statusTone(session: StatusLike): Tone {
+  if (isRunningStatus(session.status)) return 'run'
   switch (session.status) {
-    case 'running':
-    case 'in_progress':
-    case 'working':
-    case 'starting':
-    case 'active':
-      return 'run'
     case 'held':
     case 'waiting':
     case 'blocked':
@@ -201,7 +224,7 @@ export type ListStatus = typeof listStatuses[number]
 /** The list filters use the same status groups as the desktop. */
 export function listStatus(session: StatusLike, now: number): '运行中' | '待处理' | '已结束' | undefined {
   const { status, incomplete_reason: reason, updated_at } = session
-  if (['running', 'in_progress', 'working', 'starting', 'active'].includes(status)) return '运行中'
+  if (isRunningStatus(status)) return '运行中'
   const age = now - Date.parse((updated_at ?? '').replace(/(\.\d{3})\d+/, '$1'))
   if (['completed', 'done', 'idle', 'cancelled', 'stopped', 'archived'].includes(status) ||
       (status === 'incomplete' && reason !== 'input_required' && age > abandonedAfter)) return '已结束'
@@ -212,7 +235,7 @@ export function listStatus(session: StatusLike, now: number): '运行中' | '待
 export function listStatusMatches(session: StatusLike, choice: ListStatus, now: number): boolean {
   switch (choice) {
     case '仅活跃':
-      return isLive(session)
+      return isLive(session) || isRunningStatus(session.status)
     case '待回答':
       return session.status === 'waiting' || (session.status === 'incomplete' && session.incomplete_reason === 'input_required')
     case '已完成':

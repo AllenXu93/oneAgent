@@ -425,7 +425,7 @@ function SessionList() {
                   setShowAll((current) => ({ ...current, [item.branch ?? '']: true }))
                 }
                 accessibilityRole="button"
-                accessibilityLabel={item.name}
+                accessibilityLabel={item.hiddenRunning ? `${item.name}，有会话运行中` : item.name}
                 style={({ pressed }) => [
                   styles.moreRow,
                   {
@@ -435,6 +435,7 @@ function SessionList() {
                 ]}
               >
                 <Text style={[styles.moreLabel, { color: c.muted }]}>{item.name}</Text>
+                {item.hiddenRunning ? <ActivityIndicator size="small" color={c.running} /> : null}
               </Pressable>
             )
           }
@@ -489,6 +490,8 @@ function SessionList() {
                 rowKey={item.key}
                 onReveal={setOpenRow}
                 label={item.name}
+                workspaceName={workspaceOf(session, workspaces)?.name}
+                hiddenRunning={item.hiddenRunning}
                 agentDepth={item.agentDepth}
                 childCount={item.childCount}
                 expanded={item.expanded}
@@ -726,7 +729,9 @@ const styles = StyleSheet.create({
   },
   moreRow: {
     minHeight: 44,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingRight: 16,
     paddingVertical: 6,
   },
