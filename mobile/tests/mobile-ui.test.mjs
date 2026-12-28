@@ -263,3 +263,99 @@ test('settings unmounts usage while switching and creates a new panel for the ne
   }
   assert.deepEqual(usageKeys, ['old-connection', 'new-connection'])
 })
+
+const paging = component('lib/conversationPaging.ts', {})
+
+test('conversation navigation keeps page controls for a single long reply and caps the turn rail', () => {
+  const { ConversationPager } = component('components/ConversationPager.tsx', {
+    ...surfaces, '@/lib/conversationPaging': paging,
+  })
+  const render = (count, height) => renderToStaticMarkup(createElement(ConversationPager, {
+    count, height, first: 0, canGoUp: true, canGoDown: false,
+  }))
+  const single = render(1, 500)
+  assert.match(single, /向上翻一屏/)
+  assert.match(single, /向下翻一屏/)
+  assert.doesNotMatch(single, /按对话轮次跳转/)
+  assert.doesNotMatch(render(20, 128), /按对话轮次跳转/)
+  assert.match(render(200, 500), /按对话轮次跳转/)
+  assert.equal(paging.turnAtPosition(-8, 144, 200), 0)
+  assert.equal(paging.turnAtPosition(5, 144, 200), 0)
+  assert.equal(paging.turnAtPosition(72, 144, 200), 100)
+  assert.equal(paging.turnAtPosition(139, 144, 200), 199)
+  assert.equal(paging.turnAtPosition(167, 144, 200), 199)
+})
+
+function pagerFixture() {
+  const { useConversationPager } = component('lib/useConversationPager.ts', { './conversationPaging': paging })
+  const calls = []
+  const atBottomRef = { current: true }
+  const userMovedRef = { current: false }
+  const turns = Array.from({ length: 24 }, (_, i) => ({ key: 'turn-' + i }))
+  const list = {
+    props: { data: turns },
+    scrollToOffset: ({ offset }) => calls.push(offset),
+    scrollToIndex: ({ index }) => calls.push('turn-' + index),
+  }
+  let pager
+  function Probe() {
+    pager = useConversationPager({
+      listRef: { current: list }, turns, userMovedRef, atBottomRef, view: 'default',
+      setNewAt: () => {}, hasOlder: true, olderError: '', loadOlder: async () => calls.push('older'),
+    })
+    return null
+  }
+  renderToStaticMarkup(createElement(Probe))
+  const layout = height => pager.listProps.onLayout({ nativeEvent: { layout: { height } } })
+  const content = height => pager.listProps.onContentSizeChange(390, height)
+  layout(600)
+  content(2600)
+  return { ...pager, atBottomRef, calls, layout, content }
+}
+
+test('paging accumulates taps, preserves reading position during streaming and adapts to keyboard height', () => {
+  const { controls, calls, layout, content, atBottomRef } = pagerFixture()
+  controls.onPage(-1)
+  controls.onPage(-1)
+  assert.deepEqual(calls, [2000, 1464, 928])
+  assert.equal(atBottomRef.current, false)
+  content(2800)
+  layout(300)
+  controls.onPage(1)
+  assert.deepEqual(calls, [2000, 1464, 928, 1183])
+  controls.onLatest()
+  assert.equal(calls.at(-1), 2500)
+  assert.equal(atBottomRef.current, true)
+  controls.onPage(-1)
+  controls.onPage(1)
+  assert.equal(calls.at(-1), 2500)
+  assert.equal(atBottomRef.current, true)
+})
+
+test('paging stops at the top and asks for older messages without going past the loaded range', () => {
+  const { controls, listProps, calls } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScroll({ nativeEvent: {
+    contentOffset: { y: 180 }, contentSize: { height: 2600 }, layoutMeasurement: { height: 600 },
+  } })
+  controls.onPage(-1)
+  controls.onPage(-1)
+  assert.deepEqual(calls, [2000, 0, 'older'])
+  controls.onTurn(24)
+  assert.equal(calls.at(-1), 'older')
+})
+
+test('an unmeasured turn gets a bounded retry which a new drag cancels', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { controls, listProps, calls } = pagerFixture()
+  const failed = { index: 15, averageItemLength: 100 }
+  controls.onTurn(15)
+  listProps.onScrollToIndexFailed(failed)
+  t.mock.timers.tick(200)
+  assert.deepEqual(calls, [2000, 'turn-15', 1500, 'turn-15'])
+  controls.onTurn(15)
+  listProps.onScrollToIndexFailed(failed)
+  listProps.onScrollBeginDrag()
+  t.mock.timers.tick(200)
+  assert.equal(calls.at(-1), 1500)
+})
