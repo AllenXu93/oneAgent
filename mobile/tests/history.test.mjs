@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildTurns } from '../src/lib/turns.ts'
+import { buildTurns, projectActiveDrafts } from '../src/lib/turns.ts'
+import { applyTranscript, reconcileHistoryWindow } from '../src/lib/transcript.ts'
+import { createSingleFlight } from '../src/lib/singleFlight.ts'
+
+const eventAt = (position, ts, extra = {}) => ({
+  position,
+  message_id: `event-${position}`,
+  ts,
+  turn_id: 'current-turn',
+  type: 'assistant',
+  ...extra,
+})
+const transcriptOf = (events, next_cursor, previous_cursor) => ({
+  session: 'machine:codex:history',
+  status: 'completed',
+  events,
+  next_cursor,
+  previous_cursor,
+})
 
 test('prepended pages keep native turns separate and join tools at the boundary', () => {
   const event = (id, type, text, extra = {}) => ({
@@ -50,4 +68,108 @@ test('backend turn IDs, order and start survive history overlap and reconnect', 
   assert.equal(clipped[0].started, start)
   assert.deepEqual(hydrated[0].blocks.map(block => block.text), ['first question', 'first answer'])
   assert.deepEqual(hydrated[1].blocks.map(block => block.text), ['scheduled answer'])
+})
+
+test('formal increments use server positions and the cursor instead of event times', () => {
+  const first = eventAt(1, '2026-12-09T05:00:00Z')
+  const third = eventAt(3, '2026-12-09T04:00:00Z')
+  const second = eventAt(2, '2026-12-09T03:00:00Z')
+  const current = transcriptOf([first], 30, 22)
+  const frame = { events: [third, second], next_cursor: 45 }
+  const appended = applyTranscript(current, frame)
+  assert.deepEqual(appended.events, [first, second, third])
+  assert.equal(appended.previous_cursor, 22)
+  assert.strictEqual(applyTranscript(appended, frame), appended)
+  assert.strictEqual(applyTranscript(appended, { events: [first], next_cursor: 30 }), appended)
+  const filtered = applyTranscript(appended, { next_cursor: 48 })
+  assert.equal(filtered.next_cursor, 48)
+  assert.strictEqual(filtered.events, appended.events)
+})
+
+test('formal updates find their identity when the rendered index differs, and a reset replaces all slots', () => {
+  const first = eventAt(1, '2026-12-09T03:00:00Z', {
+    parts: [{ type: 'text', text: 'before' }, { type: 'image', status: 'pending' }, { type: 'text', text: 'after' }],
+  })
+  const answer = eventAt(2, '2026-12-09T04:00:00Z')
+  const ready = { ...first, parts: [first.parts[0], { type: 'image', attachment_id: 'attachment', status: 'ready' }, first.parts[2]] }
+  const updated = applyTranscript(transcriptOf([first, answer], 30), {
+    updates: [{ index: 1, event: ready }],
+    next_cursor: 33,
+  })
+  assert.deepEqual(updated.events, [ready, answer])
+  const replacement = eventAt(1, '2026-12-09T02:00:00Z', { message_id: 'replacement' })
+  const reset = applyTranscript(updated, { reset: true, events: [replacement], next_cursor: 10, has_earlier: false })
+  assert.deepEqual(reset.events, [replacement])
+  assert.equal(reset.next_cursor, 10)
+  assert.equal(reset.previous_cursor, 0)
+  const appended = applyTranscript(updated, { events: [replacement], next_cursor: 35 })
+  assert.deepEqual(appended.events, [replacement, answer])
+})
+
+test('a sliding tail keeps fetched history and the earlier part of the previous tail', () => {
+  const events = Array.from({ length: 7 }, (_, i) => eventAt(i + 1, '2026-12-09T02:00:00Z'))
+  const older = { events: events.slice(0, 2), before: 11 }
+  const previous = transcriptOf(events.slice(2, 5), 50, 33)
+  const same = transcriptOf(events.slice(2, 5), 50, 33)
+  assert.strictEqual(reconcileHistoryWindow(previous, same, older), older)
+  const sliding = transcriptOf(events.slice(4), 65, 44)
+  assert.deepEqual(reconcileHistoryWindow(previous, sliding, older), { events: events.slice(0, 4), before: 11 })
+  const reparsed = transcriptOf([{ ...events[4], position: 4 }, events[6]], 80, 77)
+  assert.deepEqual(reconcileHistoryWindow(previous, reparsed, older), { events: [], before: 77 })
+  const replaced = transcriptOf([{ ...events[4], message_id: 'different-generation' }], 90, 78)
+  assert.deepEqual(reconcileHistoryWindow(previous, replaced, older), { events: [], before: 78 })
+  const reinserted = transcriptOf(events.slice(4), 90, 77)
+  assert.deepEqual(reconcileHistoryWindow(previous, reinserted, older), { events: [], before: 77 })
+})
+
+test('a draft in the active indexed turn reuses earlier turns and preserves full projection order', () => {
+  const first = eventAt(1, '2026-12-09T08:00:00Z', { turn_id: 'previous-turn', turn_order: 1 })
+  const latest = eventAt(2, '2026-12-09T07:00:00Z', { turn_order: 2, type: 'user' })
+  const draft = { ts: '2026-12-09T06:00:00Z', turn_id: latest.turn_id, type: 'assistant', text: 'streaming' }
+  const formal = buildTurns([first, latest], 'in_progress')
+  const live = projectActiveDrafts(formal, [draft], 'in_progress')
+  assert.strictEqual(live[0], formal[0])
+  assert.deepEqual(live, buildTurns([first, latest, draft], 'in_progress'))
+  assert.equal(projectActiveDrafts(formal, [{ ...draft, turn_id: first.turn_id }], 'in_progress'), undefined)
+  assert.equal(projectActiveDrafts(formal, [{ ...draft, turn_order: 1 }], 'in_progress'), undefined)
+})
+
+test('a polling tick joins a response slower than the polling interval', async () => {
+  const flight = createSingleFlight()
+  let starts = 0
+  let successful = 0
+  let respond
+  const response = new Promise(resolve => { respond = resolve })
+  const work = async signal => {
+    starts++
+    await response
+    if (!signal.aborted) successful++
+  }
+  const initial = flight.run(work)
+  await Promise.resolve()
+  assert.strictEqual(flight.run(work), initial)
+  assert.equal(starts, 1)
+  respond()
+  await initial
+  assert.equal(successful, 1)
+  await flight.run(work)
+  assert.equal(starts, 2)
+})
+
+test('a canceled poll cannot commit or clear the next foreground request', async () => {
+  const flight = createSingleFlight()
+  let respond, finish, oldSignal
+  const old = flight.run(signal => {
+    oldSignal = signal
+    return new Promise(resolve => { respond = resolve })
+  })
+  await Promise.resolve()
+  flight.cancel()
+  assert.equal(oldSignal.aborted, true)
+  const next = flight.run(() => new Promise(resolve => { finish = resolve }))
+  respond()
+  await old
+  assert.strictEqual(flight.run(async () => assert.fail('extra request')), next)
+  finish()
+  await next
 })

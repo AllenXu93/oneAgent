@@ -66,9 +66,15 @@ interface ActiveSlotWrite {
 }
 const activeSlots = new Map<string, ActiveSlotWrite>()
 const lastUsed = new Map<string, number>()
+// Size is an upper bound between evictions. External deletions and revocations
+// can reduce it. Only writes in this adapter can grow a session directory.
+const directoryBytes = new Map<string, number>()
+let measuredScope = ''
 
 export function activateResultFiles(scope: string) {
   if (activateResultImageScope(scope)) {
+    measuredScope = ''
+    directoryBytes.clear()
     lastUsed.clear()
     activeSlots.clear()
   }
@@ -97,25 +103,47 @@ export function activateResultFiles(scope: string) {
 
 export function clearResultFiles(scope: string, session?: string) {
   clearResultImageScope(scope, session)
-  const dir = session === undefined ? scopeDir(scope) : sessionDir(scope, session)
   try {
+    const dir = session === undefined ? scopeDir(scope) : sessionDir(scope, session)
     for (const uri of lastUsed.keys()) if (uri.startsWith(dir.uri + '/')) lastUsed.delete(uri)
     for (const slotKey of activeSlots.keys()) if (slotKey === dir.uri || slotKey.startsWith(dir.uri + ':') || slotKey.startsWith(dir.uri + '/')) activeSlots.delete(slotKey)
     if (dir.exists) dir.delete()
+    directoryBytes.delete(dir.uri)
   } catch { /* A storage error must not prevent credentials from changing. */ }
 }
 
-function evict(scope: string, kept: string) {
-  const parent = scopeDir(scope)
-  const entries = parent.list().flatMap(dir => dir instanceof Directory ? dir.list() : [])
+function evict(scope: string, changed: Directory, kept: string) {
+  const filesIn = (dir: Directory) => dir.list()
     .filter((entry): entry is File => entry instanceof File && !entry.name.endsWith('.tmp'))
-    .sort((a, b) => (lastUsed.get(b.uri) ?? b.modificationTime ?? 0) - (lastUsed.get(a.uri) ?? a.modificationTime ?? 0))
-  let remaining = maxCacheBytes - (entries.find(entry => entry.uri === kept)?.size ?? 0)
-  for (const file of entries) {
+  const measure = (dir: Directory) => {
+    const files = filesIn(dir).map(file => ({ file, bytes: file.size ?? 0, dir: dir.uri }))
+    directoryBytes.set(dir.uri, files.reduce((total, item) => total + item.bytes, 0))
+    return files
+  }
+  if (measuredScope === scope) {
+    measure(changed)
+    let total = 0
+    for (const size of directoryBytes.values()) total += size
+    if (total <= maxCacheBytes) return
+  }
+
+  // Recheck actual usage before deleting. Only the first write or a full
+  // budget visits other conversations, and sorting is reserved for overflow.
+  measuredScope = ''
+  directoryBytes.clear()
+  const entries = scopeDir(scope).list().flatMap(dir => dir instanceof Directory ? measure(dir) : [])
+  measuredScope = scope
+  if (entries.reduce((total, entry) => total + entry.bytes, 0) <= maxCacheBytes) return
+  const recent = entries.map(entry => ({
+    ...entry, used: lastUsed.get(entry.file.uri) ?? entry.file.modificationTime ?? 0,
+  })).sort((a, b) => b.used - a.used)
+  let remaining = maxCacheBytes - (recent.find(entry => entry.file.uri === kept)?.bytes ?? 0)
+  for (const { file, bytes, dir } of recent) {
     if (file.uri === kept) continue
-    remaining -= file.size ?? 0
+    remaining -= bytes
     if (remaining < 0) {
       file.delete()
+      directoryBytes.set(dir, (directoryBytes.get(dir) ?? 0) - bytes)
       lastUsed.delete(file.uri)
       notifyResultImageFileEvicted(scope, file.uri)
     }
@@ -357,7 +385,7 @@ export async function saveResultImageWithToken(
       temp.moveSync(file, { overwrite: true })
       deleteStemFiles(dir, stem, file.uri)
       lastUsed.set(file.uri, Date.now())
-      evict(scope, file.uri)
+      evict(scope, dir, file.uri)
       if (token) recordResultImageSuccess(token, file.uri)
       return { status: 'saved', uri: file.uri }
     } catch {

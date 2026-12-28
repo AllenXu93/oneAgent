@@ -1,8 +1,6 @@
 import type { Session } from './api'
 
-// Tone is a status's colour, the same on the phone and in the window:
-// run and wait are amber, fail is red, ok is green, idle is gray. The list
-// only marks the first three; the rest are read in the detail header.
+// Session rows and the detail header use the same status mapping.
 export type Tone = 'run' | 'wait' | 'fail' | 'ok' | 'idle'
 
 export function title(session: Session): string {
@@ -163,10 +161,6 @@ function abandoned(session: StatusLike): boolean {
   return Number.isFinite(at) && Date.now() - at > abandonedAfter
 }
 
-// statusTone is a session's colour. Working is amber, waiting or unfinished is
-// amber too (the label tells them apart), a failure is red, and a session that
-// ended is green — but only the first three earn a mark in the list; green and
-// gray are for the detail header.
 export function statusTone(session: StatusLike): Tone {
   switch (session.status) {
     case 'running':

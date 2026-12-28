@@ -2765,13 +2765,15 @@ func (s *Store) ForgetTurnResult(ctx context.Context, id int64) error {
 func (s *Store) CommandReceipt(ctx context.Context, ref store.Ref, key string) (store.SendReceipt, error) {
 	var output, failure string
 	var finished, stale bool
+	var command store.Command
 	err := s.pool.QueryRow(ctx, `SELECT output, error, finished_at IS NOT NULL,
-        COALESCE(claimed_at, created_at) < now() - interval '`+commandTTL+`'
-        FROM commands WHERE machine=$1 AND request_key=$2
-        AND payload->>'engine'=$3 AND payload->>'native_id'=$4
-        AND payload->>'kind' IN ('send_message','send_attachment','send','run')`,
-		ref.Machine, key, ref.Engine, ref.NativeID).Scan(&output, &failure, &finished, &stale)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !finished && stale) {
+        COALESCE(claimed_at, created_at) < now() - interval '`+commandTTL+`',
+        payload->>'kind', coalesce(payload->>'engine',''), coalesce(payload->>'native_id',''),
+        coalesce(payload->>'resume',''), coalesce((payload->>'fork')::boolean, false)
+        FROM commands WHERE machine=$1 AND request_key=$2`,
+		ref.Machine, key).Scan(&output, &failure, &finished, &stale,
+		&command.Kind, &command.Engine, &command.NativeID, &command.Resume, &command.Fork)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && ((!finished && stale) || !command.MatchesReceipt(ref))) {
 		return store.SendReceipt{State: store.SendUnknown}, nil
 	}
 	return store.CommandSendReceipt(output, failure, finished), err

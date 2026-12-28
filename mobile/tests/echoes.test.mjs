@@ -8,8 +8,7 @@ const text = '除了优先级和elastic，别的我认为都没用吧'
 
 function sent(over = {}) {
   return {
-    id: 1,
-    requestID: 'request-1',
+    id: 'request-1',
     text,
     at: '2026-11-24T04:07:02.000Z',
     after: '2026-11-24T03:55:00.000Z',
@@ -52,7 +51,7 @@ test('a native line without a turn id still replaces its echo', () => {
 test('a message from another oneAgent turn does not replace the echo', () => {
   const got = settleEchoes(state([sent()]), 'macbook:claude:5e383e31', [event({ turn_id: 'turn_other' })])
   assert.equal(got.items.length, 1)
-  assert.equal(got.items[0].id, 1)
+  assert.equal(got.items[0].id, 'request-1')
 })
 
 test('an older identical message does not replace the echo', () => {
@@ -91,4 +90,34 @@ test('a queued message leaves the queue once its turn appears', () => {
   const queued = { session: 'macbook:claude:5e383e31', items: [{ turnID: turn, text, steerable: true, images: [] }] }
   assert.equal(dropStarted(queued, 'macbook:claude:5e383e31', [event({ message_id: 'm' })]).items.length, 0)
   assert.equal(dropStarted(queued, 'macbook:claude:5e383e31', [event({ turn_id: 'turn_other' })]).items.length, 1)
+})
+
+test('queue snapshots follow daemon order, preserve local images and never revive started turns', async () => {
+  const { reconcileQueue } = await import('../src/lib/echoes.ts')
+  const image = { uri: 'mock://one' }
+  const session = 'laptop:engine:native'
+  const old = { session, items: [
+    { turnID: 'a', images: [image], text: 'photo', steerable: true },
+    { turnID: 'removed', images: [], text: 'gone', steerable: false },
+  ] }
+  const rows = [
+    { turn_id: 'started', text: 'old', steerable: false },
+    { turn_id: 'b', text: 'other device', steerable: true },
+    { turn_id: 'a', text: 'photo', steerable: true, separate_turn: true },
+    { turn_id: 'b', text: 'repeat', steerable: false },
+  ]
+  const current = reconcileQueue(old, session, rows, [{ turn_id: 'started' }])
+  assert.deepEqual(current.items, [
+    { turnID: 'b', text: 'other device', images: [], steerable: true },
+    { turnID: 'a', text: 'photo', images: [image], steerable: false },
+  ])
+  assert.deepEqual(reconcileQueue(old, 'other', rows, []).items.at(-1).images, [])
+  assert.deepEqual(reconcileQueue(current, session, [], []).items, [])
+})
+
+test('an indexed message with a reversed clock replaces its echo only past the original position', () => {
+  const original = state([sent({ afterPosition: 30 })])
+  const late = event({ position: 31, ts: '2026-11-24T02:00:00.000Z' })
+  assert.equal(settleEchoes(original, original.session, [late]).items.length, 0)
+  assert.equal(settleEchoes(original, original.session, [event({ position: 30 })]).items.length, 1)
 })

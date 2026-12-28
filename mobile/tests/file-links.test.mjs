@@ -24,3 +24,13 @@ test('web links and anchors are not files', () => {
   assert.equal(fileTargetAtLine('README.md', ''), null)
   assert.equal(fileTargetAtLine('~/secret', '/repo'), null)
 })
+
+test('external Markdown links only allow ordinary web destinations without credentials', async () => {
+  const { externalWebLink } = await import('../src/lib/fileLinks.ts')
+  assert.equal(externalWebLink('https://example.org/docs?lang=zh#read'), 'https://example.org/docs?lang=zh#read')
+  assert.equal(externalWebLink('http://localhost:8000/docs'), 'http://localhost:8000/docs')
+  for (const link of ['file:///private/a', 'intent://demo', 'javascript:alert(1)', 'data:text/html,hi',
+    'oneagent://session', 'https://a:b@example.org', 'https:\\example.org', 'https://x\ny', '//example.org']) {
+    assert.equal(externalWebLink(link), null)
+  }
+})

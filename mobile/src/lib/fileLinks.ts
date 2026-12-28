@@ -70,3 +70,14 @@ export function fileTargetAtLine(dest: string, cwd: string): FileTarget | null {
   }
   return { path: cleanPath(path), line }
 }
+
+// Only called after resolving file links within an authorized session.
+export function externalWebLink(href: string): string | null {
+  if (!/^https?:\/\/[^/]/i.test(href) || /[\\\p{Cc}]/u.test(href)) return null
+  try {
+    const url = new URL(href)
+    return url.hostname && !url.username && !url.password ? url.href : null
+  } catch {
+    return null
+  }
+}

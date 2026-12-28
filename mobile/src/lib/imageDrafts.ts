@@ -1,4 +1,3 @@
-import { uuid } from 'expo'
 import { File as LocalFile } from 'expo-file-system'
 import {
   launchImageLibraryAsync, UIImagePickerPreferredAssetRepresentationMode,
@@ -33,8 +32,13 @@ export async function pickImages(remaining: number): Promise<DraftImage[]> {
 async function imageBase64(image: DraftImage): Promise<string> {
   if (!image.file) {
     const file = new LocalFile(image.uri)
+    if (!file.exists) throw new Error('图片已不可用，请移除后重新选择')
     if ((file.size ?? 0) > maxDraftImageBytes) throw new Error('单张图片大小不能超过 8 MiB')
-    return file.base64()
+    try {
+      return await file.base64()
+    } catch {
+      throw new Error('图片读取失败，请移除后重新选择')
+    }
   }
   const buffer = new Uint8Array(await image.file.arrayBuffer())
   const chunks = []
@@ -44,22 +48,11 @@ async function imageBase64(image: DraftImage): Promise<string> {
   return btoa(chunks.join(''))
 }
 
-export interface ImageSend {
-  key: string
-  id: string
-  uploaded: string[]
-  sendOptions?: { queue: boolean; model?: string; effort?: string }
-}
-
-export function imageSend(previous: ImageSend | null, fields: unknown[], images: DraftImage[]): ImageSend {
-  const key = JSON.stringify([...fields, images.map(image => image.uri)])
-  return previous?.key === key ? previous : { key, id: uuid.v4(), uploaded: [] }
-}
-
 // Keep earlier successful uploads when a later one fails. Upload order also
 // determines attachment order in the formal user message.
 export async function uploadImages(
-  gateway: string, token: string, machine: string, images: DraftImage[], attempt: ImageSend,
+  gateway: string, token: string, machine: string, images: DraftImage[], attempt: { uploaded: string[] },
+  onUpload: () => Promise<void>, checkConnection: () => void,
 ): Promise<string[]> {
   if (images.length > maxDraftImages) throw new Error('一条消息最多附带 8 张图片')
   for (const image of images.slice(attempt.uploaded.length)) {
@@ -68,8 +61,11 @@ export async function uploadImages(
     if (base64Size(data) > maxDraftImageBytes) throw new Error('单张图片大小不能超过 8 MiB')
     const mime = imageMime(data)
     if (!mime) throw new Error('请选择 PNG、JPEG、GIF、WebP 或 BMP 图片')
-    const { id } = await api.uploadImage(gateway, token, machine, mime, data)
+    checkConnection()
+    const id = (await api.uploadImage(gateway, token, machine, mime, data))?.id
+    if (typeof id !== 'string' || !id) throw new Error('图片上传未返回有效标识，请重试')
     attempt.uploaded.push(id)
+    await onUpload()
   }
   return attempt.uploaded
 }

@@ -1376,8 +1376,7 @@ func (s *Store) CommandReceipt(_ context.Context, ref store.Ref, key string) (st
 		if err := json.Unmarshal(c.payload, &command); err != nil {
 			return store.SendReceipt{}, err
 		}
-		if command.Engine == ref.Engine && command.NativeID == ref.NativeID &&
-			(command.Kind == "send_message" || command.Kind == "send_attachment" || command.Kind == "send" || command.Kind == "run") {
+		if command.MatchesReceipt(ref) {
 			return store.CommandSendReceipt(c.output, c.failure, c.done), nil
 		}
 	}

@@ -37,7 +37,7 @@ export function AddImages({ images, disabled, onChange, onError }: {
 
   return (
     <Pressable onPress={() => void add()} disabled={unavailable} accessibilityRole="button"
-      accessibilityLabel="添加图片" style={[styles.add, { backgroundColor: c.sidebar, opacity: unavailable ? 0.6 : 1 }]}>
+      accessibilityLabel="添加图片" accessibilityState={{ disabled: unavailable, busy }} style={[styles.add, { backgroundColor: c.sidebar, opacity: unavailable ? 0.6 : 1 }]}>
       {busy ? <ActivityIndicator size="small" color={c.muted} /> : <ImagePlus size={18} color={c.text} strokeWidth={1.7} />}
     </Pressable>
   )
@@ -56,7 +56,7 @@ export function DraftImages({ images, onRemove }: {
     <>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
         {images.map((image, index) => (
-          <View key={`${index}:${image.uri}`} style={styles.frame}>
+          <View key={`${index}:${image.uri}`} style={[styles.frame, { backgroundColor: c.sidebar }]}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={image.fileName ? `预览 ${image.fileName}` : `预览图片 ${index + 1}`}
@@ -77,8 +77,8 @@ export function DraftImages({ images, onRemove }: {
                   if (previewIndex === index) setPreviewIndex(null)
                   else if (previewIndex !== null && previewIndex > index) setPreviewIndex(previewIndex - 1)
                   onRemove(index)
-                }} hitSlop={8} style={[styles.close, { backgroundColor: c.canvas }]}>
-                <X size={13} color={c.text} />
+                }} style={styles.close}>
+                <X size={17} color={c.text} />
               </Pressable>
             ) : null}
           </View>
@@ -101,10 +101,10 @@ export function DraftImages({ images, onRemove }: {
 }
 
 const styles = StyleSheet.create({
-  add: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
+  add: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   list: { gap: 7, paddingTop: 4, paddingRight: 5 },
-  frame: { width: 58, height: 58 },
-  thumb: { width: '100%', height: '100%' },
+  frame: { flexDirection: 'row', alignItems: 'center', borderRadius: 10 },
+  thumb: { width: 58, height: 58 },
   image: { width: '100%', height: '100%', borderRadius: 8 },
-  close: { position: 'absolute', right: 0, top: 0, padding: 2, borderRadius: 10 },
+  close: { width: 44, height: 58, alignItems: 'center', justifyContent: 'center' },
 })

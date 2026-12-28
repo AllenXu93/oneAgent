@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { boundCompletionTarget, completionFeed, completionOnly, completionRef, completionTarget, completionText, localCompletionTarget, readCompletionTurn, shouldShowCompletion } from '../src/lib/completions.ts'
+import { boundCompletionTarget, completionFeed, completionOnly, completionReady, completionRef, completionTarget, completionText, earlierCompletionTurn, localCompletionTarget, readCompletionTurn, shouldShowCompletion } from '../src/lib/completions.ts'
+import { createSingleFlight } from '../src/lib/singleFlight.ts'
 
 const event = (id, turn_id, status = 'completed', session = 'mac:codex:abc') => ({
   id, session, turn_id, status, title: '私密标题', machine: 'mac', finished_at: '2026-11-19T12:00:00Z',
@@ -116,4 +117,54 @@ test('push targets require the exact active registration ID', () => {
   assert.equal(boundCompletionTarget({ ...target, device_id: 'other' }, 'mine'), null)
   assert.equal(boundCompletionTarget({ ...target, device_id: ['mine'] }, 'mine'), null)
   assert.deepEqual(boundCompletionTarget({ ...target, device_id: 'mine' }, 'mine'), target)
+})
+
+test('manual older windows cross the automatic ceiling and join split turns without replaying other messages', async () => {
+  const current = await readCompletionTurn('old', async tail => ({
+    previous_cursor: 21, next_cursor: 9999, events: Array(tail - 1).fill({ turn_id: 'new' }),
+  }))
+  assert.equal(current.checkpoint.before, 21)
+  const answer = { turn_id: 'old', type: 'assistant' }
+  const prompt = { turn_id: 'old', type: 'user' }
+  const page = await earlierCompletionTurn('old', current, async (tail, before) => {
+    assert.deepEqual([tail, before], [1600, 21])
+    return { previous_cursor: 85, next_cursor: 86, events: [answer, { turn_id: 'new' }] }
+  }, () => true)
+  assert.deepEqual(page.events, [answer])
+  const done = await earlierCompletionTurn('old', page, async () => ({
+    previous_cursor: 2, next_cursor: 32, events: [{ turn_id: 'first' }, prompt],
+  }), () => true)
+  assert.deepEqual(done.events, [prompt, answer])
+  assert.equal(done.checkpoint.limited, false)
+  await assert.rejects(earlierCompletionTurn('old', page, async () => ({ previous_cursor: 85 }), () => true), /分页/)
+  assert.equal(await earlierCompletionTurn('old', page, () => assert.fail(), () => false), null)
+})
+
+test('a partial notification transcript does not count as showing the reply', () => {
+  const partial = { blocks: [{ kind: 'user' }, { kind: 'tool' }] }
+  assert.equal(completionReady(partial), false)
+  assert.equal(completionReady(null), false)
+  assert.equal(completionReady({ blocks: [...partial.blocks, { kind: 'assistant' }] }), true)
+  assert.equal(completionReady({ blocks: [{ kind: 'error' }] }), true)
+})
+
+test('a suspended older notification request cannot publish after foreground loading resumes', async () => {
+  const flight = createSingleFlight()
+  const pending = Promise.withResolvers()
+  const page = { events: [], checkpoint: { tail: 1600, cursor: 2001, limited: true, before: 401 } }
+  const answer = { turn_id: 'old', type: 'assistant' }
+  const displayed = []
+  function older(read) {
+    return flight.run(async signal => {
+      const older = await earlierCompletionTurn('old', page, read, () => !signal.aborted)
+      if (older) displayed.push(...older.events)
+    })
+  }
+  const suspended = older(() => pending.promise)
+  await Promise.resolve()
+  flight.cancel()
+  await older(async () => ({ events: [answer], next_cursor: 341 }))
+  pending.resolve({ events: [{ ...answer, text: 'outdated' }], next_cursor: 351 })
+  await suspended
+  assert.deepEqual(displayed, [answer])
 })

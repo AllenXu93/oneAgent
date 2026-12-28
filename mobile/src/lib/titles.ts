@@ -1,12 +1,11 @@
 import { refOf, type Session } from './api'
 import { readJSON, writeJSON } from './storage'
 
-// Preserve old device-specific titles until the owner supplies a shared name
-// or the reader saves or clears the title through the shared rename endpoint.
+// A local title can override the native title only for its recorded
+// connection. The old device-wide title list lacks that ownership.
 const key = 'oneagent.titles'
 
-let cache: Record<string, string> | null = null
-let loading: Promise<Record<string, string>> | null = null
+const titlesByScope = new Map<string, Promise<Record<string, string>>>()
 let writing: Promise<void> = Promise.resolve()
 
 function valid(value: unknown): value is Record<string, string> {
@@ -14,28 +13,28 @@ function valid(value: unknown): value is Record<string, string> {
     Object.values(value as Record<string, unknown>).every((item) => typeof item === 'string')
 }
 
-export function loadTitles(): Promise<Record<string, string>> {
-  if (cache) return Promise.resolve(cache)
-  if (!loading) {
-    loading = readJSON<Record<string, string>>(key).then((saved) => {
-      cache = valid(saved) ? saved : {}
-      return cache
-    })
+export function loadTitles(scope: string): Promise<Record<string, string>> {
+  if (!scope) return Promise.resolve({})
+  let titles = titlesByScope.get(scope)
+  if (!titles) {
+    titles = readJSON<Record<string, string>>(`${key}.${scope}`).then(saved => valid(saved) ? saved : {})
+    titlesByScope.set(scope, titles)
   }
-  return loading
+  return titles
 }
 
-/** forgetLocalTitle removes the legacy override once a shared title was saved. */
-export function forgetLocalTitle(session: Session): Promise<void> {
+/** forgetLocalTitle removes the local override once a shared title was saved. */
+export function forgetLocalTitle(scope: string, session: Session): Promise<void> {
+  if (!scope) return Promise.resolve()
   const id = refOf(session)
   writing = writing
     .then(async () => {
-      const current = await loadTitles()
+      const current = await loadTitles(scope)
       if (!(id in current)) return
       const next = { ...current }
       delete next[id]
-      cache = next
-      await writeJSON(key, next)
+      titlesByScope.set(scope, Promise.resolve(next))
+      await writeJSON(`${key}.${scope}`, next)
     })
     .catch(() => {})
   return writing

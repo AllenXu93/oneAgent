@@ -7,17 +7,15 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native'
 import Constants from 'expo-constants'
 import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ChevronRight, Eye, EyeOff, LogOut, X } from 'lucide-react-native'
+import { ChevronRight, LogOut, X } from 'lucide-react-native'
 
 import { supportsSystem, useNotificationSettings } from '@/components/CompletionNotifications'
-import { sendTestNotification } from '@/lib/completionDevice'
-import { Sheet, SheetSection } from '@/components/Sheet'
+import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import {
   ApiError,
   api,
@@ -31,7 +29,7 @@ import {
 import { useAuth } from '@/lib/auth'
 import { deleteCache, readCache, writeCache } from '@/lib/cache'
 import { useGatewayFeed } from '@/lib/gatewayStream'
-import { normalizeGateway } from '@/lib/config'
+import { GatewayForm, GatewayLogin } from '@/components/GatewayLogin'
 import { cacheHit, money, relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { workspaceIndex } from '@/lib/tree'
@@ -39,141 +37,19 @@ import { workspaceIndex } from '@/lib/tree'
 type EditMode = 'gateway' | 'token' | null
 
 export default function SettingsScreen() {
+  const { signedIn } = useAuth()
+  return signedIn ? <SignedInSettings /> : <GatewayLogin />
+}
+
+function SignedInSettings() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
-  const { signedIn, token, gateway, signIn, signOut, saveGateway, deviceNotice } = useAuth()
-
-  const [gatewayDraft, setGatewayDraft] = useState(gateway)
-  const [tokenDraft, setTokenDraft] = useState('')
-  const [showToken, setShowToken] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  const [editing, setEditing] = useState<EditMode>(null)
-  const [editGateway, setEditGateway] = useState(gateway)
-  const [editToken, setEditToken] = useState('')
-  const [editError, setEditError] = useState('')
+  const { token, gateway, signOut, deviceNotice } = useAuth()
 
   const version = Constants.expoConfig?.version ?? '0.1.0'
 
-  async function connect() {
-    const origin = normalizeGateway(gatewayDraft)
-    const secret = tokenDraft.trim()
-    if (!origin || !secret) {
-      setError('请填写网关地址和令牌')
-      return
-    }
-    setBusy(true)
-    setError('')
-    try {
-      await api.list(origin, secret, 1)
-      await signIn(origin, secret)
-      router.replace('/')
-    } catch (caught) {
-      setError(errorMessage(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function openEdit(mode: EditMode) {
-    setEditing(mode)
-    setEditGateway(gateway)
-    setEditToken('')
-    setEditError('')
-  }
-
-  async function saveEdit() {
-    setEditError('')
-    try {
-      if (editing === 'gateway') {
-        await saveGateway(editGateway)
-        setEditing(null)
-        return
-      }
-      if (editing === 'token') {
-        const secret = editToken.trim()
-        if (!secret) {
-          setEditError('请填写新令牌')
-          return
-        }
-        await api.list(gateway, secret, 1)
-        await signIn(gateway, secret)
-        setEditing(null)
-      }
-    } catch (caught) {
-      if (caught instanceof ApiError && caught.status === 401) {
-        setEditError('令牌无效或没有访问权限')
-      } else {
-        setEditError(errorMessage(caught))
-      }
-    }
-  }
-
-  async function leave() {
-    await signOut()
-    setTokenDraft('')
-    setError('')
-  }
-
-  const connectionEditor = editing ? {
-    title: editing === 'gateway' ? '更换网关' : '更换令牌',
-    close: () => setEditing(null),
-    content: (
-      <ScrollView
-        key={editing}
-        style={{ flexShrink: 1 }}
-        contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
-        keyboardShouldPersistTaps="handled"
-      >
-        {editing === 'gateway' ? (
-          <TextInput
-            value={editGateway}
-            onChangeText={setEditGateway}
-            placeholder="https://host:8443"
-            placeholderTextColor={c.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            style={[
-              styles.input,
-              { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
-            ]}
-          />
-        ) : (
-          <TextInput
-            value={editToken}
-            onChangeText={setEditToken}
-            placeholder="新令牌"
-            placeholderTextColor={c.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            secureTextEntry
-            style={[
-              styles.input,
-              { color: c.text, backgroundColor: c.sidebar, borderColor: c.border },
-            ]}
-          />
-        )}
-        {editError ? <Text style={[styles.error, { color: c.danger }]}>{editError}</Text> : null}
-        <Pressable
-          onPress={() => void saveEdit()}
-          style={({ pressed }) => [
-            styles.primary,
-            { backgroundColor: c.accent, opacity: pressed ? 0.82 : 1 },
-          ]}
-        >
-          <Text style={[styles.primaryText, { color: c.accentText }]}>保存</Text>
-        </Pressable>
-        {editing === 'token' ? (
-          <Text style={[styles.hintText, { color: c.muted }]}>保存前会用新令牌读取一次会话，确认权限正确。</Text>
-        ) : null}
-      </ScrollView>
-    ),
-  } : null
-
   return (
-    <View style={{ flex: 1, backgroundColor: c.sidebar }}>
+    <View style={{ flex: 1, backgroundColor: c.sidebar, paddingLeft: insets.left, paddingRight: insets.right }}>
       <View
         style={{
           paddingTop: insets.top,
@@ -184,10 +60,9 @@ export default function SettingsScreen() {
           paddingBottom: 8,
         }}
       >
-        {signedIn && router.canGoBack() ? (
+        {router.canGoBack() ? (
           <Pressable
             onPress={() => router.back()}
-            hitSlop={8}
             style={styles.iconButton}
             accessibilityRole="button"
             accessibilityLabel="关闭"
@@ -197,107 +72,24 @@ export default function SettingsScreen() {
         ) : (
           <View style={styles.iconButton} />
         )}
-        <Text style={[styles.headerTitle, { color: c.text }]}>设置</Text>
+        <Text accessibilityRole="header" style={[styles.headerTitle, { color: c.text }]}>设置</Text>
         <View style={styles.iconButton} />
       </View>
 
       {!!deviceNotice && <Text style={{ color: c.warning, paddingHorizontal: 16 }}>{deviceNotice}</Text>}
-      {signedIn ? (
-        <SignedIn
-          gateway={gateway}
-          token={token}
-          version={version}
-          onEdit={openEdit}
-          connectionEditor={connectionEditor}
-          onLeave={() => void leave()}
-        />
-      ) : (
-        <ScrollView
-          contentContainerStyle={styles.loginContent}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={[styles.mark, { backgroundColor: c.accent }]}>
-            <Text style={[styles.markText, { color: c.accentText }]}>1A</Text>
-          </View>
-          <Text style={[styles.loginTitle, { color: c.text }]}>oneAgent</Text>
-          <Text style={[styles.lead, { color: c.muted }]}>
-            手机只读取会话和发送消息，agent 仍然跑在你的机器上。
-          </Text>
-
-          <Text style={[styles.label, { color: c.muted }]}>网关</Text>
-          <TextInput
-            value={gatewayDraft}
-            onChangeText={setGatewayDraft}
-            placeholder="https://host:8443"
-            placeholderTextColor={c.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            style={[
-              styles.input,
-              { color: c.text, backgroundColor: c.canvas, borderColor: c.border },
-            ]}
-          />
-
-          <Text style={[styles.label, { color: c.muted }]}>网关令牌</Text>
-          <View
-            style={[
-              styles.inputRow,
-              { backgroundColor: c.canvas, borderColor: c.border },
-            ]}
-          >
-            <TextInput
-              value={tokenDraft}
-              onChangeText={setTokenDraft}
-              placeholder="[gateway.tokens] 里的 secret"
-              placeholderTextColor={c.muted}
-              secureTextEntry={!showToken}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={[styles.rowInput, { color: c.text }]}
-            />
-            <Pressable onPress={() => setShowToken((shown) => !shown)} hitSlop={8}>
-              {showToken ? (
-                <EyeOff size={17} color={c.muted} strokeWidth={1.7} />
-              ) : (
-                <Eye size={17} color={c.muted} strokeWidth={1.7} />
-              )}
-            </Pressable>
-          </View>
-
-          {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
-
-          <Pressable
-            onPress={() => void connect()}
-            disabled={busy}
-            style={({ pressed }) => [
-              styles.primary,
-              { backgroundColor: c.accent, opacity: pressed || busy ? 0.82 : 1 },
-            ]}
-          >
-            {busy ? (
-              <ActivityIndicator size="small" color={c.accentText} />
-            ) : (
-              <Text style={[styles.primaryText, { color: c.accentText }]}>连接</Text>
-            )}
-          </Pressable>
-
-          <View style={[styles.hint, { backgroundColor: c.canvas, borderColor: c.border }]}>
-            <Text style={[styles.hintText, { color: c.muted }]}>
-              自签证书需要先信任：iPhone 在「设置 → 通用 → VPN 与设备管理」安装网关 CA 并完全信任；模拟器可执行
-              xcrun simctl keychain booted add-root-cert ~/.config/oneagent/gateway.pem。
-            </Text>
-          </View>
-        </ScrollView>
-      )}
-
+      <SignedIn
+        gateway={gateway}
+        token={token}
+        version={version}
+        onLeave={() => void signOut()}
+      />
     </View>
   )
 }
 
-async function testNotification() {
+async function testNotification(test: () => Promise<string>) {
   try {
-    Alert.alert('通知测试', await sendTestNotification())
+    Alert.alert('通知测试', await test())
   } catch (caught) {
     Alert.alert('通知测试失败', errorMessage(caught))
   }
@@ -320,21 +112,23 @@ function SignedIn({
   gateway,
   token,
   version,
-  onEdit,
-  connectionEditor,
   onLeave,
 }: {
   gateway: string
   token: string
   version: string
-  onEdit: (mode: EditMode) => void
-  connectionEditor: { title: string; close: () => void; content: ReactNode } | null
   onLeave: () => void
 }) {
   const { c } = useTheme()
-  const { scope } = useGatewayFeed()
+  const insets = useSafeAreaInsets()
+  const { scope, connected, error, list } = useGatewayFeed()
   const notifications = useNotificationSettings()
+  const [editing, setEditing] = useState<EditMode>(null)
   const [group, setGroup] = useState<SettingsGroup | null>(null)
+  let connectionStatus = '正在建立实时连接'
+  if (!scope) connectionStatus = '正在更新连接'
+  else if (connected) connectionStatus = error ? '实时已连接 · 同步失败' : '实时已连接'
+  else if (error) connectionStatus = list ? '网关暂不可用 · 显示缓存' : '网关暂不可用'
   const details: Record<SettingsGroup, string> = {
     connection: '网关、令牌、设备与工作空间',
     usage: '近 7 天花费与 token',
@@ -345,44 +139,33 @@ function SignedIn({
   }
   return (
     <>
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 40 }}>
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: insets.bottom + 24 }}>
         <View
           style={[
             styles.card,
-            { backgroundColor: c.canvas, borderColor: c.border, padding: 14 },
+            styles.connectionCard,
+            { backgroundColor: c.canvas, borderColor: c.border },
           ]}
         >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <View
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: 4,
-                backgroundColor: c.success,
-              }}
-            />
-            {/* The token is stored; the groups below say whether the gateway
-                actually answers. */}
-            <Text style={{ color: c.text, fontSize: 15, fontWeight: '600' }}>已登录</Text>
-          </View>
-          <Text style={{ color: c.muted, fontSize: 12, marginTop: 6 }} numberOfLines={1}>
-            {gateway}
-          </Text>
+          <Text style={[styles.connectionTitle, { color: c.text }]}>已登录</Text>
+          <Text selectable style={[styles.hintText, { color: c.muted }]}>{gateway}</Text>
+          <Text accessibilityLiveRegion="polite" style={[styles.hintText, { color: c.text }]}>{connectionStatus}</Text>
         </View>
 
-        <Section title="设置">
+        <View style={[styles.card, { backgroundColor: c.canvas, borderColor: c.border, padding: 4 }]}>
           {settingsGroups.map((item) => (
-            <Row
+            <MenuRow
               key={item.id}
               label={item.title}
-              value={details[item.id]}
+              detail={details[item.id]}
               onPress={() => setGroup(item.id)}
             />
           ))}
-        </Section>
+        </View>
 
         <Pressable
           onPress={onLeave}
+          accessibilityRole="button"
           style={({ pressed }) => [
             styles.card,
             {
@@ -392,32 +175,35 @@ function SignedIn({
               alignItems: 'center',
               justifyContent: 'center',
               gap: 8,
+              minHeight: 48,
+              paddingHorizontal: 16,
               paddingVertical: 13,
               opacity: pressed ? 0.7 : 1,
             },
           ]}
         >
-          <LogOut size={16} color={c.danger} strokeWidth={1.8} />
-          <Text style={{ color: c.danger, fontSize: 14 }}>退出登录</Text>
+          <LogOut size={16} color={c.text} strokeWidth={1.8} />
+          <Text style={{ color: c.text, fontSize: 15, flexShrink: 1 }}>退出登录</Text>
         </Pressable>
-
-        <Text style={[styles.hintText, { color: c.muted, textAlign: 'center' }]}>
-          令牌保存在系统钥匙串，不写入普通存储。
-        </Text>
       </ScrollView>
 
       <Sheet
         visible={group !== null}
-        onClose={connectionEditor?.close ?? (() => setGroup(null))}
-        title={connectionEditor?.title ?? settingsGroups.find((item) => item.id === group)?.title}
+        onClose={() => editing ? setEditing(null) : setGroup(null)}
+        title={editing === 'gateway' ? '更换网关' : editing === 'token' ? '更换令牌'
+          : settingsGroups.find((item) => item.id === group)?.title}
       >
-        {connectionEditor?.content ?? (
+        {editing ? (
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16 }}>
+            <GatewayForm key={editing} mode={editing} onConnected={() => setEditing(null)} />
+          </ScrollView>
+        ) : (
           <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ paddingBottom: 12 }}>
             {group === 'connection' ? (
               <>
                 <SheetSection>
-                  <Row label="网关地址" value={gateway} onPress={() => onEdit('gateway')} />
-                  <Row label="令牌" value={`•••••••• ${token.slice(-4)}`} onPress={() => onEdit('token')} />
+                  <Row label="网关地址" value={gateway} onPress={() => setEditing('gateway')} />
+                  <Row label="网关令牌" value="已保存" onPress={() => setEditing('token')} />
                 </SheetSection>
                 {scope ? (
                   <View style={{ paddingHorizontal: 8, paddingTop: 12 }}>
@@ -427,9 +213,9 @@ function SignedIn({
               </>
             ) : null}
 
-            {group === 'usage' ? (
+            {group === 'usage' && scope ? (
               <View style={{ paddingHorizontal: 8 }}>
-                <UsagePanel gateway={gateway} token={token} />
+                <UsagePanel key={scope} gateway={gateway} token={token} />
               </View>
             ) : null}
 
@@ -439,7 +225,8 @@ function SignedIn({
                   onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
                 <Row label="预览会话标题" value={notifications.prefs.preview ? '会话标题可见' : '只显示状态'}
                   onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
-                <Row label="发送测试通知" value="验证系统权限" onPress={() => void testNotification()} />
+                <Row label="发送测试通知" value={notifications.prefs.enabled ? '验证系统权限' : '请先开启系统通知'}
+                  onPress={supportsSystem && notifications.prefs.enabled ? () => void testNotification(notifications.test) : undefined} />
                 {supportsSystem && notifications.status === '系统权限未开启' ? (
                   <Row label="打开系统设置" value="允许通知" onPress={() => void Linking.openSettings()} />
                 ) : null}
@@ -862,19 +649,20 @@ function Row({ label, value, onPress }: { label: string; value: string; onPress?
         { borderBottomColor: c.border },
       ]}
     >
-      <Text style={{ color: c.text, fontSize: 14 }}>{label}</Text>
-      <Text
-        style={{ color: c.muted, fontSize: 12, flexShrink: 1, textAlign: 'right' }}
-        numberOfLines={1}
-      >
-        {value}
-      </Text>
+      <View style={styles.rowText}>
+        <Text style={{ color: c.text, fontSize: 15 }}>{label}</Text>
+        {value ? <Text style={[styles.hintText, { color: c.muted }]}>{value}</Text> : null}
+      </View>
       {onPress ? <ChevronRight size={15} color={c.muted} strokeWidth={1.7} /> : null}
     </View>
   )
   if (!onPress) return body
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}>
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+    >
       {body}
     </Pressable>
   )
@@ -888,93 +676,27 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   iconButton: {
-    width: 36,
-    height: 36,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  loginContent: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    paddingVertical: 24,
-    gap: 8,
-  },
-  mark: {
-    width: 56,
-    height: 56,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    alignSelf: 'center',
-  },
-  markText: {
-    fontSize: 21,
-    fontWeight: '700',
-    letterSpacing: -0.5,
-  },
-  loginTitle: {
-    fontSize: 24,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginTop: 6,
-  },
-  lead: {
-    fontSize: 13,
-    lineHeight: 20,
-    textAlign: 'center',
-    marginBottom: 14,
-    paddingHorizontal: 8,
-  },
-  label: {
-    fontSize: 12,
-    marginTop: 6,
-  },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    fontSize: 14,
-  },
-  inputRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-  },
-  rowInput: {
-    flex: 1,
-    paddingVertical: 11,
-    fontSize: 14,
-  },
-  primary: {
-    minHeight: 44,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 8,
-  },
-  primaryText: {
-    fontSize: 15,
-    fontWeight: '600',
   },
   error: {
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 14,
+    lineHeight: 20,
     marginTop: 4,
   },
-  hint: {
-    marginTop: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
-    padding: 12,
-  },
   hintText: {
-    fontSize: 11,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  connectionCard: {
+    padding: 16,
+    gap: 6,
+  },
+  connectionTitle: {
+    fontSize: 17,
+    fontWeight: '600',
   },
   card: {
     borderWidth: StyleSheet.hairlineWidth,
@@ -989,8 +711,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    minHeight: 46,
+    minHeight: 48,
     paddingHorizontal: 12,
+    paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowText: {
+    flex: 1,
+    gap: 3,
   },
 })

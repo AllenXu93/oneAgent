@@ -63,7 +63,10 @@ oneagent serve ──────► Postgres
 | `POST /v1/attachments` | 为指定目标机上传图片，取得有时限的附件 ID | control |
 | `GET /v1/machines/{machine}` | 该机器的 CLI、模型、技能 | read |
 | `POST /v1/sessions` | 新建会话（支持 `resume/fork/fork_at/name/workspace/worktree`） | control |
+| `GET /v1/machines/{machine}/runs/{request_id}?engine=…` | 查询新建会话的接收结果 | control |
 | `POST /v1/sessions/{ref}/messages` | 发送或排队 | control |
+| `GET /v1/sessions/{ref}/messages/{request_id}` | 查询续聊的接收结果 | control |
+| `GET /v1/sessions/{ref}/queue` | 从归属机器读取当前排队顺序与可并入状态 | control |
 | `POST /v1/sessions/{ref}/steer` | 并入正在运行的 turn | control |
 | `POST /v1/sessions/{ref}/remove` | 删除排队消息 | control |
 | `POST /v1/sessions/{ref}/cancel` | 取消当前轮 | control |
@@ -87,6 +90,10 @@ oneagent serve ──────► Postgres
 写操作返回 `202 Accepted` 和命令结果；当前复用 `fleet.Dispatch`（最长 `fleet.Timeout`），后续改成“入队即返回 + 结果流”。
 
 发消息的 body 是 `{"text": "...", "queue": false, "model": "...", "effort": "..."}`。`model`/`effort` 可省略；只有和会话当前值不同时才有必要带上，daemon 会把它们作为下一轮的设置变更。
+
+手机为每次新建或续聊生成一个 `request_id`。查询回执时须使用提交时的控制令牌和目标机器。新建还需匹配引擎，仅适用于新会话，排除恢复与分叉。续聊还需匹配完整会话标识。两条查询均只读取已保存的命令结果，返回 `Cache-Control: no-store`。
+
+回执中的 `state` 为 `pending`（仍在处理）、`accepted`（新建仅返回会话及轮次标识，续聊返回原始 `result`）、`rejected`（附 `failure`）或 `unknown`（无法确认）。接收结果和任务执行结果分开判断。`unknown` 不能证明请求未送达。手机只在用户明确选择继续时沿用原 ID、原参数和原附件顺序重试。旧网关没有对应接口、回执异常或暂时断网时，保留记录供稍后核对。
 
 ### 3.1 机器上传（`[upload]`）
 

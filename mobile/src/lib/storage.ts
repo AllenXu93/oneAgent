@@ -4,17 +4,12 @@ import * as SecureStore from 'expo-secure-store'
 // The token is a credential, so it belongs in the Keychain, not in plain
 // AsyncStorage. The web fallback only exists so the router stays runnable in a
 // browser during development; the phone build never takes that branch.
-export async function readSecret(key: string): Promise<string | null> {
-  if (Platform.OS === 'web') {
-    try {
-      return localStorage.getItem(key)
-    } catch {
-      return null
-    }
-  }
+export async function readSecret(key: string, required = false): Promise<string | null> {
   try {
+    if (Platform.OS === 'web') return localStorage.getItem(key)
     return await SecureStore.getItemAsync(key)
-  } catch {
+  } catch (error) {
+    if (required) throw error
     return null
   }
 }
@@ -31,19 +26,12 @@ export async function writeSecret(key: string, value: string): Promise<void> {
   await SecureStore.setItemAsync(key, value)
 }
 
-export async function deleteSecret(key: string): Promise<void> {
-  if (Platform.OS === 'web') {
-    try {
-      localStorage.removeItem(key)
-    } catch {
-      // Nothing to clean up.
-    }
-    return
-  }
+export async function deleteSecret(key: string, required = false): Promise<void> {
   try {
-    await SecureStore.deleteItemAsync(key)
-  } catch {
-    // Deleting a missing key is not a failure worth showing.
+    if (Platform.OS === 'web') localStorage.removeItem(key)
+    else await SecureStore.deleteItemAsync(key)
+  } catch (error) {
+    if (required) throw error
   }
 }
 
@@ -70,22 +58,41 @@ export async function readJSON<T>(key: string): Promise<T | null> {
 
 export async function writeJSON(key: string, value: unknown): Promise<void> {
   const text = JSON.stringify(value)
-  const count = Math.max(1, Math.ceil(text.length / chunkSize))
-  for (let i = 0; i < count; i++) {
-    await writeSecret(`${key}.${i}`, text.slice(i * chunkSize, (i + 1) * chunkSize))
+  const parts: string[] = []
+  let start = 0
+  let offset = 0
+  let size = 0
+  for (const char of text) {
+    const codePoint = char.codePointAt(0)!
+    const bytes = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4
+    if (size + bytes > chunkSize) {
+      parts.push(text.slice(start, offset))
+      start = offset
+      size = 0
+    }
+    offset += char.length
+    size += bytes
   }
+  parts.push(text.slice(start))
+  for (const [index, part] of parts.entries()) await writeSecret(`${key}.${index}`, part)
   // A shorter value leaves older chunks behind; drop them before the manifest,
   // so a reader never sees a count that points at stale text.
-  for (let i = count; ; i++) {
+  for (let i = parts.length; ; i++) {
     if ((await readSecret(`${key}.${i}`)) == null) break
     await deleteSecret(`${key}.${i}`)
   }
-  await writeSecret(key, String(count))
+  await writeSecret(key, String(parts.length))
 }
 
 export async function deleteJSON(key: string): Promise<void> {
-  const count = Number(await readSecret(key))
-  await deleteSecret(key)
-  if (!Number.isInteger(count) || count <= 0) return
-  for (let i = 0; i < count; i++) await deleteSecret(`${key}.${i}`)
+  // An interrupted first write has consecutive chunks but no manifest.
+  // Work backwards so a second interruption leaves a discoverable prefix.
+  const manifest = await readSecret(key, true)
+  let count = Number(manifest)
+  if (!Number.isSafeInteger(count) || count < 0) throw new Error('无效的分段记录')
+  if (!manifest) {
+    while (await readSecret(`${key}.${count}`, true) != null) count++
+  }
+  for (let i = count - 1; i >= 0; i--) await deleteSecret(`${key}.${i}`, true)
+  if (manifest) await deleteSecret(key, true)
 }
