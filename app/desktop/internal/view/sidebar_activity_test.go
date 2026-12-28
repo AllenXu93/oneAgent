@@ -1356,3 +1356,24 @@ func TestSidebarActivityCapture(t *testing.T) {
 		saveSidebarShot(t, w, out, "sidebar-same-dir-newchat", size[0], size[1])
 	}
 }
+
+func TestWorktreeIconWithoutSidebarPath(t *testing.T) {
+	f := newSidebarActivityFixture(t)
+	s := f.session(t, "s:wt")
+	s.IsWorktree = true
+	s.Workspace, s.WorkspaceID = "oneAgent", "ws-one"
+	f.app.setSessions([]model.Session{s})
+	w := newSidebarActivityTester(t, f.app, 1120, 760)
+	if meta := f.app.homeRowMetas(f.app.homeSessions())[s.Key]; meta.label != "oneAgent" || strings.Contains(meta.tip, f.wt) {
+		t.Fatalf("worktree label: %+v", meta)
+	}
+	for _, mode := range []string{"活跃会话", "工作空间"} {
+		if err := w.Click(mode); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+		if !strings.Contains(compactAccess(w, 300), "独立工作树") {
+			t.Fatalf("missing worktree mark in %s: %s", mode, compactAccess(w, 300))
+		}
+	}
+}

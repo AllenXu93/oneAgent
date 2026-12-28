@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
-import { ChevronDown, ChevronRight, CornerDownRight, Folder, FolderOpen, Layers, Pin, Star } from 'lucide-react-native'
+import { ChevronDown, ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranch, Layers, Pin, Star } from 'lucide-react-native'
 
 import type { ListRow } from '@/lib/tree'
 import type { Session } from '@/lib/api'
@@ -92,7 +92,7 @@ export const SessionRow = memo(function SessionRow({
   ) : null
   const rowLabel = [
     `打开${isAgent ? '子 Agent' : '会话'} ${name}`,
-    state, session.pin?.value ? '已置顶' : '', unread ? '未读' : '', session.machine, session.engine, session.model, updated,
+    state, session.is_worktree ? '独立工作树' : '', session.pin?.value ? '已置顶' : '', unread ? '未读' : '', session.machine, session.engine, session.model, updated,
   ].filter(Boolean).join('，')
 
   return (
@@ -157,6 +157,7 @@ export const SessionRow = memo(function SessionRow({
             ) : null}
           </View>
           <View style={styles.metaRow}>
+            {session.is_worktree ? <GitBranch size={13} color={c.muted} /> : null}
             {session.pin?.value ? <Pin size={13} color={c.text} /> : null}
             <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
               {meta}

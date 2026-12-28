@@ -105,6 +105,9 @@ func AgentLabel(s model.Session) string {
 		return "BTW · " + s.Title
 	}
 	if s.ParentThreadID == "" {
+		if s.IsWorktree && (s.Title == "" || s.Title == s.CWD) {
+			return "未命名会话"
+		}
 		return s.Title
 	}
 	label := path.Base(strings.TrimRight(strings.TrimSpace(s.AgentPath), "/"))

@@ -88,23 +88,22 @@ func (m *Manager) ListMerged(ctx context.Context, collected store.Reader, opts L
 	}
 	if !opts.SkipWorkspaceResolution {
 		resolver := m.resolverFor(registry)
-		type membership struct{ name, id string }
-		byDir := make(map[string]membership)
+		byDir := make(map[string]workspace.Location)
 		var cwds []string
 		for _, row := range rows {
 			if _, ok := byDir[row.CWD]; row.CWD != "" && !ok {
-				byDir[row.CWD] = membership{}
+				byDir[row.CWD] = workspace.Location{}
 				cwds = append(cwds, row.CWD)
 			}
 		}
 		resolver.Prewarm(ctx, cwds)
 		for _, dir := range cwds {
-			name := resolver.Name(dir)
-			byDir[dir] = membership{name, registry.ID(name)}
+			byDir[dir] = resolver.Lookup(dir)
 		}
 		for i := range rows {
 			if group, ok := byDir[rows[i].CWD]; ok {
-				rows[i].Workspace, rows[i].WorkspaceID = group.name, group.id
+				rows[i].Workspace, rows[i].WorkspaceID = group.Name, group.ID
+				rows[i].IsWorktree = group.IsWorktree
 			}
 		}
 	}

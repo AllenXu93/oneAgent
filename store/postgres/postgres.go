@@ -61,6 +61,7 @@ CREATE INDEX IF NOT EXISTS sessions_children ON sessions (machine, engine, paren
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_path text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT '';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_name text NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS is_worktree boolean NOT NULL DEFAULT false;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS project_path text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS events (
 	id          bigserial PRIMARY KEY,

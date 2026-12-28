@@ -621,3 +621,31 @@ func TestNeedsCodexFastCatalog(t *testing.T) {
 		t.Fatal("codex catalog with resolved Default should not force refresh")
 	}
 }
+
+// A historical row may predate checkout detection. The next scan must update
+// its marker without replaying the transcript or moving the activity clock.
+func TestWorktreeMarkerRefreshAndUpload(t *testing.T) {
+	storetest.EachWithCoordinator(t, func(t *testing.T, db store.Store, _ string) {
+		a := newMachine(t, db, "a")
+		dir := t.TempDir()
+		a.writeClaude("s1", claudeLine(dir, "hello"))
+		a.sync()
+		ref := store.Ref{Machine: "a", Engine: "claude", NativeID: "s1"}
+		ctx := context.Background()
+		before, err := db.GetSession(ctx, ref)
+		if err != nil || before.IsWorktree {
+			t.Fatalf("initial row: %+v, %v", before, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: ../main/.git/worktrees/feature\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a.sync()
+		after, err := db.GetSession(ctx, ref)
+		if err != nil || !after.IsWorktree || after.CWD != dir || !after.Updated.Equal(before.Updated) {
+			t.Fatalf("refresh: %+v -> %+v, %v", before, after, err)
+		}
+		if got := eventTexts(t, db, ref); strings.Join(got, ",") != "hello" {
+			t.Fatalf("events: %v", got)
+		}
+	})
+}

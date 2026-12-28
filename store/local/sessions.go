@@ -163,13 +163,13 @@ func (s *Store) SetOwner(ctx context.Context, engineID, nativeID, owner string) 
 	})
 }
 
-const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, workspace_id, archived, coalesce(json_extract(meta, '$.parent_thread_id'), ''), coalesce(json_extract(meta, '$.agent_path'), ''), coalesce(json_extract(meta, '$.project_id'), ''), coalesce(json_extract(meta, '$.project_name'), ''), coalesce(json_extract(meta, '$.project_path'), ''), custom_title`
+const sessionColumns = `engine, native_id, cwd, parent, title, started, updated, model, effort, managed_id, state, status, owner, workspace, workspace_id, archived, coalesce(json_extract(meta, '$.parent_thread_id'), ''), coalesce(json_extract(meta, '$.agent_path'), ''), coalesce(json_extract(meta, '$.project_id'), ''), coalesce(json_extract(meta, '$.project_name'), ''), coalesce(json_extract(meta, '$.project_path'), ''), coalesce(json_extract(meta, '$.is_worktree'), 0), custom_title`
 
 func (s *Store) scan(row scanner) (store.Session, error) {
 	var out store.Session
 	var started, updated int64
 	var archived int
-	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.CustomTitle)
+	err := row.Scan(&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.IsWorktree, &out.CustomTitle)
 	if err != nil {
 		return out, err
 	}
@@ -298,7 +298,7 @@ func (s *Store) GetSessionWithGen(ctx context.Context, ref store.Ref) (store.Ses
 	var archived int
 	err := s.readDB.QueryRowContext(ctx, `SELECT `+sessionColumns+`, source_generation FROM sessions
 		WHERE excluded = 0 AND cwd <> '' AND engine = ? AND native_id = ?`, ref.Engine, ref.NativeID).Scan(
-		&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.CustomTitle, &srcGen)
+		&out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &started, &updated, &out.Model, &out.Effort, &out.ManagedID, &out.State, &out.Status, &out.Owner, &out.Workspace, &out.WorkspaceID, &archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.IsWorktree, &out.CustomTitle, &srcGen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, 0, fmt.Errorf("%s:%s: %w", ref.Engine, ref.NativeID, ErrSessionNotCollected)
 	}

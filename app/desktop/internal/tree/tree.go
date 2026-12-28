@@ -115,15 +115,22 @@ func BuildWithWorkspaces(sessions []model.Session, mode Mode, workspaces []Works
 	switch mode {
 	case ByWorkspace:
 		roots = byWorkspace(top, workspaces)
-		var unassigned []model.Session
+		var unassigned, worktrees []model.Session
 		for _, s := range top {
-			if sessionWorkspaceKey(s) == "" {
+			if sessionWorkspaceKey(s) != "" {
+				continue
+			}
+			if s.IsWorktree {
+				worktrees = append(worktrees, s)
+			} else {
 				unassigned = append(unassigned, s)
 			}
 		}
-		if directories := byDirectoryWithProjects(unassigned, projects); len(directories) > 0 {
+		directories := byDirectoryWithProjects(unassigned, projects)
+		if len(directories)+len(worktrees) > 0 {
 			addDepth(directories, 1)
-			roots = append(roots, &Node{Key: "unassigned-workspace", Name: "未归组", Children: directories})
+			children := append(workspaceSessions(worktrees), directories...)
+			roots = append(roots, &Node{Key: "unassigned-workspace", Name: "未归组", Children: children})
 		}
 	case ByActivity:
 		roots = byActivity(top, workspaces, projects)
@@ -630,16 +637,25 @@ func workspaceNode(w Workspace, sessions []model.Session) *Node {
 		Key: "ws:" + key, Name: name, Path: w.Path, Workspace: true,
 		Pinned: w.Pinned, Position: w.Position,
 	}
+	n.Children = workspaceSessions(sessions)
+	n.Count = len(n.Children)
+	return n
+}
+
+// The workspace is one timeline across checkouts, regardless of directory.
+func workspaceSessions(sessions []model.Session) []*Node {
+	var children []*Node
 	for i := range sessions {
 		s := &sessions[i]
-		n.Children = append(n.Children, &Node{
-			Key: "session:" + s.Key, Name: s.Title, Path: s.CWD,
+		children = append(children, &Node{
+			Key: "session:" + s.Key, Name: AgentLabel(*s), Path: s.CWD,
 			Session: s, Count: 1, Depth: 1,
 		})
 	}
-	sortSessionNodes(n.Children)
-	n.Count = len(n.Children)
-	return n
+	slices.SortStableFunc(children, func(a, b *Node) int {
+		return model.CompareSessionActivity(*a.Session, *b.Session)
+	})
+	return children
 }
 
 func sortWorkspaceNodes(nodes []*Node) {
@@ -762,7 +778,7 @@ func ShownChildren(n *Node, showAll bool) (sessions, dirs []*Node, hidden int) {
 			dirs = append(dirs, child)
 			continue
 		}
-		if !showAll && len(sessions) >= VisibleSessions {
+		if !showAll && len(sessions) >= VisibleSessions && !(n.Workspace && child.Session != nil && child.Session.Pinned) {
 			hidden++
 			continue
 		}

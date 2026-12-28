@@ -4,6 +4,7 @@ package workspace
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -124,14 +125,42 @@ func normalizeRemote(remote string) string {
 	return host + "/" + repoPath
 }
 
-// repoRoot returns the main repository root of cwd, or the empty string when cwd is
-// not in a git work tree.
-func repoRoot(cwd string) string {
-	// Most listed directories are not in a repository at all (or no longer
-	// exist). Checking for a .git on the way up costs a few stats; asking git
-	// would start it for each of them only to watch it fail, which is the
-	// larger part of resolving hundreds of sessions.
-	entry := gitEntry(cwd)
+// linkedRoot reads only the Git pointer. Submodules have a .git file too,
+// but their gitdir is not a worktree administration directory.
+func linkedRoot(entry string) string {
+	if entry == "" {
+		return ""
+	}
+	info, err := os.Lstat(entry)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
+		return ""
+	}
+	f, err := os.Open(entry)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 8193))
+	if err != nil || len(data) > 8192 {
+		return ""
+	}
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	if !ok {
+		return ""
+	}
+	target = strings.TrimSpace(target)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(entry), target)
+	}
+	parent := filepath.Dir(filepath.Clean(target))
+	if filepath.Base(parent) == "worktrees" && filepath.Base(filepath.Dir(parent)) == ".git" {
+		return filepath.Dir(filepath.Dir(parent))
+	}
+	return ""
+}
+
+// repoRoot resolves an ordinary checkout or a nonstandard Git layout.
+func repoRoot(cwd, entry string) string {
 	if entry == "" {
 		return ""
 	}
@@ -139,21 +168,6 @@ func repoRoot(cwd string) string {
 	// needed.
 	if info, err := os.Stat(entry); err == nil && info.IsDir() {
 		return filepath.Dir(entry)
-	}
-	// A worktree's .git file points into the main checkout's metadata. The
-	// workspace is the main checkout, so the pointer is enough. Reading it is
-	// what keeps a list over many worktrees from starting git for every one.
-	if data, err := os.ReadFile(entry); err == nil {
-		target := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir:"))
-		if target != "" {
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(entry), target)
-			}
-			target = filepath.Clean(target)
-			if i := strings.Index(target, "/.git/worktrees/"); i > 0 {
-				return target[:i]
-			}
-		}
 	}
 	// A submodule or another layout: let git answer.
 	// The common git directory is the repository's .git for both a checkout and

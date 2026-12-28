@@ -356,3 +356,23 @@ test('pinning a child agent reveals its branch above the timeline and through fo
   assert.deepEqual(sessionRows(workspaceRowsForInput()), [])
   assert.deepEqual(Object.values(expanded), [false, false, false])
 })
+
+test('workspace is a single timeline across linked checkouts, main and ordinary subdirectories', () => {
+  const groups = [{ id: 'repo', name: 'repo', members: [{ key: 'local', machine: 'mac', path: '/repo' }] }]
+  const wt = session('linked', { cwd: '/outside/feature', workspace_id: 'local', is_worktree: true, updated_at: '2026-11-20T01:00:00Z' })
+  const main = session('main', { cwd: '/repo', updated_at: '2026-11-18T01:00:00Z', pin: { value: true } })
+  const sub = session('sub', { cwd: '/repo/src' })
+  const loose = session('loose', { cwd: '/outside/other', is_worktree: true, workspace_override: 'none' })
+  const rows = workspaceRows(groups, [main, sub, loose, wt], {})
+  assert.deepEqual(rows.map(row => row.name), ['repo', 'linked', 'sub', 'main', '未归组', 'loose'])
+  assert.ok(sessionRows(rows).every(row => row.depth === 1))
+  assert.equal(sessionRows(rows)[0].session.cwd, wt.cwd)
+  assert.ok(matchesSession(wt, 'outside/feature'))
+  assert.equal(agentLabel({ ...wt, title: wt.cwd }), '未命名会话')
+  assert.equal(agentLabel({ ...wt, title: '' }), '未命名会话')
+  const many = Array.from({ length: 6 }, (_, i) => session('main-' + i, { cwd: '/repo' }))
+  const limited = workspaceRows(groups, [...many, wt], {})
+  assert.equal(limited[1].name, 'linked')
+  assert.equal(limited.at(-1).count, 2)
+  assert.equal(sessionRows(workspaceRows(groups, [...many, wt], {}, undefined, { 'ws:repo': true })).length, 7)
+})

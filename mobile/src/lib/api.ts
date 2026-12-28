@@ -19,6 +19,7 @@ export interface SessionFlags {
 export interface Session extends Ref, SessionFlags {
   address: string
   cwd: string
+  is_worktree?: boolean
   parent?: string
   parent_thread_id?: string
   agent_path?: string

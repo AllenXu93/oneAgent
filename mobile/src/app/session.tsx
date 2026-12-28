@@ -1100,7 +1100,13 @@ function ConversationScreen({ scope }: { scope: string }) {
                 </Pressable>
               ) : null}
               {session?.cwd ? (
-                <Text style={[styles.cwd, { color: c.muted }]} numberOfLines={1}>
+                <Text
+                  style={[styles.cwd, { color: c.muted }]}
+                  numberOfLines={1}
+                  accessibilityRole="button"
+                  accessibilityLabel={`查看完整工作目录，${session.cwd}`}
+                  onPress={() => Alert.alert('工作目录', session.cwd)}
+                >
                   {shortPath(session.cwd)}
                 </Text>
               ) : (
