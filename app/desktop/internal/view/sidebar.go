@@ -14,6 +14,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// A successful operation clears only its own previous error.
+func (a *App) sidebarResult(action string, err error) {
+	if err != nil {
+		a.uiErrAction, a.uiErr = action, action+"失败："+err.Error()
+	} else if a.uiErrAction == action {
+		a.uiErrAction, a.uiErr = "", ""
+	}
+}
+
 func (a *App) sidebar(c *ui.Context) {
 	if a.settings != nil {
 		a.settingsSidebar(c)
@@ -590,7 +599,6 @@ func (a *App) setBubbleStyle(name string) {
 		return
 	}
 	a.bubbleStyle = name
-	a.uiErr = ""
 	go func() {
 		prefs, ok := a.src.(bubblePrefs)
 		if !ok {
@@ -598,9 +606,7 @@ func (a *App) setBubbleStyle(name string) {
 		}
 		err := prefs.SetBubbleStyle(name)
 		a.onMain(func() {
-			if err != nil {
-				a.uiErr = "保存气泡样式失败: " + err.Error()
-			}
+			a.sidebarResult("保存气泡样式", err)
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -615,7 +621,6 @@ func (a *App) setHeaderAutoHide(hide bool) {
 		return
 	}
 	a.headerAutoHide = hide
-	a.uiErr = ""
 	go func() {
 		prefs, ok := a.src.(headerPrefs)
 		if !ok {
@@ -623,9 +628,7 @@ func (a *App) setHeaderAutoHide(hide bool) {
 		}
 		err := prefs.SetHeaderAutoHide(hide)
 		a.onMain(func() {
-			if err != nil {
-				a.uiErr = "保存工具栏设置失败: " + err.Error()
-			}
+			a.sidebarResult("保存工具栏设置", err)
 			if a.win != nil {
 				a.win.Invalidate()
 			}
@@ -644,13 +647,10 @@ func (a *App) setTheme(name string) {
 	a.theme = name
 	a.readingSession = ""
 	a.paperSidebarOpen = false
-	a.uiErr = ""
 	go func() {
 		err := a.src.SetTheme(context.Background(), name)
 		a.onMain(func() {
-			if err != nil {
-				a.uiErr = "保存外观失败: " + err.Error()
-			}
+			a.sidebarResult("保存外观", err)
 			if a.win != nil {
 				a.win.Invalidate()
 			}

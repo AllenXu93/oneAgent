@@ -250,13 +250,22 @@ type FleetActionReply struct {
 	Answer   engine.ActionReply `json:"answer"`
 }
 
+// ReviewTarget pins the selection the desktop showed when review was requested.
+type ReviewTarget struct {
+	ManagedID string `json:"managed_id,omitempty"`
+	NativeID  string `json:"native_id,omitempty"`
+	CWD       string `json:"cwd,omitempty"`
+}
+
 type ReviewAction struct {
-	ReviewerKey string          `json:"reviewer_key,omitempty"`
-	Action      string          `json:"action"`
-	Key         string          `json:"key,omitempty"`
-	ID          string          `json:"id,omitempty"`
-	After       string          `json:"after,omitempty"`
-	Request     handoff.Request `json:"request,omitempty"`
+	SourceTarget   *ReviewTarget   `json:"source_target,omitempty"`
+	ReviewerTarget *ReviewTarget   `json:"reviewer_target,omitempty"`
+	ReviewerKey    string          `json:"reviewer_key,omitempty"`
+	Action         string          `json:"action"`
+	Key            string          `json:"key,omitempty"`
+	ID             string          `json:"id,omitempty"`
+	After          string          `json:"after,omitempty"`
+	Request        handoff.Request `json:"request,omitempty"`
 }
 
 // ReviewEvent addresses one side of a managed turn. The transcript remains

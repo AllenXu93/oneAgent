@@ -12,6 +12,11 @@ import (
 // review child's feed, depending on the action.
 func (c *ConversationClient) Review(ctx context.Context, p daemonapi.ReviewAction) (daemonapi.ReviewResult, error) {
 	var out daemonapi.ReviewResult
-	e := c.post(ctx, "/fleet/review", p, &out)
+	call := c.post
+	switch p.Action {
+	case "loop-status", "scan", "watch":
+		call = c.read
+	}
+	e := call(ctx, "/fleet/review", p, &out)
 	return out, e
 }

@@ -10,8 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/daemonapi"
 )
 
 // A daemon that restarts removes its socket for a moment. A request made in
@@ -76,5 +79,60 @@ func TestProbeOnlyOnFirstLocalCatalogRequest(t *testing.T) {
 		if got := <-requests; got != want {
 			t.Fatalf("request = %+v, want %+v", got, want)
 		}
+	}
+}
+
+func TestRecoverInterruptedReadsOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"list", 2}, {"exhausted", 3}, {"status", 2}, {"receipt", 1}, {"send", 1}, {"start", 1}, {"invalid", 1}, {"review-invalid", 1}, {"cancel", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if tc.name == "invalid" || tc.name == "review-invalid" {
+					http.Error(w, "invalid", 400)
+					return
+				}
+				if n == 1 || tc.name == "exhausted" {
+					if tc.name == "cancel" {
+						cancel()
+					}
+					w.Header().Set("Content-Length", "100")
+					_, _ = w.Write([]byte(`{"rows":[`))
+					return
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+			client := &ConversationClient{http: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+			}}}}
+			defer client.Close()
+			var err error
+			switch tc.name {
+			case "review-invalid":
+				_, err = client.Review(ctx, daemonapi.ReviewAction{Action: "loop-start"})
+				if err == nil || err.Error() != "invalid" {
+					t.Fatalf("expected the daemon's review message, got %v", err)
+				}
+			case "receipt":
+				_, err = client.SendReceipt(ctx, daemonapi.FleetSendReceipt{})
+			case "send":
+				_, err = client.Send(ctx, daemonapi.FleetSend{})
+			case "start", "status":
+				_, err = client.Review(ctx, daemonapi.ReviewAction{Action: "loop-" + tc.name})
+			default:
+				_, err = client.List(ctx)
+			}
+			if calls.Load() != int32(tc.want) || (err == nil) != (tc.want == 2) {
+				t.Fatalf("calls=%d err=%v", calls.Load(), err)
+			}
+		})
 	}
 }

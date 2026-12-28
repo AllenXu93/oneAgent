@@ -103,14 +103,14 @@ func (a *App) markSessionsRead(marks map[string]time.Time) {
 	// The list changed in place, so the cached sidebar rows must be rebuilt.
 	a.sessionsRev++
 	go func() {
-		if err := a.src.MarkRead(context.Background(), marks); err != nil {
-			a.onMain(func() {
-				a.uiErr = "保存已读状态失败: " + err.Error()
-				if a.win != nil {
-					a.win.Invalidate()
-				}
-			})
-		}
+		err := a.src.MarkRead(context.Background(), marks)
+		a.onMain(func() {
+			before := a.uiErr
+			a.sidebarResult("保存已读状态", err)
+			if before != a.uiErr {
+				a.invalidate()
+			}
+		})
 	}()
 }
 

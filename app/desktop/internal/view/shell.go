@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -154,7 +155,11 @@ func (a *App) startSessionShell(nc *newChatState, info source.EngineInfo, text, 
 			result, err = a.src.NewSession(ctx, req)
 		}
 		if err != nil {
-			a.onMain(func() { a.failShell(sh, failure+err.Error()) })
+			message := failure + err.Error()
+			if errors.Is(err, store.ErrSendUnknown) && !fork {
+				message = "未能确认新会话是否创建，请先查看会话列表，避免重复创建。"
+			}
+			a.onMain(func() { a.failShell(sh, message) })
 			return
 		}
 		var speedErr error

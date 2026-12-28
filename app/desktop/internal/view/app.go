@@ -105,8 +105,8 @@ type App struct {
 	status        string
 	// edit is the small inline form above the tree: renaming a session or a
 	// workspace, or giving a directory a workspace name.
-	edit  *inlineEdit
-	uiErr string
+	edit               *inlineEdit
+	uiErr, uiErrAction string
 
 	// settings is the settings page, shown in place of a session. It owns its
 	// data so opening and closing it does not disturb the list.

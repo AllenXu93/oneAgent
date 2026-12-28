@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -293,34 +293,55 @@ func (s *Sessions) Send(ctx context.Context, req SendRequest) (SendResult, error
 		Key: req.Key, Text: req.Text, Images: req.Images,
 		Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier, Queue: req.Queue, RequestID: req.RequestID,
 	})
-	receipts, supportsReceipts := s.conversations.(interface {
-		SendReceipt(context.Context, daemonapi.FleetSendReceipt) (store.SendReceipt, error)
-	})
-	var network *url.Error
-	if err != nil && supportsReceipts && req.RequestID != "" &&
-		(errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrSendUnknown)) {
-		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancel()
-		receipt, lookupErr := receipts.SendReceipt(lookup, daemonapi.FleetSendReceipt{Key: req.Key, RequestID: req.RequestID})
-		switch receipt.State {
-		case store.SendAccepted:
-			if decodeErr := json.Unmarshal(receipt.Result, &result); decodeErr == nil {
-				err = nil
-			} else {
-				err = fmt.Errorf("%w: %v", store.ErrSendUnknown, decodeErr)
-			}
-		case store.SendRejected:
-			err = errors.New(receipt.Failure)
-		default:
-			err = fmt.Errorf("%w: %v", store.ErrSendUnknown, errors.Join(err, lookupErr))
-		}
+	if err != nil {
+		result, err = s.checkSendReceipt(ctx, req.Key, req.RequestID, err)
 	}
 	if err != nil {
 		return SendResult{}, err
 	}
 	s.noteResult(result)
 	return sendResult(result), nil
+}
+
+// A lost response can race the commit of a local or remote receipt.
+// Check the original request under a short independent deadline. Never resend.
+func (s *Sessions) checkSendReceipt(ctx context.Context, key, id string, sendErr error) (daemonapi.FleetSendResult, error) {
+	var result daemonapi.FleetSendResult
+	receipts, ok := s.conversations.(interface {
+		SendReceipt(context.Context, daemonapi.FleetSendReceipt) (store.SendReceipt, error)
+	})
+	var network *url.Error
+	uncertain := errors.As(sendErr, &network) || daemonclient.Interrupted(sendErr) ||
+		errors.Is(sendErr, context.DeadlineExceeded) || errors.Is(sendErr, store.ErrSendUnknown)
+	if !ok || id == "" || !uncertain || errors.Is(sendErr, context.Canceled) {
+		return result, sendErr
+	}
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	req := daemonapi.FleetSendReceipt{Key: key, RequestID: id}
+	for attempt := 0; ; attempt++ {
+		receipt, err := receipts.SendReceipt(lookup, req)
+		if err == nil {
+			switch receipt.State {
+			case store.SendAccepted:
+				if json.Unmarshal(receipt.Result, &result) != nil || result.Key == "" || (key != "" && result.Key != key) ||
+					(key == "" && (result.Kind != "managed" || result.Mode != "started")) {
+					return daemonapi.FleetSendResult{}, store.ErrSendUnknown
+				}
+				return result, nil
+			case store.SendRejected:
+				return result, errors.New(receipt.Failure)
+			}
+		}
+		if attempt == 4 || err != nil && !daemonclient.Interrupted(err) && !errors.As(err, &network) {
+			return result, fmt.Errorf("%w: %v", store.ErrSendUnknown, errors.Join(sendErr, err))
+		}
+		select {
+		case <-lookup.Done():
+			return result, store.ErrSendUnknown
+		case <-time.After(testwait.Period((100 * time.Millisecond) << attempt)):
+		}
+	}
 }
 
 // noteResult keeps this window's route map in step when a collected session
@@ -509,6 +530,9 @@ func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendR
 		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
 		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier, RequestID: req.RequestID,
 	})
+	if err != nil && (req.Machine == "" || req.Machine == s.cfg.Machine) {
+		result, err = s.checkSendReceipt(ctx, "", req.RequestID, err)
+	}
 	if err != nil {
 		return SendResult{}, err
 	}

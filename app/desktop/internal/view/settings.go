@@ -523,13 +523,10 @@ func (a *App) settingsGeneral(c *ui.Context) {
 					Title: "oneAgent · 测试通知",
 					Body:  "系统通知已开启，任务完成和失败会在这里提醒你。",
 				}).ShowContext(context.Background())
-				if err == nil {
-					return
-				}
 				// A denied permission is otherwise invisible: the banner simply
 				// never appears. Surface it in the window's status line.
 				a.onMain(func() {
-					a.uiErr = "系统通知发送失败: " + err.Error()
+					a.sidebarResult("系统通知发送", err)
 					if a.win != nil {
 						a.win.Invalidate()
 					}

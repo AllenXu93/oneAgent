@@ -14,7 +14,7 @@ func (f *Fleet) ReplyAction(ctx context.Context, p FleetActionReply) error {
 	if err := engine.ValidateActionAnswer(p.ActionID, p.TurnID, p.Answer); err != nil {
 		return err
 	}
-	route, _, ok := f.lookup(p.Key)
+	route, _, ok := f.controlRow(ctx, p.Key)
 	if !ok {
 		return fmt.Errorf("未知 session %s", p.Key)
 	}

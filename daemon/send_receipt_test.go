@@ -45,6 +45,7 @@ func TestFleetLocalPlainSendHasOneDurableTurn(t *testing.T) {
 		_, _, ok := f.lookup(started.Key)
 		return ok
 	})
+	f.forgetFleetRows([]string{started.Key})
 	req := FleetSend{Key: started.Key, Text: "second", RequestID: "text_request_id_2", Queue: true}
 	sent, err := f.Send(ctx, req)
 	if err != nil || sent.TurnID == "" || sent.TurnID == started.TurnID {

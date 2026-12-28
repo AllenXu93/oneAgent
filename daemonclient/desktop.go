@@ -10,7 +10,7 @@ import (
 
 func (c *ConversationClient) DesktopState(ctx context.Context) ([]store.DesktopEntry, error) {
 	var out []store.DesktopEntry
-	err := c.post(ctx, "/fleet/desktop-state", struct{}{}, &out)
+	err := c.read(ctx, "/fleet/desktop-state", struct{}{}, &out)
 	return out, err
 }
 

@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -54,4 +55,31 @@ func TestFollowListLocalIgnoresTranscriptOnlyNotices(t *testing.T) {
 		at := localBuiltAt(f)
 		return !at.IsZero() && at.After(built)
 	})
+}
+
+func TestLocalFeedRecoversWithFullSnapshot(t *testing.T) {
+	f, _ := newTestFleet(t, nil)
+	f.bus = newBus()
+	f.localAt = time.Now()
+	f.localErr = errors.New("temporary read failure")
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	count := 0
+	done := errors.New("snapshot received")
+	err := f.FollowList(ctx, FleetSourceLocal, func(msg FleetFeedMessage) error {
+		count++
+		if count == 1 {
+			if msg.Error == "" || msg.Full {
+				t.Fatal("first read must report the error without clearing rows")
+			}
+			return nil
+		}
+		if !msg.Full || msg.Error != "" {
+			t.Fatalf("expected a fresh snapshot, got %+v", msg)
+		}
+		return done
+	})
+	if err != done {
+		t.Fatalf("feed did not recover: %v", err)
+	}
 }

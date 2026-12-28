@@ -1065,8 +1065,12 @@ func TestArchiveDirectoryArchivesItsSessions(t *testing.T) {
 		t.Fatalf("keys = %v", keys)
 	}
 
+	app.sidebarResult("保存外观", context.DeadlineExceeded)
 	app.archiveSessions(keys)
 	app.watching.Wait()
+	if app.uiErr == "" {
+		t.Fatal("archive cleared an unrelated sidebar error")
+	}
 
 	fs.mu.Lock()
 	got := append([]string(nil), fs.archived...)

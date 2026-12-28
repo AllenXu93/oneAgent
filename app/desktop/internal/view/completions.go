@@ -43,9 +43,7 @@ func (a *App) setNotificationsEnabled(enabled bool) {
 	if !ok {
 		return
 	}
-	if err := p.SetNotificationsEnabled(enabled); err != nil {
-		a.uiErr = "保存通知设置失败: " + err.Error()
-	}
+	a.sidebarResult("保存通知设置", p.SetNotificationsEnabled(enabled))
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -78,14 +76,17 @@ func (a *App) startCompletions(win *mygo.Window) {
 				// On first use the OS may wait for a permission decision.
 				go func() {
 					err := mygo.NewNotification(opts).ShowContext(ctx)
-					if err == nil || ctx.Err() != nil {
+					if ctx.Err() != nil {
 						return
 					}
-					log.Printf("桌面完成提醒: %v", err)
+					if err != nil {
+						log.Printf("桌面完成提醒: %v", err)
+					}
 					// A denied permission is otherwise invisible: the banner simply
 					// never appears. Surface it once in the window's status line.
 					a.onMain(func() {
-						a.uiErr = "系统通知发送失败: " + err.Error()
+						a.sidebarResult("系统通知发送", err)
+						a.invalidate()
 					})
 				}()
 			})
@@ -210,9 +211,7 @@ func (a *App) receiveCompletions(items []source.TurnCompletion, foreground bool,
 
 func (a *App) saveUnreadCompletions() {
 	if prefs, ok := a.src.(completionPrefs); ok {
-		if err := prefs.SetUnreadCompletions(a.completions.unread); err != nil {
-			a.uiErr = "保存未读提醒失败: " + err.Error()
-		}
+		a.sidebarResult("保存未读提醒", prefs.SetUnreadCompletions(a.completions.unread))
 	}
 }
 

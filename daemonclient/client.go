@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/daemonctl"
+	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -124,7 +126,7 @@ func (c *ConversationClient) Close() { c.http.CloseIdleConnections() }
 // daemonStarting reports a connection that never reached the daemon because
 // its socket was gone or not yet listening: a daemon that is restarting takes
 // its socket away for a moment. A reset or EOF after the connection is made
-// is not retried, since a request such as send may already have run.
+// is retried only for explicit reads, since a send may already have run.
 func daemonStarting(err error) bool {
 	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
 }
@@ -165,6 +167,11 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 		if resp.StatusCode == http.StatusNotFound && path == "/fleet/btw" {
 			return nil, ErrAsideUnavailable
 		}
+		if resp.StatusCode == http.StatusBadRequest && path == "/fleet/review" {
+			if detail := strings.TrimSpace(string(msg)); detail != "" {
+				return nil, errors.New(detail)
+			}
+		}
 		if resp.StatusCode == http.StatusGatewayTimeout {
 			return nil, fmt.Errorf("%w: %s", store.ErrSendUnknown, msg)
 		}
@@ -177,13 +184,8 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 }
 
 func (c *ConversationClient) Read(ctx context.Context, p daemonapi.ConversationRead) (store.Transcript, error) {
-	body, err := c.request(ctx, "/conversation/read", p)
-	if err != nil {
-		return store.Transcript{}, err
-	}
-	defer body.Close()
 	var u daemonapi.ConversationUpdate
-	if err = json.NewDecoder(body).Decode(&u); err != nil {
+	if err := c.read(ctx, "/conversation/read", p, &u); err != nil {
 		return u.Transcript, err
 	}
 	if u.Error != "" {
@@ -216,6 +218,28 @@ func (c *ConversationClient) Follow(ctx context.Context, p daemonapi.Conversatio
 	}
 }
 
+// Interrupted reports a broken transport, including a truncated reply.
+func Interrupted(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+// Only side-effect-free calls opt in. A POST may already have taken
+// effect when its response is cut short.
+func (c *ConversationClient) read(ctx context.Context, path string, in, out any) error {
+	for attempt := 0; ; attempt++ {
+		err := c.post(ctx, path, in, out)
+		if attempt == 2 || !Interrupted(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(testwait.Period((100 * time.Millisecond) << attempt)):
+		}
+	}
+}
+
 func (c *ConversationClient) post(ctx context.Context, path string, in, out any) error {
 	body, err := c.request(ctx, path, in)
 	if err != nil {
@@ -228,7 +252,7 @@ func (c *ConversationClient) post(ctx context.Context, path string, in, out any)
 // List asks the daemon for the merged local and remote session list.
 func (c *ConversationClient) List(ctx context.Context) (daemonapi.FleetList, error) {
 	var out daemonapi.FleetList
-	err := c.post(ctx, "/fleet/list", struct{}{}, &out)
+	err := c.read(ctx, "/fleet/list", struct{}{}, &out)
 	return out, err
 }
 
@@ -266,7 +290,7 @@ func (c *ConversationClient) ReadSession(ctx context.Context, key string) (store
 // is zero. cached permits the daemon to answer from its last collected copy.
 func (c *ConversationClient) ReadWindow(ctx context.Context, key string, tail int, cached bool) (store.Transcript, error) {
 	var out store.Transcript
-	err := c.post(ctx, "/fleet/read", struct {
+	err := c.read(ctx, "/fleet/read", struct {
 		Key    string `json:"key"`
 		Tail   int    `json:"tail,omitempty"`
 		Cached bool   `json:"cached,omitempty"`
@@ -277,7 +301,7 @@ func (c *ConversationClient) ReadWindow(ctx context.Context, key string, tail in
 // ReadEarlier reads tail events before a cursor.
 func (c *ConversationClient) ReadEarlier(ctx context.Context, key string, before int64, tail int) (store.Transcript, error) {
 	var out store.Transcript
-	err := c.post(ctx, "/fleet/read", struct {
+	err := c.read(ctx, "/fleet/read", struct {
 		Key    string `json:"key"`
 		Before int64  `json:"before"`
 		Tail   int    `json:"tail"`
@@ -288,7 +312,7 @@ func (c *ConversationClient) ReadEarlier(ctx context.Context, key string, before
 // LastEvents asks when given collected conversations last spoke.
 func (c *ConversationClient) LastEvents(ctx context.Context, keys []daemonapi.FleetEventKey) ([]daemonapi.FleetEventTime, error) {
 	var out []daemonapi.FleetEventTime
-	err := c.post(ctx, "/fleet/last-events", struct {
+	err := c.read(ctx, "/fleet/last-events", struct {
 		Keys []daemonapi.FleetEventKey `json:"keys"`
 	}{Keys: keys}, &out)
 	return out, err
@@ -298,7 +322,7 @@ func (c *ConversationClient) LastEvents(ctx context.Context, keys []daemonapi.Fl
 func (c *ConversationClient) EnginesFor(ctx context.Context, machine string) ([]daemonapi.FleetEngine, error) {
 	var out []daemonapi.FleetEngine
 	startup := machine == "" && c.localCatalogRequested.CompareAndSwap(false, true)
-	err := c.post(ctx, "/fleet/engines", struct {
+	err := c.read(ctx, "/fleet/engines", struct {
 		Machine string `json:"machine"`
 		Startup bool   `json:"startup,omitempty"`
 	}{Machine: machine, Startup: startup}, &out)
@@ -311,7 +335,7 @@ func (c *ConversationClient) EnginesFor(ctx context.Context, machine string) ([]
 // Agents lists every agent CLI a machine knows about, installed or not.
 func (c *ConversationClient) Agents(ctx context.Context, machine string) ([]daemonapi.FleetEngine, error) {
 	var out []daemonapi.FleetEngine
-	err := c.post(ctx, "/fleet/agents", struct {
+	err := c.read(ctx, "/fleet/agents", struct {
 		Machine string `json:"machine"`
 	}{Machine: machine}, &out)
 	return out, err
@@ -329,7 +353,7 @@ func (c *ConversationClient) SyncAgentModels(ctx context.Context, agent string) 
 // Machines lists this machine and the others the gateway reports.
 func (c *ConversationClient) Machines(ctx context.Context) ([]daemonapi.FleetMachine, error) {
 	var out []daemonapi.FleetMachine
-	err := c.post(ctx, "/fleet/machines", struct{}{}, &out)
+	err := c.read(ctx, "/fleet/machines", struct{}{}, &out)
 	return out, err
 }
 
@@ -337,7 +361,7 @@ func (c *ConversationClient) Machines(ctx context.Context) ([]daemonapi.FleetMac
 // daemon can reach.
 func (c *ConversationClient) Usage(ctx context.Context, opts store.UsageOptions) ([]store.UsageRow, error) {
 	var out []store.UsageRow
-	err := c.post(ctx, "/fleet/usage", struct {
+	err := c.read(ctx, "/fleet/usage", struct {
 		From   time.Time `json:"from,omitempty"`
 		To     time.Time `json:"to,omitempty"`
 		Engine string    `json:"engine,omitempty"`
@@ -352,7 +376,7 @@ func (c *ConversationClient) NewSession(ctx context.Context, p daemonapi.FleetNe
 	return out, err
 }
 
-// SendReceipt adds a message to a conversation with a client-supplied receipt.
+// SendReceipt reads once. The caller budgets both pending and interrupted lookups.
 func (c *ConversationClient) SendReceipt(ctx context.Context, p daemonapi.FleetSendReceipt) (store.SendReceipt, error) {
 	var out store.SendReceipt
 	err := c.post(ctx, "/fleet/send-receipt", p, &out)
@@ -369,7 +393,7 @@ func (c *ConversationClient) Send(ctx context.Context, p daemonapi.FleetSend) (d
 // Queued lists messages waiting behind a conversation's running turn.
 func (c *ConversationClient) Queued(ctx context.Context, key string) ([]store.QueuedMessage, error) {
 	var out []store.QueuedMessage
-	err := c.post(ctx, "/fleet/queue", struct {
+	err := c.read(ctx, "/fleet/queue", struct {
 		Key string `json:"key"`
 	}{key}, &out)
 	return out, err
@@ -493,14 +517,14 @@ func (c *ConversationClient) AttachInfo(ctx context.Context, key string) (daemon
 // Workspaces lists this machine's registered workspaces.
 func (c *ConversationClient) Workspaces(ctx context.Context) ([]daemonapi.FleetWorkspace, error) {
 	var out []daemonapi.FleetWorkspace
-	err := c.post(ctx, "/fleet/workspaces", struct{}{}, &out)
+	err := c.read(ctx, "/fleet/workspaces", struct{}{}, &out)
 	return out, err
 }
 
 // WorkspaceGroups lists workspace groups.
 func (c *ConversationClient) WorkspaceGroups(ctx context.Context) ([]store.WorkspaceGroup, error) {
 	var out []store.WorkspaceGroup
-	err := c.post(ctx, "/fleet/workspace-groups", struct{}{}, &out)
+	err := c.read(ctx, "/fleet/workspace-groups", struct{}{}, &out)
 	return out, err
 }
 
@@ -508,7 +532,7 @@ func (c *ConversationClient) WorkspaceGroups(ctx context.Context) ([]store.Works
 // reported as set or not, never as a value.
 func (c *ConversationClient) RemoteSettings(ctx context.Context) (daemonapi.RemoteSettings, error) {
 	var out daemonapi.RemoteSettings
-	err := c.post(ctx, "/settings/remote", struct{}{}, &out)
+	err := c.read(ctx, "/settings/remote", struct{}{}, &out)
 	return out, err
 }
 
