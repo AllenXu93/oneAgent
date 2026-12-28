@@ -85,6 +85,14 @@ type Reply struct {
 	NextOffset int     `json:"next_offset,omitempty"`
 	HasMore    bool    `json:"has_more,omitempty"`
 	Patch      *Patch  `json:"patch,omitempty"`
+	// Snapshot is local only. The daemon checks scope and image bytes before
+	// returning a preview. Never serialize arbitrary binary blobs or host paths.
+	Snapshot *SnapshotBlob `json:"-"`
+}
+
+type SnapshotBlob struct {
+	Path string
+	Data []byte
 }
 
 // WithoutBaseline builds the reply for a turn imported after it ran.
@@ -216,9 +224,6 @@ func ReadWithTurnEnd(ctx context.Context, state, session, turn string, q Query, 
 		}
 		file := value.Files[i]
 		reply.Patch = &Patch{FileID: file.ID}
-		if file.Binary {
-			return reply, nil
-		}
 		ctx, cancel := context.WithTimeout(ctx, queryTime)
 		defer cancel()
 		actual, err := discover(ctx, value.Repo.Worktree)
@@ -230,11 +235,17 @@ func ReadWithTurnEnd(ctx context.Context, state, session, turn string, q Query, 
 			reply.Patch = nil
 			return reply, nil
 		}
-		args := append(diffArgs(), "--patch", value.Before.Commit, value.After.Commit, "--", file.Path)
-		if file.OldPath != "" {
-			args = append(args, file.OldPath)
+		var out []byte
+		var truncated bool
+		if file.Binary {
+			reply.Snapshot, truncated, err = snapshotBlob(ctx, value, file)
+		} else {
+			args := append(diffArgs(), "--patch", value.Before.Commit, value.After.Commit, "--", file.Path)
+			if file.OldPath != "" {
+				args = append(args, file.OldPath)
+			}
+			out, truncated, err = run(ctx, value.Repo.Worktree, nil, maxPatch, args...)
 		}
-		out, truncated, err := run(ctx, value.Repo.Worktree, nil, maxPatch, args...)
 		if err != nil {
 			if ctx.Err() != nil {
 				return reply, ctx.Err()

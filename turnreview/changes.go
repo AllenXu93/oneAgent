@@ -4,12 +4,52 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 )
 
 const maxManifestBytes = 4 << 20
+
+// Use the exact regular file from the manifest's checkpoint. A deleted file
+// only exists in the baseline. Never follow links or read the live checkout.
+func snapshotBlob(ctx context.Context, r record, file File) (*SnapshotBlob, bool, error) {
+	commit := r.After.Commit
+	if file.Status == "deleted" {
+		commit = r.Before.Commit
+	}
+	if commit == "" || !filepath.IsLocal(file.Path) || filepath.Clean(file.Path) != file.Path {
+		return nil, false, ErrFileNotFound
+	}
+	line, limited, err := run(ctx, r.Repo.Worktree, nil, 8192, "ls-tree", "-lz", commit, "--", file.Path)
+	if err != nil {
+		return nil, false, err
+	}
+	header, name, ok := strings.Cut(string(line), "\t")
+	fields := strings.Fields(header)
+	if limited || !ok || name != file.Path+"\x00" || len(fields) != 4 {
+		return nil, false, ErrFileNotFound
+	}
+	if (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" {
+		return nil, false, nil
+	}
+	size, err := strconv.ParseInt(fields[3], 10, 64)
+	if err != nil || size < 0 {
+		return nil, false, ErrFileNotFound
+	}
+	if size > maxFileBytes {
+		return nil, true, nil
+	}
+	data, limited, err := run(ctx, r.Repo.Worktree, nil, maxFileBytes, "cat-file", "blob", fields[2])
+	if err != nil {
+		return nil, false, err
+	}
+	if limited || int64(len(data)) != size {
+		return nil, false, ErrFileNotFound
+	}
+	return &SnapshotBlob{Path: filepath.Join(r.Repo.Worktree, file.Path), Data: data}, false, nil
+}
 
 func manifest(ctx context.Context, repo repository, before, after point) ([]File, bool, error) {
 	args := append(diffArgs(), "--raw", "--numstat", "-z", before.Commit, after.Commit)

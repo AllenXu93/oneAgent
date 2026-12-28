@@ -3,6 +3,7 @@ package turnreview
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -338,5 +339,31 @@ func TestWorktreeLiveReview(t *testing.T) {
 	}
 	if _, err := ReadWorktree(ctx, d, repo(t)); err == nil {
 		t.Fatal("followed unrelated worktree")
+	}
+}
+
+func TestReviewDeletedBinaryUsesBaselineOnly(t *testing.T) {
+	dir, state := repo(t), t.TempDir()
+	const data = "old\x00image"
+	path := filepath.Join(dir, "deleted [a].png")
+	put(t, path, data)
+	c := capture(t, state, "deleted-image", dir)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	finish(t, c)
+	put(t, path, "replacement")
+	version := lookup(t, state, "deleted-image", Query{}).Summary.Version
+	files := lookup(t, state, "deleted-image", Query{Version: version, List: true})
+	if len(files.Files) != 1 || files.Files[0].Status != "deleted" || !files.Files[0].Binary || files.Snapshot != nil {
+		t.Fatalf("manifest: %+v", files)
+	}
+	selected := lookup(t, state, "deleted-image", Query{Version: version, FileID: files.Files[0].ID})
+	if selected.Snapshot == nil || string(selected.Snapshot.Data) != data {
+		t.Fatalf("wrong deleted blob: %+v", selected)
+	}
+	encoded, err := json.Marshal(selected)
+	if err != nil || bytes.Contains(encoded, []byte("deleted [a].png")) || bytes.Contains(encoded, []byte("Snapshot")) {
+		t.Fatalf("private snapshot leaked: %s, %v", encoded, err)
 	}
 }

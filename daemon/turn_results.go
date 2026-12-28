@@ -793,6 +793,29 @@ func (q resultQueries) resolve(ctx context.Context, key string) (session.Convers
 	return c, nil
 }
 
+func (p *resultImagePolicy) snapshotPreview(blob *turnreview.SnapshotBlob) *turnresult.Content {
+	if blob == nil || rawPathTraversesExclude("", blob.Path, p.excludeDirs) {
+		return nil
+	}
+	// Git records paths relative to the physical worktree. Resolve the
+	// authorized root only: the file itself may have been removed since.
+	contains := func(root string) bool {
+		if !filepath.IsAbs(root) {
+			return false
+		}
+		dir, err := filepath.EvalSymlinks(root)
+		return err == nil && dir != "/" && store.UnderDir(blob.Path, dir)
+	}
+	if !contains(p.cwd) && !slices.ContainsFunc(p.workspaceRoots(), contains) {
+		return nil
+	}
+	mime, err := turnresult.ImageType(blob.Data)
+	if err != nil {
+		return nil
+	}
+	return &turnresult.Content{Name: filepath.Base(blob.Path), MIME: mime, Version: turnresult.Digest(blob.Data), Data: blob.Data}
+}
+
 func (q resultQueries) summary(ctx context.Context, c session.Conversation, turn string, review turnreview.Query) (turnresult.Reply, error) {
 	out := turnresult.Reply{}
 	out.Review = turnreview.WithoutBaseline()
@@ -811,6 +834,11 @@ func (q resultQueries) summary(ctx context.Context, c session.Conversation, turn
 			out.Review, err = q.manager.Review(ctx, c.Managed[i].ID, turn, review)
 			if err != nil {
 				return out, err
+			}
+			if blob := out.Review.Snapshot; blob != nil {
+				out.Review.Snapshot = nil
+				policy := newResultImagePolicy(c.Managed[i].CWD, q.manager.Root(), q.manager.Config())
+				out.Content = policy.snapshotPreview(blob)
 			}
 		}
 		break

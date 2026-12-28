@@ -58,7 +58,7 @@ oneagent serve ──────► Postgres
 | `GET /v1/sessions/{ref}/cost` | 该会话按网关注价表汇总的调用、token、缓存命中与费用 | read |
 | `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标；`all=true` 忽略默认的 200 条上限 | read |
 | `GET /v1/sessions/{ref}/file?path=…` | 只读预览会话工作目录内的一个文件；路径由源机器按会话 CWD 校验，文本最多 256 KiB，图片（png/jpeg/gif/webp）最多 8 MiB | read |
-| `POST /v1/sessions/{ref}/turns/{turn_id}/result` | 读取轮次摘要、分页改动、单文件补丁或已发布产物 | read |
+| `POST /v1/sessions/{ref}/turns/{turn_id}/result` | 读取轮次摘要、分页改动、单文件补丁、图片快照或已发布产物 | read |
 | `GET /v1/sessions/{ref}/attachments/{id}` | 查看一条消息中的图片，支持 `thumbnail=true` | read |
 | `POST /v1/attachments` | 为指定目标机上传图片，取得有时限的附件 ID | control |
 | `GET /v1/machines/{machine}` | 该机器的 CLI、模型、技能 | read |

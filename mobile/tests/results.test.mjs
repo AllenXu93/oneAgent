@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { ApiError, api, refOf } from '../src/lib/api.ts'
-import { assetKind, base64Size, displayableResults, fileName, imageMime, matchesImagePrompt, resolveGalleryTarget, resultImageCacheKey, resultImageContentTag, resultPending } from '../src/lib/results.ts'
+import { assetKind, reviewImageUri, base64Size, displayableResults, fileName, imageMime, matchesImagePrompt, resolveGalleryTarget, resultImageCacheKey, resultImageContentTag, resultPending } from '../src/lib/results.ts'
 import { buildTurns } from '../src/lib/turns.ts'
 
 const ref = { machine: 'remote:mac', engine: 'codex', native_id: 'conversation' }
@@ -2974,4 +2974,18 @@ test('loadResultImage validates target version against unversioned old-gateway r
   relAV1()
   relAV2()
   relBV1()
+})
+
+test('turn diff preview accepts the selected pi.png snapshot only', () => {
+  const data = readFileSync(new URL('../assets/engines/pi.png', import.meta.url)).toString('base64')
+  const content = { name: 'pi.png', mime: 'image/png', data }
+  const review = { summary: { version: 'v1', status: 'ready' }, patch: { file_id: 'pi', text: '' } }
+  const result = { review, content }
+  assert.equal(reviewImageUri(result, 'v1', 'pi'), 'data:image/png;base64,' + data)
+  assert.equal(reviewImageUri(result, 'v2', 'pi'), undefined)
+  assert.equal(reviewImageUri(result, 'v1', 'different'), undefined)
+  assert.equal(reviewImageUri({ review }, 'v1', 'pi'), undefined)
+  assert.equal(reviewImageUri({ review, content: { ...content, mime: 'image/jpeg' } }, 'v1', 'pi'), undefined)
+  assert.equal(reviewImageUri({ review, content: { ...content, data: 'not an image' } }, 'v1', 'pi'), undefined)
+  assert.equal(reviewImageUri({ ...result, review: { ...review, patch: { ...review.patch, truncated: true } } }, 'v1', 'pi'), undefined)
 })
