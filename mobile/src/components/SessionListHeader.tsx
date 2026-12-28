@@ -40,35 +40,6 @@ export function SessionListHeader({
   const { c } = useTheme()
   return (
     <View style={styles.listHeader}>
-      <View style={[styles.summary, { backgroundColor: c.canvas, borderColor: c.border }]}>
-        {summaryStatuses.map((status, index) => {
-          const selected = statusChoices.includes(status)
-          const count = summary[index]
-          return (
-            <Pressable
-              key={status}
-              onPress={() => selectStatus(status)}
-              accessibilityRole="button"
-              accessibilityLabel={loading ? status : `${status}，${count} 条会话`}
-              accessibilityState={{ selected }}
-              style={({ pressed }) => [
-                styles.summaryItem,
-                index > 0 && styles.summaryDivider,
-                { backgroundColor: selected ? c.pressed : pressed ? c.hover : 'transparent', borderColor: c.border },
-              ]}
-            >
-              <StatusDot tone={status === '待回答' ? 'wait' : 'run'} size={7} c={c} />
-              <Text style={[styles.controlLabel, styles.summaryLabel, { color: selected ? c.text : c.muted, fontWeight: selected ? '600' : '400' }]}>
-                {status}
-              </Text>
-              <Text style={[styles.summaryCount, { color: c.text }]} numberOfLines={1}>
-                {loading ? '—' : count}
-              </Text>
-            </Pressable>
-          )
-        })}
-      </View>
-
       <View style={[styles.search, { backgroundColor: c.canvas, borderColor: c.border }]}>
         <Search size={17} color={c.muted} strokeWidth={1.8} />
         <TextInput
@@ -105,22 +76,42 @@ export function SessionListHeader({
           active={filterCount > 0} onPress={openFilters} />
       </View>
 
-      {!loading && (resultCount > 0 || filtering || unreadCount > 0) ? (
-        <View style={[styles.results, { borderColor: c.border }]}>
-          <Text style={[styles.resultsCount, { color: c.muted }]}>
-            {searching ? '正在搜索…' : `${resultCount} 条会话`}
-          </Text>
-          {unreadCount > 0 || unreadOnly ? (
-            <HeaderControl label={`未读 ${unreadCount}`} active={unreadOnly}
-              onPress={toggleUnread} />
-          ) : null}
-          {filtering && (resultCount > 0 || searching || error) ? (
-            <Pressable onPress={clearConditions} accessibilityRole="button" style={styles.textButton}>
-              <Text style={[styles.controlLabel, { color: c.text }]}>清除条件</Text>
+      <View style={[styles.results, { borderColor: c.border }]}>
+        <Text style={[styles.resultsCount, { color: c.muted }]}>
+          {loading ? '加载中…' : searching ? '正在搜索…' : `${resultCount} 条会话`}
+        </Text>
+        {summaryStatuses.map((status, index) => {
+          const selected = statusChoices.includes(status)
+          const count = summary[index]
+          return (
+            <Pressable
+              key={status}
+              onPress={() => selectStatus(status)}
+              accessibilityRole="button"
+              accessibilityLabel={loading ? status : `${status}，${count} 条会话`}
+              accessibilityState={{ selected }}
+              style={({ pressed }) => [
+                styles.summaryItem,
+                { backgroundColor: selected ? c.pressed : pressed ? c.hover : 'transparent' },
+              ]}
+            >
+              <StatusDot tone={status === '待回答' ? 'wait' : 'run'} size={7} c={c} />
+              <Text style={[styles.summaryCount, { color: selected ? c.text : c.muted }]} numberOfLines={1}>
+                {loading ? '—' : count}
+              </Text>
             </Pressable>
-          ) : null}
-        </View>
-      ) : null}
+          )
+        })}
+        {unreadCount > 0 || unreadOnly ? (
+          <HeaderControl label={`未读 ${unreadCount}`} active={unreadOnly}
+            onPress={toggleUnread} />
+        ) : null}
+        {filtering && (resultCount > 0 || searching || error) ? (
+          <Pressable onPress={clearConditions} accessibilityRole="button" style={styles.textButton}>
+            <Text style={[styles.controlLabel, { color: c.text }]}>清除条件</Text>
+          </Pressable>
+        ) : null}
+      </View>
 
       {reconnecting ? (
         <Text accessibilityLiveRegion="polite" style={[styles.reconnect, { color: c.muted }]}>实时连接重连中…</Text>
@@ -180,34 +171,22 @@ const styles = StyleSheet.create({
   },
   listHeader: {
     paddingHorizontal: 16,
-    gap: 8,
-    paddingBottom: 4,
-  },
-  summary: {
-    flexDirection: 'row',
-    borderRadius: radius,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
+    rowGap: 4,
   },
   summaryItem: {
-    flex: 1,
+    minWidth: 44,
     minHeight: 44,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 6,
+    borderRadius: radius,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    justifyContent: 'center',
+    gap: 6,
   },
-  summaryDivider: {
-    borderLeftWidth: StyleSheet.hairlineWidth,
-  },
-  summaryLabel: { flexShrink: 1 },
   summaryCount: {
-    marginLeft: 'auto',
-    flexShrink: 1,
-    fontSize: 16,
+    fontSize: 12,
     fontVariant: ['tabular-nums'],
-    fontWeight: '600',
+    fontWeight: '500',
   },
   search: {
     flexDirection: 'row',
@@ -222,7 +201,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     minHeight: 44,
-    fontSize: 14,
+    fontSize: 13,
     paddingVertical: 5,
   },
   controls: {
@@ -252,7 +231,7 @@ const styles = StyleSheet.create({
     borderRadius: radius - 2,
   },
   controlLabel: {
-    fontSize: 13,
+    fontSize: 12,
   },
   results: {
     flexDirection: 'row',
@@ -264,7 +243,7 @@ const styles = StyleSheet.create({
   resultsCount: {
     flex: 1,
     minWidth: 72,
-    fontSize: 12,
+    fontSize: 11,
     paddingVertical: 6,
   },
   textButton: {
@@ -283,5 +262,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     overflow: 'hidden',
   },
-  searchTitle: { flex: 1, fontSize: 15, fontWeight: '600', minWidth: 80 },
+  searchTitle: { flex: 1, fontSize: 13, fontWeight: '600', minWidth: 80 },
 })

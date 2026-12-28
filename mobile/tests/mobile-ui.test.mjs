@@ -66,7 +66,9 @@ for (const scheme of ['light', 'dark']) {
 
 const web = require('react-native-web')
 const icons = new Proxy({}, { get: () => () => null })
+const engines = ['agy', 'claude', 'codex', 'grok', 'pi']
 const surfaces = {
+  ...Object.fromEntries(engines.map(id => [`../../assets/engines/${id}.png`, { uri: `/engines/${id}.png` }])),
   'react-native': web,
   'lucide-react-native': icons,
   '@/lib/theme': { ...theme, useTheme: () => ({ c: theme.paletteFor('light'), scheme: 'light' }) },
@@ -84,6 +86,8 @@ test('search results retain active filters and do not offer an inactive workspac
   const normal = renderToStaticMarkup(createElement(SessionListHeader, props))
   assert.match(normal, /工作空间/)
   assert.match(normal, /待回答，2 条会话/)
+  assert.match(normal, /运行中，4 条会话/)
+  assert.doesNotMatch(normal, />(待回答|运行中)</)
   const search = renderToStaticMarkup(createElement(SessionListHeader, { ...props, query: 'draft' }))
   assert.match(search, /搜索结果/)
   assert.match(search, /清除条件/)
@@ -124,6 +128,73 @@ test('model, effort and Fast share the conversation picker while new chats keep 
   assert.doesNotMatch(render('effort'), /Model-A|Fast 模式/)
 })
 
+test('recent and workspace titles truncate at the end of the first line without shortening the full title', () => {
+  const title = '请阅读文件 /Users/demo/project/src/very-long-file-name.txt 的全部内容并总结主要变更'
+  const titles = []
+  const { SessionRow } = component('components/SessionRow.tsx', {
+    ...surfaces,
+    'react-native': {
+      ...web,
+      Text: props => {
+        if (props.children === title) titles.push([props.numberOfLines, props.ellipsizeMode])
+        return createElement(web.Text, props)
+      },
+    },
+    '@/lib/format': component('lib/format.ts', {}),
+    './StatusDot': component('components/StatusDot.tsx', surfaces),
+  })
+  for (const workspaceTree of [false, true]) {
+    const row = renderToStaticMarkup(createElement(SessionRow, {
+      session: { title, status: 'running', machine: 'demo' },
+      workspaceTree, depth: workspaceTree ? 2 : 0, unread: true,
+    }))
+    assert.ok(row.includes('打开会话 ' + title + '，运行中'))
+  }
+  assert.deepEqual(titles, [[1, 'tail'], [1, 'tail']])
+})
+
+test('session rows show the engine icon once and keep agent details out of the machine line', () => {
+  const { SessionRow } = component('components/SessionRow.tsx', {
+    ...surfaces,
+    'react-native': { ...web, Image: ({ source }) => createElement('img', { src: source.uri }) },
+    '@/lib/format': component('lib/format.ts', {}),
+    './StatusDot': component('components/StatusDot.tsx', surfaces),
+  })
+  for (const engine of [...engines, 'custom']) {
+    const row = renderToStaticMarkup(createElement(SessionRow, {
+      session: {
+        engine, machine: 'demo', model: 'model-a', title: 'review', status: 'done',
+        parent_thread_id: 'root', native_id: 'agent', updated_at: new Date().toISOString(),
+      },
+      label: 'Agent · review', depth: 1, agentDepth: 1, childCount: 12, expanded: true, onToggle: () => {},
+    }))
+    assert.ok(row.includes('demo，' + engine + '，model-a'))
+    assert.match(row, /收起 Agent · review 的子 Agent，12 个/)
+    const visible = row.replace(/<[^>]*>/g, '')
+    assert.match(visible, /Agent · review/)
+    assert.match(row, />demo · model-a</)
+    assert.doesNotMatch(visible, /子 Agent/)
+    assert.equal(visible.match(/刚刚/g)?.length, 1)
+    if (engine === 'custom') assert.match(row, />C</)
+    else assert.equal(row.split(`<img src="/engines/${engine}.png"`).length - 1, 1)
+  }
+})
+
+test('session rows use color dots and keep status names in the accessible label', () => {
+  const tones = []
+  const { SessionRow } = component('components/SessionRow.tsx', {
+    ...surfaces,
+    '@/lib/format': component('lib/format.ts', {}),
+    './StatusDot': { StatusDot: ({ tone }) => { tones.push(tone); return null } },
+  })
+  for (const [status, label] of [['in_progress', '运行中'], ['waiting', '待回答'], ['failed', '失败'], ['done', '已完成']]) {
+    const row = renderToStaticMarkup(createElement(SessionRow, { session: { title: 'demo', status } }))
+    assert.ok(row.includes('打开会话 demo，' + label))
+    assert.doesNotMatch(row.replace(/<[^>]*>/g, ''), /运行中|待回答|失败|已完成/)
+  }
+  assert.deepEqual(tones, ['run', 'wait', 'fail'])
+})
+
 test('a nested session exposes unread, pin, response and machine states to the screen reader', () => {
   const { SessionRow } = component('components/SessionRow.tsx', {
     ...surfaces,
@@ -139,6 +210,7 @@ test('a nested session exposes unread, pin, response and machine states to the s
     },
   }))
   assert.match(row, /打开子 Agent answer，待回答，已置顶，未读，demo，codex/)
+  assert.doesNotMatch(row, />待回答</)
   assert.match(row, /展开 answer 的子 Agent，3 个/)
   assert.match(row, /取消关注 answer/)
 })
