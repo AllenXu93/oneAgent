@@ -1,4 +1,5 @@
 import type { Session, WorkspaceGroup } from './api'
+import { cleanDir, isRunningStatus } from './format.ts'
 
 // Build native session families before grouping them. A child follows its
 // parent even when its execution directory, project or workspace differs.
@@ -18,6 +19,8 @@ export interface ListRow {
   /** Agent nesting only, excluding workspace and directory levels. */
   agentDepth?: number
   childCount?: number
+  /** A running session is hidden behind this disclosure. */
+  hiddenRunning?: boolean
   expanded: boolean
   forcedOpen: boolean
 }
@@ -49,10 +52,6 @@ export function workspaceIndex(groups: WorkspaceGroup[]): WorkspaceIndex {
     }
   }
   return { byKey, byMachine }
-}
-
-function cleanDir(value?: string): string {
-  return (value ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '')
 }
 
 function underDir(cwd: string, dir: string): boolean {
@@ -201,6 +200,10 @@ function containsPin(node: TreeNode): boolean {
   return !!node.session?.pin?.value || node.children.some(containsPin)
 }
 
+function containsRunning(node: TreeNode): boolean {
+  return !!(node.session && isRunningStatus(node.session.status)) || node.children.some(containsRunning)
+}
+
 /** Activity is ordered by last update, with the same date groups as the desktop. */
 export function recentRows(sessions: Session[], expanded: Record<string, boolean>, now: number, reveal?: ReadonlySet<string>, searching = false, showOlder = false): ListRow[] {
   const roots = sessionForest(sessions)
@@ -225,7 +228,7 @@ export function recentRows(sessions: Session[], expanded: Record<string, boolean
   return buckets.flatMap(([name, nodes], index): ListRow[] => {
     if (!nodes.length) return []
     if (index === buckets.length - 1 && !showOlder && !reveal?.size) {
-      return [{ key: 'more:older', kind: 'more', branch: 'timeline:older', depth: 0,
+      return [{ key: 'more:older', kind: 'more', branch: 'timeline:older', depth: 0, hiddenRunning: nodes.some(containsRunning),
         name: `更早的会话 · ${nodes.length}`, count: nodes.length, expanded: false, forcedOpen: false }]
     }
     return [{ key: `section:${name}`, kind: 'section', depth: 0, name, count: nodes.length,
@@ -287,6 +290,7 @@ function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: nu
     rows.push({
       key: node.key, kind: node.kind, depth: at, name: node.name, path: node.path,
       count: total, workspace: node.workspace, project: node.project, session: node.session,
+      hiddenRunning: !expandedNow && node.children.some(containsRunning),
       agentDepth, childCount: node.session ? total - 1 : undefined, expanded: expandedNow,
       forcedOpen,
     })
@@ -302,6 +306,7 @@ function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: nu
     if (hidden > 0) {
       rows.push({
         key: `more:${node.key}`, kind: 'more', branch: node.key, depth: at + 1,
+        hiddenRunning: sessions.some((child, i) => i >= visibleSessions && !pinnedBranches.has(child.key) && containsRunning(child)),
         name: `展开其余 ${hidden} 个`, count: hidden, expanded: false, forcedOpen: false,
       })
     }

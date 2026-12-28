@@ -153,7 +153,7 @@ test('recent and workspace titles truncate at the end of the first line without 
   assert.deepEqual(titles, [[1, 'tail'], [1, 'tail']])
 })
 
-test('session rows show the engine icon once and keep agent details out of the machine line', () => {
+test('session rows show the engine icon once and replace the model with the project directory', () => {
   const { SessionRow } = component('components/SessionRow.tsx', {
     ...surfaces,
     'react-native': { ...web, Image: ({ source }) => createElement('img', { src: source.uri }) },
@@ -164,15 +164,17 @@ test('session rows show the engine icon once and keep agent details out of the m
     const row = renderToStaticMarkup(createElement(SessionRow, {
       session: {
         engine, machine: 'demo', model: 'model-a', title: 'review', status: 'done',
+        project_name: 'oneAgent', project_path: '/repo', cwd: '/repo/mobile',
         parent_thread_id: 'root', native_id: 'agent', updated_at: new Date().toISOString(),
       },
       label: 'Agent · review', depth: 1, agentDepth: 1, childCount: 12, expanded: true, onToggle: () => {},
     }))
-    assert.ok(row.includes('demo，' + engine + '，model-a'))
+    assert.ok(row.includes('demo，' + engine + '，oneAgent/mobile'))
     assert.match(row, /收起 Agent · review 的子 Agent，12 个/)
     const visible = row.replace(/<[^>]*>/g, '')
     assert.match(visible, /Agent · review/)
-    assert.match(row, />demo · model-a</)
+    assert.match(row, />oneAgent\/mobile · demo</)
+    assert.doesNotMatch(row, /model-a/)
     assert.doesNotMatch(visible, /子 Agent/)
     assert.equal(visible.match(/刚刚/g)?.length, 1)
     if (engine === 'custom') assert.match(row, />C</)
@@ -180,7 +182,7 @@ test('session rows show the engine icon once and keep agent details out of the m
   }
 })
 
-test('session rows use color dots and keep status names in the accessible label', () => {
+test('running rows have a spinner, other alerts have dots and status names remain accessible', () => {
   const tones = []
   const { SessionRow } = component('components/SessionRow.tsx', {
     ...surfaces,
@@ -190,9 +192,32 @@ test('session rows use color dots and keep status names in the accessible label'
   for (const [status, label] of [['in_progress', '运行中'], ['waiting', '待回答'], ['failed', '失败'], ['done', '已完成']]) {
     const row = renderToStaticMarkup(createElement(SessionRow, { session: { title: 'demo', status } }))
     assert.ok(row.includes('打开会话 demo，' + label))
+    assert.equal(row.includes('role="progressbar"'), status === 'in_progress')
     assert.doesNotMatch(row.replace(/<[^>]*>/g, ''), /运行中|待回答|失败|已完成/)
   }
-  assert.deepEqual(tones, ['run', 'wait', 'fail'])
+  assert.deepEqual(tones, ['wait', 'fail'])
+})
+
+test('only folded branches and agent groups signal hidden activity without changing parent status', () => {
+  const { SessionRow, BranchRow } = component('components/SessionRow.tsx', {
+    ...surfaces,
+    '@/lib/format': component('lib/format.ts', {}),
+    './StatusDot': component('components/StatusDot.tsx', surfaces),
+  })
+  for (const expanded of [false, true]) {
+    const parent = renderToStaticMarkup(createElement(SessionRow, {
+      session: { status: 'completed', title: 'review' },
+      childCount: 2, onToggle: () => {}, hiddenRunning: !expanded, expanded,
+    }))
+    assert.match(parent, /打开会话 review，已完成/)
+    assert.equal(parent.includes('有子 Agent 运行中'), !expanded)
+    assert.equal(parent.includes('role="progressbar"'), !expanded)
+    const branch = renderToStaticMarkup(createElement(BranchRow, {
+      row: { workspace: true, name: 'demo', depth: 0, hiddenRunning: !expanded }, open: expanded,
+    }))
+    assert.equal(branch.includes('有会话运行中'), !expanded)
+    assert.equal(branch.includes('role="progressbar"'), !expanded)
+  }
 })
 
 test('a nested session exposes unread, pin, response and machine states to the screen reader', () => {
