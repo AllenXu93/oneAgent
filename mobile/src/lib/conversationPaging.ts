@@ -1,0 +1,21 @@
+export interface ReadingPosition {
+  offset: number
+  height: number
+  content: number
+}
+
+export function pageOffset({ offset, height, content }: ReadingPosition, direction: -1 | 1) {
+  const end = Math.max(0, content - height)
+  const start = Math.min(end, Math.max(0, offset))
+  // Leave a few lines visible so the reader can pick up the sentence.
+  const distance = height - Math.min(64, height * 0.15)
+  return Math.min(end, Math.max(0, start + direction * distance))
+}
+
+// Even a densely packed rail must reach both ends of the loaded history.
+export function turnAtPosition(y: number, height: number, count: number) {
+  // Give the outermost marks a forgiving touch area, even with hundreds of turns.
+  const inset = Math.min(12, height / 4)
+  const fraction = (y - inset) / (height - 2 * inset)
+  return Math.max(0, Math.min(count - 1, Math.round(fraction * (count - 1))))
+}

@@ -23,6 +23,8 @@ import { FilePreview } from '@/components/FilePreview'
 import { RemoteTerminal } from '@/components/RemoteTerminal'
 import { AgentActions } from '@/components/AgentActions'
 import { completionKey, completionOnly, completionTarget, visibleTurns } from '@/lib/completions'
+import { ConversationPager } from '@/components/ConversationPager'
+import { useConversationPager } from '@/lib/useConversationPager'
 import { Composer } from '@/components/Composer'
 import { useQueueSync } from '@/lib/queueSync'
 import { MessageQueue } from '@/components/MessageQueue'
@@ -199,10 +201,6 @@ function ConversationScreen({ scope }: { scope: string }) {
   // so the jump button can say there is something new. Keying it by session
   // hides the hint on a route change without an effect writing state.
   const [newAt, setNewAt] = useState<string | null>(null)
-  // The session whose history the user scrolled away from. Keying it by the
-  // session means a route change hides the button without an effect writing
-  // state during the render that opened the new conversation.
-  const [jumpAt, setJumpAt] = useState<string | null>(null)
   const [machineInfo, setMachineInfo] = useState<MachineInfo | null>(null)
   const [sessionModel, setSessionModel] = useState('')
   const [sessionEffort, setSessionEffort] = useState('')
@@ -280,10 +278,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
     replaceOlder(result)
   }, [cancelOlder, replaceOlder])
-  // The conversation opens at its newest message. Until the user drags the
-  // list, every layout pass follows the end; after a drag, only a list already
-  // at the bottom keeps following. Measuring distance before that would let
-  // the first layout pass claim the user had scrolled away.
+  // Both dragging and paging pause automatic following while reading history.
   const atBottom = useRef(true)
   const userMoved = useRef(false)
   // switched says the last message asked for another model or effort, so the
@@ -291,7 +286,6 @@ function ConversationScreen({ scope }: { scope: string }) {
   const switched = useRef(false)
 
   const sessionKey = refOf(ref)
-  const showJump = jumpAt === sessionKey
   const newBelow = newAt === sessionKey
   const modelChoice = modelPick.session === sessionKey ? modelPick.value : ''
   const effortChoice = effortPick.session === sessionKey ? effortPick.value : ''
@@ -357,7 +351,10 @@ function ConversationScreen({ scope }: { scope: string }) {
   // a stack of visited sessions does not keep waking up.
   const viewport = useRef({ scope, session: sessionKey, turns: new Set<string>() })
   const [visibleReadMarker, setVisibleReadMarker] = useState('')
-  const onVisible = useCallback(({ viewableItems }: { viewableItems: { item: ConversationItem }[] }) => {
+  const [firstTurn, setFirstTurn] = useState(0)
+  const onVisible = useCallback(({ viewableItems }: { viewableItems: { item: ConversationItem; index?: number | null }[] }) => {
+    const first = viewableItems.find(({ item }) => !('readThrough' in item))
+    if (first?.index != null) setFirstTurn(first.index)
     viewport.current.turns = new Set(viewableItems.flatMap(({ item }) => item.key.startsWith('id:') ? [item.key.slice(3)] : []))
     setVisibleReadMarker(viewableItems.find(({ item }) => 'readThrough' in item)?.item.key ?? '')
   }, [])
@@ -984,21 +981,11 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
   }
 
-  // A different conversation starts over: follow its end and forget that the
-  // previous one was scrolled. Without this the flag would leak across routes.
-  useEffect(() => {
-    atBottom.current = true
-    userMoved.current = false
-    switched.current = false
-  }, [sessionKey])
-
-  function jumpToLatest() {
-    atBottom.current = true
-    userMoved.current = false
-    setJumpAt(null)
-    setNewAt(null)
-    listRef.current?.scrollToEnd({ animated: true })
-  }
+  const pager = useConversationPager({
+    listRef, turns, view, atBottomRef: atBottom, userMovedRef: userMoved,
+    hasOlder: olderHistory.before > 0, olderError, loadOlder, setNewAt,
+  })
+  const { showJump } = pager
 
   const queueError = useQueueSync(gateway, token, ref, session?.managed_id,
     valid && authorizedResults && focused && foreground && !completionOnly(ref), connected, running,
@@ -1171,11 +1158,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                         accessibilityRole="button"
                         accessibilityState={{ busy: olderBusy, disabled: olderBusy }}
                         disabled={olderBusy}
-                        onPress={() => {
-                          userMoved.current = true
-                          atBottom.current = false
-                          void loadOlder()
-                        }}
+                        onPress={pager.earlier}
                         style={({ pressed }) => [styles.historyAction, pressed && { backgroundColor: c.hover }]}
                       >
                         {olderBusy && <ActivityIndicator size="small" color={c.muted} />}
@@ -1205,7 +1188,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                   <UsageFooter events={transcript?.events ?? []} />
                 </>
               }
-              contentContainerStyle={styles.listContent}
+              contentContainerStyle={[styles.listContent, pager.visible && styles.pagedContent]}
               refreshControl={
                 <RefreshControl
                   refreshing={refreshing}
@@ -1215,40 +1198,18 @@ function ConversationScreen({ scope }: { scope: string }) {
               }
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
-              onLayout={() => {
-                if (!userMoved.current) listRef.current?.scrollToEnd({ animated: false })
-              }}
-              // An older page is added above the view; keeping the visible
-              // entry in place is what stops the transcript jumping.
+              {...pager.listProps}
               maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-              onContentSizeChange={() => {
-                if (!userMoved.current || atBottom.current) {
-                  listRef.current?.scrollToEnd({ animated: false })
-                }
-              }}
-              onScrollBeginDrag={() => {
-                userMoved.current = true
-              }}
-              onScroll={(event) => {
-                const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
-                if (!userMoved.current) return
-                const distance =
-                  contentSize.height - contentOffset.y - layoutMeasurement.height
-                atBottom.current = distance < 80
-                setJumpAt(distance >= 80 ? sessionKey : null)
-                if (distance < 80) setNewAt(null)
-                // Near the top, read the page above.
-                if (contentOffset.y < 160 && !olderError) void loadOlder()
-              }}
               scrollEventThrottle={100}
             />
+            {pager.visible ? <ConversationPager {...pager.controls} first={firstTurn} /> : null}
             </ResultMediaContext.Provider>
             </FileLinkContext.Provider>
           )}
 
-          {showJump ? (
+          {showJump && hydratedView === view && transcript ? (
             <Pressable
-              onPress={jumpToLatest}
+              onPress={pager.controls.onLatest}
               style={[styles.jump, { backgroundColor: c.accent }]}
               accessibilityRole="button"
               accessibilityLabel={newBelow ? '有新消息，回到最新' : '回到最新'}
@@ -1624,6 +1585,7 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     paddingBottom: 20,
   },
+  pagedContent: { paddingRight: 44 },
   readMarker: { height: 1 },
   historyHeader: { alignItems: 'center', marginBottom: 8 },
   historyError: { alignSelf: 'stretch', fontSize: 13, lineHeight: 19 },
