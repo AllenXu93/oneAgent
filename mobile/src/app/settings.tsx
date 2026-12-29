@@ -24,13 +24,13 @@ import {
   type MachineInfo,
   type MachineStatus,
   type Session,
-  type UsageRow,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { deleteCache, readCache, writeCache } from '@/lib/cache'
 import { useGatewayFeed } from '@/lib/gatewayStream'
 import { GatewayForm, GatewayLogin } from '@/components/GatewayLogin'
-import { cacheHit, money, relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
+import { UsagePanel } from '@/components/UsagePanel'
+import { relative, shortPath, workspaceKey } from '@/lib/format'
 import { useTheme, type Display } from '@/lib/theme'
 import { workspaceIndex } from '@/lib/tree'
 
@@ -132,7 +132,7 @@ function SignedIn({
   else if (error) connectionStatus = list ? '网关暂不可用 · 显示缓存' : '网关暂不可用'
   const details: Record<SettingsGroup, string> = {
     connection: '网关、令牌、设备与工作空间',
-    usage: '近 7 天花费与 token',
+    usage: '费用趋势、Token 与工作空间明细',
     notifications: notifications.prefs.enabled ? notifications.status : '已关闭',
     appearance: [themes[display.theme], display.density === 'compact' ? '紧凑列表' : '舒适列表', display.size + ' 号字'].join(' · '),
     automation: '定时任务',
@@ -191,6 +191,7 @@ function SignedIn({
 
       <Sheet
         visible={group !== null}
+        expanded={group === 'usage'}
         onClose={() => editing ? setEditing(null) : setGroup(null)}
         title={editing === 'gateway' ? '更换网关' : editing === 'token' ? '更换令牌'
           : settingsGroups.find((item) => item.id === group)?.title}
@@ -200,7 +201,7 @@ function SignedIn({
             <GatewayForm key={editing} mode={editing} onConnected={() => setEditing(null)} />
           </ScrollView>
         ) : (
-          <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ paddingBottom: 12 }}>
+          <ScrollView style={group === 'usage' ? { flexShrink: 1 } : { maxHeight: 560 }} contentContainerStyle={{ paddingBottom: 12 }}>
             {group === 'connection' ? (
               <>
                 <SheetSection>
@@ -217,7 +218,7 @@ function SignedIn({
 
             {group === 'usage' && scope ? (
               <View style={{ paddingHorizontal: 8 }}>
-                <UsagePanel key={scope} gateway={gateway} token={token} />
+                <UsagePanel key={scope} />
               </View>
             ) : null}
 
@@ -457,153 +458,6 @@ function FleetPanels({ gateway, token }: { gateway: string; token: string }) {
       ))}
 
     </>
-  )
-}
-
-const usageSpans = [
-  { days: 1, label: '今天' },
-  { days: 7, label: '近 7 天' },
-  { days: 30, label: '近 30 天' },
-]
-
-// UsagePanel is the page's first card: what the machines spent, priced by the
-// gateway. It opens on the week — long enough to be a trend, short enough that
-// today's work still dominates the number.
-function UsagePanel({ gateway, token }: { gateway: string; token: string }) {
-  const { c } = useTheme()
-  const [days, setDays] = useState(7)
-  const [rows, setRows] = useState<UsageRow[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    let alive = true
-    const from = new Date()
-    from.setHours(0, 0, 0, 0)
-    from.setDate(from.getDate() - days + 1)
-    void api.usage(gateway, token, from).then((next) => {
-      if (!alive) return
-      setRows(next)
-      setError('')
-    }).catch((caught) => {
-      if (!alive) return
-      if (caught instanceof ApiError && caught.status === 401) return
-      setError(errorMessage(caught))
-    }).finally(() => {
-      if (alive) setLoading(false)
-    })
-    return () => { alive = false }
-  }, [gateway, token, days])
-
-  const summary = useMemo(() => {
-    const models = new Map<
-      string,
-      { model: string; calls: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number }
-    >()
-    let calls = 0, input = 0, output = 0, cacheRead = 0, cacheWrite = 0, cost = 0
-    let priced = false, partial = false
-    for (const row of rows) {
-      const rowCost = row.cost_usd ?? 0
-      if (row.priced) priced = true
-      else partial = true
-      calls += row.calls ?? 0
-      input += row.input ?? 0
-      output += row.output ?? 0
-      cacheRead += row.cache_read ?? 0
-      cacheWrite += row.cache_write ?? 0
-      cost += rowCost
-      let model = models.get(row.model)
-      if (!model) {
-        model = { model: row.model, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
-        models.set(row.model, model)
-      }
-      model.calls += row.calls ?? 0
-      model.input += row.input ?? 0
-      model.output += row.output ?? 0
-      model.cacheRead += row.cache_read ?? 0
-      model.cacheWrite += row.cache_write ?? 0
-      model.cost += rowCost
-    }
-    const list = [...models.values()].sort((a, b) =>
-      b.cost - a.cost || (b.input + b.output) - (a.input + a.output))
-    const prompt = input + cacheRead + cacheWrite
-    return {
-      calls, input, output, cacheRead, cacheWrite, cost, priced, partial, list,
-      hit: prompt ? cacheRead / prompt : 0,
-    }
-  }, [rows])
-
-  const label = usageSpans.find((span) => span.days === days)?.label ?? ''
-  return (
-    <Section title="用量">
-      <View style={{ padding: 12, gap: 10 }}>
-        <View style={{ flexDirection: 'row', gap: 6 }}>
-          {usageSpans.map((span) => (
-            <Pressable
-              key={span.days}
-              onPress={() => {
-                if (span.days === days) return
-                setDays(span.days)
-                setLoading(true)
-              }}
-              style={({ pressed }) => ({
-                paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8,
-                backgroundColor: span.days === days ? c.accent : c.sidebar,
-                opacity: pressed ? 0.75 : 1,
-              })}
-            >
-              <Text style={{ color: span.days === days ? c.accentText : c.muted, fontSize: 12 }}>
-                {span.label}
-              </Text>
-            </Pressable>
-          ))}
-          {loading ? <ActivityIndicator size="small" color={c.muted} style={{ marginLeft: 4 }} /> : null}
-        </View>
-
-        {error && !rows.length ? (
-          <Text style={[styles.error, { color: c.danger }]}>{error}</Text>
-        ) : summary.calls === 0 && !loading ? (
-          <Text style={{ color: c.muted, fontSize: 13 }}>{label}还没有用量</Text>
-        ) : (
-          <>
-            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
-              <Text style={{ color: c.text, fontSize: 30, fontWeight: '700' }}>
-                {summary.priced ? (summary.partial ? `~${money(summary.cost)}` : money(summary.cost)) : '—'}
-              </Text>
-              <Text style={{ color: c.muted, fontSize: 12 }}>
-                {summary.calls} 次调用 · 缓存命中 {cacheHit(summary.hit)}
-              </Text>
-            </View>
-            <Text style={{ color: c.muted, fontSize: 12 }}>
-              输入 {tokenCount(summary.input)} · 输出 {tokenCount(summary.output)} ·
-              缓存读 {tokenCount(summary.cacheRead)} · 写 {tokenCount(summary.cacheWrite)}
-            </Text>
-            {summary.list.length ? (
-              <View style={{ gap: 7, marginTop: 2 }}>
-                {summary.list.slice(0, 5).map((model) => (
-                  <View key={model.model} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                    <Text style={{ color: c.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
-                      {model.model}
-                    </Text>
-                    <Text style={{ color: c.muted, fontSize: 11.5 }}>
-                      {model.calls} 次
-                    </Text>
-                    <Text style={{ color: c.text, fontSize: 12, minWidth: 54, textAlign: 'right' }}>
-                      {summary.priced ? money(model.cost) : tokenCount(model.input + model.output)}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-            {!summary.priced && summary.calls > 0 ? (
-              <Text style={{ color: c.muted, fontSize: 11 }}>
-                网关未上报价格，显示的是 token 用量。
-              </Text>
-            ) : null}
-          </>
-        )}
-      </View>
-    </Section>
   )
 }
 

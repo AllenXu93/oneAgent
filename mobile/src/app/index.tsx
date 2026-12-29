@@ -22,7 +22,7 @@ import {
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { BranchRow, SessionRow } from '@/components/SessionRow'
 import { SessionPreview } from '@/components/SessionPreview'
-import { ListTabs, ListToolbar } from '@/components/SessionNavigation'
+import { BoardFilters, ListTabs, ListToolbar } from '@/components/SessionNavigation'
 import { SessionListHeader, summaryStatuses } from '@/components/SessionListHeader'
 import { SwipeRow } from '@/components/SwipeRow'
 import { ApiError, api, errorMessage, refOf, type Session, type SessionFlags } from '@/lib/api'
@@ -33,7 +33,9 @@ import {
   listStatusMatches,
   listStatuses,
   title,
+  inActivityWindow,
   windowCutoff,
+  windowLabel,
   windows,
   type ListStatus,
   type Window,
@@ -67,7 +69,7 @@ import { useTheme } from '@/lib/theme'
 
 const noSessions: Session[] = []
 
-type ListMenu = 'machine' | 'filter' | null
+type ListMenu = 'machine' | 'filter' | 'boardFilter' | null
 type FilterGroup = 'workspace' | 'agent' | 'status' | 'time' | 'display'
 
 const filterGroups: { id: FilterGroup; label: string }[] = [
@@ -308,6 +310,7 @@ function SessionList() {
     () => search.page ? unreadSessions(searchable, read) : unread,
     [search.page, searchable, read, unread],
   )
+  const board = mode === 'board' && !searchText
   const selection = useMemo(() => {
     const cutoff = windowCutoff(windowChoice, now)
     const candidates = filterWorkspaceFamilies(searchable, groups, workspaceChoices, search.page ? sessions : undefined)
@@ -318,7 +321,7 @@ function SessionList() {
       const key = sessionKey(session)
       if (followedOnly && !(session.follow?.value ?? followed.has(key))) return false
       if (unreadOnly && !resultUnread.has(key)) return false
-      if (cutoff && !session.pin?.value && Date.parse(session.updated_at.replace(/(\.\d{3})\d+/, '$1')) < cutoff) return false
+      if (!inActivityWindow(session, cutoff, !board)) return false
       return !!search.page || matchesSession(session, searchText)
     })
     const direct = statusChoices.length
@@ -331,10 +334,13 @@ function SessionList() {
       summary: summaryStatuses.map(status => matches.filter(session => listStatusMatches(session, status, now)).length),
     }
   }, [searchable, sessions, search.page, searchText, machine, engineChoices, workspaceChoices, groups,
-    windowChoice, statusChoices, now, followed, followedOnly, unreadOnly, resultUnread])
+    board, windowChoice, statusChoices, now, followed, followedOnly, unreadOnly, resultUnread])
+
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false })
+  }, [workspaceChoices, windowChoice])
 
   const filtered = selection.rows
-  const board = mode === 'board' && !searchText
   const selected = previewKey && board ? filtered.find(session => refOf(session) === previewKey) : undefined
   // Don't reopen a dismissed preview if a removed row resurfaces later.
   if (previewKey && !selected) setPreviewKey('')
@@ -380,6 +386,9 @@ function SessionList() {
 
   if (!token) return <Redirect href="/settings" />
 
+  const quickFilter = menu === 'boardFilter'
+  const workspaceLabel = workspaceChoices.length > 1 ? workspaceChoices.length + ' 个工作空间'
+    : workspaceChoices.length ? workspaceOptions.find(item => item.key === workspaceChoices[0])?.name || '已选工作空间' : undefined
   const filtering = !!searchText || machine !== 'all' || filterCount > 0
 
   return (
@@ -401,6 +410,10 @@ function SessionList() {
           closeSearch={() => { setQuery(''); setSearchOpen(false) }}
           create={() => router.push(machine === 'all' ? '/new' : { pathname: '/new', params: { machine } })}
         />
+        {board && !searchOpen ? (
+          <BoardFilters workspace={workspaceLabel} time={windowChoice === 'all' ? undefined : '近 ' + windowLabel(windowChoice)}
+            open={group => { setFilterGroup(group); setMenu('boardFilter') }} />
+        ) : null}
       </View>
 
       <FlatList
@@ -635,9 +648,10 @@ function SessionList() {
           </SheetSection>
         </ScrollView>
       </Sheet>
-      <Sheet visible={menu === 'filter'} onClose={() => setMenu(null)} title="筛选">
-        <View style={styles.filterColumns}>
-          <ScrollView style={[styles.filterCategories, { borderRightColor: c.border }]} keyboardShouldPersistTaps="handled">
+      <Sheet visible={menu === 'filter' || quickFilter} onClose={() => setMenu(null)}
+        title={quickFilter ? (filterGroup === 'workspace' ? '工作空间' : '最近更新时间') : '筛选'}>
+        <View style={quickFilter ? { flexShrink: 1 } : styles.filterColumns}>
+          {!quickFilter && <ScrollView style={[styles.filterCategories, { borderRightColor: c.border }]} keyboardShouldPersistTaps="handled">
             {filterGroups.map(group => <MenuRow key={group.id} label={group.label} selected={filterGroup === group.id}
               onPress={() => setFilterGroup(group.id)} />)}
             <Pressable onPress={resetFilters} disabled={!filterCount}
@@ -645,13 +659,14 @@ function SessionList() {
               style={({ pressed }) => [styles.filterReset, { borderTopColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' }]}>
               <Text style={{ color: filterCount ? c.text : c.muted }}>重置</Text>
             </Pressable>
-          </ScrollView>
-          <ScrollView key={filterGroup} style={styles.filterOptions} keyboardShouldPersistTaps="handled">
+          </ScrollView>}
+          <ScrollView key={filterGroup} style={quickFilter ? { maxHeight: 400 } : styles.filterOptions} keyboardShouldPersistTaps="handled">
             <SheetSection>
               {filterGroup === 'workspace' && <>
                 <MenuRow label="全部工作空间" selected={!workspaceChoices.length} onPress={() => setWorkspaceChoices([])} />
+                {!workspaceOptions.length && <Text style={{ color: c.muted, padding: 12 }}>当前机器没有可选工作空间</Text>}
                 {workspaceOptions.map(({ key, name, detail }) => <MenuRow key={key} label={name} detail={detail}
-                  selected={workspaceChoices.includes(key)}
+                  toggle selected={workspaceChoices.includes(key)}
                   onPress={() => setWorkspaceChoices(current => toggleChoice(current, key))} />)}
               </>}
               {filterGroup === 'agent' && <>
@@ -665,7 +680,10 @@ function SessionList() {
                   onPress={() => setStatusChoices(current => toggleChoice(current, status))} />)}
               </>}
               {filterGroup === 'time' && windows.map(item => <MenuRow key={item.value} label={item.label}
-                selected={windowChoice === item.value} onPress={() => setWindowChoice(item.value)} />)}
+                selected={windowChoice === item.value} onPress={() => {
+                  setWindowChoice(item.value)
+                  if (quickFilter) setMenu(null)
+                }} />)}
               {filterGroup === 'display' && <>
                 <MenuRow label="仅关注" selected={followedOnly} toggle onPress={() => setFollowedOnly(value => !value)} />
                 <MenuRow label="只看未读" selected={unreadOnly} toggle onPress={() => setUnreadOnly(value => !value)} />
@@ -673,11 +691,11 @@ function SessionList() {
             </SheetSection>
           </ScrollView>
         </View>
-        <View style={[styles.filterFooter, { borderTopColor: c.border }]}>
+        {(!quickFilter || filterGroup === 'workspace') && <View style={[styles.filterFooter, { borderTopColor: c.border }]}>
           <Pressable onPress={() => setMenu(null)} accessibilityRole="button" style={styles.filterAction}>
             <Text style={{ color: c.accent, fontWeight: '600' }}>完成</Text>
           </Pressable>
-        </View>
+        </View>}
       </Sheet>
     </View>
   )

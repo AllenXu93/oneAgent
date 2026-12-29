@@ -3,6 +3,7 @@ import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, View }
 import { ChevronLeft, ChevronRight, X } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import { useTheme } from '@/lib/theme'
 import type { Size } from '@/lib/imageZoom'
 import { ZoomableImage } from './ZoomableImage'
 
@@ -43,6 +44,7 @@ export function ImageLightbox({
   onBack,
   onClose,
 }: ImageLightboxProps) {
+  const { reduceMotion } = useTheme()
   const insets = useSafeAreaInsets()
   const [hudVisible, setHudVisible] = useState(true)
   const [naturalState, setNaturalState] = useState<{ uri?: string; size: Size }>({
@@ -75,7 +77,7 @@ export function ImageLightbox({
   const bottomOffset = Math.max(insets.bottom + 14, 18)
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onBack ?? onClose}>
+    <Modal visible={visible} transparent animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={onBack ?? onClose}>
       <View style={styles.backdrop}>
         {uri ? (
           <ZoomableImage

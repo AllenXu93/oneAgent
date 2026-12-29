@@ -34,7 +34,7 @@ export function RemoteTerminal({ gateway, token, session, onClose }: {
   session: Ref
   onClose: () => void
 }) {
-  const { c } = useTheme()
+  const { c, reduceMotion } = useTheme()
   const insets = useSafeAreaInsets()
   const web = useRef<WebView<WebViewProps>>(null)
   const socket = useRef<WebSocket | null>(null)
@@ -110,7 +110,7 @@ export function RemoteTerminal({ gateway, token, session, onClose }: {
   }
 
   return (
-    <Modal visible animationType="slide" onRequestClose={onClose}>
+    <Modal visible animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={onClose}>
       <View style={[styles.screen, { backgroundColor: c.canvas, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <View style={styles.header}>
           <Text style={{ color: c.text, fontWeight: '600' }} numberOfLines={1}>终端 · {session.machine}</Text>

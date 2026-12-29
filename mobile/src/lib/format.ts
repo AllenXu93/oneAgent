@@ -1,4 +1,4 @@
-import type { Session } from './api'
+import type { Session, SessionCost } from './api'
 
 // Session rows and the detail header use the same status mapping.
 export type Tone = 'run' | 'wait' | 'fail' | 'ok' | 'idle'
@@ -64,6 +64,12 @@ export function money(usd?: number, priced = true): string {
   return `$${Math.round(value)}`
 }
 
+export function sessionPrice(cost: SessionCost) {
+  if (!cost.unpriced?.length) return money(cost.cost_usd)
+  if (!cost.cost_usd && !cost.models?.some(model => model.priced)) return '未定价'
+  return '≥ ' + money(cost.cost_usd)
+}
+
 export function cacheHit(ratio?: number): string {
   const value = ratio ?? 0
   if (!Number.isFinite(value) || value <= 0) return '—'
@@ -106,6 +112,11 @@ export function windowLabel(value: Window): string {
   return windows.find((item) => item.value === value)?.label ?? '不限时间'
 }
 
+export function inActivityWindow(session: Session, cutoff: number, keepPins: boolean) {
+  if (!cutoff || (keepPins && session.pin?.value)) return true
+  return Date.parse(session.updated_at.replace(/(\.\d{3})\d+/, '$1')) >= cutoff
+}
+
 export function windowCutoff(value: Window, now: number): number {
   const at = new Date(now)
   switch (value) {
@@ -118,9 +129,12 @@ export function windowCutoff(value: Window, now: number): number {
     case '1w':
       at.setDate(at.getDate() - 7)
       return at.getTime()
-    case '1m':
-      at.setMonth(at.getMonth() - 1)
+    case '1m': {
+      const day = at.getDate()
+      at.setDate(0)
+      at.setDate(Math.min(day, at.getDate()))
       return at.getTime()
+    }
     default:
       at.setDate(at.getDate() - 1)
       return at.getTime()

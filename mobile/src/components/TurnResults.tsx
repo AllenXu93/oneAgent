@@ -655,9 +655,9 @@ function PreviewModal({ title, back, close, children }: {
   close: () => void
   children: React.ReactNode
 }) {
-  const { c } = useTheme()
+  const { c, reduceMotion } = useTheme()
   return (
-    <Modal visible animationType="slide" onRequestClose={back ?? close}>
+    <Modal visible animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={back ?? close}>
       <SafeAreaView style={{ flex: 1, backgroundColor: c.canvas }}>
         <View style={[styles.header, { borderColor: c.border }]}>
           {back && <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={styles.headerAction}>

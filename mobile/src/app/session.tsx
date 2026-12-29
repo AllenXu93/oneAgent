@@ -57,19 +57,19 @@ import { deleteCache, historyKey, readCache, saveConversation, writeCache, type 
 import { notificationScope } from '@/lib/completionDevice'
 import { FileLinkContext } from '@/lib/fileLinkContext'
 import type { FileTarget } from '@/lib/fileLinks'
+import { UsageReport } from '@/components/UsagePanel'
 import { hapticError, hapticSuccess } from '@/lib/haptics'
 import {
   cacheHit,
   clock,
   effortLabel,
   isLive,
-  money,
+  sessionPrice,
   sessionLocation,
   shortPath,
   statusLabel,
   statusTone,
   title,
-  tokenCount,
 } from '@/lib/format'
 import { useConversationStream } from '@/lib/gatewayStream'
 import { dropStarted, settleEchoes, type Echo, type Queued } from '@/lib/echoes'
@@ -1097,7 +1097,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                   style={({ pressed }) => [styles.costPill, { backgroundColor: pressed ? c.hover : c.sidebar }]}
                 >
                   <Text style={{ color: c.muted, fontSize: 11 }}>
-                    {sessionCost.unpriced?.length ? `~${money(sessionCost.cost_usd)}` : money(sessionCost.cost_usd)}
+                    {sessionPrice(sessionCost)}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1411,50 +1411,12 @@ function ConversationScreen({ scope }: { scope: string }) {
       </Sheet>
 
       <Sheet visible={costOpen} onClose={() => setCostOpen(false)} title="用量与费用">
-        <ScrollView style={{ maxHeight: 480 }} contentContainerStyle={{ paddingBottom: 4 }}>
-          <SheetSection>
-            <View style={{ paddingHorizontal: 10, paddingVertical: 10, gap: 10 }}>
-              {sessionCost && sessionCost.calls > 0 ? (
-                <>
-                  <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-                    <Text style={{ color: c.text, fontSize: 26, fontWeight: '700' }}>
-                      {sessionCost.unpriced?.length ? `~${money(sessionCost.cost_usd)}` : money(sessionCost.cost_usd)}
-                    </Text>
-                    <Text style={{ color: c.muted, fontSize: 12 }}>{sessionCost.calls} 次调用</Text>
-                  </View>
-                  <View style={{ gap: 6 }}>
-                    <CostLine label="输入" value={tokenCount(sessionCost.input)} />
-                    <CostLine label="输出" value={tokenCount(sessionCost.output)} />
-                    <CostLine label="缓存读" value={tokenCount(sessionCost.cache_read)} />
-                    <CostLine label="缓存写" value={tokenCount(sessionCost.cache_write)} />
-                    <CostLine label="缓存命中" value={cacheHit(sessionCost.cache_hit)} />
-                  </View>
-                  {sessionCost.models.length ? (
-                    <View style={{ gap: 6, marginTop: 2 }}>
-                      <Text style={{ color: c.muted, fontSize: 11 }}>按模型</Text>
-                      {sessionCost.models.map((model) => (
-                        <View key={model.model} style={{ flexDirection: 'row', gap: 8 }}>
-                          <Text style={{ color: c.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
-                            {model.model}
-                          </Text>
-                          <Text style={{ color: c.muted, fontSize: 11 }}>
-                            {model.calls} 次 · {model.priced ? money(model.cost_usd) : '未定价'}
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
-                  ) : null}
-                  {sessionCost.unpriced?.length ? (
-                    <Text style={{ color: c.warning, fontSize: 11, lineHeight: 16 }}>
-                      价格表未收录 {sessionCost.unpriced.join('、')}，合计是下限。
-                    </Text>
-                  ) : null}
-                </>
-              ) : (
-                <Text style={{ color: c.muted, fontSize: 13 }}>这段对话还没有可计价的用量。</Text>
-              )}
-            </View>
-          </SheetSection>
+        <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+          {costOpen && sessionCost?.models?.length ? (
+            <UsageReport key={sessionKey} rows={sessionCost.models} />
+          ) : (
+            <Text style={{ color: c.muted, fontSize: 13 }}>这段对话还没有用量明细。</Text>
+          )}
         </ScrollView>
       </Sheet>
 
@@ -1492,16 +1454,6 @@ function LiveProgress({ turn }: { turn: Turn }) {
       <Text style={[styles.liveText, { color: c.muted }]} numberOfLines={1}>
         正在执行{elapsed ? ` · ${elapsed}` : ''}{tool ? ` · ${oneLine(tool, 48)}` : ''}
       </Text>
-    </View>
-  )
-}
-
-function CostLine({ label, value }: { label: string; value: string }) {
-  const { c } = useTheme()
-  return (
-    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-      <Text style={{ color: c.muted, fontSize: 12.5, flex: 1 }}>{label}</Text>
-      <Text style={{ color: c.text, fontSize: 12.5 }}>{value}</Text>
     </View>
   )
 }

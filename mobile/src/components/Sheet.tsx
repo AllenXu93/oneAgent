@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react'
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import { useId, useLayoutEffect, useState, type ReactNode } from 'react'
+import { Animated, Easing, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Check, ChevronRight, Square, X } from 'lucide-react-native'
 
@@ -9,25 +10,52 @@ interface SheetProps {
   visible: boolean
   onClose: () => void
   title?: string
+  expanded?: boolean
   children: ReactNode
 }
 
 // Sheet is the phone's one secondary surface: menus, pickers and the new-chat
 // form all rise from the bottom the same way, so a dismissal is never a guess.
-export function Sheet({ visible, onClose, title, children }: SheetProps) {
-  const { c } = useTheme()
+export function Sheet({ visible, onClose, title, expanded, children }: SheetProps) {
+  const { c, reduceMotion } = useTheme()
   const insets = useSafeAreaInsets()
+  const gradient = 'sheet' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const [progress] = useState(() => new Animated.Value(0))
+  // Let Modal own the backdrop and dismissal. Never delay an action or keep a
+  // closed picker mounted just to run an exit callback.
+  useLayoutEffect(() => {
+    if (!visible || reduceMotion) return
+    progress.setValue(0)
+    const entry = Animated.timing(progress, {
+      toValue: 1, duration: 240, easing: Easing.out(Easing.cubic),
+      useNativeDriver: Platform.OS !== 'web', isInteraction: false,
+    })
+    entry.start()
+    return () => entry.stop()
+  }, [visible, reduceMotion, progress])
+  const motion = reduceMotion ? undefined : {
+    transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) }],
+  }
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={onClose}>
       {/* Sheets carry text inputs (rename, token); on iOS the keyboard would
           cover them without the avoidance padding. */}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={[styles.backdrop, { backgroundColor: c.overlay }]}>
+        <View style={styles.backdrop}>
+          <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
+            <Defs>
+              <LinearGradient id={gradient} x1="0%" y1="0%" x2="0%" y2="100%">
+                <Stop offset="0%" stopColor="#000" stopOpacity={c.overlay * 0.7} />
+                <Stop offset="100%" stopColor="#000" stopOpacity={c.overlay * 1.25} />
+              </LinearGradient>
+            </Defs>
+            <Rect width="100%" height="100%" fill={'url(#' + gradient + ')'} />
+          </Svg>
           <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={onClose} />
-          <View style={[styles.sheet, { backgroundColor: c.canvas, paddingBottom: insets.bottom + 12 }]}>
+          <Animated.View style={[styles.sheet, expanded && { height: '86%' }, motion, { backgroundColor: c.canvas, paddingBottom: insets.bottom + 12 }]}>
             <View style={[styles.header, { borderBottomColor: c.border }]}>
               <Text accessibilityRole="header" numberOfLines={2} style={[styles.title, { color: c.text }]}>{title}</Text>
               <Pressable accessibilityRole="button" accessibilityLabel="关闭" onPress={onClose}
@@ -36,7 +64,7 @@ export function Sheet({ visible, onClose, title, children }: SheetProps) {
               </Pressable>
             </View>
             {children}
-          </View>
+          </Animated.View>
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -93,8 +121,8 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     maxHeight: '86%',
     paddingTop: 8,
   },

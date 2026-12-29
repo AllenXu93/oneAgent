@@ -197,10 +197,10 @@ export interface MachineStatus {
   online?: boolean
 }
 
-// UsageRow is one model's token totals in one hour on one machine. Pricing
-// happens in the client, so the row carries only the counts.
+// The gateway groups calls by hour, workspace, engine, machine and price tier.
 export interface UsageRow {
   time: string
+  project?: string
   machine?: string
   engine?: string
   model: string
@@ -577,11 +577,12 @@ export const api = {
     return request<MachineStatus[]>(gateway, token, '/v1/machines', { signal })
   },
 
-  usage(gateway: string, token: string, from: Date, to = new Date()): Promise<UsageRow[]> {
+  usage(gateway: string, token: string, from: Date, to = new Date(), signal?: AbortSignal): Promise<UsageRow[]> {
     return request<UsageRow[]>(
       gateway,
       token,
       '/v1/usage' + query({ from: from.toISOString(), to: to.toISOString() }),
+      { signal },
     )
   },
 

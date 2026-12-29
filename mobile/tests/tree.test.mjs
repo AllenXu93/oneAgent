@@ -450,6 +450,7 @@ test('workspace filters keep remote checkouts and unanswered descendants in the 
   const peer = session('root', { machine: 'other', workspace: 'Tools' })
   const groups = [{ id: 'app', name: 'App', members: [{ key: 'local', machine: 'mac', path: '/repo' }] }]
   const rows = [child, root, peer]
+  assert.deepEqual(workspaceFilters(rows, groups, 'mac', workspaceIndex(groups)).map(w => w.key), ['app'])
   const selected = filterWorkspaceFamilies(rows, groups, ['app'])
   assert.deepEqual(boardRows(selected, {}, Date.now()).map(row => row.session?.native_id ?? row.name),
     ['待回答', 'root', 'worker'])

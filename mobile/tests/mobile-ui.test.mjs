@@ -127,7 +127,7 @@ test('directory rows select the exact machine path even for duplicate project na
     './RemoteDirectories': {},
     '@/lib/directories': { filterDirectories: choices => choices, isAbsoluteDirectory: () => false },
     '@/lib/format': { relative: () => '刚刚' },
-    './Sheet': { ...component('components/Sheet.tsx', { ...surfaces, 'react-native-safe-area-context': {} }),
+    './Sheet': { ...component('components/Sheet.tsx', { ...surfaces, 'react-native-svg': {}, 'react-native-safe-area-context': {} }),
       Sheet: ({ children }) => children },
   })
   const paths = ['/code/app', '/new tree/app']
@@ -325,6 +325,7 @@ test('settings unmounts usage while switching and creates a new panel for the ne
     'expo-router': { router: { canGoBack: () => false } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) },
     '@/components/CompletionNotifications': { useNotificationSettings: () => ({ prefs: { enabled: false } }) },
+    '@/components/UsagePanel': { UsagePanel: function UsagePanel() { return null } },
     '@/components/Sheet': { MenuRow: ({ label }) => label, Sheet: ({ children }) => children },
     '@/components/GatewayLogin': {},
     '@/lib/auth': { useAuth: () => ({ signedIn: true, gateway: 'https://mock.invalid', token: 'mock-key' }) },
@@ -651,4 +652,65 @@ test('leaving the remote browser cancels the listing and ignores a late response
   resolve({ path: '', parent: '', entries: ['/demo'] })
   await new Promise(done => setImmediate(done))
   assert.deepEqual(updates, [])
+})
+
+test('board filters expose selected workspace and time and open their own menus', () => {
+  const controls = []
+  const { BoardFilters } = component('components/SessionNavigation.tsx', {
+    ...surfaces, 'react-native': { ...web, Pressable: props => {
+      controls.push(props)
+      return createElement(web.Pressable, props)
+    } },
+  })
+  const opened = []
+  const html = renderToStaticMarkup(createElement(BoardFilters, {
+    workspace: 'App', time: '近 1 周', open: id => opened.push(id),
+  }))
+  assert.match(html, /筛选工作空间，App/)
+  assert.match(html, /筛选更新时间，近 1 周/)
+  controls.forEach(button => button.onPress())
+  assert.deepEqual(opened, ['workspace', 'time'])
+  const initial = renderToStaticMarkup(createElement(BoardFilters))
+  assert.match(initial, /全部工作空间/)
+  assert.match(initial, /不限时间/)
+})
+
+test('usage shows trends and marks partial and missing estimates separately', () => {
+  const usage = component('lib/usage.ts', {})
+  const { UsageReport } = component('components/UsagePanel.tsx', {
+    ...surfaces, '@/lib/usage': usage, '@/lib/auth': {}, '@/lib/api': {}, '@/lib/format': component('lib/format.ts', {}),
+  })
+  const now = new Date(2026, 0, 1, 12)
+  const row = { time: now.toISOString(), calls: 2, input: 120, output: 30, model: 'unknown' }
+  const render = rows => renderToStaticMarkup(createElement(UsageReport, { rows, range: usage.usageWindow(7, now) }))
+  const mixed = render([row, { ...row, model: 'priced', priced: true, cost_usd: 2 }])
+  assert.match(mixed, /每日趋势/)
+  assert.match(mixed, /≥ \$2.00/)
+  assert.match(mixed, /部分模型未定价/)
+  assert.match(mixed, /工作空间/)
+  const legacy = render([row])
+  assert.match(legacy, /网关未提供价格/)
+  assert.doesNotMatch(legacy, /\$0/)
+})
+
+test('sheet keeps the close actions and suppresses motion when the system requests it', () => {
+  for (const reduceMotion of [false, true]) {
+    let modal, close, closed = 0
+    const { Sheet } = component('components/Sheet.tsx', {
+      ...surfaces,
+      'react-native': { ...web,
+        Modal: props => { modal = props; return props.children },
+        Pressable: props => { if (props.accessibilityLabel === '关闭') close = props.onPress; return null },
+      },
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 8 }) },
+      'react-native-svg': { __esModule: true, default: () => null, Rect: 'rect', Defs: 'defs', Stop: 'stop', LinearGradient: 'linearGradient' },
+      '@/lib/theme': { useTheme: () => ({ c: theme.paletteFor('dark'), reduceMotion }) },
+    })
+    const html = renderToStaticMarkup(createElement(Sheet, { title: '筛选', visible: true, onClose: () => { closed++ } }))
+    assert.equal(modal.animationType, reduceMotion ? 'none' : 'fade')
+    assert.equal(html.includes('translateY(36px)'), !reduceMotion)
+    modal.onRequestClose()
+    close()
+    assert.equal(closed, 2)
+  }
 })

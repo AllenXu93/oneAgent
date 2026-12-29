@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import {
-  ChevronDown, Columns3, FolderKanban, ListFilter, MessagesSquare, Monitor,
+  ChevronDown, Clock3, Columns3, FolderKanban, ListFilter, MessagesSquare, Monitor,
   Plus, Search, Settings, X,
 } from 'lucide-react-native'
 
@@ -50,6 +50,31 @@ export function ListTabs({ mode, setMode, bottom, unread, openSettings }: {
         style={({ pressed }) => [styles.settings, styles.raised, surface, pressed && { backgroundColor: c.pressed }]}>
         <Settings size={23} strokeWidth={1.8} color={c.text} />
       </Pressable>
+    </View>
+  )
+}
+
+export function BoardFilters({ workspace, time, open }: {
+  workspace?: string; time?: string; open: (group: 'workspace' | 'time') => void
+}) {
+  const { c } = useTheme()
+  const filters = [
+    ['workspace', FolderKanban, '工作空间', workspace, '全部工作空间'],
+    ['time', Clock3, '更新时间', time, '不限时间'],
+  ] as const
+  return (
+    <View style={styles.boardFilters}>
+      {filters.map(([id, Icon, name, selected, fallback]) => (
+        <Pressable key={id} accessibilityRole="button" accessibilityLabel={'筛选' + name + '，' + (selected || fallback)}
+          accessibilityState={{ selected: !!selected }} onPress={() => open(id)}
+          style={({ pressed }) => [styles.boardFilter, { backgroundColor: pressed ? c.pressed : selected ? c.tint : c.sidebar }]}>
+          <Icon size={16} color={selected ? c.accent : c.muted} />
+          <Text numberOfLines={1} style={{ color: selected ? c.accent : c.text, fontWeight: '500', flex: 1, fontSize: 14 }}>
+            {selected || fallback}
+          </Text>
+          <ChevronDown size={14} color={selected ? c.accent : c.muted} />
+        </Pressable>
+      ))}
     </View>
   )
 }
@@ -110,6 +135,8 @@ export function ListToolbar({ machine, openMachines, filterCount, openFilters, o
 }
 
 const styles = StyleSheet.create({
+  boardFilters: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 3 },
+  boardFilter: { flex: 1, minWidth: 0, minHeight: 44, borderRadius: 13, paddingHorizontal: 11, gap: 7, flexDirection: 'row', alignItems: 'center' },
   bar: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 14, paddingVertical: 7 },
   machine: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 },
   machineIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
