@@ -61,7 +61,7 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 		messages[b] = true
 	}
 
-	column := ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Gap(11)
+	column := ui.Column(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).Gap(11)
 	if a.isReadingPaper() {
 		column.MaxWidth(740)
 	}
@@ -606,7 +606,7 @@ func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft
 		row.AlignSelf(ui.Start)
 	}
 	row.Children(func() {
-		ui.Text(c, clock(b.Time)).FontSize(9.5).TextColor(tm.TextMuted).Padding(0, 3, 0, 0)
+		ui.Text(c, clock(b.Time)).FontSize(11).TextColor(tm.TextMuted).Padding(0, 3, 0, 0)
 		a.messageAnnotations(c, annotationAnchor(v, b), selected, text)
 		a.iconAction(c, copyMark, "复制", func() {
 			c.WriteClipboard(text)

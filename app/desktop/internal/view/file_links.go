@@ -101,7 +101,14 @@ func hasRecognizedFileExt(path string) bool {
 
 func inlineFileCandidate(text string) bool {
 	text = strings.TrimSpace(text)
-	if text == "" || strings.ContainsAny(text, "\n\r\t =(){};*?") {
+	if text == "" || strings.ContainsAny(text, "\n\r\t") {
+		return false
+	}
+	// Backticks delimit a single path, including app names with spaces.
+	if strings.EqualFold(filepath.Ext(text), ".app") && !strings.Contains(text, "://") {
+		return true
+	}
+	if strings.ContainsAny(text, " =(){};*?") {
 		return false
 	}
 	if strings.Contains(text, "://") && !strings.HasPrefix(text, "file://") && !strings.HasPrefix(text, "sandbox:") {
@@ -424,7 +431,7 @@ func (lookup fileLookup) buildPaperDisplay(text string, doc *parser.Document, ro
 					for _, sp := range findPlainFileSpans(n.Text) {
 						raw := n.Text[sp.start:sp.end]
 						bare, _ := splitFileLine(raw)
-						allowDir := strings.Contains(bare, "/") && !strings.HasPrefix(bare, ".")
+						allowDir := strings.Contains(bare, "/") && !strings.HasPrefix(bare, ".") || strings.EqualFold(filepath.Ext(bare), ".app")
 						if absPath, line, skip, ok := lookup.plain(raw, roots, allowDir); ok {
 							absStart, absEnd := n.Start+sp.start+skip, n.Start+sp.end
 							if !splitsRange(absStart, absEnd, userHighlights) {

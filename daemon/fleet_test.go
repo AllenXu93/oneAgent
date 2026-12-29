@@ -661,6 +661,18 @@ func imageTestFleet(t *testing.T, ctx context.Context, remote bool) (*Fleet, *se
 	return f, target.d.sessions, "gpu"
 }
 
+func TestRemoteSettingsChangedAddressRequiresToken(t *testing.T) {
+	f, _ := newTestFleet(t, &fakeFleetRemote{})
+	f.cfgPath = filepath.Join(t.TempDir(), "config.toml")
+	f.remoteToken = "saved"
+	for _, enabled := range []bool{false, true} {
+		st, err := f.SetRemote(RemoteSettingsChange{URL: "https://other.test", Enabled: enabled})
+		if err == nil || st.URL != "https://gateway.test" || f.remoteAddress() != st.URL {
+			t.Fatal("moved saved token to a different server")
+		}
+	}
+}
+
 // Turning remote mode off keeps the server and token in the config file, stops
 // the gateway rows from reaching the window, and turning it back on needs no
 // token again.

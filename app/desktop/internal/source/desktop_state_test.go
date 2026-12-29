@@ -193,3 +193,74 @@ func TestDesktopFailedWriteDoesNotChangeCache(t *testing.T) {
 		t.Fatal("uncommitted notifications")
 	}
 }
+
+func TestAgentIslandPreference(t *testing.T) {
+	db := testState(t)
+	s := &Sessions{state: db, prefs: savedPrefs(t, db)}
+	if s.AgentIsland() {
+		t.Fatal("floating window enabled without consent")
+	}
+	if err := s.SetAgentIsland(true); err != nil {
+		t.Fatal(err)
+	}
+	if !savedPrefs(t, db).AgentIsland {
+		t.Fatal("missing island preference after reload")
+	}
+	s.state = failedState{db}
+	if err := s.SetAgentIsland(false); err == nil || !s.AgentIsland() {
+		t.Fatal("failed save changed island preference")
+	}
+}
+
+func TestDisplayPreferencesPersistByGroup(t *testing.T) {
+	db := testState(t)
+	first := &Sessions{state: db, prefs: savedPrefs(t, db)}
+	second := &Sessions{state: db, prefs: savedPrefs(t, db)}
+	p := first.DisplayPreferences()
+	if p != (DisplayPreferences{}) {
+		t.Fatal("unexpected defaults")
+	}
+	p.Appearance = ChatAppearance{FontSize: 16, LineHeight: 1.7, Width: "wide", CodeSize: 14, Monospace: true, ToolboxCollapsed: true}
+	p.Behavior.PreferSteer = true
+	p.IslandPrivacy = true
+	if err := first.SetDisplayPreferences(p); err != nil {
+		t.Fatal(err)
+	}
+	other := second.DisplayPreferences()
+	other.Workspace.ShowEmpty = true
+	if err := second.SetDisplayPreferences(other); err != nil {
+		t.Fatal(err)
+	}
+	want := p
+	want.Workspace = other.Workspace
+	if got := savedPrefs(t, db).Display; got != want {
+		t.Fatalf("settings overwritten: %+v", got)
+	}
+	first.state = failedState{db}
+	if err := first.SetDisplayPreferences(DisplayPreferences{}); err == nil || first.DisplayPreferences() != p {
+		t.Fatal("failed write changed cache")
+	}
+}
+
+func TestWorkspaceDefaultsIsolation(t *testing.T) {
+	db := testState(t)
+	s := &Sessions{state: db}
+	want := WorkspaceDefaults{Engine: "codex", Model: "model-a", Effort: "high"}
+	if err := s.SetWorkspaceDefaults("id-1", want); err != nil {
+		t.Fatal(err)
+	}
+	restored := &Sessions{state: db, prefs: savedPrefs(t, db)}
+	if restored.WorkspaceDefaults("id-1") != want || restored.WorkspaceDefaults("id-2") != (WorkspaceDefaults{}) || restored.AgentDefaults("", "codex") != (AgentDefaults{}) {
+		t.Fatal("wrong workspace or global defaults after reload")
+	}
+	restored.state = failedState{db}
+	if err := restored.SetWorkspaceDefaults("id-1", WorkspaceDefaults{}); err == nil || restored.WorkspaceDefaults("id-1") != want {
+		t.Fatal("failed reset changed cache")
+	}
+	if err := s.SetWorkspaceDefaults("id-1", WorkspaceDefaults{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(savedPrefs(t, db).WorkspaceDefaults) != 0 {
+		t.Fatal("reset persisted stale values")
+	}
+}

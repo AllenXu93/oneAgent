@@ -10,15 +10,17 @@ import (
 
 // uiPrefs caches the database rows used by the window. JSON tags describe the legacy import.
 type uiPrefs struct {
-	Reviewer      Reviewer                     `json:"reviewer,omitzero"`
-	Paper         PaperMarks                   `json:"paper_marks,omitzero"`
-	AgentDefaults map[string]AgentDefaults     `json:"agent_defaults,omitempty"`
-	SessionSpeed  map[string]string            `json:"session_speed,omitempty"`
-	Pinned        map[string]store.SessionFlag `json:"-"`
-	Followed      map[string]store.SessionFlag `json:"-"`
-	Titles        map[string]string            `json:"titles,omitempty"`
-	Archived      map[string]bool              `json:"archived,omitempty"`
-	ReadAt        map[string]time.Time         `json:"read_at,omitempty"`
+	WorkspaceDefaults map[string]WorkspaceDefaults `json:"-"`
+	Display           DisplayPreferences           `json:"-"`
+	Reviewer          Reviewer                     `json:"reviewer,omitzero"`
+	Paper             PaperMarks                   `json:"paper_marks,omitzero"`
+	AgentDefaults     map[string]AgentDefaults     `json:"agent_defaults,omitempty"`
+	SessionSpeed      map[string]string            `json:"session_speed,omitempty"`
+	Pinned            map[string]store.SessionFlag `json:"-"`
+	Followed          map[string]store.SessionFlag `json:"-"`
+	Titles            map[string]string            `json:"titles,omitempty"`
+	Archived          map[string]bool              `json:"archived,omitempty"`
+	ReadAt            map[string]time.Time         `json:"read_at,omitempty"`
 	// UnreadCompletions keeps each unseen turn, including those in a session
 	// that the desktop has already marked read at the session level.
 	UnreadCompletions []TurnCompletion `json:"unread_completions,omitempty"`
@@ -26,7 +28,8 @@ type uiPrefs struct {
 	Theme string `json:"theme,omitempty"`
 	// Bubble is the user message bubble's style: empty or "blue" is the
 	// default tint, "gray" is the neutral one.
-	Bubble string `json:"bubble,omitempty"`
+	Bubble      string `json:"bubble,omitempty"`
+	AgentIsland bool   `json:"-"`
 	// HeaderAutoHide keeps the session header's toolbar hidden until the
 	// pointer rests on the header.
 	HeaderAutoHide bool `json:"header_autohide,omitempty"`

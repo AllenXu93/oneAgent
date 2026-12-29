@@ -32,6 +32,7 @@ const (
 
 // App is the window's state.
 type App struct {
+	tabs        sessionTabs
 	btw         *btwQuestion
 	reviews     reviewState
 	src         source.Source
@@ -54,7 +55,11 @@ type App struct {
 	query         string
 	// bubbleStyle is the user bubble's look ("gray" for the neutral one,
 	// anything else the palette's tint), from the source's saved prefs.
-	bubbleStyle string
+	bubbleStyle             string
+	display                 source.DisplayPreferences
+	savingWorkspaceDefaults bool
+	savingDisplay           bool
+	displayError            string
 	// headerDetail says the one-line header has its facts section unfolded:
 	// the model's rate card, the token ledger and the working directory.
 	headerDetail bool
@@ -66,13 +71,19 @@ type App struct {
 	// chosen workspaces, and whether the older-than-a-month
 	// rows are unfolded. machines is the last fleet reading, for the picker's
 	// online marks; the picker falls back to the names the rows carry.
-	homeMachine      string
-	workspaceChoices []string
-	homeOlder        bool
-	machines         []model.Machine
+	homeMachine           string
+	workspaceChoices      []string
+	homeOlder             bool
+	homeFollowedCollapsed bool
+	machines              []model.Machine
 	// windowChoice limits either sidebar view by the last update time.
-	windowChoice  string
-	filterSection string
+	windowChoice      string
+	filterSection     string
+	compactUnreadOpen bool
+	island            agentIsland
+	board             *agentBoard
+	family            familyCache
+	switchRows        []model.Session // stable keyboard targets while the session switcher is open
 	// pickOpen names the select whose panel is open; pickQuery is its search
 	// text, and pickIndex the row the keyboard is on. One select opens at a
 	// time, so the three live here rather than in each caller.
@@ -85,12 +96,16 @@ type App struct {
 	pickReveal int
 	// searching shows the search field in place of its row in the sidebar;
 	// an empty sidebar is the calmer list, as in the reference client.
-	searching bool
-	sessions  []model.Session
+	searching       bool
+	includeMessages bool
+	switchList      ui.ListState
+	messageSearch   *messageSearch
+	sessions        []model.Session
 	// treeCache keeps the last filtered rows and their tree. Rebuilding them
 	// per frame repeats a grouping and sort that only a new list, workspace
 	// registry, filter, or mode can change. The revisions move whenever the
 	// list or the registry is replaced.
+	homeList        ui.ListState
 	treeCache       sidebarTreeCache
 	sessionsRev     uint64
 	workspacesRev   uint64
@@ -138,11 +153,13 @@ type App struct {
 
 	// The selection and what has been opened this run. A price is known
 	// only for a session opened since the app started.
-	selected string
-	readAt   map[string]time.Time
-	detail   *model.Detail
-	details  map[string]*model.Detail
-	costs    map[string]model.CostSummary
+	selected        string
+	readAt          map[string]time.Time
+	deferredReadKey string
+	deferredReadAt  time.Time
+	detail          *model.Detail
+	details         map[string]*model.Detail
+	costs           map[string]model.CostSummary
 	// liveTurns remembers which turn of each session is running, with a short
 	// grace on the way out, so a list row that lags a status change cannot
 	// flip the fold between frames.
@@ -344,8 +361,17 @@ func newApp(src source.Source) *App {
 	a.mainGID = goroutineID()
 	a.watching.app = a
 	a.completions.seen = make(map[[2]string]bool)
+	if prefs, ok := src.(displayPrefs); ok {
+		a.display = prefs.DisplayPreferences()
+		if a.display.Workspace.StartInWorkspaces {
+			a.mode = int(tree.ByWorkspace)
+		}
+	}
 	if prefs, ok := src.(bubblePrefs); ok {
 		a.bubbleStyle = prefs.BubbleStyle()
+	}
+	if prefs, ok := src.(islandPrefs); ok {
+		a.island.enabled = prefs.AgentIsland()
 	}
 	if prefs, ok := src.(headerPrefs); ok {
 		a.headerAutoHide = prefs.HeaderAutoHide()
@@ -386,10 +412,15 @@ func (a *App) Attach(win *mygo.Window) {
 			win.Invalidate()
 		})
 	})
+	a.attachIsland()
 	a.startCompletions(win)
 	a.startSettingsQuotas(win)
 	win.OnClosed(a.rememberPaperPlace)
 	win.OnClosed(a.stopConversationFeed)
+	win.OnClosed(a.tabs.stopPreview)
+	win.OnClosed(a.closeBoard)
+	win.OnClosed(a.closeBTW)
+	win.OnClosed(a.stopMessageSearch)
 	win.OnClosed(a.clearTurnResults)
 	win.OnClosed(a.closeTerminals)
 	win.OnClosed(func() {
@@ -466,7 +497,7 @@ func (a *App) refreshAsync(openFirst bool) {
 			} else {
 				a.setListErr("", "")
 				a.setSessions(sessions)
-				if openFirst && a.selected == "" && len(a.sessions) > 0 {
+				if openFirst && a.board == nil && a.selected == "" && len(a.sessions) > 0 {
 					a.openSession(a.sessions[0].Key)
 				}
 			}
@@ -509,6 +540,8 @@ type sidebarTreeCache struct {
 	machine                      string
 	mode                         int
 	sessions, workspaces         uint64
+	timeline                     homeTimeline
+	counts                       sidebarCounts
 	visible                      []model.Session
 	roots                        []*tree.Node
 }
@@ -523,9 +556,8 @@ func (a *App) windowOptions() []string {
 
 // windowCutoff is the oldest update time the sidebar keeps. A month and
 // a week go by the calendar so "1 个月" means the same date last month.
-func (a *App) windowCutoff() time.Time {
-	now := time.Now()
-	switch a.windowChoice {
+func windowCutoff(choice string, now time.Time) time.Time {
+	switch choice {
 	case "1 小时":
 		return now.Add(-time.Hour)
 	case "3 小时":

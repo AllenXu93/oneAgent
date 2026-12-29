@@ -10,6 +10,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/egoist/mygo/ui"
 )
@@ -24,25 +25,15 @@ func (a *App) sidebarResult(action string, err error) {
 }
 
 func (a *App) sidebar(c *ui.Context) {
-	if a.settings != nil {
-		a.settingsSidebar(c)
-		return
-	}
 	t := c.Theme()
 	colors := a.colors(c)
 	all := a.sessions
 	home := a.mode == modeHome
-	var visible []model.Session
-	var roots []*tree.Node
-	if home {
-		visible = a.homeSessions()
-	} else {
-		visible, roots = a.sidebarTree()
-	}
+	visible, roots := a.sidebarTree()
 
 	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
 		Children(func() {
-			sidebarTitleBar(c, true, func() {
+			a.sidebarTitleBar(c, true, func() {
 				a.sidebarCollapsed = true
 				a.paperSidebarOpen = false
 			})
@@ -55,26 +46,48 @@ func (a *App) sidebar(c *ui.Context) {
 				if a.searching || strings.TrimSpace(a.query) != "" {
 					a.sidebarSearch(c)
 				} else {
-					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
+					ui.Row(c).FillWidth().Background(tint(t.Text, .055)).Padding(0, 4, 0, 0).Radius(8).AlignItems(ui.Center).Children(func() {
+						if a.newChat == nil {
+							a.sidebarRow(c, searchMark, "搜索", a.startSessionSwitch).Grow(1).MinWidth(0).Role(ui.RoleButton).Label("搜索")
+							shortcut := "⌘K"
+							if ui.Cmd != ui.Super {
+								shortcut = "Ctrl K"
+							}
+							if ui.Button(c, shortcut).Label("搜索会话和消息").FontSize(11).Height(19).Padding(0, 6).Radius(5).Background(t.Surface).Tooltip("搜索会话和消息内容").Clicked() {
+								a.startSessionSwitch()
+							}
+						} else {
+							a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true }).Grow(1)
+						}
+						if iconAction(c, listSearchMark, "筛选当前列表", "在侧栏内筛选会话").Size(24, 24).Clicked() {
+							a.searching = true
+						}
+					})
 				}
 				a.sidebarRow(c, recapMark, "时间轴", func() { a.openRecap() })
-
-				// The two arrangements are always visible, one above the
-				// other, rather than hidden behind a view select. Their
-				// weight is quiet: the chosen one is tinted, not filled.
 				ui.Column(c).FillWidth().Gap(1).Padding(2, 0).Children(func() {
-					a.sidebarModeRow(c, activityMark, "活跃会话", a.mode == modeHome, func() {
+					a.sidebarModeRow(c, activityMark, "会话", a.board == nil && a.mode == modeHome, func() {
+						if home && a.board == nil {
+							a.homeList.ScrollTo(0, ui.Start)
+							a.invalidate()
+						}
 						a.switchSidebarMode(modeHome)
 					}, nil)
-					a.sidebarModeRow(c, workspaceMark, "工作空间", a.mode == int(tree.ByWorkspace), func() {
+					a.sidebarModeRow(c, workspaceMark, "工作空间", a.board == nil && a.mode == int(tree.ByWorkspace), func() {
 						a.switchSidebarMode(int(tree.ByWorkspace))
 					}, func() { a.pickWorkspaceDir() })
+					if a.newChat == nil {
+						a.sidebarModeRow(c, boardMark, "看板", a.board != nil, a.showAgentBoard, nil)
+					}
 				})
 
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 2, 1, 2).Children(func() {
 					a.machinePicker(c)
 					a.filterButton(c)
 				})
+				if !a.onlyArchived() {
+					a.statusShortcuts(c, a.treeCache.counts)
+				}
 			})
 
 			if a.edit != nil {
@@ -99,18 +112,19 @@ func (a *App) sidebar(c *ui.Context) {
 			// The rows sit on the sidebar itself, as they do in the client
 			// this window answers to: the list is not a second sheet, and a
 			// selected row is the only thing raised above the chrome.
-			ui.Column(c).Grow(1).FillWidth().Padding(6, 9, 4, 9).Children(func() {
-				ui.Scroll(c).TrackScroll(a.sidebarScroll()).Grow(1).FillWidth().Padding(8, 6).
+			ui.Divider(c)
+			ui.Column(c).Grow(1).FillWidth().Padding(4, 9, 4, 9).Children(func() {
+				if home {
+					a.homeView(c, a.treeCache.timeline)
+					return
+				}
+				ui.Scroll(c).TrackScroll(a.sidebarScroll()).Grow(1).FillWidth().Padding(0, 2).
 					Children(func() {
-						if home {
-							a.homeView(c, visible)
-							return
-						}
 						if len(roots) == 0 {
 							message := "没有匹配的 session"
 							switch {
 							case len(all) == 0 && a.listErr == "":
-								message = "还没有收集到 session"
+								message = "还没有会话"
 							case len(visible) == 0 && a.mode == int(tree.ByLocal):
 								message = "本机没有匹配的 session"
 							}
@@ -226,6 +240,8 @@ func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) 
 	return row
 }
 
+var listSearchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 6h16M4 12h8M4 18h5M19 18l3 3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/><circle cx="16.5" cy="15.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.9"/></svg>`))
+
 // sidebarSearch is the sidebar's conversation search, shown in place of its
 // navigation row. Every state — collapsed, focused, holding text with its
 // clear button, or with 取消 beside it — keeps the same 28 DIP row height so
@@ -265,12 +281,9 @@ func (a *App) sidebarSearch(c *ui.Context) {
 	})
 }
 
-// sidebarModeRow is one of the two always-visible arrangements. It stays a
-// quiet row; the chosen one is tinted and its icon and label step forward,
-// rather than taking the accent a primary control would.
 func (a *App) sidebarModeRow(c *ui.Context, icon *ui.SVG, label string, selected bool, run, create func()) {
 	t := c.Theme()
-	row := ui.Row(c).FillWidth().Height(26).Gap(9).AlignItems(ui.Center).Padding(5, 8).Radius(8)
+	row := ui.Row(c).FillWidth().Height(26).Gap(9).AlignItems(ui.Center).Padding(5, 8).Radius(8).Selected(selected)
 	switch {
 	case selected:
 		row.Background(tint(t.Text, 0.05))
@@ -307,6 +320,7 @@ func (a *App) sidebarModeRow(c *ui.Context, icon *ui.SVG, label string, selected
 // switchSidebarMode changes the list without disturbing the conversation on
 // the right, the draft, the filters, or the other list's scroll position.
 func (a *App) switchSidebarMode(mode int) {
+	a.closeBoard()
 	changed := a.mode != mode
 	exitedRecap := a.recap != nil
 	a.mode = mode
@@ -325,6 +339,7 @@ func (a *App) switchSidebarMode(mode int) {
 // stay where they are. The frame's expand button and locating from the top
 // bar share this.
 func (a *App) expandSidebar() {
+	a.tabs.foldedSidebar = false
 	width := a.layoutWidth
 	if width <= 0 && a.win != nil {
 		w, _ := a.win.Size()
@@ -333,6 +348,9 @@ func (a *App) expandSidebar() {
 	narrowFiles := a.hasSidePane() && width > 0 && width-a.sidebarWidth < 680
 	narrowPaper := a.theme == paperPalette && width > 0 && width < 880
 	a.sidebarCollapsed = false
+	if a.btwVisible() && width-a.sidebarWidth < minSessionPair {
+		a.btw.collapsed = true
+	}
 	a.paperSidebarOpen = narrowPaper
 	if narrowFiles {
 		a.closeTurnResult()
@@ -409,11 +427,12 @@ func sidebarControl(c *ui.Context, icon *ui.SVG, label, tip string, selected boo
 	}
 	btn.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
-		ui.Text(c, label).FontSize(11.5).TextColor(fg).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine().Shrink(1).MinWidth(0)
 		if count > 0 {
 			ui.Text(c, strconv.Itoa(count)).FontSize(10.5).TextColor(fg)
 		}
-		ui.Icon(c, chevronDownMark).Size(7, 7).TextColor(fg)
+		ui.Spacer(c)
+		ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(fg)
 	})
 	return btn
 }
@@ -453,7 +472,7 @@ func (a *App) filterButton(c *ui.Context) {
 	if a.windowChoice != "" {
 		count++
 	}
-	btn := sidebarControl(c, filterMark, "筛选", "筛选会话", count > 0 || a.pickOpen == "filter", count)
+	btn := sidebarControl(c, filterMark, "筛选", "筛选会话", count > 0 || a.pickOpen == "filter", count).Width(100)
 	if btn.Clicked() {
 		if a.pickOpen == "filter" {
 			a.pickOpen = ""
@@ -658,6 +677,12 @@ func (a *App) setTheme(name string) {
 	}()
 }
 
+// A workspace's first level gets half a step. Nested sessions and tasks
+// keep a full step between levels, including their disclosure controls.
+func sessionRowInset(depth int) float32 {
+	return 8 + 6*float32(min(depth, 1)) + 12*float32(max(0, depth-1))
+}
+
 // treeView builds the sidebar's rows with TreeBase, so the keyboard can move
 // among them and open branches. A branch the user has not touched follows
 // DefaultOpen, which keeps only the newest few conversations' folders open.
@@ -715,7 +740,7 @@ func (a *App) treeView(c *ui.Context, roots []*tree.Node) {
 			if n.Task != nil && open {
 				border := c.Theme().Border
 				children.Draw(func(p *ui.Painter, r ui.Rect) {
-					x := r.X + 15 + 12*float32(n.Depth)
+					x := r.X + sessionRowInset(n.Depth) + 7
 					p.Line(x, r.Y, x, r.Y+r.H-3, 1, border)
 				})
 			}
@@ -734,7 +759,7 @@ func (a *App) expandRest(c *ui.Context, tr ui.TreeParts, n *tree.Node, hidden in
 	c.Key(n.Key + "#more")
 	item := tr.Item(nil)
 	row := item.Row.FillWidth().Clip().AlignItems(ui.Center).
-		Padding(4, 8).PaddingStart(18 + 12*float32(n.Depth+1)).Radius(7)
+		Padding(4, 8).PaddingStart(sessionRowInset(n.Depth + 1)).Radius(7)
 	if row.Hovered() {
 		row.Background(tint(t.Text, 0.035))
 	}
@@ -794,6 +819,16 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 			ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 		}
 		ui.Text(c, strconv.Itoa(n.Count)).FontSize(10).TextColor(t.TextMuted)
+		if n.Workspace && a.mode == int(tree.ByWorkspace) && a.newChat == nil {
+			btn := ui.ButtonBase(c).Size(22, 22).Radius(5).Center().Label("工作空间看板 · " + n.Name).Tooltip("按状态查看此工作空间的会话")
+			if btn.Hovered() {
+				btn.Background(t.SurfaceHover)
+			}
+			btn.Children(func() { ui.Icon(c, boardMark).Size(15, 15).TextColor(t.TextMuted) })
+			if btn.Clicked() {
+				a.showWorkspaceBoard(n)
+			}
+		}
 		if n.MachineRoot {
 			return
 		}
@@ -839,6 +874,12 @@ func (a *App) directoryRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, o
 // directoryMenu fills the actions a directory row offers, from both its
 // right-click menu and its "…" button.
 func (a *App) directoryMenu(m *ui.Menu, n *tree.Node, ws string, keys []string) {
+	if n.Workspace && a.mode == int(tree.ByWorkspace) && a.newChat == nil {
+		if m.Item("打开看板").Chosen() {
+			a.showWorkspaceBoard(n)
+		}
+		m.Separator()
+	}
 	if n.Project {
 		a.projectMenu(m, n, keys)
 		return
@@ -937,7 +978,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 	t := c.Theme()
 	s := n.Session
 	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-		Padding(7, 8).PaddingStart(4 + 12*float32(n.Depth)).Radius(8)
+		Padding(7, 8).PaddingStart(sessionRowInset(n.Depth)).Radius(8)
 	selected := a.sessionRowSelected(s)
 	a.styleSessionRow(row, t, selected)
 	btw := 0
@@ -957,24 +998,7 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 		a.locateReveal = ""
 	}
 	row.Children(func() {
-		if n.Branch() {
-			arrow := chevronRightMark
-			if *open {
-				arrow = chevronDownMark
-			}
-			toggle := ui.Row(c).Width(12).Height(18).AlignItems(ui.Center).
-				Tooltip(family + " · 点击展开或折叠")
-			toggle.Children(func() { ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted) })
-			if toggle.Clicked() {
-				*open = !*open
-			}
-		} else {
-			// Sessions sit one level below their directory. The directory name
-			// starts after 9+7+13+7; eight points here plus 7+14+7 puts the
-			// session title at the same x, instead of a few points right of it.
-			ui.Row(c).Width(8)
-		}
-		a.sessionRowBody(c, s, selected, family, handoffMember)
+		a.sessionRowBody(c, s, selected, family, handoffMember, open)
 	})
 	if row.Clicked() {
 		a.openSession(s.Key)
@@ -986,44 +1010,46 @@ func (a *App) sessionRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, ope
 // Starting a new conversation means the list has no current row: the window
 // is no longer showing the session it was on.
 func (a *App) sessionRowSelected(s *model.Session) bool {
-	return a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
+	return a.board == nil && a.selected == s.Key && a.newChat == nil && a.reviews.overview.NativeID == ""
 }
 
-// styleSessionRow gives a session row its states. The selected row is a
-// raised card on the sidebar's plane — the one object lifted above the
-// chrome, as the reference client's list does — rather than a darker smudge
-// of the same gray.
 func (a *App) styleSessionRow(row ui.Element, t *ui.Theme, selected bool) {
 	switch {
 	case selected:
-		row.Background(t.Surface).Border(1, t.Border)
+		row.Background(tint(colorsFor(a.theme, t.Dark).action, .105))
 	case row.Hovered():
-		row.Background(tint(t.Text, 0.035))
+		row.Background(tint(t.Text, 0.045))
 	}
 }
 
-// sessionRowBody is what every session row shows, in the tree and in the
-// home list alike: mark, title, state, time. Cost and the long status stay
+// The tree keeps the engine icon aligned for rows with and without children.
+// A group opens from its count badge. Cost and the long status stay
 // in the tooltip, where they are available without competing with the title.
 // subs summarizes direct children, including folded side questions.
-func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, subs string, handoffMember bool) {
+func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, subs string, handoffMember bool, open *bool) {
 	t := c.Theme()
-	if selected && a.theme == paperPalette {
-		ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(paperLight.fileInk).IgnoreInput(true)
+	if selected {
+		ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).Background(a.colors(c).action).IgnoreInput(true)
 	}
 	engineAvatar(c, s.Engine, 14)
-	title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().Grow(1).Tooltip(a.sessionTip(s))
+	title := ui.Text(c, tree.AgentLabel(*s)).FontSize(13).SingleLine().Grow(1).Tooltip(a.sessionTip(s))
 	if subs != "" {
-		ui.Text(c, subs).FontSize(10).TextColor(t.TextMuted).SingleLine()
+		arrow := chevronRightMark
+		if *open {
+			arrow = chevronDownMark
+		}
+		toggle := ui.ButtonBase(c).Height(20).Padding(0, 4).Gap(3).AlignItems(ui.Center).Radius(5).
+			Label("展开或收起 · " + subs).Tooltip(subs + " · 点击展开或折叠").Background(tint(t.TextMuted, .08))
+		toggle.Children(func() {
+			ui.Icon(c, arrow).Size(9, 9).TextColor(t.TextMuted)
+			ui.Text(c, subs).FontSize(10).TextColor(t.TextMuted).SingleLine()
+		})
+		if toggle.Clicked() {
+			*open = !*open
+		}
 	}
 	if selected {
 		title.FontWeight(600)
-	}
-	running := runningStatus(s.Status)
-	// Work in flight steps back: the row is alive but wants nothing, so its
-	// title dims and the spinner on the right carries the state.
-	if running && !s.Unread {
-		title.TextColor(t.TextMuted)
 	}
 	if s.Followed {
 		ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
@@ -1033,7 +1059,7 @@ func (a *App) sessionRowBody(c *ui.Context, s *model.Session, selected bool, sub
 	}
 	a.sessionStateMark(c, s)
 	when := t.TextMuted
-	if s.Unread {
+	if showUnread(s) {
 		when = t.Text
 		title.FontWeight(600)
 	}
@@ -1054,11 +1080,10 @@ func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
 	}
 	completed := s.Status == "completed" || s.Status == "done"
 	switch {
-	case runningStatus(s.Status):
-		// Work in flight is yellow and moving; a dot reads as an outcome.
-		ui.Spinner(c).Size(8, 8).TextColor(t.Warning).
+	case runningStatus(s.Status) || s.Status == "" && s.Active:
+		ui.Spinner(c).Size(10, 10).TextColor(a.colors(c).action).
 			Tooltip(statusLabel(s.Status, s.IncompleteReason))
-	case s.Unread && (completed || s.Status == ""):
+	case showUnread(s) && (completed || s.Status == ""):
 		// A finished answer stays green even as an unread mark; the accent
 		// is nearly black in this palette and reads as a hole, not a state.
 		dot := t.Accent
@@ -1068,7 +1093,7 @@ func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
 		ui.Row(c).Width(6).Height(6).Radius(3).Background(dot).Tooltip("未读")
 	case s.Status != "" && !quietStatus(s.Status, s.IncompleteReason, s.Updated, time.Now()):
 		// A turn that stopped short says so in words, not only in a colored
-		// dot: 「等回答」「失败」read at a glance, where amber and red dots had
+		// dot: 「待回答」「失败」read at a glance, where amber and red dots had
 		// to be told apart by hue alone.
 		color := statusColor(t, s.Status)
 		ui.Row(c).Gap(4).AlignItems(ui.Center).
@@ -1084,7 +1109,10 @@ func (a *App) sessionStateMark(c *ui.Context, s *model.Session) {
 // facts the one line has no room for.
 func (a *App) sessionTip(s *model.Session) string {
 	tip := s.Title
-	if s.ParentThreadID != "" && !s.BTW {
+	if s.IsWorktree && tip == s.CWD {
+		tip = "未命名会话"
+	}
+	if childAgent(s) {
 		tip = tree.AgentLabel(*s) + "\n" + tip
 	}
 	if s.Status != "" {
@@ -1102,6 +1130,15 @@ func (a *App) sessionTip(s *model.Session) string {
 // sessionMenu is the row's context menu, the same in every list.
 func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 	{
+		if a.tabsAvailable() && s.Key != a.selected && !s.Archived && !completionOnly(*s) {
+			if m.Item("在新标签页打开").Chosen() {
+				a.openTab(s.Key, switchNewTab)
+			}
+			if m.Item("在右侧分屏打开").Chosen() {
+				a.openTab(s.Key, switchBeside)
+			}
+			m.Separator()
+		}
 		same := m.Item("在同目录新建对话").Tooltip(s.CWD)
 		same.Disabled(!canOpenSameDirChat(*s))
 		if same.Chosen() {
@@ -1138,13 +1175,18 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 		}
 		if !s.Remote && len(a.workspaces) > 0 {
 			m.Separator()
-			for _, w := range a.workspaces {
-				if w.ID != "" && w.ID == s.WorkspaceID {
-					continue
-				}
-				if m.Item("移入工作空间 · " + w.Name).Chosen() {
-					a.setSessionWorkspaceOverride(s.Key, w.ID)
-				}
+			eligible := func(w source.Workspace) bool { return w.ID != "" && w.ID != s.WorkspaceID }
+			if slices.ContainsFunc(a.workspaces, eligible) {
+				m.Submenu("移入工作空间", func(sub *ui.Menu) {
+					for _, w := range a.workspaces {
+						if !eligible(w) {
+							continue
+						}
+						if sub.Item(w.Name).Chosen() {
+							a.setSessionWorkspaceOverride(s.Key, w.ID)
+						}
+					}
+				})
 			}
 			if s.Workspace != "" || s.WorkspaceID != "" {
 				if m.Item("移出工作空间").Chosen() {
@@ -1169,16 +1211,84 @@ func (a *App) sessionMenu(m *ui.Menu, s *model.Session) {
 	}
 }
 
-func (a *App) filteredSessions() []model.Session {
+var quickStatuses = [...]string{"运行中", "待回答", "失败"}
+
+type sidebarCounts [len(quickStatuses)]int
+
+// The shortcuts replace only the status filter. Counts describe the next
+// selection, before status filtering or adding ancestors for tree context.
+func (a *App) statusShortcuts(c *ui.Context, counts sidebarCounts) {
+	t := c.Theme()
+	ink := a.colors(c).action
+	ui.Row(c).FillWidth().Gap(4).Padding(4, 0, 0, 0).Children(func() {
+		for i, status := range quickStatuses {
+			selected := len(a.statusChoices) == 1 && a.statusChoices[0] == status
+			n := counts[i]
+			label := fmt.Sprintf("%s %d", status, n)
+			btn := ui.ButtonBase(c).Grow(1).Height(26).Radius(7).Gap(5).AlignItems(ui.Center).Justify(ui.Center).
+				Label("筛选" + label).Selected(selected)
+			fg := t.TextMuted
+			if selected {
+				fg = ink
+				btn.Background(tint(ink, .13)).Tooltip("清除状态筛选")
+			} else {
+				btn.Tooltip("只看" + status + "的会话")
+				if btn.Hovered() {
+					btn.Background(t.Surface)
+				}
+			}
+			btn.Children(func() {
+				if n > 0 {
+					ui.Box(c).Size(6, 6).Radius(3).Background([]ui.Color{ink, t.Warning, t.Danger}[i])
+				}
+				ui.Text(c, status).FontSize(11.5).TextColor(fg).SingleLine()
+				if n > 0 {
+					fg = []ui.Color{ink, t.Warning, t.Danger}[i]
+				}
+				ui.Text(c, strconv.Itoa(n)).FontSize(12).FontWeight(650).TextColor(fg).SingleLine()
+			})
+			if btn.Clicked() {
+				a.statusChoices = nil
+				if !selected {
+					a.statusChoices = []string{status}
+				}
+				a.homeOlder = false
+				a.sidebarScroll().Y = 0
+				if a.mode == modeHome {
+					a.homeList.ScrollTo(0, ui.Start)
+				}
+				a.invalidate()
+			}
+		}
+	})
+}
+
+func (a *App) filterSidebar(grouped bool) ([]model.Session, sidebarCounts) {
+	return a.filterSessionRows(sessionRowFilter{
+		grouped: grouped, sidebarWorkspace: true, cutoff: windowCutoff(a.windowChoice, time.Now()),
+		keepFollowed: a.mode == modeHome || a.mode == int(tree.ByActivity),
+	})
+}
+
+type sessionRowFilter struct {
+	grouped, sidebarWorkspace, keepFollowed bool
+	cutoff                                  time.Time
+}
+
+func (a *App) filterSessionRows(filter sessionRowFilter) ([]model.Session, sidebarCounts) {
+	grouped, sidebarWorkspace, cutoff := filter.grouped, filter.sidebarWorkspace, filter.cutoff
+	var counts sidebarCounts
 	q := strings.ToLower(strings.TrimSpace(a.query))
 	now := time.Now()
-	cutoff := a.windowCutoff()
 	rows := a.sessions
-	if len(a.workspaceChoices) > 0 {
+	if sidebarWorkspace && len(a.workspaceChoices) > 0 {
 		rows = tree.ResolveWorkspaces(rows, a.treeWorkspaces())
 	}
 	out := make([]model.Session, 0, len(rows))
-	eligible := make([]model.Session, 0, len(rows))
+	var eligible []model.Session
+	if grouped {
+		eligible = make([]model.Session, 0, len(rows))
+	}
 	includeArchived := slices.Contains(a.statusChoices, sidebarArchived)
 	onlyArchived := a.onlyArchived()
 	for _, s := range rows {
@@ -1186,7 +1296,7 @@ func (a *App) filteredSessions() []model.Session {
 			continue
 		}
 		// The machine picker scopes every tab, the trees included.
-		if !a.homeMachineMatch(s) || !a.homeWorkspaceMatch(s) {
+		if !a.homeMachineMatch(s) || sidebarWorkspace && !a.homeWorkspaceMatch(s) {
 			continue
 		}
 		switch tree.Mode(a.mode) {
@@ -1202,25 +1312,34 @@ func (a *App) filteredSessions() []model.Session {
 		if len(a.engineChoices) > 0 && !slices.Contains(a.engineChoices, strings.ToLower(s.Engine)) {
 			continue
 		}
-		eligible = append(eligible, s)
-		if !s.Archived && !cutoff.IsZero() && s.Updated.Before(cutoff) && !(a.mode == int(tree.ByActivity) && s.Followed) {
+		if grouped {
+			eligible = append(eligible, s)
+		}
+		if !s.Archived && !cutoff.IsZero() && s.Updated.Before(cutoff) && !(filter.keepFollowed && s.Followed) {
 			continue
+		}
+		if q != "" && !matches(s, q) {
+			continue
+		}
+		for i, status := range quickStatuses {
+			if sidebarStatusMatches(status, s, now) {
+				counts[i]++
+			}
 		}
 		if len(a.statusChoices) > 0 && !slices.ContainsFunc(a.statusChoices, func(status string) bool {
 			return sidebarStatusMatches(status, s, now)
 		}) {
 			continue
 		}
-		if q != "" && !matches(s, q) {
-			continue
-		}
 		out = append(out, s)
 	}
-	if a.mode != modeHome {
+	if grouped {
 		out = tree.WithAncestors(out, eligible)
+		present.SortSessions(out)
+	} else {
+		slices.SortStableFunc(out, model.CompareSessionActivity)
 	}
-	present.SortSessions(out)
-	return out
+	return out, counts
 }
 
 // sidebarTree returns the rows the sidebar shows and their tree, rebuilding
@@ -1240,9 +1359,17 @@ func (a *App) sidebarTree() ([]model.Session, []*tree.Node) {
 	c.engines, c.workspace, c.statuses = slices.Clone(a.engineChoices), slices.Clone(a.workspaceChoices), slices.Clone(a.statusChoices)
 	c.mode = a.mode
 	c.sessions, c.workspaces = a.sessionsRev, a.workspacesRev
-	c.visible = a.filteredSessions()
+	c.visible, c.counts = a.filterSidebar(a.mode != modeHome)
+	if a.mode == modeHome {
+		c.roots = nil
+		c.timeline = a.buildHomeTimeline(c.visible)
+		return c.visible, nil
+	}
+	c.timeline = homeTimeline{}
 	c.roots = tree.BuildWithWorkspaces(c.visible, tree.Mode(a.mode), a.treeWorkspaces())
-	if a.mode == int(tree.ByWorkspace) {
+	showEmpty := a.display.Workspace.ShowEmpty && a.query == "" && a.windowChoice == "" &&
+		a.homeMachine == "" && len(a.engineChoices)+len(a.workspaceChoices)+len(a.statusChoices) == 0
+	if a.mode == int(tree.ByWorkspace) && !showEmpty {
 		c.roots = slices.DeleteFunc(c.roots, func(root *tree.Node) bool {
 			return root.Count == 0
 		})

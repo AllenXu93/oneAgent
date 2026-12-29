@@ -11,7 +11,7 @@ type themeColors struct {
 	bg, surface, hover, pressed, border ui.Color
 	text, muted                         ui.Color
 	accent, accentHover, accentPressed  ui.Color
-	accentText                          ui.Color
+	accentText, action                  ui.Color
 	success, warning, danger            ui.Color
 	selection, focus, scrollbar         ui.Color
 	// The window is a stack of planes rather than one color with borders:
@@ -108,35 +108,34 @@ func appearanceLabel(name string) string {
 }
 
 // enconvoLight is the window's light appearance: near-white planes, ink that
-// is soft gray rather than black, and the same ink for anything that acts so
-// no control draws attention away from the conversation.
+// is soft gray, and a restrained accent for selection and sending.
 var enconvoLight = themeColors{
 	bg: ui.Hex("#FFFFFF"), surface: ui.Hex("#FFFFFF"),
 	hover: ui.Hex("#F2F3F6"), pressed: ui.Hex("#E8E9ED"),
-	border: ui.Hex("#E9EAED"), text: ui.Hex("#333333"), muted: ui.Hex("#7C7F87"),
-	accent: ui.Hex("#333333"), accentHover: ui.Hex("#1F1F1F"), accentPressed: ui.Hex("#000000"),
-	accentText: ui.Hex("#FFFFFF"),
-	success:    ui.Hex("#29AC42"), warning: ui.Hex("#E58A12"), danger: ui.Hex("#F03B3B"),
+	border: ui.Hex("#E2E5E9"), text: ui.Hex("#24292F"), muted: ui.Hex("#58616E"),
+	accent: ui.Hex("#24292F"), accentHover: ui.Hex("#1F1F1F"), accentPressed: ui.Hex("#000000"),
+	accentText: ui.Hex("#FFFFFF"), action: ui.Hex("#126B64"),
+	success: ui.Hex("#29AC42"), warning: ui.Hex("#A76208"), danger: ui.Hex("#BD3342"),
 	selection: ui.RGBA(51, 51, 51, 0.12), focus: ui.RGBA(51, 51, 51, 0.30),
 	scrollbar: ui.RGBA(51, 51, 51, 0.16),
-	canvas:    ui.Hex("#FFFFFF"), sidebar: ui.Hex("#F6F7F8"),
-	list: ui.Hex("#F6F7F8"), input: ui.Hex("#FFFFFF"),
-	bubble: ui.Hex("#EAF1FA"), chatLink: ui.Hex("#244E9D"), chatHeading: ui.Hex("#24605D"),
+	canvas:    ui.Hex("#FFFFFF"), sidebar: ui.Hex("#F2F4F6"),
+	list: ui.Hex("#F2F4F6"), input: ui.Hex("#FFFFFF"),
+	bubble: ui.Hex("#ECF2F9"), chatLink: ui.Hex("#244E9D"), chatHeading: ui.Hex("#24605D"),
 }
 
 // enconvoDark is the same language at night: near-black panes, a step for
 // each raised surface, and the ink lifted to stay legible.
 var enconvoDark = themeColors{
-	bg: ui.Hex("#1C1C1E"), surface: ui.Hex("#232429"),
-	hover: ui.Hex("#2E3035"), pressed: ui.Hex("#3A3C42"),
-	border: ui.Hex("#3A3C42"), text: ui.Hex("#F2F2F2"), muted: ui.Hex("#8E929B"),
+	bg: ui.Hex("#17181B"), surface: ui.Hex("#26282D"),
+	hover: ui.Hex("#2E3035"), pressed: ui.Hex("#35383E"),
+	border: ui.Hex("#35383E"), text: ui.Hex("#F2F2F2"), muted: ui.Hex("#AAAFB9"),
 	accent: ui.Hex("#F2F2F2"), accentHover: ui.Hex("#FFFFFF"), accentPressed: ui.Hex("#D9D9D9"),
-	accentText: ui.Hex("#1C1C1E"),
-	success:    ui.Hex("#79FF92"), warning: ui.Hex("#FFA02C"), danger: ui.Hex("#FF5A61"),
+	accentText: ui.Hex("#17181B"), action: ui.Hex("#78D4C4"),
+	success: ui.Hex("#6FD595"), warning: ui.Hex("#F6BB65"), danger: ui.Hex("#FF8489"),
 	selection: ui.RGBA(255, 255, 255, 0.18), focus: ui.RGBA(255, 255, 255, 0.35),
 	scrollbar: ui.RGBA(255, 255, 255, 0.16),
-	canvas:    ui.Hex("#1C1C1E"), sidebar: ui.Hex("#151517"),
-	list: ui.Hex("#151517"), input: ui.Hex("#232429"),
+	canvas:    ui.Hex("#17181B"), sidebar: ui.Hex("#202125"),
+	list: ui.Hex("#202125"), input: ui.Hex("#26282D"),
 	bubble: ui.Hex("#253449"), chatLink: ui.Hex("#A8CCFF"), chatHeading: ui.Hex("#83C9C0"),
 }
 
@@ -145,8 +144,8 @@ var paperLight = themeColors{
 	hover: ui.Hex("#F2E8DA"), pressed: ui.Hex("#E9DDCF"),
 	border: ui.Hex("#E2D6C7"), text: ui.Hex("#261E1A"), muted: ui.Hex("#695C51"),
 	accent: ui.Hex("#3A2C24"), accentHover: ui.Hex("#533A32"), accentPressed: ui.Hex("#271D18"),
-	accentText: ui.Hex("#FFF8EC"),
-	success:    ui.Hex("#34744A"), warning: ui.Hex("#885322"), danger: ui.Hex("#A63D46"),
+	accentText: ui.Hex("#FFF8EC"), action: ui.Hex("#8D3152"),
+	success: ui.Hex("#34744A"), warning: ui.Hex("#885322"), danger: ui.Hex("#A63D46"),
 	selection: ui.RGBA(127, 72, 84, 0.18), focus: ui.RGBA(127, 72, 84, 0.54),
 	scrollbar: ui.RGBA(94, 68, 53, 0.38),
 	canvas:    ui.Hex("#FAECD7"), sidebar: ui.Hex("#EFE8DE"), list: ui.Hex("#EFE8DE"),
@@ -213,8 +212,8 @@ func (p palette) theme(base *ui.Theme) *ui.Theme {
 // little: long agent replies are the main reading surface of this window.
 func markdownTheme(t *ui.Theme) *markdown.Theme {
 	th := markdown.DefaultTheme(t)
-	th.FontSize = 14
-	th.LineHeight = 1.62
+	th.FontSize = 14.5
+	th.LineHeight = 1.56
 	th.BlockSpacing = 0.72
 	th.CodeBlockRadius = 8
 	return th

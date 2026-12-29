@@ -152,6 +152,18 @@ func (p *uiPrefs) decode(e store.DesktopEntry) error {
 		return json.Unmarshal(e.Value, &p.Theme)
 	case "bubble":
 		return json.Unmarshal(e.Value, &p.Bubble)
+	case "chat_appearance":
+		return json.Unmarshal(e.Value, &p.Display.Appearance)
+	case "chat_behavior":
+		return json.Unmarshal(e.Value, &p.Display.Behavior)
+	case "workspace_defaults":
+		return decodeMap(&p.WorkspaceDefaults, e)
+	case "workspace_display":
+		return json.Unmarshal(e.Value, &p.Display.Workspace)
+	case "island_privacy":
+		return json.Unmarshal(e.Value, &p.Display.IslandPrivacy)
+	case "agent_island":
+		return json.Unmarshal(e.Value, &p.AgentIsland)
 	case "header_autohide":
 		return json.Unmarshal(e.Value, &p.HeaderAutoHide)
 	case "notifications":

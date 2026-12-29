@@ -385,6 +385,7 @@ func (a *App) renderPromptAttachments(c *ui.Context, v transcriptView, b *model.
 				file := ui.Text(c, filepath.Base(path)).FontSize(12).
 					TextColor(t.Text).Padding(3, 8).Radius(6).
 					Background(t.SurfaceHover).Tooltip(path)
+				file.ContextMenu(func(m *ui.Menu) { a.messageFileMenu(c, m, v.detail.Session, "", path, 0) })
 				if file.Clicked() {
 					a.openSessionFile(v.detail.Session, path)
 				}

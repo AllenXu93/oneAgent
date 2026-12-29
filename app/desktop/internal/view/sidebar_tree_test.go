@@ -15,6 +15,7 @@ func TestSidebarTreeFollowsItsInputs(t *testing.T) {
 	a := model.Session{Key: "m:a", Engine: "claude", Title: "alpha", CWD: "/repo/app", Updated: now}
 	b := model.Session{Key: "m:b", Engine: "codex", Title: "beta", CWD: "/repo/app", Updated: now.Add(-time.Minute)}
 	app := New(newFakeSource(t))
+	app.mode = int(tree.ByWorkspace)
 	app.setSessions([]model.Session{a, b})
 
 	visible, roots := app.sidebarTree()
@@ -40,4 +41,10 @@ func TestSidebarTreeFollowsItsInputs(t *testing.T) {
 	if _, roots = app.sidebarTree(); len(roots) == 0 {
 		t.Fatal("a mode change did not rebuild")
 	}
+}
+
+// Exercise the current mode without the sidebar cache.
+func (a *App) filteredSessions() []model.Session {
+	rows, _ := a.filterSidebar(a.mode != modeHome)
+	return rows
 }

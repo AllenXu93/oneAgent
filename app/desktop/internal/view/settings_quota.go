@@ -145,8 +145,7 @@ func (a *App) settingsQuotaOverview(c *ui.Context) {
 	s := a.settings
 	quotas := a.settingsQuotaFor(s.quotaMachine)
 	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(9).Padding(12).Radius(8).
-		Background(t.Surface).Border(1, t.Border).Children(func() {
+	ui.Column(c).FillWidth().Gap(9).Padding(14, 16).Radius(12).Border(1, t.Border).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "订阅额度").FontSize(13).FontWeight(600)
 			ui.Spacer(c)
@@ -169,7 +168,7 @@ func (a *App) settingsQuotaOverview(c *ui.Context) {
 				ui.Text(c, machine).FontSize(11).TextColor(t.TextMuted)
 			}
 			if !quotas.lastSuccess.IsZero() {
-				ui.Text(c, "上次成功刷新 "+quotaRefreshTime(quotas.lastSuccess)).FontSize(10.5).
+				ui.Text(c, "上次成功刷新 "+quotaRefreshTime(quotas.lastSuccess)).MinWidth(0).Shrink(1).FontSize(11).
 					TextColor(t.TextMuted).SingleLine()
 			}
 			if ui.Button(c, "刷新额度").Disabled(quotas.loading).Clicked() {

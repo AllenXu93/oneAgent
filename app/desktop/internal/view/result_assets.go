@@ -634,7 +634,7 @@ func (a *App) resultPreviewView(c *ui.Context) {
 				if ui.Button(c, "下载").Disabled(p.content == nil || p.saving).Clicked() {
 					a.saveResultPreview(p)
 				}
-				if ui.Button(c, "关闭预览").Clicked() {
+				if iconAction(c, xMark, "关闭预览", "关闭预览").Clicked() {
 					p.open = false
 				}
 			})

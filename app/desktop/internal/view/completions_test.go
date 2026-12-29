@@ -213,6 +213,22 @@ func TestCompletionVisibilityRequiresConversationPane(t *testing.T) {
 	if !app.completionVisible(e) {
 		t.Fatal("fixture must show the target turn")
 	}
+	app.showAgentBoard()
+	if app.completionVisible(e) {
+		t.Fatal("board counted as seeing the turn")
+	}
+	app.openCompletion(e)
+	if app.board != nil {
+		t.Fatal("notification left board over conversation")
+	}
+	app.startSessionSwitch()
+	if app.completionVisible(e) {
+		t.Fatal("switcher counted as seeing the turn")
+	}
+	app.openCompletion(e)
+	if app.pickOpen != "" {
+		t.Fatal("notification left switcher over conversation")
+	}
 	app.reviews.overview = store.Ref{NativeID: "task"}
 	if app.completionVisible(e) {
 		t.Fatal("task overview counted as seeing the turn")

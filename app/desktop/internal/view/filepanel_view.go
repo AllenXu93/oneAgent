@@ -114,11 +114,11 @@ func (a *App) directoryFileList(c *ui.Context, p *filePanel) {
 	}
 	ui.Row(c).FillWidth().Padding(7, 10).Gap(5).AlignItems(ui.Center).Children(func() {
 		parent := filepath.Dir(dir.path)
-		if fileButton(c, "←", "上一级").Disabled(parent == dir.path).Clicked() {
+		if iconAction(c, backMark, "上一级", "上一级").Disabled(parent == dir.path).Clicked() {
 			a.readPanelPath(p, parent, true)
 		}
 		a.dirBreadcrumb(c, p, scope, dir.path)
-		if fileButton(c, "刷新", "刷新目录").Clicked() {
+		if iconAction(c, refreshMark, "刷新目录", "刷新目录").Clicked() {
 			a.reloadPanelPath(p, dir, true)
 		}
 	})
@@ -283,7 +283,7 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, fileMark).Size(13, 13).TextColor(t.TextMuted)
 				ui.Text(c, filepath.Base(item.path)).FontSize(12).Bold().SingleLine().TruncateMiddle().Grow(1).MinWidth(0).Tooltip(item.path)
-				if fileButton(c, "×", "关闭预览").Clicked() {
+				if iconAction(c, xMark, "关闭预览", "关闭预览").Clicked() {
 					p.preview, p.opening = nil, nil
 					if p.listCollapsed {
 						a.filePane = nil

@@ -3,6 +3,7 @@ package view
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,8 +68,8 @@ func (a *App) homeMachineOptions() []pickOption {
 
 // machinePicker scopes both sidebar views to the same machine.
 func (a *App) machinePicker(c *ui.Context) {
-	btn := sidebarControl(c, machineMark, "机器", "机器 · "+a.homeMachineLabel(),
-		a.homeMachine != "" || a.pickOpen == "home-machine", 0)
+	btn := sidebarControl(c, machineMark, a.homeMachineLabel(), "机器 · "+a.homeMachineLabel(),
+		a.homeMachine != "" || a.pickOpen == "home-machine", 0).Label("机器").Grow(1).Shrink(1).MinWidth(0)
 	spec := pickSpec{sections: []pickSection{{title: "机器", options: a.homeMachineOptions()}}}
 	spec.min, spec.max = 140, 260
 	a.pickOpenOn(c, btn, "home-machine", spec, func(v string) {
@@ -179,15 +180,14 @@ func (a *App) homeWorkspaceMatch(s model.Session) bool {
 
 // homeSessions uses the same filters as the tree and orders rows by last activity.
 func (a *App) homeSessions() []model.Session {
-	out := a.filteredSessions()
-	slices.SortStableFunc(out, model.CompareSessionActivity)
+	out, _ := a.filterSidebar(false)
 	return out
 }
 
 // homeGroup is one headed run of rows in the home list.
 type homeGroup struct {
 	label    string
-	sessions []model.Session
+	sessions []*model.Session
 }
 
 // attentionFor limits recent stops in the attention filter. A question
@@ -199,21 +199,22 @@ func wantsAttention(s model.Session, now time.Time) bool {
 	if s.Status == "" || quietStatus(s.Status, s.IncompleteReason, s.Updated, now) {
 		return false
 	}
-	return s.IncompleteReason == "input_required" || now.Sub(s.Updated) <= attentionFor
+	return s.Status == "waiting" || s.IncompleteReason == "input_required" || now.Sub(s.Updated) <= attentionFor
 }
 
 // homeGroups partitions the timeline by date and folds rows older than a month.
-func homeGroups(sessions []model.Session, now time.Time) (groups []homeGroup, older []model.Session) {
+func homeGroups(sessions []*model.Session, now time.Time, branches sessionBranches) (groups []homeGroup, older []*model.Session) {
 	y, m, d := now.Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
 	yesterday := today.AddDate(0, 0, -1)
 	day := 24 * time.Hour
 	buckets := []homeGroup{{label: "今天"}, {label: "昨天"}, {label: "过去 7 天"}, {label: "过去 30 天"}}
 	for _, s := range sessions {
-		switch age := now.Sub(s.Updated); {
-		case !s.Updated.Before(today):
+		at := branches.updated(s)
+		switch age := now.Sub(at); {
+		case !at.Before(today):
 			buckets[0].sessions = append(buckets[0].sessions, s)
-		case !s.Updated.Before(yesterday):
+		case !at.Before(yesterday):
 			buckets[1].sessions = append(buckets[1].sessions, s)
 		case age <= 7*day:
 			buckets[2].sessions = append(buckets[2].sessions, s)
@@ -231,186 +232,266 @@ func homeGroups(sessions []model.Session, now time.Time) (groups []homeGroup, ol
 	return groups, older
 }
 
-// homeView renders the flat grouped list. Rows older than a month fold
-// under one 「更早的会话」 row, as the reference client's Past chats does:
-// the list ends somewhere visible instead of scrolling forever.
-func (a *App) homeView(c *ui.Context, sessions []model.Session) {
-	t := c.Theme()
-	// Keep an orphan visible if its parent was filtered out. Only BTW
-	// branches fold here, leaving ordinary forks and agents in the timeline.
+// The first and last sections can be folded without rebuilding the timeline.
+type homeTimeline struct {
+	rows     []homeItem
+	older    int
+	followed int
+	metas    map[string]homeRowMeta
+	branches sessionBranches
+	parents  map[string]string
+}
+
+type homeItem struct {
+	key     string
+	header  string
+	session *model.Session
+}
+
+func (a *App) buildHomeTimeline(sessions []model.Session) homeTimeline {
+	timeline := homeTimeline{metas: a.homeRowMetas(sessions)}
 	parents := tree.ParentKeys(sessions)
-	children := make(map[string][]model.Session)
-	var roots []model.Session
-	for _, s := range sessions {
-		if parent := parents[s.Key]; s.BTW && parent != "" {
-			children[parent] = append(children[parent], s)
+	rows := make([]*model.Session, len(sessions))
+	for i := range sessions {
+		s := &sessions[i]
+		rows[i] = s
+		if s.Followed && !s.Archived {
+			delete(parents, s.Key)
+		}
+	}
+	now := time.Now()
+	all, branches := groupSessions(rows, parents, now)
+	timeline.branches, timeline.parents = branches, parents
+	var followed []*model.Session
+	roots := all[:0]
+	for _, s := range all {
+		if s.Followed && !s.Archived {
+			followed = append(followed, s)
 		} else {
 			roots = append(roots, s)
 		}
 	}
-	groups, older := homeGroups(roots, time.Now())
-	if len(groups) == 0 && len(older) == 0 {
+	groups, older := homeGroups(roots, now, branches)
+	timeline.rows = make([]homeItem, 0, len(roots)+len(followed)+len(groups)+2)
+	add := func(header string, group []*model.Session) {
+		timeline.rows = append(timeline.rows, homeItem{key: "header:" + header, header: header})
+		for _, s := range group {
+			timeline.rows = append(timeline.rows, homeItem{key: "session:" + s.Key, session: s})
+		}
+	}
+	if len(followed) > 0 {
+		timeline.followed = len(followed)
+		add("已关注", followed)
+	}
+	for _, g := range groups {
+		add(g.label, g.sessions)
+	}
+	if len(older) > 0 {
+		add("", older)
+		timeline.older = len(older)
+	}
+	return timeline
+}
+
+func (a *App) homeView(c *ui.Context, timeline homeTimeline) {
+	rows := timeline.rows
+	if len(rows) == 0 {
 		a.homeEmpty(c)
 		return
 	}
-	// Resolve every row's workspace and directory once, before drawing.
-	// Labelling each row as it draws would rescan the registry per row.
-	metas := a.homeRowMetas(sessions)
-	for _, g := range groups {
-		c.Key("home#" + g.label)
-		a.homeHeader(c, g.label)
-		for _, s := range g.sessions {
-			a.homeFamily(c, s, metas, children, 0)
-		}
+	if !a.homeOlder {
+		rows = rows[:len(rows)-timeline.older]
 	}
-	if len(older) > 0 {
-		c.Key("home#older")
-		r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-			Padding(7, 8).Radius(8).Tooltip("超过 30 天没有更新的会话")
-		if r.Hovered() {
-			r.Background(tint(t.Text, 0.035))
+	// Keep the top of the activity feed at the top as fresh updates reorder it.
+	c.Key("activity-list")
+	a.homeList.KeepOffset = true
+	hidden := 0
+	if a.homeFollowedCollapsed {
+		hidden = timeline.followed
+	}
+	at := func(i int) homeItem {
+		if i > 0 {
+			i += hidden
 		}
-		r.Children(func() {
-			ui.Icon(c, archiveMark).Size(13, 13).TextColor(t.TextMuted)
-			label := "更早的会话"
-			if a.homeOlder {
-				label = "收起更早的会话"
-			}
-			ui.Text(c, label).FontSize(12.5).TextColor(t.TextMuted).SingleLine().Grow(1)
-			ui.Text(c, fmt.Sprintf("%d", len(older))).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
-		})
-		if r.Clicked() {
-			a.homeOlder = !a.homeOlder
+		return rows[i]
+	}
+	a.homeList.Key = func(i int) any { return at(i).key }
+	ui.List(c, &a.homeList, len(rows)-hidden, func(i int) {
+		item := at(i)
+		switch {
+		case i == 0 && timeline.followed > 0:
+			a.followedHeader(c, timeline.followed, hidden == 0)
+		case item.session != nil:
+			ui.Column(c).FillWidth().Children(func() { a.homeFamily(c, item.session, timeline, 0) })
+		case item.header != "":
+			a.homeHeader(c, item.header)
+		default:
+			a.olderToggle(c, timeline.older)
 		}
+	}).TrackScroll(a.sidebarScroll()).Grow(1).FillWidth().Padding(0, 2)
+}
+
+func (a *App) followedHeader(c *ui.Context, count int, open bool) {
+	t := c.Theme()
+	ink := a.colors(c).action
+	row := ui.ButtonBase(c).FillWidth().Height(27).Padding(0, 8).AlignItems(ui.Center).Gap(5).Radius(6).
+		Label(fmt.Sprintf("已关注 %d", count)).Expanded(open).Tooltip("已关注的会话不受活跃时间限制")
+	if row.Hovered() {
+		row.Background(t.SurfaceHover)
+	}
+	row.Children(func() {
+		ui.Icon(c, starMark).Size(13, 13).TextColor(ink)
+		ui.Text(c, "已关注").FontSize(12).FontWeight(600)
+		ui.Text(c, strconv.Itoa(count)).FontSize(11).TextColor(t.TextMuted)
+		ui.Spacer(c)
+		mark := chevronRightMark
+		if open {
+			mark = chevronDownMark
+		}
+		ui.Icon(c, mark).Size(12, 12).TextColor(t.TextMuted)
+	})
+	if row.Clicked() {
+		a.homeFollowedCollapsed = open
+		a.invalidate()
+	}
+}
+
+func (a *App) olderToggle(c *ui.Context, count int) {
+	t := c.Theme()
+	r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Center).
+		Padding(7, 8).Radius(8).Tooltip("超过 30 天没有更新的会话")
+	if r.Hovered() {
+		r.Background(tint(t.Text, 0.035))
+	}
+	r.Children(func() {
+		ui.Icon(c, archiveMark).Size(13, 13).TextColor(t.TextMuted)
+		label := "更早的会话"
 		if a.homeOlder {
-			for _, s := range older {
-				c.Key("home#old#" + s.Key)
-				a.homeFamily(c, s, metas, children, 0)
-			}
+			label = "收起更早的会话"
+		}
+		ui.Text(c, label).FontSize(12.5).TextColor(t.TextMuted).SingleLine().Grow(1)
+		ui.Text(c, fmt.Sprintf("%d", count)).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+	})
+	if r.Clicked() {
+		a.homeOlder = !a.homeOlder
+	}
+}
+
+func (a *App) homeFamily(c *ui.Context, s *model.Session, timeline homeTimeline, depth int) {
+	group := timeline.branches[s.Key]
+	a.homeRow(c, s, timeline.metas[s.Key], depth, group)
+	if group != nil && a.expanded["session:"+s.Key] {
+		for _, child := range group.children {
+			a.homeFamily(c, child, timeline, depth+1)
 		}
 	}
 }
 
-func (a *App) homeFamily(c *ui.Context, s model.Session, metas map[string]homeRowMeta, children map[string][]model.Session, depth int) {
-	key := "session:" + s.Key
-	a.homeRow(c, &s, metas[s.Key], depth, len(children[s.Key]))
-	if a.expanded[key] {
-		for _, child := range children[s.Key] {
-			a.homeFamily(c, child, metas, children, depth+1)
+// Reveal the full path to a nested session without opening unrelated groups.
+func (a *App) revealHomeSession(key string) {
+	parents := a.treeCache.timeline.parents
+	for parent := parents[key]; parent != ""; parent = parents[parent] {
+		if a.expanded == nil {
+			a.expanded = map[string]bool{}
 		}
+		a.expanded["session:"+parent] = true
 	}
 }
 
-// homeRow is one session in the active list. It carries two lines: the
+// homeRow shows the
 // conversation itself, and where it lives. The entire row — title, location
 // line and the blank space beside them — opens the conversation and keeps
 // the active list as it is. Locating a conversation in the workspace tree is
 // an explicit action in the session menu and the session header, never an
 // implicit click on the second line.
-func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta, depth, btw int) {
+func (a *App) homeRow(c *ui.Context, s *model.Session, meta homeRowMeta, depth int, group *sessionBranch) {
 	t := c.Theme()
 	c.Key(s.Key)
 	selected := a.sessionRowSelected(s)
 	r := ui.Row(c).FillWidth().Clip().Gap(7).AlignItems(ui.Start).
-		Padding(4, 8).PaddingStart(8 + float32(min(depth, 3))*12).MinHeight(43).Radius(8).
+		Padding(4, 8).PaddingStart(8 + float32(min(depth, 3))*12).MinHeight(47).Radius(8).
 		Role(ui.RoleListItem).Label(tree.AgentLabel(*s))
 	a.styleSessionRow(r, t, selected)
 	r.Children(func() {
-		if selected && a.theme == paperPalette {
+		if selected {
 			ui.Box(c).Absolute().Left(1).Top(6).Bottom(6).Width(3).Radius(2).
-				Background(paperLight.fileInk).IgnoreInput(true)
+				Background(a.colors(c).action).IgnoreInput(true)
 		}
-		ui.Row(c).Height(18).AlignItems(ui.Center).Children(func() {
-			engineAvatar(c, s.Engine, 14)
+		ui.Row(c).Size(27, 27).Margin(3, 1, 0, 0).Center().Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+			engineAvatar(c, s.Engine, 18)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				title := ui.Text(c, tree.AgentLabel(*s)).FontSize(12.5).SingleLine().
+			ui.Row(c).FillWidth().MinHeight(18).Gap(4).AlignItems(ui.Center).Children(func() {
+				title := ui.Text(c, tree.AgentLabel(*s)).FontSize(13).SingleLine().
 					Grow(1).Shrink(1).MinWidth(0).Tooltip(a.sessionTip(s))
-				if selected {
-					title.FontWeight(600)
-				}
-				if btw > 0 {
-					key := "session:" + s.Key
-					mark := chevronRightMark
-					if a.expanded[key] {
-						mark = chevronDownMark
-					}
-					fold := ui.ButtonBase(c).Label("展开或收起 BTW · "+s.Key).Gap(3).AlignItems(ui.Center).Padding(2, 4).Radius(5).Background(tint(t.TextMuted, .08))
-					fold.Children(func() {
-						ui.Icon(c, mark).Size(9, 9).TextColor(t.TextMuted)
-						ui.Text(c, fmt.Sprintf("BTW %d", btw)).FontSize(10.5).TextColor(t.TextMuted)
-					})
-					if fold.Clicked() {
-						if a.expanded == nil {
-							a.expanded = map[string]bool{}
-						}
-						a.expanded[key] = !a.expanded[key]
-					}
-				}
-				running := runningStatus(s.Status)
-				if running && !s.Unread {
-					title.TextColor(t.TextMuted)
-				}
-				if s.Unread {
+				if showUnread(s) || selected {
 					title.FontWeight(600)
 				}
 				if s.Followed {
-					ui.Icon(c, starMark).Size(10, 10).TextColor(t.Accent)
+					ui.Icon(c, starMark).Size(11, 11).TextColor(a.colors(c).action).Tooltip("已关注")
 				}
 				if s.Pinned {
 					ui.Icon(c, pinMark).Size(10, 10).TextColor(t.TextMuted)
 				}
 				a.sessionStateMark(c, s)
-				// The right slot keeps its width whether it shows the time
-				// or the hover actions, so a row never rewraps under the
-				// pointer. While a menu is open its anchor stays built, so
-				// moving the pointer into the menu does not remove it.
-				menuOpen := a.homeMenuState(s.Key)
-				ui.Row(c).Width(54).Height(20).Shrink(0).Justify(ui.End).AlignItems(ui.Center).
-					Gap(2).Children(func() {
-					if !r.Hovered() && !*menuOpen {
-						when := t.TextMuted
-						if s.Unread {
-							when = t.Text
-						}
-						ui.Text(c, relative(s.Updated)).FontSize(10.5).TextColor(when).SingleLine()
-						return
-					}
-					if canOpenSameDirChat(*s) {
-						action := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).
-							Justify(ui.Center).AlignItems(ui.Center).
-							Role(ui.RoleButton).Label("在同目录新建对话").
-							Tooltip("在同目录新建对话").
-							OnClick(func() { a.openSameDirChat(*s) })
-						if action.Hovered() {
-							action.Background(t.SurfaceHover)
-						}
-						action.Children(func() {
-							ui.Icon(c, plusMark).Size(12, 12).TextColor(t.TextMuted)
-						})
-					}
-					more := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).
-						Justify(ui.Center).AlignItems(ui.Center).
-						Tooltip("更多操作").
-						PopoverMenuButton(func(m *ui.Menu) { a.sessionMenu(m, s) },
-							ui.PopoverMenuButtonOptions{Open: menuOpen})
-					if more.Hovered() {
-						more.Background(t.SurfaceHover)
-					}
-					more.Children(func() {
-						ui.Icon(c, moreMark).Size(13, 13).TextColor(t.TextMuted)
-					})
-				})
 			})
+			if group != nil {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
+					if a.expanded == nil {
+						a.expanded = map[string]bool{}
+					}
+					key := "session:" + s.Key
+					group.toggle(c, key, a.expanded)
+					if group.waitingButton(c, key) {
+						a.revealHomeSession(group.firstWaiting.Key)
+						a.openSession(group.firstWaiting.Key)
+					}
+				})
+			}
 			// The location line only names where the conversation lives and
 			// explains it on hover; it has no click action of its own, so a
 			// click anywhere on the row opens the conversation.
-			line := ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).
+			line := ui.Row(c).FillWidth().Height(20).MinWidth(0).Gap(6).AlignItems(ui.Center).
 				Tooltip(meta.tip)
 			line.Children(func() {
-				ui.Text(c, meta.label).FontSize(10.5).TextColor(t.TextMuted).
+				ui.Text(c, meta.label).FontSize(11.5).TextColor(t.TextMuted).
 					SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(meta.tip)
+				ui.Row(c).Width(54).Height(20).Shrink(0).Justify(ui.End).AlignItems(ui.Center).Gap(2).Children(func() {
+					// Keep the menu anchor alive while the pointer moves into the menu.
+					menuOpen := a.homeMenuState(s.Key)
+					if r.Hovered() || *menuOpen {
+						if canOpenSameDirChat(*s) {
+							action := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).
+								Justify(ui.Center).AlignItems(ui.Center).
+								Role(ui.RoleButton).Label("在同目录新建对话").
+								Tooltip("在同目录新建对话").
+								OnClick(func() { a.openSameDirChat(*s) })
+							if action.Hovered() {
+								action.Background(t.SurfaceHover)
+							}
+							action.Children(func() {
+								ui.Icon(c, plusMark).Size(12, 12).TextColor(t.TextMuted)
+							})
+						}
+						more := ui.Row(c).Size(20, 20).Shrink(0).Radius(5).
+							Justify(ui.Center).AlignItems(ui.Center).
+							Tooltip("更多操作").
+							PopoverMenuButton(func(m *ui.Menu) { a.sessionMenu(m, s) },
+								ui.PopoverMenuButtonOptions{Open: menuOpen})
+						if more.Hovered() {
+							more.Background(t.SurfaceHover)
+						}
+						more.Children(func() {
+							ui.Icon(c, moreMark).Size(13, 13).TextColor(t.TextMuted)
+						})
+					} else {
+						at := s.Updated
+						if group != nil {
+							at = group.latest
+						}
+						ui.Text(c, relative(at)).FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+					}
+				})
 			})
 		})
 	})
@@ -443,8 +524,10 @@ func (a *App) homeHeader(c *ui.Context, label string) {
 
 // homeEmpty says why the list is empty, naming the filter that emptied it.
 func (a *App) homeEmpty(c *ui.Context) {
-	message := "还没有收集到 session"
+	message := "还没有会话"
 	switch {
+	case len(a.statusChoices) > 0:
+		message = "当前筛选下没有匹配的会话"
 	case strings.TrimSpace(a.query) != "":
 		message = "没有匹配的 session"
 	case a.homeMachine != "" && a.homeMachine != homeLocal:

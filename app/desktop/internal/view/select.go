@@ -65,12 +65,9 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 	labelSize, arrowSize := float32(10.5), float32(7)
 	var chip ui.Element
 	if spec.large {
-		// The input area's controls are buttons first: a 32px hit area, a
-		// 13px value, 12px of horizontal padding and an 11px arrow, so they
-		// are easy to read and to hit.
-		chip = ui.Row(c).Gap(6).AlignItems(ui.Center).Height(32).Padding(0, 12).
-			Radius(8).Border(1, t.Border).Background(t.Surface).Tooltip(tip)
-		labelSize, arrowSize = 13, 11
+		// Keep the hit area even when adjacent values share one toolbar.
+		chip = ui.Row(c).Gap(5).AlignItems(ui.Center).Height(32).Padding(0, 8).Radius(7).Border(1, t.Border).Background(t.Surface).Tooltip(tip)
+		labelSize, arrowSize = 13, 9
 		if a.composerPaneWidth(c) < 620 {
 			chip.Padding(0, 5).Gap(3)
 			arrowSize = 9
@@ -78,7 +75,7 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 	} else {
 		inset := float32(8)
 		if spec.compact {
-			inset = 5
+			labelSize, arrowSize, inset = 12, 9, 6
 		}
 		chip = ui.Row(c).Gap(3).AlignItems(ui.Center).Padding(3, inset).Radius(7).
 			Border(1, t.Border).Background(t.Surface).Tooltip(tip)
@@ -91,7 +88,7 @@ func (a *App) pickChip(c *ui.Context, id, label, tip string, spec pickSpec, pick
 			chip.Shrink(0)
 		}
 	}
-	if chip.Hovered() {
+	if chip.Hovered() || a.pickOpen == id {
 		chip.Background(t.SurfaceHover)
 	}
 	chip.Children(func() {
@@ -188,6 +185,38 @@ func pickListHeight(c *ui.Context) float32 {
 	return max(120, min(280, height-160))
 }
 
+func (a *App) pickerInput(c *ui.Context, placeholder string) ui.Element {
+	t := c.Theme()
+	// The field is a row so the magnifier can sit inside its
+	// border; pressing anywhere in the row puts the caret in the
+	// input, as a search field does.
+	var input ui.Element
+	row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
+		Padding(4, 8).Radius(7).Border(1, t.Border).
+		Background(t.SurfaceHover)
+	row.Children(func() {
+		size := float32(10)
+		if a.pickOpen == "switch-session" {
+			row.Height(38).Padding(4, 11).Gap(9).Radius(9)
+			size = 15
+		}
+		ui.Icon(c, searchMark).Size(size, size).TextColor(t.TextMuted)
+		input = ui.TextInput(c, &a.pickQuery).Grow(1).MinWidth(0).
+			Padding(0, 0).Border(0, t.SurfaceHover).
+			Background(t.SurfaceHover).
+			Placeholder(placeholder).AutoFocus()
+		if a.pickOpen == "switch-session" && a.pickQuery != "" && iconAction(c, xMark, "清空搜索", "清空搜索").Size(22, 22).Clicked() {
+			a.pickQuery = ""
+			input.Focus()
+			a.invalidate()
+		}
+	})
+	if row.Clicked() {
+		input.Focus()
+	}
+	return input
+}
+
 // pickChoiceList renders the searchable options inside the caller's panel.
 func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSection, pick func(string)) {
 	t := c.Theme()
@@ -205,24 +234,7 @@ func (a *App) pickChoiceList(c *ui.Context, spec pickSpec, sections []pickSectio
 		}
 	}
 	if spec.search {
-		// The field is a row so the magnifier can sit inside its
-		// border; pressing anywhere in the row puts the caret in the
-		// input, as a search field does.
-		var input ui.Element
-		row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
-			Padding(4, 8).Radius(7).Border(1, t.Border).
-			Background(t.SurfaceHover)
-		row.Children(func() {
-			ui.Icon(c, searchMark).Size(10, 10).TextColor(t.TextMuted)
-			input = ui.TextInput(c, &a.pickQuery).Grow(1).MinWidth(0).
-				Padding(0, 0).Border(0, t.SurfaceHover).
-				Background(t.SurfaceHover).
-				Placeholder(spec.placeholder).AutoFocus()
-		})
-		if row.Clicked() {
-			input.Focus()
-		}
-		field := input
+		field := a.pickerInput(c, spec.placeholder)
 		field.OnTextKey(func(k ui.TextKey) bool {
 			switch k.Key {
 			case ui.KeyDown:

@@ -20,10 +20,14 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 	var page *paperPage
 	renderText := text
 	var displayMap []int
+	s, hasSession := a.sessionForMarkdownOptions(options)
+	if hasSession && options.LinkMenu == nil {
+		a.bindMessageLinks(c, options, s)
+	}
 	if !streaming {
 		page = ui.Local(box, "paper-page", func() paperPage { return paperPage{} })
 		var roots []string
-		if s, ok := a.sessionForMarkdownOptions(options); ok {
+		if hasSession {
 			roots = a.sessionFileRoots(s)
 		}
 		page.prepareFor(a, paperKey, part, text, roots)

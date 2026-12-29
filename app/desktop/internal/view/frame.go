@@ -28,6 +28,7 @@ func (a *App) View(c *ui.Context) {
 	// menu carries the same type, spacing and hover as the rest of the app.
 	c.SetMenuPresentation(ui.PopoverMenus)
 	a.md.Theme = markdownTheme(t)
+	applyAppearance(a.md.Theme, a.display.Appearance)
 	if a.theme == paperPalette {
 		for i := range a.md.Theme.Headings {
 			if i > 0 {
@@ -51,6 +52,25 @@ func (a *App) View(c *ui.Context) {
 	}
 	// The sidebar's view switch also works with Command-1 and Command-2.
 	if a.settings == nil {
+		if a.board == nil && a.newChat == nil && !a.isReadingPaper() && a.pickOpen == "" && a.lightbox == nil && a.results.preview == nil && !a.toolbox.dialog {
+			c.OnShortcut(ui.Cmd, ui.KeyK, a.startSessionSwitch)
+			c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyF, func() {
+				a.startSessionSwitch()
+				a.includeMessages = true
+			})
+			c.OnShortcut(ui.Cmd, ui.KeyJ, a.showAgentBoard)
+			if a.tabsAvailable() && a.terminals[a.selected] == nil {
+				c.OnShortcut(ui.Cmd, ui.KeyT, func() { a.chooseSessionFor(switchNewTab) })
+				c.OnShortcut(ui.Cmd, ui.KeyD, func() { a.chooseSessionFor(switchBeside) })
+				if len(a.tabs.keys) > 1 {
+					c.OnShortcut(ui.Ctrl, ui.KeyTab, func() { a.cycleTab(1) })
+					c.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() { a.cycleTab(-1) })
+				}
+			}
+		}
+		if a.board != nil && a.pickOpen == "" {
+			c.OnShortcut(ui.Cmd, ui.KeyJ, a.backFromBoard)
+		}
 		c.OnShortcut(ui.Cmd, ui.KeyR, func() {
 			if !a.refreshing {
 				a.refreshAsync(false)
@@ -71,23 +91,42 @@ func (a *App) View(c *ui.Context) {
 	}
 	narrowFiles := a.hasSidePane() && width-a.sidebarWidth < 680
 	narrowPaper := a.theme == paperPalette && width < 880
-	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles ||
+	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles || a.btwVisible() && width-a.sidebarWidth < minSessionPair ||
 		a.isReadingPaper() || narrowPaper && !a.paperSidebarOpen)
 	main := func() {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
 			if sidebarHidden && !a.isReadingPaper() {
-				sidebarTitleBar(c, false, a.expandSidebar)
+				a.sidebarTitleBar(c, false, a.expandSidebar)
 			} else if !a.headerShown() {
 				// Pages with their own title strip sit at the top of the pane.
 				dragBand(c)
 			}
+			if a.board != nil {
+				a.agentBoardView(c)
+				return
+			}
+			if len(a.tabs.keys) > 1 && a.tabsAvailable() {
+				a.sessionTabBar(c)
+			}
 			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
 		})
 	}
-	if sidebarHidden {
+	if a.settings != nil {
+		// Keep the conversation split intact when entering preferences.
+		ui.Row(c).Fill().Children(func() {
+			nav := clampFloat32(width*.19, 156, 224)
+			ui.Column(c).Width(nav).Shrink(0).FillHeight().Children(func() { a.settingsSidebar(c) })
+			ui.Column(c).Basis(0).Grow(1).MinWidth(0).FillHeight().Children(main)
+		})
+	} else if sidebarHidden {
 		main()
 	} else {
 		ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, main).SplitReset(sidebarWidthMin).Fill()
+	}
+	a.sessionSwitcher(c)
+	if a.island.draftBlocked {
+		c.Toast("新对话有未发送的内容，已保留当前草稿")
+		a.island.draftBlocked = false
 	}
 	a.completionCard(c)
 	a.resultPreviewView(c)
@@ -99,7 +138,7 @@ func (a *App) headerShown() bool {
 	if a.settings != nil || a.newChat != nil {
 		return false
 	}
-	return a.recap != nil || (a.detail != nil && !a.isReadingPaper() &&
+	return a.board != nil || a.recap != nil || (a.detail != nil && !a.isReadingPaper() &&
 		a.reviews.overview.NativeID == "")
 }
 
@@ -112,7 +151,7 @@ func dragBand(c *ui.Context) {
 	}
 }
 
-func sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
+func (a *App) sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 	bar := c.TitleBar()
 	t := c.Theme()
 	label := "展开侧边栏"
@@ -121,14 +160,24 @@ func sidebarTitleBar(c *ui.Context, expanded bool, toggle func()) {
 	}
 	ui.Row(c).FillWidth().Height(max(34, bar.Height)).Padding(0, 0, 0, bar.Left+8).
 		AlignItems(ui.Center).DragWindow().Children(func() {
-		btn := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Tooltip(label).Size(28, 26).
-			Radius(7).Background(tint(t.TextMuted, 0.08))
+		btn := ui.ButtonBase(c).Margin(0, 10, 0, 0).Role(ui.RoleButton).Label(label).Tooltip(label).Size(28, 26).
+			Radius(7)
 		if btn.Hovered() {
 			btn.Background(t.SurfaceHover)
 		}
 		btn.Children(func() {
 			ui.Icon(c, sidebarMark).Size(17, 17).TextColor(t.TextMuted)
 		})
+		if a.tabsAvailable() && len(a.tabs.keys) < 2 {
+			ui.Spacer(c)
+			if a.headerGlyph(c, plusMark, "打开新标签页", t.TextMuted, false).Tooltip("新标签页 · Cmd/Ctrl + T").Clicked() {
+				a.chooseSessionFor(switchNewTab)
+			}
+			if a.headerGlyph(c, splitAgentMark, "选择分屏会话", t.TextMuted, false).Tooltip("在右侧分屏打开 · Cmd/Ctrl + D").Clicked() {
+				a.chooseSessionFor(switchBeside)
+			}
+			ui.Box(c).Width(9)
+		}
 		if btn.Clicked() {
 			toggle()
 		}
@@ -207,6 +256,39 @@ func (a *App) sessionPanes(c *ui.Context) {
 		a.filePane, p = nil, nil
 	}
 	result := a.results.panel
+	totalWidth := a.sessionPanesTotalWidth(c)
+	if a.btwVisible() && totalWidth >= minSessionPair {
+		aside := a.btw
+		a.tabs.stopPreview()
+		a.syncFileWatch(nil)
+		left := clampFloat32((totalWidth-1)*aside.ratio, 410, totalWidth-321)
+		a.tabs.mainWidth = left
+		c.Key("btw-pair")
+		ui.Split(c, &left, func() { a.main(c) }, func() {
+			if a.btw == aside && a.btwVisible() {
+				a.btwPane(c, aside)
+			}
+		}).SplitReset((totalWidth - 1) * .57).Fill()
+		if left != a.tabs.mainWidth {
+			aside.ratio = clampFloat32(left, 410, totalWidth-321) / (totalWidth - 1)
+		}
+		return
+	}
+	a.prepareSessionPair(totalWidth)
+	if peer := a.tabs.preview; peer != nil {
+		a.syncFileWatch(nil)
+		left := a.tabs.mainWidth
+		c.Key("session-pair")
+		ui.Split(c, &left, func() { a.main(c) }, func() {
+			if a.tabs.preview == peer {
+				a.sideConversationView(c, peer)
+			}
+		}).SplitReset((totalWidth - 1) * .55).Fill()
+		if left != a.tabs.mainWidth {
+			a.tabs.ratio = clampFloat32(left, 410, totalWidth-321) / (totalWidth - 1)
+		}
+		return
+	}
 	if !a.hasSidePane() || a.settings != nil || a.recap != nil || a.isReadingPaper() {
 		a.syncFileWatch(nil)
 		a.main(c)
@@ -297,9 +379,9 @@ func (a *App) main(c *ui.Context) {
 			ui.Column(c).Fill().Center().Gap(12).Padding(36).Children(func() {
 				switch {
 				case a.detailLoading:
-					ui.Text(c, "正在读取 session…").FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, "正在读取会话…").FontSize(12).TextColor(t.TextMuted)
 				case a.detailErr != "":
-					ui.Text(c, "打不开这个 session").FontSize(16).Bold().TextColor(t.Danger)
+					ui.Text(c, "无法打开这段会话").FontSize(16).Bold().TextColor(t.Danger)
 					ui.Text(c, a.detailErr).FontSize(12).TextColor(t.TextMuted).TextAlign(ui.Center)
 					if ui.PrimaryButton(c, "重试").Clicked() {
 						a.openSessionRoute(a.selected)
@@ -307,7 +389,7 @@ func (a *App) main(c *ui.Context) {
 				case len(a.sessions) == 0:
 					a.mark(c)
 					ui.Text(c, "oneAgent").FontSize(22).Bold()
-					ui.Text(c, "还没有收集到 session").TextColor(t.TextMuted)
+					ui.Text(c, "新建对话，或先添加一个工作空间").TextColor(t.TextMuted)
 					if a.listErr != "" {
 						ui.Text(c, a.listErr).FontSize(11).TextColor(t.Danger).TextAlign(ui.Center)
 					}
@@ -315,8 +397,24 @@ func (a *App) main(c *ui.Context) {
 				default:
 					a.mark(c)
 					ui.Text(c, "oneAgent").FontSize(22).Bold()
-					ui.Text(c, "从左侧选择一个 session").TextColor(t.TextMuted)
-					ui.Text(c, "目录、工作空间与活跃对话三种视图；打开后才计算价格").FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, "从侧栏选择一段对话，或开始新的任务").TextColor(t.TextMuted)
+				}
+				if !a.detailLoading && a.detailErr == "" {
+					ui.Row(c).Gap(9).Children(func() {
+						if ui.PrimaryButton(c, "新建对话").Clicked() {
+							a.openNewChat("")
+						}
+						if ui.Button(c, "创建工作空间").Clicked() {
+							a.openSettings()
+							a.settings.tab = 1
+							a.settings.wsCreateOpen = true
+						}
+					})
+					mod := "⌘"
+					if ui.Cmd != ui.Super {
+						mod = "Ctrl+"
+					}
+					ui.Text(c, mod+"1  会话      "+mod+"2  工作空间      "+mod+"K  搜索").FontSize(11.5).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
 				}
 			})
 			return
@@ -340,6 +438,12 @@ func (a *App) main(c *ui.Context) {
 			a.reviewOverview(c)
 		} else {
 			a.conversation(c)
+			// Prefetch after the transcript has consumed this frame's result
+			// updates, regardless of the toolbox position.
+			a.prepareToolbox(c, false)
+			b := &a.toolbox
+			b.wasOpen = b.open
+			b.openedBefore = b.openedBefore || b.open
 		}
 		if !completionOnly(a.detail.Session) {
 			a.composer(c)

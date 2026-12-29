@@ -88,6 +88,9 @@ var modelRates = map[string]Rates{
 	"gpt-6.2-sol":   {Provider: "openai", Model: "gpt-6.2-sol", InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2.5, OutputPerM: 10},
 	"gpt-6.2-astra": {Provider: "openai", Model: "gpt-6.2-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
 
+	// Standard, 30-minute cache writes. https://developers.openai.com/api/docs/pricing
+	"gpt-6.3-astra": {Provider: "openai", Model: "gpt-6.3-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
+
 	// Moonshot, from platform.moonshot.ai/docs/pricing. Kimi For Coding bills by
 	// subscription, so kimi-for-coding has no per-token price; the alias serves
 	// K2.8 Preview and is priced at that model's API list rates as an
@@ -112,7 +115,9 @@ var modelRates = map[string]Rates{
 	"gemini-3.1-pro":   {Provider: "google", Model: "gemini-3.1-pro", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2, OutputPerM: 12},
 	// 3.8 Flash's intro rate is in modelBands until 2027-01-01; this row is the
 	// published post-intro rate. Writes are implicit cache only, billed as input.
-	"gemini-3.8-flash":  {Provider: "google", Model: "gemini-3.8-flash", InputPerM: 1.5, CacheReadPerM: 0.15, CacheWritePerM: 1.5, OutputPerM: 7.5},
+	"gemini-3.8-flash": {Provider: "google", Model: "gemini-3.8-flash", InputPerM: 1.5, CacheReadPerM: 0.15, CacheWritePerM: 1.5, OutputPerM: 7.5},
+	// https://ai.google.dev/gemini-api/docs/pricing#gemini-helium
+	"gemini-helium":     {Provider: "google", Model: "gemini-helium", InputPerM: 1.5, CacheReadPerM: 0.075, CacheWritePerM: 1.5, OutputPerM: 7.5},
 	"gemini-4-hydrogen": {Provider: "google", Model: "gemini-4-hydrogen", InputPerM: 1.5, CacheReadPerM: 0.075, CacheWritePerM: 1.5, OutputPerM: 7.5},
 	// Argon's intro rate is in modelBands until 2026-12-01.
 	"gemini-4-argon":  {Provider: "google", Model: "gemini-4-argon", InputPerM: 4, CacheReadPerM: 0.2, CacheWritePerM: 4, OutputPerM: 20},
@@ -159,22 +164,18 @@ var modelBands = map[string][]Band{
 	"gpt-5.6-luna":  {{InputPerM: 1, CacheReadPerM: 0.1, CacheWritePerM: 1.25, OutputPerM: 6, To: day(2026, 7, 30)}},
 	"gpt-5.6-terra": {{InputPerM: 2.5, CacheReadPerM: 0.25, CacheWritePerM: 3.125, OutputPerM: 15, To: day(2026, 7, 30)}},
 	"gpt-5.6-sol":   {{InputPerM: 5, CacheReadPerM: 0.5, CacheWritePerM: 6.25, OutputPerM: 30, To: day(2026, 8, 21)}},
-	// DeepSeek charges peak rates from 01:00 to 04:00 and 06:00 to 10:00 UTC on
-	// weekdays; every other hour is off-peak. Weekends are off-peak all day,
-	// which needs a day-of-week condition, so a weekend call in a peak window is
-	// priced high here. The older date bands price DeepSeek V4 Flash before the
-	// 2026-08-17 peak/off-peak split and before V4.1 Flash replaced it on
-	// 2026-09-10; the peak windows come last so they win inside their hours.
+	// https://api-docs.deepseek.com/quick_start/pricing
+	// Peak hours apply only after the split on eligible weekdays.
 	"deepseek-v4-flash": {
 		{InputPerM: 0.14, CacheReadPerM: 0.0028, CacheWritePerM: 0.14, OutputPerM: 0.28, To: day(2026, 8, 17)},
 		{InputPerM: 0.22, CacheReadPerM: 0.007, CacheWritePerM: 0.22, OutputPerM: 0.66, From: day(2026, 8, 17), To: day(2026, 9, 10)},
-		{InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2, StartHour: 1, EndHour: 4},
-		{InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2, StartHour: 6, EndHour: 10},
+		{InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2, From: day(2026, 8, 17), StartHour: 1, EndHour: 4},
+		{InputPerM: 0.3, CacheReadPerM: 0.006, CacheWritePerM: 0.3, OutputPerM: 1.2, From: day(2026, 8, 17), StartHour: 6, EndHour: 10},
 	},
 	"deepseek-v4-pro": {
 		{InputPerM: 0.435, CacheReadPerM: 0.003625, CacheWritePerM: 0.435, OutputPerM: 0.87, To: day(2026, 8, 17)},
-		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, StartHour: 1, EndHour: 4},
-		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, StartHour: 6, EndHour: 10},
+		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, From: day(2026, 8, 17), StartHour: 1, EndHour: 4},
+		{InputPerM: 1.32, CacheReadPerM: 0.044, CacheWritePerM: 1.32, OutputPerM: 3.96, From: day(2026, 8, 17), StartHour: 6, EndHour: 10},
 	},
 	"gemini-4-argon": {
 		{InputPerM: 2, CacheReadPerM: 0.1, CacheWritePerM: 2, OutputPerM: 10, To: day(2026, 12, 1)},
@@ -185,6 +186,24 @@ var modelBands = map[string][]Band{
 	"gemini-3.8-flash": {
 		{InputPerM: 0.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75, OutputPerM: 3.75, To: day(2027, 1, 1)},
 	},
+}
+
+// Both UTC peak windows fall on the same calendar day in China.
+// State Council holiday schedules, notices 2025/7 and 2026/10. The split
+// started in August 2026. Add the next schedule once announced.
+func deepseekOffDay(at time.Time) bool {
+	if day := at.Weekday(); day == time.Saturday || day == time.Sunday {
+		return true
+	}
+	year, month, day := at.Date()
+	md := int(month)*100 + day
+	switch year {
+	case 2026:
+		return md >= 925 && md <= 927 || md >= 1001 && md <= 1007
+	case 2027:
+		return md <= 103 || md >= 205 && md <= 213 || md >= 403 && md <= 405 || md >= 501 && md <= 505 || md == 609 || md == 915 || md >= 1001 && md <= 1007
+	}
+	return false
 }
 
 // covers reports whether a call at the given time is inside the band.
@@ -235,6 +254,7 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^gpt[-_]5[-.]2-codex`), "gpt-5.2-codex"},
 	{regexp.MustCompile(`^gpt[-_]5[.]2$`), "gpt-5.2"},
 	{regexp.MustCompile(`^gpt[-_]5[-.]5`), "gpt-5.5"},
+	{regexp.MustCompile(`^gpt-6[.]3-astra(-(low|medium|high|xhigh|max|[0-9]{4}-[0-9]{2}-[0-9]{2}))?$`), "gpt-6.3-astra"},
 	{regexp.MustCompile(`^gpt[-_]6[.]2-sol`), "gpt-6.2-sol"},
 	{regexp.MustCompile(`^gpt[-_]6[.]2-astra`), "gpt-6.2-astra"},
 	{regexp.MustCompile(`^gpt[-_]6[.]1-sol`), "gpt-6.1-sol"},
@@ -264,15 +284,15 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^kimi-k2[.]6`), "kimi-k2.6"},
 	{regexp.MustCompile(`^gpt[-_]5-codex`), "gpt-5-codex"},
 	{regexp.MustCompile(`^gpt[-_]5$`), "gpt-5"},
-	{regexp.MustCompile(`^gemini-4-neon`), "gemini-4-neon"},
-	{regexp.MustCompile(`^gemini-4-argon`), "gemini-4-argon"},
+	{regexp.MustCompile(`^gemini-helium-(low|medium|high|xhigh|max)$`), "gemini-helium"},
+	{regexp.MustCompile(`^gemini-4-neon-(low|medium|high|xhigh|max)$`), "gemini-4-neon"},
+	{regexp.MustCompile(`^gemini-4-argon-(low|medium|high|xhigh|max)$`), "gemini-4-argon"},
 	{regexp.MustCompile(`^gemini-4-carbon-(low|medium|high|xhigh|max)$`), "gemini-4-carbon"},
-	{regexp.MustCompile(`^gemini-4-hydrogen`), "gemini-4-hydrogen"},
+	{regexp.MustCompile(`^gemini-4-hydrogen-(low|medium|high|xhigh|max)$`), "gemini-4-hydrogen"},
 	// 3.8 before the gemini-3 flash prefix, or agy's gemini-3.8-flash-high
 	// prices as Gemini 3 Flash.
 	{regexp.MustCompile(`^gemini-3[.]8.*flash`), "gemini-3.8-flash"},
 	{regexp.MustCompile(`^gemini-3[.]1.*pro`), "gemini-3.1-pro"},
-	{regexp.MustCompile(`^gemini-3[.]8.*flash`), "gemini-3.8-flash"},
 	{regexp.MustCompile(`^gemini-3.*flash`), "gemini-3-flash"},
 	{regexp.MustCompile(`^gemini-3.*pro`), "gemini-3-pro"},
 	{regexp.MustCompile(`^gemini-2\.5.*flash`), "gemini-2.5-flash"},
@@ -282,8 +302,8 @@ var aliasRules = []struct {
 	{regexp.MustCompile(`^grok-4[.]7`), "grok-4.7"},
 	{regexp.MustCompile(`^grok-4[.]6`), "grok-4.6"},
 	{regexp.MustCompile(`^grok-4[.]5`), "grok-4.5"},
-	{regexp.MustCompile(`^deepseek.*flash`), "deepseek-v4-flash"},
-	{regexp.MustCompile(`^deepseek.*pro`), "deepseek-v4-pro"},
+	{regexp.MustCompile(`^deepseek(-v4([.]1)?)?-flash(-[0-9]{4}|-vision-exp)?$`), "deepseek-v4-flash"},
+	{regexp.MustCompile(`^deepseek(-v4)?-pro(-[0-9]{4})?$`), "deepseek-v4-pro"},
 }
 
 var (
@@ -358,6 +378,9 @@ func ratesFor(id string, at time.Time) Rates {
 		return rates
 	}
 	for _, band := range modelBands[id] {
+		if rates.Provider == "deepseek" && band.EndHour != 0 && deepseekOffDay(at.UTC()) {
+			continue
+		}
 		if band.covers(at) {
 			rates.InputPerM, rates.CacheReadPerM = band.InputPerM, band.CacheReadPerM
 			rates.CacheWritePerM, rates.OutputPerM = band.CacheWritePerM, band.OutputPerM
@@ -405,6 +428,7 @@ var longContextRules = map[string]longContextRule{
 	"gpt-6.1-terra":       openaiLongContext,
 	"gpt-6.2-sol":         openaiLongContext,
 	"gpt-6.2-astra":       openaiLongContext,
+	"gpt-6.3-astra":       openaiLongContext,
 	"grok-4.5":            grokLongContext,
 	"grok-4.6":            grokLongContext,
 	"grok-4.7":            grokLongContext,

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/gatewayclient"
@@ -496,11 +497,17 @@ func (f *Fleet) ForkTarget(ctx context.Context, key string, target engine.ForkTa
 // answerAside forks at the native end, including when the parent is busy.
 // Wait on exactly the new turn, never the last assistant event in copied history.
 func (f *Fleet) answerAside(ctx context.Context, key, question string) (string, error) {
-	r, row, ok := f.controlRow(ctx, key)
+	result, err := f.asideTurn(ctx, daemonapi.BTWTurnRequest{BTWRequest: daemonapi.BTWRequest{Key: key, Question: question}}, nil)
+	return result.Answer, err
+}
+
+func (f *Fleet) asideTurn(ctx context.Context, p daemonapi.BTWTurnRequest, update func(engine.Event)) (daemonapi.BTWTurnResult, error) {
+	r, row, ok := f.controlRow(ctx, p.Key)
 	if !ok || (r.kind != fleetManaged && r.kind != fleetLocal) {
-		return "", errors.New("请选择本机会话进行临时提问")
+		return daemonapi.BTWTurnResult{}, errors.New("请选择本机会话进行临时提问")
 	}
-	return f.manager.AnswerAside(ctx, session.Aside{Engine: r.engine, CWD: r.cwd, ManagedID: r.managed, NativeID: r.native, Model: row.Model, Effort: row.Effort, Question: question}, f.publishConversation)
+	id, answer, err := f.manager.AsideTurn(ctx, session.Aside{Engine: r.engine, CWD: r.cwd, ManagedID: r.managed, NativeID: r.native, Model: row.Model, Effort: row.Effort, Question: p.Question}, p.BranchID, f.publishConversation, update)
+	return daemonapi.BTWTurnResult{BranchID: id, Answer: answer}, err
 }
 
 // Compact summarizes a conversation's context through its CLI. The CLI runs it

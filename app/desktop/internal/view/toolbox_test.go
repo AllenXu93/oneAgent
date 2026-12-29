@@ -681,3 +681,30 @@ func TestAgyToolboxDoesNotReuseStaleMatchingSample(t *testing.T) {
 		}
 	}
 }
+
+func TestToolboxWindowFallback(t *testing.T) {
+	for _, tc := range []struct {
+		driver, id string
+		want       int64
+	}{
+		{"agy", "gemini-helium-xhigh", 512000}, {"agy", "google/gemini-4-neon-medium", 512000},
+		{"codex", "openai/gpt-6.3-astra", 1050000}, {"pi", "deepseek/DeepSeek-V4.1-Flash-1214", 1000000},
+		{"pi", "gemini-4-neon", 0}, {"agy", "unknown", 0},
+	} {
+		d := &model.Detail{Session: model.Session{Engine: tc.driver, Model: tc.id, Remote: true}}
+		var b sessionToolbox
+		s, _, hint := b.contextSample(d)
+		if s.Window != tc.want || hint != (tc.want > 0) || s.Tokens != 0 || d.Context.Window != 0 {
+			t.Errorf("%s: %+v %v", tc.id, s, hint)
+		}
+		d.Context = engine.ContextSnapshot{Tokens: 123, Window: 999}
+		if s, _, hint := b.contextSample(d); s.Window != 999 || hint {
+			t.Fatal("replaced measured window")
+		}
+	}
+	d := &model.Detail{Session: model.Session{Engine: "agy"}, Context: engine.ContextSnapshot{Model: "gemini-helium", Tokens: 2000}, ContextAt: time.Now()}
+	b := sessionToolbox{native: &nativeContext{data: engine.ContextInventory{Sample: engine.ContextSnapshot{Model: "other", Tokens: 2000, Window: 999}}}}
+	if s, _, hint := b.contextSample(d); s.Window != 512000 || !hint {
+		t.Fatal("different model, same token count", s)
+	}
+}

@@ -68,6 +68,11 @@ func TestPriceForModel(t *testing.T) {
 		{"funcloud/claude-opus-4-7", "claude-opus-4.7"},
 		{"claude-fable-5", "claude-fable-5"},
 		{"gemini-3.1-pro-preview", "gemini-3.1-pro"},
+		{"google/gemini-helium-xhigh", "gemini-helium"},
+		{"openai/gpt_6.3-astra-high", "gpt-6.3-astra"},
+		{"deepseek/DeepSeek-V4.1-Flash-1214[1M]", "deepseek-v4-flash"},
+		{"DeepSeek-V4-Pro-0813", "deepseek-v4-pro"},
+		{"deepseek-future-pro", ""},
 		{"gemini-4-neon-medium", "gemini-4-neon"},
 		{"gemini-4-argon-high", "gemini-4-argon"},
 		{"gemini-4-hydrogen-xhigh", "gemini-4-hydrogen"},
@@ -370,5 +375,26 @@ func TestSum(t *testing.T) {
 	want := (1500*1.25 + 150*10 + 800*0.125) / 1_000_000
 	if math.Abs(totals.CostUSD-want) > 1e-12 {
 		t.Fatalf("cost = %v, want %v", totals.CostUSD, want)
+	}
+}
+
+func TestUpdatedRatesAndPeakCalendar(t *testing.T) {
+	at := day(2026, 12, 29)
+	if r, ok := LongContextRates("gpt-6.3-astra", at); !ok || r.InputPerM != 16 || r.OutputPerM != 60 || r.CacheWritePerM != 20 || r.CacheReadPerM != .8 {
+		t.Fatal(r)
+	}
+	if r, ok := RatesAt("gemini-helium-high", at); !ok || r.InputPerM != 1.5 || r.OutputPerM != 7.5 || r.CacheReadPerM != .075 {
+		t.Fatal(r)
+	}
+	for _, tc := range []struct {
+		date time.Time
+		rate float64
+	}{
+		{day(2026, 8, 3), .14}, {day(2026, 9, 25), .15}, {day(2026, 12, 26), .15}, {day(2026, 12, 27), .15}, {day(2026, 12, 28), .3}, {day(2027, 2, 8), .15},
+	} {
+		at := tc.date.Add(2 * time.Hour).In(time.FixedZone("test", -8*3600))
+		if r, ok := RatesAt("deepseek-flash", at); !ok || r.InputPerM != tc.rate {
+			t.Errorf("%v: %+v", at, r)
+		}
 	}
 }

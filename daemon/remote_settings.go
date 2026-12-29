@@ -97,14 +97,20 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 	token := p.Token
 	ca := strings.TrimSpace(p.CA)
 
-	f.remoteCfgMu.Lock()
-	if token == "" {
-		token = f.remoteToken
-	}
+	f.remoteCfgMu.RLock()
+	savedURL, savedToken := f.remoteURL, f.remoteToken
+	f.remoteCfgMu.RUnlock()
 	if url == "" {
-		url = f.remoteURL
+		url = savedURL
 	}
-	f.remoteCfgMu.Unlock()
+	if token == "" {
+		// A blank password field may reuse a credential only for its own
+		// gateway, even when saving the new URL with remote mode disabled.
+		if savedToken != "" && strings.TrimRight(url, "/") != strings.TrimRight(savedURL, "/") {
+			return f.RemoteSettings(), errors.New("更换网关地址时请重新填写访问令牌")
+		}
+		token = savedToken
+	}
 
 	var client fleetBackend
 	if p.Enabled {

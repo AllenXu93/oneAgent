@@ -175,7 +175,7 @@ In complex engineering workflows, different models excel at different tasks. one
 
 Built with [mygo](https://github.com/egoist/mygo), our native desktop client **completely eliminates Electron, Node, and WebView overhead**. It compiles into a single native binary that launches in milliseconds with low CPU and memory footprints.
 
-* **Multi-Dimensional Navigation**: Switch effortlessly between **Active Conversations**, **Directory Trees**, and **Workspaces**. Includes time-based filtering (1h / 1d / 1w) and unread notification indicators.
+* Switch between **Sessions**, **Workspaces**, and **Board**, or filter by time. Sessions and Board group child agents under their parents and show pending questions even when a group is collapsed.
 * **Smart Composer**:
   - Type `/` to open the **Skill Slash Command menu** and quickly inject registered instructions.
   - Highlights quoted text references, placed seamlessly behind command text.
@@ -189,7 +189,7 @@ Built with [mygo](https://github.com/egoist/mygo), our native desktop client **c
 +-----------------------------------------------------------------------------------------------------------------------+
 | oneAgent Desktop  [Workspace: backend-core]                                [ Search sessions, folders, workspaces... ]|
 +------------------------------------+----------------------------------------------------------------------------------+
-| View: [Active Sessions] (Dirs) (WS)| ⚡ backend-core / fix-auth-deadlock                                 [Claude 3.7 Sonnet] |
+| View: [Sessions] (Workspaces) (Board)| ⚡ backend-core / fix-auth-deadlock                                 [Claude 3.7 Sonnet] |
 | Filter: [All Engines v] [1 Day v]  | CWD: /Users/alexx/work/auth-service  ·  Tokens: 42.5k  ·  Cost: $0.18            |
 +------------------------------------+----------------------------------------------------------------------------------+
 |  ▼ 📂 /Users/alexx/work/auth       | 👤 User (15:20):                                                                 |

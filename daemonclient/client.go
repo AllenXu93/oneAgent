@@ -24,6 +24,7 @@ import (
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/daemonctl"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -164,7 +165,7 @@ func (c *ConversationClient) request(ctx context.Context, path string, p any) (i
 		if resp.StatusCode == http.StatusNotFound && (path == "/fleet/desktop-state" || path == "/fleet/desktop-state/save") {
 			return nil, errors.New("当前 daemon 不支持桌面状态数据库，请升级并重启本机 oneagent daemon")
 		}
-		if resp.StatusCode == http.StatusNotFound && path == "/fleet/btw" {
+		if resp.StatusCode == http.StatusNotFound && (path == "/fleet/btw" || path == "/fleet/btw/turn") {
 			return nil, ErrAsideUnavailable
 		}
 		if resp.StatusCode == http.StatusBadRequest && path == "/fleet/review" {
@@ -433,6 +434,36 @@ func (c *ConversationClient) AnswerAside(ctx context.Context, key, question stri
 	var answer string
 	err := c.post(ctx, "/fleet/btw", daemonapi.BTWRequest{Key: key, Question: question}, &answer)
 	return answer, err
+}
+
+// AsideTurn uses a separate route so old daemons cannot ignore a branch ID
+// and silently start a second fork.
+func (c *ConversationClient) AsideTurn(ctx context.Context, p daemonapi.BTWTurnRequest, update func(engine.Event)) (daemonapi.BTWTurnResult, error) {
+	p.Stream = update != nil
+	body, err := c.request(ctx, "/fleet/btw/turn", p)
+	if err != nil {
+		return daemonapi.BTWTurnResult{}, err
+	}
+	defer body.Close()
+	dec := json.NewDecoder(body)
+	for {
+		var frame daemonapi.BTWTurnResult
+		if err := dec.Decode(&frame); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return daemonapi.BTWTurnResult{}, err
+		}
+		if frame.Error != "" {
+			return frame, errors.New(frame.Error)
+		}
+		if frame.Event == nil {
+			return frame, nil
+		}
+		if update != nil {
+			update(*frame.Event)
+		}
+	}
 }
 
 // Fork branches a conversation. at is the native message to keep up to, empty

@@ -23,7 +23,7 @@ import (
 //   - Normal turn-to-turn spacing stays 26pt; the last turn to the first
 //     queued row is 8–10pt; consecutive queued rows are 4–6pt apart with
 //     32–34pt row height.
-//   - Queued row actions (取回编辑 / 删除 / steer) stay inside their row and
+//   - Queued row actions (取回编辑 / 删除 / 加入本轮) stay inside their row and
 //     never overlap or clip, including at 760×520.
 //   - Scrolling up 4pt from the bottom shows an accessible "回到底部" control
 //     that floats (no extra layout row), does not cover the queued row's
@@ -195,92 +195,19 @@ func measureQueueRow(t *testing.T, w *ui.Tester, i int) queueRowGeom {
 		InnerTop: cy - half, InnerBot: queueRectBottom(row), Height: 2 * half,
 	}
 	for _, a := range w.AccessAll() {
-		if a.Name == "steer" && math.Abs(float64(queueCenterY(a.Bounds)-cy)) <= 2 {
+		if a.Role != ui.RoleButton || math.Abs(float64(queueCenterY(a.Bounds)-cy)) > 2 {
+			continue
+		}
+		switch a.Name {
+		case "加入本轮":
 			g.Steer = a.Bounds
+		case "取回编辑":
+			g.Edit = a.Bounds
+		case "删除":
+			g.Delete = a.Bounds
 		}
 	}
-	// queueIcon is a mouse-only Row without a Label, so mygo omits it from
-	// the accessibility tree. Locate the glyph to place the pointer, then
-	// measure the actual hover hit box rather than treating glyph pixels as
-	// the button bounds.
-	trashGlyph := queueGlyphBox(w, g, g.Steer.X-2, g.Steer.X-40, func(c color.RGBA) bool {
-		return c.R > 180 && c.G < 120 && c.B < 120
-	})
-	pencilGlyph := queueGlyphBox(w, g, trashGlyph.X-2, trashGlyph.X-40, func(c color.RGBA) bool {
-		return c.R < 180 && math.Abs(float64(c.R)-float64(c.B)) < 25
-	})
-	g.Delete = queueHoverHitBox(w, trashGlyph, g.Row)
-	g.Edit = queueHoverHitBox(w, pencilGlyph, g.Row)
 	return g
-}
-
-func queueGlyphBox(w *ui.Tester, g queueRowGeom, xFrom, xTo float32, match func(color.RGBA) bool) ui.Rect {
-	img := w.Image()
-	b := img.Bounds()
-	y0 := min(max(int(g.InnerTop)+1, 0), b.Dy()-1)
-	y1 := min(max(int(g.InnerBot)-1, y0), b.Dy()-1)
-	lo := min(max(int(xTo), 0), b.Dx()-1)
-	hi := min(max(int(xFrom), lo), b.Dx()-1)
-	var box ui.Rect
-	for y := y0; y <= y1; y++ {
-		for x := lo; x <= hi; x++ {
-			if !match(img.RGBAAt(x, y)) {
-				continue
-			}
-			if box.W == 0 {
-				box = ui.Rect{X: float32(x), Y: float32(y), W: 1, H: 1}
-				continue
-			}
-			r := float32(x + 1)
-			bot := float32(y + 1)
-			if r > queueRectRight(box) {
-				box.W = r - box.X
-			}
-			if bot > queueRectBottom(box) {
-				box.H = bot - box.Y
-			}
-		}
-	}
-	return box
-}
-
-// queueHoverHitBox hovers the glyph center and measures the non-background
-// hover box around it (icon ink plus its padded hit area).
-func queueHoverHitBox(w *ui.Tester, glyph, row ui.Rect) ui.Rect {
-	if glyph.W == 0 || glyph.H == 0 {
-		return ui.Rect{}
-	}
-	cx, cy := glyph.X+glyph.W/2, glyph.Y+glyph.H/2
-	w.Move(cx, cy)
-	img := w.Image()
-	b := img.Bounds()
-	ix, iy := min(max(int(cx), 0), b.Dx()-1), min(max(int(cy), 0), b.Dy()-1)
-	inside := func(x, y int) bool {
-		if x < 0 || y < 0 || x >= b.Dx() || y >= b.Dy() {
-			return false
-		}
-		c := img.RGBAAt(x, y)
-		return c.R < 250 || c.G < 250 || c.B < 250
-	}
-	top := iy
-	for top > int(row.Y) && inside(ix, top-1) {
-		top--
-	}
-	bot := iy
-	for bot < int(queueRectBottom(row))-1 && inside(ix, bot+1) {
-		bot++
-	}
-	left := ix
-	for left > int(row.X) && inside(left-1, iy) {
-		left--
-	}
-	right := ix
-	for right < int(queueRectRight(row))-1 && inside(right+1, iy) {
-		right++
-	}
-	// Park the pointer on empty row padding so later checks are unhovered.
-	w.Move(row.X+2, cy)
-	return ui.Rect{X: float32(left), Y: float32(top), W: float32(right - left + 1), H: float32(bot - top + 1)}
 }
 
 func assertQueueActionsUnclipped(t *testing.T, g queueRowGeom, winW float32) {
@@ -288,7 +215,7 @@ func assertQueueActionsUnclipped(t *testing.T, g queueRowGeom, winW float32) {
 	controls := []struct {
 		name string
 		r    ui.Rect
-	}{{"取回编辑", g.Edit}, {"删除", g.Delete}, {"steer", g.Steer}}
+	}{{"取回编辑", g.Edit}, {"删除", g.Delete}, {"加入本轮", g.Steer}}
 	for i, c := range controls {
 		if c.r.W < 14 || c.r.H < 12 {
 			t.Errorf("queue row %d %s control missing or clipped: %+v", g.Index, c.name, c.r)
@@ -406,7 +333,7 @@ func TestQueueLayoutBackToBottom(t *testing.T) {
 				t.Errorf("back-to-bottom control out of place: %+v", bt.Bounds)
 			}
 			for _, a := range w.AccessAll() {
-				if a.Bounds.X < testSidebarWidth || (a.Name != "steer" && a.Description != "取回编辑" && a.Description != "删除") {
+				if a.Bounds.X < testSidebarWidth || (a.Name != "加入本轮" && a.Description != "取回编辑" && a.Description != "删除") {
 					continue
 				}
 				cx, cy := a.Bounds.X+a.Bounds.W/2, queueCenterY(a.Bounds)

@@ -52,7 +52,7 @@ func TestQueuedMessageActionsWaitForSendReceipt(t *testing.T) {
 		}
 	}, 650, 100)
 	queue.Frame()
-	if !queue.HasText("正在发送…") || queue.HasText("已排队") || queue.HasText("steer") {
+	if !queue.HasText("正在发送…") || queue.HasText("已排队") || queue.HasText("加入本轮") {
 		t.Errorf("before receipt: %v", queue.Texts())
 	}
 	if app.steerPending(pending[0]) {
@@ -62,7 +62,7 @@ func TestQueuedMessageActionsWaitForSendReceipt(t *testing.T) {
 	acknowledge()
 	app.watching.Wait()
 	queue.Frame()
-	if !queue.HasText("已排队") || !queue.HasText("steer") {
+	if !queue.HasText("已排队") || !queue.HasText("加入本轮") {
 		t.Fatalf("after receipt: %v", queue.Texts())
 	}
 	pending = app.pendings(key)

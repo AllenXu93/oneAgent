@@ -139,6 +139,7 @@ const (
 
 // openRecap shows the review page and reads its first page of sessions.
 func (a *App) openRecap() {
+	a.closeBoard()
 	a.settings = nil
 	a.newChat = nil
 	a.pickOpen = ""

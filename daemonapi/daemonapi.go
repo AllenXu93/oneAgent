@@ -143,10 +143,10 @@ type FleetNewSession struct {
 
 // FleetSend is one message to an existing conversation.
 type FleetSend struct {
-	Key       string   `json:"key"`
-	Text      string   `json:"text"`
-	Images    []string `json:"images,omitempty"`
-	RequestID string   `json:"request_id,omitempty"`
+	Key         string   `json:"key"`
+	Text        string   `json:"text"`
+	Images      []string `json:"images,omitempty"`
+	RequestID   string   `json:"request_id,omitempty"`
 	Model       string   `json:"model,omitempty"`
 	Effort      string   `json:"effort,omitempty"`
 	ServiceTier string   `json:"service_tier,omitempty"`
@@ -333,6 +333,19 @@ type RemoteSettingsChange struct {
 type BTWRequest struct {
 	Key      string `json:"key"`
 	Question string `json:"question"`
+}
+
+type BTWTurnRequest struct {
+	BTWRequest
+	Stream   bool   `json:"stream,omitempty"`
+	BranchID string `json:"branch_id,omitempty"`
+}
+
+type BTWTurnResult struct {
+	BranchID string        `json:"branch_id,omitempty"`
+	Answer   string        `json:"answer,omitempty"`
+	Event    *engine.Event `json:"event,omitempty"`
+	Error    string        `json:"error,omitempty"`
 }
 
 type ForkRequest struct {

@@ -207,7 +207,7 @@ func (a *App) attachmentStripWidth(c *ui.Context, inNewChat bool) float32 {
 		innerW = min(mainW, 760) - 80 - panelInset
 	} else {
 		pad := a.conversationSidePadding()
-		innerW = min(mainW-2*pad, conversationWidth) - panelInset
+		innerW = min(mainW-2*pad, a.chatWidth()) - panelInset
 	}
 	return max(float32(draftCardWidth), innerW)
 }

@@ -33,6 +33,7 @@ func (a *App) openGroupChat(n *tree.Node) {
 	if n.Project {
 		// A provider project is not a oneAgent workspace registration.
 		a.newChat.Workspace, a.newChat.workspacePath = noWorkspace, ""
+		a.syncNewChat(a.newChat)
 	}
 }
 

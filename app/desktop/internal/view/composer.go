@@ -15,7 +15,7 @@ func composerPanel(c *ui.Context) ui.Element {
 	t := c.Theme()
 	return ui.Column(c).FillWidth().AlignSelf(ui.Center).
 		Padding(13, 14, 12, 14).Gap(8).
-		Radius(20).Background(t.Surface).Border(1, t.Border)
+		Radius(16).Background(t.Surface).Border(1, tint(t.Text, .14)).Shadow(0, 3, 14, 0, ui.RGBA(0, 0, 0, .065))
 }
 
 // sidebarShownFor mirrors frame.go's sidebarHidden for the width the window is
@@ -27,7 +27,7 @@ func (a *App) sidebarShownFor(width float32) bool {
 	if a.settings != nil {
 		return true
 	}
-	if a.sidebarCollapsed {
+	if a.sidebarCollapsed || a.btwVisible() && width-a.sidebarWidth < minSessionPair {
 		return false
 	}
 	if a.hasSidePane() && width-a.sidebarWidth < 680 {
@@ -43,6 +43,9 @@ func (a *App) sidebarShownFor(width float32) bool {
 // the file pane's split already taken out. Both the session composer and the
 // new-conversation card size themselves from it.
 func (a *App) mainPaneWidth(c *ui.Context) float32 {
+	if a.tabs.mainWidth > 0 {
+		return a.tabs.mainWidth
+	}
 	width, _ := c.Size()
 	if a.sidebarShownFor(width) {
 		width -= a.sidebarWidth
@@ -58,7 +61,7 @@ func (a *App) mainPaneWidth(c *ui.Context) float32 {
 }
 
 func (a *App) composerPaneWidth(c *ui.Context) float32 {
-	return min(a.mainPaneWidth(c), conversationWidth)
+	return min(a.mainPaneWidth(c), a.chatWidth())
 }
 
 // composerNarrowLimit is the column width below which a single row can no
@@ -104,9 +107,9 @@ func (a *App) composerPad(c *ui.Context) float32 {
 
 func (a *App) composerCard(c *ui.Context) ui.Element {
 	if a.composerNarrow(c) {
-		return composerPanelNarrow(c).MaxWidth(conversationWidth)
+		return composerPanelNarrow(c).MaxWidth(a.chatWidth())
 	}
-	return composerPanel(c).MaxWidth(conversationWidth)
+	return composerPanel(c).MaxWidth(a.chatWidth())
 }
 
 func (a *App) composerBar(c *ui.Context, attachmentActions, controls, actions func()) {
@@ -115,19 +118,17 @@ func (a *App) composerBar(c *ui.Context, attachmentActions, controls, actions fu
 	actionBar := func(grow bool) {
 		// One line of pickers: when the room runs out the chips shorten
 		// rather than wrap, so the action never lands on a line of its
-		// own. Only a wide pane may wrap, where there is room to spare.
-		pickers := ui.Row(c).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center)
+		// own. The narrow layout below gives the controls a separate row.
+		pickers := ui.Row(c).Shrink(1).MinWidth(0).Gap(3).AlignItems(ui.Center)
 		if grow {
 			pickers.Grow(1)
-		} else {
-			pickers.Wrap()
 		}
 		pickers.Children(controls)
 		actions()
 	}
 	row := func() ui.Element { return ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).MinHeight(32) }
 	switch {
-	case narrow:
+	case narrow && a.tabs.mainWidth == 0:
 		// The narrowest card stacks every group instead of squeezing
 		// them together: attachments and conversation actions wrap,
 		// each selector gets a line it can wrap on, and stop/send keep
@@ -171,7 +172,14 @@ func (a *App) composerInput(c *ui.Context, draft *string, engineID string) ui.El
 	if a.composerNarrow(c) {
 		maxLines = 3
 	}
-	return ui.TextArea(c, draft).Lines(1, maxLines).FillWidth().
+	input := ui.TextArea(c, draft).Lines(1, maxLines).FillWidth()
+	if style := a.display.Appearance; style.Monospace {
+		input.Font("monospace")
+	}
+	if size := a.display.Appearance.FontSize; size >= 12 && size <= 20 {
+		input.FontSize(size)
+	}
+	return input.
 		MinHeight(38).Padding(6, 6).Background(c.Theme().Surface).Border(0, c.Theme().Surface).
 		Placeholder(a.composerPlaceholder(engineID))
 }
@@ -191,7 +199,7 @@ func (a *App) composer(c *ui.Context) {
 			return
 		}
 		a.agentActions(c)
-		a.btwView(c)
+		a.btwCollapsed(c)
 		a.reviewPickerView(c, s)
 		a.reviewProgress(c, s)
 		panel := a.composerCard(c)
@@ -235,15 +243,15 @@ func (a *App) composer(c *ui.Context) {
 			}
 			items := slashItems(commands, skills)
 			ta := a.composerInput(c, &a.draft, targetCLI).
-				Tooltip("Enter 发送 · Shift+Enter 换行 · Ctrl+Enter 并入当前 turn · / 唤起指令与技能 · ⌘V 粘贴图片")
+				Tooltip(a.sendHint())
 			ta = ta.OnPaste(a.takePaste)
 			if a.toolbox.focusDraft {
 				ta.Focus().SetTextSelection(len(a.draft), len(a.draft))
 				a.toolbox.focusDraft = false
 			}
-			c.OnShortcut(ui.Cmd, ui.KeyV, func() {
-				a.takePaste("")
-			})
+			if !a.btwVisible() || ta.Focused() {
+				c.OnShortcut(ui.Cmd, ui.KeyV, func() { a.takePaste("") })
+			}
 			// Typing and clicking inside the input are not key events; the frame
 			// compares the draft and the caret with what history put there.
 			if from, to := ta.TextSelection(); true {
@@ -282,12 +290,11 @@ func (a *App) composer(c *ui.Context) {
 							return true
 						}
 					}
-					// Ctrl+Enter sends the message and steers it into the
-					// running turn. Keep the text when the send cannot start
+					// Ctrl+Enter reverses the queue preference. Keep text when a send cannot start
 					// (another request is still on its way), so the keystroke
 					// never silently loses a message.
 					text := k.Text()
-					if a.sendWith(text, k.Mods == ui.Ctrl) && !preparing {
+					if a.sendWith(text, a.display.Behavior.PreferSteer != (k.Mods == ui.Ctrl)) && !preparing {
 						k.SetText("")
 					}
 					return true
@@ -304,7 +311,7 @@ func (a *App) composer(c *ui.Context) {
 				// has typed or moved the caret, the arrows move the caret;
 				// replacing a draft they are writing is never what they meant.
 				// Browsing itself keeps working through multi-line prompts.
-				if k.Mods == 0 {
+				if k.Mods == 0 && !a.display.Behavior.DisableHistory {
 					switch k.Key {
 					case ui.KeyUp:
 						if a.browsingHistory(a.selected) || a.canBrowseHistory(a.selected) {
@@ -442,22 +449,20 @@ func (a *App) stopButton(c *ui.Context, key string) {
 // sendButton is the round arrow at the composer's right. It is the only
 // control that waits while a request is on its way.
 func (a *App) sendButton(c *ui.Context, canSend bool) {
-	composerSend(c, "发送", canSend, func() { a.send(a.draft) })
+	a.composerSend(c, "发送", canSend, func() { a.send(a.draft) })
 }
 
-func composerSend(c *ui.Context, label string, canSend bool, send func()) {
+func (a *App) composerSend(c *ui.Context, label string, canSend bool, send func()) {
 	t := c.Theme()
 	bg, fg := t.SurfaceHover, t.TextMuted
 	if canSend {
-		// The send action is ink on paper, not another accent: the window's
-		// actions are told apart by weight, not by a second color.
-		bg, fg = t.Text, t.Background
+		bg, fg = a.colors(c).action, t.Background
 	}
 	btn := ui.Row(c).Width(30).Height(30).Radius(15).
 		Justify(ui.Center).AlignItems(ui.Center).
 		Background(bg).Role(ui.RoleButton).Label(label).Tooltip(label)
 	if canSend && btn.Hovered() {
-		btn.Background(t.Text.Mix(t.Background, 0.18))
+		btn.Background(bg.Mix(t.Text, 0.18))
 	}
 	btn.Children(func() {
 		ui.Icon(c, arrowUpMark).Size(13, 13).TextColor(fg)
@@ -506,11 +511,11 @@ func (a *App) queuedRow(c *ui.Context, p pendingSend) {
 	if p.awaitingReceipt() {
 		status = "正在发送…"
 	}
-	ui.Row(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Height(34).
+	ui.Row(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).Height(34).
 		Gap(6).AlignItems(ui.Center).Padding(0, 10).Radius(7).
 		Background(t.Surface).Children(func() {
-		ui.Text(c, status).FontSize(10).FontWeight(600).TextColor(t.TextMuted)
-		ui.Text(c, label).FontSize(11).SingleLine().Grow(1).Tooltip(text)
+		ui.Text(c, status).FontSize(11).FontWeight(600).TextColor(t.TextMuted)
+		ui.Text(c, label).FontSize(12.5).SingleLine().Grow(1).Shrink(1).MinWidth(0).Tooltip(text)
 		if p.TurnID == "" || p.awaitingReceipt() {
 			return
 		}
@@ -528,13 +533,13 @@ func (a *App) queuedRow(c *ui.Context, p pendingSend) {
 
 // queueIcon is one of a queued message's small icon actions.
 func (a *App) queueIcon(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, run func()) {
-	el := ui.Row(c).AlignItems(ui.Center).Justify(ui.Center).
-		Padding(3, 4).Radius(5).Tooltip(tip)
+	el := ui.ButtonBase(c).Size(24, 24).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+		Radius(5).Label(tip).Tooltip(tip)
 	if el.Hovered() {
 		el.Background(c.Theme().SurfaceHover)
 	}
 	el.Children(func() {
-		ui.Icon(c, mark).Size(11, 11).TextColor(color)
+		ui.Icon(c, mark).Size(13, 13).TextColor(color)
 	})
 	if el.Clicked() {
 		run()
@@ -546,30 +551,28 @@ func (a *App) queueIcon(c *ui.Context, mark *ui.SVG, tip string, color ui.Color,
 // process already running, so its button says why instead of failing.
 func (a *App) steerButton(c *ui.Context, p pendingSend) {
 	t := c.Theme()
+	reason := ""
 	if !p.Steerable {
-		reason := p.SteerReason
+		reason = p.SteerReason
 		if reason == "" {
 			reason = "这条消息需要单独一轮"
 		}
-		ui.Text(c, "需单独一轮").FontSize(10).FontWeight(600).TextColor(t.TextMuted).
-			Padding(2, 6).Radius(5).Background(t.SurfaceHover).
-			Tooltip(reason + "；本轮结束后会自动运行")
+	} else if s, ok := a.session(p.Key); ok && !engineSteers(s.Engine) {
+		reason = "这个 Agent 不支持中途插入消息"
+	}
+	if reason != "" {
+		ui.Text(c, "等待下一轮").FontSize(11).FontWeight(600).TextColor(t.TextMuted).
+			Padding(3, 6).Radius(5).Background(t.SurfaceHover).SingleLine().
+			Tooltip(reason + "，本轮结束后会自动运行")
 		return
 	}
-	// An engine that only queues input never joins the running turn, so
-	// its queued rows must not look like they can.
-	if s, ok := a.session(p.Key); ok && !engineSteers(s.Engine) {
-		ui.Text(c, "不支持中途插入").FontSize(10).FontWeight(600).TextColor(t.TextMuted).
-			Padding(2, 6).Radius(5).Background(t.SurfaceHover).
-			Tooltip("这个 agent 不能在 turn 运行中接收消息；本轮结束后会自动运行")
-		return
-	}
-	btn := ui.Text(c, "steer").FontSize(10).FontWeight(600).TextColor(t.Text).
-		Padding(2, 6).Radius(5).Background(tint(t.Text, 0.07)).
-		Tooltip("把这条消息加入正在运行的 turn")
+	ink := a.colors(c).action
+	btn := ui.ButtonBase(c).Label("加入本轮").Tooltip("立即把这条消息加入正在运行的这一轮").
+		Height(24).Shrink(0).Padding(0, 7).Radius(6).Background(tint(ink, .10)).Center()
 	if btn.Hovered() {
-		btn.Background(tint(t.Text, 0.12))
+		btn.Background(tint(ink, .18))
 	}
+	btn.Children(func() { ui.Text(c, "加入本轮").FontSize(11.5).FontWeight(600).TextColor(ink).SingleLine() })
 	if btn.Clicked() {
 		a.steerPending(p)
 	}

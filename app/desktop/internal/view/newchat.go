@@ -25,9 +25,12 @@ const noWorkspace = "不使用 workspace"
 // the agent, model and effort the first message starts with. The session does
 // not exist until that message is sent.
 type newChatState struct {
-	defaultsEngine   string
-	preserveSettings bool
-	Engine           string
+	defaultsEngine             string
+	presetID                   string
+	beforePreset               source.WorkspaceDefaults
+	beforeTier, beforeDefaults string
+	preserveSettings           bool
+	Engine                     string
 	// Machine is the remote machine the conversation runs on; empty means
 	// this one. Remote catalogs are loaded into engines rather than reusing
 	// the local CLIs.
@@ -100,6 +103,7 @@ func (a *App) openNewChat(dir string) {
 // openNewChatMachine is the same window for a remote directory: the
 // conversation runs on machine, whose catalog replaces this machine's.
 func (a *App) openNewChatMachine(dir, machine string) {
+	a.closeBoard()
 	a.settings = nil
 	a.recap = nil
 	nc := &newChatState{
@@ -147,6 +151,7 @@ func (a *App) openForkChat(s model.Session, at turnview.ForkAction, draft string
 	if at.Fresh {
 		nc.forkKey = ""
 	}
+	a.closeBoard()
 	a.settings = nil
 	a.recap = nil
 	a.sendErr = ""
@@ -339,6 +344,8 @@ func (a *App) engineInfo(id string) (source.EngineInfo, bool) {
 // the agent or workspace: the selected agent exists, the model and effort
 // belong to it, and a workspace's directory is the one shown.
 func (a *App) syncNewChat(nc *newChatState) {
+	a.syncChatDestination(nc)
+	a.syncWorkspaceDefaults(nc)
 	engines := a.newChatEngines(nc)
 	if nc.Engine == "" && len(engines) > 0 {
 		nc.Engine = engines[0].ID
@@ -356,6 +363,9 @@ func (a *App) syncNewChat(nc *newChatState) {
 			nc.Effort = ""
 		}
 	}
+}
+
+func (a *App) syncChatDestination(nc *newChatState) {
 	// A remote machine has its own registry, which this window does not read;
 	// its conversations start from a directory.
 	if nc.Machine != "" {
@@ -428,7 +438,7 @@ func (a *App) newChatView(c *ui.Context) {
 			// The dialog sits in the middle of the pane while it fits, and
 			// grows into a scrolling page when the window is short.
 			ui.Column(c).FillWidth().MinHeight(paneH - 58).Justify(ui.Center).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(conversationWidth+2*pagePad).AlignSelf(ui.Center).
+				ui.Column(c).FillWidth().MaxWidth(a.chatWidth()+2*pagePad).AlignSelf(ui.Center).
 					Padding(40, pagePad, 40, pagePad).Gap(16).Children(func() {
 					// The question is the page: which CLI answers it, and what
 					// the task is. The controls stay under the input, not above.
@@ -449,6 +459,9 @@ func (a *App) newChatView(c *ui.Context) {
 						}
 						ui.Text(c, title).FontSize(25).FontWeight(650).LetterSpacing(-0.4).
 							TextAlign(ui.Center)
+						if nc.presetID != "" && !nc.preserveSettings {
+							ui.Text(c, nc.Workspace+" · 本机工作空间").FontSize(12).TextColor(t.TextMuted).SingleLine()
+						}
 						if nc.taskSource.Key != "" {
 							ui.Text(c, "目标会收到这段任务说明，并使用所选目录里的文件。").
 								FontSize(12).TextColor(t.TextMuted)
@@ -576,7 +589,10 @@ func (a *App) newChatView(c *ui.Context) {
 										location = nc.Machine + " · " + workspaceLabel + " · " + nc.Dir
 									}
 								}
-								ui.Text(c, location).FontSize(10.5).TextColor(t.TextMuted).SingleLine().Tooltip(location)
+								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+									ui.Icon(c, folderMark).Size(14, 14).TextColor(t.TextMuted)
+									ui.Text(c, location).FontSize(12).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0).Tooltip(location)
+								})
 							}
 							if nc.Machine != "" && nc.editingWorkspace {
 								a.newChatWorkspaceNameEditor(c, nc)
@@ -650,7 +666,7 @@ func (a *App) newChatSendButton(c *ui.Context, nc *newChatState) {
 	if nc.forkKey != "" {
 		label = "创建分支"
 	}
-	composerSend(c, label, canSend, func() { a.createSession() })
+	a.composerSend(c, label, canSend, func() { a.createSession() })
 }
 
 // Both composers show the same installed engines and unavailable drivers.

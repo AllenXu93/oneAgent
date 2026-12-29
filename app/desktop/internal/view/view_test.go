@@ -508,7 +508,11 @@ func TestHomeScopesAndGroups(t *testing.T) {
 	if !slices.IsSortedFunc(rows, func(a, b model.Session) int { return b.Updated.Compare(a.Updated) }) {
 		t.Fatalf("timeline rows are not ordered by activity: %+v", rows)
 	}
-	groups, older := homeGroups(rows, time.Now())
+	roots := make([]*model.Session, len(rows))
+	for i := range rows {
+		roots[i] = &rows[i]
+	}
+	groups, older := homeGroups(roots, time.Now(), nil)
 	total := len(older)
 	for _, g := range groups {
 		total += len(g.sessions)
@@ -2076,8 +2080,7 @@ func TestSidebarLeavesOlderSessionsCollapsed(t *testing.T) {
 	}
 }
 
-// The home list has no time window: a followed session stays reachable at
-// any age, folded only into its age group, never filtered away.
+// Without an explicit time window the activity view includes all ages.
 func TestFollowViewKeepsFollowedSessions(t *testing.T) {
 	now := time.Now()
 	old := model.Session{Key: "old", Title: "old", Updated: now.Add(-72 * time.Hour), Followed: true}
@@ -2384,14 +2387,14 @@ func TestSidebarKeepsViewButtonBetweenMachineAndFilter(t *testing.T) {
 	if app.sidebarWidth != sidebarWidthMin {
 		t.Fatalf("sidebar = %.0f, want the %.0f floor", app.sidebarWidth, sidebarWidthMin)
 	}
-	// The old 视图 dropdown was replaced by always-visible 活跃会话 / 工作空间
+	// The old 视图 dropdown was replaced by always-visible 会话 / 工作空间
 	// rows at the top left, directly above the 机器 / 筛选 filter bar.
 	if _, ok := tt.Access("视图"); ok {
 		t.Fatal("the retired 视图 dropdown is still rendered in the sidebar")
 	}
-	active, ok := tt.Access("活跃会话")
+	active, ok := tt.Access("会话")
 	if !ok {
-		t.Fatalf("missing 活跃会话 navigation row: %v", tt.Texts())
+		t.Fatalf("missing 会话 navigation row: %v", tt.Texts())
 	}
 	var x, y float32
 	for i, label := range []string{"机器", "筛选"} {
@@ -2406,7 +2409,7 @@ func TestSidebarKeepsViewButtonBetweenMachineAndFilter(t *testing.T) {
 		x, y = r.Bounds.X, center
 	}
 	if active.Bounds.Y >= y {
-		t.Fatalf("活跃会话 %+v should sit above the filter bar at y=%.1f", active.Bounds, y)
+		t.Fatalf("会话 %+v should sit above the filter bar at y=%.1f", active.Bounds, y)
 	}
 	if tt.HasText("活跃时间") || tt.HasText("最近更新时间") || tt.HasText("工作空间 · 全部") {
 		t.Fatalf("view and filter options should stay behind 筛选: %v", tt.Texts())
@@ -2418,7 +2421,7 @@ func TestSidebarKeepsViewButtonBetweenMachineAndFilter(t *testing.T) {
 	if app.mode != int(tree.ByWorkspace) || app.pickOpen != "" {
 		t.Fatalf("mode = %d pickOpen = %q, want direct workspace mode without a dropdown", app.mode, app.pickOpen)
 	}
-	if err := tt.Click("活跃会话"); err != nil {
+	if err := tt.Click("会话"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

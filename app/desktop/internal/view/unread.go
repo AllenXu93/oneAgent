@@ -10,6 +10,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/present"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,6 +22,8 @@ func (a *App) setSessions(rows []model.Session) {
 	present.SortSessions(a.sessions)
 	a.pruneLiveTurns()
 	a.sessionsRev++
+	a.pruneTabs()
+	a.syncIsland()
 	if p := a.reviews.timeline; p != nil {
 		if s, ok := a.session(p.key); ok && s.ReviewRevision != p.revision {
 			a.loadReviewTimeline(s)
@@ -60,14 +63,32 @@ func (a *App) markRead(key string, at time.Time) {
 	if key == "" || at.IsZero() || !at.After(a.readAt[key]) {
 		return
 	}
+	// The live transcript can advance behind the board. Wait for the
+	// conversation itself to be visible before acknowledging that version.
+	if a.board != nil {
+		if key == a.selected && (key != a.deferredReadKey || at.After(a.deferredReadAt)) {
+			a.deferredReadKey, a.deferredReadAt = key, at
+		}
+		return
+	}
 	a.markSessionsRead(map[string]time.Time{key: at})
+}
+
+// BTW is a user conversation even though it also has a parent. Keep the
+// actual read state intact for transcript refresh and explicit navigation.
+func childAgent(s *model.Session) bool {
+	return s.ParentThreadID != "" && !s.BTW
+}
+
+func showUnread(s *model.Session) bool {
+	return s.Unread && !childAgent(s)
 }
 
 func (a *App) markAllUnread() {
 	marks := make(map[string]time.Time)
 	now := time.Now()
 	for _, s := range a.sessions {
-		if s.Unread && !s.Archived {
+		if showUnread(&s) && !s.Archived {
 			at := s.Updated
 			if at.IsZero() {
 				at = now
@@ -75,8 +96,13 @@ func (a *App) markAllUnread() {
 			marks[s.Key] = at
 		}
 	}
-	if len(a.completions.unread) > 0 {
-		for _, e := range a.completions.unread {
+	if items := a.completions.unread; len(items) > 0 {
+		kept := items[:0]
+		for _, e := range items {
+			if s, ok := a.listedSession(e.Session); ok && childAgent(&s) {
+				kept = append(kept, e)
+				continue
+			}
 			if s, ok := a.session(e.Session); ok && s.Updated.After(marks[e.Session]) {
 				marks[e.Session] = s.Updated
 			}
@@ -84,8 +110,11 @@ func (a *App) markAllUnread() {
 				marks[e.Session] = e.FinishedAt
 			}
 		}
-		a.completions.unread = nil
-		a.saveUnreadCompletions()
+		if len(kept) != len(items) {
+			clear(items[len(kept):])
+			a.completions.unread = kept
+			a.saveUnreadCompletions()
+		}
 	}
 	a.markSessionsRead(marks)
 }
@@ -102,6 +131,7 @@ func (a *App) markSessionsRead(marks map[string]time.Time) {
 	a.applyReadMarks()
 	// The list changed in place, so the cached sidebar rows must be rebuilt.
 	a.sessionsRev++
+	a.syncIsland()
 	go func() {
 		err := a.src.MarkRead(context.Background(), marks)
 		a.onMain(func() {
@@ -132,6 +162,10 @@ func (a *App) unreadSessions() []unreadGroup {
 	out := make([]unreadGroup, 0, len(a.sessions))
 	completed := map[string]bool{}
 	for _, e := range a.completions.unread {
+		// A restored or early completion may predate the session metadata.
+		if s, ok := a.listedSession(e.Session); ok && childAgent(&s) {
+			continue
+		}
 		completed[e.Session] = true
 		s := model.Session{Key: e.Session, Title: cmp.Or(e.Title, "未命名会话"), Machine: e.Machine, Updated: e.FinishedAt}
 		out = append(out, unreadGroup{Session: s, Count: 1, Completion: &e})
@@ -143,7 +177,7 @@ func (a *App) unreadSessions() []unreadGroup {
 		if s.Archived {
 			continue
 		}
-		if !s.Unread {
+		if !showUnread(&s) {
 			continue
 		}
 		group := s.Engine + "\x00" + s.CWD + "\x00" + s.Title
@@ -175,14 +209,29 @@ func (a *App) unreadPanel(c *ui.Context) {
 	}
 	t := c.Theme()
 
-	// A quiet card, not another divider: this panel is the one part of the
-	// sidebar that asks to be looked at, and it asks in ink rather than in
-	// another accent color.
+	// At minimum height a full inbox can leave room for only one session.
+	_, height := c.Size()
+	compact := height < 640
 	ui.Column(c).Padding(0, 12, 10, 12).Children(func() {
 		ui.Column(c).FillWidth().Padding(10, 12, 9, 12).Gap(3).Radius(12).
 			Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 2, 4, 2).Children(func() {
-				ui.Text(c, "未读").FontSize(10.5).FontWeight(650).TextColor(t.Text)
+				if compact {
+					mark := chevronRightMark
+					if a.compactUnreadOpen {
+						mark = chevronDownMark
+					}
+					toggle := ui.ButtonBase(c).Label("展开或收起未读会话").Height(22).AlignItems(ui.Center).Gap(5)
+					toggle.Children(func() {
+						ui.Icon(c, mark).Size(10, 10).TextColor(t.TextMuted)
+						ui.Text(c, "未读").FontSize(11.5).FontWeight(600)
+					})
+					if toggle.Clicked() {
+						a.compactUnreadOpen = !a.compactUnreadOpen
+					}
+				} else {
+					ui.Text(c, "未读").FontSize(11.5).FontWeight(600).TextColor(t.Text)
+				}
 				badge(c, fmt.Sprintf("%d", len(unread)), t.TextMuted, tint(t.Text, 0.06))
 				ui.Spacer(c)
 				allRead := ui.Button(c, "全部标为已读").FontSize(10.5).TextColor(t.TextMuted).
@@ -191,6 +240,9 @@ func (a *App) unreadPanel(c *ui.Context) {
 					a.markAllUnread()
 				}
 			})
+			if compact && !a.compactUnreadOpen {
+				return
+			}
 			rows := func() {
 				for _, g := range unread {
 					s := g.Session
@@ -201,7 +253,7 @@ func (a *App) unreadPanel(c *ui.Context) {
 					}
 					row.Children(func() {
 						ui.Row(c).Width(5).Height(5).Radius(2.5).Background(t.Text)
-						title := s.Title
+						title := tree.AgentLabel(s)
 						if e := g.Completion; e != nil {
 							title = completionLabel(*e) + " · " + title
 						}
@@ -221,8 +273,12 @@ func (a *App) unreadPanel(c *ui.Context) {
 					}
 				}
 			}
-			if len(unread) > 5 {
-				ui.Scroll(c).FillWidth().MaxHeight(144).Children(func() {
+			if compact || len(unread) > 5 {
+				limit := float32(144)
+				if compact {
+					limit = 72
+				}
+				ui.Scroll(c).FillWidth().MaxHeight(limit).Children(func() {
 					ui.Column(c).FillWidth().Children(rows)
 				})
 			} else {

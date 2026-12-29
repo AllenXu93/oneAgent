@@ -72,6 +72,7 @@ func (a *App) messageImagesFrom(c *ui.Context, s model.Session, paths []string, 
 					ui.Text(c, filepath.Base(path)).FontSize(10).
 						TextColor(tm.TextMuted).SingleLine()
 				})
+				chip.ContextMenu(func(m *ui.Menu) { a.messageFileMenu(c, m, s, "", path, 0) })
 				if chip.Clicked() {
 					a.openMessageImage(s, path, draft)
 				}
@@ -104,8 +105,13 @@ func (a *App) messageImagesFrom(c *ui.Context, s model.Session, paths []string, 
 						a.openSessionFile(s, path)
 					}
 				}
-				if m.Item("用系统应用打开").Chosen() {
-					a.openTarget(path)
+				if !s.Remote {
+					if m.Item("用系统应用打开").Chosen() {
+						a.openTarget(path)
+					}
+					if m.Item(revealFileLabel()).Chosen() {
+						a.revealFile(path)
+					}
 				}
 				if m.Item("复制路径").Chosen() {
 					c.WriteClipboard(path)

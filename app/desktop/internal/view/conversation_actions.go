@@ -312,7 +312,7 @@ func (a *App) openSyncedHandoff() {
 	if pending == nil {
 		return
 	}
-	if a.selected != pending.origin || a.newChat != nil || a.settings != nil || a.recap != nil || a.reviews.create != nil {
+	if a.selected != pending.origin || a.board != nil || a.newChat != nil || a.settings != nil || a.recap != nil || a.reviews.create != nil {
 		a.reviews.openHandoff = nil
 		return
 	}

@@ -102,6 +102,20 @@ func (a *App) prepareToolbox(c *ui.Context, force bool) {
 	a.prepareChanges(c, force, changed, finished)
 }
 
+var floatToolboxMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+<path d="M8 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-4"/>
+<rect x="10" y="3" width="12" height="9" rx="1.5"/></g></svg>`))
+
+func (a *App) placeToolbox(collapsed bool) {
+	a.toolbox.open = false
+	if a.display.Appearance.ToolboxCollapsed != collapsed {
+		a.display.Appearance.ToolboxCollapsed = collapsed
+		a.saveDisplay()
+	}
+	a.invalidate()
+}
+
 func (a *App) toolboxButton(c *ui.Context) {
 	b := &a.toolbox
 	t := c.Theme()
@@ -109,7 +123,7 @@ func (a *App) toolboxButton(c *ui.Context) {
 	b.refreshContext(a, c, d.Session)
 	sample, _, hint := b.contextSample(d)
 	used, limit := sample.Tokens, sample.Window
-	color := contextUsageColor(0)
+	color := t.TextMuted
 	text := "工具箱"
 	tip := "会话工具箱"
 	var fraction float32
@@ -121,13 +135,31 @@ func (a *App) toolboxButton(c *ui.Context) {
 			text = "≈" + text
 			tip += " · 窗口按模型标识估算"
 		}
-		color = contextUsageColor(fraction)
+		if fraction >= .8 {
+			color = contextUsageColor(fraction)
+		}
+	} else if limit > 0 {
+		text = windowSizeLabel(limit)
+		tip = fmt.Sprintf("上下文窗口 · %d tokens · 暂无用量", limit)
+		if hint {
+			text = "≈" + text
+			tip += " · 按模型估算"
+		}
 	} else if used > 0 {
 		text = tokenCount(used)
 		tip = fmt.Sprintf("最近一次调用 · %d tokens · 窗口上限未知", used)
 	}
-	anchor := ui.ButtonBase(c).Absolute().Right(19).Top(7).Height(28).Padding(0, 10).Gap(6).AlignItems(ui.Center).
-		Label("会话工具箱").Tooltip(tip).Radius(15).Border(1, t.Border).Background(t.Surface).Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, .08))
+	collapsed := a.display.Appearance.ToolboxCollapsed
+	anchor := ui.ButtonBase(c).Shrink(0).Center().Label("会话工具箱").Tooltip(tip).Radius(7).Background(t.Surface)
+	if collapsed {
+		anchor.Size(26, 26)
+		if used > 0 || limit > 0 {
+			anchor.Tooltip("会话工具箱 · " + tip)
+		}
+	} else {
+		anchor.Absolute().Right(19).Top(7).Height(28).Padding(0, 10).Gap(6).Radius(15).Border(1, t.Border).
+			Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, .08))
+	}
 	if anchor.Hovered() || b.open {
 		anchor.Border(1, tint(t.Accent, .52))
 	}
@@ -138,6 +170,9 @@ func (a *App) toolboxButton(c *ui.Context) {
 			}}).Children(func() { ui.Box(c).Size(11, 11).Radius(6).Background(t.Surface) })
 		} else {
 			ui.Icon(c, workspaceMark).Size(14, 14).TextColor(color)
+		}
+		if collapsed {
+			return
 		}
 		ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(color)
 		arrow := chevronDownMark
@@ -151,9 +186,6 @@ func (a *App) toolboxButton(c *ui.Context) {
 		b.scroll[boxFiles] = ui.ScrollState{}
 		delete(b.expanded[boxFiles], "全部改动")
 	}
-	a.prepareToolbox(c, false)
-	b.wasOpen = b.open
-	b.openedBefore = b.openedBefore || b.open
 	if !b.open {
 		return
 	}
@@ -168,7 +200,7 @@ func (a *App) toolboxButton(c *ui.Context) {
 	// A press inside the document dialog must not dismiss its parent popover.
 	open := true
 	popover := ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
-		panel.Column().Width(min(352, width-20)).Radius(14).Border(1, t.Border).Background(t.Surface).
+		panel.Column().Width(min(380, width-20)).Radius(14).Border(1, t.Border).Background(t.Surface).
 			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .16)).Padding(0, 0, 8, 0)
 		panel.Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(6, 9).Gap(4).Children(func() {
@@ -202,8 +234,11 @@ func (a *App) toolboxButton(c *ui.Context) {
 				if b.tab == boxEnvironment && a.headerGlyph(c, refreshMark, "刷新环境", t.TextMuted, false).Tooltip("重新读取工作区和 Git 状态").Clicked() {
 					a.prepareToolbox(c, true)
 				}
-				if fileButton(c, "×", "收起工具箱").Clicked() {
-					b.open = false
+				if a.headerGlyph(c, floatToolboxMark, "悬浮工具箱", t.TextMuted, !collapsed).Tooltip("悬浮在消息区右上角").Clicked() {
+					a.placeToolbox(false)
+				}
+				if ui.Button(c, "−").Size(26, 26).Padding(0).FontSize(15).Label("收起工具箱").Tooltip("收进标题栏").Clicked() {
+					a.placeToolbox(true)
 				}
 			})
 			ui.Divider(c)

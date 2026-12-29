@@ -130,7 +130,7 @@ func (a *App) workspaceOwns(name, dir string) bool {
 // without adding a button or a taller line. The menu button consumes the
 // press before the header's drag strip does, so it neither starts a window
 // drag nor disturbs the toolbar beside it.
-func (a *App) sessionDirectoryTrigger(c *ui.Context, s model.Session, prefix string) {
+func (a *App) sessionDirectoryTrigger(c *ui.Context, s model.Session, prefix string, iconOnly bool) {
 	t := c.Theme()
 	btn := ui.Row(c).Height(20).Padding(0, 3).Radius(5).AlignItems(ui.Center).
 		Label(prefix).Tooltip(s.CWD)
@@ -138,7 +138,11 @@ func (a *App) sessionDirectoryTrigger(c *ui.Context, s model.Session, prefix str
 		btn.Background(tint(t.Text, 0.06))
 	}
 	btn.Children(func() {
-		ui.Text(c, prefix).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		if iconOnly {
+			ui.Icon(c, chevronDownMark).Size(12, 12).TextColor(t.TextMuted)
+		} else {
+			ui.Text(c, prefix).MaxWidth(110).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		}
 	})
 	btn.PopoverMenuButton(func(m *ui.Menu) {
 		a.sessionDirectoryMenu(m, s)
