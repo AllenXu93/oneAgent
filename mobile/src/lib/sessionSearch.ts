@@ -6,10 +6,10 @@ type Options = Parameters<typeof api.searchSessions>[2]
 type Page = Awaited<ReturnType<typeof api.searchSessions>>
 
 export function useSessionSearch(gateway: string, token: string, scope: string, options: Options) {
-  const { q, machine, engine, active } = options
+  const { q, machine, engine, active, messages } = options
   const [attempt, setAttempt] = useState(0)
   const retry = useCallback(() => setAttempt(value => value + 1), [])
-  const key = JSON.stringify([scope, q, machine, engine, active, attempt])
+  const key = JSON.stringify([scope, q, machine, engine, active, messages, attempt])
   const [state, setState] = useState<{ key: string; page?: Page; error?: string; loading?: boolean }>()
   const controller = useRef<AbortController | null>(null)
   const fetching = useRef(false)
@@ -26,15 +26,20 @@ export function useSessionSearch(gateway: string, token: string, scope: string, 
       setState(previous => previous?.key === key && previous.loading ? { ...previous, loading: false } : previous)
     } else {
       debounce = setTimeout(() => {
-        void api.searchSessions(gateway, token, { q, machine, engine, active }, next.signal).then(page => {
+        void api.searchSessions(gateway, token, { q, machine, engine, active, messages }, next.signal).then(page => {
           if (next.signal.aborted) return
           completed.current = key
           setState({ key, page })
         }).catch(error => {
           if (next.signal.aborted) return
-          const message = error instanceof ApiError && (error.status === 400 || error.status === 404)
-            ? '此网关暂不支持历史搜索，已显示近期匹配会话。'
-            : `历史搜索失败，已显示近期匹配会话。${errorMessage(error)}`
+          const status = error instanceof ApiError ? error.status : 0
+          const message = messages
+            ? [404, 405, 501].includes(status)
+              ? '当前网关不支持消息内容搜索，请升级网关或切换到“会话”。'
+              : '消息搜索失败。' + errorMessage(error)
+            : [400, 404].includes(status)
+              ? '此网关暂不支持历史搜索，已显示近期匹配会话。'
+              : '历史搜索失败，已显示近期匹配会话。' + errorMessage(error)
           completed.current = key
           setState({ key, error: message })
         })
@@ -43,9 +48,15 @@ export function useSessionSearch(gateway: string, token: string, scope: string, 
     return () => {
       clearTimeout(debounce)
       next.abort()
-      if (controller.current === next) controller.current = null
+      if (controller.current === next) {
+        controller.current = null
+        if (messages) {
+          completed.current = ''
+          setState(previous => previous?.key === key ? undefined : previous)
+        }
+      }
     }
-  }, [key, scope, q, machine, engine, active, gateway, token]))
+  }, [key, scope, q, machine, engine, active, messages, gateway, token]))
 
   const current = state?.key === key ? state : undefined
 
@@ -56,13 +67,16 @@ export function useSessionSearch(gateway: string, token: string, scope: string, 
     fetching.current = true
     setState(previous => previous?.key === key ? { ...previous, loading: true, error: undefined } : previous)
     try {
-      const next = await api.searchSessions(gateway, token, { q, machine, engine, active, after }, request.signal)
+      const next = await api.searchSessions(gateway, token, { q, machine, engine, active, messages, after }, request.signal)
       if (request.signal.aborted) return
       setState(previous => {
         if (previous?.key !== key || !previous.page) return previous
         const sessions = new Map<string, Session>()
         for (const row of [...previous.page.sessions, ...next.sessions]) sessions.set(refOf(row), row)
-        return { key, page: { ...next, sessions: [...sessions.values()] } }
+        const hits = next.hits && [...new Map([...(previous.page.hits ?? []), ...next.hits]
+          .map(hit => [hit.id, hit])).values()]
+        const next_cursor = next.next_cursor === after ? '' : next.next_cursor
+        return { key, page: { hits, next_cursor, sessions: [...sessions.values()] } }
       })
     } catch (error) {
       if (!request.signal.aborted) {

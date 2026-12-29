@@ -192,6 +192,18 @@ ca = "/path/to/gateway.pem"        # 可选：自签证书
 - 令牌只存在本机配置里；`[remote]` 不改变网关的鉴权模型，`control` 令牌仍然
   同时能读和写。
 
+### 消息搜索
+
+手机默认通过 `GET /v1/sessions/search` 搜索会话信息。选中「消息内容」后使用只读权限调用
+`POST /v1/messages/search`，JSON 请求体包含 `q`（去除首尾空白后 1–512 字节），可选 `machine`、`engine` 和 `after`。
+关键词按字面匹配，放在请求体中。响应标记为 `no-store`。
+
+网关只搜索允许机器上已同步、未归档、未移交且在会话列表范围内的用户与助手正文，剔除用户消息前的任务上下文。
+按事件入库 ID 倒序，每页最多 30 条。每条 `hits` 元素包含 `session`、`role`、`ts`、字符串 `id` 和
+`before`、`match`、`after` 三段纯文本，保留首次命中及前后最多 160、320 个字符。
+将非空 `next_cursor` 传入下一次查询的 `after`。预览用命中事件的 `id` 作为该会话历史的 `before`，
+只取前文，不写已读。移动端不持久化命中片段。
+
 ### 远端目录浏览
 
 `POST /v1/machines/{machine}/directories` 只接受控制令牌和允许的机器，目标 daemon 需开启 `[remote].accept_commands`。请求体为 `{"path":"","after":""}`。空路径返回允许的绝对根目录列表，其他路径返回该层的子目录名。响应为 `{path, parent, entries, next?}`，根目录的 parent 为空。按名称排序，每页最多 64 条，下一页将 next 原样作为 after。路径走请求体，响应标记 no-store，命令结果在请求结束后按临时结果清理。

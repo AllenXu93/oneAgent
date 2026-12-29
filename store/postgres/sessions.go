@@ -23,10 +23,11 @@ const sessionActivity = `COALESCE(GREATEST(s.activity_at, (SELECT e.ts FROM even
 const sessionTitle = `COALESCE(NULLIF(custom_title, ''), title)`
 const sessionColumns = `machine, engine, native_id, cwd, parent, ` + sessionTitle + `, started_at, ` + sessionActivity + `, COALESCE(managed_id, ''), state, COALESCE(status, ''), model, effort, owner, workspace, workspace_id, archived, parent_thread_id, agent_path, project_id, project_name, project_path, is_worktree, custom_title, title, updated_at, incomplete_reason`
 
-func scanSession(row pgx.Row) (store.Session, error) {
+func scanSession(row pgx.Row, extra ...any) (store.Session, error) {
 	var out store.Session
 	var metadataUpdated time.Time
-	err := row.Scan(&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.WorkspaceID, &out.Archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.IsWorktree, &out.CustomTitle, &out.OriginalTitle, &metadataUpdated, &out.IncompleteReason)
+	fields := []any{&out.Machine, &out.Engine, &out.NativeID, &out.CWD, &out.Parent, &out.Title, &out.Started, &out.Updated, &out.ManagedID, &out.State, &out.Status, &out.Model, &out.Effort, &out.Owner, &out.Workspace, &out.WorkspaceID, &out.Archived, &out.ParentThreadID, &out.AgentPath, &out.ProjectID, &out.ProjectName, &out.ProjectPath, &out.IsWorktree, &out.CustomTitle, &out.OriginalTitle, &metadataUpdated, &out.IncompleteReason}
+	err := row.Scan(append(fields, extra...)...)
 	out.Address = out.Ref.String()
 	if out.CustomTitle == "" {
 		out.OriginalTitle = ""

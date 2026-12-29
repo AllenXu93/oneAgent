@@ -1413,3 +1413,30 @@ func (s *Store) SetSessionFlags(_ context.Context, changes map[string]store.Sess
 	}
 	return nil
 }
+
+func (s *Store) SearchMessages(ctx context.Context, q store.MessageQuery) (store.MessagePage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var page store.MessagePage
+	match := q.Matcher()
+	for i := len(s.events) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return page, err
+		}
+		e := s.events[i]
+		if e.id >= q.UpperBound() || q.Machine != "" && e.ref.Machine != q.Machine || q.Engine != "" && e.ref.Engine != q.Engine || len(q.Machines) > 0 && !slices.Contains(q.Machines, e.ref.Machine) {
+			continue
+		}
+		row, ok := s.sessions[e.ref]
+		if !ok || s.isOwnedLocked(e.ref) {
+			continue
+		}
+		match(&page, store.MessageMatch{ID: e.id, Session: withStatus(row), Role: e.event.Type, Time: e.event.Time}, e.event.Text)
+		if len(page.Hits) > q.Limit {
+			page.Hits = page.Hits[:q.Limit]
+			page.Next = page.Hits[q.Limit-1].ID
+			break
+		}
+	}
+	return page, nil
+}

@@ -21,11 +21,11 @@ import {
 
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { BranchRow, SessionRow } from '@/components/SessionRow'
-import { SessionPreview } from '@/components/SessionPreview'
-import { BoardFilters, ListTabs, ListToolbar } from '@/components/SessionNavigation'
+import { MessageResult, SessionPreview } from '@/components/SessionPreview'
+import { BoardFilters, ListTabs, ListToolbar, SearchScope } from '@/components/SessionNavigation'
 import { SessionListHeader, summaryStatuses } from '@/components/SessionListHeader'
 import { SwipeRow } from '@/components/SwipeRow'
-import { ApiError, api, errorMessage, refOf, type Session, type SessionFlags } from '@/lib/api'
+import { ApiError, api, errorMessage, refOf, type MessageHit, type Session, type SessionFlags } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { hapticLight } from '@/lib/haptics'
 import { legacyFollows, mergeSessionFlags, readFollows, writeFollows } from '@/lib/follows'
@@ -69,6 +69,7 @@ import { useTheme } from '@/lib/theme'
 
 const noSessions: Session[] = []
 
+type SearchRow = ListRow | { kind: 'message'; key: string; hit: MessageHit }
 type ListMenu = 'machine' | 'filter' | 'boardFilter' | null
 type FilterGroup = 'workspace' | 'agent' | 'status' | 'time' | 'display'
 
@@ -106,12 +107,13 @@ function SessionList() {
   const [refreshing, setRefreshing] = useState(false)
   const [actionError, setError] = useState('')
   const error = actionError || feedError
-  const listRef = useRef<FlatList<ListRow>>(null)
+  const listRef = useRef<FlatList<SearchRow>>(null)
   const [previewKey, setPreviewKey] = useState('')
   const preview = useCallback((session: Session) => {
     if (isCurrentConnection()) setPreviewKey(refOf(session))
   }, [isCurrentConnection])
   const [searchOpen, setSearchOpen] = useState(false)
+  const [messageSearch, setMessageSearch] = useState(false)
   const [query, setQuery] = useState('')
   const [machine, setMachine] = useState('all')
   const [engineChoices, setEngineChoices] = useState<string[]>([])
@@ -136,26 +138,28 @@ function SessionList() {
   const [now, setNow] = useState(() => Date.now())
   const searchText = query.trim()
   const search = useSessionSearch(gateway, token, scope, {
-    q: searchText, machine: machine === 'all' ? undefined : machine,
+    q: searchText, messages: messageSearch, machine: machine === 'all' ? undefined : machine,
     engine: engineChoices.length === 1 ? engineChoices[0] : undefined,
   })
   const retrySearch = search.retry
 
   const searchable = useMemo(() => {
-    if (!search.page) return sessions
+    if (!search.page) return messageSearch ? noSessions : sessions
     const byKey = new Map(applyTitles(search.page.sessions, titles).map(row => [refOf(row), row]))
     for (const row of sessions) {
       const key = refOf(row)
       const found = byKey.get(key)
-      if (found) {
+      if (messageSearch && (row.owner || row.archived)) {
+        byKey.delete(key)
+      } else if (found) {
         const newer = Date.parse(row.updated_at) >= Date.parse(found.updated_at)
         byKey.set(key, newer ? mergeSessionFlags(row, found) : mergeSessionFlags(found, row))
-      } else if (matchesSession(row, searchText)) {
+      } else if (!messageSearch && matchesSession(row, searchText)) {
         byKey.set(key, row)
       }
     }
     return Array.from(byKey.values())
-  }, [search.page, searchText, sessions, titles])
+  }, [search.page, searchText, sessions, titles, messageSearch])
 
   const load = useCallback(async (mode: 'initial' | 'refresh') => {
     setError('')
@@ -287,19 +291,20 @@ function SessionList() {
     [archive],
   )
 
+  const catalog = useMemo(() => search.page ? [...sessions, ...search.page.sessions] : sessions, [sessions, search.page])
   const machines = useMemo(
-    () => Array.from(new Set(sessions.map((session) => session.machine))).sort(),
-    [sessions],
+    () => Array.from(new Set(catalog.map(session => session.machine))).sort(),
+    [catalog],
   )
 
   const engines = useMemo(
-    () => Array.from(new Set([...sessions.map(session => session.engine).filter(Boolean), ...engineChoices])).sort(),
-    [sessions, engineChoices],
+    () => Array.from(new Set([...catalog.map(session => session.engine).filter(Boolean), ...engineChoices])).sort(),
+    [catalog, engineChoices],
   )
   const workspaces = useMemo(() => workspaceIndex(groups), [groups])
   const workspaceOptions = useMemo(
-    () => workspaceFilters(search.page ? [...sessions, ...search.page.sessions] : sessions, groups, machine, workspaces),
-    [search.page, sessions, groups, machine, workspaces],
+    () => workspaceFilters(catalog, groups, machine, workspaces),
+    [catalog, groups, machine, workspaces],
   )
   const filterCount = workspaceChoices.length + engineChoices.length + statusChoices.length +
     Number(windowChoice !== 'all') + Number(followedOnly) + Number(unreadOnly)
@@ -310,7 +315,7 @@ function SessionList() {
     () => search.page ? unreadSessions(searchable, read) : unread,
     [search.page, searchable, read, unread],
   )
-  const board = mode === 'board' && !searchText
+  const board = mode === 'board' && !searchText && !messageSearch
   const selection = useMemo(() => {
     const cutoff = windowCutoff(windowChoice, now)
     const candidates = filterWorkspaceFamilies(searchable, groups, workspaceChoices, search.page ? sessions : undefined)
@@ -338,19 +343,34 @@ function SessionList() {
 
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false })
-  }, [workspaceChoices, windowChoice])
+  }, [workspaceChoices, windowChoice, searchText, messageSearch])
 
   const filtered = selection.rows
-  const selected = previewKey && board ? filtered.find(session => refOf(session) === previewKey) : undefined
-  // Don't reopen a dismissed preview if a removed row resurfaces later.
-  if (previewKey && !selected) setPreviewKey('')
   const reveal = searchText || filterCount ? selection.matches : undefined
-  const rows = useMemo<ListRow[]>(() => {
+  const rows = useMemo<SearchRow[]>(() => {
+    if (messageSearch) {
+      const visible = new Map(filtered.map(row => [sessionKey(row), row]))
+      const results: SearchRow[] = []
+      for (const hit of search.page?.hits ?? []) {
+        const key = sessionKey(hit.session)
+        const session = visible.get(key)
+        if (session && selection.matches.has(key)) {
+          results.push({ kind: 'message', key: 'message:' + hit.id, hit: { ...hit, session } })
+        }
+      }
+      return results
+    }
     if (searchText) return recentRows(filtered, expanded, now, reveal, true)
     if (mode === 'board') return boardRows(filtered, boardExpanded, now, reveal)
     if (mode === 'workspace') return workspaceRows(groups, filtered, expanded, reveal, showAll)
     return recentRows(filtered, expanded, now, reveal, false, showAll['timeline:older'])
-  }, [mode, groups, filtered, expanded, boardExpanded, reveal, showAll, searchText, now])
+  }, [mode, groups, filtered, expanded, boardExpanded, reveal, showAll, searchText, now,
+    messageSearch, search.page, selection.matches])
+  const result = previewKey && messageSearch ? rows.find(item => item.key === previewKey) : undefined
+  const hit = result?.kind === 'message' ? result.hit : undefined
+  const selected = previewKey && board ? filtered.find(session => refOf(session) === previewKey) : hit?.session
+  // Don't reopen a dismissed preview if a removed row resurfaces later.
+  if (previewKey && !selected) setPreviewKey('')
 
   function resetFilters() {
     setEngineChoices([])
@@ -405,11 +425,13 @@ function SessionList() {
             listRef.current?.scrollToOffset({ offset: 0, animated: false })
           }}
           searching={searchOpen}
+          messages={messageSearch}
           query={query}
           setQuery={setQuery}
-          closeSearch={() => { setQuery(''); setSearchOpen(false) }}
+          closeSearch={() => { setQuery(''); setSearchOpen(false); setMessageSearch(false) }}
           create={() => router.push(machine === 'all' ? '/new' : { pathname: '/new', params: { machine } })}
         />
+        {searchOpen ? <SearchScope messages={messageSearch} onChange={setMessageSearch} /> : null}
         {board && !searchOpen ? (
           <BoardFilters workspace={workspaceLabel} time={windowChoice === 'all' ? undefined : '近 ' + windowLabel(windowChoice)}
             open={group => { setFilterGroup(group); setMenu('boardFilter') }} />
@@ -422,6 +444,9 @@ function SessionList() {
         data={rows}
         keyExtractor={(item) => item.key}
         renderItem={({ item }) => {
+          if (item.kind === 'message') {
+            return <MessageResult hit={item.hit} onPress={() => { if (isCurrentConnection()) setPreviewKey(item.key) }} />
+          }
           if (item.kind === 'section') {
             const color = !board ? c.muted : item.name === '待回答' ? c.warning :
               item.name === '运行中' ? c.running : item.name === '失败' ? c.danger : c.muted
@@ -548,7 +573,8 @@ function SessionList() {
             unreadCount={selection.unreadCount}
             unreadOnly={unreadOnly}
             toggleUnread={() => setUnreadOnly(value => !value)}
-            resultCount={selection.matches.size}
+            messages={messageSearch}
+            resultCount={messageSearch ? rows.length : selection.matches.size}
             searching={search.loading}
             filtering={filtering}
             clearConditions={clearConditions}
@@ -557,7 +583,12 @@ function SessionList() {
           />
         }
         ListEmptyComponent={
-          loading || search.loading ? (
+          messageSearch && !searchText ? (
+            <View style={styles.empty}>
+              <Text style={[styles.emptyTitle, { color: c.text }]}>搜索历史消息</Text>
+              <Text style={[styles.emptyText, { color: c.muted }]}>输入关键词，查找你和 Agent 的消息。点开结果可预览前文。</Text>
+            </View>
+          ) : loading || search.loading ? (
             <ActivityIndicator style={{ marginTop: 48 }} color={c.muted} />
           ) : search.error ? (
             <View style={styles.empty}>
@@ -580,7 +611,7 @@ function SessionList() {
           ) : (
             <View style={styles.empty}>
               <Text accessibilityRole="header" style={[styles.emptyTitle, { color: c.text }]}>
-                {unreadOnly
+                {messageSearch ? (search.page?.next_cursor ? '本页没有符合筛选条件的消息' : '没有匹配的消息') : unreadOnly
                   ? '没有未读会话'
                   : filtering
                     ? '没有匹配的会话'
@@ -605,7 +636,7 @@ function SessionList() {
             <Pressable accessibilityRole="button" disabled={search.loading} onPress={() => void search.more()}>
               <Text style={[styles.more, { color: c.accent }]}>{search.loading ? '正在搜索…' : '加载更多结果'}</Text>
             </Pressable>
-          ) : !searchText && total > sessions.length ? (
+          ) : !messageSearch && !searchText && total > sessions.length ? (
             <Text style={[styles.more, { color: c.muted }]}>
               仅显示最近 {sessions.length} 条，共 {total} 条
             </Text>
@@ -632,7 +663,7 @@ function SessionList() {
       ) : null}
 
       {selected && focused ? (
-        <SessionPreview key={refOf(selected)} session={selected}
+        <SessionPreview key={previewKey} session={selected} hit={hit} onInvalidHit={retrySearch}
           onClose={() => setPreviewKey('')}
           onOpen={() => { setPreviewKey(''); if (isCurrentConnection()) open(selected) }} />
       ) : null}

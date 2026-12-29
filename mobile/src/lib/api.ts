@@ -109,6 +109,16 @@ export interface Transcript {
   pending?: TranscriptEvent[]
 }
 
+export interface MessageHit {
+  id: string
+  session: Session
+  role: 'user' | 'assistant'
+  ts: string
+  before: string
+  match: string
+  after: string
+}
+
 export interface SessionList {
   sessions: Session[]
   total: number
@@ -426,11 +436,18 @@ export const api = {
     return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }), { signal })
   },
 
-  searchSessions(gateway: string, token: string, options: {
-    q: string; machine?: string; engine?: string; active?: boolean; after?: string
-  }, signal: AbortSignal) {
-    return request<SessionList & { next_cursor: string }>(gateway, token,
-      '/v1/sessions/search' + query(options), { signal })
+  async searchSessions(gateway: string, token: string, options: {
+    q: string; machine?: string; engine?: string; active?: boolean; after?: string; messages?: boolean
+  }, signal: AbortSignal): Promise<{ sessions: Session[]; next_cursor: string; hits?: MessageHit[] }> {
+    const { messages, ...params } = options
+    if (!messages) {
+      return request<SessionList & { next_cursor: string }>(gateway, token,
+        '/v1/sessions/search' + query(params), { signal })
+    }
+    const page = await request<{ hits: MessageHit[]; next_cursor: string }>(gateway, token,
+      '/v1/messages/search', { method: 'POST', body: JSON.stringify(params), signal })
+    if (!Array.isArray(page?.hits)) throw new ApiError('网关不支持消息内容搜索', 501)
+    return { ...page, sessions: page.hits.map(hit => hit.session) }
   },
 
   workspaces(gateway: string, token: string, signal?: AbortSignal): Promise<WorkspaceGroup[]> {
@@ -486,7 +503,7 @@ export const api = {
     ref: Ref,
     view: TranscriptView = 'default',
     tail = 200,
-    window?: { before?: number },
+    window?: { before?: number | string },
     signal?: AbortSignal,
   ): Promise<Transcript> {
     return request<Transcript>(

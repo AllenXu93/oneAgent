@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import {
-  ChevronDown, Clock3, Columns3, FolderKanban, ListFilter, MessagesSquare, Monitor,
+  ChevronDown, Clock3, Columns3, FolderKanban, ListFilter, MessageSquareText, MessagesSquare, Monitor,
   Plus, Search, Settings, X,
 } from 'lucide-react-native'
 
@@ -79,11 +79,31 @@ export function BoardFilters({ workspace, time, open }: {
   )
 }
 
+export function SearchScope({ messages, onChange }: { messages: boolean; onChange: (value: boolean) => void }) {
+  const { c } = useTheme()
+  return (
+    <View style={{ flexDirection: 'row', marginHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border }}>
+      {([['会话', MessagesSquare], ['消息内容', MessageSquareText]] as const).map(([label, Icon], index) => {
+        const selected = messages === (index === 1)
+        const color = selected ? c.accent : c.muted
+        return (
+          <Pressable key={label} accessibilityRole="tab" aria-selected={selected} onPress={() => onChange(index === 1)}
+            style={{ flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+              gap: 6, borderBottomWidth: 2, borderColor: selected ? c.accent : 'transparent' }}>
+            <Icon size={16} color={color} />
+            <Text style={{ fontSize: 14, fontWeight: selected ? '600' : '500', color }}>{label}</Text>
+          </Pressable>
+        )
+      })}
+    </View>
+  )
+}
+
 export function ListToolbar({ machine, openMachines, filterCount, openFilters, openSearch, create,
-  searching, query, setQuery, closeSearch }: {
+  searching, messages, query, setQuery, closeSearch }: {
   machine: string; openMachines: () => void; filterCount: number; openFilters: () => void
   openSearch: () => void; create: () => void; searching: boolean
-  query: string; setQuery: (text: string) => void; closeSearch: () => void
+  messages?: boolean; query: string; setQuery: (text: string) => void; closeSearch: () => void
 }) {
   const { c } = useTheme()
   const all = machine === 'all'
@@ -94,8 +114,8 @@ export function ListToolbar({ machine, openMachines, filterCount, openFilters, o
       {searching ? (
         <View style={[styles.search, { backgroundColor: c.hover }]}>
           <Search size={18} color={c.muted} />
-          <TextInput autoFocus value={query} onChangeText={setQuery} accessibilityLabel="搜索会话"
-            placeholder="搜索会话、项目或 Agent" placeholderTextColor={c.muted}
+          <TextInput autoFocus value={query} onChangeText={setQuery} accessibilityLabel={messages ? '搜索消息内容' : '搜索会话'}
+            placeholder={messages ? '搜索你和 Agent 的消息' : '搜索会话、项目或 Agent'} placeholderTextColor={c.muted}
             maxLength={128} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
             style={[styles.input, { color: c.text }]} />
           {query ? <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="清除搜索"

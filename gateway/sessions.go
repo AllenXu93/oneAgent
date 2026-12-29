@@ -104,6 +104,13 @@ func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]st
 		}
 		rows = kept
 	}
+	if err := g.decorateSessions(ctx, rows); err != nil {
+		return nil, 0, err
+	}
+	return rows, total, nil
+}
+
+func (g *Gateway) decorateSessions(ctx context.Context, rows []store.Session) error {
 	// Read marks are shared state, not part of the row the machine uploaded.
 	// A store that does not keep them leaves each device its own.
 	if len(rows) > 0 {
@@ -114,7 +121,7 @@ func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]st
 		if flags, ok := g.store.(store.SessionFlagStore); ok {
 			values, err := flags.SessionFlags(ctx, refs)
 			if err != nil {
-				return nil, 0, err
+				return err
 			}
 			for i := range rows {
 				rows[i].SessionFlags = values[rows[i].Ref.String()]
@@ -130,7 +137,7 @@ func (g *Gateway) querySessions(ctx context.Context, q store.SessionQuery) ([]st
 			}
 		}
 	}
-	return rows, total, nil
+	return nil
 }
 
 func (g *Gateway) get(w http.ResponseWriter, r *http.Request) error {
