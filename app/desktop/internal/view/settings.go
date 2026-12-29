@@ -71,7 +71,7 @@ type settingsState struct {
 	modelSync   map[string]modelSyncState
 	defaultsErr string
 	skillQuery  string
-	skillOpen   map[string]bool
+	skillDetail *skillDialog
 
 	usage        []model.UsageRow
 	usageWindow  usageSpan
@@ -127,7 +127,6 @@ func (a *App) openSettings() {
 	a.settings = &settingsState{
 		usageWindow: spanToday,
 		usageAlias:  map[string]string{},
-		skillOpen:   map[string]bool{},
 		agentErrs:   map[string]string{},
 		agents:      map[string][]source.EngineInfo{},
 		modelSync:   map[string]modelSyncState{},
@@ -483,6 +482,9 @@ func (a *App) settingsView(c *ui.Context) {
 			})
 		})
 	})
+	if s.skillDetail != nil {
+		a.showSkill(c, s)
+	}
 }
 
 func (a *App) settingsGeneral(c *ui.Context) {
