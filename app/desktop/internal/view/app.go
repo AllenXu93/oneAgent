@@ -497,7 +497,7 @@ func (a *App) refreshAsync(openFirst bool) {
 			} else {
 				a.setListErr("", "")
 				a.setSessions(sessions)
-				if openFirst && a.board == nil && a.selected == "" && len(a.sessions) > 0 {
+				if openFirst && a.settings == nil && a.board == nil && a.selected == "" && len(a.sessions) > 0 {
 					a.openSession(a.sessions[0].Key)
 				}
 			}

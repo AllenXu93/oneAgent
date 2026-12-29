@@ -14,6 +14,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/memory"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -31,6 +32,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		return nil, err
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /settings/memory", func(w http.ResponseWriter, r *http.Request) {
+		var p memory.Action
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := memory.Manage(r.Context(), d.sessions.Root(), p)
+		writeFleet(w, out, err)
+	})
 	d.serveWork(mux)
 	d.serveWorkFiles(mux)
 	fleetService.serveTurnResults(mux)

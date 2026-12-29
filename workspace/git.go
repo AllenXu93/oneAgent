@@ -4,7 +4,6 @@ package workspace
 
 import (
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -128,23 +127,7 @@ func normalizeRemote(remote string) string {
 // linkedRoot reads only the Git pointer. Submodules have a .git file too,
 // but their gitdir is not a worktree administration directory.
 func linkedRoot(entry string) string {
-	if entry == "" {
-		return ""
-	}
-	info, err := os.Lstat(entry)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
-		return ""
-	}
-	f, err := os.Open(entry)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 8193))
-	if err != nil || len(data) > 8192 {
-		return ""
-	}
-	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	target, ok := strings.CutPrefix(gitPointer(entry), "gitdir:")
 	if !ok {
 		return ""
 	}

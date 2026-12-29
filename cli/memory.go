@@ -1,0 +1,126 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/AllenXu93/oneAgent/memory"
+	"github.com/AllenXu93/oneAgent/session"
+)
+
+func memoryCommand(opts *options) *cobra.Command {
+	var cwd, mlxDir string
+	var pin bool
+	group := &cobra.Command{Use: "memory", Short: "manage local project notes shared across sessions and worktrees",
+		Long: `Project memory is off until enabled. Enabled projects recall matching notes
+and pins in managed turns. Send "记住：key=value" as a single message to save.
+Notes go to the selected model as context. Do not save secrets.`}
+	group.PersistentFlags().StringVar(&cwd, "cwd", ".", "project directory")
+	addGroupHelp(group)
+	run := func(cmd *cobra.Command, args []string) error {
+		root, err := session.PrepareStateDir(session.Options{StateDir: opts.state})
+		if err != nil {
+			return err
+		}
+		s, err := memory.Open(root, cwd)
+		if err != nil {
+			return err
+		}
+		var b memory.Book
+		switch cmd.Name() {
+		case "auto":
+			if args[0] != "on" && args[0] != "off" {
+				return fmt.Errorf("expected on or off")
+			}
+			b, err = s.Automatic(cmd.Context(), args[0] == "on")
+		case "drain":
+			_, err = s.Drain(cmd.Context(), memory.LocalSelector(mlxDir))
+			if err == nil {
+				b, err = s.Read()
+			}
+		case "tidy":
+			b, err = s.Tidy(cmd.Context())
+		case "enable", "disable":
+			b, err = s.Enable(cmd.Context(), cmd.Name() == "enable")
+		case "learn":
+			b, err = s.Learn(cmd.Context(), args[0], args[1], os.Getenv(session.SessionIDEnv), os.Getenv("ONEAGENT_TURN_ID"))
+		case "set":
+			b, err = s.Set(cmd.Context(), args[0], args[1], pin)
+		case "forget":
+			b, err = s.Forget(cmd.Context(), args[0])
+		default:
+			b, err = s.Read()
+		}
+		if err != nil {
+			return err
+		}
+		switch cmd.Name() {
+		case "search":
+			b.Notes = b.Search(args[0])
+		case "recall":
+			b.Notes = b.Recall(args[0])
+		case "list":
+		default:
+			b.Notes = nil
+		}
+		if opts.json {
+			return output(b, opts, cmd.OutOrStdout())
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "project: %s  enabled: %t  auto: %t\n", b.Project, b.Enabled, !b.AutoSince.IsZero())
+		if cmd.Name() == "status" || cmd.Name() == "auto" {
+			stamp := func(t time.Time) string {
+				if t.IsZero() {
+					return "never"
+				}
+				return t.Local().Format(time.RFC3339)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "queue: %s\nlast processed: %s\nlast tidy: %s\n", s.QueueDir(), stamp(b.LastProcessed), stamp(b.LastTidy))
+		}
+		for _, n := range b.Notes {
+			mark := " "
+			if n.SourceTurn != "" {
+				mark = "+"
+			}
+			if n.Dormant {
+				mark = "-"
+			}
+			if n.Pinned {
+				mark = "*"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\t%s\n", mark, n.Key, n.Text)
+		}
+		return nil
+	}
+	for _, spec := range []struct {
+		use, help string
+		n         int
+	}{
+		{"auto (on|off)", "queue completed turns for local extraction (requires a drain job)", 1},
+		{"drain", "process queued turns with local rules or offline MLX", 0},
+		{"tidy", "consolidate automatic notes and retire stale entries", 0},
+		{"enable", "enable automatic recall and explicit chat saves", 0},
+		{"disable", "pause recall and chat saves without deleting notes", 0},
+		{"status", "show project and enabled state", 0},
+		{"learn KEY TEXT", "save a project note from the managed memory Skill", 2},
+		{"set KEY TEXT", "create or replace a note (enable separately)", 2},
+		{"list", "list all notes, newest first (* pinned, + auto, - dormant)", 0},
+		{"search QUERY", "find notes by keyword even while disabled", 1},
+		{"recall QUERY", "preview notes a managed turn would receive", 1},
+		{"forget KEY", "delete a note", 1},
+	} {
+		cmd := &cobra.Command{Use: spec.use, Short: spec.help, Args: cobra.ExactArgs(spec.n), RunE: run}
+		if cmd.Name() == "drain" {
+			cmd.Flags().StringVar(&mlxDir, "mlx-dir", "", "absolute directory with venv/ and model/")
+		}
+		if cmd.Name() == "set" {
+			cmd.Flags().BoolVar(&pin, "pin", false, "include on every turn (at most 3)")
+		}
+		group.AddCommand(cmd)
+	}
+	return group
+}

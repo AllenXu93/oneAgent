@@ -26,6 +26,7 @@ import (
 	"github.com/AllenXu93/oneAgent/daemonctl"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
+	"github.com/AllenXu93/oneAgent/memory"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -662,5 +663,11 @@ func (c *ConversationClient) SetSessionWorkspaceOverride(ctx context.Context, ke
 func (c *ConversationClient) ListenSession(ctx context.Context, p daemonapi.SessionListen) (daemonapi.SessionWatch, error) {
 	var out daemonapi.SessionWatch
 	err := c.post(ctx, "/session/listen", p, &out)
+	return out, err
+}
+
+func (c *ConversationClient) ProjectMemory(ctx context.Context, p memory.Action) (memory.Snapshot, error) {
+	var out memory.Snapshot
+	err := c.post(ctx, "/settings/memory", p, &out)
 	return out, err
 }

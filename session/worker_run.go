@@ -13,6 +13,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
+	"github.com/AllenXu93/oneAgent/memory"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnreview"
 )
@@ -105,7 +106,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	// The worker process was started with the session's filtered environment, so its
 	// own is the base. Settings and the turn add to it; nothing else does.
 	env := engine.MergeEnv(os.Environ(), session.Env, active.Env, map[string]string{
-		SessionIDEnv: session.ID, StateDirEnv: w.root,
+		SessionIDEnv: session.ID, StateDirEnv: w.root, "ONEAGENT_TURN_ID": active.ID, "ONEAGENT_PROJECT_DIR": session.CWD,
 	})
 	additionalDirs := additionalWorkspaceDirs(w.root, session.Workspace, session.CWD)
 	runtimeCtx := appendAdditionalDirsContext(active.RuntimeContext, additionalDirs)
@@ -243,6 +244,21 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 				})
 			},
 		}
+		if !compact && req.Adopt == nil && active.CodexQueue == nil {
+			extra, savedKey, memoryErr := memory.ForTurn(turnCtx, w.root, session.CWD, active.Prompt, req.NoTools)
+			if memoryErr != nil {
+				fmt.Fprintln(w.stderr, "project memory:", memoryErr)
+				w.event(engine.Event{Type: engine.TypeNotice, Text: "本轮项目记忆不可用，请检查 worker.log。"})
+			} else if extra != "" {
+				if req.RuntimeContext != "" {
+					req.RuntimeContext += "\n\n"
+				}
+				req.RuntimeContext += extra
+				if savedKey != "" {
+					w.event(engine.Event{Type: engine.TypeNotice, Text: "已保存项目记忆「" + savedKey + "」。"})
+				}
+			}
+		}
 		turn, err := w.start(turnCtx, active, compact, req, sink)
 		if err != nil {
 			result.Err = err
@@ -311,6 +327,12 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	if err := appendWorkerResult(w.root, w.id, saved, receipt); err != nil {
 		fmt.Fprintln(w.stderr, "save turn result:", err)
+	} else if !compact && status == StatusCompleted {
+		// The worker may exit immediately. Only publish the job here, never run
+		// inference or hold the live CLI on behalf of memory maintenance.
+		if err := memory.Enqueue(w.root, session.CWD, saved.ID, active.Prompt, saved.Started, saved.Finished, w.id); err != nil {
+			fmt.Fprintln(w.stderr, "queue project memory:", err)
+		}
 	}
 	var hold *heldTurn
 	if willHold {

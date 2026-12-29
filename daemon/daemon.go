@@ -29,6 +29,7 @@ import (
 	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 	"github.com/AllenXu93/oneAgent/journalwatch"
+	"github.com/AllenXu93/oneAgent/memory"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -231,6 +232,7 @@ func Run(ctx context.Context, opts Options) error {
 	// journal watcher turns that into a bus notice. Polling for receipts would
 	// wake an idle machine every second for nothing.
 	d.watchLoop(ctx, &loops, "turn completions", firstCollect, time.Second, fleetService.collectCompletions)
+	d.watchLoop(ctx, &loops, "project memory", nil, 3*time.Second, func(ctx context.Context) error { return memory.Sweep(ctx, d.root) })
 	loops.Go(func() { d.gatewayCompletions(ctx, fleetService) })
 	d.watchLoop(ctx, &loops, "session watches", nil, time.Second, d.syncSessionWatches)
 	// The windows listen to this daemon; this daemon listens to the gateway.

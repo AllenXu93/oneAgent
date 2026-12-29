@@ -15,6 +15,7 @@ import (
 // settingsState is the settings page's own data. It belongs to the window, so
 // opening settings does not change the collection the sidebar is reading.
 type settingsState struct {
+	memory        *memoryPage
 	preset        *workspacePresetEditor
 	sample        markdown.Options
 	tab           int
@@ -118,6 +119,8 @@ var settingsSections = []struct {
 	{boltOutlineMark, "Skill", "查看各台机器上可用的技能和说明"},
 	{usageMark, "消耗统计", "花费、token 与分布"},
 	{listMark, "对话", "调整消息排版、发送方式和阅读习惯"},
+	{gearMark, "记忆设置", "选择本机项目的记忆方式与每日整理计划"},
+	{listMark, "记忆管理", "查看、修改和删除保存在本机的记忆"},
 }
 
 // openSettings shows the settings page and starts reading what it lists.
@@ -393,7 +396,7 @@ func (a *App) settingsSidebar(c *ui.Context) {
 				title string
 				tabs  []int
 			}{
-				{"偏好", []int{0, 6, 1}}, {"环境与工具", []int{2, 3, 4}}, {"用量", []int{5}},
+				{"偏好", []int{0, 6, 1}}, {"环境与工具", []int{2, 3, 4}}, {"记忆", []int{7, 8}}, {"用量", []int{5}},
 			} {
 				ui.Text(c, group.title).FontSize(11.5).FontWeight(550).TextColor(t.TextMuted).Padding(17, 10, 5, 10)
 				for _, i := range group.tabs {
@@ -416,6 +419,9 @@ func (a *App) settingsSidebar(c *ui.Context) {
 					})
 					if row.Clicked() {
 						s.tab = i
+						if i == 7 || i == 8 {
+							a.loadMemory()
+						}
 						a.pickOpen = ""
 					}
 				}
@@ -476,11 +482,17 @@ func (a *App) settingsView(c *ui.Context) {
 					a.settingsSkills(c)
 				case 6:
 					a.settingsConversation(c)
+				case 7, 8:
+					a.settingsMemory(c)
 				default:
 					a.settingsUsage(c)
 				}
 			})
 		})
+		if s.tab == 7 && s.memory != nil && !s.memory.busy && s.memory.snap.Book.Project != "" {
+			ui.Divider(c)
+			ui.Column(c).FillWidth().MaxWidth(maxWidth).AlignSelf(ui.Center).Padding(12, pad).Gap(8).Children(func() { a.memoryFooter(c, s.memory) })
+		}
 	})
 	if s.skillDetail != nil {
 		a.showSkill(c, s)
