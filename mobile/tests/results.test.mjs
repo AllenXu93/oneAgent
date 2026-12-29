@@ -2399,7 +2399,7 @@ test('TurnResults component keeps open lightbox in single-picture mode when gall
   reactRT.__resetRuntime()
 })
 
-test('ResultMedia useResultImage preserves previewFallback across manual retry so freshly loaded Web thumbnail appears while full fetch is pending', async () => {
+async function resultMediaHarness() {
   const ts = await import('typescript')
   const transpile = relPath => ts.transpileModule(
     readFileSync(new URL(relPath, import.meta.url), 'utf8'),
@@ -2546,9 +2546,67 @@ test('ResultMedia useResultImage preserves previewFallback across manual retry s
   const apiShim = await import(apiShimMod)
   const rfWeb = await import(webFilesMod)
   const { loadResultImage } = await import(loaderMod)
-  const { useResultImage: runResultImageHook } = await import(moduleURL(rewrittenMedia))
-
+  const media = await import(moduleURL(rewrittenMedia))
   const stateRT = await import(stateMod)
+  return { reactRT, apiShim, rfWeb, loadResultImage, stateRT, ...media }
+}
+
+test('missing photos retry only by attachment within the original turn and reopen after backfill', async t => {
+  const { reactRT, apiShim, stateRT, InlinePicture, ResultMediaContext } = await resultMediaHarness()
+  const scope = 'scope:attachment-recovery'
+  stateRT.activateResultImageScope(scope)
+  t.after(() => { reactRT.__resetRuntime(); ResultMediaContext.value = null })
+  const connection = { scope, session: ref, gateway: 'https://gw', token: 'tok', online: true }
+  const target = { id: 'img_original', turnID: turn }
+  const opened = []
+  ResultMediaContext.value = { connection, openImage: (...args) => opened.push(args) }
+  const calls = []
+  apiShim.__setAttachmentHandler(async (_gw, _token, session, id, thumbnail, _signal, turnID) => {
+    calls.push([refOf(session), id, thumbnail, turnID])
+    if (calls.length === 1) throw new ApiError('not found', 404)
+    return { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }
+  })
+  const render = (status = 'missing', image = target) => {
+    reactRT.__beginNode('inline')
+    const node = InlinePicture({ status, target: image, gallery: [{ id: 'unrelated' }] })
+    reactRT.__flushEffects()
+    return node.props.children.props
+  }
+  assert.equal(render('unavailable').disabled, true)
+  assert.equal(render('pending').disabled, true)
+  assert.equal(render().accessibilityLabel, '重新加载图片')
+  assert.deepEqual(calls, [])
+  render().onPress()
+  assert.equal(render().children.type, 'ActivityIndicator')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(render().accessibilityLabel, '重新加载图片')
+  render().onPress()
+  render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(render().children.type, 'SafeThumbnail')
+  render().onPress()
+  assert.deepEqual(opened, [[target, undefined]])
+  assert.equal(render('missing', { ...target, turnID: turn + '2' }).accessibilityLabel, '重新加载图片')
+  assert.deepEqual(calls, Array(2).fill([refOf(ref), target.id, true, turn]))
+})
+
+test('a ready turn update restores matching inline photos and gallery order without changing the transcript', async t => {
+  const { MessageParts, ResultMediaContext } = await resultMediaHarness()
+  t.after(() => { ResultMediaContext.value = null })
+  const images = ['late', 'waiting', 'pinned', 'blocked'].map(id => ({ id, status: 'ready', version: 'v2' }))
+  ResultMediaContext.value = { connection: { turnResults: new Map([[turn, { images }]]) } }
+  const parts = [text('A'), slot('late', 'missing'), text('B'), slot('waiting', 'pending'),
+    { ...slot('pinned', 'missing'), version: 'v1' }, slot('blocked', 'unavailable'), slot('other', 'missing')]
+  const render = turnID => MessageParts({ parts, turnID }).props.children[0].filter(n => n.props.target).map(n => n.props)
+  assert.equal(render(turn + '2')[0].status, 'missing')
+  const updated = render(turn)
+  assert.deepEqual(updated.map(p => p.status), ['ready', 'ready', 'missing', 'unavailable', 'missing'])
+  assert.deepEqual(updated[0].gallery.map(p => [p.id, p.version]), [['late', 'v2'], ['waiting', 'v2']])
+  assert.equal(parts[1].status, 'missing')
+})
+
+test('ResultMedia useResultImage preserves previewFallback across manual retry so freshly loaded Web thumbnail appears while full fetch is pending', async () => {
+  const { reactRT, apiShim, rfWeb, loadResultImage, stateRT, useResultImage: runResultImageHook } = await resultMediaHarness()
   const scope = 'scope:r53-retry-web'
   stateRT.activateResultImageScope(scope)
   const connection = { gateway: 'https://gw', token: 'tok', scope, session: ref, online: true }
