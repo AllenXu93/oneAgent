@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   activityRows,
+  boardRows,
   agentLabel,
   directoryRows,
   matchesSession,
@@ -11,6 +12,7 @@ import {
   toggle,
   withAncestors,
   workspaceFilters,
+  filterWorkspaceFamilies,
   workspaceIndex,
   workspaceOf,
   workspaceRows,
@@ -398,4 +400,64 @@ test('running state reaches folded ancestors and clears after the nested agent s
   assert.equal(branch.expanded, false)
   const done = recentRows([parent, child, { ...leaf, status: 'completed' }], {}, now)
   assert.equal(done.find(row => row.session).hiddenRunning, false)
+})
+
+test('board keeps families together and reveals questions without changing explicit folds', () => {
+  const rows = [
+    session('done'), session('parent'),
+    session('child', { parent_thread_id: 'parent', status: 'in_progress' }),
+    session('question', { parent_thread_id: 'child', status: 'incomplete', incomplete_reason: 'input_required' }),
+    session('fail', { status: 'failed' }), session('running', { status: 'active' }),
+  ]
+  const now = Date.parse('2026-11-19T12:00:00Z')
+  const board = boardRows(rows, {}, now)
+  assert.deepEqual(board.map(row => row.session?.native_id ?? row.name),
+    ['待回答', 'parent', 'child', 'question', '运行中', 'running', '失败', 'fail', '其他会话', 'done'])
+  const parent = board[1]
+  assert.equal(parent.expanded, true)
+  assert.equal(parent.forcedOpen, false)
+  assert.equal(parent.session.status, 'completed')
+  const closed = boardRows(rows, { [parent.key]: false }, now)[1]
+  assert.equal(closed.hiddenWaiting, true)
+  assert.equal(closed.hiddenRunning, true)
+  assert.equal(recentRows(rows, {}, now).find(row => row.key === parent.key).hiddenWaiting, true)
+})
+
+test('board ranks only matched descendants and orders by family activity', () => {
+  const parent = session('parent', { status: 'waiting' })
+  const child = session('child', { status: 'error', parent_thread_id: 'parent', updated_at: '2026-11-19T13:00:00Z' })
+  const other = session('second', { status: 'failed' })
+  const reveal = new Set([child, other].map(sessionKey))
+  const board = boardRows([parent, child, other], {}, 0, reveal)
+  assert.deepEqual(board.map(row => row.session?.native_id ?? row.name), ['失败', 'parent', 'child', 'second'])
+  assert.equal(board[1].forcedOpen, true)
+})
+
+test('older and folded workspace rows announce questions even outside the first five', () => {
+  const now = Date.parse('2026-12-29T12:00:00Z')
+  const sessions = Array.from({length: 6}, (_, i) => session(String(i), {
+    workspace_id: 'p', workspace: 'project', status: i === 5 ? 'waiting' : 'done',
+  }))
+  assert.equal(recentRows(sessions, {}, now)[0].hiddenWaiting, true)
+  const rows = workspaceRows([], sessions, {})
+  assert.equal(rows.find(row => row.kind === 'more')?.hiddenWaiting, true)
+  assert.equal(workspaceRows([], sessions, { [rows[0].key]: false })[0].hiddenWaiting, true)
+})
+
+test('workspace filters keep remote checkouts and unanswered descendants in the parent workspace', () => {
+  const root = session('root', { cwd: '/repo/src' })
+  const child = session('worker', { parent_thread_id: 'root', workspace: 'Tools', status: 'waiting' })
+  const peer = session('root', { machine: 'other', workspace: 'Tools' })
+  const groups = [{ id: 'app', name: 'App', members: [{ key: 'local', machine: 'mac', path: '/repo' }] }]
+  const rows = [child, root, peer]
+  const selected = filterWorkspaceFamilies(rows, groups, ['app'])
+  assert.deepEqual(boardRows(selected, {}, Date.now()).map(row => row.session?.native_id ?? row.name),
+    ['待回答', 'root', 'worker'])
+  assert.deepEqual(filterWorkspaceFamilies(rows, groups, ['name:Tools']), [peer])
+  assert.deepEqual(filterWorkspaceFamilies([child], groups, ['app'], rows), [child])
+})
+
+test('a child with only its checkout as a title does not expose the worktree path', () => {
+  const child = session('child', { title: '/worktree/execution', is_worktree: true, parent_thread_id: 'root' })
+  assert.doesNotMatch(agentLabel(child), /worktree/)
 })

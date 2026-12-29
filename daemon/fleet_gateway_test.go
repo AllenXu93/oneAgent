@@ -312,3 +312,65 @@ func TestRemoteHistoryCanExceedGatewayWatchLimit(t *testing.T) {
 		t.Fatalf("expanded window: reset %t, has earlier %t, %d events", page.Reset, page.HasEarlier, len(page.Events))
 	}
 }
+
+func TestGatewayWatchResumesCachedAndLiveHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	watches := make(chan streamproto.Request, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		for {
+			var req streamproto.Request
+			if wsjson.Read(ctx, ws, &req) != nil {
+				return
+			}
+			watches <- req
+		}
+	}))
+	defer srv.Close()
+	client, err := gatewayclient.Open(gatewayclient.Options{URL: srv.URL, Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := newTestFleet(t, client)
+	f.gwConn, err = client.Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.gwConn.Close()
+	const ref = "gpu-1:codex:reopen"
+	page := store.Transcript{Session: "r:" + ref, Next: 8, Events: []engine.Event{{MessageID: "first", Text: "cached", Type: engine.TypeUser}}}
+	f.saveHistory(ctx, 0, page.Session, page)
+	_, release := f.subscribeRemote(ctx, ref, 10, true)
+	defer release()
+	expect := func(cursor int64, count int) {
+		t.Helper()
+		select {
+		case req := <-watches:
+			if req.Resume == nil || req.Resume.Cursor != cursor || req.Resume.Count != count || req.Reset || req.After != 0 {
+				t.Fatalf("expected verified resume at %d: %+v", cursor, req)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	expect(8, 1)
+	if f.remoteTranscript(ref).ready {
+		t.Fatal("cache marked current without verification")
+	}
+	reply := streamproto.Message{Type: streamproto.TypeTranscript, Session: ref, ResumedFrom: 8, Next: 11, Events: []engine.Event{{MessageID: "second", Text: "new", Type: engine.TypeAssistant}}}
+	f.handleGatewayMessage(ctx, reply, 0)
+	f.handleGatewayMessage(ctx, reply, 0)
+	got := f.remoteTranscript(ref)
+	if !got.ready || len(got.raw) != 2 || got.raw[0].Text != "cached" || got.raw[1].Text != "new" {
+		t.Fatalf("suffix was lost or replayed: %+v", got)
+	}
+	if err = f.resubscribeGatewayWatches(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(11, 2)
+}

@@ -1,3 +1,6 @@
+import { decompress } from 'zstdify/decompress'
+import { sessionCodec, type Checkpoint } from '../../../shared/session-wire.ts'
+
 import type { ReviewRequest, ScheduleRule, ScheduleRun, ShareOptions, ShareSnapshot } from './workflows'
 import type { CompletionPage, DeviceRegistration } from './completions'
 import type { MessagePart, ResultContent, ResultQuery, TurnResult } from './results'
@@ -92,6 +95,9 @@ export interface TranscriptEvent {
   pending?: boolean
 }
 
+// Only stream windows carry a server-issued resume checkpoint.
+export type StreamWindow = Transcript & { checkpoint?: Checkpoint }
+
 export interface Transcript {
   session: string
   status: string
@@ -170,7 +176,15 @@ export interface MachineCLI {
   capabilities?: CLICapabilities
 }
 
+export interface DirectoryPage {
+  path: string
+  parent: string
+  entries: string[]
+  next?: string
+}
+
 export interface MachineInfo {
+  workspaces?: WorkspaceMember[]
   clis?: MachineCLI[]
   models?: Record<string, Catalog>
   updated_at?: string
@@ -251,11 +265,8 @@ export interface SendOptions {
 // that steer/remove act on.
 export interface SendResult {
   id?: string
-  key?: string
   mode?: string
   turn_id?: string
-  managed_id?: string
-  kind?: string
 }
 
 export interface QueueEntry {
@@ -310,6 +321,8 @@ function query(params: Record<string, string | number | boolean | undefined>): s
   return parts.length ? '?' + parts.join('&') : ''
 }
 
+export const codec = sessionCodec(decompress)
+
 async function request<T>(
   gateway: string,
   token: string,
@@ -319,7 +332,7 @@ async function request<T>(
 ): Promise<T> {
   const headers = new Headers(init?.headers)
   headers.set('Authorization', `Bearer ${token}`)
-  headers.set('Accept', 'application/json')
+  headers.set('Accept', codec.accept(path, init?.method))
   if (init?.body != null) headers.set('Content-Type', 'application/json')
 
   const controller = new AbortController()
@@ -335,7 +348,7 @@ async function request<T>(
       headers,
       signal: controller.signal,
     })
-    text = await response.text()
+    text = await codec.text(response)
   } catch {
     throw new ApiError(
       controller.signal.aborted ? '网关响应超时，请稍后再试' : '连不上网关，检查网络和证书信任',
@@ -560,8 +573,8 @@ export const api = {
     })
   },
 
-  machines(gateway: string, token: string): Promise<MachineStatus[]> {
-    return request<MachineStatus[]>(gateway, token, '/v1/machines')
+  machines(gateway: string, token: string, signal?: AbortSignal): Promise<MachineStatus[]> {
+    return request<MachineStatus[]>(gateway, token, '/v1/machines', { signal })
   },
 
   usage(gateway: string, token: string, from: Date, to = new Date()): Promise<UsageRow[]> {
@@ -579,6 +592,12 @@ export const api = {
       `/v1/machines/${encodeURIComponent(machine)}`,
       { signal },
     )
+  },
+
+  browseDirectories(gateway: string, token: string, machine: string, path: string, after: string, signal: AbortSignal) {
+    return request<DirectoryPage>(gateway, token, '/v1/machines/' + encodeURIComponent(machine) + '/directories', {
+      method: 'POST', body: JSON.stringify({ path, after }), signal,
+    })
   },
 
   create(gateway: string, token: string, input: NewSession): Promise<{ result: RunResult }> {

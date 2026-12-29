@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { listStatus, listStatusMatches, sessionLocation, statusLabel, statusTone, windowCutoff } from '../src/lib/format.ts'
+import { isLive, listStatus, listStatusMatches, sessionLocation, statusLabel, statusTone, windowCutoff } from '../src/lib/format.ts'
 
 function at(daysAgo) {
   return new Date(Date.now() - daysAgo * 86_400_000).toISOString()
@@ -87,4 +87,11 @@ test('all running statuses use the same indicator, summary and activity filters'
     assert.equal(listStatusMatches({ status }, '运行中', Date.now()), true)
     assert.equal(listStatusMatches({ status }, '仅活跃', Date.now()), true)
   }
+})
+
+test('the board, unread filter and conversation agree about live and pending sessions', () => {
+  for (const status of ['running', 'active', 'starting', 'working', 'waiting']) {
+    assert.equal(isLive({ status }), true, status)
+  }
+  assert.equal(listStatus({ status: 'waiting', updated_at: at(30) }, Date.now()), '待处理')
 })

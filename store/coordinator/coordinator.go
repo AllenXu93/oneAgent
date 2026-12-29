@@ -47,6 +47,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,name TEXT NOT NULL,repo TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS workspace_mappings(machine TEXT NOT NULL,key TEXT NOT NULL,gid TEXT NOT NULL,PRIMARY KEY(machine,key));
  CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT,machine TEXT NOT NULL,body BLOB NOT NULL,created INTEGER NOT NULL,claimed INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,output TEXT NOT NULL DEFAULT '',failure TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS transient_commands ON commands(machine,created) WHERE json_extract(body,'$.kind') IN ('turn_result','browse_dirs');
  CREATE TABLE IF NOT EXISTS session_flags (
 	ref TEXT PRIMARY KEY, pinned BOOLEAN NOT NULL, pinned_at BIGINT NOT NULL,
 	followed BOOLEAN NOT NULL, followed_at BIGINT NOT NULL
@@ -138,6 +139,9 @@ func migrateCoordinatorEventGeneration(ctx context.Context, db *sql.DB) error {
 }
 func (s *Store) Close() { _ = s.db.Close() }
 func (s *Store) Heartbeat(ctx context.Context, m string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM commands WHERE machine=? AND created<? AND json_extract(body,'$.kind') IN ('turn_result','browse_dirs')`, m, time.Now().Add(-5*time.Minute).Unix()); err != nil {
+		return err
+	}
 	_, e := s.db.ExecContext(ctx, "INSERT INTO machines(name,seen) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen", m, time.Now().Unix())
 	return e
 }
@@ -1006,6 +1010,11 @@ func (s *Store) FinishForMachine(ctx context.Context, machine string, id int64, 
 	}
 	return e
 }
+func (s *Store) ForgetTurnResult(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM commands WHERE id=? AND json_extract(body,'$.kind') IN ('turn_result','browse_dirs')`, id)
+	return err
+}
+
 func (s *Store) Result(ctx context.Context, id int64) (string, string, bool, error) {
 	var out, fail string
 	var done bool

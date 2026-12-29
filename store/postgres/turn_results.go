@@ -170,6 +170,7 @@ CREATE TABLE IF NOT EXISTS turn_image_uploads (
 );
 CREATE INDEX IF NOT EXISTS turn_image_uploads_expiry ON turn_image_uploads(expires_at);
 CREATE INDEX IF NOT EXISTS commands_transient_results ON commands(machine,created_at) WHERE payload->>'kind'='turn_result';
+CREATE INDEX IF NOT EXISTS commands_browse_dirs ON commands(machine,created_at) WHERE payload->>'kind'='browse_dirs';
 ALTER TABLE commands ADD COLUMN IF NOT EXISTS request_key text;
 CREATE UNIQUE INDEX IF NOT EXISTS commands_request_key ON commands (machine, request_key) WHERE request_key IS NOT NULL;
 -- Rolling-upgrade DB guard: prevent pre-revision gateway replicas (which do not
@@ -2757,7 +2758,7 @@ func (s *Store) ListTurnSummaries(ctx context.Context, ref store.Ref, turns []st
 }
 
 func (s *Store) ForgetTurnResult(ctx context.Context, id int64) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM commands WHERE id=$1 AND payload->>'kind'='turn_result'`, id)
+	_, err := s.pool.Exec(ctx, `DELETE FROM commands WHERE id=$1 AND payload->>'kind' IN ('turn_result','browse_dirs')`, id)
 	return err
 }
 

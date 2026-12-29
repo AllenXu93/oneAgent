@@ -69,22 +69,22 @@ class MessageRenderer extends Renderer {
 // keys its parser on their identities, so a fresh object on every render would
 // re-lex and re-parse the whole message while a turn streams.
 function MarkdownViewBase({ value }: { value: string }) {
-  const { c, scheme } = useTheme()
+  const { c, scheme, display: { size } } = useTheme()
   const fileLinks = useFileLinks()
 
   const styles = useMemo<MarkedStyles>(
     () => ({
-      text: { fontSize: 16, lineHeight: 24, color: c.text },
+      text: { fontSize: size, lineHeight: Math.round(size * 1.5), color: c.text },
       paragraph: { marginTop: 0, marginBottom: 10 },
       strong: { fontWeight: '600' },
       em: { fontStyle: 'italic' },
-      link: { color: c.text, textDecorationLine: 'underline' },
+      link: { color: c.accent, textDecorationLine: 'underline' },
       h1: { fontSize: 22, lineHeight: 29, fontWeight: '700', marginTop: 12, marginBottom: 6, color: c.text },
       h2: { fontSize: 20, lineHeight: 27, fontWeight: '700', marginTop: 10, marginBottom: 6, color: c.text },
       h3: { fontSize: 18, lineHeight: 26, fontWeight: '600', marginTop: 8, marginBottom: 4, color: c.text },
-      h4: { fontSize: 16, lineHeight: 24, fontWeight: '600', marginTop: 8, marginBottom: 4, color: c.text },
-      h5: { fontSize: 16, lineHeight: 24, fontWeight: '600', color: c.text },
-      h6: { fontSize: 16, lineHeight: 24, fontWeight: '600', color: c.muted },
+      h4: { fontSize: size, lineHeight: Math.round(size * 1.5), fontWeight: '600', marginTop: 8, marginBottom: 4, color: c.text },
+      h5: { fontSize: size, lineHeight: Math.round(size * 1.5), fontWeight: '600', color: c.text },
+      h6: { fontSize: size, lineHeight: Math.round(size * 1.5), fontWeight: '600', color: c.muted },
       blockquote: {
         borderLeftWidth: 3,
         borderLeftColor: c.border,
@@ -92,15 +92,15 @@ function MarkdownViewBase({ value }: { value: string }) {
         marginVertical: 8,
       },
       list: { marginVertical: 6 },
-      li: { fontSize: 16, lineHeight: 24, color: c.text },
+      li: { fontSize: size, lineHeight: Math.round(size * 1.5), color: c.text },
       code: {
         paddingHorizontal: 12,
         paddingBottom: 12,
       },
-      codeText: { fontFamily: mono, fontSize: 13, lineHeight: 19, color: c.text },
+      codeText: { fontFamily: mono, fontSize: size - 2, lineHeight: size + 6, color: c.text },
       codespan: {
         fontFamily: mono,
-        fontSize: 13,
+        fontSize: size - 2,
         color: c.text,
         backgroundColor: c.bubble,
       },
@@ -109,10 +109,10 @@ function MarkdownViewBase({ value }: { value: string }) {
       tableRow: { borderColor: c.border },
       tableCell: { padding: 6 },
     }),
-    [c],
+    [c, size],
   )
   const theme = useMemo(
-    () => ({ colors: { text: c.text, code: c.bubble, link: c.text, border: c.border } }),
+    () => ({ colors: { text: c.text, code: c.bubble, link: c.accent, border: c.border } }),
     [c],
   )
   const renderer = useMemo(

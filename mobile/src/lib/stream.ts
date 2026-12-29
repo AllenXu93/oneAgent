@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AppState, type AppStateStatus } from 'react-native'
+import { AppState, Platform, type AppStateStatus } from 'react-native'
 
 import type { Session, TranscriptEvent, TranscriptView } from './api'
-import { refOf } from './api'
+import { codec, refOf } from './api'
+import { Subscriptions, type Checkpoint } from '../../../shared/session-wire.ts'
 import type { TurnResultUpdate } from './results'
 export { applyTranscript } from './transcript'
 
@@ -26,6 +27,8 @@ export interface StreamMessage {
   reset?: boolean
   updates?: StreamUpdate[]
   results?: TurnResultUpdate[]
+  checkpoint?: Checkpoint
+  resumed_from?: number
   next_cursor?: number
   previous_cursor?: number
   has_earlier?: boolean
@@ -46,7 +49,8 @@ export type StreamCommand =
       session: string
       /** Omit for the default view, which includes the tool calls. */
       view?: Exclude<TranscriptView, 'default'>
-      after?: number
+      checkpoint?: boolean
+      resume?: Checkpoint
       tail?: number
       /** Rebuild the server's window; used after a reload over HTTP. */
       reset?: boolean
@@ -120,6 +124,8 @@ export function useGatewayStream(
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let attempts = 0
+    let legacy = false
+    const browser = Platform.OS === 'web'
     // iOS suspends a backgrounded socket without closing it. Closing it here
     // makes the resume path explicit: the screen reconnects and asks for what
     // it missed instead of trusting a socket that may never speak again.
@@ -134,35 +140,49 @@ export function useGatewayStream(
       }
       let socket: WebSocket
       try {
-        socket = new Socket(streamUrl(gateway), null, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
+        socket = browser
+          ? new Socket(streamUrl(gateway) + '/browser', codec.protocols())
+          : new Socket(streamUrl(gateway), legacy ? null : codec.protocols(), {
+              headers: { Authorization: `Bearer ${token}` },
+            })
+        socket.binaryType = 'arraybuffer'
       } catch {
         schedule()
         return
       }
+      const watches = new Subscriptions<TranscriptEvent>()
+      let opened = false
       socketRef.current = socket
       const send = (command: StreamCommand) => {
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(command))
+        if (socket.readyState !== WebSocket.OPEN) return
+        if (command.op === 'watch') watches.watch(command.session, command.view)
+        if (command.op === 'unwatch') watches.unwatch(command.session)
+        socket.send(JSON.stringify(command))
       }
       sendRef.current = send
       socket.onopen = () => {
         if (stopped || socketRef.current !== socket) return
+        opened = true
+        if (browser) socket.send(JSON.stringify({ token }))
         attempts = 0
         setConnected(true)
         openRef.current?.(send)
       }
       socket.onmessage = (event) => {
         if (stopped || socketRef.current !== socket) return
-        if (typeof event.data !== 'string') return
+        if (socket.readyState !== WebSocket.OPEN) return
         try {
-          messageRef.current(JSON.parse(event.data) as StreamMessage)
+          const message = watches.receive(codec.message<StreamMessage>(event.data))
+          if (message) messageRef.current(message)
         } catch {
-          // A frame that is not our JSON is not a reason to drop the stream.
+          // Never append to a missing or corrupt base. Re-watch on a fresh connection.
+          socket.close()
         }
       }
       socket.onclose = () => {
-        if (socketRef.current !== socket) return
+        if (stopped || socketRef.current !== socket) return
+        // Some native stacks reject an old gateway's empty subprotocol.
+        if (!opened && !browser && active) legacy = !legacy
         socketRef.current = null
         sendRef.current = () => {}
         setConnected(false)

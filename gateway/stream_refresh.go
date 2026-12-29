@@ -59,6 +59,12 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 	resumed := false
 	folded := w.view == session.ViewSummary || w.view == session.ViewTurn
 	revised := w.revised.Swap(false) || w.awaitingReplacement
+	if !revised && !w.initialized && w.base != nil {
+		msg, ok, err := g.resumeWindow(ctx, w, window)
+		if ok || err != nil {
+			return msg, ok, err
+		}
+	}
 	switch {
 	case revised:
 	case w.initialized:
@@ -183,15 +189,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 		msg.HasEarlier, msg.Previous = &page.HasEarlier, page.Previous
 		msg.Events = shown
 	case len(shown) >= len(w.shown):
-		// A tool result can change the call entry that was already sent.
-		for i := 0; i < len(w.shown); i++ {
-			if !reflect.DeepEqual(shown[i], w.shown[i]) {
-				msg.Updates = append(msg.Updates, streamUpdate{Index: i, Event: shown[i]})
-			}
-		}
-		if len(shown) > len(w.shown) {
-			msg.Events = shown[len(w.shown):]
-		}
+		appendChanges(&msg, w.shown, shown)
 	default:
 		// Entries disappeared: the stored transcript was replaced in a way the
 		// cursor did not make obvious.
@@ -291,4 +289,61 @@ func resetsTranscript(kept, page []engine.Event) bool {
 // watch is dropped instead of retried. The stores have no shared sentinel.
 func streamGone(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "no session")
+}
+
+// resumeWindow verifies the cached prefix against a bounded, current
+// window. Rebuild the projection too: later update indexes, draft filtering
+// and turn results all refer to the complete window, not just the suffix.
+func (g *Gateway) resumeWindow(ctx context.Context, w *streamWatch, window fleet.ReadParams) (streamMessage, bool, error) {
+	base := w.base
+	cursors, ok := g.store.(store.EventCursorReader)
+	if !ok || base.Count < 1 || base.Count > streamproto.MaxWatchTail || base.Cursor <= 0 || base.First == "" {
+		return streamMessage{}, false, nil
+	}
+	window.Tail += base.Count
+	page, err := fleet.Read(ctx, g.store, window)
+	if err != nil {
+		return streamMessage{}, false, err
+	}
+	start := slices.IndexFunc(page.Events, func(e engine.Event) bool { return e.MessageID == base.First })
+	if start < 0 || len(page.Events)-start < base.Count || page.Next < base.Cursor {
+		return streamMessage{}, false, nil
+	}
+	valid, err := cursors.EventCursorExists(ctx, w.ref, base.Cursor)
+	if err != nil || !valid {
+		return streamMessage{}, false, err
+	}
+	// Reconstruct both projections. In the default view a result received
+	// offline can replace a pending tool at an earlier index.
+	prefix := engine.Canonicalize(page.Events[start : start+base.Count])
+	actual := streamproto.NewHistoryBase(base.Cursor, prefix)
+	if actual == nil || *actual != *base {
+		return streamMessage{}, false, nil
+	}
+	old := session.Project(store.Transcript{Events: prefix}, w.view).Events
+	raw := engine.Canonicalize(page.Events[start:])
+	shown := session.Project(store.Transcript{Events: raw}, w.view).Events
+	if len(shown) < len(old) {
+		return streamMessage{}, false, nil
+	}
+	w.raw, w.shown = raw, shown
+	w.initialized, w.next, w.status = true, page.Next, page.Status
+	msg := streamMessage{
+		Type: streamproto.TypeTranscript, Session: w.key, View: wireView(w.view),
+		Status: page.Status, ResumedFrom: base.Cursor, Next: page.Next,
+	}
+	appendChanges(&msg, old, shown)
+	return msg, true, nil
+}
+
+func appendChanges(msg *streamMessage, old, shown []engine.Event) {
+	// A tool result can change the call entry that was already sent.
+	for i := 0; i < len(old); i++ {
+		if !reflect.DeepEqual(shown[i], old[i]) {
+			msg.Updates = append(msg.Updates, streamUpdate{Index: i, Event: shown[i]})
+		}
+	}
+	if len(shown) > len(old) {
+		msg.Events = shown[len(old):]
+	}
 }

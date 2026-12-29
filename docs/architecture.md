@@ -76,6 +76,7 @@
 | `store` | `Sink`/`Reader` 等接口与跨实现类型 | 具体 SQL、驱动细节 |
 | `store/local` / `store/postgres` | 两个 `store` 实现 | 业务编排 |
 | `fleet` | 跨机器列表、读取、下发命令 | 启动本机 daemon |
+| `gatewayhttp` | 网关客户端和上传器共用的 HTTP 传输、TLS 策略和压缩协商 | 依赖业务类型、读取业务配置 |
 | `gateway` / `gatewayclient` | 远端协议的服务端与客户端 | 直接访问 SQLite |
 | `collect` | 发现并增量解析原生会话文件 | 写数据库、发通知 |
 | `memory` | 本机项目与全局记忆、上下文预算、异步分类与整理 | 历史采集、跨机同步 |

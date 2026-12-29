@@ -19,7 +19,7 @@ func (c *Client) PublishTerminal(ctx context.Context, ref store.Ref, invitation 
 }
 
 func (c *Client) terminal(ctx context.Context, path string) (*websocket.Conn, error) {
-	ws, err := c.openSocket(ctx, path, nil)
+	ws, err := c.openSocket(ctx, path, nil, false)
 	if err != nil {
 		return nil, err
 	}

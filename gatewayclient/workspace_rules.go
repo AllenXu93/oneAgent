@@ -40,9 +40,9 @@ func (c *Client) RulesForWorkspace(ctx context.Context, machine, key, engine str
 }
 
 func WorkspaceRulesLookup(cfg config.Config) func(context.Context, string, string) (string, error) {
-	opts := Options{URL: cfg.Upload.URL, Token: cfg.Upload.Token, CA: cfg.Upload.CA}
+	opts := GatewayOptions(cfg.Upload)
 	if cfg.RemoteEnabled() && cfg.Remote.Token != "" {
-		opts = Options{URL: cfg.Remote.URL, Token: cfg.Remote.Token, CA: cfg.Remote.CA}
+		opts = GatewayOptions(cfg.Remote.GatewayRoute)
 	}
 	if opts.URL == "" || opts.Token == "" {
 		return nil

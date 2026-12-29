@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
-import { ChevronDown, ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranch, Layers, Pin, Star } from 'lucide-react-native'
+import { ChevronDown, ChevronRight, CircleHelp, CornerDownRight, Folder, FolderOpen, GitBranch, Layers, Pin, Star } from 'lucide-react-native'
 
 import type { ListRow } from '@/lib/tree'
 import type { Session } from '@/lib/api'
@@ -18,13 +18,6 @@ const engineIcons = new Map<string, ImageSourcePropType>([
   ['pi', require('../../assets/engines/pi.png')],
 ])
 
-const statusNames = new Map([
-  ['waiting', '待回答'],
-  ['等回答', '待回答'],
-  ['blocked', '受阻'],
-  ['interrupted', '已中断'],
-])
-
 // The callbacks take the row instead of closing over it, so the list can pass
 // one stable pair and leave unchanged rows alone when a push or the clock
 // re-renders the screen.
@@ -37,6 +30,8 @@ export const SessionRow = memo(function SessionRow({
   label,
   workspaceName,
   hiddenRunning,
+  hiddenWaiting,
+  preview,
   agentDepth = 0,
   childCount = 0,
   expanded = false,
@@ -57,6 +52,8 @@ export const SessionRow = memo(function SessionRow({
   label?: string
   workspaceName?: string
   hiddenRunning?: boolean
+  hiddenWaiting?: boolean
+  preview?: boolean
   agentDepth?: number
   childCount?: number
   expanded?: boolean
@@ -65,13 +62,14 @@ export const SessionRow = memo(function SessionRow({
   depth?: number
   workspaceTree?: boolean
   onFollow?: (session: Session) => void
-  onToggle?: (session: Session) => void
+  onToggle?: (session: Session, isOpen: boolean) => void
   onPress: (session: Session) => void
 }) {
-  const { c } = useTheme()
+  const { c, display } = useTheme()
+  const compact = display?.density === 'compact'
   const tone = statusTone(session)
   const status = statusLabel(session)
-  const state = statusNames.get(status) ?? status
+  const state = status === '等回答' ? '待回答' : status
   const name = label || title(session)
   const isAgent = !!session.parent_thread_id && session.parent_thread_id !== session.native_id
   // The whole row answers a touch, not just the middle column: pressing the
@@ -81,7 +79,7 @@ export const SessionRow = memo(function SessionRow({
   const engine = session.engine?.trim().toLowerCase()
   const icon = engineIcons.get(engine)
   const directoryDepth = depth - agentDepth
-  const inset = workspaceTree && directoryDepth > 0 ? 24 + Math.min(directoryDepth - 1, 3) * 12 : 12
+  const inset = workspaceTree && directoryDepth > 0 ? 24 + Math.min(directoryDepth - 1, 3) * 10 : 17
   const hasChildren = childCount > 0 && !!onToggle
   const Disclosure = expanded ? ChevronDown : ChevronRight
   const location = sessionLocation(session, workspaceName)
@@ -95,7 +93,7 @@ export const SessionRow = memo(function SessionRow({
     <Text style={[styles.time, { color: c.muted }]} numberOfLines={1}>{updated}</Text>
   ) : null
   const rowLabel = [
-    `打开${isAgent ? '子 Agent' : '会话'} ${name}`,
+    `${preview ? '预览' : '打开'}${isAgent ? '子 Agent' : '会话'} ${name}`,
     state, session.is_worktree ? '独立工作树' : '', session.pin?.value ? '已置顶' : '', unread ? '未读' : '', session.machine, session.engine, location, updated,
   ].filter(Boolean).join('，')
 
@@ -103,6 +101,7 @@ export const SessionRow = memo(function SessionRow({
     <View
       style={[
         styles.row,
+        !compact && styles.comfortable,
         {
           paddingLeft: inset + Math.min(Math.max(agentDepth - 1, 0), 2) * 20,
           backgroundColor: pressed ? c.hover : 'transparent',
@@ -121,7 +120,7 @@ export const SessionRow = memo(function SessionRow({
           if (nativeEvent.actionName === 'reveal') onReveal(rowKey)
         }}
         accessibilityLabel={rowLabel}
-        style={styles.main}
+        style={[styles.main, !compact && styles.comfortable]}
       >
         {agentDepth > 0 ? (
           <View style={styles.connector}>
@@ -145,7 +144,7 @@ export const SessionRow = memo(function SessionRow({
         <View style={styles.text}>
           <View style={styles.head}>
             <Text
-              style={[styles.title, { color: c.text, fontWeight: unread ? '600' : '400' }]}
+              style={[styles.title, !compact && styles.largeTitle, { color: c.text, fontWeight: unread ? '700' : '500' }]}
               numberOfLines={1}
               ellipsizeMode="tail"
             >
@@ -157,10 +156,11 @@ export const SessionRow = memo(function SessionRow({
               <StatusDot size={9} tone={tone} c={c} />
             ) : null}
             {unread ? (
-              <View style={[styles.unread, { backgroundColor: tone === 'ok' ? c.success : c.accent }]} />
+              <View style={[styles.unread, { backgroundColor: c.accent }]} />
             ) : null}
           </View>
           <View style={styles.metaRow}>
+            {hiddenWaiting ? <Text style={{ color: c.warning, fontSize: 12, fontWeight: '600' }}>子任务待回答</Text> : null}
             {session.is_worktree ? <GitBranch size={13} color={c.muted} /> : null}
             {session.pin?.value ? <Pin size={13} color={c.text} /> : null}
             <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
@@ -173,11 +173,11 @@ export const SessionRow = memo(function SessionRow({
       {hasChildren ? (
         <Pressable
           {...press}
-          onPress={() => onToggle(session)}
+          onPress={() => onToggle(session, expanded)}
           disabled={forcedOpen}
           accessibilityRole="button"
           accessibilityState={{ expanded, disabled: forcedOpen }}
-          accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个${hiddenRunning ? '，有子 Agent 运行中' : ''}`}
+          accessibilityLabel={`${expanded ? '收起' : '展开'} ${name} 的子 Agent，${childCount} 个${hiddenWaiting ? '，有子 Agent 待回答' : ''}${hiddenRunning ? '，有子 Agent 运行中' : ''}`}
           accessibilityHint={forcedOpen ? '已展开以显示匹配或置顶的会话' : undefined}
           style={styles.disclosure}
         >
@@ -227,7 +227,7 @@ export function BranchRow({
       disabled={row.forcedOpen}
       accessibilityRole="button"
       accessibilityState={{ expanded: open, disabled: row.forcedOpen }}
-      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}${row.hiddenRunning ? '，有会话运行中' : ''}`}
+      accessibilityLabel={`${row.project ? '项目' : row.workspace ? '工作空间' : '目录'} ${row.name}${row.hiddenWaiting ? '，有会话待回答' : ''}${row.hiddenRunning ? '，有会话运行中' : ''}`}
       accessibilityHint={row.forcedOpen ? '已展开以显示匹配或置顶的会话' : row.path}
       style={({ pressed }) => [
         styles.branch,
@@ -248,6 +248,7 @@ export function BranchRow({
       <Text style={[styles.branchName, { color: c.text }]} numberOfLines={1}>
         {row.name}
       </Text>
+      {row.hiddenWaiting ? <CircleHelp size={16} color={c.warning} /> : null}
       {row.hiddenRunning ? <ActivityIndicator size="small" color={c.running} style={styles.running} /> : null}
       <Text style={[styles.branchCount, { color: c.muted }]}>{row.count ?? 0}</Text>
     </Pressable>
@@ -266,7 +267,7 @@ const styles = StyleSheet.create({
   branchName: {
     flex: 1,
     minWidth: 0,
-    fontSize: 13,
+    fontSize: 15,
     fontWeight: '500',
   },
   branchCount: {
@@ -279,6 +280,8 @@ const styles = StyleSheet.create({
     minHeight: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  comfortable: { minHeight: 68 },
+  largeTitle: { fontSize: 16, lineHeight: 22 },
   disclosure: {
     minWidth: 44,
     minHeight: 44,
@@ -311,7 +314,7 @@ const styles = StyleSheet.create({
     height: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 8,
+    marginRight: 11,
   },
   engineIcon: { width: 24, height: 24 },
   tile: { width: 20, height: 20 },
@@ -329,7 +332,7 @@ const styles = StyleSheet.create({
   text: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 4,
   },
   head: {
     flexDirection: 'row',
@@ -343,9 +346,9 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   unread: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   metaRow: {
     flexDirection: 'row',
@@ -355,12 +358,12 @@ const styles = StyleSheet.create({
   meta: {
     flex: 1,
     minWidth: 0,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 17,
   },
   time: {
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 17,
   },
   follow: {
     width: 44,

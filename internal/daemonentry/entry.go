@@ -31,6 +31,7 @@ func Options(cfg config.Config, configPath, stateDir string, log io.Writer, open
 	if cfg.Upload.URL != "" {
 		sink, err := httpsink.Open(httpsink.Options{
 			URL: cfg.Upload.URL, Token: cfg.Upload.Token, CA: cfg.Upload.CA, Machine: cfg.Machine,
+			RequireTLS: cfg.Upload.RequireTLS, DisableCompression: cfg.Upload.DisableCompression,
 		})
 		if err != nil {
 			return opts, err

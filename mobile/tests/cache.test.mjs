@@ -47,8 +47,12 @@ test('SQLite restores the latest formal window with its cursor and removes the f
   const key = first.historyKey(session, 'full')
   first.activateCache('original')
   first.writeCache('original', 'sessions', { total: 1, sessions: [{ native_id: 'session' }] })
+  const checkpoint = { cursor: 570, count: 230, first: 'id', digest: 'digest' }
   first.saveConversation('original', session, 'full', {
-    transcript: { session, status: 'completed', next_cursor: 570, events },
+    transcript: { session, status: 'completed', next_cursor: 570, events, checkpoint },
+  })
+  first.saveConversation('original', session, 'chat', {
+    transcript: { session, status: 'completed', next_cursor: 570, events: events.slice(0, 25), checkpoint },
   })
   await first.readCache('original', 'history', key)
 
@@ -57,6 +61,9 @@ test('SQLite restores the latest formal window with its cursor and removes the f
   assert.equal(window.transcript.events.length, 200)
   assert.equal(window.transcript.events[0].text, '30')
   assert.equal(window.transcript.next_cursor, 570)
+  assert.equal(window.transcript.checkpoint, undefined)
+  const chat = await resumed.readCache('original', 'history', first.historyKey(session, 'chat'))
+  assert.deepEqual(chat.transcript.checkpoint, checkpoint)
   assert.equal((await resumed.readCache('original', 'sessions')).total, 1)
   assert.equal(await resumed.readCache('new-token', 'history', key), undefined)
 

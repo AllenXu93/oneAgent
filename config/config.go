@@ -40,9 +40,10 @@ type Config struct {
 	} `toml:"work"`
 	Remote struct {
 		// AcceptCommands lets anyone with database access start agents here.
-		AcceptCommands    bool `toml:"accept_commands"`
-		GitHubReviews     bool `toml:"github_reviews"`
-		GitHubReviewWrite bool `toml:"github_review_write"`
+		AcceptCommands    bool     `toml:"accept_commands"`
+		BrowseRoots       []string `toml:"browse_roots"`
+		GitHubReviews     bool     `toml:"github_reviews"`
+		GitHubReviewWrite bool     `toml:"github_review_write"`
 		// Enabled turns the gateway connection off while keeping URL and Token,
 		// so the desktop can switch remote mode back on without the token again.
 		// Nil means on when URL is set, so an older config keeps working.
@@ -50,9 +51,7 @@ type Config struct {
 		// URL, Token and CA configure a client of another machine's gateway,
 		// such as the desktop's. They replace direct database access; when URL
 		// is set the client reads and controls sessions through the gateway.
-		URL   string `toml:"url"`
-		Token string `toml:"token"`
-		CA    string `toml:"ca"`
+		GatewayRoute
 	} `toml:"remote"`
 	// Gateway configures `oneagent serve`. Its mode only changes how the
 	// listener is reached; the API is the same in both modes.
@@ -66,13 +65,18 @@ type Config struct {
 	LiveDrafts Upload `toml:"live_drafts"`
 }
 
-// Upload holds the ingest credentials a daemon uses to connect to a gateway.
-type Upload struct {
+// Upload configures the daemon's ingest connection.
+type Upload = GatewayRoute
+
+// GatewayRoute holds credentials and transport settings for one gateway.
+type GatewayRoute struct {
 	URL   string `toml:"url"`
 	Token string `toml:"token"`
 	// CA is an extra PEM certificate to trust, for a gateway with a self-signed
 	// certificate. The system roots still apply.
-	CA string `toml:"ca"`
+	CA                 string `toml:"ca"`
+	RequireTLS         bool   `toml:"require_tls"`
+	DisableCompression bool   `toml:"disable_compression"`
 }
 
 // DraftIngest returns the gateway connection for temporary worker output.
@@ -183,6 +187,11 @@ func Load(path string) (Config, error) {
 		if cfg.Machine, err = os.Hostname(); err != nil {
 			return cfg, err
 		}
+	}
+	for i, dir := range cfg.Remote.BrowseRoots {
+		// Resolve configured aliases once. Replacing a directory with a
+		// symlink later must not silently widen remote browsing permissions.
+		cfg.Remote.BrowseRoots[i] = realpath(expand(dir, home))
 	}
 	for i, dir := range cfg.Work.Roots {
 		cfg.Work.Roots[i] = expand(dir, home)

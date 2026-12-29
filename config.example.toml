@@ -10,6 +10,8 @@ machine = "gpu-1"                  # defaults to the hostname
 # url = "https://gateway.example.com:8443"
 # token = "change-me"
 # ca = "/path/to/gateway.pem"
+# require_tls = true               # reject http:// URLs, use HTTPS and WSS
+# disable_compression = false      # auto-negotiate Zstd dictionary compression or legacy codecs
 
 # Optional gateway for in-progress replies while the daemon keeps uploading
 # collected history and receiving commands through Postgres.
@@ -18,6 +20,8 @@ machine = "gpu-1"                  # defaults to the hostname
 # url = "https://gateway.example.com:8443"
 # token = "change-me"
 # ca = "/path/to/gateway.pem"
+# require_tls = true               # reject http:// URLs, use HTTPS and WSS
+# disable_compression = false      # auto-negotiate Zstd dictionary compression or legacy codecs
 
 [database]
 url = "postgres://user:pass@db.example.com/oneagent"
@@ -47,6 +51,8 @@ accept_commands = false            # true lets anyone with database access start
 # url = "https://gateway.example.com:8443"
 # token = "change-me"
 # ca = "/path/to/gateway.pem"
+# require_tls = true               # reject http:// URLs, use HTTPS and WSS
+# disable_compression = false      # auto-negotiate Zstd dictionary compression or legacy codecs
 
 # Mobile gateway (`oneagent serve`). Both modes serve the same API; only the
 # listener and transport differ.

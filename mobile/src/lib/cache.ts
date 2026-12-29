@@ -1,4 +1,4 @@
-import type { Session, Transcript, TranscriptView } from './api'
+import type { Session, StreamWindow, TranscriptView } from './api'
 import { openCacheDatabase } from './cacheDatabase'
 
 type Database = Awaited<ReturnType<typeof openCacheDatabase>>
@@ -92,7 +92,7 @@ export function deleteResultCache(scope: string, session: string) {
 
 export interface CachedConversation {
   row?: Session
-  transcript: Transcript
+  transcript: StreamWindow
 }
 
 export const historyKey = (session: string, view: TranscriptView) => JSON.stringify([session, view])
@@ -103,6 +103,7 @@ export function saveConversation(scope: string, session: string, view: Transcrip
     transcript: {
       ...value.transcript,
       events: value.transcript.events.slice(-200),
+      checkpoint: value.transcript.events.length > 200 ? undefined : value.transcript.checkpoint,
       previous_cursor: value.transcript.events.length > 200 ? undefined : value.transcript.previous_cursor,
     },
   }, historyKey(session, view), 24)

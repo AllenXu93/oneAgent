@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
@@ -150,14 +152,16 @@ type streamWatch struct {
 	resultTurn string
 	// turnKey names the row a turn view returns. resultTurn stays empty for it,
 	// since the same request field carries two different kinds of name.
-	turnKey string
-	view    session.View
-	tail    int
-	resume  int64
-	raw     []engine.Event
-	shown   []engine.Event
-	next    int64
-	status  string
+	turnKey    string
+	view       session.View
+	tail       int
+	resume     int64
+	base       *streamproto.HistoryBase
+	checkpoint bool
+	raw        []engine.Event
+	shown      []engine.Event
+	next       int64
+	status     string
 	// hasEarlier and previous describe the window the raw events started from.
 	// Incremental reads do not repeat them, so the watch keeps them for its
 	// summary messages.
@@ -175,7 +179,7 @@ type streamWatch struct {
 	// its row and events in separate database transactions.
 	awaitingReplacement bool
 	deltas              bool
-	drafts              []engine.Event
+	drafts              streamproto.DraftState
 	resultState         map[string]turnresult.Reply
 	resultTurns         []string
 	dirty               atomic.Uint32
@@ -216,13 +220,49 @@ func (g *Gateway) stream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "this token can only upload")
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		CompressionMode: websocket.CompressionContextTakeover,
-	})
+	ws, err := gatewayhttp.AcceptStream(w, r)
 	if err != nil {
 		// Accept has already written the failure.
 		return
 	}
+	g.serveStream(r, ws, token)
+}
+
+// Browsers cannot set an Authorization header on WebSocket. Keep the token
+// out of URLs, cookies and subprotocols. Accept checks Origin against Host.
+// Only the first small, uncompressed text message can authenticate the peer.
+// No hub registration or subscriptions are allowed before authorization.
+func (g *Gateway) browserStream(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{gatewayhttp.SessionProtocol, gatewayhttp.DeltaProtocol}})
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	if !gatewayhttp.DraftPatches(ws) {
+		return
+	}
+	ws.SetReadLimit(8192)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	typ, data, err := ws.Read(ctx)
+	if err != nil || typ != websocket.MessageText {
+		return
+	}
+	var auth struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(data, &auth) != nil || auth.Token == "" {
+		return
+	}
+	_, token, ok := g.lookupToken(auth.Token)
+	if !ok || token.HandoffOnly || (token.Ingest && !token.Control) {
+		_ = ws.Close(websocket.StatusPolicyViolation, "unauthorized")
+		return
+	}
+	g.serveStream(r, ws, token)
+}
+
+func (g *Gateway) serveStream(r *http.Request, ws *websocket.Conn, token Token) {
 	ctx, cancel := context.WithCancel(r.Context())
 	c := &streamConn{
 		g: g, ws: ws, ctx: ctx, cancel: cancel, token: token,
@@ -312,7 +352,7 @@ func (c *streamConn) send(msg streamMessage) {
 	defer cancel()
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if err := wsjson.Write(ctx, c.ws, msg); err != nil {
+	if err := gatewayhttp.WriteMessage(ctx, c.ws, msg); err != nil {
 		c.cancel()
 	}
 }
@@ -391,8 +431,14 @@ func (c *streamConn) watchSession(req streamRequest) {
 		// turn row for this one; only one of the two is in play at a time.
 		resultTurn, turnKey = "", req.TurnID
 	}
+	if view == session.ViewSummary || view == session.ViewTurn {
+		req.Checkpoint = false
+	}
+	if req.Reset || req.After != 0 || (view != session.ViewFull && !req.Checkpoint) {
+		req.Resume = nil
+	}
 	if existing, ok := c.watches[req.Session]; ok {
-		if !req.Reset && existing.view == view && existing.resume == req.After && existing.deltas == deltas && existing.tail == tail && existing.resultTurn == resultTurn && existing.turnKey == turnKey {
+		if !req.Reset && existing.checkpoint == req.Checkpoint && reflect.DeepEqual(existing.base, req.Resume) && existing.view == view && existing.resume == req.After && existing.deltas == deltas && existing.tail == tail && existing.resultTurn == resultTurn && existing.turnKey == turnKey {
 			return
 		}
 		if existing.deltas != deltas {
@@ -405,7 +451,7 @@ func (c *streamConn) watchSession(req streamRequest) {
 		c.g.live.watch(ref, true)
 	}
 	c.watches[req.Session] = &streamWatch{
-		key: req.Session, ref: ref, resultTurn: resultTurn, turnKey: turnKey, view: view, tail: tail, resume: req.After, deltas: deltas,
+		key: req.Session, ref: ref, resultTurn: resultTurn, turnKey: turnKey, view: view, tail: tail, resume: req.After, base: req.Resume, checkpoint: req.Checkpoint, deltas: deltas,
 	}
 	c.watches[req.Session].dirty.Store(uint32(streamTranscript | streamResults | streamDrafts))
 	c.kick()
@@ -493,13 +539,16 @@ func (c *streamConn) refresh() {
 					turns = resultTurns(w.raw[first:], w.resultTurn)
 				}
 				if msg.Reset {
-					w.drafts, w.resultState = nil, nil
+					w.drafts, w.resultState = streamproto.DraftState{}, nil
 				}
 				if msg.Reset || !slices.Equal(w.resultTurns, turns) {
 					w.resultTurns = turns
 					flags |= streamResults
 				}
 				flags |= streamDrafts
+				if w.checkpoint {
+					msg.Checkpoint = streamproto.NewHistoryBase(w.next, w.raw)
+				}
 				c.send(msg)
 			}
 		}
@@ -529,9 +578,14 @@ func (c *streamConn) refreshDrafts(watch *streamWatch) {
 			visible = append(visible, draft)
 		}
 	}
-	if !reflect.DeepEqual(watch.drafts, visible) && c.current(watch) {
-		watch.drafts = visible
-		c.send(streamMessage{Type: streamproto.TypeDrafts, Session: watch.key, View: wireView(watch.view), Events: visible})
+	if !reflect.DeepEqual(watch.drafts.Events, visible) && c.current(watch) {
+		msg := streamMessage{Type: streamproto.TypeDrafts, Session: watch.key, View: wireView(watch.view), Events: visible}
+		if gatewayhttp.DraftPatches(c.ws) {
+			msg, watch.drafts = watch.drafts.Encode(msg)
+		} else {
+			watch.drafts.Events = visible
+		}
+		c.send(msg)
 	}
 }
 

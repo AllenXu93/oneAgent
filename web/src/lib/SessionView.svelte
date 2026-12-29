@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { api, ApiError, errorMessage, refOf, reviews, type QueuedMessage, type Ref, type ReviewTask, type Session, type Transcript } from './api'
+  import { api, ApiError, errorMessage, refOf, reviews, type QueuedMessage, type Ref, type ReviewTask, type Session, type Transcript, type TranscriptEvent } from './api'
+  import type { GatewayFeed } from './stream'
   import { shortPath, statusLabel, statusTone } from './format'
   import ReviewTasks from './ReviewTasks.svelte'
   import Composer from './Composer.svelte'
@@ -20,7 +21,8 @@
   }
   const BLANK_DRAFT: ComposerDraft = { text: '', quotes: [], queue: true, textRev: 0 }
 
-  let { session: anchor, route, token, onview, onmembers, onreceiver }: {
+  let { session: anchor, route, token, feed, onview, onmembers, onreceiver }: {
+    feed?: GatewayFeed
     session: Session; route: Ref & { overview: boolean }; token: string
     onview: (ref: Ref, overview: boolean) => void
     onmembers: (refs: Ref[]) => void
@@ -38,7 +40,9 @@
   let target = $derived(taskView && taskRecipient ? taskRecipient : route)
   let resolved = $state<Session | null>(null)
   let session = $derived(refOf(target) === refOf(anchor) ? anchor : resolved && refOf(resolved) === refOf(target) ? resolved : null)
-  let histories = $state<Record<string, { transcript?: Transcript; error?: string }>>({})
+  type History = { transcript?: Transcript; drafts?: TranscriptEvent[]; error?: string }
+  let histories = $state.raw<Record<string, History>>({})
+  let streaming = false
   let members = $derived(tasks.length ? [tasks[0].source, ...tasks.flatMap(t =>
     t.child?.native_id ? [{ machine: t.machine, engine: t.engine, native_id: t.child.native_id }] : [])] : [anchor])
   let targetKey = $derived(refOf(target))
@@ -72,7 +76,7 @@
   let handoffLabel = $derived(handoffActive && handoffMachine ? `${handoffEngine} · ${handoffMachine}` : '')
   let canCopyPlain = $derived(handoffActive && !currentDraft.text.trim() && !!normalDraft.text.trim())
   let view = $state<'chat' | 'tools'>('chat')
-  let transcript = $state<Transcript | null>(null)
+  let transcript = $derived(histories[targetKey]?.transcript ?? null)
   let loading = $state(false)
   let error = $state('')
   let sendError = $state('')
@@ -138,50 +142,63 @@
   let priorTarget = ''
   $effect(() => {
     const key = targetKey
-    const loadKey = taskView ? memberKeys : key
     untrack(() => {
       if (key !== priorTarget) {
         priorTarget = key
         annotation = null
-        transcript = null
         queueSequence++
         queued = []
         error = sendError = queueError = notice = ''
         void syncQueue()
       }
-      if (loadKey) void load()
     })
   })
 
+  $effect(() => {
+    const stream = feed
+    const keys = [...new Set(taskView ? memberKeys.split('\n') : [targetKey])]
+    const projection = viewParam
+    const overview = taskView
+    // The gateway allows eight watches per connection. Larger overviews
+    // continue to use the same bounded HTTP polling path as older gateways.
+    streaming = !!stream && keys.length <= 8
+    loadSequence++
+    histories = {}
+    error = ''
+    loading = true
+    const stops = streaming ? keys.map(key => stream!.watch(key, projection, history => {
+      loadSequence++
+      histories = { ...histories, [key]: history }
+      if (!overview) error = history.error ?? ''
+      loading = false
+      if (atBottom) requestAnimationFrame(scrollToBottom)
+    })) : []
+    const timer = setTimeout(() => void load(), streaming ? 750 : 0)
+    return () => {
+      clearTimeout(timer)
+      for (const stop of stops) stop()
+      loadSequence++
+    }
+  })
+
   async function load(silent = false) {
-    if (!mounted) return
+    if (!mounted || (streaming && feed?.ready)) return
     const sequence = ++loadSequence
     if (!silent) loading = true
-    try {
-      if (taskView) {
-        const entries = await Promise.all(members.map(async ref => {
-          try {
-            return [refOf(ref), { transcript: await api.events(token, ref, viewParam, 200) }] as const
-          } catch (caught) {
-            return [refOf(ref), { error: errorMessage(caught) }] as const
-          }
-        }))
-        if (sequence !== loadSequence) return
-        histories = Object.fromEntries(entries)
-        transcript = histories[refOf(target)]?.transcript ?? null
-      } else {
-        const page = await api.events(token, target, viewParam, 200)
-        if (sequence !== loadSequence) return
-        transcript = { ...page, events: page.events ?? [] }
+    const overview = taskView
+    const entries = await Promise.all((overview ? members : [target]).map(async ref => {
+      try {
+        const page = await api.events(token, ref, viewParam, 200)
+        return [refOf(ref), { transcript: { ...page, events: page.events ?? [] } }] as const
+      } catch (caught) {
+        return [refOf(ref), { error: errorMessage(caught) }] as const
       }
-      if (sequence !== loadSequence) return
-      error = ''
-      if (atBottom) requestAnimationFrame(scrollToBottom)
-    } catch (caught) {
-      if (sequence === loadSequence) error = errorMessage(caught)
-    } finally {
-      if (sequence === loadSequence) loading = false
-    }
+    }))
+    if (sequence !== loadSequence) return
+    histories = Object.fromEntries(entries)
+    error = overview ? '' : histories[targetKey]?.error ?? ''
+    loading = false
+    if (atBottom) requestAnimationFrame(scrollToBottom)
   }
 
   async function syncQueue() {
@@ -340,12 +357,10 @@
     if (next === view) return
     view = next
     atBottom = true
-    void load(true)
   }
 
   onMount(() => {
     mounted = true
-    void load()
     void syncQueue()
     const tick = setInterval(() => {
       if (!document.hidden && !sending && !steering) {
@@ -355,7 +370,7 @@
     }, 4000)
     const wake = () => {
       if (!document.hidden) {
-        void load(true)
+        if (!streaming) void load(true)
         void syncQueue()
       }
     }
@@ -436,7 +451,7 @@
             </details>
           {/if}
           {#if history?.transcript}
-            <TranscriptView events={history.transcript.events ?? []} sessionKey={refOf(ref)} {quotes}
+            <TranscriptView events={history.transcript.events ?? []} drafts={history.drafts} sessionKey={refOf(ref)} {quotes}
               {annotationPanel} openAnchor={annotation?.anchor} oncomment={commentOn} onquote={(spot, text) => commentOn(spot, text, true)} oncomments={toggleAnnotations} />
           {:else if history?.error}
             <p class="error">{history.error}</p>
@@ -444,7 +459,7 @@
         </section>
       {/each}
     {:else if transcript}
-      <TranscriptView events={transcript.events} sessionKey={targetKey} {quotes}
+      <TranscriptView events={transcript.events} drafts={histories[targetKey]?.drafts} sessionKey={targetKey} {quotes}
         {annotationPanel} openAnchor={annotation?.anchor} oncomment={commentOn} onquote={(spot, text) => commentOn(spot, text, true)} oncomments={toggleAnnotations} />
     {:else if loading}
       <p class="empty">加载中…</p>

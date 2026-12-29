@@ -120,7 +120,9 @@ func (f *Fleet) SetRemote(p RemoteSettingsChange) (RemoteSettings, error) {
 		case token == "":
 			return f.RemoteSettings(), errors.New("启用远程模式需要填写访问令牌")
 		}
-		c, err := gatewayclient.Open(gatewayclient.Options{URL: url, Token: token, CA: ca})
+		opts := gatewayclient.GatewayOptions(f.cfg.Remote.GatewayRoute)
+		opts.URL, opts.Token, opts.CA = url, token, ca
+		c, err := gatewayclient.Open(opts)
 		if err != nil {
 			return f.RemoteSettings(), err
 		}

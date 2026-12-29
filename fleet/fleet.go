@@ -237,7 +237,7 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 			_ = cleanup.DiscardQueueRead(cleanupCtx, id)
 		}()
 	}
-	if transient, ok := db.(store.TransientResultStore); ok && command.Kind == "turn_result" {
+	if transient, ok := db.(store.TransientResultStore); ok && (command.Kind == "turn_result" || command.Kind == "browse_dirs") {
 		defer func() {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()

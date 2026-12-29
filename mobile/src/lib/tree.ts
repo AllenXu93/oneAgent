@@ -1,9 +1,9 @@
 import type { Session, WorkspaceGroup } from './api'
-import { cleanDir, isRunningStatus } from './format.ts'
+import { cleanDir, isRunningStatus, listStatusMatches, needsAnswer } from './format.ts'
 
 // Build native session families before grouping them. A child follows its
 // parent even when its execution directory, project or workspace differs.
-export type MyMode = 'recent' | 'workspace'
+export type MyMode = 'recent' | 'workspace' | 'board'
 
 export interface ListRow {
   key: string
@@ -21,6 +21,7 @@ export interface ListRow {
   childCount?: number
   /** A running session is hidden behind this disclosure. */
   hiddenRunning?: boolean
+  hiddenWaiting?: boolean
   expanded: boolean
   forcedOpen: boolean
 }
@@ -156,11 +157,11 @@ function leaf(path?: string): string {
 
 /** Display only: retain the native title and actual CWD on the session. */
 export function agentLabel(session: Session): string {
+  const title = session.is_worktree && session.title?.trim() === session.cwd ? '' : session.title?.trim()
   if (session.parent_thread_id && session.parent_thread_id !== session.native_id) {
-    return `Agent · ${leaf(session.agent_path) || session.title?.trim() || session.native_id}`
+    return 'Agent · ' + (leaf(session.agent_path) || title || session.native_id)
   }
-  const title = session.title?.trim()
-  if (session.is_worktree && (!title || title === session.cwd)) return '未命名会话'
+  if (session.is_worktree && !title) return '未命名会话'
   return title || leaf(session.cwd) || `${session.engine} · ${session.native_id.slice(0, 8)}`
 }
 
@@ -204,6 +205,48 @@ function containsRunning(node: TreeNode): boolean {
   return !!(node.session && isRunningStatus(node.session.status)) || node.children.some(containsRunning)
 }
 
+function containsQuestion(node: TreeNode): boolean {
+  return !!(node.session && needsAnswer(node.session)) || node.children.some(containsQuestion)
+}
+
+// Keep families together. Filter-only ancestors give context but must not
+// outrank the matching children or change their activity time.
+export function boardRows(sessions: Session[], expanded: Record<string, boolean>, now: number, reveal?: ReadonlySet<string>): ListRow[] {
+  const lanes = ['待回答', '运行中', '失败', '其他会话']
+  const questions = new Set<string>()
+  const families = sessionForest(sessions).map(root => {
+    let rank = lanes.length - 1
+    let updated = 0
+    function visit(node: TreeNode): boolean {
+      const s = node.session
+      let waiting = false
+      if (s && (!reveal || reveal.has(sessionKey(s)))) {
+        waiting = needsAnswer(s)
+        const priority = waiting ? 0 :
+          isRunningStatus(s.status) ? 1 : listStatusMatches(s, '失败', now) ? 2 : 3
+        rank = Math.min(rank, priority)
+        updated = Math.max(updated, stamp(node))
+      }
+      for (const child of node.children) {
+        if (visit(child)) {
+          waiting = true
+          questions.add(node.key)
+        }
+      }
+      return waiting
+    }
+    visit(root)
+    return { root, rank, updated, pinned: containsPin(root) }
+  })
+  families.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated)
+  return lanes.flatMap((name, rank): ListRow[] => {
+    const roots = families.filter(family => family.rank === rank).map(family => family.root)
+    if (!roots.length) return []
+    return [{ key: 'board:' + rank, name, kind: 'section', depth: 0, count: roots.length,
+      expanded: true, forcedOpen: false }, ...flatten(roots, expanded, 0, reveal, {}, questions)]
+  })
+}
+
 /** Activity is ordered by last update, with the same date groups as the desktop. */
 export function recentRows(sessions: Session[], expanded: Record<string, boolean>, now: number, reveal?: ReadonlySet<string>, searching = false, showOlder = false): ListRow[] {
   const roots = sessionForest(sessions)
@@ -228,7 +271,7 @@ export function recentRows(sessions: Session[], expanded: Record<string, boolean
   return buckets.flatMap(([name, nodes], index): ListRow[] => {
     if (!nodes.length) return []
     if (index === buckets.length - 1 && !showOlder && !reveal?.size) {
-      return [{ key: 'more:older', kind: 'more', branch: 'timeline:older', depth: 0, hiddenRunning: nodes.some(containsRunning),
+      return [{ key: 'more:older', kind: 'more', branch: 'timeline:older', depth: 0, hiddenRunning: nodes.some(containsRunning), hiddenWaiting: nodes.some(containsQuestion),
         name: `更早的会话 · ${nodes.length}`, count: nodes.length, expanded: false, forcedOpen: false }]
     }
     return [{ key: `section:${name}`, kind: 'section', depth: 0, name, count: nodes.length,
@@ -243,10 +286,6 @@ export function open(expanded: Record<string, boolean>, key: string, defaultOpen
 
 export function toggle(expanded: Record<string, boolean>, key: string, defaultOpen = true): Record<string, boolean> {
   return { ...expanded, [key]: !open(expanded, key, defaultOpen) }
-}
-
-function count(node: TreeNode): number {
-  return (node.session ? 1 : 0) + node.children.reduce((sum, child) => sum + count(child), 0)
 }
 
 const visibleSessions = 5
@@ -266,17 +305,20 @@ function defaultOpen(nodes: TreeNode[]): Set<string> {
 }
 
 // Reveal matches and pins through folded ancestors without writing the fold map.
-function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: number, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}): ListRow[] {
-  const defaults = defaultOpen(nodes)
+function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: number, reveal?: ReadonlySet<string>, showAll: Record<string, boolean> = {}, defaults = defaultOpen(nodes)): ListRow[] {
   const matchingAncestors = new Set<string>()
   const pinnedBranches = new Set<string>()
   const pinnedAncestors = new Set<string>()
+  const sizes = new Map<TreeNode, number>()
   const mark = (node: TreeNode): boolean => {
+    let total = node.session ? 1 : 0
     let descendantMatch = false
     for (const child of node.children) {
       if (mark(child)) descendantMatch = true
+      total += sizes.get(child)!
       if (pinnedBranches.has(child.key)) pinnedAncestors.add(node.key)
     }
+    sizes.set(node, total)
     if (descendantMatch) matchingAncestors.add(node.key)
     if (node.session?.pin?.value || pinnedAncestors.has(node.key)) pinnedBranches.add(node.key)
     return descendantMatch || !!(node.session && reveal?.has(sessionKey(node.session)))
@@ -284,13 +326,14 @@ function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: nu
   nodes.forEach(mark)
   const rows: ListRow[] = []
   const walk = (node: TreeNode, at: number, agentDepth = 0) => {
-    const total = count(node)
+    const total = sizes.get(node)!
     const forcedOpen = matchingAncestors.has(node.key) || pinnedAncestors.has(node.key)
     const expandedNow = forcedOpen || open(expanded, node.key, defaults.has(node.key))
     rows.push({
       key: node.key, kind: node.kind, depth: at, name: node.name, path: node.path,
       count: total, workspace: node.workspace, project: node.project, session: node.session,
       hiddenRunning: !expandedNow && node.children.some(containsRunning),
+      hiddenWaiting: !expandedNow && node.children.some(containsQuestion),
       agentDepth, childCount: node.session ? total - 1 : undefined, expanded: expandedNow,
       forcedOpen,
     })
@@ -301,13 +344,13 @@ function flatten(nodes: TreeNode[], expanded: Record<string, boolean>, depth: nu
     }
     const sessions = node.children.filter((child) => child.kind === 'session')
     const shown = sessions.filter((child, index) => index < visibleSessions || pinnedBranches.has(child.key))
-    const hidden = sessions.length - shown.length
+    const hidden = sessions.slice(visibleSessions).filter(child => !pinnedBranches.has(child.key))
     shown.forEach((child) => walk(child, at + 1))
-    if (hidden > 0) {
+    if (hidden.length) {
       rows.push({
         key: `more:${node.key}`, kind: 'more', branch: node.key, depth: at + 1,
-        hiddenRunning: sessions.some((child, i) => i >= visibleSessions && !pinnedBranches.has(child.key) && containsRunning(child)),
-        name: `展开其余 ${hidden} 个`, count: hidden, expanded: false, forcedOpen: false,
+        hiddenRunning: hidden.some(containsRunning), hiddenWaiting: hidden.some(containsQuestion),
+        name: `展开其余 ${hidden.length} 个`, count: hidden.length, expanded: false, forcedOpen: false,
       })
     }
     node.children.filter((child) => child.kind === 'dir').forEach((child) => walk(child, at + 1))
@@ -442,6 +485,23 @@ export function workspaceOf(session: Session, index: WorkspaceIndex): { key: str
   if (!id) return name ? { key: `name:${name}`, name } : undefined
   const group = index.byMachine.get(JSON.stringify([session.machine, id])) ?? index.byKey.get(id)
   return { key: group?.id ?? id, name: group?.name || name || id }
+}
+
+// A workspace owns the entire conversation, even when a child runs in a
+// different checkout. Search pages may contain only the matching descendant.
+export function filterWorkspaceFamilies(
+  rows: Session[], groups: WorkspaceGroup[], choices: string[], context: Session[] = [],
+): Session[] {
+  if (!choices.length) return rows
+  const all = context.length ? [...context, ...rows] : rows
+  const parents = parentKeys(all)
+  const byKey = new Map(resolveWorkspaces(all, groups).map(row => [sessionKey(row), row]))
+  const index = workspaceIndex(groups)
+  return rows.filter(row => {
+    let root = sessionKey(row)
+    while (parents.has(root)) root = parents.get(root)!
+    return choices.includes(workspaceOf(byKey.get(root)!, index)?.key ?? '')
+  })
 }
 
 export function workspaceFilters(

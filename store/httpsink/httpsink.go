@@ -5,42 +5,37 @@
 package httpsink
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // Options configures a Sink. URL is the gateway's base address, such as
 // https://gateway.example.com:8443. CA is an optional PEM file to trust in
 // addition to the system roots.
 type Options struct {
-	URL     string
-	Token   string
-	CA      string
-	Machine string
+	URL                string
+	Token              string
+	CA                 string
+	Machine            string
+	RequireTLS         bool
+	DisableCompression bool
 	// Client overrides the HTTP client. Nil builds one with a two-minute timeout.
 	Client *http.Client
 }
 
 // Sink is an HTTP client for the gateway's /v1/ingest endpoints.
 type Sink struct {
-	base                     string
-	token                    string
 	machine                  string
-	client                   *http.Client
+	client                   *gatewayhttp.Client
 	imageRepairSupported     atomic.Bool
 	summaryRevisionSupported atomic.Bool
 }
@@ -60,45 +55,22 @@ func (s *Sink) SupportsSummaryRevision() bool {
 // Open validates the options and returns a Sink. It makes no network request;
 // the daemon discovers a broken gateway on its first upload and retries.
 func Open(opts Options) (*Sink, error) {
-	u, err := url.Parse(opts.URL)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, fmt.Errorf("upload: url must be an http or https address, got %q", opts.URL)
-	}
-	if opts.Token == "" {
-		return nil, errors.New("upload: token is required")
+	client, err := gatewayhttp.New(gatewayhttp.Options{
+		URL: opts.URL, Token: opts.Token, CA: opts.CA, Client: opts.Client,
+		RequireTLS: opts.RequireTLS, DisableCompression: opts.DisableCompression,
+	}, 2*time.Minute)
+	if err != nil {
+		return nil, fmt.Errorf("upload: %w", err)
 	}
 	if opts.Machine == "" {
 		return nil, errors.New("upload: machine is required")
 	}
-	client := opts.Client
-	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		if opts.CA != "" {
-			pem, err := os.ReadFile(opts.CA)
-			if err != nil {
-				return nil, fmt.Errorf("upload: read ca: %w", err)
-			}
-			roots, err := x509.SystemCertPool()
-			if err != nil || roots == nil {
-				roots = x509.NewCertPool()
-			}
-			if !roots.AppendCertsFromPEM(pem) {
-				return nil, fmt.Errorf("upload: %s holds no certificate", opts.CA)
-			}
-			transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-		}
-		client = &http.Client{Transport: transport, Timeout: 2 * time.Minute}
-	}
-	return &Sink{
-		base: strings.TrimRight(opts.URL, "/"), token: opts.Token, machine: opts.Machine, client: client,
-	}, nil
+	return &Sink{machine: opts.Machine, client: client}, nil
 }
 
 // Close releases idle connections. The daemon calls it before reopening a Sink.
 func (s *Sink) Close() {
-	if transport, ok := s.client.Transport.(*http.Transport); ok {
-		transport.CloseIdleConnections()
-	}
+	s.client.CloseIdleConnections()
 }
 
 func (s *Sink) Heartbeat(ctx context.Context, machine string) error {
@@ -172,17 +144,7 @@ func (e *requestError) Error() string {
 }
 
 func (s *Sink) post(ctx context.Context, path string, in, out any) error {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base+path, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
+	resp, err := s.client.DoJSON(ctx, http.MethodPost, path, in)
 	if err != nil {
 		return err
 	}
@@ -191,7 +153,7 @@ func (s *Sink) post(ctx context.Context, path string, in, out any) error {
 	if path == "/v1/ingest/commands/claim" && resp.StatusCode/100 == 2 {
 		limit = store.CommandBodyLimit + 1024
 	}
-	data, readErr := turnresult.ReadBounded(resp.Body, limit)
+	data, readErr := gatewayhttp.ReadBody(resp.Body, resp.Header.Get("Content-Encoding"), limit)
 	if resp.StatusCode/100 != 2 {
 		if path == "/v1/ingest/turn-images" && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed) {
 			s.imageRepairSupported.Store(false)

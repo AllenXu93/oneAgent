@@ -173,3 +173,22 @@ test('a canceled poll cannot commit or clear the next foreground request', async
   finish()
   await next
 })
+
+test('verified resume keeps indexed history and its checkpoint together', () => {
+  const first = eventAt(1, '2026-11-23T00:00:01Z')
+  const checkpoint = { cursor: 7, first: first.message_id, count: 1, digest: 'first' }
+  const initial = applyTranscript(null, { reset: true, events: [first], next_cursor: 7, checkpoint })
+  assert.deepEqual(initial.checkpoint, checkpoint)
+  const patch = {
+    resumed_from: 7, next_cursor: 8, checkpoint: { ...checkpoint, cursor: 8, count: 2, digest: 'second' },
+    updates: [{ index: 0, event: { ...first, text: 'updated' } }],
+    events: [eventAt(2, '2026-11-23T00:00:00Z')],
+  }
+  const next = applyTranscript(initial, patch)
+  assert.equal(next.events[0].text, 'updated')
+  assert.deepEqual(next.events.map(e => e.position), [1, 2])
+  assert.deepEqual(next.checkpoint, patch.checkpoint)
+  assert.equal(applyTranscript(next, patch), next)
+  assert.throws(() => applyTranscript(null, patch))
+  assert.equal(applyTranscript(next, { reset: true, next_cursor: 11 }).checkpoint, undefined)
+})

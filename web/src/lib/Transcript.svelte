@@ -5,8 +5,9 @@
   import { clock, toolState } from './format'
   import { renderMarkdown } from './markdown'
 
-  let { events, sessionKey, quotes, annotationPanel, openAnchor, oncomment, onquote, oncomments }: {
+  let { events, drafts = [], sessionKey, quotes, annotationPanel, openAnchor, oncomment, onquote, oncomments }: {
     events: TranscriptEvent[]
+    drafts?: TranscriptEvent[]
     sessionKey: string
     quotes: DraftQuote[]
     annotationPanel: Snippet<[string]>
@@ -177,6 +178,13 @@
       <!-- Token accounting is summed into the footer. -->
     {:else if event.text}
       <div class="notice">{event.text}</div>
+    {/if}
+  {/each}
+  {#each drafts as draft (draft.stream_id)}
+    {#if draft.type === 'thinking_delta'}
+      <details class="thinking"><summary>思考中</summary><div class="plain">{draft.text}</div></details>
+    {:else}
+      <div class="msg assistant" aria-busy="true"><div class="md">{@html renderMarkdown(draft.text ?? '')}</div></div>
     {/if}
   {/each}
 

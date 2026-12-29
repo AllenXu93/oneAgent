@@ -88,7 +88,7 @@ func TestMissingDefaultFileMeansDefaults(t *testing.T) {
 
 func TestSaveRemoteKeepsTheRestOfTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	content := "machine = \"x\"\n\n[bin]\nclaude = \"claude\"\n\n[remote]\naccept_commands = true\nurl = \"https://old.example\"\n\n[collect]\nexclude_dirs = [\"~/private\"]\n"
+	content := "machine = \"x\"\n\n[bin]\nclaude = \"claude\"\n\n[remote]\naccept_commands = true\nrequire_tls = true\ndisable_compression = true\nurl = \"https://old.example\"\n\n[collect]\nexclude_dirs = [\"~/private\"]\n"
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestSaveRemoteKeepsTheRestOfTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.RemoteEnabled() || cfg.Remote.URL != "https://new.example" || cfg.Remote.Token != "s3cret" {
+	if !cfg.Remote.RequireTLS || !cfg.Remote.DisableCompression || !cfg.RemoteEnabled() || cfg.Remote.URL != "https://new.example" || cfg.Remote.Token != "s3cret" {
 		t.Fatalf("cfg.Remote = %+v", cfg.Remote)
 	}
 }
@@ -216,5 +216,25 @@ ca = "~/gateway.pem"
 	cfg.Upload = Upload{}
 	if cfg.DraftIngest() != (Upload{}) {
 		t.Fatal("a database alone should not initiate a gateway stream")
+	}
+}
+
+func TestBrowseRootsConfiguration(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ONEAGENT_DATABASE_URL", "")
+	path := filepath.Join(home, "server.toml")
+	for _, list := range []string{"[]", `["~/code"]`} {
+		if err := os.WriteFile(path, []byte("[remote]\nbrowse_roots = "+list+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := cfg.Remote.BrowseRoots
+		if roots == nil || list == "[]" && len(roots) != 0 || list != "[]" && (len(roots) != 1 || roots[0] != filepath.Join(home, "code")) {
+			t.Fatalf("roots = %#v", roots)
+		}
 	}
 }
