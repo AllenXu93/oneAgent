@@ -59,36 +59,38 @@ func runModel(ctx context.Context, name, model, task string, lines []string) (st
 	return strings.TrimSpace(r.Output), nil
 }
 
-func classify(ctx context.Context, name, model, task string, lines []string) ([]int, error) {
-	raw, err := runModel(ctx, name, model, task+" Return ONLY a JSON array of zero-based integer indices, [] for none.", lines)
+func classify(ctx context.Context, name, model, task string, lines []string) (selection, error) {
+	raw, err := runModel(ctx, name, model, task+` Return ONLY JSON {"facts":[],"preferences":[]}. Put zero-based indices of confirmed project facts, rules and verified fixes in facts, and personal preferences in preferences. Skip uncertain items. Never repeat an index.`, lines)
 	if err != nil {
-		return nil, err
+		return selection{}, err
 	}
-	var ids []int
-	if strings.Contains(raw, "null") || json.Unmarshal([]byte(raw), &ids) != nil || ids == nil {
-		return nil, errors.New("记忆分析未返回有效编号")
-	}
-	for _, id := range ids {
-		if id < 0 || id >= len(lines) {
-			return nil, errors.New("记忆分析返回越界编号")
+	var v selection
+	if !strings.Contains(raw, "null") {
+		if json.Unmarshal([]byte(raw), &v) == nil && v.Facts != nil && v.Preferences != nil {
+			return v, nil
+		}
+		// Older CLI wrappers return a flat list of indices.
+		var ids []int
+		if json.Unmarshal([]byte(raw), &ids) == nil && ids != nil {
+			return inferred(lines, ids), nil
 		}
 	}
-	return ids, nil
+	return selection{}, errors.New("记忆分析未返回有效分类")
 }
 
 func (s Store) process(ctx context.Context, b Book) error {
 	p := b.Settings()
-	selector := func(ctx context.Context, lines []string) ([]int, error) {
+	selector := func(ctx context.Context, lines []string) (selection, error) {
 		if p.Mode == "local" {
 			dir := localRuntime()
 			if dir == "" {
-				return nil, errors.New("未找到 MLX 运行环境")
+				return selection{}, errors.New("未找到 MLX 运行环境")
 			}
-			return LocalSelector(dir)(ctx, lines)
+			return localClassifier(dir)(ctx, lines)
 		}
 		return classify(ctx, p.Engine, p.Model, "Review independent records from different turns. Select durable user preferences, explicit corrections and confirmed project conventions. For records labelled Agent 报告验证, retain only reusable fixes with an actual change and a successful check. An agent report is never user confirmation. Skip greetings, usage checks, acknowledgements, questions, temporary requests, secrets and unconfirmed ideas.", lines)
 	}
-	_, err := s.drain(ctx, selector, &b.AutoSince)
+	_, err := s.drainClassified(ctx, selector, &b.AutoSince)
 	return err
 }
 
@@ -163,10 +165,10 @@ func (s Store) consolidate(ctx context.Context, scheduled bool) error {
 		for i, n := range next.Notes {
 			if slices.Contains(next.Core, n.Key) {
 				positions = append(positions, i)
-				lines = append(lines, n.Text)
+				lines = append(lines, n.Type()+" · "+n.Text)
 			}
 		}
-		raw, err := runModel(ctx, p.TidyEngine, p.TidyModel, `Review automatic memory notes, newest first. Return only JSON {"duplicates":[[olderIndex,newerIndex]],"core":[indices]}. Use zero-based integer indices. Only mark an older duplicate when the newer fact fully covers it. Preserve distinct or conflicting claims. Choose up to 6 non-duplicate durable preferences and reusable conventions for the startup index, most important first. Use empty arrays if none.`, lines)
+		raw, err := runModel(ctx, p.TidyEngine, p.TidyModel, `Review automatic memory notes, newest first. Return only JSON {"duplicates":[[olderIndex,newerIndex]],"core":[indices]}. Use zero-based integer indices. Only mark an older duplicate when the newer note of the same kind fully covers it. Preserve distinct or conflicting claims. Choose up to 6 non-duplicate durable preferences and reusable conventions for the startup index, most important first. Use empty arrays if none.`, lines)
 		if err != nil {
 			return err
 		}
@@ -175,6 +177,9 @@ func (s Store) consolidate(ctx context.Context, scheduled bool) error {
 			return err
 		}
 		for _, pair := range plan.Duplicates {
+			if next.Notes[positions[pair[0]]].Type() != next.Notes[positions[pair[1]]].Type() {
+				continue
+			}
 			next.Notes[positions[pair[0]]].Dormant = true
 			next.LastRetired++
 		}

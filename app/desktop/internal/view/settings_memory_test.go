@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/memory"
 	"github.com/egoist/mygo/ui"
@@ -80,5 +81,71 @@ func TestMemoryPages(t *testing.T) {
 	a.memoryRequest(memory.Action{Kind: "forget", Note: m.snap.Book.Notes[0]})
 	if m.failure != "" || m.edit != nil || len(m.snap.Book.Notes) != 0 {
 		t.Fatal("forget", m.failure)
+	}
+}
+
+func TestMemoryValidityEditor(t *testing.T) {
+	src := testMemorySource{newFakeSource(t), t.TempDir(), t.TempDir()}
+	a := New(src)
+	a.OpenMemory()
+	a.settings.tab = 8
+	m := a.settings.memory
+	save := func() {
+		t.Helper()
+		action, e := m.saveAction(false, time.Now())
+		if e != nil {
+			t.Fatal(e)
+		}
+		a.memoryRequest(action)
+		if m.failure != "" {
+			t.Fatal(m.failure)
+		}
+	}
+	m.beginEdit(memory.Note{}, false)
+	m.noteType = 1
+	m.edit.Key, m.edit.Text = "style", "中文"
+	save()
+	base := m.snap.Book.Notes[0]
+	m.beginEdit(base, true)
+	m.edit.Text = "英文"
+	m.lifetime = 3
+	m.deadline = "bad"
+	if _, e := m.saveAction(false, time.Now()); e == nil {
+		t.Fatal("accepted invalid custom deadline")
+	}
+	m.deadline = time.Now().Add(time.Hour).Format("2006-01-02 15:04")
+	if img := ui.Render(a.View, 760, 640, 1); img == nil {
+		t.Fatal("overlay form")
+	}
+	save()
+	if len(m.snap.Book.Temporary) != 1 || m.snap.Book.Temporary[0].Kind != memory.Preference || m.snap.Book.CoreNotes()[0].Text != "英文" {
+		t.Fatal(m.snap.Book)
+	}
+	if img := ui.Render(a.View, 760, 640, 1); img == nil {
+		t.Fatal("same-key cards")
+	}
+	temp := m.snap.Book.Temporary[0]
+	m.beginEdit(temp, false)
+	m.lifetime = 2
+	save()
+	a.memoryRequest(memory.Action{Kind: "forget", Note: temp})
+	if m.failure == "" {
+		t.Fatal("deleted renewed note")
+	}
+	a.memoryRequest(memory.Action{Kind: "forget", Note: m.snap.Book.Temporary[0]})
+	if m.failure != "" || m.snap.Book.CoreNotes()[0].Text != "中文" {
+		t.Fatal("restore", m.failure)
+	}
+	m.beginEdit(base, false)
+	m.lifetime = 1
+	save()
+	if len(m.snap.Book.Notes) != 0 || len(m.snap.Book.Temporary) != 1 {
+		t.Fatal("conversion")
+	}
+	m.beginEdit(m.snap.Book.Temporary[0], false)
+	m.lifetime = 0
+	save()
+	if len(m.snap.Book.Notes) != 1 || len(m.snap.Book.Temporary) != 0 {
+		t.Fatal("make permanent")
 	}
 }

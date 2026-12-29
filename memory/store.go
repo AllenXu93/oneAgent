@@ -27,6 +27,8 @@ const (
 )
 
 type Note struct {
+	Kind          string    `json:"kind,omitempty"`
+	ExpiresAt     time.Time `json:"expires_at,omitzero"`
 	SourceSession string    `json:"source_session,omitempty"`
 	SourceTurn    string    `json:"source_turn,omitempty"`
 	Dormant       bool      `json:"dormant,omitempty"`
@@ -37,6 +39,7 @@ type Note struct {
 }
 
 type Book struct {
+	Temporary     []Note                `json:"temporary,omitempty"`
 	ForkAcks      []string              `json:"fork_acks,omitempty"`
 	Selection     *Selection            `json:"selection,omitempty"`
 	ForkSince     time.Time             `json:"fork_since,omitzero"`
@@ -89,29 +92,43 @@ func (s Store) readRaw() (Book, error) {
 	if b.Policy != nil {
 		*b.Policy = b.Policy.normalized()
 	}
+	for i, n := range b.Notes {
+		b.Notes[i].Kind = n.Type()
+	}
 	return b, b.validate()
 }
 
 func (b Book) validate() error {
-	if len(b.Notes) > maxNotes {
+	if len(b.Notes)+len(b.Temporary) > maxNotes {
 		return fmt.Errorf("project memory holds at most %d notes", maxNotes)
 	}
 	seen := make(map[string]bool)
+	kinds := map[string]string{}
 	pinned := 0
-	for _, n := range b.Notes {
-		if n.Key == "" || len(n.Key) > 96 || seen[n.Key] || !utf8.ValidString(n.Key) || strings.ContainsFunc(n.Key, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) || r == '=' }) {
-			return errors.New("memory keys must be unique, 1–96 bytes, without spaces, control characters or '='")
-		}
-		seen[n.Key] = true
-		if n.Text == "" || len(n.Text) > 768 || !utf8.ValidString(n.Text) || strings.ContainsFunc(n.Text, unicode.IsControl) {
-			return errors.New("memory text must be one line, 1–768 bytes, without control characters")
-		}
-		// Even HTML-escaped JSON must fit alongside the other pinned notes.
-		if raw, err := json.Marshal(n); err != nil || len(raw) > (maxBytes-2)/maxPinned-1 {
-			return errors.New("memory note too large after JSON encoding")
-		}
-		if n.Pinned {
-			pinned++
+	for _, timed := range []bool{false, true} {
+		clear(seen)
+		for _, n := range *b.layer(timed) {
+			if n.Temporary() != timed || (n.Kind != "" && n.Kind != Fact && n.Kind != Preference) {
+				return errors.New("记忆类型或有效期无效")
+			}
+			if k, ok := kinds[n.Key]; ok && k != n.Type() {
+				return errors.New("同名临时记忆与原记忆的类型必须一致")
+			}
+			kinds[n.Key] = n.Type()
+			if n.Key == "" || len(n.Key) > 96 || seen[n.Key] || !utf8.ValidString(n.Key) || strings.ContainsFunc(n.Key, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) || r == '=' }) {
+				return errors.New("memory keys must be unique, 1–96 bytes, without spaces, control characters or '='")
+			}
+			seen[n.Key] = true
+			if n.Text == "" || len(n.Text) > 768 || !utf8.ValidString(n.Text) || strings.ContainsFunc(n.Text, unicode.IsControl) {
+				return errors.New("memory text must be one line, 1–768 bytes, without control characters")
+			}
+			// Even HTML-escaped JSON must fit alongside the other pinned notes.
+			if raw, err := json.Marshal(n); err != nil || len(raw) > (maxBytes-2)/maxPinned-1 {
+				return errors.New("memory note too large after JSON encoding")
+			}
+			if n.Pinned {
+				pinned++
+			}
 		}
 	}
 	if pinned > maxPinned {
@@ -152,30 +169,30 @@ func (s Store) Enable(ctx context.Context, enabled bool) (Book, error) {
 }
 
 func (s Store) Set(ctx context.Context, key, text string, pinned bool) (Book, error) {
-	return s.update(ctx, func(b *Book) error {
-		b.put(key, text, pinned)
-		return nil
-	})
+	return s.SetNote(ctx, Note{Key: key, Text: text, Pinned: pinned})
 }
 
-func (b *Book) put(key, text string, pinned bool) {
-	b.Notes = slices.DeleteFunc(b.Notes, func(n Note) bool { return n.Key == key })
-	b.Notes = append([]Note{{Key: key, Text: strings.TrimSpace(text), Pinned: pinned, Updated: time.Now().UTC()}}, b.Notes...)
+func (s Store) SetNote(ctx context.Context, n Note) (Book, error) {
+	return s.update(ctx, func(b *Book) error {
+		return b.putNote(Note{Key: n.Key, Text: n.Text, Kind: n.Kind, Pinned: n.Pinned, ExpiresAt: n.ExpiresAt})
+	})
 }
 
 func (s Store) Forget(ctx context.Context, key string) (Book, error) {
 	return s.update(ctx, func(b *Book) error {
-		i := slices.IndexFunc(b.Notes, func(n Note) bool { return n.Key == key })
-		if i < 0 {
+		count := len(b.Notes) + len(b.Temporary)
+		for _, layer := range []*[]Note{&b.Notes, &b.Temporary} {
+			*layer = slices.DeleteFunc(*layer, func(n Note) bool { return n.Key == key })
+		}
+		if count == len(b.Notes)+len(b.Temporary) {
 			return errors.New("unknown memory key")
 		}
-		b.forget(i)
+		b.revokeJobs()
 		return nil
 	})
 }
 
-func (b *Book) forget(i int) {
-	b.Notes = slices.Delete(b.Notes, i, i+1)
+func (b *Book) revokeJobs() {
 	b.PendingForks = nil
 	// Revoke outstanding jobs so an in-flight extraction cannot undo forget.
 	if !b.AutoSince.IsZero() {
@@ -252,7 +269,7 @@ func (s Store) update(ctx context.Context, change func(*Book) error) (Book, erro
 	if err != nil {
 		return Book{}, err
 	}
-	if !b.LastTidy.IsZero() || len(b.Notes) > 0 || len(before.Notes) > 0 {
+	if !b.LastTidy.IsZero() || len(b.Notes) > 0 || len(before.Notes) > 0 || len(b.Temporary)+len(before.Temporary) > 0 {
 		if err = s.writeIndex(b); err != nil {
 			return b, err
 		}

@@ -31,7 +31,7 @@
 
 ## memory
 
-`memory` 管理[项目记忆](../project-memory.md)的本地文件、写入与召回。项目边界由 `workspace.ProjectRoot` 确定，CLI 只解析和展示，session worker 在启动普通轮次前附加运行上下文，成功结束后发布可选的异步提取任务。memory 负责筛选、队列、离线分类和每日整理。
+`memory` 管理[项目记忆](../project-memory.md)的本地文件、写入与召回。项目边界由 `workspace.ProjectRoot` 确定，CLI 只解析和展示，session worker 在启动普通轮次前附加运行上下文，成功结束后发布可选的异步提取任务。memory 负责筛选、队列、离线分类和每日整理。set 和 learn 可用 --type 指定事实或偏好，以 --ttl 或 --until 设置临时有效期。list 展示两层，search 和 recall 只匹配当前有效值。
 
 ## workitem / workinstruction
 

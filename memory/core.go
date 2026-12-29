@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Core stores references, never generated prose. Resolve them against the live
 // notes on every new session so a forgotten entry cannot survive in a snapshot.
 func (b Book) CoreNotes() []Note {
+	b = b.effective(time.Now())
 	var notes []Note
 	seen := map[string]bool{}
 	used := 2 // JSON array delimiters
@@ -41,7 +43,7 @@ func (b Book) CoreNotes() []Note {
 		}
 	}
 	for _, n := range b.Notes {
-		if n.SourceTurn == "" {
+		if n.SourceTurn == "" || n.Temporary() {
 			add(n)
 		}
 	}
@@ -54,7 +56,13 @@ func (b Book) CoreNotes() []Note {
 	return notes
 }
 
-func noteLine(n Note) string { return "- " + n.Key + " · " + n.Text + "\n" }
+func noteLine(n Note) string {
+	label := n.Type()
+	if n.Temporary() {
+		label += " until " + n.ExpiresAt.Format(time.RFC3339)
+	}
+	return "- " + n.Key + " · " + n.Text + " (" + label + ")\n"
+}
 
 func coreText(notes []Note) string {
 	var text strings.Builder

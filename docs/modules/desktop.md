@@ -18,7 +18,7 @@ daemon 或远端 gateway，不直接读数据库、不直接启动 CLI。
 
 ### 本机记忆
 
-`view/settings_memory.go` 通过 `source.MemorySource` 访问本机 daemon 的 `POST /settings/memory`。请求使用 `memory.Action`，以 `kind` 区分 read、rules、save、forget、pin 和 tidy。rules 将统一策略、全局开关和工作空间列表原子保存在全局库。笔记写操作显式指定全局库、工作空间标识或本机目录，修改已有笔记要携带旧的更新时间。响应 `memory.Snapshot` 包含工作空间列表、默认策略、核心索引路径、全局笔记、当前策略和队列状态。此接口只挂在本机 Unix socket 上，不通过网关。桌面启动参数 `--memory` 可直达设置。
+`view/settings_memory.go` 通过 `source.MemorySource` 访问本机 daemon 的 `POST /settings/memory`。请求使用 `memory.Action`，以 `kind` 区分 read、rules、save、convert、forget、pin 和 tidy。rules 将统一策略、全局开关和工作空间列表原子保存在全局库。笔记写操作显式指定全局库、工作空间标识或本机目录，修改已有笔记要携带旧的更新时间。响应 `memory.Snapshot` 包含工作空间列表、默认策略、核心索引路径、全局笔记、当前策略和队列状态。此接口只挂在本机 Unix socket 上，不通过网关。桌面启动参数 `--memory` 可直达设置。
 
 ## 必须遵守
 

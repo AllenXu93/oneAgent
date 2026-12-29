@@ -211,27 +211,39 @@ func (s Store) savePolicy(ctx context.Context, enabled bool, p Policy, selection
 func (s Store) edit(ctx context.Context, a Action) error {
 	_, err := s.update(ctx, func(b *Book) error {
 		n := a.Note
-		i := slices.IndexFunc(b.Notes, func(old Note) bool { return old.Key == n.Key })
-		if i < 0 && !n.Updated.IsZero() || i >= 0 && !b.Notes[i].Updated.Equal(n.Updated) {
+		timed := n.Temporary()
+		if a.Kind == "convert" {
+			timed = !timed
+		}
+		layer := b.layer(timed)
+		i := slices.IndexFunc(*layer, func(old Note) bool { return old.Key == n.Key })
+		if i < 0 && !n.Updated.IsZero() || i >= 0 && !(*layer)[i].Updated.Equal(n.Updated) {
 			return errors.New("记忆已有变化，请刷新后重试")
 		}
 		switch a.Kind {
+		case "convert":
+			if i < 0 || slices.ContainsFunc(*b.layer(n.Temporary()), func(other Note) bool { return other.Key == n.Key }) {
+				return errors.New("目标有效期已有同名记忆，请直接编辑该条")
+			}
+			*layer = slices.Delete(*layer, i, i+1)
+			fallthrough
 		case "save":
-			b.put(n.Key, n.Text, n.Pinned)
+			return b.putNote(Note{Key: n.Key, Text: n.Text, Kind: n.Kind, Pinned: n.Pinned, ExpiresAt: n.ExpiresAt})
 		case "forget":
 			if i < 0 {
 				return errors.New("记忆不存在")
 			}
-			b.forget(i)
+			*layer = slices.Delete(*layer, i, i+1)
+			b.revokeJobs()
 		case "pin":
 			if i < 0 {
 				return errors.New("记忆不存在")
 			}
-			old := b.Notes[i]
+			old := (*layer)[i]
 			old.Pinned = !old.Pinned
 			old.Dormant = false
 			old.Updated = time.Now().UTC()
-			b.Notes = append([]Note{old}, slices.Delete(b.Notes, i, i+1)...)
+			*layer = append([]Note{old}, slices.Delete(*layer, i, i+1)...)
 		default:
 			return errors.New("未知的记忆操作")
 		}
@@ -286,7 +298,7 @@ func Manage(ctx context.Context, root string, a Action) (Snapshot, error) {
 	if err != nil {
 		return out, fmt.Errorf("读取全局记忆: %w", err)
 	}
-	out.Global = global.Notes
+	out.Global = global.AllNotes()
 	out.DefaultEnabled, out.Defaults = global.Enabled, global.Settings()
 	out.Index = s.IndexPath()
 	reg, err := workspace.Open(root)

@@ -17,15 +17,18 @@ import (
 )
 
 type memoryPage struct {
-	snap             memory.Snapshot
-	enabled, busy    bool
-	policy           memory.Policy
-	message, failure string
-	selected         []string
-	loaded           bool
-	filter           int
-	query, confirm   string
-	edit             *memory.Note
+	snap               memory.Snapshot
+	enabled, busy      bool
+	policy             memory.Policy
+	message, failure   string
+	selected           []string
+	loaded             bool
+	filter             int
+	query, confirm     string
+	edit               *memory.Note
+	noteType, lifetime int
+	deadline           string
+	overlay            bool
 }
 
 func (a *App) OpenMemory() {
@@ -83,7 +86,7 @@ func (a *App) memoryRequest(action memory.Action) {
 			}
 			m.snap = result
 			m.confirm, m.edit = "", nil
-			m.message = map[string]string{"rules": "统一设置已保存", "configure": "设置已保存，新会话将使用这些设置", "save": "记忆已保存", "forget": "已删除", "tidy": "整理完成", "pin": "已更新置顶状态"}[action.Kind]
+			m.message = map[string]string{"rules": "统一设置已保存", "configure": "设置已保存，新会话将使用这些设置", "save": "记忆已保存", "convert": "有效期已更新", "forget": "已删除", "tidy": "整理完成", "pin": "已更新置顶状态"}[action.Kind]
 		})
 	})
 }
@@ -396,45 +399,48 @@ func (a *App) memoryList(c *ui.Context, m *memoryPage) {
 		}
 		ui.TextInput(c, &m.query).Label("搜索记忆").Placeholder("搜索名称或内容").Grow(1).MinWidth(0).Padding(8, 10)
 		if ui.PrimaryButton(c, "添加记忆").Disabled(m.edit != nil).Clicked() {
-			m.edit = &memory.Note{}
-			m.confirm = ""
+			m.beginEdit(memory.Note{}, false)
 		}
 	})
 	global := m.snap.Book.Project == memory.GlobalScope
-	notes := m.snap.Book.Notes
+	notes := b.AllNotes()
+	now := time.Now()
 	core := map[string]bool{}
 	for _, n := range m.snap.Book.CoreNotes() {
-		core[n.Key] = true
+		core[memoryCardID(n)] = true
 	}
 	if global {
 		ui.Text(c, "启用「读取全局记忆库」的工作空间可读取这里的内容。").TextColor(t.TextMuted).FontSize(12).FillWidth()
 	}
 	if n := m.edit; n != nil {
 		title := "添加记忆"
-		if !n.Updated.IsZero() {
+		if m.overlay {
+			title = "临时覆盖 · " + n.Key
+		} else if !n.Updated.IsZero() {
 			title = "编辑记忆 · " + n.Key
 		}
 		preferenceGroup(c, title, func() {
 			ui.Column(c).FillWidth().Padding(12, 0).Gap(10).Children(func() {
-				if n.Updated.IsZero() {
+				if n.Updated.IsZero() && !m.overlay {
 					ui.TextInput(c, &n.Key).Label("记忆名称").Placeholder("唯一名称，如 代码规范（不含空格）").FillWidth().Padding(8, 10)
 				}
 				ui.TextInput(c, &n.Text).Label("记忆内容").Placeholder("输入一条简短的偏好、项目约定或经验").FillWidth().Padding(8, 10)
+				action, err := a.memoryValidity(c, m, global)
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Switch(c, &n.Pinned).Label("置顶记忆")
 					ui.Text(c, "置顶 · 最多 3 条").FontSize(12).TextColor(t.TextMuted).Grow(1)
 					if ui.Button(c, "取消").Clicked() {
 						m.edit = nil
 					}
-					if ui.PrimaryButton(c, "保存记忆").Disabled(strings.TrimSpace(n.Text) == "" || strings.TrimSpace(n.Key) == "").Clicked() {
-						a.memoryRequest(memory.Action{Kind: "save", Note: *n, Global: global})
+					if ui.PrimaryButton(c, "保存记忆").Disabled(err != nil || strings.TrimSpace(n.Text) == "" || strings.TrimSpace(n.Key) == "").Clicked() {
+						a.memoryRequest(action)
 					}
 				})
 			})
 		})
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		a.lightTabs(c, &m.filter, "全部", "核心", "置顶", "自动", "手动", "休眠")
+		a.lightTabs(c, &m.filter, "全部", "核心", "事实", "偏好", "临时", "已过期", "置顶", "自动", "手动", "休眠")
 		ui.Text(c, "").Grow(1)
 		ui.Text(c, fmt.Sprintf("共 %d 条", len(notes))).FontSize(12).TextColor(t.TextMuted)
 	})
@@ -444,11 +450,11 @@ func (a *App) memoryList(c *ui.Context, m *memoryPage) {
 		if !strings.Contains(strings.ToLower(n.Key+" "+n.Text), query) {
 			continue
 		}
-		if ![]bool{true, core[n.Key], n.Pinned, n.SourceTurn != "", n.SourceTurn == "", n.Dormant}[m.filter] {
+		if ![]bool{true, core[memoryCardID(n)], n.Type() == memory.Fact, n.Type() == memory.Preference, n.Temporary() && !n.Expired(now), n.Expired(now), n.Pinned, n.SourceTurn != "", n.SourceTurn == "", n.Dormant}[m.filter] {
 			continue
 		}
 		count++
-		a.memoryCard(c, m, n, global, core[n.Key])
+		a.memoryCard(c, m, n, global, core[memoryCardID(n)])
 	}
 	if count == 0 {
 		msg := "没有符合条件的记忆"
@@ -461,7 +467,11 @@ func (a *App) memoryList(c *ui.Context, m *memoryPage) {
 
 func (a *App) memoryCard(c *ui.Context, m *memoryPage, n memory.Note, global, core bool) {
 	t := c.Theme()
-	c.Key(n.Key)
+	id := memoryCardID(n)
+	c.Key(id)
+	now := time.Now()
+	active := slices.ContainsFunc(m.snap.Book.Temporary, func(other memory.Note) bool { return other.Key == n.Key && !other.Expired(now) })
+	base := slices.ContainsFunc(m.snap.Book.Notes, func(other memory.Note) bool { return other.Key == n.Key && !other.Dormant })
 	ui.Column(c).FillWidth().Border(1, t.Border).Radius(12).Padding(14, 16).Gap(9).Children(func() {
 		kind := "手动"
 		if n.SourceTurn != "" {
@@ -479,6 +489,29 @@ func (a *App) memoryCard(c *ui.Context, m *memoryPage, n memory.Note, global, co
 			ui.Text(c, n.Key).FontSize(13).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Tooltip(n.Key)
 			ui.Text(c, kind+"  ·  "+memoryTime(n.Updated)).FontSize(12).TextColor(t.TextMuted)
 		})
+		label := "事实"
+		if n.Type() == memory.Preference {
+			label = "偏好"
+		}
+		color := t.TextMuted
+		switch {
+		case n.Expired(now):
+			label += " · 已过期 · " + n.ExpiresAt.Local().Format("2006-01-02 15:04")
+		case n.Temporary():
+			label += " · 临时 · 至 " + n.ExpiresAt.Local().Format("2006-01-02 15:04")
+			if base {
+				label += " · 到期恢复原值"
+			}
+			color = t.Warning
+		case n.SourceTurn != "" && !n.Pinned:
+			label += " · 自动整理"
+		default:
+			label += " · 永久"
+		}
+		if !n.Temporary() && active {
+			label += " · 临时覆盖中"
+		}
+		ui.Text(c, label).FontSize(12).TextColor(color).FillWidth()
 		ui.Text(c, n.Text).FontSize(14).FillWidth()
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			if n.SourceSession != "" {
@@ -495,7 +528,7 @@ func (a *App) memoryCard(c *ui.Context, m *memoryPage, n memory.Note, global, co
 				}
 			}
 			ui.Text(c, "").Grow(1)
-			if m.confirm == n.Key {
+			if m.confirm == id {
 				ui.Text(c, "删除这条记忆？").TextColor(t.Danger).FontSize(12)
 				if ui.Button(c, "取消").Clicked() {
 					m.confirm = ""
@@ -505,6 +538,9 @@ func (a *App) memoryCard(c *ui.Context, m *memoryPage, n memory.Note, global, co
 				}
 				return
 			}
+			if !n.Temporary() && !active && !n.Dormant && ui.Button(c, "临时覆盖").Disabled(m.edit != nil).Clicked() {
+				m.beginEdit(n, true)
+			}
 			pin := "置顶"
 			if n.Pinned {
 				pin = "取消置顶"
@@ -513,12 +549,92 @@ func (a *App) memoryCard(c *ui.Context, m *memoryPage, n memory.Note, global, co
 				a.memoryRequest(memory.Action{Kind: "pin", Note: n, Global: global})
 			}
 			if ui.Button(c, "编辑").Disabled(m.edit != nil).Clicked() {
-				m.edit = &n
-				m.confirm = ""
+				m.beginEdit(n, false)
 			}
 			if ui.Button(c, "删除").Disabled(m.edit != nil).Clicked() {
-				m.confirm = n.Key
+				m.confirm = id
 			}
 		})
 	})
+}
+
+func memoryCardID(n memory.Note) string {
+	if n.Temporary() {
+		return "temporary/" + n.Key
+	}
+	return "base/" + n.Key
+}
+
+func (m *memoryPage) beginEdit(n memory.Note, overlay bool) {
+	m.confirm, m.overlay = "", overlay
+	m.noteType, m.lifetime = 0, 0
+	m.deadline = time.Now().Add(2 * time.Hour).Format("2006-01-02 15:04")
+	if n.Type() == memory.Preference {
+		m.noteType = 1
+	}
+	if overlay {
+		// Renew an expired override in place without replacing the baseline.
+		n = memory.Note{Key: n.Key, Kind: n.Type()}
+		for _, old := range m.snap.Book.Temporary {
+			if old.Key == n.Key {
+				n.Updated = old.Updated
+				n.ExpiresAt = old.ExpiresAt
+			}
+		}
+		m.lifetime = 1
+	} else if n.Temporary() {
+		m.deadline = n.ExpiresAt.Local().Format("2006-01-02 15:04")
+		m.lifetime = 3
+	}
+	m.edit = &n
+}
+
+func (m *memoryPage) saveAction(global bool, now time.Time) (memory.Action, error) {
+	n := *m.edit
+	n.Kind = []string{memory.Fact, memory.Preference}[m.noteType]
+	value := []string{"", "today", "week", strings.TrimSpace(m.deadline)}[m.lifetime]
+	if m.lifetime == 3 && value == "" {
+		return memory.Action{}, fmt.Errorf("请填写截止时间")
+	}
+	until, err := memory.Deadline(value, now)
+	if err != nil {
+		return memory.Action{}, err
+	}
+	if m.lifetime == 3 && n.Temporary() && !n.Expired(now) && n.ExpiresAt.Local().Format("2006-01-02 15:04") == value {
+		until = n.ExpiresAt
+	}
+	n.ExpiresAt = until
+	kind := "save"
+	if !n.Updated.IsZero() && m.edit.Temporary() != n.Temporary() {
+		kind = "convert"
+	}
+	return memory.Action{Kind: kind, Note: n, Global: global}, nil
+}
+
+func (a *App) memoryValidity(c *ui.Context, m *memoryPage, global bool) (memory.Action, error) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Text(c, "类型").FontSize(12).TextColor(t.TextMuted)
+		a.lightTabs(c, &m.noteType, "事实", "偏好")
+		ui.Text(c, "有效期").FontSize(12).TextColor(t.TextMuted)
+		if m.overlay {
+			a.lightTabsOf(c, &m.lifetime, []sideTab{{"今天", 1}, {"本周", 2}, {"自定义", 3}})
+		} else {
+			a.lightTabs(c, &m.lifetime, "永久", "今天", "本周", "自定义")
+		}
+	})
+	if m.lifetime == 3 {
+		ui.TextInput(c, &m.deadline).Label("截止时间").Placeholder("本地时间 YYYY-MM-DD HH:MM").FillWidth().Padding(8, 10)
+	}
+	action, err := m.saveAction(global, time.Now())
+	if err != nil {
+		ui.Text(c, err.Error()).FontSize(12).TextColor(t.Danger).FillWidth()
+	} else if m.lifetime != 0 {
+		hint := "到期后停止使用"
+		if m.overlay || action.Kind != "convert" && slices.ContainsFunc(m.snap.Book.Notes, func(n memory.Note) bool { return n.Key == m.edit.Key && !n.Dormant }) {
+			hint = "到期后恢复同名原值"
+		}
+		ui.Text(c, "截至本地时间 "+action.Note.ExpiresAt.Local().Format("2006-01-02 15:04")+" · "+hint).FontSize(12).TextColor(t.TextMuted).FillWidth()
+	}
+	return action, err
 }
