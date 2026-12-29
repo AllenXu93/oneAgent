@@ -123,6 +123,8 @@ export function unreadSessions(sessions: Session[], state: ReadState | null): Se
   const since = parse(state.since)
   if (!since) return out
   for (const session of sessions) {
+    // Subagents still surface questions but don't add ordinary unread dots.
+    if (session.parent_thread_id && session.parent_thread_id !== session.native_id) continue
     if (session.archived || isLive(session)) continue
     const updated = parse(session.updated_at)
     if (!updated) continue
@@ -148,7 +150,7 @@ export function unreadConversations(sessions: Session[], unread: Set<string>): n
   for (const session of sessions) {
     if (!unread.has(refOf(session))) continue
     const name = session.title?.trim()
-    groups.add(name ? `${session.engine}\u0000${session.cwd}\u0000${name}` : refOf(session))
+    groups.add(name ? JSON.stringify([session.machine, session.engine, session.cwd, name]) : refOf(session))
   }
   return groups.size
 }

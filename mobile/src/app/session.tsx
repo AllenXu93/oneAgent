@@ -64,6 +64,7 @@ import {
   effortLabel,
   isLive,
   money,
+  sessionLocation,
   shortPath,
   statusLabel,
   statusTone,
@@ -194,7 +195,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [stopping, setStopping] = useState(false)
   const stoppingNow = useRef(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  // The header is one line by default; the model, path and view switch live
+  // The compact header identifies the target. Model, path and view switch live
   // in this disclosure, reopened only when the user wants them.
   const [detailsOpen, setDetailsOpen] = useState(false)
   // The session a message arrived in while the user was reading further up,
@@ -998,6 +999,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   const sessionCost = cost?.key === sessionKey ? cost.value : null
   const heading = override || (session ? title(session) : (params.title ?? '会话'))
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
+  const targetLabel = [session && sessionLocation(session), ref.machine, ref.engine].filter(Boolean).join(' · ')
+  const syncing = reconnecting && !connected
   const readOnly = !authorizedResults || completionOnly(ref)
   const managed = !readOnly && !!session?.managed_id
   const queuedItems = !readOnly && queued.session === sessionKey ? queued.items : []
@@ -1032,15 +1035,20 @@ function ConversationScreen({ scope }: { scope: string }) {
             onPress={() => setDetailsOpen((value) => !value)}
             accessibilityRole="button"
             accessibilityState={{ expanded: detailsOpen }}
-            accessibilityLabel={`${heading}，${detailsOpen ? '收起' : '展开'}会话详情`}
+            accessibilityLabel={`${heading}，${targetLabel}，${detailsOpen ? '收起' : '展开'}会话详情`}
             style={({ pressed }) => [
               styles.titleButton,
               { backgroundColor: pressed ? c.hover : 'transparent' },
             ]}
           >
-            <Text style={[styles.h1, { color: c.text }]} numberOfLines={1}>
-              {heading}
-            </Text>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={[styles.h1, { color: c.text }]} numberOfLines={1}>{heading}</Text>
+              {!detailsOpen || syncing ? (
+                <Text numberOfLines={1} style={{ color: syncing ? c.warning : c.muted, fontSize: 12, lineHeight: 17 }}>
+                  {syncing ? '实时连接重连中…' : targetLabel}
+                </Text>
+              ) : null}
+            </View>
             <ChevronDown
               size={16}
               color={c.muted}
@@ -1076,7 +1084,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               {sessionCost && sessionCost.calls > 0 ? (
                 <Pressable
                   onPress={() => setCostOpen(true)}
-                  hitSlop={6}
+                  hitSlop={{ top: 12, bottom: 12 }}
                   accessibilityRole="button"
                   accessibilityLabel="查看本轮会话费用"
                   style={({ pressed }) => [styles.costPill, { backgroundColor: pressed ? c.hover : c.sidebar }]}
@@ -1099,9 +1107,6 @@ function ConversationScreen({ scope }: { scope: string }) {
               ) : (
                 <View style={{ flex: 1 }} />
               )}
-              {reconnecting && !connected ? (
-                <Text style={[styles.sync, { color: c.muted }]}>同步中…</Text>
-              ) : null}
               <Segmented
                 value={view}
                 onChange={setView}
@@ -1132,6 +1137,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               <Text style={[styles.failureText, { color: c.danger }]}>{error}</Text>
               <Pressable
                 onPress={() => void load('initial')}
+                accessibilityRole="button"
                 style={[styles.retry, { borderColor: c.border }]}
               >
                 <Text style={{ color: c.text, fontSize: 13 }}>重试</Text>
@@ -1523,7 +1529,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   h1: {
-    flex: 1,
     minWidth: 0,
     fontSize: 17,
     lineHeight: 23,
@@ -1556,12 +1561,12 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     fontSize: 13,
   },
-  sync: {
-    fontSize: 12,
-  },
+
   cwd: {
     flex: 1,
-    fontSize: 11,
+    paddingVertical: 14,
+    fontSize: 12,
+    lineHeight: 17,
   },
   costPill: {
     borderRadius: 9,

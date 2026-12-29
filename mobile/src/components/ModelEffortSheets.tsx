@@ -1,13 +1,18 @@
-import { ScrollView, StyleSheet, Text } from 'react-native'
+import { ScrollView, StyleSheet, Text, TextInput } from 'react-native'
 import { Zap } from 'lucide-react-native'
 import { MenuRow, Sheet, SheetSection } from './Sheet'
 import type { ModelInfo } from '@/lib/api'
+import type { SessionSpeed } from '@/lib/session-speed'
 import { effortLabel } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 
-export type ModelPicker = 'model' | 'effort' | 'settings' | null
+export type ModelPicker = 'model' | 'effort' | 'speed' | 'settings' | null
 
-export function ModelEffortSheets({ picker, models, efforts, model, effort, onModel, onEffort, onClose, allowDefault, fast }: {
+const titles = { model: '选择模型', effort: '思考等级', speed: '速度模式', settings: '生成设置' }
+
+export function ModelEffortSheets({
+  picker, models, efforts, model, effort, onModel, onEffort, onClose, allowDefault, fast, manual, speed,
+}: {
   picker: ModelPicker
   models: ModelInfo[]
   efforts: string[]
@@ -17,15 +22,26 @@ export function ModelEffortSheets({ picker, models, efforts, model, effort, onMo
   onEffort: (value: string) => void
   onClose: () => void
   allowDefault?: boolean
+  manual?: { model: (value: string) => void; effort: (value: string) => void }
   fast?: { active: boolean; inherited: boolean; onToggle: () => void }
+  speed?: { value: SessionSpeed | ''; onChange: (value: SessionSpeed | '') => void }
 }) {
   const { c } = useTheme()
   const combined = picker === 'settings'
-  const title = combined ? '生成设置' : picker === 'model' ? '选择模型' : '思考等级'
+  const title = picker ? titles[picker] : undefined
+  const custom = picker === 'model' && !models.length ? 'model' : picker === 'effort' && !efforts.length ? 'effort' : null
   const heading = [styles.heading, { color: c.muted }]
   return (
     <Sheet visible={picker !== null} onClose={onClose} title={title}>
       <ScrollView keyboardShouldPersistTaps="handled">
+        {picker === 'speed' && speed ? (
+          <SheetSection>
+            <MenuRow label="跟随 Codex CLI" selected={speed.value === ''} onPress={() => speed.onChange('')} />
+            <MenuRow label="标准速度" selected={speed.value === 'default'} onPress={() => speed.onChange('default')} />
+            <MenuRow label="Fast" selected={speed.value === 'priority'} onPress={() => speed.onChange('priority')}
+              icon={<Zap size={18} color={c.warning} />} />
+          </SheetSection>
+        ) : null}
         {combined && fast ? (
           <SheetSection>
             <MenuRow label="Fast 模式" toggle selected={fast.active} onPress={fast.onToggle}
@@ -49,6 +65,15 @@ export function ModelEffortSheets({ picker, models, efforts, model, effort, onMo
             {allowDefault && <MenuRow label="默认" selected={!effort} onPress={() => onEffort('')} />}
             {efforts.map(level => <MenuRow key={level} label={effortLabel(level)} detail={level}
               selected={level === effort} onPress={() => onEffort(level)} />)}
+          </SheetSection>
+        ) : null}
+        {custom && manual ? (
+          <SheetSection>
+            <TextInput accessibilityLabel={custom === 'model' ? '手动输入模型' : '手动输入思考等级'}
+              value={custom === 'model' ? model : effort} onChangeText={manual[custom]}
+              placeholder="手动输入" placeholderTextColor={c.muted} returnKeyType="done" onSubmitEditing={onClose}
+              autoCapitalize="none" autoCorrect={false}
+              style={{ minHeight: 48, fontSize: 16, paddingHorizontal: 10, color: c.text }} />
           </SheetSection>
         ) : null}
       </ScrollView>

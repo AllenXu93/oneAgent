@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ActivityIndicator,
   Alert,
+  Image,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -11,51 +12,59 @@ import {
   TextInput,
   View,
 } from 'react-native'
-import { Redirect, router, useFocusEffect } from 'expo-router'
+import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ChevronLeft, Zap } from 'lucide-react-native'
+import { Bot, ChevronDown, ChevronLeft, FolderOpen, History, Monitor } from 'lucide-react-native'
 
-import { AddImages, DraftImages } from '@/components/DraftImages'
+import { Composer } from '@/components/Composer'
 import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
-import { MenuRow } from '@/components/Sheet'
+import { DirectoryPicker, MachinePicker } from '@/components/LocationPicker'
+import { directoryChoices, directoryName } from '@/lib/directories'
+import { useGatewayFeed } from '@/lib/gatewayStream'
+import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { ApiError, api, errorMessage, type MachineInfo, type MachineStatus, type Session } from '@/lib/api'
-import { incompatibleSetting } from '@/lib/sessionControls'
+import { incompatibleSetting, selectNewEngine } from '@/lib/sessionControls'
 import { useAuth } from '@/lib/auth'
 import { notificationScope } from '@/lib/completionDevice'
-import { effortLabel, shortPath } from '@/lib/format'
+import { effortLabel } from '@/lib/format'
 import type { DraftImage } from '@/lib/imageDrafts'
 import { prepareSend, type PendingSend, type Accepted } from '@/lib/pendingSend'
 import { PendingDelivery, usePendingDelivery } from '@/components/PendingDelivery'
 import { saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
-import { radius, useTheme } from '@/lib/theme'
+import { useTheme } from '@/lib/theme'
+
+const emptySessions: Session[] = []
 
 export default function NewSessionScreen() {
   const { gateway, token, changingConnection } = useAuth()
   if (changingConnection) return <Redirect href="/" />
   if (!token) return <Redirect href="/settings" />
   const scope = notificationScope(gateway, token)
-  return <NewSessionForm key={scope} scope={scope} />
+  return <NewConversation key={scope} scope={scope} />
 }
 
-function NewSessionForm({ scope }: { scope: string }) {
+function NewConversation({ scope }: { scope: string }) {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
   const { token, gateway, signOut, isCurrentConnection } = useAuth()
 
-  const [sessions, setSessions] = useState<Session[]>([])
-  const [inventory, setInventory] = useState<MachineStatus[]>([])
+  const { machine: preferred } = useLocalSearchParams<{ machine?: string }>()
+  const { list, groups } = useGatewayFeed()
+  const sessions = list?.sessions ?? emptySessions
+  const [location, setLocation] = useState<'machine' | 'directory' | null>(null)
+  const [inventory, setInventory] = useState<MachineStatus[]>()
   const [catalog, setCatalog] = useState<{ machine: string; info: MachineInfo }>()
+  const [showAgents, setShowAgents] = useState(false)
   const [picker, setPicker] = useState<ModelPicker>(null)
   const [machine, setMachine] = useState('')
-  const [engine, setEngine] = useState('claude')
+  const [suggestion, setSuggestion] = useState('claude')
+  const [choice, setChoice] = useState<string>()
   const [cwd, setCwd] = useState('')
-  const [prompt, setPrompt] = useState('')
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
   const [serviceTier, setServiceTier] = useState<SessionSpeed | ''>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [images, setImages] = useState<DraftImage[]>([])
   const focused = useRef(false)
   useFocusEffect(useCallback(() => {
     focused.current = true
@@ -67,48 +76,42 @@ function NewSessionForm({ scope }: { scope: string }) {
   const creating = useRef(false)
 
   useEffect(() => {
-    let active = true
-    void (async () => {
-      try {
-        const [data, machines] = await Promise.all([api.list(gateway, token), api.machines(gateway, token).catch(() => [])])
-        if (!active) return
-        setSessions(data.sessions)
-        setInventory(machines)
-        const first = data.sessions[0]
-        setMachine(current => current || machines.find(item => item.online)?.machine || machines[0]?.machine || first?.machine || '')
-      } catch (caught) {
-        if (!active) return
-        setError(errorMessage(caught))
-        if (caught instanceof ApiError && caught.status === 401) void signOut()
-      }
-    })()
-    return () => {
-      active = false
-    }
+    const controller = new AbortController()
+    void api.machines(gateway, token, controller.signal).then(items => {
+      if (!controller.signal.aborted) setInventory(items ?? [])
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      if (error instanceof ApiError && error.status === 401) void signOut()
+      else setInventory([])
+    })
+    return () => controller.abort()
   }, [gateway, token, signOut])
+
+  const machines = useMemo(
+    () => Array.from(new Set([...(inventory ?? []).map(item => item.machine), ...sessions.map(session => session.machine)])),
+    [inventory, sessions],
+  )
+
+  // Resolve once. Live feed updates must never redirect a draft to another machine.
+  if (!machine) {
+    const initial = typeof preferred === 'string' && preferred
+      ? machines.find(name => name === preferred)
+      : inventory && (inventory.find(item => item.online)?.machine || machines[0])
+    if (initial) setMachine(initial)
+  }
 
   useEffect(() => {
     const name = machine.trim()
     if (!name || !token) return
     const controller = new AbortController()
-    const debounce = setTimeout(() => {
-      void api.machine(gateway, token, name, controller.signal).then(info => {
-        if (controller.signal.aborted) return
-        setCatalog({ machine: name, info })
-      }).catch(error => {
-        if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) void signOut()
-      })
-    }, 200)
-    return () => {
-      clearTimeout(debounce)
-      controller.abort()
-    }
+    void api.machine(gateway, token, name, controller.signal).then(info => {
+      if (controller.signal.aborted) return
+      setCatalog({ machine: name, info })
+    }).catch(error => {
+      if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) void signOut()
+    })
+    return () => controller.abort()
   }, [gateway, token, machine, signOut])
-
-  const machines = useMemo(
-    () => Array.from(new Set([...inventory.map(item => item.machine), ...sessions.map(session => session.machine)])).sort(),
-    [inventory, sessions],
-  )
 
   const info = catalog?.machine === machine.trim() ? catalog.info : undefined
   const engines = useMemo(() => {
@@ -117,12 +120,8 @@ function NewSessionForm({ scope }: { scope: string }) {
     return Array.from(new Set(pool.map((session) => session.engine))).sort()
   }, [sessions, machine, info])
   const noEngine = !!info?.clis?.length && !engines.length
-  // A late catalog can replace the default engine. Apply the same reset as
-  // a manual change, including after a failed send has unfrozen the form.
-  const fallback = info?.clis?.length && !engines.includes(engine) ? engines[0] : undefined
-  useEffect(() => {
-    if (!frozen && fallback) pickEngine(fallback)
-  }, [fallback, frozen])
+  const engine = selectNewEngine(suggestion, choice, info?.clis)
+  const unavailable = !!info?.clis?.length && !engines.includes(engine)
   const modelCatalog = info?.models?.[engine]
   const models = modelCatalog?.models ?? []
   const selectedModel = models.find(item => item.id === (model || modelCatalog?.default))
@@ -130,34 +129,29 @@ function NewSessionForm({ scope }: { scope: string }) {
   const efforts = selectedModel?.efforts?.length ? selectedModel.efforts : cliEfforts
   const canFast = engine === 'codex' && supportsFast(modelCatalog, model)
 
-  const dirs = useMemo(() => {
-    const pool = sessions.filter(
-      (session) =>
-        (!machine || session.machine === machine) &&
-        (!engine || session.engine === engine) &&
-        session.cwd,
-    )
-    const seen = new Set<string>()
-    const result: string[] = []
-    for (const session of pool) {
-      if (seen.has(session.cwd)) continue
-      seen.add(session.cwd)
-      result.push(session.cwd)
-      if (result.length >= 8) break
-    }
-    return result
-  }, [sessions, machine, engine])
+  const dirs = useMemo(
+    () => directoryChoices(machine, sessions, groups, info?.workspaces),
+    [machine, sessions, groups, info],
+  )
+  const online = inventory?.find(item => item.machine === machine)?.online
+
+  function openLocation(which: 'machine' | 'directory') {
+    Keyboard.dismiss()
+    setLocation(!machine ? 'machine' : which)
+  }
 
   function pickMachine(name: string) {
     if (name === machine) return
     setMachine(name)
+    setCatalog(undefined)
     setCwd('')
     const next = sessions.find((session) => session.machine === name)?.engine
-    pickEngine(next || 'claude')
+    setSuggestion(next || 'claude')
+    pickEngine(undefined)
   }
 
-  function pickEngine(value: string) {
-    setEngine(value)
+  function pickEngine(value: string | undefined) {
+    setChoice(value)
     setModel('')
     setEffort('')
     setServiceTier('')
@@ -169,21 +163,23 @@ function NewSessionForm({ scope }: { scope: string }) {
     else router.replace('/')
   }
 
-  async function create() {
-    if (creating.current || frozen || fallback || noEngine) return
+  async function create(text: string, _queue: boolean, images: DraftImage[]) {
+    if (creating.current || frozen) return false
+    if (!machine || !cwd) {
+      openLocation('directory')
+      return false
+    }
+    if (unavailable || !engine.trim()) {
+      setShowAgents(true)
+      return false
+    }
     if (incompatibleSetting(effort.trim(), efforts)) {
       setError('请为当前模型重新选择思考等级')
       setPicker('effort')
-      return
+      return false
     }
     const m = machine.trim()
     const e = engine.trim()
-    const dir = cwd.trim()
-    const text = prompt.trim()
-    if (!m || !e || !dir || (!text && !images.length)) {
-      setError('请填写机器、引擎和工作目录，并输入消息或添加图片')
-      return
-    }
     creating.current = true
     setBusy(true)
     setError('')
@@ -194,13 +190,16 @@ function NewSessionForm({ scope }: { scope: string }) {
         ...(canFast && serviceTier ? { service_tier: serviceTier } : {}),
       }
       const draft = prepareSend({
-        kind: 'create', input: { machine: m, engine: e, cwd: dir, prompt: text, ...settings },
+        kind: 'create', input: { machine: m, engine: e, cwd, prompt: text, ...settings },
       }, images)
       const accepted = await delivery.send(draft)
-      if (accepted) await finishCreate(draft, accepted)
+      if (!accepted) return false
+      await finishCreate(draft, accepted)
+      return true
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setError(errorMessage(caught))
+      return false
     } finally {
       creating.current = false
       setBusy(false)
@@ -237,405 +236,158 @@ function NewSessionForm({ scope }: { scope: string }) {
     ])
   }
 
-  const canSend = !frozen && !fallback && !noEngine && (!!prompt.trim() || images.length > 0)
+  const recent = dirs.filter(item => item.recent).slice(0, 2)
+  const agent = agentName(engine)
+  const button = ({ pressed }: { pressed: boolean }) => [styles.action, { backgroundColor: pressed ? c.hover : 'transparent' }]
+  function chooseDirectory(path: string) {
+    setCwd(path)
+    setLocation(null)
+    setError('')
+  }
 
   return (
-    <View style={{ flex: 1, backgroundColor: c.canvas }}>
-      <View
-        style={[
-          styles.header,
-          { paddingTop: insets.top, borderBottomColor: c.border, backgroundColor: c.canvas },
-        ]}
-      >
-        <Pressable
-          onPress={back}
-          accessibilityRole="button"
-          accessibilityLabel="返回"
-          style={({ pressed }) => [
-            styles.iconButton,
-            { backgroundColor: pressed ? c.hover : 'transparent' },
-          ]}
-        >
-          <ChevronLeft size={23} color={c.text} strokeWidth={1.8} />
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={styles.header}>
+        <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={button}>
+          <ChevronLeft size={23} color={c.text} />
         </Pressable>
-        <Text style={[styles.title, { color: c.text }]}>新建会话</Text>
-        <View style={styles.iconButton} />
+        <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>新对话</Text>
+        <View style={{ width: 44 }} />
       </View>
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <ScrollView
-          pointerEvents={frozen ? 'none' : 'auto'}
-          accessibilityElementsHidden={frozen}
-          importantForAccessibility={frozen ? 'no-hide-descendants' : 'auto'}
-          contentContainerStyle={{ padding: 16, paddingBottom: 20, gap: 18 }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="interactive"
-        >
-          <Section title="运行位置">
-            <Field label="机器">
-              <Input disabled={frozen} value={machine} onChangeText={pickMachine} placeholder="macbook" c={c} />
-              <Chips values={machines} active={machine} onPick={pickMachine}
-                format={name => inventory.some(item => item.machine === name && item.online === false) ? `${name} · 离线` : name} />
-            </Field>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.empty}
+        keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
+        <Image source={require('../../assets/icon.png')} style={styles.logo} accessible={false} />
+        <Text accessibilityRole="header" style={[styles.welcome, { color: c.text }]}>想做点什么？</Text>
+        {cwd ? (
+          <Text selectable style={{ marginTop: 12, color: c.muted, textAlign: 'center', fontSize: 14 }}>{cwd}</Text>
+        ) : recent.length ? (
+          <View style={styles.suggestions}>
+            <Text style={[styles.caption, { color: c.muted }]}>最近使用</Text>
+            {recent.map(item => (
+              <Pressable key={item.path} disabled={frozen} onPress={() => chooseDirectory(item.path)}
+                accessibilityRole="button" accessibilityLabel={'选择工作目录，' + item.path}
+                style={({ pressed }) => [styles.suggestion, { backgroundColor: pressed ? c.pressed : 'transparent' }]}>
+                <History size={16} color={c.muted} />
+                <Text numberOfLines={1} style={{ fontSize: 15, color: c.text, flexShrink: 1 }}>{item.name}</Text>
+                <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, color: c.muted, fontSize: 12, textAlign: 'right' }}>
+                  {item.path}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </ScrollView>
 
-            <Field label="引擎">
-              {noEngine && <Text style={[styles.hint, { color: c.muted }]}>这台机器没有上报已安装的引擎。</Text>}
-              {info?.clis?.length ? null : <Input disabled={frozen} value={engine} onChangeText={pickEngine} placeholder="claude" c={c} />}
-              <Chips values={engines} active={engine} onPick={pickEngine} />
-            </Field>
-
-            <Field label="工作目录">
-              <Input
-                disabled={frozen}
-                value={cwd}
-                onChangeText={setCwd}
-                placeholder="/Users/you/code/project"
-                c={c}
-                autoCapitalize="none"
-              />
-              <Chips values={dirs} active={cwd} onPick={setCwd} format={(dir) => shortPath(dir)} />
-            </Field>
-          </Section>
-
-          <Section title="消息">
-            <TextInput
-              accessibilityLabel="首条消息"
-              editable={!frozen}
-              value={prompt}
-              onChangeText={setPrompt}
-              placeholder="让 agent 做什么…"
-              placeholderTextColor={c.muted}
-              multiline
-              textAlignVertical="top"
-              style={[
-                styles.prompt,
-                { color: c.text, backgroundColor: c.input, borderColor: c.border },
-              ]}
-            />
-            <View style={styles.images}>
-              <AddImages
-                images={images}
-                disabled={frozen}
-                onChange={(added) => {
-                  setError('')
-                  setImages((previous) => [...previous, ...added])
-                }}
-                onError={setError}
-              />
-              <DraftImages
-                images={images}
-                onRemove={
-                  frozen
-                    ? undefined
-                    : (index) => setImages((current) => current.filter((_, i) => i !== index))
-                }
-              />
-            </View>
-          </Section>
-
-          <Section title="可选设置">
-            <View style={styles.row}>
-              <View style={{ flex: 1 }}>
-                <Field label="模型">
-                  {models.length ? <MenuRow label={model ? selectedModel?.name || model : '默认模型'} onPress={() => setPicker('model')} /> :
-                    <Input disabled={frozen} value={model} onChangeText={setModel} placeholder="默认（可手动输入）" c={c} />}
-                </Field>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Field label="思考等级">
-                  {efforts.length ? <MenuRow label={effort ? effortLabel(effort) : '默认'} onPress={() => setPicker('effort')} /> :
-                    <Input disabled={frozen} value={effort} onChangeText={setEffort} placeholder="默认" c={c} />}
-                </Field>
-              </View>
-            </View>
-            {canFast ? (
-              <Field label="速度模式">
-                <Pressable
-                  onPress={() => setServiceTier(current => (current === 'priority' ? 'default' : 'priority'))}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: serviceTier === 'priority' }}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    alignSelf: 'flex-start',
-                    gap: 6,
-                    paddingHorizontal: 12,
-                    minHeight: 44,
-                    borderRadius: radius,
-                    borderWidth: 1,
-                    borderColor: serviceTier === 'priority' ? c.warning : c.border,
-                    backgroundColor: serviceTier === 'priority' ? 'rgba(229,138,18,0.12)' : c.input,
-                  }}
-                >
-                  <Zap
-                    size={14}
-                    color={serviceTier === 'priority' ? c.warning : c.muted}
-                    fill={serviceTier === 'priority' ? c.warning : 'none'}
-                  />
-                  <Text
-                    style={{
-                      fontSize: 13,
-                      fontWeight: serviceTier === 'priority' ? '600' : '500',
-                      color: serviceTier === 'priority' ? c.warning : c.text,
-                    }}
-                  >
-                    {serviceTier === 'priority' ? 'Fast 已开启' : serviceTier === 'default' ? '标准速度' : '跟随 CLI'}
-                  </Text>
-                </Pressable>
-              </Field>
-            ) : null}
-          </Section>
-
-          <Text style={[styles.hint, { color: c.muted }]}>
-            会话由目标机器上的 oneAgent daemon 启动，该机器需要开启 [remote] accept_commands。
-          </Text>
-        </ScrollView>
-        <ModelEffortSheets picker={picker} models={models} efforts={efforts} model={model} effort={effort} allowDefault
-          onClose={() => setPicker(null)} onEffort={value => { setEffort(value); setPicker(null) }}
-          onModel={value => {
-            const next = models.find(item => item.id === (value || modelCatalog?.default))
-            const supported = next?.efforts?.length ? next.efforts : cliEfforts
-            setModel(value)
-            if (effort && !supported.includes(effort)) setEffort('')
-            if (next && !next.fast && serviceTier === 'priority') setServiceTier('')
-            setPicker(null)
-          }} />
-
-        <View
-          style={[
-            styles.footer,
-            {
-              paddingBottom: insets.bottom + 12,
-              backgroundColor: c.canvas,
-              borderTopColor: c.border,
-            },
-          ]}
-        >
-          {error ? <Text style={[styles.error, { color: c.danger }]}>{error}</Text> : null}
-          {recovering ? <PendingDelivery delivery={delivery} /> : (
-          <Pressable
-            onPress={() => void create()}
-            accessibilityRole="button"
-            accessibilityLabel="创建并发送"
-            accessibilityState={{ disabled: !canSend, busy }}
-            disabled={!canSend}
-            style={({ pressed }) => [
-              styles.primary,
-              { backgroundColor: c.accent, opacity: pressed || !canSend ? 0.6 : 1 },
-            ]}
-          >
-            {busy ? (
-              <ActivityIndicator size="small" color={c.accentText} />
-            ) : (
-              <Text style={[styles.primaryText, { color: c.accentText }]}>创建并发送</Text>
-            )}
-          </Pressable>
-          )}
+      <View style={{ paddingBottom: Math.max(insets.bottom, 6) }}>
+        {recovering ? (
+          <View style={{ padding: 16 }}><PendingDelivery delivery={delivery} /></View>
+        ) : null}
+        <View style={recovering && { display: 'none' }}>
+          <View style={styles.context}>
+            <Pressable disabled={frozen} accessibilityRole="button" accessibilityLabel={'选择 Agent，' + agent}
+              onPress={() => { Keyboard.dismiss(); setShowAgents(true) }}
+              style={({ pressed }) => [button({ pressed }), styles.agent]}>
+              <View><Bot size={17} color={c.text} /></View>
+              <Text numberOfLines={1} style={[styles.choice, { color: c.text, fontWeight: '600' }]}>{agent}</Text>
+              <View><ChevronDown size={13} color={c.muted} /></View>
+            </Pressable>
+            <Pressable disabled={frozen} accessibilityRole="button" onPress={() => openLocation('machine')}
+              accessibilityLabel={['选择机器', machine, online === false ? '离线' : ''].filter(Boolean).join('，')}
+              style={({ pressed }) => [button({ pressed }), styles.machine]}>
+              <View><Monitor size={16} color={online === false ? c.warning : c.muted} /></View>
+              <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.choice, { color: c.muted }]}>{machine || '选择机器'}</Text>
+            </Pressable>
+            <Pressable disabled={frozen} accessibilityRole="button" accessibilityLabel={'选择工作目录，' + (cwd || '尚未选择')}
+              onPress={() => openLocation('directory')} style={({ pressed }) => [button({ pressed }), styles.directory]}>
+              <View><FolderOpen size={17} color={c.accent} /></View>
+              <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.choice, { color: c.accent }]}>
+                {cwd ? directoryName(cwd) : '选择目录'}
+              </Text>
+              <View><ChevronDown size={13} color={c.accent} /></View>
+            </Pressable>
+          </View>
+          <Composer connection={isCurrentConnection} sending={frozen} canQueue={false} onSend={create}
+            error={error || (noEngine ? '这台机器没有可用的 Agent，请切换机器' :
+              unavailable ? agent + ' 在此机器上不可用，请重新选择 Agent' : '')}
+            notice={online === false ? '机器离线，请确认连接或切换机器' : undefined}
+            modelLabel={selectedModel?.name || model || selectedModel?.id || '默认模型'}
+            effortLabel={effort ? effortLabel(effort) : undefined}
+            fast={canFast ? serviceTier || 'inherited' : undefined}
+            onPickSettings={target => { Keyboard.dismiss(); setChoice(engine); setPicker(target) }} />
         </View>
-      </KeyboardAvoidingView>
-    </View>
-  )
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  const { c } = useTheme()
-  return (
-    <View style={styles.section}>
-      <Text style={[styles.sectionTitle, { color: c.muted }]}>{title}</Text>
-      <View style={[styles.card, { backgroundColor: c.sidebar, borderColor: c.border }]}>
-        {children}
       </View>
-    </View>
+
+      {!frozen && location === 'machine' ? (
+        <MachinePicker current={machine} machines={machines} inventory={inventory ?? []}
+          onClose={() => setLocation(null)}
+          onChoose={name => { pickMachine(name); setLocation(null); setError('') }} />
+      ) : null}
+      {!frozen && location === 'directory' ? (
+        <DirectoryPicker key={machine} machine={machine} current={cwd} choices={dirs}
+          onClose={() => setLocation(null)} onChoose={chooseDirectory} />
+      ) : null}
+      <Sheet visible={showAgents && !frozen} title="选择 Agent" onClose={() => setShowAgents(false)}>
+        <ScrollView keyboardShouldPersistTaps="handled">
+          <SheetSection>
+            {noEngine ? <Text style={{ padding: 14, color: c.muted }}>这台机器没有上报已安装的 Agent。</Text> : null}
+            {engines.map(name => (
+              <MenuRow key={name} label={agentName(name)} selected={engine === name}
+                onPress={() => {
+                  if (name !== engine) pickEngine(name)
+                  else setChoice(name)
+                  setError('')
+                  setShowAgents(false)
+                }} />
+            ))}
+            {!info?.clis?.length ? (
+              <TextInput value={engine} accessibilityLabel="手动输入引擎" placeholder="手动输入引擎"
+                autoCorrect={false} autoCapitalize="none" onChangeText={pickEngine}
+                placeholderTextColor={c.muted} style={{ minHeight: 48, paddingHorizontal: 10, color: c.text, fontSize: 16 }} />
+            ) : null}
+          </SheetSection>
+        </ScrollView>
+      </Sheet>
+      <ModelEffortSheets picker={frozen ? null : picker} models={models} efforts={efforts} model={model} effort={effort}
+        allowDefault manual={{ model: setModel, effort: setEffort }}
+        speed={canFast ? {
+          value: serviceTier,
+          onChange: value => { setServiceTier(value); setPicker(null) },
+        } : undefined}
+        onClose={() => setPicker(null)}
+        onEffort={value => { setEffort(value); setError(''); setPicker(null) }}
+        onModel={value => {
+          const next = models.find(item => item.id === (value || modelCatalog?.default))
+          const supported = next?.efforts?.length ? next.efforts : cliEfforts
+          setModel(value)
+          if (effort && !supported.includes(effort)) setEffort('')
+          if (!next?.fast) setServiceTier('')
+          setError('')
+          setPicker(null)
+        }} />
+    </KeyboardAvoidingView>
   )
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  const { c } = useTheme()
-  return (
-    <View style={styles.field}>
-      <Text style={[styles.label, { color: c.muted }]}>{label}</Text>
-      {children}
-    </View>
-  )
-}
-
-function Input({
-  disabled,
-  value,
-  onChangeText,
-  placeholder,
-  c,
-  autoCapitalize,
-}: {
-  disabled: boolean
-  value: string
-  onChangeText: (text: string) => void
-  placeholder: string
-  c: ReturnType<typeof useTheme>['c']
-  autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters'
-}) {
-  return (
-    <TextInput
-      editable={!disabled}
-      value={value}
-      onChangeText={onChangeText}
-      placeholder={placeholder}
-      placeholderTextColor={c.muted}
-      autoCapitalize={autoCapitalize ?? 'none'}
-      autoCorrect={false}
-      style={[styles.input, { color: c.text, backgroundColor: c.input, borderColor: c.border }]}
-    />
-  )
-}
-
-function Chips({
-  values,
-  active,
-  onPick,
-  format,
-}: {
-  values: string[]
-  active: string
-  onPick: (value: string) => void
-  format?: (value: string) => string
-}) {
-  const { c } = useTheme()
-  if (!values.length) return null
-  return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{ gap: 8 }}
-      keyboardShouldPersistTaps="handled"
-    >
-      {values.map((value) => {
-        const on = value === active
-        return (
-          <Pressable
-            key={value}
-            onPress={() => onPick(value)}
-            accessibilityRole="button"
-            accessibilityState={{ selected: on }}
-            accessibilityLabel={format ? format(value) : value}
-            style={{
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-              minHeight: 44,
-              justifyContent: 'center',
-              borderRadius: 22,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: on ? c.accent : c.border,
-              backgroundColor: on ? c.accent : 'transparent',
-              maxWidth: 230,
-            }}
-          >
-            <Text
-              numberOfLines={1}
-              style={{ fontSize: 12, color: on ? c.accentText : c.muted }}
-            >
-              {format ? format(value) : value}
-            </Text>
-          </Pressable>
-        )
-      })}
-    </ScrollView>
-  )
+function agentName(engine: string) {
+  const names: Record<string, string> = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity', pi: 'Pi', grok: 'Grok' }
+  return Object.hasOwn(names, engine) ? names[engine] : engine || '选择 Agent'
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingBottom: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  iconButton: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  title: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  section: {
-    gap: 8,
-  },
-  sectionTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    letterSpacing: 0.3,
-    paddingHorizontal: 2,
-  },
-  card: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    padding: 14,
-    gap: 14,
-  },
-  field: {
-    gap: 6,
-  },
-  label: {
-    fontSize: 12,
-  },
-  input: {
-    minHeight: 44,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
-  },
-  prompt: {
-    minHeight: 120,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 16,
-    lineHeight: 24,
-  },
-  images: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  row: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  hint: {
-    fontSize: 13,
-    lineHeight: 19,
-    textAlign: 'center',
-    paddingHorizontal: 8,
-  },
-  footer: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    gap: 8,
-  },
-  error: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  primary: {
-    minHeight: 48,
-    borderRadius: radius,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  primaryText: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
+  title: { flex: 1, fontSize: 16, fontWeight: '600', textAlign: 'center' },
+  header: { paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center', minHeight: 52 },
+  action: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minWidth: 44, minHeight: 44, borderRadius: 18 },
+  empty: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 26, paddingVertical: 24 },
+  logo: { width: 54, height: 54, borderRadius: 16, marginBottom: 18 },
+  welcome: { fontSize: 25, fontWeight: '600', textAlign: 'center' },
+  suggestions: { width: '100%', maxWidth: 360, marginTop: 32 },
+  caption: { fontSize: 13, paddingHorizontal: 10, marginBottom: 4 },
+  suggestion: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingHorizontal: 10, borderRadius: 14 },
+  context: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 8 },
+  choice: { flexShrink: 1, fontSize: 14 },
+  agent: { flexShrink: 1, maxWidth: '34%', gap: 4 },
+  machine: { flex: 1, gap: 5 },
+  directory: { flexShrink: 1, maxWidth: '39%', gap: 4 },
 })

@@ -290,7 +290,7 @@ test('native notification cleanup neither requests permission nor obtains a toke
 })
 
 test('read baselines and completion marks remain scoped across first-list initialization and restart', async () => {
-  const { loadRead, markRead, initializeRead, unreadSessions } = await import('../src/lib/unread.ts')
+  const { loadRead, markRead, initializeRead, unreadSessions, unreadConversations } = await import('../src/lib/unread.ts')
   const { writeJSON, readJSON } = await import('../src/lib/storage.ts')
   const ref = 'machine:engine:id'
   const retained = 'machine:engine:verified'
@@ -324,5 +324,15 @@ test('read baselines and completion marks remain scoped across first-list initia
   assert.equal(secondRead.completionAt[retained], undefined)
   const rows = [{ machine: 'machine', engine: 'engine', native_id: 'id', updated_at: latest, status: 'completed' }]
   assert.deepEqual(unreadSessions(rows, firstRead), new Set([ref]))
+  const branches = [
+    { ...rows[0], native_id: 'child', parent_thread_id: 'id' },
+    { ...rows[0], native_id: 'fork', parent: 'id' },
+    { ...rows[0], native_id: 'running', status: 'running' },
+    { ...rows[0], native_id: 'waiting', status: 'waiting' },
+  ]
+  assert.deepEqual(unreadSessions(branches, firstRead), new Set(['machine:engine:fork']))
+  const shared = { ...rows[0], cwd: '/app', title: 'review' }
+  const machines = [shared, { ...shared, machine: 'remote' }, { ...shared, native_id: 'fork', parent: 'id' }]
+  assert.equal(unreadConversations(machines, unreadSessions(machines, firstRead)), 2)
   assert.deepEqual(unreadSessions(rows, secondRead), new Set())
 })

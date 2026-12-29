@@ -1,5 +1,6 @@
 import type { TranscriptEvent } from './api'
 import type { MessagePart } from './results'
+import { isRunningStatus } from './format.ts'
 import { mergeTranscriptEvents } from './transcript.ts'
 
 // A transcript is read one turn at a time, the way the desktop does it: a turn
@@ -189,7 +190,7 @@ export function sameEvents(a: TranscriptEvent[], b: TranscriptEvent[]): boolean 
 
 /** live reports whether a session is working on its newest turn. */
 export function isLiveStatus(status?: string): boolean {
-  return status === 'in_progress' || status === 'held'
+  return isRunningStatus(status ?? '') || status === 'held'
 }
 
 /**

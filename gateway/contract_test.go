@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -29,7 +29,7 @@ var contract = []struct {
 	{"../web/src/lib/api.ts", "Usage", engine.TokenUsage{}},
 	{"../web/src/lib/api.ts", "TranscriptEvent", engine.Event{}},
 	{"../web/src/lib/api.ts", "Transcript", store.Transcript{}},
-	{"../web/src/lib/api.ts", "SendResult", daemonapi.FleetSendResult{}},
+	{"../web/src/lib/api.ts", "SendResult", session.SendResult{}},
 	{"../web/src/lib/api.ts", "QueuedMessage", store.QueuedMessage{}},
 
 	{"../mobile/src/lib/api.ts", "Ref", store.Ref{}},
@@ -46,7 +46,7 @@ var contract = []struct {
 	{"../mobile/src/lib/api.ts", "UsageRow", pricedUsage{}},
 	{"../mobile/src/lib/api.ts", "SessionCost", sessionCost{}},
 	{"../mobile/src/lib/api.ts", "CostModel", costModel{}},
-	{"../mobile/src/lib/api.ts", "SendResult", daemonapi.FleetSendResult{}},
+	{"../mobile/src/lib/api.ts", "SendResult", session.SendResult{}},
 	{"../mobile/src/lib/api.ts", "SendOptions", sendRequest{}},
 	{"../mobile/src/lib/api.ts", "NewSession", newRequest{}},
 }

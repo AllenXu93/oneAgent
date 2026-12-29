@@ -57,7 +57,7 @@ func (s *Store) ReadMachine(ctx context.Context, machine string) (store.MachineI
 func (s *Store) Heartbeat(ctx context.Context, machine string) error {
 	_, err := s.pool.Exec(ctx, `
 		WITH stale_results AS (
-			DELETE FROM commands WHERE machine=$1 AND payload->>'kind'='turn_result'
+			DELETE FROM commands WHERE machine=$1 AND (payload->>'kind'='turn_result' OR payload->>'kind'='browse_dirs')
 			AND created_at < now()-interval '5 minutes'
 		)
 		INSERT INTO machines (machine, last_seen) VALUES ($1, now())

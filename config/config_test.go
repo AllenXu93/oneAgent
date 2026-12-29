@@ -218,3 +218,23 @@ ca = "~/gateway.pem"
 		t.Fatal("a database alone should not initiate a gateway stream")
 	}
 }
+
+func TestBrowseRootsConfiguration(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ONEAGENT_DATABASE_URL", "")
+	path := filepath.Join(home, "server.toml")
+	for _, list := range []string{"[]", `["~/code"]`} {
+		if err := os.WriteFile(path, []byte("[remote]\nbrowse_roots = "+list+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := cfg.Remote.BrowseRoots
+		if roots == nil || list == "[]" && len(roots) != 0 || list != "[]" && (len(roots) != 1 || roots[0] != filepath.Join(home, "code")) {
+			t.Fatalf("roots = %#v", roots)
+		}
+	}
+}

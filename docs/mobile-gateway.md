@@ -61,6 +61,7 @@ oneagent serve ──────► Postgres
 | `POST /v1/sessions/{ref}/turns/{turn_id}/result` | 读取轮次摘要、分页改动、单文件补丁、图片快照或已发布产物 | read |
 | `GET /v1/sessions/{ref}/attachments/{id}` | 查看一条消息中的图片，支持 `thumbnail=true` | read |
 | `POST /v1/attachments` | 为指定目标机上传图片，取得有时限的附件 ID | control |
+| `POST /v1/machines/{machine}/directories` | 按层浏览目标机器允许的工作目录 | control |
 | `GET /v1/machines/{machine}` | 该机器的 CLI、模型、技能 | read |
 | `POST /v1/sessions` | 新建会话（支持 `resume/fork/fork_at/name/workspace/worktree`） | control |
 | `GET /v1/machines/{machine}/runs/{request_id}?engine=…` | 查询新建会话的接收结果 | control |
@@ -168,6 +169,12 @@ ca = "/path/to/gateway.pem"        # 可选：自签证书
   `managed_id` 时直接带上，避免列表行过期后操作落到别的会话。
 - 令牌只存在本机配置里；`[remote]` 不改变网关的鉴权模型，`control` 令牌仍然
   同时能读和写。
+
+### 远端目录浏览
+
+`POST /v1/machines/{machine}/directories` 只接受控制令牌和允许的机器，目标 daemon 需开启 `[remote].accept_commands`。请求体为 `{"path":"","after":""}`。空路径返回允许的绝对根目录列表，其他路径返回该层的子目录名。响应为 `{path, parent, entries, next?}`，根目录的 parent 为空。按名称排序，每页最多 64 条，下一页将 next 原样作为 after。路径走请求体，响应标记 no-store，命令结果在请求结束后按临时结果清理。
+
+默认只浏览运行 daemon 的用户主目录。在目标机器的 `[remote]` 中设置 `browse_roots = ["~/code", "/data/projects"]` 可替换默认范围，空数组关闭浏览，修改后重启 daemon。目录必须已存在，配置的根目录在加载时解析为物理路径，运行中替换为符号链接不会扩大权限，不允许文件系统根目录。隐藏目录、符号链接子目录、`[collect].exclude_dirs` 中的目录不会列出。工作空间注册不会增加浏览权限。此范围仅控制目录枚举，原有手动指定运行目录规则不变。
 
 ## 4. 鉴权与授权
 

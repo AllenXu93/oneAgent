@@ -114,7 +114,8 @@
 
 | 字段 | 语义 |
 |---|---|
-| `kind` | `run` / `send` / `compact` / `stop` |
+| `kind` | `run` / `send` / `compact` / `stop` / `browse_dirs` |
+| `path`、`after` | 命令版本 15 的 `browse_dirs` 按目录和上一页末项读取一层目录，见[范围与分页约定](mobile-gateway.md#远端目录浏览) |
 | `version` | 命令格式版本 |
 | `idempotency_key` | 重试去重 |
 | `engine` `cwd` `model` `effort` `resume` `fork` `fork_at` `force` `name` `prompt` `id` `text` | 按 kind 取用；`fork` 自命令版本 2 起生效，`fork_at` 自版本 4 起生效 |

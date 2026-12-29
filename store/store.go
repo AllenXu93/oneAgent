@@ -650,7 +650,10 @@ const WorkspaceRulesKind = "workspace-rules"
 // adds remote workspace registration with optional directory creation.
 // Version 13 adds renaming a native session on its owning machine.
 // Version 14 adds per-turn Codex service tier overrides (Fast / Standard).
-const CommandVersion = CommandServiceTierVersion
+// Version 15 lists one level of directories on the target machine.
+const CommandVersion = CommandBrowseVersion
+
+const CommandBrowseVersion = 15
 
 // CommandServiceTierVersion is the format that can carry a Codex service tier.
 const CommandServiceTierVersion = 14
@@ -668,6 +671,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Kind == "browse_dirs" {
+		return CommandBrowseVersion
+	}
 	if c.ServiceTier != "" {
 		return CommandServiceTierVersion
 	}
@@ -730,6 +736,7 @@ type Command struct {
 	Engine      string             `json:"engine,omitempty"`
 	CWD         string             `json:"cwd,omitempty"`
 	Path        string             `json:"path,omitempty"`
+	After       string             `json:"after,omitempty"`
 	Model       string             `json:"model,omitempty"`
 	Effort      string             `json:"effort,omitempty"`
 	ServiceTier string             `json:"service_tier,omitempty"`
