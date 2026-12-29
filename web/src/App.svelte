@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api, ApiError, errorMessage, refOf, type Ref, type Session } from './lib/api'
+  import { GatewayFeed } from './lib/stream'
   import { title } from './lib/format'
   import ReviewTasks from './lib/ReviewTasks.svelte'
   import SessionList from './lib/SessionList.svelte'
@@ -9,6 +10,30 @@
   const TOKEN_KEY = 'oneagent.token'
 
   let token = $state(localStorage.getItem(TOKEN_KEY) ?? '')
+  let feed = $state.raw<GatewayFeed>()
+  let listSequence = 0
+  $effect(() => {
+    const secret = token
+    if (!secret) return
+    const stream = new GatewayFeed(secret, rows => {
+      if (token !== secret) return
+      listSequence++
+      sessions = rows
+      loading = false
+      error = ''
+    })
+    feed = stream
+    stream.connect()
+    loading = true
+    const fallback = setTimeout(() => {
+      if (!stream.ready && !document.hidden) void load()
+    }, 750)
+    return () => {
+      clearTimeout(fallback)
+      listSequence++
+      stream.close()
+    }
+  })
   let tokenDraft = $state('')
   let sessions = $state<Session[]>([])
   let loading = $state(false)
@@ -74,18 +99,22 @@
 
   async function load() {
     if (!token) return
+    const sequence = ++listSequence
     loading = true
     try {
-      sessions = (await api.list(token)).sessions
+      const rows = (await api.list(token)).sessions
+      if (sequence !== listSequence) return
+      sessions = rows
       error = ''
     } catch (caught) {
+      if (sequence !== listSequence) return
       error = errorMessage(caught)
       if (caught instanceof ApiError && caught.status === 401) {
-        token = ''
-        localStorage.removeItem(TOKEN_KEY)
+        signOut()
+        error = errorMessage(caught)
       }
     } finally {
-      loading = false
+      if (sequence === listSequence) loading = false
     }
   }
 
@@ -95,10 +124,10 @@
     token = value
     localStorage.setItem(TOKEN_KEY, value)
     tokenDraft = ''
-    void load()
   }
 
   function signOut() {
+    linked = null
     token = ''
     localStorage.removeItem(TOKEN_KEY)
     sessions = []
@@ -120,12 +149,12 @@
       hashRef = next
     }
     window.addEventListener('hashchange', onHash)
-    if (token) void load()
     const tick = setInterval(() => {
-      if (!document.hidden && token) void load()
+      if (!document.hidden && token && !feed?.ready) void load()
     }, 8000)
     const wake = () => {
-      if (!document.hidden && token) void load()
+      if (document.hidden) feed?.pause()
+      else if (token) feed?.connect()
     }
     document.addEventListener('visibilitychange', wake)
     return () => {
@@ -182,7 +211,7 @@
       {#if detail && hashRef}
         {@const key = refOf(detail)}
         {#key key}
-          <SessionView session={detail} route={hashRef} {token} onview={showTaskView}
+          <SessionView session={detail} route={hashRef} {token} {feed} onview={showTaskView}
             onmembers={(refs) => taskMembers = refs.map(refOf)} onreceiver={(ref) => taskReceiver = ref} />
         {/key}
       {:else}

@@ -1,3 +1,6 @@
+import { decompress } from 'zstdify/decompress'
+import { sessionCodec, type Checkpoint } from '../../../shared/session-wire.ts'
+
 // The gateway speaks the same JSON the CLI prints. These types mirror the Go
 // structs in store and engine; only the fields the phone renders are listed.
 
@@ -41,6 +44,8 @@ export interface Usage {
 }
 
 export interface TranscriptEvent {
+  message_id?: string
+  stream_id?: string
   ts: string
   turn?: number
   turn_id?: string
@@ -62,6 +67,9 @@ export interface TranscriptEvent {
   imported?: boolean
   usage?: Usage
 }
+
+// Only stream windows carry a server-issued resume checkpoint.
+export type StreamWindow = Transcript & { checkpoint?: Checkpoint }
 
 export interface Transcript {
   session: string
@@ -89,11 +97,10 @@ export interface QueuedMessage {
 }
 
 export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number
+  constructor(message: string, status: number) {
     super(message)
+    this.status = status
   }
 }
 
@@ -105,9 +112,12 @@ export function refOf(ref: Ref): string {
   return `${ref.machine}:${ref.engine}:${ref.native_id}`
 }
 
+export const codec = sessionCodec(decompress)
+
 async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   headers.set('Authorization', `Bearer ${token}`)
+  headers.set('Accept', codec.accept(path, init?.method))
   if (init?.body != null) headers.set('Content-Type', 'application/json')
 
   let response: Response
@@ -117,7 +127,7 @@ async function request<T>(token: string, path: string, init?: RequestInit): Prom
     throw new ApiError('连不上网关，检查网络或 Tailscale', 0)
   }
 
-  const text = await response.text()
+  const text = await codec.text(response)
   let body: unknown = null
   if (text) {
     try {

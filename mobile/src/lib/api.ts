@@ -1,3 +1,6 @@
+import { decompress } from 'zstdify/decompress'
+import { sessionCodec, type Checkpoint } from '../../../shared/session-wire.ts'
+
 import type { ReviewRequest, ScheduleRule, ScheduleRun, ShareOptions, ShareSnapshot } from './workflows'
 import type { CompletionPage, DeviceRegistration } from './completions'
 import type { MessagePart, ResultContent, ResultQuery, TurnResult } from './results'
@@ -91,6 +94,9 @@ export interface TranscriptEvent {
   /** A message typed here that the transcript has not received yet. */
   pending?: boolean
 }
+
+// Only stream windows carry a server-issued resume checkpoint.
+export type StreamWindow = Transcript & { checkpoint?: Checkpoint }
 
 export interface Transcript {
   session: string
@@ -315,6 +321,8 @@ function query(params: Record<string, string | number | boolean | undefined>): s
   return parts.length ? '?' + parts.join('&') : ''
 }
 
+export const codec = sessionCodec(decompress)
+
 async function request<T>(
   gateway: string,
   token: string,
@@ -324,7 +332,7 @@ async function request<T>(
 ): Promise<T> {
   const headers = new Headers(init?.headers)
   headers.set('Authorization', `Bearer ${token}`)
-  headers.set('Accept', 'application/json')
+  headers.set('Accept', codec.accept(path, init?.method))
   if (init?.body != null) headers.set('Content-Type', 'application/json')
 
   const controller = new AbortController()
@@ -340,7 +348,7 @@ async function request<T>(
       headers,
       signal: controller.signal,
     })
-    text = await response.text()
+    text = await codec.text(response)
   } catch {
     throw new ApiError(
       controller.signal.aborted ? '网关响应超时，请稍后再试' : '连不上网关，检查网络和证书信任',

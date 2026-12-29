@@ -131,6 +131,7 @@ func TestLowerLayersImportNothingAbove(t *testing.T) {
 		// testwait is a leaf: it imports the standard library only, and caps the
 		// intervals a driver keeps for a real CLI.
 		"engine":         {"internal/testwait"},
+		"gatewayhttp":    {},
 		"turnreview":     {},
 		"pullreview":     {},
 		"pricing":        {"engine"},

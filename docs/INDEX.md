@@ -12,6 +12,7 @@
 | 主题 | 文档 |
 | --- | --- |
 | Server、daemon 与 App | [会话架构与实时订阅](app-daemon-stream-design.md)、[daemon 原生会话采集](daemon-session-collection.md)、[桌面与手机的会话缓存及增量同步](app-session-cache.md) |
+| 远程会话传输 | [文本压缩实验与两种加密方案](session-sync-codecs.md) |
 | daemon 数据通路 | [daemon 事件驱动与变更通知](daemon-event-driven.md) |
 | 桌面渲染与交互 | [桌面会话渲染与交互设计](desktop-conversation-rendering.md) |
 | 工作区与关联会话 | [工作区、关联会话与运行上下文设计](workspace-and-linked-sessions.md) |

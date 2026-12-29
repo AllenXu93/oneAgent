@@ -6,12 +6,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
 )
@@ -98,5 +101,96 @@ func TestStreamReportsARejectedHandshake(t *testing.T) {
 	defer cancel()
 	if _, err = c.Stream(ctx); err == nil {
 		t.Fatal("a rejected handshake returned a connection")
+	}
+}
+
+func TestDraftCompressionNegotiationOverWSS(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		received := make(chan string, 1)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS == nil || (r.Header.Get("Sec-WebSocket-Extensions") == "") != disabled {
+				t.Errorf("unexpected stream negotiation: %q", r.Header.Get("Sec-WebSocket-Extensions"))
+			}
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionNoContextTakeover})
+			if err != nil {
+				return
+			}
+			defer ws.CloseNow()
+			var msg streamproto.Message
+			if err := wsjson.Read(r.Context(), ws, &msg); err != nil || len(msg.Events) != 1 {
+				t.Errorf("draft read: %v", err)
+				return
+			}
+			received <- msg.Events[0].Text
+		}))
+		defer srv.Close()
+		client, err := Open(Options{URL: srv.URL, Token: "publisher", Client: srv.Client(), RequireTLS: true, DisableCompression: disabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		stream, err := client.MachineStream(ctx, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		text := strings.Repeat("实时草稿", 512)
+		if err = stream.PublishDrafts(ctx, "test:claude:session", streamproto.DraftSnapshot{Events: []engine.Event{{Text: text}}}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-received:
+			if got != text {
+				t.Fatal("draft changed")
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func TestUnwatchIgnoresLateDraftPatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := gatewayhttp.AcceptStream(w, r)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		var req streamproto.Request
+		for _, op := range []string{streamproto.OpWatch, streamproto.OpUnwatch} {
+			if err := wsjson.Read(ctx, ws, &req); err != nil || req.Op != op {
+				return
+			}
+		}
+		patch := streamproto.Message{Type: streamproto.TypeDrafts, Session: req.Session, DraftBase: 1, DraftSeq: 2, Appends: []string{"late"}}
+		if err := gatewayhttp.WriteMessage(ctx, ws, patch); err != nil {
+			return
+		}
+		_ = gatewayhttp.WriteMessage(ctx, ws, streamproto.Message{Type: streamproto.TypeSessions, Full: true})
+	}))
+	defer srv.Close()
+	client, err := Open(Options{URL: srv.URL, Token: "viewer", DisableCompression: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Stream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if stream.ws.Subprotocol() != gatewayhttp.DeltaProtocol {
+		t.Fatal("uncompressed delta protocol not negotiated")
+	}
+	for _, op := range []string{streamproto.OpWatch, streamproto.OpUnwatch} {
+		if err := stream.Send(ctx, streamproto.Request{Op: op, Session: "test:codex:a", Deltas: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msg, err := stream.Receive(ctx)
+	if err != nil || !msg.Full {
+		t.Fatalf("late patch interrupted other subscriptions: %+v %v", msg, err)
 	}
 }

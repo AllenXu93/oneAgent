@@ -88,7 +88,7 @@ func TestMissingDefaultFileMeansDefaults(t *testing.T) {
 
 func TestSaveRemoteKeepsTheRestOfTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	content := "machine = \"x\"\n\n[bin]\nclaude = \"claude\"\n\n[remote]\naccept_commands = true\nurl = \"https://old.example\"\n\n[collect]\nexclude_dirs = [\"~/private\"]\n"
+	content := "machine = \"x\"\n\n[bin]\nclaude = \"claude\"\n\n[remote]\naccept_commands = true\nrequire_tls = true\ndisable_compression = true\nurl = \"https://old.example\"\n\n[collect]\nexclude_dirs = [\"~/private\"]\n"
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestSaveRemoteKeepsTheRestOfTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.RemoteEnabled() || cfg.Remote.URL != "https://new.example" || cfg.Remote.Token != "s3cret" {
+	if !cfg.Remote.RequireTLS || !cfg.Remote.DisableCompression || !cfg.RemoteEnabled() || cfg.Remote.URL != "https://new.example" || cfg.Remote.Token != "s3cret" {
 		t.Fatalf("cfg.Remote = %+v", cfg.Remote)
 	}
 }

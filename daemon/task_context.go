@@ -112,9 +112,9 @@ func (d *daemon) reviewReader() reviewBackend {
 			return b
 		}
 	}
-	opts := gatewayclient.Options{URL: d.cfg.Upload.URL, Token: d.cfg.Upload.Token, CA: d.cfg.Upload.CA}
+	opts := gatewayclient.GatewayOptions(d.cfg.Upload)
 	if d.cfg.RemoteEnabled() && d.cfg.Remote.Token != "" {
-		opts = gatewayclient.Options{URL: d.cfg.Remote.URL, Token: d.cfg.Remote.Token, CA: d.cfg.Remote.CA}
+		opts = gatewayclient.GatewayOptions(d.cfg.Remote.GatewayRoute)
 	}
 	if opts.URL == "" || opts.Token == "" {
 		return nil

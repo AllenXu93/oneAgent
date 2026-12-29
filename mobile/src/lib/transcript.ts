@@ -1,4 +1,4 @@
-import type { Transcript, TranscriptEvent } from './api'
+import type { StreamWindow, Transcript, TranscriptEvent } from './api'
 import type { StreamMessage } from './stream'
 
 const positionOf = (event: TranscriptEvent) => event.position && event.position > 0 ? event.position : undefined
@@ -41,17 +41,22 @@ export function mergeTranscriptEvents(earlier: TranscriptEvent[], later: Transcr
 }
 
 /** An explicit reset replaces the latest server window. Ordinary frames can update or add records. */
-export function applyTranscript(current: Transcript | null, message: StreamMessage): Transcript | null {
+export function applyTranscript(current: StreamWindow | null, message: StreamMessage): StreamWindow | null {
   const incoming = message.events ?? []
   const updates = message.updates ?? []
   if (!message.reset && message.next_cursor === undefined && message.status === undefined &&
       !incoming.length && !updates.length) return current
+  if (message.resumed_from !== undefined && message.resumed_from !== current?.next_cursor) {
+    if (current && message.next_cursor !== undefined && message.next_cursor <= current.next_cursor) return current
+    throw new Error('Missing session window')
+  }
   if (message.reset || !current) {
     return {
       session: message.session ?? current?.session ?? '',
       status: message.status ?? current?.status ?? '',
       events: mergeTranscriptEvents([], incoming),
       next_cursor: message.next_cursor ?? 0,
+      checkpoint: message.checkpoint,
       previous_cursor: message.previous_cursor ?? (message.has_earlier === false ? 0 : undefined),
     }
   }
@@ -79,7 +84,7 @@ export function applyTranscript(current: Transcript | null, message: StreamMessa
     events = mergeTranscriptEvents(events, unmatched)
   }
   if (append.length) events = mergeTranscriptEvents(events, append)
-  return { ...current, status, events, next_cursor: cursor }
+  return { ...current, status, events, next_cursor: cursor, checkpoint: message.checkpoint }
 }
 
 export interface OlderHistory {

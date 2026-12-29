@@ -8470,7 +8470,7 @@ func TestDelayedOldPutTurnImageHTTPRequestCannotOverwriteNewerGenerationOnGatewa
 				// (gen 1) finishes uploading.
 				var heldMu sync.Mutex
 				var heldBody []byte
-				var heldAuth string
+				var heldHeaders http.Header
 				holdFirst := true
 				proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					body, _ := io.ReadAll(r.Body)
@@ -8479,7 +8479,7 @@ func TestDelayedOldPutTurnImageHTTPRequestCannotOverwriteNewerGenerationOnGatewa
 					if capture {
 						holdFirst = false
 						heldBody = bytes.Clone(body)
-						heldAuth = r.Header.Get("Authorization")
+						heldHeaders = r.Header.Clone()
 					}
 					heldMu.Unlock()
 					if capture {
@@ -8532,7 +8532,7 @@ func TestDelayedOldPutTurnImageHTTPRequestCannotOverwriteNewerGenerationOnGatewa
 				_ = d.push(ctx, sink)
 				heldMu.Lock()
 				captured := bytes.Clone(heldBody)
-				authHeader := heldAuth
+				headers := heldHeaders.Clone()
 				heldMu.Unlock()
 				if len(captured) == 0 {
 					t.Fatal("proxy did not capture call_a's PutTurnImage request")
@@ -8571,8 +8571,7 @@ func TestDelayedOldPutTurnImageHTTPRequestCannotOverwriteNewerGenerationOnGatewa
 				if err != nil {
 					t.Fatal(err)
 				}
-				replayReq.Header.Set("Content-Type", "application/json")
-				replayReq.Header.Set("Authorization", authHeader)
+				replayReq.Header = headers
 				resp, err := http.DefaultClient.Do(replayReq)
 				if err != nil {
 					t.Fatal(err)
@@ -9147,7 +9146,7 @@ func TestGatewayGenerationFenceBlocksDelayedDeleteWriteBatchAndSummary(t *testin
 					interceptURL string
 					heldPath     string
 					heldBody     []byte
-					heldAuth     string
+					heldHeaders  http.Header
 				)
 				proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					body, err := io.ReadAll(r.Body)
@@ -9160,7 +9159,7 @@ func TestGatewayGenerationFenceBlocksDelayedDeleteWriteBatchAndSummary(t *testin
 					if shouldHold {
 						heldPath = r.URL.Path
 						heldBody = bytes.Clone(body)
-						heldAuth = r.Header.Get("Authorization")
+						heldHeaders = r.Header.Clone()
 					}
 					heldMu.Unlock()
 					if shouldHold {
@@ -9319,7 +9318,7 @@ func TestGatewayGenerationFenceBlocksDelayedDeleteWriteBatchAndSummary(t *testin
 				heldMu.Lock()
 				capturedPath := heldPath
 				captured := bytes.Clone(heldBody)
-				authHeader := heldAuth
+				headers := heldHeaders.Clone()
 				heldMu.Unlock()
 				if len(captured) == 0 || capturedPath == "" {
 					t.Fatalf("proxy did not capture request for %s", mode)
@@ -9330,8 +9329,7 @@ func TestGatewayGenerationFenceBlocksDelayedDeleteWriteBatchAndSummary(t *testin
 				if err != nil {
 					t.Fatal(err)
 				}
-				replayReq.Header.Set("Content-Type", "application/json")
-				replayReq.Header.Set("Authorization", authHeader)
+				replayReq.Header = headers
 				resp, err := http.DefaultClient.Do(replayReq)
 				if err != nil {
 					t.Fatal(err)
@@ -10458,7 +10456,7 @@ func TestMigratedLegacyOutboxDeleteAndCoordinatorGatewayFenceNewerGeneration(t *
 			intercept    bool
 			interceptURL string
 			heldBody     []byte
-			heldAuth     string
+			heldHeaders  http.Header
 		)
 		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(r.Body)
@@ -10470,7 +10468,7 @@ func TestMigratedLegacyOutboxDeleteAndCoordinatorGatewayFenceNewerGeneration(t *
 			shouldHold := intercept && r.Method == http.MethodPost && r.URL.Path == interceptURL && len(heldBody) == 0
 			if shouldHold {
 				heldBody = bytes.Clone(body)
-				heldAuth = r.Header.Get("Authorization")
+				heldHeaders = r.Header.Clone()
 			}
 			heldMu.Unlock()
 			if shouldHold {
@@ -10577,7 +10575,7 @@ func TestMigratedLegacyOutboxDeleteAndCoordinatorGatewayFenceNewerGeneration(t *
 		heldMu.Lock()
 		intercept = false
 		captured := bytes.Clone(heldBody)
-		authHeader := heldAuth
+		headers := heldHeaders.Clone()
 		heldMu.Unlock()
 		if len(captured) == 0 {
 			t.Fatal("proxy did not capture migrated delete request")
@@ -10590,8 +10588,7 @@ func TestMigratedLegacyOutboxDeleteAndCoordinatorGatewayFenceNewerGeneration(t *
 		if err != nil {
 			t.Fatal(err)
 		}
-		replayReq.Header.Set("Content-Type", "application/json")
-		replayReq.Header.Set("Authorization", authHeader)
+		replayReq.Header = headers
 		resp, err := http.DefaultClient.Do(replayReq)
 		if err != nil {
 			t.Fatal(err)
@@ -10654,10 +10651,10 @@ func TestSetOwnerBothDirectionsPreventStaleOverwriteAndHistoricalLeak(t *testing
 			defer realSrv.Close()
 
 			var (
-				heldMu    sync.Mutex
-				intercept bool
-				heldBody  []byte
-				heldAuth  string
+				heldMu      sync.Mutex
+				intercept   bool
+				heldBody    []byte
+				heldHeaders http.Header
 			)
 			proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, err := io.ReadAll(r.Body)
@@ -10669,7 +10666,7 @@ func TestSetOwnerBothDirectionsPreventStaleOverwriteAndHistoricalLeak(t *testing
 				shouldHold := intercept && r.Method == http.MethodPost && r.URL.Path == "/v1/ingest/sessions" && len(heldBody) == 0
 				if shouldHold {
 					heldBody = bytes.Clone(body)
-					heldAuth = r.Header.Get("Authorization")
+					heldHeaders = r.Header.Clone()
 				}
 				heldMu.Unlock()
 				if shouldHold {
@@ -10726,7 +10723,7 @@ func TestSetOwnerBothDirectionsPreventStaleOverwriteAndHistoricalLeak(t *testing
 			heldMu.Lock()
 			intercept = false
 			captured := bytes.Clone(heldBody)
-			authHeader := heldAuth
+			headers := heldHeaders.Clone()
 			heldMu.Unlock()
 			if len(captured) == 0 {
 				t.Fatal("proxy did not capture senate WriteBatch")
@@ -10745,8 +10742,7 @@ func TestSetOwnerBothDirectionsPreventStaleOverwriteAndHistoricalLeak(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			replayReq.Header.Set("Content-Type", "application/json")
-			replayReq.Header.Set("Authorization", authHeader)
+			replayReq.Header = headers
 			resp, err := http.DefaultClient.Do(replayReq)
 			if err != nil {
 				t.Fatal(err)
@@ -13834,6 +13830,7 @@ func TestDelayedSameGenBatchCannotOverwriteRebasedEvent(t *testing.T) {
 			t.Fatal(err)
 		}
 		var capturedGen2 []byte
+		var capturedHeaders http.Header
 		var captureMu sync.Mutex
 		captureOn := false
 		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -13843,6 +13840,7 @@ func TestDelayedSameGenBatchCannotOverwriteRebasedEvent(t *testing.T) {
 				captureMu.Lock()
 				if captureOn {
 					capturedGen2 = append([]byte(nil), body...)
+					capturedHeaders = r.Header.Clone()
 				}
 				captureMu.Unlock()
 			}
@@ -13922,6 +13920,7 @@ func TestDelayedSameGenBatchCannotOverwriteRebasedEvent(t *testing.T) {
 		captureMu.Lock()
 		captureOn = false
 		delayedPayload := append([]byte(nil), capturedGen2...)
+		delayedHeaders := capturedHeaders.Clone()
 		captureMu.Unlock()
 		dbAdv.Close()
 		if len(delayedPayload) == 0 {
@@ -13956,8 +13955,7 @@ func TestDelayedSameGenBatchCannotOverwriteRebasedEvent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer ingest-tok")
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = delayedHeaders
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

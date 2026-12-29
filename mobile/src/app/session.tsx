@@ -82,6 +82,7 @@ import { type TurnResult } from '@/lib/results'
 import { loadSessionSpeed, saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
 import { useTheme } from '@/lib/theme'
 import { forgetLocalTitle, loadTitles } from '@/lib/titles'
+import { watchWindow } from '../../../shared/session-wire.ts'
 import { applyTranscript, reconcileHistoryWindow, type OlderHistory } from '@/lib/transcript'
 import { buildTurns, elapsedLabel, isLiveStatus, oneLine, projectActiveDrafts, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
@@ -432,9 +433,9 @@ function ConversationScreen({ scope }: { scope: string }) {
         op: 'watch', deltas: true,
         session: sessionKey,
         view: view === 'default' ? undefined : view,
-        // Refresh the indexed window on reconnect, including any earlier
-        // turns whose membership or positions changed while offline.
-        reset: true,
+        // Reuse only the exact cached window. An offline edit, reorder or
+        // expired cursor makes the gateway reset the projection.
+        ...watchWindow(transcriptRef.current),
         tail: conversationPageSize,
       })
     },
@@ -456,13 +457,13 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const pollingKey = JSON.stringify([scope, sessionKey, view])
   const canLoad = focused && foreground && valid && !!token && hydratedView === view
-  const load = useSingleFlight(pollingKey, canLoad, async (signal, mode: 'initial' | 'silent') => {
+  const load = useSingleFlight(pollingKey, canLoad, async (signal, mode: 'initial' | 'silent' | 'action') => {
     const mine = transcriptRevision.current
     const access = accessEpoch.current
     const current = () => !signal.aborted && isCurrentConnection() && currentView.current === view && access === accessEpoch.current
     if (mode === 'initial' && !transcriptRef.current) setLoading(true)
     try {
-      const readWindow = mode !== 'initial' || !connected || !transcriptRef.current
+      const readWindow = mode === 'silent' || !connected || !authorizedResults || (mode === 'action' && !watchReady)
       const [rowReply, windowReply] = await Promise.allSettled([
         api.get(gateway, token, ref, signal),
         readWindow ? api.events(gateway, token, ref, view, conversationPageSize, {}, signal) : undefined,
@@ -497,7 +498,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         setQueued((old) => dropStarted(old, sessionKey, next.events))
         streamSend({
           op: 'watch', deltas: true, session: sessionKey, view: view === 'default' ? undefined : view,
-          tail: conversationPageSize, reset: true,
+          tail: conversationPageSize, checkpoint: true, reset: true,
         })
       }
       if (transcriptRef.current) saveConversation(scope, sessionKey, view, { row, transcript: transcriptRef.current })
@@ -576,8 +577,14 @@ function ConversationScreen({ scope }: { scope: string }) {
   }, [transcript, olderHistory.events.length, olderHistory.before, olderError, loadOlder])
 
   useEffect(() => {
-    if (canLoad) void load('initial')
-  }, [canLoad, pollingKey, load])
+    if (!canLoad) return
+    if (connected) {
+      void load('initial')
+      return
+    }
+    const timer = setTimeout(() => void load('initial'), 750)
+    return () => clearTimeout(timer)
+  }, [canLoad, pollingKey, load, connected])
 
   useEffect(() => {
     if (!canLoad || (connected && watchReady)) return
@@ -759,7 +766,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     setComposerVersion(value => value + 1)
     setModelPick({ session: sessionKey, value: '' })
     setEffortPick({ session: sessionKey, value: '' })
-    void load('silent')
+    void load('action')
   }, setSendError)
   const recovering = !!(delivery.recovery || delivery.readError)
 
@@ -842,7 +849,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       }
       // The receipt already confirmed delivery. A slow follow-up read must
       // not block the next draft or keep queue management disabled.
-      void load('silent')
+      void load('action')
       hapticSuccess()
       return true
     } catch (caught) {
@@ -878,7 +885,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         default:
           setNotice('没有加入当前回合，消息仍在队列')
       }
-      await load('silent')
+      await load('action')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
@@ -893,7 +900,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     try {
       await api.removeQueued(gateway, token, ref, item.turnID)
       dropQueued(item.turnID)
-      await load('silent')
+      await load('action')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
@@ -918,7 +925,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     try {
       if (kind === 'stop') await api.stop(gateway, token, ref)
       else if (turnID) await api.cancel(gateway, token, ref, turnID)
-      await load('silent')
+      await load('action')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
