@@ -21,7 +21,7 @@ func (a *App) conversationSlashCommands() []slashItem {
 		{name: "effort", desc: "选择推理强度；/effort <级别> 直接切换", run: a.slashEffort},
 		{name: "usage", desc: "查看这个 agent 的额度", run: func(string) { a.slashUsage() }},
 		{name: "compact", desc: "压缩上下文；/compact <提示词> 指定保留重点", run: func(args string) { a.compactConversation(args) }},
-		{name: "btw", desc: "从当前会话分叉提问，不打断主对话", run: a.askBTW},
+		{name: "btw", desc: "打开独立侧聊，可连续追问", run: a.askBTW},
 		{name: "fork", desc: "从当前对话创建分支", run: a.slashFork},
 		{name: "review", desc: "选择评审 Agent 并自动修复 · /review agy · status / stop / resume", run: a.slashReview},
 		{name: "watch", desc: "关注一个会话；/watch <关键词> 筛选", run: a.slashWatch},

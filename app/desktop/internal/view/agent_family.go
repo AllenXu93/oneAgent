@@ -42,13 +42,24 @@ func childSummary(total, btw int) string {
 	}
 }
 
+type familyCache struct {
+	key      string
+	rev      uint64
+	main     model.Session
+	children []model.Session
+}
+
 func (a *App) agentFamily(c *ui.Context, current model.Session) {
-	main, children := familyLinks(current, a.sessions)
+	if a.family.key != current.Key || a.family.rev != a.sessionsRev {
+		a.family.key, a.family.rev = current.Key, a.sessionsRev
+		a.family.main, a.family.children = familyLinks(current, a.sessions)
+	}
+	main, children := a.family.main, a.family.children
 	if current.ParentThreadID == "" && len(children) == 0 {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 		if current.ParentThreadID != "" {
 			label := "子 " + tree.AgentLabel(current)
 			if current.BTW {
@@ -56,14 +67,7 @@ func (a *App) agentFamily(c *ui.Context, current model.Session) {
 			}
 			ui.Text(c, label).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
 			if main.Key != "" {
-				parent := ui.Row(c).Padding(4, 8).Radius(7).Border(1, t.Border).
-					Tooltip(main.Title)
-				if parent.Hovered() {
-					parent.Background(t.SurfaceHover)
-				}
-				parent.Children(func() {
-					ui.Text(c, "返回主会话").FontSize(11.5).TextColor(t.Text).SingleLine()
-				})
+				parent := iconAction(c, backMark, "返回主会话", "返回主会话 · "+main.Title)
 				if parent.Clicked() {
 					a.openSession(main.Key)
 				}
@@ -73,16 +77,27 @@ func (a *App) agentFamily(c *ui.Context, current model.Session) {
 		}
 		if len(children) > 0 {
 			options := make([]pickOption, 0, len(children))
-			btw := 0
+			btw, waiting := 0, 0
+			var first model.Session
 			for _, child := range children {
 				if child.BTW {
 					btw++
 				}
-				options = append(options, pickOption{label: tree.AgentLabel(child), value: child.Key, tip: child.Title})
+				state := agentStateLabel(child)
+				if state == "待回答" {
+					if waiting == 0 {
+						first = child
+					}
+					waiting++
+				}
+				options = append(options, pickOption{note: state, label: tree.AgentLabel(child), value: child.Key, tip: child.Title})
 			}
 			a.pickChip(c, "agent-family:"+current.Key, childSummary(len(children), btw), "查看子会话",
-				pickSpec{min: 180, max: 320, search: len(options) > 8, sections: []pickSection{{options: options}}},
+				pickSpec{min: 220, max: 320, search: len(options) > 8, sections: []pickSection{{options: options}}},
 				func(key string) { a.openSession(key) })
+			if waiting > 0 && ui.Button(c, fmt.Sprintf("%d 待回答", waiting)).FontSize(11.5).Padding(4, 8).TextColor(t.Warning).Tooltip("打开待回答的子会话 · "+tree.AgentLabel(first)).Clicked() {
+				a.openSession(first.Key)
+			}
 		}
 	})
 }

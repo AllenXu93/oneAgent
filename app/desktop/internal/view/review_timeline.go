@@ -62,7 +62,7 @@ func (a *App) reviewProgress(c *ui.Context, s model.Session) {
 				if p != nil && p.key != s.Key && !s.Remote {
 					for _, e := range p.events {
 						if e.ManagedID == s.ManagedID {
-							if fileButton(c, "返回评审过程", "回到实现会话").Clicked() {
+							if iconAction(c, backMark, "返回评审过程", "返回评审过程").Clicked() {
 								a.openSession(p.key)
 							}
 							break
@@ -74,7 +74,7 @@ func (a *App) reviewProgress(c *ui.Context, s model.Session) {
 		return
 	}
 	expanded := p != nil && p.key == s.Key
-	panel := ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).Radius(10).Margin(0, 0, 5, 0)
+	panel := ui.Column(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).Radius(10).Margin(0, 0, 5, 0)
 	if expanded {
 		panel.Background(t.Surface).Border(1, t.Border).Padding(3)
 	}

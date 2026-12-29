@@ -845,6 +845,23 @@ func (s *Sessions) SetBubbleStyle(name string) error {
 	return nil
 }
 
+// AgentIsland is opt-in because the panel is visible outside the main window.
+func (s *Sessions) AgentIsland() bool {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return s.prefs.AgentIsland
+}
+
+func (s *Sessions) SetAgentIsland(enabled bool) error {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	if err := s.saveOne("agent_island", "", enabled); err != nil {
+		return err
+	}
+	s.prefs.AgentIsland = enabled
+	return nil
+}
+
 // HeaderAutoHide says whether the session header's toolbar waits for the
 // pointer.
 func (s *Sessions) HeaderAutoHide() bool {
@@ -1083,25 +1100,24 @@ func (s *Sessions) WorkspaceRules(ctx context.Context, p daemonapi.WorkspaceRule
 	return c.WorkspaceRules(ctx, p)
 }
 
-func (s *Sessions) AnswerAside(ctx context.Context, row model.Session, prompt string) (string, error) {
+func (s *Sessions) AsideTurn(ctx context.Context, row model.Session, branch, prompt string, update func(engine.Event)) (string, string, error) {
 	if row.Remote {
-		return "", errors.New("远端会话暂不支持临时提问")
+		return "", "", errors.New("远端会话暂不支持临时提问")
 	}
 	client, ok := s.conversations.(interface {
-		AnswerAside(context.Context, string, string) (string, error)
+		AsideTurn(context.Context, daemonapi.BTWTurnRequest, func(engine.Event)) (daemonapi.BTWTurnResult, error)
 	})
 	if !ok {
-		return "", errors.New("本机服务不支持分叉提问")
+		return "", "", errors.New("本机服务不支持分叉提问")
 	}
-	answer, err := client.AnswerAside(ctx, row.Key, prompt)
+	result, err := client.AsideTurn(ctx, daemonapi.BTWTurnRequest{BTWRequest: daemonapi.BTWRequest{Key: row.Key, Question: prompt}, BranchID: branch}, update)
 	if !errors.Is(err, daemonclient.ErrAsideUnavailable) {
-		return answer, err
+		return result.BranchID, result.Answer, err
 	}
-	// A pre-BTW daemon rejected the endpoint before starting any work. Use
-	// the CLI's managed worker path only in that case, never retry a timeout.
+	// Only a missing route guarantees that a legacy daemon started no work.
 	m, err := session.NewManager(session.Options{Config: s.cfg})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return m.AnswerAside(ctx, session.Aside{Engine: row.Engine, CWD: row.CWD, ManagedID: row.ManagedID, NativeID: row.NativeID, Model: row.Model, Effort: row.Effort, Question: prompt}, nil)
+	return m.AsideTurn(ctx, session.Aside{Engine: row.Engine, CWD: row.CWD, ManagedID: row.ManagedID, NativeID: row.NativeID, Model: row.Model, Effort: row.Effort, Question: prompt}, branch, nil, update)
 }

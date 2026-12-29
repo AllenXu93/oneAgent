@@ -13,6 +13,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/daemonclient"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/session"
 )
@@ -58,10 +59,23 @@ func TestBTWLegacyDaemon(t *testing.T) {
 	defer client.Close()
 	src := &Sessions{conversations: client}
 	row := model.Session{Key: "parent-key", Engine: "claude", NativeID: "parent", CWD: home}
-	answer, err := src.AnswerAside(ctx, row, "side question")
+	branch, answer, err := src.AsideTurn(ctx, row, "", "side question", nil)
 	args, _ := os.ReadFile(log)
-	if err != nil || answer != "ok" || strings.Count(string(args), "--fork-session") != 1 {
+	if err != nil || branch == "" || answer != "ok" || strings.Count(string(args), "--fork-session") != 1 {
 		t.Fatalf("answer=%q err=%v args=%s", answer, err, args)
+	}
+	var draft string
+	next, answer, err := src.AsideTurn(ctx, row, branch, "deltas", func(e engine.Event) {
+		if e.Type == engine.TypeAssistantDelta {
+			draft += e.Text
+		}
+	})
+	if draft != "hello" {
+		t.Fatalf("legacy worker did not stream: %q %v", draft, err)
+	}
+	args, _ = os.ReadFile(log)
+	if err != nil || next != branch || answer != "ok" || strings.Count(string(args), "--fork-session") != 1 || !strings.Contains(string(args), "--resume native-1") {
+		t.Fatalf("legacy resume: branch=%q answer=%q err=%v args=%s", next, answer, err, args)
 	}
 	// WaitTurn can return before the worker finishes writing session metadata.
 	locks, _ := filepath.Glob(filepath.Join(m.Root(), "*", "worker.lock"))
@@ -78,10 +92,10 @@ func TestBTWLegacyDaemon(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	mux.HandleFunc("POST /fleet/btw", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /fleet/btw/turn", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "already started", http.StatusGatewayTimeout)
 	})
-	if _, err = src.AnswerAside(ctx, row, "never retry"); err == nil {
+	if _, _, err = src.AsideTurn(ctx, row, branch, "never retry", nil); err == nil {
 		t.Fatal("unexpected success after timeout")
 	}
 	more, _ := os.ReadFile(log)

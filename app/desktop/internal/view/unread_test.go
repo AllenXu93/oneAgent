@@ -98,3 +98,48 @@ func TestMarkAllUnreadClearsGroupedAndOffscreenRows(t *testing.T) {
 		}
 	}
 }
+
+func TestUnreadSkipsChildAgentsButKeepsQuestionsAndBTW(t *testing.T) {
+	a := New(newFakeSource(t))
+	now := time.Now().Add(time.Minute)
+	rows := []model.Session{
+		{Key: "main", NativeID: "root", Title: "shared", Status: "completed", Updated: now, Unread: true},
+		{Key: "child", ParentThreadID: "root", Title: "shared", Status: "completed", Updated: now, Unread: true},
+		{Key: "question", ParentThreadID: "root", Status: "waiting", Updated: now, Unread: true},
+		{Key: "branch", ParentThreadID: "root", BTW: true, Title: "side chat", Status: "completed", Updated: now, Unread: true},
+	}
+	// A restored turn can arrive before its session has synced. Keep unknown
+	// turns visible and recheck their ancestry when the catalog catches up.
+	a.completions.unread = []source.TurnCompletion{
+		{Session: "late", TurnID: "t1", FinishedAt: now},
+		{Session: "remote", TurnID: "t2", FinishedAt: now},
+	}
+	a.setSessions(rows)
+	if got := len(a.unreadSessions()); got != 4 {
+		t.Fatalf("expected parent, side chat and two unsynced turns, got %d", got)
+	}
+	rows = append(rows, model.Session{Key: "late", ParentThreadID: "missing", Status: "completed", Updated: now, Unread: true})
+	a.setSessions(rows)
+	unread := a.unreadSessions()
+	if len(unread) != 3 {
+		t.Fatalf("got %d unread after sync", len(unread))
+	}
+	for _, g := range unread {
+		if g.Count != 1 || (g.Session.Key != "main" && g.Session.Key != "remote" && g.Session.Key != "branch") {
+			t.Fatalf("unexpected unread %q ×%d", g.Session.Key, g.Count)
+		}
+	}
+	island := islandSessions(a.sessions, now, true)
+	if island.counts != [3]int{1, 0, 2} || island.items[0].key != "question" {
+		t.Fatalf("island should retain waiting child only: %+v", island)
+	}
+	a.markAllUnread()
+	if len(a.unreadSessions()) != 0 || len(a.completions.unread) != 1 || a.completions.unread[0].Session != "late" {
+		t.Fatal("mark all should clear only visible unread items")
+	}
+	for _, key := range []string{"child", "question", "late"} {
+		if s, ok := a.session(key); !ok || !s.Unread || !a.readAt[key].IsZero() {
+			t.Fatalf("hidden child %q was marked read", key)
+		}
+	}
+}

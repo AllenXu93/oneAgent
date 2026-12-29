@@ -3,6 +3,7 @@ package view
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -245,13 +246,23 @@ func contextColor(name string) ui.Color {
 	}
 }
 
+func windowSizeLabel(limit int64) string {
+	if limit >= 1_000_000 {
+		return strconv.FormatFloat(float64(limit)/1e6, 'f', -1, 64) + "M"
+	}
+	return tokenCount(limit)
+}
+
 func (a *App) toolboxContext(c *ui.Context) {
 	b, d, t := &a.toolbox, a.detail, c.Theme()
 	sample, at, hint := b.contextSample(d)
 	used, limit := sample.Tokens, sample.Window
 	title, amount := "最近一次调用", ""
-	if used == 0 {
-		limit = 0
+	if used == 0 && limit > 0 {
+		amount = "窗口 " + windowSizeLabel(limit) + " tokens"
+		if hint {
+			amount = "≈" + amount
+		}
 	}
 	if used > 0 {
 		amount = fmt.Sprintf("%d tokens", used)
@@ -260,7 +271,7 @@ func (a *App) toolboxContext(c *ui.Context) {
 			if hint {
 				title = "≈" + title
 			}
-			amount = tokenCount(used) + " / " + tokenCount(limit) + " tokens"
+			amount = tokenCount(used) + " / " + windowSizeLabel(limit) + " tokens"
 		}
 	} else {
 		title = "暂无上下文用量"
@@ -306,7 +317,7 @@ func (a *App) toolboxContext(c *ui.Context) {
 		boxNote(c, engineLabel(d.Session.Engine)+" 记录了用量，但未提供窗口上限，无法计算占用比例。")
 	}
 	if hint {
-		boxNote(c, "窗口按模型 [1m] 标识估算")
+		boxNote(c, "窗口按模型估算，实际可用长度以运行环境上报为准。")
 	}
 
 	if used == 0 && (b.native == nil || b.native.cancel == nil) {
@@ -390,7 +401,7 @@ func (a *App) toolboxContext(c *ui.Context) {
 	}
 	driver, err := engine.Lookup(d.Session.Engine)
 	canCompact := err == nil && driver.Capabilities().Compact && !completionOnly(d.Session)
-	if canCompact || (used > 0 && limit > 0) {
+	if canCompact || limit > 0 {
 		ui.Divider(c)
 		ui.Row(c).FillWidth().Padding(4, 7).AlignItems(ui.Center).Children(func() {
 			caption := engineLabel(d.Session.Engine)

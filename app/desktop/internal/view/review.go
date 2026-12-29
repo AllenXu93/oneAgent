@@ -111,6 +111,9 @@ func (a *App) followReviews() {
 		if res.Feed.Tasks != nil {
 			a.onMain(func() {
 				a.reviews.tasks = res.Feed.Tasks
+				if a.board != nil {
+					a.board.at = time.Time{}
+				}
 				a.openSyncedHandoff()
 				a.invalidate()
 			})
@@ -389,7 +392,7 @@ func (a *App) reviewForm(c *ui.Context, s model.Session) {
 			}
 			ui.Text(c, location).FontSize(10.5).SingleLine().TextColor(t.TextMuted)
 		})
-		if ui.Button(c, "返回续聊").Disabled(st.busy).Clicked() {
+		if iconAction(c, backMark, "返回续聊", "返回续聊").Disabled(st.busy).Clicked() {
 			a.closeReviewComposer()
 		}
 	})
@@ -508,12 +511,7 @@ func (a *App) reviewOverviewHeader(c *ui.Context) {
 	if title == "" {
 		title = "任务总览"
 	}
-	activeCount := 0
-	for _, s := range group.sessions {
-		if s.Active {
-			activeCount++
-		}
-	}
+	state, color := reviewGroupStatus(group.sessions, t)
 	ui.Column(c).Padding(22, 32, 16, 32).Gap(10).Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			if main.Engine != "" {
@@ -521,11 +519,7 @@ func (a *App) reviewOverviewHeader(c *ui.Context) {
 			}
 			ui.Text(c, title).FontSize(20).FontWeight(700).LetterSpacing(-0.3).
 				SingleLine().Grow(1)
-			if activeCount > 0 {
-				badge(c, fmt.Sprintf("%d 个会话运行中", activeCount), t.Warning, tint(t.Warning, 0.14))
-			} else {
-				badge(c, "已完成", t.TextMuted, tint(t.Text, 0.07))
-			}
+			badge(c, state, color, tint(color, 0.12))
 		})
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			a.sessionWorkspaceLine(c, main)
@@ -916,12 +910,12 @@ func (a *App) linkedCreateFormView(c *ui.Context) {
 	if form.recipient != "" {
 		submit, placeholder = "发送交接说明", "说明当前进展和下一步"
 	}
-	ui.Column(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).
+	ui.Column(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).
 		Padding(12, 16).Gap(10).Radius(10).Border(1, t.Border).Background(t.Surface).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "关联对话").FontSize(13).FontWeight(650)
 			ui.Spacer(c)
-			if ui.Button(c, "关闭").Padding(2, 8).FontSize(11).Disabled(a.reviews.busy).Clicked() {
+			if iconAction(c, xMark, "关闭", "关闭关联对话面板").Disabled(a.reviews.busy).Clicked() {
 				a.reviews.create = nil
 			}
 		})
@@ -1199,7 +1193,7 @@ func (a *App) reviewOverview(c *ui.Context) {
 
 func (a *App) reviewDivider(c *ui.Context, s model.Session, note, acceptID string) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().MaxWidth(conversationWidth).AlignSelf(ui.Center).
+	ui.Row(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).
 		Gap(8).AlignItems(ui.Center).Children(func() {
 		if s.Engine != "" {
 			engineAvatar(c, s.Engine, 14)
@@ -1278,4 +1272,52 @@ func (a *App) reviewTranscript(s model.Session) (*model.Detail, *markdown.Option
 	}
 	h.md.Theme = a.md.Theme
 	return h.detail, &h.md, h.err
+}
+
+// Active includes sessions waiting for a reply. Count by turn outcome so
+// a stopped or unknown session never turns the whole task green.
+func reviewGroupStatus(sessions []model.Session, t *ui.Theme) (string, ui.Color) {
+	var waiting, running, failed, other int
+	var reason string
+	for _, s := range sessions {
+		switch label := agentStateLabel(s); label {
+		case "待回答":
+			waiting++
+		case "运行中":
+			running++
+		case "失败":
+			failed++
+		case "已完成":
+		default:
+			if label == "" {
+				label = "状态未知"
+			}
+			if other == 0 {
+				reason = label
+			} else if label != reason {
+				reason = "未完成"
+			}
+			other++
+		}
+	}
+	if waiting+failed+other == 0 {
+		if running > 0 {
+			return fmt.Sprintf("%d 个会话运行中", running), t.Warning
+		}
+		return "已完成", t.TextMuted
+	}
+	var parts []string
+	for _, kind := range []struct {
+		count int
+		name  string
+	}{{waiting, "待回答"}, {running, "运行中"}, {failed, "失败"}, {other, reason}} {
+		if kind.count > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", kind.count, kind.name))
+		}
+	}
+	color := t.Warning
+	if failed > 0 {
+		color = t.Danger
+	}
+	return strings.Join(parts, " · "), color
 }

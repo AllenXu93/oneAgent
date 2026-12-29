@@ -79,6 +79,9 @@ func resolveFileTarget(dest, cwd string, remote bool) (string, int, bool) {
 			return "", 0, false
 		}
 	case "sandbox":
+		if u.Host != "" {
+			return "", 0, false
+		}
 	default:
 		return "", 0, false
 	}
@@ -324,7 +327,7 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
 					return "", false
 				}
 				bare, _ := splitFileLine(strings.TrimSpace(code))
-				allowDir := strings.Contains(bare, "/")
+				allowDir := strings.Contains(bare, "/") || strings.EqualFold(filepath.Ext(bare), ".app")
 				absPath, line, ok := fileLookup(a.localFileStat).resolve(code, a.sessionFileRoots(s), allowDir)
 				if !ok {
 					return "", false
@@ -350,9 +353,15 @@ func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest s
 	if !ok {
 		return
 	}
+	a.withMessagePath(s, dest, path, func(target string) { a.openSessionFileAtLine(s, target, line) })
+}
+
+// Resolve relative Markdown links the same way for click, copy and reveal.
+// Only a multi-directory local workspace needs a filesystem lookup.
+func (a *App) withMessagePath(s model.Session, dest, path string, action func(string)) {
 	roots := a.sessionFileRoots(s)
-	if len(roots) < 2 || err != nil || u.Scheme != "" || filepath.IsAbs(u.Path) {
-		a.openSessionFileAtLine(s, path, line)
+	if len(roots) < 2 || dest == "" || filepath.IsAbs(dest) || strings.Contains(dest, "://") || strings.HasPrefix(dest, "sandbox:") {
+		action(path)
 		return
 	}
 	a.fileRequest++
@@ -361,11 +370,66 @@ func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest s
 		target := workspaceFileTarget(dest, path, roots)
 		a.onMain(func() {
 			if a.fileRequest == request && scope == a.fileScope() && pane == a.filePane {
-				a.openSessionFileAtLine(s, target, line)
+				action(target)
 			}
 		})
 	})
 }
+
+func (a *App) bindMessageLinks(c *ui.Context, o *markdown.Options, s model.Session) {
+	if o.OnLink == nil {
+		o.OnLink = func(dest string) { a.openMessageLink(o, s, dest) }
+	}
+	o.LinkMenu = func(m *ui.Menu, dest string) {
+		if path, line, ok := resolveFileTarget(dest, s.CWD, s.Remote); ok {
+			a.messageFileMenu(c, m, s, dest, path, line)
+			return
+		} else if u, err := url.Parse(dest); err == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") {
+			if m.Item("打开链接").Chosen() {
+				a.openTarget(dest)
+			}
+			if m.Item("复制链接").Chosen() {
+				c.WriteClipboard(dest)
+			}
+			m.Separator()
+		}
+		m.EditItems()
+	}
+}
+
+func (a *App) messageFileMenu(c *ui.Context, m *ui.Menu, s model.Session, dest, path string, line int) {
+	if !s.Remote && m.Item("打开文件").Tooltip(path).Chosen() {
+		a.withMessagePath(s, dest, path, func(target string) { a.openSessionFileAtLine(s, target, line) })
+	}
+	if m.Item("复制路径").Tooltip(path).Chosen() {
+		a.withMessagePath(s, dest, path, func(target string) { c.WriteClipboard(target) })
+	}
+	if s.Remote || !filepath.IsAbs(path) {
+		return
+	}
+	if m.Item(revealFileLabel()).Chosen() {
+		a.withMessagePath(s, dest, path, a.revealFile)
+	}
+}
+
+func revealFileLabel() string {
+	if runtime.GOOS == "darwin" {
+		return "在 Finder 中显示"
+	}
+	return "打开所在文件夹"
+}
+
+func (a *App) revealFile(path string) {
+	if !filepath.IsAbs(path) {
+		return
+	}
+	if runtime.GOOS == "darwin" {
+		a.runDesktopCommand(exec.Command("open", "-R", path))
+	} else {
+		a.openTarget(filepath.Dir(path))
+	}
+}
+
 func (a *App) openFile(path string) {
 	if a.detail == nil {
 		return
@@ -392,6 +456,13 @@ func (a *App) openSessionFileAtLine(s model.Session, path string, line int) *fil
 func (a *App) openFileInPane(s model.Session, path string, line int) *filePanel {
 	if s.Remote {
 		return nil
+	}
+	// A document needs the same pane as the side chat. Preserve its draft.
+	if a.btwVisible() {
+		a.btw.collapsed = true
+	}
+	if a.board != nil && a.board.preview != nil && a.board.preview.session.Key == s.Key {
+		a.closeBoard()
 	}
 	a.dismissResultForFile()
 	a.rememberPaperPlace()
@@ -422,13 +493,25 @@ func (a *App) openLocalMedia(path string) bool {
 		a.openLocalImage(path)
 		return true
 	}
-	if ext == ".html" || ext == ".htm" {
+	if opensWithSystem(ext) {
 		target, err := filepath.Abs(path)
 		if err != nil {
 			a.sendErr = err.Error()
 			return true
 		}
-		a.openTarget((&url.URL{Scheme: "file", Path: filepath.ToSlash(target)}).String())
+		a.openTarget(localFileURL(target, 0))
+		return true
+	}
+	return false
+}
+
+// Use a narrow set of formats the text pane cannot render. In particular,
+// an unknown binary or script must not be launched by clicking a chat link.
+func opensWithSystem(ext string) bool {
+	switch ext {
+	case ".app":
+		return runtime.GOOS == "darwin"
+	case ".html", ".htm", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".pages", ".numbers", ".odt", ".ods", ".odp", ".rtf", ".epub", ".mp4", ".m4v", ".mov", ".webm", ".mkv", ".mp3", ".m4a", ".wav", ".flac", ".aac":
 		return true
 	}
 	return false
@@ -441,21 +524,22 @@ func (a *App) dismissResultForFile() {
 }
 
 func (a *App) openTarget(target string) {
-	go func() {
-		command := "open"
-		if runtime.GOOS != "darwin" {
-			command = "xdg-open"
-		}
-		err := exec.Command(command, target).Run()
-		if err != nil {
+	command := "open"
+	if runtime.GOOS != "darwin" {
+		command = "xdg-open"
+	}
+	a.runDesktopCommand(exec.Command(command, target))
+}
+
+func (a *App) runDesktopCommand(cmd *exec.Cmd) {
+	a.background(func() {
+		if err := cmd.Run(); err != nil {
 			a.onMain(func() {
-				a.sendErr = "打开失败: " + err.Error()
-				if a.win != nil {
-					a.win.Invalidate()
-				}
+				a.sendErr = "打开失败：" + err.Error()
+				a.invalidate()
 			})
 		}
-	}()
+	})
 }
 
 // Image paragraphs use the same clickable thumbnails as user attachments.

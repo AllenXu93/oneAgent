@@ -242,6 +242,9 @@ func (p *turnResultPanel) reviewCopy() *turnResultPanel {
 }
 
 func (a *App) openTurnResult(key, turn string, running bool) {
+	if a.btw != nil {
+		a.btw.collapsed = true
+	}
 	a.closeTurnResult()
 	if p := a.toolbox.preview; p != nil && p.key == key && p.turn == turn && (p.filesLoaded || resultDiffUnavailable(p.summary.Review.Summary)) && p.filesErr == "" && p.summaryErr == "" && !p.summaryBusy && !running {
 		a.results.panel = p.reviewCopy()
@@ -539,7 +542,7 @@ func (a *App) resultReviewWorkspace(c *ui.Context, p *turnResultPanel) {
 }
 
 func (a *App) resultEscape(c *ui.Context) bool {
-	return !a.toolbox.open && a.results.preview == nil && c.Shortcut(0, ui.KeyEscape)
+	return a.board == nil && !a.toolbox.open && a.results.preview == nil && c.Shortcut(0, ui.KeyEscape)
 }
 
 func (a *App) refreshTurnResult(c *ui.Context, p *turnResultPanel) {
@@ -573,10 +576,10 @@ func (a *App) turnResultView(c *ui.Context, p *turnResultPanel) {
 				ui.Text(c, context).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 			}
 		})
-		if ui.Button(c, "回到回复").Label("回到回复").Tooltip("关闭结果并在对话中定位这一轮").Shrink(0).Clicked() {
+		if iconAction(c, backMark, "回到回复", "关闭结果并在对话中定位这一轮").Shrink(0).Clicked() {
 			a.backToResultTurn(p)
 		}
-		if ui.Button(c, "× 关闭").Label("关闭本轮结果").Tooltip("关闭本轮结果（Esc）").Shrink(0).Clicked() || a.resultEscape(c) {
+		if iconAction(c, xMark, "关闭本轮结果", "关闭本轮结果（Esc）").Shrink(0).Clicked() || a.resultEscape(c) {
 			a.closeTurnResult()
 		}
 	})

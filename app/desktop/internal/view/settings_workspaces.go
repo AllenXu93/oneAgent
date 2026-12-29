@@ -26,25 +26,51 @@ type workspaceListRow struct {
 func (a *App) settingsWorkspaces(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
-	ui.Text(c, "环境决定对话在哪台机器运行。工作区记录该环境下的目录，同一工作区可登记在多个环境。").
-		FontSize(11.5).TextColor(t.TextMuted)
+	a.settingsWorkspaceDisplay(c)
 
+	startCreate := func() {
+		s.wsCreateOpen, s.wsName, s.wsPaths, s.wsErr = true, "", nil, ""
+		s.wsCreateMachine, s.wsCreateMissing = "", false
+	}
 	head := ui.Row(c).FillWidth().AlignItems(ui.Center)
 	head.Children(func() {
-		ui.Text(c, "工作空间").FontSize(12.5).FontWeight(600)
+		ui.Text(c, "目录与环境").FontSize(14).FontWeight(650)
 		ui.Spacer(c)
 		if ui.Button(c, "新建…").Tooltip("在本机或远端环境创建工作空间").Clicked() {
-			s.wsCreateOpen, s.wsName, s.wsPaths, s.wsErr = true, "", nil, ""
-			s.wsCreateMachine, s.wsCreateMissing = "", false
+			startCreate()
 		}
 	})
+	ui.Text(c, "同一工作空间可以关联多个目录，在不同环境中使用各自的路径。").FontSize(11.5).TextColor(t.TextMuted)
 	rows := a.workspaceRows()
-	if len(rows) == 0 {
-		ui.Text(c, "还没有工作空间。点右上「新建…」，或在侧栏目录的「…」菜单里选「设为 workspace…」。").
-			FontSize(11).TextColor(t.TextMuted).Padding(2, 0)
+	if len(rows) == 0 && !s.loading && s.err == "" {
+		ui.Column(c).FillWidth().Center().Padding(28, 16).Border(1, t.Border).Radius(12).Gap(8).Children(func() {
+			ui.Icon(c, workspaceMark).Size(24, 24).TextColor(a.colors(c).action)
+			ui.Text(c, "还没有工作空间").FontSize(14).FontWeight(600)
+			ui.Text(c, "选择一个已有的本机目录，或点「新建…」关联多个目录和远端环境。").FontSize(12).TextAlign(ui.Center).TextColor(t.TextMuted)
+			if ui.Button(c, "选择本机目录…").Disabled(s.wsSaving).Clicked() {
+				startCreate()
+				a.pickSettingsWorkspaceDirs(s, &s.wsPaths)
+			}
+		})
 	}
-	for i := range rows {
-		a.settingsWorkspaceRow(c, rows, i)
+	if len(rows) > 0 {
+		ui.Column(c).FillWidth().Children(func() {
+			for i := range rows {
+				if i > 0 {
+					ui.Divider(c)
+				}
+				a.settingsWorkspaceRow(c, rows, i)
+				if w := rows[i].Local; w != nil && s.preset != nil && w.ID == s.preset.id {
+					a.workspaceDefaultsEditor(c, *w)
+					if a.settings != s {
+						return
+					}
+				}
+			}
+		})
+		if a.settings != s {
+			return
+		}
 	}
 	a.workspaceEditDialog(c)
 	a.workspaceCreateDialog(c)
@@ -183,17 +209,26 @@ func (a *App) settingsWorkspaceRow(c *ui.Context, rows []workspaceListRow, i int
 		}
 	}
 	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
-		Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03))
+		Padding(14, 6).Radius(8)
+	if row.Hovered() {
+		row.Background(tint(t.Text, .035))
+	}
 	row.ContextMenu(buildMenu)
 	row.Children(func() {
 		ui.Icon(c, workspaceMark).Size(14, 14).TextColor(t.TextMuted)
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Shrink(1).Gap(2).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, r.Name).FontSize(12.5).FontWeight(600).SingleLine()
+				ui.Text(c, r.Name).FontSize(13.5).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
+				if r.Local != nil {
+					if d := a.workspaceDefaults(r.Local.ID); d.Engine != "" {
+						engineAvatar(c, d.Engine, 13)
+						ui.Text(c, engineLabel(d.Engine)).FontSize(11).TextColor(a.colors(c).action).SingleLine()
+					}
+				}
 			})
 			if r.Local != nil {
 				for _, path := range r.Local.Directories() {
-					ui.Text(c, "本机 · "+shortPath(path)).FontSize(10.5).TextColor(t.TextMuted).SingleLine().
+					ui.Text(c, "本机 · "+shortPath(path)).FontSize(12).TextColor(t.TextMuted).SingleLine().
 						Tooltip(path)
 				}
 				if others := remoteMembers(r.Group, localMachineName(s)); len(others) > 0 {
@@ -234,6 +269,11 @@ func (a *App) settingsWorkspaceRow(c *ui.Context, rows []workspaceListRow, i int
 			hasAfter = hasAfter || other.Local != nil
 		}
 		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if r.Local.ID != "" {
+				if _, ok := a.src.(workspacePrefs); ok {
+					workspaceIcon(c, gearMark, "对话偏好 · "+r.Name, a.colors(c).action, !a.savingWorkspaceDefaults, func() { a.editWorkspaceDefaults(*r.Local) })
+				}
+			}
 			workspaceIcon(c, chevronUpMark, "上移", t.TextMuted, !s.wsSaving && hasBefore,
 				func() { a.moveWorkspace(r.Local.Name, -1) })
 			workspaceIcon(c, chevronDownMark, "下移", t.TextMuted, !s.wsSaving && hasAfter,
@@ -816,7 +856,7 @@ func workspaceIcon(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, enab
 	if !enabled {
 		color = tint(t.TextMuted, 0.35)
 	}
-	btn := ui.Row(c).Width(20).Height(20).Radius(5).Shrink(0).
+	btn := ui.ButtonBase(c).Label(tip).Disabled(!enabled).Width(22).Height(24).Radius(5).Shrink(0).
 		Justify(ui.Center).AlignItems(ui.Center).Tooltip(tip)
 	if enabled && btn.Hovered() {
 		btn.Background(t.SurfaceHover)

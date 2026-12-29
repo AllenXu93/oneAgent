@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/store"
 )
 
@@ -300,6 +301,30 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		answer, err := fleetService.answerAside(ctx, p.Key, p.Question)
 		writeFleet(w, answer, err)
+	})
+	serveFleet("POST /fleet/btw/turn", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p daemonapi.BTWTurnRequest
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		if !p.Stream {
+			result, err := fleetService.asideTurn(ctx, p, nil)
+			writeFleet(w, result, err)
+			return
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		enc := json.NewEncoder(w)
+		result, err := fleetService.asideTurn(ctx, p, func(e engine.Event) {
+			if enc.Encode(daemonapi.BTWTurnResult{Event: &e}) != nil || http.NewResponseController(w).Flush() != nil {
+				cancel()
+			}
+		})
+		if err != nil {
+			result.Error = err.Error()
+		}
+		_ = enc.Encode(result)
 	})
 	serveFleet("POST /fleet/fork-target", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p daemonapi.ForkRequest

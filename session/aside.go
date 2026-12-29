@@ -44,55 +44,110 @@ func (m *Manager) asideSettings(ctx context.Context, p Aside) (SessionSettings, 
 // AnswerAside branches at the native end, even during a running parent turn.
 // Only the new turn's result can supply the answer or be cancelled.
 func (m *Manager) AnswerAside(ctx context.Context, p Aside, publish func(string)) (string, error) {
+	_, answer, err := m.AsideTurn(ctx, p, "", publish, nil)
+	return answer, err
+}
+
+// AsideTurn forks once, then resumes only a verified child of this parent.
+func (m *Manager) AsideTurn(ctx context.Context, p Aside, id string, publish func(string), update func(engine.Event)) (string, string, error) {
 	question := strings.TrimSpace(p.Question)
 	if question == "" {
-		return "", errors.New("请填写临时问题")
+		return "", "", errors.New("请填写临时问题")
 	}
 	if p.NativeID == "" {
-		return "", errors.New("主会话尚未生成原生会话 ID，暂时无法分叉")
+		return "", "", errors.New("主会话尚未生成原生会话 ID，暂时无法分叉")
 	}
 	driver, err := engine.Lookup(p.Engine)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !driver.Capabilities().Fork {
-		return "", fmt.Errorf("%s 不支持原生分叉提问", driver.DisplayName())
+		return "", "", fmt.Errorf("%s 不支持原生分叉提问", driver.DisplayName())
 	}
 	settings, err := m.asideSettings(ctx, p)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	line, _, _ := strings.Cut(question, "\n")
-	name := []rune(strings.TrimSpace(line))
-	if len(name) > 60 {
-		name = append(name[:60], '…')
-	}
-	started, err := m.Run(ctx, RunParams{Resume: p.NativeID, Fork: true,
-		Engine: p.Engine, CWD: p.CWD, Name: string(name),
-		Settings: settings,
-		Turn:     TurnSpec{Prompt: question, Deadline: time.Now().Add(2 * time.Minute)},
-	})
-	if err != nil {
-		return "", err
+	turn := TurnSpec{Prompt: question, Deadline: time.Now().Add(2 * time.Minute)}
+	var turnID string
+	if id == "" {
+		line, _, _ := strings.Cut(question, "\n")
+		name := []rune(strings.TrimSpace(line))
+		if len(name) > 60 {
+			name = append(name[:60], '…')
+		}
+		started, err := m.Run(ctx, RunParams{Resume: p.NativeID, Fork: true, Engine: p.Engine, CWD: p.CWD, Name: string(name), Settings: settings, Turn: turn})
+		if err != nil {
+			return "", "", err
+		}
+		id, turnID = started.ID, started.TurnID
+	} else {
+		child, err := m.Get(ctx, id)
+		if err != nil {
+			return "", "", err
+		}
+		if id == p.ManagedID || child.ID != id || child.Engine != p.Engine || child.ForkedFrom != p.NativeID || child.Labels[BTWParentLabel] != p.NativeID || child.NativeID == "" || child.NativeID == p.NativeID || child.Archived {
+			return "", "", errors.New("临时分支与当前会话不匹配或已不可用")
+		}
+		sent, err := m.Send(ctx, SendParams{ID: id, Turn: turn, QueueOnly: true})
+		if err != nil {
+			return "", "", err
+		}
+		turnID = sent.TurnID
 	}
 	if publish != nil {
-		publish(started.ID)
-		defer publish(started.ID)
+		publish(id)
+		defer publish(id)
 	}
-	result, err := m.WaitTurn(ctx, started.ID, started.TurnID)
+	result, err := m.waitAside(ctx, id, turnID, update)
 	if err != nil {
 		if ctx.Err() != nil {
 			stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = m.Cancel(stop, started.ID, started.TurnID)
+			_, _ = m.Cancel(stop, id, turnID)
 		}
-		return "", err
+		return "", "", err
 	}
 	if result.Error != "" {
-		return "", errors.New(result.Error)
+		return "", "", errors.New(result.Error)
 	}
 	if result.Status != StatusCompleted || strings.TrimSpace(result.Output) == "" {
-		return "", errors.New("临时提问未完成")
+		return "", "", errors.New("临时提问未完成")
 	}
-	return strings.TrimSpace(result.Output), nil
+	return id, strings.TrimSpace(result.Output), nil
+}
+
+// Follow is optional and only supplies replaceable drafts. WaitTurn remains
+// authoritative even when the CLI has no deltas or the journal is unavailable.
+func (m *Manager) waitAside(ctx context.Context, id, turnID string, update func(engine.Event)) (TurnResult, error) {
+	if update == nil {
+		return m.WaitTurn(ctx, id, turnID)
+	}
+	live, stop := context.WithCancel(ctx)
+	defer stop()
+	items, err := m.Follow(live, FollowParams{ID: id, TurnID: turnID, Deltas: true, DraftSnapshot: true})
+	if err != nil {
+		return m.WaitTurn(ctx, id, turnID)
+	}
+	var result TurnResult
+	done := make(chan struct{})
+	go func() {
+		result, err = m.WaitTurn(ctx, id, turnID)
+		close(done)
+	}()
+	for {
+		select {
+		case <-done:
+			return result, err
+		case item, ok := <-items:
+			if !ok {
+				<-done
+				return result, err
+			}
+			e := item.Event
+			if e.TurnID == turnID && (e.Type == engine.TypeAssistantDelta || e.Type == engine.TypeAssistant) && e.Text != "" {
+				update(engine.Event{Type: e.Type, Text: e.Text, StreamID: e.StreamID, DeltaSnapshot: e.DeltaSnapshot})
+			}
+		}
+	}
 }

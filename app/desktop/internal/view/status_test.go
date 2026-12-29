@@ -109,6 +109,7 @@ func TestSessionHeaderShowsDirectoryAndBranch(t *testing.T) {
 
 	// The one-line header carries the workspace and the branch; the full
 	// path waits in the detail section the ⓘ unfolds.
+	app.sidebarCollapsed = true // the tester draws the header alone
 	header := ui.NewTester(app.header, 900, 200)
 	header.Frame()
 	if !header.HasText("kubernetes") || !header.HasText(branch) {
@@ -131,8 +132,8 @@ func TestSessionHeaderShowsDirectoryAndBranch(t *testing.T) {
 		t.Fatal("the composer should not repeat session location")
 	}
 
-	// A long branch truncates on the one line instead of wrapping the header
-	// onto a second row.
+	// Narrow headers keep the branch in details, on a single line.
+	app.headerDetail = true
 	short := ui.NewTester(app.header, 410, 260)
 	short.Frame()
 	shortHeight := float32(0)

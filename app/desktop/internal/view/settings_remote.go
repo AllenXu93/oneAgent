@@ -20,64 +20,61 @@ func (a *App) settingsRemote(c *ui.Context) {
 		ui.Text(c, "当前版本无法设置远程模式。").FontSize(11.5).TextColor(t.TextMuted)
 		return
 	}
-	ui.Text(c, "远程模式通过网关读取其他机器上的会话。关闭后这里只显示本机会话；网关地址和令牌会保留，重新打开即可恢复。").
-		FontSize(11.5).TextColor(t.TextMuted)
-
-	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
-		Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03))
-	row.Children(func() {
-		ui.Icon(c, globeMark).Size(15, 15).TextColor(t.TextMuted)
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, "远程模式").FontSize(12.5).FontWeight(600)
-			hint := "只显示本机会话"
-			if s.remoteOn {
-				hint = "同时显示网关上的会话"
+	if s.remoteLoading {
+		ui.Spinner(c).Label("正在读取网关设置")
+		return
+	}
+	preferenceGroup(c, "远程访问", func() {
+		preferenceRow(c, "远程模式", "通过网关访问其他机器的会话。关闭后仍保留连接配置。", func() {
+			if s.remote.Enabled && s.remote.Connected {
+				badge(c, "已连接", t.Success, tint(t.Success, .12))
 			}
-			ui.Text(c, hint).FontSize(10.5).TextColor(t.TextMuted)
+			if ui.Switch(c, &s.remoteOn).Label("远程模式").Disabled(s.remoteSaving).Changed() {
+				a.saveRemoteSettings()
+			}
 		})
-		if s.remote.Enabled && s.remote.Connected {
-			badge(c, "已连接", t.Success, tint(t.Success, 0.14))
-		}
-		// Flipping the switch takes effect at once; the fields below are saved
-		// with the button.
-		if ui.Switch(c, &s.remoteOn).Changed() {
-			a.saveRemoteSettings()
+	})
+	preferenceGroup(c, "网关连接", func() {
+		for idx, item := range []struct {
+			label, hint string
+			value       *string
+		}{
+			{"网关地址", "https://gateway.example.com", &s.remoteURL},
+			{"访问令牌", "网关的访问令牌", &s.remoteToken},
+			{"CA 证书（可选）", "自签证书的 PEM 路径", &s.remoteCA},
+		} {
+			if idx > 0 {
+				ui.Divider(c)
+			}
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(12, 0).Children(func() {
+				ui.Text(c, item.label).FontSize(13).Width(112)
+				field := ui.TextInput(c, item.value).Label(item.label).Grow(1).MinWidth(0).ReadOnly(s.remoteSaving).Padding(8, 10).Background(t.Background)
+				hint := item.hint
+				if item.value == &s.remoteToken {
+					field.Password()
+					if s.remote.TokenSet {
+						hint = "已保存，使用原地址可留空"
+					}
+				}
+				if field.Placeholder(hint).Changed() {
+					s.remoteSaved = false
+				}
+			})
 		}
 	})
-
-	ui.Text(c, "网关地址").FontSize(11).TextColor(t.TextMuted)
-	ui.TextInput(c, &s.remoteURL).Placeholder("https://gateway.example.com").FillWidth()
-
-	ui.Text(c, "访问令牌").FontSize(11).TextColor(t.TextMuted)
-	token := ui.TextInput(c, &s.remoteToken).FillWidth().Password()
-	if s.remote.TokenSet {
-		token.Placeholder("已保存，留空保持不变")
-	} else {
-		token.Placeholder("网关的访问令牌")
-	}
-
-	ui.Text(c, "CA 证书（可选）").FontSize(11).TextColor(t.TextMuted)
-	ui.TextInput(c, &s.remoteCA).Placeholder("自签证书的 PEM 路径").FillWidth()
-
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		label := "保存"
-		if s.remoteSaving {
-			label = "保存中…"
-		}
-		if ui.PrimaryButton(c, label).Clicked() {
-			a.saveRemoteSettings()
-		}
-		if s.remoteSaved {
-			ui.Text(c, "已保存").FontSize(10.5).TextColor(t.Success)
-		}
+	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
 		if s.remoteErr != "" {
-			ui.Text(c, s.remoteErr).FontSize(10.5).TextColor(t.Danger).SingleLine().Tooltip(s.remoteErr)
+			ui.Text(c, s.remoteErr).FontSize(12).TextColor(t.Danger).MinWidth(0).Shrink(1).Tooltip(s.remoteErr)
+		} else if s.remote.Error != "" {
+			ui.Text(c, s.remote.Error).FontSize(12).TextColor(t.Danger).MinWidth(0).Shrink(1).Tooltip(s.remote.Error)
+		} else if s.remoteSaved {
+			ui.Text(c, "已保存").FontSize(12).TextColor(t.Success)
+		}
+		ui.Spacer(c)
+		if ui.PrimaryButton(c, "保存").Disabled(s.remoteSaving).Clicked() {
+			a.saveRemoteSettings()
 		}
 	})
-	if s.remote.Error != "" && s.remoteErr == "" {
-		ui.Text(c, "网关状态: "+s.remote.Error).FontSize(10.5).TextColor(t.Danger).
-			SingleLine().Tooltip(s.remote.Error)
-	}
 }
 
 // settingsMachineHead opens one machine's group on the Agent page: who it is,
@@ -123,7 +120,6 @@ func (a *App) settingsAgents(c *ui.Context) {
 	// /usage gives in a conversation, so it lives beside the machines and
 	// their CLIs rather than in the cost page.
 	a.settingsQuotaOverview(c)
-	ui.Divider(c)
 	for _, m := range s.machines {
 		a.settingsMachineHead(c, m)
 		if err := s.agentErrs[m.Name]; err != "" {
@@ -135,45 +131,49 @@ func (a *App) settingsAgents(c *ui.Context) {
 			ui.Text(c, "没有上报 agent。").FontSize(10.5).TextColor(t.TextMuted)
 			continue
 		}
-		for _, e := range list {
-			e := e
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).
-				Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
-				engineAvatar(c, e.ID, 18)
-				ui.Column(c).Grow(1).Gap(3).Children(func() {
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, e.Name).FontSize(12.5).FontWeight(600)
+		ui.Column(c).FillWidth().Children(func() {
+			for idx, e := range list {
+				if idx > 0 {
+					ui.Divider(c)
+				}
+				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).
+					Padding(13, 6).Children(func() {
+					engineAvatar(c, e.ID, 22)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, e.Name).FontSize(13.5).FontWeight(600).Shrink(1).MinWidth(0).SingleLine().Tooltip(e.Name)
+							if e.Installed {
+								badge(c, "已安装", t.Success, tint(t.Success, 0.14))
+							} else {
+								badge(c, "未安装", t.TextMuted, tint(t.Text, 0.06))
+							}
+							if e.Version != "" {
+								ui.Text(c, e.Version).FontSize(11.5).Shrink(1).MinWidth(0).SingleLine().TextColor(t.TextMuted)
+							}
+							if m.Local && e.Installed {
+								ui.Spacer(c)
+								a.settingsModelSync(c, e)
+							}
+						})
+						if e.Path != "" {
+							ui.Text(c, shortPath(e.Path)).FontSize(11.5).TextColor(t.TextMuted).
+								SingleLine().Tooltip(e.Path)
+						}
+						// The default model is the picker below, so this line only
+						// names what the CLI reported.
+						if line, tip := agentModelsLine(e.Models, e.Efforts); line != "" {
+							ui.Text(c, line).FontSize(12).TextColor(t.TextMuted).
+								SingleLine().Tooltip(tip)
+						} else if e.Installed {
+							ui.Text(c, "没有读到模型列表").FontSize(10.5).TextColor(t.TextMuted)
+						}
 						if e.Installed {
-							badge(c, "已安装", t.Success, tint(t.Success, 0.14))
-						} else {
-							badge(c, "未安装", t.TextMuted, tint(t.Text, 0.06))
-						}
-						if e.Version != "" {
-							ui.Text(c, e.Version).FontSize(10.5).TextColor(t.TextMuted)
-						}
-						if m.Local && e.Installed {
-							ui.Spacer(c)
-							a.settingsModelSync(c, e)
+							a.settingsAgentDefaults(c, m.Name, e)
 						}
 					})
-					if e.Path != "" {
-						ui.Text(c, shortPath(e.Path)).FontSize(10.5).TextColor(t.TextMuted).
-							SingleLine().Tooltip(e.Path)
-					}
-					// The default model is the picker below, so this line only
-					// names what the CLI reported.
-					if line, tip := agentModelsLine(e.Models, e.Efforts); line != "" {
-						ui.Text(c, line).FontSize(10.5).TextColor(t.TextMuted).
-							SingleLine().Tooltip(tip)
-					} else if e.Installed {
-						ui.Text(c, "没有读到模型列表").FontSize(10.5).TextColor(t.TextMuted)
-					}
-					if e.Installed {
-						a.settingsAgentDefaults(c, m.Name, e)
-					}
 				})
-			})
-		}
+			}
+		})
 	}
 }
 

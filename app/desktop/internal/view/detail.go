@@ -21,10 +21,14 @@ func (a *App) mark(c *ui.Context) {
 	ui.Image(c, resources.AppIcon).Size(58, 58)
 }
 
-const paneHeaderLeft float32 = 32
+const (
+	paneHeaderLeft    float32 = 32
+	headerBranchWidth         = 860
+	headerCostWidth           = 980
+)
 
 func paneHeader(c *ui.Context) ui.Element {
-	return ui.Column(c).FillWidth().Padding(12, 12, 6, paneHeaderLeft).Gap(8).DragWindow()
+	return ui.Column(c).FillWidth().Padding(12, 12, 10, paneHeaderLeft).Gap(8).DragWindow()
 }
 
 func paneTitle(c *ui.Context, title string) ui.Element {
@@ -40,7 +44,9 @@ func (a *App) header(c *ui.Context) {
 	t := c.Theme()
 	d := a.detail
 	s := d.Session
-	compact := a.hasSidePane() && a.mainPaneWidth(c) < 620
+	width := a.mainPaneWidth(c)
+	compact := width < 780
+	stack := width < 410
 
 	// The header is the window's drag strip too, so it can sit at the very
 	// top of the pane with no title band above it.
@@ -48,12 +54,29 @@ func (a *App) header(c *ui.Context) {
 		row := ui.Row(c).MinHeight(26).Gap(8).AlignItems(ui.Center)
 		// With the toolbar auto-hidden the icons appear under the pointer;
 		// an open ··· menu keeps them on screen so its anchor stays put.
-		showIcons := !a.headerAutoHide || row.Hovered() || a.pickOpen == "header-more"
+		controls := func(bar ui.Element) {
+			showIcons := !a.headerAutoHide || bar.Hovered() || a.pickOpen == "header-more" || a.paper.panel.open
+			linkedLabel := "＋ 新建关联对话"
+			if compact {
+				linkedLabel = "＋"
+			}
+			if ui.Button(c, linkedLabel).Label("＋ 新建关联对话").Tooltip("新建关联对话").Height(26).Padding(0, 8).FontSize(12).
+				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
+				a.openLinkedCreate(s, s.Engine, "")
+			}
+			if a.reviews.overview.NativeID == "" && a.display.Appearance.ToolboxCollapsed {
+				a.toolboxButton(c)
+			}
+			a.headerIcons(c, showIcons, width < 700)
+		}
 		row.Children(func() {
 			engineAvatar(c, s.Engine, 22)
-			if prefix := sessionPrefix(s); prefix != "" && (!compact || s.Title == "") {
-				a.sessionDirectoryTrigger(c, s, prefix)
-				ui.Text(c, "/").FontSize(12).TextColor(tint(t.TextMuted, 0.55)).SingleLine()
+			if prefix := sessionPrefix(s); prefix != "" {
+				iconOnly := s.Title != ""
+				a.sessionDirectoryTrigger(c, s, prefix, iconOnly)
+				if !iconOnly {
+					ui.Text(c, "/").FontSize(12).TextColor(tint(t.TextMuted, 0.55)).SingleLine()
+				}
 			}
 			// The title keeps its own width and the facts follow it directly,
 			// instead of a spacer pushing them to the window's far edge.
@@ -61,11 +84,11 @@ func (a *App) header(c *ui.Context) {
 			// The facts read as a footer line under the title's own size:
 			// smaller type, sitting on the title's baseline rather than
 			// floating at its middle.
-			meta := ui.Row(c).Gap(8).AlignItems(ui.End)
+			meta := ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.End)
 			meta.Children(func() {
-				if branch := a.sessionBranch(s); !compact && branch != "" {
+				if branch := a.sessionBranch(s); width >= headerBranchWidth && branch != "" {
 					ui.Icon(c, branchMark).Size(10, 10).TextColor(t.TextMuted).Padding(0, 0, 2, 0)
-					ui.Text(c, branch).FontSize(10).TextColor(t.TextMuted).SingleLine()
+					ui.Text(c, branch).MaxWidth(112).Tooltip(branch).FontSize(11).TextColor(t.TextMuted).SingleLine()
 				}
 				if s.Status != "" {
 					color := statusColor(t, s.Status)
@@ -78,27 +101,26 @@ func (a *App) header(c *ui.Context) {
 					ui.Row(c).Size(7, 7).Radius(3.5).Background(color).Label(label).Tooltip(label).
 						Margin(0, 0, 3, 0)
 				}
-				if !compact {
-					ui.Text(c, relative(s.Updated)).FontSize(10).TextColor(t.TextMuted).SingleLine()
+				if width >= headerCostWidth {
+					ui.Text(c, relative(s.Updated)).FontSize(11).TextColor(t.TextMuted).SingleLine()
 					a.headerPrice(c)
 				}
 			})
 			ui.Spacer(c)
-			linkedLabel := "＋ 新建关联对话"
-			if compact {
-				linkedLabel = "＋"
+			if !stack {
+				controls(row)
 			}
-			if ui.Button(c, linkedLabel).Label("＋ 新建关联对话").Tooltip("新建关联对话").Height(22).Padding(0, 8).FontSize(11).
-				Disabled(a.reviews.busy || a.reviews.create != nil).Clicked() {
-				a.openLinkedCreate(s, s.Engine, "")
-			}
-			a.headerIcons(c, showIcons)
 		})
+		if stack {
+			bar := ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center)
+			bar.Children(func() { controls(bar) })
+		}
 		a.agentFamily(c, s)
 		if a.headerDetail {
 			a.headerDetails(c)
 		}
 	})
+	ui.Divider(c)
 }
 
 // headerTitleRunes caps the header's title: past it the title clips with an
@@ -142,22 +164,22 @@ func (a *App) headerPrice(c *ui.Context) {
 // Auto-hide never takes ··· itself away — it is the visible way back — and
 // the hidden icons keep their space so the title does not reflow under the
 // pointer.
-func (a *App) headerIcons(c *ui.Context, show bool) {
+func (a *App) headerIcons(c *ui.Context, show, compact bool) {
 	sessionID := sessionCopyID(a.detail.Session)
 	paper := a.theme == paperPalette
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Shrink(0).Gap(3).AlignItems(ui.Center).Children(func() {
 		switch {
 		case paper || show:
 			a.headerIcon(c, infoMark, "会话详情：模型、用量与目录", a.headerDetail, func() {
 				a.headerDetail = !a.headerDetail
 			})
 			a.paperBookmarkButton(c)
-			if paper {
+			if paper && !compact {
 				if ui.Button(c, "专注阅读").Padding(4, 9).FontSize(11.5).Clicked() {
 					a.readingSession = a.selected
 				}
 			}
-			if sessionID != "" {
+			if !compact && sessionID != "" {
 				a.copyIcon(c, sessionID, "复制会话 ID: "+sessionID)
 			}
 			p := a.filePane
@@ -169,7 +191,11 @@ func (a *App) headerIcons(c *ui.Context, show bool) {
 			if a.headerGlyph(c, icon, "展开或收起文件栏", c.Theme().TextMuted, expanded).Tooltip(tip).Clicked() {
 				a.toggleWorkspaceDirectory()
 			}
-			a.terminalIcons(c)
+			if !compact {
+				a.terminalIcons(c)
+			}
+		case compact:
+			ui.Row(c).Width(3*26 + 2*6)
 		default:
 			n := 4 // detail, bookmark, files, CLI attach
 			if !a.detail.Session.Remote {
@@ -191,10 +217,31 @@ func (a *App) headerIcons(c *ui.Context, show bool) {
 		more.Children(func() {
 			ui.Icon(c, moreMark).Size(13, 13).TextColor(c.Theme().TextMuted)
 		})
-		a.pickOpenOn(c, more, "header-more", pickSpec{min: 150, max: 220, sections: []pickSection{{
-			options: []pickOption{{label: "自动隐藏工具栏", value: "autohide", checked: a.headerAutoHide}},
-		}}}, func(string) {
-			a.setHeaderAutoHide(!a.headerAutoHide)
+		options := []pickOption{{label: "自动隐藏工具栏", value: "autohide", checked: a.headerAutoHide}}
+		if compact {
+			if paper {
+				options = append(options, pickOption{label: "专注阅读", value: "read"})
+			}
+			if sessionID != "" {
+				options = append(options, pickOption{label: "复制会话 ID", value: "copy", tip: sessionID})
+			}
+			if !a.detail.Session.Remote {
+				options = append(options, a.terminalOption("shell"))
+			}
+			options = append(options, a.terminalOption("attach"))
+		}
+		a.pickOpenOn(c, more, "header-more", pickSpec{min: 160, max: 260, sections: []pickSection{{options: options}}}, func(value string) {
+			switch value {
+			case "autohide":
+				a.setHeaderAutoHide(!a.headerAutoHide)
+			case "copy":
+				copyText(sessionID)
+				c.Toast("已复制会话 ID")
+			case "read":
+				a.readingSession = a.selected
+			case "shell", "attach":
+				a.toggleSessionTerminal(value)
+			}
 		})
 	})
 }
@@ -208,20 +255,31 @@ func (a *App) headerIcon(c *ui.Context, mark *ui.SVG, tip string, active bool, o
 	}
 }
 
+func iconAction(c *ui.Context, mark *ui.SVG, label, tip string) ui.Element {
+	btn := ui.ButtonBase(c).Size(28, 28).Center().Radius(7).Role(ui.RoleButton).Label(label).Tooltip(tip)
+	fg := c.Theme().TextMuted
+	if btn.Hovered() {
+		btn.Background(c.Theme().SurfaceHover)
+		fg = c.Theme().Text
+	}
+	btn.Children(func() { ui.Icon(c, mark).Size(15, 15).TextColor(fg) })
+	return btn
+}
+
 // headerGlyph is headerIcon with the mark's color chosen by the caller, for
 // the copy control's green check. It returns the element so a caller that
 // opens a panel instead of running an action can hand it to pickOpenOn.
 func (a *App) headerGlyph(c *ui.Context, mark *ui.SVG, tip string, color ui.Color, active bool) ui.Element {
 	t := c.Theme()
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
-		Radius(7).Background(tint(t.TextMuted, 0.08)).Label(tip)
+		Radius(7).Label(tip)
 	if active {
 		btn.Background(t.Selection)
 	} else if btn.Hovered() {
 		btn.Background(t.SurfaceHover)
 	}
 	btn.Children(func() {
-		ui.Icon(c, mark).Size(13, 13).TextColor(color)
+		ui.Icon(c, mark).Size(15, 15).TextColor(color)
 	})
 	return btn
 }
@@ -239,38 +297,48 @@ func (a *App) copyIcon(c *ui.Context, text, tip string) {
 	}
 }
 
-// terminalIcons are the pane's two terminals, one icon each: the terminal
+// The toolbar and its compact menu share the same two actions. The terminal
 // mark opens a shell in the session's directory, and the engine's own icon
 // attaches the session's CLI to the conversation. A remote session has no
 // shell — only the attach. The icon of the open pane is lit, and clicking it
 // closes the pane; clicking the other one switches the pane to it.
-func (a *App) terminalIcons(c *ui.Context) {
+func (a *App) terminalOption(kind string) pickOption {
 	pane := a.terminals[a.selected]
-	if !a.detail.Session.Remote {
+	if kind == "shell" {
+		label := "目录终端"
 		if pane != nil && !pane.attach {
-			a.headerIcon(c, terminalMark, "关闭目录终端", true, func() {
-				a.closeTerminal(a.selected)
-			})
-		} else {
-			a.headerIcon(c, terminalMark, "目录终端", false, func() {
-				a.openTerminal("shell")
-			})
+			label = "关闭目录终端"
 		}
+		return pickOption{value: kind, label: label, checked: pane != nil && !pane.attach}
 	}
-	t := c.Theme()
-	s := a.detail.Session
-	// A session the daemon is still driving refuses the attach, so the icon
-	// says so up front: dimmed, with the reason as its tooltip.
-	working := runningStatus(s.Status) && pane == nil
-	tip, active := "接管 CLI", false
+	opt := pickOption{value: kind, label: "接管 CLI"}
 	switch {
 	case pane != nil && pane.attach:
-		tip, active = "关闭接管 CLI 的终端", true
-	case working:
-		// The one tip that stays: a dimmed icon is the only place that can
-		// say why the attach is unavailable.
-		tip = "会话正在运行，结束后才能接管 CLI"
+		opt.label, opt.checked = "关闭接管 CLI 的终端", true
+	case runningStatus(a.detail.Session.Status) && pane == nil:
+		opt.label, opt.disabled = "会话正在运行，结束后才能接管 CLI", true
 	}
+	return opt
+}
+
+func (a *App) toggleSessionTerminal(kind string) {
+	opt := a.terminalOption(kind)
+	if opt.checked {
+		a.closeTerminal(a.selected)
+	} else if !opt.disabled {
+		a.openTerminal(kind)
+	}
+}
+
+func (a *App) terminalIcons(c *ui.Context) {
+	s := a.detail.Session
+	if !s.Remote {
+		shell := a.terminalOption("shell")
+		a.headerIcon(c, terminalMark, shell.label, shell.checked, func() { a.toggleSessionTerminal("shell") })
+	}
+	t := c.Theme()
+	attach := a.terminalOption("attach")
+	tip, active, working := attach.label, attach.checked, attach.disabled
 	btn := ui.Row(c).Size(26, 26).Justify(ui.Center).AlignItems(ui.Center).
 		Radius(7).Background(tint(t.TextMuted, 0.08)).Label(tip)
 	if working {
@@ -294,11 +362,7 @@ func (a *App) terminalIcons(c *ui.Context) {
 		return
 	}
 	if btn.Clicked() {
-		if active {
-			a.closeTerminal(a.selected)
-		} else {
-			a.openTerminal("attach")
-		}
+		a.toggleSessionTerminal("attach")
 	}
 }
 
@@ -310,6 +374,16 @@ func (a *App) headerDetails(c *ui.Context) {
 	s := d.Session
 	ui.Column(c).Gap(5).Padding(2, 0, 2, 30).Children(func() {
 		a.headerDirectory(c, s)
+		if width := a.mainPaneWidth(c); width < headerCostWidth {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if branch := a.sessionBranch(s); width < headerBranchWidth && branch != "" {
+					ui.Icon(c, branchMark).Size(11, 11).TextColor(t.TextMuted)
+					ui.Text(c, branch).Shrink(1).MinWidth(0).Tooltip(branch).FontSize(11.5).SingleLine()
+				}
+				ui.Text(c, relative(s.Updated)).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				a.headerPrice(c)
+			})
+		}
 		if s.Model != "" {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, s.Model).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
@@ -408,6 +482,12 @@ func (a *App) openExternalTerminal() {
 
 func (a *App) conversation(c *ui.Context) {
 	d := a.detail
+	if key := a.deferredReadKey; key != "" && a.board == nil {
+		a.deferredReadKey = ""
+		if key == a.selected && key == d.Session.Key {
+			a.markRead(key, a.deferredReadAt)
+		}
+	}
 	if a.completions.rendered != d && len(a.completions.unread) > 0 {
 		// The new transcript has no visible range until this frame is laid out.
 		c.AnimationFrame()
@@ -420,6 +500,9 @@ func (a *App) conversation(c *ui.Context) {
 			if turn.ID == target.TurnID {
 				a.chat.FollowEnd = false
 				align := ui.End
+				if a.completions.searchTarget && a.completions.searchQuestion {
+					align = ui.Start
+				}
 				if jump := a.reviews.jump; jump != nil {
 					if jump.Reply && finalReply(turn) == nil && a.reviewHistoryLoaded(d.Session) {
 						jump.Reply = false
@@ -436,7 +519,11 @@ func (a *App) conversation(c *ui.Context) {
 			}
 		}
 		if a.completions.target.TurnID != "" {
-			if a.reviews.jump != nil && a.reviewHistoryLoaded(d.Session) {
+			feed := a.conversationFeed
+			if a.completions.searchTarget && !a.detailLoading && (feed == nil || (!feed.loading && !feed.paging && !feed.summaryPending && !feed.earlierAvailable())) {
+				a.completions.target = source.TurnCompletion{}
+				c.Toast("这条消息已不在当前历史中")
+			} else if a.reviews.jump != nil && a.reviewHistoryLoaded(d.Session) {
 				a.completions.target = source.TurnCompletion{}
 				a.reviews.jump = nil
 				c.Toast("当前会话找不到对应的评审消息")
@@ -567,14 +654,14 @@ func rowTopInset(i int, isQueued func(int) bool) float32 {
 
 // conversationFreeGutter is the space between the row column's right edge and
 // the pane's right edge: the side padding, or the centering margin of the
-// 900pt column when the pane is wider than it.
+// conversation column when the pane is wider than it.
 func (a *App) conversationFreeGutter(c *ui.Context, side float32) float32 {
 	if side >= conversationControlGutter {
 		return side
 	}
 	pane := a.mainPaneWidth(c)
-	if content := pane - 2*side; content > conversationWidth {
-		return (pane - conversationWidth) / 2
+	if content := pane - 2*side; content > a.chatWidth() {
+		return (pane - a.chatWidth()) / 2
 	}
 	return side
 }
@@ -590,9 +677,9 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 		a.scrollToLast = false
 	}
 
-	showToolbox := a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
-	top := float32(22)
-	if showToolbox {
+	floating := !a.display.Appearance.ToolboxCollapsed && a.detail != nil && feedKey == a.detail.Session.Key && !a.isReadingPaper() && a.reviews.overview.NativeID == ""
+	top := float32(18)
+	if floating {
 		top = 43
 	}
 	transcript := ui.Column(c).Grow(1)
@@ -687,7 +774,7 @@ func (a *App) conversationList(c *ui.Context, feedKey string, count int, key fun
 			})
 		}
 		a.turnNavigator(c, count)
-		if showToolbox {
+		if floating {
 			a.toolboxButton(c)
 		}
 	})

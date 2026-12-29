@@ -224,11 +224,11 @@ func (a *App) settingsSkills(c *ui.Context) {
 	// The magnifier sits inside the field, as the picker's search does.
 	var input ui.Element
 	row := ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).
-		Padding(4, 9).Radius(7).Border(1, t.Border).Background(t.SurfaceHover)
+		Padding(8, 11).Radius(9).Border(1, t.Border).Background(t.Background)
 	row.Children(func() {
 		ui.Icon(c, searchMark).Size(10, 10).TextColor(t.TextMuted)
 		input = ui.TextInput(c, &s.skillQuery).Grow(1).MinWidth(0).
-			Padding(0, 0).Border(0, t.SurfaceHover).Background(t.SurfaceHover).
+			Padding(0, 0).Border(0, t.Background).Background(t.Background).
 			Placeholder("搜索 Skill、机器或 Agent")
 	})
 	if row.Clicked() {
@@ -244,13 +244,18 @@ func (a *App) settingsSkills(c *ui.Context) {
 	query := strings.ToLower(strings.TrimSpace(s.skillQuery))
 	groups := groupSkills(s.agents)
 	shown := 0
-	for _, g := range groups {
-		if !g.matches(query) {
-			continue
+	ui.Column(c).FillWidth().Children(func() {
+		for _, g := range groups {
+			if !g.matches(query) {
+				continue
+			}
+			if shown > 0 {
+				ui.Divider(c)
+			}
+			shown++
+			a.settingsSkillCard(c, g)
 		}
-		shown++
-		a.settingsSkillCard(c, g)
-	}
+	})
 	if !s.loading {
 		switch {
 		case len(groups) == 0:
@@ -266,17 +271,17 @@ func (a *App) settingsSkills(c *ui.Context) {
 func (a *App) settingsSkillCard(c *ui.Context, g skillGroup) {
 	s, t := a.settings, c.Theme()
 	open := s.skillOpen[g.Name]
-	ui.Column(c).FillWidth().Clip().Radius(9).Background(tint(t.Text, 0.03)).Children(func() {
-		head := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(9)
+	ui.Column(c).FillWidth().Clip().Children(func() {
+		head := ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Padding(13, 6).Radius(8).Role(ui.RoleButton).Expanded(open).Label(g.Name)
 		if head.Hovered() {
 			head.Background(tint(t.Text, 0.035))
 		}
 		head.Children(func() {
-			ui.Icon(c, terminalMark).Size(13, 13).TextColor(t.TextMuted)
-			ui.Column(c).Grow(1).Gap(1).Children(func() {
-				ui.Text(c, g.Name).FontSize(12.5).FontWeight(600).SingleLine()
+			ui.Icon(c, boltOutlineMark).Size(16, 16).TextColor(a.colors(c).action)
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Text(c, g.Name).FontSize(13.5).FontWeight(600).SingleLine()
 				if g.Description != "" {
-					ui.Text(c, g.Description).FontSize(10.5).TextColor(t.TextMuted).
+					ui.Text(c, g.Description).FontSize(12).TextColor(t.TextMuted).
 						SingleLine().Tooltip(g.Description)
 				}
 			})
@@ -294,13 +299,13 @@ func (a *App) settingsSkillCard(c *ui.Context, g skillGroup) {
 			s.skillOpen[g.Name] = !open
 		}
 
-		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Padding(0, 12, 10, 12).Children(func() {
+		ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Padding(0, 6, 12, 34).Children(func() {
 			for _, app := range g.places() {
 				chip := ui.Row(c).Gap(5).AlignItems(ui.Center).
-					Padding(2, 7).Radius(6).Background(tint(t.Text, 0.05))
+					Padding(2, 6).Radius(5).Border(1, t.Border)
 				chip.Children(func() {
 					engineAvatar(c, app.Agent, 11)
-					ui.Text(c, app.Machine+" · "+skillAgentName(app)).FontSize(10).TextColor(t.TextMuted)
+					ui.Text(c, app.Machine+" · "+skillAgentName(app)).FontSize(11).TextColor(t.TextMuted)
 				})
 			}
 		})

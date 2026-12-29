@@ -147,6 +147,14 @@
 - `Search` 是扩展：UHP 的 `List` 只能按元数据过滤，不搜内容。实现了 `store.Searcher` 的后端在库里匹配；其他 `Reader` 退化为逐条读事件，结果一致但更慢。
 - `Watch` 不是独立语义：`follow` / `wait` 是 `Read` + 退避的客户端组合。
 
+### 本机侧聊
+
+桌面端通过本机 daemon 的 `POST /fleet/btw/turn` 发送 `key`（主会话）、`question` 和可选的 `branch_id`。首次省略分支 ID，从主会话原生历史末尾分叉。成功返回 `branch_id`（本机托管会话 ID）和本轮 `answer`。续聊时校验引擎、原生父子关系、侧聊标签及可用状态，只在该分支提交新轮次。取消仅针对本次请求的轮次。
+
+可选 `stream: true` 请求 NDJSON 流。每个 `event` 帧仅传本轮助手正文的类型、文字、流 ID 和草稿快照标识。增量按流 ID 合并，快照和已完成文本替换对应草稿。最后一个无 `event` 的帧包含 `branch_id` 和 `answer` 或 `error`。未收到结尾帧就断开时不自动重试。不传 `stream` 仍返回单个 JSON 结果。
+
+旧的 `POST /fleet/btw` 仍提供单次提问。只有新路由缺失时，桌面端才改用本机 worker 执行相同操作。超时不自动重发。此接口不经过网关。
+
 ## 3. 状态
 
 ### 3.1 Session

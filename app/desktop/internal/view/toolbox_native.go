@@ -7,6 +7,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pricing"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -93,6 +94,37 @@ func sameContextModel(engineID, a, b string) bool {
 }
 
 func (b *sessionToolbox) contextSample(d *model.Detail) (engine.ContextSnapshot, time.Time, bool) {
+	sample, at, hint := b.reportedContext(d)
+	if sample.Window == 0 {
+		modelID := homeFirstText(sample.Model, d.Session.Model)
+		sample.Window = contextWindowHint(d.Session.Engine, modelID)
+		hint = sample.Window > 0
+	}
+	return sample, at, hint
+}
+
+// For display only. The CLI can reserve part of the advertised capacity or
+// negotiate a smaller window. Never feed a hint back into usage or compaction.
+func contextWindowHint(driver, modelID string) int64 {
+	r, ok := pricing.PriceForModel(modelID)
+	if !ok {
+		return 0
+	}
+	switch r.Model {
+	case "gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen":
+		// Antigravity's client budget differs from the Gemini API maximum.
+		if driver == "agy" {
+			return 512_000
+		}
+	case "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna":
+		return 1_050_000
+	case "deepseek-v4-flash", "deepseek-v4-pro":
+		return 1_000_000
+	}
+	return 0
+}
+
+func (b *sessionToolbox) reportedContext(d *model.Detail) (engine.ContextSnapshot, time.Time, bool) {
 	info := b.inventory()
 	current := d.Context
 	// Prefer a measured window over a model suffix, including when the
@@ -109,8 +141,8 @@ func (b *sessionToolbox) contextSample(d *model.Detail) (engine.ContextSnapshot,
 		current.Model != "" && info.Sample.Model != "" && sameContextModel("agy", current.Model, info.Sample.Model) {
 		return current, info.At, false
 	}
-	if current.Tokens > 0 && current.Window == 0 && info.Sample.Window > 0 && (sameContextModel(d.Session.Engine, current.Model, info.Sample.Model) || current.Tokens == info.Sample.Tokens) {
-		if d.Session.Engine == "agy" && info.Sample.Tokens > 0 && info.Text != (engine.ContextText{}) && d.ContextAt.Sub(info.At) <= 5*time.Second {
+	if current.Window == 0 && info.Sample.Window > 0 && sameContextModel(d.Session.Engine, homeFirstText(current.Model, d.Session.Model), info.Sample.Model) {
+		if d.Session.Engine == "agy" && current.Tokens > 0 && info.Sample.Tokens > 0 && info.Text != (engine.ContextText{}) && d.ContextAt.Sub(info.At) <= 5*time.Second {
 			return info.Sample, info.At, info.WindowHint
 		}
 		current.Window = info.Sample.Window

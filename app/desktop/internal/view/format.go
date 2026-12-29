@@ -643,10 +643,12 @@ func statusLabel(status, reason string) string {
 		return "运行中"
 	case "completed", "done", "idle":
 		return "已完成"
+	case "waiting":
+		return "待回答"
 	case "incomplete":
 		switch reason {
 		case "input_required":
-			return "等回答"
+			return "待回答"
 		case "timeout":
 			return "已超时"
 		case "busy":

@@ -232,7 +232,7 @@ func sidebarRightSlot(t *testing.T, w *ui.Tester, title, tooltipHint string) (ui
 			continue
 		}
 		cy := info.Bounds.Y + info.Bounds.H/2
-		if math.Abs(float64(cy-midY)) <= 18 &&
+		if math.Abs(float64(cy-midY)) <= 22 &&
 			(strings.Contains(info.Name, tooltipHint) || strings.Contains(info.Description, tooltipHint)) {
 			return info.Bounds, true
 		}
@@ -241,7 +241,7 @@ func sidebarRightSlot(t *testing.T, w *ui.Tester, title, tooltipHint string) (ui
 }
 
 // TestSidebarDirectNavigationAndCmdShortcuts covers the always-visible
-// 活跃会话 / 工作空间 rows at the top left and Cmd+1 / Cmd+2.
+// 会话 / 工作空间 rows at the top left and Cmd+1 / Cmd+2.
 func TestSidebarDirectNavigationAndCmdShortcuts(t *testing.T) {
 	f := newSidebarActivityFixture(t)
 	app := f.app
@@ -250,19 +250,21 @@ func TestSidebarDirectNavigationAndCmdShortcuts(t *testing.T) {
 	if _, ok := w.Access("视图"); ok {
 		t.Fatal("the old 视图 dropdown is still rendered next to the direct rows")
 	}
-	activity, actOK := w.Access("活跃会话")
+	activity, actOK := w.Access("会话")
 	workspace, wsOK := w.Access("工作空间")
 	machine, machOK := w.Access("机器")
 	if !actOK || !wsOK || !machOK {
 		t.Fatalf("missing top-left navigation: active=%v workspace=%v machine=%v (%v)", actOK, wsOK, machOK, w.Texts())
 	}
-	if workspace.Bounds.Y <= activity.Bounds.Y || workspace.Bounds.Y >= machine.Bounds.Y {
+	if workspace.Bounds.X != activity.Bounds.X || workspace.Bounds.Y < activity.Bounds.Y+activity.Bounds.H || workspace.Bounds.Y >= machine.Bounds.Y {
 		t.Fatalf("top-left order = active %+v, workspace %+v, machine %+v; want active above workspace above filters",
 			activity.Bounds, workspace.Bounds, machine.Bounds)
 	}
 
-	// Hovering 工作空间 reveals its own ＋ for creating a workspace without
-	// hiding the direct navigation target.
+	// Only show the add button while hovering the workspace tab.
+	if _, ok := w.Access("新建工作空间"); ok {
+		t.Fatal("workspace add button visible before hover")
+	}
 	wsText, _ := w.Find("工作空间")
 	w.Move(wsText.X+4, wsText.Y+wsText.H/2)
 	w.Frame()
@@ -510,7 +512,7 @@ func TestSidebarActivityRowActionsAndManualOverride(t *testing.T) {
 	w.ClickAt(more.X+more.W/2, more.Y+more.H/2)
 	w.Frame()
 	menu := w.Menu()
-	if !slices.Contains(menu, "重命名…") || !slices.Contains(menu, "在工作空间中定位") {
+	if !slices.Contains(menu, "重命名…") || !slices.Contains(menu, "在工作空间中定位") || !slices.Contains(menu, "移入工作空间") {
 		t.Fatalf("··· opened %v, want the session row menu", menu)
 	}
 	if app.selected != "s:root" {
@@ -522,10 +524,13 @@ func TestSidebarActivityRowActionsAndManualOverride(t *testing.T) {
 	if err := w.RightClick("Active subdir chat"); err != nil {
 		t.Fatalf("right-click active row: %v", err)
 	}
-	if menu := w.Menu(); !slices.Contains(menu, "移入工作空间 · other") {
+	if menu := w.Menu(); !slices.Contains(menu, "移入工作空间") || slices.Contains(menu, "移入工作空间 · other") {
 		t.Fatalf("right-click menu lost manual workspace assignment: %v", menu)
 	}
-	if err := w.ChooseMenuItem("移入工作空间 · other"); err != nil {
+	if err := w.ChooseMenuItem("移入工作空间", "oneAgent"); err == nil {
+		t.Fatal("current workspace should not be a destination")
+	}
+	if err := w.ChooseMenuItem("移入工作空间", "other"); err != nil {
 		t.Fatalf("choose manual workspace: %v", err)
 	}
 	app.watching.Wait()
@@ -560,8 +565,23 @@ func TestSidebarActivityRowActionsAndManualOverride(t *testing.T) {
 	app.openSession("s:sub")
 	w.Frame()
 	rootMeta := app.homeRowMetas(app.homeSessions())["s:root"].label
-	if err := w.Click(rootMeta); err != nil {
-		t.Fatalf("click workspace second line %q: %v", rootMeta, err)
+	// The workspace shares its name with the title bar. Click its
+	// location within this particular session, not the first matching text.
+	rootRow, ok := w.AccessByRole(ui.RoleListItem, "Running root chat")
+	if !ok {
+		t.Fatal("root activity row missing")
+	}
+	clicked := false
+	for _, item := range w.AccessAll() {
+		b, r := item.Bounds, rootRow.Bounds
+		if item.Name == rootMeta && b.X >= r.X && b.X < r.X+r.W && b.Y > r.Y+r.H/2 && b.Y < r.Y+r.H {
+			w.ClickAt(b.X+b.W/2, b.Y+b.H/2)
+			clicked = true
+			break
+		}
+	}
+	if !clicked {
+		t.Fatalf("workspace line %q not in row %+v", rootMeta, rootRow.Bounds)
 	}
 	w.Frame()
 	if app.selected != "s:root" || app.mode != modeHome {
@@ -629,6 +649,25 @@ func locateSidebarRowVisible(t *testing.T, w *ui.Tester, title string) {
 		}
 	}
 	t.Fatalf("locate did not scroll %q into the visible sidebar: %v", title, w.Texts())
+}
+
+func TestSidebarActivityWorkspaceMenuWithoutDestinations(t *testing.T) {
+	f := newSidebarActivityFixture(t)
+	f.app.workspaces = f.app.workspaces[:1]
+	w := newSidebarActivityTester(t, f.app, 1200, 800)
+	for _, title := range []string{"Active subdir chat", "Remote docs chat"} {
+		if err := w.RightClick(title); err != nil {
+			t.Fatal(err)
+		}
+		items := w.Menu()
+		if slices.Contains(items, "移入工作空间") {
+			t.Fatalf("unexpected submenu for %s", title)
+		}
+		if title == "Active subdir chat" && !slices.Contains(items, "移出工作空间") {
+			t.Fatal("lost remove action")
+		}
+		w.CloseMenu()
+	}
 }
 
 // TestLocateSessionWorkspace covers direct locate calls: deep branches past
@@ -995,7 +1034,7 @@ func TestSidebarActivityRowClickTargets(t *testing.T) {
 			w := newSidebarActivityTester(t, app, 1200, 800)
 
 			if scenario.query != "" {
-				if err := w.Click("搜索"); err != nil {
+				if err := w.Click("筛选当前列表"); err != nil {
 					t.Fatalf("expand search: %v", err)
 				}
 				w.Frame()
@@ -1073,7 +1112,7 @@ func measureSidebarSearchNav(t *testing.T, w *ui.Tester) sidebarSearchNavY {
 	for _, anchor := range []struct {
 		label string
 		dst   *float32
-	}{{"时间轴", &out.timeline}, {"活跃会话", &out.active}, {"工作空间", &out.workspace}, {"机器", &out.machine}} {
+	}{{"时间轴", &out.timeline}, {"会话", &out.active}, {"工作空间", &out.workspace}, {"机器", &out.machine}} {
 		r, ok := w.Find(anchor.label)
 		if !ok || r.W <= 0 || r.H <= 0 {
 			t.Fatalf("sidebar navigation anchor %q missing: %v", anchor.label, w.Texts())
@@ -1088,7 +1127,7 @@ func (n sidebarSearchNavY) assertNear(t *testing.T, stage string, base sidebarSe
 	for _, pair := range []struct {
 		label     string
 		got, want float32
-	}{{"时间轴", n.timeline, base.timeline}, {"活跃会话", n.active, base.active},
+	}{{"时间轴", n.timeline, base.timeline}, {"会话", n.active, base.active},
 		{"工作空间", n.workspace, base.workspace}, {"机器", n.machine, base.machine}} {
 		if diff := float32(math.Abs(float64(pair.got - pair.want))); diff > 2 {
 			t.Fatalf("%s: %s shifted by %.2fpt (y=%.2f, want %.2f ±2pt)", stage, pair.label, diff, pair.got, pair.want)
@@ -1154,20 +1193,21 @@ func TestSidebarSearchRegression(t *testing.T) {
 			baseNav := measureSidebarSearchNav(t, w)
 			// 时间轴 sits one row + 1pt gap below: its center-to-center pitch
 			// is the whole search row's height (~28pt).
-			collapsedPitch := baseNav.timeline + searchLabel.H/2 - (searchLabel.Y + searchLabel.H/2)
+			timelineLabel, _ := w.Find("时间轴")
+			collapsedPitch := baseNav.timeline + timelineLabel.H/2 - (searchLabel.Y + searchLabel.H/2)
 			if collapsedPitch < 25 || collapsedPitch > 32 {
 				t.Fatalf("collapsed 搜索 row pitch = %.2f, want ~28pt", collapsedPitch)
 			}
 
 			// Expand: the field takes keyboard focus immediately (~26pt box).
-			if err := w.Click("搜索"); err != nil {
+			if err := w.Click("筛选当前列表"); err != nil {
 				t.Fatalf("click 搜索: %v", err)
 			}
 			w.Frame()
 			field := sidebarSearchField(t, w)
 			assertInsideSidebar("expanded", field.Bounds)
 			expandedNav := measureSidebarSearchNav(t, w)
-			expandedPitch := expandedNav.timeline - (field.Bounds.Y + field.Bounds.H/2) + searchLabel.H/2
+			expandedPitch := expandedNav.timeline - (field.Bounds.Y + field.Bounds.H/2) + timelineLabel.H/2
 			if expandedPitch < 24 || expandedPitch > 32 {
 				t.Fatalf("expanded search row pitch = %.2f (field=%+v), want ~26-28pt", expandedPitch, field.Bounds)
 			}
@@ -1302,7 +1342,7 @@ func TestSidebarSearchCapture(t *testing.T) {
 		w := newSidebarActivityTester(t, app, size[0], size[1])
 		saveSidebarShot(t, w, out, "sidebar-search-collapsed", size[0], size[1])
 
-		if err := w.Click("搜索"); err != nil {
+		if err := w.Click("筛选当前列表"); err != nil {
 			t.Fatal(err)
 		}
 		w.Frame()
@@ -1327,6 +1367,12 @@ func TestSidebarActivityCapture(t *testing.T) {
 		w := newSidebarActivityTester(t, app, size[0], size[1])
 		saveSidebarShot(t, w, out, "sidebar-activity", size[0], size[1])
 
+		// At minimum height the fourth session starts below the viewport.
+		// Scroll the actual list before capturing its hover and click states.
+		if size[1] == 520 {
+			app.sidebarScroll().Y = 116
+			w.Frame()
+		}
 		title, ok := w.Find("Unassigned notes chat")
 		if !ok {
 			t.Fatal("active row missing for hover capture")
@@ -1367,7 +1413,7 @@ func TestWorktreeIconWithoutSidebarPath(t *testing.T) {
 	if meta := f.app.homeRowMetas(f.app.homeSessions())[s.Key]; meta.label != "oneAgent" || strings.Contains(meta.tip, f.wt) {
 		t.Fatalf("worktree label: %+v", meta)
 	}
-	for _, mode := range []string{"活跃会话", "工作空间"} {
+	for _, mode := range []string{"会话", "工作空间"} {
 		if err := w.Click(mode); err != nil {
 			t.Fatal(err)
 		}

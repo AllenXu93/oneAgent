@@ -192,6 +192,9 @@ func (a *App) setFollowed(key string, followed bool) {
 		a.onMain(func() {
 			a.sidebarResult("关注", err)
 			if err == nil {
+				if followed {
+					a.homeFollowedCollapsed = false
+				}
 				a.reloadList()
 			}
 			if a.win != nil {

@@ -241,7 +241,7 @@ func reviewSessionTime(s model.Session) time.Time {
 func (a *App) reviewTaskRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, open *bool, groups map[store.Ref]*reviewGroup) {
 	t := c.Theme()
 	row := item.Row.FillWidth().Clip().Gap(7).AlignItems(ui.Center).
-		Padding(6, 8).PaddingStart(8 + 12*float32(n.Depth)).Radius(7)
+		Padding(6, 8).PaddingStart(sessionRowInset(n.Depth)).Radius(7)
 	selected := a.reviews.overview == *n.Task
 	if selected {
 		row.Background(tint(t.Text, 0.055))
@@ -267,23 +267,31 @@ func (a *App) reviewTaskRow(c *ui.Context, item ui.TreeItemParts, n *tree.Node, 
 	if toggle {
 		*open = !*open
 	} else if row.Clicked() {
-		group := groups[*n.Task]
-		if len(group.sessions) > 0 {
-			key := group.sessions[0].Key
-			if slices.ContainsFunc(group.sessions, func(s model.Session) bool { return s.Key == a.selected }) {
-				key = a.selected
-			}
-			if a.selected != key || a.detail == nil {
-				a.openSession(key)
-			} else {
-				a.newChat = nil
-			}
-			if a.reviews.overview != *n.Task {
-				a.reviews.histories = nil
-				a.scrollToLast = true
-			}
-			a.reviews.overview = *n.Task
+		if a.openReviewGroup(*n.Task, groups[*n.Task]) {
 			*open = true
 		}
 	}
+}
+
+func (a *App) openReviewGroup(ref store.Ref, group *reviewGroup) bool {
+	a.closeBoard()
+	if group == nil || len(group.sessions) == 0 {
+		return false
+	}
+	key := group.sessions[0].Key
+	if slices.ContainsFunc(group.sessions, func(s model.Session) bool { return s.Key == a.selected }) {
+		key = a.selected
+	}
+	if a.selected != key || a.detail == nil {
+		a.openSession(key)
+	} else {
+		a.newChat = nil
+		a.recap = nil
+	}
+	if a.reviews.overview != ref {
+		a.reviews.histories = nil
+		a.scrollToLast = true
+	}
+	a.reviews.overview = ref
+	return true
 }

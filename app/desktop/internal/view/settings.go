@@ -2,17 +2,21 @@ package view
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 // settingsState is the settings page's own data. It belongs to the window, so
 // opening settings does not change the collection the sidebar is reading.
 type settingsState struct {
+	preset        *workspacePresetEditor
+	sample        markdown.Options
 	tab           int
 	loading       bool
 	reloadPending bool
@@ -51,14 +55,15 @@ type settingsState struct {
 
 	// remote is the daemon's gateway configuration. The token is never read
 	// back; remoteToken holds only what the user typed for this save.
-	remote       source.RemoteSettings
-	remoteURL    string
-	remoteToken  string
-	remoteCA     string
-	remoteOn     bool
-	remoteErr    string
-	remoteSaved  bool
-	remoteSaving bool
+	remote        source.RemoteSettings
+	remoteURL     string
+	remoteToken   string
+	remoteCA      string
+	remoteOn      bool
+	remoteErr     string
+	remoteSaved   bool
+	remoteSaving  bool
+	remoteLoading bool
 
 	machines    []model.Machine
 	agents      map[string][]source.EngineInfo
@@ -100,22 +105,24 @@ type modelSyncState struct {
 	err     string
 }
 
-// settingsSections is the settings sidebar, in the order it shows: the page
+// settingsSections is the settings sidebar, with stable page IDs: the page
 // beside it draws the one chosen.
 var settingsSections = []struct {
 	icon        *ui.SVG
 	title, hint string
 }{
-	{gearMark, "通用", "系统通知与窗口行为"},
-	{workspaceMark, "工作空间", "把一组目录当成同一个工作区"},
+	{gearMark, "通用", "设置桌面外观和任务提醒"},
+	{workspaceMark, "工作空间", "侧栏视图、目录和环境映射"},
 	{globeMark, "运行环境", "本机、远程机器与网关连接"},
 	{terminalMark, "Agent", "Agent、模型与订阅额度"},
-	{terminalMark, "Skill", "按技能汇总机器与 Agent"},
+	{boltOutlineMark, "Skill", "查看各台机器上可用的技能和说明"},
 	{usageMark, "消耗统计", "花费、token 与分布"},
+	{listMark, "对话", "调整消息排版、发送方式和阅读习惯"},
 }
 
 // openSettings shows the settings page and starts reading what it lists.
 func (a *App) openSettings() {
+	a.closeBoard()
 	a.recap = nil
 	a.settings = &settingsState{
 		usageWindow: spanToday,
@@ -296,12 +303,14 @@ func (a *App) loadRemoteSettings() {
 	if s == nil || !ok {
 		return
 	}
+	s.remoteLoading = true
 	a.background(func() {
 		st, err := src.RemoteSettings(context.Background())
 		a.onMain(func() {
 			if a.settings != s {
 				return
 			}
+			s.remoteLoading = false
 			if err != nil {
 				s.remoteErr = err.Error()
 			} else {
@@ -328,7 +337,12 @@ func (a *App) applyRemoteSettings(s *settingsState, st source.RemoteSettings) {
 func (a *App) saveRemoteSettings() {
 	s := a.settings
 	src, ok := a.src.(source.RemoteConfigurer)
-	if s == nil || !ok || s.remoteSaving {
+	if s == nil || !ok || s.remoteSaving || s.remoteLoading {
+		return
+	}
+	// Older daemons reuse the stored token on every blank submission.
+	if url := strings.TrimSpace(s.remoteURL); s.remote.TokenSet && url != "" && s.remoteToken == "" && strings.TrimRight(url, "/") != strings.TrimRight(s.remote.URL, "/") {
+		s.remoteOn, s.remoteSaved, s.remoteErr = s.remote.Enabled, false, "更换网关地址时请重新填写访问令牌"
 		return
 	}
 	change := source.RemoteSettingsChange{
@@ -361,94 +375,95 @@ func (a *App) saveRemoteSettings() {
 	})
 }
 
-// settingsSidebar is the window's sidebar while settings are open: the
-// sections replace the session list, so the page beside it has no tabs of its
-// own and the sidebar keeps the place the eye already knows.
 func (a *App) settingsSidebar(c *ui.Context) {
-	t := c.Theme()
-	colors := a.colors(c)
-	s := a.settings
-	ui.Column(c).Fill().Background(colors.sidebar).BorderEndWidth(1).BorderColor(t.Border).
-		Children(func() {
-			dragBand(c)
-			ui.Column(c).Padding(16, 14, 10, 14).Gap(3).Children(func() {
-				ui.Text(c, "设置").FontSize(19).FontWeight(700)
-				ui.Text(c, "oneAgent 在这台机器上的偏好").FontSize(10.5).TextColor(t.TextMuted)
-			})
-			ui.Column(c).Padding(8, 10).Gap(2).FillWidth().Children(func() {
-				for i, section := range settingsSections {
-					a.settingsNavRow(c, i, section.icon, section.title, section.hint)
+	s, t := a.settings, c.Theme()
+	ink := a.colors(c).action
+	ui.Column(c).Fill().Background(a.colors(c).sidebar).BorderEndWidth(1).BorderColor(t.Border).Children(func() {
+		dragBand(c)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(16, 14, 8, 14).Gap(6).Children(func() {
+			if iconAction(c, backMark, "返回应用", "返回应用").Clicked() {
+				a.settings = nil
+				if form := s.returnHandoff; form != nil && a.reviews.create == form {
+					a.scanLinkedForm(form)
 				}
-			})
-			ui.Spacer(c)
-			ui.Divider(c)
-			ui.Column(c).Padding(8, 10, 10, 10).Children(func() {
-				row := ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Padding(7, 8).Radius(8)
-				if row.Hovered() {
-					row.Background(t.SurfaceHover)
-				}
-				row.Children(func() {
-					ui.Icon(c, backMark).Size(15, 15).TextColor(t.TextMuted)
-					ui.Text(c, "返回应用").FontSize(12.5).TextColor(t.Text)
-				})
-				if row.Clicked() {
-					a.settings = nil
-					if form := s.returnHandoff; form != nil && a.reviews.create == form {
-						a.scanLinkedForm(form)
+			}
+			ui.Text(c, "设置").FontSize(17).FontWeight(650)
+		})
+		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Gap(3).Padding(0, 12, 16, 12).Children(func() {
+			for _, group := range []struct {
+				title string
+				tabs  []int
+			}{
+				{"偏好", []int{0, 6, 1}}, {"环境与工具", []int{2, 3, 4}}, {"用量", []int{5}},
+			} {
+				ui.Text(c, group.title).FontSize(11.5).FontWeight(550).TextColor(t.TextMuted).Padding(17, 10, 5, 10)
+				for _, i := range group.tabs {
+					item := settingsSections[i]
+					selected := s.tab == i
+					row := ui.ButtonBase(c).FillWidth().Height(36).Padding(0, 11).Gap(10).AlignItems(ui.Center).Radius(8).Label(item.title).Selected(selected).Justify(ui.Start)
+					color := t.TextMuted
+					if selected {
+						row.Background(tint(ink, .11))
+						color = ink
+					} else if row.Hovered() {
+						row.Background(tint(t.Text, .05))
+					}
+					row.Children(func() {
+						ui.Icon(c, item.icon).Size(16, 16).TextColor(color)
+						label := ui.Text(c, item.title).FontSize(13.5)
+						if selected {
+							label.FontWeight(600).TextColor(ink)
+						}
+					})
+					if row.Clicked() {
+						s.tab = i
+						a.pickOpen = ""
 					}
 				}
-			})
-		})
-}
-
-// settingsNavRow is one place in the settings sidebar, marked the way the
-// session tree marks its selected row.
-func (a *App) settingsNavRow(c *ui.Context, i int, icon *ui.SVG, title, hint string) {
-	t := c.Theme()
-	s := a.settings
-	row := ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(8, 9).Radius(8)
-	if i == s.tab {
-		row.Background(tint(t.Text, 0.06))
-	} else if row.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
-	row.Children(func() {
-		ui.Icon(c, icon).Size(15, 15).TextColor(t.TextMuted)
-		ui.Column(c).Gap(1).Children(func() {
-			label := ui.Text(c, title).FontSize(12.5)
-			if i == s.tab {
-				label.FontWeight(600)
 			}
-			ui.Text(c, hint).FontSize(10).TextColor(t.TextMuted).SingleLine()
 		})
 	})
-	if row.Clicked() {
-		s.tab = i
-	}
 }
 
 func (a *App) settingsView(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
 	section := settingsSections[min(max(s.tab, 0), len(settingsSections)-1)]
+	width, _ := c.Size()
+	pad := float32(34)
+	if width < 900 {
+		pad = 20
+	}
+	maxWidth := float32(846)
+	if s.tab == 5 {
+		maxWidth = 1050
+	}
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Row(c).Padding(18, 28, 14, 28).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, section.title).FontSize(20).FontWeight(700)
-				ui.Text(c, section.hint).FontSize(11).TextColor(t.TextMuted)
+		ui.Row(c).FillWidth().MaxWidth(maxWidth).AlignSelf(ui.Center).Padding(20, pad, 18, pad).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
+				ui.Text(c, section.title).FontSize(23).FontWeight(680)
+				ui.Text(c, section.hint).FontSize(12.5).TextColor(t.TextMuted).SingleLine()
 			})
-			ui.Spacer(c)
 			if s.loading {
-				ui.Text(c, "正在读取…").FontSize(10.5).TextColor(t.TextMuted)
+				ui.Spinner(c).Size(14, 14).Label("正在读取设置")
 			}
 		})
-		ui.Divider(c)
 		if s.err != "" {
 			ui.Text(c, s.err).FontSize(11).TextColor(t.Danger).Padding(6, 28).SingleLine().
 				Tooltip(s.err)
 		}
-		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Padding(18, 32, 32, 32).Gap(14).Children(func() {
+		if a.displayError != "" {
+			ui.Row(c).Gap(10).Padding(6, 28).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.displayError).TextColor(t.Warning)
+				if ui.Button(c, "重试保存").Clicked() {
+					a.saveDisplay()
+				}
+			})
+		}
+		c.Key(s.tab)
+		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+			col := ui.Column(c).FillWidth().MaxWidth(maxWidth).AlignSelf(ui.Center).Padding(6, pad, 36, pad).Gap(18)
+			col.Children(func() {
 				switch s.tab {
 				case 0:
 					a.settingsGeneral(c)
@@ -460,6 +475,8 @@ func (a *App) settingsView(c *ui.Context) {
 					a.settingsAgents(c)
 				case 4:
 					a.settingsSkills(c)
+				case 6:
+					a.settingsConversation(c)
 				default:
 					a.settingsUsage(c)
 				}
@@ -469,72 +486,50 @@ func (a *App) settingsView(c *ui.Context) {
 }
 
 func (a *App) settingsGeneral(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(8).
-		Background(tint(t.Text, 0.03)).Children(func() {
-		ui.Text(c, "外观").FontSize(12.5).FontWeight(600).Grow(1)
-		for _, name := range []string{autoPalette, defaultPalette, "enconvo-dark", paperPalette} {
-			button := ui.Button(c, appearanceLabel(name)).FontSize(12)
-			if a.theme == name {
-				button.Background(t.Selection)
-			}
-			if button.Clicked() {
-				a.setTheme(name)
-			}
-		}
-	})
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(8).
-		Background(tint(t.Text, 0.03)).Children(func() {
-		ui.Text(c, "用户气泡").FontSize(12.5).FontWeight(600).Grow(1)
-		for _, style := range []struct{ value, label string }{{"", "蓝色"}, {"gray", "灰色"}} {
-			button := ui.Button(c, style.label).FontSize(12)
-			if a.bubbleStyle == style.value {
-				button.Background(t.Selection)
-			}
-			if button.Clicked() {
-				a.setBubbleStyle(style.value)
-			}
-		}
-	})
-	enabled := a.notificationsEnabled()
-	ui.Text(c, "任务完成或失败时，在系统通知中心显示提醒；点击提醒会打开对应轮次。关闭后只在应用内提示。").
-		FontSize(11.5).TextColor(t.TextMuted)
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
-		Padding(10, 12).Radius(8).Background(tint(t.Text, 0.03)).Children(func() {
-		ui.Icon(c, gearMark).Size(15, 15).TextColor(t.TextMuted)
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, "系统通知").FontSize(12.5).FontWeight(600)
-			hint := "应用在前台时也弹出系统横幅"
-			if !enabled {
-				hint = "只在应用内提示"
-			}
-			ui.Text(c, hint).FontSize(10.5).TextColor(t.TextMuted)
-		})
-		if ui.Switch(c, &enabled).Changed() {
-			a.setNotificationsEnabled(enabled)
-		}
-	})
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		if ui.Button(c, "发送测试通知").Clicked() {
-			// The first notification may wait on the system's permission prompt,
-			// so it runs off the frame that asked for it.
-			go func() {
-				err := mygo.NewNotification(mygo.NotificationOptions{
-					Title: "oneAgent · 测试通知",
-					Body:  "系统通知已开启，任务完成和失败会在这里提醒你。",
-				}).ShowContext(context.Background())
-				// A denied permission is otherwise invisible: the banner simply
-				// never appears. Surface it in the window's status line.
-				a.onMain(func() {
-					a.sidebarResult("系统通知发送", err)
-					if a.win != nil {
-						a.win.Invalidate()
+	a.appearanceSettings(c)
+	preferenceGroup(c, "任务提醒", func() {
+		if _, ok := a.src.(islandPrefs); ok {
+			a.islandSetting(c)
+			ui.Divider(c)
+			if a.island.enabled {
+				preferenceRow(c, "灵动岛截屏保护", "请求系统在截图和录屏时隐藏灵动岛，效果取决于系统和录屏工具。", func() {
+					if ui.Switch(c, &a.display.IslandPrivacy).Label("灵动岛截屏保护").Changed() {
+						if w := a.island.panel; w != nil {
+							w.SetContentProtection(a.display.IslandPrivacy)
+						}
+						a.saveDisplay()
 					}
 				})
-			}()
+				ui.Divider(c)
+			}
 		}
-		ui.Text(c, "会立即弹出一条通知；在系统设置里确认 oneAgent 的通知权限。").
-			FontSize(10.5).TextColor(t.TextMuted)
+		enabled := a.notificationsEnabled()
+		preferenceRow(c, "系统通知", "任务完成或失败时发送通知，点击可打开对应轮次。关闭后仅在应用内提示。", func() {
+			if ui.Switch(c, &enabled).Label("系统通知").Changed() {
+				a.setNotificationsEnabled(enabled)
+			}
+		})
+		ui.Divider(c)
+		preferenceRow(c, "测试通知", "检查系统是否允许 oneAgent 显示通知。", func() {
+			if ui.Button(c, "发送测试通知").Clicked() {
+				// The first notification may wait on the system's permission prompt,
+				// so it runs off the frame that asked for it.
+				go func() {
+					err := mygo.NewNotification(mygo.NotificationOptions{
+						Title: "oneAgent · 测试通知",
+						Body:  "系统通知已开启，任务完成和失败会在这里提醒你。",
+					}).ShowContext(context.Background())
+					// A denied permission is otherwise invisible: the banner simply
+					// never appears. Surface it in the window's status line.
+					a.onMain(func() {
+						a.sidebarResult("系统通知发送", err)
+						if a.win != nil {
+							a.win.Invalidate()
+						}
+					})
+				}()
+			}
+		})
 	})
 }
 

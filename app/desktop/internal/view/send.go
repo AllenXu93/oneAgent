@@ -30,11 +30,10 @@ const (
 // send posts the composer's message through the source. It does not insert the
 // message locally: the transcript is the source of truth, and a failed send
 // must not leave a message that never happened.
-func (a *App) send(text string) bool { return a.sendWith(text, false) }
+func (a *App) send(text string) bool { return a.sendWith(text, a.display.Behavior.PreferSteer) }
 
 // sendWith is send, and with steer it pulls the message it just queued into
-// the running turn as soon as the queue has a turn ID. Ctrl+Enter uses it, so
-// one keystroke writes and steers.
+// the running turn as soon as the queue has a turn ID.
 func (a *App) sendWith(text string, steer bool) bool {
 	// Button sends and Ctrl+Enter bypass the slash menu. Keep side questions
 	// and review controls out of the normal turn queue.
@@ -185,8 +184,10 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		// machine has it, which for a collected session means resuming it
 		// first and for a remote one means another round trip.
 		a.echo[key] = optimistic
-		a.chat.FollowEnd = true
-		a.scrollToLast = true
+		if !a.display.Behavior.KeepPosition {
+			a.chat.FollowEnd = true
+			a.scrollToLast = true
+		}
 	}
 	if a.win != nil {
 		a.win.Invalidate()
@@ -302,6 +303,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 				if a.selected != key {
 					return
 				}
+				a.tabSelected(result.Key)
 				a.selected = result.Key
 				a.setSelected(result.Key)
 				if a.reviews.draftOwner == result.Key {

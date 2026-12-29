@@ -88,6 +88,9 @@ func (a *App) fileScope() fileScope {
 }
 
 func (a *App) showFiles(mode int) *filePanel {
+	if a.btw != nil {
+		a.btw.collapsed = true
+	}
 	scope := a.fileScope()
 	p := a.filePane
 	if p == nil || p.scope != scope || p.origin.Key != "" || p.standalone {
@@ -164,6 +167,10 @@ func (p *filePanel) directoryScope() fileScope {
 }
 
 func (a *App) browseFolder(path string) {
+	if a.btw != nil {
+		a.btw.collapsed = true
+	}
+	a.closeBoard()
 	p := &filePanel{scope: a.fileScope(), standalone: true, listWidth: fileListWidthDefault}
 	a.filePane = p
 	a.openPanelDirectory(p, path, "")
