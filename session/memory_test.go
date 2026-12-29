@@ -35,6 +35,17 @@ func TestProjectMemoryAcrossWorkers(t *testing.T) {
 	if !strings.Contains(got, "existing-task") || !strings.Contains(got, "bluebird") {
 		t.Fatal(got)
 	}
+	if err = os.Remove(h.args); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.send(started.ID, "bluebird"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitForText(started.ID, "echo bluebird")
+	h.waitFor(started.ID, StatusCompleted)
+	if lines := h.argvLines(); len(lines) == 0 || !strings.Contains(lines[len(lines)-1], "--resume") || strings.Contains(strings.Join(lines, " "), "[oneAgent project memory]") {
+		t.Fatal(lines)
+	}
 	if _, err = s.Forget(t.Context(), "代号"); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +77,9 @@ func TestProjectMemoryAsync(t *testing.T) {
 	}
 	if n, err := s.Drain(t.Context(), memory.LocalSelector("")); err != nil || n != 1 {
 		t.Fatal(n, err)
+	}
+	if _, err = s.Tidy(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if err = os.Remove(h.args); err != nil {
 		t.Fatal(err)

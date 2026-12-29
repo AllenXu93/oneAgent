@@ -17,8 +17,8 @@ func memoryCommand(opts *options) *cobra.Command {
 	var cwd, mlxDir string
 	var pin bool
 	group := &cobra.Command{Use: "memory", Short: "manage local project notes shared across sessions and worktrees",
-		Long: `Project memory is off until enabled. Enabled projects recall matching notes
-and pins in managed turns. Send "记住：key=value" as a single message to save.
+		Long: `Project memory is off until enabled. New sessions receive core notes. Agents can
+search and update details with the memory Skill. Send "记住：key=value" as a single message to save.
 Notes go to the selected model as context. Do not save secrets.`}
 	group.PersistentFlags().StringVar(&cwd, "cwd", ".", "project directory")
 	addGroupHelp(group)
@@ -30,6 +30,13 @@ Notes go to the selected model as context. Do not save secrets.`}
 		s, err := memory.Open(root, cwd)
 		if err != nil {
 			return err
+		}
+		managed := os.Getenv(session.SessionIDEnv) != "" && (cmd.Name() == "learn" || cmd.Name() == "search")
+		if managed {
+			current, e := memory.Open(root, os.Getenv("ONEAGENT_PROJECT_DIR"))
+			if e != nil || current.Key() != s.Key() {
+				return fmt.Errorf("记忆 Skill 只能访问当前工作空间")
+			}
 		}
 		var b memory.Book
 		switch cmd.Name() {
@@ -61,7 +68,14 @@ Notes go to the selected model as context. Do not save secrets.`}
 		}
 		switch cmd.Name() {
 		case "search":
-			b.Notes = b.Search(args[0])
+			if managed {
+				b.Notes, err = s.SkillSearch(b, args[0])
+				if err != nil {
+					return err
+				}
+			} else {
+				b.Notes = b.Search(args[0])
+			}
 		case "recall":
 			b.Notes = b.Recall(args[0])
 		case "list":
@@ -103,14 +117,14 @@ Notes go to the selected model as context. Do not save secrets.`}
 		{"auto (on|off)", "queue completed turns for local extraction (requires a drain job)", 1},
 		{"drain", "process queued turns with local rules or offline MLX", 0},
 		{"tidy", "consolidate automatic notes and retire stale entries", 0},
-		{"enable", "enable automatic recall and explicit chat saves", 0},
+		{"enable", "enable startup memory and explicit chat saves", 0},
 		{"disable", "pause recall and chat saves without deleting notes", 0},
 		{"status", "show project and enabled state", 0},
 		{"learn KEY TEXT", "save a project note from the managed memory Skill", 2},
 		{"set KEY TEXT", "create or replace a note (enable separately)", 2},
 		{"list", "list all notes, newest first (* pinned, + auto, - dormant)", 0},
 		{"search QUERY", "find notes by keyword even while disabled", 1},
-		{"recall QUERY", "preview notes a managed turn would receive", 1},
+		{"recall QUERY", "preview keyword matches and pins", 1},
 		{"forget KEY", "delete a note", 1},
 	} {
 		cmd := &cobra.Command{Use: spec.use, Short: spec.help, Args: cobra.ExactArgs(spec.n), RunE: run}
@@ -118,7 +132,7 @@ Notes go to the selected model as context. Do not save secrets.`}
 			cmd.Flags().StringVar(&mlxDir, "mlx-dir", "", "absolute directory with venv/ and model/")
 		}
 		if cmd.Name() == "set" {
-			cmd.Flags().BoolVar(&pin, "pin", false, "include on every turn (at most 3)")
+			cmd.Flags().BoolVar(&pin, "pin", false, "include at session start (at most 3)")
 		}
 		group.AddCommand(cmd)
 	}

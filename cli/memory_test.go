@@ -72,6 +72,7 @@ func TestMemorySkillTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("ONEAGENT_PROJECT_DIR", dir)
 	t.Setenv("ONEAGENT_SESSION_ID", "session_source")
 	t.Setenv("ONEAGENT_TURN_ID", "turn_source")
 	if out, code := h.cli("memory", "--cwd", dir, "learn", "--", "theme", "使用绿色主题"); code != 0 {

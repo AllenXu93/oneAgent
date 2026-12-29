@@ -19,7 +19,8 @@ type memoryPage struct {
 	enabled, busy    bool
 	policy           memory.Policy
 	message, failure string
-	scope, filter    int
+	follow           bool
+	filter           int
 	query, confirm   string
 	edit             *memory.Note
 }
@@ -36,14 +37,7 @@ func (a *App) loadMemory() {
 		return
 	}
 	s.memory = &memoryPage{}
-	project := ""
-	for _, row := range a.sessions {
-		if !row.Remote && row.Key == a.selected && filepath.IsAbs(row.CWD) {
-			project = row.CWD
-			break
-		}
-	}
-	a.memoryRequest(memory.Action{Kind: "read", Project: project})
+	a.memoryRequest(memory.Action{Kind: "read", Project: memory.GlobalScope})
 }
 
 func (a *App) memoryRequest(action memory.Action) {
@@ -75,49 +69,48 @@ func (a *App) memoryRequest(action memory.Action) {
 				m.failure = err.Error()
 				return
 			}
-			if action.Kind == "read" || action.Kind == "configure" {
+			if action.Kind == "read" || action.Kind == "configure" || action.Kind == "follow" {
+				if m.snap.Book.Project != result.Book.Project {
+					m.filter = 0
+					m.query = ""
+				}
+				m.follow = result.Book.Follow
 				m.enabled, m.policy = result.Book.Enabled, result.Settings
 			}
 			m.snap = result
 			m.confirm, m.edit = "", nil
-			m.message = map[string]string{"configure": "设置已保存，新轮次将使用这些设置", "save": "记忆已保存", "forget": "已删除", "tidy": "整理完成", "pin": "已更新置顶状态"}[action.Kind]
+			m.message = map[string]string{"follow": "已恢复全局默认设置", "configure": "设置已保存，新会话将使用这些设置", "save": "记忆已保存", "forget": "已删除", "tidy": "整理完成", "pin": "已更新置顶状态"}[action.Kind]
 		})
 	})
 }
 
 func (a *App) memoryProject(c *ui.Context, m *memoryPage) {
 	project := m.snap.Book.Project
-	seen := map[string]bool{}
-	var opts []pickOption
-	add := func(path string) {
-		if filepath.IsAbs(path) && !seen[path] {
-			seen[path] = true
-			opts = append(opts, pickOption{value: path, label: filepath.Base(path), note: path, tip: path, checked: path == project})
+	label, detail := "全局默认", "适用于未单独设置的工作空间"
+	opts := []pickOption{{value: memory.GlobalScope, label: label, note: memoryStatus(m.snap.DefaultEnabled), checked: project == memory.GlobalScope}}
+	for _, w := range m.snap.Spaces {
+		state := memoryStatus(w.Enabled)
+		if w.Follow {
+			state += " · 跟随全局"
 		}
-	}
-	add(project)
-	for _, p := range m.snap.Projects {
-		add(p)
-	}
-	for _, w := range a.settings.workspaces {
-		add(w.Path)
-	}
-	for _, row := range a.sessions {
-		if !row.Remote {
-			add(row.CWD)
+		if project == w.Key {
+			label, detail = w.Name, w.Path
 		}
+		opts = append(opts, pickOption{value: w.Key, label: w.Name, note: state, tip: w.Path, checked: project == w.Key})
+	}
+	for _, path := range m.snap.Projects {
+		opts = append(opts, pickOption{value: path, label: filepath.Base(path), note: path, tip: path, checked: project == path})
+	}
+	if filepath.IsAbs(project) {
+		label, detail = filepath.Base(project), project
 	}
 	selectPath := func(path string) { a.memoryRequest(memory.Action{Kind: "read", Project: path}) }
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		label := "选择项目"
-		if project != "" {
-			label = filepath.Base(project)
-		}
-		a.pickChip(c, "memory-project", label, "切换本机项目", pickSpec{large: true, search: true, placeholder: "搜索项目或目录", min: 240, max: 490, triggerMax: 180, sections: []pickSection{{options: opts}}}, selectPath)
-		ui.Text(c, project).FontSize(12).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0).SingleLine().Tooltip(project)
+		a.pickChip(c, "memory-project", label, "选择全局或工作空间", pickSpec{large: true, search: true, placeholder: "搜索工作空间", min: 240, max: 490, triggerMax: 180, sections: []pickSection{{options: opts}}}, selectPath)
+		ui.Text(c, detail).FontSize(12).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0).SingleLine().Tooltip(detail)
 		if ui.Button(c, "其他目录").Disabled(m.busy).Clicked() {
 			go func() {
-				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择本机项目", Directory: true})
+				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择本机目录", Directory: true})
 				if err == nil && len(paths) > 0 {
 					a.onMain(func() {
 						if a.settings != nil && a.settings.memory == m {
@@ -134,6 +127,13 @@ func (a *App) memoryProject(c *ui.Context, m *memoryPage) {
 	})
 }
 
+func memoryStatus(enabled bool) string {
+	if enabled {
+		return "已开启"
+	}
+	return "已关闭"
+}
+
 func (a *App) settingsMemory(c *ui.Context) {
 	m := a.settings.memory
 	if m == nil {
@@ -147,11 +147,11 @@ func (a *App) settingsMemory(c *ui.Context) {
 	}
 	if m.failure != "" {
 		ui.Text(c, m.failure).FontSize(13).TextColor(t.Danger).FillWidth()
-	} else if m.message != "" && (a.settings.tab == 8 || (m.enabled == m.snap.Book.Enabled && m.policy == m.snap.Settings)) {
+	} else if m.message != "" && (a.settings.tab == 8 || (m.follow == m.snap.Book.Follow && m.enabled == m.snap.Book.Enabled && m.policy == m.snap.Settings)) {
 		ui.Text(c, m.message).FontSize(13).TextColor(t.Success)
 	}
 	if m.snap.Book.Project == "" {
-		ui.Text(c, "选择一个本机目录开始使用记忆。同一 Git 仓库的工作树共享项目记忆。").TextColor(t.TextMuted).FillWidth()
+		ui.Text(c, "请选择全局默认或一个本机工作空间。").TextColor(t.TextMuted).FillWidth()
 		return
 	}
 	if a.settings.tab == 8 {
@@ -159,22 +159,50 @@ func (a *App) settingsMemory(c *ui.Context) {
 		return
 	}
 	p := &m.policy
-	preferenceGroup(c, "项目记忆", func() {
-		preferenceToggle(c, "启用记忆", "同一 Git 仓库的工作树共享记忆。关闭后保留已存内容。", &m.enabled)
+	global := m.snap.Book.Project == memory.GlobalScope
+	preferenceGroup(c, "使用范围", func() {
+		if global {
+			preferenceToggle(c, "全局启用记忆", "工作空间可单独开启或关闭。各空间独立保存，只有全局库中的记忆可以共享。", &m.enabled)
+		} else {
+			choice := 2
+			if m.follow {
+				choice = 0
+			} else if m.enabled {
+				choice = 1
+			}
+			old := choice
+			preferenceRow(c, "当前工作空间", "全局默认"+memoryStatus(m.snap.DefaultEnabled)+"。同一空间内的目录共用记忆。", func() {
+				a.lightTabs(c, &choice, "跟随全局", "开启", "关闭")
+			})
+			if choice != old {
+				m.follow = choice == 0
+				m.enabled = choice == 1
+				if m.follow {
+					m.enabled, m.policy = m.snap.DefaultEnabled, m.snap.Defaults
+				}
+			}
+		}
 		if !m.enabled {
 			return
 		}
 		ui.Divider(c)
-		preferenceToggle(c, "自动召回", "每轮开始时，向当前 Agent 提供置顶和相关记忆。", &p.Recall)
+		if m.follow {
+			preferenceRow(c, "沿用全局设置", "选择「开启」后可以单独调整。", func() {})
+			return
+		}
+		preferenceToggle(c, "启动时注入核心记忆", "每个库最多 6 条，置顶优先。续聊时不自动检索。", &p.Recall)
 		ui.Divider(c)
-		preferenceToggle(c, "包含全局记忆", "允许召回你在本机全局记忆库中添加的内容。", &p.Global)
+		preferenceToggle(c, "包含全局记忆", "允许读取全局库中的偏好，同名条目优先使用工作空间版本。", &p.Global)
 	})
-	if m.enabled {
-		preferenceGroup(c, "记忆写入", func() {
+	if m.enabled && !m.follow {
+		preferenceGroup(c, "Agent 与记忆", func() {
 			ui.Column(c).FillWidth().Padding(12, 0).Gap(4).Children(func() {
 				ui.Checkbox(c, &p.InjectSkill, "向 Agent 注入记忆 Skill")
-				ui.Text(c, "当前 Agent 可通过 Shell 按需检索和更新项目记忆，无需额外调用模型。").FontSize(12).TextColor(t.TextMuted).FillWidth()
+				ui.Text(c, "Agent 通过 Shell 主动检索和更新当前工作空间的记忆，无需独立模型。").FontSize(12).TextColor(t.TextMuted).FillWidth()
 			})
+			if global {
+				return
+			}
 			ui.Divider(c)
 			var opts []pickOption
 			var label, hint string
@@ -201,12 +229,12 @@ func (a *App) settingsMemory(c *ui.Context) {
 			}
 		})
 		preferenceGroup(c, "定时整理", func() {
-			preferenceToggle(c, "每天整理", "将重复或超过 90 天的自动记忆设为休眠。错过时间后本机服务会补跑。", &p.Daily)
+			preferenceToggle(c, "每天整理", "将重复或 90 天未更新的自动记忆移入休眠，再生成核心记忆。错过后补跑。", &p.Daily)
 			if p.Daily {
 				ui.Divider(c)
 				preferenceRow(c, "本机时间", "24 小时制，格式为 HH:MM", func() { ui.TextInput(c, &p.At).Label("每日整理时间").Width(90).Padding(8, 10) })
 				ui.Divider(c)
-				a.memoryAgent(c, "整理方式", "选择 CLI 会把未置顶的活跃自动记忆交给模型判断重复，可能产生费用。", &p.TidyEngine, &p.TidyModel, true)
+				a.memoryAgent(c, "整理方式", "本地规则按更新时间筛选。可选 CLI 对活跃自动记忆做语义去重和筛选，可能产生费用。", &p.TidyEngine, &p.TidyModel, true)
 			}
 		})
 	}
@@ -219,11 +247,15 @@ func (a *App) memoryFooter(c *ui.Context, m *memoryPage) {
 	t := c.Theme()
 	p := &m.policy
 	b := m.snap.Book
-	changed := m.enabled != b.Enabled || *p != m.snap.Settings
+	changed := m.follow != b.Follow || m.enabled != b.Enabled || *p != m.snap.Settings
 	needsAgent := m.enabled && p.Mode == "cli" && p.Engine == ""
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		if ui.PrimaryButton(c, "保存设置").Disabled(needsAgent || (!changed && b.Policy != nil)).Clicked() {
-			a.memoryRequest(memory.Action{Kind: "configure", Enabled: m.enabled, Policy: *p})
+		if ui.PrimaryButton(c, "保存设置").Disabled(needsAgent || !changed).Clicked() {
+			if m.follow {
+				a.memoryRequest(memory.Action{Kind: "follow"})
+			} else {
+				a.memoryRequest(memory.Action{Kind: "configure", Enabled: m.enabled, Policy: *p})
+			}
 		}
 		if ui.Button(c, "立即整理").Disabled(!b.Enabled || changed).Clicked() {
 			a.memoryRequest(memory.Action{Kind: "tidy"})
@@ -238,8 +270,11 @@ func (a *App) memoryFooter(c *ui.Context, m *memoryPage) {
 	} else if changed {
 		ui.Text(c, "有未保存的设置").TextColor(t.TextMuted).FontSize(12)
 	} else if b.Enabled {
-		status := fmt.Sprintf("待处理 %d  ·  最近提取 %s  ·  最近整理 %s", m.snap.Pending, memoryTime(b.LastProcessed), memoryTime(b.LastTidy))
-		ui.Text(c, status).TextColor(t.TextMuted).FontSize(12).FillWidth()
+		status := fmt.Sprintf("核心 %d 条  ·  最近整理 %s  ·  上次转入休眠 %d 条", len(b.CoreNotes()), memoryTime(b.LastTidy), b.LastRetired)
+		if !b.AutoSince.IsZero() {
+			status += fmt.Sprintf("  ·  待提取 %d", m.snap.Pending)
+		}
+		ui.Text(c, status).Tooltip(m.snap.Index).TextColor(t.TextMuted).FontSize(12).FillWidth()
 		if b.Failure != "" {
 			ui.Text(c, b.Failure+"  ·  重试时间 "+memoryTime(b.RetryAt)).FontSize(12).TextColor(t.Warning).FillWidth()
 		}
@@ -298,28 +333,23 @@ func (a *App) memoryAgent(c *ui.Context, title, hint string, id, model *string, 
 
 func (a *App) memoryList(c *ui.Context, m *memoryPage) {
 	t := c.Theme()
-	old := m.scope
+
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		a.lightTabs(c, &m.scope, "项目", "全局")
+
 		ui.TextInput(c, &m.query).Label("搜索记忆").Placeholder("搜索名称或内容").Grow(1).MinWidth(0).Padding(8, 10)
 		if ui.PrimaryButton(c, "添加记忆").Disabled(m.edit != nil).Clicked() {
 			m.edit = &memory.Note{}
 			m.confirm = ""
 		}
 	})
-	if old != m.scope {
-		m.edit = nil
-		m.confirm = ""
-		m.filter = 0
-		m.query = ""
-		m.message = ""
-		m.failure = ""
-	}
-	global := m.scope == 1
+	global := m.snap.Book.Project == memory.GlobalScope
 	notes := m.snap.Book.Notes
+	core := map[string]bool{}
+	for _, n := range m.snap.Book.CoreNotes() {
+		core[n.Key] = true
+	}
 	if global {
-		notes = m.snap.Global
-		ui.Text(c, "仅开启「包含全局记忆」的项目可召回这里的内容。编辑会影响所有这些项目。").TextColor(t.TextMuted).FontSize(12).FillWidth()
+		ui.Text(c, "启用「包含全局记忆」的工作空间可读取这里的内容。").TextColor(t.TextMuted).FontSize(12).FillWidth()
 	}
 	if n := m.edit; n != nil {
 		title := "添加记忆"
@@ -346,7 +376,7 @@ func (a *App) memoryList(c *ui.Context, m *memoryPage) {
 		})
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		a.lightTabs(c, &m.filter, "全部", "置顶", "自动", "手动", "休眠")
+		a.lightTabs(c, &m.filter, "全部", "核心", "置顶", "自动", "手动", "休眠")
 		ui.Text(c, "").Grow(1)
 		ui.Text(c, fmt.Sprintf("共 %d 条", len(notes))).FontSize(12).TextColor(t.TextMuted)
 	})
@@ -356,11 +386,11 @@ func (a *App) memoryList(c *ui.Context, m *memoryPage) {
 		if !strings.Contains(strings.ToLower(n.Key+" "+n.Text), query) {
 			continue
 		}
-		if ![]bool{true, n.Pinned, n.SourceTurn != "", n.SourceTurn == "", n.Dormant}[m.filter] {
+		if ![]bool{true, core[n.Key], n.Pinned, n.SourceTurn != "", n.SourceTurn == "", n.Dormant}[m.filter] {
 			continue
 		}
 		count++
-		a.memoryCard(c, m, n, global)
+		a.memoryCard(c, m, n, global, core[n.Key])
 	}
 	if count == 0 {
 		msg := "没有符合条件的记忆"
@@ -371,13 +401,16 @@ func (a *App) memoryList(c *ui.Context, m *memoryPage) {
 	}
 }
 
-func (a *App) memoryCard(c *ui.Context, m *memoryPage, n memory.Note, global bool) {
+func (a *App) memoryCard(c *ui.Context, m *memoryPage, n memory.Note, global, core bool) {
 	t := c.Theme()
 	c.Key(n.Key)
 	ui.Column(c).FillWidth().Border(1, t.Border).Radius(12).Padding(14, 16).Gap(9).Children(func() {
 		kind := "手动"
 		if n.SourceTurn != "" {
 			kind = "自动"
+		}
+		if core {
+			kind += " · 核心"
 		}
 		if n.Pinned {
 			kind += " · 已置顶"

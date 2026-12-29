@@ -25,10 +25,13 @@ type job struct {
 // Enqueue runs after persistence, outside session locks. A rename publishes a
 // complete job. The consumer never takes the project lock during inference.
 func Enqueue(root, cwd, turn, prompt string, started, finished time.Time, session ...string) error {
+	return EnqueueSession(root, cwd, "", turn, prompt, started, finished, session...)
+}
+func EnqueueSession(root, cwd, workspaceName, turn, prompt string, started, finished time.Time, session ...string) error {
 	if _, err := os.Stat(filepath.Join(root, "memory")); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	s, err := Open(root, cwd)
+	s, err := OpenSession(root, cwd, workspaceName)
 	if err != nil {
 		return err
 	}

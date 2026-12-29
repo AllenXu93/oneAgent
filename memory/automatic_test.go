@@ -91,6 +91,7 @@ func TestTidyPreservesManual(t *testing.T) {
 	now := time.Now().UTC()
 	old := now.Add(-100 * 24 * time.Hour)
 	_, err = s.update(ctx, func(b *Book) error {
+		b.Follow = false
 		b.Enabled = true
 		b.AutoSince = old
 		b.Notes = []Note{

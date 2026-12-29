@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // Policy belongs to one local project. Empty CLI names never authorize a
@@ -53,7 +55,7 @@ func (b Book) Settings() Policy {
 	if !b.AutoSince.IsZero() {
 		mode = "local"
 	}
-	return Policy{Mode: mode, InjectSkill: !b.Enabled, Recall: true, Daily: true, At: "03:00"}
+	return Policy{Mode: mode, InjectSkill: !b.Enabled, Global: !b.Enabled, Recall: true, Daily: true, At: "03:00"}
 }
 
 type Action struct {
@@ -65,22 +67,38 @@ type Action struct {
 	Note    Note   `json:"note,omitempty"`
 }
 type Snapshot struct {
-	Book       Book     `json:"book"`
-	Settings   Policy   `json:"settings"`
-	Global     []Note   `json:"global"`
-	Projects   []string `json:"projects"`
-	Pending    int      `json:"pending"`
-	LocalModel bool     `json:"local_model"`
+	Spaces         []Space  `json:"spaces"`
+	DefaultEnabled bool     `json:"default_enabled"`
+	Defaults       Policy   `json:"defaults"`
+	Index          string   `json:"index"`
+	Book           Book     `json:"book"`
+	Settings       Policy   `json:"settings"`
+	Global         []Note   `json:"global"`
+	Projects       []string `json:"projects"`
+	Pending        int      `json:"pending"`
+	LocalModel     bool     `json:"local_model"`
 }
 
 func globalStore(root string) Store {
-	return Store{"@global", filepath.Join(root, "memory", "global.json")}
+	return Store{GlobalScope, filepath.Join(root, "memory", "global.json")}
 }
 
 func stores(root string) []Store {
 	dir := filepath.Join(root, "memory")
 	entries, _ := os.ReadDir(dir)
 	var result []Store
+	g := globalStore(root)
+	if _, err := os.Stat(g.path); err == nil {
+		result = append(result, g)
+	}
+	reg, err := workspace.Open(root)
+	if err != nil {
+		return result
+	}
+	ids := map[string]bool{}
+	for _, w := range reg.List() {
+		ids[workspacePrefix+w.ID] = true
+	}
 	for _, entry := range entries {
 		if len(entry.Name()) != 69 || !strings.HasSuffix(entry.Name(), ".json") || !entry.Type().IsRegular() {
 			continue
@@ -88,7 +106,10 @@ func stores(root string) []Store {
 		path := filepath.Join(dir, entry.Name())
 		data, err := os.ReadFile(path)
 		var head struct{ Project string }
-		if err != nil || len(data) > maxFile || json.Unmarshal(data, &head) != nil || !filepath.IsAbs(head.Project) {
+		if err != nil || len(data) > maxFile || json.Unmarshal(data, &head) != nil {
+			continue
+		}
+		if !ids[head.Project] && (!filepath.IsAbs(head.Project) || reg.Resolve(head.Project) != "") {
 			continue
 		}
 		if projectStore(root, head.Project).path == path {
@@ -139,6 +160,7 @@ func (s Store) configure(ctx context.Context, enabled bool, p Policy) error {
 			// Never send queued local data to a newly selected provider.
 			b.AutoSince = time.Now().UTC()
 		}
+		b.Follow = false
 		b.Enabled, b.Policy = enabled, &p
 		b.Failure = ""
 		b.RetryAt = time.Time{}
@@ -181,26 +203,22 @@ func (s Store) edit(ctx context.Context, a Action) error {
 
 func Manage(ctx context.Context, root string, a Action) (Snapshot, error) {
 	out := Snapshot{LocalModel: localRuntime() != ""}
-	for _, s := range stores(root) {
-		out.Projects = append(out.Projects, s.project)
-	}
 	if a.Project == "" && a.Kind == "read" {
-		if len(out.Projects) == 0 {
-			return out, nil
-		}
-		a.Project = out.Projects[0]
+		a.Project = GlobalScope
 	}
-	if !filepath.IsAbs(a.Project) {
-		return out, errors.New("请选择本机项目目录")
-	}
-	s, err := Open(root, a.Project)
+	s, err := scopeStore(root, a.Project)
 	if err != nil {
 		return out, err
 	}
 	g := globalStore(root)
 	switch a.Kind {
 	case "read":
+	case "follow":
+		err = s.follow(ctx)
 	case "configure":
+		if a.Project == GlobalScope && a.Policy.normalized().background() {
+			return out, errors.New("全局默认设置不支持轮后提取")
+		}
 		err = s.configure(ctx, a.Enabled, a.Policy)
 	case "tidy":
 		err = s.consolidate(ctx, false)
@@ -222,6 +240,28 @@ func Manage(ctx context.Context, root string, a Action) (Snapshot, error) {
 		return out, fmt.Errorf("读取全局记忆: %w", err)
 	}
 	out.Global = global.Notes
+	out.DefaultEnabled, out.Defaults = global.Enabled, global.Settings()
+	out.Index = s.IndexPath()
+	reg, err := workspace.Open(root)
+	if err != nil {
+		return out, err
+	}
+	for _, w := range reg.List() {
+		ws, err := workspaceStore(root, w)
+		if err != nil {
+			return out, err
+		}
+		b, err := ws.Read()
+		if err != nil {
+			return out, err
+		}
+		out.Spaces = append(out.Spaces, Space{ws.project, w.Name, w.Path, b.Enabled, b.Follow})
+	}
+	for _, existing := range stores(root) {
+		if filepath.IsAbs(existing.project) {
+			out.Projects = append(out.Projects, existing.project)
+		}
+	}
 	out.Settings = out.Book.Settings()
 	files, _ := os.ReadDir(s.QueueDir())
 	out.Pending = len(files)

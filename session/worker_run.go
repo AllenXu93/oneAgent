@@ -245,7 +245,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 			},
 		}
 		if !compact && req.Adopt == nil && active.CodexQueue == nil {
-			extra, savedKey, memoryErr := memory.ForTurn(turnCtx, w.root, session.CWD, active.Prompt, req.NoTools)
+			extra, savedKey, memoryErr := memory.ForSession(turnCtx, w.root, session.CWD, session.Workspace, active.Prompt, req.NoTools, active.N == 1 || req.Fork)
 			if memoryErr != nil {
 				fmt.Fprintln(w.stderr, "project memory:", memoryErr)
 				w.event(engine.Event{Type: engine.TypeNotice, Text: "本轮项目记忆不可用，请检查 worker.log。"})
@@ -330,7 +330,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	} else if !compact && status == StatusCompleted {
 		// The worker may exit immediately. Only publish the job here, never run
 		// inference or hold the live CLI on behalf of memory maintenance.
-		if err := memory.Enqueue(w.root, session.CWD, saved.ID, active.Prompt, saved.Started, saved.Finished, w.id); err != nil {
+		if err := memory.EnqueueSession(w.root, session.CWD, session.Workspace, saved.ID, active.Prompt, saved.Started, saved.Finished, w.id); err != nil {
 			fmt.Fprintln(w.stderr, "queue project memory:", err)
 		}
 	}

@@ -18,8 +18,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 const (
@@ -39,9 +37,12 @@ type Note struct {
 }
 
 type Book struct {
-	Policy  *Policy   `json:"policy,omitempty"`
-	Failure string    `json:"failure,omitempty"`
-	RetryAt time.Time `json:"retry_at,omitzero"`
+	Follow      bool      `json:"follow,omitempty"`
+	Core        []string  `json:"core,omitempty"`
+	LastRetired int       `json:"last_retired,omitempty"`
+	Policy      *Policy   `json:"policy,omitempty"`
+	Failure     string    `json:"failure,omitempty"`
+	RetryAt     time.Time `json:"retry_at,omitzero"`
 
 	AutoSince     time.Time `json:"auto_since,omitzero"`
 	LastTidy      time.Time `json:"last_tidy,omitzero"`
@@ -53,23 +54,15 @@ type Book struct {
 
 type Store struct{ project, path string }
 
-// Open expects the private state root prepared by the host.
-func Open(root, cwd string) (Store, error) {
-	project, err := workspace.ProjectRoot(cwd)
-	if err != nil {
-		return Store{}, err
-	}
-	return projectStore(root, project), nil
-}
 func projectStore(root, project string) Store {
 	name := fmt.Sprintf("%x.json", sha256.Sum256([]byte(project)))
 	return Store{project, filepath.Join(root, "memory", name)}
 }
 
-func (s Store) Read() (Book, error) {
+func (s Store) readRaw() (Book, error) {
 	f, err := os.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return Book{Project: s.project, Notes: []Note{}}, nil
+		return Book{Project: s.project, Follow: s.project != GlobalScope, Notes: []Note{}}, nil
 	}
 	if err != nil {
 		return Book{}, err
@@ -119,6 +112,7 @@ func (b Book) validate() error {
 
 func (s Store) Enable(ctx context.Context, enabled bool) (Book, error) {
 	return s.update(ctx, func(b *Book) error {
+		b.Follow = false
 		if enabled && !b.Enabled && b.Policy != nil && b.Policy.background() {
 			b.AutoSince = time.Now().UTC()
 		}
@@ -194,13 +188,19 @@ func (s Store) update(ctx context.Context, change func(*Book) error) (Book, erro
 	if err != nil {
 		return Book{}, err
 	}
+	before := b
 	if err = change(&b); err != nil {
 		return Book{}, err
 	}
 	if err = b.validate(); err != nil {
 		return Book{}, err
 	}
-	data, err := json.MarshalIndent(b, "", "  ")
+	saved := b
+	if saved.Follow {
+		saved.Policy = nil
+		saved.Enabled = false
+	}
+	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
 		return Book{}, err
 	}
@@ -220,6 +220,11 @@ func (s Store) update(ctx context.Context, change func(*Book) error) (Book, erro
 	}
 	if err != nil {
 		return Book{}, err
+	}
+	if !b.LastTidy.IsZero() || len(b.Notes) > 0 || len(before.Notes) > 0 {
+		if err = s.writeIndex(b); err != nil {
+			return b, err
+		}
 	}
 	return b, nil
 }

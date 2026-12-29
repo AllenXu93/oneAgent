@@ -34,7 +34,11 @@ func (s Store) Learn(ctx context.Context, key, text, session, turn string) (Book
 			}
 		}
 		if len(b.Notes) >= maxNotes-16 && !slices.ContainsFunc(b.Notes, func(n Note) bool { return n.Key == key }) {
-			return errors.New("自动记忆已满")
+			i := slices.IndexFunc(b.Notes, func(n Note) bool { return n.Dormant && !n.Pinned && n.SourceTurn != "" })
+			if i < 0 {
+				return errors.New("自动记忆已满")
+			}
+			b.Notes = slices.Delete(b.Notes, i, i+1)
 		}
 		b.put(key, text, false)
 		b.Notes[0].SourceTurn = turn

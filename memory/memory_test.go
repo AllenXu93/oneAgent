@@ -20,7 +20,7 @@ func TestProjectMemory(t *testing.T) {
 	}
 	turn := func(prompt string) string {
 		t.Helper()
-		got, _, err := ForTurn(t.Context(), root, dir, prompt)
+		got, _, err := ForSession(t.Context(), root, dir, "", prompt, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,22 +48,22 @@ func TestProjectMemory(t *testing.T) {
 	if err != nil || len(b.Notes) != 2 {
 		t.Fatal(b, err)
 	}
-	if got := turn("当前验收代号是什么"); !strings.Contains(got, "beta") || strings.Contains(got, "Ninja") || strings.Contains(got, "alpha") {
+	if got := turn("当前验收代号是什么"); !strings.Contains(got, "beta") || !strings.Contains(got, "Ninja") || strings.Contains(got, "alpha") {
 		t.Fatal(got)
 	}
 	if !strings.Contains(turn("NINJA"), "Ninja") {
 		t.Fatal("missing English match")
 	}
-	if got, _, err := ForTurn(t.Context(), root, t.TempDir(), "验收代号"); err != nil || got != "" {
+	if got, _, err := ForSession(t.Context(), root, t.TempDir(), "", "验收代号", false, true); err != nil || got != "" {
 		t.Fatal(got, err)
 	}
 	if _, err = s.Set(t.Context(), "lang", "中文", true); err != nil {
 		t.Fatal(err)
 	}
-	if got := turn("unrelated"); !strings.Contains(got, "中文") || strings.Contains(got, "beta") {
+	if got := turn("unrelated"); !strings.Contains(got, "中文") || !strings.Contains(got, "beta") {
 		t.Fatal(got)
 	}
-	if _, err = s.Forget(t.Context(), "lang"); err != nil || turn("unrelated") != "" {
+	if _, err = s.Forget(t.Context(), "lang"); err != nil || strings.Contains(turn("unrelated"), "中文") {
 		t.Fatal(err)
 	}
 	if _, err = s.Enable(t.Context(), false); err != nil {

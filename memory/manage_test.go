@@ -34,9 +34,10 @@ func TestAppSkillManagement(t *testing.T) {
 	if save("style", "默认使用青色按钮") != nil || save("token", "password=avoid") == nil {
 		t.Fatal("skill validation")
 	}
+	act(Action{Kind: "tidy"})
 	prompt := func(project string, noTools bool) string {
 		t.Helper()
-		v, _, err := ForTurn(ctx, root, project, "style", noTools)
+		v, _, err := ForSession(ctx, root, project, "", "style", noTools, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +118,7 @@ echo '{"type":"result","subtype":"success","result":"[0]","session_id":"s"}'
 	if err != nil || snap.Settings.InjectSkill || snap.Pending != 1 {
 		t.Fatalf("toggle changed queued work: %+v %v", snap, err)
 	}
-	if extra, _, err := ForTurn(ctx, root, dir, "hello"); err != nil || extra != "" {
+	if extra, _, err := ForSession(ctx, root, dir, "", "hello", false, true); err != nil || extra != "" {
 		t.Fatalf("unexpected injection: %q %v", extra, err)
 	}
 	if err := Sweep(ctx, root); err != nil {
@@ -161,6 +162,7 @@ func TestLegacySkillSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = s.update(t.Context(), func(b *Book) error {
+			b.Follow = false
 			b.Enabled = true
 			b.Policy = &Policy{Mode: tc.mode, Recall: true, Engine: "claude", At: "03:00"}
 			return nil

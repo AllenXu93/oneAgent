@@ -23,6 +23,7 @@ func (s Store) Automatic(ctx context.Context, on bool) (Book, error) {
 		}
 	}
 	return s.update(ctx, func(b *Book) error {
+		b.Follow = false
 		if b.Policy != nil && !on {
 			b.Policy.Mode = "manual"
 		}
@@ -128,6 +129,8 @@ func (s Store) Tidy(ctx context.Context) (Book, error) {
 }
 func (b *Book) tidy(now time.Time) {
 	b.LastTidy = now
+	b.Core = nil
+	b.LastRetired = 0
 	slices.SortStableFunc(b.Notes, func(a, c Note) int { return c.Updated.Compare(a.Updated) })
 	seen := map[string]bool{}
 	for _, n := range b.Notes {
@@ -137,11 +140,17 @@ func (b *Book) tidy(now time.Time) {
 	}
 	for i := range b.Notes {
 		n := &b.Notes[i]
-		if n.Pinned || n.SourceTurn == "" {
+		if n.Pinned || n.SourceTurn == "" || n.Dormant {
 			continue
 		}
 		key := normalized(n.Text)
-		n.Dormant = n.Dormant || seen[key] || now.Sub(n.Updated) > 90*24*time.Hour
+		if seen[key] || now.Sub(n.Updated) > 90*24*time.Hour {
+			n.Dormant = true
+			b.LastRetired++
+		}
+		if !n.Dormant && !privateText.MatchString(n.Key+" "+n.Text) {
+			b.Core = append(b.Core, n.Key)
+		}
 		seen[key] = true
 	}
 }
