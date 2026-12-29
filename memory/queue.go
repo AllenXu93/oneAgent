@@ -25,9 +25,21 @@ type job struct {
 // Enqueue runs after persistence, outside session locks. A rename publishes a
 // complete job. The consumer never takes the project lock during inference.
 func Enqueue(root, cwd, turn, prompt string, started, finished time.Time, session ...string) error {
-	return EnqueueSession(root, cwd, "", turn, prompt, started, finished, session...)
+	t := TurnInput{ID: turn, Prompt: prompt, Started: started, Finished: finished}
+	if len(session) > 0 {
+		t.Session = session[0]
+	}
+	return EnqueueSession(root, cwd, "", t)
 }
-func EnqueueSession(root, cwd, workspaceName, turn, prompt string, started, finished time.Time, session ...string) error {
+
+type TurnInput struct {
+	Session, ID, Prompt, Answer string
+	Number                      int
+	Started, Finished           time.Time
+}
+
+func EnqueueSession(root, cwd, workspaceName string, t TurnInput) error {
+	turn, prompt, started, finished := t.ID, t.Prompt, t.Started, t.Finished
 	if _, err := os.Stat(filepath.Join(root, "memory")); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -36,10 +48,24 @@ func EnqueueSession(root, cwd, workspaceName, turn, prompt string, started, fini
 		return err
 	}
 	b, err := s.Read()
-	if err != nil || !b.Enabled || b.AutoSince.IsZero() || started.Before(b.AutoSince) {
+	if err != nil || !b.Enabled {
 		return err
 	}
+	p := b.Settings()
+	if p.IdleMinutes > 0 {
+		if err = s.scheduleFork(b, t); err != nil {
+			return err
+		}
+	}
+	if b.AutoSince.IsZero() || started.Before(b.AutoSince) {
+		return nil
+	}
 	lines := candidates(prompt)
+	if p.ReviewDaily && p.ReviewReplies {
+		if pair := solutionCandidate(prompt, t.Answer); pair != "" {
+			lines = append(lines[:min(len(lines), 7)], pair)
+		}
+	}
 	if len(lines) == 0 {
 		return nil
 	}
@@ -52,9 +78,7 @@ func EnqueueSession(root, cwd, workspaceName, turn, prompt string, started, fini
 	}
 	defer os.Remove(f.Name())
 	j := job{Turn: turn, Since: b.AutoSince, Finished: finished, Lines: lines}
-	if len(session) > 0 {
-		j.Session = session[0]
-	}
+	j.Session = t.Session
 	err = json.NewEncoder(f).Encode(j)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr

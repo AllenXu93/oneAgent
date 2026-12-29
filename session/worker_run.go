@@ -102,6 +102,7 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 }
 
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
+	memoryReview := session.Labels[MemoryReviewLabel] != "" && session.ForkedFrom != ""
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
 	// The worker process was started with the session's filtered environment, so its
 	// own is the base. Settings and the turn add to it; nothing else does.
@@ -244,7 +245,7 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 				})
 			},
 		}
-		if !compact && req.Adopt == nil && active.CodexQueue == nil {
+		if !memoryReview && !compact && req.Adopt == nil && active.CodexQueue == nil {
 			extra, savedKey, memoryErr := memory.ForSession(turnCtx, w.root, session.CWD, session.Workspace, active.Prompt, req.NoTools, active.N == 1 || req.Fork)
 			if memoryErr != nil {
 				fmt.Fprintln(w.stderr, "project memory:", memoryErr)
@@ -327,10 +328,10 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	if err := appendWorkerResult(w.root, w.id, saved, receipt); err != nil {
 		fmt.Fprintln(w.stderr, "save turn result:", err)
-	} else if !compact && status == StatusCompleted {
+	} else if !memoryReview && !compact && status == StatusCompleted {
 		// The worker may exit immediately. Only publish the job here, never run
 		// inference or hold the live CLI on behalf of memory maintenance.
-		if err := memory.EnqueueSession(w.root, session.CWD, session.Workspace, saved.ID, active.Prompt, saved.Started, saved.Finished, w.id); err != nil {
+		if err := memory.EnqueueSession(w.root, session.CWD, session.Workspace, memory.TurnInput{Session: w.id, ID: saved.ID, Number: saved.N, Prompt: active.Prompt, Answer: saved.Output, Started: saved.Started, Finished: saved.Finished}); err != nil {
 			fmt.Fprintln(w.stderr, "queue project memory:", err)
 		}
 	}
@@ -371,6 +372,9 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	var used string
 	w.save("end this turn", func(s *Session) {
+		if memoryReview && session.Labels[memoryArchiveLabel] == "true" && active.N == 1 {
+			s.Archived = true
+		}
 		queuedByCodex := s.Active != nil && s.Active.CodexQueue != nil
 		s.Active = nil
 		if result.Err == nil && !compact && !queuedByCodex {

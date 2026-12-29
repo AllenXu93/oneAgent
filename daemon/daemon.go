@@ -232,6 +232,9 @@ func Run(ctx context.Context, opts Options) error {
 	// journal watcher turns that into a bus notice. Polling for receipts would
 	// wake an idle machine every second for nothing.
 	d.watchLoop(ctx, &loops, "turn completions", firstCollect, time.Second, fleetService.collectCompletions)
+	d.watchLoop(ctx, &loops, "idle memory", nil, time.Minute, func(ctx context.Context) error {
+		return memory.SweepIdle(ctx, d.root, time.Now(), d.sessions.ReviewMemory)
+	})
 	d.watchLoop(ctx, &loops, "project memory", nil, 3*time.Second, func(ctx context.Context) error { return memory.Sweep(ctx, d.root) })
 	loops.Go(func() { d.gatewayCompletions(ctx, fleetService) })
 	d.watchLoop(ctx, &loops, "session watches", nil, time.Second, d.syncSessionWatches)

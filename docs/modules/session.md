@@ -11,6 +11,7 @@
 | `run.go` / `send.go` / `lifecycle.go` / `compact.go` | 会话命令的编排 |
 | `list.go` / `all.go` / `search.go` / `conversation.go` | 查询、合并原生会话、事件读取 |
 | `worker.go` | worker 主循环与状态 |
+| `memory_review.go` | 原引擎无工具复盘分支、核对新增轮次、归档子会话 |
 | `worker_run.go` | 一轮的执行、结果、finalizer |
 | `worker_conn.go` / `worker_hold.go` / `worker_log.go` | 与 manager 的连接、保留进程、事件日志 |
 | `finalizer.go` / `completion.go` | 轮次结果与完成回执 |

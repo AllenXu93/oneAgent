@@ -119,7 +119,7 @@ var settingsSections = []struct {
 	{boltOutlineMark, "Skill", "查看各台机器上可用的技能和说明"},
 	{usageMark, "消耗统计", "花费、token 与分布"},
 	{listMark, "对话", "调整消息排版、发送方式和阅读习惯"},
-	{gearMark, "记忆设置", "设置全局默认、工作空间和每日整理计划"},
+	{gearMark, "记忆设置", "选择使用范围，统一设置记忆与复盘规则"},
 	{listMark, "记忆管理", "查看、修改和删除保存在本机的记忆"},
 }
 

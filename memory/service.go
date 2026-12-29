@@ -86,7 +86,7 @@ func (s Store) process(ctx context.Context, b Book) error {
 			}
 			return LocalSelector(dir)(ctx, lines)
 		}
-		return classify(ctx, p.Engine, p.Model, "Review independent user statements from different turns. Select only durable preferences, explicit corrections or confirmed project conventions. Skip greetings, usage checks, acknowledgements, questions, temporary requests, secrets and unconfirmed ideas.", lines)
+		return classify(ctx, p.Engine, p.Model, "Review independent records from different turns. Select durable user preferences, explicit corrections and confirmed project conventions. For records labelled Agent 报告验证, retain only reusable fixes with an actual change and a successful check. An agent report is never user confirmation. Skip greetings, usage checks, acknowledgements, questions, temporary requests, secrets and unconfirmed ideas.", lines)
 	}
 	_, err := s.drain(ctx, selector, &b.AutoSince)
 	return err

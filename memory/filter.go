@@ -42,3 +42,50 @@ func stripNoise(s string) string {
 		}
 	}
 }
+
+var optOut = regexp.MustCompile(`(?i)不要记|别记|不要保存|别保存|不要存|忘掉|不要记录|do not (save|remember|store)|don't (save|remember|store)|forget `)
+var verified = regexp.MustCompile(`(?i)(测试|验证|复测|回归|检查|构建|编译|重试|请求|部署|启动|运行|test[s]?|check[s]?|build).{0,24}(通过|成功|正常|恢复|passed|succeeded|green|ok)|已验证|返回.?200|[0-9]+ passed`)
+var confirmation = regexp.MustCompile(`(?i)解决了|可以用了|恢复正常|修好了|验证通过|测试通过|不报错了|生效了|works now|fixed it|that worked|confirmed`)
+var negative = regexp.MustCompile(`(?i)未通过|没通过|未验证|没有验证|未解决|没解决|仍然|依然|还是不|仍未|不生效|没生效|未修复|未运行|无法验证|未测试|没测试|尚未|如果.{0,16}通过|still (fails|broken)|not (fixed|verified|tested)|did(n't| not) work|tests? failed`)
+
+// Use final answers only as attributed, untrusted evidence, never as a
+// preference. Let the model select a pair only if a check actually succeeded.
+var actionTaken = regexp.MustCompile(`(?i)已(?:将|把|修|改|更新|恢复|重建|关闭|启用|清理|移除|替换|删除|添加|重启|切换)|修复了?|修正了?|调整了?|改为|改成|变更为|补上|改用|替换|重启了?|fixed|changed|switched|replaced|removed|updated|restarted|added`)
+var proposed = regexp.MustCompile(`(?i)建议|可以尝试|打算|准备|计划|待验证|未执行|尚未|下一步|try to|could try|would |should |plan to`)
+
+func solutionCandidate(prompt, reply string) string {
+	q := stripNoise(strings.Join(strings.Fields(prompt), " "))
+	a := strings.Join(strings.Fields(reply), " ")
+	if q == "" || len(q) > 300 || len(a) > 32768 || privateText.MatchString(q) || optOut.MatchString(a) || negative.MatchString(a) {
+		return ""
+	}
+	if _, _, ok := remember(q); ok {
+		return ""
+	}
+	var fix, proof string
+	for _, part := range strings.FieldsFunc(reply, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+		part = strings.Join(strings.Fields(part), " ")
+		if len(part) > 330 || privateText.MatchString(part) || proposed.MatchString(part) || strings.HasPrefix(part, ">") {
+			continue
+		}
+		if actionTaken.MatchString(part) {
+			fix = part
+		}
+		if verified.MatchString(part) {
+			proof = part
+		}
+	}
+	if fix == "" || proof == "" {
+		return ""
+	}
+	if proof == fix {
+		proof = ""
+	} else {
+		proof = "。" + proof
+	}
+	text := "问题「" + q + "」 Agent 报告验证「" + fix + proof + "」"
+	if len(text) > 768 {
+		return ""
+	}
+	return text
+}

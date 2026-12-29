@@ -17,6 +17,11 @@ import (
 func (s Store) QueueDir() string { return s.path + ".queue" }
 
 func (s Store) Automatic(ctx context.Context, on bool) (Book, error) {
+	if g, e := globalStore(s.root()).Read(); e != nil {
+		return Book{}, e
+	} else if g.Selection != nil {
+		return Book{}, fmt.Errorf("所有工作空间共用提取规则，请在记忆设置中修改")
+	}
 	if on {
 		if err := os.MkdirAll(s.QueueDir(), 0700); err != nil {
 			return Book{}, err
@@ -94,6 +99,20 @@ func (b *Book) learn(j job, choices []int) {
 			continue
 		}
 		line := j.Lines[idx]
+		// A fork can review the same exchange before or after its daily batch.
+		// Prefer a user-confirmed or more precise fork quotation for that turn.
+		if strings.HasPrefix(line, "问题「") && j.Turn != "" {
+			old := slices.IndexFunc(b.Notes, func(n Note) bool {
+				return n.SourceSession == j.Session && n.SourceTurn == j.Turn && strings.HasPrefix(n.Text, "问题「")
+			})
+			if old >= 0 {
+				n := b.Notes[old]
+				if n.Pinned || strings.Contains(n.Text, "用户确认「") || !strings.Contains(line, "处理「") {
+					continue
+				}
+				b.Notes = slices.Delete(b.Notes, old, old+1)
+			}
+		}
 		sum := sha256.Sum256([]byte(normalized(line)))
 		key := fmt.Sprintf("auto-%x", sum[:8])
 		n := Note{Key: key, Text: line, SourceTurn: j.Turn, SourceSession: j.Session, Updated: j.Finished}

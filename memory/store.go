@@ -37,15 +37,21 @@ type Note struct {
 }
 
 type Book struct {
-	ReviewDate    string    `json:"review_date,omitempty"`
-	ReviewBatches int       `json:"review_batches,omitempty"`
-	ReviewedTurns int       `json:"reviewed_turns,omitempty"`
-	Follow        bool      `json:"follow,omitempty"`
-	Core          []string  `json:"core,omitempty"`
-	LastRetired   int       `json:"last_retired,omitempty"`
-	Policy        *Policy   `json:"policy,omitempty"`
-	Failure       string    `json:"failure,omitempty"`
-	RetryAt       time.Time `json:"retry_at,omitzero"`
+	Selection     *Selection            `json:"selection,omitempty"`
+	ForkSince     time.Time             `json:"fork_since,omitzero"`
+	PendingForks  map[string]ForkTicket `json:"pending_forks,omitempty"`
+	LastFork      time.Time             `json:"last_fork,omitzero"`
+	ForkFailure   string                `json:"fork_failure,omitempty"`
+	CacheRead     int64                 `json:"cache_read,omitempty"`
+	ReviewDate    string                `json:"review_date,omitempty"`
+	ReviewBatches int                   `json:"review_batches,omitempty"`
+	ReviewedTurns int                   `json:"reviewed_turns,omitempty"`
+	Follow        bool                  `json:"follow,omitempty"`
+	Core          []string              `json:"core,omitempty"`
+	LastRetired   int                   `json:"last_retired,omitempty"`
+	Policy        *Policy               `json:"policy,omitempty"`
+	Failure       string                `json:"failure,omitempty"`
+	RetryAt       time.Time             `json:"retry_at,omitzero"`
 
 	AutoSince     time.Time `json:"auto_since,omitzero"`
 	LastTidy      time.Time `json:"last_tidy,omitzero"`
@@ -114,6 +120,23 @@ func (b Book) validate() error {
 }
 
 func (s Store) Enable(ctx context.Context, enabled bool) (Book, error) {
+	if g, err := globalStore(s.root()).Read(); err != nil {
+		return Book{}, err
+	} else if g.Selection != nil {
+		if g.Enabled && !enabled {
+			return Book{}, errors.New("已全局开启，请先在记忆设置中关闭全局启用")
+		}
+		if !g.Enabled {
+			keys := slices.DeleteFunc(g.Selection.Keys, func(k string) bool { return k == s.project })
+			if enabled {
+				keys = append(keys, s.project)
+			}
+			if err = globalStore(s.root()).rules(ctx, false, keys, g.Settings()); err != nil {
+				return Book{}, err
+			}
+		}
+		return s.Read()
+	}
 	return s.update(ctx, func(b *Book) error {
 		b.Follow = false
 		if enabled && !b.Enabled && b.Policy != nil && b.Policy.background() {
@@ -152,6 +175,7 @@ func (s Store) Forget(ctx context.Context, key string) (Book, error) {
 
 func (b *Book) forget(i int) {
 	b.Notes = slices.Delete(b.Notes, i, i+1)
+	b.PendingForks = nil
 	// Revoke outstanding jobs so an in-flight extraction cannot undo forget.
 	if !b.AutoSince.IsZero() {
 		b.AutoSince = time.Now().UTC()
@@ -204,6 +228,9 @@ func (s Store) update(ctx context.Context, change func(*Book) error) (Book, erro
 		saved.Enabled = false
 	}
 	data, err := json.MarshalIndent(saved, "", "  ")
+	if len(data) > maxFile {
+		return Book{}, errors.New("记忆库文件已满")
+	}
 	if err != nil {
 		return Book{}, err
 	}

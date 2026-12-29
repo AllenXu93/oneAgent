@@ -19,17 +19,20 @@ import (
 // Policy belongs to one local project. Empty CLI names never authorize a
 // transfer to an external provider.
 type Policy struct {
-	Mode        string `json:"mode"` // Background extraction only: manual (off), local or cli.
-	ReviewDaily bool   `json:"review_daily,omitempty"`
-	InjectSkill bool   `json:"inject_skill"`
-	Recall      bool   `json:"recall"`
-	Global      bool   `json:"global"`
-	Engine      string `json:"engine,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Daily       bool   `json:"daily"`
-	At          string `json:"at"`
-	TidyEngine  string `json:"tidy_engine,omitempty"`
-	TidyModel   string `json:"tidy_model,omitempty"`
+	IdleMinutes   int    `json:"idle_minutes,omitempty"`
+	ArchiveFork   bool   `json:"archive_fork,omitempty"`
+	ReviewReplies bool   `json:"review_replies,omitempty"`
+	Mode          string `json:"mode"` // Background extraction only: manual (off), local or cli.
+	ReviewDaily   bool   `json:"review_daily,omitempty"`
+	InjectSkill   bool   `json:"inject_skill"`
+	Recall        bool   `json:"recall"`
+	Global        bool   `json:"global"`
+	Engine        string `json:"engine,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Daily         bool   `json:"daily"`
+	At            string `json:"at"`
+	TidyEngine    string `json:"tidy_engine,omitempty"`
+	TidyModel     string `json:"tidy_model,omitempty"`
 }
 
 // Older versions represented Skill injection as an extraction choice.
@@ -60,14 +63,16 @@ func (b Book) Settings() Policy {
 }
 
 type Action struct {
-	Kind    string `json:"kind"`
-	Project string `json:"project,omitempty"`
-	Enabled bool   `json:"enabled,omitempty"`
-	Policy  Policy `json:"policy,omitempty"`
-	Global  bool   `json:"global,omitempty"`
-	Note    Note   `json:"note,omitempty"`
+	Selected []string `json:"selected,omitempty"`
+	Kind     string   `json:"kind"`
+	Project  string   `json:"project,omitempty"`
+	Enabled  bool     `json:"enabled,omitempty"`
+	Policy   Policy   `json:"policy,omitempty"`
+	Global   bool     `json:"global,omitempty"`
+	Note     Note     `json:"note,omitempty"`
 }
 type Snapshot struct {
+	Selected       []string `json:"selected,omitempty"`
 	Spaces         []Space  `json:"spaces"`
 	DefaultEnabled bool     `json:"default_enabled"`
 	Defaults       Policy   `json:"defaults"`
@@ -133,6 +138,14 @@ func localRuntime() string {
 	return path
 }
 func (s Store) configure(ctx context.Context, enabled bool, p Policy) error {
+	return s.savePolicy(ctx, enabled, p, nil)
+}
+
+func (s Store) savePolicy(ctx context.Context, enabled bool, p Policy, selection *Selection) error {
+	active := enabled || (selection != nil && len(selection.Keys) > 0)
+	if p.IdleMinutes < 0 || p.IdleMinutes > 1440 {
+		return errors.New("空闲时间需在 1 至 1440 分钟之间")
+	}
 	p = p.normalized()
 	if !slices.Contains([]string{"manual", "cli", "local"}, p.Mode) {
 		return errors.New("未知的轮后提取方式")
@@ -143,26 +156,48 @@ func (s Store) configure(ctx context.Context, enabled bool, p Policy) error {
 	if p.ReviewDaily && (!p.background() || !p.Daily) {
 		return errors.New("每日复盘需要开启定时整理并选择提取模型")
 	}
-	if enabled && p.Mode == "cli" {
+	if active && p.Mode == "cli" {
 		if err := checkEngine(p.Engine); err != nil {
 			return err
 		}
 	}
-	if enabled && p.Daily && p.TidyEngine != "" {
+	if active && p.Daily && p.TidyEngine != "" {
 		if err := checkEngine(p.TidyEngine); err != nil {
 			return err
 		}
 	}
-	if enabled && p.Mode == "local" && localRuntime() == "" {
+	if active && p.Mode == "local" && localRuntime() == "" {
 		return errors.New("本机未安装 MLX 记忆模型")
 	}
 	_, err := s.update(ctx, func(b *Book) error {
 		prev := b.Settings()
-		if !enabled || !p.background() {
+		now := time.Now().UTC()
+		changed := prev.ReviewDaily != p.ReviewDaily || prev.ReviewReplies != p.ReviewReplies || prev.Mode != p.Mode || prev.Engine != p.Engine || prev.Model != p.Model
+		if selection != nil {
+			selection.Since, selection.IdleSince = now, now
+			if old := b.Selection; old != nil && b.Enabled == enabled && slices.Equal(old.Keys, selection.Keys) {
+				if !changed {
+					selection.Since = old.Since
+				}
+				if prev.IdleMinutes > 0 && p.IdleMinutes > 0 {
+					selection.IdleSince = old.IdleSince
+				}
+			}
+			b.Selection = selection
 			b.AutoSince = time.Time{}
-		} else if b.AutoSince.IsZero() || prev.ReviewDaily != p.ReviewDaily || prev.Mode != p.Mode || prev.Engine != p.Engine || prev.Model != p.Model {
-			// Never send queued local data to a newly selected provider.
-			b.AutoSince = time.Now().UTC()
+		} else {
+			if b.Selection != nil {
+				return errors.New("请使用统一记忆设置")
+			}
+			if !enabled || !p.background() {
+				b.AutoSince = time.Time{}
+			} else if b.AutoSince.IsZero() || changed {
+				b.AutoSince = now
+			}
+			if !enabled || !b.Enabled || prev.IdleMinutes == 0 || p.IdleMinutes == 0 {
+				b.ForkSince = now
+				b.PendingForks = nil
+			}
 		}
 		b.Follow = false
 		b.Enabled, b.Policy = enabled, &p
@@ -207,7 +242,7 @@ func (s Store) edit(ctx context.Context, a Action) error {
 
 func Manage(ctx context.Context, root string, a Action) (Snapshot, error) {
 	out := Snapshot{LocalModel: localRuntime() != ""}
-	if a.Project == "" && a.Kind == "read" {
+	if a.Project == "" && (a.Kind == "read" || a.Kind == "rules") {
 		a.Project = GlobalScope
 	}
 	s, err := scopeStore(root, a.Project)
@@ -217,9 +252,17 @@ func Manage(ctx context.Context, root string, a Action) (Snapshot, error) {
 	g := globalStore(root)
 	switch a.Kind {
 	case "read":
+	case "rules":
+		err = s.rules(ctx, a.Enabled, a.Selected, a.Policy)
 	case "follow":
+		if current, e := g.Read(); e != nil || current.Selection != nil {
+			return out, errors.New("请使用统一记忆设置")
+		}
 		err = s.follow(ctx)
 	case "configure":
+		if current, e := g.Read(); e != nil || current.Selection != nil {
+			return out, errors.New("请使用统一记忆设置")
+		}
 		if a.Project == GlobalScope && a.Policy.normalized().background() {
 			return out, errors.New("全局默认设置不支持轮后提取")
 		}
@@ -266,6 +309,7 @@ func Manage(ctx context.Context, root string, a Action) (Snapshot, error) {
 			out.Projects = append(out.Projects, existing.project)
 		}
 	}
+	out.loadRules(root, global)
 	out.Settings = out.Book.Settings()
 	files, _ := os.ReadDir(s.QueueDir())
 	out.Pending = len(files)

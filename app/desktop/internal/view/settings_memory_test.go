@@ -43,6 +43,22 @@ func TestMemoryPages(t *testing.T) {
 		t.Fatal("daily review")
 	}
 	m.policy = m.snap.Settings
+	m.enabled = true
+	m.policy.IdleMinutes = 120
+	m.policy.ArchiveFork = true
+	m.policy.ReviewDaily = true
+	m.policy.Mode = "local"
+	if img := ui.Render(a.View, 900, 640, 1); img == nil {
+		t.Fatal("unified settings")
+	}
+	if !m.changed() {
+		t.Fatal("missing edits")
+	}
+	m.enabled = false
+	m.selected = []string{src.project}
+	if img := ui.Render(a.View, 900, 640, 1); img == nil {
+		t.Fatal("multi selection")
+	}
 	a.settings.tab = 8
 	a.memoryRequest(memory.Action{Kind: "save", Note: memory.Note{Key: "style", Text: "简洁回答"}})
 	if m.failure != "" || len(m.snap.Book.Notes) != 1 {

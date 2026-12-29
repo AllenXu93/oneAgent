@@ -131,12 +131,19 @@ func scopeStore(root, key string) (Store, error) {
 
 func (s Store) Read() (Book, error) {
 	b, err := s.readRaw()
-	if err != nil || s.project == GlobalScope || !b.Follow {
+	if err != nil || s.project == GlobalScope {
 		return b, err
 	}
 	defaults, err := globalStore(s.root()).readRaw()
 	if err != nil {
 		return Book{}, err
+	}
+	if defaults.Selection != nil {
+		b.applyRules(defaults)
+		return b, nil
+	}
+	if !b.Follow {
+		return b, nil
 	}
 	b.Enabled = defaults.Enabled
 	if defaults.Policy != nil {
