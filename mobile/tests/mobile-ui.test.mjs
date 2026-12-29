@@ -39,6 +39,8 @@ for (const scheme of ['light', 'dark']) {
       for (const bg of [c.canvas, c.sidebar]) assert.ok(contrast(c[key], bg) >= 4.5, key + ' on ' + bg)
     }
     assert.notEqual(c.running, c.warning)
+    for (const bg of [c.canvas, c.tint]) assert.ok(contrast(c.accent, bg) >= 4.5)
+    assert.ok(contrast(c.accentText, c.accent) >= 4.5)
   })
 
   test(scheme + ' busy composer keeps a visible progress indicator and locks submission', () => {
@@ -71,28 +73,76 @@ const surfaces = {
   ...Object.fromEntries(engines.map(id => [`../../assets/engines/${id}.png`, { uri: `/engines/${id}.png` }])),
   'react-native': web,
   'lucide-react-native': icons,
-  '@/lib/theme': { ...theme, useTheme: () => ({ c: theme.paletteFor('light'), scheme: 'light' }) },
+  '@/lib/theme': { ...theme, useTheme: () => ({ c: theme.paletteFor('light'), scheme: 'light', display: theme.defaults }) },
 }
 
 test('search results retain active filters and do not offer an inactive workspace switch', () => {
+  const { ListTabs, ListToolbar } = component('components/SessionNavigation.tsx', surfaces)
   const { SessionListHeader } = component('components/SessionListHeader.tsx', {
     ...surfaces,
     './StatusDot': component('components/StatusDot.tsx', surfaces),
   })
   const props = {
-    query: '', mode: 'workspace', summary: [2, 4], statusChoices: ['待回答'],
+    query: '', machine: 'all', summary: [2, 4], statusChoices: ['待回答'],
     filterCount: 1, filtering: true, resultCount: 2, unreadCount: 1,
   }
   const normal = renderToStaticMarkup(createElement(SessionListHeader, props))
-  assert.match(normal, /工作空间/)
+  const tabs = renderToStaticMarkup(createElement(ListTabs, { mode: 'workspace', unread: 124, bottom: 34 }))
+  assert.match(tabs, /会话，124 条未读/)
+  assert.match(tabs, />99\+</)
+  const searching = renderToStaticMarkup(createElement(ListToolbar, { ...props, searching: true, query: 'draft' }))
+  assert.match(searching, /退出搜索/)
+  assert.match(searching, /清除搜索/)
+  assert.doesNotMatch(searching, /新建会话/)
+  assert.match(tabs, /工作空间/)
+  assert.match(tabs, /看板/)
+  const bar = renderToStaticMarkup(createElement(ListToolbar, props))
+  assert.match(bar, /全部机器/)
+  assert.match(bar, /新建会话/)
+  assert.doesNotMatch(bar, /工作空间|看板/)
+  assert.match(tabs, /设置/)
+  assert.doesNotMatch(normal, /新建会话|工作空间|看板/)
   assert.match(normal, /待回答，2 条会话/)
   assert.match(normal, /运行中，4 条会话/)
-  assert.doesNotMatch(normal, />(待回答|运行中)</)
+  assert.match(normal, />待回答 2</)
+  assert.match(normal, />运行中 4</)
   const search = renderToStaticMarkup(createElement(SessionListHeader, { ...props, query: 'draft' }))
-  assert.match(search, /搜索结果/)
+  assert.match(search, /匹配 2 条会话/)
   assert.match(search, /清除条件/)
   assert.match(search, /未读 1/)
   assert.doesNotMatch(search, /工作空间/)
+})
+
+test('directory rows select the exact machine path even for duplicate project names', () => {
+  const buttons = []
+  const results = []
+  const { DirectoryPicker } = component('components/LocationPicker.tsx', {
+    ...surfaces,
+    'react-native': {
+      ...web,
+      Pressable: props => { buttons.push(props); return createElement(web.Pressable, props) },
+      useWindowDimensions: () => ({ height: 640, width: 320 }),
+      FlatList: ({ data, renderItem }) => data.map(item => createElement('div', { key: item.path }, renderItem({ item }))),
+    },
+    './RemoteDirectories': {},
+    '@/lib/directories': { filterDirectories: choices => choices, isAbsoluteDirectory: () => false },
+    '@/lib/format': { relative: () => '刚刚' },
+    './Sheet': { ...component('components/Sheet.tsx', { ...surfaces, 'react-native-safe-area-context': {} }),
+      Sheet: ({ children }) => children },
+  })
+  const paths = ['/code/app', '/new tree/app']
+  const html = renderToStaticMarkup(createElement(DirectoryPicker, {
+    machine: 'mac', current: paths[0], onChoose: path => results.push(path),
+    choices: paths.map((path, i) => ({ path, name: 'app', worktree: !!i })),
+  }))
+  for (const path of paths) assert.ok(html.includes(path))
+  assert.match(html, /Worktree/)
+  assert.match(html, /编辑目录路径/)
+  const rows = buttons.filter(button => button.accessibilityRole === 'button' && button.accessibilityState)
+  assert.deepEqual(rows.map(row => row.accessibilityState.selected), [true, false])
+  assert.deepEqual(results, [])
+  rows[1].onPress()
+  assert.deepEqual(results, [paths[1]])
 })
 
 test('the collapsed queue shows the first message and image count without rendering later drafts', () => {
@@ -399,4 +449,206 @@ test('only linked worktrees get a branch icon and screen reader label, without a
   assert.match(row(true), /branch-icon/)
   assert.doesNotMatch(row(true), /private\/worktrees/)
   assert.doesNotMatch(row(undefined), /branch-icon|独立工作树/)
+})
+
+test('board preview only shows the last three chat messages, preserving image order without fetching files', () => {
+  const { previewMessages } = component('components/SessionPreview.tsx', {
+    ...surfaces, '@/lib/api': {}, '@/lib/auth': {}, '@/lib/format': {}, './Sheet': {}, './StatusDot': {},
+  })
+  assert.deepEqual(previewMessages([
+    { type: 'user', text: 'old' },
+    { type: 'assistant', text: 'first' },
+    { type: 'user', parts: [{ type: 'text', text: 'A' }, { type: 'image', attachment_id: 'private' }, { type: 'text', text: 'B' }] },
+    { type: 'thinking', text: 'private' },
+    { type: 'tool', text: 'private' },
+    { type: 'assistant', text: 'last' },
+  ]), [
+    { role: 'assistant', text: 'first' }, { role: 'user', text: 'A〔图片〕B' }, { role: 'assistant', text: 'last' },
+  ])
+  assert.equal(previewMessages([{ type: 'user', text: 'y'.repeat(900) }])[0].text.length, 801)
+})
+
+test('board distinguishes preview from direct navigation and announces folded questions', () => {
+  const { SessionRow } = component('components/SessionRow.tsx', {
+    ...surfaces, '@/lib/format': component('lib/format.ts', {}), './StatusDot': {},
+  })
+  const markup = renderToStaticMarkup(createElement(SessionRow, {
+    session: { title: 'example', status: 'done' }, preview: true, childCount: 2,
+    hiddenWaiting: true, onToggle: () => {},
+  }))
+  assert.match(markup, /预览会话 example，已完成/)
+  assert.match(markup, /有子 Agent 待回答/)
+})
+
+test('dismissed and previous-connection previews discard late responses without marking read', async () => {
+  for (const action of ['close', 'switch', 'success']) {
+    let active = true, cleanup, resolve, signal
+    const updates = []
+    const { SessionPreview } = component('components/SessionPreview.tsx', {
+      ...surfaces,
+      react: {
+        useState: value => [value, next => updates.push(next)],
+        useEffect: effect => { cleanup = effect() },
+      },
+      '@/lib/auth': { useAuth: () => ({ gateway: 'https://example.invalid', token: 'fixture', isCurrentConnection: () => active }) },
+      '@/lib/api': { api: {
+        events: (_gateway, _token, ref, view, tail, _window, request) => {
+          assert.equal(view, 'chat')
+          assert.equal(tail, 8)
+          assert.equal(ref.native_id, 'one')
+          signal = request
+          return new Promise(done => { resolve = done })
+        },
+        markRead: () => assert.fail('previews are not reads'),
+      } },
+      '@/lib/format': component('lib/format.ts', {}),
+      './Sheet': { Sheet: () => null },
+      './StatusDot': component('components/StatusDot.tsx', surfaces),
+    })
+    renderToStaticMarkup(createElement(SessionPreview, {
+      session: { title: 'sample', native_id: 'one', machine: 'test', engine: 'codex', status: 'done' },
+    }))
+    if (action === 'close') cleanup()
+    if (action === 'switch') active = false
+    resolve({ events: [{ type: 'assistant', text: 'sample' }] })
+    await new Promise(done => setImmediate(done))
+    assert.equal(signal.aborted, action === 'close')
+    assert.deepEqual(updates, action === 'success' ? [[{ role: 'assistant', text: 'sample' }]] : [])
+    cleanup()
+  }
+})
+
+test('new conversations use the chat composer, and picking a directory never submits the draft', async () => {
+  const hooks = []
+  let cursor, composer, directory, machine
+  const sends = []
+  const { default: NewSession } = component('app/new.tsx', {
+    ...surfaces,
+    react: {
+      ...require('react'),
+      useState(initial) {
+        const slot = cursor++
+        if (!(slot in hooks)) hooks[slot] = initial
+        return [hooks[slot], next => { hooks[slot] = next }]
+      },
+    },
+    'react-native': { ...web, Keyboard: { dismiss() {} } },
+    '../../assets/icon.png': { uri: '/icon.png' },
+    'expo-router': { useLocalSearchParams: () => ({ machine: 'demo' }), useFocusEffect() {} },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+    '@/lib/auth': { useAuth: () => ({ token: 'fixture', isCurrentConnection: () => true }) },
+    '@/lib/completionDevice': { notificationScope: () => 'demo' },
+    '@/lib/gatewayStream': { useGatewayFeed: () => ({ list: { sessions: [{ machine: 'demo', engine: 'claude' }] }, groups: [] }) },
+    '@/lib/api': {}, '@/lib/directories': { directoryChoices: () => [], directoryName: path => path.split('/').at(-1) },
+    '@/lib/format': {}, '@/lib/session-speed': {}, '@/lib/sessionControls': component('lib/sessionControls.ts', {}),
+    '@/lib/pendingSend': { prepareSend: (draft, images) => ({ ...draft, images }) },
+    '@/components/Composer': { Composer: props => { composer = props; return null } },
+    '@/components/Sheet': { Sheet: () => null },
+    '@/components/ModelEffortSheets': { ModelEffortSheets: () => null },
+    '@/components/LocationPicker': {
+      DirectoryPicker: props => { directory = props; return null },
+      MachinePicker: props => { machine = props; return null },
+    },
+    '@/components/PendingDelivery': {
+      usePendingDelivery: () => ({ send: async draft => { sends.push(draft) } }),
+    },
+  })
+  function render() {
+    cursor = 0
+    return renderToStaticMarkup(createElement(NewSession))
+  }
+  render()
+  const html = render()
+  assert.match(html, /新对话.*想做点什么.*选择 Agent，Claude.*选择机器，demo.*选择工作目录，尚未选择/s)
+  assert.doesNotMatch(html, /创建并发送|运行位置|首条消息|<textarea/)
+  assert.equal(composer.canQueue, false)
+  const images = [{ uri: 'fixture:image' }]
+  assert.equal(await composer.onSend('', false, images), false)
+  render()
+  assert.equal(directory.machine, 'demo')
+  directory.onChoose('/work/a b')
+  render()
+  assert.deepEqual(sends, [])
+  await composer.onSend('', false, images)
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0].input.cwd, '/work/a b')
+  assert.deepEqual(sends[0].images, images)
+  assert.equal(machine, undefined)
+})
+
+test('new drafts have direct generation controls while replies keep queue space', () => {
+  const actions = new Map()
+  const selected = []
+  const { Composer } = component('components/Composer.tsx', {
+    ...surfaces,
+    'react-native': { ...web, Pressable: props => {
+      actions.set(props.accessibilityLabel, props.onPress)
+      return createElement(web.Pressable, props)
+    } },
+    '@/lib/composerDrafts': component('lib/composerDrafts.ts', {}),
+    './DraftImages': { AddImages: () => null, DraftImages: () => null },
+  })
+  function render(props) {
+    actions.clear()
+    renderToStaticMarkup(createElement(Composer, {
+      connection: () => true, modelLabel: 'model-a', effortLabel: '高',
+      onPickSettings: key => selected.push(key), ...props,
+    }))
+  }
+  render({ fast: 'inherited' })
+  actions.get('选择模型，model-a')()
+  actions.get('思考等级，高')()
+  actions.get('速度模式，速度跟随 CLI')()
+  assert.deepEqual(selected, ['model', 'effort', 'speed'])
+  render({})
+  assert.ok(![...actions.keys()].some(key => key?.includes('速度模式')))
+  render({ session: 'existing', canQueue: true, fast: 'priority' })
+  actions.get('生成设置，model-a，思考等级 高，Fast 已开启')()
+  assert.equal(selected.at(-1), 'settings')
+  assert.ok(actions.has('排队发送'))
+  assert.ok(!actions.has('思考等级，高'))
+})
+
+test('new chat speed selection preserves CLI inheritance as a distinct option', () => {
+  const rows = []
+  const changes = []
+  const { ModelEffortSheets } = component('components/ModelEffortSheets.tsx', {
+    ...surfaces, '@/lib/format': {},
+    './Sheet': {
+      Sheet: ({ children }) => children, SheetSection: ({ children }) => children,
+      MenuRow: props => { rows.push(props); return null },
+    },
+  })
+  renderToStaticMarkup(createElement(ModelEffortSheets, {
+    picker: 'speed', models: [], efforts: [], speed: { value: 'default', onChange: value => changes.push(value) },
+  }))
+  assert.deepEqual(rows.map(row => row.selected), [false, true, false])
+  rows.forEach(row => row.onPress())
+  assert.deepEqual(changes, ['', 'default', 'priority'])
+})
+
+test('leaving the remote browser cancels the listing and ignores a late response', async () => {
+  let cleanup, resolve, signal
+  const updates = []
+  const { RemoteDirectories } = component('components/RemoteDirectories.tsx', {
+    ...surfaces,
+    react: {
+      useState: value => [value, next => updates.push(next)],
+      useEffect: effect => { cleanup = effect() },
+    },
+    'react-native': { ...web, useWindowDimensions: () => ({ height: 640, width: 320 }), FlatList: () => null },
+    '@/lib/auth': { useAuth: () => ({ token: 'test', isCurrentConnection: () => true }) },
+    '@/lib/api': { api: { browseDirectories: (_gateway, _token, name, path, after, abort) => {
+      assert.deepEqual([name, path, after], ['demo', '', ''])
+      signal = abort
+      return new Promise(done => { resolve = done })
+    } } },
+    '@/lib/directories': {}, './Sheet': {},
+  })
+  renderToStaticMarkup(createElement(RemoteDirectories, { machine: 'demo' }))
+  cleanup()
+  assert.equal(signal.aborted, true)
+  resolve({ path: '', parent: '', entries: ['/demo'] })
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual(updates, [])
 })

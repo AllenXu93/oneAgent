@@ -12,7 +12,7 @@ import {
 import Constants from 'expo-constants'
 import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { ChevronRight, LogOut, X } from 'lucide-react-native'
+import { Bell, ChartNoAxesColumn, ChevronRight, Info, LogOut, Monitor, Palette, Timer, X } from 'lucide-react-native'
 
 import { supportsSystem, useNotificationSettings } from '@/components/CompletionNotifications'
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
@@ -31,7 +31,7 @@ import { deleteCache, readCache, writeCache } from '@/lib/cache'
 import { useGatewayFeed } from '@/lib/gatewayStream'
 import { GatewayForm, GatewayLogin } from '@/components/GatewayLogin'
 import { cacheHit, money, relative, shortPath, tokenCount, workspaceKey } from '@/lib/format'
-import { useTheme } from '@/lib/theme'
+import { useTheme, type Display } from '@/lib/theme'
 import { workspaceIndex } from '@/lib/tree'
 
 type EditMode = 'gateway' | 'token' | null
@@ -99,13 +99,14 @@ type SettingsGroup = 'connection' | 'usage' | 'notifications' | 'appearance' | '
 
 // The top level is an index, not the settings themselves. Each group opens a
 // second-level sheet, so the page stays short however many machines report in.
-const settingsGroups: { id: SettingsGroup; title: string }[] = [
-  { id: 'connection', title: '连接与机器' },
-  { id: 'usage', title: '用量与价格' },
-  { id: 'notifications', title: '通知' },
-  { id: 'appearance', title: '外观' },
-  { id: 'automation', title: '自动化' },
-  { id: 'about', title: '关于' },
+const themes = { system: '跟随系统', light: '浅色', dark: '深色' }
+const settingsGroups: { id: SettingsGroup; title: string; icon: typeof Bell }[] = [
+  { id: 'connection', title: '连接与机器', icon: Monitor },
+  { id: 'usage', title: '用量与价格', icon: ChartNoAxesColumn },
+  { id: 'notifications', title: '通知', icon: Bell },
+  { id: 'appearance', title: '外观', icon: Palette },
+  { id: 'automation', title: '自动化', icon: Timer },
+  { id: 'about', title: '关于', icon: Info },
 ]
 
 function SignedIn({
@@ -119,7 +120,7 @@ function SignedIn({
   version: string
   onLeave: () => void
 }) {
-  const { c } = useTheme()
+  const { c, display } = useTheme()
   const insets = useSafeAreaInsets()
   const { scope, connected, error, list } = useGatewayFeed()
   const notifications = useNotificationSettings()
@@ -133,7 +134,7 @@ function SignedIn({
     connection: '网关、令牌、设备与工作空间',
     usage: '近 7 天花费与 token',
     notifications: notifications.prefs.enabled ? notifications.status : '已关闭',
-    appearance: '主题跟随系统',
+    appearance: [themes[display.theme], display.density === 'compact' ? '紧凑列表' : '舒适列表', display.size + ' 号字'].join(' · '),
     automation: '定时任务',
     about: `版本 ${version}`,
   }
@@ -147,19 +148,20 @@ function SignedIn({
             { backgroundColor: c.canvas, borderColor: c.border },
           ]}
         >
-          <Text style={[styles.connectionTitle, { color: c.text }]}>已登录</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+            <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: error ? c.danger : connected ? c.success : c.warning }} />
+            <Text accessibilityLiveRegion="polite" style={[styles.connectionTitle, { color: c.text }]}>{connectionStatus}</Text>
+          </View>
           <Text selectable style={[styles.hintText, { color: c.muted }]}>{gateway}</Text>
-          <Text accessibilityLiveRegion="polite" style={[styles.hintText, { color: c.text }]}>{connectionStatus}</Text>
         </View>
 
-        <View style={[styles.card, { backgroundColor: c.canvas, borderColor: c.border, padding: 4 }]}>
-          {settingsGroups.map((item) => (
-            <MenuRow
-              key={item.id}
-              label={item.title}
-              detail={details[item.id]}
-              onPress={() => setGroup(item.id)}
-            />
+        <View style={[styles.card, { backgroundColor: c.canvas, borderColor: c.border, padding: 5 }]}>
+          {settingsGroups.map(({ id, title, icon: Icon }, i) => (
+            <View key={id}>
+              {i > 0 ? <View style={{ height: StyleSheet.hairlineWidth, marginLeft: 48, backgroundColor: c.border }} /> : null}
+              <MenuRow label={title} detail={details[id]} icon={<Icon size={20} color={c.accent} strokeWidth={1.8} />}
+                onPress={() => setGroup(id)} />
+            </View>
           ))}
         </View>
 
@@ -182,8 +184,8 @@ function SignedIn({
             },
           ]}
         >
-          <LogOut size={16} color={c.text} strokeWidth={1.8} />
-          <Text style={{ color: c.text, fontSize: 15, flexShrink: 1 }}>退出登录</Text>
+          <LogOut size={16} color={c.danger} strokeWidth={1.8} />
+          <Text style={{ color: c.danger, fontSize: 15, flexShrink: 1 }}>退出登录</Text>
         </Pressable>
       </ScrollView>
 
@@ -233,11 +235,7 @@ function SignedIn({
               </SheetSection>
             ) : null}
 
-            {group === 'appearance' ? (
-              <SheetSection>
-                <Row label="主题" value="跟随系统" />
-              </SheetSection>
-            ) : null}
+            {group === 'appearance' ? <Appearance /> : null}
 
             {group === 'automation' ? (
               <SheetSection>
@@ -668,6 +666,45 @@ function Row({ label, value, onPress }: { label: string; value: string; onPress?
   )
 }
 
+function Appearance() {
+  const { c, display, update, saveError } = useTheme()
+  function options<K extends keyof Display>(label: string, key: K, values: [Display[K], string][]) {
+    return (
+      <View style={{ gap: 9 }}>
+        <Text style={{ color: c.text, fontSize: 15, fontWeight: '600' }}>{label}</Text>
+        <View style={{ flexDirection: 'row', gap: 5, padding: 4, borderRadius: 14, backgroundColor: c.hover }}>
+          {values.map(([value, name]) => {
+            const selected = display[key] === value
+            return (
+              <Pressable key={value} accessibilityRole="radio" accessibilityLabel={label + '，' + name}
+                accessibilityState={{ checked: selected }} onPress={() => update({ [key]: value })}
+                style={({ pressed }) => ({
+                  flex: 1, borderRadius: 11, alignItems: 'center', justifyContent: 'center', minHeight: 44,
+                  backgroundColor: selected ? c.canvas : pressed ? c.pressed : 'transparent',
+                })}>
+                <Text style={{ color: selected ? c.accent : c.muted, fontSize: 14, fontWeight: selected ? '600' : '400' }}>{name}</Text>
+              </Pressable>
+            )
+          })}
+        </View>
+      </View>
+    )
+  }
+  return (
+    <View style={{ padding: 18, gap: 20 }}>
+      {options('主题', 'theme', [['system', themes.system], ['light', themes.light], ['dark', themes.dark]])}
+      {options('会话列表', 'density', [['regular', '舒适'], ['compact', '紧凑']])}
+      {options('对话字号', 'size', [[15, '小'], [16, '标准'], [18, '大']])}
+      <View style={{ borderRadius: 15, padding: 16, gap: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border }}>
+        <Text style={{ color: c.muted, fontSize: 12 }}>对话预览</Text>
+        <Text style={{ color: c.text, alignSelf: 'flex-end', fontSize: display.size, padding: 12, borderRadius: 14, backgroundColor: c.bubble }}>今天的进度怎么样？</Text>
+        <Text style={{ color: c.text, fontSize: display.size, lineHeight: Math.round(display.size * 1.5) }}>测试已通过。接下来我会检查看板和会话列表。</Text>
+      </View>
+      {saveError ? <Text accessibilityLiveRegion="polite" style={{ color: c.danger }}>外观已生效，但未能保存到本机。</Text> : null}
+    </View>
+  )
+}
+
 const styles = StyleSheet.create({
   headerTitle: {
     flex: 1,
@@ -700,7 +737,7 @@ const styles = StyleSheet.create({
   },
   card: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
+    borderRadius: 17,
     overflow: 'hidden',
   },
   sectionTitle: {

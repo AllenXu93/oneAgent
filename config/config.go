@@ -40,9 +40,10 @@ type Config struct {
 	} `toml:"work"`
 	Remote struct {
 		// AcceptCommands lets anyone with database access start agents here.
-		AcceptCommands    bool `toml:"accept_commands"`
-		GitHubReviews     bool `toml:"github_reviews"`
-		GitHubReviewWrite bool `toml:"github_review_write"`
+		AcceptCommands    bool     `toml:"accept_commands"`
+		BrowseRoots       []string `toml:"browse_roots"`
+		GitHubReviews     bool     `toml:"github_reviews"`
+		GitHubReviewWrite bool     `toml:"github_review_write"`
 		// Enabled turns the gateway connection off while keeping URL and Token,
 		// so the desktop can switch remote mode back on without the token again.
 		// Nil means on when URL is set, so an older config keeps working.
@@ -183,6 +184,11 @@ func Load(path string) (Config, error) {
 		if cfg.Machine, err = os.Hostname(); err != nil {
 			return cfg, err
 		}
+	}
+	for i, dir := range cfg.Remote.BrowseRoots {
+		// Resolve configured aliases once. Replacing a directory with a
+		// symlink later must not silently widen remote browsing permissions.
+		cfg.Remote.BrowseRoots[i] = realpath(expand(dir, home))
 	}
 	for i, dir := range cfg.Work.Roots {
 		cfg.Work.Roots[i] = expand(dir, home)

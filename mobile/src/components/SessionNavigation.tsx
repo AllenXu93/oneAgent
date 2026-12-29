@@ -1,0 +1,127 @@
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import {
+  ChevronDown, Columns3, FolderKanban, ListFilter, MessagesSquare, Monitor,
+  Plus, Search, Settings, X,
+} from 'lucide-react-native'
+
+import type { MyMode } from '@/lib/tree'
+import { useTheme } from '@/lib/theme'
+
+const tabs = [
+  ['recent', '会话', MessagesSquare],
+  ['workspace', '工作空间', FolderKanban],
+  ['board', '看板', Columns3],
+] as const
+
+export function ListTabs({ mode, setMode, bottom, unread, openSettings }: {
+  mode: MyMode; setMode: (mode: MyMode) => void; bottom: number; unread: number; openSettings: () => void
+}) {
+  const { c } = useTheme()
+  const surface = { borderColor: c.border, backgroundColor: c.surface }
+  return (
+    <View style={[styles.dock, { paddingBottom: Math.max(10, bottom) }]}>
+      <View style={[styles.tabs, styles.raised, surface]} accessibilityRole="tablist">
+        {tabs.map(([id, label, Icon]) => {
+          const active = mode === id
+          const color = active ? c.accent : c.text
+          const count = id === 'recent' ? unread : 0
+          return (
+            <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: active }}
+              accessibilityLabel={count ? label + '，' + count + ' 条未读' : label}
+              accessibilityHint={active ? '回到列表顶部' : undefined}
+              onPress={() => setMode(id)}
+              style={({ pressed }) => [styles.tab, { backgroundColor: pressed ? c.pressed : active ? c.tint : 'transparent' }]}>
+              <View>
+                <Icon size={21} strokeWidth={active ? 2 : 1.7} color={color} />
+                {count > 0 ? (
+                  <View style={[styles.unread, { backgroundColor: c.accent }]}>
+                    <Text style={{ color: c.accentText, fontSize: 10, fontWeight: '700' }} maxFontSizeMultiplier={1.3}>
+                      {count > 99 ? '99+' : count}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={{ color, fontSize: 12, fontWeight: active ? '600' : '500', textAlign: 'center' }}>{label}</Text>
+            </Pressable>
+          )
+        })}
+      </View>
+      <Pressable accessibilityRole="button" accessibilityLabel="设置" onPress={openSettings}
+        style={({ pressed }) => [styles.settings, styles.raised, surface, pressed && { backgroundColor: c.pressed }]}>
+        <Settings size={23} strokeWidth={1.8} color={c.text} />
+      </Pressable>
+    </View>
+  )
+}
+
+export function ListToolbar({ machine, openMachines, filterCount, openFilters, openSearch, create,
+  searching, query, setQuery, closeSearch }: {
+  machine: string; openMachines: () => void; filterCount: number; openFilters: () => void
+  openSearch: () => void; create: () => void; searching: boolean
+  query: string; setQuery: (text: string) => void; closeSearch: () => void
+}) {
+  const { c } = useTheme()
+  const all = machine === 'all'
+  const button = ({ pressed }: { pressed: boolean }) =>
+    [styles.circle, { borderColor: c.border, backgroundColor: pressed ? c.pressed : c.surface }]
+  return (
+    <View style={styles.bar}>
+      {searching ? (
+        <View style={[styles.search, { backgroundColor: c.hover }]}>
+          <Search size={18} color={c.muted} />
+          <TextInput autoFocus value={query} onChangeText={setQuery} accessibilityLabel="搜索会话"
+            placeholder="搜索会话、项目或 Agent" placeholderTextColor={c.muted}
+            maxLength={128} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
+            style={[styles.input, { color: c.text }]} />
+          {query ? <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="清除搜索"
+            style={styles.action}><X size={17} color={c.muted} /></Pressable> : null}
+        </View>
+      ) : (
+        <Pressable accessibilityRole="button" onPress={openMachines} style={styles.machine}
+          accessibilityLabel={all ? '全部机器，切换机器' : '当前机器 ' + machine + '，切换机器'}>
+          <View style={[styles.machineIcon, { backgroundColor: c.tint }]}>
+            <Monitor size={19} color={c.accent} />
+          </View>
+          <Text numberOfLines={1} style={{ color: c.text, fontSize: 15, fontWeight: '600', flexShrink: 1 }}>{all ? '全部机器' : machine}</Text>
+          <ChevronDown size={14} color={c.muted} />
+        </Pressable>
+      )}
+      <Pressable accessibilityRole="button" accessibilityLabel={filterCount ? '筛选，已选 ' + filterCount + ' 项' : '筛选'}
+        onPress={openFilters} style={button}>
+        <ListFilter size={20} color={filterCount ? c.accent : c.muted} />
+        {filterCount > 0 ? <View style={[styles.dot, { backgroundColor: c.accent }]} /> : null}
+      </Pressable>
+      {searching ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="退出搜索" onPress={closeSearch} style={styles.action}>
+          <Text style={{ color: c.accent, fontSize: 15 }}>取消</Text>
+        </Pressable>
+      ) : (
+        <>
+          <Pressable accessibilityRole="button" accessibilityLabel="搜索会话" onPress={openSearch} style={button}>
+            <Search size={20} color={c.muted} />
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="新建会话" onPress={create} style={button}>
+            <Plus size={23} color={c.text} strokeWidth={1.8} />
+          </Pressable>
+        </>
+      )}
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 14, paddingVertical: 7 },
+  machine: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  machineIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  search: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 12, borderRadius: 22 },
+  input: { flex: 1, minWidth: 0, minHeight: 44, fontSize: 15, paddingVertical: 6 },
+  action: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  circle: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  dot: { width: 7, height: 7, borderRadius: 4, position: 'absolute', top: 6, right: 6 },
+  dock: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingTop: 9 },
+  raised: { borderWidth: 1, shadowColor: '#101820', shadowOpacity: 0.1, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 4 },
+  tabs: { flex: 1, flexDirection: 'row', borderRadius: 36, padding: 4 },
+  tab: { minWidth: 44, minHeight: 52, flex: 1, justifyContent: 'center', alignItems: 'center', gap: 3, borderRadius: 30, paddingVertical: 4 },
+  settings: { width: 60, height: 60, borderRadius: 30, justifyContent: 'center', alignItems: 'center' },
+  unread: { position: 'absolute', left: 14, top: -5, borderRadius: 12, minWidth: 17, minHeight: 17, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+})

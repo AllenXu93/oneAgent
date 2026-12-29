@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react'
 import { Platform, useColorScheme } from 'react-native'
 
 // Desktop neutrals with status colors tuned for small labels on mobile.
@@ -14,6 +15,7 @@ export interface Palette {
   border: string
   text: string
   muted: string
+  tint: string
   accent: string
   accentText: string
   success: string
@@ -25,40 +27,42 @@ export interface Palette {
 
 const light: Palette = {
   canvas: '#FFFFFF',
-  sidebar: '#F6F7F8',
+  sidebar: '#F5F7F8',
   surface: '#FFFFFF',
-  bubble: '#F5F6F9',
+  bubble: '#E9F4F2',
   input: '#FFFFFF',
-  hover: '#F2F3F6',
-  pressed: '#E8E9ED',
-  border: '#E9EAED',
-  text: '#333333',
-  muted: '#646872',
-  accent: '#333333',
+  hover: '#EFF3F4',
+  pressed: '#DFE7E8',
+  border: '#DFE5E7',
+  text: '#1C252C',
+  muted: '#5A6873',
+  tint: '#E0F3EF',
+  accent: '#08766D',
   accentText: '#FFFFFF',
-  success: '#137333',
-  running: '#215CB3',
-  warning: '#995400',
+  success: '#177449',
+  running: '#255EB5',
+  warning: '#945100',
   danger: '#BD2424',
   overlay: 'rgba(0,0,0,0.32)',
 }
 
 const dark: Palette = {
-  canvas: '#1C1C1E',
-  sidebar: '#151517',
-  surface: '#232429',
-  bubble: '#2E2E2E',
-  input: '#232429',
-  hover: '#2E3035',
-  pressed: '#3A3C42',
-  border: '#3A3C42',
+  canvas: '#14181D',
+  sidebar: '#101419',
+  surface: '#1C2229',
+  bubble: '#203934',
+  input: '#1C2229',
+  hover: '#252D35',
+  pressed: '#313B44',
+  border: '#313B44',
   text: '#F2F2F2',
-  muted: '#A5A9B2',
-  accent: '#F2F2F2',
-  accentText: '#1C1C1E',
-  success: '#79FF92',
+  muted: '#A7B4BF',
+  tint: '#1A3B3A',
+  accent: '#6CDACB',
+  accentText: '#14181D',
+  success: '#6DDBA3',
   running: '#80B7FF',
-  warning: '#FFA02C',
+  warning: '#F9B968',
   danger: '#FF777D',
   overlay: 'rgba(0,0,0,0.55)',
 }
@@ -67,9 +71,19 @@ export function paletteFor(scheme: Scheme): Palette {
   return scheme === 'dark' ? dark : light
 }
 
-export function useTheme(): { scheme: Scheme; c: Palette } {
-  const scheme: Scheme = useColorScheme() === 'dark' ? 'dark' : 'light'
-  return { scheme, c: paletteFor(scheme) }
+export type Display = { theme: Scheme | 'system'; density: 'compact' | 'regular'; size: 15 | 16 | 18 }
+export const defaults: Display = { theme: 'system', density: 'regular', size: 16 }
+export const DisplayContext = createContext<{
+  display: Display
+  update: (change: Partial<Display>) => void
+  saveError: boolean
+}>({ display: defaults, update: () => {}, saveError: false })
+
+export function useTheme() {
+  const prefs = useContext(DisplayContext)
+  const system = useColorScheme() === 'dark' ? 'dark' : 'light'
+  const scheme = prefs.display.theme === 'system' ? system : prefs.display.theme
+  return { ...prefs, scheme, c: paletteFor(scheme) }
 }
 
 export const radius = 10

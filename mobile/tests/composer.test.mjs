@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { composerDraft, saveComposerDraft } from '../src/lib/composerDrafts.ts'
-import { cancelTarget, incompatibleSetting } from '../src/lib/sessionControls.ts'
+import { selectNewEngine, cancelTarget, incompatibleSetting } from '../src/lib/sessionControls.ts'
 
 test('in-memory draft expires and cannot cross a conversation or a login', () => {
   let current = true
@@ -33,4 +33,12 @@ test('validate inherited and selected effort against available model capabilitie
   assert.equal(incompatibleSetting('low', ['low']), false)
   assert.equal(incompatibleSetting('high', []), false)
   assert.equal(incompatibleSetting('', ['low']), false)
+})
+
+test('a late machine catalog can replace a suggestion, never an explicit Agent choice', () => {
+  const catalog = [{ cli: 'codex', installed: true }, { cli: 'claude', installed: false }]
+  assert.equal(selectNewEngine('claude', undefined, catalog), 'codex')
+  assert.equal(selectNewEngine('claude', 'claude', catalog), 'claude')
+  assert.equal(selectNewEngine('claude', '', catalog), '')
+  assert.equal(selectNewEngine('agy', undefined, undefined), 'agy')
 })

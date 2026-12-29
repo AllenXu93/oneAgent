@@ -126,7 +126,7 @@ export function SwipeRow({
         ))}
       </View>
       <Animated.View
-        style={{ backgroundColor: c.sidebar, transform: [{ translateX }] }}
+        style={{ backgroundColor: c.canvas, transform: [{ translateX }] }}
       >
         <View accessibilityElementsHidden={revealed} importantForAccessibility={revealed ? 'no-hide-descendants' : 'auto'}>
           {children}

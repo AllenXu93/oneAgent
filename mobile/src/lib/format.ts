@@ -139,6 +139,12 @@ export function clock(iso?: string): string {
 export function statusLabel(session: { status: string; incomplete_reason?: string }): string {
   if (isRunningStatus(session.status)) return '运行中'
   switch (session.status) {
+    case 'waiting':
+      return '待回答'
+    case 'blocked':
+      return '受阻'
+    case 'interrupted':
+      return '已中断'
     case 'held':
       return '收尾中'
     case 'incomplete':
@@ -214,8 +220,7 @@ export function statusTone(session: StatusLike): Tone {
 // isLive marks the sessions worth putting above the rest: a turn is running,
 // or the agent stopped to ask something.
 export function isLive(session: { status: string; incomplete_reason?: string }): boolean {
-  if (session.status === 'in_progress' || session.status === 'held') return true
-  return session.status === 'incomplete' && session.incomplete_reason === 'input_required'
+  return isRunningStatus(session.status) || session.status === 'held' || needsAnswer(session)
 }
 
 export const listStatuses = ['仅活跃', '运行中', '待处理', '待回答', '已结束', '已完成', '失败'] as const
@@ -225,6 +230,7 @@ export type ListStatus = typeof listStatuses[number]
 export function listStatus(session: StatusLike, now: number): '运行中' | '待处理' | '已结束' | undefined {
   const { status, incomplete_reason: reason, updated_at } = session
   if (isRunningStatus(status)) return '运行中'
+  if (needsAnswer(session)) return '待处理'
   const age = now - Date.parse((updated_at ?? '').replace(/(\.\d{3})\d+/, '$1'))
   if (['completed', 'done', 'idle', 'cancelled', 'stopped', 'archived'].includes(status) ||
       (status === 'incomplete' && reason !== 'input_required' && age > abandonedAfter)) return '已结束'
@@ -232,12 +238,16 @@ export function listStatus(session: StatusLike, now: number): '运行中' | '待
   return undefined
 }
 
+export function needsAnswer(session: StatusLike): boolean {
+  return session.status === 'waiting' || (session.status === 'incomplete' && session.incomplete_reason === 'input_required')
+}
+
 export function listStatusMatches(session: StatusLike, choice: ListStatus, now: number): boolean {
   switch (choice) {
     case '仅活跃':
-      return isLive(session) || isRunningStatus(session.status)
+      return isLive(session)
     case '待回答':
-      return session.status === 'waiting' || (session.status === 'incomplete' && session.incomplete_reason === 'input_required')
+      return needsAnswer(session)
     case '已完成':
     case '失败':
       return statusLabel(session) === choice

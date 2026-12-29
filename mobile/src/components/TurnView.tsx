@@ -398,12 +398,12 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
 }
 
 function UserBlock({ block, turnID }: { block: TurnBlock; turnID?: string }) {
-  const { c } = useTheme()
+  const { c, display } = useTheme()
   return (
     <View style={styles.userWrap}>
       <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
         <MessageParts parts={block.parts} text={block.text ?? ''} turnID={turnID}
-          renderText={value => value ? <Text selectable style={[styles.body, { color: c.text }]}>{value}</Text> : null} />
+          renderText={value => value ? <Text selectable style={[styles.body, { color: c.text, fontSize: display.size, lineHeight: Math.round(display.size * 1.5) }]}>{value}</Text> : null} />
       </View>
       <View style={styles.stampRow}>
         <Text style={[styles.stamp, { color: c.muted }]}>{clock(block.time)}</Text>
@@ -484,11 +484,11 @@ export const TurnRow = memo(
 // EchoRow is a message typed on the phone that the transcript has not caught
 // up with yet, drawn where the real message will land.
 export function EchoRow({ text, at, images, state }: { text: string; at: string; images: DraftImage[]; state: string }) {
-  const { c } = useTheme()
+  const { c, display } = useTheme()
   return (
     <View style={styles.userWrap}>
       <View style={[styles.userBubble, { backgroundColor: c.bubble }]}>
-        {text ? <Text selectable style={[styles.body, { color: c.text }]}>{text}</Text> : null}
+        {text ? <Text selectable style={[styles.body, { color: c.text, fontSize: display.size, lineHeight: Math.round(display.size * 1.5) }]}>{text}</Text> : null}
         <DraftImages images={images} />
       </View>
       <View style={styles.stampRow}>

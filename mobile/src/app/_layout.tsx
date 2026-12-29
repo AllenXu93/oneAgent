@@ -4,6 +4,7 @@ import { View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import { CompletionNotifications } from '@/components/CompletionNotifications'
+import { DisplayProvider } from '@/components/DisplayProvider'
 import { AuthProvider, useAuth } from '@/lib/auth'
 import { GatewayStreamProvider } from '@/lib/gatewayStream'
 import { useTheme } from '@/lib/theme'
@@ -11,13 +12,15 @@ import { useTheme } from '@/lib/theme'
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
-      <AuthProvider>
-        <GatewayStreamProvider>
-          <CompletionNotifications>
-            <RootNavigator />
-          </CompletionNotifications>
-        </GatewayStreamProvider>
-      </AuthProvider>
+      <DisplayProvider>
+        <AuthProvider>
+          <GatewayStreamProvider>
+            <CompletionNotifications>
+              <RootNavigator />
+            </CompletionNotifications>
+          </GatewayStreamProvider>
+        </AuthProvider>
+      </DisplayProvider>
     </SafeAreaProvider>
   )
 }

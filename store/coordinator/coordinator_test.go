@@ -211,3 +211,25 @@ func TestCompactedInputJSONAndImportedFieldRevision(t *testing.T) {
 		t.Fatalf("Imported revision lost field or ready Parts: %+v err=%v", got, err)
 	}
 }
+
+func TestBrowseCleanupPreservesOtherCommands(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, kind := range []string{"browse_dirs", "turn_result", "send_message"} {
+		id, err := db.Enqueue(ctx, "mac", store.Command{Kind: kind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.ForgetTurnResult(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, err = db.Result(ctx, id)
+		if kind == "send_message" && err != nil || kind != "send_message" && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("unexpected cleanup for %s: %v", kind, err)
+		}
+	}
+}

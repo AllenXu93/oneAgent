@@ -170,7 +170,15 @@ export interface MachineCLI {
   capabilities?: CLICapabilities
 }
 
+export interface DirectoryPage {
+  path: string
+  parent: string
+  entries: string[]
+  next?: string
+}
+
 export interface MachineInfo {
+  workspaces?: WorkspaceMember[]
   clis?: MachineCLI[]
   models?: Record<string, Catalog>
   updated_at?: string
@@ -251,11 +259,8 @@ export interface SendOptions {
 // that steer/remove act on.
 export interface SendResult {
   id?: string
-  key?: string
   mode?: string
   turn_id?: string
-  managed_id?: string
-  kind?: string
 }
 
 export interface QueueEntry {
@@ -560,8 +565,8 @@ export const api = {
     })
   },
 
-  machines(gateway: string, token: string): Promise<MachineStatus[]> {
-    return request<MachineStatus[]>(gateway, token, '/v1/machines')
+  machines(gateway: string, token: string, signal?: AbortSignal): Promise<MachineStatus[]> {
+    return request<MachineStatus[]>(gateway, token, '/v1/machines', { signal })
   },
 
   usage(gateway: string, token: string, from: Date, to = new Date()): Promise<UsageRow[]> {
@@ -579,6 +584,12 @@ export const api = {
       `/v1/machines/${encodeURIComponent(machine)}`,
       { signal },
     )
+  },
+
+  browseDirectories(gateway: string, token: string, machine: string, path: string, after: string, signal: AbortSignal) {
+    return request<DirectoryPage>(gateway, token, '/v1/machines/' + encodeURIComponent(machine) + '/directories', {
+      method: 'POST', body: JSON.stringify({ path, after }), signal,
+    })
   },
 
   create(gateway: string, token: string, input: NewSession): Promise<{ result: RunResult }> {

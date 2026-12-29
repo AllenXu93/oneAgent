@@ -1,15 +1,17 @@
 import { useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { ArrowUp, Check, ChevronDown, Square, Zap } from 'lucide-react-native'
+import { ArrowUp, Brain, ListEnd, ChevronDown, Square, Zap } from 'lucide-react-native'
 
 import { composerDraft, saveComposerDraft } from '@/lib/composerDrafts'
 import { useTheme } from '@/lib/theme'
 import type { DraftImage } from '@/lib/imageDrafts'
+import type { ModelPicker } from './ModelEffortSheets'
 import { AddImages, DraftImages } from './DraftImages'
 
 interface ComposerProps {
   connection: () => boolean
-  session: string
+  /** New conversations keep their draft in this mounted composer only. */
+  session?: string
   sending: boolean
   canQueue: boolean
   error: string
@@ -21,7 +23,7 @@ interface ComposerProps {
   modelLabel?: string
   effortLabel?: string
   fast?: 'inherited' | 'priority' | 'default'
-  onPickSettings: () => void
+  onPickSettings: (target: NonNullable<ModelPicker>) => void
   onSend: (text: string, queue: boolean, images: DraftImage[]) => Promise<boolean>
 }
 
@@ -40,8 +42,9 @@ export function Composer({
   onPickSettings,
   onSend,
 }: ComposerProps) {
-  const { c } = useTheme()
-  const [draft, setDraft] = useState(() => composerDraft(connection, session))
+  const { c, display } = useTheme()
+  const [focused, setFocused] = useState(false)
+  const [draft, setDraft] = useState(() => session ? composerDraft(connection, session) : { text: '', images: [] as DraftImage[] })
   const current = useRef(draft)
   const { text, images } = draft
   const [queue, setQueue] = useState(false)
@@ -49,7 +52,7 @@ export function Composer({
 
   function edit(change: Partial<typeof draft>) {
     current.current = { ...current.current, ...change }
-    saveComposerDraft(connection, session, current.current)
+    if (session) saveComposerDraft(connection, session, current.current)
     setDraft(current.current)
   }
 
@@ -65,10 +68,13 @@ export function Composer({
     }
   }
 
-  const settings = [modelLabel, effortLabel].filter(Boolean).join(' · ') || (fast ? 'Fast' : '')
-  const message = imageError || error || status || notice
+  const separate = session === undefined && !!modelLabel
+  const speedLabel = fast === 'inherited' ? '速度跟随 CLI' : fast === 'priority' ? 'Fast 已开启' : '标准速度'
+  const settings = separate ? modelLabel : [modelLabel, effortLabel].filter(Boolean).join(' · ') || (fast ? 'Fast' : '')
   const withImages = canQueue && images.length > 0
-  const sendLabel = canQueue && (queue || withImages) ? '排队发送' : '发送'
+  const queued = canQueue && (queue || withImages)
+  const sendLabel = queued ? '排队发送' : '发送'
+  const message = imageError || error || status || notice
 
   return (
     <View style={styles.wrap}>
@@ -77,19 +83,21 @@ export function Composer({
           {message}
         </Text>
       ) : null}
-      <View style={[styles.box, { backgroundColor: c.input, borderColor: c.border }]}>
+      <View style={[styles.box, { backgroundColor: c.input, borderColor: focused ? c.accent : c.border }]}>
         <DraftImages images={images} onRemove={sending ? undefined : index => edit({ images: images.filter((_, i) => i !== index) })} />
         <View style={styles.row}>
           <TextInput
             value={text}
             onChangeText={value => edit({ text: value })}
             accessibilityLabel="消息"
-            placeholder="发消息给 agent…"
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            placeholder={queued ? '下一轮要做什么？' : '发消息给 Agent…'}
             placeholderTextColor={c.muted}
             multiline
             editable={!sending}
             scrollEnabled
-            style={[styles.input, { color: c.text }]}
+            style={[styles.input, { color: c.text, fontSize: Math.max(16, display?.size ?? 16) }]}
           />
           {onStop ? (
             <Pressable accessibilityRole="button" accessibilityLabel="停止本轮"
@@ -114,28 +122,46 @@ export function Composer({
             {settings ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={['生成设置', modelLabel, effortLabel && `思考等级 ${effortLabel}`, fast && (fast === 'inherited' ? '速度跟随 CLI' : fast === 'priority' ? 'Fast 已开启' : '标准速度')].filter(Boolean).join('，')}
-                onPress={onPickSettings}
+                accessibilityLabel={separate ? '选择模型，' + modelLabel :
+                  ['生成设置', modelLabel, effortLabel && '思考等级 ' + effortLabel, fast && speedLabel].filter(Boolean).join('，')}
+                onPress={() => onPickSettings(separate ? 'model' : 'settings')}
                 disabled={sending}
                 style={({ pressed }) => [styles.settings, { backgroundColor: pressed ? c.hover : 'transparent' }]}>
-                {fast === 'priority' ? <Zap size={14} color={c.warning} fill={c.warning} /> : null}
+                {!separate && fast === 'priority' ? <Zap size={14} color={c.warning} fill={c.warning} /> : null}
                 <Text style={[styles.label, { color: c.text }]} numberOfLines={1}>{settings}</Text>
-                <ChevronDown size={15} color={c.muted} />
+                <View><ChevronDown size={15} color={c.muted} /></View>
               </Pressable>
             ) : null}
           </View>
+          {separate ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={'思考等级，' + (effortLabel || '默认')}
+              onPress={() => onPickSettings('effort')} disabled={sending}
+              style={({ pressed }) => [styles.control, styles.effort, { backgroundColor: pressed ? c.hover : 'transparent' }]}>
+              <View><Brain size={17} color={effortLabel ? c.accent : c.muted} /></View>
+              <Text numberOfLines={1} style={[styles.label, { color: effortLabel ? c.accent : c.muted }]}>{effortLabel || '思考'}</Text>
+            </Pressable>
+          ) : null}
+          {separate && fast ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={'速度模式，' + speedLabel}
+              onPress={() => onPickSettings('speed')} disabled={sending}
+              style={({ pressed }) => [styles.control, { backgroundColor: pressed ? c.hover : 'transparent' }]}>
+              <Zap size={18} color={fast === 'priority' ? c.warning : c.muted}
+                fill={fast === 'priority' ? c.warning : 'none'} />
+            </Pressable>
+          ) : null}
           {canQueue && !withImages ? (
             <Pressable
               onPress={() => setQueue(value => !value)}
               disabled={sending}
               style={styles.queue}
-              accessibilityRole="checkbox"
+              accessibilityRole="switch"
               accessibilityLabel="排队发送"
+              accessibilityHint="开启后，消息将在本轮结束后发送"
               accessibilityState={{ checked: queue, disabled: sending }}>
-              <View style={[styles.check, { borderColor: queue ? c.accent : c.muted, backgroundColor: queue ? c.accent : 'transparent' }]}>
-                {queue ? <Check size={12} color={c.accentText} strokeWidth={3} /> : null}
+              <View style={[styles.queueChip, { backgroundColor: queue ? c.tint : c.hover }]}>
+                <ListEnd size={15} color={queue ? c.accent : c.muted} />
+                <Text style={[styles.label, { color: queue ? c.accent : c.muted }]}>{queue ? '下一轮' : '排队'}</Text>
               </View>
-              <Text style={[styles.label, { color: queue ? c.text : c.muted }]}>排队</Text>
             </Pressable>
           ) : null}
           <Pressable
@@ -177,13 +203,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center',
     minHeight: 44, minWidth: 68, paddingHorizontal: 10, borderRadius: 22,
   },
+  control: { flexDirection: 'row', gap: 4, minWidth: 44, minHeight: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  effort: { maxWidth: '23%' },
   options: { flex: 1, alignItems: 'flex-start' },
   settings: {
     flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 4,
     minWidth: 44, maxWidth: '100%', minHeight: 44, borderRadius: 10,
   },
   label: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
-  queue: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 6 },
-  check: { width: 17, height: 17, borderRadius: 5, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  queue: { minHeight: 44, minWidth: 44, justifyContent: 'center' },
+  queueChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 7, borderRadius: 16 },
   send: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
 })
