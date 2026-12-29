@@ -516,8 +516,10 @@ export function workspaceFilters(
       entries.set(group.id, { key: group.id, name: group.name || group.id })
     }
   }
+  const parents = parentKeys(sessions)
   for (const session of sessions) {
     if (machine !== 'all' && session.machine !== machine) continue
+    if (parents.has(sessionKey(session))) continue
     const workspace = workspaceOf(session, index)
     if (workspace) entries.set(workspace.key, workspace)
   }

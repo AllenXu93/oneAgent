@@ -72,6 +72,7 @@ const engines = ['agy', 'claude', 'codex', 'grok', 'pi']
 const surfaces = {
   ...Object.fromEntries(engines.map(id => [`../../assets/engines/${id}.png`, { uri: `/engines/${id}.png` }])),
   'react-native': web,
+  '@/lib/popupMotion': component('lib/popupMotion.ts', { 'react-native': web }),
   'lucide-react-native': icons,
   '@/lib/theme': { ...theme, useTheme: () => ({ c: theme.paletteFor('light'), scheme: 'light', display: theme.defaults }) },
 }
@@ -127,7 +128,7 @@ test('directory rows select the exact machine path even for duplicate project na
     './RemoteDirectories': {},
     '@/lib/directories': { filterDirectories: choices => choices, isAbsoluteDirectory: () => false },
     '@/lib/format': { relative: () => '刚刚' },
-    './Sheet': { ...component('components/Sheet.tsx', { ...surfaces, 'react-native-safe-area-context': {} }),
+    './Sheet': { ...component('components/Sheet.tsx', { ...surfaces, 'react-native-svg': {}, 'react-native-safe-area-context': {} }),
       Sheet: ({ children }) => children },
   })
   const paths = ['/code/app', '/new tree/app']
@@ -325,6 +326,7 @@ test('settings unmounts usage while switching and creates a new panel for the ne
     'expo-router': { router: { canGoBack: () => false } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) },
     '@/components/CompletionNotifications': { useNotificationSettings: () => ({ prefs: { enabled: false } }) },
+    '@/components/UsagePanel': { UsagePanel: function UsagePanel() { return null } },
     '@/components/Sheet': { MenuRow: ({ label }) => label, Sheet: ({ children }) => children },
     '@/components/GatewayLogin': {},
     '@/lib/auth': { useAuth: () => ({ signedIn: true, gateway: 'https://mock.invalid', token: 'mock-key' }) },
@@ -651,4 +653,127 @@ test('leaving the remote browser cancels the listing and ignores a late response
   resolve({ path: '', parent: '', entries: ['/demo'] })
   await new Promise(done => setImmediate(done))
   assert.deepEqual(updates, [])
+})
+
+test('board filters expose selected workspace and time and open their own menus', () => {
+  const controls = []
+  const { BoardFilters } = component('components/SessionNavigation.tsx', {
+    ...surfaces, 'react-native': { ...web, Pressable: props => {
+      controls.push(props)
+      return createElement(web.Pressable, props)
+    } },
+  })
+  const opened = []
+  const html = renderToStaticMarkup(createElement(BoardFilters, {
+    workspace: 'App', time: '近 1 周', open: id => opened.push(id),
+  }))
+  assert.match(html, /筛选工作空间，App/)
+  assert.match(html, /筛选更新时间，近 1 周/)
+  controls.forEach(button => button.onPress())
+  assert.deepEqual(opened, ['workspace', 'time'])
+  const initial = renderToStaticMarkup(createElement(BoardFilters))
+  assert.match(initial, /全部工作空间/)
+  assert.match(initial, /不限时间/)
+})
+
+test('usage shows trends and marks partial and missing estimates separately', () => {
+  const usage = component('lib/usage.ts', {})
+  const { UsageReport } = component('components/UsagePanel.tsx', {
+    ...surfaces, '@/lib/usage': usage, '@/lib/auth': {}, '@/lib/api': {}, '@/lib/format': component('lib/format.ts', {}),
+  })
+  const now = new Date(2026, 0, 1, 12)
+  const row = { time: now.toISOString(), calls: 2, input: 120, output: 30, model: 'unknown' }
+  const render = rows => renderToStaticMarkup(createElement(UsageReport, { rows, range: usage.usageWindow(7, now) }))
+  const mixed = render([row, { ...row, model: 'priced', priced: true, cost_usd: 2 }])
+  assert.match(mixed, /每日趋势/)
+  assert.match(mixed, /≥ \$2.00/)
+  assert.match(mixed, /部分模型未定价/)
+  assert.match(mixed, /工作空间/)
+  const legacy = render([row])
+  assert.match(legacy, /网关未提供价格/)
+  assert.doesNotMatch(legacy, /\$0/)
+})
+
+test('sheet keeps the close actions and suppresses motion when the system requests it', () => {
+  for (const reduceMotion of [false, true]) {
+    let modal, close, closed = 0
+    const { Sheet } = component('components/Sheet.tsx', {
+      ...surfaces,
+      'react-native': { ...web,
+        Modal: props => { modal = props; return props.children },
+        Pressable: props => { if (props.accessibilityLabel === '关闭') close = props.onPress; return null },
+      },
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 8 }) },
+      'react-native-svg': { __esModule: true, default: () => null, Rect: 'rect', Defs: 'defs', Stop: 'stop', LinearGradient: 'linearGradient' },
+      '@/lib/theme': { useTheme: () => ({ c: theme.paletteFor('dark'), reduceMotion }) },
+    })
+    const html = renderToStaticMarkup(createElement(Sheet, { title: '筛选', visible: true, onClose: () => { closed++ } }))
+    assert.equal(modal.animationType, reduceMotion ? 'none' : 'fade')
+    assert.equal(html.includes('translateY(36px)'), !reduceMotion)
+    modal.onRequestClose()
+    close()
+    assert.equal(closed, 2)
+  }
+})
+
+test('closing usage or changing connections discards late usage rows', async () => {
+  for (const action of ['close', 'switch', 'success']) {
+    let cleanup, resolve, signal, active = true
+    const updates = []
+    const { UsagePanel } = component('components/UsagePanel.tsx', {
+      ...surfaces,
+      react: {
+        useState: value => [typeof value === 'function' ? value() : value, next => updates.push(next)],
+        useEffect: effect => { cleanup = effect() },
+      },
+      '@/lib/auth': { useAuth: () => ({ isCurrentConnection: () => active }) },
+      '@/lib/usage': component('lib/usage.ts', {}), '@/lib/format': component('lib/format.ts', {}),
+      '@/lib/api': { api: { usage: (_gateway, _token, from, to, abort) => {
+        assert.ok(from < to)
+        signal = abort
+        return new Promise(done => { resolve = done })
+      } } },
+    })
+    renderToStaticMarkup(createElement(UsagePanel))
+    if (action === 'close') cleanup()
+    if (action === 'switch') active = false
+    const rows = [{ time: new Date().toISOString(), model: 'test', calls: 1 }]
+    resolve(rows)
+    await new Promise(done => setImmediate(done))
+    assert.equal(signal.aborted, action === 'close')
+    assert.deepEqual(updates, action === 'success' ? [rows] : [])
+    cleanup()
+  }
+})
+
+test('a terminal replaces the sheet contents in the same modal and back still closes it', () => {
+  let modal
+  const { Sheet } = component('components/Sheet.tsx', {
+    ...surfaces,
+    'react-native': { ...web, Modal: props => { modal = props; return props.children } },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 8 }) },
+    'react-native-svg': {},
+  })
+  const close = () => {}
+  const html = renderToStaticMarkup(createElement(Sheet, {
+    visible: true, page: 'terminal', fullScreen: true, title: 'menu', onClose: close,
+  }, createElement(web.Text, null, 'terminal')))
+  assert.match(html, /terminal/)
+  assert.doesNotMatch(html, /menu/)
+  assert.equal(modal.onRequestClose, close)
+})
+
+test('the image viewer embeds in results but owns a modal for drafts and conversation images', () => {
+  const modals = []
+  const { ImageLightbox } = component('components/ImageLightbox.tsx', {
+    ...surfaces, './ZoomableImage': {},
+    'react-native': { ...web, Modal: props => { modals.push(props); return props.children } },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+  })
+  const onClose = () => {}
+  for (const embedded of [true, false]) {
+    renderToStaticMarkup(createElement(ImageLightbox, { title: 'preview', onClose, embedded }))
+    assert.equal(modals.length, embedded ? 0 : 1)
+  }
+  assert.equal(modals[0].onRequestClose, onClose)
 })

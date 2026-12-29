@@ -2156,6 +2156,7 @@ test('TurnResults component keeps open lightbox in single-picture mode when gall
   const rnMod = moduleURL(`
     export const ActivityIndicator = 'ActivityIndicator'
     export const Modal = 'Modal'
+    export const Animated = { View: 'AnimatedView' }
     export const Pressable = 'Pressable'
     export const ScrollView = 'ScrollView'
     export const Text = 'Text'
@@ -2227,6 +2228,7 @@ test('TurnResults component keeps open lightbox in single-picture mode when gall
     ['@/lib/resultFiles', filesMod],
     ['@/lib/results', resultsURL],
     ['@/lib/theme', themeMod],
+    ['@/lib/popupMotion', moduleURL('export const usePopupEntry = () => undefined')],
     ['./ImageLightbox', lightboxMod],
     ['./ReportPreview', reportMod],
     ['./ResultMedia', mediaMod],
@@ -2321,6 +2323,10 @@ test('TurnResults component keeps open lightbox in single-picture mode when gall
   tree = mountWithCtx({ type: TurnResultsEntry, props: { turnID: turn, result: currentResult } })
   let lightbox = findAll(tree, n => n.type === 'ImageLightbox')[0]
   assert.ok(lightbox, 'expected ImageLightbox open for B(v1)')
+  assert.equal(lightbox.props.embedded, true)
+  const resultModals = findAll(tree, n => n.type === 'Modal')
+  assert.equal(resultModals.length, 1)
+  assert.equal(resultModals[0].props.onRequestClose, lightbox.props.onBack)
   assert.equal(lightbox.props.index, 1)
   assert.equal(lightbox.props.total, 3)
   assert.equal(lightbox.props.resetKey, `img_B:${turn}:v1`)

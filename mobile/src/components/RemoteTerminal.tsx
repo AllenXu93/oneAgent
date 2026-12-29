@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AppState, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview'
 
@@ -110,35 +110,33 @@ export function RemoteTerminal({ gateway, token, session, onClose }: {
   }
 
   return (
-    <Modal visible animationType="slide" onRequestClose={onClose}>
-      <View style={[styles.screen, { backgroundColor: c.canvas, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-        <View style={styles.header}>
-          <Text style={{ color: c.text, fontWeight: '600' }} numberOfLines={1}>终端 · {session.machine}</Text>
-          <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10}>
-            <Text style={{ color: c.text }}>关闭</Text>
-          </Pressable>
-        </View>
-        {!!status && <Text style={[styles.status, { color: c.text }]} accessibilityLiveRegion="polite">{status}</Text>}
-        <WebView<WebViewProps>
-          ref={web}
-          source={{ uri: page }}
-          originWhitelist={[base]}
-          onShouldStartLoadWithRequest={request => request.url === page}
-          onMessage={relay}
-          onError={() => setStatus('终端页面未能加载，请关闭后重试。')}
-          onHttpError={() => setStatus('终端页面未能加载，请检查服务器版本。')}
-          setSupportMultipleWindows={false}
-          sharedCookiesEnabled={false}
-          thirdPartyCookiesEnabled={false}
-          mixedContentMode="never"
-          allowFileAccess={false}
-          allowFileAccessFromFileURLs={false}
-          allowUniversalAccessFromFileURLs={false}
-          incognito
-          style={styles.screen}
-        />
+    <View style={[styles.screen, { backgroundColor: c.canvas, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      <View style={styles.header}>
+        <Text style={{ color: c.text, fontWeight: '600' }} numberOfLines={1}>终端 · {session.machine}</Text>
+        <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10}>
+          <Text style={{ color: c.text }}>关闭</Text>
+        </Pressable>
       </View>
-    </Modal>
+      {!!status && <Text style={[styles.status, { color: c.text }]} accessibilityLiveRegion="polite">{status}</Text>}
+      <WebView<WebViewProps>
+        ref={web}
+        source={{ uri: page }}
+        originWhitelist={[base]}
+        onShouldStartLoadWithRequest={request => request.url === page}
+        onMessage={relay}
+        onError={() => setStatus('终端页面未能加载，请关闭后重试。')}
+        onHttpError={() => setStatus('终端页面未能加载，请检查服务器版本。')}
+        setSupportMultipleWindows={false}
+        sharedCookiesEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        mixedContentMode="never"
+        allowFileAccess={false}
+        allowFileAccessFromFileURLs={false}
+        allowUniversalAccessFromFileURLs={false}
+        incognito
+        style={styles.screen}
+      />
+    </View>
   )
 }
 

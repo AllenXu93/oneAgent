@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { ArrowDown, ChevronLeft, ChevronRight, FileDiff, FileText, Layers, Share2, X } from 'lucide-react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
@@ -7,6 +7,7 @@ import { ApiError, api, errorMessage, refOf } from '@/lib/api'
 import { purgeResults, readResult, readReview, saveResult, saveReview } from '@/lib/resultCache'
 import { exportResultFile, retainResultImageSlot } from '@/lib/resultFiles'
 import { assetKind, displayableResults, imageExtension, resolveGalleryTarget, resultImageCacheKey, resultPending, reviewImageUri, reviewStatus, validTurnID, type ResultAsset, type ResultContent, type ResultQuery, type ReviewFile, type ReviewPatch, type TurnResult } from '@/lib/results'
+import { usePopupEntry } from '@/lib/popupMotion'
 import { mono, useTheme } from '@/lib/theme'
 import { ImageLightbox } from './ImageLightbox'
 import { ReportPreview } from './ReportPreview'
@@ -228,23 +229,19 @@ function TurnResultsScreen({ connection, turnID, summary, pushed, initialPage, o
     setPage({ kind: 'picture', image: resolvedPicture.target })
   }
 
-  if (active.kind === 'picture') {
-    const resolved = resolvedPicture ?? resolveGalleryTarget(active.image, pictureGallery)
-    return (
-      <PictureLightbox
-        connection={connection}
-        target={resolved.target}
-        gallery={pictureGallery}
-        onSelect={image => setPage({ kind: 'picture', image })}
-        onBack={back}
-        onClose={onClose}
-      />
-    )
-  }
-
   return (
-    <PreviewModal title={title} close={onClose}
+    <PreviewModal page={active.kind} title={title} close={onClose}
       back={active.kind !== 'home' && !(active.kind === 'share' && initialPage === 'share') ? back : undefined}>
+      {resolvedPicture && (
+        <PictureLightbox
+          connection={connection}
+          target={resolvedPicture.target}
+          gallery={pictureGallery}
+          onSelect={image => setPage({ kind: 'picture', image })}
+          onBack={back}
+          onClose={onClose}
+        />
+      )}
       {active.kind === 'home' && (
         <ScrollView contentContainerStyle={styles.body}>
           {load.error ? <LoadError message={load.offline && current ? '连接暂不可用，显示上次同步的结果' : load.error}
@@ -372,6 +369,7 @@ function PictureLightbox({ connection, target, gallery, onSelect, onBack, onClos
   const picture = useResultImage(connection, activeTarget, false, retry)
   return (
     <ImageLightbox
+      embedded={!!onBack}
       title={activeTarget.name || '原图'}
       uri={picture.uri}
       resetKey={activeTarget.turnID ? `${activeTarget.id}:${activeTarget.turnID}:${activeTarget.version ?? ''}` : `${activeTarget.id}:${activeTarget.version ?? ''}`}
@@ -649,28 +647,34 @@ function bytesLabel(size?: number) {
   return size >= 1024 ? `${(size / 1024).toFixed(1)} KiB` : `${size} B`
 }
 
-function PreviewModal({ title, back, close, children }: {
+function PreviewModal({ page, title, back, close, children }: {
+  page: ResultPage['kind']
   title: string
   back?: () => void
   close: () => void
   children: React.ReactNode
 }) {
-  const { c } = useTheme()
+  const { c, reduceMotion } = useTheme()
+  const motion = usePopupEntry(true, reduceMotion, 14, page)
   return (
-    <Modal visible animationType="slide" onRequestClose={back ?? close}>
-      <SafeAreaView style={{ flex: 1, backgroundColor: c.canvas }}>
-        <View style={[styles.header, { borderColor: c.border }]}>
-          {back && <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={styles.headerAction}>
-            <ChevronLeft size={19} color={c.text} />
-          </Pressable>}
-          <Text accessibilityRole="header" numberOfLines={1} style={{ color: c.text, flex: 1, fontSize: 16, fontWeight: '600' }}>{title}</Text>
-          <Pressable onPress={close} accessibilityRole="button" accessibilityLabel="关闭" style={styles.headerAction}>
-            <X size={16} color={c.text} />
-            <Text style={{ color: c.text, fontWeight: '600' }}>关闭</Text>
-          </Pressable>
-        </View>
-        {children}
-      </SafeAreaView>
+    <Modal visible animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={back ?? close}>
+      <Animated.View style={[{ flex: 1 }, motion]}>
+        {page === 'picture' ? children : (
+          <SafeAreaView style={{ flex: 1, backgroundColor: c.canvas }}>
+            <View style={[styles.header, { borderColor: c.border }]}>
+              {back && <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={styles.headerAction}>
+                <ChevronLeft size={19} color={c.text} />
+              </Pressable>}
+              <Text accessibilityRole="header" numberOfLines={1} style={{ color: c.text, flex: 1, fontSize: 16, fontWeight: '600' }}>{title}</Text>
+              <Pressable onPress={close} accessibilityRole="button" accessibilityLabel="关闭" style={styles.headerAction}>
+                <X size={16} color={c.text} />
+                <Text style={{ color: c.text, fontWeight: '600' }}>关闭</Text>
+              </Pressable>
+            </View>
+            {children}
+          </SafeAreaView>
+        )}
+      </Animated.View>
     </Modal>
   )
 }

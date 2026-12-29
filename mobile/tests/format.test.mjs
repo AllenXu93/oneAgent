@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { isLive, listStatus, listStatusMatches, sessionLocation, statusLabel, statusTone, windowCutoff } from '../src/lib/format.ts'
+import { inActivityWindow, isLive, listStatus, listStatusMatches, sessionLocation, sessionPrice, statusLabel, statusTone, windowCutoff } from '../src/lib/format.ts'
 
 function at(daysAgo) {
   return new Date(Date.now() - daysAgo * 86_400_000).toISOString()
@@ -94,4 +94,21 @@ test('the board, unread filter and conversation agree about live and pending ses
     assert.equal(isLive({ status }), true, status)
   }
   assert.equal(listStatus({ status: 'waiting', updated_at: at(30) }, Date.now()), '待处理')
+})
+
+test('board time filters are strict even for pins, while the timeline can retain pins', () => {
+  const cutoff = windowCutoff('1h', Date.now())
+  const old = { updated_at: at(5), pin: { value: true } }
+  assert.equal(inActivityWindow(old, cutoff, false), false)
+  assert.equal(inActivityWindow(old, cutoff, true), true)
+  assert.equal(inActivityWindow(old, 0, false), true)
+  assert.equal(inActivityWindow({ updated_at: new Date(cutoff).toISOString() }, cutoff, false), true)
+  assert.equal(inActivityWindow({ updated_at: 'unknown' }, cutoff, false), false)
+})
+
+test('month filters clamp to the last available day and session estimates distinguish partial from unknown', () => {
+  assert.equal(windowCutoff('1m', +new Date(2024, 2, 31, 13)), +new Date(2024, 1, 29, 13))
+  assert.equal(sessionPrice({ cost_usd: 0, unpriced: ['a'], models: [{ priced: false }] }), '未定价')
+  assert.equal(sessionPrice({ cost_usd: 1, unpriced: ['b'] }), '≥ $1.00')
+  assert.equal(sessionPrice({ cost_usd: 0 }), '$0')
 })

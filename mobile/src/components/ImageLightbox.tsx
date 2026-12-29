@@ -3,11 +3,13 @@ import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, View }
 import { ChevronLeft, ChevronRight, X } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import { useTheme } from '@/lib/theme'
 import type { Size } from '@/lib/imageZoom'
 import { ZoomableImage } from './ZoomableImage'
 
 export interface ImageLightboxProps {
   visible?: boolean
+  embedded?: boolean
   title: string
   uri?: string
   resetKey?: string
@@ -29,6 +31,7 @@ export interface ImageLightboxProps {
  */
 export function ImageLightbox({
   visible = true,
+  embedded = false,
   title,
   uri,
   resetKey,
@@ -43,6 +46,7 @@ export function ImageLightbox({
   onBack,
   onClose,
 }: ImageLightboxProps) {
+  const { reduceMotion } = useTheme()
   const insets = useSafeAreaInsets()
   const [hudVisible, setHudVisible] = useState(true)
   const [naturalState, setNaturalState] = useState<{ uri?: string; size: Size }>({
@@ -54,10 +58,7 @@ export function ImageLightbox({
   useEffect(() => {
     if (Platform.OS !== 'web' || !visible || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        ;(onBack ?? onClose)()
-      } else if (event.key === 'ArrowLeft' && total > 1 && index > 0 && onPrev) {
+      if (event.key === 'ArrowLeft' && total > 1 && index > 0 && onPrev) {
         event.preventDefault()
         onPrev()
       } else if (event.key === 'ArrowRight' && total > 1 && index < total - 1 && onNext) {
@@ -67,127 +68,131 @@ export function ImageLightbox({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [visible, total, index, onPrev, onNext, onBack, onClose])
+  }, [visible, total, index, onPrev, onNext])
 
   const dims = natural.width > 0 && natural.height > 0 ? `${Math.round(natural.width)} × ${Math.round(natural.height)}` : ''
   const metaParts = [dims, total > 1 ? `${index + 1} / ${total}` : '', statusText].filter(Boolean).join(' · ')
   const topOffset = Math.max(insets.top + 8, 16)
   const bottomOffset = Math.max(insets.bottom + 14, 18)
 
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onBack ?? onClose}>
-      <View style={styles.backdrop}>
-        {uri ? (
-          <ZoomableImage
-            uri={uri}
-            fileName={title}
-            resetKey={resetKey}
-            darkSurface
-            showControls={hudVisible}
-            keyboardEnabled={visible}
-            controlsBottom={bottomOffset}
-            onNaturalSize={size => setNaturalState({ uri, size })}
-            onTapImage={() => setHudVisible(v => !v)}
-            onTapBackdrop={() => {
-              if (Platform.OS === 'web') onClose()
-              else setHudVisible(v => !v)
-            }}
-          />
-        ) : (
-          <Pressable style={styles.emptyStage} onPress={onClose}>
-            <Pressable style={styles.stateCard} onPress={e => e.stopPropagation()}>
-              {loading ? (
-                <View style={styles.loadingRow}>
-                  <ActivityIndicator color="#F4F6FA" />
-                  <Text style={styles.stateText}>正在读取图片…</Text>
-                </View>
-              ) : (
-                <>
-                  <Text style={styles.errorText}>{errorText || '图片暂不可预览'}</Text>
-                  {onRetry ? (
-                    <Pressable accessibilityRole="button" onPress={onRetry} style={styles.retryBtn}>
-                      <Text style={styles.retryText}>重试</Text>
-                    </Pressable>
-                  ) : null}
-                </>
-              )}
-            </Pressable>
-          </Pressable>
-        )}
-
-        {hudVisible ? (
-          <View style={[styles.topBar, { top: topOffset }]} pointerEvents="box-none">
-            <View style={styles.topLeft} pointerEvents="box-none">
-              {onBack ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="返回"
-                  onPress={onBack}
-                  style={({ pressed }) => [styles.circleBtn, pressed ? styles.btnPressed : null]}
-                >
-                  <ChevronLeft size={20} color="#F4F6FA" />
-                </Pressable>
-              ) : null}
-              <View style={styles.titlePill}>
-                <Text numberOfLines={1} style={styles.titleText}>{title || '原图'}</Text>
-                {metaParts ? <Text numberOfLines={1} style={styles.metaText}>{metaParts}</Text> : null}
+  const content = (
+    <View style={styles.backdrop}>
+      {uri ? (
+        <ZoomableImage
+          uri={uri}
+          fileName={title}
+          resetKey={resetKey}
+          darkSurface
+          showControls={hudVisible}
+          keyboardEnabled={visible}
+          controlsBottom={bottomOffset}
+          onNaturalSize={size => setNaturalState({ uri, size })}
+          onTapImage={() => setHudVisible(v => !v)}
+          onTapBackdrop={() => {
+            if (Platform.OS === 'web') onClose()
+            else setHudVisible(v => !v)
+          }}
+        />
+      ) : (
+        <Pressable style={styles.emptyStage} onPress={onClose}>
+          <Pressable style={styles.stateCard} onPress={e => e.stopPropagation()}>
+            {loading ? (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator color="#F4F6FA" />
+                <Text style={styles.stateText}>正在读取图片…</Text>
               </View>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="关闭图片预览"
-              onPress={onClose}
-              style={({ pressed }) => [styles.circleBtn, pressed ? styles.btnPressed : null]}
-            >
-              <X size={18} color="#F4F6FA" />
-            </Pressable>
-          </View>
-        ) : null}
+            ) : (
+              <>
+                <Text style={styles.errorText}>{errorText || '图片暂不可预览'}</Text>
+                {onRetry ? (
+                  <Pressable accessibilityRole="button" onPress={onRetry} style={styles.retryBtn}>
+                    <Text style={styles.retryText}>重试</Text>
+                  </Pressable>
+                ) : null}
+              </>
+            )}
+          </Pressable>
+        </Pressable>
+      )}
 
-        {uri && errorText && hudVisible ? (
-          <View style={[styles.errorBannerWrap, { top: topOffset + 48 }]} pointerEvents="box-none">
-            <View style={styles.errorBanner}>
-              <Text style={styles.errorText}>{errorText}</Text>
-              {onRetry ? (
-                <Pressable accessibilityRole="button" onPress={onRetry} style={styles.retryBtn}>
-                  <Text style={styles.retryText}>重试</Text>
-                </Pressable>
-              ) : null}
+      {hudVisible ? (
+        <View style={[styles.topBar, { top: topOffset }]} pointerEvents="box-none">
+          <View style={styles.topLeft} pointerEvents="box-none">
+            {onBack ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="返回"
+                onPress={onBack}
+                style={({ pressed }) => [styles.circleBtn, pressed ? styles.btnPressed : null]}
+              >
+                <ChevronLeft size={20} color="#F4F6FA" />
+              </Pressable>
+            ) : null}
+            <View style={styles.titlePill}>
+              <Text numberOfLines={1} style={styles.titleText}>{title || '原图'}</Text>
+              {metaParts ? <Text numberOfLines={1} style={styles.metaText}>{metaParts}</Text> : null}
             </View>
           </View>
-        ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭图片预览"
+            onPress={onClose}
+            style={({ pressed }) => [styles.circleBtn, pressed ? styles.btnPressed : null]}
+          >
+            <X size={18} color="#F4F6FA" />
+          </Pressable>
+        </View>
+      ) : null}
 
-        {total > 1 && hudVisible ? (
-          <>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="上一张"
-              disabled={index <= 0}
-              onPress={onPrev}
-              style={({ pressed }) => [
-                styles.navBtn,
-                styles.navLeft,
-                pressed && index > 0 ? styles.btnPressed : null,
-              ]}
-            >
-              <ChevronLeft size={22} color={index <= 0 ? 'rgba(255,255,255,0.28)' : '#F4F6FA'} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="下一张"
-              disabled={index >= total - 1}
-              onPress={onNext}
-              style={({ pressed }) => [
-                styles.navBtn,
-                styles.navRight,
-                pressed && index < total - 1 ? styles.btnPressed : null,
-              ]}
-            >
-              <ChevronRight size={22} color={index >= total - 1 ? 'rgba(255,255,255,0.28)' : '#F4F6FA'} />
-            </Pressable>
-          </>
-        ) : null}
-      </View>
+      {uri && errorText && hudVisible ? (
+        <View style={[styles.errorBannerWrap, { top: topOffset + 48 }]} pointerEvents="box-none">
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorText}>{errorText}</Text>
+            {onRetry ? (
+              <Pressable accessibilityRole="button" onPress={onRetry} style={styles.retryBtn}>
+                <Text style={styles.retryText}>重试</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {total > 1 && hudVisible ? (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="上一张"
+            disabled={index <= 0}
+            onPress={onPrev}
+            style={({ pressed }) => [
+              styles.navBtn,
+              styles.navLeft,
+              pressed && index > 0 ? styles.btnPressed : null,
+            ]}
+          >
+            <ChevronLeft size={22} color={index <= 0 ? 'rgba(255,255,255,0.28)' : '#F4F6FA'} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="下一张"
+            disabled={index >= total - 1}
+            onPress={onNext}
+            style={({ pressed }) => [
+              styles.navBtn,
+              styles.navRight,
+              pressed && index < total - 1 ? styles.btnPressed : null,
+            ]}
+          >
+            <ChevronRight size={22} color={index >= total - 1 ? 'rgba(255,255,255,0.28)' : '#F4F6FA'} />
+          </Pressable>
+        </>
+      ) : null}
+    </View>
+  )
+  if (embedded) return content
+  return (
+    <Modal visible={visible} transparent animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={onBack ?? onClose}>
+      {content}
     </Modal>
   )
 }

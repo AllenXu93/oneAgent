@@ -22,7 +22,7 @@ export interface Palette {
   running: string
   warning: string
   danger: string
-  overlay: string
+  overlay: number
 }
 
 const light: Palette = {
@@ -43,7 +43,7 @@ const light: Palette = {
   running: '#255EB5',
   warning: '#945100',
   danger: '#BD2424',
-  overlay: 'rgba(0,0,0,0.32)',
+  overlay: 0.32,
 }
 
 const dark: Palette = {
@@ -64,7 +64,7 @@ const dark: Palette = {
   running: '#80B7FF',
   warning: '#F9B968',
   danger: '#FF777D',
-  overlay: 'rgba(0,0,0,0.55)',
+  overlay: 0.55,
 }
 
 export function paletteFor(scheme: Scheme): Palette {
@@ -77,7 +77,8 @@ export const DisplayContext = createContext<{
   display: Display
   update: (change: Partial<Display>) => void
   saveError: boolean
-}>({ display: defaults, update: () => {}, saveError: false })
+  reduceMotion: boolean
+}>({ display: defaults, update: () => {}, saveError: false, reduceMotion: true })
 
 export function useTheme() {
   const prefs = useContext(DisplayContext)

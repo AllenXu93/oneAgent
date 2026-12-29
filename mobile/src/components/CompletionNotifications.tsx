@@ -1,6 +1,6 @@
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { router, useRootNavigationState } from 'expo-router'
-import { AppState, Platform, Pressable, Text, View } from 'react-native'
+import { Animated, AppState, Platform, Pressable, Text } from 'react-native'
 import { FullWindowOverlay } from 'react-native-screens'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { X } from 'lucide-react-native'
@@ -20,6 +20,7 @@ import {
   type NotificationPrefs,
 } from '@/lib/completionDevice'
 import { readSecret, writeSecret } from '@/lib/storage'
+import { usePopupEntry } from '@/lib/popupMotion'
 import { useTheme } from '@/lib/theme'
 import { loadRead } from '@/lib/unread'
 
@@ -46,7 +47,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
   const { gateway, token, ready, changingConnection, isCurrentConnection, refreshDeviceNotice } = useAuth()
   const scope = useMemo(() => token ? notificationScope(gateway, token) : '', [gateway, token])
   const navigation = useRootNavigationState()
-  const { c } = useTheme()
+  const { c, reduceMotion } = useTheme()
   const insets = useSafeAreaInsets()
   const [active, setActive] = useState(AppState.currentState === 'active')
   const settings = useRef(initialSettings)
@@ -66,6 +67,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
   }, [])
   const [queue, setQueue] = useState<{ scope: string; items: Completion[] }>({ scope: '', items: [] })
   const banner = active && !changingConnection && scope && queue.scope === scope ? queue.items[0] : undefined
+  const motion = usePopupEntry(!!banner, reduceMotion, -20, banner?.id)
   const [pending, setPending] = useState<{ target: CompletionTarget; scope: string; deviceId?: string; id: string } | null>(null)
 
   useEffect(() => {
@@ -346,14 +348,14 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
       {children}
       {banner && (
         <BannerOverlay>
-          <View
-            style={{
+          <Animated.View
+            style={[motion, {
               position: 'absolute', top: insets.top + 4, left: 12, right: 12,
               flexDirection: 'row', alignItems: 'center', gap: 4,
               paddingLeft: 16, paddingRight: 6, paddingVertical: 5,
               backgroundColor: c.surface,
               borderWidth: 1, borderColor: c.border, borderRadius: 12, elevation: 5,
-            }}
+            }]}
           >
             <Pressable
               accessibilityRole="button"
@@ -378,7 +380,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
             >
               <X size={16} color={c.muted} strokeWidth={1.9} />
             </Pressable>
-          </View>
+          </Animated.View>
         </BannerOverlay>
       )}
     </Settings.Provider>
