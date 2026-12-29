@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
@@ -80,6 +81,9 @@ func (d *desktopStartup) connect(ctx context.Context, win *mygo.Window) {
 					d.app.NotificationClick(d.notification)
 				}
 				d.app.Start()
+				if len(os.Args) == 2 && os.Args[1] == "--memory" {
+					d.app.OpenMemory()
+				}
 			})
 			if wait == 0 {
 				return

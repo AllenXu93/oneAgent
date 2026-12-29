@@ -13,6 +13,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
+	"github.com/AllenXu93/oneAgent/memory"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnreview"
 )
@@ -101,11 +102,12 @@ func (w *worker) next() (active *ActiveTurn, current Session, err error) {
 }
 
 func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn) {
+	memoryReview := session.Labels[MemoryReviewLabel] != "" && session.ForkedFrom != ""
 	dir := filepath.Join(w.dir, "turns", fmt.Sprint(active.N))
 	// The worker process was started with the session's filtered environment, so its
 	// own is the base. Settings and the turn add to it; nothing else does.
 	env := engine.MergeEnv(os.Environ(), session.Env, active.Env, map[string]string{
-		SessionIDEnv: session.ID, StateDirEnv: w.root,
+		SessionIDEnv: session.ID, StateDirEnv: w.root, "ONEAGENT_TURN_ID": active.ID, "ONEAGENT_PROJECT_DIR": session.CWD,
 	})
 	additionalDirs := additionalWorkspaceDirs(w.root, session.Workspace, session.CWD)
 	runtimeCtx := appendAdditionalDirsContext(active.RuntimeContext, additionalDirs)
@@ -243,6 +245,21 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 				})
 			},
 		}
+		if !memoryReview && !compact && req.Adopt == nil && active.CodexQueue == nil {
+			extra, savedKey, memoryErr := memory.ForSession(turnCtx, w.root, session.CWD, session.Workspace, active.Prompt, req.NoTools, active.N == 1 || req.Fork)
+			if memoryErr != nil {
+				fmt.Fprintln(w.stderr, "project memory:", memoryErr)
+				w.event(engine.Event{Type: engine.TypeNotice, Text: "本轮项目记忆不可用，请检查 worker.log。"})
+			} else if extra != "" {
+				if req.RuntimeContext != "" {
+					req.RuntimeContext += "\n\n"
+				}
+				req.RuntimeContext += extra
+				if savedKey != "" {
+					w.event(engine.Event{Type: engine.TypeNotice, Text: "已保存项目记忆「" + savedKey + "」。"})
+				}
+			}
+		}
 		turn, err := w.start(turnCtx, active, compact, req, sink)
 		if err != nil {
 			result.Err = err
@@ -311,6 +328,12 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	if err := appendWorkerResult(w.root, w.id, saved, receipt); err != nil {
 		fmt.Fprintln(w.stderr, "save turn result:", err)
+	} else if !memoryReview && !compact && status == StatusCompleted {
+		// The worker may exit immediately. Only publish the job here, never run
+		// inference or hold the live CLI on behalf of memory maintenance.
+		if err := memory.EnqueueSession(w.root, session.CWD, session.Workspace, memory.TurnInput{Session: w.id, ID: saved.ID, Number: saved.N, Prompt: active.Prompt, Answer: saved.Output, Started: saved.Started, Finished: saved.Finished}); err != nil {
+			fmt.Fprintln(w.stderr, "queue project memory:", err)
+		}
 	}
 	var hold *heldTurn
 	if willHold {
@@ -349,6 +372,9 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	var used string
 	w.save("end this turn", func(s *Session) {
+		if memoryReview && session.Labels[memoryArchiveLabel] == "true" && active.N == 1 {
+			s.Archived = true
+		}
 		queuedByCodex := s.Active != nil && s.Active.CodexQueue != nil
 		s.Active = nil
 		if result.Err == nil && !compact && !queuedByCodex {

@@ -16,6 +16,7 @@
 | daemon 数据通路 | [daemon 事件驱动与变更通知](daemon-event-driven.md) |
 | 桌面渲染与交互 | [桌面会话渲染与交互设计](desktop-conversation-rendering.md) |
 | 工作区与关联会话 | [工作区、关联会话与运行上下文设计](workspace-and-linked-sessions.md) |
+| 本机项目记忆 | [启用、跨会话召回与方案调研](project-memory.md) |
 | 本地事项管理 | [启用与停用](usage.md#本地事项管理) · [找回历史事项](usage.md#找回历史事项) · [自动识别与存储设计](本地事项管理设计.md) |
 | CLI 驱动与消息 | [统一消息和驱动设计](messages/README.md)、[Codex](messages/codex/README.md)、[Claude Code](messages/claude/README.md)、[Pi](messages/pi/README.md)、[agy](messages/agy/README.md)、[Grok](messages/grok/README.md) |
 | 完成提醒 | [桌面和手机提醒样式与事件契约](turn-completion-notifications.md) |

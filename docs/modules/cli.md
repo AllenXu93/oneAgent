@@ -29,6 +29,10 @@
 - 不假设目录存在；所有文件操作返回可判断的错误。
 - 跨机器身份（workspace ID）与本机路径分开，不要把绝对路径写进共享数据。
 
+## memory
+
+`memory` 管理[项目记忆](../project-memory.md)的本地文件、写入与召回。项目边界由 `workspace.ProjectRoot` 确定，CLI 只解析和展示，session worker 在启动普通轮次前附加运行上下文，成功结束后发布可选的异步提取任务。memory 负责筛选、队列、离线分类和每日整理。
+
 ## workitem / workinstruction
 
 - `workitem` 负责内容校验、去重、事项归属和检索。读写走 `store.WorkRepository`，由 `store/local` 维护独立的 `work.db`。检索由 `session` 组合只读存储与事项服务，复用已确认事项的汇总规则。只有 daemon 能提交已核对的会话和轮次。
