@@ -4,10 +4,11 @@ package memory
 
 import (
 	"context"
-	"github.com/AllenXu93/oneAgent/workspace"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 func TestUnifiedRulesAndIdle(t *testing.T) {
@@ -103,5 +104,87 @@ func TestSolutionEvidence(t *testing.T) {
 		if got, e := reviewFindings(ForkRequest{}, r); e != nil || len(got) != tc.count {
 			t.Fatal(got, e)
 		}
+	}
+}
+
+// A successful empty review still covers the source turns. A separate
+// session, later activity and a failed fork must remain eligible.
+func TestDailySkipsOnlyCoveredTurns(t *testing.T) {
+	ctx := t.Context()
+	root, dir := t.TempDir(), t.TempDir()
+	s, err := Open(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.update(ctx, func(b *Book) error {
+		b.Follow = false
+		b.Enabled = true
+		b.AutoSince = time.Now().UTC()
+		b.Policy = &Policy{Mode: "cli", ReviewDaily: true, Daily: true, IdleMinutes: 120, At: "00:00"}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC()
+	add := func(id string, n int, turn string) TurnInput {
+		tm := base.Add(time.Duration(n) * time.Second)
+		x := TurnInput{Session: id, ID: turn, Number: n, Prompt: "默认部署方式 " + turn, Started: tm, Finished: tm}
+		if err := EnqueueSession(root, dir, "", x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	first := add("A", 1, "covered")
+	second := add("A", 2, "also-covered")
+	add("B", 3, "other")
+	now := base.Add(3 * time.Hour)
+	err = SweepIdle(ctx, root, now, func(_ context.Context, r ForkRequest) (ForkResult, error) {
+		if r.Session != "A" {
+			t.Fatal(r)
+		}
+		if e := Sweep(ctx, root); e != nil {
+			t.Fatal(e)
+		}
+		if b, e := s.Read(); e != nil || !b.LastTidy.IsZero() {
+			t.Fatal("concurrent daily run must defer", b, e)
+		}
+		return ForkResult{Output: "[]", Evidence: []Exchange{{Turn: first.ID, Started: first.Started}, {Turn: second.ID, Started: second.Started}}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add("A", 4, "later")
+	if err = SweepIdle(ctx, root, now, func(_ context.Context, r ForkRequest) (ForkResult, error) {
+		if r.Session != "B" {
+			t.Fatal(r)
+		}
+		return ForkResult{}, ErrForkUnsupported
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a restart between committing a review and deleting its queue file.
+	leftover := add("C", 5, "recovered")
+	b, err := s.update(ctx, func(b *Book) error {
+		b.ForkAcks = []string{jobName(leftover.ID, leftover.Started, true)}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	count, err := s.drain(ctx, func(_ context.Context, lines []string) ([]int, error) {
+		calls++
+		if len(lines) != 2 || lines[0] != "默认部署方式 other" || lines[1] != "默认部署方式 later" {
+			t.Fatal(lines)
+		}
+		return nil, nil
+	}, &b.AutoSince)
+	if count != 2 || err != nil || calls != 1 {
+		t.Fatal(count, err, calls)
+	}
+	b, err = s.Read()
+	if err != nil || len(b.ForkAcks) != 0 || b.ReviewedTurns != 2 {
+		t.Fatal(b, err)
 	}
 }

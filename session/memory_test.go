@@ -152,11 +152,12 @@ esac
 	if err != nil || len(b.Notes) != 1 || len(b.PendingForks) != 0 || !strings.Contains(b.Notes[0].Text, "处理「修正端口」") {
 		t.Fatal("fork", b, err, h.argvLines())
 	}
+	beforeCalls := len(h.argvLines())
 	if err = memory.Sweep(ctx, h.state); err != nil {
 		t.Fatal(err)
 	}
 	after, err := s.Read()
-	if err != nil || after.ReviewedTurns != 1 || len(after.CoreNotes()) != 1 || len(after.Notes) != 1 || after.Notes[0] != b.Notes[0] {
+	if err != nil || len(h.argvLines()) != beforeCalls || after.ReviewedTurns != 0 || len(after.CoreNotes()) != 1 || len(after.Notes) != 1 || after.Notes[0] != b.Notes[0] {
 		t.Fatal("daily", after, err, h.argvLines())
 	}
 	parent, err = h.manager.Get(ctx, parent.ID)

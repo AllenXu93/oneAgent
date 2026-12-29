@@ -28,7 +28,10 @@ type ForkRequest struct {
 	Archive                bool
 }
 
-type Exchange struct{ Turn, User, Answer string }
+type Exchange struct {
+	Turn, User, Answer string
+	Started            time.Time
+}
 type ForkResult struct {
 	Output    string
 	Evidence  []Exchange
@@ -110,6 +113,24 @@ func SweepIdle(ctx context.Context, root string, now time.Time, run ForkRunner) 
 	if req.Session == "" {
 		return nil
 	}
+	lock, err := target.consumer()
+	if errors.Is(err, errConsumerBusy) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	current, err := target.Read()
+	if err != nil {
+		return err
+	}
+	if current.PendingForks[req.Session] != req.Ticket || current.Settings() != policy || !current.Enabled || !current.ForkSince.Equal(since) {
+		return nil
+	}
+	if err = target.clearForkAcks(ctx, current); err != nil {
+		return err
+	}
 	out, runErr := run(ctx, req)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -118,7 +139,7 @@ func SweepIdle(ctx context.Context, root string, now time.Time, run ForkRunner) 
 	if runErr == nil {
 		notes, runErr = reviewFindings(req, out)
 	}
-	_, err := target.update(ctx, func(b *Book) error {
+	saved, err := target.update(ctx, func(b *Book) error {
 		t, ok := b.PendingForks[req.Session]
 		if !ok || t != req.Ticket || !b.Enabled || b.Settings() != policy || !b.ForkSince.Equal(since) {
 			return nil
@@ -145,13 +166,23 @@ func SweepIdle(ctx context.Context, root string, now time.Time, run ForkRunner) 
 		for _, j := range notes {
 			b.learn(j, []int{0})
 		}
+		if policy.ReviewDaily {
+			for _, x := range out.Evidence {
+				if x.Turn != "" && !x.Started.IsZero() {
+					b.ForkAcks = append(b.ForkAcks, jobName(x.Turn, x.Started, true))
+				}
+			}
+		}
 		delete(b.PendingForks, req.Session)
 		b.LastFork = now.UTC()
 		b.ForkFailure = ""
 		b.CacheRead = out.CacheRead
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return target.clearForkAcks(ctx, saved)
 }
 
 var ErrForkUnsupported = errors.New("原 Agent 不支持禁用工具的原生分叉，已跳过")

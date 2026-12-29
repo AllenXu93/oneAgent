@@ -104,7 +104,7 @@ func (m *Manager) memoryEvidence(s Session, first int) ([]memory.Exchange, error
 			continue
 		}
 		byTurn[t.ID] = len(pairs)
-		pairs = append(pairs, memory.Exchange{Turn: t.ID, Answer: t.Output})
+		pairs = append(pairs, memory.Exchange{Turn: t.ID, Answer: t.Output, Started: t.Started})
 	}
 	dec := json.NewDecoder(reader)
 	for {

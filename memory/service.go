@@ -140,6 +140,9 @@ func (s Store) consolidate(ctx context.Context, scheduled bool) error {
 	}
 	if p.ReviewDaily {
 		if err = s.process(ctx, b); err != nil {
+			if scheduled && errors.Is(err, errConsumerBusy) {
+				return nil
+			}
 			return err
 		}
 		b, err = s.Read()
@@ -222,7 +225,7 @@ func Sweep(ctx context.Context, root string) error {
 		if due(b, time.Now()) {
 			err = errors.Join(err, s.consolidate(ctx, true))
 		}
-		if err != nil && ctx.Err() == nil {
+		if err != nil && !errors.Is(err, errConsumerBusy) && ctx.Err() == nil {
 			failures = append(failures, err)
 			_, saveErr := s.update(ctx, func(cur *Book) error {
 				if cur.Settings() == b.Settings() && cur.AutoSince.Equal(b.AutoSince) {

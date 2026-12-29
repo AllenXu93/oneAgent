@@ -86,11 +86,53 @@ func EnqueueSession(root, cwd, workspaceName string, t TurnInput) error {
 	if err != nil {
 		return err
 	}
+	return os.Rename(f.Name(), filepath.Join(s.QueueDir(), jobName(turn, started, p.ReviewDaily)))
+}
+
+func jobName(turn string, started time.Time, daily bool) string {
 	name := fmt.Sprintf("%x.json", sha256.Sum256([]byte(turn)))
-	if b.Settings().ReviewDaily {
-		name = started.UTC().Format("20060102T150405.000000000") + "-" + name
+	if daily {
+		return started.UTC().Format("20060102T150405.000000000") + "-" + name
 	}
-	return os.Rename(f.Name(), filepath.Join(s.QueueDir(), name))
+	return name
+}
+
+// Fork and daily review must not send the same turn to two models at once.
+// This lock never blocks normal reads, writes or enqueues.
+var errConsumerBusy = errors.New("工作空间正在复盘，稍后再试")
+
+func (s Store) consumer() (*os.File, error) {
+	lock, err := os.OpenFile(s.path+".consumer", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errConsumerBusy
+		}
+		return nil, err
+	}
+	return lock, nil
+}
+
+// Acknowledgements are committed with the fork results, even when no note
+// qualified. If the process exits before unlink, the next consumer finishes
+// the cleanup without opening the queued text or invoking the daily model.
+func (s Store) clearForkAcks(ctx context.Context, b Book) error {
+	if len(b.ForkAcks) == 0 {
+		return nil
+	}
+	for _, name := range b.ForkAcks {
+		if filepath.Base(name) != name || !strings.HasSuffix(name, ".json") {
+			return errors.New("无效的复盘任务文件名")
+		}
+		if err := os.Remove(filepath.Join(s.QueueDir(), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	_, err := s.update(ctx, func(cur *Book) error { cur.ForkAcks = nil; return nil })
+	return err
 }
 
 type Selector func(context.Context, []string) ([]int, error)
@@ -173,19 +215,16 @@ func (s Store) applyBatch(ctx context.Context, jobs []pendingJob, selectNotes Se
 }
 
 func (s Store) drain(ctx context.Context, selectNotes Selector, epoch *time.Time) (int, error) {
-	lock, err := os.OpenFile(s.path+".consumer", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := s.consumer()
 	if err != nil {
 		return 0, err
 	}
 	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return 0, nil
-		}
-		return 0, err
-	}
 	book, err := s.Read()
 	if err != nil {
+		return 0, err
+	}
+	if err = s.clearForkAcks(ctx, book); err != nil {
 		return 0, err
 	}
 	if epoch != nil && !epoch.Equal(book.AutoSince) {

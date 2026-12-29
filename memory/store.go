@@ -37,6 +37,7 @@ type Note struct {
 }
 
 type Book struct {
+	ForkAcks      []string              `json:"fork_acks,omitempty"`
 	Selection     *Selection            `json:"selection,omitempty"`
 	ForkSince     time.Time             `json:"fork_since,omitzero"`
 	PendingForks  map[string]ForkTicket `json:"pending_forks,omitempty"`
