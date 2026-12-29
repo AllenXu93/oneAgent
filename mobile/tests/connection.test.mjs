@@ -285,3 +285,24 @@ test('HTTP, WebSocket and device calls use only the verified pair after A → B'
     ['wss://next.invalid/v1/stream', 'Bearer second', [wire.zstdProtocol, wire.deltaProtocol]],
   ])
 })
+
+test('message search keeps terms in a POST body and preserves exact event IDs', async t => {
+  const session = { machine: 'mac', engine: 'codex', native_id: 'id' }
+  const id = '9007199254740993'
+  const q = '关键词 %_'
+  const signal = new AbortController().signal
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, 'https://gateway.invalid/v1/messages/search')
+    assert.equal(init.method, 'POST')
+    assert.deepEqual(JSON.parse(init.body), { q, after: id, machine: 'mac' })
+    return Response.json({ hits: [{ session, id }], next_cursor: '' })
+  })
+  const page = await api.searchSessions('https://gateway.invalid', 'token', { messages: true, machine: 'mac', q, after: id }, signal)
+  assert.deepEqual(page.sessions, [session])
+  assert.equal(page.hits[0].id, id)
+  fetch.mock.mockImplementation(async url => {
+    assert.equal(url, 'https://gateway.invalid/v1/sessions/search?q=demo')
+    return Response.json({ sessions: [], next_cursor: '' })
+  })
+  await api.searchSessions('https://gateway.invalid', 'token', { messages: false, q: 'demo' }, signal)
+})

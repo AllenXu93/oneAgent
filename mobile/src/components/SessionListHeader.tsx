@@ -12,6 +12,7 @@ interface Props {
   summary: number[]
   statusChoices: ListStatus[]
   selectStatus: (status: ListStatus) => void
+  messages?: boolean
   query: string
   followedOnly: boolean
   toggleFollowed: () => void
@@ -27,7 +28,7 @@ interface Props {
 }
 
 export function SessionListHeader({
-  loading, summary, statusChoices, selectStatus, query,
+  loading, summary, statusChoices, selectStatus, query, messages,
   followedOnly, toggleFollowed, unreadCount, unreadOnly,
   toggleUnread, resultCount, searching, filtering, clearConditions, reconnecting, error,
 }: Props) {
@@ -46,7 +47,7 @@ export function SessionListHeader({
       {filtering || searching ? (
         <View style={styles.scope}>
           <Text numberOfLines={1} style={{ color: c.muted, fontSize: 12, flex: 1, textAlign: 'left' }}>
-            {loading ? '加载中…' : searching ? '正在搜索…' : `${query.trim() ? '匹配 ' : ''}${resultCount} 条会话`}
+            {loading ? '加载中…' : searching ? '正在搜索…' : `${query.trim() ? '匹配 ' : ''}${resultCount} 条${messages ? '消息' : '会话'}`}
           </Text>
           {filtering && (resultCount > 0 || searching || error) ? (
             <Pressable onPress={clearConditions} accessibilityRole="button" style={styles.reset}>

@@ -453,10 +453,83 @@ test('only linked worktrees get a branch icon and screen reader label, without a
   assert.doesNotMatch(row(undefined), /branch-icon|独立工作树/)
 })
 
+test('message paging keeps distinct hits and ignores responses after a scope switch', async t => {
+  const wire = await import('../src/lib/api.ts')
+  const requests = []
+  const searchSessions = (...args) => new Promise((resolve, reject) => requests.push({ args, resolve, reject }))
+  const refs = []
+  let state, focus, slot
+  const { useSessionSearch } = component('lib/sessionSearch.ts', {
+    './api': { ...wire, api: { searchSessions } },
+    'expo-router': { useFocusEffect(effect) { focus = effect } },
+    react: {
+      useRef(initial) { return refs[slot++] ??= { current: initial } },
+      useCallback(fn) { return fn },
+      useState(initial) {
+        if (initial === 0) return [0, () => {}]
+        return [state, next => { state = typeof next === 'function' ? next(state) : next }]
+      },
+    },
+  })
+  function render(messages = true) {
+    slot = 0
+    return useSessionSearch('gateway', 'token', 'scope', { q: 'review', messages })
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  render()
+  const blur = focus()
+  t.mock.timers.tick(250)
+  const session = { machine: 'a', engine: 'codex', native_id: 'id' }
+  const page = ids => ({ hits: ids.map(id => ({ id, session })), sessions: [session], next_cursor: ids.at(-1) })
+  requests[0].resolve(page(['5', '4']))
+  await Promise.resolve()
+  const loading = render().more()
+  assert.equal(requests[1].args[2].after, '4')
+  assert.equal(requests[1].args[2].messages, true)
+  requests[1].resolve(page(['4', '3']))
+  await loading
+  assert.deepEqual(render().page.hits.map(hit => hit.id), ['5', '4', '3'])
+  assert.equal(render().page.sessions.length, 1)
+  const stale = render().more()
+  blur()
+  assert.equal(requests[2].args[3].aborted, true)
+  requests[2].resolve(page(['2']))
+  await stale
+  assert.equal(render(false).page, undefined)
+  assert.equal(render().page, undefined)
+  const stop = focus()
+  t.mock.timers.tick(250)
+  requests[3].reject(new wire.ApiError('unsupported', 404))
+  await new Promise(done => setImmediate(done))
+  assert.match(render().error, /升级网关/)
+  stop()
+})
+
+test('message search offers a scope switch and renders the matched passage and its source', () => {
+  const { SearchScope, ListToolbar } = component('components/SessionNavigation.tsx', surfaces)
+  const { MessageResult } = component('components/SessionPreview.tsx', {
+    ...surfaces, '@/lib/api': {}, '@/lib/auth': {}, '@/lib/format': component('lib/format.ts', {}), './Sheet': {}, './StatusDot': {},
+  })
+  const scope = renderToStaticMarkup(createElement(SearchScope, { messages: true }))
+  assert.match(scope, /会话.*aria-selected="true".*消息内容/)
+  const input = renderToStaticMarkup(createElement(ListToolbar, { searching: true, messages: true }))
+  assert.match(input, /搜索你和 Agent 的消息/)
+  const markup = renderToStaticMarkup(createElement(MessageResult, { hit: {
+    session: { title: 'review', machine: 'mac', engine: 'codex', cwd: '/code', native_id: 'one' },
+    ts: '2022-12-01T12:00:00Z', role: 'user', before: 'old '.repeat(50), match: '目标', after: ' end',
+  } }))
+  assert.match(markup, /review.*2022-12.*….*>目标<.*end.*你.*mac/)
+  assert.doesNotMatch(markup, /old old old old old/)
+})
+
 test('board preview only shows the last three chat messages, preserving image order without fetching files', () => {
   const { previewMessages } = component('components/SessionPreview.tsx', {
     ...surfaces, '@/lib/api': {}, '@/lib/auth': {}, '@/lib/format': {}, './Sheet': {}, './StatusDot': {},
   })
+  assert.deepEqual(previewMessages([
+    { type: 'user', text: '<oneagent-task-context>hidden</oneagent-task-context>\nhello' },
+    { type: 'user', text: '<oneagent-task-context>incomplete' },
+  ]), [{ role: 'user', text: 'hello' }])
   assert.deepEqual(previewMessages([
     { type: 'user', text: 'old' },
     { type: 'assistant', text: 'first' },
@@ -483,7 +556,7 @@ test('board distinguishes preview from direct navigation and announces folded qu
 })
 
 test('dismissed and previous-connection previews discard late responses without marking read', async () => {
-  for (const action of ['close', 'switch', 'success']) {
+  for (const action of ['close', 'switch', 'success', 'message']) {
     let active = true, cleanup, resolve, signal
     const updates = []
     const { SessionPreview } = component('components/SessionPreview.tsx', {
@@ -497,6 +570,7 @@ test('dismissed and previous-connection previews discard late responses without 
         events: (_gateway, _token, ref, view, tail, _window, request) => {
           assert.equal(view, 'chat')
           assert.equal(tail, 8)
+          assert.equal(_window.before, action === 'message' ? '9007199254740993' : undefined)
           assert.equal(ref.native_id, 'one')
           signal = request
           return new Promise(done => { resolve = done })
@@ -508,6 +582,7 @@ test('dismissed and previous-connection previews discard late responses without 
       './StatusDot': component('components/StatusDot.tsx', surfaces),
     })
     renderToStaticMarkup(createElement(SessionPreview, {
+      hit: action === 'message' ? { id: '9007199254740993', before: 'A', match: 'match', after: 'B' } : undefined,
       session: { title: 'sample', native_id: 'one', machine: 'test', engine: 'codex', status: 'done' },
     }))
     if (action === 'close') cleanup()
@@ -515,7 +590,7 @@ test('dismissed and previous-connection previews discard late responses without 
     resolve({ events: [{ type: 'assistant', text: 'sample' }] })
     await new Promise(done => setImmediate(done))
     assert.equal(signal.aborted, action === 'close')
-    assert.deepEqual(updates, action === 'success' ? [[{ role: 'assistant', text: 'sample' }]] : [])
+    assert.deepEqual(updates, action === 'success' || action === 'message' ? [[{ role: 'assistant', text: 'sample' }]] : [])
     cleanup()
   }
 })
