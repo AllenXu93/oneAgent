@@ -17,31 +17,43 @@ import (
 // Policy belongs to one local project. Empty CLI names never authorize a
 // transfer to an external provider.
 type Policy struct {
-	Mode       string `json:"mode"`
-	Recall     bool   `json:"recall"`
-	Global     bool   `json:"global"`
-	Engine     string `json:"engine,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Daily      bool   `json:"daily"`
-	At         string `json:"at"`
-	TidyEngine string `json:"tidy_engine,omitempty"`
-	TidyModel  string `json:"tidy_model,omitempty"`
+	Mode        string `json:"mode"` // Background extraction only: manual (off), local or cli.
+	InjectSkill bool   `json:"inject_skill"`
+	Recall      bool   `json:"recall"`
+	Global      bool   `json:"global"`
+	Engine      string `json:"engine,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Daily       bool   `json:"daily"`
+	At          string `json:"at"`
+	TidyEngine  string `json:"tidy_engine,omitempty"`
+	TidyModel   string `json:"tidy_model,omitempty"`
 }
 
-func (p Policy) skill() bool      { return p.Mode == "skill" || p.Mode == "hybrid" }
-func (p Policy) background() bool { return p.Mode == "local" || p.Mode == "cli" || p.Mode == "hybrid" }
+// Older versions represented Skill injection as an extraction choice.
+// Translate these values before a book is used or edited, preserving pending work.
+func (p Policy) normalized() Policy {
+	switch p.Mode {
+	case "skill":
+		p.Mode, p.InjectSkill = "manual", true
+	case "hybrid":
+		p.Mode, p.InjectSkill = "cli", true
+	case "":
+		p.Mode = "manual"
+	}
+	return p
+}
+
+func (p Policy) background() bool { return p.Mode == "local" || p.Mode == "cli" }
+
 func (b Book) Settings() Policy {
 	if b.Policy != nil {
 		return *b.Policy
 	}
 	mode := "manual"
-	if !b.Enabled {
-		mode = "skill"
-	}
 	if !b.AutoSince.IsZero() {
 		mode = "local"
 	}
-	return Policy{Mode: mode, Recall: true, Daily: true, At: "03:00"}
+	return Policy{Mode: mode, InjectSkill: !b.Enabled, Recall: true, Daily: true, At: "03:00"}
 }
 
 type Action struct {
@@ -99,13 +111,14 @@ func localRuntime() string {
 	return path
 }
 func (s Store) configure(ctx context.Context, enabled bool, p Policy) error {
-	if !slices.Contains([]string{"manual", "skill", "cli", "hybrid", "local"}, p.Mode) {
-		return errors.New("未知的记忆模式")
+	p = p.normalized()
+	if !slices.Contains([]string{"manual", "cli", "local"}, p.Mode) {
+		return errors.New("未知的轮后提取方式")
 	}
 	if _, err := time.Parse("15:04", p.At); err != nil || len(p.At) != 5 {
 		return errors.New("请按 HH:MM 填写整理时间")
 	}
-	if enabled && (p.Mode == "cli" || p.Mode == "hybrid") {
+	if enabled && p.Mode == "cli" {
 		if err := checkEngine(p.Engine); err != nil {
 			return err
 		}

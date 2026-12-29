@@ -22,7 +22,7 @@ func (s Store) Learn(ctx context.Context, key, text, session, turn string) (Book
 		return Book{}, errors.New("跳过敏感内容")
 	}
 	return s.update(ctx, func(b *Book) error {
-		if !b.Enabled || !b.Settings().skill() {
+		if !b.Enabled || !b.Settings().InjectSkill {
 			return errors.New("此项目未开启记忆 Skill")
 		}
 		for _, n := range b.Notes {

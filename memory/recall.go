@@ -169,7 +169,7 @@ func ForTurn(ctx context.Context, root, cwd, prompt string, noTools ...bool) (ex
 		return header + "oneAgent has already saved this note locally for the project. Acknowledge it without writing it elsewhere.", key, nil
 	}
 	p := b.Settings()
-	if p.skill() && (len(noTools) == 0 || !noTools[0]) {
+	if p.InjectSkill && (len(noTools) == 0 || !noTools[0]) {
 		extra = skill + "\n"
 	}
 	if !p.Recall {

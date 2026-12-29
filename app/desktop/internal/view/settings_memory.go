@@ -171,14 +171,17 @@ func (a *App) settingsMemory(c *ui.Context) {
 	})
 	if m.enabled {
 		preferenceGroup(c, "记忆写入", func() {
+			ui.Column(c).FillWidth().Padding(12, 0).Gap(4).Children(func() {
+				ui.Checkbox(c, &p.InjectSkill, "向 Agent 注入记忆 Skill")
+				ui.Text(c, "当前 Agent 可通过 Shell 按需检索和更新项目记忆，无需额外调用模型。").FontSize(12).TextColor(t.TextMuted).FillWidth()
+			})
+			ui.Divider(c)
 			var opts []pickOption
 			var label, hint string
 			for _, mode := range []struct{ id, title, detail string }{
-				{"skill", "Skill + 工具", "当前 Agent 在对话中按需调用搜索和写入工具。需要允许 Shell，不额外调用模型。"},
+				{"manual", "关闭", "不运行后台提取任务，仍可使用已勾选的 Skill 或手动保存。"},
 				{"cli", "独立 CLI", "每轮完成后异步筛选用户消息，将候选句交给所选 CLI，可能发送至模型服务并产生费用。"},
-				{"hybrid", "Skill + 独立 CLI", "对话中按需写入，轮后再将候选句交给所选 CLI 补充，可能发送至模型服务并产生费用。"},
 				{"local", "本地模型", "每轮完成后用本机 MLX 模型异步筛选用户消息，离线运行。"},
-				{"manual", "手动", "只保存手动添加或明确要求记住的内容。"},
 			} {
 				opt := pickOption{label: mode.title, value: mode.id, checked: p.Mode == mode.id, disabled: mode.id == "local" && !m.snap.LocalModel}
 				if opt.disabled {
@@ -189,10 +192,10 @@ func (a *App) settingsMemory(c *ui.Context) {
 				}
 				opts = append(opts, opt)
 			}
-			preferenceRow(c, "提取方式", hint, func() {
-				a.pickChip(c, "memory-mode", label, "选择提取方式", pickSpec{large: true, min: 204, max: 316, sections: []pickSection{{options: opts}}}, func(v string) { p.Mode = v })
+			preferenceRow(c, "轮后自动提取", hint, func() {
+				a.pickChip(c, "memory-mode", label, "选择轮后提取方式", pickSpec{large: true, min: 204, max: 316, sections: []pickSection{{options: opts}}}, func(v string) { p.Mode = v })
 			})
-			if p.Mode == "cli" || p.Mode == "hybrid" {
+			if p.Mode == "cli" {
 				ui.Divider(c)
 				a.memoryAgent(c, "提取 CLI", "只分析过滤后的用户原句，禁用工具。", &p.Engine, &p.Model, false)
 			}
@@ -217,7 +220,7 @@ func (a *App) memoryFooter(c *ui.Context, m *memoryPage) {
 	p := &m.policy
 	b := m.snap.Book
 	changed := m.enabled != b.Enabled || *p != m.snap.Settings
-	needsAgent := m.enabled && (p.Mode == "cli" || p.Mode == "hybrid") && p.Engine == ""
+	needsAgent := m.enabled && p.Mode == "cli" && p.Engine == ""
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 		if ui.PrimaryButton(c, "保存设置").Disabled(needsAgent || (!changed && b.Policy != nil)).Clicked() {
 			a.memoryRequest(memory.Action{Kind: "configure", Enabled: m.enabled, Policy: *p})

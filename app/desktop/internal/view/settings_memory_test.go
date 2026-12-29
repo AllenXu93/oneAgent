@@ -25,14 +25,14 @@ func TestMemoryPages(t *testing.T) {
 	a := New(src)
 	a.OpenMemory()
 	m := a.settings.memory
-	if m.busy || m.failure != "" || m.enabled || m.policy.Mode != "skill" {
+	if m.busy || m.failure != "" || m.enabled || m.policy.Mode != "manual" || !m.policy.InjectSkill {
 		t.Fatalf("defaults: %#v", m)
 	}
 	a.memoryRequest(memory.Action{Kind: "configure", Enabled: true, Policy: m.policy})
 	if !m.snap.Book.Enabled || m.failure != "" {
 		t.Fatal(m.failure)
 	}
-	for _, mode := range []string{"skill", "cli", "hybrid", "manual", "local"} {
+	for _, mode := range []string{"cli", "manual", "local"} {
 		m.policy.Mode = mode
 		if img := ui.Render(a.View, 900, 640, 1); img == nil {
 			t.Fatalf("mode %s", mode)

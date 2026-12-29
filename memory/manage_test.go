@@ -24,8 +24,11 @@ func TestAppSkillManagement(t *testing.T) {
 		}
 		return out
 	}
-	p := Policy{Mode: "skill", At: "03:00", Recall: true}
-	act(Action{Kind: "configure", Enabled: true, Policy: p})
+	p := Policy{InjectSkill: true, At: "03:00", Recall: true}
+	first := act(Action{Kind: "configure", Enabled: true, Policy: p})
+	if !first.Book.AutoSince.IsZero() || first.Settings.Mode != "manual" || !first.Settings.InjectSkill {
+		t.Fatal("injection must not enable a background model")
+	}
 	s, _ := Open(root, dir)
 	save := func(k, v string) error { _, err := s.Learn(ctx, k, v, "session_one", "turn_one"); return err }
 	if save("style", "默认使用青色按钮") != nil || save("token", "password=avoid") == nil {
@@ -73,6 +76,12 @@ func TestAppSkillManagement(t *testing.T) {
 	if prompt(dir, true) != "" || !strings.Contains(prompt(dir, false), "learn --") {
 		t.Fatal("recall disabled")
 	}
+	p.InjectSkill = false
+	act(Action{Kind: "configure", Enabled: true, Policy: p})
+	if prompt(dir, false) != "" || save("x", "unselected") == nil {
+		t.Fatal("unchecked Skill still active")
+	}
+	p.InjectSkill = true
 	act(Action{Kind: "configure", Policy: p})
 	if prompt(dir, false) != "" || save("x", "disabled") == nil {
 		t.Fatal("disabled")
@@ -92,7 +101,7 @@ echo '{"type":"result","subtype":"success","result":"[0]","session_id":"s"}'
 		t.Fatal(err)
 	}
 	t.Setenv("ONEAGENT_BIN_CLAUDE", cli)
-	a := Action{Kind: "configure", Project: dir, Enabled: true, Policy: Policy{Mode: "hybrid", Engine: "claude", Recall: true, At: "00:00", Daily: true}}
+	a := Action{Kind: "configure", Project: dir, Enabled: true, Policy: Policy{Mode: "cli", InjectSkill: true, Engine: "claude", Recall: true, At: "00:00", Daily: true}}
 	if _, err := Manage(ctx, root, a); err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +112,14 @@ echo '{"type":"result","subtype":"success","result":"[0]","session_id":"s"}'
 		}
 	}
 	enqueue("turn_first")
+	a.Policy.InjectSkill = false
+	snap, err := Manage(ctx, root, a)
+	if err != nil || snap.Settings.InjectSkill || snap.Pending != 1 {
+		t.Fatalf("toggle changed queued work: %+v %v", snap, err)
+	}
+	if extra, _, err := ForTurn(ctx, root, dir, "hello"); err != nil || extra != "" {
+		t.Fatalf("unexpected injection: %q %v", extra, err)
+	}
 	if err := Sweep(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -128,5 +145,33 @@ echo '{"type":"result","subtype":"success","result":"[0]","session_id":"s"}'
 	midnight := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, time.Local)
 	if due(b2, midnight) || !due(b2, midnight.Add(4*time.Hour)) {
 		t.Fatal("local daily schedule")
+	}
+}
+
+func TestLegacySkillSettings(t *testing.T) {
+	for _, tc := range []struct {
+		mode, want string
+		inject     bool
+	}{
+		{"skill", "manual", true}, {"hybrid", "cli", true}, {"manual", "manual", false}, {"cli", "cli", false}, {"local", "local", false},
+	} {
+		root, dir := t.TempDir(), t.TempDir()
+		s, err := Open(root, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.update(t.Context(), func(b *Book) error {
+			b.Enabled = true
+			b.Policy = &Policy{Mode: tc.mode, Recall: true, Engine: "claude", At: "03:00"}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := s.Read()
+		p := b.Settings()
+		if err != nil || p.Mode != tc.want || p.InjectSkill != tc.inject || p.Engine != "claude" || !p.Recall {
+			t.Fatalf("%s: %+v %v", tc.mode, p, err)
+		}
 	}
 }

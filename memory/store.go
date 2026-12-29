@@ -83,6 +83,9 @@ func (s Store) Read() (Book, error) {
 	if len(data) > maxFile || json.Unmarshal(data, &b) != nil || b.Project != s.project || b.Notes == nil {
 		return Book{}, errors.New("invalid project memory file")
 	}
+	if b.Policy != nil {
+		*b.Policy = b.Policy.normalized()
+	}
 	return b, b.validate()
 }
 

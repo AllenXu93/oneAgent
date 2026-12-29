@@ -78,7 +78,7 @@ func TestProjectMemoryAsync(t *testing.T) {
 
 func TestProjectMemorySkill(t *testing.T) {
 	h := newHarness(t)
-	_, err := memory.Manage(t.Context(), h.state, memory.Action{Kind: "configure", Project: h.dir, Enabled: true, Policy: memory.Policy{Mode: "skill", Recall: true, At: "03:00"}})
+	_, err := memory.Manage(t.Context(), h.state, memory.Action{Kind: "configure", Project: h.dir, Enabled: true, Policy: memory.Policy{InjectSkill: true, Recall: true, At: "03:00"}})
 	if err != nil {
 		t.Fatal(err)
 	}
