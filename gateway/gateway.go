@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -151,24 +152,33 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// as ranges and are already small.
 	// The stream upgrades the connection, which a gzip writer in front of the
 	// handler would break: it no longer offers the underlying connection.
-	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && strings.HasPrefix(r.URL.Path, "/v1/") && acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		gw := &gzipResponse{ResponseWriter: w}
-		g.mux.ServeHTTP(gw, r)
-		_ = gw.Close()
-		return
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && strings.HasPrefix(r.URL.Path, "/v1/") {
+		w.Header().Add("Vary", "Accept-Encoding")
+		// Fetch controls Accept-Encoding itself. A session reader can
+		// request the dictionary representation as a media type instead.
+		w.Header().Add("Vary", "Accept")
+		switch enc := gatewayhttp.PreferredEncoding(r.Header.Get("Accept-Encoding")); {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions") && strings.TrimSpace(strings.SplitN(r.Header.Get("Accept"), ",", 2)[0]) == sessionMediaType:
+			w = sessionResponse{w, true}
+		case enc == gatewayhttp.SessionEncoding:
+			w = sessionResponse{w, false}
+		case enc == "gzip":
+			gw := &gzipResponse{ResponseWriter: w}
+			defer gw.Close()
+			w = gw
+		}
 	}
 	g.mux.ServeHTTP(w, r)
 }
 
-func acceptsGzip(header string) bool {
-	for _, part := range strings.Split(header, ",") {
-		encoding := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
-		if strings.EqualFold(encoding, "gzip") {
-			return true
-		}
-	}
-	return false
+// sessionResponse marks single JSON replies for dictionary compression.
+// Upgrades, no-content replies and raw downloads bypass it.
+type sessionResponse struct {
+	http.ResponseWriter
+	media bool
 }
+
+const sessionMediaType = "application/vnd.oneagent.session.zstd.v1"
 
 // gzipResponse delays the header until the first body write, so a handler
 // that writes no body does not claim an encoding it did not produce.
@@ -190,7 +200,6 @@ func (g *gzipResponse) Write(p []byte) (int, error) {
 		g.started = true
 		h := g.Header()
 		h.Del("Content-Length")
-		h.Add("Vary", "Accept-Encoding")
 		h.Set("Content-Encoding", "gzip")
 		status := g.status
 		if status == 0 {
@@ -234,6 +243,7 @@ func (g *Gateway) routes() {
 	g.mux.Handle("POST /v1/ingest/completion-links", g.guardIngest(g.ingestCompletionLinks))
 	g.mux.Handle("POST /v1/ingest/completions", g.guardIngest(g.ingestCompletion))
 	g.mux.HandleFunc("GET /v1/stream", g.stream)
+	g.mux.HandleFunc("GET /v1/stream/browser", g.browserStream)
 	g.mux.Handle("GET /v1/sessions", g.guard(false, g.list))
 	g.mux.Handle("GET /v1/sessions/search", g.guard(false, g.searchSessions))
 	g.mux.Handle("GET /v1/sessions/{ref}", g.guard(false, g.get))
@@ -332,6 +342,13 @@ func (g *Gateway) authenticated(fn func(http.ResponseWriter, *http.Request, Toke
 			writeError(w, http.StatusUnauthorized, "missing or invalid bearer token")
 			return
 		}
+		// Advertise request compression support on normal API responses, including
+		// the heartbeat sent before each daemon upload pass.
+		if _, ok := w.(sessionResponse); ok {
+			w.Header().Set("Accept-Encoding", gatewayhttp.SupportedEncodings)
+		} else {
+			w.Header().Set("Accept-Encoding", "gzip")
+		}
 		ctx := context.WithValue(r.Context(), authKey{}, auth{Name: name, Token: token})
 		if err := fn(w, r.WithContext(ctx), token); err != nil {
 			g.fail(w, err)
@@ -357,7 +374,10 @@ func (g *Gateway) authenticate(r *http.Request) (string, Token, bool) {
 	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
 		return "", Token{}, false
 	}
-	got := strings.TrimSpace(header[len(prefix):])
+	return g.lookupToken(strings.TrimSpace(header[len(prefix):]))
+}
+
+func (g *Gateway) lookupToken(got string) (string, Token, bool) {
 	for name, token := range g.tokens {
 		if subtle.ConstantTimeCompare([]byte(got), []byte(token.Secret)) == 1 {
 			return name, token, true
@@ -371,14 +391,46 @@ func decode(r *http.Request, target any) error {
 }
 
 func decodeLimit(r *http.Request, target any, limit int64) error {
-	if err := json.NewDecoder(io.LimitReader(r.Body, limit)).Decode(target); err != nil {
-		return badRequest("invalid JSON body: %v", err)
+	// Bound both the wire bytes and the expanded JSON. Always read to EOF
+	// before applying a write: gzip verifies its checksum at the end.
+	encoding := strings.ToLower(strings.TrimSpace(strings.Join(r.Header.Values("Content-Encoding"), ",")))
+	switch encoding {
+	case "", "identity", "gzip", gatewayhttp.SessionEncoding:
+	default:
+		return statusError{http.StatusUnsupportedMediaType, errors.New("unsupported content encoding")}
 	}
-	return nil
+	data, err := gatewayhttp.ReadBody(r.Body, encoding, limit)
+	if err == nil {
+		err = json.Unmarshal(data, target)
+	}
+	if err == nil {
+		return nil
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return statusError{http.StatusRequestEntityTooLarge, tooLarge}
+	}
+	return badRequest("invalid JSON body: %v", err)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
+	if reply, ok := w.(sessionResponse); ok {
+		data, err := json.Marshal(value)
+		if err != nil {
+			http.Error(w, "invalid gateway response", http.StatusInternalServerError)
+			return
+		}
+		data, compressed := gatewayhttp.EncodeSession(data)
+		if compressed && reply.media {
+			w.Header().Set("Content-Type", sessionMediaType)
+		} else if compressed {
+			w.Header().Set("Content-Encoding", gatewayhttp.SessionEncoding)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(data)
+		return
+	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }

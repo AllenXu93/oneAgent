@@ -4,23 +4,21 @@
 package gatewayclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnresult"
 )
@@ -28,20 +26,19 @@ import (
 // Options configures a Client. URL is the gateway's base address; Token is a
 // control token. CA is an optional PEM file to trust in addition to the system
 // roots, for a gateway with a self-signed certificate.
-type Options struct {
-	URL   string
-	Token string
-	CA    string
-	// Client overrides the HTTP client. Nil builds one with a one-minute timeout,
-	// enough for a command the gateway waits on.
-	Client *http.Client
+type Options gatewayhttp.Options
+
+// GatewayOptions keeps the transport policy with its credentials.
+func GatewayOptions(route config.GatewayRoute) Options {
+	return Options{
+		URL: route.URL, Token: route.Token, CA: route.CA,
+		RequireTLS: route.RequireTLS, DisableCompression: route.DisableCompression,
+	}
 }
 
 // Client is an HTTP client for the gateway's /v1 API.
 type Client struct {
-	base   string
-	token  string
-	client *http.Client
+	client *gatewayhttp.Client
 	// stream is the same transport with HTTP/2 off and no overall timeout: a
 	// WebSocket lives past any request deadline, and an upgrade needs HTTP/1.1.
 	stream *http.Client
@@ -50,44 +47,20 @@ type Client struct {
 // Open validates the options and returns a Client. It makes no network request;
 // a broken gateway surfaces on the first List, Read or Dispatch.
 func Open(opts Options) (*Client, error) {
-	u, err := url.Parse(opts.URL)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, fmt.Errorf("gateway: url must be an http or https address, got %q", opts.URL)
+	client, err := gatewayhttp.New(gatewayhttp.Options(opts), time.Minute)
+	if err != nil {
+		return nil, fmt.Errorf("gateway: %w", err)
 	}
-	if opts.Token == "" {
-		return nil, errors.New("gateway: token is required")
-	}
-	client := opts.Client
-	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		if opts.CA != "" {
-			pem, err := os.ReadFile(opts.CA)
-			if err != nil {
-				return nil, fmt.Errorf("gateway: read ca: %w", err)
-			}
-			roots, err := x509.SystemCertPool()
-			if err != nil || roots == nil {
-				roots = x509.NewCertPool()
-			}
-			if !roots.AppendCertsFromPEM(pem) {
-				return nil, fmt.Errorf("gateway: %s holds no certificate", opts.CA)
-			}
-			transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-		}
-		client = &http.Client{Transport: transport, Timeout: time.Minute}
-	}
-	stream := client
+	stream := *client.Client
+	stream.Timeout = 0
 	if transport, ok := client.Transport.(*http.Transport); ok {
 		one := transport.Clone()
 		one.ForceAttemptHTTP2 = false
 		one.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 		one.ResponseHeaderTimeout = 0
-		stream = &http.Client{Transport: one}
+		stream.Transport = one
 	}
-	return &Client{
-		base: strings.TrimRight(opts.URL, "/"), token: opts.Token,
-		client: client, stream: stream,
-	}, nil
+	return &Client{client: client, stream: &stream}, nil
 }
 
 // List returns the sessions the machines' daemons collected, newest first, and
@@ -385,23 +358,7 @@ func (c *Client) command(ctx context.Context, method, path string, body any) (st
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, target any) error {
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		reader = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.client.Do(req)
+	resp, err := c.client.DoJSON(ctx, method, path, body)
 	if err != nil {
 		return err
 	}
@@ -415,7 +372,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, target a
 	case *turnresult.Reply, *turnresult.Content:
 		limit = turnresult.MaxImageJSON
 	}
-	data, err := turnresult.ReadBounded(resp.Body, limit)
+	data, err := gatewayhttp.ReadBody(resp.Body, resp.Header.Get("Content-Encoding"), limit)
 	if err != nil {
 		return err
 	}

@@ -73,7 +73,7 @@ type remoteWatch struct {
 
 // watchGateway keeps one push connection to the gateway until ctx ends. A
 // dropped connection is remade with a growing wait; the watches are subscribed
-// again, with a fresh window, so nothing is lost across the gap.
+// again with their last verified window so the gateway can fill the gap.
 func (f *Fleet) watchGateway(ctx context.Context) {
 	var backoff time.Duration
 	for ctx.Err() == nil {
@@ -226,23 +226,32 @@ func (f *Fleet) resubscribeGatewayWatches(ctx context.Context) error {
 	}
 	f.gwWatchMu.Unlock()
 	for _, ref := range refs {
-		if err := f.syncGatewayWatch(ctx, ref); err != nil {
+		if err := f.syncGatewayWatch(ctx, ref, true); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (f *Fleet) syncGatewayWatch(ctx context.Context, ref string) error {
+func (f *Fleet) syncGatewayWatch(ctx context.Context, ref string, reconnect bool) error {
 	f.gwWatchSendMu.Lock()
 	defer f.gwWatchSendMu.Unlock()
+	var cached []engine.Event
+	var cursor int64
 	req := streamproto.Request{Op: streamproto.OpUnwatch, Session: ref}
 	f.gwWatchMu.Lock()
 	if watch := f.gwWatches[ref]; watch != nil {
 		req.Op, req.View, req.Reset = streamproto.OpWatch, string(session.ViewFull), true
 		req.Tail, req.Deltas = watch.tail, watch.deltas
+		if (reconnect || !watch.ready) && watch.err == nil && !watch.revoked && len(watch.raw) <= streamproto.MaxWatchTail {
+			cursor = watch.next
+			cached = append([]engine.Event(nil), watch.raw...)
+		}
 	}
 	f.gwWatchMu.Unlock()
+	if base := streamproto.NewHistoryBase(cursor, cached); base != nil {
+		req.Reset, req.Resume = false, base
+	}
 	return f.sendGateway(ctx, req)
 }
 
@@ -364,7 +373,8 @@ func (f *Fleet) applyGatewayList(ctx context.Context, msg streamproto.Message, g
 func (f *Fleet) applyGatewayTranscript(ctx context.Context, msg streamproto.Message, gen int) {
 	f.gwWatchMu.Lock()
 	w := f.gwWatches[msg.Session]
-	if w == nil {
+	// An old subscription can still have a suffix in flight after a rewatch.
+	if w == nil || (msg.ResumedFrom > 0 && msg.ResumedFrom != w.next) {
 		f.gwWatchMu.Unlock()
 		return
 	}
@@ -446,20 +456,47 @@ func (f *Fleet) remoteTranscript(ref string) remoteState {
 	}
 }
 
-// subscribeRemote adds a follower and asks the gateway for a fresh window.
-// Resetting on every join is what lets a window that just opened get the whole
-// transcript, while the windows already watching replace their copy.
+// Called with remoteCfgMu held, without holding the watch lock during I/O.
+func (f *Fleet) cachedRemoteWatch(ctx context.Context, ref string, tail int) *remoteWatch {
+	w := &remoteWatch{ref: ref, subs: map[chan struct{}]struct{}{}}
+	scope := f.remoteCacheScope()
+	if scope == "" || f.db == nil {
+		return w
+	}
+	var page store.Transcript
+	key := "r:" + ref
+	found, err := f.db.ClientCache(ctx, scope, cacheHistory, key, &page)
+	if err != nil || !found || page.Session != key || page.Next <= 0 || len(page.Events) > tail {
+		return w
+	}
+	if page.HasEarlier && (len(page.Events) < tail || page.Previous == 0) {
+		return w
+	}
+	earlier := page.HasEarlier
+	w.raw, w.next, w.previous, w.earlier = page.Events, page.Next, page.Previous, &earlier
+	return w
+}
+
+// subscribeRemote seeds a new subscription from the credential-scoped cache.
+// Leave it unready until the gateway verifies the prefix or replaces it.
 func (f *Fleet) subscribeRemote(ctx context.Context, ref string, tail int, deltas bool) (chan struct{}, func()) {
 	if tail == 0 {
 		tail = remoteWatchTail
 	}
+	// Keep the credential scope stable until the cached window is attached.
+	f.remoteCfgMu.RLock()
 	f.gwWatchMu.Lock()
-	w := f.gwWatches[ref]
-	request := w == nil || w.tail < tail || deltas && !w.deltas
-	if w == nil {
-		w = &remoteWatch{ref: ref, subs: map[chan struct{}]struct{}{}}
-		f.gwWatches[ref] = w
+	if f.gwWatches[ref] == nil {
+		f.gwWatchMu.Unlock()
+		candidate := f.cachedRemoteWatch(ctx, ref, tail)
+		f.gwWatchMu.Lock()
+		if f.gwWatches[ref] == nil {
+			f.gwWatches[ref] = candidate
+		}
 	}
+	f.remoteCfgMu.RUnlock()
+	w := f.gwWatches[ref]
+	request := w.tail < tail || deltas && !w.deltas
 	w.tail = max(w.tail, tail)
 	w.deltas = w.deltas || deltas
 	wake := make(chan struct{}, 1)
@@ -467,7 +504,7 @@ func (f *Fleet) subscribeRemote(ctx context.Context, ref string, tail int, delta
 	f.gwWatchMu.Unlock()
 
 	if request {
-		_ = f.syncGatewayWatch(ctx, ref)
+		_ = f.syncGatewayWatch(ctx, ref, false)
 	}
 
 	return wake, func() {
@@ -484,7 +521,7 @@ func (f *Fleet) subscribeRemote(ctx context.Context, ref string, tail int, delta
 		f.gwWatchMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), remoteQueryTimeout)
 		defer cancel()
-		_ = f.syncGatewayWatch(ctx, ref)
+		_ = f.syncGatewayWatch(ctx, ref, false)
 	}
 }
 

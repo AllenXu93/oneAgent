@@ -170,9 +170,7 @@ func newFleet(cfg config.Config, cfgPath string, manager *session.Manager, db *l
 	f.remoteURL, f.remoteToken, f.remoteCA = cfg.Remote.URL, cfg.Remote.Token, cfg.Remote.CA
 	if cfg.RemoteEnabled() {
 		f.remoteOn = true
-		client, err := gatewayclient.Open(gatewayclient.Options{
-			URL: cfg.Remote.URL, Token: cfg.Remote.Token, CA: cfg.Remote.CA,
-		})
+		client, err := gatewayclient.Open(gatewayclient.GatewayOptions(cfg.Remote.GatewayRoute))
 		if err != nil {
 			f.remoteErr = err
 		} else {

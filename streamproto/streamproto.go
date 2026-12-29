@@ -63,6 +63,11 @@ type Request struct {
 	// views always start over: they carry entries or rows rather than an
 	// append-only stream.
 	After int64 `json:"after,omitempty"`
+	// Resume is sent without After so an older gateway safely resets the page.
+	Resume *HistoryBase `json:"resume,omitempty"`
+	// Checkpoint requests a server-computed raw window fingerprint for
+	// readers holding a projected view (including joined tool calls).
+	Checkpoint bool `json:"checkpoint,omitempty"`
 	// Tail is the size of that starting window; zero means the default.
 	Tail int `json:"tail,omitempty"`
 	// Reset asks for a fresh window even when the watch already exists. A
@@ -98,6 +103,11 @@ type Message struct {
 	// Events are entries the client must add to the transcript, or the whole
 	// transcript when Reset is set.
 	Events []engine.Event `json:"events,omitempty"`
+	// Negotiated draft frames have their own sequence, independent of Next.
+	// A nonzero base carries one suffix per stream instead of Events.
+	DraftSeq  uint64   `json:"draft_seq,omitempty"`
+	DraftBase uint64   `json:"draft_base,omitempty"`
+	Appends   []string `json:"appends,omitempty"`
 	// Reset tells the client to replace its transcript with Events.
 	Reset bool `json:"reset,omitempty"`
 	// HasEarlier accompanies a fresh window. Older gateways omit it.
@@ -110,6 +120,10 @@ type Message struct {
 	Turns []turnview.TurnView `json:"turns,omitempty"`
 	// Turn is the blocks of the turn a turn view names. Events is empty.
 	Turn *turnview.Turn `json:"turn,omitempty"`
+	// Checkpoint must be retained with the exact window and view that received it.
+	Checkpoint *HistoryBase `json:"checkpoint,omitempty"`
+	// ResumedFrom is present only on the first reply to a verified Resume.
+	ResumedFrom int64 `json:"resumed_from,omitempty"`
 	// Next is the stored-event cursor Events ends at. It is what a client
 	// sends back as After when it reconnects.
 	Next int64 `json:"next_cursor,omitempty"`

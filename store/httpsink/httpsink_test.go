@@ -178,3 +178,22 @@ func TestSinkTrustsAConfiguredCA(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLegacyGatewayKeepsUncompressedBatches(t *testing.T) {
+	srv, seen := newServer(t, ok)
+	s, err := Open(Options{URL: srv.URL, Token: "secret", Machine: "mac"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.Heartbeat(t.Context(), "mac"); err != nil {
+		t.Fatal(err)
+	}
+	row := store.Session{Ref: store.Ref{Machine: "mac", Engine: "codex", NativeID: "test"}}
+	if err = s.WriteBatch(t.Context(), row, []store.Event{{Event: engine.Event{Text: strings.Repeat("abc", 2048)}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen(); len(got) != 2 || !json.Valid(got[1].body) {
+		t.Fatal("legacy gateway expected one heartbeat and a plain JSON batch")
+	}
+}

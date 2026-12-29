@@ -25,7 +25,7 @@ func handoffCommand(opts *options) *cobra.Command {
 		if !cfg.RemoteEnabled() {
 			return nil, errors.New("configure and enable [remote].url and token")
 		}
-		return gatewayclient.Open(gatewayclient.Options{URL: cfg.Remote.URL, Token: cfg.Remote.Token, CA: cfg.Remote.CA})
+		return gatewayclient.Open(gatewayclient.GatewayOptions(cfg.Remote.GatewayRoute))
 	}
 	scan := &cobra.Command{Use: "scan MACHINE:ENGINE:NATIVE_ID", Short: "show the original request, base, changed paths and target checkouts", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		c, e := connect()

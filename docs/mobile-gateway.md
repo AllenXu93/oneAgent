@@ -46,13 +46,36 @@ oneagent serve ──────► Postgres
 
 机器不需要数据库凭据，也不需要入站端口：daemon 配 `[upload]` 后把采集结果 POST 给网关，并从同一通道领取命令、回传结果。网关本身不跑 agent，也不需要和 agent 机器在同一网络。`public` 模式下放 VPS；`tailnet` 模式下放任意一台常开机器。
 
+### 传输配置
+
+Go 客户端的 `[upload]`、`[remote]` 和独立的 `[live_drafts]` 可分别设置以下选项。没有单独配置草稿地址时，草稿沿用上传连接的设置。
+
+- `require_tls = true` 要求 `https://` 地址，实时连接使用 WSS。默认关闭以兼容已有的 HTTP 内网地址。使用 HTTPS 地址时始终走 TLS，自签证书可用 `ca` 指定。配置最终网关地址，客户端拒绝跨源重定向。
+- `disable_compression = true` 关闭 HTTP 和 WebSocket 的字节压缩，保留历史续传和草稿增量。默认自动协商，不需要单独分发字典。
+
+**历史续传。** Go daemon 重新连接或打开缓存中的会话时，在 `full` 订阅的 `resume` 中发送游标、首条消息 ID、条数和窗口摘要。网关在最近的有界窗口内核对游标和历史内容，匹配就返回 `resumed_from` 和缺失的事件。窗口超过 4,000 条、发生修订、游标失效或无法验证时，网关返回新的完整窗口。旧网关忽略 `resume` 后仍会发送初始页。摘要计算只用于一致性检查。
+
+Web 和 Expo 客户端在 `watch` 中带 `checkpoint: true`，支持 `chat`、`full` 和默认视图。网关在正式历史帧中返回基于原始事件的 `checkpoint`。客户端把它和对应视图的历史一起保存，重连时作为 `resume` 发送。只缓存经过筛选的聊天消息也能续传。工具调用在断线期间结束时，默认视图用 `updates` 原位更新调用状态。订阅变更、清空或裁剪窗口后不能复用旧凭据。
+
+Web 在当前登录期间最多保留 8 个未打开的历史窗口，刷新页面或退出后清除。移动端按连接、会话和视图隔离 SQLite 缓存，超过 200 条时只保留最后 200 条，丢弃对应的续传凭据。实时草稿只保存在内存中。
+
+**实时草稿。** 源机与网关、网关与 Go、Web、Expo 客户端分别协商 `oneagent.session.zstd.v1` 或无字节压缩的 `oneagent.session.delta.v1`。每个订阅第一帧及之后每 32 帧发送带 `draft_seq` 的完整快照。追加帧用 `draft_base` 引用上一帧，`appends` 按之前的流顺序给出各自的新增文本。改写、换轮、增删流和清空均发送快照。基准失配时断开重订。网关保留可重建的完整草稿，后加入的设备可直接接收。未协商子协议的旧客户端继续使用 JSON 快照，可协商 permessage-deflate。终端数据流保持原样。
+
+**字典压缩。** Go 客户端的 HTTP 请求和响应使用私有编码 `x-oneagent-zstd-v1`。客户端通过 `Accept-Encoding` 声明可接收的响应格式，收到网关的同名响应头后才压缩后续请求。上传前的心跳完成协商。仅支持 gzip 的网关沿用 gzip，没有声明的网关收到普通 JSON。WebSocket 使用二进制帧传输字典压缩结果，未压缩的消息仍为 JSON 文本。Zstd 只处理至少 256 B 且压缩后更小的载荷，限制编码前后的大小并校验帧校验和。每帧独立，窗口上限 1 MiB。[v1 字典](../gatewayhttp/session-v1.dict) 固定使用 ID 1，内容只含公开字段示例。更改字典必须使用新的协议版本和 ID。
+
+Web 和移动端通过 `Accept: application/vnd.oneagent.session.zstd.v1, application/json` 协商会话 GET 响应。网关用同名媒体类型标记压缩体，避免浏览器自动处理私有的 `Content-Encoding`。旧网关返回普通 JSON 或由 Fetch 处理的 gzip。发送消息、控制命令和订阅请求继续使用 JSON。两个客户端共用[解码和合并逻辑](../shared/session-wire.ts)，检查帧大小、字典 ID、窗口和校验和。字典帧解码失败后，后续连接使用 JSON 增量，HTTP 改用普通 JSON。
+
+TLS 保护到连接终止点的传输，网关可以读取正文。会话级加密仍处于[方案调研](session-sync-codecs.md)阶段。
+
 ## 3. API（Phase 0）
 
-所有接口都要求 `Authorization: Bearer <token>`（`/healthz` 除外）。
+常规 API 和原生客户端的 WebSocket 使用 `Authorization: Bearer <token>`。`/healthz` 可匿名访问。浏览器使用同源的 `/v1/stream/browser`，网关检查 Origin 和子协议，在 5 秒内只接收一条不超过 8 KiB 的认证文本帧 `{"token":"…"}`。认证通过后才允许订阅。URL 和子协议中均不包含令牌。反向代理须转发 WebSocket 升级头，并保留原始 Host。
 
 | 方法与路径 | 作用 | 权限 |
 |---|---|---|
 | `GET /healthz` | 存活与模式 | 无 |
+| `GET /v1/stream` | 原生客户端 WebSocket，使用 Bearer 认证 | read |
+| `GET /v1/stream/browser` | 浏览器 WebSocket，使用首帧认证 | read |
 | `GET /v1/sessions` | 列表，支持 `machine/engine/cwd/workspace/workspace_id/active/managed/archived/limit`；`limit=0` 表示全部 | read |
 | `GET /v1/sessions/{ref}` | 单会话 | read |
 | `GET /v1/sessions/{ref}/cost` | 该会话按网关注价表汇总的调用、token、缓存命中与费用 | read |
@@ -84,7 +107,7 @@ oneagent serve ──────► Postgres
 | `GET /app/` | 内嵌的手机 PWA（静态文件，无 token） | 无 |
 | `GET /` | 302 到 `/app/` | 无 |
 
-`{ref}` 是 `machine:engine:native_id`，与 `store.Ref` 一致。托管会话也用它，不另设 ID 路由。PWA 本身不含数据，登录后的每个 API 请求仍要 Bearer token。
+`{ref}` 是 `machine:engine:native_id`，与 `store.Ref` 一致。托管会话也用它，不另设 ID 路由。PWA 本身不含数据，登录后仍需通过网关令牌认证。
 
 `/v1/` 的 JSON 响应在客户端声明 `Accept-Encoding: gzip` 时压缩；完整 session 列表从约 1.3 MB 降到约 200 KB。Go 的 HTTP 客户端会自动协商并解压，其他客户端按常规处理即可。
 
@@ -123,7 +146,6 @@ macbook = { secret = "...", ingest = true, machine = "macbook" }
 
 - 图片/附件上传：`Images` 仍是目标机的本地路径。手机端需要对象存储和 daemon 下载，放 Phase 1。
 - `Idempotency-Key`：弱网重试可能重复发送，Phase 1 再补。
-- SSE/WebSocket：Phase 0 用轮询 `events?after=`；Phase 1 加增量变更流。
 - 多用户、设备配对、OIDC：Phase 0 是静态 token。
 - 已读状态按会话存在网关（`session_reads`），同一网关下的设备共享；按用户隔离和置顶同步仍留到 Phase 2。
 
@@ -142,7 +164,7 @@ npm --prefix web run dev       # http://localhost:5173/app/
 ```
 
 - 首次打开输入 `[gateway.tokens]` 里的令牌，存在 `localStorage`；退出即清除。
-- 会话列表每 8 秒刷新，会话详情每 4 秒拉一次 `events?tail=200`；切到后台暂停。
+- 列表、详情和任务总览共用一个 WebSocket。后台暂停，回到前台自动重连。旧网关或连接不可用时，列表每 8 秒、详情每 4 秒通过 HTTP 刷新。超过 8 个会话的任务总览沿用 HTTP 刷新。
 - 对话/工具两个视图；agent 的 Markdown 先经 DOMPurify 再渲染，不信任模型输出。
 - PWA 安装和 Web Push 需要安全上下文：用 `tailscale serve --bg https / http://127.0.0.1:8787`（或公网 TLS），不要直接用 `http://100.x`。
 - 未构建 `web/` 时 `/app/` 返回 503 并提示构建命令，API 不受影响。

@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/streamproto"
 )
@@ -23,7 +24,7 @@ type liveDrafts struct {
 	mu       sync.Mutex
 	viewers  map[store.Ref]int
 	machines map[string]*liveMachine
-	drafts   map[store.Ref][]engine.Event
+	drafts   map[store.Ref]streamproto.DraftState
 	changed  chan struct{}
 }
 
@@ -41,7 +42,7 @@ type liveMachine struct {
 }
 
 func newLiveDrafts() *liveDrafts {
-	return &liveDrafts{viewers: map[store.Ref]int{}, machines: map[string]*liveMachine{}, drafts: map[store.Ref][]engine.Event{}, changed: make(chan struct{}, 1)}
+	return &liveDrafts{viewers: map[store.Ref]int{}, machines: map[string]*liveMachine{}, drafts: map[store.Ref]streamproto.DraftState{}, changed: make(chan struct{}, 1)}
 }
 
 func (l *liveDrafts) watch(ref store.Ref, opening bool) {
@@ -108,7 +109,7 @@ func (l *liveDrafts) wakePublishers(name string) {
 
 func (g *Gateway) liveSnapshot(ctx context.Context, ref store.Ref) ([]engine.Event, error) {
 	g.live.mu.Lock()
-	events, local := g.live.drafts[ref], g.live.machines[ref.Machine] != nil
+	events, local := g.live.drafts[ref].Events, g.live.machines[ref.Machine] != nil
 	g.live.mu.Unlock()
 	if local || g.shared == nil {
 		return events, nil
@@ -133,7 +134,7 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 	if err := g.checkIngestMachine(r, name); err != nil {
 		return err
 	}
-	ws, err := websocket.Accept(w, r, nil)
+	ws, err := gatewayhttp.AcceptStream(w, r)
 	if err != nil {
 		return nil
 	}
@@ -275,17 +276,25 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 	}()
 	for {
 		var msg streamproto.Message
-		if err := wsjson.Read(ctx, ws, &msg); err != nil {
+		if err := gatewayhttp.ReadMessage(ctx, ws, &msg, 512<<10); err != nil {
 			return nil
 		}
 		ref, err := store.ParseRef(msg.Session)
-		if err != nil || ref.Machine != name || msg.Type != streamproto.TypeDrafts || !validDrafts(msg.Events) {
+		if err != nil || ref.Machine != name || msg.Type != streamproto.TypeDrafts || (!gatewayhttp.DraftPatches(ws) && !validDrafts(msg.Events)) {
 			continue
 		}
 		g.live.mu.Lock()
 		accepted := g.live.machines[name] == conn && conn.watches[msg.Session]
 		if accepted {
-			g.live.drafts[ref] = msg.Events
+			state := streamproto.DraftState{Events: msg.Events}
+			if gatewayhttp.DraftPatches(ws) {
+				state, err = g.live.drafts[ref].Apply(msg)
+				if err != nil {
+					g.live.mu.Unlock()
+					return nil
+				}
+			}
+			g.live.drafts[ref] = state
 		}
 		g.live.mu.Unlock()
 		if accepted {
@@ -315,7 +324,7 @@ func (g *Gateway) relayLiveSnapshot(ctx context.Context, conn *liveMachine, ref 
 	}
 	query, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := g.shared.PublishLiveDraft(query, conn.id, ref, events); err != nil && ctx.Err() == nil {
+	if err := g.shared.PublishLiveDraft(query, conn.id, ref, events.Events); err != nil && ctx.Err() == nil {
 		fmt.Fprintf(g.log, "publish live draft: %v\n", err)
 	}
 }
@@ -327,7 +336,7 @@ func writeLiveWatch(ctx context.Context, ws *websocket.Conn, op, ref string) boo
 }
 
 func validDrafts(events []engine.Event) bool {
-	if len(events) > 8 {
+	if len(events) > streamproto.MaxDraftStreams {
 		return false
 	}
 	for _, event := range events {

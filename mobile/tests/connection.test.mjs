@@ -5,7 +5,8 @@ import { registerHooks } from 'node:module'
 import test from 'node:test'
 import ts from 'typescript'
 import { secrets } from './fixtures/push.mjs'
-import { api } from '../src/lib/api.ts'
+import { api, codec } from '../src/lib/api.ts'
+import * as wire from '../../shared/session-wire.ts'
 
 const fixture = new URL('./fixtures/push.mjs', import.meta.url).href
 registerHooks({
@@ -264,11 +265,13 @@ test('HTTP, WebSocket and device calls use only the verified pair after A → B'
       useCallback: fn => fn, useRef: current => ({ current }), useState: initial => [initial, () => {}],
       useEffect: effect => cleanups.push(effect()),
     },
-    'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
-    './api': {}, './transcript': {},
+    'react-native': { Platform: { OS: 'ios' }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
+    './api': { codec }, './transcript': {}, '../../../shared/session-wire.ts': wire,
   }
   class MockSocket {
-    constructor(url, _, options) { seen.push([url, options.headers.Authorization]) }
+    constructor(url, protocols, options) {
+      seen.push([url, options.headers.Authorization, protocols])
+    }
     close() {}
   }
   const exports = {}
@@ -279,6 +282,6 @@ test('HTTP, WebSocket and device calls use only the verified pair after A → B'
     [next.gateway + '/v1/sessions?limit=1', 'Bearer second'],
     [original.gateway + '/v1/notifications/devices', 'Bearer first'],
     [next.gateway + '/v1/notifications/devices', 'Bearer second'],
-    ['wss://next.invalid/v1/stream', 'Bearer second'],
+    ['wss://next.invalid/v1/stream', 'Bearer second', [wire.zstdProtocol, wire.deltaProtocol]],
   ])
 })

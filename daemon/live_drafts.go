@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -18,9 +19,7 @@ import (
 )
 
 func (d *daemon) relayDrafts(ctx context.Context, service *Conversations, route config.Upload) error {
-	client, err := gatewayclient.Open(gatewayclient.Options{
-		URL: route.URL, Token: route.Token, CA: route.CA,
-	})
+	client, err := gatewayclient.Open(gatewayclient.GatewayOptions(route))
 	if err != nil {
 		return err
 	}
@@ -118,15 +117,15 @@ func relaySessionDrafts(ctx context.Context, service *Conversations, conn *gatew
 					}
 					index := slices.IndexFunc(drafts, func(item engine.Event) bool { return item.StreamID == event.StreamID })
 					if index < 0 {
-						if len(drafts) >= 8 {
+						if len(drafts) >= streamproto.MaxDraftStreams {
 							drafts = drafts[1:]
 						}
-						event.Text = event.Text[:min(len(event.Text), 8<<10)]
+						event.Text = draftPrefix(event.Text, streamproto.MaxDraftText)
 						drafts = append(drafts, event)
 					} else if event.DeltaSnapshot {
-						drafts[index].Text = event.Text[:min(len(event.Text), 8<<10)]
-					} else if remaining := 8<<10 - len(drafts[index].Text); remaining > 0 {
-						drafts[index].Text += event.Text[:min(len(event.Text), remaining)]
+						drafts[index].Text = draftPrefix(event.Text, streamproto.MaxDraftText)
+					} else if remaining := streamproto.MaxDraftText - len(drafts[index].Text); remaining > 0 {
+						drafts[index].Text += draftPrefix(event.Text, remaining)
 					}
 					changed = true
 				}
@@ -180,4 +179,16 @@ func relaySessionDrafts(ctx context.Context, service *Conversations, conn *gatew
 			}
 		}
 	}
+}
+
+// Keep a UTF-8 boundary so JSON encoding cannot expand a cut rune into
+// replacement characters and invalidate the next patch's prefix.
+func draftPrefix(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n]
 }
