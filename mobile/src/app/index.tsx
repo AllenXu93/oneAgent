@@ -321,7 +321,7 @@ function SessionList() {
       const key = sessionKey(session)
       if (followedOnly && !(session.follow?.value ?? followed.has(key))) return false
       if (unreadOnly && !resultUnread.has(key)) return false
-      if (!inActivityWindow(session, cutoff, !board)) return false
+      if (!inActivityWindow(session, cutoff, mode !== 'board')) return false
       return !!search.page || matchesSession(session, searchText)
     })
     const direct = statusChoices.length
@@ -334,7 +334,7 @@ function SessionList() {
       summary: summaryStatuses.map(status => matches.filter(session => listStatusMatches(session, status, now)).length),
     }
   }, [searchable, sessions, search.page, searchText, machine, engineChoices, workspaceChoices, groups,
-    board, windowChoice, statusChoices, now, followed, followedOnly, unreadOnly, resultUnread])
+    mode, windowChoice, statusChoices, now, followed, followedOnly, unreadOnly, resultUnread])
 
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false })

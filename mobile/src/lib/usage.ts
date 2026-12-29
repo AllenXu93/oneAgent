@@ -19,6 +19,17 @@ export function usageWindow(span: Span, now = new Date()) {
   return { from, to: span === -1 ? midnight : now, days: Math.abs(span) }
 }
 
+// Fail the whole report on malformed rows: silently skipping a row would
+// understate both usage and cost. Older gateways may omit price information.
+export function validUsageRows(rows: UsageRow[]) {
+  return Array.isArray(rows) && rows.every(row =>
+    row && typeof row.time === 'string' && Number.isFinite(Date.parse(row.time)) &&
+    dimensions.every(([key]) => row[key] == null || typeof row[key] === 'string') &&
+    [row.calls, row.input, row.output, row.cache_read, row.cache_write].every(n => n == null || (Number.isFinite(n) && n >= 0)) &&
+    (row.priced == null || typeof row.priced === 'boolean') &&
+    (row.cost_usd == null || (Number.isFinite(row.cost_usd) && row.cost_usd >= 0)))
+}
+
 function empty() {
   return {
     input: 0, output: 0, read: 0, write: 0, tokens: 0, calls: 0,

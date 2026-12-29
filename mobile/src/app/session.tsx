@@ -164,8 +164,6 @@ function ConversationScreen({ scope }: { scope: string }) {
   const openFile = useCallback((target: FileTarget) => setFileTarget(target), [])
   const cwd = session?.cwd ?? ''
   const fileLinks = useMemo(() => (cwd ? { cwd, open: openFile } : null), [cwd, openFile])
-  const [terminalOpen, setTerminalOpen] = useState(false)
-  const closeTerminal = useCallback(() => setTerminalOpen(false), [])
 
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [drafts, setDrafts] = useState<TranscriptEvent[]>([])
@@ -195,7 +193,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
   const stoppingNow = useRef(false)
-  const [menuOpen, setMenuOpen] = useState(false)
+  const [panel, setPanel] = useState<'menu' | 'rename' | 'cost' | 'terminal' | null>(null)
+  const closePanel = useCallback(() => setPanel(null), [])
   // The compact header identifies the target. Model, path and view switch live
   // in this disclosure, reopened only when the user wants them.
   const [detailsOpen, setDetailsOpen] = useState(false)
@@ -207,12 +206,10 @@ function ConversationScreen({ scope }: { scope: string }) {
   const [sessionModel, setSessionModel] = useState('')
   const [sessionEffort, setSessionEffort] = useState('')
   const [titles, setTitles] = useState<Record<string, string>>({})
-  const [renameOpen, setRenameOpen] = useState(false)
   const [renameText, setRenameText] = useState('')
   // The price belongs to one session; storing its key keeps a slow answer for
   // the previous conversation from showing under the new one's header.
   const [cost, setCost] = useState<{ key: string; value: SessionCost | null } | null>(null)
-  const [costOpen, setCostOpen] = useState(false)
   // A pick is a change for the next message, not the session's setting; it
   // clears once the message carries it. Keying it by session keeps one
   // conversation's pick from reaching another.
@@ -338,8 +335,9 @@ function ConversationScreen({ scope }: { scope: string }) {
     setSession(null)
     setDrafts([])
     setFileTarget(null)
-    setTerminalOpen(false)
-    setMenuOpen(false)
+    setPanel(null)
+    setRenameText('')
+    setPicker(null)
     setCost(null)
     setQueued({ session: sessionKey, items: [] })
     setEchoes({ session: sessionKey, items: [] })
@@ -919,7 +917,7 @@ function ConversationScreen({ scope }: { scope: string }) {
       return
     }
     stoppingNow.current = true
-    setMenuOpen(false)
+    setPanel(null)
     setStopping(true)
     setSendError('')
     try {
@@ -961,7 +959,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         : null
       await forgetLocalTitle(scope, session)
       setTitles(await loadTitles(scope))
-      setRenameOpen(false)
+      setPanel(current => current === 'rename' ? null : current)
       const shared = changed?.result.title
       if (shared !== undefined) {
         setSession(current => current && refOf(current) === sessionKey
@@ -969,13 +967,13 @@ function ConversationScreen({ scope }: { scope: string }) {
           : current)
       }
     } catch (error) {
-      setRenameOpen(false)
+      setPanel(current => current === 'rename' ? null : current)
       setSendError(errorMessage(error))
     }
   }
 
   async function toggleArchive() {
-    setMenuOpen(false)
+    setPanel(null)
     setSending(true)
     setSendError('')
     try {
@@ -1004,6 +1002,8 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const override = session?.custom_title || titles[sessionKey]
   const sessionCost = cost?.key === sessionKey ? cost.value : null
+  const cacheRatio = sessionCost && (sessionCost.input || sessionCost.cache_read || sessionCost.cache_write)
+    ? sessionCost.cache_hit : undefined
   const heading = override || (session ? title(session) : (params.title ?? '会话'))
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
   const targetLabel = [session && sessionLocation(session), ref.machine, ref.engine].filter(Boolean).join(' · ')
@@ -1070,7 +1070,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             </Text>
           </View>
           <Pressable
-            onPress={() => setMenuOpen(true)}
+            onPress={() => setPanel('menu')}
             accessibilityRole="button"
             accessibilityLabel="更多"
             style={({ pressed }) => [
@@ -1090,7 +1090,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             <View style={styles.statusRow}>
               {sessionCost && sessionCost.calls > 0 ? (
                 <Pressable
-                  onPress={() => setCostOpen(true)}
+                  onPress={() => setPanel('cost')}
                   hitSlop={{ top: 12, bottom: 12 }}
                   accessibilityRole="button"
                   accessibilityLabel="查看本轮会话费用"
@@ -1279,145 +1279,135 @@ function ConversationScreen({ scope }: { scope: string }) {
         onClose={() => setFileTarget(null)}
       />
 
-      <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)} title={heading}>
-        <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 4 }}>
-        <SheetSection>
-          {!readOnly && session ? (
-            <MenuRow
-              label="重命名会话"
-              detail="标题会同步到其他设备"
-              icon={<Pencil size={16} color={c.text} strokeWidth={1.7} />}
-              onPress={() => {
-                setMenuOpen(false)
-                setRenameText(heading)
-                setRenameOpen(true)
-              }}
-            />
-          ) : null}
-          <MenuRow
-            label="用量与费用"
-            detail={sessionCost ? `${sessionCost.calls} 次调用 · 缓存命中 ${cacheHit(sessionCost.cache_hit)}` : '还没有用量'}
-            icon={<Wallet size={16} color={c.text} strokeWidth={1.7} />}
-            onPress={() => {
-              setMenuOpen(false)
-              setCostOpen(true)
-            }}
-          />
-          {managed && running ? (
-            <MenuRow
-              label="取消当前回合"
-              disabled={!runningTurnID || stopping}
-              detail={runningTurnID ? '只结束这一轮，保留会话和记录' : '正在同步当前回合，请稍后再试'}
-              icon={<CircleSlash size={17} color={c.text} strokeWidth={1.7} />}
-              onPress={() => {
-                setMenuOpen(false)
-                confirmCommand('cancel')
-              }}
-            />
-          ) : null}
-          {managed && running ? (
-            <MenuRow
-              label="停止会话"
-              detail="结束 agent 进程，之后仍可续聊"
-              icon={<Square size={16} color={c.danger} strokeWidth={1.7} />}
-              danger
-              onPress={() => {
-                setMenuOpen(false)
-                confirmCommand('stop')
-              }}
-            />
-          ) : null}
-          {!readOnly && !running && session && Platform.OS !== 'web' && (
-            <MenuRow
-              label="打开终端"
-              detail="在会话所在机器接管原生 CLI"
-              icon={<Terminal size={17} color={c.text} strokeWidth={1.7} />}
-              onPress={() => {
-                setMenuOpen(false)
-                setTerminalOpen(true)
-              }}
-            />
-          )}
-          {!readOnly && (
-            <MenuRow
-              label={session?.archived ? '取消归档' : '归档会话'}
-              detail={session?.archived ? undefined : '从列表移出，记录仍然保留'}
-              icon={<Archive size={17} color={c.text} strokeWidth={1.7} />}
-              onPress={() => void toggleArchive()}
-            />
-          )}
-          {session && !readOnly && (
-            <>
-              <MenuRow label="为当前会话设定时任务" onPress={() => {
-                setMenuOpen(false)
-                router.push({ pathname: '/workflows', params: { machine: session.machine, engine: session.engine, nativeID: session.native_id } })
-              }} />
-              <MenuRow label="GitHub PR" onPress={() => {
-                setMenuOpen(false)
-                router.push({ pathname: '/workflows', params: { mode: 'pull', machine: session.machine, engine: session.engine, nativeID: session.native_id } })
-              }} />
-            </>
-          )}
-          <MenuRow
-            label="刷新"
-            detail={session ? `更新于 ${clock(session.updated_at)}` : undefined}
-            icon={<RefreshCw size={17} color={c.text} strokeWidth={1.7} />}
-            onPress={() => {
-              setMenuOpen(false)
-              void load('initial')
-            }}
-          />
-        </SheetSection>
-        </ScrollView>
-      </Sheet>
-
-      {terminalOpen && token && <RemoteTerminal gateway={gateway} token={token} session={ref} onClose={closeTerminal} />}
-
-      <Sheet visible={renameOpen} onClose={() => setRenameOpen(false)} title="重命名会话">
-        <ScrollView
-          style={{ flexShrink: 1 }}
-          contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
-          keyboardShouldPersistTaps="handled"
-        >
-          <TextInput
-            value={renameText}
-            onChangeText={setRenameText}
-            placeholder="会话标题"
-            placeholderTextColor={c.muted}
-            autoFocus
-            returnKeyType="done"
-            onSubmitEditing={() => void saveTitle(renameText)}
-            style={{
-              color: c.text, backgroundColor: c.sidebar, borderColor: c.border,
-              borderWidth: StyleSheet.hairlineWidth, borderRadius: 10,
-              paddingHorizontal: 12, paddingVertical: 11, fontSize: 15,
-            }}
-          />
-          <Pressable
-            onPress={() => void saveTitle(renameText)}
-            style={({ pressed }) => ({
-              backgroundColor: c.accent, borderRadius: 10, paddingVertical: 12,
-              alignItems: 'center', opacity: pressed ? 0.82 : 1,
-            })}
+      <Sheet visible={panel !== null} page={panel ?? undefined} fullScreen={panel === 'terminal'} onClose={closePanel}
+        title={panel === 'rename' ? '重命名会话' : panel === 'cost' ? '用量与费用' : heading}>
+        {panel === 'menu' && (
+          <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 4 }}>
+            <SheetSection>
+              {!readOnly && session ? (
+                <MenuRow
+                  label="重命名会话"
+                  detail="标题会同步到其他设备"
+                  icon={<Pencil size={16} color={c.text} strokeWidth={1.7} />}
+                  onPress={() => {
+                    setRenameText(heading)
+                    setPanel('rename')
+                  }}
+                />
+              ) : null}
+              <MenuRow
+                label="用量与费用"
+                detail={sessionCost ? `${sessionCost.calls} 次调用 · 缓存命中 ${cacheHit(cacheRatio)}` : '还没有用量'}
+                icon={<Wallet size={16} color={c.text} strokeWidth={1.7} />}
+                onPress={() => setPanel('cost')}
+              />
+              {managed && running ? (
+                <MenuRow
+                  label="取消当前回合"
+                  disabled={!runningTurnID || stopping}
+                  detail={runningTurnID ? '只结束这一轮，保留会话和记录' : '正在同步当前回合，请稍后再试'}
+                  icon={<CircleSlash size={17} color={c.text} strokeWidth={1.7} />}
+                  onPress={() => confirmCommand('cancel')}
+                />
+              ) : null}
+              {managed && running ? (
+                <MenuRow
+                  label="停止会话"
+                  detail="结束 agent 进程，之后仍可续聊"
+                  icon={<Square size={16} color={c.danger} strokeWidth={1.7} />}
+                  danger
+                  onPress={() => confirmCommand('stop')}
+                />
+              ) : null}
+              {!readOnly && !running && session && Platform.OS !== 'web' && (
+                <MenuRow
+                  label="打开终端"
+                  detail="在会话所在机器接管原生 CLI"
+                  icon={<Terminal size={17} color={c.text} strokeWidth={1.7} />}
+                  onPress={() => setPanel('terminal')}
+                />
+              )}
+              {!readOnly && (
+                <MenuRow
+                  label={session?.archived ? '取消归档' : '归档会话'}
+                  detail={session?.archived ? undefined : '从列表移出，记录仍然保留'}
+                  icon={<Archive size={17} color={c.text} strokeWidth={1.7} />}
+                  onPress={() => void toggleArchive()}
+                />
+              )}
+              {session && !readOnly && (
+                <>
+                  <MenuRow label="为当前会话设定时任务" onPress={() => {
+                    setPanel(null)
+                    router.push({ pathname: '/workflows', params: { machine: session.machine, engine: session.engine, nativeID: session.native_id } })
+                  }} />
+                  <MenuRow label="GitHub PR" onPress={() => {
+                    setPanel(null)
+                    router.push({ pathname: '/workflows', params: { mode: 'pull', machine: session.machine, engine: session.engine, nativeID: session.native_id } })
+                  }} />
+                </>
+              )}
+              <MenuRow
+                label="刷新"
+                detail={session ? `更新于 ${clock(session.updated_at)}` : undefined}
+                icon={<RefreshCw size={17} color={c.text} strokeWidth={1.7} />}
+                onPress={() => {
+                  setPanel(null)
+                  void load('initial')
+                }}
+              />
+            </SheetSection>
+          </ScrollView>
+        )}
+        {panel === 'terminal' && token && (
+          <RemoteTerminal gateway={gateway} token={token} session={ref} onClose={closePanel} />
+        )}
+        {panel === 'rename' && (
+          <ScrollView
+            style={{ flexShrink: 1 }}
+            contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
+            keyboardShouldPersistTaps="handled"
           >
-            <Text style={{ color: c.accentText, fontSize: 15, fontWeight: '600' }}>保存</Text>
-          </Pressable>
-          {override ? (
-            <Pressable onPress={() => void saveTitle('')} style={{ alignItems: 'center', paddingVertical: 6 }}>
-              <Text style={{ color: c.muted, fontSize: 13 }}>恢复原标题</Text>
+            <TextInput
+              value={renameText}
+              onChangeText={setRenameText}
+              placeholder="会话标题"
+              placeholderTextColor={c.muted}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={() => void saveTitle(renameText)}
+              style={{
+                color: c.text, backgroundColor: c.sidebar, borderColor: c.border,
+                borderWidth: StyleSheet.hairlineWidth, borderRadius: 10,
+                paddingHorizontal: 12, paddingVertical: 11, fontSize: 15,
+              }}
+            />
+            <Pressable
+              onPress={() => void saveTitle(renameText)}
+              style={({ pressed }) => ({
+                backgroundColor: c.accent, borderRadius: 10, paddingVertical: 12,
+                alignItems: 'center', opacity: pressed ? 0.82 : 1,
+              })}
+            >
+              <Text style={{ color: c.accentText, fontSize: 15, fontWeight: '600' }}>保存</Text>
             </Pressable>
-          ) : null}
-        </ScrollView>
-      </Sheet>
-
-      <Sheet visible={costOpen} onClose={() => setCostOpen(false)} title="用量与费用">
-        <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
-          {costOpen && sessionCost?.models?.length ? (
-            <UsageReport key={sessionKey} rows={sessionCost.models} />
-          ) : (
-            <Text style={{ color: c.muted, fontSize: 13 }}>这段对话还没有用量明细。</Text>
-          )}
-        </ScrollView>
+            {override ? (
+              <Pressable onPress={() => void saveTitle('')} style={{ alignItems: 'center', paddingVertical: 6 }}>
+                <Text style={{ color: c.muted, fontSize: 13 }}>恢复原标题</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        )}
+        {panel === 'cost' && (
+          <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+            {sessionCost && sessionCost.calls > 0 ? (
+              <UsageReport key={sessionKey} rows={sessionCost.models?.length ? sessionCost.models
+                : [{ ...sessionCost, model: '全部模型', priced: !sessionCost.unpriced?.length }]} />
+            ) : (
+              <Text style={{ color: c.muted, fontSize: 13 }}>这段对话还没有用量明细。</Text>
+            )}
+          </ScrollView>
+        )}
       </Sheet>
 
       <ModelEffortSheets picker={picker} models={modelOptions} efforts={effortOptions}

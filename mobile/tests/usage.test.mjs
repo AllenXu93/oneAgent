@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { usageWindow, summarizeUsage } from '../src/lib/usage.ts'
+import { usageWindow, summarizeUsage, validUsageRows } from '../src/lib/usage.ts'
 
 const now = new Date(2026, 0, 2, 13, 15)
 const row = {
@@ -54,4 +54,11 @@ test('session model totals retain known amounts across rate changes without inve
   assert.equal(total.tokens, 70)
   assert.equal(total.cost, 0.42)
   assert.ok(total.partial && total.priced)
+})
+
+test('malformed usage fails as a unit and older gateways may omit prices', () => {
+  assert.ok(validUsageRows([{ ...row, priced: undefined, cost_usd: undefined }]))
+  for (const invalid of [null, { ...row, machine: {} }, { ...row, calls: '2' }, { ...row, time: 'unknown' }, { ...row, cost_usd: -1 }]) {
+    assert.equal(validUsageRows([row, invalid]), false)
+  }
 })

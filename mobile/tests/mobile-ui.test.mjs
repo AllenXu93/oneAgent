@@ -72,6 +72,7 @@ const engines = ['agy', 'claude', 'codex', 'grok', 'pi']
 const surfaces = {
   ...Object.fromEntries(engines.map(id => [`../../assets/engines/${id}.png`, { uri: `/engines/${id}.png` }])),
   'react-native': web,
+  '@/lib/popupMotion': component('lib/popupMotion.ts', { 'react-native': web }),
   'lucide-react-native': icons,
   '@/lib/theme': { ...theme, useTheme: () => ({ c: theme.paletteFor('light'), scheme: 'light', display: theme.defaults }) },
 }
@@ -713,4 +714,66 @@ test('sheet keeps the close actions and suppresses motion when the system reques
     close()
     assert.equal(closed, 2)
   }
+})
+
+test('closing usage or changing connections discards late usage rows', async () => {
+  for (const action of ['close', 'switch', 'success']) {
+    let cleanup, resolve, signal, active = true
+    const updates = []
+    const { UsagePanel } = component('components/UsagePanel.tsx', {
+      ...surfaces,
+      react: {
+        useState: value => [typeof value === 'function' ? value() : value, next => updates.push(next)],
+        useEffect: effect => { cleanup = effect() },
+      },
+      '@/lib/auth': { useAuth: () => ({ isCurrentConnection: () => active }) },
+      '@/lib/usage': component('lib/usage.ts', {}), '@/lib/format': component('lib/format.ts', {}),
+      '@/lib/api': { api: { usage: (_gateway, _token, from, to, abort) => {
+        assert.ok(from < to)
+        signal = abort
+        return new Promise(done => { resolve = done })
+      } } },
+    })
+    renderToStaticMarkup(createElement(UsagePanel))
+    if (action === 'close') cleanup()
+    if (action === 'switch') active = false
+    const rows = [{ time: new Date().toISOString(), model: 'test', calls: 1 }]
+    resolve(rows)
+    await new Promise(done => setImmediate(done))
+    assert.equal(signal.aborted, action === 'close')
+    assert.deepEqual(updates, action === 'success' ? [rows] : [])
+    cleanup()
+  }
+})
+
+test('a terminal replaces the sheet contents in the same modal and back still closes it', () => {
+  let modal
+  const { Sheet } = component('components/Sheet.tsx', {
+    ...surfaces,
+    'react-native': { ...web, Modal: props => { modal = props; return props.children } },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 8 }) },
+    'react-native-svg': {},
+  })
+  const close = () => {}
+  const html = renderToStaticMarkup(createElement(Sheet, {
+    visible: true, page: 'terminal', fullScreen: true, title: 'menu', onClose: close,
+  }, createElement(web.Text, null, 'terminal')))
+  assert.match(html, /terminal/)
+  assert.doesNotMatch(html, /menu/)
+  assert.equal(modal.onRequestClose, close)
+})
+
+test('the image viewer embeds in results but owns a modal for drafts and conversation images', () => {
+  const modals = []
+  const { ImageLightbox } = component('components/ImageLightbox.tsx', {
+    ...surfaces, './ZoomableImage': {},
+    'react-native': { ...web, Modal: props => { modals.push(props); return props.children } },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
+  })
+  const onClose = () => {}
+  for (const embedded of [true, false]) {
+    renderToStaticMarkup(createElement(ImageLightbox, { title: 'preview', onClose, embedded }))
+    assert.equal(modals.length, embedded ? 0 : 1)
+  }
+  assert.equal(modals[0].onRequestClose, onClose)
 })

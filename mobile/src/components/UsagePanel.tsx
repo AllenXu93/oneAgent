@@ -7,7 +7,7 @@ import { useAuth } from '@/lib/auth'
 import { cacheHit, money, tokenCount } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import {
-  dimensions, spans, summarizeUsage, usageWindow,
+  dimensions, spans, summarizeUsage, usageWindow, validUsageRows,
   type Dimension, type Filters, type Metric, type Span, type Totals, type UsageSource,
 } from '@/lib/usage'
 
@@ -40,22 +40,20 @@ function Segments<T extends string | number>({ options, value, select }: {
 export function UsagePanel() {
   const { c } = useTheme()
   const { gateway, token, isCurrentConnection, signOut } = useAuth()
-  const [span, setSpan] = useState<Span>(7)
-  const [range, setRange] = useState(() => usageWindow(span))
+  const [{ span, range }, setWindow] = useState(() => ({ span: 7 as Span, range: usageWindow(7) }))
   const [rows, setRows] = useState<UsageRow[]>()
   const [error, setError] = useState('')
   function load(next: Span) {
     setRows(undefined)
     setError('')
-    setSpan(next)
-    setRange(usageWindow(next))
+    setWindow({ span: next, range: usageWindow(next) })
   }
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     void api.usage(gateway, token, range.from, range.to, signal).then(data => {
       if (signal.aborted || !isCurrentConnection()) return
-      if (!Array.isArray(data)) throw new Error('网关未返回用量明细')
+      if (!validUsageRows(data)) throw new Error('网关返回的用量数据无效')
       setRows(data)
     }).catch(caught => {
       if (signal.aborted || !isCurrentConnection()) return
@@ -68,7 +66,7 @@ export function UsagePanel() {
   return (
     <View style={styles.body}>
       <View style={styles.row}>
-        <Segments options={spans} value={span} select={load} />
+        <Segments options={spans} value={span} select={next => { if (next !== span) load(next) }} />
         <Pressable accessibilityRole="button" accessibilityLabel="刷新用量" onPress={() => load(span)} style={styles.refresh}>
           <RotateCw size={17} color={c.muted} />
         </Pressable>
@@ -94,9 +92,10 @@ export function UsageReport({ rows, range }: { rows: UsageSource[]; range?: Retu
   const { total, trend, groups, hit } = useMemo(() => summarizeUsage(rows, range, filters, dimension),
     [rows, range, filters, dimension])
   const metric = selectedMetric ?? (total.priced ? 'cost' : 'tokens')
-  const rank = [...groups].sort(([, a], [, b]) => b[metric] - a[metric] || b.tokens - a.tokens)
+  const rank = useMemo(() => [...groups].sort(([, a], [, b]) =>
+    b[metric] - a[metric] || b.tokens - a.tokens), [groups, metric])
   const peak = trend.reduce((best, item, i) => item[metric] > trend[best][metric] ? i : best, 0)
-  const current = point ?? peak
+  const current = point !== undefined && point < trend.length ? point : peak
   const max = trend[peak]?.[metric] ?? 0
   const active = dimensions.filter(([id]) => filters[id] !== undefined)
   function choose(id: Dimension, name?: string) {
@@ -164,7 +163,7 @@ export function UsageReport({ rows, range }: { rows: UsageSource[]; range?: Retu
       </Text>}
       <View style={styles.row}>
         <Text style={[styles.heading, { color: c.text }]}>Token 构成</Text>
-        <Text style={{ color: c.muted, fontSize: 13 }}>缓存命中 {hit === 0 ? '0%' : cacheHit(hit)}</Text>
+        <Text style={{ color: c.muted, fontSize: 13 }}>缓存命中 {cacheHit(hit)}</Text>
       </View>
       <View style={styles.composition}>
         {([['输入', total.input], ['输出', total.output], ['缓存读', total.read], ['缓存写', total.write]] as const)

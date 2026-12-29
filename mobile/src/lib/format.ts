@@ -71,8 +71,9 @@ export function sessionPrice(cost: SessionCost) {
 }
 
 export function cacheHit(ratio?: number): string {
-  const value = ratio ?? 0
-  if (!Number.isFinite(value) || value <= 0) return '—'
+  if (ratio == null || !Number.isFinite(ratio) || ratio < 0) return '—'
+  if (ratio === 0) return '0%'
+  const value = ratio
   return `${(value * 100).toFixed(value >= 0.1 ? 0 : 1)}%`
 }
 

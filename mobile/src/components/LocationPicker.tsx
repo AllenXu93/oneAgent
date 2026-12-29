@@ -63,7 +63,7 @@ export function DirectoryPicker({ current, machine, choices, onChoose, onClose }
   const valid = !!path && isAbsoluteDirectory(path)
   const pasted = isAbsoluteDirectory(query.trim())
   return (
-    <Sheet visible title={'工作目录 · ' + machine} onClose={onClose}>
+    <Sheet visible page={browsing ? 'remote' : manual !== null ? 'manual' : 'recent'} title={'工作目录 · ' + machine} onClose={onClose}>
       {browsing ? (
         <RemoteDirectories key={machine} machine={machine} onBack={() => setBrowsing(false)} onChoose={onChoose} />
       ) : manual !== null ? (

@@ -97,8 +97,6 @@ async function testNotification(test: () => Promise<string>) {
 
 type SettingsGroup = 'connection' | 'usage' | 'notifications' | 'appearance' | 'automation' | 'about'
 
-// The top level is an index, not the settings themselves. Each group opens a
-// second-level sheet, so the page stays short however many machines report in.
 const themes = { system: '跟随系统', light: '浅色', dark: '深色' }
 const settingsGroups: { id: SettingsGroup; title: string; icon: typeof Bell }[] = [
   { id: 'connection', title: '连接与机器', icon: Monitor },
@@ -160,7 +158,7 @@ function SignedIn({
             <View key={id}>
               {i > 0 ? <View style={{ height: StyleSheet.hairlineWidth, marginLeft: 48, backgroundColor: c.border }} /> : null}
               <MenuRow label={title} detail={details[id]} icon={<Icon size={20} color={c.accent} strokeWidth={1.8} />}
-                onPress={() => setGroup(id)} />
+                onPress={() => id === 'automation' ? router.push('/workflows') : setGroup(id)} />
             </View>
           ))}
         </View>
@@ -192,6 +190,7 @@ function SignedIn({
       <Sheet
         visible={group !== null}
         expanded={group === 'usage'}
+        page={editing ?? group ?? undefined}
         onClose={() => editing ? setEditing(null) : setGroup(null)}
         title={editing === 'gateway' ? '更换网关' : editing === 'token' ? '更换令牌'
           : settingsGroups.find((item) => item.id === group)?.title}
@@ -237,12 +236,6 @@ function SignedIn({
             ) : null}
 
             {group === 'appearance' ? <Appearance /> : null}
-
-            {group === 'automation' ? (
-              <SheetSection>
-                <Row label="定时任务" value="" onPress={() => router.push('/workflows')} />
-              </SheetSection>
-            ) : null}
 
             {group === 'about' ? (
               <SheetSection>
