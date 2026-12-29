@@ -38,6 +38,11 @@ func TestMemoryPages(t *testing.T) {
 			t.Fatalf("mode %s", mode)
 		}
 	}
+	m.policy.ReviewDaily = true
+	if img := ui.Render(a.View, 900, 640, 1); img == nil {
+		t.Fatal("daily review")
+	}
+	m.policy = m.snap.Settings
 	a.settings.tab = 8
 	a.memoryRequest(memory.Action{Kind: "save", Note: memory.Note{Key: "style", Text: "简洁回答"}})
 	if m.failure != "" || len(m.snap.Book.Notes) != 1 {

@@ -63,6 +63,9 @@ func EnqueueSession(root, cwd, workspaceName, turn, prompt string, started, fini
 		return err
 	}
 	name := fmt.Sprintf("%x.json", sha256.Sum256([]byte(turn)))
+	if b.Settings().ReviewDaily {
+		name = started.UTC().Format("20060102T150405.000000000") + "-" + name
+	}
 	return os.Rename(f.Name(), filepath.Join(s.QueueDir(), name))
 }
 
@@ -71,6 +74,80 @@ type Selector func(context.Context, []string) ([]int, error)
 func (s Store) Drain(ctx context.Context, selectNotes Selector) (int, error) {
 	return s.drain(ctx, selectNotes, nil)
 }
+
+// A successful batch is saved before its jobs are removed. Each job carries
+// the original turn ID and timestamp, so replay after a crash is idempotent.
+const (
+	reviewBatchLines    = 16
+	reviewBatchesPerDay = 4
+)
+
+type pendingJob struct {
+	job
+	path string
+}
+
+func (s Store) applyBatch(ctx context.Context, jobs []pendingJob, selectNotes Selector, scheduled bool) error {
+	b, err := s.Read()
+	if err != nil {
+		return err
+	}
+	if !b.Enabled || !b.AutoSince.Equal(jobs[0].Since) {
+		return errors.New("复盘设置已变化")
+	}
+	var lines []string
+	for _, j := range jobs {
+		lines = append(lines, j.Lines...)
+	}
+	choices, err := selectNotes(ctx, lines)
+	if err != nil {
+		return err
+	}
+	keep := make([]bool, len(lines))
+	for _, i := range choices {
+		if i < 0 || i >= len(keep) {
+			return errors.New("记忆分析返回越界编号")
+		}
+		keep[i] = true
+	}
+	_, err = s.update(ctx, func(current *Book) error {
+		if !current.Enabled || !current.AutoSince.Equal(b.AutoSince) {
+			return nil
+		}
+		offset := 0
+		for _, j := range jobs {
+			var ids []int
+			for i := range j.Lines {
+				if keep[offset+i] {
+					ids = append(ids, i)
+				}
+			}
+			offset += len(j.Lines)
+			current.learn(j.job, ids)
+		}
+		if scheduled {
+			day := time.Now().Format(time.DateOnly)
+			if current.ReviewDate != day {
+				current.ReviewDate = day
+				current.ReviewBatches = 0
+				current.ReviewedTurns = 0
+			}
+			current.ReviewBatches++
+			current.ReviewedTurns += len(jobs)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if err = os.Remove(j.path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s Store) drain(ctx context.Context, selectNotes Selector, epoch *time.Time) (int, error) {
 	lock, err := os.OpenFile(s.path+".consumer", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -83,11 +160,50 @@ func (s Store) drain(ctx context.Context, selectNotes Selector, epoch *time.Time
 		}
 		return 0, err
 	}
+	book, err := s.Read()
+	if err != nil {
+		return 0, err
+	}
+	if epoch != nil && !epoch.Equal(book.AutoSince) {
+		return 0, errors.New("提取设置已变化")
+	}
+	daily := book.Settings().ReviewDaily && book.Enabled
+	if daily && epoch == nil {
+		return 0, errors.New("每日复盘请使用记忆设置中的立即整理")
+	}
+	limit, batches := 1, -1
+	if daily {
+		limit, batches = reviewBatchLines, reviewBatchesPerDay
+		if book.ReviewDate == time.Now().Format(time.DateOnly) {
+			batches -= book.ReviewBatches
+		}
+		if batches <= 0 {
+			return 0, nil
+		}
+	}
 	files, err := os.ReadDir(s.QueueDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
 	count := 0
+	var batch []pendingJob
+	size := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := s.applyBatch(ctx, batch, selectNotes, daily); err != nil {
+			return err
+		}
+		count += len(batch)
+		batch = nil
+		size = 0
+		batches--
+		return nil
+	}
 	var failures []error
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -102,7 +218,7 @@ func (s Store) drain(ctx context.Context, selectNotes Selector, epoch *time.Time
 			return count, err
 		}
 		var j job
-		if json.Unmarshal(data, &j) != nil || j.Turn == "" || len(j.Lines) > 8 || j.Since.IsZero() {
+		if json.Unmarshal(data, &j) != nil || j.Turn == "" || len(j.Lines) == 0 || len(j.Lines) > 8 || j.Since.IsZero() {
 			// A corrupt item must not keep launchd's QueueDirectories busy.
 			if err := os.Rename(path, s.path+".invalid-"+file.Name()); err != nil {
 				return count, err
@@ -110,32 +226,42 @@ func (s Store) drain(ctx context.Context, selectNotes Selector, epoch *time.Time
 			failures = append(failures, errors.New("invalid memory job quarantined"))
 			continue
 		}
-		b, err := s.Read()
-		if err != nil {
-			return count, err
-		}
-		if b.Enabled && b.AutoSince.Equal(j.Since) {
-			if epoch != nil && !epoch.Equal(j.Since) {
+		if !book.Enabled || !book.AutoSince.Equal(j.Since) {
+			// Never delete a newer generation if settings changed during this pass.
+			current, e := s.Read()
+			if e != nil {
+				return count, e
+			}
+			if current.Enabled && current.AutoSince.Equal(j.Since) {
 				continue
 			}
-			choices, err := selectNotes(ctx, j.Lines)
-			if err != nil {
+			if err = os.Remove(path); err != nil {
 				return count, err
 			}
-			_, err = s.update(ctx, func(current *Book) error {
-				if current.Enabled && current.AutoSince.Equal(j.Since) {
-					current.learn(j, choices)
-				}
-				return nil
-			})
-			if err != nil {
+			count++
+			continue
+		}
+		if size+len(j.Lines) > limit {
+			if err = flush(); err != nil {
 				return count, err
 			}
+			if batches == 0 {
+				break
+			}
 		}
-		if err = os.Remove(path); err != nil {
-			return count, err
+		batch = append(batch, pendingJob{j, path})
+		size += len(j.Lines)
+		if size >= limit {
+			if err = flush(); err != nil {
+				return count, err
+			}
+			if batches == 0 {
+				break
+			}
 		}
-		count++
+	}
+	if err = flush(); err != nil {
+		return count, err
 	}
 	return count, errors.Join(failures...)
 }

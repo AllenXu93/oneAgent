@@ -18,6 +18,9 @@ func (s Store) Learn(ctx context.Context, key, text, session, turn string) (Book
 	if session == "" || turn == "" || !strings.HasPrefix(turn, "turn_") {
 		return Book{}, errors.New("请在 oneAgent 托管轮次中使用 learn")
 	}
+	if stripNoise(text) == "" {
+		return Book{}, errors.New("跳过问候、简单确认和用量查询")
+	}
 	if privateText.MatchString(text + " " + key) {
 		return Book{}, errors.New("跳过敏感内容")
 	}

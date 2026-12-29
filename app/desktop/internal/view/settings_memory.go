@@ -206,12 +206,18 @@ func (a *App) settingsMemory(c *ui.Context) {
 			ui.Divider(c)
 			var opts []pickOption
 			var label, hint string
+			current := p.Mode
+			if p.ReviewDaily {
+				current = "daily-" + p.Mode
+			}
 			for _, mode := range []struct{ id, title, detail string }{
 				{"manual", "关闭", "不运行后台提取任务，仍可使用已勾选的 Skill 或手动保存。"},
-				{"cli", "独立 CLI", "每轮完成后异步筛选用户消息，将候选句交给所选 CLI，可能发送至模型服务并产生费用。"},
-				{"local", "本地模型", "每轮完成后用本机 MLX 模型异步筛选用户消息，离线运行。"},
+				{"daily-local", "每日 · 本地模型", "仅收集开启后的用户原句，跳过问候、用量查询和简单确认。每天由本机 MLX 分批复盘。"},
+				{"daily-cli", "每日 · CLI", "每天将筛选后的新增用户原句分批交给所选 CLI，可能发送至模型服务并产生费用。"},
+				{"cli", "每轮 · CLI", "每轮完成后异步筛选用户消息，将候选句交给所选 CLI，可能发送至模型服务并产生费用。"},
+				{"local", "每轮 · 本地模型", "每轮完成后用本机 MLX 模型异步筛选用户消息，离线运行。"},
 			} {
-				opt := pickOption{label: mode.title, value: mode.id, checked: p.Mode == mode.id, disabled: mode.id == "local" && !m.snap.LocalModel}
+				opt := pickOption{label: mode.title, value: mode.id, checked: current == mode.id, disabled: strings.HasSuffix(mode.id, "local") && !m.snap.LocalModel}
 				if opt.disabled {
 					opt.note = "未安装 MLX"
 				}
@@ -220,8 +226,13 @@ func (a *App) settingsMemory(c *ui.Context) {
 				}
 				opts = append(opts, opt)
 			}
-			preferenceRow(c, "轮后自动提取", hint, func() {
-				a.pickChip(c, "memory-mode", label, "选择轮后提取方式", pickSpec{large: true, min: 204, max: 316, sections: []pickSection{{options: opts}}}, func(v string) { p.Mode = v })
+			preferenceRow(c, "对话记忆提取", hint, func() {
+				a.pickChip(c, "memory-mode", label, "选择提取时间和方式", pickSpec{large: true, min: 204, max: 316, sections: []pickSection{{options: opts}}}, func(v string) {
+					p.Mode, p.ReviewDaily = strings.CutPrefix(v, "daily-")
+					if p.ReviewDaily {
+						p.Daily = true
+					}
+				})
 			})
 			if p.Mode == "cli" {
 				ui.Divider(c)
@@ -229,7 +240,11 @@ func (a *App) settingsMemory(c *ui.Context) {
 			}
 		})
 		preferenceGroup(c, "定时整理", func() {
-			preferenceToggle(c, "每天整理", "将重复或 90 天未更新的自动记忆移入休眠，再生成核心记忆。错过后补跑。", &p.Daily)
+			if p.ReviewDaily {
+				preferenceRow(c, "每日复盘与整理", "每天最多 4 批，每批最多 16 句。剩余内容顺延。切换对话记忆提取方式可停用复盘。", func() {})
+			} else {
+				preferenceToggle(c, "每天整理", "将重复或 90 天未更新的自动记忆移入休眠，再生成核心记忆。错过后补跑。", &p.Daily)
+			}
 			if p.Daily {
 				ui.Divider(c)
 				preferenceRow(c, "本机时间", "24 小时制，格式为 HH:MM", func() { ui.TextInput(c, &p.At).Label("每日整理时间").Width(90).Padding(8, 10) })
@@ -273,6 +288,9 @@ func (a *App) memoryFooter(c *ui.Context, m *memoryPage) {
 		status := fmt.Sprintf("核心 %d 条  ·  最近整理 %s  ·  上次转入休眠 %d 条", len(b.CoreNotes()), memoryTime(b.LastTidy), b.LastRetired)
 		if !b.AutoSince.IsZero() {
 			status += fmt.Sprintf("  ·  待提取 %d", m.snap.Pending)
+			if p.ReviewDaily && b.ReviewDate == time.Now().Format(time.DateOnly) {
+				status += fmt.Sprintf("  ·  今日复盘 %d 轮", b.ReviewedTurns)
+			}
 		}
 		ui.Text(c, status).Tooltip(m.snap.Index).TextColor(t.TextMuted).FontSize(12).FillWidth()
 		if b.Failure != "" {

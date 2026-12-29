@@ -65,7 +65,7 @@ func classify(ctx context.Context, name, model, task string, lines []string) ([]
 		return nil, err
 	}
 	var ids []int
-	if json.Unmarshal([]byte(raw), &ids) != nil || ids == nil {
+	if strings.Contains(raw, "null") || json.Unmarshal([]byte(raw), &ids) != nil || ids == nil {
 		return nil, errors.New("记忆分析未返回有效编号")
 	}
 	for _, id := range ids {
@@ -86,7 +86,7 @@ func (s Store) process(ctx context.Context, b Book) error {
 			}
 			return LocalSelector(dir)(ctx, lines)
 		}
-		return classify(ctx, p.Engine, p.Model, "Select only durable user preferences or confirmed project conventions. Skip questions, temporary requests, secrets and unconfirmed ideas.", lines)
+		return classify(ctx, p.Engine, p.Model, "Review independent user statements from different turns. Select only durable preferences, explicit corrections or confirmed project conventions. Skip greetings, usage checks, acknowledgements, questions, temporary requests, secrets and unconfirmed ideas.", lines)
 	}
 	_, err := s.drain(ctx, selector, &b.AutoSince)
 	return err
@@ -137,6 +137,18 @@ func (s Store) consolidate(ctx context.Context, scheduled bool) error {
 	p := b.Settings()
 	if scheduled && (b.Policy == nil || !due(b, time.Now())) {
 		return nil
+	}
+	if p.ReviewDaily {
+		if err = s.process(ctx, b); err != nil {
+			return err
+		}
+		b, err = s.Read()
+		if err != nil {
+			return err
+		}
+		if !b.Enabled || b.Settings() != p {
+			return errors.New("复盘设置已变化")
+		}
 	}
 	// Do expensive work on a copy. Recheck the snapshot under lock before publishing.
 	next := b
@@ -201,9 +213,11 @@ func Sweep(ctx context.Context, root string) error {
 		if err != nil || b.Policy == nil || time.Now().Before(b.RetryAt) {
 			continue
 		}
-		files, _ := os.ReadDir(s.QueueDir())
-		if len(files) > 0 {
-			err = s.process(ctx, b)
+		if !b.Settings().ReviewDaily || !b.Enabled {
+			files, _ := os.ReadDir(s.QueueDir())
+			if len(files) > 0 {
+				err = s.process(ctx, b)
+			}
 		}
 		if due(b, time.Now()) {
 			err = errors.Join(err, s.consolidate(ctx, true))

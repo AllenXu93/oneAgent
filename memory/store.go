@@ -37,12 +37,15 @@ type Note struct {
 }
 
 type Book struct {
-	Follow      bool      `json:"follow,omitempty"`
-	Core        []string  `json:"core,omitempty"`
-	LastRetired int       `json:"last_retired,omitempty"`
-	Policy      *Policy   `json:"policy,omitempty"`
-	Failure     string    `json:"failure,omitempty"`
-	RetryAt     time.Time `json:"retry_at,omitzero"`
+	ReviewDate    string    `json:"review_date,omitempty"`
+	ReviewBatches int       `json:"review_batches,omitempty"`
+	ReviewedTurns int       `json:"reviewed_turns,omitempty"`
+	Follow        bool      `json:"follow,omitempty"`
+	Core          []string  `json:"core,omitempty"`
+	LastRetired   int       `json:"last_retired,omitempty"`
+	Policy        *Policy   `json:"policy,omitempty"`
+	Failure       string    `json:"failure,omitempty"`
+	RetryAt       time.Time `json:"retry_at,omitzero"`
 
 	AutoSince     time.Time `json:"auto_since,omitzero"`
 	LastTidy      time.Time `json:"last_tidy,omitzero"`

@@ -24,6 +24,9 @@ func (s Store) Automatic(ctx context.Context, on bool) (Book, error) {
 	}
 	return s.update(ctx, func(b *Book) error {
 		b.Follow = false
+		if b.Policy != nil {
+			b.Policy.ReviewDaily = false
+		}
 		if b.Policy != nil && !on {
 			b.Policy.Mode = "manual"
 		}
@@ -63,11 +66,11 @@ func candidates(prompt string) []string {
 	}
 	var out []string
 	for _, line := range strings.FieldsFunc(prompt, func(r rune) bool { return strings.ContainsRune("。！!；;\n\r", r) }) {
-		line = strings.TrimSpace(line)
-		if len(line) < 6 || len(line) > 480 || transient.MatchString(line) || strings.ContainsFunc(line, unicode.IsControl) || strings.HasPrefix(line, ">") || strings.HasPrefix(line, "$") {
+		line = stripNoise(line)
+		if line == "" || len(line) > 480 || transient.MatchString(line) || strings.ContainsFunc(line, unicode.IsControl) || strings.HasPrefix(line, ">") || strings.HasPrefix(line, "$") {
 			continue
 		}
-		if len([]rune(line)) < 12 && !durable.MatchString(line) && !assertion.MatchString(line) {
+		if len([]rune(line)) < 12 && !durable.MatchString(line) && !assertion.MatchString(line) && !correction.MatchString(line) {
 			continue
 		}
 		out = append(out, line)

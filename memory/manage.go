@@ -20,6 +20,7 @@ import (
 // transfer to an external provider.
 type Policy struct {
 	Mode        string `json:"mode"` // Background extraction only: manual (off), local or cli.
+	ReviewDaily bool   `json:"review_daily,omitempty"`
 	InjectSkill bool   `json:"inject_skill"`
 	Recall      bool   `json:"recall"`
 	Global      bool   `json:"global"`
@@ -139,6 +140,9 @@ func (s Store) configure(ctx context.Context, enabled bool, p Policy) error {
 	if _, err := time.Parse("15:04", p.At); err != nil || len(p.At) != 5 {
 		return errors.New("请按 HH:MM 填写整理时间")
 	}
+	if p.ReviewDaily && (!p.background() || !p.Daily) {
+		return errors.New("每日复盘需要开启定时整理并选择提取模型")
+	}
 	if enabled && p.Mode == "cli" {
 		if err := checkEngine(p.Engine); err != nil {
 			return err
@@ -156,7 +160,7 @@ func (s Store) configure(ctx context.Context, enabled bool, p Policy) error {
 		prev := b.Settings()
 		if !enabled || !p.background() {
 			b.AutoSince = time.Time{}
-		} else if b.AutoSince.IsZero() || prev.Mode != p.Mode || prev.Engine != p.Engine || prev.Model != p.Model {
+		} else if b.AutoSince.IsZero() || prev.ReviewDaily != p.ReviewDaily || prev.Mode != p.Mode || prev.Engine != p.Engine || prev.Model != p.Model {
 			// Never send queued local data to a newly selected provider.
 			b.AutoSince = time.Now().UTC()
 		}
