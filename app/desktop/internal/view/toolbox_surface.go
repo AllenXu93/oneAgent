@@ -46,9 +46,9 @@ func styleToolbox(c *ui.Context, panel ui.Element, width float32) {
 		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .16)).Padding(0, 0, 8, 0)
 
 }
-func toolboxTab(c *ui.Context, label string, icon *ui.SVG, selected bool, changed int) ui.Element {
+func compactTab(c *ui.Context, group, label string, icon *ui.SVG, selected bool, changed int) ui.Element {
 	t := c.Theme()
-	btn := ui.ButtonBase(c).Label("工具箱 · "+label).Height(29).Padding(0, 8).Radius(7).AlignItems(ui.Center).Gap(5).Selected(selected)
+	btn := ui.ButtonBase(c).Label(group+" · "+label).Height(29).Padding(0, 8).Radius(7).AlignItems(ui.Center).Gap(5).Selected(selected)
 	fg := t.TextMuted
 	if selected {
 		fg = t.Accent
