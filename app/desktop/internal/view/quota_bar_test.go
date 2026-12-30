@@ -21,28 +21,33 @@ func TestQuotaBar(t *testing.T) {
 			quota: source.AgentQuota{Engine: id, Supported: true, Plan: plan, Windows: windows}}, lastSuccess: now}
 	}
 	q := &settingsQuotas{checked: now, reports: []*settingsQuotaReport{
-		report("codex", "Prolite", engine.UsageWindow{Name: "Weekly Limit", UsedPercent: 53, ResetsAt: now.Add(150*time.Hour + time.Minute)}),
+		report("codex", "Prolite", engine.UsageWindow{Name: "Weekly Limit", UsedPercent: 63, ResetsAt: now.Add(150*time.Hour + time.Minute)}),
 		report("agy", "",
 			engine.UsageWindow{Name: "Gemini Models · Five Hour Limit", UsedPercent: 4, ResetsAt: now.Add(299 * time.Minute)},
 			engine.UsageWindow{Name: "Gemini Models · Weekly Limit", UsedPercent: 8, ResetsAt: now.Add(79*time.Hour + time.Minute)},
 			engine.UsageWindow{Name: "Claude and GPT models · Five Hour Limit"},
 			engine.UsageWindow{Name: "Claude and GPT models · Weekly Limit"}),
-		report("claude", "Max", engine.UsageWindow{Name: "Current session", UsedPercent: 32, ResetsAt: now.Add(131 * time.Minute)}, engine.UsageWindow{Name: "Current week (all models)", UsedPercent: 71, ResetsAt: now.Add(99*time.Hour + time.Minute)}),
-		{quotaTip: quotaTip{engine: "grok"}},
+		report("claude", ""),
+		report("grok", "", engine.UsageWindow{Name: "Current session"}, engine.UsageWindow{Name: "Disabled", UsedPercent: 95, Disabled: true}),
 		{quotaTip: quotaTip{engine: "pi"}},
 	}}
 	app.settingsQuotas = map[string]*settingsQuotas{"": q}
 	win := ui.NewTester(app.View, 1120, 760)
-	if !win.HasText("周 53%") || !win.HasText("Gemini 5h 4%") {
+	if !win.HasText("周 63%") || !win.HasText("Gemini 5h 4%") {
 		t.Fatal(win.Texts())
 	}
 	if err := win.Click("已用"); err != nil {
 		t.Fatal(err)
 	}
 	win.Frame()
-	for _, label := range []string{"本机 · 所有智能体", "Antigravity", "Claude/GPT 周", "6天 6小时后重置", "Prolite", "暂不支持", "使用详情与历史"} {
+	for _, label := range []string{"本机 · 所有智能体", "Antigravity", "Gemini 周", "6天 6小时后重置", "Prolite", "使用详情与历史"} {
 		if !win.HasText(label) {
 			t.Fatalf("missing %q: %v", label, win.Texts())
+		}
+	}
+	for _, label := range []string{"Claude/GPT", "0%", "无订阅额度", "暂不支持", "未启用", "Grok", "Pi"} {
+		if win.HasText(label) {
+			t.Fatalf("empty quota still visible %q: %v", label, win.Texts())
 		}
 	}
 	if out := os.Getenv("ONEAGENT_RENDER_DIR"); out != "" {
@@ -65,9 +70,9 @@ func TestQuotaBar(t *testing.T) {
 	if app.quotaOpen {
 		t.Fatal("escape did not dismiss the quota panel")
 	}
-	app.showQuota("claude", "", "Claude")
+	app.showQuota("codex", "", "Codex")
 	app.watching.Wait()
-	if len(src.quotaCalls) != 0 || app.quota.quota.Plan != "Max" {
+	if len(src.quotaCalls) != 0 || app.quota.quota.Plan != "Prolite" {
 		t.Fatal("slash quota did not reuse the local reading")
 	}
 	if err := win.Click("已用"); err != nil {
@@ -80,6 +85,32 @@ func TestQuotaBar(t *testing.T) {
 	app.watching.Wait()
 	if app.quotaOpen || app.settings == nil || app.settings.tab != settingsUsageTab {
 		t.Fatalf("history link: open=%v, settings=%v, texts=%v", app.quotaOpen, app.settings != nil, win.Texts())
+	}
+}
+
+func TestQuotaBarHidesEmptyReadings(t *testing.T) {
+	app := New(newFakeSource(t))
+	r := &settingsQuotaReport{quotaTip: quotaTip{engine: "codex", quota: source.AgentQuota{
+		Supported: true, Windows: []engine.UsageWindow{{Name: "Weekly Limit"}},
+	}}}
+	app.settingsQuotas = map[string]*settingsQuotas{"": {checked: time.Now(), reports: []*settingsQuotaReport{r}}}
+	win := ui.NewTester(app.quotaBar, 760, 520)
+	if win.HasText("已用") {
+		t.Fatal(win.Texts())
+	}
+	r.quota.Windows[0].UsedPercent = 0.2
+	win.Frame()
+	if !win.HasText("周 <1%") {
+		t.Fatal(win.Texts())
+	}
+	if err := win.Click("已用"); err != nil {
+		t.Fatal(err)
+	}
+	win.Frame()
+	r.quota.Windows[0].UsedPercent = 0
+	win.Frame()
+	if app.quotaOpen || win.HasText("已用") || win.HasText("使用详情与历史") {
+		t.Fatal(win.Texts())
 	}
 }
 
