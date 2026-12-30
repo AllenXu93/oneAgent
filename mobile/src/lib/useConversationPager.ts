@@ -131,6 +131,11 @@ export function useConversationPager<Item extends { key: string }>({
     if (!userMovedRef.current) return
     const end = Math.max(0, contentSize.height - layoutMeasurement.height)
     const y = Math.min(end, Math.max(0, contentOffset.y))
+    // Android may report the new viewport before onLayout. An unchanged
+    // scroll offset shouldn't turn a keyboard resize into history reading.
+    const previous = position.current
+    const resized = layoutMeasurement.height !== previous.height || contentSize.height !== previous.content
+    if (resized && atBottomRef.current && y >= previous.offset - 1) return
     position.current = { offset: y, height: layoutMeasurement.height, content: contentSize.height }
     setAtStart(y <= 1)
     atBottomRef.current = end - y <= Math.min(80, end / 2)
@@ -147,8 +152,13 @@ export function useConversationPager<Item extends { key: string }>({
       onPage: page, onTurn: jumpToTurn, onLatest: () => followEnd(true),
     },
     listProps: {
+      // FlatList needs each scroll position to render the next batch of a
+      // long conversation, even when several batches fit within 100 ms.
+      scrollEventThrottle: 16,
       onScroll,
       onScrollBeginDrag: () => { cancelJump(); userMovedRef.current = true },
+      onScrollEndDrag: onScroll,
+      onMomentumScrollEnd: onScroll,
       onScrollToIndexFailed,
       onLayout: (event: LayoutChangeEvent) => {
         position.current.height = event.nativeEvent.layout.height

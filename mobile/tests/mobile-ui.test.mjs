@@ -363,7 +363,7 @@ test('conversation navigation keeps page controls for a single long reply and ca
   assert.equal(paging.turnAtPosition(167, 144, 200), 199)
 })
 
-function pagerFixture() {
+function pagerFixture(contentFirst = false) {
   const { useConversationPager } = component('lib/useConversationPager.ts', { './conversationPaging': paging })
   const calls = []
   const atBottomRef = { current: true }
@@ -385,10 +385,69 @@ function pagerFixture() {
   renderToStaticMarkup(createElement(Probe))
   const layout = height => pager.listProps.onLayout({ nativeEvent: { layout: { height } } })
   const content = height => pager.listProps.onContentSizeChange(390, height)
+  if (contentFirst) content(2600)
   layout(600)
-  content(2600)
+  if (!contentFirst) content(2600)
   return { ...pager, atBottomRef, calls, layout, content }
 }
+
+function scrollEvent(y, height = 600, content = 2600) {
+  return { nativeEvent: {
+    contentOffset: { y }, contentSize: { height: content }, layoutMeasurement: { height },
+  } }
+}
+
+test('opening a conversation follows the measured end through cached and live layout passes', () => {
+  for (const contentFirst of [false, true]) {
+    const { calls, content, layout, listProps } = pagerFixture(contentFirst)
+    assert.ok(listProps.scrollEventThrottle <= 16)
+    assert.deepEqual(calls, [2000])
+    content(4350)
+    layout(540)
+    content(4510)
+    assert.equal(calls.at(-1), 3970)
+  }
+})
+
+test('keyboard resize arriving via scroll first keeps the last reply above multiline input', () => {
+  const { listProps, layout, content, calls, atBottomRef } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScroll(scrollEvent(1600))
+  listProps.onScroll(scrollEvent(2000))
+  listProps.onScroll(scrollEvent(2000, 300))
+  layout(300)
+  assert.equal(atBottomRef.current, true)
+  assert.equal(calls.at(-1), 2300)
+  layout(228)
+  assert.equal(calls.at(-1), 2372)
+  content(2700)
+  assert.equal(calls.at(-1), 2472)
+  layout(600)
+  assert.equal(calls.at(-1), 2100)
+})
+
+test('a throttled final scroll is recovered on drag or momentum end before typing', () => {
+  for (const end of ['onScrollEndDrag', 'onMomentumScrollEnd']) {
+    const { listProps, layout, calls } = pagerFixture()
+    listProps.onScrollBeginDrag()
+    listProps.onScroll(scrollEvent(1720))
+    listProps[end](scrollEvent(2000))
+    layout(300)
+    assert.equal(calls.at(-1), 2300)
+  }
+})
+
+test('reading history survives keyboard resize and a new reply until returning to latest', () => {
+  const { listProps, layout, content, calls, controls } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScroll(scrollEvent(1450))
+  listProps.onScroll(scrollEvent(1450, 300))
+  layout(300)
+  content(2750)
+  assert.deepEqual(calls, [2000])
+  controls.onLatest()
+  assert.equal(calls.at(-1), 2450)
+})
 
 test('paging accumulates taps, preserves reading position during streaming and adapts to keyboard height', () => {
   const { controls, calls, layout, content, atBottomRef } = pagerFixture()
