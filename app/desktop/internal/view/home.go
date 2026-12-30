@@ -328,7 +328,7 @@ func (a *App) homeView(c *ui.Context, timeline homeTimeline) {
 		default:
 			a.olderToggle(c, timeline.older)
 		}
-	}).TrackScroll(a.sidebarScroll()).Grow(1).FillWidth().Padding(0, 2)
+	}).TrackScroll(a.sidebarScroll()).Grow(1).FillWidth().Padding(0, 11)
 }
 
 func (a *App) followedHeader(c *ui.Context, count int, open bool) {

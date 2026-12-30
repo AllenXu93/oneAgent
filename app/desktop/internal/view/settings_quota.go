@@ -2,9 +2,10 @@ package view
 
 import (
 	"context"
-	"sync"
+	"slices"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -26,10 +27,7 @@ type settingsQuotaReport struct {
 	stale       bool
 }
 
-// startSettingsQuotas gives the page's quota reads a context that closing the
-// window cancels. Quota is read when the Agent section draws and when the
-// refresh button is pressed: each read runs the CLI, so a closed page must not
-// keep asking in the background.
+// The footer and settings share reads. Cancel all outstanding CLI calls on close.
 func (a *App) startSettingsQuotas(win *mygo.Window) {
 	if _, ok := a.src.(quotaSource); !ok {
 		return
@@ -44,10 +42,26 @@ func (a *App) startSettingsQuotas(win *mygo.Window) {
 // interval.
 func (a *App) settingsQuotaFor(machine string) *settingsQuotas {
 	quotas := a.settingsQuotas[machine]
-	if quotas == nil || !quotas.loading && time.Since(quotas.checked) >= settingsQuotaRefreshInterval {
+	if quotas == nil || !quotas.loading && quotas.due(time.Now()) {
 		a.loadSettingsQuotas(machine)
 	}
 	return a.settingsQuotas[machine]
+}
+
+// A reset invalidates the report once. An old reset returned by the next
+// read must not cause the view to retry on every frame.
+func (q *settingsQuotas) due(now time.Time) bool {
+	if now.Sub(q.checked) >= settingsQuotaRefreshInterval {
+		return true
+	}
+	for _, r := range q.reports {
+		for _, w := range r.quota.Windows {
+			if !w.Disabled && w.ResetsAt.After(q.checked) && !w.ResetsAt.After(now) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) loadSettingsQuotas(machine string) {
@@ -62,16 +76,13 @@ func (a *App) loadSettingsQuotas(machine string) {
 	if quotas.loading {
 		return
 	}
-	fetcher, ok := a.src.(quotaSource)
+	_, ok := a.src.(quotaSource)
 	if !ok {
 		quotas.checked = time.Now()
 		quotas.err = "当前数据源不支持读取额度"
 		return
 	}
-	parent := a.quotaRefreshCtx
-	if parent == nil {
-		parent = context.Background()
-	}
+	parent := a.quotaContext()
 	quotas.loading = true
 	a.watching.Add(1)
 	go func() {
@@ -79,66 +90,95 @@ func (a *App) loadSettingsQuotas(machine string) {
 		ctx, cancel := context.WithTimeout(parent, sendTimeout)
 		defer cancel()
 		agents, err := a.src.Agents(ctx, machine)
-		var reports []*settingsQuotaReport
-		var pending sync.WaitGroup
-		for _, agent := range agents {
-			if !agent.Installed {
-				continue
-			}
-			tip := &settingsQuotaReport{quotaTip: quotaTip{engine: agent.ID, name: agent.Name}}
-			if tip.name == "" {
-				tip.name = engineLabel(tip.engine)
-			}
-			reports = append(reports, tip)
-			pending.Go(func() {
-				report, err := fetcher.Quota(ctx, tip.engine, machine)
-				tip.quota = report
-				if err != nil {
-					tip.err = err.Error()
-				} else if report.Error == "" && len(report.Windows) > 0 {
-					tip.lastSuccess = time.Now()
-				}
-			})
-		}
-		pending.Wait()
 		a.onMain(func() {
 			if parent.Err() != nil {
 				return
 			}
-			quotas.loading = false
-			quotas.checked = time.Now()
-			quotas.err = ""
 			if err != nil {
-				quotas.err = err.Error()
+				quotas.loading, quotas.checked, quotas.err = false, time.Now(), err.Error()
 			} else {
-				quotas.replaceReports(reports)
+				a.refreshQuotaReports(machine, quotas, agents)
 			}
-			if s := a.settings; s != nil && s.quotaMachine == machine {
-				a.invalidate()
-			}
+			a.invalidate()
 		})
 	}()
 }
 
-func (q *settingsQuotas) replaceReports(reports []*settingsQuotaReport) {
-	q.stale = false
-	q.lastSuccess = time.Time{}
-	for _, tip := range reports {
-		if tip.err != "" || tip.quota.Error != "" {
-			for _, old := range q.reports {
-				if old.engine == tip.engine && len(old.quota.Windows) > 0 {
-					tip.quota, tip.err = old.quota, ""
-					tip.lastSuccess = old.lastSuccess
-					tip.stale, q.stale = true, true
-					break
-				}
+// Publish each agent as soon as it answers. A slow CLI should not delay
+// other readings, and refreshing a row should not blank a good reading.
+func (a *App) refreshQuotaReports(machine string, q *settingsQuotas, agents []source.EngineInfo) {
+	old := q.reports
+	q.reports = nil
+	q.err = ""
+	for _, agent := range agents {
+		if !agent.Installed {
+			continue
+		}
+		r := &settingsQuotaReport{quotaTip: quotaTip{engine: agent.ID, name: agent.Name, loading: true}}
+		for _, prev := range old {
+			if prev.engine == agent.ID && len(prev.quota.Windows) > 0 {
+				*r = *prev
+				break
 			}
 		}
-		if tip.lastSuccess.After(q.lastSuccess) {
-			q.lastSuccess = tip.lastSuccess
+		if r.name == "" || r.engine == "agy" {
+			r.name = engineLabel(r.engine)
+		}
+		q.reports = append(q.reports, r)
+	}
+	// Keep multi-model groups together behind the compact Codex reading.
+	slices.SortStableFunc(q.reports, func(a, b *settingsQuotaReport) int {
+		return quotaOrder(a.engine) - quotaOrder(b.engine)
+	})
+	pending := len(q.reports)
+	if pending == 0 {
+		q.finishRefresh()
+		return
+	}
+	for _, r := range q.reports {
+		a.readQuota(machine, r.engine, func(report source.AgentQuota, err error) {
+			r.loading = false
+			r.stale = (err != nil || report.Error != "") && len(r.quota.Windows) > 0
+			if !r.stale {
+				r.quota, r.err, r.lastSuccess = report, "", time.Time{}
+				if err != nil {
+					r.err = err.Error()
+				} else if report.Error == "" && len(report.Windows) > 0 {
+					r.lastSuccess = time.Now()
+				}
+			}
+			pending--
+			if pending == 0 {
+				q.finishRefresh()
+			}
+		})
+	}
+}
+
+func quotaOrder(id string) int {
+	switch id {
+	case "codex":
+		return 0
+	case "agy":
+		return 1
+	case "claude":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func (q *settingsQuotas) finishRefresh() {
+	q.loading = false
+	q.checked = time.Now()
+	q.stale = false
+	q.lastSuccess = time.Time{}
+	for _, r := range q.reports {
+		q.stale = q.stale || r.stale
+		if r.lastSuccess.After(q.lastSuccess) {
+			q.lastSuccess = r.lastSuccess
 		}
 	}
-	q.reports = reports
 }
 
 func (a *App) settingsQuotaOverview(c *ui.Context) {

@@ -14,6 +14,7 @@ import { assistantExcerpt, assistantItemDetail, assistantItemStatus, assistantNo
 import { ChevronLeft, Ellipsis, Plus, Settings, X, type LucideIcon } from 'lucide-react-native'
 import { MenuRow, Sheet, SheetSection } from './Sheet'
 import { AssistantAvatar, AvatarPicker, randomAvatar } from './AssistantAvatar'
+import templates from '../../../shared/assistantprompts/templates.json'
 import { visibleAssistant } from '@/lib/assistantAlerts'
 import { notificationScope } from '@/lib/completionDevice'
 import { useTheme } from '@/lib/theme'
@@ -34,7 +35,9 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
   const [menu, setMenu] = useState(false)
   const [earlier, setEarlier] = useState(false)
   const [avatar, setAvatar] = useState(1)
-  const [role, setRole] = useState('')
+  const [template, setTemplate] = useState(0)
+  const [roleDrafts, setRoleDrafts] = useState<Record<number, string>>({})
+  const role = roleDrafts[template] ?? templates[template].body
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const active = useRef(false)
   const polling = useRef(false)
@@ -178,7 +181,8 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
             polling.current = false
             setNewName('')
             setAvatar(randomAvatar())
-            setRole('')
+            setTemplate(0)
+            setRoleDrafts({})
           }} />}
         </View>
         {!!error && <View style={styles.row}>
@@ -187,14 +191,32 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
         </View>}
         {form ? (
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+            {!editing && newName !== undefined && <View style={{ gap: 9 }}>
+              <Text style={{ color: c.text, fontWeight: '600' }}>角色模板</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {templates.map((item, i) => (
+                  <Pressable key={item.label} accessibilityRole="button" accessibilityState={{ selected: template === i }}
+                    disabled={busy} onPress={() => {
+                      if (!newName.trim() || newName === templates[template].name) setNewName(item.name)
+                      setTemplate(i)
+                    }}
+                    style={{ paddingVertical: 9, paddingHorizontal: 11, borderRadius: 10, backgroundColor: template === i ? c.tint : c.bubble }}>
+                    <Text style={{ color: template === i ? c.accent : c.text, fontWeight: template === i ? '600' : '400' }}>{item.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={{ color: c.muted, fontSize: 13, lineHeight: 19 }}>
+                {templates[template].example ? '创建后可以说「' + templates[template].example + '」' : '留空使用默认角色。创建后，在对话中指定要跟进的会话或提醒时间。'}
+              </Text>
+            </View>}
             {newName !== undefined && <>
               <AvatarPicker avatar={avatar} change={n => { if (!busy) setAvatar(n) }} />
               <TextInput style={input} value={newName} editable={!busy} onChangeText={setNewName} maxLength={80} accessibilityLabel="助理名称" placeholder="助理名称" placeholderTextColor={c.muted} />
             </>}
             <Text style={{ color: c.text }}>{newName !== undefined ? '系统提示词 · agent.md' : '长期记忆 · memory.md'}</Text>
-            <TextInput multiline editable={!busy} style={[input, { minHeight: 170, textAlignVertical: 'top' }]} value={editing?.body ?? role}
+            <TextInput key={editing?.file ?? template} multiline editable={!busy} style={[input, { minHeight: 170, textAlignVertical: 'top' }]} value={editing?.body ?? role}
               placeholder={newName !== undefined ? '描述这位助理的职责、关注点和汇报方式' : '需要长期记住的偏好'}
-              placeholderTextColor={c.muted} onChangeText={body => editing ? setEditing({ ...editing, body }) : setRole(body)} />
+              placeholderTextColor={c.muted} onChangeText={body => editing ? setEditing({ ...editing, body }) : setRoleDrafts(old => ({ ...old, [template]: body }))} />
             <Text style={{ color: c.muted }}>每位助理的对话、记忆和提醒独立。内容会发送给模型，请勿填写密钥。</Text>
           </ScrollView>
         ) : config ? (

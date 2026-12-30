@@ -246,7 +246,7 @@ func (a *App) NotificationClick(id string) {
 		}
 		if st := a.assistant; st != nil {
 			st.busy = false
-			st.creating = false
+			st.templates = nil
 			st.profile = nil
 			st.edit = nil
 			st.peerKey = ""

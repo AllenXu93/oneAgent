@@ -639,7 +639,7 @@ func (a *App) newChatView(c *ui.Context) {
 // branch window has no pickers: the engine and directory are the ones the
 // messages being kept belong to.
 func (a *App) forkContext(nc *newChatState) string {
-	name := nc.Engine
+	name := engineDisplayID(nc.Engine)
 	if info, ok := a.newChatEngineInfo(nc, nc.Engine); ok {
 		name = info.Name
 	}
@@ -1105,9 +1105,9 @@ func (a *App) createSession() bool {
 		if err := a.newChatCatalogErr(nc); err != "" {
 			nc.Err = err
 		} else if nc.Machine != "" {
-			nc.Err = nc.Machine + " 上没有 agent：" + nc.Engine
+			nc.Err = nc.Machine + " 上没有 agent：" + engineDisplayID(nc.Engine)
 		} else {
-			nc.Err = "本机没有 agent：" + nc.Engine
+			nc.Err = "本机没有 agent：" + engineDisplayID(nc.Engine)
 		}
 		return false
 	}

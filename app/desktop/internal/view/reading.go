@@ -51,6 +51,7 @@ func (a *App) openSessionWithDraft(key string, keepDraft bool) {
 	a.settings = nil
 	a.assistant = nil
 	a.recap = nil
+	a.pruneRecent(time.Now())
 	s, ok := a.session(key)
 	if !ok {
 		return

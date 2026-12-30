@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -39,20 +41,100 @@ type UsageReporter interface {
 // usageWait bounds a CLI that is asked for its usage.
 const usageWait = 30 * time.Second
 
-// Usage runs agy's standalone quota query, which returns a tab-separated report.
+// Older builds can treat /usage as a prompt. Check for the standalone
+// command before sending anything, and never submit a prompt as a fallback.
 func (agyDriver) Usage(ctx context.Context, bin string, env []string) (Usage, error) {
 	if bin == "" {
 		return Usage{}, exec.ErrNotFound
 	}
 	ctx, cancel := context.WithTimeout(ctx, usageWait)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--print", "/usage")
+	help := exec.CommandContext(ctx, bin, "--help")
+	help.Env = env
+	info, err := help.CombinedOutput()
+	if err != nil {
+		return Usage{}, fmt.Errorf("Antigravity --help: %w", err)
+	}
+	if !agyUsageCommand.Match(info) {
+		return Usage{}, errors.New("请升级 Antigravity CLI 以使用独立的 usage 命令")
+	}
+	cmd := exec.CommandContext(ctx, bin, "usage", "--output-format", "json")
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
-		return Usage{}, fmt.Errorf("agy /usage: %w", err)
+		return Usage{}, fmt.Errorf("Antigravity usage: %w", err)
 	}
-	return parseAgyUsage(string(out)), nil
+	return parseAgyQuota(out)
+}
+
+var agyUsageCommand = regexp.MustCompile("(?m)^[ \\t]*usage[ \\t]+")
+
+func parseAgyQuota(data []byte) (Usage, error) {
+	var answer struct {
+		Status   string `json:"status"`
+		Turns    int    `json:"num_turns"`
+		Response string `json:"response"`
+		Command  struct {
+			Name string `json:"name"`
+			Data struct {
+				Groups []struct {
+					Name    string `json:"name"`
+					Buckets []struct {
+						Name      string   `json:"name"`
+						Window    string   `json:"window"`
+						Remaining *float64 `json:"remaining_fraction"`
+						Reset     string   `json:"reset_time"`
+						Disabled  bool     `json:"disabled"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return Usage{}, fmt.Errorf("Antigravity usage: %w", err)
+	}
+	if answer.Status != "SUCCESS" || answer.Turns != 0 || answer.Command.Name != "usage" {
+		return Usage{}, errors.New("Antigravity 未返回有效的额度报告")
+	}
+	u := Usage{Raw: string(data)}
+	for _, group := range answer.Command.Data.Groups {
+		for _, b := range group.Buckets {
+			name := strings.TrimSuffix(b.Name, " Remaining")
+			switch b.Window {
+			case "weekly":
+				name = "Weekly Limit"
+			case "5h":
+				name = "Five Hour Limit"
+			}
+			if name == "" || group.Name == "" {
+				continue
+			}
+			w := UsageWindow{Name: group.Name + " · " + name, Disabled: b.Disabled}
+			if !b.Disabled {
+				if b.Remaining == nil || *b.Remaining < 0 || *b.Remaining > 1 {
+					continue
+				}
+				w.UsedPercent = math.Round((1-*b.Remaining)*10000) / 100
+			}
+			w.setReset(b.Reset)
+			u.Windows = append(u.Windows, w)
+		}
+	}
+	if len(answer.Command.Data.Groups) == 0 {
+		u.Windows = parseAgyUsage(answer.Response).Windows
+	}
+	if len(u.Windows) == 0 {
+		return Usage{}, errors.New("Antigravity 暂时没有可读的额度")
+	}
+	return u, nil
+}
+
+func (w *UsageWindow) setReset(when string) {
+	if at, err := time.Parse(time.RFC3339, when); err == nil {
+		w.ResetsAt = at.UTC()
+	} else {
+		w.Resets = when
+	}
 }
 
 func parseAgyUsage(text string) Usage {
@@ -79,27 +161,115 @@ func parseAgyUsage(text string) Usage {
 			}
 			window.UsedPercent = 100 - remaining
 		}
-		if when := strings.TrimSpace(fields[3]); when != "" {
-			if at, err := time.Parse(time.RFC3339, when); err == nil {
-				window.ResetsAt = at.UTC()
-			} else {
-				window.Resets = when
-			}
-		}
+		window.setReset(strings.TrimSpace(fields[3]))
 		usage.Windows = append(usage.Windows, window)
 	}
 	return usage
 }
 
-// Usage runs `claude -p /usage`, which prints the quota as text and calls no model.
-// Stdin is the null device, since claude waits for input otherwise.
+// The SDK control stream needs neither a user message nor a transcript scan.
+// Skip hooks and MCP servers on these background reads.
 func (claudeDriver) Usage(ctx context.Context, bin string, env []string) (Usage, error) {
 	if bin == "" {
 		return Usage{}, exec.ErrNotFound
 	}
 	ctx, cancel := context.WithTimeout(ctx, usageWait)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "-p", "/usage", "--output-format", "json", "--no-session-persistence")
+	cmd := exec.CommandContext(ctx, bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+		"--verbose", "--no-session-persistence", "--strict-mcp-config", "--settings", `{"disableAllHooks":true}`)
+	cmd.Env = env
+	cmd.Stdin = strings.NewReader(`{"type":"control_request","request_id":"quota","request":{"subtype":"get_usage","skip_behaviors":true}}` + "\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return Usage{}, fmt.Errorf("claude get_usage: %w", err)
+	}
+	for line := range bytes.Lines(out) {
+		var msg struct {
+			Type     string `json:"type"`
+			Response struct {
+				ID      string          `json:"request_id"`
+				Subtype string          `json:"subtype"`
+				Error   string          `json:"error"`
+				Data    json.RawMessage `json:"response"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(line, &msg) != nil || msg.Type != "control_response" || msg.Response.ID != "quota" {
+			continue
+		}
+		if msg.Response.Subtype == "success" {
+			return parseClaudeQuota(msg.Response.Data)
+		}
+		reason := strings.ToLower(msg.Response.Error)
+		if strings.Contains(reason, "not supported") || strings.Contains(reason, "unknown request") || strings.Contains(reason, "unknown control") {
+			return legacyClaudeUsage(ctx, bin, env)
+		}
+		return Usage{}, errors.New("Claude Code 额度查询失败")
+	}
+	return Usage{}, errors.New("Claude Code 未返回 get_usage 控制响应")
+}
+
+type claudeQuotaWindow struct {
+	Name  string   `json:"display_name"`
+	Used  *float64 `json:"utilization"`
+	Reset string   `json:"resets_at"`
+}
+
+func parseClaudeQuota(data []byte) (Usage, error) {
+	var reply struct {
+		Plan      string `json:"subscription_type"`
+		Available *bool  `json:"rate_limits_available"`
+		Limits    *struct {
+			Session claudeQuotaWindow   `json:"five_hour"`
+			Week    claudeQuotaWindow   `json:"seven_day"`
+			Apps    claudeQuotaWindow   `json:"seven_day_oauth_apps"`
+			Opus    claudeQuotaWindow   `json:"seven_day_opus"`
+			Sonnet  claudeQuotaWindow   `json:"seven_day_sonnet"`
+			Models  []claudeQuotaWindow `json:"model_scoped"`
+		} `json:"rate_limits"`
+	}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return Usage{}, fmt.Errorf("claude get_usage: %w", err)
+	}
+	u := Usage{Plan: reply.Plan, Raw: string(data), Windows: []UsageWindow{}}
+	if reply.Available != nil && !*reply.Available {
+		return u, nil
+	}
+	limits := reply.Limits
+	if limits == nil {
+		return Usage{}, errors.New("Claude Code 订阅额度暂时不可用")
+	}
+	add := func(name string, b claudeQuotaWindow) {
+		if b.Used == nil || *b.Used < 0 {
+			return
+		}
+		for _, w := range u.Windows {
+			if strings.EqualFold(w.Name, name) {
+				return
+			}
+		}
+		w := UsageWindow{Name: name, UsedPercent: *b.Used}
+		w.setReset(b.Reset)
+		u.Windows = append(u.Windows, w)
+	}
+	add("Current session", limits.Session)
+	add("Current week (all models)", limits.Week)
+	add("OAuth apps · Weekly Limit", limits.Apps)
+	add("Opus · Weekly Limit", limits.Opus)
+	add("Sonnet · Weekly Limit", limits.Sonnet)
+	for _, b := range limits.Models {
+		if b.Name != "" {
+			add(b.Name+" · Weekly Limit", b)
+		}
+	}
+	if len(u.Windows) == 0 {
+		return Usage{}, errors.New("Claude Code 未返回可用的额度窗口")
+	}
+	return u, nil
+}
+
+// Only an explicit unsupported-control reply warrants a legacy text query.
+func legacyClaudeUsage(ctx context.Context, bin string, env []string) (Usage, error) {
+	cmd := exec.CommandContext(ctx, bin, "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--settings", `{"disableAllHooks":true}`)
 	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {

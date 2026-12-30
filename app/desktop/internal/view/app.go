@@ -129,6 +129,8 @@ type App struct {
 	settings        *settingsState
 	settingsQuotas  map[string]*settingsQuotas
 	quotaRefreshCtx context.Context
+	quotaReads      map[quotaKey][]quotaCallback
+	quotaOpen       bool
 
 	// recap is the session review page, shown in place of a session. It reads
 	// its own turns, so it neither disturbs the open conversation nor needs
@@ -162,6 +164,7 @@ type App struct {
 	deferredReadAt  time.Time
 	detail          *model.Detail
 	details         map[string]*model.Detail
+	recent          *recentSessions
 	costs           map[string]model.CostSummary
 	// liveTurns remembers which turn of each session is running, with a short
 	// grace on the way out, so a list row that lags a status change cannot
@@ -419,6 +422,8 @@ func (a *App) Attach(win *mygo.Window) {
 	a.attachIsland()
 	a.startCompletions(win)
 	a.startSettingsQuotas(win)
+	a.startRecentSessions()
+	win.OnClosed(a.stopRecentSessions)
 	win.OnClosed(a.rememberPaperPlace)
 	win.OnClosed(a.stopConversationFeed)
 	win.OnClosed(a.tabs.stopPreview)

@@ -45,7 +45,7 @@ func TestBuildUsageReportKeepsReportedModels(t *testing.T) {
 	for _, share := range report.Engines {
 		engines[share.Name] = true
 	}
-	if !engines["Agy"] || !engines["Codex"] || !engines["Pi"] {
+	if !engines["Antigravity"] || !engines["Codex"] || !engines["Pi"] {
 		t.Fatalf("engines = %v, want the three CLI labels", engines)
 	}
 }

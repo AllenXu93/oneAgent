@@ -128,23 +128,12 @@ func launchMark(c *ui.Context, scale float32, animate bool) {
 		})
 		for _, agent := range launchAgents {
 			x, y := cx+agent.dx*scale, cy-agent.dy*scale
-			name := engineLabel(agent.id)
-			if agent.id == "agy" {
-				name = "Antigravity"
-			}
-			ui.Text(c, name).Absolute().Left(x - 50).Top(y - 50*scale).Width(100).
+			ui.Text(c, engineLabel(agent.id)).Absolute().Left(x - 50).Top(y - 50*scale).Width(100).
 				FontSize(max(10, 12*scale)).FontWeight(500).TextAlign(ui.Center).TextColor(t.TextMuted)
-			icon := resources.EngineIcon(agent.id)
-			size := 50 * scale
-			tile := ui.Box(c).Absolute().Left(x-size/2).Top(y-size/2).Size(size, size).
-				Radius(13*scale).Background(t.Surface).Shadow(0, 4*scale, 14*scale, 0, tint(agent.color, 0.2))
-			if agent.id == "grok" {
-				icon = resources.GrokMark
-				tile.Background(ui.Hex("#20242A"))
-				size *= 0.62
-			}
-			tile.Center().Children(func() {
-				ui.Image(c, icon).Size(size, size).Radius(12 * scale)
+			ui.Box(c).Absolute().Left(x-27*scale).Top(y-27*scale).Size(54*scale, 54*scale).
+				Radius(17*scale).Background(t.Surface).Border(1, tint(agent.color, 0.22)).
+				Shadow(0, 4*scale, 14*scale, 0, tint(agent.color, 0.13)).Center().Children(func() {
+				engineAvatar(c, agent.id, 30*scale)
 			})
 		}
 		ui.Column(c).Absolute().Left(cx-70*scale).Top(cy-70*scale).Size(140*scale, 140*scale).

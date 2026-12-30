@@ -128,6 +128,14 @@ func shortPath(p string) string {
 	return p
 }
 
+// Use the product name even in controls that otherwise show CLI identifiers.
+func engineDisplayID(id string) string {
+	if id == "agy" {
+		return engineLabel(id)
+	}
+	return id
+}
+
 func engineLabel(engine string) string {
 	switch engine {
 	case "claude":
@@ -137,7 +145,7 @@ func engineLabel(engine string) string {
 	case "pi":
 		return "Pi"
 	case "agy":
-		return "Agy"
+		return "Antigravity"
 	case "":
 		return "unknown"
 	default:
@@ -560,10 +568,11 @@ func turnTitle(t *model.Turn, running bool) string {
 // no icon gets the terminal mark in its color.
 func engineAvatar(c *ui.Context, engine string, size float32) {
 	if src := resources.EngineIcon(engine); src != nil {
-		// The app tiles already carry their own edge; a hairline here would
-		// read as a box around the mark, especially at the list's 14px.
-		ui.Image(c, src).Size(size, size).Shrink(0).
-			Radius(size * 0.22).Tooltip(engineLabel(engine))
+		if engine == "claude" || engine == "agy" {
+			ui.Image(c, src).Size(size, size).Shrink(0).Tooltip(engineLabel(engine))
+		} else {
+			ui.Icon(c, src).Size(size, size).Shrink(0).TextColor(c.Theme().Text).Tooltip(engineLabel(engine))
+		}
 		return
 	}
 	t := c.Theme()

@@ -248,7 +248,7 @@ func TestUpgrade(t *testing.T) {
 func TestUsage(t *testing.T) {
 	environment(t, "claude", "pi")
 	script := `#!/bin/sh
-printf '%s\n' '{"is_error":false,"result":"You are currently using your subscription to power it\n\nCurrent session: 10% used"}'
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"quota","response":{"subscription_type":"subscription","rate_limits":{"five_hour":{"utilization":10}}}}}'
 `
 	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "claude"), []byte(script), 0700); err != nil {
 		t.Fatal(err)

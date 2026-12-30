@@ -56,7 +56,7 @@ func (a *App) startAssistantNotifications(ctx context.Context, win *mygo.Window)
 				if ctx.Err() != nil || !a.notificationsEnabled() {
 					return
 				}
-				if st := a.assistant; st != nil && st.data.ThreadID == item.Thread && st.profile == nil && !st.creating && st.list.AtEnd() && a.foreground() {
+				if st := a.assistant; st != nil && st.data.ThreadID == item.Thread && st.profile == nil && st.templates == nil && st.list.AtEnd() && a.foreground() {
 					return
 				}
 				a.showSystemBanner(ctx, opts)

@@ -109,7 +109,7 @@ func (a *App) assistantSources(c *ui.Context, st *assistantState, msg gatewayapi
 			if title == "" {
 				title = "来源会话"
 				if r, err := store.ParseRef(src.Ref); err == nil {
-					title = r.Machine + " · " + r.Engine + " · " + r.NativeID
+					title = r.Machine + " · " + engineDisplayID(r.Engine) + " · " + r.NativeID
 				}
 			}
 			c.Key("assistant-source-" + msg.ID + "-" + src.Ref)
@@ -126,7 +126,7 @@ func (a *App) assistantSources(c *ui.Context, st *assistantState, msg gatewayapi
 					engineAvatar(c, s.Engine, 15)
 					heading = ui.Text(c, title).FontSize(13).FontWeight(600).Grow(1).MinWidth(0).SingleLine()
 					if ok {
-						machine = ui.Text(c, s.Machine+" · "+s.Engine).FontSize(11).TextColor(t.TextMuted)
+						machine = ui.Text(c, s.Machine+" · "+engineDisplayID(s.Engine)).FontSize(11).TextColor(t.TextMuted)
 						action := "右侧预览 ›"
 						if a.layoutWidth < minSessionPair {
 							action = "打开会话 ›"
