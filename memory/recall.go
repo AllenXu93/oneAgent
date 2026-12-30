@@ -135,9 +135,13 @@ func remember(prompt string) (string, string, bool) {
 	return "", "", false
 }
 
-// ForSession handles explicit saves and adds only static Skill instructions on
-// continuations. The prompt is never used as an implicit search query.
+// ForSession supplies startup context once. A continuation only needs the
+// memory store for an explicit save, never for implicit search or reinjection.
 func ForSession(ctx context.Context, root, cwd, name, prompt string, noTools, initial bool) (extra, savedKey string, err error) {
+	key, text, save := remember(prompt)
+	if !initial && !save {
+		return "", "", nil
+	}
 	if _, err := os.Stat(filepath.Join(root, "memory")); err != nil {
 		if os.IsNotExist(err) {
 			return "", "", nil
@@ -153,7 +157,7 @@ func ForSession(ctx context.Context, root, cwd, name, prompt string, noTools, in
 		return "", "", err
 	}
 	const header = "[oneAgent project memory]\n"
-	if key, text, ok := remember(prompt); ok {
+	if save {
 		ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()
 		b, err = s.update(ctx, func(current *Book) error {
@@ -181,11 +185,14 @@ func ForSession(ctx context.Context, root, cwd, name, prompt string, noTools, in
 		savedKey = key
 		extra = header + "oneAgent already saved this note locally. Acknowledge it without writing it elsewhere.\n"
 	}
+	if !initial {
+		return extra, savedKey, nil
+	}
 	p := b.Settings()
 	if p.InjectSkill && !noTools {
 		extra += skill + "\n"
 	}
-	if !initial || !p.Recall {
+	if !p.Recall {
 		return extra, savedKey, nil
 	}
 	notes, err := s.visible(b, true)

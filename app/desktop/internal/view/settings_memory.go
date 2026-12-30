@@ -207,7 +207,7 @@ func (a *App) settingsMemory(c *ui.Context) {
 	preferenceGroup(c, "会话记忆", func() {
 		preferenceToggle(c, "启动时注入核心记忆", "每个库最多 6 条，置顶优先。续聊时不自动检索。", &p.Recall)
 		ui.Divider(c)
-		preferenceToggle(c, "向 Agent 注入记忆 Skill", "由当前 Agent 按需检索和更新所在工作空间的记忆。", &p.InjectSkill)
+		preferenceToggle(c, "向 Agent 注入记忆 Skill", "新会话启动时注入一次，续聊由 Agent 按需检索和更新。", &p.InjectSkill)
 		ui.Divider(c)
 		preferenceToggle(c, "读取全局记忆库", "共享手动添加的通用偏好，同名条目优先采用工作空间版本。", &p.Global)
 	})
