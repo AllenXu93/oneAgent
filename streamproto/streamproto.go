@@ -24,7 +24,7 @@ const (
 	ViewTurn    = "turn"
 )
 
-// The operations a client sends.
+// Viewer requests and gateway notifications to a publishing machine.
 const (
 	OpList          = "list"
 	OpWatch         = "watch"

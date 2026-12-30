@@ -88,6 +88,7 @@ import { buildTurns, elapsedLabel, isLiveStatus, oneLine, projectActiveDrafts, t
 import { markRead } from '@/lib/unread'
 
 const conversationPageSize = 200
+const refreshAfterReceipt = (mode: 'initial' | 'silent' | 'action') => mode === 'action'
 const turnViewability = { itemVisiblePercentThreshold: 1 }
 
 type ConversationItem = Turn | { key: string; readThrough: string }
@@ -509,7 +510,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     } finally {
       if (current()) setLoading(false)
     }
-  })
+  }, refreshAfterReceipt)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)

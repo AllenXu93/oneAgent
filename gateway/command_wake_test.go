@@ -40,7 +40,8 @@ func TestSteerWakesMachineAfterEnqueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pub.Close()
+	// The server may have already closed the stream during cleanup.
+	defer func() { _ = pub.Close() }()
 	// The first watch confirms that the machine stream is registered.
 	if req, err := pub.ReceiveWatch(ctx); err != nil || req.Op != streamproto.OpWatch {
 		t.Fatalf("watch: %+v %v", req, err)
