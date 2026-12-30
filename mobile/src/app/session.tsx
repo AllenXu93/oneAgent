@@ -50,6 +50,7 @@ import {
   type TranscriptEvent,
   type TranscriptView,
 } from '@/lib/api'
+import { clearOpening, hasOpeningPrompt, openingMessage } from '@/lib/startingSession'
 import { saveComposerDraft } from '@/lib/composerDrafts'
 import { cancelTarget, incompatibleSetting } from '@/lib/sessionControls'
 import { useAuth } from '@/lib/auth'
@@ -167,6 +168,11 @@ function ConversationScreen({ scope }: { scope: string }) {
   const fileLinks = useMemo(() => (cwd ? { cwd, open: openFile } : null), [cwd, openFile])
 
   const [transcript, setTranscript] = useState<Transcript | null>(null)
+  const [opening, setOpening] = useState(() => openingMessage(isCurrentConnection, ref))
+  useLayoutEffect(() => {
+    if (opening) clearOpening(isCurrentConnection, opening)
+  }, [isCurrentConnection, opening])
+  if (opening && hasOpeningPrompt(transcript)) setOpening(undefined)
   const [drafts, setDrafts] = useState<TranscriptEvent[]>([])
   const [turnResults, setTurnResults] = useState(() => new Map<string, TurnResult>())
   const [authorizedResults, setAuthorizedResults] = useState(true)
@@ -332,6 +338,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     resetOlder(0)
     setWatchReady(false)
     purgeResults(scope, sessionKey)
+    setOpening(undefined)
     setAuthorizedResults(false)
     sessionRef.current = null
     setSession(null)
@@ -583,7 +590,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     return () => clearTimeout(timer)
   }, [canLoad, pollingKey, load, connected])
 
-  const waitingForReply = isLiveStatus(transcript?.status) || echoes.items.some(echo => echo.accepted)
+  const waitingForReply = !!opening || isLiveStatus(transcript?.status) || echoes.items.some(echo => echo.accepted)
   useEffect(() => {
     if (!canLoad) return
     const ready = connected && watchReady
@@ -1012,7 +1019,8 @@ function ConversationScreen({ scope }: { scope: string }) {
   const sessionCost = cost?.key === sessionKey ? cost.value : null
   const cacheRatio = sessionCost && (sessionCost.input || sessionCost.cache_read || sessionCost.cache_write)
     ? sessionCost.cache_hit : undefined
-  const heading = override || (session ? title(session) : (params.title ?? '会话'))
+  const loadingHistory = hydratedView !== view || (loading && !transcript)
+  const heading = override || (session ? title(session) : params.title || '会话')
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
   const targetLabel = [session && sessionLocation(session), ref.machine, ref.engine].filter(Boolean).join(' · ')
   const syncing = reconnecting && !connected
@@ -1145,9 +1153,9 @@ function ConversationScreen({ scope }: { scope: string }) {
           {/* Until the chosen view's cache hydrates, the transcript below is
               still the previous view's; show a placeholder rather than stale
               turns. */}
-          {hydratedView !== view || (loading && !transcript) ? (
+          {loadingHistory && !(opening && !transcript) ? (
             <ActivityIndicator style={{ marginTop: 40 }} color={c.muted} />
-          ) : error && !transcript ? (
+          ) : error && !transcript && !opening ? (
             <View style={styles.failure}>
               <Text style={[styles.failureText, { color: c.danger }]}>{error}</Text>
               <Pressable
@@ -1172,6 +1180,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                 : <TurnRow turn={item} result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
                 <View>
+                  {opening ? <EchoRow {...opening} state="已发送" /> : null}
                   {fillingHistory ? (
                     <ActivityIndicator size="small" color={c.muted} />
                   ) : olderHistory.before > 0 && (
@@ -1198,7 +1207,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                   ) : null}
                 </View>
               }
-              ListEmptyComponent={
+              ListEmptyComponent={opening ? undefined :
                 <Text style={[styles.empty, { color: c.muted }]}>还没有消息</Text>
               }
               ListFooterComponent={

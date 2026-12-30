@@ -436,6 +436,10 @@ export const api = {
     return request<SessionList>(gateway, token, '/v1/sessions' + query({ limit }), { signal })
   },
 
+  recentRuns(gateway: string, token: string, machine: string, engine: string, signal: AbortSignal) {
+    return request<SessionList>(gateway, token, '/v1/sessions' + query({ machine, engine, managed: true, limit: 50 }), { signal })
+  },
+
   async searchSessions(gateway: string, token: string, options: {
     q: string; machine?: string; engine?: string; active?: boolean; after?: string; messages?: boolean
   }, signal: AbortSignal): Promise<{ sessions: Session[]; next_cursor: string; hits?: MessageHit[] }> {

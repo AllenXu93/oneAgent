@@ -12,6 +12,7 @@ interface ComposerProps {
   connection: () => boolean
   /** New conversations keep their draft in this mounted composer only. */
   session?: string
+  starting?: boolean
   sending: boolean
   canQueue: boolean
   error: string
@@ -28,7 +29,7 @@ interface ComposerProps {
 }
 
 export function Composer({
-  connection, session,
+  connection, session, starting,
   sending,
   canQueue,
   error,
@@ -46,7 +47,9 @@ export function Composer({
   const [focused, setFocused] = useState(false)
   const [draft, setDraft] = useState(() => session ? composerDraft(connection, session) : { text: '', images: [] as DraftImage[] })
   const current = useRef(draft)
-  const { text, images } = draft
+  // Leave the original draft mounted for a rejected launch. Its content is
+  // already visible in the first message while the machine starts.
+  const { text, images } = starting ? { text: '', images: [] } : draft
   const [queue, setQueue] = useState(false)
   const [imageError, setImageError] = useState('')
 
@@ -56,6 +59,7 @@ export function Composer({
     setDraft(current.current)
   }
 
+  const showBusy = sending && !starting
   const ready = (text.trim().length > 0 || images.length > 0) && !sending
 
   async function submit() {
@@ -68,7 +72,7 @@ export function Composer({
     }
   }
 
-  const separate = session === undefined && !!modelLabel
+  const separate = !starting && session === undefined && !!modelLabel
   const speedLabel = fast === 'inherited' ? '速度跟随 CLI' : fast === 'priority' ? 'Fast 已开启' : '标准速度'
   const settings = separate ? modelLabel : [modelLabel, effortLabel].filter(Boolean).join(' · ') || (fast ? 'Fast' : '')
   const withImages = canQueue && images.length > 0
@@ -172,9 +176,9 @@ export function Composer({
             accessibilityState={{ disabled: !ready, busy: sending }}
             style={({ pressed }) => [
               styles.send,
-              { backgroundColor: ready || sending ? c.accent : c.sidebar, opacity: pressed ? 0.8 : 1 },
+              { backgroundColor: ready || showBusy ? c.accent : c.sidebar, opacity: pressed ? 0.8 : 1 },
             ]}>
-            {sending ? <ActivityIndicator size="small" color={c.accentText} /> : (
+            {showBusy ? <ActivityIndicator size="small" color={c.accentText} /> : (
               <ArrowUp size={21} color={ready ? c.accentText : c.muted} strokeWidth={2.2} />
             )}
           </Pressable>

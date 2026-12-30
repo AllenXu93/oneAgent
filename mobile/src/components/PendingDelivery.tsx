@@ -78,6 +78,16 @@ export function usePendingDelivery(scope: string, ref: Ref | undefined,
     return () => { active = false; visible.current = false }
   }, [foreground, scope, token, ref, resolve, refresh]))
 
+  // A worker may still be starting after the POST timed out. While this
+  // conversation is visible only look up its receipt, never repeat the POST.
+  useFocusEffect(useCallback(() => {
+    if (!foreground || checking || recovery?.attempt.kind !== 'create' || !recovery.attempt.submitted) return
+    const timer = setTimeout(() => {
+      if (!locked.current && isCurrentConnection()) setRefresh(n => n + 1)
+    }, 5000)
+    return () => clearTimeout(timer)
+  }, [foreground, checking, recovery, isCurrentConnection]))
+
   async function send(attempt: PendingSend) {
     if (!visible.current || !isCurrentConnection() || checking || locked.current || readError || recovery) return
     locked.current = true
@@ -116,7 +126,7 @@ export function PendingDelivery({ delivery }: { delivery: ReturnType<typeof useP
   const { c } = useTheme()
   const { recovery, checking, readError, retryRead, act } = delivery
   const draft = recovery?.attempt
-  const text = draft?.kind === 'create' ? [draft.input.machine, draft.input.cwd, draft.input.prompt].filter(Boolean).join(' · ') : draft?.text
+  const text = draft?.kind === 'send' ? draft.text : ''
   function button(label: string, onPress: () => void) {
     return <Pressable accessibilityRole="button" disabled={checking} onPress={onPress} style={styles.button}>
       <Text style={{ color: c.accent, fontWeight: '600' }}>{label}</Text>
@@ -125,7 +135,7 @@ export function PendingDelivery({ delivery }: { delivery: ReturnType<typeof useP
   return (
     <View style={[styles.panel, { backgroundColor: c.sidebar }]}>
       <Text accessibilityLiveRegion="polite" style={{ color: c.warning }}>{checking ? '正在核对发送记录…' : readError || recovery?.message}</Text>
-      {draft ? <Text style={{ color: c.text }} numberOfLines={2}>
+      {draft && (draft.kind === 'send' || draft.uploaded.length < draft.images.length) ? <Text style={{ color: c.text }} numberOfLines={2}>
         {draft.images.length ? `图片 ${draft.uploaded.length}/${draft.images.length} · ` : ''}{text}
       </Text> : null}
       <View style={styles.actions}>
