@@ -11,6 +11,7 @@
 | `run.go` / `send.go` / `lifecycle.go` / `compact.go` | 会话命令的编排 |
 | `list.go` / `all.go` / `search.go` / `conversation.go` | 查询、合并原生会话、事件读取 |
 | `worker.go` | worker 主循环与状态 |
+| `archive.go` | 在会话所在机器上调用驱动进行归档或恢复，再同步托管元数据和本地采集记录 |
 | `memory_review.go` | 原引擎无工具复盘分支、核对新增轮次、归档子会话 |
 | `worker_run.go` | 一轮的执行、结果、finalizer |
 | `worker_conn.go` / `worker_hold.go` / `worker_log.go` | 与 manager 的连接、保留进程、事件日志 |

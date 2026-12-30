@@ -9,21 +9,6 @@ import (
 	"time"
 )
 
-// Archive puts a session away, or brings it back: an archived session stays out of the
-// lists until --archived asks for it, but nothing is stopped or deleted.
-func (m *Manager) Archive(ctx context.Context, id string, archived bool) (Session, error) {
-	if err := ctx.Err(); err != nil {
-		return Session{}, err
-	}
-	return writeMetadata(m.root, id, func(s *Session) (bool, error) {
-		if s.Archived == archived {
-			return false, nil
-		}
-		s.Archived = archived
-		return true, nil
-	})
-}
-
 // Terminal reports whether a status is the end of a turn: it never changes again.
 func Terminal(status string) bool {
 	switch status {

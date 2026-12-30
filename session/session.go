@@ -152,8 +152,8 @@ type Session struct {
 	// Workspace is the named workspace this session was started in, if any.
 	Workspace  string `json:"workspace,omitempty"`
 	ReviewBase string `json:"review_base,omitempty"`
-	// Archived keeps the session out of lists until --archived asks for it. Its files
-	// stay where they are.
+	// Archived keeps the session out of lists until --archived asks for it. The driver may
+	// also move the native transcript into its archive.
 	Archived bool   `json:"archived,omitempty"`
 	Binary   string `json:"binary"`
 	// EnvNames are the variable names the session's worker and CLIs may inherit from

@@ -12,6 +12,7 @@
 | `registry.go` | 驱动注册与按 ID 查找 |
 | `<cli>.go` | 该 CLI 的驱动实现 |
 | `<cli>_acp.go` / `<cli>_stream.go` / `<cli>_rpc.go` | 该 CLI 的长连接/RPC 传输 |
+| `<cli>_archive.go` | 可选的 `SessionArchiver` 实现。Codex 通过 app-server 读取会话状态并归档或恢复，不启动模型轮次 |
 | `<cli>_compact.go` | 该 CLI 的上下文压缩 |
 | `<cli>_sessions.go` | 原生会话文件的发现和解析 |
 | `<cli>_hold.go` | 轮次结束后保留进程（finalizer） |

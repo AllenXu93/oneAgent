@@ -290,6 +290,9 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 		EnvNames:        names,
 		Queue:           []Job{{TurnID: newTurnID(), Kind: JobMessage, TurnSpec: withFinalizerTTL(p.Turn)}},
 	}
+	// Keep automatic reviews off the active list from creation, including
+	// while the original engine is still generating their result.
+	session.Archived = session.autoArchiveReview()
 	if workspaceName != "" && p.Resume == "" {
 		baselineCtx, cancel := context.WithTimeout(ctx, time.Second)
 		session.ReviewBase = handoff.Baseline(baselineCtx, dir)

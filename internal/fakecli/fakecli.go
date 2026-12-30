@@ -239,6 +239,18 @@ func Codex() {
 			write(map[string]any{"id": req.ID, "result": map[string]any{"userAgent": "fake"}})
 		case "thread/start":
 			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})
+		case "thread/read":
+			path := "/test/sessions/2026/12/31/rollout.jsonl"
+			if os.Getenv("FAKE_CODEX_ARCHIVED") != "" {
+				path = "/test/archived_sessions/rollout.jsonl"
+			}
+			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": req.Params.ThreadID, "path": path}}})
+		case "thread/archive", "thread/unarchive":
+			if os.Getenv("FAKE_CODEX_ARCHIVE_ERROR") != "" {
+				write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32600, "message": "archive refused"}})
+				continue
+			}
+			write(map[string]any{"id": req.ID, "result": map[string]any{}})
 		case "thread/fork":
 			thread = "thr-fork"
 			write(map[string]any{"id": req.ID, "result": map[string]any{"thread": map[string]any{"id": thread}}})

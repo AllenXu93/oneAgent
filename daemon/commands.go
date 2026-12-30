@@ -216,23 +216,13 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 			Title string `json:"title"`
 		}{Title: engine.Title(command.Name)}
 	case "archive":
-		switch {
-		case command.ID != "":
-			var found session.Session
-			found, err = d.sessions.Archive(ctx, command.ID, command.Archived)
-			if err == nil && found.NativeID != "" && d.db != nil {
-				_ = d.db.SetArchived(ctx, local.Key{Engine: found.Engine, NativeID: found.NativeID}, command.Archived)
-			}
-			result = found
-		case command.Engine != "" && command.NativeID != "":
-			if d.db == nil {
-				err = errors.New("no local store to archive in")
-				break
-			}
-			err = d.db.SetArchived(ctx, local.Key{Engine: command.Engine, NativeID: command.NativeID}, command.Archived)
-			result = struct{}{}
-		default:
+		if command.ID == "" && (command.Engine == "" || command.NativeID == "") {
 			err = errors.New("archive needs a session ID or engine:native_id")
+			break
+		}
+		result, err = d.sessions.ArchiveLocal(ctx, d.db, command.ID, local.Key{Engine: command.Engine, NativeID: command.NativeID}, command.Archived)
+		if command.ID == "" {
+			result = struct{}{}
 		}
 	default:
 		err = fmt.Errorf("unsupported cross-machine command: %q", command.Kind)
