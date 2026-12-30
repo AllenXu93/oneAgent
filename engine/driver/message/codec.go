@@ -16,6 +16,9 @@ type Prompt struct {
 }
 
 type Codec struct {
+	// TitleText optionally recognizes older headers too ambiguous to strip
+	// from the displayed message. The original event remains untouched.
+	TitleText           func(string) string
 	Scheme, SessionHost string
 	Aliases             []string
 	DecodeFiles         func(text string, hasImages bool) (string, []string)

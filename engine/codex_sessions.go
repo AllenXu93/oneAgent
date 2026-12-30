@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine/driver/codex"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -353,6 +354,9 @@ func codexRolloutUserText(line []byte) (string, bool) {
 	}
 	return codexMessageText(row.Payload.Content), true
 }
+
+// CodexTitleNeedsRepair identifies truncated attachment titles in old indexes.
+func CodexTitleNeedsRepair(title string) bool { return codex.HasFileHeader(title) }
 
 // CodexTitle derives a display title from a native user message. The desktop
 // attachment envelope stays in the event body, while its actual request names the

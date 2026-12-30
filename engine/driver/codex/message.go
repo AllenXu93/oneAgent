@@ -16,7 +16,31 @@ func Messages() message.Codec {
 	c := message.Mentions("codex", "threads")
 	c.EncodeFiles = encode
 	c.DecodeFiles = decode
+	c.TitleText = titleText
 	return c
+}
+
+var requestHeaders = []string{"## My request:", "## My request for Codex:"}
+
+// Older rollouts include expanded context or omit the file paths entirely.
+// The request still names the conversation even when decode preserves the
+// unfamiliar body verbatim.
+func titleText(text string) string {
+	if HasFileHeader(text) {
+		offset := 0
+		for line := range strings.SplitAfterSeq(text, "\n") {
+			for _, header := range requestHeaders {
+				if strings.HasPrefix(line, header) {
+					if request := strings.TrimSpace(text[offset+len(header):]); request != "" {
+						return request
+					}
+					return text
+				}
+			}
+			offset += len(line)
+		}
+	}
+	return text
 }
 
 func encode(text string, files []string) string {
@@ -61,7 +85,7 @@ func decode(text string, hasImages bool) (string, []string) {
 			if line == "" {
 				continue
 			}
-			for _, marker := range []string{"## My request:", "## My request for Codex:"} {
+			for _, marker := range requestHeaders {
 				if body, ok := strings.CutPrefix(line, marker); ok && len(paths) > 0 {
 					return strings.TrimSpace(body + "\n" + rest), paths
 				}

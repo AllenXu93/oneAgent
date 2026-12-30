@@ -14,7 +14,6 @@ import (
 
 	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/engine/driver/codex"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -415,7 +414,7 @@ func refreshCodexMetadata(source collect.Source, meta *engine.SessionMeta) (bool
 	meta.CodexMetadataVersion = parsed.CodexMetadataVersion
 	// Old fallback titles may have been truncated before the attachment envelope's
 	// actual request. Read only until the first user message; never replay its events.
-	if source.Title == "" && !meta.TitleNamed && codex.HasFileHeader(meta.Title) {
+	if source.Title == "" && !meta.TitleNamed && engine.CodexTitleNeedsRepair(meta.Title) {
 		for {
 			line, err = reader.ReadBytes('\n')
 			if err != nil {

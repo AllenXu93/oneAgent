@@ -26,7 +26,13 @@ func EncodePrompt(id, text string, images, files []string) string {
 }
 
 func PromptTitle(id, text string) string {
-	p := Messages(id).Decode(text, false)
+	codec := Messages(id)
+	if codec.TitleText != nil {
+		if title := codec.TitleText(text); title != text {
+			return Title(title)
+		}
+	}
+	p := codec.Decode(text, false)
 	if p.Text == "" && len(p.Files) > 0 {
 		return Title(filepath.Base(p.Files[0]))
 	}
