@@ -49,6 +49,7 @@ function RootNavigator() {
           return JSON.stringify([params.machine, params.engine, params.native_id, params.turn_id ?? ''])
         }} />
         <Stack.Screen name="new" />
+        <Stack.Screen name="assistant" />
         <Stack.Screen name="settings" />
       </Stack>
     </>

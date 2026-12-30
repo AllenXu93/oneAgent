@@ -43,11 +43,12 @@ const (
 // Ingest is for a machine's daemon, which uploads sessions and claims commands
 // without database access. Machine, when set, limits Ingest to that machine.
 type Token struct {
-	HandoffOnly bool   `toml:"handoff_only"`
-	Secret      string `toml:"secret"`
-	Control     bool   `toml:"control"`
-	Ingest      bool   `toml:"ingest"`
-	Machine     string `toml:"machine"`
+	AssistantOwner string `toml:"assistant_owner"`
+	HandoffOnly    bool   `toml:"handoff_only"`
+	Secret         string `toml:"secret"`
+	Control        bool   `toml:"control"`
+	Ingest         bool   `toml:"ingest"`
+	Machine        string `toml:"machine"`
 }
 
 // DispatchFunc sends a command to a machine and returns its JSON result. The
@@ -56,11 +57,12 @@ type DispatchFunc func(ctx context.Context, machine string, command store.Comman
 
 // Options configures a Gateway.
 type Options struct {
-	Handoffs      handoff.Documents
-	SharedStreams bool
-	Store         store.Store
-	Mode          Mode
-	Tokens        map[string]Token
+	AssistantSocket string
+	Handoffs        handoff.Documents
+	SharedStreams   bool
+	Store           store.Store
+	Mode            Mode
+	Tokens          map[string]Token
 	// AllowMachines limits both reads and writes. Empty means every machine in
 	// the shared store.
 	AllowMachines []string
@@ -75,20 +77,21 @@ type Options struct {
 
 // Gateway is an http.Handler. It does not own the store; the caller closes it.
 type Gateway struct {
-	handoffs   handoff.Documents
-	store      store.Store
-	mode       Mode
-	tokens     map[string]Token
-	allowed    map[string]bool
-	dispatch   DispatchFunc
-	timeout    time.Duration
-	log        io.Writer
-	mux        *http.ServeMux
-	hub        *streamHub
-	live       *liveDrafts
-	shared     store.StreamRelay
-	streamNode string
-	terminals  terminalJoins
+	assistantSocket string
+	handoffs        handoff.Documents
+	store           store.Store
+	mode            Mode
+	tokens          map[string]Token
+	allowed         map[string]bool
+	dispatch        DispatchFunc
+	timeout         time.Duration
+	log             io.Writer
+	mux             *http.ServeMux
+	hub             *streamHub
+	live            *liveDrafts
+	shared          store.StreamRelay
+	streamNode      string
+	terminals       terminalJoins
 }
 
 // New validates the options and builds the route table.
@@ -123,7 +126,7 @@ func New(opts Options) (*Gateway, error) {
 	if opts.Log == nil {
 		opts.Log = io.Discard
 	}
-	g := &Gateway{
+	g := &Gateway{assistantSocket: opts.AssistantSocket,
 		store: opts.Store, mode: opts.Mode, tokens: opts.Tokens, dispatch: opts.Dispatch,
 		timeout: opts.Timeout, log: opts.Log, mux: http.NewServeMux(),
 		allowed: map[string]bool{}, hub: newStreamHub(), live: live,
@@ -144,6 +147,7 @@ func New(opts Options) (*Gateway, error) {
 		g.handoffs, _ = opts.Store.(handoff.Documents)
 	}
 	g.routes()
+	g.mux.Handle("POST /v1/assistant", g.guard(false, assistantHandler(opts.AssistantSocket)))
 	return g, nil
 }
 

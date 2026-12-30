@@ -424,6 +424,14 @@ func (c *Client) TurnCompletions(ctx context.Context, after int64, limit int) (s
 	return page, err
 }
 
+// RunReceipt resolves a previous run without creating another session.
+func (c *Client) RunReceipt(ctx context.Context, machine, engine, requestID string) (store.SendReceipt, error) {
+	var out store.SendReceipt
+	q := url.Values{"machine": {machine}, "engine": {engine}}
+	err := c.do(ctx, http.MethodGet, "/v1/run-receipts/"+url.PathEscape(requestID)+"?"+q.Encode(), nil, &out)
+	return out, err
+}
+
 // SendReceipt returns the current state of an identified send.
 func (c *Client) SendReceipt(ctx context.Context, ref store.Ref, requestID string) (store.SendReceipt, error) {
 	var out store.SendReceipt

@@ -12,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, paperKey string, part int, text string, streaming bool) string {
+func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, paperKey string, part int, text string, streaming bool, origins ...model.Session) string {
 	box := ui.Column(c).FillWidth().Selectable()
 	state := ui.Local(box, "math-copy", func() mathCopyState { return mathCopyState{} })
 	click := ui.Local(box, "quote-click", func() annotationSelection { return annotationSelection{} })
@@ -21,6 +21,10 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 	renderText := text
 	var displayMap []int
 	s, hasSession := a.sessionForMarkdownOptions(options)
+	if len(origins) == 1 {
+		s = origins[0]
+		hasSession = s.Key != "" && !s.Remote
+	}
 	if hasSession && options.LinkMenu == nil {
 		a.bindMessageLinks(c, options, s)
 	}
@@ -55,11 +59,16 @@ func (a *App) markdownMessage(c *ui.Context, options *markdown.Options, anchor, 
 		}
 	})
 	box.ContextMenu(func(m *ui.Menu) {
-		if page != nil {
+		isAssistant := len(origins) > 0
+		if page != nil && !isAssistant {
 			page.menu(c, m, a, box, *click)
 		}
 		if selected := strings.TrimSpace(state.selectionText(box.SelectedTexts())); selected != "" {
-			if m.Item("引用到会话").Disabled(a.inflight[a.selected]).Chosen() {
+			if isAssistant {
+				if m.Item("引用到助理").Disabled(a.assistant == nil).Chosen() {
+					a.assistant.quote(selected)
+				}
+			} else if m.Item("引用到会话").Disabled(a.inflight[a.selected]).Chosen() {
 				a.addQuote(anchor, selected)
 				a.annotations.selection = *click
 				*click = annotationSelection{}

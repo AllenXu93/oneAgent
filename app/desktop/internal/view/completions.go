@@ -61,12 +61,13 @@ type completionState struct {
 }
 
 func (a *App) startCompletions(win *mygo.Window) {
+	ctx, cancel := context.WithCancel(context.Background())
+	win.OnClosed(cancel)
+	a.startAssistantNotifications(ctx, win)
 	src, ok := a.src.(completionReader)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	win.OnClosed(cancel)
 	go pollCompletions(ctx, src, 2*time.Second, func(items []source.TurnCompletion) {
 		win.Update(func() {
 			if ctx.Err() != nil {
@@ -74,25 +75,29 @@ func (a *App) startCompletions(win *mygo.Window) {
 			}
 			foreground := a.foreground()
 			a.receiveCompletions(items, foreground, func(opts mygo.NotificationOptions) {
-				// On first use the OS may wait for a permission decision.
-				go func() {
-					err := mygo.NewNotification(opts).ShowContext(ctx)
-					if ctx.Err() != nil {
-						return
-					}
-					if err != nil {
-						log.Printf("桌面完成提醒: %v", err)
-					}
-					// A denied permission is otherwise invisible: the banner simply
-					// never appears. Surface it once in the window's status line.
-					a.onMain(func() {
-						a.sidebarResult("系统通知发送", err)
-						a.invalidate()
-					})
-				}()
+				a.showSystemBanner(ctx, opts)
 			})
 		})
 	})
+}
+
+func (a *App) showSystemBanner(ctx context.Context, opts mygo.NotificationOptions) {
+	// On first use the OS may wait for a permission decision.
+	go func() {
+		err := mygo.NewNotification(opts).ShowContext(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("桌面完成提醒: %v", err)
+		}
+		// A denied permission is otherwise invisible: the banner simply
+		// never appears. Surface it once in the window's status line.
+		a.onMain(func() {
+			a.sidebarResult("系统通知发送", err)
+			a.invalidate()
+		})
+	}()
 }
 
 func pollCompletions(ctx context.Context, src completionReader, interval time.Duration, receive func([]source.TurnCompletion)) {
@@ -219,9 +224,10 @@ func (a *App) saveUnreadCompletions() {
 // NotificationClick also handles a banner from an earlier run. Its opaque
 // routing keys are sufficient even before the session feed has caught up.
 func (a *App) NotificationClick(id string) {
+	dest, assistant := assistantDestination(id)
 	raw, ok := strings.CutPrefix(id, "turn-completion?")
 	q, err := url.ParseQuery(raw)
-	if !ok || err != nil || q.Get("session") == "" || q.Get("turn") == "" {
+	if !assistant && (!ok || err != nil || q.Get("session") == "" || q.Get("turn") == "") {
 		return
 	}
 	if a.win != nil {
@@ -232,6 +238,21 @@ func (a *App) NotificationClick(id string) {
 		a.win.Show()
 		mygo.App.Focus()
 		a.win.Focus()
+	}
+	if assistant {
+		if a.assistant == nil && a.assistantReturn != nil {
+			a.assistant = a.assistantReturn
+			a.assistantReturn = nil
+		}
+		if st := a.assistant; st != nil {
+			st.busy = false
+			st.creating = false
+			st.profile = nil
+			st.edit = nil
+			st.peerKey = ""
+		}
+		a.enterAssistant(dest)
+		return
 	}
 	a.openCompletion(source.TurnCompletion{Session: q.Get("session"), TurnID: q.Get("turn")})
 }

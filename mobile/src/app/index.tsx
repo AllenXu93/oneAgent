@@ -22,6 +22,7 @@ import {
 import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { BranchRow, SessionRow } from '@/components/SessionRow'
 import { MessageResult, SessionPreview } from '@/components/SessionPreview'
+import { AssistantPanel } from '@/components/AssistantPanel'
 import { BoardFilters, ListTabs, ListToolbar, SearchScope } from '@/components/SessionNavigation'
 import { SessionListHeader, summaryStatuses } from '@/components/SessionListHeader'
 import { SwipeRow } from '@/components/SwipeRow'
@@ -119,6 +120,7 @@ function SessionList() {
   const [engineChoices, setEngineChoices] = useState<string[]>([])
   const [workspaceChoices, setWorkspaceChoices] = useState<string[]>([])
   const [statusChoices, setStatusChoices] = useState<ListStatus[]>([])
+  const [assistant, setAssistant] = useState(false)
   const [mode, setMode] = useState<MyMode>('recent')
   const [windowChoice, setWindowChoice] = useState<Window>('all')
   const [followedOnly, setFollowedOnly] = useState(false)
@@ -406,6 +408,18 @@ function SessionList() {
 
   if (!token) return <Redirect href="/settings" />
 
+  const dock = (
+        <ListTabs mode={assistant ? 'assistant' : mode} bottom={insets.bottom} unread={unreadTotal}
+          openSettings={() => router.push('/settings')}
+          setMode={next => {
+            setAssistant(next === 'assistant')
+            if (next === 'assistant') return
+            setMode(next)
+            setOpenRow(null)
+            listRef.current?.scrollToOffset({ offset: 0, animated: next === mode })
+          }} />
+  )
+  if (assistant) return <AssistantPanel gateway={gateway} token={token} dock={dock} />
   const quickFilter = menu === 'boardFilter'
   const workspaceLabel = workspaceChoices.length > 1 ? workspaceChoices.length + ' 个工作空间'
     : workspaceChoices.length ? workspaceOptions.find(item => item.key === workspaceChoices[0])?.name || '已选工作空间' : undefined
@@ -653,13 +667,7 @@ function SessionList() {
       />
 
       {!searchOpen ? (
-        <ListTabs mode={mode} bottom={insets.bottom} unread={unreadTotal}
-          openSettings={() => router.push('/settings')}
-          setMode={next => {
-            setMode(next)
-            setOpenRow(null)
-            listRef.current?.scrollToOffset({ offset: 0, animated: next === mode })
-          }} />
+        dock
       ) : null}
 
       {selected && focused ? (

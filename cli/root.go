@@ -26,6 +26,7 @@ func newRoot(opts *options) *cobra.Command {
 
 	root.AddCommand(
 		newCommand(opts),
+		fleetCommand(opts),
 		attachCommand(opts),
 		handoffCommand(opts),
 		sessionCommand(opts),

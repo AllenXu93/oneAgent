@@ -14,6 +14,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/memory"
 	"github.com/AllenXu93/oneAgent/store"
 )
@@ -115,6 +116,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 			return
 		}
 		writeFleet(w, struct{}{}, fleetService.saveDesktopState(ctx, update))
+	})
+	serveFleet("POST /fleet/assistant", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p gatewayapi.AssistantRequest
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := fleetService.Assistant(ctx, p)
+		writeFleet(w, out, err)
 	})
 	serveFleet("POST /fleet/turn-completions", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p completionRequest

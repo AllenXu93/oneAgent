@@ -17,7 +17,7 @@ registerHooks({
 
 const {
   beginDeviceRevocation, clearCompletionPushes, hasPendingRevocation, notificationScope, pushBinding, readNotificationEnabled,
-  readNotificationPreview, saveNotificationPrefs, sendTestNotification, setupNotifications, showLocalCompletion,
+  readNotificationPreview, saveNotificationPrefs, sendTestNotification, setupNotifications, showLocalCompletion, showLocalNotice,
   syncDevice, revokeDevice,
 } = await import('../src/lib/completionDevice.ts')
 const gateway = 'https://mock.invalid'
@@ -335,4 +335,13 @@ test('read baselines and completion marks remain scoped across first-list initia
   const machines = [shared, { ...shared, machine: 'remote' }, { ...shared, native_id: 'fork', parent: 'id' }]
   assert.equal(unreadConversations(machines, unreadSessions(machines, firstRead)), 2)
   assert.deepEqual(unreadSessions(rows, secondRead), new Set())
+})
+
+test('assistant journal schedules a private scoped system notification', async () => {
+  const target = { assistant_id: 'thread-1234', alert_kind: 'report', alert_id: '9', assistant_scope: 'store-1234' }
+  native.permission.granted = true
+  assert.equal(await showLocalNotice(target, 'account', () => '助理有新汇报', () => ({})), true)
+  assert.deepEqual(native.calls.at(-1)[1].content, {
+    title: '助理有新汇报', data: { ...target, local_scope: 'account' }, sound: false,
+  })
 })

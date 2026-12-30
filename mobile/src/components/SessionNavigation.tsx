@@ -1,7 +1,9 @@
+import { useState } from 'react'
+import { MenuRow, Sheet, SheetSection } from '@/components/Sheet'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import {
-  ChevronDown, Clock3, Columns3, FolderKanban, ListFilter, MessageSquareText, MessagesSquare, Monitor,
-  Plus, Search, Settings, X,
+  ChevronDown, Clock3, Bot, Ellipsis, FolderKanban, ListFilter, MessageSquareText, MessagesSquare, Monitor,
+  Plus, Search, X,
 } from 'lucide-react-native'
 
 import type { MyMode } from '@/lib/tree'
@@ -9,27 +11,29 @@ import { useTheme } from '@/lib/theme'
 
 const tabs = [
   ['recent', '会话', MessagesSquare],
+  ['assistant', '助理', Bot],
   ['workspace', '工作空间', FolderKanban],
-  ['board', '看板', Columns3],
+  ['more', '更多', Ellipsis],
 ] as const
 
 export function ListTabs({ mode, setMode, bottom, unread, openSettings }: {
-  mode: MyMode; setMode: (mode: MyMode) => void; bottom: number; unread: number; openSettings: () => void
+  mode: MyMode | 'assistant'; setMode: (mode: MyMode | 'assistant') => void; bottom: number; unread: number; openSettings: () => void
 }) {
   const { c } = useTheme()
+  const [more, setMore] = useState(false)
   const surface = { borderColor: c.border, backgroundColor: c.surface }
   return (
     <View style={[styles.dock, { paddingBottom: Math.max(10, bottom) }]}>
       <View style={[styles.tabs, styles.raised, surface]} accessibilityRole="tablist">
         {tabs.map(([id, label, Icon]) => {
-          const active = mode === id
+          const active = mode === id || (mode === 'board' && id === 'more')
           const color = active ? c.accent : c.text
           const count = id === 'recent' ? unread : 0
           return (
             <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected: active }}
               accessibilityLabel={count ? label + '，' + count + ' 条未读' : label}
-              accessibilityHint={active ? '回到列表顶部' : undefined}
-              onPress={() => setMode(id)}
+              accessibilityHint={active && id !== 'more' && id !== 'assistant' ? '回到列表顶部' : undefined}
+              onPress={() => id === 'more' ? setMore(true) : setMode(id)}
               style={({ pressed }) => [styles.tab, { backgroundColor: pressed ? c.pressed : active ? c.tint : 'transparent' }]}>
               <View>
                 <Icon size={21} strokeWidth={active ? 2 : 1.7} color={color} />
@@ -46,10 +50,12 @@ export function ListTabs({ mode, setMode, bottom, unread, openSettings }: {
           )
         })}
       </View>
-      <Pressable accessibilityRole="button" accessibilityLabel="设置" onPress={openSettings}
-        style={({ pressed }) => [styles.settings, styles.raised, surface, pressed && { backgroundColor: c.pressed }]}>
-        <Settings size={23} strokeWidth={1.8} color={c.text} />
-      </Pressable>
+      <Sheet visible={more} onClose={() => setMore(false)} title="更多">
+        <SheetSection>
+          <MenuRow label="看板" selected={mode === 'board'} onPress={() => { setMore(false); setMode('board') }} />
+          <MenuRow label="设置" onPress={() => { setMore(false); openSettings() }} />
+        </SheetSection>
+      </Sheet>
     </View>
   )
 }
@@ -169,6 +175,5 @@ const styles = StyleSheet.create({
   raised: { borderWidth: 1, shadowColor: '#101820', shadowOpacity: 0.1, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 4 },
   tabs: { flex: 1, flexDirection: 'row', borderRadius: 36, padding: 4 },
   tab: { minWidth: 44, minHeight: 52, flex: 1, justifyContent: 'center', alignItems: 'center', gap: 3, borderRadius: 30, paddingVertical: 4 },
-  settings: { width: 60, height: 60, borderRadius: 30, justifyContent: 'center', alignItems: 'center' },
   unread: { position: 'absolute', left: 14, top: -5, borderRadius: 12, minWidth: 17, minHeight: 17, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
 })

@@ -29,7 +29,8 @@ func gatewayTokens(cfg config.Config) map[string]gateway.Token {
 	tokens := make(map[string]gateway.Token, len(cfg.Gateway.Tokens))
 	for name, token := range cfg.Gateway.Tokens {
 		tokens[name] = gateway.Token{
-			Secret: token.Secret, Control: token.Control, HandoffOnly: token.HandoffOnly, Ingest: token.Ingest, Machine: token.Machine,
+			AssistantOwner: token.AssistantOwner,
+			Secret:         token.Secret, Control: token.Control, HandoffOnly: token.HandoffOnly, Ingest: token.Ingest, Machine: token.Machine,
 		}
 	}
 	return tokens
@@ -99,12 +100,13 @@ func serveCommand(opts *options) *cobra.Command {
 				}
 			}
 			handler, err := gateway.New(gateway.Options{Handoffs: docs,
-				Store:         db,
-				SharedStreams: true,
-				Mode:          gateway.Mode(cfg.Gateway.Mode),
-				Tokens:        tokens,
-				AllowMachines: cfg.Gateway.AllowMachines,
-				Log:           cmd.ErrOrStderr(),
+				AssistantSocket: cfg.Gateway.AssistantSocket,
+				Store:           db,
+				SharedStreams:   true,
+				Mode:            gateway.Mode(cfg.Gateway.Mode),
+				Tokens:          tokens,
+				AllowMachines:   cfg.Gateway.AllowMachines,
+				Log:             cmd.ErrOrStderr(),
 			})
 			if err != nil {
 				return err

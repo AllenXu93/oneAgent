@@ -36,27 +36,28 @@ type fileScope struct {
 }
 
 type filePanel struct {
-	scope          fileScope
-	origin         model.Session
-	standalone     bool
-	mode           int
-	dir            *panelPath
-	preview        *panelPath
-	opening        *panelPath
-	list           *ui.ListState
-	sessionList    ui.ListState
-	listWidth      float32
-	listSplitWidth float32
-	listLastWidth  float32
-	listCollapsed  bool
-	revealPath     string
-	revealPending  bool
-	filesDetail    *model.Detail
-	filesLoading   bool
-	files          []sessionFile
-	format         int
-	scroll         ui.ScrollState
-	renderer       markdown.Options
+	assistantThread string
+	scope           fileScope
+	origin          model.Session
+	standalone      bool
+	mode            int
+	dir             *panelPath
+	preview         *panelPath
+	opening         *panelPath
+	list            *ui.ListState
+	sessionList     ui.ListState
+	listWidth       float32
+	listSplitWidth  float32
+	listLastWidth   float32
+	listCollapsed   bool
+	revealPath      string
+	revealPending   bool
+	filesDetail     *model.Detail
+	filesLoading    bool
+	files           []sessionFile
+	format          int
+	scroll          ui.ScrollState
+	renderer        markdown.Options
 }
 
 type panelPath struct {
