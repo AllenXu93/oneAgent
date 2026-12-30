@@ -143,3 +143,29 @@ func TestSideConversationLiveResetAndRevocation(t *testing.T) {
 		t.Fatal("revoked transcript resurfaced")
 	}
 }
+
+func TestAssistantSideHistoryPaginationAndReset(t *testing.T) {
+	f := newFakeSource(t)
+	key := f.rows[1].Key
+	src := &messageSearchSource{fakeSource: f, older: map[string][]engine.Event{key: {userEvent(0, 1, "old", "earlier prompt")}}}
+	a := New(src)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &sideConversation{session: f.rows[1], ctx: ctx, cancel: cancel}
+	a.tabs.preview = p
+	page := source.ConversationWindow{Events: []engine.Event{userEvent(1, 2, "new", "latest prompt")}, Previous: 42, HasEarlier: true}
+	p.apply(page)
+	a.loadPreviewHistory(p, src)
+	p.apply(page)
+	if p.history.hasEarlier || len(p.detail.Turns) != 2 || p.detail.Turns[0].ID != "old" {
+		t.Fatal("lost earlier page after tail refresh")
+	}
+	p.apply(source.ConversationWindow{Reset: true, Events: page.Events})
+	if len(p.detail.Turns) != 1 || len(p.history.earlier) != 0 {
+		t.Fatal("stale history after reset")
+	}
+	p.apply(source.ConversationWindow{Revoked: true})
+	if p.detail != nil || p.history != nil {
+		t.Fatal("history retained after revocation")
+	}
+}

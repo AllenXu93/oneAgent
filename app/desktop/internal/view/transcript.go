@@ -12,6 +12,14 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
+func (a *App) turnColumn(c *ui.Context) ui.Element {
+	column := ui.Column(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).Gap(11)
+	if a.isReadingPaper() {
+		column.MaxWidth(740)
+	}
+	return column
+}
+
 func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 	v.turn = t
 	// A turn is folded by default, running or not: the prompts and every
@@ -61,11 +69,7 @@ func (a *App) turn(c *ui.Context, v transcriptView, t *model.Turn) {
 		messages[b] = true
 	}
 
-	column := ui.Column(c).FillWidth().MaxWidth(a.chatWidth()).AlignSelf(ui.Center).Gap(11)
-	if a.isReadingPaper() {
-		column.MaxWidth(740)
-	}
-	column.Children(func() {
+	a.turnColumn(c).Children(func() {
 		if a.pairPaperMessages(c, v, t, running, hidden, messages, traceAt) {
 			a.resultEntry(c, t, running)
 			return
@@ -598,22 +602,9 @@ func runningTool(t *model.Turn) *model.Tool {
 // under the message, so hovering cannot move the conversation under the
 // pointer as a row that comes and goes would.
 func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft string, alignEnd bool, text, selected string) {
-	tm := c.Theme()
-	row := ui.Row(c).Gap(2).AlignItems(ui.Center)
-	if alignEnd {
-		row.Justify(ui.End)
-	} else {
-		row.AlignSelf(ui.Start)
-	}
-	row.Children(func() {
-		ui.Text(c, clock(b.Time)).FontSize(11).TextColor(tm.TextMuted).Padding(0, 3, 0, 0)
+	a.messageFooter(c, clock(b.Time), alignEnd, text, func() {
 		a.messageAnnotations(c, annotationAnchor(v, b), selected, text)
-		a.iconAction(c, copyMark, "复制", func() {
-			c.WriteClipboard(text)
-			// A toast fades by itself; the composer's receipt line would keep
-			// "已复制" on screen until some later action cleared it.
-			c.Toast("已复制")
-		})
+	}, func() {
 		if a.messageBranchable(v, b) {
 			label := "分支到新聊天"
 			if v.branches[b].Copy {
@@ -622,6 +613,33 @@ func (a *App) messageMeta(c *ui.Context, v transcriptView, b *model.Block, draft
 			a.branchAction(c, label, func() {
 				a.openForkChat(v.detail.Session, v.branches[b], draft)
 			})
+		}
+	})
+}
+
+func (a *App) messageFooter(c *ui.Context, stamp string, alignEnd bool, text string, before, after func()) {
+	tm := c.Theme()
+	row := ui.Row(c).Gap(2).AlignItems(ui.Center)
+	if alignEnd {
+		row.Justify(ui.End)
+	} else {
+		row.AlignSelf(ui.Start)
+	}
+	row.Children(func() {
+		if stamp != "" {
+			ui.Text(c, stamp).FontSize(11).TextColor(tm.TextMuted).Padding(0, 3, 0, 0)
+		}
+		if before != nil {
+			before()
+		}
+		a.iconAction(c, copyMark, "复制", func() {
+			c.WriteClipboard(text)
+			// A toast fades by itself; the composer's receipt line would keep
+			// "已复制" on screen until some later action cleared it.
+			c.Toast("已复制")
+		})
+		if after != nil {
+			after()
 		}
 	})
 }
@@ -687,9 +705,46 @@ func userPrompt(agent string, t *model.Turn) string {
 	return ""
 }
 
+func (a *App) promptSurface(c *ui.Context, wide bool, content func()) {
+	colors := a.colors(c)
+	if a.theme == paperPalette {
+		t := c.Theme()
+		ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+
+			sheet := ui.Column(c).MaxWidthPercent(72).Background(ui.Transparent).
+				Padding(13, 17, 12, 16).Radius(12).Gap(6)
+			if wide {
+				sheet.FillWidth().MaxWidthPercent(100).Padding(16, 17, 12, 14)
+			}
+			sheet.Children(func() {
+				ui.Box(c).Absolute().Top(3).Left(4).Bottom(-3).Right(4).Radius(15).
+					Background(colors.paperBack).Rotate(-1.8).ZIndex(-2).IgnoreInput(true)
+				ui.Box(c).Absolute().Top(0).Left(0).Bottom(0).Right(0).Radius(15).
+					Background(colors.bubble).Rotate(-0.8).Shadow(0, 5, 12, -4, colors.paperShadow).ZIndex(-1).IgnoreInput(true)
+				ui.Text(c, "你的提问").FontSize(11).TextColor(t.TextMuted)
+				content()
+			})
+		})
+		return
+	}
+	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+		sheet := ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
+			Background(colors.bubble).Gap(6)
+		sheet.Children(content)
+	})
+}
+
+func (a *App) replySurface(c *ui.Context) ui.Element {
+	reply := ui.Column(c).FillWidth().Gap(5)
+	if a.theme == paperPalette {
+		colors := a.colors(c)
+		reply.Padding(17, 21, 13).Radius(18).Background(colors.surface).Shadow(0, 6, 16, -6, colors.paperShadow)
+	}
+	return reply
+}
+
 func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 	t := c.Theme()
-	colors := a.colors(c)
 	switch b.Kind {
 	case model.BlockUser:
 		// The prompt is a tinted bubble on the right. Pictures take the
@@ -708,13 +763,9 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 			if paper {
 				selected = a.paperUserBlock(c, v, b, body, images, files, parts)
 			} else {
-				ui.Row(c).FillWidth().Justify(align).Children(func() {
-					sheet := ui.Column(c).MaxWidthPercent(72).Padding(9, 13).Radius(12).
-						Background(colors.bubble).Gap(6)
-					sheet.Children(func() {
-						a.renderPromptAttachments(c, v, b, images, files, len(b.Parts) == 0)
-						selected = a.markdownParts(c, v, b, body, parts, false)
-					})
+				a.promptSurface(c, v.paperPromptWidth, func() {
+					a.renderPromptAttachments(c, v, b, images, files, len(b.Parts) == 0)
+					selected = a.markdownParts(c, v, b, body, parts, false)
 				})
 			}
 			if b.Streaming {
@@ -729,11 +780,8 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 	case model.BlockAssistant:
 		// The answer is plain text on the canvas, as in the reference client:
 		// no bubble and no byline, so the writing itself is the reply.
-		reply := ui.Column(c).FillWidth().Gap(5)
+		reply := a.replySurface(c)
 		a.revealReviewMessage(c, v, b, reply)
-		if a.theme == paperPalette {
-			reply.Padding(17, 21, 13).Radius(18).Background(colors.surface).Shadow(0, 6, 16, -6, colors.paperShadow)
-		}
 		reply.Children(func() {
 			if a.theme == paperPalette {
 				ui.Text(c, engineLabel(v.detail.Session.Engine)).FontSize(11).TextColor(t.TextMuted)

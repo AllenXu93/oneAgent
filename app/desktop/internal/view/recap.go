@@ -160,6 +160,7 @@ func (a *App) openRecap() {
 		jumpTime:    time.Now(),
 		gen:         1,
 	}
+	a.assistant = nil
 	a.recap = st
 	a.recapSetOptions()
 	st.sessions = a.recapCandidates()
@@ -1342,6 +1343,7 @@ func recapTurnTexts(agent string, turn *model.Turn) (input, output string) {
 
 // enterRecapEntry opens the session the entry belongs to, at that turn.
 func (a *App) enterRecapEntry(e *recapEntry) {
+	a.assistant = nil
 	a.recap = nil
 	a.completions.target = source.TurnCompletion{Session: e.session.Key, TurnID: e.turnID}
 	a.openSessionRoute(e.session.Key)

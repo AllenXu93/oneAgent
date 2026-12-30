@@ -22,10 +22,13 @@ type sideConversation struct {
 	cancel     context.CancelFunc
 	list       ui.ListState
 	events     []engine.Event
+	history    *conversationFeed
+	ctx        context.Context
 	detail     *model.Detail
 	notice     string
 	revoked    bool
 	matchShown bool
+	anchor     string
 	md         markdown.Options
 }
 
@@ -38,7 +41,7 @@ func (t *sessionTabs) stopPreview() {
 
 func (a *App) startSideConversation(s model.Session) {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &sideConversation{session: s, cancel: cancel}
+	p := &sideConversation{session: s, cancel: cancel, ctx: ctx}
 	a.tabs.preview = p
 	src, live := a.src.(windowFollower)
 	if !live {
@@ -57,8 +60,7 @@ func (a *App) startSideConversation(s model.Session) {
 		})
 		return
 	}
-	// Batch bursts of tokens into one main-thread update. Unlike the main
-	// conversation, the peer only needs the most recent complete window.
+	// Keep live updates separate from older pages loaded by the reader.
 	var mu sync.Mutex
 	var pending []source.ConversationWindow
 	push := func(page source.ConversationWindow) {
@@ -119,6 +121,7 @@ func (p *sideConversation) apply(page source.ConversationWindow) {
 		p.cancel()
 		p.revoked = true
 		p.events = nil
+		p.history = nil
 		p.detail = nil
 		p.list = ui.ListState{}
 		p.notice = "会话已删除或无权读取"
@@ -133,6 +136,10 @@ func (p *sideConversation) apply(page source.ConversationWindow) {
 	}
 	rebuild := page.Events != nil || page.Reset || p.detail == nil
 	if page.Events != nil || page.Reset {
+		if page.Reset || p.history == nil || page.Previous != p.history.base {
+			p.matchShown = false
+			p.history = &conversationFeed{key: p.session.Key, base: page.Previous, previous: page.Previous, hasEarlier: page.HasEarlier}
+		}
 		p.events = slices.Clone(page.Events)
 	}
 	for _, e := range page.Delta {
@@ -146,8 +153,74 @@ func (p *sideConversation) apply(page source.ConversationWindow) {
 			p.list.FollowEnd = true
 			p.list.ScrollToEnd()
 		}
-		p.detail = present.Detail(p.session, p.events)
+		p.rebuild()
 	}
+}
+
+func (p *sideConversation) rebuild() {
+	events := p.events
+	if h := p.history; h != nil && len(h.earlier) > 0 {
+		events = engine.TranscriptWindow(slices.Concat(h.earlier, events))
+	}
+	p.detail = present.Detail(p.session, events)
+}
+
+// Search and assistant references share this reader. A new window or a
+// revocation replaces the cursor owner, invalidating any outstanding page.
+func (a *App) pagePreview(c *ui.Context, p *sideConversation) {
+	h := p.history
+	if h == nil || !h.hasEarlier || p.revoked {
+		return
+	}
+	reader, ok := a.src.(earlierReader)
+	if !ok || h.previous == 0 {
+		ui.Text(c, "可在主区查看更早的消息").FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 12)
+		return
+	}
+	if h.paging {
+		ui.Text(c, "正在加载更早的消息…").FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 12)
+		return
+	}
+	label := "加载更早的消息"
+	if h.loadError != "" {
+		label = "读取失败，点击重试"
+	}
+	clicked := ui.Button(c, label).AlignSelf(ui.Center).FontSize(12).Clicked()
+	first, last := p.list.Visible()
+	seek := p.anchor != "" && !p.matchShown
+	if !clicked && (h.loadError != "" || !seek && (last < first || !h.pageAbove(first, last, len(p.detail.Turns)))) {
+		return
+	}
+	a.loadPreviewHistory(p, reader)
+}
+
+func (a *App) loadPreviewHistory(p *sideConversation, reader earlierReader) {
+	h := p.history
+	before := h.previous
+	h.paging = true
+	a.background(func() {
+		ctx, cancel := context.WithTimeout(p.ctx, 20*time.Second)
+		defer cancel()
+		page, err := readEarlierTurns(ctx, reader, h.key, before, firstConversationTurns)
+		a.onMain(func() {
+			if a.tabs.preview != p || p.revoked || p.history != h {
+				return
+			}
+			defer a.invalidate()
+			h.paging = false
+			if err != nil || page.HasEarlier && (page.Previous == before || page.Previous == 0) {
+				h.loadError = "读取失败"
+				return
+			}
+			h.loadError = ""
+			first := firstTurnKey(p.detail)
+			h.previous, h.hasEarlier = page.Previous, page.HasEarlier
+			h.earlier = slices.Concat(page.Events, h.earlier)
+			p.rebuild()
+			h.settle = firstTurnKey(p.detail) != first
+			h.chain = len(page.Events) > 0
+		})
+	})
 }
 
 func (a *App) sideConversationView(c *ui.Context, p *sideConversation) {
@@ -169,34 +242,60 @@ func (a *App) sideConversationView(c *ui.Context, p *sideConversation) {
 				badge(c, label, color, tint(color, .12))
 			}
 			if a.headerGlyph(c, xMark, "退出分屏", t.TextMuted, false).Tooltip("退出分屏，保留标签页").Clicked() {
-				a.exitPair()
+				if a.assistant != nil {
+					a.assistant.peerKey = ""
+					a.tabs.stopPreview()
+				} else {
+					a.exitPair()
+				}
 			}
 		})
 		ui.Divider(c)
-		if p.revoked {
-			a.tabs.searchHit = nil
-		} else if h := a.tabs.searchHit; h != nil && h.key == s.Key && !p.matchShown && p.detail != nil {
-			// The live side pane has a bounded tail. Anchor once so subsequent
-			// deltas don't move the reader. Older hits keep their excerpt.
-			if i := slices.IndexFunc(p.detail.Turns, func(turn *model.Turn) bool { return h.turn != "" && turn.ID == h.turn }); i >= 0 {
-				p.list.FollowEnd = false
-				p.list.ScrollTo(i, ui.Start)
-				p.matchShown = true
-			} else {
-				ui.Column(c).FillWidth().Padding(10, 16).Gap(4).Background(t.SurfaceHover).Children(func() {
-					ui.Text(c, "匹配消息").FontSize(11).TextColor(t.TextMuted)
-					messageExcerpt(c, *h, a.colors(c).action)
-				})
+		h := a.tabs.searchHit
+		if st := a.assistant; st != nil {
+			h = nil
+			if st.peerKey == s.Key && st.peerTurn != "" {
+				h = &messageHit{key: s.Key, turn: st.peerTurn}
 			}
+		} else if p.revoked {
+			a.tabs.searchHit = nil
+			h = nil
+		}
+		if h != nil && h.key == s.Key && p.detail != nil {
+			if p.anchor != h.turn {
+				p.anchor = h.turn
+				p.matchShown = false
+			}
+			if !p.matchShown {
+				// The live side pane has a bounded tail. Anchor once so subsequent
+				// deltas don't move the reader. Older hits keep their excerpt.
+				if i := slices.IndexFunc(p.detail.Turns, func(turn *model.Turn) bool { return h.turn != "" && turn.ID == h.turn }); i >= 0 {
+					p.list.FollowEnd = false
+					p.list.ScrollTo(i, ui.Start)
+					p.matchShown = true
+				} else if a.assistant == nil {
+					ui.Column(c).FillWidth().Padding(10, 16).Gap(4).Background(t.SurfaceHover).Children(func() {
+						ui.Text(c, "匹配消息").FontSize(11).TextColor(t.TextMuted)
+						messageExcerpt(c, *h, a.colors(c).action)
+					})
+				}
+			}
+		} else {
+			p.anchor = ""
+			p.matchShown = false
 		}
 		a.previewMessages(c, p)
 		ui.Divider(c)
 		ui.Row(c).Height(56).FillWidth().AlignItems(ui.Center).Gap(7).Padding(0, 16).Children(func() {
 			ui.Icon(c, splitAgentMark).Size(14, 14).TextColor(t.TextMuted)
-			ui.Text(c, "只读预览").FontSize(12).TextColor(t.TextMuted).Tooltip("显示最近消息，切换到主区可查看完整记录、图片和工具调用")
+			ui.Text(c, "只读预览").FontSize(12).TextColor(t.TextMuted).Tooltip("上滑查看更早的消息，切换到主区可查看图片和工具调用")
 			ui.Spacer(c)
 			if ui.Button(c, "切换到主区").Background(a.colors(c).action).TextColor(t.Background).FontWeight(600).FontSize(12).Padding(6, 12).Disabled(p.revoked).Clicked() && a.tabs.preview == p {
-				a.openSession(s.Key)
+				if a.assistant != nil {
+					a.promoteAssistantSource(s.Key)
+				} else {
+					a.openSession(s.Key)
+				}
 			}
 		})
 	})
@@ -206,6 +305,9 @@ func (a *App) previewMessages(c *ui.Context, p *sideConversation) {
 	t, s := c.Theme(), p.session
 	if p.notice != "" {
 		ui.Text(c, p.notice).FontSize(12).TextColor(t.Warning).Padding(8, 16)
+	}
+	if p.detail != nil {
+		a.pagePreview(c, p)
 	}
 	if p.detail == nil || len(p.detail.Turns) == 0 {
 		ui.Column(c).Grow(1).FillWidth().Center().Children(func() {

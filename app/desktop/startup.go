@@ -80,6 +80,9 @@ func (d *desktopStartup) connect(ctx context.Context, win *mygo.Window) {
 				if d.notification != "" {
 					d.app.NotificationClick(d.notification)
 				}
+				if len(os.Args) == 2 && os.Args[1] == "--assistant" {
+					d.app.OpenAssistant()
+				}
 				d.app.Start()
 				if len(os.Args) == 2 && os.Args[1] == "--memory" {
 					d.app.OpenMemory()

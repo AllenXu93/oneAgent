@@ -89,10 +89,7 @@ func (a *App) View(c *ui.Context) {
 	if a.sidebarWidth < sidebarWidthMin {
 		a.sidebarWidth = sidebarWidthMin
 	}
-	narrowFiles := a.hasSidePane() && width-a.sidebarWidth < 680
-	narrowPaper := a.theme == paperPalette && width < 880
-	sidebarHidden := a.settings == nil && (a.sidebarCollapsed || narrowFiles || a.btwVisible() && width-a.sidebarWidth < minSessionPair ||
-		a.isReadingPaper() || narrowPaper && !a.paperSidebarOpen)
+	sidebarHidden := !a.sidebarShownFor(width) || a.settings == nil && a.isReadingPaper()
 	main := func() {
 		ui.Column(c).Fill().Background(t.Background).Children(func() {
 			if sidebarHidden && !a.isReadingPaper() {
@@ -136,7 +133,7 @@ func (a *App) View(c *ui.Context) {
 
 // headerShown says the main pane supplies its own drag strip.
 func (a *App) headerShown() bool {
-	if a.settings != nil || a.newChat != nil {
+	if a.settings != nil || a.newChat != nil || a.assistant != nil {
 		return false
 	}
 	return a.board != nil || a.recap != nil || (a.detail != nil && !a.isReadingPaper() &&
@@ -246,11 +243,15 @@ func (a *App) maxPreviewSplit(total float32) float32 {
 
 func (a *App) sessionPanes(c *ui.Context) {
 	dir := ""
-	if a.settings == nil && a.newChat == nil && a.recap == nil && a.detail != nil && !a.detail.Session.Remote {
+	if a.settings == nil && a.newChat == nil && a.assistant == nil && a.recap == nil && a.detail != nil && !a.detail.Session.Remote {
 		dir = a.detail.Session.CWD
 	}
 	a.syncComposerGit(dir)
 	p := a.filePane
+	if p != nil && p.assistantThread != "" && (a.assistant == nil || a.assistant.data.ThreadID != p.assistantThread) {
+		a.filePane, p = nil, nil
+	}
+	hideAssistantFiles := a.assistant != nil && (p == nil || p.assistantThread == "")
 	if p != nil && p.scope != a.fileScope() && p.listCollapsed {
 		// A preview belongs to its session. Do not turn it into an open
 		// directory when the user selects another conversation.
@@ -290,7 +291,7 @@ func (a *App) sessionPanes(c *ui.Context) {
 		}
 		return
 	}
-	if !a.hasSidePane() || a.settings != nil || a.recap != nil || a.isReadingPaper() {
+	if !a.hasSidePane() || a.settings != nil || hideAssistantFiles || a.recap != nil || a.isReadingPaper() {
 		a.syncFileWatch(nil)
 		a.main(c)
 		return
@@ -366,6 +367,10 @@ func (a *App) main(c *ui.Context) {
 		}
 		if a.newChat != nil {
 			a.newChatView(c)
+			return
+		}
+		if a.assistant != nil {
+			a.assistantView(c)
 			return
 		}
 		if a.recap != nil {

@@ -42,7 +42,7 @@ export async function clearCompletionPushes() {
     try {
       sdk.clearLastNotificationResponse()
     } finally {
-      // Completion notifications are currently this app's only system notifications.
+      // Remove both session and assistant notifications when changing connections.
       await sdk.dismissAllNotificationsAsync()
     }
   } catch { /* Credentials can change even when the native module is unavailable. */ }
@@ -120,14 +120,22 @@ export async function showLocalCompletion(
   target: CompletionTarget, scope: string, current: () => { previewTitle?: string } | undefined,
 ) {
   const payload = completionTarget(target)
-  if (!supportsSystem || !scope || !payload || !current()) return false
+  if (!payload) return false
+  return showLocalNotice({ ...payload }, scope, preview => completionText(payload, preview), current)
+}
+
+export async function showLocalNotice(
+  payload: Record<string, unknown>, scope: string, title: (preview?: string) => string,
+  current: () => { previewTitle?: string } | undefined,
+) {
+  if (!supportsSystem || !scope || !current()) return false
   const sdk = await notifications()
   const permission = await sdk.getPermissionsAsync()
   const settings = current()
   if (!settings || (!permission.granted && permission.ios?.status !== sdk.IosAuthorizationStatus.PROVISIONAL)) return false
   const identifier = await sdk.scheduleNotificationAsync({
     content: {
-      title: completionText(payload, settings.previewTitle),
+      title: title(settings.previewTitle),
       data: { ...payload, local_scope: scope },
       sound: false,
     },

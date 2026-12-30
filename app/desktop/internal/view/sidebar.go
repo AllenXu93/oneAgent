@@ -51,15 +51,16 @@ func (a *App) sidebar(c *ui.Context) {
 					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
 				}
 				a.sidebarRow(c, recapMark, "时间轴", func() { a.openRecap() })
+				a.sidebarModeRow(c, assistantMark, "助理", a.assistant != nil, func() { a.openAssistant("list") }, nil)
 				ui.Column(c).FillWidth().Gap(1).Padding(2, 0).Children(func() {
-					a.sidebarModeRow(c, activityMark, "会话", a.board == nil && a.mode == modeHome, func() {
+					a.sidebarModeRow(c, activityMark, "会话", a.assistant == nil && a.board == nil && a.mode == modeHome, func() {
 						if home && a.board == nil {
 							a.homeList.ScrollTo(0, ui.Start)
 							a.invalidate()
 						}
 						a.switchSidebarMode(modeHome)
 					}, nil)
-					a.sidebarModeRow(c, workspaceMark, "工作空间", a.board == nil && a.mode == int(tree.ByWorkspace), func() {
+					a.sidebarModeRow(c, workspaceMark, "工作空间", a.assistant == nil && a.board == nil && a.mode == int(tree.ByWorkspace), func() {
 						a.switchSidebarMode(int(tree.ByWorkspace))
 					}, func() { a.pickWorkspaceDir() })
 					if a.newChat == nil {
@@ -314,13 +315,14 @@ func (a *App) sidebarModeRow(c *ui.Context, icon *ui.SVG, label string, selected
 func (a *App) switchSidebarMode(mode int) {
 	a.closeBoard()
 	changed := a.mode != mode
-	exitedRecap := a.recap != nil
+	exitedPage := a.assistant != nil || a.recap != nil
 	a.mode = mode
+	a.assistant = nil
 	a.recap = nil
 	if changed {
 		a.locateKey, a.locateReveal, a.sidebarHint = "", "", ""
 	}
-	if changed || exitedRecap {
+	if changed || exitedPage {
 		a.invalidate()
 	}
 }

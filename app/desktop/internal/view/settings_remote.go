@@ -16,6 +16,10 @@ import (
 func (a *App) settingsRemote(c *ui.Context) {
 	t := c.Theme()
 	s := a.settings
+	if ui.Button(c, "助理设置 · 开关、模型与 API Key").Clicked() {
+		a.openAssistant("settings")
+		return
+	}
 	if _, ok := a.src.(source.RemoteConfigurer); !ok {
 		ui.Text(c, "当前版本无法设置远程模式。").FontSize(11.5).TextColor(t.TextMuted)
 		return

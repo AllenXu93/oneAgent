@@ -55,7 +55,7 @@ func (b *sessionToolbox) clearPreview() {
 
 func (a *App) syncToolbox() {
 	b := &a.toolbox
-	if a.detail == nil || a.newChat != nil || a.settings != nil || a.recap != nil || a.reviews.overview.NativeID != "" || a.isReadingPaper() {
+	if a.detail == nil || a.newChat != nil || a.settings != nil || a.assistant != nil || a.recap != nil || a.reviews.overview.NativeID != "" || a.isReadingPaper() {
 		b.clearPreview()
 		b.stopContext()
 		b.stopEnvironment()
@@ -150,37 +150,7 @@ func (a *App) toolboxButton(c *ui.Context) {
 		tip = fmt.Sprintf("最近一次调用 · %d tokens · 窗口上限未知", used)
 	}
 	collapsed := a.display.Appearance.ToolboxCollapsed
-	anchor := ui.ButtonBase(c).Shrink(0).Center().Label("会话工具箱").Tooltip(tip).Radius(7).Background(t.Surface)
-	if collapsed {
-		anchor.Size(26, 26)
-		if used > 0 || limit > 0 {
-			anchor.Tooltip("会话工具箱 · " + tip)
-		}
-	} else {
-		anchor.Absolute().Right(19).Top(7).Height(28).Padding(0, 10).Gap(6).Radius(15).Border(1, t.Border).
-			Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, .08))
-	}
-	if anchor.Hovered() || b.open {
-		anchor.Border(1, tint(t.Accent, .52))
-	}
-	anchor.Children(func() {
-		if fraction > 0 {
-			ui.Box(c).Size(17, 17).Radius(9).Center().ConicGradient(ui.ConicGradient{Stops: []ui.GradientStop{
-				{At: 0, Color: color}, {At: fraction, Color: color}, {At: fraction, Color: t.Border}, {At: 1, Color: t.Border},
-			}}).Children(func() { ui.Box(c).Size(11, 11).Radius(6).Background(t.Surface) })
-		} else {
-			ui.Icon(c, workspaceMark).Size(14, 14).TextColor(color)
-		}
-		if collapsed {
-			return
-		}
-		ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(color)
-		arrow := chevronDownMark
-		if b.open {
-			arrow = chevronUpMark
-		}
-		ui.Icon(c, arrow).Size(10, 10).TextColor(t.TextMuted)
-	})
+	anchor := toolboxAnchor(c, "会话工具箱", text, tip, color, fraction, collapsed, b.open, used > 0 || limit > 0)
 	if anchor.Clicked() {
 		b.open = !b.open
 		b.scroll[boxFiles] = ui.ScrollState{}
@@ -200,27 +170,16 @@ func (a *App) toolboxButton(c *ui.Context) {
 	// A press inside the document dialog must not dismiss its parent popover.
 	open := true
 	popover := ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
-		panel.Column().Width(min(380, width-20)).Radius(14).Border(1, t.Border).Background(t.Surface).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .16)).Padding(0, 0, 8, 0)
+		styleToolbox(c, panel, width)
 		panel.Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(6, 9).Gap(4).Children(func() {
 				for i, label := range []string{"文件", "环境", "上下文"} {
 					icon := []*ui.SVG{fileMark, machineMark, usageMark}[i]
-					btn := ui.ButtonBase(c).Label("工具箱 · "+label).Height(29).Padding(0, 8).Radius(7).AlignItems(ui.Center).Gap(5).Selected(i == b.tab)
-					fg := t.TextMuted
-					if i == b.tab {
-						fg = t.Accent
-						btn.Background(tint(t.Accent, .11))
-					} else if btn.Hovered() {
-						btn.Background(t.SurfaceHover)
+					count := 0
+					if i == boxFiles {
+						count = changed
 					}
-					btn.Children(func() {
-						ui.Icon(c, icon).Size(14, 14).TextColor(fg)
-						ui.Text(c, label).FontSize(12).FontWeight(550).TextColor(fg)
-						if i == boxFiles && changed > 0 {
-							ui.Text(c, fmt.Sprint(changed)).FontSize(10.5).FontWeight(600).TextColor(fg).Padding(1, 4).Radius(5).Background(tint(fg, .10))
-						}
-					})
+					btn := toolboxTab(c, label, icon, i == b.tab, count)
 					if btn.Clicked() {
 						b.tab = i
 					}

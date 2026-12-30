@@ -89,7 +89,7 @@ func (b *agentBoard) singleMatch() string {
 func (a *App) openBoardSession(key string) {
 	a.closeBoard()
 	a.revealHomeSession(key)
-	if a.selected != key || a.reviews.overview.NativeID != "" || a.recap != nil || a.detail == nil {
+	if a.selected != key || a.reviews.overview.NativeID != "" || a.assistant != nil || a.recap != nil || a.detail == nil {
 		a.openSession(key)
 	}
 }
@@ -203,6 +203,7 @@ func (a *App) showAgentBoard() {
 
 func (a *App) startBoard(b *agentBoard) {
 	a.closeBoard()
+	a.assistant = nil
 	a.recap = nil
 	a.pickOpen = ""
 	a.tabs.stopPreview()
