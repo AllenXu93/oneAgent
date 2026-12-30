@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildTurns, projectActiveDrafts } from '../src/lib/turns.ts'
-import { applyTranscript, reconcileHistoryWindow } from '../src/lib/transcript.ts'
+import { buildTurns, needsOlderMessages, projectActiveDrafts } from '../src/lib/turns.ts'
+import { applyTranscript, needsWindowReload, reconcileHistoryWindow } from '../src/lib/transcript.ts'
 import { createSingleFlight } from '../src/lib/singleFlight.ts'
 
 const eventAt = (position, ts, extra = {}) => ({
@@ -217,4 +217,49 @@ test('switching conversations drops the pending action refresh', async () => {
   flight.cancel()
   finish()
   await Promise.all([pending, refresh])
+})
+
+test('a single visible reply needs its prompt even when tools and usage fill the page', () => {
+  const prompt = eventAt(1, '', { type: 'user', text: 'question' })
+  const hidden = Array.from({ length: 198 }, (_, i) => eventAt(i + 2, '', {
+    type: i % 2 ? 'tool' : 'usage', text: 'ok',
+  }))
+  const tail = [...hidden, eventAt(200, '', { text: 'working' }), eventAt(201, '', { text: 'answer' })]
+  const older = { before: 12, events: [] }
+  const needs = (events, page = older) => needsOlderMessages(buildTurns(events, 'completed'), page)
+  assert.equal(needs(tail), true)
+  assert.equal(needs(hidden), true)
+  assert.equal(needs([prompt]), true)
+  assert.equal(needs([prompt, ...tail]), false)
+  assert.equal(needs([{ ...prompt, text: '', parts: [{ type: 'image' }] }, ...tail]), false)
+  assert.equal(needs(tail, { ...older, before: 0 }), false)
+  assert.equal(needs(tail, { ...older, pages: 4 }), false)
+})
+
+test('a quiet connected watch checks only the tip and reloads on cursor or status changes', async () => {
+  const page = transcriptOf([eventAt(1, '')], 12)
+  const calls = []
+  const probe = async () => { calls.push('probe'); return page }
+  assert.equal(await needsWindowReload('verify', true, page, probe), false)
+  assert.deepEqual(calls, ['probe'])
+  for (const current of [{ ...page, next_cursor: 9 }, { ...page, next_cursor: 14 }, { ...page, status: 'in_progress' }]) {
+    assert.equal(await needsWindowReload('verify', true, current, probe), true)
+    assert.equal(await needsWindowReload('action', true, current, probe), true)
+  }
+  calls.length = 0
+  assert.equal(await needsWindowReload('initial', true, page, probe), false)
+  assert.equal(await needsWindowReload('initial', false, page, probe), true)
+  assert.equal(await needsWindowReload('initial', false, null, probe), true)
+  assert.equal(await needsWindowReload('silent', true, page, probe), true)
+  assert.deepEqual(calls, [])
+})
+
+test('a complete replacement drops old pages and their load-more cursor even with a matching reply', () => {
+  const reply = eventAt(4, '', { text: 'last reply' })
+  const previous = transcriptOf([reply], 42, 18)
+  const older = { events: [eventAt(1, '', { text: 'removed' })], before: 8, pages: 1 }
+  for (const cursor of [0, undefined]) {
+    const complete = transcriptOf([reply], 43, cursor)
+    assert.deepEqual(reconcileHistoryWindow(previous, complete, older), { events: [], before: 0 })
+  }
 })

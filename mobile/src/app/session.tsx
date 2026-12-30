@@ -83,12 +83,12 @@ import { loadSessionSpeed, saveSessionSpeed, supportsFast, type SessionSpeed } f
 import { useTheme } from '@/lib/theme'
 import { forgetLocalTitle, loadTitles } from '@/lib/titles'
 import { watchWindow } from '../../../shared/session-wire.ts'
-import { applyTranscript, reconcileHistoryWindow, type OlderHistory } from '@/lib/transcript'
-import { buildTurns, elapsedLabel, isLiveStatus, oneLine, projectActiveDrafts, type Turn } from '@/lib/turns'
+import { applyTranscript, needsWindowReload, reconcileHistoryWindow, type ConversationRead, type OlderHistory } from '@/lib/transcript'
+import { buildTurns, elapsedLabel, isLiveStatus, needsOlderMessages, oneLine, projectActiveDrafts, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
 
 const conversationPageSize = 200
-const refreshAfterReceipt = (mode: 'initial' | 'silent' | 'action') => mode === 'action'
+const requireFreshRead = (mode: ConversationRead) => mode === 'action' || mode === 'silent'
 const turnViewability = { itemVisiblePercentThreshold: 1 }
 
 type ConversationItem = Turn | { key: string; readThrough: string }
@@ -266,6 +266,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     const older = olderRef.current
     if (invalidHistoryCursor.current) {
       invalidHistoryCursor.current = false
+      if (previous?.previous_cursor !== next.previous_cursor) setOlderError('')
       cancelOlder()
       replaceOlder({ events: [], before: next.previous_cursor ?? 0 })
       return
@@ -456,13 +457,16 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const pollingKey = JSON.stringify([scope, sessionKey, view])
   const canLoad = focused && foreground && valid && !!token && hydratedView === view
-  const load = useSingleFlight(pollingKey, canLoad, async (signal, mode: 'initial' | 'silent' | 'action') => {
+  const load = useSingleFlight(pollingKey, canLoad, async (signal, mode: ConversationRead) => {
     const mine = transcriptRevision.current
     const access = accessEpoch.current
     const current = () => !signal.aborted && isCurrentConnection() && currentView.current === view && access === accessEpoch.current
     if (mode === 'initial' && !transcriptRef.current) setLoading(true)
     try {
-      const readWindow = mode === 'silent' || !connected || !authorizedResults || (mode === 'action' && !watchReady)
+      const readWindow = await needsWindowReload(mode, connected && watchReady && authorizedResults,
+        transcriptRef.current, () => api.events(gateway, token, ref, 'chat', 1, {}, signal))
+      if (!current() || (mode === 'verify' && mine !== transcriptRevision.current)) return
+      if (mode === 'verify' && !readWindow && !error) return
       const [rowReply, windowReply] = await Promise.allSettled([
         api.get(gateway, token, ref, signal),
         readWindow ? api.events(gateway, token, ref, view, conversationPageSize, {}, signal) : undefined,
@@ -495,6 +499,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         }
         setEchoes((old) => settleEchoes(old, sessionKey, next.events))
         setQueued((old) => dropStarted(old, sessionKey, next.events))
+        setWatchReady(false)
         streamSend({
           op: 'watch', deltas: true, session: sessionKey, view: view === 'default' ? undefined : view,
           tail: conversationPageSize, checkpoint: true, reset: true,
@@ -510,7 +515,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     } finally {
       if (current()) setLoading(false)
     }
-  }, refreshAfterReceipt)
+  }, requireFreshRead)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -521,7 +526,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     }
   }, [load])
 
-  const loadOlder = useCallback(async () => {
+  const loadOlder = useCallback(async (automatic = false) => {
     let before = olderRef.current.before
     if (!canLoad || !isCurrentConnection() || !before || olderRequest.current) return
     const request = new AbortController()
@@ -541,8 +546,9 @@ function ConversationScreen({ scope }: { scope: string }) {
           throw new Error('更早消息的分页位置无效')
         }
         before = page.previous_cursor ?? 0
-      } while (page.events.length === 0 && before > 0)
-      replaceOlder({ events: [...page.events, ...olderRef.current.events], before })
+      } while (!automatic && page.events.length === 0 && before > 0)
+      const older = olderRef.current
+      replaceOlder({ events: [...page.events, ...older.events], before, pages: (older.pages ?? 0) + requested.size })
       const updates = page.result_summaries ?? []
       if (updates.length) {
         for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
@@ -570,26 +576,21 @@ function ConversationScreen({ scope }: { scope: string }) {
   }, [canLoad, token, gateway, ref, view, sessionKey, isCurrentConnection, signOut, scope, load, dropCachedHistory, replaceOlder])
 
   useEffect(() => {
-    if (transcript?.events.length === 0 && olderHistory.events.length === 0 && olderHistory.before && !olderError) {
-      void loadOlder()
-    }
-  }, [transcript, olderHistory.events.length, olderHistory.before, olderError, loadOlder])
-
-  useEffect(() => {
     if (!canLoad) return
-    if (connected) {
-      void load('initial')
-      return
-    }
+    // Give the watch a chance to resume. The socket opening alone does not
+    // guarantee a first transcript, even when a cached window is available.
     const timer = setTimeout(() => void load('initial'), 750)
     return () => clearTimeout(timer)
   }, [canLoad, pollingKey, load, connected])
 
+  const waitingForReply = isLiveStatus(transcript?.status) || echoes.items.some(echo => echo.accepted)
   useEffect(() => {
-    if (!canLoad || (connected && watchReady)) return
-    const tick = setInterval(() => void load('silent'), 15000)
+    if (!canLoad) return
+    const ready = connected && watchReady
+    const interval = waitingForReply ? 5_000 : ready ? 30_000 : 15_000
+    const tick = setInterval(() => void load('verify'), interval)
     return () => clearInterval(tick)
-  }, [canLoad, connected, watchReady, load])
+  }, [canLoad, connected, watchReady, waitingForReply, load, transcript])
 
   useEffect(() => {
     if (!valid || !token || !ref.machine) return
@@ -654,6 +655,12 @@ function ConversationScreen({ scope }: { scope: string }) {
     const pending = (transcript?.pending ?? []).filter(call => !call.call_id || !shown.has(call.call_id))
     return { completed, events, pending, turns: buildTurns([...events, ...pending], liveStatus) }
   }, [olderHistory.events, transcript?.events, transcript?.pending, liveStatus])
+
+  const fillingHistory = useMemo(() => !!transcript && !olderError && needsOlderMessages(formal.turns, olderHistory),
+    [transcript, olderError, formal.turns, olderHistory])
+  useEffect(() => {
+    if (fillingHistory) void loadOlder(true)
+  }, [fillingHistory, olderHistory, loadOlder])
 
   const turns = useMemo(() => {
     if (!connected || !focused || !drafts.length) return formal.turns
@@ -1144,7 +1151,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             <View style={styles.failure}>
               <Text style={[styles.failureText, { color: c.danger }]}>{error}</Text>
               <Pressable
-                onPress={() => void load('initial')}
+                onPress={() => void load('silent')}
                 accessibilityRole="button"
                 style={[styles.retry, { borderColor: c.border }]}
               >
@@ -1165,7 +1172,9 @@ function ConversationScreen({ scope }: { scope: string }) {
                 : <TurnRow turn={item} result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
                 <View>
-                  {olderHistory.before > 0 && (
+                  {fillingHistory ? (
+                    <ActivityIndicator size="small" color={c.muted} />
+                  ) : olderHistory.before > 0 && (
                     <View style={styles.historyHeader}>
                       {olderError && <Text style={[styles.historyError, { color: c.danger }]}>{olderError}</Text>}
                       <Pressable
@@ -1353,7 +1362,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                 icon={<RefreshCw size={17} color={c.text} strokeWidth={1.7} />}
                 onPress={() => {
                   setPanel(null)
-                  void load('initial')
+                  void load('silent')
                 }}
               />
             </SheetSection>
