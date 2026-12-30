@@ -1,3 +1,9 @@
+// The pager stops growing once the buttons and all 16 ticks fit.
+export const pagerButtonsHeight = 104
+export const pagerTickLimit = 16
+export const pagerTickHeight = 9
+export const maxPagerHeight = pagerButtonsHeight + pagerTickLimit * pagerTickHeight
+
 export interface ReadingPosition {
   offset: number
   height: number

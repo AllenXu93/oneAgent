@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { FlatList, LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native'
 
-import { pageOffset } from './conversationPaging'
+import { maxPagerHeight, pagerButtonsHeight, pageOffset } from './conversationPaging'
 
 interface Options<Item> {
   listRef: RefObject<FlatList<Item> | null>
@@ -40,7 +40,7 @@ export function useConversationPager<Item extends { key: string }>({
     return cancelJump
   }, [view, atBottomRef, userMovedRef])
 
-  function followEnd(animated: boolean) {
+  function followEnd(animated: boolean, retryBatch = false) {
     cancelJump()
     atBottomRef.current = true
     userMovedRef.current = false
@@ -56,20 +56,20 @@ export function useConversationPager<Item extends { key: string }>({
     listRef.current?.scrollToOffset({ offset, animated })
     // Android can clamp the first scroll to the previous batch's height.
     // Retry once after layout settles. A new measurement or drag cancels it.
-    if (!animated && offset > 0) {
+    if (retryBatch && offset > 0) {
       retry.current = setTimeout(() => {
         listRef.current?.scrollToOffset({ offset, animated: false })
       }, 120)
     }
   }
 
-  function measure() {
+  function measure(retryBatch: boolean) {
     const p = position.current
     const end = Math.max(0, p.content - p.height)
     setOverflow(end > 1)
     if (dragging.current) return
     if (!userMovedRef.current || atBottomRef.current || (end <= 1 && !hasOlder)) {
-      followEnd(false)
+      followEnd(false, retryBatch)
     } else {
       p.offset = Math.min(p.offset, end)
       setAtStart(p.offset <= 1)
@@ -153,7 +153,8 @@ export function useConversationPager<Item extends { key: string }>({
     atBottomRef.current = end - y <= Math.min(80, end / 2)
     setShowJump(!atBottomRef.current)
     if (atBottomRef.current) setNewAt(null)
-    if (hasOlder && y < 160 && !olderError && !atBottomRef.current) void loadOlder()
+    // Keyboard and layout notifications can repeat the same offset.
+    if (hasOlder && y < 160 && y < previous.offset && !olderError && !atBottomRef.current) void loadOlder()
   }
 
   function endDrag(event: NativeSyntheticEvent<NativeScrollEvent>) {
@@ -163,7 +164,7 @@ export function useConversationPager<Item extends { key: string }>({
 
   return {
     showJump, earlier,
-    visible: height >= 104 && (overflow || hasOlder),
+    visible: height >= pagerButtonsHeight && (overflow || hasOlder),
     controls: {
       height, count: turns.length, canGoUp: !atStart || hasOlder, canGoDown: showJump,
       onPage: page, onTurn: jumpToTurn, onLatest: () => followEnd(true),
@@ -185,13 +186,19 @@ export function useConversationPager<Item extends { key: string }>({
       onMomentumScrollEnd: endDrag,
       onScrollToIndexFailed,
       onLayout: (event: LayoutChangeEvent) => {
-        position.current.height = event.nativeEvent.layout.height
-        setHeight(position.current.height)
-        measure()
+        const next = event.nativeEvent.layout.height
+        // Keep exact geometry in the ref. A keyboard resize rarely changes
+        // the visible controls, so avoid rendering the whole screen for it.
+        setHeight(Math.min(next, maxPagerHeight))
+        const previous = position.current.height
+        if (next === previous) return
+        position.current.height = next
+        measure(previous === 0)
       },
       onContentSizeChange: (_width: number, content: number) => {
+        if (position.current.content === content) return
         position.current.content = content
-        measure()
+        measure(true)
       },
     },
   }

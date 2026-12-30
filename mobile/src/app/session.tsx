@@ -126,9 +126,8 @@ function leaveConversation() {
   else router.replace('/')
 }
 
-// KeyboardAvoidingView covers any overlap left by the system, including
-// edge-to-edge Android windows. Reserve the safe area only with the keyboard down.
-function BottomInset() {
+// Android may resize the whole screen for the keyboard.
+function AndroidBottomInset() {
   const { bottom } = useSafeAreaInsets()
   const [visible, setVisible] = useState(() => Keyboard.isVisible())
   useEffect(() => {
@@ -1173,7 +1172,9 @@ function ConversationScreen({ scope }: { scope: string }) {
       </View>
 
       <KeyboardAvoidingView
-        style={{ flex: 1 }}
+        // Keep the safe area outside the measured frame. On iOS the keyboard
+        // animation then covers only the overlap, with no second layout on didShow.
+        style={{ flex: 1, marginBottom: Platform.OS === 'android' ? 0 : insets.bottom }}
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
       >
         <View style={{ flex: 1 }}>
@@ -1312,7 +1313,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         )}
         {managed && running && transcript && <AgentActions events={transcript.events}
           gateway={gateway} token={token} session={ref} />}
-        <BottomInset />
+        {Platform.OS === 'android' && <AndroidBottomInset />}
       </KeyboardAvoidingView>
 
       <FilePreview

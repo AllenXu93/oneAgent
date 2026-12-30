@@ -288,6 +288,8 @@ function NewConversation({ scope }: { scope: string }) {
 
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}
+      // The composer already reserves the bottom safe area.
+      keyboardVerticalOffset={Platform.OS === 'ios' ? -insets.bottom : 0}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.header, first && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border }]}>
         <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={button}>
