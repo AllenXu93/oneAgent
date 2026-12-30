@@ -16,6 +16,13 @@ const needsInput = (row) =>
 const parse = JSON.parse
 const json = JSON.stringify
 
+function clearReview(target) {
+  delete target.followup
+  delete target.keep
+  delete target.after
+  delete target.reviewSince
+}
+
 // Slow transports never run inside a SQLite transaction. The inbox, command
 // ledger and observer share a single writer. Polls are coalesced by Bot.
 export class Observer {
@@ -27,10 +34,24 @@ export class Observer {
   cursor() {
     return this.e.sql('SELECT pos FROM cursor WHERE endpoint=?').get(this.api.endpoint)?.pos || 0
   }
+  async baseline() {
+    const { next } = await this.api.completions(0)
+    check(Number.isSafeInteger(next) && next > 0, '无法建立监听基线')
+    return next
+  }
   async watch(msg, ref, turn = '', followup, includeSubagents = false) {
     const e = this.e
     check(typeof ref === 'string' && (!turn || /^[\w.@-]{1,256}$/.test(turn)), '请指定会话和可选轮次')
+    // Take the baseline before discovery, as in track(). The local
+    // fallback still needs the verified session and exact managed turn.
+    const historySince = Date.now()
+    const next = await this.baseline().catch(() => 0)
     const row = await this.api.session(ref)
+    if (!next)
+      check(
+        turn && this.api.localMachine === row.machine && managedRef(row, row.managed_id),
+        '完成流不可用。请检查通知存储，或指定本机托管会话的精确轮次。',
+      )
     check(includeSubagents || !isSubagent(row), '子会话默认不监听。需要时请明确包含分身。')
     const target = {
       machine: row.machine,
@@ -38,18 +59,7 @@ export class Observer {
       cwd: row.cwd,
       target: ref,
       followup,
-      historySince: Date.now(),
-    }
-    let next = 0
-    try {
-      const page = await this.api.completions(0)
-      check(Number.isSafeInteger(page.next) && page.next > 0, '无法建立监听基线')
-      next = page.next
-    } catch {
-      check(
-        turn && this.api.localMachine === row.machine && managedRef(target, row.managed_id),
-        '完成流不可用。请检查通知存储，或指定本机托管会话的精确轮次。',
-      )
+      historySince,
     }
     return e.tx(() => {
       if (next && !this.cursor())
@@ -85,8 +95,8 @@ export class Observer {
     const rows = targets(selection)
     // Establish the completion baseline before resolving targets. A fast
     // completion during discovery can then be reconciled by deliver().
-    const { next } = await this.api.completions(0)
-    check(Number.isSafeInteger(next) && next > 0, '无法建立监听基线')
+    const historySince = Date.now()
+    const next = await this.baseline()
     const results = await parallel(rows, async ({ ref, turn }) => {
       let row
       try {
@@ -109,7 +119,7 @@ export class Observer {
         engine: row.engine,
         cwd: row.cwd,
         target: ref,
-        historySince: Date.now(),
+        historySince,
         alerts: !followup,
         followup,
       }
@@ -131,7 +141,7 @@ export class Observer {
         if (followup && !current.followup) {
           // Attach one review to an existing subscription without silently
           // replacing the user's ongoing watch.
-          w.target = json({ ...current, followup, keep: true, after: next })
+          w.target = json({ ...current, followup, keep: true, after: next, reviewSince: historySince })
           e.sql('UPDATE watches SET target=? WHERE id=?').run(w.target, w.id)
         } else if (current.followup !== followup)
           return { ref, turn, error: '该目标已有不同的监听，请先确认要保留哪种。' }
@@ -183,19 +193,17 @@ export class Observer {
     } else if (turn && terminal.has(row.status) && (w.turn || target.lastTurn === turn)) {
       // A current-turn snapshot can confirm an observed transition. It
       // cannot supply a completion-stream cursor or identify an older turn.
-      if (!target.completedOnly || row.status === 'completed' || target.followup)
-        this.e.emit(w.thread, json(['turn', w.ref, turn]), {
+      if (!target.completedOnly || row.status === 'completed' || target.followup) {
+        const sent = this.e.emit(w.thread, json(['turn', w.ref, turn]), {
           watch: 'W' + w.id,
           ref: w.ref,
           turn,
           state: row.status,
           followup: target.followup,
         })
-      if (target.keep) {
-        delete target.followup
-        delete target.keep
-        delete target.after
+        if (sent && target.keep) clearReview(target)
       }
+      delete target.lastTurn
       if (w.turn) this.e.sql('UPDATE watches SET active=0 WHERE id=?').run(w.id)
     }
     if (!need) delete target.blocked
@@ -295,6 +303,9 @@ export class Observer {
       Date.parse(latest.ts) <= now
     )
       finals.push(latest)
+    // A timestamp is a scan boundary, not an event ID. Re-scan the
+    // overlap; the durable (thread, event) key deduplicates equal or late turns.
+    finals.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
     this.e.tx(() => {
       for (const { id } of due) {
         const w = this.e.sql('SELECT * FROM watches WHERE id=? AND active=1').get(id)
@@ -303,22 +314,21 @@ export class Observer {
         for (const msg of finals) {
           const at = Date.parse(msg.ts)
           if (!(at > target.historySince)) continue
-          target.historySince = at
-          this.e.emit(w.thread, json(['turn', w.ref, msg.turn_id]), {
+          const followup = at > (target.reviewSince ?? 0) ? target.followup : undefined
+          const sent = this.e.emit(w.thread, json(['turn', w.ref, msg.turn_id]), {
             watch: 'W' + id,
             ref,
             turn: msg.turn_id,
             excerpt: preview(msg.text, 260),
             state: 'completed',
-            followup: target.followup,
+            followup,
           })
-          if (target.followup && !target.keep) {
+          if (!sent || !followup) continue
+          if (!target.keep) {
             this.e.sql('UPDATE watches SET active=0 WHERE id=?').run(id)
             break
           }
-          delete target.followup
-          delete target.keep
-          delete target.after
+          clearReview(target)
         }
         target.checkedActivity = activity(row)
         target.checkedState = row.state
@@ -423,13 +433,15 @@ export class Observer {
         continue
       }
       const followup = !target.keep || w.turn || r.seq > target.after ? target.followup : undefined
-      e.emit(w.thread, key, { watch: 'W' + w.id, ref: w.ref, turn: r.turn, state: r.status, followup })
-      const stop = !!w.turn || (!!followup && !target.keep)
-      if (followup && target.keep) {
-        delete target.followup
-        delete target.keep
-        delete target.after
-      }
+      const sent = e.emit(w.thread, key, {
+        watch: 'W' + w.id,
+        ref: w.ref,
+        turn: r.turn,
+        state: r.status,
+        followup,
+      })
+      const stop = !!w.turn || (sent && !!followup && !target.keep)
+      if (sent && followup && target.keep) clearReview(target)
       e.sql('UPDATE watches SET active=?, start=?, target=? WHERE id=?').run(
         stop ? 0 : 1,
         r.seq,

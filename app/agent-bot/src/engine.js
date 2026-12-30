@@ -63,7 +63,7 @@ export class Engine {
     return body
   }
   emit(thread, event, body) {
-    this.sql('INSERT OR IGNORE INTO feed(thread,event,body) VALUES(?,?,?)').run(thread, event, json(body))
+    return this.sql('INSERT OR IGNORE INTO feed(thread,event,body) VALUES(?,?,?)').run(thread, event, json(body)).changes
   }
   audit(request, state, reason = null) {
     this.sql('INSERT INTO audit(request,at,state,reason) VALUES(?,?,?,?)').run(request, Date.now(), state, reason)
