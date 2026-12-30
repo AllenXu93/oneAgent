@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { component } from './component.mjs'
+
+const paging = component('lib/conversationPaging.ts', {})
+
+function pagerFixture(contentFirst = false) {
+  const { useConversationPager } = component('lib/useConversationPager.ts', { './conversationPaging': paging })
+  const calls = []
+  const atBottomRef = { current: true }
+  const userMovedRef = { current: false }
+  const turns = Array.from({ length: 24 }, (_, i) => ({ key: 'turn-' + i }))
+  const list = {
+    props: { data: turns },
+    scrollToOffset: ({ offset }) => calls.push(offset),
+    scrollToIndex: ({ index }) => calls.push('turn-' + index),
+  }
+  let pager
+  function Probe() {
+    pager = useConversationPager({
+      listRef: { current: list }, turns, userMovedRef, atBottomRef, view: 'default',
+      setNewAt: () => {}, hasOlder: true, olderError: '', loadOlder: async () => calls.push('older'),
+    })
+    return null
+  }
+  renderToStaticMarkup(createElement(Probe))
+  const layout = height => pager.listProps.onLayout({ nativeEvent: { layout: { height } } })
+  const content = height => pager.listProps.onContentSizeChange(390, height)
+  if (contentFirst) content(2600)
+  layout(600)
+  if (!contentFirst) content(2600)
+  return { ...pager, atBottomRef, calls, layout, content }
+}
+
+function scrollEvent(y, height = 600, content = 2600) {
+  return { nativeEvent: {
+    contentOffset: { y }, contentSize: { height: content }, layoutMeasurement: { height },
+  } }
+}
+
+test('opening a conversation follows the measured end through cached and live layout passes', () => {
+  for (const contentFirst of [false, true]) {
+    const { calls, content, layout, listProps } = pagerFixture(contentFirst)
+    assert.ok(listProps.scrollEventThrottle <= 16)
+    assert.deepEqual(calls, [2000])
+    content(4350)
+    layout(540)
+    content(4510)
+    assert.equal(calls.at(-1), 3970)
+  }
+})
+
+test('keyboard resize arriving via scroll first keeps the last reply above multiline input', () => {
+  const { listProps, layout, content, calls, atBottomRef } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScroll(scrollEvent(1600))
+  listProps.onScrollEndDrag(scrollEvent(2000))
+  listProps.onScroll(scrollEvent(2000, 300))
+  layout(300)
+  assert.equal(atBottomRef.current, true)
+  assert.equal(calls.at(-1), 2300)
+  layout(228)
+  assert.equal(calls.at(-1), 2372)
+  content(2700)
+  assert.equal(calls.at(-1), 2472)
+  layout(600)
+  assert.equal(calls.at(-1), 2100)
+})
+
+test('a throttled final scroll is recovered on drag or momentum end before typing', () => {
+  for (const end of ['onScrollEndDrag', 'onMomentumScrollEnd']) {
+    const { listProps, layout, calls } = pagerFixture()
+    listProps.onScrollBeginDrag()
+    listProps.onScroll(scrollEvent(1720))
+    listProps[end](scrollEvent(2000))
+    layout(300)
+    assert.equal(calls.at(-1), 2300)
+  }
+})
+
+test('reading history survives keyboard resize and a new reply until returning to latest', () => {
+  const { listProps, layout, content, calls, controls } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(1450))
+  listProps.onScroll(scrollEvent(1450, 300))
+  layout(300)
+  content(2750)
+  assert.deepEqual(calls, [2000])
+  controls.onLatest()
+  assert.equal(calls.at(-1), 2450)
+})
+
+test('paging accumulates taps, preserves reading position during streaming and adapts to keyboard height', () => {
+  const { controls, calls, layout, content, atBottomRef } = pagerFixture()
+  controls.onPage(-1)
+  controls.onPage(-1)
+  assert.deepEqual(calls, [2000, 1464, 928])
+  assert.equal(atBottomRef.current, false)
+  content(2800)
+  layout(300)
+  controls.onPage(1)
+  assert.deepEqual(calls, [2000, 1464, 928, 1183])
+  controls.onLatest()
+  assert.equal(calls.at(-1), 2500)
+  assert.equal(atBottomRef.current, true)
+  controls.onPage(-1)
+  controls.onPage(1)
+  assert.equal(calls.at(-1), 2500)
+  assert.equal(atBottomRef.current, true)
+})
+
+test('paging stops at the top and asks for older messages without going past the loaded range', () => {
+  const { controls, listProps, calls } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScroll({ nativeEvent: {
+    contentOffset: { y: 180 }, contentSize: { height: 2600 }, layoutMeasurement: { height: 600 },
+  } })
+  controls.onPage(-1)
+  controls.onPage(-1)
+  assert.deepEqual(calls, [2000, 0, 'older'])
+  controls.onTurn(24)
+  assert.equal(calls.at(-1), 'older')
+})
+
+test('an unmeasured turn gets a bounded retry which a new drag cancels', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { controls, listProps, calls } = pagerFixture()
+  const failed = { index: 15, averageItemLength: 100 }
+  controls.onTurn(15)
+  listProps.onScrollToIndexFailed(failed)
+  t.mock.timers.tick(200)
+  assert.deepEqual(calls, [2000, 'turn-15', 1500, 'turn-15'])
+  controls.onTurn(15)
+  listProps.onScrollToIndexFailed(failed)
+  listProps.onScrollBeginDrag()
+  t.mock.timers.tick(200)
+  assert.equal(calls.at(-1), 1500)
+})
+
+test('a missed initial scroll retries the final measured offset only until the reader takes over', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listProps, calls, content } = pagerFixture()
+  content(3800)
+  listProps.onScroll(scrollEvent(2000, 600, 3800))
+  t.mock.timers.tick(250)
+  assert.deepEqual(calls, [2000, 3200, 3200])
+  content(4200)
+  listProps.onScrollBeginDrag()
+  listProps.onScroll(scrollEvent(2500, 600, 4200))
+  t.mock.timers.tick(500)
+  assert.deepEqual(calls, [2000, 3200, 3200, 3600])
+})
+
+test('streaming during the first few pixels of a drag cannot pull the reader back', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listProps, content, calls, atBottomRef } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScroll(scrollEvent(1980))
+  content(2620)
+  listProps.onScrollEndDrag(scrollEvent(1500, 600, 2620))
+  t.mock.timers.tick(300)
+  assert.equal(atBottomRef.current, false)
+  assert.deepEqual(calls, [2000])
+})
+
+test('a fling keeps control until its final position is known', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listProps, content, calls, atBottomRef } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(1980))
+  listProps.onMomentumScrollBegin()
+  content(2620)
+  listProps.onMomentumScrollEnd(scrollEvent(1500, 600, 2620))
+  t.mock.timers.tick(300)
+  assert.equal(atBottomRef.current, false)
+  assert.deepEqual(calls, [2000])
+})

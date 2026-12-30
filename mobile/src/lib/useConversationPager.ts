@@ -23,10 +23,12 @@ export function useConversationPager<Item extends { key: string }>({
   const [overflow, setOverflow] = useState(false)
   const [atStart, setAtStart] = useState(true)
   const [showJump, setShowJump] = useState(false)
+  const dragging = useRef(false)
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const target = useRef<string | null>(null)
 
   function cancelJump() {
+    dragging.current = false
     clearTimeout(retry.current)
     target.current = null
   }
@@ -49,13 +51,23 @@ export function useConversationPager<Item extends { key: string }>({
     setNewAt(null)
     // FlatList's last-item estimate omits content padding and can miss a
     // variable-height footer. Use the end of the measured scroll range.
-    if (p.height > 0 && p.content > 0) listRef.current?.scrollToOffset({ offset: p.offset, animated })
+    if (p.height <= 0 || p.content <= 0) return
+    const offset = p.offset
+    listRef.current?.scrollToOffset({ offset, animated })
+    // Android can clamp the first scroll to the previous batch's height.
+    // Retry once after layout settles. A new measurement or drag cancels it.
+    if (!animated && offset > 0) {
+      retry.current = setTimeout(() => {
+        listRef.current?.scrollToOffset({ offset, animated: false })
+      }, 120)
+    }
   }
 
   function measure() {
     const p = position.current
     const end = Math.max(0, p.content - p.height)
     setOverflow(end > 1)
+    if (dragging.current) return
     if (!userMovedRef.current || atBottomRef.current || (end <= 1 && !hasOlder)) {
       followEnd(false)
     } else {
@@ -131,12 +143,22 @@ export function useConversationPager<Item extends { key: string }>({
     if (!userMovedRef.current) return
     const end = Math.max(0, contentSize.height - layoutMeasurement.height)
     const y = Math.min(end, Math.max(0, contentOffset.y))
+    // Android may report the new viewport before onLayout. An unchanged
+    // scroll offset shouldn't turn a keyboard resize into history reading.
+    const previous = position.current
+    const resized = layoutMeasurement.height !== previous.height || contentSize.height !== previous.content
+    if (resized && atBottomRef.current && y >= previous.offset - 1) return
     position.current = { offset: y, height: layoutMeasurement.height, content: contentSize.height }
     setAtStart(y <= 1)
     atBottomRef.current = end - y <= Math.min(80, end / 2)
     setShowJump(!atBottomRef.current)
     if (atBottomRef.current) setNewAt(null)
     if (hasOlder && y < 160 && !olderError && !atBottomRef.current) void loadOlder()
+  }
+
+  function endDrag(event: NativeSyntheticEvent<NativeScrollEvent>) {
+    dragging.current = false
+    onScroll(event)
   }
 
   return {
@@ -147,8 +169,20 @@ export function useConversationPager<Item extends { key: string }>({
       onPage: page, onTurn: jumpToTurn, onLatest: () => followEnd(true),
     },
     listProps: {
+      // FlatList needs each scroll position to render the next batch of a
+      // long conversation, even when several batches fit within 100 ms.
+      scrollEventThrottle: 16,
       onScroll,
-      onScrollBeginDrag: () => { cancelJump(); userMovedRef.current = true },
+      onScrollBeginDrag: () => {
+        cancelJump()
+        dragging.current = true
+        userMovedRef.current = true
+      },
+      onScrollEndDrag: endDrag,
+      onMomentumScrollBegin: () => {
+        if (userMovedRef.current) dragging.current = true
+      },
+      onMomentumScrollEnd: endDrag,
       onScrollToIndexFailed,
       onLayout: (event: LayoutChangeEvent) => {
         position.current.height = event.nativeEvent.layout.height

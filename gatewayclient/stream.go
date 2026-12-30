@@ -40,8 +40,9 @@ func (c *Client) MachineStream(ctx context.Context, machine string) (*Stream, er
 	return c.openStream(ctx, "/v1/ingest/stream", url.Values{"machine": {machine}})
 }
 
+// MachineTerminalStream also subscribes the command receiver to queue wakeups.
 func (c *Client) MachineTerminalStream(ctx context.Context, machine string) (*Stream, error) {
-	return c.openStream(ctx, "/v1/ingest/stream", url.Values{"machine": {machine}, "terminal": {"1"}})
+	return c.openStream(ctx, "/v1/ingest/stream", url.Values{"machine": {machine}, "terminal": {"1"}, "commands": {"1"}})
 }
 
 func (c *Client) openStream(ctx context.Context, path string, query url.Values) (*Stream, error) {

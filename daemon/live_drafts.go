@@ -23,15 +23,15 @@ func (d *daemon) relayDrafts(ctx context.Context, service *Conversations, route 
 	if err != nil {
 		return err
 	}
-	allowTerminal := d.cfg.Remote.AcceptCommands && d.cfg.LiveDrafts.URL == ""
+	acceptCommands := d.cfg.Remote.AcceptCommands && d.cfg.LiveDrafts.URL == ""
 	for ctx.Err() == nil {
 		openStream := client.MachineStream
-		if allowTerminal {
+		if acceptCommands {
 			openStream = client.MachineTerminalStream
 		}
 		conn, err := openStream(ctx, d.cfg.Machine)
 		if err == nil {
-			d.serveDraftWatches(ctx, service, conn, client, allowTerminal)
+			d.serveDraftWatches(ctx, service, conn, client, acceptCommands)
 			_ = conn.Close()
 		}
 		// An older gateway still receives regular collector uploads.
@@ -46,7 +46,7 @@ func (d *daemon) relayDrafts(ctx context.Context, service *Conversations, route 
 	return nil
 }
 
-func (d *daemon) serveDraftWatches(ctx context.Context, service *Conversations, conn *gatewayclient.Stream, client *gatewayclient.Client, allowTerminal bool) {
+func (d *daemon) serveDraftWatches(ctx context.Context, service *Conversations, conn *gatewayclient.Stream, client *gatewayclient.Client, acceptCommands bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	var tasks sync.WaitGroup
 	defer tasks.Wait()
@@ -58,13 +58,22 @@ func (d *daemon) serveDraftWatches(ctx context.Context, service *Conversations, 
 		if err != nil {
 			return
 		}
+		if req.Op == streamproto.OpCommandsReady {
+			if acceptCommands {
+				select {
+				case d.commandWake <- struct{}{}:
+				default:
+				}
+			}
+			continue
+		}
 		ref, err := store.ParseRef(req.Session)
 		if err != nil || ref.Machine != d.cfg.Machine {
 			continue
 		}
 		switch req.Op {
 		case streamproto.OpTerminalOpen:
-			if !allowTerminal || req.TerminalID == "" {
+			if !acceptCommands || req.TerminalID == "" {
 				continue
 			}
 			select {

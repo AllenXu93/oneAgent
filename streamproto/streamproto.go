@@ -24,12 +24,13 @@ const (
 	ViewTurn    = "turn"
 )
 
-// The operations a client sends.
+// Viewer requests and gateway notifications to a publishing machine.
 const (
-	OpList         = "list"
-	OpWatch        = "watch"
-	OpUnwatch      = "unwatch"
-	OpTerminalOpen = "terminal_open"
+	OpList          = "list"
+	OpWatch         = "watch"
+	OpUnwatch       = "unwatch"
+	OpTerminalOpen  = "terminal_open"
+	OpCommandsReady = "commands_ready"
 )
 
 // The messages the gateway sends.

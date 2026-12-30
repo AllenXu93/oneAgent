@@ -1,24 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
+import { component } from './component.mjs'
 
-// Exercise the real styles and JSX without mounting native views or opening a picker.
 const require = createRequire(import.meta.url)
-function component(file, mocks) {
-  const source = readFileSync(new URL('../src/' + file, import.meta.url), 'utf8')
-  const { outputText } = ts.transpileModule(source, {
-    fileName: file,
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  })
-  const exports = {}
-  new Function('exports', 'require', outputText)(exports, name => mocks[name] ?? require(name))
-  return exports
-}
-
 function luminance(hex) {
   const [r, g, b] = hex.slice(1).match(/../g).map(value => {
     const v = parseInt(value, 16) / 255
@@ -361,80 +348,6 @@ test('conversation navigation keeps page controls for a single long reply and ca
   assert.equal(paging.turnAtPosition(72, 144, 200), 100)
   assert.equal(paging.turnAtPosition(139, 144, 200), 199)
   assert.equal(paging.turnAtPosition(167, 144, 200), 199)
-})
-
-function pagerFixture() {
-  const { useConversationPager } = component('lib/useConversationPager.ts', { './conversationPaging': paging })
-  const calls = []
-  const atBottomRef = { current: true }
-  const userMovedRef = { current: false }
-  const turns = Array.from({ length: 24 }, (_, i) => ({ key: 'turn-' + i }))
-  const list = {
-    props: { data: turns },
-    scrollToOffset: ({ offset }) => calls.push(offset),
-    scrollToIndex: ({ index }) => calls.push('turn-' + index),
-  }
-  let pager
-  function Probe() {
-    pager = useConversationPager({
-      listRef: { current: list }, turns, userMovedRef, atBottomRef, view: 'default',
-      setNewAt: () => {}, hasOlder: true, olderError: '', loadOlder: async () => calls.push('older'),
-    })
-    return null
-  }
-  renderToStaticMarkup(createElement(Probe))
-  const layout = height => pager.listProps.onLayout({ nativeEvent: { layout: { height } } })
-  const content = height => pager.listProps.onContentSizeChange(390, height)
-  layout(600)
-  content(2600)
-  return { ...pager, atBottomRef, calls, layout, content }
-}
-
-test('paging accumulates taps, preserves reading position during streaming and adapts to keyboard height', () => {
-  const { controls, calls, layout, content, atBottomRef } = pagerFixture()
-  controls.onPage(-1)
-  controls.onPage(-1)
-  assert.deepEqual(calls, [2000, 1464, 928])
-  assert.equal(atBottomRef.current, false)
-  content(2800)
-  layout(300)
-  controls.onPage(1)
-  assert.deepEqual(calls, [2000, 1464, 928, 1183])
-  controls.onLatest()
-  assert.equal(calls.at(-1), 2500)
-  assert.equal(atBottomRef.current, true)
-  controls.onPage(-1)
-  controls.onPage(1)
-  assert.equal(calls.at(-1), 2500)
-  assert.equal(atBottomRef.current, true)
-})
-
-test('paging stops at the top and asks for older messages without going past the loaded range', () => {
-  const { controls, listProps, calls } = pagerFixture()
-  listProps.onScrollBeginDrag()
-  listProps.onScroll({ nativeEvent: {
-    contentOffset: { y: 180 }, contentSize: { height: 2600 }, layoutMeasurement: { height: 600 },
-  } })
-  controls.onPage(-1)
-  controls.onPage(-1)
-  assert.deepEqual(calls, [2000, 0, 'older'])
-  controls.onTurn(24)
-  assert.equal(calls.at(-1), 'older')
-})
-
-test('an unmeasured turn gets a bounded retry which a new drag cancels', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { controls, listProps, calls } = pagerFixture()
-  const failed = { index: 15, averageItemLength: 100 }
-  controls.onTurn(15)
-  listProps.onScrollToIndexFailed(failed)
-  t.mock.timers.tick(200)
-  assert.deepEqual(calls, [2000, 'turn-15', 1500, 'turn-15'])
-  controls.onTurn(15)
-  listProps.onScrollToIndexFailed(failed)
-  listProps.onScrollBeginDrag()
-  t.mock.timers.tick(200)
-  assert.equal(calls.at(-1), 1500)
 })
 
 test('only linked worktrees get a branch icon and screen reader label, without a path', () => {

@@ -20,6 +20,7 @@ export function useSingleFlight<Args extends unknown[]>(
   key: string | object,
   enabled: boolean,
   work: (signal: AbortSignal, ...args: Args) => Promise<void>,
+  afterCurrent?: (...args: Args) => boolean,
 ) {
   const latest = useRef({ key, enabled, work })
   const [flight] = useState(createSingleFlight)
@@ -27,6 +28,6 @@ export function useSingleFlight<Args extends unknown[]>(
   useLayoutEffect(() => () => flight.cancel(), [enabled, key, flight])
   return useCallback((...args: Args) => {
     if (!enabled || !latest.current.enabled || latest.current.key !== key) return Promise.resolve()
-    return flight.run(signal => latest.current.work(signal, ...args))
-  }, [enabled, flight, key])
+    return flight.run(signal => latest.current.work(signal, ...args), afterCurrent?.(...args) ? 'after' : 'join')
+  }, [afterCurrent, enabled, flight, key])
 }

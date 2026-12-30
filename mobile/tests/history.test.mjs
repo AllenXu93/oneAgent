@@ -192,3 +192,29 @@ test('verified resume keeps indexed history and its checkpoint together', () => 
   assert.throws(() => applyTranscript(null, patch))
   assert.equal(applyTranscript(next, { reset: true, next_cursor: 11 }).checkpoint, undefined)
 })
+
+test('actions during an earlier read share one fresh read after the receipt', async () => {
+  const flight = createSingleFlight()
+  const calls = []
+  let finish
+  const pending = flight.run(() => new Promise(resolve => { finish = resolve }))
+  await Promise.resolve()
+  const refresh = () => flight.run(async () => { calls.push('after receipt') }, 'after')
+  const first = refresh()
+  const second = refresh()
+  assert.deepEqual(calls, [])
+  finish()
+  await Promise.all([pending, first, second])
+  assert.deepEqual(calls, ['after receipt'])
+})
+
+test('switching conversations drops the pending action refresh', async () => {
+  const flight = createSingleFlight()
+  let finish
+  const pending = flight.run(() => new Promise(resolve => { finish = resolve }))
+  await Promise.resolve()
+  const refresh = flight.run(async () => assert.fail('stale refresh'), 'after')
+  flight.cancel()
+  finish()
+  await Promise.all([pending, refresh])
+})

@@ -88,6 +88,7 @@ import { buildTurns, elapsedLabel, isLiveStatus, oneLine, projectActiveDrafts, t
 import { markRead } from '@/lib/unread'
 
 const conversationPageSize = 200
+const refreshAfterReceipt = (mode: 'initial' | 'silent' | 'action') => mode === 'action'
 const turnViewability = { itemVisiblePercentThreshold: 1 }
 
 type ConversationItem = Turn | { key: string; readThrough: string }
@@ -122,8 +123,8 @@ function leaveConversation() {
   else router.replace('/')
 }
 
-// On iOS keyboard avoidance supplies the bottom padding while typing.
-// Android resizes the window. Only reserve the home indicator with the keyboard down.
+// KeyboardAvoidingView covers any overlap left by the system, including
+// edge-to-edge Android windows. Reserve the safe area only with the keyboard down.
 function BottomInset() {
   const { bottom } = useSafeAreaInsets()
   const [visible, setVisible] = useState(() => Keyboard.isVisible())
@@ -509,7 +510,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     } finally {
       if (current()) setLoading(false)
     }
-  })
+  }, refreshAfterReceipt)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -883,7 +884,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         default:
           setNotice('没有加入当前回合，消息仍在队列')
       }
-      await load('action')
+      void load('action')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))
@@ -1131,7 +1132,7 @@ function ConversationScreen({ scope }: { scope: string }) {
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'web' ? undefined : 'padding'}
       >
         <View style={{ flex: 1 }}>
           {/* Until the chosen view's cache hydrates, the transcript below is
@@ -1212,8 +1213,7 @@ function ConversationScreen({ scope }: { scope: string }) {
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
               {...pager.listProps}
-              maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-              scrollEventThrottle={100}
+              maintainVisibleContentPosition={showJump ? { minIndexForVisible: 0 } : undefined}
             />
             {pager.visible ? <ConversationPager {...pager.controls} first={firstTurn} /> : null}
             </ResultMediaContext.Provider>

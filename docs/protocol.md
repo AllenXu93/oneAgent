@@ -112,6 +112,8 @@
 
 ### 1.6 Command（跨机器，扩展）
 
+机器可在已鉴权的 `/v1/ingest/stream` 上用 `commands=1` 订阅本机的 `{"op":"commands_ready"}`。通知只表示队列可能有新命令，可以合并或丢失。daemon 仍通过原有的领取、执行和回传流程处理命令，定时轮询继续生效。
+
 | 字段 | 语义 |
 |---|---|
 | `kind` | `run` / `send` / `compact` / `stop` / `browse_dirs` |
