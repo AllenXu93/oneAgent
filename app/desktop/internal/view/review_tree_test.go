@@ -143,7 +143,7 @@ func TestHandoffOverviewRendersSessionTurns(t *testing.T) {
 	view := ui.NewTester(app.View, 1400, 900)
 	view.Frame()
 	lastY := float32(-1)
-	for _, label := range []string{"Codex · mac", "看一下实现", "实现结果", "Agy · cloud", "复核实现", "复核结果"} {
+	for _, label := range []string{"Codex · mac", "看一下实现", "实现结果", "Antigravity · cloud", "复核实现", "复核结果"} {
 		el, ok := view.Find(label)
 		if !ok || el.Y <= lastY {
 			t.Fatalf("expected %q in transcript order, after y=%v (found=%v, y=%v)", label, lastY, ok, el.Y)

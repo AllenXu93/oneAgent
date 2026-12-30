@@ -93,6 +93,14 @@ func fakeClaude() {
 	}
 	fakeLog("args %q", args)
 	fakeLog("stdin %s", stdin)
+	if strings.Contains(string(stdin), `"subtype":"get_usage"`) {
+		if fakeMode() == "legacy" {
+			fakePrint(`{"type":"control_response","response":{"request_id":"quota","subtype":"error","error":"get_usage is not supported"}}`)
+		} else {
+			fakePrint(`{"type":"system","subtype":"init"}`, `{"type":"control_response","response":{"request_id":"quota","subtype":"success","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":35,"resets_at":"2027-01-01T08:30:00Z"}}}}}`)
+		}
+		return
+	}
 	id := fakeNewID
 	if resume := fakeArg(args, "--resume"); resume != "" {
 		id = resume
@@ -184,12 +192,18 @@ func fakeClaude() {
 
 func fakeAgy() {
 	args := os.Args[1:]
-	if fakeArg(args, "--print") == "/usage" {
+	if slices.Contains(args, "--help") {
+		if fakeMode() != "legacy" {
+			fakePrint("  usage    Show account quota usage")
+		}
+		return
+	}
+	if len(args) > 0 && args[0] == "usage" {
 		fakeLog("args %q", args)
-		fakePrint("Gemini Models\tWeekly Limit Remaining\t57%\t2026-12-01T02:08:45Z",
-			"Gemini Models\tFive Hour Limit Remaining\t100%\t2026-11-26T04:52:29Z",
-			"Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t",
-			"ignore", "Gemini Models\tWeekly Limit Remaining\tNaN%\t")
+		fakePrint(`{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
+			{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.57,"reset_time":"2026-12-01T02:08:45Z"},{"window":"5h","remaining_fraction":1}]},
+			{"name":"Claude and GPT models","buckets":[{"window":"5h","disabled":true},{"window":"weekly","remaining_fraction":-1}]}
+		]}}}`)
 		return
 	}
 	if slices.Contains(args, "models") {

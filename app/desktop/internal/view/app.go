@@ -128,6 +128,8 @@ type App struct {
 	settings        *settingsState
 	settingsQuotas  map[string]*settingsQuotas
 	quotaRefreshCtx context.Context
+	quotaReads      map[quotaKey][]quotaCallback
+	quotaOpen       bool
 
 	// recap is the session review page, shown in place of a session. It reads
 	// its own turns, so it neither disturbs the open conversation nor needs

@@ -87,7 +87,7 @@ func assertNewChatToolbarLayout(t *testing.T, view *ui.Tester, width int, single
 	}
 	for _, label := range []string{agent, model} {
 		minWidth := float32(60)
-		if label == "CLI · Agy" {
+		if label == "CLI · Antigravity" {
 			minWidth = 55 // Full short name is just over 56pt at 13pt.
 		}
 		if r := ink[label]; r.W < minWidth || r.H < 14.2 {
@@ -138,7 +138,7 @@ func TestNewChatToolbarFitsOneLineWhenThereIsSpace(t *testing.T) {
 	for _, width := range []int{1512, 1180, 1040, 760} {
 		view := ui.NewTester(app.View, width, 800)
 		assertNewChatToolbarLayout(t, view, width, width == 1512,
-			"CLI · Agy", "gemini-4-neon-medium",
+			"CLI · Antigravity", "gemini-4-neon-medium",
 			"环境 · 本机", "k8s-manager", "推理 · 默认", "共用目录")
 	}
 }

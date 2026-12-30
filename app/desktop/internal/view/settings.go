@@ -106,6 +106,11 @@ type modelSyncState struct {
 	err     string
 }
 
+const (
+	settingsAgentsTab = 3
+	settingsUsageTab  = 5
+)
+
 // settingsSections is the settings sidebar, with stable page IDs: the page
 // beside it draws the one chosen.
 var settingsSections = []struct {
@@ -477,7 +482,7 @@ func (a *App) settingsView(c *ui.Context) {
 					a.settingsWorkspaces(c)
 				case 2:
 					a.settingsRemote(c)
-				case 3:
+				case settingsAgentsTab:
 					a.settingsAgents(c)
 				case 4:
 					a.settingsSkills(c)

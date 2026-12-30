@@ -1,25 +1,22 @@
 package resources
 
-import (
-	"testing"
+import "testing"
 
-	"github.com/egoist/mygo/ui"
-)
-
-// TestEngineIconsTrimTheirMargins: app icons arrive with a transparent frame
-// and a drop shadow around their tile. Left in, the avatar's rounded box shows
-// as a border with the mark floating inside it.
-func TestEngineIconsTrimTheirMargins(t *testing.T) {
-	for _, id := range []string{"claude", "codex", "agy"} {
-		src := EngineIcon(id)
-		if src == nil {
+func TestEngineIcons(t *testing.T) {
+	for _, id := range []string{"claude", "codex", "agy", "pi", "grok"} {
+		icon := EngineIcon(id)
+		if icon == nil {
 			t.Fatalf("%s icon missing", id)
 		}
-		if w, h := ui.ImageSize(src); w >= 256 || h >= 256 {
-			t.Fatalf("%s icon still has its margin: %vx%v", id, w, h)
+		image := icon.Image(32, 32, nil)
+		ink := 0
+		for i := 3; i < len(image.Pix); i += 4 {
+			if image.Pix[i] > 0 {
+				ink++
+			}
 		}
-	}
-	if EngineIcon("pi") == nil {
-		t.Fatal("pi icon missing")
+		if ink < 100 || ink > 900 {
+			t.Errorf("%s mark has %d visible pixels", id, ink)
+		}
 	}
 }
