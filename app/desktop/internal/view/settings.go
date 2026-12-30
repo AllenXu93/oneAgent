@@ -362,6 +362,7 @@ func (a *App) saveRemoteSettings() {
 		a.onMain(func() {
 			if err == nil {
 				a.clearTurnResults()
+				a.clearRemoteDetails()
 			}
 			if a.settings != s {
 				return

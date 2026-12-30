@@ -20,6 +20,7 @@ func (a *App) setSessions(rows []model.Session) {
 	a.sessions = a.withShells(rows)
 	a.applyReadMarks()
 	present.SortSessions(a.sessions)
+	a.updateRecent(time.Now())
 	a.pruneLiveTurns()
 	a.sessionsRev++
 	a.pruneTabs()

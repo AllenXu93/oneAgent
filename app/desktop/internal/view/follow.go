@@ -212,6 +212,7 @@ func (a *App) setSelected(key string) {
 	a.selMu.Lock()
 	a.selKey = key
 	a.selMu.Unlock()
+	a.warmRecent(time.Now())
 }
 
 func (a *App) selectedKey() string {
