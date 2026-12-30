@@ -100,7 +100,13 @@ func (a *App) sidebar(c *ui.Context) {
 			// this window answers to: the list is not a second sheet, and a
 			// selected row is the only thing raised above the chrome.
 			ui.Divider(c)
-			ui.Column(c).Grow(1).FillWidth().Padding(4, 9, 4, 9).Children(func() {
+			gutter := float32(9)
+			if home {
+				// Put the gutter inside the list so its scrollbar cannot
+				// intercept clicks at the right edge of a session row.
+				gutter = 0
+			}
+			ui.Column(c).Grow(1).FillWidth().Padding(4, gutter).Children(func() {
 				if home {
 					a.homeView(c, a.treeCache.timeline)
 					return
