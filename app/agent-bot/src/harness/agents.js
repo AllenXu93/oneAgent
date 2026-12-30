@@ -31,6 +31,11 @@ export class Agents {
         recipient TEXT,kind TEXT,body TEXT,reply INTEGER,token TEXT,claim TEXT,consumed INTEGER,at INTEGER,
         UNIQUE(thread,run,recipient,token));
       CREATE INDEX IF NOT EXISTS agent_inbox ON agent_mail(thread,recipient,consumed,seq);
+      CREATE INDEX IF NOT EXISTS agent_pending ON agent_mail(thread,seq)
+        WHERE recipient='main' AND kind<>'progress' AND consumed IS NULL;
+      CREATE INDEX IF NOT EXISTS agent_claim ON agent_mail(thread,claim)
+        WHERE claim IS NOT NULL AND consumed IS NULL;
+      CREATE INDEX IF NOT EXISTS agent_recipient ON agent_mail(run,recipient,seq);
       CREATE TABLE IF NOT EXISTS agent_delivery(mail INTEGER PRIMARY KEY,step INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS agent_waits(thread TEXT PRIMARY KEY,input TEXT,ids TEXT,mode TEXT,deadline INTEGER);`)
   }

@@ -30,6 +30,8 @@ export class Observer {
     this.e = engine
     this.api = engine.api
     engine.watchHealth = new Map()
+    // Continuous watches seek past their last cursor on every poll.
+    engine.db.exec('CREATE INDEX IF NOT EXISTS finished_cursor ON finished(ref,seq)')
   }
   cursor() {
     return this.e.sql('SELECT pos FROM cursor WHERE endpoint=?').get(this.api.endpoint)?.pos || 0

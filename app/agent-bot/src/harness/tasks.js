@@ -31,6 +31,7 @@ export class TaskBoard {
       id INTEGER PRIMARY KEY, thread TEXT NOT NULL, goal TEXT NOT NULL, state TEXT NOT NULL,
       generation INTEGER DEFAULT 0, summary TEXT DEFAULT '', updated INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS goals_thread ON goals(thread,state);
+      CREATE INDEX IF NOT EXISTS goals_ready ON goals(updated,id) WHERE state='queued';
       CREATE TABLE IF NOT EXISTS goal_runs(goal INTEGER, generation INTEGER, state TEXT,
         started INTEGER, ended INTEGER, summary TEXT, through_seq INTEGER, PRIMARY KEY(goal,generation));
       CREATE TABLE IF NOT EXISTS goal_inputs(seq INTEGER PRIMARY KEY, goal INTEGER, kind TEXT, body TEXT, at INTEGER);
