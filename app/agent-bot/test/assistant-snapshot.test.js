@@ -261,7 +261,7 @@ test('pre-Harness v1 shared store preserves timestamps, system kinds and legacy 
 test('overview is optional, selected-thread only, and refreshes after queued changes', async (t) => {
   const { a, b, request, open, send, bot } = setup(t)
   const empty = { count: 0, items: [] }
-  const overview = { tasks: empty, todos: empty, watches: empty, alarms: empty }
+  const overview = { tasks: empty, todos: empty, watches: empty, alarms: empty, runs: empty, memories: empty }
   assert.deepEqual(request({ op: 'create', id: 'request1' }).overview, overview)
   for (const op of ['list', 'settings', 'archive', 'restore', 'rename']) {
     assert.ok(!('overview' in request({ op, thread_id: a, text: 'test' })))
@@ -305,13 +305,13 @@ test('overview counts all open rows but returns five stable labels, without trig
   const changes = () => sql('SELECT total_changes() AS n').get().n
   const before = changes()
   const data = open().overview
-  assert.deepEqual(Object.keys(data), ['tasks', 'todos', 'watches', 'alarms'])
+  assert.deepEqual(Object.keys(data), ['tasks', 'todos', 'watches', 'alarms', 'runs', 'memories'])
   assert.deepEqual(
     Object.values(data).map((r) => r.count),
-    [6, 7, 7, 8],
+    [6, 7, 7, 8, 0, 0],
   )
-  for (const { items } of Object.values(data)) {
-    assert.equal(items.length, 5)
+  for (const { count, items } of Object.values(data)) {
+    assert.equal(items.length, Math.min(count, 5))
     assert.ok(items.every((item) => item.id && item.label && item.state))
   }
   assert.deepEqual(data.tasks.items[0], { id: 'G1', label: '任务0', state: 'blocked' })
@@ -326,7 +326,7 @@ test('overview counts all open rows but returns five stable labels, without trig
   assert.doesNotMatch(JSON.stringify(data), /private-instruction|other-thread/)
   assert.deepEqual(
     Object.values(open(b).overview).map((r) => r.count),
-    [1, 1, 1, 1],
+    [1, 1, 1, 1, 0, 0],
   )
   assert.deepEqual(open().overview, data)
   assert.equal(changes(), before)

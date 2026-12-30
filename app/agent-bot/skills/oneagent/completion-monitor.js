@@ -61,7 +61,14 @@ export async function completions(
   const baseline = previous?.baseline ?? proven
   // A catalogue update can land just after a check with an earlier event
   // time. Recheck a bounded overlap, using actual final IDs for deduplication.
-  const nativeSince = localTime(new Date(Math.max(baseline, since - 600000) || started).toISOString())
+  const overlap = 600000
+  const nativeSince = localTime(new Date(Math.max(baseline, since - overlap) || started).toISOString())
+  // A slow upload may introduce a session after the normal overlap expired.
+  // Keep one hour of catalogue stamps so unchanged cold rows cost no reads.
+  const catchup = Math.max(baseline, started - 3600000)
+  const catchupLocal = localTime(new Date(catchup).toISOString())
+  const priorActivity = new Map(previous?.activity)
+  const activity = []
   const recent = new Map(
     (previous?.recent || []).filter(([, v]) => v && typeof v === 'object' && started - v.at < 86400000),
   )
@@ -72,19 +79,27 @@ export async function completions(
     // A later turn can already be running when an earlier completion arrives.
     const done = observedStatus(s) === 'completed'
     if (!done) open.push(s.ref)
+    const tracked = s.engine === 'codex' && s.updated_at && s.updated_at >= catchupLocal
+    if (tracked) activity.push([s.ref, s.updated_at])
     if (!previous) continue
     const edge = done && (prior.has(s.ref) || s.started_at > previous.checkedLocal)
     const changed = done && s.updated_at && s.updated_at >= previous.checkedLocal
     const native = s.engine === 'codex' && s.updated_at && s.updated_at >= nativeSince
-    if (events || edge || changed || native || retry.has(s.ref)) changes.push({ s, events, edge, done })
+    const late = tracked && !native && priorActivity.get(s.ref) !== s.updated_at
+    if (events || edge || changed || native || late || retry.has(s.ref))
+      changes.push({ s, events, edge, done, late })
   }
   // Verify completed -> completed updates with an actual new answer.
   // A reindex or a rename cannot by itself create a notification.
-  const checked = await parallel(changes, async ({ s, events, edge, done }) => {
+  const checked = await parallel(changes, async ({ s, events, edge, done, late }) => {
     const { ref, cwd } = s
     const title = s.title || ref
     const last = recent.get(ref)
-    const retrySince = retry.get(ref) ?? since
+    const failed = retry.get(ref)
+    const retrySince = failed?.since ?? failed ?? since
+    // Keep the native search bound separate from the ordinary reply cutoff.
+    // Retrying a late scan must never promote old commentary to a final.
+    const from = failed?.from ?? (late ? catchup : Math.max(baseline, retrySince - overlap))
     retry.delete(ref)
     const sent = new Set(last?.turns || (last?.turn ? [last.turn] : []))
     const ids = events ? [...events.keys()].filter((id) => !sent.has(id)) : []
@@ -92,7 +107,6 @@ export async function completions(
     let found = false
     let ts = last?.ts
     try {
-      const from = Math.max(baseline, retrySince - 600000)
       const tr = await completionWindow(api, ref, from, ids)
       const finals = nativeFinals(tr.messages, from, started)
       for (const msg of finals)
@@ -130,7 +144,7 @@ export async function completions(
       }
     } catch {
       if (!events && !edge) {
-        retry.set(ref, retrySince)
+        retry.set(ref, late || failed?.from != null ? { since: retrySince, from } : retrySince)
         return null
       }
       for (const id of ids) if (id) sent.add(id)
@@ -143,6 +157,7 @@ export async function completions(
   const state = {
     cursor,
     baseline,
+    activity,
     open,
     pending: [...turns.values()].flatMap((group) => [...group.values()]).slice(-500),
     retry: [...retry].slice(-200),

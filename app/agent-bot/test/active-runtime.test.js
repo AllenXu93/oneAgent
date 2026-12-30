@@ -453,3 +453,56 @@ test('upgrade catches an unsent native turn on an already reopened session witho
   assert.equal(result.answer.sources[0].turn_id, 'history_1')
   assert.equal((await completions(api, result.state)).answer, undefined)
 })
+
+test('a delayed Mac upload outside the overlap is checked once, survives restart and respects registration', async () => {
+  const now = Date.now()
+  const minute = 60_000
+  const stamp = (minutes) => new Date(now - minutes * minute).toISOString()
+  const checked = now - 5 * minute
+  const row = { ref, engine: 'codex', updated_at: localTime(stamp(20)), started_at: localTime(stamp(40)),
+    status: 'completed', state: 'done' }
+  let reads = 0
+  const api = {
+    activityCatalogue: async () => ({ sessions: [row, { ...row, ref: child, parent_thread_id: 'main' }] }),
+    completions: async () => ({ items: [], next: 1 }),
+    transcript: async (r) => {
+      assert.equal(r, ref)
+      reads++
+      return { ref, messages: [35, 20].map(i => ({
+        type: 'assistant', text: 'done', ts: stamp(i), turn_id: 'history_' + i, native_message_id: 'codex-turn:' + i,
+      })) }
+    },
+  }
+  const last = { cursor: 1, checked, checkedLocal: localTime(stamp(5)), baseline: now - 30 * minute, open: [] }
+  const result = await completions(api, last)
+  assert.equal(result.answer?.sources[0]?.turn_id, 'history_20')
+  assert.deepEqual(result.state.recent[0][1].turns, ['history_20'])
+  assert.equal((await completions(api, clone(result.state))).answer, undefined)
+  assert.equal(reads, 1)
+  row.updated_at = localTime(stamp(19))
+  assert.equal((await completions(api, clone(result.state))).answer, undefined)
+  assert.equal(reads, 2)
+  assert.equal((await completions(api, (await completions(api)).state)).answer, undefined)
+})
+
+test('late upload retry keeps the original window and ignores non-final commentary', async () => {
+  const now = Date.now()
+  const checked = now - 300000
+  const ts = new Date(now - 1800000).toISOString()
+  const row = { ref, engine: 'codex', updated_at: localTime(ts), status: 'completed', state: 'done' }
+  const message = { type: 'assistant', text: 'done', ts, turn_id: 'history_retry' }
+  const api = {
+    activityCatalogue: async () => ({ sessions: [row] }),
+    completions: async () => ({ items: [], next: 1 }),
+    transcript: async () => ({ ref, messages: [message] }),
+  }
+  const last = { cursor: 1, checked, checkedLocal: localTime(new Date(checked).toISOString()), baseline: now - 3600000 }
+  assert.equal((await completions(api, last)).answer, undefined)
+  const failed = await completions({ ...api, transcript: async () => { throw new Error('offline') } }, last)
+  assert.equal(failed.answer, undefined)
+  assert.equal((await completions(api, clone(failed.state))).answer, undefined)
+  message.native_message_id = 'codex-turn:retry'
+  const recovered = await completions(api, clone(failed.state))
+  assert.equal(recovered.answer?.sources[0].turn_id, message.turn_id)
+  assert.equal((await completions(api, clone(recovered.state))).answer, undefined)
+})

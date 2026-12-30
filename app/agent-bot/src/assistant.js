@@ -207,7 +207,10 @@ export function assistant(bot, settings) {
             items.unshift({ id: 'memory.md', label: '无法读取记忆文件', state: 'failed' })
           }
         }
-        if (items.length) base.overview.memories = { count: items.length, items: items.slice(0, 5) }
+        // A missing group becomes { count: 0, items: null } through the Go
+        // gateway. Keep even empty previews iterable for installed clients.
+        base.overview.runs ??= { count: 0, items: [] }
+        base.overview.memories = { count: items.length, items: items.slice(0, 5) }
       }
       const rows = e
         .sql(

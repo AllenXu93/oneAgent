@@ -91,7 +91,7 @@ export async function sendTestNotification(current: () => boolean): Promise<stri
       identifier: test.id,
       content: {
         title: 'oneAgent · 测试通知',
-        body: '系统通知已开启，任务完成和失败会在这里提醒你。',
+        body: '这条通知由本机发出，仅验证系统通知权限。',
         sound: false,
       },
       trigger: null,
@@ -301,7 +301,7 @@ export async function syncDevice(
     // Without an Expo project there is nothing to register; local banners
     // still cover turns the app itself polls for.
     await remove()
-    return '系统通知已开启（前台）'
+    return '仅前台 · 此版本未配置推送'
   }
   const pushToken = (await sdk.getExpoPushTokenAsync({ projectId, devicePushToken })).data
   if (!current()) return ''
@@ -324,6 +324,6 @@ export async function syncDevice(
     await api.device(gateway, token, 'POST', device)
     await writeSecret(registrationKey(scope), JSON.stringify({ ...device, phase: 'active' }))
     if (current()) blockedBindings.delete(scope)
-    return '系统通知已开启'
+    return '已向网关注册推送'
   })
 }
