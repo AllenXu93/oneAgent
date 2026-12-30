@@ -33,7 +33,7 @@ func (s *Store) ReadEvents(ctx context.Context, ref store.Ref, after int64, tail
 		return nil, after, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	events, ids, err := readEventRows(ctx, tx, ref, after, 0, tail)
+	events, ids, err := readEventRows(ctx, tx, ref, after, 0, tail, nil)
 	next := after
 	if len(ids) > 0 {
 		next = max(next, slices.Max(ids))
@@ -58,7 +58,7 @@ func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64
 			return store.Transcript{}, err
 		}
 	}
-	events, ids, err := readEventRows(ctx, tx, ref, 0, position, tail+1)
+	events, ids, err := readEventRows(ctx, tx, ref, 0, position, tail+1, nil)
 	if err != nil {
 		return store.Transcript{}, err
 	}
@@ -78,10 +78,51 @@ func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64
 	return page, err
 }
 
-func readEventRows(ctx context.Context, tx pgx.Tx, ref store.Ref, after int64, beforePosition, tail int) ([]engine.Event, []int64, error) {
+type turnRange struct{ first, last int }
+
+func (s *Store) ReadTurnWindow(ctx context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
+	tx, err := s.transcriptRead(ctx, ref)
+	if err != nil {
+		return store.Transcript{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var page store.Transcript
+	var turns turnRange
+	const source = ` FROM events WHERE machine=$1 AND engine=$2 AND native_id=$3 AND NOT EXISTS
+  (SELECT 1 FROM sessions WHERE machine=$1 AND engine=$2 AND native_id=$3 AND owner <> '')`
+	if before == 0 {
+		err = tx.QueryRow(ctx, `SELECT coalesce(max(transcript_turn_order),0),coalesce(max(id),0)`+source, ref.Machine, ref.Engine, ref.NativeID).Scan(&turns.last, &page.Next)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT transcript_turn_order-1`+source+` AND id=$4`, ref.Machine, ref.Engine, ref.NativeID, before).Scan(&turns.last)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && turns.last <= 0 {
+			return page, store.ErrHistoryCursor
+		}
+	}
+	if err != nil || turns.last == 0 {
+		return page, err
+	}
+	turns.first = max(1, turns.last-tail+1)
+	events, ids, err := readEventRows(ctx, tx, ref, 0, 0, 0, &turns)
+	if err != nil || len(ids) == 0 {
+		return page, err
+	}
+	page.Events = events
+	if turns.first > 1 {
+		page.HasEarlier, page.Previous = true, ids[0]
+	}
+	if before != 0 {
+		page.Next = slices.Max(ids)
+	}
+	return page, nil
+}
+
+func readEventRows(ctx context.Context, tx pgx.Tx, ref store.Ref, after int64, beforePosition, tail int, turns *turnRange) ([]engine.Event, []int64, error) {
 	query := `WHERE machine=$1 AND engine=$2 AND native_id=$3 AND id > $4 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.machine=$1 AND s.engine=$2 AND s.native_id=$3 AND s.owner <> '')`
 	args := []any{ref.Machine, ref.Engine, ref.NativeID, after}
-	if beforePosition > 0 {
+	if turns != nil {
+		args = append(args, turns.first, turns.last)
+		query += " AND transcript_turn_order BETWEEN $5 AND $6"
+	} else if beforePosition > 0 {
 		args = append(args, beforePosition)
 		query += " AND transcript_position < $5"
 	}

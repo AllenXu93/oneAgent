@@ -2,6 +2,7 @@ package store
 
 import (
 	"cmp"
+	"context"
 	"slices"
 
 	"github.com/AllenXu93/oneAgent/engine"
@@ -76,6 +77,40 @@ func TranscriptRecordWindow(records []TranscriptRecord, before int64, tail int) 
 	if before == 0 {
 		for _, record := range records[:start] {
 			page.Next = max(page.Next, record.Cursor)
+		}
+	}
+	return page, nil
+}
+
+// TurnWindowReader pages by indexed turn, including late events of those
+// turns. Before is an exclusive event cursor identifying the boundary turn.
+type TurnWindowReader interface {
+	ReadTurnWindow(ctx context.Context, ref Ref, before int64, tail int) (Transcript, error)
+}
+
+func TranscriptTurnWindow(records []TranscriptRecord, before int64, tail int) (Transcript, error) {
+	var page Transcript
+	last := 0
+	for _, r := range records {
+		if before == 0 {
+			last = max(last, r.Event.TurnOrder)
+			page.Next = max(page.Next, r.Cursor)
+		} else if r.Cursor == before {
+			last = r.Event.TurnOrder - 1
+			break
+		}
+	}
+	if before != 0 && last <= 0 {
+		return Transcript{}, ErrHistoryCursor
+	}
+	first := max(1, last-tail+1)
+	for _, r := range records {
+		if order := r.Event.TurnOrder; order >= first && order <= last {
+			if first > 1 && len(page.Events) == 0 {
+				page.Previous, page.HasEarlier = r.Cursor, true
+			}
+			page.Events = append(page.Events, r.Event)
+			page.Next = max(page.Next, r.Cursor)
 		}
 	}
 	return page, nil

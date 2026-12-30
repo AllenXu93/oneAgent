@@ -43,6 +43,7 @@ export interface Turn {
   id?: string
   /** The events this turn was built from, for reuse across pushes. */
   events: TranscriptEvent[]
+  summary?: import('./summary').SummaryRow
   blocks: TurnBlock[]
   running: boolean
   started: string

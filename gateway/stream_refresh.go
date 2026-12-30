@@ -159,7 +159,7 @@ func (g *Gateway) refreshStreamWatch(ctx context.Context, w *streamWatch) (strea
 			// A summary page or a notification can name a turn older than the
 			// window. Read that turn from the store; the watch keeps its blocks
 			// and still forwards later status changes.
-			turn, readErr := g.readStoredTurn(ctx, w)
+			turn, readErr := g.readStoredTurn(ctx, w.ref, w.turnKey, w.model, w.effort)
 			if errors.Is(readErr, store.ErrTurnNotFound) {
 				return streamMessage{}, false, fmt.Errorf("turn %q is not in the transcript", w.turnKey)
 			}
@@ -217,15 +217,15 @@ var errTurnOutsideWindow = errors.New("turn is not in the transcript window")
 
 // readStoredTurn finds one turn by key in pages of the stored transcript. It
 // is the fallback for a turn the watch window no longer holds.
-func (g *Gateway) readStoredTurn(ctx context.Context, w *streamWatch) (*turnview.Turn, error) {
+func (g *Gateway) readStoredTurn(ctx context.Context, ref store.Ref, key, model, effort string) (*turnview.Turn, error) {
 	readPage := func(ctx context.Context, before int64, tail int) (store.Transcript, error) {
-		p := fleet.ReadParams{Ref: w.ref, Raw: true, SkipCanonical: true, Tail: tail}
+		p := fleet.ReadParams{Ref: ref, Raw: true, SkipCanonical: true, Tail: tail}
 		if before > 0 {
 			p.Before = before
 		}
 		return fleet.Read(ctx, g.store, p)
 	}
-	return fleet.FindTurn(ctx, readPage, w.turnKey, w.model, w.effort)
+	return fleet.FindTurn(ctx, readPage, key, model, effort)
 }
 
 // turnMessage renders the replacement row a summary or turn view sends.

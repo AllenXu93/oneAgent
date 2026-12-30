@@ -18,6 +18,8 @@ import {
 } from 'lucide-react-native'
 
 import type { TranscriptEvent } from '@/lib/api'
+import { useSingleFlight } from '@/lib/polling'
+import { detailBlocks, type StoredTurn } from '@/lib/summary'
 import { clock } from '@/lib/format'
 import type { DraftImage } from '@/lib/imageDrafts'
 import type { TurnResult } from '@/lib/results'
@@ -309,7 +311,9 @@ function StepRow({ block, turnID }: { block: TurnBlock; turnID?: string }) {
 // Trace is the turn's one fold. Its header is the status line, and opening it
 // shows the work under the header, before the answer; the bottom-left button
 // and the header change the same state, so a turn cannot be half open.
-function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
+function Trace({ turn, hidden, expand, detailState }: {
+  turn: Turn; hidden: TurnBlock[]; expand?: () => void; detailState: string
+}) {
   const { c } = useTheme()
   const [open, setOpen] = useState(false)
   // A running turn's elapsed time ticks on its own; the transcript pushes may
@@ -322,7 +326,7 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
   }, [turn.running])
 
   const elapsed = elapsedLabel(turn.started, turn.finished, turn.running)
-  const foldable = hidden.length > 0
+  const foldable = !!expand || hidden.length > 0
   const running = turn.running
   const latest = turn.blocks[turn.blocks.length - 1]
   const waiting = running && latest?.waitingForWriter ? latest.text : undefined
@@ -338,15 +342,17 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
 
   const runningText = runningTool ? toolText(runningTool) : ''
   const duration = elapsed ? `用时 ${elapsed}` : ''
-  const status = waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
+  const overview = turn.summary
+  const prompt = overview?.reply_truncated ? '查看完整回复' : overview?.tools ? `查看 ${overview.tools} 次工具调用` : '查看运行步骤'
+  const status = expand ? detailState || prompt : waiting ?? (running ? ['正在执行…', duration].filter(Boolean).join(' · ') : duration || '运行步骤')
   return (
     <View style={styles.trace}>
       <Pressable
-        onPress={foldable ? () => setOpen((value) => !value) : undefined}
+        onPress={expand ? () => { setOpen(true); expand() } : foldable ? () => setOpen((value) => !value) : undefined}
         style={({ pressed }) => [styles.traceHead, pressed && { backgroundColor: c.pressed }]}
         accessible={foldable}
         accessibilityRole={foldable ? 'button' : undefined}
-        accessibilityState={foldable ? { expanded: open } : undefined}
+        accessibilityState={foldable ? { expanded: open && !expand } : undefined}
       >
         {running && !waiting
           ? <ActivityIndicator size="small" color={c.running} />
@@ -366,11 +372,11 @@ function Trace({ turn, hidden }: { turn: Turn; hidden: TurnBlock[] }) {
             size={14}
             color={c.muted}
             strokeWidth={1.8}
-            style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}
+            style={{ transform: [{ rotate: open && !expand ? '90deg' : '0deg' }] }}
           />
         ) : null}
       </Pressable>
-      {open && foldable ? (
+      {open && foldable && !expand ? (
         <View style={[styles.traceBody, { borderColor: c.border }]}>
           <Text style={[styles.stepsLabel, { color: c.muted }]}>
             {stepsLabel(hidden)}
@@ -429,10 +435,34 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
 
 // TurnRow draws one turn: the messages that are the conversation, and the
 // single fold that holds the work between them.
-function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
+function TurnRowBase({ turn: source, result, loadDetail }: {
+  turn: Turn
+  result?: TurnResult
+  loadDetail?: (key: string, signal: AbortSignal) => Promise<StoredTurn>
+}) {
+  const [loaded, setLoaded] = useState<Turn>()
+  const [detailState, setDetailState] = useState('')
+  const turn = loaded && source.summary && loaded.summary === source.summary ? loaded : source
+  const row = turn.summary
+  const expandable = !!(turn === source && loadDetail && row &&
+    (row.tools || row.thinking || row.notices?.length || row.has_intermediate || row.reply_truncated))
+  const readDetail = useSingleFlight(row ?? source.key, expandable, async signal => {
+    if (!loadDetail) return
+    setDetailState('正在加载…')
+    try {
+      const detail = await loadDetail(source.key, signal)
+      if (!signal.aborted) {
+        setLoaded({ ...source, blocks: detailBlocks(detail) })
+        setDetailState('')
+      }
+    } catch {
+      if (!signal.aborted) setDetailState('加载失败，点击重试')
+    }
+  })
+  const expand = expandable ? readDetail : undefined
   const parts = useMemo(() => turnParts(turn), [turn])
   const at = traceAt(turn, parts.hidden, parts.final)
-  const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} />
+  const trace = <Trace key="trace" turn={turn} hidden={parts.hidden} expand={expand} detailState={detailState} />
   const rows: ReactNode[] = []
   turn.blocks.forEach((block, index) => {
     if (index === at) rows.push(trace)
@@ -452,7 +482,7 @@ function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
             <TurnResultsEntry
               turnID={turnID}
               result={turnID ? result : undefined}
-              copyAction={replyText ? <CopyText text={replyText} label="复制回复" /> : undefined}
+              copyAction={replyText && !(expand && row?.reply_truncated) ? <CopyText text={replyText} label="复制回复" /> : undefined}
               stamp={clock(block.time)}
               canShare={!turn.running}
             />
@@ -478,6 +508,7 @@ function TurnRowBase({ turn, result }: { turn: Turn; result?: TurnResult }) {
 export const TurnRow = memo(
   TurnRowBase,
   (prev, next) =>
+    prev.loadDetail === next.loadDetail && prev.turn.summary === next.turn.summary &&
     prev.turn.running === next.turn.running && prev.result === next.result && sameEvents(prev.turn.events, next.turn.events),
 )
 
