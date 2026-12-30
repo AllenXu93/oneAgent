@@ -237,7 +237,7 @@ func (a *App) settingsMemory(c *ui.Context) {
 			a.pickChip(c, "idle-memory", format(p.IdleMinutes), "调整空闲时间", pickSpec{large: true, min: 160, max: 220, sections: []pickSection{{options: opts}}}, func(v string) { p.IdleMinutes, _ = strconv.Atoi(v) })
 		})
 		ui.Divider(c)
-		preferenceToggle(c, "自动归档复盘分支", "原对话保留在列表中。", &p.ArchiveFork)
+		preferenceToggle(c, "自动归档复盘分支", "保留原对话。Codex 分支同步归档，其他引擎仅在 oneAgent 归档。", &p.ArchiveFork)
 	})
 	preferenceGroup(c, "每日复盘", func() {
 		preferenceToggle(c, "每天定时整理", "按本机时间处理新增内容，去重并更新核心记忆。错过后自动补跑。", &p.Daily)

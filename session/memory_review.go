@@ -19,6 +19,23 @@ import (
 const MemoryReviewLabel = "oneagent.memory.review"
 const memoryArchiveLabel = "oneagent.memory.archive"
 
+func (s Session) autoArchiveReview() bool {
+	return s.ForkedFrom != "" && s.NoTools && s.Labels[MemoryReviewLabel] != "" && s.Labels[memoryArchiveLabel] == "true"
+}
+
+// The worker owns the fork result even if the scheduler restarts. Never
+// fall back to the resume ID, which belongs to the original conversation.
+func archiveReview(ctx context.Context, s Session, nativeID string, env []string) error {
+	if !s.autoArchiveReview() || nativeID == "" {
+		return nil
+	}
+	// The fork has exited. Its managed metadata still describes the active
+	// turn until the worker publishes the result below.
+	child := Session{Engine: s.Engine, Binary: s.Binary, NativeID: nativeID, ForkedFrom: s.ForkedFrom}
+	child.Env = s.Env
+	return archiveNative(ctx, child, env, true)
+}
+
 // Use only the parent's actual engine, binary, model and workspace. No fallback
 // to resume: resuming would write the review prompt into the source history.
 func (m *Manager) ReviewMemory(ctx context.Context, r memory.ForkRequest) (memory.ForkResult, error) {
@@ -56,11 +73,6 @@ func (m *Manager) ReviewMemory(ctx context.Context, r memory.ForkRequest) (memor
 	result, err := m.WaitTurn(ctx, child.ID, child.TurnID)
 	if err != nil || result.Status != StatusCompleted || result.NativeID == "" || result.NativeID == parent.NativeID {
 		return out, errors.New("复盘分支未能独立完成，请检查原 Agent 登录与版本")
-	}
-	if r.Archive {
-		if _, err = m.Archive(ctx, child.ID, true); err != nil {
-			return out, errors.New("复盘分支归档失败")
-		}
 	}
 	current, err := readSession(m.root, parent.ID)
 	if err != nil || current.Archived || current.NativeID != parent.NativeID || current.TurnID != parent.TurnID || current.Active != nil || len(current.Queue) > 0 || !current.Updated.Equal(parent.Updated) {

@@ -51,7 +51,7 @@ func (s *Store) SetArchived(ctx context.Context, key Key, archived bool) error {
 		return err
 	}
 	if n == 0 {
-		return fmt.Errorf("no session %s:%s in the local store", key.Engine, key.NativeID)
+		return fmt.Errorf("%s:%s: %w", key.Engine, key.NativeID, ErrSessionNotCollected)
 	}
 	return nil
 }

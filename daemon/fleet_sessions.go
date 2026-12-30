@@ -608,23 +608,12 @@ func (f *Fleet) Archive(ctx context.Context, key string, archived bool) error {
 		return fmt.Errorf("未知 session %s", key)
 	}
 	switch r.kind {
-	case fleetManaged:
-		found, err := f.manager.Archive(ctx, r.managed, archived)
+	case fleetManaged, fleetLocal:
+		_, err := f.manager.ArchiveLocal(ctx, f.db, r.managed, local.Key{Engine: r.engine, NativeID: r.native}, archived)
 		if err != nil {
 			return err
 		}
-		if f.db != nil && found.NativeID != "" {
-			_ = f.db.SetArchived(ctx, local.Key{Engine: found.Engine, NativeID: found.NativeID}, archived)
-		}
-		f.publishConversation(key)
-		return nil
-	case fleetLocal:
-		if f.db == nil {
-			return errors.New("没有本地采集库")
-		}
-		if err := f.db.SetArchived(ctx, local.Key{Engine: r.engine, NativeID: r.native}, archived); err != nil {
-			return err
-		}
+		f.invalidateLocalRows()
 		f.publishConversation(key)
 		return nil
 	case fleetRemote:

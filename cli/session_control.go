@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -231,12 +230,12 @@ func stopCommand(opts *options) *cobra.Command {
 	return cmd
 }
 
-// archiveCommand builds archive and unarchive. Archiving only hides a session from the
-// lists; nothing is stopped or deleted. S is a managed ID or engine:native_id.
+// archiveCommand builds archive and unarchive. Supported drivers also archive natively.
+// Nothing is stopped or deleted. S is a managed ID or engine:native_id.
 func archiveCommand(opts *options, undo bool) *cobra.Command {
-	use, short := "archive S", "put a session away; it stays out of the lists"
+	use, short := "archive S", "archive a session in oneAgent and supported agents"
 	if undo {
-		use, short = "unarchive S", "bring an archived session back to the lists"
+		use, short = "unarchive S", "restore a session in oneAgent and supported agents"
 	}
 	return &cobra.Command{
 		Use:   use,
@@ -244,7 +243,7 @@ func archiveCommand(opts *options, undo bool) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
-			ctx := context.Background()
+			ctx := cmd.Context()
 			id := args[0]
 			manager, db, err := openLocal(opts, stderr)
 			if err != nil {
@@ -256,7 +255,7 @@ func archiveCommand(opts *options, undo bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err = db.SetArchived(ctx, local.Key{Engine: ref.Engine, NativeID: ref.NativeID}, !undo); err != nil {
+				if _, err = manager.ArchiveLocal(ctx, db, "", local.Key{Engine: ref.Engine, NativeID: ref.NativeID}, !undo); err != nil {
 					return err
 				}
 				row, err := db.GetSession(ctx, ref)
@@ -265,14 +264,9 @@ func archiveCommand(opts *options, undo bool) *cobra.Command {
 				}
 				return output(row, opts, stdout)
 			}
-			found, err := manager.Archive(ctx, id, !undo)
+			found, err := manager.ArchiveLocal(ctx, db, id, local.Key{}, !undo)
 			if err != nil {
 				return err
-			}
-			// A managed session may also have a collected row; keep it in step so the
-			// shared database knows too. A session never collected has no row.
-			if found.NativeID != "" {
-				_ = db.SetArchived(ctx, local.Key{Engine: found.Engine, NativeID: found.NativeID}, !undo)
 			}
 			return printSession(found, opts, stdout)
 		},

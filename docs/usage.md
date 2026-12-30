@@ -187,7 +187,9 @@ oneagent session search --cwd ~/work --engine codex "panic"
 
 `stop` 对已经结束的 session 是 no-op：终态不会被改写。
 
-想从列表里收起来又不想删的，用 `session archive`。归档只改可见性：默认列表和 `--all` 都不再显示它，`session list --archived` 可以再看到，`session unarchive` 放回列表；会话文件、事件和状态都不动，也不会停止正在跑的会话。S 可以是托管 ID，也可以是 `engine:native_id`：
+用 `session archive` 收起会话。默认列表和 `--all` 隐藏已归档的会话，`session list --archived` 可以查看，`session unarchive` 可以恢复。S 可以是托管 ID 或 `engine:native_id`。
+
+Codex 会话会同步归档到 Codex，恢复时也会同步。请等当前轮次结束后操作。手动归档时如果 Codex 拒绝操作，oneAgent 会返回错误并保留原标记。其他引擎目前只在 oneAgent 中归档。归档不会删除对话。
 
 ```sh
 oneagent session archive 5b3bfe0b974a78a5b1ded047

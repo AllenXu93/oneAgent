@@ -490,6 +490,13 @@ func (d *daemon) recordManaged(ctx context.Context) error {
 		if err = d.db.RecordManaged(ctx, key, s.ID, status, reason, s.Name); err != nil {
 			return err
 		}
+		// Background reviews bypass the interactive fleet archive path. The
+		// collected row also feeds other machines, so mirror their initial flag.
+		if s.Archived && s.Labels[session.MemoryReviewLabel] != "" && s.ForkedFrom != "" {
+			if err = d.db.SetArchived(ctx, key, true); err != nil {
+				return err
+			}
+		}
 		d.managed[key] = now
 		// A turn, its queue or a takeover changed the row a window shows.
 		keys := []string{s.ID}

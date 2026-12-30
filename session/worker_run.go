@@ -315,6 +315,14 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 		}
 		finalizer = &FinalizerRecord{Name: active.Finalizer, State: state}
 	}
+	if active.N == 1 && session.autoArchiveReview() {
+		// Archiving is separate from inference. A native sync failure must not
+		// launch another review or throw away an already verified result.
+		if err := archiveReview(ctx, session, firstOf(result.NativeID, session.NativeID), engine.AgentEnv()); err != nil {
+			fmt.Fprintln(w.stderr, "archive review:", err)
+			w.event(engine.Event{Type: engine.TypeNotice, Text: "原生复盘分支归档失败，可用 oneagent session archive " + session.ID + " 重试。"})
+		}
+	}
 	// Saved before the session says the turn ended: a host that sees it resting can
 	// read the result. Closing done tells a waiting cancel that it is there.
 	saved := turnResultOf(active, result, status, kind, finalizer)
@@ -370,9 +378,6 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 	}
 	var used string
 	w.save("end this turn", func(s *Session) {
-		if memoryReview && session.Labels[memoryArchiveLabel] == "true" && active.N == 1 {
-			s.Archived = true
-		}
 		queuedByCodex := s.Active != nil && s.Active.CodexQueue != nil
 		s.Active = nil
 		if result.Err == nil && !compact && !queuedByCodex {

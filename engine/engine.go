@@ -564,6 +564,18 @@ func checkCompact(d Driver, req Request) (Request, error) {
 	return checkRequest(d, d.Capabilities(), req)
 }
 
+// SessionArchiver is optional. Implement only reversible, native archive
+// operations. Drivers must not delete history or run a model to hide a thread.
+type SessionArchiver interface {
+	SetArchived(ctx context.Context, target ArchiveTarget, archived bool) error
+}
+
+type ArchiveTarget struct {
+	NativeID string
+	Bin      string
+	Env      []string
+}
+
 // SkillLister is optional: a driver whose CLI reads skills from conventional directories.
 // Each directory holds one folder per skill, with a SKILL.md in it.
 type SkillLister interface {

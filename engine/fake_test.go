@@ -375,6 +375,21 @@ func fakeCodex() {
 		case "thread/start":
 			thread = fakeNewID
 			reply(req.ID, fmt.Sprintf(`{"thread":{"id":%q},"model":%q}`, thread, fakeModel))
+		case "thread/read":
+			dir, status := "sessions/2026/12/31", "idle"
+			if fakeMode() == "archived" {
+				dir = "archived_sessions"
+			}
+			if fakeMode() == "archive-active" {
+				status = "active"
+			}
+			reply(req.ID, fmt.Sprintf(`{"thread":{"id":%q,"path":"/home/codex/%s/test.jsonl","status":{"type":%q}}}`, req.Params.ThreadID, dir, status))
+		case "thread/archive", "thread/unarchive":
+			if fakeMode() == "archive-error" {
+				fakePrint(fmt.Sprintf(`{"id":%s,"error":{"code":-32600,"message":"cannot archive thread"}}`, req.ID))
+				continue
+			}
+			reply(req.ID, `{}`)
 		case "thread/fork":
 			thread = fakeForkID
 			switch fakeMode() {
