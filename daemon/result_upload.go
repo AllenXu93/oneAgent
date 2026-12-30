@@ -700,7 +700,20 @@ func (d *daemon) requeueReadyMissingSummaries(ctx context.Context) error {
 		}
 		d.recordMissingSummaryProbes(ctx, rawKey, canonicalKey, turn, 0, 0, nil, nil, nil)
 	}
-	for _, item := range missing {
+	// MissingImageSummaries is ordered by session and turn. Resume by key
+	// because entries may have appeared or disappeared between passes.
+	start := 0
+	for start < len(missing) && (missing[start].Session < d.nextMissing.Session ||
+		missing[start].Session == d.nextMissing.Session && missing[start].Turn < d.nextMissing.Turn) {
+		start++
+	}
+	d.nextMissing = local.ResultPending{}
+	for i := range missing {
+		item := missing[(start+i)%len(missing)]
+		if i > 0 && i%8 == 0 && len(d.uploadWake) > 0 {
+			d.nextMissing = item
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}

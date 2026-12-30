@@ -232,6 +232,55 @@ func (m *machine) sync2(t *testing.T) {
 	}
 }
 
+func TestUploadFollowsCodexAfterManagedCompletion(t *testing.T) {
+	ctx := t.Context()
+	sink := newFlaky()
+	d := newMachine(t, sink, "mac").d
+	key := local.Key{Engine: "codex", NativeID: "resumed"}
+	ref := store.Ref{Machine: "mac", Engine: key.Engine, NativeID: key.NativeID}
+	id := strings.Repeat("b", 24)
+	dir := filepath.Join(d.sessions.Root(), id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().UTC().Add(-time.Minute)
+	metadata, err := json.Marshal(session.Session{
+		ID: id, NativeID: key.NativeID, Engine: key.Engine, CWD: "/work",
+		Status: session.StatusCompleted, Created: end.Add(-time.Minute), Updated: end,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "metadata.json"), metadata, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.db.RecordManaged(ctx, key, id, store.StatusCompleted, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range []struct{ state, want string }{
+		{engine.StateOpen, store.StatusCompleted}, // older native snapshot
+		{engine.StateOpen, store.StatusInProgress},
+		{engine.StateDone, store.StatusCompleted},
+		{engine.StateOpen, store.StatusInProgress},
+		{engine.StateAsking, store.StatusIncomplete},
+	} {
+		at := end.Add(time.Duration(2*i-1) * time.Second)
+		if err := d.db.Commit(ctx, key, local.Step{
+			Complete: true, Updated: at, Meta: engine.SessionMeta{CWD: "/work", State: step.state},
+			Events: []store.Event{{Offset: int64(i + 1), Event: engine.Event{Type: engine.TypeUser, Text: "next", Time: at}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.upload(ctx); err != nil {
+			t.Fatal(err)
+		}
+		row, err := sink.GetSession(ctx, ref)
+		if err != nil || row.Status != step.want || row.ManagedID != id || (step.state == engine.StateAsking && row.IncompleteReason != store.ReasonInputRequired) {
+			t.Fatalf("step %d: got %s (%s), want %s, err=%v", i, row.Status, row.IncompleteReason, step.want, err)
+		}
+	}
+}
+
 func TestUploadFollowsNativeActivityAfterManagedFailure(t *testing.T) {
 	db := newFlaky()
 	a := newMachine(t, db, "mac")
@@ -700,5 +749,36 @@ func TestStartupProbeReusesCatalogUntilBinaryChanges(t *testing.T) {
 	}
 	if info, _, err := a.d.db.MachineInfo(t.Context()); err != nil || len(info.CLIs) != 0 {
 		t.Fatalf("stale CLI after restart: %v", err)
+	}
+}
+
+func TestMissingImageChecksYieldToNewUploadsAndResume(t *testing.T) {
+	d := newMachine(t, nil, "mac").d
+	// Without worker files these markers remain missing across passes.
+	d.sessions = nil
+	ctx := t.Context()
+	for i := range 17 {
+		if err := d.db.MarkResultSummaryMissingImages(ctx, "session", fmt.Sprintf("t%02d", i), true, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wake := make(chan struct{}, 1)
+	wake <- struct{}{}
+	d.uploadWake = wake
+	for _, want := range []int{8, 16, 17} {
+		if err := d.requeueReadyMissingSummaries(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(d.summaryMissingProbes); got != want || len(wake) != 1 {
+			t.Fatalf("checked %d, want %d, queued wake=%d", got, want, len(wake))
+		}
+	}
+	<-wake
+	d.summaryMissingProbes = nil
+	if err := d.requeueReadyMissingSummaries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(d.summaryMissingProbes); got != 17 {
+		t.Fatalf("idle pass checked %d, want 17", got)
 	}
 }

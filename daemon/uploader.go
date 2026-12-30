@@ -315,6 +315,11 @@ func (d *daemon) managedRow(ctx context.Context, row *store.Session) {
 	if err != nil {
 		return
 	}
+	// The gateway must age an open native turn itself. Freezing its inferred
+	// status here would leave it running forever if the CLI stops writing.
+	if row.NativeSupersedesManaged(s.Updated) {
+		row.Status, row.IncompleteReason = "", ""
+	}
 	if s.Name != "" {
 		row.CustomTitle = s.Name
 	}

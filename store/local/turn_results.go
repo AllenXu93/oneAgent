@@ -2728,13 +2728,18 @@ func (s *Store) RevokeResultArtifact(ctx context.Context, session, turn, id stri
 	})
 }
 
+// Match the partial conversation_events_turn index, skipping tombstones.
+// CROSS JOIN keeps json_each before the asset lookup so SQLite can seek by
+// (session, id) instead of scanning every asset for each event in the turn.
+const resultTurnImagesFrom = `FROM conversation_events e JOIN json_each(NULLIF(e.event,''),'$.parts') p
+		CROSS JOIN result_assets a ON a.session=e.conversation AND a.id=json_extract(p.value,'$.attachment_id')
+		WHERE e.conversation=? AND e.event <> '' AND json_extract(e.event,'$.turn_id')=?`
+
 // ResultTurnImages returns occurrence IDs in message order. The JSON event
 // journal is the authority for ordering and turn association after reconciliation.
 func (s *Store) ResultTurnImages(ctx context.Context, session, turn string) ([]turnresult.Asset, error) {
 	rows, err := s.readDB.QueryContext(ctx, `SELECT DISTINCT a.asset, e.seq, CAST(p.key AS INTEGER)
-		FROM conversation_events e JOIN json_each(NULLIF(e.event,''),'$.parts') p
-		JOIN result_assets a ON a.session=e.conversation AND a.id=json_extract(p.value,'$.attachment_id')
-		WHERE e.conversation=? AND json_extract(NULLIF(e.event,''),'$.turn_id')=? ORDER BY e.seq,CAST(p.key AS INTEGER) LIMIT ?`,
+		`+resultTurnImagesFrom+` ORDER BY e.seq,CAST(p.key AS INTEGER) LIMIT ?`,
 		session, turn, turnresult.MaxAssets)
 	if err != nil {
 		return nil, err
@@ -2758,7 +2763,7 @@ func (s *Store) ResultTurnImages(ctx context.Context, session, turn string) ([]t
 
 func (s *Store) HasResultTurn(ctx context.Context, session, turn string) (bool, error) {
 	var exists bool
-	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events WHERE conversation=? AND json_extract(NULLIF(event,''),'$.turn_id')=?)`,
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_events WHERE conversation=? AND event <> '' AND json_extract(event,'$.turn_id')=?)`,
 		session, turn).Scan(&exists)
 	return exists, err
 }
@@ -2871,9 +2876,7 @@ func (s *Store) ResultTurnMissingState(ctx context.Context, session, turn string
 		return nil, 0, 0, hasEvents, err
 	}
 	rows, err := s.readDB.QueryContext(ctx, `SELECT DISTINCT a.asset, a.digest, a.source, e.seq, CAST(p.key AS INTEGER)
-		FROM conversation_events e JOIN json_each(NULLIF(e.event,''),'$.parts') p
-		JOIN result_assets a ON a.session=e.conversation AND a.id=json_extract(p.value,'$.attachment_id')
-		WHERE e.conversation=? AND json_extract(NULLIF(e.event,''),'$.turn_id')=?
+		`+resultTurnImagesFrom+`
 		ORDER BY e.seq, CAST(p.key AS INTEGER) LIMIT ?`,
 		session, turn, turnresult.MaxAssets)
 	if err != nil {
