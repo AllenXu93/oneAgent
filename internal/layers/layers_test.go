@@ -131,12 +131,15 @@ func TestLowerLayersImportNothingAbove(t *testing.T) {
 	allowed := map[string][]string{
 		// testwait is a leaf: it imports the standard library only, and caps the
 		// intervals a driver keeps for a real CLI.
-		// The message contract is a leaf. Native codecs can depend only on
-		// that contract, never on the registry, orchestration or storage.
+		// Message and action contracts are leaves. Native codecs may use
+		// them without depending on orchestration, storage or the registry.
 		"engine/driver/message": {},
-		"engine/driver/codex":   {"engine/driver/message"},
-		"engine/driver/pi":      {"engine/driver/message"},
-		"engine":                {"internal/testwait", "engine/driver/message", "engine/driver/codex", "engine/driver/pi"},
+		"engine/driver/action":  {},
+		"engine/driver/claude":  {"engine/driver/action"},
+		"engine/driver/acp":     {"engine/driver/action"},
+		"engine/driver/codex":   {"engine/driver/message", "engine/driver/action"},
+		"engine/driver/pi":      {"engine/driver/message", "engine/driver/action"},
+		"engine":                {"internal/testwait", "engine/driver/message", "engine/driver/action", "engine/driver/codex", "engine/driver/pi", "engine/driver/acp", "engine/driver/claude"},
 		"gatewayhttp":           {},
 		"turnreview":            {},
 		"pullreview":            {},

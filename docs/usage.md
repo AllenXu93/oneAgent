@@ -122,7 +122,7 @@ $ oneagent session wait 5b3bfe0b974a78a5b1ded047
 
 `--model` 和 `--effort` 可选，不写就用 CLI 的默认值。`--effort` 的档位是 `off minimal low medium high xhigh max`，CLI 不支持的档位就近映射；只有 `off` 不支持时直接报错。
 
-引擎可以是 `agy`、`claude`、`codex`、`pi`。所有 session 都免审批运行。
+引擎可以是 `agy`、`claude`、`codex`、`grok`、`pi`。默认保留免审批运行策略。桌面新建对话时可开启[审批与问答](session-agent-actions.md)。
 
 `--env NAME=VALUE` 给这个 session 的每一轮设置一个环境变量，可重复。它和进程自己的环境合并，同名时以它为准；`ONEAGENT_*`、`SENATE_*`、`SENTA_*` 和 `CLAUDECODE` 不会从本进程继承。值保存在 session 的元数据文件里，不出现在 `session show` 的 JSON 输出中：
 

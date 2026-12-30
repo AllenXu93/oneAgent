@@ -170,6 +170,9 @@ func acpPrompt(req Request, engineID string) ([]map[string]string, error) {
 
 // A fallback that only takes text can send image paths when the caller allows degradation.
 func acpFallback(req Request, engineID string, reason error) (Request, error) {
+	if req.Interactive && !req.NoTools {
+		return req, fmt.Errorf("%w: %s needs ACP for interactive approval: %w", ErrUnsupported, engineID, reason)
+	}
 	if len(req.Images) == 0 {
 		return req, nil
 	}

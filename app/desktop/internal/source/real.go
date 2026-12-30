@@ -526,7 +526,8 @@ func engineInfo(e daemonapi.FleetEngine) EngineInfo {
 // NewSession starts a new managed session with its first message.
 func (s *Sessions) NewSession(ctx context.Context, req NewSessionRequest) (SendResult, error) {
 	result, err := s.conversations.NewSession(ctx, daemonapi.FleetNewSession{
-		Engine: req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace,
+		Interactive: req.Interactive,
+		Engine:      req.Engine, Machine: req.Machine, Dir: req.Dir, Workspace: req.Workspace,
 		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
 		Text: req.Text, Images: req.Images, Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier, RequestID: req.RequestID,
 	})

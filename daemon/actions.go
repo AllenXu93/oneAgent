@@ -37,7 +37,7 @@ func (f *Fleet) ReplyAction(ctx context.Context, p FleetActionReply) error {
 }
 
 func (d *daemon) replyAction(ctx context.Context, c store.Command) error {
-	if c.ActionReply == nil || c.Engine != "codex" || c.NativeID == "" {
+	if c.ActionReply == nil || c.Engine == "" || c.NativeID == "" {
 		return engine.ErrActionGone
 	}
 	ref := store.Ref{Machine: d.cfg.Machine, Engine: c.Engine, NativeID: c.NativeID}

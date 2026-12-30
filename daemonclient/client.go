@@ -374,7 +374,11 @@ func (c *ConversationClient) Usage(ctx context.Context, opts store.UsageOptions)
 // NewSession starts a conversation on this machine or another one.
 func (c *ConversationClient) NewSession(ctx context.Context, p daemonapi.FleetNewSession) (daemonapi.FleetSendResult, error) {
 	var out daemonapi.FleetSendResult
-	err := c.post(ctx, "/fleet/new", p, &out)
+	path := "/fleet/new"
+	if p.Interactive {
+		path += "/interactive"
+	}
+	err := c.post(ctx, path, p, &out)
 	return out, err
 }
 

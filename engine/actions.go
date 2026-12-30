@@ -5,67 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
-	"unicode/utf8"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/action"
 )
 
-// Action is a CLI request that requires an answer on its owning turn.
-type Action struct {
-	ID        string           `json:"id"`
-	Kind      string           `json:"kind"`
-	Reason    string           `json:"reason,omitempty"`
-	Command   string           `json:"command,omitempty"`
-	CWD       string           `json:"cwd,omitempty"`
-	Decisions []string         `json:"decisions,omitempty"`
-	Questions []ActionQuestion `json:"questions,omitempty"`
-}
-
-type ActionQuestion struct {
-	ID       string         `json:"id"`
-	Header   string         `json:"header,omitempty"`
-	Question string         `json:"question"`
-	Options  []ActionOption `json:"options,omitempty"`
-	IsOther  bool           `json:"isOther,omitempty"`
-}
-
-type ActionOption struct {
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
-}
-
-type ActionReply struct {
-	Decision string            `json:"decision,omitempty"`
-	Answers  map[string]string `json:"answers,omitempty"`
-}
+type Action = action.Action
+type ActionQuestion = action.ActionQuestion
+type ActionOption = action.ActionOption
+type ActionReply = action.ActionReply
 
 var ErrActionGone = errors.New("this request is no longer waiting for an answer")
 
-func (a Action) wireReply(answer ActionReply) (any, error) {
-	if a.Kind != "input" {
-		if !slices.Contains(a.Decisions, answer.Decision) || len(answer.Answers) != 0 {
-			return nil, errors.New("this approval decision is unavailable")
-		}
-		return map[string]string{"decision": answer.Decision}, nil
-	}
-	if answer.Decision != "" || len(answer.Answers) != len(a.Questions) {
-		return nil, errors.New("answer each question")
-	}
-	answers := make(map[string]any, len(a.Questions))
-	for _, question := range a.Questions {
-		value := strings.TrimSpace(answer.Answers[question.ID])
-		if value == "" || len(value) > 4096 || !utf8.ValidString(value) {
-			return nil, errors.New("answer each question with no more than 4096 bytes of text")
-		}
-		if len(question.Options) > 0 && !question.IsOther &&
-			!slices.ContainsFunc(question.Options, func(option ActionOption) bool { return option.Label == value }) {
-			return nil, errors.New("select an available answer")
-		}
-		answers[question.ID] = map[string][]string{"answers": {value}}
-	}
-	return map[string]any{"answers": answers}, nil
-}
-
-func (a Action) event(kind string) Event {
+func actionEvent(a Action, kind string) Event {
 	raw, _ := json.Marshal(a)
 	return Event{Type: TypeNotice, Kind: kind, CallID: a.ID, Input: raw}
 }
@@ -82,8 +33,21 @@ func ValidateActionAnswer(actionID, turnID string, answer ActionReply) error {
 	if _, err := hex.DecodeString(actionID); err != nil {
 		return errors.New("invalid action ID")
 	}
-	if (answer.Decision == "") == (len(answer.Answers) == 0) || len(answer.Decision) > 64 || len(answer.Answers) > 3 {
-		return errors.New("an approval decision or one to three answers are required")
+	if (answer.Decision == "") == (len(answer.Answers) == 0) || len(answer.Decision) > 64 || len(answer.Answers) > 4 || len(answer.Choices) > 4 {
+		return errors.New("an approval decision or one to four answers are required")
+	}
+	for key, labels := range answer.Choices {
+		value, ok := answer.Answers[key]
+		if !ok || len(labels) == 0 {
+			return errors.New("missing answer")
+		}
+		size := len(value)
+		for _, label := range labels {
+			size += len(label) + 2
+			if label == "" || size > 4098 {
+				return errors.New("invalid selection")
+			}
+		}
 	}
 	for key, value := range answer.Answers {
 		if key == "" || len(key) > 256 || len(value) > 4096 {

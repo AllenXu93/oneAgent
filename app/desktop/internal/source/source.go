@@ -235,10 +235,11 @@ type EngineInfo struct {
 // directory or workspace and the choices the user made. Model and Effort are
 // empty for the CLI's default.
 type NewSessionRequest struct {
-	Engine    string
-	Machine   string // empty or this machine runs it locally; another machine through the gateway
-	Dir       string
-	Workspace string
+	Interactive bool
+	Engine      string
+	Machine     string // empty or this machine runs it locally; another machine through the gateway
+	Dir         string
+	Workspace   string
 	// CreateWorkspace registers Dir as a workspace on the machine that runs
 	// the session, then starts there. It is how a workspace is added to a
 	// remote machine without leaving this window.

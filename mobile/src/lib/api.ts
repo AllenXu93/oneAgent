@@ -483,7 +483,7 @@ export const api = {
     return request<{ repository: string; result: T }>(gateway, token, sessionPath(ref) + '/pull-requests',
       { method: 'POST', body: JSON.stringify(query) }, 75_000)
   },
-  replyAction(gateway: string, token: string, ref: Ref, turn: string, action: string, answer: { decision?: string; answers?: Record<string, string> }) {
+  replyAction(gateway: string, token: string, ref: Ref, turn: string, action: string, answer: { decision?: string; answers?: Record<string, string>; choices?: Record<string, string[]> }) {
     return request<void>(gateway, token, sessionPath(ref) + `/turns/${encodeURIComponent(turn)}/actions/${encodeURIComponent(action)}`, {
       method: 'POST', body: JSON.stringify(answer),
     })

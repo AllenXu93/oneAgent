@@ -25,6 +25,7 @@ const noWorkspace = "不使用 workspace"
 // the agent, model and effort the first message starts with. The session does
 // not exist until that message is sent.
 type newChatState struct {
+	Interactive                bool
 	defaultsEngine             string
 	presetID                   string
 	beforePreset               source.WorkspaceDefaults
@@ -557,6 +558,8 @@ func (a *App) newChatView(c *ui.Context) {
 								a.newChatMachineChip(c, nc)
 								workspaceLabel = a.newChatWorkspaceChip(c, nc)
 								a.newChatWorktreeChip(c, nc)
+								ui.Checkbox(c, &nc.Interactive, "审批与问答").Disabled(nc.sending).
+									Tooltip("在此对话中处理智能体发起的权限请求和提问。远端需要新版网关和 daemon。")
 							})
 						}
 
@@ -1167,7 +1170,7 @@ func (a *App) createSession() bool {
 		}
 	}
 	req := source.NewSessionRequest{
-		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws,
+		Engine: info.ID, Machine: nc.Machine, Dir: dir, Workspace: ws, Interactive: nc.Interactive,
 		CreateWorkspace: create, Worktree: worktree, Text: prompt,
 		Images: images, Model: nc.Model, Effort: nc.Effort,
 		ServiceTier: codexSpeed(info, nc.Model, nc.ServiceTier),

@@ -285,9 +285,11 @@ func claudeArgs(req Request) []string {
 		"-p",
 		"--output-format", "stream-json",
 		"--verbose",
-		"--permission-mode", "bypassPermissions",
-		// Nobody can answer this tool in a headless turn, so it would hang.
-		"--disallowedTools", "AskUserQuestion",
+	}
+	if req.Interactive && !req.NoTools {
+		args = append(args, "--permission-mode", "default", "--permission-prompt-tool", "stdio")
+	} else {
+		args = append(args, "--permission-mode", "bypassPermissions", "--disallowedTools", "AskUserQuestion")
 	}
 	if req.Resume != "" {
 		args = append(args, "--resume", req.Resume)
@@ -388,6 +390,7 @@ func (d claudeDriver) Compact(ctx context.Context, req Request, sink Sink) (*Tur
 	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
+	req.Interactive = false // one-shot compactions have no input channel
 	req.Prompt = "/compact"
 	if prompt := strings.TrimSpace(req.CompactPrompt); prompt != "" {
 		req.Prompt += " " + prompt

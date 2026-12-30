@@ -66,8 +66,9 @@ func (f *Fleet) newSession(ctx context.Context, req FleetNewSession) (FleetSendR
 		CreateWorkspace: create,
 		Worktree:        strings.TrimSpace(req.Worktree),
 		Settings: session.SessionSettings{
-			Model:  strings.TrimSpace(req.Model),
-			Effort: strings.TrimSpace(req.Effort),
+			Interactive: req.Interactive,
+			Model:       strings.TrimSpace(req.Model),
+			Effort:      strings.TrimSpace(req.Effort),
 		},
 		Turn: session.TurnSpec{Prompt: text, Images: req.Images, ServiceTier: strings.TrimSpace(req.ServiceTier)},
 	})
@@ -86,7 +87,7 @@ func (f *Fleet) newRemoteSession(ctx context.Context, machine string, req FleetN
 		return FleetSendResult{}, f.remoteUnavailable("在机器 " + machine + " 上新建对话")
 	}
 	command := store.Command{
-		Kind: "run", Engine: req.Engine, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
+		Kind: "run", Engine: req.Engine, Interactive: req.Interactive, CWD: strings.TrimSpace(req.Dir), Workspace: strings.TrimSpace(req.Workspace),
 		CreateWorkspace: strings.TrimSpace(req.CreateWorkspace), Worktree: strings.TrimSpace(req.Worktree),
 		Prompt: strings.TrimSpace(req.Text), Images: req.Images, Model: strings.TrimSpace(req.Model), Effort: strings.TrimSpace(req.Effort),
 		ServiceTier: strings.TrimSpace(req.ServiceTier),

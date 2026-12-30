@@ -651,7 +651,10 @@ const WorkspaceRulesKind = "workspace-rules"
 // Version 13 adds renaming a native session on its owning machine.
 // Version 14 adds per-turn Codex service tier overrides (Fast / Standard).
 // Version 15 lists one level of directories on the target machine.
-const CommandVersion = CommandBrowseVersion
+// Version 16 prevents older daemons silently dropping interactive mode.
+const CommandVersion = CommandInteractiveVersion
+
+const CommandInteractiveVersion = 16
 
 const CommandBrowseVersion = 15
 
@@ -671,6 +674,9 @@ const (
 // RequiredVersion is the lowest format that can carry this command. A command says this
 // rather than CommandVersion, so an older daemon still takes what it can run correctly.
 func (c Command) RequiredVersion() int {
+	if c.Interactive {
+		return CommandInteractiveVersion
+	}
 	if c.Kind == "browse_dirs" {
 		return CommandBrowseVersion
 	}
@@ -729,6 +735,7 @@ func (c Command) IsAgyCopy() bool {
 // Command is what a daemon accepts from another machine. It deliberately has no binary
 // path or free arguments: database access must not mean running an arbitrary program.
 type Command struct {
+	Interactive bool               `json:"interactive,omitempty"`
 	ForkTarget  *engine.ForkTarget `json:"fork_target,omitempty"`
 	Handoff     json.RawMessage    `json:"handoff,omitempty"`
 	Version     int                `json:"version,omitempty"`

@@ -455,7 +455,7 @@ func TestFleetNewSessionOnARemoteMachineDispatchesARun(t *testing.T) {
 	}
 	f, _ := newTestFleet(t, remote)
 	result, err := f.NewSession(context.Background(), FleetNewSession{
-		Engine: "claude", Machine: "cloud", Dir: "/srv", Text: "hello", Model: "m1",
+		Engine: "claude", Machine: "cloud", Dir: "/srv", Text: "hello", Model: "m1", Interactive: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -465,7 +465,7 @@ func TestFleetNewSessionOnARemoteMachineDispatchesARun(t *testing.T) {
 	}
 	command := remote.commands[0]
 	if command.Kind != "run" || command.Engine != "claude" || command.CWD != "/srv" ||
-		command.Prompt != "hello" || command.Model != "m1" {
+		!command.Interactive || command.Prompt != "hello" || command.Model != "m1" {
 		t.Fatalf("command = %+v", command)
 	}
 	if result.Key != "r:cloud:claude:n1" || result.ManagedID != "m1" || result.Kind != "remote" {

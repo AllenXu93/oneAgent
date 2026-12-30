@@ -45,12 +45,25 @@ func startGrokACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		}
 		t.id = string(id)
 	}
-	args := []string{"--sandbox", "workspace", "agent", "--no-leader", "--always-approve"}
+	interactive := req.Interactive && !req.NoTools
+	args := []string{"--sandbox", "workspace", "agent", "--no-leader"}
+	if !interactive {
+		args = append(args, "--always-approve")
+	}
 	if model := grokModel(req); model != "" {
 		args = append(args, "--model", model)
 	}
 	args = append(args, "stdio")
+	actions := newTurnActions(req, sink)
 	rpc, err := startRPC(ctx, "grok ACP", acpRPC, req, sink, args, rpcHandlers{
+		interactive: actions.acpHandler(interactive, func() string {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if t.ended {
+				return ""
+			}
+			return t.id
+		}),
 		notify: t.notify,
 		reply:  t.reply,
 		request: func(method string) {
@@ -75,6 +88,7 @@ func startGrokACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 
 	done := make(chan Result, 1)
 	go func() {
+		defer actions.close()
 		select {
 		case <-t.done:
 			_ = rpc.stdin.Close()
@@ -95,9 +109,13 @@ func startGrokACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 		}
 		done <- t.result
 	}()
-	return &Turn{Done: done, Steer: func(ctx context.Context, text string) error {
+	turn := &Turn{Done: done, Steer: func(ctx context.Context, text string) error {
 		return t.steer(ctx, rpc, text)
-	}}, nil
+	}}
+	if interactive {
+		turn.ReplyAction = actions.reply
+	}
+	return turn, nil
 }
 
 type grokACPConfig struct {

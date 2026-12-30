@@ -17,6 +17,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/gateway"
+	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
@@ -52,21 +53,42 @@ while IFS= read -r line; do
 done
 `
 
+const claudeActionFixture = `#!/bin/sh
+case "$*" in *"--permission-mode default --permission-prompt-tool stdio"*) ;; *) exit 2 ;; esac
+read -r first
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"native-action"}' '{"type":"user","isReplay":true,"session_id":"native-action"}'
+printf '%s\n' '{"type":"control_request","request_id":"allow","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"printf hello"}}}'
+read -r permission
+case "$permission" in *'"request_id":"allow"'*'"behavior":"allow"'*'"updatedInput":{"command":"printf hello"}'*) ;; *) exit 3 ;; esac
+printf '%s\n' '{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Colors?","multiSelect":true,"options":[{"label":"Blue"},{"label":"Green"}]},{"question":"Details?"}]}}}'
+read -r answer
+case "$answer" in *'"request_id":"ask"'*'"answers":{"Colors?":"Blue, Green, Other","Details?":"Follow the example"}'*'"questions":'*'"type":"control_response"'*) ;; *) exit 4 ;; esac
+printf '%s\n' '{"type":"result","subtype":"success","session_id":"native-action","result":"received"}'
+`
+
 func TestManagedCodexActionsUseOriginalTurnAndNativeRequest(t *testing.T) {
+	testManagedActions(t, "codex", codexActionFixture)
+}
+
+func TestManagedClaudeActionsUseOriginalTurnAndNativeRequest(t *testing.T) {
+	testManagedActions(t, "claude", claudeActionFixture)
+}
+
+func testManagedActions(t *testing.T, cli, fixture string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "codex")
-	if err := os.WriteFile(bin, []byte(codexActionFixture), 0700); err != nil {
+	bin := filepath.Join(dir, cli)
+	if err := os.WriteFile(bin, []byte(fixture), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ONEAGENT_BIN_CODEX", bin)
+	t.Setenv("ONEAGENT_BIN_"+strings.ToUpper(cli), bin)
 	const node = "codex-actions"
-	ref := store.Ref{Machine: node, Engine: "codex", NativeID: "native-action"}
+	ref := store.Ref{Machine: node, Engine: cli, NativeID: "native-action"}
 	db := memstore.New()
 	owner := newMachine(t, db, node)
 	run, err := owner.d.sessions.Run(ctx, session.RunParams{
-		Engine: "codex", CWD: dir, Settings: session.SessionSettings{Interactive: true}, Turn: session.TurnSpec{Prompt: "run a command"},
+		Engine: cli, CWD: dir, Settings: session.SessionSettings{Interactive: true}, Turn: session.TurnSpec{Prompt: "run a command"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +125,7 @@ func TestManagedCodexActionsUseOriginalTurnAndNativeRequest(t *testing.T) {
 		"phone": {Secret: "controller", Control: true, Machine: node},
 		"read":  {Secret: "reader"},
 	}, Dispatch: func(ctx context.Context, machine string, command store.Command) (string, error) {
-		if machine != node || command.Engine != "codex" || command.NativeID != ref.NativeID {
+		if machine != node || command.Engine != cli || command.NativeID != ref.NativeID {
 			t.Errorf("misrouted command: %s %+v", machine, command)
 		}
 		bytes, _ := json.Marshal(command)
@@ -160,7 +182,17 @@ func TestManagedCodexActionsUseOriginalTurnAndNativeRequest(t *testing.T) {
 	if code, _ := reply("controller", input, input.TurnID, `{"answers":{"color":"Yellow","details":"Follow the example"}}`); code == http.StatusNoContent {
 		t.Fatal("unlisted option was allowed")
 	}
-	if code, out := reply("controller", input, input.TurnID, `{"answers":{"color":"Blue","details":"Follow the example"}}`); code != http.StatusNoContent {
+	if cli == "claude" {
+		client, err := gatewayclient.Open(gatewayclient.Options{URL: server.URL, Token: "controller"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := engine.ActionReply{Answers: map[string]string{"0": "Other", "1": "Follow the example"}, Choices: map[string][]string{"0": {"Blue", "Green"}}}
+		_, err = client.Dispatch(ctx, node, store.Command{Kind: "reply_action", NativeID: ref.NativeID, Engine: cli, TurnID: input.TurnID, ActionID: input.ID, ActionReply: &answer})
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if code, out := reply("controller", input, input.TurnID, `{"answers":{"color":"Blue","details":"Follow the example"}}`); code != http.StatusNoContent {
 		t.Fatalf("answer questions: %d %s", code, out)
 	}
 	result, err := owner.d.sessions.WaitTurn(ctx, run.ID, input.TurnID)

@@ -21,7 +21,7 @@
 | CLI 驱动与消息 | [统一消息和驱动设计](messages/README.md)、[Codex](messages/codex/README.md)、[Claude Code](messages/claude/README.md)、[Pi](messages/pi/README.md)、[agy](messages/agy/README.md)、[Grok](messages/grok/README.md) |
 | 完成提醒 | [桌面和手机提醒样式与事件契约](turn-completion-notifications.md) |
 | 会话终端 | [桌面、手机与 CLI 跨机接管会话](session-terminal.md) |
-| 会话交互 | [Codex 审批和补充信息](session-agent-actions.md) |
+| 会话交互 | [会话内审批和补充信息](session-agent-actions.md) |
 | 会话结果 | [本轮图片、按文件查看改动与只读产物](session-results.md) |
 | 外部调研 | [原生历史和图片导入](cli-message-import-research.md)、[Agents Anywhere 与 T3 Code 的实现参考](reference-projects-research.md)、[产品功能对照](product-capability-research.md) |
 
