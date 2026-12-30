@@ -125,7 +125,7 @@ func TestAGYImagePromptWithTextOnlyNativeCopy(t *testing.T) {
 	}
 }
 
-func TestCodexImagePromptAcrossTranscriptFormats(t *testing.T) {
+func TestImagePromptAcrossTranscriptFormats(t *testing.T) {
 	at := time.Now().UTC()
 	const prompt = "compare these screenshots"
 	const answer = "both screenshots show the same dialog"
@@ -135,46 +135,48 @@ func TestCodexImagePromptAcrossTranscriptFormats(t *testing.T) {
 			Text: engine.MessageWithImages(prompt, []string{"/tmp/first.png", "/tmp/second.png"})}},
 		{source: "worker-answer", event: engine.Event{Type: engine.TypeAssistant, Time: at.Add(4 * time.Second), TurnID: "turn", Text: answer}},
 	}
-	run := session.Session{Engine: "codex", TurnID: "turn", Status: session.StatusCompleted}
-	for _, tc := range []struct {
-		name        string
-		images      string
-		reply       string
-		repeat      bool
-		wantPrompts int
-	}{
-		{name: "same attachments", images: images, reply: answer, wantPrompts: 1},
-		{name: "different attachment", images: strings.Replace(images, "second.png", "other.png", 1), reply: answer, wantPrompts: 2},
-		{name: "different order", images: "![图片](</tmp/second.png>)\n\n![图片](</tmp/first.png>)", reply: answer, wantPrompts: 2},
-		{name: "missing attachment", images: "![图片](</tmp/first.png>)\n\n[图片无法读取]", reply: answer, wantPrompts: 2},
-		{name: "different reply", images: images, reply: "unrelated answer", wantPrompts: 2},
-		{name: "ambiguous repeat", images: images, reply: answer, repeat: true, wantPrompts: 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			native := []observedEvent{
-				{source: "native-user", event: engine.Event{Type: engine.TypeUser, Time: at.Add(time.Second), Text: prompt + "\n\n" + tc.images}},
-				{source: "native-answer", event: engine.Event{Type: engine.TypeAssistant, Time: at.Add(2 * time.Second), Text: tc.reply}},
-			}
-			if tc.repeat {
-				native = append(native, observedEvent{source: "other-user", event: engine.Event{
-					Type: engine.TypeUser, Time: at.Add(3 * time.Second), Text: native[0].event.Text,
-				}})
-			}
-			got := reconcileConversation(native, worker, run, nil)
-			var prompts int
-			for _, item := range got {
-				if item.Event.Type == engine.TypeUser {
-					prompts++
+	for _, agent := range []string{"codex", "claude", "pi", "grok"} {
+		run := session.Session{Engine: agent, TurnID: "turn", Status: session.StatusCompleted}
+		for _, tc := range []struct {
+			name        string
+			images      string
+			reply       string
+			repeat      bool
+			wantPrompts int
+		}{
+			{name: "same attachments", images: images, reply: answer, wantPrompts: 1},
+			{name: "different attachment", images: strings.Replace(images, "second.png", "other.png", 1), reply: answer, wantPrompts: 2},
+			{name: "different order", images: "![图片](</tmp/second.png>)\n\n![图片](</tmp/first.png>)", reply: answer, wantPrompts: 2},
+			{name: "missing attachment", images: "![图片](</tmp/first.png>)\n\n[图片无法读取]", reply: answer, wantPrompts: 2},
+			{name: "different reply", images: images, reply: "unrelated answer", wantPrompts: 2},
+			{name: "ambiguous repeat", images: images, reply: answer, repeat: true, wantPrompts: 3},
+		} {
+			t.Run(agent+"/"+tc.name, func(t *testing.T) {
+				native := []observedEvent{
+					{source: "native-user", event: engine.Event{Type: engine.TypeUser, Time: at.Add(time.Second), Text: prompt + "\n\n" + tc.images}},
+					{source: "native-answer", event: engine.Event{Type: engine.TypeAssistant, Time: at.Add(2 * time.Second), Text: tc.reply}},
 				}
-			}
-			if prompts != tc.wantPrompts {
-				t.Fatalf("user messages = %d, want %d", prompts, tc.wantPrompts)
-			}
-			if prompts == 1 && (len(got) != 2 || len(got[0].Sources) != 2 || got[0].Event.Text != native[0].event.Text ||
-				got[0].Event.TurnID != "turn" || got[0].NativeLink == nil || got[1].Event.Text != answer) {
-				t.Fatalf("expected the attributed turn with both images and its answer, got %+v", got)
-			}
-		})
+				if tc.repeat {
+					native = append(native, observedEvent{source: "other-user", event: engine.Event{
+						Type: engine.TypeUser, Time: at.Add(3 * time.Second), Text: native[0].event.Text,
+					}})
+				}
+				got := reconcileConversation(native, worker, run, nil)
+				var prompts int
+				for _, item := range got {
+					if item.Event.Type == engine.TypeUser {
+						prompts++
+					}
+				}
+				if prompts != tc.wantPrompts {
+					t.Fatalf("user messages = %d, want %d", prompts, tc.wantPrompts)
+				}
+				if prompts == 1 && (len(got) != 2 || len(got[0].Sources) != 2 || got[0].Event.Text != native[0].event.Text ||
+					got[0].Event.TurnID != "turn" || got[0].NativeLink == nil || got[1].Event.Text != answer) {
+					t.Fatalf("expected the attributed turn with both images and its answer, got %+v", got)
+				}
+			})
+		}
 	}
 }
 

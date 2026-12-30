@@ -332,7 +332,7 @@ func (a *App) previewMessages(c *ui.Context, p *sideConversation) {
 				for _, b := range conversationBlocks(turn) {
 					switch b.Kind {
 					case model.BlockUser:
-						msg := promptText(b.Text)
+						msg := engine.Messages(s.Engine).Decode(b.Text, false).Text
 						if msg == "" {
 							msg = "附件消息"
 						}

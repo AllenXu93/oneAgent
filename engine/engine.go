@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 )
 
 // The standard event types. Every driver converts its CLI's raw output to these, so
@@ -47,6 +49,8 @@ const (
 const (
 	// NoticeWriterBusy marks a message waiting for Codex to release its writer.
 	NoticeWriterBusy = "writer_busy"
+	// NoticeAttachedFile carries a path recorded separately after the user message.
+	NoticeAttachedFile = "attached_file"
 	// NoticeCompact marks the notice that reports a compaction.
 	NoticeCompact = "compact"
 )
@@ -710,7 +714,7 @@ func degradeRequest(req Request, caps Capabilities) Request {
 		req.SystemPrompt = ""
 	}
 	if len(req.Images) > 0 && !caps.Images {
-		req.Prompt += "\n\nLocal image files:\n- " + strings.Join(req.Images, "\n- ")
+		req.Prompt = message.WithImages(req.Prompt, req.Images, message.DegradedImageNote)
 		req.Images = nil
 	}
 	return req

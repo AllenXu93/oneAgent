@@ -1113,7 +1113,7 @@ func (a *App) createSession() bool {
 	}
 	nc.pendingSend = false
 	text = hoistSkill(text, info.Skills)
-	prompt := attachmentPrompt(text, images, files)
+	prompt := engine.EncodePrompt(info.ID, text, images, files)
 	dir := strings.TrimSpace(nc.Dir)
 	ws := strings.TrimSpace(nc.Workspace)
 	create := ""

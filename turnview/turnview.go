@@ -79,6 +79,7 @@ const (
 
 // Block is one rendered item inside a turn.
 type Block struct {
+	Files     []string             `json:"files,omitempty"`
 	Fork      *ForkAction          `json:"fork,omitempty"`
 	Kind      string               `json:"kind"`
 	Time      time.Time            `json:"ts"`

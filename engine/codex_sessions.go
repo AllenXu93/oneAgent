@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine/driver/codex"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -19,8 +20,8 @@ import (
 const CodexMetadataVersion = 3
 
 // CodexRolloutVersion tracks parser changes that require replaying affected
-// rollouts. Version 5 restores images from image generation extension items.
-const CodexRolloutVersion = 5
+// rollouts. Version 6 recognizes annotated image blocks and file inputs.
+const CodexRolloutVersion = 6
 
 const codexScheduledAutomation = "automation_heartbeat_scheduled"
 
@@ -251,6 +252,10 @@ func codexUserText(text string) []Event {
 // CodexRolloutNeedsReplay reports whether this line uses a rollout feature
 // that the previous collector parsed differently.
 func CodexRolloutNeedsReplay(line []byte, version int) bool {
+	if version < 6 && (bytes.Contains(line, []byte(`"input_file"`)) ||
+		bytes.Contains(line, []byte(`"input_image"`)) && (bytes.Contains(line, []byte("</image>")) || bytes.Contains(line, []byte(`\u003c/image\u003e`)))) {
+		return true
+	}
 	if version < 5 && bytes.Contains(line, []byte(codexImageExtension)) {
 		var row struct {
 			Type    string `json:"type"`
@@ -307,6 +312,34 @@ func CodexUserTextNeedsReplay(line []byte) bool {
 		strings.HasPrefix(strings.TrimLeft(parsed[0].Text, "\r\n "), "<recommended_plugins>")
 }
 
+// Codex brackets a pasted image with two input_text blocks. Only consume
+// those delimiters around a real image. A path in the label is not a source.
+func codexMessageText(raw json.RawMessage) string {
+	if !bytes.Contains(raw, []byte(`"input_image"`)) {
+		return flexibleText(raw)
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return flexibleText(raw)
+	}
+	var text strings.Builder
+	for i := 0; i < len(items); i++ {
+		if i+2 < len(items) {
+			var open, mid, close struct{ Type, Text string }
+			if json.Unmarshal(items[i], &open) == nil && open.Type == "input_text" &&
+				(strings.HasPrefix(open.Text, "<image name=") || open.Text == "<image>") && strings.HasSuffix(open.Text, ">") &&
+				json.Unmarshal(items[i+1], &mid) == nil && mid.Type == "input_image" &&
+				json.Unmarshal(items[i+2], &close) == nil && close.Type == "input_text" && close.Text == "</image>" {
+				text.WriteString(flexibleText(items[i+1]))
+				i += 2
+				continue
+			}
+		}
+		text.WriteString(flexibleText(items[i]))
+	}
+	return text.String()
+}
+
 func codexRolloutUserText(line []byte) (string, bool) {
 	var row struct {
 		Type    string `json:"type"`
@@ -319,8 +352,11 @@ func codexRolloutUserText(line []byte) (string, bool) {
 	if json.Unmarshal(line, &row) != nil || row.Type != "response_item" || row.Payload.Type != "message" || row.Payload.Role != "user" {
 		return "", false
 	}
-	return flexibleText(row.Payload.Content), true
+	return codexMessageText(row.Payload.Content), true
 }
+
+// CodexTitleNeedsRepair identifies truncated attachment titles in old indexes.
+func CodexTitleNeedsRepair(title string) bool { return codex.HasFileHeader(title) }
 
 // CodexTitle derives a display title from a native user message. The desktop
 // attachment envelope stays in the event body, while its actual request names the
@@ -330,21 +366,7 @@ func CodexTitle(text string) string {
 	if len(events) == 0 || events[0].Type != TypeUser {
 		return ""
 	}
-	text = events[0].Text
-	if files, ok := strings.CutPrefix(strings.TrimLeft(text, "\r\n \t"), "# Files mentioned by the user:"); ok {
-		offset := 0
-		for _, line := range strings.SplitAfter(files, "\n") {
-			if strings.HasPrefix(line, "## My request:") {
-				request := strings.TrimSpace(files[offset+len("## My request:"):])
-				if request != "" {
-					return Title(request)
-				}
-				break
-			}
-			offset += len(line)
-		}
-	}
-	return Title(text)
+	return PromptTitle("codex", events[0].Text)
 }
 
 func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, _ time.Time) {
@@ -517,7 +539,7 @@ func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, 
 	}
 	switch p.Type {
 	case "message":
-		value := flexibleText(p.Content)
+		value := codexMessageText(p.Content)
 		switch {
 		case value == "":
 		case p.Role == "assistant":

@@ -51,6 +51,7 @@ type resultGalleryItem struct {
 }
 
 type resultPreview struct {
+	snapshot   *imageSnapshot
 	localImage string
 	resultGalleryItem
 	key           string
@@ -90,6 +91,10 @@ func (a *App) markdownParts(c *ui.Context, v transcriptView, block *model.Block,
 			return a.markdownMessage(c, v.md, anchor, paperKey, 0, fallback, streaming)
 		}
 		return ""
+	}
+	if block.Kind == model.BlockUser {
+		// Attachment decoration has already removed paths from the displayed body.
+		fallback = block.Text
 	}
 	localImages := localMessageImages(v.detail.Session, fallback, parts)
 	var selected []string
@@ -504,8 +509,11 @@ func (a *App) loadResultPreview(p *resultPreview) {
 				if a.results.preview != p || p.ctx.Err() != nil {
 					return
 				}
-				p.image, p.loading = item.image, false
-				if item.image == nil {
+				p.loading = false
+				if item.image != nil {
+					p.image = item.image
+					p.snapshot = &imageSnapshot{path: p.localImage, version: item.version}
+				} else {
 					p.loadErr = homeFirstText(item.message, "无法显示这张图片")
 				}
 				a.invalidate()
@@ -605,6 +613,8 @@ func (a *App) resultPreviewView(c *ui.Context) {
 			cfg.onRetry = func() { a.loadResultPreview(p) }
 		}
 		if p.localImage != "" {
+			cfg.snapshot = p.snapshot
+			cfg.onReload = func() { a.loadResultPreview(p) }
 			cfg.onOpenSys = func() { a.openTarget(p.localImage) }
 		}
 		if p.content != nil {

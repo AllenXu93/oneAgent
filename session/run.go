@@ -281,8 +281,9 @@ func (m *Manager) Run(ctx context.Context, p RunParams) (Session, error) {
 	if p.Engine == "codex" && m.opts.Config.Codex.Interactive {
 		p.Settings.Interactive = true
 	}
+	title := engine.PromptTitle(p.Engine, p.Turn.Prompt)
 	session := Session{
-		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: engine.Title(p.Turn.Prompt), Engine: p.Engine,
+		Machine: m.opts.Config.Machine, Origin: originManaged, Name: engine.Title(p.Name), Title: title, Engine: p.Engine,
 		CWD: dir, Workspace: workspaceName, Binary: binary, NativeID: nativeID,
 		ResumedFrom: resumedFrom, ForkedFrom: forkedFrom, ForkAt: p.ForkAt,
 		ImportedFrom: importedFrom, ImportPrompt: importPrompt, ImportImages: importImages, Status: StatusInProgress, Phase: PhaseStarting,

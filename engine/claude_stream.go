@@ -42,8 +42,8 @@ type claudeInput struct {
 }
 
 // send writes one user message. The count goes up first, so an echo never overtakes it.
-func (s *claudeInput) send(ctx context.Context, text string) (bool, error) {
-	data, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+func (s *claudeInput) send(ctx context.Context, content any) (bool, error) {
+	data, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}})
 	if err != nil {
 		return false, err
 	}
@@ -167,7 +167,7 @@ func (s *claudeInput) finish() {
 // claudeStream runs one turn with Claude reading its messages from stdin. The first
 // message is the prompt and later ones are steers. Claude does not exit by itself: the
 // turn ends at the result event, and then the process is asked to stop.
-func claudeStream(ctx context.Context, req Request, sink Sink, prompt string, parser *claudeParser) (*Turn, error) {
+func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parser *claudeParser) (*Turn, error) {
 	sink = sink.withDefaults()
 	args := append(claudeArgs(req), "--input-format", "stream-json", "--replay-user-messages")
 	// A write-only FIFO reports a dead Claude instead of accepting input by virtue

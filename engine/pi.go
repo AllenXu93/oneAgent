@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
+	"github.com/AllenXu93/oneAgent/engine/driver/pi"
 )
 
 func init() { Register(piDriver{}) }
@@ -16,6 +19,8 @@ func init() { Register(piDriver{}) }
 // retries, compaction and queued messages can still follow agent_end. Event handling
 // follows Senate daemon/engine/pi_rpc.go and pi_events.go.
 type piDriver struct{}
+
+func (piDriver) MessageCodec() message.Codec { return pi.Messages() }
 
 func (piDriver) ID() string          { return "pi" }
 func (piDriver) DisplayName() string { return "Pi" }

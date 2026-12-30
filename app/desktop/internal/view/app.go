@@ -307,6 +307,7 @@ type App struct {
 	fileDrawerLastMain float32
 	fileDrawerTotal    float32
 	fileWatch          *filePanelWatch
+	imageWatch         *imageSnapshot
 	fileStatCache      *localFileStatCache
 	fileRequest        uint64
 	composerGit        *composerGit
@@ -427,6 +428,7 @@ func (a *App) Attach(win *mygo.Window) {
 	win.OnClosed(a.closeTerminals)
 	win.OnClosed(func() {
 		a.syncFileWatch(nil)
+		a.syncImageWatch(nil)
 		a.syncComposerGit("")
 	})
 	a.syncConversationFeed()

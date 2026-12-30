@@ -75,6 +75,9 @@ type panelPath struct {
 	markdown    string
 	reading     bool
 	reread      bool
+	version     os.FileInfo
+	check       uint64
+	change      string
 	targetLine  int
 	jumpToLine  bool
 }
@@ -344,6 +347,8 @@ func (a *App) finishPanelOpen(p *filePanel, item, dir *panelPath, result panelPa
 		}
 		if reread {
 			a.reloadPanelPath(p, item, false)
+		} else {
+			a.checkPreview(p, item)
 		}
 	}
 }
@@ -373,6 +378,9 @@ func (a *App) setFilePreview(p *filePanel, item *panelPath) {
 			p.renderer.AnchorVersion++
 			return
 		}
+		if a.openSessionLink(model.Session{Machine: p.directoryScope().machine}, dest) {
+			return
+		}
 		if u, err := url.Parse(dest); err == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") {
 			a.openTarget(dest)
 		} else if target, line, ok := fileTargetAtLine(dest, filepath.Dir(path)); ok {
@@ -387,6 +395,7 @@ func (a *App) reloadPanelPath(p *filePanel, item *panelPath, directory bool) {
 		return
 	}
 	item.reading = true
+	item.check++
 	path := item.path
 	a.background(func() {
 		result := readPanelContent(path, directory)
@@ -398,6 +407,13 @@ func (a *App) reloadPanelPath(p *filePanel, item *panelPath, directory bool) {
 				return
 			}
 			reread := item.reread
+			if !directory && item.version != nil && result.version == nil {
+				item.reading, item.reread = false, false
+				item.change = "文件暂时无法读取，已保留原预览"
+				a.invalidate()
+				return
+			}
+			result.check = item.check + 1
 			if item.code != nil && result.code != nil {
 				if next := result.code.Buffer.String(); next != item.code.Buffer.String() {
 					item.code.Buffer.Set(next)
@@ -421,6 +437,8 @@ func (a *App) reloadPanelPath(p *filePanel, item *panelPath, directory bool) {
 			}
 			if reread {
 				a.reloadPanelPath(p, item, directory || result.directory)
+			} else if !directory && !result.directory {
+				a.checkPreview(p, item)
 			}
 			if a.win != nil {
 				a.win.Invalidate()
@@ -488,6 +506,7 @@ func readPanelContent(path string, directory bool) (item panelPath) {
 		item.message = "无法读取：" + err.Error()
 		return
 	}
+	item.version = info
 	if picture {
 		if len(data) > limit {
 			item.message = "图片超过 16 MiB，无法预览"

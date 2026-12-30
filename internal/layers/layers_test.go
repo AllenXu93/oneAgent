@@ -131,16 +131,21 @@ func TestLowerLayersImportNothingAbove(t *testing.T) {
 	allowed := map[string][]string{
 		// testwait is a leaf: it imports the standard library only, and caps the
 		// intervals a driver keeps for a real CLI.
-		"engine":         {"internal/testwait"},
-		"gatewayhttp":    {},
-		"turnreview":     {},
-		"pullreview":     {},
-		"pricing":        {"engine"},
-		"turnview":       {"engine", "pricing"},
-		"turnresult":     {"turnreview"},
-		"store":          {"engine", "turnresult", "pullreview", "turnview"},
-		"store/postgres": {"engine", "store", "turnresult"},
-		"store/local":    {"engine", "store", "turnresult"},
+		// The message contract is a leaf. Native codecs can depend only on
+		// that contract, never on the registry, orchestration or storage.
+		"engine/driver/message": {},
+		"engine/driver/codex":   {"engine/driver/message"},
+		"engine/driver/pi":      {"engine/driver/message"},
+		"engine":                {"internal/testwait", "engine/driver/message", "engine/driver/codex", "engine/driver/pi"},
+		"gatewayhttp":           {},
+		"turnreview":            {},
+		"pullreview":            {},
+		"pricing":               {"engine"},
+		"turnview":              {"engine", "pricing"},
+		"turnresult":            {"turnreview"},
+		"store":                 {"engine", "turnresult", "pullreview", "turnview"},
+		"store/postgres":        {"engine", "store", "turnresult"},
+		"store/local":           {"engine", "store", "turnresult"},
 	}
 	found := 0
 	for _, p := range load(t) {

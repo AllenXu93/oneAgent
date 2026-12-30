@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -21,7 +22,7 @@ type sessionFile struct{ Path, Origin string }
 
 var fileExtension = regexp.MustCompile(`^\.[a-z][a-z0-9]{0,9}$`)
 
-var fileLine = regexp.MustCompile(`(?::([0-9]+)(?::[0-9]+)?|#L([0-9]+)(?:C[0-9]+)?)$`)
+var fileLine = regexp.MustCompile(`(?::([0-9]+)(?::[0-9]+)?|#L([0-9]+)(?:C[0-9]+|-L[0-9]+)?)$`)
 
 func splitFileLine(path string) (string, int) {
 	match := fileLine.FindStringSubmatchIndex(path)
@@ -158,13 +159,16 @@ func sessionFileRefs(d *model.Detail) []sessionFileRef {
 			}
 			switch b.Kind {
 			case model.BlockUser:
-				body, images := splitImageFiles(b.Text)
+				body, images, files, _ := engine.DecodePrompt(d.Session.Engine, b.Text, b.Parts, b.Files)
 				for _, path := range images {
 					add(path, "用户附件")
 				}
-				body, files := splitFileAttachments(body)
 				for _, path := range files {
 					add(path, "用户附件")
+				}
+				if len(b.Parts) > 0 {
+					// Image source paths are local metadata in Text, not in the public parts.
+					body = engine.Messages(d.Session.Engine).Decode(b.Text, true).Text
 				}
 				markdownFiles(body, "用户附件")
 			case model.BlockAssistant:
@@ -243,35 +247,6 @@ func (a *App) loadSessionFiles(d *model.Detail, done func([]sessionFile)) {
 	})
 }
 
-func splitFileAttachments(text string) (string, []string) {
-	return splitPathNote(text, "附件文件：")
-}
-func splitPathNote(text, header string) (string, []string) {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if strings.TrimSpace(line) != header {
-			continue
-		}
-		end := i + 1
-		var paths []string
-		for end < len(lines) {
-			line := strings.TrimSpace(lines[end])
-			if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") {
-				break
-			}
-			if path := strings.TrimSpace(line[2:]); path != "" {
-				paths = append(paths, path)
-			}
-			end++
-		}
-		if len(paths) == 0 {
-			return text, nil
-		}
-		return strings.TrimSpace(strings.Join(append(append([]string{}, lines[:i]...), lines[end:]...), "\n")), paths
-	}
-	return text, nil
-}
-
 func (a *App) configureMarkdown() {
 	if a.detail == nil || a.mdKey == a.selected {
 		return
@@ -336,12 +311,25 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session, e
 			}
 		}
 	}
+	fileCode := options.CodeLink
+	options.CodeLink = func(code string) (string, bool) {
+		if _, ok := engine.ParseSessionLink(code); ok {
+			return code, true
+		}
+		if fileCode != nil {
+			return fileCode(code)
+		}
+		return "", false
+	}
 	applyMathOptions(options)
 }
 func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest string) {
 	if strings.HasPrefix(dest, "#") {
 		options.Anchor = dest
 		options.AnchorVersion++
+		return
+	}
+	if a.openSessionLink(s, dest) {
 		return
 	}
 	u, err := url.Parse(dest)
@@ -381,7 +369,15 @@ func (a *App) bindMessageLinks(c *ui.Context, o *markdown.Options, s model.Sessi
 		o.OnLink = func(dest string) { a.openMessageLink(o, s, dest) }
 	}
 	o.LinkMenu = func(m *ui.Menu, dest string) {
-		if path, line, ok := resolveFileTarget(dest, s.CWD, s.Remote); ok {
+		if _, ok := engine.ParseSessionLink(dest); ok {
+			if m.Item("打开会话").Chosen() {
+				a.openSessionLink(s, dest)
+			}
+			if m.Item("复制链接").Chosen() {
+				c.WriteClipboard(dest)
+			}
+			m.Separator()
+		} else if path, line, ok := resolveFileTarget(dest, s.CWD, s.Remote); ok {
 			a.messageFileMenu(c, m, s, dest, path, line)
 			return
 		} else if u, err := url.Parse(dest); err == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") {

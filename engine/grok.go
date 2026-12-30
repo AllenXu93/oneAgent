@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 )
 
 func init() { Register(grokDriver{}) }
@@ -17,6 +19,8 @@ func init() { Register(grokDriver{}) }
 const grokDirectModel = "grok-4.7"
 
 type grokDriver struct{}
+
+func (grokDriver) MessageCodec() message.Codec { return message.Mentions("grok", "session") }
 
 func (grokDriver) ID() string          { return "grok" }
 func (grokDriver) DisplayName() string { return "Grok CLI" }

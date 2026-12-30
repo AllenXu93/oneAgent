@@ -13,6 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo"
 )
@@ -100,7 +101,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	if skills, _ := a.engineSkills(s.Engine); len(skills) > 0 {
 		text = hoistSkill(text, skills)
 	}
-	prompt := attachmentPrompt(composeMessage(quotes, text), images, files)
+	prompt := engine.EncodePrompt(s.Engine, composeMessage(quotes, text), images, files)
 
 	req := source.SendRequest{
 		Key:    key,
@@ -175,7 +176,8 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 		// local until the source names the turn the queue holds it behind.
 		localID = pendingLocalPrefix + req.RequestID
 		a.addPending(pendingSend{
-			Key: key, TurnID: localID, Text: text, Quotes: quotes,
+			Engine: s.Engine,
+			Key:    key, TurnID: localID, Text: text, Quotes: quotes,
 			Attachments: attachments, Steerable: steerable, SteerReason: reason,
 			ServiceTier: req.ServiceTier, sending: &optimistic,
 		})
@@ -348,7 +350,8 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 			}
 			a.receipt = receiptLabel(result.Mode)
 			queued := pendingSend{
-				Key: result.Key, TurnID: result.TurnID,
+				Engine: s.Engine,
+				Key:    result.Key, TurnID: result.TurnID,
 				Text: text, Quotes: quotes, Attachments: attachments,
 				Steerable: steerable, SteerReason: reason,
 				ServiceTier: req.ServiceTier,
@@ -485,12 +488,16 @@ func echoFresh(e engine.Event, at time.Time) bool {
 // is compared normalized, and the pictures by count: a remote daemon stores
 // them under its own paths.
 func echoMatches(echo echoMessage, e engine.Event) bool {
-	text, images := splitImageFiles(e.Text)
+	text, images := message.SplitImages(e.Text)
 	count := len(images)
-	if len(e.Parts) > 0 {
+	parts := e.Parts
+	if len(parts) == 0 && count == 0 && len(echo.Images) > 0 {
+		parts, _ = engine.MessageParts(text)
+	}
+	if len(parts) > 0 {
 		var body strings.Builder
 		count = 0
-		for _, p := range e.Parts {
+		for _, p := range parts {
 			switch p.Type {
 			case "image":
 				count++
@@ -549,6 +556,7 @@ const pendingLocalPrefix = "local:"
 // does, instead of waiting for the next turn, or take it back to edit or
 // delete it.
 type pendingSend struct {
+	Engine string
 	Key    string
 	TurnID string
 	// Text is what the user typed, without the attachment lines added on the
@@ -604,7 +612,7 @@ func steerPrompt(p pendingSend) string {
 		return p.Text
 	}
 	images, files := splitAttachments(p.Attachments)
-	return attachmentPrompt(composeMessage(p.Quotes, p.Text), images, files)
+	return engine.EncodePrompt(p.Engine, composeMessage(p.Quotes, p.Text), images, files)
 }
 
 // steerReason says why a message cannot join the turn that is running; an

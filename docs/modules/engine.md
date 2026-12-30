@@ -10,6 +10,8 @@
 | `engine.go` | `Driver`、`Request`、`Sink`、`Turn`、能力矩阵、公共校验 |
 | `proc.go` | 进程启动、进程组、输出跟随、超时与清理 |
 | `registry.go` | 驱动注册与按 ID 查找 |
+| `messages.go`、`driver/message` | 可选的 `MessageDriver` 提供提示词、附件及会话链接的双向转换 |
+| `driver/<cli>/message.go` | 特定 CLI 的文件清单和内嵌文件格式 |
 | `<cli>.go` | 该 CLI 的驱动实现 |
 | `<cli>_acp.go` / `<cli>_stream.go` / `<cli>_rpc.go` | 该 CLI 的长连接/RPC 传输 |
 | `<cli>_archive.go` | 可选的 `SessionArchiver` 实现。Codex 通过 app-server 读取会话状态并归档或恢复，不启动模型轮次 |
@@ -23,6 +25,13 @@
 `Compactor`、`SkillLister` 等小接口断言，不要往 `Driver` 里加空实现的方法。驱动自身超过
 800 行时按角色拆：`<cli>.go`（元数据与入口）、`<cli>_rpc.go`（传输与事件解析）、
 `<cli>_compact.go`（压缩）、`<cli>_sessions.go`（原生会话文件）。
+
+## 消息格式
+
+内置驱动通过 `MessageCodec()` 声明文件编码、解码及会话链接规则。通用路径引用、旧版附件列表和图片说明在 `driver/message` 处理。Codex 和 Pi 分别扩展文件清单与原生文件块的处理。新增 CLI 格式时在对应驱动提供规则，并用原生样本和发送后回读的测试验证。
+
+- 发送时用 `engine.EncodePrompt` 生成提示词，图片继续走 `Request.Images`。实际传输的图片块由各驱动构造。回读时 `engine.DecodePrompt` 结合有序图片块和独立附件事件生成展示数据，保留原始事件用于重放。
+- 会话链接由 `engine.ParseSessionLink` 解析，对应驱动的 `FormatLink` 生成。应用层负责在已索引的会话中定位目标机器、会话和轮次。
 
 ## 拆分计划（包约 19k 行）
 

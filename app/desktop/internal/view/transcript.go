@@ -693,24 +693,16 @@ func (a *App) iconAction(c *ui.Context, mark *ui.SVG, tip string, run func()) {
 
 // userPrompt is the first prompt a turn answers. A fork starts from that
 // message, without the harness's note about the picture files.
-func userPrompt(t *model.Turn) string {
+func userPrompt(agent string, t *model.Turn) string {
 	for _, b := range t.Blocks {
 		if b.Kind != model.BlockUser {
 			continue
 		}
-		if body := promptText(b.Text); strings.TrimSpace(body) != "" {
+		if body := engine.Messages(agent).Decode(b.Text, false).Text; strings.TrimSpace(body) != "" {
 			return body
 		}
 	}
 	return ""
-}
-
-// promptText is a user message as typed: the harness's notes about attached
-// pictures and files are metadata, not part of the prompt.
-func promptText(text string) string {
-	body, _ := splitImageFiles(text)
-	body, _ = splitFileAttachments(body)
-	return body
 }
 
 func (a *App) promptSurface(c *ui.Context, wide bool, content func()) {
@@ -758,17 +750,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		// The prompt is a tinted bubble on the right. Pictures take the
 		// place of the paths the CLI records for them, and the message's
 		// actions sit under it.
-		body, images := splitImageFiles(b.Text)
-		body, files := splitFileAttachments(body)
-		parts := b.Parts
-		if len(parts) > 0 && len(files) > 0 {
-			parts = append([]engine.MessagePart(nil), parts...)
-			for i := range parts {
-				if parts[i].Type == "text" {
-					parts[i].Text, _ = splitFileAttachments(parts[i].Text)
-				}
-			}
-		}
+		body, images, files, parts := engine.DecodePrompt(v.detail.Session.Engine, b.Text, b.Parts, b.Files)
 		paper := a.theme == paperPalette
 		col := ui.Column(c).FillWidth().Gap(3)
 		a.revealReviewMessage(c, v, b, col)

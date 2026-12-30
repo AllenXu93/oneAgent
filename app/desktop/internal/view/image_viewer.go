@@ -647,12 +647,14 @@ func (a *App) embeddedImageView(c *ui.Context, v *imageViewport, src ui.ImageSou
 
 // lightboxItem describes one image in a local/mermaid/file-panel lightbox gallery.
 type lightboxItem struct {
-	name    string
-	path    string
-	session model.Session
-	src     ui.ImageSource
-	err     string
-	missing bool
+	snapshot *imageSnapshot
+	loading  bool
+	name     string
+	path     string
+	session  model.Session
+	src      ui.ImageSource
+	err      string
+	missing  bool
 }
 
 type imageLightbox struct {
@@ -696,6 +698,7 @@ func (a *App) loadLightboxCurrent(lb *imageLightbox) {
 	for i := range lb.items {
 		if i != lb.index && lb.items[i].path != "" {
 			lb.items[i].src = nil
+			lb.items[i].snapshot = nil
 			lb.items[i].err = ""
 			lb.items[i].missing = false
 		}
@@ -704,7 +707,11 @@ func (a *App) loadLightboxCurrent(lb *imageLightbox) {
 	if item.path == "" {
 		return
 	}
-	item.src, item.err, item.missing = a.loadFullLocalImage(item.path)
+	src, msg, missing, info := a.loadFullLocalImage(item.path)
+	item.src, item.err, item.missing = src, msg, missing
+	if info != nil {
+		item.snapshot = &imageSnapshot{path: item.path, version: info}
+	}
 }
 
 func (a *App) openLocalImageLightbox(s model.Session, paths []string, index int, draft bool) {
@@ -833,6 +840,8 @@ func (a *App) openFilePanelLightbox(p *filePanel) {
 }
 
 type lightboxPresentation struct {
+	snapshot       *imageSnapshot
+	onReload       func()
 	open           *bool
 	name           string
 	tooltip        string
@@ -966,7 +975,15 @@ func (a *App) renderImageLightbox(c *ui.Context, cfg lightboxPresentation) {
 			})
 
 			// Floating error banner when an image is shown (e.g., thumbnail fallback or save error).
-			if cfg.src != nil && cfg.errorText != "" {
+			if cfg.src != nil && cfg.snapshot != nil && cfg.snapshot.change != "" && cfg.onReload != nil {
+				ui.Row(c).Absolute().LeftPercent(50).Top(topInset+42).TranslatePercent(-50, 0).
+					Padding(5, 12).Gap(8).Radius(14).AlignItems(ui.Center).Background(pillBg).Border(1, pillBorder).Children(func() {
+					ui.Text(c, homeFirstText(cfg.errorText, cfg.snapshot.change)).FontSize(12).TextColor(warnColor)
+					if hudBtn("加载最新版", "加载最新版", "重新读取图片", cfg.loading) {
+						cfg.onReload()
+					}
+				})
+			} else if cfg.src != nil && cfg.errorText != "" {
 				ui.Row(c).Absolute().LeftPercent(50).Top(topInset+42).TranslatePercent(-50, 0).
 					Padding(5, 12).Gap(8).Radius(14).AlignItems(ui.Center).
 					Background(pillBg).Border(1, pillBorder).Children(func() {
@@ -1083,6 +1100,31 @@ func (a *App) imageLightboxView(c *ui.Context) {
 	}
 	if item.path != "" {
 		path := item.path
+		cfg.snapshot, cfg.loading = item.snapshot, item.loading
+		cfg.onReload = func() {
+			item.loading = true
+			version := item.snapshot
+			a.background(func() {
+				info, data, msg, _ := readLocalImageBytes(path)
+				var src ui.ImageSource
+				if msg == "" {
+					src, _, msg = decodeLocalImageData(data, false)
+				}
+				a.onMain(func() {
+					item.loading = false
+					if a.lightbox != lb || item.snapshot != version {
+						return
+					}
+					item.err = msg
+					if src != nil {
+						item.src = src
+						item.snapshot = &imageSnapshot{path: path, version: info}
+						lb.view.syncSource(src, true)
+					}
+					a.invalidate()
+				})
+			})
+		}
 		cfg.onCopyPath = func() { c.WriteClipboard(path) }
 		cfg.onOpenSys = func() { a.openTarget(path) }
 		if item.session.Key != "" && !item.session.Remote && a.newChat == nil {

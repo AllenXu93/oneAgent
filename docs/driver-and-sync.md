@@ -29,6 +29,8 @@
 
 依赖只能向下。规则：
 
+- `engine/driver/message` 只依赖标准库，定义消息和会话链接的双向转换契约。`engine/driver/codex` 和 `engine/driver/pi` 的仓库内依赖仅限这个契约。驱动在 `engine` 中注册。
+
 - 能力层的函数接收 `context` 和参数结构，返回带 JSON 标签的结构和 `error`。不读 `os.Args`、不用 `flag`、不向 stdout/stderr 打印、不调用 `os.Exit`。需要输出进度时接收 `io.Writer` 或回调。这些结构同时是 `--json` 的输出和以后 API 的响应。
 - `turnreview` 以标准库实现工作树检查点，`turnresult` 定义客户端共用的结果和附件契约，`turnview` 定义客户端共用的轮次折叠与摘要投影（只依赖 `engine` 和 `pricing`）。SQLite、PostgreSQL 和 API 共用这些类型。
 - 错误用可判断的类型（`errors.Is`，比如 `session.ErrNotFound`、`session.ErrStopped`），入口决定怎么显示，API 决定状态码。

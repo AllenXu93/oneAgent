@@ -1166,7 +1166,7 @@ func (a *App) recapFullBody(c *ui.Context, e *recapEntry) {
 		}
 		return
 	}
-	_, output := recapTurnTexts(turn)
+	_, output := recapTurnTexts(e.session.Engine, turn)
 	ui.Text(c, "完整输出").FontSize(10).FontWeight(700).TextColor(t.TextMuted).
 		LetterSpacing(0.4)
 	if strings.TrimSpace(output) == "" {
@@ -1324,12 +1324,12 @@ func (a *App) loadRecapTurn(e *recapEntry) {
 
 // recapTurnTexts is a turn's typed prompt and its written reply, without the
 // tool calls and thinking between them.
-func recapTurnTexts(turn *model.Turn) (input, output string) {
+func recapTurnTexts(agent string, turn *model.Turn) (input, output string) {
 	var in, out []string
 	for _, b := range turn.Blocks {
 		switch b.Kind {
 		case model.BlockUser:
-			if text := strings.TrimSpace(promptText(b.Text)); text != "" {
+			if text := strings.TrimSpace(engine.Messages(agent).Decode(b.Text, false).Text); text != "" {
 				in = append(in, text)
 			}
 		case model.BlockAssistant:

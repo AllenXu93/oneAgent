@@ -11,6 +11,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -427,8 +428,26 @@ func (lookup fileLookup) buildPaperDisplay(text string, doc *parser.Document, ro
 					k++
 				}
 			case parser.Text:
-				if len(roots) > 0 && n.Start >= 0 && n.End <= len(text) && text[n.Start:n.End] == n.Text {
+				if n.Start >= 0 && n.End <= len(text) && text[n.Start:n.End] == n.Text {
+					var sessions []textLinkSpan
+					if strings.Contains(n.Text, "://") {
+						for _, match := range engine.SessionLinkRanges(n.Text) {
+							raw := n.Text[match[0]:match[1]]
+							start := n.Start + match[0]
+							if !splitsRange(start, start+len(raw), userHighlights) {
+								sessions = append(sessions, textLinkSpan{start: start, end: start + len(raw), dest: raw})
+							}
+						}
+						links = append(links, sessions...)
+					}
+					if len(roots) == 0 {
+						k++
+						continue
+					}
 					for _, sp := range findPlainFileSpans(n.Text) {
+						if slices.ContainsFunc(sessions, func(l textLinkSpan) bool { return l.start < n.Start+sp.end && n.Start+sp.start < l.end }) {
+							continue
+						}
 						raw := n.Text[sp.start:sp.end]
 						bare, _ := splitFileLine(raw)
 						allowDir := strings.Contains(bare, "/") && !strings.HasPrefix(bare, ".") || strings.EqualFold(filepath.Ext(bare), ".app")

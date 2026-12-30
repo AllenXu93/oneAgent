@@ -33,13 +33,6 @@ type cachedImage struct {
 	frame  uint64
 }
 
-// splitImageFiles separates the harness's picture note from what the user
-// typed: a "Local image files, to read with the Read tool:" line and the
-// paths under it are metadata, and the pictures are shown instead.
-func splitImageFiles(text string) (string, []string) {
-	return splitPathNote(text, "Local image files, to read with the Read tool:")
-}
-
 // messageImages shows the pictures a message came with, as thumbnails. A file
 // that is gone by now falls back to its name, so the message still says what
 // was attached.
@@ -191,11 +184,11 @@ func (a *App) loadImage(path string) ui.ImageSource {
 // full resolution for the lightbox without retaining full-size bitmaps in the
 // global thumbnail cache. missing is true only when the file no longer exists
 // on disk, never when an existing file is corrupt or exceeds limits.
-func (a *App) loadFullLocalImage(path string) (src ui.ImageSource, errText string, missing bool) {
+func (a *App) loadFullLocalImage(path string) (src ui.ImageSource, errText string, missing bool, version os.FileInfo) {
 	info, data, errText, missing := readLocalImageBytes(path)
 	if errText != "" {
 		delete(a.images, path)
-		return nil, errText, missing
+		return nil, errText, missing, nil
 	}
 	if entry, ok := a.images[path]; ok && !sameFileIdentity(entry.info, info) {
 		delete(a.images, path)
@@ -203,9 +196,9 @@ func (a *App) loadFullLocalImage(path string) (src ui.ImageSource, errText strin
 	src, _, errText = decodeLocalImageData(data, false)
 	if errText != "" {
 		delete(a.images, path)
-		return nil, errText, false
+		return nil, errText, false, nil
 	}
-	return src, "", false
+	return src, "", false, info
 }
 
 func sameFileIdentity(a, b os.FileInfo) bool {

@@ -68,8 +68,9 @@ func (a *App) retractUnsent(d *model.Detail) {
 	var images []string
 	for _, b := range last.Blocks {
 		if b.Kind == model.BlockUser {
-			text, images = splitImageFiles(b.Text)
-			if !imagesExist(images) {
+			prompt := engine.Messages(d.Session.Engine).Decode(b.Text, false)
+			text, images = prompt.Text, append(prompt.Images, prompt.Files...)
+			if d.Session.Remote || !imagesExist(images) {
 				// The files are gone, or they name the other machine's disk.
 				// Keep the note so the paths are not lost.
 				text, images = b.Text, nil

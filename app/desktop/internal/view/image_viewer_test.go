@@ -1044,7 +1044,7 @@ func TestThumbnailEXIFMatchesDecodeBitmapWithFillBytes(t *testing.T) {
 	app := New(newFakeSource(t))
 	for _, p := range []string{normalPath, filledPath} {
 		thumb := app.loadImage(p)
-		full, errText, _ := app.loadFullLocalImage(p)
+		full, errText, _, _ := app.loadFullLocalImage(p)
 		if thumb == nil || full == nil || errText != "" {
 			t.Fatalf("%s failed to load: thumb=%v full=%v err=%q", p, thumb != nil, full != nil, errText)
 		}
@@ -1598,5 +1598,26 @@ func TestDraftAttachmentsResultPanelAndReviewWorkspaceWidth(t *testing.T) {
 	}
 	if app.attachmentsScroll.MaxY <= 0 {
 		t.Fatalf("result-review 420px column did not switch 12 images to scrollable grid: MaxY=%.1f", app.attachmentsScroll.MaxY)
+	}
+}
+
+func TestLocalLightboxReloadsOnlyOnRequest(t *testing.T) {
+	dir := t.TempDir()
+	path := writeTestPNG(t, dir, "chart.png", 30, 20, color.RGBA{A: 255})
+	a := New(newFakeSource(t))
+	a.openSession("m:a")
+	a.openLocalImageLightbox(a.detail.Session, []string{path}, 0, false)
+	item := &a.lightbox.items[0]
+	w := ui.NewTester(a.View, 1120, 760)
+	w.Frame()
+	writeTestPNG(t, dir, "chart.png", 50, 40, color.RGBA{A: 255})
+	item.snapshot.change = previewChange(path, item.snapshot.version)
+	w.Frame()
+	if width, _ := ui.ImageSize(item.src); width != 30 || !w.HasText("文件已更新") {
+		t.Fatalf("width before reload %v", width)
+	}
+	clickAccess(t, w, "加载最新版")
+	if width, _ := ui.ImageSize(item.src); width != 50 || item.snapshot.change != "" {
+		t.Fatalf("width after reload %v", width)
 	}
 }

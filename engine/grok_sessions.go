@@ -195,14 +195,16 @@ func grokText(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &text) == nil {
 		return text
 	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
+	var blocks []json.RawMessage
 	if json.Unmarshal(raw, &blocks) == nil {
 		var b strings.Builder
-		for _, block := range blocks {
-			if block.Type == "" || block.Type == "text" || block.Type == "summary_text" {
+		for _, rawBlock := range blocks {
+			if media, ok := mediaBlock(rawBlock); ok {
+				b.WriteString(media)
+				continue
+			}
+			var block struct{ Type, Text string }
+			if json.Unmarshal(rawBlock, &block) == nil && (block.Type == "" || block.Type == "text" || block.Type == "summary_text" || block.Type == "input_text" || block.Type == "output_text") {
 				b.WriteString(block.Text)
 			}
 		}

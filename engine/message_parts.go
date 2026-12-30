@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 )
 
 // MessagePart is one ordered text or image block in an event. AttachmentID
@@ -29,20 +31,12 @@ var imageParts = regexp.MustCompile(`!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^\)\n]+))
 // MessageParts preserves the positions of pictures already represented by the
 // native drivers as Markdown, including explicit unreadable placeholders.
 func MessageParts(text string) ([]MessagePart, []MessageImage) {
-	const note = "\n\nLocal image files, to read with the Read tool:\n"
-	if at := strings.LastIndex(text, note); at >= 0 && !imageCode(text, at) {
-		var imageLines []string
-		for _, line := range strings.Split(strings.TrimRight(text[at+len(note):], "\n"), "\n") {
-			path, ok := strings.CutPrefix(line, "- ")
-			if !ok || !filepath.IsAbs(path) {
-				imageLines = nil
-				break
-			}
-			imageLines = append(imageLines, imageMarkdown(path))
+	if body, paths := message.SplitImages(text); len(paths) > 0 && !imageCode(text, len(body)) {
+		imageLines := make([]string, len(paths))
+		for i, path := range paths {
+			imageLines[i] = imageMarkdown(path)
 		}
-		if len(imageLines) > 0 {
-			text = text[:at] + "\n\n" + strings.Join(imageLines, "\n\n")
-		}
+		text = body + "\n\n" + strings.Join(imageLines, "\n\n")
 	}
 	matches := imageParts.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
