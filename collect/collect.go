@@ -214,7 +214,7 @@ func read(source Source, offset int64, limit int, meta *Meta, match func([]byte)
 				if source.Engine == "codex" {
 					meta.Title = engine.CodexTitle(event.Text)
 				} else {
-					meta.Title = engine.Title(event.Text)
+					meta.Title = engine.PromptTitle(source.Engine, event.Text)
 				}
 			}
 			// Only the cut content is stored; the full text stays in the CLI's file.

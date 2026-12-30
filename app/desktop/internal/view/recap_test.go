@@ -419,7 +419,7 @@ func TestRecapExpandedShowsWholeTurn(t *testing.T) {
 	if app.recap.full[entry.key] == nil {
 		t.Fatalf("full turn not read: %v", app.recap.turnErr)
 	}
-	_, output := recapTurnTexts(app.recap.full[entry.key])
+	_, output := recapTurnTexts(entry.session.Engine, app.recap.full[entry.key])
 	if output == "" || !strings.Contains(output, "长上下文按档计价") || !strings.Contains(output, "测试通过") {
 		t.Fatalf("full output = %q", output)
 	}

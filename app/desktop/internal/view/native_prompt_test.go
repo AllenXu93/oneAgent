@@ -49,33 +49,19 @@ func TestNativePromptAttachments(t *testing.T) {
 	files := []string{"/tmp/a b.txt", "/tmp/notes.md"}
 	for _, agent := range []string{"codex", "claude", "pi", "agy", "grok"} {
 		for _, text := range []string{"检查一下", "", "/review 修复"} {
-			msg := attachmentPrompt(agent, text, nil, files)
+			msg := engine.EncodePrompt(agent, text, nil, files)
 			if strings.HasPrefix(text, "/") && !strings.HasPrefix(msg, text) {
 				t.Fatal(msg)
 			}
 			b := model.Block{Text: engine.MessageWithImages(msg, []string{"/tmp/img.png"})}
 			b.Parts, _ = engine.MessageParts(b.Text)
-			body, _, got, parts := promptAttachments(&b)
+			body, _, got, parts := engine.DecodePrompt(agent, b.Text, b.Parts, b.Files)
 			if body != text || !slices.Equal(files, got) || len(parts) != 2 || parts[1].Type != "image" || !strings.Contains(b.Parts[0].Text, "notes.md") {
 				t.Fatalf("%s: %q %v %+v", agent, body, got, parts)
 			}
 		}
 	}
-	for _, tc := range []struct{ raw, body, path string }{
-		{"# Files mentioned by the user:\n\n## code: /tmp/src.go (lines 7-9)\n\n## My request for Codex:\n解释", "解释", "/tmp/src.go#L7"},
-		{"<file name=\"/tmp/text file.txt\">\ncontent\n</file>\n提问", "提问", "/tmp/text file.txt"},
-		{"提问\n\n附件文件：\n- /tmp/foo", "提问", "/tmp/foo"},
-	} {
-		body, files := splitFileAttachments(tc.raw)
-		if body != tc.body || !slices.Equal(files, []string{tc.path}) {
-			t.Fatal(body, files)
-		}
-	}
-	for _, text := range []string{"# Files mentioned by the user:\n## foo: /tmp/foo", "@someone", "@/tmp/foo and some words", "<file name=\"/tmp/a\">unfinished", "~~~\n@/tmp/foo\n~~~"} {
-		if body, files := splitFileAttachments(text); body != text || len(files) != 0 {
-			t.Fatal(body, files)
-		}
-	}
+
 }
 
 func TestClaudeAttachmentFoldsIntoOriginalPrompt(t *testing.T) {
@@ -86,7 +72,7 @@ func TestClaudeAttachmentFoldsIntoOriginalPrompt(t *testing.T) {
 	if len(events) != 1 || !turnview.Apply(turn, events[0]) || len(turn.Blocks) != 1 || len(turn.Blocks[0].Files) != 1 {
 		t.Fatal(events, turn)
 	}
-	body, _, files, _ := promptAttachments(turn.Blocks[0])
+	body, _, files, _ := engine.DecodePrompt("claude", turn.Blocks[0].Text, nil, turn.Blocks[0].Files)
 	if body != "check" || !slices.Equal(files, []string{"/tmp/test.txt"}) {
 		t.Fatal(body, files)
 	}
@@ -117,7 +103,7 @@ func TestSessionLinkRoutes(t *testing.T) {
 		t.Fatal("valid link did not recover", a.uiErr, a.selected)
 	}
 	for _, bad := range []string{"codex://command/run", "https://threads/test", "oneagent://session/../run", "claude://user@session/n1"} {
-		if _, ok := parseSessionLink(bad); ok {
+		if _, ok := engine.ParseSessionLink(bad); ok {
 			t.Fatal(bad)
 		}
 	}

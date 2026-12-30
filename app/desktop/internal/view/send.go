@@ -13,6 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo"
 )
@@ -100,7 +101,7 @@ func (a *App) sendDraft(text string, steer bool, annotation *draftQuote) bool {
 	if skills, _ := a.engineSkills(s.Engine); len(skills) > 0 {
 		text = hoistSkill(text, skills)
 	}
-	prompt := attachmentPrompt(s.Engine, composeMessage(quotes, text), images, files)
+	prompt := engine.EncodePrompt(s.Engine, composeMessage(quotes, text), images, files)
 
 	req := source.SendRequest{
 		Key:    key,
@@ -487,7 +488,7 @@ func echoFresh(e engine.Event, at time.Time) bool {
 // is compared normalized, and the pictures by count: a remote daemon stores
 // them under its own paths.
 func echoMatches(echo echoMessage, e engine.Event) bool {
-	text, images := splitImageFiles(e.Text)
+	text, images := message.SplitImages(e.Text)
 	count := len(images)
 	parts := e.Parts
 	if len(parts) == 0 && count == 0 && len(echo.Images) > 0 {
@@ -611,7 +612,7 @@ func steerPrompt(p pendingSend) string {
 		return p.Text
 	}
 	images, files := splitAttachments(p.Attachments)
-	return attachmentPrompt(p.Engine, composeMessage(p.Quotes, p.Text), images, files)
+	return engine.EncodePrompt(p.Engine, composeMessage(p.Quotes, p.Text), images, files)
 }
 
 // steerReason says why a message cannot join the turn that is running; an

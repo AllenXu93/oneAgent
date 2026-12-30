@@ -362,30 +362,7 @@ func CodexTitle(text string) string {
 	if len(events) == 0 || events[0].Type != TypeUser {
 		return ""
 	}
-	text = events[0].Text
-	if files, ok := strings.CutPrefix(strings.TrimLeft(text, "\r\n \t"), "# Files mentioned by the user:"); ok {
-		offset := 0
-		var filename string
-		for _, line := range strings.SplitAfter(files, "\n") {
-			if filename == "" && strings.HasPrefix(line, "## ") {
-				if name, path, ok := strings.Cut(strings.TrimSpace(line[3:]), ": "); ok && filepath.IsAbs(path) {
-					filename = name
-				}
-			}
-			if strings.HasPrefix(line, "## My request:") || strings.HasPrefix(line, "## My request for Codex:") {
-				request := strings.TrimSpace(files[offset+strings.IndexByte(line, ':')+1:])
-				if request != "" {
-					return Title(request)
-				}
-				if filename != "" {
-					return Title(filename)
-				}
-				break
-			}
-			offset += len(line)
-		}
-	}
-	return Title(text)
+	return PromptTitle("codex", events[0].Text)
 }
 
 func (codexSessions) ParseLine(line []byte, meta *SessionMeta) (events []Event, _ time.Time) {

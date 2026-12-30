@@ -59,7 +59,7 @@ func (a *App) promptList(key string) []string {
 	}
 	if d := a.details[key]; d != nil {
 		for _, t := range d.Turns {
-			add(userPrompt(t))
+			add(userPrompt(d.Session.Engine, t))
 		}
 	}
 	if h := a.history[key]; h != nil {

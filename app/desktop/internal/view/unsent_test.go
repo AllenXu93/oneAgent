@@ -145,3 +145,21 @@ func TestWriterBusyKindReturnsMessageToComposer(t *testing.T) {
 		t.Fatalf("conversation still holds the refused turn: %d turns", len(turns))
 	}
 }
+
+func TestWriterBusyRestoresFileRefsFromDriver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test note.txt")
+	if err := os.WriteFile(path, []byte("note"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"codex", "pi", "claude", "agy", "grok"} {
+		a := New(newFakeSource(t))
+		a.selected = "local:" + agent + ":native"
+		a.sentTurns[unsentTurn(a.selected, "id:t1")] = true
+		d := refusedTurn(a.selected, engine.EncodePrompt(agent, "看看", nil, []string{path}), &model.Block{Kind: model.BlockError, Text: busyError})
+		d.Session.Engine = agent
+		a.retractUnsent(d)
+		if a.draft != "看看" || len(a.attachments) != 1 || a.attachments[0] != path {
+			t.Fatal(agent, a.draft, a.attachments)
+		}
+	}
+}

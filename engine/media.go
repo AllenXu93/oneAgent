@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 )
 
 // ImageOnlyPrompt is the default text for a message containing only pictures.
@@ -42,10 +44,7 @@ func inlineImages(engineID string, paths []string) ([]map[string]string, error) 
 // The prompt sent to the model is unchanged; clients can render this same note
 // from older Claude transcripts without storing base64 in the database.
 func MessageWithImages(text string, paths []string) string {
-	if len(paths) == 0 {
-		return text
-	}
-	return text + "\n\nLocal image files, to read with the Read tool:\n- " + strings.Join(paths, "\n- ")
+	return message.WithImages(text, paths, message.ImageNote)
 }
 
 func imageMarkdown(source string) string {

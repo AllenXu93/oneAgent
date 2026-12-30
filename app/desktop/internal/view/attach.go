@@ -7,23 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
-
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
-
-// imageExts are the attachments an engine can take as images. Everything else
-// travels as a path in the prompt, which every engine can read.
-var imageExts = map[string]bool{
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
-	".webp": true, ".bmp": true, ".heic": true, ".tif": true, ".tiff": true,
-}
 
 var clipboardImageFormats = []struct {
 	format transfer.Format
@@ -37,7 +28,7 @@ var clipboardImageFormats = []struct {
 }
 
 func isImagePath(path string) bool {
-	return imageExts[strings.ToLower(filepath.Ext(path))]
+	return message.IsImage(path)
 }
 
 // addAttachments stages files dropped on the window or chosen in the picker.
@@ -485,47 +476,13 @@ func (a *App) attachButtonFor(c *ui.Context, nc *newChatState) {
 // other file in the prompt.
 func splitAttachments(paths []string) (images, files []string) {
 	for _, path := range paths {
-		if imageExts[strings.ToLower(filepath.Ext(path))] {
+		if isImagePath(path) {
 			images = append(images, path)
 			continue
 		}
 		files = append(files, path)
 	}
 	return images, files
-}
-
-func attachmentPrompt(agent, text string, images, files []string) string {
-	if len(files) > 0 {
-		var refs []string
-		// Slash commands must stay at the start of the message.
-		codex := agent == "codex" && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "$")
-		for _, path := range files {
-			if strings.ContainsAny(path, "\r\n") {
-				codex = false
-			}
-		}
-		for _, path := range files {
-			if codex {
-				refs = append(refs, "## "+filepath.Base(path)+": "+path)
-			} else {
-				if strings.ContainsAny(path, " \t\n\r\"\\") {
-					path = strconv.Quote(path)
-				}
-				refs = append(refs, "@"+path)
-			}
-		}
-		if codex {
-			return "# Files mentioned by the user:\n\n" + strings.Join(refs, "\n\n") + "\n\n## My request:\n" + text
-		}
-		if text != "" {
-			text += "\n\n"
-		}
-		return text + strings.Join(refs, "\n")
-	}
-	if text == "" && len(images) > 0 {
-		return "请查看附件中的图片。"
-	}
-	return text
 }
 
 // imageSendIdentity keeps the request identity of one unresolved send. The

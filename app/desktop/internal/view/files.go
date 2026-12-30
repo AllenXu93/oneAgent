@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -21,7 +22,7 @@ type sessionFile struct{ Path, Origin string }
 
 var fileExtension = regexp.MustCompile(`^\.[a-z][a-z0-9]{0,9}$`)
 
-var fileLine = regexp.MustCompile(`(?::([0-9]+)(?::[0-9]+)?|#L([0-9]+)(?:C[0-9]+)?)$`)
+var fileLine = regexp.MustCompile(`(?::([0-9]+)(?::[0-9]+)?|#L([0-9]+)(?:C[0-9]+|-L[0-9]+)?)$`)
 
 func splitFileLine(path string) (string, int) {
 	match := fileLine.FindStringSubmatchIndex(path)
@@ -158,7 +159,7 @@ func sessionFileRefs(d *model.Detail) []sessionFileRef {
 			}
 			switch b.Kind {
 			case model.BlockUser:
-				body, images, files, _ := promptAttachments(b)
+				body, images, files, _ := engine.DecodePrompt(d.Session.Engine, b.Text, b.Parts, b.Files)
 				for _, path := range images {
 					add(path, "用户附件")
 				}
@@ -167,7 +168,7 @@ func sessionFileRefs(d *model.Detail) []sessionFileRef {
 				}
 				if len(b.Parts) > 0 {
 					// Image source paths are local metadata in Text, not in the public parts.
-					body = promptText(b.Text)
+					body = engine.Messages(d.Session.Engine).Decode(b.Text, true).Text
 				}
 				markdownFiles(body, "用户附件")
 			case model.BlockAssistant:
@@ -246,32 +247,6 @@ func (a *App) loadSessionFiles(d *model.Detail, done func([]sessionFile)) {
 	})
 }
 
-func splitPathNote(text, header string) (string, []string) {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if strings.TrimSpace(line) != header {
-			continue
-		}
-		end := i + 1
-		var paths []string
-		for end < len(lines) {
-			line := strings.TrimSpace(lines[end])
-			if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") {
-				break
-			}
-			if path := strings.TrimSpace(line[2:]); path != "" {
-				paths = append(paths, path)
-			}
-			end++
-		}
-		if len(paths) == 0 {
-			return text, nil
-		}
-		return strings.TrimSpace(strings.Join(append(append([]string{}, lines[:i]...), lines[end:]...), "\n")), paths
-	}
-	return text, nil
-}
-
 func (a *App) configureMarkdown() {
 	if a.detail == nil || a.mdKey == a.selected {
 		return
@@ -338,7 +313,7 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
 	}
 	fileCode := options.CodeLink
 	options.CodeLink = func(code string) (string, bool) {
-		if _, ok := parseSessionLink(code); ok {
+		if _, ok := engine.ParseSessionLink(code); ok {
 			return code, true
 		}
 		if fileCode != nil {
@@ -394,7 +369,7 @@ func (a *App) bindMessageLinks(c *ui.Context, o *markdown.Options, s model.Sessi
 		o.OnLink = func(dest string) { a.openMessageLink(o, s, dest) }
 	}
 	o.LinkMenu = func(m *ui.Menu, dest string) {
-		if _, ok := parseSessionLink(dest); ok {
+		if _, ok := engine.ParseSessionLink(dest); ok {
 			if m.Item("打开会话").Chosen() {
 				a.openSessionLink(s, dest)
 			}

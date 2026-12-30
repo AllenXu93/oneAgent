@@ -11,6 +11,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
+	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -430,10 +431,10 @@ func (lookup fileLookup) buildPaperDisplay(text string, doc *parser.Document, ro
 				if n.Start >= 0 && n.End <= len(text) && text[n.Start:n.End] == n.Text {
 					var sessions []textLinkSpan
 					if strings.Contains(n.Text, "://") {
-						for _, match := range sessionURL.FindAllStringIndex(n.Text, -1) {
-							raw := strings.TrimRight(n.Text[match[0]:match[1]], ".")
+						for _, match := range engine.SessionLinkRanges(n.Text) {
+							raw := n.Text[match[0]:match[1]]
 							start := n.Start + match[0]
-							if _, ok := parseSessionLink(raw); ok && !splitsRange(start, start+len(raw), userHighlights) {
+							if !splitsRange(start, start+len(raw), userHighlights) {
 								sessions = append(sessions, textLinkSpan{start: start, end: start + len(raw), dest: raw})
 							}
 						}

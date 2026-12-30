@@ -10,11 +10,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 )
 
 func init() { Register(agyDriver{}) }
 
 type agyDriver struct{}
+
+func (agyDriver) MessageCodec() message.Codec {
+	c := message.Mentions("agy", "conversation")
+	c.Aliases = []string{"antigravity"}
+	return c
+}
 
 func (agyDriver) ID() string          { return "agy" }
 func (agyDriver) DisplayName() string { return "Antigravity CLI" }

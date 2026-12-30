@@ -15,6 +15,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
@@ -1338,14 +1339,14 @@ func TestUpAndDownRecallPrompts(t *testing.T) {
 // TestImageNoteIsSplitFromThePrompt: the CLI records where it put the
 // pictures; the transcript shows the pictures, not the paths.
 func TestImageNoteIsSplitFromThePrompt(t *testing.T) {
-	body, images := splitImageFiles("看这个\n\nLocal image files, to read with the Read tool:\n- /tmp/a.png\n- /tmp/b.jpg")
+	body, images := message.SplitImages("看这个\n\nLocal image files, to read with the Read tool:\n- /tmp/a.png\n- /tmp/b.jpg")
 	if body != "看这个" {
 		t.Fatalf("body = %q", body)
 	}
 	if !slices.Equal(images, []string{"/tmp/a.png", "/tmp/b.jpg"}) {
 		t.Fatalf("images = %v", images)
 	}
-	body, images = splitImageFiles("plain message")
+	body, images = message.SplitImages("plain message")
 	if body != "plain message" || images != nil {
 		t.Fatalf("plain text = %q, %v", body, images)
 	}
@@ -1459,7 +1460,7 @@ func TestImageOnlySendShowsAttachmentUntilTranscriptArrives(t *testing.T) {
 		t.Fatal("image-only send was refused")
 	}
 	bubble := echoTurn(app.echo[key]).Blocks[0]
-	if _, images := splitImageFiles(bubble.Text); !slices.Equal(images, []string{"/tmp/shot.png"}) {
+	if _, images := message.SplitImages(bubble.Text); !slices.Equal(images, []string{"/tmp/shot.png"}) {
 		t.Fatalf("sending bubble did not show the attachment: %q", bubble.Text)
 	}
 	app.watching.Wait()

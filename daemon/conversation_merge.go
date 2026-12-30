@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
@@ -563,9 +564,8 @@ func nativePromptImages(worker, native string) string {
 	if messageMatchText(worker) == messageMatchText(native) {
 		return native
 	}
-	const note = "\n\nLocal image files, to read with the Read tool:\n"
-	text, _, hasAttachments := strings.Cut(worker, note)
-	if refs := messageImages.FindAllString(native, -1); hasAttachments && len(refs) == len(images) {
+	text, paths := message.SplitImages(worker)
+	if refs := messageImages.FindAllString(native, -1); len(paths) > 0 && len(refs) == len(images) {
 		return text + "\n\n" + strings.Join(refs, "\n\n")
 	}
 	return worker
@@ -580,13 +580,12 @@ func sameImageSources(workerText, nativeText string) bool {
 }
 
 func hasMessageImages(text string) bool {
-	return messageImages.MatchString(text) || strings.Contains(text, "Local image files, to read with the Read tool:")
+	_, paths := message.SplitImages(text)
+	return messageImages.MatchString(text) || len(paths) > 0
 }
 
 func messageMatchText(text string) string {
-	if before, _, ok := strings.Cut(text, "\n\nLocal image files, to read with the Read tool:"); ok {
-		text = before
-	}
+	text, _ = message.SplitImages(text)
 	return strings.TrimSpace(messageImages.ReplaceAllString(text, ""))
 }
 

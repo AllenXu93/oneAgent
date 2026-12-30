@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine/driver/codex"
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
@@ -40,6 +42,8 @@ const (
 // One process lives for one turn; the thread ID carries the conversation between
 // turns. Adapted from Senate daemon/engine/codex_appserver.go.
 type codexDriver struct{}
+
+func (codexDriver) MessageCodec() message.Codec { return codex.Messages() }
 
 func (codexDriver) ID() string          { return "codex" }
 func (codexDriver) DisplayName() string { return "Codex CLI" }

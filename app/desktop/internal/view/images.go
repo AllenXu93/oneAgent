@@ -33,16 +33,6 @@ type cachedImage struct {
 	frame  uint64
 }
 
-// splitImageFiles separates the harness's picture note from what the user
-// typed: a "Local image files, to read with the Read tool:" line and the
-// paths under it are metadata, and the pictures are shown instead.
-func splitImageFiles(text string) (string, []string) {
-	if strings.Contains(text, "Local image files:") {
-		return splitPathNote(text, "Local image files:")
-	}
-	return splitPathNote(text, "Local image files, to read with the Read tool:")
-}
-
 // messageImages shows the pictures a message came with, as thumbnails. A file
 // that is gone by now falls back to its name, so the message still says what
 // was attached.

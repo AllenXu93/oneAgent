@@ -16,12 +16,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine/driver/message"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
 func init() { Register(claudeDriver{}) }
 
 type claudeDriver struct{}
+
+func (claudeDriver) MessageCodec() message.Codec { return message.Mentions("claude", "session") }
 
 func (claudeDriver) ID() string          { return "claude" }
 func (claudeDriver) DisplayName() string { return "Claude Code" }
