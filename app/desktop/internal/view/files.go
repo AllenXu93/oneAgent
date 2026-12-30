@@ -280,7 +280,7 @@ func (a *App) configureMarkdown() {
 	a.configureMarkdownFor(&a.md, a.detail.Session)
 }
 
-func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
+func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session, extraRoots ...string) {
 	*options = markdown.Options{
 		Theme: a.md.Theme,
 		OnLink: func(dest string) {
@@ -328,7 +328,7 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
 				}
 				bare, _ := splitFileLine(strings.TrimSpace(code))
 				allowDir := strings.Contains(bare, "/") || strings.EqualFold(filepath.Ext(bare), ".app")
-				absPath, line, ok := fileLookup(a.localFileStat).resolve(code, a.sessionFileRoots(s), allowDir)
+				absPath, line, ok := fileLookup(a.localFileStat).resolve(code, append(a.sessionFileRoots(s), extraRoots...), allowDir)
 				if !ok {
 					return "", false
 				}
@@ -480,6 +480,10 @@ func (a *App) openFileInPane(s model.Session, path string, line int) *filePanel 
 		if !s.Remote {
 			p.mode = workspaceFiles
 		}
+	}
+	if a.assistant != nil {
+		p.assistantThread = a.assistant.data.ThreadID
+		p.listCollapsed = true
 	}
 	a.readPathInPane(p, filepath.Clean(path), false, line)
 	return p

@@ -304,7 +304,7 @@ func (a *App) syncConversationFeed() {
 		return
 	}
 	key := a.selected
-	if key == "" || a.settings != nil || a.newChat != nil || a.recap != nil || a.shellAt(key) != nil {
+	if key == "" || a.settings != nil || a.newChat != nil || a.assistant != nil || a.recap != nil || a.shellAt(key) != nil {
 		a.stopConversationFeed()
 		return
 	}

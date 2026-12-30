@@ -233,6 +233,7 @@ func (a *App) selectShell(sh *shellSession) {
 	a.reviews.create = nil
 	a.newChat = nil
 	a.settings = nil
+	a.assistant = nil
 	a.recap = nil
 	a.slash = slashState{}
 	a.quota = nil

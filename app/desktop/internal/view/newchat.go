@@ -105,6 +105,7 @@ func (a *App) openNewChat(dir string) {
 func (a *App) openNewChatMachine(dir, machine string) {
 	a.closeBoard()
 	a.settings = nil
+	a.assistant = nil
 	a.recap = nil
 	nc := &newChatState{
 		Dir: strings.TrimSpace(dir), Workspace: noWorkspace, focus: true, Machine: machine,
@@ -153,6 +154,7 @@ func (a *App) openForkChat(s model.Session, at turnview.ForkAction, draft string
 	}
 	a.closeBoard()
 	a.settings = nil
+	a.assistant = nil
 	a.recap = nil
 	a.sendErr = ""
 	a.newChat = nc
@@ -428,7 +430,7 @@ func (a *App) newChatView(c *ui.Context) {
 	// the canvas rather than on another pane.
 	ui.Column(c).Fill().Background(colors.sidebar).Children(func() {
 		ui.Row(c).FillWidth().Padding(12, 24).Justify(ui.End).Children(func() {
-			if ui.Button(c, "取消").Clicked() {
+			if compactAction(c, dialogCloseGlyph, "取消").Tooltip("关闭新建对话").Clicked() {
 				a.newChat = nil
 			}
 		})

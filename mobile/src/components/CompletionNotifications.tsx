@@ -6,7 +6,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { X } from 'lucide-react-native'
 import type { DevicePushToken, NotificationResponse } from 'expo-notifications'
 
-import { api } from '@/lib/api'
+import { assistantLabel, assistantFeed, assistantTarget, boundAssistant, type AssistantTarget } from '@/lib/assistantAlerts'
+import { api, ApiError } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import {
   boundCompletionTarget, completionFeed, completionKey, completionRef, completionTarget, completionText,
@@ -16,7 +17,7 @@ import {
 import {
   clearCompletionPushes, notificationScope, pushBinding, readNotificationEnabled,
   readNotificationPreview, revokeDevice, saveNotificationPrefs, sendTestNotification, setupNotifications,
-  showLocalCompletion, supportsPush, supportsSystem, syncDevice,
+  showLocalCompletion, showLocalNotice, supportsPush, supportsSystem, syncDevice,
   type NotificationPrefs,
 } from '@/lib/completionDevice'
 import { readSecret, writeSecret } from '@/lib/storage'
@@ -38,7 +39,13 @@ export const useNotificationSettings = () => useContext(Settings)!
 
 const BannerOverlay = Platform.OS === 'ios' ? FullWindowOverlay : Fragment
 
-function openTurn(target: CompletionTarget, scope: string) {
+function openTurn(target: CompletionTarget | AssistantTarget, scope: string) {
+  if ('assistant_id' in target) {
+    router.push({ pathname: '/assistant', params: {
+      thread_id: target.assistant_id, assistant_scope: target.assistant_scope, notification_scope: scope,
+    } })
+    return
+  }
   const ref = completionRef(target.session)
   if (ref) router.push({ pathname: '/session', params: { ...ref, turn_id: target.turn_id, status: target.status, notification_scope: scope } })
 }
@@ -68,7 +75,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
   const [queue, setQueue] = useState<{ scope: string; items: Completion[] }>({ scope: '', items: [] })
   const banner = active && !changingConnection && scope && queue.scope === scope ? queue.items[0] : undefined
   const motion = usePopupEntry(!!banner, reduceMotion, -20, banner?.id)
-  const [pending, setPending] = useState<{ target: CompletionTarget; scope: string; deviceId?: string; id: string } | null>(null)
+  const [pending, setPending] = useState<{ target: CompletionTarget | AssistantTarget; scope: string; deviceId?: string; id: string } | null>(null)
 
   useEffect(() => {
     let live = true
@@ -101,6 +108,7 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
     const restored = (scope ? readSecret(key) : Promise.resolve(null)).then(saved => completionFeed(Number(saved)))
     let stopped = false
     let busy = false
+    const claimAssistant = assistantFeed()
     let inspectTray = true
     let lastSaved: number | undefined
     let sdk: Awaited<ReturnType<typeof setupNotifications>> | undefined
@@ -119,6 +127,13 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
         const keys = new Set<string>()
         for (const notification of tray) {
           const { content, identifier } = notification.request
+          if (assistantTarget(content.data)) {
+            const alert = boundAssistant(content.data, scope, deviceId)
+            if (!alert || !canShow() || (content.body && !previewEnabled())) {
+              void native.dismissNotificationAsync(identifier).catch(() => {})
+            } else claimAssistant(alert, scope)
+            continue
+          }
           const local = localCompletionTarget(content.data, scope)
           const target = local ?? boundCompletionTarget(content.data, deviceId)
           const hasPreview = local ? content.title !== completionText(local) : !!content.body
@@ -137,9 +152,51 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
       } catch { /* Polling remains available when the tray cannot be read. */ }
     }
 
+    // Expo handles delivery for registered devices. Without a push binding,
+    // use the scoped journal only while the app is in the foreground.
+    let checking = false
+    let retryAfter = 0
+    let cursor: { scope: string; after: number } | undefined
+    const alertKey = 'oneagent.assistant.cursor.' + scope
+    async function checkAssistant() {
+      if (!scope || !sdk || !canShow() || checking || Date.now() < retryAfter || AppState.currentState !== 'active') return
+      checking = true
+      try {
+        if (await pushBinding(scope)) return
+        if (!cursor) {
+          const raw = await readSecret(alertKey)
+          const saved = raw && JSON.parse(raw)
+          cursor = saved && typeof saved.scope === 'string' && Number.isSafeInteger(saved.after)
+            ? saved : { scope: '', after: 0 }
+        }
+        if (!canShow()) return
+        const { alerts, enabled } = await api.assistant(gateway, token, { op: 'notifications', ...cursor })
+        if (!alerts || !enabled || !canShow() || AppState.currentState !== 'active' || await pushBinding(scope)) return
+        if (cursor?.scope === alerts.scope) {
+          for (const item of alerts.items) {
+            if (item.id <= cursor.after || item.id > alerts.next) continue
+            const alert = assistantTarget({ assistant_id: item.thread, assistant_scope: alerts.scope,
+              alert_kind: item.kind, alert_id: String(item.id) })
+            if (!alert) continue
+            await showLocalNotice(alert, scope, () => assistantLabel(alert),
+              () => canShow() && AppState.currentState === 'active' ? {} : undefined)
+          }
+        }
+        if (canShow() && (cursor?.after !== alerts.next || cursor?.scope !== alerts.scope)) {
+          cursor = { scope: alerts.scope, after: alerts.next }
+          await writeSecret(alertKey, JSON.stringify(cursor))
+        }
+      } catch (e) {
+        retryAfter = Date.now() + (e instanceof ApiError && [403, 404].includes(e.status) ? 300000 : 30000)
+      } finally {
+        checking = false
+      }
+    }
+
     async function poll() {
       if (busy || !live() || AppState.currentState !== 'active') return
       busy = true
+      void checkAssistant()
       try {
         const feed = await restored
         if (!live()) return
@@ -189,6 +246,10 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
     if (supportsSystem) {
       void setupNotifications(async (data, content) => {
         if (!canShow()) return false
+        if (assistantTarget(data)) {
+          const bound = boundAssistant(data, scope) ?? boundAssistant(data, scope, await pushBinding(scope).catch(() => undefined))
+          return canShow() && !!bound && (previewEnabled() || !content.body) && claimAssistant(bound, scope)
+        }
         // A local banner was already claimed by the poll that scheduled it.
         const local = localCompletionTarget(data, scope)
         if (local) return previewEnabled() || content.title === completionText(local)
@@ -206,11 +267,20 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
           if (!live() || !response || response.actionIdentifier !== native.DEFAULT_ACTION_IDENTIFIER) return
           const { content, identifier } = response.notification.request
           native.clearLastNotificationResponse()
-          if (!canShow() || !completionTarget(content.data) || lastTap.current === identifier) return
+          if (!canShow() || (!assistantTarget(content.data) && !completionTarget(content.data)) || lastTap.current === identifier) return
           lastTap.current = identifier
           void native.dismissNotificationAsync(identifier).catch(() => {})
 
           pendingReceipt = (async () => {
+            if (assistantTarget(content.data)) {
+              const local = boundAssistant(content.data, scope)
+              const deviceId = local ? undefined : await pushBinding(scope).catch(() => undefined)
+              const alert = local ?? boundAssistant(content.data, scope, deviceId)
+              if (!alert || !canShow() || lastTap.current !== identifier) return
+              claimAssistant(alert, scope)
+              setPending({ target: alert, scope, deviceId, id: identifier })
+              return
+            }
             const local = localCompletionTarget(content.data, scope)
             const deviceId = local ? undefined : await pushBinding(scope).catch(() => undefined)
             const target = local ?? boundCompletionTarget(content.data, deviceId)

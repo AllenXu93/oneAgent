@@ -27,6 +27,8 @@
 
 ## 现有产品与协议
 
+- [助理运行时与桌面、手机接口](assistant-runtime.md)
+
 - [总体设计](design.md)、[客户端](client.md)、[移动端 App](mobile-app-design.md)、[移动端 Gateway](mobile-gateway.md)
 - [协议](protocol.md)、[驱动与同步现状](driver-and-sync.md)、[SDK](sdk.md)、[UHP 对齐](uhp-alignment.md)
 - [CLI 设计](cli-redesign.md)、[使用指南](usage.md)、[工作区交接](工作区交接指南.md)

@@ -57,6 +57,11 @@ const web = require('react-native-web')
 const icons = new Proxy({}, { get: () => () => null })
 const engines = ['agy', 'claude', 'codex', 'grok', 'pi']
 const surfaces = {
+  '@/components/Sheet': {
+    Sheet: ({ visible, children }) => visible ? children : null,
+    SheetSection: ({ children }) => children,
+    MenuRow: ({ label }) => label,
+  },
   ...Object.fromEntries(engines.map(id => [`../../assets/engines/${id}.png`, { uri: `/engines/${id}.png` }])),
   'react-native': web,
   '@/lib/popupMotion': component('lib/popupMotion.ts', { 'react-native': web }),
@@ -82,13 +87,18 @@ test('search results retain active filters and do not offer an inactive workspac
   assert.match(searching, /退出搜索/)
   assert.match(searching, /清除搜索/)
   assert.doesNotMatch(searching, /新建会话/)
-  assert.match(tabs, /工作空间/)
-  assert.match(tabs, /看板/)
+  assert.match(tabs, /会话.*助理.*工作空间.*更多/)
+  assert.doesNotMatch(tabs, /看板|设置/)
   const bar = renderToStaticMarkup(createElement(ListToolbar, props))
   assert.match(bar, /全部机器/)
   assert.match(bar, /新建会话/)
   assert.doesNotMatch(bar, /工作空间|看板/)
-  assert.match(tabs, /设置/)
+  let sheet
+  const { ListTabs: MoreTabs } = component('components/SessionNavigation.tsx', {
+    ...surfaces, '@/components/Sheet': { ...surfaces['@/components/Sheet'], Sheet: ({ children }) => { sheet = children; return null } },
+  })
+  renderToStaticMarkup(createElement(MoreTabs, { mode: 'assistant', unread: 0, bottom: 0 }))
+  assert.match(renderToStaticMarkup(sheet), /看板.*设置/)
   assert.doesNotMatch(normal, /新建会话|工作空间|看板/)
   assert.match(normal, /待回答，2 条会话/)
   assert.match(normal, /运行中，4 条会话/)

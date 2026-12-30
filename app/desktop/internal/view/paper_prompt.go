@@ -335,8 +335,6 @@ func (a *App) togglePaperPromptLong(anchor string) {
 }
 
 func (a *App) paperUserBlock(c *ui.Context, v transcriptView, b *model.Block, body string, images, files []string, parts []engine.MessagePart) string {
-	t := c.Theme()
-	colors := a.colors(c)
 	hasNonTextParts := false
 	for _, p := range parts {
 		if p.Type != "text" {
@@ -354,21 +352,9 @@ func (a *App) paperUserBlock(c *ui.Context, v transcriptView, b *model.Block, bo
 		return a.paperPromptLongView(c, v, b, anchor, layout, body, images, files, parts)
 	default:
 		var selected string
-		ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
-			sheet := ui.Column(c).MaxWidthPercent(72).Background(ui.Transparent).
-				Padding(13, 17, 12, 16).Radius(12).Gap(6)
-			if v.paperPromptWidth {
-				sheet.FillWidth().MaxWidthPercent(100).Padding(16, 17, 12, 14)
-			}
-			sheet.Children(func() {
-				ui.Box(c).Absolute().Top(3).Left(4).Bottom(-3).Right(4).Radius(15).
-					Background(colors.paperBack).Rotate(-1.8).ZIndex(-2).IgnoreInput(true)
-				ui.Box(c).Absolute().Top(0).Left(0).Bottom(0).Right(0).Radius(15).
-					Background(colors.bubble).Rotate(-0.8).Shadow(0, 5, 12, -4, colors.paperShadow).ZIndex(-1).IgnoreInput(true)
-				ui.Text(c, "你的提问").FontSize(11).TextColor(t.TextMuted)
-				a.renderPromptAttachments(c, v, b, images, files, len(parts) == 0)
-				selected = a.markdownParts(c, v, b, body, parts, false)
-			})
+		a.promptSurface(c, v.paperPromptWidth, func() {
+			a.renderPromptAttachments(c, v, b, images, files, len(parts) == 0)
+			selected = a.markdownParts(c, v, b, body, parts, false)
 		})
 		return selected
 	}

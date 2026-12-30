@@ -45,7 +45,7 @@ func (a *App) closeBTW() {
 func (a *App) btwVisible() bool {
 	p := a.btw
 	return p != nil && !p.collapsed && p.key == a.selected && a.detail != nil && a.detail.Session.Key == p.key &&
-		a.newChat == nil && a.settings == nil && a.recap == nil && a.board == nil && a.reviews.overview.NativeID == "" && !a.isReadingPaper()
+		a.newChat == nil && a.settings == nil && a.assistant == nil && a.recap == nil && a.board == nil && a.reviews.overview.NativeID == "" && !a.isReadingPaper()
 }
 
 func (a *App) askBTW(question string) {

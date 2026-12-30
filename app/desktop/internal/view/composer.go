@@ -27,7 +27,7 @@ func (a *App) sidebarShownFor(width float32) bool {
 	if a.settings != nil {
 		return true
 	}
-	if a.sidebarCollapsed || a.btwVisible() && width-a.sidebarWidth < minSessionPair {
+	if a.sidebarCollapsed || (a.btwVisible() || a.assistant != nil && a.assistant.peerKey != "") && width-a.sidebarWidth < minSessionPair {
 		return false
 	}
 	if a.hasSidePane() && width-a.sidebarWidth < 680 {

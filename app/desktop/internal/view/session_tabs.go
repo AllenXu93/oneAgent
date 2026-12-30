@@ -36,7 +36,7 @@ type sessionTabs struct {
 }
 
 func (a *App) tabsAvailable() bool {
-	return a.board == nil && a.selected != "" && a.newChat == nil && a.recap == nil && a.settings == nil && !a.isReadingPaper() && a.reviews.overview.NativeID == "" && a.shellAt(a.selected) == nil
+	return a.board == nil && a.selected != "" && a.newChat == nil && a.assistant == nil && a.recap == nil && a.settings == nil && !a.isReadingPaper() && a.reviews.overview.NativeID == "" && a.shellAt(a.selected) == nil
 }
 
 func (a *App) tabSession(key string) (model.Session, bool) {
@@ -290,11 +290,22 @@ const minSessionPair = 740
 func (a *App) prepareSessionPair(width float32) {
 	t := &a.tabs
 	t.mainWidth = 0
-	if t.right == "" || !a.tabsAvailable() || a.hasSidePane() || width < minSessionPair || t.right == a.selected {
-		t.stopPreview()
-		return
+	// The same follower and split layout serve assistant sources and search.
+	// The assistant owns only its target, never the regular tab selection.
+	var s model.Session
+	var ok bool
+	if width >= minSessionPair && !a.hasSidePane() {
+		if st := a.assistant; st != nil {
+			if st.peerKey != "" {
+				s, ok = a.listedSession(st.peerKey)
+				if !ok {
+					st.peerKey = ""
+				}
+			}
+		} else if t.right != "" && a.tabsAvailable() && t.right != a.selected {
+			s, ok = a.tabSession(t.right)
+		}
 	}
-	s, ok := a.tabSession(t.right)
 	if !ok {
 		t.stopPreview()
 		return

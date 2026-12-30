@@ -1,0 +1,433 @@
+import { type ReactNode, useCallback, useRef, useState } from 'react'
+import {
+  AppState, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView,
+  StyleSheet, Switch, Text, TextInput, View,
+} from 'react-native'
+import { uuid } from 'expo'
+import { router, useFocusEffect } from 'expo-router'
+import { SafeAreaView } from 'react-native-safe-area-context'
+
+import { MessageParts } from '@/components/ResultMedia'
+import { completionRef } from '@/lib/completions'
+import { api, ApiError, errorMessage, type AssistantRequest, type AssistantSnapshot } from '@/lib/api'
+import { assistantExcerpt, assistantItemDetail, assistantItemStatus, assistantNotice, assistantRunStatus, assistantStage, assistantTips } from '@/lib/assistantPresentation'
+import { ChevronLeft, Ellipsis, Plus, Settings, X, type LucideIcon } from 'lucide-react-native'
+import { MenuRow, Sheet, SheetSection } from './Sheet'
+import { AssistantAvatar, AvatarPicker, randomAvatar } from './AssistantAvatar'
+import { visibleAssistant } from '@/lib/assistantAlerts'
+import { notificationScope } from '@/lib/completionDevice'
+import { useTheme } from '@/lib/theme'
+
+export function AssistantPanel({ gateway, token, settings, dock, initial }: {
+  gateway: string; token: string; settings?: boolean; dock?: ReactNode; initial?: AssistantRequest
+}) {
+  const { c } = useTheme()
+  const [data, setData] = useState<AssistantSnapshot>()
+  const [config, setConfig] = useState<AssistantRequest['config']>()
+  const [saved, setSaved] = useState(false)
+  const [editing, setEditing] = useState<AssistantSnapshot['profile']>()
+  const [newName, setNewName] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [filter, setFilter] = useState<'all' | 'attention' | 'archive'>('all')
+  const [search, setSearch] = useState('')
+  const [menu, setMenu] = useState(false)
+  const [earlier, setEarlier] = useState(false)
+  const [avatar, setAvatar] = useState(1)
+  const [role, setRole] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const active = useRef(false)
+  const polling = useRef(false)
+  const generation = useRef(0)
+  const [failed, setFailed] = useState<AssistantRequest | null>(null)
+  const retry = useRef<AssistantRequest | null>(null)
+  const refresh = useRef<AssistantRequest | null>(initial ?? { op: settings ? 'settings' : 'list' })
+  const id = data?.thread_id || ''
+  const thread = data?.threads.find(t => t.id === id)
+  useFocusEffect(useCallback(() => {
+    if (!id || editing || earlier || newName !== undefined) return
+    const current = { thread: id, scope: notificationScope(gateway, token) }
+    visibleAssistant.current = current
+    return () => { if (visibleAssistant.current === current) visibleAssistant.current = null }
+  }, [id, gateway, token, editing, earlier, newName]))
+  const draft = drafts[id] || ''
+
+  const currentAvatar = thread?.avatar
+  const currentTitle = thread?.title
+  const ask = useCallback(async (request: AssistantRequest, background = false) => {
+    if (active.current || (background && polling.current)) return
+    polling.current = background
+    const seq = ++generation.current
+    active.current = !background
+    if (!background) {
+      setBusy(true)
+      setSaved(false)
+    }
+    const p = { ...request }
+    if (p.op === 'send' || p.op === 'create') {
+      const last = retry.current
+      p.id = last && last.op === p.op && last.thread_id === p.thread_id && last.text === p.text && last.avatar === p.avatar && last.profile?.body === p.profile?.body ? last.id : uuid.v4()
+    }
+    try {
+      const out = await api.assistant(gateway, token, p)
+      if (seq !== generation.current) return
+      retry.current = null
+      setFailed(null)
+      setError('')
+      if (p.op === 'profile' || p.op === 'save_profile') {
+        if (!out.profile || out.thread_id !== p.thread_id) throw new Error('请升级助理服务后再编辑')
+        setEditing(p.op === 'profile' ? out.profile : undefined)
+        if (p.op === 'profile' && out.profile.file === 'agent.md') {
+          setAvatar(currentAvatar || 1)
+          setNewName(currentTitle || '')
+        } else if (p.op === 'save_profile') {
+          setNewName(undefined)
+          if (p.text) setData(prev => prev && ({ ...prev, threads: prev.threads.map(t => t.id === p.thread_id
+            ? { ...t, title: p.text!, avatar: p.avatar } : t) }))
+        }
+        refresh.current = p.op === 'profile' ? null : { op: 'open', thread_id: out.thread_id }
+        return
+      }
+      if (!background) { setNewName(undefined); setEditing(undefined) }
+      setData(out)
+      setEarlier(!!p.before)
+      if (!background) {
+        setMenu(false)
+        if (p.op === 'create') { setFilter('all'); setSearch('') }
+        setConfig(out.settings && { ...out.settings, api_key: '' })
+        setSaved(p.op === 'save')
+      }
+      if (p.op === 'send' && out.enabled) {
+        const key = out.thread_id
+        setDrafts(old => old[key]?.trim() === p.text ? { ...old, [key]: '' } : old)
+      }
+      refresh.current = out.settings || p.before ? null :
+        out.thread_id ? { op: 'open', thread_id: out.thread_id } : { op: 'list' }
+    } catch (e) {
+      if (seq !== generation.current) return
+      setError(e instanceof ApiError && e.status === 404 ? '当前网关尚未接入助理服务。请检查网关版本及助理配置。' : errorMessage(e))
+      retry.current = p.op === 'save' || p.op === 'save_profile' ? null : p
+      setFailed(retry.current)
+      refresh.current = null
+    } finally {
+      if (seq === generation.current) {
+        setBusy(false)
+        active.current = false
+        polling.current = false
+      }
+    }
+  }, [gateway, token, currentAvatar, currentTitle])
+
+  const delay = data?.threads.some(t => (!id || t.id === id) && (t.pending || t.active_runs)) ? 1500 : 5000
+  useFocusEffect(useCallback(() => {
+    if (refresh.current) void ask(refresh.current, refresh.current.op !== 'settings')
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active' && refresh.current) void ask(refresh.current, true)
+    }, delay)
+    return () => clearInterval(timer)
+  }, [ask, delay]))
+
+  const input = [styles.input, { color: c.text, borderColor: c.border, backgroundColor: c.input }]
+  const form = newName !== undefined || !!editing
+  const list = !id && !config && !form && !settings
+  const leave = () => {
+    if (form) {
+      setEditing(undefined)
+      setNewName(undefined)
+      setFailed(null)
+      setError('')
+      refresh.current = id ? { op: 'open', thread_id: id } : { op: 'list' }
+    } else if ((id && !initial) || (config && !settings) || (initial && !id && !dock && !router.canGoBack())) {
+      void ask({ op: 'list' })
+    } else if (router.canGoBack()) router.back()
+    else router.replace('/')
+  }
+  const save = () => {
+    const identity = newName !== undefined ? { text: newName.trim(), avatar } : {}
+    void ask(editing ? { op: 'save_profile', thread_id: id, profile: editing, ...identity }
+      : { op: 'create', ...identity, profile: { file: 'agent.md', body: role } })
+  }
+  const edit = (file: 'agent.md' | 'memory.md') => {
+    setMenu(false)
+    void ask({ op: 'profile', thread_id: id, profile: { file } })
+  }
+  const modelField = (key: 'name' | 'url' | 'model' | 'api_key', label: string, hint = '') => config && (
+    <View style={{ gap: 7 }}>
+      <Text style={{ color: c.muted }}>{label}</Text>
+      <TextInput value={config[key]} secureTextEntry={key === 'api_key'} style={input} editable={!busy}
+        autoCapitalize="none" autoCorrect={false} autoComplete="off" placeholder={hint} placeholderTextColor={c.muted}
+        onChangeText={v => { setSaved(false); setConfig({ ...config, [key]: v }) }} />
+    </View>
+  )
+
+  return (
+    <SafeAreaView edges={dock && list ? ['top','left','right'] : undefined} style={{ flex: 1, backgroundColor: c.canvas }}>
+      <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.row}>
+          {(!list || !dock) && <IconButton icon={form ? X : ChevronLeft} label={form ? '取消' : '返回'} busy={busy} onPress={leave} />}
+          {!form && thread && <AssistantAvatar avatar={thread.avatar} size={30} />}
+          <Text numberOfLines={1} style={[styles.heading, { color: c.text }]}>
+            {form ? (editing ? newName !== undefined ? '编辑助理' : '长期记忆' : '创建助理') : config || settings ? '助理设置' : thread?.title || '助理'}
+          </Text>
+          {form && <Action busy={busy} label={editing ? '保存' : '创建'} primary disabled={newName !== undefined && !newName.trim()} onPress={save} />}
+          {!form && thread && <IconButton icon={Ellipsis} label="更多" busy={busy} onPress={() => setMenu(true)} />}
+          {list && <IconButton icon={Settings} label="助理设置" busy={busy} onPress={() => void ask({ op: 'settings' })} />}
+          {list && data?.enabled && <IconButton icon={Plus} label="创建助理" busy={busy} onPress={() => {
+            refresh.current = null
+            generation.current++
+            polling.current = false
+            setNewName('')
+            setAvatar(randomAvatar())
+            setRole('')
+          }} />}
+        </View>
+        {!!error && <View style={styles.row}>
+          <Text style={{ flex: 1, color: c.danger }}>{error}</Text>
+          {failed && <Action busy={busy} label="重试" onPress={() => void ask(failed)} />}
+        </View>}
+        {form ? (
+          <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+            {newName !== undefined && <>
+              <AvatarPicker avatar={avatar} change={n => { if (!busy) setAvatar(n) }} />
+              <TextInput style={input} value={newName} editable={!busy} onChangeText={setNewName} maxLength={80} accessibilityLabel="助理名称" placeholder="助理名称" placeholderTextColor={c.muted} />
+            </>}
+            <Text style={{ color: c.text }}>{newName !== undefined ? '系统提示词 · agent.md' : '长期记忆 · memory.md'}</Text>
+            <TextInput multiline editable={!busy} style={[input, { minHeight: 170, textAlignVertical: 'top' }]} value={editing?.body ?? role}
+              placeholder={newName !== undefined ? '描述这位助理的职责、关注点和汇报方式' : '需要长期记住的偏好'}
+              placeholderTextColor={c.muted} onChangeText={body => editing ? setEditing({ ...editing, body }) : setRole(body)} />
+            <Text style={{ color: c.muted }}>每位助理的对话、记忆和提醒独立。内容会发送给模型，请勿填写密钥。</Text>
+          </ScrollView>
+        ) : config ? (
+          <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+            <View style={styles.row}>
+              <Text style={[styles.heading, { color: c.text }]}>启用助理</Text>
+              <Switch accessibilityLabel="启用助理" value={config.enabled} disabled={busy}
+                onValueChange={enabled => { setSaved(false); setConfig({ ...config, enabled }) }} />
+            </View>
+            <Text style={{ color: c.muted }}>连接同一共享助理的设备共用设置。提问与查询结果会发到指定的模型服务。</Text>
+            {modelField('name', '昵称')}
+            {modelField('url', 'API 根地址 · OpenAI Chat Completions')}
+            {modelField('model', '模型')}
+            {modelField('api_key', 'API Key', config.key_set ? '已设置，留空保留。更换地址需重填' : '未设置，仅支持 /help 等命令')}
+            <Action busy={busy} label="保存设置" onPress={() => void ask({ op: 'save', config })} primary />
+            {saved && <Text style={{ color: c.success }}>已保存</Text>}
+          </ScrollView>
+        ) : !data?.enabled ? (
+          <Text style={{ color: c.muted }}>{busy || (!data && !error) ? '连接中…' : error ? '' : '助理已关闭。打开设置即可启用。'}</Text>
+        ) : thread ? (
+          <>
+            <Sheet visible={menu} onClose={() => setMenu(false)} title={thread.title || '助理'}>
+              <SheetSection>
+                {!thread.archived && <>
+                  <MenuRow label="编辑助理" detail="头像、名称和系统提示词" onPress={() => edit('agent.md')} />
+                  <MenuRow label="编辑记忆" detail="memory.md" onPress={() => edit('memory.md')} />
+                </>}
+                <MenuRow label={thread.archived ? '恢复助理' : '归档助理'} onPress={() => {
+                  setMenu(false)
+                  void ask({ op: thread.archived ? 'restore' : 'archive', thread_id: id })
+                }} />
+              </SheetSection>
+            </Sheet>
+            {!data.overview?.runs?.count && !!assistantRunStatus(thread) && (
+              <Text style={{ color: c.muted }}>{assistantRunStatus(thread)}</Text>
+            )}
+            {(data.more || earlier) && <View style={styles.row}>
+              {data.more && <Action busy={busy} label="更早消息" onPress={() => void ask({ op: 'open', thread_id: id, before: data.messages[0].seq })} />}
+              {earlier && <Action busy={busy} label="回到最新" onPress={() => void ask({ op: 'open', thread_id: id })} />}
+            </View>}
+            <View style={{ flex: 1 }}>
+              <FlatList key={id} inverted={data.messages.length > 0} style={{ flex: 1 }} keyboardShouldPersistTaps="handled"
+                data={[...data.messages].reverse()} keyExtractor={m => m.id}
+                ListEmptyComponent={<Text style={{ color: c.muted }}>试试「今天我用 Agent 做了什么？按工作区总结实际进展。」</Text>}
+                renderItem={({ item }) => {
+                  const notice = assistantNotice(item)
+                  return (
+                    <View style={[styles.turn, !!notice && { borderTopWidth: 1, borderColor: c.border, paddingTop: 14 }]}>
+                      {notice ? <Text selectable style={{ color: c.accent, fontWeight: '600' }}>{notice}</Text> :
+                        <Text selectable style={[styles.question, { color: c.text, backgroundColor: c.bubble }]}>{item.text}</Text>}
+                      <Text style={{ color: c.muted, fontSize: 12 }}>{thread.title}{item.at > 0 ? ' · ' + new Date(item.at).toLocaleString() : ''}</Text>
+                      <AssistantResponse message={item} />
+                    </View>
+                  )
+                }} />
+              {!earlier && !thread.archived && <Overview key={id} overview={data.overview} />}
+            </View>
+            {!earlier && !thread.archived && <View style={styles.row}>
+              <TextInput multiline style={[input, { flex: 1, maxHeight: 144 }]} maxLength={8000}
+                placeholder="问进展、记待办、设提醒…" placeholderTextColor={c.muted} value={draft}
+                onChangeText={v => setDrafts(old => ({ ...old, [id]: v }))} />
+              <Action busy={busy} label="发送" onPress={() => void ask({ op: 'send', thread_id: id, text: draft.trim() })} primary disabled={!draft.trim()} />
+            </View>}
+          </>
+        ) : (
+          <>
+            <TextInput value={search} onChangeText={setSearch} placeholder="搜索助理或最近回复" placeholderTextColor={c.muted}
+              style={input} clearButtonMode="while-editing" />
+            <View style={styles.row}>
+              {([['all', '全部'], ['attention', '需处理'], ['archive', '已归档']] as const).map(([key, label]) =>
+                <Action key={key} busy={busy} label={label} onPress={() => setFilter(key)} primary={filter === key} />)}
+            </View>
+            <FlatList keyboardShouldPersistTaps="handled" data={data.threads.filter(t =>
+              t.archived === (filter === 'archive') && (filter !== 'attention' || t.attention || t.waiting_runs)
+              && (t.title + ' ' + (t.preview || '')).toLowerCase().includes(search.trim().toLowerCase()))} keyExtractor={t => t.id}
+              ListEmptyComponent={<Text style={{ color: c.muted }}>没有匹配的助理。</Text>}
+              renderItem={({ item }) => (
+                <Pressable accessibilityRole="button" onPress={() => void ask({ op: 'open', thread_id: item.id })}
+                  style={[styles.thread, { borderColor: c.border }]}>
+                  <View style={styles.row}><AssistantAvatar avatar={item.avatar} />
+                  <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontWeight: '600', fontSize: 16 }}>{item.title || '新助理'}</Text></View>
+                  {!!(drafts[item.id] || item.preview) && <Text numberOfLines={2} style={{ color: c.muted }}>
+                    {drafts[item.id] ? '草稿 · ' + drafts[item.id] : item.preview}</Text>}
+                  <Text style={{ color: c.muted, fontSize: 12 }}>{[assistantRunStatus(item), item.attention && '需处理 ' + item.attention,
+                    item.todo_count && '待办 ' + item.todo_count, item.watch_count && '监听 ' + item.watch_count,
+                    item.next_alarm && '提醒 ' + new Date(item.next_alarm).toLocaleString(), item.pending && '回复中…', new Date(item.updated).toLocaleString()].filter(Boolean).join('  ')}</Text>
+                </Pressable>
+              )} />
+          </>
+        )}
+      </KeyboardAvoidingView>
+      {list && dock}
+    </SafeAreaView>
+  )
+}
+
+function AssistantResponse({ message }: { message: AssistantSnapshot['messages'][number] }) {
+  const { c } = useTheme()
+  const [expanded, setExpanded] = useState(false)
+  const [original, setOriginal] = useState(false)
+  const excerpt = assistantExcerpt(message)
+  const inCard = !!excerpt && message.sources?.length === 1 && !!completionRef(message.sources[0].ref)
+  const steps = message.operations || []
+  const failed = steps.some(step => step.status === 'failed')
+  return (
+    <>
+      {message.pending && <Text style={{ color: c.muted }}>{assistantStage(message)}</Text>}
+      {!message.pending && steps.length > 0 &&
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}>
+          <Text style={{ color: failed ? c.danger : c.muted, paddingVertical: 5 }}>
+            {expanded ? '收起操作' : '查看 ' + steps.length + ' 步操作' + (failed ? ' · 有未成功的操作' : '')}
+          </Text>
+        </Pressable>}
+      {(message.pending || expanded) && steps.length > 0 &&
+        <View style={{ gap: 7, backgroundColor: c.bubble, padding: 12, borderRadius: 12 }}>
+          {steps.map((step, index) => (
+            <Text key={index} style={{ fontSize: 13, color: step.status === 'failed' ? c.danger : c.text }}>
+              {step.status === 'completed' ? '✓ ' : step.status === 'failed' ? '! ' : '… '}{step.label}{step.detail && ' · ' + step.detail}
+            </Text>
+          ))}
+        </View>}
+      {!message.pending && (message.status === 'failed'
+        ? <Text selectable style={{ color: c.danger }}>{message.reply}</Text>
+        : excerpt ? (!inCard && <Text selectable style={{ color: c.text }}>{excerpt}</Text>)
+        : <MessageParts text={original ? message.reply : message.reading || message.reply} />)}
+      {message.sources?.map(source => {
+        const ref = completionRef(source.ref)
+        if (!ref) return null
+        const title = source.title || ref.machine + ' · ' + ref.engine
+        return <Pressable key={source.ref} accessibilityRole="link"
+          style={{ gap: 8, borderColor: c.border, borderWidth: 1, padding: 12, borderRadius: 12 }}
+          onPress={() => router.push({ pathname: '/session', params: { ...ref, title } })}>
+          <View style={styles.row}>
+            <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontWeight: '600' }}>{title}</Text>
+            <Text style={{ color: c.accent }}>打开会话 ›</Text>
+          </View>
+          {inCard && <Text style={{ color: c.text, lineHeight: 22 }}>{excerpt}</Text>}
+        </Pressable>
+      })}
+      {!excerpt && !!message.reading && <Pressable accessibilityRole="button" onPress={() => setOriginal(!original)}>
+        <Text style={{ color: c.accent, paddingVertical: 5 }}>{original ? '返回易读版' : '查看原文与引用'}</Text>
+      </Pressable>}
+    </>
+  )
+}
+
+function Overview({ overview }: Pick<AssistantSnapshot, 'overview'>) {
+  const { c } = useTheme()
+  const [expanded, setExpanded] = useState('')
+  const tips = assistantTips(overview, true)
+  if (!tips.length) return null
+  const total = tips.reduce((count, tip) => count + tip.count, 0)
+  const selected = expanded ? tips.find(t => t.key === expanded) ?? tips[0] : undefined
+  const toggle = () => setExpanded(selected ? '' : (tips.find(t => t.count) ?? tips[0]).key)
+  if (!selected) {
+    return (
+      <Pressable accessibilityRole="button" accessibilityLabel={'展开助理工具箱，共 ' + total + ' 项'}
+        accessibilityState={{ expanded: false }} onPress={toggle}
+        style={[styles.counter, { backgroundColor: c.input, borderColor: c.border }]}>
+        <Text style={{ color: c.accent, fontWeight: '600' }}>◇  {total}  ⌄</Text>
+      </Pressable>
+    )
+  }
+  return (
+    <View style={[styles.overview, { backgroundColor: c.input, borderColor: c.border }]}>
+      <View style={styles.row}>
+        <Text style={{ flex: 1, color: c.text, fontWeight: '600' }}>助理工具箱 · {total} 项</Text>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: true }} onPress={toggle} hitSlop={8}>
+          <Text style={{ color: c.accent, padding: 6 }}>收起</Text>
+        </Pressable>
+      </View>
+      <ScrollView horizontal style={{ flexGrow: 0, flexShrink: 0 }} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 6 }}>
+        {tips.map(tip => (
+          <Pressable key={tip.key} accessibilityRole="button" accessibilityState={{ expanded: selected === tip }}
+            onPress={() => setExpanded(tip.key)}
+            style={{ paddingVertical: 8, paddingHorizontal: 10, borderRadius: 14, backgroundColor: c.bubble }}>
+            <Text style={{ fontSize: 13, color: selected === tip ? c.accent : c.text }}>{tip.label}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <ScrollView style={{ maxHeight: 220 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 7 }}>
+        {!selected.count && <Text style={{ color: c.muted }}>暂无记录</Text>}
+        {selected.items.map(item => (
+          <View key={item.id} style={styles.row}>
+            <Text style={{ color: c.accent, fontSize: 12, backgroundColor: c.bubble, borderRadius: 6, padding: 5 }}>{item.id}</Text>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={{ color: c.text, fontSize: 13 }} numberOfLines={2}>{item.label}</Text>
+              {!!assistantItemDetail(item) && <Text style={{ color: c.muted, fontSize: 11 }}>{assistantItemDetail(item)}</Text>}
+            </View>
+            <Text style={{ color: item.failed ? c.danger : c.muted, fontSize: 12, maxWidth: 90 }}>{assistantItemStatus(item)}</Text>
+          </View>
+        ))}
+        {selected.count > selected.items.length && (
+          <Text style={{ color: c.muted, fontSize: 12 }}>另有 {selected.count - selected.items.length} 项 · 可以问我「{selected.command}」</Text>
+        )}
+      </ScrollView>
+    </View>
+  )
+}
+
+function IconButton({ label, onPress, icon: Icon, busy }: { label: string; onPress: () => void; icon: LucideIcon; busy: boolean }) {
+  const { c } = useTheme()
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={busy} onPress={onPress} hitSlop={5}
+    style={({ pressed }) => ({ padding: 7, borderRadius: 10, backgroundColor: pressed ? c.pressed : 'transparent' })}>
+    <Icon size={20} color={c.text} />
+  </Pressable>
+}
+
+function Action({ label, onPress, primary, disabled, busy }: {
+  label: string; onPress: () => void; primary?: boolean; disabled?: boolean; busy: boolean
+}) {
+  const { c } = useTheme()
+  return (
+    <Pressable accessibilityRole="button" disabled={busy || disabled} onPress={onPress}
+      style={({ pressed }) => [styles.button, { backgroundColor: primary ? c.accent : c.bubble,
+        opacity: pressed || busy || disabled ? 0.52 : 1 }]}>
+      <Text style={{ color: primary ? c.accentText : c.text, fontWeight: '600' }}>{label}</Text>
+    </Pressable>
+  )
+}
+
+const styles = StyleSheet.create({
+  counter: { position: 'absolute', top: 4, right: 4, borderRadius: 18, minWidth: 60, minHeight: 36,
+    borderWidth: 1, paddingHorizontal: 10, justifyContent: 'center', alignItems: 'center', elevation: 4, zIndex: 1 },
+  overview: { position: 'absolute', top: 4, right: 4, left: 4, maxHeight: '96%', borderWidth: 1,
+    gap: 8, padding: 12, borderRadius: 16, elevation: 6, zIndex: 1 },
+  screen: { flex: 1, padding: 14, gap: 14 },
+  row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  heading: { fontSize: 19, fontWeight: '700', flex: 1 },
+  form: { gap: 18, paddingBottom: 36 },
+  button: { minHeight: 34, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 11, borderRadius: 10 },
+  input: { minHeight: 44, padding: 12, borderRadius: 14, borderWidth: 1, fontSize: 16 },
+  turn: { gap: 10, paddingVertical: 14 },
+  question: { alignSelf: 'flex-end', fontSize: 16, padding: 12, borderRadius: 15, lineHeight: 22 },
+  thread: { paddingVertical: 16, gap: 7, borderBottomWidth: StyleSheet.hairlineWidth },
+})

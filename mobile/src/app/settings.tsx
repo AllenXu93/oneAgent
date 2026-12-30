@@ -204,6 +204,7 @@ function SignedIn({
             {group === 'connection' ? (
               <>
                 <SheetSection>
+                  <Row label="助理设置" value="开关、模型与 API Key" onPress={() => router.push({ pathname: '/assistant', params: { mode: 'settings' } })} />
                   <Row label="网关地址" value={gateway} onPress={() => setEditing('gateway')} />
                   <Row label="网关令牌" value="已保存" onPress={() => setEditing('token')} />
                 </SheetSection>

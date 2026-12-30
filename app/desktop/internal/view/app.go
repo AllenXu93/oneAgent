@@ -132,7 +132,9 @@ type App struct {
 	// recap is the session review page, shown in place of a session. It reads
 	// its own turns, so it neither disturbs the open conversation nor needs
 	// the reader to pick one first.
-	recap *recapState
+	recap           *recapState
+	assistant       *assistantState
+	assistantReturn *assistantState
 
 	// newChat is the new-conversation window shown in place of a session.
 	// engines is what this machine's CLIs offer, updated by the daemon inventory feed.
@@ -497,7 +499,7 @@ func (a *App) refreshAsync(openFirst bool) {
 			} else {
 				a.setListErr("", "")
 				a.setSessions(sessions)
-				if openFirst && a.settings == nil && a.board == nil && a.selected == "" && len(a.sessions) > 0 {
+				if openFirst && a.assistant == nil && a.settings == nil && a.board == nil && a.selected == "" && len(a.sessions) > 0 {
 					a.openSession(a.sessions[0].Key)
 				}
 			}

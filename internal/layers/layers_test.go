@@ -83,9 +83,10 @@ func (p pkg) internal() []string {
 }
 
 // isLibrary reports whether a package is meant to be called by programs. The entry
-// points (cli, cmd and the desktop main package) and test helpers are not.
+// points (cli, cmd, the desktop app and its assistant supervisor) and test helpers are not.
 func isLibrary(path string) bool {
-	return path != "cli" && path != "app/desktop" && !strings.HasPrefix(path, "cmd") && !strings.HasPrefix(path, "internal")
+	return path != "cli" && path != "app/desktop" && path != "app/desktop/cmd/assistant" &&
+		!strings.HasPrefix(path, "cmd") && !strings.HasPrefix(path, "internal")
 }
 
 func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {

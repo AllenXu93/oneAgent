@@ -93,6 +93,7 @@ func (c Config) DraftIngest() Upload {
 // change sessions.
 type Gateway struct {
 	ExpoPush         bool                    `toml:"expo_push"`
+	AssistantSocket  string                  `toml:"assistant_socket"`
 	HandoffDirectory string                  `toml:"handoff_directory"`
 	Listen           string                  `toml:"listen"`
 	Mode             string                  `toml:"mode"`
@@ -107,11 +108,12 @@ type Gateway struct {
 // Ingest can only upload and claim commands, and Machine (when set) limits both to
 // that machine. A token with Control also has read access.
 type GatewayToken struct {
-	HandoffOnly bool   `toml:"handoff_only"`
-	Secret      string `toml:"secret"`
-	Control     bool   `toml:"control"`
-	Ingest      bool   `toml:"ingest"`
-	Machine     string `toml:"machine"`
+	AssistantOwner string `toml:"assistant_owner"`
+	HandoffOnly    bool   `toml:"handoff_only"`
+	Secret         string `toml:"secret"`
+	Control        bool   `toml:"control"`
+	Ingest         bool   `toml:"ingest"`
+	Machine        string `toml:"machine"`
 }
 
 // CheckGateway validates the gateway settings that only `oneagent serve` needs.
@@ -121,6 +123,9 @@ func (c Config) CheckGateway() error {
 	case "", "tailnet", "public":
 	default:
 		return fmt.Errorf("config: [gateway].mode must be tailnet or public, got %q", c.Gateway.Mode)
+	}
+	if socket := c.Gateway.AssistantSocket; socket != "" && !filepath.IsAbs(socket) {
+		return errors.New("config: [gateway].assistant_socket must be an absolute path")
 	}
 	if len(c.Gateway.Tokens) == 0 {
 		return errors.New("config: [gateway] needs at least one token under [gateway.tokens]")
@@ -205,6 +210,7 @@ func Load(path string) (Config, error) {
 	if cfg.Gateway.Mode == "" {
 		cfg.Gateway.Mode = "tailnet"
 	}
+	cfg.Gateway.AssistantSocket = expand(cfg.Gateway.AssistantSocket, home)
 	cfg.Gateway.TLSCert = expand(cfg.Gateway.TLSCert, home)
 	cfg.Gateway.TLSKey = expand(cfg.Gateway.TLSKey, home)
 	cfg.Upload.CA = expand(cfg.Upload.CA, home)

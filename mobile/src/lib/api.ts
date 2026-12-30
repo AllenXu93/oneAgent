@@ -390,7 +390,71 @@ async function request<T>(
 
 const sessionPath = (ref: Ref) => `/v1/sessions/${encodeURIComponent(refOf(ref))}`
 
+export interface AssistantSettings {
+  enabled: boolean
+  name: string
+  url: string
+  model: string
+  key_set: boolean
+}
+
+type AssistantProfile = {file: 'agent.md' | 'memory.md'; body: string; version: string}
+
+export interface AssistantRequest {
+  profile?: Partial<AssistantProfile>
+  scope?: string
+  avatar?: number
+  after?: number
+  op: 'notifications' | 'list' | 'open' | 'create' | 'send' | 'rename' | 'archive' | 'restore' | 'settings' | 'save' | 'profile' | 'save_profile'
+  thread_id?: string
+  id?: string
+  before?: number
+  text?: string
+  config?: AssistantSettings & { api_key: string }
+}
+
+interface AssistantOverviewGroup { count: number; items: AssistantOverviewItem[] }
+export interface AssistantOverviewItem {
+  detail?: string
+  checked?: number
+  failed?: boolean
+  id: string
+  label: string
+  state: string
+  due?: number
+}
+
+export interface AssistantSnapshot {
+  alerts?: { scope: string; next: number; items: { id: number; thread: string; kind: string; title: string }[] }
+  profile?: AssistantProfile
+  overview?: Record<'tasks' | 'todos' | 'watches' | 'alarms', AssistantOverviewGroup> & { runs?: AssistantOverviewGroup; memories?: AssistantOverviewGroup }
+  enabled: boolean
+  name: string
+  settings?: AssistantSettings
+  threads: {
+    id: string; avatar?: number; title: string; updated: number; archived: boolean; pending: boolean
+    active_runs?: number; waiting_runs?: number
+    preview?: string; attention?: number; todo_count?: number; watch_count?: number; next_alarm?: number
+  }[]
+  thread_id: string
+  messages: {
+    id: string; seq: number; at: number; text: string; reply: string; pending: boolean
+    kind?: 'user' | 'agent' | 'watch' | 'timer' | 'goal'
+    status?: 'queued' | 'running' | 'completed' | 'failed'
+    stage?: string; ahead?: number
+    reading?: string
+    operations?: { label: string; status: string; detail?: string }[]
+    sources?: { ref: string; title?: string }[]
+  }[]
+  more: boolean
+}
+
 export const api = {
+  assistant(gateway: string, token: string, input: AssistantRequest) {
+    return request<AssistantSnapshot>(gateway, token, '/v1/assistant',
+      { method: 'POST', body: JSON.stringify(input), redirect: 'error' }, 10_000)
+  },
+
   schedules(gateway: string, token: string) {
     return request<ScheduleRule[]>(gateway, token, '/v1/schedules')
   },
