@@ -215,14 +215,27 @@ type Session struct {
 	SourceGeneration int64 `json:"source_generation,omitempty"`
 }
 
+// NativeSupersedesManaged reports whether a newer Codex transcript has
+// continued past the managed attempt recorded on this row.
+func (s Session) NativeSupersedesManaged(managedUpdated time.Time) bool {
+	if s.Engine != "codex" || s.State == "" || !s.Updated.After(managedUpdated) {
+		return false
+	}
+	switch s.Status {
+	case StatusCompleted, StatusFailed, "cancelled":
+		return true
+	case StatusIncomplete:
+		return s.IncompleteReason == ReasonBusy || s.IncompleteReason == ReasonInterrupted
+	}
+	return false
+}
+
 // ApplyManagedStatus combines a managed attempt with the native conversation.
 // A rejected send says nothing about the other writer's live turn.
 func (s *Session) ApplyManagedStatus(status, reason string, managedUpdated, now time.Time) {
 	s.Status, s.IncompleteReason = status, reason
 	busy := status == StatusIncomplete && reason == ReasonBusy
-	interrupted := status == StatusIncomplete && reason == ReasonInterrupted
-	if s.Engine == "codex" && s.State != "" && s.Updated.After(managedUpdated) &&
-		(status == StatusCompleted || status == StatusFailed || status == "cancelled" || busy || interrupted) {
+	if s.NativeSupersedesManaged(managedUpdated) {
 		s.Status = CollectedStatus(s.State, s.Updated, now)
 		s.IncompleteReason = CollectedReason(s.State, s.Updated, now)
 		return

@@ -99,6 +99,11 @@ type daemon struct {
 	log        io.Writer
 	reparse    bool
 
+	// Only the upload loop reads these. Yield background image checks when
+	// a new pass is already queued, without consuming its wake.
+	uploadWake  <-chan struct{}
+	nextMissing local.ResultPending
+
 	// The managed sessions as last recorded, so only a change writes.
 	managed       map[local.Key]recordedSession
 	recordedRoots map[string]struct{}
@@ -516,6 +521,7 @@ func (d *daemon) uploadLoop(ctx context.Context, loops *sync.WaitGroup) {
 		defer loops.Done()
 		cursor, wake, stop := d.bus.Subscribe()
 		defer stop()
+		d.uploadWake = wake
 		retry := time.NewTicker(testwait.Period(uploadRetry))
 		defer retry.Stop()
 		run := func() {
