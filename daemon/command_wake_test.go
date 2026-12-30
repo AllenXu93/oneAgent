@@ -89,6 +89,10 @@ func TestCommandWakeDuringPoll(t *testing.T) {
 	if err = wsjson.Write(ctx, ws, streamproto.Request{Op: streamproto.OpCommandsReady}); err != nil {
 		t.Fatal(err)
 	}
+	// The peer reads the close frame after forwarding the notification.
+	if err := ws.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
 	close(release)
 	wait()
 	_, failure, done, err := db.Result(ctx, id)
