@@ -490,15 +490,15 @@ func nativePromptCandidates(native []observedEvent, candidates []int, turn []obs
 	}
 	nativeText := native[match].event.Text
 	if nativeHasImages := hasMessageImages(nativeText); prompt.Text != nativeText && (hasMessageImages(prompt.Text) || nativeHasImages) {
-		// Codex's rollout writes Markdown image references, while the worker
-		// lists attachment paths. Both can point to the same cached images.
-		sameCodexImages := engineID == "codex" && sameImageSources(prompt.Text, nativeText)
+		// Native image blocks are cached by content. Match the worker's
+		// references only in the same order and with corroborating output.
+		sameImages := engineID != "agy" && sameImageSources(prompt.Text, nativeText)
 		// AGY can omit images from its history. Keep the worker's attachments
 		// when the text-only copy is corroborated by the turn output below.
 		agyTextCopy := engineID == "agy" && !nativeHasImages && messageMatchText(prompt.Text) == strings.TrimSpace(nativeText)
 		// Newer Agy rows save copies of the same images under new paths.
 		sameAgyImages := engineID == "agy" && nativeHasImages && evidence != nil && evidence.sameAgyImages != nil && evidence.sameAgyImages(prompt.Text, nativeText)
-		if !sameCodexImages && !agyTextCopy && !sameAgyImages {
+		if !sameImages && !agyTextCopy && !sameAgyImages {
 			return nil, false
 		}
 	}

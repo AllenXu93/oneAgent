@@ -26,7 +26,14 @@ case "$*" in
 *--input-format*)
   stream=1
   read -r line
-  prompt=$(printf '%s' "$line" | sed 's/.*"content":"\([^"]*\)".*/\1/')
+  case "$line" in
+  *'"content":['*)
+    printf '%s\n' "$line" > "$FAKE_ARGS.stdin"
+    prompt=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
+    ;;
+  *) prompt=$(printf '%s' "$line" | sed 's/.*"content":"\([^"]*\)".*/\1/')
+  ;;
+  esac
   ;;
 *) prompt=$(cat) ;;
 esac

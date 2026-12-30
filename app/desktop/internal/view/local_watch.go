@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -67,7 +68,26 @@ func (a *App) syncFileWatch(p *filePanel) {
 				a.reloadPanelPath(p, p.dir, true)
 			}
 			if changed&watchPreview != 0 && p.preview != nil && p.preview.path == preview {
-				a.reloadPanelPath(p, p.preview, false)
+				a.checkPreview(p, p.preview)
+			}
+		})
+	})
+}
+
+// The first watch callback also runs on registration. Compare with the
+// opened descriptor so reattaching a watch is quiet and atomic saves are seen.
+func (a *App) checkPreview(p *filePanel, item *panelPath) {
+	if item.loading || item.reading || p.directoryScope().remote && !p.standalone {
+		return
+	}
+	item.check++
+	check, path, version := item.check, item.path, item.version
+	a.background(func() {
+		change := previewChange(path, version)
+		a.onMain(func() {
+			if a.filePane == p && p.preview == item && item.check == check && item.change != change {
+				item.change = change
+				a.invalidate()
 			}
 		})
 	})
@@ -136,4 +156,61 @@ func watchLocalPaths(ctx context.Context, dirs []string, initial uint8, changed 
 			tick = timer.C
 		}
 	}
+}
+
+func previewChange(path string, version os.FileInfo) string {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		if version != nil {
+			return "文件暂时无法读取，已保留原预览"
+		}
+	} else if !sameFileIdentity(info, version) {
+		return "文件已更新"
+	}
+	return ""
+}
+
+// Only the visible local bitmap is watched. Published assets and immutable
+// result versions have no local snapshot and must not follow a disk path.
+type imageSnapshot struct {
+	path    string
+	version os.FileInfo
+	change  string
+	cancel  context.CancelFunc
+}
+
+func (a *App) syncImageWatch(snapshot *imageSnapshot) {
+	if a.imageWatch == snapshot {
+		return
+	}
+	if a.imageWatch != nil {
+		a.imageWatch.cancel()
+		a.imageWatch = nil
+	}
+	if snapshot == nil || a.win == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	snapshot.cancel = cancel
+	a.imageWatch = snapshot
+	w := filePanelWatch{preview: snapshot.path}
+	go watchLocalPaths(ctx, []string{filepath.Dir(snapshot.path)}, watchPreview, w.changed, func(_ uint8) {
+		change := previewChange(snapshot.path, snapshot.version)
+		mygo.RunOnMain(func() {
+			if ctx.Err() == nil && a.imageWatch == snapshot && snapshot.change != change {
+				snapshot.change = change
+				a.invalidate()
+			}
+		})
+	})
+}
+
+func (a *App) activeImageSnapshot() *imageSnapshot {
+	if lb := a.lightbox; lb != nil && lb.index >= 0 && lb.index < len(lb.items) {
+		return lb.items[lb.index].snapshot
+	}
+	if p := a.results.preview; p != nil {
+		return p.snapshot
+	}
+	return nil
 }

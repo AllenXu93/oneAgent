@@ -60,10 +60,11 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 		CWD       string `json:"cwd"`
 		// UUID is the message's ID in Claude's transcript, which is what
 		// --resume-session-at takes.
-		UUID        string `json:"uuid"`
-		IsSidechain bool   `json:"isSidechain"`
-		IsMeta      bool   `json:"isMeta"`
-		APIError    bool   `json:"isApiErrorMessage"`
+		UUID        string                          `json:"uuid"`
+		IsSidechain bool                            `json:"isSidechain"`
+		Attachment  struct{ Type, Filename string } `json:"attachment"`
+		IsMeta      bool                            `json:"isMeta"`
+		APIError    bool                            `json:"isApiErrorMessage"`
 		// Claude Code names a session in its own transcript: custom-title when someone
 		// sets the name (--name, /rename), ai-title when it generates one.
 		CustomTitle string `json:"customTitle"`
@@ -90,6 +91,11 @@ func (claudeSessions) ParseLine(line []byte, meta *SessionMeta) ([]Event, time.T
 	}
 	at := parseTime(row.Timestamp)
 	switch row.Type {
+	case "attachment":
+		if !row.IsMeta && (!row.IsSidechain || meta.Subagent) && row.Attachment.Type == "file" && filepath.IsAbs(row.Attachment.Filename) {
+			return []Event{{Type: TypeNotice, Kind: NoticeAttachedFile, Text: row.Attachment.Filename}}, at
+		}
+		return nil, at
 	case "custom-title":
 		if row.CustomTitle != "" {
 			meta.Title, meta.TitleNamed = Title(row.CustomTitle), true
@@ -177,38 +183,34 @@ func claudeEvents(kind string, content json.RawMessage) []Event {
 	if json.Unmarshal(content, &plain) == nil {
 		return text(plain)
 	}
-	var blocks []struct {
-		Type      string          `json:"type"`
-		Text      string          `json:"text"`
-		Thinking  string          `json:"thinking"`
-		ID        string          `json:"id"`
-		Name      string          `json:"name"`
-		Input     json.RawMessage `json:"input"`
-		ToolUseID string          `json:"tool_use_id"`
-		Content   json.RawMessage `json:"content"`
-		IsError   bool            `json:"is_error"`
-		Source    json.RawMessage `json:"source"`
-	}
-	if json.Unmarshal(content, &blocks) != nil {
+	var items []json.RawMessage
+	if json.Unmarshal(content, &items) != nil {
 		return nil
 	}
 	var events []Event
-	for _, block := range blocks {
+	mediaBefore := false
+	for i := range items {
+		var block claudeContentBlock
+		if json.Unmarshal(items[i], &block) != nil {
+			continue
+		}
+		afterMedia := mediaBefore
+		mediaBefore = false
 		switch block.Type {
 		case "text":
 			for _, e := range text(block.Text) {
-				if n := len(events); n > 0 && events[n-1].Type == e.Type && strings.Contains(events[n-1].Text, "![图片]") {
+				if n := len(events); n > 0 && events[n-1].Type == e.Type && afterMedia {
 					events[n-1].Text += e.Text
 				} else {
 					events = append(events, e)
 				}
 			}
-		case "image":
-			raw, _ := json.Marshal(struct {
-				Type   string          `json:"type"`
-				Source json.RawMessage `json:"source"`
-			}{"image", block.Source})
-			image := flexibleText(raw)
+		case "image", "document", "file", "resource", "resource_link":
+			image, ok := mediaBlock(items[i])
+			if !ok {
+				continue
+			}
+			mediaBefore = true
 			role := TypeAssistant
 			if kind == "user" {
 				role = TypeUser

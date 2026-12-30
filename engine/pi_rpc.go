@@ -59,8 +59,16 @@ func piBlocks(raw json.RawMessage) []piBlock {
 	if json.Unmarshal(raw, &text) == nil {
 		return []piBlock{{Type: "text", Text: text}}
 	}
-	var blocks []piBlock
-	_ = json.Unmarshal(raw, &blocks)
+	var items []json.RawMessage
+	_ = json.Unmarshal(raw, &items)
+	blocks := make([]piBlock, len(items))
+	for i, item := range items {
+		if json.Unmarshal(item, &blocks[i]) == nil && blocks[i].Type != "text" {
+			if text, ok := mediaBlock(item); ok {
+				blocks[i] = piBlock{Type: "text", Text: text}
+			}
+		}
+	}
 	return blocks
 }
 

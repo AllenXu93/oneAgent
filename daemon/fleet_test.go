@@ -369,6 +369,33 @@ func TestFleetEnginesForConvertsTheRemoteCatalog(t *testing.T) {
 	}
 }
 
+// Inspect what actually reached the CLI, independently of the durable path
+// references retained in the worker transcript.
+func claudeReceivedImages(prompt string, expected ...[]byte) bool {
+	data, err := os.ReadFile(os.Getenv("FAKE_ARGS") + ".stdin")
+	var input struct {
+		Message struct {
+			Content []struct {
+				Type, Text string
+				Source     struct{ Data []byte }
+			}
+		}
+	}
+	if err != nil || json.Unmarshal(data, &input) != nil {
+		return false
+	}
+	blocks := input.Message.Content
+	if len(blocks) != 1+len(expected) || !strings.HasSuffix(blocks[0].Text, prompt) {
+		return false
+	}
+	for i, want := range expected {
+		if blocks[i+1].Type != "image" || !bytes.Equal(blocks[i+1].Source.Data, want) {
+			return false
+		}
+	}
+	return true
+}
+
 func TestFleetNewLocalSessionWithOnlyImage(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
@@ -403,13 +430,13 @@ func TestFleetNewLocalSessionWithOnlyImage(t *testing.T) {
 	}
 	defer func() { _, _ = f.manager.Stop(ctx, out.ManagedID) }()
 
-	waitFor(t, ctx, "测试引擎收到了图片路径", func() bool {
+	waitFor(t, ctx, "测试引擎收到了图片内容", func() bool {
 		tr, err := f.manager.Read(ctx, session.ReadParams{ID: out.ManagedID})
 		if err != nil {
 			return false
 		}
 		for _, e := range tr.Events {
-			if e.Type == engine.TypeAssistant && strings.Contains(e.Text, cached) {
+			if e.Type == engine.TypeUser && strings.Contains(e.Text, cached) && claudeReceivedImages(engine.ImageOnlyPrompt, data.Bytes()) {
 				return true
 			}
 		}
@@ -563,7 +590,7 @@ func TestFleetSendsImageOnlyMessage(t *testing.T) {
 							if !ok || (remote && path == imagePath) {
 								t.Fatalf("attachment did not reach the engine under the expected path: %q", event.Text)
 							}
-						case event.Type == engine.TypeAssistant && path != "" && strings.Contains(event.Text, path):
+						case event.Type == engine.TypeAssistant && path != "" && claudeReceivedImages(prompt, imageData):
 							got, err := os.ReadFile(path)
 							if err != nil || !bytes.Equal(got, imageData) {
 								t.Fatalf("image content differs on the destination: %v", err)

@@ -381,13 +381,14 @@ func (a *App) renderPromptAttachments(c *ui.Context, v transcriptView, b *model.
 	}
 	if len(files) > 0 {
 		ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-			for _, path := range files {
+			for _, ref := range files {
+				path, line := splitFileLine(ref)
 				file := ui.Text(c, filepath.Base(path)).FontSize(12).
 					TextColor(t.Text).Padding(3, 8).Radius(6).
-					Background(t.SurfaceHover).Tooltip(path)
-				file.ContextMenu(func(m *ui.Menu) { a.messageFileMenu(c, m, v.detail.Session, "", path, 0) })
+					Background(t.SurfaceHover).Tooltip(ref)
+				file.ContextMenu(func(m *ui.Menu) { a.messageFileMenu(c, m, v.detail.Session, "", path, line) })
 				if file.Clicked() {
-					a.openSessionFile(v.detail.Session, path)
+					a.openSessionFileAtLine(v.detail.Session, path, line)
 				}
 			}
 		})

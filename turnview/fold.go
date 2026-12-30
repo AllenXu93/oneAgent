@@ -160,6 +160,14 @@ func Apply(t *Turn, e engine.Event) bool {
 		return true
 
 	case engine.TypeNotice:
+		if e.Kind == engine.NoticeAttachedFile && len(t.Blocks) > 0 && e.Text != "" {
+			if b := t.Blocks[len(t.Blocks)-1]; b.Kind == BlockUser {
+				if !slices.Contains(b.Files, e.Text) {
+					b.Files = append(b.Files, e.Text)
+				}
+				return true
+			}
+		}
 		if strings.TrimSpace(e.Text) == "" {
 			return true
 		}

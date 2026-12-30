@@ -158,13 +158,16 @@ func sessionFileRefs(d *model.Detail) []sessionFileRef {
 			}
 			switch b.Kind {
 			case model.BlockUser:
-				body, images := splitImageFiles(b.Text)
+				body, images, files, _ := promptAttachments(b)
 				for _, path := range images {
 					add(path, "用户附件")
 				}
-				body, files := splitFileAttachments(body)
 				for _, path := range files {
 					add(path, "用户附件")
+				}
+				if len(b.Parts) > 0 {
+					// Image source paths are local metadata in Text, not in the public parts.
+					body = promptText(b.Text)
 				}
 				markdownFiles(body, "用户附件")
 			case model.BlockAssistant:
@@ -243,9 +246,6 @@ func (a *App) loadSessionFiles(d *model.Detail, done func([]sessionFile)) {
 	})
 }
 
-func splitFileAttachments(text string) (string, []string) {
-	return splitPathNote(text, "附件文件：")
-}
 func splitPathNote(text, header string) (string, []string) {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
@@ -336,12 +336,25 @@ func (a *App) configureMarkdownFor(options *markdown.Options, s model.Session) {
 			}
 		}
 	}
+	fileCode := options.CodeLink
+	options.CodeLink = func(code string) (string, bool) {
+		if _, ok := parseSessionLink(code); ok {
+			return code, true
+		}
+		if fileCode != nil {
+			return fileCode(code)
+		}
+		return "", false
+	}
 	applyMathOptions(options)
 }
 func (a *App) openMessageLink(options *markdown.Options, s model.Session, dest string) {
 	if strings.HasPrefix(dest, "#") {
 		options.Anchor = dest
 		options.AnchorVersion++
+		return
+	}
+	if a.openSessionLink(s, dest) {
 		return
 	}
 	u, err := url.Parse(dest)
@@ -381,7 +394,15 @@ func (a *App) bindMessageLinks(c *ui.Context, o *markdown.Options, s model.Sessi
 		o.OnLink = func(dest string) { a.openMessageLink(o, s, dest) }
 	}
 	o.LinkMenu = func(m *ui.Menu, dest string) {
-		if path, line, ok := resolveFileTarget(dest, s.CWD, s.Remote); ok {
+		if _, ok := parseSessionLink(dest); ok {
+			if m.Item("打开会话").Chosen() {
+				a.openSessionLink(s, dest)
+			}
+			if m.Item("复制链接").Chosen() {
+				c.WriteClipboard(dest)
+			}
+			m.Separator()
+		} else if path, line, ok := resolveFileTarget(dest, s.CWD, s.Remote); ok {
 			a.messageFileMenu(c, m, s, dest, path, line)
 			return
 		} else if u, err := url.Parse(dest); err == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") {

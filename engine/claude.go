@@ -112,7 +112,7 @@ func (claudeDriver) Models(ctx context.Context, _ string, env []string) Catalog 
 			}
 		}
 		for i := range chosen {
-			chosen[i].Images = true // through the Read tool, whichever model runs
+			chosen[i].Images = true
 		}
 		catalog.Models = chosen
 		return catalog
@@ -335,12 +335,29 @@ func claudeArgs(req Request) []string {
 	return args
 }
 
-// Claude Code takes local images through its Read tool, so the prompt names them.
-func claudePrompt(req Request) string {
-	if len(req.Images) == 0 {
-		return req.Prompt
+// Use the same ordered content blocks as pasted Claude Code images.
+// Preserve path references for formats the native image block cannot carry.
+func claudePrompt(req Request) (any, error) {
+	if len(req.Images) == 0 || req.Adopt != nil {
+		return req.Prompt, nil
 	}
-	return req.Prompt + "\n\nLocal image files, to read with the Read tool:\n- " + strings.Join(req.Images, "\n- ")
+	images, err := inlineImages("claude", req.Images)
+	if err != nil {
+		if req.NoTools || req.RequireImageContent {
+			return nil, fmt.Errorf("%w: cannot attach image: %w", ErrUnsupported, err)
+		}
+		return MessageWithImages(req.Prompt, req.Images), nil
+	}
+	blocks := make([]map[string]any, 0, len(images)+1)
+	if req.Prompt != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": req.Prompt})
+	}
+	for _, image := range images {
+		blocks = append(blocks, map[string]any{"type": "image", "source": map[string]string{
+			"type": "base64", "media_type": image["mimeType"], "data": image["data"],
+		}})
+	}
+	return blocks, nil
 }
 
 func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, error) {
@@ -351,10 +368,11 @@ func (d claudeDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn,
 	if req, err = resolveBin(d, req); err != nil {
 		return nil, err
 	}
-	if req.NoTools && len(req.Images) > 0 {
-		return nil, fmt.Errorf("%w: claude reads images with the Read tool and cannot use them in tools-off mode", ErrUnsupported)
+	prompt, err := claudePrompt(req)
+	if err != nil {
+		return nil, err
 	}
-	return claudeStream(ctx, req, sink, claudePrompt(req), &claudeParser{resume: req.Resume, deltas: req.Deltas})
+	return claudeStream(ctx, req, sink, prompt, &claudeParser{resume: req.Resume, deltas: req.Deltas})
 }
 
 // Compact resumes the session with the prompt /compact. Claude Code 2.1.318 prints a
@@ -437,6 +455,18 @@ func (c *claudeParser) Finish(procErr error) Result {
 // against claude 2.1.318, which reports it in the result's errors and on stderr.
 func (c *claudeParser) rejects(text string) bool {
 	return c.resume != "" && strings.Contains(text, "No conversation found with session ID: "+c.resume)
+}
+
+type claudeContentBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
 }
 
 func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
@@ -547,21 +577,15 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			c.replayed++
 			break
 		}
-		var blocks []struct {
-			Type      string          `json:"type"`
-			Text      string          `json:"text"`
-			Thinking  string          `json:"thinking"`
-			ID        string          `json:"id"`
-			Name      string          `json:"name"`
-			Input     json.RawMessage `json:"input"`
-			ToolUseID string          `json:"tool_use_id"`
-			Content   json.RawMessage `json:"content"`
-			IsError   bool            `json:"is_error"`
-		}
+		var blocks []json.RawMessage
 		_ = json.Unmarshal(msg.Message.Content, &blocks)
 		first := len(events)
 		messageID := msg.Message.ID
-		for _, block := range blocks {
+		for _, raw := range blocks {
+			var block claudeContentBlock
+			if json.Unmarshal(raw, &block) != nil {
+				continue
+			}
 			// Each assistant line carries one block, so its index in the whole message
 			// is the number of blocks already reported for this message ID.
 			streamID := c.completeBlock(messageID)
@@ -570,6 +594,12 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 				if msg.Type == "assistant" && block.Text != "" {
 					events = append(events, Event{Type: TypeAssistant, Text: block.Text, StreamID: streamID})
 				}
+			case "image", "document", "file", "resource", "resource_link":
+				if msg.Type == "assistant" {
+					if text, ok := mediaBlock(raw); ok {
+						events = append(events, Event{Type: TypeAssistant, Text: text, StreamID: streamID})
+					}
+				}
 			case "thinking":
 				if block.Thinking != "" {
 					events = append(events, Event{Type: TypeThinking, Text: block.Thinking, StreamID: streamID})
@@ -577,7 +607,7 @@ func (c *claudeParser) Feed(line []byte) (events []Event, native string) {
 			case "tool_use":
 				events = append(events, toolUseFor(claudeDriver{}, block.Name, block.ID, block.Input))
 			case "tool_result":
-				events = append(events, Event{Type: TypeToolResult, CallID: block.ToolUseID, Output: claudeResultText(block.Content), IsError: block.IsError})
+				events = append(events, Event{Type: TypeToolResult, CallID: block.ToolUseID, Output: flexibleText(block.Content), IsError: block.IsError})
 			}
 		}
 		if u := msg.Message.Usage; u != nil && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) && len(events) > first {
@@ -690,22 +720,4 @@ func (c *claudeParser) completeBlock(messageID string) string {
 	index := state.blocks
 	state.blocks++
 	return c.blockStream(messageID, index)
-}
-
-// A tool_result's content is either a string or a list of text blocks.
-func claudeResultText(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	var blocks []struct {
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &blocks) == nil {
-		for _, block := range blocks {
-			text += block.Text
-		}
-		return text
-	}
-	return string(raw)
 }

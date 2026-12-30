@@ -17,7 +17,7 @@ import (
 // ImageOnlyPrompt is the default text for a message containing only pictures.
 const ImageOnlyPrompt = "请查看附带的图片。"
 
-// inlineImages builds the image content blocks accepted by ACP and Pi.
+// inlineImages builds the image content blocks used by ACP, Pi and Claude.
 func inlineImages(engineID string, paths []string) ([]map[string]string, error) {
 	types := map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 	if engineID == "agy" {
@@ -40,7 +40,7 @@ func inlineImages(engineID string, paths []string) ([]map[string]string, error) 
 
 // MessageWithImages keeps the image inputs in the transcript as file references.
 // The prompt sent to the model is unchanged; clients can render this same note
-// that Claude writes for its Read tool without storing base64 in the database.
+// from older Claude transcripts without storing base64 in the database.
 func MessageWithImages(text string, paths []string) string {
 	if len(paths) == 0 {
 		return text
@@ -147,7 +147,18 @@ func mediaBlock(raw json.RawMessage) (string, bool) {
 		MimeType      string          `json:"mimeType"`
 		URI           string          `json:"uri"`
 		Name          string          `json:"name"`
-		Source        struct {
+		FilePath      string          `json:"file_path"`
+		FileURL       string          `json:"file_url"`
+		Filename      string          `json:"filename"`
+		Title         string          `json:"title"`
+		Resource      struct {
+			URI      string `json:"uri"`
+			Name     string `json:"name"`
+			MimeType string `json:"mimeType"`
+			Blob     string `json:"blob"`
+		} `json:"resource"`
+		Source struct {
+			Path      string `json:"path"`
 			Type      string `json:"type"`
 			Data      string `json:"data"`
 			MediaType string `json:"media_type"`
@@ -161,10 +172,10 @@ func mediaBlock(raw json.RawMessage) (string, bool) {
 		b.Type = "image"
 	}
 	switch b.Type {
-	case "image", "input_image", "output_image", "localImage", "local_image", "inputImage":
-		value := firstNonEmpty(b.Path, b.URL, b.Source.URL, b.CamelImageURL)
+	case "image", "image_url", "input_image", "output_image", "localImage", "local_image", "inputImage":
+		value := firstNonEmpty(b.Path, b.FilePath, b.URL, b.URI, b.Source.URL, b.Source.Path, b.CamelImageURL)
 		var url string
-		if json.Unmarshal(b.ImageURL, &url) == nil {
+		if json.Unmarshal(b.ImageURL, &url) == nil && url != "" {
 			value = url
 		} else {
 			var object struct {
@@ -176,11 +187,38 @@ func mediaBlock(raw json.RawMessage) (string, bool) {
 		}
 		mime := firstNonEmpty(b.Source.MediaType, b.MimeType, "image/png")
 		if data := firstNonEmpty(b.Source.Data, b.Data); data != "" {
-			value = "data:" + mime + ";base64," + data
+			if strings.HasPrefix(data, "data:") {
+				value = data
+			} else {
+				value = "data:" + mime + ";base64," + data
+			}
 		}
 		return "\n\n" + imageMarkdown(value) + "\n\n", true
-	case "resource_link":
-		return "\n\n[" + strings.NewReplacer("[", "", "]", "").Replace(firstNonEmpty(b.Name, "文件")) + "](<" + b.URI + ">)\n\n", true
+	case "file", "input_file", "output_file", "document", "resource_link", "resource":
+		if strings.HasPrefix(b.Resource.MimeType, "image/") && b.Resource.Blob != "" {
+			return "\n\n" + imageMarkdown("data:"+b.Resource.MimeType+";base64,"+b.Resource.Blob) + "\n\n", true
+		}
+		dest := firstNonEmpty(b.Path, b.FilePath, b.FileURL, b.URL, b.URI, b.Source.URL, b.Source.Path, b.Resource.URI)
+		name := firstNonEmpty(b.Name, b.Filename, b.Title, b.Resource.Name)
+		return fileMarkdown(name, dest), true
 	}
 	return "", false
+}
+
+// A file reference is display metadata. Never write document bytes, resolve
+// provider IDs against the local filesystem, or pass data URLs to Markdown.
+func fileMarkdown(name, dest string) string {
+	u, err := url.Parse(dest)
+	if filepath.IsAbs(dest) {
+		u = &url.URL{Path: dest}
+		err = nil
+	}
+	if name == "" && err == nil && u.Path != "" {
+		name = filepath.Base(u.Path)
+	}
+	name = strings.NewReplacer("[", "", "]", "", "\n", " ", "\r", " ", "\\", "").Replace(firstNonEmpty(name, "文件"))
+	if dest == "" || err != nil || u.User != nil || (u.Scheme != "" && u.Scheme != "file" && u.Scheme != "sandbox" && u.Scheme != "http" && u.Scheme != "https") {
+		return "\n\n[附件：" + name + "]\n\n"
+	}
+	return "\n\n[" + name + "](<" + u.String() + ">)\n\n"
 }

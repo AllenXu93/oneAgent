@@ -430,9 +430,21 @@ func TestMarkdownFilePreviewKeepsSourceOpenAfterReload(t *testing.T) {
 	clickAccess(t, window, "展开或收起文件栏")
 	window.Frame()
 	editor := p.preview.code
-	write("# 已更新\n")
-	app.reloadPanelPath(p, p.preview, false)
+	app.checkPreview(p, p.preview)
+	if p.preview.change != "" {
+		t.Fatal("initial watch reported a change")
+	}
+	write("# 已更新一次\n")
+	app.checkPreview(p, p.preview)
 	window.Frame()
+	if !window.HasText("文件已更新") || !strings.Contains(editor.Buffer.String(), "Markdown 正文") {
+		t.Fatal("preview changed before confirmation")
+	}
+	write("# 已更新\n")
+	clickAccess(t, window, "加载最新版")
+	if window.HasText("文件已更新") {
+		t.Fatal("banner still visible after load")
+	}
 	if !p.listCollapsed || p.format != 1 || p.preview.code != editor || editor.Buffer.String() != "# 已更新\n" {
 		t.Fatal("live refresh replaced the editor or the selected source view")
 	}

@@ -418,7 +418,7 @@ func agyWithMedia(text string, media []agyMedia) string {
 		} else if source != "" {
 			// Keep the recorded reference as text. A link alone does not
 			// authorize reading or publishing an arbitrary document.
-			text += "\n\n附件 (" + item.MIME + "): " + source
+			text += fileMarkdown("", source)
 		}
 	}
 	return strings.TrimSpace(text)

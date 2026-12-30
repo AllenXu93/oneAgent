@@ -45,24 +45,10 @@ func (a *App) sidebar(c *ui.Context) {
 				a.sidebarNewConversation(c)
 				if a.searching || strings.TrimSpace(a.query) != "" {
 					a.sidebarSearch(c)
+				} else if a.newChat == nil {
+					a.sidebarRow(c, searchMark, "搜索", a.startSessionSwitch).Role(ui.RoleButton).Label("搜索").Tooltip("搜索会话和消息")
 				} else {
-					ui.Row(c).FillWidth().Background(tint(t.Text, .055)).Padding(0, 4, 0, 0).Radius(8).AlignItems(ui.Center).Children(func() {
-						if a.newChat == nil {
-							a.sidebarRow(c, searchMark, "搜索", a.startSessionSwitch).Grow(1).MinWidth(0).Role(ui.RoleButton).Label("搜索")
-							shortcut := "⌘K"
-							if ui.Cmd != ui.Super {
-								shortcut = "Ctrl K"
-							}
-							if ui.Button(c, shortcut).Label("搜索会话和消息").FontSize(11).Height(19).Padding(0, 6).Radius(5).Background(t.Surface).Tooltip("搜索会话和消息内容").Clicked() {
-								a.startSessionSwitch()
-							}
-						} else {
-							a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true }).Grow(1)
-						}
-						if iconAction(c, listSearchMark, "筛选当前列表", "在侧栏内筛选会话").Size(24, 24).Clicked() {
-							a.searching = true
-						}
-					})
+					a.sidebarRow(c, searchMark, "搜索", func() { a.searching = true })
 				}
 				a.sidebarRow(c, recapMark, "时间轴", func() { a.openRecap() })
 				ui.Column(c).FillWidth().Gap(1).Padding(2, 0).Children(func() {
@@ -233,14 +219,20 @@ func (a *App) sidebarRow(c *ui.Context, icon *ui.SVG, label string, run func()) 
 	row.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(t.TextMuted)
 		ui.Text(c, label).FontSize(13).TextColor(t.Text)
+		if icon == searchMark && a.newChat == nil {
+			shortcut := "⌘K"
+			if ui.Cmd != ui.Super {
+				shortcut = "Ctrl K"
+			}
+			ui.Spacer(c)
+			ui.Text(c, shortcut).FontSize(11).TextColor(t.TextMuted).IgnoreInput(true)
+		}
 	})
 	if row.Clicked() {
 		run()
 	}
 	return row
 }
-
-var listSearchMark = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 6h16M4 12h8M4 18h5M19 18l3 3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/><circle cx="16.5" cy="15.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.9"/></svg>`))
 
 // sidebarSearch is the sidebar's conversation search, shown in place of its
 // navigation row. Every state — collapsed, focused, holding text with its
@@ -523,6 +515,10 @@ func (a *App) filterButton(c *ui.Context) {
 							ui.Text(c, group.label).FontSize(11.5).SingleLine().Grow(1).TextColor(fg)
 							ui.Icon(c, chevronRightMark).Size(7, 7).TextColor(fg)
 						})
+					}
+					if ui.Button(c, "筛选当前列表").FontSize(11.5).FillWidth().Clicked() {
+						a.searching = true
+						open = false
 					}
 					ui.Box(c).FillWidth().Height(1).Margin(3, 4).Background(t.Border)
 					reset := ui.Row(c).FillWidth().Padding(5, 8).Radius(6).

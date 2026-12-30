@@ -149,7 +149,10 @@ func TestSessionSwitchEscapeKeepsReview(t *testing.T) {
 	w.Frame()
 	clickAccess(t, w, "app.go")
 	p := a.results.panel
-	clickAccess(t, w, "搜索会话和消息")
+	if w.HasText("筛选当前列表") {
+		t.Fatal("unexpected second search entry")
+	}
+	clickAccess(t, w, "搜索")
 	if _, ok := w.AccessByRole(ui.RoleHeading, "搜索"); !ok {
 		t.Fatal("switcher did not open")
 	}

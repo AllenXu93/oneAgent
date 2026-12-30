@@ -91,18 +91,19 @@ func TestClaudeRequestFields(t *testing.T) {
 
 	h = newHarness(t, d, "ok")
 	req = h.request(true)
-	req.Images = []string{"/tmp/a.png"}
+	missing := filepath.Join(t.TempDir(), "unavailable.png")
+	req.Images = []string{missing}
 	if o := h.run(req); o.result.Err != nil {
 		t.Fatal(o.result.Err)
 	}
-	if !strings.Contains(h.logged(), "/tmp/a.png") {
+	if !strings.Contains(h.logged(), missing) {
 		t.Fatalf("the prompt does not name the image:\n%s", h.logged())
 	}
 
-	// Reading an image takes the Read tool.
+	// A missing image cannot fall back to the Read tool in tools-off mode.
 	h = newHarness(t, d, "ok")
 	req = h.request(false)
-	req.Images, req.NoTools = []string{"/tmp/a.png"}, true
+	req.Images, req.NoTools = []string{missing}, true
 	if _, err := d.Start(context.Background(), req, Sink{}); !errors.Is(err, ErrUnsupported) || h.logged() != "" {
 		t.Fatalf("err = %v, log:\n%s", err, h.logged())
 	}

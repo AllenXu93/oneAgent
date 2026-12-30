@@ -131,6 +131,7 @@ func (a *App) View(c *ui.Context) {
 	a.completionCard(c)
 	a.resultPreviewView(c)
 	a.imageLightboxView(c)
+	a.syncImageWatch(a.activeImageSnapshot())
 }
 
 // headerShown says the main pane supplies its own drag strip.

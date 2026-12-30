@@ -47,6 +47,8 @@ const (
 const (
 	// NoticeWriterBusy marks a message waiting for Codex to release its writer.
 	NoticeWriterBusy = "writer_busy"
+	// NoticeAttachedFile carries a path recorded separately after the user message.
+	NoticeAttachedFile = "attached_file"
 	// NoticeCompact marks the notice that reports a compaction.
 	NoticeCompact = "compact"
 )

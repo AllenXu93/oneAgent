@@ -92,7 +92,15 @@ func (a *App) sidebarNewConversation(c *ui.Context) {
 	}
 	ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
 		a.sidebarRow(c, plusMark, "新建对话", func() { a.openNewChat("") }).Grow(1).Shrink(1).MinWidth(0)
-		control := footerIcon(c, chevronDownMark, "在远端环境新建对话").Label("在远端环境新建对话").Shrink(0)
+		control := ui.ButtonBase(c).Height(24).Padding(0, 7).Radius(6).AlignItems(ui.Center).Gap(4).
+			Label("在远端环境新建对话").Tooltip("选择远端机器和工作区").Shrink(0)
+		if control.Hovered() || a.pickOpen == "sidebar-new-destination" {
+			control.Background(c.Theme().SurfaceHover)
+		}
+		control.Children(func() {
+			ui.Text(c, "远端").FontSize(11.5).TextColor(c.Theme().TextMuted)
+			ui.Icon(c, chevronDownMark).Size(8, 8).TextColor(c.Theme().TextMuted)
+		})
 		a.pickOpenOn(c, control, "sidebar-new-destination",
 			pickSpec{min: 175, max: 310, search: true, placeholder: "搜索环境或工作区", sections: sections}, func(value string) {
 				if machine, dir, ok := strings.Cut(value, "\x00"); ok {

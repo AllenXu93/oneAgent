@@ -333,6 +333,17 @@ func (a *App) filePreview(c *ui.Context, p *filePanel) {
 			})
 		})
 		ui.Divider(c)
+		if item.change != "" {
+			ui.Row(c).FillWidth().Padding(6, 10).Gap(8).Wrap().AlignItems(ui.Center).Background(t.SurfaceHover).Children(func() {
+				ui.Text(c, item.change).FontSize(12).TextColor(t.Text)
+				ui.Spacer(c)
+				if item.reading {
+					ui.Text(c, "正在加载…").FontSize(12).TextColor(t.TextMuted)
+				} else if fileButton(c, "加载最新版", "加载最新版").Clicked() {
+					a.reloadPanelPath(p, item, false)
+				}
+			})
+		}
 		switch {
 		case item.loading:
 			filePanelNote(c, "正在读取文件…")

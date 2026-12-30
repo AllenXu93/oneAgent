@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
@@ -493,12 +494,33 @@ func splitAttachments(paths []string) (images, files []string) {
 	return images, files
 }
 
-func attachmentPrompt(text string, images, files []string) string {
+func attachmentPrompt(agent, text string, images, files []string) string {
 	if len(files) > 0 {
+		var refs []string
+		// Slash commands must stay at the start of the message.
+		codex := agent == "codex" && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "$")
+		for _, path := range files {
+			if strings.ContainsAny(path, "\r\n") {
+				codex = false
+			}
+		}
+		for _, path := range files {
+			if codex {
+				refs = append(refs, "## "+filepath.Base(path)+": "+path)
+			} else {
+				if strings.ContainsAny(path, " \t\n\r\"\\") {
+					path = strconv.Quote(path)
+				}
+				refs = append(refs, "@"+path)
+			}
+		}
+		if codex {
+			return "# Files mentioned by the user:\n\n" + strings.Join(refs, "\n\n") + "\n\n## My request:\n" + text
+		}
 		if text != "" {
 			text += "\n\n"
 		}
-		return text + "附件文件：\n- " + strings.Join(files, "\n- ")
+		return text + strings.Join(refs, "\n")
 	}
 	if text == "" && len(images) > 0 {
 		return "请查看附件中的图片。"

@@ -1034,6 +1034,10 @@ func TestSidebarActivityRowClickTargets(t *testing.T) {
 			w := newSidebarActivityTester(t, app, 1200, 800)
 
 			if scenario.query != "" {
+				if err := w.Click("筛选"); err != nil {
+					t.Fatal(err)
+				}
+				w.Frame()
 				if err := w.Click("筛选当前列表"); err != nil {
 					t.Fatalf("expand search: %v", err)
 				}
@@ -1200,6 +1204,10 @@ func TestSidebarSearchRegression(t *testing.T) {
 			}
 
 			// Expand: the field takes keyboard focus immediately (~26pt box).
+			if err := w.Click("筛选"); err != nil {
+				t.Fatal(err)
+			}
+			w.Frame()
 			if err := w.Click("筛选当前列表"); err != nil {
 				t.Fatalf("click 搜索: %v", err)
 			}
@@ -1342,6 +1350,10 @@ func TestSidebarSearchCapture(t *testing.T) {
 		w := newSidebarActivityTester(t, app, size[0], size[1])
 		saveSidebarShot(t, w, out, "sidebar-search-collapsed", size[0], size[1])
 
+		if err := w.Click("筛选"); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
 		if err := w.Click("筛选当前列表"); err != nil {
 			t.Fatal(err)
 		}

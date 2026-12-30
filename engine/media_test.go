@@ -175,3 +175,87 @@ func TestMessagePartsRetainsAltText(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexAnnotatedImagesAndInputFiles(t *testing.T) {
+	if got := CodexTitle("# Files mentioned by the user:\n\n## notes.md: /tmp/notes.md\n\n## My request:\n"); got != "notes.md" {
+		t.Fatal(got)
+	}
+	if !CodexRolloutNeedsReplay([]byte(`[{"type":"input_text","text":"<image>"},{"type":"input_image"},{"type":"input_text","text":"</image>"}]`), 5) {
+		t.Fatal("plain image tags need replay")
+	}
+	t.Setenv("HOME", t.TempDir())
+	line := []byte(`{"type":"response_item","payload":{"type":"message","role":"user","content":[
+		{"type":"input_text","text":"before"},
+		{"type":"input_text","text":"<image name=[Image #1] path=/wrong.png>"},
+		{"type":"input_image","image_url":"data:image/png;base64,` + testPNG + `"},
+		{"type":"input_text","text":"</image>"},
+		{"type":"input_text","text":"after"},
+		{"type":"input_file","filename":"quote.pdf","file_data":"data:application/pdf;base64,SECRET"}
+	]}}`)
+	if !CodexRolloutNeedsReplay(line, 5) || CodexRolloutNeedsReplay(line, CodexRolloutVersion) {
+		t.Fatal("incorrect rollout migration")
+	}
+	ev, _ := (codexSessions{}).ParseLine(line, &SessionMeta{})
+	if len(ev) != 1 {
+		t.Fatal(ev)
+	}
+	text := ev[0].Text
+	parts, images := MessageParts(text)
+	if len(parts) != 3 || len(images) != 1 || !strings.Contains(parts[0].Text, "before") || !strings.Contains(parts[2].Text, "after") || !strings.Contains(text, "quote.pdf") || strings.Contains(text, "SECRET") || strings.Contains(text, "wrong.png") || strings.Contains(text, "</image>") {
+		t.Fatal(text, parts)
+	}
+	if got := codexMessageText(json.RawMessage(`[{"type":"input_text","text":"<image>"},{"type":"input_text","text":"example"},{"type":"input_text","text":"</image>"}]`)); got != "<image>example</image>" {
+		t.Fatal(got)
+	}
+}
+
+func TestNativeMediaBlocksAcrossDrivers(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct {
+		driver                SessionFiles
+		input, role, expected string
+	}{
+		{grokSessions{}, `{"type":"user","content":[{"type":"text","text":"first"},{"type":"image_url","image_url":{"url":"data:image/png;base64,` + testPNG + `"}},{"type":"text","text":"last"}]}`, TypeUser, "![图片]"},
+		{claudeSessions{}, `{"type":"user","message":{"content":[{"type":"text","text":"first"},{"type":"document","title":"paper.pdf","source":{"type":"base64","data":"SECRET","media_type":"application/pdf"}},{"type":"text","text":"last"}]}}`, TypeUser, "paper.pdf"},
+		{piSessions{}, `{"type":"message","message":{"role":"assistant","content":[{"type":"image","mimeType":"image/png","data":"` + testPNG + `"}]}}`, TypeAssistant, "![图片]"},
+		{claudeSessions{}, `{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"resource","resource":{"uri":"file:///tmp/file.pdf","mimeType":"application/pdf","blob":"SECRET"}}]}]}}`, TypeToolResult, "[file.pdf](<file:///tmp/file.pdf>)"},
+	} {
+		got, _ := tc.driver.ParseLine([]byte(tc.input), &SessionMeta{})
+		if len(got) != 1 || got[0].Type != tc.role {
+			t.Fatalf("%T: %+v", tc.driver, got)
+		}
+		text := got[0].MediaText()
+		if !strings.Contains(text, tc.expected) || strings.Contains(text, "SECRET") || strings.Contains(text, testPNG) {
+			t.Fatalf("%T: %q", tc.driver, text)
+		}
+		if tc.role == TypeUser && (!strings.HasPrefix(text, "first") || !strings.HasSuffix(text, "last")) {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestClaudeSendsNativeImageBlocks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := SaveImageDataURI("data:image/png;base64," + testPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, claudeForTest(t), "ok")
+	req := h.request(true)
+	req.Prompt, req.Images = "look", []string{path, path}
+	if o := h.run(req); o.result.Err != nil {
+		t.Fatal(o.result.Err)
+	}
+	raw := h.logged()
+	if strings.Count(raw, testPNG) != 2 || !strings.Contains(raw, `"media_type":"image/png"`) || strings.Contains(raw, path) {
+		t.Fatalf("native input: %s", raw)
+	}
+}
+
+func TestClaudeLiveMedia(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	events, _ := new(claudeParser).Feed([]byte(`{"type":"assistant","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + testPNG + `"}},{"type":"document","title":"notes.pdf","source":{"type":"base64","data":"SECRET"}}]}}`))
+	if len(events) != 2 || !strings.Contains(events[0].Text, "![图片]") || !strings.Contains(events[1].Text, "notes.pdf") || strings.Contains(events[1].Text, "SECRET") {
+		t.Fatal(events)
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -703,17 +702,7 @@ func (a *App) block(c *ui.Context, v transcriptView, b *model.Block) {
 		// The prompt is a tinted bubble on the right. Pictures take the
 		// place of the paths the CLI records for them, and the message's
 		// actions sit under it.
-		body, images := splitImageFiles(b.Text)
-		body, files := splitFileAttachments(body)
-		parts := b.Parts
-		if len(parts) > 0 && len(files) > 0 {
-			parts = append([]engine.MessagePart(nil), parts...)
-			for i := range parts {
-				if parts[i].Type == "text" {
-					parts[i].Text, _ = splitFileAttachments(parts[i].Text)
-				}
-			}
-		}
+		body, images, files, parts := promptAttachments(b)
 		paper := a.theme == paperPalette
 		col := ui.Column(c).FillWidth().Gap(3)
 		a.revealReviewMessage(c, v, b, col)

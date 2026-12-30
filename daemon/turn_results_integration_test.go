@@ -555,7 +555,7 @@ func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var expected []string
+		var expected [][]byte
 		command := store.Command{Kind: "run", Engine: "claude", CWD: cwd, RequestKey: "same_remote_image_send"}
 		for _, value := range []uint8{50, 100} {
 			i := image.NewRGBA(image.Rect(0, 0, 2, 2))
@@ -569,7 +569,7 @@ func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {
 				t.Fatal(err)
 			}
 			command.AttachmentIDs = append(command.AttachmentIDs, id)
-			expected = append(expected, turnresult.Digest(data.Bytes())+".png")
+			expected = append(expected, bytes.Clone(data.Bytes()))
 		}
 		var run session.Session
 		for range 2 {
@@ -588,20 +588,7 @@ func TestRemoteImageSendRetryAndTurnReview(t *testing.T) {
 		}
 		defer func() { _, _ = a.d.sessions.Stop(ctx, run.ID) }()
 		waitFor(t, ctx, "ordered attachments reach CLI", func() bool {
-			page, err := a.d.sessions.Read(ctx, session.ReadParams{ID: run.ID})
-			if err != nil {
-				return false
-			}
-			for _, e := range page.Events {
-				if e.Type != engine.TypeAssistant {
-					continue
-				}
-				a, b := strings.Index(e.Text, expected[0]), strings.Index(e.Text, expected[1])
-				if a >= 0 && b > a {
-					return true
-				}
-			}
-			return false
+			return claudeReceivedImages(engine.ImageOnlyPrompt, expected...)
 		})
 		list, err := a.d.sessions.List(ctx, session.ListOptions{})
 		if err != nil || len(list) != 1 || list[0].Turns != 1 {
