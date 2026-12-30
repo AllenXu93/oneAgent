@@ -134,3 +134,12 @@ func TestPreviewKeepsTheStartOfALongReply(t *testing.T) {
 		t.Fatalf("preview holds %d runes, want 201", n)
 	}
 }
+
+func TestSummaryPreservesImageOnlyPrompt(t *testing.T) {
+	image := engine.MessagePart{Type: "image", AttachmentID: "photo"}
+	row := View(&Turn{Blocks: []*Block{{Kind: BlockUser, Parts: []engine.MessagePart{image}}}})
+	prompt := SummaryTurn(row).Blocks
+	if len(prompt) != 1 || len(prompt[0].Parts) != 1 || prompt[0].Parts[0] != image {
+		t.Fatalf("prompt lost: %+v", prompt)
+	}
+}

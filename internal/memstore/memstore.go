@@ -1440,3 +1440,7 @@ func (s *Store) SearchMessages(ctx context.Context, q store.MessageQuery) (store
 	}
 	return page, nil
 }
+
+func (s *Store) ReadTurnWindow(_ context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
+	return store.TranscriptTurnWindow(s.indexTranscript(ref), before, tail)
+}

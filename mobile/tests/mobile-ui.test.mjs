@@ -508,10 +508,16 @@ test('dismissed and previous-connection previews discard late responses without 
   }
 })
 
-test('new conversations use the chat composer, and picking a directory never submits the draft', async () => {
+test('a new conversation opens before the receipt and follows only its own remote row', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const hooks = []
   let cursor, composer, directory, machine
-  const sends = []
+  const sends = [], routes = []
+  const sessions = [{ machine: 'demo', engine: 'claude', native_id: 'other', managed_id: 'another' }]
+  const connection = () => true
+  const starts = component('lib/startingSession.ts', {})
+  let respond, onFocus, bubble, finishRead
+  const row = { machine: 'demo', engine: 'claude', native_id: 'new', managed_id: 'run' }
   const { default: NewSession } = component('app/new.tsx', {
     ...surfaces,
     react: {
@@ -524,14 +530,17 @@ test('new conversations use the chat composer, and picking a directory never sub
     },
     'react-native': { ...web, Keyboard: { dismiss() {} } },
     '../../assets/icon.png': { uri: '/icon.png' },
-    'expo-router': { useLocalSearchParams: () => ({ machine: 'demo' }), useFocusEffect() {} },
+    'expo-router': { useLocalSearchParams: () => ({ machine: 'demo' }), useFocusEffect(fn) { onFocus = fn }, router: { replace: target => routes.push(target) } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
-    '@/lib/auth': { useAuth: () => ({ token: 'fixture', isCurrentConnection: () => true }) },
+    '@/lib/auth': { useAuth: () => ({ token: 'fixture', isCurrentConnection: connection }) },
     '@/lib/completionDevice': { notificationScope: () => 'demo' },
-    '@/lib/gatewayStream': { useGatewayFeed: () => ({ list: { sessions: [{ machine: 'demo', engine: 'claude' }] }, groups: [] }) },
-    '@/lib/api': {}, '@/lib/directories': { directoryChoices: () => [], directoryName: path => path.split('/').at(-1) },
+    '@/lib/gatewayStream': { useGatewayFeed: () => ({ list: { sessions }, groups: [] }) },
+    '@/lib/polling': { useAppForeground: () => true },
+    '@/lib/startingSession': starts,
+    '@/components/TurnView': { EchoRow: props => { bubble = props; return props.state } },
+    '@/lib/api': { api: { recentRuns: () => new Promise(resolve => { finishRead = resolve }) } }, '@/lib/directories': { directoryChoices: () => [], directoryName: path => path.split('/').at(-1) },
     '@/lib/format': {}, '@/lib/session-speed': {}, '@/lib/sessionControls': component('lib/sessionControls.ts', {}),
-    '@/lib/pendingSend': { prepareSend: (draft, images) => ({ ...draft, images }) },
+    '@/lib/pendingSend': { prepareSend: (draft, images) => ({ ...draft, images, created: 1000 }) },
     '@/components/Composer': { Composer: props => { composer = props; return null } },
     '@/components/Sheet': { Sheet: () => null },
     '@/components/ModelEffortSheets': { ModelEffortSheets: () => null },
@@ -540,7 +549,7 @@ test('new conversations use the chat composer, and picking a directory never sub
       MachinePicker: props => { machine = props; return null },
     },
     '@/components/PendingDelivery': {
-      usePendingDelivery: () => ({ send: async draft => { sends.push(draft) } }),
+      usePendingDelivery: () => ({ send: draft => { sends.push(draft); return new Promise(resolve => { respond = resolve }) } }),
     },
   })
   function render() {
@@ -559,11 +568,62 @@ test('new conversations use the chat composer, and picking a directory never sub
   directory.onChoose('/work/a b')
   render()
   assert.deepEqual(sends, [])
-  await composer.onSend('', false, images)
+  const sending = composer.onSend('检查构建', false, images)
+  const shell = render()
+  assert.match(shell, /发送中.*正在启动 Claude/s)
+  assert.doesNotMatch(shell, /想做点什么/)
+  assert.equal(bubble.text, '检查构建')
+  assert.deepEqual(bubble.images, images)
+  assert.equal(composer.sending, true)
+  assert.equal(await composer.onSend('检查构建', false, images), false)
+  respond({ kind: 'create', result: { id: 'run' } })
+  assert.equal(await sending, true)
+  assert.match(render(), /已发送.*正在同步会话/s)
+  const blur = onFocus()
+  assert.deepEqual(routes, [])
+  t.mock.timers.tick(1000)
+  blur()
+  finishRead({ sessions: [row] })
+  await Promise.resolve()
+  assert.deepEqual(routes, [])
+  sessions.push(row)
+  render()
+  onFocus()
+  assert.deepEqual(routes, [{ pathname: '/session', params: { machine: 'demo', engine: 'claude', native_id: 'new', title: '新对话' } }])
+  const message = starts.openingMessage(connection, row)
+  assert.equal(message.text, '检查构建')
+  assert.deepEqual(message.images, images)
+  assert.equal(starts.openingMessage(connection, sessions[0]), undefined)
+  assert.equal(starts.openingMessage(() => true, row), undefined)
+  starts.clearOpening(connection, message)
+  assert.equal(starts.openingMessage(connection, row), undefined)
   assert.equal(sends.length, 1)
   assert.equal(sends[0].input.cwd, '/work/a b')
   assert.deepEqual(sends[0].images, images)
   assert.equal(machine, undefined)
+})
+
+test('new session resolution requires the same machine, engine and a confirmed identity', () => {
+  const { startedRow } = component('lib/startingSession.ts', {})
+  const draft = { input: { machine: 'demo', engine: 'codex' } }
+  const own = { ...draft.input, native_id: 'native', managed_id: 'run' }
+  const others = [{ ...own, machine: 'other' }, { ...own, engine: 'claude' }, { ...own, native_id: '' },
+    { ...own, native_id: 'different', managed_id: 'different' }]
+  assert.equal(startedRow({ draft }, [own]), undefined)
+  assert.equal(startedRow({ draft, result: { id: 'run' } }, others), undefined)
+  assert.equal(startedRow({ draft, result: { id: 'run' } }, [...others, own]), own)
+  assert.equal(startedRow({ draft, result: { native_id: 'native' } }, [...others, own]), own)
+  assert.equal(startedRow({ draft, result: { native_id: 'different', id: 'run' } }, [own]), undefined)
+})
+
+test('the opening bubble stays through an empty transcript and clears on a visible prompt', () => {
+  const { hasOpeningPrompt } = component('lib/startingSession.ts', {})
+  assert.equal(hasOpeningPrompt(null), false)
+  assert.equal(hasOpeningPrompt({ events: [] }), false)
+  assert.equal(hasOpeningPrompt({ events: [{ type: 'usage' }, { type: 'user', text: ' ' }] }), false)
+  assert.equal(hasOpeningPrompt({ events: [{ type: 'user', text: 'worker-normalized prompt' }] }), true)
+  assert.equal(hasOpeningPrompt({ events: [{ type: 'user', parts: [{ type: 'image' }] }] }), true)
+  assert.equal(hasOpeningPrompt({ events: [], previous_cursor: 22 }), true)
 })
 
 test('new drafts have direct generation controls while replies keep queue space', () => {
@@ -764,4 +824,44 @@ test('the image viewer embeds in results but owns a modal for drafts and convers
     assert.equal(modals.length, embedded ? 0 : 1)
   }
   assert.equal(modals[0].onRequestClose, onClose)
+})
+
+test('dispatch clears the old draft, keeps the field editable, and a delayed receipt preserves the next draft', async () => {
+  const drafts = component('lib/composerDrafts.ts', {})
+  const connection = () => true
+  const session = 'phone'
+  drafts.saveComposerDraft(connection, session, { text: 'first', images: [] })
+  let input, send, resolve
+  const receipt = new Promise(done => { resolve = done })
+  const { Composer } = component('components/Composer.tsx', {
+    ...surfaces, '@/lib/composerDrafts': drafts,
+    './DraftImages': { AddImages: () => null, DraftImages: () => null },
+    'react-native': { ...web,
+      TextInput: props => { input = props; return null },
+      Pressable: props => { if (props.accessibilityLabel === '发送') send = props; return props.children },
+    },
+  })
+  function render(posting) {
+    renderToStaticMarkup(createElement(Composer, {
+      session, connection, posting, sending: posting,
+      onSend: (text, queue, images, dispatch) => {
+        assert.equal(text, 'first')
+        dispatch()
+        return receipt
+      },
+    }))
+  }
+  render(false)
+  send.onPress()
+  render(true)
+  assert.equal(input.value, '')
+  assert.equal(input.editable, true)
+  assert.equal(send.disabled, true)
+  assert.equal(send.accessibilityState.busy, false)
+  input.onChangeText('second')
+  resolve(true)
+  await receipt
+  render(false)
+  assert.equal(input.value, 'second')
+  assert.equal(send.disabled, false)
 })

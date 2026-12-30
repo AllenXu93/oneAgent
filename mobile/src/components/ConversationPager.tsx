@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { ChevronDown, ChevronUp } from 'lucide-react-native'
 
-import { turnAtPosition } from '@/lib/conversationPaging'
+import { pagerButtonsHeight, pagerTickHeight, pagerTickLimit, turnAtPosition } from '@/lib/conversationPaging'
 import { useTheme } from '@/lib/theme'
 
 interface Props {
@@ -19,8 +19,8 @@ interface Props {
 export function ConversationPager({ height, count, first, canGoUp, canGoDown, onPage, onTurn, onLatest }: Props) {
   const { c } = useTheme()
   const [preview, setPreview] = useState<number | null>(null)
-  const ticks = Math.min(count, 16)
-  const railHeight = Math.min(height - 104, Math.max(56, ticks * 9))
+  const ticks = Math.min(count, pagerTickLimit)
+  const railHeight = Math.min(height - pagerButtonsHeight, Math.max(56, ticks * pagerTickHeight))
   const current = Math.min(first, count - 1)
   const selected = Math.min(preview ?? current, count - 1)
 

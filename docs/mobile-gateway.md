@@ -79,6 +79,8 @@ TLS 保护到连接终止点的传输，网关可以读取正文。会话级加�
 | `GET /v1/sessions` | 列表，支持 `machine/engine/cwd/workspace/workspace_id/active/managed/archived/limit`；`limit=0` 表示全部 | read |
 | `GET /v1/sessions/{ref}` | 单会话 | read |
 | `GET /v1/sessions/{ref}/cost` | 该会话按网关注价表汇总的调用、token、缓存命中与费用 | read |
+| `GET /v1/sessions/{ref}/events?view=summary` | 按完整轮次返回 `turns`，`tail` 默认 20 轮，最多 50 轮。用 `previous_cursor` 作为下一次的 `before`，失效返回 409。首页保留最近一条完整回复。此游标与实时订阅独立 | read |
+| `GET /v1/sessions/{ref}/events?view=turn&turn_key=…` | 按摘要行的 `key` 返回单轮 `turn` 和完整消息块 | read |
 | `GET /v1/sessions/{ref}/events` | transcript，`view=chat|full|raw`，`after`/`tail` 游标；`all=true` 忽略默认的 200 条上限 | read |
 | `GET /v1/sessions/{ref}/file?path=…` | 只读预览会话工作目录内的一个文件；路径由源机器按会话 CWD 校验，文本最多 256 KiB，图片（png/jpeg/gif/webp）最多 8 MiB | read |
 | `POST /v1/sessions/{ref}/turns/{turn_id}/result` | 读取轮次摘要、分页改动、单文件补丁、图片快照或已发布产物 | read |

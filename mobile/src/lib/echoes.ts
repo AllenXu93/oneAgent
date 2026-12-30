@@ -1,4 +1,5 @@
 import type { QueueEntry, TranscriptEvent } from './api'
+import type { SummaryRow } from './summary'
 import type { DraftImage } from './imageDrafts'
 import { matchesImagePrompt } from './results.ts'
 
@@ -17,6 +18,7 @@ export interface Echo {
   // event at or after it is the one this echo was waiting for, so matching
   // stays off the phone's clock, which may differ from the machine's.
   afterPosition?: number
+  afterTurnID?: string
   after: string
 }
 
@@ -70,6 +72,20 @@ export function settleEchoes(
     return false
   })
   return kept.length === state.items.length ? state : { session, items: kept }
+}
+
+// A summary only includes the first prompt. For input steered into the
+// same turn, wait for its own event instead of matching the original prompt.
+export function settleSummaryEchoes(state: { session: string; items: Echo[] }, rows: SummaryRow[]) {
+  const kept = state.items.filter(echo => {
+    if (!echo.accepted || !echo.turnID || echo.turnID === echo.afterTurnID) return true
+    const row = rows.find(row => row.id === echo.turnID)
+    if (!row) return true
+    return echo.images.length
+      ? !matchesImagePrompt(row.user_parts, echo.text, echo.images.length)
+      : row.user !== echo.text
+  })
+  return kept.length === state.items.length ? state : { ...state, items: kept }
 }
 
 // dropStarted removes queued rows whose turn is already in the transcript.

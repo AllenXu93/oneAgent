@@ -1,0 +1,67 @@
+//go:build darwin || linux
+
+package gateway
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/session"
+	"github.com/AllenXu93/oneAgent/store"
+	"github.com/AllenXu93/oneAgent/turnview"
+)
+
+// A folded history page is independent of the live event watch. Its cursor
+// identifies a turn, even when one turn spans the entire live window.
+func (g *Gateway) foldedHistory(w http.ResponseWriter, r *http.Request, p fleet.ReadParams) error {
+	if p.After != 0 || p.Tail > 50 {
+		return badRequest("invalid turn window")
+	}
+	ctx := r.Context()
+	row, err := g.store.GetSession(ctx, p.Ref)
+	if err != nil {
+		return err
+	}
+	if p.View == session.ViewTurn {
+		key := r.URL.Query().Get("turn_key")
+		if key == "" || p.Before != 0 || p.Tail != 0 {
+			return badRequest("turn requires a turn_key without pagination")
+		}
+		turn, err := g.readStoredTurn(ctx, p.Ref, key, row.Model, row.Effort)
+		if errors.Is(err, store.ErrTurnNotFound) {
+			return statusError{http.StatusNotFound, err}
+		}
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, store.Transcript{Session: row.Address, Status: row.Status, Turn: turn})
+		return nil
+	}
+	reader, ok := g.store.(store.TurnWindowReader)
+	if !ok {
+		return statusError{http.StatusNotImplemented, errors.New("turn windows unavailable")}
+	}
+	if p.Tail == 0 {
+		p.Tail = 20
+	}
+	page, err := reader.ReadTurnWindow(ctx, p.Ref, p.Before, p.Tail)
+	if errors.Is(err, store.ErrHistoryCursor) {
+		return statusError{http.StatusConflict, err}
+	}
+	if err != nil {
+		return err
+	}
+	page.Session, page.Status = row.Address, row.Status
+	turns := turnview.Build(engine.CanonicalizeWindow(page.Events), row.Model, row.Effort)
+	if p.Before == 0 {
+		page.Turns = turnview.SummarizeWithLatestReply(turns)
+	} else {
+		page.Turns = turnview.Summarize(turns)
+	}
+	page.ResultSummaries = g.historyResults(ctx, p.Ref, page.Events)
+	page.Events = nil
+	writeJSON(w, http.StatusOK, page)
+	return nil
+}

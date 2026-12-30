@@ -46,11 +46,13 @@ import {
   type Ref,
   type Session,
   type SessionCost,
+  type SendResult,
   type Transcript,
   type TranscriptEvent,
   type TranscriptView,
 } from '@/lib/api'
-import { saveComposerDraft } from '@/lib/composerDrafts'
+import { clearOpening, hasOpeningPrompt, openingMessage } from '@/lib/startingSession'
+import { composerDraft, saveComposerDraft } from '@/lib/composerDrafts'
 import { cancelTarget, incompatibleSetting } from '@/lib/sessionControls'
 import { useAuth } from '@/lib/auth'
 import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
@@ -72,23 +74,25 @@ import {
   title,
 } from '@/lib/format'
 import { useConversationStream } from '@/lib/gatewayStream'
-import { dropStarted, settleEchoes, type Echo, type Queued } from '@/lib/echoes'
+import { dropStarted, settleEchoes, settleSummaryEchoes, type Echo, type Queued } from '@/lib/echoes'
 import type { DraftImage } from '@/lib/imageDrafts'
-import { prepareSend } from '@/lib/pendingSend'
+import { prepareSend, type PendingSend } from '@/lib/pendingSend'
 import { PendingDelivery, usePendingDelivery } from '@/components/PendingDelivery'
 import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
 import { useAppForeground, useSingleFlight } from '@/lib/polling'
-import { type TurnResult } from '@/lib/results'
+import type { TurnResult, TurnResultUpdate } from '@/lib/results'
+import { summaryTurns } from '@/lib/summary'
+import { useSummaryHistory } from '@/lib/useSummaryHistory'
 import { loadSessionSpeed, saveSessionSpeed, supportsFast, type SessionSpeed } from '@/lib/session-speed'
 import { useTheme } from '@/lib/theme'
 import { forgetLocalTitle, loadTitles } from '@/lib/titles'
 import { watchWindow } from '../../../shared/session-wire.ts'
-import { applyTranscript, reconcileHistoryWindow, type OlderHistory } from '@/lib/transcript'
-import { buildTurns, elapsedLabel, isLiveStatus, oneLine, projectActiveDrafts, type Turn } from '@/lib/turns'
+import { applyTranscript, needsWindowReload, reconcileHistoryWindow, type ConversationRead, type OlderHistory } from '@/lib/transcript'
+import { buildTurns, elapsedLabel, isLiveStatus, needsOlderMessages, oneLine, projectActiveDrafts, type Turn } from '@/lib/turns'
 import { markRead } from '@/lib/unread'
 
 const conversationPageSize = 200
-const refreshAfterReceipt = (mode: 'initial' | 'silent' | 'action') => mode === 'action'
+const requireFreshRead = (mode: ConversationRead) => mode === 'action' || mode === 'silent'
 const turnViewability = { itemVisiblePercentThreshold: 1 }
 
 type ConversationItem = Turn | { key: string; readThrough: string }
@@ -123,9 +127,8 @@ function leaveConversation() {
   else router.replace('/')
 }
 
-// KeyboardAvoidingView covers any overlap left by the system, including
-// edge-to-edge Android windows. Reserve the safe area only with the keyboard down.
-function BottomInset() {
+// Android may resize the whole screen for the keyboard.
+function AndroidBottomInset() {
   const { bottom } = useSafeAreaInsets()
   const [visible, setVisible] = useState(() => Keyboard.isVisible())
   useEffect(() => {
@@ -167,6 +170,11 @@ function ConversationScreen({ scope }: { scope: string }) {
   const fileLinks = useMemo(() => (cwd ? { cwd, open: openFile } : null), [cwd, openFile])
 
   const [transcript, setTranscript] = useState<Transcript | null>(null)
+  const [opening, setOpening] = useState(() => openingMessage(isCurrentConnection, ref))
+  useLayoutEffect(() => {
+    if (opening) clearOpening(isCurrentConnection, opening)
+  }, [isCurrentConnection, opening])
+  if (opening && hasOpeningPrompt(transcript)) setOpening(undefined)
   const [drafts, setDrafts] = useState<TranscriptEvent[]>([])
   const [turnResults, setTurnResults] = useState(() => new Map<string, TurnResult>())
   const [authorizedResults, setAuthorizedResults] = useState(true)
@@ -240,6 +248,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   const transcriptRevision = useRef(0)
   const accessEpoch = useRef(0)
   const [composerVersion, setComposerVersion] = useState(0)
+  const [unsent, setUnsent] = useState<ReturnType<typeof composerDraft>>()
   const sendingNow = useRef(false)
   const listRef = useRef<FlatList<ConversationItem>>(null)
   const [olderHistory, setOlderHistory] = useState<OlderHistory>({ events: [], before: 0 })
@@ -266,6 +275,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     const older = olderRef.current
     if (invalidHistoryCursor.current) {
       invalidHistoryCursor.current = false
+      if (previous?.previous_cursor !== next.previous_cursor) setOlderError('')
       cancelOlder()
       replaceOlder({ events: [], before: next.previous_cursor ?? 0 })
       return
@@ -331,6 +341,8 @@ function ConversationScreen({ scope }: { scope: string }) {
     resetOlder(0)
     setWatchReady(false)
     purgeResults(scope, sessionKey)
+    setOpening(undefined)
+    setUnsent(undefined)
     setAuthorizedResults(false)
     sessionRef.current = null
     setSession(null)
@@ -376,14 +388,36 @@ function ConversationScreen({ scope }: { scope: string }) {
     if (focused && foreground) return cancelOlder
   }, [focused, foreground, cancelOlder])
 
+  const pollingKey = JSON.stringify([scope, sessionKey, view])
+  const canLoad = focused && foreground && valid && !!token && hydratedView === view
+  const summaryDenied = useCallback((caught: ApiError) => {
+    if (!isCurrentConnection()) return
+    if (caught.status === 401) void signOut()
+    else {
+      dropCachedHistory()
+      setError(errorMessage(caught))
+    }
+  }, [isCurrentConnection, signOut, dropCachedHistory])
+  const applyResults = useCallback((updates: TurnResultUpdate[]) => {
+    for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
+    setTurnResults(current => mergeResults(current, updates))
+  }, [scope, sessionKey])
+  const summary = useSummaryHistory({
+    enabled: canLoad && view === 'default', authorized: authorizedResults, gateway, token, ref,
+    settledCursor: isLiveStatus(transcript?.status) ? undefined : transcript?.next_cursor,
+    onResults: applyResults, onDenied: summaryDenied,
+  })
+  const history = view === 'default' && authorizedResults ? summary.history : undefined
+  const awaitingSummary = view === 'default' && authorizedResults && summary.pending
+  const refreshSummary = summary.refresh
+  const hasOlder = history ? !!history.before : !awaitingSummary && olderHistory.before > 0
+
   // Watch the focused conversation on the app's existing gateway connection.
   const { send: streamSend, connected } = useConversationStream(sessionKey, focused && foreground && valid && authorizedResults && hydratedView === view, {
     onMessage: (message) => {
       if (!isCurrentConnection() || message.session !== sessionKey || hydratedView !== view || (message.view && message.view !== view)) return
       if (message.type === 'turn_results' && message.results?.length) {
-        const updates = message.results
-        for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
-        setTurnResults(current => mergeResults(current, updates))
+        applyResults(message.results)
         return
       }
       if (message.type === 'drafts') {
@@ -401,6 +435,8 @@ function ConversationScreen({ scope }: { scope: string }) {
         if (next && next !== previous) {
           transcriptRevision.current++
           if (message.reset || !previous) reconcileOlder(previous, next)
+          // A rewrite can replace messages without advancing the append cursor.
+          if (message.reset && previous && history && previous.next_cursor === next.next_cursor) void refreshSummary()
           setAuthorizedResults(true)
           transcriptRef.current = next
           setTranscript(next)
@@ -454,15 +490,16 @@ function ConversationScreen({ scope }: { scope: string }) {
     openImage: (target: PictureTarget, gallery?: PictureTarget[]) => setOriginalImage({ target, gallery }),
   }), [resultConnection])
 
-  const pollingKey = JSON.stringify([scope, sessionKey, view])
-  const canLoad = focused && foreground && valid && !!token && hydratedView === view
-  const load = useSingleFlight(pollingKey, canLoad, async (signal, mode: 'initial' | 'silent' | 'action') => {
+  const load = useSingleFlight(pollingKey, canLoad, async (signal, mode: ConversationRead) => {
     const mine = transcriptRevision.current
     const access = accessEpoch.current
     const current = () => !signal.aborted && isCurrentConnection() && currentView.current === view && access === accessEpoch.current
     if (mode === 'initial' && !transcriptRef.current) setLoading(true)
     try {
-      const readWindow = mode === 'silent' || !connected || !authorizedResults || (mode === 'action' && !watchReady)
+      const readWindow = await needsWindowReload(mode, connected && watchReady && authorizedResults,
+        transcriptRef.current, () => api.events(gateway, token, ref, 'chat', 1, {}, signal))
+      if (!current() || (mode === 'verify' && mine !== transcriptRevision.current)) return
+      if (mode === 'verify' && !readWindow && !error) return
       const [rowReply, windowReply] = await Promise.allSettled([
         api.get(gateway, token, ref, signal),
         readWindow ? api.events(gateway, token, ref, view, conversationPageSize, {}, signal) : undefined,
@@ -495,6 +532,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         }
         setEchoes((old) => settleEchoes(old, sessionKey, next.events))
         setQueued((old) => dropStarted(old, sessionKey, next.events))
+        setWatchReady(false)
         streamSend({
           op: 'watch', deltas: true, session: sessionKey, view: view === 'default' ? undefined : view,
           tail: conversationPageSize, checkpoint: true, reset: true,
@@ -510,18 +548,18 @@ function ConversationScreen({ scope }: { scope: string }) {
     } finally {
       if (current()) setLoading(false)
     }
-  }, refreshAfterReceipt)
+  }, requireFreshRead)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
     try {
-      await load('silent')
+      await Promise.all([load('silent'), refreshSummary()])
     } finally {
       setRefreshing(false)
     }
-  }, [load])
+  }, [load, refreshSummary])
 
-  const loadOlder = useCallback(async () => {
+  const loadOlder = useCallback(async (automatic = false) => {
     let before = olderRef.current.before
     if (!canLoad || !isCurrentConnection() || !before || olderRequest.current) return
     const request = new AbortController()
@@ -541,13 +579,10 @@ function ConversationScreen({ scope }: { scope: string }) {
           throw new Error('更早消息的分页位置无效')
         }
         before = page.previous_cursor ?? 0
-      } while (page.events.length === 0 && before > 0)
-      replaceOlder({ events: [...page.events, ...olderRef.current.events], before })
-      const updates = page.result_summaries ?? []
-      if (updates.length) {
-        for (const update of updates) saveResult(scope, sessionKey, update.turn_id, update.result)
-        setTurnResults(current => mergeResults(current, updates))
-      }
+      } while (!automatic && page.events.length === 0 && before > 0)
+      const older = olderRef.current
+      replaceOlder({ events: [...page.events, ...older.events], before, pages: (older.pages ?? 0) + requested.size })
+      if (page.result_summaries?.length) applyResults(page.result_summaries)
     } catch (caught) {
       if (request.signal.aborted || !isCurrentConnection()) return
       if (caught instanceof ApiError && caught.status === 401) void signOut()
@@ -567,29 +602,24 @@ function ConversationScreen({ scope }: { scope: string }) {
         setOlderBusy(false)
       }
     }
-  }, [canLoad, token, gateway, ref, view, sessionKey, isCurrentConnection, signOut, scope, load, dropCachedHistory, replaceOlder])
-
-  useEffect(() => {
-    if (transcript?.events.length === 0 && olderHistory.events.length === 0 && olderHistory.before && !olderError) {
-      void loadOlder()
-    }
-  }, [transcript, olderHistory.events.length, olderHistory.before, olderError, loadOlder])
+  }, [canLoad, token, gateway, ref, view, isCurrentConnection, signOut, applyResults, load, dropCachedHistory, replaceOlder])
 
   useEffect(() => {
     if (!canLoad) return
-    if (connected) {
-      void load('initial')
-      return
-    }
+    // Give the watch a chance to resume. The socket opening alone does not
+    // guarantee a first transcript, even when a cached window is available.
     const timer = setTimeout(() => void load('initial'), 750)
     return () => clearTimeout(timer)
   }, [canLoad, pollingKey, load, connected])
 
+  const waitingForReply = !!opening || isLiveStatus(transcript?.status) || echoes.items.some(echo => echo.accepted)
   useEffect(() => {
-    if (!canLoad || (connected && watchReady)) return
-    const tick = setInterval(() => void load('silent'), 15000)
+    if (!canLoad) return
+    const ready = connected && watchReady
+    const interval = waitingForReply ? 5_000 : ready ? 30_000 : 15_000
+    const tick = setInterval(() => void load('verify'), interval)
     return () => clearInterval(tick)
-  }, [canLoad, connected, watchReady, load])
+  }, [canLoad, connected, watchReady, waitingForReply, load, transcript])
 
   useEffect(() => {
     if (!valid || !token || !ref.machine) return
@@ -655,7 +685,13 @@ function ConversationScreen({ scope }: { scope: string }) {
     return { completed, events, pending, turns: buildTurns([...events, ...pending], liveStatus) }
   }, [olderHistory.events, transcript?.events, transcript?.pending, liveStatus])
 
-  const turns = useMemo(() => {
+  const fillingHistory = useMemo(() => !history && !awaitingSummary && !!transcript && !olderError && needsOlderMessages(formal.turns, olderHistory),
+    [history, awaitingSummary, transcript, olderError, formal.turns, olderHistory])
+  useEffect(() => {
+    if (fillingHistory) void loadOlder(true)
+  }, [fillingHistory, olderHistory, loadOlder])
+
+  const liveTurns = useMemo(() => {
     if (!connected || !focused || !drafts.length) return formal.turns
     const activeDrafts: TranscriptEvent[] = []
     for (const draft of drafts) {
@@ -670,6 +706,16 @@ function ConversationScreen({ scope }: { scope: string }) {
     const pending = formal.pending.filter(call => !call.call_id || !calls.has(call.call_id))
     return buildTurns([...formal.events, ...activeDrafts, ...pending], liveStatus)
   }, [formal, drafts, connected, focused, liveStatus])
+
+  const turns = useMemo(() => history ? summaryTurns(history, liveTurns, transcript?.next_cursor ?? 0) : liveTurns,
+    [history, liveTurns, transcript?.next_cursor])
+  // The summary can reach the phone before the event watch, or contain
+  // the prompt of a long turn already outside the live event window.
+  if (history && echoes.items.length) {
+    const settled = settleSummaryEchoes(echoes, history.rows)
+    if (settled !== echoes) setEchoes(settled)
+  }
+  const showOpening = !history?.rows.some(row => row.user || row.user_parts?.length)
 
   // The marker follows the last formal turn. It has to enter the viewport
   // before a new cursor can advance the read mark, including after a push.
@@ -757,19 +803,64 @@ function ConversationScreen({ scope }: { scope: string }) {
     )
   }
 
-  const delivery = usePendingDelivery(scope, ref, (attempt, accepted) => {
-    if (attempt.kind !== 'send' || accepted.kind !== 'send') return
-    setSendError('')
-    setNotice(accepted.result.mode === 'queued' ? '已确认排队' : '已确认接收')
-    saveComposerDraft(isCurrentConnection, sessionKey)
+  function restoreDraft(draft: ReturnType<typeof composerDraft>) {
+    const current = composerDraft(isCurrentConnection, sessionKey)
+    setUnsent(current.text || current.images.length ? current : undefined)
+    saveComposerDraft(isCurrentConnection, sessionKey, draft)
     setComposerVersion(value => value + 1)
+  }
+
+  function failed(message: string, attempt?: PendingSend) {
+    if (!isCurrentConnection()) return
+    setSendError(message)
+    if (attempt?.kind !== 'send') return
+    const draft = { text: attempt.text, images: attempt.images }
+    const current = composerDraft(isCurrentConnection, sessionKey)
+    // A late rejection must not overwrite the next message being composed.
+    if (current.text || current.images.length) setUnsent(draft)
+    else restoreDraft(draft)
+  }
+
+  function confirmed(attempt: Extract<PendingSend, { kind: 'send' }>, result: SendResult) {
+    const { id, text, images, options } = attempt
+    const turnID = result.turn_id
+    const events = transcriptRef.current?.events ?? []
+    setSendError('')
     setModelPick({ session: sessionKey, value: '' })
     setEffortPick({ session: sessionKey, value: '' })
+    if (result.mode === 'queued' && turnID) {
+      setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== id) }))
+      const changed = !!options.model || !!options.effort || !!options.service_tier || images.length > 0
+      setQueued(current => dropStarted({
+        session: sessionKey,
+        items: [
+          ...current.items.filter(item => item.turnID !== turnID),
+          { turnID, text, images, steerable: steerCapable(changed) },
+        ],
+      }, sessionKey, events))
+    } else {
+      setEchoes(current => {
+        // A restored receipt may arrive after the original screen was closed.
+        const echo = current.items.find(item => item.id === id) ??
+          { id, text, images, at: new Date(attempt.created).toISOString(), after: '' }
+        return settleEchoes({
+          session: sessionKey,
+          items: [...current.items.filter(item => item.id !== id), { ...echo, accepted: true, turnID }],
+        }, sessionKey, events)
+      })
+    }
     void load('action')
-  }, setSendError)
-  const recovering = !!(delivery.recovery || delivery.readError)
+  }
 
-  async function send(text: string, queue: boolean, images: DraftImage[]): Promise<boolean> {
+  const delivery = usePendingDelivery(scope, ref, (attempt, accepted) => {
+    if (attempt.kind === 'send' && accepted.kind === 'send') confirmed(attempt, accepted.result)
+  }, failed)
+  const recovering = !!(delivery.recovery || delivery.readError)
+  const pending = delivery.recovery?.attempt
+  const posting = pending?.kind === 'send' || echoes.items.some(echo => !echo.accepted)
+  const hasOutgoing = echoes.items.length > 0 || pending?.kind === 'send'
+
+  async function send(text: string, queue: boolean, images: DraftImage[], onDispatch: () => void): Promise<boolean> {
     if (sendingNow.current || delivery.checking || recovering) return false
     if (incompatibleEffort) {
       setSendError('当前模型不支持原思考等级，请在生成设置中重新选择')
@@ -780,7 +871,6 @@ function ConversationScreen({ scope }: { scope: string }) {
       setSendError('正在读取会话速度配置，请稍后发送')
       return false
     }
-    sendingNow.current = true
     const model = modelChoice && modelChoice !== sessionModel ? modelChoice : undefined
     const effort = effortChoice && effortChoice !== sessionEffort ? effortChoice : undefined
     const tier = serviceTier || undefined
@@ -790,14 +880,19 @@ function ConversationScreen({ scope }: { scope: string }) {
     const attempt = prepareSend({
       kind: 'send', ref, text, options: { queue: useQueue, model, effort, service_tier: tier },
     }, images)
+    if (attempt.kind !== 'send') return false
+    sendingNow.current = true
     const echo: Echo = {
       id: attempt.id,
       text,
       at: new Date().toISOString(),
       after: throughOf(transcriptRef.current?.events ?? []),
       afterPosition: transcriptRef.current?.events.at(-1)?.position,
+      afterTurnID: turns.at(-1)?.id,
       images,
     }
+    onDispatch()
+    pager.onOutgoing()
     setEchoes((current) => ({
       session: sessionKey,
       items: [...(current.session === sessionKey ? current.items : []), echo],
@@ -811,50 +906,19 @@ function ConversationScreen({ scope }: { scope: string }) {
         setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== echo.id) }))
         return false
       }
-      saveComposerDraft(isCurrentConnection, sessionKey)
-      const result = accepted.result
       // The daemon keeps the switch with the session from here on, so the
       // pickers go back to showing the session's setting. Sending a pick that
       // was already applied would re-pin a model the user chose once.
       setSessionModel(modelChoice || sessionModel)
       setSessionEffort(effortChoice || sessionEffort)
-      setModelPick({ session: sessionKey, value: '' })
-      setEffortPick({ session: sessionKey, value: '' })
       switched.current = !!model || !!effort
-      atBottom.current = true
-      if (result.mode === 'queued' && result.turn_id) {
-        // A queued message is not in the transcript yet; it belongs in the
-        // queue rows above the composer, where it can be steered or taken
-        // back, rather than as a sending bubble.
-        const turnID = result.turn_id
-        setEchoes((current) => ({
-          session: sessionKey,
-          items:
-            current.session === sessionKey
-              ? current.items.filter((item) => item.id !== echo.id)
-              : [],
-        }))
-        setQueued((current) => dropStarted({
-          session: sessionKey,
-          items: [
-            ...(current.session === sessionKey ? current.items.filter(item => item.turnID !== turnID) : []),
-            { turnID, text, images, steerable: steerCapable(!!model || !!effort || !!tier || images.length > 0) },
-          ],
-        }, sessionKey, transcriptRef.current?.events ?? []))
-      } else {
-        setEchoes(current => settleEchoes({ session: sessionKey, items: current.items.map(item =>
-          item.id === echo.id ? { ...item, accepted: true, turnID: result.turn_id } : item,
-        ) }, sessionKey, transcriptRef.current?.events ?? []))
-      }
-      // The receipt already confirmed delivery. A slow follow-up read must
-      // not block the next draft or keep queue management disabled.
-      void load('action')
+      confirmed(attempt, accepted.result)
       hapticSuccess()
       return true
     } catch (caught) {
       hapticError()
       setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== echo.id) }))
-      setSendError(errorMessage(caught))
+      failed(errorMessage(caught), attempt)
       return false
     } finally {
       sendingNow.current = false
@@ -909,7 +973,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   }
 
   const running = isLive(live)
-  const runningTurnID = cancelTarget(running, turns.at(-1)?.id)
+  const runningTurnID = cancelTarget(running, liveTurns.at(-1)?.id)
 
   async function command(kind: 'cancel' | 'stop', turnID?: string) {
     if (stoppingNow.current) return
@@ -990,7 +1054,8 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const pager = useConversationPager({
     listRef, turns, view, atBottomRef: atBottom, userMovedRef: userMoved,
-    hasOlder: olderHistory.before > 0, olderError, loadOlder, setNewAt,
+    hasOlder, olderError: history ? summary.error : olderError,
+    loadOlder: history ? summary.older : loadOlder, setNewAt,
   })
   const { showJump } = pager
 
@@ -1005,7 +1070,10 @@ function ConversationScreen({ scope }: { scope: string }) {
   const sessionCost = cost?.key === sessionKey ? cost.value : null
   const cacheRatio = sessionCost && (sessionCost.input || sessionCost.cache_read || sessionCost.cache_write)
     ? sessionCost.cache_hit : undefined
-  const heading = override || (session ? title(session) : (params.title ?? '会话'))
+  const historyBusy = history ? summary.busy : olderBusy
+  const historyError = history ? summary.error : olderError
+  const loadingHistory = hydratedView !== view || (loading && !transcript && !history?.rows.length)
+  const heading = override || (session ? title(session) : params.title || '会话')
   const subtitle = [ref.engine, ref.machine, session?.model].filter(Boolean).join(' · ')
   const targetLabel = [session && sessionLocation(session), ref.machine, ref.engine].filter(Boolean).join(' · ')
   const syncing = reconnecting && !connected
@@ -1131,20 +1199,22 @@ function ConversationScreen({ scope }: { scope: string }) {
       </View>
 
       <KeyboardAvoidingView
-        style={{ flex: 1 }}
+        // Keep the safe area outside the measured frame. On iOS the keyboard
+        // animation then covers only the overlap, with no second layout on didShow.
+        style={{ flex: 1, marginBottom: Platform.OS === 'android' ? 0 : insets.bottom }}
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
       >
         <View style={{ flex: 1 }}>
           {/* Until the chosen view's cache hydrates, the transcript below is
               still the previous view's; show a placeholder rather than stale
               turns. */}
-          {hydratedView !== view || (loading && !transcript) ? (
+          {loadingHistory && !hasOutgoing && !(opening && !transcript) ? (
             <ActivityIndicator style={{ marginTop: 40 }} color={c.muted} />
-          ) : error && !transcript ? (
+          ) : error && !transcript && !opening && !hasOutgoing && !history?.rows.length ? (
             <View style={styles.failure}>
               <Text style={[styles.failureText, { color: c.danger }]}>{error}</Text>
               <Pressable
-                onPress={() => void load('initial')}
+                onPress={() => void load('silent')}
                 accessibilityRole="button"
                 style={[styles.retry, { borderColor: c.border }]}
               >
@@ -1162,22 +1232,25 @@ function ConversationScreen({ scope }: { scope: string }) {
               keyExtractor={(item) => item.key}
               renderItem={({ item }) => 'readThrough' in item
                 ? <View style={styles.readMarker} />
-                : <TurnRow turn={item} result={item.id ? turnResults.get(item.id) : undefined} />}
+                : <TurnRow turn={item} loadDetail={summary.detail} result={item.id ? turnResults.get(item.id) : undefined} />}
               ListHeaderComponent={
                 <View>
-                  {olderHistory.before > 0 && (
+                  {opening && showOpening ? <EchoRow {...opening} state="已发送" /> : null}
+                  {fillingHistory ? (
+                    <ActivityIndicator size="small" color={c.muted} />
+                  ) : hasOlder && (
                     <View style={styles.historyHeader}>
-                      {olderError && <Text style={[styles.historyError, { color: c.danger }]}>{olderError}</Text>}
+                      {historyError && <Text style={[styles.historyError, { color: c.danger }]}>{historyError}</Text>}
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityState={{ busy: olderBusy, disabled: olderBusy }}
-                        disabled={olderBusy}
+                        accessibilityState={{ busy: historyBusy, disabled: historyBusy }}
+                        disabled={historyBusy}
                         onPress={pager.earlier}
                         style={({ pressed }) => [styles.historyAction, pressed && { backgroundColor: c.hover }]}
                       >
-                        {olderBusy && <ActivityIndicator size="small" color={c.muted} />}
+                        {historyBusy && <ActivityIndicator size="small" color={c.muted} />}
                         <Text style={{ color: c.text, fontSize: 13 }}>
-                          {olderBusy ? '正在加载更早消息…' : olderError ? '重试加载更早消息' : '加载更早消息'}
+                          {historyBusy ? '正在加载更早消息…' : historyError ? '重试加载更早消息' : '加载更早消息'}
                         </Text>
                       </Pressable>
                     </View>
@@ -1189,16 +1262,19 @@ function ConversationScreen({ scope }: { scope: string }) {
                   ) : null}
                 </View>
               }
-              ListEmptyComponent={
+              ListEmptyComponent={opening || hasOutgoing ? undefined :
                 <Text style={[styles.empty, { color: c.muted }]}>还没有消息</Text>
               }
               ListFooterComponent={
                 <>
-                  {echoes.session === sessionKey
-                    ? echoes.items.map((echo) => (
-                        <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images} state={echo.accepted ? '已接受' : '发送中'} />
-                      ))
-                    : null}
+                  {echoes.items.map(echo => (
+                    <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images}
+                      pending={!echo.accepted} state={echo.accepted ? '已发送' : '发送中'} />
+                  ))}
+                  {pending?.kind === 'send' && !echoes.items.some(echo => echo.id === pending.id) && (
+                    <EchoRow key={pending.id} text={pending.text} at={new Date(pending.created).toISOString()}
+                      images={pending.images} pending={delivery.checking} state="待确认" />
+                  )}
                   <UsageFooter events={transcript?.events ?? []} />
                 </>
               }
@@ -1245,12 +1321,20 @@ function ConversationScreen({ scope }: { scope: string }) {
 
         {!readOnly && recovering && <PendingDelivery delivery={delivery} />}
         {!readOnly && (
-          <View style={recovering ? { display: 'none' } : undefined}>
+          <>
+          {unsent && (
+            <Pressable onPress={() => restoreDraft(unsent)} disabled={sending || recovering} accessibilityRole="button">
+              <Text numberOfLines={1} style={{ color: c.accent, padding: 12 }}>
+                切换草稿 · {unsent.text || '图片'}
+              </Text>
+            </Pressable>
+          )}
           <Composer
             key={composerVersion}
+            posting={posting}
             session={sessionKey}
             connection={isCurrentConnection}
-            sending={sending || delivery.checking}
+            sending={sending || delivery.checking || recovering}
             canQueue={managed && running}
             error={sendError}
             notice={notice || queueError}
@@ -1263,11 +1347,11 @@ function ConversationScreen({ scope }: { scope: string }) {
             onPickSettings={() => setPicker('settings')}
             onSend={send}
           />
-          </View>
+          </>
         )}
         {managed && running && transcript && <AgentActions events={transcript.events}
           gateway={gateway} token={token} session={ref} />}
-        <BottomInset />
+        {Platform.OS === 'android' && <AndroidBottomInset />}
       </KeyboardAvoidingView>
 
       <FilePreview
@@ -1353,7 +1437,7 @@ function ConversationScreen({ scope }: { scope: string }) {
                 icon={<RefreshCw size={17} color={c.text} strokeWidth={1.7} />}
                 onPress={() => {
                   setPanel(null)
-                  void load('initial')
+                  void load('silent')
                 }}
               />
             </SheetSection>

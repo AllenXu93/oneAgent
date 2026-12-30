@@ -12,6 +12,8 @@ interface ComposerProps {
   connection: () => boolean
   /** New conversations keep their draft in this mounted composer only. */
   session?: string
+  starting?: boolean
+  posting?: boolean
   sending: boolean
   canQueue: boolean
   error: string
@@ -24,11 +26,11 @@ interface ComposerProps {
   effortLabel?: string
   fast?: 'inherited' | 'priority' | 'default'
   onPickSettings: (target: NonNullable<ModelPicker>) => void
-  onSend: (text: string, queue: boolean, images: DraftImage[]) => Promise<boolean>
+  onSend: (text: string, queue: boolean, images: DraftImage[], onDispatch: () => void) => Promise<boolean>
 }
 
 export function Composer({
-  connection, session,
+  connection, session, starting, posting,
   sending,
   canQueue,
   error,
@@ -46,7 +48,9 @@ export function Composer({
   const [focused, setFocused] = useState(false)
   const [draft, setDraft] = useState(() => session ? composerDraft(connection, session) : { text: '', images: [] as DraftImage[] })
   const current = useRef(draft)
-  const { text, images } = draft
+  // Leave the original draft mounted for a rejected launch. Its content is
+  // already visible in the first message while the machine starts.
+  const { text, images } = starting ? { text: '', images: [] } : draft
   const [queue, setQueue] = useState(false)
   const [imageError, setImageError] = useState('')
 
@@ -56,19 +60,21 @@ export function Composer({
     setDraft(current.current)
   }
 
+  const showBusy = sending && !starting && !posting
   const ready = (text.trim().length > 0 || images.length > 0) && !sending
 
   async function submit() {
     if (!ready) return
     const value = text.trim()
     setImageError('')
-    const ok = await onSend(value, queue, images)
-    if (ok) {
-      edit({ text: '', images: [] })
-    }
+    // Only clear after validation. A receipt belongs to this message and
+    // must never clear the next draft typed while the request was in flight.
+    const clear = () => edit({ text: '', images: [] })
+    const ok = await onSend(value, queue, images, clear)
+    if (ok && !session) clear()
   }
 
-  const separate = session === undefined && !!modelLabel
+  const separate = !starting && session === undefined && !!modelLabel
   const speedLabel = fast === 'inherited' ? '速度跟随 CLI' : fast === 'priority' ? 'Fast 已开启' : '标准速度'
   const settings = separate ? modelLabel : [modelLabel, effortLabel].filter(Boolean).join(' · ') || (fast ? 'Fast' : '')
   const withImages = canQueue && images.length > 0
@@ -95,7 +101,7 @@ export function Composer({
             placeholder={queued ? '下一轮要做什么？' : '发消息给 Agent…'}
             placeholderTextColor={c.muted}
             multiline
-            editable={!sending}
+            editable={!sending || !!posting}
             scrollEnabled
             style={[styles.input, { color: c.text, fontSize: Math.max(16, display?.size ?? 16) }]}
           />
@@ -169,12 +175,12 @@ export function Composer({
             disabled={!ready}
             accessibilityRole="button"
             accessibilityLabel={sendLabel}
-            accessibilityState={{ disabled: !ready, busy: sending }}
+            accessibilityState={{ disabled: !ready, busy: showBusy }}
             style={({ pressed }) => [
               styles.send,
-              { backgroundColor: ready || sending ? c.accent : c.sidebar, opacity: pressed ? 0.8 : 1 },
+              { backgroundColor: ready || showBusy ? c.accent : c.sidebar, opacity: pressed ? 0.8 : 1 },
             ]}>
-            {sending ? <ActivityIndicator size="small" color={c.accentText} /> : (
+            {showBusy ? <ActivityIndicator size="small" color={c.accentText} /> : (
               <ArrowUp size={21} color={ready ? c.accentText : c.muted} strokeWidth={2.2} />
             )}
           </Pressable>

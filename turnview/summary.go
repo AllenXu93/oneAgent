@@ -11,26 +11,29 @@ import (
 // A conversation shell renders every turn but the open one from these, so a
 // tool result joining its call cannot change the number of rows on screen.
 type TurnView struct {
-	Key            string               `json:"key"`
-	ID             string               `json:"id,omitempty"`
-	Index          int                  `json:"index"`
-	Order          int                  `json:"order,omitempty"`
-	Status         string               `json:"status"`
-	User           string               `json:"user,omitempty"`
-	Reply          string               `json:"reply,omitempty"`
-	ReplyParts     []engine.MessagePart `json:"reply_parts,omitempty"`
-	Images         []engine.MessagePart `json:"images,omitempty"`
-	UserFork       *ForkAction          `json:"user_fork,omitempty"`
-	ReplyFork      *ForkAction          `json:"reply_fork,omitempty"`
-	UserMessageID  string               `json:"user_message_id,omitempty"`
-	ReplyMessageID string               `json:"reply_message_id,omitempty"`
-	ReplyNativeID  string               `json:"reply_native_id,omitempty"`
-	Notices        []string             `json:"notices,omitempty"`
-	Tools          int                  `json:"tools,omitempty"`
-	Thinking       int                  `json:"thinking,omitempty"`
-	Started        time.Time            `json:"started_at,omitzero"`
-	Finished       time.Time            `json:"finished_at,omitzero"`
-	Cost           CostSummary          `json:"cost"`
+	Key             string               `json:"key"`
+	ID              string               `json:"id,omitempty"`
+	Index           int                  `json:"index"`
+	Order           int                  `json:"order,omitempty"`
+	Status          string               `json:"status"`
+	User            string               `json:"user,omitempty"`
+	UserParts       []engine.MessagePart `json:"user_parts,omitempty"`
+	HasIntermediate bool                 `json:"has_intermediate,omitempty"`
+	ReplyTruncated  bool                 `json:"reply_truncated,omitempty"`
+	Reply           string               `json:"reply,omitempty"`
+	ReplyParts      []engine.MessagePart `json:"reply_parts,omitempty"`
+	Images          []engine.MessagePart `json:"images,omitempty"`
+	UserFork        *ForkAction          `json:"user_fork,omitempty"`
+	ReplyFork       *ForkAction          `json:"reply_fork,omitempty"`
+	UserMessageID   string               `json:"user_message_id,omitempty"`
+	ReplyMessageID  string               `json:"reply_message_id,omitempty"`
+	ReplyNativeID   string               `json:"reply_native_id,omitempty"`
+	Notices         []string             `json:"notices,omitempty"`
+	Tools           int                  `json:"tools,omitempty"`
+	Thinking        int                  `json:"thinking,omitempty"`
+	Started         time.Time            `json:"started_at,omitzero"`
+	Finished        time.Time            `json:"finished_at,omitzero"`
+	Cost            CostSummary          `json:"cost"`
 }
 
 // SessionView is one session's folded turns and the state its row shows. The
@@ -53,8 +56,8 @@ func SummaryTurn(v TurnView) *Turn {
 		Started: v.Started, Finished: v.Finished, Cost: v.Cost,
 		Summary: true, ToolCount: v.Tools, ThinkingCount: v.Thinking,
 	}
-	if v.User != "" {
-		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Fork: v.UserFork, MessageID: v.UserMessageID, Time: v.Started})
+	if v.User != "" || len(v.UserParts) > 0 {
+		t.Blocks = append(t.Blocks, &Block{Kind: BlockUser, Text: v.User, Parts: v.UserParts, Fork: v.UserFork, MessageID: v.UserMessageID, Time: v.Started})
 	}
 	if len(v.Images) > 0 {
 		t.Blocks = append(t.Blocks, &Block{Kind: BlockAssistant, Parts: v.Images, Time: v.Finished})
@@ -127,17 +130,20 @@ func view(t *Turn, fullReply bool) TurnView {
 	for _, b := range t.Blocks {
 		switch b.Kind {
 		case BlockUser:
-			if v.User == "" {
-				v.User = blockText(b)
+			if v.User == "" && len(v.UserParts) == 0 {
+				v.User, v.UserParts = blockText(b), b.Parts
 				v.UserMessageID = b.MessageID
 				v.UserFork = b.Fork
 			}
 		case BlockAssistant:
 			if reply != nil && ImageOnly(reply) {
 				v.Images = append(v.Images, reply.Parts...)
+			} else if reply != nil {
+				v.HasIntermediate = true
 			}
 			reply = b
 			v.ReplyFork = nil
+			v.ReplyTruncated = false
 			v.ReplyNativeID, v.ReplyMessageID = "", ""
 			if text := blockText(b); strings.TrimSpace(text) != "" {
 				// The preview is the start of the final reply, so it stays
@@ -145,6 +151,7 @@ func view(t *Turn, fullReply bool) TurnView {
 				v.Reply, v.ReplyParts = text, b.Parts
 				if !fullReply {
 					v.Reply = preview(text)
+					v.ReplyTruncated = v.Reply != strings.TrimSpace(text)
 					v.ReplyParts = previewParts(b.Parts)
 				}
 				if !b.Streaming {

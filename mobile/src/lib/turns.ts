@@ -1,7 +1,7 @@
 import type { TranscriptEvent } from './api'
 import type { MessagePart } from './results'
 import { isRunningStatus } from './format.ts'
-import { mergeTranscriptEvents } from './transcript.ts'
+import { mergeTranscriptEvents, type OlderHistory } from './transcript.ts'
 
 // A transcript is read one turn at a time, the way the desktop does it: a turn
 // is one prompt and everything the agent did for it. The messages stay visible;
@@ -43,6 +43,7 @@ export interface Turn {
   id?: string
   /** The events this turn was built from, for reuse across pushes. */
   events: TranscriptEvent[]
+  summary?: import('./summary').SummaryRow
   blocks: TurnBlock[]
   running: boolean
   started: string
@@ -301,6 +302,22 @@ export function turnParts(turn: Turn): {
     }
   }
   return { hidden, visible, final }
+}
+
+// One page counts stored events, including usage and folded tool calls.
+// Fill a sparse opening window without scanning an entire long session.
+export function needsOlderMessages(turns: Turn[], older: OlderHistory): boolean {
+  if (!older.before || (older.pages ?? 0) >= 4) return false
+  let messages = 0
+  let hasPrompt = false
+  for (const turn of turns) {
+    for (const block of turnParts(turn).visible) {
+      if (block.kind === 'user') hasPrompt = true
+      messages++
+      if (messages >= 2 && hasPrompt) return false
+    }
+  }
+  return true
 }
 
 /**

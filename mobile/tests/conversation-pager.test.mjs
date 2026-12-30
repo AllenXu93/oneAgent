@@ -177,3 +177,39 @@ test('a fling keeps control until its final position is known', t => {
   assert.equal(atBottomRef.current, false)
   assert.deepEqual(calls, [2000])
 })
+
+test('keyboard changes follow once without a delayed second scroll or a duplicate layout pass', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, layout, content } = pagerFixture()
+  layout(300)
+  layout(300)
+  content(2600)
+  t.mock.timers.tick(300)
+  assert.deepEqual(calls, [2000, 2300])
+  layout(600)
+  t.mock.timers.tick(300)
+  assert.deepEqual(calls, [2000, 2300, 2000])
+})
+
+test('resizing while reading near the top does not request older history', () => {
+  const { calls, listProps, layout } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(80))
+  calls.length = 0
+  layout(300)
+  listProps.onScroll(scrollEvent(80, 300))
+  assert.deepEqual(calls, [])
+})
+
+test('outgoing bubble follows from history immediately and a later drag takes control', () => {
+  const { listProps, content, calls, onOutgoing } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(1300))
+  onOutgoing()
+  content(2700)
+  assert.deepEqual(calls, [2000, 2100])
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(1200, 600, 2700))
+  content(2800)
+  assert.deepEqual(calls, [2000, 2100])
+})

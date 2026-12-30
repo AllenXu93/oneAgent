@@ -15,7 +15,7 @@ import { useTheme } from '@/lib/theme'
 type Recovery = { attempt: PendingSend; message: string; retry: boolean }
 
 export function usePendingDelivery(scope: string, ref: Ref | undefined,
-  onRecovered: (attempt: PendingSend, result: Accepted) => void, onFailure: (message: string) => void) {
+  onRecovered: (attempt: PendingSend, result: Accepted) => void, onFailure: (message: string, attempt?: PendingSend) => void) {
   const { gateway, token, signOut, isCurrentConnection } = useAuth()
   const foreground = useAppForeground()
   const [recovery, setRecovery] = useState<Recovery>()
@@ -37,7 +37,7 @@ export function usePendingDelivery(scope: string, ref: Ref | undefined,
         if (!visible.current || !isCurrentConnection()) return
         setRecovery(undefined)
         if (outcome.state === 'rejected') {
-          callbacks.current.onFailure(outcome.failure)
+          callbacks.current.onFailure(outcome.failure, attempt)
           return
         }
         if (action !== 'first') callbacks.current.onRecovered(attempt, outcome.accepted)
@@ -45,7 +45,7 @@ export function usePendingDelivery(scope: string, ref: Ref | undefined,
       }
       setRecovery({
         attempt, retry: outcome.state !== 'pending',
-        message: outcome.state === 'pending' ? '网关仍在处理，请稍后查询'
+        message: outcome.state === 'pending' ? '网关仍在处理，正在自动查询回执'
           : outcome.state === 'upload' ? '上次发送未完成' : '发送结果未知，可用原请求重试',
       })
     } catch (error) {
@@ -77,6 +77,16 @@ export function usePendingDelivery(scope: string, ref: Ref | undefined,
     }
     return () => { active = false; visible.current = false }
   }, [foreground, scope, token, ref, resolve, refresh]))
+
+  // A worker may still be starting after the POST timed out. While this
+  // conversation is visible only look up its receipt, never repeat the POST.
+  useFocusEffect(useCallback(() => {
+    if (!foreground || checking || !recovery?.attempt.submitted) return
+    const timer = setTimeout(() => {
+      if (!locked.current && isCurrentConnection()) setRefresh(n => n + 1)
+    }, 5000)
+    return () => clearTimeout(timer)
+  }, [foreground, checking, recovery, isCurrentConnection]))
 
   async function send(attempt: PendingSend) {
     if (!visible.current || !isCurrentConnection() || checking || locked.current || readError || recovery) return
@@ -116,7 +126,6 @@ export function PendingDelivery({ delivery }: { delivery: ReturnType<typeof useP
   const { c } = useTheme()
   const { recovery, checking, readError, retryRead, act } = delivery
   const draft = recovery?.attempt
-  const text = draft?.kind === 'create' ? [draft.input.machine, draft.input.cwd, draft.input.prompt].filter(Boolean).join(' · ') : draft?.text
   function button(label: string, onPress: () => void) {
     return <Pressable accessibilityRole="button" disabled={checking} onPress={onPress} style={styles.button}>
       <Text style={{ color: c.accent, fontWeight: '600' }}>{label}</Text>
@@ -125,8 +134,8 @@ export function PendingDelivery({ delivery }: { delivery: ReturnType<typeof useP
   return (
     <View style={[styles.panel, { backgroundColor: c.sidebar }]}>
       <Text accessibilityLiveRegion="polite" style={{ color: c.warning }}>{checking ? '正在核对发送记录…' : readError || recovery?.message}</Text>
-      {draft ? <Text style={{ color: c.text }} numberOfLines={2}>
-        {draft.images.length ? `图片 ${draft.uploaded.length}/${draft.images.length} · ` : ''}{text}
+      {draft && draft.uploaded.length < draft.images.length ? <Text style={{ color: c.text }}>
+        图片 {draft.uploaded.length}/{draft.images.length}
       </Text> : null}
       <View style={styles.actions}>
         {readError ? button('重新读取', retryRead) : null}

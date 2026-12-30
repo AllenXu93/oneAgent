@@ -161,12 +161,12 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 	values := r.URL.Query()
 	p := fleet.ReadParams{Ref: ref}
 	switch view := values.Get("view"); view {
-	case "", string(session.ViewChat), string(session.ViewFull):
+	case "", string(session.ViewChat), string(session.ViewFull), string(session.ViewSummary), string(session.ViewTurn):
 		p.View = session.View(view)
 	case "raw":
 		p.Raw = true
 	default:
-		return badRequest("view must be chat, full or raw")
+		return badRequest("view must be chat, full, raw, summary or turn")
 	}
 	if text := values.Get("after"); text != "" {
 		if p.After, err = strconv.ParseInt(text, 10, 64); err != nil {
@@ -187,6 +187,9 @@ func (g *Gateway) events(w http.ResponseWriter, r *http.Request) error {
 			return badRequest("before must be a positive cursor without after")
 		}
 		p.Window = true
+	}
+	if p.View == session.ViewSummary || p.View == session.ViewTurn {
+		return g.foldedHistory(w, r, p)
 	}
 	if p.Window {
 		if p.Tail == 0 {

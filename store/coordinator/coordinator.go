@@ -747,6 +747,14 @@ func (s *Store) EventCursorExists(ctx context.Context, ref store.Ref, cursor int
 }
 
 func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
+	return s.readWindow(ctx, ref, before, tail, store.TranscriptRecordWindow)
+}
+
+func (s *Store) ReadTurnWindow(ctx context.Context, ref store.Ref, before int64, tail int) (store.Transcript, error) {
+	return s.readWindow(ctx, ref, before, tail, store.TranscriptTurnWindow)
+}
+
+func (s *Store) readWindow(ctx context.Context, ref store.Ref, before int64, tail int, window func([]store.TranscriptRecord, int64, int) (store.Transcript, error)) (store.Transcript, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return store.Transcript{}, err
@@ -756,7 +764,7 @@ func (s *Store) ReadEventWindow(ctx context.Context, ref store.Ref, before int64
 	if err != nil {
 		return store.Transcript{}, err
 	}
-	page, err := store.TranscriptRecordWindow(records, before, tail)
+	page, err := window(records, before, tail)
 	if err != nil {
 		return page, err
 	}

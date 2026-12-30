@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert,
+  ActivityIndicator,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -16,6 +16,9 @@ import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-rou
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Bot, ChevronDown, ChevronLeft, FolderOpen, History, Monitor } from 'lucide-react-native'
 
+import { EchoRow } from '@/components/TurnView'
+import { firstMessage, rememberOpening, startedRow, type StartingSession } from '@/lib/startingSession'
+import { useAppForeground } from '@/lib/polling'
 import { Composer } from '@/components/Composer'
 import { ModelEffortSheets, type ModelPicker } from '@/components/ModelEffortSheets'
 import { DirectoryPicker, MachinePicker } from '@/components/LocationPicker'
@@ -63,17 +66,65 @@ function NewConversation({ scope }: { scope: string }) {
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
   const [serviceTier, setServiceTier] = useState<SessionSpeed | ''>('')
-  const [busy, setBusy] = useState(false)
+  const [start, setStart] = useState<StartingSession>()
+  const [delayed, setDelayed] = useState(false)
+  const foreground = useAppForeground()
   const [error, setError] = useState('')
-  const focused = useRef(false)
-  useFocusEffect(useCallback(() => {
-    focused.current = true
-    return () => { focused.current = false }
-  }, []))
-  const delivery = usePendingDelivery(scope, undefined, (draft, accepted) => void finishCreate(draft, accepted), setError)
+  const delivery = usePendingDelivery(scope, undefined, finishCreate, setError)
   const recovering = !!(delivery.recovery || delivery.readError)
-  const frozen = busy || recovering || delivery.checking
+  const frozen = !!start || recovering || delivery.checking
   const creating = useRef(false)
+  const opened = useRef(false)
+  const match = start?.result ? startedRow(start, sessions) : undefined
+
+  // Prefer the live list. When it is offline or capped, check only this
+  // machine and engine. Leaving the screen must cancel late navigation.
+  useFocusEffect(useCallback(() => {
+    if (!foreground || !start?.result || opened.current) return
+    const { draft, result } = start
+    const { machine } = draft.input
+    const engine = result.engine || draft.input.engine
+    const controller = new AbortController()
+    const { signal } = controller
+    function open(row: Session) {
+      if (signal.aborted || !isCurrentConnection() || opened.current) return
+      opened.current = true
+      rememberOpening(isCurrentConnection, row, draft)
+      router.replace({ pathname: '/session', params: {
+        machine, engine, native_id: row.native_id, title: row.title || result.title || '新对话',
+      } })
+    }
+    if (match) {
+      open(match)
+      return
+    }
+    let timer: ReturnType<typeof setTimeout>
+    let delay = 1000
+    const slow = setTimeout(() => setDelayed(true), 15000)
+    async function check() {
+      try {
+        const rows = result.native_id
+          ? [await api.get(gateway, token, { machine, engine, native_id: result.native_id }, signal)]
+          : (await api.recentRuns(gateway, token, machine, engine, signal)).sessions
+        const row = startedRow({ draft, result }, rows)
+        if (row) return open(row)
+      } catch (error) {
+        if (signal.aborted || !isCurrentConnection()) return
+        if (error instanceof ApiError && error.status === 401) return void signOut()
+        if (error instanceof ApiError && error.status === 403) return setError(errorMessage(error))
+        // The receipt can arrive before the first upload. A 404 is expected.
+      }
+      if (signal.aborted || !isCurrentConnection()) return
+      delay = Math.min(delay * 2, 15000)
+      timer = setTimeout(check, delay)
+    }
+    timer = setTimeout(check, delay)
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+      clearTimeout(slow)
+    }
+  }, [foreground, start, match, gateway, token, isCurrentConnection, signOut]))
 
   useEffect(() => {
     const controller = new AbortController()
@@ -181,7 +232,6 @@ function NewConversation({ scope }: { scope: string }) {
     const m = machine.trim()
     const e = engine.trim()
     creating.current = true
-    setBusy(true)
     setError('')
     try {
       const settings = {
@@ -192,50 +242,41 @@ function NewConversation({ scope }: { scope: string }) {
       const draft = prepareSend({
         kind: 'create', input: { machine: m, engine: e, cwd, prompt: text, ...settings },
       }, images)
+      if (draft.kind !== 'create') return false
+      Keyboard.dismiss()
+      setStart({ draft })
       const accepted = await delivery.send(draft)
-      if (!accepted) return false
-      await finishCreate(draft, accepted)
+      if (!accepted) {
+        setStart(undefined)
+        return false
+      }
+      finishCreate(draft, accepted)
       return true
     } catch (caught) {
+      setStart(undefined)
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setError(errorMessage(caught))
       return false
     } finally {
       creating.current = false
-      setBusy(false)
     }
   }
 
-  async function finishCreate(draft: PendingSend, accepted: Accepted) {
-    if (draft.kind !== 'create' || accepted.kind !== 'create') return
+  function finishCreate(draft: PendingSend, accepted: Accepted) {
+    if (draft.kind !== 'create' || accepted.kind !== 'create' || !isCurrentConnection()) return
     const { result } = accepted
-    const { machine: m, engine: e, prompt: text, service_tier } = draft.input
+    const { machine, engine, service_tier } = draft.input
     if (service_tier) {
-      const ref = { machine: m, engine: result.engine || e, native_id: result.native_id ?? '' }
-      try {
-        await saveSessionSpeed(scope, ref, service_tier, result.id)
-      } catch {
-        if (focused.current && isCurrentConnection()) Alert.alert('会话已启动', '无法保存续聊速度。')
-      }
-    }
-    if (!focused.current || !isCurrentConnection()) return
-    if (result.engine && result.native_id) {
-      router.replace({
-        pathname: '/session',
-        params: {
-          machine: m,
-          engine: result.engine,
-          native_id: result.native_id,
-          title: result.title ?? (text.slice(0, 60) || '图片会话'),
-        },
+      const ref = { machine, engine: result.engine || engine, native_id: result.native_id ?? '' }
+      void saveSessionSpeed(scope, ref, service_tier, result.id).catch(() => {
+        if (isCurrentConnection()) setError('无法保存续聊速度')
       })
-      return
     }
-    Alert.alert('已发送', '会话已在目标机器上启动，稍后会出现在列表里。', [
-      { text: '好', onPress: back },
-    ])
+    setStart({ draft, result })
   }
 
+  const pending = delivery.recovery?.attempt
+  const first = start?.draft ?? (pending?.kind === 'create' ? pending : undefined)
   const recent = dirs.filter(item => item.recent).slice(0, 2)
   const agent = agentName(engine)
   const button = ({ pressed }: { pressed: boolean }) => [styles.action, { backgroundColor: pressed ? c.hover : 'transparent' }]
@@ -247,45 +288,70 @@ function NewConversation({ scope }: { scope: string }) {
 
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}
+      // The composer already reserves the bottom safe area.
+      keyboardVerticalOffset={Platform.OS === 'ios' ? -insets.bottom : 0}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={styles.header}>
+      <View style={[styles.header, first && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border }]}>
         <Pressable onPress={back} accessibilityRole="button" accessibilityLabel="返回" style={button}>
           <ChevronLeft size={23} color={c.text} />
         </Pressable>
-        <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>新对话</Text>
+        {first ? (
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text accessibilityRole="header" numberOfLines={1} style={{ color: c.text, fontWeight: '600', fontSize: 17 }}>
+              {directoryName(first.input.cwd || '') || '新对话'}
+            </Text>
+            <Text numberOfLines={1} style={{ color: c.muted, fontSize: 12 }}>
+              {first.input.machine} · {agentName(first.input.engine)}
+            </Text>
+          </View>
+        ) : <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>新对话</Text>}
         <View style={{ width: 44 }} />
       </View>
 
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.empty}
-        keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
-        <Image source={require('../../assets/icon.png')} style={styles.logo} accessible={false} />
-        <Text accessibilityRole="header" style={[styles.welcome, { color: c.text }]}>想做点什么？</Text>
-        {cwd ? (
-          <Text selectable style={{ marginTop: 12, color: c.muted, textAlign: 'center', fontSize: 14 }}>{cwd}</Text>
-        ) : recent.length ? (
-          <View style={styles.suggestions}>
-            <Text style={[styles.caption, { color: c.muted }]}>最近使用</Text>
-            {recent.map(item => (
-              <Pressable key={item.path} disabled={frozen} onPress={() => chooseDirectory(item.path)}
-                accessibilityRole="button" accessibilityLabel={'选择工作目录，' + item.path}
-                style={({ pressed }) => [styles.suggestion, { backgroundColor: pressed ? c.pressed : 'transparent' }]}>
-                <History size={16} color={c.muted} />
-                <Text numberOfLines={1} style={{ fontSize: 15, color: c.text, flexShrink: 1 }}>{item.name}</Text>
-                <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, color: c.muted, fontSize: 12, textAlign: 'right' }}>
-                  {item.path}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
-      </ScrollView>
+      {first ? (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 16, paddingBottom: 20 }}>
+          <EchoRow {...firstMessage(first)} state={start?.result ? '已发送' : recovering ? '待确认' : '发送中'} />
+          {!recovering && !error && (
+            <View style={styles.progress}>
+              <ActivityIndicator size="small" color={c.running} />
+              <Text accessibilityLiveRegion="polite" style={{ color: c.muted, fontSize: 14, flex: 1 }}>
+                {delayed ? '仍在等待会话同步，可以先返回列表' : start?.result ? '正在同步会话…' : '正在启动 ' + agentName(first.input.engine) + '…'}
+              </Text>
+            </View>
+          )}
+        </ScrollView>
+      ) : (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.empty}
+          keyboardShouldPersistTaps="handled" keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
+          <Image source={require('../../assets/icon.png')} style={styles.logo} accessible={false} />
+          <Text accessibilityRole="header" style={[styles.welcome, { color: c.text }]}>想做点什么？</Text>
+          {cwd ? (
+            <Text selectable style={{ marginTop: 12, color: c.muted, textAlign: 'center', fontSize: 14 }}>{cwd}</Text>
+          ) : recent.length ? (
+            <View style={styles.suggestions}>
+              <Text style={[styles.caption, { color: c.muted }]}>最近使用</Text>
+              {recent.map(item => (
+                <Pressable key={item.path} disabled={frozen} onPress={() => chooseDirectory(item.path)}
+                  accessibilityRole="button" accessibilityLabel={'选择工作目录，' + item.path}
+                  style={({ pressed }) => [styles.suggestion, { backgroundColor: pressed ? c.pressed : 'transparent' }]}>
+                  <History size={16} color={c.muted} />
+                  <Text numberOfLines={1} style={{ fontSize: 15, color: c.text, flexShrink: 1 }}>{item.name}</Text>
+                  <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, color: c.muted, fontSize: 12, textAlign: 'right' }}>
+                    {item.path}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+        </ScrollView>
+      )}
 
       <View style={{ paddingBottom: Math.max(insets.bottom, 6) }}>
         {recovering ? (
           <View style={{ padding: 16 }}><PendingDelivery delivery={delivery} /></View>
         ) : null}
         <View style={recovering && { display: 'none' }}>
-          <View style={styles.context}>
+          <View style={[styles.context, first && { display: 'none' }]}>
             <Pressable disabled={frozen} accessibilityRole="button" accessibilityLabel={'选择 Agent，' + agent}
               onPress={() => { Keyboard.dismiss(); setShowAgents(true) }}
               style={({ pressed }) => [button({ pressed }), styles.agent]}>
@@ -308,10 +374,10 @@ function NewConversation({ scope }: { scope: string }) {
               <View><ChevronDown size={13} color={c.accent} /></View>
             </Pressable>
           </View>
-          <Composer connection={isCurrentConnection} sending={frozen} canQueue={false} onSend={create}
-            error={error || (noEngine ? '这台机器没有可用的 Agent，请切换机器' :
+          <Composer starting={!!first} connection={isCurrentConnection} sending={frozen} canQueue={false} onSend={create}
+            error={error || (first ? '' : noEngine ? '这台机器没有可用的 Agent，请切换机器' :
               unavailable ? agent + ' 在此机器上不可用，请重新选择 Agent' : '')}
-            notice={online === false ? '机器离线，请确认连接或切换机器' : undefined}
+            notice={!first && online === false ? '机器离线，请确认连接或切换机器' : undefined}
             modelLabel={selectedModel?.name || model || selectedModel?.id || '默认模型'}
             effortLabel={effort ? effortLabel(effort) : undefined}
             fast={canFast ? serviceTier || 'inherited' : undefined}
@@ -385,6 +451,7 @@ const styles = StyleSheet.create({
   suggestions: { width: '100%', maxWidth: 360, marginTop: 32 },
   caption: { fontSize: 13, paddingHorizontal: 10, marginBottom: 4 },
   suggestion: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingHorizontal: 10, borderRadius: 14 },
+  progress: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 },
   context: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 8 },
   choice: { flexShrink: 1, fontSize: 14 },
   agent: { flexShrink: 1, maxWidth: '34%', gap: 4 },

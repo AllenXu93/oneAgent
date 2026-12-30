@@ -87,7 +87,24 @@ export function applyTranscript(current: StreamWindow | null, message: StreamMes
   return { ...current, status, events, next_cursor: cursor, checkpoint: message.checkpoint }
 }
 
+export type ConversationRead = 'initial' | 'silent' | 'action' | 'verify'
+
+// A connected socket can miss an update without closing. Compare a tiny
+// window with the formal transcript, never with the locally prepended pages.
+export async function needsWindowReload(
+  mode: ConversationRead,
+  ready: boolean,
+  current: Transcript | null,
+  probe: () => Promise<Transcript>,
+): Promise<boolean> {
+  if (!ready || !current || mode === 'silent') return true
+  if (mode === 'initial') return false
+  const tip = await probe()
+  return tip.next_cursor !== current.next_cursor || tip.status !== current.status
+}
+
 export interface OlderHistory {
+  pages?: number
   events: TranscriptEvent[]
   before: number
 }
@@ -104,7 +121,8 @@ export function reconcileHistoryWindow(
   older: OlderHistory,
 ): OlderHistory {
   const fresh = { events: [], before: next.previous_cursor ?? 0 }
-  if (!previous || next.next_cursor < previous.next_cursor ||
+  // A complete replacement supersedes even a matching cached prefix.
+  if (!fresh.before || !previous || next.next_cursor < previous.next_cursor ||
       (next.previous_cursor ?? 0) > previous.next_cursor) return fresh
   const byID = new Map(next.events.filter(event => event.message_id).map(event => [event.message_id, event]))
   let matched = false
@@ -126,6 +144,7 @@ export function reconcileHistoryWindow(
   })
   if (prefix.length) {
     return {
+      ...older,
       events: mergeTranscriptEvents(older.events, prefix),
       // A trimmed cache could have lost its original pagination cursor.
       before: older.before || (previous.previous_cursor === undefined ? fresh.before : 0),
