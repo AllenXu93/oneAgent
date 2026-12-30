@@ -413,7 +413,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   const hasOlder = history ? !!history.before : !awaitingSummary && olderHistory.before > 0
 
   // Watch the focused conversation on the app's existing gateway connection.
-  const { send: streamSend, connected } = useConversationStream(sessionKey, focused && foreground && valid && authorizedResults && hydratedView === view, {
+  const { send: streamSend, connected, row: feedRow } = useConversationStream(sessionKey, focused && foreground && valid && authorizedResults && hydratedView === view, {
     onMessage: (message) => {
       if (!isCurrentConnection() || message.session !== sessionKey || hydratedView !== view || (message.view && message.view !== view)) return
       if (message.type === 'turn_results' && message.results?.length) {
@@ -436,7 +436,8 @@ function ConversationScreen({ scope }: { scope: string }) {
           transcriptRevision.current++
           if (message.reset || !previous) reconcileOlder(previous, next)
           // A rewrite can replace messages without advancing the append cursor.
-          if (message.reset && previous && history && previous.next_cursor === next.next_cursor) void refreshSummary()
+          if (history && previous?.next_cursor === next.next_cursor &&
+              (message.reset || (message.updates?.length && !isLiveStatus(next.status)))) void refreshSummary()
           setAuthorizedResults(true)
           transcriptRef.current = next
           setTranscript(next)
@@ -611,6 +612,20 @@ function ConversationScreen({ scope }: { scope: string }) {
     const timer = setTimeout(() => void load('initial'), 750)
     return () => clearTimeout(timer)
   }, [canLoad, pollingKey, load, connected])
+
+  // The list and transcript travel independently. Give the watch a short
+  // head start, then verify a changed row if its transcript never followed.
+  const rowUpdated = feedRow?.updated_at
+  const rowStatus = feedRow?.status
+  useEffect(() => {
+    // A probe must not join and suppress the initial session metadata read.
+    if (!canLoad || !rowUpdated || !watchReady || !connected || !sessionRef.current) return
+    const revision = transcriptRevision.current
+    const timer = setTimeout(() => {
+      if (revision === transcriptRevision.current) void load('verify')
+    }, 600)
+    return () => clearTimeout(timer)
+  }, [canLoad, rowUpdated, rowStatus, watchReady, connected, load])
 
   const waitingForReply = !!opening || isLiveStatus(transcript?.status) || echoes.items.some(echo => echo.accepted)
   useEffect(() => {
@@ -812,13 +827,17 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   function failed(message: string, attempt?: PendingSend) {
     if (!isCurrentConnection()) return
-    setSendError(message)
-    if (attempt?.kind !== 'send') return
+    if (attempt?.kind !== 'send') return setSendError(message)
     const draft = { text: attempt.text, images: attempt.images }
     const current = composerDraft(isCurrentConnection, sessionKey)
     // A late rejection must not overwrite the next message being composed.
-    if (current.text || current.images.length) setUnsent(draft)
-    else restoreDraft(draft)
+    if (current.text || current.images.length) {
+      setUnsent(draft)
+      setSendError(message + ' 可切换草稿查看原消息。')
+    } else {
+      restoreDraft(draft)
+      setSendError(message + ' 原消息已放回输入框。')
+    }
   }
 
   function confirmed(attempt: Extract<PendingSend, { kind: 'send' }>, result: SendResult) {

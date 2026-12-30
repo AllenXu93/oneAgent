@@ -1,5 +1,6 @@
 import type { TranscriptEvent } from './api'
 import type { MessagePart } from './results'
+import { busyMessage, waitingMessage, writerConflict } from './sendFailure.ts'
 import { isRunningStatus } from './format.ts'
 import { mergeTranscriptEvents, type OlderHistory } from './transcript.ts'
 
@@ -35,6 +36,7 @@ export interface TurnBlock {
   parts?: MessagePart[]
   tool?: TurnTool
   waitingForWriter?: boolean
+  writerConflict?: boolean
 }
 
 export interface Turn {
@@ -48,6 +50,12 @@ export interface Turn {
   running: boolean
   started: string
   finished: string
+}
+
+export function turnError(time: string, text: string, kind?: string): TurnBlock {
+  return writerConflict(text, kind)
+    ? { kind: 'error', time, text: busyMessage, writerConflict: true }
+    : { kind: 'error', time, text }
 }
 
 function statusOf(text?: string): ToolStatus {
@@ -162,14 +170,15 @@ function blockOf(event: TranscriptEvent, tools: Map<string, TurnBlock>): TurnBlo
     }
 
     case 'notice':
+      if (event.kind === 'writer_busy') return { kind: 'notice', time, text: waitingMessage, waitingForWriter: true }
       if (event.kind === 'agent_action' || event.kind === 'agent_action_resolved') return null
     case 'input_request':
       if (!event.text || !event.text.trim()) return null
-      return { kind: 'notice', time, text: event.text, waitingForWriter: event.kind === 'writer_busy' }
+      return { kind: 'notice', time, text: event.text }
 
     case 'error':
-      if (!event.text) return null
-      return { kind: 'error', time, text: event.text }
+      if (!event.text && event.error_kind !== 'busy') return null
+      return turnError(time, event.text ?? '', event.error_kind)
 
     case 'usage':
       return null

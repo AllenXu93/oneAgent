@@ -83,6 +83,7 @@ export interface TranscriptEvent {
   output?: string
   output_bytes?: number
   is_error?: boolean
+  error_kind?: string
   summary?: string
   kind?: string
   command?: string

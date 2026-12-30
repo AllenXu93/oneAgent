@@ -10,6 +10,7 @@ import {
   type Accepted, type PendingSend,
 } from '@/lib/pendingSend'
 import { useAppForeground } from '@/lib/polling'
+import { rejectedMessage } from '@/lib/sendFailure'
 import { useTheme } from '@/lib/theme'
 
 type Recovery = { attempt: PendingSend; message: string; retry: boolean }
@@ -37,7 +38,7 @@ export function usePendingDelivery(scope: string, ref: Ref | undefined,
         if (!visible.current || !isCurrentConnection()) return
         setRecovery(undefined)
         if (outcome.state === 'rejected') {
-          callbacks.current.onFailure(outcome.failure, attempt)
+          callbacks.current.onFailure(rejectedMessage(outcome.failure), attempt)
           return
         }
         if (action !== 'first') callbacks.current.onRecovered(attempt, outcome.accepted)

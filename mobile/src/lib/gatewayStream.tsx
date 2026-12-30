@@ -3,13 +3,13 @@ import {
   type ReactNode,
 } from 'react'
 
-import { api, ApiError, errorMessage, type SessionList, type WorkspaceGroup } from './api'
+import { api, ApiError, errorMessage, refOf, type SessionList, type WorkspaceGroup } from './api'
 import { useAuth } from './auth'
 import { activateCache, readCache, writeCache } from './cache'
 import { notificationScope } from './completionDevice'
 import { useAppForeground, useSingleFlight } from './polling'
 import { activateResultFiles } from './resultFiles'
-import { applySessions, useGatewayStream, type StreamCommand, type StreamMessage } from './stream'
+import { applySessions, reconcileRecent, useGatewayStream, type StreamCommand, type StreamMessage } from './stream'
 
 type Sender = (command: StreamCommand) => void
 type Watch = { key: string; onOpen: (send: Sender) => void; onMessage: (message: StreamMessage) => void }
@@ -110,6 +110,7 @@ export function GatewayStreamProvider({ children }: { children: ReactNode }) {
     try {
       const value = await api.list(gateway, token, 0, signal)
       if (signal.aborted || mine !== sequence.current || owner !== currentOwner.current || !isCurrentConnection()) return
+      sequence.current++
       receiveList(owner, value, true)
       setFailure(null)
     } catch (error) {
@@ -167,11 +168,32 @@ export function GatewayStreamProvider({ children }: { children: ReactNode }) {
     if (scope && foreground) void refresh()
   }, [scope, foreground, refresh])
 
+  // A socket can stay open after losing a list update. Check only recent
+  // activity while connected, and never let a slow probe undo a later push.
+  const liveList = connected && streamAll
+  const verifyRecent = useSingleFlight(owner, !!scope && foreground && liveList, async signal => {
+    const mine = sequence.current
+    try {
+      const recent = await api.list(gateway, token, 20, signal)
+      if (signal.aborted || mine !== sequence.current || listRef.current?.owner !== owner || !isCurrentConnection()) return
+      const current = listRef.current.value
+      const next = reconcileRecent(current, recent)
+      if (next === current) return
+      if (!next) return refresh()
+      sequence.current++
+      receiveList(owner, next, true)
+    } catch (error) {
+      if (!signal.aborted && isCurrentConnection() && error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)) void signOut()
+    }
+  })
+
   useEffect(() => {
-    if (!scope || !foreground || (connected && streamAll)) return
-    const timer = setInterval(() => void refresh(), connected ? 60_000 : 15_000)
+    if (!scope || !foreground) return
+    const tick = liveList ? verifyRecent : refresh
+    const timer = setInterval(() => void tick(), connected && !liveList ? 60_000 : 15_000)
     return () => clearInterval(timer)
-  }, [scope, foreground, connected, streamAll, refresh])
+  }, [scope, foreground, connected, liveList, refresh, verifyRecent])
 
   const subscribe = useCallback((watch: Watch) => {
     const previous = active.current
@@ -210,7 +232,9 @@ export function useGatewayFeed() {
 }
 
 export function useConversationStream(key: string, enabled: boolean, handlers: Omit<Watch, 'key'>) {
-  const { connected, scope, subscribe, sendFor } = useGatewayFeed()
+  const { connected, scope, list, subscribe, sendFor } = useGatewayFeed()
+  const row = useMemo(() => enabled ? list?.sessions.find(row => refOf(row) === key) : undefined,
+    [list, key, enabled])
   const latest = useRef(handlers)
   useLayoutEffect(() => { latest.current = handlers })
   useEffect(() => {
@@ -222,5 +246,5 @@ export function useConversationStream(key: string, enabled: boolean, handlers: O
     })
   }, [scope, key, enabled, subscribe])
   const send = useCallback((command: StreamCommand) => sendFor(key, command), [key, sendFor])
-  return { connected, send }
+  return { connected, send, row }
 }

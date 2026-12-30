@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform, type AppStateStatus } from 'react-native'
 
-import type { Session, TranscriptEvent, TranscriptView } from './api'
+import type { Session, SessionList, TranscriptEvent, TranscriptView } from './api'
 import { codec, refOf } from './api'
 import { Subscriptions, type Checkpoint } from '../../../shared/session-wire.ts'
 import type { TurnResultUpdate } from './results'
@@ -85,6 +85,25 @@ export function applySessions(current: Session[], msg: StreamMessage): Session[]
   for (const row of msg.upsert ?? []) byKey.set(refOf(row), row)
   for (const key of msg.removed ?? []) byKey.delete(key)
   return [...byKey.values()]
+}
+
+// A partial page cannot account for removals. Ask for a fresh snapshot
+// when the membership changed, otherwise patch only rows with new activity.
+export function reconcileRecent(current: SessionList, recent: SessionList): SessionList | undefined {
+  if (recent.total !== current.total) return
+  const latest = new Map(recent.sessions.map(row => [refOf(row), row]))
+  const changed: Session[] = []
+  for (const old of current.sessions) {
+    const key = refOf(old)
+    const row = latest.get(key)
+    if (!row) continue
+    latest.delete(key)
+    if (row.updated_at !== old.updated_at || row.status !== old.status ||
+        row.incomplete_reason !== old.incomplete_reason || row.state !== old.state) changed.push(row)
+    if (!latest.size) break
+  }
+  if (latest.size) return
+  return changed.length ? { ...current, sessions: applySessions(current.sessions, { type: 'sessions', upsert: changed }) } : current
 }
 
 interface StreamHandlers {

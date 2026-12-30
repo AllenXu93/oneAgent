@@ -424,7 +424,7 @@ function ErrorBlock({ block }: { block: TurnBlock }) {
     <View style={[styles.error, { borderColor: c.danger }]}>
       <TriangleAlert size={14} color={c.danger} strokeWidth={1.8} />
       <View style={{ flex: 1, gap: 2 }}>
-        <Text style={[styles.errorLabel, { color: c.danger }]}>错误</Text>
+        <Text style={[styles.errorLabel, { color: c.danger }]}>{block.writerConflict ? '消息未发送' : '错误'}</Text>
         <Text selectable style={[styles.errorBody, { color: c.danger }]}>
           {block.text}
         </Text>

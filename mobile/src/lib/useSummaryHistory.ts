@@ -5,6 +5,10 @@ import { useSingleFlight } from './polling'
 import type { TurnResultUpdate } from './results'
 import { mergeSummary, type SummaryHistory } from './summary'
 
+// A newer transcript can arrive while the previous summary is in flight.
+// Coalesce such invalidations into one read started after that response.
+const afterCurrent = () => true
+
 interface Options {
   enabled: boolean
   authorized: boolean
@@ -43,7 +47,7 @@ export function useSummaryHistory({
       if (denied(caught)) onDenied(caught)
       else setFallback(true)
     }
-  })
+  }, afterCurrent)
   useEffect(() => { void refresh() }, [refresh])
 
   // One catch-up after a turn settles. Deltas and individual tool calls

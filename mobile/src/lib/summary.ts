@@ -1,5 +1,6 @@
 import type { MessagePart, TurnResultUpdate } from './results'
-import type { Turn, TurnBlock, TurnTool } from './turns'
+import { turnError, type Turn, type TurnBlock, type TurnTool } from './turns.ts'
+import { waitingMessage } from './sendFailure.ts'
 
 export interface SummaryRow {
   key: string
@@ -39,6 +40,7 @@ export interface StoredTurn {
     ts: string
     text?: string
     error?: string
+    error_kind?: string
     parts?: MessagePart[]
     tool?: Omit<TurnTool, 'callId'> & {
       call_id: string
@@ -73,7 +75,9 @@ function folded(row: SummaryRow): Turn {
   const blocks: TurnBlock[] = []
   if (row.user || row.user_parts?.length) blocks.push({ kind: 'user', time: started, text: row.user, parts: row.user_parts })
   for (const notice of row.notices ?? []) {
-    blocks.push({ kind: notice.startsWith('error: ') ? 'error' : 'notice', text: notice, time: finished })
+    if (notice.startsWith('error: ')) blocks.push(turnError(finished, notice.slice(7)))
+    else if (notice === 'writer_wait') blocks.push({ kind: 'notice', time: finished, text: waitingMessage, waitingForWriter: true })
+    else blocks.push({ kind: 'notice', text: notice, time: finished })
   }
   if (row.images?.length || row.reply || row.reply_parts?.length) {
     const parts = row.images?.length
@@ -109,9 +113,13 @@ export function summaryTurns(history: SummaryHistory, live: Turn[], cursor: numb
 }
 
 export function detailBlocks(detail: StoredTurn): TurnBlock[] {
-  return (detail.blocks ?? []).map(({ kind, text, ts, tool, parts, error }) => ({
-    kind: kind === 'compact' || kind === 'watch' || kind === 'writer_wait' ? 'notice' : kind,
-    time: ts, text: error || text, parts: parts ?? tool?.output_parts,
-    tool: tool && { ...tool, callId: tool.call_id, oldText: tool.old_text, newText: tool.new_text, outputBytes: tool.output_bytes },
-  }))
+  return (detail.blocks ?? []).map(({ kind, text, ts, tool, parts, error, error_kind }): TurnBlock => {
+    if (kind === 'error') return turnError(ts, error || text || '', error_kind)
+    if (kind === 'writer_wait') return { kind: 'notice', time: ts, text: waitingMessage, waitingForWriter: true }
+    return {
+      kind: kind === 'compact' || kind === 'watch' ? 'notice' : kind,
+      time: ts, text: error || text, parts: parts ?? tool?.output_parts,
+      tool: tool && { ...tool, callId: tool.call_id, oldText: tool.old_text, newText: tool.new_text, outputBytes: tool.output_bytes },
+    }
+  })
 }
