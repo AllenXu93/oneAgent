@@ -883,7 +883,7 @@ function ConversationScreen({ scope }: { scope: string }) {
         default:
           setNotice('没有加入当前回合，消息仍在队列')
       }
-      await load('action')
+      void load('action')
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) void signOut()
       setSendError(errorMessage(caught))

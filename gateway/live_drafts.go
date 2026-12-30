@@ -30,6 +30,7 @@ type liveDrafts struct {
 
 type liveMachine struct {
 	wake      chan struct{}
+	commands  chan struct{}
 	ctx       context.Context
 	cancel    context.CancelFunc
 	publisher string
@@ -94,6 +95,17 @@ func (l *liveDrafts) refs() []string {
 	return refs
 }
 
+func (l *liveDrafts) wakeCommands(name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if conn := l.machines[name]; conn != nil {
+		select {
+		case conn.commands <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (l *liveDrafts) wakePublishers(name string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -144,6 +156,9 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
 		publisher: authOf(r).Name, terminal: r.URL.Query().Get("terminal") == "1",
 		invites: make(chan streamproto.Request, machineTerminals), id: rand.Text(),
+	}
+	if r.URL.Query().Get("commands") == "1" {
+		conn.commands = make(chan struct{}, 1)
 	}
 	g.live.mu.Lock()
 	if old := g.live.machines[name]; old != nil {
@@ -206,6 +221,11 @@ func (g *Gateway) ingestLive(w http.ResponseWriter, r *http.Request) error {
 			select {
 			case <-ctx.Done():
 				return
+			case <-conn.commands:
+				if !writeLiveWatch(ctx, ws, streamproto.OpCommandsReady, "") {
+					return
+				}
+				continue
 			case invite := <-conn.invites:
 				write, stop := context.WithTimeout(ctx, streamWriteTimeout)
 				err := wsjson.Write(write, ws, invite)

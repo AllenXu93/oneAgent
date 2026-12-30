@@ -110,10 +110,11 @@ func New(opts Options) (*Gateway, error) {
 	if opts.Mode != ModeTailnet && opts.Mode != ModePublic {
 		return nil, fmt.Errorf("gateway: mode must be %q or %q, got %q", ModeTailnet, ModePublic, opts.Mode)
 	}
+	live := newLiveDrafts()
 	if opts.Dispatch == nil {
 		db := opts.Store
 		opts.Dispatch = func(ctx context.Context, machine string, command store.Command) (string, error) {
-			return fleet.Dispatch(ctx, db, machine, command)
+			return fleet.DispatchWithNotify(ctx, db, machine, command, live.wakeCommands)
 		}
 	}
 	if opts.Timeout <= 0 {
@@ -125,7 +126,7 @@ func New(opts Options) (*Gateway, error) {
 	g := &Gateway{
 		store: opts.Store, mode: opts.Mode, tokens: opts.Tokens, dispatch: opts.Dispatch,
 		timeout: opts.Timeout, log: opts.Log, mux: http.NewServeMux(),
-		allowed: map[string]bool{}, hub: newStreamHub(), live: newLiveDrafts(),
+		allowed: map[string]bool{}, hub: newStreamHub(), live: live,
 	}
 	if opts.SharedStreams {
 		g.shared, _ = opts.Store.(store.StreamRelay)

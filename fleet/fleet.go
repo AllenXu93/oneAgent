@@ -216,6 +216,12 @@ func FindTurn(ctx context.Context, page TurnPage, key, fallbackModel, fallbackEf
 // Dispatch sends a command to a machine's daemon and returns its output once it has
 // run. A failure on that machine comes back as the error.
 func Dispatch(ctx context.Context, db store.Store, machine string, command store.Command) (string, error) {
+	return DispatchWithNotify(ctx, db, machine, command, nil)
+}
+
+// DispatchWithNotify lets a gateway wake the owner after a successful enqueue.
+// Only the stored result can acknowledge execution.
+func DispatchWithNotify(ctx context.Context, db store.Store, machine string, command store.Command, notify func(string)) (string, error) {
 	online, err := db.Online(ctx, machine)
 	if err != nil {
 		return "", err
@@ -227,6 +233,9 @@ func Dispatch(ctx context.Context, db store.Store, machine string, command store
 	id, err := db.Enqueue(ctx, machine, command)
 	if err != nil {
 		return "", err
+	}
+	if notify != nil {
+		notify(machine)
 	}
 	if cleanup, ok := db.(interface {
 		DiscardQueueRead(context.Context, int64) error

@@ -88,6 +88,7 @@ type daemon struct {
 	sessions      *session.Manager
 	conversations *Conversations
 	fleet         *Fleet
+	commandWake   chan struct{}
 	// bus wakes followers and maintenance loops after a write. Nil when this
 	// daemon object only performs one pass (SyncOnce, Local).
 	bus        *Bus
@@ -215,7 +216,7 @@ func Run(ctx context.Context, opts Options) error {
 		loops.Go(func() { d.runWork(ctx, begin) })
 	}
 	loops.Go(func() { d.journals.run(ctx) })
-	d.every(ctx, &loops, "conversation cache", time.Minute, func(context.Context) error {
+	d.every(ctx, &loops, "conversation cache", time.Minute, nil, func(context.Context) error {
 		service.cache.expire(time.Now())
 		return nil
 	})
@@ -254,7 +255,7 @@ func Run(ctx context.Context, opts Options) error {
 			fmt.Fprintln(d.log, "machine info:", err)
 		}
 	})
-	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, fleetService.refreshInventory)
+	d.every(ctx, &loops, "remote inventory", remoteRefreshEvery, nil, fleetService.refreshInventory)
 	if route := d.cfg.DraftIngest(); route.URL != "" {
 		loops.Go(func() {
 			if err := d.relayDrafts(ctx, service, route); err != nil && ctx.Err() == nil {
@@ -263,7 +264,7 @@ func Run(ctx context.Context, opts Options) error {
 		})
 	}
 	if d.cfg.Remote.AcceptCommands {
-		d.every(ctx, &loops, "commands", testwait.Period(commandEvery), d.commandsOnce)
+		d.every(ctx, &loops, "commands", testwait.Period(commandEvery), d.commandWake, d.commandsOnce)
 	}
 	loops.Wait()
 	return nil
@@ -319,7 +320,7 @@ func newDaemon(opts Options, sessions *session.Manager, db *local.Store) *daemon
 	}
 	d := &daemon{
 		cfg: opts.Config, cfgPath: cfgPath, root: sessions.Root(), db: db, sessions: sessions,
-		open: opts.Open, log: opts.Log,
+		open: opts.Open, log: opts.Log, commandWake: make(chan struct{}, 1),
 		reparse: opts.Reparse, managed: map[local.Key]recordedSession{}, retryMin: retryMin, retryMax: retryMax,
 	}
 	if d.log == nil {
@@ -376,9 +377,8 @@ var errStateLocked = daemonctl.ErrLocked
 
 func lockState(root string) (*os.File, error) { return daemonctl.Lock(root) }
 
-// every runs fn now and then every period, until ctx ends. A failure is logged and
-// tried again on the next tick.
-func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, period time.Duration, fn func(context.Context) error) {
+// every runs fn serially on startup, on a wake signal, or after an idle period.
+func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, period time.Duration, wake <-chan struct{}, fn func(context.Context) error) {
 	loops.Add(1)
 	go func() {
 		defer loops.Done()
@@ -389,15 +389,16 @@ func (d *daemon) every(ctx context.Context, loops *sync.WaitGroup, name string, 
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				started := time.Now()
-				if err := fn(ctx); err != nil && ctx.Err() == nil {
-					fmt.Fprintln(d.log, name+":", err)
-				}
-				if took := time.Since(started); took > time.Second {
-					fmt.Fprintln(d.log, name+": took", took)
-				}
-				timer.Reset(period)
+			case <-wake:
 			}
+			started := time.Now()
+			if err := fn(ctx); err != nil && ctx.Err() == nil {
+				fmt.Fprintln(d.log, name+":", err)
+			}
+			if took := time.Since(started); took > time.Second {
+				fmt.Fprintln(d.log, name+": took", took)
+			}
+			timer.Reset(period)
 		}
 	}()
 }

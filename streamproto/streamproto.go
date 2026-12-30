@@ -26,10 +26,11 @@ const (
 
 // The operations a client sends.
 const (
-	OpList         = "list"
-	OpWatch        = "watch"
-	OpUnwatch      = "unwatch"
-	OpTerminalOpen = "terminal_open"
+	OpList          = "list"
+	OpWatch         = "watch"
+	OpUnwatch       = "unwatch"
+	OpTerminalOpen  = "terminal_open"
+	OpCommandsReady = "commands_ready"
 )
 
 // The messages the gateway sends.

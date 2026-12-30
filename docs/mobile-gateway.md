@@ -141,6 +141,8 @@ macbook = { secret = "...", ingest = true, machine = "macbook" }
 - `machine` 绑定后，令牌写入其他机器名会被 `403` 拒绝；`allow_machines` 同样生效。
 - 上传按 `(machine, engine, native_id, file_offset, idx)` 幂等，断线重连可安全重试。
 - 开启 `accept_commands` 后，daemon 用同一个令牌领取命令并 `finish`，不需要额外入站端口。
+- 使用上传网关的机器连接会订阅[命令就绪通知](protocol.md#16-command跨机器扩展)。网关在命令入队后通知归属机器立即查队列。旧版本、断线、网关副本不同或单独配置 `live_drafts` 时仍可通过原来的两秒轮询领取。
+- 手机将排队消息转入当前回合时，以命令回执为准，随后在后台刷新会话。
 
 ### 3.2 明确不在 Phase 0
 
