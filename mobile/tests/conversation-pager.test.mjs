@@ -200,3 +200,16 @@ test('resizing while reading near the top does not request older history', () =>
   listProps.onScroll(scrollEvent(80, 300))
   assert.deepEqual(calls, [])
 })
+
+test('outgoing bubble follows from history immediately and a later drag takes control', () => {
+  const { listProps, content, calls, onOutgoing } = pagerFixture()
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(1300))
+  onOutgoing()
+  content(2700)
+  assert.deepEqual(calls, [2000, 2100])
+  listProps.onScrollBeginDrag()
+  listProps.onScrollEndDrag(scrollEvent(1200, 600, 2700))
+  content(2800)
+  assert.deepEqual(calls, [2000, 2100])
+})

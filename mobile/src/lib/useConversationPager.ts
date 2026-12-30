@@ -164,6 +164,15 @@ export function useConversationPager<Item extends { key: string }>({
 
   return {
     showJump, earlier,
+    onOutgoing() {
+      // The footer can grow while the POST is still in flight. Follow that
+      // layout immediately, then leave any subsequent drag in control.
+      cancelJump()
+      atBottomRef.current = true
+      userMovedRef.current = false
+      setShowJump(false)
+      setNewAt(null)
+    },
     visible: height >= pagerButtonsHeight && (overflow || hasOlder),
     controls: {
       height, count: turns.length, canGoUp: !atStart || hasOlder, canGoDown: showJump,

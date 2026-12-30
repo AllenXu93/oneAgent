@@ -825,3 +825,43 @@ test('the image viewer embeds in results but owns a modal for drafts and convers
   }
   assert.equal(modals[0].onRequestClose, onClose)
 })
+
+test('dispatch clears the old draft, keeps the field editable, and a delayed receipt preserves the next draft', async () => {
+  const drafts = component('lib/composerDrafts.ts', {})
+  const connection = () => true
+  const session = 'phone'
+  drafts.saveComposerDraft(connection, session, { text: 'first', images: [] })
+  let input, send, resolve
+  const receipt = new Promise(done => { resolve = done })
+  const { Composer } = component('components/Composer.tsx', {
+    ...surfaces, '@/lib/composerDrafts': drafts,
+    './DraftImages': { AddImages: () => null, DraftImages: () => null },
+    'react-native': { ...web,
+      TextInput: props => { input = props; return null },
+      Pressable: props => { if (props.accessibilityLabel === '发送') send = props; return props.children },
+    },
+  })
+  function render(posting) {
+    renderToStaticMarkup(createElement(Composer, {
+      session, connection, posting, sending: posting,
+      onSend: (text, queue, images, dispatch) => {
+        assert.equal(text, 'first')
+        dispatch()
+        return receipt
+      },
+    }))
+  }
+  render(false)
+  send.onPress()
+  render(true)
+  assert.equal(input.value, '')
+  assert.equal(input.editable, true)
+  assert.equal(send.disabled, true)
+  assert.equal(send.accessibilityState.busy, false)
+  input.onChangeText('second')
+  resolve(true)
+  await receipt
+  render(false)
+  assert.equal(input.value, 'second')
+  assert.equal(send.disabled, false)
+})

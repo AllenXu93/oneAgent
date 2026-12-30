@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { dropStarted, settleEchoes } from '../src/lib/echoes.ts'
+import { dropStarted, settleEchoes, settleSummaryEchoes } from '../src/lib/echoes.ts'
 
 const turn = 'turn_66d091a90d5e43cb0dd20913'
 const text = '除了优先级和elastic，别的我认为都没用吧'
@@ -120,4 +120,15 @@ test('an indexed message with a reversed clock replaces its echo only past the o
   const late = event({ position: 31, ts: '2026-11-24T02:00:00.000Z' })
   assert.equal(settleEchoes(original, original.session, [late]).items.length, 0)
   assert.equal(settleEchoes(original, original.session, [event({ position: 30 })]).items.length, 1)
+})
+
+test('only a confirmed new turn can settle through a summary before the event watch catches up', () => {
+  const row = { id: turn, user: text }
+  const accepted = state([sent()])
+  assert.equal(settleSummaryEchoes(accepted, [row]).items.length, 0)
+  assert.equal(settleSummaryEchoes(accepted, [{ ...row, id: 'turn_other' }]), accepted)
+  const steered = state([sent({ afterTurnID: turn })])
+  assert.equal(settleSummaryEchoes(steered, [row]), steered)
+  const pending = state([sent({ accepted: false })])
+  assert.equal(settleSummaryEchoes(pending, [row]), pending)
 })

@@ -13,6 +13,7 @@ interface ComposerProps {
   /** New conversations keep their draft in this mounted composer only. */
   session?: string
   starting?: boolean
+  posting?: boolean
   sending: boolean
   canQueue: boolean
   error: string
@@ -25,11 +26,11 @@ interface ComposerProps {
   effortLabel?: string
   fast?: 'inherited' | 'priority' | 'default'
   onPickSettings: (target: NonNullable<ModelPicker>) => void
-  onSend: (text: string, queue: boolean, images: DraftImage[]) => Promise<boolean>
+  onSend: (text: string, queue: boolean, images: DraftImage[], onDispatch: () => void) => Promise<boolean>
 }
 
 export function Composer({
-  connection, session, starting,
+  connection, session, starting, posting,
   sending,
   canQueue,
   error,
@@ -59,17 +60,18 @@ export function Composer({
     setDraft(current.current)
   }
 
-  const showBusy = sending && !starting
+  const showBusy = sending && !starting && !posting
   const ready = (text.trim().length > 0 || images.length > 0) && !sending
 
   async function submit() {
     if (!ready) return
     const value = text.trim()
     setImageError('')
-    const ok = await onSend(value, queue, images)
-    if (ok) {
-      edit({ text: '', images: [] })
-    }
+    // Only clear after validation. A receipt belongs to this message and
+    // must never clear the next draft typed while the request was in flight.
+    const clear = () => edit({ text: '', images: [] })
+    const ok = await onSend(value, queue, images, clear)
+    if (ok && !session) clear()
   }
 
   const separate = !starting && session === undefined && !!modelLabel
@@ -99,7 +101,7 @@ export function Composer({
             placeholder={queued ? '下一轮要做什么？' : '发消息给 Agent…'}
             placeholderTextColor={c.muted}
             multiline
-            editable={!sending}
+            editable={!sending || !!posting}
             scrollEnabled
             style={[styles.input, { color: c.text, fontSize: Math.max(16, display?.size ?? 16) }]}
           />
@@ -173,7 +175,7 @@ export function Composer({
             disabled={!ready}
             accessibilityRole="button"
             accessibilityLabel={sendLabel}
-            accessibilityState={{ disabled: !ready, busy: sending }}
+            accessibilityState={{ disabled: !ready, busy: showBusy }}
             style={({ pressed }) => [
               styles.send,
               { backgroundColor: ready || showBusy ? c.accent : c.sidebar, opacity: pressed ? 0.8 : 1 },

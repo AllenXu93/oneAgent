@@ -46,12 +46,13 @@ import {
   type Ref,
   type Session,
   type SessionCost,
+  type SendResult,
   type Transcript,
   type TranscriptEvent,
   type TranscriptView,
 } from '@/lib/api'
 import { clearOpening, hasOpeningPrompt, openingMessage } from '@/lib/startingSession'
-import { saveComposerDraft } from '@/lib/composerDrafts'
+import { composerDraft, saveComposerDraft } from '@/lib/composerDrafts'
 import { cancelTarget, incompatibleSetting } from '@/lib/sessionControls'
 import { useAuth } from '@/lib/auth'
 import { deleteCache, historyKey, readCache, saveConversation, writeCache, type CachedConversation } from '@/lib/cache'
@@ -73,9 +74,9 @@ import {
   title,
 } from '@/lib/format'
 import { useConversationStream } from '@/lib/gatewayStream'
-import { dropStarted, settleEchoes, type Echo, type Queued } from '@/lib/echoes'
+import { dropStarted, settleEchoes, settleSummaryEchoes, type Echo, type Queued } from '@/lib/echoes'
 import type { DraftImage } from '@/lib/imageDrafts'
-import { prepareSend } from '@/lib/pendingSend'
+import { prepareSend, type PendingSend } from '@/lib/pendingSend'
 import { PendingDelivery, usePendingDelivery } from '@/components/PendingDelivery'
 import { mergeResults, purgeResults, saveResult } from '@/lib/resultCache'
 import { useAppForeground, useSingleFlight } from '@/lib/polling'
@@ -247,6 +248,7 @@ function ConversationScreen({ scope }: { scope: string }) {
   const transcriptRevision = useRef(0)
   const accessEpoch = useRef(0)
   const [composerVersion, setComposerVersion] = useState(0)
+  const [unsent, setUnsent] = useState<ReturnType<typeof composerDraft>>()
   const sendingNow = useRef(false)
   const listRef = useRef<FlatList<ConversationItem>>(null)
   const [olderHistory, setOlderHistory] = useState<OlderHistory>({ events: [], before: 0 })
@@ -340,6 +342,7 @@ function ConversationScreen({ scope }: { scope: string }) {
     setWatchReady(false)
     purgeResults(scope, sessionKey)
     setOpening(undefined)
+    setUnsent(undefined)
     setAuthorizedResults(false)
     sessionRef.current = null
     setSession(null)
@@ -706,6 +709,12 @@ function ConversationScreen({ scope }: { scope: string }) {
 
   const turns = useMemo(() => history ? summaryTurns(history, liveTurns, transcript?.next_cursor ?? 0) : liveTurns,
     [history, liveTurns, transcript?.next_cursor])
+  // The summary can reach the phone before the event watch, or contain
+  // the prompt of a long turn already outside the live event window.
+  if (history && echoes.items.length) {
+    const settled = settleSummaryEchoes(echoes, history.rows)
+    if (settled !== echoes) setEchoes(settled)
+  }
   const showOpening = !history?.rows.some(row => row.user || row.user_parts?.length)
 
   // The marker follows the last formal turn. It has to enter the viewport
@@ -794,19 +803,64 @@ function ConversationScreen({ scope }: { scope: string }) {
     )
   }
 
-  const delivery = usePendingDelivery(scope, ref, (attempt, accepted) => {
-    if (attempt.kind !== 'send' || accepted.kind !== 'send') return
-    setSendError('')
-    setNotice(accepted.result.mode === 'queued' ? '已确认排队' : '已确认接收')
-    saveComposerDraft(isCurrentConnection, sessionKey)
+  function restoreDraft(draft: ReturnType<typeof composerDraft>) {
+    const current = composerDraft(isCurrentConnection, sessionKey)
+    setUnsent(current.text || current.images.length ? current : undefined)
+    saveComposerDraft(isCurrentConnection, sessionKey, draft)
     setComposerVersion(value => value + 1)
+  }
+
+  function failed(message: string, attempt?: PendingSend) {
+    if (!isCurrentConnection()) return
+    setSendError(message)
+    if (attempt?.kind !== 'send') return
+    const draft = { text: attempt.text, images: attempt.images }
+    const current = composerDraft(isCurrentConnection, sessionKey)
+    // A late rejection must not overwrite the next message being composed.
+    if (current.text || current.images.length) setUnsent(draft)
+    else restoreDraft(draft)
+  }
+
+  function confirmed(attempt: Extract<PendingSend, { kind: 'send' }>, result: SendResult) {
+    const { id, text, images, options } = attempt
+    const turnID = result.turn_id
+    const events = transcriptRef.current?.events ?? []
+    setSendError('')
     setModelPick({ session: sessionKey, value: '' })
     setEffortPick({ session: sessionKey, value: '' })
+    if (result.mode === 'queued' && turnID) {
+      setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== id) }))
+      const changed = !!options.model || !!options.effort || !!options.service_tier || images.length > 0
+      setQueued(current => dropStarted({
+        session: sessionKey,
+        items: [
+          ...current.items.filter(item => item.turnID !== turnID),
+          { turnID, text, images, steerable: steerCapable(changed) },
+        ],
+      }, sessionKey, events))
+    } else {
+      setEchoes(current => {
+        // A restored receipt may arrive after the original screen was closed.
+        const echo = current.items.find(item => item.id === id) ??
+          { id, text, images, at: new Date(attempt.created).toISOString(), after: '' }
+        return settleEchoes({
+          session: sessionKey,
+          items: [...current.items.filter(item => item.id !== id), { ...echo, accepted: true, turnID }],
+        }, sessionKey, events)
+      })
+    }
     void load('action')
-  }, setSendError)
-  const recovering = !!(delivery.recovery || delivery.readError)
+  }
 
-  async function send(text: string, queue: boolean, images: DraftImage[]): Promise<boolean> {
+  const delivery = usePendingDelivery(scope, ref, (attempt, accepted) => {
+    if (attempt.kind === 'send' && accepted.kind === 'send') confirmed(attempt, accepted.result)
+  }, failed)
+  const recovering = !!(delivery.recovery || delivery.readError)
+  const pending = delivery.recovery?.attempt
+  const posting = pending?.kind === 'send' || echoes.items.some(echo => !echo.accepted)
+  const hasOutgoing = echoes.items.length > 0 || pending?.kind === 'send'
+
+  async function send(text: string, queue: boolean, images: DraftImage[], onDispatch: () => void): Promise<boolean> {
     if (sendingNow.current || delivery.checking || recovering) return false
     if (incompatibleEffort) {
       setSendError('当前模型不支持原思考等级，请在生成设置中重新选择')
@@ -817,7 +871,6 @@ function ConversationScreen({ scope }: { scope: string }) {
       setSendError('正在读取会话速度配置，请稍后发送')
       return false
     }
-    sendingNow.current = true
     const model = modelChoice && modelChoice !== sessionModel ? modelChoice : undefined
     const effort = effortChoice && effortChoice !== sessionEffort ? effortChoice : undefined
     const tier = serviceTier || undefined
@@ -827,14 +880,19 @@ function ConversationScreen({ scope }: { scope: string }) {
     const attempt = prepareSend({
       kind: 'send', ref, text, options: { queue: useQueue, model, effort, service_tier: tier },
     }, images)
+    if (attempt.kind !== 'send') return false
+    sendingNow.current = true
     const echo: Echo = {
       id: attempt.id,
       text,
       at: new Date().toISOString(),
       after: throughOf(transcriptRef.current?.events ?? []),
       afterPosition: transcriptRef.current?.events.at(-1)?.position,
+      afterTurnID: turns.at(-1)?.id,
       images,
     }
+    onDispatch()
+    pager.onOutgoing()
     setEchoes((current) => ({
       session: sessionKey,
       items: [...(current.session === sessionKey ? current.items : []), echo],
@@ -848,50 +906,19 @@ function ConversationScreen({ scope }: { scope: string }) {
         setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== echo.id) }))
         return false
       }
-      saveComposerDraft(isCurrentConnection, sessionKey)
-      const result = accepted.result
       // The daemon keeps the switch with the session from here on, so the
       // pickers go back to showing the session's setting. Sending a pick that
       // was already applied would re-pin a model the user chose once.
       setSessionModel(modelChoice || sessionModel)
       setSessionEffort(effortChoice || sessionEffort)
-      setModelPick({ session: sessionKey, value: '' })
-      setEffortPick({ session: sessionKey, value: '' })
       switched.current = !!model || !!effort
-      atBottom.current = true
-      if (result.mode === 'queued' && result.turn_id) {
-        // A queued message is not in the transcript yet; it belongs in the
-        // queue rows above the composer, where it can be steered or taken
-        // back, rather than as a sending bubble.
-        const turnID = result.turn_id
-        setEchoes((current) => ({
-          session: sessionKey,
-          items:
-            current.session === sessionKey
-              ? current.items.filter((item) => item.id !== echo.id)
-              : [],
-        }))
-        setQueued((current) => dropStarted({
-          session: sessionKey,
-          items: [
-            ...(current.session === sessionKey ? current.items.filter(item => item.turnID !== turnID) : []),
-            { turnID, text, images, steerable: steerCapable(!!model || !!effort || !!tier || images.length > 0) },
-          ],
-        }, sessionKey, transcriptRef.current?.events ?? []))
-      } else {
-        setEchoes(current => settleEchoes({ session: sessionKey, items: current.items.map(item =>
-          item.id === echo.id ? { ...item, accepted: true, turnID: result.turn_id } : item,
-        ) }, sessionKey, transcriptRef.current?.events ?? []))
-      }
-      // The receipt already confirmed delivery. A slow follow-up read must
-      // not block the next draft or keep queue management disabled.
-      void load('action')
+      confirmed(attempt, accepted.result)
       hapticSuccess()
       return true
     } catch (caught) {
       hapticError()
       setEchoes(current => ({ ...current, items: current.items.filter(item => item.id !== echo.id) }))
-      setSendError(errorMessage(caught))
+      failed(errorMessage(caught), attempt)
       return false
     } finally {
       sendingNow.current = false
@@ -1181,9 +1208,9 @@ function ConversationScreen({ scope }: { scope: string }) {
           {/* Until the chosen view's cache hydrates, the transcript below is
               still the previous view's; show a placeholder rather than stale
               turns. */}
-          {loadingHistory && !(opening && !transcript) ? (
+          {loadingHistory && !hasOutgoing && !(opening && !transcript) ? (
             <ActivityIndicator style={{ marginTop: 40 }} color={c.muted} />
-          ) : error && !transcript && !opening && !history?.rows.length ? (
+          ) : error && !transcript && !opening && !hasOutgoing && !history?.rows.length ? (
             <View style={styles.failure}>
               <Text style={[styles.failureText, { color: c.danger }]}>{error}</Text>
               <Pressable
@@ -1235,16 +1262,19 @@ function ConversationScreen({ scope }: { scope: string }) {
                   ) : null}
                 </View>
               }
-              ListEmptyComponent={opening ? undefined :
+              ListEmptyComponent={opening || hasOutgoing ? undefined :
                 <Text style={[styles.empty, { color: c.muted }]}>还没有消息</Text>
               }
               ListFooterComponent={
                 <>
-                  {echoes.session === sessionKey
-                    ? echoes.items.map((echo) => (
-                        <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images} state={echo.accepted ? '已接受' : '发送中'} />
-                      ))
-                    : null}
+                  {echoes.items.map(echo => (
+                    <EchoRow key={echo.id} text={echo.text} at={echo.at} images={echo.images}
+                      pending={!echo.accepted} state={echo.accepted ? '已发送' : '发送中'} />
+                  ))}
+                  {pending?.kind === 'send' && !echoes.items.some(echo => echo.id === pending.id) && (
+                    <EchoRow key={pending.id} text={pending.text} at={new Date(pending.created).toISOString()}
+                      images={pending.images} pending={delivery.checking} state="待确认" />
+                  )}
                   <UsageFooter events={transcript?.events ?? []} />
                 </>
               }
@@ -1291,12 +1321,20 @@ function ConversationScreen({ scope }: { scope: string }) {
 
         {!readOnly && recovering && <PendingDelivery delivery={delivery} />}
         {!readOnly && (
-          <View style={recovering ? { display: 'none' } : undefined}>
+          <>
+          {unsent && (
+            <Pressable onPress={() => restoreDraft(unsent)} disabled={sending || recovering} accessibilityRole="button">
+              <Text numberOfLines={1} style={{ color: c.accent, padding: 12 }}>
+                切换草稿 · {unsent.text || '图片'}
+              </Text>
+            </Pressable>
+          )}
           <Composer
             key={composerVersion}
+            posting={posting}
             session={sessionKey}
             connection={isCurrentConnection}
-            sending={sending || delivery.checking}
+            sending={sending || delivery.checking || recovering}
             canQueue={managed && running}
             error={sendError}
             notice={notice || queueError}
@@ -1309,7 +1347,7 @@ function ConversationScreen({ scope }: { scope: string }) {
             onPickSettings={() => setPicker('settings')}
             onSend={send}
           />
-          </View>
+          </>
         )}
         {managed && running && transcript && <AgentActions events={transcript.events}
           gateway={gateway} token={token} session={ref} />}
