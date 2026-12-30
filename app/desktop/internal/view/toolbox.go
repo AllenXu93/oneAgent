@@ -179,7 +179,7 @@ func (a *App) toolboxButton(c *ui.Context) {
 					if i == boxFiles {
 						count = changed
 					}
-					btn := toolboxTab(c, label, icon, i == b.tab, count)
+					btn := compactTab(c, "工具箱", label, icon, i == b.tab, count)
 					if btn.Clicked() {
 						b.tab = i
 					}

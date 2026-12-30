@@ -10,6 +10,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/shared/assistantprompts"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,9 +22,8 @@ type assistantSource interface {
 }
 
 type assistantState struct {
-	profile  *gatewayapi.AssistantProfile
-	creating bool
-	newName  string
+	profile *gatewayapi.AssistantProfile
+	newName string
 
 	peerTurn string
 	peerKey  string
@@ -40,7 +40,8 @@ type assistantState struct {
 	timer                       *time.Timer
 	generation                  uint64
 	avatar                      int
-	role                        string
+	templates                   []assistantprompts.Template
+	template                    int
 	overviewTab                 string
 }
 
@@ -107,7 +108,7 @@ func (st *assistantState) apply(p gatewayapi.AssistantRequest, out gatewayapi.As
 		return
 	}
 	if p.Op == "create" {
-		st.creating = false
+		st.templates = nil
 		st.newName = ""
 	}
 	st.saved = p.Op == "save"
@@ -130,10 +131,6 @@ func (st *assistantState) apply(p gatewayapi.AssistantRequest, out gatewayapi.As
 		st.overviewTab = ""
 		st.profile = nil
 		st.list = ui.ListState{FollowEnd: out.ThreadID != ""}
-		st.role = ""
-	}
-	if p.Op == "rename" {
-		st.role = ""
 	}
 	if p.Op == "send" {
 		st.list.ScrollToEnd()
@@ -259,7 +256,7 @@ func (a *App) assistantView(c *ui.Context) {
 			header.Padding(8, 16)
 		}
 		header.Children(func() {
-			if st.creating || st.profile != nil {
+			if st.templates != nil || st.profile != nil {
 				a.assistantEditorHeader(c, st)
 				return
 			}
@@ -336,9 +333,9 @@ func (a *App) assistantView(c *ui.Context) {
 					ask("settings")
 				}
 				if data.Enabled && compactAction(c, plusMark, "创建助理").Disabled(st.busy).Clicked() {
-					st.creating = true
 					st.avatar = randomPortrait(0)
-					st.role = ""
+					st.templates = assistantprompts.New()
+					st.template = 0
 					st.newName = ""
 					st.err = ""
 				}
@@ -353,7 +350,7 @@ func (a *App) assistantView(c *ui.Context) {
 				}
 			})
 		}
-		if st.profile != nil || st.creating {
+		if st.profile != nil || st.templates != nil {
 			a.assistantEditor(c, st)
 			return
 		}
@@ -627,7 +624,7 @@ func (a *App) assistantToolbox(c *ui.Context, st *assistantState) {
 			})
 			ui.Row(c).FillWidth().Padding(0, 9, 6, 9).Wrap().Gap(3).Children(func() {
 				for i, tab := range tabs {
-					if toolboxTab(c, tab.title, nil, active == i, tab.group.Count).Clicked() {
+					if compactTab(c, "工具箱", tab.title, nil, active == i, tab.group.Count).Clicked() {
 						active = i
 					}
 				}

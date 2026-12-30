@@ -875,3 +875,72 @@ test('dispatch clears the old draft, keeps the field editable, and a delayed rec
   assert.equal(input.value, 'second')
   assert.equal(send.disabled, false)
 })
+
+test('assistant templates keep drafts local, then submit only the chosen role', async () => {
+  const catalog = require('../../shared/assistantprompts/templates.json')
+  const requests = [], hooks = [], actions = new Map()
+  let cursor, focus, name, prompt
+  const { AssistantPanel } = component('components/AssistantPanel.tsx', {
+    ...surfaces,
+    react: {
+      ...require('react'),
+      useState(initial) {
+        const slot = cursor++
+        if (!(slot in hooks)) hooks[slot] = initial
+        return [hooks[slot], next => { hooks[slot] = typeof next === 'function' ? next(hooks[slot]) : next }]
+      },
+    },
+    'react-native': { ...web,
+      Pressable: props => {
+        if (!props.disabled) actions.set(props.accessibilityLabel ?? props.children.props.children, props.onPress)
+        return null
+      },
+      TextInput: props => {
+        if (props.multiline) prompt = props
+        if (props.accessibilityLabel === '助理名称') name = props
+        return null
+      },
+      FlatList: () => null,
+    },
+    expo: { uuid: { v4: () => 'create-1' } },
+    'expo-router': { useFocusEffect(fn) { focus = fn } },
+    'react-native-safe-area-context': { SafeAreaView: web.View },
+    '@/components/ResultMedia': {}, '@/lib/completions': {}, '@/lib/assistantPresentation': {},
+    '@/lib/completionDevice': {}, '@/lib/assistantAlerts': {}, './Sheet': {},
+    './AssistantAvatar': { AvatarPicker: () => null, randomAvatar: () => 17 },
+    '../../../shared/assistantprompts/templates.json': catalog,
+    '@/lib/api': { api: { async assistant(_gateway, _token, req) {
+      requests.push(req)
+      return { enabled: true, threads: [], messages: [] }
+    } } },
+  })
+  function render() {
+    actions.clear()
+    cursor = 0
+    return renderToStaticMarkup(createElement(AssistantPanel, { gateway: 'test', token: 'test', dock: createElement(web.View) }))
+  }
+  render()
+  const stop = focus()
+  await Promise.resolve()
+  stop()
+  render()
+  actions.get('创建助理')()
+  render()
+  assert.equal(prompt.value, '')
+  actions.get('会话跟进')()
+  assert.match(render(), /创建后可以说/)
+  assert.equal(name.value, '会话跟进助理')
+  name.onChangeText('小助手')
+  prompt.onChangeText('仅关注发布')
+  render()
+  actions.get('完成提醒')()
+  render()
+  assert.match(prompt.value, /忽略中间进度/)
+  actions.get('会话跟进')()
+  render()
+  assert.equal(name.value, '小助手')
+  assert.equal(prompt.value, '仅关注发布')
+  assert.deepEqual(requests.map(r => r.op), ['list'])
+  actions.get('创建')()
+  assert.deepEqual(requests[1], { op: 'create', text: '小助手', avatar: 17, id: 'create-1', profile: { file: 'agent.md', body: '仅关注发布' } })
+})
