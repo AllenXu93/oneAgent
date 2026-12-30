@@ -108,17 +108,28 @@ func (a *App) View(c *ui.Context) {
 			ui.Column(c).FillWidth().Grow(1).Children(func() { a.sessionPanes(c) })
 		})
 	}
-	if a.settings != nil {
-		// Keep the conversation split intact when entering preferences.
-		ui.Row(c).Fill().Children(func() {
-			nav := clampFloat32(width*.19, 156, 224)
-			ui.Column(c).Width(nav).Shrink(0).FillHeight().Children(func() { a.settingsSidebar(c) })
-			ui.Column(c).Basis(0).Grow(1).MinWidth(0).FillHeight().Children(main)
+	content := func() {
+		if a.settings != nil {
+			// Keep the conversation split intact when entering preferences.
+			ui.Row(c).Fill().Children(func() {
+				nav := clampFloat32(width*.19, 156, 224)
+				ui.Column(c).Width(nav).Shrink(0).FillHeight().Children(func() { a.settingsSidebar(c) })
+				ui.Column(c).Basis(0).Grow(1).MinWidth(0).FillHeight().Children(main)
+			})
+		} else if sidebarHidden {
+			main()
+		} else {
+			ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, main).SplitReset(sidebarWidthMin).Fill()
+		}
+	}
+	if _, ok := a.src.(quotaSource); ok && !a.isReadingPaper() {
+		ui.Column(c).Fill().Children(func() {
+			ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(content)
+			a.quotaBar(c)
 		})
-	} else if sidebarHidden {
-		main()
 	} else {
-		ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, main).SplitReset(sidebarWidthMin).Fill()
+		a.quotaOpen = false
+		content()
 	}
 	a.sessionSwitcher(c)
 	if a.island.draftBlocked {

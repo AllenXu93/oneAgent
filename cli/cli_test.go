@@ -675,7 +675,7 @@ func TestCLIListInstallUpgradeUsage(t *testing.T) {
 	tools := fakeTools(t, map[string]string{
 		"npm":    `echo "$@" >> "$MARKS"`,
 		"pi":     `if [ "$1" = "--version" ]; then echo "pi 1.5.0"; else echo "$0 $@" >> "$MARKS"; fi`,
-		"claude": `if [ "$1" = "--version" ]; then echo "claude 2.1.0"; exit 0; fi; printf '%s\n' '{"is_error":false,"result":"You are currently using your subscription to power it\n\nCurrent session: 35% used · resets Nov 5, 11:39am (Asia/Singapore)"}'`,
+		"claude": `if [ "$1" = "--version" ]; then echo "claude 2.1.0"; exit 0; fi; printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"quota","response":{"subscription_type":"subscription","rate_limits":{"five_hour":{"utilization":35}}}}}'`,
 	})
 	call := func(args ...string) (string, int) {
 		var stdout, stderr bytes.Buffer

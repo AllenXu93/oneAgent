@@ -65,10 +65,10 @@ func TestUsageFromFakeCLIs(t *testing.T) {
 	claude, _ := Lookup("claude")
 	h := newHarness(t, claude, "ok")
 	got, err := claude.(UsageReporter).Usage(context.Background(), bin, append(h.env, "FAKE_CLI=claude"))
-	if err != nil || got.Plan != "subscription" || len(got.Windows) != 1 || got.Windows[0].UsedPercent != 35 {
+	if err != nil || got.Plan != "max" || len(got.Windows) != 1 || got.Windows[0].UsedPercent != 35 {
 		t.Fatalf("claude = %+v, %v", got, err)
 	}
-	if !strings.Contains(h.logged(), `"-p" "/usage" "--output-format" "json"`) {
+	if !strings.Contains(h.logged(), `"skip_behaviors":true`) || strings.Contains(h.logged(), "/usage") {
 		t.Fatalf("argv:\n%s", h.logged())
 	}
 
@@ -107,7 +107,7 @@ func TestAgyUsageFromCLI(t *testing.T) {
 		!disabled.Disabled || disabled.Name != "Claude and GPT models · Five Hour Limit" || !disabled.ResetsAt.IsZero() {
 		t.Fatalf("windows = %+v", usage.Windows)
 	}
-	if !strings.Contains(h.logged(), `"--print" "/usage"`) {
+	if !strings.Contains(h.logged(), `"usage" "--output-format" "json"`) || strings.Contains(h.logged(), "/usage") {
 		t.Fatalf("quota command = %q", h.logged())
 	}
 }
@@ -192,4 +192,36 @@ func TestRealClaudeCompact(t *testing.T) {
 		t.Fatalf("no compaction status: %+v", o.events)
 	}
 	t.Log(status)
+}
+
+func TestQuotaProtocolFallbacks(t *testing.T) {
+	h := newHarness(t, claudeDriver{}, "legacy")
+	req := h.request(false)
+	u, err := claudeDriver{}.Usage(context.Background(), req.Bin, req.Env)
+	if err != nil || u.Plan != "subscription" || !strings.Contains(h.logged(), "/usage") {
+		t.Fatalf("legacy Claude: %+v, %v", u, err)
+	}
+	h = newHarness(t, agyDriver{}, "legacy")
+	req = h.request(false)
+	if _, err = (agyDriver{}).Usage(context.Background(), req.Bin, req.Env); err == nil || h.logged() != "" {
+		t.Fatalf("legacy Antigravity must not receive prompts: %v %s", err, h.logged())
+	}
+}
+
+func TestStructuredQuotaWindows(t *testing.T) {
+	u, err := parseClaudeQuota([]byte(`{"subscription_type":"pro","rate_limits":{"five_hour":{"utilization":0},"seven_day":{"utilization":null},"model_scoped":[{"display_name":"Opus","utilization":56.5,"resets_at":"2026-12-31T10:00:00+08:00"}]}}`))
+	if err != nil || len(u.Windows) != 2 || u.Windows[0].UsedPercent != 0 || u.Windows[1].UsedPercent != 56.5 || u.Windows[1].ResetsAt.Hour() != 2 {
+		t.Fatalf("Claude windows: %+v %v", u, err)
+	}
+	u, err = parseClaudeQuota([]byte(`{"rate_limits_available":false,"rate_limits":null}`))
+	if err != nil || len(u.Windows) != 0 {
+		t.Fatalf("non-subscription: %+v %v", u, err)
+	}
+	if _, err = parseClaudeQuota([]byte(`{"rate_limits_available":true,"rate_limits":null}`)); err == nil {
+		t.Fatal("missing subscription response should not replace cached data")
+	}
+	u, err = parseAgyQuota([]byte(`{"status":"SUCCESS","command":{"name":"usage"},"response":"Gemini Models\tWeekly Limit Remaining\t80%\t"}`))
+	if err != nil || len(u.Windows) != 1 || u.Windows[0].UsedPercent != 20 {
+		t.Fatalf("Antigravity text: %+v %v", u, err)
+	}
 }

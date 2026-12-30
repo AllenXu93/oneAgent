@@ -415,9 +415,10 @@ type Installer interface {
 
 | CLI | 来源 |
 |---|---|
-| claude | `claude -p /usage --output-format json`。不调用模型、不消耗额度，也不读凭证文件。输出是文本，解析不了的部分保留原文 |
-| codex | app-server 的 `account/rateLimits/read`（`primary`、`secondary` 窗口，`usedPercent`、`resetsAt`） |
-| pi、agy | 暂不支持，`cli usage` 显示“不支持” |
+| Claude Code | 通过 stream-json 发送 `get_usage` 控制请求，`skip_behaviors` 跳过本地会话扫描。读取 `rate_limits` 下的 5 小时、周和分模型窗口。仅在 CLI 明确不支持该请求时回退到本地 `/usage` 命令 |
+| Codex | app-server 的 `account/rateLimits/read`，按实际窗口时长读取已用比例和重置时间 |
+| Antigravity | 通过 `--help` 检测独立子命令，再用 `agy usage --output-format json` 读取模型组共享的额度。按 `(1 - remaining_fraction) × 100` 换算已用百分比。缺少独立子命令时提示升级，避免把斜杠命令发送给模型 |
+| Pi、Grok | 当前驱动不提供订阅额度 |
 
 `cli usage` 不带名字时列出所有已安装 CLI，某一家失败不影响其他家。
 

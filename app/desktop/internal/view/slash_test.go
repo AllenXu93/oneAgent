@@ -255,7 +255,7 @@ func TestReviewCommandInConversation(t *testing.T) {
 	}
 	app.send("/review")
 	tt.Frame()
-	if !tt.HasText("评审 · Agy") || !tt.HasText("gemini-4-neon-high") {
+	if !tt.HasText("评审 · Antigravity") || !tt.HasText("gemini-4-neon-high") {
 		t.Fatal("last reviewer not selected")
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -276,7 +276,7 @@ func TestReviewChoiceUsesSelectedModel(t *testing.T) {
 	focusComposer(t, app, tt)
 	app.send("/review")
 	tt.Frame()
-	for _, label := range []string{"评审 · Claude", "Agy", "默认", "gemini-test", "开始评审"} {
+	for _, label := range []string{"评审 · Claude", "Antigravity", "默认", "gemini-test", "开始评审"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}
@@ -308,7 +308,7 @@ func TestReviewChooseLinkedAgent(t *testing.T) {
 	app.reviews.tasks = []handoff.Task{{Record: handoff.Record{Source: reviewRef(fs.rows[0], "src"), Request: handoff.Request{Machine: peer.Machine, Engine: peer.Engine}}, Child: &handoff.Child{ID: peer.ManagedID}}}
 	app.send("/review")
 	tt.Frame()
-	for _, label := range []string{"评审 · Claude", "Agy · 现有评审", "开始评审"} {
+	for _, label := range []string{"评审 · Claude", "Antigravity · 现有评审", "开始评审"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}

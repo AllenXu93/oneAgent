@@ -248,13 +248,21 @@ func usageCommand(opts *options) *cobra.Command {
 				return output(reports, opts, stdout)
 			}
 			for _, r := range reports {
+				label := r.CLI
+				if label == "agy" {
+					label = "Antigravity"
+				}
 				switch {
 				case !r.Supported:
-					fmt.Fprintf(stdout, "%s: unsupported\n", r.CLI)
+					fmt.Fprintf(stdout, "%s: unsupported\n", label)
 				case r.Error != "":
-					fmt.Fprintf(stdout, "%s: failed: %s\n", r.CLI, r.Error)
+					fmt.Fprintf(stdout, "%s: failed: %s\n", label, r.Error)
 				default:
-					fmt.Fprintf(stdout, "%s: %s\n", r.CLI, r.Usage.Plan)
+					plan := r.Usage.Plan
+					if plan == "" && len(r.Usage.Windows) == 0 {
+						plan = "no subscription quota available"
+					}
+					fmt.Fprintln(stdout, strings.TrimSpace(label+": "+plan))
 					for _, w := range r.Usage.Windows {
 						if w.Disabled {
 							fmt.Fprintf(stdout, "  %s: disabled\n", w.Name)
@@ -264,7 +272,10 @@ func usageCommand(opts *options) *cobra.Command {
 						if !w.ResetsAt.IsZero() {
 							resets = w.ResetsAt.Local().Format("01-02 15:04")
 						}
-						fmt.Fprintf(stdout, "  %s: %.0f%% used, resets %s\n", w.Name, w.UsedPercent, resets)
+						if resets != "" {
+							resets = ", resets " + resets
+						}
+						fmt.Fprintf(stdout, "  %s: %.0f%% used%s\n", w.Name, w.UsedPercent, resets)
 					}
 				}
 			}

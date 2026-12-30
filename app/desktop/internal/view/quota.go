@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
@@ -36,36 +37,81 @@ func (a *App) showQuota(engineID, machine, name string) {
 	if engineID == "" {
 		return
 	}
-	fetcher, ok := a.src.(quotaSource)
+	a.quotaOpen = false
+	_, ok := a.src.(quotaSource)
 	if !ok {
 		a.quota = &quotaTip{engine: engineID, name: name, err: "当前数据源不支持读取额度"}
 		a.invalidate()
 		return
 	}
-	if name == "" {
+	if name == "" || engineID == "agy" {
 		name = engineLabel(engineID)
 	}
-	a.quota = &quotaTip{engine: engineID, name: name, loading: true}
+	if q := a.settingsQuotas[machine]; q != nil && !q.due(time.Now()) && q.err == "" {
+		for _, report := range q.reports {
+			if report.engine == engineID && !report.loading && !report.stale && report.err == "" && report.quota.Error == "" {
+				a.quota = &quotaTip{engine: engineID, name: name, quota: report.quota}
+				a.invalidate()
+				return
+			}
+		}
+	}
+	tip := &quotaTip{engine: engineID, name: name, loading: true}
+	a.quota = tip
 	a.invalidate()
+	a.readQuota(machine, engineID, func(quota source.AgentQuota, err error) {
+		if a.quota != tip {
+			return
+		}
+		tip.loading = false
+		tip.quota = quota
+		if err != nil {
+			tip.err = err.Error()
+		}
+	})
+}
+
+type quotaKey struct{ machine, engine string }
+type quotaCallback func(source.AgentQuota, error)
+
+// Concurrent consumers of one account share a single subprocess. The view
+// owns the callbacks and runs them on the main thread.
+func (a *App) readQuota(machine, engineID string, done quotaCallback) {
+	key := quotaKey{machine, engineID}
+	if a.quotaReads == nil {
+		a.quotaReads = make(map[quotaKey][]quotaCallback)
+	}
+	a.quotaReads[key] = append(a.quotaReads[key], done)
+	if len(a.quotaReads[key]) > 1 {
+		return
+	}
+	parent := a.quotaContext()
+	fetcher := a.src.(quotaSource)
 	a.watching.Add(1)
 	go func() {
 		defer a.watching.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		ctx, cancel := context.WithTimeout(parent, sendTimeout)
 		defer cancel()
 		quota, err := fetcher.Quota(ctx, engineID, machine)
 		a.onMain(func() {
-			if a.quota == nil || a.quota.engine != engineID {
-				return // closed or replaced while the CLI was answering
+			callbacks := a.quotaReads[key]
+			delete(a.quotaReads, key)
+			if parent.Err() != nil {
+				return
 			}
-			a.quota.loading = false
-			if err != nil {
-				a.quota.err = err.Error()
-			} else {
-				a.quota.quota = quota
+			for _, fn := range callbacks {
+				fn(quota, err)
 			}
 			a.invalidate()
 		})
 	}()
+}
+
+func (a *App) quotaContext() context.Context {
+	if a.quotaRefreshCtx != nil {
+		return a.quotaRefreshCtx
+	}
+	return context.Background()
 }
 
 // slashUsage shows the current conversation's agent quota.

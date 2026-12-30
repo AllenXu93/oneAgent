@@ -91,7 +91,7 @@ claude: subscription
 
 Claude、Codex 和 Antigravity CLI（agy）支持。agy 报告按模型组共享的周额度和五小时额度。Grok 订阅在原生 CLI 的 `/usage` 或 Grok 网页的设置中查看，Pi 取决于所选供应商。
 
-桌面端「设置 → 用量 → 订阅额度」可以查看各台机器上已安装 CLI 的账户额度。下方的 token 和花费统计仍按所选日期范围汇总。
+桌面端点底栏「已用」可查看本机订阅额度和重置时间。「设置 → Agent」可切换到其他机器。「使用详情与历史」打开消耗统计，按所选时间范围汇总 token 和估算费用。
 
 ## 运行 session
 

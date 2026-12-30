@@ -107,7 +107,7 @@ func TestCodexBranchButtonOpensComposerAndOnlyForksOnSend(t *testing.T) {
 	}
 }
 
-// Agy copies history, so a prompt branches through the reply before it and a
+// Antigravity copies history, so a prompt branches through the reply before it and a
 // reply branches through itself.
 func TestAgyPromptBranchesThroughThePreviousReply(t *testing.T) {
 	turn := &model.Turn{ID: "t1", Status: "done", Blocks: []*model.Block{
@@ -141,10 +141,10 @@ func TestAgyPromptBranchesThroughThePreviousReply(t *testing.T) {
 
 func TestAgySlashForkCopiesThroughTheLastReply(t *testing.T) {
 	fs := newFakeSource(t)
-	fs.engineCatalog = []source.EngineInfo{{ID: "agy", Name: "Agy", Installed: true}}
+	fs.engineCatalog = []source.EngineInfo{{ID: "agy", Name: "Antigravity", Installed: true}}
 	app := New(fs)
 	defer app.watching.Wait()
-	s := model.Session{Key: "c:agy:source", Engine: "agy", Title: "Agy", CWD: "/repo"}
+	s := model.Session{Key: "c:agy:source", Engine: "agy", Title: "Antigravity", CWD: "/repo"}
 	turn := &model.Turn{ID: "t1", Status: "done", Blocks: []*model.Block{
 		{Kind: model.BlockUser, MessageID: "u1"},
 		{Kind: model.BlockAssistant, MessageID: "a1"},
@@ -170,10 +170,10 @@ func TestAgySlashForkCopiesThroughTheLastReply(t *testing.T) {
 // the copy button must carry the exact reply's durable ID through the composer.
 func TestAgyCopyFromSummaryUsesSelectedReplyID(t *testing.T) {
 	fs := newFakeSource(t)
-	fs.engineCatalog = []source.EngineInfo{{ID: "agy", Name: "Agy", Installed: true}}
+	fs.engineCatalog = []source.EngineInfo{{ID: "agy", Name: "Antigravity", Installed: true}}
 	app := New(fs)
 	defer app.watching.Wait()
-	s := model.Session{Key: "c:agy:original", NativeID: "original", Engine: "agy", Title: "Agy 测试", CWD: "/repo"}
+	s := model.Session{Key: "c:agy:original", NativeID: "original", Engine: "agy", Title: "Antigravity 测试", CWD: "/repo"}
 	events := []engine.Event{
 		{TurnID: "t1", Type: engine.TypeAssistant, Text: strings.Repeat("长", 220) + "1", MessageID: "first"},
 		{TurnID: "t2", Type: engine.TypeAssistant, Text: strings.Repeat("长", 220) + "2", MessageID: "second"},
@@ -193,7 +193,7 @@ func TestAgyCopyFromSummaryUsesSelectedReplyID(t *testing.T) {
 	app.selected, app.detail = s.Key, d
 	tt := ui.NewTester(func(c *ui.Context) { app.messageMeta(c, v, b, "", false, b.Text, "") }, 480, 80)
 	tt.Frame()
-	if err := tt.Click("复制到新 Agy 聊天"); err != nil {
+	if err := tt.Click("复制到新 Antigravity 聊天"); err != nil {
 		t.Fatal(err)
 	}
 	app.watching.Wait()

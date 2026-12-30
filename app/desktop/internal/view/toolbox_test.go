@@ -363,7 +363,7 @@ func TestToolboxUnreportedWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Frame()
-	if !w.HasText("92814 tokens") || !w.HasText("最近一次调用") || !w.HasText("Agy 记录了用量，但未提供窗口上限，无法计算占用比例。") {
+	if !w.HasText("92814 tokens") || !w.HasText("最近一次调用") || !w.HasText("Antigravity 记录了用量，但未提供窗口上限，无法计算占用比例。") {
 		t.Fatalf("missing usage or explanation: %q", w.Texts())
 	}
 }
@@ -603,7 +603,7 @@ func TestToolboxAgyContextWindow(t *testing.T) {
 	}
 
 	s := model.Session{
-		Key: "agy-1", Engine: "agy", NativeID: "conv-1", Title: "Agy Context",
+		Key: "agy-1", Engine: "agy", NativeID: "conv-1", Title: "Antigravity Context",
 		Model: "gemini-4-neon-high", CWD: t.TempDir(), Updated: now,
 	}
 	src := newFakeSource(t)
@@ -620,7 +620,7 @@ func TestToolboxAgyContextWindow(t *testing.T) {
 		t.Fatalf("expected 36%% pill on toolbox anchor, got %q", w.Texts())
 	}
 	clickAccess(t, w, "会话工具箱")
-	for _, want := range []string{"36% 已用", "184k / 512k tokens", "剩余 328k tokens", "系统工具", "技能", "实测窗口", "Agy · gemini-4-neon"} {
+	for _, want := range []string{"36% 已用", "184k / 512k tokens", "剩余 328k tokens", "系统工具", "技能", "实测窗口", "Antigravity · gemini-4-neon"} {
 		if !w.HasText(want) {
 			t.Fatalf("missing %q in toolbox texts %q", want, w.Texts())
 		}

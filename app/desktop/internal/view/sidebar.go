@@ -100,7 +100,13 @@ func (a *App) sidebar(c *ui.Context) {
 			// this window answers to: the list is not a second sheet, and a
 			// selected row is the only thing raised above the chrome.
 			ui.Divider(c)
-			ui.Column(c).Grow(1).FillWidth().Padding(4, 9, 4, 9).Children(func() {
+			gutter := float32(9)
+			if home {
+				// Put the gutter inside the list so its scrollbar cannot
+				// intercept clicks at the right edge of a session row.
+				gutter = 0
+			}
+			ui.Column(c).Grow(1).FillWidth().Padding(4, gutter).Children(func() {
 				if home {
 					a.homeView(c, a.treeCache.timeline)
 					return
@@ -483,9 +489,13 @@ func (a *App) filterButton(c *ui.Context) {
 	for _, label := range a.windowOptions()[1:] {
 		windows = append(windows, pickOption{label: label, value: label, checked: a.windowChoice == label})
 	}
+	agents := multiSidebarFilter("Agent", "全部 Agent", a.engineOptions(), &a.engineChoices)
+	for i := range agents.options {
+		agents.options[i].label = engineDisplayID(agents.options[i].label)
+	}
 	groups := []sidebarFilterGroup{
 		multiSidebarFilter("工作空间", "全部工作空间", a.homeWorkspaceNames(), &a.workspaceChoices),
-		multiSidebarFilter("Agent", "全部 Agent", a.engineOptions(), &a.engineChoices),
+		agents,
 		multiSidebarFilter("状态", "全部状态", []string{"仅活跃", "运行中", "待处理", "待回答", "已结束", "已完成", "失败", sidebarArchived}, &a.statusChoices),
 		{label: "最近更新时间", options: windows, pick: func(value string) { a.windowChoice = value }},
 	}
