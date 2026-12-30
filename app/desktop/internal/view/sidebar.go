@@ -101,6 +101,9 @@ func (a *App) sidebar(c *ui.Context) {
 			// selected row is the only thing raised above the chrome.
 			ui.Divider(c)
 			ui.Column(c).Grow(1).FillWidth().Padding(4, 9, 4, 9).Children(func() {
+				if len(all) == 0 && len(roots) == 0 && (a.loadingList || a.listErr != "") {
+					return
+				}
 				if home {
 					a.homeView(c, a.treeCache.timeline)
 					return

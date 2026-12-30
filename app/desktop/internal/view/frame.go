@@ -392,13 +392,19 @@ func (a *App) main(c *ui.Context) {
 					if ui.PrimaryButton(c, "重试").Clicked() {
 						a.openSessionRoute(a.selected)
 					}
-				case len(a.sessions) == 0:
+				case len(a.sessions) == 0 && a.loadingList:
+					ui.Spinner(c)
+					ui.Text(c, "正在加载会话…").TextColor(t.TextMuted)
+				case len(a.sessions) == 0 && a.listErr != "":
 					a.mark(c)
-					ui.Text(c, "oneAgent").FontSize(22).Bold()
-					ui.Text(c, "新建对话，或先添加一个工作空间").TextColor(t.TextMuted)
-					if a.listErr != "" {
-						ui.Text(c, a.listErr).FontSize(11).TextColor(t.Danger).TextAlign(ui.Center)
+					ui.Text(c, a.listErr).TextColor(t.Danger).TextAlign(ui.Center).Tooltip(a.listErrTip())
+					if ui.Button(c, "重试").Disabled(a.refreshing).Clicked() {
+						a.refreshAsync(true)
 					}
+				case len(a.sessions) == 0:
+					launchMark(c, 0.62, false)
+					ui.Text(c, "欢迎使用 oneAgent").FontSize(22).Bold()
+					ui.Text(c, "选择项目目录和 Agent，发送第一条消息。").TextColor(t.TextMuted).TextAlign(ui.Center)
 					ui.Text(c, a.status).FontSize(11).TextColor(t.TextMuted)
 				default:
 					a.mark(c)

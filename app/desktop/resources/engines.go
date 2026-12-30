@@ -21,7 +21,13 @@ var (
 	piIcon []byte
 	//go:embed engines/agy.png
 	agyIcon []byte
+	// Same white Grok mark as mobile/assets/engines (LobeHub-LICENSE.txt).
+	//go:embed engines/grok.png
+	grokIcon []byte
 )
+
+// GrokMark is white and needs a dark background.
+var GrokMark = mustBitmap(grokIcon)
 
 var engineIcons = map[string]ui.ImageSource{}
 

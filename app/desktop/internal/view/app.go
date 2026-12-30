@@ -116,6 +116,7 @@ type App struct {
 	// line in the window can say what happened without the protocol noise.
 	listErrDetail string
 	refreshing    bool
+	loadingList   bool
 	started       bool
 	status        string
 	// edit is the small inline form above the tree: renaming a session or a
@@ -474,19 +475,35 @@ func (a *App) refreshAsync(openFirst bool) {
 		return
 	}
 	a.refreshing = true
+	a.loadingList = true
 	go func() {
-		ctx := context.Background()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 		// A manual refresh should see a session another process just wrote,
 		// not just what the last daemon upload left in the store.
 		a.src.Refresh(ctx)
 		sessions, err := a.src.List(ctx)
 		status := a.src.Status()
+		// Open the first local chat without waiting for gateway metadata.
+		a.onMain(func() {
+			a.loadingList = false
+			a.status = status
+			if err != nil {
+				a.setListErr("读取 session 列表失败，稍后会自动重试", err.Error())
+			} else {
+				a.setListErr("", "")
+				a.setSessions(sessions)
+				if openFirst && a.selected == "" && len(a.sessions) > 0 &&
+					a.assistant == nil && a.settings == nil && a.board == nil && a.newChat == nil && a.recap == nil {
+					a.openSession(a.sessions[0].Key)
+				}
+			}
+		})
 		workspaces, wsErr := a.src.Workspaces(ctx)
 		groups, groupsErr := a.src.WorkspaceGroups(ctx)
 		machines, _ := a.src.Machines(ctx)
 		a.onMain(func() {
 			a.refreshing = false
-			a.status = status
 			if wsErr == nil {
 				a.setWorkspaces(workspaces)
 			}
@@ -495,15 +512,6 @@ func (a *App) refreshAsync(openFirst bool) {
 			}
 			if machines != nil {
 				a.machines = machines
-			}
-			if err != nil {
-				a.setListErr("读取 session 列表失败，稍后会自动重试", err.Error())
-			} else {
-				a.setListErr("", "")
-				a.setSessions(sessions)
-				if openFirst && a.assistant == nil && a.settings == nil && a.board == nil && a.selected == "" && len(a.sessions) > 0 {
-					a.openSession(a.sessions[0].Key)
-				}
 			}
 			if a.win != nil {
 				a.win.Invalidate()

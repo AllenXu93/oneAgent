@@ -7,6 +7,7 @@ import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronDown, ChevronRight, Eye, EyeOff } from 'lucide-react-native'
 
+import { LaunchMark } from './LaunchMark'
 import { ApiError, errorMessage } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { verifyConnection } from '@/lib/connection'
@@ -38,9 +39,7 @@ export function GatewayLogin() {
       >
         <View style={styles.loginForm}>
           <View style={styles.loginIntro}>
-            <View aria-hidden style={[styles.mark, { backgroundColor: c.accent }]}>
-              <Text allowFontScaling={false} style={[styles.markText, { color: c.accentText }]}>1A</Text>
-            </View>
+            <LaunchMark compact />
             <Text accessibilityRole="header" style={[styles.loginTitle, { color: c.text }]}>连接到 oneAgent</Text>
             <Text style={[styles.lead, { color: c.muted }]}>
               通过网关查看会话和发送消息。Agent 在你的机器上运行。
@@ -88,7 +87,8 @@ function GatewayHelp() {
   const hintStyle = [styles.hintText, { color: c.muted }]
   return (
     <View style={styles.helpContent}>
-      <Text style={hintStyle}>确认网关地址和端口，并检查当前网络能否访问网关。</Text>
+      <Text style={hintStyle}>在电脑上配置并运行 oneagent serve，填入手机可以访问的网关地址和端口。</Text>
+      <Text style={hintStyle}>从网关配置 [gateway.tokens] 获取这台手机的 secret，或向管理员索取。发送消息需要 control 权限。</Text>
       {Platform.OS === 'ios' ? (
         <>
           <Text style={hintStyle}>
@@ -264,24 +264,13 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 8,
   },
-  mark: {
-    width: 44,
-    height: 44,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  markText: {
-    fontSize: 18,
-    fontWeight: '700',
-    letterSpacing: -0.5,
-  },
   loginTitle: {
-    fontSize: 30,
+    textAlign: 'center',
+    fontSize: 25,
     fontWeight: '700',
   },
   lead: {
+    textAlign: 'center',
     fontSize: 15,
     lineHeight: 22,
   },
