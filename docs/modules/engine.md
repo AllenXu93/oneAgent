@@ -12,6 +12,8 @@
 | `registry.go` | 驱动注册与按 ID 查找 |
 | `messages.go`、`driver/message` | 可选的 `MessageDriver` 提供提示词、附件及会话链接的双向转换 |
 | `driver/<cli>/message.go` | 特定 CLI 的文件清单和内嵌文件格式 |
+| `actions.go`、`interactive.go`、`driver/action` | 托管轮次内的请求、回复校验、过期与处理状态 |
+| `driver/{codex,claude,pi,acp}/actions.go` | 原生审批与问答请求解析及回复编码 |
 | `<cli>.go` | 该 CLI 的驱动实现 |
 | `<cli>_acp.go` / `<cli>_stream.go` / `<cli>_rpc.go` | 该 CLI 的长连接/RPC 传输 |
 | `<cli>_archive.go` | 可选的 `SessionArchiver` 实现。Codex 通过 app-server 读取会话状态并归档或恢复，不启动模型轮次 |

@@ -240,14 +240,17 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		out, err := fleetService.Usage(ctx, store.UsageOptions{From: p.From, To: p.To, Engine: p.Engine})
 		writeFleet(w, out, err)
 	})
-	serveFleet("POST /fleet/new", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+	newSession := func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p FleetNewSession
 		if !decodeRequest(w, r, &p) {
 			return
 		}
+		p.Interactive = p.Interactive || r.URL.Path == "/fleet/new/interactive"
 		out, err := fleetService.NewSession(ctx, p)
 		writeFleet(w, out, err)
-	})
+	}
+	serveFleet("POST /fleet/new", newSession)
+	serveFleet("POST /fleet/new/interactive", newSession)
 	serveFleet("POST /fleet/send-receipt", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p FleetSendReceipt
 		if !decodeRequest(w, r, &p) {

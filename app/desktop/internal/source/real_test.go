@@ -500,12 +500,12 @@ func TestNewSessionSendsTheMachineAndKeepsTheRoute(t *testing.T) {
 	}}
 	s := &Sessions{cfg: config.Config{Machine: "mac"}, conversations: d, prefs: uiPrefs{}}
 	result, err := s.NewSession(context.Background(), NewSessionRequest{
-		Engine: "claude", Machine: "cloud", Dir: "/srv/cloud", Text: "hello", Model: "m1",
+		Engine: "claude", Machine: "cloud", Dir: "/srv/cloud", Text: "hello", Model: "m1", Interactive: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.newReq.Machine != "cloud" || d.newReq.Dir != "/srv/cloud" || d.newReq.Text != "hello" {
+	if !d.newReq.Interactive || d.newReq.Machine != "cloud" || d.newReq.Dir != "/srv/cloud" || d.newReq.Text != "hello" {
 		t.Fatalf("request = %+v", d.newReq)
 	}
 	if result.Key != "r:cloud:claude:n1" || result.ManagedID != "m1" {

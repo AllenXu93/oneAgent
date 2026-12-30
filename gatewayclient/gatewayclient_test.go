@@ -140,6 +140,10 @@ func TestDispatchMapsCommandsToRoutes(t *testing.T) {
 		command store.Command
 	}{
 		{
+			name: "interactive", path: "/v1/sessions/interactive",
+			command: store.Command{Kind: "run", Engine: "pi", Prompt: "hi", CWD: "/repo", Interactive: true},
+			check:   func(body map[string]any) bool { return body["machine"] == "gpu-1" && body["engine"] == "pi" },
+		}, {
 			name: "run", path: "/v1/sessions",
 			command: store.Command{Kind: "run", Engine: "claude", CWD: "/repo", Resume: "n1", Fork: true, Name: "branch", Prompt: "hi"},
 			check: func(body map[string]any) bool {

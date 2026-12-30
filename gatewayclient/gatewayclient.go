@@ -271,7 +271,10 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 		// Older gateways may drop fork fields while translating the HTTP
 		// request. An explicit route makes those gateways reject a copy.
 		path := "/v1/sessions"
-		if command.IsAgyCopy() {
+		if command.Interactive {
+			// A legacy gateway must reject this request, never run it unattended.
+			path += "/interactive"
+		} else if command.IsAgyCopy() {
 			path += "/copy-history"
 		}
 		return c.command(ctx, http.MethodPost, path, body)
@@ -287,6 +290,17 @@ func (c *Client) Dispatch(ctx context.Context, machine string, command store.Com
 			ManagedID: command.ID, AttachmentIDs: command.AttachmentIDs, RequestID: command.RequestKey,
 		}
 		return c.command(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(ref.String())+"/messages", body)
+
+	case "reply_action":
+		ref, err := refOf(machine, command)
+		if err != nil {
+			return "", err
+		}
+		if command.ActionReply == nil {
+			return "", errors.New("gateway: an action reply is required")
+		}
+		path := "/v1/sessions/" + url.PathEscape(ref.String()) + "/turns/" + url.PathEscape(command.TurnID) + "/actions/" + url.PathEscape(command.ActionID)
+		return "", c.do(ctx, http.MethodPost, path, command.ActionReply, nil)
 
 	case "queue":
 		ref, err := refOf(machine, command)

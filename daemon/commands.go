@@ -98,7 +98,7 @@ func (d *daemon) executeWithUploads(ctx context.Context, payload []byte, source 
 			Engine: command.Engine, CWD: command.CWD, Resume: command.Resume, Fork: command.Fork, ForkAt: command.ForkAt,
 			Force: command.Force, Name: command.Name, Workspace: command.Workspace,
 			CreateWorkspace: command.CreateWorkspace, Worktree: command.Worktree,
-			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort},
+			Settings: session.SessionSettings{Model: command.Model, Effort: command.Effort, Interactive: command.Interactive},
 			Turn:     session.TurnSpec{Prompt: imagePrompt(command.Prompt, command.Images), Images: command.Images, RuntimeContext: command.TaskContext, ServiceTier: command.ServiceTier},
 		}
 		if command.Kind == "fork" || command.Fork {

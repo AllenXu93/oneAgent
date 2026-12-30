@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine/driver/pi"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
@@ -356,14 +357,22 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		args = append(args, "--extension", extension)
 		cleanupExtension = func() { _ = os.Remove(extension) }
 	}
+	actions := newTurnActions(req, sink)
 	rpc, err := startRPC(ctx, "pi", piCodec, req, sink, args, rpcHandlers{
+		interactive: func(in rpcIncoming, send func(any) error) bool {
+			if !req.Interactive || req.NoTools {
+				return false
+			}
+			r, ok := pi.Interaction(in.params)
+			return ok && actions.offer(in.id, r, send, false)
+		},
 		notify: func(_ string, _, raw json.RawMessage) {
 			if held != nil {
 				held.observe(raw)
 			}
 			t.handle(raw)
 		},
-		// Only an extension's dialog gets here, and nobody is there to answer it.
+		// Unsupported or non-interactive dialogs are cancelled by the codec.
 		request: func(method string) {
 			deliver(sink, Event{Type: TypeNotice, Text: "pi unhandled extension request: " + method}, nil)
 		},
@@ -376,24 +385,40 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 	if held != nil {
 		held.rpc, held.closeFn = rpc, closeHeld(rpc.stdin, p)
 	}
-	if req.Adopt == nil {
+	// Extensions can block the prompt RPC itself on a dialog. Expose
+	// ReplyAction before waiting for that response.
+	asyncBegin := req.Adopt == nil && req.Interactive && !req.NoTools
+	if req.Adopt == nil && !asyncBegin {
 		if err = t.begin(ctx, rpc, req, images); err != nil {
+			defer actions.close()
 			p.kill()
 			<-p.done
 			_ = rpc.stdin.Close()
 			cleanupExtension()
 			return nil, err
 		}
-	} else if req.Fork {
+	} else if req.Adopt != nil && req.Fork {
 		t.adoptForkID(ctx, rpc)
 	}
 	done := make(chan Result, 1)
 	go func() {
+		if asyncBegin {
+			if err := t.begin(ctx, rpc, req, images); err != nil {
+				p.kill()
+				<-p.done
+				_ = rpc.stdin.Close()
+				cleanupExtension()
+				actions.close()
+				done <- Result{Err: err}
+				return
+			}
+		}
 		select {
 		case <-t.done:
 			if held != nil {
 				gate.close()
 				cleanupExtension()
+				actions.close()
 				done <- t.result(req, nil)
 				return
 			}
@@ -409,6 +434,7 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		}
 		_ = rpc.stdin.Close()
 		cleanupExtension()
+		actions.close()
 		done <- t.result(req, p.err)
 	}()
 	steer := func(steerCtx context.Context, text string) error {
@@ -439,6 +465,9 @@ func (d piDriver) Start(ctx context.Context, req Request, sink Sink) (*Turn, err
 		return steerRPCError(err)
 	}
 	turn := &Turn{Steer: steer, Done: done}
+	if req.Interactive && !req.NoTools {
+		turn.ReplyAction = actions.reply
+	}
 	if held != nil {
 		turn.Held = held
 	}
@@ -477,7 +506,7 @@ func (t *piTurn) adoptForkID(ctx context.Context, rpc *rpcConn) {
 }
 
 func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []map[string]string) error {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	setup, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	var state struct {
 		SessionID string `json:"sessionId"`
@@ -487,7 +516,7 @@ func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []
 			ContextWindow int    `json:"contextWindow"`
 		} `json:"model"`
 	}
-	if err := rpc.call(ctx, "get_state", nil, &state); err != nil {
+	if err := rpc.call(setup, "get_state", nil, &state); err != nil {
 		// Only this exact refusal proves the ID is unusable. Other failures leave it valid.
 		if req.Resume != "" && !req.Fork && strings.Contains(err.Error(), "No session found matching") {
 			err = sessionInvalid{err}
@@ -521,6 +550,9 @@ func (t *piTurn) begin(ctx context.Context, rpc *rpcConn, req Request, images []
 	}
 	var prompted struct {
 		Disposition string `json:"disposition"`
+	}
+	if !req.Interactive || req.NoTools {
+		ctx = setup
 	}
 	if err := rpc.call(ctx, "prompt", params, &prompted); err != nil {
 		return fmt.Errorf("pi prompt: %w", err)
@@ -576,7 +608,7 @@ var piCodec = rpcCodec{
 			switch env.Method {
 			case "select", "confirm", "input", "editor":
 				id, _ := json.Marshal(env.ID)
-				return rpcIncoming{kind: rpcRequest, id: id, method: env.Method}
+				return rpcIncoming{kind: rpcRequest, id: id, method: env.Method, params: line}
 			}
 			return rpcIncoming{}
 		}

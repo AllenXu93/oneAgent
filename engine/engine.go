@@ -256,7 +256,7 @@ type Request struct {
 	// Deltas go only to Sink, never into a transcript, and share a StreamID with the
 	// complete event. A driver that cannot stream simply reports the complete events.
 	Deltas      bool
-	Interactive bool // run Codex with approval and user-input requests
+	Interactive bool // route native approval and user-input requests to the session owner
 }
 
 // Sink receives a running turn's output. Unset callbacks are skipped.

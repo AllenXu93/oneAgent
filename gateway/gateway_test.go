@@ -556,6 +556,22 @@ func TestUsageFiltersToAllowedMachines(t *testing.T) {
 	}
 }
 
+func TestInteractiveCreateRequiresControlAndUpdatedDaemon(t *testing.T) {
+	f := newFixture(t)
+	const path = "/v1/sessions/interactive"
+	const body = `{"machine":"gpu-1","engine":"claude","cwd":"/repo","prompt":"test"}`
+	if rec := f.request(t, http.MethodPost, path, readToken, body); rec.Code != http.StatusForbidden || len(f.commands) != 0 {
+		t.Fatal(rec.Code)
+	}
+	if rec := f.request(t, http.MethodPost, path, controlToken, body); rec.Code != http.StatusAccepted || len(f.commands) != 1 {
+		t.Fatal(rec.Code)
+	}
+	cmd := f.commands[0].command
+	if !cmd.Interactive || cmd.RequiredVersion() != 16 {
+		t.Fatal(cmd)
+	}
+}
+
 func TestCreateDispatchesARun(t *testing.T) {
 	f := newFixture(t)
 	rec := f.request(t, http.MethodPost, "/v1/sessions", controlToken,

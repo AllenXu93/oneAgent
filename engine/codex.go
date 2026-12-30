@@ -549,7 +549,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		models, cleanup = noTools.models, noTools.cleanup
 	}
 	actions := &codexActions{
-		pending: map[string]*codexAction{}, sink: sink,
+		turnActions: newTurnActions(req, sink),
 		owns: func(thread, turn string) bool {
 			t.mu.Lock()
 			defer t.mu.Unlock()
@@ -605,6 +605,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 	}
 	done := make(chan Result, 1)
 	go func() {
+		defer actions.close()
 		select {
 		case <-t.done:
 			if held != nil {

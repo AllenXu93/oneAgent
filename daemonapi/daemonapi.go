@@ -125,10 +125,11 @@ type FleetMachine struct {
 // FleetNewSession is the first message of a new conversation. Machine empty
 // or equal to this machine's name starts it locally.
 type FleetNewSession struct {
-	Engine    string `json:"engine"`
-	Machine   string `json:"machine,omitempty"`
-	Dir       string `json:"dir,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
+	Interactive bool   `json:"interactive,omitempty"`
+	Engine      string `json:"engine"`
+	Machine     string `json:"machine,omitempty"`
+	Dir         string `json:"dir,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
 	// CreateWorkspace registers Dir as a workspace of this name on the machine
 	// that runs the session, and starts there.
 	CreateWorkspace string   `json:"create_workspace,omitempty"`

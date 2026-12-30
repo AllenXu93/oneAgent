@@ -95,7 +95,11 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	}
 	dirReq := req
 	dirReq.WorkspaceRules, dirReq.RuntimeContext = "", ""
-	args := []string{"acp", "--dangerously-skip-permissions"}
+	interactive := req.Interactive && !req.NoTools
+	args := []string{"acp"}
+	if !interactive {
+		args = append(args, "--dangerously-skip-permissions")
+	}
 	if req.NoTools {
 		args = []string{"acp", "--agent", agyAgentName(req.SystemPrompt)}
 	}
@@ -103,7 +107,16 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	if err != nil {
 		return nil, err
 	}
+	actions := newTurnActions(req, sink)
 	rpc, err := startRPC(ctx, "agy ACP", acpRPC, req, sink, args, rpcHandlers{
+		interactive: actions.acpHandler(interactive, func() string {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if t.ended {
+				return ""
+			}
+			return t.state.Session
+		}),
 		notify: t.notify, reply: t.reply,
 		request: func(method string) {
 			sink.Event(Event{Type: TypeNotice, Text: "agy unhandled request: " + method})
@@ -123,6 +136,7 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 	}
 	done := make(chan Result, 1)
 	go func() {
+		defer actions.close()
 		select {
 		case <-t.done:
 			_ = rpc.stdin.Close()
@@ -144,9 +158,13 @@ func startAgyACP(ctx context.Context, req Request, sink Sink) (*Turn, error) {
 				Err: firstErr(t.providerError, p.err, errors.New("agy ACP closed before prompt completion"))}
 		}
 	}()
-	return &Turn{Done: done, Steer: func(ctx context.Context, text string) error {
+	turn := &Turn{Done: done, Steer: func(ctx context.Context, text string) error {
 		return t.steer(ctx, rpc, text)
-	}}, nil
+	}}
+	if interactive {
+		turn.ReplyAction = actions.reply
+	}
+	return turn, nil
 }
 
 type agyACPOption struct {
@@ -248,7 +266,7 @@ func (t *agyACPTurn) begin(ctx context.Context, rpc *rpcConn) error {
 	options := opened.Options
 	resolved := opened.Models.Current
 	mode := "accept-edits"
-	if req.NoTools {
+	if req.NoTools || req.Interactive {
 		mode = ""
 	}
 	for _, setting := range []struct{ id, value string }{

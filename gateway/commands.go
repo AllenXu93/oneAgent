@@ -40,7 +40,7 @@ func (g *Gateway) create(w http.ResponseWriter, r *http.Request) error {
 		return badRequest("prompt is required")
 	}
 	command := store.Command{
-		Kind: "run", Engine: req.Engine, CWD: req.CWD, Workspace: req.Workspace,
+		Kind: "run", Engine: req.Engine, CWD: req.CWD, Workspace: req.Workspace, Interactive: r.URL.Path == "/v1/sessions/interactive",
 		CreateWorkspace: req.CreateWorkspace, Worktree: req.Worktree,
 		Resume: req.Resume, Fork: req.Fork, ForkAt: req.ForkAt, Force: req.Force,
 		Name: req.Name, Prompt: req.Prompt, Model: req.Model, Effort: req.Effort, ServiceTier: req.ServiceTier,

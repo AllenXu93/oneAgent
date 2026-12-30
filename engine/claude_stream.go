@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/engine/driver/claude"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
 )
 
@@ -203,10 +204,40 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 		held = newClaudeHeld(req.Resume)
 		held.input, held.proc, held.closeFn = input, p, closeHeld(writer, p)
 	}
+	actions := newTurnActions(req, sink)
+	interactive := req.Interactive && !req.NoTools
 	// A held turn keeps reading after its result, so the result is read under this lock.
 	var parsing sync.Mutex
 	var native string
 	p.follow(ctx, func(line []byte) {
+		if interactive && bytes.Contains(line, []byte(`"request_id"`)) {
+			var control claude.Control
+			if json.Unmarshal(line, &control) == nil && control.ID != "" {
+				id, _ := json.Marshal(control.ID)
+				switch control.Type {
+				case "control_cancel_request":
+					actions.resolve(actionID(id), nil)
+					return
+				case "control_request":
+					send := func(result any) error {
+						data, err := json.Marshal(control.Response(result))
+						if err != nil {
+							return err
+						}
+						input.writeMu.Lock()
+						defer input.writeMu.Unlock()
+						return input.writeLine(ctx, append(data, '\n'))
+					}
+					r, ok := control.Interaction(req.CWD)
+					if !ok || !actions.offer(id, r, send, false) {
+						if err := send(claude.Denied()); err != nil {
+							p.kill()
+						}
+					}
+					return
+				}
+			}
+		}
 		if held != nil {
 			held.observe(line)
 		}
@@ -236,6 +267,7 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 	}
 	done := make(chan Result, 1)
 	go func() {
+		defer actions.close()
 		finished := false
 		select {
 		case <-input.done:
@@ -292,6 +324,9 @@ func claudeStream(ctx context.Context, req Request, sink Sink, prompt any, parse
 		return rejectedSteer{err}
 	}
 	turn := &Turn{Steer: steer, Done: done}
+	if interactive {
+		turn.ReplyAction = actions.reply
+	}
 	if held != nil {
 		turn.Held = held
 		turn.Steer = func(ctx context.Context, text string) error {
