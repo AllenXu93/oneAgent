@@ -16,6 +16,7 @@ import (
 )
 
 type job struct {
+	Kind            string `json:"-"`
 	Session         string
 	Turn            string
 	Since, Finished time.Time
@@ -153,7 +154,7 @@ type pendingJob struct {
 	path string
 }
 
-func (s Store) applyBatch(ctx context.Context, jobs []pendingJob, selectNotes Selector, scheduled bool) error {
+func (s Store) applyBatch(ctx context.Context, jobs []pendingJob, selectNotes classifier, scheduled bool) error {
 	b, err := s.Read()
 	if err != nil {
 		return err
@@ -169,27 +170,26 @@ func (s Store) applyBatch(ctx context.Context, jobs []pendingJob, selectNotes Se
 	if err != nil {
 		return err
 	}
-	keep := make([]bool, len(lines))
-	for _, i := range choices {
-		if i < 0 || i >= len(keep) {
-			return errors.New("记忆分析返回越界编号")
-		}
-		keep[i] = true
+	keep, err := choices.kinds(lines)
+	if err != nil {
+		return err
 	}
 	_, err = s.update(ctx, func(current *Book) error {
 		if !current.Enabled || !current.AutoSince.Equal(b.AutoSince) {
 			return nil
 		}
+		current.LastProcessed = time.Now().UTC()
+		current.Failure = ""
+		current.RetryAt = time.Time{}
 		offset := 0
 		for _, j := range jobs {
-			var ids []int
 			for i := range j.Lines {
-				if keep[offset+i] {
-					ids = append(ids, i)
+				if kind := keep[offset+i]; kind != "" {
+					j.Kind = kind
+					current.learn(j.job, []int{i})
 				}
 			}
 			offset += len(j.Lines)
-			current.learn(j.job, ids)
 		}
 		if scheduled {
 			day := time.Now().Format(time.DateOnly)
@@ -215,6 +215,13 @@ func (s Store) applyBatch(ctx context.Context, jobs []pendingJob, selectNotes Se
 }
 
 func (s Store) drain(ctx context.Context, selectNotes Selector, epoch *time.Time) (int, error) {
+	return s.drainClassified(ctx, func(ctx context.Context, lines []string) (selection, error) {
+		ids, err := selectNotes(ctx, lines)
+		return inferred(lines, ids), err
+	}, epoch)
+}
+
+func (s Store) drainClassified(ctx context.Context, selectNotes classifier, epoch *time.Time) (int, error) {
 	lock, err := s.consumer()
 	if err != nil {
 		return 0, err

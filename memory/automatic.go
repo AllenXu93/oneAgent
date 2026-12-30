@@ -72,7 +72,7 @@ func candidates(prompt string) []string {
 	var out []string
 	for _, line := range strings.FieldsFunc(prompt, func(r rune) bool { return strings.ContainsRune("。！!；;\n\r", r) }) {
 		line = stripNoise(line)
-		if line == "" || len(line) > 480 || transient.MatchString(line) || strings.ContainsFunc(line, unicode.IsControl) || strings.HasPrefix(line, ">") || strings.HasPrefix(line, "$") {
+		if line == "" || len(line) > 480 || transient.MatchString(line) || limited.MatchString(line) || strings.ContainsFunc(line, unicode.IsControl) || strings.HasPrefix(line, ">") || strings.HasPrefix(line, "$") {
 			continue
 		}
 		if len([]rune(line)) < 12 && !durable.MatchString(line) && !assertion.MatchString(line) && !correction.MatchString(line) {
@@ -99,6 +99,9 @@ func (b *Book) learn(j job, choices []int) {
 			continue
 		}
 		line := j.Lines[idx]
+		if limited.MatchString(line) || slices.ContainsFunc(b.Temporary, func(n Note) bool { return n.SourceTurn != "" && n.SourceTurn == j.Turn && n.SourceSession == j.Session }) {
+			continue
+		}
 		// A fork can review the same exchange before or after its daily batch.
 		// Prefer a user-confirmed or more precise fork quotation for that turn.
 		if strings.HasPrefix(line, "问题「") && j.Turn != "" {
@@ -115,7 +118,8 @@ func (b *Book) learn(j job, choices []int) {
 		}
 		sum := sha256.Sum256([]byte(normalized(line)))
 		key := fmt.Sprintf("auto-%x", sum[:8])
-		n := Note{Key: key, Text: line, SourceTurn: j.Turn, SourceSession: j.Session, Updated: j.Finished}
+		n := Note{Key: key, Kind: j.Kind, Text: line, SourceTurn: j.Turn, SourceSession: j.Session, Updated: j.Finished}
+		n.Kind = n.Type()
 		if (Book{Notes: []Note{n}}).validate() != nil {
 			continue
 		}
@@ -128,7 +132,7 @@ func (b *Book) learn(j job, choices []int) {
 			b.Notes = slices.Delete(b.Notes, found, found+1)
 		}
 		// Keep space for user-authored notes. Recycle only dormant auto notes.
-		if found < 0 && len(b.Notes) >= maxNotes-16 {
+		if found < 0 && len(b.Notes)+len(b.Temporary) >= maxNotes-16 {
 			i := slices.IndexFunc(b.Notes, func(n Note) bool { return n.SourceTurn != "" && n.Dormant && !n.Pinned })
 			if i < 0 {
 				continue

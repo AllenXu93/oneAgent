@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/memory"
 )
 
 func TestCodexNativeQueueOnWriterConflict(t *testing.T) {
@@ -202,55 +203,88 @@ func TestCodexNativeQueueOnWriterConflict(t *testing.T) {
 }
 
 func TestCodexNativeQueueDeliversRuntimeContext(t *testing.T) {
-	h := newHarness(t)
-	writer := filepath.Join(h.dir, "writer")
-	queue := filepath.Join(h.dir, "native-queue")
-	t.Setenv("FAKE_CODEX_WRITER", writer)
-	t.Setenv("FAKE_CODEX_NATIVE_QUEUE", queue)
-
-	started := h.runEngine("codex", testBinary(t), nil, "first")
-	t.Cleanup(func() { _, _ = h.manager.Stop(context.Background(), started.ID) })
-	h.waitFor(started.ID, StatusCompleted)
-
-	if err := os.WriteFile(writer, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	const runtimeCtx = "[oneAgent Task Group]\ntask_root: mac:codex:r1"
-	sent, err := h.manager.Send(ctx, SendParams{
-		ID:   started.ID,
-		Turn: TurnSpec{Prompt: "second queued", RuntimeContext: runtimeCtx},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.waitForText(started.ID, "已加入 Codex 队列，等待原会话执行。将沿用原会话的设置。")
-	data, err := os.ReadFile(queue + ".request")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rpc struct {
-		Params struct {
-			Input []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"input"`
-		} `json:"params"`
-	}
-	if err := json.Unmarshal(data, &rpc); err != nil {
-		t.Fatal(err)
-	}
-	if len(rpc.Params.Input) != 1 {
-		t.Fatalf("unexpected queued input: %+v", rpc.Params.Input)
-	}
-	text := rpc.Params.Input[0].Text
-	if !strings.Contains(text, "<oneagent-task-context>\n"+runtimeCtx+"\n</oneagent-task-context>") ||
-		engine.StripTaskContext(text) != "second queued" {
-		t.Fatalf("queued text did not carry clean task context envelope: %q", text)
-	}
-	if res, err := h.manager.Cancel(ctx, started.ID, sent.TurnID); err != nil || res.Status != StatusCancelled {
-		t.Fatalf("cancel = %+v, %v", res, err)
+	for _, tc := range []struct{ name, prompt, task string }{
+		{"task", "second queued", runtimeCtx},
+		{"mobile", "手机上看md文件优化下吧", ""},
+		{"save", "记住：回答风格=简洁", ""},
+		{"external", "first send to an existing thread", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if _, err := memory.Manage(t.Context(), h.state, memory.Action{Kind: "configure", Project: h.dir, Enabled: true, Policy: memory.Policy{InjectSkill: true, Recall: true, At: "03:00"}}); err != nil {
+				t.Fatal(err)
+			}
+			store, err := memory.Open(h.state, h.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.Set(t.Context(), "private", "core-note-marker", true); err != nil {
+				t.Fatal(err)
+			}
+			writer := filepath.Join(h.dir, "writer")
+			queue := filepath.Join(h.dir, "native-queue")
+			t.Setenv("FAKE_CODEX_WRITER", writer)
+			t.Setenv("FAKE_CODEX_NATIVE_QUEUE", queue)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			var started Session
+			if tc.name != "external" {
+				started = h.runEngine("codex", testBinary(t), nil, "first")
+				h.waitFor(started.ID, StatusCompleted)
+			}
+			if err := os.WriteFile(writer, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			turn := TurnSpec{Prompt: tc.prompt, RuntimeContext: tc.task}
+			var turnID string
+			if tc.name == "external" {
+				// The first managed turn can already hit another writer. Its core notes
+				// and Skill must stay out of thread/queue/add just like a continuation.
+				started, err = h.manager.Run(ctx, RunParams{Engine: "codex", Bin: testBinary(t), CWD: h.dir, Resume: "thr-1", Turn: turn})
+				turnID = started.TurnID
+			} else {
+				sent, e := h.manager.Send(ctx, SendParams{ID: started.ID, Turn: turn})
+				turnID, err = sent.TurnID, e
+			}
+			t.Cleanup(func() { _, _ = h.manager.Stop(context.Background(), started.ID) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.waitForText(started.ID, "已加入 Codex 队列，等待原会话执行。将沿用原会话的设置。")
+			data, err := os.ReadFile(queue + ".request")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rpc struct {
+				Params struct {
+					Input []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"input"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal(data, &rpc); err != nil {
+				t.Fatal(err)
+			}
+			if len(rpc.Params.Input) != 1 {
+				t.Fatalf("unexpected queued input: %+v", rpc.Params.Input)
+			}
+			text := rpc.Params.Input[0].Text
+			if want := engine.WrapTaskContext(tc.prompt, tc.task); text != want {
+				t.Fatalf("queued input contains unexpected context: got %d bytes, want %d", len(text), len(want))
+			}
+			if tc.name == "save" {
+				b, err := store.Read()
+				if err != nil || len(b.Search("回答风格")) != 1 {
+					t.Fatal("missing explicit save", err)
+				}
+			}
+			if res, err := h.manager.Cancel(ctx, started.ID, turnID); err != nil || res.Status != StatusCancelled {
+				t.Fatalf("cancel = %+v, %v", res, err)
+			}
+		})
 	}
 }
 

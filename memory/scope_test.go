@@ -82,7 +82,7 @@ func TestWorkspaceCore(t *testing.T) {
 	if got := startup(b, true); !strings.Contains(got, "azure-example") || strings.Contains(got, "old-example") {
 		t.Fatal(got)
 	}
-	if got := startup(b, false); strings.Contains(got, "azure-example") || strings.Contains(got, "shared-theme") || !strings.Contains(got, "learn --") {
+	if got := startup(b, false); got != "" {
 		t.Fatal(got)
 	}
 	if got := startup(c, true); strings.Contains(got, "azure-example") || !strings.Contains(got, "shared-theme") {

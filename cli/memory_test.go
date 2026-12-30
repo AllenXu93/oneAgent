@@ -84,3 +84,40 @@ func TestMemorySkillTool(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestMemoryTemporalCLI(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	run := func(ok bool, args ...string) memory.Book {
+		t.Helper()
+		out, code := h.cli(append([]string{"memory", "--cwd", dir}, args...)...)
+		var b memory.Book
+		if (code == 0) != ok || ok && json.Unmarshal([]byte(out), &b) != nil {
+			t.Fatal(args, out)
+		}
+		if len(b.Temporary) != 0 {
+			t.Fatal("leaked override data", out)
+		}
+		return b
+	}
+	run(true, "enable")
+	run(true, "set", "--type", "preference", "style", "base")
+	run(true, "set", "--type", "preference", "--ttl", "1h", "style", "exception")
+	if got := run(true, "recall", "style"); len(got.Notes) != 1 || got.Notes[0].Text != "exception" || got.Notes[0].Kind != memory.Preference {
+		t.Fatal(got)
+	}
+	if got := run(true, "search", "base"); len(got.Notes) != 0 {
+		t.Fatal(got)
+	}
+	if got := run(true, "list"); len(got.Notes) != 2 {
+		t.Fatal(got)
+	}
+	run(false, "set", "--ttl", "0s", "bad", "oops")
+	run(false, "set", "--until", "not-a-date", "bad", "oops")
+	run(false, "set", "--until", "today", "--ttl", "2h", "bad", "oops")
+	run(false, "set", "--type", "unknown", "bad", "oops")
+	run(true, "forget", "style")
+	if got := run(true, "list"); len(got.Notes) != 0 {
+		t.Fatal(got)
+	}
+}

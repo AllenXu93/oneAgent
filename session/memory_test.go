@@ -97,9 +97,21 @@ func TestProjectMemorySkill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor(h.run("以后默认使用简短摘要").ID, StatusCompleted)
+	id := h.run("以后默认使用简短摘要").ID
+	h.waitFor(id, StatusCompleted)
 	if got := strings.Join(h.argvLines(), "\n"); !strings.Contains(got, "learn --") || !strings.Contains(got, "search --") {
 		t.Fatal(got)
+	}
+	if err = os.Remove(h.args); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.send(id, "follow-up"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitForText(id, "echo follow-up")
+	h.waitFor(id, StatusCompleted)
+	if calls := h.calls(); !strings.Contains(calls, "--resume") || strings.Contains(calls, "oneAgent project memory") {
+		t.Fatal(calls)
 	}
 }
 

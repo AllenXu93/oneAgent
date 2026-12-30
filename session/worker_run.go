@@ -245,22 +245,20 @@ func (w *worker) runTurn(ctx context.Context, session Session, active ActiveTurn
 				})
 			},
 		}
+		var memoryContext string
 		if !memoryReview && !compact && req.Adopt == nil && active.CodexQueue == nil {
 			extra, savedKey, memoryErr := memory.ForSession(turnCtx, w.root, session.CWD, session.Workspace, active.Prompt, req.NoTools, active.N == 1 || req.Fork)
 			if memoryErr != nil {
 				fmt.Fprintln(w.stderr, "project memory:", memoryErr)
 				w.event(engine.Event{Type: engine.TypeNotice, Text: "本轮项目记忆不可用，请检查 worker.log。"})
-			} else if extra != "" {
-				if req.RuntimeContext != "" {
-					req.RuntimeContext += "\n\n"
-				}
-				req.RuntimeContext += extra
+			} else {
+				memoryContext = extra
 				if savedKey != "" {
 					w.event(engine.Event{Type: engine.TypeNotice, Text: "已保存项目记忆「" + savedKey + "」。"})
 				}
 			}
 		}
-		turn, err := w.start(turnCtx, active, compact, req, sink)
+		turn, err := w.start(turnCtx, active, compact, req, memoryContext, sink)
 		if err != nil {
 			result.Err = err
 		} else {
@@ -393,7 +391,7 @@ func canUseCodexQueue(req engine.Request) bool {
 	return req.Resume != "" && !req.NoTools && !req.Hold && req.SystemPrompt == "" && req.ServiceTier == ""
 }
 
-func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req engine.Request, sink engine.Sink) (*engine.Turn, error) {
+func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req engine.Request, memoryContext string, sink engine.Sink) (*engine.Turn, error) {
 	if compact {
 		compactor, ok := w.engine.(engine.Compactor)
 		if !ok {
@@ -401,8 +399,18 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 		}
 		return compactor.Compact(ctx, req, sink)
 	}
+	// Codex native queue serializes RuntimeContext into the user's message.
+	// Only a direct launch can take memory instructions and save acknowledgements.
+	// Keep the original request for both queue submission and queue recovery.
+	direct := req
+	if memoryContext != "" {
+		if direct.RuntimeContext != "" {
+			direct.RuntimeContext += "\n\n"
+		}
+		direct.RuntimeContext += memoryContext
+	}
 	if w.engine.ID() != "codex" || req.Adopt != nil {
-		return w.engine.Start(ctx, req, sink)
+		return w.engine.Start(ctx, direct, sink)
 	}
 
 	saveQueue := func(attempt *engine.CodexQueueAttempt) error {
@@ -441,7 +449,7 @@ func (w *worker) start(ctx context.Context, active ActiveTurn, compact bool, req
 		if active.WaitingForWriter && !time.Now().Before(retryUntil) {
 			return nil, fmt.Errorf("等待 Codex 释放写入权超时，消息未发送: %w", engine.ErrSessionBusy)
 		}
-		turn, err := w.engine.Start(ctx, req, sink)
+		turn, err := w.engine.Start(ctx, direct, sink)
 		if err == nil && active.WaitingForWriter {
 			w.save("clear native writer wait", func(s *Session) {
 				if s.Active != nil && s.Active.ID == active.ID {
