@@ -37,7 +37,7 @@ test('explicit opt-in creates the silent channel before prompting and registers 
     requests.push({ url, method: init.method, auth: init.headers.get('authorization'), body: JSON.parse(init.body) })
     return Response.json({ ok: true })
   })
-  await syncDevice(gateway, 'mock-owner', prefs, true, current)
+  assert.equal(await syncDevice(gateway, 'mock-owner', prefs, true, current), '已向网关注册推送')
   assert.deepEqual(native.calls.map(c => c[0]), ['channel', 'permission', 'prompt', 'token'])
   assert.equal(native.calls[0][2].sound, null)
   assert.equal(native.calls[0][2].enableVibrate, false)
@@ -81,7 +81,7 @@ test('without a push project the device still gets scoped local banners', async 
     const app = await import('../src/lib/completionDevice.ts?no-project')
     assert.equal(app.supportsPush, false)
     assert.equal(app.supportsSystem, true)
-    assert.equal(await app.syncDevice(gateway, 'mock-owner', prefs, true, current), '系统通知已开启（前台）')
+    assert.equal(await app.syncDevice(gateway, 'mock-owner', prefs, true, current), '仅前台 · 此版本未配置推送')
   } finally { config.expoConfig.extra.eas.projectId = 'mock-project' }
   assert.deepEqual(native.calls.map(c => c[0]), ['channel', 'permission', 'prompt'])
   assert.equal(fetch.mock.callCount(), 0)

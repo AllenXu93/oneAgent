@@ -43,7 +43,7 @@ export function assistantTips(overview: AssistantSnapshot['overview'], showEmpty
     if (!overview) return []
     const group = overview[key] ?? { count: 0, items: [] }
     if (!showEmpty && group.count < 1) return []
-    return [{ key, label: label + ' ' + group.count, command, count: group.count, items: group.items.slice(0, 5) }]
+    return [{ key, label: label + ' ' + group.count, command, count: group.count, items: (group.items ?? []).slice(0, 5) }]
   })
 }
 

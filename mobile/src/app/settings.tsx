@@ -228,7 +228,7 @@ function SignedIn({
                   onPress={supportsSystem ? () => notifications.change({ ...notifications.prefs, enabled: !notifications.prefs.enabled }) : undefined} />
                 <Row label="预览会话标题" value={notifications.prefs.preview ? '会话标题可见' : '只显示状态'}
                   onPress={() => notifications.change({ ...notifications.prefs, preview: !notifications.prefs.preview })} />
-                <Row label="发送测试通知" value={notifications.prefs.enabled ? '验证系统权限' : '请先开启系统通知'}
+                <Row label="测试本机通知" value={notifications.prefs.enabled ? '验证系统权限' : '请先开启系统通知'}
                   onPress={supportsSystem && notifications.prefs.enabled ? () => void testNotification(notifications.test) : undefined} />
                 {supportsSystem && notifications.status === '系统权限未开启' ? (
                   <Row label="打开系统设置" value="允许通知" onPress={() => void Linking.openSettings()} />

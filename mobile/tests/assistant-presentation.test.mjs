@@ -53,3 +53,15 @@ test('assistant toolbox exposes all groups and watch receipts stay inert', () =>
   assert.equal(assistantExcerpt({id:'watch:3',reply}), '[报告](file:///file)')
   assert.equal(assistantExcerpt({id:'normal',reply}), '')
 })
+
+test('the iOS toolbox handles empty groups returned as null arrays by older gateways', () => {
+  const tips = assistantTips({
+    runs: { count: 0, items: null },
+    memories: { count: 0, items: null },
+    alarms: { count: 1, items: [{ id: 'E1', label: '完成汇报' }] },
+  }, true)
+  assert.equal(tips.length, 6)
+  assert.deepEqual(tips.find(t => t.key === 'runs').items, [])
+  assert.deepEqual(tips.find(t => t.key === 'memories').items, [])
+  assert.equal(tips.find(t => t.key === 'alarms').items[0].id, 'E1')
+})

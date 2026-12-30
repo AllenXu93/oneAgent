@@ -91,6 +91,9 @@ for 24.3). The bundle builds and runs; upgrade Node only if Metro complains.
 「预览会话标题」默认关闭，需为每个连接单独开启，不沿用旧版本的全局设置。旧通知超出最近 1600 条事件时，支持分页的网关可以继续向前查找本轮。
 锁屏与后台推送还需要在构建时提供
 `extra.eas.projectId` 或 `EAS_PROJECT_ID`、配置对应平台的 APNs／FCM 凭据，并在网关启用 Expo 推送。
+iOS 真机后台推送需要具备推送能力的 Apple Developer 团队、带 aps-environment 的签名及该应用对应的 APNs 凭据。应在构建时设置项目 ID，再安装新包。仅在网关打开开关无法改变旧包的签名。
+「测试本机通知」只检查系统展示权限。「已向网关注册推送」表示设备绑定成功。验收时请把 App 切到后台，等待主会话实际结束，核对助理汇报、系统通知及点击后的目标助理。首次注册只记录当前进度，不补发过去的通知。
+
 Android 构建还需通过 `android.googleServicesFile` 指向项目的 Firebase 配置文件。
 缺少项目标识的构建仍可用本地系统通知覆盖前台轮次；Expo Go 使用 App 内横幅和已有未读入口。
 [Expo SDK 58 Notifications](https://docs.expo.dev/versions/v58.0.0/sdk/notifications/)

@@ -743,7 +743,7 @@ test('assistant identities keep roles, memory files and reminders across rename 
   f.bot.profiles.save(f.a, { ...p, body: '只关注北区' })
   await f.restart()
   assert.equal(f.view().overview.memories.items[0].label, '只关注北区')
-  assert.equal(f.view(f.b).overview.memories, undefined)
+  assert.deepEqual(f.view(f.b).overview.memories, { count: 0, items: [] })
   await f.ask('介绍一下自己', [])
   assert.ok(JSON.stringify(f.state.requests.at(-1)).includes('发布巡检员'))
   await f.ask('介绍一下自己', [], f.b)
