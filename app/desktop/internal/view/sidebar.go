@@ -107,6 +107,9 @@ func (a *App) sidebar(c *ui.Context) {
 				gutter = 0
 			}
 			ui.Column(c).Grow(1).FillWidth().Padding(4, gutter).Children(func() {
+				if len(all) == 0 && len(roots) == 0 && (a.loadingList || a.listErr != "") {
+					return
+				}
 				if home {
 					a.homeView(c, a.treeCache.timeline)
 					return

@@ -288,10 +288,54 @@ test('a nested session exposes unread, pin, response and machine states to the s
   assert.match(row, /取消关注 answer/)
 })
 
+test('cold launch covers credential restore and only waits for an empty, healthy home feed', () => {
+  let auth = { ready: false, signedIn: false }
+  let feed = { list: null, error: '' }
+  let path = '/'
+  let blocking
+  const mark = component('components/LaunchMark.tsx', {
+    ...surfaces,
+    'react-native': { ...web, useWindowDimensions: () => ({ width: 320, height: 568 }) },
+    'react-native-svg': { default: ({ children }) => children, Path: () => null, __esModule: true },
+    '../../assets/splash-icon.png': { uri: '/splash-icon.png' },
+  })
+  const { LaunchScreen } = component('components/LaunchScreen.tsx', {
+    ...surfaces,
+    'react-native': { ...web, Animated: { ...web.Animated, View: ({ children, pointerEvents }) => {
+      if (pointerEvents) blocking = pointerEvents !== 'none'
+      return children
+    } } },
+    'expo-router': { usePathname: () => path },
+    'expo-splash-screen': {},
+    './LaunchMark': mark,
+    '@/lib/auth': { useAuth: () => auth },
+    '@/lib/gatewayStream': { useGatewayFeed: () => feed },
+  })
+  const render = () => renderToStaticMarkup(createElement(LaunchScreen, { onFinish() {} }))
+  const html = render()
+  assert.match(html, /正在读取连接设置/)
+  for (const name of ['Claude', 'Codex', 'Antigravity', 'Pi', 'Grok']) assert.ok(html.includes(name))
+  assert.equal(blocking, true)
+  auth = { ready: true, signedIn: false }
+  render()
+  assert.equal(blocking, false)
+  auth.signedIn = true
+  assert.match(render(), /正在加载会话/)
+  assert.equal(blocking, true)
+  path = '/session'
+  render()
+  assert.equal(blocking, false)
+  path = '/'
+  for (feed of [{ list: null, error: 'offline' }, { list: { sessions: [] }, error: '' }]) {
+    render()
+    assert.equal(blocking, false)
+  }
+})
+
 test('gateway editing starts with a blank, masked credential even with an existing connection', () => {
   const { GatewayForm } = component('components/GatewayLogin.tsx', {
     ...surfaces,
-    'expo-router': {}, 'react-native-safe-area-context': {}, '@/lib/api': {}, '@/lib/connection': {},
+    './LaunchMark': {}, 'expo-router': {}, 'react-native-safe-area-context': {}, '@/lib/api': {}, '@/lib/connection': {},
     '@/lib/auth': { useAuth: () => ({ gateway: 'https://demo.invalid', token: 'old-bearer' }) },
   })
   const form = renderToStaticMarkup(createElement(GatewayForm, { mode: 'gateway' }))
