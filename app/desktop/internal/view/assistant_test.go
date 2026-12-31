@@ -477,3 +477,58 @@ func TestAssistantWatchCardStampAndExcerpt(t *testing.T) {
 		t.Fatal("wrong history target")
 	}
 }
+
+func TestAssistantHeaderMatchesSession(t *testing.T) {
+	for _, size := range desktopLayoutSizes {
+		t.Run(sizeName(size), func(t *testing.T) {
+			app, w := newDesktopLayoutTester(t, size[0], size[1])
+			normal, ok := w.AccessByRole(ui.RoleHeading, "")
+			if !ok {
+				t.Fatal("missing session heading")
+			}
+			st := &assistantState{drafts: map[string]*string{}}
+			app.assistant = st
+			st.apply(gatewayapi.AssistantRequest{Op: "open"}, gatewayapi.AssistantSnapshot{
+				Enabled: true, ThreadID: "alpha",
+				Threads:  []gatewayapi.AssistantThread{{ID: "alpha", Title: "跟进", Avatar: 9}, {ID: "beta", Title: "日报"}},
+				Messages: []gatewayapi.AssistantMessage{{ID: "turn", Text: "今天有什么进展？", Reply: "已整理会话进展。"}},
+				Overview: &gatewayapi.AssistantOverview{},
+			})
+			w.Frame()
+			w.Frame()
+			title, ok := w.AccessByRole(ui.RoleHeading, "跟进")
+			if !ok || title.Bounds.Y != normal.Bounds.Y || title.Bounds.H != normal.Bounds.H {
+				t.Fatalf("assistant heading %+v, want same top and height as session %+v", title.Bounds, normal.Bounds)
+			}
+			toolbox, found := w.Find("助理工具箱")
+			prompt, ok := w.Find("今天有什么进展？")
+			if !found || !ok || prompt.Y < toolbox.Y+toolbox.H {
+				t.Fatalf("first prompt %+v must clear the floating toolbox %+v", prompt, toolbox)
+			}
+			for _, label := range []string{"返回助理列表", "切换", "创建助理"} {
+				r, ok := w.Find(label)
+				if !ok || r.Y >= testTitleBarHeight {
+					t.Fatalf("assistant control %q outside title bar: %+v", label, r)
+				}
+			}
+		})
+	}
+}
+
+func TestAssistantMachineSwitchPreservesDraftOnlyOnOrigin(t *testing.T) {
+	original := "only on Mini"
+	st := assistantState{hostID: "host-mini", drafts: map[string]*string{"same": &original}, cwd: "/project", directory: &gatewayapi.AssistantDirectory{}, allSessions: true, data: gatewayapi.AssistantSnapshot{ThreadID: "same"}, retry: gatewayapi.AssistantRequest{ID: "previous"}}
+	st.selectHost("host-pro")
+	if st.cwd != "" || st.directory != nil || st.allSessions || st.data.ThreadID != "" || st.retry.ID != "" || st.drafts["same"] != nil {
+		t.Fatal("carried state across hosts")
+	}
+	st.selectHost("host-mini")
+	if st.drafts["same"] != &original {
+		t.Fatal("draft lost")
+	}
+	opts, ok := assistantBanner("stream001", gatewayapi.AssistantAlert{HostID: "host-mini", ID: 2, Thread: "thread001", Kind: "report"})
+	req, valid := assistantDestination(opts.ID)
+	if !ok || !valid || req.HostID != "host-mini" || req.ThreadID != "thread001" {
+		t.Fatal("lost notification host")
+	}
+}

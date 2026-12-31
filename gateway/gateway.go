@@ -77,6 +77,7 @@ type Options struct {
 
 // Gateway is an http.Handler. It does not own the store; the caller closes it.
 type Gateway struct {
+	assistants      assistantHub
 	assistantSocket string
 	handoffs        handoff.Documents
 	store           store.Store
@@ -147,6 +148,8 @@ func New(opts Options) (*Gateway, error) {
 		g.handoffs, _ = opts.Store.(handoff.Documents)
 	}
 	g.routes()
+	g.mux.Handle("POST /v1/assistant/hosts", g.guard(false, g.routeAssistant))
+	g.mux.Handle("GET /v1/assistant/connect", g.guard(false, g.connectAssistant))
 	g.mux.Handle("POST /v1/assistant", g.guard(false, assistantHandler(opts.AssistantSocket)))
 	return g, nil
 }

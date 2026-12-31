@@ -5,6 +5,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"github.com/AllenXu93/oneAgent/gatewayapi"
 	"github.com/AllenXu93/oneAgent/store"
 	"net/http"
 	"net/http/httptest"
@@ -62,5 +63,28 @@ func TestAssistantPushHandoff(t *testing.T) {
 	}
 	if calls != 1 || s.d.Cursor != 9 {
 		t.Fatal(calls, s.d)
+	}
+}
+
+func TestAssistantPushHostRoute(t *testing.T) {
+	d := store.AssistantDevice{HostID: "machine-mini", Scope: "store001", Cursor: 3, NotificationDevice: store.NotificationDevice{DeviceID: "device", PushToken: "fake"}}
+	s := &alertDevice{d}
+	calls := 0
+	client := &http.Client{Transport: alertRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		var body struct{ Data map[string]string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Data["assistant_host"] != d.HostID || body.Data["assistant_scope"] != d.Scope {
+			t.Fatal(body, err)
+		}
+		w := httptest.NewRecorder()
+		w.WriteString(`{"data":{"status":"ok"}}`)
+		return w.Result(), nil
+	})}
+	page := &gatewayapi.AssistantAlerts{Scope: d.Scope, Next: 4, Items: []gatewayapi.AssistantAlert{{Thread: "thread01", ID: 4, Kind: "alarm"}}}
+	for i := 0; i < 2; i++ {
+		deliverAssistantPage(t.Context(), s, s.d, page, client, "https://example.test", "")
+	}
+	if calls != 1 || s.d.Cursor != 4 {
+		t.Fatal(calls, s.d.Cursor)
 	}
 }

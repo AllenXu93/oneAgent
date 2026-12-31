@@ -28,3 +28,14 @@ test('deduplicate across push and polling, allow new stores, mute only the visib
   for (const alert_kind of ['attention', 'alarm', 'report'])
     assert.match(assistantLabel(assistantTarget({ ...message, alert_kind })), /助理/)
 })
+
+test('hosted alerts preserve the authorized destination and isolate matching thread IDs', () => {
+  const mini = { ...message, assistant_host: 'machine-mini' }
+  assert.deepEqual(boundAssistant({...mini, device_id:'phone'}, 'account', 'phone'), mini)
+  assert.equal(assistantTarget({ ...mini, assistant_host:'../local' }), undefined)
+  const claim = assistantFeed()
+  visibleAssistant.current = { scope: 'account', thread: message.assistant_id, host: mini.assistant_host }
+  assert.equal(claim(mini, 'account'), false)
+  assert.equal(claim({ ...mini, assistant_host: 'machine-other' }, 'account'), true)
+  visibleAssistant.current = null
+})

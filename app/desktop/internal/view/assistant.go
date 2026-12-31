@@ -3,6 +3,7 @@ package view
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +23,14 @@ type assistantSource interface {
 }
 
 type assistantState struct {
-	profile *gatewayapi.AssistantProfile
-	newName string
+	offerLogin                      bool
+	hosts                           []gatewayapi.AssistantHost
+	hostID, cwd                     string
+	discovered, legacy, allSessions bool
+	directory                       *gatewayapi.AssistantDirectory
+	hostDrafts                      map[string]map[string]*string
+	profile                         *gatewayapi.AssistantProfile
+	newName                         string
 
 	peerTurn string
 	peerKey  string
@@ -67,6 +74,12 @@ func (a *App) enterAssistant(req gatewayapi.AssistantRequest) {
 	if a.assistant == nil {
 		a.assistant = &assistantState{drafts: map[string]*string{}}
 	}
+	if req.Scope != "" {
+		a.assistant.discovered = true
+		a.assistant.templates = nil
+		a.assistant.profile = nil
+		a.assistant.selectHost(req.HostID)
+	}
 	a.askAssistant(req)
 }
 
@@ -80,6 +93,13 @@ func (st *assistantState) refresh() gatewayapi.AssistantRequest {
 func (st *assistantState) apply(p gatewayapi.AssistantRequest, out gatewayapi.AssistantSnapshot) {
 	st.retry = gatewayapi.AssistantRequest{}
 	st.err = ""
+	if p.Op == "directories" {
+		st.directory = out.Directory
+		return
+	}
+	if out.Host != nil {
+		out.Local = out.Host.Local
+	}
 	if p.Op == "profile" || p.Op == "save_profile" {
 		if out.Profile == nil || out.ThreadID != st.data.ThreadID {
 			st.err = "请升级助理服务后再编辑"
@@ -108,6 +128,7 @@ func (st *assistantState) apply(p gatewayapi.AssistantRequest, out gatewayapi.As
 		return
 	}
 	if p.Op == "create" {
+		st.directory = nil
 		st.templates = nil
 		st.newName = ""
 	}
@@ -177,8 +198,13 @@ func (a *App) requestAssistant(p gatewayapi.AssistantRequest, background bool) {
 		st.err = "当前版本不支持助理"
 		return
 	}
+	p.HostID = st.hostID
+	if p.Op == "create" {
+		p.CWD = st.cwd
+		p.AllSessions = st.allSessions
+	}
 	if p.Op == "create" || p.Op == "send" {
-		if p.ID == "" && p.Op == st.retry.Op && p.Text == st.retry.Text && p.ThreadID == st.retry.ThreadID && p.Avatar == st.retry.Avatar && sameAssistantProfile(p.Profile, st.retry.Profile) {
+		if p.ID == "" && p.HostID == st.retry.HostID && p.CWD == st.retry.CWD && p.AllSessions == st.retry.AllSessions && p.Op == st.retry.Op && p.Text == st.retry.Text && p.ThreadID == st.retry.ThreadID && p.Avatar == st.retry.Avatar && sameAssistantProfile(p.Profile, st.retry.Profile) {
 			p.ID = st.retry.ID
 		}
 		if p.ID == "" {
@@ -189,15 +215,42 @@ func (a *App) requestAssistant(p gatewayapi.AssistantRequest, background bool) {
 	gen := st.generation
 	st.busy = !background
 	st.saved = false
+	discover := p.Op == "list" && st.templates == nil
+	first := !st.discovered
 	a.background(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		var discovery gatewayapi.AssistantSnapshot
+		var offer bool
+		if discover {
+			if source, ok := src.(assistantInstaller); ok {
+				offer = source.AssistantLoginAvailable()
+			}
+			discovery, _ = src.Assistant(ctx, gatewayapi.AssistantRequest{Op: "hosts"})
+			if first && p.HostID == "" && len(discovery.Hosts) > 0 && discovery.Hosts[0].Local {
+				p.HostID = discovery.Hosts[0].ID
+			}
+		}
 		out, err := src.Assistant(ctx, p)
+		if err == nil && p.HostID != "" && (out.Host == nil || out.Host.ID != p.HostID) {
+			err = errors.New("目标机器不匹配，请升级 daemon")
+		}
 		a.onMain(func() {
 			if a.assistant != st || gen != st.generation {
 				return
 			}
 			st.busy = false
+			if discover {
+				st.offerLogin = offer
+				st.discovered = true
+				if len(discovery.Hosts) > 0 || discovery.Legacy {
+					st.hosts = discovery.Hosts
+					st.legacy = discovery.Legacy
+				}
+				if st.hostID != p.HostID {
+					st.selectHost(p.HostID)
+				}
+			}
 			if err != nil {
 				st.err = err.Error()
 				st.retry = p
@@ -208,7 +261,7 @@ func (a *App) requestAssistant(p gatewayapi.AssistantRequest, background bool) {
 				return
 			}
 			st.apply(p, out)
-			if st.edit == nil && st.profile == nil && a.win != nil {
+			if st.edit == nil && st.profile == nil && st.templates == nil && a.win != nil {
 				delay := 5 * time.Second
 				for _, th := range out.Threads {
 					if (th.Pending || th.ActiveRuns > 0) && (out.ThreadID == "" || th.ID == out.ThreadID) {
@@ -245,40 +298,37 @@ func (a *App) assistantView(c *ui.Context) {
 		}
 	}
 	ask := func(op string) { a.askAssistant(gatewayapi.AssistantRequest{Op: op, ThreadID: id}) }
-	page := ui.Column(c).Fill().Gap(12).Padding(10, 24, 18, 24)
-	inChat := id != "" && st.edit == nil && data.Enabled
-	if inChat {
-		page.Padding(0).Gap(0)
-	}
-	page.Children(func() {
-		header := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10)
-		if inChat {
-			header.Padding(8, 16)
-		}
-		header.Children(func() {
+	paneHeader(c).Children(func() {
+		paneHeaderRow(c).Children(func() {
 			if st.templates != nil || st.profile != nil {
 				a.assistantEditorHeader(c, st)
 				return
 			}
 			if id != "" || st.edit != nil {
-				if compactAction(c, backMark, "返回助理列表").Disabled(st.busy).Clicked() {
+				if compactAction(c, backMark, "返回助理列表").Height(26).Disabled(st.busy).Clicked() {
 					ask("list")
 				}
 			}
 			if id == "" {
 				ui.Icon(c, assistantMark).Size(18, 18).TextColor(t.TextMuted)
-				ui.Text(c, name).FontSize(18).Bold().SingleLine()
-				if data.Local {
+				paneTitle(c, name)
+				if st.edit == nil {
+					a.assistantHosts(c, st, false)
+				}
+				if data.Local && data.Host == nil {
 					ui.Text(c, "本机常驻").FontSize(11).TextColor(t.TextMuted)
 				}
 				ui.Spacer(c)
 			} else {
-				botPortrait(c, current.Avatar, 26)
+				botPortrait(c, current.Avatar, 22)
 				title := current.Title
 				if title == "" {
 					title = "新助理"
 				}
-				ui.Text(c, title).Grow(1).MinWidth(0).SingleLine().Tooltip(title).FontSize(15).FontWeight(600)
+				paneTitle(c, title).Grow(1).Tooltip(title)
+				if data.Host != nil {
+					ui.Text(c, assistantLocation(data.Host, current)).SingleLine().MaxWidth(230).MinWidth(0).TextColor(t.TextMuted).FontSize(12).Tooltip(assistantLocation(data.Host, current))
+				}
 				if slices.ContainsFunc(data.Threads, func(t gatewayapi.AssistantThread) bool { return t.ID != id && !t.Archived }) {
 					ui.Button(c, "切换").Height(26).Padding(3, 7).FontSize(12).PopoverMenuButton(func(m *ui.Menu) {
 						m.MaxWidth(360)
@@ -320,7 +370,7 @@ func (a *App) assistantView(c *ui.Context) {
 					if !current.Archived && m.Item("归档助理").Disabled(st.busy).Chosen() {
 						ask("archive")
 					}
-					if m.Item("全局模型设置").Disabled(st.busy).Chosen() {
+					if (data.Host == nil || data.Local) && m.Item("全局模型设置").Disabled(st.busy).Chosen() {
 						ask("settings")
 					}
 				})
@@ -329,10 +379,14 @@ func (a *App) assistantView(c *ui.Context) {
 				ui.Spinner(c).Label("同步中")
 			}
 			if st.edit == nil {
-				if id == "" && compactAction(c, gearMark, "全局模型设置").Disabled(st.busy).Clicked() {
+				if id == "" && (data.Host == nil || data.Local) && compactAction(c, gearMark, "全局模型设置").Height(26).Disabled(st.busy).Clicked() {
 					ask("settings")
 				}
-				if data.Enabled && compactAction(c, plusMark, "创建助理").Disabled(st.busy).Clicked() {
+				if data.Enabled && compactAction(c, plusMark, "创建助理").Height(26).Disabled(st.busy).Clicked() {
+					st.cwd = ""
+					st.directory = nil
+					st.allSessions = false
+					st.generation++
 					st.avatar = randomPortrait(0)
 					st.templates = assistantprompts.New()
 					st.template = 0
@@ -341,7 +395,13 @@ func (a *App) assistantView(c *ui.Context) {
 				}
 			}
 		})
-		ui.Divider(c)
+	})
+	ui.Divider(c)
+	body := ui.Column(c).FillWidth().Grow(1)
+	if id == "" || st.edit != nil || !data.Enabled {
+		body.Gap(12).Padding(12, 24, 18, 24)
+	}
+	body.Children(func() {
 		if st.err != "" {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, st.err).FontSize(12).TextColor(t.Danger).Grow(1)
@@ -389,9 +449,41 @@ func (a *App) assistantView(c *ui.Context) {
 			})
 			return
 		}
+		if id == "" && st.offerLogin {
+			a.assistantLogin(c, st)
+		}
+		if data.Host != nil && id == "" {
+			h := data.Host
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				model := h.Model
+				if !h.Ready {
+					model += " · 未配置或未开启"
+				}
+				ui.Text(c, model).FontSize(12).TextColor(t.TextMuted).Grow(1)
+				if h.Local {
+					label := "共享到手机和其他桌面"
+					if h.Shared {
+						label = "连接中 · 停止共享"
+						if h.Connected {
+							label = "已共享 · 停止共享"
+						}
+					}
+					if ui.Button(c, label).Height(26).FontSize(12).Disabled(st.busy).Tooltip("允许同一账号下有控制权限的设备使用本机全部助理").Clicked() {
+						a.askAssistant(gatewayapi.AssistantRequest{Op: "share", Share: !h.Shared})
+					}
+				}
+			})
+		}
 		if !data.Enabled {
 			if !st.busy && st.err == "" {
-				ui.Text(c, "助理已关闭。打开设置即可启用。").TextColor(t.TextMuted)
+				hint := "助理已关闭。打开设置即可启用。"
+				if data.Host != nil && !data.Local {
+					hint = "请在 " + data.Host.Machine + " 上启用助理并配置模型。"
+				}
+				ui.Text(c, hint).TextColor(t.TextMuted)
+				if data.Local && ui.Button(c, "配置本机模型").Height(28).Disabled(st.busy).Clicked() {
+					ask("settings")
+				}
 			}
 			return
 		}
@@ -504,10 +596,11 @@ func (a *App) assistantChat(c *ui.Context, st *assistantState, name string, thre
 		} else {
 			st.list.Key = func(i int) any { return data.Messages[i].ID }
 			st.list.FollowAnimation = &ui.Smooth
+			top := conversationTopPadding(data.Overview != nil && !thread.Archived)
 			c.Key("assistant-messages-" + id)
 			ui.List(c, &st.list, len(data.Messages), func(i int) {
 				a.assistantTurn(c, st, name, data.Messages[i])
-			}).Grow(1).FillWidth().Padding(18, side, 4, side).Gap(conversationTurnGap)
+			}).Grow(1).FillWidth().Padding(top, side, 4, side).Gap(conversationTurnGap)
 		}
 		if thread.Archived {
 			return

@@ -154,6 +154,14 @@ func Run(ctx context.Context, opts Options) error {
 	fleetService.onReviewChange = d.invalidateTaskContext
 	fleetService.links = d.openLocalLinks()
 	d.fleet = fleetService
+	assistantCtx, stopAssistant := context.WithCancel(ctx)
+	defer stopAssistant()
+	if h, err := d.newAssistantHost(assistantCtx, assistantResources()); err != nil {
+		fmt.Fprintln(d.log, "assistant:", err)
+	} else if h != nil {
+		fleetService.assistant = h
+		defer h.close()
+	}
 	if len(d.cfg.Work.Roots) != 0 {
 		workDB, workErr := local.OpenWork(d.root)
 		if workErr != nil {

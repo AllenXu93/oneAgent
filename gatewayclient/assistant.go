@@ -7,6 +7,10 @@ import (
 )
 
 func (c *Client) Assistant(ctx context.Context, p gatewayapi.AssistantRequest) (out gatewayapi.AssistantSnapshot, err error) {
-	err = c.do(ctx, "POST", "/v1/assistant", p, &out)
+	path := "/v1/assistant"
+	if p.HostID != "" || p.Op == "hosts" {
+		path += "/hosts"
+	}
+	err = c.do(ctx, "POST", path, p, &out)
 	return
 }

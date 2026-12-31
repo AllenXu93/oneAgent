@@ -17,12 +17,21 @@ import { AssistantAvatar, AvatarPicker, randomAvatar } from './AssistantAvatar'
 import templates from '../../../shared/assistantprompts/templates.json'
 import { visibleAssistant } from '@/lib/assistantAlerts'
 import { notificationScope } from '@/lib/completionDevice'
+import { readSecret, writeSecret } from '@/lib/storage'
 import { useTheme } from '@/lib/theme'
 
 export function AssistantPanel({ gateway, token, settings, dock, initial }: {
   gateway: string; token: string; settings?: boolean; dock?: ReactNode; initial?: AssistantRequest
 }) {
   const { c } = useTheme()
+  const [hosts, setHosts] = useState<AssistantSnapshot['hosts']>([])
+  const [legacy, setLegacy] = useState(false)
+  const [picker, setPicker] = useState(false)
+  const offered = useRef(false)
+  const [cwd, setCwd] = useState('')
+  const [page, setPage] = useState<AssistantSnapshot['directory']>()
+  const [selected, setSelected] = useState<string | undefined>(initial ? initial.host_id || '' : settings ? '' : undefined)
+  const hostKey = 'oneagent.assistant.machine.' + notificationScope(gateway, token)
   const [data, setData] = useState<AssistantSnapshot>()
   const [config, setConfig] = useState<AssistantRequest['config']>()
   const [saved, setSaved] = useState(false)
@@ -49,11 +58,12 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
   const thread = data?.threads.find(t => t.id === id)
   useFocusEffect(useCallback(() => {
     if (!id || editing || earlier || newName !== undefined) return
-    const current = { thread: id, scope: notificationScope(gateway, token) }
+    const current = { thread: id, host: selected, scope: notificationScope(gateway, token) }
     visibleAssistant.current = current
     return () => { if (visibleAssistant.current === current) visibleAssistant.current = null }
-  }, [id, gateway, token, editing, earlier, newName]))
-  const draft = drafts[id] || ''
+  }, [id, gateway, token, editing, earlier, newName, selected]))
+  const draftKey = (thread: string) => (selected || '') + '/' + thread
+  const draft = drafts[draftKey(id)] || ''
 
   const currentAvatar = thread?.avatar
   const currentTitle = thread?.title
@@ -66,17 +76,53 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
       setBusy(true)
       setSaved(false)
     }
-    const p = { ...request }
+    const p = { ...request, host_id: request.host_id ?? selected }
     if (p.op === 'send' || p.op === 'create') {
       const last = retry.current
-      p.id = last && last.op === p.op && last.thread_id === p.thread_id && last.text === p.text && last.avatar === p.avatar && last.profile?.body === p.profile?.body ? last.id : uuid.v4()
+      p.id = last && last.host_id === p.host_id && last.cwd === p.cwd && last.op === p.op && last.thread_id === p.thread_id && last.text === p.text && last.avatar === p.avatar && last.profile?.body === p.profile?.body ? last.id : uuid.v4()
     }
     try {
+      if (p.op === 'list') {
+        const directory = await api.assistant(gateway, token, { op: 'hosts' }).catch(e => {
+          if (e instanceof ApiError && e.status === 404) return { hosts: [], legacy: true }
+          throw e
+        })
+        if (seq !== generation.current) return
+        setHosts(directory.hosts || [])
+        setLegacy(!!directory.legacy)
+        if (p.host_id === undefined) {
+          const saved = await readSecret(hostKey).catch(() => undefined)
+          if (seq !== generation.current) return
+          if (saved) p.host_id = saved === 'legacy' ? '' : saved
+          else if (directory.hosts?.length || !directory.legacy) {
+            if (!offered.current && directory.hosts?.length) {
+              offered.current = true
+              setPicker(true)
+            }
+            setError(directory.hosts?.length ? '请选择运行助理的机器' : '暂无在线机器，请先在目标机器启用助理共享。')
+            return
+          } else p.host_id = ''
+        }
+        if (p.host_id !== selected) {
+          setSelected(p.host_id)
+          setData(undefined)
+          setPage(undefined)
+          setCwd('')
+        }
+        if (p.host_id && !directory.hosts?.some(h => h.id === p.host_id)) throw new Error('该机器离线或已停止共享，草稿已保留。')
+        if (!p.host_id && !directory.legacy) throw new Error('原共享助理不可用，请选择运行机器。')
+      }
       const out = await api.assistant(gateway, token, p)
+      if (p.host_id && p.host_id !== out.host?.id) throw new Error('目标机器不匹配，请刷新')
+      if (p.op === 'list' && !background && seq === generation.current) void writeSecret(hostKey, p.host_id || 'legacy').catch(() => {})
       if (seq !== generation.current) return
       retry.current = null
       setFailed(null)
       setError('')
+      if (p.op === 'directories') {
+        setPage(out.directory)
+        return
+      }
       if (p.op === 'profile' || p.op === 'save_profile') {
         if (!out.profile || out.thread_id !== p.thread_id) throw new Error('请升级助理服务后再编辑')
         setEditing(p.op === 'profile' ? out.profile : undefined)
@@ -91,7 +137,7 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
         refresh.current = p.op === 'profile' ? null : { op: 'open', thread_id: out.thread_id }
         return
       }
-      if (!background) { setNewName(undefined); setEditing(undefined) }
+      if (!background && !(p.op === 'list' && newName !== undefined)) { setNewName(undefined); setEditing(undefined) }
       setData(out)
       setEarlier(!!p.before)
       if (!background) {
@@ -101,17 +147,17 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
         setSaved(p.op === 'save')
       }
       if (p.op === 'send' && out.enabled) {
-        const key = out.thread_id
+        const key = (p.host_id || '') + '/' + out.thread_id
         setDrafts(old => old[key]?.trim() === p.text ? { ...old, [key]: '' } : old)
       }
-      refresh.current = out.settings || p.before ? null :
+      refresh.current = out.settings || p.before || (p.op === 'list' && newName !== undefined) ? null :
         out.thread_id ? { op: 'open', thread_id: out.thread_id } : { op: 'list' }
     } catch (e) {
       if (seq !== generation.current) return
       setError(e instanceof ApiError && e.status === 404 ? '当前网关尚未接入助理服务。请检查网关版本及助理配置。' : errorMessage(e))
       retry.current = p.op === 'save' || p.op === 'save_profile' ? null : p
       setFailed(retry.current)
-      refresh.current = null
+      refresh.current = p.op === 'list' && newName === undefined ? p : null
     } finally {
       if (seq === generation.current) {
         setBusy(false)
@@ -119,7 +165,7 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
         polling.current = false
       }
     }
-  }, [gateway, token, currentAvatar, currentTitle])
+  }, [gateway, token, currentAvatar, currentTitle, hostKey, newName, selected])
 
   const delay = data?.threads.some(t => (!id || t.id === id) && (t.pending || t.active_runs)) ? 1500 : 5000
   useFocusEffect(useCallback(() => {
@@ -145,10 +191,21 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
     } else if (router.canGoBack()) router.back()
     else router.replace('/')
   }
+  const browse = (path = '', cursor?: string) => void ask({ op: 'directories', cwd: path, cursor })
+  const machinePicker = (
+    <Sheet visible={picker} onClose={() => setPicker(false)} title="运行机器">
+      <SheetSection>
+        {[...(hosts || []), ...(legacy ? [{ id: '', machine: '原共享助理' }] : [])].map(h =>
+          <MenuRow key={h.id || 'legacy'} label={h.machine} detail={h.id === selected ? '当前选择' : h.id ? '设备 ' + h.id.slice(0, 6) : '切换到原服务'}
+            onPress={() => { setPicker(false); void ask({ op: 'list', host_id: h.id }) }} />)}
+      </SheetSection>
+    </Sheet>
+  )
+  const machine = data?.host?.machine || (selected === '' ? '原共享助理' : '选择机器')
   const save = () => {
     const identity = newName !== undefined ? { text: newName.trim(), avatar } : {}
     void ask(editing ? { op: 'save_profile', thread_id: id, profile: editing, ...identity }
-      : { op: 'create', ...identity, profile: { file: 'agent.md', body: role } })
+      : { op: 'create', cwd, ...identity, profile: { file: 'agent.md', body: role } })
   }
   const edit = (file: 'agent.md' | 'memory.md') => {
     setMenu(false)
@@ -172,19 +229,26 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
           <Text numberOfLines={1} style={[styles.heading, { color: c.text }]}>
             {form ? (editing ? newName !== undefined ? '编辑助理' : '长期记忆' : '创建助理') : config || settings ? '助理设置' : thread?.title || '助理'}
           </Text>
-          {form && <Action busy={busy} label={editing ? '保存' : '创建'} primary disabled={newName !== undefined && !newName.trim()} onPress={save} />}
+          {form && <Action busy={busy} label={editing ? '保存' : '创建'} primary disabled={newName !== undefined && (!newName.trim() || !data?.enabled || !!page)} onPress={save} />}
           {!form && thread && <IconButton icon={Ellipsis} label="更多" busy={busy} onPress={() => setMenu(true)} />}
-          {list && <IconButton icon={Settings} label="助理设置" busy={busy} onPress={() => void ask({ op: 'settings' })} />}
+          {list && !selected && data && <IconButton icon={Settings} label="助理设置" busy={busy} onPress={() => void ask({ op: 'settings' })} />}
           {list && data?.enabled && <IconButton icon={Plus} label="创建助理" busy={busy} onPress={() => {
             refresh.current = null
             generation.current++
             polling.current = false
+            setCwd(''); setPage(undefined)
             setNewName('')
             setAvatar(randomAvatar())
             setTemplate(0)
             setRoleDrafts({})
           }} />}
         </View>
+        {machinePicker}
+        {list && (!!hosts?.length || !!selected) && <View style={styles.row}>
+          <Action busy={busy} label={machine + '  ▾'} onPress={() => setPicker(true)} />
+          {data?.host && <Text style={{ color: c.muted }}>{data.host.model}{!data.host.ready && ' · 请在目标机配置模型'}</Text>}
+        </View>}
+        {thread && data?.host && !form && <Text numberOfLines={1} style={{ color: c.muted, fontSize: 12 }}>{machine} · {thread.cwd || '助理专用目录'}</Text>}
         {!!error && <View style={styles.row}>
           <Text style={{ flex: 1, color: c.danger }}>{error}</Text>
           {failed && <Action busy={busy} label="重试" onPress={() => void ask(failed)} />}
@@ -192,6 +256,28 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
         {form ? (
           <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
             {!editing && newName !== undefined && <View style={{ gap: 9 }}>
+              {!!hosts?.length && <Action busy={busy} label={'运行机器 · ' + machine + '  ▾'} onPress={() => setPicker(true)} />}
+              {data?.host && <>
+                <Text style={{ color: c.muted }}>机器默认模型 · {data.host.model}{!data.host.ready && '（尚未配置或启用）'}</Text>
+                <Text style={{ color: c.text }}>{cwd || '助理专用目录'}</Text>
+                <View style={styles.row}>
+                  <Action label="浏览目录" busy={busy} onPress={() => browse()} />
+                  {!!cwd && <Action label="专用目录" busy={busy} onPress={() => { setCwd(''); setPage(undefined) }} />}
+                </View>
+                {page && <>
+                  <Text style={{ color: c.muted }}>{page.path || '允许浏览的目录'}</Text>
+                  <View style={[styles.row, { flexWrap: 'wrap' }]}>
+                    {!!page.path && <Action label="上一级" busy={busy} onPress={() => browse(page.parent)} />}
+                    {!!page.path && <Action label="使用此目录" busy={busy} primary onPress={() => { setCwd(page.path); setPage(undefined) }} />}
+                    <Action label="收起" busy={busy} onPress={() => setPage(undefined)} />
+                  </View>
+                  {page.entries.map(name => <Pressable key={name} accessibilityRole="button" disabled={busy}
+                    onPress={() => browse(page.path ? page.path + '/' + name : name)} style={{ paddingVertical: 10 }}>
+                    <Text style={{ color: c.accent }}>{name}  ›</Text></Pressable>)}
+                  {!!page.next && <Action label="下一页" busy={busy} onPress={() => browse(page.path, page.next)} />}
+                </>}
+                <Text style={{ color: c.muted }}>{cwd ? '仅查询目标机此目录和子目录的会话。' : '专用目录不读取项目会话。跟进项目时请选择工作目录。'}</Text>
+              </>}
               <Text style={{ color: c.text, fontWeight: '600' }}>角色模板</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {templates.map((item, i) => (
@@ -235,7 +321,7 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
             {saved && <Text style={{ color: c.success }}>已保存</Text>}
           </ScrollView>
         ) : !data?.enabled ? (
-          <Text style={{ color: c.muted }}>{busy || (!data && !error) ? '连接中…' : error ? '' : '助理已关闭。打开设置即可启用。'}</Text>
+          <Text style={{ color: c.muted }}>{busy || (!data && !error) ? '连接中…' : error ? '' : data?.host ? '请在目标机器启用助理。' : '助理已关闭。打开设置即可启用。'}</Text>
         ) : thread ? (
           <>
             <Sheet visible={menu} onClose={() => setMenu(false)} title={thread.title || '助理'}>
@@ -277,7 +363,7 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
             {!earlier && !thread.archived && <View style={styles.row}>
               <TextInput multiline style={[input, { flex: 1, maxHeight: 144 }]} maxLength={8000}
                 placeholder="问进展、记待办、设提醒…" placeholderTextColor={c.muted} value={draft}
-                onChangeText={v => setDrafts(old => ({ ...old, [id]: v }))} />
+                onChangeText={v => setDrafts(old => ({ ...old, [draftKey(id)]: v }))} />
               <Action busy={busy} label="发送" onPress={() => void ask({ op: 'send', thread_id: id, text: draft.trim() })} primary disabled={!draft.trim()} />
             </View>}
           </>
@@ -298,8 +384,9 @@ export function AssistantPanel({ gateway, token, settings, dock, initial }: {
                   style={[styles.thread, { borderColor: c.border }]}>
                   <View style={styles.row}><AssistantAvatar avatar={item.avatar} />
                   <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontWeight: '600', fontSize: 16 }}>{item.title || '新助理'}</Text></View>
-                  {!!(drafts[item.id] || item.preview) && <Text numberOfLines={2} style={{ color: c.muted }}>
-                    {drafts[item.id] ? '草稿 · ' + drafts[item.id] : item.preview}</Text>}
+                  {data.host && <Text numberOfLines={1} style={{ color: c.muted, fontSize: 12 }}>{machine} · {item.cwd || '助理专用目录'}</Text>}
+                  {!!(drafts[draftKey(item.id)] || item.preview) && <Text numberOfLines={2} style={{ color: c.muted }}>
+                    {drafts[draftKey(item.id)] ? '草稿 · ' + drafts[draftKey(item.id)] : item.preview}</Text>}
                   <Text style={{ color: c.muted, fontSize: 12 }}>{[assistantRunStatus(item), item.attention && '需处理 ' + item.attention,
                     item.todo_count && '待办 ' + item.todo_count, item.watch_count && '监听 ' + item.watch_count,
                     item.next_alarm && '提醒 ' + new Date(item.next_alarm).toLocaleString(), item.pending && '回复中…', new Date(item.updated).toLocaleString()].filter(Boolean).join('  ')}</Text>

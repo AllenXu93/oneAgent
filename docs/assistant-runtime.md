@@ -1,14 +1,29 @@
 # oneAgent 助理接口与联调
 
+## 机器托管助理
+
+1. 安装正式桌面 App，进入「助理」，选择本机。首次使用在「配置本机模型」中启用助理，填写模型服务和密钥。没有密钥也可使用本地命令。若机器原先由独立 CLI 提供服务，点「启用常驻」交给随包 daemon。它复用现有登录项，会重启当前服务。关闭窗口不影响 daemon，关机、休眠或注销期间无法运行。
+2. 在需要远程访问的机器连接 Gateway，点「共享到手机和其他桌面」。共享默认关闭，范围是该机的全部助理。宿主和设备需要同一 `assistant_owner` 下的 `control` 凭据。仅上传凭据和只读凭据不能控制机器助理。更换 Gateway 地址、令牌或 CA 后要重新授权。只在可信的加密网络中启用。
+3. 手机上首次选择在线机器，桌面默认本机。可从列表或创建表单切换。每台机器单独列出助理。创建时选目标目录、头像、名称和角色。使用目标机默认模型，密钥只能在目标机设置。切换机器清空之前的目录选择。目录创建后固定，改名和编辑角色不会改变目录、历史和监听归属。
+4. 目录选择复用目标机 `browse_roots`、排除项和防符号链接规则。工作区助理只能只读查询这台机器上该目录及子目录的会话。专用目录默认无法读取项目会话。要跟进所有已连接机器，在宿主本机创建时另行勾选全局只读范围。模型和聊天命令不能提升权限。工作目录仅用作查询边界和上下文，未开放任意命令、文件写入或第三方 MCP。
+
+### 数据与路由
+
+- `<state-dir>/assistant/identity` 是安装私有标识，公开 host_id 由它派生。不要把同一份安装身份复制到多台在线机器。模型配置和助理数据在本机的 `assistant/data/assistant/`，备份按敏感数据处理。未迁移旧版数据，旧助理仍从「原共享助理」进入。
+- 本机经 Unix socket 调用 `POST /fleet/assistant`。daemon 托管一个私有的 Node + Pi 子进程，按需启动，在已有库的情况下自动恢复。退出后退避重启。子进程通过 `/fleet/assistant-read` 读会话，通过 `/fleet/turn-completions` 获取通知增量，无需 Gateway 令牌。每轮查询按助理绑定加载工作目录，主对话、分身和监听共用同一限制。
+- 远端使用 `POST /v1/assistant/hosts`。用 `{"op":"hosts"}` 发现在线机器，后续操作都带 `host_id`。用 `directories` 加 `cwd`、`cursor` 浏览目标机，创建时 `cwd` 留空代表专用目录。创建和消息使用稳定的 `id` 重试，重复提交不得改变内容。角色编辑版本包含名称和头像。新接口独立于旧的 `/v1/assistant`，旧服务不得接收机器定向写入。
+- 宿主主动连接 `/v1/assistant/connect`。单 Gateway 进程内按授权域和安装标识转发，不把请求写入普通命令队列。最多 12 个在途请求。断线后主机自动重连，客户端不切换到别的机器。连续多副本部署需要额外的连接路由。
+- 通知携带宿主、提醒流、助理和事件编号。手机推送游标在 `notification_devices.assistant_hosts` 按宿主分开。Gateway 不保存助理正文和模型设置。手机后台通知仍要求 PostgreSQL、Expo 注册与系统通知权限。
+
 ## 独立助理
 
 产品里每位助理对应一个长期会话。名称可以修改，目录按服务生成的稳定 ID 命名。旧会话沿用原 ID、历史、记忆、待办、任务、闹钟、监听和分身，不按名称合并，也不会在改名时移动目录。
 
-桌面内置服务的数据根目录为 `~/.local/state/oneagent-assistant/<连接标识>/data/assistant/`。每位助理的 `assistants/<ID>/agent.md` 是角色，`memory.md` 是长期背景。显式保存的编号记忆和任务仍按会话 ID 保存在 SQLite。备份时应保留整个数据目录。助理目录不授予文件执行或 Shell 权限。
+旧版独立服务的数据根目录为 `~/.local/state/oneagent-assistant/<连接标识>/data/assistant/`。每位助理的 `assistants/<ID>/agent.md` 是角色，`memory.md` 是长期背景。显式保存的编号记忆和任务仍按会话 ID 保存在 SQLite。备份时应保留整个数据目录。助理目录不授予文件执行或 Shell 权限。
 
 - 点击「创建助理」设置头像、名称和系统提示词。右上角菜单的「编辑助理」可修改头像、名称和 agent.md，「编辑长期记忆」可修改 memory.md，保存后下一轮生效。也可以直接要求助理修改自己的角色。只有主对话允许提出变更，后台任务不会获得文件写入工具。
 - 编辑通过 `profile` 和 `save_profile` 读写选定文件。保存需带读取时的版本，文件上限为 16 KiB。共享网关的文件编辑接口要求控制权限。目录由服务端选择，不接受用户提供的路径。
-- 角色和长期记忆将用于模型请求。请勿保存口令、令牌或 API 密钥。手机使用所连接 Gateway 的助理实例，本机桌面版使用随附的服务。两者只有连接同一实例时才共享数据。
+- 角色和长期记忆将用于模型请求。请勿保存口令、令牌或 API 密钥。手机和桌面只有连接同一宿主时才共享数据。
 
 ### 创建时选择角色模板
 
@@ -30,17 +45,15 @@
 
 - 服务把监听、分身、闹钟产生的有效回报写入事件表，按消息去重。无变化的静默检查、用户发言和普通问答不弹提醒。客户端首次调用 notifications 取得静默基线，以后用返回的 scope 和 next 作为 scope 和 after，按页读取 report、alarm 和 attention。点击提醒用相同 scope 和 thread_id 调用 open，防止跨实例误跳转。
 - 桌面窗口进程存活时可显示系统通知，退出后常驻程序继续处理任务，重新打开时从缓存游标追赶。手机前台无推送绑定时轮询，有绑定时由 Gateway 推送。已在查看的助理在前台静默。需允许系统通知。
-- 手机需要 Gateway 的 assistant_socket 指向该主机可访问的私有 Unix socket，并给对应设备凭据设置匹配的 assistant_owner。编辑角色和设置需要 control 权限。后台通知另需 PostgreSQL、expo_push 和可注册推送的手机构建。默认隐藏标题。Gateway 先占用设备游标再投递，避免多个工作进程重复发送，推送链路失败时系统横幅可能漏发，对话内仍保留记录。旧 Gateway 返回 404 时仅客户端升级无法开启助理。
+- 旧共享服务需要 Gateway 的 assistant_socket 指向该主机可访问的私有 Unix socket，并给对应设备凭据设置匹配的 assistant_owner。编辑角色和设置需要 control 权限。后台通知另需 PostgreSQL、expo_push 和可注册推送的手机构建。默认隐藏标题。Gateway 先占用设备游标再投递，避免多个工作进程重复发送，推送链路失败时系统横幅可能漏发，对话内仍保留记录。旧 Gateway 返回 404 时仅客户端升级无法开启助理。
 
 ## 部署边界
 
-内置桌面版使用 App 内的 `oneagent-assistant` 常驻程序，按当前 Gateway 身份选择本机目录，连接该目录下的私有 Unix socket。退出桌面窗口后仍可处理订阅。独立手机与非内置桌面客户端通过支持助理的 Gateway 访问其配置的共享助理。两台设备只有路由到同一实例、同一 owner 才共享数据。本机数据库不会自动上传至远端。
-
-桌面与手机不直接打开 SQLite，不直接调用模型或执行命令。内置版只打包 `assistant/src/main.mjs`、`assistant/skills/oneagent/SKILL.md`、CLI 和常驻程序。模型密钥和 .env 不进入 App 包。个人服务的 `/messages` HTTP 接口不用于 App。
+正式版构建通过 `app/desktop/build-cli.sh` 调用 `bundle-assistant.sh`。构建机需要 Node、npm 和 Go，按锁文件构建 JS 包并校验目标架构的 Node 发行包。只复制运行时、JS 包、技能和 CLI，安装目标无需安装 Node。无界面主机可执行 `sh app/desktop/bundle-assistant.sh linux amd64 /absolute/release`，将对应 CLI 放入同级 `bin/oneagent`。运行时由同一 daemon 管理。暂未自动化 Linux 发行与无界面凭据配置。
 
 ## 兼容约定
 
-Gateway 使用 `POST /v1/assistant`，内部使用 Unix socket 的 `POST /assistant`。Gateway 按设备凭据确定 X-Assistant-Owner，禁止采集身份访问。客户端请求不得指定 owner。读取或保存设置要求控制权限。模型密钥仅能通过 save 写入，返回 key_set。内置本机连接使用 desktop owner 和私有目录。
+旧共享助理使用 `POST /v1/assistant`，内部使用 Unix socket 的 `POST /assistant`。Gateway 按设备凭据确定 X-Assistant-Owner，禁止采集身份访问。客户端请求不得指定 owner。读取或保存设置要求控制权限。模型密钥仅能通过 save 写入，返回 key_set。内置本机连接使用 desktop owner 和私有目录。
 
 请求保留 list、create、open、send、rename、archive、restore、settings、save。create 和 send 由客户端指定稳定 id，网络失败重试保持同一 id 和内容。send 接收后异步执行，客户端通过 open 轮询，始终按消息 id 匹配回复，异步通知可能比回复更晚入库。before 为上一页首条消息的 seq，向前翻页。字段均采用 JSON 名称。
 
@@ -110,6 +123,15 @@ oneagent fleet receipt --machine "$machine" --engine "$engine" --request-id "$id
 3. 对话内先保存结果，再为每个已授权端点独立记录待投递、接收回执和重试状态。失败只重试该端点，不能重新执行原任务。默认回到原对话，外部渠道按用户指定开启。运行中进展合并、去重，必须回答或结束时优先送达。
 
 ## 验收
+
+正式版在 `app/desktop` 运行 `go tool mygo build -platform darwin/arm64 -skip-dmg -o /absolute/output`，然后在仓库根运行下列测试。它使用隔离状态目录和临时 Gateway，覆盖双机器、权限、目录、重试、双端同时保存、撤销和重启。未传资源目录时跳过安装包测试。
+
+```sh
+ONEAGENT_TEST_ASSISTANT=/absolute/output/darwin-arm64/oneAgent.app/Contents/Resources/assistant \
+  go test ./daemon ./gateway -run Assistant -count=1
+```
+
+### 旧独立版兼容验收
 
 1. 先运行 `npm ci --prefix app/agent-bot`，再使用 `sh app/desktop/build-assistant.sh app/agent-bot /absolute/output` 构建，设置 ESBUILD 指向 esbuild 可执行文件。macOS 需要 Node.js 22.19+，Go 版本遵从各 go.mod。
 2. `node app/desktop/test-assistant.mjs /path/to/oneAgent.app` 使用临时 HOME 和回环模拟网关，校验真实常驻程序、技能资源、包内 CLI、状态快照、服务重启与消息重试去重。不会读取已有助理对话或使用真实模型。

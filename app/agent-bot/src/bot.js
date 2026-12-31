@@ -41,7 +41,7 @@ export class Bot {
     this.harness = new Harness({
       db:this.db, config:options.harness, worker:options.worker,
       adapters:options.adapters || [oneAgentAdapter(options.api,this.shared,this.fleet),managementAdapter(this)],
-      model:()=>this.model,profile:thread=>this.profiles?.context(thread),
+      inThread:options.api?.inThread,model:()=>this.model,profile:thread=>this.profiles?.context(thread),
       wake:thread=>this.wake(thread),
       enabled:thread=>!this.disabled && (!this.shared || this.engine.sql('SELECT archived FROM assistant_threads WHERE id=?').get(thread)?.archived===0),
       publish:report=>{
@@ -178,7 +178,7 @@ export class Bot {
     const work = (this.queue.get(thread) || Promise.resolve()).then(async () => {
       try {
         this.progress.set(msg.id,'正在处理消息')
-        const body = await this.handle(msg)
+        const body = await (this.engine.api.inThread ? this.engine.api.inThread(thread, () => this.handle(msg)) : this.handle(msg))
         return this.complete(msg, body)
       } catch (err) {
         if (err.code?.startsWith('ERR_SQLITE')) throw err
