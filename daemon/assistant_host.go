@@ -244,7 +244,7 @@ func (h *assistantHost) relay() {
 	defer tick.Stop()
 	var current string
 	var cancel context.CancelFunc
-	var done chan struct{}
+	var done <-chan struct{}
 	defer func() {
 		if cancel != nil {
 			cancel()
@@ -261,21 +261,8 @@ func (h *assistantHost) relay() {
 			done = nil
 		}
 		if on && cancel == nil && time.Now().After(retry) {
-			var ctx context.Context
-			ctx, cancel = context.WithCancel(h.ctx)
 			current = scope
-			done = make(chan struct{})
-			go func() {
-				defer close(done)
-				defer h.connected.Store(false)
-				hello := gatewayapi.AssistantHello{Nonce: h.nonce, Machine: h.d.cfg.Machine}
-				_ = client.ServeAssistant(ctx, hello, func(ctx context.Context, p gatewayapi.AssistantRequest) (gatewayapi.AssistantSnapshot, error) {
-					if c, key, ok := h.route(); !ok || key != scope || c != client || !p.RemoteAllowed() {
-						return emptyAssistant(), errors.New("共享权限已失效")
-					}
-					return h.call(ctx, p)
-				}, func() { h.connected.Store(true) })
-			}()
+			cancel, done = h.startRelay(client, scope)
 		}
 		select {
 		case <-h.ctx.Done():
@@ -290,4 +277,21 @@ func (h *assistantHost) relay() {
 			retry = time.Now().Add(5 * time.Second)
 		}
 	}
+}
+
+func (h *assistantHost) startRelay(client *gatewayclient.Client, scope string) (context.CancelFunc, <-chan struct{}) {
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer h.connected.Store(false)
+		hello := gatewayapi.AssistantHello{Nonce: h.nonce, Machine: h.d.cfg.Machine}
+		_ = client.ServeAssistant(ctx, hello, func(ctx context.Context, p gatewayapi.AssistantRequest) (gatewayapi.AssistantSnapshot, error) {
+			if c, key, ok := h.route(); !ok || key != scope || c != client || !p.RemoteAllowed() {
+				return emptyAssistant(), errors.New("共享权限已失效")
+			}
+			return h.call(ctx, p)
+		}, func() { h.connected.Store(true) })
+	}()
+	return cancel, done
 }
