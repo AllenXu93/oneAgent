@@ -3443,9 +3443,6 @@ func TestConcurrentCorruptDowngradeDoesNotClobberRepairedAsset(t *testing.T) {
 }
 
 func TestLongSessionPlainTextAppendSkipsRedecodingCachedImages(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
 	stateDir := filepath.Join(t.TempDir(), "state")
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		t.Fatal(err)
@@ -3496,6 +3493,9 @@ func TestLongSessionPlainTextAppendSkipsRedecodingCachedImages(t *testing.T) {
 
 	key := local.Key{Engine: "codex", NativeID: "perf-cached-images"}
 	ref := key.Engine + ":" + key.NativeID
+	// Encoding the PNG fixtures under -race can consume the entire I/O deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	if err := db.Commit(ctx, key, local.Step{
 		Path: "thread.jsonl", Offset: imgCount, Complete: true, Updated: now.Add(imgCount * time.Second),
 		Meta: engine.SessionMeta{CWD: cwd}, Events: events,

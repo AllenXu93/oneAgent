@@ -59,7 +59,8 @@ jobs:
         shell: bash
         run: |
           go vet ./...
-          go test -race -count=1 -timeout 5m ./...
+          # The daemon race suite can exceed five minutes on hosted macOS runners.
+          go test -race -count=1 -timeout 10m ./...
       # Package engine must build on Windows, where it runs in attached mode.
       - name: Vet and build engine for Windows
         shell: bash
