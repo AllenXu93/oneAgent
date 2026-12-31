@@ -200,10 +200,18 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 			switch {
 			case a.turnLoadError(v.detail, t) != "":
 				ui.Text(c, summaryFoldLabel(t)).FontSize(11.5).TextColor(tm.TextMuted)
-				ui.Text(c, "· 加载失败，点击重试").FontSize(11.5).TextColor(tm.Danger)
+				label := "· 全文加载失败，点击重试"
+				if t.Open {
+					label = "· 步骤加载失败，点击重试"
+				}
+				ui.Text(c, label).FontSize(11.5).TextColor(tm.Danger)
 			case a.turnLoading(v.detail, t):
 				ui.Spinner(c).Size(10, 10)
-				ui.Text(c, "正在加载完整内容…").FontSize(11.5).TextColor(tm.TextMuted)
+				label := "正在加载全文…"
+				if t.Open {
+					label = "正在加载步骤…"
+				}
+				ui.Text(c, label).FontSize(11.5).TextColor(tm.TextMuted)
 			default:
 				ui.Text(c, summaryFoldLabel(t)).FontSize(11.5).TextColor(tm.TextMuted)
 			}
@@ -230,12 +238,11 @@ func (a *App) trace(c *ui.Context, v transcriptView, t *model.Turn, running bool
 	})
 	if foldable && row.Clicked() {
 		if t.Summary {
-			// The click opens the row and brings its steps; a failed load
-			// leaves the row open so the next click can retry.
-			if !t.Open || a.turnLoadError(v.detail, t) != "" {
+			// Retry a failed reply without expanding the tool trace.
+			if a.turnLoadError(v.detail, t) == "" {
 				t.Open = true
-				a.loadSummaryTurn(v.detail.Session.Key, t)
 			}
+			a.loadSummaryTurn(v.detail.Session.Key, t)
 		} else {
 			t.Open = !t.Open
 		}

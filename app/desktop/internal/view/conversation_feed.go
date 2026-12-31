@@ -87,10 +87,11 @@ type conversationFeed struct {
 	costFailed  bool
 	costFull    bool
 	// Summary mode folds the conversation on the daemon: the window keeps the
-	// folded rows, folds only the live tail, and asks for a turn's blocks when
-	// the reader opens it. A source without the summary view leaves these
-	// unused and the window folds the transcript itself.
+	// folded rows, folds only the live tail, and requests a turn for a visible
+	// clipped reply or when the reader opens the steps. Without summaries,
+	// the window folds the transcript itself.
 	summaries      []turnview.TurnView
+	replyPreviews  map[string]*turnview.TurnView
 	summaryMode    bool
 	summaryPending bool
 	summaryPrev    int64
