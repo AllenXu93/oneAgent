@@ -90,8 +90,8 @@ type worker struct {
 	skip   int
 	// lastParsedError includes replayed events so takeover also avoids duplicating it.
 	lastParsedError string
-	// logged counts inputs already in the transcript that became queued turns.
-	logged map[string]int
+	// pendingSteer holds the candidate user message followed by concurrent CLI events.
+	pendingSteer []engine.Event
 
 	// queueSteer serializes explicit steering, queueing an input, and picking the next
 	// turn, so a message is never appended after the worker has decided to exit.

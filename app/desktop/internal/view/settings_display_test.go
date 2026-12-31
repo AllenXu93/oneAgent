@@ -110,7 +110,7 @@ func TestDisplaySendBehavior(t *testing.T) {
 			t.Fatal("send refused")
 		}
 		a.watching.Wait()
-		if image && (src.steers != 0 || len(a.pending) != 1) || !image && src.steers != 1 {
+		if src.steers != 1 || len(a.pending) != 0 || image && len(a.echo[a.selected].Images) != 1 {
 			t.Fatalf("image=%v steers=%v pending=%d", image, src.steers, len(a.pending))
 		}
 	}

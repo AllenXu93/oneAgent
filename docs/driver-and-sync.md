@@ -63,6 +63,7 @@ type Driver interface {
 
 type Capabilities struct {
     Steer        SteerMode   // native、queued、none
+    SteerImages  bool        // 允许把图片随文字一起加入当前轮
     Fork         bool
     ForkAt       bool        // 能从 Resume 的某条原生消息分叉
     SystemPrompt bool

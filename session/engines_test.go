@@ -456,6 +456,9 @@ func TestSteerSelectedQueuedMessage(t *testing.T) {
 				if !slices.Equal(waiting, ids) {
 					t.Fatalf("queue after refusal = %v, want %v", waiting, ids)
 				}
+				if slices.Contains(h.texts(started.ID), "B") {
+					t.Fatal("refused steer appeared in transcript before its turn")
+				}
 				if sent, err := h.send(started.ID, "finish"); err != nil || sent.Mode != "steered" {
 					t.Fatalf("finish: %+v %v", sent, err)
 				}

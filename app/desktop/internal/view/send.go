@@ -154,7 +154,7 @@ func (a *App) dispatchMessage(s model.Session, msg outgoingMessage, annotation *
 	text, quotes, attachments, steer := msg.text, msg.quotes, msg.attachments, msg.steer
 	startWatch := !a.sending[key]
 	working := s.Active || a.sending[key] || len(a.pendings(key)) > 0
-	reason := steerReason(len(req.Images), req.Model != "", req.Effort != "")
+	reason := steerReason(s.Engine, len(req.Images), req.Model != "", req.Effort != "")
 	steerable := reason == "" && req.ServiceTier == ""
 	a.inflight[key] = true
 	a.sending[key] = true
@@ -580,15 +580,14 @@ type pendingSend struct {
 	Text        string
 	Quotes      []draftQuote
 	Attachments []string
-	// Steerable says the message can join the running turn. Pictures and a
-	// model or effort change belong to a turn of their own: the running
-	// process was started without them. SteerReason says why when it cannot,
-	// so the row can explain itself.
-	Steerable   bool
-	SteerReason string
-	ServiceTier string
-	Uneditable  bool
-	sending     *echoMessage
+	// SteerReason describes message restrictions. ExternalWriter is temporary
+	// and changes independently as the queue moves on to another turn.
+	ExternalWriter bool
+	Steerable      bool
+	SteerReason    string
+	ServiceTier    string
+	Uneditable     bool
+	sending        *echoMessage
 }
 
 const speedSteerReason = "切换 Fast / 标准速度的消息需要单独一轮"
@@ -632,10 +631,10 @@ func steerPrompt(p pendingSend) string {
 
 // steerReason says why a message cannot join the turn that is running; an
 // empty reason means it can.
-func steerReason(images int, modelChanged, effortChanged bool) string {
+func steerReason(engineID string, images int, modelChanged, effortChanged bool) string {
 	switch {
-	case images > 0:
-		return "带图片的消息需要单独一轮"
+	case images > 0 && !engine.CapabilitiesOf(engineID).SteerImages:
+		return "这个 Agent 的图片消息需要单独一轮"
 	case modelChanged:
 		return "改模型后的第一条消息需要单独一轮"
 	case effortChanged:
@@ -835,9 +834,11 @@ func (a *App) steerPending(p pendingSend) bool {
 				// the message on the next poll, inside the running turn.
 				// Keep it on screen until it lands, so steering does not look
 				// like the message was lost.
-				if _, busy := a.echo[p.Key]; !busy && result.TurnID != "" {
+				// Restored rows may contain images whose paths are unavailable locally.
+				if _, busy := a.echo[p.Key]; !busy && result.TurnID != "" && !p.Uneditable {
+					images, _ := splitAttachments(p.Attachments)
 					a.echo[p.Key] = echoMessage{
-						Text: steerPrompt(p), At: time.Now(),
+						Text: steerPrompt(p), Images: images, At: time.Now(),
 						Accepted: true, TurnID: result.TurnID, Steered: true,
 						Before: before,
 					}
@@ -851,7 +852,7 @@ func (a *App) steerPending(p pendingSend) bool {
 				// Nothing took the message mid-turn: the turn just ended,
 				// or the CLI refused the input. It keeps its own turn,
 				// which starts next.
-				a.receipt = "未能加入本轮，消息仍按原顺序排队"
+				a.receipt = "已保留在队列中，将按原顺序发送"
 			default:
 				a.receipt = receiptLabel(result.Mode)
 				a.sendErr = "没有加入本轮，消息仍在队列"

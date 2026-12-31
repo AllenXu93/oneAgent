@@ -180,7 +180,7 @@ r:<machine>:<engine>:<native_id>       远端采集（ManagedID 非空时也走�
 
 「设置 → 对话」提供正文和输入框字体、文字大小、Markdown 代码大小、正文行高与内容宽度。示例使用本地固定文本。代码字号默认随正文缩放，舒适和宽分别将内容限制在 900 和 1160 个逻辑像素，全宽使用可用空间。专注阅读仍保留独立的行宽。重置仅恢复这组排版设置。
 
-在「发送与阅读」中可分别关闭后续消息默认排队、发送时跳到最新消息、方向键浏览历史输入。关闭默认排队后，发送普通消息时会尝试加入正在运行的轮次，Ctrl+Enter 临时反选。图片、模型变更等无法中途插入的消息仍在队列中等待。以上三组偏好分别保存在本机桌面状态的 `workspace_display`、`chat_appearance`、`chat_behavior` 中。
+在「发送与阅读」中可分别关闭后续消息默认排队、发送时跳到最新消息、方向键浏览历史输入。关闭默认排队后，发送普通消息时会尝试加入正在运行的轮次，Ctrl+Enter 临时反选。oneAgent 控制的 Codex 和 Claude Code 轮次可以中途接收图片。更改模型或推理强度的消息仍然排队。以上三组偏好分别保存在本机桌面状态的 `workspace_display`、`chat_appearance`、`chat_behavior` 中。
 
 在会话页点侧栏「搜索」或按 Cmd/Ctrl + K 打开「搜索」弹窗。会话在当前筛选范围内按最近活动排序，输入标题、Agent 或目录可进一步缩小范围。每次显示前 30 个匹配项，打开期间列表顺序固定。搜索结果右侧沿用侧栏的运行、未读、待回答等状态标记，并显示时间，悬停可查看完整日期和时间。上下方向键选择，Esc 退出。点击其他会话或按 Enter 后关闭弹窗，在主窗口右侧分屏打开，左侧会话及草稿保持不变。已在主区的会话不会重复打开。无法分屏时在主区打开。侧栏「搜索」整行只有一个点击目标，快捷键仅作提示。需要原地缩小列表范围时，在「筛选」菜单选择「筛选当前列表」。
 
@@ -472,13 +472,13 @@ Open(key)
 - 一个圆角框包住文字和操作行：输入框本身无边框/背景，边框属于外框。左下角「＋」选附件；右下角是模型菜单（闪电图标 + 当前模型 + 箭头）、推理强度菜单和圆形发送按钮。发送按钮只在一个请求在途或内容为空时禁用，输入框始终可打字。
 - 模型和推理强度是两个独立菜单。强度菜单只列当前引擎 `Capabilities().Efforts` 支持的档位（Codex: low/medium/high/xhigh；Claude: low..max；Pi: 含 off），显示中文（低/中/高/极高等），协议里仍发送 `low`/`high` 等原值。
 - 输入框为空且一轮正在运行时，发送按钮变成方形停止按钮。停止调用 `Manager.Cancel(ctx, id, turnID)`（远端为 `Command{Kind:"cancel", ID, TurnID}`），只结束当前 turn：`Session.Queue` 保留，队列里的消息继续发送，需要时 worker 会被重新拉起；会话本身不关闭，下一次发送照常走原生会话或 `Run{Resume, Force:true}`。`turnID` 取自 transcript 最后一轮的 ID，还没读到 ID 时提示稍后再试，不猜。停止不把排队消息取回输入框——它们已经交给引擎，会接着跑；需要修改就点那一行的铅笔。
-- Ctrl+Enter 与 Enter 同样发送，但发送后立刻对刚排队的 `TurnID` 调 `Steer`（`sendWith(text, true)`）：能并入时回执「已并入当前轮」，turn 刚好结束时保留为独立一轮；带图片或改了模型/强度的消息 `Steerable` 为假，提示需要单独一轮并留在队列。
+- 默认情况下，Ctrl+Enter 发送后会立即尝试将刚排队的消息加入本轮。打开优先加入本轮后，Ctrl+Enter 改为排队。当前轮已结束或驱动拒绝时，消息保留原有顺序。
 - ↑/↓ 翻阅本 session 的历史输入：`promptList` 先取 `a.details[key]` 各轮的 user prompt（`userPrompt` 已剥掉图片元数据），所以 CLI 里发的、之前启动 app 时发的都在；再接上本窗口刚发出、transcript 还没轮询到的 `history` 条目（按文本去重）。↑ 从最新一条往回走，走过头停在最旧一条；↓ 往回走，越过最新一条时恢复开始翻阅前输入框里的草稿。transcript 是持久化的，所以重开 app 后历史仍在。
 - 输入框有两种状态：未编辑（`promptHistory.editing == false`，刚打开且为空，或发送后清空）和编辑（输入过文字、粘贴过内容，或光标移动过）。只有未编辑时 ↑ 才开始翻阅（`canBrowseHistory` 还要求草稿为空且没有附件）；编辑模式下 ↑/↓ 只移动光标，任何位置都不会替换草稿。
 - 进入编辑模式不需要按键回调：每帧的 `settleHistory` 比较绑定草稿与上次记录的 `shown`（打字/粘贴），以及 `TextArea.TextSelection()` 的 `to` 与上次记录的 `caret`（鼠标点击、方向键）；任一变化都置 `editing = true`。`rememberPrompt`（发送清空输入框）和打开无草稿的 session 会调用 `resetComposer` 回到未编辑；打开带草稿的 session 调用 `markEditing`。
 - 收到 ↑ 后 `promptHistory.at >= 0`，进入翻阅状态：此后的 ↑/↓ 始终切换历史，多行消息也不会把方向键让回给光标。←/→/Home/End/PageUp/PageDown 会调用 `endHistory`（同时置编辑模式）并照常移动光标；直接打字由 `settleHistory` 退出翻阅。↓ 越过最新一条恢复 `saved` 草稿；恢复的是空草稿时重新算未编辑。
 - 排队消息（`Send` 返回 `queued`）在输入框上方各占一行，一轮后面可以排多条，行尾是铅笔（`RemoveQueued` 后把文字和附件放回输入框/该 session 的草稿）、垃圾桶（只 `RemoveQueued`）和「steer」按钮（`Steer` 并移除该行）。每行只操作自己的 `TurnID`；消息开始运行时，transcript 里出现同 `TurnID` 的 user 事件，该行自动消失。`RemoveQueued` 只移除仍在 `Session.Queue` 里的消息；已经开始运行的会返回错误。
-- steer 的可用性由 `TurnSpec.Steerable()` 决定：带 `Images`、`Env`、`Labels`、`Deadline` 或 `Finalizer` 的 turn 不能并入正在运行的进程。桌面端对应「这条排队消息带了图片，或发送时改了模型/推理强度」——运行中的进程是用旧参数启动的，所以该行的 steer 按钮置灰，悬浮提示需要单独一轮。
+- 「加入本轮」取决于运行中的轮次、驱动能力和消息设置。原 Codex 窗口持有写入权时，队列行显示「原窗口执行中」。如需立即插话，先从 oneAgent 队列取回消息，再到原窗口发送，避免重复。切换模型、推理强度或速度的消息需要单独执行。
 
 - 模型/effort 目录：本机用 `clis.Models(ctx, {Name})`（`cli models` 同源）；远端用 `store.MachineInfo.Models`。没有目录时退回 `engine.Catalog` 的 builtin 值。
 - 发送时带 `Change` 只在用户显式改过时；提示「下一轮起生效」。运行中带 `Change` 的消息会排队而不是 steer（`Send` 的既有语义），界面上它的 steer 按钮置灰。

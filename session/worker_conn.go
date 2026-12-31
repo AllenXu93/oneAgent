@@ -106,10 +106,11 @@ func (w *worker) follow(conn net.Conn, req message) {
 }
 
 func (w *worker) input(req message) reply {
+	// Serialize the attempt and its fallback with next(), including direct sends.
+	w.queueSteer.Lock()
+	defer w.queueSteer.Unlock()
 	turnID := req.TurnID
 	if req.FromQueue {
-		w.queueSteer.Lock()
-		defer w.queueSteer.Unlock()
 		s, err := readSession(w.root, w.id)
 		if err != nil {
 			return reply{Error: err.Error()}
@@ -124,7 +125,10 @@ func (w *worker) input(req message) reply {
 		if job == nil {
 			return reply{Error: "this message is no longer queued"}
 		}
-		if !job.steerable(s.Active) {
+		if s.Active.externalWriter() {
+			return reply{Mode: "queued", TurnID: turnID}
+		}
+		if !job.steerable(s.Active, w.engine.Capabilities().SteerImages) {
 			if s.Active != nil && job.ServiceTier != s.Active.serviceTier() {
 				return reply{Error: codexSpeedSteerError}
 			}
@@ -137,8 +141,6 @@ func (w *worker) input(req message) reply {
 	}
 	if req.Notification && !req.FromQueue {
 		req.TurnID, req.Queue = turnID, true
-		w.queueSteer.Lock()
-		defer w.queueSteer.Unlock()
 		if resp := w.steerNotification(req); resp != nil {
 			return *resp
 		}
@@ -150,20 +152,13 @@ func (w *worker) input(req message) reply {
 	}
 	turn, activeID, activeTier := w.active, w.activeID, w.activeTier
 	w.mu.Unlock()
-	logged := false
 	// A steered message joins the process already running, so anything that belongs to
 	// its turn alone cannot take effect; such a message waits for a turn of its own.
 	// A message cannot join the turn it already is: that is a steer of a queued
 	// message that has since started, and joining it would run the prompt twice.
 	if turn != nil && turn.Steer != nil && !req.Queue && req.Kind != JobCompact &&
-		!req.SeparateTurn && req.TurnSpec.steerableWith(activeTier) && turnID != activeID {
-		// Record it first, or the CLI's answer can land in the transcript before it.
-		w.event(engine.Event{Type: engine.TypeUser, Text: req.Prompt})
-		logged = true
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		err := turn.Steer(ctx, req.Prompt)
-		cancel()
-		if err == nil {
+		!req.SeparateTurn && req.TurnSpec.steerableWith(activeTier, turn.SteerImages != nil) && turnID != activeID {
+		if w.trySteer(turn, req.TurnSpec) {
 			// The message now belongs to the running turn; its own queue entry,
 			// if it was queued, must not run a second time.
 			_, _ = update(w.root, w.id, func(s *Session) error {
@@ -184,25 +179,12 @@ func (w *worker) input(req message) reply {
 	if w.savedTurn(turnID) != nil {
 		return reply{Mode: "done", TurnID: turnID}
 	}
-	// Queueing must be atomic with next() looking for work: next() holds queueSteer
-	// while it checks the queue and decides to close, so taking the same lock here
-	// means this message either lands before that check and the same worker runs it,
-	// or the check has already closed the worker and Retry makes the sender start a
-	// new one. Without it, a message appended just after the check would wait in the
-	// queue with no worker left to run it. A queued steer or notification already holds it.
-	if !req.FromQueue && !req.Notification {
-		w.queueSteer.Lock()
-		defer w.queueSteer.Unlock()
-	}
 	w.mu.Lock()
 	if w.closing {
 		w.mu.Unlock()
 		return reply{Retry: true}
 	}
 	hold := w.held
-	if logged {
-		w.markLogged(req.Prompt)
-	}
 	w.mu.Unlock()
 	if req.FromQueue {
 		return reply{Mode: "queued", TurnID: turnID}
@@ -233,4 +215,34 @@ func (w *worker) input(req message) reply {
 		go w.dropHold(hold)
 	}
 	return reply{Mode: "queued", TurnID: turnID}
+}
+
+// trySteer runs under queueSteer. A fast CLI can reply before it acknowledges
+// the input. Stage its events without blocking the reader that handles the ack.
+func (w *worker) trySteer(turn *engine.Turn, spec TurnSpec) bool {
+	w.logMu.Lock()
+	w.pendingSteer = []engine.Event{{Type: engine.TypeUser, Kind: engine.UserSteer,
+		Text: engine.MessageWithImages(spec.Prompt, spec.Images)}}
+	w.logMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var err error
+	if len(spec.Images) > 0 {
+		err = turn.SteerImages(ctx, spec.Prompt, spec.Images)
+	} else {
+		err = turn.Steer(ctx, spec.Prompt)
+	}
+
+	w.logMu.Lock()
+	events := w.pendingSteer
+	w.pendingSteer = nil
+	if err != nil {
+		events = events[1:]
+	}
+	for _, event := range events {
+		w.writeLocked(event)
+	}
+	w.logMu.Unlock()
+	return err == nil
 }

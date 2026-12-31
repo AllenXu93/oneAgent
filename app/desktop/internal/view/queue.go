@@ -83,14 +83,15 @@ func (a *App) applyQueued(key string, items []store.QueuedMessage) {
 		}
 		message, ok := previous[item.TurnID]
 		if !ok || item.TurnID == "" {
-			message = pendingSend{Key: key, TurnID: item.TurnID, Text: item.Text, Uneditable: item.SeparateTurn}
+			message = pendingSend{Key: key, TurnID: item.TurnID, Text: item.Text, Uneditable: item.SeparateTurn || item.HasImages}
 		}
-		if !item.Steerable && message.SteerReason == "" && message.ServiceTier != "" {
+		message.ExternalWriter = item.ExternalWriter
+		if !item.ExternalWriter && !item.Steerable && message.SteerReason == "" && message.ServiceTier != "" {
 			message.SteerReason = speedSteerReason
 		} else if item.Steerable && message.SteerReason == speedSteerReason {
 			message.SteerReason = ""
 		}
-		message.Steerable = item.Steerable && message.SteerReason == ""
+		message.Steerable = item.Steerable && !item.ExternalWriter && message.SteerReason == ""
 		kept = append(kept, message)
 	}
 	a.pending = kept

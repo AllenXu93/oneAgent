@@ -1266,9 +1266,7 @@ func TestStopWithoutATurnIDDoesNotCancel(t *testing.T) {
 	}
 }
 
-// TestImageMessageCannotSteer: the running process never received the
-// pictures, so the message waits for a turn of its own.
-func TestImageMessageCannotSteer(t *testing.T) {
+func TestImageMessageCanSteer(t *testing.T) {
 	fs := newFakeSource(t)
 	app := New(fs)
 	key := app.selected
@@ -1282,13 +1280,31 @@ func TestImageMessageCannotSteer(t *testing.T) {
 	if len(app.pending) != 1 {
 		t.Fatalf("pending = %+v", app.pending)
 	}
-	if app.pending[0].Steerable {
-		t.Fatal("a message with a picture was marked steerable")
+	if !app.pending[0].Steerable || !app.steerPending(app.pending[0]) {
+		t.Fatal("could not steer an image")
+	}
+	app.watching.Wait()
+	echo := app.echo[key]
+	if len(app.pending) != 0 || !echo.Steered || len(echo.Images) != 1 || echo.Images[0] != "/tmp/a.png" {
+		t.Fatalf("pending = %+v, echo = %+v", app.pending, echo)
 	}
 }
 
-// TestTextMessageCanSteer is the other side: text and text alone can join the
-// running turn.
+func TestExternalWriterOnlyBlocksCurrentTurn(t *testing.T) {
+	app := New(newFakeSource(t))
+	key := app.selected
+	row := store.QueuedMessage{TurnID: "img", Text: "look", HasImages: true, ExternalWriter: true}
+	app.applyQueued(key, []store.QueuedMessage{row})
+	if p := app.pending[0]; p.Steerable || !p.ExternalWriter || !p.Uneditable {
+		t.Fatalf("external queue = %+v", p)
+	}
+	row.ExternalWriter, row.Steerable = false, true
+	app.applyQueued(key, []store.QueuedMessage{row})
+	if p := app.pending[0]; !p.Steerable || p.ExternalWriter || !p.Uneditable {
+		t.Fatalf("managed queue = %+v", p)
+	}
+}
+
 func TestTextMessageCanSteer(t *testing.T) {
 	fs := newFakeSource(t)
 	app := New(fs)

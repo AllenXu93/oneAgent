@@ -574,8 +574,11 @@ func (a *App) queueIcon(c *ui.Context, mark *ui.SVG, tip string, color ui.Color,
 // process already running, so its button says why instead of failing.
 func (a *App) steerButton(c *ui.Context, p pendingSend) {
 	t := c.Theme()
-	reason := ""
-	if !p.Steerable {
+	label, reason := "等待下一轮", ""
+	if p.ExternalWriter {
+		label = "原窗口执行中"
+		reason = "当前轮由原 Codex 窗口控制。如需立即插话，请先从队列移除，再去原窗口发送。保留在这里"
+	} else if !p.Steerable {
 		reason = p.SteerReason
 		if reason == "" {
 			reason = "这条消息需要单独一轮"
@@ -584,7 +587,7 @@ func (a *App) steerButton(c *ui.Context, p pendingSend) {
 		reason = "这个 Agent 不支持中途插入消息"
 	}
 	if reason != "" {
-		ui.Text(c, "等待下一轮").FontSize(11).FontWeight(600).TextColor(t.TextMuted).
+		ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(t.TextMuted).
 			Padding(3, 6).Radius(5).Background(t.SurfaceHover).SingleLine().
 			Tooltip(reason + "，本轮结束后会自动运行")
 		return

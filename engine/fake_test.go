@@ -171,6 +171,7 @@ func fakeClaude() {
 		// The result waits for a steer, which Claude takes into the turn.
 		fakePrint(system, assistant)
 		line, _ := input.ReadString('\n')
+		fakeLog("steer %s", line)
 		text := message(line)
 		fakePrint(echo(text), fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"text","text":%q}]}}`, "steered: "+text),
 			fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"result":%q}`, id, "answer with "+text))

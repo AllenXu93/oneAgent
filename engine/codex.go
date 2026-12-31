@@ -52,6 +52,7 @@ func (codexDriver) Command() string     { return "codex" }
 func (codexDriver) Capabilities() Capabilities {
 	return Capabilities{
 		Steer:        SteerNative,
+		SteerImages:  true,
 		SystemPrompt: true,
 		NoTools:      true,
 		Images:       true,
@@ -627,7 +628,7 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		cleanup()
 		done <- t.result(req, p.err)
 	}()
-	steer := func(steerCtx context.Context, text, clientID string) error {
+	steer := func(steerCtx context.Context, text, clientID string, images []string) error {
 		t.mu.Lock()
 		thread, turn, finished := t.threadID, t.turnID, t.status != ""
 		t.mu.Unlock()
@@ -644,13 +645,16 @@ func startCodex(ctx context.Context, req Request, sink Sink, probeArgs []string,
 		}
 		return steerRPCError(rpc.call(steerCtx, "turn/steer", map[string]any{
 			"threadId": thread, "expectedTurnId": turn,
-			"input": codexInput(text, nil), "clientUserMessageId": clientID,
+			"input": codexInput(text, images), "clientUserMessageId": clientID,
 		}, nil))
 	}
 	turn := &Turn{Done: done}
 	if !compact {
-		turn.SteerWithID = steer
-		turn.Steer = func(ctx context.Context, text string) error { return steer(ctx, text, messageID()) }
+		turn.SteerWithID = func(ctx context.Context, text, id string) error { return steer(ctx, text, id, nil) }
+		turn.Steer = func(ctx context.Context, text string) error { return steer(ctx, text, messageID(), nil) }
+		turn.SteerImages = func(ctx context.Context, text string, images []string) error {
+			return steer(ctx, text, messageID(), images)
+		}
 	}
 	if interactive != nil {
 		turn.ReplyAction = actions.reply
