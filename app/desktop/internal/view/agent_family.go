@@ -49,6 +49,17 @@ type familyCache struct {
 	children []model.Session
 }
 
+// The header and transcript share the current detail for this frame. Opening
+// an uncached relative clears it until the new session's first page arrives.
+func (a *App) openFamilySession(key string) {
+	open := func() { a.openSession(key) }
+	if a.win != nil {
+		a.win.Update(open)
+	} else {
+		a.queueMain(open)
+	}
+}
+
 func (a *App) agentFamily(c *ui.Context, current model.Session) {
 	if a.family.key != current.Key || a.family.rev != a.sessionsRev {
 		a.family.key, a.family.rev = current.Key, a.sessionsRev
@@ -69,7 +80,7 @@ func (a *App) agentFamily(c *ui.Context, current model.Session) {
 			if main.Key != "" {
 				parent := iconAction(c, backMark, "返回主会话", "返回主会话 · "+main.Title)
 				if parent.Clicked() {
-					a.openSession(main.Key)
+					a.openFamilySession(main.Key)
 				}
 			} else {
 				ui.Text(c, "主会话暂未同步").FontSize(11.5).TextColor(t.TextMuted).SingleLine()
@@ -94,9 +105,9 @@ func (a *App) agentFamily(c *ui.Context, current model.Session) {
 			}
 			a.pickChip(c, "agent-family:"+current.Key, childSummary(len(children), btw), "查看子会话",
 				pickSpec{min: 220, max: 320, search: len(options) > 8, sections: []pickSection{{options: options}}},
-				func(key string) { a.openSession(key) })
+				a.openFamilySession)
 			if waiting > 0 && ui.Button(c, fmt.Sprintf("%d 待回答", waiting)).FontSize(11.5).Padding(4, 8).TextColor(t.Warning).Tooltip("打开待回答的子会话 · "+tree.AgentLabel(first)).Clicked() {
-				a.openSession(first.Key)
+				a.openFamilySession(first.Key)
 			}
 		}
 	})
