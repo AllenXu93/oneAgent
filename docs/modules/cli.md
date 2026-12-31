@@ -1,6 +1,6 @@
 # 入口与能力包指引
 
-覆盖 `cli`、`clis`、`collect`、`workspace`、`workitem`、`workinstruction`、`fleet`、`gatewayclient` 这些围绕入口的包。
+命令入口位于 `app/cli`。本指引也覆盖 `pkg/` 下的 `clis`、`collect`、`workspace`、`workitem`、`workinstruction`、`fleet`、`gatewayclient` 这些围绕入口的包。
 
 ## cli
 

@@ -4,7 +4,7 @@ export const zstdProtocol = 'oneagent.session.zstd.v1'
 export const deltaProtocol = 'oneagent.session.delta.v1'
 const mediaType = 'application/vnd.oneagent.session.zstd.v1'
 const maxFrame = 16 << 20
-// Byte-for-byte copy of gatewayhttp/session-v1.dict, checked in the wire tests.
+// Byte-for-byte copy of pkg/gatewayhttp/session-v1.dict, checked in the wire tests.
 const dictionaryText = '{"session":{"machine":"","engine":"codex","native_id":"","address":"","cwd":"","workspace_id":"","title":"","updated_at":"2026-01-01T00:00:00Z","model":"","status":"in_progress"},"events":[{"offset":0,"index":0,"event":{"ts":"2026-01-01T00:00:00Z","turn_id":"","seq":1,"type":"user","text":""}},{"offset":0,"index":0,"event":{"type":"tool_use","tool":"shell","call_id":"","input":{"command":""}}},{"type":"tool_result","output":"","output_bytes":0},{"type":"assistant","text":""}]}{"type":"drafts","session":"","events":[{"ts":"2026-01-01T00:00:00Z","type":"assistant_delta","text":"","stream_id":""}]}'
 const dictionary = { id: 1, bytes: Uint8Array.from(dictionaryText, c => c.charCodeAt(0)) }
 

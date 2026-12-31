@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
 )
 
 // remoteClient is the gateway client to use, or nil when remote mode is off or

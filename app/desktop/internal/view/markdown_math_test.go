@@ -11,7 +11,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )

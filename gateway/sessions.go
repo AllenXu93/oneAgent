@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/pkg/fleet"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 func (g *Gateway) searchSessions(w http.ResponseWriter, r *http.Request) error {

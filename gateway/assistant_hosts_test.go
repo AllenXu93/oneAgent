@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/gatewayapi"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
 )
 
 func TestAssistantRelay(t *testing.T) {

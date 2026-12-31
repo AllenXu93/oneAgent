@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 )
 
 var ErrShareNotFound = errors.New("share not found or expired")

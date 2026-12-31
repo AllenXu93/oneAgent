@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/gatewayhttp"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayhttp"
 	"github.com/AllenXu93/oneAgent/store"
 )
 

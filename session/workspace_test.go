@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // A session in a workspace's directory belongs to it, whether it was started by

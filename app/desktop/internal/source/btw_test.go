@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
+	"github.com/AllenXu93/oneAgent/pkg/daemonclient"
 	"github.com/AllenXu93/oneAgent/session"
 )
 

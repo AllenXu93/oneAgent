@@ -46,7 +46,7 @@ func (g *Gateway) web(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte("oneagent: the phone client is not built\n\n" +
-			"run: npm --prefix web install && npm --prefix web run build\n"))
+			"run: make web\n"))
 		return
 	}
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/app/")

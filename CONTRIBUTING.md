@@ -5,8 +5,8 @@ Start with [the architecture guide](docs/architecture.md) and [module convention
 ```sh
 go test ./...
 (cd app/desktop && GOTOOLCHAIN=auto go test ./...)
-(cd web && npm ci && npm run check && npm test && npm run build)
-(cd mobile && npm ci --ignore-scripts && npm run typecheck && npm test && npm run lint)
+(cd app/web && npm ci && npm run check && npm test && npm run build)
+(cd app/mobile && npm ci --ignore-scripts && npm run typecheck && npm test && npm run lint)
 ```
 
 Use fictional fixtures and reserved example domains. Review the staged diff, commit author, co-author trailers and screenshots for private information. Use an email address you are comfortable publishing. Do not commit customer data, credentials, logs, internal endpoints, private service names, local databases or signing material. See [SECURITY.md](SECURITY.md) for private reporting.

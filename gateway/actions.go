@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/pkg/fleet"
 	"github.com/AllenXu93/oneAgent/store"
 )
 

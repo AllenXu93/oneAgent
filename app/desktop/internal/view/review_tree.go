@@ -7,7 +7,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
-	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/egoist/mygo/ui"
 )

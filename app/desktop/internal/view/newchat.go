@@ -13,7 +13,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/turnview"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )

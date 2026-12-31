@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 )
 
 func TestBundledAssistant(t *testing.T) {

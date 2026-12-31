@@ -19,16 +19,16 @@ import (
 
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/fleet"
 	"github.com/AllenXu93/oneAgent/gateway"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/pkg/fleet"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/httpsink"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // fakeFleetRemote is the gateway with canned answers.

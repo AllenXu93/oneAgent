@@ -5,7 +5,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/AllenXu93/oneAgent/cli"
+	"github.com/AllenXu93/oneAgent/app/cli"
 	"github.com/AllenXu93/oneAgent/internal/daemonentry"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"

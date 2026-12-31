@@ -70,7 +70,7 @@
 
 ### 2.3 后端与协议补充
 
-- `handoff.Request`（[handoff/record.go](../handoff/record.go#L40-L52)）新增两个可选字段：
+- `handoff.Request`（[pkg/handoff/record.go](../pkg/handoff/record.go#L40-L52)）新增两个可选字段：
   - `SourceTurnID string`（`json:"source_turn_id,omitempty"`）：记录派生自来源会话的哪一轮
   - `Worktree string`（`json:"worktree,omitempty"`）：要求目标机在独立托管 Worktree 中启动新会话
 - [gateway/handoff.go](../gateway/handoff.go) 与 [daemon/handoff.go](../daemon/handoff.go) 本身已不限制同引擎创建，`DispatchID` 已保证同机同 CLI 多次创建不发生摘要冲突
@@ -163,7 +163,7 @@ hint: 当用户提到其他 Agent 的分析或建议时，可用 `oneagent sessi
      - **Grok / Pi**：通过 `RuntimeContext` 告知模型全部目录路径
 3. **桌面文件栏与 CLI 补齐**
    - [filepanel.go](../app/desktop/internal/view/filepanel.go#L67-L88)：当当前会话所属工作空间包含多个目录时，文件栏顶部展示根目录切换器（在 `s.CWD` 与工作空间其他根目录间切换），不需要切会话就能同时浏览多仓文件
-   - [cli/workspace.go](../cli/workspace.go#L67-L88)：补齐 `oneagent workspace create NAME --cwd DIR [--add-dir DIR]...` 与 `oneagent workspace dirs NAME [--add DIR]... [--rm DIR]...`
+   - [app/cli/workspace.go](../app/cli/workspace.go#L67-L88)：补齐 `oneagent workspace create NAME --cwd DIR [--add-dir DIR]...` 与 `oneagent workspace dirs NAME [--add DIR]... [--rm DIR]...`
 4. **解除同工作区关联会话对 Git 仓库的硬限制**
    - `UseWorkspace: true` 的关联会话不再在 [gateway/handoff.go](../gateway/handoff.go#L49-L51) 和 [daemon/handoff.go](../daemon/handoff.go#L147-L149) 强校验 `KindGit`：纯目录工作区和多目录工作区均可直接建立关联会话
    - 跨机同工作区关联时，按来源 `SourceDir` 在来源工作区中的目录序号（或 git remote）匹配目标机工作区中的对应目录，而不是一律落到目标机的第 0 个目录
@@ -171,7 +171,7 @@ hint: 当用户提到其他 Agent 的分析或建议时，可用 `oneagent sessi
 
 ### 4.2 并行修改代码时的 Worktree 隔离
 
-- **修正目录路径键**：[workspace/workspace.go](../workspace/worktree.go#L28) 当前用 `filepath.Join(root, w.Name, name)` 建 worktree；重命名工作空间后，已有 worktree 目录名会与新 `w.Name` 失配。改为按 `filepath.Join(root, shortHash(w.ID), name)` 创建，查找复用时兼容检查旧 `w.Name` 路径
+- **修正目录路径键**：[pkg/workspace/workspace.go](../pkg/workspace/worktree.go#L28) 当前用 `filepath.Join(root, w.Name, name)` 建 worktree；重命名工作空间后，已有 worktree 目录名会与新 `w.Name` 失配。改为按 `filepath.Join(root, shortHash(w.ID), name)` 创建，查找复用时兼容检查旧 `w.Name` 路径
 - **全链路透传 `Worktree` 参数**：`source.NewSessionRequest`、`daemon.FleetNewSession`、`handoff.Request`、`store.Command` 补齐 `Worktree string`；桌面「新建对话」和「新建关联会话」在目标目录是 Git 仓库时提供 Worktree 开关
 - **安全清理**：提供 `workspace.ListWorktrees` 与 `RemoveWorktree`（先查 `git status --porcelain`，有未提交改动默认拒绝并提示，无脏改动时可随归档或手动清理）
 
@@ -181,7 +181,7 @@ hint: 当用户提到其他 Agent 的分析或建议时，可用 `oneagent sessi
 
 1. **Codex 原生 Project 一键转为 oneAgent 工作空间**
    - 问题：在 Codex Desktop 里配好的多目录项目（存放在 `~/.codex/state_5.sqlite` 的 `projects` + `project_roots`）会被 oneAgent 读出来显示为原生 Project 分组；但如果在 oneAgent 里建了工作空间（为了跨 CLI 共享规则、让 Claude/AGY/Codex 会话聚在同一组），两边互不认识，侧栏会出现两个重复分组
-   - 做法：在 [workspace.go](../workspace/workspace.go) 的 `Workspace` 新增可选字段 `SourceProject string`（如 `codex:<project_id>`）；在侧栏原生 Project 右键菜单（[view/projects.go](../app/desktop/internal/view/projects.go#L41-L65)）提供「转为 oneAgent 工作空间」，一键带入该 Project 的全部 `project_roots` 创建 Workspace 并记下 `SourceProject`；建树时若某个原生 `ProjectID` 已映射到本机 Workspace，自动合并到该 Workspace 下不再重复显示
+   - 做法：在 [workspace.go](../pkg/workspace/workspace.go) 的 `Workspace` 新增可选字段 `SourceProject string`（如 `codex:<project_id>`）；在侧栏原生 Project 右键菜单（[view/projects.go](../app/desktop/internal/view/projects.go#L41-L65)）提供「转为 oneAgent 工作空间」，一键带入该 Project 的全部 `project_roots` 创建 Workspace 并记下 `SourceProject`；建树时若某个原生 `ProjectID` 已映射到本机 Workspace，自动合并到该 Workspace 下不再重复显示
 2. **工作空间置顶与手动排序**
    - 问题：[tree.go](../app/desktop/internal/tree/tree.go#L566-L570) 目前仅按字母序排工作空间，高频仓库常被排在中间
    - 做法：`Workspace` 新增 `Pinned bool` 与 `Position int`，侧栏按 `Pinned > Position > Name` 排序，工作空间右键支持置顶/取消置顶，设置页支持上下调整顺序
@@ -195,7 +195,7 @@ hint: 当用户提到其他 Agent 的分析或建议时，可用 `oneagent sessi
 
 | 阶段 | 范围 | 主要文件 | 验收标准 |
 | --- | --- | --- | --- |
-| **Phase 1：任务总览与新建关联会话** | 总览固定头部与 `overviewRecipient` 解耦；「＋ 新建关联会话」弹层；放开同 CLI/同模型并行创建；放开非 Git 工作区同机关联与本地关联边存储 | `app/desktop/internal/view/{review,review_tree,app,detail}.go`、`handoff/record.go`、`gateway/handoff.go`、`daemon/handoff.go`、`store/local/` | 切换「发给…」不跳总览标题和内容；主会话运行中可直接起同 CLI/同模型或跨 CLI 关联会话并留在同一任务组；纯目录工作区也可建关联会话 |
+| **Phase 1：任务总览与新建关联会话** | 总览固定头部与 `overviewRecipient` 解耦；「＋ 新建关联会话」弹层；放开同 CLI/同模型并行创建；放开非 Git 工作区同机关联与本地关联边存储 | `app/desktop/internal/view/{review,review_tree,app,detail}.go`、`pkg/handoff/record.go`、`gateway/handoff.go`、`daemon/handoff.go`、`store/local/` | 切换「发给…」不跳总览标题和内容；主会话运行中可直接起同 CLI/同模型或跨 CLI 关联会话并留在同一任务组；纯目录工作区也可建关联会话 |
 | **Phase 2：Harness 上下文注入与规则修复** | `worker.runTurn` 每轮动态生成并注入 `RuntimeContext`；共享规则同机哈希去重、每轮刷新与本地缓存离线降级；实测 `agy acp` 续聊规则生效 | `session/{worker,manager}.go`、`engine/{engine,codex,claude,agy,agy_acp,grok,grok_acp,pi}.go`、`daemon/`、`store/local/` | 给组内 AGY 发送“看 GPT 最新建议”，AGY 通过注入的 Session ID 直接定位并读取 Codex 原文；同机 Codex/AGY 不再双份注入相同 `AGENTS.md`；网关停服不阻断本地新建会话 |
-| **Phase 3：工作区多目录与 Worktree 全链路** | `WorkspaceRef.Paths` 上报与远端匹配；`AdditionalDirs` 透传到 Claude/AGY/Codex；文件栏根目录切换；CLI 多目录命令；Worktree 改按 ID 哈希并接入新建会话/关联会话 | `store/store.go`、`daemon/{daemon,fleet}.go`、`workspace/workspace.go`、`cli/workspace.go`、`engine/`、`app/desktop/internal/view/{filepanel,newchat,review}.go` | 远端和手机能按多目录工作空间正确归组；Claude/AGY/Codex 会话可访问附加目录；文件栏可切工作区目录；重命名工作空间不影响已有 Worktree；并行改代码可一键开独立 Worktree |
-| **Phase 4：Project 融合与工作区组织** | Codex 原生 Project 一键转为 Workspace；工作空间置顶与排序；单会话显式移入/移出工作空间 | `workspace/workspace.go`、`session/all.go`、`app/desktop/internal/tree/`、`app/desktop/internal/view/{projects,settings}.go`、`mobile/src/lib/tree.ts` | 原生 Project 转工作空间后侧栏不再重复；常用工作空间可置顶；任意会话可手动移入或移出工作空间且刷新不回弹 |
+| **Phase 3：工作区多目录与 Worktree 全链路** | `WorkspaceRef.Paths` 上报与远端匹配；`AdditionalDirs` 透传到 Claude/AGY/Codex；文件栏根目录切换；CLI 多目录命令；Worktree 改按 ID 哈希并接入新建会话/关联会话 | `store/store.go`、`daemon/{daemon,fleet}.go`、`pkg/workspace/workspace.go`、`app/cli/workspace.go`、`engine/`、`app/desktop/internal/view/{filepanel,newchat,review}.go` | 远端和手机能按多目录工作空间正确归组；Claude/AGY/Codex 会话可访问附加目录；文件栏可切工作区目录；重命名工作空间不影响已有 Worktree；并行改代码可一键开独立 Worktree |
+| **Phase 4：Project 融合与工作区组织** | Codex 原生 Project 一键转为 Workspace；工作空间置顶与排序；单会话显式移入/移出工作空间 | `pkg/workspace/workspace.go`、`session/all.go`、`app/desktop/internal/tree/`、`app/desktop/internal/view/{projects,settings}.go`、`app/mobile/src/lib/tree.ts` | 原生 Project 转工作空间后侧栏不再重复；常用工作空间可置顶；任意会话可手动移入或移出工作空间且刷新不回弹 |

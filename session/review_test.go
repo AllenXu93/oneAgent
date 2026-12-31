@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
-	"github.com/AllenXu93/oneAgent/turnreview"
+	"github.com/AllenXu93/oneAgent/pkg/turnreview"
 )
 
 func TestWorkerCapturesCompletedAndCancelledTurnReviews(t *testing.T) {

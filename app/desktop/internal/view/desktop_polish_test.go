@@ -10,7 +10,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 	"github.com/egoist/mygo/ui"
 )
 

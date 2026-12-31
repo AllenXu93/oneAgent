@@ -15,15 +15,15 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/gateway"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
-	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/internal/fakecli"
 	"github.com/AllenXu93/oneAgent/internal/storetest"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/coordinator"
-	"github.com/AllenXu93/oneAgent/streamproto"
-	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 func TestMappedWorkspacesLoadSharedRulesOnBothMachines(t *testing.T) {

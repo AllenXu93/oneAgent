@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/streamproto"
-	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 func TestClientSnapshotsSurviveDaemonRestart(t *testing.T) {

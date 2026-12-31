@@ -10,9 +10,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/pkg/workitem"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/workitem"
 )
 
 func openLocalWorkReader(ctx context.Context, stateDir string) (*local.WorkStore, error) {

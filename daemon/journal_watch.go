@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/journalwatch"
+	"github.com/AllenXu93/oneAgent/pkg/journalwatch"
 	"github.com/AllenXu93/oneAgent/session"
 )
 

@@ -14,10 +14,10 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 // The daemon reaches the gateway as an ordinary stream client. These tests run

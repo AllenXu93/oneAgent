@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AllenXu93/oneAgent/memory"
+	"github.com/AllenXu93/oneAgent/pkg/memory"
 )
 
 type MemorySource interface {

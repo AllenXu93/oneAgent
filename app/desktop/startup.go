@@ -9,8 +9,8 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/view"
-	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
+	"github.com/AllenXu93/oneAgent/pkg/daemonclient"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )

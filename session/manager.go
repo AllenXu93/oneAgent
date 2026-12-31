@@ -14,7 +14,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/config"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/workspace"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 )
 
 const (

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 func TestSteerWakesMachineAfterEnqueue(t *testing.T) {

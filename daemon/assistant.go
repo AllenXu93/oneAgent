@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 )
 
 func (f *Fleet) Assistant(ctx context.Context, p gatewayapi.AssistantRequest) (out gatewayapi.AssistantSnapshot, err error) {

@@ -20,11 +20,10 @@
 - worker 是**宿主自己的二进制**重新执行出来的子进程，所以宿主必须保留 `session.ServeWorkerIfRequested()` 入口，见第 3 节。
 - 跨机器执行走 `daemon`/`store`（命令里不带 `env`、`labels`、二进制路径），SDK 本身不做网络传输。
 
-仓库是私有的，引用方需要：
+在宿主项目中安装会话 SDK。
 
 ```sh
-export GOPRIVATE=github.com/AllenXu93/oneAgent
-go get github.com/AllenXu93/oneAgent
+go get github.com/AllenXu93/oneAgent/session@v0.0.1
 ```
 
 当前 `go.mod` 要求 Go 1.26。

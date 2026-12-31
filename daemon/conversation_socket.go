@@ -12,10 +12,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
-	"github.com/AllenXu93/oneAgent/memory"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/memory"
 	"github.com/AllenXu93/oneAgent/store"
 )
 

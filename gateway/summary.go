@@ -7,10 +7,10 @@ import (
 	"net/http"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/fleet"
+	"github.com/AllenXu93/oneAgent/pkg/fleet"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // A folded history page is independent of the live event watch. Its cursor

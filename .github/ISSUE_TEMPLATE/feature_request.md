@@ -18,8 +18,8 @@ A clear and concise description of any alternative solutions or features you've 
 **Scope of the Feature:**
 - [ ] CLI / Core Engine
 - [ ] Desktop App (`app/desktop`)
-- [ ] Mobile App (`mobile/`)
-- [ ] Web PWA / Gateway (`web/` & `gateway/`)
+- [ ] Mobile App (`app/mobile/`)
+- [ ] Web PWA / Gateway (`app/web/` & `gateway/`)
 - [ ] Daemon / Fleet Synchronization
 - [ ] New Agent Engine Support
 

@@ -24,37 +24,37 @@ var contract = []struct {
 	typ   any
 }{
 	// Both clients speak to the same gateway; the phone lists more of it.
-	{"../web/src/lib/api.ts", "Ref", store.Ref{}},
-	{"../web/src/lib/api.ts", "Session", store.Session{}},
-	{"../web/src/lib/api.ts", "Usage", engine.TokenUsage{}},
-	{"../web/src/lib/api.ts", "TranscriptEvent", engine.Event{}},
-	{"../web/src/lib/api.ts", "Transcript", store.Transcript{}},
-	{"../web/src/lib/api.ts", "SendResult", session.SendResult{}},
-	{"../web/src/lib/api.ts", "QueuedMessage", store.QueuedMessage{}},
+	{"../app/web/src/lib/api.ts", "Ref", store.Ref{}},
+	{"../app/web/src/lib/api.ts", "Session", store.Session{}},
+	{"../app/web/src/lib/api.ts", "Usage", engine.TokenUsage{}},
+	{"../app/web/src/lib/api.ts", "TranscriptEvent", engine.Event{}},
+	{"../app/web/src/lib/api.ts", "Transcript", store.Transcript{}},
+	{"../app/web/src/lib/api.ts", "SendResult", session.SendResult{}},
+	{"../app/web/src/lib/api.ts", "QueuedMessage", store.QueuedMessage{}},
 
-	{"../mobile/src/lib/api.ts", "Ref", store.Ref{}},
-	{"../mobile/src/lib/api.ts", "Session", store.Session{}},
-	{"../mobile/src/lib/api.ts", "Usage", engine.TokenUsage{}},
-	{"../mobile/src/lib/api.ts", "TranscriptEvent", engine.Event{}},
-	{"../mobile/src/lib/api.ts", "Transcript", store.Transcript{}},
-	{"../mobile/src/lib/api.ts", "WorkspaceMember", store.WorkspaceRef{}},
-	{"../mobile/src/lib/api.ts", "WorkspaceGroup", store.WorkspaceGroup{}},
-	{"../mobile/src/lib/api.ts", "ModelInfo", engine.Model{}},
-	{"../mobile/src/lib/api.ts", "Catalog", engine.Catalog{}},
-	{"../mobile/src/lib/api.ts", "MachineStatus", store.MachineStatus{}},
-	{"../mobile/src/lib/api.ts", "MachineInfo", store.MachineInfo{}},
-	{"../mobile/src/lib/api.ts", "UsageRow", pricedUsage{}},
-	{"../mobile/src/lib/api.ts", "SessionCost", sessionCost{}},
-	{"../mobile/src/lib/api.ts", "CostModel", costModel{}},
-	{"../mobile/src/lib/api.ts", "SendResult", session.SendResult{}},
-	{"../mobile/src/lib/api.ts", "SendOptions", sendRequest{}},
-	{"../mobile/src/lib/api.ts", "NewSession", newRequest{}},
+	{"../app/mobile/src/lib/api.ts", "Ref", store.Ref{}},
+	{"../app/mobile/src/lib/api.ts", "Session", store.Session{}},
+	{"../app/mobile/src/lib/api.ts", "Usage", engine.TokenUsage{}},
+	{"../app/mobile/src/lib/api.ts", "TranscriptEvent", engine.Event{}},
+	{"../app/mobile/src/lib/api.ts", "Transcript", store.Transcript{}},
+	{"../app/mobile/src/lib/api.ts", "WorkspaceMember", store.WorkspaceRef{}},
+	{"../app/mobile/src/lib/api.ts", "WorkspaceGroup", store.WorkspaceGroup{}},
+	{"../app/mobile/src/lib/api.ts", "ModelInfo", engine.Model{}},
+	{"../app/mobile/src/lib/api.ts", "Catalog", engine.Catalog{}},
+	{"../app/mobile/src/lib/api.ts", "MachineStatus", store.MachineStatus{}},
+	{"../app/mobile/src/lib/api.ts", "MachineInfo", store.MachineInfo{}},
+	{"../app/mobile/src/lib/api.ts", "UsageRow", pricedUsage{}},
+	{"../app/mobile/src/lib/api.ts", "SessionCost", sessionCost{}},
+	{"../app/mobile/src/lib/api.ts", "CostModel", costModel{}},
+	{"../app/mobile/src/lib/api.ts", "SendResult", session.SendResult{}},
+	{"../app/mobile/src/lib/api.ts", "SendOptions", sendRequest{}},
+	{"../app/mobile/src/lib/api.ts", "NewSession", newRequest{}},
 }
 
 // clientOnly names fields a client adds to a served type for what it draws
 // itself. They never travel on the wire, so Go has nothing to match.
 var clientOnly = map[string]bool{
-	"../mobile/src/lib/api.ts:TranscriptEvent.pending": true,
+	"../app/mobile/src/lib/api.ts:TranscriptEvent.pending": true,
 }
 
 // TestClientsMatchTheWireFormat fails when a client declares a field the Go

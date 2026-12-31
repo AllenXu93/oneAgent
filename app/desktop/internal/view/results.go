@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/turnresult"
-	"github.com/AllenXu93/oneAgent/turnreview"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnreview"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )

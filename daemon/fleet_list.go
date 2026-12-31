@@ -8,10 +8,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // List returns this machine's managed and collected sessions plus the other

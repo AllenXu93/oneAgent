@@ -5,7 +5,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 	"github.com/AllenXu93/oneAgent/store"
 	"net/http"
 	"net/http/httptest"

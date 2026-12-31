@@ -79,12 +79,12 @@
 |---|---|---|---|
 | 1 | `Turn` 资源：`turn_id` 进事件、`metadata.json`、`Page`；`ListTurns`；按轮读 | `engine/engine.go`、`session/worker.go`、`session/manager.go`、`store/store.go` | 两轮有两个 ID；`read --turn` 只回该轮；跨机器同样 |
 | 2 | ~~状态词表~~ 已完成：`in_progress` / `completed` / `failed` / `incomplete` / `cancelled`，`stop` 对终态 no-op，丢弃排队写 `notice`；取消后仍不可 `send`（有意保留） | | 旧数据归一后可读；`stop` 不改终态 |
-| 3 | 错误信封与码表 | `session/errors.go`、`cli/cli.go`、`daemon/commands.go` | `--json` 有 `type/code/message`；文本不变 |
+| 3 | 错误信封与码表 | `session/errors.go`、`app/cli/cli.go`、`daemon/commands.go` | `--json` 有 `type/code/message`；文本不变 |
 | 4 | ~~`version`~~ 已完成：`metadata.json`、`Command` | | 高版本明确拒绝 |
 | 5 | `idempotency_key`：`CreateSession` / `ContinueSession` / `Command` | `session/manager.go`、`daemon`、`cli` | 重试两次只执行一次 |
 | 6 | `Delete` | `session`、`cli` | 删除后 404 语义 |
 | 7 | `input_request` / `input_response` | `engine` 驱动、`session` | 等回答时 `incomplete`，回答后可续 |
-| ✓ | 导入历史（`input_history`）：`new --from`，`imported` 事件、`imported_from`、上限退化 | `session/import.go`、`cli/session.go` | 已实现 |
+| ✓ | 导入历史（`input_history`）：`new --from`，`imported` 事件、`imported_from`、上限退化 | `session/import.go`、`app/cli/session.go` | 已实现 |
 | 8 | 心跳、`List` 游标、`usage`、预算 | 投影 / 协议字段 | |
 
 ## 6. 验收

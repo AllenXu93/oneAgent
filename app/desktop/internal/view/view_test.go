@@ -13,11 +13,11 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/engine/driver/message"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/turnview"
 	"github.com/egoist/mygo/ui"
 )
 

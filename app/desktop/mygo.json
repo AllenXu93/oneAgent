@@ -1,7 +1,7 @@
 {
   "name": "oneAgent",
   "identifier": "com.allenxu.oneagent.desktop",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "buildCommand": "sh ./build-cli.sh",
   "out": "build"
 }

@@ -11,13 +11,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/clis"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 // commandsOnce runs pending commands through the same session manager that the local

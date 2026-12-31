@@ -5,7 +5,7 @@ import (
 	"sync"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
 )
 
 // SessionsUpdate is one push from the daemon's feeds: every row the window

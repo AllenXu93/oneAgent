@@ -14,10 +14,10 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
-	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/memstore"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 func TestCommandWakeDuringPoll(t *testing.T) {

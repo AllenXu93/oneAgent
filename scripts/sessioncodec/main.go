@@ -17,9 +17,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayhttp"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayhttp"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/streamproto"
 )
 
 func must[T any](v T, err error) T {

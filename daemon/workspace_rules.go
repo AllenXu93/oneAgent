@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	"github.com/AllenXu93/oneAgent/gatewayclient"
-	"github.com/AllenXu93/oneAgent/handoff"
-	"github.com/AllenXu93/oneAgent/workspace"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 )
 
 func readWorkspaceAgents(state, id string) (string, error) {

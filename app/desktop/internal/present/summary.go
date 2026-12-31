@@ -7,7 +7,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/turnview"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 )
 
 // Summaries folds the rows of the summary view into a detail. A turn the

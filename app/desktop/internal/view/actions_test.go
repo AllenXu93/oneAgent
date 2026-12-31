@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
 	"github.com/egoist/mygo/ui"
 )
 

@@ -45,7 +45,7 @@
 
 ## 针对会话的编码方式
 
-1. **实时草稿按流追加。** [源机](../daemon/live_drafts.go) 每 40 ms 取最新草稿，可能跳过中间更新。[推送端](../gatewayclient/stream.go) 在协商成功后发送增量。以最后成功发送的版本为基准，按会话、轮次、流和连接代次隔离状态。仅在旧文本确为前缀时发送新增 UTF-8 内容以及 base、seq。首帧、非追加、清空、换流和重连使用完整快照，基准不匹配就断开并重新订阅。方案 B 需要网关暂存从最近密文快照开始的有界增量链，或通知在线源机重新发快照。正式消息落库后丢弃草稿。复杂改写可评估 [VCDIFF](https://www.rfc-editor.org/rfc/rfc3284.html)，普通追加只需前缀判断。
+1. **实时草稿按流追加。** [源机](../daemon/live_drafts.go) 每 40 ms 取最新草稿，可能跳过中间更新。[推送端](../pkg/gatewayclient/stream.go) 在协商成功后发送增量。以最后成功发送的版本为基准，按会话、轮次、流和连接代次隔离状态。仅在旧文本确为前缀时发送新增 UTF-8 内容以及 base、seq。首帧、非追加、清空、换流和重连使用完整快照，基准不匹配就断开并重新订阅。方案 B 需要网关暂存从最近密文快照开始的有界增量链，或通知在线源机重新发快照。正式消息落库后丢弃草稿。复杂改写可评估 [VCDIFF](https://www.rfc-editor.org/rfc/rfc3284.html)，普通追加只需前缀判断。
 2. **正式历史独立分块。** [上传器](../daemon/uploader.go) 已按游标取新事件，最多 200 条，收到确认才推进。继续按会话分批，增加序列化字节预算，保持每块可独立解码。保留事件位置、修订、删除与重建代次。不要拿上一页私有正文作为下一页必需的字典。小块可协商预装的版本化公开字典，大块可用普通 Zstd。见 [Zstd 小样本字典](https://facebook.github.io/zstd/) 和 [RFC 8878](https://datatracker.ietf.org/doc/html/rfc8878)。
 3. **重复日志与代码。** 若工具输出以重复模板为主，可借鉴 [CLP](https://www.usenix.org/conference/osdi21/presentation/rodrigues)，分离固定模板与变量。结构化事件已有字段，先测字典压缩后还剩多少重复量，再判断是否值得增加专用格式。避免跨用户和跨密钥域去重。
 4. **语义压缩与无损压缩。** [LLMLingua](https://www.microsoft.com/en-us/research/project/llmlingua/llmlingua/) 会筛除 token，可用于上下文摘要，无法保证原样还原命令、代码和历史。语言模型也可结合算术编码做[无损压缩](https://arxiv.org/abs/2309.10668)，收发端需要一致的预测结果，模型部署与逐步解码会增加跨端成本。本轮没有测这两类算法。

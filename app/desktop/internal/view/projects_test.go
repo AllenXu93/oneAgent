@@ -9,7 +9,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/turnview"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 )
 
 func nativeProjectRow() model.Session {

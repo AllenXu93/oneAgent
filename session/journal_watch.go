@@ -5,7 +5,7 @@ package session
 import (
 	"path/filepath"
 
-	"github.com/AllenXu93/oneAgent/journalwatch"
+	"github.com/AllenXu93/oneAgent/pkg/journalwatch"
 )
 
 // watchSessionDir wakes a follower when the session's journal may have grown.

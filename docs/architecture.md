@@ -4,6 +4,20 @@
 协议细节见 [protocol.md](protocol.md)，驱动与同步的取舍见 [driver-and-sync.md](driver-and-sync.md)，
 各模块的具体指引见 [modules/](modules/README.md)。
 
+## 仓库目录
+
+| 路径 | 放什么 |
+| --- | --- |
+| `cmd/oneagent/` | Go 可执行入口，运行 `make build` 即可编译 |
+| `app/` | `cli` 命令和输出、`desktop` 桌面端、`mobile` 手机端、`web` 网页端和 `agent-bot` 助手 |
+| `engine/`、`session/`、`daemon/` | Agent 驱动、会话 SDK、本机服务 |
+| `config/`、`store/`、`gateway/` | 配置、持久化、远程网关和内嵌网页产物 |
+| `pkg/` | 可复用的 Go 包，如 `daemonclient`、`turnview`、`workspace`。每个包按职责命名，保持独立导入 |
+| `internal/`、`shared/` | 仓库内部实现和测试辅助工具，以及 Go、Web、手机端共用的协议样本和模板 |
+| `docs/`、`scripts/` | 项目文档、构建检查和开发脚本 |
+
+从发布前的源码迁移到 v0.0.1 时，直接引用辅助包的 Go 项目需在模块路径后加 `pkg/`，例如 `github.com/AllenXu93/oneAgent/pkg/daemonclient`。命令解析包移至 `app/cli`。上表六个根级 Go 包和 `cmd/oneagent` 的导入路径保持不变。下文用包名指代模块。
+
 ## 1. 不变量
 
 以下几条在任何改动中都不能破坏：
@@ -41,7 +55,7 @@
 ## 2. 分层与包清单
 
 ```text
-入口     cmd/oneagent, app/desktop       只解析参数/事件，调用下面的包
+入口     cmd/oneagent, app/cli, app/desktop       只解析参数/事件，调用下面的包
            │
 能力     session     托管会话、worker、队列、结果
          daemon      本机后台服务：采集、上传、会话查询与命令

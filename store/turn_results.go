@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 )
 
 var ErrTurnResultsUnavailable = errors.New("turn results API unavailable")

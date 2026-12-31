@@ -2,7 +2,7 @@
 
 package daemon
 
-import "github.com/AllenXu93/oneAgent/daemonapi"
+import "github.com/AllenXu93/oneAgent/pkg/daemonapi"
 
 // The wire contract lives in daemonapi so clients can depend on it without the
 // daemon implementation. These aliases keep the package's published API as it

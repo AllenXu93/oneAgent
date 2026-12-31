@@ -85,7 +85,7 @@ func (p pkg) internal() []string {
 // isLibrary reports whether a package is meant to be called by programs. The entry
 // points (cli, cmd, the desktop app and its assistant supervisor) and test helpers are not.
 func isLibrary(path string) bool {
-	return path != "cli" && path != "app/desktop" && path != "app/desktop/cmd/assistant" &&
+	return path != "app/cli" && path != "app/desktop" && path != "app/desktop/cmd/assistant" &&
 		!strings.HasPrefix(path, "cmd") && !strings.HasPrefix(path, "internal")
 }
 
@@ -94,7 +94,7 @@ func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {
 		if !isLibrary(p.path) {
 			continue
 		}
-		for _, name := range []string{module + "cli", "flag"} {
+		for _, name := range []string{module + "app/cli", "flag"} {
 			if _, bad := p.imports[name]; bad {
 				t.Errorf("%s imports %s: libraries take parameters and return values, and leave flags to cli", p.path, name)
 			}
@@ -109,12 +109,12 @@ func TestLibrariesDoNotReachTheEntryPoint(t *testing.T) {
 func TestDaemonClientsDoNotImportTheServer(t *testing.T) {
 	found := 0
 	for _, p := range load(t) {
-		if p.path != "daemonclient" && p.path != "daemonctl" {
+		if p.path != "pkg/daemonclient" && p.path != "pkg/daemonctl" {
 			continue
 		}
 		found++
 		for _, name := range p.internal() {
-			if name == "daemon" || name == "cli" || strings.HasPrefix(name, "app/") {
+			if name == "daemon" || strings.HasPrefix(name, "app/") {
 				t.Errorf("%s imports %s; the client side must not pull in the server or an entry point", p.path, name)
 			}
 		}
@@ -140,15 +140,15 @@ func TestLowerLayersImportNothingAbove(t *testing.T) {
 		"engine/driver/codex":   {"engine/driver/message", "engine/driver/action"},
 		"engine/driver/pi":      {"engine/driver/message", "engine/driver/action"},
 		"engine":                {"internal/testwait", "engine/driver/message", "engine/driver/action", "engine/driver/codex", "engine/driver/pi", "engine/driver/acp", "engine/driver/claude"},
-		"gatewayhttp":           {},
-		"turnreview":            {},
-		"pullreview":            {},
-		"pricing":               {"engine"},
-		"turnview":              {"engine", "pricing"},
-		"turnresult":            {"turnreview"},
-		"store":                 {"engine", "turnresult", "pullreview", "turnview"},
-		"store/postgres":        {"engine", "store", "turnresult"},
-		"store/local":           {"engine", "store", "turnresult"},
+		"pkg/gatewayhttp":       {},
+		"pkg/turnreview":        {},
+		"pkg/pullreview":        {},
+		"pkg/pricing":           {"engine"},
+		"pkg/turnview":          {"engine", "pkg/pricing"},
+		"pkg/turnresult":        {"pkg/turnreview"},
+		"store":                 {"engine", "pkg/turnresult", "pkg/pullreview", "pkg/turnview"},
+		"store/postgres":        {"engine", "store", "pkg/turnresult"},
+		"store/local":           {"engine", "store", "pkg/turnresult"},
 	}
 	found := 0
 	for _, p := range load(t) {

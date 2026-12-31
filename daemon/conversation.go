@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnreview"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/turnresult"
-	"github.com/AllenXu93/oneAgent/turnreview"
-	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // reconcileEvery bounds how often an active conversation's merged view is

@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemonctl"
-	"github.com/AllenXu93/oneAgent/journalwatch"
+	"github.com/AllenXu93/oneAgent/pkg/daemonctl"
+	"github.com/AllenXu93/oneAgent/pkg/journalwatch"
 )
 
 // DaemonArg makes this binary run as a daemon. It is kept here for the hosts

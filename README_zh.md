@@ -1,6 +1,6 @@
 # oneAgent
 
-[English](README.md) · **简体中文**　｜　[快速开始](#快速开始) · [使用指南](docs/usage.md) · [桌面端](app/desktop/README.md) · [手机端](mobile/README.md) · [文档索引](docs/INDEX.md)
+[English](README.md) · **简体中文**　｜　[快速开始](#快速开始) · [使用指南](docs/usage.md) · [桌面端](app/desktop/README.md) · [手机端](app/mobile/README.md) · [文档索引](docs/INDEX.md)
 
 **市面上的编程 Agent 工具这么多，你只需要这一个工作台。**
 
@@ -47,12 +47,12 @@ oneAgent 运行在你自己的 macOS 或 Linux 机器上，无侵入连接本机
 *点击图片可查看原图。截图使用演示数据，手机图来自移动客户端的 Web 预览。*
 
 - **桌面端**（[app/desktop](app/desktop/README.md)）：基于 `mygo` 的纯 Go 原生应用，不依赖 Electron 或 WebView，启动快、占用低。集成多机会话管理、工作区与记忆管理、内置终端、文件预览、用量与额度看板以及内置助理。
-- **手机端**（[mobile](mobile/README.md)）：基于 Expo (React Native) 的 iOS / Android 客户端，经由自托管网关实时同步进展，支持跨机新建任务、续聊追问与完成推送。
-- **网页端**（`web/`）：基于 Svelte 构建并内嵌在 `oneagent serve` 二进制中，搭配 HTTPS 或 Tailscale Serve 即可在浏览器中使用。
+- **手机端**（[app/mobile](app/mobile/README.md)）：基于 Expo (React Native) 的 iOS / Android 客户端，经由自托管网关实时同步进展，支持跨机新建任务、续聊追问与完成推送。
+- **网页端**（`app/web/`）：基于 Svelte 构建并内嵌在 `oneagent serve` 二进制中，搭配 HTTPS 或 Tailscale Serve 即可在浏览器中使用。
 
 ## 快速开始
 
-需要 **Go 1.26+**（macOS / Linux）以及至少一个已登录的原生 Agent CLI。
+可从 [Releases](https://github.com/AllenXu93/oneAgent/releases/latest) 下载 macOS 或 Linux 版本，也可用 **Go 1.26+** 从源码编译。请先安装并登录至少一个受支持的原生 Agent CLI。
 
 ```sh
 git clone https://github.com/AllenXu93/oneAgent.git
@@ -100,7 +100,7 @@ make build
 ### 后台采集、多机与客户端
 
 - **后台采集**：运行 `./oneagent daemon` 自动采集原生 CLI 会话；执行 `./oneagent daemon install` 安装为登录服务（macOS 为 launchd，Linux 为 systemd 用户单元；无常驻登录会话的 Linux 主机执行一次 `loginctl enable-linger $USER`），移除用 `./oneagent daemon uninstall`。
-- **桌面端与手机端**：桌面端在 `app/desktop` 下执行 `GOTOOLCHAIN=auto go run .`；手机端在 `mobile` 下执行 `npm install && npx expo start --ios`。
+- **桌面端与手机端**：桌面端在 `app/desktop` 下执行 `GOTOOLCHAIN=auto go run .`；手机端在 `app/mobile` 下执行 `npm install && npx expo start --ios`。
 - **自托管网关**：用 `./oneagent serve token` 为每台设备分别生成令牌，参考[配置样例](config.example.toml)设置后运行 `./oneagent serve --listen 127.0.0.1:8787`。此地址仅限本机，手机和其他机器请使用[自己的 HTTPS 网关](docs/mobile-gateway.md)。
 
 完整命令、参数与跨机工作区交接说明见 [docs/usage.md](docs/usage.md) 和 [docs/工作区交接指南.md](docs/工作区交接指南.md)。

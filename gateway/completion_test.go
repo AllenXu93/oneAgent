@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/storetest"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/httpsink"
 )

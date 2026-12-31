@@ -12,7 +12,7 @@ const sample = { type: 'transcript', session, events: [event] }
 export function wireCases(decompress) {
   test('Go dictionary frame decodes over WebSocket and Fetch, JSON replies remain readable', async () => {
     const codec = sessionCodec((bytes, options) => {
-      assert.deepEqual(Buffer.from(options.dictionary.bytes), readFileSync(new URL('../gatewayhttp/session-v1.dict', import.meta.url)))
+      assert.deepEqual(Buffer.from(options.dictionary.bytes), readFileSync(new URL('../pkg/gatewayhttp/session-v1.dict', import.meta.url)))
       return decompress(bytes, options)
     })
     assert.deepEqual(codec.protocols(), [zstdProtocol, deltaProtocol])

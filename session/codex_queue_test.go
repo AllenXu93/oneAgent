@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/memory"
+	"github.com/AllenXu93/oneAgent/pkg/memory"
 )
 
 func TestCodexNativeQueueOnWriterConflict(t *testing.T) {

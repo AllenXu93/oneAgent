@@ -14,8 +14,8 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/resources"
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/internal/daemonentry"
+	"github.com/AllenXu93/oneAgent/pkg/daemonclient"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/postgres"

@@ -11,7 +11,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/AllenXu93/oneAgent/collect"
+	"github.com/AllenXu93/oneAgent/pkg/collect"
 	"github.com/AllenXu93/oneAgent/store/local"
 )
 

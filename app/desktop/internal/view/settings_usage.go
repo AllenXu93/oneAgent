@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/model"
-	"github.com/AllenXu93/oneAgent/pricing"
+	"github.com/AllenXu93/oneAgent/pkg/pricing"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 )

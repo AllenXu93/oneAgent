@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"

@@ -44,7 +44,7 @@
 | --- | --- |
 | 源机采集 | `engine/media.go` 识别若干原生块形态，将可解码的图片放到本机内容寻址缓存，消息用 Markdown 图片引用承载。历史回读可使用文件偏移与事件索引找到原生图。当前表示依赖消息文本和本地路径。 [媒体处理](../engine/media.go#L16) · [原生回读](../daemon/conversation_media.go#L27) |
 | 跨机与桌面 | 源机将图片字节和消息中的附件引用分开上传。相对路径从会话目录解析，额外的绝对路径须在源机已授权的工作空间内。 [附件上传](../daemon/result_upload.go) · [目录范围](../daemon/turn_results.go) |
-| 手机 | 按会话、轮次和附件 ID 下载缩略图与原图。消息仍显示缺图时，同轮结果中已就绪、版本相符的附件会在原位置显示。缺图占位有附件 ID 时可点按重试。 [消息图片](../mobile/src/components/ResultMedia.tsx) |
+| 手机 | 按会话、轮次和附件 ID 下载缩略图与原图。消息仍显示缺图时，同轮结果中已就绪、版本相符的附件会在原位置显示。缺图占位有附件 ID 时可点按重试。 [消息图片](../app/mobile/src/components/ResultMedia.tsx) |
 | 远端发送 | 桌面发送图片时先上传内容，目标机取得图片后交给 CLI。普通本机文件引用不随图片跨机传输。 [路由实现](../daemon/fleet_sessions.go#L161) |
 
 此前已用真实 CLI 样本验证 Codex 的 data URL、Claude Code 的 Base64 图片块与 Pi 的 `@文件` 内嵌图片都被原生 JSONL 保存。oneAgent 当前解析可按图片出现顺序取到这三类样本的两份字节，完整图文交错的结构化位置，以及桌面、手机跨机展示，仍属本设计的验收范围。agy 和 Grok 图片能力待实测。当前桌面已支持纯图输入，并为 CLI 补一个默认提示。 [纯图发送](../daemon/fleet_sessions.go#L142) · [样本及核验范围](cli-message-import-research.md)
@@ -86,7 +86,7 @@
 
 ### 现有代码和参考实现
 
-- oneAgent 已有会话的工作目录、稳定轮次 ID、workspace/worktree 和桌面文件引用面板。文件面板从消息提取文件引用，远程文件目前提示路径所在机器。逐轮 Git 检查点、文件清单和补丁查询仍需新增。 [运行入口](../session/worker_run.go#L99) · [worktree](../workspace/worktree.go#L32) · [桌面文件面板](../app/desktop/internal/view/files.go#L214)
+- oneAgent 已有会话的工作目录、稳定轮次 ID、workspace/worktree 和桌面文件引用面板。文件面板从消息提取文件引用，远程文件目前提示路径所在机器。逐轮 Git 检查点、文件清单和补丁查询仍需新增。 [运行入口](../session/worker_run.go#L99) · [worktree](../pkg/workspace/worktree.go#L32) · [桌面文件面板](../app/desktop/internal/view/files.go#L214)
 - T3 Code 用隐藏 Git refs 保存检查点，Agent 回复完成和检查点可用分别更新。手机选中轮次才请求差异，归属环境的 T3 Server 比较 ref 并返回有大小上限的补丁。已加载的轮次 diff 可在断线时从内存读取。 [检查点](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/docs/internals/overview.md#turn-completion-and-checkpoints) · [手机请求](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/apps/mobile/src/features/review/useReviewSections.ts#L97-L125) · [服务端查询](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/apps/server/src/checkpointing/CheckpointDiffQuery.ts#L205-L264) · [手机内存](https://github.com/pingdotgg/t3code/blob/66235c7f2a92677b8356a61ecaca6e5a7a96ebb8/apps/mobile/src/state/reviewTurnDiffs.ts#L5-L37)
 
 ### 检查点和差异归属

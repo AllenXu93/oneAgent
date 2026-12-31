@@ -1,6 +1,6 @@
 # oneAgent
 
-**English** · [简体中文](README_zh.md)　｜　[Quick start](#quick-start) · [User guide](docs/usage.md) · [Desktop](app/desktop/README.md) · [Mobile](mobile/README.md) · [Docs](docs/INDEX.md)
+**English** · [简体中文](README_zh.md)　｜　[Quick start](#quick-start) · [User guide](docs/usage.md) · [Desktop](app/desktop/README.md) · [Mobile](app/mobile/README.md) · [Docs](docs/INDEX.md)
 
 **With so many coding agents out there, you only need one workbench.**
 
@@ -47,12 +47,12 @@ Open the retry fix from your session list to review the code, check the test res
 *Select an image to see it at full size. Screenshots use demo data. The mobile images come from the mobile app’s web preview.*
 
 - **Desktop** ([app/desktop](app/desktop/README.md)): A native Go app built with `mygo`—no Electron or WebView—with fast startup and low footprint. Brings together multi-machine sessions, workspaces, memory management, file preview, an embedded terminal, usage/quota views and the built-in assistant.
-- **Mobile** ([mobile](mobile/README.md)): An Expo (React Native) client for iOS and Android connected via your self-hosted gateway for remote session creation, live follow-ups and push notifications.
-- **Web** (`web/`): A Svelte app embedded inside the `oneagent serve` binary, ready for browser access over HTTPS or Tailscale Serve.
+- **Mobile** ([app/mobile](app/mobile/README.md)): An Expo (React Native) client for iOS and Android connected via your self-hosted gateway for remote session creation, live follow-ups and push notifications.
+- **Web** (`app/web/`): A Svelte app embedded inside the `oneagent serve` binary, ready for browser access over HTTPS or Tailscale Serve.
 
 ## Quick start
 
-Requires **Go 1.26+** (macOS / Linux) and at least one installed, signed-in agent CLI.
+[Download a release](https://github.com/AllenXu93/oneAgent/releases/latest) for macOS or Linux, or build from source with **Go 1.26+**. Install and sign in to at least one supported agent CLI.
 
 ```sh
 git clone https://github.com/AllenXu93/oneAgent.git
@@ -100,7 +100,7 @@ For the embedded web client, install Node.js 24 and npm and use `make build-web`
 ### Background daemon, fleet and clients
 
 - **Background collection**: Run `./oneagent daemon` to index native CLI sessions automatically. Register it as a login service with `./oneagent daemon install` (launchd on macOS, systemd user unit on Linux; on headless Linux hosts run `loginctl enable-linger $USER` once so it stays active after logout) and remove it with `./oneagent daemon uninstall`.
-- **Desktop and mobile**: Run desktop with `cd app/desktop && GOTOOLCHAIN=auto go run .`, or start mobile with `cd mobile && npm install && npx expo start --ios`.
+- **Desktop and mobile**: Run desktop with `cd app/desktop && GOTOOLCHAIN=auto go run .`, or start mobile with `cd app/mobile && npm install && npx expo start --ios`.
 - **Self-hosted gateway**: Run `./oneagent serve token` once per device. Follow the [configuration example](config.example.toml) and start `./oneagent serve --listen 127.0.0.1:8787` for local access. For phones and other machines, use [your own HTTPS gateway](docs/mobile-gateway.md).
 
 See [docs/usage.md](docs/usage.md) and [docs/工作区交接指南.md](docs/工作区交接指南.md) for the full command reference and cross-CLI workspace handoff guide.

@@ -13,9 +13,9 @@ import (
 
 	"github.com/AllenXu93/oneAgent/engine"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
-	"github.com/AllenXu93/oneAgent/memory"
+	"github.com/AllenXu93/oneAgent/pkg/memory"
+	"github.com/AllenXu93/oneAgent/pkg/turnreview"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/turnreview"
 )
 
 // resting says how a session with nothing queued reports the turn that last ran.

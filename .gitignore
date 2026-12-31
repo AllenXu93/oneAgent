@@ -2,8 +2,8 @@
 /dist/
 .claude/
 
-# Phone client: sources live in web/, the build is embedded from gateway/webdist.
-web/node_modules/
+# Phone client: sources live in app/web/, the build is embedded from gateway/webdist.
+app/web/node_modules/
 gateway/webdist/*
 !gateway/webdist/.keep
 

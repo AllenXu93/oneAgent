@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/AllenXu93/oneAgent/session"
-	"github.com/AllenXu93/oneAgent/turnresult"
-	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // errSummaryUnsupported says the daemon answered with raw events instead of

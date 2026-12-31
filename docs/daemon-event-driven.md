@@ -115,7 +115,7 @@ Bus
 - 监听**目录**而不是文件本身。worker 可能重建文件或原子替换，监听 inode 会失效；目录级的 Create/Write/Rename 都能看到。
 - 只有活动会话需要登记 watch。空闲会话从 watch 集合移除，靠 1 分钟兜底；这与 `maxCollectionPaths = 4096` 的预算一致（[collector_watch.go](../daemon/collector_watch.go#L32)）。
 - 唤醒后仍然走 `readTail`，按已读 offset 判断有没有新行；没有就跳过。fsnotify 只负责「可能变了」，不负责「变了多少」。
-- journal 监视共用一个 fsnotify 实例（[journalwatch](../journalwatch/journalwatch.go)）。daemon 的 journal 监视和每个 `session.Follow` 按目录引用计数订阅同一份 watch，所以一个会话目录只占一个 fd，与读者数量无关。macOS 的 kqueue 是每路径一个 fd，这一点直接决定 fd 预算。
+- journal 监视共用一个 fsnotify 实例（[journalwatch](../pkg/journalwatch/journalwatch.go)）。daemon 的 journal 监视和每个 `session.Follow` 按目录引用计数订阅同一份 watch，所以一个会话目录只占一个 fd，与读者数量无关。macOS 的 kqueue 是每路径一个 fd，这一点直接决定 fd 预算。
 - 可选增强：worker 在写完后向 daemon socket 发一个 `dirty` 信号，比 fsnotify 精确且不占 fd。但 worker 不能因此依赖 daemon 存活，所以默认仍是 fsnotify。
 - `followPoll` 从 50ms 降到 1s 作为兜底，`followInspect` 保持 1s；这样 100 个活动会话的读放大量下降两个数量级。
 
@@ -144,8 +144,8 @@ projection:
 ```
 
 - 本机：Unix socket 上的长连接 NDJSON，现有 `POST /conversation/follow`、`/fleet/follow` 已经是这个形状（[conversation_socket.go](../daemon/conversation_socket.go#L65)）。
-- 远端：Gateway 的 WebSocket 推送，`streamproto` 已有 `list` / `watch` / `unwatch` 和 `View`（[streamproto.go](../streamproto/streamproto.go#L21)）；`View` 已从 `chat|full` 扩展为 `chat|full|summary|turn`。
-- 同一套投影代码要能被 daemon 和 Gateway 共用。`present` 目前在 `app/desktop/internal` 下，daemon 不能 import；轮次折叠、watch/compact 解析、计价和摘要投影（`TurnView` / `SessionView`、`Summarize`）都在共享包 [turnview](../turnview)，desktop 的 `model` 用类型别名消费折叠结果。daemon 的 `Read` 现在接受 `view=summary`（返回 `turns`）和 `view=turn` + `turn_key`（返回单个 turn 的 blocks）；网关的 `streamproto` 也支持同名视图，摘要走 `Message.Turns`，单轮走 `Message.Turn`。desktop 的渲染层改成只读摘要属于桌面 P2，不再是这里的协议前置。
+- 远端：Gateway 的 WebSocket 推送，`streamproto` 已有 `list` / `watch` / `unwatch` 和 `View`（[streamproto.go](../pkg/streamproto/streamproto.go#L21)）；`View` 已从 `chat|full` 扩展为 `chat|full|summary|turn`。
+- 同一套投影代码要能被 daemon 和 Gateway 共用。`present` 目前在 `app/desktop/internal` 下，daemon 不能 import；轮次折叠、watch/compact 解析、计价和摘要投影（`TurnView` / `SessionView`、`Summarize`）都在共享包 [turnview](../pkg/turnview)，desktop 的 `model` 用类型别名消费折叠结果。daemon 的 `Read` 现在接受 `view=summary`（返回 `turns`）和 `view=turn` + `turn_key`（返回单个 turn 的 blocks）；网关的 `streamproto` 也支持同名视图，摘要走 `Message.Turns`，单轮走 `Message.Turn`。desktop 的渲染层改成只读摘要属于桌面 P2，不再是这里的协议前置。
 - 摘要是限界窗口，历史要按 `Before` 往前翻页；`view=turn` 的按键读取不受窗口限制：`id:<TurnID>`（或裸 TurnID）会按需从本地 `conversation_events` / 网关存储里只读该轮，因此摘要页或通知里已经滚出窗口的轮次仍能展开。`n:<序号>` 只是某个窗口内的位置，没有持久身份，窗口外无法解析。本地用 `json_extract(event, '$.turn_id')` 表达式索引按轮查询；远端从存储向前分页直到收集齐该轮事件，跨页的轮次会拼接完整。
 - **拓扑约束**：远端不能反过来「让 server 订阅内网 daemon」。daemon 必须主动 push 到 Gateway（现有 ingest），Gateway 落库，客户端再从 Gateway 订阅。所谓「App 和 server 对 daemon 的订阅是同一性质」，在 API 语义上成立，在连接方向上不成立。
 - 节奏是服务端策略，不是协议分支：本机逐条或 16ms 合并；远端 100–200ms 合并、慢客户端跳过中间草稿只收下一份快照。

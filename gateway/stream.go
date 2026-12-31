@@ -16,12 +16,12 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayhttp"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayhttp"
+	"github.com/AllenXu93/oneAgent/pkg/streamproto"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/streamproto"
-	"github.com/AllenXu93/oneAgent/turnresult"
-	"github.com/AllenXu93/oneAgent/turnview"
 )
 
 // The stream is the gateway's push side. A phone opens one WebSocket, asks for

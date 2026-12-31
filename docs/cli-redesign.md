@@ -129,7 +129,7 @@ preview 是**每条消息**的上限，不是整段输出的上限：
 
 ## 4. 改动前的 `run` 输出（已改）
 
-`cli/session.go` 曾经直接 `output(started, opts, stdout)`，`cli/cli.go` 永远做 JSON 编码：
+`app/cli/session.go` 曾经直接 `output(started, opts, stdout)`，`app/cli/cli.go` 永远做 JSON 编码：
 
 - 不带 `--json`：缩进 2 格的 Session JSON；带 `--json`：单行 JSON。**内容相同，`--json` 只改缩进。**
 - 输出的是启动回执，不是运行结果：`status=working`，`active.proc` 是 `{}`，`native_id` 通常还没有。
@@ -141,19 +141,19 @@ preview 是**每条消息**的上限，不是整段输出的上限：
 
 ## 5. 改名波及面
 
-- 入口：`cli/cli.go:26`（帮助文本）、`cli/cli.go:109`（switch）、`cli/session.go:47`、`cli/session.go:83`。
-- 测试：`cli/cli_test.go`（约 8 处）、`cli/remote_test.go`（4 处）。
+- 入口：`app/cli/cli.go:26`（帮助文本）、`app/cli/cli.go:109`（switch）、`app/cli/session.go:47`、`app/cli/session.go:83`。
+- 测试：`app/cli/cli_test.go`（约 8 处）、`app/cli/remote_test.go`（4 处）。
 - 脚本：`scripts/smoke.sh:56`、`scripts/smoke.sh:103`。
 - 文档：`README.md:8`、`README.md:51`、`docs/design.md` 第 5、8 节的命令列表、`docs/driver-and-sync.md:330`。
 - 不改：`daemon/daemon.go:311` 的 `case "run"`、`store.Command.Kind`、`session.RunParams` / `Manager.Run`（库内动词仍是 run）。
 
 ## 6. 其他 CLI 改进（已发现，尚未实现）
 
-1. **`cli usage claude` 输出空白。** 文本渲染只看 `Plan` 和 `Windows`（`cli/clis.go:192-207`），claude 两者都空，只剩 `claude: `。建议 windows 为空时回退打 `raw` 摘要（cost、duration、tokens）。
+1. **`cli usage claude` 输出空白。** 文本渲染只看 `Plan` 和 `Windows`（`app/cli/clis.go:192-207`），claude 两者都空，只剩 `claude: `。建议 windows 为空时回退打 `raw` 摘要（cost、duration、tokens）。
 2. **`stop` 静默丢弃排队消息。** `session/manager.go:478` 直接 `s.Queue = nil`；`send` 曾经回过 `queued`，但 transcript 无记录。建议 stop 返回丢弃条数，或写一条 `notice` 事件。
 3. **~~`stop` 把 `done` 改写成 `stopped`。~~ 已改：`stop` 对终态是 no-op，丢弃的排队消息数写进 `notice`。
 4. **`--resume` 后同一对话在列表里出现两条。** 新旧 Session 共享 `native_id`，`session list` 无关联提示，新 Session 的 `read` 也只有续聊后的内容。建议列表标出 `resumed_from` 或按 native_id 分组。
-5. **~~帮助体系。~~ 已改：** 命令树改用 cobra（`cli/root.go`）。根帮助只列命令，`session` / `cli` 只列子命令，叶子的 flag 说明和默认值由 pflag 从声明处生成，不会再和实现漂移。`oneagent help session list` 等价于 `oneagent session list --help`。注意 pflag 允许选项写在位置参数之后，单横线长选项（`-engine`）不再被接受。
+5. **~~帮助体系。~~ 已改：** 命令树改用 cobra（`app/cli/root.go`）。根帮助只列命令，`session` / `cli` 只列子命令，叶子的 flag 说明和默认值由 pflag 从声明处生成，不会再和实现漂移。`oneagent help session list` 等价于 `oneagent session list --help`。注意 pflag 允许选项写在位置参数之后，单横线长选项（`-engine`）不再被接受。
 6. **输出契约不一致。** `show/set/stop` 仍是默认 JSON；建议统一成“默认文本、`--json` 给机器”。
 7. **`session list` 的 NAME 默认为空。** 已改：没传 `--name` 时用首条 prompt 生成 `title`，列表第一列显示 name，其次 title。
 8. **没有删除/清理命令。** `~/.local/state/oneagent` 只增不减。建议加 `session rm`（或 `prune --older`）。

@@ -2,7 +2,7 @@ package view
 
 import (
 	"context"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 	"testing"
 	"time"
 )

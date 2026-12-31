@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 // BackfillSessionMetadata queues existing rows once so the gateway receives

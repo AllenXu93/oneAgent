@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
 )
 
 func (s *Sessions) ReplyAgentAction(ctx context.Context, p daemonapi.FleetActionReply) error {

@@ -15,7 +15,7 @@ import (
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/source"
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/tree"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -268,9 +268,9 @@ func TestSidebarRegressionRecipientSwitchPreservesDraftsAndAttachments(t *testin
 		}
 		f.src.mu.Unlock()
 	})
-	a := f.session(t, "s:sub")       // recipient A, claude
-	b := f.session(t, "s:override")  // recipient B, claude, same CWD
-	root := f.session(t, "s:root")   // task source
+	a := f.session(t, "s:sub")      // recipient A, claude
+	b := f.session(t, "s:override") // recipient B, claude, same CWD
+	root := f.session(t, "s:root")  // task source
 	rootRef := reviewRef(root, root.NativeID)
 	app.reviews.tasks = []handoff.Task{
 		{
@@ -525,7 +525,7 @@ func TestSidebarRegressionLocateReleasesRowsBeyondVisibleSessions(t *testing.T) 
 			f.src.rows = append(f.src.rows, model.Session{
 				Key: fmt.Sprintf("s:deep:%d", i), Engine: "claude",
 				Title: fmt.Sprintf("Deep session %d", i),
-				CWD: f.sub, Workspace: "oneAgent", WorkspaceID: "ws-one", Machine: "macbook",
+				CWD:   f.sub, Workspace: "oneAgent", WorkspaceID: "ws-one", Machine: "macbook",
 				Status: "completed", Updated: now.Add(-time.Duration(i+10) * time.Minute),
 			})
 		}

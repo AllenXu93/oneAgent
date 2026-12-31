@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 )
 

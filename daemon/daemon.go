@@ -22,19 +22,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/clis"
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/daemonctl"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/gatewayclient"
 	"github.com/AllenXu93/oneAgent/internal/testwait"
-	"github.com/AllenXu93/oneAgent/journalwatch"
-	"github.com/AllenXu93/oneAgent/memory"
+	"github.com/AllenXu93/oneAgent/pkg/clis"
+	"github.com/AllenXu93/oneAgent/pkg/daemonctl"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayclient"
+	"github.com/AllenXu93/oneAgent/pkg/journalwatch"
+	"github.com/AllenXu93/oneAgent/pkg/memory"
+	"github.com/AllenXu93/oneAgent/pkg/workitem"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/workitem"
-	"github.com/AllenXu93/oneAgent/workspace"
 )
 
 const (

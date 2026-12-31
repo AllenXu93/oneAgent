@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemonclient"
 	"github.com/AllenXu93/oneAgent/engine"
+	"github.com/AllenXu93/oneAgent/pkg/daemonclient"
+	"github.com/AllenXu93/oneAgent/pkg/workitem"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 	"github.com/AllenXu93/oneAgent/store/local"
-	"github.com/AllenXu93/oneAgent/workitem"
 )
 
 func TestWorkReceiptThroughSocketAndNativeCollector(t *testing.T) {

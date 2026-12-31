@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/collect"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/handoff"
-	"github.com/AllenXu93/oneAgent/workspace"
+	"github.com/AllenXu93/oneAgent/pkg/collect"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 	"golang.org/x/sys/unix"
 )
 

@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/AllenXu93/oneAgent/pkg/workitem"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/workitem"
 	"golang.org/x/sys/unix"
 )
 

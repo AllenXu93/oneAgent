@@ -5,7 +5,7 @@ package daemon
 import (
 	"context"
 
-	"github.com/AllenXu93/oneAgent/daemonclient"
+	"github.com/AllenXu93/oneAgent/pkg/daemonclient"
 )
 
 // The client moved to daemonclient so a program that only calls the local

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 )
 
 // Turn results use the local daemon for both local and remote sessions.

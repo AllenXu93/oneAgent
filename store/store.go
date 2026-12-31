@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/pullreview"
-	"github.com/AllenXu93/oneAgent/turnresult"
-	"github.com/AllenXu93/oneAgent/turnview"
+	"github.com/AllenXu93/oneAgent/pkg/pullreview"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnview"
 )
 
 // OfflineAfter is how long a machine may go without a heartbeat.

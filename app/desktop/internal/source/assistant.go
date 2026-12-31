@@ -13,7 +13,7 @@ import (
 
 	"github.com/AllenXu93/oneAgent/app/desktop/internal/localassistant"
 	"github.com/AllenXu93/oneAgent/config"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 )
 
 func (s *Sessions) Assistant(ctx context.Context, p gatewayapi.AssistantRequest) (out gatewayapi.AssistantSnapshot, err error) {

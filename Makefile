@@ -16,7 +16,7 @@ GOTOOLCHAIN ?= auto
 export GOARCH CGO_ENABLED GOTOOLCHAIN
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo devel)
-LDFLAGS := -X github.com/AllenXu93/oneAgent/cli.versionStamp=$(VERSION)
+LDFLAGS := -X github.com/AllenXu93/oneAgent/app/cli.versionStamp=$(VERSION)
 
 .PHONY: build install test race vet fmt desktop web build-web
 
@@ -25,8 +25,8 @@ build:
 
 # The Go embed step must run after Vite has produced the client.
 web:
-	npm --prefix web ci --ignore-scripts
-	npm --prefix web run build
+	npm --prefix app/web ci --ignore-scripts
+	npm --prefix app/web run build
 	test -s gateway/webdist/index.html
 
 build-web: web

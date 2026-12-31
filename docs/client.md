@@ -728,4 +728,4 @@ turn（默认折叠中间步骤）、工具卡与 diff、打开后计价、续�
 - AgentsView：按 project/agent 过滤、消息查看器（工具调用与 thinking）、成本报表、虚拟渲染。本项目的 `store.Usage` 与它的按时间计价思路一致。
 - herdr：侧栏聚合状态、chat/terminal/diff 多视图、agent 状态词表。可借鉴它的状态聚合和「块级折叠」。
 - mygo 文档：`docs/ui/README.md`（控件总览）、`docs/bindings.md`（服务、Channel、事件）、`docs/ui/markdown.md`（流式回复）、`docs/ui/diff-viewer.md`、`docs/ui/tree.md`、`docs/ui/outline.md`。
-- 仓库内：`docs/design.md`（session/worker/采集模型）、`docs/protocol.md`（事件与状态词表）、`docs/sdk.md`（嵌入方式）、`cli/session.go`（现有 JSON 投影）。
+- 仓库内：`docs/design.md`（session/worker/采集模型）、`docs/protocol.md`（事件与状态词表）、`docs/sdk.md`（嵌入方式）、`app/cli/session.go`（现有 JSON 投影）。

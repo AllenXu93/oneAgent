@@ -141,7 +141,7 @@ ONEAGENT_TEST_ASSISTANT=/absolute/output/darwin-arm64/oneAgent.app/Contents/Reso
 
 1. 先运行 `npm ci --prefix app/agent-bot`，再使用 `sh app/desktop/build-assistant.sh app/agent-bot /absolute/output` 构建，设置 ESBUILD 指向 esbuild 可执行文件。macOS 需要 Node.js 22.19+，Go 版本遵从各 go.mod。
 2. `node app/desktop/test-assistant.mjs /path/to/oneAgent.app` 使用临时 HOME 和回环模拟网关，校验真实常驻程序、技能资源、包内 CLI、状态快照、服务重启与消息重试去重。不会读取已有助理对话或使用真实模型。
-3. 在仓库根运行 `go test ./gateway ./daemon ./cli -run 'Assistant|Fleet'`，在 app/desktop 运行 `go test ./internal/view ./internal/localassistant -run Assistant`。在 mobile 运行 `npm run typecheck`、`npm run lint` 和 `npm test`。
+3. 在仓库根运行 `go test ./gateway ./daemon ./app/cli -run 'Assistant|Fleet'`，在 app/desktop 运行 `go test ./internal/view ./internal/localassistant -run Assistant`。在 mobile 运行 `npm run typecheck`、`npm run lint` 和 `npm test`。
 4. 同一对话下用 `/check REF1 REF2` 核对两个会话，再用 `/track` 监听选中组。用 `/workspace /绝对路径` 固定范围，`/activity today` 核对带消息时间的当天工作，`/workspace clear` 解除。分身用 `/runs`、`/tell R1 回答内容` 和 `/cancel R1`。本地取消分身不会关闭已有的外部 Codex 会话。
 
 ### 查会话和设置提醒

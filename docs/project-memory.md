@@ -139,6 +139,6 @@ oneagent memory disable
 
 ## 验证与后续
 
-`go test ./memory ./workspace ./session ./cli ./internal/layers` 覆盖存储、隔离、并发、开关、删除、检索、CLI 与假引擎跨 worker 传递。真实模型验收时用临时状态目录和无敏感信息的随机代号，另开禁用工具的会话提问，并用 recall 检查遗忘后的候选集。
+`go test ./pkg/memory ./pkg/workspace ./session ./app/cli ./internal/layers` 覆盖存储、隔离、并发、开关、删除、检索、CLI 与假引擎跨 worker 传递。真实模型验收时用临时状态目录和无敏感信息的随机代号，另开禁用工具的会话提问，并用 recall 检查遗忘后的候选集。
 
 后续可参考 [LongMemEval](https://arxiv.org/abs/2410.10813) 的更新、跨会话推理、时间推理和无答案场景。先积累真实问法与预期命中键，比较同义改写的前六条命中率、无关问题误召率、延迟和注入量。出现明显漏召回时再试本地向量混合检索。自动提取还需用更多真实样本衡量误记和漏记。

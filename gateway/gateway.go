@@ -20,10 +20,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/fleet"
-	"github.com/AllenXu93/oneAgent/gatewayhttp"
-	"github.com/AllenXu93/oneAgent/handoff"
 	"github.com/AllenXu93/oneAgent/internal/gatewaytoken"
+	"github.com/AllenXu93/oneAgent/pkg/fleet"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayhttp"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
 	"github.com/AllenXu93/oneAgent/store"
 )
 

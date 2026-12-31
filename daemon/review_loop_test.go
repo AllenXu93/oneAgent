@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/handoff"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/handoff"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store/local"
 )

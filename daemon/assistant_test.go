@@ -7,7 +7,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 )
 
 type assistantRemote struct{ fakeFleetRemote }

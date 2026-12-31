@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/AllenXu93/oneAgent/pkg/workitem"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/workitem"
 )
 
 func TestWorkFilesUpgrade(t *testing.T) {

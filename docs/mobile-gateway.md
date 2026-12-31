@@ -62,7 +62,7 @@ Web 在当前登录期间最多保留 8 个未打开的历史窗口，刷新页�
 
 **实时草稿。** 源机与网关、网关与 Go、Web、Expo 客户端分别协商 `oneagent.session.zstd.v1` 或无字节压缩的 `oneagent.session.delta.v1`。每个订阅第一帧及之后每 32 帧发送带 `draft_seq` 的完整快照。追加帧用 `draft_base` 引用上一帧，`appends` 按之前的流顺序给出各自的新增文本。改写、换轮、增删流和清空均发送快照。基准失配时断开重订。网关保留可重建的完整草稿，后加入的设备可直接接收。未协商子协议的旧客户端继续使用 JSON 快照，可协商 permessage-deflate。终端数据流保持原样。
 
-**字典压缩。** Go 客户端的 HTTP 请求和响应使用私有编码 `x-oneagent-zstd-v1`。客户端通过 `Accept-Encoding` 声明可接收的响应格式，收到网关的同名响应头后才压缩后续请求。上传前的心跳完成协商。仅支持 gzip 的网关沿用 gzip，没有声明的网关收到普通 JSON。WebSocket 使用二进制帧传输字典压缩结果，未压缩的消息仍为 JSON 文本。Zstd 只处理至少 256 B 且压缩后更小的载荷，限制编码前后的大小并校验帧校验和。每帧独立，窗口上限 1 MiB。[v1 字典](../gatewayhttp/session-v1.dict) 固定使用 ID 1，内容只含公开字段示例。更改字典必须使用新的协议版本和 ID。
+**字典压缩。** Go 客户端的 HTTP 请求和响应使用私有编码 `x-oneagent-zstd-v1`。客户端通过 `Accept-Encoding` 声明可接收的响应格式，收到网关的同名响应头后才压缩后续请求。上传前的心跳完成协商。仅支持 gzip 的网关沿用 gzip，没有声明的网关收到普通 JSON。WebSocket 使用二进制帧传输字典压缩结果，未压缩的消息仍为 JSON 文本。Zstd 只处理至少 256 B 且压缩后更小的载荷，限制编码前后的大小并校验帧校验和。每帧独立，窗口上限 1 MiB。[v1 字典](../pkg/gatewayhttp/session-v1.dict) 固定使用 ID 1，内容只含公开字段示例。更改字典必须使用新的协议版本和 ID。
 
 Web 和移动端通过 `Accept: application/vnd.oneagent.session.zstd.v1, application/json` 协商会话 GET 响应。网关用同名媒体类型标记压缩体，避免浏览器自动处理私有的 `Content-Encoding`。旧网关返回普通 JSON 或由 Fetch 处理的 gzip。发送消息、控制命令和订阅请求继续使用 JSON。两个客户端共用[解码和合并逻辑](../shared/session-wire.ts)，检查帧大小、字典 ID、窗口和校验和。字典帧解码失败后，后续连接使用 JSON 增量，HTTP 改用普通 JSON。
 
@@ -156,21 +156,21 @@ macbook = { secret = "", ingest = true, machine = "macbook" }
 
 ### 3.3 手机界面：PWA
 
-`web/` 是 Svelte + Vite 的单页应用，构建产物写到 `gateway/webdist/`，由 `gateway/web.go` 用 `//go:embed` 打进二进制。一个 `oneagent serve` 同时提供 API 和界面，不需要单独的 web 服务器。
+`app/web/` 是 Svelte + Vite 的单页应用，构建产物写到 `gateway/webdist/`，由 `gateway/web.go` 用 `//go:embed` 打进二进制。一个 `oneagent serve` 同时提供 API 和界面，不需要单独的 web 服务器。
 
 ```bash
 make build-web                # 使用 Node.js 24 和 npm 构建前端，再将它嵌入 ./oneagent
 
 # 开发时：Vite 代理 /v1 到本地网关
 ./oneagent serve --listen 127.0.0.1:8787
-npm --prefix web run dev       # http://localhost:5173/app/
+npm --prefix app/web run dev       # http://localhost:5173/app/
 ```
 
 - 网页端的令牌只保存在页面内存中，刷新、关闭页面或退出后需要重新登录。
 - 列表、详情和任务总览共用一个 WebSocket。后台暂停，回到前台自动重连。旧网关或连接不可用时，列表每 8 秒、详情每 4 秒通过 HTTP 刷新。超过 8 个会话的任务总览沿用 HTTP 刷新。
 - 对话/工具两个视图；agent 的 Markdown 先经 DOMPurify 再渲染，不信任模型输出。
 - PWA 安装和 Web Push 需要安全上下文：用 `tailscale serve --bg https / http://127.0.0.1:8787`（或公网 TLS），不要直接用 `http://100.x`。
-- 未构建 `web/` 时 `/app/` 返回 503 并提示构建命令，API 不受影响。
+- 未构建 `app/web/` 时 `/app/` 返回 503 并提示构建命令，API 不受影响。
 
 ### 3.4 桌面端经本机 daemon 使用网关（`[remote]`）
 
@@ -243,18 +243,18 @@ Phase 1 之后：
 ## 6. 代码结构与分层
 
 ```text
-cli/serve.go            命令入口：读配置、开 store、起 http.Server、优雅退出
+app/cli/serve.go            命令入口：读配置、开 store、起 http.Server、优雅退出
 gateway/                HTTP 传输：路由、鉴权、JSON 编解码、错误映射
   gateway.go
   ingest.go             机器上传、命令领取/回传
   web.go                内嵌并服务 /app/ 下的 PWA
-web/                    手机客户端源码（Svelte + Vite）
+app/web/                    手机客户端源码（Svelte + Vite）
   src/lib/api.ts        唯一 API 入口，负责 Bearer 和错误解析
 gateway/webdist/        npm run build 的产物，构建时内嵌
-fleet/                  继续负责跨机读取和命令下发
+pkg/fleet/                  继续负责跨机读取和命令下发
 store/                  不变；gateway 只依赖 store.Store
 store/httpsink/         daemon 侧的 HTTP Sink，实现 store.Sink + CommandSource
-gatewayclient/          daemon 侧的网关客户端，实现 fleet.List/Read/Dispatch 的等价操作
+pkg/gatewayclient/          daemon 侧的网关客户端，实现 fleet.List/Read/Dispatch 的等价操作
 ```
 
 约束：

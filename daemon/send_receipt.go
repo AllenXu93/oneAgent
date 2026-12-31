@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 	"github.com/AllenXu93/oneAgent/store"
-	"github.com/AllenXu93/oneAgent/turnresult"
 )
 
 type sendReceiptBackend interface {

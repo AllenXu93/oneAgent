@@ -5,7 +5,7 @@ package gateway
 import (
 	"net/http"
 
-	"github.com/AllenXu93/oneAgent/pullreview"
+	"github.com/AllenXu93/oneAgent/pkg/pullreview"
 	"github.com/AllenXu93/oneAgent/store"
 )
 

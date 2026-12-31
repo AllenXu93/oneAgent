@@ -22,7 +22,7 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
-      - -X github.com/AllenXu93/oneAgent/cli.versionStamp={{ .Version }}
+      - -X github.com/AllenXu93/oneAgent/app/cli.versionStamp={{ .Version }}
     goos:
       - darwin
       - linux
@@ -42,7 +42,7 @@ archives:
       - SECURITY.md
       - CONTRIBUTING.md
       - app/desktop/README.md
-      - mobile/README.md
+      - app/mobile/README.md
       - docs/*.md
       - docs/modules/*.md
       - docs/images/oneagent-*.png

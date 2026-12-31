@@ -35,8 +35,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - working-directory: mobile
+          cache-dependency-path: app/mobile/package-lock.json
+      - working-directory: app/mobile
         run: |
           npm ci --ignore-scripts
           npm run typecheck
@@ -79,12 +79,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: app/web/package-lock.json
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - name: Type-check and build the web client
-        working-directory: web
+        working-directory: app/web
         run: |
           npm ci --ignore-scripts
           npm run check

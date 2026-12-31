@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/pkg/gatewayapi"
 	"github.com/egoist/mygo"
 )
 

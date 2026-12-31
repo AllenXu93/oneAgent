@@ -19,7 +19,7 @@ Please describe the tests that you ran to verify your changes:
 - [ ] Unit tests pass (`go test ./...`)
 - [ ] Smoke tests verified (`scripts/smoke.sh`)
 - [ ] Desktop app verified (`cd app/desktop && go test ./...`)
-- [ ] Mobile app verified (`cd mobile && npm test`)
+- [ ] Mobile app verified (`cd app/mobile && npm test`)
 
 ## Checklist:
 

@@ -4,7 +4,7 @@ import (
 	"slices"
 
 	"github.com/AllenXu93/oneAgent/engine"
-	"github.com/AllenXu93/oneAgent/turnresult"
+	"github.com/AllenXu93/oneAgent/pkg/turnresult"
 )
 
 // EffectiveImageEvents returns the final accepted event at each batch position,

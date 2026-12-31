@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/AllenXu93/oneAgent/daemonapi"
+	"github.com/AllenXu93/oneAgent/pkg/daemonapi"
 	"github.com/AllenXu93/oneAgent/session"
 	"github.com/AllenXu93/oneAgent/store"
 )

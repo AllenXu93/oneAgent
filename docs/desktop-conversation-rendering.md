@@ -20,7 +20,7 @@
 
 ## 2. 渲染状态模型
 
-> 状态（P0/P1/P2 已落地）：桌面用 `model.Turn` / `model.Block` 承载详情，类型来自共享包 [turnview](../turnview)，折叠规则与 daemon 同一份。下面的 `SessionView` / `TurnView` 摘要由 `turnview` 实现，daemon 的 `Read` 和网关的 `summary` / `turn` 视图直接给出。桌面打开会话时读一页 `summary`：不展开的行用 `SummaryTurn`（prompt、最终回复或预览、计数的折叠行），展开时再 `ReadTurn` 取该 turn 的 blocks；follow 的 live tail 仍由本地事件折叠，并按 turn key 合并进摘要行。价格由摘要页的后台 sweep 汇总，窗口不再为了计价读取整条 transcript。
+> 状态（P0/P1/P2 已落地）：桌面用 `model.Turn` / `model.Block` 承载详情，类型来自共享包 [turnview](../pkg/turnview)，折叠规则与 daemon 同一份。下面的 `SessionView` / `TurnView` 摘要由 `turnview` 实现，daemon 的 `Read` 和网关的 `summary` / `turn` 视图直接给出。桌面打开会话时读一页 `summary`：不展开的行用 `SummaryTurn`（prompt、最终回复或预览、计数的折叠行），展开时再 `ReadTurn` 取该 turn 的 blocks；follow 的 live tail 仍由本地事件折叠，并按 turn key 合并进摘要行。价格由摘要页的后台 sweep 汇总，窗口不再为了计价读取整条 transcript。
 
 把会话拆成三种状态，界面上只有第一种会随 delta 变化：
 

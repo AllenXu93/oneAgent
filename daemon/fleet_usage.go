@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/AllenXu93/oneAgent/clis"
+	"github.com/AllenXu93/oneAgent/pkg/clis"
 	"github.com/AllenXu93/oneAgent/store"
 )
 

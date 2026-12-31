@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AllenXu93/oneAgent/memory"
+	"github.com/AllenXu93/oneAgent/pkg/memory"
 )
 
 func TestProjectMemoryAcrossWorkers(t *testing.T) {

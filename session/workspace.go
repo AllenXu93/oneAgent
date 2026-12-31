@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/AllenXu93/oneAgent/workspace"
+	"github.com/AllenXu93/oneAgent/pkg/workspace"
 )
 
 // additionalWorkspaceDirs returns all secondary root directories belonging to
