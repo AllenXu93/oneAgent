@@ -20,6 +20,8 @@ const (
 	// summaryPage bounds one summary read. It matches the daemon's own window
 	// so a page is the most a fold ever costs, however long the transcript.
 	summaryPage = 4000
+	// Avoid a burst of expensive turn reads when scrolling past many replies.
+	maxVisibleReplyReads = 2
 	// summarySweepPages bounds the background price sweep, so opening a very
 	// long session cannot queue an unbounded read. Past it the header keeps
 	// saying its price is a lower bound.
@@ -59,6 +61,7 @@ func (feed *conversationFeed) earlierAvailable() bool {
 func (feed *conversationFeed) resetSummaryState() {
 	feed.summaryGen++
 	feed.summaries = nil
+	feed.replyPreviews = nil
 	feed.loadedTurns = nil
 	feed.loadingTurns = nil
 	feed.turnErrors = nil
@@ -118,7 +121,7 @@ func (a *App) startSummary(feed *conversationFeed, src summarySource) {
 func (a *App) applySummaryWindow(feed *conversationFeed, page source.SummaryWindow) {
 	feed.summaryMode = true
 	feed.loading, feed.loadError = false, ""
-	feed.summaries = page.Turns
+	feed.setSummaries(page.Turns)
 	feed.summaryPrev, feed.summaryEarlier = page.Previous, page.HasEarlier
 	feed.summaryCostDone = !page.HasEarlier
 	feed.addSummaryCost(page.Turns)
@@ -176,7 +179,7 @@ func (a *App) loadEarlierSummary(src summarySource, feed *conversationFeed) {
 // applyEarlierSummary prepends a page the reader asked for.
 func (a *App) applyEarlierSummary(feed *conversationFeed, page source.SummaryWindow) {
 	before := firstTurnKey(a.details[feed.key])
-	feed.summaries = prependSummaries(page.Turns, feed.summaries)
+	feed.setSummaries(prependSummaries(page.Turns, feed.summaries))
 	feed.summaryPrev, feed.summaryEarlier = page.Previous, page.HasEarlier
 	feed.addSummaryCost(page.Turns)
 	a.rebuildSummaryDetail(feed, page.Results)
@@ -184,6 +187,37 @@ func (a *App) applyEarlierSummary(feed *conversationFeed, page source.SummaryWin
 	// to notice the reader is still at the top: read on from this one.
 	added := firstTurnKey(a.details[feed.key]) != before
 	feed.chain, feed.settle = len(page.Turns) > 0, added
+}
+
+// Reindex after a prepend: the new slice owns the rows we fill in place.
+func (feed *conversationFeed) setSummaries(rows []turnview.TurnView) {
+	feed.summaries = rows
+	feed.replyPreviews = make(map[string]*turnview.TurnView)
+	for i := range rows {
+		if rows[i].ReplyTruncated {
+			feed.replyPreviews[rows[i].Key] = &rows[i]
+		}
+	}
+}
+
+// Visible reports the last committed layout. Wait for the new row indices
+// after a session change or prepend, and never use the list's overscan as
+// a request queue. A completed read repaints and picks up the next visible row.
+func (a *App) loadVisibleReplies(turns []*model.Turn) {
+	feed := a.conversationFeed
+	if feed == nil || !feed.summaryMode || feed.key != a.selected || a.chatOwner != feed.key || len(feed.replyPreviews) == 0 {
+		return
+	}
+	first, last := a.chat.Visible()
+	for i := max(0, first); i <= last && i < len(turns); i++ {
+		if len(feed.loadingTurns) >= maxVisibleReplyReads {
+			return
+		}
+		t := turns[i]
+		if t.Summary && feed.replyPreviews[t.Key] != nil && !feed.loadingTurns[t.Key] && feed.turnErrors[t.Key] == "" {
+			a.loadSummaryTurn(feed.key, t)
+		}
+	}
 }
 
 // prependSummaries puts an older page above the loaded rows, dropping a turn
@@ -239,12 +273,9 @@ func summaryFoldLabel(t *model.Turn) string {
 		parts = append(parts, fmt.Sprintf("%d 段思考", t.ThinkingCount))
 	}
 	if len(parts) == 0 {
-		if t.Open {
-			return "摘要"
-		}
-		return "摘要 · 点击展开"
+		return "运行步骤"
 	}
-	return "摘要 · " + strings.Join(parts, " · ")
+	return strings.Join(parts, " · ")
 }
 
 // turnLoading and turnLoadError report a row's lazy read, so the header can
@@ -291,7 +322,7 @@ func (a *App) loadSummaryTurn(key string, t *model.Turn) {
 		ctx, cancel := context.WithTimeout(feed.context(), 20*time.Second)
 		defer cancel()
 		turn, err := src.ReadTurn(ctx, key, turnKey)
-		postFrame(win, func() {
+		a.onMain(func() {
 			if a.conversationFeed != feed || feed.summaryGen != gen {
 				return
 			}
@@ -305,6 +336,31 @@ func (a *App) loadSummaryTurn(key string, t *model.Turn) {
 }
 
 func (a *App) applyLoadedTurn(feed *conversationFeed, turnKey string, turn *turnview.Turn, err error) {
+	// A live frame can have replaced the preview during the read. In that
+	// case its newer blocks win. A click during the read sets Open and
+	// promotes the same response to an explicit request for the steps.
+	d := a.details[feed.key]
+	if d == nil {
+		return
+	}
+	current := turnview.Find(d.Turns, turnKey)
+	if current == nil || !current.Summary {
+		return
+	}
+	if row := feed.replyPreviews[turnKey]; row != nil && !current.Open && err == nil && turn != nil {
+		// Keep the complete Markdown and parts, not potentially large tool logs.
+		full := turnview.SummarizeWithLatestReply([]*turnview.Turn{turn})[0]
+		reply := finalReply(current)
+		if reply != nil && full.Reply != "" && (row.ReplyMessageID == "" || full.ReplyMessageID == row.ReplyMessageID) {
+			// Patch both the rendered reply and its backing row. Rebuilding
+			// the entire live tail here would also replay unrelated work.
+			reply.Text, reply.Parts = full.Reply, full.ReplyParts
+			row.Reply, row.ReplyParts, row.ReplyTruncated = full.Reply, full.ReplyParts, false
+			delete(feed.replyPreviews, turnKey)
+			return
+		}
+		err = errors.New("没有读到完整回复")
+	}
 	if err != nil || turn == nil {
 		if feed.turnErrors == nil {
 			feed.turnErrors = map[string]string{}
@@ -316,6 +372,7 @@ func (a *App) applyLoadedTurn(feed *conversationFeed, turnKey string, turn *turn
 		}
 		return
 	}
+	delete(feed.replyPreviews, turnKey)
 	turn.Key = turnKey
 	if feed.loadedTurns == nil {
 		feed.loadedTurns = map[string]*model.Turn{}

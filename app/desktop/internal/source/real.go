@@ -89,11 +89,12 @@ type Sessions struct {
 	// The daemon pushes this machine's rows and the gateway's as two feeds.
 	// The window composes them here, because which machines it shows and how
 	// it labels their rows is its own business.
-	feedMu     sync.Mutex
-	composeMu  sync.Mutex
-	feedRows   map[string]map[string]daemonapi.FleetRow
-	feedStatus map[string]string
-	feedErr    map[string]string
+	feedMu           sync.Mutex
+	composeMu        sync.Mutex
+	feedRows         map[string]map[string]daemonapi.FleetRow
+	feedStatus       map[string]string
+	feedErr          map[string]string
+	pendingInventory bool
 
 	closeOnce sync.Once
 }
@@ -655,6 +656,14 @@ func (s *Sessions) setFlag(flags *map[string]store.SessionFlag, kind, key string
 	}
 	(*flags)[key] = flag
 	return nil
+}
+
+// FirstSessionLoad reports whether the desktop has initialized its read
+// marks. Capture it before the two feeds begin delivering rows.
+func (s *Sessions) FirstSessionLoad() bool {
+	s.prefsMu.RLock()
+	defer s.prefsMu.RUnlock()
+	return !s.prefs.Initialized
 }
 
 func (s *Sessions) initializeRead(rows []model.Session) {

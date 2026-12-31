@@ -457,20 +457,25 @@ func TestFollowSessionsAppliesDeltas(t *testing.T) {
 		})
 	}()
 
+	// The local delta and the remote clear may arrive in either order.
+	// Only the delta carries Changed, while a full remote snapshot can be
+	// the update that finally leaves just the changed local row.
+	var sawDelta, sawFinal bool
 	deadline := time.After(5 * time.Second)
-	for {
+	for !sawDelta || !sawFinal {
 		select {
 		case u := <-updates:
-			if len(u.Rows) != 1 || u.Rows[0].Key != "m1" || u.Rows[0].Title != "after" {
-				continue
+			if !u.Full {
+				if !slices.Equal(u.Changed, []string{"m1"}) {
+					t.Fatalf("wrong changed keys: %v", u.Changed)
+				}
+				sawDelta = true
 			}
-			// The second remote snapshot was empty, so its row is gone.
-			if len(u.Changed) == 0 {
-				t.Fatalf("update named no changed key: %+v", u)
+			if len(u.Rows) == 1 && u.Rows[0].Key == "m1" && u.Rows[0].Title == "after" && u.Status == "本机 · mac · 网关" {
+				sawFinal = true
 			}
-			return
 		case <-deadline:
-			t.Fatal("the deltas were not applied")
+			t.Fatalf("local delta=%v, remote cleared=%v", sawDelta, sawFinal)
 		}
 	}
 }
@@ -795,5 +800,37 @@ func TestVerifySendOnlyReadsReceipts(t *testing.T) {
 	}
 	if _, err = s.VerifySend(t.Context(), "k", "wrong-request"); err == nil || errors.Is(err, store.ErrSendUnknown) || d.writes != 0 {
 		t.Fatal(err, d.writes)
+	}
+}
+
+func TestFollowSessionsDefersRemoteUntilLocalSnapshot(t *testing.T) {
+	for _, empty := range []bool{true, false} {
+		s := &Sessions{conversations: &fakeDaemon{}, cfg: config.Config{Machine: "mac"}, prefs: uiPrefs{Initialized: true, ReadAt: map[string]time.Time{}}}
+		remote := daemonapi.FleetRow{Key: "r:linux:codex:r1", Session: store.Session{Ref: store.Ref{Machine: "linux", Engine: "codex", NativeID: "r1"}}}
+		var updates []SessionsUpdate
+		push := func(name string, msg daemonapi.FleetFeedMessage) {
+			t.Helper()
+			if err := s.applyFeed(t.Context(), name, msg, func(u SessionsUpdate) error { updates = append(updates, u); return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		push(daemonapi.FleetSourceRemote, daemonapi.FleetFeedMessage{Full: true, Rows: []daemonapi.FleetRow{remote}, InventoryChanged: true})
+		remote.Title = "changed"
+		push(daemonapi.FleetSourceRemote, daemonapi.FleetFeedMessage{Upsert: []daemonapi.FleetRow{remote}})
+		if len(updates) != 0 {
+			t.Fatalf("published gateway before local: %v", updates)
+		}
+		push(daemonapi.FleetSourceLocal, daemonapi.FleetFeedMessage{Error: "offline"})
+		if len(updates) != 1 || updates[0].Err == "" || updates[0].LocalSnapshot || len(updates[0].Rows) != 0 {
+			t.Fatal("failed local read counted as ready")
+		}
+		msg := daemonapi.FleetFeedMessage{Full: true}
+		if !empty {
+			msg.Rows = []daemonapi.FleetRow{{Key: "m1", Session: store.Session{Ref: store.Ref{Machine: "mac", Engine: "codex", NativeID: "l1"}}}}
+		}
+		push(daemonapi.FleetSourceLocal, msg)
+		if len(updates) != 2 || !updates[1].LocalSnapshot || !updates[1].InventoryChanged || len(updates[1].Rows) != 1+len(msg.Rows) || updates[1].Rows[0].Title != "changed" {
+			t.Fatalf("unexpected first snapshot: %+v", updates)
+		}
 	}
 }

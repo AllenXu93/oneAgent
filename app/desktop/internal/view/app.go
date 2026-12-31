@@ -118,6 +118,10 @@ type App struct {
 	refreshing    bool
 	loadingList   bool
 	started       bool
+	awaitingLocal bool
+	firstImport   bool
+	refreshCancel context.CancelFunc
+	refreshGen    int
 	status        string
 	// edit is the small inline form above the tree: renaming a session or a
 	// workspace, or giving a directory a workspace name.
@@ -337,7 +341,13 @@ func New(src source.Source) *App {
 
 // NewDeferred creates the app without reading anything. Start loads the list
 // once the window exists.
-func NewDeferred(src source.Source) *App { return newApp(src) }
+func NewDeferred(src source.Source) *App {
+	a := newApp(src)
+	if initial, ok := src.(interface{ FirstSessionLoad() bool }); ok {
+		a.firstImport = initial.FirstSessionLoad()
+	}
+	return a
+}
 
 func newApp(src source.Source) *App {
 	a := &App{
@@ -431,6 +441,12 @@ func (a *App) Attach(win *mygo.Window) {
 	a.startSettingsQuotas(win)
 	a.startRecentSessions()
 	win.OnClosed(a.stopRecentSessions)
+	win.OnClosed(func() {
+		if a.refreshCancel != nil {
+			a.refreshGen++
+			a.refreshCancel()
+		}
+	})
 	win.OnClosed(a.rememberPaperPlace)
 	win.OnClosed(a.stopConversationFeed)
 	win.OnClosed(a.tabs.stopPreview)
@@ -476,6 +492,26 @@ func (a *App) Start() {
 		return
 	}
 	a.started = true
+	a.awaitingLocal = true
+	a.refreshAsync(true)
+}
+
+// Either the one-shot list or the first local feed snapshot can finish
+// startup. Do not redirect a window already opened through another route.
+func (a *App) openFirstSession() {
+	a.awaitingLocal = false
+	a.loadingList = false
+	if a.selected == "" && len(a.sessions) > 0 && a.assistant == nil &&
+		a.settings == nil && a.board == nil && a.newChat == nil && a.recap == nil && a.completions.target.Session == "" {
+		a.openSession(a.sessions[0].Key)
+	}
+}
+
+func (a *App) retryStartup() {
+	if a.refreshCancel != nil {
+		a.refreshCancel()
+	}
+	a.refreshing = false
 	a.refreshAsync(true)
 }
 
@@ -488,8 +524,11 @@ func (a *App) refreshAsync(openFirst bool) {
 	}
 	a.refreshing = true
 	a.loadingList = true
+	a.refreshGen++
+	gen, initial := a.refreshGen, a.awaitingLocal
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	a.refreshCancel = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		// A manual refresh should see a session another process just wrote,
 		// not just what the last daemon upload left in the store.
@@ -498,6 +537,11 @@ func (a *App) refreshAsync(openFirst bool) {
 		status := a.src.Status()
 		// Open the first local chat without waiting for gateway metadata.
 		a.onMain(func() {
+			// A retry supersedes this read. A local feed that finished first
+			// may already hold newer rows than the original list.
+			if gen != a.refreshGen || initial && !a.awaitingLocal {
+				return
+			}
 			a.loadingList = false
 			a.status = status
 			if err != nil {
@@ -505,16 +549,26 @@ func (a *App) refreshAsync(openFirst bool) {
 			} else {
 				a.setListErr("", "")
 				a.setSessions(sessions)
-				if openFirst && a.selected == "" && len(a.sessions) > 0 &&
-					a.assistant == nil && a.settings == nil && a.board == nil && a.newChat == nil && a.recap == nil {
-					a.openSession(a.sessions[0].Key)
+				if openFirst || initial {
+					a.openFirstSession()
 				}
 			}
 		})
+		if ctx.Err() != nil {
+			a.onMain(func() {
+				if gen == a.refreshGen {
+					a.refreshing = false
+				}
+			})
+			return
+		}
 		workspaces, wsErr := a.src.Workspaces(ctx)
 		groups, groupsErr := a.src.WorkspaceGroups(ctx)
 		machines, _ := a.src.Machines(ctx)
 		a.onMain(func() {
+			if gen != a.refreshGen {
+				return
+			}
 			a.refreshing = false
 			if wsErr == nil {
 				a.setWorkspaces(workspaces)

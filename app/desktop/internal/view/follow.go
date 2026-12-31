@@ -85,6 +85,9 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 		}
 		if errText != "" {
 			a.setListErr(feedFailureText(update), errText)
+			if update.Rows == nil && !update.ErrRemote {
+				return
+			}
 		} else {
 			a.setListErr("", "")
 		}
@@ -127,6 +130,9 @@ func (a *App) applyFeed(ctx context.Context, update source.SessionsUpdate) {
 		if a.needsTranscriptRead(key) {
 			a.refreshQueued(key)
 			a.readOpenTranscript(ctx, key)
+		}
+		if update.LocalSnapshot && a.awaitingLocal {
+			a.openFirstSession()
 		}
 		if a.win != nil {
 			a.win.Invalidate()
