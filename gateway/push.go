@@ -25,9 +25,7 @@ const completionChannelID = "expo_notifications_fallback_notification_channel"
 // RunExpoPush runs only when explicitly enabled by the gateway operator.
 func (g *Gateway) RunExpoPush(ctx context.Context, accessToken string) {
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if g.assistantSocket != "" {
-		go g.runAssistantPush(ctx, client, expoSendURL, accessToken)
-	}
+	go g.runAssistantPush(ctx, client, expoSendURL, accessToken)
 	g.runExpoPush(ctx, client, expoSendURL, accessToken)
 }
 

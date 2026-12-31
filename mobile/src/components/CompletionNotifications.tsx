@@ -42,7 +42,7 @@ const BannerOverlay = Platform.OS === 'ios' ? FullWindowOverlay : Fragment
 function openTurn(target: CompletionTarget | AssistantTarget, scope: string) {
   if ('assistant_id' in target) {
     router.push({ pathname: '/assistant', params: {
-      thread_id: target.assistant_id, assistant_scope: target.assistant_scope, notification_scope: scope,
+      assistant_host: target.assistant_host, thread_id: target.assistant_id, assistant_scope: target.assistant_scope, notification_scope: scope,
     } })
     return
   }
@@ -156,36 +156,47 @@ export function CompletionNotifications({ children }: { children: ReactNode }) {
     // use the scoped journal only while the app is in the foreground.
     let checking = false
     let retryAfter = 0
-    let cursor: { scope: string; after: number } | undefined
-    const alertKey = 'oneagent.assistant.cursor.' + scope
+    const cursors = new Map<string, { scope: string; after: number }>()
+    async function checkHost(host: string) {
+      const alertKey = 'oneagent.assistant.cursor.' + scope + (host ? '.' + host : '')
+      let cursor = cursors.get(host)
+      if (!cursor) {
+        const raw = await readSecret(alertKey)
+        const saved = raw && JSON.parse(raw)
+        cursor = saved && typeof saved.scope === 'string' && Number.isSafeInteger(saved.after)
+          ? { scope: saved.scope, after: saved.after } : { scope: '', after: 0 }
+      }
+      if (!canShow()) return
+      const { alerts, enabled } = await api.assistant(gateway, token, { op: 'notifications', host_id: host, ...cursor })
+      if (!alerts || !enabled || !canShow() || AppState.currentState !== 'active' || await pushBinding(scope)) return
+      if (cursor.scope === alerts.scope) {
+        for (const item of alerts.items) {
+          if (item.id <= cursor.after || item.id > alerts.next) continue
+          const alert = assistantTarget({ assistant_id: item.thread, assistant_scope: alerts.scope,
+            assistant_host: host || undefined, alert_kind: item.kind, alert_id: String(item.id) })
+          if (!alert) continue
+          await showLocalNotice(alert, scope, () => assistantLabel(alert),
+            () => canShow() && AppState.currentState === 'active' ? {} : undefined)
+        }
+      }
+      if (canShow() && (cursor.after !== alerts.next || cursor.scope !== alerts.scope)) {
+        const next = { scope: alerts.scope, after: alerts.next }
+        cursors.set(host, next)
+        await writeSecret(alertKey, JSON.stringify(next))
+      }
+    }
     async function checkAssistant() {
       if (!scope || !sdk || !canShow() || checking || Date.now() < retryAfter || AppState.currentState !== 'active') return
       checking = true
       try {
         if (await pushBinding(scope)) return
-        if (!cursor) {
-          const raw = await readSecret(alertKey)
-          const saved = raw && JSON.parse(raw)
-          cursor = saved && typeof saved.scope === 'string' && Number.isSafeInteger(saved.after)
-            ? saved : { scope: '', after: 0 }
-        }
-        if (!canShow()) return
-        const { alerts, enabled } = await api.assistant(gateway, token, { op: 'notifications', ...cursor })
-        if (!alerts || !enabled || !canShow() || AppState.currentState !== 'active' || await pushBinding(scope)) return
-        if (cursor?.scope === alerts.scope) {
-          for (const item of alerts.items) {
-            if (item.id <= cursor.after || item.id > alerts.next) continue
-            const alert = assistantTarget({ assistant_id: item.thread, assistant_scope: alerts.scope,
-              alert_kind: item.kind, alert_id: String(item.id) })
-            if (!alert) continue
-            await showLocalNotice(alert, scope, () => assistantLabel(alert),
-              () => canShow() && AppState.currentState === 'active' ? {} : undefined)
-          }
-        }
-        if (canShow() && (cursor?.after !== alerts.next || cursor?.scope !== alerts.scope)) {
-          cursor = { scope: alerts.scope, after: alerts.next }
-          await writeSecret(alertKey, JSON.stringify(cursor))
-        }
+        const directory = await api.assistant(gateway, token, { op: 'hosts' }).catch(e => {
+          if (e instanceof ApiError && e.status === 404) return { legacy: true, hosts: [] }
+          throw e
+        })
+        const ids = (directory.hosts || []).map(h => h.id)
+        if (directory.legacy) ids.push('')
+        await Promise.allSettled(ids.map(checkHost))
       } catch (e) {
         retryAfter = Date.now() + (e instanceof ApiError && [403, 404].includes(e.status) ? 300000 : 30000)
       } finally {

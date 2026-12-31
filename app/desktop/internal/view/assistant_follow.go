@@ -115,6 +115,9 @@ func (a *App) assistantThreads(c *ui.Context, st *assistantState) {
 								}
 								ui.Text(c, assistantDate(th.Updated, now)).TextColor(t.TextMuted).FontSize(12)
 							})
+							if st.data.Host != nil {
+								ui.Text(c, assistantLocation(st.data.Host, th)).SingleLine().FontSize(12).TextColor(t.TextMuted)
+							}
 							preview := th.Preview
 							if draft := st.drafts[th.ID]; draft != nil && strings.TrimSpace(*draft) != "" {
 								preview = "草稿 · " + strings.Join(strings.Fields(*draft), " ")

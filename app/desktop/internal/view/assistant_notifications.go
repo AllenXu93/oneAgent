@@ -2,8 +2,6 @@ package view
 
 import (
 	"context"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
-	"github.com/egoist/mygo"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/egoist/mygo"
 )
 
 var alertKey = regexp.MustCompile("^[A-Za-z0-9_-]{8,100}$")
@@ -21,6 +22,9 @@ func assistantBanner(scope string, item gatewayapi.AssistantAlert) (mygo.Notific
 		return mygo.NotificationOptions{}, false
 	}
 	q := url.Values{"scope": {scope}, "thread": {item.Thread}, "event": {strconv.FormatInt(item.ID, 10)}}
+	if item.HostID != "" {
+		q.Set("host", item.HostID)
+	}
 	return mygo.NotificationOptions{ID: "assistant?" + q.Encode(), Title: "oneAgent · " + label, Silent: true}, true
 }
 
@@ -31,7 +35,10 @@ func assistantDestination(id string) (gatewayapi.AssistantRequest, bool) {
 	if !ok || err != nil || e != nil || n <= 1 || !alertKey.MatchString(q.Get("thread")) || !alertKey.MatchString(q.Get("scope")) {
 		return gatewayapi.AssistantRequest{}, false
 	}
-	return gatewayapi.AssistantRequest{Op: "open", ThreadID: q.Get("thread"), Scope: q.Get("scope")}, true
+	if q.Get("host") != "" && !alertKey.MatchString(q.Get("host")) {
+		return gatewayapi.AssistantRequest{}, false
+	}
+	return gatewayapi.AssistantRequest{Op: "open", HostID: q.Get("host"), ThreadID: q.Get("thread"), Scope: q.Get("scope")}, true
 }
 
 func (a *App) startAssistantNotifications(ctx context.Context, win *mygo.Window) {
@@ -47,7 +54,7 @@ func (a *App) startAssistantNotifications(ctx context.Context, win *mygo.Window)
 				cache = ""
 			}
 		}
-		pollAssistant(ctx, src, cache, 3*time.Second, func(scope string, item gatewayapi.AssistantAlert) {
+		pollAssistantHosts(ctx, src, cache, 3*time.Second, func(scope string, item gatewayapi.AssistantAlert) {
 			opts, valid := assistantBanner(scope, item)
 			if !valid {
 				return
@@ -56,7 +63,7 @@ func (a *App) startAssistantNotifications(ctx context.Context, win *mygo.Window)
 				if ctx.Err() != nil || !a.notificationsEnabled() {
 					return
 				}
-				if st := a.assistant; st != nil && st.data.ThreadID == item.Thread && st.profile == nil && st.templates == nil && st.list.AtEnd() && a.foreground() {
+				if st := a.assistant; st != nil && st.hostID == item.HostID && st.data.ThreadID == item.Thread && st.profile == nil && st.templates == nil && st.list.AtEnd() && a.foreground() {
 					return
 				}
 				a.showSystemBanner(ctx, opts)
@@ -68,11 +75,55 @@ func (a *App) startAssistantNotifications(ctx context.Context, win *mygo.Window)
 // The server always establishes a silent baseline. Resume a known store
 // from its own cursor, including answers committed while the window was closed.
 func pollAssistant(ctx context.Context, src assistantSource, cache string, interval time.Duration, receive func(string, gatewayapi.AssistantAlert)) {
+	pollAssistantHost(ctx, src, cache, interval, receive, "")
+}
+
+func pollAssistantHosts(ctx context.Context, src assistantSource, cache string, interval time.Duration, receive func(string, gatewayapi.AssistantAlert)) {
+	watchers := map[string]context.CancelFunc{}
+	defer func() {
+		for _, cancel := range watchers {
+			cancel()
+		}
+	}()
+	for ctx.Err() == nil {
+		call, stop := context.WithTimeout(ctx, 4*time.Second)
+		out, err := src.Assistant(call, gatewayapi.AssistantRequest{Op: "hosts"})
+		stop()
+		live := map[string]bool{}
+		if err != nil || out.Legacy || len(out.Hosts) == 0 {
+			live[""] = true
+		}
+		for _, h := range out.Hosts {
+			live[h.ID] = true
+		}
+		for id, cancel := range watchers {
+			if !live[id] {
+				cancel()
+				delete(watchers, id)
+			}
+		}
+		for id := range live {
+			if watchers[id] != nil {
+				continue
+			}
+			child, cancel := context.WithCancel(ctx)
+			watchers[id] = cancel
+			go pollAssistantHost(child, src, cache, interval, receive, id)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+	}
+}
+
+func pollAssistantHost(ctx context.Context, src assistantSource, cache string, interval time.Duration, receive func(string, gatewayapi.AssistantAlert), host string) {
 	var after int64
 	var scope, path string
 	for ctx.Err() == nil {
 		call, cancel := context.WithTimeout(ctx, 6*time.Second)
-		out, err := src.Assistant(call, gatewayapi.AssistantRequest{Op: "notifications", After: after, Scope: scope})
+		out, err := src.Assistant(call, gatewayapi.AssistantRequest{Op: "notifications", HostID: host, After: after, Scope: scope})
 		cancel()
 		page := out.Alerts
 		wait := interval
@@ -93,6 +144,7 @@ func pollAssistant(ctx context.Context, src assistantSource, cache string, inter
 			} else {
 				for _, item := range page.Items {
 					if item.ID > after && item.ID <= page.Next {
+						item.HostID = host
 						receive(scope, item)
 					}
 				}

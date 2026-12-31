@@ -6,12 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/AllenXu93/oneAgent/gatewayapi"
-	"github.com/AllenXu93/oneAgent/store"
 	"io"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/AllenXu93/oneAgent/gatewayapi"
+	"github.com/AllenXu93/oneAgent/store"
 )
 
 func (g *Gateway) runAssistantPush(ctx context.Context, client *http.Client, endpoint, token string) {
@@ -19,14 +20,14 @@ func (g *Gateway) runAssistantPush(ctx context.Context, client *http.Client, end
 	if !ok {
 		return
 	}
-	owners := map[string]string{}
+	owners := map[string]Token{}
 	var names []string
 	for name, t := range g.tokens {
-		if t.Ingest || t.AssistantOwner == "" {
+		if t.Ingest || t.HandoffOnly || t.AssistantOwner == "" {
 			continue
 		}
 		k := notificationOwner(name, t)
-		owners[k] = t.AssistantOwner
+		owners[k] = t
 		names = append(names, k)
 	}
 	if len(names) == 0 {
@@ -38,9 +39,33 @@ func (g *Gateway) runAssistantPush(ctx context.Context, client *http.Client, end
 		rows, err := devices.AssistantDevices(ctx, names)
 		if err == nil {
 			for _, d := range rows {
-				if owner := owners[d.Owner]; owner != "" {
-					pushAssistantPage(ctx, devices, d, owner, socket, client, endpoint, token)
+				auth := owners[d.Owner]
+				if auth.AssistantOwner == "" {
+					continue
 				}
+				if g.assistantSocket != "" {
+					pushAssistantPage(ctx, devices, d, auth.AssistantOwner, socket, client, endpoint, token)
+				}
+				if !auth.Control {
+					continue
+				}
+				g.assistants.peers.Range(func(k, v any) bool {
+					key := k.(assistantKey)
+					peer := v.(*assistantPeer)
+					if key.owner != auth.AssistantOwner || (auth.Machine != "" && auth.Machine != peer.host.Machine) {
+						return true
+					}
+					device := d
+					cursor := d.Hosts[key.id]
+					device.HostID = key.id
+					device.Scope = cursor.Scope
+					device.Cursor = cursor.Cursor
+					out, e := peer.call(ctx, gatewayapi.AssistantRequest{HostID: key.id, Op: "notifications", Scope: device.Scope, After: device.Cursor})
+					if e == nil && out.Enabled {
+						deliverAssistantPage(ctx, devices, device, out.Alerts, client, endpoint, token)
+					}
+					return ctx.Err() == nil
+				})
 			}
 		}
 		select {
@@ -68,7 +93,10 @@ func pushAssistantPage(ctx context.Context, s store.AssistantPushStore, d store.
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 256<<10)).Decode(&out) != nil || !out.Enabled {
 		return
 	}
-	page := out.Alerts
+	deliverAssistantPage(ctx, s, d, out.Alerts, client, endpoint, token)
+}
+
+func deliverAssistantPage(ctx context.Context, s store.AssistantPushStore, d store.AssistantDevice, page *gatewayapi.AssistantAlerts, client *http.Client, endpoint, token string) {
 	if page == nil || page.Scope == "" || page.Next < 1 {
 		return
 	}
@@ -89,6 +117,9 @@ func pushAssistantPage(ctx context.Context, s store.AssistantPushStore, d store.
 			d.Cursor = item.ID
 			payload := map[string]any{"to": d.PushToken, "title": "oneAgent · " + label, "channelId": completionChannelID,
 				"data": map[string]string{"assistant_id": item.Thread, "alert_kind": item.Kind, "alert_id": strconv.FormatInt(item.ID, 10), "assistant_scope": page.Scope, "device_id": d.DeviceID}}
+			if d.HostID != "" {
+				payload["data"].(map[string]string)["assistant_host"] = d.HostID
+			}
 			if d.PreviewTitles {
 				payload["body"] = item.Title
 			}

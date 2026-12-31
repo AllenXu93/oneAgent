@@ -38,6 +38,9 @@ func assistantHandler(socket string) handler {
 		if err := decodeLimit(r, &input, 64<<10); err != nil {
 			return err
 		}
+		if input.HostID != "" || input.Op == "hosts" {
+			return badRequest("请使用机器助理接口")
+		}
 		admin := (input.Op == "create" && input.Profile != nil && input.Profile.Body != "") || input.Op == "settings" || input.Op == "save" || input.Op == "profile" || input.Op == "save_profile"
 		if admin && !token.Control {
 			return forbidden("修改助理设置需要控制权限")

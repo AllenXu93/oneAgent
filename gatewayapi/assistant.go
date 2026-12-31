@@ -1,18 +1,23 @@
 package gatewayapi
 
-// AssistantRequest never carries an owner. Only save accepts Config. ID is the
+// AssistantRequest never carries an owner. Local model discovery and save accept Config. ID is the
 // client's stable idempotency key for create and send, not a thread ID.
 type AssistantRequest struct {
-	After    int64             `json:"after,omitempty"`
-	Scope    string            `json:"scope,omitempty"`
-	Avatar   int               `json:"avatar,omitempty"`
-	Profile  *AssistantProfile `json:"profile,omitempty"`
-	Config   *AssistantChange  `json:"config,omitempty"`
-	Op       string            `json:"op"`
-	ThreadID string            `json:"thread_id,omitempty"`
-	ID       string            `json:"id,omitempty"`
-	Text     string            `json:"text,omitempty"`
-	Before   int64             `json:"before,omitempty"`
+	HostID      string            `json:"host_id,omitempty"`
+	CWD         string            `json:"cwd,omitempty"`
+	Cursor      string            `json:"cursor,omitempty"`
+	AllSessions bool              `json:"all_sessions,omitempty"`
+	Share       bool              `json:"share,omitempty"`
+	After       int64             `json:"after,omitempty"`
+	Scope       string            `json:"scope,omitempty"`
+	Avatar      int               `json:"avatar,omitempty"`
+	Profile     *AssistantProfile `json:"profile,omitempty"`
+	Config      *AssistantChange  `json:"config,omitempty"`
+	Op          string            `json:"op"`
+	ThreadID    string            `json:"thread_id,omitempty"`
+	ID          string            `json:"id,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Before      int64             `json:"before,omitempty"`
 }
 
 type AssistantProfile struct {
@@ -63,6 +68,7 @@ type AssistantOverview struct {
 }
 
 type AssistantAlert struct {
+	HostID string `json:"-"`
 	ID     int64  `json:"id"`
 	Thread string `json:"thread"`
 	Title  string `json:"title"`
@@ -75,32 +81,56 @@ type AssistantAlerts struct {
 	Items []AssistantAlert `json:"items"`
 }
 
+type AssistantHost struct {
+	ID        string `json:"id"`
+	Machine   string `json:"machine"`
+	Local     bool   `json:"local,omitempty"`
+	Connected bool   `json:"connected,omitempty"`
+	Shared    bool   `json:"shared,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Ready     bool   `json:"ready,omitempty"`
+}
+type AssistantDirectory struct {
+	Path    string   `json:"path"`
+	Parent  string   `json:"parent"`
+	Entries []string `json:"entries"`
+	Next    string   `json:"next,omitempty"`
+}
 type AssistantSnapshot struct {
-	Alerts   *AssistantAlerts   `json:"alerts,omitempty"`
-	Profile  *AssistantProfile  `json:"profile,omitempty"`
-	Overview *AssistantOverview `json:"overview,omitempty"`
-	Local    bool               `json:"-"` // desktop-only presentation flag
-	Enabled  bool               `json:"enabled"`
-	Settings *AssistantSettings `json:"settings,omitempty"`
-	Name     string             `json:"name"`
-	Threads  []AssistantThread  `json:"threads"`
-	ThreadID string             `json:"thread_id"`
-	Messages []AssistantMessage `json:"messages"`
-	More     bool               `json:"more"`
+	Models     []string            `json:"models,omitempty"`
+	Model      string              `json:"model,omitempty"`
+	ModelReady bool                `json:"model_ready,omitempty"`
+	Hosts      []AssistantHost     `json:"hosts,omitempty"`
+	Host       *AssistantHost      `json:"host,omitempty"`
+	Directory  *AssistantDirectory `json:"directory,omitempty"`
+	Legacy     bool                `json:"legacy,omitempty"`
+	Alerts     *AssistantAlerts    `json:"alerts,omitempty"`
+	Profile    *AssistantProfile   `json:"profile,omitempty"`
+	Overview   *AssistantOverview  `json:"overview,omitempty"`
+	Local      bool                `json:"-"` // desktop-only presentation flag
+	Enabled    bool                `json:"enabled"`
+	Settings   *AssistantSettings  `json:"settings,omitempty"`
+	Name       string              `json:"name"`
+	Threads    []AssistantThread   `json:"threads"`
+	ThreadID   string              `json:"thread_id"`
+	Messages   []AssistantMessage  `json:"messages"`
+	More       bool                `json:"more"`
 }
 
 type AssistantThread struct {
-	Avatar     int    `json:"avatar,omitempty"`
-	Preview    string `json:"preview,omitempty"`
-	TodoCount  int    `json:"todo_count,omitempty"`
-	WatchCount int    `json:"watch_count,omitempty"`
-	Attention  int    `json:"attention,omitempty"`
-	NextAlarm  int64  `json:"next_alarm,omitempty"`
-	ID         string `json:"id"`
-	Title      string `json:"title"`
-	Updated    int64  `json:"updated"`
-	Archived   bool   `json:"archived"`
-	Pending    bool   `json:"pending"`
+	CWD         string `json:"cwd,omitempty"`
+	AllSessions bool   `json:"all_sessions,omitempty"`
+	Avatar      int    `json:"avatar,omitempty"`
+	Preview     string `json:"preview,omitempty"`
+	TodoCount   int    `json:"todo_count,omitempty"`
+	WatchCount  int    `json:"watch_count,omitempty"`
+	Attention   int    `json:"attention,omitempty"`
+	NextAlarm   int64  `json:"next_alarm,omitempty"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Updated     int64  `json:"updated"`
+	Archived    bool   `json:"archived"`
+	Pending     bool   `json:"pending"`
 	// Independent of unanswered messages. Older hosts omit both counters.
 	ActiveRuns  int `json:"active_runs"`
 	WaitingRuns int `json:"waiting_runs"`

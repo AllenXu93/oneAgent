@@ -117,6 +117,14 @@ func (d *daemon) serveConversations(ctx context.Context, service *Conversations,
 		}
 		writeFleet(w, struct{}{}, fleetService.saveDesktopState(ctx, update))
 	})
+	serveFleet("POST /fleet/assistant-read", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
+		var p assistantRead
+		if !decodeRequest(w, r, &p) {
+			return
+		}
+		out, err := d.assistantRead(ctx, p)
+		writeFleet(w, out, err)
+	})
 	serveFleet("POST /fleet/assistant", func(ctx context.Context, r *http.Request, w http.ResponseWriter) {
 		var p gatewayapi.AssistantRequest
 		if !decodeRequest(w, r, &p) {

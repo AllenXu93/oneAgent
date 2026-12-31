@@ -3,7 +3,7 @@ import { operationReader } from './assistant-operations.js'
 import { readingView, preview } from './assistant-reading.js'
 import { label, prepareOverview } from './assistant-overview.js'
 import { display } from './format.js'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { dirname, isAbsolute } from 'node:path'
@@ -84,6 +84,8 @@ export function assistant(bot, settings) {
   bot.db.exec(`
     CREATE TABLE IF NOT EXISTS assistant_threads(
       id TEXT PRIMARY KEY, request TEXT UNIQUE, title TEXT, updated INTEGER, archived INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS assistant_workspaces(
+      thread TEXT PRIMARY KEY, cwd TEXT NOT NULL, all_sessions INTEGER NOT NULL, payload TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS inbox_thread ON inbox(thread);
     CREATE INDEX IF NOT EXISTS assistant_pending ON inbox(thread) WHERE answer IS NULL;
     CREATE INDEX IF NOT EXISTS assistant_live_runs ON agent_runs(thread,state) WHERE ended IS NULL;
@@ -113,10 +115,19 @@ export function assistant(bot, settings) {
     }
   const operations = operationReader(bot)
   const overview = prepareOverview(e)
-  return ({ op, thread_id: thread, id, text, before, config, profile, avatar, after, scope }) => {
+  return ({ op, thread_id: thread, id, text, before, config, profile, avatar, after, scope, cwd = "", all_sessions = false, host_id }) => {
     if (scope && op === 'open') check(scope === alerts().scope, '提醒来自另一个助理服务')
     if (op === 'save') settings.save(config)
     const base = { name: settings.name, enabled: settings.enabled, threads: [], messages: [], thread_id: '' }
+    if (host_id) {
+      const cfg = settings.read()
+      base.model = cfg.model
+      base.model_ready = cfg.key_set
+    }
+    if (op === 'models') {
+      check(host_id, '请在本机检查模型')
+      return settings.models(config).then(models => ({ ...base, models }))
+    }
     if (op === 'settings' || op === 'save') return { ...base, settings: settings.read() }
     if (!settings.enabled) return base
     if (op === 'notifications') return { ...base, alerts: alerts(after, scope) }
@@ -127,8 +138,13 @@ export function assistant(bot, settings) {
         '助理名称最多 80 字',
       )
       thread = e.tx(() => {
-        const existing = e.sql('SELECT id FROM assistant_threads WHERE request=?').get(id)
-        if (existing) return existing.id
+        check(typeof cwd === 'string' && (!cwd || isAbsolute(cwd)) && typeof all_sessions === 'boolean', '无效的工作目录')
+        const payload = createHash('sha256').update(JSON.stringify([cwd, all_sessions, text, avatar, profile?.body])).digest('hex')
+        const existing = e.sql('SELECT a.id,w.payload FROM assistant_threads a LEFT JOIN assistant_workspaces w ON w.thread=a.id WHERE a.request=?').get(id)
+        if (existing) {
+          if (host_id) check(existing.payload === payload, '新建请求与原始内容不符')
+          return existing.id
+        }
         const idNew = randomUUID()
         setAvatar(idNew, avatar ?? 1 + Math.floor(Math.random() * 36))
         profiles?.ensure(idNew)
@@ -142,6 +158,7 @@ export function assistant(bot, settings) {
           text?.trim() || '新助理',
           Date.now(),
         )
+        e.sql('INSERT INTO assistant_workspaces VALUES(?,?,?,?)').run(idNew, cwd, Number(all_sessions), payload)
         return idNew
       })
     }
@@ -152,9 +169,16 @@ export function assistant(bot, settings) {
       check(current, '会话不存在，请刷新列表')
       switch (op) {
         case 'profile':
-        case 'save_profile':
+        case 'save_profile': {
           check(profiles && profile && typeof profile === 'object', '当前服务未启用助理目录')
+          const versionedProfile = (value) => {
+            if (!host_id || profile.file !== 'agent.md') return value
+            const identity = e.sql('SELECT title,avatar FROM assistant_threads JOIN assistant_identity ON id=thread WHERE id=?').get(thread)
+            return { ...value, version: createHash('sha256').update(JSON.stringify([value.version,identity])).digest('hex') }
+          }
           if (op === 'save_profile') {
+            const previous = profiles.read(thread, profile.file)
+            if (host_id) check(versionedProfile(previous).version === profile.version, '助理已被更新，请重新打开后编辑。')
             check(!current.archived, '请先恢复助理')
             e.tx(() => {
               if (text !== undefined) {
@@ -169,10 +193,11 @@ export function assistant(bot, settings) {
                 e.sql('UPDATE assistant_threads SET title=? WHERE id=?').run(text.trim(), thread)
               }
               if (avatar !== undefined) setAvatar(thread, avatar)
-              profiles.save(thread, profile)
+              profiles.save(thread, host_id ? { ...profile, version: previous.version } : profile)
             })
           }
-          return { ...base, thread_id: thread, profile: profiles.read(thread, profile.file) }
+          return { ...base, thread_id: thread, profile: versionedProfile(profiles.read(thread, profile.file)) }
+        }
         case 'send':
           check(valid(id), '缺少消息标识')
           check(!current.archived, '请先恢复会话')
@@ -239,7 +264,7 @@ export function assistant(bot, settings) {
         SELECT thread, sum(state IN ('queued','running')) AS active_runs, sum(state='waiting') AS waiting_runs
         FROM agent_runs WHERE ended IS NULL GROUP BY thread
       )
-      SELECT a.id,a.title,a.updated,a.archived, (SELECT avatar FROM assistant_identity WHERE thread=a.id) AS avatar,
+      SELECT a.id,a.title,a.updated,a.archived,b.cwd,b.all_sessions, (SELECT avatar FROM assistant_identity WHERE thread=a.id) AS avatar,
         (SELECT substr(CASE WHEN json_valid(i.answer) THEN json_extract(i.answer,'$.reply') END,1,250)
           FROM inbox i WHERE i.thread=a.id ORDER BY i.rowid DESC LIMIT 1) AS preview,
         (SELECT count(*) FROM goals g WHERE g.thread=a.id AND g.state IN ('blocked','review','failed','uncertain')) AS attention,
@@ -248,16 +273,16 @@ export function assistant(bot, settings) {
         (SELECT min(j.due) FROM assistant_jobs j LEFT JOIN alarm_links l ON l.job=j.id WHERE j.thread=a.id AND l.paused IS NULL) AS next_alarm,
         coalesce(live.active_runs,0) AS active_runs, coalesce(live.waiting_runs,0) AS waiting_runs,
         EXISTS(SELECT 1 FROM inbox WHERE thread=a.id AND answer IS NULL) AS pending
-      FROM assistant_threads a LEFT JOIN live ON live.thread=a.id
+      FROM assistant_threads a LEFT JOIN assistant_workspaces b ON b.thread=a.id LEFT JOIN live ON live.thread=a.id
       ORDER BY a.archived, a.updated DESC, a.rowid DESC`,
       )
       .all()
-      .map((t) => ({ ...t, preview: preview(t.preview), archived: !!t.archived, pending: !!t.pending }))
+      .map(({cwd, all_sessions, ...t}) => ({ ...t, ...(host_id && {cwd:cwd || '', all_sessions:!!all_sessions}), preview: preview(t.preview), archived: !!t.archived, pending: !!t.pending }))
     return { ...base, threads, thread_id: op === 'list' ? '' : thread, messages, more }
   }
 }
 
-export async function serveAssistant(bot, path, owner, settings) {
+export async function serveAssistant(bot, path, owner, settings, prepared) {
   check(isAbsolute(path) && /^[a-zA-Z0-9_.-]{1,64}$/.test(owner), '请检查助理 socket 绝对路径和 BOT_OWNER')
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const privateFile = (file) => file.uid === process.getuid() && !(file.mode & 0o077)
@@ -276,7 +301,7 @@ export async function serveAssistant(bot, path, owner, settings) {
     check(stale, '助理 socket 已占用')
     unlinkSync(path)
   }
-  const handle = assistant(bot, settings)
+  const handle = prepared ?? assistant(bot, settings)
   const app = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json')
     try {
@@ -287,7 +312,7 @@ export async function serveAssistant(bot, path, owner, settings) {
         data += chunk
         check(data.length <= 65536, '请求太大')
       }
-      res.end(JSON.stringify(handle(JSON.parse(data))))
+      res.end(JSON.stringify(await handle(JSON.parse(data))))
     } catch (err) {
       if (err instanceof UserError) res.writeHead(400).end(JSON.stringify({ error: err.message }))
       else res.writeHead(500).end('{}')

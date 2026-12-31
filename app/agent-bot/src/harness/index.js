@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto'
 import { MCP } from './mcp.js'
 
 export class Harness {
-  constructor({ model, profile, db, config = {}, adapters = [], worker, enabled, publish, wake }) {
+  constructor({ inThread, model, profile, db, config = {}, adapters = [], worker, enabled, publish, wake }) {
+    this.inThread = inThread
     this.model = model
     this.profile = profile
     this.adapters = adapters
@@ -32,7 +33,10 @@ export class Harness {
     const result = await this.turn({ text: task.goal, thread, task, progress, signal, background: true })
     return result.proposal || { state: 'waiting', summary: result.reply }
   }
-  async turn({
+  async turn(input) {
+    return this.inThread ? this.inThread(input.thread, () => this.run(input)) : this.run(input)
+  }
+  async run({
     thread,
     text,
     history,
