@@ -503,9 +503,8 @@ func (a *App) conversation(c *ui.Context) {
 		}
 	}
 	turns := a.conversationTurns(d)
-	if a.completions.rendered == d {
-		a.loadVisibleReplies(turns)
-	} else if len(a.completions.unread) > 0 || (a.conversationFeed != nil && len(a.conversationFeed.replyPreviews) > 0) {
+	a.loadVisibleReplies(turns)
+	if a.completions.rendered != d && (len(a.completions.unread) > 0 || (a.conversationFeed != nil && len(a.conversationFeed.replyPreviews) > 0)) {
 		// The new transcript has no visible range until this frame is laid out.
 		c.AnimationFrame()
 	}

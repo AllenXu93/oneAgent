@@ -13,6 +13,12 @@
 
 将来若加 HTTP，应当是本文的另一种编码，不改语义。CLI、JSON 输出、`follow` 的渲染都是投影。
 
+### 本机桌面会话读取
+
+桌面调用本机 daemon 的 `POST /conversation/read` 时，`view=summary` 可选传 `include_replies=true`。首屏始终保留最新一条完整回复。开启该选项后，每页另有 512 KiB 用于按从新到旧的顺序保留整条最终回复，按正文和各内容片段的文本字节计量。工具日志仍按需读取。未传该选项时沿用紧凑摘要。
+
+`reply_truncated=true` 表示回复只是预览。客户端可用同一会话的 `view=turn` 和 `turn_key` 补读全文。
+
 ## 1. 资源
 
 ### 1.1 Machine（扩展）
